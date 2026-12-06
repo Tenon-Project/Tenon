@@ -10,7 +10,7 @@ class DockerRegistryAccount(models.Model):
     """Docker 镜像仓库账户，用于存储外部仓库（Docker Hub、Harbor 等）的认证信息。
 
     支持 global（全局共享）和 node（节点专属）两种作用域。
-    密码使用 Fernet 对称加密存储，API 响应中永远不返回明文。
+    密码使用 AES-256-GCM 对称加密存储，API 响应中永远不返回明文。
     """
 
     SCOPE_CHOICES = [
@@ -31,7 +31,7 @@ class DockerRegistryAccount(models.Model):
     registry_url = models.CharField("仓库地址", max_length=512, help_text="仓库主机地址，如 docker.io、harbor.example.com:8443")
     protocol = models.CharField("协议", max_length=8, choices=PROTOCOL_CHOICES, default="https")
     username = models.CharField("认证用户名", max_length=256, blank=True, default="")
-    encrypted_password = models.TextField("加密密码", blank=True, default="", help_text="Fernet 加密后的密码，API 响应中不返回")
+    encrypted_password = models.TextField("加密密码", blank=True, default="", help_text="AES-256-GCM 加密后的密码，API 响应中不返回")
     auth_enabled = models.BooleanField("需要认证", default=False, help_text="是否需要用户名/密码认证")
     is_default = models.BooleanField("默认仓库", default=False, help_text="是否为默认 Docker Hub 仓库账户")
     is_insecure = models.BooleanField("不安全仓库", default=False, help_text="是否为 HTTP 不安全仓库（需节点显式允许）")

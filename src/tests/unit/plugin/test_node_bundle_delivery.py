@@ -70,8 +70,10 @@ def test_publish_builds_hashed_presigned_bundle(tmp_path: Path) -> None:
     assert len(sync_payload["sha256"]) == 64
     assert sync_payload["bundle_url"].startswith("https://objects.invalid/")
     assert sync_payload["signing_key_id"] == "test-publisher"
-    assert sync_payload["signature_scheme"] == "ed25519"
+    assert sync_payload["signature_scheme"] == "ml-dsa-87"
+    assert sync_payload["signature_schema"] == "tenon.node-plugin-bundle.v2"
     signature = base64.b64decode(sync_payload["bundle_signature"])
+    assert len(signature) == 4627
     _SIGNER.private_key.public_key().verify(signature, canonical_bundle_signature_payload(
         plugin_id=str(sync_payload["plugin_id"]),
         version=str(sync_payload["version"]),
@@ -147,9 +149,15 @@ def test_production_falls_back_to_secret_key_when_no_key_configured(
 ) -> None:
     """生产环境未显式配置私钥时不再硬失败，而是回落到 SECRET_KEY 派生。
 
-    安装流程会生成 Ed25519 种子写入 data/config.json；本用例覆盖该配置缺失
+    安装流程会生成 ML-DSA-87 种子写入 data/config.json；本用例覆盖该配置缺失
     （例如老部署未重装）时的兜底路径，避免节点安装直接 RuntimeError。
     """
+    from src.apps.install.api.config_manager import InstallConfig
+
+    monkeypatch.setattr(
+        "src.apps.install.api.config_manager.read_config",
+        lambda *args, **kwargs: InstallConfig(),
+    )
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_KEY_ID", raising=False)
@@ -158,7 +166,7 @@ def test_production_falls_back_to_secret_key_when_no_key_configured(
     descriptor = signer.public_key_descriptor()
     key_id, _, public_b64 = descriptor.rpartition(":")
     assert key_id
-    assert len(base64.b64decode(public_b64)) == 32
+    assert len(base64.b64decode(public_b64)) == 2592
 
 
 def test_install_config_signing_key_takes_precedence_over_secret_key_derivation(

@@ -1,7 +1,7 @@
 """Docker 镜像仓库账户管理业务逻辑。
 
 提供仓库账户的 CRUD、验证、认证信息解析等功能。
-密码使用 Fernet 加密存储，仅在 Panel→Node 服务端通道中解密传递。
+密码使用 AES-256-GCM 对称加密存储，仅在 Panel→Node 服务端通道中解密传递。
 """
 from __future__ import annotations
 

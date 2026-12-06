@@ -12,7 +12,7 @@ import base64
 import secrets
 from typing import Any, Iterable
 
-from cryptography.fernet import Fernet
+from src.apps.node_manager.utils.nodeUtil import encrypt_node_token_secret
 from django.apps import apps
 from django.core.cache import cache
 from django.db import transaction
@@ -876,7 +876,7 @@ class AdminCLI:
             if tags_list:
                 NodeRepository.replace_tags(node, tags_list)
             init_node_alarm_setting(node)
-            ciphertext = _node_token_cipher().encrypt(token.encode("utf-8")).decode("utf-8")
+            ciphertext = encrypt_node_token_secret(token)
             NodeRepository.save_token_ciphertext(node, ciphertext)
             transaction.on_commit(lambda: cache.set(f"node_token_{node.uuid}", token, timeout=NODE_TOKEN_CACHE_TTL_SECONDS))
             transaction.on_commit(screenUtil.reset_cache)
@@ -993,7 +993,7 @@ class AdminCLI:
             node.token_hash = hashed_token
             node.token_salt = salt
             node.save(update_fields=["token_hash", "token_salt"])
-            ciphertext = _node_token_cipher().encrypt(token.encode("utf-8")).decode("utf-8")
+            ciphertext = encrypt_node_token_secret(token)
             NodeRepository.save_token_ciphertext(node, ciphertext)
             transaction.on_commit(lambda: cache.set(f"node_token_{node.uuid}", token, timeout=NODE_TOKEN_CACHE_TTL_SECONDS))
             transaction.on_commit(lambda: _write_cli_system_log("节点管理", f"管理员CLI重置节点Token: {node.name}"))
@@ -1019,13 +1019,6 @@ class AdminCLI:
             transaction.on_commit(lambda: cache.delete(f"{CACHE_PREFIX_NODE_CAPABILITIES}{node_uuid}"))
             transaction.on_commit(lambda: _write_cli_system_log("节点管理", f"管理员CLI删除节点: {node_name}"))
         return {"data": {"deleted": True, "uuid": node_uuid, "name": node_name}}
-
-
-def _node_token_cipher() -> Fernet:
-    from django.conf import settings
-
-    key_material = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(key_material))
 
 
 def execute_admin_command(*, resource: str, action: str, options: dict[str, Any]) -> dict[str, Any]:

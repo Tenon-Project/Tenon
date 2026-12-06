@@ -3,30 +3,36 @@ from __future__ import annotations
 import base64
 import hashlib
 
-from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 
+from src.apps.core.crypto.symmetric import CryptoSymmetricError, SymmetricCipher
 from src.apps.node_manager.models import Node, NodeSshCredential
 from src.apps.node_manager.services.node_installer.contracts import PlainSshCredential, SshCredentialInput
 
 
-def _credential_cipher() -> Fernet:
-    key_material = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(key_material))
+def _credential_cipher() -> tuple[SymmetricCipher, bytes]:
+    secret_bytes = settings.SECRET_KEY.encode("utf-8")
+    key_material = hashlib.sha256(secret_bytes).digest()
+    return (
+        SymmetricCipher(secret_bytes, domain="node_ssh_credential"),
+        base64.urlsafe_b64encode(key_material),
+    )
 
 
 def encrypt_text(value: str | None) -> str:
     if not value:
         return ""
-    return _credential_cipher().encrypt(str(value).encode("utf-8")).decode("utf-8")
+    cipher, _ = _credential_cipher()
+    return cipher.encrypt(str(value).encode("utf-8"))
 
 
 def decrypt_text(ciphertext: str | None) -> str:
     if not ciphertext:
         return ""
+    cipher, legacy_key = _credential_cipher()
     try:
-        return _credential_cipher().decrypt(str(ciphertext).encode("utf-8")).decode("utf-8")
-    except InvalidToken as exc:
+        return cipher.decrypt(str(ciphertext), legacy_fernet_key=legacy_key).decode("utf-8")
+    except CryptoSymmetricError as exc:
         raise ValueError("SSH 凭据密文无法解密") from exc
 
 

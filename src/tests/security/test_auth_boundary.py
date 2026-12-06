@@ -37,7 +37,7 @@ class AuthBoundaryTest(TestCase):
             "iat": past_time,
             "exp": past_time + 10,
         }
-        expired_token = pyjwt.encode(payload, settings.JWT_SECRET_KEY, algorithm="HS256")
+        expired_token = pyjwt.encode(payload, settings.JWT_SECRET_KEY, algorithm="HS512")
         with self.assertRaises(TokenExpired):
             verify_token(expired_token, token_type="access")
 

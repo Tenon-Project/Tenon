@@ -87,25 +87,32 @@ _SENSITIVE_CONFIG_FIELDS = {
     'security': ('bundle_signing_private_key',),
 }
 _ENCRYPTED_VALUE_MARKER = '__tenon_install_encrypted__'
+_LEGACY_ENCRYPTED_VALUE_MARKERS = ('__tenon_install_encrypted__', '__server_manager_install_encrypted__')
 
 
 def _decrypt_config_payload(payload):
     """就地解密安装配置载荷中的敏感字段。"""
     if not isinstance(payload, dict):
         return {}
-    cipher = _config_cipher(payload)
-    if cipher is None:
+    cipher_ctx = _config_cipher(payload)
+    if cipher_ctx is None:
         return payload
+    cipher, legacy_fernet_key = cipher_ctx
     for section, fields in _SENSITIVE_CONFIG_FIELDS.items():
         section_payload = payload.get(section)
         if not isinstance(section_payload, dict):
             continue
         for field in fields:
             value = section_payload.get(field)
-            if not isinstance(value, dict) or value.get(_ENCRYPTED_VALUE_MARKER) is None:
+            if not isinstance(value, dict) or not any(
+                value.get(marker) is not None for marker in _LEGACY_ENCRYPTED_VALUE_MARKERS
+            ):
                 continue
             try:
-                section_payload[field] = cipher.decrypt(str(value.get('value') or '').encode('utf-8')).decode('utf-8')
+                section_payload[field] = cipher.decrypt(
+                    str(value.get('value') or ''),
+                    legacy_fernet_key=legacy_fernet_key,
+                ).decode('utf-8')
             except Exception:
                 section_payload[field] = ''
     return payload
@@ -115,7 +122,7 @@ def _config_cipher(payload):
     """按自举根密钥构造配置解密器；密钥缺失时回落到 SECRET_KEY 派生。"""
     from base64 import urlsafe_b64decode, urlsafe_b64encode
     from hashlib import sha256
-    from cryptography.fernet import Fernet
+    from src.apps.core.crypto.symmetric import SymmetricCipher
 
     security = payload.get('security') if isinstance(payload, dict) else None
     encoded = security.get('config_encryption_key') if isinstance(security, dict) else None
@@ -123,7 +130,10 @@ def _config_cipher(payload):
         try:
             decoded = urlsafe_b64decode(encoded.strip().encode('ascii'))
             if len(decoded) == 32:
-                return Fernet(urlsafe_b64encode(decoded))
+                return (
+                    SymmetricCipher(decoded, domain='install_config'),
+                    urlsafe_b64encode(decoded),
+                )
         except (ValueError, TypeError):
             pass
     # 早期部署没有根密钥：回落到当时用来加密的 SECRET_KEY。
@@ -135,7 +145,11 @@ def _config_cipher(payload):
     )
     if not isinstance(raw_secret, str) or not raw_secret:
         return None
-    return Fernet(urlsafe_b64encode(sha256(raw_secret.encode('utf-8')).digest()))
+    secret_bytes = raw_secret.encode('utf-8')
+    return (
+        SymmetricCipher(secret_bytes, domain='install_config'),
+        urlsafe_b64encode(sha256(secret_bytes).digest()),
+    )
 
 
 _install_config = _get_config()

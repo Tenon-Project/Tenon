@@ -9,7 +9,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
-from cryptography.fernet import Fernet, InvalidToken
+from src.apps.core.crypto.symmetric import CryptoSymmetricError, SymmetricCipher
 
 from src.apps.node_manager.entity.alarm_setting import (
     AlarmSetting,
@@ -51,9 +51,23 @@ def _has_global_node_access(user: User) -> bool:
         return False
 
 
-def _node_token_cipher() -> Fernet:
-    key_material = hashlib.sha256(settings.SECRET_KEY.encode('utf-8')).digest()
-    return Fernet(base64.urlsafe_b64encode(key_material))
+def _node_token_cipher() -> tuple[SymmetricCipher, bytes]:
+    secret_bytes = settings.SECRET_KEY.encode("utf-8")
+    key_material = hashlib.sha256(secret_bytes).digest()
+    return (
+        SymmetricCipher(secret_bytes, domain="node_token"),
+        base64.urlsafe_b64encode(key_material),
+    )
+
+
+def encrypt_node_token_secret(token: str) -> str:
+    cipher, _ = _node_token_cipher()
+    return cipher.encrypt(token.encode("utf-8"))
+
+
+def decrypt_node_token_secret(ciphertext: str) -> str:
+    cipher, legacy_key = _node_token_cipher()
+    return cipher.decrypt(ciphertext, legacy_fernet_key=legacy_key).decode("utf-8")
 
 
 def save_node_token_secret(node: Node, token: str):
@@ -63,7 +77,7 @@ def save_node_token_secret(node: Node, token: str):
     """
     if not isinstance(node, Node) or not token:
         return
-    node.token_ciphertext = _node_token_cipher().encrypt(token.encode('utf-8')).decode('utf-8')
+    node.token_ciphertext = encrypt_node_token_secret(token)
     node.save(update_fields=['token_ciphertext'])
     node_uuid = str(node.uuid)
     transaction.on_commit(
@@ -84,10 +98,10 @@ def get_node_token_secret(node: Node) -> str | None:
     if not node.token_ciphertext:
         return None
     try:
-        token = _node_token_cipher().decrypt(node.token_ciphertext.encode('utf-8')).decode('utf-8')
+        token = decrypt_node_token_secret(node.token_ciphertext)
         cache.set(f"node_token_{node.uuid}", token, timeout=NODE_TOKEN_CACHE_TTL_SECONDS)
         return token
-    except InvalidToken:
+    except CryptoSymmetricError:
         Log.error(f"节点{node.name}({node.uuid})Token密文校验失败")
         return None
 

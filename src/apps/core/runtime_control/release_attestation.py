@@ -9,15 +9,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PublicKey
 
 
-DOMAIN = b"TENON_RUNTIME_RELEASE_V1\0"
+DOMAIN = b"TENON_RUNTIME_RELEASE_V2\0"
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}$")
 _KEY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SEMVER = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-_SIGNATURE = re.compile(r"^[A-Za-z0-9_-]{86}$")
+_SIGNATURE = re.compile(r"^[A-Za-z0-9_-]{6170}$")
 _ARCHITECTURES = {
     "x86_64", "amd64", "arm64", "aarch64", "loongarch64", "loong64",
 }
@@ -73,7 +73,7 @@ def _integer(value: object, field: str, *, minimum: int = 0) -> int:
 
 def load_runtime_release_public_keys(
     path: str | Path,
-) -> dict[str, Ed25519PublicKey]:
+) -> dict[str, MLDSA87PublicKey]:
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -85,7 +85,7 @@ def load_runtime_release_public_keys(
     entries = payload["keys"]
     if not isinstance(entries, list) or not entries:
         raise ValueError("release public key file contains no keys")
-    public_keys: dict[str, Ed25519PublicKey] = {}
+    public_keys: dict[str, MLDSA87PublicKey] = {}
     for entry in entries:
         if not isinstance(entry, Mapping) or set(entry) != _KEY_ENTRY_FIELDS:
             raise ValueError("release public key entry fields are invalid")
@@ -97,7 +97,7 @@ def load_runtime_release_public_keys(
         encoded = str(entry["public_key_base64"] or "")
         try:
             raw = base64.b64decode(encoded, validate=True)
-            public_key = Ed25519PublicKey.from_public_bytes(raw)
+            public_key = MLDSA87PublicKey.from_public_bytes(raw)
         except (TypeError, ValueError) as error:
             raise ValueError("release public key encoding is invalid") from error
         public_keys[key_id] = public_key
@@ -122,17 +122,17 @@ def default_runtime_release_verifier() -> "RuntimeReleaseVerifier":
 class RuntimeReleaseVerifier:
     def __init__(
         self,
-        public_keys: Mapping[str, Ed25519PublicKey],
+        public_keys: Mapping[str, MLDSA87PublicKey],
         *,
         now: Callable[[], datetime] | None = None,
         max_age_seconds: int = 7 * 24 * 3600,
     ) -> None:
         if not isinstance(public_keys, Mapping) or not public_keys:
             raise ValueError("release public key ring is empty")
-        copied: dict[str, Ed25519PublicKey] = {}
+        copied: dict[str, MLDSA87PublicKey] = {}
         for key_id, public_key in public_keys.items():
             if not _KEY_ID.fullmatch(str(key_id)) or not isinstance(
-                public_key, Ed25519PublicKey
+                public_key, MLDSA87PublicKey
             ):
                 raise ValueError("release public key entry is invalid")
             copied[str(key_id)] = public_key
@@ -171,7 +171,7 @@ class RuntimeReleaseVerifier:
         except InvalidSignature as error:
             raise ValueError("release signature is invalid") from error
 
-        if data["schema_version"] != 1:
+        if data["schema_version"] != 2:
             raise ValueError("release attestation schema version is invalid")
         now = self._now()
         if not isinstance(now, datetime) or now.tzinfo is None:

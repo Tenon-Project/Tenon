@@ -71,5 +71,5 @@ def get_ws_signing_key(request: HttpRequest):
 
     return api_success(data={
         "key": signing_key,
-        "algorithm": "hmac-sha256",
+        "algorithm": "hmac-sha512",
     })

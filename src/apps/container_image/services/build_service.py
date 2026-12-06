@@ -431,7 +431,9 @@ def _run_command(
 
 
 def _hash_push_password(password: str, salt: str) -> str:
-    return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000).hex()
+    import hmac
+
+    return hmac.new(salt.encode('utf-8'), password.encode('utf-8'), hashlib.sha512).hexdigest()
 
 
 def _issue_build_push_session(task: ContainerImageBuildTask, timeout_seconds: int) -> tuple[ContainerImagePushSession, str]:

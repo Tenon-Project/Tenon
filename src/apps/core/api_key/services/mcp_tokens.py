@@ -4,9 +4,9 @@ token 是 **MCP 通道专用**：claims 带 ``type=mcp`` 与 ``client_id`` 铸�
 任何 Web 会话 / 节点 / 下载票据路径都不接受 MCP token；反过来 MCP 端点
 也不接受 ``type=access`` 的登录 token。为了在数据库层实现双重隔离：
 
-- 签发：复用 JWT_SECRET_KEY（项目的唯一 HS256 密钥）——不引入第二套秘密；
+- 签发：复用 JWT_SECRET_KEY（项目的唯一 HS512 密钥）——不引入第二套秘密；
   MCP 的防串用依靠 ``type`` 与 ``client_id`` 两个 mandatory 字段。
-- 校验：``jwt.decode`` 时 ``algorithms`` 白名单固定 HS256；``type`` 不是
+- 校验：``jwt.decode`` 时 ``algorithms`` 白名单固定 HS512；``type`` 不是
   ``mcp``、缺 ``client_id``/``sub``/``scope`` 一律拒绝；jti 先查黑名单
   （step-up token 的"一次性/吊销"语义由 grant 侧承载，token 本身的 jti
   黑名单只用于显式吊销）。
@@ -138,7 +138,7 @@ def issue_token(
     jti: str | None = None,
     key_version: int | None = None,
 ) -> str:
-    """签发一个 MCP access token（HS256 JWT）。
+    """签发一个 MCP access token（HS512 JWT）。
 
     ``key_version`` 铸入 ``kver`` 声明——凭据版本（``ApiKey.version``）在
     轮换/吊销时递增，``parse_token`` 逐请求对账：版本不符的存量 token

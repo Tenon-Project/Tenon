@@ -185,7 +185,8 @@ if [ -r "$tls_certificate" ] && [ -r "$tls_private_key" ]; then
         printf '%s\n' 'listen 127.0.0.1:9443 ssl;'
         printf 'ssl_certificate %s;\n' "$tls_certificate"
         printf 'ssl_certificate_key %s;\n' "$tls_private_key"
-        printf '%s\n' 'ssl_protocols TLSv1.2 TLSv1.3;'
+        printf '%s\n' 'ssl_protocols TLSv1.3;'
+        printf '%s\n' 'ssl_ecdh_curve SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp384r1;'
     } > "$tls_listen_tmp"
 elif [ -e "$tls_certificate" ] || [ -e "$tls_private_key" ]; then
     printf 'nginx startup: both Panel TLS certificate and private key are required\n' >&2

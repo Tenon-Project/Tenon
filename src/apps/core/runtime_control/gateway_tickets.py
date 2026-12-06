@@ -1,4 +1,4 @@
-"""Generic Ed25519 signer for short-lived Runtime capability tokens."""
+"""Generic ML-DSA-87 signer for short-lived Runtime capability tokens."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import base64
 import json
 from collections.abc import Mapping
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 
 
-RUNTIME_TICKET_VERSION = "wrt1"
-RUNTIME_TICKET_DOMAIN_SEPARATOR = b"tenon.runtime.ticket.v1\x00"
+RUNTIME_TICKET_VERSION = "wrt2"
+RUNTIME_TICKET_DOMAIN_SEPARATOR = b"tenon.runtime.ticket.v2\x00"
 RUNTIME_TICKET_MAX_PAYLOAD_BYTES = 4096
 
 
@@ -55,9 +55,9 @@ def ticket_signing_input(key_id: str, encoded_payload: str) -> bytes:
 class GatewayTicketIssuer:
     """Sign an already validated Runtime claim mapping without domain knowledge."""
 
-    def __init__(self, key_id: str, private_key: Ed25519PrivateKey) -> None:
-        if not isinstance(private_key, Ed25519PrivateKey):
-            raise TypeError("private_key must be an Ed25519PrivateKey")
+    def __init__(self, key_id: str, private_key: MLDSA87PrivateKey) -> None:
+        if not isinstance(private_key, MLDSA87PrivateKey):
+            raise TypeError("private_key must be an MLDSA87PrivateKey")
         ticket_signing_input(key_id, "e30")
         self._key_id = key_id
         self._private_key = private_key

@@ -287,7 +287,7 @@ class PermissionEnforcementTest(TestCase):
             "iat": time.time() - 7200,
             "exp": time.time() - 3600,
         }
-        expired_token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm="HS256")
+        expired_token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm="HS512")
 
         resp = self.client.get(
             "/api/nodes/",

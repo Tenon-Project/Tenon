@@ -9,7 +9,12 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from .pki import (
+    is_allowed_runtime_pki_private_key,
+    is_allowed_runtime_pki_public_key,
+    public_keys_equal,
+    signing_hash_algorithm,
+)
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from django.db import transaction
 
@@ -400,7 +405,7 @@ class RuntimeEnrollmentService:
             csr = x509.load_pem_x509_csr(csr_pem.encode("ascii"))
         except (UnicodeEncodeError, ValueError) as error:
             raise ValueError("Runtime Agent CSR is invalid") from error
-        if not csr.is_signature_valid or not isinstance(csr.public_key(), type(Ed25519PrivateKey.generate().public_key())):
+        if not csr.is_signature_valid or not is_allowed_runtime_pki_public_key(csr.public_key()):
             raise ValueError("Runtime Agent CSR signature or key is invalid")
         expected_cn = f"runtime-agent-{host.id}"
         if csr.subject != x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, expected_cn)]):
@@ -428,9 +433,9 @@ class RuntimeEnrollmentService:
             _regular_file(self._ca_private_key_file, maximum=64 * 1024),
             password=None,
         )
-        if not isinstance(ca_key, Ed25519PrivateKey):
+        if not is_allowed_runtime_pki_private_key(ca_key):
             raise ValueError("Runtime CA private key type is invalid")
-        if ca_key.public_key().public_bytes_raw() != ca_certificate.public_key().public_bytes_raw():
+        if not public_keys_equal(ca_key.public_key(), ca_certificate.public_key()):
             raise ValueError("Runtime CA certificate and key differ")
         constraints = ca_certificate.extensions.get_extension_for_class(
             x509.BasicConstraints
@@ -472,7 +477,7 @@ class RuntimeEnrollmentService:
                 x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]),
                 critical=False,
             )
-            .sign(ca_key, algorithm=None)
+            .sign(ca_key, algorithm=signing_hash_algorithm(ca_key))
         )
         return certificate, ca_certificate
 

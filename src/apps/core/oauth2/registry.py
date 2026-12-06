@@ -640,9 +640,9 @@ class OAuth2Registry:
 
     @staticmethod
     def _hash_password(password: str):
-        salt = secrets.token_hex(32)
-        hashed_password = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000)
-        return hashed_password, salt
+        from src.util.passwordUtils import encrypt_password
+
+        return encrypt_password(password)
 
     @staticmethod
     def _assign_user_role(user: User, role) -> None:

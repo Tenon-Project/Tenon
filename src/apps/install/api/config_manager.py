@@ -11,13 +11,15 @@ from types import MappingProxyType
 from typing import Any, Mapping
 from urllib.parse import quote, unquote, urlparse
 
-from cryptography.fernet import Fernet, InvalidToken
+from src.apps.core.crypto.symmetric import CryptoSymmetricError, SymmetricCipher
 from django.conf import settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 CONFIG_FILE = PROJECT_ROOT / 'data' / 'config.json'
 ENCRYPTED_VALUE_MARKER = "__tenon_install_encrypted__"
-ENCRYPTED_VALUE_VERSION = "fernet:v1"
+LEGACY_ENCRYPTED_VALUE_MARKERS = ("__tenon_install_encrypted__", "__server_manager_install_encrypted__")
+ENCRYPTED_VALUE_VERSION = "aead:v2"
+SUPPORTED_ENCRYPTED_VALUE_VERSIONS = frozenset({"aead:v2", "fernet:v1"})
 # 配置自举根密钥字段：独立于 django_secret_key 生成，用于加解密其余敏感字段。
 BOOTSTRAP_KEY_FIELD = "config_encryption_key"
 SENSITIVE_CONFIG_FIELDS = MappingProxyType({
@@ -268,24 +270,38 @@ def _read_config_payload() -> dict[str, Any]:
     return {}
 
 
-def _install_config_cipher(bootstrap_key: bytes | None = None) -> Fernet:
-    """返回配置加密器。
+def _install_config_cipher(bootstrap_key: bytes | None = None) -> tuple[SymmetricCipher, bytes]:
+    """返回配置加密器及旧版 Fernet 只读兼容密钥。
 
     密钥优先取安装时生成并持久化的 ``security.config_encryption_key``（自举
     根密钥），仅在它缺失时才回落到 ``SECRET_KEY`` 派生。自举根密钥不参与
     ``django_secret_key`` 的生成，因此不会在重装/轮换后失效；早期部署没有该
     字段时仍可解密旧配置。
 
-    :param bootstrap_key: 调用方已解析出的根密钥材料；写入新配置时必须显式传入，
-        否则会因为读到的还是磁盘上的旧值而产生"加密用一把密钥、解密用另一把"。
+    :param bootstrap_key: 调用方已解析出的根密钥材料（32 字节原始密钥或其
+        urlsafe-base64 编码）；写入新配置时必须显式传入。
     """
     if bootstrap_key:
-        return Fernet(bootstrap_key)
+        raw = bootstrap_key
+        if len(raw) != 32:
+            raw = base64.urlsafe_b64decode(raw)
+        return (
+            SymmetricCipher(raw, domain="install_config"),
+            base64.urlsafe_b64encode(raw),
+        )
     resolved = _bootstrap_key_material()
     if resolved:
-        return Fernet(resolved)
-    key_material = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(key_material))
+        raw = base64.urlsafe_b64decode(resolved)
+        return (
+            SymmetricCipher(raw, domain="install_config"),
+            resolved,
+        )
+    secret_bytes = settings.SECRET_KEY.encode("utf-8")
+    key_material = hashlib.sha256(secret_bytes).digest()
+    return (
+        SymmetricCipher(secret_bytes, domain="install_config"),
+        base64.urlsafe_b64encode(key_material),
+    )
 
 
 def _bootstrap_key_material(encoded_key: str | None = None) -> bytes:
@@ -308,9 +324,9 @@ def generate_config_encryption_key() -> str:
 
 
 def generate_bundle_signing_private_key() -> str:
-    """生成节点插件 bundle 的 Ed25519 发布私钥种子。
+    """生成节点插件 bundle 的 ML-DSA-87 发布私钥种子。
 
-    返回 32 字节种子的 base64 文本，与
+    返回 32 字节 FIPS 204 种子的 base64 文本，与
     ``apps.plugin.core.node_bundle_signing.NodePluginBundleSigner._load_private_key``
     的 base64 分支格式一致，安装流程写入 ``data/config.json`` 的 security 节后
     由签名器在运行时读取。
@@ -320,13 +336,19 @@ def generate_bundle_signing_private_key() -> str:
 
 
 def _is_encrypted_value(value: Any) -> bool:
-    return isinstance(value, Mapping) and value.get(ENCRYPTED_VALUE_MARKER) == ENCRYPTED_VALUE_VERSION
+    if not isinstance(value, Mapping):
+        return False
+    return any(
+        value.get(marker) in SUPPORTED_ENCRYPTED_VALUE_VERSIONS
+        for marker in LEGACY_ENCRYPTED_VALUE_MARKERS
+    )
 
 
 def encrypt_config_secret(value: Any, bootstrap_key: bytes | None = None) -> Any:
     if value in (None, "") or _is_encrypted_value(value):
         return value
-    encrypted = _install_config_cipher(bootstrap_key).encrypt(str(value).encode("utf-8")).decode("utf-8")
+    cipher, _ = _install_config_cipher(bootstrap_key)
+    encrypted = cipher.encrypt(str(value).encode("utf-8"))
     return {
         ENCRYPTED_VALUE_MARKER: ENCRYPTED_VALUE_VERSION,
         "value": encrypted,
@@ -336,9 +358,13 @@ def encrypt_config_secret(value: Any, bootstrap_key: bytes | None = None) -> Any
 def decrypt_config_secret(value: Any) -> Any:
     if not _is_encrypted_value(value):
         return value
+    cipher, legacy_key = _install_config_cipher()
     try:
-        return _install_config_cipher().decrypt(str(value.get("value") or "").encode("utf-8")).decode("utf-8")
-    except (InvalidToken, TypeError, ValueError):
+        return cipher.decrypt(
+            str(value.get("value") or ""),
+            legacy_fernet_key=legacy_key,
+        ).decode("utf-8")
+    except (CryptoSymmetricError, TypeError, ValueError):
         return ""
 
 

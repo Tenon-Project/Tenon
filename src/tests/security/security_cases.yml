@@ -1911,3 +1911,41 @@ mappings:
       - node_agent/services/system_storage/contracts.py:StorageOperation.parse
     attack_types: [injection, validation, privilege_escalation]
     matrix_refs: [node_storage.platform_parity]
+
+  # Post-quantum cryptography and cryptographic agility baseline
+
+  - test_id: tests.security.test_pqc_phase1_symmetric_and_auth
+    surfaces: [api, crypto, auth, storage]
+    entrypoints:
+      - apps/core/crypto/symmetric.py:SymmetricCipher
+      - util/passwordUtils.py:encrypt_password
+      - util/jwtUtils.py:JWT_ALGORITHM
+      - apps/command_tool/management/commands/migrate_crypto_secrets.py:Command
+    attack_types: [weak_crypto, downgrade, forgery, configuration_error]
+    matrix_refs: [pqc.cryptographic_baseline]
+
+  - test_id: tests.security.test_pqc_phase2_password_kem
+    surfaces: [api, auth, crypto, frontend]
+    entrypoints:
+      - apps/core/crypto/password_kem.py:decrypt_password_envelope
+      - util/password_transport.py:decrypt_password_from_transport
+    attack_types: [weak_crypto, downgrade, replay, forgery]
+    matrix_refs: [pqc.cryptographic_baseline]
+
+  - test_id: tests.security.test_pqc_phase3_panel_node
+    surfaces: [plugin, node, ws, crypto]
+    entrypoints:
+      - apps/plugin/core/node_bundle_signing.py:NodePluginBundleSigner
+      - util/signUtil.py:verify_ws_message
+      - apps/auth/api/auth/node_auth.py:NodeAuthView
+    attack_types: [signature_forgery, downgrade, replay, weak_crypto]
+    matrix_refs: [pqc.cryptographic_baseline, plugin_node_supply_chain.ed25519_mtls]
+
+  - test_id: tests.security.test_pqc_phase4_runtime_control
+    surfaces: [runtime, crypto, mtls]
+    entrypoints:
+      - apps/core/runtime_control/gateway_tickets.py:GatewayTicketIssuer
+      - apps/core/runtime_control/release_attestation.py:RuntimeReleaseVerifier
+      - apps/core/runtime_control/pki.py:verify_x509_certificate_signature
+    attack_types: [signature_forgery, downgrade, weak_crypto, mtls_bypass]
+    matrix_refs: [pqc.cryptographic_baseline]

@@ -34,7 +34,7 @@ class UserCreateSerializer(serializers.Serializer):
     email = serializers.EmailField(required=False, allow_blank=True, allow_null=True, default="", help_text="新用户邮箱")
     phone = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", max_length=32, validators=[_validate_phone_field], help_text="新用户手机号")
     password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="新用户密码")
-    encrypted_password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="RSA 加密后的新用户密码")
+    encrypted_password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="ML-KEM-1024 加密后的新用户密码")
     disable = serializers.BooleanField(required=False, allow_null=True, default=False, help_text="是否禁用新用户")
     groupIds = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
@@ -51,7 +51,7 @@ class UserUpdateDataSerializer(serializers.Serializer):
     email = serializers.EmailField(required=False, allow_blank=True, allow_null=True, help_text="更新后的邮箱")
     phone = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=32, validators=[_validate_phone_field], help_text="更新后的手机号")
     password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="更新后的密码")
-    encrypted_password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="RSA 加密后的更新密码")
+    encrypted_password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="ML-KEM-1024 加密后的更新密码")
     groupIds = serializers.ListField(
         child=serializers.IntegerField(min_value=1),
         required=False,
@@ -92,8 +92,8 @@ class CurrentUserUpdateSerializer(serializers.Serializer):
 class CurrentUserPasswordDataSerializer(serializers.Serializer):
     oldPassword = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="当前用户旧密码")
     newPassword = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="当前用户新密码")
-    oldEncryptedPassword = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="RSA 加密后的当前用户旧密码")
-    newEncryptedPassword = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="RSA 加密后的当前用户新密码")
+    oldEncryptedPassword = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="ML-KEM-1024 加密后的当前用户旧密码")
+    newEncryptedPassword = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="ML-KEM-1024 加密后的当前用户新密码")
     code = serializers.CharField(required=False, allow_blank=True, help_text="修改密码二次验证凭证")
 
 

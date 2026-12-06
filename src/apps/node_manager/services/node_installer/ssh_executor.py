@@ -144,6 +144,17 @@ class SshExecutor:
     def _connect_paramiko(self, credential: PlainSshCredential, allow_unknown_host: bool) -> SshSession:
         import paramiko
 
+        disabled_algorithms = {
+            "kex": [
+                "diffie-hellman-group1-sha1",
+                "diffie-hellman-group14-sha1",
+                "diffie-hellman-group-exchange-sha1",
+            ],
+            "pubkeys": ["ssh-dss", "ssh-rsa"],
+            "keys": ["ssh-dss", "ssh-rsa"],
+            "macs": ["hmac-md5", "hmac-md5-96", "hmac-sha1", "hmac-sha1-96"],
+            "ciphers": ["3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc"],
+        }
         client = paramiko.SSHClient()
         if allow_unknown_host:
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -155,16 +166,28 @@ class SshExecutor:
             "port": int(credential.port or 22),
             "username": credential.username,
             "timeout": 20,
+            "disabled_algorithms": disabled_algorithms,
         }
         if credential.auth_method == int(NodeSshCredential.AuthMethod.PASSWORD):
             kwargs["password"] = credential.password
         else:
             import io
 
-            kwargs["pkey"] = paramiko.RSAKey.from_private_key(
-                io.StringIO(credential.private_key),
-                password=credential.passphrase or None,
-            )
+            passphrase = credential.passphrase or None
+            loaded_key = None
+            last_error: Exception | None = None
+            for key_cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+                try:
+                    loaded_key = key_cls.from_private_key(
+                        io.StringIO(credential.private_key),
+                        password=passphrase,
+                    )
+                    break
+                except Exception as exc:
+                    last_error = exc
+            if loaded_key is None:
+                raise last_error or ValueError("无法解析 SSH 私钥")
+            kwargs["pkey"] = loaded_key
         client.connect(**kwargs)
         return SshSession(_ParamikoConn(client))
 

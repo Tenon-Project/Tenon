@@ -163,7 +163,7 @@ class node_control(AsyncBaseConsumer):
         )
         await self.send_action("security:signing_session", {
             "token": self.__ws_signing_token,
-            "algorithm": "hmac-sha256",
+            "algorithm": "hmac-sha512",
             "expires_in": WS_SIGNING_KEY_TTL_SECONDS,
         })
 

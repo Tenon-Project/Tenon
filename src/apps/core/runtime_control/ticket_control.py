@@ -27,16 +27,16 @@ def load_ticket_private_key(path: str | Path):
     candidate = Path(path)
     if not candidate.is_file() or candidate.is_symlink():
         raise ValueError("Runtime ticket private key must be a regular file")
-    if candidate.stat().st_size > 16 * 1024:
+    if candidate.stat().st_size > 32 * 1024:
         raise ValueError("Runtime ticket private key exceeds the hard size limit")
     try:
         key = load_pem_private_key(candidate.read_bytes(), password=None)
     except (TypeError, ValueError) as error:
         raise ValueError("Runtime ticket private key is invalid") from error
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 
-    if not isinstance(key, Ed25519PrivateKey):
-        raise ValueError("Runtime ticket private key must be Ed25519")
+    if not isinstance(key, MLDSA87PrivateKey):
+        raise ValueError("Runtime ticket private key must be ML-DSA-87")
     return key
 
 

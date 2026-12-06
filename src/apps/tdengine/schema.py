@@ -321,7 +321,7 @@ def per_process_gpu_subtable_name(
     uuid_safe = _safe_identifier(str(node_uuid).replace('-', '_'), 48)
     accelerator_safe = _safe_identifier(accelerator_id, 40)
     raw = f"{node_uuid}:{accelerator_id}:{int(pid)}:{int(process_start_time_ns)}"
-    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha1(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
     return (
         f"{TD_SUBTABLE_NODE_ACCELERATOR_PROCESS}_"
         f"{uuid_safe}_{accelerator_safe}_{int(pid)}_{digest}"
@@ -363,7 +363,7 @@ def plugin_metric_subtable_name(
     """返回由通用插件指标标签派生的稳定子表名。"""
     plugin_safe = _safe_identifier(plugin_id, 32)
     raw = f'{plugin_id}:{project_id}:{stream}:{entity_id}'
-    digest = hashlib.sha1(raw.encode('utf-8')).hexdigest()[:16]
+    digest = hashlib.sha1(raw.encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
     return f'{TD_SUBTABLE_PLUGIN_METRIC}_samples_{plugin_safe}_{digest}'
 
 

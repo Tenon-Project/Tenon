@@ -10,7 +10,7 @@ from src.util.logger import Log
 from src.util.cache_keys import CACHE_PREFIX_JWT_BLACKLIST
 
 JWT_SECRET = settings.JWT_SECRET_KEY
-JWT_ALGORITHM = 'HS256'
+JWT_ALGORITHM = 'HS512'
 JWT_ACCESS_EXPIRE = 60 * 60 * 2
 JWT_REFRESH_EXPIRE = 60 * 60 * 24 * 7
 

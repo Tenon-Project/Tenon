@@ -1,7 +1,7 @@
 """密码请求体传输契约。
 
-浏览器端在非本机开发入口必须使用 RSA-OAEP 密文。这里集中处理解密及
-受限的兼容明文，避免每个用户管理端点各自遗漏传输边界。
+浏览器端在非本机开发入口必须使用 ML-KEM-1024 + AES-256-GCM (pqc1) 密文。这里集中处理
+解密及受限的兼容明文，避免每个用户管理端点各自遗漏传输边界。
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Mapping, Any
 from django.conf import settings
 from django.http import HttpRequest
 
-from src.util.rsaUtils import decrypt_password
+from src.apps.core.crypto.password_kem import decrypt_password_envelope
 
 
 class PasswordTransportError(ValueError):
@@ -47,7 +47,7 @@ def read_transport_password(
         raise PasswordTransportError("ambiguous_password_transport")
     if encrypted:
         try:
-            return decrypt_password(encrypted)
+            return decrypt_password_envelope(encrypted)
         except Exception as exc:
             raise PasswordTransportError("password_decrypt_failed") from exc
     if plaintext:

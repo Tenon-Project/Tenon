@@ -1,4 +1,4 @@
-"""节点插件 bundle 的 Ed25519 发布签名。"""
+"""节点插件 bundle 的 ML-DSA-87 发布签名。"""
 from __future__ import annotations
 
 import base64
@@ -11,12 +11,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
-BUNDLE_SIGNATURE_SCHEMA = "tenon.node-plugin-bundle.v1"
-BUNDLE_SIGNATURE_SCHEME = "ed25519"
+BUNDLE_SIGNATURE_SCHEMA = "tenon.node-plugin-bundle.v2"
+BUNDLE_SIGNATURE_SCHEME = "ml-dsa-87"
 MAX_SIGNATURE_LIFETIME_SECONDS = 24 * 60 * 60
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
@@ -56,7 +57,7 @@ def canonical_bundle_signature_payload(
 class NodePluginBundleSigner:
     """持有 Panel 发布私钥并生成可轮换签名。"""
 
-    private_key: Ed25519PrivateKey
+    private_key: MLDSA87PrivateKey
     key_id: str
 
     @classmethod
@@ -64,8 +65,8 @@ class NodePluginBundleSigner:
         """加载发布私钥。
 
         优先级：显式环境变量 → 私钥文件 → 安装流程写入的 ``data/config.json``
-        → Django SECRET_KEY 派生兜底。安装流程会在 security 节生成并加密持久化
-        Ed25519 种子，因此生产环境无需额外注入环境变量即可完成节点安装。
+        → Django SECRET_KEY HKDF-SHA384 派生兜底。安装流程会在 security 节生成并加密持久化
+        32 字节 ML-DSA-87 种子，因此生产环境无需额外注入环境变量即可完成节点安装。
         """
         configured_key = str(os.environ.get("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY") or "").strip()
         key_file = str(os.environ.get("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE") or "").strip()
@@ -82,11 +83,13 @@ class NodePluginBundleSigner:
             else:
                 from django.conf import settings
 
-                seed = hashlib.sha256(
-                    b"tenon/node-plugin-bundle/ed25519/v1\x00"
-                    + settings.SECRET_KEY.encode("utf-8")
-                ).digest()
-                private_key = Ed25519PrivateKey.from_private_bytes(seed)
+                seed = HKDF(
+                    algorithm=hashes.SHA384(),
+                    length=32,
+                    salt=b"tenon/node-plugin-bundle/ml-dsa-87/v2",
+                    info=b"bundle-signing-seed",
+                ).derive(settings.SECRET_KEY.encode("utf-8"))
+                private_key = MLDSA87PrivateKey.from_seed_bytes(seed)
         requested_key_id = str(os.environ.get("PLUGIN_BUNDLE_SIGNING_KEY_ID") or "").strip()
         key_id = requested_key_id or cls._derived_key_id(private_key)
         if not _KEY_ID_RE.fullmatch(key_id):
@@ -123,10 +126,10 @@ class NodePluginBundleSigner:
 
     @classmethod
     def from_seed(cls, seed: bytes, *, key_id: str = "") -> "NodePluginBundleSigner":
-        """从 32 字节种子构建签名器，供测试和密钥管理适配器使用。"""
+        """从 32 字节种子构建 ML-DSA-87 签名器，供测试和密钥管理适配器使用。"""
         if len(seed) != 32:
-            raise ValueError("Ed25519 seed 必须是 32 字节")
-        private_key = Ed25519PrivateKey.from_private_bytes(seed)
+            raise ValueError("ML-DSA-87 seed 必须是 32 字节")
+        private_key = MLDSA87PrivateKey.from_seed_bytes(seed)
         resolved_key_id = key_id or cls._derived_key_id(private_key)
         if not _KEY_ID_RE.fullmatch(resolved_key_id):
             raise ValueError("插件 bundle signing key id 非法")
@@ -172,31 +175,28 @@ class NodePluginBundleSigner:
 
     def public_key_descriptor(self) -> str:
         """返回可写入节点信任配置的 ``key_id:base64`` 描述。"""
-        public_bytes = self.private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
+        public_bytes = self.private_key.public_key().public_bytes_raw()
         return f"{self.key_id}:{base64.b64encode(public_bytes).decode('ascii')}"
 
     @staticmethod
-    def _load_private_key(raw_value: bytes) -> Ed25519PrivateKey:
-        """加载 PEM 或 base64 编码的 Ed25519 私钥。"""
+    def _load_private_key(raw_value: bytes) -> MLDSA87PrivateKey:
+        """加载 PEM 或 base64 编码的 32 字节 ML-DSA-87 私钥种子。"""
         value = raw_value.strip()
         if value.startswith(b"-----BEGIN"):
             loaded = serialization.load_pem_private_key(value, password=None)
-            if not isinstance(loaded, Ed25519PrivateKey):
-                raise RuntimeError("插件 bundle 私钥必须是 Ed25519")
+            if not isinstance(loaded, MLDSA87PrivateKey):
+                raise RuntimeError("插件 bundle 私钥必须是 ML-DSA-87")
             return loaded
         try:
             seed = base64.b64decode(value, validate=True)
         except ValueError as exc:
             raise RuntimeError("插件 bundle 私钥必须是 PEM 或 base64") from exc
         if len(seed) != 32:
-            raise RuntimeError("插件 bundle Ed25519 私钥种子必须是 32 字节")
-        return Ed25519PrivateKey.from_private_bytes(seed)
+            raise RuntimeError("插件 bundle ML-DSA-87 私钥种子必须是 32 字节")
+        return MLDSA87PrivateKey.from_seed_bytes(seed)
 
     @classmethod
-    def _load_private_key_file(cls, path_value: str) -> Ed25519PrivateKey:
+    def _load_private_key_file(cls, path_value: str) -> MLDSA87PrivateKey:
         """从权限收紧的普通文件加载私钥。"""
         path = Path(path_value).expanduser()
         if path.is_symlink() or not path.is_file():
@@ -209,13 +209,10 @@ class NodePluginBundleSigner:
         return cls._load_private_key(resolved.read_bytes())
 
     @staticmethod
-    def _derived_key_id(private_key: Ed25519PrivateKey) -> str:
+    def _derived_key_id(private_key: MLDSA87PrivateKey) -> str:
         """从公钥指纹生成稳定且不泄露私钥的 key id。"""
-        public_bytes = private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
-        return f"ed25519:{hashlib.sha256(public_bytes).hexdigest()[:24]}"
+        public_bytes = private_key.public_key().public_bytes_raw()
+        return f"mldsa87:{hashlib.sha256(public_bytes).hexdigest()[:24]}"
 
 
 def get_node_plugin_signing_public_key_descriptor() -> str:

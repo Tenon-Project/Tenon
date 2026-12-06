@@ -3,7 +3,7 @@ from django.db import transaction
 from django.db.models import QuerySet
 
 from src.apps.user_manager.models import User
-from src.util.passwordUtils import verify_password, encrypt_password
+from src.util.passwordUtils import encrypt_password, needs_password_rehash, verify_password
 from src.util.logger import Log
 
 _PHONE_RE = re.compile(r"^\+?[1-9]\d{6,19}$")
@@ -92,14 +92,20 @@ async def uid_aexists(uid) -> bool:
 
 
 def verify_username_and_password(user: User, password: str) -> bool:
-    """
-    验证用户密码。
-    :param user: 用户实例
-    :param password: 密码
-    """
+    """验证用户密码；若存量为旧格式哈希则在验证通过后透明升级为 Argon2id。"""
     if not isinstance(user, User):
         return False
-    return verify_password(user.password, password, user.passwordSalt)
+    if not verify_password(user.password, password, user.passwordSalt):
+        return False
+    if needs_password_rehash(user.password):
+        try:
+            hashed_password, salt = encrypt_password(password)
+            user.password = hashed_password
+            user.passwordSalt = salt
+            user.save(update_fields=["password", "passwordSalt"])
+        except Exception as exc:
+            Log.warning(f"用户 {user.id} 口令透明升级 Argon2id 失败: {exc}")
+    return True
 
 
 def write_user_new_password_to_database(user: User, password: str):

@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import base64
-import hashlib
-import json
 import time
 from dataclasses import dataclass
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from cryptography.fernet import Fernet
+
+from src.apps.core.crypto.symmetric import encrypt_ephemeral_token
 
 from src.apps.core.contracts.node_commands import NodeChannelMessage, NodeCommandResult
 from src.apps.core.realtime.node_command_bus import default_node_command_bus
@@ -27,7 +25,7 @@ from src.apps.node_manager.utils.nodeUtil import get_node_token_secret
 from src.apps.performance.enforcer import BackpressureEnforcer
 from src.util.logger import Log
 from src.util.permissions import PERM_TERMINAL, PERM_TERMINAL_PIVOT
-from src.util.rsaUtils import decrypt_password
+from src.apps.core.crypto.password_kem import decrypt_password_envelope
 
 
 class TerminalCredentialError(RuntimeError):
@@ -43,7 +41,7 @@ class TerminalCredentialService:
         encrypted_password = data.get("encrypted_password")
         if encrypted_password:
             try:
-                return decrypt_password(encrypted_password)
+                return decrypt_password_envelope(encrypted_password)
             except Exception as exc:
                 Log.warning(f"终端SSH密码解密失败: {exc}")
                 raise TerminalCredentialError("终端SSH密码解密失败") from exc
@@ -57,16 +55,12 @@ class TerminalCredentialService:
         node_token = get_node_token_secret(node)
         if not node_token:
             raise TerminalCredentialError("无法获取节点密钥，拒绝转发终端密码")
-        key = base64.urlsafe_b64encode(hashlib.sha256(node_token.encode("utf-8")).digest())
-        issued_at = int(time.time())
-        token_payload = {
-            "password": str(password),
-            "issued_at": issued_at,
-            "expires_at": issued_at + self.ttl_seconds,
-        }
-        return Fernet(key).encrypt(
-            json.dumps(token_payload, separators=(",", ":")).encode("utf-8")
-        ).decode("utf-8")
+        return encrypt_ephemeral_token(
+            node_token.encode("utf-8"),
+            {"password": str(password)},
+            domain="node_terminal_credential",
+            ttl_seconds=self.ttl_seconds,
+        )
 
 
 TERMINAL_CREDENTIAL_TTL_SECONDS = 30

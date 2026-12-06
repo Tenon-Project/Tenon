@@ -11,7 +11,7 @@ class User(models.Model):
     createdAt = models.DateTimeField("创建时间", null=True, auto_now_add=True)
     lastLoginTime = models.DateTimeField("上次登录时间", null=True, auto_now=True)
     lastLoginIP = models.GenericIPAddressField("上次登录IP", null=True)
-    password = models.CharField("密码(md5)", max_length=128)
+    password = models.CharField("密码哈希", max_length=255)
     passwordSalt = models.CharField("密码盐", max_length=128, null=False, unique=True)
     avatar = models.CharField("头像hash", max_length=64, null=True)
     disable = models.BooleanField("是否禁用", default=False, null=True)

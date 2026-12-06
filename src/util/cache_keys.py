@@ -266,3 +266,12 @@ CACHE_PREFIX_RESOURCE_AUTHZ_GRANTS = "sm:resource_authz:grants:"
 CACHE_TTL_RESOURCE_AUTHZ_GRANTS = 60
 CACHE_PREFIX_RESOURCE_AUTHZ_DECISION = "sm:resource_authz:decision:"
 CACHE_TTL_RESOURCE_AUTHZ_DECISION = 60
+
+# 登录/改密/SSH 密码传输后量子 KEM 密钥（owner=apps.core.crypto.password_kem）：
+# - CACHE_KEY_PWD_KEM_ACTIVE: 当前活跃公钥 key_id（TTL=300s，丢失自动轮换生成新密钥）
+# - CACHE_PREFIX_PWD_KEM_KEY: 加密后的 64B ML-KEM-1024 seed 与公钥载荷（TTL=600s 双窗口宽限，
+#   使轮换临界窗口内在途请求仍可解密；丢失容忍——客户端重新拉取 /api/auth/public-key 即可）
+CACHE_KEY_PWD_KEM_ACTIVE = "auth:pwd_kem:active"
+CACHE_PREFIX_PWD_KEM_KEY = "auth:pwd_kem:key:"
+CACHE_TTL_PWD_KEM_ACTIVE = 300
+CACHE_TTL_PWD_KEM_KEY = 600

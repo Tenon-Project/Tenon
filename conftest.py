@@ -13,6 +13,17 @@ register_plugin_python_paths()
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "asyncio: run the test coroutine with asyncio.run")
+    try:
+        from django.conf import settings
+
+        if getattr(settings, "configured", False):
+            # 在测试集中保持 Argon2id 算法语义不变，仅降低内存/迭代开销以保证大规模夹具速度；
+            # 专门的密码基线测试会通过 override_settings 验证生产默认参数 (m=65536, t=3, p=4)。
+            settings.PASSWORD_HASH_ARGON2_MEMORY_COST = 8192
+            settings.PASSWORD_HASH_ARGON2_ITERATIONS = 1
+            settings.PASSWORD_HASH_ARGON2_LANES = 1
+    except Exception:
+        pass
 
 
 def pytest_pyfunc_call(pyfuncitem):

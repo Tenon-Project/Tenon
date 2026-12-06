@@ -302,7 +302,9 @@ def _parse_positive_int(value, default: int, maximum: int | None = None) -> int:
     return number
 def _hash_push_password(password: str, salt: str) -> str:
     import hashlib
-    return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000).hex()
+    import hmac
+
+    return hmac.new(salt.encode('utf-8'), password.encode('utf-8'), hashlib.sha512).hexdigest()
 
 
 def issue_pull_session_for_image(

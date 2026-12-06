@@ -40,7 +40,7 @@ def _web_jwt() -> str:
     return pyjwt.encode(
         {"type": "web", "sub": "7", "jti": "p_web_probe", "exp": 9999999999, "iat": 1},
         JWT_SECRET,
-        algorithm="HS256",
+        algorithm="HS512",
     )
 
 

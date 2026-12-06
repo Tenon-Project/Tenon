@@ -3,7 +3,8 @@
 
 提供插件敏感配置的加密存储和安全管理功能。
 支持：
-- Fernet对称加密（生产环境使用PLUGIN_SECRET_MASTER_KEY，开发环境使用SECRET_KEY）
+- AES-256-GCM 对称加密（HKDF-SHA384 域隔离；生产环境使用 PLUGIN_SECRET_MASTER_KEY，开发环境使用 SECRET_KEY）
+- 兼容读取旧版 Fernet 密文（受 TENON_ALLOW_LEGACY_FERNET_READ 控制）
 - 密钥轮换（key_version）
 - API响应脱敏
 - 审计日志脱敏
@@ -20,6 +21,13 @@ from typing import Optional, Tuple
 
 from django.conf import settings
 from django.core.cache import cache
+
+from src.apps.core.crypto.symmetric import (
+    CryptoSymmetricError,
+    SymmetricCipher,
+    is_encrypted_marker,
+    is_v2_ciphertext,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +52,8 @@ class SecretService:
     """插件密钥服务"""
     
     def __init__(self):
-        self._fernet = None
+        self._cipher = None
+        self._legacy_fernet_key = None
         self._master_key = None
     
     def _get_master_key(self) -> bytes:
@@ -67,71 +76,58 @@ class SecretService:
         self._master_key = hashlib.sha256(secret_key.encode()).digest()
         return self._master_key
     
-    def _get_fernet(self):
-        """获取Fernet实例（延迟初始化）"""
-        if self._fernet is not None:
-            return self._fernet
-        
-        try:
-            from cryptography.fernet import Fernet
-            from cryptography.hazmat.primitives import hashes
-            from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-            
-            master_key = self._get_master_key()
-            # 使用PBKDF2派生Fernet密钥
-            kdf = PBKDF2HMAC(
-                algorithm=hashes.SHA256(),
-                length=32,
-                salt=b'tenon_plugin_secret',
-                iterations=100000,
-            )
-            fernet_key = base64.urlsafe_b64encode(kdf.derive(master_key))
-            self._fernet = Fernet(fernet_key)
-            return self._fernet
-        except ImportError:
-            logger.error("cryptography库未安装，无法使用密钥加密功能")
-            return None
-    
+    def _get_cipher(self) -> SymmetricCipher:
+        """获取 AES-256-GCM 加密器（延迟初始化）。"""
+        if self._cipher is None:
+            self._cipher = SymmetricCipher(self._get_master_key(), domain="plugin_secret")
+        return self._cipher
+
+    def _get_legacy_fernet_key(self) -> bytes:
+        """派生旧版 PBKDF2-Fernet 密钥（仅用于存量只读兼容）。"""
+        if self._legacy_fernet_key is not None:
+            return self._legacy_fernet_key
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+        master_key = self._get_master_key()
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"tenon_plugin_secret",
+            iterations=100000,
+        )
+        self._legacy_fernet_key = base64.urlsafe_b64encode(kdf.derive(master_key))
+        return self._legacy_fernet_key
+
     def encrypt(self, plaintext: str, *, key_version: int | None = None) -> Tuple[str, int]:
         """加密明文
-        
+
         Args:
             plaintext: 明文字符串
-        
+
         Returns:
             (密文字符串, key_version)
         """
-        fernet = self._get_fernet()
-        if not fernet:
-            raise RuntimeError("插件密钥加密不可用")
-        
+        cipher = self._get_cipher()
         if key_version is None:
             key_version = self.current_key_version()
         if type(key_version) is not int or not 0 < key_version <= 2**31 - 1:
             raise ValueError("插件密钥版本无效")
-        encrypted = fernet.encrypt(plaintext.encode())
-        return encrypted.decode(), key_version
-    
+        encrypted = cipher.encrypt(plaintext.encode("utf-8"))
+        return encrypted, key_version
+
     def decrypt(self, ciphertext: str, key_version: int = 0) -> str:
-        """解密密文
-        
-        Args:
-            ciphertext: 密文字符串
-            key_version: 密钥版本（当前版本，用于密钥轮换）
-        
-        Returns:
-            明文字符串
-        """
-        fernet = self._get_fernet()
-        if not fernet:
-            raise RuntimeError("插件密钥解密不可用")
-        
+        """解密密文（支持 enc:v2 与受控旧版 Fernet 兼容读）"""
+        cipher = self._get_cipher()
         try:
-            decrypted = fernet.decrypt(ciphertext.encode())
-            return decrypted.decode()
-        except Exception as e:
+            decrypted = cipher.decrypt(
+                ciphertext,
+                legacy_fernet_key=self._get_legacy_fernet_key(),
+            )
+            return decrypted.decode("utf-8")
+        except CryptoSymmetricError as e:
             logger.error(f"解密失败: {e}")
-            raise ValueError("密钥解密失败")
+            raise ValueError("密钥解密失败") from e
 
     def fingerprint(
         self,
@@ -204,7 +200,7 @@ class SecretService:
             or prepared.namespace != namespace
             or prepared.key != key
             or type(prepared.encrypted_value) is not str
-            or not prepared.encrypted_value.startswith("gAAAAA")
+            or not is_v2_ciphertext(prepared.encrypted_value)
             or type(prepared.key_version) is not int
             or not 0 < prepared.key_version <= 2**31 - 1
             or type(prepared.value_fingerprint) is not str
@@ -255,8 +251,8 @@ class SecretService:
         if not value:
             return ""
         
-        # 如果是密文（Fernet格式），直接返回掩码
-        if value.startswith('gAAAAA'):
+        # 如果是密文（enc:v2 或旧版 Fernet），直接返回掩码
+        if is_encrypted_marker(value):
             return "***ENCRYPTED***"
         
         # 明文脱敏：显示前3位和后3位

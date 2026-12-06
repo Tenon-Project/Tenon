@@ -2710,15 +2710,11 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
     def test_terminal_login_encrypts_password_before_group_send(self):
         import asyncio
         from unittest.mock import AsyncMock, patch
-        from cryptography.fernet import Fernet
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.utils.nodeUtil import save_node_token_secret
         from src.apps.node_manager.control.consumer import node_control
         from src.apps.core.contracts.node_commands import NodeCommandResult
-        from src.util.rsaUtils import get_public_key_pem
-        from cryptography.hazmat.primitives import serialization, hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
-        import base64
+        from src.apps.core.crypto.password_kem import encrypt_password_envelope
 
         node = self.create_node(name='terminal-encrypted-node')
         Node_BaseInfo.objects.create(node=node, online=True, system='Linux', architecture='x86_64')
@@ -2732,15 +2728,7 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
         control._node_control__connect_terminal_flag = False
         control.channel_name = 'control-channel'
 
-        public_key = serialization.load_pem_public_key(get_public_key_pem().encode('utf-8'))
-        encrypted_password = base64.b64encode(public_key.encrypt(
-            b'ssh-password',
-            padding.OAEP(
-                mgf=padding.MGF1(algorithm=hashes.SHA256()),
-                algorithm=hashes.SHA256(),
-                label=None,
-            ),
-        )).decode('utf-8')
+        encrypted_password = encrypt_password_envelope('ssh-password')
 
         sent = {}
 
@@ -2768,9 +2756,15 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
         self.assertEqual(event['type'], 'connect_terminal')
         self.assertNotIn('password', event)
         self.assertIn('password_encrypted', event)
-        key = base64.urlsafe_b64encode(hashlib.sha256(b'node-terminal-token').digest())
-        decrypted = Fernet(key).decrypt(event['password_encrypted'].encode('utf-8')).decode('utf-8')
-        self.assertIn('ssh-password', decrypted)
+        from src.apps.core.crypto.symmetric import decrypt_ephemeral_token
+
+        decrypted = decrypt_ephemeral_token(
+            b'node-terminal-token',
+            event['password_encrypted'],
+            domain='node_terminal_credential',
+            max_age_seconds=45,
+        )
+        self.assertEqual(decrypted['password'], 'ssh-password')
 
     def test_node_client_runtime_watchers_are_async_tasks(self):
         import inspect

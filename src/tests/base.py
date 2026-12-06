@@ -12,32 +12,14 @@ from src.util.jwtUtils import generate_access_token, verify_token
 
 
 def encrypt_transport_password(plaintext: str) -> str:
-    """用面板当前公钥把明文密码加密成请求体可用的 base64 密文。
+    """用面板当前 ML-KEM-1024 公钥把明文密码加密成请求体可用的 pqc1 密文信封。
 
-    密码端点（登录/建用户/改密/设置密码）在非本机开发入口只接受 RSA-OAEP
-    密文；测试必须走同一条真实传输契约，而不是依赖 DEBUG 明文兼容。
-
-    Args:
-        plaintext: 明文密码。
-
-    Returns:
-        base64 编码的 RSA-OAEP(SHA-256) 密文。
+    密码端点（登录/建用户/改密/设置密码）在非本机开发入口只接受 ML-KEM-1024
+    pqc1 信封；测试必须走同一条真实传输契约，而不是依赖 DEBUG 明文兼容。
     """
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import padding
+    from src.apps.core.crypto.password_kem import encrypt_password_envelope
 
-    from src.util.rsaUtils import get_public_key_pem
-
-    public_key = serialization.load_pem_public_key(get_public_key_pem().encode("utf-8"))
-    ciphertext = public_key.encrypt(
-        plaintext.encode("utf-8"),
-        padding.OAEP(
-            mgf=padding.MGF1(algorithm=hashes.SHA256()),
-            algorithm=hashes.SHA256(),
-            label=None,
-        ),
-    )
-    return base64.b64encode(ciphertext).decode("ascii")
+    return encrypt_password_envelope(plaintext)
 
 
 def _group_key(name: str) -> str:

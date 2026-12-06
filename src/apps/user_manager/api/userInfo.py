@@ -27,11 +27,16 @@ from src.apps.core.authz.service import default_authorization_service as authz
 
 config = apps.get_app_config('setting').get_config
 avatar_save_path = os.path.join(os.getcwd(), "data", "avatar")
-AVATAR_HASH_RE = re.compile(r"^[a-f0-9]{32}$")
+AVATAR_HASH_RE = re.compile(r"^[a-f0-9]{64}$")
+LEGACY_AVATAR_HASH_RE = re.compile(r"^[a-f0-9]{32}$")
 
 
 def _valid_avatar_hash(value: str) -> bool:
     return bool(isinstance(value, str) and AVATAR_HASH_RE.match(value))
+
+
+def _valid_stored_avatar_hash(value: str) -> bool:
+    return bool(isinstance(value, str) and (AVATAR_HASH_RE.match(value) or LEGACY_AVATAR_HASH_RE.match(value)))
 
 
 def setPassword(req):
@@ -57,7 +62,7 @@ def setPassword(req):
     except PasswordTransportError:
         return api_fail(message=i18n_text(MSG_USER_PASSWORD_INVALID, fallback="密码传输格式不正确"), code="PASSWORD_TRANSPORT_INVALID", http_status=400)
     code = data.get("code", "")
-    if not (oldPassword and newPassword and code):
+    if not (oldPassword and newPassword):
         return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
     if not verify_two_factor(user, code, request=req, purpose="change_password"):
         return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的二次验证凭证"))
@@ -252,26 +257,24 @@ def uploadAvatar(req):
                 userId,
                 "上传头像",
                 "用户信息编辑",
-                f"头像md5: {avatarImgHash}(文件已存在，跳过写入文件)"
+                f"头像sha256: {avatarImgHash}(文件已存在，跳过写入文件)"
             ))
         return api_success(message=i18n_text(MSG_USER_AVATAR_UPLOADED, fallback="上传成功"))
     try:
         dataBytes = base64.b64decode(avatarImgBase64.split(",", 1)[1], validate=True)
     except Exception:
         return api_fail(message=i18n_text(MSG_USER_AVATAR_INVALID, fallback="头像文件校验失败"), http_status=400)
-    md5 = hashlib.md5()
-    md5.update(dataBytes)
-    saveFileMd5 = md5.hexdigest()
-    if saveFileMd5 != avatarImgHash:
-        Log.warning(f"Md5验证失败(发送时：{avatarImgHash} 接收时：{saveFileMd5})")
+    saveFileSha256 = hashlib.sha256(dataBytes).hexdigest()
+    if saveFileSha256 != avatarImgHash:
+        Log.warning(f"SHA-256验证失败(发送时：{avatarImgHash} 接收时：{saveFileSha256})")
         default_audit_publisher.write_system_log(
             2,
             "用户信息编辑->头像上传",
-            f"头像Md5验证失败(发送时：{avatarImgHash} 接收时：{saveFileMd5})"
+            f"头像SHA-256验证失败(发送时：{avatarImgHash} 接收时：{saveFileSha256})"
         )
         return api_fail(message=i18n_text(MSG_USER_AVATAR_INVALID, fallback="头像文件校验失败"), http_status=400)
     with open(avatar_path, "wb+") as f:
-        Log.debug("头像上传Md5验证成功")
+        Log.debug("头像上传SHA-256验证成功")
         f.write(dataBytes)
     with transaction.atomic():
         user.avatar = avatarImgHash
@@ -281,7 +284,7 @@ def uploadAvatar(req):
             userId,
             "上传头像",
             "用户信息编辑",
-            f"头像md5: {saveFileMd5}"
+            f"头像sha256: {saveFileSha256}"
         )
         default_audit_publisher.write_file_change_log(
             userId,
@@ -299,7 +302,7 @@ def getAvatar(req):
     default_audit_publisher.write_access_log(user, req, "用户信息", "获取用户头像")
     if not user.avatar:
         return get_file_response('public/avatar.png')
-    if _valid_avatar_hash(user.avatar) and os.path.exists(os.path.join(avatar_save_path, user.avatar)):
+    if _valid_stored_avatar_hash(user.avatar) and os.path.exists(os.path.join(avatar_save_path, user.avatar)):
         return get_file_response(os.path.join(avatar_save_path, user.avatar))
     return get_file_response('public/avatar.png')
 

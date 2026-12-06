@@ -23,12 +23,12 @@ def _claim_nonce(node_name: str, nonce: str) -> bool:
 
 
 def verify_node_signature(node_token: str, node_name: str, timestamp: str, signature: str, nonce: str) -> bool:
-    """验证节点 HMAC-SHA256 签名（nonce 必填，防重放）。
+    """验证节点 HMAC-SHA512 签名（nonce 必填，防重放）。
 
     :param node_token: 存储的节点 token
     :param node_name: 节点名称
     :param timestamp: 请求时间戳
-    :param signature: HMAC-SHA256 签名
+    :param signature: HMAC-SHA512 签名
     :param nonce: 防重放随机数（必填）
     :return: 签名是否有效
     """
@@ -44,7 +44,7 @@ def verify_node_signature(node_token: str, node_name: str, timestamp: str, signa
         expected = hmac.new(
             node_token.encode('utf-8'),
             message.encode('utf-8'),
-            hashlib.sha256
+            hashlib.sha512
         ).hexdigest()
         return hmac.compare_digest(expected, signature)
     except (ValueError, TypeError) as e:

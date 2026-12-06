@@ -668,7 +668,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_node_supply_chain",
         "surface": "Panel to Node signed bundle delivery and node identity",
         "required_permissions": ["managePlugins", "node.action"],
-        "must_cover": ["HMAC 同步动作", "独立 Ed25519 发布密钥", "未知发布者拒绝且不下载", "签名过期与字段篡改拒绝", "原始归档和安装文件复验", "生产私钥 fail closed 与 0600", "mTLS 错证书/无证书/伪造代理头与错误代理密钥拒绝", "节点证书不发送给对象存储", "HTTPS-only 预签名下载", "失败原子回滚"],
+        "must_cover": ["HMAC-SHA512 同步动作", "独立 ML-DSA-87 发布密钥与 v2 签发契约", "未知发布者与旧版 ed25519 拒绝且不下载", "签名过期与字段篡改拒绝", "原始归档和安装文件复验", "生产私钥 fail closed 与 0600", "mTLS 错证书/无证书/伪造代理头与错误代理密钥拒绝", "节点证书不发送给对象存储", "HTTPS-only 预签名下载", "失败原子回滚"],
     },
     {
         "id": "plugin_node_runtime.sandbox_channels_logs",
@@ -1649,6 +1649,22 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             'surface': '插件并行下载端口的并发、分段、重试与出站边界',
             'required_permissions': ['plugin.transfer.download'],
             'must_cover': ['并发数与分块大小由平台钳制插件不能提高上限', '跨源跳转剥离认证头', '内网与元数据地址被拒绝而登记豁免段仅按配置放行', '目标对象键必须落在本插件命名空间', '超过总字节预算或截止时间中止并清理分块', '仅幂等 GET 与网络错误重试且 4xx 不重试', '分块合成后整体摘要与预期一致', '断点续传跳过已完成分块且重复调用幂等', '失败路径不残留临时分块对象', '目标摘要不匹配时拒绝写入'],
+        },
+        {
+            'id': 'pqc.cryptographic_baseline',
+            'area': 'cryptography',
+            'surface': 'Post-quantum key encapsulation, digital signatures, AEAD storage, password hashing, JWT, HMAC and TLS 1.3 PQ KEX',
+            'required_permissions': [],
+            'must_cover': [
+                'SymmetricCipher HKDF-SHA384 + AES-256-GCM (enc:v2:) 及遗留 Fernet 迁移与开关控读',
+                'Argon2id 口令存储与 PBKDF2 透明惰性重哈希',
+                'JWT HS512 与 HS256 拒绝',
+                'ML-KEM-1024 + AES-256-GCM pqc1 登录与改密封装及双窗密钥轮转',
+                'ML-DSA-87 Node 插件包 v2 签名、wrt2 Gateway 票据、Runtime Release V2 验证及降级拒绝',
+                'HMAC-SHA512 nodeAuth 与双向 WS 消息签名及 SHA256 降级拒绝',
+                'TLS 1.3 + SecP384r1MLKEM1024 / X25519MLKEM768 与 SSH 弱算法禁用',
+                'check_crypto_policy 静态门禁零未登记违规',
+            ],
         },
         *collect_plugin_security_matrix(repository_root),
     ]

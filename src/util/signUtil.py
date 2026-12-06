@@ -81,19 +81,19 @@ CRITICAL_ACTIONS = {
 
 
 def _canonical_payload_hash(payload: object) -> str:
-    """哈希与实际 WebSocket 序列化完全一致的载荷表示。"""
+    """哈希与实际 WebSocket 序列化完全一致的载荷表示（SHA-512）。"""
     serialized = json.dumps(
         payload,
         cls=ComplexEncoder,
         sort_keys=True,
         separators=(",", ":"),
     )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    return hashlib.sha512(serialized.encode("utf-8")).hexdigest()
 
 
 def generate_signature(token: str, action: str, payload: dict) -> dict:
     """
-    生成HMAC-SHA256签名
+    生成HMAC-SHA512签名
     :param token: 共享密钥（node_token）
     :param action: 消息动作
     :param payload: 消息载荷
@@ -106,7 +106,7 @@ def generate_signature(token: str, action: str, payload: dict) -> dict:
     signature = hmac.new(
         token.encode('utf-8'),
         message.encode('utf-8'),
-        hashlib.sha256
+        hashlib.sha512
     ).hexdigest()
     return {
         "timestamp": timestamp,
@@ -128,7 +128,7 @@ def _claim_nonce(nonce_scope: str, action: str, nonce: str) -> bool:
 
 def verify_signature(token: str, action: str, payload: dict, sign_data: dict, nonce_scope: str | None = None) -> bool:
     """
-    验证HMAC-SHA256签名
+    验证HMAC-SHA512签名
     :param token: 共享密钥
     :param action: 消息动作
     :param payload: 消息载荷
@@ -154,7 +154,7 @@ def verify_signature(token: str, action: str, payload: dict, sign_data: dict, no
         expected = hmac.new(
             token.encode('utf-8'),
             message.encode('utf-8'),
-            hashlib.sha256
+            hashlib.sha512
         ).hexdigest()
         if not hmac.compare_digest(expected, signature):
             return False

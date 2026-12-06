@@ -740,6 +740,44 @@ class UserPasswordTests(BaseTestCase):
         }, format='json')
         self.assertIn(resp.status_code, [401, 403])
 
+    def test_change_password_without_2fa_allows_empty_code(self):
+        from src.util.passwordUtils import encrypt_password
+        pwd_hash, pwd_salt = encrypt_password('Admin@123456')
+        self.admin_user.password = pwd_hash
+        self.admin_user.passwordSalt = pwd_salt
+        self.admin_user.save()
+        self.auth_client()
+        with patch('src.apps.auth.services.two_factor.get_two_factor_state', return_value={'bound': False, 'methods': []}), \
+                patch('src.apps.auth.services.two_factor._force_required', return_value=False):
+            resp = self.client.post('/api/users/me/password', {
+                'data': {
+                    'oldEncryptedPassword': encrypt_transport_password('Admin@123456'),
+                    'newEncryptedPassword': encrypt_transport_password('NewAdmin@123'),
+                    'code': '',
+                }
+            }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['status'], 1)
+
+    def test_change_password_with_2fa_bound_rejects_empty_code(self):
+        from src.util.passwordUtils import encrypt_password
+        pwd_hash, pwd_salt = encrypt_password('Admin@123456')
+        self.admin_user.password = pwd_hash
+        self.admin_user.passwordSalt = pwd_salt
+        self.admin_user.save()
+        self.auth_client()
+        with patch('src.apps.auth.services.two_factor.get_two_factor_state', return_value={'bound': True, 'methods': ['totp']}):
+            resp = self.client.post('/api/users/me/password', {
+                'data': {
+                    'oldEncryptedPassword': encrypt_transport_password('Admin@123456'),
+                    'newEncryptedPassword': encrypt_transport_password('NewAdmin@123'),
+                    'code': '',
+                }
+            }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['status'], 0)
+        self.assertIn('验证失败', self._get_message_text(resp.json()))
+
 
 class UserAvatarTests(BaseTestCase):
     """Tests for /api/users/me/avatar endpoints"""
@@ -1112,7 +1150,7 @@ class UploadAvatarTests(BaseTestCase):
         resp = self.client.post('/api/users/me/avatar/upload', {
             'data': {
                 'avatarImg': 'data:image/png;base64,' + 'A' * 1000,
-                'avatarHash': 'a' * 32,
+                'avatarHash': 'a' * 64,
             }
         }, format='json')
         data = resp.json()
@@ -1125,7 +1163,7 @@ class UploadAvatarTests(BaseTestCase):
         self.auth_client()
         avatar_dir = os.path.join(os.getcwd(), 'data', 'avatar')
         os.makedirs(avatar_dir, exist_ok=True)
-        test_hash = 'd8e8fca2dc0f896fd7cb4cb0031ba249'
+        test_hash = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
         test_path = os.path.join(avatar_dir, test_hash)
         with open(test_path, 'w') as f:
             f.write('existing avatar')
@@ -1145,11 +1183,18 @@ class UploadAvatarTests(BaseTestCase):
                 os.unlink(test_path)
 
     @patch('src.apps.user_manager.api.userInfo.get_file_size', return_value=1024)
-    def test_upload_avatar_md5_mismatch(self, mock_size):
+    def test_upload_avatar_sha256_mismatch_and_md5_rejected(self, mock_size):
         self.auth_client()
-        # Use a hash that definitely won't match the decoded content
-        # 'dGVzdA==' decodes to b'test', MD5 is d8e8fca2dc0f896fd7cb4cb0031ba249
-        mismatch_hash = 'aaaa' * 8  # 32 chars but wrong MD5
+        # 32-char MD5 hash must be rejected as invalid avatar hash format
+        resp_md5 = self.client.post('/api/users/me/avatar/upload', {
+            'data': {
+                'avatarImg': 'data:image/png;base64,dGVzdA==',
+                'avatarHash': 'd8e8fca2dc0f896fd7cb4cb0031ba249',
+            }
+        }, format='json')
+        self.assertEqual(resp_md5.json()['status'], -1)
+
+        mismatch_hash = 'aaaa' * 16  # 64 chars but wrong SHA-256
         avatar_dir = os.path.join(os.getcwd(), 'data', 'avatar')
         os.makedirs(avatar_dir, exist_ok=True)
         test_path = os.path.join(avatar_dir, mismatch_hash)
@@ -1181,7 +1226,7 @@ class GetAvatarExtendedTests(BaseTestCase):
         self.auth_client()
         avatar_dir = os.path.join(os.getcwd(), 'data', 'avatar')
         os.makedirs(avatar_dir, exist_ok=True)
-        test_hash = 'd8e8fca2dc0f896fd7cb4cb0031ba249'
+        test_hash = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
         test_path = os.path.join(avatar_dir, test_hash)
         with open(test_path, 'wb') as f:
             f.write(b'fake image data')

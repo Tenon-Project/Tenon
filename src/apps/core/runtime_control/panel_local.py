@@ -9,7 +9,7 @@ from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from .pki import is_allowed_runtime_pki_public_key, verify_x509_certificate_signature
 from cryptography.x509.oid import ExtendedKeyUsageOID
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -177,7 +177,7 @@ class PanelLocalRuntimeBootstrapService:
             certificate = x509.load_pem_x509_certificate(agent_bytes)
         except ValueError as error:
             raise ValueError("Panel-local Runtime certificate is invalid") from error
-        if not isinstance(ca.public_key(), Ed25519PublicKey):
+        if not is_allowed_runtime_pki_public_key(ca.public_key()):
             raise ValueError("Panel-local Runtime CA key type is invalid")
         try:
             ca_constraints = ca.extensions.get_extension_for_class(x509.BasicConstraints).value
@@ -186,7 +186,7 @@ class PanelLocalRuntimeBootstrapService:
         if not ca_constraints.ca or certificate.issuer != ca.subject:
             raise ValueError("Panel-local Runtime certificate issuer differs")
         try:
-            ca.public_key().verify(certificate.signature, certificate.tbs_certificate_bytes)
+            verify_x509_certificate_signature(ca.public_key(), certificate)
         except Exception as error:
             raise ValueError("Panel-local Runtime certificate signature is invalid") from error
         try:

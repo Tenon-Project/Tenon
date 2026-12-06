@@ -84,12 +84,18 @@ generate_self_signed() {
     # 在一个私有临时目录里把整套材料生成完，再整体搬入；任何一步失败都不会
     # 在卷里留下半套文件，也不会出现证书与私钥不配对。
     staging_directory=$(mktemp -d "$tls_directory/.staging.XXXXXX")
-    openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
-        -keyout "$staging_directory/privkey.pem" \
-        -out "$staging_directory/fullchain.pem" \
-        -subj "/CN=$tls_hostname" \
-        -addext "subjectAltName=DNS:$tls_hostname,IP:$tls_ip" \
-        >/dev/null 2>&1
+    if ! openssl ecparam -name secp384r1 -genkey -noout -out "$staging_directory/privkey.pem" >/dev/null 2>&1 \
+        || ! openssl req -new -x509 -sha384 \
+            -key "$staging_directory/privkey.pem" \
+            -out "$staging_directory/fullchain.pem" \
+            -days 3650 \
+            -subj "/CN=$tls_hostname" \
+            -addext "subjectAltName=DNS:$tls_hostname,IP:$tls_ip" \
+            >/dev/null 2>&1; then
+        echo "Failed to generate ECDSA P-384 self-signed TLS certificate" >&2
+        rm -rf "$staging_directory"
+        exit 1
+    fi
     if ! openssl x509 -noout -in "$staging_directory/fullchain.pem" >/dev/null 2>&1; then
         printf 'nginx startup: failed to generate a self-signed certificate\n' >&2
         rm -rf "$staging_directory"
@@ -128,7 +134,8 @@ server {
 
     ssl_certificate $certificate;
     ssl_certificate_key $private_key;
-    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_protocols TLSv1.3;
+    ssl_ecdh_curve SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp384r1;
     ssl_session_cache shared:panel_tls:2m;
     ssl_session_timeout 10m;
 

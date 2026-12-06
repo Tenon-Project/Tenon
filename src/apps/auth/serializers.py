@@ -106,7 +106,11 @@ class TwoFactorRecoveryGenerateSerializer(serializers.Serializer):
 
 
 class AuthPublicKeyDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
-    public_key = serializers.CharField(help_text="RSA 公钥")
+    algorithm = serializers.CharField(required=False, help_text="后量子混合传输算法标识")
+    envelope_version = serializers.CharField(required=False, help_text="密文信封版本（pqc1）")
+    key_id = serializers.CharField(required=False, help_text="KEM 公钥标识")
+    public_key = serializers.CharField(help_text="ML-KEM-1024 原始公钥 Base64")
+    expires_at = serializers.IntegerField(required=False, help_text="公钥推荐刷新时间戳")
 
 
 class AuthLoginUserSerializer(PassthroughRepresentationMixin, serializers.Serializer):
@@ -188,7 +192,7 @@ class TwoFactorStateDataSerializer(PassthroughRepresentationMixin, serializers.S
 AuthPublicKeyResponseSerializer = response_serializer(
     "AuthPublicKeyResponseSerializer",
     AuthPublicKeyDataSerializer,
-    data_help_text="登录加密使用的 RSA 公钥数据",
+    data_help_text="登录加密使用的 ML-KEM-1024 公钥数据",
     module=__name__,
 )
 AuthLoginResponseSerializer = response_serializer(

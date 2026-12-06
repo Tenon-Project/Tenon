@@ -1,9 +1,39 @@
+import base64
 import hashlib
 import hmac
 import re
 import secrets
 import string
 from re import Match
+
+from cryptography.exceptions import InvalidKey
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+
+ARGON2ID_PREFIX = "argon2id$"
+ARGON2ID_VERSION = 19
+ARGON2ID_MEMORY_COST = 65536
+ARGON2ID_ITERATIONS = 3
+ARGON2ID_LANES = 4
+ARGON2ID_LENGTH = 32
+_ARGON2ID_RE = re.compile(
+    r"^argon2id\$v=(?P<version>\d+)\$m=(?P<memory>\d+),t=(?P<iterations>\d+),p=(?P<lanes>\d+)"
+    r"\$(?P<salt>[A-Za-z0-9+/=_-]+)\$(?P<digest>[A-Za-z0-9+/=_-]+)$"
+)
+
+
+def _argon2id_params() -> tuple[int, int, int]:
+    """读取 Argon2id 参数；允许在测试配置中覆盖以平衡用例吞吐。"""
+    try:
+        from django.conf import settings
+
+        if getattr(settings, "configured", False):
+            mem = int(getattr(settings, "PASSWORD_HASH_ARGON2_MEMORY_COST", ARGON2ID_MEMORY_COST))
+            iters = int(getattr(settings, "PASSWORD_HASH_ARGON2_ITERATIONS", ARGON2ID_ITERATIONS))
+            lanes = int(getattr(settings, "PASSWORD_HASH_ARGON2_LANES", ARGON2ID_LANES))
+            return max(8192, mem), max(1, iters), max(1, lanes)
+    except Exception:
+        pass
+    return ARGON2ID_MEMORY_COST, ARGON2ID_ITERATIONS, ARGON2ID_LANES
 
 
 def GeneratePassword(length=12):
@@ -59,30 +89,89 @@ def verifyPasswordRules(password, level=0) -> tuple[Match[str] | None, str] | tu
     return False, "未知的密码等级"
 
 
-def encrypt_password(password):
-    salt = secrets.token_hex(32)
-    hashed_password = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000)
-    return hashed_password.hex(), salt
+def encrypt_password(password: str) -> tuple[str, str]:
+    """使用 Argon2id 生成口令哈希，并返回独立的随机盐列占位值。"""
+    memory_cost, iterations, lanes = _argon2id_params()
+    salt_bytes = secrets.token_bytes(16)
+    digest = Argon2id(
+        salt=salt_bytes,
+        length=ARGON2ID_LENGTH,
+        iterations=iterations,
+        lanes=lanes,
+        memory_cost=memory_cost,
+    ).derive(str(password).encode("utf-8"))
+    salt_b64 = base64.urlsafe_b64encode(salt_bytes).rstrip(b"=").decode("ascii")
+    digest_b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    encoded = (
+        f"argon2id$v={ARGON2ID_VERSION}$m={memory_cost},t={iterations},p={lanes}"
+        f"${salt_b64}${digest_b64}"
+    )
+    return encoded, secrets.token_hex(32)
 
 
-def verify_password(hashed_password, password, salt):
+def _b64url_decode_padded(text: str) -> bytes:
+    padding = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode((text + padding).encode("ascii"))
+
+
+def verify_password(hashed_password, password, salt) -> bool:
+    """验证口令哈希。
+
+    支持新版 Argon2id 编码串，并保留旧版 PBKDF2-HMAC-SHA256 兼容校验（用于登录时透明升级）。
     """
-    验证密码
-    支持新格式（hex 字符串）和旧格式（str(bytes) 字符串）。
-    """
+    stored = str(hashed_password or "")
+    raw_password = str(password or "").encode("utf-8")
+    if stored.startswith(ARGON2ID_PREFIX):
+        matched = _ARGON2ID_RE.fullmatch(stored)
+        if not matched or int(matched.group("version")) != ARGON2ID_VERSION:
+            return False
+        try:
+            salt_bytes = _b64url_decode_padded(matched.group("salt"))
+            expected_digest = _b64url_decode_padded(matched.group("digest"))
+            memory_cost = int(matched.group("memory"))
+            iterations = int(matched.group("iterations"))
+            lanes = int(matched.group("lanes"))
+            if memory_cost < 1024 or iterations < 1 or lanes < 1 or not expected_digest:
+                return False
+            Argon2id(
+                salt=salt_bytes,
+                length=len(expected_digest),
+                iterations=iterations,
+                lanes=lanes,
+                memory_cost=memory_cost,
+            ).verify(raw_password, expected_digest)
+            return True
+        except (InvalidKey, ValueError, TypeError):
+            return False
+
     expected = hashlib.pbkdf2_hmac(
         'sha256',
-        password.encode('utf-8'),
-        salt.encode('utf-8'),
-        100000
+        raw_password,
+        str(salt or "").encode('utf-8'),
+        100000,
     )
-    if hmac.compare_digest(hashed_password, expected.hex()):
+    if hmac.compare_digest(stored, expected.hex()):
         return True
     # 兼容旧格式：旧密码存储为 str(bytes) 表示
     try:
-        return hmac.compare_digest(hashed_password, str(expected))
+        return hmac.compare_digest(stored, str(expected))
     except Exception:
         return False
+
+
+def needs_password_rehash(hashed_password: str | None) -> bool:
+    """判断现有口令哈希是否需要升级到当前 Argon2id 基线。"""
+    stored = str(hashed_password or "")
+    matched = _ARGON2ID_RE.fullmatch(stored)
+    if not matched:
+        return True
+    target_mem, target_iters, target_lanes = _argon2id_params()
+    return (
+        int(matched.group("version")) != ARGON2ID_VERSION
+        or int(matched.group("memory")) < target_mem
+        or int(matched.group("iterations")) < target_iters
+        or int(matched.group("lanes")) < target_lanes
+    )
 
 
 # snake_case 别名（PEP 8 风格）

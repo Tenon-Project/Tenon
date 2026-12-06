@@ -10,7 +10,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
-from cryptography.fernet import Fernet
+from src.apps.node_manager.utils.nodeUtil import encrypt_node_token_secret
 
 from src.apps.core.contracts.auth import AuthPrincipal
 from src.apps.core.contracts.events import DomainEvent
@@ -72,11 +72,6 @@ class DeleteNodeCommand:
     node_uuid: str
 
 
-def _node_token_cipher() -> Fernet:
-    key_material = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(key_material))
-
-
 def _generate_token() -> tuple[str, str, str]:
     """返回 (明文token, hash, salt)"""
     token = secrets.token_hex(32)
@@ -86,7 +81,7 @@ def _generate_token() -> tuple[str, str, str]:
 
 def _save_token_secret(node: Node, token: str) -> None:
     """保存 token 密文到 DB，明文到 Redis cache"""
-    ciphertext = _node_token_cipher().encrypt(token.encode("utf-8")).decode("utf-8")
+    ciphertext = encrypt_node_token_secret(token)
     NodeRepository.save_token_ciphertext(node, ciphertext)
     node_uuid = str(node.uuid)
     transaction.on_commit(

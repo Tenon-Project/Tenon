@@ -6,15 +6,15 @@ import json
 
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
 
 
-DOMAIN = b"TENON_RUNTIME_RELEASE_V1\0"
+DOMAIN = b"TENON_RUNTIME_RELEASE_V2\0"
 
 
 def _attestation(now: datetime) -> dict[str, object]:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "key_id": "release-key-2026",
         "issued_at": int(now.timestamp()) - 60,
         "name": "runtime-base",
@@ -39,7 +39,7 @@ def _attestation(now: datetime) -> dict[str, object]:
     }
 
 
-def _signed(private_key: Ed25519PrivateKey, attestation: dict[str, object]):
+def _signed(private_key: MLDSA87PrivateKey, attestation: dict[str, object]):
     canonical = json.dumps(
         attestation,
         ensure_ascii=False,
@@ -69,7 +69,7 @@ def _verifier(public_key, now):
 
 def test_release_attestation_verifies_ed25519_and_returns_normalized_provenance():
     now = datetime(2026, 7, 14, 2, 0, 0, tzinfo=timezone.utc)
-    private_key = Ed25519PrivateKey.generate()
+    private_key = MLDSA87PrivateKey.generate()
     attestation = _attestation(now)
 
     result = _verifier(private_key.public_key(), now).verify(
@@ -105,7 +105,7 @@ def test_release_attestation_rejects_tampering_unknown_fields_and_vulnerabilitie
     from cryptography.exceptions import InvalidSignature
 
     now = datetime(2026, 7, 14, 2, 0, 0, tzinfo=timezone.utc)
-    private_key = Ed25519PrivateKey.generate()
+    private_key = MLDSA87PrivateKey.generate()
     verifier = _verifier(private_key.public_key(), now)
     signed = _signed(private_key, _attestation(now))
 
@@ -129,7 +129,7 @@ def test_release_attestation_rejects_tampering_unknown_fields_and_vulnerabilitie
 
 def test_release_attestation_preserves_signed_template_definition_metadata():
     now = datetime(2026, 7, 14, 2, 0, 0, tzinfo=timezone.utc)
-    private_key = Ed25519PrivateKey.generate()
+    private_key = MLDSA87PrivateKey.generate()
     attestation = _attestation(now)
     attestation["template_definition"] = {
         "lifecycle": "persistent",
@@ -151,8 +151,8 @@ def test_release_public_key_file_loader_is_strict_and_supports_rotation(tmp_path
         load_runtime_release_public_keys,
     )
 
-    old_key = Ed25519PrivateKey.generate().public_key()
-    new_key = Ed25519PrivateKey.generate().public_key()
+    old_key = MLDSA87PrivateKey.generate().public_key()
+    new_key = MLDSA87PrivateKey.generate().public_key()
 
     def encoded(public_key):
         raw = public_key.public_bytes(

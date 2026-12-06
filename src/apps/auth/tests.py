@@ -527,7 +527,7 @@ class NodeAuthTests(BaseTestCase):
         signature = hmac.new(
             b'correct_node_token',
             f'test-node-auth:{timestamp}:{nonce}'.encode('utf-8'),
-            hashlib.sha256,
+            hashlib.sha512,
         ).hexdigest()
         resp = self.client.post('/api/auth/node-login', {
             'node_name': 'test-node-auth',

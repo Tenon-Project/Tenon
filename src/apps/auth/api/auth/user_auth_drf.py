@@ -21,7 +21,7 @@ from src.util.jwtUtils import (
     TokenExpired, TokenInvalid, TokenBlacklisted, TokenTypeMismatch,
     TokenBackendUnavailable, TokenUserDisabled,
 )
-from src.util.rsaUtils import get_public_key_pem
+from src.apps.core.crypto.password_kem import get_active_public_key_bundle
 from src.util.password_transport import PasswordTransportError, read_transport_password
 from src.util.ticketUtils import DOWNLOAD_TICKET_TTL, WS_TICKET_TTL, issue_download_ticket, issue_ws_ticket
 from src.util.download_ticket_paths import is_download_ticket_path_allowed
@@ -113,7 +113,7 @@ class AuthViewSet(GenericViewSet):
     @action(detail=False, methods=['get'])
     def public_key(self, request):
         return api_success(
-            data={"public_key": get_public_key_pem()},
+            data=get_active_public_key_bundle(),
             message=i18n_text(MSG_SUCCESS, fallback="success"),
         )
 

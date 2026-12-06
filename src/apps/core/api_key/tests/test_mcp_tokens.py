@@ -139,7 +139,7 @@ def test_expired_token_rejected(db_clean_cache):
         "scope": "mcp:read", "jti": "expired-jti",
         "iat": int(now) - 200, "exp": int(now) - 100,
     }
-    expired = pyjwt.encode(payload, JWT_SECRET, algorithm="HS256")
+    expired = pyjwt.encode(payload, JWT_SECRET, algorithm="HS512")
     with pytest.raises(tokens.McpTokenError) as e:
         tokens.parse_token(expired)
     assert e.value.reason == "expired"

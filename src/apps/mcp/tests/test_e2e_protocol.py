@@ -271,7 +271,7 @@ class TestRouterGateSemantics:
         web = pyjwt.encode(
             {"type": "web", "jti": "z_gate", "exp": 9999999999, "iat": 1},
             JWT_SECRET,
-            algorithm="HS256",
+            algorithm="HS512",
         )
         status, _body, _hdr = _asgi_post(router, token=str(web), method="POST")
         assert status == 401

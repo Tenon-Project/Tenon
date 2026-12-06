@@ -9,7 +9,6 @@ import secrets
 from pathlib import Path
 from typing import Any, Iterable
 
-from cryptography.fernet import Fernet
 from django.apps import apps
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.cache import cache

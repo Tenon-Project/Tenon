@@ -53,12 +53,9 @@ def _sensitive_master_key() -> bytes:
 
 
 def _sensitive_cipher():
-    try:
-        from cryptography.fernet import Fernet
-    except ImportError as exc:
-        raise PluginUnavailableError("敏感缓存加密组件不可用") from exc
-    key = base64.urlsafe_b64encode(hashlib.sha256(_sensitive_master_key()).digest())
-    return Fernet(key)
+    from src.apps.core.crypto.symmetric import SymmetricCipher
+
+    return SymmetricCipher(_sensitive_master_key(), domain="plugin_sensitive_cache")
 
 
 def validate_sensitive_cache_encryption(grants: Iterable[CacheNamespaceGrant]) -> None:
@@ -157,7 +154,7 @@ class PluginCacheGateway:
         if not grant.sensitive:
             return encoded
         cipher = _sensitive_cipher()
-        return json.dumps({"encrypted": cipher.encrypt(encoded.encode("utf-8")).decode("ascii")})
+        return json.dumps({"encrypted": cipher.encrypt(encoded.encode("utf-8"))})
 
     @staticmethod
     def _decode_value(grant: CacheNamespaceGrant, encoded: object):
@@ -169,7 +166,7 @@ class PluginCacheGateway:
             envelope = json.loads(encoded)
             if grant.sensitive:
                 ciphertext = envelope["encrypted"]
-                plaintext = _sensitive_cipher().decrypt(ciphertext.encode("ascii")).decode("utf-8")
+                plaintext = _sensitive_cipher().decrypt(ciphertext).decode("utf-8")
                 return json.loads(plaintext)
             return envelope
         except PluginUnavailableError:

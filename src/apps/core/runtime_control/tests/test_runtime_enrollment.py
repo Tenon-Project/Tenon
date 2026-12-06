@@ -6,7 +6,10 @@ import uuid
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from src.apps.core.runtime_control.pki import (
+    generate_runtime_pki_key,
+    signing_hash_algorithm,
+)
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from django.utils import timezone
 
@@ -38,7 +41,7 @@ class FakeGateway:
 
 
 def _ca_files(tmp_path):
-    key = Ed25519PrivateKey.generate()
+    key = generate_runtime_pki_key()
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Runtime Test CA")])
     certificate = (
         x509.CertificateBuilder()
@@ -49,7 +52,7 @@ def _ca_files(tmp_path):
         .not_valid_before(NOW - dt.timedelta(days=1))
         .not_valid_after(NOW + dt.timedelta(days=365))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-        .sign(key, algorithm=None)
+        .sign(key, algorithm=signing_hash_algorithm(key))
     )
     cert_file = tmp_path / "ca.pem"
     key_file = tmp_path / "ca.key"
@@ -65,7 +68,7 @@ def _ca_files(tmp_path):
 
 
 def _csr(host_id: str, host_instance_id: str):
-    key = Ed25519PrivateKey.generate()
+    key = generate_runtime_pki_key()
     uri = (
         "spiffe://tenon/runtime/host/"
         f"{host_id}/instance/{host_instance_id}"
@@ -81,7 +84,7 @@ def _csr(host_id: str, host_instance_id: str):
             x509.SubjectAlternativeName([x509.UniformResourceIdentifier(uri)]),
             critical=False,
         )
-        .sign(key, algorithm=None)
+        .sign(key, algorithm=signing_hash_algorithm(key))
     )
     return key, request.public_bytes(serialization.Encoding.PEM).decode()
 

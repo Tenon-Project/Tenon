@@ -1659,7 +1659,7 @@ def _disk_subtable_suffix(fingerprint: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_]", "_", str(fingerprint or ""))[:48]
     if not safe:
         safe = "unknown"
-    digest = hashlib.sha1(str(fingerprint or "").encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha1(str(fingerprint or "").encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     return f"{safe}_{digest}"
 
 
