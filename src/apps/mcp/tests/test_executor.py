@@ -564,6 +564,7 @@ class TestMcpGuardPendingResume:
         pending, _reviewer = self._prepare_pending(subject, key)
         record = guard_pending.load_pending_call(pending.guard_id)
         assert record is not None
+        approval_id = int(record["approval_id"])
         record["arguments"] = {"value": "tampered"}
         guard_pending.store_pending_call(record)
 
@@ -574,6 +575,8 @@ class TestMcpGuardPendingResume:
         assert isinstance(stored, dict)
         assert stored["status"] == "failed"
         assert guard_pending.load_pending_call(pending.guard_id) is None
+        approval = AgentApproval.objects.get(pk=approval_id)
+        assert approval.status == ApprovalStatus.PENDING
 
     def test_approved_guard_resumes_tool_and_persists_result(self, subject, key) -> None:
         """团队审批通过后由 Guard 执行器恢复 MCP 调用并写回 task 结果。"""

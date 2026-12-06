@@ -269,6 +269,43 @@ def test_complete_assessing_without_approval_route_marks_errored(monkeypatch) ->
 
 
 @pytest.mark.django_db
+def test_assessing_timeout_rolls_back_when_terminal_enqueue_fails(monkeypatch) -> None:
+    """终态入队失败时不得留下已 errored 但无收敛任务的请求。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from src.apps.core.guard import tasks as guard_tasks
+    from src.apps.core.guard.services import dispatch
+
+    request = GuardRequest.objects.create(
+        kind_id="cluster.command.execute",
+        requester_kind=ActorKind.AUTOMATION.value,
+        requester_automation_ref="group_task:rollback",
+        scope_kind="group",
+        scope_id="1",
+        risk=int(Risk.HIGH),
+        payload={"shell": "echo stale", "group_id": 1},
+        payload_hash="c" * 64,
+        policy_snapshot={},
+        status="assessing",
+        summary="stale assessing",
+        idempotency_key="assessing-rollback-test",
+        created_at=timezone.now() - timedelta(minutes=30),
+    )
+
+    def _raise(**kwargs):
+        raise RuntimeError("queue down")
+
+    monkeypatch.setattr(dispatch, "enqueue_terminal", _raise)
+    with pytest.raises(RuntimeError):
+        guard_tasks.run_invalidation_sweep(limit=1, cursor="")
+
+    request.refresh_from_db()
+    assert request.status == "assessing"
+
+
+@pytest.mark.django_db
 def test_stale_assessing_request_is_errored_by_sweep() -> None:
     """超过评估超时仍未完成的请求由巡检收敛为 errored。"""
     from datetime import timedelta

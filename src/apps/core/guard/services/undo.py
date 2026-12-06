@@ -125,7 +125,14 @@ class DerivedUndoHandlers:
             return
         if ctx.status == "failed":
             self._set_undo_status(row, "failed")
-        elif ctx.status in {"rejected", "cancelled", "expired", "invalidated", "errored"}:
+        elif ctx.status in {
+            "rejected",
+            "cancelled",
+            "expired",
+            "invalidated",
+            "errored",
+            "withdrawn",
+        }:
             self._set_undo_status(row, "cancelled")
 
     def revise(self, old_payload: Mapping[str, object], new_payload: Mapping[str, object]) -> None:

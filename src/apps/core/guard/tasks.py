@@ -98,34 +98,38 @@ def enqueue_inbox_reconcile() -> str:
 
 def _expire_assessing_request(request: GuardRequest, registry: GuardRegistry) -> bool:
     """把超时未完成异步评估的请求收敛为 errored。"""
+    from django.db import transaction
+
     from src.apps.core.guard.contracts import Risk, ScopeRef
     from src.apps.core.guard.services.dispatch import enqueue_terminal
     from src.apps.core.guard.services.events import publish_guard_event
 
-    updated = GuardRequest.objects.filter(
-        id=request.id,
-        status=RequestStatus.ASSESSING.value,
-    ).update(
-        status=RequestStatus.ERRORED.value,
-        invalidation_reason="assessing_timeout",
-        updated_at=timezone.now(),
-    )
-    if not updated:
-        return False
+    with transaction.atomic():
+        updated = GuardRequest.objects.filter(
+            id=request.id,
+            status=RequestStatus.ASSESSING.value,
+        ).update(
+            status=RequestStatus.ERRORED.value,
+            invalidation_reason="assessing_timeout",
+            updated_at=timezone.now(),
+        )
+        if not updated:
+            return False
+        enqueue_terminal(
+            guard_id=str(request.id),
+            kind_id=request.kind_id,
+            payload_hash=request.payload_hash,
+            revision=request.revision,
+        )
     try:
         kind = registry.get_kind(request.kind_id)
-    except Exception:
+    except Exception as exc:
+        Log.warning(f"Guard 异步评估超时无法解析类型 {request.kind_id}: {exc}")
         return True
     scope = (
         ScopeRef(kind=request.scope_kind, id=request.scope_id)
         if request.scope_kind and request.scope_id
         else None
-    )
-    enqueue_terminal(
-        guard_id=str(request.id),
-        kind_id=request.kind_id,
-        payload_hash=request.payload_hash,
-        revision=request.revision,
     )
     publish_guard_event(
         "guard.errored",

@@ -314,10 +314,6 @@ CACHE_KEY_SPECS = [
     (CACHE_PREFIX_APIKEY_STEPUP_CODE, "core.api_key", 60, "critical", "reopen_consent_page"),
     (CACHE_PREFIX_MCP_TOOLCATALOG, "mcp", CACHE_TTL_MCP_TOOLCATALOG, "acceptable", "recompute_on_miss"),
     (CACHE_KEY_MCP_CATALOG_EPOCH, "mcp", 0, "acceptable", "regenerate"),
-    # 审批恢复幂等锁（hooks._resume_execution / on_approval_granted）：进程
-    # 重启后锁自然过期，重复恢复由行状态机（paused→pending 条件更新）兜底，
-    # 故丢失容忍度 recoverable 而非 critical。
-    ("approval_resume_lock:", "approval", 3600, "recoverable", "row_state_machine_guard"),
     # 跨进程持久化锁（apps.core.persistence.locks 通用锁表）。
     ("sm:lock:", "core", 600, "acceptable", "reacquire_on_next_run"),
     # 调度器单实例锁与逐任务锁。

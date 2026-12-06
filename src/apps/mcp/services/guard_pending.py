@@ -112,6 +112,16 @@ def fail_pending_call(guard_id: str, status: str, error: str) -> None:
     discard_pending_call(guard_id)
 
 
+def _approval_resumable(approval_id: int) -> bool:
+    """确认挂起审批仍处于可恢复状态，不推进状态机。"""
+    from src.apps.agent.models import AgentApproval, ApprovalStatus
+
+    return AgentApproval.objects.filter(
+        pk=approval_id,
+        status__in=(ApprovalStatus.PENDING, ApprovalStatus.APPROVED),
+    ).exists()
+
+
 def _approve_record(approval_id: int) -> bool:
     """把挂起的 AgentApproval 推进为 APPROVED（幂等）。"""
     from src.apps.agent.models import AgentApproval, ApprovalStatus
@@ -140,7 +150,7 @@ def resume_pending_call(guard_id: str) -> dict[str, object]:
     if record is None:
         return {"ok": False, "status": "failed", "error": "pending_call_missing"}
     approval_id = int(record.get("approval_id") or 0)
-    if approval_id <= 0 or not _approve_record(approval_id):
+    if approval_id <= 0 or not _approval_resumable(approval_id):
         return _fail(record, guard_id, "approval_missing")
 
     from src.apps.mcp.services import tasks as mcp_tasks
@@ -192,6 +202,9 @@ def resume_pending_call(guard_id: str) -> dict[str, object]:
             identity.risk_max
         ):
             return _fail(record, guard_id, "insufficient_scope")
+        # 所有恢复前校验通过后才推进本地审批，避免校验失败遗留 APPROVED。
+        if not _approve_record(approval_id):
+            return _fail(record, guard_id, "approval_missing")
         result = asyncio.run(
             execute_call(
                 identity=identity,

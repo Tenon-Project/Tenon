@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping
 from functools import wraps
 
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
@@ -830,6 +831,44 @@ def legacy_archives(request: Request) -> Response:
     return _ok({"items": items, "total": total, "page": page, "page_size": page_size})
 
 
+_UNDO_RETRY_REQUEST_STATUSES = (
+    "rejected",
+    "cancelled",
+    "expired",
+    "invalidated",
+    "errored",
+    "failed",
+    "withdrawn",
+)
+_UNDO_RETRY_CONFIRMATION_STATUSES = ("cancelled", "expired", "invalidated", "failed")
+
+
+def _claim_undo_confirmation(confirmation_id: str) -> bool:
+    """原子占用撤销状态；已有进行中或已完成撤销时返回 False。"""
+    return bool(
+        GuardConfirmation.objects.filter(
+            id=confirmation_id,
+            status__in=("succeeded", "dispatched"),
+            undo_status__in=("", "cancelled", "failed"),
+        ).update(undo_status="pending", updated_at=timezone.now())
+    )
+
+
+def _undo_retry_count(derived_kind_id: str, base_key: str) -> int:
+    """统计同一撤销目标的终态重试次数（审批单与确认单分别计数）。"""
+    retried = GuardRequest.objects.filter(
+        kind_id=derived_kind_id,
+        idempotency_key__startswith=base_key,
+        status__in=_UNDO_RETRY_REQUEST_STATUSES,
+    ).count()
+    retried += GuardConfirmation.objects.filter(
+        kind_id=derived_kind_id,
+        idempotency_key__startswith=base_key,
+        status__in=_UNDO_RETRY_CONFIRMATION_STATUSES,
+    ).count()
+    return retried
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @guard_api
@@ -863,18 +902,16 @@ def undo_confirmation(request: Request, confirmation_id: str) -> Response:
         if confirmation.scope_kind and confirmation.scope_id
         else None
     )
+    if not _claim_undo_confirmation(str(confirmation.id)):
+        raise GuardDenied("该确认已申请撤销")
     confirmation.undo_status = "pending"
-    confirmation.save(update_fields=["undo_status", "updated_at"])
     actor = _actor(request)
     derived_kind_id = f"{kind.id}.undo"
     base_key = f"undo:{confirmation.id}:{confirmation.revision}"
     # 上一轮撤销被拒/取消后允许用户重新发起；幂等键追加终态重试序号，
-    # 避免 submit 命中旧终态请求把新操作静默吞掉。
-    retried = GuardRequest.objects.filter(
-        kind_id=derived_kind_id,
-        idempotency_key__startswith=base_key,
-        status__in=("rejected", "cancelled", "expired", "invalidated", "errored", "failed"),
-    ).count()
+    # 避免 submit 命中旧终态请求把新操作静默吞掉。审批单与确认单都可能
+    # 承载上一轮撤销，必须同时计数。
+    retried = _undo_retry_count(derived_kind_id, base_key)
     undo_key = base_key if retried == 0 else f"{base_key}:retry{retried}"
     try:
         result = GuardEntry().submit(
@@ -888,8 +925,9 @@ def undo_confirmation(request: Request, confirmation_id: str) -> Response:
             idempotency_key=undo_key,
         )
     except Exception:
-        confirmation.undo_status = ""
-        confirmation.save(update_fields=["undo_status", "updated_at"])
+        GuardConfirmation.objects.filter(
+            id=confirmation.id, undo_status="pending"
+        ).update(undo_status="", updated_at=timezone.now())
         raise
     if result.outcome is Outcome.PASS:
         from src.apps.core.guard.canonical import payload_hash

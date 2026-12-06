@@ -249,3 +249,17 @@ def test_derived_undo_terminal_releases_pending_flag() -> None:
     )
     confirmation.refresh_from_db()
     assert confirmation.undo_status == "cancelled"
+
+    GuardConfirmation.objects.filter(id=confirmation.id).update(undo_status="pending")
+    undo_handlers.on_terminal(
+        TerminalContext(
+            guard_id="00000000-0000-0000-0000-000000000000",
+            kind_id="demo.action.undo",
+            status="withdrawn",
+            reason="withdrawn",
+            payload=payload,
+            actor=GuardActor(kind=ActorKind.USER, user_id=1),
+        )
+    )
+    confirmation.refresh_from_db()
+    assert confirmation.undo_status == "cancelled"
