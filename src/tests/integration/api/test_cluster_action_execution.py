@@ -33,14 +33,43 @@ class ClusterActionExecutionApiTests(BaseTestCase):
             "idempotency_key": idempotency_key,
         }
 
+    def _post_action(self, payload: dict):
+        """完成 Guard 确认挑战后携带一次性回执提交集群动作。"""
+        response = self.client.post(
+            "/api/execute/actions/shell.run/execute",
+            payload,
+            format="json",
+        )
+        if response.status_code != 428:
+            return response
+        challenge = response.json()["data"]
+        self.assertEqual(challenge["outcome"], "confirm")
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        receipt = GuardEntry().confirm(
+            challenge["challenge_id"],
+            actor_user_id=self.admin_user.id,
+        )
+        return self.client.post(
+            "/api/execute/actions/shell.run/execute",
+            payload,
+            format="json",
+            HTTP_X_GUARD_RECEIPT=receipt.token,
+        )
+
+    @staticmethod
+    def _action_enqueues(enqueue) -> list:
+        """只统计集群动作入队；终态事件可能同时投递消息渠道任务。"""
+        return [
+            call
+            for call in enqueue.call_args_list
+            if call.kwargs.get("queue") == "cluster_actions"
+        ]
+
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_submit_persists_execution_before_enqueuing(self, enqueue):
         with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                self._payload(),
-                format="json",
-            )
+            response = self._post_action(self._payload())
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -55,36 +84,29 @@ class ClusterActionExecutionApiTests(BaseTestCase):
         self.assertEqual(task.user_id, self.admin_user.id)
         self.assertEqual(task.target_node_uuids, [str(self.node.uuid)])
 
-        enqueue.assert_called_once()
-        self.assertEqual(enqueue.call_args.kwargs["queue"], "cluster_actions")
+        action_calls = self._action_enqueues(enqueue)
+        self.assertEqual(len(action_calls), 1)
+        self.assertEqual(action_calls[0].kwargs["queue"], "cluster_actions")
         self.assertEqual(
-            enqueue.call_args.kwargs["task_type"],
+            action_calls[0].kwargs["task_type"],
             "cluster_action.execute",
         )
         self.assertEqual(
-            enqueue.call_args.kwargs["payload"]["task_uuid"],
+            action_calls[0].kwargs["payload"]["task_uuid"],
             task_uuid,
         )
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_repeated_idempotency_key_reuses_execution(self, enqueue):
         with self.captureOnCommitCallbacks(execute=True):
-            first = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                self._payload(idempotency_key="same-action-request"),
-                format="json",
-            )
-            repeated = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                self._payload(idempotency_key="same-action-request"),
-                format="json",
-            )
+            first = self._post_action(self._payload(idempotency_key="same-action-request"))
+            repeated = self._post_action(self._payload(idempotency_key="same-action-request"))
 
         first_uuid = first.json()["data"]["task_uuid"]
         repeated_uuid = repeated.json()["data"]["task_uuid"]
         self.assertEqual(repeated_uuid, first_uuid)
         self.assertEqual(ClusterExecute.objects.filter(uuid=first_uuid).count(), 1)
-        enqueue.assert_called_once()
+        self.assertEqual(len(self._action_enqueues(enqueue)), 1)
 
         task = ClusterExecute.objects.get(uuid=first_uuid)
         self.assertEqual(len(task.action_request_fingerprint), 64)
@@ -101,22 +123,14 @@ class ClusterActionExecutionApiTests(BaseTestCase):
         changed["node_uuids"] = [str(other_node.uuid)]
 
         with self.captureOnCommitCallbacks(execute=True):
-            first = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                self._payload(idempotency_key=key),
-                format="json",
-            )
-            conflict = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                changed,
-                format="json",
-            )
+            first = self._post_action(self._payload(idempotency_key=key))
+            conflict = self._post_action(changed)
 
         self.assertEqual(first.status_code, 200)
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
         self.assertEqual(ClusterExecute.objects.count(), 1)
-        enqueue.assert_called_once()
+        self.assertEqual(len(self._action_enqueues(enqueue)), 1)
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_same_key_rejects_changed_node_or_params_without_dispatch(self, enqueue):
@@ -139,23 +153,15 @@ class ClusterActionExecutionApiTests(BaseTestCase):
                 changed = self._payload(idempotency_key=key)
                 mutate(changed)
                 with self.captureOnCommitCallbacks(execute=True):
-                    first = self.client.post(
-                        "/api/execute/actions/shell.run/execute",
-                        original,
-                        format="json",
-                    )
-                    conflict = self.client.post(
-                        "/api/execute/actions/shell.run/execute",
-                        changed,
-                        format="json",
-                    )
+                    first = self._post_action(original)
+                    conflict = self._post_action(changed)
 
                 self.assertEqual(first.status_code, 200)
                 self.assertEqual(conflict.status_code, 409)
                 self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
 
         self.assertEqual(ClusterExecute.objects.count(), 2)
-        self.assertEqual(enqueue.call_count, 2)
+        self.assertEqual(len(self._action_enqueues(enqueue)), 2)
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_canonical_strategy_key_order_reuses_the_same_action(self, enqueue):
@@ -166,16 +172,8 @@ class ClusterActionExecutionApiTests(BaseTestCase):
         repeated_payload["params"]["strategy"] = '{"canary_count":1,"batch_size":2}'
 
         with self.captureOnCommitCallbacks(execute=True):
-            first = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                first_payload,
-                format="json",
-            )
-            repeated = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                repeated_payload,
-                format="json",
-            )
+            first = self._post_action(first_payload)
+            repeated = self._post_action(repeated_payload)
 
         self.assertEqual(first.status_code, 200)
         self.assertEqual(repeated.status_code, 200)
@@ -183,7 +181,7 @@ class ClusterActionExecutionApiTests(BaseTestCase):
             repeated.json()["data"]["task_uuid"],
             first.json()["data"]["task_uuid"],
         )
-        enqueue.assert_called_once()
+        self.assertEqual(len(self._action_enqueues(enqueue)), 1)
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_same_key_rejects_changed_action_before_support_dispatch(self, enqueue):
@@ -194,11 +192,7 @@ class ClusterActionExecutionApiTests(BaseTestCase):
 
         key = "same-key-changed-action"
         with self.captureOnCommitCallbacks(execute=True):
-            first = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                self._payload(idempotency_key=key),
-                format="json",
-            )
+            first = self._post_action(self._payload(idempotency_key=key))
 
         with self.assertRaises(ClusterActionIdempotencyConflict):
             ClusterActionExecutionService.submit(
@@ -212,7 +206,7 @@ class ClusterActionExecutionApiTests(BaseTestCase):
 
         self.assertEqual(first.status_code, 200)
         self.assertEqual(ClusterExecute.objects.count(), 1)
-        enqueue.assert_called_once()
+        self.assertEqual(len(self._action_enqueues(enqueue)), 1)
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_concurrent_create_loser_revalidates_winner_without_reenqueuing(self, enqueue):
@@ -225,11 +219,7 @@ class ClusterActionExecutionApiTests(BaseTestCase):
 
         key = "same-key-concurrent-race"
         with self.captureOnCommitCallbacks(execute=True):
-            first = self.client.post(
-                "/api/execute/actions/shell.run/execute",
-                self._payload(idempotency_key=key),
-                format="json",
-            )
+            first = self._post_action(self._payload(idempotency_key=key))
         task = ClusterExecute.objects.get(uuid=first.json()["data"]["task_uuid"])
         enqueue.reset_mock()
 
@@ -253,6 +243,7 @@ class ClusterActionExecutionApiTests(BaseTestCase):
                 params=self._payload()["params"],
                 user=self.admin_user,
                 idempotency_key=key,
+                guard_async=True,
             )
 
         self.assertEqual(repeated.task.uuid, task.uuid)
@@ -264,10 +255,8 @@ class ClusterActionExecutionApiTests(BaseTestCase):
         from src.apps.workers.handlers import handle_cluster_action_execute
 
         with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(
-                "/api/execute/actions/shell.run/execute",
+            response = self._post_action(
                 self._payload(idempotency_key="worker-redelivery-request"),
-                format="json",
             )
         task_uuid = response.json()["data"]["task_uuid"]
 
@@ -315,10 +304,8 @@ class ClusterActionExecutionApiTests(BaseTestCase):
         with self.assertRaises(RuntimeError), self.captureOnCommitCallbacks(
             execute=True,
         ):
-            self.client.post(
-                "/api/execute/actions/shell.run/execute",
+            self._post_action(
                 self._payload(idempotency_key="enqueue-failure-request"),
-                format="json",
             )
 
         task = ClusterExecute.objects.get()

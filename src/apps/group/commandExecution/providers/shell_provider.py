@@ -132,6 +132,7 @@ class ShellActionProvider(ClusterActionProvider):
                 strategy=strategy,
                 source="cluster_action",
                 requested_node_uuids=requested_node_uuids or None,
+                guard_async=True,
             )
         except ValueError as exc:
             return {"success": False, "message": str(exc)}

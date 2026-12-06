@@ -275,7 +275,7 @@ INSTALLED_APPS = [
     'src.apps.core',  # 核心 contract / registry / authz seam
     'src.apps.core.runtime_control',  # 通用 Runtime Host/Pool/Placement/Lease
     'src.apps.core.host_process',  # 宿主侧托管子进程与运行时包管理
-    'src.apps.core.approval',  # 审批工作流
+    'src.apps.core.guard',  # 统一审批与操作确认内核
     'src.apps.core.llm',  # LLM 连接器注册表
     'src.apps.agent',  # AI Agent 运行时（会话/运行/审批/审计/用量）
     'src.apps.core.captcha',  # 验证码服务商注册表

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
 from unittest.mock import patch
 
 import pytest
 
-from src.apps.core.approval.models import ApprovalRequest
-from src.apps.core.approval.plugin_services import APPROVAL_EXECUTION_PLUGIN_SERVICE
+from src.apps.plugin.approval_execution_service import APPROVAL_EXECUTION_PLUGIN_SERVICE
+from src.apps.core.guard.models import GuardConfirmation
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity, SystemOperationGrant
 from src.apps.core.plugin_services.dispatcher import SystemServiceDispatcher
 from src.apps.core.plugin_services.registry import SystemServiceRegistry
@@ -67,18 +66,30 @@ class ApprovalExecutionDelegationTests(BaseTestCase):
         return SystemServiceDispatcher(SystemServiceRegistry((APPROVAL_EXECUTION_PLUGIN_SERVICE,)))
 
     def _create(self, request=None):
-        return self._dispatcher().dispatch(
-            self._identity(), self._grants(), "approval_execution", "execution.request",
-            request or self._request(),
-        )
+        with patch(
+            "src.apps.core.guard.confirm.offline.issue_ticket",
+            lambda **_kwargs: "plugin-approval-ticket",
+        ):
+            return self._dispatcher().dispatch(
+                self._identity(), self._grants(), "approval_execution", "execution.request",
+                request or self._request(),
+            )
+
+    @staticmethod
+    def _confirmation(approval_id):
+        return GuardConfirmation.objects.get(id=approval_id)
 
     def test_request_is_host_owned_idempotent_and_rejects_changed_payload(self):
         first = self._create()
         replay = self._create()
 
         self.assertEqual(first.approval_id, replay.approval_id)
-        stored = ApprovalRequest.objects.get(uuid=first.approval_id)
-        context = json.loads(stored.pending_context)
+        stored = self._confirmation(first.approval_id)
+        self.assertEqual(stored.kind_id, "plugin.delegated.execute")
+        self.assertEqual(stored.status, "challenged")
+        context = stored.payload["schema_payload"]
+        self.assertEqual(stored.payload["plugin_id"], "install-repair-agent")
+        self.assertEqual(context["caller_plugin_id"], "agent-core")
         self.assertEqual(context["final_user_id"], self.admin_user.id)
         self.assertEqual(context["target_plugin_id"], "install-repair-agent")
         self.assertNotIn("command", context)
@@ -143,4 +154,21 @@ class ApprovalExecutionDelegationTests(BaseTestCase):
             ApprovalExecutionDecisionRequest(created.approval_id, False),
         )
         self.assertEqual(decided.status, "rejected")
+        self.assertEqual(GuardConfirmation.objects.get(id=created.approval_id).status, "cancelled")
 
+    def test_guard_approved_delegation_binds_without_legacy_approval_row(self):
+        """Guard 已批准后 bind 成功，绑定上下文来自 Guard 记录。"""
+        from src.apps.plugin.guard_delegation import resolve_approved_delegation
+
+        created = self._create()
+        self._dispatcher().dispatch(
+            self._identity(), self._grants(), "approval_execution", "execution.decide",
+            ApprovalExecutionDecisionRequest(created.approval_id, True),
+        )
+        binding = resolve_approved_delegation(created.approval_id)
+        self.assertIsNotNone(binding)
+        self.assertEqual(binding["system_operation"], "repair_command.execute")
+        self._dispatcher().dispatch(
+            self._identity(), self._grants(), "approval_execution", "execution.bind",
+            ApprovalExecutionBindRequest(created.approval_id),
+        )

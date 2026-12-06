@@ -126,7 +126,9 @@ ctx.data.repository("MyModel")  # 已声明插件模型的受限仓储
 ctx.cache.namespace("state")    # 已声明的逻辑缓存命名空间
 ctx.events.publish("my.event", payload)  # 发布事件
 ctx.tasks.enqueue("plugin", "my_task", payload)  # 投递 worker 任务
-ctx.approval.request_decision(...)  # 请求审批
+ctx.approval_execution.request(...)  # 请求 Guard 委托审批（SDK 4.0）
+guard.preflight(kind="power_control", payload={...})  # 插件自有 Guard 类型
+@guard.executor("power_control")  # 在插件后端注册 Guard 执行器
 ctx.command.execute_on_node(actor, node_uuid, "uptime")  # 发送节点命令
 ctx.scheduler.register_job(...)  # 注册调度任务
 ctx.secrets.describe("default", "my_secret")  # 读取 SecretRef 摘要，不返回明文

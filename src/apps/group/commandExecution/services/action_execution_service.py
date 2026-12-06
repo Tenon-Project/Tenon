@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from src.apps.core.guard.contracts import GuardDenied, GuardRequired, Outcome
 from src.apps.group.commandExecution.models import ClusterExecute
 from src.apps.group.commandExecution.services.execute_service import ExecuteService
 from src.apps.workers.task_queue import TaskQueue
@@ -139,6 +140,8 @@ class ClusterActionExecutionService:
         params: dict,
         user,
         idempotency_key: str,
+        guard_receipt: str = "",
+        guard_async: bool = False,
     ) -> ClusterActionSubmission:
         normalized_key = str(idempotency_key or "").strip()
         if not normalized_key:
@@ -166,10 +169,34 @@ class ClusterActionExecutionService:
                 task=existing,
                 action_id=action_id,
                 idempotency_key=normalized_key,
+                status=ClusterActionExecutionService._status_for_task(existing),
             )
 
         if action_id != "shell.run":
             raise ValueError(f"动作暂不支持持久执行: {action_id}")
+
+        # 交互式预检必须发生在任务事务之外：确认挑战（GuardConfirmation）
+        # 需要在上层返回 428 后仍然存在，不能被任务事务回滚掉。
+        guard_receipt_token = str(guard_receipt or "").strip()
+        if not guard_receipt_token and not guard_async:
+            preflight = ExecuteService.preflight_command(
+                user=user,
+                payload=ExecuteService.build_command_guard_payload(
+                    shell=binding.shell,
+                    group_id=group_id,
+                    node_uuids=list(binding.node_uuids),
+                    source="cluster_action",
+                ),
+                source="cluster_action",
+            )
+            if preflight.outcome is Outcome.CONFIRM:
+                raise GuardRequired(preflight)
+            if preflight.outcome is Outcome.APPROVAL:
+                guard_async = True
+            elif preflight.receipt is not None:
+                guard_receipt_token = preflight.receipt.token
+            else:
+                raise GuardDenied("Guard 未返回放行回执")
 
         try:
             with transaction.atomic():
@@ -184,6 +211,8 @@ class ClusterActionExecutionService:
                     task_uuid=execution_uuid,
                     action_request_fingerprint=request_fingerprint,
                     enqueue_task=False,
+                    guard_receipt=guard_receipt_token,
+                    guard_async=guard_async,
                 )
         except IntegrityError:
             # 并发请求可能同时观察到“尚无记录”。唯一主键只允许一方创建；
@@ -199,19 +228,28 @@ class ClusterActionExecutionService:
                 task=task,
                 action_id=action_id,
                 idempotency_key=normalized_key,
+                status=ClusterActionExecutionService._status_for_task(task),
             )
-        task_uuid = str(task.uuid)
-        transaction.on_commit(
-            lambda: ClusterActionExecutionService._enqueue_action(
-                action_id=action_id,
-                task_uuid=task_uuid,
+        task_status = ClusterActionExecutionService._status_for_task(task)
+        if task_status == "queued":
+            task_uuid = str(task.uuid)
+            transaction.on_commit(
+                lambda: ClusterActionExecutionService._enqueue_action(
+                    action_id=action_id,
+                    task_uuid=task_uuid,
+                )
             )
-        )
         return ClusterActionSubmission(
             task=task,
             action_id=action_id,
             idempotency_key=normalized_key,
+            status=task_status,
         )
+
+    @staticmethod
+    def _status_for_task(task: ClusterExecute) -> str:
+        """按任务阶段返回动作提交状态。"""
+        return "awaiting_guard" if task.phase == "paused" else "queued"
 
     @staticmethod
     def _load_existing(execution_uuid: uuid.UUID) -> ClusterExecute | None:
@@ -246,7 +284,7 @@ class ClusterActionExecutionService:
         except Exception:
             ClusterExecute.objects.filter(
                 uuid=task_uuid,
-                phase__in=("pending", "canary", "running", "paused"),
+                phase__in=("pending", "canary", "running"),
             ).update(
                 phase="failed",
                 completed_at=timezone.now(),

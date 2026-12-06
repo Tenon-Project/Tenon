@@ -40,17 +40,6 @@ class Round8PluginRegressionTests(SimpleTestCase):
             expected,
         )
 
-    def test_approval_ai_score_parser_ignores_model_version_numbers(self):
-        from src.apps.core.approval.services.ai_assessor import _parse_response_content
-
-        parsed = _parse_response_content(
-            "model gpt-4.0 says risk_score: 0.8 because dangerous",
-            "openai:gpt-4.0",
-        )
-
-        self.assertFalse(parsed.error)
-        self.assertEqual(parsed.risk_score, 0.8)
-
     def test_message_wecom_mentions_mobile_list_is_password_config(self):
         manifest = yaml.safe_load(
             Path("src/plugins/message/message-wecom/plugin.yaml").read_text(encoding="utf-8")

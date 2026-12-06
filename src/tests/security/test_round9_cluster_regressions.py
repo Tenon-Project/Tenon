@@ -354,8 +354,6 @@ class PlaybookRunnerRegressionTests(SimpleTestCase):
             return _wrapper
 
         with patch("src.apps.group.playbook.services.playbook_runner.PlaybookStep.objects.filter", return_value=AsyncEmptyQueryset()), \
-                patch("src.apps.group.playbook.services.playbook_runner._trigger_hook", return_value=None), \
-                patch("src.apps.group.playbook.services.playbook_runner.notify_approval_hook"), \
                 patch("src.apps.group.playbook.services.playbook_runner.sync_to_async", side_effect=_sta):
             asyncio.run(PlaybookRunner(run).execute())
 

@@ -4301,37 +4301,56 @@ class WebhookPortAdapter:
         self._http_client = http_client
 
     def validate_url(self, url: str) -> str:
-        from src.apps.plugin.core.network_policy import NetworkRequestPolicy, validate_url
+        from urllib.parse import urlparse
+
+        from src.apps.plugin.core.network_policy import (
+            NetworkRequestPolicy,
+            _assert_host_is_public,
+            validate_url,
+        )
 
         policy = NetworkRequestPolicy(
-            schemes=("http", "https"),
+            schemes=("https",),
             hosts=(),
             methods=("POST",),
             timeout_seconds=30.0,
             max_response_bytes=1024 * 1024,
-            allow_private_network=True,
-            trusted_endpoint=True,
+            allow_private_network=False,
         )
-        return validate_url("POST", str(url or "").strip(), policy)
+        validated = validate_url("POST", str(url or "").strip(), policy)
+        host = (urlparse(validated).hostname or "").lower()
+        _assert_host_is_public(host, allow_private_network=False, policy=policy)
+        return validated
 
     def deliver(self, request):
         import json
         import requests
-        from src.apps.plugin.core.network_policy import NetworkRequestPolicy, enforce_response_limits, validate_url
+        from src.apps.plugin.core.network_policy import (
+            NetworkRequestPolicy,
+            _assert_host_is_public,
+            enforce_response_limits,
+            validate_url,
+        )
         from src.apps.plugin.ports.webhooks import WebhookDeliveryRequest, WebhookDeliveryResult
 
         if not isinstance(request, WebhookDeliveryRequest):
             request = WebhookDeliveryRequest(**dict(request or {}))
         policy = NetworkRequestPolicy(
-            schemes=("http", "https"),
+            schemes=("https",),
             hosts=(),
             methods=("POST",),
             timeout_seconds=min(float(request.timeout_seconds or 10.0), 30.0),
             max_response_bytes=1024 * 1024,
-            allow_private_network=True,
-            trusted_endpoint=True,
+            allow_private_network=False,
         )
         url = validate_url("POST", request.url, policy)
+        from urllib.parse import urlparse
+
+        _assert_host_is_public(
+            (urlparse(url).hostname or "").lower(),
+            allow_private_network=False,
+            policy=policy,
+        )
         headers = {
             "Content-Type": "application/json",
             "User-Agent": f"Tenon-Webhook/{request.plugin_id}",

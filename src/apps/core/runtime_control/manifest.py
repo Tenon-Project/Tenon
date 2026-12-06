@@ -7,6 +7,7 @@ from src.apps.core.contracts.modules import (
     RouteSpec,
     SchedulerJobSpec,
 )
+from src.apps.core.runtime_control.guard_handlers import build_host_force_release_kind
 
 
 PERMISSIONS = (
@@ -298,4 +299,5 @@ MODULE_MANIFEST = ModuleManifest(
             PermissionRequirement.internal("run_scheduler"),
         ),
     ),
+    guard_kinds=(build_host_force_release_kind(),),
 )

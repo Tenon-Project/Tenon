@@ -298,6 +298,14 @@ def exit_plugin_context(token=None):
         _plugin_context.set(None)
 
 
+def current_plugin_id() -> str:
+    """返回当前沙箱插件 ID；不在插件上下文时返回空串。"""
+    ctx = _plugin_context.get()
+    if not ctx:
+        return ""
+    return str(ctx.get('plugin_id') or "")
+
+
 def _active_runtime_context() -> Optional[Dict[str, Any]]:
     if not _runtime_guard_active.get():
         return None

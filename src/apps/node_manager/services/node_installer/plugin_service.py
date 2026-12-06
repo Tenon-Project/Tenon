@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import re
 import threading
 import uuid
 
 from django.db import transaction
-from django.utils import timezone
 
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
 from src.apps.node_manager.repair_policy import validate_repair_command
@@ -103,40 +101,45 @@ def _lock_approved_delegation(
     *,
     expected_system_operation: str,
 ):
-    _require_approved_delegation(identity)
-    from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+    """锁定并全量校验宿主侧的已批准委托。
 
-    approval = ApprovalRequest.objects.select_for_update().filter(uuid=identity.delegation_id).first()
-    if approval is None:
-        raise PluginPermissionError("宿主审批委托不存在")
-    try:
-        binding = json.loads(approval.pending_context or "{}")
-    except json.JSONDecodeError as exc:
-        raise PluginPermissionError("宿主审批委托已损坏") from exc
-    if not isinstance(binding, dict):
-        raise PluginPermissionError("宿主审批委托已损坏")
+    委托来源是 Guard（``plugin.delegated.execute``）；旧 ApprovalRequest
+    仅在迁移期作为只读回退。返回绑定上下文与消费时间，调用方在同一事务内
+    完成幂等判断与消费标记。
+    """
+    _require_approved_delegation(identity)
+    from src.apps.plugin.guard_delegation import (
+        DELEGATION_SCHEMA,
+        DELEGATION_SUBJECT_TYPE,
+        delegation_consumed_at,
+        resolve_approved_delegation,
+    )
+
+    binding = resolve_approved_delegation(str(identity.delegation_id), for_update=True)
+    if binding is None:
+        raise PluginPermissionError("宿主审批委托不存在或尚未通过")
     operation_id = binding.get("operation_id")
     if type(operation_id) is not str or not operation_id:
         raise PluginPermissionError("宿主审批委托 operation 无效")
     payload_digest = hashlib.sha256(
         canonical_hook_payload(_delegation_hook_payload(request, operation_id)).encode("utf-8")
     ).hexdigest()
+    execution_task_uuid = binding.get("execution_task_uuid")
     if (
-        approval.subject_type != "plugin_delegated_operation"
-        or approval.status != ApprovalStatus.APPROVED
-        or approval.requester_id != identity.final_user_id
-        or binding.get("schema") != 1
-        or binding.get("kind") != "plugin_delegated_operation"
+        binding.get("kind") != DELEGATION_SUBJECT_TYPE
+        or binding.get("schema") != DELEGATION_SCHEMA
+        or binding.get("requester_user_id") != identity.final_user_id
         or binding.get("final_user_id") != identity.final_user_id
         or binding.get("target_plugin_id") != identity.caller_plugin_id
         or binding.get("hook_name") != "invoke_operation"
         or binding.get("system_service") != "node_install"
         or binding.get("system_operation") != expected_system_operation
         or binding.get("hook_payload_digest") != payload_digest
-        or binding.get("execution_task_uuid") != approval.execution_task_uuid
+        or type(execution_task_uuid) is not str
+        or not execution_task_uuid
     ):
         raise PluginPermissionError("宿主审批委托与修复请求不匹配")
-    return approval
+    return binding, delegation_consumed_at(str(identity.delegation_id))
 
 
 def _result(command) -> RepairCommandResult:
@@ -191,7 +194,7 @@ def execute_repair_command(
     if visible_task.status != NodeInstallTask.Status.FAILED:
         raise PluginConflictError("安装任务当前状态不允许 SSH 修复")
     with transaction.atomic():
-        approval = _lock_approved_delegation(
+        _, consumed_at = _lock_approved_delegation(
             identity,
             request,
             expected_system_operation="repair_command.execute",
@@ -204,10 +207,10 @@ def execute_repair_command(
             idempotency_key=str(request.idempotency_key),
         ).first()
         if existing is not None:
-            if approval.resumed_at is None or existing.command != str(request.command):
+            if consumed_at is None or existing.command != str(request.command):
                 raise PluginConflictError("修复命令幂等键已被其他请求占用")
             return _result(existing)
-        if approval.resumed_at is not None:
+        if consumed_at is not None:
             raise PluginConflictError("已消费审批缺少原修复命令")
         command = NodeRepairCommand.objects.create(
             task=task,
@@ -215,8 +218,9 @@ def execute_repair_command(
             idempotency_key=str(request.idempotency_key),
             command=str(request.command),
         )
-        approval.resumed_at = timezone.now()
-        approval.save(update_fields=["resumed_at"])
+        from src.apps.plugin.guard_delegation import mark_delegation_consumed
+
+        mark_delegation_consumed(str(identity.delegation_id))
 
         def _enqueue() -> None:
             try:
@@ -252,7 +256,7 @@ def attach_repair_session(
     from src.apps.node_manager.models import NodeInstallTask
 
     with transaction.atomic():
-        approval = _lock_approved_delegation(
+        _, consumed_at = _lock_approved_delegation(
             identity,
             request,
             expected_system_operation="repair_session.attach",
@@ -261,7 +265,7 @@ def attach_repair_session(
         if task.status != NodeInstallTask.Status.FAILED:
             raise PluginConflictError("安装任务当前状态不允许关联修复会话")
         if task.repair_session_id == str(request.request_id):
-            if approval.resumed_at is None:
+            if consumed_at is None:
                 raise PluginConflictError("修复会话幂等状态缺少审批消费记录")
             return RepairSession(
                 session_id=str(task.repair_session_id),
@@ -272,11 +276,14 @@ def attach_repair_session(
             raise PluginConflictError("安装任务修复版本已变化")
         if task.repair_session_id and task.repair_session_id != str(request.request_id):
             raise PluginConflictError("安装任务已关联其他修复会话")
+        if consumed_at is not None:
+            raise PluginConflictError("已消费审批缺少原修复会话")
         task.repair_session_id = str(request.request_id)
         task.repair_version = int(task.repair_version) + 1
         task.save(update_fields=["repair_session_id", "repair_version", "updated_at"])
-        approval.resumed_at = timezone.now()
-        approval.save(update_fields=["resumed_at"])
+        from src.apps.plugin.guard_delegation import mark_delegation_consumed
+
+        mark_delegation_consumed(str(identity.delegation_id))
     return RepairSession(
         session_id=str(task.repair_session_id),
         request_id=str(request.request_id),

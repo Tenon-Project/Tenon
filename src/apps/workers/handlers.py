@@ -369,12 +369,46 @@ def handle_run_group_task(payload: dict):
             )
             return {"success": False, "message": "缺少可用执行账号"}
 
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        execute_uuid = _uuid.uuid4()
+        owner_id = int(group_task.owner_id or leader.id)
+        guard_result = GuardEntry().submit(
+            GuardIntent(
+                kind_id="cluster.command.execute",
+                payload={
+                    "shell": group_task.command,
+                    "group_id": group_task.node_group_id,
+                    "task_uuid": str(execute_uuid),
+                    "node_uuids": (),
+                    "source": "group_task",
+                },
+                scope=ScopeRef(kind="group", id=str(group_task.node_group_id)),
+            ),
+            GuardActor(
+                kind=ActorKind.AUTOMATION,
+                user_id=None,
+                automation_ref=f"group_task:{group_task.uuid}",
+                owner_user_id=owner_id,
+            ),
+            idempotency_key=f"group-task:{group_task.uuid}:{execute_uuid}",
+        )
+        waiting_guard = guard_result.outcome is not Outcome.PASS
         execute = ClusterExecute.objects.create(
+            uuid=execute_uuid,
             group=group_task.node_group,
             user=leader,
             base_path=group_task.exec_path,
             shell=group_task.command,
             strategy={},
+            phase="paused" if waiting_guard else "pending",
         )
         # 集群任务开始执行事件（worker 内逐语句提交，发布无事务约束）
         default_event_bus.publish(DomainEvent(
@@ -394,6 +428,13 @@ def handle_run_group_task(payload: dict):
             aggregate_type="GroupTask",
             aggregate_id=str(group_task.uuid),
         ))
+        if waiting_guard:
+            return {
+                "success": True,
+                "status": "awaiting_guard",
+                "task_uuid": str(group_task.uuid),
+                "execute_uuid": str(execute.uuid),
+            }
         executeGroupCommand_sync(execute)
         execute.refresh_from_db(fields=["succeeded", "failed", "skipped", "phase"])
         success = execute.failed == 0 and execute.phase == "completed"

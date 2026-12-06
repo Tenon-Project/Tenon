@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import secrets
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -12,6 +13,7 @@ from django.utils import timezone
 from src.apps.core.contracts.node_commands import NodeChannelMessage
 from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeSystemManagementOperation, NodeSystemManagementProfile
+from src.util.logger import Log
 
 
 SYSTEM_MANAGEMENT_ACTION = "node:system_management"
@@ -152,17 +154,42 @@ class NodeSystemManagementService:
             except IntegrityError as exc:
                 raise SystemManagementError("conflict_detected", "该节点已有未完成系统管理操作", 409) from exc
             if request.connection_risk and not parent_approval_granted:
-                from src.apps.core.approval.models import DangerLevel
-                from src.apps.core.approval.services.approval_service import ApprovalService
-                approval = ApprovalService().create_request(
-                    requester_id=actor.id, subject_type="node_system_management", subject_id=str(item.operation_id),
-                    reason="系统管理操作可能影响节点服务或管理连接", danger_level=DangerLevel.HIGH,
-                    pending_context={"node_uuid": str(locked.uuid), "operation_id": str(item.operation_id)},
+                from src.apps.core.guard.contracts import (
+                    ActorKind,
+                    GuardActor,
+                    GuardIntent,
+                    Outcome,
+                    ScopeRef,
                 )
-                item.approval_request_id = approval["uuid"]
-                item.save(update_fields=["approval_request_id"])
-                if approval.get("status") == "approved":
-                    transaction.on_commit(lambda oid=str(item.operation_id): cls.dispatch(oid, approved=True))
+                from src.apps.core.guard.services.entry import GuardEntry
+
+                submit_result = GuardEntry().submit(
+                    GuardIntent(
+                        kind_id="node.system.manage",
+                        payload={
+                            "node_uuid": str(locked.uuid),
+                            "operation_id": str(item.operation_id),
+                            "domain": item.domain,
+                            "operation": item.operation,
+                            "resource_id": item.resource_id,
+                            "service_ids": tuple(
+                                str(value)
+                                for value in (item.request_payload.get("service_ids") or ())
+                            ),
+                            "rule": item.request_payload.get("rule"),
+                        },
+                        scope=ScopeRef(kind="node", id=str(locked.uuid)),
+                    ),
+                    GuardActor(kind=ActorKind.USER, user_id=actor.id),
+                    idempotency_key=f"node-system-management:{item.operation_id}",
+                )
+                if submit_result.outcome is Outcome.PASS:
+                    transaction.on_commit(
+                        lambda oid=str(item.operation_id): cls.dispatch(oid, approved=True)
+                    )
+                else:
+                    item.approval_request_id = uuid.UUID(submit_result.guard_id)
+                    item.save(update_fields=["approval_request_id"])
             else:
                 transaction.on_commit(lambda: cls.dispatch(
                     str(item.operation_id), approved=parent_approval_granted and request.connection_risk,
@@ -195,6 +222,7 @@ class NodeSystemManagementService:
             NodeSystemManagementOperation.objects.filter(operation_id=operation_id, status=NodeSystemManagementOperation.Status.SENT).update(
                 status=NodeSystemManagementOperation.Status.FAILED, completed_at=timezone.now(), error_code="node_offline", error_message="节点控制消息下发失败",
             )
+            cls._report_guard_result(operation_id, ok=False)
         cls._audit(operation_id, "dispatched")
         cls._notify(operation_id)
 
@@ -205,6 +233,29 @@ class NodeSystemManagementService:
             return False
         cls.dispatch(str(item.operation_id), approved=True)
         return True
+
+    @staticmethod
+    def _report_guard_result(operation_id: str, *, ok: bool) -> None:
+        """把节点侧执行结果回写到 Guard 确认/审批记录。"""
+        item = NodeSystemManagementOperation.objects.filter(
+            operation_id=operation_id,
+        ).only("approval_request_id", "status").first()
+        if item is None or not item.approval_request_id:
+            return
+        try:
+            from src.apps.core.guard.contracts import GuardDenied
+            from src.apps.core.guard.services.entry import GuardEntry
+
+            GuardEntry().report_result(
+                str(item.approval_request_id),
+                ok=ok,
+                detail={"status": item.status},
+            )
+        except GuardDenied:
+            # 旧审批 UUID 或非 Guard 记录不参与回写。
+            return
+        except Exception as exc:
+            Log.warning(f"回写 Guard 系统管理结果失败 {operation_id}: {exc}")
 
     @staticmethod
     def handle_capabilities(node_uuid: str, data: dict[str, object]) -> None:
@@ -265,6 +316,7 @@ class NodeSystemManagementService:
         else:
             update_fields = ["status", "completed_at", "preview", "result", "error_code", "error_message"]
         item.save(update_fields=update_fields)
+        cls._report_guard_result(str(item.operation_id), ok=ok)
         cls._audit(item.operation_id, "completed")
         cls._notify(item.operation_id)
 

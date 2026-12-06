@@ -5,6 +5,10 @@ from src.apps.core.contracts.modules import (
     PermissionRequirement,
     RouteSpec,
 )
+from src.apps.plugin.approval_execution_service import APPROVAL_EXECUTION_PLUGIN_SERVICE
+from src.apps.plugin.guard_delegation import (
+    build_plugin_delegated_execute_kind,
+)
 from src.apps.plugin.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 from src.apps.plugin.presets import PERMISSION_PRESETS
 
@@ -128,4 +132,8 @@ MODULE_MANIFEST = ModuleManifest(
             sensitive=True,
         ),
     ),
+    guard_kinds=(
+        build_plugin_delegated_execute_kind(),
+    ),
+    plugin_services=(APPROVAL_EXECUTION_PLUGIN_SERVICE,),
 )

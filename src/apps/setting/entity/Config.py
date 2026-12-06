@@ -1337,6 +1337,101 @@ class approval(_BaseConfigGroup):
     )
 
 
+class guard(_BaseConfigGroup):
+    """审批与操作确认（Guard）设置。"""
+
+    preset = ConfigItem(
+        default_value="personal",
+        data_type=str,
+        verify=r"personal|small_team|standard|strict",
+        use_verify=True,
+        ui=ConfigItemUI(
+            label="审批预设",
+            hint="个人、小团队、标准或严格；切换只影响新发起的操作",
+            component="select",
+            options=[
+                {"title": i18n_text("settings.options.guardPreset.personal", "个人"), "value": "personal"},
+                {"title": i18n_text("settings.options.guardPreset.small_team", "小团队"), "value": "small_team"},
+                {"title": i18n_text("settings.options.guardPreset.standard", "标准"), "value": "standard"},
+                {"title": i18n_text("settings.options.guardPreset.strict", "严格"), "value": "strict"},
+            ],
+            order=10,
+        ),
+    )
+    receipt_ttl_seconds = ConfigItem(
+        default_value=120,
+        data_type=int,
+        verify=r"^\d+$",
+        use_verify=True,
+        ui=ConfigItemUI(label="回执有效期(秒)", hint="交互式操作确认后回执的有效时间", component="number", order=20),
+    )
+    challenge_ttl_seconds = ConfigItem(
+        default_value=600,
+        data_type=int,
+        verify=r"^\d+$",
+        use_verify=True,
+        ui=ConfigItemUI(label="确认挑战有效期(秒)", hint="确认弹窗未操作时的有效时间", component="number", order=30),
+    )
+    offline_ticket_ttl_seconds = ConfigItem(
+        default_value=900,
+        data_type=int,
+        verify=r"^\d+$",
+        use_verify=True,
+        ui=ConfigItemUI(label="离线确认链接有效期(秒)", hint="邮件或 IM 确认链接的有效时间", component="number", order=40),
+    )
+    cooldown_default_seconds = ConfigItem(
+        default_value=10,
+        data_type=int,
+        verify=r"^\d+$",
+        use_verify=True,
+        ui=ConfigItemUI(label="默认冷静期(秒)", hint="高风险操作确认后等待多久才提交", component="number", order=50),
+    )
+    agent_risk_bump = ConfigItem(
+        default_value=False,
+        data_type=bool,
+        ui=ConfigItemUI(label="Agent 风险上调", hint="Agent 或 MCP 发起的操作自动提高一级风险", component="switch", order=60),
+    )
+    grant_suggest_threshold = ConfigItem(
+        default_value=3,
+        data_type=int,
+        verify=r"^\d+$",
+        use_verify=True,
+        ui=ConfigItemUI(label="预授权建议阈值", hint="30 天内同类操作确认达到该次数后提示发放预授权", component="number", order=70),
+    )
+    approval_backend = ConfigItem(
+        default_value="builtin",
+        data_type=str,
+        ui=ConfigItemUI(label="团队审批后端", hint="内置后端或已安装插件声明的后端 ID", component="text", order=80),
+    )
+    approval_backend_by_kind = ConfigItem(
+        default_value={},
+        data_type=dict,
+        ui=ConfigItemUI(label="按类型指定审批后端", component="hidden", order=90),
+    )
+    nudge_interval_minutes = ConfigItem(
+        default_value=30,
+        data_type=int,
+        verify=r"^\d+$",
+        use_verify=True,
+        ui=ConfigItemUI(label="催办间隔(分钟)", hint="同一审批单两次催办的最小间隔", component="number", order=100),
+    )
+    daily_digest_time = ConfigItem(
+        default_value="09:00",
+        data_type=str,
+        ui=ConfigItemUI(label="每日摘要时间", hint="格式 HH:MM", component="time", order=110),
+    )
+    im_callback_secret = ConfigItem(
+        default_value="",
+        data_type=str,
+        ui=ConfigItemUI(label="IM 回调密钥", hint="留空禁用 IM 审批回调端点", component="hidden", order=120),
+    )
+    im_callback_skew_seconds = ConfigItem(
+        default_value=300,
+        data_type=int,
+        ui=ConfigItemUI(label="IM 回调时间窗(秒)", component="hidden", order=130),
+    )
+
+
 class plugin(_BaseConfigGroup):
     hot_reload_enabled = ConfigItem(
         default_value=True,
@@ -1462,7 +1557,10 @@ SETTING_NAV_GROUPS = [
         "title": "审批设置",
         "title_key": "settings.nav.approval",
         "order": 30,
-        "sections": [{"key": "approval", "title": "审批设置", "title_key": "settings.nav.approval"}],
+        "sections": [
+            {"key": "approval", "title": "审批设置", "title_key": "settings.nav.approval"},
+            {"key": "guard", "title": "审批与确认", "title_key": "settings.nav.guard"},
+        ],
     },
     {
         "key": "message",
@@ -1657,6 +1755,7 @@ class Config:
     message = None
     terminal_audit = None
     approval = None
+    guard = None
     plugin = None
     screen = None
 
@@ -1675,6 +1774,7 @@ class Config:
         self.message = message()
         self.terminal_audit = terminal_audit()
         self.approval = approval()
+        self.guard = guard()
         self.plugin = plugin()
         self.editor_assist = editor_assist()
         self.screen = screen()
@@ -1707,6 +1807,7 @@ class Config:
             ("message", self.message),
             ("terminal_audit", self.terminal_audit),
             ("approval", self.approval),
+            ("guard", self.guard),
             ("plugin", self.plugin),
             ("editor_assist", self.editor_assist),
             ("screen", self.screen),

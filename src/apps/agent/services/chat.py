@@ -1466,6 +1466,83 @@ async def handle_abort(consumer, data: Mapping[str, Any]) -> None:
     await consumer.send_envelope(EventType.RUN_ABORTING, {"session_id": consumer.session_id})
 
 
+def _guard_requires_step_up(guard_id: str) -> bool:
+    """按 Guard 快照判断当前决策是否需要二次验证。"""
+    from src.apps.core.guard.models import GuardConfirmation, GuardRequest
+
+    try:
+        request = GuardRequest.objects.filter(id=guard_id).only("policy_snapshot").first()
+        if request is not None:
+            return bool((request.policy_snapshot or {}).get("step_up_required"))
+        confirmation = GuardConfirmation.objects.filter(id=guard_id).only(
+            "step_up_required"
+        ).first()
+    except (TypeError, ValueError):
+        return False
+    return bool(confirmation is not None and confirmation.step_up_required)
+
+
+def _decide_guard_for_approval(
+    approval_id: int,
+    owner_id: int,
+    decision: str,
+    step_up_method: str,
+) -> str:
+    """把审批决策提交给 Guard；返回空字符串表示通过，否则为错误码。"""
+    from src.apps.agent.models import AgentApproval, ApprovalStatus
+    from src.apps.core.guard.services.entry import GuardEntry
+
+    approval = AgentApproval.objects.filter(pk=approval_id).only(
+        "id", "status", "metadata"
+    ).first()
+    if approval is None:
+        return "approval_not_found"
+    if approval.status != ApprovalStatus.PENDING:
+        return ""
+    guard_id = str((approval.metadata or {}).get("guard_id") or "")
+    if not guard_id:
+        return "guard_binding_missing"
+    entry = GuardEntry()
+    status = entry.get_status(guard_id)
+    if status.status in {
+        "rejected",
+        "cancelled",
+        "expired",
+        "invalidated",
+        "failed",
+        "errored",
+    }:
+        return "guard_denied"
+    if status.status in {"approved", "confirmed", "dispatched", "succeeded", "cooling"}:
+        # 已经由 Guard 定案；本地审批与续跑统一交给 outbox 执行器，
+        # 避免在冷静期结束前提前批准旧审批记录。
+        return ""
+    try:
+        if status.subsystem == "approval":
+            from src.apps.core.guard.approval.service import vote
+
+            vote(
+                guard_id,
+                user_id=owner_id,
+                decision="approve" if decision == "approve" else "reject",
+                step_up_method=step_up_method,
+            )
+        elif decision == "approve":
+            entry.confirm(
+                guard_id,
+                actor_user_id=owner_id,
+                phrase="",
+                step_up_method=step_up_method,
+                confirmed_via="agent_approval",
+            )
+        else:
+            entry.cancel_confirmation(guard_id, actor_user_id=owner_id)
+    except Exception as exc:
+        Log.warning(f"[Agent] Guard 审批决策失败 approval={approval_id}: {exc}")
+        return "guard_decision_failed"
+    return ""
+
+
 async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
     """处理审批决策，含服务端 step-up 校验。
 
@@ -1528,6 +1605,65 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
             return
         otp_verified = outcome.verified
 
+    from src.apps.agent.models import AgentApproval
+
+    approval_meta = await database_sync_to_async(
+        lambda: AgentApproval.objects.filter(
+            pk=approval_id, approver=owner,
+        ).values("status", "metadata").first()
+    )()
+    if approval_meta is None:
+        await consumer.send_envelope(EventType.ERROR, {
+            "code": ErrorCode.APPROVAL_FAILED,
+            "message": "审批不存在",
+        })
+        return
+    already_approved = approval_meta.get("status") == ApprovalStatus.APPROVED
+    metadata = approval_meta.get("metadata") or {}
+    guard_id = str(metadata.get("guard_id") or "")
+    guard_error = await database_sync_to_async(_decide_guard_for_approval)(
+        approval_id,
+        owner.pk,
+        decision,
+        "otp" if otp_verified else "",
+    )
+    if guard_error:
+        await consumer.send_envelope(EventType.ERROR, {
+            "code": ErrorCode.APPROVAL_FAILED,
+            "message": (
+                "审批已失效或已取消"
+                if guard_error == "guard_denied"
+                else "审批决策未通过 Guard 校验"
+            ),
+        })
+        return
+
+    if guard_id:
+        # Guard 绑定存在时，本地批准/拒绝与续跑统一由 outbox 执行器完成。
+        # 这里只反馈当前真实状态；执行器回写后会通过广播事件收敛前端。
+        approval = await database_sync_to_async(
+            lambda: AgentApproval.objects.filter(pk=approval_id, approver=owner).first()
+        )()
+        if approval is None:
+            await consumer.send_envelope(EventType.ERROR, {
+                "code": ErrorCode.APPROVAL_FAILED,
+                "message": "审批不存在",
+            })
+            return
+        local_status = str(approval.status)
+        if local_status == ApprovalStatus.APPROVED:
+            from src.apps.agent.services.approvals import broadcast_approval_decision
+
+            await database_sync_to_async(broadcast_approval_decision)(
+                approval.session_id, approval.pk, approval.status,
+            )
+        await consumer.send_envelope(EventType.APPROVAL_RESOLVED, {
+            "approval_id": str(approval.pk),
+            "status": local_status or ApprovalStatus.PENDING,
+            "remembered": False,
+        })
+        return
+
     try:
         approval = await database_sync_to_async(repo.decide_approval)(
             approver=owner,
@@ -1536,7 +1672,18 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
             otp_verified=otp_verified,
             reason=str(data.get("reason") or ""),
         )
-    except (repo.NotFound, repo.VersionConflict) as error:
+    except repo.VersionConflict:
+        # Guard 投票可能已由 outbox 执行器落库；同一决策的并发回写按幂等处理。
+        approval = await database_sync_to_async(
+            lambda: AgentApproval.objects.filter(pk=approval_id, approver=owner).first()
+        )()
+        if approval is None or approval.status != target_status:
+            await consumer.send_envelope(EventType.ERROR, {
+                "code": ErrorCode.APPROVAL_FAILED,
+                "message": "该审批已被决策",
+            })
+            return
+    except repo.NotFound as error:
         await consumer.send_envelope(EventType.ERROR, {
             "code": ErrorCode.APPROVAL_FAILED,
             "message": str(error),
@@ -1564,7 +1711,9 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
 
     # 续跑：审批决策后把断掉的那一轮接上。唯一流程——工具需要审批时挂起
     # （本轮正常收尾），批准后在这里恢复执行。拒绝不续跑（没有工具要执行）。
-    await _resume_after_decision(consumer, owner, approval)
+    # 若 Guard outbox 已先一步批准并续跑，本路径不再重复执行。
+    if not already_approved:
+        await _resume_after_decision(consumer, owner, approval)
 
 
 async def _resume_after_decision(consumer, owner, approval) -> None:
@@ -1633,16 +1782,16 @@ async def _resume_after_decision(consumer, owner, approval) -> None:
 
 
 def _remember_approval(approval_id: int) -> None:
-    """为一次已批准的调用登记会话记忆（系统级操作跳过）。
-
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
-    """
+    """把一次已批准调用登记为会话级 Guard 预授权（系统级操作跳过）。"""
+    from src.apps.agent.guard_handlers import build_agent_tool_call_kind
     from src.apps.agent.models import AgentApproval, ApprovalStatus
-    from src.apps.agent.services import approval_memory
     from src.apps.agent.tools.base import RiskLevel
+    from src.apps.core.guard.contracts import GrantLifetime, Risk, ScopeRef
+    from src.apps.core.guard.models import GuardGrant
+    from src.apps.core.guard.services.grants import (
+        grant_fingerprint,
+        issue_grant,
+    )
 
     approval = (
         AgentApproval.objects.select_related("tool_call")
@@ -1654,13 +1803,45 @@ def _remember_approval(approval_id: int) -> None:
     tool_call = approval.tool_call
     if str(tool_call.risk_level) == str(RiskLevel.SYSTEM.value):
         Log.info(
-            f"[Agent] 系统级操作不登记会话记忆 tool={tool_call.tool_name}",
+            f"[Agent] 系统级操作不登记会话预授权 tool={tool_call.tool_name}",
         )
         return
-    approval_memory.remember(
-        approval.session_id or 0,
-        str(tool_call.tool_name),
-        dict(tool_call.args_redacted or {}),
+    metadata = dict(approval.metadata or {})
+    args_digest = str(metadata.get("args_digest") or "")
+    if not args_digest:
+        from src.apps.agent.tools.approval_flow import _args_digest
+
+        args_digest = _args_digest(dict(tool_call.args_redacted or {}))
+    if not args_digest or not approval.approver_id or not approval.session_id:
+        return
+    kind = build_agent_tool_call_kind()
+    fingerprint = grant_fingerprint(
+        kind,
+        {"tool_name": str(tool_call.tool_name), "args_digest": args_digest},
+    )
+    if GuardGrant.objects.filter(
+        kind_id=kind.id,
+        grantee_user_id=approval.approver_id,
+        lifetime=GrantLifetime.SESSION.value,
+        session_ref=str(approval.session_id),
+        match_fingerprint=fingerprint,
+        revoked_at__isnull=True,
+    ).exists():
+        return
+    risk = {
+        str(RiskLevel.WRITE.value): Risk.MEDIUM,
+        str(RiskLevel.DANGER.value): Risk.HIGH,
+    }.get(str(tool_call.risk_level), Risk.LOW)
+    issue_grant(
+        kind_id=kind.id,
+        scope=ScopeRef(kind="system", id="agent"),
+        grantee_user_id=int(approval.approver_id),
+        lifetime=GrantLifetime.SESSION.value,
+        max_risk=risk,
+        issued_by=int(approval.approver_id),
+        issued_via="agent_session_memory",
+        session_ref=str(approval.session_id),
+        match_fingerprint=fingerprint,
     )
 
 
@@ -1727,7 +1908,10 @@ def _verify_approval_step_up(
             message="审批不存在",
         )
     metadata = dict(approval.metadata or {})
-    if not bool(metadata.get("requires_step_up")):
+    guard_id = str(metadata.get("guard_id") or "")
+    if not bool(metadata.get("requires_step_up")) and not (
+        guard_id and _guard_requires_step_up(guard_id)
+    ):
         return StepUpOutcome(verified=True)
 
     user_id = int(getattr(owner, "pk", 0) or 0)

@@ -533,11 +533,9 @@ def test_default_host_runtime_root_uses_settings_data_dir(settings, tmp_path: Pa
     assert default_host_runtime_root() == (tmp_path / "host_runtime").resolve()
 
 
-@override_settings(
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-)
 def test_sdk_host_process_facade_and_plugin_lifecycle_cleanup(settings, tmp_path: Path) -> None:
     """验证 ctx.host_process / ctx.call_capability 与插件禁用/卸载清理链路。"""
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from types import SimpleNamespace
 
     from src.apps.plugin.base import PluginContext as HostPluginContext
@@ -619,11 +617,9 @@ def test_sdk_host_process_facade_and_plugin_lifecycle_cleanup(settings, tmp_path
     assert sdk_ctx.host_process.list_runtimes() == []
 
 
-@override_settings(
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-)
 def test_loopback_tcp_exchange_single_block_limits_and_timeout(settings, tmp_path: Path) -> None:
     """loopback_tcp_exchange 支持单行与块状响应，并严格执行超时、行数与单行字节限制。"""
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     import socketserver
     import threading
     from types import SimpleNamespace
@@ -786,11 +782,9 @@ def test_loopback_tcp_exchange_single_block_limits_and_timeout(settings, tmp_pat
             server.shutdown()
 
 
-@override_settings(
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-)
 def test_exec_once_lifecycle_truncation_and_timeout_process_group_kill(settings, tmp_path: Path) -> None:
     """exec_once 支持受控一次性执行、退出码与输出截断，并在超时后强杀整个进程组。"""
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from types import SimpleNamespace
 
     from src.apps.core.host_process.contracts import (
@@ -948,11 +942,9 @@ def test_exec_once_lifecycle_truncation_and_timeout_process_group_kill(settings,
         os.kill(child_pid, 0)
 
 
-@override_settings(
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-)
 def test_host_wol_send_magic_packet_facade_and_service(settings, tmp_path: Path, monkeypatch) -> None:
     """宿主侧 send_wol 构造 102 字节魔术包，支持可选源 IP 绑定与 SDK 门面/能力调用。"""
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     import socket as _socket
     from src.apps.plugin.core.invocation import PluginInvocationContext
     monkeypatch.setattr("src.apps.plugin.core.invocation.get_current_invocation", lambda: PluginInvocationContext("wol-plugin", "wol-plugin", "plugin.worker", "test"))
@@ -1073,11 +1065,9 @@ def test_host_wol_send_magic_packet_facade_and_service(settings, tmp_path: Path,
     }
 
 
-@override_settings(
-    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-)
 def test_host_ipmi_power_unavailable_and_mocked_command(settings, tmp_path: Path, monkeypatch) -> None:
     """ipmi_power 在缺少 pyghmi 时返回结构化不可用结果，可用时执行 status/on。"""
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     import types
     from src.apps.plugin.core.invocation import PluginInvocationContext
     monkeypatch.setattr("src.apps.plugin.core.invocation.get_current_invocation", lambda: PluginInvocationContext("ipmi-plugin", "ipmi-plugin", "plugin.worker", "test"))

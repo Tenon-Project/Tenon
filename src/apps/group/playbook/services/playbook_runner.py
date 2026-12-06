@@ -20,8 +20,6 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from django.utils import timezone
 
-from src.apps.core.approval.hooks import notify_approval_hook, trigger_approval_hook
-from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
 from src.apps.core.audit.actions import write_registered_audit
 from src.apps.group.commandExecution.models import ClusterExecute
 from src.apps.group.commandExecution.services.dispatcher import CommandDispatcher
@@ -50,22 +48,6 @@ def _publish_playbook_plugin_event(event_name: str, payload: dict) -> None:
         host_publish_plugin_event(event_name, payload)
     except Exception as exc:
         Log.warning(f"{event_name} 插件事件发布失败: {exc}")
-
-
-def _trigger_hook(hook_name: str, payload: dict) -> dict | None:
-    """触发审批能力 Hook，具体实现由启用的审批插件提供。"""
-    return trigger_approval_hook(hook_name, payload)
-
-
-def _is_approval_allowed(hook_result: dict | None) -> bool:
-    """判断审批 Hook 结果是否明确允许执行。fail-closed：仅当结果包含明确 allow 信号时返回 True。"""
-    if not isinstance(hook_result, dict):
-        return False
-    if hook_result.get("action") == "allow":
-        return True
-    if hook_result.get("approved") is True:
-        return True
-    return False
 
 
 def _compute_effective_audit_level(stored_level: str, risks: list[MatchResult]) -> str:
@@ -97,6 +79,38 @@ class PlaybookRunner:
         self._approval_request_uuid = str(approval_request_uuid or "")
         self._approval_consumed = False
 
+    def _report_guard_result(self, ok: bool) -> None:
+        """把 Playbook 最终结果回写到 Guard（兼容同步与异步调用方）。"""
+        import asyncio
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self._report_guard_result_sync(ok)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(self._report_guard_result_sync, ok).result()
+
+    def _report_guard_result_sync(self, ok: bool) -> None:
+        """在不处于事件循环的线程中执行 Guard 回写。"""
+        if not self._approval_request_uuid:
+            return
+        try:
+            from src.apps.core.guard.contracts import GuardDenied
+            from src.apps.core.guard.services.entry import GuardEntry
+
+            GuardEntry().report_result(
+                self._approval_request_uuid,
+                ok=ok,
+                detail={"status": self._run.status},
+            )
+        except GuardDenied:
+            return
+        except Exception as exc:
+            Log.warning(f"回写 Guard Playbook 结果失败 {self._run.uuid}: {exc}")
+
     async def execute(self) -> PlaybookRun:
         """异步执行Playbook的所有步骤。"""
         run = self._run
@@ -115,6 +129,7 @@ class PlaybookRunner:
             run.status = "completed"
             run.completed_at = timezone.now()
             await sync_to_async(run.save)(update_fields=["status", "completed_at"])
+            await sync_to_async(self._report_guard_result)(True)
             return run
 
         # 安全管控：危险命令检测 + audit_level 强制执行
@@ -133,33 +148,8 @@ class PlaybookRunner:
         effective_audit_level = _compute_effective_audit_level(stored_audit_level, risks)
         self._effective_audit_level = effective_audit_level
 
-        # 插件 before hook — 可拦截执行
-        hook_result = await sync_to_async(_trigger_hook)("before_playbook_run", {
-            "playbook_uuid": str(run.playbook_id),
-            "target_group_id": run.target_group_id,
-            "user_id": run.started_by_id,
-            "audit_level": effective_audit_level,
-            "stored_audit_level": stored_audit_level,
-            "dangerous_patterns": [r.pattern_id for r in risks],
-        })
-        if hook_result and hook_result.get("action") == "block":
-            run.status = "blocked"
-            run.completed_at = None
-            await sync_to_async(run.save)(update_fields=["status", "completed_at"])
-            return run
-
-        # 根据生效审计级别强制执行
-        if effective_audit_level == "high":
-            if not _is_approval_allowed(hook_result):
-                Log.warning(
-                    f"Playbook 高审计级别拦截：run={run.uuid} stored={stored_audit_level} "
-                    f"risks={[r.pattern_id for r in risks]}"
-                )
-                run.status = "blocked"
-                run.completed_at = None
-                await sync_to_async(run.save)(update_fields=["status", "completed_at"])
-                return run
-        elif effective_audit_level == "medium":
+        # 审计级别只决定审计留痕强度；是否放行由每个步骤的 Guard 受控操作决定。
+        if effective_audit_level == "medium":
             await sync_to_async(self._write_medium_audit_note)(run, risks)
 
         # Playbook 开始执行事件：穿过 before hook 与审批门之后才广播，
@@ -193,6 +183,7 @@ class PlaybookRunner:
                 run.status = "failed"
                 run.completed_at = timezone.now()
                 await sync_to_async(run.save)(update_fields=["status", "completed_at"])
+                await sync_to_async(self._report_guard_result)(False)
                 return run
 
             try:
@@ -233,22 +224,19 @@ class PlaybookRunner:
                     run.status = "rolled_back"
                     run.completed_at = timezone.now()
                     await sync_to_async(run.save)(update_fields=["status", "completed_at"])
+                    await sync_to_async(self._report_guard_result)(False)
                     return run
                 else:
                     run.status = "failed"
                     run.completed_at = timezone.now()
                     await sync_to_async(run.save)(update_fields=["status", "completed_at"])
+                    await sync_to_async(self._report_guard_result)(False)
                     return run
 
         run.status = "completed"
         run.completed_at = timezone.now()
         await sync_to_async(run.save)(update_fields=["status", "completed_at"])
-
-        # 审批能力 after hook — 通知 Playbook 执行完成
-        await sync_to_async(notify_approval_hook)("on_playbook_complete", {
-            "playbook_run_uuid": str(run.uuid),
-            "status": run.status,
-        })
+        await sync_to_async(self._report_guard_result)(True)
 
         return run
 
@@ -295,13 +283,6 @@ class PlaybookRunner:
         step_run.started_at = timezone.now()
         await sync_to_async(step_run.save)(update_fields=["status", "started_at"])
 
-        # 非门控步骤通知只在审批通过后触发，避免插件把待批操作误认为已执行。
-        await sync_to_async(_trigger_hook)("before_playbook_step", {
-            "playbook_run_uuid": str(self._run.uuid),
-            "step_name": step.name,
-            "step_order": step.order,
-        })
-
         execute = await sync_to_async(ClusterExecute.objects.create)(
             group=self._run.target_group,
             user=self._run.started_by,
@@ -335,14 +316,6 @@ class PlaybookRunner:
 
         step_run.status = "completed"
         await sync_to_async(step_run.save)(update_fields=["execute", "status", "completed_at"])
-
-        # 审批能力 after hook — 通知步骤完成
-        await sync_to_async(notify_approval_hook)("on_playbook_step_complete", {
-            "playbook_run_uuid": str(self._run.uuid),
-            "step_name": step.name,
-            "step_order": step.order,
-            "status": step_run.status,
-        })
 
         # Playbook 步骤完成事件（成功路径；失败路径已在上方 save 后广播）
         _publish_playbook_plugin_event("playbook.step_complete", {
@@ -474,50 +447,85 @@ class PlaybookRunner:
             uuid.NAMESPACE_URL,
             f"playbook:{self._run.uuid}:{step.uuid}:{operation}:{command_hash}:{binding_hash}",
         )
-        hook_result = await sync_to_async(_trigger_hook)("before_playbook_run", {
-            "shell": shell_command,
-            "playbook_uuid": str(self._run.playbook_id),
-            "target_group_id": self._run.target_group_id,
-            "group_id": self._run.target_group_id,
-            "user_id": self._run.started_by_id,
-            "requester_id": self._run.started_by_id,
-            "subject_type": "playbook_run",
-            "subject_id": str(self._run.uuid),
-            "execution_task_uuid": str(execution_uuid),
-            "pending_context": binding,
-            "audit_level": self._effective_audit_level,
-            "dangerous_patterns": [risk.pattern_id for risk in rendered_risks],
-        })
         requires_explicit_approval = self._effective_audit_level == "high" or bool(rendered_risks)
-        if isinstance(hook_result, dict) and hook_result.get("action") == "block":
-            return False, str(hook_result.get("request_uuid") or "")
-        if isinstance(hook_result, dict) and hook_result.get("requires_approval"):
-            return False, str(hook_result.get("request_uuid") or "")
-        if requires_explicit_approval and not _is_approval_allowed(hook_result):
-            return False, str((hook_result or {}).get("request_uuid") or "")
-        return True, ""
+
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            Risk,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        guard_payload = {
+            "run_uuid": str(self._run.uuid),
+            "step_uuid": str(step.uuid),
+            "step_order": int(step.order),
+            "operation": str(operation),
+            "target_group_id": int(self._run.target_group_id),
+            "node_uuids": node_uuids,
+            "shell": shell_command,
+        }
+        guard_result = await sync_to_async(GuardEntry().submit)(
+            GuardIntent(
+                kind_id="cluster.playbook.run",
+                payload=guard_payload,
+                scope=ScopeRef(kind="group", id=str(self._run.target_group_id)),
+                declared_risk=Risk.HIGH if requires_explicit_approval else None,
+            ),
+            GuardActor(
+                kind=ActorKind.USER,
+                user_id=int(self._run.started_by_id or 0) or None,
+            ),
+            idempotency_key=f"playbook:{execution_uuid}",
+        )
+        if guard_result.outcome is Outcome.PASS:
+            return True, ""
+        return False, guard_result.guard_id
 
     def _approval_matches(self, *, shell_command: str, binding: dict[str, object]) -> bool:
         """批准只对完全相同的渲染命令、步骤、集群和节点集合生效。"""
-        request = ApprovalRequest.objects.filter(
-            uuid=self._approval_request_uuid,
-            status=ApprovalStatus.APPROVED,
-            subject_type="playbook_run",
-            subject_id=str(self._run.uuid),
+        from src.apps.core.guard.models import GuardConfirmation, GuardRequest
+
+        guard_request = GuardRequest.objects.filter(
+            id=self._approval_request_uuid,
         ).first()
-        if request is None:
+        if guard_request is not None:
+            return (
+                guard_request.status in {"approved", "dispatched", "succeeded"}
+                and self._guard_payload_matches(
+                    guard_request.payload,
+                    shell_command=shell_command,
+                    binding=binding,
+                )
+            )
+        confirmation = GuardConfirmation.objects.filter(
+            id=self._approval_request_uuid,
+        ).first()
+        if confirmation is not None:
+            return (
+                confirmation.status in {"confirmed", "dispatched", "succeeded"}
+                and self._guard_payload_matches(
+                    confirmation.payload,
+                    shell_command=shell_command,
+                    binding=binding,
+                )
+            )
+        return False
+
+    @staticmethod
+    def _guard_payload_matches(
+        payload: object,
+        *,
+        shell_command: str,
+        binding: dict[str, object],
+    ) -> bool:
+        """校验 Guard payload 与当前渲染命令/目标完全一致。"""
+        if not isinstance(payload, dict):
             return False
-        try:
-            context = json.loads(request.pending_context or "{}")
-        except (TypeError, json.JSONDecodeError):
-            return False
-        if not isinstance(context, dict):
-            return False
-        approval_command = context.get("approval_command")
-        if not isinstance(approval_command, dict):
-            return False
-        expected_hash = hashlib.sha256(shell_command.encode("utf-8")).hexdigest()
-        if approval_command.get("sha256") != expected_hash:
+        if payload.get("shell") != shell_command:
             return False
         for field in (
             "run_uuid",
@@ -527,7 +535,7 @@ class PlaybookRunner:
             "target_group_id",
             "node_uuids",
         ):
-            if context.get(field) != binding[field]:
+            if payload.get(field) != binding[field]:
                 return False
         return True
 

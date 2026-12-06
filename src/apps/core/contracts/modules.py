@@ -7,6 +7,13 @@ from src.apps.core.contracts.audit_payload import AuditPayloadSchema
 
 if TYPE_CHECKING:
     from src.apps.core.plugin_services.contracts import SystemServiceSpec
+    from src.apps.core.guard.contracts import (
+        GuardKindSpec,
+        ReviewerSourceSpec,
+        RiskAssessorSpec,
+        ScopeProviderSpec,
+    )
+    from src.apps.core.guard.registry import GuardBackendRegistration
 
 
 PermissionRisk = Literal["read", "write", "admin", "danger"]
@@ -36,6 +43,7 @@ class PermissionSpec:
     description_key: str = ""
     category_id: str = ""
     risk_level: PermissionRisk = "read"
+    # 展示用建议角色；实际默认授权以 permission_manager.default_roles 蓝图节点为准。
     default_roles: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
     scopes: tuple[ResourceScopeType, ...] = ("global",)
@@ -226,3 +234,8 @@ class ModuleManifest:
     message_categories: tuple[MessageCategorySpec, ...] = ()
     message_templates: tuple[MessageTemplateSpec, ...] = ()
     plugin_services: tuple["SystemServiceSpec", ...] = ()
+    guard_kinds: tuple["GuardKindSpec", ...] = ()
+    guard_scope_providers: tuple["ScopeProviderSpec", ...] = ()
+    guard_reviewer_sources: tuple["ReviewerSourceSpec", ...] = ()
+    guard_risk_assessors: tuple["RiskAssessorSpec", ...] = ()
+    guard_backends: tuple["GuardBackendRegistration", ...] = ()

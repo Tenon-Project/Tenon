@@ -1,4 +1,6 @@
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec
+from src.apps.core.guard.contracts import ScopeProviderSpec
+from src.apps.core.guard.scopes import group_reviewers, group_viewers
 from src.apps.group.manager.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 
 MODULE_MANIFEST = ModuleManifest(
@@ -20,6 +22,14 @@ MODULE_MANIFEST = ModuleManifest(
             "api/groups/",
             methods=("POST", "PUT", "DELETE"),
             permission=PermissionRequirement.any("cluster.group.edit"),
+        ),
+    ),
+    guard_scope_providers=(
+        ScopeProviderSpec(
+            kind="group",
+            owner="group_manager",
+            reviewers=group_reviewers,
+            viewers=group_viewers,
         ),
     ),
 )

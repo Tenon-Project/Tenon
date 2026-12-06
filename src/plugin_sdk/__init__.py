@@ -259,7 +259,7 @@ __all__ = [
     "validate_params",
     "ws_route",
 ]
-__version__ = "3.0.0"
+__version__ = "4.0.0"
 
 
 def get_plugin(plugin_id: str):

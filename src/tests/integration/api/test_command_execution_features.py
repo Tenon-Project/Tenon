@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from asgiref.sync import async_to_sync
 from django.utils import timezone
@@ -18,6 +19,31 @@ from src.apps.group.commandExecution.services.dispatcher import (
 from src.apps.group.manager.repositories.group_access_repository import (
     GroupAccessRepository,
 )
+
+
+def _allow_guard_preflight():
+    """把 Guard 预检固定为 PASS，聚焦重试任务本身的持久化与范围收敛。"""
+    from src.apps.core.guard.contracts import Outcome, PreflightResult, Risk
+    from src.apps.group.commandExecution.services import execute_service
+
+    preflight = PreflightResult(
+        outcome=Outcome.PASS,
+        risk=Risk.MEDIUM,
+        risk_explanations=(),
+        confirm_strength=None,
+        cooldown_seconds=0,
+        challenge_id="",
+        payload_hash="retry-hash",
+        grant_hit=None,
+        degraded_from=None,
+        preview=None,
+        receipt=SimpleNamespace(token="retry-receipt"),
+    )
+    return patch.multiple(
+        execute_service,
+        preflight_command=MagicMock(return_value=preflight),
+        consume_command_guard_receipt=MagicMock(),
+    )
 
 
 def test_auth_models_import_uuid_for_login_device_session_id():
@@ -58,10 +84,9 @@ class CommandRetryFailedApiTests(BaseTestCase):
         with patch(
             "src.apps.group.commandExecution.services.execute_service.group_resolver.resolve",
             side_effect=fake_resolve,
-        ), patch(
-            "src.apps.group.commandExecution.services.execute_service.trigger_approval_hook",
-            return_value=None,
-        ), patch("src.apps.group.commandExecution.services.execute_service.TaskQueue.enqueue"):
+        ), _allow_guard_preflight(), patch(
+            "src.apps.group.commandExecution.services.execute_service.TaskQueue.enqueue"
+        ):
             resp = self.client.post(
                 f"/api/execute/{task.uuid}/retry-failed",
                 {},
@@ -99,47 +124,58 @@ class CommandRetryFailedApiTests(BaseTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["message"], "没有需要重试的失败节点")
 
-    def test_retry_failed_approval_blocked_keeps_paused_row(self):
-        """P1-C1：审批拦截的重试任务行进「入库→落 paused」（不得回滚消失）。
+    def test_retry_failed_guard_required_keeps_no_phantom_row(self):
+        """交互式确认前置：未带回执时不落库，避免产生无人认领的 paused 行。
 
-        回归保护：早期版本把 create+paused 一起包在 atomic 内，拦截 raise
-        会整体回滚，重试任务行从 DB 消失——与 create 路径「门控拦截留
-        paused 行等待审批恢复/拒绝收敛」口径分叉。修复后 retry 与 create
-        结构同构（create 先持久化再判闸门），拦截必须暂停并留痕。
+        回归保护：旧审批实现会先落一条 paused 任务再拦截，导致重试任务
+        永久滞留。Guard 改为两阶段：预检返回 428 后由前端确认并携回执重提，
+        未确认前不得创建任何任务行。
         """
         self.auth_client()
-        task, failed_node, _ = self._create_original_task_with_results()
+        task, _failed_node, _ = self._create_original_task_with_results()
         group = task.group
-        # 前置事实：组内执行任务仅有原任务一行，收缩判定清晰
         self.assertEqual(
             ClusterExecute.objects.filter(group=group).count(), 1
         )
 
-        def blocked_approval(payload: dict) -> dict:
-            return {"requires_approval": True, "message": "需要审批"}
-
+        from src.apps.core.guard.contracts import (
+            ConfirmStrength,
+            GuardRequired,
+            Outcome,
+            PreflightResult,
+            Risk,
+        )
+        from src.apps.group.commandExecution.services import execute_service
         from src.apps.group.commandExecution.services.execute_service import (
             ExecuteService,
         )
 
-        with patch(
-            "src.apps.group.commandExecution.services.execute_service.trigger_approval_hook",
-            side_effect=blocked_approval,
+        preflight = PreflightResult(
+            outcome=Outcome.CONFIRM,
+            risk=Risk.HIGH,
+            risk_explanations=(),
+            confirm_strength=ConfirmStrength.CLICK,
+            cooldown_seconds=0,
+            challenge_id="challenge-retry",
+            payload_hash="payload-hash-retry",
+            grant_hit=None,
+            degraded_from=None,
+            preview=None,
+        )
+        with patch.object(
+            execute_service,
+            "preflight_command",
+            side_effect=GuardRequired(preflight),
         ):
-            with self.assertRaises(PermissionError):
+            with self.assertRaises(GuardRequired):
                 ExecuteService.retry_failed_command_task(
                     task_uuid=str(task.uuid), user=self.admin_user
                 )
 
-        # 拦截后：组内恰好一行新任务（原任务仍计数、新任务已持久化）
-        new_tasks = ClusterExecute.objects.filter(group=group).exclude(uuid=task.uuid)
-        self.assertEqual(new_tasks.count(), 1)
-        new_task = new_tasks.first()
-        self.assertEqual(new_task.phase, "paused")
-        self.assertIsNone(new_task.started_at)
-        self.assertEqual(new_task.shell, task.shell)
-        # 重试范围执行收敛到失败节点（target_node_uuids 随 create 落库）
-        self.assertEqual(list(new_task.target_node_uuids), [str(failed_node.uuid)])
+        self.assertEqual(
+            ClusterExecute.objects.filter(group=group).exclude(uuid=task.uuid).count(),
+            0,
+        )
 
     def test_retry_failed_concurrency_guard_blocks_while_inflight_retry_exists(self):
         """P2：同原任务已存在 pending/paused 重试行时，第二次 retry 拒绝。
@@ -190,10 +226,7 @@ class CommandRetryFailedApiTests(BaseTestCase):
             phase="completed",
             retry_of=task.uuid,
         )
-        with patch(
-            "src.apps.group.commandExecution.services.execute_service.trigger_approval_hook",
-            return_value=None,
-        ):
+        with _allow_guard_preflight():
             new_task = ExecuteService.retry_failed_command_task(
                 task_uuid=str(task.uuid), user=self.admin_user
             )
@@ -432,13 +465,12 @@ class CommandDispatcherPhaseTests(BaseTestCase):
             _NodeResult(node_uuid=str(nodes[0].uuid), success=True, status_code=0),
         ]
 
-        with patch("src.apps.core.approval.hooks.notify_approval_hook"):
-            # async_to_sync 保留 TestCase 的事务连接；这样可以验证实际
-            # 条件更新命中 0 行后，调度器读取到的中止终态不会被覆盖。
-            result = async_to_sync(dispatcher._finalize)(
-                time.monotonic(),
-                len(nodes),
-            )
+        # async_to_sync 保留 TestCase 的事务连接；这样可以验证实际
+        # 条件更新命中 0 行后，调度器读取到的中止终态不会被覆盖。
+        result = async_to_sync(dispatcher._finalize)(
+            time.monotonic(),
+            len(nodes),
+        )
 
         task.refresh_from_db()
         self.assertEqual(result.phase, "aborted")
@@ -455,8 +487,6 @@ class CommandRetryRequestedNodesScopeTests(BaseTestCase):
     """
 
     def _create_group_with_nodes(self, *names):
-        from src.apps.node_manager.models import Node
-
         group = self.create_group("retry-scope-group")
         nodes = []
         for name in names:
@@ -484,7 +514,6 @@ class CommandRetryRequestedNodesScopeTests(BaseTestCase):
     def test_resolve_requested_nodes_ignores_out_of_group_uuids(self):
         """请求集合中不属于本组的 UUID 被静默忽略（防 IDOR 伪造节点）。"""
         from src.apps.group.manager.services.group_resolver import group_resolver
-        from src.apps.node_manager.models import Node
 
         group, nodes = self._create_group_with_nodes("scope-d")
         outsider_group = self.create_group("retry-scope-outsider-group")
@@ -525,8 +554,7 @@ class CommandRetryRequestedNodesScopeTests(BaseTestCase):
         ClusterExecuteResult.objects.create(task=original, node=nodes[0], status_code=1)
         ClusterExecuteResult.objects.create(task=original, node=nodes[1], status_code=0)
 
-        with patch("src.apps.group.commandExecution.services.execute_service.TaskQueue.enqueue"), \
-             patch("src.apps.group.commandExecution.services.execute_service.trigger_approval_hook", return_value=None):
+        with patch("src.apps.group.commandExecution.services.execute_service.TaskQueue.enqueue"), _allow_guard_preflight():
             new_task = ExecuteService.retry_failed_command_task(
                 task_uuid=str(original.uuid),
                 user=self.admin_user,
@@ -580,9 +608,7 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
 
         with patch(
             "src.apps.group.commandExecution.services.dispatcher.default_node_command_bus",
-        ) as mock_bus, patch(
-            "src.apps.core.approval.hooks.notify_approval_hook",
-        ):
+        ) as mock_bus:
             mock_bus.send_channel_message = AsyncMock(side_effect=_fake_send)
             async def save_task(**kwargs):
                 return 1

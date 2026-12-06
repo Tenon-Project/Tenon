@@ -909,17 +909,77 @@ AUDIT_I18N_CATALOG = {
         "en": "Quarantine permanently lost hosts and release residual Runtime capacity after two-person approval",
         "ja": "永久不通のホストを隔離し、二人承認後に残存 Runtime 容量を解放",
     },
-    "permission.approval.review": {
-        "zh-CN": "审批管理",
-        "zh-TW": "審批管理",
-        "en": "Approval management",
-        "ja": "承認管理",
+    "permission.guard.review": {
+        "zh-CN": "审批处理",
+        "zh-TW": "審批處理",
+        "en": "Approval review",
+        "ja": "承認処理",
     },
-    "permission.approval.review.description": {
-        "zh-CN": "允许用户查看和处理审批请求",
-        "zh-TW": "允許使用者檢視和處理審批請求",
-        "en": "Allow users to view and process approval requests",
-        "ja": "ユーザーが承認リクエストを閲覧・処理できるようにする",
+    "permission.guard.review.description": {
+        "zh-CN": "允许用户处理分配给自己或所属范围的审批请求",
+        "zh-TW": "允許使用者處理分配給自己或所屬範圍的審批請求",
+        "en": "Allow users to process approval requests assigned to them or their scope",
+        "ja": "自分または所属範囲に割り当てられた承認リクエストを処理できるようにする",
+    },
+    "permission.guard.center.access": {
+        "zh-CN": "访问审批与确认中心",
+        "zh-TW": "存取審批與確認中心",
+        "en": "Access approvals and confirmations",
+        "ja": "承認と確認センターへのアクセス",
+    },
+    "permission.guard.center.access.description": {
+        "zh-CN": "允许用户查看自己的待办、发起记录与预授权",
+        "zh-TW": "允許使用者檢視自己的待辦、發起記錄與預授權",
+        "en": "Allow users to view their inbox, submissions and standing grants",
+        "ja": "自分の受信箱、申請履歴、事前許可を閲覧できるようにする",
+    },
+    "permission.guard.history.read_all": {
+        "zh-CN": "查看全部审批记录",
+        "zh-TW": "檢視全部審批記錄",
+        "en": "Read all approval history",
+        "ja": "すべての承認履歴を閲覧",
+    },
+    "permission.guard.history.read_all.description": {
+        "zh-CN": "允许用户查看全部审批请求与历史记录",
+        "zh-TW": "允許使用者檢視全部審批請求與歷史記錄",
+        "en": "Allow users to read all approval requests and history",
+        "ja": "すべての承認リクエストと履歴を閲覧できるようにする",
+    },
+    "permission.guard.policy.manage": {
+        "zh-CN": "管理审批策略",
+        "zh-TW": "管理審批策略",
+        "en": "Manage approval policy",
+        "ja": "承認ポリシーの管理",
+    },
+    "permission.guard.policy.manage.description": {
+        "zh-CN": "允许用户修改审批预设、运行期参数与策略覆盖",
+        "zh-TW": "允許使用者修改審批預設、執行期參數與策略覆寫",
+        "en": "Allow users to change approval presets, runtime settings and policy overrides",
+        "ja": "承認プリセット、実行時設定、ポリシー上書きを変更できるようにする",
+    },
+    "permission.guard.review_degraded": {
+        "zh-CN": "处理降级审批",
+        "zh-TW": "處理降級審批",
+        "en": "Review degraded approvals",
+        "ja": "縮退承認の処理",
+    },
+    "permission.guard.review_degraded.description": {
+        "zh-CN": "允许用户处理审批人无法解析等降级场景的请求",
+        "zh-TW": "允許使用者處理審批人無法解析等降級場景的請求",
+        "en": "Allow users to handle approvals that degraded because reviewers could not be resolved",
+        "ja": "承認者を解決できない縮退承認を処理できるようにする",
+    },
+    "permission.guard.break_glass": {
+        "zh-CN": "紧急审批",
+        "zh-TW": "緊急審批",
+        "en": "Break-glass approval",
+        "ja": "緊急承認",
+    },
+    "permission.guard.break_glass.description": {
+        "zh-CN": "允许超级管理员在紧急情况下跳过常规阶段完成审批",
+        "zh-TW": "允許超級管理員在緊急情況下跳過常規階段完成審批",
+        "en": "Allow super administrators to complete approvals outside normal stages in emergencies",
+        "ja": "緊急時にスーパー管理者が通常段階を省略して承認できるようにする",
     },
 }
 

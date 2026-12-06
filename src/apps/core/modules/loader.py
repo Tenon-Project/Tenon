@@ -5,7 +5,7 @@ from src.apps.audit.manifest import MODULE_MANIFEST as AUDIT_MANIFEST
 from src.apps.auth.manifest import MODULE_MANIFEST as AUTH_MANIFEST
 from src.apps.container_image.manifest import MODULE_MANIFEST as CONTAINER_IMAGE_MANIFEST
 from src.apps.cluster_maintenance.manifest import MODULE_MANIFEST as CLUSTER_MAINTENANCE_MANIFEST
-from src.apps.core.approval.manifest import MODULE_MANIFEST as APPROVAL_MANIFEST
+from src.apps.core.guard.manifest import MODULE_MANIFEST as GUARD_MANIFEST
 from src.apps.core.captcha.manifest import MODULE_MANIFEST as CAPTCHA_MANIFEST
 from src.apps.core.llm.manifest import MODULE_MANIFEST as LLM_MANIFEST
 from src.apps.core.oauth2.manifest import MODULE_MANIFEST as OAUTH2_MANIFEST
@@ -55,7 +55,7 @@ MODULE_MANIFEST_PATHS = (
     "src.apps.plugin.manifest.MODULE_MANIFEST",
     "src.apps.workers.manifest.MODULE_MANIFEST",
     "src.apps.scheduler.manifest.MODULE_MANIFEST",
-    "src.apps.core.approval.manifest.MODULE_MANIFEST",
+    "src.apps.core.guard.manifest.MODULE_MANIFEST",
     "src.apps.core.llm.manifest.MODULE_MANIFEST",
     "src.apps.core.captcha.manifest.MODULE_MANIFEST",
     "src.apps.core.two_factor.manifest.MODULE_MANIFEST",
@@ -90,7 +90,7 @@ _MANIFESTS_BY_PATH = dict(zip(
         PLUGIN_MANIFEST,
         WORKERS_MANIFEST,
         SCHEDULER_MANIFEST,
-        APPROVAL_MANIFEST,
+        GUARD_MANIFEST,
         LLM_MANIFEST,
         CAPTCHA_MANIFEST,
         TWO_FACTOR_MANIFEST,

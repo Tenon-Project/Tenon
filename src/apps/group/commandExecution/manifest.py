@@ -6,6 +6,10 @@ from src.apps.core.contracts.modules import (
     RouteSpec,
     SchedulerJobSpec,
 )
+from src.apps.group.commandExecution.guard_handlers import (
+    build_cluster_command_kind,
+    build_federation_execute_kind,
+)
 from src.apps.group.commandExecution.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 
 MODULE_MANIFEST = ModuleManifest(
@@ -122,5 +126,9 @@ MODULE_MANIFEST = ModuleManifest(
             "command_execution.recover_stale",
             PermissionRequirement.internal("run_scheduler"),
         ),
+    ),
+    guard_kinds=(
+        build_cluster_command_kind(),
+        build_federation_execute_kind(),
     ),
 )

@@ -42,7 +42,14 @@ from src.plugin_sdk.hook_registry import HookRegistry, HookDefinitions
 from src.plugin_sdk.hooks import clear_declared_hooks_for_module
 from src.apps.plugin.core.venv_manager import plugin_venv_manager
 from src.apps.plugin.core.capabilities import build_runtime_capability_set
-from src.apps.plugin.core.manifest_v2 import normalize_api_v2_data_contract
+from src.apps.plugin.core.manifest_v2 import (
+    normalize_api_v2_data_contract,
+    normalize_api_v2_guard_contract,
+)
+from src.apps.plugin.guard_registration import (
+    register_plugin_guard,
+    unregister_plugin_guard,
+)
 from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter, SdkPluginAdapter, build_sdk_plugin_class
 from src.apps.permission_manager.models import PermissionCode
 from src.apps.plugin.core.definitions import (
@@ -410,9 +417,10 @@ class PluginLoader:
 
         if not api_v2:
             raise ValueError("内置插件必须使用 api_version: 2")
-        if str(manifest.get('sdk_version') or '').strip() != '^3.0':
-            raise ValueError("api_version: 2 插件必须声明 sdk_version: ^3.0")
+        if str(manifest.get('sdk_version') or '').strip() not in {'^3.0', '^4.0'}:
+            raise ValueError("api_version: 2 插件必须声明 sdk_version: ^4.0（过渡期接受 ^3.0）")
         data_contract = normalize_api_v2_data_contract(manifest)
+        guard_contract = normalize_api_v2_guard_contract(manifest, plugin_id=plugin_id)
         from src.apps.plugin.core.plugin_cache import validate_sensitive_cache_encryption
         from src.apps.core.modules.registry import default_module_registry
 
@@ -443,6 +451,18 @@ class PluginLoader:
         if missing_declarations:
             missing_names = ', '.join(item['permission'] for item in missing_declarations)
             raise ValueError(f"插件权限缺少用途或影响声明: {missing_names}")
+
+        guard_requirements = (
+            ("plugin.guard.kind", guard_contract.kinds),
+            ("plugin.guard.scope", guard_contract.scopes),
+            ("plugin.guard.reviewer_source", guard_contract.reviewer_sources),
+            ("plugin.guard.assessor", guard_contract.assessors),
+            ("plugin.guard.backend", (guard_contract.approval_backend,) if guard_contract.approval_backend else ()),
+            ("plugin.guard.events", guard_contract.event_subscriptions),
+        )
+        for permission, declarations in guard_requirements:
+            if declarations and permission not in permissions:
+                raise ValueError(f"插件声明 guard 扩展时必须同时声明 {permission} 权限")
 
         if manifest.get('disable_sandbox', False) and 'sandbox.disable' not in permissions:
             raise ValueError("插件声明 disable_sandbox 时必须同时声明 sandbox.disable 权限")
@@ -1140,6 +1160,13 @@ class PluginLoader:
                 )
             plugin_instance._auto_subscribe_hooks()
             self._register_from_manifest(plugin_instance, manifest, register_callables=False)
+            register_plugin_guard(
+                plugin_id,
+                manifest,
+                plugin_dir=plugin_dir,
+                permissions=permissions,
+                sandbox_disabled=sandbox_disabled,
+            )
             register_plugin_docs(plugin_id, plugin_dir, manifest.get('docs'))
             Log.success(f"[PluginLoader] 插件 {plugin_id} ({manifest['name']} v{manifest['version']}) 加载成功")
             # 生命周期事件在加载完全成功后发布（上面任一步失败会走 except 补偿
@@ -1162,6 +1189,7 @@ class PluginLoader:
             # 由宿主按 owner 清理，不能依赖失败插件自行执行 cleanup。
             self._unregister_owned_runtime_resources(plugin_id)
             self._loaded_plugins.pop(plugin_id, None)
+            unregister_plugin_guard(plugin_id)
             unregister_plugin_docs(plugin_id)
             registry.unregister_plugin(plugin_id)
             if manifest.get("api_version") == 2:
@@ -1214,6 +1242,8 @@ class PluginLoader:
             if loaded_module_name == module_name or loaded_module_name.startswith(module_prefix):
                 del sys.modules[loaded_module_name]
         clear_declared_hooks_for_module(module_name)
+        from src.plugin_sdk import guard as guard_sdk
+        guard_sdk.clear_registered_handlers(plugin_id)
 
         init_path = os.path.join(backend_dir, '__init__.py')
         if os.path.isfile(init_path):
@@ -1678,6 +1708,7 @@ class PluginLoader:
         self._unregister_owned_runtime_resources(plugin_id)
         self._stop_plugin_local_services(plugin_id)
         self._stop_plugin_node_tcp_relays(plugin_id)
+        unregister_plugin_guard(plugin_id)
         unregister_plugin_docs(plugin_id)
 
         event_bus = EventBus()

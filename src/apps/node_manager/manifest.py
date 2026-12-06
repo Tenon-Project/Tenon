@@ -10,6 +10,16 @@ from src.apps.core.contracts.modules import (
     SchedulerJobSpec,
     WebSocketActionSpec,
 )
+from src.apps.core.guard.contracts import ScopeProviderSpec
+from src.apps.core.guard.scopes import group_reviewers, group_viewers
+from src.apps.node_manager.guard_handlers import (
+    build_cluster_maintenance_run_kind,
+    build_node_maintenance_enter_kind,
+    build_node_maintenance_preview_kind,
+    build_node_maintenance_window_kind,
+    build_node_storage_operate_kind,
+    build_node_system_management_kind,
+)
 from src.apps.node_manager.plugin_services import (
     NODE_INSTALL_PLUGIN_SERVICE,
     NODE_MAINTENANCE_PLUGIN_SERVICE,
@@ -264,5 +274,21 @@ MODULE_MANIFEST = ModuleManifest(
                 MessageTemplateVariableSpec("affected_groups", example="生产Web集群", required=True),
             ),
         ),
+    ),
+    guard_scope_providers=(
+        ScopeProviderSpec(
+            kind="node",
+            owner="node_manager",
+            reviewers=group_reviewers,
+            viewers=group_viewers,
+        ),
+    ),
+    guard_kinds=(
+        build_node_system_management_kind(),
+        build_node_maintenance_enter_kind(),
+        build_node_maintenance_window_kind(),
+        build_node_maintenance_preview_kind(),
+        build_cluster_maintenance_run_kind(),
+        build_node_storage_operate_kind(),
     ),
 )

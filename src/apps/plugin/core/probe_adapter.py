@@ -104,12 +104,28 @@ class ProbePortAdapter:
         if not isinstance(resolved_options, ProbeOptions):
             raise TypeError("options 必须是 ProbeOptions 或 None")
 
-        allow_private, _hosts, _ports = self._egress_limits()
+        allow_private, hosts, ports = self._egress_limits()
         with host_runtime_context():
+            from src.apps.core.validation.network_rules import SSRFBlockedError
+
+            try:
+                validate_target_for_egress(
+                    target,
+                    allow_private_network=allow_private,
+                    hosts=hosts,
+                    ports=ports,
+                )
+            except SSRFBlockedError as exc:
+                return ProbeResult(
+                    ok=False,
+                    kind=target.kind,
+                    error_kind="target_blocked",
+                    error_message=str(exc)[:500],
+                )
             return execute_probe(
                 target,
                 resolved_options,
-                allow_private_network=True,
+                allow_private_network=allow_private,
             )
 
 

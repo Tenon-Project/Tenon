@@ -156,6 +156,77 @@ class FileDownloadAPITest(BaseTestCase):
 class FileSendServiceV2Test(BaseTestCase):
     """FileSendServiceV2 服务层测试"""
 
+    def test_create_task_waits_for_guard_then_dispatches_after_confirm(self):
+        """文件分发先进入 Guard 确认，确认后由 outbox 恢复入队。"""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from src.apps.core.guard.models import GuardConfirmation, GuardOutbox
+        from src.apps.core.guard.services import dispatch as guard_dispatch
+        from src.apps.core.guard.services.entry import GuardEntry
+        from src.apps.group.file_send.models import DistributionTaskV2, FileBundle
+        from src.apps.group.file_send.services.file_send_service_v2 import (
+            FileSendServiceV2,
+        )
+        from src.apps.group.manager.repositories.node_membership_repository import (
+            node_membership_repo,
+        )
+        from src.apps.node_manager.models import Node_BaseInfo
+
+        group = self.create_group("file-deploy-guard-group")
+        bundle = FileBundle.objects.create(
+            name="file-deploy-guard-bundle",
+            file_count=1,
+            creator=self.admin_user,
+        )
+        node = self.create_node("file-deploy-guard-node")
+        Node_BaseInfo.objects.create(node=node, online=True)
+        node_membership_repo.add_node_to_group(node, group, primary=True)
+
+        with (
+            patch(
+                "src.apps.core.guard.confirm.offline.issue_ticket",
+                lambda **_kwargs: "file-deploy-guard-ticket",
+            ),
+            patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            task = FileSendServiceV2.create_task(
+                bundle=bundle,
+                group=group,
+                receive_directory="/tmp/file-deploy-guard",
+                creator=self.admin_user,
+            )
+
+            self.assertEqual(task.status, "waiting_guard")
+            enqueue.assert_not_called()
+            confirmation = GuardConfirmation.objects.filter(
+                kind_id="cluster.file.deploy",
+                actor_user_id=self.admin_user.id,
+            ).latest("created_at")
+            GuardEntry().confirm(
+                str(confirmation.id),
+                actor_user_id=self.admin_user.id,
+                phrase="deploy",
+                step_up_method="totp",
+            )
+            past = timezone.now() - timedelta(seconds=1)
+            GuardConfirmation.objects.filter(id=confirmation.id).update(
+                cooldown_until=past,
+            )
+            GuardOutbox.objects.update(next_attempt_at=past)
+            guard_dispatch.dispatch_due(limit=5)
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, "pending")
+        dispatch_calls = [
+            call
+            for call in enqueue.call_args_list
+            if call.kwargs.get("queue") == "file_distribution"
+        ]
+        self.assertTrue(dispatch_calls)
+
     def _create_pending_dispatch_task(self, name, node_specs):
         """创建待派发任务。node_specs 为 (online, capabilities) 列表。"""
         from src.apps.group.file_send.models import (

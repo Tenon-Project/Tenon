@@ -10,6 +10,26 @@ class CommandExecTests(BaseTestCase):
         super().setUp()
         self.group = self.create_group('test-exec-group')
 
+    def _post_command(self, payload):
+        """完成 Guard 确认挑战后携带一次性回执提交命令。"""
+        response = self.client.post('/api/execute/', payload, format='json')
+        if response.status_code != 428:
+            return response
+        challenge = response.json()['data']
+        self.assertEqual(challenge['outcome'], 'confirm')
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        receipt = GuardEntry().confirm(
+            challenge['challenge_id'],
+            actor_user_id=self.admin_user.id,
+        )
+        return self.client.post(
+            '/api/execute/',
+            payload,
+            format='json',
+            HTTP_X_GUARD_RECEIPT=receipt.token,
+        )
+
     def test_list_results(self):
         self.auth_client()
         resp = self.client.get('/api/execute/')
@@ -34,11 +54,11 @@ class CommandExecTests(BaseTestCase):
 
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
-            resp = self.client.post('/api/execute/', {
+            resp = self._post_command({
                 'node_group': self.group.id,
                 'shell': 'echo hello',
                 'base_path': '/tmp',
-            }, format='json')
+            })
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data['status'], 1)
@@ -66,10 +86,10 @@ class CommandExecTests(BaseTestCase):
     def test_get_task_info(self, mock_enqueue):
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
-            create_resp = self.client.post('/api/execute/', {
+            create_resp = self._post_command({
                 'node_group': self.group.id,
                 'shell': 'echo test',
-            }, format='json')
+            })
         self.assertEqual(create_resp.status_code, 200)
         list_resp = self.client.get('/api/execute/')
         data = list_resp.json()
@@ -85,10 +105,10 @@ class CommandExecTests(BaseTestCase):
     def test_delete_task_requires_otp(self, mock_otp, mock_enqueue):
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.post('/api/execute/', {
+            self._post_command({
                 'node_group': self.group.id,
                 'shell': 'echo delete_test',
-            }, format='json')
+            })
         list_resp = self.client.get('/api/execute/')
         data = list_resp.json()
         if data['data']['list']:
@@ -102,10 +122,10 @@ class CommandExecTests(BaseTestCase):
     def test_get_node_results(self, mock_enqueue):
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.post('/api/execute/', {
+            self._post_command({
                 'node_group': self.group.id,
                 'shell': 'echo result_test',
-            }, format='json')
+            })
         list_resp = self.client.get('/api/execute/')
         data = list_resp.json()
         if data['data']['list']:
@@ -119,10 +139,10 @@ class CommandExecTests(BaseTestCase):
     def test_get_result_output(self, mock_enqueue):
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.post('/api/execute/', {
+            self._post_command({
                 'node_group': self.group.id,
                 'shell': 'echo output_test',
-            }, format='json')
+            })
         list_resp = self.client.get('/api/execute/')
         data = list_resp.json()
         if data['data']['list']:
@@ -134,10 +154,10 @@ class CommandExecTests(BaseTestCase):
     def test_download_result(self, mock_enqueue):
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
-            self.client.post('/api/execute/', {
+            self._post_command({
                 'node_group': self.group.id,
                 'shell': 'echo download_test',
-            }, format='json')
+            })
         list_resp = self.client.get('/api/execute/')
         data = list_resp.json()
         if data['data']['list']:

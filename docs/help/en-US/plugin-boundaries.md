@@ -11,7 +11,7 @@ Plugin business code, tests, frontend pages, help documents, and security config
 
 ## Background approvals, maintenance and power
 
-`ctx.approval.request_decision()` and `get_decision()` require `plugin.approval.request` and `plugin.approval.read`. Decisions bind the plugin, resource parameters and idempotency key. Callers cannot replace the final user; requests without a final user require a dedicated worker and never approve automatically.
+`ctx.approval_execution` uses the host `approval_execution` system service declared by the plugin's `system_services`; Guard's `plugin.delegated.execute` owns the approval lifecycle. Delegations bind the plugin, operation, payload digest, final user and idempotency key. Plugins cannot replace the final user, and the host verifies step-up against real user facts.
 
 `ctx.node_maintenance.background()` accepts the frozen `BackgroundMaintenanceRequest` and requires `system:node_maintenance:mode.background`. Worker-only leases are scoped to the plugin, node and idempotency key. Existing maintenance hooks drain workloads; a missing adapter or failed drain must not count as completion.
 

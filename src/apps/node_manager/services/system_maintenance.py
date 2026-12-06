@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -230,20 +231,32 @@ class NodeMaintenanceService:
             except IntegrityError as exc:
                 raise MaintenanceError("MAINTENANCE_CONFLICT", "该节点已有未完成的维护任务", 409) from exc
             if command.operation in APPROVAL_OPERATIONS and not parent_approval_granted:
-                from src.apps.core.approval.models import DangerLevel
-                from src.apps.core.approval.services.approval_service import ApprovalService
-                request = ApprovalService().create_request(
-                    requester_id=actor.id, subject_type="node_maintenance", subject_id=str(operation.operation_id),
-                    shell="", reason=f"节点系统维护: {command.operation}", danger_level=DangerLevel.CRITICAL,
-                    pending_context={"operation_id": str(operation.operation_id)}, execution_task_uuid=str(operation.operation_id), required_reviewers=1,
+                from src.apps.core.guard.contracts import (
+                    ActorKind,
+                    GuardActor,
+                    GuardIntent,
+                    Outcome,
+                    ScopeRef,
                 )
-                operation.status = NodeMaintenanceOperation.Status.WAITING_APPROVAL
-                operation.approval_request_id = request["uuid"]
-                operation.save(update_fields=["status", "approval_request_id"])
-                if request.get("status") == "approved":
-                    transaction.on_commit(
-                        lambda oid=str(operation.operation_id), aid=str(request["uuid"]): cls.resume_approved(oid, aid)
-                    )
+                from src.apps.core.guard.services.entry import GuardEntry
+
+                guard_result = GuardEntry().submit(
+                    GuardIntent(
+                        kind_id="node.maintenance.window",
+                        payload={
+                            "operation_id": str(operation.operation_id),
+                            "node_uuid": str(locked_node.uuid),
+                            "operation": operation.operation,
+                        },
+                        scope=ScopeRef(kind="node", id=str(locked_node.uuid)),
+                    ),
+                    GuardActor(kind=ActorKind.USER, user_id=actor.id),
+                    idempotency_key=f"node-maintenance:{operation.operation_id}",
+                )
+                if guard_result.outcome is not Outcome.PASS:
+                    operation.status = NodeMaintenanceOperation.Status.WAITING_APPROVAL
+                    operation.approval_request_id = uuid.UUID(guard_result.guard_id)
+                    operation.save(update_fields=["status", "approval_request_id"])
             audit_result = "等待确认" if token else ("继承集群审批并等待执行" if parent_approval_granted else "等待执行")
             cls._audit(operation, actor.id if actor else None, "提交", audit_result)
             transaction.on_commit(lambda: cls.dispatch(str(operation.operation_id)) if operation.status == NodeMaintenanceOperation.Status.PENDING else None)

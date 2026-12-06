@@ -92,6 +92,16 @@ def get_current_identity() -> McpAuthIdentity | None:
     return _current_identity.get()
 
 
+class McpGuardPending(Exception):
+    """MCP 工具调用转入 Guard 团队审批，需要客户端等待并轮询状态。"""
+
+    def __init__(self, guard_id: str, confirm_url: str, request_id: str = "") -> None:
+        self.guard_id = str(guard_id)
+        self.confirm_url = str(confirm_url)
+        self.request_id = str(request_id)
+        super().__init__(f"guard_pending:{self.guard_id}")
+
+
 class McpAuthError(Exception):
     """MCP 请求处于未认证/被拒状态。
 

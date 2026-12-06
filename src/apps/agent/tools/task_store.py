@@ -118,6 +118,7 @@ def start_task(
         base_path=str(base_path or ""),
         source="agent",
         requested_node_uuids=[str(node_uuid)],
+        guard_async=True,
     )
     projection = AgentBackgroundTask.objects.create(
         session_id=session_id,
@@ -229,6 +230,8 @@ def _current_phase(task_uuid: str) -> str:
 
 def _map_status(phase: str) -> str:
     """把命令执行阶段映射为任务状态。"""
+    if str(phase) == "paused":
+        return BackgroundTaskStatus.WAITING_INPUT
     if _terminal_phase(phase):
         if str(phase) == "aborted":
             return BackgroundTaskStatus.TERMINATED

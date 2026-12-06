@@ -19,15 +19,6 @@ from src.apps.group.manager.services.group_resolver import GroupResolver
 from src.util.logger import Log
 
 
-def _trigger_hook(hook_name: str, payload: dict) -> dict | None:
-    """触发审批 hook，审批模块不可用时静默跳过。"""
-    try:
-        from src.apps.core.approval.hooks import trigger_approval_hook
-        return trigger_approval_hook(hook_name, payload)
-    except Exception:
-        return None
-
-
 @dataclass
 class FederationMemberResult:
     """单个联邦成员执行结果"""
@@ -108,15 +99,7 @@ class FederationDispatcher:
         # IDOR 校验：验证用户对所有成员组有访问权限
         await self._verify_user_access(user)
 
-        # 插件 before hook — 可拦截联邦执行
-        hook_result = await sync_to_async(_trigger_hook)("before_federation_execute", {
-            "federation_uuid": str(self._federation.uuid),
-            "user_id": user.id,
-        })
-        if hook_result and hook_result.get("action") == "block":
-            raise PermissionError("联邦执行被插件拦截")
-
-        # 联邦执行启动插件事件：穿过 before hook 与 IDOR 校验后广播；
+        # 联邦执行启动插件事件：穿过 IDOR 校验后广播；
         # 载荷仅联邦/用户引用字段，不含命令文本。
         try:
             from src.apps.core.events.host_publish import host_publish_plugin_event
@@ -242,14 +225,6 @@ class FederationDispatcher:
                     "failed": member_result.failed,
                 },
             )
-
-            # 插件 after hook — 通知联邦成员完成
-            await sync_to_async(_trigger_hook)("on_federation_step_complete", {
-                "federation_uuid": str(self._federation.uuid),
-                "group_name": group.name,
-                "succeeded": member_result.succeeded,
-                "failed": member_result.failed,
-            })
 
             # 联邦成员步完成事件（worker 异步内、逐语句提交，非事务直接发）
             try:

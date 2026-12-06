@@ -291,13 +291,19 @@ class FileSendTests(BaseTestCase):
         GroupAccessRepository.add_membership(node, self.group)
 
         self.auth_client()
-        resp = self.client.post('/api/files/tasks-v2', {
-            'group_id': self.group.id,
-            'receive_directory': '/tmp/deploy/v2',
-            'files': [
-                {'file_name': 'v2.txt', 'hash': HASH_A, 'size': 12},
-            ],
-        }, format='json')
+        from src.apps.core.guard.contracts import Outcome
+
+        with patch(
+            "src.apps.core.guard.services.entry.GuardEntry.submit",
+            return_value=SimpleNamespace(outcome=Outcome.PASS, guard_id="guard-file-1"),
+        ):
+            resp = self.client.post('/api/files/tasks-v2', {
+                'group_id': self.group.id,
+                'receive_directory': '/tmp/deploy/v2',
+                'files': [
+                    {'file_name': 'v2.txt', 'hash': HASH_A, 'size': 12},
+                ],
+            }, format='json')
 
         self.assertEqual(resp.status_code, 200)
         data = resp.json()

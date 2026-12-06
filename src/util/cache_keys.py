@@ -195,10 +195,6 @@ CACHE_TTL_COMMAND_RESULT = 3600
 # 属安全侧降级，不构成越权。
 CACHE_PREFIX_TWO_FACTOR_TRUST = "sm:2fa:trust:"
 
-# Agent 会话级审批记忆：同一会话内对同一工具+参数的免重复确认登记。
-# 丢失只会让用户被再次询问，属安全侧降级。
-CACHE_PREFIX_AGENT_APPROVAL_MEMORY = "sm:agent:approval_memory:"
-CACHE_TTL_AGENT_APPROVAL_MEMORY = 24 * 60 * 60
 
 # TDengine 子表
 TD_SUBTABLE_NODE_USAGE = "d_node_usage"
@@ -275,3 +271,26 @@ CACHE_KEY_PWD_KEM_ACTIVE = "auth:pwd_kem:active"
 CACHE_PREFIX_PWD_KEM_KEY = "auth:pwd_kem:key:"
 CACHE_TTL_PWD_KEM_ACTIVE = 300
 CACHE_TTL_PWD_KEM_KEY = 600
+
+# Guard 审批与操作确认（owner=apps.core.guard）。
+# 催办限流可丢（最多多发一次催办）；离线票据绑定 (guard_id, recipient, revision)，
+# 丢失时用户可在消息中心重新申请。
+CACHE_PREFIX_GUARD_NUDGE = "guard:nudge:"
+CACHE_PREFIX_GUARD_OFFLINE_TICKET = "guard:offline_ticket:"
+CACHE_PREFIX_GUARD_IM_CALLBACK_NONCE = "guard:im_callback_nonce:"
+CACHE_PREFIX_GUARD_BACKEND_HEALTH = "guard:backend_health:"
+CACHE_TTL_GUARD_BACKEND_HEALTH = 900
+# 后台批次扫描游标：丢失只会让下一轮从起点重新覆盖，不影响业务事实。
+CACHE_PREFIX_GUARD_SWEEP_CURSOR = "guard:sweep_cursor:"
+CACHE_TTL_GUARD_SWEEP_CURSOR = 86400
+
+# 集群定时任务负责人巡检游标（owner=apps.group.group_task）。
+# 游标丢失只会让下一轮从首行重新巡检，暂停/恢复结论幂等。
+CACHE_PREFIX_GROUP_TASK_OWNER_SWEEP = "group_task:owner_sweep:"
+CACHE_TTL_GROUP_TASK_OWNER_SWEEP = 86400
+
+# MCP 待审批调用的恢复上下文（owner=apps.mcp）。
+# 团队审批可能持续数小时；TTL 对齐 worker scoped 结果上限（24h）。过期后
+# 客户端重试会产生新的 request_id 与审批单，不丢业务事实。
+CACHE_PREFIX_MCP_GUARD_PENDING = "mcp:guard_pending:"
+CACHE_TTL_MCP_GUARD_PENDING = 24 * 60 * 60

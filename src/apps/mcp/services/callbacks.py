@@ -34,6 +34,7 @@ from src.apps.mcp.constants import MAX_ERROR_TEXT_CHARS as _MAX_ERROR_TEXT
 from src.apps.mcp.services import catalog as catalog_service
 from src.apps.mcp.services.auth import (
     McpAuthError,
+    McpGuardPending,
     get_current_identity,
 )
 from src.apps.mcp.services.executor import (
@@ -83,6 +84,24 @@ def _error_result(message: str, *, code: str) -> types.CallToolResult:
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=body)],
         is_error=True,
+    )
+
+
+def _guard_pending_result(pending: McpGuardPending) -> types.CallToolResult:
+    """团队审批待处理：返回结构化 guard_pending，而不是 403。"""
+    payload: dict[str, object] = {
+        "status": "guard_pending",
+        "guard_id": pending.guard_id,
+        "confirm_url": pending.confirm_url,
+        "hint": "请在 Guard 审批中心完成审批；随后用 task_id 轮询执行结果",
+    }
+    if pending.request_id:
+        payload["type"] = "async_task"
+        payload["task_id"] = pending.request_id
+    body = json.dumps(payload, ensure_ascii=False)
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=body)],
+        is_error=False,
     )
 
 
@@ -147,6 +166,8 @@ async def _run_sync_branch(
     # 只做错误码映射。
     try:
         result = await execute_call(identity=identity, rows=rows, name=tool_name, args=dict(args or {}))
+    except McpGuardPending as pending:
+        return _guard_pending_result(pending)
     except McpAuthError as error:
         return _error_result(
             f"scope 不足：需要 {error.required_scope or spec_row.required_scope}",
@@ -234,6 +255,8 @@ async def _on_call_tool(context: object, params: object) -> types.CallToolResult
                 identity=identity, name=name, args=dict(raw_args)
             )
         return await _run_sync_branch(identity=identity, name=name, args=dict(raw_args))
+    except McpGuardPending as pending:
+        return _guard_pending_result(pending)
     except McpAuthError as error:
         return _error_result(
             f"scope 不足：需要 {error.required_scope or '-'}", code="insufficient_scope"

@@ -223,20 +223,32 @@ class MaintenancePreviewService:
         if preview.approval_request_id is not None:
             return preview
         MaintenancePreviewService._require_execution_support(preview)
-        from src.apps.core.approval.models import DangerLevel
-        from src.apps.core.approval.services.approval_service import ApprovalService
         includes_volume = preview.kind == "docker_space" and preview.items.filter(
             resource_type="volume", resource_id__in=preview.selected_resource_ids,
         ).exists()
-        approval = ApprovalService().create_request(
-            requester_id=actor.id,
-            subject_type="node_maintenance_preview",
-            subject_id=str(preview.preview_id),
-            reason=f"Docker 清理预览 {preview.preview_id}，固定资源数: {len(preview.selected_resource_ids)}" + ("，包含数据卷删除" if includes_volume else ""),
-            danger_level=DangerLevel.CRITICAL,
-            pending_context={"preview_id": str(preview.preview_id), "snapshot_sha256": preview.snapshot_sha256, "volume_deletion": includes_volume},
-            execution_task_uuid=str(preview.execution_request_id),
-            required_reviewers=2 if includes_volume else 1,
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        guard_result = GuardEntry().submit(
+            GuardIntent(
+                kind_id="node.maintenance.preview_apply",
+                payload={
+                    "preview_id": str(preview.preview_id),
+                    "node_uuid": str(preview.node_id),
+                    "snapshot_sha256": preview.snapshot_sha256,
+                    "volume_deletion": includes_volume,
+                    "execution_request_id": str(preview.execution_request_id),
+                },
+                scope=ScopeRef(kind="node", id=str(preview.node_id)),
+            ),
+            GuardActor(kind=ActorKind.USER, user_id=actor.id),
+            idempotency_key=f"maintenance-preview:{preview.preview_id}",
         )
         with transaction.atomic():
             locked = NodeMaintenancePreview.objects.select_for_update().filter(
@@ -245,14 +257,17 @@ class MaintenancePreviewService:
             ).first()
             if locked is None:
                 return preview
-            locked.approval_request_id = approval["uuid"]
-            locked.save(update_fields=["approval_request_id"])
-            if approval.get("status") == "approved":
+            if guard_result.outcome is Outcome.PASS:
+                locked.status = NodeMaintenancePreview.Status.EXECUTING
+                locked.save(update_fields=["status"])
                 transaction.on_commit(
-                    lambda pid=str(locked.preview_id), aid=str(approval["uuid"]): (
-                        MaintenancePreviewService.resume_approved_execution(pid, aid)
+                    lambda pid=str(locked.preview_id): (
+                        MaintenancePreviewService.dispatch_approved_execution(pid)
                     )
                 )
+            else:
+                locked.approval_request_id = uuid.UUID(guard_result.guard_id)
+                locked.save(update_fields=["approval_request_id"])
             return locked
 
     @staticmethod

@@ -157,6 +157,7 @@ class DriftRun(models.Model):
 
     class Status(models.TextChoices):
         PENDING = "pending", "等待中"
+        WAITING_GUARD = "waiting_guard", "等待确认/审批"
         DISPATCHED = "dispatched", "已下发"
         COLLECTING = "collecting", "收集中"
         COMPLETED = "completed", "已完成"

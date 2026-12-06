@@ -2,7 +2,11 @@ from django.core.management.base import BaseCommand
 
 from src.apps.core.preflight import PreflightBlockingError, ensure_preflight_passed, format_report
 from src.apps.core.runtime_startup import initialize_runtime_state_once
-from src.apps.core.approval.tasks import resume_approved_approval_requests
+from src.apps.core.guard.services.backend_health import sweep_backend_health
+from src.apps.core.guard.tasks import (
+    enqueue_outbox_dispatch,
+    run_confirmation_expiry_sweep,
+)
 from src.apps.agent.services import maintenance as agent_maintenance
 from src.apps.agent.services.mcp_sandbox import sweep_orphan_mcp_containers
 from src.apps.screen.sse import push_screen_data
@@ -91,7 +95,9 @@ class Command(BaseCommand):
             node_tasks.handle_alarm_trends()
             stale_transitioned = node_tasks.sweep_stale_online_nodes()
             expired_agent_upgrades = node_tasks.expire_agent_upgrades()
-            resumed_approvals = resume_approved_approval_requests()
+            guard_outbox = enqueue_outbox_dispatch()
+            guard_expired = run_confirmation_expiry_sweep()
+            guard_backends = sweep_backend_health()
             drift_triggered = run_due_drift_profiles()
             drift_swept = sweep_stale_drift_runs()
             file_send_recovery = recover_file_distribution_tasks()
@@ -109,7 +115,8 @@ class Command(BaseCommand):
                 "scheduler one-shot complete: "
                 f"stale_nodes={stale_transitioned}, "
                 f"expired_agent_upgrades={expired_agent_upgrades}, "
-                f"resumed_approvals={resumed_approvals}, "
+                f"guard_outbox={guard_outbox}, guard_expired={guard_expired}, "
+                f"guard_backends={guard_backends}, "
                 f"drift_triggered={drift_triggered}, drift_swept={drift_swept}, "
                 f"file_send_recovered={file_send_recovery.total_changed}, "
                 f"playbook_recovered={playbook_recovered}, "

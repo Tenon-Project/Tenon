@@ -5,7 +5,7 @@
 - 补全、终端审计、Agent 对话等所有 LLM 调用方共用同一份配置
 - 凭据只以加密值 + 引用形式存在，任何序列化路径都不返回明文
 
-表名前缀 core_llm_，使用标准 Django 迁移管理（与 apps/core/approval 一致）。
+表名前缀 core_llm_，使用标准 Django 迁移管理。
 """
 from __future__ import annotations
 

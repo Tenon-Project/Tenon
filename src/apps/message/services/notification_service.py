@@ -29,6 +29,7 @@ from src.apps.message.email_builder import (
     render_custom_email_html,
     sanitize_email_html,
 )
+from src.apps.message.event_stream import schedule_message_notify_event
 from src.apps.message.models import (
     Message,
     MessageBody,
@@ -99,10 +100,14 @@ def _serialize_user_message(user_message: UserMessage) -> dict[str, Any]:
         "senderName": _sender_display_name(message.sender),
         "linkUrl": message.link_url or "",
         "linkLabel": message.link_label or "",
+        "correlationKey": message.correlation_key or "",
         "createTime": message.create_time.isoformat() if message.create_time else "",
         "read": bool(user_message.read),
         "readAt": user_message.read_at.isoformat() if user_message.read_at else None,
         "starred": bool(user_message.starred),
+        "resolutionState": user_message.resolution_state,
+        "resolvedAt": user_message.resolved_at.isoformat() if user_message.resolved_at else None,
+        "resolvedBy": user_message.resolved_by_id,
     }
 
 
@@ -156,6 +161,7 @@ class NotificationService:
             link_label=link_label,
             channels=resolved_channels,
             dispatch_external_channels=request.dispatch_external_channels,
+            correlation_key=request.correlation_key,
         )
         total_requested = len({int(uid) for uid in request.recipient_user_ids if uid})
         return NotificationDeliveryResult(
@@ -179,6 +185,7 @@ class NotificationService:
         variables: Mapping[str, Any] | None = None,
         channels: Iterable[str] | None = None,
         dispatch_external_channels: bool = False,
+        correlation_key: str = "",
     ) -> int:
         """向多个用户发送同一条站内信，事务提交后批量推送 SSE 并按需异步分发外部渠道。"""
         normalized_ids: set[int] = set()
@@ -209,6 +216,7 @@ class NotificationService:
         safe_level = _safe_level(level)
         safe_source = str(source or '').strip()[:64]
         safe_template_key = str(template_key or '').strip()[:64]
+        safe_correlation_key = str(correlation_key or '').strip()[:128]
         user_ids = [user.id for user in users]
 
         target_channels: list[str]
@@ -235,6 +243,7 @@ class NotificationService:
                     sender_id=sender_id,
                     link_url=safe_link_url,
                     link_label=safe_link_label,
+                    correlation_key=safe_correlation_key,
                 )
                 message_id = message.id
                 UserMessage.objects.bulk_create(
@@ -268,6 +277,60 @@ class NotificationService:
                     robust=message_id is not None,
                 )
         return len(user_ids)
+
+    @staticmethod
+    def resolve_by_correlation(
+        correlation_key: str,
+        *,
+        except_user_ids: Iterable[int] = (),
+        resolved_by_id: int | None = None,
+    ) -> int:
+        """把同一关联键下其他收件人的待办消息标记为已处理。
+
+        通过 ``UserMessage`` 保留逐收件人状态：处理人自己的消息不置灰，
+        其他候选人看到「已由 XXX 处理」。
+        """
+        key = str(correlation_key or "").strip()[:128]
+        if not key:
+            return 0
+        excluded = {int(uid) for uid in except_user_ids if int(uid) > 0}
+        queryset = UserMessage.objects.filter(
+            message__correlation_key=key,
+            resolution_state="open",
+        )
+        if excluded:
+            queryset = queryset.exclude(user_id__in=excluded)
+        user_ids = list(
+            dict.fromkeys(queryset.values_list("user_id", flat=True))
+        )
+        now = timezone.now()
+        updated = queryset.update(
+            resolution_state="resolved",
+            resolved_at=now,
+            resolved_by_id=resolved_by_id,
+        )
+        if updated and user_ids:
+            unread_map = {
+                row["user_id"]: int(row["cnt"] or 0)
+                for row in UserMessage.objects.filter(
+                    user_id__in=user_ids,
+                    read=False,
+                )
+                .values("user_id")
+                .annotate(cnt=Count("id"))
+            }
+            transaction.on_commit(
+                lambda: [
+                    schedule_message_notify_event(
+                        uid,
+                        "resolved",
+                        unread_map.get(uid, 0),
+                    )
+                    for uid in user_ids
+                ],
+                robust=True,
+            )
+        return int(updated)
 
     @staticmethod
     def send_message(

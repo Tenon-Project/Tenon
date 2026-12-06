@@ -30,7 +30,7 @@ from typing import Mapping
 from asgiref.sync import sync_to_async
 
 from src.apps.agent.models import AgentApproval, AgentToolCall, ApprovalStatus, ToolCallStatus
-from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
+from src.apps.agent.tools.base import ToolContext, ToolSpec
 from src.apps.agent.tools.gate import ExecutionResult
 from src.apps.agent.tools.modes import KeyResourceScope, resolve_key_resource_scope
 from src.apps.agent.security.sanitizer import sanitize_payload
@@ -39,6 +39,7 @@ from src.apps.core.api_key.services import grants as grant_service
 from src.apps.mcp.services import catalog as catalog_service
 from src.apps.mcp.services.auth import (
     McpAuthError,
+    McpGuardPending,
     required_scope_for,
     scope_not_met,
 )
@@ -76,6 +77,8 @@ class PreparedCall:
     subject_user_id: int
     client_id: str
     spec: ToolSpec
+    token_jti: str = ""
+    token_scopes: tuple[str, ...] = ()
     key_scope: KeyResourceScope = KeyResourceScope()
 
 
@@ -293,6 +296,8 @@ async def prepare_sync_execution(
     rows: tuple,
     name: str,
     args: Mapping[str, object],
+    resume_approval_id: int | None = None,
+    request_id: str | None = None,
 ) -> PreparedCall:
     """门禁 + 参数规范化 + grant 原子消费。
 
@@ -359,7 +364,7 @@ async def prepare_sync_execution(
     # 本函数运行在事件循环线程（MCP 回调 / worker 的 asyncio.run），
     # ORM 必须与其余 DB 触点一样收进 sync_to_async 工作线程。
     grant_id: str | None = None
-    if _RiskMax.level(row.risk_level) >= _RiskMax.level(_RiskMax.DANGER):
+    if resume_approval_id is None and _RiskMax.level(row.risk_level) >= _RiskMax.level(_RiskMax.DANGER):
         level = _RiskMax.SYSTEM if row.risk_level == _RiskMax.SYSTEM else _RiskMax.DANGER
         candidate = await sync_to_async(
             _find_pending_step_up_grant, thread_sensitive=False
@@ -393,7 +398,7 @@ async def prepare_sync_execution(
         grant_id = str(candidate.pk)
 
     return PreparedCall(
-        request_id=str(uuid.uuid4()),
+        request_id=request_id or str(uuid.uuid4()),
         tool_name=spec.name,
         args=tool_args,
         risk_level=row.risk_level,
@@ -401,6 +406,8 @@ async def prepare_sync_execution(
         subject_user_id=identity.subject_user_id,
         client_id=identity.client_id,
         spec=spec,
+        token_jti=str(identity.token.jti),
+        token_scopes=tuple(identity.token.scopes),
         key_scope=key_scope,
     )
 
@@ -471,34 +478,127 @@ def _pre_create_tool_call(
     return int(record.pk)
 
 
-def _build_pre_approved(
+def _submit_mcp_guard(
+    approval: AgentApproval,
+    call: PreparedCall,
+    context: ToolContext,
+) -> tuple[str, str]:
+    """把 MCP 预批准登记到 Guard，返回 ``(outcome, guard_id)``。
+
+    团队审批（APPROVAL）分支会先把恢复上下文与 task 结果落盘再抛
+    :class:`McpGuardPending`；调用方的授权事务已在此前提交，记录不会随
+    异常回滚。
+    """
+    from src.apps.core.guard.contracts import (
+        ActorKind,
+        GuardActor,
+        GuardIntent,
+        Outcome,
+        Risk,
+        ScopeRef,
+    )
+    from src.apps.core.guard.presentation import confirmation_phrase
+    from src.apps.core.guard.registry import default_guard_registry
+    from src.apps.core.guard.services.entry import GuardEntry
+    from src.apps.mcp.services.guard_pending import compute_mcp_args_digest
+
+    args_digest = compute_mcp_args_digest(call.args)
+    guard_payload = {
+        "approval_id": int(approval.pk),
+        "run_id": int(context.run_id or 0),
+        "session_id": int(context.session_id or 0),
+        "tool_name": call.tool_name,
+        "risk_level": call.risk_level,
+        "requires_step_up": True,
+        "args_digest": args_digest,
+    }
+    result = GuardEntry().submit(
+        GuardIntent(
+            kind_id="agent.tool.call",
+            payload=guard_payload,
+            scope=ScopeRef(kind="system", id="agent"),
+            # MCP 高危工具已经过 OAuth consent + 2FA；将风险抬到极高，让
+            # 团队预设进入团队审批，个人预设仍是本人确认。
+            declared_risk=Risk.CRITICAL,
+        ),
+        GuardActor(
+            kind=ActorKind.AGENT,
+            user_id=int(context.user_id),
+            session_ref=str(context.session_id or ""),
+        ),
+        idempotency_key=f"mcp-tool:{call.request_id}",
+    )
+    if result.outcome is Outcome.CONFIRM:
+        kind = default_guard_registry().get_kind("agent.tool.call")
+        GuardEntry().confirm(
+            result.guard_id,
+            actor_user_id=int(context.user_id),
+            phrase=confirmation_phrase(kind, guard_payload),
+            step_up_method="mcp_oauth_consent",
+            confirmed_via="mcp_step_up_consent",
+        )
+        return Outcome.PASS.value, result.guard_id
+    if result.outcome is Outcome.PASS:
+        return Outcome.PASS.value, result.guard_id
+    if result.outcome is Outcome.APPROVAL:
+        from src.apps.mcp.services.guard_pending import store_pending_call
+
+        store_pending_call(
+            {
+                "guard_id": str(result.guard_id),
+                "request_id": call.request_id,
+                "client_id": call.client_id,
+                "subject_user_id": call.subject_user_id,
+                "token_jti": call.token_jti,
+                "token_scopes": list(call.token_scopes),
+                "tool_name": call.tool_name,
+                "arguments": dict(call.args or {}),
+                "approval_id": int(approval.pk),
+            }
+        )
+        AgentToolCall.objects.filter(pk=approval.tool_call_id).update(
+            status=ToolCallStatus.WAITING_APPROVAL
+        )
+        raise McpGuardPending(
+            guard_id=str(result.guard_id),
+            confirm_url=f"/guard?request={result.guard_id}",
+            request_id=call.request_id,
+        )
+    raise McpAuthError(
+        403,
+        description="MCP consent 不能替代团队审批，请改用会话内审批",
+    )
+
+
+def _ensure_pending_approval(
     context: ToolContext,
     call: PreparedCall,
     tool_call_id: int,
 ) -> AgentApproval:
-    """DANGER/SYSTEM 已消费 step-up grant：落 ``APPROVED`` 审批行（幂等）。
-
-    CPI：gate 执行前对非 READ 复查 ``approval_record.status == APPROVED``——
-    这条 APPROVED 行即"pre-approved"事实；``otp_verified=True`` 表明 2FA
-    发生在 consent（verify_otp_for_request allow_trust_window=False）。
-    """
-    user = User.objects.filter(pk=context.user_id).first()
-    record = AgentApproval.objects.filter(idempotency_key=f"mcp-appr:{call.request_id}").first()
+    """创建或复用 MCP 预批准行（PENDING），审批状态由 Guard 决定。"""
+    record = AgentApproval.objects.filter(
+        idempotency_key=f"mcp-appr:{call.request_id}"
+    ).first()
     if record is not None:
-        if record.status != ApprovalStatus.APPROVED:
-            record.status = ApprovalStatus.APPROVED
-            record.otp_verified = True
-            record.save(update_fields=["status", "otp_verified"])
         return record
+    user = User.objects.filter(pk=context.user_id).first()
     return AgentApproval.objects.create(
         tool_call_id=tool_call_id,
         approver=user,
-        status=ApprovalStatus.APPROVED,
+        status=ApprovalStatus.PENDING,
         otp_verified=True,
         reason="MCP step-up consent（OAuth 2FA 已通过）",
         metadata={"grant_id": call.grant_id, "channel": "mcp"},
         idempotency_key=f"mcp-appr:{call.request_id}",
     )
+
+
+def _mark_approval_approved(record: AgentApproval, guard_id: str) -> None:
+    """把 MCP 审批行推进为 APPROVED（幂等）。"""
+    record.status = ApprovalStatus.APPROVED
+    record.otp_verified = True
+    record.metadata = {**(record.metadata or {}), "guard_id": guard_id}
+    record.save(update_fields=["status", "otp_verified", "metadata"])
 
 
 async def execute_call(
@@ -507,6 +607,8 @@ async def execute_call(
     rows: tuple,
     name: str,
     args: Mapping[str, object],
+    resume_approval_id: int | None = None,
+    request_id: str | None = None,
 ) -> ExecutionResult:
     """执行一次 MCP 工具调用（sync 路径主体，普通 async 函数）。
 
@@ -523,31 +625,55 @@ async def execute_call(
     """
     from src.apps.agent.tools.gate import execute_tool
 
-    call = await prepare_sync_execution(identity=identity, rows=rows, name=name, args=args)
+    call = await prepare_sync_execution(
+        identity=identity,
+        rows=rows,
+        name=name,
+        args=args,
+        resume_approval_id=resume_approval_id,
+        request_id=request_id,
+    )
 
     def _authorization_rows():
         """门禁相关的多表写入收口在单一事务边界内。
 
         ``_build_context``（User 读取）、``_pre_create_tool_call``（planned
-        审计行）、``_build_pre_approved``（APPROVED 审批行，幂等）是同一
+        审计行）、``_ensure_pending_approval``（PENDING 审批行，幂等）是同一
         授权事实的三个投影——项目硬约束要求多步 DB 写入落在同一
-        ``transaction.atomic`` 内，任一失败整体回滚。
+        ``transaction.atomic`` 内，任一失败整体回滚。Guard 提交在事务外，
+        团队审批挂起时的异常不会回滚这里的审批行与审计行。
         """
         from django.db import transaction
 
         with transaction.atomic():
             context = _build_context(identity, call)
             tool_call_id = _pre_create_tool_call(context, call)
-            approval_record = (
-                _build_pre_approved(context, call, tool_call_id)
-                if call.grant_id is not None
-                else None
-            )
+            if resume_approval_id is not None:
+                approval_record = AgentApproval.objects.filter(
+                    pk=resume_approval_id,
+                    status=ApprovalStatus.APPROVED,
+                ).first()
+                if approval_record is None:
+                    raise ToolExecutionError(
+                        "approval_missing",
+                        "审批已失效，无法恢复 MCP 调用",
+                    )
+            elif call.grant_id is not None:
+                approval_record = _ensure_pending_approval(context, call, tool_call_id)
+            else:
+                approval_record = None
         return context, tool_call_id, approval_record
 
     _context, tool_call_id, approval_record = await sync_to_async(
         _authorization_rows, thread_sensitive=False
     )()
+    if resume_approval_id is None and approval_record is not None:
+        outcome, guard_id = await sync_to_async(
+            _submit_mcp_guard, thread_sensitive=False
+        )(approval_record, call, _context)
+        await sync_to_async(_mark_approval_approved, thread_sensitive=False)(
+            approval_record, guard_id
+        )
     try:
         result = await execute_tool(
             call.spec,

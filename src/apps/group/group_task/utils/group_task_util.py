@@ -3,7 +3,6 @@ import uuid
 from datetime import datetime
 from uuid import UUID
 
-from asgiref.sync import async_to_sync
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -11,6 +10,7 @@ from src.apps.group.group_task.models import GroupTask_Cycle, GroupTask
 from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.services.group_resolver import group_resolver
 from src.apps.group.manager.utils.groupUtil import send_event_to_selection
+from src.util.logger import Log
 
 day_mapping = {
     1: 'monday',
@@ -33,7 +33,11 @@ def createCycle(cycle: dict, g_task):
     cycle_obj = GroupTask_Cycle()
     cycle_obj.time = cycle.get('time', '00:00') if cycle.get('time') != '' else '00:00'
     cycle_obj.group_task = g_task
-    weeks = cycle.get('week', [])
+    weeks = {
+        int(value)
+        for value in cycle.get('week', [])
+        if str(value).strip().isdigit()
+    }
     cycle_obj.monday = 1 in weeks
     cycle_obj.tuesday = 2 in weeks
     cycle_obj.wednesday = 3 in weeks
@@ -57,7 +61,9 @@ async def getCycle(uuids) -> dict:
     """
     根据 集群任务ID获取 任务周期对象
     """
-    cycle_obj: GroupTask_Cycle = await GroupTask_Cycle.objects.filter(group_task__uuid=uuids).afirst()
+    cycle_obj: GroupTask_Cycle = await GroupTask_Cycle.objects.filter(
+        group_task__uuid=uuids
+    ).order_by("-id").afirst()
     if not cycle_obj:
         return {}
     week = []
@@ -119,34 +125,42 @@ async def get_the_task_of_node(task: GroupTask = None):
 
 def handle_change_task(t, task_uuid: UUID = None, group=None, task: GroupTask = None, user=None):
     """
-    任务变更时向所有节点发送变更事件
-    add -> 需要 任务实例 任务所在组
+    任务变更时向所有节点发送变更事件。
+
+    创建、更新、启用计划属于高权限动作，必须经 Guard 确认（负责人离线
+    确认或团队审批）后才推送；禁用、删除只降权，直接下发 ``remove``。
+    add -> 需要 任务实例
     remove -> 需要 任务uuid 所在组
-    reload -> 需要 任务uuid 所在组
+    reload -> 需要 任务实例（先移除旧计划，再对批准后的新计划走 Guard）
     """
     data: dict[str, str | dict]
-    if task and t != 'remove' and task_should_not_push(task):
-        return
-    if t == 'add':
-        group: Node_Group = task.node_group
-        data = {
-            'action': t,
-            'data': async_to_sync(get_the_task_of_node)(task=task)
-        }
-        group_task_change(group, data, user=user)
-        return
-    elif t == 'remove':
+    if t == 'remove':
         data = {
             'action': t,
             'data': str(task_uuid)
         }
         group_task_change(group, data, user=user)
-    elif t == 'reload':
-        data = {
-            'action': t,
-            'data': async_to_sync(get_the_task_of_node)(task=task)
-        }
-        group_task_change(group, data, user=user)
+        return
+    if task is None:
+        return
+    if not task.enable or task_should_not_push(task):
+        if t == 'reload':
+            # 更新请求可能把已启用任务改为禁用；必须移除节点上的旧计划，
+            # 否则节点会继续执行旧配置。
+            group_task_change(
+                task.node_group,
+                {'action': 'remove', 'data': str(task.uuid)},
+                user=user,
+            )
+        return
+    from src.apps.group.group_task.services import schedule_guard
+
+    outcome = schedule_guard.submit_schedule_change(
+        task,
+        requested_by_user_id=user.id if user is not None else None,
+    )
+    if outcome.get('status') == 'blocked':
+        Log.warning(f"集群任务 {task.uuid} 计划未下发: {outcome.get('reason')}")
 
 
 def group_task_change(group: Node_Group, data, user=None):

@@ -37,6 +37,14 @@ jobs:
         python -m pip install -r requirements.txt
         python -m pytest -q src/tests/security/plugin/test_plugin_sandbox_gate.py
 
+    - name: Check Guard registry
+      env:
+        DEBUG: 'True'
+        DJANGO_SETTINGS_MODULE: Tenon.settings
+        SKIP_READY_DB_ACCESS: '1'
+        SKIP_ENVIRONMENT_CHECK: '1'
+      run: python scripts/check_guard_registry.py
+
     # 发布前完整回归：插件套件曾长期不在 testpaths 内、CI 只跑单个文件，
     # 导致千余用例从未执行，缺陷以「已知基线」形式潜伏。
     # 宿主与插件分两个进程执行：两棵树各有独立的 DB setup 策略，同进程合并

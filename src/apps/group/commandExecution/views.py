@@ -3,6 +3,12 @@ import uuid
 
 from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.permissions import IsAuthenticated
+from src.apps.core.guard.contracts import (
+    GuardRequired,
+    PreflightResult,
+    ReceiptInvalid,
+)
+from src.apps.core.guard.presentation import preflight_to_dict
 from src.util.drf_views import SerializerAPIView
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.permissions import PERM_COMMAND_EXECUTE, PERM_COMMAND_READ
@@ -28,6 +34,33 @@ from src.apps.group.commandExecution.serializers import (
 
 
 TERMINAL_EXECUTION_PHASES = {"completed", "failed", "aborted"}
+
+
+def _guard_headers(request) -> tuple[str, bool]:
+    """读取 Guard 回执与异步标记请求头。"""
+    receipt = str(request.headers.get("X-Guard-Receipt") or "").strip()
+    async_flag = str(request.headers.get("X-Guard-Async") or "").strip().lower() in {
+        "1", "true", "yes",
+    }
+    return receipt, async_flag
+
+
+def _guard_required_response(exc: GuardRequired):
+    """把 Guard 预检拦截转换为 428 响应。"""
+    from src.util.response_serializers import api_fail
+
+    result = exc.args[0] if exc.args else None
+    data = (
+        preflight_to_dict(result)
+        if isinstance(result, PreflightResult)
+        else None
+    )
+    return api_fail(
+        message="该操作需要确认或审批",
+        code="GUARD_REQUIRED",
+        http_status=428,
+        data=data,
+    )
 
 
 def _build_execution_progress_payload(task):
@@ -142,8 +175,18 @@ class ExecuteRetryFailedAPIView(SerializerAPIView):
         user = get_user_by_id(get_user_id_from_request(request))
         if not user:
             return api_fail(message="用户不存在", http_status=403)
+        guard_receipt, guard_async = _guard_headers(request)
         try:
-            new_task = ExecuteService.retry_failed_command_task(task_uuid=task_uuid, user=user)
+            new_task = ExecuteService.retry_failed_command_task(
+                task_uuid=task_uuid,
+                user=user,
+                guard_receipt=guard_receipt,
+                guard_async=guard_async,
+            )
+        except GuardRequired as exc:
+            return _guard_required_response(exc)
+        except ReceiptInvalid as exc:
+            return api_fail(message=str(exc), code=exc.code, http_status=400)
         except PermissionError as exc:
             # PermissionError 有两类来源，均需透传真实文案而不统一成 403：
             # 审批门控拦截（"命令被审批系统拦截"）；
@@ -155,7 +198,10 @@ class ExecuteRetryFailedAPIView(SerializerAPIView):
             return api_fail(message=str(exc))
         if new_task is None:
             return api_success(message="没有需要重试的失败节点")
-        return api_success(data={"task_uuid": str(new_task.uuid)})
+        return api_success(
+            data={"task_uuid": str(new_task.uuid), "status": new_task.phase},
+            http_status=202 if new_task.phase == "paused" else 200,
+        )
 
 
 class ExecuteStreamAPIView(SerializerAPIView):
@@ -366,6 +412,7 @@ class ClusterActionExecuteAPIView(SerializerAPIView):
         )
 
         idempotency_key = req_data.get("idempotency_key") or str(uuid.uuid4())
+        guard_receipt, guard_async = _guard_headers(request)
         try:
             submission = ClusterActionExecutionService.submit(
                 action_id=action_id,
@@ -374,6 +421,16 @@ class ClusterActionExecuteAPIView(SerializerAPIView):
                 params=sanitized_params,
                 user=user,
                 idempotency_key=idempotency_key,
+                guard_receipt=guard_receipt,
+                guard_async=guard_async,
+            )
+        except GuardRequired as exc:
+            return _guard_required_response(exc)
+        except ReceiptInvalid as exc:
+            return api_fail(
+                message=str(exc),
+                code=exc.code,
+                http_status=400,
             )
         except ClusterActionIdempotencyConflict as exc:
             return api_fail(
@@ -395,4 +452,4 @@ class ClusterActionExecuteAPIView(SerializerAPIView):
             "action_id": submission.action_id,
             "status": submission.status,
             "idempotency_key": submission.idempotency_key,
-        })
+        }, http_status=202 if submission.status == "awaiting_guard" else 200)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import re
+import uuid
 
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
@@ -102,25 +103,41 @@ class NodeMaintenanceModeService:
                 )
             except IntegrityError as exc:
                 raise MaintenanceModeError("MAINTENANCE_CONFLICT", "节点已有未结束的维护窗口", 409) from exc
-            from src.apps.core.approval.models import DangerLevel
-            from src.apps.core.approval.services.approval_service import ApprovalService
-            approval = ApprovalService().create_request(
-                requester_id=actor.id,
-                subject_type="node_maintenance_window",
-                subject_id=str(window.window_id),
-                shell="",
-                reason=f"节点进入维护模式: {command.reason}",
-                danger_level=DangerLevel.HIGH,
-                pending_context={"window_id": str(window.window_id)},
-                execution_task_uuid=str(window.window_id),
-                required_reviewers=1,
+            from src.apps.core.guard.contracts import (
+                ActorKind,
+                GuardActor,
+                GuardIntent,
+                Outcome,
+                ScopeRef,
             )
-            window.status = NodeMaintenanceWindow.Status.WAITING_APPROVAL
-            window.approval_request_id = approval["uuid"]
-            window.save(update_fields=["status", "approval_request_id"])
+            from src.apps.core.guard.services.entry import GuardEntry
+
+            submit_result = GuardEntry().submit(
+                GuardIntent(
+                    kind_id="node.maintenance.enter",
+                    payload={
+                        "window_id": str(window.window_id),
+                        "node_uuid": str(node.uuid),
+                        "reason": command.reason,
+                        "task_strategy": command.task_strategy,
+                        "expires_at": command.expires_at.isoformat(),
+                    },
+                    scope=ScopeRef(kind="node", id=str(node.uuid)),
+                ),
+                GuardActor(kind=ActorKind.USER, user_id=actor.id),
+                idempotency_key=f"node-maintenance:{window.window_id}",
+            )
+            if submit_result.outcome is Outcome.PASS:
+                window.status = NodeMaintenanceWindow.Status.PRECHECKING
+                window.save(update_fields=["status"])
+                transaction.on_commit(
+                    lambda wid=str(window.window_id): cls.process_approved(wid)
+                )
+            else:
+                window.status = NodeMaintenanceWindow.Status.WAITING_APPROVAL
+                window.approval_request_id = uuid.UUID(submit_result.guard_id)
+                window.save(update_fields=["status", "approval_request_id"])
             transaction.on_commit(lambda: cls._audit(window, "requested"))
-            if approval.get("status") == "approved":
-                transaction.on_commit(lambda wid=str(window.window_id), aid=str(approval["uuid"]): cls.resume_approved(wid, aid))
             return window
 
     @classmethod

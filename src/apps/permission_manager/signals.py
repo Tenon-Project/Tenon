@@ -77,6 +77,26 @@ def _invalidate_single_user_after_commit(instance, origin=None, **kwargs) -> Non
     invalidate_resource_authz_cache()
 
 
+def _refresh_guard_inbox_after_commit(instance, **kwargs) -> None:
+    """成员/个人权限变化后触发 Guard 待办索引重算。"""
+    if _is_invalidation_suppressed():
+        return
+    if not getattr(instance, "user_id", None):
+        return
+
+    def _enqueue() -> None:
+        try:
+            from src.apps.core.guard.tasks import enqueue_inbox_reconcile
+
+            enqueue_inbox_reconcile()
+        except Exception as exc:
+            from src.util.logger import Log
+
+            Log.warning(f"Guard 待办索引刷新入队失败: {exc}")
+
+    transaction.on_commit(_enqueue)
+
+
 for _global_model in (
     PermissionCode,
     PermissionGroup,
@@ -94,3 +114,5 @@ for _user_model in (
 ):
     post_save.connect(_invalidate_single_user_after_commit, sender=_user_model)
     post_delete.connect(_invalidate_single_user_after_commit, sender=_user_model)
+    post_save.connect(_refresh_guard_inbox_after_commit, sender=_user_model)
+    post_delete.connect(_refresh_guard_inbox_after_commit, sender=_user_model)

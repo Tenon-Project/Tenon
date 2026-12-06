@@ -34,9 +34,7 @@ PERM_SCREEN_MANAGE = "screen.manage"
 PERM_OPENAPI_KEY_READ = "openapi.key.read"
 PERM_OPENAPI_KEY_MANAGE = "openapi.key.manage"
 
-# 审批与系统基础设施
-PERM_APPROVAL_READ = "approval.read"
-PERM_APPROVAL_REVIEW = "approval.review"
+# 系统基础设施
 PERM_SYSTEM_WORKER_READ = "system.worker.read"
 PERM_SYSTEM_WORKER_MANAGE = "system.worker.manage"
 PERM_SYSTEM_SCHEDULER_READ = "system.scheduler.read"

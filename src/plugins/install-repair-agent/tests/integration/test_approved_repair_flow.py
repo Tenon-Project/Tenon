@@ -5,8 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.apps.core.approval.models import ApprovalRequest
-from src.apps.core.approval.plugin_services import APPROVAL_EXECUTION_PLUGIN_SERVICE
+from src.apps.plugin.approval_execution_service import APPROVAL_EXECUTION_PLUGIN_SERVICE
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity, SystemOperationGrant
 from src.apps.core.plugin_services.dispatcher import SystemServiceDispatcher
 from src.apps.core.plugin_services.registry import SystemServiceRegistry
@@ -117,5 +116,7 @@ class ApprovedRepairFlowTests(BaseTestCase):
         self.assertTrue(result["success"])
         command = NodeRepairCommand.objects.get(task=task)
         self.assertEqual(result["result"]["request_id"], command.request_id)
+        from src.apps.plugin.guard_delegation import delegation_consumed_at
+
+        self.assertIsNotNone(delegation_consumed_at(decision.approval_id))
         self.assertEqual(command.command, "systemctl restart sm-agent")
-        self.assertIsNotNone(ApprovalRequest.objects.get(uuid=decision.approval_id).resumed_at)

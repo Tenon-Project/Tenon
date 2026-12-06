@@ -91,6 +91,7 @@ def execute_command(
         base_path=str(base_path or ""),
         source="agent",
         requested_node_uuids=list(requested_node_uuids) or None,
+        guard_async=True,
     )
     target_nodes = tuple(str(item) for item in (task.target_node_uuids or ()))
     Log.info(

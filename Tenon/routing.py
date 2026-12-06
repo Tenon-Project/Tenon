@@ -1,6 +1,7 @@
 from django.urls import path
 
 from src.apps.agent.consumer import AgentChatConsumer
+from src.apps.core.guard.consumer import GuardUserConsumer
 from src.apps.node_manager.node_client.consumer import node_client
 from src.apps.node_manager.control.consumer import node_control
 from src.apps.node_manager.control.terminal_consumer import terminal_control
@@ -26,6 +27,8 @@ websocket_urlpatterns = [
     path(r"ws/node/command_stream/<str:task_uuid>/", NodeCommandStreamConsumer.as_asgi()),
     # Agent 聊天：每条消息由 AsyncBaseConsumer 重验身份，建连时校验会话归属
     path(r"ws/agent/chat/<str:session_id>", AgentChatConsumer.as_asgi()),
+    # Guard 审批中心：按登录用户推送角标与状态变化（只下行）
+    path(r"ws/guard/user/", GuardUserConsumer.as_asgi()),
 ]
 
 # 插件 WebSocket 路由通过 apps/plugin/core/dynamic_ws_router.py 的 DynamicWSRouter 动态提供

@@ -378,16 +378,29 @@ class ClusterMaintenanceService:
         if run is None:
             return
         try:
-            from src.apps.core.approval.models import DangerLevel
-            from src.apps.core.approval.services.approval_service import ApprovalService
-            approval = ApprovalService().create_request(
-                requester_id=run.requested_by_id,
-                subject_type="cluster_maintenance_run",
-                subject_id=str(run.run_id),
-                reason=f"集群滚动维护: {run.action_type}; 节点数: {len(run.target_snapshot)}",
-                danger_level=DangerLevel.CRITICAL,
-                pending_context={"run_id": str(run.run_id), "volume_deletion": bool(run.action_snapshot.get("volume_deletion"))}, execution_task_uuid=str(run.run_id),
-                required_reviewers=2 if run.action_snapshot.get("volume_deletion") else 1,
+            from src.apps.core.guard.contracts import (
+                ActorKind,
+                GuardActor,
+                GuardIntent,
+                Outcome,
+                ScopeRef,
+            )
+            from src.apps.core.guard.services.entry import GuardEntry
+
+            node_uuids = tuple(str(item.get("node_uuid")) for item in run.target_snapshot)
+            guard_result = GuardEntry().submit(
+                GuardIntent(
+                    kind_id="cluster.maintenance.run",
+                    payload={
+                        "run_id": str(run.run_id),
+                        "action_type": run.action_type,
+                        "node_uuids": node_uuids,
+                        "volume_deletion": bool(run.action_snapshot.get("volume_deletion")),
+                    },
+                    scope=ScopeRef(kind="system", id="cluster_maintenance"),
+                ),
+                GuardActor(kind=ActorKind.USER, user_id=run.requested_by_id),
+                idempotency_key=f"cluster-maintenance:{run.run_id}",
             )
         except Exception as exc:
             ClusterMaintenanceRun.objects.filter(run_id=run_id, status=ClusterMaintenanceRun.Status.PRECHECKING).update(
@@ -399,11 +412,16 @@ class ClusterMaintenanceService:
             locked = ClusterMaintenanceRun.objects.select_for_update().filter(run_id=run_id, status=ClusterMaintenanceRun.Status.PRECHECKING).first()
             if locked is None:
                 return
-            locked.status, locked.approval_request_id = ClusterMaintenanceRun.Status.WAITING_APPROVAL, approval["uuid"]
-            locked.save(update_fields=["status", "approval_request_id"])
+            if guard_result.outcome is Outcome.PASS:
+                locked.status = ClusterMaintenanceRun.Status.ENTERING_MAINTENANCE
+                locked.started_at = timezone.now()
+                locked.save(update_fields=["status", "started_at"])
+                transaction.on_commit(lambda: cls.advance(str(locked.run_id)))
+            else:
+                locked.status = ClusterMaintenanceRun.Status.WAITING_APPROVAL
+                locked.approval_request_id = uuid.UUID(guard_result.guard_id)
+                locked.save(update_fields=["status", "approval_request_id"])
             transaction.on_commit(lambda: cls._audit(run_id, "waiting_approval"))
-            if approval.get("status") == "approved":
-                transaction.on_commit(lambda rid=run_id, aid=str(approval["uuid"]): cls.resume_approved(rid, aid))
 
     @classmethod
     def resume_approved(cls, run_id: str, approval_request_id: str) -> bool:

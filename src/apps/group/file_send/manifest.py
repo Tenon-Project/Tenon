@@ -4,6 +4,7 @@ from src.apps.core.contracts.modules import (
     RouteSpec,
     SchedulerJobSpec,
 )
+from src.apps.group.file_send.guard_handlers import build_file_deploy_kind
 from src.apps.group.file_send.handlers import FILE_SEND_WORKER_HANDLERS
 from src.apps.group.file_send.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 
@@ -28,4 +29,5 @@ MODULE_MANIFEST = ModuleManifest(
             PermissionRequirement.internal("run_scheduler"),
         ),
     ),
+    guard_kinds=(build_file_deploy_kind(),),
 )

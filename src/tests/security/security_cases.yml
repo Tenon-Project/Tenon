@@ -1,4 +1,22 @@
 mappings:
+  # Guard 审批与操作确认（回执、预授权、审批授权边界）
+  - test_id: tests.security.guard.test_guard_api_security
+    surfaces: [api, authorization, database]
+    entrypoints:
+      - src/apps/core/guard/api/views.py
+      - src/apps/core/guard/services/entry.py
+      - src/apps/core/guard/services/receipts.py
+    attack_types: [idor, privilege_escalation, replay, validation]
+    matrix_refs: [guard.receipt_and_grant_boundaries, guard.approval_authorization]
+  # 集群命令 Guard 确认流（回执门禁、挂起任务与幂等）
+  - test_id: tests.integration.api.test_cluster_action_execution.ClusterActionExecutionApiTests.test_submit_persists_execution_before_enqueuing
+    surfaces: [api, authorization, database, worker]
+    entrypoints:
+      - src/apps/group/commandExecution/services/execute_service.py
+      - src/apps/group/commandExecution/services/action_execution_service.py
+      - src/apps/group/commandExecution/views.py
+    attack_types: [privilege_escalation, replay, validation]
+    matrix_refs: [command_execution.guard_confirmation]
   # 内置插件不可删除守卫（双插件根落地，2026-11）
   - test_id: tests.security.plugin.test_builtin_plugin_immutable
     surfaces: [plugin, api, file]
@@ -1431,22 +1449,69 @@ mappings:
     attack_types: [validation, privilege_escalation, response_tampering]
     matrix_refs: [agent.tool_prompt_contract]
 
-  - test_id: tests.security.test_approval_workflow_security
+  - test_id: apps.core.guard.tests.test_approval_ops
     surfaces: [api, database, audit]
     entrypoints:
-      - apps/core/approval/services/policy.py
-      - apps/core/approval/services/approval_service.py
-      - apps/core/approval/views.py
+      - src/apps/core/guard/approval/service.py
+      - src/apps/core/guard/services/authorize.py
+      - src/apps/core/guard/api/views.py
     attack_types: [privilege_escalation, idor, bypass, validation]
-    matrix_refs: [approval.operating_mode_isolation]
+    matrix_refs: [guard.preset_and_step_up_isolation]
 
-  - test_id: tests.security.test_approval_resume_scope
-    surfaces: [api, worker, plugin]
+  - test_id: apps.core.guard.tests.test_dispatch
+    surfaces: [api, worker, database]
     entrypoints:
-      - apps/core/approval/hooks.py
-      - apps/group/commandExecution/services/recovery.py
-    attack_types: [privilege_escalation, replay, validation, race]
-    matrix_refs: [approval.resume_subject_scope]
+      - src/apps/core/guard/services/dispatch.py
+      - src/apps/core/guard/tasks.py
+    attack_types: [replay, race_condition, recovery, validation]
+    matrix_refs: [guard.confirmation_lifecycle]
+
+  - test_id: apps.core.guard.tests.test_runtime_settings
+    surfaces: [api, authorization, audit, database]
+    entrypoints:
+      - src/apps/core/guard/services/runtime_settings.py
+      - src/apps/core/guard/api/views.py
+    attack_types: [privilege_escalation, validation, audit]
+    matrix_refs: [guard.runtime_settings]
+
+  - test_id: tests.security.test_host_process_security
+    surfaces: [plugin, worker, file, process]
+    entrypoints:
+      - src/apps/core/host_process/
+    attack_types: [path_traversal, injection, privilege_escalation, validation]
+    matrix_refs: [host_process.managed_runtime]
+
+  - test_id: tests.security.test_plugin_hook_provider_discovery
+    surfaces: [plugin, authorization]
+    entrypoints:
+      - src/apps/plugin/core/registry.py
+      - src/plugin_sdk/hook_registry.py
+    attack_types: [privilege_escalation, idor, validation]
+    matrix_refs: [plugin.hook_provider_scope]
+
+  - test_id: apps.plugin.tests.test_plugin_operation_approval
+    surfaces: [plugin, authorization, database, worker]
+    entrypoints:
+      - src/apps/plugin/approval_execution_service.py
+      - src/apps/plugin/guard_delegation.py
+    attack_types: [privilege_escalation, replay, validation, race_condition]
+    matrix_refs: [plugin.operation_approval_and_background_maintenance]
+
+  - test_id: tests.security.test_plugin_lifecycle_concurrency
+    surfaces: [plugin, concurrency, worker]
+    entrypoints:
+      - src/apps/plugin/core/loader.py
+      - src/apps/plugin/core/manager.py
+    attack_types: [race_condition, recovery, validation]
+    matrix_refs: [plugin.runtime_lifecycle_concurrency]
+
+  - test_id: tests.unit.scripts.test_check_architecture
+    surfaces: [plugin, architecture, static_analysis]
+    entrypoints:
+      - scripts/check_plugin_boundaries.py
+      - scripts/check_architecture.py
+    attack_types: [isolation, validation]
+    matrix_refs: [plugin_architecture.non_intrusive_boundary]
 
   - test_id: tests.security.test_user_session_revocation_events
     surfaces: [worker, database, api]

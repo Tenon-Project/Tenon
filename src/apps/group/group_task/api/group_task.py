@@ -145,6 +145,36 @@ def create_group_task(req: HttpRequest, task_uuid=None):
     g_task.exec_type = execType
     g_task.command = command
     g_task.enable = enable
+    owner_id = data.get('ownerId')
+    if owner_id is not None:
+        owner = get_user_by_id(owner_id)
+        if owner is None or owner.disable:
+            return api_fail(
+                message=i18n_text("api.clusterTask.ownerInvalid", fallback="指定的任务负责人不存在或已被禁用"),
+                code="TASK_OWNER_INVALID",
+                http_status=400,
+            )
+        g_task.owner = owner
+    elif req.method != 'PUT' and g_task.owner_id is None:
+        # 定时任务需要离线确认时由负责人处理；创建者默认成为负责人。
+        g_task.owner = user
+    if req.method == 'PUT':
+        # 每次更新都推进计划版本：在途的旧计划确认随后被失效检查收敛。
+        g_task.schedule_version = int(g_task.schedule_version or 1) + 1
+    if enable and req.method == 'PUT':
+        g_task.suspend_reason = ""
+    if g_task.owner_id:
+        from src.apps.group.group_task.services import schedule_guard
+
+        if not schedule_guard.owner_is_valid(g_task):
+            return api_fail(
+                message=i18n_text(
+                    "api.clusterTask.ownerNoAccess",
+                    fallback="任务负责人已失效或无权访问该节点组，请重新指定负责人",
+                ),
+                code="TASK_OWNER_INVALID",
+                http_status=400,
+            )
     # skipIfRunning：未传（None）= 创建默认 True（模型默认值）/更新保留原值；
     # 显式传值则写入（历史缺写侧导致用户无法关闭默认的重叠跳过策略）。
     skip_if_running = data.get('skipIfRunning')
@@ -169,6 +199,9 @@ def create_group_task(req: HttpRequest, task_uuid=None):
         g_task.interval = int(execInterval)
     with transaction.atomic():
         g_task.save()
+        # 周期配置是单值快照：每次保存先清掉旧行，避免 PUT 反复累积、
+        # 节点与审批快照读到最早一行。
+        g_task.group_task_cycles.all().delete()
         if execType == 'cycle':
             execCycle: dict = data['execCycle'] if data.get('execCycle') is not None else {}
             cycle = group_task_util.createCycle(execCycle, g_task)
@@ -202,13 +235,12 @@ def get_list(req: HttpRequest):
     user = get_user_by_id(get_user_id_from_request(req))
     query_results = visible_task_queryset(
         user,
-        GroupTask.objects.filter(name__contains=search),
+        GroupTask.objects.select_related('owner').filter(name__contains=search),
     )
     query_results = filter_page_result(r_l=query_results,
                                       enable=enable,
                                       exec_type=exec_type,
                                       node_group=node_group)
-    page_result = pageUtils.get_page_content(query_results, page, page_size)
     total_dataset = int(query_results.count())
     max_page = pageUtils.get_max_page(total_dataset, page_size)
     # 本页模型实例，分页窗口与 get_page_content 同语义（越界页钳到末页；
@@ -237,9 +269,14 @@ def get_list(req: HttpRequest):
                 if flag
             ],
         }
-        for row in GroupTask_Cycle.objects.filter(group_task__uuid__in=task_uuids)
+        for row in GroupTask_Cycle.objects.filter(
+            group_task__uuid__in=task_uuids
+        ).order_by("id")
     }
     row_meta = get_list_meta(page_tasks, cycle_cache=cycle_rows)
+    from src.apps.group.group_task.services import schedule_guard
+
+    pending_guards = schedule_guard.pending_schedule_guards(task_uuids)
     r_list = []
     for task in (page_tasks or []):
         node_group = group_map.get(task.node_group_id)
@@ -255,6 +292,10 @@ def get_list(req: HttpRequest):
             'exec_path': task.exec_path,
             'command': task.command,
             'cycle': (cycle_rows.get(str(task.uuid)) if task.exec_type == 'cycle' else {}),
+            'owner_id': task.owner_id,
+            'owner_name': task.owner.userName if task.owner else '',
+            'suspend_reason': task.suspend_reason,
+            'guard': pending_guards.get(str(task.uuid)),
             **row_meta.get(str(task.uuid), {}),
         })
     return api_success(data={
@@ -390,8 +431,23 @@ def change_enable(req: HttpRequest, task_uuid=None):
                 message=i18n_text(MSG_TASK_EXEC_COUNT_COMPLETED, fallback="任务次数已执行完成"),
                 code="TASK_EXEC_COUNT_COMPLETED",
             )
+        if not g.enable:
+            from src.apps.group.group_task.services import schedule_guard
+
+            schedule_guard.ensure_owner(g)
+            if not schedule_guard.owner_is_valid(g):
+                return api_fail(
+                    message=i18n_text(
+                        "api.clusterTask.ownerNoAccess",
+                        fallback="任务负责人已失效或无权访问该节点组，请重新指定负责人",
+                    ),
+                    code="TASK_OWNER_INVALID",
+                    http_status=400,
+                )
         g.enable = not g.enable
-        g.save(update_fields=['enable'])
+        g.suspend_reason = ""
+        g.schedule_version = int(g.schedule_version or 1) + 1
+        g.save(update_fields=['enable', 'suspend_reason', 'schedule_version'])
         new_enable = g.enable
         node_group = g.node_group
         g_uuid = g.uuid
@@ -505,6 +561,11 @@ def get_task_detailed(req: HttpRequest, task_uuid=None):
     if not task:
         return _task_not_found_response()
     data = async_to_sync(group_task_util.get_the_task_of_node)(task=task)
+    data.update({
+        'owner_id': task.owner_id,
+        'owner_name': task.owner.userName if task.owner else '',
+        'suspend_reason': task.suspend_reason,
+    })
     return api_success(data=data)
 @api_permission(PERM_CLUSTER_TASK)
 def get_task_by_uuid(req: HttpRequest, task_uuid=None):
@@ -531,7 +592,9 @@ def get_task_by_uuid(req: HttpRequest, task_uuid=None):
         'command': task.command,
         'execPath': task.exec_path,
         'enable': task.enable,
-        'execCycle': exec_cycle
+        'execCycle': exec_cycle,
+        'ownerId': task.owner_id,
+        'suspendReason': task.suspend_reason,
     }
     return api_success(data=r_data)
 @api_permission(PERM_CLUSTER_TASK)

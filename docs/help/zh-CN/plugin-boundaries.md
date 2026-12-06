@@ -11,7 +11,7 @@ tags: [插件, SDK, Hook, 沙箱, 安全, 开发]
 
 ## 后台审批、维护与电源能力
 
-`ctx.approval.request_decision()` 与 `get_decision()` 分别要求声明 `plugin.approval.request`、`plugin.approval.read`。审批绑定插件、资源参数和幂等键；最终用户不能被替换，无最终用户的请求只允许独立 worker 发起，且不会自动通过。
+`ctx.approval_execution` 通过插件的 `system_services` 声明使用宿主 `approval_execution` 系统服务，登记和决策由 Guard 的 `plugin.delegated.execute` 承接。委托绑定插件、操作、参数摘要、最终用户和幂等键；最终用户不能由插件替换，二次验证由宿主按真实用户事实校验。
 
 `ctx.node_maintenance.background()` 使用冻结的 `BackgroundMaintenanceRequest`，并要求声明 `system:node_maintenance:mode.background`。该操作只接受 worker 身份，维护租约按插件、节点和幂等键隔离。工作负载通过已有维护 Hook 排空，没有适配器或排空失败时不得视为已完成。
 

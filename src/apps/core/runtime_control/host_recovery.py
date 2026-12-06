@@ -94,19 +94,15 @@ class RuntimeHostRecoveryService:
                 reason=normalized_reason,
                 evidence_json=proof,
             )
-        from src.apps.core.approval.services.policy import ApprovalPolicyResolver
-
-        policy = ApprovalPolicyResolver().resolve(
-            requested_reviewers=2,
-            allow_solo_owner=True,
-        )
         approval = self._create_approval({
             "requester_id": actor,
             "subject_type": "runtime_host_force_release",
             "subject_id": str(operation.id),
             "reason": normalized_reason,
             "danger_level": 4,
-            **policy.create_request_kwargs(),
+            "required_reviewers": 2,
+            "self_approval_allowed": False,
+            "requires_step_up": True,
             "pending_context": {
                 "operation_id": str(operation.id),
                 "host_id": str(host_uuid),
@@ -296,24 +292,73 @@ class RuntimeHostRecoveryService:
 
     @staticmethod
     def _default_create_approval(value: dict[str, object]):
-        from src.apps.core.approval.services.approval_service import ApprovalService
+        """用 Guard 异步审批替代旧 ApprovalService。"""
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
 
-        return ApprovalService().create_request(**value)
+        pending = value.get("pending_context")
+        pending_context = pending if isinstance(pending, Mapping) else {}
+        operation_id = str(
+            pending_context.get("operation_id") or value.get("subject_id") or ""
+        )
+        payload = {
+            "operation_id": operation_id,
+            "host_id": str(pending_context.get("host_id") or ""),
+            "host_instance_id": str(pending_context.get("host_instance_id") or ""),
+            "reason": str(value.get("reason") or "")[:500],
+        }
+        result = GuardEntry().submit(
+            GuardIntent(
+                kind_id="runtime.host.force_release",
+                payload=payload,
+                scope=ScopeRef(kind="system", id="runtime"),
+            ),
+            GuardActor(
+                kind=ActorKind.USER,
+                user_id=int(value["requester_id"]),
+            ),
+            idempotency_key=f"runtime-host-force-release:{operation_id}",
+        )
+        return {
+            "uuid": result.guard_id,
+            "status": "approved" if result.outcome is Outcome.PASS else "pending",
+        }
 
     @staticmethod
     def _default_resolve_approval(approval_id: str):
-        from src.apps.core.approval.models import ApprovalRequest
+        """从 Guard 审批请求或确认记录恢复一次性的放行状态。"""
+        from src.apps.core.guard.models import GuardConfirmation, GuardRequest
 
-        row = ApprovalRequest.objects.filter(uuid=approval_id).first()
-        if row is None:
+        request = GuardRequest.objects.filter(id=approval_id).first()
+        if request is not None:
+            policy = request.policy_snapshot if isinstance(request.policy_snapshot, Mapping) else {}
+            stages = policy.get("stages")
+            approved = request.status in {"approved", "dispatched", "succeeded"}
+            return {
+                "status": "approved" if approved else request.status,
+                "subject_type": "runtime_host_force_release",
+                "subject_id": str((request.payload or {}).get("operation_id") or ""),
+                "required_reviewers": max(1, len(stages)) if isinstance(stages, list) else 1,
+                "self_approval_allowed": bool(policy.get("allow_self_approval", False)),
+                "requires_step_up": bool(policy.get("step_up_required", False)),
+            }
+        confirmation = GuardConfirmation.objects.filter(id=approval_id).first()
+        if confirmation is None:
             return None
+        approved = confirmation.status in {"confirmed", "dispatched", "succeeded"}
         return {
-            "status": row.status,
-            "subject_type": row.subject_type,
-            "subject_id": row.subject_id,
-            "required_reviewers": row.required_reviewers,
-            "self_approval_allowed": row.self_approval_allowed,
-            "requires_step_up": row.requires_step_up,
+            "status": "approved" if approved else confirmation.status,
+            "subject_type": "runtime_host_force_release",
+            "subject_id": str((confirmation.payload or {}).get("operation_id") or ""),
+            "required_reviewers": 1,
+            "self_approval_allowed": True,
+            "requires_step_up": True,
         }
 
     @staticmethod

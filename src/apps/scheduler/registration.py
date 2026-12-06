@@ -4,7 +4,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol
 
-from src.apps.core.approval.tasks import resume_approved_approval_requests
+from src.apps.core.guard.services.backend_health import sweep_backend_health
+from src.apps.core.guard.tasks import (
+    enqueue_inbox_reconcile,
+    enqueue_outbox_dispatch,
+    run_confirmation_expiry_sweep,
+    run_daily_digest,
+    run_escalation_sweep,
+    run_invalidation_sweep,
+)
 from src.apps.core.runtime_control.reconcile import enqueue_runtime_reconcile
 from src.apps.agent.services import maintenance as agent_maintenance
 from src.apps.agent.services.mcp_sandbox import sweep_orphan_mcp_containers
@@ -16,6 +24,7 @@ from src.apps.group.drift.scheduler import run_due_drift_profiles, sweep_stale_d
 from src.apps.group.file_send.recovery import recover_file_distribution_tasks
 from src.apps.group.file_send.upload_cleanup import enqueue_temp_upload_cleanup
 from src.apps.group.group_task.services.batch_finalize import sweep_group_task_batches
+from src.apps.group.group_task.services.schedule_guard import sweep_task_owner_validity
 from src.apps.group.playbook.tasks import recover_stale_playbook_runs
 from src.apps.node_manager.tasks import (
     enqueue_docker_builder_prune,
@@ -233,10 +242,58 @@ def register_builtin_scheduler_jobs(
         owner="group_task",
     )
     runner.add_interval_job(
-        resume_approved_approval_requests,
-        "approval.resume_approved_requests",
+        sweep_task_owner_validity,
+        "group_task.sweep_owner_validity",
+        300,
+        owner="group_task",
+    )
+    runner.add_interval_job(
+        enqueue_outbox_dispatch,
+        "guard.outbox_sweep",
+        30,
+        owner="guard",
+    )
+    runner.add_interval_job(
+        run_invalidation_sweep,
+        "guard.invalidation_sweep",
+        300,
+        owner="guard",
+    )
+    runner.add_interval_job(
+        run_confirmation_expiry_sweep,
+        "guard.confirmation_expire",
         60,
-        owner="approval",
+        owner="guard",
+    )
+    runner.add_interval_job(
+        run_escalation_sweep,
+        "guard.escalation_sweep",
+        300,
+        owner="guard",
+    )
+    runner.add_interval_job(
+        enqueue_inbox_reconcile,
+        "guard.inbox_reconcile",
+        600,
+        owner="guard",
+    )
+    from src.apps.core.guard.config import get_daily_digest_time
+
+    digest_hour, digest_minute = (
+        int(part) for part in get_daily_digest_time().split(":", 1)
+    )
+    runner.add_cron_job(
+        run_daily_digest,
+        "guard.daily_digest",
+        hour=digest_hour,
+        minute=digest_minute,
+        owner="guard",
+    )
+    runner.add_interval_job(
+        sweep_backend_health,
+        "guard.backend_health",
+        300,
+        owner="guard",
     )
     runner.add_interval_job(
         enqueue_pending_user_session_revocations,

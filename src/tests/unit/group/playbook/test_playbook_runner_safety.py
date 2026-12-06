@@ -62,12 +62,11 @@ def _sta(fn, **kw):
 STA = "src.apps.group.playbook.services.playbook_runner.sync_to_async"
 FILTER = "src.apps.group.playbook.services.playbook_runner.PlaybookStep.objects.filter"
 CREATE_STEP_RUN = "src.apps.group.playbook.services.playbook_runner.PlaybookRunStep.objects.create"
-HOOK = "src.apps.group.playbook.services.playbook_runner._trigger_hook"
+AUTHORIZE = "src.apps.group.playbook.services.playbook_runner.PlaybookRunner._authorize_rendered_command"
 RENDER = "src.apps.group.playbook.services.playbook_runner.render_template"
 CE_CREATE = "src.apps.group.playbook.services.playbook_runner.ClusterExecute.objects.create"
 GR = "src.apps.group.playbook.services.playbook_runner.group_resolver"
 DISPATCHER = "src.apps.group.playbook.services.playbook_runner.CommandDispatcher"
-NOTIFY = "src.apps.group.playbook.services.playbook_runner.notify_approval_hook"
 AUDIT = "src.apps.group.playbook.services.playbook_runner.write_registered_audit"
 
 
@@ -87,67 +86,55 @@ def _make_dispatch_result(failed=0, total_nodes=1, phase="completed"):
 class TestAuditLevelEnforcement:
 
     @pytest.mark.asyncio
-    async def test_low_audit_level_executes_directly(self):
+    async def test_low_audit_level_reaches_guard_and_executes(self):
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="echo hello")
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
              patch(CREATE_STEP_RUN, return_value=MagicMock()), \
-             patch(HOOK, return_value=None) as hook_mock, \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), patch(STA, side_effect=_sta):
-            await PlaybookRunner(run).execute()
-
-        assert hook_mock.called
-        assert run.status != "blocked"
-
-    @pytest.mark.asyncio
-    async def test_high_audit_level_blocked_without_approval_plugin(self):
-        from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
-        run = _make_run(audit_level="high")
-        step = _make_step(template_body="echo hello")
-
-        with patch(FILTER, return_value=_SyncQueryset([step])), \
-             patch(HOOK, return_value=None), \
              patch(STA, side_effect=_sta):
             await PlaybookRunner(run).execute()
 
-        assert run.status == "blocked"
+        assert run.status != "blocked"
 
     @pytest.mark.asyncio
-    async def test_high_audit_level_allows_when_approval_grants(self):
+    async def test_high_audit_level_blocks_when_guard_requires_confirmation(self):
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="high")
         step = _make_step(template_body="echo hello")
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
              patch(CREATE_STEP_RUN, return_value=MagicMock()), \
-             patch(HOOK, return_value={"action": "allow"}), \
-             patch(RENDER, return_value="echo hello"), \
-             patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
-             patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), patch(STA, side_effect=_sta):
+             patch(AUTHORIZE, new=AsyncMock(return_value=(False, "guard-id"))), \
+             patch(STA, side_effect=_sta):
             await PlaybookRunner(run).execute()
 
-        assert run.status != "blocked"
+        assert run.status == "blocked"
 
     @pytest.mark.asyncio
-    async def test_high_audit_level_blocked_when_approval_blocks(self):
+    async def test_high_audit_level_allows_after_guard_confirmation(self):
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="high")
         step = _make_step(template_body="echo hello")
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
-             patch(HOOK, return_value={"action": "block"}), \
+             patch(CREATE_STEP_RUN, return_value=MagicMock()), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, "guard-id"))), \
+             patch(RENDER, return_value="echo hello"), \
+             patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
+             patch(GR, resolve=MagicMock(return_value=MagicMock())), \
+             patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
              patch(STA, side_effect=_sta):
             await PlaybookRunner(run).execute()
 
-        assert run.status == "blocked"
+        assert run.status != "blocked"
 
     @pytest.mark.asyncio
     async def test_medium_audit_level_records_note(self):
@@ -157,12 +144,11 @@ class TestAuditLevelEnforcement:
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
              patch(CREATE_STEP_RUN, return_value=MagicMock()), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
              patch(AUDIT) as audit_mock, \
              patch(STA, side_effect=_sta):
             await PlaybookRunner(run).execute()
@@ -180,7 +166,9 @@ class TestDangerousCommandEscalation:
         step = _make_step(template_body="rm -rf /")
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
-             patch(HOOK, return_value=None), \
+             patch(CREATE_STEP_RUN, return_value=MagicMock()), \
+             patch(GR, resolve=MagicMock(return_value=MagicMock())), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(False, "guard-id"))), \
              patch(STA, side_effect=_sta):
             await PlaybookRunner(run).execute()
 
@@ -195,19 +183,19 @@ class TestDangerousCommandEscalation:
         assert any(r.pattern_id == "rm_rf_root" for r in results)
 
     @pytest.mark.asyncio
-    async def test_dangerous_command_with_approval_passes(self):
+    async def test_dangerous_command_with_guard_confirmation_passes(self):
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="rm -rf /")
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
              patch(CREATE_STEP_RUN, return_value=MagicMock()), \
-             patch(HOOK, return_value={"action": "allow"}), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, "guard-id"))), \
              patch(RENDER, return_value="rm -rf /"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), patch(AUDIT), \
+             patch(AUDIT), \
              patch(STA, side_effect=_sta):
             await PlaybookRunner(run).execute()
 
@@ -239,28 +227,54 @@ class TestComputeEffectiveAuditLevel:
         assert _compute_effective_audit_level("invalid", []) == "low"
 
 
-class TestIsApprovalAllowed:
+def test_guard_payload_matches_requires_same_shell_and_binding():
+    """Guard 审批只对同一渲染命令与目标绑定生效。"""
+    from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
 
-    def test_none_not_allowed(self):
-        from src.apps.group.playbook.services.playbook_runner import _is_approval_allowed
-        assert _is_approval_allowed(None) is False
+    binding = {
+        "run_uuid": "run-1",
+        "step_uuid": "step-1",
+        "step_order": 0,
+        "operation": "execute",
+        "target_group_id": 1,
+        "node_uuids": ["node-a"],
+    }
+    payload = {**binding, "shell": "echo ok"}
+    assert PlaybookRunner._guard_payload_matches(
+        payload,
+        shell_command="echo ok",
+        binding=binding,
+    )
+    assert not PlaybookRunner._guard_payload_matches(
+        {**payload, "shell": "echo changed"},
+        shell_command="echo ok",
+        binding=binding,
+    )
+    assert not PlaybookRunner._guard_payload_matches(
+        {**payload, "node_uuids": ["node-b"]},
+        shell_command="echo ok",
+        binding=binding,
+    )
 
-    def test_action_allow(self):
-        from src.apps.group.playbook.services.playbook_runner import _is_approval_allowed
-        assert _is_approval_allowed({"action": "allow"}) is True
 
-    def test_approved_true(self):
-        from src.apps.group.playbook.services.playbook_runner import _is_approval_allowed
-        assert _is_approval_allowed({"approved": True}) is True
+def test_playbook_guard_execute_enqueues_bound_run():
+    """Guard 通过后重新入队 Playbook worker，并携带 Guard id。"""
+    from types import SimpleNamespace
 
-    def test_action_block_not_allowed(self):
-        from src.apps.group.playbook.services.playbook_runner import _is_approval_allowed
-        assert _is_approval_allowed({"action": "block"}) is False
+    from src.apps.group.playbook.guard_handlers import PlaybookRunGuard
 
-    def test_empty_dict_not_allowed(self):
-        from src.apps.group.playbook.services.playbook_runner import _is_approval_allowed
-        assert _is_approval_allowed({}) is False
+    ctx = SimpleNamespace(
+        guard_id="00000000-0000-0000-0000-000000000099",
+        payload={"run_uuid": "run-1"},
+    )
+    with patch(
+        "src.apps.group.playbook.tasks.enqueue_playbook_run",
+    ) as enqueue:
+        result = PlaybookRunGuard().execute(ctx)
 
-    def test_non_dict_not_allowed(self):
-        from src.apps.group.playbook.services.playbook_runner import _is_approval_allowed
-        assert _is_approval_allowed("allow") is False
+    assert result.ok is True
+    assert result.accepted is True
+    enqueue.assert_called_once_with(
+        "run-1",
+        approval_request_uuid="00000000-0000-0000-0000-000000000099",
+    )

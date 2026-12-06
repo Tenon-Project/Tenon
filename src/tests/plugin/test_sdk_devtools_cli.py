@@ -808,14 +808,6 @@ def test_fake_host_covers_v2_context_capabilities():
     ctx.audit.write(7, "devtools.test", "plugin", "ok")
     assert host.gateway.audit_records[0]["action"] == "devtools.test"
 
-    approval = ctx.approval.request_decision(
-        "plugin.upgrade",
-        {"version": "2.0.0"},
-        requester_user_id=7,
-        idempotency_key="upgrade-2",
-    )
-    assert ctx.approval.get_decision(approval["approval_id"])["status"] == "pending"
-
     ctx.notifications.toast(7, "done", level="success")
     assert host.gateway.messages[0]["level"] == "success"
 

@@ -5,7 +5,6 @@ from dataclasses import dataclass
 
 from django.core.cache import cache
 
-from src.apps.core.modules.registry import default_module_registry
 from src.apps.scheduler.locks import LOCK_PREFIX
 
 
@@ -157,6 +156,13 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         description="聚合并收敛节点自定时任务的运行批次：终态批次 finalize 并发事件",
     ),
     BuiltinJobDescriptor(
+        job_id="group_task.sweep_owner_validity",
+        owner="group_task",
+        kind="interval",
+        schedule="every 300s",
+        description="巡检定时任务负责人是否失效，暂停无人负责的计划下发并通知管理员",
+    ),
+    BuiltinJobDescriptor(
         job_id="auth.dispatch_user_session_revocations",
         owner="auth",
         kind="interval",
@@ -164,11 +170,53 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         description="投递用户会话吊销事件到 worker 队列（幂等去重与重试由 worker 承接）",
     ),
     BuiltinJobDescriptor(
-        job_id="approval.resume_approved_requests",
-        owner="approval",
+        job_id="guard.outbox_sweep",
+        owner="guard",
+        kind="interval",
+        schedule="every 30s",
+        description="补投 Guard 执行、终态收敛与撤销任务",
+    ),
+    BuiltinJobDescriptor(
+        job_id="guard.invalidation_sweep",
+        owner="guard",
+        kind="interval",
+        schedule="every 300s",
+        description="检查在途审批的操作是否仍然有效",
+    ),
+    BuiltinJobDescriptor(
+        job_id="guard.confirmation_expire",
+        owner="guard",
         kind="interval",
         schedule="every 60s",
-        description="恢复已审批但尚未派发的受控操作",
+        description="过期未处理的确认挑战并收敛业务对象",
+    ),
+    BuiltinJobDescriptor(
+        job_id="guard.escalation_sweep",
+        owner="guard",
+        kind="interval",
+        schedule="every 300s",
+        description="对超时未处理的审批阶段追加升级审批人",
+    ),
+    BuiltinJobDescriptor(
+        job_id="guard.inbox_reconcile",
+        owner="guard",
+        kind="interval",
+        schedule="every 600s",
+        description="全量校对审批待办索引",
+    ),
+    BuiltinJobDescriptor(
+        job_id="guard.daily_digest",
+        owner="guard",
+        kind="interval",
+        schedule="every 86400s",
+        description="生成预授权命中与自动放行每日摘要",
+    ),
+    BuiltinJobDescriptor(
+        job_id="guard.backend_health",
+        owner="guard",
+        kind="interval",
+        schedule="every 300s",
+        description="巡检外部审批后端，连续失败后回落内置后端并收敛在途请求",
     ),
     BuiltinJobDescriptor(
         job_id="drift.run_due_profiles",

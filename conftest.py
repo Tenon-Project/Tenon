@@ -35,21 +35,55 @@ def pytest_pyfunc_call(pyfuncitem):
     return True
 
 
+def _purge_permission_cache_keys() -> None:
+    """删除测试 Redis 库中的权限缓存键。
+
+    pytest 每个测试使用全新数据库，自增用户 ID、权限组 ID 与
+    ``UserPermissionVersion`` 会重置；仅推进全局代次无法覆盖残留的单用户
+    版本键与组拓扑图，导致同一 user_id/组 id 读到上一个测试库的权限快照。
+    这里定向清理 ``user_permissions`` 与 ``perm_graph`` 键，Redis 不可用时
+    退回整库清理。
+    """
+    from django.conf import settings
+
+    location = ""
+    try:
+        location = str(settings.CACHES["default"].get("LOCATION") or "")
+    except Exception:
+        location = ""
+    if location.startswith("redis://") or location.startswith("rediss://"):
+        try:
+            import redis
+
+            client = redis.Redis.from_url(location)
+            keys = [
+                key
+                for pattern in ("*user_permissions*", "*perm_graph*")
+                for key in client.scan_iter(match=pattern)
+            ]
+            for key in keys:
+                client.delete(key)
+            return
+        except Exception:
+            pass
+    try:
+        from django.core.cache import cache
+
+        cache.clear()
+    except Exception:
+        pass
+
+
 @pytest.fixture(autouse=True)
 def _reset_permission_cache_between_tests():
-    """每个测试函数开始前重置用户权限缓存代际。
+    """每个测试函数开始前清理权限缓存。
 
-    为什么必须做：权限缓存在 **Redis** 里按 `user_id` 存放（TTL 300s），
-    而每个测试用全新的测试库——自增 id 会与上一个测试文件的用户 id 重合。
-    于是一个测试为"无权限用户"写下的缓存条目，会被后续测试里**同为 id=5
-    但实际有权限**的用户读到，表现为跨文件的顺序依赖：`apps/core/approval`
-    的审批权限用例在 `apps/agent` 之后跑就失败，单独跑却全绿（实测确认，
-    且在改动前的基线提交上同样失败）。
-
-    代际计数是 O(1) 切换（`invalidate_all` 只改版本号，旧键等 TTL 自然
-    过期），因此每个测试调用一次的成本可以忽略。缓存不可用时静默跳过——
-    不能用清理失败去阻断与缓存无关的测试。
+    为什么必须做：权限缓存在 Redis 里按用户 ID 与单用户版本存放，而每个
+    测试用全新的测试库——自增 id 与版本会与上一个测试文件重合。只推进全局
+    代次时，残留的 ``uvar``/快照键仍可能命中，表现为跨文件的顺序依赖。
+    这里先定向清理权限键，再推进全局代次；缓存不可用时静默跳过。
     """
+    _purge_permission_cache_keys()
     try:
         from src.apps.auth.service import invalidate_all
 

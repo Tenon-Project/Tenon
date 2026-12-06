@@ -21,7 +21,8 @@
 Tenon/          # Django 项目配置（settings、urls、asgi、routing、consumers）
 src/                    # 核心 Python 源码包（全仓统一通过 src.* 导入）
   apps/                 # 所有 Django 应用
-    core/               # contracts、authn/authz、审批、事件、实时总线、模块注册、工作区运行时等中性能力
+    core/               # contracts、authn/authz、事件、实时总线、模块注册、工作区运行时等中性能力
+    core/guard/         # 统一审批/操作确认：风险管线、预授权、回执、确认、团队审批、消息联动；业务 kind 由 owner app 在本地注册
     agent/              # AI Agent 运行时（会话、运行、审批、审计、用量）
     mcp/                # MCP 服务端（外部 Agent 经 MCP 协议调用宿主工具能力）
     auth/               # 认证（登录、通过插件 Hook 编排 2FA）
@@ -112,6 +113,7 @@ Tenon-Node 配套仓库：
 
 当前实现说明：
 
+- 审批与操作确认统一使用 `src/apps/core/guard/`：业务在本地 `manifest.py` 声明 `guard_kinds` 与 handlers，交互式接口通过 `X-Guard-Receipt` 核销回执，异步流程用 `submit` 并让任务以 `paused`/`waiting_approval` 等待 outbox 执行。旧 `src/apps/core/approval/` 已删除，历史数据迁移到 `guard_archive_legacy` 后旧表由 `core_guard.0006` 清理；禁止恢复旧审批模型或 `ctx.approval`。
 - 各模块必须在本地 `manifest.py` 声明路由前缀、权限和 `urls_module`，由 `Tenon/urls.py` 通过 `urlpatterns_from_manifests()` 聚合。禁止在全局手写业务路由。全局静态入口保留安装、帮助、SSE、OpenAPI 与内部工作区控制面。
 - 静态 WebSocket 路由位于 `Tenon/routing.py`；插件 WebSocket 由 `src/apps/plugin/core/dynamic_ws_router.py` 动态提供，路径为 `/api/plugins/{plugin_id}/ws/{path}`。
 - WebSocket consumer 基类位于 `Tenon/consumers/AsyncConsumer.py`，通过类属性 `actions`（`MappingProxyType`）显式映射并分派 action。

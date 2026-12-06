@@ -16,7 +16,10 @@ def _try_get_client(source, key: str | None, *, write: bool):
     if source is None:
         return None
 
-    get_client = source.get_client
+    try:
+        get_client = source.get_client
+    except AttributeError:
+        return None
     if not callable(get_client):
         return None
 
@@ -47,7 +50,10 @@ def get_redis_client(key: str | None = None, *, write: bool = False):
     if client is not None:
         return client
 
-    legacy_proxy = cache.client
+    try:
+        legacy_proxy = cache.client
+    except AttributeError:
+        legacy_proxy = None
     client = _try_get_client(legacy_proxy, key, write=write)
     if client is not None:
         return client

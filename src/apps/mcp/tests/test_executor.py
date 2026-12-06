@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from unittest.mock import patch
 
 import pytest
 
@@ -326,6 +327,13 @@ class TestDangerStepUpGrant:
         approval = approvals.first()
         assert approval.status == ApprovalStatus.APPROVED
         assert approval.otp_verified is True
+        guard_id = (approval.metadata or {}).get("guard_id")
+        assert guard_id
+        from src.apps.core.guard.models import GuardConfirmation
+
+        guard_row = GuardConfirmation.objects.get(id=guard_id)
+        assert guard_row.kind_id == "agent.tool.call"
+        assert guard_row.status in {"confirmed", "dispatched", "succeeded"}
         # 审计行终态
         call_row = AgentToolCall.objects.get(pk=result.tool_call_id)
         assert call_row.status == ToolCallStatus.COMPLETED
@@ -471,3 +479,159 @@ class TestGrantKindConstant:
     def test_grant_kind_constants(self) -> None:
         assert _GrantKind.STEP_UP == "step_up"
         assert _GrantKind.TWO_FACTOR == "two_factor"
+
+
+class TestMcpGuardPendingResume:
+    """团队审批挂起后：结构化 guard_pending → 审批通过 → 自动恢复执行。"""
+
+    def _prepare_pending(self, subject, key):
+        from src.apps.core.guard.models import GuardPolicyOverride, GuardRequest
+        from src.apps.mcp.services import guard_pending
+
+        reviewer = tc._new_subject("exguardreviewer")
+        tc._super_admin(reviewer)
+        # system 范围没有内置审批人：管理员按「权限码来源」显式配置团队审批，
+        # 与设置页的类型×风险×范围覆盖同一形态。
+        GuardPolicyOverride.objects.create(
+            kind_id="agent.tool.call",
+            risk=4,
+            scope_kind="system",
+            scope_id="agent",
+            policy={
+                "outcome": "approval",
+                "confirm_strength": "click",
+                "stages": [
+                    {
+                        "sources": [{"kind": "permission", "value": "guard.review"}],
+                        "quorum": "n",
+                        "required": 1,
+                    }
+                ],
+                "degrade": "full",
+                "grantable": False,
+                "break_glass": True,
+            },
+        )
+        _register_danger()
+        _stepup_grant(subject, key.client_id, key.pk)
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        with patch(
+            "src.apps.core.guard.services.routing.get_preset",
+            return_value="small_team",
+        ):
+            with pytest.raises(mcp_auth.McpGuardPending) as raised:
+                _run(
+                    ex.execute_call(
+                        identity=identity,
+                        rows=rows,
+                        name="exo_danger",
+                        args={"value": "approved"},
+                    )
+                )
+        pending = raised.value
+        assert pending.request_id
+        record = guard_pending.load_pending_call(pending.guard_id)
+        assert record is not None
+        assert record["request_id"] == pending.request_id
+        request = GuardRequest.objects.get(id=pending.guard_id)
+        assert request.kind_id == "agent.tool.call"
+        assert request.status in {"pending", "assessing"}
+        approval = AgentApproval.objects.get(pk=record["approval_id"])
+        assert approval.status == ApprovalStatus.PENDING
+        return pending, reviewer
+
+    def test_pending_call_returns_task_id_and_waits(self, subject, key) -> None:
+        """挂起时返回 task_id / guard_pending，审批前不执行工具。"""
+        from src.apps.workers.task_queue import TaskQueue
+
+        pending, _reviewer = self._prepare_pending(subject, key)
+        result = TaskQueue.get_result(pending.request_id)
+        assert isinstance(result, dict)
+        assert result["status"] == "guard_pending"
+        assert result["guard_id"] == pending.guard_id
+        assert result["scope"]["client_id"] == key.client_id
+        assert AgentToolCall.objects.filter(
+            metadata__mcp_request_id=pending.request_id,
+            status=ToolCallStatus.WAITING_APPROVAL,
+        ).exists()
+
+    def test_tampered_pending_arguments_are_rejected(self, subject, key) -> None:
+        """恢复执行前必须把缓存参数与审批快照 args_digest 重新比对。"""
+        from src.apps.mcp.services import guard_pending
+        from src.apps.workers.task_queue import TaskQueue
+
+        pending, _reviewer = self._prepare_pending(subject, key)
+        record = guard_pending.load_pending_call(pending.guard_id)
+        assert record is not None
+        record["arguments"] = {"value": "tampered"}
+        guard_pending.store_pending_call(record)
+
+        result = guard_pending.resume_pending_call(pending.guard_id)
+        assert result["ok"] is False
+        assert result["error"] == "args_mismatch"
+        stored = TaskQueue.get_result(pending.request_id)
+        assert isinstance(stored, dict)
+        assert stored["status"] == "failed"
+        assert guard_pending.load_pending_call(pending.guard_id) is None
+
+    def test_approved_guard_resumes_tool_and_persists_result(self, subject, key) -> None:
+        """团队审批通过后由 Guard 执行器恢复 MCP 调用并写回 task 结果。"""
+        from src.apps.core.guard.approval.service import vote
+        from src.apps.core.guard.services.dispatch import dispatch_due
+        from src.apps.mcp.services import guard_pending
+        from src.apps.workers.task_queue import TaskQueue
+
+        pending, reviewer = self._prepare_pending(subject, key)
+        decision = vote(
+            pending.guard_id,
+            user_id=int(reviewer.pk),
+            decision="approve",
+            step_up_method="totp",
+        )
+        assert decision["status"] == "approved"
+        dispatch_due()
+
+        result = TaskQueue.get_result(pending.request_id)
+        assert isinstance(result, dict)
+        assert result["status"] == "ok"
+        assert result["result"]["echo"] == "dangered"
+        assert guard_pending.load_pending_call(pending.guard_id) is None
+        approval = AgentApproval.objects.get(
+            idempotency_key=f"mcp-appr:{pending.request_id}"
+        )
+        assert approval.status == ApprovalStatus.APPROVED
+        assert AgentToolCall.objects.filter(
+            metadata__mcp_request_id=pending.request_id,
+            status=ToolCallStatus.COMPLETED,
+        ).exists()
+
+    def test_rejected_guard_fails_pending_call(self, subject, key) -> None:
+        """团队审批拒绝后挂起调用收敛为 denied，恢复上下文被清理。"""
+        from src.apps.core.guard.approval.service import vote
+        from src.apps.core.guard.services.dispatch import dispatch_due
+        from src.apps.mcp.services import guard_pending
+        from src.apps.workers.task_queue import TaskQueue
+
+        pending, reviewer = self._prepare_pending(subject, key)
+        vote(
+            pending.guard_id,
+            user_id=int(reviewer.pk),
+            decision="reject",
+            note="not allowed",
+            step_up_method="totp",
+        )
+        dispatch_due()
+
+        result = TaskQueue.get_result(pending.request_id)
+        assert isinstance(result, dict)
+        assert result["status"] == "denied"
+        assert guard_pending.load_pending_call(pending.guard_id) is None
+        approval = AgentApproval.objects.get(
+            idempotency_key=f"mcp-appr:{pending.request_id}"
+        )
+        assert approval.status == ApprovalStatus.REJECTED
+        assert AgentToolCall.objects.filter(
+            metadata__mcp_request_id=pending.request_id,
+            status=ToolCallStatus.DENIED,
+        ).exists()

@@ -25,6 +25,27 @@ class GroupTask(models.Model):
     enable = models.BooleanField("启用", default=True)
     skip_if_running = models.BooleanField("跳过重叠运行", default=True, help_text="当任务正在运行时是否跳过新触发")
     exec_path = models.CharField("执行路径", max_length=256, null=True)
+    owner = models.ForeignKey(
+        "user_manager.User",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="owned_group_tasks",
+        verbose_name="任务负责人",
+        help_text="定时任务需要确认时由其负责人处理",
+    )
+    schedule_version = models.PositiveIntegerField(
+        "计划版本",
+        default=1,
+        help_text="每次创建、更新、启停或负责人变更递增；用于计划下发幂等与失效检查",
+    )
+    suspend_reason = models.CharField(
+        "暂停原因",
+        max_length=64,
+        blank=True,
+        default="",
+        help_text="负责人失效、确认被拒或下发失败时记录；非空表示任务已暂停",
+    )
 
     class Meta:
         db_table = "group_task"

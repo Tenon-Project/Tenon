@@ -74,6 +74,10 @@ class ModuleManifestRegistry:
         seen_audit_payload_schemas: set[str] = set()
         seen_message_categories: set[str] = set()
         seen_message_templates: set[str] = set()
+        seen_guard_kinds: set[str] = set()
+        seen_guard_scopes: set[str] = set()
+        seen_guard_sources: set[str] = set()
+        seen_guard_assessors: set[str] = set()
 
         try:
             self.plugin_service_registry()
@@ -232,6 +236,48 @@ class ModuleManifestRegistry:
                     msg_tpl.key,
                     (("name_key", msg_tpl.name_key), ("description_key", msg_tpl.description_key)),
                 )
+
+            for kind in manifest.guard_kinds:
+                if kind.id in seen_guard_kinds:
+                    violations.append(ManifestViolation("DUP_GUARD_KIND", kind.id, manifest.module_id))
+                seen_guard_kinds.add(kind.id)
+                if kind.owner != manifest.module_id:
+                    violations.append(ManifestViolation("GUARD_KIND_OWNER_MISMATCH", kind.id, manifest.module_id))
+                if kind.handlers is None:
+                    violations.append(ManifestViolation("GUARD_KIND_HANDLERS_MISSING", kind.id, manifest.module_id))
+                _validate_i18n_keys(
+                    violations,
+                    manifest.module_id,
+                    kind.id,
+                    (("label_key", kind.label_key),),
+                )
+
+            for scope in manifest.guard_scope_providers:
+                if scope.kind in seen_guard_scopes:
+                    violations.append(ManifestViolation("DUP_GUARD_SCOPE", scope.kind, manifest.module_id))
+                seen_guard_scopes.add(scope.kind)
+                if scope.owner != manifest.module_id:
+                    violations.append(ManifestViolation("GUARD_SCOPE_OWNER_MISMATCH", scope.kind, manifest.module_id))
+
+            for source in manifest.guard_reviewer_sources:
+                if source.id in seen_guard_sources:
+                    violations.append(ManifestViolation("DUP_GUARD_REVIEWER_SOURCE", source.id, manifest.module_id))
+                seen_guard_sources.add(source.id)
+                if source.owner != manifest.module_id:
+                    violations.append(ManifestViolation("GUARD_REVIEWER_SOURCE_OWNER_MISMATCH", source.id, manifest.module_id))
+                _validate_i18n_keys(
+                    violations,
+                    manifest.module_id,
+                    source.id,
+                    (("label_key", source.label_key),),
+                )
+
+            for assessor in manifest.guard_risk_assessors:
+                if assessor.id in seen_guard_assessors:
+                    violations.append(ManifestViolation("DUP_GUARD_ASSESSOR", assessor.id, manifest.module_id))
+                seen_guard_assessors.add(assessor.id)
+                if assessor.owner != manifest.module_id:
+                    violations.append(ManifestViolation("GUARD_ASSESSOR_OWNER_MISMATCH", assessor.id, manifest.module_id))
         return violations
 
     def urlpatterns(self):

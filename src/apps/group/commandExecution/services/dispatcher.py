@@ -594,22 +594,6 @@ class CommandDispatcher:
         # 放在终态确认之后，避免重投/重复执行时读到半写状态。
         await write_task_command_result_cache(self._task_uuid)
 
-        # 审批通知 hook — 通知命令执行完成
-        try:
-            from src.apps.core.approval.hooks import notify_approval_hook
-            await sync_to_async(
-                notify_approval_hook,
-                thread_sensitive=True,
-            )("on_command_complete", {
-                "task_uuid": self._task_uuid,
-                "phase": phase,
-                "succeeded": succeeded,
-                "failed": failed,
-                "skipped": skipped,
-            })
-        except Exception as exc:
-            Log.warning(f"[CommandDispatcher] 审批完成通知 Hook 失败: {exc}")
-
         # 命令失败事件：仅完全失败（无成功节点）或中止时发布。
         # phase 判定与 _finalize 一致，失败/中止两种终态都下发。
         if phase in {"failed", "aborted"}:

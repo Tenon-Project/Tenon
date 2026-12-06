@@ -142,6 +142,13 @@ def execute_installation(
             seed_service.sync_tables(apply_default_groups=True)
             seed_service.assign_user_group(admin_user, 'super_admin')
             transaction.on_commit(seed_service.invalidate_all_permission_cache)
+            preset = str(basic_data.get('guard_preset') or 'personal').strip()
+            if preset not in {'personal', 'small_team', 'standard', 'strict'}:
+                preset = 'personal'
+            Settings.objects.update_or_create(
+                key='guard.preset',
+                defaults={'value': preset, 'lastModifiedUser_id': admin_user.id},
+            )
             record_install_step("seed_admin", "complete", data={"username": admin_data['username']})
 
             record_install_step("seed_extras", "pending")

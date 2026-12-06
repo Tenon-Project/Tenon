@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from django.core.cache import cache
 from django.test import override_settings
@@ -52,6 +54,52 @@ def owner(db) -> User:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
+async def test_guard_grant_auto_approves_tool_call(owner: User) -> None:
+    """Guard 预授权命中时直接批准 AgentApproval 并允许继续执行。"""
+    from asgiref.sync import sync_to_async
+
+    from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
+    from src.apps.core.guard.models import GuardGrant
+
+    session = await sync_to_async(repo.create_session)(owner, title="预授权")
+    run = await sync_to_async(repo.create_run)(session.pk, user_message="重启节点")
+    spec = ToolSpec(
+        name="reboot_node",
+        description="重启节点",
+        parameters_schema={"type": "object", "properties": {}},
+        risk_level=RiskLevel.WRITE,
+    )
+    context = ToolContext(
+        user=owner, user_id=owner.pk, session_id=session.pk, run_id=run.pk,
+    )
+    await sync_to_async(GuardGrant.objects.create)(
+        kind_id="agent.tool.call",
+        grantee_user_id=owner.pk,
+        lifetime="forever",
+        max_risk=4,
+        issued_by=owner.pk,
+    )
+
+    outcome = await approval_flow.request_approval(
+        spec, {"node_uuid": "n-1"}, context, call_id="call-guard-1",
+    )
+
+    assert outcome.approved is True
+    assert outcome.status == ApprovalStatus.APPROVED
+
+    def _read() -> tuple[AgentApproval, str]:
+        approval = AgentApproval.objects.select_related("tool_call").get(
+            pk=outcome.approval_id,
+        )
+        return approval, str(approval.tool_call.status)
+
+    approval, tool_status = await sync_to_async(_read)()
+    assert approval.status == ApprovalStatus.APPROVED
+    assert tool_status == ToolCallStatus.APPROVED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
 async def test_suspended_request_returns_pending_without_waiting(owner: User) -> None:
     """挂起风格：立刻返回 pending，且工具调用停在待审批状态。"""
     from asgiref.sync import sync_to_async
@@ -70,9 +118,13 @@ async def test_suspended_request_returns_pending_without_waiting(owner: User) ->
         user=owner, user_id=owner.pk, session_id=session.pk, run_id=run.pk,
     )
 
-    outcome = await approval_flow.request_approval(
-        spec, {"node_uuid": "n-1"}, context, call_id="call-susp-1",
-    )
+    with patch(
+        "src.apps.core.guard.confirm.offline.issue_ticket",
+        lambda **_kwargs: "suspended-approval-ticket",
+    ):
+        outcome = await approval_flow.request_approval(
+            spec, {"node_uuid": "n-1"}, context, call_id="call-susp-1",
+        )
 
     # 关键：状态是 pending 而不是 approved/denied —— 调用方据此把
     # "待审批"交给模型，本轮正常收尾。

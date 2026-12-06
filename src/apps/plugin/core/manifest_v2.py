@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from collections.abc import Mapping
 
 from src.apps.core.plugin_services.contracts import SystemOperationGrant
@@ -594,6 +594,284 @@ def _cache_namespaces(value: object) -> tuple[CacheNamespaceGrant, ...]:
             sensitive=sensitive,
         ))
     return tuple(result)
+
+
+_GUARD_SECTION_FIELDS = frozenset({
+    "kinds", "scopes", "reviewer_sources", "assessors",
+    "approval_backend", "event_subscriptions",
+})
+_GUARD_KIND_FIELDS = frozenset({
+    "id", "label", "payload_schema", "base_risk", "scope_kind",
+    "grant_match_fields", "revisable", "undoable", "ui_component",
+    "interactive", "async", "assessors",
+})
+_GUARD_SCOPE_FIELDS = frozenset({"kind", "reviewers", "viewers"})
+_GUARD_REVIEWER_SOURCE_FIELDS = frozenset({"id", "label", "resolve"})
+_GUARD_ASSESSOR_FIELDS = frozenset({"id", "applies_to", "resolve"})
+_GUARD_BACKEND_FIELDS = frozenset({"id", "resolve"})
+_GUARD_RISKS = frozenset({"none", "low", "medium", "high", "critical"})
+_GUARD_RESOLVER = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$")
+
+
+@dataclass(frozen=True)
+class PluginGuardKindDeclaration:
+    """插件声明的受控操作类型；id 为短名。"""
+
+    id: str
+    label: Mapping[str, str]
+    payload_schema: str
+    base_risk: str
+    scope_kind: str
+    grant_match_fields: tuple[str, ...] = ()
+    revisable: bool = False
+    undoable: bool = False
+    ui_component: str = ""
+    interactive: bool = True
+    async_capable: bool = True
+    assessors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PluginGuardScopeDeclaration:
+    """插件声明的资源范围与审批人/可见者解析函数。"""
+
+    kind: str
+    reviewers: str = ""
+    viewers: str = ""
+
+
+@dataclass(frozen=True)
+class PluginGuardReviewerSourceDeclaration:
+    """插件声明的动态审批人来源。"""
+
+    id: str
+    label: Mapping[str, str]
+    resolve: str = ""
+
+
+@dataclass(frozen=True)
+class PluginGuardAssessorDeclaration:
+    """插件声明的风险评估器。"""
+
+    id: str
+    applies_to: str
+    resolve: str = ""
+
+
+@dataclass(frozen=True)
+class PluginGuardBackendDeclaration:
+    """插件声明的团队审批后端。"""
+
+    id: str
+    resolve: str
+
+
+@dataclass(frozen=True)
+class PluginGuardContract:
+    """插件 ``guard`` 段的完整声明。"""
+
+    kinds: tuple[PluginGuardKindDeclaration, ...] = ()
+    scopes: tuple[PluginGuardScopeDeclaration, ...] = ()
+    reviewer_sources: tuple[PluginGuardReviewerSourceDeclaration, ...] = ()
+    assessors: tuple[PluginGuardAssessorDeclaration, ...] = ()
+    approval_backend: PluginGuardBackendDeclaration | None = None
+    event_subscriptions: tuple[str, ...] = ()
+
+
+def _guard_label(value: object, *, field: str) -> Mapping[str, str]:
+    """校验本地化标签映射。"""
+    data = _mapping(value, field=field)
+    if not data:
+        raise ValueError(f"{field} 不能为空")
+    result: dict[str, str] = {}
+    for key, text in data.items():
+        language = str(key or "").strip()
+        localized = str(text or "").strip()
+        if not language or not localized:
+            raise ValueError(f"{field} 的键和值都不能为空")
+        result[language] = localized[:200]
+    return result
+
+
+def _guard_relative_path(value: object, *, field: str, prefix: str) -> str:
+    """校验插件目录内相对路径。"""
+    text = str(value or "").strip()
+    if (
+        not text
+        or text.startswith("/")
+        or ".." in text.split("/")
+        or text.startswith("plugin:")
+        or "\\" in text
+    ):
+        raise ValueError(f"{field} 必须是插件内相对路径")
+    if prefix and not text.startswith(prefix):
+        raise ValueError(f"{field} 必须位于 {prefix} 下")
+    return text
+
+
+def _guard_scope_kind(value: object, *, field: str, plugin_id: str) -> str:
+    """把范围 kind 归一化为本插件命名空间或 system。"""
+    text = str(value or "").strip()
+    if text == "system":
+        return text
+    if text.startswith("plugin:"):
+        prefix = f"plugin:{plugin_id}/" if plugin_id else ""
+        if not prefix or not text.startswith(prefix):
+            raise ValueError(f"{field} 不能引用其他插件的范围")
+        scope_name = text[len(prefix):]
+        if not _IDENTIFIER.fullmatch(scope_name):
+            raise ValueError(f"{field} 非法")
+        return text
+    if not _IDENTIFIER.fullmatch(text):
+        raise ValueError(f"{field} 非法")
+    if not plugin_id:
+        return text
+    return f"plugin:{plugin_id}/{text}"
+
+
+def _guard_resolver(value: object, *, field: str) -> str:
+    """校验 ``module:function`` 形式的后端引用。"""
+    text = str(value or "").strip()
+    if not _GUARD_RESOLVER.fullmatch(text):
+        raise ValueError(f"{field} 必须是 module:function 形式")
+    return text
+
+
+def normalize_api_v2_guard_contract(
+    manifest: Mapping[str, object],
+    *,
+    plugin_id: str = "",
+) -> PluginGuardContract:
+    """校验插件 ``guard`` 声明并返回冻结契约。
+
+    插件只允许声明自己的短名；宿主补全为 ``plugin:<plugin_id>/<kind>``。
+    payload schema 与 UI 组件必须使用插件目录内相对路径，禁止绝对路径、
+    ``..`` 和其他插件命名空间。
+    """
+    manifest = _mapping(manifest, field="manifest")
+    section = manifest.get("guard")
+    if section is None:
+        return PluginGuardContract()
+    section = _mapping(section, field="guard")
+    _unknown_fields(section, _GUARD_SECTION_FIELDS, field="guard")
+
+    kinds: list[PluginGuardKindDeclaration] = []
+    seen_kinds: set[str] = set()
+    for index, item in enumerate(_list(section.get("kinds", []), field="guard.kinds")):
+        field = f"guard.kinds[{index}]"
+        data = _mapping(item, field=field)
+        _unknown_fields(data, _GUARD_KIND_FIELDS, field=field)
+        kind_id = _identifier(data.get("id"), field=f"{field}.id")
+        if kind_id in seen_kinds:
+            raise ValueError(f"{field}.id 重复")
+        seen_kinds.add(kind_id)
+        risk = str(data.get("base_risk") or "").strip().lower()
+        if risk not in _GUARD_RISKS:
+            raise ValueError(f"{field}.base_risk 非法")
+        grant_fields = _list(data.get("grant_match_fields", []), field=f"{field}.grant_match_fields")
+        normalized_grant_fields: list[str] = []
+        for grant_index, grant_field in enumerate(grant_fields):
+            name = str(grant_field or "").strip()
+            if not _IDENTIFIER.fullmatch(name) or name in normalized_grant_fields:
+                raise ValueError(f"{field}.grant_match_fields[{grant_index}] 非法或重复")
+            normalized_grant_fields.append(name)
+        assessors = _list(data.get("assessors", []), field=f"{field}.assessors")
+        normalized_assessors: list[str] = []
+        for assessor_index, assessor in enumerate(assessors):
+            name = str(assessor or "").strip()
+            if not _IDENTIFIER.fullmatch(name) or name in normalized_assessors:
+                raise ValueError(f"{field}.assessors[{assessor_index}] 非法或重复")
+            normalized_assessors.append(name)
+        for flag in ("revisable", "undoable", "interactive", "async"):
+            if flag in data and not isinstance(data[flag], bool):
+                raise ValueError(f"{field}.{flag} 必须是布尔值")
+        kinds.append(PluginGuardKindDeclaration(
+            id=kind_id,
+            label=_guard_label(data.get("label", {"zh-CN": kind_id, "en": kind_id}), field=f"{field}.label"),
+            payload_schema=_guard_relative_path(data.get("payload_schema"), field=f"{field}.payload_schema", prefix=""),
+            base_risk=risk,
+            scope_kind=_guard_scope_kind(data.get("scope_kind", "system"), field=f"{field}.scope_kind", plugin_id=plugin_id),
+            grant_match_fields=tuple(normalized_grant_fields),
+            revisable=bool(data.get("revisable", False)),
+            undoable=bool(data.get("undoable", False)),
+            ui_component=_guard_relative_path(
+                data.get("ui_component"), field=f"{field}.ui_component", prefix="frontend/",
+            ) if data.get("ui_component") else "",
+            interactive=bool(data.get("interactive", True)),
+            async_capable=bool(data.get("async", True)),
+            assessors=tuple(normalized_assessors),
+        ))
+    if any(not kind.interactive and not kind.async_capable for kind in kinds):
+        raise ValueError("guard.kinds 至少需要一种执行模式")
+
+    scopes: list[PluginGuardScopeDeclaration] = []
+    seen_scopes: set[str] = set()
+    for index, item in enumerate(_list(section.get("scopes", []), field="guard.scopes")):
+        field = f"guard.scopes[{index}]"
+        data = _mapping(item, field=field)
+        _unknown_fields(data, _GUARD_SCOPE_FIELDS, field=field)
+        scope_kind = str(data.get("kind") or "").strip()
+        if not _IDENTIFIER.fullmatch(scope_kind) or scope_kind in seen_scopes:
+            raise ValueError(f"{field}.kind 非法或重复")
+        seen_scopes.add(scope_kind)
+        scopes.append(PluginGuardScopeDeclaration(
+            kind=scope_kind,
+            reviewers=_guard_resolver(data["reviewers"], field=f"{field}.reviewers") if data.get("reviewers") else "",
+            viewers=_guard_resolver(data["viewers"], field=f"{field}.viewers") if data.get("viewers") else "",
+        ))
+
+    reviewer_sources: list[PluginGuardReviewerSourceDeclaration] = []
+    for index, item in enumerate(_list(section.get("reviewer_sources", []), field="guard.reviewer_sources")):
+        field = f"guard.reviewer_sources[{index}]"
+        data = _mapping(item, field=field)
+        _unknown_fields(data, _GUARD_REVIEWER_SOURCE_FIELDS, field=field)
+        source_id = _identifier(data.get("id"), field=f"{field}.id")
+        reviewer_sources.append(PluginGuardReviewerSourceDeclaration(
+            id=source_id,
+            label=_guard_label(data.get("label", {"zh-CN": source_id, "en": source_id}), field=f"{field}.label"),
+            resolve=_guard_resolver(data["resolve"], field=f"{field}.resolve") if data.get("resolve") else "",
+        ))
+
+    assessors: list[PluginGuardAssessorDeclaration] = []
+    for index, item in enumerate(_list(section.get("assessors", []), field="guard.assessors")):
+        field = f"guard.assessors[{index}]"
+        data = _mapping(item, field=field)
+        _unknown_fields(data, _GUARD_ASSESSOR_FIELDS, field=field)
+        assessor_id = _identifier(data.get("id"), field=f"{field}.id")
+        applies_to = str(data.get("applies_to") or "own").strip()
+        if applies_to not in {"own", "global"}:
+            raise ValueError(f"{field}.applies_to 只能是 own 或 global")
+        assessors.append(PluginGuardAssessorDeclaration(
+            id=assessor_id,
+            applies_to=applies_to,
+            resolve=_guard_resolver(data["resolve"], field=f"{field}.resolve") if data.get("resolve") else "",
+        ))
+
+    approval_backend: PluginGuardBackendDeclaration | None = None
+    backend_section = section.get("approval_backend")
+    if backend_section is not None:
+        data = _mapping(backend_section, field="guard.approval_backend")
+        _unknown_fields(data, _GUARD_BACKEND_FIELDS, field="guard.approval_backend")
+        approval_backend = PluginGuardBackendDeclaration(
+            id=_identifier(data.get("id"), field="guard.approval_backend.id"),
+            resolve=_guard_resolver(data.get("resolve"), field="guard.approval_backend.resolve"),
+        )
+
+    subscriptions: list[str] = []
+    for index, item in enumerate(_list(section.get("event_subscriptions", []), field="guard.event_subscriptions")):
+        name = str(item or "").strip()
+        if not name.startswith("guard.") or len(name) > 128:
+            raise ValueError(f"guard.event_subscriptions[{index}] 只能订阅 guard.* 事件")
+        subscriptions.append(name)
+
+    return PluginGuardContract(
+        kinds=tuple(kinds),
+        scopes=tuple(scopes),
+        reviewer_sources=tuple(reviewer_sources),
+        assessors=tuple(assessors),
+        approval_backend=approval_backend,
+        event_subscriptions=tuple(subscriptions),
+    )
 
 
 def normalize_api_v2_data_contract(manifest: Mapping[str, object]) -> ApiV2DataContract:

@@ -79,11 +79,26 @@ def has_approval(
     """
     if spec.risk_level is RiskLevel.SYSTEM:
         return False
-    if not context.session_id:
+    if not context.session_id or not context.user_id:
         return False
-    from src.apps.agent.services import approval_memory
+    from src.apps.agent.guard_handlers import build_agent_tool_call_kind
+    from src.apps.core.guard.models import GuardGrant
+    from src.apps.core.guard.services.grants import grant_fingerprint, models_q_expiry
+    from django.utils import timezone
 
-    return approval_memory.is_remembered(context.session_id, spec.name, args)
+    kind = build_agent_tool_call_kind()
+    fingerprint = grant_fingerprint(
+        kind,
+        {"tool_name": spec.name, "args_digest": _args_digest(args)},
+    )
+    return GuardGrant.objects.filter(
+        kind_id=kind.id,
+        grantee_user_id=int(context.user_id),
+        lifetime="session",
+        session_ref=str(context.session_id),
+        revoked_at__isnull=True,
+        match_fingerprint=fingerprint,
+    ).filter(models_q_expiry(timezone.now())).exists()
 
 
 def _sanitize_args(args: dict) -> dict:
@@ -167,7 +182,10 @@ def create_tool_approval(
         # coding agent 的权限确认）。刷新/断线不取消它。
         idempotency_key=f"approval:{tool_call.pk}",
         # 前端据此提示"需要二次验证"；AgentApproval 没有专门列，放 metadata。
-        metadata={"requires_step_up": bool(requires_two_factor)},
+        metadata={
+            "requires_step_up": bool(requires_two_factor),
+            "args_digest": _args_digest(args),
+        },
     )
     Log.info(
         f"[Agent] 工具审批已创建 tool={spec.name} approval={approval.pk} "
@@ -191,6 +209,49 @@ def _record_call_id(approval_id: int, call_id: str) -> None:
         return
     metadata = dict(approval.metadata or {})
     metadata["call_id"] = str(call_id)
+    AgentApproval.objects.filter(pk=approval_id).update(metadata=metadata)
+
+
+def _submit_guard_approval(approval: AgentApproval, spec: ToolSpec, context: ToolContext):
+    """把工具审批提交给 Guard 异步审批/确认。"""
+    from src.apps.core.guard.contracts import (
+        ActorKind,
+        GuardActor,
+        GuardIntent,
+        ScopeRef,
+    )
+    from src.apps.core.guard.services.entry import GuardEntry
+
+    return GuardEntry().submit(
+        GuardIntent(
+            kind_id="agent.tool.call",
+            payload={
+                "approval_id": int(approval.pk),
+                "run_id": int(context.run_id or 0),
+                "session_id": int(context.session_id or 0),
+                "tool_name": spec.name,
+                "risk_level": str(spec.risk_level.value),
+                "requires_step_up": bool((approval.metadata or {}).get("requires_step_up")),
+                "args_digest": str((approval.metadata or {}).get("args_digest") or ""),
+            },
+            scope=ScopeRef(kind="system", id="agent"),
+        ),
+        GuardActor(
+            kind=ActorKind.AGENT,
+            user_id=int(context.user_id or 0),
+            session_ref=str(context.session_id or ""),
+        ),
+        idempotency_key=f"agent-tool:{approval.pk}",
+    )
+
+
+def _store_guard_reference(approval_id: int, guard_id: str) -> None:
+    """把 Guard 记录写进审批元数据，便于会话卡与审批中心互查。"""
+    approval = AgentApproval.objects.filter(pk=approval_id).only("id", "metadata").first()
+    if approval is None:
+        return
+    metadata = dict(approval.metadata or {})
+    metadata["guard_id"] = str(guard_id)
     AgentApproval.objects.filter(pk=approval_id).update(metadata=metadata)
 
 
@@ -240,6 +301,35 @@ async def request_approval(
             approval_id=None,
             status=ApprovalStatus.CANCELLED,
             reason="缺少运行上下文，无法发起审批",
+        )
+
+    from src.apps.core.guard.contracts import Outcome
+
+    guard_result = await sync_to_async(
+        _submit_guard_approval,
+        thread_sensitive=False,
+    )(approval, spec, context)
+    await sync_to_async(_store_guard_reference, thread_sensitive=False)(
+        approval.pk,
+        guard_result.guard_id,
+    )
+    if guard_result.outcome is Outcome.PASS:
+        # 预授权 / 低风险直接放行：同步批准 AgentApproval 并让调用方继续执行。
+        approval = await sync_to_async(repo.decide_approval, thread_sensitive=False)(
+            approver=approval.approver,
+            approval_id=approval.pk,
+            status=ApprovalStatus.APPROVED,
+            otp_verified=False,
+            reason="Guard pass",
+        )
+        from src.apps.agent.services.approval_resume import mark_tool_call_approved
+
+        await sync_to_async(mark_tool_call_approved, thread_sensitive=False)(approval)
+        return ApprovalOutcome(
+            approved=True,
+            approval_id=int(approval.pk),
+            status=ApprovalStatus.APPROVED,
+            reason="Guard 已放行",
         )
 
     # 把模型侧调用标识记进元数据：恢复路径要靠它定位那次调用。

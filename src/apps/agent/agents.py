@@ -609,15 +609,27 @@ def _make_tool_function(spec: ToolSpec):
                         requires_two_factor=decision.requires_two_factor,
                         call_id=call_id,
                     )
-                    payload = approval_flow.approval_outcome_payload(outcome, spec)
-                    # 待审批不是拒绝：工具卡显示"等待确认"，运行可以收尾。
-                    await _record_and_emit_tool_call(
-                        profile, spec, call_id, kwargs,
-                        status=ToolCallStatus.WAITING_APPROVAL,
-                        error="",
-                        started_at=started_at,
-                    )
-                    return payload
+                    if outcome.approved:
+                        approval_record = await sync_to_async(
+                            approval_flow.load_approved_record,
+                            thread_sensitive=False,
+                        )(outcome.approval_id)
+                        if approval_record is None:
+                            return {
+                                "error": "审批记录不可用，已拒绝执行",
+                                "tool": spec.name,
+                                "risk_level": str(spec.risk_level.value),
+                            }
+                    else:
+                        payload = approval_flow.approval_outcome_payload(outcome, spec)
+                        # 待审批不是拒绝：工具卡显示"等待确认"，运行可以收尾。
+                        await _record_and_emit_tool_call(
+                            profile, spec, call_id, kwargs,
+                            status=ToolCallStatus.WAITING_APPROVAL,
+                            error="",
+                            started_at=started_at,
+                        )
+                        return payload
 
             result = await execute_tool(
                 spec, kwargs, context,

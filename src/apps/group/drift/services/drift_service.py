@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from uuid import uuid4
 
 from django.db import transaction
 from django.utils import timezone
@@ -29,13 +30,29 @@ from src.apps.plugin.core.registry import PluginRegistry
 from src.util.logger import Log
 
 
-def _trigger_hook(hook_name: str, payload: dict) -> dict | None:
-    """触发审批 hook，审批模块不可用时静默跳过。"""
+def _report_guard_terminal(run_uuid: str, run_status: str) -> None:
+    """漂移运行终态回报 Guard；仅对实际发起的审批/确认记录生效。"""
     try:
-        from src.apps.core.approval.hooks import trigger_approval_hook
-        return trigger_approval_hook(hook_name, payload)
-    except Exception:
-        return None
+        from src.apps.core.guard.models import GuardConfirmation, GuardRequest
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        key = f"drift-run:{run_uuid}"
+        row = GuardRequest.objects.filter(
+            kind_id="cluster.drift.remediate", idempotency_key=key
+        ).first()
+        if row is None:
+            row = GuardConfirmation.objects.filter(
+                kind_id="cluster.drift.remediate", idempotency_key=key
+            ).first()
+        if row is None:
+            return
+        GuardEntry().report_result(
+            str(row.id),
+            ok=run_status == "completed",
+            detail={"run_status": run_status},
+        )
+    except Exception as exc:
+        Log.warning(f"[DriftService] 回报 Guard 终态失败 run={run_uuid}: {exc}")
 
 
 def _publish_drift_event(event_name: str, payload: dict) -> None:
@@ -103,18 +120,40 @@ class DriftService:
         if not nodes:
             raise ValueError("目标集群无节点")
 
-        # 插件 before hook — 可拦截执行
-        hook_result = _trigger_hook("before_drift_run", {
-            "profile_uuid": str(profile.uuid),
-            "group_id": profile.group_id,
-            "user_id": actor.id,
-        })
-        if hook_result and hook_result.get("action") == "block":
-            raise PermissionError("漂移检测被插件拦截")
+        run_uuid = uuid4()
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        guard_result = GuardEntry().submit(
+            GuardIntent(
+                kind_id="cluster.drift.remediate",
+                payload={
+                    "run_uuid": str(run_uuid),
+                    "profile_uuid": str(profile.uuid),
+                    "group_id": profile.group_id,
+                    "node_uuids": tuple(sorted(str(n.uuid) for n in nodes)),
+                },
+                scope=ScopeRef(kind="group", id=str(profile.group_id)),
+            ),
+            GuardActor(kind=ActorKind.USER, user_id=actor.id),
+            idempotency_key=f"drift-run:{run_uuid}",
+        )
+        waiting_guard = guard_result.outcome is not Outcome.PASS
 
         run = DriftRun.objects.create(
+            uuid=run_uuid,
             profile=profile,
-            status=DriftRun.Status.PENDING,
+            status=(
+                DriftRun.Status.WAITING_GUARD
+                if waiting_guard
+                else DriftRun.Status.PENDING
+            ),
             total_nodes=len(nodes),
             expected_nodes_snapshot=[str(n.uuid) for n in nodes],
             triggered_by=actor,
@@ -128,15 +167,15 @@ class DriftService:
             "group_id": profile.group_id,
             "node_count": len(nodes),
         }
-        transaction.on_commit(
-            lambda: _publish_drift_event("drift.before_run", _before_payload)
-        )
-
-        TaskQueue.enqueue(
-            queue="drift",
-            task_type="drift:dispatch_run",
-            payload={"run_uuid": str(run.uuid), "actor_id": actor.id},
-        )
+        if not waiting_guard:
+            transaction.on_commit(
+                lambda: _publish_drift_event("drift.before_run", _before_payload)
+            )
+            TaskQueue.enqueue(
+                queue="drift",
+                task_type="drift:dispatch_run",
+                payload={"run_uuid": str(run.uuid), "actor_id": actor.id},
+            )
 
         Log.info(f"[DriftService] 漂移检测运行 {run.uuid} 已创建，节点数: {len(nodes)}")
 
@@ -374,14 +413,6 @@ class DriftService:
                 )
                 findings_created += 1
 
-                # 插件 after hook — 通知发现漂移
-                _trigger_hook("on_drift_finding", {
-                    "run_uuid": str(run.uuid),
-                    "node_uuid": node_uuid,
-                    "probe_uuid": str(probe.uuid),
-                    "severity": probe.severity,
-                })
-
                 # 漂移发现插件事件：事务内提交后广播
                 transaction.on_commit(
                     lambda r_uuid=run.uuid, n_uuid=node_uuid, p_uuid=probe.uuid, sev=probe.severity: (
@@ -472,13 +503,11 @@ def _update_run_counters(run: DriftRun) -> None:
             f"[DriftService] 运行 {run.uuid} 已完成: "
             f"total_nodes={total_expected}, drifted={drifted_nodes}, findings={total_findings}"
         )
+        transaction.on_commit(
+            lambda: _report_guard_terminal(str(run.uuid), DriftRun.Status.COMPLETED)
+        )
 
-        # 插件 after hook — 通知漂移检测完成
-        _trigger_hook("on_drift_complete", {
-            "run_uuid": str(run.uuid),
-            "total_findings": total_findings,
-            "drifted_nodes": drifted_nodes,
-        })
+
 
         # 漂移完成插件事件：本方法在事务内，提交后广播
         _complete_payload = {

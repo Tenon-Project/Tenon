@@ -441,16 +441,15 @@ def test_declared_approval_requirement_reaches_tool_spec():
 
 @pytest.mark.django_db
 def test_delegation_carries_payload_digest_for_plugin_verification():
-    """插件写操作的先决条件是审批委托：pending_context 必须带 hook payload 摘要。
+    """插件写操作的先决条件是审批委托：Guard payload 必须带 hook 摘要。
 
     插件侧的 `_lock_approved_delegation` 会重算摘要并逐字段比对；
     摘要算法或字段名不一致会让写操作永远被判「委托与请求不匹配」。
     """
     import hashlib
-    import json
 
     from src.apps.agent.services.delegation import DELEGATION_SUBJECT_TYPE, create_delegation
-    from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+    from src.apps.core.guard.models import GuardRequest
     from src.plugin_sdk.system.approval_execution import canonical_hook_payload
     from src.apps.user_manager.models import User
 
@@ -471,11 +470,14 @@ def test_delegation_carries_payload_digest_for_plugin_verification():
         tool_call_id=9,
     )
 
-    approval = ApprovalRequest.objects.get(uuid=issued.approval_id)
-    binding = json.loads(approval.pending_context)
-    assert approval.subject_type == DELEGATION_SUBJECT_TYPE
-    assert approval.status == ApprovalStatus.APPROVED
-    assert approval.requester_id == user.pk
+    record = GuardRequest.objects.get(id=issued.approval_id)
+    binding = record.payload["schema_payload"]
+    assert record.kind_id == "plugin.delegated.execute"
+    assert record.status == "approved"
+    assert record.requester_user_id == user.pk
+    assert record.payload["requester_user_id"] == user.pk
+    assert record.payload["plugin_id"] == "install-repair-agent"
+    assert record.payload["kind"] == DELEGATION_SUBJECT_TYPE
     assert binding["final_user_id"] == user.pk
     assert binding["target_plugin_id"] == "install-repair-agent"
     assert binding["hook_name"] == "invoke_operation"
@@ -490,9 +492,24 @@ def test_delegation_carries_payload_digest_for_plugin_verification():
         "args": args,
     }).encode("utf-8")).hexdigest()
     assert binding["hook_payload_digest"] == expected
+    assert record.payload["payload_digest"] == expected
     assert issued.binding.hook_payload_digest == expected
     # 绑定里的 caller 必须与触发 Hook 时用的一致。
     assert issued.binding.caller_plugin_id == "system"
+
+    from src.apps.plugin.guard_delegation import (
+        delegation_consumed_at,
+        mark_delegation_consumed,
+        resolve_approved_delegation,
+    )
+
+    resolved = resolve_approved_delegation(issued.approval_id)
+    assert resolved is not None
+    assert resolved["target_plugin_id"] == "install-repair-agent"
+    assert delegation_consumed_at(issued.approval_id) is None
+    assert mark_delegation_consumed(issued.approval_id) is True
+    assert mark_delegation_consumed(issued.approval_id) is False
+    assert delegation_consumed_at(issued.approval_id) is not None
 
 
 @pytest.mark.django_db

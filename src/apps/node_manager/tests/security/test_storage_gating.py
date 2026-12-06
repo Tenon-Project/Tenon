@@ -143,36 +143,14 @@ class PostApprovalRecheckTests(BaseTestCase):
             is_current=True,
         )
         # 破坏性操作下发前会核验"同一目标的已通过审批"，因此这里必须建出
-        # 真实的审批记录，否则被测的就不是门控顺序而是审批缺失。
-        import json as _json
+        # 真实的 Guard 审批记录，否则被测的就不是门控顺序而是审批缺失。
         import uuid as _uuid
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+
+        from src.apps.core.guard.canonical import payload_hash
+        from src.apps.core.guard.models import GuardRequest
 
         approval_id = _uuid.uuid4()
-        # 审批必须指向真实操作 id：派发前会校验 subject_type 与 subject_id，
-        # 用随机 id 测到的是"审批挪用"而不是被测的门控顺序。
         operation_id = _uuid.uuid4()
-        # pending_context 必须冻结执行摘要：缺摘要会被拒绝（防"审批 A 执行 B"）。
-        frozen_payload = {
-            "filesystem": "ext4", "label": "x", "confirmation": self.fingerprint[-6:],
-        }
-        ApprovalRequest.objects.create(
-            uuid=approval_id,
-            subject_type="node_storage_operation",
-            subject_id=str(operation_id),
-            requester_id=self.user.id,
-            status=ApprovalStatus.APPROVED,
-            pending_context=_json.dumps({
-                "target_fingerprint": self.fingerprint,
-                "execution_digest": storage_approval._execution_digest(
-                    node_uuid=str(self.node.uuid),
-                    operation="format_device",
-                    tier="c_destructive",
-                    target=self.fingerprint,
-                    request_payload=frozen_payload,
-                ),
-            }),
-        )
         self.item = NodeStorageOperation.objects.create(
             operation_id=operation_id,
             node=self.node,
@@ -182,7 +160,6 @@ class PostApprovalRecheckTests(BaseTestCase):
             operation="format_device",
             target_fingerprint=self.fingerprint,
             request_payload={"filesystem": "ext4", "label": "x", "confirmation": self.fingerprint[-6:]},
-            approval_request_id=approval_id,
             # 破坏性操作下发前会复核 strict 二次验证证据（申请人/时间/请求摘要），
             # 这里补上与真实提交一致的证据，否则测的是"缺证据"而非门控顺序。
             step_up_actor_id=self.user.id,
@@ -196,6 +173,22 @@ class PostApprovalRecheckTests(BaseTestCase):
             ),
             status=NodeStorageOperation.Status.WAITING_APPROVAL,
         )
+        guard_payload = storage_approval._storage_guard_payload(self.item)
+        GuardRequest.objects.create(
+            id=approval_id,
+            kind_id="node.storage.operate",
+            requester_kind="user",
+            requester_user_id=self.user.id,
+            risk=3,
+            payload=guard_payload,
+            payload_hash=payload_hash(guard_payload),
+            policy_snapshot={},
+            status="approved",
+            summary="storage",
+            idempotency_key="storage-gating-setup-1",
+        )
+        self.item.approval_request_id = approval_id
+        self.item.save(update_fields=["approval_request_id"])
 
     def test_global_switch_turned_off_after_approval_blocks_dispatch(self) -> None:
         with patch(
@@ -396,6 +389,32 @@ class ApprovalEvidenceTests(BaseTestCase):
         defaults.update(overrides)
         return NodeStorageOperation.objects.create(**defaults)
 
+    def test_guard_approved_request_satisfies_approval_evidence(self) -> None:
+        """Guard 审批请求可作为破坏性存储操作的下发证据。"""
+        import uuid
+
+        from src.apps.core.guard.models import GuardRequest
+
+        item = self._item()
+        guard_id = uuid.uuid4()
+        GuardRequest.objects.create(
+            id=guard_id,
+            kind_id="node.storage.operate",
+            requester_kind="user",
+            requester_user_id=self.user.id,
+            risk=3,
+            payload=storage_approval._storage_guard_payload(item),
+            payload_hash="b" * 64,
+            policy_snapshot={},
+            status="approved",
+            summary="storage",
+            idempotency_key="storage-guard-evidence-1",
+        )
+        item.approval_request_id = guard_id
+        item.save(update_fields=["approval_request_id"])
+
+        storage_approval._require_approval_evidence(item)
+
     def test_missing_approval_blocks_dispatch(self) -> None:
         item = self._item()
         with patch(
@@ -408,18 +427,30 @@ class ApprovalEvidenceTests(BaseTestCase):
         self.assertEqual(item.error_code, "APPROVAL_REQUIRED")
 
     def test_target_mismatch_blocks_dispatch(self) -> None:
-        import json as _json
         import uuid as _uuid
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+
+        from src.apps.core.guard.canonical import payload_hash
+        from src.apps.core.guard.models import GuardRequest
 
         approval_id = _uuid.uuid4()
-        ApprovalRequest.objects.create(
-            uuid=approval_id, subject_type="node_storage_operation",
-            subject_id=str(_uuid.uuid4()), requester_id=self.user.id,
-            status=ApprovalStatus.APPROVED,
-            pending_context=_json.dumps({"target_fingerprint": "f" * 32}),
+        item = self._item()
+        guard_payload = storage_approval._storage_guard_payload(item)
+        guard_payload["target_fingerprint"] = "f" * 32
+        GuardRequest.objects.create(
+            id=approval_id,
+            kind_id="node.storage.operate",
+            requester_kind="user",
+            requester_user_id=self.user.id,
+            risk=3,
+            payload=guard_payload,
+            payload_hash=payload_hash(guard_payload),
+            policy_snapshot={},
+            status="approved",
+            summary="storage",
+            idempotency_key="storage-gating-mismatch-1",
         )
-        item = self._item(approval_request_id=approval_id)
+        item.approval_request_id = approval_id
+        item.save(update_fields=["approval_request_id"])
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=True, enable_destructive=True),

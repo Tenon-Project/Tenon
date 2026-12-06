@@ -15,7 +15,7 @@ LEGACY_TO_LP_NODES: dict[str, tuple[str, ...]] = {
     "manageContainerImage": ("container_image.read", "container_image.write", "container_image.manage"),
     "manageRegistryAccount": ("container_image.registry.*",),
     "manageOpenApi": ("openapi.key.*",),
-    "approval.review": ("approval.*",),
+    "approval.review": ("guard.review", "guard.center.access", "guard.history.read_all"),
     "runtime.manage": ("runtime.manage",),
     "runtime.force_release": ("runtime.force_release",),
     # 节点

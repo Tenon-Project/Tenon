@@ -183,7 +183,13 @@ def test_builtin_scheduler_registration_is_shared_by_all_runtime_modes():
         # 集群命令半死态恢复 + 节点自定时任务批次聚合。
         "command_execution.recover_stale",
         "group_task.sweep_batches",
-        "approval.resume_approved_requests",
+        "group_task.sweep_owner_validity",
+        "guard.outbox_sweep",
+        "guard.invalidation_sweep",
+        "guard.confirmation_expire",
+        "guard.escalation_sweep",
+        "guard.inbox_reconcile",
+        "guard.backend_health",
         "auth.dispatch_user_session_revocations",
         "drift.run_due_profiles",
         "drift.sweep_stale_runs",
@@ -220,8 +226,10 @@ def test_builtin_scheduler_registration_is_shared_by_all_runtime_modes():
         "node_manager.expire_storage_data_root_changes",
         "node_manager.dispatch_docker_builder_prune",
     }
-    # 站点观测已下沉为插件，主系统内置调度不再声明任何 cron 任务。
-    assert cron_jobs == []
+    # 每日摘要按管理员配置的时间点执行，是唯一的内置 cron 任务。
+    assert [job["job_id"] for job in cron_jobs] == ["guard.daily_digest"]
+    assert cron_jobs[0]["hour"] == 9
+    assert cron_jobs[0]["minute"] == 0
 
 
 def test_builtin_scheduler_jobs_are_declared_by_module_manifests():
@@ -331,7 +339,13 @@ def test_run_scheduler_command_uses_single_instance_runner():
             "cluster_maintenance.reconcile_active_runs",
             "command_execution.recover_stale",
             "group_task.sweep_batches",
-        "approval.resume_approved_requests",
+            "group_task.sweep_owner_validity",
+        "guard.outbox_sweep",
+        "guard.invalidation_sweep",
+        "guard.confirmation_expire",
+        "guard.escalation_sweep",
+        "guard.inbox_reconcile",
+        "guard.backend_health",
         "auth.dispatch_user_session_revocations",
         "drift.run_due_profiles",
         "drift.sweep_stale_runs",
@@ -370,8 +384,8 @@ def test_run_scheduler_command_uses_single_instance_runner():
     assert registered_job_ids <= builtin_job_ids | {
         "plugin_runtime.scheduler_port_retry"
     }
-    # 站点观测已下沉为插件，内置调度不再注册其 cron 任务。
-    assert runner.cron_jobs == []
+    # 每日摘要由 Guard 按配置时间注册为 cron，其余内置任务仍为 interval。
+    assert [job["job_id"] for job in runner.cron_jobs] == ["guard.daily_digest"]
 
 
 def test_run_scheduler_once_includes_stale_node_sweep(monkeypatch):
@@ -393,7 +407,12 @@ def test_run_scheduler_once_includes_stale_node_sweep(monkeypatch):
 
     monkeypatch.setattr(command_module, "NodeManagerTasks", FakeNodeTasks)
     monkeypatch.setattr(command_module, "ensure_preflight_passed", lambda **_kwargs: None)
-    monkeypatch.setattr(command_module, "resume_approved_approval_requests", lambda: 2)
+    monkeypatch.setattr(command_module, "enqueue_outbox_dispatch", lambda: "guard-task-1")
+    monkeypatch.setattr(
+        command_module,
+        "run_confirmation_expiry_sweep",
+        lambda: {"expired": 2, "failed": 0},
+    )
     monkeypatch.setattr(command_module, "run_due_drift_profiles", lambda: 0)
     monkeypatch.setattr(command_module, "sweep_stale_drift_runs", lambda: 0)
     monkeypatch.setattr(
@@ -433,10 +452,10 @@ def test_run_scheduler_once_includes_stale_node_sweep(monkeypatch):
     ]
     assert "stale_nodes=3" in out.getvalue()
     assert "expired_agent_upgrades=0" in out.getvalue()
-    assert "resumed_approvals=2" in out.getvalue()
+    assert "guard_outbox=guard-task-1" in out.getvalue()
+    assert "guard_expired={'expired': 2, 'failed': 0}" in out.getvalue()
     assert "mcp_orphans_swept=0" in out.getvalue()
     assert "screen_pushed=0" in out.getvalue()
-    assert "resumed_approvals=2" in out.getvalue()
     assert "file_send_recovered=5" in out.getvalue()
     # Agent 收敛任务在一次性执行里也必须被跑到。
     assert "agent_rollup_buckets=0" in out.getvalue()
@@ -473,7 +492,6 @@ def test_get_scheduler_overview_builtin_jobs():
     assert "node_manager.retry_system_operation_reservation_releases" in builtin_ids
     assert "node_manager.expire_stalled_network_diagnostics" in builtin_ids
     assert "web_status.cleanup" not in builtin_ids
-    assert "approval.resume_approved_requests" in builtin_ids
     assert "node_manager.expire_maintenance_windows" in builtin_ids
     assert "node_manager.advance_maintenance_drains" in builtin_ids
     assert "cluster_maintenance.reconcile_active_runs" in builtin_ids

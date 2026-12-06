@@ -1306,6 +1306,7 @@ class BasePlugin(ABC):
             shell=shell,
             base_path=base_path,
             source=f"plugin:{self.plugin_id}",
+            guard_async=True,
         )
 
         self._publish_internal_event('command.start', {

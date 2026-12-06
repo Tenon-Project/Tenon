@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
-from src.apps.core.approval.models import ApprovalRequest
-from src.apps.core.approval.plugin_services import APPROVAL_EXECUTION_PLUGIN_SERVICE
+from src.apps.plugin.approval_execution_service import APPROVAL_EXECUTION_PLUGIN_SERVICE
+from src.apps.core.guard.models import GuardConfirmation
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity, SystemOperationGrant
 from src.apps.core.plugin_services.dispatcher import SystemServiceDispatcher
 from src.apps.core.plugin_services.registry import SystemServiceRegistry
@@ -52,7 +52,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
             for operation in ("execution.request", "execution.decide")
         )
 
-    def _approved(self, task, command="systemctl restart sm-agent", key="agent-repair-idem-1"):
+    def _create(self, task, command="systemctl restart sm-agent", key="agent-repair-idem-1"):
         payload = {
             "operation_id": "execute_ssh_command",
             "args": {"task_id": task.task_id, "command": command, "idempotency_key": key},
@@ -70,10 +70,17 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
             requires_step_up=False,
         )
         dispatcher = SystemServiceDispatcher(SystemServiceRegistry((APPROVAL_EXECUTION_PLUGIN_SERVICE,)))
-        created = dispatcher.dispatch(
-            self._approval_identity(), self._grants(), "approval_execution", "execution.request", request,
-        )
-        dispatcher.dispatch(
+        with patch(
+            "src.apps.core.guard.confirm.offline.issue_ticket",
+            lambda **_kwargs: "node-repair-approval-ticket",
+        ):
+            return dispatcher.dispatch(
+                self._approval_identity(), self._grants(), "approval_execution", "execution.request", request,
+            )
+
+    def _approved(self, task, command="systemctl restart sm-agent", key="agent-repair-idem-1"):
+        created = self._create(task, command, key)
+        SystemServiceDispatcher(SystemServiceRegistry((APPROVAL_EXECUTION_PLUGIN_SERVICE,))).dispatch(
             self._approval_identity(), self._grants(), "approval_execution", "execution.decide",
             ApprovalExecutionDecisionRequest(created.approval_id, True),
         )
@@ -86,8 +93,23 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
             status=NodeInstallTask.Status.FAILED,
         )
 
+    @staticmethod
+    def _tamper(approval_id, mutate) -> None:
+        """篡改 Guard 行 payload 并按新内容重算摘要，模拟存储层被改写。"""
+        from src.apps.core.guard.canonical import payload_hash
+
+        row = GuardConfirmation.objects.get(id=approval_id)
+        payload = dict(row.payload)
+        mutate(payload)
+        GuardConfirmation.objects.filter(id=approval_id).update(
+            payload=payload,
+            payload_hash=payload_hash(payload),
+        )
+
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-1")
     def test_approved_repair_consumes_in_same_transaction_and_exact_replay_is_idempotent(self, _enqueue):
+        from src.apps.plugin.guard_delegation import delegation_consumed_at
+
         task = self._failed_task()
         approval_id = self._approved(task)
         request = RepairCommandRequest(
@@ -102,7 +124,7 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
 
         self.assertEqual(first.request_id, replay.request_id)
         self.assertEqual(NodeRepairCommand.objects.filter(task=task).count(), 1)
-        self.assertIsNotNone(ApprovalRequest.objects.get(uuid=approval_id).resumed_at)
+        self.assertIsNotNone(delegation_consumed_at(approval_id))
 
     def test_changed_command_and_cross_operation_reuse_are_rejected(self):
         task = self._failed_task()
@@ -132,3 +154,42 @@ class NodeInstallApprovalDelegationTests(BaseTestCase):
                 idempotency_key="agent-repair-session-1",
                 expected_task_version=0,
             ))
+
+    def test_unapproved_delegation_is_rejected(self):
+        task = self._failed_task()
+        created = self._create(task)
+        request = RepairCommandRequest(
+            task_id=task.task_id,
+            command="systemctl restart sm-agent",
+            parameters=(),
+            idempotency_key="agent-repair-idem-1",
+        )
+        with self.assertRaises(PluginPermissionError):
+            execute_repair_command(self._target_identity(created.approval_id), request)
+        self.assertFalse(NodeRepairCommand.objects.filter(task=task).exists())
+
+    def test_cross_requester_and_schema_mismatch_are_rejected(self):
+        task = self._failed_task()
+        approval_id = self._approved(task)
+        request = RepairCommandRequest(
+            task_id=task.task_id,
+            command="systemctl restart sm-agent",
+            parameters=(),
+            idempotency_key="agent-repair-idem-1",
+        )
+
+        self._tamper(
+            approval_id,
+            lambda payload: (
+                payload.update({"requester_user_id": 999999}),
+                payload["schema_payload"].update({"final_user_id": 999999}),
+            ),
+        )
+        with self.assertRaises(PluginPermissionError):
+            execute_repair_command(self._target_identity(approval_id), request)
+
+        self._tamper(approval_id, lambda payload: payload.update({"schema": 2}))
+        with self.assertRaises(PluginPermissionError):
+            execute_repair_command(self._target_identity(approval_id), request)
+
+        self.assertFalse(NodeRepairCommand.objects.filter(task=task).exists())

@@ -30,7 +30,7 @@ import asyncio
 
 from src.apps.core.api_key.models import _RiskMax
 from src.apps.mcp.constants import MAX_ERROR_TEXT_CHARS as _MAX_ERROR_TEXT
-from src.apps.mcp.services.auth import McpAuthError
+from src.apps.mcp.services.auth import McpAuthError, McpGuardPending
 from src.apps.mcp.services.executor import ToolExecutionError, execute_call
 from src.apps.workers.task_queue import SCOPED_RESULT_TTL_FIELD, TaskQueue, task_handler
 from src.util.logger import Log
@@ -39,8 +39,8 @@ from src.util.logger import Log
 MCP_QUEUE = "mcp"
 MCP_TASK_TYPE = "mcp.call_tool"
 #: 异步任务结果保留（秒）：runner 接受 (BASE_TIMEOUT, SCOPED_MAX]=
-#: (300, 86400]，3600 覆盖正常轮询节奏，超期后 task 端点回 404。
-ASYNC_RESULT_TTL = 3600
+#: (300, 86400]，24h 覆盖团队审批等待窗口，超期后 task 端点回 404。
+ASYNC_RESULT_TTL = 86400
 
 #: handler 全分支统一返回的哨兵（非 dict：runner 不再二次写结果）。
 _DONE = object()
@@ -278,6 +278,12 @@ def handle_mcp_call_tool(payload: dict):
                     args=dict(payload.get("arguments") or {}),
                 )
             )
+        except McpGuardPending as pending:
+            return persist_final({
+                "status": "guard_pending",
+                "guard_id": pending.guard_id,
+                "confirm_url": pending.confirm_url,
+            })
         except McpAuthError as error:
             # 确定性拒绝（scope / 资源范围 / step-up）：重试无法改变结果，
             # 只落终态，不进 retry → DLQ。

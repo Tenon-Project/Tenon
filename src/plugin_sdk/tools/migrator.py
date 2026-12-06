@@ -6,7 +6,8 @@
 
 - ``logger``、``request``、``response``、``messages``、``request_utils``、``cache``
   等"纯函数/纯常量"模块在两套 SDK 中语义等价，可以安全替换。
-- ``services.llm`` / ``services.approval`` 的实现在现代 SDK 中，旧路径只是兼容 shim。
+- ``services.llm`` 的实现在现代 SDK 中，旧路径只是兼容 shim；``services.approval``
+  已随 SDK 4.0 删除，审批改用 ``ctx.approval_execution`` 或插件自有 Guard 类型。
 - ``runtime.get_plugin`` / ``runtime.bind_plugin`` 已在新 SDK 中暴露等价符号，且共享
   同一 ``ContextVar``，因此可安全迁移。
 - ``database.*`` 字段声明在新 SDK 中是超集（包含 ``DecimalField`` 等新字段），迁移安全。
@@ -46,7 +47,6 @@ _SUBMODULE_MAP: dict[str, str] = {
     "database.transaction": "database.transaction",
     "services": "services",
     "services.llm": "services.llm",
-    "services.approval": "services.approval",
 }
 
 _LEGACY_ROOT = "pluginsdk"
@@ -58,6 +58,7 @@ _V3_MANUAL_MIGRATION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:cache_get|cache_set|cache_add|cache_delete)\s*\("), "改用 ctx.cache.namespace(\"已声明命名空间\")"),
     (re.compile(r"\b(?:db_query_sql|db_execute_sql)\s*\("), "改用声明式 repository 查询、命名查询或原子更新"),
     (re.compile(r"\bfrom\s+django\.db\b|\bimport\s+django\.db\b"), "插件不得导入 django.db；改用 ctx.data"),
+    (re.compile(r"\bctx\.approval\b|\bservices\.approval\b"), "审批改为 ctx.approval_execution 或插件自有 Guard 类型"),
     (re.compile(r"\bfrom\s+django\.core\.cache\b|\bimport\s+redis\b"), "插件不得访问缓存客户端；改用 ctx.cache.namespace"),
     (re.compile(r"(?:tenon_plugin_sdk|src\.plugin_sdk)\.database\.(?:transaction|expressions|functions|registry)"), "移除 Django ORM SDK 导入，改用声明式数据 API"),
 )

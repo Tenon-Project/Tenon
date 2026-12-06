@@ -18,7 +18,7 @@ from src.plugin_sdk.container_images import ContainerImageSummary
 from src.plugin_sdk.events import PluginEvent
 from src.plugin_sdk.cache_namespace import CacheRead, CacheWrite
 from src.plugin_sdk.data import (
-    AtomicUpdate, CreateRecord, DataFilter, DataPredicate, DataQuery, DataSort, PageDTO, RecordDTO, RecordKey,
+    AtomicUpdate, CreateRecord, DataFilter, DataPredicate, DataQuery, PageDTO, RecordDTO, RecordKey,
     NamedQueryRequest, RelationPath, ScalarResultDTO, UpdateRecord, _RecordOperation,
 )
 from src.plugin_sdk.errors import (
@@ -279,8 +279,6 @@ class FakeHostGateway:
             "tasks.cancel": self._tasks_cancel,
             "messages.send": self._messages_send,
             "messages.send_email": self._messages_send_email,
-            "approval.request_decision": self._approval_request_decision,
-            "approval.get_decision": self._approval_get_decision,
             "scheduler.list_jobs": lambda: list(self.scheduler_jobs.values()),
             "scheduler.register_job": self._scheduler_register_job,
             "scheduler.unregister_job": lambda job_id: self.scheduler_jobs.pop(str(job_id), None),
@@ -1315,23 +1313,6 @@ class FakeHostGateway:
         self.messages.append(message)
         recipients = tuple(message.get("user_ids") or ())
         return {"delivered_count": len(recipients), "skipped_count": 0}
-
-    def _approval_request_decision(self, subject: str, payload: dict, *, requester_user_id=None, idempotency_key=""):
-        approval_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{self.plugin_id}:{subject}:{idempotency_key}:{len(self.approvals)}"))
-        row = {
-            "approval_id": approval_id,
-            "subject": subject,
-            "payload": payload,
-            "requester_user_id": requester_user_id,
-            "idempotency_key": idempotency_key,
-            "status": "pending",
-            "created_at": self.fixed_time,
-        }
-        self.approvals[approval_id] = row
-        return row
-
-    def _approval_get_decision(self, approval_id: str):
-        return self.approvals.get(str(approval_id), {"approval_id": str(approval_id), "status": "missing"})
 
     def _scheduler_register_job(self, spec):
         from src.apps.plugin.ports.scheduler import SchedulerJobSpec

@@ -7,6 +7,7 @@ from src.apps.core.contracts.modules import (
     RouteSpec,
     SchedulerJobSpec,
 )
+from src.apps.group.playbook.guard_handlers import build_playbook_run_kind
 from src.apps.group.playbook.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 
 MODULE_MANIFEST = ModuleManifest(
@@ -47,4 +48,5 @@ MODULE_MANIFEST = ModuleManifest(
             PermissionRequirement.internal("run_scheduler"),
         ),
     ),
+    guard_kinds=(build_playbook_run_kind(),),
 )

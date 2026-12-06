@@ -107,6 +107,7 @@ class DistributionTaskV2(models.Model):
     """V2 文件分发任务"""
     STATUS_CHOICES = [
         ("pending", "待执行"),
+        ("waiting_guard", "等待确认/审批"),
         ("running", "执行中"),
         ("completed", "已完成"),
         ("partial", "部分完成"),

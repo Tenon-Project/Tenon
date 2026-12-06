@@ -78,6 +78,23 @@ def _raid_confirmation_seed(spec: StorageOperationRequest) -> str:
 STEP_UP_VALIDITY = timezone.timedelta(hours=1)
 
 
+def _storage_guard_payload(item: NodeStorageOperation) -> dict[str, object]:
+    """构造与存储操作绑定的 Guard payload。"""
+    preview = item.preview if isinstance(item.preview, dict) else {}
+    device = preview.get("device") if isinstance(preview.get("device"), dict) else {}
+    return {
+        "operation_id": str(item.operation_id),
+        "node_uuid": str(item.node_id),
+        "operation": item.operation,
+        "tier": item.tier,
+        "target_fingerprint": item.target_fingerprint,
+        "execution_digest": item.step_up_request_digest,
+        "device_model": str(device.get("model") or ""),
+        "device_path": str(device.get("device_path") or ""),
+        "data_at_risk_bytes": int(preview.get("data_at_risk_bytes") or 0),
+    }
+
+
 def ensure_operation_approval(*, node: Node, actor, request, spec: StorageOperationRequest):
     """创建操作并按需创建审批。
 
@@ -146,9 +163,6 @@ def ensure_operation_approval(*, node: Node, actor, request, spec: StorageOperat
         # 二次验证方式的账户一律拒绝（与 API Key 创建等提权路径同口径）。
         _require_step_up(request)
 
-    from src.apps.core.approval.models import DangerLevel
-    from src.apps.core.approval.services.approval_service import ApprovalService
-
     approval_request_id = None
     # 一次性确定最终 payload（含 confirmation），提交与复核都用同一份，
     # 避免摘要输入不同导致正常请求恒报 STEP_UP_MISMATCH。
@@ -190,40 +204,37 @@ def ensure_operation_approval(*, node: Node, actor, request, spec: StorageOperat
             deadline_at=timezone.now() + timezone.timedelta(minutes=30),
         )
         if destructive:
-            approval = ApprovalService().create_request(
-                requester_id=actor.id,
-                subject_type=SUBJECT_TYPE,
-                subject_id=str(item.operation_id),
-                reason=f"破坏性磁盘操作: {spec.operation}",
-                danger_level=DangerLevel.HIGH,
-                pending_context={
-                    "node_uuid": str(node.uuid),
-                    "node_name": node.name,
-                    "operation_id": str(item.operation_id),
-                    "operation": spec.operation,
-                    "tier": tier,
-                    "target_fingerprint": spec.target_fingerprint,
-                    # 影响面随审批一起冻结：审批人看到的是"哪块盘、多少数据、
-                    # 哪些分区会被销毁"，而不是一句"格式化设备"。
-                    "device_model": str((preview.get("device") or {}).get("model") or ""),
-                    "device_path": str((preview.get("device") or {}).get("device_path") or ""),
-                    "affected_partitions": preview.get("affected_partitions") or [],
-                    "data_at_risk_bytes": preview.get("data_at_risk_bytes") or 0,
-                    "confirmation_suffix": spec.confirmation,
-                    # 冻结规范化执行摘要：审批针对的是"这一份具体请求"，
-                    # 下发前用它做双向比对，任何字段改写都会对不上。
-                    "execution_digest": step_up_digest,
-                },
+            from src.apps.core.guard.contracts import (
+                ActorKind,
+                GuardActor,
+                GuardIntent,
+                Outcome,
+                ScopeRef,
             )
-            approval_request_id = approval["uuid"]
-            item.approval_request_id = approval_request_id
-            item.save(update_fields=["approval_request_id"])
-            if approval.get("status") == "approved":
+            from src.apps.core.guard.services.entry import GuardEntry
+
+            guard_result = GuardEntry().submit(
+                GuardIntent(
+                    kind_id="node.storage.operate",
+                    payload=_storage_guard_payload(item),
+                    scope=ScopeRef(kind="node", id=str(node.uuid)),
+                ),
+                GuardActor(kind=ActorKind.USER, user_id=actor.id),
+                idempotency_key=f"node-storage:{item.operation_id}",
+            )
+            item.approval_request_id = uuid.UUID(guard_result.guard_id)
+            if guard_result.outcome is Outcome.PASS:
+                item.status = NodeStorageOperation.Status.PENDING
+                item.save(update_fields=["approval_request_id", "status"])
                 transaction.on_commit(
                     lambda oid=str(item.operation_id): dispatch_approved(oid)
                 )
+            else:
+                item.save(update_fields=["approval_request_id"])
         else:
             transaction.on_commit(lambda oid=str(item.operation_id): dispatch_approved(oid))
+    if destructive:
+        approval_request_id = item.approval_request_id
     return item, approval_request_id
 
 
@@ -297,55 +308,48 @@ def _require_approval_evidence(item: NodeStorageOperation) -> None:
     """
     if not item.approval_request_id:
         raise StorageError("APPROVAL_REQUIRED", "破坏性操作缺少审批记录", 409)
-    from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
-
-    approval = ApprovalRequest.objects.filter(uuid=item.approval_request_id).first()
-    if approval is None:
-        raise StorageError("APPROVAL_REQUIRED", "审批记录不存在", 409)
-    if approval.status != ApprovalStatus.APPROVED:
-        raise StorageError("APPROVAL_REQUIRED", "审批尚未通过", 409)
-    # 主题必须就是这一次操作：只校验状态会让"另一个操作的已通过审批"被挪用。
-    if approval.subject_type != SUBJECT_TYPE:
-        raise StorageError("APPROVAL_MISMATCH", "审批主题类型不匹配", 409)
-    if str(approval.subject_id) != str(item.operation_id):
-        raise StorageError(
-            "APPROVAL_MISMATCH", "审批对应的操作与本次操作不一致", 409,
-        )
-    if item.requested_by_id and approval.requester_id != item.requested_by_id:
-        raise StorageError(
-            "APPROVAL_MISMATCH", "审批的请求人与操作提交人不一致", 409,
-        )
-    try:
-        context = json.loads(approval.pending_context) if approval.pending_context else {}
-    except (TypeError, ValueError):
-        context = {}
-    if not isinstance(context, dict):
-        context = {}
-    approved_target = str(context.get("target_fingerprint") or "")
-    if approved_target != item.target_fingerprint:
-        raise StorageError(
-            "APPROVAL_MISMATCH", "审批针对的目标设备与本次操作不一致", 409,
-        )
-    # 双向校验：审批冻结的执行摘要必须等于当前操作的摘要。
-    # 只比目标指纹拦不住"审批 A 请求、执行 B 请求"（同盘不同操作）。
-    approved_digest = str(context.get("execution_digest") or "")
-    if not approved_digest:
-        # 缺摘要必须拒绝：放行等于把"审批 A 执行 B"的门重新打开。
-        # 旧审批没有该字段属于历史数据，应重新提审而不是静默降级。
-        raise StorageError(
-            "APPROVAL_MISMATCH", "审批缺少执行请求摘要，请重新提交审批", 409,
-        )
-    current_digest = _execution_digest(
-        node_uuid=str(item.node_id),
-        operation=item.operation,
-        tier=item.tier,
-        target=item.target_fingerprint,
-        request_payload=dict(item.request_payload),
+    from src.apps.core.guard.canonical import payload_hash
+    from src.apps.core.guard.models import (
+        GuardConfirmation,
+        GuardDecisionLog,
+        GuardRequest,
     )
-    if approved_digest != current_digest:
-        raise StorageError(
-            "APPROVAL_MISMATCH", "审批对应的执行请求与本次操作不一致", 409,
-        )
+
+    item_payload = _storage_guard_payload(item)
+    guard_request = GuardRequest.objects.filter(id=item.approval_request_id).first()
+    if guard_request is not None:
+        if guard_request.status not in {"approved", "dispatched", "succeeded"}:
+            raise StorageError("APPROVAL_REQUIRED", "审批尚未通过", 409)
+        if item.requested_by_id and guard_request.requester_user_id != item.requested_by_id:
+            raise StorageError("APPROVAL_MISMATCH", "审批的请求人与操作提交人不一致", 409)
+        payload = guard_request.payload if isinstance(guard_request.payload, dict) else {}
+        if (
+            payload.get("operation_id") != str(item.operation_id)
+            or payload.get("target_fingerprint") != item.target_fingerprint
+            or payload.get("execution_digest") != item.step_up_request_digest
+        ):
+            raise StorageError("APPROVAL_MISMATCH", "审批对应的执行请求与本次操作不一致", 409)
+        return
+    confirmation = GuardConfirmation.objects.filter(id=item.approval_request_id).first()
+    if confirmation is not None:
+        if confirmation.status not in {"confirmed", "dispatched", "succeeded"}:
+            raise StorageError("APPROVAL_REQUIRED", "审批尚未通过", 409)
+        if item.requested_by_id and confirmation.actor_user_id != item.requested_by_id:
+            raise StorageError("APPROVAL_MISMATCH", "审批的请求人与操作提交人不一致", 409)
+        payload = confirmation.payload if isinstance(confirmation.payload, dict) else {}
+        if (
+            payload.get("operation_id") != str(item.operation_id)
+            or payload.get("target_fingerprint") != item.target_fingerprint
+            or payload.get("execution_digest") != item.step_up_request_digest
+        ):
+            raise StorageError("APPROVAL_MISMATCH", "审批对应的执行请求与本次操作不一致", 409)
+        return
+    decision = GuardDecisionLog.objects.filter(id=item.approval_request_id).first()
+    if decision is not None:
+        if decision.outcome != "pass" or decision.payload_hash != payload_hash(item_payload):
+            raise StorageError("APPROVAL_MISMATCH", "审批对应的执行请求与本次操作不一致", 409)
+        return
+    raise StorageError("APPROVAL_REQUIRED", "审批记录不存在", 409)
 
 
 def _require_step_up_evidence(item: NodeStorageOperation) -> None:

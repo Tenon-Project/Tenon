@@ -29,6 +29,7 @@ class NotificationRequest:
     channels: tuple[str, ...] | None = None
     dispatch_external_channels: bool = True
     metadata: dict | None = None
+    correlation_key: str = ""
 
 
 @dataclass(frozen=True)

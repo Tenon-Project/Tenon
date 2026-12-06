@@ -9,6 +9,12 @@ from django.http import HttpResponse
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.auth.services.two_factor import verify_two_factor_for_request
 from src.apps.auth.utils.otpUtils import verify_otp_for_request
+from src.apps.core.guard.contracts import (
+    GuardRequired,
+    PreflightResult,
+    ReceiptInvalid,
+)
+from src.apps.core.guard.presentation import preflight_to_dict
 from src.apps.group.commandExecution.models import ClusterExecute, ClusterExecuteResult
 from src.apps.group.commandExecution.services.execute_service import ExecuteService
 from src.apps.group.group_task.utils.group_task_util import is_uuid
@@ -29,6 +35,22 @@ from src.util.permissions import PERM_COMMAND_READ, PERM_COMMAND_EXECUTE
 
 def _request_user(request: HttpRequest):
     return get_user_by_id(get_user_id_from_request(request))
+
+
+def _guard_required_response(exc: GuardRequired) -> HttpResponse:
+    """把 Guard 预检拦截转换为 428 响应。"""
+    result = exc.args[0] if exc.args else None
+    data = (
+        preflight_to_dict(result)
+        if isinstance(result, PreflightResult)
+        else None
+    )
+    return api_fail(
+        message="该操作需要确认或审批",
+        code="GUARD_REQUIRED",
+        http_status=428,
+        data=data,
+    )
 
 
 def _can_access_task(request: HttpRequest, task: ClusterExecute | None) -> bool:
@@ -81,6 +103,10 @@ def createTask(request: HttpRequest) -> HttpResponse:
     req_json = request.validated_data
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
+    guard_receipt = str(request.headers.get("X-Guard-Receipt") or "").strip()
+    guard_async = str(request.headers.get("X-Guard-Async") or "").strip().lower() in {
+        "1", "true", "yes",
+    }
     try:
         task = ExecuteService.create_command_task_for_user(
             user=user,
@@ -89,9 +115,20 @@ def createTask(request: HttpRequest) -> HttpResponse:
             base_path=req_json.get('base_path', ''),
             strategy=req_json.get('strategy', {}),
             source="api",
+            guard_receipt=guard_receipt,
+            guard_async=guard_async,
         )
         task_uuid = str(task.uuid)
-        return api_success(data={"task_uuid": task_uuid, "uuid": task_uuid})
+        data = {
+            "task_uuid": task_uuid,
+            "uuid": task_uuid,
+            "status": task.phase,
+        }
+        return api_success(data=data, http_status=202 if task.phase == "paused" else 200)
+    except GuardRequired as exc:
+        return _guard_required_response(exc)
+    except ReceiptInvalid as exc:
+        return api_fail(message=str(exc), code=exc.code, http_status=400)
     except ValueError as e:
         return api_fail(message=str(e))
     except PermissionError:

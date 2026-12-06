@@ -80,7 +80,7 @@ def test_default_per_process_gpu_adapter_returns_adapter() -> None:
 @pytest.mark.parametrize("operation", GPU_PROCESS_OPERATIONS)
 def test_gateway_dispatches_gpu_process_operations(operation: str) -> None:
     """四个操作必须出现在 v2 网关分发表中，否则插件调用会落到未实现分支。"""
-    source = inspect.getsource(sdk_adapter.PluginCapabilityGateway.call)
+    source = inspect.getsource(sdk_adapter.PluginCapabilityGateway._build_handlers)
     assert operation in source
 
 

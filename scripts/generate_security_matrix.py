@@ -298,22 +298,22 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["图标字体真实请求成功", "只开放依赖字体目录而非整个共享依赖根", "根目录外文件仍拒绝读取", "缺失字体依赖不得回退开放父目录"],
     },
     {
-        "id": "approval.resume_subject_scope",
-        "area": "approval",
-        "surface": "approval continuation and command worker dispatch",
-        "required_permissions": ["approval.review"],
-        "must_cover": ["业务幂等键不进入集群命令队列", "插件不能借用集群命令审批恢复宿主任务", "真实命令只恢复一次", "插件业务回调不挤占宿主恢复批次"],
+        "id": "guard.confirmation_lifecycle",
+        "area": "guard",
+        "surface": "Guard confirmation cancellation, expiry and terminal convergence",
+        "required_permissions": ["guard.center.access"],
+        "must_cover": ["取消确认后不再派发执行", "过期确认由清扫任务收敛并通知业务", "重复取消幂等", "业务对象离开等待态后恢复可调度", "取消/过期终态不可再次执行"],
     },
     {
-        "id": "approval.operating_mode_isolation",
-        "area": "approval",
-        "surface": "approval operating modes (standard, small_team, solo_owner), self-approval boundary and emergency step-up verification",
-        "required_permissions": ["approval.review"],
+        "id": "guard.preset_and_step_up_isolation",
+        "area": "guard",
+        "surface": "Guard presets, self-approval boundary and step-up verification",
+        "required_permissions": ["guard.review", "guard.center.access"],
         "must_cover": [
-            "持久化配置 approval.operating_mode 在 standard/small_team 下严格禁止自审批及无关未分配用户越权查看/通过",
-            "solo_owner 模式下个人本人发起操作免二次审批并写完整创建/批准审计，但仍隔离无关第三方的代审与读取",
-            "solo_owner 模式下已绑定 2FA 账号对 requires_step_up 仍校验验证码，未绑定 2FA 允许本人紧急确认而不阻断，standard/small_team 未绑定仍 fail-closed",
-            "Agent 委派操作（plugin_declared_operation）即使在 solo_owner 下仍保持显式确认门禁",
+            "standard/strict 预设下严格禁止自审批及无关未分配用户越权查看/通过",
+            "personal 预设下本人操作按策略确认并写完整决策审计，同时隔离第三方代审与读取",
+            "需要二次验证的操作在未绑定 2FA 时 fail-closed，已绑定账号校验真实验证码",
+            "管理员不能通过授权 guard.* 获取超管专属的 break_glass/review_degraded/policy.manage",
         ],
     },
     {
@@ -361,9 +361,9 @@ PLUGIN_DEVTOOLS_MATRIX = [
     {
         "id": "plugin_approval.bound_final_user_review",
         "area": "plugin_system_service",
-        "surface": "approval_review decision.read and decision.submit",
-        "required_permissions": ["declared system operation", "approval.review for writes"],
-        "must_cover": ["审批所有者来自可信调用身份", "最终用户与项目资源原请求者精确绑定", "禁止借用审批人和自审批绕过", "保留多人及二次验证策略", "同键并发返回记录重新校验范围与终态", "未知和宽松类型拒绝", "写后失败事务回滚", "分发审计保留最终用户"],
+        "surface": "plugin-owned Guard business approval kind, executor and final result",
+        "required_permissions": ["declared system operation", "plugin.guard.kind"],
+        "must_cover": ["审批类型由插件 manifest 声明且宿主补全命名空间", "审批所有者来自可信调用身份", "最终用户与项目资源原请求者精确绑定", "禁止借用审批人和自审批绕过", "保留多人及二次验证策略", "同键并发返回记录重新校验范围与终态", "未知和宽松类型拒绝", "执行器在插件沙箱内运行并回报最终结果", "分发审计保留最终用户"],
     },
     {
         "id": "plugin_source_archive.commit_metadata",
@@ -1160,6 +1160,18 @@ GROUP_OPERATIONS_MATRIX = [
         ],
     },
     {
+        "id": "command_execution.guard_confirmation",
+        "area": "command_execution",
+        "surface": "POST /api/execute/ and POST /api/execute/actions/{action_id}/execute with X-Guard-Receipt",
+        "required_permissions": ["command.execute", "command.read"],
+        "must_cover": [
+            "无有效 Guard 回执时返回 428，且不创建可执行任务或入队",
+            "回执单次使用，跨用户、篡改 payload 与冷静期未结束均被拒绝",
+            "审批挂起任务落 paused，恢复执行前不得进入 command_dispatch 队列",
+            "并发与幂等路径不得绕过 Guard 预检或重复执行",
+        ],
+    },
+    {
         "id": "group_task.detail_update_scope",
         "area": "group_task",
         "surface": "PUT /api/group-tasks/{task_uuid}",
@@ -1260,7 +1272,7 @@ SYSTEM_MAINTENANCE_MATRIX = [
         "id": "node_system_maintenance.high_risk_governance",
         "area": "node_system_maintenance",
         "surface": "remove/autoremove confirmation and full-update/repair approval",
-        "required_permissions": ["manageNodeSystemMaintenance", "approval.review"],
+        "required_permissions": ["manageNodeSystemMaintenance", "guard.review"],
         "must_cover": ["确认令牌绑定用户和任务", "确认令牌不可重放", "请求者不能自审批", "审批仅恢复绑定任务", "不自动重启", "审计和日志脱敏"],
     },
     {
@@ -1599,7 +1611,7 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             'id': 'plugin.operation_approval_and_background_maintenance',
             'area': 'plugin',
             'surface': 'Plugin-owned operation approvals and worker maintenance leases',
-            'required_permissions': ['plugin.approval.request', 'plugin.approval.read', 'system:node_maintenance:mode.background'],
+            'required_permissions': ['plugin.guard.kind', 'plugin.guard.scope', 'system:node_maintenance:mode.background'],
             'must_cover': ['拒绝替换审批请求者与跨插件读取', '审批幂等键绑定完整参数且禁止后台自动通过', '后台维护拒绝HTTP与最终用户身份', '维护租约按插件和节点隔离并在事务提交后才触发排空', '排空失败或超时不得继续危险动作', '插件禁用后清理其后台维护租约，保留其他插件与用户窗口'],
         },
         {
@@ -1667,6 +1679,27 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             ],
         },
         *collect_plugin_security_matrix(repository_root),
+        {
+            'id': 'guard.receipt_and_grant_boundaries',
+            'area': 'guard',
+            'surface': 'Guard receipts, cooldown and standing grants',
+            'required_permissions': ['guard.center.access'],
+            'must_cover': ['回执重放被拒绝', 'payload 哈希篡改被拒绝', '跨用户使用回执被拒绝', '冷静期未结束提前核销被拒绝', '一次性预授权命中后立即撤销', '预授权范围层级与参数指纹按优先级匹配', '严格预设禁止永久预授权'],
+        },
+        {
+            'id': 'guard.approval_authorization',
+            'area': 'guard',
+            'surface': 'Guard confirmation and team approval authorization',
+            'required_permissions': ['guard.center.access', 'guard.review', 'guard.break_glass'],
+            'must_cover': ['非发起人、候选人或已投票人不能查看审批详情', '非当前阶段候选人不能投票', '转交后原审批人失效且目标必须满足范围可见', '加签只能提高门槛且不能加给发起人', '紧急审批仅超管且需要二次验证', '同一幂等键不能复用于不同 payload', '已处理投票重复提交幂等返回', '无 guard.center.access 读取中心元信息返回 403'],
+        },
+        {
+            'id': 'guard.runtime_settings',
+            'area': 'guard',
+            'surface': 'Guard runtime settings and preset changes',
+            'required_permissions': ['guard.policy.manage'],
+            'must_cover': ['普通用户读取或修改运行期设置返回 403', '未知设置键与越界值拒绝', '预设切换需要二次验证并写审计', '运行期参数落库后配置读取立即生效'],
+        },
     ]
     identifiers = [str(item['id']) for item in matrix]
     if len(identifiers) != len(set(identifiers)):

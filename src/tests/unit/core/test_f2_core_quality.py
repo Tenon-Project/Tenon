@@ -7,51 +7,6 @@ import pytest
 
 
 @pytest.mark.django_db
-def test_approval_create_request_records_redacted_command_metadata(monkeypatch):
-    from src.apps.core.approval.services.approval_service import ApprovalService
-
-    monkeypatch.setattr(
-        "src.apps.core.approval.services.approval_service._write_approval_audit",
-        lambda *args, **kwargs: None,
-    )
-    service = ApprovalService()
-    service.resolver.resolve_reviewer_ids = lambda requester_id: [2]
-
-    data = service.create_request(
-        requester_id=1,
-        subject_type="cluster_command",
-        subject_id="task-1",
-        shell="curl -H 'Authorization: Bearer secret-token' https://example.invalid",
-        pending_context={"group_id": "g-1"},
-    )
-
-    context = json.loads(data["pending_context"])
-    command = context["approval_command"]
-    assert context["group_id"] == "g-1"
-    assert command["sha256"]
-    assert command["length"] > 0
-    assert "secret-token" not in command["preview"]
-    assert "Authorization" in command["preview"]
-
-
-def test_approval_manifest_declares_scheduler_and_audit_specs():
-    from src.apps.core.approval.manifest import MODULE_MANIFEST
-
-    assert {job.job_id for job in MODULE_MANIFEST.scheduler_jobs} == {
-        "approval.resume_approved_requests",
-    }
-    assert {module.id for module in MODULE_MANIFEST.audit_modules} == {
-        "approval.workflow",
-    }
-    action_ids = {action.id for action in MODULE_MANIFEST.audit_actions}
-    assert {
-        "approval.request.create",
-        "approval.request.approve",
-        "approval.request.reject",
-    }.issubset(action_ids)
-
-
-@pytest.mark.django_db
 def test_audit_publisher_degrades_unregistered_action(monkeypatch):
     from src.apps.core.audit import publisher
     from src.apps.core.contracts.audit import AuditRecord

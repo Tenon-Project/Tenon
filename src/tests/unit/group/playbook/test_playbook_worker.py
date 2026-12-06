@@ -1,5 +1,5 @@
 from datetime import timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from django.utils import timezone
@@ -60,7 +60,7 @@ class PlaybookWorkerTests(BaseTestCase):
         runner.assert_not_called()
 
     def test_recovery_requeues_pending_and_only_very_stale_running_runs(self):
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+        from src.apps.core.guard.models import GuardRequest
         from src.apps.group.playbook.models import PlaybookRun
         from src.apps.group.playbook.tasks import recover_stale_playbook_runs
 
@@ -75,12 +75,17 @@ class PlaybookWorkerTests(BaseTestCase):
         PlaybookRun.objects.filter(uuid=fresh_running.uuid).update(started_at=now - timedelta(hours=1))
         PlaybookRun.objects.filter(uuid=blocked.uuid).update(started_at=now - timedelta(days=1))
         PlaybookRun.objects.filter(uuid=approved_blocked.uuid).update(started_at=now - timedelta(days=1))
-        approval = ApprovalRequest.objects.create(
-            subject_type="playbook_run",
-            subject_id=str(approved_blocked.uuid),
-            requester_id=self.admin_user.id,
-            status=ApprovalStatus.APPROVED,
-            execution_task_uuid="00000000-0000-0000-0000-000000000099",
+        guard = GuardRequest.objects.create(
+            kind_id="cluster.playbook.run",
+            requester_kind="user",
+            requester_user_id=self.admin_user.id,
+            risk=3,
+            payload={"run_uuid": str(approved_blocked.uuid)},
+            payload_hash="c" * 64,
+            policy_snapshot={},
+            status="approved",
+            summary="playbook",
+            idempotency_key="playbook-recovery-1",
         )
 
         with patch("src.apps.group.playbook.tasks.enqueue_playbook_run") as enqueue:
@@ -94,7 +99,40 @@ class PlaybookWorkerTests(BaseTestCase):
         self.assertNotIn(str(blocked.uuid), calls)
         self.assertEqual(
             calls[str(approved_blocked.uuid)],
-            {"approval_request_uuid": approval.uuid},
+            {"approval_request_uuid": guard.id},
+        )
+
+    def test_recovery_includes_dispatched_guard_request(self):
+        """审批派发后状态已变 dispatched，恢复扫描仍须补投。"""
+        from src.apps.core.guard.models import GuardRequest
+        from src.apps.group.playbook.models import PlaybookRun
+        from src.apps.group.playbook.tasks import recover_stale_playbook_runs
+
+        run = self._run(status="blocked")
+        now = timezone.now()
+        PlaybookRun.objects.filter(uuid=run.uuid).update(
+            started_at=now - timedelta(days=1),
+        )
+        guard = GuardRequest.objects.create(
+            kind_id="cluster.playbook.run",
+            requester_kind="user",
+            requester_user_id=self.admin_user.id,
+            risk=3,
+            payload={"run_uuid": str(run.uuid)},
+            payload_hash="d" * 64,
+            policy_snapshot={},
+            status="dispatched",
+            summary="playbook",
+            idempotency_key="playbook-recovery-dispatched",
+        )
+
+        with patch("src.apps.group.playbook.tasks.enqueue_playbook_run") as enqueue:
+            count = recover_stale_playbook_runs(now=now)
+
+        self.assertEqual(count, 1)
+        enqueue.assert_called_once_with(
+            run.uuid,
+            approval_request_uuid=guard.id,
         )
 
     def test_builtin_runtime_registers_playbook_queue_handler_and_recovery(self):

@@ -247,6 +247,48 @@ class FederationExecuteAPIView(SerializerAPIView):
             uuid.NAMESPACE_URL,
             f"tenon:federation:{federation.uuid}:{actor.id}:{request_key}",
         ))
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        guard_result = GuardEntry().submit(
+            GuardIntent(
+                kind_id="cluster.federation.execute",
+                payload={
+                    "federation_uuid": str(federation.uuid),
+                    "execution_id": task_id,
+                    "user_id": actor.id,
+                    "shell": binding.shell,
+                    "base_path": binding.base_path,
+                    "strategy": json.loads(binding.strategy_json),
+                    "abort_on_failure": binding.abort_on_failure,
+                    "group_ids": tuple(
+                        federation.members.values_list("group_id", flat=True)
+                    ),
+                },
+                scope=ScopeRef(kind="system", id="cluster_federation"),
+            ),
+            GuardActor(kind=ActorKind.USER, user_id=actor.id),
+            idempotency_key=f"cluster-federation:{task_id}",
+        )
+        if guard_result.outcome is not Outcome.PASS:
+            return Response(
+                {
+                    "code": 202,
+                    "data": {
+                        "status": "awaiting_guard",
+                        "task_id": task_id,
+                        "federation_uuid": str(federation.uuid),
+                    },
+                    "message": "联邦执行等待确认或审批后自动下发",
+                },
+                status=202,
+            )
         scope = _execution_scope(federation, actor, request_fingerprint)
         queued_placeholder = {"status": "queued", "scope": scope}
         existing_result = TaskQueue.get_result(task_id)

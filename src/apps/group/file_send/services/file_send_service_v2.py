@@ -28,13 +28,29 @@ from src.apps.workers.task_queue import TaskQueue
 from src.util.logger import Log
 
 
-def _trigger_hook(hook_name: str, payload: dict) -> dict | None:
-    """触发审批 hook，审批模块不可用时静默跳过。"""
+def _report_guard_terminal(task_uuid: str, task_status: str) -> None:
+    """文件分发终态回报 Guard；仅对实际发起的审批/确认记录生效。"""
     try:
-        from src.apps.core.approval.hooks import trigger_approval_hook
-        return trigger_approval_hook(hook_name, payload)
-    except Exception:
-        return None
+        from src.apps.core.guard.models import GuardConfirmation, GuardRequest
+        from src.apps.core.guard.services.entry import GuardEntry
+
+        key = f"file-deploy:{task_uuid}"
+        row = GuardRequest.objects.filter(
+            kind_id="cluster.file.deploy", idempotency_key=key
+        ).first()
+        if row is None:
+            row = GuardConfirmation.objects.filter(
+                kind_id="cluster.file.deploy", idempotency_key=key
+            ).first()
+        if row is None:
+            return
+        GuardEntry().report_result(
+            str(row.id),
+            ok=task_status in {"completed", "partial"},
+            detail={"task_status": task_status},
+        )
+    except Exception as exc:
+        Log.warning(f"[FileSendV2] 回报 Guard 终态失败 task={task_uuid}: {exc}")
 
 
 def _publish_file_dist_event(event_name: str, payload: dict) -> None:
@@ -145,25 +161,45 @@ class FileSendServiceV2:
                 f"节点数 {len(nodes)} 超过上限 {FileSendServiceV2.MAX_NODES_PER_TASK}"
             )
 
-        # 插件 before hook — 可拦截文件分发
-        hook_result = _trigger_hook("before_file_deploy", {
-            "bundle_name": bundle.name,
-            "group_id": group.id,
-            "node_count": len(nodes),
-        })
-        if hook_result and hook_result.get("action") == "block":
-            raise PermissionError("文件分发被插件拦截")
+        task_uuid = uuid4()
+        node_uuids = tuple(sorted({str(node.uuid) for node in nodes}))
+        from src.apps.core.guard.contracts import (
+            ActorKind,
+            GuardActor,
+            GuardIntent,
+            Outcome,
+            ScopeRef,
+        )
+        from src.apps.core.guard.services.entry import GuardEntry
 
-        # Hook 是插件外部调用，必须在事务外完成；业务写入再由
+        guard_result = GuardEntry().submit(
+            GuardIntent(
+                kind_id="cluster.file.deploy",
+                payload={
+                    "task_uuid": str(task_uuid),
+                    "group_id": group.id,
+                    "bundle_id": str(bundle.uuid),
+                    "node_uuids": node_uuids,
+                    "receive_directory": receive_directory,
+                },
+                scope=ScopeRef(kind="group", id=str(group.id)),
+            ),
+            GuardActor(kind=ActorKind.USER, user_id=creator.id),
+            idempotency_key=f"file-deploy:{task_uuid}",
+        )
+        waiting_guard = guard_result.outcome is not Outcome.PASS
+
+        # Guard 提交是外部调用，必须在业务事务之外完成；业务写入再由
         # 一个独立的原子边界保护。
         with transaction.atomic():
             task = DistributionTaskV2.objects.create(
+                uuid=task_uuid,
                 group=group,
                 bundle=bundle,
                 receive_directory=receive_directory,
                 strategy=strategy or {},
-                status="pending",
-                dispatch_enqueued_at=timezone.now(),
+                status="waiting_guard" if waiting_guard else "pending",
+                dispatch_enqueued_at=None if waiting_guard else timezone.now(),
                 creator=creator,
             )
 
@@ -183,16 +219,16 @@ class FileSendServiceV2:
                 f"集群={group.name}, 节点数={len(nodes)}, 文件数={bundle.file_count}"
             )
 
-            task_uuid = str(task.uuid)
-            FileSendServiceV2.enqueue_dispatch_on_commit(
-                task_uuid,
-                task.dispatch_generation,
-            )
+            if not waiting_guard:
+                FileSendServiceV2.enqueue_dispatch_on_commit(
+                    str(task.uuid),
+                    task.dispatch_generation,
+                )
 
             # 文件分发前插件事件：任务落库后、提交时广播（载荷仅引用字段，
             # 不含文件内容凭证）。
             _before_payload = {
-                "task_uuid": task_uuid,
+                "task_uuid": str(task.uuid),
                 "group_id": group.id,
                 "bundle_name": bundle.name,
                 "node_count": len(nodes),
@@ -820,12 +856,6 @@ class FileSendServiceV2:
 
         task_uuid = str(task.uuid)
         task_status = task.status
-        transaction.on_commit(
-            lambda: _trigger_hook(
-                "on_file_deploy_complete",
-                {"task_uuid": task_uuid, "status": task_status},
-            )
-        )
 
         # 文件分发完成插件事件：终态收敛提交后广播（载荷含节点/文件统计）。
         _complete_payload = {
@@ -837,6 +867,9 @@ class FileSendServiceV2:
         }
         transaction.on_commit(
             lambda: _publish_file_dist_event("file_distribution.complete", _complete_payload)
+        )
+        transaction.on_commit(
+            lambda: _report_guard_terminal(task_uuid, task_status)
         )
 
         Log.info(

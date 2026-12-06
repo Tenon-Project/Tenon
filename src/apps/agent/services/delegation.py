@@ -3,12 +3,12 @@
 背景：插件贡献的工具往往在内部调用宿主的委托型系统服务（例如
 `node_install.repair_command.execute` 要求 `requires_delegation=True`）。
 那类服务不接受"插件自己说已批准"，而是要求 `delegation_id` 指向一条已批准
-的 `plugin_delegated_operation` 审批，且审批里带 hook payload 摘要与
+的 `plugin.delegated.execute` Guard 记录，且记录里带 hook payload 摘要与
 目标插件、系统服务/操作等绑定字段。
 
 Agent 侧有自己的审批（`AgentApproval`），两者原本互不相通，于是插件的
 写操作在真实环境里必然被拒。本模块负责在 Agent 审批通过后补登记一条符合
-插件契约的委托审批，并把绑定注入执行上下文。
+插件契约的 Guard 委托，并把绑定注入执行上下文。
 
 安全要点：
 - 摘要用 SDK 的 `canonical_hook_payload`，对**实际发出的完整 payload**
@@ -18,11 +18,13 @@ Agent 侧有自己的审批（`AgentApproval`），两者原本互不相通，�
   操作）全部取自宿主侧事实，不接受插件自报。
 - 必须声明 system_service / system_operation：委托型服务会逐字段比对，
   留空等于签一条永远匹配不上的委托。
+- 委托通过 `submit_delegation(prior_approved=True)` 登记：Agent 审批已经
+  由宿主完成，一次性预授权只对该精确 payload 生效；Guard 仍是唯一登记与
+  查询入口，旧 ApprovalRequest 不再写入。
 """
 from __future__ import annotations
 
 import hashlib
-import json
 import uuid
 from dataclasses import dataclass
 from typing import Mapping
@@ -102,10 +104,8 @@ def create_delegation(
         用户身份缺失、系统服务未声明或摘要计算失败时抛出——失败关闭，
         不签发无主委托。
     """
-    from django.utils import timezone
-
-    from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus, DangerLevel
     from src.apps.plugin.core.invocation import ApprovedExecutionBinding
+    from src.apps.plugin.guard_delegation import submit_delegation
     from src.plugin_sdk.system.approval_execution import canonical_hook_payload
 
     if not user_id or int(user_id) <= 0:
@@ -128,14 +128,16 @@ def create_delegation(
         raise ValueError(f"插件委托 payload 无法规范化: {error}") from error
 
     subject_id = f"{run_id or 0}:{tool_call_id or 0}"
-    # execution_task_uuid 有唯一约束：LLM 重试同一工具调用、或用户在超时边界
-    # 重试时会命中同一条 subject。用 subject + 随机后缀保证每次签发都是独立
-    # 委托（否则第二次直接撞唯一约束，工具表现为"随机失败"）。
+    # execution_task_uuid 每次签发都独立：LLM 重试同一工具调用、或用户在
+    # 超时边界重试时会命中同一条 subject，共用 uuid 会让第二次签发直接复用
+    # 第一次的一次性委托，工具表现为"随机失败"。
     execution_task_uuid = f"agent:{subject_id}:{uuid.uuid4().hex[:12]}"
-    pending_context = {
+    # registry 比对的是触发方的 caller 标识；Agent 触发 Hook 用的是
+    # `HOST_CALLER_ID`（"system"），这里必须与之一致。
+    binding_context = {
         "schema": DELEGATION_SCHEMA,
         "kind": DELEGATION_SUBJECT_TYPE,
-        "caller_plugin_id": "",
+        "caller_plugin_id": "system",
         "final_user_id": int(user_id),
         "run_id": str(run_id or ""),
         "tool_call_id": str(tool_call_id or ""),
@@ -149,28 +151,22 @@ def create_delegation(
         "requires_step_up": bool(requires_step_up),
         "execution_task_uuid": execution_task_uuid,
     }
-    # Agent 审批已经由宿主完成，这里登记的是"已批准"的委托记录本身。
-    # 审批模型已废除过期语义（core_approval 0003 删除 expires_at），
-    # 委托的一次性消费由 execution_task_uuid 唯一约束与摘要比对保证。
-    approval = ApprovalRequest.objects.create(
-        subject_type=DELEGATION_SUBJECT_TYPE,
-        subject_id=subject_id,
-        status=ApprovalStatus.APPROVED,
-        requester_id=int(user_id),
-        reason="Agent 工具审批已通过，授权插件执行",
-        danger_level=DangerLevel.CRITICAL if requires_step_up else DangerLevel.HIGH,
-        detection_source="agent_tool_approval",
-        pending_context=json.dumps(pending_context, ensure_ascii=False, sort_keys=True),
+    # Agent 审批已经由宿主完成；prior_approved 只发一张精确到该 payload
+    # 的一次性预授权，Guard 仍是委托登记与查询的唯一入口。
+    submission = submit_delegation(
         execution_task_uuid=execution_task_uuid,
-        resolved_at=timezone.now(),
-        required_reviewers=1,
-        self_approval_allowed=True,
+        plugin_id=str(target_plugin_id),
+        hook=str(hook_name),
+        system_service=str(system_service),
+        system_operation=str(system_operation),
+        payload_digest=digest,
+        requester_user_id=int(user_id),
+        binding=binding_context,
         requires_step_up=bool(requires_step_up),
+        prior_approved=True,
     )
     binding = ApprovedExecutionBinding(
-        approval_id=str(approval.pk),
-        # registry 比对的是触发方的 caller 标识；Agent 触发 Hook 用的是
-        # `HOST_CALLER_ID`（"system"），这里必须与之一致。
+        approval_id=submission.guard_id,
         caller_plugin_id="system",
         final_user_id=int(user_id),
         target_plugin_id=str(target_plugin_id),
@@ -184,9 +180,9 @@ def create_delegation(
     Log.info(
         f"[Agent] 插件委托已签发 tool={tool_name} plugin={target_plugin_id} "
         f"operation={operation_id} service={system_service}.{system_operation} "
-        f"approval={approval.pk}"
+        f"guard={submission.guard_id} status={submission.status}"
     )
-    return DelegationIssued(approval_id=str(approval.pk), binding=binding)
+    return DelegationIssued(approval_id=submission.guard_id, binding=binding)
 
 
 __all__ = [

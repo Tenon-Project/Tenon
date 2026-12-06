@@ -162,14 +162,21 @@ def test_other_users_approval_cannot_be_verified(owner: User) -> None:
     assert outcome.denial_code is not None
 
 
+def _session_grants(session_id: int | None):
+    """返回某会话的 Agent 会话级预授权。"""
+    from src.apps.core.guard.models import GuardGrant
+
+    return GuardGrant.objects.filter(
+        kind_id="agent.tool.call",
+        lifetime="session",
+        session_ref=str(session_id or ""),
+        revoked_at__isnull=True,
+    )
+
+
 @pytest.mark.django_db
-def test_remember_approval_records_session_memory(owner: User) -> None:
-    """`remember` 登记会话记忆，供后续同工具同参数免审批。
-
-    用写级风险：系统级操作按设计不登记记忆（见下一条测试）。
-    """
-    from src.apps.agent.services import approval_memory
-
+def test_remember_approval_records_session_grant(owner: User) -> None:
+    """`remember` 登记会话级预授权，供后续同工具同参数免审批。"""
     approval = _make_approval(
         owner, requires_step_up=False, risk_level="write",
         args={"node_uuid": "n-1"},
@@ -181,17 +188,16 @@ def test_remember_approval_records_session_memory(owner: User) -> None:
 
     chat_service._remember_approval(approval.pk)
 
-    tool_call = approval.tool_call
-    assert approval_memory.is_remembered(
-        approval.session_id, tool_call.tool_name, dict(tool_call.args_redacted),
-    ) is True
+    grants = list(_session_grants(approval.session_id))
+    assert len(grants) == 1
+    assert grants[0].grantee_user_id == owner.id
+    assert grants[0].max_risk >= 2
+    assert grants[0].match_fingerprint
 
 
 @pytest.mark.django_db
 def test_remember_approval_skips_system_risk(owner: User) -> None:
-    """系统级操作不登记会话记忆。"""
-    from src.apps.agent.services import approval_memory
-
+    """系统级操作不登记会话预授权。"""
     approval = _make_approval(owner, requires_step_up=True)
     repo.decide_approval(
         approver=owner, approval_id=approval.pk,
@@ -200,20 +206,15 @@ def test_remember_approval_skips_system_risk(owner: User) -> None:
 
     chat_service._remember_approval(approval.pk)
 
-    tool_call = approval.tool_call
-    assert approval_memory.is_remembered(
-        approval.session_id, tool_call.tool_name, dict(tool_call.args_redacted),
-    ) is False
+    assert _session_grants(approval.session_id).count() == 0
 
 
 @pytest.mark.django_db
 def test_remember_only_for_approved(owner: User) -> None:
-    """未批准的审批不登记记忆（拒绝不能变成"下次免问"）。"""
-    from src.apps.agent.services import approval_memory
-
+    """未批准的审批不登记预授权（拒绝不能变成"下次免问"）。"""
     approval = _make_approval(owner, requires_step_up=False)
     # 保持 pending：`_remember_approval` 按 APPROVED 过滤。
 
     chat_service._remember_approval(approval.pk)
 
-    assert approval_memory.list_entries(approval.session_id) == []
+    assert _session_grants(approval.session_id).count() == 0

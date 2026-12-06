@@ -10,7 +10,6 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
 from src.apps.group.playbook.models import PlaybookRun
 from src.apps.workers.task_queue import TaskQueue
 from src.util.logger import Log
@@ -192,25 +191,46 @@ def recover_stale_playbook_runs(*, now=None, limit: int = 100) -> int:
             ).order_by("started_at")[:remaining]
         )
         for run in blocked_runs:
-            approved_request = ApprovalRequest.objects.filter(
-                subject_type="playbook_run",
-                subject_id=str(run.uuid),
-                status=ApprovalStatus.APPROVED,
-            ).order_by("-resolved_at", "-created_at").first()
-            if approved_request is None:
+            from src.apps.core.guard.models import GuardConfirmation, GuardRequest
+
+            approved_guard = GuardRequest.objects.filter(
+                kind_id="cluster.playbook.run",
+                status__in=("approved", "dispatched", "succeeded"),
+                payload__run_uuid=str(run.uuid),
+            ).order_by("-updated_at").first()
+            if approved_guard is not None:
+                try:
+                    enqueue_playbook_run(
+                        run.uuid,
+                        approval_request_uuid=approved_guard.id,
+                    )
+                except Exception as exc:
+                    Log.warning(
+                        f"Playbook Guard 审批恢复补投失败: run={run.uuid} "
+                        f"error={type(exc).__name__}"
+                    )
+                    continue
+                enqueued += 1
                 continue
-            try:
-                enqueue_playbook_run(
-                    run.uuid,
-                    approval_request_uuid=approved_request.uuid,
-                )
-            except Exception as exc:
-                Log.warning(
-                    f"Playbook 审批恢复补投失败: run={run.uuid} "
-                    f"error={type(exc).__name__}"
-                )
+            approved_confirmation = GuardConfirmation.objects.filter(
+                kind_id="cluster.playbook.run",
+                status__in=("confirmed", "dispatched", "succeeded"),
+                payload__run_uuid=str(run.uuid),
+            ).order_by("-updated_at").first()
+            if approved_confirmation is not None:
+                try:
+                    enqueue_playbook_run(
+                        run.uuid,
+                        approval_request_uuid=approved_confirmation.id,
+                    )
+                except Exception as exc:
+                    Log.warning(
+                        f"Playbook Guard 确认恢复补投失败: run={run.uuid} "
+                        f"error={type(exc).__name__}"
+                    )
+                    continue
+                enqueued += 1
                 continue
-            enqueued += 1
     return enqueued
 
 

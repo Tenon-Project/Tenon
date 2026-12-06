@@ -13,6 +13,18 @@ from src.apps.core.audit.actions import write_registered_audit
 from src.apps.core.authz.service import default_authorization_service as authz
 from src.apps.core.contracts.events import DomainEvent
 from src.apps.core.events.bus import default_event_bus
+from src.apps.core.guard.contracts import (
+    ActorKind,
+    GuardActor,
+    GuardDenied,
+    GuardIntent,
+    GuardReceipt,
+    GuardRequired,
+    Outcome,
+    PreflightResult,
+    ScopeRef,
+)
+from src.apps.core.guard.services.entry import GuardEntry
 from src.apps.group.commandExecution.models import ClusterExecute, ClusterExecuteResult
 from src.apps.group.events import ClusterEventTypes
 from src.apps.group.manager.services.group_resolver import group_resolver
@@ -24,19 +36,72 @@ from src.util.permissions import PERM_CLUSTER_COMMAND_EXECUTE, PERM_NODE_TERMINA
 from src.util.shell_safety import validate_cluster_shell_command, shell_fingerprint
 
 
-def trigger_approval_hook(payload: dict) -> dict | None:
-    """触发审批门控 Hook。
+GUARD_KIND_CLUSTER_COMMAND = "cluster.command.execute"
 
-    替代原插件审批 Hook 调用。
-    审批已迁入核心 apps/core/approval/，直接调用 hooks 模块。
+
+def _guard_actor(user, source: str) -> GuardActor:
+    """按调用来源构造 Guard 发起者。
+
+    Agent 与 MCP 发起的集群命令按自动化身份计入风险上调；其余入口以
+    最终用户身份评估。
     """
+    actor_kind = ActorKind.AGENT if source in {"agent", "mcp"} else ActorKind.USER
+    return GuardActor(kind=actor_kind, user_id=int(user.id))
+
+
+def build_command_guard_payload(
+    *,
+    shell: str,
+    group_id: int,
+    node_uuids: list[str] | tuple[str, ...],
+    source: str,
+) -> dict[str, object]:
+    """构造集群命令的 Guard payload（节点顺序稳定）。"""
+    return {
+        "shell": str(shell),
+        "group_id": int(group_id),
+        "node_uuids": tuple(sorted({str(item) for item in node_uuids})),
+        "source": str(source),
+    }
+
+
+def preflight_command(
+    *,
+    user,
+    payload: dict[str, object],
+    source: str,
+) -> PreflightResult:
+    """对集群命令执行 Guard 预检（不消费回执）。"""
+    return GuardEntry().preflight(
+        GuardIntent(
+            kind_id=GUARD_KIND_CLUSTER_COMMAND,
+            payload=payload,
+            scope=ScopeRef(kind="group", id=str(payload["group_id"])),
+        ),
+        _guard_actor(user, source),
+    )
+
+
+def consume_command_guard_receipt(
+    *,
+    user,
+    payload: dict[str, object],
+    receipt_token: str,
+) -> GuardReceipt:
+    """核销集群命令回执，并把确认记录收敛为已执行。"""
+    receipt = GuardEntry().consume_receipt(
+        receipt_token,
+        kind_id=GUARD_KIND_CLUSTER_COMMAND,
+        payload=payload,
+        user_id=int(user.id),
+    )
     try:
-        from src.apps.core.approval.hooks import check_approval_required
-        return check_approval_required(payload)
-    except (ValueError, PermissionError):
-        raise
-    except Exception:
-        return None
+        GuardEntry().report_result(receipt.guard_id, ok=True, detail={})
+    except GuardDenied:
+        # PASS 决策日志不是确认/审批记录，无需回报结果。
+        pass
+    return receipt
+
 
 config: Callable[[], Config] = apps.get_app_config('setting').get_config
 
@@ -99,6 +164,10 @@ def validate_strategy(raw: dict) -> dict:
 
 class ExecuteService:
 
+    # 供集群动作等调用方在业务事务之外执行 Guard 预检，避免确认挑战被回滚。
+    preflight_command = staticmethod(preflight_command)
+    build_command_guard_payload = staticmethod(build_command_guard_payload)
+
     @staticmethod
     def create_command_task_for_user(
         *,
@@ -113,12 +182,14 @@ class ExecuteService:
         task_uuid: _uuid.UUID | None = None,
         action_request_fingerprint: str = "",
         enqueue_task: bool = True,
+        guard_receipt: str = "",
+        guard_async: bool = False,
     ) -> ClusterExecute:
         """为当前用户创建集群命令执行任务。
 
         所有集群命令执行入口（REST API、shell.run 集群动作等）均应通过本方法，
-        以统一安全门控：禁用命令检查、执行策略校验、审批门控、任务队列、审计
-        与领域事件发布。
+        以统一安全门控：禁用命令检查、执行策略校验、Guard 预检/回执、任务队列、
+        审计与领域事件发布。
 
         Args:
             user: 当前请求用户，必填，用于鉴权与审计。
@@ -127,18 +198,26 @@ class ExecuteService:
             base_path: 执行目录，可为空。
             strategy: 执行策略（batch_size、canary_count 等），会被 ``validate_strategy`` 校验。
             source: 调用来源标识（如 ``api``、``cluster_action``）。
-            request_id: 可选的请求 ID，用于审批追踪。
+            request_id: 可选的请求 ID，用于审计追踪。
             requested_node_uuids: 可选的目标节点 UUID 子集。提供时会做以下处理：
                 1. IDOR 防护：校验这些节点必须属于目标节点组，否则抛出 ``ValueError``；
                 2. 将子集写入 ``task.target_node_uuids``，分发 worker 会据此收敛执行范围，
                    避免回退为整组执行而越权扩大目标面。
+            task_uuid: 可选的任务 UUID；回执重放与幂等路径需要保持同一 UUID。
+            action_request_fingerprint: 集群动作规范化请求指纹。
+            enqueue_task: 是否在创建后立即入队执行。
+            guard_receipt: 交互式 Guard 回执；提供时直接核销，不再预检。
+            guard_async: 无回执时是否走异步 Guard 提交；审批/离线确认挂起时
+                任务以 ``paused`` 落库，由 Guard executor 恢复。
 
         Returns:
-            已创建的 ``ClusterExecute`` 任务实例。
+            已创建的 ``ClusterExecute`` 任务实例；审批或确认挂起时 ``phase`` 为
+            ``paused``。
 
         Raises:
             ValueError: 参数缺失、节点组不存在、禁用命令、或请求节点不属于目标组。
-            PermissionError: 命令被审批系统拦截或用户无权访问目标节点组。
+            GuardRequired: 交互式预检要求确认，调用方应返回 428 并携带预检详情。
+            PermissionError: 用户无权访问目标节点组。
         """
         if not group_id or not shell:
             raise ValueError("参数不完整")
@@ -170,7 +249,49 @@ class ExecuteService:
 
         validated_strategy = validate_strategy(strategy or {})
 
+        # 审批/事件使用最终目标节点列表：有子集取子集，否则取整组
+        node_uuids = target_uuids or [str(n.uuid) for n in selection.nodes]
+        resolved_task_uuid = task_uuid if task_uuid is not None else _uuid.uuid4()
+        guard_payload = build_command_guard_payload(
+            shell=shell,
+            group_id=group.id,
+            node_uuids=node_uuids,
+            source=source,
+        )
+        paused_for_guard = False
+        if guard_receipt:
+            consume_command_guard_receipt(
+                user=user,
+                payload=guard_payload,
+                receipt_token=guard_receipt,
+            )
+        elif guard_async:
+            submit_result = GuardEntry().submit(
+                GuardIntent(
+                    kind_id=GUARD_KIND_CLUSTER_COMMAND,
+                    payload={**guard_payload, "task_uuid": str(resolved_task_uuid)},
+                    scope=ScopeRef(kind="group", id=str(group.id)),
+                ),
+                _guard_actor(user, source),
+                idempotency_key=f"cluster-command:{resolved_task_uuid}",
+            )
+            paused_for_guard = submit_result.outcome is not Outcome.PASS
+        else:
+            preflight = preflight_command(
+                user=user,
+                payload=guard_payload,
+                source=source,
+            )
+            if preflight.outcome is not Outcome.PASS or preflight.receipt is None:
+                raise GuardRequired(preflight)
+            consume_command_guard_receipt(
+                user=user,
+                payload=guard_payload,
+                receipt_token=preflight.receipt.token,
+            )
+
         create_kwargs = {
+            "uuid": resolved_task_uuid,
             "group": group,
             "user": user,
             "base_path": base_path,
@@ -178,9 +299,8 @@ class ExecuteService:
             "strategy": validated_strategy,
             "target_node_uuids": target_uuids,
             "action_request_fingerprint": action_request_fingerprint,
+            "phase": "paused" if paused_for_guard else "pending",
         }
-        if task_uuid is not None:
-            create_kwargs["uuid"] = task_uuid
         task = ClusterExecute.objects.create(
             **create_kwargs,
         )
@@ -207,57 +327,22 @@ class ExecuteService:
         )
 
         hook_request_id = request_id or str(_uuid.uuid4())
-
-        # 审批/事件使用最终目标节点列表：有子集取子集，否则取整组
-        node_uuids = target_uuids or [str(n.uuid) for n in selection.nodes]
-        approval_payload = {
-            "shell": shell,
-            "user_id": user.id,
-            "requester_id": user.id,
-            "group_id": group.id,
-            "request_id": hook_request_id,
-            "subject_id": str(task.uuid),
-            "execution_task_uuid": str(task.uuid),
-            "strategy": validated_strategy,
-            "node_uuids": node_uuids,
-            "source": source,
-            "pending_context": {
-                "request_id": hook_request_id,
-                "task_uuid": str(task.uuid),
-                "shell": shell,
-                "group_id": group.id,
-                "strategy": validated_strategy,
-                "node_uuids": node_uuids,
-                "source": source,
-            },
-        }
-        approval_result = trigger_approval_hook(approval_payload)
-        if approval_result and (
-            approval_result.get("action") == "block"
-            or approval_result.get("requires_approval") is True
-            or approval_result.get("approved") is False
-        ):
-            # 审批门控拦截：任务行保留但落 ``paused``（不再留 pending）。
+        if paused_for_guard:
+            # 等待 Guard 确认/审批：任务行落 ``paused`` 留痕，绝不入执行队列。
             # 留下 pending 会让 ``command_execution.recover_stale`` 把"等待审批"
-            # 误判为孤儿补投，危险命令将在未审批状态下被整组执行；``retry_failed_command_task``
-            # 的拦截路径同属"门控失败的行不得留派发位"口径（拦截一律落
-            # ``paused`` 留痕待恢复/拒绝收敛），差别仅在于审批通过后还需恢复执行。
-            task.phase = "paused"
-            task.save(update_fields=["phase"])
+            # 误判为孤儿补投，危险命令将在未审批状态下被整组执行；
+            # 审批通过后由 ``ClusterCommandGuard.execute`` 原子恢复为 pending。
             transaction.on_commit(
                 lambda: write_registered_audit(
                     action_id="command_execution.executor.await_approval",
                     actor=user.id,
-                    content=f"命令待审批执行: {task.uuid}",
+                    content=f"命令待 Guard 确认/审批执行: {task.uuid}",
                     payload={"task_uuid": str(task.uuid), "source": source,
                              "request_id": hook_request_id},
                 )
             )
-            raise PermissionError(
-                approval_result.get("message") or approval_result.get("msg") or "命令被审批系统拦截"
-            )
 
-        if enqueue_task:
+        if enqueue_task and not paused_for_guard:
             transaction.on_commit(
                 lambda: TaskQueue.enqueue(
                     queue="command_dispatch",
@@ -400,19 +485,24 @@ class ExecuteService:
         *,
         task_uuid: str,
         user,
+        guard_receipt: str = "",
+        guard_async: bool = False,
     ) -> ClusterExecute | None:
         """重试失败节点：为原任务中所有 status_code!=0 的节点创建新子任务。
 
         Args:
             task_uuid: 原始任务的 UUID
             user: 当前请求用户（必填，用于鉴权和审计）
+            guard_receipt: 已获得的 Guard 放行回执。
+            guard_async: 是否走异步 Guard 提交（审批/确认挂起时任务落 paused）。
 
         Returns:
             新创建的 ClusterExecute 实例；如果没有失败节点则返回 None。
 
         Raises:
             ValueError: 任务不存在
-            PermissionError: 审批门控拦截，或同原任务已存在进行中的重试任务
+            GuardRequired: 交互式预检要求确认。
+            PermissionError: 同原任务已存在进行中的重试任务
         """
         original = ClusterExecute.objects.filter(uuid=task_uuid).select_related("group").first()
         if not original:
@@ -460,9 +550,49 @@ class ExecuteService:
         # 把执行范围与溯源写入 ``target_node_uuids`` / ``retry_of``（空列表
         # = 整组，非空 = 失败子集）。分发侧（group_command_util）据此把执行
         # 面收敛为失败子集，而不是回退整组；``retry_of`` 既供并发守卫（见上）
-        # 也供失败节点定位。均须在审批闸门之前持久化——拦截落 paused 后，
-        # on_approval_granted 恢复执行时 worker 仍能从该行读到收敛范围。
+        # 也供失败节点定位。Guard 放行后才落库；挂起时直接以 paused 留痕。
+        node_uuids = [str(n.uuid) for n in selection.nodes]
+        resolved_task_uuid = _uuid.uuid4()
+        guard_payload = build_command_guard_payload(
+            shell=original.shell,
+            group_id=group.id,
+            node_uuids=node_uuids,
+            source="retry",
+        )
+        paused_for_guard = False
+        if guard_receipt:
+            consume_command_guard_receipt(
+                user=user,
+                payload=guard_payload,
+                receipt_token=guard_receipt,
+            )
+        elif guard_async:
+            submit_result = GuardEntry().submit(
+                GuardIntent(
+                    kind_id=GUARD_KIND_CLUSTER_COMMAND,
+                    payload={**guard_payload, "task_uuid": str(resolved_task_uuid)},
+                    scope=ScopeRef(kind="group", id=str(group.id)),
+                ),
+                _guard_actor(user, "retry"),
+                idempotency_key=f"cluster-command:{resolved_task_uuid}",
+            )
+            paused_for_guard = submit_result.outcome is not Outcome.PASS
+        else:
+            preflight = preflight_command(
+                user=user,
+                payload=guard_payload,
+                source="retry",
+            )
+            if preflight.outcome is not Outcome.PASS or preflight.receipt is None:
+                raise GuardRequired(preflight)
+            consume_command_guard_receipt(
+                user=user,
+                payload=guard_payload,
+                receipt_token=preflight.receipt.token,
+            )
+
         new_task = ClusterExecute.objects.create(
+            uuid=resolved_task_uuid,
             group=group,
             user=user,
             base_path=original.base_path,
@@ -470,12 +600,12 @@ class ExecuteService:
             strategy=original.strategy,
             target_node_uuids=authorized_retry_uuids,
             retry_of=original.uuid,
+            phase="paused" if paused_for_guard else "pending",
         )
 
-        # 命令提交事件：与 create 路径同构，在 create 落库后（审批闸门之前）
-        # on_commit 发布——任务提交即算提交，审批拦截后由后续恢复/拒绝事件
-        # 收敛。shell 属敏感内容，不入载荷（口径与 create 一致，只带
-        # task/group/user/source 指纹）。
+        # 命令提交事件：与 create 路径同构，在 create 落库后（Guard 闸门之后）
+        # on_commit 发布。shell 属敏感内容，不入载荷（口径与 create 一致，
+        # 只带 task/group/user/source 指纹）。
         _retry_submit_payload = {
             "task_uuid": str(new_task.uuid),
             "group_id": group.id,
@@ -495,62 +625,25 @@ class ExecuteService:
         )
 
         hook_request_id = str(_uuid.uuid4())
-        node_uuids = [str(n.uuid) for n in selection.nodes]
-        approval_payload = {
-            "shell": original.shell,
-            "user_id": user.id,
-            "requester_id": user.id,
-            "group_id": group.id,
-            "request_id": hook_request_id,
-            "subject_id": str(new_task.uuid),
-            "execution_task_uuid": str(new_task.uuid),
-            "strategy": original.strategy,
-            "node_uuids": node_uuids,
-            "source": "retry",
-            "pending_context": {
-                "request_id": hook_request_id,
-                "task_uuid": str(new_task.uuid),
-                "shell": original.shell,
-                "group_id": group.id,
-                "strategy": original.strategy,
-                "node_uuids": node_uuids,
-                "source": "retry",
-            },
-        }
-        approval_result = trigger_approval_hook(approval_payload)
-        if approval_result and (
-            approval_result.get("action") == "block"
-            or approval_result.get("requires_approval") is True
-            or approval_result.get("approved") is False
-        ):
-            # 重试走"先落库后闸门"：拦截时把已持久化的任务行原子落
-            # ``paused``（而非删行），口径与 create 路径一致——审批通过后由
-            # on_approval_granted 恢复执行，审批拒绝时由 on_approval_denied 收敛。
-            updated = ClusterExecute.objects.filter(
-                uuid=new_task.uuid, phase="pending",
-            ).update(phase="paused")
-            if updated:
-                transaction.on_commit(
-                    lambda: write_registered_audit(
-                        action_id="command_execution.executor.await_approval",
-                        actor=user.id,
-                        content=f"命令待审批执行(重试): {new_task.uuid}",
-                        payload={"task_uuid": str(new_task.uuid),
-                                 "source": "retry", "request_id": hook_request_id},
-                    )
+        if paused_for_guard:
+            transaction.on_commit(
+                lambda: write_registered_audit(
+                    action_id="command_execution.executor.await_approval",
+                    actor=user.id,
+                    content=f"命令待 Guard 确认/审批执行(重试): {new_task.uuid}",
+                    payload={"task_uuid": str(new_task.uuid),
+                             "source": "retry", "request_id": hook_request_id},
                 )
-            raise PermissionError(
-                approval_result.get("message") or approval_result.get("msg") or "命令被审批系统拦截"
             )
-
-        transaction.on_commit(
-            lambda: TaskQueue.enqueue(
-                queue="command_dispatch",
-                task_type="command.execute",
-                payload={"task_uuid": str(new_task.uuid)},
-                idempotency_key=f"command:{new_task.uuid}",
+        else:
+            transaction.on_commit(
+                lambda: TaskQueue.enqueue(
+                    queue="command_dispatch",
+                    task_type="command.execute",
+                    payload={"task_uuid": str(new_task.uuid)},
+                    idempotency_key=f"command:{new_task.uuid}",
+                )
             )
-        )
 
         # 命令提交事件已在 create 落库后（审批闸门之前）on_commit 发布，见上。
         write_registered_audit(

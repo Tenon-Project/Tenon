@@ -621,6 +621,15 @@ class GroupUtilTests(BaseTestCase):
     def setUp(self):
         super().setUp()
         _reset_groups_for_test()
+        from src.apps.core.guard.models import GuardGrant
+
+        GuardGrant.objects.create(
+            kind_id="cluster.federation.execute",
+            grantee_user_id=self.admin_user.id,
+            lifetime="forever",
+            max_risk=4,
+            issued_by=self.admin_user.id,
+        )
 
     def test_group_util_get_node_list(self):
         from src.apps.group.manager.utils.groupUtil import GroupUtil

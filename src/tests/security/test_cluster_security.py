@@ -5,19 +5,16 @@
 - 命令注入：模板参数、变量替换
 - 路径穿越：文件分发目标目录
 - 权限提升：受限节点绕过
-- 审批绕过：模式篡改
 - 插件沙箱：权限声明校验
 """
 from __future__ import annotations
 
 import uuid
 import asyncio
-import importlib
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase, TestCase
-from django.utils import timezone
+from django.test import SimpleTestCase
 
 from src.apps.group.commandExecution.services.dispatcher import _resolve_shell_variables, SHELL_VARIABLES
 from src.apps.group.playbook.services.template_service import render_template, validate_params
@@ -526,9 +523,9 @@ class CacheKeySecurityTest(SimpleTestCase):
 
     def test_all_keys_have_ttl(self):
         """所有缓存键必须有 TTL（版本/代次键 TTL=0 表示永不过期，属合法设计）"""
-        # 无 TTL 长存键：版本号与代次（epoch）语义——值本身极小，且
+        # 无 TTL 长存键：版本号与代次（epoch/uvar）语义——值本身极小，且
         # "丢失即回退到初值"是安全行为（旧代键自然过期），不需 TTL。
-        no_ttl_markers = ("version", "epoch")
+        no_ttl_markers = ("version", "epoch", "uvar")
         for spec in CACHE_KEY_SPECS:
             self.assertTrue(len(spec) >= 3, f"缓存键 {spec[0]} 缺少 TTL")
             if any(marker in spec[0] for marker in no_ttl_markers):
@@ -560,240 +557,6 @@ class PluginPermissionSecurityTest(SimpleTestCase):
         ]
         for perm in required:
             self.assertIn(perm, VALID_PERMISSIONS, f"缺少权限: {perm}")
-
-
-class ApprovalCoreSecurityTest(TestCase):
-    """审批核心安全测试"""
-
-    def test_core_approval_modules_import(self):
-        """审批工作流已迁入核心模块，关键模块必须可导入。"""
-        for module_name in (
-            'src.apps.core.approval.services.approval_service',
-            'src.apps.core.approval.views',
-            'src.apps.core.approval.hooks',
-            'src.apps.core.approval.services.rule_assessor',
-        ):
-            self.assertIsNotNone(importlib.import_module(module_name))
-
-    def test_approval_manifest_backend_handler_path_resolves(self):
-        """审批模块 manifest 必须声明核心路由和权限。"""
-        from src.apps.core.approval.manifest import MODULE_MANIFEST
-
-        self.assertEqual(MODULE_MANIFEST.module_id, 'approval')
-        self.assertIn('approval.review', {item.code for item in MODULE_MANIFEST.permissions})
-
-    def test_approval_is_not_trusted_builtin_plugin(self):
-        """审批工作流已迁入核心模块，不应再依赖插件沙箱豁免。"""
-        from src.apps.plugin.core.runtime_profiles import trusted_builtin_plugin_ids
-        self.assertNotIn('approval-core', trusted_builtin_plugin_ids())
-
-    def test_required_reviewer_shortage_fails_closed(self):
-        """审批人数不足时必须拒绝创建，而不是降低 required_reviewers。"""
-        from src.apps.core.approval.models import ApprovalRequest
-        from src.apps.core.approval.services.approval_service import ApprovalService
-
-        svc = ApprovalService()
-        svc.resolver.resolve_reviewer_ids = lambda requester_id: [2]
-
-        with self.assertRaisesRegex(ValueError, '审批人数不足'):
-            svc.create_request(
-                requester_id=1,
-                subject_type='cluster_command',
-                subject_id='task-1',
-                required_reviewers=2,
-            )
-        self.assertFalse(ApprovalRequest.objects.exists())
-
-    def test_unauthorized_reviewer_cannot_approve(self):
-        """不在审批人列表内的用户不能通过审批。"""
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalReviewer
-        from src.apps.core.approval.services.approval_service import ApprovalService
-
-        request = ApprovalRequest.objects.create(
-            subject_type='cluster_command',
-            subject_id='task-1',
-            requester_id=1,
-        )
-        reviewer = ApprovalReviewer.objects.create(request=request, reviewer_id=2)
-
-        with self.assertRaises(PermissionError):
-            ApprovalService().approve(str(request.uuid), reviewer_id=99)
-        reviewer.refresh_from_db()
-        self.assertIsNone(reviewer.approved)
-
-    def test_approval_grant_hook_uses_request_uuid(self):
-        """审批通过恢复执行时必须传 request_uuid，不得传不可用字段。"""
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalReviewer, ApprovalStatus
-        from src.apps.core.approval.services.approval_service import ApprovalService
-
-        request = ApprovalRequest.objects.create(
-            subject_type='cluster_command',
-            subject_id='task-1',
-            requester_id=1,
-        )
-        ApprovalReviewer.objects.create(request=request, reviewer_id=2)
-
-        hook_handlers = importlib.import_module('src.apps.core.approval.hooks')
-        with patch.object(hook_handlers, 'on_approval_granted') as hook:
-            with self.captureOnCommitCallbacks(execute=True):
-                result = ApprovalService().approve(str(request.uuid), reviewer_id=2)
-
-        self.assertEqual(result['status'], ApprovalStatus.APPROVED)
-        hook.assert_called_once_with({'request_uuid': str(request.uuid)})
-
-    def test_approval_resume_requeues_existing_command_task(self):
-        """审批恢复对真实 paused 命令任务：原子回落 pending 后重新入队。
-
-        P0-1 回归：恢复必须先 ``paused→pending`` 再入队（worker claim
-        守卫只认领 pending），非 paused 任务不得入队（幂等防重放）。
-        """
-        from src.apps.group.commandExecution.models import ClusterExecute
-        from src.apps.group.manager.models import Node_Group
-        from src.apps.user_manager.models import User
-
-        hook_handlers = importlib.import_module('src.apps.core.approval.hooks')
-        owner = User.objects.create(
-            userName='resume-owner', password='d' * 32,
-            passwordSalt='resume-salt',
-        )
-        group = Node_Group.objects.create(
-            name='resume-group', leader=owner,
-        )
-        paused_task = ClusterExecute.objects.create(
-            group=group, user=owner, shell='echo resume', phase='paused',
-        )
-        running_task = ClusterExecute.objects.create(
-            group=group, user=owner, shell='echo running', phase='running',
-        )
-
-        with patch('src.apps.workers.task_queue.TaskQueue.enqueue') as enqueue:
-            hook_handlers._resume_execution(str(paused_task.uuid), {'task_uuid': str(paused_task.uuid)})
-
-        paused_task.refresh_from_db()
-        running_task.refresh_from_db()
-        self.assertEqual(paused_task.phase, 'pending')
-        self.assertIsNone(paused_task.started_at)
-        self.assertIsNone(paused_task.completed_at)
-        self.assertEqual(running_task.phase, 'running')
-        enqueue.assert_called_once_with(
-            queue='command_dispatch',
-            task_type='command.execute',
-            payload={'task_uuid': str(paused_task.uuid)},
-            idempotency_key=f'command:{paused_task.uuid}',
-        )
-
-    def test_approval_resume_is_idempotent_for_non_paused_task(self):
-        """已离开 paused 的任务（幂等重放/已进入执行面）恢复不再入队。"""
-        import uuid as _uuid
-        from src.apps.group.commandExecution.models import ClusterExecute
-        from src.apps.group.manager.models import Node_Group
-        from src.apps.user_manager.models import User
-
-        hook_handlers = importlib.import_module('src.apps.core.approval.hooks')
-        owner = User.objects.create(
-            userName='resume-idem', password='e' * 32,
-            passwordSalt='resume-idem-salt',
-        )
-        group = Node_Group.objects.create(name='resume-idem-group', leader=owner)
-        # 未落库的 execution_task_uuid（重放/历史残留）：不得入队，也不报错
-        phantom = str(_uuid.uuid4())
-        with patch('src.apps.workers.task_queue.TaskQueue.enqueue') as enqueue:
-            hook_handlers._resume_execution(phantom, {'task_uuid': phantom})
-        enqueue.assert_not_called()
-
-        # 已进入执行面（started_at 已写）的任务：started_at isnull 守卫不命中
-        running_task = ClusterExecute.objects.create(
-            group=group, user=owner, shell='echo started',
-            phase='paused', started_at=timezone.now(),
-        )
-        with patch('src.apps.workers.task_queue.TaskQueue.enqueue') as enqueue:
-            hook_handlers._resume_execution(str(running_task.uuid), {'task_uuid': str(running_task.uuid)})
-        running_task.refresh_from_db()
-        self.assertEqual(running_task.phase, 'paused')
-        enqueue.assert_not_called()
-
-    def test_approval_denied_converges_cluster_command_to_failed(self):
-        """审批拒绝把门控拦截落 paused 的集群命令原子收敛为 failed。"""
-        from src.apps.core.approval.models import ApprovalRequest
-        from src.apps.group.commandExecution.models import ClusterExecute
-        from src.apps.group.manager.models import Node_Group
-        from src.apps.user_manager.models import User
-
-        hook_handlers = importlib.import_module('src.apps.core.approval.hooks')
-        owner = User.objects.create(
-            userName='denied-owner', password='f' * 32,
-            passwordSalt='denied-salt',
-        )
-        group = Node_Group.objects.create(name='denied-group', leader=owner)
-        paused_task = ClusterExecute.objects.create(
-            group=group, user=owner, shell='dangerous cmd', phase='paused',
-        )
-        request = ApprovalRequest.objects.create(
-            subject_type='cluster_command',
-            subject_id=str(paused_task.uuid),
-            requester_id=owner.id,
-            execution_task_uuid=str(paused_task.uuid),
-        )
-
-        result = hook_handlers._on_approval_denied_by_subject(request, 'rejected')
-
-        paused_task.refresh_from_db()
-        self.assertEqual(result['success'], True)
-        self.assertEqual(paused_task.phase, 'failed')
-        self.assertEqual(paused_task.abort_reason, 'rejected')
-        self.assertIsNotNone(paused_task.completed_at)
-
-    def test_approval_denied_converge_is_idempotent_and_scope_guarded(self):
-        """拒绝收敛幂等且仅作用于 paused + 未进入执行面的任务。"""
-        from src.apps.core.approval.models import ApprovalRequest
-        from src.apps.group.commandExecution.models import ClusterExecute
-        from src.apps.group.manager.models import Node_Group
-        from src.apps.user_manager.models import User
-
-        hook_handlers = importlib.import_module('src.apps.core.approval.hooks')
-        owner = User.objects.create(
-            userName='denied-idem', password='1' * 32,
-            passwordSalt='denied-idem-salt',
-        )
-        group = Node_Group.objects.create(name='denied-idem-group', leader=owner)
-        paused_task = ClusterExecute.objects.create(
-            group=group, user=owner, shell='x', phase='paused',
-        )
-        request = ApprovalRequest.objects.create(
-            subject_type='cluster_command',
-            subject_id=str(paused_task.uuid),
-            requester_id=owner.id,
-            execution_task_uuid=str(paused_task.uuid),
-        )
-        first = hook_handlers._on_approval_denied_by_subject(request, 'rejected')
-        second = hook_handlers._on_approval_denied_by_subject(request, 'rejected')
-        self.assertEqual(first['success'], True)
-        self.assertEqual(second['success'], True)
-        paused_task.refresh_from_db()
-        self.assertEqual(paused_task.phase, 'failed')
-
-        # 已进入执行面的（started_at 非空）不在收敛范围：由 recover_stale 按阈值处置
-        running_task = ClusterExecute.objects.create(
-            group=group, user=owner, shell='y', phase='paused',
-            started_at=timezone.now(),
-        )
-        running_request = ApprovalRequest.objects.create(
-            subject_type='cluster_command',
-            subject_id=str(running_task.uuid),
-            requester_id=owner.id,
-            execution_task_uuid=str(running_task.uuid),
-        )
-        running_result = hook_handlers._on_approval_denied_by_subject(running_request, 'rejected')
-        running_task.refresh_from_db()
-        self.assertEqual(running_result['success'], True)
-        self.assertEqual(running_task.phase, 'paused')
-
-    def test_approval_ai_assess_worker_handler_registered(self):
-        """AI 审批任务必须有 worker handler，不能只入队无人消费。"""
-        import src.apps.workers.handlers  # noqa: F401
-        from src.apps.workers.task_queue import get_handler
-
-        self.assertTrue(callable(get_handler('ai_assess')))
 
 
 class IDORSecurityTest(SimpleTestCase):
@@ -891,9 +654,6 @@ class FederationDispatcherPolicyTest(SimpleTestCase):
         dispatcher._create_task = fake_create_task
 
         with patch(
-            "src.apps.group.commandExecution.services.federation_dispatcher._trigger_hook",
-            return_value=None,
-        ), patch(
             "src.apps.group.commandExecution.services.federation_dispatcher.write_registered_audit",
             return_value=None,
         ), patch(

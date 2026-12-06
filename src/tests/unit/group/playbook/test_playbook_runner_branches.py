@@ -92,12 +92,11 @@ def _sta(fn, **kw):
 STA = "src.apps.group.playbook.services.playbook_runner.sync_to_async"
 FILTER = "src.apps.group.playbook.services.playbook_runner.PlaybookStep.objects.filter"
 CREATE_STEP_RUN = "src.apps.group.playbook.services.playbook_runner.PlaybookRunStep.objects.create"
-HOOK = "src.apps.group.playbook.services.playbook_runner._trigger_hook"
+AUTHORIZE = "src.apps.group.playbook.services.playbook_runner.PlaybookRunner._authorize_rendered_command"
 RENDER = "src.apps.group.playbook.services.playbook_runner.render_template"
 CE_CREATE = "src.apps.group.playbook.services.playbook_runner.ClusterExecute.objects.create"
 GR = "src.apps.group.playbook.services.playbook_runner.group_resolver"
 DISPATCHER = "src.apps.group.playbook.services.playbook_runner.CommandDispatcher"
-NOTIFY = "src.apps.group.playbook.services.playbook_runner.notify_approval_hook"
 AUDIT = "src.apps.group.playbook.services.playbook_runner.write_registered_audit"
 
 
@@ -123,7 +122,7 @@ class TestNoStepsPath:
         run = _make_run(audit_level="low")
 
         with patch(FILTER, return_value=_SyncQueryset([])), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
 
@@ -157,12 +156,12 @@ class TestContinueOnError:
 
         with patch(FILTER, return_value=_SyncQueryset([step1, step2])), \
              patch(CREATE_STEP_RUN, side_effect=_create_step_run), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="cmd"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch.object(PlaybookRunner, "_execute_step", side_effect=_execute_step_side_effect), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
@@ -188,12 +187,12 @@ class TestRollbackPath:
 
         with patch(FILTER, return_value=_SyncQueryset([step1])), \
              patch(CREATE_STEP_RUN, return_value=step_run1), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="cmd"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch.object(PlaybookRunner, "_execute_step", side_effect=RuntimeError("step failed")), \
              patch.object(PlaybookRunner, "_rollback", return_value=None), \
              patch(STA, side_effect=_sta):
@@ -232,6 +231,7 @@ class TestRollbackPath:
         runner = PlaybookRunner(run)
 
         with patch(RENDER, return_value="rollback-cmd"), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(CE_CREATE, return_value=MagicMock(uuid="rb-exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
@@ -272,12 +272,12 @@ class TestStopOnFailure:
 
         with patch(FILTER, return_value=_SyncQueryset([step1])), \
              patch(CREATE_STEP_RUN, return_value=step_run1), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="cmd"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch.object(PlaybookRunner, "_execute_step", side_effect=RuntimeError("fail")), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
@@ -315,7 +315,7 @@ class TestVariablesTooLarge:
 
         with patch(FILTER, return_value=_SyncQueryset([step1])), \
              patch(CREATE_STEP_RUN, return_value=step_run1), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch.object(PlaybookRunner, "_variables_too_large", return_value=True), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
@@ -338,12 +338,12 @@ class TestVariableRegistration:
 
         runner = PlaybookRunner(run)
 
-        with patch(HOOK, return_value=None), \
+        with patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             await runner._execute_step(step, step_run, variables)
 
@@ -362,12 +362,12 @@ class TestVariableRegistration:
 
         runner = PlaybookRunner(run)
 
-        with patch(HOOK, return_value=None), \
+        with patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             await runner._execute_step(step, step_run, variables)
 
@@ -384,12 +384,12 @@ class TestVariableRegistration:
 
         runner = PlaybookRunner(run)
 
-        with patch(HOOK, return_value=None), \
+        with patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(execute=AsyncMock(return_value=_make_dispatch_result()))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             await runner._execute_step(step, step_run, variables)
 
@@ -485,17 +485,19 @@ class TestWriteMediumAuditNote:
         assert call_args[1].get("actor") == 0
 
 
-class TestBeforeHookBlock:
-    """before hook 返回 action=block → blocked。"""
+class TestGuardPendingBlocksRun:
+    """Guard 未放行 → run 进入 blocked，等待确认/审批。"""
 
     @pytest.mark.asyncio
-    async def test_hook_blocks_execution(self):
+    async def test_guard_pending_blocks_execution(self):
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="echo hello")
 
         with patch(FILTER, return_value=_SyncQueryset([step])), \
-             patch(HOOK, return_value={"action": "block"}), \
+             patch(CREATE_STEP_RUN, return_value=MagicMock()), \
+             patch(GR, resolve=MagicMock(return_value=MagicMock())), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(False, "guard-id"))), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
 
@@ -517,13 +519,13 @@ class TestDispatchResultChecking:
 
         runner = PlaybookRunner(run)
 
-        with patch(HOOK, return_value=None), \
+        with patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(
                  execute=AsyncMock(return_value=_make_dispatch_result(failed=2, total_nodes=3)))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             with pytest.raises(RuntimeError, match="步骤执行失败"):
                 await runner._execute_step(step, step_run, variables)
@@ -542,13 +544,13 @@ class TestDispatchResultChecking:
 
         runner = PlaybookRunner(run)
 
-        with patch(HOOK, return_value=None), \
+        with patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(
                  execute=AsyncMock(return_value=_make_dispatch_result(phase="aborted")))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             with pytest.raises(RuntimeError, match="步骤执行失败"):
                 await runner._execute_step(step, step_run, variables)
@@ -567,13 +569,13 @@ class TestDispatchResultChecking:
 
         runner = PlaybookRunner(run)
 
-        with patch(HOOK, return_value=None), \
+        with patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="echo hello"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(
                  execute=AsyncMock(return_value=_make_dispatch_result(failed=0, total_nodes=3)))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             await runner._execute_step(step, step_run, variables)
 
@@ -599,7 +601,7 @@ class TestDispatchResultChecking:
 
         with patch(FILTER, return_value=_SyncQueryset([step1, step2])), \
              patch(CREATE_STEP_RUN, side_effect=_create_step_run), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="cmd"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
@@ -608,7 +610,7 @@ class TestDispatchResultChecking:
                      _make_dispatch_result(failed=1, total_nodes=1),
                      _make_dispatch_result(failed=0, total_nodes=1),
                  ]))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
 
@@ -636,13 +638,13 @@ class TestDispatchResultChecking:
 
         with patch(FILTER, return_value=_SyncQueryset([step1, step2])), \
              patch(CREATE_STEP_RUN, side_effect=_create_step_run), \
-             patch(HOOK, return_value=None), \
+             patch(AUTHORIZE, new=AsyncMock(return_value=(True, ""))), \
              patch(RENDER, return_value="cmd"), \
              patch(CE_CREATE, return_value=MagicMock(uuid="exec-uuid")), \
              patch(GR, resolve=MagicMock(return_value=MagicMock())), \
              patch(DISPATCHER, return_value=MagicMock(
                  execute=AsyncMock(return_value=_make_dispatch_result(failed=1, total_nodes=1)))), \
-             patch(NOTIFY), \
+             patch("src.apps.group.playbook.services.playbook_runner.Log"), \
              patch(STA, side_effect=_sta):
             result = await PlaybookRunner(run).execute()
 

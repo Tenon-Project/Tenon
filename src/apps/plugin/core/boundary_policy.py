@@ -1031,6 +1031,75 @@ def find_plugin_help_documentation_violations(
     return tuple(violations)
 
 
+def find_plugin_guard_contract_violations(
+    repository_root: Path,
+) -> tuple[HostPluginBoundaryViolation, ...]:
+    """检查插件 ``guard`` 声明的命名空间、schema 文件与跨插件引用。"""
+    from src.apps.plugin.core.manifest_v2 import normalize_api_v2_guard_contract
+
+    root = repository_root.resolve()
+    violations: list[HostPluginBoundaryViolation] = []
+    for plugin_id, plugin_dir in sorted(_plugin_dirs_by_id(root).items()):
+        manifest_path = plugin_dir / 'plugin.yaml'
+        try:
+            manifest = yaml.safe_load(manifest_path.read_text(encoding='utf-8')) or {}
+            if not isinstance(manifest, dict):
+                raise ValueError('插件清单必须是对象')
+            contract = normalize_api_v2_guard_contract(manifest, plugin_id=plugin_id)
+            own_prefix = f'plugin:{plugin_id}/'
+            declared_scopes = {f'{own_prefix}{scope.kind}' for scope in contract.scopes}
+            declared_assessors = {assessor.id for assessor in contract.assessors}
+            for kind in contract.kinds:
+                full_kind_id = f'{own_prefix}{kind.id}'
+                if not full_kind_id.startswith('plugin:'):
+                    violations.append(HostPluginBoundaryViolation(
+                        plugin_id=plugin_id,
+                        path=str(manifest_path.relative_to(root)),
+                        line=1,
+                        token=f'guard.kind.namespace:{full_kind_id}',
+                    ))
+                if kind.scope_kind != 'system' and kind.scope_kind not in declared_scopes:
+                    violations.append(HostPluginBoundaryViolation(
+                        plugin_id=plugin_id,
+                        path=str(manifest_path.relative_to(root)),
+                        line=1,
+                        token=f'guard.scope.undeclared:{kind.scope_kind}',
+                    ))
+                for assessor_id in kind.assessors:
+                    if assessor_id not in declared_assessors:
+                        violations.append(HostPluginBoundaryViolation(
+                            plugin_id=plugin_id,
+                            path=str(manifest_path.relative_to(root)),
+                            line=1,
+                            token=f'guard.assessor.undeclared:{assessor_id}',
+                        ))
+                schema_path = (plugin_dir / kind.payload_schema).resolve()
+                if plugin_dir.resolve() not in schema_path.parents or not schema_path.is_file():
+                    violations.append(HostPluginBoundaryViolation(
+                        plugin_id=plugin_id,
+                        path=str(manifest_path.relative_to(root)),
+                        line=1,
+                        token=f'guard.kind.schema_missing:{kind.payload_schema}',
+                    ))
+                if kind.ui_component:
+                    ui_path = (plugin_dir / kind.ui_component).resolve()
+                    if plugin_dir.resolve() not in ui_path.parents or not ui_path.is_file():
+                        violations.append(HostPluginBoundaryViolation(
+                            plugin_id=plugin_id,
+                            path=str(manifest_path.relative_to(root)),
+                            line=1,
+                            token=f'guard.kind.ui_missing:{kind.ui_component}',
+                        ))
+        except (OSError, UnicodeDecodeError, ValueError, TypeError, yaml.YAMLError) as exc:
+            violations.append(HostPluginBoundaryViolation(
+                plugin_id=plugin_id,
+                path=str(manifest_path.relative_to(root)),
+                line=1,
+                token=f'guard.contract:{str(exc)[:180]}',
+            ))
+    return tuple(violations)
+
+
 def find_plugin_boundary_violations(repository_root: Path) -> tuple[HostPluginBoundaryViolation, ...]:
     """汇总宿主反向依赖、测试错位、插件直连和文档目录边界问题。"""
     findings = (
@@ -1038,6 +1107,7 @@ def find_plugin_boundary_violations(repository_root: Path) -> tuple[HostPluginBo
         *find_plugin_test_placement_violations(repository_root),
         *find_plugin_direct_host_access_violations(repository_root),
         *find_plugin_help_documentation_violations(repository_root),
+        *find_plugin_guard_contract_violations(repository_root),
     )
     unique: dict[tuple[str, str, int, str], HostPluginBoundaryViolation] = {}
     for finding in findings:

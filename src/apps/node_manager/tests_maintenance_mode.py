@@ -11,6 +11,15 @@ from src.tests.base import BaseTestCase
 
 
 class NodeMaintenanceModeTests(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        ticket_patcher = patch(
+            "src.apps.core.guard.confirm.offline.issue_ticket",
+            lambda **_kwargs: "maintenance-mode-ticket",
+        )
+        ticket_patcher.start()
+        self.addCleanup(ticket_patcher.stop)
+
     def test_cluster_maintenance_timeline_returns_only_run_bound_audits(self):
         from src.apps.audit.models import Audit, AuditExtension
         from src.apps.node_manager.models import ClusterMaintenanceRun
@@ -694,6 +703,64 @@ class NodeMaintenanceModeTests(BaseTestCase):
                 parent_approval_granted=True,
             )
         self.assertEqual(context.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
+
+    def test_system_update_without_parent_approval_waits_for_guard(self):
+        from datetime import timedelta
+
+        from src.apps.core.guard.models import GuardConfirmation, GuardOutbox
+        from src.apps.core.guard.services import dispatch as guard_dispatch
+        from src.apps.core.guard.services.entry import GuardEntry
+        from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceOperation, NodeSystemProfile
+        from src.apps.node_manager.services.system_maintenance import MaintenanceRequest, NodeMaintenanceService
+
+        node = self.create_node(name="guard-approved-system-update-node")
+        node.safe_flags = {"system_maintenance": True}
+        node.save(update_fields=["safe_flags"])
+        Node_BaseInfo.objects.create(node=node, online=True)
+        NodeSystemProfile.objects.create(
+            node=node,
+            support_state="supported",
+            elevated=True,
+            capabilities=["install_system_updates"],
+        )
+        command = MaintenanceRequest(
+            operation="install_system_updates",
+            packages=(),
+            query="",
+            package_kind="formula",
+            idempotency_key="guard-system-update-20261205-001",
+        )
+        with patch.object(NodeMaintenanceService, "dispatch") as dispatch:
+            operation, _ = NodeMaintenanceService.create(
+                node=node,
+                actor=self.admin_user,
+                command=command,
+            )
+            self.assertEqual(
+                operation.status,
+                NodeMaintenanceOperation.Status.WAITING_APPROVAL,
+            )
+            confirmation = GuardConfirmation.objects.get(
+                id=operation.approval_request_id,
+            )
+            self.assertEqual(confirmation.kind_id, "node.maintenance.window")
+            GuardEntry().confirm(
+                str(confirmation.id),
+                actor_user_id=self.admin_user.id,
+                phrase="window",
+                step_up_method="totp",
+            )
+            past = timezone.now() - timedelta(seconds=1)
+            GuardConfirmation.objects.filter(id=confirmation.id).update(
+                cooldown_until=past,
+            )
+            GuardOutbox.objects.update(next_attempt_at=past)
+            with self.captureOnCommitCallbacks(execute=True):
+                guard_dispatch.dispatch_due(limit=5)
+
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, NodeMaintenanceOperation.Status.PENDING)
+        dispatch.assert_called_once_with(str(operation.operation_id))
 
     def test_parent_approved_package_removal_uses_cluster_approval_as_confirmation(self):
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceOperation, NodeSystemProfile
@@ -2363,10 +2430,16 @@ class NodeMaintenanceModeTests(BaseTestCase):
         frozen = MaintenancePreviewService.freeze_execution_selection(
             preview_id=str(preview.preview_id), snapshot_sha256="a" * 64, resource_ids=("approved-volume",), allow_volume_deletion=True,
         )
-        with patch("src.apps.core.approval.services.approval_service.ApprovalService.create_request", return_value={"uuid": uuid.uuid4()}) as create:
-            MaintenancePreviewService.request_execution_approval(str(frozen.preview_id), actor=self.admin_user)
-        self.assertEqual(create.call_args.kwargs["required_reviewers"], 2)
-        self.assertTrue(create.call_args.kwargs["pending_context"]["volume_deletion"])
+        MaintenancePreviewService.request_execution_approval(str(frozen.preview_id), actor=self.admin_user)
+        from src.apps.core.guard.models import GuardConfirmation
+
+        confirmation = GuardConfirmation.objects.filter(
+            kind_id="node.maintenance.preview_apply",
+            actor_user_id=self.admin_user.id,
+        ).latest("created_at")
+        self.assertTrue(confirmation.payload["volume_deletion"])
+        frozen.refresh_from_db()
+        self.assertEqual(frozen.status, NodeMaintenancePreview.Status.WAITING_APPROVAL)
 
     def test_docker_preview_protects_running_or_referenced_resources_and_keeps_volume_name(self):
         from src.apps.node_manager.services.maintenance_preview import normalize_docker_df
@@ -2636,12 +2709,18 @@ class NodeMaintenanceModeTests(BaseTestCase):
             preview_id=str(preview.preview_id), snapshot_sha256="c" * 64,
             resource_ids=("sha256:unused",), idempotency_key=key,
         )
-        with patch("src.apps.core.approval.services.approval_service.ApprovalService.create_request", return_value={"uuid": uuid.uuid4()}) as create:
-            MaintenancePreviewService.request_execution_approval(str(first.preview_id), actor=self.admin_user)
-            MaintenancePreviewService.request_execution_approval(str(second.preview_id), actor=self.admin_user)
+        MaintenancePreviewService.request_execution_approval(str(first.preview_id), actor=self.admin_user)
+        MaintenancePreviewService.request_execution_approval(str(second.preview_id), actor=self.admin_user)
+
+        from src.apps.core.guard.models import GuardConfirmation
 
         self.assertEqual(first.execution_request_id, second.execution_request_id)
-        create.assert_called_once()
+        self.assertEqual(
+            GuardConfirmation.objects.filter(
+                kind_id="node.maintenance.preview_apply",
+            ).count(),
+            1,
+        )
 
     def test_package_cache_execution_rejects_partial_manager_selection(self):
         import uuid
@@ -2849,8 +2928,8 @@ class NodeMaintenanceModeTests(BaseTestCase):
                 "resources": [{"resource_type": "image", "resource_id": "sha256:active-workload", "labels": {"owner": "workload"}}],
             },
         )
-    @patch("src.apps.core.approval.services.approval_service.ApprovalService.create_request")
-    def test_enter_is_idempotent_and_blocks_scheduling_before_approval(self, create_request):
+    def test_enter_is_idempotent_and_blocks_scheduling_before_approval(self):
+        from src.apps.core.guard.models import GuardConfirmation
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import (
             MaintenanceModeError,
@@ -2860,7 +2939,6 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
         node = self.create_node(name="maintenance-window-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        create_request.return_value = {"uuid": "a3e75126-97b1-4d4a-8dd7-7572f5ebd147"}
         command = MaintenanceModeRequest(
             node_uuid=str(node.uuid),
             reason="应用安全更新",
@@ -2876,7 +2954,9 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(first.status, NodeMaintenanceWindow.Status.WAITING_APPROVAL)
         self.assertFalse(NodeMaintenanceModeService.is_node_schedulable(str(node.uuid)))
         self.assertEqual(NodeMaintenanceWindow.objects.filter(node=node).count(), 1)
-        create_request.assert_called_once()
+        self.assertTrue(
+            GuardConfirmation.objects.filter(id=first.approval_request_id).exists()
+        )
 
         conflicting = MaintenanceModeRequest(
             node_uuid=str(node.uuid),
@@ -2889,14 +2969,13 @@ class NodeMaintenanceModeTests(BaseTestCase):
             NodeMaintenanceModeService.enter(conflicting, actor=self.admin_user)
         self.assertEqual(raised.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
 
-    @patch("src.apps.core.approval.services.approval_service.ApprovalService.create_request")
-    def test_maintenance_mode_replay_compares_requested_duration_not_absolute_expiry(self, create_request):
+    def test_maintenance_mode_replay_compares_requested_duration_not_absolute_expiry(self):
+        from src.apps.core.guard.models import GuardConfirmation
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.maintenance_mode import MaintenanceModeRequest, NodeMaintenanceModeService
 
         node = self.create_node(name="maintenance-window-duration-idempotency-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        create_request.return_value = {"uuid": "a3e75126-97b1-4d4a-8dd7-7572f5ebd148"}
         key = "maintenance-window-duration-20260716-001"
         first = NodeMaintenanceModeService.enter(MaintenanceModeRequest(
             node_uuid=str(node.uuid), reason="内核更新", idempotency_key=key,
@@ -2908,10 +2987,12 @@ class NodeMaintenanceModeTests(BaseTestCase):
         ), actor=self.admin_user)
 
         self.assertEqual(first.window_id, replay.window_id)
-        create_request.assert_called_once()
+        self.assertEqual(
+            GuardConfirmation.objects.filter(id=first.approval_request_id).count(),
+            1,
+        )
 
-    @patch("src.apps.core.approval.services.approval_service.ApprovalService.create_request")
-    def test_approved_window_becomes_active_and_can_exit(self, create_request):
+    def test_approved_window_becomes_active_and_can_exit(self):
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import (
             MaintenanceModeRequest,
@@ -2920,12 +3001,11 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
         node = self.create_node(name="maintenance-window-approval-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        approval_id = "a3e75126-97b1-4d4a-8dd7-7572f5ebd147"
-        create_request.return_value = {"uuid": approval_id}
         window = NodeMaintenanceModeService.enter(MaintenanceModeRequest(
             node_uuid=str(node.uuid), reason="维护", idempotency_key="maintenance-window-20260715-002",
             expires_at=timezone.now() + timedelta(hours=2), task_strategy="drain",
         ), actor=self.admin_user)
+        approval_id = str(window.approval_request_id)
 
         with self.captureOnCommitCallbacks(execute=True):
             active = NodeMaintenanceModeService.resume_approved(str(window.window_id), approval_id)
@@ -2939,26 +3019,30 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(completed.status, NodeMaintenanceWindow.Status.COMPLETED)
         self.assertTrue(NodeMaintenanceModeService.is_node_schedulable(str(node.uuid)))
 
-    def test_enter_auto_approves_in_solo_owner_mode(self):
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+    def test_enter_auto_approves_with_standing_grant(self):
+        from src.apps.core.guard.contracts import Risk, ScopeRef
+        from src.apps.core.guard.services.grants import issue_grant
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import (
             MaintenanceModeRequest,
             NodeMaintenanceModeService,
         )
-        from src.apps.setting.models import Settings
 
-        Settings.objects.update_or_create(
-            key="approval.operating_mode",
-            defaults={"value": "solo_owner"},
-        )
         node = self.create_node(name="maintenance-window-solo-node")
         Node_BaseInfo.objects.create(node=node, online=True)
+        issue_grant(
+            kind_id="node.maintenance.enter",
+            scope=ScopeRef(kind="node", id=str(node.uuid)),
+            grantee_user_id=self.admin_user.id,
+            lifetime="once",
+            max_risk=Risk.HIGH,
+            issued_by=self.admin_user.id,
+        )
         with self.captureOnCommitCallbacks(execute=True):
             window = NodeMaintenanceModeService.enter(
                 MaintenanceModeRequest(
                     node_uuid=str(node.uuid),
-                    reason="个人所有者免二次审批维护",
+                    reason="预授权覆盖的维护操作",
                     idempotency_key="maintenance-window-solo-20261115-001",
                     expires_at=timezone.now() + timedelta(hours=1),
                     task_strategy="drain",
@@ -2967,9 +3051,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             )
         window.refresh_from_db()
         self.assertNotEqual(window.status, NodeMaintenanceWindow.Status.WAITING_APPROVAL)
-        approval = ApprovalRequest.objects.get(uuid=window.approval_request_id)
-        self.assertEqual(approval.status, ApprovalStatus.APPROVED)
-        self.assertEqual(approval.resolved_by_id, self.admin_user.id)
+        self.assertIsNone(window.approval_request_id)
 
     def test_entered_hook_partial_failure_remains_blocked_until_exit_compensates(self):
         from src.apps.node_manager.models import NodeMaintenanceWindow
@@ -3177,14 +3259,12 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(current.json()["data"]["window_id"], str(window.window_id))
         self.assertEqual(current.json()["data"]["status"], NodeMaintenanceWindow.Status.EXPIRED)
 
-    @patch("src.apps.core.approval.services.approval_service.ApprovalService.create_request")
-    def test_enter_maintenance_mode_api_creates_approval_bound_window(self, create_request):
+    def test_enter_maintenance_mode_api_creates_approval_bound_window(self):
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
 
         self.auth_client()
         node = self.create_node(name="maintenance-window-api-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        create_request.return_value = {"uuid": "a3e75126-97b1-4d4a-8dd7-7572f5ebd147"}
 
         response = self.client.post(
             f"/api/nodes/{node.uuid}/maintenance-mode",

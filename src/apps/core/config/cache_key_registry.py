@@ -65,7 +65,6 @@ from src.util.cache_keys import (
     CACHE_KEY_NODE_ALARM_TREND_LOCK,
     CACHE_KEY_PASSWORD_RESET_IP_RATE,
     CACHE_KEY_USER_PERMISSIONS_VERSION,
-    CACHE_PREFIX_AGENT_APPROVAL_MEMORY,
     CACHE_PREFIX_JWT_BLACKLIST,
     CACHE_PREFIX_NODE_CAPABILITIES,
     CACHE_PREFIX_NODE_SAFE_FLAGS,
@@ -74,7 +73,6 @@ from src.util.cache_keys import (
     CACHE_PREFIX_PLUGIN_ARTIFACT_VERIFY_LOCK,
     CACHE_PREFIX_PLUGIN_NAMESPACE,
     CACHE_PREFIX_TWO_FACTOR_TRUST,
-    CACHE_TTL_AGENT_APPROVAL_MEMORY,
     CACHE_TTL_PLUGIN_ARTIFACT_UPLOAD,
     CACHE_PREFIX_WORKER_DLQ,
     CACHE_PREFIX_WORKER_IDEMPOTENCY,
@@ -98,6 +96,16 @@ from src.util.cache_keys import (
     CACHE_TTL_RESOURCE_AUTHZ_GRANTS,
     CACHE_PREFIX_RESOURCE_AUTHZ_DECISION,
     CACHE_TTL_RESOURCE_AUTHZ_DECISION,
+    CACHE_PREFIX_GUARD_NUDGE,
+    CACHE_PREFIX_GUARD_OFFLINE_TICKET,
+    CACHE_PREFIX_GUARD_IM_CALLBACK_NONCE,
+    CACHE_PREFIX_GUARD_BACKEND_HEALTH,
+    CACHE_PREFIX_GUARD_SWEEP_CURSOR,
+    CACHE_TTL_GUARD_SWEEP_CURSOR,
+    CACHE_PREFIX_GROUP_TASK_OWNER_SWEEP,
+    CACHE_TTL_GROUP_TASK_OWNER_SWEEP,
+    CACHE_PREFIX_MCP_GUARD_PENDING,
+    CACHE_TTL_MCP_GUARD_PENDING,
     CACHE_KEY_PERM_GRAPH,
     CACHE_KEY_PERM_CATALOG,
     CACHE_KEY_PERM_CATALOG_ITEMS,
@@ -116,8 +124,8 @@ CACHE_KEY_SPECS = [
     # CACHE_PREFIX_PENDING_RESULT / CACHE_PREFIX_COMMAND_STREAM）。
     (CACHE_PREFIX_PENDING_RESULT, "command_dispatcher", 600, "acceptable", "task_requery"),
     (CACHE_PREFIX_COMMAND_STREAM, "command_dispatcher", 600, "acceptable", "task_requery"),
-    # AI 安全审批
-    ("ai_safety", "approval", 300, "acceptable", "recompute_on_miss"),
+    # AI 命令安全评估（Guard shell 风险管线）
+    ("ai_safety", "guard", 300, "acceptable", "recompute_on_miss"),
     # 命令中止标记（前缀与 execute_service/dispatcher 的 CACHE_PREFIX_DISPATCH_ABORT 一致）
     (CACHE_PREFIX_DISPATCH_ABORT, "command_dispatcher", 3600, "recoverable", "task_requery"),
     # Plugin secrets
@@ -216,15 +224,6 @@ CACHE_KEY_SPECS = [
     # 上限由安全设置约束）。丢失 = 用户被要求重新验证，安全侧降级，
     # 不会放行未验证操作，因此容忍度是 recoverable 而非 critical。
     (CACHE_PREFIX_TWO_FACTOR_TRUST, "auth", 4 * 60 * 60, "recoverable", "reverify_required"),
-    # Agent 审批记忆：同一会话内同一工具+参数的免重复确认登记。
-    # 丢失只让用户被再问一次，同样属安全侧降级。
-    (
-        CACHE_PREFIX_AGENT_APPROVAL_MEMORY,
-        "agent",
-        CACHE_TTL_AGENT_APPROVAL_MEMORY,
-        "recoverable",
-        "reconfirm_required",
-    ),
     # 启动期系统状态同步单实例锁：多进程同时启动时只有一个进程执行同步。
     # 锁丢失/过期只导致一次重复同步（内容幂等），无正确性影响。
     (CACHE_KEY_SYSTEM_SYNC_LOCK, "install", CACHE_TTL_SYSTEM_SYNC_LOCK, "acceptable", "recompute_on_miss"),
@@ -341,6 +340,14 @@ CACHE_KEY_SPECS = [
     (CACHE_KEY_RESOURCE_AUTHZ_EPOCH, "core.authz.resource", 0, "recoverable", "regenerate"),
     (CACHE_PREFIX_RESOURCE_AUTHZ_GRANTS, "core.authz.resource", CACHE_TTL_RESOURCE_AUTHZ_GRANTS, "acceptable", "recompute_on_miss"),
     (CACHE_PREFIX_RESOURCE_AUTHZ_DECISION, "core.authz.resource", CACHE_TTL_RESOURCE_AUTHZ_DECISION, "acceptable", "recompute_on_miss"),
+    # Guard 催办限流（可丢，最多多催一次）与离线确认票据（一次性，丢失后用户重新申请）。
+    (CACHE_PREFIX_GUARD_NUDGE, "core.guard", 1800, "acceptable", "recreate_on_demand"),
+    (CACHE_PREFIX_GUARD_IM_CALLBACK_NONCE, "core.guard", 600, "critical", "reject_callback"),
+    (CACHE_PREFIX_GUARD_OFFLINE_TICKET, "core.guard", 900, "recoverable", "reissue_from_message_center"),
+    (CACHE_PREFIX_GUARD_BACKEND_HEALTH, "core.guard", 900, "acceptable", "reprobe_backend"),
+    (CACHE_PREFIX_GUARD_SWEEP_CURSOR, "core.guard", CACHE_TTL_GUARD_SWEEP_CURSOR, "acceptable", "restart_from_first_page"),
+    (CACHE_PREFIX_GROUP_TASK_OWNER_SWEEP, "group_task", CACHE_TTL_GROUP_TASK_OWNER_SWEEP, "acceptable", "restart_from_first_page"),
+    (CACHE_PREFIX_MCP_GUARD_PENDING, "mcp", CACHE_TTL_MCP_GUARD_PENDING, "recoverable", "client_retry_creates_new_guard"),
     # 宿主侧托管子进程实时运行态快照（pid/state/crash_count/last_exit_code/updated_at）：
     # 期望状态持久化在 DB（HostManagedProcess），Redis 仅存实时观测态；
     # 丢失容忍——supervisor 下一协调周期重写。

@@ -291,7 +291,7 @@ def _assert_host_is_public(
         ip = None
     if ip is not None:
         if forbidden(ip):
-            raise NetworkPolicyError(f"禁止访问本地或保留 IP: {host}")
+            raise NetworkPolicyError(f"禁止访问内网或保留 IP: {host}")
         return
 
     try:
@@ -337,6 +337,8 @@ def validate_url(method: str, url: str, policy: NetworkRequestPolicy) -> str:
     host = (parsed.hostname or "").lower()
     if not host:
         raise NetworkPolicyError("网络 URL 缺少 host")
+    if "%" in host:
+        raise NetworkPolicyError("网络目标 host 不允许百分号编码")
     host = _decoded_host(host)
     if any(character in host for character in ("\\", "/", "@", "#", "?")):
         raise NetworkPolicyError(f"网络目标主机名包含非法分隔符: {host}")
@@ -347,6 +349,8 @@ def validate_url(method: str, url: str, policy: NetworkRequestPolicy) -> str:
         port = 443 if scheme == "https" else 80
     if policy.ports and port not in policy.ports:
         raise NetworkPolicyError(f"网络出口不允许 port: {port}")
+    if not policy.allow_private_network:
+        _assert_host_is_public(host, False, policy)
     return url
 
 

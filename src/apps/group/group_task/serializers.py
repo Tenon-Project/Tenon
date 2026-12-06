@@ -38,6 +38,12 @@ class GroupTaskCreateSerializer(serializers.Serializer):
     execTime = serializers.DateTimeField(required=False, allow_null=True, help_text="集群定时任务指定执行时间")
     execInterval = serializers.IntegerField(required=False, allow_null=True, min_value=1, help_text="集群定时任务执行间隔")
     execCycle = GroupTaskExecCycleSerializer(required=False, default=dict, help_text="集群定时任务周期配置")
+    ownerId = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        help_text="任务负责人用户 ID；计划下发确认与失效暂停由其承接",
+    )
 
 
 class GroupTaskListQuerySerializer(serializers.Serializer):
@@ -89,6 +95,10 @@ class GroupTaskListItemSerializer(PassthroughRepresentationMixin, serializers.Se
     exec_path = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群定时任务执行目录")
     command = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群定时任务执行命令")
     cycle = GroupTaskExecCycleSerializer(required=False, help_text="集群定时任务周期配置")
+    owner_id = serializers.IntegerField(required=False, allow_null=True, help_text="集群定时任务负责人用户 ID")
+    owner_name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群定时任务负责人用户名")
+    suspend_reason = serializers.CharField(required=False, allow_blank=True, help_text="集群定时任务暂停原因")
+    guard = serializers.DictField(required=False, allow_null=True, help_text="等待确认/审批的 Guard 记录")
     next_run = serializers.CharField(required=False, allow_null=True, allow_blank=True, help_text="集群定时任务下次运行时间（ISO 时间串，无下一次时为 null）")
     skip_if_running = serializers.BooleanField(required=False, help_text="集群定时任务是否跳过重叠运行")
     latest_batch_id = serializers.CharField(required=False, allow_null=True, help_text="集群定时任务最近已完成批次 UUID（批次差异入口，无则 null）")
@@ -138,6 +148,8 @@ class GroupTaskDetailDataSerializer(PassthroughRepresentationMixin, serializers.
     execPath = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群定时任务执行目录")
     enable = serializers.BooleanField(required=False, help_text="集群定时任务是否启用")
     execCycle = GroupTaskExecCycleSerializer(required=False, help_text="集群定时任务周期配置")
+    ownerId = serializers.IntegerField(required=False, allow_null=True, help_text="集群定时任务负责人用户 ID")
+    suspendReason = serializers.CharField(required=False, allow_blank=True, help_text="集群定时任务暂停原因")
 
 
 class GroupTaskDetailedDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
@@ -154,6 +166,9 @@ class GroupTaskDetailedDataSerializer(PassthroughRepresentationMixin, serializer
         allow_empty=True,
         help_text="集群定时任务详细星期列表",
     )
+    owner_id = serializers.IntegerField(required=False, allow_null=True, help_text="集群定时任务详细负责人用户 ID")
+    owner_name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群定时任务详细负责人用户名")
+    suspend_reason = serializers.CharField(required=False, allow_blank=True, help_text="集群定时任务详细暂停原因")
 
 
 GroupTaskListResponseSerializer = response_serializer(

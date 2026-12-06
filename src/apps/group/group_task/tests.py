@@ -53,6 +53,10 @@ class GroupTaskTests(BaseTestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data['status'], 1)
+        from src.apps.group.group_task.models import GroupTask
+
+        task = GroupTask.objects.get(name='test-datetime-task')
+        self.assertEqual(task.owner_id, self.admin_user.id)
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_cycle(self, mock_handle):

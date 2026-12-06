@@ -117,6 +117,22 @@ class SettingsApprovalDataSerializer(PassthroughRepresentationMixin, serializers
     operating_mode = serializers.CharField(required=False, allow_blank=True, help_text="审批运行模式")
 
 
+class SettingsGuardDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    preset = serializers.CharField(required=False, allow_blank=True, help_text="审批预设")
+    receipt_ttl_seconds = serializers.IntegerField(required=False, help_text="回执有效期秒数")
+    challenge_ttl_seconds = serializers.IntegerField(required=False, help_text="确认挑战有效期秒数")
+    offline_ticket_ttl_seconds = serializers.IntegerField(required=False, help_text="离线确认链接有效期秒数")
+    cooldown_default_seconds = serializers.IntegerField(required=False, help_text="默认冷静期秒数")
+    agent_risk_bump = serializers.BooleanField(required=False, help_text="Agent 发起操作是否上调风险")
+    grant_suggest_threshold = serializers.IntegerField(required=False, help_text="预授权建议阈值")
+    approval_backend = serializers.CharField(required=False, allow_blank=True, help_text="团队审批后端")
+    approval_backend_by_kind = serializers.DictField(required=False, help_text="按类型指定审批后端")
+    nudge_interval_minutes = serializers.IntegerField(required=False, help_text="催办最小间隔分钟")
+    daily_digest_time = serializers.CharField(required=False, allow_blank=True, help_text="每日摘要时间")
+    im_callback_secret = serializers.CharField(required=False, allow_blank=True, help_text="IM 回调密钥")
+    im_callback_skew_seconds = serializers.IntegerField(required=False, help_text="IM 回调时间窗秒数")
+
+
 class SettingsScreenDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
     layout = serializers.CharField(required=False, allow_blank=True, help_text="大屏布局配置")
 
@@ -141,6 +157,7 @@ class SettingsResponseDataSerializer(PassthroughRepresentationMixin, serializers
     message = SettingsMessageDataSerializer(required=False, help_text="消息通知设置")
     terminal_audit = SettingsTerminalAuditDataSerializer(required=False, help_text="终端审计设置")
     approval = SettingsApprovalDataSerializer(required=False, help_text="审批策略设置")
+    guard = SettingsGuardDataSerializer(required=False, help_text="审批与操作确认设置")
     plugin = SettingsPluginDataSerializer(required=False, help_text="插件运行设置")
     screen = SettingsScreenDataSerializer(required=False, help_text="大屏设置")
 

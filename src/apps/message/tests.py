@@ -99,11 +99,14 @@ class MessageTests(BaseTestCase):
         self.assertEqual(
             sorted(detail),
             [
-                'category', 'content', 'createTime', 'id', 'level',
-                'linkLabel', 'linkUrl', 'read', 'readAt', 'senderName',
+                'category', 'content', 'correlationKey', 'createTime', 'id',
+                'level', 'linkLabel', 'linkUrl', 'read', 'readAt',
+                'resolutionState', 'resolvedAt', 'resolvedBy', 'senderName',
                 'source', 'starred', 'templateKey', 'title',
             ],
         )
+        self.assertEqual(detail['correlationKey'], '')
+        self.assertEqual(detail['resolutionState'], 'open')
 
     def test_get_message_by_id_returns_plain_text_without_email_template(self):
         msg = Message.objects.create(title='指标告警', content='训练任务 abc 指标停滞')

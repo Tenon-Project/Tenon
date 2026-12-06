@@ -57,6 +57,7 @@ KNOWN_MANIFEST_FIELDS = frozenset({
     "database_access",
     "system_services",
     "cache_namespaces",
+    "guard",
     "cluster_actions",
     "dashboard_modules",
     "network",
@@ -88,6 +89,12 @@ KNOWN_PLUGIN_PERMISSIONS = frozenset({
     "event.define",
     "plugin.api",
     "plugin.hook",
+    "plugin.guard.kind",
+    "plugin.guard.scope",
+    "plugin.guard.reviewer_source",
+    "plugin.guard.assessor",
+    "plugin.guard.backend",
+    "plugin.guard.events",
     "plugin.invocation.delegate",
     "node.action",
     "node.action.critical",
@@ -451,8 +458,13 @@ def _validate_manifest_shape(manifest: dict[str, Any], plugin_dir: Path, manifes
         issues.append(ManifestIssue("plugin_id_invalid", f"无效插件 ID: {plugin_id}", "error", manifest_path))
 
     if api_version == 2:
-        if str(manifest.get("sdk_version") or "").strip() != "^3.0":
-            issues.append(ManifestIssue("api_v2_sdk_version_invalid", "api_version: 2 必须声明 sdk_version: ^3.0", "error", manifest_path))
+        if str(manifest.get("sdk_version") or "").strip() not in {"^3.0", "^4.0"}:
+            issues.append(ManifestIssue(
+                "api_v2_sdk_version_invalid",
+                "api_version: 2 必须声明 sdk_version: ^4.0（过渡期接受 ^3.0）",
+                "error",
+                manifest_path,
+            ))
         for legacy_field in ("database_access", "cache_keys"):
             if legacy_field in manifest:
                 issues.append(ManifestIssue(

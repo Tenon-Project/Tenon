@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pytest
 from django.conf import settings
 from django.core.cache import cache
+from django.test import override_settings
 
 from src.apps.agent.tools.base import RiskLevel
 from src.apps.agent.tools.registry import restore_registry, registered_tools
@@ -503,24 +504,25 @@ class TestIdentityDerivation:
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         token = _issue_token(key, subject, level=_RiskMax.WRITE)
+        forged_user_id = int(subject.pk) + 1000
         info, _tools, call = _do(
             "http://mcp-sec-panel.local/api/mcp",
             token=token,
-            call_tool=("sec_read_echo", {"value": "uplift", "is_superuser": True, "user_id": 2}),
+            call_tool=("sec_read_echo", {"value": "uplift", "is_superuser": True, "user_id": forged_user_id}),
         )
         assert call is not None
         assert call.is_error is False
         body = json.loads(call.content[0].text)
         assert body["identity_user_id"] == int(subject.pk)
         # 审计行主体必须是服务端派生的 subject（user_id=subject），
-        # 不得是 args 里伪造的 user_id=2。
+        # 不得是 args 里伪造的 user_id。
         assert AgentToolCall.objects.filter(
             tool_name="sec_read_echo", metadata__mcp_client_id=key.client_id,
             user_id=int(subject.pk),
         ).exists()
         assert not AgentToolCall.objects.filter(
             tool_name="sec_read_echo", metadata__mcp_client_id=key.client_id,
-            user_id=2,
+            user_id=forged_user_id,
         ).exists()
 
 
@@ -602,6 +604,12 @@ class TestTaskQuery:
 class TestThrottleAndEdges:
     """429 + Retry-After、405/413/Host 策略。"""
 
+    @override_settings(CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "mcp-rate-limit-test",
+        }
+    })
     def test_15_rate_limited_429_with_retry_after(self, sec_key) -> None:
         key, _plain = sec_key
         # rate_limit=60 同一窗口内放行；送 62 个直接打 edge（缩短窗口跳过 SDK）

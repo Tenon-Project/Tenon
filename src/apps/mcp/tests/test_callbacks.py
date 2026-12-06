@@ -178,6 +178,34 @@ class TestAsyncBranchEnqueueBridge:
         assert TaskQueue.queue_length("mcp") == before  # 未入队
 
 
+class TestGuardPendingResult:
+    """团队审批挂起时返回结构化结果与可轮询 task_id。"""
+
+    def test_guard_pending_includes_task_id(self) -> None:
+        pending = mcp_auth.McpGuardPending(
+            guard_id="guard-1",
+            confirm_url="/guard?request=guard-1",
+            request_id="req-1",
+        )
+        result = cb._guard_pending_result(pending)
+        assert result.is_error is False
+        body = json.loads(result.content[0].text)
+        assert body["status"] == "guard_pending"
+        assert body["guard_id"] == "guard-1"
+        assert body["confirm_url"] == "/guard?request=guard-1"
+        assert body["type"] == "async_task"
+        assert body["task_id"] == "req-1"
+
+    def test_guard_pending_without_task_id_stays_protocol_result(self) -> None:
+        pending = mcp_auth.McpGuardPending(
+            guard_id="guard-2",
+            confirm_url="/guard?request=guard-2",
+        )
+        body = json.loads(cb._guard_pending_result(pending).content[0].text)
+        assert body["status"] == "guard_pending"
+        assert "task_id" not in body
+
+
 class TestBuildServer:
     """build_server 结构：低层 Server + 指令（step-up / async_task 语义）。"""
 

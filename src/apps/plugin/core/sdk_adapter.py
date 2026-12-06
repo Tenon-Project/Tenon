@@ -602,8 +602,6 @@ class PluginCapabilityGateway:
             "debug.source_index_for_exception": self._debug_source_index_for_exception,
             "lifecycle.record": self._lifecycle_record,
             "audit.write": self._audit_write,
-            "approval.request_decision": self._approval_request_decision,
-            "approval.get_decision": self._approval_get_decision,
             "http.success": self._http_success,
             "http.fail": self._http_fail,
             "http.error": self._http_error,
@@ -726,20 +724,6 @@ class PluginCapabilityGateway:
     def has_permission(self, permission: str) -> bool:
         context = self._plugin.context
         return bool(context and context.has_permission(permission))
-
-    def _approval_request_decision(self, subject, payload, *, requester_user_id=None, idempotency_key=""):
-        self._require_exact_plugin_permission("plugin.approval.request")
-        self._check_rate("approval.request_decision", max_calls=30, window_seconds=60)
-        from src.apps.core.approval.plugin_decisions import request_decision
-        from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
-        return request_decision(trusted_plugin_invocation_identity(self._plugin.plugin_id), subject, payload, requester_user_id=requester_user_id, idempotency_key=idempotency_key)
-
-    def _approval_get_decision(self, approval_id):
-        self._require_exact_plugin_permission("plugin.approval.read")
-        self._check_rate("approval.get_decision", max_calls=120, window_seconds=60)
-        from src.apps.core.approval.plugin_decisions import get_decision
-        from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
-        return get_decision(trusted_plugin_invocation_identity(self._plugin.plugin_id), approval_id)
 
     def _settings_get(self, key, default=None):
         # 插件传入的 key 不受信任，非字符串会让下游的设置表查询行为不可预期
@@ -1703,6 +1687,7 @@ class PluginCapabilityGateway:
             shell=str(shell or ""),
             base_path=str(base_path or ""),
             source="plugin_agent",
+            guard_async=True,
         )
         return str(task.uuid)
 
@@ -1757,6 +1742,21 @@ class PluginCapabilityGateway:
             definition = self._egress.get(egress)
         if not definition:
             raise PermissionError(f"插件未声明网络出口: {egress}")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.network_policy import (
+                policy_from_egress,
+                url_from_egress,
+                validate_url,
+            )
+
+            policy = policy_from_egress(definition)
+            target_url = url_from_egress(
+                definition,
+                self._settings_get,
+                url=str(kwargs.get("url") or ""),
+                path=str(kwargs.get("path") or ""),
+            )
+            validate_url(method, target_url, policy)
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import NetworkPortAdapter
             adapter = NetworkPortAdapter(
@@ -2129,8 +2129,6 @@ class PluginCapabilityGateway:
         if adapter is not None:
             return adapter
         with trusted_internal_imports():
-            from django.conf import settings
-
             from src.apps.plugin.core.capabilities import build_runtime_capability_set
             from src.apps.plugin.core.external_archive_import_adapter import (
                 ExternalArchiveImportPortAdapter,

@@ -1,11 +1,11 @@
 import asyncio
-import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.apps.core.guard.contracts import Outcome
 from src.tests.base import BaseTestCase
 from src.tests.security.fixtures import (
     expand_legacy_nodes,
@@ -160,17 +160,6 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
                 return_value="rm -rf /",
             ),
             patch(
-                "src.apps.group.playbook.services.playbook_runner._trigger_hook",
-                side_effect=[
-                    {"approved": True},
-                    {
-                        "approved": False,
-                        "requires_approval": True,
-                        "request_uuid": "approval-1",
-                    },
-                ],
-            ),
-            patch(
                 "src.apps.group.playbook.services.playbook_runner.group_resolver.resolve",
                 return_value=selection,
             ),
@@ -180,6 +169,13 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
             patch(
                 "src.apps.group.playbook.services.playbook_runner.CommandDispatcher",
             ) as dispatcher,
+            patch(
+                "src.apps.core.guard.services.entry.GuardEntry.submit",
+                return_value=SimpleNamespace(
+                    outcome=Outcome.CONFIRM,
+                    guard_id="00000000-0000-0000-0000-000000000099",
+                ),
+            ),
             patch(
                 "src.apps.group.playbook.services.playbook_runner.sync_to_async",
                 side_effect=immediate,
@@ -192,7 +188,6 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
         dispatcher.assert_not_called()
 
     def test_approved_command_must_match_hash_and_target_binding(self):
-        from src.apps.core.approval.models import ApprovalStatus
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
 
         shell = "echo approved"
@@ -204,64 +199,66 @@ class PlaybookExecutionSecurityTests(BaseTestCase):
             "target_group_id": 9,
             "node_uuids": ["node-a"],
         }
-        request = MagicMock(
-            pending_context=json.dumps({
-                **binding,
-                "approval_command": {
-                    "sha256": hashlib.sha256(shell.encode()).hexdigest(),
-                },
-            }),
-        )
+        request = MagicMock(status="approved", payload={**binding, "shell": shell})
         run = MagicMock(uuid=binding["run_uuid"])
         runner = PlaybookRunner(
             run,
             approval_request_uuid="00000000-0000-0000-0000-000000000012",
         )
 
-        with patch(
-            "src.apps.group.playbook.services.playbook_runner.ApprovalRequest.objects.filter"
-        ) as queryset:
+        with (
+            patch(
+                "src.apps.core.guard.models.GuardRequest.objects.filter"
+            ) as queryset,
+            patch(
+                "src.apps.core.guard.models.GuardConfirmation.objects.filter"
+            ) as confirmation_queryset,
+        ):
             queryset.return_value.first.return_value = request
+            confirmation_queryset.return_value.first.return_value = None
             self.assertTrue(runner._approval_matches(shell_command=shell, binding=binding))
             changed_target = {**binding, "node_uuids": ["node-b"]}
             self.assertFalse(
                 runner._approval_matches(shell_command=shell, binding=changed_target)
             )
             queryset.assert_called_with(
-                uuid="00000000-0000-0000-0000-000000000012",
-                status=ApprovalStatus.APPROVED,
-                subject_type="playbook_run",
-                subject_id=binding["run_uuid"],
+                id="00000000-0000-0000-0000-000000000012",
             )
 
-    def test_approval_resume_enqueues_bound_playbook_worker_once(self):
-        from src.apps.core.approval.hooks import on_approval_granted
-        from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
 
-        run_uuid = "00000000-0000-0000-0000-000000000020"
-        request = ApprovalRequest.objects.create(
-            subject_type="playbook_run",
-            subject_id=run_uuid,
-            requester_id=self.admin_user.id,
-            status=ApprovalStatus.APPROVED,
-            execution_task_uuid="00000000-0000-0000-0000-000000000021",
-            pending_context=json.dumps({"run_uuid": run_uuid}),
-        )
 
-        with patch(
-            "src.apps.group.playbook.tasks.enqueue_playbook_run",
-            return_value="worker-task",
-        ) as enqueue:
-            first = on_approval_granted({"request_uuid": str(request.uuid)})
-            second = on_approval_granted({"request_uuid": str(request.uuid)})
+    def test_dispatched_guard_request_still_matches_approval(self):
+        """Guard 派发阶段状态已是 dispatched/succeeded，仍视为已批准。"""
+        from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
 
-        self.assertTrue(first["success"])
-        self.assertTrue(second["success"])
-        enqueue.assert_called_once_with(
-            run_uuid,
-            approval_request_uuid=str(request.uuid),
-        )
-
+        shell = "echo approved"
+        binding = {
+            "run_uuid": "00000000-0000-0000-0000-000000000010",
+            "step_uuid": "00000000-0000-0000-0000-000000000011",
+            "step_order": 0,
+            "operation": "execute",
+            "target_group_id": 9,
+            "node_uuids": ["node-a"],
+        }
+        for status in ("dispatched", "succeeded"):
+            runner = PlaybookRunner(
+                MagicMock(uuid=binding["run_uuid"]),
+                approval_request_uuid="00000000-0000-0000-0000-000000000012",
+            )
+            request = MagicMock(status=status, payload={**binding, "shell": shell})
+            with (
+                patch(
+                    "src.apps.core.guard.models.GuardRequest.objects.filter"
+                ) as queryset,
+                patch(
+                    "src.apps.core.guard.models.GuardConfirmation.objects.filter"
+                ) as confirmation_queryset,
+            ):
+                queryset.return_value.first.return_value = request
+                confirmation_queryset.return_value.first.return_value = None
+                self.assertTrue(
+                    runner._approval_matches(shell_command=shell, binding=binding)
+                )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -341,8 +338,8 @@ def test_worker_resolves_real_group_outside_async_orm_context():
 
     with (
         patch(
-            "src.apps.group.playbook.services.playbook_runner._trigger_hook",
-            return_value={"approved": True},
+            "src.apps.group.playbook.services.playbook_runner.PlaybookRunner._authorize_rendered_command",
+            new=AsyncMock(return_value=(True, "")),
         ),
         patch(
             "src.apps.group.playbook.services.playbook_runner.CommandDispatcher",

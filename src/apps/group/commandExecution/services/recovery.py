@@ -223,12 +223,6 @@ def _publish_failed_events(task) -> None:
         "abort_reason": GROUP_TIMEOUT_ABORT_REASON,
     }
     try:
-        from src.apps.core.approval.hooks import notify_approval_hook
-
-        notify_approval_hook("on_command_complete", dict(payload))
-    except Exception as exc:
-        Log.warning(f"[CommandRecovery] 审批完成通知 hook 失败 task={task_uuid}: {exc}")
-    try:
         from src.apps.core.contracts.events import DomainEvent
         from src.apps.core.events.bus import default_event_bus
         from src.apps.group.events import ClusterEventTypes

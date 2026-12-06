@@ -49,7 +49,7 @@ Tenon 的插件模型按 0 信任方向演进：插件代码、依赖包、前�
 - 通过 `plugin.yaml` 声明权限、资源范围、数据库模型、外部模型访问、API 路由、Hook、前端入口和审计项。
 - 每个权限都写 `purpose` 和 `effect`，否则清单校验会失败。
 - 目标第三方插件只导入独立 SDK（目标包名建议为 `src.plugin_sdk`）和已审批依赖，不直接导入 `apps.*`、`django.*`、`util.*`、`apps.plugin.base` 或其他插件后端模块。
-- 所有插件必须声明 `api_version: 2` 与 `sdk_version: "^3.0"`。API v1、旧 `pluginsdk.*` 数据/缓存模块和 `BasePlugin` 数据兼容方法已经删除，不存在发布时回退路径。
+- 所有插件必须声明 `api_version: 2` 与 `sdk_version: "^4.0"`（过渡期接受 `^3.0`）。API v1、旧 `pluginsdk.*` 数据/缓存模块和 `BasePlugin` 数据兼容方法已经删除，不存在发布时回退路径。
 - 宿主能力只能通过 Hook/API/SDK 协议暴露：插件使用 `ctx.settings`、固定系统客户端（例如 `ctx.users`）、`ctx.data` 和 `ctx.cache`；宿主只调用 manifest 声明的插件 Hook/API。
 - 固定设置、权限项、审计项优先写在 manifest，不在 `on_load()` 中临时注册。
 - 外部系统访问必须走受控能力：插件自有数据通过 `database_models` 的固定操作访问，系统数据通过固定客户端访问，缓存通过 `cache_namespaces` 访问；文件和网络也必须分别使用已声明的 Port。
@@ -62,7 +62,7 @@ API v2 不向插件暴露 Django 模型、`QuerySet`、SQL、表达式、Redis �
 
 ```yaml
 api_version: 2
-sdk_version: "^3.0"
+sdk_version: "^4.0"
 
 system_services:
   users:
@@ -386,7 +386,7 @@ API v2 / SDK 3 manifest 推荐字段：
 
 ```yaml
 api_version: 2
-sdk_version: "^3.0"
+sdk_version: "^4.0"
 host_version: ">=2.4 <3.0"
 package_format: 2
 capabilities:
@@ -496,7 +496,7 @@ def api_save(ctx, request):
 
 Fake Host 用于 unit/component/contract 级别的快速测试，不启动完整宿主。它提供：
 
-- `host.context()`：生成带 permission、capability、stream、SecretRef、task、audit、approval、notification、object storage、user preferences 的 `ctx`。
+- `host.context()`：生成带 permission、capability、stream、SecretRef、task、audit、approval_execution、notification、object storage、user preferences 的 `ctx`。
 - `host.freeze_time()` / `host.seed_random()` / `host.next_uuid()`：固定时间、随机数和 UUID，避免快照测试漂移。
 - `host.request()` / `host.event()` / `host.hook_call()` / `host.plugin_api_call()`：生成请求、事件、Hook 和 plugin_api fixture。
 - `host.declare_model(...)`、`host.context().data` 和命名空间缓存：提供与真实声明合同一致的内存仓储、事务、CAS、幂等和缓存恢复测试能力，而不是只断言返回值。
@@ -689,8 +689,8 @@ plugins/
 | `test_fixture` | bool | 是否为测试夹具插件，要求 `test_placement: plugin_only` |
 | `llm_connector` / `llm_connectors` | object/list | LLM 连接器声明 |
 | `manifest_version` | string | manifest schema 版本 |
-| `api_version` | int | API 主版本，当前为 `2`；要求同时声明 `sdk_version: "^3.0"` |
-| `sdk_version` | string | SDK 版本约束，API v2 下固定为 `^3.0` |
+| `api_version` | int | API 主版本，当前为 `2`；要求同时声明 `sdk_version: "^4.0"`（过渡期接受 `^3.0`） |
+| `sdk_version` | string | SDK 版本约束，API v2 下为 `^4.0`（过渡期接受 `^3.0`） |
 | `host_version` | string | 宿主版本约束，例如 `>=2.4 <3.0` |
 | `package_format` | int | 包格式版本，当前为 `2` |
 | `permissions_defined` | list | `permission_items` 的兼容别名，新插件应使用 `permission_items` |
@@ -1990,7 +1990,6 @@ def send_message(ctx, body):
 | `ctx.webhooks` | `_WebhooksApi` | `validate_url`、`deliver` | 出站 Webhook |
 | `ctx.messages` | `_MessagesApi` | `send`、`send_email` | 站内消息 |
 | `ctx.notifications` | `_NotificationsApi` | `send`、`toast(user_id, message, level)` | 通知中心 |
-| `ctx.approval` | `_ApprovalApi` | `request_decision`、`get_decision` | 审批门控 |
 | `ctx.secrets` | `_SecretsApi` | `store`、`store_many`、`claim`、`describe`、`resolve`、`resolve_many`、`delete`、`delete_many`、`delete_claim` | 宿主密钥（按引用注入） |
 | `ctx.files` | `_FilesApi` | `read`、`write`、`exists`、`request_download`、`request_upload` | 受控文件 Port |
 | `ctx.debug` | `_DebugApi` | `event(event_type, data)`、`source_index_for_exception(exc)` | 调试事件与源码定位 |
@@ -1998,12 +1997,14 @@ def send_message(ctx, body):
 | `ctx.ops` | `_OpsApi` | `execute_cluster_command`、`execute_command`、`get_command_result`、`list_command_history`、`create_node`、`update_node`、`set_node_auth_restrictions`、`reset_node_token`、`delete_node`、`create_file_distribution`、`distribute_artifact`、`dispatch_node_file_action`、`dispatch_docker_action`、`dispatch_node_action`、`get_node_operation_result`、`complete_node_operation` | 节点/集群运维操作 |
 | `ctx.help` | `_HelpApi` | `search(user_id, query, language, limit)` | 系统文档检索 |
 | `ctx.data` | `DataClient` | `repository(name)`、`transaction()` | 已声明插件模型仓储 |
-| `ctx.approval_execution` | `ApprovalExecutionClient` | 系统固定客户端 | 审批执行 |
-| `ctx.approval_review` | `ApprovalReviewClient` | `get_decision(scope)`、`decide(request)` | 绑定插件业务对象的真实用户审批 |
+| `ctx.approval_execution` | `ApprovalExecutionClient` | 系统固定客户端 | 插件委托审批（Guard） |
+| `ctx.business_approval` | `BusinessApprovalClient` | `request`、`status`、`decide` | 插件自有业务审批（`plugin:<id>/<kind>` Guard 类型） |
 | `ctx.node_install` | `NodeInstallClient` | 系统固定客户端 | 节点安装 |
 | `ctx.node_maintenance` | `NodeMaintenanceClient` | 系统固定客户端 | 节点维护 |
 | `ctx.node_system_operations` | `NodeSystemOperationClient` | 系统固定客户端 | 节点系统操作 |
 | `ctx.node_system_management` | `NodeSystemManagementClient` | 系统固定客户端 | 节点系统管理 |
+
+插件自有业务审批使用 `ctx.business_approval`：先在 `plugin.yaml` 的 `guard.kinds` 声明短名，用 `@guard.executor` 注册执行器；`request(BusinessApprovalRequest(kind=..., ...))` 把审批落到宿主补全的 `plugin:<id>/<kind>`。`status(approval_id, any_requester=...)` 读取状态，`decide(approval_id, approved=..., note=..., step_up_token=...)` 以当前最终用户身份投票。审批通过后由 Guard outbox 直接调用插件执行器，不再提供周期轮询或 `mark_resumed`；执行器返回成功/失败即写入最终结果，长任务可返回 `accepted` 并通过 `guard.report_result` 后续回报。插件需要声明 `plugin.guard.kind` 权限，归属插件与请求者由宿主调用上下文校验。
 
 通用 Runtime 原请求取消与缺席读取见 [Runtime 启动取消契约](runtime-start-cancellation.md)。`runtime.control.cancel_start` 仅限显式授权的后台 Worker，`runtime.lease.absence` 只核对调用插件拥有资源的未释放租约；过期不等于已回收，调用方仍需保存原请求并按业务操作版本应用响应。
 
@@ -3795,7 +3796,7 @@ threshold = ctx.settings.get("threshold")
 
 **解决**：
 1. 检查 `plugin.yaml` 格式是否正确
-2. 检查 `api_version: 2`、`sdk_version: "^3.0"`，以及后端是否声明对应 Hook/API
+2. 检查 `api_version: 2`、`sdk_version: "^4.0"`（过渡期接受 `^3.0`），以及后端是否声明对应 Hook/API
 3. 查看日志中的错误信息
 4. 如果异常包含未声明事件、数据操作或缓存命名空间，补齐 `events`、`database_models[].access` 或 `cache_namespaces` 后重新加载插件
 
@@ -4862,3 +4863,137 @@ frontend:
 `disk_limit_mb` 在进程启动前应用到工作目录。文件系统支持时使用 project quota，否则使用有固定容量上限的镜像卷：Linux 为 ext4 loop 卷、macOS 为 HFS+ sparseimage、Windows 为 VHDX。节点需安装对应原生工具并具备挂载权限。容量不足或挂载失败会拒绝启动；已有卷不能在线变更容量。镜像和恢复记录保存在宿主数据根的私有目录，插件不得读取或改写。
 
 清理必须先迁出需要保留的文件，再卸载卷和删除工作区。账户引用释放所需信息不能仅保存在即将删除的目录；应使用 `retained` 范围保存恢复记录，释放失败保留该记录并让调用方重试。节点重启后先恢复卷，再开放工作区写入；遇到恢复冲突时保留原数据并拒绝覆盖。
+### 20.12 Guard 审批 SDK
+
+宿主已将审批统一为 `src.plugin_sdk.guard`。插件只写短名，宿主自动补全为
+`plugin:<plugin_id>/<kind>`；发起身份来自当前插件调用上下文，禁止自行传入 requester。
+
+#### 20.12.1 `plugin.yaml` 声明
+
+```yaml
+permissions:
+  - permission: plugin.guard.kind
+    purpose: { zh-CN: 声明供电控制类型, en: Declare power control kind }
+    effect: { zh-CN: 高危供电操作进入审批, en: High-risk power actions require approval }
+  - permission: plugin.guard.scope
+    purpose: { zh-CN: 声明站点范围, en: Declare site scope }
+    effect: { zh-CN: 站点成员可审批本站点操作, en: Site members review site actions }
+
+guard:
+  kinds:
+    - id: power_control
+      label: { zh-CN: UPS 供电控制, en: UPS power control }
+      payload_schema: contracts/guard/power_control.schema.json
+      base_risk: high
+      scope_kind: site                     # 补全为 plugin:<plugin_id>/site
+      grant_match_fields: [action, device_id]
+      revisable: false
+      undoable: false
+      assessors: [power_window]
+      # ui_component: frontend/guard/PowerControlCard.vue   # 可选
+  scopes:
+    - kind: site
+      reviewers: backend.guard:site_reviewers   # 或 @guard.scope_reviewers("site")
+      viewers: backend.guard:site_viewers
+  reviewer_sources:
+    - id: oncall
+      label: { zh-CN: 当前值班人, en: On-call reviewer }
+      resolve: backend.guard:oncall_reviewers   # 或 @guard.reviewer_source("oncall")
+  assessors:
+    - id: power_window
+      applies_to: own
+      resolve: backend.guard:assess_power_window  # 或 @guard.assessor("power_window")
+  approval_backend:                             # 可选：替换团队审批后端
+    id: feishu
+    resolve: backend.guard:FeishuApprovalBackend
+  event_subscriptions: [guard.decided, guard.executed]
+```
+
+- `payload_schema` 必须位于插件目录内、指向 JSON 对象；Guard 在 preflight/submit
+  前用 `jsonschema` 校验 payload，未知字段由 schema 的 `additionalProperties`
+  控制。schema 只允许本地 `#` 引用，禁止 `$ref`/`$id` 指向外部 URL，避免校验
+  时由 Panel 发起网络请求。
+- `scope_kind` 只能是本插件范围或 `system`；`plugin:<other>/...` 会被拒绝。
+- `ui_component` 必须位于插件 `frontend/` 下；当前版本只做声明与边界校验，
+  插件 UI 模式需自行渲染确认卡片并调用 `guard.confirm(...)`，宿主默认仍使用
+  Guard 确认框。
+- 扩展点权限按声明逐项强制：`plugin.guard.kind`、`plugin.guard.scope`、
+  `plugin.guard.reviewer_source`、`plugin.guard.assessor`、
+  `plugin.guard.backend`、`plugin.guard.events`。
+- `scripts/check_plugin_boundaries.py` 校验 schema/UI 文件存在、范围已声明、
+  评估器已声明、kind 命名空间。
+
+#### 20.12.2 后端调用
+
+```python
+from src.plugin_sdk import guard
+
+pf = guard.preflight(kind="power_control", payload={"action": "off", "device_id": 3})
+if pf["outcome"] == "pass":
+    guard.consume_receipt(pf["receipt"], kind="power_control", payload={...})
+elif pf["outcome"] == "confirm":
+    # 把 challenge_id 交回插件前端，由插件调用 guard.confirm（或宿主确认框）
+    ...
+elif pf["outcome"] == "approval":
+    submitted = guard.submit(
+        kind="power_control",
+        payload={"action": "off", "device_id": 3},
+        idempotency_key="ups:cmd:42",
+    )
+```
+
+- `guard.preflight` / `guard.submit` / `guard.consume_receipt` / `guard.get_status`
+  / `guard.report_result` 是唯一入口。
+- 处理函数在插件后端本地注册，宿主在 kind 通过审批后经沙箱调用，超时 60 秒：
+
+```python
+@guard.summary("power_control")
+def summarize(payload):
+    return f"关闭 {payload['device_id']}"
+
+@guard.executor("power_control")
+def execute(context: guard.ExecuteContext) -> guard.ExecuteResult:
+    # 长任务应自行入队并返回 accepted=True，完成后再 guard.report_result
+    return guard.ExecuteResult(ok=True, status="done", detail={"device": context.payload["device_id"]})
+
+@guard.invalidator("power_control")
+def still_valid(payload) -> guard.InvalidationVerdict:
+    return guard.InvalidationVerdict(valid=True)
+
+@guard.undo("power_control")       # undoable: true 时必需
+def undo(context: guard.UndoContext) -> guard.UndoResult: ...
+
+@guard.reviser("power_control")    # revisable: true 时必需
+def revise(old_payload, new_payload) -> None: ...
+
+@guard.on_terminal("power_control")
+def settle(context: guard.TerminalContext) -> None: ...
+```
+
+- 扩展点：
+
+```python
+@guard.scope_reviewers("site")
+def site_reviewers(scope: dict) -> set[int]: ...
+
+@guard.reviewer_source("oncall")
+def oncall(scope: dict | None, context: dict) -> set[int]: ...
+
+@guard.assessor("power_window")
+def assess(kind_id: str, payload: dict) -> guard.RiskFinding | None: ...
+
+@guard.on_event("guard.decided")
+def on_decided(event: dict) -> None: ...
+
+guard.notify_scope_members_changed({"kind": "plugin:<id>/site", "id": "site-1"})
+```
+
+- 外部审批后端由 `resolve` 返回对象，宿主按 `open(request) -> {external_ref}`、
+  `status(handle) -> {status, external_ref, detail?, actor_user_id?, note?}`、`cancel(handle, reason)`
+  协议调用；回执、哈希、状态机、执行与审计仍由 Guard 掌握。外部系统完成审批后，
+  插件后端调用 `guard.backend.report_decision(handle, "approve", actor_user_id, note)`
+  把结论交回 Guard；`handle` 需包含 `backend_id` 与 `external_ref`/`request_id`，
+  且插件只能回传自己声明的后端。
+- 插件 UI 模式可用 `guard.confirm(challenge_id, phrase=..., step_up_token=..., step_up_method=...)`
+  完成确认挑战；宿主会校验二次验证码并写入 `confirmed_via=plugin_ui:<plugin_id>`。
+- 高风险操作不得在后台任务中自动通过；没有负责人的插件 worker 只能命中预授权。

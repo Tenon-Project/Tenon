@@ -98,6 +98,7 @@ class Message(models.Model):
     # 可选站内跳转：由通知生产方给出系统内相对路径，前端只接受站内路由
     link_url = models.CharField('跳转地址', max_length=500, blank=True, default='')
     link_label = models.CharField('跳转按钮文案', max_length=100, blank=True, default='')
+    correlation_key = models.CharField('关联键', max_length=128, blank=True, default='', db_index=True)
     create_time = models.DateTimeField('新建时间', auto_now_add=True)
 
     class Meta:
@@ -112,6 +113,15 @@ class UserMessage(models.Model):
     read = models.BooleanField('是否已读', default=False)
     read_at = models.DateTimeField('已读时间', null=True, blank=True)
     starred = models.BooleanField('是否星标', default=False)
+    resolution_state = models.CharField(
+        '处理状态',
+        max_length=16,
+        choices=(('open', '待处理'), ('resolved', '已处理')),
+        default='open',
+        db_index=True,
+    )
+    resolved_at = models.DateTimeField('处理完成时间', null=True, blank=True)
+    resolved_by_id = models.IntegerField('处理人用户 ID', null=True, blank=True)
 
     class Meta:
         db_table = 'user_message'

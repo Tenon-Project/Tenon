@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from src.apps.agent.guard_handlers import build_agent_tool_call_kind
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditCategorySpec,
@@ -300,4 +301,5 @@ MODULE_MANIFEST = ModuleManifest(
             PermissionRequirement.internal("run_scheduler"),
         ),
     ),
+    guard_kinds=(build_agent_tool_call_kind(),),
 )

@@ -77,7 +77,7 @@ class TestModuleDeclaration:
         assert operation.requires_approval is True
         # 必须是宿主用户权限码（util/permissions.py）；`node.command` 是插件
         # 平台作用域权限，不在用户权限码表里，会让非超管恒被拒。
-        assert operation.required_permission == "editNode"
+        assert operation.required_permission == "node.edit"
         assert operation.parameters_schema["required"] == [
             "task_id",
             "command",

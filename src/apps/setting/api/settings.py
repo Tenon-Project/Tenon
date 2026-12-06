@@ -41,6 +41,12 @@ REQUIRE_OTP_SETTINGS = {
     'security.password_level',
     'security.login_error_count',
     'security.login_expiry',
+    # Guard 策略与后端选择属于提权面，修改必须完成二次验证。
+    'guard.preset',
+    'guard.agent_risk_bump',
+    'guard.approval_backend',
+    'guard.approval_backend_by_kind',
+    'guard.im_callback_secret',
 }
 
 

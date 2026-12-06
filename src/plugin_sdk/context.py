@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import os
 import tempfile
@@ -11,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import Any
+import urllib.parse
 import urllib.request
 from weakref import WeakKeyDictionary
 
@@ -490,11 +490,14 @@ class _ObjectStorageApi:
         """
         root = self._gateway.call("storage.ensure_dir", PLUGIN_TEMP_DIRECTORY)
         url = self.presigned_get(key, expires_seconds=expires_seconds, absolute=True)
+        if urllib.parse.urlsplit(url).scheme not in {"http", "https"}:
+            raise ValueError("对象下载地址必须使用 HTTP(S)")
         fd, temp_path = tempfile.mkstemp(prefix="object-", suffix=suffix, dir=str(root))
         os.close(fd)
         written = 0
         try:
-            with urllib.request.urlopen(url, timeout=timeout_seconds) as response, open(temp_path, "wb") as handle:
+            # 地址来自宿主存储适配器，上一行已拒绝非 HTTP(S) scheme。
+            with urllib.request.urlopen(url, timeout=timeout_seconds) as response, open(temp_path, "wb") as handle:  # nosemgrep
                 while True:
                     chunk = response.read(PLUGIN_TEMP_DOWNLOAD_CHUNK_BYTES)
                     if not chunk:
@@ -606,23 +609,6 @@ class _NotificationsApi:
 
     def toast(self, user_id: int, message: str, *, level: str = "info", **kwargs):
         return self.send({"user_id": int(user_id), "message": message, "level": level, **kwargs})
-
-
-class _ApprovalApi:
-    def __init__(self, gateway):
-        self._gateway = gateway
-
-    def request_decision(self, subject: str, payload: dict, *, requester_user_id: int | None = None, idempotency_key: str = ""):
-        return self._gateway.call(
-            "approval.request_decision",
-            subject,
-            dict(payload or {}),
-            requester_user_id=requester_user_id,
-            idempotency_key=idempotency_key,
-        )
-
-    def get_decision(self, approval_id: str):
-        return self._gateway.call("approval.get_decision", approval_id)
 
 
 class _RealtimeApi:
@@ -1267,7 +1253,6 @@ class PluginContext:
         self.webhooks = _WebhooksApi(gateway)
         self.messages = _MessagesApi(gateway)
         self.notifications = _NotificationsApi(gateway)
-        self.approval = _ApprovalApi(gateway)
         self.secrets = _SecretsApi(gateway)
         self.files = _FilesApi(gateway)
         self.debug = _DebugApi(gateway)
@@ -1280,8 +1265,9 @@ class PluginContext:
         self.data = DataClient(gateway)
         from src.plugin_sdk.system.approval_execution import ApprovalExecutionClient
         self.approval_execution = ApprovalExecutionClient(gateway)
-        from src.plugin_sdk.system.approval_review import ApprovalReviewClient
-        self.approval_review = ApprovalReviewClient(gateway)
+        from src.plugin_sdk.services.business_approval import BusinessApprovalClient
+        # 插件自有业务审批的 Guard 入口（plugin:<id>/<kind> 类型）。
+        self.business_approval = BusinessApprovalClient()
         self.node_install = NodeInstallClient(gateway)
         from src.plugin_sdk.system.node_maintenance import NodeMaintenanceClient
         from src.plugin_sdk.system.node_system_operations import NodeSystemOperationClient

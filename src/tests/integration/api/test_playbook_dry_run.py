@@ -60,10 +60,6 @@ class PlaybookDryRunApiTests(BaseTestCase):
 
         with (
             patch(
-                "src.apps.group.playbook.services.playbook_runner._trigger_hook",
-                return_value={"action": "allow"},
-            ) as approval_hook,
-            patch(
                 "src.apps.group.commandExecution.services.dispatcher."
                 "default_node_command_bus.send_channel_message_sync",
             ) as command_bus,
@@ -116,7 +112,6 @@ class PlaybookDryRunApiTests(BaseTestCase):
         )
         self.assertEqual(PlaybookRun.objects.count(), run_count)
         self.assertEqual(ClusterExecute.objects.count(), execute_count)
-        approval_hook.assert_not_called()
         command_bus.assert_not_called()
 
     def test_dry_run_rejects_group_outside_actor_scope(self):

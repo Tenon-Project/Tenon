@@ -127,6 +127,84 @@ def test_permanently_offline_host_requires_quarantine_and_two_person_approval_be
 
 
 @pytest.mark.django_db(transaction=True)
+def test_default_guard_confirmation_releases_host(monkeypatch):
+    """默认审批后端走 Guard 确认，确认后由 outbox 完成强制释放。"""
+    from src.apps.core.guard.models import (
+        GuardConfirmation,
+        GuardOutbox,
+    )
+    from src.apps.core.guard.services import dispatch
+    from src.apps.core.guard.services.entry import GuardEntry
+    from src.apps.core.runtime_control.host_recovery import RuntimeHostRecoveryService
+    from src.apps.core.runtime_control.models import RuntimeHost, RuntimeHostStatus
+    from src.apps.user_manager.models import User
+
+    _pool, host = _runtime_inventory()
+    now = timezone.now()
+    RuntimeHost.objects.filter(id=host.id).update(
+        status=RuntimeHostStatus.OFFLINE,
+        last_seen_at=now - timedelta(hours=2),
+    )
+    user = User.objects.create(
+        userName="host-recovery-guard-user",
+        password="x",
+        passwordSalt="x",
+        disable=False,
+    )
+    monkeypatch.setattr(
+        "src.apps.core.guard.confirm.offline.issue_ticket",
+        lambda **_kwargs: "host-recovery-ticket",
+    )
+    service = RuntimeHostRecoveryService(
+        gateway_client=type(
+            "Gateway",
+            (),
+            {
+                "quarantine_host_instance": lambda _self, value: {
+                    "status": "quarantined",
+                    "host_id": value["host_id"],
+                    "host_instance_id": value["host_instance_id"],
+                    "revoked_route_count": 0,
+                }
+            },
+        )(),
+        clock=lambda: now,
+        minimum_offline_seconds=600,
+    )
+    operation = service.request_force_release(
+        host_id=str(host.id),
+        actor_user_id=user.id,
+        idempotency_key="host-force-release-guard-0001",
+        reason="Host hardware failed and was physically isolated",
+        evidence={
+            "network_isolated": True,
+            "storage_fenced": True,
+            "power_state_verified": True,
+            "certificate_revocation_requested": True,
+            "evidence_reference": "incident://resource-host/INC-2026-0714",
+        },
+    )
+
+    assert operation.state == "pending_approval"
+    confirmation = GuardConfirmation.objects.get(id=operation.approval_request_uuid)
+    assert confirmation.kind_id == "runtime.host.force_release"
+    GuardEntry().confirm(
+        str(confirmation.id),
+        actor_user_id=user.id,
+        phrase="force_release",
+        step_up_method="totp",
+    )
+    past = timezone.now() - timedelta(seconds=1)
+    GuardConfirmation.objects.filter(id=confirmation.id).update(cooldown_until=past)
+    GuardOutbox.objects.update(next_attempt_at=past)
+    dispatch.dispatch_due(limit=5)
+
+    operation.refresh_from_db()
+    assert operation.state == "completed"
+    assert operation.released_lease_count == 0
+
+
+@pytest.mark.django_db(transaction=True)
 def test_force_release_rejects_recent_or_unproven_host_isolation():
     from src.apps.core.runtime_control.host_recovery import (
         RuntimeHostRecoveryService,
