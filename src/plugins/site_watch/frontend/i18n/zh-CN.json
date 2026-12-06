@@ -1,0 +1,69 @@
+{
+  "api": {
+    "plugin": {
+      "site_watch": {
+        "siteNotFound": "站点不存在",
+        "endpointNotFound": "监控项不存在",
+        "updated": "已更新",
+        "deleted": "已删除"
+      }
+    }
+  },
+  "plugin": {
+    "site_watch": {
+      "title": "站点监控",
+      "subtitle": "站点可用性与证书监控",
+      "name": "站点监控",
+      "menu": {
+        "title": "站点观测"
+      },
+      "sites": "站点",
+      "endpoints": "监控项",
+      "status": {
+        "up": "正常",
+        "down": "异常",
+        "pending": "待检测",
+        "maintenance": "维护中"
+      },
+      "kind": {
+        "http": "HTTP",
+        "tcp": "TCP",
+        "ping": "Ping",
+        "dns": "DNS",
+        "tls": "SSL 证书"
+      },
+      "field": {
+        "name": "名称",
+        "domain": "域名",
+        "description": "备注",
+        "path": "路径",
+        "probeKind": "检测方式",
+        "heartbeatInterval": "检测间隔（秒）",
+        "timeoutSeconds": "超时（秒）",
+        "expectedStatus": "正常状态码",
+        "keyword": "匹配关键词",
+        "tcpPort": "端口",
+        "latency": "耗时",
+        "lastCheckedAt": "最近检测",
+        "certExpiryDays": "证书到期提醒（天）",
+        "failureThreshold": "失败告警次数"
+      },
+      "action": {
+        "createSite": "新建站点",
+        "createEndpoint": "添加监控项",
+        "edit": "编辑",
+        "delete": "删除",
+        "refresh": "刷新"
+      },
+      "empty": {
+        "sites": "暂无站点",
+        "endpoints": "暂无监控项",
+        "sitesHint": "添加站点并配置监控项"
+      },
+      "confirm": {
+        "deleteSite": "确定删除站点“{name}”及其全部监控项？",
+        "deleteEndpoint": "确定删除监控项“{name}”？"
+      }
+    }
+  }
+}

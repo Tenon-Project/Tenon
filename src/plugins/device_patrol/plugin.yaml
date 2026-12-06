@@ -1,0 +1,320 @@
+id: device_patrol
+group: ops
+name: 设备巡检
+version: 1.0.0
+author: Tenon
+description: 设备巡检记录与图片上传插件
+api_version: 2
+sdk_version: ^3.0
+icon: mdi-magnify-scan
+test_placement: plugin_only
+permissions:
+- permission: api.route
+  purpose:
+    zh-CN: 注册设备巡检插件 API
+    en: Register device patrol APIs
+  effect:
+    zh-CN: 管理端可访问巡检记录和图片接口
+    en: Admin UI can access patrol records and images
+- permission: permission.define
+  purpose:
+    zh-CN: 定义设备巡检插件用户权限
+    en: Define patrol permissions
+  effect:
+    zh-CN: 权限组包含查看和管理巡检权限
+    en: User groups include patrol view and edit permissions
+- permission: audit.write
+  purpose:
+    zh-CN: 写入巡检图片上传审计日志
+    en: Write patrol image-upload audit logs
+  effect:
+    zh-CN: 完成上传后记录参数摘要
+    en: Record parameter summaries after upload completion
+- permission: audit.define
+  purpose:
+    zh-CN: 注册巡检图片上传审计项
+    en: Register patrol upload audit action
+  effect:
+    zh-CN: 审计日志能识别巡检上传操作
+    en: Audit logs recognize patrol upload operations
+- permission: plugin.storage.read
+  purpose:
+    zh-CN: 校验和读取巡检图片对象
+    en: Read and validate patrol image objects
+  effect:
+    zh-CN: 插件只访问自身对象命名空间
+    en: Plugin accesses only its object namespace
+- permission: plugin.storage.write
+  purpose:
+    zh-CN: 完成巡检图片对象上传
+    en: Complete patrol image uploads
+  effect:
+    zh-CN: 上传仅使用宿主签发的预签名地址
+    en: Upload uses host-issued presigned URLs only
+- permission: plugin.storage.delete
+  purpose:
+    zh-CN: 清理未关联巡检图片对象
+    en: Remove unlinked patrol image objects
+  effect:
+    zh-CN: 删除仅限插件自身无关联对象
+    en: Deletion is limited to unlinked plugin objects
+- permission: worker.handler
+  purpose:
+    zh-CN: 注册巡检临时图片清理 Worker
+    en: Register patrol temporary-image cleanup Worker
+  effect:
+    zh-CN: 清理任务仅在插件自身沙箱和对象命名空间运行
+    en: Cleanup runs only in this plugin sandbox and object namespace
+- permission: worker.enqueue
+  purpose:
+    zh-CN: 接收宿主调度器投递的巡检清理任务
+    en: Receive patrol cleanup tasks from the host scheduler
+  effect:
+    zh-CN: 周期任务通过宿主管理队列执行
+    en: Scheduled work runs through the host-managed queue
+- permission: plugin.scheduler.register
+  purpose:
+    zh-CN: 注册巡检临时对象清理周期任务
+    en: Register patrol temporary-object cleanup schedule
+  effect:
+    zh-CN: 未完成上传最多保留 24 小时
+    en: Incomplete uploads are retained for at most 24 hours
+- permission: frontend.dashboard
+  purpose:
+    zh-CN: 在主界面注册设备巡检模块
+    en: Register patrol dashboard
+  effect:
+    zh-CN: 主界面显示巡检概览
+    en: Dashboard shows patrol overview
+- permission: frontend.page
+  purpose:
+    zh-CN: 在侧边栏注册设备巡检入口
+    en: Register patrol page
+  effect:
+    zh-CN: 插件启用后显示巡检菜单
+    en: Patrol menu appears after enablement
+permission_items:
+- permission: view
+  translate: 查看设备巡检
+  description:
+    zh-CN: 允许用户查看和创建巡检记录
+    en: View Device Patrol
+    ja: 设备巡检の閲覧
+    zh-TW: 檢視設備巡檢
+  risk_level: read
+  label:
+    zh-CN: 查看设备巡检
+    en: View Device Patrol
+    ja: 设备巡检の閲覧
+    zh-TW: 檢視設備巡檢
+- permission: edit
+  translate: 管理设备巡检
+  description:
+    zh-CN: 允许用户更新和删除巡检记录
+    en: Manage Device Patrol
+    ja: 設備巡検の管理
+    zh-TW: 管理設備巡檢
+  risk_level: write
+  label:
+    zh-CN: 管理设备巡检
+    en: Manage Device Patrol
+    ja: 設備巡検の管理
+    zh-TW: 管理設備巡檢
+system_services:
+  users:
+  - operation: profile.read
+    purpose:
+      zh-CN: 读取当前最终用户身份
+      en: Read final-user identity
+  - operation: summaries.read
+    purpose:
+      zh-CN: 显示巡检记录创建人摘要
+      en: Display patrol record author summaries
+storage:
+  bucket_quota_bytes: 2147483648
+  max_object_bytes: 26214400
+  retention_days: 365
+  allowed_content_types:
+  - application/octet-stream
+  - image/png
+  - image/jpeg
+  - image/gif
+  - image/webp
+scheduler_jobs:
+- id: cleanup-temp-uploads
+  schedule:
+    interval_seconds: 900
+  task_type: device_patrol.cleanup_temp_uploads
+  payload:
+    limit: 100
+  single_instance: true
+database_models:
+- name: Record
+  table: records
+  fields:
+    user_id:
+      type: int
+      index: true
+    status:
+      type: str
+      max_length: 256
+    content:
+      type: str
+      max_length: 4096
+    title:
+      type: str
+      max_length: 256
+      default: 无标题
+    time:
+      type: datetime
+      auto_now_add: true
+      index: true
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+  indexes:
+  - fields:
+    - time
+    name: device_patrol_records_time_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - user_id
+    - status
+    - content
+    - title
+    - time
+    writable_fields:
+    - user_id
+    - status
+    - content
+    - title
+    filters:
+      user_id:
+      - eq
+      status:
+      - eq
+    ordering:
+    - id
+    - time
+    max_page_size: 100
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations:
+  - name: record_images
+    target: RecordImage
+    direction: reverse
+    local_field: id
+    remote_field: record_id
+    cardinality: many
+    operations:
+    - read
+    filters: {}
+    ordering:
+    - position
+    - id
+    max_page_size: 100
+- name: Image
+  table: images
+  fields:
+    image_hash:
+      type: str
+      max_length: 64
+      index: true
+      unique: true
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - delete
+    readable_fields:
+    - id
+    - image_hash
+    writable_fields:
+    - image_hash
+    filters:
+      image_hash:
+      - eq
+    ordering:
+    - id
+    max_page_size: 100
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations: []
+- name: RecordImage
+  table: record_images
+  fields:
+    record_id:
+      type: int
+      index: true
+    image_id:
+      type: int
+      index: true
+    position:
+      type: int
+      default: 0
+      index: true
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+  unique_together:
+  - - record_id
+    - image_id
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - record_id
+    - image_id
+    - position
+    writable_fields:
+    - record_id
+    - image_id
+    - position
+    filters:
+      record_id:
+      - eq
+      image_id:
+      - eq
+    ordering:
+    - id
+    - position
+    max_page_size: 100
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations:
+  - name: image
+    target: Image
+    direction: forward
+    local_field: image_id
+    remote_field: id
+    cardinality: one
+    operations:
+    - read
+    filters: {}
+    ordering: []
+    max_page_size: 1

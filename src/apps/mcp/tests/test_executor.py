@@ -1,0 +1,473 @@
+"""MCP 执行编排（executor）单测——同步链路核心。
+
+覆盖：
+- READ/WRITE 档基 token 直执行（gate 统一 schema/超时/审计）；
+- 参数身份忽略（context 服务端派生，handler 记录拿到的身份必须等于 subject）；
+- scope 门禁 403（required_scope 精确）；
+- 工具不可见/无实现/主体禁用/未知名（防枚举 404 语义同形）；
+- DANGER/SYSTEM step-up grant：缺失 403、正常路径原子消费、重放/换 client/过期
+  一律 403 且不消费；
+- 审计行（AgentToolCall planned→终态；DANGER 落 APPROVED 审批行）；
+- requires_approval 的 WRITE 工具按 danger 档处理。
+
+线程模型：handler / _authorization_rows / gate._finalize 都在 sync_to_async
+工作线程里跑 ORM——本文件全部挂 ``django_db(transaction=True)``
+（探针验证：默认 scope 下 SQLite BEGIN IMMEDIATE 与测试级快照事务互锁必炸）。
+"""
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+import pytest
+
+from src.apps.agent.models import AgentApproval, AgentToolCall, ApprovalStatus, ToolCallStatus
+from src.apps.agent.tools import registry
+from src.apps.agent.tools.base import RiskLevel
+from src.apps.core.api_key.models import ApiKey, _GrantKind, _RiskMax, ToolGrant
+from src.apps.core.api_key.services import grants as grant_service
+from src.apps.mcp.services import auth as mcp_auth, catalog as cat, executor as ex
+from src.apps.mcp.tests import conftest as tc
+from src.apps.user_manager.models import User
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def _run(coro):
+    """async 编排体在同步测试入口驱动（与 worker 线程 asyncio.run 同形）。"""
+    return asyncio.run(coro)
+
+
+@pytest.fixture(autouse=True)
+def _guarded(mcp_tool_guard, mcp_cache):
+    return (mcp_tool_guard, mcp_cache)
+
+
+@pytest.fixture
+def subject():
+    """带 useAgent 的普通主体（非超管）。"""
+    user = tc._new_subject("exactor")
+    tc._grant_use_agent(user)
+    return user
+
+
+def _create_key(subject: User | None = None, risk_max: str = "system") -> tuple[ApiKey, str]:
+    subj = subject or tc._new_subject("excreator")
+    return tc._make_api_key(subj, subj, risk_max=risk_max, name="exctor-key")
+
+
+@pytest.fixture
+def key(subject):
+    k, _ = _create_key(subject, risk_max="system")
+    return k
+
+
+def _identity(key: ApiKey, level: str = "system") -> mcp_auth.McpAuthIdentity:
+    return tc._issue_identity(key, key.subject_user, level=level)
+
+
+def _register_read(name: str = "exo_read"):
+    spec = tc._call_spec(name, RiskLevel.READ, handler=tc._read_handler)
+    registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+    return spec
+
+
+def _register_write(name: str = "exo_write"):
+    spec = tc._call_spec(name, RiskLevel.WRITE, handler=tc._write_handler)
+    registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+    return spec
+
+
+def _register_danger(name: str = "exo_danger"):
+    spec = tc._call_spec(name, RiskLevel.DANGER, handler=tc._danger_handler)
+    registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+    return spec
+
+
+def _register_system(name: str = "exo_system"):
+    spec = tc._call_spec(name, RiskLevel.SYSTEM, handler=tc._system_handler)
+    registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+    return spec
+
+
+def _rows(subject: User, token_level: str, risk_max: str = "system") -> tuple:
+    return cat.list_tools(
+        subject_user_id=int(subject.pk),
+        token_level=_RiskMax.level(token_level),
+        risk_max_level=_RiskMax.level(risk_max),
+    )
+
+
+def _stepup_grant(subject: User, client_id: str, key_pk, level: str = "danger") -> ToolGrant:
+    return grant_service.issue_step_up_grant(
+        subject_user_id=int(subject.pk),
+        client_id=client_id,
+        api_key_id=key_pk,
+        scope_level=level,
+        issued_by_user_id=int(subject.pk),
+    )
+
+
+class TestSyncHappyPaths:
+    """READ/WRITE 档内直执行。"""
+
+    def test_read_tool_executes_and_identity_is_server_side(self, subject, key) -> None:
+        """READ 工具基 token 直执行；context 身份 = subject（不信参数）。"""
+        _register_read()
+        identity = _identity(key, level="write")  # write 档 token 覆盖 read
+        rows = _rows(subject, "write")
+        assert cat.find_tool_row(rows, "exo_read") is not None
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_read", args={"value": "probe"}))
+        assert result.outcome.value == "success"
+        payload = dict(result.payload or {})
+        assert payload["echo"] == "ok"
+        # handler 记录的 context 身份必须等于 subject 本人
+        assert payload["user_id"] == int(subject.pk)
+        assert payload["username"] == str(subject.userName)
+        # 审计行推进到终态（planned → completed）
+        assert result.tool_call_id is not None
+        row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert row.status == ToolCallStatus.COMPLETED
+        meta = row.metadata if isinstance(row.metadata, dict) else {}
+        assert meta.get("mcp_client_id") == key.client_id
+
+    def test_write_tool_executes_with_write_identity(self, subject, key) -> None:
+        _register_write()
+        identity = _identity(key, level="write")
+        rows = _rows(subject, "write")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_write", args={"value": "x"}))
+        assert result.outcome.value == "success"
+        assert dict(result.payload or {})["echo"] == "written"
+        row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert row.status == ToolCallStatus.COMPLETED
+        assert row.risk_level == "write"
+
+    def test_tool_name_whitespace_normalized(self, subject, key) -> None:
+        _register_read()
+        identity = _identity(key)
+        rows = _rows(subject, "write")
+        # 名字两侧空格应被 strip
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="  exo_read  ", args={"value": "y"}))
+        assert result.outcome.value == "success"
+
+    def test_schema_violation_fails_without_running_handler(self, subject, key) -> None:
+        """missing required → gate 参数校验失败，FAILED 且审计落 failed。"""
+        _register_read()
+        identity = _identity(key)
+        rows = _rows(subject, "write")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_read", args={}))
+        assert result.outcome.value == "failed"
+        assert "参数" in str(dict(result.payload or {}).get("error", ""))
+        row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert row.status == ToolCallStatus.FAILED
+
+    def test_timeout_maps_to_timeout_outcome(self, subject, key) -> None:
+        """timeout_seconds 用 asyncio.wait_for 强制（同步 handler 无法中断，按未知终态）。"""
+
+        def slow(_a: dict, _c) -> dict:
+            import time
+
+            time.sleep(4)
+            return {"late": True}
+
+        spec = tc._call_spec("exo_slow", RiskLevel.READ, handler=slow, timeout=1)
+        registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+        identity = _identity(key)
+        rows = _rows(subject, "write")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_slow", args={"value": "v"}))
+        assert result.outcome.value == "timeout"
+        assert "retryable" in str(dict(result.payload or {}))
+        row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert row.status == ToolCallStatus.TIMEOUT
+
+
+class TestScopeGate:
+    """scope 不足 → McpAuthError(403) + required_scope 精确。"""
+
+    def test_read_token_cannot_call_write_tool(self, subject, key) -> None:
+        _register_write()
+        identity = _identity(key, level="read")
+        rows = _rows(subject, "read")
+        # 防枚举：write 工具在 read 目录里不出现；直传行也不放行
+        rows_full = _rows(subject, "write")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows_full, name="exo_write", args={"value": "x"}))
+        assert exc.value.status_code == 403
+        assert exc.value.required_scope == "mcp:write"
+
+    def test_base_token_cannot_call_danger_tool_scope_first(self, subject, key) -> None:
+        _register_danger()
+        identity = _identity(key, level="write")
+        rows = _rows(subject, "danger")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        assert exc.value.status_code == 403
+        assert exc.value.required_scope == "mcp:danger"
+
+    def test_requires_approval_write_needs_danger_scope(self, subject, key) -> None:
+        spec = tc._call_spec("exo_approved", RiskLevel.WRITE, handler=tc._write_handler, requires_approval=True)
+        registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+        identity_write = _identity(key, level="write")
+        rows = _rows(subject, "system")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity_write, rows=rows, name="exo_approved", args={"value": "x"}))
+        assert exc.value.status_code == 403
+        assert exc.value.required_scope == "mcp:danger"
+        # 身份不足时 grant 不产生（先 403）
+        assert ToolGrant.objects.count() == 0
+
+    def test_prepare_sync_execution_scope_error_shape(self, subject, key) -> None:
+        _register_write()
+        identity = _identity(key, level="read")
+        rows = _rows(subject, "write")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.prepare_sync_execution(identity=identity, rows=rows, name="exo_write", args={"value": "x"}))
+        assert exc.value.status_code == 403
+
+    def test_low_token_rows_hide_danger_tool_call_returns_not_found(self, subject, key) -> None:
+        """低档 token 目录里没有 danger 行——'不存在'与'不可见'同形。"""
+        _register_danger()
+        identity = _identity(key, level="read")
+        rows = _rows(subject, "read")
+        with pytest.raises(ex.ToolExecutionError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        assert exc.value.code == "tool_not_found"
+
+
+class TestExecutionPreconditions:
+    """主体 / 实现 / 枚举防线。"""
+
+    def test_unknown_tool_is_not_found(self, subject, key) -> None:
+        identity = _identity(key)
+        rows = _rows(subject, "write")
+        with pytest.raises(ex.ToolExecutionError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="nope_tool", args={}))
+        assert exc.value.code == "tool_not_found"
+
+    def test_disabled_subject_rejected_before_grant_consume(self, subject, key) -> None:
+        _register_danger()
+        grant = _stepup_grant(subject, key.client_id, key.pk)
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        subject.disable = True
+        subject.save(update_fields=["disable"])
+        with pytest.raises(ex.ToolExecutionError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        assert exc.value.code == "subject_invalid"
+        # 主体无效不消耗授权（fail-closed 顺序：先主体、后 grant）
+        grant.refresh_from_db()
+        assert grant.consumed_at is None
+
+    def test_registered_spec_without_handler_is_unavailable(self, subject, key) -> None:
+        _register_danger()
+        # 手工构造目录行（无实现工具不会出现在目录里）：投影后有投机行
+        row = cat.find_tool_row(_rows(subject, "danger"), "exo_danger")
+        identity = _identity(key)
+        # 把 spec 换成 None 实现：registry 条目替换
+        saved = dict(registry.registered_tools())
+
+        def restore():
+            registry.restore_registry(saved)
+        try:
+            registry.unregister_tool_specs(tc._GUARD_MODULE, only_names=("exo_danger",))
+            spec_no_handler = tc._call_spec("exo_danger", RiskLevel.DANGER, handler=None)
+            # 重新注册同名（handler=None）
+            registry.register_tool_specs(tc._GUARD_MODULE, (spec_no_handler,))
+            with pytest.raises(ex.ToolExecutionError) as exc:
+                _run(ex.execute_call(identity=identity, rows=(row,), name="exo_danger", args={"value": "x"}))
+            assert exc.value.code == "tool_unavailable"
+        finally:
+            restore()
+
+    def test_missing_use_agent_subject_yields_empty_rows(self, key) -> None:
+        """subject 无 useAgent：目录恒空→任何调用 tool_not_found（不泄漏工具名）。"""
+        from src.apps.user_manager.models import User as _User
+
+        noperm = _User.objects.create(
+            userName=f"ex_nopm_{_User.objects.count()}",
+            password="x", passwordSalt=f"ex-nopm-{_User.objects.count()}", disable=False,
+        )
+        _register_read()
+        rows = cat.list_tools(
+            subject_user_id=int(noperm.pk),
+            token_level=_RiskMax.level("system"),
+            risk_max_level=_RiskMax.level("system"),
+        )
+        assert rows == ()
+
+
+class TestDangerStepUpGrant:
+    """DANGER/SYSTEM step-up grant 消费链。"""
+
+    def test_grant_missing_is_403(self, subject, key) -> None:
+        _register_danger()
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        # 未签发任何 grant
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        assert exc.value.status_code == 403
+        assert exc.value.description  # 提示 step-up grant 缺失语义
+
+    def test_grant_happy_path_consumes_once_and_writes_approval(self, subject, key) -> None:
+        _register_danger()
+        grant = _stepup_grant(subject, key.client_id, key.pk, level="danger")
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "boom"}))
+        assert result.outcome.value == "success"
+        assert dict(result.payload or {})["echo"] == "dangered"
+        # grant 原子消费
+        grant.refresh_from_db()
+        assert grant.consumed_at is not None
+        # APPROVED 审批行（otp_verified=True——consent 的 2FA 承接）
+        approvals = AgentApproval.objects.filter(tool_call_id=result.tool_call_id)
+        assert approvals.count() == 1
+        approval = approvals.first()
+        assert approval.status == ApprovalStatus.APPROVED
+        assert approval.otp_verified is True
+        # 审计行终态
+        call_row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert call_row.status == ToolCallStatus.COMPLETED
+
+    def test_grant_replay_rejected_and_not_reconsumed(self, subject, key) -> None:
+        """一次 consent 的 grant 只覆盖一次执行；重放 403 且不再消费（幂等行业）。"""
+        _register_danger()
+        grant = _stepup_grant(subject, key.client_id, key.pk)
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        first = _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "a"}))
+        assert first.outcome.value == "success"
+        count_before = AgentToolCall.objects.filter(metadata__mcp_client_id=key.client_id).count()
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "b"}))
+        assert exc.value.status_code == 403
+        # 未产生新审计行、grant 未被二次消费
+        assert AgentToolCall.objects.filter(metadata__mcp_client_id=key.client_id).count() == count_before
+        grant.refresh_from_db()
+        assert grant.consumed_at is not None
+
+    def test_grant_other_client_rejected(self, subject, key) -> None:
+        """另一凭据（client_id 不同）的 grant 不可用于本凭据调用。"""
+        _register_danger()
+        other_key, _plain = _create_key(subject, risk_max="system")
+        grant = _stepup_grant(subject, other_key.client_id, other_key.pk)
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        assert exc.value.status_code == 403
+        grant.refresh_from_db()
+        assert grant.consumed_at is None
+
+    def test_grant_expired_rejected_not_consumed(self, subject, key) -> None:
+        from django.utils import timezone
+        from datetime import timedelta as _td
+
+        _register_danger()
+        grant = _stepup_grant(subject, key.client_id, key.pk)
+        grant.expires_at = timezone.now() - _td(seconds=1)
+        grant.save(update_fields=["expires_at"])
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        assert exc.value.status_code == 403
+        grant.refresh_from_db()
+        assert grant.consumed_at is None
+
+    def test_system_tool_requires_system_scoped_grant(self, subject, key) -> None:
+        _register_system()
+        danger_grant = _stepup_grant(subject, key.client_id, key.pk, level="danger")
+        identity = _identity(key)
+        rows = _rows(subject, "system")
+        with pytest.raises(mcp_auth.McpAuthError) as exc:
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_system", args={"value": "reboot"}))
+        assert exc.value.status_code == 403
+        danger_grant.refresh_from_db()
+        assert danger_grant.consumed_at is None
+        # system grant 可覆盖 system 工具
+        sys_grant = _stepup_grant(subject, key.client_id, key.pk, level="system")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_system", args={"value": "ok"}))
+        assert result.outcome.value == "success"
+        sys_grant.refresh_from_db()
+        assert sys_grant.consumed_at is not None
+        # danger grant 仍未被消耗
+        danger_grant.refresh_from_db()
+        assert danger_grant.consumed_at is None
+
+    def test_two_factor_grant_kind_cannot_be_consumed_by_mcp(self, subject, key) -> None:
+        """跨通道：two_factor grant 不得被 MCP step-up 候选挑选。
+
+        直接落一条 two_factor 行（模拟另一通道已签发）：MCP 执行面的候选
+        查询只匹配 kind=step_up，因此这条 grant 不构成可消费对象。
+        """
+        from django.utils import timezone
+
+        grant = ToolGrant.objects.create(
+            kind=_GrantKind.TWO_FACTOR,
+            api_key_id=key.pk,
+            client_id=key.client_id,
+            subject_user=subject,
+            scope="mcp:read mcp:write mcp:danger mcp:system",
+            tool_name="exo_danger",
+            args_hash=grant_service.args_fingerprint("exo_danger", {"value": "x"}),
+            jti=f"smg_{uuid.uuid4().hex}",
+            expires_at=timezone.now() + timezone.timedelta(seconds=600),
+        )
+        _register_danger()
+        identity = _identity(key)
+        rows = _rows(subject, "danger")
+        with pytest.raises(mcp_auth.McpAuthError):
+            _run(ex.execute_call(identity=identity, rows=rows, name="exo_danger", args={"value": "x"}))
+        grant.refresh_from_db()
+        assert grant.consumed_at is None
+
+    def test_needs_async_execution_matrix(self, subject, key) -> None:
+        _register_read()
+        _register_write()
+        _register_system()
+        spec_custom_timeout = tc._call_spec("exo_slowwrite", RiskLevel.WRITE, handler=tc._write_handler, timeout=120)
+        registry.register_tool_specs(tc._GUARD_MODULE, (spec_custom_timeout,))
+        assert ex.needs_async_execution("exo_read") is False
+        assert ex.needs_async_execution("exo_write") is False
+        assert ex.needs_async_execution("exo_slowwrite") is True  # >60s
+        assert ex.needs_async_execution("exo_system") is True  # SYSTEM 无条件
+        assert ex.needs_async_execution("ghost_tool") is False  # 未知→让同步分支 404
+
+    def test_denied_handler_maps_denied_outcome(self, subject, key) -> None:
+        """handler 内 PermissionError → DENIED（审计 denied 终态）。"""
+
+        def perr(_a: dict, _c) -> dict:
+            raise PermissionError("nope")
+
+        spec = tc._call_spec("exo_perr", RiskLevel.READ, handler=perr)
+        registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+        identity = _identity(key)
+        rows = _rows(subject, "write")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_perr", args={"value": "v"}))
+        assert result.outcome.value == "denied"
+        row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert row.status == ToolCallStatus.DENIED
+
+    def test_failed_handler_maps_failed_outcome(self, subject, key) -> None:
+        def boom(_a: dict, _c) -> dict:
+            raise RuntimeError("工具内崩溃")
+
+        spec = tc._call_spec("exo_boom", RiskLevel.READ, handler=boom)
+        registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
+        identity = _identity(key)
+        rows = _rows(subject, "write")
+        result = _run(ex.execute_call(identity=identity, rows=rows, name="exo_boom", args={"value": "v"}))
+        assert result.outcome.value == "failed"
+        assert "崩溃" in str(dict(result.payload or {}).get("error", ""))
+        row = AgentToolCall.objects.get(pk=result.tool_call_id)
+        assert row.status == ToolCallStatus.FAILED
+
+
+class TestGrantKindConstant:
+    """step_up 只在 MCP；grant kind 与模型一致（防漂移）。"""
+
+    def test_grant_kind_constants(self) -> None:
+        assert _GrantKind.STEP_UP == "step_up"
+        assert _GrantKind.TWO_FACTOR == "two_factor"

@@ -1,0 +1,681 @@
+id: site_watch
+group: ops
+name: 站点监控
+version: 1.0.0
+author: Tenon
+description: 网站与服务可用性监控、故障告警及证书到期提醒
+api_version: 2
+sdk_version: ^3.0
+icon: mdi-web-check
+i18n:
+  zh-CN:
+    name: 站点监控
+    description: 网站与服务可用性监控、故障告警及证书到期提醒
+  en:
+    name: Site Monitor
+    description: Website and service availability monitoring, alerts, and certificate expiry reminders
+permissions:
+- permission: api.route
+  purpose:
+    zh-CN: 注册站点观测插件 API
+    en: Register site watch APIs
+  effect:
+    zh-CN: 管理端可维护站点、端点、告警规则和故障记录
+    en: Admin UI can manage sites
+    endpoints: null
+    alert rules and incidents: null
+- permission: permission.define
+  purpose:
+    zh-CN: 定义站点观测用户权限
+    en: Define site watch user permissions
+  effect:
+    zh-CN: 权限组可分配查看与维护站点观测的能力
+    en: User groups can be granted view and manage capabilities
+- permission: audit.write
+  purpose:
+    zh-CN: 记录站点与端点变更审计
+    en: Record site and endpoint change audits
+  effect:
+    zh-CN: 变更后写入参数摘要
+    en: Write parameter summaries after changes
+- permission: audit.define
+  purpose:
+    zh-CN: 声明站点观测审计动作
+    en: Declare site watch audit actions
+  effect:
+    zh-CN: 审计日志可识别站点观测变更
+    en: Audit logs can identify site watch changes
+- permission: plugin.probe.execute
+  purpose:
+    zh-CN: 执行站点连通性探测
+    en: Execute site connectivity probes
+  effect:
+    zh-CN: HTTP/TCP/ICMP/DNS/TLS 探测由宿主在声明出口内执行
+    en: Host runs HTTP/TCP/ICMP/DNS/TLS probes within the declared egress
+- permission: network.access
+  purpose:
+    zh-CN: 声明探测目标的网络出口
+    en: Declare the network egress for probe targets
+  effect:
+    zh-CN: 出口白名单与 SSRF 校验由宿主统一执行
+    en: Host enforces egress allowlist and SSRF checks
+- permission: plugin.telemetry.read
+  purpose:
+    zh-CN: 查询探测历史与可用率统计
+    en: Query probe history and uptime statistics
+  effect:
+    zh-CN: 仅能读取本插件写入的指标流
+    en: Only read metric streams owned by this plugin
+- permission: plugin.telemetry.write
+  purpose:
+    zh-CN: 写入探测耗时与状态指标
+    en: Write probe latency and status metrics
+  effect:
+    zh-CN: 指标写入绑定本插件命名空间
+    en: Metric writes are bound to the plugin namespace
+- permission: plugin.realtime.publish
+  purpose:
+    zh-CN: 推送端点状态实时变更
+    en: Push live endpoint status changes
+  effect:
+    zh-CN: 仅向本插件流推送已变更状态
+    en: Push only changed states to plugin-owned streams
+- permission: worker.handler
+  purpose:
+    zh-CN: 处理探测、故障收敛与数据清理任务
+    en: Handle probe
+    incident and cleanup tasks: null
+  effect:
+    zh-CN: 任务在插件沙箱内执行
+    en: Tasks run inside the plugin sandbox
+- permission: worker.enqueue
+  purpose:
+    zh-CN: 接收宿主调度器投递的探测任务
+    en: Receive scheduled probe tasks
+  effect:
+    zh-CN: 周期任务通过宿主管理队列执行
+    en: Scheduled work runs through the host-managed queue
+- permission: plugin.scheduler.register
+  purpose:
+    zh-CN: 注册探测周期与数据清理任务
+    en: Register probe cycles and cleanup jobs
+  effect:
+    zh-CN: 按端点心跳间隔调度探测
+    en: Schedule probes by endpoint heartbeat interval
+- permission: notification.send
+  purpose:
+    zh-CN: 发送故障、恢复与证书到期通知
+    en: Send down
+    recovery and certificate expiry notifications: null
+  effect:
+    zh-CN: 通知经宿主消息中心投递并脱敏
+    en: Notifications are delivered and redacted by the host message center
+- permission: setting.define
+  purpose:
+    zh-CN: 声明站点观测设置项
+    en: Declare site watch settings
+  effect:
+    zh-CN: 管理员可配置探测并发与数据保留
+    en: Admins can configure probe concurrency and retention
+- permission: setting.read
+  purpose:
+    zh-CN: 读取站点观测设置项
+    en: Read site watch settings
+  effect:
+    zh-CN: 调度与清理按管理员配置执行
+    en: Scheduling and cleanup follow administrator configuration
+- permission: frontend.page
+  purpose:
+    zh-CN: 注册站点观测页面
+    en: Register site watch pages
+  effect:
+    zh-CN: 插件启用后显示站点观测菜单
+    en: Site watch menu appears after enablement
+- permission: frontend.dashboard
+  purpose:
+    zh-CN: 注册站点观测仪表盘卡片
+    en: Register site watch dashboard widget
+  effect:
+    zh-CN: 主界面显示站点可用性概览
+    en: Dashboard shows site availability overview
+- permission: screen.hook
+  purpose:
+    zh-CN: 向数据大屏注入站点观测面板
+    en: Inject site watch panel into the data screen
+  effect:
+    zh-CN: 大屏按插件声明渲染站点状态
+    en: Screen renders site status from plugin declaration
+- permission: screen.transform_data
+  purpose:
+    zh-CN: 为大屏统计栏提供监控站点与进行中故障实时数
+    en: Supply live site/incident counts to the screen stat bar
+  effect:
+    zh-CN: 大屏"监控站点/进行中故障"卡片读取插件回写的 top 值
+    en: The screen stat cards read top values written by the plugin
+network:
+  egress:
+  - name: site_probe
+    schemes:
+    - http
+    - https
+    hosts:
+    - '*'
+    methods:
+    - GET
+    timeout_seconds: 30
+    max_response_bytes: 1048576
+    allow_private_network: true
+    purpose:
+      zh-CN: 探测用户登记的站点，包含内网自建服务
+      en: Probe user-registered sites including private services
+permission_items:
+- permission: view
+  translate: 查看站点监控
+  description:
+    zh-CN: 查看站点状态、故障记录与可用率
+    en: View Site Watch
+    ja: サイト監視の閲覧
+    zh-TW: 檢視站點監控
+  risk_level: read
+  label:
+    zh-CN: 查看站点监控
+    en: View Site Watch
+    ja: サイト監視の閲覧
+    zh-TW: 檢視站點監控
+- permission: manage
+  translate: 管理站点监控
+  description:
+    zh-CN: 创建、修改和删除站点与监控项
+    en: Manage Site Watch
+    ja: サイト監視の管理
+    zh-TW: 管理站點監控
+  risk_level: admin
+  label:
+    zh-CN: 管理站点监控
+    en: Manage Site Watch
+    ja: サイト監視の管理
+    zh-TW: 管理站點監控
+- permission: alert.manage
+  translate: 管理站点告警
+  description:
+    zh-CN: 配置告警规则与通知对象
+    en: Manage Site Alerts
+    ja: サイトアラートの管理
+    zh-TW: 管理站點告警
+  risk_level: admin
+  label:
+    zh-CN: 管理站点告警
+    en: Manage Site Alerts
+    ja: サイトアラートの管理
+    zh-TW: 管理站點告警
+- permission: maintenance.manage
+  translate: 管理维护窗口
+  description:
+    zh-CN: 设置维护时段并暂停告警
+    en: Manage Maintenance Windows
+    ja: メンテナンスウィンドウ管理
+    zh-TW: 管理維護視窗
+  risk_level: admin
+  label:
+    zh-CN: 管理维护窗口
+    en: Manage Maintenance Windows
+    ja: メンテナンスウィンドウ管理
+    zh-TW: 管理維護視窗
+system_services:
+  users:
+  - operation: profile.read
+    purpose:
+      zh-CN: 读取当前登录用户身份
+      en: Read current user identity
+  - operation: visible.list
+    purpose:
+      zh-CN: 查询告警通知接收人
+      en: Resolve alert notification recipients
+telemetry_write:
+- stream: probe_metrics
+telemetry_access:
+- super_table: st_plugin_metric
+  scope: own_plugin
+settings:
+- key: max_concurrency
+  label: 最大并发检测数
+  description: 单轮同时检测上限
+  type: int
+  default: 16
+  ui:
+    component: number
+    order: 1
+- key: default_timeout_seconds
+  label: 默认超时（秒）
+  description: 范围 1–60
+  type: int
+  default: 10
+  ui:
+    component: number
+    order: 2
+- key: default_failure_threshold
+  label: 默认失败告警阈值
+  description: 连续失败达到该次数后告警
+  type: int
+  default: 3
+  ui:
+    component: number
+    order: 4
+- key: notify_on_recovery
+  label: 恢复时通知
+  description: ''
+  type: bool
+  default: true
+  ui:
+    component: switch
+    order: 5
+scheduler_jobs:
+- id: run-probe-cycle
+  schedule:
+    interval_seconds: 30
+  task_type: site_watch.probe_cycle
+  payload: {}
+  single_instance: true
+database_models:
+- name: Site
+  table: sites
+  fields:
+    name:
+      type: str
+      max_length: 256
+    domain:
+      type: str
+      max_length: 2048
+    description:
+      type: text
+      default: ''
+    tags:
+      type: json
+      default: '[]'
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+      index: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - created_at
+    name: site_watch_sites_created_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - name
+    - domain
+    - description
+    - tags
+    - created_at
+    - updated_at
+    writable_fields:
+    - name
+    - domain
+    - description
+    - tags
+    filters:
+      name:
+      - eq
+      - contains
+      - startswith
+      domain:
+      - eq
+      - contains
+      created_at:
+      - gte
+      - lte
+    ordering:
+    - id
+    - name
+    - created_at
+    - updated_at
+    max_page_size: 200
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations:
+  - name: endpoints
+    target: Endpoint
+    direction: reverse
+    local_field: id
+    remote_field: site_id
+    cardinality: many
+    operations:
+    - read
+    filters:
+      active:
+      - eq
+      status:
+      - eq
+    ordering:
+    - id
+    - name
+    max_page_size: 200
+- name: Endpoint
+  table: endpoints
+  fields:
+    site_id:
+      type: str
+      max_length: 40
+      index: true
+    name:
+      type: str
+      max_length: 256
+    path:
+      type: str
+      max_length: 2048
+      default: /
+    probe_kind:
+      type: str
+      max_length: 16
+      default: http
+    status:
+      type: str
+      max_length: 20
+      default: pending
+      index: true
+    description:
+      type: text
+      default: ''
+    heartbeat_interval:
+      type: int
+      default: 60
+    timeout_seconds:
+      type: int
+      default: 10
+    max_retries:
+      type: int
+      default: 2
+    retry_interval:
+      type: int
+      default: 30
+    expected_status:
+      type: str
+      max_length: 100
+      default: '200'
+    keyword:
+      type: str
+      max_length: 512
+      default: ''
+    keyword_invert:
+      type: bool
+      default: false
+    custom_headers:
+      type: json
+      default: '{}'
+    follow_redirects:
+      type: bool
+      default: true
+    verify_tls:
+      type: bool
+      default: true
+    tcp_port:
+      type: int
+      'null': true
+    dns_server:
+      type: str
+      max_length: 256
+      default: ''
+    dns_record_type:
+      type: str
+      max_length: 10
+      default: A
+    latency_threshold_ms:
+      type: int
+      'null': true
+    failure_threshold:
+      type: int
+      default: 3
+    cert_expiry_days:
+      type: int
+      'null': true
+    cert_expiry_notified:
+      type: bool
+      default: false
+    consecutive_failures:
+      type: int
+      default: 0
+    active:
+      type: bool
+      default: true
+      index: true
+    maintenance_previous_status:
+      type: str
+      max_length: 20
+      default: pending
+    last_checked_at:
+      type: datetime
+      'null': true
+    next_check_at:
+      type: datetime
+      'null': true
+      index: true
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+      index: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - site_id
+    - active
+    name: site_watch_endpoint_site_active_idx
+  - fields:
+    - active
+    - next_check_at
+    name: site_watch_endpoint_due_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - site_id
+    - name
+    - path
+    - probe_kind
+    - status
+    - description
+    - heartbeat_interval
+    - timeout_seconds
+    - max_retries
+    - retry_interval
+    - expected_status
+    - keyword
+    - keyword_invert
+    - custom_headers
+    - follow_redirects
+    - verify_tls
+    - tcp_port
+    - dns_server
+    - dns_record_type
+    - latency_threshold_ms
+    - failure_threshold
+    - cert_expiry_days
+    - cert_expiry_notified
+    - consecutive_failures
+    - active
+    - maintenance_previous_status
+    - last_checked_at
+    - next_check_at
+    - created_at
+    - updated_at
+    writable_fields:
+    - site_id
+    - name
+    - path
+    - probe_kind
+    - status
+    - description
+    - heartbeat_interval
+    - timeout_seconds
+    - max_retries
+    - retry_interval
+    - expected_status
+    - keyword
+    - keyword_invert
+    - custom_headers
+    - follow_redirects
+    - verify_tls
+    - tcp_port
+    - dns_server
+    - dns_record_type
+    - latency_threshold_ms
+    - failure_threshold
+    - cert_expiry_days
+    - cert_expiry_notified
+    - consecutive_failures
+    - active
+    - maintenance_previous_status
+    - last_checked_at
+    - next_check_at
+    filters:
+      site_id:
+      - eq
+      status:
+      - eq
+      - in
+      probe_kind:
+      - eq
+      active:
+      - eq
+      next_check_at:
+      - lte
+      - gte
+      name:
+      - eq
+      - contains
+      - startswith
+    ordering:
+    - id
+    - name
+    - site_id
+    - status
+    - created_at
+    - next_check_at
+    max_page_size: 200
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations:
+  - name: site
+    target: Site
+    direction: forward
+    local_field: site_id
+    remote_field: id
+    cardinality: one
+    operations:
+    - read
+    filters: {}
+    ordering: []
+    max_page_size: 1
+  - name: alert_rules
+    target: AlertRule
+    direction: reverse
+    local_field: id
+    remote_field: endpoint_id
+    cardinality: many
+    operations:
+    - read
+    filters:
+      enabled:
+      - eq
+    ordering:
+    - id
+    max_page_size: 50
+- name: AlertRule
+  table: alert_rules
+  fields:
+    endpoint_id:
+      type: str
+      max_length: 40
+      index: true
+    failure_threshold:
+      type: int
+      default: 3
+    latency_threshold_ms:
+      type: int
+      'null': true
+    notify_on_recovery:
+      type: bool
+      default: true
+    enabled:
+      type: bool
+      default: true
+      index: true
+    recipients:
+      type: json
+      default: '[]'
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - endpoint_id
+    - failure_threshold
+    - latency_threshold_ms
+    - notify_on_recovery
+    - enabled
+    - recipients
+    - created_at
+    - updated_at
+    writable_fields:
+    - endpoint_id
+    - failure_threshold
+    - latency_threshold_ms
+    - notify_on_recovery
+    - enabled
+    - recipients
+    filters:
+      endpoint_id:
+      - eq
+      enabled:
+      - eq
+    ordering:
+    - id
+    - endpoint_id
+    max_page_size: 100
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations: []

@@ -1,0 +1,64 @@
+{
+  "plugin": {
+    "duty_records": {
+      "menu": {
+        "title": "值班记录"
+      },
+      "dutyRecords": {
+        "page": {
+          "eyebrow": "值班记录",
+          "monthTitle": "{year} 年 {month} 月",
+          "actions": {
+            "checkInToday": "今日签到",
+            "reSign": "补签",
+            "today": "今天"
+          },
+          "filters": {
+            "user": "筛选用户",
+            "userPlaceholder": "按用户查看值班"
+          }
+        },
+        "weekdays": {
+          "mon": "一",
+          "tue": "二",
+          "wed": "三",
+          "thu": "四",
+          "fri": "五",
+          "sat": "六",
+          "sun": "日"
+        },
+        "records": {
+          "eyebrow": "值班明细",
+          "title": "签到记录",
+          "empty": "暂无值班记录",
+          "total": "共 {total} 条",
+          "userFallback": "用户 {id}",
+          "fields": {
+            "endTime": "结束时间",
+            "operator": "操作人",
+            "startTime": "开始时间",
+            "targetUser": "签到用户"
+          },
+          "status": {
+            "checkedIn": "已签到",
+            "incomplete": "未完成"
+          }
+        },
+        "reSign": {
+          "date": "补签日期",
+          "title": "补签值班",
+          "user": "补签用户",
+          "userPlaceholder": "搜索并选择用户"
+        },
+        "messages": {
+          "checkInFailed": "签到失败",
+          "checkInSuccess": "签到成功",
+          "httpClientMissing": "插件 HTTP 客户端未注入",
+          "recordsLoadFailed": "值班明细加载失败",
+          "reSignFailed": "补签失败",
+          "reSignSuccess": "补签成功"
+        }
+      }
+    }
+  }
+}

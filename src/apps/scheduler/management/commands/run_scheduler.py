@@ -1,0 +1,148 @@
+from django.core.management.base import BaseCommand
+
+from src.apps.core.preflight import PreflightBlockingError, ensure_preflight_passed, format_report
+from src.apps.core.runtime_startup import initialize_runtime_state_once
+from src.apps.core.approval.tasks import resume_approved_approval_requests
+from src.apps.agent.services import maintenance as agent_maintenance
+from src.apps.agent.services.mcp_sandbox import sweep_orphan_mcp_containers
+from src.apps.screen.sse import push_screen_data
+from src.apps.cluster_maintenance.tasks import reconcile_active_runs
+from src.apps.group.drift.scheduler import run_due_drift_profiles, sweep_stale_drift_runs
+from src.apps.group.file_send.recovery import recover_file_distribution_tasks
+from src.apps.group.playbook.tasks import recover_stale_playbook_runs
+from src.apps.node_manager.tasks import tasks as NodeManagerTasks
+from src.apps.scheduler.registration import register_builtin_scheduler_jobs
+from src.apps.scheduler.runner import SchedulerRunner
+
+
+def _load_enabled_plugins() -> None:
+    """加载已启用插件，使插件 scheduler_jobs 能注册到调度适配器。"""
+    from src.apps.plugin.startup import load_plugins_once
+
+    load_plugins_once()
+
+
+def _start_plugin_scheduler_adapter(command) -> bool:
+    """启动插件调度生产器，并准确报告单实例锁竞争结果。"""
+    from src.apps.plugin.core.port_adapters import SchedulerPortAdapter
+
+    started = bool(SchedulerPortAdapter.default().start())
+    if started:
+        command.stdout.write(command.style.SUCCESS("SchedulerPortAdapter 已启动"))
+    else:
+        command.stdout.write(command.style.WARNING(
+            "SchedulerPortAdapter 未启动：另一实例持有单实例锁"
+        ))
+    return started
+
+
+def _stop_plugin_scheduler_adapter() -> None:
+    """在独立 Scheduler 退出时释放插件调度锁和后台线程。"""
+    from src.apps.plugin.core.port_adapters import SchedulerPortAdapter
+
+    SchedulerPortAdapter.default().stop()
+
+
+def _register_plugin_scheduler_retry(runner: SchedulerRunner, command) -> None:
+    """在宿主调度循环中重试暂时未取得的插件调度锁。"""
+    job_id = "plugin_runtime.scheduler_port_retry"
+
+    def retry_start() -> None:
+        try:
+            if _start_plugin_scheduler_adapter(command):
+                runner.remove_job(job_id)
+        except Exception as exc:
+            command.stdout.write(command.style.WARNING(
+                f"SchedulerPortAdapter 重试启动失败: {exc}"
+            ))
+
+    runner.add_interval_job(
+        retry_start,
+        job_id,
+        5,
+        owner="plugin-runtime",
+    )
+
+
+class Command(BaseCommand):
+    help = "Run Tenon scheduler."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--once",
+            action="store_true",
+            help="Run one pass of short scheduler jobs and exit.",
+        )
+
+    def handle(self, *args, **options):
+        # 启动前外部依赖检查：compose 里 scheduler 直跑本命令、不经
+        # docker-entrypoint，必须自带 fail-fast（--once 一次性收敛同样先执行，
+        # 数据库/Redis 不可用时拒绝执行半套收敛逻辑）。
+        try:
+            ensure_preflight_passed()
+        except PreflightBlockingError as exc:
+            self.stderr.write(format_report(exc.report))
+            self.stderr.write(str(exc))
+            raise
+
+        initialize_runtime_state_once()
+        if options["once"]:
+            node_tasks = NodeManagerTasks()
+            node_tasks.handle_alarm_trends()
+            stale_transitioned = node_tasks.sweep_stale_online_nodes()
+            expired_agent_upgrades = node_tasks.expire_agent_upgrades()
+            resumed_approvals = resume_approved_approval_requests()
+            drift_triggered = run_due_drift_profiles()
+            drift_swept = sweep_stale_drift_runs()
+            file_send_recovery = recover_file_distribution_tasks()
+            playbook_recovered = recover_stale_playbook_runs()
+            cluster_maintenance = reconcile_active_runs()
+            # Agent 收敛任务同样要能在一次性执行里跑：
+            # 排查"前端一直显示生成中"时用 `--once` 立即收敛，比等周期任务快。
+            agent_rollup = agent_maintenance.rollup_hourly()
+            agent_reclaimed = agent_maintenance.reclaim_stale_runs()
+            agent_install_reclaimed = agent_maintenance.reclaim_stale_extension_installs()
+            mcp_orphans_swept = sweep_orphan_mcp_containers()
+            screen_pushed = push_screen_data()
+            agent_purged = agent_maintenance.purge_artifacts()
+            self.stdout.write(self.style.SUCCESS(
+                "scheduler one-shot complete: "
+                f"stale_nodes={stale_transitioned}, "
+                f"expired_agent_upgrades={expired_agent_upgrades}, "
+                f"resumed_approvals={resumed_approvals}, "
+                f"drift_triggered={drift_triggered}, drift_swept={drift_swept}, "
+                f"file_send_recovered={file_send_recovery.total_changed}, "
+                f"playbook_recovered={playbook_recovered}, "
+                f"cluster_maintenance={cluster_maintenance}, "
+                f"agent_rollup_buckets={agent_rollup.buckets}, "
+                f"agent_runs_reclaimed={agent_reclaimed}, "
+                f"agent_install_reclaimed={agent_install_reclaimed}, "
+                f"mcp_orphans_swept={mcp_orphans_swept}, "
+                f"screen_pushed={screen_pushed}, "
+                f"agent_artifacts_purged={agent_purged['expired']}"
+            ))
+            return
+
+        runner = SchedulerRunner()
+        _load_enabled_plugins()
+
+        # 驱动插件 scheduler_jobs：由 SchedulerPortAdapter 内部 BackgroundScheduler
+        # 调用 _tick，将任务入队到 plugin-scheduler 队列；独立的 run_worker 进程
+        # 消费该队列并调用 host_register_worker_handler 注册的处理器。
+        plugin_scheduler_started = False
+        try:
+            plugin_scheduler_started = _start_plugin_scheduler_adapter(self)
+        except Exception as exc:
+            self.stdout.write(self.style.WARNING(f"SchedulerPortAdapter 启动失败: {exc}"))
+        if not plugin_scheduler_started:
+            _register_plugin_scheduler_retry(runner, self)
+
+        register_builtin_scheduler_jobs(runner)
+        self.stdout.write(self.style.SUCCESS("Tenon scheduler starting"))
+        try:
+            runner.run_forever()
+        finally:
+            # SchedulerRunner 的 SIGTERM handler 会让 run_forever 返回，但
+            # Plugin Scheduler 使用独立 Redis 锁。这里必须显式释放它，
+            # 否则容器重启会遗留整个 TTL，期间工作区续租不会被驱动。
+            _stop_plugin_scheduler_adapter()

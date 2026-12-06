@@ -1,0 +1,9 @@
+{
+  "plugin": {
+    "test_plugin": {
+      "menu": {
+        "title": "插件测试面板"
+      }
+    }
+  }
+}

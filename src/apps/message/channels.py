@@ -1,0 +1,500 @@
+"""消息发送渠道注册与插件 Hook 适配。"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import re
+from typing import Any, Iterable
+
+from django.apps import apps
+from django.utils import timezone
+
+from src.util.logger import Log
+
+
+SITE_CHANNEL_ID = "site"
+EMAIL_CHANNEL_ID = "email"
+MESSAGE_CHANNEL_HOOK = "message_channel"
+LEGACY_SMS_CHANNEL_ID = "SMS"
+ALIYUN_SMS_CHANNEL_ID = "aliyun_sms"
+
+_CHANNEL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+
+
+class MessageChannelDeliveryError(RuntimeError):
+    """消息渠道发送失败。"""
+
+
+@dataclass(frozen=True)
+class MessageRecipientSnapshot:
+    id: int
+    username: str
+    real_name: str
+    email: str
+    display_name: str
+    phone: str = ""
+
+
+@dataclass(frozen=True)
+class MessageChannelDefinition:
+    id: str
+    name: str
+    plugin_id: str = ""
+    description: str = ""
+    enabled: bool = True
+    configured: bool = True
+    order: int = 100
+    icon: str = "mdi-bell-outline"
+    requires_phone: bool = False
+
+    def to_option(self) -> dict:
+        option = {
+            "title": self.name,
+            "label": self.name,
+            "value": self.id,
+            "plugin_id": self.plugin_id,
+            "description": self.description,
+            "enabled": self.enabled,
+            "configured": self.configured,
+            "icon": self.icon,
+            "requires_phone": self.requires_phone,
+        }
+        if not self.enabled:
+            option["disabled"] = True
+            option["disabled_reason"] = "渠道已禁用"
+        elif not self.configured:
+            option["disabled"] = True
+            option["disabled_reason"] = "渠道未完成配置"
+        return option
+
+
+def builtin_message_channels() -> list[MessageChannelDefinition]:
+    return [
+        MessageChannelDefinition(
+            id=SITE_CHANNEL_ID,
+            name="站内信",
+            description="写入系统站内信并通过实时通道推送未读数。",
+            order=10,
+            icon="mdi-email-outline",
+        ),
+        MessageChannelDefinition(
+            id=EMAIL_CHANNEL_ID,
+            name="邮件",
+            description="使用系统 SMTP 设置发送邮件通知。",
+            order=20,
+            icon="mdi-email-fast-outline",
+        ),
+    ]
+
+
+def normalize_message_channel_ids(raw_value: Any, *, external_only: bool = False) -> list[str]:
+    """兼容旧单选值并归一化为渠道 ID 列表。"""
+    if raw_value is None:
+        values: list[Any] = [SITE_CHANNEL_ID, EMAIL_CHANNEL_ID]
+    elif isinstance(raw_value, str):
+        raw = raw_value.strip()
+        if raw in ("", "none"):
+            values = []
+        elif raw == EMAIL_CHANNEL_ID:
+            values = [SITE_CHANNEL_ID, EMAIL_CHANNEL_ID]
+        elif raw == LEGACY_SMS_CHANNEL_ID:
+            values = [ALIYUN_SMS_CHANNEL_ID]
+        else:
+            values = [raw]
+    elif isinstance(raw_value, (list, tuple, set)):
+        values = list(raw_value)
+    else:
+        values = [raw_value]
+
+    normalized: list[str] = []
+    for value in values:
+        channel_id = str(value or "").strip()
+        if not channel_id or channel_id == "none":
+            continue
+        if channel_id == LEGACY_SMS_CHANNEL_ID:
+            channel_id = ALIYUN_SMS_CHANNEL_ID
+        if external_only and channel_id == SITE_CHANNEL_ID:
+            continue
+        if channel_id not in normalized:
+            normalized.append(channel_id)
+    return normalized
+
+
+def _is_enabled_plugin(plugin_id: str) -> bool:
+    try:
+        from src.apps.plugin.models import Plugin
+
+        return Plugin.objects.filter(name=plugin_id, status="enabled").exists()
+    except Exception:
+        return False
+
+
+def _normalize_plugin_channel(plugin_id: str, payload: Any) -> MessageChannelDefinition | None:
+    if not isinstance(payload, dict):
+        return None
+    channel_id = str(payload.get("id") or "").strip()
+    if not channel_id or not _CHANNEL_ID_RE.match(channel_id):
+        Log.warning(f"插件 {plugin_id} 返回了无效消息渠道 ID: {channel_id}")
+        return None
+    if channel_id in {SITE_CHANNEL_ID, EMAIL_CHANNEL_ID}:
+        Log.warning(f"插件 {plugin_id} 消息渠道 ID 与内置渠道冲突: {channel_id}")
+        return None
+    name = str(payload.get("name") or payload.get("title") or channel_id).strip()
+    return MessageChannelDefinition(
+        id=channel_id,
+        name=name or channel_id,
+        plugin_id=plugin_id,
+        description=str(payload.get("description") or ""),
+        enabled=bool(payload.get("enabled", True)),
+        configured=bool(payload.get("configured", True)),
+        order=int(payload.get("order") or 100),
+        icon=str(payload.get("icon") or "mdi-bell-outline"),
+        requires_phone=bool(payload.get("requires_phone", channel_id in {ALIYUN_SMS_CHANNEL_ID, "wecom"})),
+    )
+
+
+def _discover_plugin_message_channels() -> list[MessageChannelDefinition]:
+    try:
+        from src.apps.plugin.core.registry import PluginRegistry
+    except Exception:
+        return []
+
+    registry = PluginRegistry()
+    discovered: list[MessageChannelDefinition] = []
+    hooks = registry.get_all_plugin_hooks()
+    for plugin_id, plugin_hooks in hooks.items():
+        if MESSAGE_CHANNEL_HOOK not in plugin_hooks:
+            continue
+        if not _is_enabled_plugin(plugin_id):
+            continue
+        try:
+            payload = registry.trigger_plugin_hook(
+                "system",
+                plugin_id,
+                MESSAGE_CHANNEL_HOOK,
+                {"action": "describe"},
+            )
+        except Exception as exc:
+            Log.warning(f"读取插件 {plugin_id} 消息渠道定义失败: {exc}")
+            continue
+        channel = _normalize_plugin_channel(plugin_id, payload)
+        if channel is not None:
+            discovered.append(channel)
+    return discovered
+
+
+def get_enabled_smtp_plugin_id() -> str | None:
+    """检测是否存在已启用且已配置的 SMTP 消息渠道插件（如 message-smtp）。"""
+    try:
+        from src.apps.plugin.core.registry import PluginRegistry
+    except Exception:
+        return None
+    registry = PluginRegistry()
+    for plugin_id, plugin_hooks in registry.get_all_plugin_hooks().items():
+        if MESSAGE_CHANNEL_HOOK not in plugin_hooks:
+            continue
+        if not _is_enabled_plugin(plugin_id):
+            continue
+        try:
+            payload = registry.trigger_plugin_hook(
+                "system",
+                plugin_id,
+                MESSAGE_CHANNEL_HOOK,
+                {"action": "describe"},
+            )
+        except Exception:
+            continue
+        if (
+            isinstance(payload, dict)
+            and str(payload.get("id") or "").strip() == EMAIL_CHANNEL_ID
+            and bool(payload.get("enabled", True))
+            and bool(payload.get("configured", False))
+        ):
+            return plugin_id
+    return None
+
+
+def get_registered_message_channels(*, include_unconfigured: bool = True) -> list[MessageChannelDefinition]:
+    channels: list[MessageChannelDefinition] = []
+    seen: set[str] = set()
+    for channel in [*builtin_message_channels(), *_discover_plugin_message_channels()]:
+        if channel.id in seen:
+            Log.warning(f"消息渠道 ID 重复，已忽略: {channel.id}")
+            continue
+        if not include_unconfigured and (not channel.enabled or not channel.configured):
+            continue
+        seen.add(channel.id)
+        channels.append(channel)
+    channels.sort(key=lambda item: (item.order, item.name, item.id))
+    return channels
+
+
+def get_message_channel_options() -> list[dict]:
+    return [channel.to_option() for channel in get_registered_message_channels()]
+
+
+def is_phone_binding_enabled() -> bool:
+    """仅当存在已启用且声明需要手机号的外部消息渠道插件（如短信/企业微信）时启用手机号绑定。"""
+    return any(
+        channel.enabled and channel.requires_phone
+        for channel in _discover_plugin_message_channels()
+    )
+
+
+def get_available_message_channel_ids(*, deliverable_only: bool = False) -> set[str]:
+    return {
+        channel.id
+        for channel in get_registered_message_channels(include_unconfigured=not deliverable_only)
+        if not deliverable_only or (channel.enabled and channel.configured)
+    }
+
+
+def selected_message_channel_ids(*, external_only: bool = False, deliverable_only: bool = False) -> list[str]:
+    config = apps.get_app_config("setting").get_config()
+    selected = normalize_message_channel_ids(
+        config.message.message_send_type,
+        external_only=external_only,
+    )
+    available = get_available_message_channel_ids(deliverable_only=deliverable_only)
+    return [channel_id for channel_id in selected if channel_id in available]
+
+
+def is_message_channel_registered(channel_id: str) -> bool:
+    return channel_id in get_available_message_channel_ids()
+
+
+def sanitize_message_channel_ids(raw_value: Any, *, external_only: bool = False) -> list[str]:
+    selected = normalize_message_channel_ids(raw_value, external_only=external_only)
+    available = get_available_message_channel_ids()
+    return [channel_id for channel_id in selected if channel_id in available]
+
+
+def build_recipient_snapshots(users: Iterable) -> list[MessageRecipientSnapshot]:
+    from src.apps.message.utils.message_util import byUserGetUsername
+
+    snapshots: list[MessageRecipientSnapshot] = []
+    for user in users or []:
+        snapshots.append(MessageRecipientSnapshot(
+            id=int(user.id or 0),
+            username=str(user.userName or ""),
+            real_name=str(user.realName or ""),
+            email=str(user.email or ""),
+            display_name=str(byUserGetUsername(user) or ""),
+            phone=str(getattr(user, "phone", "") or ""),
+        ))
+    return snapshots
+
+
+def _build_action_url(site_url: str, link_url: str) -> str:
+    base = str(site_url or "").strip().rstrip("/")
+    rel = str(link_url or "").strip()
+    if not rel:
+        return ""
+    if rel.startswith("http://") or rel.startswith("https://"):
+        return rel
+    if base and rel.startswith("/"):
+        return f"{base}{rel}"
+    return ""
+
+
+def render_channel_template_context(
+    channel_id: str,
+    message_obj,
+    *,
+    site_name: str,
+    site_url: str,
+    recipient_count: int = 0,
+    recipient_name: str = "",
+    template_key: str = "",
+    variables: dict | None = None,
+    created_at_str: str = "",
+) -> dict:
+    """为指定外部渠道渲染模板上下文（支持通用/渠道覆写、可视化邮件 HTML、短信模板映射）。"""
+    from src.apps.message.email_builder import (
+        GLOBAL_EMAIL_DEFAULT_TEMPLATE_KEY,
+        compile_visual_email_html,
+        default_email_design_schema,
+        render_custom_email_html,
+    )
+    from src.apps.message.registry import MessageTemplateRegistry
+    from src.apps.message.template_engine import render_param_mapping, render_safe_template
+
+    title = str(getattr(message_obj, "title", "") or "")
+    content = str(getattr(message_obj, "content", "") or "")
+    category = str(getattr(message_obj, "category", "system") or "system")
+    level = str(getattr(message_obj, "level", "info") or "info")
+    link_url = str(getattr(message_obj, "link_url", "") or "")
+    link_label = str(getattr(message_obj, "link_label", "") or "") or "查看详情"
+    action_url = _build_action_url(site_url, link_url)
+
+    merged_vars = {
+        "site_name": site_name,
+        "site_url": site_url,
+        "title": title,
+        "content": content,
+        "category": category,
+        "level": level,
+        "link_url": link_url,
+        "link_label": link_label,
+        "action_url": action_url,
+        "recipient_count": recipient_count,
+        "recipient_name": recipient_name or "用户",
+        "created_at": created_at_str,
+        **(variables if isinstance(variables, dict) else {}),
+    }
+
+    tpl_key = str(template_key or getattr(message_obj, "template_key", "") or "").strip()
+    resolved_tpl = MessageTemplateRegistry.get_template(tpl_key) if tpl_key else None
+    channel_tpl = resolved_tpl.channel_templates.get(channel_id) if resolved_tpl else None
+
+    if channel_tpl and not channel_tpl.enabled:
+        return {"key": tpl_key, "disabled": True}
+
+    fmt = channel_tpl.format if channel_tpl else ("visual" if channel_id == EMAIL_CHANNEL_ID else "text")
+    rendered_title = (
+        render_safe_template(channel_tpl.title_template, merged_vars)
+        if (channel_tpl and channel_tpl.title_template)
+        else title
+    )
+    rendered_content = (
+        render_safe_template(channel_tpl.content_template, merged_vars)
+        if (channel_tpl and channel_tpl.content_template)
+        else content
+    )
+
+    rendered_html = ""
+    if channel_id == EMAIL_CHANNEL_ID:
+        if channel_tpl and channel_tpl.format == "html" and channel_tpl.content_template:
+            rendered_html = render_custom_email_html(channel_tpl.content_template, merged_vars)
+        elif channel_tpl and channel_tpl.format == "visual" and channel_tpl.design_schema:
+            rendered_html = compile_visual_email_html(channel_tpl.design_schema, merged_vars, level=level)
+        else:
+            global_email = MessageTemplateRegistry.get_template(GLOBAL_EMAIL_DEFAULT_TEMPLATE_KEY)
+            global_ch = global_email.channel_templates.get(EMAIL_CHANNEL_ID) if global_email else None
+            if global_ch and global_ch.format == "html" and global_ch.content_template:
+                rendered_html = render_custom_email_html(global_ch.content_template, merged_vars)
+            else:
+                schema = global_ch.design_schema if (global_ch and global_ch.design_schema) else default_email_design_schema()
+                rendered_html = compile_visual_email_html(schema, merged_vars, level=level)
+
+    external_template_code = channel_tpl.external_template_code if channel_tpl else ""
+    sign_name = channel_tpl.sign_name if channel_tpl else ""
+    template_params = (
+        render_param_mapping(channel_tpl.param_mapping, merged_vars)
+        if (channel_tpl and channel_tpl.param_mapping)
+        else {}
+    )
+
+    return {
+        "key": tpl_key,
+        "variables": merged_vars,
+        "format": fmt,
+        "rendered_title": rendered_title,
+        "rendered_content": rendered_content,
+        "rendered_html": rendered_html,
+        "external_template_code": external_template_code,
+        "sign_name": sign_name,
+        "template_params": template_params,
+        "disabled": False,
+    }
+
+
+def build_plugin_delivery_payload(
+    message_obj,
+    users: Iterable,
+    *,
+    channel_id: str = "",
+    template_key: str = "",
+    variables: dict | None = None,
+) -> dict:
+    config = apps.get_app_config("setting").get_config()
+    created_at = timezone.now()
+    created_at_iso = created_at.isoformat()
+    site_name = str(config.base.website_name or "")
+    site_url = str(config.base.website_url or "")
+    snapshots = build_recipient_snapshots(users)
+    recipient_name = snapshots[0].display_name if len(snapshots) == 1 else "用户"
+    payload = {
+        "action": "send",
+        "message": {
+            "id": getattr(message_obj, "id", None),
+            "title": str(getattr(message_obj, "title", "") or ""),
+            "content": str(getattr(message_obj, "content", "") or ""),
+            "category": str(getattr(message_obj, "category", "system") or "system"),
+            "level": str(getattr(message_obj, "level", "info") or "info"),
+            "source": str(getattr(message_obj, "source", "") or ""),
+            "link_url": str(getattr(message_obj, "link_url", "") or ""),
+            "link_label": str(getattr(message_obj, "link_label", "") or ""),
+            "created_at": created_at_iso,
+        },
+        "site": {
+            "name": site_name,
+            "url": site_url,
+        },
+        "recipients": [asdict(item) for item in snapshots],
+    }
+    if channel_id:
+        payload["template"] = render_channel_template_context(
+            channel_id,
+            message_obj,
+            site_name=site_name,
+            site_url=site_url,
+            recipient_count=len(snapshots),
+            recipient_name=recipient_name,
+            template_key=template_key,
+            variables=variables,
+            created_at_str=timezone.localtime(created_at).strftime("%Y-%m-%d %H:%M:%S")
+            if timezone.is_aware(created_at)
+            else created_at.strftime("%Y-%m-%d %H:%M:%S"),
+        )
+    return payload
+
+
+def deliver_plugin_message_channels(
+    channel_ids: Iterable[str],
+    message_obj,
+    users: Iterable,
+    *,
+    template_key: str = "",
+    variables: dict | None = None,
+) -> None:
+    plugin_channels = {
+        channel.id: channel
+        for channel in get_registered_message_channels(include_unconfigured=False)
+        if channel.plugin_id
+    }
+    try:
+        from src.apps.plugin.core.registry import PluginRegistry
+
+        registry = PluginRegistry()
+    except Exception as exc:
+        raise MessageChannelDeliveryError(f"插件系统不可用: {exc}") from exc
+
+    user_list = list(users or [])
+    errors: list[str] = []
+    for channel_id in channel_ids:
+        channel = plugin_channels.get(channel_id)
+        if channel is None:
+            continue
+        payload = build_plugin_delivery_payload(
+            message_obj,
+            user_list,
+            channel_id=channel.id,
+            template_key=template_key,
+            variables=variables,
+        )
+        if isinstance(payload.get("template"), dict) and payload["template"].get("disabled"):
+            continue
+        try:
+            result = registry.trigger_plugin_hook(
+                "system",
+                channel.plugin_id,
+                MESSAGE_CHANNEL_HOOK,
+                {**payload, "channel_id": channel.id},
+            )
+        except Exception as exc:
+            errors.append(f"{channel.name}: {exc}")
+            continue
+        if isinstance(result, dict) and result.get("ok") is False:
+            errors.append(f"{channel.name}: {result.get('error') or '发送失败'}")
+    if errors:
+        raise MessageChannelDeliveryError("; ".join(errors))

@@ -1,0 +1,4566 @@
+"""Host adapter for capability-only SDK plugins."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import inspect
+import ipaddress
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from collections.abc import Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Callable
+
+from src.apps.core.runtime_control.ticket_control import (
+    default_runtime_ticket_service as _default_runtime_ticket_service,
+)
+from src.apps.plugin.base import BasePlugin
+from src.apps.plugin.core.sandbox import (
+    PluginExecutionError,
+    host_runtime_context,
+    trusted_internal_imports,
+)
+from src.plugin_sdk.context import PluginContext as SdkPluginContext
+from src.plugin_sdk.definition import Plugin as SdkPluginDefinition
+from src.plugin_sdk.events import PluginEvent
+from src.plugin_sdk.errors import (
+    PluginConflictError,
+    PluginNotFoundError,
+    PluginPermissionError,
+    PluginQuotaError,
+    PluginRateLimitError,
+    PluginUnavailableError,
+    PluginValidationError,
+)
+from src.plugin_sdk.runtime import bind_context, bind_plugin, get_context
+from src.plugin_sdk.service import PluginService
+
+
+_SECRET_OPERATIONS = frozenset({
+    "secrets.store_many",
+    "secrets.resolve_many",
+    "secrets.delete_many",
+    "secrets.store",
+    "secrets.claim",
+    "secrets.describe",
+    "secrets.resolve",
+    "secrets.delete",
+    "secrets.delete_claim",
+})
+
+# per-process GPU 端口的 actor 允许字段。service_caller_plugin_id 是调度器
+# 信封里的可信来源标记，出现在映射中但不参与节点授权判定。
+_GPU_PROCESS_ACTOR_FIELDS = frozenset({
+    "user_id",
+    "is_superuser",
+    "allowed_nodes",
+    "service_caller_plugin_id",
+})
+
+_PLUGIN_CALL_ERROR_TYPES = {
+    "PluginConflictError": PluginConflictError,
+    "PluginNotFoundError": PluginNotFoundError,
+    "PluginPermissionError": PluginPermissionError,
+    "PluginQuotaError": PluginQuotaError,
+    "PluginRateLimitError": PluginRateLimitError,
+    "PluginUnavailableError": PluginUnavailableError,
+    "PluginValidationError": PluginValidationError,
+}
+
+
+def _authorize_gpu_process_node(
+    actor_context,
+    node_uuid: str,
+    *,
+    trusted_user_id: int | None,
+) -> None:
+    """用宿主权威身份与可见节点集合裁决插件申请的节点范围。
+
+    插件自报的 ``user_id`` 与 ``allowed_nodes`` 都只是"申请"，不能作为
+    授权依据：否则任何声明了 enable 权限的插件填一个超管 id 就能操作任意
+    节点。这里以宿主 invocation 的可信最终用户为准，并要求插件申请的用户
+    与之完全一致。
+    """
+    import uuid as uuid_module
+
+    from src.apps.core.authz.service import default_authorization_service
+    from src.apps.group.manager.repositories.group_access_repository import (
+        GroupAccessRepository,
+    )
+    from src.apps.node_manager.models import Node
+    from src.apps.user_manager.models import User
+
+    claimed_user_id = int(actor_context.user_id)
+    if trusted_user_id is None or int(trusted_user_id) != claimed_user_id:
+        raise PermissionError("per-process GPU 端口的最终用户与宿主可信身份不一致")
+
+    try:
+        normalized_uuid = str(uuid_module.UUID(str(node_uuid)))
+    except (TypeError, ValueError) as exc:
+        raise PermissionError(f"节点标识非法: {node_uuid}") from exc
+
+    try:
+        user = User.objects.get(id=claimed_user_id, disable=False)
+    except User.DoesNotExist as exc:
+        raise PermissionError("per-process GPU 端口要求有效最终用户") from exc
+
+    # 超管在宿主侧可见全量，但仍要求目标节点真实存在。
+    if default_authorization_service.is_superuser(user):
+        if not Node.objects.filter(uuid=normalized_uuid).exists():
+            raise PermissionError(f"节点不存在: {node_uuid}")
+        return
+    visible = {
+        str(uuid_module.UUID(str(item)))
+        for item in GroupAccessRepository.visible_node_uuids_for_user(user)
+    }
+    if normalized_uuid not in visible:
+        raise PermissionError(f"actor 无权访问节点: {node_uuid}")
+
+
+def _coerce_gpu_process_actor(value: object) -> object:
+    """把插件传入的 actor 映射校验并转换为按进程 GPU 端口 DTO。
+
+    per-process GPU 端口只能按显式节点授权做 IDOR 校验，因此这里：
+
+    - 只接受固定字段映射，禁止缺省回退；
+    - 拒绝插件自报 ``is_superuser``，否则任何声明了 ``plugin.gpu_process.enable``
+      的插件都能对任意节点下发采集动作；
+    - 只接受单个节点授权，插件不得借采样把范围扩大到多节点。
+
+    `service_caller_plugin_id` 是调度器派发信封里的可信来源标记，允许出现
+    但不参与节点授权判定。
+    """
+    from src.apps.plugin.ports.command import ActorContext
+
+    if isinstance(value, ActorContext):
+        if value.is_superuser:
+            raise ValueError("per-process GPU 端口不接受自报超级用户身份")
+        if len(value.allowed_nodes) != 1:
+            raise ValueError("per-process GPU 端口只接受单一节点授权")
+        return value
+    if isinstance(value, Mapping):
+        unknown = set(value) - _GPU_PROCESS_ACTOR_FIELDS
+        if unknown:
+            raise ValueError(
+                f"actor_context 包含未知字段: {', '.join(sorted(unknown))}"
+            )
+        if value.get("is_superuser"):
+            raise ValueError("per-process GPU 端口不接受自报超级用户身份")
+        allowed_nodes_raw = value.get("allowed_nodes", ())
+        if not isinstance(allowed_nodes_raw, (list, tuple)):
+            raise ValueError("actor_context.allowed_nodes 必须是数组")
+        allowed_nodes = tuple(allowed_nodes_raw)
+        if len(allowed_nodes) != 1:
+            raise ValueError("per-process GPU 端口只接受单一节点授权")
+        user_id = value.get("user_id")
+        if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("actor_context.user_id 必须是正整数")
+        return ActorContext(
+            user_id=user_id,
+            is_superuser=False,
+            allowed_nodes=allowed_nodes,
+        )
+    raise ValueError("actor_context 必须是 ActorContext 或固定字段对象")
+
+
+def _raise_stable_plugin_call_error(error: PluginExecutionError) -> None:
+    error_class = _PLUGIN_CALL_ERROR_TYPES.get(error.error_type)
+    if error_class is None:
+        raise error
+    raise error_class(
+        "target plugin call failed",
+        retryable=error.retryable,
+        retry_after=error.retry_after,
+    ) from error
+
+
+@dataclass(frozen=True, slots=True)
+class _SecretOperationPlan:
+    request: object
+    actor_id: int | None
+    execute: Callable[[], object]
+
+
+class _SecretAttemptRateLimitError(PermissionError):
+    def __init__(self, message: str, *, audit_event: bool):
+        super().__init__(message)
+        self.audit_event = audit_event
+
+
+class _NotificationAttemptRateLimitError(PermissionError):
+    def __init__(self, message: str, *, audit_event: bool, audit_claim=None):
+        super().__init__(message)
+        self.audit_event = audit_event
+        self.audit_claim = audit_claim
+
+
+def _safe_secret_audit_name(value: object, *, max_len: int) -> str:
+    if (
+        type(value) is str
+        and 1 <= len(value) <= max_len
+        and value == value.strip()
+        and all(character.isascii() and (character.isalnum() or character in "_.-") for character in value)
+    ):
+        return value
+    return "<invalid>"
+
+
+def _secret_audit_resource_id(plugin_id: str, namespace: str, key: str) -> str:
+    from django.conf import settings
+
+    audit_key = hmac.new(
+        str(settings.SECRET_KEY).encode("utf-8"),
+        b"tenon:plugin-secret-audit-key:v1",
+        hashlib.sha256,
+    ).digest()
+    framed = bytearray(b"tenon:plugin-secret-audit-resource:v1")
+    for value in (plugin_id, namespace, key):
+        encoded = value.encode("utf-8")
+        framed.extend(len(encoded).to_bytes(8, "big"))
+        framed.extend(encoded)
+    return hmac.new(audit_key, bytes(framed), hashlib.sha256).hexdigest()
+
+
+def _audit_secret_access(
+    plugin_id: str,
+    operation: str,
+    namespace: str,
+    key: str,
+    *,
+    actor_id: int | None,
+    result: str,
+    failure_type: str = "",
+    attempt_count: int = 1,
+    attempts_truncated: bool = False,
+    batch_keys: tuple[str, ...] = (),
+) -> None:
+    """Persist a structured, redacted Host audit in the caller's transaction."""
+    with trusted_internal_imports():
+        from src.apps.audit.repositories.audit_repository import AuditRepository
+        from src.apps.core.audit.actions import write_registered_audit
+
+        target_id = _secret_audit_resource_id(plugin_id, namespace, key)
+        payload = {
+            "caller_plugin_id": plugin_id,
+            "final_user_id": actor_id,
+            "operation": operation,
+            "resource_id": target_id,
+            "result": result,
+            "failure_type": failure_type,
+        }
+        if batch_keys:
+            payload['batch_count'] = len(batch_keys)
+            payload['batch_resource_ids'] = sorted(_secret_audit_resource_id(plugin_id, namespace, item) for item in batch_keys)
+        if attempt_count > 1 or attempts_truncated:
+            payload["attempt_count"] = attempt_count
+            payload["attempts_truncated"] = attempts_truncated
+        record = write_registered_audit(
+            action_id="plugin.secret.access",
+            actor=actor_id,
+            content=(
+                f"plugin={plugin_id} operation={operation} resource_id={target_id} "
+                f"result={result} failure_type={failure_type} attempt_count={attempt_count} "
+                f"attempts_truncated={attempts_truncated}"
+            ),
+            payload=payload,
+            target_type="plugin_secret",
+            target_id=target_id,
+            related_user_id=actor_id,
+            publish=False,
+        )
+        AuditRepository.create_operation(record)
+
+
+class PluginCapabilityGateway:
+    """Allowlisted bridge from the public SDK to host capabilities."""
+
+    def __init__(self, plugin: "SdkPluginAdapter", manifest: dict):
+        self._plugin = plugin
+        self._manifest = dict(manifest or {})
+        self._egress = {
+            str(item.get("name") or "").strip(): dict(item)
+            for item in ((self._manifest.get("network") or {}).get("egress") or [])
+            if isinstance(item, dict) and str(item.get("name") or "").strip()
+        }
+        # 按调用名记录时间戳，用滑动窗口统计插件侧的调用速率
+        self._rate_windows: dict[str, list[float]] = {}
+        self._rate_lock = threading.RLock()
+        self._secret_attempt_limit_reported = False
+        self._runtime_event_port_instance = None
+        self._system_dispatcher = None
+        self._system_registry = None
+        self._external_archive_port_instance = None
+        self._secret_delegation_port_instance = None
+        self._data_transaction_identity: ContextVar[object | None] = ContextVar(
+            f"plugin_data_transaction_identity_{id(self)}",
+            default=None,
+        )
+        self._handlers = self._build_handlers()
+
+    @property
+    def plugin_dir(self) -> str:
+        """返回所属插件的根目录。
+
+        SDK 上下文把 ``plugin_dir`` 暴露给插件代码（例如拼 venv 路径），
+        因此网关转发底层插件解析出的真实目录。
+
+        Returns:
+            插件根目录；未注入时为字符串。
+        """
+        return str(self._plugin.plugin_dir or '')
+
+    @property
+    def is_api_v2(self) -> bool:
+        return self._manifest.get("api_version") == 2
+
+    @property
+    def permissions(self) -> frozenset[str]:
+        """Expose only the Host-computed effective Runtime permissions."""
+        context = self._plugin.context
+        capability_set = context.capability_set
+        raw_permissions = (
+            capability_set.permissions
+            if capability_set is not None
+            else context.permissions
+        )
+        if isinstance(raw_permissions, str):
+            return frozenset({raw_permissions})
+        try:
+            return frozenset(str(item) for item in (raw_permissions or ()))
+        except TypeError:
+            return frozenset()
+
+    def call_system(self, service: str, operation: str, request: object) -> object:
+        """SDK v3 专用系统客户端的私有分发入口。"""
+        if not self.is_api_v2:
+            raise PermissionError("仅 api_version: 2 插件可以调用声明式系统服务")
+        from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
+        from src.apps.core.modules.registry import default_module_registry
+        from src.apps.core.plugin_services.dispatcher import SystemServiceDispatcher
+
+        assert_external_side_effect_allowed(f"system:{service}:{operation}")
+
+        registry = default_module_registry.plugin_service_registry()
+        if registry is not self._system_registry:
+            self._system_registry = registry
+            self._system_dispatcher = SystemServiceDispatcher(
+                registry,
+                audit_sink=self._audit_system_service_call,
+            )
+        identity = self._trusted_invocation_identity()
+        capabilities = self._plugin.context.capability_set
+        if capabilities is None:
+            raise PermissionError("插件运行能力尚未编译")
+        grants = tuple(capabilities.system_operations or ())
+        return self._system_dispatcher.dispatch(identity, grants, service, operation, request)
+
+    def call_data(self, repository: str, operation: str, request: object) -> object:
+        """SDK v3 数据客户端的私有分发入口，不接受目标插件标识。"""
+        if not self.is_api_v2:
+            raise PermissionError("仅 api_version: 2 插件可以调用声明式数据仓储")
+        # PluginDataGateway is host infrastructure, reached through the SDK Port.
+        # Keep the import in the trusted host context so the plugin sandbox does
+        # not mistake this adapter-internal import for a plugin import.
+        with trusted_internal_imports():
+            from src.apps.plugin.core.plugin_data import PluginDataGateway
+
+            capabilities = self._plugin.context.capability_set
+            grants = tuple(capabilities.plugin_models or ())
+            active_identity = self._data_transaction_identity.get()
+            identity = active_identity or self._trusted_invocation_identity()
+            gateway = PluginDataGateway(
+                plugin_id=self._plugin.plugin_id,
+                identity=identity,
+                grants=grants,
+            )
+            if repository == "_transaction" and operation == "begin":
+                result = gateway.call(repository, operation, request)
+                if active_identity is None:
+                    self._data_transaction_identity.set(identity)
+                return result
+            if repository == "_transaction" and operation in {"commit", "rollback"}:
+                try:
+                    return gateway.call(repository, operation, request)
+                finally:
+                    if active_identity is not None:
+                        self._data_transaction_identity.set(None)
+            return gateway.call(repository, operation, request)
+
+    def call_cache(self, namespace: str, operation: str, request: object) -> object:
+        """SDK v3 缓存客户端的私有分发入口，物理 key 不跨越此边界。"""
+        if not self.is_api_v2:
+            raise PermissionError("仅 api_version: 2 插件可以调用声明式缓存")
+        from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
+        from src.apps.plugin.core.plugin_cache import PluginCacheGateway
+
+        assert_external_side_effect_allowed(f"cache:{namespace}:{operation}")
+        capabilities = self._plugin.context.capability_set
+        grants = tuple(capabilities.cache_namespaces or ())
+        return PluginCacheGateway(plugin_id=self._plugin.plugin_id, grants=grants).call(namespace, operation, request)
+
+    def _trusted_invocation_identity(self):
+        """仅从宿主 invocation 获取最终身份，SDK 请求无权覆盖这些字段。"""
+        from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
+
+        return trusted_plugin_invocation_identity(
+            self._plugin.plugin_id,
+        )
+
+    @staticmethod
+    def _audit_system_service_call(record) -> None:
+        """审计已授权系统服务调用，绝不记录插件请求或响应内容。"""
+        with trusted_internal_imports():
+            from src.apps.core.audit.actions import write_registered_audit
+
+            identity = record.identity
+            target_id = f"{record.service}.{record.operation}"
+            write_registered_audit(
+                action_id="plugin.system_service.invoke",
+                actor=identity.final_user_id,
+                content=(
+                    f"plugin={identity.caller_plugin_id} system_service={target_id} "
+                    f"effect={record.effect} result=succeeded"
+                ),
+                payload={
+                    "caller_plugin_id": identity.caller_plugin_id,
+                    "final_user_id": identity.final_user_id,
+                    "project_ids": list(identity.project_ids),
+                    "invocation_id": identity.invocation_id,
+                    "source": identity.source,
+                    "service": record.service,
+                    "operation": record.operation,
+                    "effect": record.effect,
+                    "audit_level": record.level,
+                    "result": "succeeded",
+                },
+                target_type="system_service",
+                target_id=target_id,
+                related_user_id=identity.final_user_id,
+            )
+
+    def _check_rate(self, key: str, *, max_calls: int = 60, window_seconds: float = 10.0):
+        """简单滑动窗口速率限制。"""
+        with self._rate_lock:
+            now = time.monotonic()
+            bucket = self._rate_windows.setdefault(key, [])
+            cutoff = now - window_seconds
+            while bucket and bucket[0] < cutoff:
+                bucket.pop(0)
+            if len(bucket) >= max_calls:
+                raise PermissionError(f"插件调用 {key} 超过速率限制（{max_calls}/{window_seconds}s）")
+            bucket.append(now)
+
+    def _check_secret_attempt_rate(self) -> None:
+        """Bound every Secret attempt, including calls rejected before DTO preparation."""
+
+        with self._rate_lock:
+            try:
+                self._check_rate("secrets.attempt", max_calls=40, window_seconds=10.0)
+            except PermissionError as exc:
+                audit_event = not self._secret_attempt_limit_reported
+                self._secret_attempt_limit_reported = True
+                raise _SecretAttemptRateLimitError(
+                    str(exc),
+                    audit_event=audit_event,
+                ) from exc
+            self._secret_attempt_limit_reported = False
+
+    def _check_notification_attempt_rate(self):
+        """Reserve one attempt in the Host-wide notification window."""
+
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import (
+                NotificationPortAdapter,
+                _NotificationPortRateLimitError,
+            )
+
+            try:
+                return NotificationPortAdapter._begin_attempt(self._plugin.plugin_id)
+            except _NotificationPortRateLimitError as exc:
+                raise _NotificationAttemptRateLimitError(
+                    str(exc),
+                    audit_event=exc.audit_event,
+                    audit_claim=exc.audit_claim,
+                ) from exc
+
+    def _require_exact_plugin_permission(self, permission: str) -> None:
+        values = self.permissions
+        if permission not in values and "*" not in values:
+            raise PermissionError(f"插件缺少显式权限: {permission}")
+
+    def _build_handlers(self) -> MappingProxyType:
+        return MappingProxyType({
+            "packages.build_wheelhouse": self._packages_build_wheelhouse,
+            "settings.get": self._settings_get,
+            "settings.set": self._settings_set,
+            "settings.initialize_if_empty": self._settings_initialize_if_empty,
+            "auth.issue_tokens": self._auth_issue_tokens,
+            "auth.has_two_factor": self._auth_has_two_factor,
+            "auth.two_factor_state": self._auth_two_factor_state,
+            "auth.verify_two_factor": self._auth_verify_two_factor,
+            "users.ids_by_permission": self._users_ids_by_permission,
+            "users.permission_codes": self._users_permission_codes,
+            "users.role_id": self._users_role_id,
+            "users.summary": self._users_summary,
+            "users.active_users": self._users_active_users,
+            "users.roles": self._users_roles,
+            "users.check_permission": self._users_check_permission,
+            "container_images.list_ready": self._container_images_list_ready,
+            "runtime.pools.list": self._runtime_pools_list,
+            "runtime.lease.resolve": self._runtime_lease_resolve,
+            "runtime.lease.absence": self._runtime_lease_absence,
+            "runtime.lease.resolve_usage": self._runtime_usage_lease_resolve,
+            "runtime.control.prepare": self._runtime_control_prepare,
+            "runtime.control.cancel_start": self._runtime_control_cancel_start,
+            "runtime.control.start": self._runtime_control_start,
+            "runtime.control.renew": self._runtime_control_renew,
+            "runtime.control.stop": self._runtime_control_stop,
+            "runtime.control.stop_notice": self._runtime_control_stop_notice,
+            "runtime.release.verify": self._runtime_release_verify,
+            "runtime.volume.recovery.create": self._runtime_volume_recovery_create,
+            "runtime.volume.migrate": self._runtime_volume_migrate,
+            "runtime.volume.recovery.restore": self._runtime_volume_recovery_restore,
+            "runtime.volume.recovery.delete": self._runtime_volume_recovery_delete,
+            "runtime.volume.delete": self._runtime_volume_delete,
+            "runtime.ticket.issue": self._runtime_ticket_issue,
+            "runtime.events.register": self._runtime_events_register,
+            "runtime.events.unregister": self._runtime_events_unregister,
+            "scm.provider.register": self._scm_provider_register,
+            "scm.provider.unregister": self._scm_provider_unregister,
+            "scm.provider.call": self._scm_provider_call,
+            "help.search": self._help_search,
+            "permissions.check": self._permissions_check,
+            "authz.check_global": self._authz_check_global,
+            "authz.can_node": self._authz_can_node,
+            "authz.can_group": self._authz_can_group,
+            "authz.filter_node_uuids": self._authz_filter_node_uuids,
+            "authz.effective_node_permissions": self._authz_effective_node_permissions,
+            "capabilities.available": self._capabilities_available,
+            "nodes.list": self._nodes_list,
+            "nodes.get": self._nodes_get,
+            "nodes.usage": self._nodes_usage,
+            "nodes.events": self._nodes_events,
+            "nodes.alarm": self._nodes_alarm,
+            "nodes.set_alarm": self._nodes_set_alarm,
+            "nodes.performance": self._nodes_performance,
+            "nodes.processes": self._nodes_processes,
+            "nodes.kill_process": self._nodes_kill_process,
+            "ops.dispatch_node_file_action": self._ops_dispatch_node_file_action,
+            "ops.dispatch_docker_action": self._ops_dispatch_docker_action,
+            "ops.dispatch_node_action": self._ops_dispatch_node_action,
+            "ops.execute_cluster_command": self._ops_execute_cluster_command,
+            "ops.get_node_operation_result": self._ops_get_node_operation_result,
+            "ops.complete_node_operation": self._ops_complete_node_operation,
+            "network.request": self._network_request,
+            "probe.execute": self._probe_execute,
+            "telemetry.write_metrics": self._telemetry_write_metrics,
+            "telemetry.query": self._telemetry_query,
+            "gpu_process.enable": self._gpu_process_enable,
+            "gpu_process.disable": self._gpu_process_disable,
+            "gpu_process.configure": self._gpu_process_configure,
+            "gpu_process.read": self._gpu_process_read,
+            "authenticated_http.request": self._authenticated_http_request,
+            "transfer.download": self._transfer_download,
+            "source_archive.create_git": self._source_archive_create_git,
+            "s3_inventory.read": self._s3_inventory_read,
+            "external_archive.lease.issue": self._external_archive_lease_issue,
+            "external_archive.import": self._external_archive_import,
+            "external_archive.result.verify": self._external_archive_result_verify,
+            "secret_delegation.issue": self._secret_delegation_issue,
+            "secret_delegation.accept": self._secret_delegation_accept,
+            "invocation_delegation.issue": self._invocation_delegation_issue,
+            "plugins.call_api": self._plugins_call_api,
+            "plugins.call_api_delegated": self._plugins_call_api_delegated,
+            "plugins.trigger_hook": self._plugins_trigger_hook,
+            "plugins.list_hook_providers": self._plugins_list_hook_providers,
+            "events.publish": self._events_publish,
+            "events.publish_strict": self._events_publish_strict,
+            "stream.open": self._stream_open,
+            "stream.push": self._stream_push,
+            "stream.close": self._stream_close,
+            "stream.ticket": self._stream_ticket,
+            "workers.enqueue": self._workers_enqueue,
+            "workers.register_handler": self._workers_register_handler,
+            "workers.register_terminal_failure_handler": (
+                self._workers_register_terminal_failure_handler
+            ),
+            "workers.unregister_handler": self._workers_unregister_handler,
+            "workers.list_handlers": self._workers_list_handlers,
+            "tasks.status": self._tasks_status,
+            "tasks.cancel": self._tasks_cancel,
+            "user_preferences.list": self._user_preferences_list,
+            "user_preferences.upsert": self._user_preferences_upsert,
+            "user_preferences.delete": self._user_preferences_delete,
+            "debug.event": self._debug_event,
+            "debug.source_index_for_exception": self._debug_source_index_for_exception,
+            "lifecycle.record": self._lifecycle_record,
+            "audit.write": self._audit_write,
+            "approval.request_decision": self._approval_request_decision,
+            "approval.get_decision": self._approval_get_decision,
+            "http.success": self._http_success,
+            "http.fail": self._http_fail,
+            "http.error": self._http_error,
+            "http.file_response": self._http_file_response,
+            "storage.read": self._storage_read,
+            "storage.write": self._storage_write,
+            "storage.write_private": self._storage_write_private,
+            "storage.ensure_managed_dir": self._storage_ensure_managed_dir,
+            "storage.exists": self._storage_exists,
+            "storage.ensure_dir": self._storage_ensure_dir,
+            "object_storage.presigned_get": self._object_storage_presigned_get,
+            "object_storage.presigned_put": self._object_storage_presigned_put,
+            "object_storage.presigned_put_many": self._object_storage_presigned_put_many,
+            "object_storage.temporary_credentials": self._object_storage_temporary_credentials,
+            "object_storage.head": self._object_storage_head,
+            "object_storage.read": self._object_storage_read,
+            "object_storage.read_range": self._object_storage_read_range,
+            "object_storage.write": self._object_storage_write,
+            "object_storage.compose": self._object_storage_compose,
+            "object_storage.sha256": self._object_storage_sha256,
+            "object_storage.delete": self._object_storage_delete,
+            "object_storage.list": self._object_storage_list,
+            "webhooks.validate_url": self._webhooks_validate_url,
+            "webhooks.deliver": self._webhooks_deliver,
+            "messages.send": self._messages_send,
+            "messages.send_email": self._messages_send_email,
+            "secrets.store_many": self._secrets_store_many,
+            "secrets.resolve_many": self._secrets_resolve_many,
+            "secrets.delete_many": self._secrets_delete_many,
+            "secrets.store": self._secrets_store,
+            "secrets.claim": self._secrets_claim,
+            "secrets.describe": self._secrets_describe,
+            "secrets.resolve": self._secrets_resolve,
+            "secrets.delete": self._secrets_delete,
+            "secrets.delete_claim": self._secrets_delete_claim,
+            "log.debug": self._log_debug,
+            "log.info": self._log_info,
+            "log.warning": self._log_warning,
+            "log.error": self._log_error,
+            "log.exception": self._log_exception,
+            "events.subscribe": self._events_subscribe,
+            "events.subscribe_once": self._events_subscribe,
+            "events.unsubscribe": self._events_unsubscribe,
+            "runners.resolve": self._runners_resolve,
+            "screen.hook.register": self._screen_hook_register,
+            "command.execute_on_node": self._command_execute_on_node,
+            "command.get_command_handle": self._command_get_command_handle,
+            "command.read_command_output": self._command_read_command_output,
+            "command.stream_command_output": self._command_stream_command_output,
+            "scheduler.list_jobs": self._scheduler_list_jobs,
+            "scheduler.register_job": self._scheduler_register_job,
+            "scheduler.unregister_job": self._scheduler_unregister_job,
+            "groups.get": self._groups_get,
+            "groups.list": self._groups_list,
+            "groups.nodes": self._groups_nodes,
+            "artifacts.request_upload": self._artifacts_request_upload,
+            "artifacts.get_upload_status": self._artifacts_get_upload_status,
+            "realtime.send_group": self._realtime_send_group,
+            "realtime.send_group_sync": self._realtime_send_group_sync,
+            "host.process.managed": self._host_process_managed,
+            "host.process.managed.register_runtime": self._host_process_register_runtime,
+            "host.process.managed.list_runtimes": self._host_process_list_runtimes,
+            "host.process.managed.start": self._host_process_start,
+            "host.process.managed.stop": self._host_process_stop,
+            "host.process.managed.restart": self._host_process_restart,
+            "host.process.managed.status": self._host_process_status,
+            "host.process.managed.list": self._host_process_list,
+            "host.process.managed.logs": self._host_process_logs,
+            "host.process.managed.remove": self._host_process_remove,
+            "host.process.managed.loopback_tcp_exchange": self._host_process_loopback_tcp_exchange,
+            "host.process.managed.exec_once": self._host_process_exec_once,
+            "host.process.managed.send_wol": self._host_process_send_wol,
+            "host.process.managed.ipmi_power": self._host_process_ipmi_power,
+        })
+
+    def call(self, operation: str, *args, **kwargs):
+        secret_attempt = type(operation) is str and operation.startswith("secrets.")
+        if not secret_attempt:
+            with trusted_internal_imports():
+                from src.apps.plugin.core.data_transactions import (
+                    assert_external_side_effect_allowed,
+                )
+
+                assert_external_side_effect_allowed(operation)
+        handler = self._handlers.get(operation)
+        if handler is None:
+            if secret_attempt:
+                with host_runtime_context():
+                    return self._run_secret_operation(
+                        "unknown",
+                        lambda: self._deny_unknown_secret_operation(operation),
+                        raw_args=args,
+                        raw_kwargs=kwargs,
+                    )
+            raise PermissionError(f"插件无权调用宿主能力: {operation}")
+        with host_runtime_context():
+            if operation in _SECRET_OPERATIONS:
+                return self._run_secret_operation(
+                    operation.removeprefix("secrets."),
+                    lambda: handler(*args, **kwargs),
+                    raw_args=args,
+                    raw_kwargs=kwargs,
+                )
+            return handler(*args, **kwargs)
+
+    @staticmethod
+    def _deny_unknown_secret_operation(operation: object):
+        raise PermissionError(f"插件无权调用宿主 Secret 能力: {type(operation).__name__}")
+
+    async def call_async(self, operation: str, *args, **kwargs):
+        if operation == "plugins.call_api":
+            return await BasePlugin.call_plugin_api_async(self._plugin, *args, **kwargs)
+        if operation == "plugins.trigger_hook":
+            return await BasePlugin.trigger_plugin_hook_async(self._plugin, *args, **kwargs)
+        result = self.call(operation, *args, **kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    def has_permission(self, permission: str) -> bool:
+        context = self._plugin.context
+        return bool(context and context.has_permission(permission))
+
+    def _approval_request_decision(self, subject, payload, *, requester_user_id=None, idempotency_key=""):
+        self._require_exact_plugin_permission("plugin.approval.request")
+        self._check_rate("approval.request_decision", max_calls=30, window_seconds=60)
+        from src.apps.core.approval.plugin_decisions import request_decision
+        from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
+        return request_decision(trusted_plugin_invocation_identity(self._plugin.plugin_id), subject, payload, requester_user_id=requester_user_id, idempotency_key=idempotency_key)
+
+    def _approval_get_decision(self, approval_id):
+        self._require_exact_plugin_permission("plugin.approval.read")
+        self._check_rate("approval.get_decision", max_calls=120, window_seconds=60)
+        from src.apps.core.approval.plugin_decisions import get_decision
+        from src.apps.plugin.core.invocation import trusted_plugin_invocation_identity
+        return get_decision(trusted_plugin_invocation_identity(self._plugin.plugin_id), approval_id)
+
+    def _settings_get(self, key, default=None):
+        # 插件传入的 key 不受信任，非字符串会让下游的设置表查询行为不可预期
+        if not isinstance(key, str):
+            raise TypeError(f"settings.get key 必须是字符串，收到 {type(key).__name__}")
+        return BasePlugin.get_setting(self._plugin, key, default)
+
+    def _settings_set(self, key, value):
+        # key 必须是字符串；value 若可调用，后续读取时可能被误当作工厂函数执行
+        if not isinstance(key, str):
+            raise TypeError(f"settings.set key 必须是字符串，收到 {type(key).__name__}")
+        if callable(value):
+            raise TypeError("settings.set value 不能是可执行对象")
+        return BasePlugin.set_setting(self._plugin, key, value)
+
+    def _settings_initialize_if_empty(self, key, value):
+        if not isinstance(key, str):
+            raise TypeError(
+                "settings.initialize_if_empty key 必须是字符串，"
+                f"收到 {type(key).__name__}"
+            )
+        if callable(value):
+            raise TypeError("settings.initialize_if_empty value 不能是可执行对象")
+        return BasePlugin.initialize_setting_if_empty(self._plugin, key, value)
+
+    def _auth_issue_tokens(self, user_id, username=""):
+        return BasePlugin.issue_user_tokens(self._plugin, int(user_id), str(username or ""))
+
+    def _auth_has_two_factor(self, user_id):
+        return BasePlugin.user_has_two_factor(self._plugin, int(user_id))
+
+    def _auth_two_factor_state(self, user_id, purpose="operation"):
+        return BasePlugin.get_two_factor_state(self._plugin, int(user_id), str(purpose or "operation"))
+
+    def _auth_verify_two_factor(self, user_id, code, purpose="operation", method=""):
+        return BasePlugin.verify_user_two_factor(
+            self._plugin,
+            int(user_id),
+            str(code or ""),
+            purpose=str(purpose or "operation"),
+            method=str(method or ""),
+        )
+
+    @staticmethod
+    def _user_summary_from_model(user):
+        if user is None:
+            return {}
+        return {
+            "id": int(user.id),
+            "user_id": int(user.id),
+            "userName": user.userName or "",
+            "username": user.userName or "",
+            "realName": user.realName or "",
+            "real_name": user.realName or "",
+            "email": user.email or "",
+            "avatar": user.avatar or "",
+            "disable": bool(user.disable),
+            "is_active": not bool(user.disable),
+        }
+
+    def _users_summary(self, user_id):
+        with trusted_internal_imports():
+            from src.apps.user_manager.models import User
+
+            user = User.objects.filter(id=int(user_id)).first()
+            return self._user_summary_from_model(user)
+
+    def _users_active_users(self):
+        with trusted_internal_imports():
+            from src.apps.user_manager.models import User
+
+            return [
+                self._user_summary_from_model(user)
+                for user in User.objects.filter(disable=False).order_by("id")
+            ]
+
+    def _users_permission_codes(self, user_id):
+        with trusted_internal_imports():
+            from src.apps.auth.service import get_permissions
+
+            return tuple(get_permissions(int(user_id)))
+
+    def _users_role_id(self, user_id):
+        with trusted_internal_imports():
+            from src.apps.auth.service import get_primary_role
+
+            role = get_primary_role(int(user_id))
+            return int(role.id) if role is not None else None
+
+    def _users_roles(self):
+        with trusted_internal_imports():
+            from src.apps.permission_manager.models import PermissionGroup
+
+            return [
+                {
+                    "id": int(group.id),
+                    "key": group.key,
+                    "name": group.name,
+                    "weight": int(group.weight),
+                    "disable": bool(group.disable),
+                    "builtin": bool(group.builtin),
+                }
+                for group in PermissionGroup.objects.all().order_by("-weight", "id")
+            ]
+
+    def _users_check_permission(self, user_id, permission_code, context=None):
+        with trusted_internal_imports():
+            from src.apps.auth.service import get_permission_snapshot
+            from src.apps.permission_manager.engine.resolver import resolve_permission
+
+            snapshot = get_permission_snapshot(int(user_id))
+            return resolve_permission(snapshot, str(permission_code), context).allowed
+
+    def _container_images_list_ready(self, search="", architecture="", limit=100):
+        BasePlugin._require_permission(self._plugin, "container.image.read")
+        if not isinstance(search, str):
+            raise TypeError("search 必须是字符串")
+        if not isinstance(architecture, str):
+            raise TypeError("architecture 必须是字符串")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit 必须是整数")
+        if limit < 1 or limit > 100:
+            raise ValueError("limit 必须在 1 到 100 之间")
+        self._check_rate("container_images.list_ready", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import ContainerImageCatalogPortAdapter
+
+            return ContainerImageCatalogPortAdapter().list_ready(
+                search=search,
+                architecture=architecture,
+                limit=limit,
+            )
+
+    def _runtime_pools_list(self, actor_context):
+        BasePlugin._require_permission(self._plugin, "runtime.read")
+        if not isinstance(actor_context, dict) or set(actor_context) != {
+            "user_id",
+            "username",
+            "is_superuser",
+        }:
+            raise ValueError("actor_context fields are invalid")
+        user_id = actor_context["user_id"]
+        if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id < 1:
+            raise ValueError("actor_context.user_id is invalid")
+        if not isinstance(actor_context["username"], str):
+            raise ValueError("actor_context.username is invalid")
+        if not isinstance(actor_context["is_superuser"], bool):
+            raise ValueError("actor_context.is_superuser is invalid")
+        self._check_rate("runtime.pools.list", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.models import RuntimePool
+            from src.apps.core.runtime_control.registry import (
+                RuntimePlacementRequirement,
+                RuntimePlacementService,
+            )
+
+            pools = RuntimePool.objects.filter(enabled=True).order_by(
+                "priority",
+                "id",
+            )
+            placement_service = RuntimePlacementService()
+
+            def has_schedulable_host(pool) -> bool:
+                image_digest = next(
+                    iter(pool.allowed_image_digests or ()),
+                    "sha256:" + "0" * 64,
+                )
+                for architecture in pool.architectures or ():
+                    try:
+                        requirement = RuntimePlacementRequirement(
+                            resource_id="00000000-0000-0000-0000-000000000001",
+                            image_digest=image_digest,
+                            architecture=architecture,
+                            storage_mode=str(pool.storage_mode),
+                            cpu_millicores=1,
+                            memory_bytes=1,
+                            disk_bytes=1,
+                        )
+                        if placement_service.eligible_hosts(
+                            pool_id=pool.id,
+                            requirement=requirement,
+                        ):
+                            return True
+                    except (TypeError, ValueError):
+                        continue
+                return False
+
+            return tuple(
+                {
+                    "id": str(pool.id),
+                    "name": str(pool.name),
+                    "target_kind": str(pool.target_kind),
+                    "storage_mode": str(pool.storage_mode),
+                    "architectures": list(pool.architectures or []),
+                    "health": str(pool.health),
+                    "draining": bool(pool.draining),
+                    "available": (
+                        pool.health == "healthy"
+                        and not pool.draining
+                        and has_schedulable_host(pool)
+                    ),
+                }
+                for pool in pools
+            )
+
+    def _runtime_lease_absence(self, resource_id: str) -> dict[str, object]:
+        """仅在调用插件范围内核对未释放租约是否已不存在。"""
+        self._require_exact_plugin_permission('runtime.lease.read')
+        if type(resource_id) is not str or str(uuid.UUID(resource_id)) != resource_id:
+            raise ValueError('runtime absence resource ID must be canonical')
+        self._check_rate('runtime.lease.absence', max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.models import RuntimeLease, RuntimeLeaseState
+
+            unresolved = RuntimeLease.objects.filter(resource_id=resource_id,
+                placement__owner_plugin_id=self._plugin.plugin_id).exclude(state=RuntimeLeaseState.RELEASED).exists()
+        return {'resource_id': resource_id, 'absent': not unresolved}
+
+    def _runtime_lease_resolve(self, resource_id):
+        self._require_exact_plugin_permission("runtime.lease.read")
+        try:
+            normalized_resource_id = str(uuid.UUID(str(resource_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("resource_id must be a UUID") from exc
+        if normalized_resource_id != resource_id:
+            raise ValueError("resource_id must be canonical")
+        self._check_rate("runtime.lease.resolve", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from django.utils import timezone
+            from src.apps.core.runtime_control.models import (
+                ACTIVE_LEASE_STATES,
+                RuntimeLease,
+            )
+
+            lease = RuntimeLease.objects.filter(
+                resource_id=normalized_resource_id,
+                placement__owner_plugin_id=self._plugin.plugin_id,
+                state__in=ACTIVE_LEASE_STATES,
+                expires_at__gt=timezone.now(),
+            ).order_by("-fencing_epoch").first()
+        if lease is None:
+            return {
+                "resource_id": normalized_resource_id,
+                "lease_id": None,
+                "fencing_epoch": 0,
+                "placement_version": 0,
+                "active": False,
+                "expires_at": None,
+            }
+        return {
+            "resource_id": normalized_resource_id,
+            "lease_id": str(lease.id),
+            "fencing_epoch": int(lease.fencing_epoch),
+            "placement_version": int(lease.placement_version),
+            "active": True,
+            "expires_at": lease.expires_at.isoformat(),
+        }
+
+    def _runtime_usage_lease_resolve(self, resource_id, lease_id):
+        self._require_exact_plugin_permission("runtime.lease.read")
+        try:
+            normalized_resource_id = str(uuid.UUID(str(resource_id)))
+            normalized_lease_id = str(uuid.UUID(str(lease_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("resource and lease IDs must be UUIDs") from exc
+        if (
+            normalized_resource_id != resource_id
+            or normalized_lease_id != lease_id
+        ):
+            raise ValueError("resource and lease IDs must be canonical")
+        self._check_rate(
+            "runtime.lease.resolve_usage",
+            max_calls=60,
+            window_seconds=10.0,
+        )
+        with trusted_internal_imports():
+            from datetime import timedelta
+
+            from django.utils import timezone
+
+            from src.apps.core.runtime_control.models import (
+                RuntimeLeaseState,
+                RuntimeLease,
+            )
+
+            now = timezone.now()
+            lease = RuntimeLease.objects.filter(
+                pk=normalized_lease_id,
+                resource_id=normalized_resource_id,
+                placement__owner_plugin_id=self._plugin.plugin_id,
+            ).first()
+            terminal_at = None
+            eligible = False
+            if lease is not None:
+                if lease.state in {
+                    RuntimeLeaseState.ACQUIRING,
+                    RuntimeLeaseState.ACTIVE,
+                }:
+                    terminal_at = lease.expires_at
+                    eligible = lease.expires_at > now and lease.placement.is_current
+                elif lease.state == RuntimeLeaseState.REVOKING:
+                    terminal_at = lease.updated_at
+                    eligible = terminal_at >= now - timedelta(hours=24)
+                elif lease.state == RuntimeLeaseState.RELEASED:
+                    terminal_at = lease.released_at
+                    eligible = (
+                        terminal_at is not None
+                        and terminal_at >= now - timedelta(hours=24)
+                    )
+                elif lease.state in {
+                    RuntimeLeaseState.EXPIRED,
+                    RuntimeLeaseState.FAILED,
+                }:
+                    terminal_at = lease.updated_at
+                    eligible = terminal_at >= now - timedelta(hours=24)
+        if lease is None or not eligible or terminal_at is None:
+            return {
+                "resource_id": normalized_resource_id,
+                "lease_id": None,
+                "fencing_epoch": 0,
+                "placement_version": 0,
+                "state": "unavailable",
+                "issued_at": None,
+                "expires_at": None,
+                "terminal_at": None,
+            }
+        return {
+            "resource_id": normalized_resource_id,
+            "lease_id": str(lease.id),
+            "fencing_epoch": int(lease.fencing_epoch),
+            "placement_version": int(lease.placement_version),
+            "state": str(lease.state),
+            "issued_at": lease.issued_at.isoformat(),
+            "expires_at": lease.expires_at.isoformat(),
+            "terminal_at": terminal_at.isoformat(),
+        }
+
+    @staticmethod
+    def _runtime_start_fields(value):
+        fields = {"pool_id", "request_id", "idempotency_key", "spec"}
+        if not isinstance(value, dict) or set(value) != fields:
+            raise ValueError("runtime start fields are invalid")
+
+    def _runtime_control_cancel_start(self, value: object) -> dict[str, object]:
+        """仅允许可信后台 Worker 按原请求取消启动。"""
+        self._require_exact_plugin_permission('runtime.control')
+        if type(value) is not dict or set(value) != {'resource_id', 'request_id', 'idempotency_key'}:
+            raise ValueError('runtime start cancellation fields are invalid')
+        if self._trusted_invocation_identity().source != 'worker':
+            raise PermissionError('runtime start cancellation requires a background Worker')
+        self._check_rate('runtime.control.cancel_start', max_calls=10, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.plugin_sdk.runtime import get_actor_user_id
+            from src.apps.plugin.core.runtime_control_adapter import RuntimeControlPortAdapter
+            from src.apps.plugin.ports.runtime import RuntimeCancelStartRequest
+
+            request = RuntimeCancelStartRequest(plugin_id=self._plugin.plugin_id,
+                resource_id=value['resource_id'], request_id=value['request_id'],
+                idempotency_key=value['idempotency_key'], actor_user_id=get_actor_user_id(default=None))
+            return RuntimeControlPortAdapter().cancel_start(request)
+
+    def _runtime_control_prepare(self, value):
+        self._require_exact_plugin_permission("runtime.control")
+        self._runtime_start_fields(value)
+        self._check_rate(
+            "runtime.control.prepare", max_calls=10, window_seconds=10.0
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.runtime_control_adapter import (
+                RuntimeControlPortAdapter,
+            )
+            from src.apps.plugin.ports.runtime import (
+                RuntimePrepareRequest,
+            )
+
+            return RuntimeControlPortAdapter().prepare(
+                RuntimePrepareRequest(
+                    plugin_id=self._plugin.plugin_id,
+                    pool_id=value["pool_id"],
+                    request_id=value["request_id"],
+                    idempotency_key=value["idempotency_key"],
+                    spec=value["spec"],
+                )
+            )
+
+    def _runtime_control_start(self, value):
+        self._require_exact_plugin_permission("runtime.control")
+        self._runtime_start_fields(value)
+        self._check_rate(
+            "runtime.control.start", max_calls=10, window_seconds=10.0
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.runtime_control_adapter import (
+                RuntimeControlPortAdapter,
+            )
+            from src.apps.plugin.ports.runtime import (
+                RuntimeStartRequest,
+            )
+
+            return RuntimeControlPortAdapter().start(
+                RuntimeStartRequest(
+                    plugin_id=self._plugin.plugin_id,
+                    pool_id=value["pool_id"],
+                    request_id=value["request_id"],
+                    idempotency_key=value["idempotency_key"],
+                    spec=value["spec"],
+                )
+            )
+
+    def _runtime_control_stop(self, value):
+        self._require_exact_plugin_permission("runtime.control")
+        fields = {
+            "request_id",
+            "idempotency_key",
+            "resource_id",
+            "lease_id",
+            "fencing_epoch",
+            "placement_version",
+            "grace_seconds",
+            "reason",
+        }
+        if not isinstance(value, dict) or set(value) != fields:
+            raise ValueError("runtime stop fields are invalid")
+        self._check_rate(
+            "runtime.control.stop", max_calls=10, window_seconds=10.0
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.runtime_control_adapter import (
+                RuntimeControlPortAdapter,
+            )
+            from src.apps.plugin.ports.runtime import (
+                RuntimeStopRequest,
+            )
+
+            return RuntimeControlPortAdapter().stop(
+                RuntimeStopRequest(
+                    plugin_id=self._plugin.plugin_id,
+                    request_id=value["request_id"],
+                    idempotency_key=value["idempotency_key"],
+                    resource_id=value["resource_id"],
+                    lease_id=value["lease_id"],
+                    fencing_epoch=value["fencing_epoch"],
+                    placement_version=value["placement_version"],
+                    grace_seconds=value["grace_seconds"],
+                    reason=value["reason"],
+                )
+            )
+
+    def _runtime_control_stop_notice(self, value):
+        self._require_exact_plugin_permission("runtime.control")
+        fields = {
+            "request_id",
+            "idempotency_key",
+            "resource_id",
+            "lease_id",
+            "fencing_epoch",
+            "placement_version",
+            "reason",
+            "countdown_seconds",
+        }
+        if not isinstance(value, dict) or set(value) != fields:
+            raise ValueError("runtime stop_notice fields are invalid")
+        self._check_rate(
+            "runtime.control.stop_notice",
+            max_calls=10,
+            window_seconds=10.0,
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.runtime_control_adapter import (
+                RuntimeControlPortAdapter,
+            )
+            from src.apps.plugin.ports.runtime import (
+                RuntimeStopNoticeRequest,
+            )
+
+            return RuntimeControlPortAdapter().notify_stop_imminent(
+                RuntimeStopNoticeRequest(
+                    plugin_id=self._plugin.plugin_id,
+                    request_id=value["request_id"],
+                    idempotency_key=value["idempotency_key"],
+                    resource_id=value["resource_id"],
+                    lease_id=value["lease_id"],
+                    fencing_epoch=value["fencing_epoch"],
+                    placement_version=value["placement_version"],
+                    reason=value["reason"],
+                    countdown_seconds=value["countdown_seconds"],
+                )
+            )
+
+    def _runtime_control_renew(self, value):
+        self._require_exact_plugin_permission("runtime.control")
+        fields = {
+            "resource_id",
+            "lease_id",
+            "fencing_epoch",
+            "placement_version",
+        }
+        if not isinstance(value, dict) or set(value) != fields:
+            raise ValueError("runtime renew fields are invalid")
+        self._check_rate(
+            "runtime.control.renew", max_calls=1200, window_seconds=60.0
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.runtime_control_adapter import (
+                RuntimeControlPortAdapter,
+            )
+            from src.apps.plugin.ports.runtime import (
+                RuntimeRenewRequest,
+            )
+
+            return RuntimeControlPortAdapter().renew(
+                RuntimeRenewRequest(
+                    plugin_id=self._plugin.plugin_id,
+                    resource_id=value["resource_id"],
+                    lease_id=value["lease_id"],
+                    fencing_epoch=value["fencing_epoch"],
+                    placement_version=value["placement_version"],
+                )
+            )
+
+    def _runtime_release_verify(self, value):
+        self._require_exact_plugin_permission("runtime.release.verify")
+        if not isinstance(value, dict):
+            raise ValueError("runtime release envelope is invalid")
+        self._check_rate(
+            "runtime.release.verify", max_calls=10, window_seconds=60.0
+        )
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.release_attestation import (
+                default_runtime_release_verifier,
+            )
+
+            return default_runtime_release_verifier().verify(value)
+
+    def _runtime_volume_operation(self, value, operation: str):
+        permission = (
+            "runtime.volume.delete"
+            if operation == "delete"
+            else "runtime.volume.migrate"
+        )
+        self._require_exact_plugin_permission(permission)
+        if not isinstance(value, dict):
+            raise ValueError("runtime volume operation is invalid")
+        self._check_rate(
+            f"runtime.volume.{operation}",
+            max_calls=10,
+            window_seconds=60.0,
+        )
+        with trusted_internal_imports():
+            from src.apps.plugin.core.runtime_control_adapter import (
+                RuntimeVolumeControlPortAdapter,
+            )
+            from src.apps.plugin.ports.runtime import (
+                RuntimeVolumeOperationRequest,
+            )
+
+            adapter = RuntimeVolumeControlPortAdapter()
+            request = RuntimeVolumeOperationRequest(
+                plugin_id=self._plugin.plugin_id,
+                value=dict(value),
+            )
+            if operation == "recovery.create":
+                return adapter.create_recovery_point(request)
+            if operation == "migrate":
+                return adapter.migrate_volume(request)
+            if operation == "recovery.restore":
+                return adapter.restore_recovery_point(request)
+            if operation == "recovery.delete":
+                return adapter.delete_recovery_point(request)
+            if operation == "delete":
+                return adapter.delete_volume(request)
+            raise ValueError("runtime volume operation is invalid")
+
+    def _runtime_volume_recovery_create(self, value):
+        return self._runtime_volume_operation(value, "recovery.create")
+
+    def _runtime_volume_migrate(self, value):
+        return self._runtime_volume_operation(value, "migrate")
+
+    def _runtime_volume_recovery_restore(self, value):
+        return self._runtime_volume_operation(value, "recovery.restore")
+
+    def _runtime_volume_recovery_delete(self, value):
+        return self._runtime_volume_operation(value, "recovery.delete")
+
+    def _runtime_volume_delete(self, value):
+        return self._runtime_volume_operation(value, "delete")
+
+    def _runtime_ticket_issue(self, value):
+        self._require_exact_plugin_permission("runtime.ticket.issue")
+        if not isinstance(value, dict) or frozenset(value) not in {
+            frozenset(("resource_id", "user_id")),
+            frozenset(("resource_id", "user_id", "route_namespace")),
+        }:
+            raise ValueError("runtime ticket fields are invalid")
+        self._check_rate(
+            "runtime.ticket.issue", max_calls=30, window_seconds=60.0
+        )
+        with host_runtime_context():
+            return _default_runtime_ticket_service().issue(
+                owner_plugin_id=self._plugin.plugin_id,
+                resource_id=value["resource_id"],
+                user_id=value["user_id"],
+                route_namespace=value.get("route_namespace"),
+            )
+
+    def _runtime_event_port(self):
+        port = self._runtime_event_port_instance
+        if port is None:
+            from src.apps.plugin.core.runtime_event_port import (
+                PluginRuntimeEventPortAdapter,
+            )
+
+            port = PluginRuntimeEventPortAdapter(self._plugin, self._plugin.context)
+            self._runtime_event_port_instance = port
+        return port
+
+    def _runtime_events_register(self, handler):
+        self._require_exact_plugin_permission("runtime.event.consume")
+        return self._runtime_event_port().register(handler)
+
+    def _runtime_events_unregister(self):
+        self._require_exact_plugin_permission("runtime.event.consume")
+        return self._runtime_event_port().unregister()
+    def _scm_provider_register(self, definition):
+        self._require_exact_plugin_permission("scm.provider.register")
+        if not isinstance(definition, dict) or set(definition) != {"provider_id", "operations"}:
+            raise ValueError("SCM provider definition is invalid")
+        provider_id = str(definition.get("provider_id") or "").strip()
+        if provider_id != self._plugin.plugin_id:
+            raise PermissionError("SCM provider identity must match the registering plugin")
+        operations = dict(definition.get("operations") or {})
+        operations = {
+            name: self._plugin.bind_external_handler(handler)
+            for name, handler in operations.items()
+        }
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.scm import (
+                ScmProviderDefinition,
+                default_scm_provider_registry,
+            )
+        default_scm_provider_registry.register(ScmProviderDefinition(
+            provider_id=provider_id,
+            operations=operations,
+        ))
+        return {"provider_id": provider_id, "registered": True}
+
+    def _scm_provider_unregister(self):
+        self._require_exact_plugin_permission("scm.provider.register")
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.scm import default_scm_provider_registry
+        default_scm_provider_registry.unregister(self._plugin.plugin_id)
+        return {"provider_id": self._plugin.plugin_id, "registered": False}
+
+    def _scm_provider_call(self, operation, payload):
+        self._require_exact_plugin_permission("scm.provider.use")
+        self._check_rate("scm.provider.call", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.scm import default_scm_provider_registry
+        return default_scm_provider_registry.call(
+            caller_plugin_id=self._plugin.plugin_id,
+            operation=operation,
+            payload=payload,
+        )
+
+    def _help_search(
+        self,
+        user_id,
+        query,
+        *,
+        language="zh-CN",
+        limit=5,
+    ):
+        """通过宿主帮助服务执行权限过滤和长度受控的检索。"""
+
+        BasePlugin._require_permission(self._plugin, "help.search")
+        self._check_rate("help.search", max_calls=30, window_seconds=10.0)
+        return BasePlugin.search_help(
+            self._plugin,
+            int(user_id),
+            str(query),
+            language=str(language or "zh-CN"),
+            limit=int(limit),
+        )
+
+    def _permissions_check(self, user_id, permission_code, *, node_uuid=None, group_id=None):
+        identity = self._trusted_invocation_identity()
+        trusted_uid = identity.final_user_id
+        if trusted_uid is not None and int(user_id) != int(trusted_uid):
+            raise PermissionError("禁止越权查询其他用户权限")
+        if node_uuid or group_id:
+            with trusted_internal_imports():
+                from src.apps.core.authz.resource import default_resource_authz_service
+                from src.apps.user_manager.models import User
+                user = User.objects.filter(id=int(user_id), disable=False).first()
+                if user is None:
+                    return False
+                codes = list(permission_code) if isinstance(permission_code, (list, tuple, set, frozenset)) else [permission_code]
+                if node_uuid:
+                    return any(default_resource_authz_service.can_node(user, str(node_uuid), str(c)) for c in codes)
+                return any(default_resource_authz_service.can_group(user, str(group_id), str(c)) for c in codes)
+        if isinstance(permission_code, (list, tuple, set, frozenset)):
+            return any(self._users_check_permission(int(user_id), item) for item in permission_code)
+        return self._users_check_permission(int(user_id), permission_code)
+
+    def _resolve_authz_target_user(self, explicit_user_id=None):
+        with trusted_internal_imports():
+            from src.apps.user_manager.models import User
+            identity = self._trusted_invocation_identity()
+            fid = identity.final_user_id
+            if fid is not None:
+                if explicit_user_id is not None and int(explicit_user_id) != int(fid):
+                    raise PermissionError("禁止冒充其他用户身份进行权限校验")
+                return User.objects.filter(id=int(fid), disable=False).first()
+            if explicit_user_id is not None:
+                raise PermissionError("当前调用上下文无用户身份，禁止指定 user_id")
+            return None
+
+    def _authz_check_global(self, payload: dict):
+        user = self._resolve_authz_target_user(payload.get("user_id"))
+        if user is None:
+            return False
+        with trusted_internal_imports():
+            from src.apps.core.authz.service import default_authorization_service
+            return default_authorization_service.check_user_permission(user, str(payload.get("permission") or ""))
+
+    def _authz_can_node(self, payload: dict):
+        user = self._resolve_authz_target_user(payload.get("user_id"))
+        if user is None:
+            return False
+        with trusted_internal_imports():
+            from src.apps.core.authz.resource import default_resource_authz_service
+            return default_resource_authz_service.can_node(
+                user, str(payload.get("node_uuid") or ""), str(payload.get("permission") or "node.view")
+            )
+
+    def _authz_can_group(self, payload: dict):
+        user = self._resolve_authz_target_user(payload.get("user_id"))
+        if user is None:
+            return False
+        with trusted_internal_imports():
+            from src.apps.core.authz.resource import default_resource_authz_service
+            return default_resource_authz_service.can_group(
+                user, str(payload.get("group_id") or ""), str(payload.get("permission") or "cluster.group.read")
+            )
+
+    def _authz_filter_node_uuids(self, payload: dict):
+        user = self._resolve_authz_target_user(payload.get("user_id"))
+        with trusted_internal_imports():
+            from src.apps.plugin.core.resource_guard import PluginResourceGuard
+            allowed, skipped = PluginResourceGuard.filter_node_uuids(
+                self._plugin.plugin_id,
+                payload.get("node_uuids") or (),
+                str(payload.get("permission") or "node.view"),
+                mode=str(payload.get("mode") or "filter"),
+                explicit_user=user,
+            )
+            return {"authorized": allowed, "skipped": skipped}
+
+    def _authz_effective_node_permissions(self, payload: dict):
+        user = self._resolve_authz_target_user(payload.get("user_id"))
+        if user is None:
+            return {"permissions": []}
+        with trusted_internal_imports():
+            from src.apps.core.authz.resource import default_resource_authz_service
+            eff = default_resource_authz_service.effective_node_permissions(
+                user, str(payload.get("node_uuid") or "")
+            )
+            return {"permissions": list(eff.allowed_codes)}
+
+    def _capabilities_available(self, name, *, version=None):
+        name = str(name or "").strip()
+        if not name:
+            return {"available": False, "reason": "capability name required"}
+        manifest_caps = self._manifest.get("capabilities") or {}
+        if isinstance(manifest_caps, list):
+            manifest_caps = {str(item): ">=1" for item in manifest_caps}
+        if not isinstance(manifest_caps, dict):
+            manifest_caps = {}
+        host_caps = {
+            "realtime": "1",
+            "preferences": "1",
+            "storage": "1",
+            "devtools": "1",
+            "source_map": "1",
+            "tasks": "1",
+            "notifications": "1",
+            "s3_inventory": "1",
+            "host.process.managed": "1",
+        }
+        available = name in host_caps
+        declared = name in manifest_caps or not manifest_caps
+        reason = "" if available and declared else ("host unsupported" if not available else "manifest capability not declared")
+        return {
+            "available": bool(available and declared),
+            "name": name,
+            "requested": version,
+            "host_version": host_caps.get(name),
+            "declared": manifest_caps.get(name),
+            "reason": reason,
+        }
+
+    def _users_ids_by_permission(self, permission_code, exclude_user_id=None, fallback_role_key=None):
+        with trusted_internal_imports():
+            from src.apps.user_manager.models import User
+
+            exclude = int(exclude_user_id) if exclude_user_id is not None else None
+            permission = str(permission_code or "").strip()
+            users = User.objects.filter(disable=False).order_by("id")
+            if fallback_role_key:
+                users = users.filter(
+                    group_memberships__group__key=str(fallback_role_key),
+                    group_memberships__group__disable=False,
+                )
+            result = []
+            for user in users.distinct():
+                if exclude is not None and int(user.id) == exclude:
+                    continue
+                if permission and not self._users_check_permission(int(user.id), permission):
+                    continue
+                result.append(int(user.id))
+            return tuple(result)
+
+    def _nodes_list(self, online_only=False):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import NodePortAdapter
+            from src.apps.plugin.core.resource_guard import PluginResourceGuard
+            visible_qs = PluginResourceGuard.filter_visible_nodes(
+                self._plugin.plugin_id,
+                "node.view",
+                plugin_capabilities=self.permissions,
+                background_capability="node.info",
+            )
+            visible_ids = {str(u) for u in visible_qs.values_list("uuid", flat=True)}
+            all_nodes = NodePortAdapter().list(online_only=bool(online_only))
+            return [
+                n
+                for n in all_nodes
+                if str(n.get("uuid") if isinstance(n, Mapping) else n.uuid) in visible_ids
+            ]
+
+    def _nodes_get(self, uuid):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import NodePortAdapter
+            from src.apps.plugin.core.resource_guard import PluginResourceGuard
+            PluginResourceGuard.authorize_node(
+                self._plugin.plugin_id,
+                str(uuid),
+                "node.view",
+                plugin_capabilities=self.permissions,
+                background_capability="node.info",
+            )
+            return NodePortAdapter().get(uuid)
+
+    def _nodes_usage(self, node_uuid):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import NodePortAdapter
+            from src.apps.plugin.core.resource_guard import PluginResourceGuard
+            PluginResourceGuard.authorize_node(
+                self._plugin.plugin_id,
+                str(node_uuid),
+                "node.telemetry.read",
+                plugin_capabilities=self.permissions,
+                background_capability="node.info",
+            )
+            return NodePortAdapter().get_usage(node_uuid)
+
+    def _nodes_events(self, node_uuid, **kwargs):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            # NodePortAdapter currently exposes node metadata and usage only.
+            # Preserve a structured failure rather than silently returning
+            # fabricated results for unsupported capabilities.
+            raise PermissionError("插件当前未暴露 nodes.events 能力")
+
+    def _nodes_alarm(self, node_uuid):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            raise PermissionError("插件当前未暴露 nodes.alarm 能力")
+
+    def _nodes_set_alarm(self, node_uuid, settings):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            raise PermissionError("插件当前未暴露 nodes.set_alarm 能力")
+
+    def _nodes_performance(self, node_uuid, start_time, end_time, device="cpu"):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            raise PermissionError("插件当前未暴露 nodes.performance 能力")
+
+    def _nodes_processes(self, node_uuid):
+        BasePlugin._require_permission(self._plugin, "node.info")
+        with trusted_internal_imports():
+            raise PermissionError("插件当前未暴露 nodes.processes 能力")
+
+    def _nodes_kill_process(self, node_uuid, pid, tree_mode=False):
+        BasePlugin._require_permission(self._plugin, "node.command")
+        with trusted_internal_imports():
+            raise PermissionError("插件当前未暴露 nodes.kill_process 能力")
+
+    def _ops_dispatch_docker_action(self, actor_context, node_uuid, resource, operation, payload):
+        BasePlugin._require_permission(self._plugin, "node.command")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
+
+        return HostOpsPortAdapter(self._plugin.plugin_id).dispatch_docker_action(
+            actor_context,
+            node_uuid,
+            resource,
+            operation,
+            payload,
+        )
+
+    def _ops_dispatch_node_file_action(self, actor_context, node_uuid, operation, payload):
+        BasePlugin._require_permission(self._plugin, "node.command")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
+
+        return HostOpsPortAdapter(self._plugin.plugin_id).dispatch_node_file_action(
+            actor_context,
+            node_uuid,
+            operation,
+            payload,
+        )
+
+    def _ops_dispatch_node_action(self, actor_context, node_uuid, action, payload):
+        BasePlugin._require_permission(self._plugin, "node.command")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
+
+        return HostOpsPortAdapter(self._plugin.plugin_id).dispatch_node_action(
+            actor_context,
+            node_uuid,
+            action,
+            payload,
+        )
+
+    def _ops_execute_cluster_command(self, group_id, shell, base_path="/", user_id=None):
+        """为插件代执行集群命令（走宿主统一命令安全门控）。
+
+        agent-ops-module 的 execute_command 适配链最终落到本能力。命令经由
+        ``ExecuteService.create_command_task_for_user`` 以最终用户身份创建，
+        宿主统一完成禁用命令检查、执行策略校验、审批门控、审计与事件发布；
+        插件不接触 ORM 与命令执行内部实现。
+        """
+        BasePlugin._require_permission(self._plugin, "command.execute")
+        with trusted_internal_imports():
+            from src.apps.group.commandExecution.services.execute_service import ExecuteService
+            from src.apps.user_manager.models import User
+
+        actor = User.objects.filter(id=int(user_id or 0)).first()
+        if actor is None:
+            raise PermissionError("集群命令执行缺少有效最终用户")
+        # ExecuteService 已统一完成审批门控、审计与领域事件发布，这里不重复审计。
+        task = ExecuteService.create_command_task_for_user(
+            user=actor,
+            group_id=int(group_id),
+            shell=str(shell or ""),
+            base_path=str(base_path or ""),
+            source="plugin_agent",
+        )
+        return str(task.uuid)
+
+    def _ops_get_node_operation_result(self, actor_context, request_id):
+        BasePlugin._require_permission(self._plugin, "node.command")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
+
+        return HostOpsPortAdapter(self._plugin.plugin_id).get_node_operation_result(
+            actor_context,
+            request_id,
+        )
+
+    def _ops_complete_node_operation(
+        self,
+        actor_context,
+        request_id,
+        status,
+        result,
+        error="",
+    ):
+        BasePlugin._require_permission(self._plugin, "node.command")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
+
+        return HostOpsPortAdapter(self._plugin.plugin_id).complete_node_operation(
+            actor_context,
+            request_id,
+            status,
+            result,
+            error,
+        )
+
+    # 出网请求一律拒绝回环、内网与云元数据地址，防止插件借 SSRF 探测内网
+    _SSRF_BLOCKED_NETWORKS = (
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+        ipaddress.ip_network("169.254.0.0/16"),
+        ipaddress.ip_network("::1/128"),
+        ipaddress.ip_network("fc00::/7"),
+    )
+
+    def _network_request(self, method, egress, **kwargs):
+        BasePlugin._require_permission(self._plugin, "network.access")
+        self._check_rate("network.request", max_calls=30, window_seconds=10.0)
+        egress = str(egress or "").strip()
+        capability_set = self._plugin.context.capability_set
+        definition = capability_set.get_network_egress(egress)
+        if definition is None:
+            definition = self._egress.get(egress)
+        if not definition:
+            raise PermissionError(f"插件未声明网络出口: {egress}")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import NetworkPortAdapter
+            adapter = NetworkPortAdapter(
+                egress_definition=definition,
+                setting_reader=self._settings_get,
+            )
+        with host_runtime_context():
+            return adapter.request(method, **kwargs)
+
+    def _telemetry_write_metrics(self, stream, samples, *, project_id=""):
+        """以本插件身份写入已声明的指标流。"""
+        self._require_exact_plugin_permission("plugin.telemetry.write")
+        self._check_rate("telemetry.write_metrics", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.telemetry import TelemetryMetricSample
+            from src.apps.plugin.core.port_adapters import default_telemetry_port_adapter
+
+            normalized = []
+            for item in tuple(samples or ()):
+                if isinstance(item, TelemetryMetricSample):
+                    normalized.append(item)
+                elif type(item) is dict:
+                    normalized.append(TelemetryMetricSample(**item))
+                else:
+                    raise TypeError("telemetry 样本必须是 TelemetryMetricSample")
+        with host_runtime_context():
+            return default_telemetry_port_adapter().write_metrics(
+                plugin_id=self._plugin.plugin_id,
+                project_id=str(project_id or ""),
+                stream=str(stream or ""),
+                samples=tuple(normalized),
+            )
+
+    def _telemetry_query(self, super_table, filters, *, time_range=None, aggregation=None, actor_context=None):
+        """按 manifest telemetry_access 白名单查询时序数据。"""
+        self._require_exact_plugin_permission("plugin.telemetry.read")
+        self._check_rate("telemetry.query", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_telemetry_port_adapter
+
+            # 后台（无最终用户）调用不得伪造 user_id=0：scope 为 project_scoped
+            # 时宿主会因缺少最终用户而拒绝。
+            actor = actor_context
+        with host_runtime_context():
+            return default_telemetry_port_adapter().query(
+                plugin_id=self._plugin.plugin_id,
+                actor_context=actor,
+                super_table=str(super_table or ""),
+                filters=tuple(filters or ()),
+                time_range=time_range,
+                aggregation=aggregation,
+            )
+
+    def _gpu_process_enable(self, actor_context, node_uuid, **kwargs):
+        """按插件声明的采样参数启用节点按进程加速器采样。"""
+        self._require_exact_plugin_permission("plugin.gpu_process.enable")
+        self._check_rate("gpu_process.enable", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_per_process_gpu_port_adapter
+            from src.apps.plugin.ports.per_process_gpu import (
+                PerProcessGpuEnableSpec,
+            )
+
+            actor = _coerce_gpu_process_actor(actor_context)
+            _authorize_gpu_process_node(
+                actor, str(node_uuid or "").strip(),
+                trusted_user_id=self._trusted_invocation_identity().final_user_id,
+            )
+            spec = PerProcessGpuEnableSpec(
+                node_uuid=str(node_uuid or "").strip(),
+                sample_interval_seconds=int(kwargs.get("sample_interval_seconds") or 5),
+                batch_seconds=int(kwargs.get("batch_seconds") or 30),
+                max_samples_per_batch=int(kwargs.get("max_samples_per_batch") or 60),
+            )
+        with host_runtime_context():
+            return default_per_process_gpu_port_adapter().enable(actor, spec)
+
+    def _gpu_process_disable(self, actor_context, node_uuid):
+        """按插件身份停止节点按进程加速器采样。"""
+        self._require_exact_plugin_permission("plugin.gpu_process.enable")
+        self._check_rate("gpu_process.disable", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_per_process_gpu_port_adapter
+
+            actor = _coerce_gpu_process_actor(actor_context)
+            _authorize_gpu_process_node(
+                actor, str(node_uuid or "").strip(),
+                trusted_user_id=self._trusted_invocation_identity().final_user_id,
+            )
+        with host_runtime_context():
+            return default_per_process_gpu_port_adapter().disable(actor, str(node_uuid or "").strip())
+
+    def _gpu_process_configure(self, actor_context, node_uuid, config):
+        """按插件身份改写节点按进程加速器采样配置。"""
+        self._require_exact_plugin_permission("plugin.gpu_process.enable")
+        self._check_rate("gpu_process.configure", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_per_process_gpu_port_adapter
+            from src.apps.plugin.ports.per_process_gpu import PerProcessGpuConfig
+
+            actor = _coerce_gpu_process_actor(actor_context)
+            _authorize_gpu_process_node(
+                actor, str(node_uuid or "").strip(),
+                trusted_user_id=self._trusted_invocation_identity().final_user_id,
+            )
+            if isinstance(config, PerProcessGpuConfig):
+                normalized = config
+            elif type(config) is dict:
+                normalized = PerProcessGpuConfig(**config)
+            else:
+                raise TypeError("per-process GPU 配置必须是 PerProcessGpuConfig 或固定字段 dict")
+        with host_runtime_context():
+            return default_per_process_gpu_port_adapter().configure(
+                actor, str(node_uuid or "").strip(), normalized,
+            )
+
+    def _gpu_process_read(self, actor_context, node_uuid):
+        """按插件身份读取节点按进程加速器采样配置。
+
+        返回值固定为普通映射，避免插件依赖宿主内部配置类型；内容只含采样
+        开关与间隔，不含进程环境或命令行。
+        """
+        self._require_exact_plugin_permission("plugin.gpu_process.read")
+        self._check_rate("gpu_process.read", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_per_process_gpu_port_adapter
+
+            actor = _coerce_gpu_process_actor(actor_context)
+            _authorize_gpu_process_node(
+                actor, str(node_uuid or "").strip(),
+                trusted_user_id=self._trusted_invocation_identity().final_user_id,
+            )
+        with host_runtime_context():
+            config = default_per_process_gpu_port_adapter().get_config(
+                actor, str(node_uuid or "").strip(),
+            )
+        if config is None:
+            return None
+        return {
+            "enabled": bool(config.enabled),
+            "sample_interval_seconds": int(config.sample_interval_seconds),
+            "batch_seconds": int(config.batch_seconds),
+            "max_samples_per_batch": int(config.max_samples_per_batch),
+            "disabled_reason": str(config.disabled_reason),
+        }
+
+    def _probe_execute(self, values: object) -> object:
+        """按调用插件身份执行一次受控外部探测。
+
+        插件只能提交目标与判定规则；套接字、DNS 应答与证书原始字节留在宿主。
+        """
+        self._require_exact_plugin_permission("plugin.probe.execute")
+        self._check_rate("probe.execute", max_calls=60, window_seconds=10.0)
+        fields = {
+            "kind", "host", "port", "path", "scheme",
+            "timeout_ms", "follow_redirects", "verify_tls",
+            "expected_status", "keyword", "keyword_invert",
+            "custom_headers", "dns_server", "dns_record_type", "egress",
+        }
+        if (
+            type(values) is not dict
+            or any(type(key) is not str for key in values)
+            or not set(values) <= fields
+        ):
+            raise ValueError("探测请求字段非法")
+
+        egress = str(values.get("egress") or "").strip()
+        capability_set = self._plugin.context.capability_set
+        definition = None
+        if egress:
+            definition = (
+                capability_set.get_network_egress(egress)
+                if capability_set
+                else self._egress.get(egress)
+            )
+            if not definition:
+                raise PermissionError(f"插件未声明网络出口: {egress}")
+
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.probe import ProbeOptions, ProbeTarget
+            from src.apps.plugin.core.probe_adapter import default_probe_port_adapter
+
+            target = ProbeTarget(
+                kind=str(values.get("kind") or ""),
+                host=str(values.get("host") or ""),
+                port=None if values.get("port") is None else int(values["port"]),
+                path=str(values.get("path") or "/"),
+                scheme=str(values.get("scheme") or "https"),
+            )
+            options = ProbeOptions(
+                timeout_ms=int(values.get("timeout_ms") or 10_000),
+                follow_redirects=bool(values.get("follow_redirects", True)),
+                verify_tls=bool(values.get("verify_tls", True)),
+                expected_status=tuple(int(item) for item in values.get("expected_status") or ()),
+                keyword=str(values.get("keyword") or ""),
+                keyword_invert=bool(values.get("keyword_invert", False)),
+                custom_headers=tuple(
+                    (str(item[0]), str(item[1]))
+                    for item in values.get("custom_headers") or ()
+                ),
+                dns_server=str(values.get("dns_server") or ""),
+                dns_record_type=str(values.get("dns_record_type") or "A"),
+            )
+            adapter = default_probe_port_adapter(
+                permissions=self._plugin.context,
+                egress_definition=definition,
+            )
+        with host_runtime_context():
+            return adapter.probe(
+                self._plugin.plugin_id,
+                target,
+                options,
+                egress=egress,
+            )
+
+    def _source_archive_create_git(self, values: object) -> object:
+        """按调用插件身份执行受权源码归档，并拒绝额外字段。"""
+        self._require_exact_plugin_permission('plugin.source.archive.create')
+        self._require_exact_plugin_permission('plugin.storage.write')
+        if self._trusted_invocation_identity().source != 'worker':
+            raise PermissionError('源码归档只能由后台Worker执行')
+        fields = {'object_prefix', 'repository_url', 'ref', 'egress', 'credential_namespace', 'credential_key'}
+        if (type(values) is not dict or any(type(key) is not str for key in values)
+                or set(values) != fields or any(type(value) is not str for value in values.values())):
+            raise ValueError('源码归档请求字段非法')
+        capabilities = self._plugin.context.capability_set
+        definition = capabilities.get_network_egress(values['egress']) if capabilities else self._egress.get(values['egress'])
+        if definition is None:
+            raise PermissionError('插件未声明源码网络出口')
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.source_archive import GitSourceArchiveRequest
+            from src.apps.plugin.core.source_archive_adapter import default_source_archive_port_adapter
+            request = GitSourceArchiveRequest(plugin_id=self._plugin.plugin_id, **values)
+        with host_runtime_context():
+            return default_source_archive_port_adapter(egress_definition=definition).create_git_archive(request)
+
+    def _authenticated_http_request(self, request):
+        self._require_exact_plugin_permission("plugin.authenticated_http.request")
+        if str(request.plugin_id) != self._plugin.plugin_id:
+            raise PermissionError("authenticated_http_plugin_mismatch")
+        capability_set = self._plugin.context.capability_set
+        definition = (
+            capability_set.get_network_egress(request.egress)
+            if capability_set
+            else self._egress.get(request.egress)
+        )
+        if definition is None:
+            raise PermissionError(f"插件未声明网络出口: {request.egress}")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.authenticated_http_adapter import (
+                AuthenticatedHttpPortAdapter,
+            )
+            from src.apps.plugin.core.port_adapters import NetworkPortAdapter
+
+            adapter = AuthenticatedHttpPortAdapter(
+                session=NetworkPortAdapter(
+                    egress_definition=definition,
+                    setting_reader=self._settings_get,
+                ),
+            )
+        with host_runtime_context():
+            return adapter.request(request)
+
+    def _transfer_download(self, request):
+        """在宿主传输线程池内并行下载插件声明的来源。
+
+        Args:
+            request: 插件提交的传输载荷。
+
+        Returns:
+            每个来源的结果与汇总统计。
+        """
+        self._require_exact_plugin_permission("plugin.transfer.download")
+        from src.plugin_sdk.transfer import TransferRequest
+
+        parsed = TransferRequest.parse(request, plugin_id=self._plugin.plugin_id)
+        capability_set = self._plugin.context.capability_set
+        definition = (
+            capability_set.get_network_egress(parsed.egress)
+            if capability_set
+            else self._egress.get(parsed.egress)
+        )
+        if definition is None:
+            raise PermissionError(f"插件未声明网络出口: {parsed.egress}")
+        from src.apps.plugin.core.port_adapters import StoragePortAdapter
+        from src.apps.plugin.core.transfer_adapter import ParallelTransferAdapter
+
+        storage = StoragePortAdapter(
+            self._plugin.plugin_id,
+            str(self._plugin.plugin_dir or ''),
+        )
+        adapter = ParallelTransferAdapter(
+            egress_resolver=lambda name: definition if name == parsed.egress else None,
+            storage=storage,
+            secret_resolver=self._transfer_secret_resolver,
+        )
+        with host_runtime_context():
+            return adapter.download(parsed).payload()
+
+    def _transfer_secret_resolver(self, secret_ref: str) -> str:
+        """解析传输所需的插件自有 Secret 明文。
+
+        只允许解析本插件命名空间下的引用，且要求 ``plugin.secret.read``：
+        并行下载把 Secret 注入请求头，等价于一次受控的凭据使用。
+
+        Args:
+            secret_ref: ``plugin-secret://`` 引用。
+
+        Returns:
+            Secret 明文，仅在本次请求生命周期内存在。
+
+        Raises:
+            PermissionError: 引用不属于本插件或缺少权限。
+        """
+        BasePlugin._require_permission(self._plugin, "plugin.secret.read")
+        from urllib.parse import unquote, urlsplit
+
+        parsed = urlsplit(str(secret_ref or ""))
+        parts = tuple(unquote(part) for part in parsed.path.split("/") if part)
+        if parsed.scheme != "plugin-secret" or not parsed.netloc or len(parts) != 2:
+            raise ValueError("secret_ref_invalid")
+        if parsed.netloc != self._plugin.plugin_id:
+            raise PermissionError("secret_owner_mismatch")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretLookupRequest
+
+            request = SecretLookupRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=parts[0],
+                key=parts[1],
+            )
+            adapter = SecretPortAdapter()
+            prepared = adapter.prepare_resolve(request)
+            result = adapter.resolve(request, prepared_resolution=prepared)
+        value = str(result.value or '')
+        if not value:
+            raise ValueError("secret_unresolved")
+        return value
+
+    def _s3_inventory_read(self, request):
+        self._require_exact_plugin_permission("plugin.s3.inventory.read")
+        self._check_rate("s3_inventory.read", max_calls=10, window_seconds=60.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.s3_inventory_adapter import S3InventoryPortAdapter
+            from src.apps.plugin.ports.s3_inventory import S3InventoryReadRequest
+
+            if not isinstance(request, S3InventoryReadRequest):
+                request = S3InventoryReadRequest(**dict(request or {}))
+        if request.plugin_id != self._plugin.plugin_id:
+            raise PermissionError("s3_inventory_plugin_mismatch")
+        capability_set = self._plugin.context.capability_set
+        definition = (
+            capability_set.get_network_egress(request.egress)
+            if capability_set
+            else self._egress.get(request.egress)
+        )
+        if definition is None:
+            raise PermissionError(f"插件未声明网络出口: {request.egress}")
+        with trusted_internal_imports():
+            adapter = S3InventoryPortAdapter(
+                egress_definition=definition,
+                setting_reader=self._settings_get,
+            )
+        with host_runtime_context():
+            return adapter.read(request)
+
+    def _external_archive_port(self):
+        adapter = self._external_archive_port_instance
+        if adapter is not None:
+            return adapter
+        with trusted_internal_imports():
+            from django.conf import settings
+
+            from src.apps.plugin.core.capabilities import build_runtime_capability_set
+            from src.apps.plugin.core.external_archive_import_adapter import (
+                ExternalArchiveImportPortAdapter,
+                PolicyStreamingDownloader,
+                default_external_archive_signing_key,
+            )
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter, StoragePortAdapter
+            from src.apps.plugin.models import Plugin
+
+            gateway = self
+
+            class _TargetStorage:
+                def __init__(self):
+                    self._adapters = {}
+
+                def _resolve(self, key):
+                    parts = str(key or "").split("/", 3)
+                    if len(parts) != 4 or parts[0] != "plugin":
+                        raise PermissionError("archive_target_key_invalid")
+                    target_plugin_id = parts[1]
+                    relative_key = parts[2] + "/" + parts[3]
+                    adapter = self._adapters.get(target_plugin_id)
+                    if adapter is None:
+                        row = Plugin.objects.get(name=target_plugin_id)
+                        manifest = dict(row.manifest or {})
+                        approved = list(row.approved_permissions or row.permissions or [])
+                        capabilities = build_runtime_capability_set(
+                            target_plugin_id,
+                            manifest,
+                            approved,
+                            approved_capability_ids=approved,
+                        )
+                        from src.apps.plugin.core.manager import plugin_manager
+
+                        resolved_dir, _is_builtin = plugin_manager.resolve_plugin_dir(
+                            str(row.directory_name or target_plugin_id),
+                        )
+                        if not resolved_dir:
+                            raise ValueError(
+                                f"无法解析插件 {target_plugin_id} 的目录，"
+                                "跨插件归档存储不可用"
+                            )
+                        adapter = StoragePortAdapter(
+                            target_plugin_id,
+                            resolved_dir,
+                            quota_config=capabilities.storage_quota,
+                        )
+                        self._adapters[target_plugin_id] = adapter
+                    return target_plugin_id, relative_key, adapter
+
+                def head(self, key):
+                    plugin_id, relative_key, adapter = self._resolve(key)
+                    return adapter.head_object(plugin_id, relative_key)
+
+                def write(self, key, data, *, content_type):
+                    plugin_id, relative_key, adapter = self._resolve(key)
+                    return adapter.write_object(
+                        plugin_id,
+                        relative_key,
+                        data,
+                        content_type=content_type,
+                    )
+
+            def resolve_egress(name):
+                definition = gateway._plugin.context.capability_set.get_network_egress(name)
+                return definition if definition is not None else gateway._egress.get(name)
+
+            adapter = ExternalArchiveImportPortAdapter(
+                downloader=PolicyStreamingDownloader(
+                    egress_resolver=resolve_egress,
+                    setting_reader=self._settings_get,
+                ),
+                storage=_TargetStorage(),
+                secret_port=SecretPortAdapter(),
+                signing_key=default_external_archive_signing_key(),
+                clock=lambda: int(time.time()),
+            )
+            self._external_archive_port_instance = adapter
+            return adapter
+
+    def _external_archive_lease_issue(self, request):
+        self._require_exact_plugin_permission("plugin.external_archive.lease.issue")
+        if (
+            str(request.issuer_plugin_id) != self._plugin.plugin_id
+            or str(request.target_plugin_id) != self._plugin.plugin_id
+        ):
+            raise PermissionError("archive_lease_issuer_mismatch")
+        port = self._external_archive_port()
+        with host_runtime_context():
+            return port.issue_lease(request)
+
+    def _external_archive_import(self, request):
+        self._require_exact_plugin_permission("plugin.external_archive.import")
+        if str(request.caller_plugin_id) != self._plugin.plugin_id:
+            raise PermissionError("archive_import_caller_mismatch")
+        port = self._external_archive_port()
+        with host_runtime_context():
+            return port.import_archive(request)
+
+    def _external_archive_result_verify(self, request):
+        self._require_exact_plugin_permission("plugin.external_archive.lease.issue")
+        from src.apps.plugin.ports.external_archive_import import ExternalArchiveResultVerification
+        if type(request) is not ExternalArchiveResultVerification or request.target_plugin_id != self._plugin.plugin_id:
+            raise PermissionError('archive_result_target_mismatch')
+        with host_runtime_context():
+            return self._external_archive_port().verify_result(request)
+
+    def _secret_delegation_port(self):
+        adapter = self._secret_delegation_port_instance
+        if adapter is not None:
+            return adapter
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.core.secret_delegation_adapter import (
+                SecretDelegationPortAdapter,
+                default_secret_delegation_signing_key,
+            )
+
+            adapter = SecretDelegationPortAdapter(
+                secret_port=SecretPortAdapter(),
+                signing_key=default_secret_delegation_signing_key(),
+                clock=lambda: int(time.time()),
+            )
+        self._secret_delegation_port_instance = adapter
+        return adapter
+
+    def _secret_delegation_issue(self, request):
+        self._require_exact_plugin_permission("plugin.secret.delegate")
+        if str(request.issuer_plugin_id) != self._plugin.plugin_id:
+            raise PermissionError("secret_delegation_issuer_mismatch")
+        with host_runtime_context():
+            return self._secret_delegation_port().issue(request)
+
+    def _secret_delegation_accept(self, request):
+        self._require_exact_plugin_permission("plugin.secret.delegation.accept")
+        if str(request.target_plugin_id) != self._plugin.plugin_id:
+            raise PermissionError("secret_delegation_target_mismatch")
+        with host_runtime_context():
+            return self._secret_delegation_port().accept(request)
+
+    def _invocation_delegation_issue(self, request):
+        self._require_exact_plugin_permission("plugin.invocation.delegate")
+        return self._plugin.context.registry.issue_plugin_api_delegation(
+            self._plugin.plugin_id,
+            request,
+        )
+
+    @classmethod
+    def _check_ssrf(cls, host: str):
+        """拒绝内网 IP 地址作为网络出口目标。"""
+        host = str(host or "").strip()
+        if not host:
+            return
+        # 仅检查 IP 地址；域名由 egress 白名单控制
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError:
+            return  # 非 IP 格式（域名），由 egress 声明控制
+        for network in cls._SSRF_BLOCKED_NETWORKS:
+            if addr in network:
+                raise PermissionError(f"禁止访问内网地址: {host}")
+
+    def _plugins_call_api(self, plugin_id, api_name, *args, **kwargs):
+        if not isinstance(plugin_id, str) or not plugin_id.strip():
+            raise TypeError("plugins.call_api plugin_id 必须是非空字符串")
+        if not isinstance(api_name, str) or not api_name.strip():
+            raise TypeError("plugins.call_api api_name 必须是非空字符串")
+        try:
+            return BasePlugin.call_plugin_api(
+                self._plugin,
+                plugin_id,
+                api_name,
+                *args,
+                **kwargs,
+            )
+        except PluginExecutionError as error:
+            _raise_stable_plugin_call_error(error)
+
+    def _plugins_call_api_delegated(
+        self,
+        plugin_id,
+        api_name,
+        delegation_reference,
+        expected_purpose,
+        *args,
+        **kwargs,
+    ):
+        if not isinstance(plugin_id, str) or not plugin_id.strip():
+            raise TypeError("plugins.call_api_delegated plugin_id 必须是非空字符串")
+        if not isinstance(api_name, str) or not api_name.strip():
+            raise TypeError("plugins.call_api_delegated api_name 必须是非空字符串")
+        if not isinstance(delegation_reference, str) or not delegation_reference:
+            raise TypeError("plugins.call_api_delegated delegation reference 无效")
+        if not isinstance(expected_purpose, str) or not expected_purpose.strip():
+            raise TypeError("plugins.call_api_delegated expected purpose 无效")
+        try:
+            return BasePlugin.call_plugin_api_delegated(
+                self._plugin,
+                plugin_id,
+                api_name,
+                delegation_reference,
+                expected_purpose,
+                *args,
+                **kwargs,
+            )
+        except PluginExecutionError as error:
+            _raise_stable_plugin_call_error(error)
+
+    def _plugins_trigger_hook(self, plugin_id, hook_name, *args, **kwargs):
+        if not isinstance(plugin_id, str) or not plugin_id.strip():
+            raise TypeError("plugins.trigger_hook plugin_id 必须是非空字符串")
+        if not isinstance(hook_name, str) or not hook_name.strip():
+            raise TypeError("plugins.trigger_hook hook_name 必须是非空字符串")
+        return BasePlugin.trigger_plugin_hook(self._plugin, plugin_id, hook_name, *args, **kwargs)
+
+    def _plugins_list_hook_providers(self, hook_name):
+        self._require_exact_plugin_permission("plugin.hook")
+        if type(hook_name) is not str or not 1 <= len(hook_name) <= 128:
+            raise ValueError("Hook 名称非法")
+        registry = self._plugin.context.registry
+        return registry.list_hook_providers(self._plugin.plugin_id, hook_name)
+
+    def _events_publish(self, event_name, data=None):
+        return BasePlugin.publish_event(self._plugin, event_name, data)
+
+    def _events_publish_strict(self, event_name, data=None):
+        return BasePlugin.publish_event_strict(self._plugin, event_name, data)
+
+    def _stream_open(self, stream_id, *, owner_user_id, transport="ws", metadata=None, shared=False):
+        BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
+        if not isinstance(shared, bool):
+            raise ValueError("shared 必须是布尔值")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
+            from src.apps.plugin.ports.command import ActorContext
+            from src.apps.plugin.ports.realtime import StreamSpec
+
+            spec = StreamSpec(
+                stream_id=str(stream_id or ""),
+                owner_actor_context=ActorContext(user_id=int(owner_user_id), is_superuser=False),
+                transport=str(transport or "ws"),
+                metadata=tuple((str(k), str(v)) for k, v in dict(metadata or {}).items()),
+                shared=shared,
+            )
+            handle = RealtimeStreamPortAdapter().open_stream(self._plugin.plugin_id, spec)
+            return {"stream_id": handle.stream_id, "opened_at": handle.opened_at}
+
+    def _stream_push(self, stream_id, event_type, data, *, seq=0):
+        BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
+        with trusted_internal_imports():
+            import time
+            from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
+            from src.apps.plugin.ports.realtime import StreamEvent
+
+            event = StreamEvent(seq=int(seq), event_type=str(event_type or "message"), data=dict(data or {}), ts=int(time.time() * 1000))
+            RealtimeStreamPortAdapter().push_event(self._plugin.plugin_id, str(stream_id or ""), event)
+            return {"stream_id": str(stream_id or ""), "seq": int(seq)}
+
+    def _stream_close(self, stream_id):
+        BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
+
+            RealtimeStreamPortAdapter().close_stream(self._plugin.plugin_id, str(stream_id or ""))
+            return {"stream_id": str(stream_id or ""), "closed": True}
+
+    def _stream_ticket(self, stream_id, *, requester_user_id):
+        BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
+            from src.apps.plugin.ports.command import ActorContext
+
+            ticket = RealtimeStreamPortAdapter().issue_subscription_ticket(
+                self._plugin.plugin_id,
+                str(stream_id or ""),
+                ActorContext(user_id=int(requester_user_id), is_superuser=False),
+            )
+            return {"url": ticket.url, "expires_at": ticket.expires_at}
+
+    def _workers_enqueue(self, queue, task_type, payload, idempotency_key=None, *, delay_seconds=0):
+        BasePlugin._require_permission(self._plugin, "worker.enqueue")
+        with trusted_internal_imports():
+            from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
+
+            try:
+                return TaskQueue.enqueue(
+                    str(queue or ""),
+                    str(task_type or ""),
+                    dict(payload or {}),
+                    idempotency_key=idempotency_key,
+                    delay_seconds=delay_seconds,
+                )
+            except WorkerQueueUnavailable as error:
+                raise PluginUnavailableError(
+                    "worker queue is unavailable"
+                ) from error
+
+    def _worker_port(self):
+        from src.apps.plugin.core.worker_port import ensure_plugin_worker_port
+
+        return ensure_plugin_worker_port(self._plugin, self._plugin.context)
+
+    def _workers_register_handler(self, task_type, handler, timeout_seconds=None):
+        return self._worker_port().register_handler(
+            task_type,
+            handler,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def _workers_register_terminal_failure_handler(self, task_type, handler):
+        return self._worker_port().register_terminal_failure_handler(
+            task_type,
+            handler,
+        )
+
+    def _workers_unregister_handler(self, task_type):
+        return self._worker_port().unregister_handler(task_type)
+
+    def _workers_list_handlers(self):
+        return self._worker_port().list_handlers()
+
+    def _tasks_status(self, task_id):
+        raise PermissionError("插件当前未暴露 tasks.status 能力")
+
+    def _tasks_cancel(self, task_id, *, reason=""):
+        raise PermissionError("插件当前未暴露 tasks.cancel 能力")
+
+    def _user_preferences_list(self, user_id, *, namespace="", key=""):
+        BasePlugin._require_permission(self._plugin, "plugin.preference.read")
+        with trusted_internal_imports():
+            from src.apps.plugin.services import devtools_service
+
+            return devtools_service.list_user_preferences(self._plugin.plugin_id, int(user_id), namespace=namespace, key=key)
+
+    def _user_preferences_upsert(self, user_id, items):
+        BasePlugin._require_permission(self._plugin, "plugin.preference.write")
+        with trusted_internal_imports():
+            from src.apps.plugin.services import devtools_service
+
+            return devtools_service.upsert_user_preferences(self._plugin.plugin_id, int(user_id), list(items or ()))
+
+    def _user_preferences_delete(self, user_id, items):
+        BasePlugin._require_permission(self._plugin, "plugin.preference.write")
+        with trusted_internal_imports():
+            from src.apps.plugin.services import devtools_service
+
+            return devtools_service.delete_user_preferences(self._plugin.plugin_id, int(user_id), list(items or ()))
+
+    def _debug_event(self, event_type, data=None):
+        BasePlugin._require_permission(self._plugin, "plugin.debug")
+        logging.getLogger(__name__).debug("[plugin-debug] %s %s %s", self._plugin.plugin_id, event_type, data or {})
+        with trusted_internal_imports():
+            from src.apps.plugin.services import devtools_service
+
+            result = devtools_service.record_trace_event(
+                self._plugin.plugin_id,
+                event_type=str(event_type or "debug.event"),
+                data=data if isinstance(data, dict) else {"value": data},
+                level="debug",
+                source="sdk.ctx.debug",
+            )
+        return {"recorded": bool(result.get("recorded")), "event_type": str(event_type or ""), **result}
+
+    def _debug_source_index_for_exception(self, exc):
+        with trusted_internal_imports():
+            from src.apps.plugin.services import devtools_service
+
+            return devtools_service.source_index_for_exception(self._plugin.plugin_id, exc)
+
+    def _lifecycle_record(self, lifecycle, status, *, idempotency_key="", metadata=None, error_message=""):
+        with trusted_internal_imports():
+            from django.utils import timezone
+            from src.apps.plugin.models import Plugin as PluginModel, PluginLifecycleRun
+
+            db_plugin = PluginModel.objects.filter(name=self._plugin.plugin_id).first()
+            if db_plugin is None:
+                raise RuntimeError(f"插件不存在: {self._plugin.plugin_id}")
+            run, created = PluginLifecycleRun.objects.get_or_create(
+                plugin=db_plugin,
+                idempotency_key=str(idempotency_key or ""),
+                lifecycle=str(lifecycle or ""),
+                defaults={"status": str(status or "pending"), "metadata": dict(metadata or {})},
+            )
+            if not created:
+                run.status = str(status or run.status)
+                run.metadata = dict(metadata or {})
+            run.error_message = str(error_message or "")
+            if run.status == "running" and run.started_at is None:
+                run.started_at = timezone.now()
+            if run.status in {"succeeded", "failed", "rolled_back"}:
+                run.finished_at = timezone.now()
+            run.save()
+            return {"id": str(run.id), "lifecycle": run.lifecycle, "status": run.status}
+
+    def _audit_write(self, user, action, module="", content=""):
+        return BasePlugin.write_audit(self._plugin, user, action, module, content)
+
+    def _http_success(self, data=None, message=None, **kwargs):
+        with trusted_internal_imports():
+            from src.util.response_serializers import api_success
+            return api_success(data=data, message=message, **kwargs)
+
+    def _http_fail(self, message=None, **kwargs):
+        with trusted_internal_imports():
+            from src.util.response_serializers import api_fail
+            return api_fail(message=message, **kwargs)
+
+    def _http_error(self, message=None, **kwargs):
+        with trusted_internal_imports():
+            from src.util.response_serializers import api_error
+            return api_error(message=message, **kwargs)
+
+    def _http_file_response(self, filename, **kwargs):
+        return BasePlugin.data_file_response(self._plugin, filename, **kwargs)
+
+    def _packages_build_wheelhouse(self, **kwargs):
+        """宿主受控 pip wheelhouse 构建（声明 package.install 的插件专用）。"""
+        from src.apps.plugin.core.packages_capability import PackagesBuildWheelhouseHandler
+        from src.apps.plugin.base import BasePlugin
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        handler = PackagesBuildWheelhouseHandler(
+            plugin_id=self._plugin.plugin_id,
+            permissions=self.permissions,
+            data_dir=self._plugin.context.get_plugin_data_dir(),
+            # 回调在插件沙箱帧内执行，需要插件自身的完整运行时权限。
+            sandbox_permissions=self.permissions,
+        )
+        return handler.run(**kwargs)
+
+    def _storage_read(self, filename, mode="r"):
+        return BasePlugin.read_file(self._plugin, filename, mode)
+
+    def _storage_write(self, filename, content, mode="w"):
+        return BasePlugin.write_file(self._plugin, filename, content, mode)
+
+    def _storage_write_private(self, filename, content, *, managed_reader=False):
+        from pathlib import Path
+        BasePlugin._require_permission(self._plugin, "file.write")
+        if type(filename) is not str or not filename or type(content) is not str or len(content.encode()) > 1024 * 1024:
+            raise ValueError("私有文件参数非法")
+        if type(managed_reader) is not bool:
+            raise ValueError("托管读取标识非法")
+        owner = self._managed_storage_owner() if managed_reader else None
+        root = Path(self._plugin.context.get_plugin_data_dir()).resolve()
+        path = (root / filename).resolve()
+        if not path.is_relative_to(root) or path == root:
+            raise PermissionError("私有文件超出插件数据目录")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            if owner is not None:
+                os.fchown(output.fileno(), *owner)
+            os.fchmod(output.fileno(), 0o600)
+            output.write(content)
+
+    def _managed_storage_owner(self):
+        self._require_exact_plugin_permission("host.process.managed")
+        from src.apps.core.host_process.services import resolve_drop_privileges
+        return resolve_drop_privileges("")
+
+    def _storage_ensure_managed_dir(self, dirname):
+        from pathlib import Path
+        BasePlugin._require_permission(self._plugin, "file.write")
+        if type(dirname) is not str or not dirname or len(dirname) > 128:
+            raise ValueError("托管目录名称非法")
+        owner = self._managed_storage_owner()
+        root = Path(self._plugin.context.get_plugin_data_dir()).resolve()
+        path = (root / dirname).resolve()
+        if not path.is_relative_to(root) or path == root:
+            raise PermissionError("托管目录超出插件数据目录")
+        path.mkdir(parents=True, exist_ok=True)
+        if owner is not None:
+            os.chown(path, *owner)
+        path.chmod(0o700)
+        return str(path)
+
+    def _storage_exists(self, filename):
+        return BasePlugin.data_file_exists(self._plugin, filename)
+
+    def _storage_ensure_dir(self, dirname=""):
+        return BasePlugin.ensure_data_dir(self._plugin, dirname)
+
+    def _object_storage_port(self):
+        port = self._plugin.context.storage
+        if port is None:
+            # context.storage 只在 manifest 声明 storage 配额时注入；
+            # 未声明时给出可诊断的错误，而不是 AttributeError 500。
+            raise PluginUnavailableError(
+                "插件未在 manifest 中声明 storage 能力，对象存储不可用",
+            )
+        return port
+
+    def _object_storage_presigned_get(self, key, **kwargs):
+        """签发经作用域校验的下载地址。"""
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        url = self._object_storage_port().presigned_get_url(
+            self._plugin.plugin_id,
+            key,
+            expires_seconds=int(kwargs.get("expires_seconds") or kwargs.get("expires") or 600),
+        )
+        if kwargs.get('absolute') is True:
+            from src.util.s3Utils import absolute_url
+
+            return absolute_url(url)
+        return url
+
+    def _object_storage_presigned_put(self, key, **kwargs):
+        """签发经作用域和配额校验的上传地址。"""
+        BasePlugin._require_permission(self._plugin, "plugin.storage.write")
+        result = self._object_storage_port().presigned_put_url(
+            self._plugin.plugin_id,
+            key,
+            expires_seconds=int(kwargs.get("expires_seconds") or kwargs.get("expires") or 900),
+            content_type=str(kwargs.get("content_type") or "application/octet-stream"),
+            max_size_bytes=int(kwargs.get("max_size_bytes") or 1),
+        )
+        if kwargs.get('absolute') is True:
+            from src.util.s3Utils import absolute_url
+
+            return replace(result, url=absolute_url(result.url))
+        return result
+
+    def _object_storage_presigned_put_many(self, specifications, *, expires_seconds=900):
+        BasePlugin._require_permission(self._plugin, 'plugin.storage.write')
+        from src.apps.plugin.ports.storage import PresignedPutSpec, StorageQuotaExceededError
+        if type(specifications) not in (list, tuple) or not 1 <= len(specifications) <= 128:
+            raise ValueError('批量上传对象数量无效')
+        parsed = []
+        for item in specifications:
+            if type(item) is not dict or set(item) != {'key', 'content_type', 'max_size_bytes'}:
+                raise ValueError('批量上传对象字段无效')
+            parsed.append(PresignedPutSpec(**item))
+        if type(expires_seconds) is not int:
+            raise ValueError('上传有效期无效')
+        try:
+            return self._object_storage_port().presigned_put_urls(self._plugin.plugin_id,
+                tuple(parsed), expires_seconds=expires_seconds)
+        except StorageQuotaExceededError as exc:
+            raise PluginQuotaError('插件存储配额不足') from exc
+
+    def _object_storage_temporary_credentials(self, prefix, **kwargs):
+        from src.util.s3Utils import S3StorageUnavailable
+
+        BasePlugin._require_permission(self._plugin, "plugin.storage.write")
+        try:
+            return self._object_storage_port().temporary_credentials(
+                self._plugin.plugin_id,
+                prefix,
+                expires_seconds=int(kwargs.get("expires_seconds") or kwargs.get("expires") or 3600),
+                content_type=str(kwargs.get("content_type") or "application/octet-stream"),
+                max_size_bytes=int(kwargs.get("max_size_bytes") or 1),
+                actions=tuple(kwargs.get("actions") or ()),
+            )
+        except S3StorageUnavailable as exc:
+            # 本地存储模式下 STS 不存在等价物，显式失败告知插件，
+            # 而不是放任裸异常穿透沙箱边界。
+            from src.plugin_sdk.errors import PluginUnavailableError
+
+            raise PluginUnavailableError("插件存储临时凭证不可用：当前运行于本地存储模式", code="STORAGE_STS_UNAVAILABLE") from exc
+
+    def _object_storage_head(self, key):
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        return self._object_storage_port().head_object(self._plugin.plugin_id, key)
+
+    def _object_storage_read(self, key, mode="rb", *, max_bytes=None):
+        _ = mode
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        return self._object_storage_port().read_object(
+            self._plugin.plugin_id,
+            key,
+            max_bytes=max_bytes,
+        )
+
+    def _object_storage_read_range(self, key, *, offset, length):
+        """按区间读取对象，供插件流式消费大对象（归档打包）。"""
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        return self._object_storage_port().read_range(
+            self._plugin.plugin_id,
+            key,
+            offset=offset,
+            length=length,
+        )
+
+    def _object_storage_write(self, key, data, **kwargs):
+        BasePlugin._require_permission(self._plugin, "plugin.storage.write")
+        return self._object_storage_port().write_object(
+            self._plugin.plugin_id,
+            key,
+            bytes(data or b""),
+            content_type=str(kwargs.get("content_type") or "application/octet-stream"),
+        )
+
+    def _object_storage_compose(self, destination_key, sources, **kwargs):
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        BasePlugin._require_permission(self._plugin, "plugin.storage.write")
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.storage import ComposeSourceSpec
+        source_specs = tuple(
+            source
+            if isinstance(source, ComposeSourceSpec)
+            else ComposeSourceSpec(
+                key=str(source.get("key") or ""),
+                size_bytes=int(source.get("size_bytes") or 0),
+            )
+            for source in (sources or ())
+        )
+        return self._object_storage_port().compose_object(
+            self._plugin.plugin_id,
+            destination_key,
+            source_specs,
+            content_type=str(kwargs.get("content_type") or "application/octet-stream"),
+        )
+
+    def _object_storage_sha256(self, key):
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        return self._object_storage_port().sha256_object(self._plugin.plugin_id, key)
+
+    def _object_storage_delete(self, key):
+        BasePlugin._require_permission(self._plugin, "plugin.storage.delete")
+        return self._object_storage_port().delete_object(self._plugin.plugin_id, key)
+
+    def _object_storage_list(self, prefix=""):
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        return self._object_storage_port().list_objects(self._plugin.plugin_id, prefix)
+
+    def _webhooks_validate_url(self, url):
+        BasePlugin._require_permission(self._plugin, "webhook.deliver")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import WebhookPortAdapter
+            return WebhookPortAdapter().validate_url(url)
+
+    def _webhooks_deliver(self, url, payload, **kwargs):
+        BasePlugin._require_permission(self._plugin, "webhook.deliver")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import WebhookPortAdapter
+            from src.apps.plugin.ports.webhooks import WebhookDeliveryRequest
+            return WebhookPortAdapter().deliver(WebhookDeliveryRequest(
+                plugin_id=self._plugin.plugin_id,
+                url=url,
+                payload=dict(payload or {}),
+                headers=dict(kwargs.get("headers") or {}),
+                timeout_seconds=float(kwargs.get("timeout_seconds") or 5.0),
+            ))
+
+    def _messages_send(self, payload):
+        port_started = False
+        attempt_permit = None
+        try:
+            attempt_permit = self._check_notification_attempt_rate()
+            BasePlugin._require_permission(self._plugin, "notification.send")
+            with trusted_internal_imports():
+                from src.apps.plugin.core.port_adapters import NotificationPortAdapter
+                from src.apps.plugin.ports.notifications import NotificationSendRequest
+
+                if type(payload) is not dict:
+                    raise ValueError("站内通知请求无效")
+                data = dict(payload)
+                allowed = {
+                    "user_ids",
+                    "title",
+                    "content",
+                    "level",
+                    "category",
+                    "template_key",
+                    "variables",
+                    "link_url",
+                    "link_label",
+                    "metadata",
+                    "idempotency_key",
+                }
+                if set(data) - allowed:
+                    raise ValueError("站内通知包含未声明字段")
+                request = NotificationSendRequest(
+                    plugin_id=self._plugin.plugin_id,
+                    user_ids=data.get("user_ids", ()),
+                    title=data.get("title", ""),
+                    content=data.get("content", ""),
+                    level=data.get("level", "info"),
+                    category=data.get("category", ""),
+                    template_key=data.get("template_key", ""),
+                    variables=data.get("variables"),
+                    link_url=data.get("link_url", ""),
+                    link_label=data.get("link_label", ""),
+                    metadata=data.get("metadata", {}),
+                    idempotency_key=data.get("idempotency_key", ""),
+                )
+                port_started = True
+                result = NotificationPortAdapter().send(
+                    request,
+                    _attempt_permit=attempt_permit,
+                )
+                return {
+                    "delivered_count": result.delivered_count,
+                    "skipped_count": result.skipped_count,
+                    "replayed": result.replayed,
+                }
+        except Exception as exc:
+            if not port_started and attempt_permit is not None:
+                try:
+                    with trusted_internal_imports():
+                        from src.apps.plugin.core.port_adapters import NotificationPortAdapter
+
+                        NotificationPortAdapter._discard_attempt_permit(attempt_permit)
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "plugin notification attempt permit cleanup unavailable plugin=%s",
+                        self._plugin.plugin_id,
+                    )
+            if not port_started and (
+                not isinstance(exc, _NotificationAttemptRateLimitError)
+                or exc.audit_event
+            ):
+                try:
+                    self._audit_notification_failure(payload, exc)
+                except Exception:
+                    if (
+                        isinstance(exc, _NotificationAttemptRateLimitError)
+                        and exc.audit_event
+                    ):
+                        try:
+                            with trusted_internal_imports():
+                                from src.apps.plugin.core.port_adapters import NotificationPortAdapter
+
+                                NotificationPortAdapter._release_rate_limit_audit_claim(
+                                    self._plugin.plugin_id,
+                                    exc.audit_claim,
+                                )
+                        except Exception:
+                            logging.getLogger(__name__).exception(
+                                "plugin notification audit claim cleanup unavailable plugin=%s",
+                                self._plugin.plugin_id,
+                            )
+                    logging.getLogger(__name__).exception(
+                        "plugin notification failure audit unavailable plugin=%s",
+                        self._plugin.plugin_id,
+                    )
+            raise
+
+    def _audit_notification_failure(self, payload: object, exc: Exception) -> None:
+        from src.apps.audit.repositories.audit_repository import AuditRepository
+        from src.apps.core.audit.actions import write_registered_audit
+        from src.apps.plugin.core.port_adapters import NotificationPortAdapter
+
+        try:
+            identity = self._trusted_invocation_identity()
+        except Exception:
+            identity = None
+        recipient_count = 0
+        if type(payload) is dict:
+            raw_user_ids = payload.get("user_ids")
+            if type(raw_user_ids) in {list, tuple} and len(raw_user_ids) <= 100:
+                recipient_count = len({
+                    value
+                    for value in raw_user_ids
+                    if type(value) is int and value > 0
+                })
+        failure_type = (
+            "PermissionError"
+            if isinstance(exc, _NotificationAttemptRateLimitError)
+            else type(exc).__name__
+        )
+        invocation_id = identity.invocation_id if identity is not None else ""
+        target_id = hashlib.sha256(
+            f"{self._plugin.plugin_id}:{invocation_id}:{failure_type}".encode("utf-8")
+        ).hexdigest()
+        record = write_registered_audit(
+            action_id="plugin.notification.send",
+            actor=identity.final_user_id if identity is not None else None,
+            content=(
+                f"plugin={self._plugin.plugin_id} recipients={recipient_count} "
+                f"result=failed failure_type={failure_type}"
+            ),
+            payload={
+                "caller_plugin_id": (
+                    identity.caller_plugin_id
+                    if identity is not None
+                    else self._plugin.plugin_id
+                ),
+                "final_user_id": identity.final_user_id if identity is not None else None,
+                "project_ids": (
+                    list(NotificationPortAdapter._canonical_project_scope(identity))
+                    if identity is not None
+                    else []
+                ),
+                "invocation_id": invocation_id,
+                "source": identity.source if identity is not None else "event",
+                "recipient_count": recipient_count,
+                "result": "failed",
+                "failure_type": failure_type,
+            },
+            target_type="plugin_notification",
+            target_id=target_id,
+            related_user_id=identity.final_user_id if identity is not None else None,
+            publish=False,
+        )
+        AuditRepository.create_operation(record)
+
+    def _messages_send_email(self, payload):
+        """固定邮件投递能力：只接受接收用户 ID 和文本，不暴露通道实现。"""
+        BasePlugin._require_permission(self._plugin, "notification.send")
+        if not isinstance(payload, dict):
+            raise ValueError("邮件通知请求无效")
+        data = dict(payload)
+        if set(data) - {"user_ids", "title", "content"}:
+            raise ValueError("邮件通知包含未声明字段")
+        user_ids = tuple(dict.fromkeys(int(value) for value in (data.get("user_ids") or ())))
+        if not user_ids or len(user_ids) > 100 or any(value <= 0 for value in user_ids):
+            raise ValueError("邮件通知接收用户无效")
+        title = str(data.get("title") or "").strip()
+        content = str(data.get("content") or "")
+        if not title or len(title) > 100 or len(content) > 20_000:
+            raise ValueError("邮件通知内容无效")
+        with trusted_internal_imports():
+            from src.apps.message.services.notification_service import NotificationService
+
+            delivered = sum(
+                1
+                for user_id in user_ids
+                if NotificationService.send_email(title=title, content=content, recipient_id=user_id)
+            )
+        return {"delivered_count": delivered, "skipped_count": len(user_ids) - delivered}
+
+    def _secret_actor_id(self, identity=None) -> int | None:
+        if identity is None:
+            identity = self._trusted_invocation_identity()
+        actor_id = identity.final_user_id
+        if actor_id is None:
+            return None
+        if type(actor_id) is not int or actor_id <= 0:
+            raise PermissionError("Secret Port 最终用户身份无效")
+        return actor_id
+
+    def _run_secret_operation(
+        self,
+        operation: str,
+        prepare_callback,
+        *,
+        raw_args: tuple[object, ...],
+        raw_kwargs: dict[str, object],
+    ):
+        from django.db import OperationalError, connection, transaction
+
+        from src.apps.plugin.core.database_errors import is_transient_database_conflict
+        from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
+        from src.plugin_sdk.errors import PluginConflictError, PluginUnavailableError
+
+        raw_namespace = raw_args[0] if raw_args else raw_kwargs.get("namespace")
+        raw_key = raw_args[1] if len(raw_args) > 1 else raw_kwargs.get("key")
+        namespace = _safe_secret_audit_name(raw_namespace, max_len=120)
+        key = _safe_secret_audit_name(raw_key, max_len=160)
+        actor_id = None
+        identity = None
+        batch_keys: tuple[str, ...] = ()
+
+        try:
+            self._check_secret_attempt_rate()
+            identity = self._trusted_invocation_identity()
+            actor_id = self._secret_actor_id(identity)
+            assert_external_side_effect_allowed(f"secrets.{operation}")
+            if connection.in_atomic_block:
+                raise PluginConflictError("Secret Port 不允许在宿主数据库事务内调用")
+            plan = prepare_callback()
+            if type(plan) is not _SecretOperationPlan or not callable(plan.execute):
+                raise RuntimeError("Secret Port 操作计划无效")
+            if plan.actor_id != actor_id:
+                raise RuntimeError("Secret Port 操作身份发生变化")
+            namespace = plan.request.namespace
+            key = plan.request.key
+            from src.apps.plugin.ports.secret_batches import SecretBatchRequest
+            if type(plan.request) is SecretBatchRequest:
+                batch_keys = plan.request.keys
+            with transaction.atomic(durable=True):
+                result = plan.execute()
+                outcome = self._secret_audit_outcome(operation, result)
+                _audit_secret_access(
+                    self._plugin.plugin_id,
+                    operation,
+                    namespace,
+                    key,
+                    actor_id=actor_id,
+                    result=outcome,
+                    batch_keys=batch_keys,
+                )
+        except Exception as exc:
+            if not isinstance(exc, _SecretAttemptRateLimitError) or exc.audit_event:
+                if identity is None:
+                    try:
+                        identity = self._trusted_invocation_identity()
+                        actor_id = self._secret_actor_id(identity)
+                    except Exception:
+                        identity = None
+                self._record_failed_secret_audit(
+                    operation,
+                    namespace,
+                    key,
+                    identity=identity,
+                    actor_id=actor_id,
+                    batch_keys=batch_keys,
+                    failure_type=(
+                        "PermissionError"
+                        if isinstance(exc, _SecretAttemptRateLimitError)
+                        else type(exc).__name__
+                    ),
+                )
+            if isinstance(exc, OperationalError):
+                if is_transient_database_conflict(exc):
+                    raise PluginConflictError() from exc
+                raise PluginUnavailableError() from exc
+            raise
+        return result
+
+    def _record_failed_secret_audit(
+        self,
+        operation: str,
+        namespace: str,
+        key: str,
+        *,
+        identity,
+        actor_id: int | None,
+        failure_type: str,
+        batch_keys: tuple[str, ...] = (),
+    ) -> None:
+        from django.db import connection, transaction
+
+        from src.apps.plugin.core.data_transactions import (
+            defer_until_data_transaction_finished,
+        )
+
+        def persist(attempt_count: int = 1, attempts_truncated: bool = False) -> None:
+            try:
+                with transaction.atomic(durable=True):
+                    _audit_secret_access(
+                        self._plugin.plugin_id,
+                        operation,
+                        namespace,
+                        key,
+                        actor_id=actor_id,
+                        result="failed",
+                        batch_keys=batch_keys,
+                        failure_type=failure_type,
+                        attempt_count=attempt_count,
+                        attempts_truncated=attempts_truncated,
+                    )
+            except Exception as audit_exc:
+                self._log_secret_security_fallback(
+                    operation,
+                    namespace,
+                    key,
+                    actor_id=actor_id,
+                    failure_type=failure_type,
+                    audit_failure_type=type(audit_exc).__name__,
+                    attempt_count=attempt_count,
+                    attempts_truncated=attempts_truncated,
+                )
+        if identity is not None:
+            merge_key = hashlib.sha256(
+                json.dumps(
+                    {
+                        "operation": operation,
+                        "resource_id": _secret_audit_resource_id(
+                            self._plugin.plugin_id,
+                            namespace,
+                            key,
+                        ),
+                        "actor_id": actor_id,
+                        "failure_type": failure_type,
+                    },
+                    ensure_ascii=True,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()
+            try:
+                if defer_until_data_transaction_finished(
+                    self._plugin.plugin_id,
+                    identity,
+                    merge_key,
+                    persist,
+                ):
+                    return
+            except Exception as defer_exc:
+                self._log_secret_security_fallback(
+                    operation,
+                    namespace,
+                    key,
+                    actor_id=actor_id,
+                    failure_type=failure_type,
+                    audit_failure_type=type(defer_exc).__name__,
+                )
+                return
+        if not connection.in_atomic_block:
+            persist()
+            return
+        try:
+            self._log_secret_security_fallback(
+                operation,
+                namespace,
+                key,
+                actor_id=actor_id,
+                failure_type=failure_type,
+                audit_failure_type="ambient_transaction",
+            )
+            _audit_secret_access(
+                self._plugin.plugin_id,
+                operation,
+                namespace,
+                key,
+                actor_id=actor_id,
+                result="failed",
+                batch_keys=batch_keys,
+                failure_type=failure_type,
+            )
+        except Exception as audit_exc:
+            self._log_secret_security_fallback(
+                operation,
+                namespace,
+                key,
+                actor_id=actor_id,
+                failure_type=failure_type,
+                audit_failure_type=type(audit_exc).__name__,
+            )
+
+    def _log_secret_security_fallback(
+        self,
+        operation: str,
+        namespace: str,
+        key: str,
+        *,
+        actor_id: int | None,
+        failure_type: str,
+        audit_failure_type: str,
+        attempt_count: int = 1,
+        attempts_truncated: bool = False,
+    ) -> None:
+        from src.apps.plugin.core.invocation import get_current_invocation
+
+        invocation = get_current_invocation()
+        raw_request_id = invocation.request_id if invocation is not None else ""
+        request_id = (
+            raw_request_id
+            if type(raw_request_id) is str
+            and 0 < len(raw_request_id) <= 64
+            and all(32 <= ord(character) < 127 for character in raw_request_id)
+            else "<invalid>"
+        )
+        record = {
+            "event": "plugin.secret.access",
+            "caller_plugin_id": self._plugin.plugin_id,
+            "final_user_id": actor_id,
+            "operation": operation,
+            "resource_id": _secret_audit_resource_id(
+                self._plugin.plugin_id,
+                namespace,
+                key,
+            ),
+            "result": "failed",
+            "failure_type": failure_type,
+            "audit_failure_type": audit_failure_type,
+            "attempt_count": attempt_count,
+            "attempts_truncated": attempts_truncated,
+            "request_id": request_id,
+        }
+        logging.getLogger(__name__).warning(
+            "plugin_secret_security_audit=%s",
+            json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=True),
+        )
+
+    @staticmethod
+    def _secret_audit_outcome(operation: str, result: object) -> str:
+        if operation in {'store_many', 'resolve_many', 'delete_many'}:
+            if type(result) is not tuple or not 1 <= len(result) <= 256:
+                raise RuntimeError('Secret batch 审计结果无效')
+            if operation == 'delete_many':
+                if any(type(item) is not bool for item in result):
+                    raise RuntimeError('Secret batch 删除结果无效')
+                return 'deleted' if any(result) else 'not_deleted'
+            return {'store_many': 'stored', 'resolve_many': 'resolved', 'delete_many': 'deleted'}[operation]
+        if operation == "claim":
+            if type(result) is not dict or type(result.get("created")) is not bool:
+                raise RuntimeError("Secret claim 审计结果无效")
+            return "created" if result["created"] else "replayed"
+        if operation == "delete_claim":
+            if type(result) is not dict:
+                raise RuntimeError("Secret compare-delete 审计结果无效")
+            flags = tuple(result.get(name) for name in ("deleted", "replayed", "stale"))
+            if any(type(value) is not bool for value in flags) or sum(flags) != 1:
+                raise RuntimeError("Secret compare-delete 审计结果无效")
+            return ("deleted", "replayed", "stale")[flags.index(True)]
+        if operation == "delete":
+            if type(result) is not bool:
+                raise RuntimeError("Secret delete 审计结果无效")
+            return "deleted" if result else "not_deleted"
+        return {
+            "store": "stored",
+            "describe": "described",
+            "resolve": "resolved",
+        }.get(operation, "succeeded")
+
+    def _check_secret_batch_rate(self, operation: str) -> None:
+        try:
+            self._check_rate(operation, max_calls=4, window_seconds=10.0)
+        except PermissionError:
+            raise PluginRateLimitError('Secret 批处理请求过于频繁', retry_after=10) from None
+
+    def _secrets_store_many(self, namespace, key, items, *, expires_at=None):
+        BasePlugin._require_permission(self._plugin, 'plugin.secret.write')
+        self._check_secret_batch_rate('secrets.store_many')
+        if (type(items) is not tuple or not 1 <= len(items) <= 256
+                or any(type(item) is not tuple or len(item) != 2 for item in items)):
+            raise ValueError('Secret batch items must be key/value tuples')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secret_batches import SecretBatchRequest
+            from src.apps.plugin.ports.secrets import SecretWriteRequest
+            request = SecretBatchRequest(self._plugin.plugin_id, namespace, key,
+                tuple(item[0] for item in items), tuple(item[1] for item in items),
+                expires_at, self._secret_actor_id())
+            adapter = SecretPortAdapter()
+            writes = tuple(SecretWriteRequest(request.plugin_id, request.namespace, item_key, value,
+                expires_at=request.expires_at, actor_id=request.actor_id)
+                for item_key, value in sorted(zip(request.keys, request.values)))
+            prepared = tuple(adapter.prepare_write(write) for write in writes)
+            return _SecretOperationPlan(request, request.actor_id, lambda: tuple(
+                self._secret_reference_payload(adapter.store(write, prepared_value=value))
+                for write, value in zip(writes, prepared)))
+
+    def _secrets_resolve_many(self, namespace, key, keys):
+        BasePlugin._require_permission(self._plugin, 'plugin.secret.read')
+        self._check_secret_batch_rate('secrets.resolve_many')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secret_batches import SecretBatchRequest
+            from src.apps.plugin.ports.secrets import SecretLookupRequest
+            request = SecretBatchRequest(self._plugin.plugin_id, namespace, key, keys, actor_id=self._secret_actor_id())
+            adapter = SecretPortAdapter()
+            lookups = tuple(SecretLookupRequest(request.plugin_id, request.namespace, item_key) for item_key in request.keys)
+            prepared = tuple(adapter.prepare_resolve(lookup) for lookup in lookups)
+            if sum(len(value.value.encode('utf-8')) for value in prepared) > 8 * 1024**2:
+                raise ValueError('Secret batch exceeds 8 MiB')
+            return _SecretOperationPlan(request, request.actor_id, lambda: tuple(
+                adapter.resolve(lookup, prepared_resolution=value) for lookup, value in zip(lookups, prepared)))
+
+    def _secrets_delete_many(self, namespace, key, keys):
+        BasePlugin._require_permission(self._plugin, 'plugin.secret.write')
+        self._check_secret_batch_rate('secrets.delete_many')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secret_batches import SecretBatchRequest
+            request = SecretBatchRequest(self._plugin.plugin_id, namespace, key, keys, actor_id=self._secret_actor_id())
+            adapter = SecretPortAdapter()
+            return _SecretOperationPlan(request, request.actor_id, lambda: adapter.delete_many(request))
+
+    def _secrets_store(self, namespace, key, value, *, metadata=None, expires_at=None):
+        BasePlugin._require_permission(self._plugin, "plugin.secret.write")
+        self._check_rate("secrets.store", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretWriteRequest
+
+            request = SecretWriteRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=namespace,
+                key=key,
+                value=value,
+                metadata={} if metadata is None else metadata,
+                expires_at=expires_at,
+                actor_id=self._secret_actor_id(),
+            )
+            adapter = SecretPortAdapter()
+            prepared_value = adapter.prepare_write(request)
+            return _SecretOperationPlan(
+                request,
+                request.actor_id,
+                lambda: self._secret_reference_payload(
+                    adapter.store(request, prepared_value=prepared_value)
+                ),
+            )
+
+    def _secrets_claim(
+        self,
+        namespace,
+        key,
+        value,
+        claim_token,
+        *,
+        metadata=None,
+        expires_at=None,
+        allow_reclaim: bool = True,
+    ):
+        BasePlugin._require_permission(self._plugin, "plugin.secret.write")
+        self._check_rate("secrets.claim", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretClaimReference, SecretClaimRequest
+
+            request = SecretClaimRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=namespace,
+                key=key,
+                value=value,
+                claim_token=claim_token,
+                metadata={} if metadata is None else metadata,
+                expires_at=expires_at,
+                allow_reclaim=allow_reclaim,
+                actor_id=self._secret_actor_id(),
+            )
+            adapter = SecretPortAdapter()
+            prepared_value = adapter.prepare_write(request)
+
+            def claim():
+                claimed = adapter.claim(request, prepared_value=prepared_value)
+                if type(claimed) is not SecretClaimReference:
+                    raise RuntimeError("Secret Port 返回非法 claim 引用")
+                payload = self._secret_reference_payload(claimed.reference)
+                payload["claim_token"] = claimed.claim_token
+                payload["claim_id"] = claimed.claim_id
+                payload["claim_generation"] = claimed.claim_generation
+                payload["created"] = claimed.created
+                return payload
+
+            return _SecretOperationPlan(
+                request,
+                request.actor_id,
+                claim,
+            )
+
+    def _secrets_describe(self, namespace, key):
+        BasePlugin._require_permission(self._plugin, "plugin.secret.write")
+        self._check_rate("secrets.describe", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretLookupRequest
+
+            actor_id = self._secret_actor_id()
+            request = SecretLookupRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=namespace,
+                key=key,
+            )
+            adapter = SecretPortAdapter()
+            return _SecretOperationPlan(
+                request,
+                actor_id,
+                lambda: self._secret_reference_payload(adapter.describe(request)),
+            )
+
+    @staticmethod
+    def _secret_reference_payload(reference):
+        from src.apps.plugin.ports.secrets import SecretReference
+
+        if type(reference) is not SecretReference:
+            raise RuntimeError("Secret Port 返回非法引用")
+        expires_at = reference.expires_at
+        return {
+            "plugin_id": reference.plugin_id,
+            "namespace": reference.namespace,
+            "key": reference.key,
+            "secret_ref": reference.secret_ref,
+            "key_version": reference.key_version,
+            "masked_value": reference.masked_value,
+            "metadata": dict(reference.metadata),
+            "expires_at": expires_at.isoformat() if expires_at is not None else None,
+            "revoked": reference.revoked,
+        }
+
+    def _secrets_resolve(self, namespace, key):
+        BasePlugin._require_permission(self._plugin, "plugin.secret.read")
+        self._check_rate("secrets.resolve", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretLookupRequest
+
+            actor_id = self._secret_actor_id()
+            request = SecretLookupRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=namespace,
+                key=key,
+            )
+            adapter = SecretPortAdapter()
+            prepared_resolution = adapter.prepare_resolve(request)
+
+            def resolve():
+                from src.apps.plugin.ports.secrets import SecretResolveResult
+
+                result = adapter.resolve(
+                    request,
+                    prepared_resolution=prepared_resolution,
+                )
+                if type(result) is not SecretResolveResult:
+                    raise RuntimeError("Secret Port 返回非法 resolve 结果")
+                return result
+
+            return _SecretOperationPlan(
+                request,
+                actor_id,
+                resolve,
+            )
+
+    def _secrets_delete(self, namespace, key):
+        BasePlugin._require_permission(self._plugin, "plugin.secret.write")
+        self._check_rate("secrets.delete", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretDeleteRequest
+
+            request = SecretDeleteRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=namespace,
+                key=key,
+                actor_id=self._secret_actor_id(),
+            )
+            adapter = SecretPortAdapter()
+            return _SecretOperationPlan(
+                request,
+                request.actor_id,
+                lambda: adapter.delete(request),
+            )
+
+    def _secrets_delete_claim(
+        self,
+        namespace,
+        key,
+        claim_token,
+        claim_id,
+        claim_generation,
+    ):
+        BasePlugin._require_permission(self._plugin, "plugin.secret.write")
+        self._check_rate("secrets.delete_claim", max_calls=20, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import (
+                SecretCompareDeleteRequest,
+                SecretCompareDeleteResult,
+            )
+
+            request = SecretCompareDeleteRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=namespace,
+                key=key,
+                claim_token=claim_token,
+                claim_id=claim_id,
+                claim_generation=claim_generation,
+                actor_id=self._secret_actor_id(),
+            )
+            adapter = SecretPortAdapter()
+
+            def delete_claim():
+                result = adapter.delete_claim(request)
+                if type(result) is not SecretCompareDeleteResult:
+                    raise RuntimeError("Secret Port 返回非法 compare-delete 结果")
+                return {
+                    "deleted": result.deleted,
+                    "replayed": result.replayed,
+                    "stale": result.stale,
+                }
+
+            return _SecretOperationPlan(
+                request,
+                request.actor_id,
+                delete_claim,
+            )
+
+    # 插件可写的实际日志等级：info/warning/error 直写；debug 走真实日志等级
+    # （默认 LOG_LEVEL=INFO 下不可见，排障时 LOG_LEVEL=DEBUG 才落盘/入控制台），
+    # 不再升级为 INFO 灌进生产日志；CRITICAL 会被宿主降为 ERROR，避免伪造告警级别
+    _ALLOWED_LOG_LEVELS = {"info", "warning", "error", "debug"}
+
+    @staticmethod
+    def _safe_log_text(value) -> str:
+        try:
+            return str(value)
+        except Exception:
+            return f"<unprintable {type(value).__name__}>"
+
+    @classmethod
+    def _safe_log_fields_suffix(cls, fields) -> str:
+        if not fields:
+            return ""
+        try:
+            return f" {json.dumps(fields, ensure_ascii=False, default=cls._safe_log_text)}"
+        except Exception:
+            return f" {cls._safe_log_text(fields)}"
+
+    def _log(self, level, message, fields):
+        # 白名单外的级别统一降级为 debug（不可见），避免插件越权控制宿主日志等级
+        if level not in self._ALLOWED_LOG_LEVELS:
+            level = "debug"
+        self._check_rate(f"log.{level}", max_calls=100, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.util.logger import Log
+            safe_msg = self._safe_log_text(message)
+            suffix = self._safe_log_fields_suffix(fields)
+            bound = Log.bind(plugin_id=self._plugin.plugin_id)
+            logger_methods = {
+                "info": bound.info,
+                "warning": bound.warning,
+                "error": bound.error,
+                "debug": bound.debug,
+            }
+            return logger_methods[level](f"[plugin:{self._plugin.plugin_id}] {safe_msg}{suffix}")
+
+    def _log_debug(self, message, fields=None):
+        # 插件调试输出走真实 debug 日志等级：默认 LOG_LEVEL=INFO 下不可见，
+        # 排障时 LOG_LEVEL=DEBUG 才落盘/入控制台，不再升级为 info 灌进生产日志
+        return self._log("debug", message, fields)
+
+    def _log_info(self, message, fields=None):
+        return self._log("info", message, fields)
+
+    def _log_warning(self, message, fields=None):
+        return self._log("warning", message, fields)
+
+    def _log_error(self, message, fields=None):
+        return self._log("error", message, fields)
+
+    def _log_exception(self, message, fields=None):
+        self._check_rate("log.error", max_calls=100, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.util.logger import Log
+            safe_msg = self._safe_log_text(message)
+            suffix = self._safe_log_fields_suffix(fields)
+            bound = Log.bind(plugin_id=self._plugin.plugin_id)
+            return bound.opt(exception=True).error(f"[plugin:{self._plugin.plugin_id}] {safe_msg}{suffix}")
+
+    # 订阅握手必须有超时，避免插件在事件总线上无期限阻塞
+    _EVENT_SUBSCRIBE_TIMEOUT = 30.0
+
+    def _events_subscribe(self, event_name, handler=None, **kwargs):
+        """事件订阅带超时保护，防止插件长时间阻塞事件总线。"""
+        self._check_rate("events.subscribe", max_calls=20, window_seconds=10.0)
+        timeout = float(kwargs.get("timeout_seconds") or self._EVENT_SUBSCRIBE_TIMEOUT)
+        if timeout > self._EVENT_SUBSCRIBE_TIMEOUT:
+            timeout = self._EVENT_SUBSCRIBE_TIMEOUT
+        # 事件订阅通过 BasePlugin 的 attach 机制处理，此处仅校验权限和超时
+        BasePlugin._require_permission(self._plugin, "event.subscribe")
+        return {"event": event_name, "timeout_seconds": timeout}
+
+    def _events_unsubscribe(self, event_name):
+        """Allow cleanup of subscriptions created through the same capability."""
+        BasePlugin._require_permission(self._plugin, "event.subscribe")
+        return {"event": str(event_name or ""), "unsubscribed": True}
+
+    def _runners_resolve(self, kind):
+        """Resolve one loaded runner without exposing the host plugin registry."""
+        BasePlugin._require_permission(self._plugin, "plugin.api")
+        normalized_kind = str(kind or "").strip()
+        if normalized_kind not in {"docker", "venv"}:
+            return None
+        from src.apps.plugin.core.registry import PluginRegistry
+
+        for plugin_id, plugin in sorted(PluginRegistry().get_all_plugins().items()):
+            try:
+                runner_kind = plugin.KIND
+            except AttributeError:
+                runner_kind = None
+            if runner_kind is None:
+                try:
+                    service = plugin.sdk_service
+                    runner_kind = service.KIND if service is not None else None
+                except AttributeError:
+                    runner_kind = None
+            if runner_kind == normalized_kind:
+                return str(plugin_id)
+        return None
+
+    def _command_execute_on_node(self, actor_context, node_uuid, shell, **kwargs):
+        BasePlugin._require_permission(self._plugin, "command.execute")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import CommandPortAdapter
+            from src.apps.plugin.ports.command import SystemActorContext
+
+            # 无 actor 的后台调用（worker / 定时任务）不伪造用户身份，改用当前插件
+            # 的系统执行身份，由宿主按可信 invocation 与后台能力裁决。
+            actor_context = (
+                SystemActorContext(plugin_id=str(self._plugin.plugin_id or ""))
+                if actor_context is None
+                else actor_context
+            )
+            plugin_caps = tuple(self.permissions)
+            return CommandPortAdapter().execute_on_node(
+                actor_context,
+                node_uuid,
+                shell,
+                _plugin_id=self._plugin.plugin_id,
+                _plugin_capabilities=plugin_caps,
+                **kwargs,
+            )
+
+    def _command_get_command_handle(self, handle_id, owner_user_id=None, owner=None):
+        BasePlugin._require_permission(self._plugin, "command.read")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import CommandPortAdapter
+
+            return CommandPortAdapter().get_command_handle(
+                handle_id,
+                owner_user_id=owner_user_id,
+                owner=owner,
+            )
+
+    def _command_read_command_output(
+        self,
+        handle_id,
+        wait_seconds=2,
+        max_bytes=65536,
+        owner_user_id=None,
+        owner=None,
+    ):
+        BasePlugin._require_permission(self._plugin, "command.read")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import CommandPortAdapter
+
+            return CommandPortAdapter().read_command_output(
+                handle_id,
+                wait_seconds=wait_seconds,
+                max_bytes=max_bytes,
+                owner_user_id=owner_user_id,
+                owner=owner,
+            )
+
+    def _command_stream_command_output(self, handle_id):
+        BasePlugin._require_permission(self._plugin, "command.read")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import CommandPortAdapter
+
+            return CommandPortAdapter().stream_command_output(handle_id)
+
+    def _scheduler_list_jobs(self):
+        BasePlugin._require_permission(self._plugin, "scheduler.read")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_scheduler_port_adapter
+
+            return default_scheduler_port_adapter().list_jobs(self._plugin.plugin_id)
+
+    def _scheduler_register_job(self, spec):
+        BasePlugin._require_permission(self._plugin, "scheduler.manage")
+        with trusted_internal_imports():
+            from src.apps.plugin.ports.scheduler import SchedulerJobSpec
+            from src.apps.plugin.core.port_adapters import default_scheduler_port_adapter
+
+            if not isinstance(spec, SchedulerJobSpec) or spec.plugin_id != self._plugin.plugin_id:
+                raise PermissionError("插件只能注册自身命名空间内的调度任务")
+            return default_scheduler_port_adapter().register_job(spec, replace=True)
+
+    def _scheduler_unregister_job(self, job_id):
+        BasePlugin._require_permission(self._plugin, "scheduler.manage")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import default_scheduler_port_adapter
+
+            return default_scheduler_port_adapter().unregister_job(self._plugin.plugin_id, job_id)
+
+    def _groups_get(self, group_id):
+        return BasePlugin.get_group_detail(self._plugin, group_id)
+
+    def _groups_list(self, **kwargs):
+        return BasePlugin.get_groups(self._plugin, **kwargs)
+
+    def _groups_nodes(self, group_id):
+        return BasePlugin.get_group_nodes(self._plugin, group_id)
+
+    def _artifacts_request_upload(self, actor_context, node_uuid, local_path, namespace_key, **kwargs):
+        BasePlugin._require_permission(self._plugin, "artifact.upload")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import ArtifactUploadPortAdapter
+            from src.apps.plugin.ports.artifact import ArtifactUploadRequest
+
+            request = ArtifactUploadRequest(
+                plugin_id=self._plugin.plugin_id,
+                node_uuid=str(node_uuid),
+                local_path=str(local_path),
+                namespace_key=str(namespace_key),
+                **kwargs,
+            )
+            return ArtifactUploadPortAdapter().request_upload(actor_context, request)
+
+    def _artifacts_get_upload_status(self, request_id, requesting_user_id):
+        BasePlugin._require_permission(self._plugin, "artifact.upload")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.port_adapters import ArtifactUploadPortAdapter
+
+            return ArtifactUploadPortAdapter().get_status(str(request_id), int(requesting_user_id))
+
+    def _assert_owned_realtime_group(self, group_name: str) -> str:
+        name = str(group_name or "").strip()
+        allowed_prefixes = (
+            f"plugin.{self._plugin.plugin_id}.",
+            f"plugin_{self._plugin.plugin_id}_",
+            f"plugin:{self._plugin.plugin_id}:",
+        )
+        if not name or not name.startswith(allowed_prefixes):
+            raise PermissionError(f"插件 {self._plugin.plugin_id} 只能向自身命名空间广播实时事件: {name!r}")
+        return name
+
+    async def _realtime_send_group(self, group_name, event):
+        BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
+        safe_group = self._assert_owned_realtime_group(group_name)
+        with trusted_internal_imports():
+            from src.apps.core.realtime.group_events import RealtimeGroupEvent, send_group_event
+
+            await send_group_event(RealtimeGroupEvent(group=safe_group, payload=dict(event or {})))
+
+    def _realtime_send_group_sync(self, group_name, event):
+        BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
+        safe_group = self._assert_owned_realtime_group(group_name)
+        with trusted_internal_imports():
+            from src.apps.core.realtime.group_events import RealtimeGroupEvent, send_group_event_sync
+
+            send_group_event_sync(RealtimeGroupEvent(group=safe_group, payload=dict(event or {})))
+
+    def _screen_hook_register(self, hook_type, config):
+        """注册数据大屏 Hook（中性端口：权限精确校验 + 注册表写入）。
+
+        权限语义与 ``BasePlugin.register_screen_hook`` 保持一致：
+        通用 ``screen.hook`` + 按类型的细粒度权限（transform_data /
+        inject_panel / inject_stat 各自要求对应精确权限）。
+        """
+        BasePlugin._require_permission(self._plugin, "screen.hook")
+        normalized_type = str(hook_type or "").strip()
+        permission_map = {
+            "transform_data": "screen.transform_data",
+            "inject_panel": "screen.inject_panel",
+            "inject_stat": "screen.inject_stat",
+        }
+        if normalized_type not in permission_map:
+            raise ValueError(f"未知的大屏 Hook 类型: {normalized_type!r}")
+        BasePlugin._require_permission(self._plugin, permission_map[normalized_type])
+        with trusted_internal_imports():
+            from src.apps.screen.hooks import ScreenHookRegistry
+
+            ScreenHookRegistry().register_hook(
+                self._plugin.plugin_id, normalized_type, config
+            )
+        return {"plugin_id": self._plugin.plugin_id, "hook_type": normalized_type}
+
+    def _host_process_allowed_source_roots(self):
+        from pathlib import Path
+
+        roots: list[Path] = []
+        raw_plugin_dir = str(self._plugin.plugin_dir or "").strip()
+        if raw_plugin_dir:
+            roots.append(Path(raw_plugin_dir).resolve())
+        context = self._plugin.context
+        if context is not None:
+            raw_data_dir = str(context.get_plugin_data_dir() or "").strip()
+            if raw_data_dir:
+                roots.append(Path(raw_data_dir).resolve())
+        if not roots:
+            raise PermissionError("插件缺少有效的目录边界，禁止注册运行时包")
+        return tuple(roots)
+
+    @staticmethod
+    def _coerce_host_process_name(payload: object, *, req_cls) -> str:
+        if isinstance(payload, req_cls):
+            return payload.process_name
+        if type(payload) is dict:
+            unknown = set(payload.keys()) - {"process_name"}
+            if unknown:
+                raise ValueError(f"包含未知字段: {', '.join(sorted(unknown))}")
+            value = payload.get("process_name")
+            if type(value) is not str or not value.strip():
+                raise ValueError("process_name 必须是非空字符串")
+            return value.strip()
+        if type(payload) is str and payload.strip():
+            return payload.strip()
+        raise ValueError("process_name 请求载荷非法")
+
+    def _host_process_managed(self, action_or_request: object, payload: object = None):
+        """统一入口：``ctx.call_capability("host.process.managed", request_or_action, ...)``。"""
+        self._require_exact_plugin_permission("host.process.managed")
+        with trusted_internal_imports():
+            from src.plugin_sdk.host_process import (
+                HostIpmiPowerRequest,
+                HostLoopbackTcpExchangeRequest,
+                HostManagedProcessExecRequest,
+                HostManagedProcessListRequest,
+                HostManagedProcessLogsRequest,
+                HostManagedProcessRemoveRequest,
+                HostManagedProcessRestartRequest,
+                HostManagedProcessStartRequest,
+                HostManagedProcessStatusRequest,
+                HostManagedProcessStopRequest,
+                HostRuntimePackageListRequest,
+                HostRuntimePackageRegisterRequest,
+                HostWolSendRequest,
+            )
+
+        if payload is None:
+            if isinstance(action_or_request, HostRuntimePackageRegisterRequest):
+                return self._host_process_register_runtime(action_or_request)
+            if isinstance(action_or_request, HostRuntimePackageListRequest):
+                return self._host_process_list_runtimes(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessStartRequest):
+                return self._host_process_start(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessStopRequest):
+                return self._host_process_stop(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessRestartRequest):
+                return self._host_process_restart(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessStatusRequest):
+                return self._host_process_status(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessListRequest):
+                return self._host_process_list(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessLogsRequest):
+                return self._host_process_logs(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessRemoveRequest):
+                return self._host_process_remove(action_or_request)
+            if isinstance(action_or_request, HostLoopbackTcpExchangeRequest):
+                return self._host_process_loopback_tcp_exchange(action_or_request)
+            if isinstance(action_or_request, HostManagedProcessExecRequest):
+                return self._host_process_exec_once(action_or_request)
+            if isinstance(action_or_request, HostWolSendRequest):
+                return self._host_process_send_wol(action_or_request)
+            if isinstance(action_or_request, HostIpmiPowerRequest):
+                return self._host_process_ipmi_power(action_or_request)
+            if type(action_or_request) is dict:
+                data = dict(action_or_request)
+                action = data.pop("action", None)
+                return self._dispatch_host_process_action(action, data)
+            raise ValueError("host.process.managed 请求载荷类型非法")
+
+        if type(action_or_request) is not str:
+            raise ValueError("host.process.managed action 必须是字符串")
+        return self._dispatch_host_process_action(action_or_request, payload)
+
+    def _dispatch_host_process_action(self, action: object, payload: object):
+        action_name = str(action or "").strip()
+        dispatch = {
+            "register_runtime": self._host_process_register_runtime,
+            "list_runtimes": self._host_process_list_runtimes,
+            "start": self._host_process_start,
+            "stop": self._host_process_stop,
+            "restart": self._host_process_restart,
+            "status": self._host_process_status,
+            "list": self._host_process_list,
+            "logs": self._host_process_logs,
+            "remove": self._host_process_remove,
+            "loopback_tcp_exchange": self._host_process_loopback_tcp_exchange,
+            "exec_once": self._host_process_exec_once,
+            "send_wol": self._host_process_send_wol,
+            "ipmi_power": self._host_process_ipmi_power,
+        }
+        handler = dispatch.get(action_name)
+        if handler is None:
+            raise ValueError(f"未知的 host.process.managed 动作: {action!r}")
+        return handler(payload)
+
+    def _host_process_register_runtime(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.register_runtime", max_calls=10, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.contracts import RegisterRuntimePackageSpec
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostRuntimePackageRegisterRequest
+
+            if isinstance(payload, HostRuntimePackageRegisterRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostRuntimePackageRegisterRequest.from_mapping(payload)
+            else:
+                raise ValueError("register_runtime 请求载荷非法")
+
+            spec = RegisterRuntimePackageSpec(
+                plugin_id=self._plugin.plugin_id,
+                name=req.name,
+                version=req.version,
+                arch=req.arch,
+                archive_path=req.archive_path,
+                manifest_path=req.manifest_path,
+                expected_archive_sha256=req.expected_archive_sha256,
+                manifest_data=req.manifest,
+            )
+            allowed_roots = self._host_process_allowed_source_roots()
+        with host_runtime_context():
+            return (
+                HostProcessService()
+                .register_runtime_package(spec, allowed_source_roots=allowed_roots)
+                .to_dict()
+            )
+
+    def _host_process_list_runtimes(self, payload: object = None):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.list_runtimes", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostRuntimePackageListRequest
+
+            if payload is None:
+                req = HostRuntimePackageListRequest()
+            elif isinstance(payload, HostRuntimePackageListRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostRuntimePackageListRequest.from_mapping(payload)
+            else:
+                raise ValueError("list_runtimes 请求载荷非法")
+        with host_runtime_context():
+            items = HostProcessService().list_runtime_packages(
+                self._plugin.plugin_id,
+                name=req.name,
+            )
+            return [item.to_dict() for item in items]
+
+    def _host_process_start(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.start", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.contracts import StartManagedProcessSpec
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessStartRequest
+
+            if isinstance(payload, HostManagedProcessStartRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostManagedProcessStartRequest.from_mapping(payload)
+            else:
+                raise ValueError("start 请求载荷非法")
+
+            spec = StartManagedProcessSpec(
+                plugin_id=self._plugin.plugin_id,
+                process_name=req.process_name,
+                runtime_name=req.runtime_name,
+                runtime_version=req.runtime_version,
+                runtime_arch=req.runtime_arch,
+                executable=req.executable,
+                args=req.args,
+                env=req.env,
+                env_whitelist=req.env_whitelist,
+                working_subdir=req.working_subdir,
+                run_as_user=req.run_as_user,
+                restart_policy=req.restart_policy,
+                max_restarts=req.max_restarts,
+                backoff_initial_seconds=req.backoff_initial_seconds,
+                backoff_max_seconds=req.backoff_max_seconds,
+                stop_timeout_seconds=req.stop_timeout_seconds,
+                reset_backoff=req.reset_backoff,
+            )
+        with host_runtime_context():
+            return HostProcessService().start_process(spec).to_dict()
+
+    def _host_process_stop(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.stop", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessStopRequest
+
+            process_name = self._coerce_host_process_name(
+                payload,
+                req_cls=HostManagedProcessStopRequest,
+            )
+        with host_runtime_context():
+            return HostProcessService().stop_process(
+                self._plugin.plugin_id,
+                process_name,
+            ).to_dict()
+
+    def _host_process_restart(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.restart", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessRestartRequest
+
+            process_name = self._coerce_host_process_name(
+                payload,
+                req_cls=HostManagedProcessRestartRequest,
+            )
+        with host_runtime_context():
+            return HostProcessService().restart_process(
+                self._plugin.plugin_id,
+                process_name,
+            ).to_dict()
+
+    def _host_process_status(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.status", max_calls=120, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessStatusRequest
+
+            process_name = self._coerce_host_process_name(
+                payload,
+                req_cls=HostManagedProcessStatusRequest,
+            )
+        with host_runtime_context():
+            return HostProcessService().get_process_status(
+                self._plugin.plugin_id,
+                process_name,
+            ).to_dict()
+
+    def _host_process_list(self, payload: object = None):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.list", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessListRequest
+
+            if payload is None:
+                req = HostManagedProcessListRequest()
+            elif isinstance(payload, HostManagedProcessListRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostManagedProcessListRequest.from_mapping(payload)
+            else:
+                raise ValueError("list 请求载荷非法")
+        with host_runtime_context():
+            items = HostProcessService().list_processes(
+                self._plugin.plugin_id,
+                runtime_name=req.runtime_name,
+            )
+            return [item.to_dict() for item in items]
+
+    def _host_process_logs(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.logs", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessLogsRequest
+
+            if isinstance(payload, HostManagedProcessLogsRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostManagedProcessLogsRequest.from_mapping(payload)
+            else:
+                raise ValueError("logs 请求载荷非法")
+        with host_runtime_context():
+            return (
+                HostProcessService()
+                .read_process_logs(
+                    self._plugin.plugin_id,
+                    req.process_name,
+                    stream=req.stream,
+                    tail_lines=req.tail_lines,
+                )
+                .to_dict()
+            )
+
+    def _host_process_remove(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.remove", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessRemoveRequest
+
+            process_name = self._coerce_host_process_name(
+                payload,
+                req_cls=HostManagedProcessRemoveRequest,
+            )
+        with host_runtime_context():
+            return HostProcessService().remove_process(
+                self._plugin.plugin_id,
+                process_name,
+            )
+
+    def _host_process_loopback_tcp_exchange(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.loopback_tcp_exchange", max_calls=120, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.contracts import HostLoopbackTcpExchangeSpec
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostLoopbackTcpExchangeRequest
+
+            if isinstance(payload, HostLoopbackTcpExchangeRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostLoopbackTcpExchangeRequest.from_mapping(payload)
+            else:
+                raise ValueError("loopback_tcp_exchange 请求载荷非法")
+
+            spec = HostLoopbackTcpExchangeSpec(
+                plugin_id=self._plugin.plugin_id,
+                port=req.port,
+                commands=req.commands,
+                block_start_prefix=req.block_start_prefix,
+                block_end_prefix=req.block_end_prefix,
+                timeout_seconds=req.timeout_seconds,
+                max_lines=req.max_lines,
+                max_line_bytes=req.max_line_bytes,
+            )
+        with host_runtime_context():
+            return HostProcessService().loopback_tcp_exchange(spec).to_dict()
+
+    def _host_process_exec_once(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._check_rate("host.process.managed.exec_once", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.contracts import HostManagedProcessExecSpec
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostManagedProcessExecRequest
+
+            if isinstance(payload, HostManagedProcessExecRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostManagedProcessExecRequest.from_mapping(payload)
+            else:
+                raise ValueError("exec_once 请求载荷非法")
+
+            spec = HostManagedProcessExecSpec(
+                plugin_id=self._plugin.plugin_id,
+                runtime_name=req.runtime_name,
+                runtime_version=req.runtime_version,
+                runtime_arch=req.runtime_arch,
+                executable=req.executable,
+                args=req.args,
+                env=req.env,
+                env_whitelist=req.env_whitelist,
+                working_subdir=req.working_subdir,
+                timeout_seconds=req.timeout_seconds,
+                max_output_bytes=req.max_output_bytes,
+            )
+        with host_runtime_context():
+            return HostProcessService().exec_once(spec).to_dict()
+
+    def _require_background_host_execution(self):
+        from src.apps.plugin.core.invocation import get_current_invocation
+        invocation = get_current_invocation()
+        if invocation is None or invocation.capability != "plugin.worker" or invocation.caller_plugin_id != self._plugin.plugin_id or invocation.target_plugin_id != self._plugin.plugin_id or invocation.actor_user_id is not None:
+            raise PluginPermissionError("宿主电源操作仅允许本插件独立 worker 执行")
+
+    def _host_process_send_wol(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._require_background_host_execution()
+        self._check_rate("host.process.managed.send_wol", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.contracts import HostWolSendSpec
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostWolSendRequest
+
+            if isinstance(payload, HostWolSendRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostWolSendRequest.from_mapping(payload)
+            else:
+                raise ValueError("send_wol 请求载荷非法")
+
+            spec = HostWolSendSpec(
+                plugin_id=self._plugin.plugin_id,
+                mac_address=req.mac_address,
+                broadcast_address=req.broadcast_address,
+                port=req.port,
+                interface_ip=req.interface_ip,
+            )
+        with host_runtime_context():
+            return HostProcessService().send_wol(spec)
+
+    def _host_process_ipmi_power(self, payload: object):
+        self._require_exact_plugin_permission("host.process.managed")
+        self._require_background_host_execution()
+        self._require_exact_plugin_permission("network.access")
+        self._check_rate("host.process.managed.ipmi_power", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.host_process.contracts import HostIpmiPowerSpec
+            from src.apps.core.host_process.services import HostProcessService
+            from src.plugin_sdk.host_process import HostIpmiPowerRequest
+
+            if isinstance(payload, HostIpmiPowerRequest):
+                req = payload
+            elif type(payload) is dict:
+                req = HostIpmiPowerRequest.from_mapping(payload)
+            else:
+                raise ValueError("ipmi_power 请求载荷非法")
+
+            import fnmatch
+            from src.apps.plugin.core.network_policy import policy_from_egress
+            definition = self._plugin.context.capability_set.get_network_egress(req.egress) or self._egress.get(req.egress)
+            if definition is None:
+                raise PluginPermissionError("IPMI 未声明网络出口")
+            policy = policy_from_egress(definition)
+            if not policy.hosts or not any(fnmatch.fnmatchcase(req.bmc_host.lower(), host) for host in policy.hosts) or req.port not in policy.ports:
+                raise PluginPermissionError("BMC 不在已授权网络出口范围")
+
+            spec = HostIpmiPowerSpec(
+                plugin_id=self._plugin.plugin_id,
+                bmc_host=req.bmc_host,
+                username=req.username,
+                password=req.password,
+                action=req.action,
+                port=req.port,
+                timeout_seconds=req.timeout_seconds,
+                allow_private_network=policy.allow_private_network,
+            )
+        with host_runtime_context():
+            return HostProcessService().ipmi_power(spec)
+
+
+class SdkPluginAdapter(BasePlugin):
+    """Makes a public SDK declaration consumable by the existing registry."""
+
+    sdk_definition: SdkPluginDefinition = None
+    sdk_manifest: dict = {}
+    sdk_plugin_dir: str = ''
+
+    def __init__(self):
+        definition = self.sdk_definition
+        if not isinstance(definition, SdkPluginDefinition):
+            raise TypeError("SDK plugin definition is missing")
+        definition.freeze()
+        self._gateway = PluginCapabilityGateway(self, self.sdk_manifest)
+        self._sdk_context = SdkPluginContext(definition.plugin_id, self._gateway)
+
+    @property
+    def plugin_dir(self) -> str:
+        """返回插件根目录。
+
+        本适配器不走 ``BasePlugin.__init__``，``_plugin_dir`` 并不存在，因此
+        覆盖基类属性，返回宿主在构造适配类时注入的目录。
+
+        Returns:
+            插件根目录；宿主未提供时为空字符串。
+        """
+        return str(self.sdk_plugin_dir or '')
+
+    def _invoke(self, handler, *args, **kwargs):
+        if handler is None:
+            return None
+        with bind_context(self._sdk_context):
+            return handler(self._sdk_context, *args, **kwargs)
+
+    async def _invoke_async(self, handler, *args, **kwargs):
+        result = self._invoke(handler, *args, **kwargs)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    def bind_external_handler(self, handler):
+        if handler is None:
+            return None
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        if inspect.iscoroutinefunction(handler):
+            async def async_handler(*args, **kwargs):
+                with bind_plugin(self):
+                    return await self._invoke_async(handler, *args, **kwargs)
+
+            return async_handler
+
+        def sync_handler(*args, **kwargs):
+            with bind_plugin(self):
+                return self._invoke(handler, *args, **kwargs)
+
+        return sync_handler
+
+    def bind_event_handler(self, handler, default_name: str = ""):
+        if handler is None:
+            return None
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+
+        async def event_handler(event, *args, **kwargs):
+            with bind_plugin(self):
+                from src.apps.plugin.core.event_bus import Event
+                normalized = PluginEvent(name=event.name or default_name, data=event.data, source_plugin=event.source_plugin, timestamp=event.timestamp) if isinstance(event, Event) else PluginEvent.from_any(event, default_name=default_name)
+                result = self._invoke(handler, normalized, *args, **kwargs)
+                if inspect.isawaitable(result):
+                    return await result
+                return result
+
+        return event_handler
+
+    def _invoke_lifecycle(self, phase: str):
+        return self._invoke(self.sdk_definition.get_lifecycle_handler(phase))
+
+    def _bound_sdk_context(self):
+        """返回本插件绑定的 SDK 上下文。
+
+        Worker / 实时事件等通用端口按统一接口读取插件上下文；声明式 SDK
+        插件与 ``PluginServiceAdapter`` 都必须提供该访问器，否则后台任务
+        会在宿主侧抛出 ``AttributeError``。
+        """
+        return self._sdk_context
+
+    def on_load(self):
+        return self._invoke_lifecycle("load")
+
+    def on_unload(self):
+        return self._invoke_lifecycle("unload")
+
+    def on_enable(self):
+        return self._invoke_lifecycle("enable")
+
+    def on_disable(self):
+        return self._invoke_lifecycle("disable")
+
+    def resolve_handler(self, handler_name: str):
+        handler = self.sdk_definition.get_handler(handler_name)
+        if handler is None:
+            return None
+        if inspect.iscoroutinefunction(handler):
+            async def async_handler(*args, **kwargs):
+                return await self._invoke_async(handler, *args, **kwargs)
+
+            return async_handler
+
+        def sync_handler(*args, **kwargs):
+            return self._invoke(handler, *args, **kwargs)
+
+        return sync_handler
+
+    def _auto_subscribe_hooks(self):
+        # SDK plugins declare event subscriptions in plugin.yaml.
+        return None
+
+
+def build_sdk_plugin_class(plugin_id: str, module, manifest: dict, plugin_dir: str = ''):
+    """按插件模块构造宿主适配类。
+
+    Args:
+        plugin_id: 插件 ID。
+        module: 已加载的插件 backend 模块，需导出 ``plugin`` 定义。
+        manifest: 插件 manifest 内容。
+        plugin_dir: 插件根目录。``SdkPluginAdapter`` 未调用 ``BasePlugin.__init__``，
+            因此必须由宿主显式注入目录，避免运行期靠动态属性探测兜底。
+
+    Returns:
+        可直接实例化的适配器类。
+
+    Raises:
+        ValueError: 插件 ID 与 manifest 不一致，或未导出合法的插件定义。
+    """
+    definition = module.plugin
+
+    # Newer SDK plugins export a PluginService instance instead of a bare
+    # Plugin definition. PluginService carries its own host_* capability
+    # surface and lifecycle, so route it through the PluginServiceAdapter.
+    if isinstance(definition, PluginService):
+        service_plugin_id = str(definition.plugin_id or "").strip()
+        if service_plugin_id and service_plugin_id != plugin_id:
+            raise ValueError(f"SDK 插件 ID 不一致: manifest={plugin_id}, sdk={service_plugin_id}")
+        if not service_plugin_id:
+            definition.plugin_id = plugin_id
+
+        class LoadedPluginServiceAdapter(PluginServiceAdapter):
+            sdk_service = definition
+            sdk_manifest = dict(manifest or {})
+            sdk_plugin_dir = str(plugin_dir or '')
+
+        LoadedPluginServiceAdapter.__name__ = f"{plugin_id.replace('-', '_').title()}PluginServiceAdapter"
+        return LoadedPluginServiceAdapter
+
+    if not isinstance(definition, SdkPluginDefinition):
+        raise ValueError(f"SDK 插件 {plugin_id} 必须导出 src.plugin_sdk.Plugin 实例: plugin")
+    if definition.plugin_id != plugin_id:
+        raise ValueError(f"SDK 插件 ID 不一致: manifest={plugin_id}, sdk={definition.plugin_id}")
+
+    class LoadedSdkPluginAdapter(SdkPluginAdapter):
+        sdk_definition = definition
+        sdk_manifest = dict(manifest or {})
+        sdk_plugin_dir = str(plugin_dir or '')
+
+    LoadedSdkPluginAdapter.__name__ = f"{plugin_id.replace('-', '_').title()}SdkPluginAdapter"
+    return LoadedSdkPluginAdapter
+
+
+class PluginServiceAdapter(BasePlugin):
+    """Host adapter for SDK plugins built on :class:`PluginService`.
+
+    The :class:`PluginService` instance owns its capability surface (the
+    ``host_*`` helpers) and lifecycle hooks. This adapter bridges it to the
+    registry's :class:`BasePlugin` contract by binding the host context onto
+    the service and delegating lifecycle + handler resolution to it.
+    """
+
+    sdk_service: PluginService = None
+    sdk_manifest: dict = {}
+    sdk_plugin_dir: str = ''
+
+    def __init__(self):
+        if not isinstance(self.sdk_service, PluginService):
+            raise TypeError("PluginService instance is missing")
+        if not self.plugin_id:
+            self.plugin_id = self.sdk_service.plugin_id
+        self._gateway = PluginCapabilityGateway(self, self.sdk_manifest)
+        self._sdk_context = SdkPluginContext(self.sdk_service.plugin_id, self._gateway)
+
+    @property
+    def plugin_dir(self) -> str:
+        """返回插件根目录。
+
+        与 :class:`SdkPluginAdapter` 同理：本适配器不走 ``BasePlugin.__init__``，
+        ``_plugin_dir`` 并不存在，目录由宿主在构造适配类时注入。
+
+        Returns:
+            插件根目录；宿主未提供时为空字符串。
+        """
+        return str(self.sdk_plugin_dir or '')
+
+    def set_context(self, context):
+        super().set_context(context)
+        from src.apps.plugin.core.worker_port import ensure_plugin_worker_port
+        ensure_plugin_worker_port(self, context)
+        context.cache = self._sdk_context.cache
+        self.sdk_service.set_context(self._sdk_context)
+
+    def _bound_sdk_context(self):
+        return self._sdk_context
+
+    def _invocation_sdk_context(self):
+        try:
+            current_context = get_context()
+        except RuntimeError:
+            current_context = None
+        if current_context is not None:
+            try:
+                current_plugin_id = current_context.plugin_id
+                call_context = current_context.call_context
+                data_client = current_context.data
+            except AttributeError:
+                current_plugin_id = ''
+                call_context = None
+                data_client = None
+            if str(current_plugin_id or '') == str(self.plugin_id) and call_context and data_client is not None:
+                return current_context
+        return self._sdk_context
+
+    def bind_external_handler(self, handler):
+        if handler is None:
+            return None
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+        if inspect.iscoroutinefunction(handler):
+            async def async_handler(*args, **kwargs):
+                with bind_plugin(self):
+                    return await self._invoke_async_bound(handler, *args, **kwargs)
+
+            return async_handler
+
+        def sync_handler(*args, **kwargs):
+            with bind_plugin(self):
+                return self._invoke_bound(handler, *args, **kwargs)
+
+        return sync_handler
+
+    def on_load(self):
+        return self._call_service_lifecycle("load")
+
+    def on_enable(self):
+        return self._call_service_lifecycle("enable")
+
+    def on_disable(self):
+        return self._call_service_lifecycle("disable")
+
+    def on_unload(self):
+        try:
+            return self._call_service_lifecycle("unload")
+        finally:
+            self.sdk_service.cleanup()
+
+    def _call_service_lifecycle(self, phase: str):
+        service = self.sdk_service
+        if phase == "load":
+            return self._invoke_bound(service.on_load)
+        if phase == "enable":
+            return self._invoke_bound(service.on_enable)
+        if phase == "disable":
+            return self._invoke_bound(service.on_disable)
+        if phase == "unload":
+            return self._invoke_bound(service.on_unload)
+        raise ValueError(f"未知插件生命周期阶段: {phase}")
+
+    def _invoke_bound(self, fn, *args, **kwargs):
+        if fn is None:
+            return None
+        with bind_context(self._invocation_sdk_context()):
+            result = fn(*args, **kwargs)
+        if inspect.isawaitable(result):
+            import asyncio as _asyncio
+            try:
+                loop = _asyncio.get_event_loop()
+            except RuntimeError:
+                loop = _asyncio.new_event_loop()
+            return loop.run_until_complete(result)
+        return result
+
+    def bind_event_handler(self, handler, default_name: str = ""):
+        """将宿主 Event 转换为 SDK PluginEvent 后再进入插件上下文。"""
+        if handler is None:
+            return None
+        if not callable(handler):
+            raise TypeError("handler must be callable")
+
+        def normalize_event(event):
+            from src.apps.plugin.core.event_bus import Event
+
+            if isinstance(event, Event):
+                return PluginEvent(
+                    name=event.name or default_name,
+                    data=event.data,
+                    source_plugin=event.source_plugin,
+                    timestamp=event.timestamp,
+                    raw=event,
+                )
+            return PluginEvent.from_any(event, default_name=default_name)
+
+        if inspect.iscoroutinefunction(handler):
+            async def event_handler(event, *args, **kwargs):
+                with bind_plugin(self):
+                    normalized = normalize_event(event)
+                    return await self._invoke_async_bound(handler, normalized, *args, **kwargs)
+
+            return event_handler
+
+        def sync_event_handler(event, *args, **kwargs):
+            with bind_plugin(self):
+                return self._invoke_bound(
+                    handler,
+                    normalize_event(event),
+                    *args,
+                    **kwargs,
+                )
+
+        return sync_event_handler
+
+    def resolve_handler(self, handler_name: str):
+        service = self.sdk_service
+        # PluginService exposes its declared event specs via sdk_definition();
+        # manifest handlers (backend.api.x.func) are resolvable through the
+        # service instance's methods or module-level callables.
+        handler = service.resolve_handler(handler_name)
+        if handler is None:
+            return None
+        if inspect.iscoroutinefunction(handler):
+            async def async_handler(*args, **kwargs):
+                return await self._invoke_async_bound(handler, *args, **kwargs)
+            return async_handler
+
+        def sync_handler(*args, **kwargs):
+            return self._invoke_bound(handler, *args, **kwargs)
+        return sync_handler
+
+    async def _invoke_async_bound(self, handler, *args, **kwargs):
+        with bind_context(self._invocation_sdk_context()):
+            return await handler(*args, **kwargs)
+
+    def _auto_subscribe_hooks(self):
+        return None

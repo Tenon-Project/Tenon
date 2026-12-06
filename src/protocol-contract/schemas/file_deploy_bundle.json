@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FileDeployBundlePayload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "task_uuid",
+    "bundle_type",
+    "manifest_url",
+    "manifest_hash",
+    "target_dir",
+    "backup",
+    "rollback_on_fail"
+  ],
+  "properties": {
+    "task_uuid": { "type": "string", "format": "uuid" },
+    "bundle_type": { "type": "string", "enum": ["file", "dir", "archive"] },
+    "manifest_url": { "type": "string", "pattern": "^https://", "maxLength": 4096 },
+    "manifest_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "target_dir": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "backup": { "type": "boolean" },
+    "rollback_on_fail": { "type": "boolean" }
+  }
+}

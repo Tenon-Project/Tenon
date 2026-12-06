@@ -1,0 +1,396 @@
+"""节点安装域向插件公开的修复服务。
+
+此模块是唯一可以为插件修复请求读取 SSH 凭据、执行 SSH 或写入修复会话的
+位置。插件只会收到冻结 DTO 和脱敏后的执行结果，所有实际网络 IO 均由 Worker
+执行，绝不能在插件 Hook / HTTP / WebSocket 请求线程内发生。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+import threading
+import uuid
+
+from django.db import transaction
+from django.utils import timezone
+
+from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
+from src.apps.node_manager.repair_policy import validate_repair_command
+from src.plugin_sdk.errors import (
+    PluginConflictError,
+    PluginNotFoundError,
+    PluginPermissionError,
+    PluginValidationError,
+)
+from src.plugin_sdk.system.node_install import (
+    RepairCommandRequest,
+    RepairCommandResult,
+    RepairContext,
+    RepairContextRequest,
+    RepairSession,
+    RepairSessionRequest,
+)
+from src.plugin_sdk.system.approval_execution import canonical_hook_payload
+
+
+_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$")
+
+
+def _actor(identity: PluginInvocationIdentity):
+    if identity.final_user_id is None:
+        raise PluginPermissionError("修复操作缺少最终用户身份")
+    from src.apps.user_manager.models import User
+
+    actor = User.objects.filter(id=identity.final_user_id, disable=False).first()
+    if actor is None:
+        raise PluginPermissionError("最终用户不可用")
+    return actor
+
+
+def _get_visible_task(identity: PluginInvocationIdentity, task_id: str):
+    from src.apps.core.authz.service import default_authorization_service
+    from src.apps.node_manager.models import NodeInstallTask
+    from src.apps.node_manager.utils.nodeUtil import is_node_available_for_user
+    from src.util.permissions import PERM_EDIT_NODE
+
+    task = NodeInstallTask.objects.select_related("node", "initiator").filter(task_id=str(task_id)).first()
+    if task is None:
+        raise PluginNotFoundError("安装任务不存在或不在当前用户范围内")
+    actor = _actor(identity)
+    if not default_authorization_service.check_user_permission(actor, PERM_EDIT_NODE):
+        raise PluginPermissionError("最终用户没有节点修复权限")
+    if not default_authorization_service.is_superuser(actor) and not is_node_available_for_user(actor, task.node):
+        raise PluginNotFoundError("安装任务不存在或不在当前用户范围内")
+    return actor, task
+
+
+def _require_approved_delegation(identity: PluginInvocationIdentity) -> None:
+    """危险 SSH 操作必须由宿主建立的、已审批委托调用。
+
+    SDK 请求对象不包含 approval/delegation 字段，插件因此无法伪造。宿主在
+    完成审批后会把受信 delegation_id 写入调用上下文；没有该值时此服务明确
+    拒绝，而不是退化为仅相信插件 payload。
+    """
+    if not identity.delegation_id:
+        raise PluginPermissionError("危险修复操作需要已审批的宿主委托")
+
+
+def _delegation_hook_payload(request: RepairCommandRequest | RepairSessionRequest, operation_id: str) -> dict[str, object]:
+    if isinstance(request, RepairCommandRequest):
+        args = {
+            "task_id": request.task_id,
+            "command": request.command,
+            "idempotency_key": request.idempotency_key,
+        }
+    elif isinstance(request, RepairSessionRequest):
+        args = {
+            "task_id": request.task_id,
+            "request_id": request.request_id,
+            "expected_task_version": request.expected_task_version,
+            "idempotency_key": request.idempotency_key,
+        }
+    else:  # pragma: no cover - callers are statically typed and dispatcher checked.
+        raise PluginValidationError("审批委托请求类型无效")
+    return {"operation_id": operation_id, "args": args}
+
+
+def _lock_approved_delegation(
+    identity: PluginInvocationIdentity,
+    request: RepairCommandRequest | RepairSessionRequest,
+    *,
+    expected_system_operation: str,
+):
+    _require_approved_delegation(identity)
+    from src.apps.core.approval.models import ApprovalRequest, ApprovalStatus
+
+    approval = ApprovalRequest.objects.select_for_update().filter(uuid=identity.delegation_id).first()
+    if approval is None:
+        raise PluginPermissionError("宿主审批委托不存在")
+    try:
+        binding = json.loads(approval.pending_context or "{}")
+    except json.JSONDecodeError as exc:
+        raise PluginPermissionError("宿主审批委托已损坏") from exc
+    if not isinstance(binding, dict):
+        raise PluginPermissionError("宿主审批委托已损坏")
+    operation_id = binding.get("operation_id")
+    if type(operation_id) is not str or not operation_id:
+        raise PluginPermissionError("宿主审批委托 operation 无效")
+    payload_digest = hashlib.sha256(
+        canonical_hook_payload(_delegation_hook_payload(request, operation_id)).encode("utf-8")
+    ).hexdigest()
+    if (
+        approval.subject_type != "plugin_delegated_operation"
+        or approval.status != ApprovalStatus.APPROVED
+        or approval.requester_id != identity.final_user_id
+        or binding.get("schema") != 1
+        or binding.get("kind") != "plugin_delegated_operation"
+        or binding.get("final_user_id") != identity.final_user_id
+        or binding.get("target_plugin_id") != identity.caller_plugin_id
+        or binding.get("hook_name") != "invoke_operation"
+        or binding.get("system_service") != "node_install"
+        or binding.get("system_operation") != expected_system_operation
+        or binding.get("hook_payload_digest") != payload_digest
+        or binding.get("execution_task_uuid") != approval.execution_task_uuid
+    ):
+        raise PluginPermissionError("宿主审批委托与修复请求不匹配")
+    return approval
+
+
+def _result(command) -> RepairCommandResult:
+    return RepairCommandResult(
+        request_id=str(command.request_id),
+        state=str(command.status),
+        summary="修复命令已完成" if command.status == "succeeded" else "修复命令已排队或失败",
+        exit_status=command.exit_status,
+        log=str(command.redacted_log or "")[:8000],
+        duration_ms=int(command.duration_ms or 0),
+    )
+
+
+def read_repair_context(
+    identity: PluginInvocationIdentity,
+    request: RepairContextRequest,
+) -> RepairContext:
+    _, task = _get_visible_task(identity, request.task_id)
+    from src.apps.node_manager.models import NodeInstallTask
+
+    if task.status != NodeInstallTask.Status.FAILED:
+        raise PluginConflictError("仅失败的安装任务可进入 SSH 修复流程")
+    return RepairContext(
+        task_id=str(task.task_id),
+        node_id=str(task.node.uuid),
+        node_name=str(task.node.name),
+        allowed_commands=(
+            "systemctl restart sm-agent",
+            "journalctl -u sm-agent -n 100",
+            "pip3 install --force-reinstall --no-deps tenon-node",
+        ),
+        requires_approval=True,
+        task_version=int(task.repair_version),
+    )
+
+
+def execute_repair_command(
+    identity: PluginInvocationIdentity,
+    request: RepairCommandRequest,
+) -> RepairCommandResult:
+    """持久化并在提交后入队，绝不在请求路径中执行 SSH。"""
+    if request.parameters:
+        raise PluginValidationError("修复命令不支持未声明的动态参数")
+    if not _IDEMPOTENCY_KEY.fullmatch(str(request.idempotency_key or "")):
+        raise PluginValidationError("修复命令幂等键无效")
+    validate_repair_command(request.command)
+
+    actor, visible_task = _get_visible_task(identity, request.task_id)
+    from src.apps.node_manager.models import NodeInstallTask, NodeRepairCommand
+    from src.apps.workers.task_queue import TaskQueue
+
+    if visible_task.status != NodeInstallTask.Status.FAILED:
+        raise PluginConflictError("安装任务当前状态不允许 SSH 修复")
+    with transaction.atomic():
+        approval = _lock_approved_delegation(
+            identity,
+            request,
+            expected_system_operation="repair_command.execute",
+        )
+        task = NodeInstallTask.objects.select_for_update().select_related("node").get(pk=visible_task.pk)
+        if task.status != NodeInstallTask.Status.FAILED:
+            raise PluginConflictError("安装任务当前状态不允许 SSH 修复")
+        existing = NodeRepairCommand.objects.select_for_update().filter(
+            task=task,
+            idempotency_key=str(request.idempotency_key),
+        ).first()
+        if existing is not None:
+            if approval.resumed_at is None or existing.command != str(request.command):
+                raise PluginConflictError("修复命令幂等键已被其他请求占用")
+            return _result(existing)
+        if approval.resumed_at is not None:
+            raise PluginConflictError("已消费审批缺少原修复命令")
+        command = NodeRepairCommand.objects.create(
+            task=task,
+            request_id=uuid.uuid4().hex,
+            idempotency_key=str(request.idempotency_key),
+            command=str(request.command),
+        )
+        approval.resumed_at = timezone.now()
+        approval.save(update_fields=["resumed_at"])
+
+        def _enqueue() -> None:
+            try:
+                worker_task_id = TaskQueue.enqueue(
+                    queue="node-install",
+                    task_type="node.repair.execute",
+                    payload={"request_id": command.request_id},
+                    idempotency_key=f"node-repair:{task.task_id}:{command.idempotency_key}",
+                )
+                NodeRepairCommand.objects.filter(pk=command.pk, status=NodeRepairCommand.Status.QUEUED).update(
+                    worker_task_id=worker_task_id,
+                )
+            except Exception:
+                NodeRepairCommand.objects.filter(pk=command.pk, status=NodeRepairCommand.Status.QUEUED).update(
+                    status=NodeRepairCommand.Status.FAILED,
+                    redacted_log="修复命令入队失败",
+                )
+
+        transaction.on_commit(_enqueue)
+        transaction.on_commit(lambda: _write_audit(actor, task, command, "queued"))
+    return _result(command)
+
+
+def attach_repair_session(
+    identity: PluginInvocationIdentity,
+    request: RepairSessionRequest,
+) -> RepairSession:
+    if not _IDEMPOTENCY_KEY.fullmatch(str(request.idempotency_key or "")):
+        raise PluginValidationError("修复会话幂等键无效")
+    if not str(request.request_id or "").strip() or len(str(request.request_id)) > 64:
+        raise PluginValidationError("修复会话请求 ID 无效")
+    _, visible_task = _get_visible_task(identity, request.task_id)
+    from src.apps.node_manager.models import NodeInstallTask
+
+    with transaction.atomic():
+        approval = _lock_approved_delegation(
+            identity,
+            request,
+            expected_system_operation="repair_session.attach",
+        )
+        task = NodeInstallTask.objects.select_for_update().get(pk=visible_task.pk)
+        if task.status != NodeInstallTask.Status.FAILED:
+            raise PluginConflictError("安装任务当前状态不允许关联修复会话")
+        if task.repair_session_id == str(request.request_id):
+            if approval.resumed_at is None:
+                raise PluginConflictError("修复会话幂等状态缺少审批消费记录")
+            return RepairSession(
+                session_id=str(task.repair_session_id),
+                request_id=str(request.request_id),
+                state="attached",
+            )
+        if int(request.expected_task_version) != int(task.repair_version):
+            raise PluginConflictError("安装任务修复版本已变化")
+        if task.repair_session_id and task.repair_session_id != str(request.request_id):
+            raise PluginConflictError("安装任务已关联其他修复会话")
+        task.repair_session_id = str(request.request_id)
+        task.repair_version = int(task.repair_version) + 1
+        task.save(update_fields=["repair_session_id", "repair_version", "updated_at"])
+        approval.resumed_at = timezone.now()
+        approval.save(update_fields=["resumed_at"])
+    return RepairSession(
+        session_id=str(task.repair_session_id),
+        request_id=str(request.request_id),
+        state="attached",
+    )
+
+
+def _run_awaitable_sync(awaitable):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(awaitable)
+
+    result: dict[str, object] = {}
+
+    def _runner() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            result["value"] = loop.run_until_complete(awaitable)
+        except Exception as exc:  # pragma: no cover - exact transport failure varies
+            result["error"] = exc
+        finally:
+            loop.close()
+
+    thread = threading.Thread(target=_runner, name="node-repair-ssh", daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
+async def _execute_remote(command_id: int) -> tuple[bool, int, str, int]:
+    from src.apps.node_manager.models import NodeRepairCommand
+    from src.apps.node_manager.services.node_installer.credential_store import read_plain_credential
+    from src.apps.node_manager.services.node_installer.ssh_executor import SshExecutor, redact_remote_log
+
+    command = NodeRepairCommand.objects.select_related("task", "task__node").get(pk=command_id)
+    credential = read_plain_credential(command.task.node)
+    # 修复阶段不接受未知主机：必须使用安装时记录的指纹，避免修复流程变成 MITM 绕过。
+    if not credential.host_key_sha256:
+        raise PluginPermissionError("节点未记录 SSH 主机指纹，拒绝修复连接")
+    session = await SshExecutor().connect(credential, allow_unknown_host=False)
+    result = await session.run("repair_command", command.command, timeout=120)
+    return bool(result.success), 0 if result.success else 1, redact_remote_log(result.log)[:8000], int(result.duration_ms)
+
+
+def run_repair_worker(payload: dict[str, object]) -> dict[str, object]:
+    """Worker 入口；唯一允许执行凭据解密和 SSH IO 的路径。"""
+    request_id = str((payload or {}).get("request_id") or "").strip()
+    if not request_id:
+        raise ValueError("修复 Worker 缺少 request_id")
+    from src.apps.node_manager.models import NodeRepairCommand
+
+    with transaction.atomic():
+        command = NodeRepairCommand.objects.select_for_update().select_related("task", "task__node").filter(
+            request_id=request_id,
+        ).first()
+        if command is None:
+            raise LookupError("修复命令不存在")
+        if command.status in {
+            NodeRepairCommand.Status.RUNNING,
+            NodeRepairCommand.Status.SUCCEEDED,
+            NodeRepairCommand.Status.FAILED,
+        }:
+            return {"request_id": command.request_id, "state": command.status, "idempotent": True}
+        command.status = NodeRepairCommand.Status.RUNNING
+        command.save(update_fields=["status", "updated_at"])
+
+    try:
+        success, exit_status, redacted_log, duration_ms = _run_awaitable_sync(_execute_remote(command.pk))
+    except Exception:
+        success, exit_status, redacted_log, duration_ms = False, 1, "修复命令执行失败", 0
+
+    with transaction.atomic():
+        command = NodeRepairCommand.objects.select_for_update().select_related("task", "task__node", "task__initiator").get(pk=command.pk)
+        command.status = NodeRepairCommand.Status.SUCCEEDED if success else NodeRepairCommand.Status.FAILED
+        command.exit_status = exit_status
+        command.redacted_log = str(redacted_log)[:8000]
+        command.duration_ms = duration_ms
+        command.save(update_fields=["status", "exit_status", "redacted_log", "duration_ms", "updated_at"])
+        _write_audit(command.task.initiator, command.task, command, command.status)
+    return {
+        "request_id": command.request_id,
+        "state": command.status,
+        "exit_status": command.exit_status,
+        "duration_ms": command.duration_ms,
+    }
+
+
+def _write_audit(actor, task, command, state: str) -> None:
+    """审计只保留任务/请求/结果摘要；不记录凭据、完整输出或 payload。"""
+    from src.apps.core.audit.actions import write_registered_audit
+
+    write_registered_audit(
+        action_id="node_manager.node.install.repair_command",
+        actor=actor,
+        content=f"节点 SSH 修复命令 {state}: {task.task_id}",
+        payload={
+            "task_id": str(task.task_id),
+            "node_id": str(task.node.uuid),
+            "request_id": str(command.request_id),
+            "state": str(state),
+            "exit_status": command.exit_status,
+            "duration_ms": int(command.duration_ms or 0),
+        },
+    )
+
+
+__all__ = [
+    "attach_repair_session",
+    "execute_repair_command",
+    "read_repair_context",
+    "run_repair_worker",
+    "validate_repair_command",
+]

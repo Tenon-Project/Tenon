@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+
+import pytest
+from django.utils import timezone
+
+from .test_runtime_control_plane import (
+    FakeGateway,
+    _runtime_inventory,
+)
+from src.apps.core.runtime_control.tests.support import runtime_spec_payload
+
+
+@pytest.mark.django_db(transaction=True)
+def test_permanently_offline_host_requires_quarantine_and_two_person_approval_before_release():
+    from src.apps.core.runtime_control.control_plane import (
+        RuntimeControlService,
+    )
+    from src.apps.core.runtime_control.host_recovery import (
+        RuntimeHostRecoveryService,
+    )
+    from src.apps.core.runtime_control.models import (
+        RuntimeHostStatus,
+        RuntimeLeaseState,
+        RuntimePlacement,
+        RuntimeHost,
+        RuntimeLease,
+    )
+
+    pool, host = _runtime_inventory()
+    binding = RuntimeControlService(gateway_client=FakeGateway()).start(
+        owner_plugin_id="owner-plugin",
+        pool_id=str(pool.id),
+        request_id=str(uuid.uuid4()),
+        idempotency_key="host-recovery-runtime-start-0001",
+        spec_value=runtime_spec_payload(secret_files=[]),
+        resolve_secret=lambda ref: pytest.fail(f"unexpected secret {ref}"),
+    )
+    now = timezone.now()
+    RuntimeHost.objects.filter(id=host.id).update(
+        status=RuntimeHostStatus.OFFLINE,
+        last_seen_at=now - timedelta(hours=2),
+    )
+    approvals = {}
+    gateway_calls = []
+
+    def create_approval(value):
+        approval_id = str(uuid.uuid4())
+        approvals[approval_id] = {
+            "status": "pending",
+            "subject_type": "runtime_host_force_release",
+            "subject_id": value["subject_id"],
+            "required_reviewers": value["required_reviewers"],
+        }
+        return {"uuid": approval_id, "status": "pending"}
+
+    service = RuntimeHostRecoveryService(
+        gateway_client=type(
+            "Gateway",
+            (),
+            {
+                "quarantine_host_instance": lambda _self, value: (
+                    gateway_calls.append(value)
+                    or {
+                        "status": "quarantined",
+                        "host_id": value["host_id"],
+                        "host_instance_id": value["host_instance_id"],
+                        "revoked_route_count": 1,
+                    }
+                )
+            },
+        )(),
+        create_approval=create_approval,
+        resolve_approval=lambda approval_id: approvals[approval_id],
+        clock=lambda: now,
+        minimum_offline_seconds=600,
+    )
+    evidence = {
+        "network_isolated": True,
+        "storage_fenced": True,
+        "power_state_verified": True,
+        "certificate_revocation_requested": True,
+        "evidence_reference": "incident://resource-host/INC-2026-0714",
+    }
+    requested = service.request_force_release(
+        host_id=str(host.id),
+        actor_user_id=101,
+        idempotency_key="host-force-release-request-0001",
+        reason="Host hardware failed and was physically isolated",
+        evidence=evidence,
+    )
+
+    assert requested.state == "pending_approval"
+    assert requested.approval_request_uuid is not None
+    assert approvals[str(requested.approval_request_uuid)]["required_reviewers"] == 2
+    host.refresh_from_db()
+    assert host.status == RuntimeHostStatus.QUARANTINED
+    assert host.draining is True
+    assert gateway_calls[0]["host_instance_id"] == str(host.host_instance_id)
+
+    with pytest.raises(RuntimeError, match="approved"):
+        service.execute_force_release(
+            operation_id=str(requested.id),
+            actor_user_id=202,
+        )
+    approvals[str(requested.approval_request_uuid)]["status"] = "approved"
+    completed = service.execute_force_release(
+        operation_id=str(requested.id),
+        actor_user_id=202,
+    )
+
+    assert completed.state == "completed"
+    assert completed.released_lease_count == 1
+    lease = RuntimeLease.objects.get(id=binding.lease_id)
+    assert lease.state == RuntimeLeaseState.RELEASED
+    assert lease.release_reason == "permanent_host_isolated"
+    assert lease.forced_with_unsaved_risk is True
+    assert RuntimePlacement.objects.get(id=lease.placement_id).is_current is False
+    host.refresh_from_db()
+    assert host.allocated_cpu_millicores == 0
+    assert host.allocated_memory_bytes == 0
+    assert host.allocated_disk_bytes == 0
+    assert host.running_count == 0
+    assert host.starting_count == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_force_release_rejects_recent_or_unproven_host_isolation():
+    from src.apps.core.runtime_control.host_recovery import (
+        RuntimeHostRecoveryService,
+    )
+    from src.apps.core.runtime_control.models import RuntimeHostStatus, RuntimeHost
+
+    _pool, host = _runtime_inventory()
+    now = timezone.now()
+    RuntimeHost.objects.filter(id=host.id).update(
+        status=RuntimeHostStatus.OFFLINE,
+        last_seen_at=now - timedelta(seconds=60),
+    )
+    service = RuntimeHostRecoveryService(
+        gateway_client=object(),
+        create_approval=lambda value: pytest.fail(f"unexpected approval {value}"),
+        resolve_approval=lambda value: pytest.fail(f"unexpected resolve {value}"),
+        clock=lambda: now,
+        minimum_offline_seconds=600,
+    )
+    evidence = {
+        "network_isolated": True,
+        "storage_fenced": False,
+        "power_state_verified": True,
+        "certificate_revocation_requested": True,
+        "evidence_reference": "incident://resource-host/INC-2026-0714",
+    }
+    with pytest.raises(ValueError, match="evidence"):
+        service.request_force_release(
+            host_id=str(host.id),
+            actor_user_id=101,
+            idempotency_key="host-force-release-request-0002",
+            reason="Host failure",
+            evidence=evidence,
+        )

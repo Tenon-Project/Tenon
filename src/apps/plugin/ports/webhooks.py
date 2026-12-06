@@ -1,0 +1,53 @@
+"""WebhookPort — reusable outbound webhook delivery for plugins."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Mapping, Protocol
+
+
+@dataclass(frozen=True)
+class WebhookDeliveryRequest:
+    plugin_id: str
+    url: str
+    payload: Mapping
+    headers: Mapping[str, str] = field(default_factory=dict)
+    timeout_seconds: float = 5.0
+
+    def __post_init__(self):
+        if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
+            raise ValueError("plugin_id 不能为空")
+        if not isinstance(self.url, str) or not self.url.strip():
+            raise ValueError("url 不能为空")
+        if not isinstance(self.payload, Mapping):
+            raise ValueError("payload 必须是 mapping")
+        if not isinstance(self.headers, Mapping):
+            raise ValueError("headers 必须是 mapping")
+        try:
+            timeout = float(self.timeout_seconds)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("timeout_seconds 必须是数字") from exc
+        if timeout <= 0 or timeout > 30:
+            raise ValueError("timeout_seconds 必须在 0 到 30 秒之间")
+
+
+@dataclass(frozen=True)
+class WebhookDeliveryResult:
+    delivered: bool
+    status_code: int
+    response_text: str = ""
+    error: str = ""
+
+
+class WebhookPort(Protocol):
+    def validate_url(self, url: str) -> str:
+        ...
+
+    def deliver(self, request: WebhookDeliveryRequest) -> WebhookDeliveryResult:
+        ...
+
+
+__all__ = [
+    "WebhookDeliveryRequest",
+    "WebhookDeliveryResult",
+    "WebhookPort",
+]

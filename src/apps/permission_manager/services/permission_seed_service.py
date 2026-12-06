@@ -1,0 +1,251 @@
+"""LP 权限目录、内置权限组与默认轨道播种服务。"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime
+
+from django.db import transaction
+from django.db.models import F
+
+from src.apps.core.modules.registry import ModuleManifestRegistry
+from src.apps.permission_manager.default_roles import (
+    DEFAULT_GROUPS,
+    DEFAULT_RESOURCE_ROLE_TEMPLATES,
+    DEFAULT_TRACKS,
+)
+from src.apps.permission_manager.models import (
+    GroupInheritance,
+    GroupPermissionNode,
+    PermissionCode,
+    PermissionGroup,
+    PermissionTrack,
+    PermissionTrackStep,
+    ResourceRoleTemplate,
+    UserGroupMembership,
+    canonicalize_contexts,
+    compute_context_hash,
+)
+
+
+class PermissionSeedService:
+    """从各模块 manifest 同步 LP 权限目录，并初始化内置权限组与轨道。"""
+
+    def __init__(self, registry: ModuleManifestRegistry | None = None):
+        self._registry = registry or ModuleManifestRegistry()
+
+    def invalidate_all_permission_cache(self) -> None:
+        """清理所有用户的权限缓存，供迁移或初始化命令在提交后调用。"""
+        from src.apps.auth.service import invalidate_all as invalidate_all_permission_cache
+
+        invalidate_all_permission_cache()
+
+    @staticmethod
+    def _ensure_wildcard_permission(permission_by_code: dict[str, PermissionCode]) -> None:
+        if "*" in permission_by_code:
+            return
+        permission, _ = PermissionCode.objects.update_or_create(
+            code="*",
+            defaults={
+                "module_id": "permission_manager",
+                "category_id": "system",
+                "label_key": "permission.all",
+                "description_key": "permission.all.desc",
+                "risk_level": "danger",
+                "active": True,
+            },
+        )
+        permission_by_code["*"] = permission
+
+    def sync_tables(self, *, apply_default_groups: bool = True) -> None:
+        """同步 manifest 声明的权限目录与内置权限组、继承关系和默认轨道。
+
+        :param apply_default_groups: 是否按内置蓝图重置内置组属性、继承边、节点与轨道。
+            首装安装管线与 ``admin permissions sync --reset-defaults`` 需为 True；
+            日常启动增量同步（``sync_system_state``）必须为 False，避免覆盖管理员手工调整。
+        """
+        from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
+
+        with transaction.atomic():
+            _acquire_inheritance_graph_lock()
+            self._sync_tables_locked(apply_default_groups=apply_default_groups)
+
+    def _sync_tables_locked(self, *, apply_default_groups: bool = True) -> None:
+        permission_by_code: dict[str, PermissionCode] = {}
+        managed_module_ids = {manifest.module_id for manifest in self._registry.manifests}
+        for manifest in self._registry.manifests:
+            for spec in manifest.permissions:
+                permission, _ = PermissionCode.objects.update_or_create(
+                    code=spec.code,
+                    defaults={
+                        "module_id": spec.module_id,
+                        "category_id": spec.category_id,
+                        "label_key": spec.label_key,
+                        "description_key": spec.description_key,
+                        "risk_level": spec.risk_level,
+                        "scopes": list(spec.scopes),
+                        "default_resource_roles": list(spec.default_resource_roles),
+                        "active": True,
+                    },
+                )
+                permission_by_code[spec.code] = permission
+
+        if any(blueprint.include_all for blueprint in DEFAULT_GROUPS):
+            self._ensure_wildcard_permission(permission_by_code)
+
+        group_by_key: dict[str, PermissionGroup] = {}
+        for blueprint in DEFAULT_GROUPS:
+            if apply_default_groups:
+                group, _ = PermissionGroup.objects.update_or_create(
+                    key=blueprint.key,
+                    defaults={
+                        "name": blueprint.name,
+                        "name_key": blueprint.label_key,
+                        "weight": blueprint.weight,
+                        "badge_color": blueprint.badge_color,
+                        "disable": False,
+                        "builtin": True,
+                    },
+                )
+            else:
+                group, _ = PermissionGroup.objects.get_or_create(
+                    key=blueprint.key,
+                    defaults={
+                        "name": blueprint.name,
+                        "name_key": blueprint.label_key,
+                        "weight": blueprint.weight,
+                        "badge_color": blueprint.badge_color,
+                        "disable": False,
+                        "builtin": True,
+                    },
+                )
+            group_by_key[blueprint.key] = group
+
+        if apply_default_groups:
+            for blueprint in DEFAULT_GROUPS:
+                child = group_by_key.get(blueprint.key)
+                if child is None:
+                    continue
+                for parent_key in blueprint.parents:
+                    parent = group_by_key.get(parent_key)
+                    if parent is None:
+                        continue
+                    GroupInheritance.objects.get_or_create(
+                        child=child,
+                        parent=parent,
+                        context_hash="global",
+                        defaults={"contexts": {}},
+                    )
+                for node_expr, allowed in blueprint.nodes:
+                    GroupPermissionNode.objects.update_or_create(
+                        group=child,
+                        node=node_expr,
+                        context_hash="global",
+                        defaults={"value": allowed, "contexts": {}},
+                    )
+                PermissionGroup.objects.filter(id=child.id).update(revision=F("revision") + 1)
+
+            for track_bp in DEFAULT_TRACKS:
+                track, _ = PermissionTrack.objects.update_or_create(
+                    key=track_bp.key,
+                    defaults={
+                        "name": track_bp.name,
+                        "name_key": track_bp.label_key,
+                        "description": track_bp.description,
+                        "builtin": True,
+                    },
+                )
+                PermissionTrackStep.objects.filter(track=track).delete()
+                for idx, gkey in enumerate(track_bp.group_keys, start=1):
+                    group = group_by_key.get(gkey)
+                    if group is not None:
+                        PermissionTrackStep.objects.create(track=track, group=group, order=idx)
+        else:
+            # 增量模式仅在默认轨道完全不存在时补建，不覆盖管理员修改。
+            for track_bp in DEFAULT_TRACKS:
+                if not PermissionTrack.objects.filter(key=track_bp.key).exists():
+                    track = PermissionTrack.objects.create(
+                        key=track_bp.key,
+                        name=track_bp.name,
+                        name_key=track_bp.label_key,
+                        description=track_bp.description,
+                        builtin=True,
+                    )
+                    for idx, gkey in enumerate(track_bp.group_keys, start=1):
+                        group = group_by_key.get(gkey)
+                        if group is not None:
+                            PermissionTrackStep.objects.create(track=track, group=group, order=idx)
+
+        if managed_module_ids:
+            PermissionCode.objects.filter(module_id__in=managed_module_ids).exclude(
+                code__in=permission_by_code.keys()
+            ).delete()
+
+        # 同步内置 6 套资源角色模板（增量模式仅补建或同步 builtin 模板定义）
+        for rtpl in DEFAULT_RESOURCE_ROLE_TEMPLATES:
+            if apply_default_groups:
+                ResourceRoleTemplate.objects.update_or_create(
+                    key=rtpl.key,
+                    defaults={
+                        "name": rtpl.name,
+                        "name_key": rtpl.name_key,
+                        "description": rtpl.description,
+                        "scope_kind": rtpl.scope_kind,
+                        "permission_codes": list(rtpl.permission_codes),
+                        "implied_node_role_key": rtpl.implied_node_role_key,
+                        "include_plugin_role_hooks": True,
+                        "builtin": True,
+                    },
+                )
+            else:
+                ResourceRoleTemplate.objects.get_or_create(
+                    key=rtpl.key,
+                    defaults={
+                        "name": rtpl.name,
+                        "name_key": rtpl.name_key,
+                        "description": rtpl.description,
+                        "scope_kind": rtpl.scope_kind,
+                        "permission_codes": list(rtpl.permission_codes),
+                        "implied_node_role_key": rtpl.implied_node_role_key,
+                        "include_plugin_role_hooks": True,
+                        "builtin": True,
+                    },
+                )
+
+    def get_group(self, group_key: str) -> PermissionGroup:
+        normalized_key = str(group_key or "").strip()
+        if not normalized_key:
+            raise ValueError("权限组 key 不能为空")
+        group = PermissionGroup.objects.filter(key=normalized_key).first()
+        if group is None:
+            raise ValueError(f"权限组不存在: {normalized_key}")
+        return group
+
+    def assign_user_group(
+        self,
+        user,
+        group_key: str,
+        *,
+        contexts: Mapping[str, object] | None = None,
+        expires_at: datetime | None = None,
+    ) -> PermissionGroup:
+        if user is None or not user.pk:
+            raise ValueError("用户不存在，无法分配权限组")
+        group = self.get_group(group_key)
+        norm_ctx = canonicalize_contexts(contexts)
+        ctx_hash = compute_context_hash(norm_ctx)
+        from django.db import transaction as dj_transaction
+        from src.apps.permission_manager.models import UserPermissionRevision
+        from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
+
+        with dj_transaction.atomic():
+            _acquire_inheritance_graph_lock()
+            UserGroupMembership.objects.update_or_create(
+                user=user,
+                group=group,
+                context_hash=ctx_hash,
+                defaults={"contexts": norm_ctx, "expires_at": expires_at},
+            )
+            updated = UserPermissionRevision.objects.filter(user_id=user.id).update(revision=F("revision") + 1)
+            if updated == 0:
+                UserPermissionRevision.objects.get_or_create(user_id=user.id, defaults={"revision": 2})
+        return group

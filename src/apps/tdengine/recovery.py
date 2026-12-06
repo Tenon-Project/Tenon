@@ -1,0 +1,407 @@
+"""TDengine 降级表回迁。
+
+TDengine 恢复后，把降级期内写入主库的 6 族遥测数据按原时间戳重放回
+TDengine（同 ts 覆盖，幂等），成功后删除降级行。由调度任务
+``tdengine.recovery_migrate`` 周期调用，也可手工执行管理命令
+``migrate_fallback_to_tdengine``。
+
+未配置 TDengine 时（主库常驻模式）不执行回迁，数据保留策略由
+``tdengine.retention`` 任务按 ``TDENGINE_KEEP_DAYS`` 清理。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+from src.apps.tdengine import degradation, fallback
+from src.apps.tdengine.fallback import iter_batched
+from src.apps.tdengine.models import (
+    TelemetryAcceleratorProcess,
+    TelemetryAcceleratorUsage,
+    TelemetryCpuCoreUsage,
+    TelemetryNetworkUsage,
+    TelemetryNodeUsage,
+    TelemetryPluginMetric,
+)
+from src.apps.tdengine.query import TDengineQuery, _is_connection_failure
+from src.util.logger import Log
+
+# 每轮回迁每族行数上限：单轮有界，避免回迁拖垮调度线程或 TDengine。
+DEFAULT_BATCH_SIZE = 2000
+RECOVERY_JOB_TIMEOUT = 45
+
+
+@dataclass(frozen=True)
+class FamilyMigrationResult:
+    """一族数据的回迁结果。"""
+
+    family: str
+    read: int
+    written: int
+    failed: int
+
+
+def _family_models() -> dict:
+    """回迁族与模型的映射（顺序仅影响处理次序）。"""
+    from src.apps.tdengine.models import TelemetryNodeDiskHealth
+
+    return {
+        "node_usage": TelemetryNodeUsage,
+        "cpu_core": TelemetryCpuCoreUsage,
+        "network": TelemetryNetworkUsage,
+        "accelerator": TelemetryAcceleratorUsage,
+        "accelerator_process": TelemetryAcceleratorProcess,
+        "plugin_metric": TelemetryPluginMetric,
+        "disk_health": TelemetryNodeDiskHealth,
+    }
+
+
+async def _replay_node_usage_batch(rows) -> list[int]:
+    """按原 ts 重放整批节点遥测（含 cpu_core / network / accelerator）。
+
+    TDengine 的 ``write_node_usage_batch`` 不直接接受毫秒 ts，这里用
+    ``write_node_usage`` 等单族接口并附显式时间戳。同 ts 多族数据属于
+    同一采样时刻，逐行重放即可。
+
+    Returns:
+        list[int]: **成功回放的行 id**。必须按 id 精确删除，不能用
+        "成功条数"去切前缀——部分失败时前缀会错位，删掉失败行、留下
+        成功行，下一轮再回放一次已成功的行。
+    """
+    succeeded: list[int] = []
+    for row in rows:
+        ok = await TDengineQuery.write_node_usage(
+            node_uuid=row.node_uuid,
+            cpu_usage=row.cpu_usage,
+            memory_used=row.memory_used,
+            swap_used=row.swap_used,
+            disk_io_read=row.disk_io_read,
+            disk_io_write=row.disk_io_write,
+            loadavg_1m=row.loadavg_1m,
+            loadavg_5m=row.loadavg_5m,
+            loadavg_15m=row.loadavg_15m,
+            timestamp=_ms_to_datetime(row.ts),
+            allow_fallback=False,
+        )
+        if ok:
+            succeeded.append(row.id)
+    return succeeded
+
+
+async def _replay_cpu_core(rows) -> list[int]:
+    succeeded: list[int] = []
+    for row in rows:
+        ok = await TDengineQuery.write_cpu_core_usage(
+            node_uuid=row.node_uuid,
+            core_index=row.core_index,
+            usage=row.usage,
+            timestamp=_ms_to_datetime(row.ts),
+            allow_fallback=False,
+        )
+        if ok:
+            succeeded.append(row.id)
+    return succeeded
+
+
+async def _replay_network(rows) -> list[int]:
+    succeeded: list[int] = []
+    for row in rows:
+        ok = await TDengineQuery.write_network_usage(
+            node_uuid=row.node_uuid,
+            port_name=row.port_name,
+            bytes_sent=row.bytes_sent,
+            bytes_recv=row.bytes_recv,
+            timestamp=_ms_to_datetime(row.ts),
+            allow_fallback=False,
+        )
+        if ok:
+            succeeded.append(row.id)
+    return succeeded
+
+
+async def _replay_accelerator(rows) -> list[int]:
+    succeeded: list[int] = []
+    for row in rows:
+        ok = await TDengineQuery.write_node_usage_batch(
+            node_uuid=row.node_uuid,
+            cpu_usage=0,
+            memory_used=0,
+            swap_used=0,
+            disk_io_read=0,
+            disk_io_write=0,
+            loadavg_1m=0.0,
+            loadavg_5m=0.0,
+            loadavg_15m=0.0,
+            cpu_cores=[],
+            network_io={},
+            accelerators=[{
+                "id": row.accelerator_id,
+                "type": row.accelerator_type,
+                "vendor": row.vendor,
+                "name": row.name,
+                "index": row.device_index,
+                "usage": row.usage,
+                "memory": {
+                    "total": row.memory_total,
+                    "used": row.memory_used,
+                    "usage": row.memory_usage,
+                },
+                "temperature": row.temperature,
+                "power": row.power,
+            }],
+            timestamp=_ms_to_datetime(row.ts),
+            allow_fallback=False,
+            # 只回放 accelerator 族：TDengine 同 ts INSERT 覆盖整行，
+            # 用零值 usage 回放会把该时刻真实的 CPU/内存/负载写成 0。
+            write_usage_row=False,
+        )
+        if ok:
+            succeeded.append(row.id)
+    return succeeded
+
+
+async def _replay_accelerator_process(rows) -> list[int]:
+    """按 node_uuid 分组重放按进程加速器采样。
+
+    Returns:
+        list[int]: 成功回放的行 id（按批返回条数映射回该节点的原始行，
+        因为 TDengine 侧对同一 node 的批写入是按样本逐条处理的）。
+    """
+    grouped: dict[str, list] = {}
+    for row in rows:
+        grouped.setdefault(row.node_uuid, []).append(row)
+
+    succeeded: list[int] = []
+    for node_uuid, node_rows in grouped.items():
+        samples = [
+            {
+                "accelerator_id": row.accelerator_id,
+                "pid": row.pid,
+                "container_id": row.container_id,
+                "process_start_time_ns": row.process_start_time_ns,
+                "ts": row.ts,
+                "gpu_mem_used_bytes": row.gpu_mem_used_bytes,
+                "sm_util_pct": row.sm_util_pct,
+                "enc_util_pct": row.enc_util_pct,
+                "dec_util_pct": row.dec_util_pct,
+                "job_id_hint": row.job_id_hint,
+            }
+            for row in node_rows
+        ]
+        written = await TDengineQuery.write_accelerator_process_batch(
+            node_uuid, samples, allow_fallback=False,
+        )
+        # 批写入返回成功条数；只有整批成功才标记该节点的所有行为已回迁，
+        # 部分成功时保守保留全部（下一轮按 (node,ts,pid) 幂等覆盖）。
+        if written >= len(samples):
+            succeeded.extend(row.id for row in node_rows)
+    return succeeded
+
+
+async def _replay_plugin_metric(rows) -> list[int]:
+    """重放插件指标。
+
+    Returns:
+        list[int]: 成功回放的行 id。逐条判定（``write_plugin_metric`` 单条
+        返回 bool），避免按批计数错位。
+    """
+    succeeded: list[int] = []
+    for row in rows:
+        ok = await TDengineQuery.write_plugin_metric(
+            plugin_id=row.plugin_id,
+            project_id=row.project_id,
+            stream=row.stream,
+            entity_id=row.entity_id,
+            metric_name=row.metric_name,
+            sequence=row.sequence,
+            numeric_value=row.numeric_value,
+            source=row.source,
+            partition=row.partition,
+            timestamp_ms=row.ts,
+            allow_fallback=False,
+        )
+        if ok:
+            succeeded.append(row.id)
+    return succeeded
+
+
+async def _replay_disk_health(rows) -> list[int]:
+    """重放磁盘健康采样。
+
+    逐条判定成功：``write_disk_health_samples`` 返回整批 bool，按批计数会在
+    部分失败时错位删除。这里按设备逐条重放并附原时间戳。
+
+    Returns:
+        list[int]: 成功回放的行 id。
+    """
+    succeeded: list[int] = []
+    for row in rows:
+        ok = await TDengineQuery.write_disk_health_samples(
+            row.node_uuid,
+            [{
+                "device_fingerprint": row.device_fingerprint,
+                "temperature_c": row.temperature_c,
+                "wear_level_percent": row.wear_level_percent,
+                "power_on_hours": row.power_on_hours,
+                "reallocated_sectors": row.reallocated_sectors,
+                "status_code": row.status_code,
+            }],
+            _ms_to_datetime(row.ts),
+            allow_fallback=False,
+        )
+        if ok:
+            succeeded.append(row.id)
+    return succeeded
+
+
+_REPLAYERS = {
+    "node_usage": _replay_node_usage_batch,
+    "cpu_core": _replay_cpu_core,
+    "network": _replay_network,
+    "accelerator": _replay_accelerator,
+    "accelerator_process": _replay_accelerator_process,
+    "plugin_metric": _replay_plugin_metric,
+    "disk_health": _replay_disk_health,
+}
+
+
+def _ms_to_datetime(ms: int):
+    """毫秒时间戳转 aware datetime（UTC），供写入接口附显式时间。"""
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc)
+
+
+async def _replay_rows_individually(family: str, chunk) -> set[int]:
+    """整批回迁失败后逐行重放，隔离单条坏数据。
+
+    一批里只要有一行无法回迁（典型是非 UUID 的 ``node_uuid``）就会让整批抛错；
+    若直接跳过整批，同批合法行会永久滞留在降级表。这里逐行重试，只把真正
+    写不进 TDengine 的行留在表里等下一轮。
+
+    Args:
+        family: 遥测族标识。
+        chunk: 该批降级行。
+
+    Returns:
+        成功回迁（可安全删除）的主键集合。
+    """
+    succeeded: set[int] = set()
+    replayer = _REPLAYERS[family]
+    for row in chunk:
+        try:
+            replayed = set(await replayer([row]))
+        except Exception as exc:
+            Log.warning(f"TDengine 回迁 {family} 单行失败（保留该行） pk={row.pk}: {exc}")
+            continue
+        if row.pk in replayed:
+            succeeded.add(row.pk)
+    return succeeded
+
+
+async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool = False) -> list[FamilyMigrationResult]:
+    """回迁全部族的待回迁行；返回各族结果。
+
+    任一回放失败（TDengine 再次不可用）时该行保持未标记，下轮重试；已成功
+    行按 **id 精确删除**，避免降级表无限增长。
+
+    注意：不能用"成功条数"去切 ``rows[:written]`` 当删除列表——部分失败时
+    前缀会错位，把失败的 pending 行删掉（永久丢数据）、却把成功的行留在
+    表里（下轮重复回放）。
+
+    Args:
+        batch_size: 每族每轮处理的行数上限。
+        dry_run: 只统计不写入。
+
+    Returns:
+        list[FamilyMigrationResult]: 每族的读取/写入/失败条数。
+    """
+    from asgiref.sync import sync_to_async
+
+    if not degradation.is_tdengine_enabled():
+        return []
+    results: list[FamilyMigrationResult] = []
+    connection_lost = False
+    for family, model in _family_models().items():
+        rows = await sync_to_async(lambda m=model: list(fallback.pending_batch(m, batch_size)))()
+        if not rows:
+            continue
+        if dry_run:
+            results.append(FamilyMigrationResult(family, len(rows), 0, 0))
+            continue
+        if connection_lost:
+            results.append(FamilyMigrationResult(family, len(rows), 0, len(rows)))
+            continue
+        written = 0
+        for chunk in iter_batched(rows, 50):
+            try:
+                succeeded = set(await _REPLAYERS[family](chunk))
+            except Exception as exc:
+                Log.warning(f"TDengine 回迁 {family} 失败（保留降级行下轮重试）: {exc}")
+                if _is_connection_failure(exc):
+                    degradation.mark_degraded(f"TDengine 回迁连接中断: {exc}")
+                    connection_lost = True
+                    break
+                # 整批失败时逐行重放：单条坏数据不得阻塞同批其他合法行的回迁，
+                # 否则一批里只要有一行非法就永远迁不走（实测一条脏 node_uuid
+                # 让后续合法行连续多轮被判失败）。
+                succeeded = await _replay_rows_individually(family, chunk)
+                if not succeeded:
+                    continue
+            written += await sync_to_async(fallback.delete_migrated)(model, [row for row in chunk if row.pk in succeeded])
+        results.append(
+            FamilyMigrationResult(family, len(rows), written, len(rows) - written),
+        )
+    return results
+
+
+async def recover_batch(batch_size: int = DEFAULT_BATCH_SIZE) -> list[FamilyMigrationResult] | None:
+    """在同一调度锁租期内完成探测和一轮回迁。"""
+    from src.apps.tdengine.client import tdengine_client
+
+    async with asyncio.timeout(RECOVERY_JOB_TIMEOUT):
+        if degradation.current_mode().degraded:
+            if not await tdengine_client.health_check():
+                degradation.refresh_degraded_ttl()
+                return None
+            degradation.mark_ok()
+        return await migrate_pending(batch_size)
+
+
+def run_recovery_job() -> dict:
+    """调度任务入口：探测恢复并执行有界回迁。"""
+    if not degradation.is_tdengine_enabled():
+        return {"status": "unconfigured"}
+    try:
+        results = asyncio.run(recover_batch())
+    except Exception as exc:
+        Log.warning(f"TDengine 回迁任务失败: {exc}")
+        return {"status": "error", "error": str(exc)}
+    if results is None:
+        return {"status": "degraded"}
+    return {
+        "status": "partial" if any(result.failed for result in results) else "ok",
+        "migrated": {r.family: r.written for r in results},
+        "failed": {r.family: r.failed for r in results if r.failed},
+    }
+
+
+def run_retention_job() -> dict:
+    """保留期清理任务：仅未配置 TDengine（主库常驻）时清理降级表。"""
+    from src.apps.tdengine.config import get_tdengine_config
+
+    if degradation.is_tdengine_enabled():
+        return {"status": "skipped"}
+    keep_days = int(get_tdengine_config().get("keep_days") or 180)
+    deleted = 0
+    for model in _family_models().values():
+        deleted += fallback.purge_older_than(model, keep_days)
+    return {"status": "ok", "deleted": deleted}
+
+
+def _retention_keep_days() -> int:
+    """读取保留天数（独立函数便于测试替换配置来源）。"""
+    from src.apps.tdengine.config import get_tdengine_config
+
+    return int(get_tdengine_config().get("keep_days") or 180)

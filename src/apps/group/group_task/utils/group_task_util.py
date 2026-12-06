@@ -1,0 +1,239 @@
+import re
+import uuid
+from datetime import datetime
+from uuid import UUID
+
+from asgiref.sync import async_to_sync
+from django.db.models import QuerySet
+from django.utils import timezone
+
+from src.apps.group.group_task.models import GroupTask_Cycle, GroupTask
+from src.apps.group.manager.models import Node_Group
+from src.apps.group.manager.services.group_resolver import group_resolver
+from src.apps.group.manager.utils.groupUtil import send_event_to_selection
+
+day_mapping = {
+    1: 'monday',
+    2: 'tuesday',
+    3: 'wednesday',
+    4: 'thursday',
+    5: 'friday',
+    6: 'saturday',
+    7: 'sunday',
+}
+
+
+def createCycle(cycle: dict, g_task):
+    """
+    创建周期对象
+    """
+    if not cycle:
+        return GroupTask_Cycle()
+
+    cycle_obj = GroupTask_Cycle()
+    cycle_obj.time = cycle.get('time', '00:00') if cycle.get('time') != '' else '00:00'
+    cycle_obj.group_task = g_task
+    weeks = cycle.get('week', [])
+    cycle_obj.monday = 1 in weeks
+    cycle_obj.tuesday = 2 in weeks
+    cycle_obj.wednesday = 3 in weeks
+    cycle_obj.thursday = 4 in weeks
+    cycle_obj.friday = 5 in weeks
+    cycle_obj.saturday = 6 in weeks
+    cycle_obj.sunday = 7 in weeks
+    return cycle_obj
+
+
+def str_time_to_second(str_time: str) -> int:
+    time_obj = datetime.strptime(str_time, "%H:%M")
+
+    time_only = time_obj.time()
+
+    total_seconds = time_only.hour * 3600 + time_only.minute * 60
+    return total_seconds
+
+
+async def getCycle(uuids) -> dict:
+    """
+    根据 集群任务ID获取 任务周期对象
+    """
+    cycle_obj: GroupTask_Cycle = await GroupTask_Cycle.objects.filter(group_task__uuid=uuids).afirst()
+    if not cycle_obj:
+        return {}
+    week = []
+    if cycle_obj.monday:
+        week.append(1)
+    if cycle_obj.tuesday:
+        week.append(2)
+    if cycle_obj.wednesday:
+        week.append(3)
+    if cycle_obj.thursday:
+        week.append(4)
+    if cycle_obj.friday:
+        week.append(5)
+    if cycle_obj.saturday:
+        week.append(6)
+    if cycle_obj.sunday:
+        week.append(7)
+    return {
+        'time': cycle_obj.time.strftime('%H:%M'),
+        'week': week
+    }
+
+
+async def by_type_get_exec_time(task: GroupTask):
+    """
+    根据 任务类型 获取执行时间
+    """
+
+    if task.exec_type == 'cycle':
+        cycle = await getCycle(task.uuid)
+        str_exec_time = cycle.get('time')
+        return str_time_to_second(str_exec_time)
+    if task.exec_type == 'interval':
+        return task.interval
+    if task.exec_type == 'date-time':
+        return task.that_time.timestamp()
+    return None
+
+
+async def get_the_task_of_node(task: GroupTask = None):
+    """
+    封装 节点 需要的 集群任务数据
+    """
+    exec_time = await by_type_get_exec_time(task)
+    weeks = []
+    if task.exec_type == 'cycle':
+        weeks = (await getCycle(task.uuid)).get('week', [])
+    return {
+        'name': task.name,
+        'uuid': str(task.uuid),
+        'type': task.exec_type,
+        'exec_path': task.exec_path,
+        'time': exec_time,
+        'exec_count': task.exec_count,
+        'shell': task.command,
+        'week': weeks,
+    }
+
+
+def handle_change_task(t, task_uuid: UUID = None, group=None, task: GroupTask = None, user=None):
+    """
+    任务变更时向所有节点发送变更事件
+    add -> 需要 任务实例 任务所在组
+    remove -> 需要 任务uuid 所在组
+    reload -> 需要 任务uuid 所在组
+    """
+    data: dict[str, str | dict]
+    if task and t != 'remove' and task_should_not_push(task):
+        return
+    if t == 'add':
+        group: Node_Group = task.node_group
+        data = {
+            'action': t,
+            'data': async_to_sync(get_the_task_of_node)(task=task)
+        }
+        group_task_change(group, data, user=user)
+        return
+    elif t == 'remove':
+        data = {
+            'action': t,
+            'data': str(task_uuid)
+        }
+        group_task_change(group, data, user=user)
+    elif t == 'reload':
+        data = {
+            'action': t,
+            'data': async_to_sync(get_the_task_of_node)(task=task)
+        }
+        group_task_change(group, data, user=user)
+
+
+def group_task_change(group: Node_Group, data, user=None):
+    selection = group_resolver.resolve(group, user=user or group.leader)
+    send_event_to_selection(selection, event='group_task_change', data=data)
+
+
+def task_should_not_push(task: GroupTask) -> bool:
+    """
+    判断任务是否不需要推送
+    """
+    if not task.enable:
+        return True
+    if task.exec_type == 'date-time':
+        return task.that_time < timezone.now()
+    if task.exec_count is not None:
+        return int(task.exec_count) <= 0
+
+    return False
+
+
+def by_key_get_uuid(key: str) -> UUID:
+    """
+    根据 特定 key 获取 uuid 非随机
+    使用 uuid5 基于命名空间生成确定性 UUID，替代不安全的 MD5 直接转换。
+    """
+    NAMESPACE = UUID('6ba7b810-9dad-11d1-80b4-00c04fd430c8')  # uuid.NAMESPACE_DNS
+    return uuid.uuid5(NAMESPACE, key)
+
+
+def write_file(file_path, content):
+    with open(file_path, 'a+', encoding='utf-8') as file:
+        file.write(content)
+
+
+def command_legal(command: str, command_list: list[str]):
+    """检查命令是否命中给定规则列表。
+
+    列表中的每一项既按正则匹配，也按子串匹配。配置项由管理员在系统设置中
+    逐行维护，可能出现语法错误的正则，此时该条规则降级为仅做子串匹配，
+    避免一次配置失误让所有命令校验请求返回 500。
+
+    Args:
+        command: 待校验的命令文本。
+        command_list: 规则列表，每项为一条正则兼子串模式。
+
+    Returns:
+        bool: 未命中任何规则返回 True，命中返回 False。
+    """
+    for c in command_list:
+        if not c:
+            continue
+        try:
+            if re.match(c, command):
+                return False
+        except re.error:
+            # 非法正则：跳过正则匹配，继续走下面的子串匹配。
+            continue
+    for c in command_list:
+        if not c:
+            continue
+        if c in command:
+            return False
+    return True
+
+
+def is_uuid(uuid_str: str):
+    try:
+        uuid.UUID(uuid_str)
+        return True
+    except ValueError:
+        return False
+
+
+def filter_page_result(
+        r_l: QuerySet[GroupTask],
+        enable: bool | None = None,
+        exec_type: str | None = None,
+        node_group: int = None
+):
+    """
+    过滤结果
+    """
+    if enable is not None:
+        r_l = r_l.filter(enable=enable)
+    if exec_type:
+        r_l = r_l.filter(exec_type=exec_type)
+    if node_group:
+        r_l = r_l.filter(node_group__id=node_group)
+    return r_l

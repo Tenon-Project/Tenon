@@ -1,0 +1,249 @@
+import re
+from urllib.parse import quote, urlsplit
+
+import requests
+
+from src.apps.container_image.utils.registry_storage import registry_blob_object
+from src.apps.core.validation.network_rules import (
+    SSRFBlockedError,
+    assert_outbound_host,
+    assert_outbound_url,
+)
+from src.util.s3Utils import file_exists_in_s3, upload_stream_to_s3
+
+
+MANIFEST_ACCEPT = ", ".join([
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+])
+
+REFERENCE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,511}$")
+
+
+class RegistryImportError(RuntimeError):
+    def __init__(self, message: str, msg_key: str = "api.containerImage.importFailed", msg_params: dict | None = None):
+        super().__init__(message)
+        self.msg_key = msg_key
+        self.msg_params = msg_params or {}
+
+
+def parse_image_reference(reference: str) -> dict:
+    reference = (reference or "").strip()
+    if not reference or "://" in reference or not REFERENCE_RE.match(reference):
+        raise RegistryImportError("镜像引用格式不正确", "api.containerImage.sourceReferenceInvalid")
+
+    digest = ""
+    if "@" in reference:
+        reference, digest = reference.rsplit("@", 1)
+
+    tag = "latest"
+    last_slash = reference.rfind("/")
+    last_colon = reference.rfind(":")
+    if last_colon > last_slash:
+        tag = reference[last_colon + 1:]
+        reference = reference[:last_colon]
+
+    parts = reference.split("/")
+    first = parts[0]
+    if "." in first or ":" in first or first == "localhost":
+        registry = first
+        repository = "/".join(parts[1:])
+    else:
+        registry = "registry-1.docker.io"
+        repository = reference
+
+    if registry in ("docker.io", "index.docker.io"):
+        registry = "registry-1.docker.io"
+    if registry == "registry-1.docker.io" and "/" not in repository:
+        repository = f"library/{repository}"
+
+    if not repository:
+        raise RegistryImportError("镜像仓库不能为空", "api.containerImage.sourceRepositoryRequired")
+
+    try:
+        assert_outbound_host(registry.split(":")[0])
+    except SSRFBlockedError as exc:
+        raise RegistryImportError(str(exc), "api.containerImage.sourceReferenceInvalid") from exc
+
+    return {
+        "registry": registry,
+        "repository": repository,
+        "tag": tag,
+        "digest": digest,
+        "reference": digest or tag,
+    }
+
+
+def _parse_www_authenticate(header: str) -> dict:
+    if not header:
+        return {}
+    scheme, _, params = header.partition(" ")
+    parsed = {"scheme": scheme}
+    current = []
+    in_quote = False
+    pairs = []
+    for char in params:
+        if char == '"':
+            in_quote = not in_quote
+        if char == "," and not in_quote:
+            pairs.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    if current:
+        pairs.append("".join(current).strip())
+    for pair in pairs:
+        key, _, value = pair.partition("=")
+        if key:
+            parsed[key.strip()] = value.strip().strip('"')
+    return parsed
+
+
+class PublicRegistryClient:
+    """Docker Registry v2 API 客户端，支持匿名和认证访问。
+
+    当提供 username/password 时，在 Bearer token 认证流程中携带 Basic Auth，
+    使 Docker Hub 等仓库的认证拉取生效（提升速率限制、访问私有仓库）。
+    """
+
+    def __init__(self, registry: str, repository: str, *, username: str = "", password: str = ""):
+        self.registry = registry
+        self.repository = repository
+        self.base_url = f"https://{registry}"
+        self.session = requests.Session()
+        self.token = None
+        self.username = username
+        self.password = password
+
+    def clone(self):
+        client = PublicRegistryClient(self.registry, self.repository, username=self.username, password=self.password)
+        client.token = self.token
+        return client
+
+    def _headers(self, accept: str | None = None) -> dict:
+        headers = {}
+        if accept:
+            headers["Accept"] = accept
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
+    def _request(self, method: str, path: str, *, accept: str | None = None, stream: bool = False):
+        """向公网镜像仓库发起 HTTP 请求（禁用自动重定向，手动校验重定向目标）。
+
+        :param method: HTTP 方法
+        :param path: 请求路径
+        :param accept: Accept 头
+        :param stream: 是否以流方式读取响应
+        :return: HTTP 响应对象
+        :raises RegistryImportError: 请求失败或重定向目标不安全时抛出
+        """
+        url = f"{self.base_url}{path}"
+        response = self.session.request(
+            method,
+            url,
+            headers=self._headers(accept),
+            stream=stream,
+            timeout=(10, 120),
+            allow_redirects=False,
+        )
+        if response.status_code == 401:
+            self._authorize(response.headers.get("WWW-Authenticate", ""))
+            response.close()
+            response = self.session.request(
+                method,
+                url,
+                headers=self._headers(accept),
+                stream=stream,
+                timeout=(10, 120),
+                allow_redirects=False,
+            )
+        if 300 <= response.status_code < 400 and "Location" in response.headers:
+            redirect_url = response.headers["Location"]
+            try:
+                assert_outbound_url(redirect_url)
+            except SSRFBlockedError:
+                raise RegistryImportError("重定向目标地址不安全", "api.containerImage.redirectBlocked")
+        if response.status_code >= 400:
+            body = response.text[:200] if not stream else ""
+            response.close()
+            raise RegistryImportError(
+                f"公网镜像仓库请求失败: {response.status_code} {body}",
+                "api.containerImage.publicRegistryRequestFailed",
+                {"status": response.status_code, "detail": body},
+            )
+        return response
+
+    def _authorize(self, header: str):
+        """处理公网镜像仓库的 Bearer Token 鉴权流程。
+
+        当配置了 username/password 时，在请求 token 时携带 Basic Auth，
+        使 Docker Hub 等仓库的认证拉取生效。
+
+        :param header: WWW-Authenticate 响应头
+        :raises RegistryImportError: 鉴权信息不完整或 realm 地址不安全时抛出
+        """
+        challenge = _parse_www_authenticate(header)
+        realm = challenge.get("realm")
+        if not realm:
+            raise RegistryImportError("公网镜像仓库鉴权信息不完整", "api.containerImage.publicRegistryAuthInvalid")
+        try:
+            assert_outbound_url(realm)
+        except SSRFBlockedError as exc:
+            raise RegistryImportError(f"鉴权 realm 地址不安全: {exc}", "api.containerImage.authRealmBlocked") from exc
+        params = {
+            "service": challenge.get("service", ""),
+            "scope": challenge.get("scope") or f"repository:{self.repository}:pull",
+        }
+        auth = (self.username, self.password) if self.username and self.password else None
+        response = self.session.get(realm, params={k: v for k, v in params.items() if v}, auth=auth, timeout=(10, 60))
+        if response.status_code >= 400:
+            raise RegistryImportError(
+                f"公网镜像仓库Token获取失败: {response.status_code}",
+                "api.containerImage.publicRegistryTokenFailed",
+                {"status": response.status_code},
+            )
+        data = response.json()
+        self.token = data.get("token") or data.get("access_token")
+        if not self.token:
+            raise RegistryImportError("公网镜像仓库Token为空", "api.containerImage.publicRegistryTokenEmpty")
+
+    def get_manifest(self, reference: str) -> tuple[bytes, str, str]:
+        path = f"/v2/{quote(self.repository, safe='/')}/manifests/{quote(reference, safe=':@')}"
+        response = self._request("GET", path, accept=MANIFEST_ACCEPT)
+        data = response.content
+        media_type = response.headers.get("Content-Type", "").split(";")[0]
+        digest = response.headers.get("Docker-Content-Digest", "")
+        response.close()
+        return data, media_type, digest
+
+    def copy_blob_to_s3(self, digest: str) -> tuple[str, int]:
+        object_name = registry_blob_object(digest)
+        if file_exists_in_s3(object_name):
+            return object_name, -1
+        path = f"/v2/{quote(self.repository, safe='/')}/blobs/{quote(digest, safe=':')}"
+        response = self._request("GET", path, stream=True)
+        length = int(response.headers.get("Content-Length") or -1)
+        content_type = response.headers.get("Content-Type") or "application/octet-stream"
+        raw = response.raw
+        raw.decode_content = True
+        ok = upload_stream_to_s3(raw, object_name, length=length, content_type=content_type)
+        response.close()
+        if not ok:
+            raise RegistryImportError(
+                f"Blob写入S3存储失败: {digest}",
+                "api.containerImage.publicRegistryBlobSaveFailed",
+                {"digest": digest},
+            )
+        return object_name, max(length, 0)
+
+
+def default_target_from_source(reference: str) -> tuple[str, str]:
+    parsed = parse_image_reference(reference)
+    repository = parsed["repository"]
+    if parsed["registry"] != "registry-1.docker.io":
+        host = urlsplit(f"//{parsed['registry']}").netloc.replace(":", "_")
+        repository = f"{host}/{repository}"
+    return repository, parsed["tag"]

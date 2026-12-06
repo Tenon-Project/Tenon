@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from rest_framework import serializers
+
+from src.util.response_serializers import PaginationDataSerializer, PassthroughRepresentationMixin, response_serializer
+
+
+class StrictSerializer(serializers.Serializer):
+    """节点远程安装接口拒绝未知字段，避免高危参数被静默忽略。"""
+
+    def to_internal_value(self, data):
+        if isinstance(data, Mapping):
+            unknown = sorted(set(data.keys()) - set(self.fields.keys()))
+            if unknown:
+                raise serializers.ValidationError({key: "未知字段" for key in unknown})
+        return super().to_internal_value(data)
+
+
+class NodeInstallSshSerializer(StrictSerializer):
+    host = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="SSH 主机")
+    port = serializers.IntegerField(required=False, default=22, min_value=1, max_value=65535, help_text="SSH 端口")
+    username = serializers.CharField(required=False, allow_blank=False, default="root", max_length=128, help_text="SSH 用户名")
+    auth_method = serializers.CharField(required=True, allow_blank=False, help_text="认证方式: password/private_key")
+    password = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 密码")
+    private_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 私钥")
+    passphrase = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 私钥口令")
+    host_key_sha256 = serializers.CharField(required=False, allow_blank=True, default="", help_text="已固定的主机公钥指纹")
+
+    def validate_auth_method(self, value):
+        text = str(value or "").strip()
+        if text not in {"password", "private_key", "1", "2"}:
+            raise serializers.ValidationError("不支持的 SSH 认证方式")
+        return text
+
+
+class NodeInstallStartSerializer(StrictSerializer):
+    action = serializers.CharField(required=False, allow_blank=True, default="install", help_text="安装动作")
+    code = serializers.CharField(required=True, allow_blank=False, help_text="OTP 验证码")
+    ssh = NodeInstallSshSerializer(required=False, allow_null=True, help_text="SSH 凭据")
+    allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
+    use_saved_credential = serializers.BooleanField(required=False, default=False, help_text="是否使用已保存 SSH 凭据")
+    enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
+    python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
+
+    def validate_action(self, value):
+        text = str(value or "install").strip()
+        if text not in {"install", "reinstall", "uninstall", "1", "2", "3"}:
+            raise serializers.ValidationError("不支持的安装动作")
+        return text
+
+    def validate(self, attrs):
+        if not attrs.get("use_saved_credential") and not attrs.get("ssh"):
+            raise serializers.ValidationError({"ssh": "SSH 凭据不能为空"})
+        return attrs
+
+
+class NodeInstallCancelSerializer(StrictSerializer):
+    task_id = serializers.CharField(required=True, allow_blank=False, help_text="安装任务 ID")
+
+
+class NodeInstallTaskListQuerySerializer(StrictSerializer):
+    page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="页码")
+    pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100, help_text="每页数量")
+
+
+class NodeInstallCredentialDeleteSerializer(StrictSerializer):
+    code = serializers.CharField(required=True, allow_blank=False, help_text="OTP 验证码")
+
+
+class NodeBatchInstallNodeSerializer(StrictSerializer):
+    node_name = serializers.CharField(required=True, allow_blank=False, max_length=100, help_text="节点名称")
+    description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述")
+    node_tags = serializers.ListField(child=serializers.CharField(), required=False, allow_empty=True, default=list, help_text="节点标签")
+    node_group = serializers.IntegerField(required=False, allow_null=True, help_text="节点组 ID")
+    node_auth_restrictions = serializers.DictField(required=False, allow_empty=True, default=dict, help_text="节点认证限制")
+    ssh = NodeInstallSshSerializer(required=True, help_text="SSH 凭据")
+    allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
+    enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
+
+
+class NodeBatchInstallSerializer(StrictSerializer):
+    code = serializers.CharField(required=True, allow_blank=False, help_text="OTP 验证码")
+    nodes = NodeBatchInstallNodeSerializer(many=True, allow_empty=False, help_text="批量安装节点")
+    python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
+
+
+class NodeInstallTaskLogDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    sequence = serializers.IntegerField(required=False)
+    step = serializers.CharField(required=False, allow_blank=True)
+    level = serializers.CharField(required=False, allow_blank=True)
+    message = serializers.CharField(required=False, allow_blank=True)
+    progress_current = serializers.IntegerField(required=False)
+    progress_total = serializers.IntegerField(required=False)
+    created_at = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+class NodeInstallTaskDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    task_id = serializers.CharField(required=False, allow_blank=True)
+    node_uuid = serializers.CharField(required=False, allow_blank=True)
+    node_name = serializers.CharField(required=False, allow_blank=True)
+    action = serializers.IntegerField(required=False)
+    status = serializers.IntegerField(required=False)
+    status_label = serializers.CharField(required=False, allow_blank=True)
+    allow_unknown_host = serializers.BooleanField(required=False)
+    use_saved_credential = serializers.BooleanField(required=False)
+    enable_docker = serializers.BooleanField(required=False)
+    target_host = serializers.CharField(required=False, allow_blank=True)
+    target_arch = serializers.CharField(required=False, allow_blank=True)
+    target_os = serializers.CharField(required=False, allow_blank=True)
+    error_message = serializers.CharField(required=False, allow_blank=True)
+    worker_task_id = serializers.CharField(required=False, allow_blank=True)
+    started_at = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    finished_at = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    created_at = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    progress = serializers.DictField(required=False)
+    log = NodeInstallTaskLogDataSerializer(required=False, allow_null=True)
+    logs = NodeInstallTaskLogDataSerializer(many=True, required=False)
+
+
+class NodeInstallTaskListDataSerializer(PaginationDataSerializer):
+    list = NodeInstallTaskDataSerializer(many=True, help_text="节点安装任务列表")
+
+
+class NodeInstallStartDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    task_id = serializers.CharField(required=False, allow_blank=True)
+    sse_path = serializers.CharField(required=False, allow_blank=True)
+    sse_purpose = serializers.CharField(required=False, allow_blank=True)
+
+
+class NodeInstallCredentialDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    exists = serializers.BooleanField(required=False)
+    host = serializers.CharField(required=False, allow_blank=True)
+    port = serializers.IntegerField(required=False)
+    username = serializers.CharField(required=False, allow_blank=True)
+    auth_method = serializers.IntegerField(required=False)
+    host_key_sha256 = serializers.CharField(required=False, allow_blank=True)
+    updated_at = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+class NodeBatchInstallResultSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    node_name = serializers.CharField(required=False, allow_blank=True)
+    node_uuid = serializers.CharField(required=False, allow_blank=True)
+    task_id = serializers.CharField(required=False, allow_blank=True)
+    status = serializers.CharField(required=False, allow_blank=True)
+    error = serializers.CharField(required=False, allow_blank=True)
+
+
+class NodeBatchInstallDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    batch_id = serializers.CharField(required=False, allow_blank=True)
+    tasks = NodeBatchInstallResultSerializer(many=True, required=False)
+
+
+NodeInstallStartResponseSerializer = response_serializer("NodeInstallStartResponseSerializer", NodeInstallStartDataSerializer)
+NodeInstallTaskListResponseSerializer = response_serializer("NodeInstallTaskListResponseSerializer", NodeInstallTaskListDataSerializer)
+NodeInstallTaskResponseSerializer = response_serializer("NodeInstallTaskResponseSerializer", NodeInstallTaskDataSerializer)
+NodeInstallCredentialResponseSerializer = response_serializer("NodeInstallCredentialResponseSerializer", NodeInstallCredentialDataSerializer)
+NodeBatchInstallResponseSerializer = response_serializer("NodeBatchInstallResponseSerializer", NodeBatchInstallDataSerializer)
+NodeInstallMessageResponseSerializer = response_serializer("NodeInstallMessageResponseSerializer")

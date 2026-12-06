@@ -1,0 +1,186 @@
+id: duty_records
+group: ops
+name: 值班记录
+version: 1.0.0
+author: Tenon
+description: 值班签到和按月值班日历插件
+api_version: 2
+sdk_version: ^3.0
+icon: mdi-calendar-check-outline
+test_placement: plugin_only
+permissions:
+- permission: api.route
+  purpose:
+    zh-CN: 注册值班记录插件 API
+    en: Register duty record plugin APIs
+  effect:
+    zh-CN: 管理端可通过插件路由访问签到、任务列表和值班日历
+    en: Admin UI can access check-in
+    list: null
+    and calendar routes: null
+- permission: permission.define
+  purpose:
+    zh-CN: 定义值班记录插件用户权限
+    en: Define duty record permissions
+  effect:
+    zh-CN: 权限组中会出现查看和代签权限
+    en: User groups can contain view and delegation permissions
+- permission: frontend.dashboard
+  purpose:
+    zh-CN: 在主界面注册值班签到模块
+    en: Register duty dashboard
+  effect:
+    zh-CN: 主界面展示今日值班模块
+    en: Dashboard shows today's duty widget
+- permission: frontend.page
+  purpose:
+    zh-CN: 在侧边栏注册值班记录入口
+    en: Register duty page
+  effect:
+    zh-CN: 插件启用后显示值班记录菜单
+    en: Duty menu appears after enablement
+permission_items:
+- permission: view
+  translate: 管理值班记录
+  description:
+    zh-CN: 允许用户查看和值班签到
+    en: View Duty Records
+    ja: 当直記録の閲覧
+    zh-TW: 檢視值班記錄
+  risk_level: read
+  label:
+    zh-CN: 管理值班记录
+    en: View Duty Records
+    ja: 当直記録の閲覧
+    zh-TW: 檢視值班記錄
+- permission: manage
+  translate: 代签值班记录
+  description:
+    zh-CN: 允许用户为其他用户补签或代签记录
+    en: Manage Duty Records
+    ja: 当直記録の代理管理
+    zh-TW: 代簽與管理值班記錄
+  risk_level: admin
+  label:
+    zh-CN: 代签值班记录
+    en: Manage Duty Records
+    ja: 当直記録の代理管理
+    zh-TW: 代簽與管理值班記錄
+system_services:
+  users:
+  - operation: profile.read
+    purpose:
+      zh-CN: 读取当前最终用户身份
+      en: Read the final user's identity
+  - operation: summaries.read
+    purpose:
+      zh-CN: 显示当前用户可见的值班用户摘要
+      en: Display visible duty-user summaries
+  - operation: visible.list
+    purpose:
+      zh-CN: 列出当前用户可见的用户
+      en: List users visible to the final user
+  - operation: permissions.check
+    purpose:
+      zh-CN: 校验当前用户代签权限
+      en: Check the final user's delegation permission
+database_models:
+- name: Record
+  table: records
+  fields:
+    init_user_id:
+      type: int
+      'null': true
+      index: true
+    target_user_id:
+      type: int
+      'null': true
+      index: true
+    start_time:
+      type: datetime
+      index: true
+    need_end_time:
+      type: datetime
+      'null': true
+    end_time:
+      type: datetime
+      'null': true
+      index: true
+    status:
+      type: int
+      index: true
+    type:
+      type: int
+      index: true
+    description:
+      type: str
+      max_length: 512
+    result:
+      type: str
+      max_length: 4096
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+  indexes:
+  - fields:
+    - type
+    - target_user_id
+    - start_time
+    name: duty_records_lookup_idx
+  - fields:
+    - status
+    - type
+    - start_time
+    - end_time
+    name: duty_records_duty_idx
+  access:
+    operations:
+    - list
+    - create
+    readable_fields:
+    - id
+    - init_user_id
+    - target_user_id
+    - start_time
+    - need_end_time
+    - end_time
+    - status
+    - type
+    - description
+    - result
+    writable_fields:
+    - init_user_id
+    - target_user_id
+    - start_time
+    - need_end_time
+    - end_time
+    - status
+    - type
+    - description
+    - result
+    filters:
+      target_user_id:
+      - eq
+      start_time:
+      - gte
+      - lte
+      end_time:
+      - gte
+      - lte
+      status:
+      - eq
+      type:
+      - eq
+    ordering:
+    - id
+    - start_time
+    max_page_size: 100
+    scope:
+      kind: plugin
+    concurrency:
+      idempotency_field: idempotency_key
+  relations: []

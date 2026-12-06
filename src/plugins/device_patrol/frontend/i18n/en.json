@@ -1,0 +1,9 @@
+{
+  "plugin": {
+    "device_patrol": {
+      "menu": {
+        "title": "Device Patrol"
+      }
+    }
+  }
+}

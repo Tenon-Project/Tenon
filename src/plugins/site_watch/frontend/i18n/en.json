@@ -1,0 +1,69 @@
+{
+  "api": {
+    "plugin": {
+      "site_watch": {
+        "siteNotFound": "Site not found",
+        "endpointNotFound": "Check not found",
+        "updated": "Updated",
+        "deleted": "Deleted"
+      }
+    }
+  },
+  "plugin": {
+    "site_watch": {
+      "title": "Site Monitor",
+      "subtitle": "Site uptime and certificate checks",
+      "name": "Site Watch",
+      "menu": {
+        "title": "Site Watch"
+      },
+      "sites": "Sites",
+      "endpoints": "Checks",
+      "status": {
+        "up": "Up",
+        "down": "Down",
+        "pending": "Pending",
+        "maintenance": "Maintenance"
+      },
+      "kind": {
+        "http": "HTTP",
+        "tcp": "TCP",
+        "ping": "Ping",
+        "dns": "DNS",
+        "tls": "SSL Certificate"
+      },
+      "field": {
+        "name": "Name",
+        "domain": "Domain",
+        "description": "Notes",
+        "path": "Path",
+        "probeKind": "Check type",
+        "heartbeatInterval": "Interval (s)",
+        "timeoutSeconds": "Timeout (s)",
+        "expectedStatus": "Expected status",
+        "keyword": "Keyword",
+        "tcpPort": "Port",
+        "latency": "Latency",
+        "lastCheckedAt": "Last checked",
+        "certExpiryDays": "Expiry alert (days)",
+        "failureThreshold": "Alert after failures"
+      },
+      "action": {
+        "createSite": "New site",
+        "createEndpoint": "Add check",
+        "edit": "Edit",
+        "delete": "Delete",
+        "refresh": "Refresh"
+      },
+      "empty": {
+        "sites": "No sites yet",
+        "endpoints": "No checks yet",
+        "sitesHint": "Add a site to start monitoring"
+      },
+      "confirm": {
+        "deleteSite": "Delete site \"{name}\" and all of its checks?",
+        "deleteEndpoint": "Delete check \"{name}\"?"
+      }
+    }
+  }
+}

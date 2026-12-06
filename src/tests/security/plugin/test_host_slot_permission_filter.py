@@ -1,0 +1,111 @@
+"""HostPageSlotPort 安全测试。
+
+确保插槽端点不会泄露未启用插件的贡献，也不会绕过权限过滤。
+"""
+import pytest
+from unittest.mock import patch
+
+from django.test import TestCase, RequestFactory
+
+from src.apps.plugin.services.slot_registry import SlotRegistry
+
+
+def _entry(**overrides):
+    payload = {
+        "slot_id": "node.detail.tabs",
+        "component_path": "frontend/x.vue",
+        "required_permissions": ["managePlugins"],
+        "props_schema": {},
+        "slot_priority": 100,
+    }
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.security
+@pytest.mark.django_db
+class HostSlotPermissionFilterTest(TestCase):
+    def setUp(self):
+        SlotRegistry.reset()
+        self.factory = RequestFactory()
+
+    def tearDown(self):
+        SlotRegistry.reset()
+
+    def test_user_without_permission_does_not_see_contribution(self):
+        SlotRegistry().register_contribution("p1", _entry(
+            required_permissions=["adminOnly"], component_path="a.vue"
+        ))
+        from src.apps.plugin.api import plugin_api
+        request = self.factory.get("/api/plugins/slots/node.detail.tabs/")
+        with patch.object(plugin_api, "_plugin_is_enabled", return_value=True), \
+             patch.object(plugin_api, "_user_has_permission", return_value=False):
+            response = plugin_api.get_host_slot_contributions(request, slot_id="node.detail.tabs")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"], [])
+
+    def test_disabled_plugin_contribution_not_returned(self):
+        SlotRegistry().register_contribution("disabled-plugin", _entry(component_path="a.vue"))
+        from src.apps.plugin.api import plugin_api
+        request = self.factory.get("/api/plugins/slots/node.detail.tabs/")
+        with patch.object(plugin_api, "_plugin_is_enabled", return_value=False), \
+             patch.object(plugin_api, "_user_has_permission", return_value=True):
+            response = plugin_api.get_host_slot_contributions(request, slot_id="node.detail.tabs")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"], [])
+
+    def test_unknown_slot_id_returns_404(self):
+        from src.apps.plugin.api import plugin_api
+        request = self.factory.get("/api/plugins/slots/totally-fake-slot/")
+        response = plugin_api.get_host_slot_contributions(request, slot_id="totally-fake-slot")
+        self.assertEqual(response.status_code, 404)
+
+    def test_user_a_and_user_b_see_different_contributions(self):
+        SlotRegistry().register_contribution("alpha", _entry(
+            required_permissions=["permA"], component_path="alpha.vue"
+        ))
+        SlotRegistry().register_contribution("beta", _entry(
+            required_permissions=["permB"], component_path="beta.vue"
+        ))
+
+        from src.apps.plugin.api import plugin_api
+
+        request = self.factory.get("/api/plugins/slots/node.detail.tabs/")
+        with patch.object(plugin_api, "_plugin_is_enabled", return_value=True), \
+             patch.object(
+                 plugin_api,
+                 "_user_has_permission",
+                 side_effect=lambda req, perm: perm == "permA",
+             ):
+            response_a = plugin_api.get_host_slot_contributions(request, slot_id="node.detail.tabs")
+
+        with patch.object(plugin_api, "_plugin_is_enabled", return_value=True), \
+             patch.object(
+                 plugin_api,
+                 "_user_has_permission",
+                 side_effect=lambda req, perm: perm == "permB",
+             ):
+            response_b = plugin_api.get_host_slot_contributions(request, slot_id="node.detail.tabs")
+
+        ids_a = [item["plugin_id"] for item in response_a.data["data"]]
+        ids_b = [item["plugin_id"] for item in response_b.data["data"]]
+        self.assertEqual(ids_a, ["alpha"])
+        self.assertEqual(ids_b, ["beta"])
+
+    def test_slot_payload_does_not_expose_internal_state(self):
+        SlotRegistry().register_contribution("p", _entry(
+            required_permissions=["managePlugins"], component_path="a.vue"
+        ))
+        from src.apps.plugin.api import plugin_api
+        request = self.factory.get("/api/plugins/slots/node.detail.tabs/")
+        with patch.object(plugin_api, "_plugin_is_enabled", return_value=True), \
+             patch.object(plugin_api, "_user_has_permission", return_value=True):
+            response = plugin_api.get_host_slot_contributions(request, slot_id="node.detail.tabs")
+        item = response.data["data"][0]
+        allowed_keys = {
+            "plugin_id", "slot_id", "component_path", "component_path_url",
+            "required_permissions", "props_schema", "slot_priority", "frontend_version",
+            "i18n_locales",
+        }
+        self.assertTrue(set(item.keys()).issubset(allowed_keys),
+                        f"unexpected keys in slot payload: {set(item.keys()) - allowed_keys}")

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PerProcGpuDisable",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "node_uuid"
+  ],
+  "properties": {
+    "node_uuid": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

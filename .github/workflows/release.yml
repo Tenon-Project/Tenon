@@ -1,0 +1,87 @@
+name: Release on commit
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '.github/**'
+  workflow_dispatch:
+
+jobs:
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release-') }}
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        submodules: true
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Verify database migrations are tracked
+      run: python scripts/check_migrations_shipped.py --require-submodules
+
+    - name: Check plugin sandbox
+      env:
+        DEBUG: 'True'
+        DJANGO_SETTINGS_MODULE: Tenon.settings
+        SKIP_READY_DB_ACCESS: '1'
+      run: |
+        python -m pip install -r requirements.txt
+        python -m pytest -q src/tests/security/plugin/test_plugin_sandbox_gate.py
+
+    # 发布前完整回归：插件套件曾长期不在 testpaths 内、CI 只跑单个文件，
+    # 导致千余用例从未执行，缺陷以「已知基线」形式潜伏。
+    # 宿主与插件分两个进程执行：两棵树各有独立的 DB setup 策略，同进程合并
+    # 会在 SQLite 上累积连接并触发 database schema is locked。
+    - name: Run backend regression suite
+      env:
+        DEBUG: 'True'
+        DJANGO_SETTINGS_MODULE: Tenon.settings
+        SKIP_READY_DB_ACCESS: '1'
+      run: |
+        python -m pip install -r requirements.txt
+        # 插件自带依赖不在主 requirements 内；缺 optuna/tensorboard 会让
+        # HPO 与 TensorBoard 用例在收集期直接 ERROR。
+        python -m pip install -r src/plugins/training/training-core/requirements.txt
+        python -m pytest -q src/tests
+        python -m pytest -q src/plugins
+
+    - name: Check model migration drift
+      env:
+        DEBUG: 'True'
+        DJANGO_SETTINGS_MODULE: Tenon.settings
+        SKIP_READY_DB_ACCESS: '1'
+        SKIP_ENVIRONMENT_CHECK: '1'
+      run: python manage.py makemigrations --check --dry-run
+
+    - name: Archive source code
+      run: |
+        git submodule update --init --recursive
+        zip -r source-code.zip .
+
+    - name: Get commit ID
+      id: get_commit
+      run: echo "commit_id=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+
+    # actions/create-release@v1 与 actions/upload-release-asset@v1 已归档弃用，
+    # 仍运行在已停止支持的 Node 16 运行时上（不再接收安全修复）。
+    # softprops/action-gh-release 同时覆盖建 release 与上传附件两件事。
+    - name: Create Release and upload asset
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: v${{ github.run_number }}
+        name: ${{ env.commit_id }}
+        body: |
+          Release notes for commit ${{ env.commit_id }}.
+        draft: false
+        prerelease: false
+        files: ./source-code.zip
+        token: ${{ secrets.GITHUB_TOKEN }}

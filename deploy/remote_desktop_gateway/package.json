@@ -1,0 +1,14 @@
+{
+  "name": "tenon-remote-desktop-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tenon remote desktop traffic gateway. Carries Guacamole/RDP/VNC traffic outside Django.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "guacamole-lite": "1.2.0",
+    "ws": "8.22.0"
+  }
+}

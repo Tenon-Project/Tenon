@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "base_info": {
+      "type": "object",
+      "properties": {
+        "node_system_info": {"type": "object"},
+        "node_name": {"type": "string"},
+        "node_uuid": {"type": "string"}
+      }
+    },
+    "usage": {"type": "object"}
+  },
+  "required": ["base_info"]
+}

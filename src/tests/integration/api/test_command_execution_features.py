@@ -1,0 +1,625 @@
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from unittest.mock import patch
+
+from asgiref.sync import async_to_sync
+from django.utils import timezone
+
+from src.tests.base import BaseTestCase
+
+from src.apps.group.commandExecution.models import ClusterExecute, ClusterExecuteResult
+from src.apps.group.commandExecution.services.dispatcher import (
+    CommandDispatcher,
+    _NodeResult,
+)
+from src.apps.group.manager.repositories.group_access_repository import (
+    GroupAccessRepository,
+)
+
+
+def test_auth_models_import_uuid_for_login_device_session_id():
+    import src.apps.auth.models as auth_models
+
+    assert auth_models.uuid is uuid
+
+
+class CommandRetryFailedApiTests(BaseTestCase):
+    def _create_original_task_with_results(self):
+        group = self.create_group("retry-failed-group")
+        failed_node = self.create_node("retry-failed-node")
+        ok_node = self.create_node("retry-ok-node")
+        GroupAccessRepository.add_membership(failed_node, group)
+        GroupAccessRepository.add_membership(ok_node, group)
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo hello",
+            base_path="/tmp",
+            strategy={"batch_size": 2, "max_retries": 1},
+        )
+        ClusterExecuteResult.objects.create(task=task, node=failed_node, status_code=1)
+        ClusterExecuteResult.objects.create(task=task, node=ok_node, status_code=0)
+        return task, failed_node, ok_node
+
+    def test_retry_failed_creates_new_task_for_failed_nodes_only(self):
+        self.auth_client()
+        task, failed_node, _ok_node = self._create_original_task_with_results()
+        captured = {}
+
+        def fake_resolve(group, *, user=None, requested_node_uuids=None, **_kwargs):
+            captured["group_id"] = group.id
+            captured["user_id"] = user.id
+            captured["requested_node_uuids"] = list(requested_node_uuids or [])
+            return type("Selection", (), {"nodes": [failed_node]})()
+
+        with patch(
+            "src.apps.group.commandExecution.services.execute_service.group_resolver.resolve",
+            side_effect=fake_resolve,
+        ), patch(
+            "src.apps.group.commandExecution.services.execute_service.trigger_approval_hook",
+            return_value=None,
+        ), patch("src.apps.group.commandExecution.services.execute_service.TaskQueue.enqueue"):
+            resp = self.client.post(
+                f"/api/execute/{task.uuid}/retry-failed",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()["data"]
+        new_task = ClusterExecute.objects.get(uuid=data["task_uuid"])
+        self.assertNotEqual(new_task.uuid, task.uuid)
+        self.assertEqual(new_task.shell, task.shell)
+        self.assertEqual(new_task.base_path, task.base_path)
+        self.assertEqual(new_task.strategy, task.strategy)
+        self.assertEqual(captured["requested_node_uuids"], [str(failed_node.uuid)])
+
+    def test_retry_failed_returns_controlled_error_when_no_failed_nodes(self):
+        self.auth_client()
+        group = self.create_group("retry-no-failed-group")
+        node = self.create_node("retry-no-failed-node")
+        GroupAccessRepository.add_membership(node, group)
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo ok",
+            strategy={},
+        )
+        ClusterExecuteResult.objects.create(task=task, node=node, status_code=0)
+
+        resp = self.client.post(
+            f"/api/execute/{task.uuid}/retry-failed",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["message"], "没有需要重试的失败节点")
+
+    def test_retry_failed_approval_blocked_keeps_paused_row(self):
+        """P1-C1：审批拦截的重试任务行进「入库→落 paused」（不得回滚消失）。
+
+        回归保护：早期版本把 create+paused 一起包在 atomic 内，拦截 raise
+        会整体回滚，重试任务行从 DB 消失——与 create 路径「门控拦截留
+        paused 行等待审批恢复/拒绝收敛」口径分叉。修复后 retry 与 create
+        结构同构（create 先持久化再判闸门），拦截必须暂停并留痕。
+        """
+        self.auth_client()
+        task, failed_node, _ = self._create_original_task_with_results()
+        group = task.group
+        # 前置事实：组内执行任务仅有原任务一行，收缩判定清晰
+        self.assertEqual(
+            ClusterExecute.objects.filter(group=group).count(), 1
+        )
+
+        def blocked_approval(payload: dict) -> dict:
+            return {"requires_approval": True, "message": "需要审批"}
+
+        from src.apps.group.commandExecution.services.execute_service import (
+            ExecuteService,
+        )
+
+        with patch(
+            "src.apps.group.commandExecution.services.execute_service.trigger_approval_hook",
+            side_effect=blocked_approval,
+        ):
+            with self.assertRaises(PermissionError):
+                ExecuteService.retry_failed_command_task(
+                    task_uuid=str(task.uuid), user=self.admin_user
+                )
+
+        # 拦截后：组内恰好一行新任务（原任务仍计数、新任务已持久化）
+        new_tasks = ClusterExecute.objects.filter(group=group).exclude(uuid=task.uuid)
+        self.assertEqual(new_tasks.count(), 1)
+        new_task = new_tasks.first()
+        self.assertEqual(new_task.phase, "paused")
+        self.assertIsNone(new_task.started_at)
+        self.assertEqual(new_task.shell, task.shell)
+        # 重试范围执行收敛到失败节点（target_node_uuids 随 create 落库）
+        self.assertEqual(list(new_task.target_node_uuids), [str(failed_node.uuid)])
+
+    def test_retry_failed_concurrency_guard_blocks_while_inflight_retry_exists(self):
+        """P2：同原任务已存在 pending/paused 重试行时，第二次 retry 拒绝。
+
+        回归保护"单原任务同时刻至多一个进行中重试"——并发双 retry 会在
+        同节点上双跑/双审批。守卫基于 retry_of 溯源列 + 原任务行锁；
+        本用例以串行方式覆盖其判定面（paused 重试行在）。
+        """
+        from src.apps.group.commandExecution.services.execute_service import (
+            ExecuteService,
+        )
+
+        task, failed_node, _ok = self._create_original_task_with_results()
+        # 已有一笔重试且处于 paused（审批等待中）
+        inflight = ClusterExecute.objects.create(
+            group=task.group,
+            user=self.admin_user,
+            shell=task.shell,
+            phase="paused",
+            target_node_uuids=[str(failed_node.uuid)],
+            retry_of=task.uuid,
+        )
+        with self.assertRaises(PermissionError):
+            ExecuteService.retry_failed_command_task(
+                task_uuid=str(task.uuid), user=self.admin_user
+            )
+        # 无新任务行落库，既有 paused 行保持不变
+        self.assertEqual(
+            ClusterExecute.objects.filter(group=task.group).exclude(
+                uuid__in=[task.uuid, inflight.uuid]
+            ).count(), 0
+        )
+        inflight.refresh_from_db()
+        self.assertEqual(inflight.phase, "paused")
+
+    def test_retry_failed_allows_new_retry_after_inflight_retry_completed(self):
+        """P2：进行中的重试进入终态后，允许再发起一笔新重试。"""
+        from src.apps.group.commandExecution.services.execute_service import (
+            ExecuteService,
+        )
+
+        task, failed_node, _ok = self._create_original_task_with_results()
+        # 上一笔重试已完成（终态），守卫应放行
+        done_retry = ClusterExecute.objects.create(
+            group=task.group,
+            user=self.admin_user,
+            shell=task.shell,
+            phase="completed",
+            retry_of=task.uuid,
+        )
+        with patch(
+            "src.apps.group.commandExecution.services.execute_service.trigger_approval_hook",
+            return_value=None,
+        ):
+            new_task = ExecuteService.retry_failed_command_task(
+                task_uuid=str(task.uuid), user=self.admin_user
+            )
+        self.assertIsNotNone(new_task)
+        self.assertNotEqual(new_task.uuid, done_retry.uuid)
+        self.assertEqual(str(new_task.retry_of), str(task.uuid))
+        self.assertEqual(new_task.phase, "pending")
+
+
+class CommandProgressSSEApiTests(BaseTestCase):
+    def test_progress_stream_emits_progress_event_with_current_snapshot(self):
+        self.auth_client()
+        group = self.create_group("command-sse-group")
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo stream",
+            phase="running",
+            total_nodes=3,
+            succeeded=1,
+            failed=1,
+            skipped=0,
+            strategy={"batch_size": 2},
+        )
+
+        resp = self.client.get(f"/api/execute/{task.uuid}/stream")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "text/event-stream")
+        first_event = next(resp.streaming_content).decode("utf-8")
+        self.assertIn("event: execution.progress", first_event)
+        self.assertIn('"type": "progress"', first_event)
+        self.assertIn(f'"task_id": "{task.uuid}"', first_event)
+        self.assertIn('"phase": "running"', first_event)
+        self.assertIn('"total_nodes": 3', first_event)
+        self.assertIn('"running": 1', first_event)
+
+    def test_progress_stream_continues_until_progress_changes(self):
+        self.auth_client()
+        group = self.create_group("command-sse-live-group")
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo stream",
+            phase="running",
+            total_nodes=3,
+            succeeded=0,
+            failed=0,
+            skipped=0,
+        )
+
+        # 轮询间隔睡眠已收敛到共享 SSE 工具，patch 那里即可让流立即推进。
+        with patch("src.util.sse_stream.time.sleep", return_value=None):
+            resp = self.client.get(f"/api/execute/{task.uuid}/stream")
+            self.assertEqual(resp.status_code, 200)
+            stream = iter(resp.streaming_content)
+            first_event = next(stream).decode("utf-8")
+            ClusterExecute.objects.filter(uuid=task.uuid).update(succeeded=1)
+            second_event = next(stream).decode("utf-8")
+
+        self.assertIn('"succeeded": 0', first_event)
+        self.assertIn('"succeeded": 1', second_event)
+        self.assertIn('"running": 2', second_event)
+
+    def test_progress_stream_sends_done_for_terminal_phase(self):
+        self.auth_client()
+        group = self.create_group("command-sse-done-group")
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo stream",
+            phase="completed",
+            total_nodes=1,
+            succeeded=1,
+            failed=0,
+            skipped=0,
+        )
+
+        resp = self.client.get(f"/api/execute/{task.uuid}/stream")
+        self.assertEqual(resp.status_code, 200)
+        stream = iter(resp.streaming_content)
+        first_event = next(stream).decode("utf-8")
+        done_event = next(stream).decode("utf-8")
+
+        self.assertIn("event: execution.progress", first_event)
+        self.assertIn("event: done", done_event)
+        self.assertIn('"phase": "completed"', done_event)
+
+
+class CommandDispatcherPhaseTests(BaseTestCase):
+    def _create_task_with_nodes(self, *, node_count: int = 2):
+        group = self.create_group("dispatcher-phase-group")
+        nodes = []
+        for index in range(node_count):
+            node = self.create_node(f"dispatcher-phase-node-{index}")
+            GroupAccessRepository.add_membership(node, group)
+            nodes.append(node)
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo phase",
+            strategy={},
+        )
+        return task, nodes
+
+    def _finalize_dispatcher(self, task, nodes, result_by_node_name: dict[str, bool]):
+        selection = type("Selection", (), {"nodes": tuple(nodes)})()
+        dispatcher = CommandDispatcher(task, selection)
+        dispatcher._results = [
+            _NodeResult(
+                node_uuid=str(node.uuid),
+                success=result_by_node_name[node.name],
+                status_code=0 if result_by_node_name[node.name] else 1,
+            )
+            for node in nodes
+        ]
+        saved: list[dict] = []
+
+        async def fake_save_task(**kwargs):
+            saved.append(kwargs)
+            return 1
+
+        dispatcher._save_task = fake_save_task
+        result = asyncio.run(dispatcher._finalize(time.monotonic(), len(nodes)))
+        ClusterExecute.objects.filter(uuid=task.uuid).update(
+            total_nodes=len(nodes),
+            **saved[-1],
+        )
+        return result
+
+    def test_all_failed_nodes_mark_task_failed(self):
+        task, nodes = self._create_task_with_nodes(node_count=2)
+
+        result = self._finalize_dispatcher(
+            task,
+            nodes,
+            {node.name: False for node in nodes},
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(result.phase, "failed")
+        self.assertEqual(task.phase, "failed")
+        self.assertEqual(task.total_nodes, 2)
+        self.assertEqual(task.succeeded, 0)
+        self.assertEqual(task.failed, 2)
+        self.assertIsNotNone(task.completed_at)
+
+        self.auth_client()
+        resp = self.client.get(f"/api/execute/{task.uuid}/progress")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()["data"]
+        self.assertEqual(data["phase"], "failed")
+        self.assertEqual(data["failed"], 2)
+
+    def test_partial_failure_keeps_completed_phase_with_failed_count(self):
+        task, nodes = self._create_task_with_nodes(node_count=2)
+
+        result = self._finalize_dispatcher(
+            task,
+            nodes,
+            {
+                nodes[0].name: True,
+                nodes[1].name: False,
+            },
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(result.phase, "completed")
+        self.assertEqual(task.phase, "completed")
+        self.assertEqual(task.succeeded, 1)
+        self.assertEqual(task.failed, 1)
+
+    def test_failed_terminal_task_cannot_be_aborted(self):
+        task, _nodes = self._create_task_with_nodes(node_count=1)
+        task.phase = "failed"
+        task.failed = 1
+        task.save(update_fields=["phase", "failed"])
+
+        from src.apps.group.commandExecution.services.execute_service import ExecuteService
+
+        with self.assertRaises(ValueError):
+            ExecuteService.abort_command_task(
+                str(task.uuid),
+                "late abort",
+                self.admin_user.id,
+            )
+
+    def test_abort_is_single_transition_and_side_effects_run_only_after_commit(self):
+        task, _nodes = self._create_task_with_nodes(node_count=1)
+        from src.apps.group.commandExecution.services.execute_service import ExecuteService
+        from src.util.cache_keys import CACHE_PREFIX_DISPATCH_ABORT
+
+        with patch(
+            "src.apps.group.commandExecution.services.execute_service.cache.set",
+        ) as cache_set, patch(
+            "src.apps.group.commandExecution.services.execute_service.write_registered_audit",
+        ) as write_audit:
+            with self.captureOnCommitCallbacks(execute=True):
+                aborted = ExecuteService.abort_command_task(
+                    str(task.uuid),
+                    "operator abort",
+                    self.admin_user.id,
+                )
+            with self.assertRaises(ValueError):
+                ExecuteService.abort_command_task(
+                    str(task.uuid),
+                    "duplicate abort",
+                    self.admin_user.id,
+                )
+
+        task.refresh_from_db()
+        self.assertEqual(aborted.phase, "aborted")
+        self.assertEqual(task.phase, "aborted")
+        self.assertEqual(task.abort_reason, "operator abort")
+        self.assertIsNotNone(task.completed_at)
+        cache_set.assert_called_once_with(
+            f"{CACHE_PREFIX_DISPATCH_ABORT}{task.uuid}",
+            "operator abort",
+            timeout=600,
+        )
+        write_audit.assert_called_once()
+        self.assertEqual(
+            write_audit.call_args.kwargs["payload"]["task_uuid"],
+            str(task.uuid),
+        )
+
+    def test_late_dispatcher_completion_cannot_overwrite_aborted_phase(self):
+        task, nodes = self._create_task_with_nodes(node_count=1)
+        task.phase = "aborted"
+        task.abort_reason = "operator abort"
+        task.completed_at = timezone.now()
+        task.save(update_fields=["phase", "abort_reason", "completed_at"])
+        selection = type("Selection", (), {"nodes": tuple(nodes)})()
+        dispatcher = CommandDispatcher(task, selection)
+        dispatcher._results = [
+            _NodeResult(node_uuid=str(nodes[0].uuid), success=True, status_code=0),
+        ]
+
+        with patch("src.apps.core.approval.hooks.notify_approval_hook"):
+            # async_to_sync 保留 TestCase 的事务连接；这样可以验证实际
+            # 条件更新命中 0 行后，调度器读取到的中止终态不会被覆盖。
+            result = async_to_sync(dispatcher._finalize)(
+                time.monotonic(),
+                len(nodes),
+            )
+
+        task.refresh_from_db()
+        self.assertEqual(result.phase, "aborted")
+        self.assertEqual(task.phase, "aborted")
+        self.assertEqual(task.abort_reason, "operator abort")
+
+
+class CommandRetryRequestedNodesScopeTests(BaseTestCase):
+    """P0-2：真实 GroupResolver.resolve(requested_node_uuids) 收敛语义。
+
+    回归保护"重试失败节点"链路：服务层把失败节点 UUID 传入 resolve，
+    resolve 必须在组级 IDOR 校验通过的前提下把选择收敛为失败子集，
+    而非整组（旧实现因签名缺参数直接 TypeError 500）。
+    """
+
+    def _create_group_with_nodes(self, *names):
+        from src.apps.node_manager.models import Node
+
+        group = self.create_group("retry-scope-group")
+        nodes = []
+        for name in names:
+            node = self.create_node(name)
+            GroupAccessRepository.add_membership(node, group)
+            nodes.append(node)
+        return group, nodes
+
+    def test_resolve_requested_nodes_narrows_to_failed_subset(self):
+        """requested_node_uuids 把整组选择收敛为失败节点子集。"""
+        from src.apps.group.manager.services.group_resolver import group_resolver
+
+        group, nodes = self._create_group_with_nodes("scope-a", "scope-b", "scope-c")
+        failed = nodes[1]
+
+        selection = group_resolver.resolve(
+            group, user=self.admin_user,
+            requested_node_uuids=[str(failed.uuid)],
+        )
+
+        self.assertEqual([str(n.uuid) for n in selection.nodes], [str(failed.uuid)])
+        # 收敛不改变来源类型与来源标识
+        self.assertEqual(selection.source_ref, str(group.id))
+
+    def test_resolve_requested_nodes_ignores_out_of_group_uuids(self):
+        """请求集合中不属于本组的 UUID 被静默忽略（防 IDOR 伪造节点）。"""
+        from src.apps.group.manager.services.group_resolver import group_resolver
+        from src.apps.node_manager.models import Node
+
+        group, nodes = self._create_group_with_nodes("scope-d")
+        outsider_group = self.create_group("retry-scope-outsider-group")
+        outsider = self.create_node("scope-outsider")
+        GroupAccessRepository.add_membership(outsider, outsider_group)
+
+        selection = group_resolver.resolve(
+            group, user=self.admin_user,
+            requested_node_uuids=[str(nodes[0].uuid), str(outsider.uuid)],
+        )
+
+        self.assertEqual([str(n.uuid) for n in selection.nodes], [str(nodes[0].uuid)])
+
+    def test_resolve_without_requested_nodes_keeps_full_group(self):
+        """未传 requested_node_uuids 保持整组选择（历史行为兼容）。"""
+        from src.apps.group.manager.services.group_resolver import group_resolver
+
+        group, nodes = self._create_group_with_nodes("scope-e", "scope-f")
+
+        selection = group_resolver.resolve(group, user=self.admin_user)
+
+        self.assertEqual(
+            {str(n.uuid) for n in selection.nodes},
+            {str(n.uuid) for n in nodes},
+        )
+
+    def test_retry_failed_api_uses_narrowed_scope_end_to_end(self):
+        """API 端到端：重试走真实 resolve（不 patch），新任务只含失败节点。"""
+        from src.apps.group.commandExecution.services.execute_service import ExecuteService
+
+        group, nodes = self._create_group_with_nodes("retry-e2e-a", "retry-e2e-b")
+        original = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo retry",
+            strategy={},
+        )
+        ClusterExecuteResult.objects.create(task=original, node=nodes[0], status_code=1)
+        ClusterExecuteResult.objects.create(task=original, node=nodes[1], status_code=0)
+
+        with patch("src.apps.group.commandExecution.services.execute_service.TaskQueue.enqueue"), \
+             patch("src.apps.group.commandExecution.services.execute_service.trigger_approval_hook", return_value=None):
+            new_task = ExecuteService.retry_failed_command_task(
+                task_uuid=str(original.uuid),
+                user=self.admin_user,
+            )
+
+        self.assertIsNotNone(new_task)
+        self.assertEqual(list(new_task.target_node_uuids), [str(nodes[0].uuid)])
+
+
+class CommandDispatcherAbortInflightTests(BaseTestCase):
+    """P1-5：中止终态向 in-flight 节点投递协议化 run_shell_abort。"""
+
+    def _create_task_with_nodes(self, node_count: int = 2):
+        group = self.create_group("abort-inflight-group")
+        nodes = []
+        for index in range(node_count):
+            node = self.create_node(f"abort-inflight-node-{index}")
+            GroupAccessRepository.add_membership(node, group)
+            nodes.append(node)
+        task = ClusterExecute.objects.create(
+            group=group,
+            user=self.admin_user,
+            shell="echo abort",
+            strategy={},
+        )
+        return task, nodes
+
+    def test_finalize_aborted_sends_abort_to_inflight_nodes(self):
+        """中止终态必须向全部 in-flight 节点发送 execute:run_shell_abort。"""
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.protocol import EXECUTE_RUN_SHELL_ABORT
+
+        task, nodes = self._create_task_with_nodes()
+        selection = type("Selection", (), {"nodes": tuple(nodes)})()
+        dispatcher = CommandDispatcher(task, selection)
+        dispatcher._results = [
+            _NodeResult(node_uuid=str(n.uuid), success=False, status_code=-1, error="已中止")
+            for n in nodes
+        ]
+        # 模拟派发已发出（节点上进程仍在跑），尚未回收
+        for n in nodes:
+            dispatcher._inflight_nodes[str(n.uuid)] = n
+        dispatcher._aborted = True
+        dispatcher._abort_reason = "operator abort"
+
+        sent: list[tuple] = []
+
+        def _fake_send(msg):
+            sent.append((msg.node_uuid, msg.action, msg.payload, msg.payload_key))
+            return type("R", (), {"status": "sent"})()
+
+        with patch(
+            "src.apps.group.commandExecution.services.dispatcher.default_node_command_bus",
+        ) as mock_bus, patch(
+            "src.apps.core.approval.hooks.notify_approval_hook",
+        ):
+            mock_bus.send_channel_message = AsyncMock(side_effect=_fake_send)
+            async def save_task(**kwargs):
+                return 1
+
+            dispatcher._save_task = save_task
+            async_to_sync(dispatcher._finalize)(time.monotonic(), len(nodes))
+
+        self.assertEqual(len(sent), len(nodes))
+        for node_uuid, action, payload, payload_key in sent:
+            self.assertEqual(action, EXECUTE_RUN_SHELL_ABORT)
+            self.assertEqual(payload, {"task_uuid": str(task.uuid)})
+            self.assertEqual(payload_key, "data")
+            self.assertIn(node_uuid, {str(n.uuid) for n in nodes})
+
+    def test_finalize_completed_does_not_send_abort(self):
+        """正常完成/失败不得向节点投中止信号（防误杀合法运行进程）。"""
+        from unittest.mock import AsyncMock
+
+        task, nodes = self._create_task_with_nodes()
+        selection = type("Selection", (), {"nodes": tuple(nodes)})()
+        dispatcher = CommandDispatcher(task, selection)
+        dispatcher._results = [
+            _NodeResult(node_uuid=str(n.uuid), success=True, status_code=0)
+            for n in nodes
+        ]
+        for n in nodes:
+            dispatcher._inflight_nodes[str(n.uuid)] = n
+
+        with patch(
+            "src.apps.group.commandExecution.services.dispatcher.default_node_command_bus",
+        ) as mock_bus:
+            mock_bus.send_channel_message = AsyncMock()
+
+            async def save_task(**kwargs):
+                return 1
+
+            dispatcher._save_task = save_task
+            async_to_sync(dispatcher._finalize)(time.monotonic(), len(nodes))
+
+        mock_bus.send_channel_message.assert_not_called()

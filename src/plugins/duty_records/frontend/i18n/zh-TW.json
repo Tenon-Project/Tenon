@@ -1,0 +1,64 @@
+{
+  "plugin": {
+    "duty_records": {
+      "menu": {
+        "title": "值班記錄"
+      },
+      "dutyRecords": {
+        "page": {
+          "eyebrow": "值班記錄",
+          "monthTitle": "{year} 年 {month} 月",
+          "actions": {
+            "checkInToday": "今日簽到",
+            "reSign": "補簽",
+            "today": "今天"
+          },
+          "filters": {
+            "user": "篩選使用者",
+            "userPlaceholder": "依使用者查看值班"
+          }
+        },
+        "weekdays": {
+          "mon": "一",
+          "tue": "二",
+          "wed": "三",
+          "thu": "四",
+          "fri": "五",
+          "sat": "六",
+          "sun": "日"
+        },
+        "records": {
+          "eyebrow": "值班明細",
+          "title": "簽到記錄",
+          "empty": "暫無值班記錄",
+          "total": "共 {total} 筆",
+          "userFallback": "使用者 {id}",
+          "fields": {
+            "endTime": "結束時間",
+            "operator": "操作人",
+            "startTime": "開始時間",
+            "targetUser": "簽到使用者"
+          },
+          "status": {
+            "checkedIn": "已簽到",
+            "incomplete": "未完成"
+          }
+        },
+        "reSign": {
+          "date": "補簽日期",
+          "title": "補簽值班",
+          "user": "補簽使用者",
+          "userPlaceholder": "搜尋並選擇使用者"
+        },
+        "messages": {
+          "checkInFailed": "簽到失敗",
+          "checkInSuccess": "簽到成功",
+          "httpClientMissing": "插件 HTTP 用戶端未注入",
+          "recordsLoadFailed": "值班明細載入失敗",
+          "reSignFailed": "補簽失敗",
+          "reSignSuccess": "補簽成功"
+        }
+      }
+    }
+  }
+}

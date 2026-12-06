@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FileDeployManifest",
+  "type": "array",
+  "minItems": 1,
+  "maxItems": 5000,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["rel_path", "file_hash", "download_url", "mode"],
+    "properties": {
+      "rel_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+      "file_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+      "download_url": { "type": "string", "pattern": "^https://", "maxLength": 4096 },
+      "mode": { "type": "string", "enum": ["0600", "0644", "0664", "0700", "0755", "0775"] }
+    }
+  }
+}

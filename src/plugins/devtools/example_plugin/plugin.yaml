@@ -1,0 +1,182 @@
+id: example_plugin
+group: devtools
+name: 示例插件
+version: 1.0.0
+api_version: 2
+sdk_version: "^3.0"
+author: Tenon
+description: 一个示例插件，展示插件系统的功能
+
+permissions:
+  - permission: event.subscribe
+    purpose:
+      zh-CN: 订阅节点上线、下线和示例事件
+      en: Subscribe to node and sample events
+    effect:
+      zh-CN: 插件可以在这些事件发生时执行示例处理逻辑
+      en: The plugin can run sample handlers when those events occur
+  - permission: event.publish
+    purpose:
+      zh-CN: 发布示例插件事件
+      en: Publish sample plugin events
+    effect:
+      zh-CN: 其他插件或系统组件可以收到示例事件
+      en: Other plugins or system components can receive sample events
+  - permission: plugin.api
+    purpose:
+      zh-CN: 向其他插件暴露示例状态 API
+      en: Expose sample status APIs to other plugins
+    effect:
+      zh-CN: 依赖本插件的插件可以调用示例状态接口
+      en: Plugins depending on this plugin can call the sample status API
+  - permission: plugin.hook
+    purpose:
+      zh-CN: 暴露计数更新前 Hook
+      en: Expose a hook before counter updates
+    effect:
+      zh-CN: 依赖本插件的插件可以参与示例计数更新流程
+      en: Dependent plugins can participate in sample counter updates
+  - permission: node.action
+    purpose:
+      zh-CN: 注册示例节点动作
+      en: Register sample node actions
+    effect:
+      zh-CN: 节点可以接收并执行示例插件定义的动作
+      en: Nodes can receive and run actions defined by the sample plugin
+  - permission: frontend.component
+    purpose:
+      zh-CN: 注册插件配置入口
+      en: Register the plugin configuration entry
+    effect:
+      zh-CN: 管理端会加载插件提供的 Vue3 配置页面
+      en: The admin UI can load the Vue 3 configuration page provided by the plugin
+  - permission: frontend.page
+    purpose:
+      zh-CN: 注册示例插件页面
+      en: Register the sample plugin page
+    effect:
+      zh-CN: 管理端菜单中会出现示例插件页面
+      en: The sample plugin page can appear in the admin menu
+  - permission: api.route
+    purpose:
+      zh-CN: 注册 hello 和 data 示例 API
+      en: Register the hello and data sample APIs
+    effect:
+      zh-CN: 管理端用户可通过插件 API 路由访问示例功能
+      en: Admin users can access sample features through plugin API routes
+  - permission: setting.define
+    purpose:
+      zh-CN: 注册示例插件设置项
+      en: Register sample plugin settings
+    effect:
+      zh-CN: 系统设置中会创建插件命名空间下的设置项
+      en: Settings are created under the plugin namespace
+  - permission: setting.read
+    purpose:
+      zh-CN: 读取示例插件设置
+      en: Read sample plugin settings
+    effect:
+      zh-CN: 插件可根据管理员配置调整示例功能
+      en: The plugin can adjust sample behavior based on admin configuration
+  - permission: setting.write
+    purpose:
+      zh-CN: 保存示例插件配置页面提交的设置
+      en: Save settings submitted from the sample config page
+    effect:
+      zh-CN: 管理员修改会写入插件自己的设置命名空间
+      en: Admin changes are written to the plugin's own settings namespace
+  - permission: audit.define
+    purpose:
+      zh-CN: 注册示例 API 访问审计项
+      en: Register audit actions for sample API access
+    effect:
+      zh-CN: 审计日志可以识别示例插件的操作类型
+      en: Audit logs can identify sample plugin operations
+  - permission: audit.write
+    purpose:
+      zh-CN: 写入示例插件审计日志
+      en: Write sample plugin audit logs
+    effect:
+      zh-CN: 用户访问示例接口时会记录插件审计日志
+      en: Plugin audit logs are recorded when users access sample APIs
+
+system_services:
+  users:
+    - operation: profile.read
+      purpose:
+        zh-CN: 在示例问候接口中读取当前最终用户身份
+        en: Read the final user identity for the sample greeting route
+
+database_models:
+  - name: ExampleCounter
+    table: example_plugin_counter
+    fields:
+      id: { type: uuid, primary_key: true }
+      counter_key: { type: str, max_length: 32, unique: true }
+      count: { type: int, default: 0 }
+      version: { type: int, default: 1 }
+      idempotency_key: { type: str, max_length: 128, unique: true }
+      created_at: { type: datetime, auto_now_add: true }
+      updated_at: { type: datetime, auto_now: true }
+    access:
+      operations: [get, list, create, update]
+      readable_fields: [id, counter_key, count, version, idempotency_key, created_at, updated_at]
+      writable_fields: [counter_key, count]
+      filters: { counter_key: [eq] }
+      ordering: [id]
+      max_page_size: 20
+      scope: { kind: plugin }
+      concurrency: { version_field: version, idempotency_field: idempotency_key }
+    relations:
+      - { name: events, target: ExampleCounterEvent, direction: reverse, local_field: id, remote_field: counter_id, cardinality: many, operations: [read], filters: {}, ordering: [created_at, id], max_page_size: 20 }
+
+  - name: ExampleCounterEvent
+    table: example_plugin_counter_event
+    fields:
+      id: { type: uuid, primary_key: true }
+      counter_id: { type: uuid, index: true }
+      event_name: { type: str, max_length: 120 }
+      payload: { type: json, default: '{}' }
+      version: { type: int, default: 1 }
+      idempotency_key: { type: str, max_length: 64, unique: true }
+      created_at: { type: datetime, auto_now_add: true }
+    access:
+      operations: [list, create]
+      readable_fields: [id, counter_id, event_name, payload, version, idempotency_key, created_at]
+      writable_fields: [counter_id, event_name, payload]
+      filters: { counter_id: [eq], idempotency_key: [eq] }
+      ordering: [created_at, id]
+      max_page_size: 100
+      scope: { kind: plugin }
+      concurrency: { version_field: version, idempotency_field: idempotency_key }
+    relations: []
+
+cache_namespaces:
+  - name: counter_state
+    operations: [get, set]
+    key_fields:
+      - { name: scope, type: enum, enum_values: [global] }
+    default_ttl_seconds: 60
+    max_ttl_seconds: 60
+    max_value_bytes: 4096
+    loss_tolerance: acceptable
+    recovery: rebuild_from_counter
+    sensitive: false
+
+settings:
+  - key: enabled
+    label: 启用示例计数
+    description: 控制示例插件是否累计事件计数
+    type: bool
+    default: true
+    ui:
+      component: switch
+      order: 10
+
+config_entry:
+  name: ExampleConfig
+  entry: ExampleConfig.vue
+  title: 示例插件配置
+  icon: settings
+  props:
+    title: 示例插件配置

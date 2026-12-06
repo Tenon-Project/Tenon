@@ -1,0 +1,1443 @@
+import os
+import sys
+import asyncio
+import copy
+import importlib
+import inspect
+import re
+import threading
+import time
+import hashlib
+from contextvars import copy_context
+from types import FunctionType, MethodType
+from contextlib import nullcontext
+from typing import Any, Callable, Dict, List, Optional
+
+from src.util.logger import Log
+from src.util.requestUtils import get_user_id_from_request
+from src.apps.plugin.base import BasePlugin, PluginContext
+from src.apps.plugin.core.sandbox import PluginSandbox, trusted_internal_imports
+from src.apps.plugin.core.invocation import (
+    create_invocation_context,
+    InvocationContextManager,
+    get_current_invocation,
+    get_current_approved_execution,
+)
+from src.plugin_sdk.system.approval_execution import canonical_hook_payload
+from src.plugin_sdk.runtime import bind_context as bind_sdk_context
+from src.apps.plugin.permissions import build_scoped_plugin_permission
+
+
+def normalize_frontend_entry_file(entry_file: str, allowed_extensions=None) -> str:
+    allowed_extensions = tuple(allowed_extensions or ('.vue', '.js', '.ts'))
+    entry_file = str(entry_file or '').strip().replace('\\', '/')
+    if not entry_file:
+        raise ValueError("前端入口文件不能为空")
+    if os.path.isabs(entry_file):
+        raise ValueError("前端入口文件不能使用绝对路径")
+    parts = [part for part in entry_file.split('/') if part]
+    if not parts or any(part == '..' for part in parts):
+        raise ValueError("前端入口文件不能包含路径穿越")
+    if not entry_file.endswith(allowed_extensions):
+        raise ValueError(f"前端入口文件必须是: {', '.join(allowed_extensions)}")
+    return '/'.join(parts)
+
+
+def normalize_frontend_asset_files(value, allowed_extensions):
+    if value in (None, ''):
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError("前端资源声明必须是字符串列表")
+    return [
+        normalize_frontend_entry_file(item, allowed_extensions)
+        for item in value
+        if str(item or '').strip()
+    ]
+
+
+def normalize_frontend_dependencies(value):
+    if value in (None, ''):
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError("前端依赖声明必须是字符串列表")
+    dependencies = []
+    for item in value:
+        dependency = str(item or '').strip()
+        if not dependency:
+            continue
+        if not PLUGIN_CALLABLE_NAME_PATTERN.match(dependency):
+            raise ValueError(f"无效的前端依赖名: {dependency}")
+        dependencies.append(dependency)
+    return dependencies
+
+
+PLUGIN_CALLABLE_NAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+$')
+DASHBOARD_SIZES = ('small', 'medium', 'large', 'wide')
+DASHBOARD_DEFAULT_SIZE = 'medium'
+
+
+def _approved_hook_delegation_id(
+    caller_plugin_id: str,
+    target_plugin_id: str,
+    hook_name: str,
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+    parent_context,
+) -> str:
+    binding = get_current_approved_execution()
+    if binding is None:
+        return ""
+    if parent_context is None:
+        raise PermissionError("审批委托缺少父调用上下文")
+    if (
+        binding.caller_plugin_id != caller_plugin_id
+        or parent_context.target_plugin_id != caller_plugin_id
+        or parent_context.actor_user_id != binding.final_user_id
+        or binding.target_plugin_id != target_plugin_id
+        or binding.hook_name != hook_name
+    ):
+        raise PermissionError("审批委托调用绑定不匹配")
+    if kwargs or len(args) != 1 or not isinstance(args[0], dict):
+        raise PermissionError("审批委托 Hook payload 形态不匹配")
+    payload = args[0]
+    if payload.get("operation_id") != binding.operation_id:
+        raise PermissionError("审批委托 operation 不匹配")
+    # 摘要只覆盖业务载荷 {operation_id, args}：`actor_context` 是调用方附加
+    # 的身份摘要，不参与委托授权。这与业务侧（如 node_install 的
+    # `_delegation_hook_payload`）的重算口径一致——把附加信息算进去会让
+    # 两侧摘要永远对不上。
+    digest_payload = {
+        "operation_id": payload.get("operation_id"),
+        "args": payload.get("args"),
+    }
+    digest = hashlib.sha256(canonical_hook_payload(digest_payload).encode("utf-8")).hexdigest()
+    if digest != binding.hook_payload_digest:
+        raise PermissionError("审批委托 payload 摘要不匹配")
+    return binding.approval_id
+PLUGIN_API_ROUTE_RESERVED_PREFIXES = frozenset({
+    'api',
+    'config',
+    'delete',
+    'disable',
+    'distribution',
+    'enable',
+    'frontend',
+    'git',
+    'group',
+    'groups',
+    'logs',
+    'node',
+    'packages',
+    'permissions',
+    'reload',
+    'static',
+    'uninstall-progress',
+    'unload',
+})
+
+
+def normalize_plugin_callable_name(name: str, field_name: str = 'name') -> str:
+    name = str(name or '').strip()
+    if not name:
+        raise ValueError(f"插件调用定义 {field_name} 不能为空")
+    if not PLUGIN_CALLABLE_NAME_PATTERN.match(name):
+        raise ValueError(f"无效的插件调用定义 {field_name}: {name}")
+    return name
+
+
+def describe_plugin_callable(handler: Callable[..., object]) -> str:
+    """返回可用于审计的稳定 callable 名称。"""
+    if isinstance(handler, (FunctionType, MethodType)) and handler.__name__:
+        return handler.__name__
+    return type(handler).__name__ or 'route_handler'
+
+
+def normalize_plugin_api_route_path(path: str) -> str:
+    path = str(path or '').strip().replace('\\', '/').strip('/')
+    if not path:
+        raise ValueError("插件 API 路径不能为空")
+    parts = [part for part in path.split('/') if part]
+    if not parts:
+        raise ValueError("插件 API 路径不能为空")
+    if any(part == '..' for part in parts):
+        raise ValueError("插件 API 路径不能包含路径穿越")
+    if parts[0] in PLUGIN_API_ROUTE_RESERVED_PREFIXES:
+        raise ValueError(f"插件 API 路径与保留路由冲突: {parts[0]}")
+    return '/'.join(parts)
+
+
+_ASYNC_BRIDGE_EXECUTOR_LOCK = threading.Lock()
+_ASYNC_BRIDGE_EXECUTOR = None
+
+
+def _get_async_bridge_executor():
+    global _ASYNC_BRIDGE_EXECUTOR
+    if _ASYNC_BRIDGE_EXECUTOR is None:
+        with _ASYNC_BRIDGE_EXECUTOR_LOCK:
+            if _ASYNC_BRIDGE_EXECUTOR is None:
+                from concurrent.futures import ThreadPoolExecutor
+
+                _ASYNC_BRIDGE_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=16,
+                    thread_name_prefix="PluginAsyncBridge",
+                )
+    return _ASYNC_BRIDGE_EXECUTOR
+
+
+def _run_awaitable_sync(awaitable):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(awaitable)
+
+    def runner():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(awaitable)
+        finally:
+            loop.close()
+
+    caller_context = copy_context()
+    future = _get_async_bridge_executor().submit(caller_context.run, runner)
+    return future.result()
+
+
+def _run_coroutine_function_sync(func: Callable, *args, **kwargs):
+    async def invoke():
+        return await func(*args, **kwargs)
+
+    return _run_awaitable_sync(invoke())
+
+
+def normalize_config_entry_definition(plugin_id: str, definition: Dict[str, Any],
+                                      plugin_name: str = '') -> Dict[str, Any]:
+    if not isinstance(definition, dict):
+        raise ValueError(f"无效的插件配置入口定义: {definition}")
+    entry_file = normalize_frontend_entry_file(
+        definition.get('entry') or definition.get('entry_file') or ''
+    )
+    component_name = (
+        definition.get('name')
+        or definition.get('component_name')
+        or 'PluginConfig'
+    )
+    title = (
+        definition.get('title')
+        or definition.get('menu_title')
+        or f"{plugin_name or plugin_id}配置"
+    )
+    props = definition.get('props') or {}
+    if not isinstance(props, dict):
+        raise ValueError("插件配置入口 props 必须是对象")
+    required_permission = definition.get('required_permission') or 'setting.manage'
+    if not isinstance(required_permission, (str, list)) or not required_permission:
+        raise ValueError("插件配置入口 required_permission 必须是权限名或权限列表")
+    return {
+        'plugin_id': plugin_id,
+        'component_name': str(component_name).strip() or 'PluginConfig',
+        'component_type': 'config',
+        'entry_file': entry_file,
+        'title': str(title).strip() or f"{plugin_name or plugin_id}配置",
+        # 标题 i18n 键（如 plugin.<id>.config.title），前端命中语言包时优先渲染
+        'title_key': str(definition.get('title_key') or '').strip(),
+        'icon': str(definition.get('icon') or definition.get('menu_icon') or 'setting').strip(),
+        'props': props,
+        'required_permission': required_permission,
+        # 配置组件运行时编译可用的宿主模块白名单（如 vue-i18n），与页面组件同一契约
+        'frontend_dependencies': normalize_frontend_dependencies(definition.get('frontend_dependencies')),
+    }
+
+
+def _normalize_dashboard_size(size: Any, field_name: str = 'size') -> str:
+    size = str(size or '').strip().lower()
+    if not size:
+        return DASHBOARD_DEFAULT_SIZE
+    if size not in DASHBOARD_SIZES:
+        raise ValueError(f"仪表盘模块 {field_name} 只能是: {', '.join(DASHBOARD_SIZES)}")
+    return size
+
+
+def _normalize_dashboard_sizes(value: Any) -> List[str]:
+    if value in (None, ''):
+        return list(DASHBOARD_SIZES)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError("仪表盘模块 allowed_sizes 必须是列表")
+    sizes = []
+    for item in value:
+        size = _normalize_dashboard_size(item, 'allowed_sizes')
+        if size not in sizes:
+            sizes.append(size)
+    return sizes or list(DASHBOARD_SIZES)
+
+
+def normalize_dashboard_definition(definition: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(definition, dict):
+        definition = {}
+    allowed_sizes = _normalize_dashboard_sizes(
+        definition.get('allowed_sizes') or definition.get('sizes')
+    )
+    default_size = _normalize_dashboard_size(definition.get('default_size'), 'default_size')
+    if default_size not in allowed_sizes:
+        default_size = allowed_sizes[0]
+    min_size = _normalize_dashboard_size(definition.get('min_size') or allowed_sizes[0], 'min_size')
+    if min_size not in allowed_sizes:
+        min_size = allowed_sizes[0]
+    return {
+        'title': str(definition.get('title') or '').strip(),
+        'icon': str(definition.get('icon') or '').strip(),
+        'default_size': default_size,
+        'min_size': min_size,
+        'allowed_sizes': allowed_sizes,
+        'order': int(definition.get('order') or 0),
+        'default_hidden': bool(definition.get('default_hidden', False)),
+    }
+
+
+def normalize_dashboard_layout_constraints(definition: Dict[str, Any]) -> Dict[str, int]:
+    from src.apps.dashboard.modules.validation import normalize_layout_constraints
+
+    raw = definition if isinstance(definition, dict) else {}
+    return normalize_layout_constraints({
+        'minW': raw.get('minW') or raw.get('min_w'),
+        'minH': raw.get('minH') or raw.get('min_h'),
+        'maxW': raw.get('maxW') or raw.get('max_w'),
+        'maxH': raw.get('maxH') or raw.get('max_h'),
+        'defaultW': raw.get('defaultW') or raw.get('default_w'),
+        'defaultH': raw.get('defaultH') or raw.get('default_h'),
+    })
+
+
+def normalize_dashboard_presentation(icon: str = '', color: str = 'primary') -> Dict[str, str]:
+    from src.apps.dashboard.modules.validation import normalize_color, normalize_icon
+
+    return {
+        'icon': normalize_icon(icon, 'mdi-view-dashboard-outline'),
+        'color': normalize_color(color, 'primary'),
+    }
+
+
+def normalize_dashboard_display_modes(value: Any) -> List[Dict]:
+    from src.apps.dashboard.modules.validation import normalize_display_modes
+
+    return normalize_display_modes(value or [
+        {'mode': 'card', 'label': '卡片', 'icon': 'mdi-card-text-outline'},
+        {'mode': 'compact', 'label': '简略', 'icon': 'mdi-view-compact-outline'},
+        {'mode': 'detail', 'label': '详细', 'icon': 'mdi-text-box-outline'},
+    ])
+
+
+class PluginRegistry:
+    _instance = None
+    _instance_lock = threading.Lock()
+
+    def __new__(cls):
+        if cls._instance is None:
+            with cls._instance_lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._plugins: Dict[str, BasePlugin] = {}
+                    cls._instance._plugin_contexts: Dict[str, PluginContext] = {}
+                    cls._instance._node_actions: Dict[str, Dict] = {}
+                    cls._instance._api_routes: Dict[str, List[Dict]] = {}
+                    cls._instance._frontend_components: Dict[str, List[Dict]] = {}
+                    cls._instance._config_entries: Dict[str, Dict] = {}
+                    cls._instance._plugin_modules: Dict[str, Any] = {}
+                    cls._instance._plugin_dependencies: Dict[str, List[Dict]] = {}
+                    cls._instance._plugin_apis: Dict[str, Dict[str, Dict]] = {}
+                    cls._instance._plugin_hooks: Dict[str, Dict[str, Dict]] = {}
+                    cls._instance._dashboard_modules: Dict[str, Dict] = {}
+                    cls._instance._enabled_plugins_cache: Optional[set] = None
+                    cls._instance._enabled_plugins_cache_ts: float = 0.0
+                    cls._instance._enabled_plugins_obj_cache: Optional[Dict] = None
+                    cls._instance._enabled_plugins_obj_cache_ts: float = 0.0
+        return cls._instance
+
+    @classmethod
+    def reset(cls):
+        cls._instance = None
+
+    def register_plugin(self, plugin: BasePlugin, context: PluginContext):
+        self._plugins[plugin.plugin_id] = plugin
+        self._plugin_contexts[plugin.plugin_id] = context
+
+    def unregister_plugin(self, plugin_id: str) -> None:
+        """注销插件注册项，并清理其全部 Python 模块缓存。"""
+        self._plugins.pop(plugin_id, None)
+        self._plugin_contexts.pop(plugin_id, None)
+        self._node_actions.pop(plugin_id, None)
+        self._api_routes.pop(plugin_id, None)
+        self._frontend_components.pop(plugin_id, None)
+        self._config_entries.pop(plugin_id, None)
+        self._plugin_dependencies.pop(plugin_id, None)
+        self._plugin_apis.pop(plugin_id, None)
+        self._plugin_hooks.pop(plugin_id, None)
+        for module_type in [
+            key
+            for key, value in self._dashboard_modules.items()
+            if value.get('plugin_id') == plugin_id
+        ]:
+            self._dashboard_modules.pop(module_type, None)
+        module_name = self._plugin_modules.pop(plugin_id, None)
+        package_prefix = f'plugins.{plugin_id}'
+        module_prefixes = {package_prefix}
+        if module_name:
+            module_prefixes.add(str(module_name))
+        stale_module_names = [
+            loaded_module_name
+            for loaded_module_name in tuple(sys.modules)
+            if any(
+                loaded_module_name == prefix
+                or loaded_module_name.startswith(f'{prefix}.')
+                for prefix in module_prefixes
+            )
+        ]
+        for stale_module_name in sorted(
+            stale_module_names,
+            key=lambda value: value.count('.'),
+            reverse=True,
+        ):
+            sys.modules.pop(stale_module_name, None)
+        importlib.invalidate_caches()
+        self.unregister_ws_route(plugin_id)
+
+    def get_plugin(self, plugin_id: str) -> Optional[BasePlugin]:
+        return self._plugins.get(plugin_id)
+
+    def get_context(self, plugin_id: str) -> Optional[PluginContext]:
+        return self._plugin_contexts.get(plugin_id)
+
+    def get_all_plugins(self) -> Dict[str, BasePlugin]:
+        return dict(self._plugins)
+
+    def register_plugin_dependencies(self, plugin_id: str, dependencies: List[Dict]):
+        normalized = []
+        for dep in dependencies or []:
+            if not isinstance(dep, dict) or not dep.get('id'):
+                raise ValueError(f"无效的插件依赖定义: {dep}")
+            normalized.append({
+                'id': str(dep['id']).strip(),
+                'version': str(dep.get('version') or '').strip(),
+                'optional': bool(dep.get('optional', False)),
+            })
+        self._plugin_dependencies[plugin_id] = normalized
+
+    def get_plugin_dependencies(self, plugin_id: str) -> List[Dict]:
+        return [
+            dict(dep)
+            for dep in self._plugin_dependencies.get(plugin_id, [])
+        ]
+
+    def plugin_depends_on(self, plugin_id: str, target_plugin_id: str) -> bool:
+        return any(
+            dep.get('id') == target_plugin_id
+            for dep in self._plugin_dependencies.get(plugin_id, [])
+        )
+
+    def _context_has_permission(self, plugin_id: str, permission: str) -> bool:
+        context = self.get_context(plugin_id)
+        if not context:
+            return False
+        return context.has_permission(permission)
+
+    def _is_enabled_plugin(self, plugin_id: str) -> bool:
+        try:
+            from src.apps.plugin.models import Plugin as PluginModel
+            return PluginModel.objects.filter(name=plugin_id, status='enabled').exists()
+        except Exception as exc:
+            Log.warning(f"[Registry] 检查插件 {plugin_id} 启用状态失败: {exc}")
+            return False
+
+    def _assert_cross_plugin_access(self, caller_plugin_id: str, target_plugin_id: str,
+                                    permission: str, callable_name: str = ''):
+        if caller_plugin_id == 'system':
+            if not self.get_plugin(target_plugin_id):
+                raise ValueError(f"目标插件 {target_plugin_id} 未加载")
+            if not self._is_enabled_plugin(target_plugin_id):
+                raise PermissionError(f"目标插件 {target_plugin_id} 未启用")
+            return
+        if not self._context_has_permission(caller_plugin_id, permission):
+            raise PermissionError(f"插件 {caller_plugin_id} 缺少权限: {permission}")
+        if not self.get_plugin(target_plugin_id):
+            raise ValueError(f"目标插件 {target_plugin_id} 未加载")
+        if not self._is_enabled_plugin(target_plugin_id):
+            raise PermissionError(f"目标插件 {target_plugin_id} 未启用")
+        reverse_dependency_allowed = (
+            self.plugin_depends_on(target_plugin_id, caller_plugin_id)
+            and permission in {'plugin.api', 'plugin.hook'}
+        )
+        if (
+            caller_plugin_id != target_plugin_id
+            and not self.plugin_depends_on(caller_plugin_id, target_plugin_id)
+            and not reverse_dependency_allowed
+        ):
+            raise PermissionError(f"插件 {caller_plugin_id} 与插件 {target_plugin_id} 未声明依赖关系")
+        if caller_plugin_id != target_plugin_id and callable_name:
+            scoped_permission = build_scoped_plugin_permission(permission, target_plugin_id, callable_name)
+            reverse_scoped_permission = build_scoped_plugin_permission(permission, caller_plugin_id, callable_name)
+            if not (
+                self._context_has_permission(caller_plugin_id, scoped_permission)
+                or (
+                    permission == 'plugin.hook'
+                    and self.plugin_depends_on(target_plugin_id, caller_plugin_id)
+                    and self._context_has_permission(target_plugin_id, reverse_scoped_permission)
+                )
+            ):
+                raise PermissionError(
+                    f"插件 {caller_plugin_id} 缺少跨插件访问审批: {scoped_permission}"
+                )
+
+    @staticmethod
+    def _validate_call_payload(args: tuple, kwargs: dict, capability: str, callable_name: str):
+        """校验跨插件调用的 payload — 限制大小和序列化安全性。"""
+        from src.plugin_sdk.validation import validate_payload_size, validate_serializable
+        issues = []
+        issues.extend(validate_payload_size(args, kwargs))
+        for i, arg in enumerate(args):
+            issues.extend(validate_serializable(arg, f"args[{i}]"))
+        for k, v in kwargs.items():
+            issues.extend(validate_serializable(v, f"kwargs[{k}]"))
+        if issues:
+            raise ValueError(
+                f"{capability} {callable_name} payload 校验失败: "
+                + "; ".join(issue.message for issue in issues)
+            )
+
+    def register_plugin_api(self, plugin_id: str, api_name: str,
+                            handler: Callable, description: str = ''):
+        api_name = normalize_plugin_callable_name(api_name, 'name')
+        if not callable(handler):
+            raise ValueError(f"插件 API {api_name} handler 不可调用")
+        if plugin_id not in self._plugin_apis:
+            self._plugin_apis[plugin_id] = {}
+        self._plugin_apis[plugin_id][api_name] = {
+            'name': api_name,
+            'handler': handler,
+            'description': description or '',
+        }
+        Log.debug(f"[Registry] 插件 {plugin_id} 注册插件 API: {api_name}")
+
+    def unregister_plugin_api(self, plugin_id: str, api_name: str):
+        api_name = normalize_plugin_callable_name(api_name, 'name')
+        if plugin_id in self._plugin_apis:
+            self._plugin_apis[plugin_id].pop(api_name, None)
+            if not self._plugin_apis[plugin_id]:
+                del self._plugin_apis[plugin_id]
+
+    def get_plugin_api(self, plugin_id: str, api_name: str) -> Optional[Dict]:
+        api_name = normalize_plugin_callable_name(api_name, 'name')
+        api = self._plugin_apis.get(plugin_id, {}).get(api_name)
+        return dict(api) if api else None
+
+    def get_all_plugin_apis(self) -> Dict[str, Dict[str, Dict]]:
+        return {
+            plugin_id: {
+                name: dict(api)
+                for name, api in apis.items()
+            }
+            for plugin_id, apis in self._plugin_apis.items()
+        }
+
+    def invoke_plugin_event(
+        self,
+        source_plugin_id: str,
+        target_plugin_id: str,
+        event_name: str,
+        handler: Callable,
+        event: object,
+    ):
+        """Invoke one subscribed handler under the subscriber's trusted context."""
+        parent_context = get_current_invocation()
+        ctx = create_invocation_context(
+            caller_plugin_id=str(source_plugin_id or "system"),
+            target_plugin_id=target_plugin_id,
+            capability="plugin.hook",
+            callable_name=event_name,
+            actor_user_id=(
+                parent_context.actor_user_id
+                if parent_context is not None
+                else None
+            ),
+            request_id=(
+                parent_context.request_id
+                if parent_context is not None
+                else ""
+            ),
+        )
+        with InvocationContextManager(ctx):
+            return self._invoke_plugin_callable_sync(
+                target_plugin_id,
+                handler,
+                event,
+            )
+
+    def call_plugin_api(self, caller_plugin_id: str, target_plugin_id: str,
+                        api_name: str, *args, **kwargs):
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api')
+        api = self.get_plugin_api(target_plugin_id, api_name)
+        if not api:
+            raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
+        self._validate_call_payload(args, kwargs, 'plugin.api', api_name)
+        
+        # 创建调用上下文（防止handler信任payload自报来源）
+        parent_context = get_current_invocation()
+        ctx = create_invocation_context(
+            caller_plugin_id=caller_plugin_id,
+            target_plugin_id=target_plugin_id,
+            capability='plugin.api',
+            callable_name=api_name,
+            actor_user_id=parent_context.actor_user_id if parent_context is not None else None,
+            request_id=parent_context.request_id if parent_context is not None else "",
+        )
+        
+        with InvocationContextManager(ctx):
+            return self._invoke_plugin_callable_sync(target_plugin_id, api['handler'], *args, **kwargs)
+
+    def issue_plugin_api_delegation(self, issuer_plugin_id: str, request):
+        """签发只可用于一个 caller/target/API 的短期最终用户委托。"""
+        from src.apps.plugin.core.invocation_delegation import (
+            InvocationDelegationCodec,
+            default_invocation_delegation_signing_key,
+        )
+        from src.apps.plugin.ports.invocation_delegation import InvocationDelegationIssueRequest
+
+        if type(request) is not InvocationDelegationIssueRequest:
+            raise TypeError("调用委托签发请求类型无效")
+        if request.issuer_plugin_id != issuer_plugin_id:
+            raise PermissionError("调用委托 issuer 与当前插件不匹配")
+        if request.caller_plugin_id != issuer_plugin_id:
+            parent_context = get_current_invocation()
+            if (
+                parent_context is None
+                or parent_context.caller_plugin_id != request.caller_plugin_id
+                or parent_context.target_plugin_id != issuer_plugin_id
+            ):
+                raise PermissionError("调用委托 caller 不在可信调用链中")
+        self._assert_cross_plugin_access(
+            request.caller_plugin_id,
+            request.target_plugin_id,
+            "plugin.api",
+        )
+        self._assert_cross_plugin_access(
+            request.caller_plugin_id,
+            request.target_plugin_id,
+            "plugin.api",
+            request.api_name,
+        )
+        return InvocationDelegationCodec(
+            default_invocation_delegation_signing_key(),
+        ).issue(request)
+
+    def call_plugin_api_delegated(
+        self,
+        caller_plugin_id: str,
+        target_plugin_id: str,
+        api_name: str,
+        delegation_reference: str,
+        expected_purpose: str,
+        *args,
+        **kwargs,
+    ):
+        """校验宿主签发的后台委托后，以绑定的最终用户调用目标 API。"""
+        from src.apps.plugin.core.invocation_delegation import (
+            InvocationDelegationCodec,
+            default_invocation_delegation_signing_key,
+        )
+
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, "plugin.api")
+        api = self.get_plugin_api(target_plugin_id, api_name)
+        if not api:
+            raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
+        self._assert_cross_plugin_access(
+            caller_plugin_id,
+            target_plugin_id,
+            "plugin.api",
+            api_name,
+        )
+        self._validate_call_payload(args, kwargs, "plugin.api", api_name)
+        binding = InvocationDelegationCodec(
+            default_invocation_delegation_signing_key(),
+        ).validate(
+            delegation_reference,
+            caller_plugin_id=caller_plugin_id,
+            target_plugin_id=target_plugin_id,
+            api_name=api_name,
+            expected_purpose=expected_purpose,
+        )
+        parent_context = get_current_invocation()
+        ctx = create_invocation_context(
+            caller_plugin_id=caller_plugin_id,
+            target_plugin_id=target_plugin_id,
+            capability="plugin.api",
+            callable_name=api_name,
+            actor_user_id=binding["final_user_id"],
+            project_ids=binding["project_ids"],
+            request_id=parent_context.request_id if parent_context is not None else "",
+            delegation_id=binding["delegation_id"],
+        )
+        with InvocationContextManager(ctx):
+            return self._invoke_plugin_callable_sync(
+                target_plugin_id,
+                api["handler"],
+                *args,
+                **kwargs,
+            )
+
+    async def call_plugin_api_async(self, caller_plugin_id: str, target_plugin_id: str,
+                                    api_name: str, *args, **kwargs):
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api')
+        api = self.get_plugin_api(target_plugin_id, api_name)
+        if not api:
+            raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
+        self._validate_call_payload(args, kwargs, 'plugin.api', api_name)
+        
+        # 创建调用上下文（防止handler信任payload自报来源）
+        parent_context = get_current_invocation()
+        ctx = create_invocation_context(
+            caller_plugin_id=caller_plugin_id,
+            target_plugin_id=target_plugin_id,
+            capability='plugin.api',
+            callable_name=api_name,
+            actor_user_id=parent_context.actor_user_id if parent_context is not None else None,
+            request_id=parent_context.request_id if parent_context is not None else "",
+        )
+        
+        with InvocationContextManager(ctx):
+            return await self._invoke_plugin_callable_async(target_plugin_id, api['handler'], *args, **kwargs)
+
+    def register_plugin_hook(self, plugin_id: str, hook_name: str,
+                             handler: Callable, description: str = ''):
+        hook_name = normalize_plugin_callable_name(hook_name, 'name')
+        if not callable(handler):
+            raise ValueError(f"插件 Hook {hook_name} handler 不可调用")
+        if plugin_id not in self._plugin_hooks:
+            self._plugin_hooks[plugin_id] = {}
+        self._plugin_hooks[plugin_id][hook_name] = {
+            'name': hook_name,
+            'handler': handler,
+            'description': description or '',
+        }
+        Log.debug(f"[Registry] 插件 {plugin_id} 注册插件 Hook: {hook_name}")
+
+    def unregister_plugin_hook(self, plugin_id: str, hook_name: str):
+        hook_name = normalize_plugin_callable_name(hook_name, 'name')
+        if plugin_id in self._plugin_hooks:
+            self._plugin_hooks[plugin_id].pop(hook_name, None)
+            if not self._plugin_hooks[plugin_id]:
+                del self._plugin_hooks[plugin_id]
+
+    def get_plugin_hook(self, plugin_id: str, hook_name: str) -> Optional[Dict]:
+        hook_name = normalize_plugin_callable_name(hook_name, 'name')
+        hook = self._plugin_hooks.get(plugin_id, {}).get(hook_name)
+        return dict(hook) if hook else None
+
+    def get_all_plugin_hooks(self) -> Dict[str, Dict[str, Dict]]:
+        return {
+            plugin_id: {
+                name: dict(hook)
+                for name, hook in hooks.items()
+            }
+            for plugin_id, hooks in self._plugin_hooks.items()
+        }
+
+    def list_hook_providers(self, caller_plugin_id: str, hook_name: str) -> tuple[str, ...]:
+        hook_name = normalize_plugin_callable_name(hook_name, 'name')
+        providers = []
+        for plugin_id, hooks in self._plugin_hooks.items():
+            if hook_name not in hooks or plugin_id == caller_plugin_id:
+                continue
+            try:
+                self._assert_cross_plugin_access(caller_plugin_id, plugin_id, 'plugin.hook', hook_name)
+            except (PermissionError, ValueError):
+                continue
+            providers.append(plugin_id)
+        return tuple(sorted(providers))
+
+    def _runtime_context_with_call_context(self, plugin_id: str, call_context):
+        context = self.get_context(plugin_id)
+        if not context:
+            return None
+        try:
+            runtime_context = copy.copy(context)
+        except Exception as exc:
+            Log.warning(f"[Registry] 复制插件 {plugin_id} runtime context 失败，使用原 context: {exc}")
+            runtime_context = context
+        runtime_context.call_context = call_context.to_dict() if call_context is not None else None
+        return runtime_context
+
+    def trigger_plugin_hook(self, caller_plugin_id: str, target_plugin_id: str,
+                            hook_name: str, *args, **kwargs):
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook')
+        hook = self.get_plugin_hook(target_plugin_id, hook_name)
+        if not hook:
+            raise ValueError(f"插件 {target_plugin_id} 未注册 Hook: {hook_name}")
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
+        self._validate_call_payload(args, kwargs, 'plugin.hook', hook_name)
+        
+        # 创建调用上下文（防止handler信任payload自报来源）
+        parent_context = get_current_invocation()
+        delegation_id = _approved_hook_delegation_id(
+            caller_plugin_id,
+            target_plugin_id,
+            hook_name,
+            args,
+            kwargs,
+            parent_context,
+        )
+        ctx = create_invocation_context(
+            caller_plugin_id=caller_plugin_id,
+            target_plugin_id=target_plugin_id,
+            capability='plugin.hook',
+            callable_name=hook_name,
+            actor_user_id=parent_context.actor_user_id if parent_context is not None else None,
+            request_id=parent_context.request_id if parent_context is not None else "",
+            delegation_id=delegation_id,
+        )
+
+        runtime_context = self._runtime_context_with_call_context(target_plugin_id, ctx)
+        runtime_context_mgr = bind_sdk_context(runtime_context) if runtime_context is not None else nullcontext()
+
+        with InvocationContextManager(ctx), runtime_context_mgr:
+            return self._invoke_plugin_callable_sync(target_plugin_id, hook['handler'], *args, **kwargs)
+
+    async def trigger_plugin_hook_async(self, caller_plugin_id: str, target_plugin_id: str,
+                                        hook_name: str, *args, **kwargs):
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook')
+        hook = self.get_plugin_hook(target_plugin_id, hook_name)
+        if not hook:
+            raise ValueError(f"插件 {target_plugin_id} 未注册 Hook: {hook_name}")
+        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
+        self._validate_call_payload(args, kwargs, 'plugin.hook', hook_name)
+        
+        # 创建调用上下文（防止handler信任payload自报来源）
+        parent_context = get_current_invocation()
+        delegation_id = _approved_hook_delegation_id(
+            caller_plugin_id,
+            target_plugin_id,
+            hook_name,
+            args,
+            kwargs,
+            parent_context,
+        )
+        ctx = create_invocation_context(
+            caller_plugin_id=caller_plugin_id,
+            target_plugin_id=target_plugin_id,
+            capability='plugin.hook',
+            callable_name=hook_name,
+            actor_user_id=parent_context.actor_user_id if parent_context is not None else None,
+            request_id=parent_context.request_id if parent_context is not None else "",
+            delegation_id=delegation_id,
+        )
+
+        runtime_context = self._runtime_context_with_call_context(target_plugin_id, ctx)
+        runtime_context_mgr = bind_sdk_context(runtime_context) if runtime_context is not None else nullcontext()
+
+        with InvocationContextManager(ctx), runtime_context_mgr:
+            return await self._invoke_plugin_callable_async(target_plugin_id, hook['handler'], *args, **kwargs)
+
+    def _invoke_plugin_callable_sync(self, plugin_id: str, handler: Callable, *args, **kwargs):
+        context = self.get_context(plugin_id)
+        if not context:
+            raise ValueError(f"插件 {plugin_id} 上下文不存在")
+        runtime_context = self._runtime_context_with_call_context(plugin_id, get_current_invocation())
+        runtime_context_mgr = bind_sdk_context(runtime_context) if runtime_context is not None else nullcontext()
+
+        with runtime_context_mgr:
+            try:
+                if context.sandbox_disabled:
+                    if inspect.iscoroutinefunction(handler):
+                        return _run_coroutine_function_sync(handler, *args, **kwargs)
+                    result = handler(*args, **kwargs)
+                else:
+                    sandbox = PluginSandbox()
+                    with trusted_internal_imports():
+                        if inspect.iscoroutinefunction(handler):
+                            return _run_awaitable_sync(
+                                sandbox.execute_safe_async(
+                                    plugin_id,
+                                    handler,
+                                    *args,
+                                    permissions=context.permissions,
+                                    plugin_dir=context.plugin_dir,
+                                    sandbox_disabled=False,
+                                    **kwargs,
+                                )
+                            )
+                        result = sandbox.execute_safe(
+                            plugin_id,
+                            handler,
+                            *args,
+                            permissions=context.permissions,
+                            plugin_dir=context.plugin_dir,
+                            sandbox_disabled=False,
+                            **kwargs,
+                        )
+                if inspect.isawaitable(result):
+                    return _run_awaitable_sync(result)
+                return result
+            except Exception as exc:
+                from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+
+                inv = get_current_invocation()
+                capture_plugin_error_dump(
+                    plugin_id,
+                    exc,
+                    context=PluginDumpContext(
+                        phase=inv.capability if inv is not None else "plugin.callable",
+                        callable_name=inv.callable_name if inv is not None else describe_plugin_callable(handler),
+                        caller_plugin_id=inv.caller_plugin_id if inv is not None else "",
+                        request_id=inv.request_id if inv is not None else "",
+                        actor_user_id=inv.actor_user_id if inv is not None else None,
+                    ),
+                )
+                raise
+
+    async def _invoke_plugin_callable_async(self, plugin_id: str, handler: Callable, *args, **kwargs):
+        context = self.get_context(plugin_id)
+        if not context:
+            raise ValueError(f"插件 {plugin_id} 上下文不存在")
+        runtime_context = self._runtime_context_with_call_context(plugin_id, get_current_invocation())
+        runtime_context_mgr = bind_sdk_context(runtime_context) if runtime_context is not None else nullcontext()
+
+        with runtime_context_mgr:
+            try:
+                if context.sandbox_disabled:
+                    result = handler(*args, **kwargs)
+                    if inspect.isawaitable(result):
+                        result = await result
+                    return result
+
+                sandbox = PluginSandbox()
+                with trusted_internal_imports():
+                    result = await sandbox.execute_safe_async(
+                        plugin_id,
+                        handler,
+                        *args,
+                        permissions=context.permissions,
+                        plugin_dir=context.plugin_dir,
+                        sandbox_disabled=False,
+                        **kwargs,
+                    )
+                if inspect.isawaitable(result):
+                    result = await result
+                return result
+            except Exception as exc:
+                from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+
+                inv = get_current_invocation()
+                capture_plugin_error_dump(
+                    plugin_id,
+                    exc,
+                    context=PluginDumpContext(
+                        phase=inv.capability if inv is not None else "plugin.callable",
+                        callable_name=inv.callable_name if inv is not None else describe_plugin_callable(handler),
+                        caller_plugin_id=inv.caller_plugin_id if inv is not None else "",
+                        request_id=inv.request_id if inv is not None else "",
+                        actor_user_id=inv.actor_user_id if inv is not None else None,
+                    ),
+                )
+                raise
+
+    def register_node_action(
+        self,
+        plugin_id: str,
+        action_name: str,
+        handler: Optional[Callable],
+        needs_signature: bool = False,
+        direction: str = 'node_to_panel',
+    ):
+        """注册插件节点 action 契约；仅入站 action 绑定处理器。"""
+        if direction not in {'panel_to_node', 'node_to_panel', 'bidirectional'}:
+            raise ValueError(f"插件节点 action direction 非法: {direction}")
+        if direction in {'node_to_panel', 'bidirectional'} and not callable(handler):
+            raise ValueError("节点回传 action 必须绑定处理器")
+        if direction == 'panel_to_node' and handler is not None:
+            raise ValueError("Panel 下发 action 不得绑定宿主处理器")
+        if plugin_id not in self._node_actions:
+            self._node_actions[plugin_id] = {}
+        full_action = f"plugin:{plugin_id}:{action_name}"
+        self._node_actions[plugin_id][full_action] = {
+            'handler': handler,
+            'needs_signature': needs_signature,
+            'original_name': action_name,
+            'direction': direction,
+        }
+        Log.debug(f"[Registry] 插件 {plugin_id} 注册节点动作: {full_action}")
+
+    def unregister_node_action(self, plugin_id: str, action_name: str):
+        if plugin_id in self._node_actions:
+            full_action = f"plugin:{plugin_id}:{action_name}"
+            self._node_actions[plugin_id].pop(full_action, None)
+            if not self._node_actions[plugin_id]:
+                del self._node_actions[plugin_id]
+
+    def get_node_action(self, full_action: str) -> Optional[Dict]:
+        for plugin_id, actions in self._node_actions.items():
+            if full_action in actions:
+                return actions[full_action]
+        return None
+
+    def get_all_node_actions(self) -> Dict[str, Dict]:
+        result = {}
+        for plugin_id, actions in self._node_actions.items():
+            result.update(actions)
+        return result
+
+    def register_ws_route(
+        self,
+        plugin_id: str,
+        route_path: str,
+        consumer_class: type,
+        required_permission: str = None,
+        *,
+        resource_scope: str = '',
+        resource_param: str = '',
+    ):
+        from src.apps.plugin.core.sandbox import trusted_internal_imports
+        with trusted_internal_imports():
+            from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
+            router = get_dynamic_ws_router()
+        router.register_route(
+            plugin_id,
+            route_path,
+            consumer_class,
+            required_permission,
+            resource_scope=resource_scope,
+            resource_param=resource_param,
+        )
+
+    def unregister_ws_route(self, plugin_id: str, route_path: str = None):
+        from src.apps.plugin.core.sandbox import trusted_internal_imports
+        with trusted_internal_imports():
+            from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
+            router = get_dynamic_ws_router()
+        router.unregister_route(plugin_id, route_path)
+
+    def register_api_route(self, plugin_id: str, path: str, handler: Callable,
+                           methods: list = None, required_permission: str = 'plugin.manage',
+                           *, authentication: str = 'user', max_body_bytes: int | None = None,
+                           webhook_verifier: Callable[..., object] | None = None,
+                           resource_scope: str = '', resource_param: str = ''):
+        authentication = str(authentication or 'user')
+        normalized_methods = [str(method).upper() for method in (methods or ['GET', 'POST'])]
+        clean_scope = str(resource_scope or '').strip()
+        if clean_scope and clean_scope not in {'node', 'node_group'}:
+            raise ValueError(f"不支持的插件 API resource_scope: {clean_scope}")
+        if authentication not in {'user', 'signed_webhook'}:
+            raise ValueError(f"不支持的插件 API 认证模式: {authentication}")
+        if authentication == 'signed_webhook':
+            if normalized_methods != ['POST']:
+                raise ValueError("强签名 Webhook 路由仅允许 POST")
+            if (
+                not isinstance(max_body_bytes, int)
+                or isinstance(max_body_bytes, bool)
+                or not 0 < max_body_bytes <= 10 * 1024 * 1024
+            ):
+                raise ValueError("强签名 Webhook 路由必须声明有效 max_body_bytes")
+            if not callable(webhook_verifier):
+                raise ValueError("强签名 Webhook 路由必须声明验证器")
+            context = self.get_context(plugin_id)
+            if context is not None:
+                permissions = set(context.permissions or ())
+                if 'api.route.signed_webhook' not in permissions:
+                    raise PermissionError(
+                        f"插件 {plugin_id} 缺少显式权限: api.route.signed_webhook"
+                    )
+        if plugin_id not in self._api_routes:
+            self._api_routes[plugin_id] = []
+        normalized_path = normalize_plugin_api_route_path(path)
+        self._api_routes[plugin_id].append({
+            'path': normalized_path,
+            'handler': handler,
+            'methods': normalized_methods,
+            'required_permission': (
+                None if authentication == 'signed_webhook'
+                else required_permission or 'plugin.manage'
+            ),
+            'authentication': authentication,
+            'max_body_bytes': max_body_bytes,
+            'webhook_verifier': webhook_verifier,
+            'resource_scope': clean_scope,
+            'resource_param': str(resource_param or '').strip(),
+        })
+
+    def get_all_api_routes(self) -> Dict[str, List[Dict]]:
+        return dict(self._api_routes)
+
+    def invoke_plugin_route_handler(
+        self,
+        plugin_id: str,
+        handler: Callable[..., object],
+        request: object,
+        **route_kwargs: object,
+    ) -> object:
+        """通过受控插件上下文执行 HTTP 路由处理器。
+
+        动态 HTTP 路由与插件 API、Hook 一样必须由宿主创建可信调用上下文，
+        并同时绑定 SDK 运行时上下文和沙箱。禁止路由层绕过 Registry 直接执行
+        插件函数，否则插件 SDK 无法安全取得当前宿主能力。
+        """
+        if not callable(handler):
+            raise ValueError(f"插件 {plugin_id} 路由处理器不可调用")
+        context = self.get_context(plugin_id)
+        if context is None:
+            raise ValueError(f"插件 {plugin_id} 上下文不存在")
+        route_context = create_invocation_context(
+            caller_plugin_id='system',
+            target_plugin_id=plugin_id,
+            capability='plugin.route',
+            callable_name=describe_plugin_callable(handler),
+            actor_user_id=get_user_id_from_request(request),
+        )
+        with InvocationContextManager(route_context):
+            return self._invoke_plugin_callable_sync(
+                plugin_id,
+                handler,
+                request,
+                **route_kwargs,
+            )
+
+    def plugin_action_needs_signature(self, full_action: str) -> bool:
+        action = self.get_node_action(full_action)
+        return bool(action and action.get('needs_signature'))
+
+    def register_frontend_component(self, plugin_id: str, component_name: str,
+                                     component_type: str, entry_file: str,
+                                     route_path: str = '', menu_title: str = '',
+                                     menu_icon: str = '', menu_order: int = 0,
+                                     props: dict = None, title: str = '',
+                                     icon: str = '', required_permission=None,
+                                     dashboard: dict = None,
+                                     frontend_dependencies: list = None,
+                                     styles: list = None,
+                                     scripts: list = None,
+                                     menu_section: str = '',
+                                     menu_parent: str = '',
+                                     menu_title_key: str = '',
+                                     menu_parent_title: str = '',
+                                     menu_parent_title_key: str = '',
+                                     menu_parent_icon: str = '',
+                                     menu_parent_order: int | None = None,
+                                     menu_active_route: str = ''):
+        if plugin_id not in self._frontend_components:
+            self._frontend_components[plugin_id] = []
+        component_type = str(component_type or 'widget').strip() or 'widget'
+        title = str(title or menu_title or component_name or '').strip()
+        icon = str(icon or menu_icon or '').strip()
+        dashboard_meta = normalize_dashboard_definition({
+            **(dashboard or {}),
+            'title': (dashboard or {}).get('title') or title,
+            'icon': (dashboard or {}).get('icon') or icon,
+            'order': (dashboard or {}).get('order', menu_order),
+        }) if component_type == 'dashboard' else {}
+        entry_file = str(entry_file or '').strip()
+        normalized_dependencies = normalize_frontend_dependencies(frontend_dependencies)
+        normalized_styles = normalize_frontend_asset_files(styles, ('.css',))
+        # 宿主前端运行时拒绝加载插件额外脚本资源（安全策略）；注册表为唯一
+        # 聚合点，在此拒绝声明，保证清单校验漏网时也不会把 scripts 下发给前端。
+        if scripts:
+            raise ValueError(
+                f"前端组件 {component_name} 不允许声明 scripts 额外脚本资源"
+            )
+        normalized_scripts: list = []
+        component = {
+            'component_name': component_name,
+            'component_type': component_type,
+            'entry_file': normalize_frontend_entry_file(entry_file) if entry_file else '',
+            'route_path': route_path,
+            'menu_title': menu_title,
+            'menu_icon': menu_icon,
+            'menu_order': menu_order,
+            'menu_section': str(menu_section or '').strip(),
+            'menu_parent': str(menu_parent or '').strip(),
+            'menu_title_key': str(menu_title_key or '').strip(),
+            'menu_parent_title': str(menu_parent_title or '').strip(),
+            'menu_parent_title_key': str(menu_parent_title_key or '').strip(),
+            'menu_parent_icon': str(menu_parent_icon or '').strip(),
+            'menu_parent_order': menu_parent_order,
+            'menu_active_route': str(menu_active_route or '').strip(),
+            'title': title,
+            'icon': icon,
+            'props': props or {},
+            'required_permission': required_permission or '',
+            'dashboard': dashboard_meta,
+            'frontend_dependencies': normalized_dependencies,
+            'styles': normalized_styles,
+            'scripts': normalized_scripts,
+        }
+        # 违规组件仍注册（页面路由可达），但被菜单目录排除并在插件详情标红
+        component['menu_policy_violations'] = self._menu_policy_violations(plugin_id, component)
+        self._frontend_components[plugin_id].append(component)
+        if component_type == 'dashboard':
+            self.register_dashboard_module(
+                plugin_id,
+                module_type=(dashboard or {}).get('moduleType') or (dashboard or {}).get('module_type') or f"plugin.{plugin_id}.{component_name}",
+                component_name=component_name,
+                entry_file=component['entry_file'],
+                title=dashboard_meta.get('title') or title or component_name,
+                icon=dashboard_meta.get('icon') or icon or 'mdi-view-dashboard-outline',
+                color=(dashboard or {}).get('color') or 'primary',
+                category=(dashboard or {}).get('category') or 'plugin',
+                required_permission=required_permission or '',
+                props=props or {},
+                dashboard=dashboard or {},
+            )
+
+    def get_all_frontend_components(self) -> Dict[str, List[Dict]]:
+        """返回按插件分组的组件声明，并补齐前端资源版本。
+
+        前端运行时用 ``pluginId:frontendVersion:fileName`` 作为 SFC 源码的
+        进程内缓存键。组件声明通常不写版本，键里那一项恒为空串，于是插件前端
+        更新后浏览器仍复用旧组件——用户必须整页刷新才看得到改动。这里在返回
+        时用插件版本兜底，插件升级即自动失效缓存。
+
+        Returns:
+            插件 ID 到组件列表的映射。
+        """
+        result: Dict[str, List[Dict]] = {}
+        for plugin_id, components in self._frontend_components.items():
+            plugin = self._plugins.get(plugin_id)
+            fallback = str(getattr(plugin, 'version', '') or '').strip()
+            enriched: List[Dict] = []
+            for component in components:
+                entry = dict(component)
+                if not str(entry.get('frontend_version') or '').strip():
+                    entry['frontend_version'] = fallback
+                enriched.append(entry)
+            result[plugin_id] = enriched
+        return result
+
+    def _menu_policy_violations(self, plugin_id: str, component: Dict) -> List[str]:
+        """校验声明了菜单标题的组件，返回其菜单声明违规信息（空列表表示合法）。
+
+        跨分组一致性以该插件此前已通过校验的菜单分组集合为基线；
+        违规组件仍会注册（页面路由不受影响），但会被菜单目录排除并在插件详情标红。
+        """
+        from src.apps.plugin.core.menu_policy import validate_menu_component
+
+        if not str(component.get('menu_title') or '').strip():
+            return []
+        valid_sections = [
+            str(comp.get('menu_section') or '').strip()
+            for comp in self._frontend_components.get(plugin_id, [])
+            if comp.get('menu_title') and not comp.get('menu_policy_violations')
+        ]
+        return validate_menu_component(plugin_id, component, valid_sections)
+
+    def get_menu_policy_issues(self) -> Dict[str, List[str]]:
+        """汇总全部插件的菜单声明违规信息，供插件详情页与运维排查使用。"""
+        issues: Dict[str, List[str]] = {}
+        for plugin_id, components in self._frontend_components.items():
+            plugin_issues = [
+                message
+                for comp in components
+                for message in (comp.get('menu_policy_violations') or [])
+            ]
+            if plugin_issues:
+                issues[plugin_id] = plugin_issues
+        return issues
+
+    def register_dashboard_module(self, plugin_id: str, module_type: str,
+                                  component_name: str, entry_file: str,
+                                  title: str = '', icon: str = '',
+                                  color: str = 'primary', category: str = 'plugin',
+                                  required_permission=None, props: dict = None,
+                                  dashboard: dict = None):
+        module_type = str(module_type or '').strip()
+        if not module_type:
+            raise ValueError("仪表盘模块 moduleType 不能为空")
+        if module_type in self._dashboard_modules:
+            raise ValueError(f"仪表盘模块 moduleType 已存在: {module_type}")
+        dashboard = dashboard or {}
+        entry_file = normalize_frontend_entry_file(entry_file)
+        layout_constraints = normalize_dashboard_layout_constraints(dashboard)
+        presentation = normalize_dashboard_presentation(icon, color)
+        display_modes = normalize_dashboard_display_modes(dashboard.get('displayModes') or dashboard.get('display_modes'))
+        self._dashboard_modules[module_type] = {
+            'moduleType': module_type,
+            'plugin_id': plugin_id,
+            'component_name': component_name,
+            'entry_file': entry_file,
+            'title': title or component_name,
+            'icon': presentation['icon'],
+            'color': presentation['color'],
+            'category': category or 'plugin',
+            'required_permission': required_permission or '',
+            'props': props or {},
+            'layoutConstraints': layout_constraints,
+            'displayModes': display_modes,
+        }
+
+    # 已启用插件集合缓存（5秒TTL，状态变更时主动失效）
+    _ENABLED_PLUGINS_CACHE_TTL: float = 5.0
+
+    def _get_enabled_plugins(self) -> set:
+        """获取已启用插件名称集合，带短时缓存避免重复DB查询"""
+        now = time.monotonic()
+        if (
+            self._enabled_plugins_cache is not None
+            and now - self._enabled_plugins_cache_ts < self._ENABLED_PLUGINS_CACHE_TTL
+        ):
+            return self._enabled_plugins_cache
+        try:
+            from src.apps.plugin.models import Plugin as PluginModel
+            self._enabled_plugins_cache = set(
+                PluginModel.objects.filter(status='enabled').values_list('name', flat=True)
+            )
+        except Exception as exc:
+            Log.warning(f"[Registry] 读取已启用插件列表失败: {exc}")
+            self._enabled_plugins_cache = self._enabled_plugins_cache or set()
+        self._enabled_plugins_cache_ts = now
+        return self._enabled_plugins_cache
+
+    def invalidate_enabled_plugins_cache(self):
+        """主动失效已启用插件缓存，在插件状态变更时调用"""
+        self._enabled_plugins_cache = None
+        self._enabled_plugins_cache_ts = 0.0
+        self._enabled_plugins_obj_cache = None
+        self._enabled_plugins_obj_cache_ts = 0.0
+
+    def _get_enabled_plugins_dict(self) -> Dict:
+        """获取已启用插件对象字典（name→Plugin），带短时缓存"""
+        now = time.monotonic()
+        if (
+            self._enabled_plugins_obj_cache is not None
+            and now - self._enabled_plugins_obj_cache_ts < self._ENABLED_PLUGINS_CACHE_TTL
+        ):
+            return self._enabled_plugins_obj_cache
+        try:
+            from src.apps.plugin.models import Plugin as PluginModel
+            self._enabled_plugins_obj_cache = {
+                plugin.name: plugin
+                for plugin in PluginModel.objects.filter(status='enabled')
+            }
+        except Exception as exc:
+            Log.warning(f"[Registry] 读取已启用插件列表失败: {exc}")
+            self._enabled_plugins_obj_cache = self._enabled_plugins_obj_cache or {}
+        self._enabled_plugins_obj_cache_ts = now
+        return self._enabled_plugins_obj_cache
+
+    def get_dashboard_modules(self) -> List[Dict]:
+        enabled_plugins = self._get_enabled_plugins()
+        return [
+            dict(item)
+            for item in self._dashboard_modules.values()
+            if item.get('plugin_id') in enabled_plugins
+        ]
+
+    def register_config_entry(self, plugin_id: str, component_name: str,
+                              entry_file: str, title: str = '', icon: str = '',
+                              props: dict = None, required_permission='setting.manage',
+                              frontend_dependencies: list = None,
+                              title_key: str = ''):
+        self._config_entries[plugin_id] = normalize_config_entry_definition(plugin_id, {
+            'name': component_name,
+            'entry': entry_file,
+            'title': title,
+            'title_key': title_key,
+            'icon': icon,
+            'props': props or {},
+            'required_permission': required_permission,
+            'frontend_dependencies': frontend_dependencies,
+        })
+
+    def get_config_entry(self, plugin_id: str) -> Optional[Dict]:
+        entry = self._config_entries.get(plugin_id)
+        return dict(entry) if entry else None
+
+    def get_all_config_entries(self) -> Dict[str, Dict]:
+        return {
+            plugin_id: dict(entry)
+            for plugin_id, entry in self._config_entries.items()
+        }
+
+    def get_config_entries_for_enabled_plugins(self) -> List[Dict]:
+        enabled_plugins = self._get_enabled_plugins()
+        result = []
+        for plugin_id, entry in self._config_entries.items():
+            if plugin_id not in enabled_plugins:
+                continue
+            result.append(dict(entry))
+        result.sort(key=lambda item: item.get('title', item.get('plugin_id', '')))
+        return result
+
+    def get_frontend_components_for_menu(self) -> List[Dict]:
+        enabled_plugins = self._get_enabled_plugins()
+        result = []
+        for plugin_id, components in self._frontend_components.items():
+            if plugin_id not in enabled_plugins:
+                continue
+            for comp in components:
+                if comp.get('menu_title') and not comp.get('menu_policy_violations'):
+                    result.append({
+                        'plugin_id': plugin_id,
+                        **comp,
+                    })
+        result.sort(key=lambda x: x.get('menu_order', 0))
+        return result
+
+    def get_frontend_components_by_type(self, component_type: str) -> List[Dict]:
+        enabled_plugins = self._get_enabled_plugins()
+        result = []
+        for plugin_id, components in self._frontend_components.items():
+            if plugin_id not in enabled_plugins:
+                continue
+            for comp in components:
+                if comp.get('component_type') != component_type:
+                    continue
+                result.append({
+                    'plugin_id': plugin_id,
+                    **comp,
+                })
+        result.sort(key=lambda x: x.get('menu_order', 0))
+        return result
+
+    def get_dashboard_modules_for_enabled_plugins(self) -> List[Dict]:
+        enabled_plugins = self._get_enabled_plugins_dict()
+        result = []
+        for plugin_id, components in self._frontend_components.items():
+            if plugin_id not in enabled_plugins:
+                continue
+            db_plugin = enabled_plugins[plugin_id]
+            plugin_name = db_plugin.manifest.get('name', plugin_id) if db_plugin.manifest else plugin_id
+            for comp in components:
+                if comp.get('component_type') != 'dashboard':
+                    continue
+                module = {
+                    'module_id': f"{plugin_id}:{comp.get('component_name')}",
+                    'plugin_id': plugin_id,
+                    'plugin_name': plugin_name,
+                    **comp,
+                }
+                dashboard = dict(module.get('dashboard') or {})
+                dashboard.setdefault('title', module.get('title') or module.get('component_name'))
+                dashboard.setdefault('icon', module.get('icon') or 'mdi-view-dashboard-outline')
+                module['dashboard'] = dashboard
+                result.append(module)
+        result.sort(key=lambda item: (
+            int((item.get('dashboard') or {}).get('order') or 0),
+            item.get('plugin_name') or item.get('plugin_id'),
+            item.get('component_name') or '',
+        ))
+        return result
+
+    def store_plugin_module(self, plugin_id: str, module_name: str):
+        self._plugin_modules[plugin_id] = module_name
+
+    def register_screen_hook(self, plugin_id: str, hook_type: str, config) -> None:
+        """注册大屏 Hook（委托给 ScreenHookRegistry）"""
+        from src.apps.screen.hooks.registry import ScreenHookRegistry
+        ScreenHookRegistry().register_hook(plugin_id, hook_type, config)
+
+    def unregister_plugin_screen_hooks(self, plugin_id: str) -> None:
+        """注销插件的大屏 Hook"""
+        from src.apps.screen.hooks.registry import ScreenHookRegistry
+        ScreenHookRegistry().unregister_plugin(plugin_id)

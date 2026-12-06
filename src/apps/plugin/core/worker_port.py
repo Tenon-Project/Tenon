@@ -1,0 +1,235 @@
+"""插件 Worker 注册端口。
+
+宿主统一负责 Worker handler 的所有权、SDK 调用上下文和沙箱执行边界；
+插件只声明 task type 与处理函数，不能直接接触宿主 Worker 注册表。
+"""
+from __future__ import annotations
+
+import inspect
+from functools import wraps
+from typing import Callable
+
+from src.apps.plugin.core.sandbox import PluginSandbox, trusted_internal_imports
+from src.plugin_sdk.runtime import bind_context, bind_plugin
+
+
+MAX_WORKER_HANDLERS_PER_PLUGIN = 64
+
+
+class PluginWorkerPortAdapter:
+    """将插件 Worker handler 安全绑定到宿主任务队列。"""
+
+    def __init__(self, plugin, context):
+        self._plugin = plugin
+        self._context = context
+        self._registered_handlers: dict[str, Callable] = {}
+        self._registered_terminal_failure_handlers: dict[str, Callable] = {}
+
+    @property
+    def plugin_id(self) -> str:
+        return str(self._plugin.plugin_id or self._context.plugin_id).strip()
+
+    def _require_permission(self, permission: str) -> None:
+        if not self._context.has_permission(permission):
+            raise PermissionError(f"插件 {self.plugin_id} 缺少权限: {permission}")
+
+    def _validate_task_name(self, task_type: str) -> str:
+        task_name = str(task_type or "").strip()
+        if not task_name:
+            raise ValueError("task_type 不能为空")
+        allowed_prefixes = (
+            f"{self.plugin_id}.",
+            f"{self.plugin_id.replace('-', '_')}.",
+        )
+        if not task_name.startswith(allowed_prefixes):
+            raise PermissionError(
+                f"插件 {self.plugin_id} 只能注册自身命名空间内的 Worker handler"
+            )
+        return task_name
+
+    def _sdk_context(self):
+        return self._plugin._bound_sdk_context()
+
+    def _invoke_handler(self, handler: Callable, *args, **kwargs):
+        from src.apps.plugin.core.invocation import (
+            InvocationContextManager,
+            create_invocation_context,
+        )
+
+        invocation = create_invocation_context(
+            caller_plugin_id=self.plugin_id,
+            target_plugin_id=self.plugin_id,
+            capability="plugin.worker",
+            callable_name=str(handler.__name__),
+        )
+        with InvocationContextManager(invocation), bind_plugin(self._plugin):
+            with bind_context(self._sdk_context()):
+                try:
+                    return handler(*args, **kwargs)
+                except Exception as exc:
+                    from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+
+                    capture_plugin_error_dump(
+                        self.plugin_id,
+                        exc,
+                        context=PluginDumpContext(
+                            phase="plugin.worker",
+                            callable_name=str(handler.__name__),
+                            caller_plugin_id=self.plugin_id,
+                            request_id=invocation.request_id,
+                        ),
+                    )
+                    raise
+
+    def _wrap_handler(self, handler: Callable, *, timeout_seconds: int | None = None) -> Callable:
+        @wraps(handler)
+        def wrapped(*args, **kwargs):
+            def invoke(*invoke_args, **invoke_kwargs):
+                return self._invoke_handler(
+                    handler,
+                    *invoke_args,
+                    **invoke_kwargs,
+                )
+
+            if self._context.sandbox_disabled:
+                return invoke(*args, **kwargs)
+            return PluginSandbox().execute_safe(
+                self.plugin_id,
+                invoke,
+                *args,
+                permissions=self._context.permissions,
+                plugin_dir=self._context.plugin_dir,
+                sandbox_disabled=False,
+                timeout=timeout_seconds,
+                **kwargs,
+            )
+
+        return wrapped
+
+    def enqueue(
+        self,
+        queue: str,
+        task_type: str,
+        payload: dict,
+        idempotency_key: str | None = None,
+        delay_seconds: int = 0,
+    ):
+        self._require_permission("worker.enqueue")
+        with trusted_internal_imports():
+            from src.apps.workers.task_queue import TaskQueue
+
+            return TaskQueue.enqueue(
+                queue,
+                task_type,
+                payload,
+                idempotency_key=idempotency_key,
+                delay_seconds=delay_seconds,
+            )
+
+    def register_handler(self, task_type: str, handler: Callable, timeout_seconds: int | None = None):
+        self._require_permission("worker.handler")
+        task_name = self._validate_task_name(task_type)
+        if not callable(handler):
+            raise TypeError("handler 必须可调用")
+        if inspect.iscoroutinefunction(handler):
+            raise TypeError("Worker handler 必须是同步函数")
+        if timeout_seconds is not None:
+            seconds = int(timeout_seconds)
+            if not 60 <= seconds <= 3600:
+                raise ValueError(
+                    f"Worker handler 超时必须在 60..3600 秒内: {seconds}"
+                )
+        if (
+            task_name not in self._registered_handlers
+            and len(self._registered_handlers) >= MAX_WORKER_HANDLERS_PER_PLUGIN
+        ):
+            raise PermissionError(
+                f"插件 {self.plugin_id} 注册的 Worker handler 数量超过上限"
+            )
+
+        from src.apps.workers.task_queue import (
+            get_handler,
+            get_handler_owner,
+            register_handler,
+            unregister_handler,
+        )
+
+        existing = get_handler(task_name)
+        owned_handler = self._registered_handlers.get(task_name)
+        if owned_handler is not None and existing is owned_handler:
+            # 同一运行时重复进入 on_load 时保留原包装器，避免重复注册和
+            # 无意义地改变正在消费任务的处理器。
+            return handler
+        if existing is not None:
+            existing_owner = get_handler_owner(task_name)
+            if existing_owner != self.plugin_id:
+                raise PermissionError(f"Worker handler 已由其他所有者注册: {task_name}")
+            # 前一次同插件运行时在 on_load 中途失败，或热恢复时旧实例尚未
+            # 完成卸载。宿主已验证所有者一致，因此可以原子替换其包装器；
+            # 同时清除旧 terminal-failure 包装器，确保它不会引用旧实例。
+            unregister_handler(task_name, expected_handler=existing)
+
+        wrapped = self._wrap_handler(handler, timeout_seconds=timeout_seconds)
+        register_handler(task_name, wrapped, owner=self.plugin_id)
+        self._registered_handlers[task_name] = wrapped
+        return handler
+
+    def unregister_handler(self, task_type: str) -> bool:
+        task_name = str(task_type or "").strip()
+        wrapped = self._registered_handlers.pop(task_name, None)
+        self._registered_terminal_failure_handlers.pop(task_name, None)
+        if wrapped is None:
+            return False
+
+        from src.apps.workers.task_queue import unregister_handler
+
+        return unregister_handler(task_name, expected_handler=wrapped)
+
+    def register_terminal_failure_handler(
+        self,
+        task_type: str,
+        handler: Callable,
+    ):
+        self._require_permission("worker.handler")
+        task_name = self._validate_task_name(task_type)
+        if task_name not in self._registered_handlers:
+            raise ValueError("Worker handler must be registered first")
+        if not callable(handler):
+            raise TypeError("terminal failure handler 必须可调用")
+        if inspect.iscoroutinefunction(handler):
+            raise TypeError("terminal failure handler 必须是同步函数")
+        if task_name in self._registered_terminal_failure_handlers:
+            return handler
+
+        from src.apps.workers.task_queue import register_terminal_failure_handler
+
+        wrapped = self._wrap_handler(handler)
+        register_terminal_failure_handler(
+            task_name,
+            wrapped,
+            owner=self.plugin_id,
+        )
+        self._registered_terminal_failure_handlers[task_name] = wrapped
+        return handler
+
+    def list_handlers(self) -> list[str]:
+        return sorted(self._registered_handlers)
+
+
+def ensure_plugin_worker_port(plugin, context) -> PluginWorkerPortAdapter:
+    """为插件上下文注入一次通用 Worker 端口。"""
+    existing = context.workers
+    if isinstance(existing, PluginWorkerPortAdapter):
+        return existing
+    if existing is not None:
+        return existing
+    port = PluginWorkerPortAdapter(plugin, context)
+    context.workers = port
+    return port
+
+
+__all__ = [
+    "MAX_WORKER_HANDLERS_PER_PLUGIN",
+    "PluginWorkerPortAdapter",
+    "ensure_plugin_worker_port",
+]

@@ -1,0 +1,20 @@
+"""集群模块事件类型定义"""
+
+
+class ClusterEventTypes:
+    CLUSTER_COMMAND_SUBMITTED = "cluster.command.submitted"
+    CLUSTER_COMMAND_START = "cluster.command.start"
+    CLUSTER_COMMAND_OUTPUT = "cluster.command.output"
+    CLUSTER_COMMAND_COMPLETED = "cluster.command.completed"
+    CLUSTER_COMMAND_FAILED = "cluster.command.failed"
+    FILE_DISTRIBUTION_CREATED = "cluster.file_distribution.created"
+    GROUP_CREATED = "cluster.group.created"
+    GROUP_UPDATED = "cluster.group.updated"
+    GROUP_DELETED = "cluster.group.deleted"
+    GROUP_TASK_EXECUTED = "group_task.executed"
+    GROUP_TASK_COMPLETED = "group_task.completed"
+    GROUP_TASK_FAILED = "group_task.failed"
+    CLUSTER_TASK_RUN_FINISHED = "cluster.task.run_finished"
+    DRIFT_RUN_STARTED = "cluster.drift_run_started"
+    FEDERATION_STEP_COMPLETED = "cluster.federation_step_completed"
+    NODE_TAGS_CHANGED = "cluster.node.tags_changed"

@@ -1,0 +1,37 @@
+from django.urls import path
+from src.apps.auth import views
+
+urlpatterns = [
+    path('public-key', views.AuthPublicKeyAPIView.as_view(), name='public-key'),
+    path('login', views.AuthLoginAPIView.as_view(), name='login'),
+    path('logout', views.AuthLogoutAPIView.as_view(), name='logout'),
+    path('status', views.AuthStatusAPIView.as_view(), name='status'),
+    path('refresh', views.AuthRefreshAPIView.as_view(), name='refresh'),
+    path('password-reset/request', views.PasswordResetRequestAPIView.as_view(), name='password-reset-request'),
+    path('captcha/challenge', views.AuthCaptchaChallengeAPIView.as_view(), name='captcha-challenge'),
+    path('forgot-password/reset', views.ForgotPasswordResetAPIView.as_view(), name='forgot-password-reset'),
+    path('ws-ticket', views.AuthWsTicketAPIView.as_view(), name='ws-ticket'),
+    path('download-ticket', views.AuthDownloadTicketAPIView.as_view(), name='download-ticket'),
+    path('node-login', views.NodeAuthAPIView.as_view(), name='node-login'),
+    path('nodeAuth', views.NodeAuthAPIView.as_view(), name='node-auth-legacy'),
+    path('otp/bind/send-email', views.OtpBindSendEmailAPIView.as_view(), name='otp-bind-send-email'),
+    path('otp/bind/verify-email', views.OtpBindVerifyEmailAPIView.as_view(), name='otp-bind-verify-email'),
+    path('otp/bind', views.OtpBindAPIView.as_view(), name='otp-bind'),
+    path('otp/unbind/send-email', views.OtpUnbindSendEmailAPIView.as_view(), name='otp-unbind-send-email'),
+    path('otp/unbind', views.OtpUnbindAPIView.as_view(), name='otp-unbind'),
+    path('otp/verify', views.OtpVerifyAPIView.as_view(), name='otp-verify'),
+    path('2fa/state', views.TwoFactorStateAPIView.as_view(), name='two-factor-state'),
+    path('2fa/providers', views.TwoFactorProvidersAPIView.as_view(), name='two-factor-providers'),
+    path('2fa/bind/start', views.TwoFactorBindStartAPIView.as_view(), name='two-factor-bind-start'),
+    path('2fa/bind/confirm', views.TwoFactorBindConfirmAPIView.as_view(), name='two-factor-bind-confirm'),
+    path('2fa/unbind', views.TwoFactorUnbindAPIView.as_view(), name='two-factor-unbind'),
+    path('2fa/verify', views.TwoFactorVerifyAPIView.as_view(), name='two-factor-verify'),
+    path('2fa/challenge', views.TwoFactorChallengeAPIView.as_view(), name='two-factor-challenge'),
+    # 邮箱绑定解绑的 2fa/ 前缀别名，前端统一使用 2fa 命名空间
+    path('2fa/bind/send-email', views.OtpBindSendEmailAPIView.as_view(), name='2fa-bind-send-email'),
+    path('2fa/bind/verify-email', views.OtpBindVerifyEmailAPIView.as_view(), name='2fa-bind-verify-email'),
+    path('2fa/unbind/send-email', views.OtpUnbindSendEmailAPIView.as_view(), name='2fa-unbind-send-email'),
+    path('2fa/unbind/confirm-email', views.OtpUnbindAPIView.as_view(), name='2fa-unbind-confirm-email'),
+    path('2fa/recovery-codes/generate', views.TwoFactorRecoveryCodesGenerateAPIView.as_view(), name='2fa-recovery-codes-generate'),
+    path('2fa/recovery-codes', views.TwoFactorRecoveryCodesListAPIView.as_view(), name='2fa-recovery-codes-list'),
+]

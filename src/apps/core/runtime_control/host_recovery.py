@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from .models import (
+    RuntimeHostStatus,
+    RuntimeLeaseState,
+    RuntimePlacement,
+    RuntimeHost,
+    RuntimeHostRecoveryOperation,
+    RuntimeLease,
+)
+from .services import RuntimeLeaseService
+
+
+_IDEMPOTENCY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$")
+_EVIDENCE_FIELDS = {
+    "network_isolated",
+    "storage_fenced",
+    "power_state_verified",
+    "certificate_revocation_requested",
+    "evidence_reference",
+}
+
+
+class RuntimeHostRecoveryService:
+    def __init__(
+        self,
+        *,
+        gateway_client,
+        create_approval: Callable[[dict[str, object]], object] | None = None,
+        resolve_approval: Callable[[str], object] | None = None,
+        clock: Callable[[], datetime] = timezone.now,
+        minimum_offline_seconds: int = 600,
+    ) -> None:
+        if (
+            isinstance(minimum_offline_seconds, bool)
+            or not isinstance(minimum_offline_seconds, int)
+            or not 180 <= minimum_offline_seconds <= 86400
+        ):
+            raise ValueError("minimum_offline_seconds is invalid")
+        self._gateway = gateway_client
+        self._create_approval = create_approval or self._default_create_approval
+        self._resolve_approval = resolve_approval or self._default_resolve_approval
+        self._clock = clock
+        self._minimum_offline_seconds = minimum_offline_seconds
+
+    def request_force_release(
+        self,
+        *,
+        host_id: str,
+        actor_user_id: int,
+        idempotency_key: str,
+        reason: str,
+        evidence: object,
+    ) -> RuntimeHostRecoveryOperation:
+        host_uuid = self._uuid(host_id, "host_id")
+        actor = self._positive(actor_user_id, "actor_user_id")
+        key = str(idempotency_key or "")
+        if not _IDEMPOTENCY.fullmatch(key):
+            raise ValueError("idempotency_key is invalid")
+        normalized_reason = str(reason or "").strip()
+        if not 10 <= len(normalized_reason) <= 500:
+            raise ValueError("reason is invalid")
+        proof = self._evidence(evidence)
+        now = self._clock()
+        with transaction.atomic():
+            repeated = RuntimeHostRecoveryOperation.objects.select_for_update().filter(
+                idempotency_key=key
+            ).first()
+            if repeated is not None:
+                if (
+                    repeated.host_id != host_uuid
+                    or repeated.requested_by_user_id != actor
+                    or repeated.reason != normalized_reason
+                    or repeated.evidence_json != proof
+                ):
+                    raise ValueError("idempotency_key was reused with different input")
+                return repeated
+            host = RuntimeHost.objects.select_for_update().filter(id=host_uuid).first()
+            self._assert_host_offline(host, now)
+            operation = RuntimeHostRecoveryOperation.objects.create(
+                host=host,
+                host_instance_id=host.host_instance_id,
+                requested_by_user_id=actor,
+                state="requested",
+                idempotency_key=key,
+                reason=normalized_reason,
+                evidence_json=proof,
+            )
+        from src.apps.core.approval.services.policy import ApprovalPolicyResolver
+
+        policy = ApprovalPolicyResolver().resolve(
+            requested_reviewers=2,
+            allow_solo_owner=True,
+        )
+        approval = self._create_approval({
+            "requester_id": actor,
+            "subject_type": "runtime_host_force_release",
+            "subject_id": str(operation.id),
+            "reason": normalized_reason,
+            "danger_level": 4,
+            **policy.create_request_kwargs(),
+            "pending_context": {
+                "operation_id": str(operation.id),
+                "host_id": str(host_uuid),
+                "host_instance_id": str(operation.host_instance_id),
+            },
+        })
+        if not isinstance(approval, Mapping) or not approval.get("uuid"):
+            raise RuntimeError("approval request creation failed")
+        approval_uuid = self._uuid(approval["uuid"], "approval_request_uuid")
+        payload = {
+            "schema_version": 1,
+            "request_id": str(operation.id),
+            "host_id": str(host_uuid),
+            "host_instance_id": str(operation.host_instance_id),
+            "reason": "admin_forced",
+        }
+        result = self._gateway.quarantine_host_instance(payload)
+        if (
+            not isinstance(result, Mapping)
+            or result.get("status") != "quarantined"
+            or result.get("host_id") != str(host_uuid)
+            or result.get("host_instance_id") != str(operation.host_instance_id)
+        ):
+            raise RuntimeError("Gateway Host quarantine failed")
+        with transaction.atomic():
+            operation = RuntimeHostRecoveryOperation.objects.select_for_update().get(
+                id=operation.id
+            )
+            host = RuntimeHost.objects.select_for_update().get(id=host_uuid)
+            if host.host_instance_id != operation.host_instance_id:
+                raise RuntimeError("Runtime Host instance changed during quarantine")
+            host.status = RuntimeHostStatus.QUARANTINED
+            host.draining = True
+            host.drain_reason = "permanent_host_recovery_pending_approval"
+            host.save(update_fields=["status", "draining", "drain_reason", "updated_at"])
+            operation.approval_request_uuid = approval_uuid
+            operation.state = "pending_approval"
+            operation.quarantined_at = now
+            operation.save(update_fields=[
+                "approval_request_uuid",
+                "state",
+                "quarantined_at",
+                "updated_at",
+            ])
+        self._audit("runtime.host_force_release.requested", actor, operation)
+        return operation
+
+    def execute_force_release(
+        self,
+        *,
+        operation_id: str,
+        actor_user_id: int,
+    ) -> RuntimeHostRecoveryOperation:
+        operation_uuid = self._uuid(operation_id, "operation_id")
+        actor = self._positive(actor_user_id, "actor_user_id")
+        now = self._clock()
+        with transaction.atomic():
+            operation = RuntimeHostRecoveryOperation.objects.select_for_update().select_related(
+                "host"
+            ).filter(id=operation_uuid).first()
+            if operation is None:
+                raise ValueError("Host recovery operation is unavailable")
+            if operation.state == "completed":
+                return operation
+            if operation.state != "pending_approval" or operation.approval_request_uuid is None:
+                raise RuntimeError("Host recovery operation is not pending approval")
+            approval = self._resolve_approval(str(operation.approval_request_uuid))
+            if (
+                not isinstance(approval, Mapping)
+                or approval.get("status") != "approved"
+                or approval.get("subject_type") != "runtime_host_force_release"
+                or approval.get("subject_id") != str(operation.id)
+                or not self._is_valid_force_release_approval(approval)
+            ):
+                raise RuntimeError("Host force release is not approved")
+            host = RuntimeHost.objects.select_for_update().get(id=operation.host_id)
+            if (
+                host.host_instance_id != operation.host_instance_id
+                or host.status != RuntimeHostStatus.QUARANTINED
+                or not host.draining
+            ):
+                raise RuntimeError("Runtime Host quarantine is no longer valid")
+            leases = tuple(
+                RuntimeLease.objects.select_for_update()
+                .select_related("placement")
+                .filter(host=host)
+                .exclude(state=RuntimeLeaseState.RELEASED)
+                .order_by("fencing_epoch")
+            )
+            released = 0
+            for lease in leases:
+                if lease.allocated_cpu_millicores:
+                    RuntimeLeaseService._release_capacity(lease)
+                lease.state = RuntimeLeaseState.RELEASED
+                lease.release_reason = "permanent_host_isolated"
+                lease.forced_with_unsaved_risk = True
+                lease.released_at = now
+                lease.save(update_fields=[
+                    "state",
+                    "release_reason",
+                    "forced_with_unsaved_risk",
+                    "released_at",
+                    "updated_at",
+                ])
+                released += 1
+            RuntimePlacement.objects.select_for_update().filter(
+                host=host,
+                is_current=True,
+            ).update(is_current=False, released_at=now)
+            host.refresh_from_db()
+            if any((
+                host.allocated_cpu_millicores,
+                host.allocated_memory_bytes,
+                host.allocated_disk_bytes,
+                host.running_count,
+                host.starting_count,
+            )):
+                raise RuntimeError("Runtime Host capacity did not converge")
+            operation.state = "completed"
+            operation.executed_by_user_id = actor
+            operation.released_lease_count = released
+            operation.completed_at = now
+            operation.error_code = ""
+            operation.save(update_fields=[
+                "state",
+                "executed_by_user_id",
+                "released_lease_count",
+                "completed_at",
+                "error_code",
+                "updated_at",
+            ])
+        self._audit("runtime.host_force_release.completed", actor, operation)
+        return operation
+
+    def _assert_host_offline(self, host, now: datetime) -> None:
+        if host is None or host.status not in {
+            RuntimeHostStatus.OFFLINE,
+            RuntimeHostStatus.QUARANTINED,
+        }:
+            raise ValueError("Runtime Host is not offline")
+        if (
+            host.last_seen_at is None
+            or host.last_seen_at > now - timedelta(seconds=self._minimum_offline_seconds)
+        ):
+            raise ValueError("Runtime Host offline interval is insufficient")
+
+    @staticmethod
+    def _evidence(value: object) -> dict[str, object]:
+        if not isinstance(value, Mapping) or set(value) != _EVIDENCE_FIELDS:
+            raise ValueError("Host isolation evidence fields are invalid")
+        result = dict(value)
+        for field in _EVIDENCE_FIELDS - {"evidence_reference"}:
+            if result[field] is not True:
+                raise ValueError("Host isolation evidence is incomplete")
+        reference = str(result["evidence_reference"] or "")
+        if (
+            not 10 <= len(reference) <= 500
+            or "://" not in reference
+            or any(char in reference for char in "\r\n ")
+        ):
+            raise ValueError("Host isolation evidence reference is invalid")
+        result["evidence_reference"] = reference
+        return result
+
+    @staticmethod
+    def _uuid(value: object, field: str) -> uuid.UUID:
+        try:
+            return uuid.UUID(str(value))
+        except (ValueError, TypeError, AttributeError) as error:
+            raise ValueError(f"{field} must be a UUID") from error
+
+    @staticmethod
+    def _positive(value: object, field: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{field} is invalid")
+        return value
+
+    @staticmethod
+    def _is_valid_force_release_approval(approval: Mapping[str, object]) -> bool:
+        if approval.get("required_reviewers") == 2:
+            return True
+        return (
+            approval.get("required_reviewers") == 1
+            and approval.get("self_approval_allowed") is True
+            and approval.get("requires_step_up") is True
+        )
+
+    @staticmethod
+    def _default_create_approval(value: dict[str, object]):
+        from src.apps.core.approval.services.approval_service import ApprovalService
+
+        return ApprovalService().create_request(**value)
+
+    @staticmethod
+    def _default_resolve_approval(approval_id: str):
+        from src.apps.core.approval.models import ApprovalRequest
+
+        row = ApprovalRequest.objects.filter(uuid=approval_id).first()
+        if row is None:
+            return None
+        return {
+            "status": row.status,
+            "subject_type": row.subject_type,
+            "subject_id": row.subject_id,
+            "required_reviewers": row.required_reviewers,
+            "self_approval_allowed": row.self_approval_allowed,
+            "requires_step_up": row.requires_step_up,
+        }
+
+    @staticmethod
+    def _audit(action_id: str, actor: int, operation) -> None:
+        try:
+            from src.apps.core.audit.publisher import AuditPublisher
+
+            AuditPublisher.write(
+                action_id=action_id,
+                actor=actor,
+                payload={
+                    "operation_id": str(operation.id),
+                    "host_id": str(operation.host_id),
+                    "state": operation.state,
+                    "released_lease_count": operation.released_lease_count,
+                },
+                content_params={
+                    "operation_id": str(operation.id),
+                    "host_id": str(operation.host_id),
+                },
+                target_type="runtime_host",
+                target_id=str(operation.host_id),
+            )
+        except Exception:
+            return
+
+
+__all__ = ["RuntimeHostRecoveryService"]

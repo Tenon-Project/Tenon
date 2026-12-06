@@ -1,0 +1,8 @@
+version: 1
+mappings:
+  - test_id: plugins.auth-email-code.tests.unit.test_auth_email_code_adapter.test_sensitive_challenge_key_hides_user_id_and_rotates_to_a_cache_miss
+    surfaces: [plugin, cache, api]
+    entrypoints:
+      - plugins/auth-email-code/backend/services.py:sensitive_challenge_key
+    attack_types: [privacy, replay]
+    matrix_refs: [auth_email_code.sensitive_challenge_cache]

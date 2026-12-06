@@ -1,0 +1,35 @@
+name: Migrations guard
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/apps/**'
+      - 'src/plugins/**'
+      - '.gitignore'
+      - 'scripts/check_migrations_shipped.py'
+      - '.github/workflows/migrations-guard.yml'
+  pull_request:
+    paths:
+      - 'src/apps/**'
+      - 'src/plugins/**'
+      - '.gitignore'
+      - 'scripts/check_migrations_shipped.py'
+      - '.github/workflows/migrations-guard.yml'
+  workflow_dispatch:
+
+jobs:
+  migrations-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verify migrations are tracked
+        run: python scripts/check_migrations_shipped.py

@@ -1,0 +1,48 @@
+{
+  "scm_gitea": {
+    "launcher": {
+      "title": "Gitea repositories",
+      "connecting": "Connecting your account",
+      "cancelled": "Connection cancelled",
+      "submitted": "Opening Gitea",
+      "ready": "Access repositories with your current account",
+      "cancel": "Cancel",
+      "open": "Open Gitea",
+      "progress": "Connecting to Gitea"
+    },
+    "provider": {
+      "title": "Repository service",
+      "refresh": "Refresh status",
+      "loading": "Loading service status",
+      "status": "Service status",
+      "attempts": "Attempts",
+      "password": "Initial admin password",
+      "passwordHint": "16–255 characters",
+      "confirm": "Automatically remove temporary admin account after initialization",
+      "initialize": "Initialize service",
+      "states": {
+        "uninitialized": "Not initialized",
+        "queued": "Queued",
+        "running": "Initializing",
+        "cleanup_pending": "Temporary credential cleanup pending",
+        "completed": "Available",
+        "failed": "Initialization failed"
+      },
+      "errors": {
+        "bootstrap_provision_failed": "Initialization failed. Check admin credentials and service connection.",
+        "bootstrap_cleanup_failed": "Temporary credential cleanup is incomplete. The service is not available yet."
+      }
+    },
+    "errors": {
+      "invalidQuery": "Invalid Gitea entry parameters. Try again from the repository entry.",
+      "invalidResponse": "Invalid Gitea sign-in response. Please try again.",
+      "clientUnavailable": "The connection is not ready. Refresh the page and try again.",
+      "authenticationRequired": "Your session has expired. Please sign in again.",
+      "permissionDenied": "You do not have permission to access this repository.",
+      "notFound": "The repository entry does not exist or is unavailable.",
+      "conflict": "Your account status has changed. Please try again.",
+      "rateLimited": "Too many requests. Please try again later.",
+      "requestFailed": "Gitea is temporarily unavailable. Please try again later."
+    }
+  }
+}

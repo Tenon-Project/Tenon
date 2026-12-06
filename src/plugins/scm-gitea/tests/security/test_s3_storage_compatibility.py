@@ -1,0 +1,58 @@
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+DEPLOY_ROOT = PLUGIN_ROOT / "deploy" / "gitea"
+
+
+def test_inventory_normalizer_converts_rustfs_response_to_inventory_lines(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "rustfs_inventory",
+        DEPLOY_ROOT / "rustfs_inventory.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    document = {
+        "items": [
+            {
+                "key": "lfs/aa/bb/object",
+                "version_id": "version-1",
+                "is_latest": True,
+                "is_delete_marker": False,
+                "last_modified": "2026-11-03T00:00:00Z",
+                "size_bytes": 32,
+            }
+        ],
+        "truncated": False,
+    }
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(document)))
+    monkeypatch.setattr(sys, "stdout", output)
+
+    module.main()
+
+    assert json.loads(output.getvalue()) == {
+        "isDeleteMarker": False,
+        "isLatest": True,
+        "key": "lfs/aa/bb/object",
+        "lastModified": "2026-11-03T00:00:00Z",
+        "size": 32,
+        "type": "file",
+        "versionId": "version-1",
+    }
+
+
+def test_rustfs_initializers_use_rc_and_verify_cleanup_policy():
+    init_script = (DEPLOY_ROOT / "init-minio.sh").read_text(encoding="utf-8")
+    dockerfile = (DEPLOY_ROOT / "backup.Dockerfile").read_text(encoding="utf-8")
+
+    assert "rc bucket create --ignore-existing" in init_script
+    assert "rustfs-lifecycle-policy.json" in init_script
+    assert "RUSTFS_INIT_MAX_ATTEMPTS" in init_script
+    assert "rustfs/rc:v0.1.37@sha256:" in dockerfile
+    assert "minio/mc" not in dockerfile

@@ -1,0 +1,359 @@
+"""
+缓存键注册表 — 声明所有 Redis 缓存键的归属、TTL、丢失容忍度和恢复策略。
+
+格式: (prefix, owner, ttl_seconds, loss_tolerance, recovery_strategy)
+  - loss_tolerance: "acceptable" | "recoverable" | "critical"
+  - recovery_strategy: "task_requery" | "recompute_on_miss" | "manual" | ...
+"""
+
+from src.util.cache_keys import (
+    CACHE_KEY_BIND_OTP_EMAIL,
+    CACHE_KEY_HMAC_NONCE,
+    CACHE_KEY_INIT_EMAIL_VERIFY,
+    CACHE_KEY_LOGIN_DEVICE_TOUCH,
+    CACHE_KEY_MCP_CATALOG_EPOCH,
+    CACHE_KEY_NODE_AUTH_NONCE,
+    CACHE_KEY_NODE_ONLINE,
+    CACHE_KEY_NODE_PROCESS_LIST,
+    CACHE_KEY_NODE_SWEEP_LOCK,
+    CACHE_KEY_NODE_USAGE,
+    CACHE_KEY_PASSWORD_RESET_ATTEMPTS,
+    CACHE_KEY_PASSWORD_RESET_EMAIL,
+    CACHE_KEY_PASSWORD_RESET_RATE,
+    CACHE_KEY_PLUGIN_UNINSTALL,
+    CACHE_KEY_S3_BUCKET_CORS_READY,
+    CACHE_KEY_S3_DEGRADED,
+    CACHE_KEY_TDENGINE_DEGRADED,
+    CACHE_KEY_UNBIND_OTP_EMAIL,
+    CACHE_KEY_USER_DISABLED,
+    CACHE_KEY_USER_PERMISSIONS,
+    CACHE_KEY_USER_TEMP_LIMIT,
+    CACHE_KEY_WEB_ENDPOINT_LAST,
+    CACHE_PREFIX_ACCOUNT_LOCKED,
+    CACHE_PREFIX_ACCOUNT_LOCK_FAIL,
+    CACHE_PREFIX_ALARM_TREND,
+    CACHE_PREFIX_APIKEY_CONCURRENT,
+    CACHE_PREFIX_APIKEY_CRED,
+    CACHE_PREFIX_APIKEY_RATE,
+    CACHE_PREFIX_APIKEY_STEPUP_CODE,
+    CACHE_PREFIX_APIKEY_TOKEN_STATE,
+    CACHE_PREFIX_AUDIT_EXPORT_RATE_LIMIT,
+    CACHE_TTL_AUDIT_EXPORT_RATE_LIMIT,
+    CACHE_PREFIX_COMMAND_STREAM,
+    CACHE_PREFIX_DISPATCH_ABORT,
+    CACHE_PREFIX_DOCKER_RESPONSE,
+    CACHE_PREFIX_GROUP_TASK_RUN_LOCK,
+    CACHE_PREFIX_IP_LOCKED,
+    CACHE_PREFIX_IP_LOCK_FAIL,
+    CACHE_PREFIX_MCP_TOOLCATALOG,
+    CACHE_TTL_MCP_TOOLCATALOG,
+    CACHE_PREFIX_NODE_INFO_EVENT,
+    CACHE_TTL_NODE_INFO_EVENT,
+    CACHE_PREFIX_NODE_SERVICE_ENDPOINT,
+    CACHE_PREFIX_NODE_USAGE_EVENT,
+    CACHE_PREFIX_NOTIFICATION_RATE_LIMIT,
+    CACHE_TTL_NOTIFICATION_RATE_LIMIT,
+    CACHE_PREFIX_PENDING_RESULT,
+    CACHE_PREFIX_PLUGIN_DEVTOOLS_TRACE,
+    CACHE_PREFIX_REMOTE_DESKTOP_SESSION,
+    CACHE_PREFIX_REMOTE_DESKTOP_TOKEN,
+    CACHE_PREFIX_WS_SIGNING_KEY,
+    CACHE_PREFIX_API_COUNT,
+    CACHE_PREFIX_COMMAND_RESULT,
+    CACHE_TTL_COMMAND_RESULT,
+    CACHE_TTL_API_COUNT,
+    CACHE_KEY_NODE_ALARM_TREND_LOCK,
+    CACHE_KEY_PASSWORD_RESET_IP_RATE,
+    CACHE_KEY_USER_PERMISSIONS_VERSION,
+    CACHE_PREFIX_AGENT_APPROVAL_MEMORY,
+    CACHE_PREFIX_JWT_BLACKLIST,
+    CACHE_PREFIX_NODE_CAPABILITIES,
+    CACHE_PREFIX_NODE_SAFE_FLAGS,
+    CACHE_PREFIX_PLUGIN_REALTIME_STREAM,
+    CACHE_PREFIX_PLUGIN_ARTIFACT_UPLOAD,
+    CACHE_PREFIX_PLUGIN_ARTIFACT_VERIFY_LOCK,
+    CACHE_PREFIX_PLUGIN_NAMESPACE,
+    CACHE_PREFIX_TWO_FACTOR_TRUST,
+    CACHE_TTL_AGENT_APPROVAL_MEMORY,
+    CACHE_TTL_PLUGIN_ARTIFACT_UPLOAD,
+    CACHE_PREFIX_WORKER_DLQ,
+    CACHE_PREFIX_WORKER_IDEMPOTENCY,
+    CACHE_PREFIX_WORKER_QUEUE,
+    CACHE_PREFIX_WORKER_RESULT,
+    CACHE_TTL_NODE_HANDSHAKE_METADATA,
+    CACHE_TTL_PLUGIN_REALTIME_STREAM,
+    CACHE_TTL_WORKER_DLQ,
+    CACHE_TTL_WORKER_IDEMPOTENCY,
+    CACHE_TTL_WORKER_QUEUE,
+    CACHE_TTL_WORKER_SCOPED_RESULT,
+    CACHE_PREFIX_RUNTIME_EVENT_NONCE,
+    CACHE_TTL_RUNTIME_EVENT_NONCE,
+    CACHE_KEY_SYSTEM_SYNC_LOCK,
+    CACHE_TTL_SYSTEM_SYNC_LOCK,
+    CACHE_KEY_INSTALL_ATTEMPTS,
+    CACHE_KEY_INSTALL_SESSION_TOKEN,
+    CACHE_TTL_INSTALL_TOKEN,
+    CACHE_KEY_RESOURCE_AUTHZ_EPOCH,
+    CACHE_PREFIX_RESOURCE_AUTHZ_GRANTS,
+    CACHE_TTL_RESOURCE_AUTHZ_GRANTS,
+    CACHE_PREFIX_RESOURCE_AUTHZ_DECISION,
+    CACHE_TTL_RESOURCE_AUTHZ_DECISION,
+    CACHE_KEY_PERM_GRAPH,
+    CACHE_KEY_PERM_CATALOG,
+    CACHE_KEY_PERM_CATALOG_ITEMS,
+    CACHE_KEY_USER_PERM_CODES,
+    CACHE_KEY_USER_PERM_USER_VERSION,
+    CACHE_TTL_PERM_CACHE,
+    CACHE_PREFIX_HOST_PROCESS_STATE,
+    CACHE_TTL_HOST_PROCESS_STATE,
+)
+
+CACHE_KEY_SPECS = [
+    # 仪表盘 API 调用分钟桶、待持久化标记与刷写锁。
+    # Redis 丢失只会造成尚未落盘的一小段历史指标缺失；下一个分钟桶会自动恢复。
+    (CACHE_PREFIX_API_COUNT, "dashboard", CACHE_TTL_API_COUNT, "acceptable", "next_scheduler_flush"),
+    # 命令调度器 — 待执行结果（前缀与生产代码一致：util.cache_keys 的
+    # CACHE_PREFIX_PENDING_RESULT / CACHE_PREFIX_COMMAND_STREAM）。
+    (CACHE_PREFIX_PENDING_RESULT, "command_dispatcher", 600, "acceptable", "task_requery"),
+    (CACHE_PREFIX_COMMAND_STREAM, "command_dispatcher", 600, "acceptable", "task_requery"),
+    # AI 安全审批
+    ("ai_safety", "approval", 300, "acceptable", "recompute_on_miss"),
+    # 命令中止标记（前缀与 execute_service/dispatcher 的 CACHE_PREFIX_DISPATCH_ABORT 一致）
+    (CACHE_PREFIX_DISPATCH_ABORT, "command_dispatcher", 3600, "recoverable", "task_requery"),
+    # Plugin secrets
+    ("plugin:secret:", "plugin-system", 86400, "critical", "re-encrypt_from_master"),
+    ("plugin:secret:version:", "plugin-system", 86400, "critical", "re-derive"),
+    # 插件逻辑缓存：具体 owner、TTL、丢失容忍度与恢复路径由 API v2 manifest
+    # 的 cache_namespaces 声明；该项登记宿主统一物理前缀。
+    (CACHE_PREFIX_PLUGIN_NAMESPACE, "plugin-system", 1, "recoverable", "manifest_declared_recovery"),
+    (
+        CACHE_PREFIX_PLUGIN_ARTIFACT_UPLOAD,
+        "plugin-system",
+        CACHE_TTL_PLUGIN_ARTIFACT_UPLOAD,
+        "recoverable",
+        "node_reupload",
+    ),
+    (
+        CACHE_PREFIX_PLUGIN_ARTIFACT_VERIFY_LOCK,
+        "plugin-system",
+        CACHE_TTL_PLUGIN_ARTIFACT_UPLOAD,
+        "recoverable",
+        "worker_retry_or_node_reupload",
+    ),
+    # WS tickets (plugin)
+    ("auth_ticket:ws:", "auth", 60, "critical", "reissue"),
+    (
+        CACHE_PREFIX_PLUGIN_REALTIME_STREAM,
+        "plugin-system",
+        CACHE_TTL_PLUGIN_REALTIME_STREAM,
+        "recoverable",
+        "runner_republish_or_reopen",
+    ),
+    (
+        CACHE_PREFIX_WORKER_QUEUE,
+        "worker-runtime",
+        CACHE_TTL_WORKER_QUEUE,
+        "recoverable",
+        "scheduler_requeue",
+    ),
+    # JWT 撤销黑名单：同一前缀承载两种寿命——access token 为 2 小时，
+    # refresh token 为 7 天（refresh 轮换时撤销旧 refresh）。按最长寿命登记，
+    # 否则容量评估会低估约 84 倍。丢失会让已登出的 token 在到期前重新可用，
+    # 属安全状态，对应部署必须避免 LRU 淘汰（见 docs/arm64-deployment.md）。
+    (
+        CACHE_PREFIX_JWT_BLACKLIST,
+        "auth",
+        604800,
+        "critical",
+        "manual_relogin_invalidate",
+    ),
+    (
+        CACHE_PREFIX_WORKER_RESULT,
+        "worker-runtime",
+        # 该前缀采用有界动态 TTL：普通结果为 5 分钟，携带可信资源作用域
+        # 的可恢复结果最长与幂等窗口一致。注册表声明该前缀的最大 TTL。
+        CACHE_TTL_WORKER_SCOPED_RESULT,
+        "acceptable",
+        "task_requery",
+    ),
+    (
+        CACHE_PREFIX_WORKER_IDEMPOTENCY,
+        "worker-runtime",
+        CACHE_TTL_WORKER_IDEMPOTENCY,
+        "recoverable",
+        "task_replay_after_expiry",
+    ),
+    (
+        CACHE_PREFIX_WORKER_DLQ,
+        "worker-runtime",
+        CACHE_TTL_WORKER_DLQ,
+        "critical",
+        "manual_retry_or_ack",
+    ),
+    (
+        CACHE_PREFIX_RUNTIME_EVENT_NONCE,
+        "runtime-control",
+        CACHE_TTL_RUNTIME_EVENT_NONCE,
+        "acceptable",
+        "gateway_retry_with_new_nonce",
+    ),
+    # Node import config token tickets
+    ("auth_ticket:node_import_tokens:", "node_manager", 120, "critical", "reimport_or_reset_tokens"),
+    # Node alarm trend per-minute dedupe lock
+    (CACHE_KEY_NODE_ALARM_TREND_LOCK, "node_manager", 70, "acceptable", "next_interval_recompute"),
+    # Node handshake metadata mirrors DB state for quick runtime checks
+    (CACHE_PREFIX_NODE_SAFE_FLAGS, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
+    (CACHE_PREFIX_NODE_CAPABILITIES, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
+    # Password reset anonymous IP rate limit
+    (CACHE_KEY_PASSWORD_RESET_IP_RATE, "auth", 3600, "recoverable", "expire_and_retry"),
+    # Permission cache generation. Bumping this invalidates all per-user permission cache entries.
+    (CACHE_KEY_USER_PERMISSIONS_VERSION, "auth", 0, "recoverable", "regenerate"),
+    # Agent 节点动作结果与其 request_id 索引。丢失只影响「派发后立即取结果」
+    # 这一窗口，Agent 会提示重新查询节点操作结果。
+    ("agent:node_result:", "agent", 300, "acceptable", "requery_node_operation"),
+    ("agent:node_result_index:", "agent", 300, "acceptable", "requery_node_operation"),
+    # 二次验证信任窗：step-up 通过后的免重复验证窗口（用户可选时长，
+    # 上限由安全设置约束）。丢失 = 用户被要求重新验证，安全侧降级，
+    # 不会放行未验证操作，因此容忍度是 recoverable 而非 critical。
+    (CACHE_PREFIX_TWO_FACTOR_TRUST, "auth", 4 * 60 * 60, "recoverable", "reverify_required"),
+    # Agent 审批记忆：同一会话内同一工具+参数的免重复确认登记。
+    # 丢失只让用户被再问一次，同样属安全侧降级。
+    (
+        CACHE_PREFIX_AGENT_APPROVAL_MEMORY,
+        "agent",
+        CACHE_TTL_AGENT_APPROVAL_MEMORY,
+        "recoverable",
+        "reconfirm_required",
+    ),
+    # 启动期系统状态同步单实例锁：多进程同时启动时只有一个进程执行同步。
+    # 锁丢失/过期只导致一次重复同步（内容幂等），无正确性影响。
+    (CACHE_KEY_SYSTEM_SYNC_LOCK, "install", CACHE_TTL_SYSTEM_SYNC_LOCK, "acceptable", "recompute_on_miss"),
+    # 安装向导一次性会话 token（按来源 IP）：丢失让用户刷新安装页面重试。
+    (f"{CACHE_KEY_INSTALL_SESSION_TOKEN}:", "install", CACHE_TTL_INSTALL_TOKEN, "recoverable", "refresh_install_page"),
+    # 安装端点匿名尝试计数（按来源 IP）：丢失只放宽限流，不影响正确性。
+    (f"{CACHE_KEY_INSTALL_ATTEMPTS}_", "install", 3600, "acceptable", "recount_on_miss"),
+    # 节点实时用量快照（owner=node_manager 遥测心跳 runtime.py）：TTL=上报
+    # 间隔+3s。丢失容忍——节点下一心跳重写；大屏/API 读不到则显示离线。
+    (f"{CACHE_KEY_NODE_USAGE}_", "node_manager", 300, "acceptable", "next_heartbeat_rewrite"),
+    # 集群命令任务级输出聚合（owner=apps.group.commandExecution dispatcher）：
+    # 权威源是各节点结果文件，缓存只是 SDK 读取面视图（P1-7）。
+    (CACHE_PREFIX_COMMAND_RESULT, "command_execution", CACHE_TTL_COMMAND_RESULT, "acceptable", "reread_from_result_files"),
+    # === 审计缺口键补登（P2-2 落地：原先只有注释没有元组） ===
+    # 节点遥测写节流标记 node_{uuid}_usage_last_update_time：丢失只影响一次
+    # 聚合窗口边界，下次上报重新打点。
+    (f"{CACHE_KEY_NODE_USAGE}_last_update_time_", "node_manager", 300, "acceptable", "next_heartbeat_rewrite"),
+    # 插件命令异步回执 sm:command_handle:{handle_id}（HANDLE_TTL_SECONDS=3600）：
+    # 节点侧写入、插件/Agent 工具读取。过期后查询 fail-closed，无状态残留。
+    ("sm:command_handle:", "plugin-system", 3600, "acceptable", "requery_returns_expired"),
+    # 进程列表快照与拉取活动标记（TTL 5s / 10s，取较大者登记）。
+    (CACHE_KEY_NODE_PROCESS_LIST, "node_manager", 10, "acceptable", "refetch_on_demand"),
+    # === 节点与会话在线态 ===
+    # 节点在线态（连接 channel 名）：丢失让面板把节点视为离线，下一心跳恢复。
+    (CACHE_KEY_NODE_ONLINE, "node_manager", 300, "recoverable", "next_heartbeat_rewrite"),
+    # 节点 WS 签名密钥（短时票据）：丢失即该连接需重新握手换取新 key。
+    (CACHE_PREFIX_WS_SIGNING_KEY, "node_manager", 300, "critical", "rehandshake"),
+    # 节点服务端点登记：丢失回退到面板配置的静态端点，下一握手重写。
+    (CACHE_PREFIX_NODE_SERVICE_ENDPOINT, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
+    # 节点在线清扫单实例锁：丢失只导致一次重复清扫（幂等）。
+    (CACHE_KEY_NODE_SWEEP_LOCK, "node_manager", 120, "acceptable", "next_interval_recompute"),
+    # 告警趋势写入去重前缀（与逐分钟锁配合）。
+    (CACHE_PREFIX_ALARM_TREND, "node_manager", 70, "acceptable", "next_interval_recompute"),
+    # 节点用量/信息变更事件去重指纹。
+    (CACHE_PREFIX_NODE_USAGE_EVENT, "node_manager", 30, "acceptable", "next_report_rewrite"),
+    (CACHE_PREFIX_NODE_INFO_EVENT, "node_manager", CACHE_TTL_NODE_INFO_EVENT, "acceptable", "next_report_rewrite"),
+    # === 认证与限流 ===
+    # 用户权限缓存（TTL 300s）、全局目录/拓扑快照与禁用/临时限制标记。
+    (CACHE_KEY_USER_PERMISSIONS, "auth", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
+    (CACHE_KEY_USER_PERM_CODES, "auth", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
+    (CACHE_KEY_USER_PERM_USER_VERSION, "auth", 0, "recoverable", "regenerate"),
+    (CACHE_KEY_PERM_GRAPH, "permission_manager", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
+    (CACHE_KEY_PERM_CATALOG, "permission_manager", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
+    (CACHE_KEY_PERM_CATALOG_ITEMS, "permission_manager", CACHE_TTL_PERM_CACHE, "recoverable", "regenerate_from_db"),
+    (CACHE_KEY_USER_DISABLED, "auth", 3600, "recoverable", "reload_from_db"),
+    (CACHE_KEY_USER_TEMP_LIMIT, "auth", 3600, "acceptable", "recount_on_miss"),
+    # 账号/IP 锁定计数：丢失只放宽限流窗口（fail-open 有告警日志）。
+    (CACHE_PREFIX_ACCOUNT_LOCK_FAIL, "auth", 3600, "recoverable", "expire_and_retry"),
+    (CACHE_PREFIX_ACCOUNT_LOCKED, "auth", 3600, "recoverable", "expire_and_retry"),
+    (CACHE_PREFIX_IP_LOCK_FAIL, "auth", 3600, "recoverable", "expire_and_retry"),
+    (CACHE_PREFIX_IP_LOCKED, "auth", 3600, "recoverable", "expire_and_retry"),
+    # 绑定/解绑/初始邮箱验证码与会话：丢失让用户重新获取验证码。
+    (f"{CACHE_KEY_BIND_OTP_EMAIL}_", "auth", 1800, "recoverable", "resend_code"),
+    (f"{CACHE_KEY_UNBIND_OTP_EMAIL}_", "auth", 1800, "recoverable", "resend_code"),
+    (f"{CACHE_KEY_INIT_EMAIL_VERIFY}_", "user_manager", 1800, "recoverable", "resend_code"),
+    # 密码重置邮件/频率/尝试次数：丢失重置流程重来（仍受 IP 限流约束）。
+    (CACHE_KEY_PASSWORD_RESET_EMAIL, "auth", 1800, "recoverable", "restart_reset_flow"),
+    (CACHE_KEY_PASSWORD_RESET_RATE, "auth", 3600, "recoverable", "expire_and_retry"),
+    (CACHE_KEY_PASSWORD_RESET_ATTEMPTS, "auth", 1800, "recoverable", "restart_reset_flow"),
+    # HMAC / 节点认证 nonce 防重放：丢失只在窗口内可能重放，签名时间戳窗口兜底。
+    (CACHE_KEY_HMAC_NONCE, "auth", 600, "acceptable", "signature_timestamp_window"),
+    (CACHE_KEY_NODE_AUTH_NONCE, "node_manager", 600, "acceptable", "signature_timestamp_window"),
+    # 登录设备触达时间戳：丢失只影响设备列表排序。
+    (CACHE_KEY_LOGIN_DEVICE_TOUCH, "auth", 3600, "acceptable", "recompute_on_miss"),
+    # === 通知 / 导出 / 远端 / Docker / 插件 ===
+    (CACHE_PREFIX_NOTIFICATION_RATE_LIMIT, "message", CACHE_TTL_NOTIFICATION_RATE_LIMIT, "acceptable", "expire_and_retry"),
+    (CACHE_PREFIX_AUDIT_EXPORT_RATE_LIMIT, "audit", CACHE_TTL_AUDIT_EXPORT_RATE_LIMIT, "acceptable", "expire_and_retry"),
+    # 远程桌面会话与客户端票据：丢失等价会话作废（用户重连）。
+    (CACHE_PREFIX_REMOTE_DESKTOP_SESSION, "node_manager", 3600, "recoverable", "reconnect"),
+    (CACHE_PREFIX_REMOTE_DESKTOP_TOKEN, "node_manager", 3600, "recoverable", "reconnect"),
+    # Docker 管理请求-响应通道（节点写入、面板轮询读取）：丢失需重新发起。
+    (CACHE_PREFIX_DOCKER_RESPONSE, "node_manager", 300, "recoverable", "reissue_request"),
+    # 插件卸载/安装进行中标记。
+    (f"{CACHE_KEY_PLUGIN_UNINSTALL}_", "plugin-system", 3600, "recoverable", "restart_uninstall"),
+    # 插件开发者工具调用轨迹（TTL 由调用方在 60..7200 间选择，登记上界）。
+    (CACHE_PREFIX_PLUGIN_DEVTOOLS_TRACE, "plugin-system", 7200, "acceptable", "recompute_on_miss"),
+    # === 存储降级状态 ===
+    (CACHE_KEY_TDENGINE_DEGRADED, "tdengine", 300, "acceptable", "reprobe_next_write"),
+    (CACHE_KEY_S3_DEGRADED, "s3_storage", 300, "acceptable", "reprobe_next_write"),
+    (CACHE_KEY_S3_BUCKET_CORS_READY, "s3_storage", 3600, "acceptable", "repush_cors_idempotent"),
+    # === 群任务 / 站点 / 外部凭据 / MCP ===
+    (CACHE_PREFIX_GROUP_TASK_RUN_LOCK, "group_task", 3600, "recoverable", "reacquire_on_next_run"),
+    (CACHE_KEY_WEB_ENDPOINT_LAST, "web_status", 3600, "acceptable", "recompute_on_miss"),
+    (CACHE_PREFIX_APIKEY_CRED, "core.api_key", 60, "recoverable", "reload_from_db"),
+    (CACHE_PREFIX_APIKEY_RATE, "core.api_key", 65, "acceptable", "expire_and_retry"),
+    (CACHE_PREFIX_APIKEY_CONCURRENT, "core.api_key", 600, "recoverable", "recompute_on_miss"),
+    (CACHE_PREFIX_APIKEY_TOKEN_STATE, "core.api_key", 10, "recoverable", "reload_from_db"),
+    (CACHE_PREFIX_APIKEY_STEPUP_CODE, "core.api_key", 60, "critical", "reopen_consent_page"),
+    (CACHE_PREFIX_MCP_TOOLCATALOG, "mcp", CACHE_TTL_MCP_TOOLCATALOG, "acceptable", "recompute_on_miss"),
+    (CACHE_KEY_MCP_CATALOG_EPOCH, "mcp", 0, "acceptable", "regenerate"),
+    # 审批恢复幂等锁（hooks._resume_execution / on_approval_granted）：进程
+    # 重启后锁自然过期，重复恢复由行状态机（paused→pending 条件更新）兜底，
+    # 故丢失容忍度 recoverable 而非 critical。
+    ("approval_resume_lock:", "approval", 3600, "recoverable", "row_state_machine_guard"),
+    # 跨进程持久化锁（apps.core.persistence.locks 通用锁表）。
+    ("sm:lock:", "core", 600, "acceptable", "reacquire_on_next_run"),
+    # 调度器单实例锁与逐任务锁。
+    ("sm:scheduler:lock:", "scheduler", 600, "acceptable", "reacquire_on_next_run"),
+    # 性能背压待处理命令计数（enforcer 每分钟桶）。
+    ("sm:pending_cmd:", "performance", 300, "acceptable", "recompute_on_miss"),
+    # MCP step-up 浏览器 consent 票据（一次性，绑定 client/subject/scope）。
+    ("auth_ticket:mcp_stepup:", "core.api_key", 600, "critical", "reopen_consent_page"),
+    # step-up jti 黑名单：显式吊销存量 step-up token；丢失 900s 内旧 token 可用。
+    ("mcp_token_blacklist:", "core.api_key", 900, "critical", "manual_relogin_invalidate"),
+    # 内置插件数据清理任务进度（plugin.core.manager）：结论以生命周期记录为准。
+    ("plugin_data_purge", "plugin", 3600, "acceptable", "lifecycle_run_authority"),
+    # 节点文件管理下载授权（file_hash 绑定 node_uuid）：丢失按 fail-closed 拒绝，
+    # 重新上传或重新登记授权即可恢复。
+    ("node_file_download_auth:", "node_manager", 3600, "recoverable", "reauthorize_by_reupload"),
+    # 插件 Git 安装/升级/更新检查后台任务进度（plugin.core.manager）：
+    # 结论同时落 plugin_lifecycle_run，进度丢失只影响轮询展示。
+    ("plugin_git_task:", "plugin", 900, "acceptable", "lifecycle_run_authority"),
+    # 资源作用域授权（ResourceAuthzService）：epoch 代次键与短 TTL 授权/裁决缓存。
+    (CACHE_KEY_RESOURCE_AUTHZ_EPOCH, "core.authz.resource", 0, "recoverable", "regenerate"),
+    (CACHE_PREFIX_RESOURCE_AUTHZ_GRANTS, "core.authz.resource", CACHE_TTL_RESOURCE_AUTHZ_GRANTS, "acceptable", "recompute_on_miss"),
+    (CACHE_PREFIX_RESOURCE_AUTHZ_DECISION, "core.authz.resource", CACHE_TTL_RESOURCE_AUTHZ_DECISION, "acceptable", "recompute_on_miss"),
+    # 宿主侧托管子进程实时运行态快照（pid/state/crash_count/last_exit_code/updated_at）：
+    # 期望状态持久化在 DB（HostManagedProcess），Redis 仅存实时观测态；
+    # 丢失容忍——supervisor 下一协调周期重写。
+    (
+        CACHE_PREFIX_HOST_PROCESS_STATE,
+        "core.host_process",
+        CACHE_TTL_HOST_PROCESS_STATE,
+        "acceptable",
+        "supervisor_reconcile_rewrite",
+    ),
+]
+
+
+def get_specs():
+    """返回所有缓存键规格，供启动时校验或文档生成使用。"""
+    return list(CACHE_KEY_SPECS)

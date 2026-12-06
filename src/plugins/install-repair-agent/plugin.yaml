@@ -1,0 +1,54 @@
+id: install-repair-agent
+group: ops
+name: 安装修复 Agent
+version: 1.0.0
+author: Tenon
+api_version: 2
+sdk_version: "^3.0"
+description: 节点客户端安装失败时提供 SSH 直连修复工具给 LLM 调用，自动诊断并生成修复命令
+icon:
+  type: mdi
+  value: mdi-wrench-check-outline
+  background: "#FF5722"
+i18n:
+  zh-CN:
+    name: 安装修复 Agent
+    description: 节点客户端安装失败时提供 SSH 直连修复工具给 LLM 调用，自动诊断并生成修复命令
+  en:
+    name: Install Repair Agent
+    description: Provides SSH direct repair tools to LLM on node client install failure
+
+dependencies: []
+
+system_services:
+  agent_tools:
+    - operation: module.register
+      purpose:
+        zh-CN: 注册本插件的 Agent 工具模块（SSH 修复命令）
+        en: Register this plugin's Agent tool module (SSH repair command)
+    - operation: module.unregister
+      purpose:
+        zh-CN: 注销本插件的 Agent 工具模块
+        en: Unregister this plugin's Agent tool module
+  node_install:
+    - operation: repair_context.read
+      purpose:
+        zh-CN: 读取当前用户可见的失败安装任务和受控修复选项
+        en: Read a failed install task visible to the final user and its controlled repair options
+    - operation: repair_command.execute
+      purpose:
+        zh-CN: 在已审批委托下提交节点安装修复命令，由宿主 Worker 执行
+        en: Submit an approved repair command for host-worker execution
+    - operation: repair_session.attach
+      purpose:
+        zh-CN: 用版本和幂等键将已审批的 Agent 修复会话关联到安装任务
+        en: Attach an approved agent repair session with version and idempotency checks
+
+permissions:
+  - permission: plugin.hook
+    purpose:
+      zh-CN: 声明 invoke_operation Hook 接收宿主 Agent 调度
+      en: Declare invoke_operation hook to receive host Agent dispatch
+    effect:
+      zh-CN: 宿主 Agent 通过 Hook 调用本模块执行 SSH 修复命令
+      en: Host Agent calls this module via Hook to execute SSH repair commands

@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import pytest
+
+
+PROJECT_ID = "123e4567-e89b-12d3-a456-426614174000"
+REPOSITORY_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+
+class FakeStore:
+    def __init__(self):
+        self.repositories = {}
+
+    def get_repository_binding(self, code_repository_id):
+        return self.repositories.get(str(code_repository_id))
+
+    def list_repository_bindings(self, *, owner_plugin_id, project_id):
+        return [
+            dict(item)
+            for item in self.repositories.values()
+            if item["owner_plugin_id"] == owner_plugin_id
+            and item["project_id"] == project_id
+        ]
+
+
+class FakeIdentity:
+    def __init__(self):
+        self.calls = []
+
+    def ensure_user(self, **kwargs):
+        self.calls.append(kwargs)
+        return {
+            "gitea_user_id": 42,
+            "username": "sm-u-42",
+        }
+
+    def ensure_organization(self, **kwargs):
+        self.calls.append(kwargs)
+        return {
+            "gitea_object_id": 700,
+            "gitea_owner": "sm-p-123e4567e89b12d3a456426614174000",
+            "owner_plugin_id": kwargs["owner_plugin_id"],
+        }
+
+
+class FakeTeams:
+    def __init__(self):
+        self.calls = []
+
+    def ensure_project_teams(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"write": {"team_id": 12}}
+
+
+class FakeRepository:
+    def __init__(self, store):
+        self.store = store
+        self.archived = []
+
+    def ensure_repository(self, **kwargs):
+        binding = {
+            **kwargs,
+            "gitea_repository_id": 900,
+            "https_clone_url": "https://git.panel.example.test/org/demo.git",
+            "ssh_clone_url": "ssh://git@git.panel.example.test:2222/org/demo.git",
+            "webhook_id": None,
+            "webhook_secret_ref": "",
+            "state": "active",
+            "last_commit": "",
+        }
+        self.store.repositories[str(kwargs["code_repository_id"])] = binding
+        return dict(binding)
+
+    def archive_repository(self, *, code_repository_id):
+        binding = self.store.repositories[str(code_repository_id)]
+        binding["state"] = "archived"
+        self.archived.append(str(code_repository_id))
+        return dict(binding)
+
+
+class FakeWebhook:
+    def ensure_webhook(self, binding):
+        updated = dict(binding)
+        updated["webhook_id"] = 77
+        updated["webhook_secret_ref"] = "plugin-secret://scm-gitea/repository-webhooks/repo-900"
+        return updated
+
+
+def _payload(**overrides):
+    payload = {
+        "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+        "project_id": PROJECT_ID,
+        "project_display_name": "Project A",
+        "code_repository_id": REPOSITORY_ID,
+        "repository_name": "demo",
+        "description": "Project code",
+        "default_branch": "main",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _control_plane(caller="workspace-provider"):
+    from backend.services.repository_control_plane import RepositoryControlPlane
+
+    store = FakeStore()
+    repository = FakeRepository(store)
+    identity = FakeIdentity()
+    teams = FakeTeams()
+    audits = []
+    service = RepositoryControlPlane(
+        caller_plugin_id=caller,
+        store=store,
+        identity_service=identity,
+        team_service=teams,
+        repository_service=repository,
+        webhook_service=FakeWebhook(),
+        audit=lambda user_id, action, content: audits.append((user_id, action, content)),
+    )
+    return service, store, repository, audits, identity, teams
+
+
+def test_repository_create_provisions_org_repo_without_guessing_actor_membership():
+    service, store, _, audits, identity, teams = _control_plane()
+
+    result = service.create(_payload())
+
+    assert set(result) == {
+        "owner_plugin_id",
+        "project_id",
+        "code_repository_id",
+        "organization_name",
+        "repository_name",
+        "default_branch",
+        "https_clone_url",
+        "ssh_clone_url",
+        "state",
+        "last_commit",
+        "webhook_ready",
+    }
+    assert result["owner_plugin_id"] == "workspace-provider"
+    assert result["webhook_ready"] is True
+    assert "webhook_secret_ref" not in result
+    assert store.repositories[REPOSITORY_ID]["owner_plugin_id"] == "workspace-provider"
+    assert identity.calls[0] == {
+        "user_id": 42,
+        "email": "",
+        "display_name": "user-42",
+    }
+    assert teams.calls == [{
+        "project_id": PROJECT_ID,
+        "organization_name": "sm-p-123e4567e89b12d3a456426614174000",
+        "organization_id": 700,
+    }]
+    assert audits == [(42, "scm.gitea.repository.provision", f"project_id={PROJECT_ID} code_repository_id={REPOSITORY_ID}")]
+
+
+def test_repository_create_recovers_webhook_after_interrupted_secret_write(monkeypatch) -> None:
+    """仓库已保存但凭据写入中断时，重放完成 Webhook 且不重复建仓。"""
+    from src.plugin_sdk.errors import PluginConflictError
+
+    service, store, _, audits, identity, teams = _control_plane()
+    calls = []
+
+    def ensure(binding: dict[str, object]) -> dict[str, object]:
+        """首次模拟外部凭据冲突，恢复后持久化 Webhook 完成状态。"""
+        calls.append(dict(binding))
+        if len(calls) == 1:
+            raise PluginConflictError()
+        result = FakeWebhook().ensure_webhook(binding)
+        store.repositories[REPOSITORY_ID] = result
+        return result
+
+    monkeypatch.setattr(service._webhooks, 'ensure_webhook', ensure)
+    with pytest.raises(PluginConflictError):
+        service.create(_payload())
+    assert store.repositories[REPOSITORY_ID]['webhook_id'] is None
+    assert not audits
+    result = service.create(_payload())
+    assert result['webhook_ready'] is True
+    assert store.repositories[REPOSITORY_ID]['webhook_id'] == 77
+    assert len(identity.calls) == 2 and len(teams.calls) == 1
+    assert len(store.repositories) == 1
+    assert len(audits) == 1
+    assert service.create(_payload()) == result
+    assert len(audits) == 1
+
+
+@pytest.mark.parametrize('actor', [{'user_id': '42'}, {'user_id': True}, {'user_id': 42, 'is_superuser': True}])
+def test_repository_create_rejects_untyped_or_privileged_actor_fields(actor):
+    service, store, _, _, identity, _ = _control_plane()
+    with pytest.raises(ValueError):
+        service.create(_payload(actor=actor))
+    assert not store.repositories and not identity.calls
+
+
+def test_repository_create_binds_trusted_actor_and_project_scope(monkeypatch):
+    service, store, _, _, identity, _ = _control_plane()
+    monkeypatch.setattr('backend.services.repository_control_plane.get_actor_user_id', lambda default=None: 7)
+    with pytest.raises(PermissionError, match='actor'):
+        service.create(_payload())
+    monkeypatch.setattr('backend.services.repository_control_plane.get_actor_user_id', lambda default=None: 42)
+    monkeypatch.setattr('backend.services.repository_control_plane.get_invocation_project_ids', lambda: ('22222222-2222-4222-8222-222222222222',))
+    with pytest.raises(PermissionError, match='scope'):
+        service.create(_payload())
+    assert not store.repositories and not identity.calls
+
+
+@pytest.mark.parametrize('changed', [{'repository_name': 'other'}, {'default_branch': 'other'}])
+def test_repository_create_replay_cannot_change_immutable_intent(changed):
+    service, store, _, _, _, _ = _control_plane()
+    first = service.create(_payload())
+    with pytest.raises(ValueError, match='intent conflicts'):
+        service.create(_payload(**changed))
+    assert store.repositories[REPOSITORY_ID]['repository_name'] == first['repository_name']
+
+
+def test_repository_get_list_archive_enforce_trusted_caller_and_project_scope():
+    owner, store, _, _, _, _ = _control_plane()
+    owner.create(_payload())
+    other, _, _, _, _, _ = _control_plane(caller="other-plugin")
+    other._store = store
+
+    with pytest.raises(PermissionError, match="caller"):
+        other.get({
+            "actor": {"user_id": 7, "caller_plugin_id": "other-plugin"},
+            "project_id": PROJECT_ID,
+            "code_repository_id": REPOSITORY_ID,
+        })
+    with pytest.raises(PermissionError, match="project"):
+        owner.get({
+            "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+            "project_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "code_repository_id": REPOSITORY_ID,
+        })
+
+    listed = owner.list({
+        "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+        "project_id": PROJECT_ID,
+    })
+    assert [item["code_repository_id"] for item in listed] == [REPOSITORY_ID]
+
+    archived = owner.archive({
+        "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+    })
+    assert archived["state"] == "archived"
+
+
+def test_repository_control_plane_rejects_unknown_fields_and_forged_caller():
+    service, _, _, _, _, _ = _control_plane()
+
+    with pytest.raises(ValueError, match="unknown"):
+        service.create(_payload(admin=True))
+    with pytest.raises(PermissionError, match="caller"):
+        service.create(_payload(actor={"user_id": 42, "caller_plugin_id": "other-plugin"}))
+
+
+def test_repository_plugin_api_hooks_are_declared():
+    from backend import hooks
+    from src.plugin_sdk.hook_registry import HookRegistry
+
+    manifest = HookRegistry.to_manifest_dict(HookRegistry.collect(hooks))
+    names = {item["name"] for item in manifest["plugin_apis"]}
+
+    assert {
+        "scm.repository.create",
+        "scm.repository.get",
+        "scm.repository.list",
+        "scm.repository.archive",
+    } <= names
+
+
+def test_repository_create_rejects_removed_deploy_key_compatibility_fields():
+    """Deploy key 必须通过独立 credential.deploy_key 接口管理。"""
+    service, *_ = _control_plane()
+
+    with pytest.raises(ValueError, match="unknown"):
+        service.create(_payload(
+            deploy_key_public_key="ssh-ed25519 AAAA",
+            deploy_key_title="workspace-key",
+        ))

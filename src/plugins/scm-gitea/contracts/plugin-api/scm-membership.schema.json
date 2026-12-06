@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Owner-bound SCM membership provider operations",
+  "provider_operations": [
+    {
+      "name": "membership.change",
+      "request_schema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["project_id", "user_id", "actor_user_id", "desired_role", "membership_version"],
+        "properties": {
+          "project_id": {"$ref": "#/$defs/uuid"}, "user_id": {"$ref": "#/$defs/positive_int"},
+          "actor_user_id": {"$ref": "#/$defs/positive_int"},
+          "desired_role": {"enum": ["read", "write", "admin", "removed"]},
+          "membership_version": {"$ref": "#/$defs/positive_int"}
+        }
+      },
+      "response_schema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["project_id", "user_id", "membership_version", "ignored"],
+        "properties": {
+          "project_id": {"$ref": "#/$defs/uuid"}, "user_id": {"$ref": "#/$defs/positive_int"},
+          "membership_version": {"$ref": "#/$defs/positive_int"}, "ignored": {"type": "boolean"}
+        }
+      }
+    },
+    {
+      "name": "membership.directory",
+      "request_schema": {
+        "type": "object", "additionalProperties": false, "required": ["project_id"],
+        "properties": {"project_id": {"$ref": "#/$defs/uuid"}}
+      },
+      "response_schema": {
+        "type": "object", "additionalProperties": false, "required": ["project_id", "members"],
+        "properties": {
+          "project_id": {"$ref": "#/$defs/uuid"},
+          "members": {
+            "type": "array", "maxItems": 10001,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["user_id", "membership_version"],
+              "properties": {"user_id": {"$ref": "#/$defs/positive_int"}, "membership_version": {"$ref": "#/$defs/positive_int"}}
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "positive_int": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807}
+  }
+}

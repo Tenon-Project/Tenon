@@ -1,0 +1,76 @@
+"""Django setup 后运行态初始化边界测试。"""
+from __future__ import annotations
+
+from importlib import import_module
+from unittest.mock import patch
+
+
+def test_database_backed_app_ready_methods_do_not_initialize_runtime(monkeypatch) -> None:
+    """AppConfig.ready 不得读取数据库、写缓存或生成运行态配置。"""
+    from src.apps.screen.apps import ScreenConfig
+    from src.apps.setting.apps import SettingConfig
+    from src.apps.user_manager.apps import UserManagerConfig
+
+    monkeypatch.delenv('SKIP_READY_DB_ACCESS', raising=False)
+    setting_config = SettingConfig('src.apps.setting', import_module('src.apps.setting'))
+    user_config = UserManagerConfig('src.apps.user_manager', import_module('src.apps.user_manager'))
+    screen_config = ScreenConfig('src.apps.screen', import_module('src.apps.screen'))
+
+    with (
+        patch('src.apps.setting.util.ConfigService.ConfigService') as config_service,
+        patch.object(user_config, '_UserManagerConfig__load_disable_user_list') as load_disabled,
+        patch.object(screen_config, 'cache_init') as reset_screen_cache,
+    ):
+        setting_config.ready()
+        user_config.ready()
+        screen_config.ready()
+
+    config_service.assert_not_called()
+    load_disabled.assert_not_called()
+    reset_screen_cache.assert_not_called()
+
+
+def test_runtime_startup_initializes_each_database_backed_app_once(monkeypatch) -> None:
+    """显式运行态 bootstrap 必须初始化全部组件，且同进程内保持幂等。"""
+    from src.apps.core import runtime_startup
+
+    calls: list[str] = []
+
+    class _RuntimeConfig:
+        """记录运行态初始化调用的 AppConfig 替身。"""
+
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def initialize_runtime(self) -> bool:
+            """记录初始化并报告成功。"""
+            calls.append(self.label)
+            return True
+
+    configs = {
+        label: _RuntimeConfig(label)
+        for label in ('setting', 'user_manager', 'screen')
+    }
+    monkeypatch.delenv('SKIP_READY_DB_ACCESS', raising=False)
+    monkeypatch.setattr(runtime_startup, '_runtime_initialized', False)
+    monkeypatch.setattr(
+        runtime_startup.django_apps,
+        'get_app_config',
+        lambda label: configs[label],
+    )
+
+    assert runtime_startup.initialize_runtime_state_once() is True
+    assert runtime_startup.initialize_runtime_state_once() is True
+    assert calls == ['setting', 'user_manager', 'screen']
+
+
+def test_runtime_startup_honors_database_access_skip(monkeypatch) -> None:
+    """迁移与静态检查进程设置跳过标记时不得触发运行态初始化。"""
+    from src.apps.core import runtime_startup
+
+    monkeypatch.setenv('SKIP_READY_DB_ACCESS', '1')
+    monkeypatch.setattr(runtime_startup, '_runtime_initialized', False)
+    with patch.object(runtime_startup.django_apps, 'get_app_config') as get_app_config:
+        assert runtime_startup.initialize_runtime_state_once() is False
+
+    get_app_config.assert_not_called()

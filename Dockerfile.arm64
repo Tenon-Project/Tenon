@@ -1,0 +1,41 @@
+FROM python:3.11.14-slim-bookworm
+LABEL authors="fsj"
+
+EXPOSE 8000
+
+USER root
+
+ARG DEBIAN_MIRROR=https://mirrors.aliyun.com/debian
+ARG DEBIAN_SECURITY_MIRROR=https://mirrors.aliyun.com/debian-security
+RUN set -eux; \
+    for sources in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        [ -f "$sources" ] || continue; \
+        sed -i "s|http://deb.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" "$sources"; \
+        sed -i "s|http://security.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" "$sources"; \
+        sed -i "s|http://deb.debian.org/debian|${DEBIAN_MIRROR}|g" "$sources"; \
+    done; \
+    apt-get update
+
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libmagic1 \
+        tzdata \
+        curl \
+        git \
+        openssh-client \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt ./requirements.txt
+
+RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2.2"
+
+RUN pip install --no-cache-dir -r ./requirements.txt \
+        --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+        --timeout 120 \
+        --retries 5
+
+COPY . /app
+
+CMD ["sh", "/app/scripts/docker-entrypoint.sh", "daphne", "-b", "0.0.0.0", "-p", "8000", "--ping-interval", "20", "--ping-timeout", "30", "Tenon.asgi:application"]

@@ -1,0 +1,9 @@
+{
+  "plugin": {
+    "example_plugin": {
+      "menu": {
+        "title": "Example Plugin"
+      }
+    }
+  }
+}

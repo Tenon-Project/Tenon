@@ -1,0 +1,1081 @@
+{
+  "Header": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "description": "The heading text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "size": {
+        "description": "Heading size; defaults to `lg`.",
+        "type": "string",
+        "enum": [
+          "sm",
+          "md",
+          "lg",
+          "xl",
+          "2xl",
+          "3xl"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "Text": {
+    "type": "object",
+    "properties": {
+      "value": {
+        "description": "The text or number to display.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "size": {
+        "description": "Text size; defaults to `md`.",
+        "type": "string",
+        "enum": [
+          "sm",
+          "md",
+          "lg",
+          "xl",
+          "2xl",
+          "3xl"
+        ],
+        "maxLength": 4096
+      },
+      "weight": {
+        "description": "Font weight.",
+        "type": "string",
+        "enum": [
+          "normal",
+          "medium",
+          "semibold",
+          "bold"
+        ],
+        "maxLength": 4096
+      },
+      "color": {
+        "description": "Foreground color token.",
+        "type": "string",
+        "enum": [
+          "emphasis",
+          "secondary",
+          "alpha-70",
+          "white",
+          "white-70",
+          "white-50"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "additionalProperties": false
+  },
+  "Caption": {
+    "type": "object",
+    "properties": {
+      "value": {
+        "description": "The caption text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "additionalProperties": false
+  },
+  "Divider": {
+    "type": "object",
+    "properties": {
+      "flush": {
+        "description": "Whether the divider spans the full width with no inset.",
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "Fact": {
+    "type": "object",
+    "properties": {
+      "label": {
+        "description": "The fact label (key) as text or a number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "value": {
+        "description": "The fact value as text or a number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "delta": {
+        "description": "Change from before.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "trend": {
+        "description": "Change direction.",
+        "type": "string",
+        "enum": [
+          "up",
+          "down",
+          "flat"
+        ],
+        "maxLength": 4096
+      },
+      "upIsGood": {
+        "description": "Whether up is good.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "label",
+      "value"
+    ],
+    "additionalProperties": false
+  },
+  "Button": {
+    "type": "object",
+    "properties": {
+      "label": {
+        "description": "Button label text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "buttonStyle": {
+        "description": "Visual style.",
+        "type": "string",
+        "enum": [
+          "primary",
+          "secondary",
+          "outline",
+          "ghost",
+          "danger"
+        ],
+        "maxLength": 4096
+      },
+      "block": {
+        "description": "Whether the button spans the full width.",
+        "type": "boolean"
+      },
+      "submit": {
+        "description": "Render as a submit button for an ancestor Form/Card instead of a click button.",
+        "type": "boolean"
+      },
+      "undoable": {
+        "description": "Delay the action with an undo control, for sends and other hard-to-reverse actions.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "label"
+    ],
+    "additionalProperties": false
+  },
+  "Select": {
+    "type": "object",
+    "properties": {
+      "options": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "label",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "description": "Selectable options.",
+        "maxItems": 200
+      },
+      "placeholder": {
+        "description": "Placeholder text or number shown when nothing is selected.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "label": {
+        "description": "Accessible label for the control.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "defaultValue": {
+        "description": "Initially selected value.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "required": {
+        "description": "Require a selection in a form.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "additionalProperties": false
+  },
+  "Input": {
+    "type": "object",
+    "properties": {
+      "inputType": {
+        "description": "Single-line input type. Values remain strings.",
+        "type": "string",
+        "enum": [
+          "text",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "placeholder": {
+        "description": "Placeholder text.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "multiline": {
+        "description": "Render a textarea instead of a single-line input; ignored when `inputType` is `\"password\"` or `\"number\"`.",
+        "type": "boolean"
+      },
+      "label": {
+        "description": "Accessible label for the control.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "defaultValue": {
+        "description": "Initial text.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "required": {
+        "description": "Require a value in a form.",
+        "type": "boolean"
+      },
+      "minLength": {
+        "description": "Minimum text length.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "maxLength": {
+        "description": "Maximum text length.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "min": {
+        "description": "Minimum numeric value for a number input.",
+        "type": "number"
+      },
+      "max": {
+        "description": "Maximum numeric value for a number input.",
+        "type": "number"
+      }
+    },
+    "additionalProperties": false
+  },
+  "DatePicker": {
+    "type": "object",
+    "properties": {
+      "inputType": {
+        "description": "Temporal input type. Defaults to \"date\". Values remain strings.",
+        "type": "string",
+        "enum": [
+          "date",
+          "datetime",
+          "time"
+        ],
+        "maxLength": 4096
+      },
+      "value": {
+        "description": "Initial value: YYYY-MM-DD for date, HH:mm or HH:mm:ss with optional fraction of at most 9 digits for time, YYYY-MM-DDTHH:mm with optional :ss and fraction of at most 9 digits for datetime. A datetime with Z or ±HH:mm is an instant, displayed in the viewer's time zone and submitted with the same offset and precision. A datetime without an offset is local and submitted unchanged. An empty datetime submits with the viewer's offset and seconds.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "min": {
+        "description": "Minimum value: YYYY-MM-DD for date, HH:mm or HH:mm:ss with optional fraction of at most 9 digits for time, YYYY-MM-DDTHH:mm with optional :ss and fraction of at most 9 digits for datetime. Datetimes with Z or ±HH:mm are converted to the viewer's time zone.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "max": {
+        "description": "Maximum value: YYYY-MM-DD for date, HH:mm or HH:mm:ss with optional fraction of at most 9 digits for time, YYYY-MM-DDTHH:mm with optional :ss and fraction of at most 9 digits for datetime. Datetimes with Z or ±HH:mm are converted to the viewer's time zone.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "label": {
+        "description": "Accessible label for the control.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "required": {
+        "description": "Require a date or time in a form.",
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "Checkbox": {
+    "type": "object",
+    "properties": {
+      "label": {
+        "description": "Label text or number next to the checkbox.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "required": {
+        "description": "Require the checkbox to be checked.",
+        "type": "boolean"
+      },
+      "defaultChecked": {
+        "description": "Whether the checkbox starts checked.",
+        "type": "boolean"
+      },
+      "variant": {
+        "description": "Whether to render a checkbox or switch.",
+        "type": "string",
+        "enum": [
+          "checkbox",
+          "switch"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "label"
+    ],
+    "additionalProperties": false
+  },
+  "Slider": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "label": {
+        "description": "Accessible label for the control.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "min": {
+        "type": "number",
+        "description": "Minimum value."
+      },
+      "max": {
+        "type": "number",
+        "description": "Maximum value."
+      },
+      "step": {
+        "description": "Value increment. Defaults to 1.",
+        "type": "number"
+      },
+      "defaultValue": {
+        "description": "Initial value.",
+        "type": "number"
+      },
+      "unit": {
+        "description": "Unit shown with the value.",
+        "type": "string",
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "min",
+      "max"
+    ],
+    "additionalProperties": false
+  },
+  "RadioGroup": {
+    "type": "object",
+    "properties": {
+      "options": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "label",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "description": "Selectable options.",
+        "maxItems": 200
+      },
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "label": {
+        "description": "Accessible name for the group.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "defaultValue": {
+        "description": "Initially selected value.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "required": {
+        "description": "Require a selected option in a form.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "additionalProperties": false
+  },
+  "CheckboxGroup": {
+    "type": "object",
+    "properties": {
+      "options": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "label",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "description": "Selectable options.",
+        "maxItems": 200
+      },
+      "name": {
+        "description": "Field name used inside a Form.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "label": {
+        "description": "Accessible name for the group.",
+        "type": "string",
+        "maxLength": 4096
+      },
+      "defaultValue": {
+        "description": "Initially checked values.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "maxItems": 200
+      },
+      "progress": {
+        "description": "Show how many options are checked, with a progress bar.",
+        "type": "boolean"
+      },
+      "required": {
+        "description": "Require at least one checked option in a form.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "additionalProperties": false
+  },
+  "Form": {
+    "type": "object",
+    "properties": {
+      "gap": {
+        "description": "Gap between children in 4px units. 0 to 8 is the supported range.",
+        "type": "number",
+        "minimum": 0,
+        "maximum": 8
+      }
+    },
+    "additionalProperties": false
+  },
+  "Card": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "description": "Optional card title text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "padding": {
+        "description": "Padding in 4px units (e.g. 2 = 8px). 0 to 8 is the supported range.",
+        "type": "number",
+        "minimum": 0,
+        "maximum": 8
+      },
+      "asForm": {
+        "description": "Render as a form; submitting it, through the confirm button or a child Button with `submit`, emits `confirm` with every named child control's value, keyed by `name`.",
+        "type": "boolean"
+      },
+      "confirm": {
+        "description": "Confirm button shown in the footer; emits `confirm`.",
+        "type": "object",
+        "properties": {
+          "label": {
+            "description": "Footer button label text or number.",
+            "type": [
+              "string",
+              "number"
+            ],
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "cancel": {
+        "description": "Cancel button shown in the footer; emits `cancel`.",
+        "type": "object",
+        "properties": {
+          "label": {
+            "description": "Footer button label text or number.",
+            "type": [
+              "string",
+              "number"
+            ],
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "Col": {
+    "type": "object",
+    "properties": {
+      "gap": {
+        "description": "Gap between children in 4px units. 0 to 8 is the supported range.",
+        "type": "number",
+        "minimum": 0,
+        "maximum": 8
+      },
+      "align": {
+        "description": "Cross-axis alignment.",
+        "type": "string",
+        "enum": [
+          "start",
+          "center",
+          "end"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "additionalProperties": false
+  },
+  "Row": {
+    "type": "object",
+    "properties": {
+      "gap": {
+        "description": "Gap between children in 4px units. 0 to 8 is the supported range.",
+        "type": "number",
+        "minimum": 0,
+        "maximum": 8
+      },
+      "align": {
+        "description": "Cross-axis alignment.",
+        "type": "string",
+        "enum": [
+          "start",
+          "center",
+          "end"
+        ],
+        "maxLength": 4096
+      },
+      "justify": {
+        "description": "Main-axis distribution.",
+        "type": "string",
+        "enum": [
+          "start",
+          "center",
+          "end",
+          "between"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "additionalProperties": false
+  },
+  "Spacer": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "Badge": {
+    "type": "object",
+    "properties": {
+      "value": {
+        "description": "Badge text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "variant": {
+        "description": "Visual variant token.",
+        "type": "string",
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "additionalProperties": false
+  },
+  "Tabs": {
+    "type": "object",
+    "properties": {
+      "tabs": {
+        "type": "array",
+        "items": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "maxLength": 4096
+        },
+        "description": "Tab labels as text or numbers, one per child panel, in order.",
+        "maxItems": 200
+      },
+      "label": {
+        "description": "Accessible name as text or a number for the row of tabs.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "tabs"
+    ],
+    "additionalProperties": false
+  },
+  "ListView": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "ListViewItem": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "Steps": {
+    "type": "object",
+    "properties": {
+      "steps": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "description": "What to do, in a few words, as text or a number.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "maxLength": 4096
+            },
+            "detail": {
+              "description": "How to do it, or what to watch for, as text or a number.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "description": "The steps, in order.",
+        "maxItems": 200
+      }
+    },
+    "required": [
+      "steps"
+    ],
+    "additionalProperties": false
+  },
+  "Timeline": {
+    "type": "object",
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "time": {
+              "description": "When it happens, as the user should read it, such as `Day 1`, `6:00 pm`, or `1969`, as text or a number.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "maxLength": 4096
+            },
+            "title": {
+              "description": "What happens, as text or a number.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "maxLength": 4096
+            },
+            "detail": {
+              "description": "More about it, as text or a number.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "maxLength": 4096
+            }
+          },
+          "required": [
+            "time",
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "description": "The events, in time order.",
+        "maxItems": 200
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "additionalProperties": false
+  },
+  "Table": {
+    "type": "object",
+    "properties": {
+      "columns": {
+        "description": "Column definitions.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string",
+              "description": "Column header label.",
+              "maxLength": 4096
+            },
+            "align": {
+              "description": "Cell alignment.",
+              "type": "string",
+              "enum": [
+                "start",
+                "end"
+              ],
+              "maxLength": 4096
+            },
+            "format": {
+              "description": "Cell value format.",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "number",
+                    "currency",
+                    "percent",
+                    "date"
+                  ],
+                  "description": "Format kind. `percent` takes a fraction, so 0.25 renders as 25%.",
+                  "maxLength": 4096
+                },
+                "currency": {
+                  "description": "Currency code.",
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                "decimals": {
+                  "description": "Decimal places.",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 200
+      },
+      "rows": {
+        "description": "Rows of cells.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "description": "A cell value.",
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ],
+            "maxLength": 4096
+          },
+          "maxItems": 200
+        },
+        "maxItems": 200
+      },
+      "sortable": {
+        "description": "Allow header sorting.",
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "Chart": {
+    "type": "object",
+    "properties": {
+      "variant": {
+        "type": "string",
+        "enum": [
+          "bar",
+          "line",
+          "sparkline",
+          "area"
+        ],
+        "description": "Chart variant.",
+        "maxLength": 4096
+      },
+      "data": {
+        "description": "Data points for a single series.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "description": "Point label.",
+              "type": "string",
+              "maxLength": 4096
+            },
+            "value": {
+              "type": "number",
+              "description": "Point value."
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 200
+      },
+      "series": {
+        "description": "Multiple named series; takes precedence over `data` when present.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "description": "Series label, shown in the legend.",
+              "type": "string",
+              "maxLength": 4096
+            },
+            "color": {
+              "description": "Series color. One of `emphasis`, `secondary`, `alpha-70`, `white`, `white-70`, or `white-50`, matching Text's `color` tokens; other values have no visual effect.",
+              "type": "string",
+              "maxLength": 4096
+            },
+            "data": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "description": "Point label.",
+                    "type": "string",
+                    "maxLength": 4096
+                  },
+                  "value": {
+                    "type": "number",
+                    "description": "Point value."
+                  }
+                },
+                "required": [
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              "description": "Data points for this series.",
+              "maxItems": 200
+            }
+          },
+          "required": [
+            "data"
+          ],
+          "additionalProperties": false
+        },
+        "maxItems": 200
+      },
+      "stacked": {
+        "description": "Accumulate series values instead of overlaying them (bar and area variants; ignored for line and sparkline).",
+        "type": "boolean"
+      },
+      "showAxis": {
+        "description": "Show y-axis ticks and x-axis point labels.",
+        "type": "boolean"
+      },
+      "showLegend": {
+        "description": "Show a legend mapping each series to its color.",
+        "type": "boolean"
+      },
+      "color": {
+        "description": "Series color (single-series mode only). One of `emphasis`, `secondary`, `alpha-70`, `white`, `white-70`, or `white-50`, matching Text's `color` tokens; other values have no visual effect.",
+        "type": "string",
+        "maxLength": 4096
+      }
+    },
+    "required": [
+      "variant"
+    ],
+    "additionalProperties": false
+  },
+  "Alert": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "description": "Alert title text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "description": {
+        "description": "Supporting description text or number.",
+        "type": [
+          "string",
+          "number"
+        ],
+        "maxLength": 4096
+      },
+      "tone": {
+        "description": "Severity tone; defaults to `info`.",
+        "type": "string",
+        "enum": [
+          "info",
+          "success",
+          "warning",
+          "danger"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "additionalProperties": false
+  },
+  "Carousel": {
+    "type": "object",
+    "properties": {
+      "label": {
+        "description": "Accessible label for the carousel.",
+        "type": "string",
+        "maxLength": 4096
+      }
+    },
+    "additionalProperties": false
+  }
+}

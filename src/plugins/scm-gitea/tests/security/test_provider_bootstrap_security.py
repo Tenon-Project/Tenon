@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import base64
+
+import pytest
+
+
+def test_basic_bootstrap_client_uses_fixed_egress_and_redacts_upstream_errors():
+    from backend.client import GiteaApiError
+    from backend.services.bootstrap import GiteaBasicClient
+
+    calls = []
+
+    class Response:
+        status_code = 403
+
+        @staticmethod
+        def json():
+            return {"message": "denied admin-password-must-not-leak"}
+
+    client = GiteaBasicClient(
+        request=lambda *args, **kwargs: calls.append((args, kwargs)) or Response(),
+        username="sm-bootstrap-admin",
+        password="admin-password-must-not-leak",
+        base_url="http://gitea:3000/api/v1",
+    )
+
+    with pytest.raises(GiteaApiError) as exc_info:
+        client.request("GET", "/users/sm-bootstrap-admin/tokens")
+
+    assert str(exc_info.value) == "Gitea bootstrap request failed: HTTP 403"
+    assert "admin-password-must-not-leak" not in str(exc_info.value)
+    args, kwargs = calls[0]
+    assert args == (
+        "GET",
+        "http://gitea:3000/api/v1/users/sm-bootstrap-admin/tokens",
+    )
+    assert kwargs["egress"] == "gitea_api"
+    scheme, encoded = kwargs["headers"]["Authorization"].split(" ", 1)
+    assert scheme == "Basic"
+    assert base64.b64decode(encoded).decode() == (
+        "sm-bootstrap-admin:admin-password-must-not-leak"
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "http://evil.invalid/api/v1/admin/users",
+        "//evil.invalid/api/v1/admin/users",
+        "/admin/../users",
+        "/admin/%2e%2e/users",
+    ),
+)
+def test_basic_bootstrap_client_rejects_cross_host_and_traversal(path):
+    from backend.services.bootstrap import GiteaBasicClient
+
+    client = GiteaBasicClient(
+        request=lambda *args, **kwargs: pytest.fail("request must not run"),
+        username="sm-bootstrap-admin",
+        password="admin-password-must-not-leak",
+        base_url="http://gitea:3000/api/v1",
+    )
+    with pytest.raises(ValueError):
+        client.request("GET", path)

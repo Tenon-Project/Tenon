@@ -1,0 +1,100 @@
+version: 1
+mappings:
+  - test_id: plugins.scm-gitea.tests.security.test_repository_retry_scope
+    surfaces: [plugin, scm, secret, worker]
+    entrypoints: [plugins/scm-gitea/backend/services/repository_control_plane.py]
+    attack_types: [idor, authorization, replay, recovery]
+    matrix_refs: [scm_gitea.repository_actor_scope]
+  - test_id: plugins.scm-gitea.tests.test_repository_control_plane.test_repository_create_recovers_webhook_after_interrupted_secret_write
+    surfaces: [plugin, scm, secret, worker]
+    entrypoints: [plugins/scm-gitea/backend/services/repository_control_plane.py, plugins/scm-gitea/backend/services/webhook.py]
+    attack_types: [replay, recovery, idor]
+    matrix_refs: [scm_gitea.repository_actor_scope]
+  - test_id: plugins.scm-gitea.tests.security.test_membership_account_status
+    surfaces: [plugin, api, worker]
+    entrypoints: [plugins/scm-gitea/backend/__init__.py, plugins/scm-gitea/backend/services/membership_control_plane.py]
+    attack_types: [authorization, idor, privilege_escalation, recovery]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.security.test_project_directory
+    surfaces: [plugin, scm, worker]
+    entrypoints: [plugins/scm-gitea/backend/services/project_directory.py, plugins/scm-gitea/backend/repositories.py, plugins/scm-gitea/backend/__init__.py]
+    attack_types: [validation, idor, spoofing, privilege_escalation]
+    matrix_refs: [scm_gitea.project_directory]
+  - test_id: plugins.scm-gitea.tests.test_deploy_key_recovery
+    surfaces: [plugin, api, worker, secret]
+    entrypoints: [plugins/scm-gitea/backend/services/deploy_key_control_plane.py, plugins/scm-gitea/backend/services/deploy_key.py, plugins/scm-gitea/backend/repositories.py]
+    attack_types: [validation, idor, replay, recovery, privilege_escalation]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_deploy_key_expiry
+    surfaces: [plugin, api, worker, secret]
+    entrypoints: [plugins/scm-gitea/backend/services/deploy_key_control_plane.py, plugins/scm-gitea/backend/services/deploy_key.py, plugins/scm-gitea/backend/repositories.py, plugins/scm-gitea/backend/__init__.py]
+    attack_types: [validation, idor, spoofing, replay, recovery, privilege_escalation]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_repository_capabilities
+    surfaces: [plugin, api, secret, scm]
+    entrypoints: [plugins/scm-gitea/backend/__init__.py]
+    attack_types: [validation, idor, information_disclosure, privilege_escalation]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_repository_control_plane
+    surfaces: [plugin, api, scm]
+    entrypoints: [plugins/scm-gitea/backend/services/repository_control_plane.py]
+    attack_types: [validation, idor, spoofing, privilege_escalation]
+    matrix_refs: [scm_gitea.repository_actor_scope]
+  - test_id: plugins.scm-gitea.tests.test_repository_refs
+    surfaces: [plugin, api, scm]
+    entrypoints:
+      - plugins/scm-gitea/backend/services/repository_refs.py
+      - plugins/scm-gitea/backend/services/repository_control_plane.py
+    attack_types: [validation, idor, forbidden, resource_exhaustion]
+    matrix_refs: [scm_gitea.repository_actor_scope]
+  - test_id: plugins.scm-gitea.tests.test_membership_credentials
+    surfaces: [plugin, api, worker, secret]
+    entrypoints: [plugins/scm-gitea/backend/services/membership_credentials.py, plugins/scm-gitea/backend/repositories.py, plugins/scm-gitea/backend/services/pat_fallback.py]
+    attack_types: [validation, idor, privilege_escalation, rollback, replay]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_deploy_key_revocation_wiring
+    surfaces: [plugin, api, worker, secret]
+    entrypoints: [plugins/scm-gitea/backend/__init__.py, plugins/scm-gitea/backend/services/deploy_key.py, plugins/scm-gitea/backend/repositories.py]
+    attack_types: [validation, idor, replay, recovery]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_membership_control_plane
+    surfaces: [plugin, api, worker]
+    entrypoints: [plugins/scm-gitea/backend/services/membership_control_plane.py, plugins/scm-gitea/backend/__init__.py]
+    attack_types: [validation, idor, privilege_escalation, replay]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_membership_interleaving
+    surfaces: [plugin, worker]
+    entrypoints: [plugins/scm-gitea/backend/services/membership_outbox.py]
+    attack_types: [replay, privilege_escalation, recovery]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_v3_data_repository
+    surfaces: [plugin, api, worker]
+    entrypoints: [plugins/scm-gitea/backend/repositories.py, plugins/scm-gitea/backend/services/membership_outbox.py]
+    attack_types: [validation, idempotency, rollback, privilege_escalation]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_project_entry
+    surfaces: [plugin, api, frontend]
+    entrypoints: [plugins/scm-gitea/backend/services/project_entry.py]
+    attack_types: [idor, validation, path_traversal]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.security.test_local_deployment
+    surfaces: [plugin, frontend, api, websocket, deployment]
+    entrypoints: [plugins/scm-gitea/deploy/local/nginx.conf, plugins/scm-gitea/tests/e2e/gitea_local_asgi.py, plugins/scm-gitea/tests/e2e/seed_local_code_panel.py]
+    attack_types: [validation, spoofing, secret_disclosure, network_bypass]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.security.test_sso.test_admin_can_initialize_or_rotate_sso_secret_without_receiving_plaintext
+    surfaces: [plugin, api, secret, audit]
+    entrypoints: [plugins/scm-gitea/backend/hooks.py, plugins/scm-gitea/backend/__init__.py]
+    attack_types: [validation, secret_disclosure, audit_bypass]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins/scm-gitea/tests/frontend_vitest
+    surfaces: [plugin, frontend, api]
+    entrypoints: [plugins/scm-gitea/frontend/GiteaLauncher.vue, plugins/scm-gitea/frontend/GiteaProviderAdmin.vue]
+    attack_types: [validation, open_redirect, cross_session_leakage]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_client_and_webhook.test_client_rejects_absolute_cross_host_traversal_and_inline_query_paths
+    surfaces: [plugin, network, api]
+    entrypoints:
+      - plugins/scm-gitea/backend/client.py:GiteaClient
+    attack_types: [ssrf, validation]
+    matrix_refs: [scm_gitea.provider_boundary]

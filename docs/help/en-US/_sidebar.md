@@ -1,0 +1,23 @@
+- **Getting started**
+  - [Quick start](README.md)
+  - [Account and data security](security-overview.md)
+- **Core features**
+  - [Sign-in and account security](authentication.md)
+  - [User management](user-management.md)
+  - [Permission management](permission-management.md)
+  - [Node management](node-management.md)
+  - [System and software updates](system-software-updates.md)
+  - [Node services and firewall](node-service-firewall-management.md)
+  - [Cluster operations](cluster-operations.md)
+- **Monitoring and operations**
+  - [Dashboard and data screen](dashboard.md)
+  - [Web monitoring](web-monitoring.md)
+  - [Audit log](audit-log.md)
+- **System administration**
+  - [System settings](system-settings.md)
+  - [Plugin management](plugin-management.md)
+  - [Plugin usage guide](plugin-usage.md)
+  - [Scheduler and workers](scheduler-workers.md)
+  - [Messages and notifications](message-notification.md)
+- **Development**
+  - [Plugin development boundaries](plugin-boundaries.md)

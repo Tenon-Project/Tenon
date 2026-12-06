@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+import base64
+import struct
+
+import pytest
+
+
+PROJECT_ID = "123e4567-e89b-12d3-a456-426614174000"
+REPOSITORY_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+CONSUMER_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+def _ed25519_wire(key: bytes) -> str:
+    algorithm = b"ssh-ed25519"
+    return base64.b64encode(
+        struct.pack(">I", len(algorithm))
+        + algorithm
+        + struct.pack(">I", len(key))
+        + key
+    ).decode("ascii")
+
+
+KEY_DATA = _ed25519_wire(b"\x00" * 32)
+KEY_DATA_2 = _ed25519_wire(bytes([1]) * 32)
+PUBLIC_KEY = f"ssh-ed25519 {KEY_DATA} workspace-test"
+PUBLIC_KEY_2 = f"ssh-ed25519 {KEY_DATA_2} snapshot-test"
+KNOWN_HOSTS = f"[git.panel.example.test]:2222 ssh-ed25519 {KEY_DATA}"
+
+
+class FakeClient:
+    def __init__(self):
+        self.calls = []
+        self.keys = []
+
+    def request(self, method, path, *, json=None, params=None):
+        self.calls.append((method, path, json))
+        if method == "GET":
+            return list(self.keys)
+        if method == "POST":
+            key = {"id": 77, **dict(json)}
+            self.keys.append(key)
+            return key
+        raise AssertionError((method, path))
+
+
+class FakeStore:
+    def __init__(self):
+        self.deploy_keys = {}
+        self.repository = {
+            "owner_plugin_id": "training-workspace",
+            "project_id": PROJECT_ID,
+            "code_repository_id": REPOSITORY_ID,
+            "gitea_repository_id": 900,
+            "organization_name": "sm-p-test",
+            "repository_name": "demo",
+            "state": "active",
+            'ssh_clone_url': 'ssh://git@git.panel.example.test:2222/sm-p-test/demo.git',
+        }
+
+    def get_repository_binding(self, repository_id):
+        return dict(self.repository) if str(repository_id) == REPOSITORY_ID else None
+
+    def get_deploy_key_binding(self, **identity):
+        return self.deploy_keys.get((
+            identity["owner_plugin_id"],
+            str(identity["code_repository_id"]),
+            str(identity["consumer_resource_id"]),
+            identity["purpose"],
+        ))
+
+    def save_deploy_key_binding(self, record):
+        saved = {"id": "dddddddd-dddd-dddd-dddd-dddddddddddd", **dict(record)}
+        key = (
+            saved["owner_plugin_id"],
+            saved["code_repository_id"],
+            saved["consumer_resource_id"],
+            saved["purpose"],
+        )
+        self.deploy_keys[key] = saved
+        return dict(saved)
+
+
+def _payload(**overrides):
+    payload = {
+        "actor": {"user_id": 42, "caller_plugin_id": "training-workspace"},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+        "consumer_resource_id": CONSUMER_ID,
+        "purpose": "interactive_git",
+        "access": "write",
+        "public_key": PUBLIC_KEY,
+        "idempotency_key": f"deploy-key:{CONSUMER_ID}:interactive_git",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _service():
+    from backend.services.deploy_key import DeployKeyService
+    from backend.services.deploy_key_control_plane import DeployKeyControlPlane
+
+    client = FakeClient()
+    store = FakeStore()
+    revoked = []
+    audits = []
+    service = DeployKeyControlPlane(
+        caller_plugin_id="training-workspace",
+        store=store,
+        service=DeployKeyService(client=client, store=store),
+        enqueue_revoke=lambda **kwargs: revoked.append(kwargs),
+        audit=lambda *args: audits.append(args),
+        ssh_known_hosts=KNOWN_HOSTS,
+    )
+    return service, client, store, revoked, audits
+
+
+def test_ensure_is_idempotent_and_returns_no_private_material():
+    service, client, _, _, audits = _service()
+
+    first = service.ensure(_payload())
+    second = service.ensure(_payload())
+
+    assert first == second
+    assert first["purpose"] == "interactive_git"
+    assert first["access"] == "write"
+    assert first["state"] == "active"
+    assert first["ssh_known_hosts"] == KNOWN_HOSTS + "\n"
+    assert "private" not in repr(first).lower()
+    assert [call[0] for call in client.calls] == ["GET", "POST"]
+    assert [item[1] for item in audits] == [
+        "scm.gitea.deploy_key.ensure",
+        "scm.gitea.deploy_key.ensure",
+    ]
+
+
+def test_same_repository_supports_distinct_read_and_write_consumers():
+    service, _, store, _, _ = _service()
+
+    write = service.ensure(_payload())
+    read = service.ensure(_payload(
+        purpose="training_snapshot",
+        access="read",
+        public_key=PUBLIC_KEY_2,
+        idempotency_key=f"deploy-key:{CONSUMER_ID}:training_snapshot",
+    ))
+
+    assert write["grant_id"] != ""
+    assert read["access"] == "read"
+    assert len(store.deploy_keys) == 2
+
+
+def test_status_and_revoke_enforce_full_identity_and_enqueue_idempotently():
+    service, _, _, revoked, audits = _service()
+    service.ensure(_payload())
+
+    status = service.status({
+        "actor": {"user_id": 42},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+        "consumer_resource_id": CONSUMER_ID,
+        "purpose": "interactive_git",
+    })
+    result = service.revoke({
+        "actor": {"user_id": 42},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+        "consumer_resource_id": CONSUMER_ID,
+        "purpose": "interactive_git",
+        "reason": "workspace deleted",
+        "idempotency_key": f"revoke:{CONSUMER_ID}:interactive_git",
+    })
+
+    assert status["state"] == "active"
+    assert result["state"] == "revoking"
+    assert revoked[0]["consumer_resource_id"] == CONSUMER_ID
+    assert revoked[0]["purpose"] == "interactive_git"
+    assert revoked[0]["operation"] == "revoke"
+    assert [item[1] for item in audits] == [
+        "scm.gitea.deploy_key.ensure",
+        "scm.gitea.deploy_key.status",
+        "scm.gitea.deploy_key.revoke",
+    ]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("access", "admin"),
+    ("purpose", "../snapshot"),
+    ("public_key", "ssh-rsa AAAA"),
+])
+def test_ensure_rejects_invalid_security_fields(field, value):
+    service, client, _, _, _ = _service()
+
+    with pytest.raises(ValueError):
+        service.ensure(_payload(**{field: value}))
+    assert client.calls == []
+
+
+def test_ensure_rejects_cross_project_and_unknown_fields_before_remote_io():
+    service, client, _, _, _ = _service()
+
+    with pytest.raises(PermissionError, match="project"):
+        service.ensure(_payload(project_id="cccccccc-cccc-cccc-cccc-cccccccccccc"))
+    with pytest.raises(ValueError, match="unknown"):
+        service.ensure(_payload(private_key="secret"))
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("encoded", [
+    base64.b64encode(b"\x00" * 32).decode("ascii"),
+    _ed25519_wire(b"\x00" * 31),
+    base64.b64encode(
+        struct.pack(">I", 7) + b"ssh-rsa" + struct.pack(">I", 32) + b"\x00" * 32
+    ).decode("ascii"),
+    base64.b64encode(
+        base64.b64decode(KEY_DATA) + b"trailing"
+    ).decode("ascii"),
+])
+def test_ensure_rejects_noncanonical_ssh_wire_format(encoded):
+    service, client, _, _, _ = _service()
+
+    with pytest.raises(ValueError, match="public key"):
+        service.ensure(_payload(public_key=f"ssh-ed25519 {encoded} invalid"))
+
+    assert client.calls == []

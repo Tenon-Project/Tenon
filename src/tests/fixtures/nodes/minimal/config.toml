@@ -1,0 +1,29 @@
+[server]
+server_host = "192.168.1.22"
+server_port = 8000
+enable_SSL = false
+client_name = "test-node-minimal"
+client_token = "b5856e2302bcdd02847c7c0d3546396b3e786e121d4ee148d2e3d4c0b514629a"
+re_connect = true
+
+[safe]
+execute_command = false
+connect_terminal = false
+download_file = false
+process_list = false
+process_kill = false
+load_plugins = false
+file_manager = false
+file_manager_read = false
+file_manager_write = false
+file_manager_delete = false
+file_manager_chmod = false
+file_manager_upload = false
+file_manager_root = 'data/file_manager'
+allow_custom_file_manager_root = false
+allow_file_manager_host_path = false
+allow_unknown_ssh_host = false
+allow_custom_download_path = false
+allow_custom_exec_path = false
+docker_manager = false
+remote_desktop = false

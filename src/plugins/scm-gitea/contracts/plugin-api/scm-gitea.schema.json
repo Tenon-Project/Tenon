@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "scm-gitea plugin API contracts",
+  "operations": [
+    "scm.repository.create",
+    "scm.repository.get",
+    "scm.repository.list",
+    "scm.repository.archive",
+    "scm.credential.issue",
+    "scm.credential.revoke"
+  ],
+  "provider_operations": [
+    "credential.deploy_key.policy",
+    "credential.deploy_key.ensure",
+    "credential.deploy_key.status",
+    "credential.deploy_key.revoke"
+  ],
+  "deploy_key_contract": {
+    "policy_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actor",
+        "project_id",
+        "code_repository_id"
+      ],
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/deploy_key_actor"
+        },
+        "project_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "code_repository_id": {
+          "$ref": "#/$defs/uuid"
+        }
+      }
+    },
+    "ensure_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actor",
+        "project_id",
+        "code_repository_id",
+        "consumer_resource_id",
+        "purpose",
+        "access",
+        "public_key",
+        "idempotency_key"
+      ],
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/deploy_key_actor"
+        },
+        "project_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "code_repository_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "consumer_resource_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "purpose": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "access": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "public_key": {
+          "type": "string",
+          "pattern": "^ssh-ed25519 "
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "purpose": {
+                "const": "code_snapshot"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "expires_at"
+            ],
+            "properties": {
+              "access": {
+                "const": "read"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "expires_at"
+            ]
+          },
+          "then": {
+            "properties": {
+              "access": {
+                "const": "read"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "expiry_policy": {
+      "maximum_seconds": 600,
+      "deadline": "fixed by the owning operation before native creation",
+      "native_revocation": "persisted before creation; completed expiry intents are rechecked in bounded batches after 30 minutes",
+      "orphan_identity": [
+        "repository",
+        "title",
+        "public_key_fingerprint"
+      ],
+      "archived_repository": "status and revoke only; no new keys"
+    },
+    "revoke_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actor",
+        "project_id",
+        "code_repository_id",
+        "consumer_resource_id",
+        "purpose",
+        "reason",
+        "idempotency_key"
+      ],
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/deploy_key_actor"
+        },
+        "project_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "code_repository_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "consumer_resource_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "purpose": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "public_key": {
+          "type": "string",
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^ssh-ed25519 "
+            }
+          ]
+        },
+        "access": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "membership_user_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "membership_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "membership_action": {
+          "enum": [
+            "revoke",
+            "rotate"
+          ]
+        }
+      },
+      "dependentRequired": {
+        "public_key": [
+          "access"
+        ],
+        "membership_user_id": [
+          "membership_version",
+          "membership_action"
+        ],
+        "membership_version": [
+          "membership_user_id",
+          "membership_action"
+        ],
+        "membership_action": [
+          "membership_user_id",
+          "membership_version"
+        ]
+      }
+    },
+    "recovery_policy": {
+      "operation": "revoke_matching",
+      "identity": [
+        "caller_owner",
+        "project",
+        "repository",
+        "consumer",
+        "purpose",
+        "exact_title",
+        "public_key_fingerprint"
+      ],
+      "missing_public_key": "Observe absence only; never delete a key based on its title.",
+      "ambiguity": "A same-title different public key prevents confirmation unless its exact native ID and fingerprint match the current caller-owned binding; that superseding key is never deleted by the old request.",
+      "generation_fence": "An explicit public key limits revocation to that identity. A different current binding must never cause its native ID to be revoked by an older request.",
+      "acknowledgement": "Missing a local binding never proves absence. Only a completed native observation/deletion task may report revoked; known native IDs must also be revoked.",
+      "late_creation": "Completed recovery tasks participate in bounded periodic reinspection."
+    }
+  },
+  "inbound_routes": [
+    {
+      "path": "webhooks/repository",
+      "method": "POST",
+      "authentication": "signed_webhook",
+      "max_body_bytes": 1048576
+    },
+    {
+      "path": "sso-ticket",
+      "method": "POST",
+      "authentication": "authenticated"
+    },
+    {
+      "path": "sso/rotate-secret",
+      "method": "POST",
+      "authentication": "user_permission",
+      "required_permission": "plugin.scm-gitea.admin"
+    },
+    {
+      "path": "sso/exchange",
+      "method": "POST",
+      "authentication": "one_time_signed_ticket"
+    },
+    {
+      "path": "sso/auth",
+      "method": "GET",
+      "authentication": "host_cookie",
+      "proxy_only": true
+    },
+    {
+      "path": "sso/logout",
+      "method": "POST",
+      "authentication": "host_cookie",
+      "proxy_only": true
+    },
+    {
+      "path": "oauth/application",
+      "method": "POST",
+      "authentication": "user_permission",
+      "required_permission": "plugin.scm-gitea.admin"
+    },
+    {
+      "path": "oauth/authorize",
+      "method": "POST",
+      "authentication": "authenticated"
+    },
+    {
+      "path": "oauth/callback",
+      "method": "GET",
+      "authentication": "oauth_state_pkce"
+    },
+    {
+      "path": "provider/bootstrap",
+      "method": "GET",
+      "authentication": "user_permission",
+      "required_permission": "plugin.scm-gitea.admin"
+    },
+    {
+      "path": "provider/bootstrap",
+      "method": "POST",
+      "authentication": "user_permission",
+      "required_permission": "plugin.scm-gitea.admin"
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deploy_key_actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "user_id"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "caller_plugin_id": {
+          "type": "string",
+          "maxLength": 100
+        }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "user_id"
+      ],
+      "properties": {
+        "user_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "is_superuser": {
+          "type": "boolean"
+        },
+        "caller_plugin_id": {
+          "type": "string",
+          "maxLength": 100
+        }
+      }
+    }
+  }
+}

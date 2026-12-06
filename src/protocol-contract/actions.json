@@ -1,0 +1,812 @@
+{
+  "protocol_version": 29,
+  "generated_at": "2026-11-07T00:00:00Z",
+  "actions": [
+    {"action": "ping", "direction": "node_to_panel", "critical": false, "protocol_version": 25},
+    {"action": "pong", "direction": "panel_to_node", "critical": false, "protocol_version": 25},
+    {"action": "node:package_cache_execute", "direction": "panel_to_node", "critical": true, "protocol_version": 20},
+    {"action": "panel:package_cache_execute_result", "direction": "node_to_panel", "critical": true, "protocol_version": 20},
+    {"action": "node:system_log_follow", "direction": "panel_to_node", "critical": true, "protocol_version": 21},
+    {"action": "node:system_log_follow_stop", "direction": "panel_to_node", "critical": true, "protocol_version": 21},
+    {"action": "panel:system_log_follow_started", "direction": "node_to_panel", "critical": true, "protocol_version": 21},
+    {"action": "panel:system_log_follow_entry", "direction": "node_to_panel", "critical": true, "protocol_version": 21},
+    {"action": "panel:system_log_follow_result", "direction": "node_to_panel", "critical": true, "protocol_version": 21},
+    {"action": "node:package_cache_preview", "direction": "panel_to_node", "critical": true, "protocol_version": 19},
+    {"action": "panel:package_cache_preview_result", "direction": "node_to_panel", "critical": true, "protocol_version": 19},
+    {"action": "node:maintenance_preview_execute", "direction": "panel_to_node", "critical": true, "protocol_version": 22},
+    {"action": "panel:maintenance_preview_execute_result", "direction": "node_to_panel", "critical": true, "protocol_version": 22},
+    {"action": "node:package_inventory_collect", "direction": "panel_to_node", "critical": true, "protocol_version": 17},
+    {"action": "panel:package_inventory_collect_result", "direction": "node_to_panel", "critical": true, "protocol_version": 17},
+    {"action": "node:gpu_health_collect", "direction": "panel_to_node", "critical": true, "protocol_version": 26},
+    {"action": "panel:gpu_health_collect_result", "direction": "node_to_panel", "critical": true, "protocol_version": 26},
+    {"action": "node:storage_inventory_collect", "direction": "panel_to_node", "critical": true, "protocol_version": 27},
+    {"action": "panel:storage_inventory_result", "direction": "node_to_panel", "critical": true, "protocol_version": 27},
+    {"action": "node:storage_operation", "direction": "panel_to_node", "critical": true, "protocol_version": 27},
+    {"action": "panel:storage_operation_result", "direction": "node_to_panel", "critical": true, "protocol_version": 27},
+    {"action": "node:storage_config_set", "direction": "panel_to_node", "critical": true, "protocol_version": 27},
+    {"action": "panel:storage_config_result", "direction": "node_to_panel", "critical": true, "protocol_version": 27},
+    {"action": "node:storage_config_receipt_query", "direction": "panel_to_node", "critical": true, "protocol_version": 28},
+    {"action": "panel:storage_config_receipt_result", "direction": "node_to_panel", "critical": true, "protocol_version": 28},
+    {"action": "node:storage_credential_put", "direction": "panel_to_node", "critical": true, "protocol_version": 27},
+    {"action": "panel:storage_credential_result", "direction": "node_to_panel", "critical": true, "protocol_version": 27},
+    {"action": "node:docker_builder_prune", "direction": "panel_to_node", "critical": true, "protocol_version": 27},
+    {"action": "panel:docker_builder_prune_result", "direction": "node_to_panel", "critical": true, "protocol_version": 27},
+    {"action": "node:system_user_query", "direction": "panel_to_node", "critical": true, "protocol_version": 29},
+    {"action": "panel:system_user_query_result", "direction": "node_to_panel", "critical": true, "protocol_version": 29},
+    {"action": "node:system_user_manage", "direction": "panel_to_node", "critical": true, "protocol_version": 29},
+    {"action": "panel:system_user_manage_result", "direction": "node_to_panel", "critical": true, "protocol_version": 29},
+    {"action": "node:inventory_collect", "direction": "panel_to_node", "critical": true, "protocol_version": 16},
+    {"action": "panel:inventory_collect_result", "direction": "node_to_panel", "critical": true, "protocol_version": 16},
+    {"action": "node:system_log_query", "direction": "panel_to_node", "critical": true, "protocol_version": 24},
+    {"action": "panel:system_log_query_result", "direction": "node_to_panel", "critical": true, "protocol_version": 24},
+    {"action": "node:diagnostic_collect", "direction": "panel_to_node", "critical": true, "protocol_version": 14},
+    {"action": "panel:diagnostic_collect_result", "direction": "node_to_panel", "critical": true, "protocol_version": 14},
+    {"action": "node:network_diagnose", "direction": "panel_to_node", "critical": true, "protocol_version": 23},
+    {"action": "panel:network_diagnose_result", "direction": "node_to_panel", "critical": true, "protocol_version": 23},
+    {
+      "action": "docker:system:df",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:system:info",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:system:version",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:system:events",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:list",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:inspect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:history",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:inspect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:stats",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:logs",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:list",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:inspect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:volume:list",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:volume:inspect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:build",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:config",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:delete",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:down",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:list",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:logs",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:ps",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:pull",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:restart",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:rm",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:save",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:start",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:stop",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:compose:up",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:config:get",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:config:reload",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:config:restart_service",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:config:update",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:config:validate",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:create",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:exec",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:kill",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:list",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:pause",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:remove",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:rename",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:restart",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:start",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:stop",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:unpause",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:container:update",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:build",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:prune",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:pull",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:remove",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:image:tag",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:connect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:create",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:disconnect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:prune",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:network:remove",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:registry:sync",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:result",
+      "direction": "node_to_panel",
+      "critical": true
+    },
+    {
+      "action": "docker:volume:create",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:volume:prune",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:volume:remove",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:workspace:collect",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "docker:workspace:remove",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "download_file:add_tasks",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "drift:collect_probe",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "drift:probe_result",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 2
+    },
+    {
+      "action": "error:action_failed",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "execute:output",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "execute:result",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "execute:run_shell",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "execute:run_shell_abort",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "execute:start",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "execute:stdout_chunk",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "execute:stop",
+      "direction": "bidirectional",
+      "critical": true
+    },
+    {
+      "action": "file:deploy_bundle",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "file:deploy_bundle_complete",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "file:deploy_bundle_progress",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 2
+    },
+    {
+      "action": "file_download:failure",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "file_download:success",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "file_manager:chmod",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:delete",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:list",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:mkdir",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:read",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:rename",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:result",
+      "direction": "node_to_panel",
+      "critical": true
+    },
+    {
+      "action": "file_manager:upload",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "file_manager:write",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "node:artifact_upload",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 3
+    },
+    {
+      "action": "node:close",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "node:exec_shell_single",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "node:handshake",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 2
+    },
+    {
+      "action": "node:heartbeat",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "node:init_config",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "node:per_proc_gpu_configure",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 4
+    },
+    {
+      "action": "node:per_proc_gpu_disable",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 4
+    },
+    {
+      "action": "node:per_proc_gpu_enable",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 4
+    },
+    {
+      "action": "node:refresh_info",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "node:system_operation",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 11
+    },
+    {
+      "action": "node:system_maintenance",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 12
+    },
+    {
+      "action": "node:system_maintenance_cancel",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 12
+    },
+    {
+      "action": "node:system_management",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 13
+    },
+    {
+      "action": "node:system_management_probe",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 13
+    },
+    {
+      "action": "node:upgrade",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 7
+    },
+    {
+      "action": "node:upload_mig_inventory",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 4
+    },
+    {
+      "action": "node:upload_msg",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "node:upload_running_data",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "panel:artifact_upload_result",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 3
+    },
+    {
+      "action": "panel:exec_shell_single_completed",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "panel:exec_shell_single_output",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 2
+    },
+    {
+      "action": "panel:per_proc_gpu_batch",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 4
+    },
+    {
+      "action": "panel:system_operation_result",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 11
+    },
+    {
+      "action": "panel:system_maintenance_progress",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 12
+    },
+    {
+      "action": "panel:system_maintenance_result",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 12
+    },
+    {
+      "action": "panel:system_management_capabilities",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 13
+    },
+    {
+      "action": "panel:system_management_result",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 13
+    },
+    {
+      "action": "panel:upgrade_completed",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 7
+    },
+    {
+      "action": "panel:upgrade_failed",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 7
+    },
+    {
+      "action": "panel:upgrade_progress",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 7
+    },
+    {
+      "action": "panel:upgrade_started",
+      "direction": "node_to_panel",
+      "critical": false,
+      "protocol_version": 7
+    },
+    {
+      "action": "plugin:runtime_log",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 10
+    },
+    {
+      "action": "plugin:sync",
+      "direction": "panel_to_node",
+      "critical": true,
+      "protocol_version": 9
+    },
+    {
+      "action": "plugin:sync:result",
+      "direction": "node_to_panel",
+      "critical": true,
+      "protocol_version": 9
+    },
+    {
+      "action": "plugin:uninstall",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "plugin:uninstall:result",
+      "direction": "node_to_panel",
+      "critical": true
+    },
+    {
+      "action": "process_list:kill",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "process_list:show",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "process_list:start",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "process_list:stop",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "remote_desktop:close",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "remote_desktop:error",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "remote_desktop:prepare",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "remote_desktop:ready",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "safe:Terminal_not_enabled",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "task:add",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "task:process_output",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "task:process_start",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "task:process_stop",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "task:reload",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "task:remove",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "terminal:close_session",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "terminal:create_session",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "terminal:input",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "terminal:login_failed",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "terminal:output",
+      "direction": "node_to_panel",
+      "critical": false
+    },
+    {
+      "action": "terminal:resize",
+      "direction": "panel_to_node",
+      "critical": true
+    },
+    {
+      "action": "terminal:return_session",
+      "direction": "node_to_panel",
+      "critical": false
+    }
+  ]
+}

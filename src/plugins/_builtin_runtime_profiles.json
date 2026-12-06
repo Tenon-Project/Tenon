@@ -1,0 +1,6 @@
+{
+  "trusted_builtin_plugin_ids": [
+    "2fa-totp",
+    "captcha-traditional"
+  ]
+}

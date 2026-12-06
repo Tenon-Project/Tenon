@@ -1,0 +1,9 @@
+{
+  "plugin": {
+    "test_plugin": {
+      "menu": {
+        "title": "Plugin Test Panel"
+      }
+    }
+  }
+}

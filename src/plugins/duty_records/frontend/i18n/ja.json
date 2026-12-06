@@ -1,0 +1,64 @@
+{
+  "plugin": {
+    "duty_records": {
+      "menu": {
+        "title": "当直記録"
+      },
+      "dutyRecords": {
+        "page": {
+          "eyebrow": "当直記録",
+          "monthTitle": "{year}年{month}月",
+          "actions": {
+            "checkInToday": "本日チェックイン",
+            "reSign": "後日チェックイン",
+            "today": "今日"
+          },
+          "filters": {
+            "user": "ユーザーで絞り込み",
+            "userPlaceholder": "ユーザー別に当直を表示"
+          }
+        },
+        "weekdays": {
+          "mon": "月",
+          "tue": "火",
+          "wed": "水",
+          "thu": "木",
+          "fri": "金",
+          "sat": "土",
+          "sun": "日"
+        },
+        "records": {
+          "eyebrow": "当直明細",
+          "title": "チェックイン記録",
+          "empty": "当直記録はありません",
+          "total": "全 {total} 件",
+          "userFallback": "ユーザー {id}",
+          "fields": {
+            "endTime": "終了時刻",
+            "operator": "操作者",
+            "startTime": "開始時刻",
+            "targetUser": "チェックインユーザー"
+          },
+          "status": {
+            "checkedIn": "チェックイン済み",
+            "incomplete": "未完了"
+          }
+        },
+        "reSign": {
+          "date": "後日チェックイン日付",
+          "title": "後日チェックイン",
+          "user": "対象ユーザー",
+          "userPlaceholder": "ユーザーを検索して選択"
+        },
+        "messages": {
+          "checkInFailed": "チェックインに失敗しました",
+          "checkInSuccess": "チェックインしました",
+          "httpClientMissing": "プラグインの HTTP クライアントが注入されていません",
+          "recordsLoadFailed": "当直明細の読み込みに失敗しました",
+          "reSignFailed": "後日チェックインに失敗しました",
+          "reSignSuccess": "後日チェックインが完了しました"
+        }
+      }
+    }
+  }
+}

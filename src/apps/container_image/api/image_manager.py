@@ -1,0 +1,1720 @@
+import json
+import posixpath
+import re
+import secrets
+import uuid
+from base64 import b64decode
+from datetime import timedelta
+from uuid import UUID
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
+from django.http import HttpRequest, HttpResponse
+from django.utils import timezone
+from src.apps.core.audit.publisher import default_audit_publisher
+from src.apps.core.audit.actions import write_registered_audit
+from src.apps.container_image.models import (
+    ContainerImage,
+    ContainerImageArtifact,
+    ContainerImageBuildContext,
+    ContainerImageBuildContextVersion,
+    ContainerImageBuildTask,
+    ContainerImageImportTask,
+    ContainerImagePushSession,
+)
+from src.apps.container_image.services import build_context_service, build_service
+from src.apps.container_image.utils.importer import start_import_task
+from src.apps.container_image.utils.public_registry import RegistryImportError, default_target_from_source, parse_image_reference
+from src.apps.container_image.utils.registry_storage import (
+    calculate_registry_image_size,
+    get_registry_base_url,
+    get_registry_config,
+    get_registry_push_reference,
+    repository_manifest_tag_current_link,
+    registry_blob_object,
+    repository_manifest_revision_link,
+)
+from src.apps.permission_manager.util.api_permission import api_permission
+from src.util.permissions import PERM_MANAGE_CONTAINER_IMAGE
+from src.apps.user_manager.util.userUtils import get_user_by_id
+from src.util.response_serializers import api_success, api_fail, api_error, i18n_text
+from src.util.messages import MSG_CONTAINER_ALREADY_EXISTS, MSG_CONTAINER_ARCH_UNSUPPORTED, MSG_CONTAINER_ARTIFACT_CONFIRMED, MSG_CONTAINER_ARTIFACT_DIGEST_INVALID, MSG_CONTAINER_ARTIFACT_FILE_NAME_INVALID, MSG_CONTAINER_ARTIFACT_NOT_FOUND, MSG_CONTAINER_ARTIFACT_NOT_UPLOADED, MSG_CONTAINER_ARTIFACT_OBJECT_EXISTS, MSG_CONTAINER_ARTIFACT_SIZE_INVALID, MSG_CONTAINER_ARTIFACT_TYPE_UNSUPPORTED, MSG_CONTAINER_AUTH_MODE_UNSUPPORTED, MSG_CONTAINER_CREATED, MSG_CONTAINER_DELETED, MSG_CONTAINER_DIGEST_INVALID, MSG_CONTAINER_DISABLED, MSG_CONTAINER_ID_INVALID, MSG_CONTAINER_IMPORT_TASK_CREATED, MSG_CONTAINER_IMPORT_TASK_RETRIED, MSG_CONTAINER_IMPORT_TASK_RETRY_NOT_ALLOWED, MSG_CONTAINER_MANIFEST_NOT_FOUND, MSG_CONTAINER_METADATA_SYNCED, MSG_CONTAINER_S3_CREDENTIALS_FAILED, MSG_CONTAINER_NAME_TOO_LONG, MSG_CONTAINER_NOT_FOUND, MSG_CONTAINER_NOT_PUBLISHED, MSG_CONTAINER_NO_UPLOADED_ARTIFACTS, MSG_CONTAINER_PUBLISHED, MSG_CONTAINER_PULL_SESSION_CREATED, MSG_CONTAINER_PUSH_SESSION_CREATED, MSG_CONTAINER_PUSH_SESSION_REVOKED, MSG_CONTAINER_REPOSITORY_INVALID, MSG_CONTAINER_SESSION_ID_INVALID, MSG_CONTAINER_SESSION_NOT_FOUND, MSG_CONTAINER_SOURCE_REF_INVALID, MSG_CONTAINER_SOURCE_UNSUPPORTED, MSG_CONTAINER_STATUS_UNSUPPORTED, MSG_CONTAINER_TAG_INVALID, MSG_CONTAINER_TARGET_REPO_INVALID, MSG_CONTAINER_TARGET_TAG_INVALID, MSG_CONTAINER_TASK_ID_INVALID, MSG_CONTAINER_TASK_NOT_FOUND, MSG_CONTAINER_UPDATED, MSG_JSON_PARSE_FAILED, MSG_S3_SIZE_CHECK_FAILED, MSG_S3_UNAVAILABLE, MSG_S3_UPLOAD_AUTH_FAILED, MSG_PARAMS_INCOMPLETE
+from src.util.logger import Log
+from src.util.s3Utils import (
+    S3StorageUnavailable,
+    delete_s3_objects_by_prefix,
+    file_exists_in_s3,
+    get_s3_bucket,
+    get_s3_public_base_url,
+    get_s3_client,
+    get_s3_sts_credentials,
+    get_presigned_put_url,
+    ensure_bucket_exists,
+    read_s3_object_text,
+)
+from src.util.pageUtils import get_max_page
+from src.util.requestUtils import get_user_id_from_request
+IMAGE_OBJECT_ROOT = "container-images"
+UPLOAD_URL_EXPIRES = 6 * 60 * 60
+STS_EXPIRES = 6 * 60 * 60
+MAX_STS_EXPIRES = 12 * 60 * 60
+PUSH_SESSION_EXPIRES = 60 * 60
+MAX_PUSH_SESSION_EXPIRES = 6 * 60 * 60
+PULL_SESSION_EXPIRES = 10 * 60
+MAX_PULL_SESSION_EXPIRES = 60 * 60
+NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,254}$")
+TAG_RE = re.compile(r"^[a-zA-Z0-9._-]{1,128}$")
+DIGEST_RE = re.compile(r"^(sha256:)?[a-fA-F0-9]{64}$")
+ARCH_VALUES = {item[0] for item in ContainerImage.ARCH_CHOICES}
+STATUS_VALUES = {item[0] for item in ContainerImage.STATUS_CHOICES}
+SOURCE_VALUES = {item[0] for item in ContainerImage.SOURCE_CHOICES}
+ARTIFACT_TYPES = {item[0] for item in ContainerImageArtifact.TYPE_CHOICES}
+IMPORT_STATUS_VALUES = {item[0] for item in ContainerImageImportTask.STATUS_CHOICES}
+
+
+def _write_container_audit(action_id: str, user, content: str, **payload):
+    return write_registered_audit(
+        action_id=action_id,
+        actor=user,
+        content=content,
+        payload=payload,
+    )
+
+
+def _load_json(req: HttpRequest):
+    try:
+        return req.validated_data
+    except Exception as e:
+        Log.warning(f"请求体 JSON 解析失败: {e}")
+        return None
+def _normalize_digest(digest: str | None) -> str:
+    digest = (digest or '').strip()
+    if not digest:
+        return ''
+    if digest.startswith('sha256:'):
+        return digest.lower()
+    return f"sha256:{digest.lower()}"
+def _validate_digest(digest: str | None) -> bool:
+    if not digest:
+        return True
+    return bool(DIGEST_RE.match(digest))
+def _safe_file_name(name: str) -> bool:
+    return bool(name and len(name) <= 255 and '/' not in name and '\\' not in name and name not in ('.', '..'))
+def _safe_repository(repository: str) -> bool:
+    if not repository or not NAME_RE.match(repository) or '://' in repository:
+        return False
+    parts = repository.split('/')
+    return all(part and part not in ('.', '..') for part in parts)
+def _safe_source_reference(source_reference: str) -> bool:
+    try:
+        parse_image_reference(source_reference)
+        return True
+    except RegistryImportError:
+        return False
+def _image_object_prefix(image_id: str) -> str:
+    return f"{IMAGE_OBJECT_ROOT}/{image_id}/"
+def _artifact_object_name(image: ContainerImage, artifact_type: str, file_name: str) -> str:
+    return posixpath.join(image.object_prefix.rstrip('/'), artifact_type, file_name)
+def _image_to_dict(image: ContainerImage, include_artifacts: bool = False) -> dict:
+    description_key = ""
+    description_params = {}
+    if not image.description and image.source_type == "public_pull":
+        description_key = "containerImages.descriptions.publicPull"
+        description_params = {"source": image.source_reference}
+    elif not image.description and image.source_type == "docker_push":
+        description_key = "containerImages.descriptions.dockerPush"
+    data = {
+        "id": str(image.id),
+        "name": image.name,
+        "repository": image.repository,
+        "tag": image.tag,
+        "architecture": image.architecture,
+        "digest": image.digest,
+        "media_type": image.media_type,
+        "source_type": image.source_type,
+        "source_reference": image.source_reference,
+        "registry_path": image.registry_path,
+        "platforms": image.platforms,
+        "description": image.description,
+        "descriptionKey": description_key,
+        "descriptionParams": description_params,
+        "status": image.status,
+        "total_size": image.total_size,
+        "push_reference": get_registry_push_reference(image.repository, image.tag),
+        "object_prefix": image.object_prefix,
+        "manifest_object": image.manifest_object,
+        "config_object": image.config_object,
+        "immutable": image.immutable,
+        "scan_status": image.scan_status,
+        "scan_timestamp": image.scan_timestamp,
+        "total_vulnerabilities": image.total_vulnerabilities,
+        "critical_count": image.critical_count,
+        "high_count": image.high_count,
+        "medium_count": image.medium_count,
+        "low_count": image.low_count,
+        "created_at": image.created_at,
+        "updated_at": image.updated_at,
+        "creator": {
+            "id": image.creator.id,
+            "user_name": image.creator.userName,
+        } if image.creator else None,
+        "artifact_count": image.artifacts.count(),
+        "uploaded_artifact_count": image.artifacts.filter(uploaded=True).count(),
+    }
+    if include_artifacts:
+        data["artifacts"] = [_artifact_to_dict(item) for item in image.artifacts.all()]
+    return data
+def _import_task_to_dict(task: ContainerImageImportTask) -> dict:
+    progress = task.progress or {}
+    return {
+        "id": str(task.id),
+        "source_reference": task.source_reference,
+        "target_repository": task.target_repository,
+        "target_tag": task.target_tag,
+        "architecture": task.architecture,
+        "status": task.status,
+        "progress": progress,
+        "error_message": task.error_message,
+        "errorKey": progress.get("errorKey") or "",
+        "errorParams": progress.get("errorParams") or {},
+        "image_id": str(task.image_id) if task.image_id else None,
+        "registry_account_id": task.registry_account_id if task.registry_account else None,
+        "registry_account_name": task.registry_account.name if task.registry_account else None,
+        "creator": {
+            "id": task.creator.id,
+            "user_name": task.creator.userName,
+        } if task.creator else None,
+        "created_at": task.created_at,
+        "started_at": task.started_at,
+        "finished_at": task.finished_at,
+    }
+
+
+def _build_task_to_dict(task: ContainerImageBuildTask) -> dict:
+    progress = task.progress or {}
+    build_context_version = task.build_context_version
+    build_context = build_context_version.context if build_context_version else None
+    return {
+        "id": str(task.id),
+        "context_url": task.context_url,
+        "dockerfile": task.dockerfile,
+        "target_repository": task.target_repository,
+        "target_tag": task.target_tag,
+        "architecture": task.architecture,
+        "runner": task.runner,
+        "node_uuid": task.node_uuid,
+        "group_id": task.group_id,
+        "status": task.status,
+        "cancel_requested": task.cancel_requested,
+        "progress": progress,
+        "error_message": task.error_message,
+        "errorKey": progress.get("errorKey") or "",
+        "errorParams": progress.get("errorParams") or {},
+        "image_id": str(task.image_id) if task.image_id else None,
+        "build_context_version_id": str(task.build_context_version_id) if task.build_context_version_id else "",
+        "build_context": build_context_service.context_to_dict(build_context) if build_context else None,
+        "build_context_version": build_context_service.version_to_dict(build_context_version) if build_context_version else None,
+        "creator": {
+            "id": task.creator.id,
+            "user_name": task.creator.userName,
+        } if task.creator else None,
+        "created_at": task.created_at,
+        "started_at": task.started_at,
+        "finished_at": task.finished_at,
+    }
+
+
+def _push_session_to_dict(session: ContainerImagePushSession, password: str | None = None) -> dict:
+    registry_config = get_registry_config()
+    push_reference = get_registry_push_reference(session.repository, session.tag)
+    login_command = f"docker login {registry_config['host']} -u {session.username} --password-stdin"
+    data = {
+        "id": str(session.id),
+        "repository": session.repository,
+        "tag": session.tag,
+        "architecture": session.architecture,
+        "purpose": session.purpose,
+        "username": session.username,
+        "status": session.status,
+        "expires_at": session.expires_at,
+        "last_used_at": session.last_used_at,
+        "created_at": session.created_at,
+        "registry_host": registry_config["host"],
+        "registry_url": get_registry_base_url(),
+        "push_reference": push_reference,
+        "commands": [
+            login_command,
+            f"docker tag nginx:latest {push_reference}",
+            f"docker push {push_reference}",
+        ],
+    }
+    if password is not None:
+        data["password"] = password
+    return data
+def _pull_session_to_dict(session: ContainerImagePushSession, password: str) -> dict:
+    registry_config = get_registry_config()
+    image_reference = get_registry_push_reference(session.repository, session.tag)
+    return {
+        "id": str(session.id),
+        "repository": session.repository,
+        "tag": session.tag,
+        "architecture": session.architecture,
+        "purpose": session.purpose,
+        "username": session.username,
+        "password": password,
+        "registry_host": registry_config["host"],
+        "registry_url": get_registry_base_url(),
+        "image": image_reference,
+        "push_reference": image_reference,
+        "expires_at": session.expires_at,
+    }
+def _artifact_to_dict(artifact: ContainerImageArtifact) -> dict:
+    return {
+        "id": str(artifact.id),
+        "image_id": str(artifact.image_id),
+        "artifact_type": artifact.artifact_type,
+        "file_name": artifact.file_name,
+        "object_name": artifact.object_name,
+        "digest": artifact.digest,
+        "media_type": artifact.media_type,
+        "size": artifact.size,
+        "uploaded": artifact.uploaded,
+        "created_at": artifact.created_at,
+        "updated_at": artifact.updated_at,
+    }
+def _get_image_or_response(image_id: str):
+    try:
+        UUID(str(image_id))
+    except (TypeError, ValueError):
+        return None, api_fail(message=i18n_text(MSG_CONTAINER_ID_INVALID, fallback="镜像ID格式不正确"), http_status=400)
+    image = ContainerImage.objects.filter(id=image_id).first()
+    if not image:
+        return None, api_fail(message=i18n_text(MSG_CONTAINER_NOT_FOUND, fallback="镜像不存在"), http_status=404)
+    return image, None
+def _parse_positive_int(value, default: int, maximum: int | None = None) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = default
+    if number <= 0:
+        number = default
+    if maximum is not None and number > maximum:
+        number = maximum
+    return number
+def _hash_push_password(password: str, salt: str) -> str:
+    import hashlib
+    return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000).hex()
+
+
+def issue_pull_session_for_image(
+    image: ContainerImage,
+    *,
+    expires: int = PULL_SESSION_EXPIRES,
+    creator=None,
+    purpose: str = "pull",
+) -> tuple[ContainerImagePushSession, str]:
+    username = f"pull_{secrets.token_urlsafe(18).replace('-', '').replace('_', '')[:24]}"
+    password = secrets.token_urlsafe(36)
+    salt = secrets.token_hex(16)
+    hashed_password = _hash_push_password(password, salt)
+    session = ContainerImagePushSession.objects.create(
+        repository=image.repository,
+        tag=image.tag,
+        architecture=image.architecture,
+        purpose=purpose,
+        username=username,
+        password_hash=hashed_password,
+        password_salt=salt,
+        expires_at=timezone.now() + timedelta(seconds=expires),
+        creator=creator,
+    )
+    return session, password
+
+
+def _decode_basic_auth(auth_header: str) -> tuple[str, str] | tuple[None, None]:
+    if not auth_header or not auth_header.startswith("Basic "):
+        return None, None
+    try:
+        decoded = b64decode(auth_header.split(" ", 1)[1].strip()).decode("utf-8")
+    except Exception:
+        return None, None
+    username, separator, password = decoded.partition(":")
+    if not separator:
+        return None, None
+    return username, password
+def _registry_repository_from_request(request: HttpRequest) -> str:
+    uri = request.META.get("HTTP_X_ORIGINAL_URI") or request.META.get("REQUEST_URI") or ""
+    match = re.match(r"^/v2/(.+?)/(?:blobs|manifests|tags|referrers)(?:/|$)", uri)
+    return match.group(1) if match else ""
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_images(request: HttpRequest) -> HttpResponse:
+    page = _parse_positive_int(request.query_params.get("page"), 1)
+    page_size = _parse_positive_int(request.query_params.get("pageSize"), 20, 100)
+    search = (request.query_params.get("search") or "").strip()
+    status = (request.query_params.get("status") or "").strip()
+    architecture = (request.query_params.get("architecture") or "").strip()
+    source_type = (request.query_params.get("source_type") or "").strip()
+    queryset = ContainerImage.objects.select_related('creator').annotate(
+        _artifact_count=Count('artifacts'),
+        _uploaded_artifact_count=Count('artifacts', filter=Q(artifacts__uploaded=True)),
+    )
+    if search:
+        queryset = queryset.filter(
+            Q(repository__icontains=search) |
+            Q(name__icontains=search) |
+            Q(tag__icontains=search)
+        )
+    if status in STATUS_VALUES:
+        queryset = queryset.filter(status=status)
+    if architecture in ARCH_VALUES:
+        queryset = queryset.filter(architecture=architecture)
+    if source_type in SOURCE_VALUES:
+        queryset = queryset.filter(source_type=source_type)
+    queryset = queryset.order_by("-created_at")
+    total = queryset.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    page_content = [_image_to_dict(image) for image in queryset[start:end]]
+    default_audit_publisher.write_access_log(
+        get_user_id_from_request(request),
+        request,
+        "容器镜像管理",
+        f"获取镜像列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {page_size})",
+    )
+    return api_success(data={
+        "maxPage": get_max_page(total, page_size),
+        "currentPage": page,
+        "list": page_content,
+    })
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_image(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    name = (req_json.get("name") or "").strip()
+    repository = (req_json.get("repository") or "").strip()
+    tag = (req_json.get("tag") or "latest").strip()
+    architecture = (req_json.get("architecture") or "x86_64").strip()
+    digest = _normalize_digest(req_json.get("digest"))
+    description = (req_json.get("description") or "").strip()
+    source_type = (req_json.get("source_type") or "manual").strip()
+    source_reference = (req_json.get("source_reference") or "").strip()
+    if not name or not repository or not tag:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if len(name) > 255:
+        return api_fail(message=i18n_text(MSG_CONTAINER_NAME_TOO_LONG, fallback="镜像名称过长"))
+    if not _safe_repository(repository):
+        return api_fail(message=i18n_text(MSG_CONTAINER_REPOSITORY_INVALID, fallback="仓库地址格式不正确"))
+    if not TAG_RE.match(tag):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TAG_INVALID, fallback="镜像标签格式不正确"))
+    if architecture not in ARCH_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARCH_UNSUPPORTED, fallback="镜像架构不支持"))
+    if not _validate_digest(digest):
+        return api_fail(message=i18n_text(MSG_CONTAINER_DIGEST_INVALID, fallback="镜像摘要格式不正确"))
+    if source_type not in SOURCE_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_SOURCE_UNSUPPORTED, fallback="镜像来源不支持"))
+    user = get_user_by_id(get_user_id_from_request(request))
+    # `id` is optional in ContainerImageCreateSerializer.  Use a generated
+    # UUID when callers create a new catalog entry without supplying one;
+    # indexing the mapping here turns an otherwise valid request into a 500.
+    image_id = req_json.get("id")
+    try:
+        image_uuid = UUID(str(image_id)) if image_id else uuid.uuid4()
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_ID_INVALID, fallback="镜像ID格式不正确"))
+    try:
+        with transaction.atomic():
+            image = ContainerImage.objects.create(
+                id=image_uuid,
+                name=name,
+                repository=repository,
+                tag=tag,
+                architecture=architecture,
+                digest=digest,
+                source_type=source_type,
+                source_reference=source_reference,
+                description=description,
+                object_prefix=_image_object_prefix(str(image_uuid)),
+                creator=user,
+            )
+    except IntegrityError:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ALREADY_EXISTS, fallback="同仓库、标签、架构的镜像已存在"), http_status=409)
+    default_audit_publisher.write_audit(user, "创建镜像", "容器镜像管理", f"{repository}:{tag} ({architecture})")
+    return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_CREATED, fallback="镜像已创建"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_image_detail(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"查看镜像详情: {image.repository}:{image.tag}")
+    return api_success(data=_image_to_dict(image, include_artifacts=True))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def update_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    if "name" in req_json:
+        image.name = (req_json.get("name") or "").strip()
+    if "repository" in req_json:
+        image.repository = (req_json.get("repository") or "").strip()
+    if "tag" in req_json:
+        image.tag = (req_json.get("tag") or "").strip()
+    if "description" in req_json:
+        image.description = (req_json.get("description") or "").strip()
+    if "architecture" in req_json:
+        image.architecture = (req_json.get("architecture") or "").strip()
+    if "digest" in req_json:
+        image.digest = _normalize_digest(req_json.get("digest"))
+    if "source_type" in req_json:
+        image.source_type = (req_json.get("source_type") or "").strip()
+    if "source_reference" in req_json:
+        image.source_reference = (req_json.get("source_reference") or "").strip()
+    if "status" in req_json:
+        image.status = (req_json.get("status") or "").strip()
+    if not image.name or not image.repository or not image.tag:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if len(image.name) > 255:
+        return api_fail(message=i18n_text(MSG_CONTAINER_NAME_TOO_LONG, fallback="镜像名称过长"))
+    if not _safe_repository(image.repository):
+        return api_fail(message=i18n_text(MSG_CONTAINER_REPOSITORY_INVALID, fallback="仓库地址格式不正确"))
+    if not TAG_RE.match(image.tag):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TAG_INVALID, fallback="镜像标签格式不正确"))
+    if image.architecture not in ARCH_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARCH_UNSUPPORTED, fallback="镜像架构不支持"))
+    if image.status not in STATUS_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_STATUS_UNSUPPORTED, fallback="镜像状态不支持"))
+    if image.source_type not in SOURCE_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_SOURCE_UNSUPPORTED, fallback="镜像来源不支持"))
+    if not _validate_digest(image.digest):
+        return api_fail(message=i18n_text(MSG_CONTAINER_DIGEST_INVALID, fallback="镜像摘要格式不正确"))
+    try:
+        image.save()
+    except IntegrityError:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ALREADY_EXISTS, fallback="同仓库、标签、架构的镜像已存在"), http_status=409)
+    default_audit_publisher.write_audit(get_user_by_id(get_user_id_from_request(request)), "更新镜像", "容器镜像管理", f"{image.repository}:{image.tag}")
+    return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_UPDATED, fallback="镜像已更新"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def delete_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    """删除镜像用 transaction.atomic 保护，外部副作用放 on_commit。"""
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    user = get_user_by_id(get_user_id_from_request(request))
+    image_label = f"{image.repository}:{image.tag}"
+    object_prefix = image.object_prefix
+    with transaction.atomic():
+        # 模型 FK 是 SET_NULL，必须显式删除构建任务，否则会留下指向已删镜像的孤儿记录
+        ContainerImageBuildTask.objects.filter(image=image).delete()
+        image.delete()
+    # 外部副作用放在事务提交后
+    transaction.on_commit(lambda: delete_s3_objects_by_prefix(object_prefix))
+    default_audit_publisher.write_audit(user, "删除镜像", "容器镜像管理", image_label)
+    return api_success(message=i18n_text(MSG_CONTAINER_DELETED, fallback="镜像已删除"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_artifacts(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    return api_success(data=[_artifact_to_dict(item) for item in image.artifacts.all()])
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_artifact(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    artifact_type = (req_json.get("artifact_type") or "layer").strip()
+    file_name = (req_json.get("file_name") or "").strip()
+    digest = _normalize_digest(req_json.get("digest"))
+    media_type = (req_json.get("media_type") or "").strip()
+    try:
+        size = int(req_json.get("size") or 0)
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_SIZE_INVALID, fallback="制品大小格式不正确"))
+    if artifact_type not in ARTIFACT_TYPES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_TYPE_UNSUPPORTED, fallback="制品类型不支持"))
+    if not _safe_file_name(file_name):
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_FILE_NAME_INVALID, fallback="制品文件名格式不正确"))
+    if not _validate_digest(digest):
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_DIGEST_INVALID, fallback="制品摘要格式不正确"))
+    if size < 0:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_SIZE_INVALID, fallback="制品大小格式不正确"))
+    object_name = _artifact_object_name(image, artifact_type, file_name)
+    try:
+        artifact, _ = ContainerImageArtifact.objects.update_or_create(
+            image=image,
+            file_name=file_name,
+            defaults={
+                "artifact_type": artifact_type,
+                "object_name": object_name,
+                "digest": digest,
+                "media_type": media_type,
+                "size": size,
+                "uploaded": file_exists_in_s3(object_name),
+            }
+        )
+    except IntegrityError:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_OBJECT_EXISTS, fallback="制品对象名已被占用"), http_status=409)
+    upload_url = None if artifact.uploaded else get_presigned_put_url(object_name, UPLOAD_URL_EXPIRES)
+    if not artifact.uploaded and not upload_url:
+        return api_fail(message=i18n_text(MSG_S3_UPLOAD_AUTH_FAILED, fallback="S3存储上传授权生成失败"))
+    return api_success(data={
+        **_artifact_to_dict(artifact),
+        "upload_url": upload_url,
+        "exists": artifact.uploaded,
+        "expires": UPLOAD_URL_EXPIRES,
+    })
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def complete_artifact_upload(request: HttpRequest, image_id: str, artifact_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    artifact = image.artifacts.filter(id=artifact_id).first()
+    if not artifact:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_NOT_FOUND, fallback="制品不存在"), http_status=404)
+    object_info = file_exists_in_s3(artifact.object_name)
+    if not object_info:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARTIFACT_NOT_UPLOADED, fallback="制品尚未上传到S3存储"))
+    info = None
+    try:
+        from src.util.s3Utils import get_s3_object_info
+        info = get_s3_object_info(artifact.object_name)
+    except Exception:
+        info = None
+    if info and artifact.size and info.size != artifact.size:
+        return api_fail(message=i18n_text(MSG_S3_SIZE_CHECK_FAILED, fallback="S3存储对象大小校验失败"))
+    with transaction.atomic():
+        artifact.uploaded = True
+        if info:
+            artifact.size = info.size
+        artifact.save(update_fields=["uploaded", "size", "updated_at"])
+        if artifact.artifact_type == "manifest":
+            image.manifest_object = artifact.object_name
+        if artifact.artifact_type == "config":
+            image.config_object = artifact.object_name
+        image.total_size = sum(item.size for item in image.artifacts.filter(uploaded=True))
+        image.save(update_fields=["manifest_object", "config_object", "total_size", "updated_at"])
+    transaction.on_commit(lambda: default_audit_publisher.write_audit(get_user_by_id(get_user_id_from_request(request)), "上传镜像制品", "容器镜像管理", f"{image.repository}:{image.tag} {artifact.file_name}"))
+    return api_success(data=_artifact_to_dict(artifact), message=i18n_text(MSG_CONTAINER_ARTIFACT_CONFIRMED, fallback="制品已确认"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def publish_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    if not image.artifacts.filter(uploaded=True).exists():
+        return api_fail(message=i18n_text(MSG_CONTAINER_NO_UPLOADED_ARTIFACTS, fallback="镜像没有已上传制品，不能发布"))
+    image.total_size = sum(item.size for item in image.artifacts.filter(uploaded=True))
+    image.status = "ready"
+    image.save(update_fields=["status", "total_size", "updated_at"])
+    default_audit_publisher.write_audit(get_user_by_id(get_user_id_from_request(request)), "发布镜像", "容器镜像管理", f"{image.repository}:{image.tag}")
+    return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_PUBLISHED, fallback="镜像已发布"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def disable_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    image.status = "disabled"
+    image.save(update_fields=["status", "updated_at"])
+    default_audit_publisher.write_audit(get_user_by_id(get_user_id_from_request(request)), "禁用镜像", "容器镜像管理", f"{image.repository}:{image.tag}")
+    return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_DISABLED, fallback="镜像已禁用"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def issue_s3_credentials(request: HttpRequest) -> HttpResponse:
+    """
+    为大流量上传/下载签发限制在镜像对象前缀内的S3存储临时凭证。
+    """
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    image_id = req_json["image_id"]
+    mode = (req_json.get("mode") or "download").strip()
+    expires = _parse_positive_int(req_json.get("expires"), STS_EXPIRES, MAX_STS_EXPIRES)
+    if mode not in ("upload", "download", "readwrite"):
+        return api_fail(message=i18n_text(MSG_CONTAINER_AUTH_MODE_UNSUPPORTED, fallback="授权模式不支持"))
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    actions = ["s3:GetObject"]
+    if mode in ("upload", "readwrite"):
+        actions.extend([
+            "s3:PutObject",
+            "s3:AbortMultipartUpload",
+            "s3:ListMultipartUploadParts",
+            "s3:ListBucketMultipartUploads",
+        ])
+    policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": actions,
+                "Resource": [f"arn:aws:s3:::{get_s3_bucket()}/{image.object_prefix}*"],
+            },
+            {
+                "Effect": "Allow",
+                "Action": ["s3:ListBucket"],
+                "Resource": [f"arn:aws:s3:::{get_s3_bucket()}"],
+                "Condition": {
+                    "StringLike": {
+                        "s3:prefix": [f"{image.object_prefix}*"]
+                    }
+                },
+            },
+        ],
+    }
+    try:
+        credentials = get_s3_sts_credentials(json.dumps(policy), expires)
+    except S3StorageUnavailable:
+        return api_fail(
+            message=i18n_text(MSG_S3_UNAVAILABLE, fallback="当前运行于本地存储模式，S3存储临时凭证不可用，请配置 S3 存储端点"),
+            code="S3_UNAVAILABLE",
+            http_status=503,
+        )
+    if not credentials:
+        return api_fail(message=i18n_text(MSG_CONTAINER_S3_CREDENTIALS_FAILED, fallback="S3存储临时凭证生成失败"))
+    default_audit_publisher.write_audit(
+        get_user_by_id(get_user_id_from_request(request)),
+        "签发S3存储临时凭证",
+        "容器镜像管理",
+        f"{image.repository}:{image.tag} mode={mode} expires={expires}",
+    )
+    return api_success(data={
+        "endpoint": get_s3_public_base_url(),
+        "bucket": get_s3_bucket(),
+        "prefix": image.object_prefix,
+        "mode": mode,
+        "expires": expires,
+        "credentials": credentials,
+    })
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_registry_info(request: HttpRequest) -> HttpResponse:
+    registry_config = get_registry_config()
+    try:
+        ensure_bucket_exists(get_s3_client())
+    except Exception as e:
+        Log.warning(f"容器镜像仓库初始化S3存储 bucket失败: {e}")
+    sample_repository = (request.query_params.get("repository") or "library/nginx").strip()
+    sample_tag = (request.query_params.get("tag") or "latest").strip()
+    if not _safe_repository(sample_repository):
+        sample_repository = "library/nginx"
+    if not TAG_RE.match(sample_tag):
+        sample_tag = "latest"
+    push_reference = get_registry_push_reference(sample_repository, sample_tag)
+    data = {
+        "registry_url": get_registry_base_url(),
+        "registry_host": registry_config["host"],
+        "storage_prefix": registry_config["storage_prefix"] or "/",
+        "requires_login": True,
+        "sample_repository": sample_repository,
+        "sample_tag": sample_tag,
+        "push_reference": push_reference,
+        "commandKeys": [
+            "containerImages.registry.issuePushSessionFirst",
+        ],
+        "commands": [
+            f"docker tag nginx:latest {push_reference}",
+            f"docker push {push_reference}",
+        ],
+        "noteKey": "containerImages.registry.pushNote",
+    }
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "查看Docker Push配置")
+    return api_success(data=data)
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_push_session(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    repository = (req_json.get("repository") or "").strip()
+    tag = (req_json.get("tag") or "latest").strip()
+    architecture = (req_json.get("architecture") or "multi").strip()
+    expires = _parse_positive_int(req_json.get("expires"), PUSH_SESSION_EXPIRES, MAX_PUSH_SESSION_EXPIRES)
+    if not repository or not tag:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not _safe_repository(repository):
+        return api_fail(message=i18n_text(MSG_CONTAINER_REPOSITORY_INVALID, fallback="仓库地址格式不正确"))
+    if not TAG_RE.match(tag):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TAG_INVALID, fallback="镜像标签格式不正确"))
+    if architecture not in ARCH_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARCH_UNSUPPORTED, fallback="镜像架构不支持"))
+    username = f"push_{secrets.token_urlsafe(18).replace('-', '').replace('_', '')[:24]}"
+    password = secrets.token_urlsafe(36)
+    salt = secrets.token_hex(16)
+    hashed_password = _hash_push_password(password, salt)
+    user = get_user_by_id(get_user_id_from_request(request))
+    session = ContainerImagePushSession.objects.create(
+        repository=repository,
+        tag=tag,
+        architecture=architecture,
+        purpose="push",
+        username=username,
+        password_hash=hashed_password,
+        password_salt=salt,
+        expires_at=timezone.now() + timedelta(seconds=expires),
+        creator=user,
+    )
+    default_audit_publisher.write_audit(user, "签发Docker Push临时会话", "容器镜像管理", f"{repository}:{tag} expires={expires}")
+    return api_success(
+        data=_push_session_to_dict(session, password),
+        message=i18n_text(MSG_CONTAINER_PUSH_SESSION_CREATED, fallback="Push临时会话已签发"),
+    )
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_pull_session(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    image_id = req_json["image_id"]
+    image = None
+    if image_id:
+        image, response = _get_image_or_response(image_id)
+        if response:
+            return response
+    else:
+        repository = (req_json.get("repository") or "").strip()
+        tag = (req_json.get("tag") or "latest").strip()
+        if not repository or not tag:
+            return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+        if not _safe_repository(repository):
+            return api_fail(message=i18n_text(MSG_CONTAINER_REPOSITORY_INVALID, fallback="仓库地址格式不正确"))
+        if not TAG_RE.match(tag):
+            return api_fail(message=i18n_text(MSG_CONTAINER_TAG_INVALID, fallback="镜像标签格式不正确"))
+        image = ContainerImage.objects.filter(repository=repository, tag=tag, status="ready").first()
+        if not image:
+            return api_fail(message=i18n_text(MSG_CONTAINER_NOT_PUBLISHED, fallback="镜像不存在或尚未发布"), http_status=404)
+    if image.status != "ready":
+        return api_fail(message=i18n_text(MSG_CONTAINER_NOT_PUBLISHED, fallback="镜像尚未发布，不能分发"), http_status=400)
+    expires = _parse_positive_int(req_json.get("expires"), PULL_SESSION_EXPIRES, MAX_PULL_SESSION_EXPIRES)
+    username = f"pull_{secrets.token_urlsafe(18).replace('-', '').replace('_', '')[:24]}"
+    password = secrets.token_urlsafe(36)
+    salt = secrets.token_hex(16)
+    hashed_password = _hash_push_password(password, salt)
+    user = get_user_by_id(get_user_id_from_request(request))
+    session = ContainerImagePushSession.objects.create(
+        repository=image.repository,
+        tag=image.tag,
+        architecture=image.architecture,
+        purpose="pull",
+        username=username,
+        password_hash=hashed_password,
+        password_salt=salt,
+        expires_at=timezone.now() + timedelta(seconds=expires),
+        creator=user,
+    )
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"签发Pull临时会话: {image.repository}:{image.tag}")
+    return api_success(
+        data=_pull_session_to_dict(session, password),
+        message=i18n_text(MSG_CONTAINER_PULL_SESSION_CREATED, fallback="Pull临时会话已签发"),
+    )
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_push_sessions(request: HttpRequest) -> HttpResponse:
+    page = _parse_positive_int(request.query_params.get("page"), 1)
+    page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
+    queryset = ContainerImagePushSession.objects.select_related('creator').all().order_by("-created_at")
+    total = queryset.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    return api_success(data={
+        "maxPage": get_max_page(total, page_size),
+        "currentPage": page,
+        "list": [_push_session_to_dict(session) for session in queryset[start:end]],
+    })
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def revoke_push_session(request: HttpRequest, session_id: str) -> HttpResponse:
+    try:
+        UUID(str(session_id))
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_SESSION_ID_INVALID, fallback="会话ID格式不正确"), http_status=400)
+    session = ContainerImagePushSession.objects.filter(id=session_id).first()
+    if not session:
+        return api_fail(message=i18n_text(MSG_CONTAINER_SESSION_NOT_FOUND, fallback="会话不存在"), http_status=404)
+    session.status = "revoked"
+    session.save(update_fields=["status"])
+    default_audit_publisher.write_audit(get_user_by_id(get_user_id_from_request(request)), "撤销Docker Push临时会话", "容器镜像管理", f"{session.repository}:{session.tag}")
+    return api_success(data=_push_session_to_dict(session), message=i18n_text(MSG_CONTAINER_PUSH_SESSION_REVOKED, fallback="Push临时会话已撤销"))
+def registry_auth_request(request: HttpRequest) -> HttpResponse:
+    username, password = _decode_basic_auth(request.META.get("HTTP_AUTHORIZATION", ""))
+    if not username or not password:
+        response = HttpResponse(status=401)
+        response["WWW-Authenticate"] = 'Basic realm="Tenon Container Registry"'
+        return response
+    session = ContainerImagePushSession.objects.filter(username=username, status="active").first()
+    now = timezone.now()
+    if not session or session.expires_at < now:
+        if session and session.status == "active":
+            session.status = "expired"
+            session.save(update_fields=["status"])
+        response = HttpResponse(status=401)
+        response["WWW-Authenticate"] = 'Basic realm="Tenon Container Registry"'
+        return response
+    if not secrets.compare_digest(session.password_hash, _hash_push_password(password, session.password_salt)):
+        return HttpResponse(status=403)
+    repository = _registry_repository_from_request(request)
+    if repository and repository != session.repository:
+        return HttpResponse(status=403)
+    method = request.META.get("HTTP_X_ORIGINAL_METHOD") or request.method
+    if session.purpose == "pull" and method.upper() not in {"GET", "HEAD"}:
+        return HttpResponse(status=403)
+    session.last_used_at = now
+    session.save(update_fields=["last_used_at"])
+    response = HttpResponse(status=204)
+    response["X-Registry-Repository"] = session.repository
+    return response
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_import_task(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    source_reference = (req_json.get("source_reference") or req_json.get("source") or "").strip()
+    if not source_reference:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    try:
+        default_repository, default_tag = default_target_from_source(source_reference)
+    except RegistryImportError as e:
+        return api_fail(message=i18n_text(e.msg_key, fallback=str(e), **(e.msg_params or {})))
+    target_repository = (req_json.get("target_repository") or default_repository).strip()
+    target_tag = (req_json.get("target_tag") or default_tag or "latest").strip()
+    architecture = (req_json.get("architecture") or "multi").strip()
+    if not _safe_source_reference(source_reference):
+        return api_fail(message=i18n_text(MSG_CONTAINER_SOURCE_REF_INVALID, fallback="公网镜像引用格式不正确"))
+    if not _safe_repository(target_repository):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TARGET_REPO_INVALID, fallback="目标仓库地址格式不正确"))
+    if not TAG_RE.match(target_tag):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TARGET_TAG_INVALID, fallback="目标标签格式不正确"))
+    if architecture not in ARCH_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARCH_UNSUPPORTED, fallback="镜像架构不支持"))
+    user = get_user_by_id(get_user_id_from_request(request))
+    registry_account = None
+    registry_account_id = req_json.get("registry_account_id")
+    if registry_account_id:
+        from src.apps.container_image.models import DockerRegistryAccount
+        try:
+            registry_account = DockerRegistryAccount.objects.get(id=int(registry_account_id), auth_enabled=True, status="active")
+        except (DockerRegistryAccount.DoesNotExist, TypeError, ValueError):
+            registry_account = None
+    task = ContainerImageImportTask.objects.create(
+        source_reference=source_reference,
+        target_repository=target_repository,
+        target_tag=target_tag,
+        architecture=architecture,
+        creator=user,
+        registry_account=registry_account,
+        progress={"stage": "pending", "stageKey": "containerImages.importStage.pending", "current": 0, "total": 0},
+    )
+    start_import_task(task)
+    default_audit_publisher.write_audit(user, "公网拉取镜像", "容器镜像管理", f"{source_reference} -> {target_repository}:{target_tag}")
+    return api_success(data=_import_task_to_dict(task), message=i18n_text(MSG_CONTAINER_IMPORT_TASK_CREATED, fallback="公网拉取任务已创建"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_import_tasks(request: HttpRequest) -> HttpResponse:
+    page = _parse_positive_int(request.query_params.get("page"), 1)
+    page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
+    status = (request.query_params.get("status") or "").strip()
+    queryset = ContainerImageImportTask.objects.select_related('creator').all()
+    if status in IMPORT_STATUS_VALUES:
+        queryset = queryset.filter(status=status)
+    queryset = queryset.order_by("-created_at")
+    total = queryset.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    return api_success(data={
+        "maxPage": get_max_page(total, page_size),
+        "currentPage": page,
+        "list": [_import_task_to_dict(task) for task in queryset[start:end]],
+    })
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_import_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    try:
+        UUID(str(task_id))
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TASK_ID_INVALID, fallback="任务ID格式不正确"), http_status=400)
+    task = ContainerImageImportTask.objects.filter(id=task_id).first()
+    if not task:
+        return api_fail(message=i18n_text(MSG_CONTAINER_TASK_NOT_FOUND, fallback="任务不存在"), http_status=404)
+    return api_success(data=_import_task_to_dict(task))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def retry_import_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    try:
+        UUID(str(task_id))
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TASK_ID_INVALID, fallback="任务ID格式不正确"), http_status=400)
+
+    with transaction.atomic():
+        task = ContainerImageImportTask.objects.select_for_update().filter(id=task_id).first()
+        if not task:
+            return api_fail(message=i18n_text(MSG_CONTAINER_TASK_NOT_FOUND, fallback="任务不存在"), http_status=404)
+        if task.status != "failed":
+            return api_fail(
+                message=i18n_text(MSG_CONTAINER_IMPORT_TASK_RETRY_NOT_ALLOWED, fallback="只有失败的拉取任务可以重试"),
+                http_status=409,
+            )
+
+        task.status = "pending"
+        task.error_message = ""
+        task.started_at = None
+        task.finished_at = None
+        task.image = None
+        task.progress = {"stage": "pending", "stageKey": "containerImages.importStage.pending", "current": 0, "total": 0}
+        task.save(update_fields=["status", "error_message", "started_at", "finished_at", "image", "progress"])
+        transaction.on_commit(lambda task_id=str(task.id): start_import_task(ContainerImageImportTask(id=task_id)))
+
+    task.refresh_from_db()
+    user = get_user_by_id(get_user_id_from_request(request))
+    default_audit_publisher.write_audit(user, "重试公网拉取镜像", "容器镜像管理", f"{task.source_reference} -> {task.target_repository}:{task.target_tag}")
+    return api_success(data=_import_task_to_dict(task), message=i18n_text(MSG_CONTAINER_IMPORT_TASK_RETRIED, fallback="公网拉取任务已重新开始"))
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def sync_pushed_image(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    repository = (req_json.get("repository") or "").strip()
+    tag = (req_json.get("tag") or "latest").strip()
+    architecture = (req_json.get("architecture") or "multi").strip()
+    digest = _normalize_digest(req_json.get("digest"))
+    media_type = (req_json.get("media_type") or "application/vnd.docker.distribution.manifest.v2+json").strip()
+    description = (req_json.get("description") or "").strip()
+    if not repository or not tag:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not _safe_repository(repository):
+        return api_fail(message=i18n_text(MSG_CONTAINER_REPOSITORY_INVALID, fallback="仓库地址格式不正确"))
+    if not TAG_RE.match(tag):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TAG_INVALID, fallback="镜像标签格式不正确"))
+    if architecture not in ARCH_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARCH_UNSUPPORTED, fallback="镜像架构不支持"))
+    if digest and not _validate_digest(digest):
+        return api_fail(message=i18n_text(MSG_CONTAINER_DIGEST_INVALID, fallback="镜像摘要格式不正确"))
+    registry_config = get_registry_config()
+    manifest_object = ""
+    if digest:
+        manifest_object = repository_manifest_revision_link(repository, digest)
+        if not file_exists_in_s3(manifest_object):
+            blob_object = registry_blob_object(digest)
+            if not file_exists_in_s3(blob_object):
+                return api_fail(message=i18n_text(MSG_CONTAINER_MANIFEST_NOT_FOUND, fallback="Registry中未找到该摘要对应的Manifest"))
+            manifest_object = blob_object
+    else:
+        manifest_object = repository_manifest_tag_current_link(repository, tag)
+        if not file_exists_in_s3(manifest_object):
+            manifest_object = ""
+        elif not digest:
+            digest = read_s3_object_text(manifest_object) or ""
+            if digest:
+                media_type = media_type or "application/vnd.docker.distribution.manifest.v2+json"
+    total_size = calculate_registry_image_size(digest, fallback_object=manifest_object)
+    user = get_user_by_id(get_user_id_from_request(request))
+    with transaction.atomic():
+        image = ContainerImage.objects.filter(repository=repository, tag=tag, architecture=architecture).first()
+        if not image:
+            image_id = uuid.uuid4()
+            image = ContainerImage.objects.create(
+                id=image_id,
+                name=repository.split("/")[-1],
+                repository=repository,
+                tag=tag,
+                architecture=architecture,
+                object_prefix=_image_object_prefix(str(image_id)),
+                creator=user,
+            )
+        elif not image.object_prefix:
+            image.object_prefix = _image_object_prefix(str(image.id))
+        image.digest = digest
+        image.media_type = media_type
+        image.source_type = "docker_push"
+        image.source_reference = get_registry_push_reference(repository, tag)
+        base_prefix = f"{registry_config['storage_prefix']}/" if registry_config["storage_prefix"] else ""
+        image.registry_path = f"{base_prefix}docker/registry/v2/repositories/{repository}"
+        image.description = description
+        image.status = "ready"
+        image.total_size = total_size
+        image.manifest_object = manifest_object
+        image.save()
+        if digest and manifest_object:
+            ContainerImageArtifact.objects.update_or_create(
+                image=image,
+                file_name=digest.replace(":", "_"),
+                defaults={
+                    "artifact_type": "manifest",
+                    "object_name": registry_blob_object(digest),
+                    "digest": digest,
+                    "media_type": media_type,
+                    "size": total_size,
+                    "uploaded": True,
+                },
+            )
+    transaction.on_commit(lambda: default_audit_publisher.write_audit(user, "同步Docker Push镜像", "容器镜像管理", f"{repository}:{tag}"))
+    return api_success(data=_image_to_dict(image, include_artifacts=True), message=i18n_text(MSG_CONTAINER_METADATA_SYNCED, fallback="镜像元数据已同步"))
+
+
+def _user_is_admin(user) -> bool:
+    if not user:
+        return False
+    try:
+        from src.apps.permission_manager.models import UserGroupMembership
+        return UserGroupMembership.objects.filter(
+            user=user,
+            group__key__in=("super_admin", "admin"),
+            group__disable=False,
+        ).exists()
+    except Exception:
+        return False
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def toggle_image_immutable(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    user = get_user_by_id(get_user_id_from_request(request))
+    if not _user_is_admin(user):
+        return api_fail(message="仅管理员可修改镜像不可变标记", http_status=403)
+    req_json = _load_json(request) or {}
+    raw_value = req_json.get("immutable")
+    if raw_value is None:
+        new_value = not image.immutable
+    elif isinstance(raw_value, bool):
+        new_value = raw_value
+    elif isinstance(raw_value, str):
+        new_value = raw_value.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        new_value = bool(raw_value)
+    image.immutable = new_value
+    image.save(update_fields=["immutable", "updated_at"])
+    _write_container_audit(
+        "container_image.image.immutable.toggle",
+        user,
+        f"{image.repository}:{image.tag} -> immutable={new_value}",
+        image_id=str(image.id),
+        immutable=new_value,
+    )
+    return api_success(
+        data=_image_to_dict(image),
+        message=("镜像已设为不可变标签" if new_value else "镜像已取消不可变标签"),
+    )
+
+
+def _get_build_task_or_response(task_id: str):
+    try:
+        UUID(str(task_id))
+    except (TypeError, ValueError):
+        return None, api_fail(
+            message=i18n_text(MSG_CONTAINER_TASK_ID_INVALID, fallback="任务ID格式不正确"),
+            http_status=400,
+        )
+    task = ContainerImageBuildTask.objects.select_related(
+        "creator",
+        "image",
+        "build_context_version",
+        "build_context_version__context",
+    ).filter(id=task_id).first()
+    if not task:
+        return None, api_fail(
+            message=i18n_text(MSG_CONTAINER_TASK_NOT_FOUND, fallback="任务不存在"),
+            http_status=404,
+        )
+    return task, None
+
+
+def _get_build_context_or_response(context_id: str):
+    try:
+        UUID(str(context_id))
+    except (TypeError, ValueError):
+        return None, api_fail(message="Build Context ID格式不正确", http_status=400)
+    context = ContainerImageBuildContext.objects.select_related("creator", "latest_version").filter(id=context_id).first()
+    if not context:
+        return None, api_fail(message="Build Context不存在", http_status=404)
+    return context, None
+
+
+def _get_build_context_version_or_response(context_id: str, version_id: str):
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return None, response
+    try:
+        UUID(str(version_id))
+    except (TypeError, ValueError):
+        return None, api_fail(message="版本ID格式不正确", http_status=400)
+    version = ContainerImageBuildContextVersion.objects.select_related("creator", "context").filter(
+        id=version_id,
+        context_id=context.id,
+    ).first()
+    if not version:
+        return None, api_fail(message="Build Context版本不存在", http_status=404)
+    return version, None
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_build_tasks(request: HttpRequest) -> HttpResponse:
+    page = _parse_positive_int(request.query_params.get("page"), 1)
+    page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
+    status = (request.query_params.get("status") or "").strip()
+    queryset = ContainerImageBuildTask.objects.select_related(
+        "creator",
+        "image",
+        "build_context_version",
+        "build_context_version__context",
+    ).all()
+    if status:
+        queryset = queryset.filter(status=status)
+    queryset = queryset.order_by("-created_at")
+    total = queryset.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"获取Docker Build任务列表(页码: {page})")
+    return api_success(data={
+        "maxPage": get_max_page(total, page_size),
+        "currentPage": page,
+        "list": [_build_task_to_dict(task) for task in queryset[start:end]],
+    })
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_build_task(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    target_repository = (req_json.get("target_repository") or "").strip()
+    target_tag = (req_json.get("target_tag") or "latest").strip()
+    architecture = (req_json.get("architecture") or "multi").strip()
+    runner = (req_json.get("runner") or "panel").strip()
+    node_uuid = (req_json.get("node_uuid") or "").strip()
+    group_id = req_json.get("group_id")
+    context_url = (req_json.get("context_url") or "").strip()
+    dockerfile = (req_json.get("dockerfile") or "Dockerfile").strip()
+    build_context_version_id = (req_json.get("build_context_version_id") or "").strip()
+
+    if not target_repository or not target_tag:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not _safe_repository(target_repository):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TARGET_REPO_INVALID, fallback="目标仓库地址格式不正确"))
+    if not TAG_RE.match(target_tag):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TARGET_TAG_INVALID, fallback="目标标签格式不正确"))
+    if architecture not in ARCH_VALUES:
+        return api_fail(message=i18n_text(MSG_CONTAINER_ARCH_UNSUPPORTED, fallback="镜像架构不支持"))
+    if runner not in {"panel", "node", "cluster"}:
+        return api_fail(message="不支持的构建运行位置")
+    if runner == "node" and not node_uuid:
+        return api_error(message="未指定构建节点")
+    if runner == "cluster" and not group_id:
+        return api_error(message="未指定构建集群")
+
+    version_obj = None
+    if build_context_version_id:
+        try:
+            UUID(str(build_context_version_id))
+        except (TypeError, ValueError):
+            return api_fail(message="Build Context版本ID格式不正确", http_status=400)
+        version_obj = ContainerImageBuildContextVersion.objects.filter(id=build_context_version_id).first()
+        if not version_obj:
+            return api_fail(message="Build Context版本不存在", http_status=404)
+        if version_obj.status != "ready":
+            return api_fail(message="Build Context版本尚未就绪", http_status=409)
+        try:
+            context_url = build_context_service.get_build_context_url(version_obj)
+        except build_context_service.BuildContextError as exc:
+            return api_fail(message=str(exc))
+        if version_obj.dockerfile:
+            dockerfile = version_obj.dockerfile
+    else:
+        if not context_url:
+            return api_error(message="未提供 Build Context URL 或版本ID")
+        try:
+            build_service.validate_context_url(context_url)
+        except build_service.ContainerImageBuildError as exc:
+            return api_fail(message=str(exc))
+    try:
+        dockerfile = build_service.validate_dockerfile_path(dockerfile)
+    except build_service.ContainerImageBuildError as exc:
+        return api_fail(message=str(exc))
+
+    user = get_user_by_id(get_user_id_from_request(request))
+    try:
+        with transaction.atomic():
+            task = ContainerImageBuildTask.objects.create(
+                context_url=context_url,
+                dockerfile=dockerfile,
+                target_repository=target_repository,
+                target_tag=target_tag,
+                architecture=architecture,
+                runner=runner,
+                node_uuid=node_uuid,
+                group_id=group_id if isinstance(group_id, int) else (int(group_id) if group_id else None),
+                build_context_version=version_obj,
+                creator=user,
+                progress={"stage": "pending", "stageKey": "containerImages.buildStage.pending", "current": 0, "total": 3},
+            )
+            # on_commit 必须在 atomic 块内注册，否则回调会立即执行而不是等提交
+            transaction.on_commit(lambda task_id=str(task.id): _start_build_task_async(task_id))
+            _write_container_audit(
+                "container_image.build.create",
+                user,
+                f"{target_repository}:{target_tag} ({architecture})",
+                task_id=str(task.id),
+                target_repository=target_repository,
+                target_tag=target_tag,
+                architecture=architecture,
+            )
+    except IntegrityError as exc:
+        Log.error(f"创建 Docker Build 任务失败: {exc}")
+        return api_fail(message="创建 Docker Build 任务失败")
+    except (TypeError, ValueError) as exc:
+        return api_fail(message=str(exc))
+
+    return api_success(data=_build_task_to_dict(task), message="Docker Build 任务已创建")
+
+
+def _start_build_task_async(task_id: str) -> None:
+    task_id_str = str(task_id)
+    try:
+        from src.apps.workers.task_queue import TaskQueue
+        from src.apps.container_image.tasks import CONTAINER_IMAGE_BUILD_TASK_TYPE, CONTAINER_IMAGE_QUEUE
+        TaskQueue.enqueue(
+            queue=CONTAINER_IMAGE_QUEUE,
+            task_type=CONTAINER_IMAGE_BUILD_TASK_TYPE,
+            payload={"task_id": task_id_str},
+            idempotency_key=f"container_image_build:{task_id_str}",
+        )
+    except Exception as exc:
+        Log.warning(f"Docker Build 任务入队失败，回退到本地线程: {exc}")
+        import threading
+        thread = threading.Thread(
+            target=build_service.run_build_task,
+            args=(task_id_str,),
+            name=f"container-image-build-{task_id_str}",
+            daemon=True,
+        )
+        thread.start()
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    task, response = _get_build_task_or_response(task_id)
+    if response:
+        return response
+    return api_success(data=_build_task_to_dict(task))
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def retry_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    try:
+        UUID(str(task_id))
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TASK_ID_INVALID, fallback="任务ID格式不正确"), http_status=400)
+    with transaction.atomic():
+        task = ContainerImageBuildTask.objects.select_for_update().filter(id=task_id).first()
+        if not task:
+            return api_fail(message=i18n_text(MSG_CONTAINER_TASK_NOT_FOUND, fallback="任务不存在"), http_status=404)
+        if task.status not in {"failed", "canceled"}:
+            return api_fail(message="只有失败或已取消的构建任务可以重试", http_status=409)
+        task.status = "pending"
+        task.cancel_requested = False
+        task.error_message = ""
+        task.started_at = None
+        task.finished_at = None
+        task.image = None
+        task.progress = {"stage": "pending", "stageKey": "containerImages.buildStage.pending", "current": 0, "total": 3}
+        task.save(update_fields=["status", "cancel_requested", "error_message", "started_at", "finished_at", "image", "progress"])
+        transaction.on_commit(lambda task_id=str(task.id): _start_build_task_async(task_id))
+    task.refresh_from_db()
+    user = get_user_by_id(get_user_id_from_request(request))
+    _write_container_audit(
+        "container_image.build.retry",
+        user,
+        f"{task.target_repository}:{task.target_tag}",
+        task_id=str(task.id),
+        target_repository=task.target_repository,
+        target_tag=task.target_tag,
+    )
+    return api_success(data=_build_task_to_dict(task), message="Docker Build 任务已重新开始")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def cancel_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    try:
+        UUID(str(task_id))
+    except (TypeError, ValueError):
+        return api_fail(message=i18n_text(MSG_CONTAINER_TASK_ID_INVALID, fallback="任务ID格式不正确"), http_status=400)
+    user = get_user_by_id(get_user_id_from_request(request))
+    with transaction.atomic():
+        task = ContainerImageBuildTask.objects.select_for_update().filter(id=task_id).first()
+        if not task:
+            return api_fail(message=i18n_text(MSG_CONTAINER_TASK_NOT_FOUND, fallback="任务不存在"), http_status=404)
+        if task.status in {"success", "failed", "canceled"}:
+            return api_fail(message="任务已结束，不能取消", http_status=409)
+        task.cancel_requested = True
+        task.canceled_by = user
+        if task.status == "pending":
+            task.status = "canceled"
+            task.finished_at = timezone.now()
+            task.save(update_fields=["status", "cancel_requested", "canceled_by", "finished_at"])
+        else:
+            task.save(update_fields=["cancel_requested", "canceled_by"])
+    task.refresh_from_db()
+    _write_container_audit(
+        "container_image.build.cancel",
+        user,
+        f"{task.target_repository}:{task.target_tag}",
+        task_id=str(task.id),
+        target_repository=task.target_repository,
+        target_tag=task.target_tag,
+    )
+    return api_success(data=_build_task_to_dict(task), message="Docker Build 任务已请求取消")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_build_target_nodes(request: HttpRequest) -> HttpResponse:
+    from src.apps.node_manager.models import Node, Node_BaseInfo
+    online_uuids = set(
+        Node_BaseInfo.objects.filter(online=True).values_list("node__uuid", flat=True)
+    )
+    nodes = Node.objects.filter(uuid__in=online_uuids).only("uuid", "name", "description")
+    data = [
+        {
+            "uuid": str(node.uuid),
+            "name": node.name,
+            "description": node.description or "",
+            "online": True,
+        }
+        for node in nodes
+    ]
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "获取Docker Build可用节点列表")
+    return api_success(data=data)
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_build_target_groups(request: HttpRequest) -> HttpResponse:
+    from src.apps.group.manager.models import Node_Group
+    groups = Node_Group.objects.all().only("id", "name", "description")
+    data = [
+        {
+            "id": group.id,
+            "name": group.name,
+            "description": group.description or "",
+        }
+        for group in groups
+    ]
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", "获取Docker Build可用集群列表")
+    return api_success(data=data)
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_build_contexts(request: HttpRequest) -> HttpResponse:
+    page = _parse_positive_int(request.query_params.get("page"), 1)
+    page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
+    search = (request.query_params.get("search") or "").strip()
+    queryset = ContainerImageBuildContext.objects.select_related("creator", "latest_version").all()
+    if search:
+        queryset = queryset.filter(Q(name__icontains=search) | Q(description__icontains=search))
+    queryset = queryset.order_by("name")
+    total = queryset.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"获取Build Context列表(页码: {page})")
+    return api_success(data={
+        "maxPage": get_max_page(total, page_size),
+        "currentPage": page,
+        "list": [build_context_service.context_to_dict(item) for item in queryset[start:end]],
+    })
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def create_build_context(request: HttpRequest) -> HttpResponse:
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    user = get_user_by_id(get_user_id_from_request(request))
+    try:
+        context = build_context_service.create_context(
+            name=req_json.get("name") or "",
+            description=req_json.get("description") or "",
+            default_branch=req_json.get("default_branch") or "main",
+            default_dockerfile=req_json.get("default_dockerfile") or "Dockerfile",
+            creator=user,
+        )
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    _write_container_audit(
+        "container_image.context.create",
+        user,
+        context.name,
+        context_id=str(context.id),
+        name=context.name,
+    )
+    return api_success(data=build_context_service.context_to_dict(context), message="Build Context 已创建")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    return api_success(data=build_context_service.context_to_dict(context))
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def update_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    try:
+        context = build_context_service.update_context(
+            context,
+            name=req_json.get("name"),
+            description=req_json.get("description"),
+            default_branch=req_json.get("default_branch"),
+            default_dockerfile=req_json.get("default_dockerfile"),
+        )
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    user = get_user_by_id(get_user_id_from_request(request))
+    _write_container_audit(
+        "container_image.context.update",
+        user,
+        context.name,
+        context_id=str(context.id),
+        name=context.name,
+    )
+    return api_success(data=build_context_service.context_to_dict(context), message="Build Context 已更新")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def delete_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    name = context.name
+    user = get_user_by_id(get_user_id_from_request(request))
+    build_context_service.delete_context(context)
+    _write_container_audit(
+        "container_image.context.delete",
+        user,
+        name,
+        context_id=str(context.id),
+        name=name,
+    )
+    return api_success(message="Build Context 已删除")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_build_context_versions(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    page = _parse_positive_int(request.query_params.get("page"), 1)
+    page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
+    status = (request.query_params.get("status") or "").strip()
+    queryset = context.versions.select_related("creator").order_by("-created_at")
+    if status:
+        queryset = queryset.filter(status=status)
+    total = queryset.count()
+    start = (page - 1) * page_size
+    end = start + page_size
+    return api_success(data={
+        "maxPage": get_max_page(total, page_size),
+        "currentPage": page,
+        "list": [build_context_service.version_to_dict(item) for item in queryset[start:end]],
+    })
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_build_context_version(request: HttpRequest, context_id: str, version_id: str) -> HttpResponse:
+    version, response = _get_build_context_version_or_response(context_id, version_id)
+    if response:
+        return response
+    include_url = (request.query_params.get("include_url") or request.query_params.get("includeUrl") or "").strip().lower() in {"1", "true", "yes"}
+    return api_success(data=build_context_service.version_to_dict(version, include_url=include_url))
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def prepare_build_context_directory_upload(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    user = get_user_by_id(get_user_id_from_request(request))
+    try:
+        result = build_context_service.prepare_directory_upload(
+            context,
+            version=req_json.get("version") or "",
+            branch=req_json.get("branch"),
+            dockerfile=req_json.get("dockerfile"),
+            commit_message=req_json.get("commit_message") or "",
+            creator=user,
+        )
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    _write_container_audit(
+        "container_image.context.upload.prepare",
+        user,
+        f"{context.name} {result['version']['version']}",
+        context_id=str(context.id),
+        version=result["version"]["version"],
+    )
+    return api_success(data=result, message="目录上传地址已签发")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def commit_build_context_directory_upload(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    version_id = (req_json.get("version_id") or "").strip()
+    if not version_id:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    version, response = _get_build_context_version_or_response(context_id, version_id)
+    if response:
+        return response
+    try:
+        version = build_context_service.commit_directory_upload(version)
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    user = get_user_by_id(get_user_id_from_request(request))
+    _write_container_audit(
+        "container_image.context.upload.commit",
+        user,
+        f"{context.name} {version.version}",
+        context_id=str(context.id),
+        version_id=str(version.id),
+        version=version.version,
+    )
+    return api_success(data=build_context_service.version_to_dict(version), message="目录上传已提交，正在物化")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def commit_build_context_editor(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    user = get_user_by_id(get_user_id_from_request(request))
+    try:
+        version = build_context_service.create_editor_version(
+            context,
+            version=req_json.get("version") or "",
+            branch=req_json.get("branch"),
+            dockerfile=req_json.get("dockerfile") or context.default_dockerfile,
+            dockerfile_content=req_json.get("dockerfile_content") or "",
+            commit_message=req_json.get("commit_message") or "",
+            creator=user,
+        )
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    _write_container_audit(
+        "container_image.context.editor.commit",
+        user,
+        f"{context.name} {version.version}",
+        context_id=str(context.id),
+        version_id=str(version.id),
+        version=version.version,
+    )
+    return api_success(data=build_context_service.version_to_dict(version), message="编辑器版本已提交，正在物化")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def list_build_context_files(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    ref = (request.query_params.get("ref") or "").strip()
+    try:
+        result = build_context_service.list_context_files(context, ref=ref)
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    return api_success(data=result)
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def read_build_context_file(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    path = (request.query_params.get("path") or "").strip()
+    ref = (request.query_params.get("ref") or "").strip()
+    if not path:
+        return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    try:
+        result = build_context_service.read_context_file(context, path=path, ref=ref)
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    return api_success(data=result)
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def commit_build_context_files(request: HttpRequest, context_id: str) -> HttpResponse:
+    context, response = _get_build_context_or_response(context_id)
+    if response:
+        return response
+    req_json = _load_json(request)
+    if req_json is None:
+        return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
+    user = get_user_by_id(get_user_id_from_request(request))
+    try:
+        version = build_context_service.create_file_version(
+            context,
+            version=req_json.get("version") or "",
+            branch=req_json.get("branch"),
+            dockerfile=req_json.get("dockerfile") or context.default_dockerfile,
+            files=req_json.get("files") or [],
+            deletions=req_json.get("deletions") or [],
+            commit_message=req_json.get("commit_message") or "",
+            creator=user,
+        )
+    except build_context_service.BuildContextError as exc:
+        return api_fail(message=str(exc))
+    _write_container_audit(
+        "container_image.context.files.commit",
+        user,
+        f"{context.name} {version.version}",
+        context_id=str(context.id),
+        version_id=str(version.id),
+        version=version.version,
+    )
+    return api_success(data=build_context_service.version_to_dict(version), message="多文件版本已提交，正在物化")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def trigger_scan(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    from src.apps.container_image.tasks import enqueue_image_scan
+    enqueue_image_scan(str(image.id))
+    user = get_user_by_id(get_user_id_from_request(request))
+    _write_container_audit(
+        "container_image.scan.trigger",
+        user,
+        f"{image.repository}:{image.tag}",
+        image_id=str(image.id),
+        repository=image.repository,
+        tag=image.tag,
+    )
+    return api_success(data={
+        "image_id": str(image.id),
+        "scan_status": image.scan_status or "pending",
+    }, message="漏洞扫描已触发")
+
+
+@api_permission(PERM_MANAGE_CONTAINER_IMAGE)
+def get_scan_results(request: HttpRequest, image_id: str) -> HttpResponse:
+    image, response = _get_image_or_response(image_id)
+    if response:
+        return response
+    default_audit_publisher.write_access_log(get_user_id_from_request(request), request, "容器镜像管理", f"查看镜像漏洞扫描结果: {image.repository}:{image.tag}")
+    return api_success(data={
+        "image_id": str(image.id),
+        "scan_status": image.scan_status,
+        "scan_timestamp": image.scan_timestamp,
+        "total_vulnerabilities": image.total_vulnerabilities,
+        "critical_count": image.critical_count,
+        "high_count": image.high_count,
+        "medium_count": image.medium_count,
+        "low_count": image.low_count,
+    })

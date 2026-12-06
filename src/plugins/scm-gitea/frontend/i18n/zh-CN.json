@@ -1,0 +1,48 @@
+{
+  "scm_gitea": {
+    "launcher": {
+      "title": "Gitea 代码仓库",
+      "connecting": "正在连接当前账户",
+      "cancelled": "连接已取消",
+      "submitted": "正在打开 Gitea",
+      "ready": "使用当前账户访问代码仓库",
+      "cancel": "取消",
+      "open": "打开 Gitea",
+      "progress": "正在连接 Gitea"
+    },
+    "provider": {
+      "title": "代码仓库服务",
+      "refresh": "刷新状态",
+      "loading": "正在读取服务状态",
+      "status": "服务状态",
+      "attempts": "执行次数",
+      "password": "初始管理员密码",
+      "passwordHint": "16–255 个字符",
+      "confirm": "初始化后自动清理临时管理员账号",
+      "initialize": "初始化服务",
+      "states": {
+        "uninitialized": "未初始化",
+        "queued": "等待执行",
+        "running": "初始化中",
+        "cleanup_pending": "等待清理临时凭据",
+        "completed": "可用",
+        "failed": "初始化失败"
+      },
+      "errors": {
+        "bootstrap_provision_failed": "初始化失败，请检查管理员凭据与服务连接。",
+        "bootstrap_cleanup_failed": "临时凭据尚未清理完成，服务暂不可用。"
+      }
+    },
+    "errors": {
+      "invalidQuery": "Gitea 入口参数无效，请从代码仓库入口重试",
+      "invalidResponse": "Gitea 登录响应无效，请重试",
+      "clientUnavailable": "连接尚未就绪，请刷新页面后重试",
+      "authenticationRequired": "登录已过期，请重新登录",
+      "permissionDenied": "没有访问此代码仓库的权限",
+      "notFound": "代码仓库入口不存在或已不可用",
+      "conflict": "账户状态已变更，请重试",
+      "rateLimited": "请求过于频繁，请稍后重试",
+      "requestFailed": "Gitea 暂时不可用，请稍后重试"
+    }
+  }
+}

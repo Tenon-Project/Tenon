@@ -1,0 +1,140 @@
+id: auth-email-code
+group: auth
+name: 邮箱验证码
+version: 1.0.0
+author: Tenon
+description: 通过宿主受控的外部邮件通道发送并校验一次性邮箱验证码。
+api_version: 2
+sdk_version: "^3.0"
+auto_enable: true
+icon:
+  type: mdi
+  value: mdi-email-lock-outline
+  background: "#009688"
+
+permissions:
+  - permission: plugin.hook
+    purpose: { zh-CN: 声明邮箱验证码发送、校验和状态 Hook, en: Declare email-code send, verify, and status hooks }
+    effect: { zh-CN: 主系统认证流程只通过 Hook 使用邮箱验证码能力, en: Core auth flows use email-code capability only through hooks }
+  - permission: notification.send
+    purpose: { zh-CN: 经宿主固定邮件投递端口发送验证码, en: Send email-code challenges through the host fixed email-delivery port }
+    effect: { zh-CN: 投递目标仅由宿主最终用户身份确定, en: Delivery target is determined only from the host final-user identity }
+  - permission: setting.define
+    purpose: { zh-CN: 注册邮箱验证码配置项, en: Register email-code settings }
+    effect: { zh-CN: 管理员可独立配置验证码长度、有效期和重发间隔, en: Admins can configure code length, TTL, and resend interval independently }
+  - permission: setting.read
+    purpose: { zh-CN: 读取邮箱验证码配置, en: Read email-code settings }
+    effect: { zh-CN: 插件按管理员配置生成和校验验证码, en: The plugin generates and verifies codes according to administrator settings }
+
+system_services:
+  users:
+    - operation: profile.read
+      purpose: { zh-CN: 读取当前最终用户自己的邮箱地址, en: Read the final user's own email address }
+
+database_models:
+  - name: UserEmailCodeBinding
+    table: bindings
+    fields:
+      user_id: { type: int, unique: true, index: true }
+      email: { type: str, max_length: 254, index: true }
+      confirmed: { type: bool, default: false, index: true }
+      version: { type: int, default: 1 }
+      idempotency_key: { type: str, max_length: 64 }
+      created_at: { type: datetime, auto_now_add: true }
+    indexes:
+      - fields: [user_id, confirmed]
+        name: auth_email_2fa_user_confirmed_idx
+    unique_together:
+      - [user_id, idempotency_key]
+    access:
+      operations: [get, list, create, update, delete]
+      readable_fields: [id, user_id, email, confirmed, version]
+      writable_fields: [email, confirmed]
+      filters:
+        confirmed: [eq]
+      ordering: []
+      max_page_size: 10
+      scope: { kind: user, user_field: user_id }
+      concurrency: { version_field: version, idempotency_field: idempotency_key }
+    relations: []
+
+cache_namespaces:
+  - name: challenge
+    operations: [get, set, delete]
+    key_fields:
+      - name: user_id
+        type: int
+      - name: purpose
+        type: enum
+        enum_values: [two_factor_bind, operation, login, unbind, new_user_init]
+    default_ttl_seconds: 300
+    max_ttl_seconds: 3600
+    max_value_bytes: 2048
+    loss_tolerance: acceptable
+    recovery: resend_challenge
+    sensitive: true
+
+security_matrix:
+  - id: auth_email_code.sensitive_challenge_cache
+    area: auth_email_code
+    surface: sensitive email-code challenge cache namespace
+    required_permissions: [plugin.hook, notification.send]
+    must_cover:
+      - 缓存键必须绑定最终用户和验证码用途，且字段与清单精确匹配
+      - 敏感验证码值必须由宿主 SECRET_KEY 派生的密钥加密，旧插件主密钥不得接管
+      - Redis 物理键和缓存值不得暴露验证码或原始用户标识
+      - 缓存丢失时仅允许按声明的 resend_challenge 恢复路径重新发送
+
+settings:
+  - key: enabled
+    label: 启用邮箱验证码
+    description: ''
+    type: bool
+    default: true
+    ui:
+      component: switch
+      order: 10
+  - key: code_length
+    label: 验证码位数
+    description: ''
+    type: int
+    default: 8
+    verify: "([4-9]|1[0-6])"
+    use_verify: true
+    ui:
+      component: number
+      component_props: { min: 4, max: 16, step: 1 }
+      order: 20
+  - key: timeout_minutes
+    label: 有效时长（分钟）
+    description: ''
+    type: int
+    default: 5
+    verify: "([1-9]|[1-5][0-9]|60)"
+    use_verify: true
+    ui:
+      component: number
+      component_props: { min: 1, max: 60, step: 1 }
+      order: 30
+  - key: resend_interval_seconds
+    label: 重发间隔（秒）
+    description: ''
+    type: int
+    default: 60
+    verify: "([1-9][0-9]|[1-2][0-9]{2}|300)"
+    use_verify: true
+    ui:
+      component: number
+      component_props: { min: 10, max: 300, step: 10 }
+      order: 40
+
+install:
+  auth_email_code:
+    order: 20
+    validate_handler: backend.validate_install_auth_email_code_settings
+    defaults:
+      enabled: true
+    settings:
+      auth_code_length: code_length
+      auth_code_timeout: timeout_minutes
+      auth_code_resend_interval: resend_interval_seconds

@@ -1,0 +1,63 @@
+from src.apps.permission_manager.engine.context_registry import (
+    InvalidPermissionContextError,
+    list_registered_contexts,
+    register_plugin_context,
+    unregister_plugin_contexts,
+    validate_contexts,
+)
+from src.apps.permission_manager.engine.matcher import (
+    InvalidPermissionNodeError,
+    expand_node_against_catalog,
+    is_wildcard_node,
+    match_node_specificity,
+    parse_signed_node,
+    validate_node_pattern,
+)
+from src.apps.permission_manager.engine.resolver import (
+    resolve_effective_codes,
+    resolve_permission,
+    resolve_permission_in_contexts,
+)
+from src.apps.permission_manager.engine.types import (
+    CompiledMembership,
+    CompiledRule,
+    MatchedRuleTrace,
+    PermissionDecision,
+    UserPermissionSnapshot,
+)
+
+
+def compile_user_snapshot(*args, **kwargs):
+    from src.apps.permission_manager.engine.compiler import compile_user_snapshot as _fn
+
+    return _fn(*args, **kwargs)
+
+
+def compile_group_snapshot(*args, **kwargs):
+    from src.apps.permission_manager.engine.compiler import compile_group_snapshot as _fn
+
+    return _fn(*args, **kwargs)
+
+__all__ = [
+    "CompiledMembership",
+    "CompiledRule",
+    "InvalidPermissionContextError",
+    "InvalidPermissionNodeError",
+    "MatchedRuleTrace",
+    "PermissionDecision",
+    "UserPermissionSnapshot",
+    "compile_group_snapshot",
+    "compile_user_snapshot",
+    "expand_node_against_catalog",
+    "is_wildcard_node",
+    "list_registered_contexts",
+    "match_node_specificity",
+    "parse_signed_node",
+    "register_plugin_context",
+    "resolve_effective_codes",
+    "resolve_permission",
+    "resolve_permission_in_contexts",
+    "unregister_plugin_contexts",
+    "validate_contexts",
+    "validate_node_pattern",
+]

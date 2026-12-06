@@ -1,0 +1,730 @@
+import math
+import secrets
+import os
+from typing import Callable
+from django.apps import apps
+from django.core.cache import cache
+from django.db import transaction
+from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+from django.db.models import Count, Q
+from src.apps.core.audit.publisher import default_audit_publisher
+from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
+from src.apps.group.manager.utils.groupUtil import get_node_group_by_name
+from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid, node_uuid_exists, node_name_exists, \
+    filter_user_available_nodes, is_node_available_for_user, get_import_node_list_excel_object, \
+    filter_node, save_node_token_secret
+from src.apps.node_manager.utils.searchUtil import extract_search_info
+from src.apps.node_manager.utils.tagUtil import add_tags, get_node_tags
+from src.apps.auth.utils.otpUtils import verify_otp_for_request
+from src.apps.permission_manager.util.api_permission import api_permission
+from src.util.permissions import PERM_EDIT_NODE, PERM_VIEW_ALL_NODE
+from src.apps.core.authz.service import default_authorization_service as authz
+from src.apps.screen.utils import screenUtil
+from src.apps.user_manager.util.userUtils import get_user_by_id
+from src.util import uploadFile
+from src.util.response_serializers import api_success, api_fail, i18n_text
+from src.util.messages import MSG_GROUP_NOT_FOUND, MSG_NODE_ALREADY_EXISTS, MSG_NODE_AUTH_RESTRICTION_METHOD, MSG_NODE_AUTH_RESTRICTION_VALUE, MSG_NODE_CREATED, MSG_NODE_DELETED, MSG_NODE_IMPORT_COMPLETED, MSG_NODE_IMPORT_PARTIAL, MSG_NODE_NOT_FOUND, MSG_NODE_PERMISSION_DENIED, MSG_NODE_TOKEN_RESET, MSG_NODE_UPDATED, MSG_OPERATION_FAILED, MSG_OTP_VERIFY_FAILED, MSG_PARAMS_INCOMPLETE, MSG_TABLE_PARSE_FAILED, MSG_UPLOAD_FAILED
+from src.util.asgi_file import get_file_response
+from src.util.listUtil import is_exist_by_list_index, is_exist_by_double_list
+from src.util.pageUtils import DEFAULT_MAX_PAGE_SIZE, get_page_content, get_max_page, parse_positive_int
+from src.util.passwordUtils import encrypt_password
+from src.util.ticketUtils import issue_ticket, consume_ticket
+from src.apps.setting.entity.Config import config as SettingsConfig
+from src.util.excelUtils import ExcelUtils
+from src.util.logger import Log
+from src.util.requestUtils import get_user_id_from_request
+from src.apps.node_manager.services.import_upload_cleanup import (
+    IMPORT_NODE_LIST_TEMP_DIRECTORY,
+)
+get_config: Callable[[], SettingsConfig] = apps.get_app_config('setting').get_config
+FILE_SAVE_BASE_PATH = IMPORT_NODE_LIST_TEMP_DIRECTORY
+NODE_IMPORT_TOKEN_TICKET_KIND = "node_import_tokens"
+NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS = 120
+def __advanced_search(search: str):
+    """
+    高级搜索节点列表
+    """
+    normal_search_info, tags, groups, status = extract_search_info(search)
+    query = Q(name__icontains=normal_search_info) if normal_search_info else Q()
+    if tags:
+        query &= Q(tags__tag_name__in=tags)
+    if groups:
+        query &= Q(group__name__in=groups)
+    match status:
+        case "online":
+            query &= Q(node_baseinfo__online=True)
+        case "offline":
+            query &= Q(node_baseinfo__online=False)
+        case "uninitialized":
+            query &= Q(node_baseinfo__online=None)
+        case "warning":
+            query &= Q(node_event__level__in=["Warning", "Error"], node_event__end_time=None)
+    return Node.objects.filter(query)
+
+
+def _numeric(value) -> float:
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def _is_number_value(value) -> bool:
+    """判定遥测值是否为可用数值；``None``、字符串与非有限值都视为未上报。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
+
+
+def _percent(numerator, denominator) -> float:
+    denominator_value = _numeric(denominator)
+    if denominator_value <= 0:
+        return 0.0
+    return round(_numeric(numerator) / denominator_value * 100, 1)
+
+
+def _usage_storage_percent(usage: dict) -> float:
+    partitions = usage.get("disk_space") if isinstance(usage, dict) else None
+    if not isinstance(partitions, list):
+        return 0.0
+    used = total = 0.0
+    for partition in partitions:
+        if not isinstance(partition, dict):
+            continue
+        used += _numeric(partition.get("used"))
+        total += _numeric(partition.get("total"))
+    return _percent(used, total)
+
+
+def _usage_accelerators(usage: dict) -> tuple[int, float | None]:
+    """统计已上报加速器数量与平均使用率。
+
+    返回 ``(设备数, 平均使用率)``。平均使用率只对真正上报了 ``usage`` 的设备
+    求平均：部分加速器（例如非 root 运行时读不到 debugfs 的 NPU）没有该字段，
+    此时返回 ``None`` 而不是 0，避免把「未采集到」显示成「空载 0%」。
+    """
+    accelerators = usage.get("accelerators") if isinstance(usage, dict) else None
+    if not isinstance(accelerators, list):
+        return 0, None
+    reported = [
+        item for item in accelerators
+        if isinstance(item, dict) and _is_number_value(item.get("usage"))
+    ]
+    count = len([item for item in accelerators if isinstance(item, dict)])
+    if not reported:
+        return count, None
+    return count, round(sum(_numeric(item.get("usage")) for item in reported) / len(reported), 1)
+
+
+def _network_totals(usage: dict) -> tuple[int, int]:
+    network = usage.get("network_io") if isinstance(usage, dict) else None
+    if not isinstance(network, dict):
+        return 0, 0
+    received = sent = 0.0
+    # 最新遥测按网卡分组；同时兼容历史聚合缓存中的单层 bytes_* 结构。
+    network_entries = [network] + [item for item in network.values() if isinstance(item, dict)]
+    for entry in network_entries:
+        received += _numeric(entry.get("bytes_recv"))
+        sent += _numeric(entry.get("bytes_sent"))
+    return int(received), int(sent)
+
+
+def _node_list_summary(result) -> dict:
+    aggregates = result.aggregate(
+        total=Count("uuid", distinct=True),
+        online=Count("uuid", filter=Q(node_baseinfo__online=True), distinct=True),
+        uninitialized=Count("uuid", filter=Q(node_baseinfo__isnull=True), distinct=True),
+        warning=Count(
+            "uuid",
+            filter=Q(
+                node_event__level__in=["Warning", "Error", "Critical"],
+                node_event__end_time__isnull=True,
+            ),
+            distinct=True,
+        ),
+    )
+    total = aggregates["total"] or 0
+    online = aggregates["online"] or 0
+    uninitialized = aggregates["uninitialized"] or 0
+    warning = aggregates["warning"] or 0
+    return {
+        "total": total,
+        "online": online,
+        "offline": max(total - online - uninitialized, 0),
+        "uninitialized": uninitialized,
+        "warning": warning,
+    }
+@api_permission("node.create")
+def add_node(req):
+    """添加节点"""
+    from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, CreateNodeCommand
+    req_json = req.validated_data
+    auth: dict = req_json.get('node_auth_restrictions', {}) or {}
+    if not req_json.get('node_name') and not auth:
+        return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    auth_enable = auth.get('enable', False)
+    if auth_enable:
+        if not auth.get('method'):
+            return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_METHOD, fallback="认证限制类型未填写"))
+        if not auth.get('value'):
+            return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_VALUE, fallback="认证限制值未填写"))
+    try:
+        result = NodeLifecycleService.create_node(
+            CreateNodeCommand(
+                name=req_json.get('node_name', ''),
+                description=req_json.get('node_description', ''),
+                tags=req_json.get('node_tags', []),
+                group_id=req_json.get('node_group'),
+                auth_enable=auth_enable,
+                auth_method=auth.get('method'),
+                auth_value=auth.get('value'),
+                tls_client_cert_sha256=str(req_json.get('node_tls_client_cert_sha256') or '').lower(),
+            ),
+            creator=get_user_by_id(get_user_id_from_request(req)),
+            server_host=get_config().base.website_url,
+        )
+    except ValueError as e:
+        msg = str(e)
+        if "已存在" in msg:
+            return api_fail(message=i18n_text(MSG_NODE_ALREADY_EXISTS, fallback=msg))
+        if "不存在" in msg:
+            return api_fail(message=i18n_text(MSG_GROUP_NOT_FOUND, fallback=msg))
+        return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback=msg))
+    return api_success(
+        data={"node_uuid": result.node_uuid, "node_name": result.node_name, "token": result.token, "server_host": result.server_host},
+        message=i18n_text(MSG_NODE_CREATED, fallback="节点创建成功")
+    )
+def del_node(req, node_uuid=None):
+    """删除节点（由 ResourceAuthzService 统一裁决单节点/全局 node.delete，修复 R12）"""
+    from src.apps.core.authz.resource import default_resource_authz_service
+    from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, DeleteNodeCommand
+    if req.method == 'DELETE' and node_uuid:
+        node_id = node_uuid
+        code = req.query_params.get('code')
+    else:
+        req_json = req.validated_data
+        node_id = req_json['uuid'] or node_uuid
+        code = req_json['code']
+    if not node_id or code is None:
+        return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not verify_otp_for_request(req, code):
+        return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
+    if not node_uuid_exists(node_id):
+        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"))
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+    node = get_node_by_uuid(node_id)
+    if not default_resource_authz_service.can_node(user, node.uuid, "node.delete"):
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"), http_status=403)
+    try:
+        NodeLifecycleService.delete_node(DeleteNodeCommand(node_uuid=node_id), actor_id=uid)
+    except Exception:
+        return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="操作失败"))
+    return api_success(message=i18n_text(MSG_NODE_DELETED, fallback="节点已删除"))
+def reset_node_token(req, node_uuid=None):
+    """重置节点Token（由 ResourceAuthzService 统一裁决 node.credential.reset，修复 R12）"""
+    from src.apps.core.authz.resource import default_resource_authz_service
+    from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, ResetNodeTokenCommand
+    req_json = req.validated_data
+    node_id = node_uuid or req_json['uuid']
+    code = req_json['code']
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+    if node_id is None or code is None:
+        return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not verify_otp_for_request(req, code):
+        return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
+    if not node_uuid_exists(node_id):
+        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"))
+    node = get_node_by_uuid(node_id)
+    if not default_resource_authz_service.can_node(user, node.uuid, "node.credential.reset"):
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"), http_status=403)
+    try:
+        result = NodeLifecycleService.reset_node_token(ResetNodeTokenCommand(node_uuid=node_id), actor_id=uid)
+    except Exception:
+        return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="操作失败"))
+    return api_success(
+        data={"token": result.token},
+        message=i18n_text(MSG_NODE_TOKEN_RESET, fallback="Token重置成功")
+    )
+def get_node_list(req):
+    """获取节点列表"""
+    items: list = []
+    params = req.validated_query_params or req.query_params
+    page = parse_positive_int(params.get("page"), 1)
+    pageSize = parse_positive_int(params.get("pageSize"), 20, maximum=DEFAULT_MAX_PAGE_SIZE)
+    search = params.get("search", "")
+    import json
+    status_raw = params.get("status", "[]")
+    try:
+        status: list = json.loads(status_raw) if status_raw else []
+    except (json.JSONDecodeError, TypeError):
+        status = []
+    auth_restriction_raw = params.get("auth_restriction", "")
+    auth_restriction = None if not auth_restriction_raw else auth_restriction_raw == "true"
+    warning_raw = params.get("warning", "")
+    warning = None if not warning_raw else warning_raw == "true"
+    group_id = params.get("group_id")
+    tag = str(params.get("tag", "") or "").strip()
+    sort = str(params.get("sort", "name_asc") or "name_asc")
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+
+    result = __advanced_search(search)
+    # 无条件走 filter_user_available_nodes（由 ResourceAuthzService 处理 node.view_all 与显式 deny，修复 R04）
+    result = filter_user_available_nodes(user, result)
+    result = filter_node(result, status, auth_restriction, warning)
+    if group_id:
+        result = result.filter(
+            Q(group_memberships__group_id=group_id, group_memberships__primary=True)
+            | Q(group_id=group_id)
+        ).distinct()
+    if tag:
+        result = result.filter(tags__tag_name__iexact=tag).distinct()
+    ordering = {
+        "name_asc": ("name",),
+        "name_desc": ("-name",),
+        "status": ("-node_baseinfo__online", "name"),
+        "created_desc": ("-create_time", "name"),
+    }.get(sort, ("name",))
+    result = result.order_by(*ordering)
+    summary = _node_list_summary(result)
+    total_count = result.count()
+    pageQuery = list(result.select_related("node_baseinfo", "creator", "group").prefetch_related("tags")[
+        max(page - 1, 0) * pageSize: max(page - 1, 0) * pageSize + pageSize
+    ])
+    if pageQuery:
+        # 批量查询主组映射（优先 NodeGroupMembership，回退 Node.group FK）
+        node_uuids = [node.uuid for node in pageQuery]
+        from src.apps.group.manager.models import NodeGroupMembership, Node_Group
+        memberships = NodeGroupMembership.objects.filter(
+            node__uuid__in=node_uuids, primary=True
+        ).select_related("group")
+        group_map = {
+            str(m.node_id): {"group_id": m.group.id, "group_name": m.group.name}
+            for m in memberships
+        }
+        legacy_group_ids = {
+            node.group_id
+            for node in pageQuery
+            if node.group_id
+        }
+        legacy_group_map = {
+            group.id: {"group_id": group.id, "group_name": group.name}
+            for group in Node_Group.objects.filter(id__in=legacy_group_ids)
+        }
+
+        warning_count_by_node = {
+            str(row["node_id"]): row["count"]
+            for row in Node_Event.objects.filter(
+                node_id__in=node_uuids,
+                level__in=["Warning", "Error", "Critical"],
+                end_time__isnull=True,
+            ).values("node_id").annotate(count=Count("id"))
+        }
+        for node in pageQuery:
+            try:
+                node_base_info = node.node_baseinfo
+            except Node_BaseInfo.DoesNotExist:
+                node_base_info = None
+            node_usage = cache.get(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}") or {}
+            online = node_base_info.online if node_base_info else False
+            try:
+                cpu_usage_val = node_usage.get('cpu_usage', 0)
+                memory_used_val = node_usage.get('memory', 0)
+                memory_used = round((memory_used_val / node_base_info.memory_total) * 100, 1) if node_base_info and node_base_info.memory_total and memory_used_val else 0
+            except (TypeError, ZeroDivisionError, AttributeError):
+                cpu_usage_val = 0
+                memory_used = 0
+            storage_used = _usage_storage_percent(node_usage)
+            gpu_count, gpu_usage = _usage_accelerators(node_usage)
+            network_received, network_sent = _network_totals(node_usage)
+            node_uuid = str(node.uuid)
+            # 优先从 NodeGroupMembership 获取组名，回退到旧 FK
+            node_group_data = group_map.get(node_uuid)
+            if node_group_data is None:
+                node_group_data = legacy_group_map.get(node.group_id)
+            group_name = node_group_data.get("group_name") if node_group_data else None
+            node_tags = [entry.tag_name for entry in node.tags.all()]
+            items.append({
+                "uuid": node_uuid,
+                "node_uuid": node_uuid,
+                "name": node.name,
+                "node_name": node.name,
+                "description": node.description,
+                "node_desc": node.description,
+                "node_description": node.description,
+                "group": group_name,
+                "node_group": node_group_data,
+                "tags": node_tags,
+                "node_tags": node_tags,
+                'enable_auth_restrictions': node.auth_restrictions_enable,
+                "creator": node.creator.userName if node.creator else None,
+                "warning_count": warning_count_by_node.get(node_uuid, 0),
+                "baseData": {
+                    "platform": node_base_info.system if node_base_info else "未知",
+                    "hostname": node_base_info.hostname if node_base_info else "未知",
+                    "online": online,
+                    "cpu_usage": f"{cpu_usage_val}%",
+                    "memory_used": f"{memory_used}%" if online and node_base_info.memory_total else "0%",
+                    "memory_total": node_base_info.memory_total if node_base_info else None,
+                    "core_count": node_base_info.core_count if node_base_info else None,
+                    "storage_used": f"{storage_used}%" if online else "0%",
+                    "gpu_count": gpu_count,
+                    # 未采集到使用率时保持空串，避免与真实空载 0% 混淆。
+                    "gpu_usage": f"{gpu_usage}%" if gpu_usage is not None else "",
+                    "network_received": network_received,
+                    "network_sent": network_sent,
+                    "last_telemetry_at": node_usage.get("timestamp") if isinstance(node_usage.get("timestamp"), str) else "",
+                }
+            })
+    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点管理",
+                     f"获取节点列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})")
+    from src.apps.core.authz.resource import default_resource_authz_service
+    actor = get_user_by_id(get_user_id_from_request(req))
+    summary_codes = (
+        "node.view",
+        "node.edit",
+        "node.delete",
+        "node.credential.reset",
+        "node.access.manage",
+        "node.terminal.connect",
+        "node.docker.read",
+        "node.file.list",
+        "node.process.read",
+    )
+    eff_map = default_resource_authz_service.batch_effective_node_permissions(
+        actor, [it["uuid"] for it in items], summary_codes
+    )
+    for it in items:
+        it["effectivePermissions"] = eff_map.get(it["uuid"], [])
+    return api_success(data={
+        "maxPage": get_max_page(total_count, pageSize),
+        "currentPage": page,
+        "list": items,
+        "summary": summary,
+    })
+def get_base_node_list(req):
+    """获取节点基础列表"""
+    items: list = []
+    params = req.validated_query_params or req.query_params
+    page = parse_positive_int(params.get("page"), 1)
+    pageSize = parse_positive_int(params.get("pageSize"), 20, maximum=DEFAULT_MAX_PAGE_SIZE)
+    search = params.get("search", "")
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+
+    result = __advanced_search(search)
+    # 无条件走 filter_user_available_nodes（由 ResourceAuthzService 处理 node.view_all 与显式 deny，修复 R04）
+    result = filter_user_available_nodes(user, result)
+    pageQuery = get_page_content(result, page, pageSize)
+    if pageQuery:
+        for item in pageQuery:
+            items.append({
+                "uuid": item.get("uuid"),
+                "name": item.get("name"),
+                "group": True if item.get("group_id") else False,
+            })
+    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点管理",
+                     f"获取节点列表-基础(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})")
+    return api_success(data={
+        "maxPage": get_max_page(result.all().count(), pageSize),
+        "currentPage": page,
+        "list": items
+    })
+def get_node_info(req, node_uuid=None):
+    """获取节点信息"""
+    if node_uuid is None:
+        req_json = req.validated_data
+        node_uuid = req_json.get("uuid")
+    if node_uuid is None:
+        return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not node_uuid_exists(node_uuid):
+        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"))
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+
+    from src.apps.core.authz.resource import default_resource_authz_service
+
+    node = get_node_by_uuid(node_uuid)
+    if not default_resource_authz_service.can_node(user, node.uuid, "node.view"):
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"), http_status=403)
+    default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "节点管理", f"获取节点信息：{node.name}(uuid: {node.uuid})")
+    # 从 NodeGroupMembership 获取主组信息
+    from src.apps.group.manager.models import NodeGroupMembership
+    primary_membership = NodeGroupMembership.objects.filter(
+        node=node, primary=True
+    ).select_related("group").first()
+    node_group_data = None
+    if primary_membership:
+        node_group_data = {"group_id": primary_membership.group.id, "group_name": primary_membership.group.name}
+    elif node.group:  # 向后兼容旧 FK
+        node_group_data = {"group_id": node.group.id, "group_name": node.group.name}
+
+    node_tags = list(get_node_tags(node.uuid))
+    effective_perms = default_resource_authz_service.effective_node_permissions(user, node.uuid)
+    return api_success(data={
+        "uuid": str(node.uuid),
+        "node_uuid": str(node.uuid),
+        "name": node.name,
+        "node_name": node.name,
+        "description": node.description,
+        "node_desc": node.description,
+        "node_description": node.description,
+        "group": node_group_data.get("group_name") if node_group_data else None,
+        "node_group": node_group_data,
+        "tags": node_tags,
+        "node_tags": node_tags,
+        "auth_restrictions": {
+            "enable": node.auth_restrictions_enable,
+            "method": node.auth_restrictions_method,
+            "value": node.auth_restrictions_value,
+        },
+        "node_tls_client_cert_sha256": node.tls_client_cert_sha256,
+        "effectivePermissions": list(effective_perms.allowed_codes),
+    })
+def edit_node(req, node_uuid=None):
+    """编辑节点（由 ResourceAuthzService 统一裁决 node.edit，修复 R12）"""
+    from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, UpdateNodeCommand
+    req_json = req.validated_data
+    node_id = node_uuid or req_json.get("node_uuid")
+    auth_restrictions: dict = req_json.get('node_auth_restrictions', {})
+    tls_fingerprint_provided = "node_tls_client_cert_sha256" in req_json
+    if not node_id or (not auth_restrictions and not tls_fingerprint_provided):
+        return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    if not node_uuid_exists(node_id):
+        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"))
+    auth_enable = auth_restrictions.get("enable")
+    if auth_enable and (not auth_restrictions.get("method") or not auth_restrictions.get("value")):
+        if not auth_restrictions.get("method"):
+            return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_METHOD, fallback="认证限制类型未填写"))
+        if not auth_restrictions.get("value"):
+            return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_VALUE, fallback="认证限制值未填写"))
+        return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="未知错误"))
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+
+    from src.apps.core.authz.resource import default_resource_authz_service
+
+    node = get_node_by_uuid(node_id)
+    if not default_resource_authz_service.can_node(user, node.uuid, PERM_EDIT_NODE):
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"), http_status=403)
+    try:
+        NodeLifecycleService.update_node(
+            UpdateNodeCommand(
+                node_uuid=node_id,
+                name=req_json.get("node_name"),
+                description=req_json.get("node_description"),
+                group_id=req_json.get("node_group"),
+                group_provided="node_group" in req_json,
+                tags=req_json.get("node_tags"),
+                auth_enable=auth_enable if auth_restrictions else None,
+                auth_method=auth_restrictions.get("method"),
+                auth_value=auth_restrictions.get("value"),
+                tls_client_cert_sha256=(
+                    str(req_json.get("node_tls_client_cert_sha256") or "").lower()
+                    if tls_fingerprint_provided
+                    else None
+                ),
+            ),
+            actor_id=uid,
+        )
+    except Exception:
+        return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="操作失败"))
+    return api_success(message=i18n_text(MSG_NODE_UPDATED, fallback="节点信息保存成功"))
+@api_permission(PERM_EDIT_NODE)
+def download_node_table_template(req):
+    from tempfile import NamedTemporaryFile
+    import os
+    eutils: ExcelUtils = get_import_node_list_excel_object()
+    tmp_path = None
+    try:
+        with NamedTemporaryFile(delete=False, suffix='.xlsx') as tmp:
+            tmp_path = tmp.name
+            eutils.createExcelTemplate(tmp.name)
+            response = get_file_response(tmp.name, "节点导入模板.xlsx")
+            response._resource_closer = lambda: _cleanup_temp_file(tmp_path)
+            return response
+    except Exception:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+def _cleanup_temp_file(path):
+    import os
+    if path and os.path.exists(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+@api_permission(PERM_EDIT_NODE)
+def upload_node_list_file_chunk(req):
+    """
+    上传节点列表文件块
+    """
+    return uploadFile.upload_chunk(req)
+@api_permission(PERM_EDIT_NODE)
+def merge_node_list_file(req):
+    """
+    合并节点列表文件块并解析
+    """
+    if not os.path.exists(FILE_SAVE_BASE_PATH):
+        os.makedirs(FILE_SAVE_BASE_PATH)
+    # 分块按内容哈希共享；使用内容寻址的已完成输出后，重复并发导入可复用
+    # 同一完整文件，并在首次合并成功后安全回收块文件。
+    merge_status, hash256 = uploadFile.merge_chunks(
+        req,
+        FILE_SAVE_BASE_PATH,
+        remove_chunks=True,
+        content_addressed_output=True,
+    )
+    if not merge_status:
+        return api_fail(message=i18n_text(MSG_UPLOAD_FAILED, fallback="文件上传失败"))
+    eutils: ExcelUtils = get_import_node_list_excel_object()
+    try:
+        eutils.loadExcel(os.path.join(FILE_SAVE_BASE_PATH, hash256))
+    except Exception as e:
+        Log.error(f"节点导入表格解析失败: {e}")
+        return api_fail(message=i18n_text(MSG_TABLE_PARSE_FAILED, fallback="表格解析失败"))
+    datas = []
+    errors = []
+    error_msgs = []
+    node_list_table = eutils.tables.get("节点列表")
+    for index, row in enumerate(node_list_table.rows):
+        if not row.error[0]:
+            if node_name_exists(row.data[0]):
+                row.error[0] = True
+                row.error_message[0] = f"节点 {row.data[0]} 已存在"
+            elif is_exist_by_list_index(datas, 0, row.data[0]):
+                row.error[0] = True
+                row.error_message[0] = f"节点 {row.data[0]} 已重复"
+        # 切分节点tag
+        if not row.error[1] and row.data[1]:
+            row.data[1] = str(row.data[1]).split(",")
+        datas.append(row.data)
+        errors.append(row.error)
+        error_msgs.append(row.error_message)
+    table_exist_error = is_exist_by_double_list(errors, True)
+    results = {
+        "col_names": [col.column_name for col in node_list_table.cols],
+        "datas": datas,
+        "errors": errors,
+        "error_msgs": error_msgs,
+    }
+    return api_success(data={
+        "error": table_exist_error,
+        "results": results
+    })
+@api_permission(PERM_EDIT_NODE)
+def save_import_node_list(req):
+    """
+    保存节点列表导入
+    """
+    req_json = req.validated_data
+    code = req_json.get("code")
+    if not verify_otp_for_request(req, code):
+        return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
+    node_import_list: list = req_json["node_list"]
+    user = get_user_by_id(get_user_id_from_request(req))
+    success_node_list: list[Node] = []
+    success_node_tokens: list[str] = []
+    failure: int = 0
+    with transaction.atomic():
+        for index, row in enumerate(node_import_list):
+            if node_name_exists(row[0]):
+                failure += 1
+                continue
+            node_name: str = row[0]
+            # 切分节点tag
+            node_tags: list[str] = []
+            raw_tags = row[1]
+            if isinstance(raw_tags, list):
+                node_tags = [str(tag).strip() for tag in raw_tags if str(tag).strip()]
+            elif raw_tags:
+                node_tags = [tag.strip() for tag in str(raw_tags).split(",") if tag.strip()]
+            node_desc = row[2]
+            enable_auth_restrictions = row[4]
+            auth_restrictions_method: int | str | None = None
+            auth_restrictions_value: str | None = None
+            if enable_auth_restrictions:
+                auth_restrictions_method = row[5]
+                match auth_restrictions_method:
+                    case "限制网段":
+                        auth_restrictions_method = 1
+                    case "限制IP":
+                        auth_restrictions_method = 2
+                    case "限制MAC":
+                        auth_restrictions_method = 3
+                    case _:
+                        failure += 1
+                        continue
+                if auth_restrictions_value:
+                    auth_restrictions_value = row[6]
+            token = secrets.token_hex(32)
+            hashed_token, salt = encrypt_password(token)
+            node = Node.objects.create(
+                name=node_name,
+                description=node_desc,
+                token_hash=hashed_token,
+                token_salt=salt,
+                creator=user,
+                auth_restrictions_enable=enable_auth_restrictions if enable_auth_restrictions else False,
+                auth_restrictions_method=auth_restrictions_method if enable_auth_restrictions else None,
+                auth_restrictions_value=auth_restrictions_value if enable_auth_restrictions else None,
+            )
+            if row[3]:
+                node.group = get_node_group_by_name(row[3])
+                node.save(update_fields=['group'])
+            if node_tags is not None:
+                tags = add_tags(node_tags)
+                for tag in tags:
+                    node.tags.add(tag)
+            save_node_token_secret(node, token)
+            success_node_tokens.append(token)
+            success_node_list.append(node)
+    node_data = [{
+        'node_name': node.name,
+        'node_token': success_node_tokens[index]
+    } for index, node in enumerate(success_node_list)]
+    config_ticket = issue_ticket(
+        NODE_IMPORT_TOKEN_TICKET_KIND,
+        {
+            'user_id': user.id,
+            'server_host': get_config().base.website_url,
+            'node_data_list': node_data,
+        },
+        NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
+    )
+    if success_node_list:
+        transaction.on_commit(screenUtil.reset_cache)
+    response_data = {
+        'config_ticket': config_ticket,
+        'config_ticket_expires': NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
+        'node_count': len(success_node_list),
+    }
+    if failure:
+        return api_success(
+            data=response_data,
+            message=i18n_text(MSG_NODE_IMPORT_PARTIAL, fallback=f"成功{len(success_node_list)} 失败{failure}", success=len(success_node_list), failure=failure)
+        )
+    return api_success(
+        data=response_data,
+        message=i18n_text(MSG_NODE_IMPORT_COMPLETED, fallback="操作成功")
+    )
+
+
+@api_permission(PERM_EDIT_NODE)
+def consume_import_node_config_ticket(req):
+    """
+    消费批量导入配置票据，返回一次性节点配置包数据。
+    """
+    req_json = req.validated_data
+    ticket = req_json.get("config_ticket", "")
+    if not ticket:
+        return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    payload = consume_ticket(NODE_IMPORT_TOKEN_TICKET_KIND, ticket)
+    if not payload:
+        return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="配置票据无效或已过期"))
+    uid = get_user_id_from_request(req)
+    if int(payload.get("user_id") or 0) != int(uid or 0):
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"))
+    return api_success(data={
+        'server_host': payload.get('server_host'),
+        'node_data_list': payload.get('node_data_list') or [],
+    })

@@ -1,0 +1,130 @@
+id: test_plugin
+name: 插件系统测试插件
+version: 1.0.0
+author: Tenon
+description: 用于验证声明式插件 SDK、隔离和运行时能力的测试插件。
+api_version: 2
+sdk_version: "^3.0"
+test_placement: plugin_only
+test_fixture: true
+dependencies:
+  - id: example_plugin
+    version: ">=1.0.0"
+
+permissions:
+  - permission: event.subscribe
+    purpose: { zh-CN: 订阅测试事件和节点事件, en: Subscribe to test and node events }
+    effect: { zh-CN: 记录事件隔离行为, en: Record event isolation behavior }
+  - permission: event.publish
+    purpose: { zh-CN: 发布测试事件, en: Publish test events }
+    effect: { zh-CN: 验证事件总线分发, en: Verify event-bus dispatch }
+  - permission: event.define
+    purpose: { zh-CN: 定义测试事件, en: Define test events }
+    effect: { zh-CN: 插件可注册测试事件处理器, en: Plugin can register test handlers }
+  - permission: plugin.api
+    purpose: { zh-CN: 暴露测试状态 API, en: Expose test status API }
+    effect: { zh-CN: 依赖插件可读取测试状态, en: Dependent plugins can read test state }
+  - permission: plugin.hook
+    purpose: { zh-CN: 暴露测试 Hook, en: Expose test Hook }
+    effect: { zh-CN: 验证受控 Hook 调用, en: Verify controlled Hook invocation }
+  - permission: node.action
+    purpose: { zh-CN: 注册普通测试节点动作, en: Register ordinary test node actions }
+    effect: { zh-CN: 验证节点动作注册, en: Verify node action registration }
+  - permission: node.action.critical
+    purpose: { zh-CN: 注册签名测试节点动作, en: Register signed test node action }
+    effect: { zh-CN: 验证签名动作策略, en: Verify signed-action policy }
+  - permission: api.route
+    purpose: { zh-CN: 注册测试 REST API, en: Register test REST APIs }
+    effect: { zh-CN: 管理端可访问测试路由, en: Admin UI can access test routes }
+  - permission: api.read
+    purpose: { zh-CN: 测试读取类 API 权限, en: Test read API permissions }
+    effect: { zh-CN: 验证读取路由权限, en: Verify read route permissions }
+  - permission: api.write
+    purpose: { zh-CN: 测试写入类 API 权限, en: Test write API permissions }
+    effect: { zh-CN: 验证写入路由权限, en: Verify write route permissions }
+  - permission: frontend.component
+    purpose: { zh-CN: 注册测试配置入口, en: Register test config entry }
+    effect: { zh-CN: 管理端可加载配置组件, en: Admin UI can load config component }
+  - permission: frontend.page
+    purpose: { zh-CN: 注册测试页面, en: Register test page }
+    effect: { zh-CN: 管理端显示测试页面, en: Admin UI shows test page }
+  - permission: frontend.widget
+    purpose: { zh-CN: 注册测试组件, en: Register test widget }
+    effect: { zh-CN: 管理端可加载测试组件, en: Admin UI can load test widget }
+  - permission: setting.define
+    purpose: { zh-CN: 注册测试插件设置, en: Register test settings }
+    effect: { zh-CN: 系统创建测试设置项, en: System creates test settings }
+  - permission: setting.read
+    purpose: { zh-CN: 读取测试插件设置, en: Read test settings }
+    effect: { zh-CN: 插件按设置运行, en: Plugin runs according to settings }
+  - permission: setting.write
+    purpose: { zh-CN: 写入测试插件设置, en: Write test settings }
+    effect: { zh-CN: 测试配置可保存, en: Test config can save }
+  - permission: file.read
+    purpose: { zh-CN: 测试受限插件存储读取, en: Test constrained plugin storage reads }
+    effect: { zh-CN: 只允许 SDK 存储端口, en: Only SDK storage port is allowed }
+  - permission: file.write
+    purpose: { zh-CN: 测试受限插件存储写入, en: Test constrained plugin storage writes }
+    effect: { zh-CN: 禁止直接宿主文件访问, en: Direct host filesystem access is prohibited }
+
+system_services:
+  users:
+    - operation: profile.read
+      purpose: { zh-CN: 读取当前最终用户身份, en: Read final-user identity }
+    - operation: visible.list
+      purpose: { zh-CN: 测试受限用户读取, en: Test scoped user reads }
+
+database_models:
+  - name: TestResult
+    table: test_results
+    fields:
+      owner_user_id: { type: int, index: true }
+      result_key: { type: str, max_length: 120 }
+      value: { type: json }
+      version: { type: int, default: 1 }
+      idempotency_key: { type: str, max_length: 128 }
+      created_at: { type: datetime, auto_now_add: true }
+    unique_together:
+      - [owner_user_id, result_key]
+      - [owner_user_id, idempotency_key]
+    access:
+      operations: [get, list, create, update, delete]
+      readable_fields: [id, owner_user_id, result_key, value, version, created_at]
+      writable_fields: [result_key, value]
+      filters:
+        result_key: [eq]
+      ordering: [id, created_at]
+      max_page_size: 100
+      scope: { kind: user, user_field: owner_user_id }
+      concurrency: { version_field: version, idempotency_field: idempotency_key }
+    relations: []
+
+cache_namespaces:
+  - name: test_state
+    operations: [get, set, delete]
+    key_fields:
+      - name: item_id
+        type: str
+        max_length: 128
+    default_ttl_seconds: 60
+    max_ttl_seconds: 300
+    max_value_bytes: 8192
+    loss_tolerance: acceptable
+    recovery: rerun_cache_test
+    sensitive: false
+
+settings:
+  - key: enabled
+    label: 启用测试插件
+    type: bool
+    default: true
+    ui:
+      component: switch
+      order: 10
+config_entry:
+  name: TestPluginConfig
+  entry: TestPluginConfig.vue
+  title: 插件测试配置
+  icon: settings
+  props:
+    title: 插件测试配置

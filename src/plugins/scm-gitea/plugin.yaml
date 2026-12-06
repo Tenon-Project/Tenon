@@ -1,0 +1,2700 @@
+id: scm-gitea
+group: ops
+name: Gitea SCM Provider
+version: 0.1.0
+author: Tenon
+api_version: 2
+sdk_version: ^3.0
+auto_enable: false
+test_placement: plugin_only
+description: 通过受控 Gitea API 管理训练项目代码仓库、成员权限、Webhook 和短期凭据。
+test_dependencies:
+- id: training-workspace
+  reason: Gitea E2E 使用 Workspace 插件拥有的 code-server 镜像夹具验证真实 Git 客户端链路
+system_services:
+  users:
+  - operation: summaries.read
+    purpose:
+      zh-CN: 为 Gitea SSO 生成当前用户的稳定摘要
+      en: Resolve the current user's stable summary for Gitea SSO
+  - operation: account_status.read
+    purpose:
+      zh-CN: 在网关子请求及后台成员同步中核对目标账号状态
+      en: Validate target account status for gateway subrequests and background membership synchronization
+i18n:
+  zh-CN:
+    name: Gitea 代码仓库
+    description: 为训练项目提供 Gitea 账号、组织、仓库和凭据控制面。
+  en:
+    name: Gitea SCM Provider
+    description: Provides the Gitea account, organization, repository, and credential control plane.
+permissions:
+- permission: network.access
+  purpose:
+    zh-CN: 访问 Compose backend 内的 Gitea 管理 API
+    en: Access the Gitea management API on the Compose backend network
+  effect:
+    zh-CN: 仅能通过声明的 gitea_api 出口访问 gitea:3000
+    en: Can only access gitea:3000 through the declared gitea_api egress
+- permission: setting.define
+  purpose:
+    zh-CN: 声明 Gitea 内外部地址和 Secret 引用设置
+    en: Declare Gitea internal/external endpoint and secret-reference settings
+  effect:
+    zh-CN: 管理员可配置非敏感连接元数据
+    en: Administrators can configure non-sensitive connection metadata
+- permission: setting.read
+  purpose:
+    zh-CN: 读取 Gitea 连接和 Secret 引用设置
+    en: Read Gitea connection and secret-reference settings
+  effect:
+    zh-CN: 插件可构造受控 API 客户端
+    en: The plugin can construct the controlled API client
+- permission: setting.write
+  purpose:
+    zh-CN: 在显式初始化共享 OAuth Application 后保存非敏感 Client ID
+    en: Persist the non-secret client ID after explicit shared OAuth application initialization
+  effect:
+    zh-CN: 仅写入本插件已声明的 oauth_client_id 设置
+    en: Can only write this plugin's declared oauth_client_id setting
+- permission: permission.define
+  purpose:
+    zh-CN: 声明 Gitea Provider 系统管理权限
+    en: Declare the Gitea provider administration permission
+  effect:
+    zh-CN: 系统可把敏感 SSO 配置操作授权给管理员
+    en: The system can grant sensitive SSO configuration operations to administrators
+- permission: plugin.api
+  purpose:
+    zh-CN: 向依赖插件暴露中性的 SCM 控制面 API
+    en: Expose neutral SCM control-plane APIs to dependent plugins
+  effect:
+    zh-CN: 依赖插件可调用受权的 scm.* 接口
+    en: Dependent plugins can call authorized scm.* APIs
+- permission: scm.provider.register
+  purpose:
+    zh-CN: 向宿主注册中性的仓库与短期凭据操作
+    en: Register neutral repository and short-lived credential operations with the host
+  effect:
+    zh-CN: 宿主按可信 provider 身份转发调用
+    en: The host dispatches calls using the trusted provider identity
+- permission: api.route
+  purpose:
+    zh-CN: 注册 Gitea repository Webhook 回调路由
+    en: Register the Gitea repository webhook callback route
+  effect:
+    zh-CN: 宿主可将受控插件 HTTP 路由分发给本插件
+    en: The host can dispatch the controlled plugin HTTP route
+- permission: api.route.signed_webhook
+  purpose:
+    zh-CN: 接收无用户 JWT 但必须通过仓库级 HMAC 校验的 Gitea Webhook
+    en: Receive Gitea webhooks without user JWT but with repository-scoped HMAC verification
+  effect:
+    zh-CN: 仅 POST 回调可进入插件验签逻辑
+    en: Only POST callbacks can reach plugin signature verification
+- permission: frontend.page
+  purpose:
+    zh-CN: 注册当前用户的 Gitea 代码仓库入口
+    en: Register the current user's Gitea repository entry page
+  effect:
+    zh-CN: 页面只通过宿主注入的 HTTP 客户端签发单次 SSO 票据
+    en: The page only issues one-time SSO tickets through the host-injected HTTP client
+- permission: frontend.component
+  purpose:
+    zh-CN: 注册 Provider 管理配置入口
+    en: Register the Provider admin config entry
+  effect:
+    zh-CN: 配置入口在插件管理详情与设置中心渲染
+    en: The config entry renders in plugin management details and the settings hub
+- permission: event.subscribe
+  purpose:
+    zh-CN: 订阅宿主中立的用户会话撤销事实
+    en: Subscribe to host-neutral user session revocation facts
+  effect:
+    zh-CN: 用户退出或被禁用后撤销该用户全部 Gitea SSO assertion
+    en: Revokes all Gitea SSO assertions after a user logs out or is disabled
+- permission: worker.enqueue
+  purpose:
+    zh-CN: 提交成员同步和治理修复任务
+    en: Enqueue membership and governance repair tasks
+  effect:
+    zh-CN: 任务进入宿主管理的持久队列
+    en: Tasks enter the host-managed durable queue
+- permission: worker.handler
+  purpose:
+    zh-CN: 注册成员同步和治理 Worker handler
+    en: Register membership and governance worker handlers
+  effect:
+    zh-CN: Worker 可处理本插件拥有的任务类型
+    en: Workers can process task types owned by this plugin
+- permission: plugin.scheduler.register
+  purpose:
+    zh-CN: 注册成员 Outbox 与治理周期任务
+    en: Register periodic membership outbox and governance jobs
+  effect:
+    zh-CN: 调度器周期投递短时有界 Worker 任务
+    en: The scheduler periodically dispatches short bounded worker tasks
+- permission: plugin.scheduler.manage
+  purpose:
+    zh-CN: 在插件禁用或升级时注销周期任务
+    en: Unregister periodic jobs when the plugin is disabled or upgraded
+  effect:
+    zh-CN: 插件生命周期结束后不再投递任务
+    en: No tasks are dispatched after the plugin lifecycle ends
+- permission: plugin.secret.read
+  purpose:
+    zh-CN: 在调用 Gitea 时解析服务 Token 和 Webhook Secret
+    en: Resolve the service token and webhook secrets while calling Gitea
+  effect:
+    zh-CN: 明文仅在当前调用内存在
+    en: Plaintext exists only for the current call
+- permission: plugin.secret.write
+  purpose:
+    zh-CN: 保存轮换后的服务 Token、Webhook 和 OAuth Secret
+    en: Store rotated service-token
+    webhook: null
+    and OAuth secrets: null
+  effect:
+    zh-CN: Secret 由宿主加密并只返回引用
+    en: Secrets are host-encrypted and only references are returned
+- permission: cache.write
+  purpose:
+    zh-CN: 串行化同一 Gitea 用户的 OAuth refresh
+    en: Serialize OAuth refresh operations for one Gitea user
+  effect:
+    zh-CN: 并发 Git 请求不会重复消费 refresh token
+    en: Concurrent Git requests do not consume the refresh token twice
+- permission: audit.define
+  purpose:
+    zh-CN: 声明 SCM 仓库、成员、Webhook 和凭据审计动作
+    en: Declare SCM repository
+    membership: null
+    webhook: null
+    and credential audit actions: null
+  effect:
+    zh-CN: 审计目录可识别 scm.gitea.* 动作
+    en: The audit catalog can identify scm.gitea.* actions
+- permission: audit.write
+  purpose:
+    zh-CN: 记录 SCM 敏感操作结果
+    en: Record results of sensitive SCM operations
+  effect:
+    zh-CN: 记录最终用户、项目、资源和脱敏结果
+    en: Records final user
+    project: null
+    resource: null
+    and redacted result: null
+cache_namespaces:
+- name: oauth_refresh_lock
+  operations:
+  - add
+  - delete
+  key_fields:
+  - name: user_id
+    type: int
+  default_ttl_seconds: 30
+  max_ttl_seconds: 30
+  max_value_bytes: 8
+  loss_tolerance: recoverable
+  recovery: retry_credential_issue
+  sensitive: false
+permission_items:
+- permission: admin
+  translate: 管理 Gitea Provider
+  description:
+    zh-CN: 可初始化 Provider 服务账号、OAuth Application 或轮换 Gitea SSO 签名密钥
+    en: Manage Gitea Provider
+    ja: Gitea プロバイダー管理
+    zh-TW: 管理 Gitea Provider
+  risk_level: admin
+  label:
+    zh-CN: 管理 Gitea Provider
+    en: Manage Gitea Provider
+    ja: Gitea プロバイダー管理
+    zh-TW: 管理 Gitea Provider
+network:
+  egress:
+  - name: gitea_api
+    schemes:
+    - http
+    hosts:
+    - gitea
+    - localhost
+    - 127.0.0.1
+    ports:
+    - 3000
+    - 33000
+    methods:
+    - GET
+    - POST
+    - PATCH
+    - PUT
+    - DELETE
+    timeout_seconds: 15
+    max_response_bytes: 1048576
+    allow_private_network: true
+    purpose:
+      zh-CN: 访问 Compose backend 内的 Gitea 管理 API（生产 gitea:3000；本地开发 127.0.0.1:33000）
+      en: Access the Compose-backend Gitea API in production or the exact loopback development endpoint
+  - name: gitea_oauth_token
+    schemes:
+    - http
+    hosts:
+    - gitea
+    ports:
+    - 3000
+    methods:
+    - POST
+    timeout_seconds: 15
+    max_response_bytes: 65536
+    allow_private_network: true
+    purpose:
+      zh-CN: 仅访问 Gitea OAuth access-token 端点
+      en: Access only the Gitea OAuth access-token endpoint
+database_models:
+- name: GiteaUserMapping
+  table: gitea_user_mapping
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    user_id:
+      type: int
+      unique: true
+      index: true
+    gitea_user_id:
+      type: bigint
+      unique: true
+      index: true
+    username:
+      type: str
+      max_length: 40
+      unique: true
+    display_name:
+      type: str
+      max_length: 255
+      default: ''
+    email:
+      type: str
+      max_length: 254
+      default: ''
+    state:
+      type: str
+      max_length: 24
+      default: active
+      index: true
+    last_synced_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - updated_at
+    name: scm_user_state_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - user_id
+    - gitea_user_id
+    - username
+    - display_name
+    - email
+    - state
+    - last_synced_at
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - user_id
+    - gitea_user_id
+    - username
+    - display_name
+    - email
+    - state
+    - last_synced_at
+    filters:
+      user_id:
+      - eq
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaObjectMapping
+  table: gitea_object_mapping
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    object_type:
+      type: str
+      max_length: 24
+      index: true
+    local_object_id:
+      type: str
+      max_length: 64
+      index: true
+    gitea_object_id:
+      type: bigint
+      index: true
+    gitea_owner:
+      type: str
+      max_length: 40
+      default: ''
+    gitea_name:
+      type: str
+      max_length: 100
+      default: ''
+    version:
+      type: int
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    metadata_json:
+      type: json
+      default: '{}'
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  unique_together:
+  - - object_type
+    - local_object_id
+  - - object_type
+    - gitea_object_id
+  indexes:
+  - fields:
+    - gitea_owner
+    - gitea_name
+    name: scm_obj_owner_name_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - owner_plugin_id
+    - object_type
+    - local_object_id
+    - gitea_object_id
+    - gitea_owner
+    - gitea_name
+    - version
+    - idempotency_key
+    - metadata_json
+    - created_at
+    - updated_at
+    writable_fields:
+    - owner_plugin_id
+    - object_type
+    - local_object_id
+    - gitea_object_id
+    - gitea_owner
+    - gitea_name
+    - metadata_json
+    filters:
+      object_type:
+      - eq
+      local_object_id:
+      - eq
+      - in
+      owner_plugin_id:
+      - eq
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaTeamMapping
+  table: gitea_team_mapping
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    project_id:
+      type: uuid
+      index: true
+    organization_id:
+      type: bigint
+      index: true
+    role:
+      type: str
+      max_length: 16
+    team_id:
+      type: bigint
+      unique: true
+    team_name:
+      type: str
+      max_length: 40
+    permission:
+      type: str
+      max_length: 16
+    last_synced_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  unique_together:
+  - - project_id
+    - role
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - project_id
+    - organization_id
+    - role
+    - team_id
+    - team_name
+    - permission
+    - last_synced_at
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - project_id
+    - organization_id
+    - role
+    - team_id
+    - team_name
+    - permission
+    - last_synced_at
+    filters:
+      project_id:
+      - eq
+      role:
+      - eq
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaRepositoryBinding
+  table: gitea_repository_binding
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    code_repository_id:
+      type: uuid
+      unique: true
+    gitea_repository_id:
+      type: bigint
+      unique: true
+      index: true
+    organization_name:
+      type: str
+      max_length: 40
+    repository_name:
+      type: str
+      max_length: 100
+    default_branch:
+      type: str
+      max_length: 255
+      default: main
+    https_clone_url:
+      type: str
+      max_length: 500
+    ssh_clone_url:
+      type: str
+      max_length: 500
+    webhook_id:
+      type: bigint
+      'null': true
+    webhook_secret_ref:
+      type: str
+      max_length: 500
+      default: ''
+    state:
+      type: str
+      max_length: 24
+      default: active
+      index: true
+    last_commit:
+      type: str
+      max_length: 64
+      default: ''
+    last_synced_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  unique_together:
+  - - organization_name
+    - repository_name
+  indexes:
+  - fields:
+    - project_id
+    - state
+    name: scm_repo_project_state_idx
+  - fields:
+    - owner_plugin_id
+    - project_id
+    name: scm_repo_owner_project_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - owner_plugin_id
+    - project_id
+    - code_repository_id
+    - gitea_repository_id
+    - organization_name
+    - repository_name
+    - default_branch
+    - https_clone_url
+    - ssh_clone_url
+    - webhook_id
+    - webhook_secret_ref
+    - state
+    - last_commit
+    - last_synced_at
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - owner_plugin_id
+    - project_id
+    - code_repository_id
+    - gitea_repository_id
+    - organization_name
+    - repository_name
+    - default_branch
+    - https_clone_url
+    - ssh_clone_url
+    - webhook_id
+    - webhook_secret_ref
+    - state
+    - last_commit
+    - last_synced_at
+    filters:
+      owner_plugin_id:
+      - eq
+      project_id:
+      - eq
+      code_repository_id:
+      - eq
+      gitea_repository_id:
+      - eq
+      state:
+      - eq
+      - in
+    ordering:
+    - id
+    - repository_name
+    - created_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaDesiredMembership
+  table: gitea_desired_membership
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    project_id:
+      type: uuid
+      index: true
+    user_id:
+      type: int
+      index: true
+    username:
+      type: str
+      max_length: 40
+    desired_role:
+      type: str
+      max_length: 16
+      default: read
+    membership_version:
+      type: bigint
+      default: 1
+    state:
+      type: str
+      max_length: 20
+      default: active
+      index: true
+    drift_state:
+      type: str
+      max_length: 20
+      default: pending
+      index: true
+    last_synced_version:
+      type: bigint
+      default: 0
+    last_synced_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  unique_together:
+  - - project_id
+    - user_id
+  indexes:
+  - fields:
+    - project_id
+    - state
+    name: scm_desired_project_idx
+  - fields:
+    - drift_state
+    - updated_at
+    name: scm_desired_drift_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - project_id
+    - user_id
+    - username
+    - desired_role
+    - membership_version
+    - state
+    - drift_state
+    - last_synced_version
+    - last_synced_at
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - project_id
+    - user_id
+    - username
+    - desired_role
+    - membership_version
+    - state
+    - drift_state
+    - last_synced_version
+    - last_synced_at
+    filters:
+      project_id:
+      - eq
+      user_id:
+      - eq
+      membership_version:
+      - eq
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaMembershipOutbox
+  table: gitea_membership_outbox
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    project_id:
+      type: uuid
+      index: true
+    user_id:
+      type: int
+      index: true
+    username:
+      type: str
+      max_length: 40
+    desired_role:
+      type: str
+      max_length: 16
+      default: read
+    membership_version:
+      type: bigint
+      default: 1
+    operation:
+      type: str
+      max_length: 16
+    idempotency_key:
+      type: str
+      max_length: 120
+      unique: true
+    state:
+      type: str
+      max_length: 20
+      default: pending
+      index: true
+    attempts:
+      type: int
+      default: 0
+    last_error:
+      type: text
+      default: ''
+    available_at:
+      type: datetime
+      index: true
+    completed_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - available_at
+    name: scm_member_outbox_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - project_id
+    - user_id
+    - username
+    - desired_role
+    - membership_version
+    - operation
+    - idempotency_key
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    - version
+    - created_at
+    - updated_at
+    writable_fields:
+    - project_id
+    - user_id
+    - username
+    - desired_role
+    - membership_version
+    - operation
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    filters:
+      idempotency_key:
+      - eq
+      state:
+      - eq
+      available_at:
+      - lte
+      updated_at:
+      - lte
+    ordering:
+    - id
+    - available_at
+    - created_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaCredentialRevocationOutbox
+  table: gitea_credential_revocation_outbox
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    grant_id:
+      type: uuid
+      index: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    workspace_id:
+      type: uuid
+      index: true
+    grant_kind:
+      type: str
+      max_length: 24
+    oauth_application_id:
+      type: bigint
+      'null': true
+    expires_at:
+      type: datetime
+    reason:
+      type: str
+      max_length: 120
+    idempotency_key:
+      type: str
+      max_length: 160
+      unique: true
+    state:
+      type: str
+      max_length: 20
+      default: pending
+      index: true
+    attempts:
+      type: int
+      default: 0
+    last_error:
+      type: text
+      default: ''
+    available_at:
+      type: datetime
+      index: true
+    completed_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - available_at
+    name: scm_cred_revoke_outbox_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - grant_id
+    - owner_plugin_id
+    - project_id
+    - workspace_id
+    - grant_kind
+    - oauth_application_id
+    - expires_at
+    - reason
+    - idempotency_key
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    - version
+    - created_at
+    - updated_at
+    writable_fields:
+    - grant_id
+    - owner_plugin_id
+    - project_id
+    - workspace_id
+    - grant_kind
+    - oauth_application_id
+    - expires_at
+    - reason
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    filters:
+      idempotency_key:
+      - eq
+      state:
+      - eq
+      available_at:
+      - lte
+      grant_id:
+      - eq
+      updated_at:
+      - lte
+    ordering:
+    - available_at
+    - created_at
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaDeployKeyBinding
+  table: gitea_deploy_key_binding
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    code_repository_id:
+      type: uuid
+      index: true
+    consumer_resource_id:
+      type: uuid
+      'null': true
+      index: true
+    purpose:
+      type: str
+      max_length: 32
+      default: legacy_repository
+      index: true
+    gitea_repository_id:
+      type: bigint
+      index: true
+    organization_name:
+      type: str
+      max_length: 40
+    repository_name:
+      type: str
+      max_length: 100
+    key_id:
+      type: bigint
+      'null': true
+      index: true
+    title:
+      type: str
+      max_length: 120
+      default: ''
+    key_fingerprint:
+      type: str
+      max_length: 128
+      default: ''
+    read_only:
+      type: bool
+      default: true
+    state:
+      type: str
+      max_length: 24
+      default: active
+      index: true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  unique_together:
+  - - owner_plugin_id
+    - code_repository_id
+    - consumer_resource_id
+    - purpose
+  indexes:
+  - fields:
+    - project_id
+    - state
+    name: scm_deploykey_project_idx
+  - fields:
+    - owner_plugin_id
+    - consumer_resource_id
+    - state
+    name: scm_deploykey_consumer_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - owner_plugin_id
+    - project_id
+    - code_repository_id
+    - consumer_resource_id
+    - purpose
+    - gitea_repository_id
+    - organization_name
+    - repository_name
+    - key_id
+    - title
+    - key_fingerprint
+    - read_only
+    - state
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - owner_plugin_id
+    - project_id
+    - code_repository_id
+    - consumer_resource_id
+    - purpose
+    - gitea_repository_id
+    - organization_name
+    - repository_name
+    - key_id
+    - title
+    - key_fingerprint
+    - read_only
+    - state
+    filters:
+      owner_plugin_id:
+      - eq
+      code_repository_id:
+      - eq
+      consumer_resource_id:
+      - eq
+      purpose:
+      - eq
+      project_id:
+      - eq
+      state:
+      - eq
+      key_id:
+      - eq
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaDeployKeyOutbox
+  table: gitea_deploy_key_outbox
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    code_repository_id:
+      type: uuid
+      index: true
+    consumer_resource_id:
+      type: uuid
+      'null': true
+      index: true
+    purpose:
+      type: str
+      max_length: 32
+      default: legacy_repository
+      index: true
+    gitea_repository_id:
+      type: bigint
+    organization_name:
+      type: str
+      max_length: 40
+    repository_name:
+      type: str
+      max_length: 100
+    key_id:
+      type: bigint
+      'null': true
+    operation:
+      type: str
+      max_length: 16
+    title:
+      type: str
+      max_length: 120
+      default: ''
+    public_key:
+      type: text
+      default: ''
+    read_only:
+      type: bool
+      default: true
+    idempotency_key:
+      type: str
+      max_length: 160
+      unique: true
+    state:
+      type: str
+      max_length: 20
+      default: pending
+      index: true
+    attempts:
+      type: int
+      default: 0
+    last_error:
+      type: text
+      default: ''
+    available_at:
+      type: datetime
+      index: true
+    completed_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - available_at
+    name: scm_deploykey_outbox_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - owner_plugin_id
+    - project_id
+    - code_repository_id
+    - consumer_resource_id
+    - purpose
+    - gitea_repository_id
+    - organization_name
+    - repository_name
+    - key_id
+    - operation
+    - title
+    - public_key
+    - read_only
+    - idempotency_key
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    - version
+    - created_at
+    - updated_at
+    writable_fields:
+    - owner_plugin_id
+    - project_id
+    - code_repository_id
+    - consumer_resource_id
+    - purpose
+    - gitea_repository_id
+    - organization_name
+    - repository_name
+    - key_id
+    - operation
+    - title
+    - public_key
+    - read_only
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    filters:
+      idempotency_key:
+      - eq
+      state:
+      - eq
+      operation:
+      - eq
+      - in
+      available_at:
+      - lte
+      code_repository_id:
+      - eq
+      updated_at:
+      - lte
+      owner_plugin_id:
+      - eq
+      consumer_resource_id:
+      - eq
+      purpose:
+      - eq
+    ordering:
+    - available_at
+    - created_at
+    - updated_at
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaPatGrant
+  table: gitea_pat_grant
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    workspace_id:
+      type: uuid
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    user_id:
+      type: int
+      index: true
+    repository_ids_json:
+      type: json
+      default: '[]'
+    token_hash:
+      type: str
+      max_length: 64
+    token_hash_prefix:
+      type: str
+      max_length: 16
+      default: ''
+    gitea_token_id:
+      type: bigint
+      'null': true
+      index: true
+    scope:
+      type: str
+      max_length: 64
+    fencing_epoch:
+      type: bigint
+      default: 0
+    expires_at:
+      type: datetime
+      index: true
+    residual_until:
+      type: datetime
+      'null': true
+      index: true
+    revoked_at:
+      type: datetime
+      'null': true
+      index: true
+    revoke_reason:
+      type: str
+      max_length: 120
+      default: ''
+    state:
+      type: str
+      max_length: 24
+      default: active
+      index: true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - workspace_id
+    - revoked_at
+    name: scm_pat_workspace_idx
+  - fields:
+    - project_id
+    - user_id
+    name: scm_pat_project_user_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - owner_plugin_id
+    - workspace_id
+    - project_id
+    - user_id
+    - repository_ids_json
+    - token_hash
+    - token_hash_prefix
+    - gitea_token_id
+    - scope
+    - fencing_epoch
+    - expires_at
+    - residual_until
+    - revoked_at
+    - revoke_reason
+    - state
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - owner_plugin_id
+    - workspace_id
+    - project_id
+    - user_id
+    - repository_ids_json
+    - token_hash
+    - token_hash_prefix
+    - gitea_token_id
+    - scope
+    - fencing_epoch
+    - expires_at
+    - residual_until
+    - revoked_at
+    - revoke_reason
+    - state
+    filters:
+      owner_plugin_id:
+      - eq
+      workspace_id:
+      - eq
+      project_id:
+      - eq
+      user_id:
+      - eq
+      state:
+      - eq
+      revoked_at:
+      - is_null
+      expires_at:
+      - lte
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaPatRevocationOutbox
+  table: gitea_pat_revocation_outbox
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    pat_grant_id:
+      type: uuid
+      index: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    workspace_id:
+      type: uuid
+      index: true
+    gitea_token_id:
+      type: bigint
+      'null': true
+    gitea_username:
+      type: str
+      max_length: 40
+    reason:
+      type: str
+      max_length: 120
+    idempotency_key:
+      type: str
+      max_length: 160
+      unique: true
+    state:
+      type: str
+      max_length: 20
+      default: pending
+      index: true
+    attempts:
+      type: int
+      default: 0
+    last_error:
+      type: text
+      default: ''
+    available_at:
+      type: datetime
+      index: true
+    completed_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - available_at
+    name: scm_pat_revoke_outbox_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - pat_grant_id
+    - owner_plugin_id
+    - project_id
+    - workspace_id
+    - gitea_token_id
+    - gitea_username
+    - reason
+    - idempotency_key
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    - version
+    - created_at
+    - updated_at
+    writable_fields:
+    - pat_grant_id
+    - owner_plugin_id
+    - project_id
+    - workspace_id
+    - gitea_token_id
+    - gitea_username
+    - reason
+    - state
+    - attempts
+    - last_error
+    - available_at
+    - completed_at
+    filters:
+      idempotency_key:
+      - eq
+      state:
+      - eq
+      available_at:
+      - lte
+      pat_grant_id:
+      - eq
+      updated_at:
+      - lte
+    ordering:
+    - available_at
+    - created_at
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaWebhookDelivery
+  table: gitea_webhook_delivery
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    delivery_id:
+      type: str
+      max_length: 128
+      unique: true
+    event:
+      type: str
+      max_length: 32
+      index: true
+    event_type:
+      type: str
+      max_length: 64
+      default: ''
+    gitea_repository_id:
+      type: bigint
+      index: true
+    payload_sha256:
+      type: str
+      max_length: 64
+    state:
+      type: str
+      max_length: 20
+      default: received
+      index: true
+    error_code:
+      type: str
+      max_length: 64
+      default: ''
+    received_at:
+      type: datetime
+      auto_now_add: true
+      index: true
+    processed_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+  indexes:
+  - fields:
+    - gitea_repository_id
+    - received_at
+    name: scm_delivery_repo_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - delivery_id
+    - event
+    - event_type
+    - gitea_repository_id
+    - payload_sha256
+    - state
+    - error_code
+    - received_at
+    - processed_at
+    - version
+    - idempotency_key
+    writable_fields:
+    - delivery_id
+    - event
+    - event_type
+    - gitea_repository_id
+    - payload_sha256
+    - state
+    - error_code
+    - processed_at
+    filters:
+      delivery_id:
+      - eq
+      gitea_repository_id:
+      - eq
+      state:
+      - eq
+    ordering:
+    - id
+    - received_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaOAuthUserGrant
+  table: gitea_oauth_user_grant
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    user_id:
+      type: int
+      unique: true
+      index: true
+    scope:
+      type: str
+      max_length: 64
+    refresh_secret_ref:
+      type: str
+      max_length: 500
+    state:
+      type: str
+      max_length: 24
+      default: active
+      index: true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    expires_at:
+      type: datetime
+      index: true
+    authorized_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - expires_at
+    name: scm_oauth_state_expiry_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - user_id
+    - scope
+    - refresh_secret_ref
+    - state
+    - version
+    - idempotency_key
+    - expires_at
+    - authorized_at
+    - updated_at
+    writable_fields:
+    - user_id
+    - scope
+    - refresh_secret_ref
+    - state
+    - expires_at
+    filters:
+      user_id:
+      - eq
+    ordering:
+    - id
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaOAuthAuthorizationState
+  table: gitea_oauth_authorization_state
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    state_hash:
+      type: str
+      max_length: 64
+      unique: true
+    user_id:
+      type: int
+      unique: true
+      index: true
+    scope:
+      type: str
+      max_length: 64
+    code_verifier_secret_ref:
+      type: str
+      max_length: 500
+    expires_at:
+      type: datetime
+      index: true
+    consumed_at:
+      type: datetime
+      'null': true
+      index: true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - expires_at
+    - consumed_at
+    name: scm_oauth_auth_expiry_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - state_hash
+    - user_id
+    - scope
+    - code_verifier_secret_ref
+    - expires_at
+    - consumed_at
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - state_hash
+    - user_id
+    - scope
+    - code_verifier_secret_ref
+    - expires_at
+    - consumed_at
+    filters:
+      state_hash:
+      - eq
+      user_id:
+      - eq
+      expires_at:
+      - gt
+      - lte
+      consumed_at:
+      - is_null
+    ordering:
+    - id
+    - expires_at
+    - consumed_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaCredentialGrant
+  table: gitea_credential_grant
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    owner_plugin_id:
+      type: str
+      max_length: 100
+      default: ''
+      index: true
+    workspace_id:
+      type: uuid
+      index: true
+    project_id:
+      type: uuid
+      index: true
+    user_id:
+      type: int
+      index: true
+    repository_ids_json:
+      type: json
+      default: '[]'
+    grant_kind:
+      type: str
+      max_length: 24
+      default: oauth
+    scope:
+      type: str
+      max_length: 64
+    token_hash:
+      type: str
+      max_length: 64
+      unique: true
+    token_hash_prefix:
+      type: str
+      max_length: 16
+      default: ''
+    refresh_secret_ref:
+      type: str
+      max_length: 500
+      default: ''
+    oauth_application_id:
+      type: bigint
+      'null': true
+    fencing_epoch:
+      type: bigint
+      default: 0
+    expires_at:
+      type: datetime
+      index: true
+    residual_until:
+      type: datetime
+      'null': true
+      index: true
+    revoked_at:
+      type: datetime
+      'null': true
+      index: true
+    revoke_reason:
+      type: str
+      max_length: 120
+      default: ''
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - workspace_id
+    - revoked_at
+    name: scm_grant_workspace_idx
+  - fields:
+    - project_id
+    - user_id
+    name: scm_grant_project_user_idx
+  - fields:
+    - owner_plugin_id
+    - workspace_id
+    name: scm_grant_owner_workspace_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - owner_plugin_id
+    - workspace_id
+    - project_id
+    - user_id
+    - repository_ids_json
+    - grant_kind
+    - scope
+    - token_hash
+    - token_hash_prefix
+    - refresh_secret_ref
+    - oauth_application_id
+    - fencing_epoch
+    - expires_at
+    - residual_until
+    - revoked_at
+    - revoke_reason
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - owner_plugin_id
+    - workspace_id
+    - project_id
+    - user_id
+    - repository_ids_json
+    - grant_kind
+    - scope
+    - token_hash
+    - token_hash_prefix
+    - refresh_secret_ref
+    - oauth_application_id
+    - fencing_epoch
+    - expires_at
+    - residual_until
+    - revoked_at
+    - revoke_reason
+    filters:
+      owner_plugin_id:
+      - eq
+      workspace_id:
+      - eq
+      project_id:
+      - eq
+      user_id:
+      - eq
+      revoked_at:
+      - is_null
+    ordering:
+    - id
+    - created_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaSsoTicketNonce
+  table: gitea_sso_ticket_nonce
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    nonce_hash:
+      type: str
+      max_length: 64
+      unique: true
+    user_id:
+      type: int
+      index: true
+    gitea_username:
+      type: str
+      max_length: 40
+    audience:
+      type: str
+      max_length: 40
+    issued_at:
+      type: datetime
+      'null': true
+      index: true
+    expires_at:
+      type: datetime
+      index: true
+    consumed_at:
+      type: datetime
+      'null': true
+      index: true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+  indexes:
+  - fields:
+    - expires_at
+    - consumed_at
+    name: scm_sso_ticket_expiry_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - nonce_hash
+    - user_id
+    - gitea_username
+    - audience
+    - issued_at
+    - expires_at
+    - consumed_at
+    - version
+    - idempotency_key
+    - created_at
+    writable_fields:
+    - nonce_hash
+    - user_id
+    - gitea_username
+    - audience
+    - issued_at
+    - expires_at
+    - consumed_at
+    filters:
+      nonce_hash:
+      - eq
+      user_id:
+      - eq
+      audience:
+      - eq
+      expires_at:
+      - gt
+      - lte
+      consumed_at:
+      - is_null
+    ordering:
+    - id
+    - expires_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaSsoRevocationWatermark
+  table: gitea_sso_revocation_watermark
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    user_id:
+      type: int
+      unique: true
+    revoked_after:
+      type: datetime
+      'null': true
+      index: true
+    last_event_id:
+      type: str
+      max_length: 36
+      default: ''
+    last_reason:
+      type: str
+      max_length: 16
+      default: ''
+    last_serialized_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - user_id
+    - revoked_after
+    name: scm_sso_revoke_watermark_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - user_id
+    - revoked_after
+    - last_event_id
+    - last_reason
+    - last_serialized_at
+    - version
+    - idempotency_key
+    - created_at
+    - updated_at
+    writable_fields:
+    - user_id
+    - revoked_after
+    - last_event_id
+    - last_reason
+    - last_serialized_at
+    filters:
+      user_id:
+      - eq
+      revoked_after:
+      - is_null
+      - lte
+      - gt
+      last_event_id:
+      - eq
+    ordering:
+    - user_id
+    - updated_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaSsoAssertion
+  table: gitea_sso_assertion
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    assertion_hash:
+      type: str
+      max_length: 64
+      unique: true
+    user_id:
+      type: int
+      index: true
+    gitea_username:
+      type: str
+      max_length: 40
+    email:
+      type: str
+      max_length: 254
+    signing_key_fingerprint:
+      type: str
+      max_length: 64
+      'null': true
+      index: true
+    expires_at:
+      type: datetime
+      index: true
+    revoked_at:
+      type: datetime
+      'null': true
+      index: true
+    version:
+      type: bigint
+      default: 1
+    idempotency_key:
+      type: str
+      max_length: 160
+      'null': true
+      unique: true
+    created_at:
+      type: datetime
+      auto_now_add: true
+  indexes:
+  - fields:
+    - user_id
+    - revoked_at
+    name: scm_sso_user_revoke_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    - delete
+    readable_fields:
+    - id
+    - assertion_hash
+    - user_id
+    - gitea_username
+    - email
+    - signing_key_fingerprint
+    - expires_at
+    - revoked_at
+    - version
+    - idempotency_key
+    - created_at
+    writable_fields:
+    - assertion_hash
+    - user_id
+    - gitea_username
+    - email
+    - signing_key_fingerprint
+    - expires_at
+    - revoked_at
+    filters:
+      assertion_hash:
+      - eq
+      user_id:
+      - eq
+      expires_at:
+      - gt
+      - lte
+      revoked_at:
+      - is_null
+    ordering:
+    - id
+    - expires_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+- name: GiteaProviderBootstrap
+  table: gitea_provider_bootstrap
+  fields:
+    id:
+      type: uuid
+      primary_key: true
+    provider_key:
+      type: str
+      max_length: 32
+      default: default
+      unique: true
+    idempotency_key:
+      type: str
+      max_length: 128
+      unique: true
+    requested_by_user_id:
+      type: int
+      index: true
+    bootstrap_username:
+      type: str
+      max_length: 40
+    bootstrap_password_secret_ref:
+      type: str
+      max_length: 500
+      blank: true
+    bootstrap_token_id:
+      type: bigint
+      'null': true
+    bootstrap_token_name:
+      type: str
+      max_length: 100
+    service_username:
+      type: str
+      max_length: 40
+    service_password_secret_ref:
+      type: str
+      max_length: 500
+      default: ''
+    service_token_secret_ref:
+      type: str
+      max_length: 500
+      default: ''
+    service_token_id:
+      type: bigint
+      'null': true
+    service_token_name:
+      type: str
+      max_length: 100
+    state:
+      type: str
+      max_length: 24
+      default: queued
+      index: true
+    attempts:
+      type: int
+      default: 0
+    error_code:
+      type: str
+      max_length: 64
+      default: ''
+    completed_at:
+      type: datetime
+      'null': true
+    version:
+      type: bigint
+      default: 1
+    created_at:
+      type: datetime
+      auto_now_add: true
+    updated_at:
+      type: datetime
+      auto_now: true
+  indexes:
+  - fields:
+    - state
+    - updated_at
+    name: scm_bootstrap_state_idx
+  access:
+    operations:
+    - get
+    - list
+    - create
+    - update
+    readable_fields:
+    - id
+    - provider_key
+    - idempotency_key
+    - requested_by_user_id
+    - bootstrap_username
+    - bootstrap_password_secret_ref
+    - bootstrap_token_id
+    - bootstrap_token_name
+    - service_username
+    - service_password_secret_ref
+    - service_token_secret_ref
+    - service_token_id
+    - service_token_name
+    - state
+    - attempts
+    - error_code
+    - completed_at
+    - version
+    - created_at
+    - updated_at
+    writable_fields:
+    - provider_key
+    - requested_by_user_id
+    - bootstrap_username
+    - bootstrap_password_secret_ref
+    - bootstrap_token_id
+    - bootstrap_token_name
+    - service_username
+    - service_password_secret_ref
+    - service_token_secret_ref
+    - service_token_id
+    - service_token_name
+    - state
+    - attempts
+    - error_code
+    - completed_at
+    filters:
+      provider_key:
+      - eq
+      idempotency_key:
+      - eq
+      state:
+      - eq
+      - in
+      updated_at:
+      - lte
+      service_token_secret_ref:
+      - ne
+    ordering:
+    - id
+    - created_at
+    - updated_at
+    max_page_size: 500
+    scope:
+      kind: plugin
+    concurrency:
+      version_field: version
+      idempotency_field: idempotency_key
+config_entry:
+  name: GiteaProviderAdmin
+  entry: GiteaProviderAdmin.vue
+  title: Gitea Provider 管理
+  icon: mdi-source-repository-multiple
+  required_permission: plugin.scm-gitea.admin
+settings:
+- key: allow_pat_fallback
+  label: 允许 PAT 回退
+  description: 仅在 OAuth2 不可用且显式启用时创建短期 PAT
+  type: bool
+  default: false
+  ui:
+    component: switch
+    order: 1
+- key: pat_ttl_seconds
+  label: PAT 有效期（秒）
+  description: 最长 600 秒
+  type: int
+  default: 600
+  ui:
+    component: number
+    order: 2
+- key: oauth_callback_url
+  label: Workspace OAuth Callback URL
+  description: 须与 Gitea OAuth Application 一致（生产须用 HTTPS）
+  type: str
+  default: https://panel.example.com/api/plugins/scm-gitea/oauth/callback
+  ui:
+    component: text
+    required: true
+    order: 4
+- key: oauth_client_id
+  label: Workspace OAuth Client ID
+  description: 由 Gitea OAuth 初始化写入
+  type: str
+  default: ''
+  ui:
+    component: text
+    order: 5
+- key: oauth_client_secret_namespace
+  label: Workspace OAuth Client Secret Namespace
+  type: str
+  default: oauth
+  ui:
+    component: text
+    order: 6
+- key: oauth_client_secret_key
+  label: Workspace OAuth Client Secret Key
+  type: str
+  default: shared-client-secret
+  ui:
+    component: text
+    order: 7
+- key: api_base_url
+  label: Gitea 内部 API 地址
+  description: 指向 Gitea /api/v1 地址
+  type: str
+  default: http://gitea:3000/api/v1
+  ui:
+    component: text
+    required: true
+    order: 10
+- key: public_url
+  label: Gitea 外部地址
+  description: 浏览器与 clone 稳定的 Origin（生产须用 HTTPS）
+  type: str
+  default: https://panel.example.com/
+  ui:
+    component: text
+    required: true
+    order: 20
+    validation_source: &id001
+      plugin_id: scm-gitea
+      api: scm.settings.public_endpoint.validate
+- key: public_url_style
+  label: Gitea 公共 URL 风格
+  description: subdomain 使用独立域名；base_path 使用路径前缀
+  type: str
+  default: base_path
+  ui:
+    component: select
+    required: true
+    options:
+    - title: 项目路径
+      value: base_path
+    - title: 独立子域名
+      value: subdomain
+    order: 21
+    validation_source: *id001
+- key: public_base_path
+  label: Gitea 公共 Base Path
+  description: 仅 base_path 风格生效，须与 Nginx 挂载路径一致
+  type: str
+  default: ''
+  ui:
+    component: text
+    order: 22
+    validation_source: *id001
+- key: ssh_domain
+  label: Gitea SSH 域名
+  type: str
+  default: git.panel.example.com
+  ui:
+    component: text
+    order: 30
+    validation_source: *id001
+- key: ssh_port
+  label: Gitea SSH 端口
+  type: int
+  default: 443
+  ui:
+    component: number
+    order: 40
+    validation_source: *id001
+- key: ssh_known_hosts
+  label: Gitea SSH 主机公钥
+  description: OpenSSH known_hosts 格式的 Ed25519 公钥（与 SSH 地址匹配）
+  type: str
+  default: ''
+  ui:
+    component: textarea
+    order: 41
+    validation_source: *id001
+- key: bootstrap_admin_username
+  label: 一次性初始化管理员用户名
+  description: 初始化完成后自动删除
+  type: str
+  default: sm-bootstrap-admin
+  ui:
+    component: text
+    order: 45
+- key: service_secret_namespace
+  label: 服务 Token Secret Namespace
+  type: str
+  default: service
+  ui:
+    component: text
+    order: 50
+- key: service_secret_key
+  label: 服务 Token Secret Key
+  type: str
+  default: gitea-service-token
+  ui:
+    component: text
+    order: 60
+- key: webhook_callback_url
+  label: Gitea Webhook 回调地址
+  description: 面板 /api/plugins/scm-gitea/webhooks/repository 地址
+  type: str
+  default: https://panel.example.com/api/plugins/scm-gitea/webhooks/repository
+  ui:
+    component: text
+    required: true
+    order: 70
+- key: panel_public_url
+  label: Panel 外部 HTTPS 地址
+  description: 用于校验 SSO 请求 Origin
+  type: str
+  default: https://panel.example.com
+  ui:
+    component: text
+    required: true
+    order: 80
+- key: sso_secret_namespace
+  label: SSO 签名 Secret Namespace
+  type: str
+  default: sso
+  ui:
+    component: text
+    order: 90
+- key: sso_secret_key
+  label: SSO 签名 Secret Key
+  type: str
+  default: ticket-signing-key
+  ui:
+    component: text
+    order: 100
+docs:
+  directory: docs/help
+  group:
+    id: training-platform
+    title:
+      zh-CN: 训练平台
+      en-US: Training Platform
+      en: Training Platform
+    icon: mdi-school-outline
+    order: 124
+  required_permissions:
+  - authenticated
+security_matrix:
+- id: scm_gitea.project_directory
+  area: scm_gitea
+  surface: caller-owned paginated project inventory for membership recovery
+  required_permissions:
+  - scm.provider.register
+  - database.read
+  must_cover:
+  - 调用插件所有权在分页前过滤
+  - 项目委托范围在分页前过滤
+  - 禁止body覆盖调用插件身份
+  - 未知字段重复资源及畸形分页拒绝
+  - 返回公开项目ID且不包含原生地址凭据或成员
+  - 无编辑会话的原生项目仍可被枚举
+  - 缺页与非法项目回执拒绝
+- id: scm_gitea.repository_actor_scope
+  area: scm_gitea
+  surface: caller-owned repository provisioning and trusted actor/project scope
+  required_permissions:
+  - scm.provider.register
+  - audit.write
+  must_cover:
+  - 创建仓库不直接给创建人猜测write角色
+  - 成员权限来自独立版本化同步
+  - 可信actor不匹配拒绝
+  - 可信项目范围之外拒绝
+  - Actor数值类型与未知提权字段拒绝
+  - 原生仓库caller与project归属保持
+  - 仓库已保存但Webhook凭据失败后重放补齐且不重复建仓
+  - 重放修复前仍检查调用插件项目与不可变意图
+- id: scm_gitea.provider_boundary
+  area: scm_gitea
+  surface: Gitea API egress, object mapping, webhook and credential control plane
+  required_permissions:
+  - network.access
+  - plugin.secret.read
+  - api.route
+  - api.route.signed_webhook
+  - event.subscribe
+  must_cover:
+  - 后台成员同步仅使用已声明的账号状态读取并核对精确用户及active布尔值，不冒充最终用户读取摘要
+  - 绝对 URL、跨 host、路径穿越和未声明 HTTP method 拒绝
+  - 服务 Token、Webhook Secret、OAuth/PAT 不写日志和数据库明文
+  - Bootstrap 请求只封存一次性密码并异步执行，响应、日志和数据库不含密码或 Token
+  - Provider 初始化由数据库唯一单例槽约束；相同幂等键重放，不同幂等键并发请求拒绝
+  - Bootstrap PAT 的 Gitea token ID/名称立即持久化，正常 finally 撤销且崩溃后由周期 reconcile 清理
+  - 服务 Token 只在临时 bootstrap 管理员删除并完成 Secret 提升后进入 ready
+  - 用户、项目、仓库稳定映射与跨项目 IDOR 拒绝
+  - plugin API 使用宿主可信 caller_plugin_id 绑定 organization/repository，拒绝调用插件横向访问
+  - 项目仓库入口只选择当前 caller/project 的 active 绑定，多仓库打开同项目组织或显式选择，拒绝非法路径
+  - Provider 管理页受管理员权限保护，初始化须确认且密码不写浏览器存储、响应或页面正文
+  - Webhook 原始请求体 HMAC、delivery 唯一约束、事件白名单和 repository mapping 校验
+  - Gitea 无 timestamp header 时不得伪造时间窗校验或过早清理防重放账本
+  - team 成员变更只使用数字 team ID API 并经过 Outbox 重试
+  - 成员目标与Outbox在同一事务内持久化；相同版本不同权限拒绝，重放不重置已同步状态
+  - 成员Provider校验调用插件组织所有权、可信最终用户与项目scope；旧版本不得重授权限
+  - 成员Worker执行前后重读最新目标，回收崩溃后的过期processing认领，未知载荷拒绝
+  - 成员降权按项目用户和调用插件范围原子撤销OAuth及PAT并写入持久清理Outbox，失败不得留下无清理任务的撤销标记
+  - 部署密钥撤销保留真实key_id，缺失ID不能假报完成，旧撤销任务不得把轮换后的新绑定标记为revoked
+  - 密钥进入revoking与撤销Outbox同事务，清理期间不得重新确认旧密钥为active，凭据与密钥Worker崩溃认领可恢复
+  - 成员密钥撤销与轮换按用户和成员版本守卫并在Outbox事务内校验，过期任务不得影响新恢复权限
+  - OAuth 共享 Client 撤销记录 residual_until，高安全模式删除独立 Application
+  - SSO ticket HMAC 篡改、60 秒过期、nonce 重放、Host/Origin 伪造和跨用户 assertion 拒绝
+  - logout/禁用事实通过持久 worker 重放，插件离线时保持 pending，事件源和严格 DTO 不可伪造
+  - 每用户单调撤销水位与 nonce 消费、assertion 创建处于同一事务；撤销前签发的未兑换 ticket 不得在撤销后生成会话
+  - 禁用/登录和禁用/refresh 并发按用户行锁串行化，重复 logout 返回稳定成功且不产生第二个撤销事实
+  - SSO Secret 轮换后旧 ticket 与既有 assertion 均因签名密钥指纹变化立即失效
+  - SSO Secret 初始化与轮换审计动作必须在插件本地注册，真实接口成功且不返回密钥明文
+  - 原生入口 query 拒绝未知字段、重复参数、非规范项目 ID 与不安全 next；卸载和路由变化取消在途票据
+  - 本地原生部署使用独立卷与 loopback 入口，客户端伪造身份头不得到达 Gitea
+  - 反代身份头清空，禁用用户的 auth_request 返回 401 并清除 host-only SSO cookie

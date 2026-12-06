@@ -1,0 +1,144 @@
+from pathlib import Path
+import importlib.util
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_local_stack_does_not_reuse_volumes_or_publish_raw_data_services():
+    stack = yaml.safe_load((ROOT / 'deploy/local/compose.yml').read_text())
+    assert stack['name'] == 'tenon-code-local'
+    assert all(not definition.get('external') and not definition.get('name')
+               for definition in stack['volumes'].values())
+    for name in ('postgres', 'rustfs', 'gitea'):
+        assert not stack['services'][name].get('ports')
+    assert stack['services']['ingress']['ports'] == [
+        '127.0.0.1:80:80', '127.0.0.1:33000:33000',
+        '127.0.0.1:443:443',
+    ]
+    assert stack['networks']['storage']['internal'] is True
+    assert stack['services']['ingress']['entrypoint'] == ['/bin/sh', '/opt/scm-local/entrypoint.sh']
+    assert './entrypoint.sh:/opt/scm-local/entrypoint.sh:ro' in stack['services']['ingress']['volumes']
+    configuration = (ROOT / 'deploy/local/nginx.conf').read_text()
+    assert 'stream {' in configuration and 'listen 443;' in configuration and 'proxy_pass gitea:22;' in configuration
+    assert stack['networks']['control']['internal'] is True
+    assert stack['services']['gitea']['depends_on']['s3_init']['condition'] == 'service_completed_successfully'
+    assert stack['services']['rustfs']['secrets'] == ['s3_root_password']
+    assert 's3_root_password' not in stack['services']['gitea']['secrets']
+    assert 's3_root_password' in stack['services']['s3_init']['secrets']
+    assert stack['secrets']['s3_root_password']['file'] != stack['secrets']['gitea_secret_key']['file']
+
+
+def test_local_proxy_keeps_panel_bearer_out_of_git_and_clears_identity_headers():
+    proxy = (ROOT / 'deploy/local/nginx.conf').read_text()
+    assert "proxy_set_header X-WEBAUTH-USER '';" in proxy
+    assert "proxy_set_header X-WEBAUTH-EMAIL '';" in proxy
+    assert 'auth_request /_git_auth;' in proxy
+    assert 'internal;' in proxy
+    assert 'proxy_pass_request_body off;' in proxy
+    assert 'client_max_body_size 8k;' in proxy
+    assert 'limit_req zone=sso' in proxy
+    assert 'if ($host != localhost)' in proxy
+    assert '/api/plugins/scm-gitea/sso/exchange' in proxy
+    assert 'proxy_set_header X-WEBAUTH-USER $git_user;' in proxy
+    assert 'mirror /_git_logout;' in proxy
+    assert 'mirror_request_body off;' in proxy
+    assert '__Host-sm-gitea-sso=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax' in proxy
+    assert '"/plugins/scm-gitea#$request_uri"' in proxy
+    assert '$next_uri' not in proxy
+
+
+def test_local_seed_refuses_other_database_paths():
+    script = (ROOT / 'tests/e2e/seed_local_code_panel.py').read_text()
+    assert "Path(settings.DATABASES['default']['NAME']).resolve() != expected_database.resolve()" in script
+    assert 'os.O_EXCL' in script
+    assert '0o600' in script
+    assert "'TENON_WORKER_MODE', 'disabled'" in script
+
+
+@pytest.mark.parametrize('remote,expected', [('127.0.0.1', 204), ('::1', 204),
+    ('192.168.1.35', 403), ('198.18.0.1', 403), ('', 403), ('localhost', 403)])
+@pytest.mark.parametrize('transport,path', [('http', '/api/install/status'), ('http', '/api/events/stream'), ('websocket', '/ws/control')])
+def test_local_panel_only_accepts_loopback_socket_peers(remote, expected, transport, path):
+    spec = importlib.util.spec_from_file_location('local_code_access', ROOT / 'tests/e2e/gitea_local_access.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    calls, messages = [], []
+
+    async def inner(scope, receive, send):
+        calls.append(scope)
+
+    async def send(message):
+        messages.append(message)
+
+    application = module.LocalOnlyApplication(inner)
+    asyncio.run(application({'type': transport, 'path': path, 'client': (remote, 1234),
+        'headers': [(b'x-forwarded-for', b'127.0.0.1'), (b'origin', b'http://localhost')]}, None, send))
+    if expected == 204:
+        assert len(calls) == 1 and messages == []
+    else:
+        assert calls == []
+        if transport == 'websocket':
+            assert messages == [{'type': 'websocket.close', 'code': 4403}]
+        else:
+            assert messages == [{'type': 'http.response.start', 'status': 403, 'headers': []},
+                                {'type': 'http.response.body', 'body': b''}]
+
+
+def _seed_module():
+    spec = importlib.util.spec_from_file_location('seed_code_panel', ROOT / 'tests/e2e/seed_local_code_panel.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_local_seed_recovers_file_before_account_creation(tmp_path):
+    module, calls = _seed_module(), []
+    path = tmp_path / 'session.json.local'
+
+    def crash(**kwargs):
+        calls.append(kwargs)
+        raise RuntimeError('simulated database failure')
+
+    with pytest.raises(RuntimeError, match='database failure'):
+        module.seed_local_admin(path, existing_user=None, seed_user=crash)
+    saved = json.loads(path.read_text())
+    module.seed_local_admin(path, existing_user=None, seed_user=lambda **kwargs: calls.append(kwargs))
+    assert calls[0]['raw_password'] == calls[1]['raw_password'] == saved['password']
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_local_seed_write_failure_never_creates_account(tmp_path, monkeypatch):
+    module, calls = _seed_module(), []
+    monkeypatch.setattr(module.json, 'dump', lambda *args: (_ for _ in ()).throw(OSError('disk full')))
+    with pytest.raises(OSError, match='disk full'):
+        module.seed_local_admin(tmp_path / 'session.json.local', existing_user=None, seed_user=lambda **kwargs: calls.append(kwargs))
+    assert calls == []
+
+
+def test_local_seed_refuses_to_invent_credentials_for_existing_account(tmp_path):
+    module, calls = _seed_module(), []
+    path = tmp_path / 'session.json.local'
+    existing = SimpleNamespace(password='stored', passwordSalt='salt')
+    with pytest.raises(RuntimeError, match='credentials are missing'):
+        module.seed_local_admin(path, existing_user=existing, seed_user=lambda **kwargs: calls.append(kwargs))
+    assert calls == [] and not path.exists()
+
+
+def test_local_seed_checks_saved_password_before_resuming(tmp_path):
+    from src.util.passwordUtils import encrypt_password
+    module, calls = _seed_module(), []
+    path = tmp_path / 'session.json.local'
+    module.seed_local_admin(path, existing_user=None, seed_user=lambda **kwargs: calls.append(kwargs))
+    password, salt = encrypt_password(calls[0]['raw_password'])
+    module.seed_local_admin(path, existing_user=SimpleNamespace(password=password, passwordSalt=salt), seed_user=lambda **kwargs: calls.append(kwargs))
+    assert len(calls) == 2
+    with pytest.raises(RuntimeError, match='differ'):
+        module.seed_local_admin(path, existing_user=SimpleNamespace(password=password, passwordSalt='different'), seed_user=lambda **kwargs: calls.append(kwargs))
+    assert len(calls) == 2

@@ -1,0 +1,397 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
+from uuid import UUID
+
+from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
+from src.plugin_sdk.errors import PluginNotFoundError, PluginConflictError
+
+from ..dtos import MembershipAccessGuard
+
+from .deploy_key import DeployKeyService
+
+
+_CALLER = re.compile(r"^[a-z0-9][a-z0-9-]{0,99}$")
+_PURPOSE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+class DeployKeyControlPlane:
+    """调用方隔离的中性 deploy-key 生命周期控制面。"""
+
+    def __init__(
+        self,
+        *,
+        caller_plugin_id: str,
+        store,
+        service: DeployKeyService,
+        enqueue_revoke: Callable[..., None],
+        audit: Callable[[int, str, str], object],
+        ssh_known_hosts: str,
+    ) -> None:
+        caller = str(caller_plugin_id or "")
+        if not _CALLER.fullmatch(caller) or caller in {"system", "scm-gitea"}:
+            raise PermissionError("trusted caller plugin is required")
+        self._caller = caller
+        self._store = store
+        self._service = service
+        self._enqueue_revoke = enqueue_revoke
+        self._audit = audit
+        self._ssh_known_hosts = _known_hosts(ssh_known_hosts)
+
+    def ensure(self, payload: object) -> dict[str, object]:
+        data = _object(payload, {
+            "actor",
+            "project_id",
+            "code_repository_id",
+            "consumer_resource_id",
+            "purpose",
+            "access",
+            "public_key",
+            "idempotency_key",
+            'expires_at',
+        })
+        actor = _trusted_actor(data.get("actor"), self._caller)
+        project_id = _uuid(data.get("project_id"), "project_id")
+        repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
+        consumer_id = _uuid(data.get("consumer_resource_id"), "consumer_resource_id")
+        purpose = _purpose(data.get("purpose"))
+        access = _access(data.get("access"))
+        idempotency_key = _idempotency_key(data.get("idempotency_key"))
+        public_key = str(data.get("public_key") or "").strip()
+        fingerprint = self._service.fingerprint(public_key)
+        repository = self._owned_repository(project_id, repository_id)
+        title = f"{self._caller}-{purpose}-{consumer_id if purpose == 'code_snapshot' else consumer_id[:8]}"
+        expires_at = data.get('expires_at')
+        if purpose == 'code_snapshot' and expires_at is None:
+            raise ValueError('snapshot deploy key requires a fixed expiry')
+        if expires_at is not None:
+            now = int(datetime.now(timezone.utc).timestamp())
+            if type(expires_at) is not int or not now < expires_at <= now + 600 or access != 'read':
+                raise ValueError('short-lived deploy key scope or expiry is invalid')
+            self._enqueue_revoke(owner_plugin_id=self._caller, project_id=project_id,
+                code_repository_id=repository_id, consumer_resource_id=consumer_id, purpose=purpose,
+                gitea_repository_id=int(repository['gitea_repository_id']), organization_name=str(repository['organization_name']),
+                repository_name=str(repository['repository_name']), key_id=None, title=title,
+                public_key=public_key, read_only=True, operation='expire', available_at=datetime.fromtimestamp(expires_at, timezone.utc),
+                idempotency_key=f"deploy-key-expire:{hashlib.sha256(f'{self._caller}:{idempotency_key}:{expires_at}'.encode()).hexdigest()}")
+        existing = self._binding(repository_id, consumer_id, purpose)
+        if existing is not None and existing.get('state') == 'revoking':
+            raise ValueError('deploy key revocation is pending')
+        if existing is not None and str(existing.get("state") or "") == "active":
+            if (
+                str(existing.get("key_fingerprint") or "") != fingerprint
+                or bool(existing.get("read_only", True)) is not (access == "read")
+            ):
+                raise ValueError("deploy key binding conflicts with requested key")
+            self._audit(
+                actor,
+                "scm.gitea.deploy_key.ensure",
+                (
+                    f"project_id={project_id} code_repository_id={repository_id} "
+                    f"consumer_resource_id={consumer_id} purpose={purpose} "
+                    f"access={access} replay=true"
+                ),
+            )
+            return _public_binding(existing, ssh_known_hosts=self._ssh_known_hosts)
+
+        remote = self._service.ensure(
+            organization_name=str(repository["organization_name"]),
+            repository_name=str(repository["repository_name"]),
+            title=title,
+            public_key=public_key,
+            read_only=access == "read",
+        )
+        key_id = remote.get("id")
+        if isinstance(key_id, bool) or not isinstance(key_id, int) or key_id <= 0:
+            raise RuntimeError("Gitea deploy key response is invalid")
+        binding = self._store.save_deploy_key_binding({
+            "owner_plugin_id": self._caller,
+            "project_id": project_id,
+            "code_repository_id": repository_id,
+            "consumer_resource_id": consumer_id,
+            "purpose": purpose,
+            "gitea_repository_id": int(repository["gitea_repository_id"]),
+            "organization_name": str(repository["organization_name"]),
+            "repository_name": str(repository["repository_name"]),
+            "key_id": key_id,
+            "title": title,
+            "key_fingerprint": fingerprint,
+            "read_only": access == "read",
+            "state": "active",
+            "idempotency_key": idempotency_key,
+        })
+        self._audit(
+            actor,
+            "scm.gitea.deploy_key.ensure",
+            (
+                f"project_id={project_id} code_repository_id={repository_id} "
+                f"consumer_resource_id={consumer_id} purpose={purpose} access={access}"
+            ),
+        )
+        return _public_binding(binding, ssh_known_hosts=self._ssh_known_hosts)
+
+    def policy(self, payload: object) -> dict[str, object]:
+        data = _object(payload, {'actor', 'project_id', 'code_repository_id'})
+        actor = _trusted_actor(data.get('actor'), self._caller)
+        project_id = _uuid(data.get('project_id'), 'project_id')
+        repository_id = _uuid(data.get('code_repository_id'), 'code_repository_id')
+        repository = self._owned_repository(project_id, repository_id)
+        self._audit(actor, 'scm.gitea.deploy_key.status', f'project_id={project_id} code_repository_id={repository_id} policy=true')
+        return {'project_id': project_id, 'code_repository_id': repository_id,
+            'ssh_clone_url': str(repository['ssh_clone_url']), 'ssh_known_hosts': self._ssh_known_hosts}
+
+    def status(self, payload: object) -> dict[str, object]:
+        data = _object(payload, {
+            "actor",
+            "project_id",
+            "code_repository_id",
+            "consumer_resource_id",
+            "purpose",
+        })
+        actor = _trusted_actor(data.get("actor"), self._caller)
+        project_id = _uuid(data.get("project_id"), "project_id")
+        repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
+        consumer_id = _uuid(data.get("consumer_resource_id"), "consumer_resource_id")
+        purpose = _purpose(data.get("purpose"))
+        self._owned_repository(project_id, repository_id, allow_archived=True)
+        binding = self._binding(repository_id, consumer_id, purpose)
+        if binding is None and purpose == 'code_snapshot':
+            expiry = self._store.get_deploy_key_expiry(owner_plugin_id=self._caller, code_repository_id=repository_id,
+                consumer_resource_id=consumer_id, purpose=purpose)
+            if expiry is not None:
+                binding = {**expiry, 'key_fingerprint': self._service.fingerprint(expiry['public_key']),
+                    'state': 'revoked' if expiry['state'] == 'completed' else 'revoking'}
+        if binding is None:
+            raise PluginNotFoundError('deploy key binding is unavailable', code='scm.deploy_key_not_found')
+        self._audit(
+            actor,
+            "scm.gitea.deploy_key.status",
+            (
+                f"project_id={project_id} code_repository_id={repository_id} "
+                f"consumer_resource_id={consumer_id} purpose={purpose}"
+            ),
+        )
+        return _public_binding(binding, ssh_known_hosts=self._ssh_known_hosts)
+
+    def revoke(self, payload: object) -> dict[str, object]:
+        data = _object(payload, {
+            "actor",
+            "project_id",
+            "code_repository_id",
+            "consumer_resource_id",
+            "purpose",
+            "reason",
+            "idempotency_key",
+            'membership_user_id',
+            'membership_version',
+            'membership_action',
+            'public_key',
+            'access',
+        })
+        membership_guard = MembershipAccessGuard.from_request(data)
+        actor = _trusted_actor(data.get("actor"), self._caller)
+        project_id = _uuid(data.get("project_id"), "project_id")
+        repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
+        consumer_id = _uuid(data.get("consumer_resource_id"), "consumer_resource_id")
+        purpose = _purpose(data.get("purpose"))
+        reason = str(data.get("reason") or "").strip()
+        if not reason or len(reason) > 120:
+            raise ValueError("reason is invalid")
+        idempotency_key = _idempotency_key(data.get("idempotency_key"))
+        repository = self._owned_repository(project_id, repository_id, allow_archived=True)
+        binding = self._binding(repository_id, consumer_id, purpose)
+        recovery = None
+        if binding is None or 'public_key' in data:
+            access = _access(data.get('access'))
+            public_key = data.get('public_key', '')
+            if type(public_key) is not str:
+                raise ValueError('recovery public key is invalid')
+            public_key = public_key.strip()
+            fingerprint = self._service.fingerprint(public_key) if public_key else ''
+            key = 'deploy-key-recovery:' + hashlib.sha256(f'{self._caller}:{repository_id}:{consumer_id}:{purpose}:{idempotency_key}:{fingerprint}'.encode()).hexdigest()
+            self._enqueue_revoke(owner_plugin_id=self._caller, project_id=project_id,
+                code_repository_id=repository_id, consumer_resource_id=consumer_id, purpose=purpose,
+                gitea_repository_id=int(repository['gitea_repository_id']), organization_name=str(repository['organization_name']),
+                repository_name=str(repository['repository_name']), key_id=None,
+                title=f"{self._caller}-{purpose}-{consumer_id if purpose == 'code_snapshot' else consumer_id[:8]}",
+                public_key=public_key, read_only=access == 'read', operation='revoke_matching', idempotency_key=key,
+                **({'membership_guard': membership_guard} if membership_guard is not None else {}))
+            recovered = self._store.get_deploy_key_recovery(owner_plugin_id=self._caller, code_repository_id=repository_id,
+                consumer_resource_id=consumer_id, purpose=purpose, idempotency_key=key)
+            if recovered is None:
+                raise PluginConflictError('deploy key recovery state is unavailable', code='scm.deploy_key_recovery_pending')
+            recovery = {**recovered, 'key_fingerprint': fingerprint, 'state': 'revoked' if recovered['state'] == 'completed' else 'revoking'}
+        if binding is None or recovery is not None and binding.get('key_fingerprint') != recovery['key_fingerprint']:
+            self._audit(actor, 'scm.gitea.deploy_key.revoke', f'project_id={project_id} code_repository_id={repository_id} consumer_resource_id={consumer_id} purpose={purpose} recovery=true')
+            return _public_binding(recovery, ssh_known_hosts=self._ssh_known_hosts)
+        if binding.get('key_id') is None:
+            if recovery is None:
+                raise PluginConflictError('deploy key public identity is required', code='scm.deploy_key_recovery_pending')
+            self._audit(actor, 'scm.gitea.deploy_key.revoke', f'project_id={project_id} code_repository_id={repository_id} consumer_resource_id={consumer_id} purpose={purpose} recovery=true')
+            return _public_binding(recovery, ssh_known_hosts=self._ssh_known_hosts)
+        if str(binding.get("state") or "") == "revoked" and membership_guard is None:
+            self._audit(
+                actor,
+                "scm.gitea.deploy_key.revoke",
+                (
+                    f"project_id={project_id} code_repository_id={repository_id} "
+                    f"consumer_resource_id={consumer_id} purpose={purpose} "
+                    f"reason={reason} replay=true"
+                ),
+            )
+            return _public_binding(recovery or binding, ssh_known_hosts=self._ssh_known_hosts)
+        self._enqueue_revoke(
+            owner_plugin_id=self._caller,
+            project_id=project_id,
+            code_repository_id=repository_id,
+            consumer_resource_id=consumer_id,
+            purpose=purpose,
+            gitea_repository_id=int(binding["gitea_repository_id"]),
+            organization_name=str(binding["organization_name"]),
+            repository_name=str(binding["repository_name"]),
+            key_id=int(binding["key_id"]),
+            title=str(binding["title"]),
+            public_key="",
+            read_only=bool(binding["read_only"]),
+            operation="revoke",
+            idempotency_key='deploy-key-revoke:' + hashlib.sha256(f'{self._caller}:{repository_id}:{consumer_id}:{purpose}:{idempotency_key}:{binding["key_id"]}'.encode()).hexdigest(),
+            **({'membership_guard': membership_guard} if membership_guard is not None else {}),
+        )
+        self._audit(
+            actor,
+            "scm.gitea.deploy_key.revoke",
+            (
+                f"project_id={project_id} code_repository_id={repository_id} "
+                f"consumer_resource_id={consumer_id} purpose={purpose} reason={reason}"
+            ),
+        )
+        result = self._binding(repository_id, consumer_id, purpose)
+        if result is None:
+            raise PluginConflictError('deploy key revocation state is unavailable', code='scm.deploy_key_recovery_pending')
+        result = dict(result)
+        if result['state'] == 'active' or recovery is not None and recovery['state'] != 'revoked':
+            result['state'] = 'revoking'
+        return _public_binding(result, ssh_known_hosts=self._ssh_known_hosts)
+
+    def _owned_repository(self, project_id: str, repository_id: str, *, allow_archived: bool = False) -> dict[str, object]:
+        scope = get_invocation_project_ids()
+        if scope and project_id not in scope:
+            raise PermissionError('repository exceeds invocation project scope')
+        binding = self._store.get_repository_binding(repository_id)
+        if binding is None:
+            raise LookupError("repository binding is unavailable")
+        if str(binding.get("owner_plugin_id") or "") != self._caller:
+            raise PermissionError("repository belongs to another caller")
+        if str(binding.get("project_id") or "") != project_id:
+            raise PermissionError("repository belongs to another project")
+        if str(binding.get("state") or "") not in ({'active', 'archived'} if allow_archived else {'active'}):
+            raise LookupError("repository binding is unavailable")
+        return dict(binding)
+
+    def _binding(
+        self,
+        repository_id: str,
+        consumer_id: str,
+        purpose: str,
+    ) -> dict[str, object] | None:
+        return self._store.get_deploy_key_binding(
+            owner_plugin_id=self._caller,
+            code_repository_id=repository_id,
+            consumer_resource_id=consumer_id,
+            purpose=purpose,
+        )
+
+
+def _object(payload: object, allowed: set[str]) -> dict[str, object]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("payload must be an object")
+    unknown = set(payload) - allowed
+    if unknown:
+        raise ValueError(f"unknown fields: {', '.join(sorted(str(item) for item in unknown))}")
+    return dict(payload)
+
+
+def _trusted_actor(value: object, caller: str) -> int:
+    data = _object(value, {"user_id", "caller_plugin_id"})
+    if data.get("caller_plugin_id") not in {None, "", caller}:
+        raise PermissionError("actor caller does not match trusted caller")
+    user_id = data.get("user_id")
+    if isinstance(user_id, bool):
+        raise ValueError("actor.user_id is invalid")
+    try:
+        normalized = int(user_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("actor.user_id is invalid") from exc
+    if normalized <= 0:
+        raise ValueError("actor.user_id is invalid")
+    context_actor = get_actor_user_id(None)
+    if context_actor is not None and int(context_actor) != normalized:
+        raise PermissionError("actor user does not match trusted invocation")
+    return normalized
+
+
+def _uuid(value: object, field: str) -> str:
+    try:
+        normalized = str(UUID(str(value)))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be a UUID") from exc
+    if str(value) != normalized:
+        raise ValueError(f"{field} must be a canonical UUID")
+    return normalized
+
+
+def _purpose(value: object) -> str:
+    normalized = str(value or "")
+    if not _PURPOSE.fullmatch(normalized):
+        raise ValueError("purpose is invalid")
+    return normalized
+
+
+def _access(value: object) -> str:
+    normalized = str(value or "")
+    if normalized not in {"read", "write"}:
+        raise ValueError("access is invalid")
+    return normalized
+
+
+def _idempotency_key(value: object) -> str:
+    normalized = str(value or "").strip()
+    if not normalized or len(normalized) > 160:
+        raise ValueError("idempotency_key is invalid")
+    return normalized
+
+
+def _known_hosts(value: object) -> str:
+    text = str(value or "").strip()
+    lines = tuple(line.strip() for line in text.splitlines() if line.strip())
+    if not lines:
+        raise ValueError("ssh_known_hosts must be configured")
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 3 or fields[1] != "ssh-ed25519":
+            raise ValueError("ssh_known_hosts is invalid")
+        DeployKeyService.fingerprint(" ".join(fields[1:3]))
+    return "\n".join(lines) + "\n"
+
+
+def _public_binding(
+    binding: Mapping[str, object],
+    *,
+    ssh_known_hosts: str,
+) -> dict[str, object]:
+    return {
+        "grant_id": str(binding.get("id") or ""),
+        "code_repository_id": str(binding.get("code_repository_id") or ""),
+        "consumer_resource_id": str(binding.get("consumer_resource_id") or ""),
+        "purpose": str(binding.get("purpose") or ""),
+        "access": "read" if bool(binding.get("read_only", True)) else "write",
+        "fingerprint": str(binding.get("key_fingerprint") or ""),
+        "state": str(binding.get("state") or ""),
+        "ssh_known_hosts": ssh_known_hosts,
+    }
+
+
+__all__ = ["DeployKeyControlPlane"]

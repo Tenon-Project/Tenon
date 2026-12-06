@@ -1,0 +1,52 @@
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.apps.plugin.core.hot_reload import PluginHotReloadMonitor
+
+
+def test_only_exact_test_directory_is_excluded(tmp_path: Path) -> None:
+    monitor = PluginHotReloadMonitor(MagicMock())
+    backend = tmp_path / 'backend'
+    backend.mkdir()
+    source = backend / 'tests_helpers.py'
+    source.write_text('value = 1\n')
+    before = monitor._plugin_signature(str(tmp_path))
+    source.write_text('value = 123456789\n')
+    assert monitor._plugin_signature(str(tmp_path)) != before
+    assert not monitor._is_ignored(backend / 'test_plugin.py', tmp_path)
+    assert not monitor._is_ignored(tmp_path / 'tests_helpers' / 'module.py', tmp_path)
+    assert monitor._is_ignored(tmp_path / 'tests' / 'security' / 'case.py', tmp_path)
+
+
+@pytest.mark.parametrize('suffix', ['.vue', '.ts', '.tsx', '.js', '.jsx', '.css', '.scss', '.html', '.json'])
+def test_frontend_assets_do_not_unload_runtime(tmp_path: Path, suffix: str) -> None:
+    manager = MagicMock()
+    manager.reconcile_runtime_state.return_value = {'loaded': [], 'unloaded': []}
+    monitor = PluginHotReloadMonitor(manager)
+    monitor._enabled_plugin_rows = MagicMock(return_value=[('p1', str(tmp_path))])
+    monitor._can_reload = MagicMock(return_value=True)
+    (tmp_path / 'plugin.py').write_text('value = 1\n')
+    assert monitor.scan_once() == []
+    assets = tmp_path / 'frontend' / 'components'
+    assets.mkdir(parents=True)
+    asset = assets / ('Page' + suffix)
+    asset.write_text('first version')
+    assert monitor.scan_once() == []
+    asset.write_text('updated version')
+    assert monitor.scan_once() == []
+    asset.unlink()
+    assert monitor.scan_once() == []
+    manager.reload_plugin.assert_not_called()
+
+
+@pytest.mark.parametrize('path', ['frontend/plugin.py', 'frontend/schema.yaml', 'backend/frontend/Page.vue', 'backend/config.json', 'frontend_helpers/Page.vue', 'plugin.yaml'])
+def test_runtime_files_remain_watched(tmp_path: Path, path: str) -> None:
+    monitor = PluginHotReloadMonitor(MagicMock())
+    asset = tmp_path / path
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_text('first version')
+    before = monitor._plugin_signature(str(tmp_path))
+    asset.write_text('updated version')
+    assert monitor._plugin_signature(str(tmp_path)) != before

@@ -1,0 +1,66 @@
+"""一次性下载票据（download_ticket）的可用路径注册表。
+
+下载票据用于浏览器无法设置 ``Authorization`` 头的直链下载/静态资源场景
+（头像、帮助文档附件、插件前端资源、节点文件下载、审计导出等）。票据本身
+不绑定权限，因此认证层必须把它的适用范围限制在只读资源端点上，禁止用它
+认证其他业务接口（尤其是状态变更接口与 SSE 频道订阅）。
+
+新增允许路径时必须同时补充安全测试，避免票据作用域被悄然放大。
+"""
+from __future__ import annotations
+
+#: 精确匹配的只读下载/资源端点。
+DOWNLOAD_TICKET_EXACT_PATHS: frozenset[str] = frozenset({
+    "/api/users/me/avatar",
+    "/api/nodes/import/template",
+    "/api/nodes/terminal-records/download",
+    "/api/audit/terminal-records/download",
+    "/api/audit/export",
+})
+
+#: 前缀匹配的只读资源目录（帮助文档附件与插件前端静态资源）。
+DOWNLOAD_TICKET_PREFIX_PATHS: tuple[str, ...] = (
+    "/api/help/assets/",
+)
+
+
+def _is_node_file_download_path(path: str) -> bool:
+    """节点文件管理器下载：/api/nodes/<node_uuid>/files/download/<file_hash>。"""
+    prefix = "/api/nodes/"
+    marker = "/files/download/"
+    if not path.startswith(prefix) or marker not in path:
+        return False
+    node_uuid, _, file_hash = path[len(prefix):].partition(marker)
+    return bool(node_uuid) and bool(file_hash) and "/" not in node_uuid and "/" not in file_hash
+
+
+def _is_plugin_static_path(path: str) -> bool:
+    """插件前端静态资源：/api/plugins/<plugin_id>/static/<path>。"""
+    prefix = "/api/plugins/"
+    marker = "/static/"
+    if not path.startswith(prefix) or marker not in path:
+        return False
+    plugin_id, _, asset_path = path[len(prefix):].partition(marker)
+    return bool(plugin_id) and bool(asset_path) and "/" not in plugin_id
+
+
+def is_download_ticket_path_allowed(path: str) -> bool:
+    """判断路径是否允许使用一次性下载票据认证。
+
+    Args:
+        path: 请求路径（``request.path_info``）。
+
+    Returns:
+        命中只读下载/静态资源注册表时返回 True。
+    """
+    normalized = str(path or "")
+    if not normalized:
+        return False
+    if normalized in DOWNLOAD_TICKET_EXACT_PATHS:
+        return True
+    if any(normalized.startswith(prefix) for prefix in DOWNLOAD_TICKET_PREFIX_PATHS):
+        return True
+    return (
+        _is_node_file_download_path(normalized)
+        or _is_plugin_static_path(normalized)
+    )

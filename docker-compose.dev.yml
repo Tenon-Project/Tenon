@@ -1,0 +1,212 @@
+services:
+  postgres:
+    image: postgres:13-alpine
+    container_name: postgres_dev
+    restart: always
+    environment:
+      POSTGRES_DB: 'sm_sys_data'
+      POSTGRES_USER: 'Tenon'
+      POSTGRES_PASSWORD: 'Tenon'
+    volumes:
+      - Tenon_db_dev:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - backend
+
+  redis:
+    image: redis:latest
+    container_name: redis_dev
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    ports:
+      - "6379:6379"
+    networks:
+      - backend
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: rustfs_dev
+    restart: always
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_ACCESS_KEY: 'Tenon'
+      RUSTFS_SECRET_KEY: 'Tenon123456'
+    volumes:
+      - Tenon_rustfs_dev:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      - backend
+
+  registry:
+    image: registry:2
+    container_name: registry_dev
+    restart: always
+    environment:
+      REGISTRY_STORAGE: 's3'
+      REGISTRY_STORAGE_S3_REGION: 'us-east-1'
+      REGISTRY_STORAGE_S3_REGIONENDPOINT: 'http://rustfs:9000'
+      REGISTRY_STORAGE_S3_BUCKET: 'file-distribution'
+      REGISTRY_STORAGE_S3_ACCESSKEY: 'Tenon'
+      REGISTRY_STORAGE_S3_SECRETKEY: 'Tenon123456'
+      REGISTRY_STORAGE_S3_SECURE: 'false'
+      REGISTRY_STORAGE_S3_V4AUTH: 'true'
+      REGISTRY_HTTP_ADDR: ':5000'
+      REGISTRY_STORAGE_DELETE_ENABLED: 'true'
+    depends_on:
+      - rustfs
+    networks:
+      - backend
+
+  # 时序数据库
+  tdengine:
+    image: tdengine/tdengine:latest
+    container_name: tdengine
+    restart: always
+    environment:
+      TAOS_FQDN: 'tdengine'
+    volumes:
+      - Tenon_tdengine_dev:/var/lib/taos
+    ports:
+      - "6041:6041"
+    networks:
+      - backend
+
+  guacd:
+    image: guacamole/guacd:latest
+    container_name: guacd_dev
+    restart: always
+    ports:
+      - "4822:4822"
+    networks:
+      - backend
+
+  remote_desktop_gateway:
+    build:
+      context: deploy/remote_desktop_gateway
+      dockerfile: Dockerfile
+    container_name: remote_desktop_gateway_dev
+    restart: always
+    environment:
+      DJANGO_VERIFY_URL: 'http://host.docker.internal:8000/api/nodes/remote-desktop/sessions/verify'
+      REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
+      GUACD_HOST: 'guacd'
+      GUACD_PORT: '4822'
+      RELAY_TCP_ADVERTISE_HOST: 'remote_desktop_gateway'
+    ports:
+      - "8088:8080"
+    depends_on:
+      - guacd
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - backend
+
+  # 日常开发运行时：源码直接从宿主机挂载，Django 的 runserver 负责自动重载。
+  # 仅在依赖或 Dockerfile 变化时使用 --build；普通代码修改不重建镜像。
+  django_app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tenon/tenon:dev-local
+    container_name: django_app_dev
+    restart: unless-stopped
+    working_dir: /app
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    environment: &tenon_dev_environment
+      DEBUG: 'True'
+      DJANGO_SETTINGS_MODULE: 'Tenon.settings'
+      DATABASE_URL: 'postgres://Tenon:Tenon@postgres:5432/sm_sys_data'
+      REDIS_URL: 'redis://redis:6379'
+      S3_ENDPOINT: 'rustfs:9000'
+      S3_PUBLIC_ENDPOINT: 'localhost:9000'
+      S3_ACCESS_KEY: 'Tenon'
+      S3_SECRET_KEY: 'Tenon123456'
+      S3_BUCKET: 'file-distribution'
+      S3_SECURE: 'False'
+      TDENGINE_URL: 'http://tdengine:6041'
+      TDENGINE_USER: 'root'
+      TDENGINE_PASSWORD: 'taosdata'
+      TDENGINE_DB: 'tenon'
+      REMOTE_DESKTOP_GATEWAY_URL: '/remote-desktop'
+      REMOTE_DESKTOP_CLIENT_GATEWAY_URL: '/remote-desktop/ws'
+      REMOTE_DESKTOP_CLIENT_CONNECT_URL: 'http://remote_desktop_gateway:8080/connect'
+      REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
+    volumes: &tenon_dev_volumes
+      - .:/app
+      - Tenon_app_dev:/app/data
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+      tdengine:
+        condition: service_started
+      remote_desktop_gateway:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); assert response.status == 200"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - backend
+
+  # Worker 与 Scheduler 不应依赖 runserver 的重载机制；按需独立重启它们即可。
+  worker:
+    image: tenon/tenon:dev-local
+    container_name: worker_dev
+    restart: unless-stopped
+    working_dir: /app
+    command: ["python", "manage.py", "run_worker"]
+    environment: *tenon_dev_environment
+    volumes: *tenon_dev_volumes
+    # 宿主机设备直通示例（仅 worker 可启用；按需取消注释并配合 TENON_HOST_DEVICE_AGENT=1）：
+    # devices:
+    #   - /dev/ttyS0:/dev/ttyS0
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
+    #   - /dev/bus/usb:/dev/bus/usb
+    depends_on:
+      django_app:
+        condition: service_healthy
+    networks:
+      - backend
+
+  scheduler:
+    image: tenon/tenon:dev-local
+    container_name: scheduler_dev
+    restart: unless-stopped
+    working_dir: /app
+    command: ["python", "manage.py", "run_scheduler"]
+    environment: *tenon_dev_environment
+    volumes: *tenon_dev_volumes
+    depends_on:
+      django_app:
+        condition: service_healthy
+    networks:
+      - backend
+
+volumes:
+  Tenon_db_dev:
+  Tenon_rustfs_dev:
+  Tenon_tdengine_dev:
+  Tenon_app_dev:
+
+networks:
+  backend:

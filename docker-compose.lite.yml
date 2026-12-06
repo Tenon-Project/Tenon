@@ -1,0 +1,214 @@
+# 最小部署编排（lite）：单板 / 低配服务器的精简安装方式。
+#
+# 与 docker-compose.yml 全量编排的差异是"范围"而不是"架构"：全量编排包含
+# Gitea 代码托管、容器镜像仓库、Workspace Runtime 网关/Agent、远程桌面
+# guacd/gateway 与 TDengine 时序库，这些服务自身的基础镜像与运行内存远超
+# 1GB 级单板可承受范围。本文件只编排 Panel 本体所需的服务：
+#
+#   postgres  —— 业务库（SQLite 在多进程 daphne/worker/scheduler 下并发写锁风险高）
+#   redis     —— 缓存、Channels 层、权限缓存，启动同步与登录都强依赖
+#   django_app—— Daphne + ASGI
+#   worker    —— 独立任务队列
+#   scheduler —— 独立调度器
+#   nginx     —— TLS 反代与外部构建的前端产物
+#
+# 默认按 ARM64 单板配置（Dockerfile.arm64 构建，单板内存不足以在机上执行
+# vite build，前端产物在构建机生成后以只读目录挂载）；x86 低配主机可覆盖
+# TENON_LITE_APP_DOCKERFILE=Dockerfile。
+#
+# 不启用 TDengine 时通过 TENON_HEALTH_REQUIRED_CHECKS 把时序库
+# 排除出就绪判定，否则编排会因 /healthz 503 永远等不到 healthy。
+#
+# 用法：
+#   cp .env.lite.example .env.lite && 按注释填写密钥后
+#   docker compose --env-file .env.lite -f docker-compose.lite.yml up -d
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:15-alpine}
+    restart: always
+    # 单板内存有限，限制连接数与共享缓冲，避免 postgres 预分配过量内存。
+    command: >
+      postgres
+      -c max_connections=40
+      -c shared_buffers=128MB
+      -c effective_cache_size=256MB
+      -c work_mem=4MB
+      -c maintenance_work_mem=32MB
+    environment:
+      POSTGRES_DB: 'sm_sys_data'
+      POSTGRES_USER: 'Tenon'
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - Tenon_lite_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U Tenon -d sm_sys_data"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - backend
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    restart: always
+    # jwt_blacklist_*（TTL=access 有效期）与 worker 队列（TTL=7 天）都带 TTL，
+    # 因此 volatile-lru 与 allkeys-lru 都会在内存压力下淘汰它们：前者让已登出的
+    # token 重新有效，后者让未消费任务丢失。故用 noeviction：写满时拒绝
+    # 写入（任务入队失败会显式报错），而不是静默丢安全状态。
+    # 代价是 1GB 设备需要关注 redis 内存用量。
+    command: >
+      redis-server
+      --save ""
+      --appendonly no
+      --maxmemory 160mb
+      --maxmemory-policy noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - backend
+
+  django_app:
+    build: &tenon_lite_app_build
+      context: .
+      dockerfile: ${TENON_LITE_APP_DOCKERFILE:-Dockerfile.arm64}
+      args:
+        # 内网环境可改用自有 Debian 源，无需修改 Dockerfile。
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-https://mirrors.aliyun.com/debian}
+        DEBIAN_SECURITY_MIRROR: ${DEBIAN_SECURITY_MIRROR:-https://mirrors.aliyun.com/debian-security}
+    image: &tenon_lite_app_image ${TENON_LITE_APP_IMAGE:-tenon/tenon:lite-local}
+    restart: always
+    environment: &tenon_lite_app_environment
+      DEBUG: 'False'
+      DJANGO_SETTINGS_MODULE: 'Tenon.settings'
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY is required}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      # 除外部访问域名外，必须包含容器内服务名：nginx 反代会把 Host 设为
+      # 容器内探针固定访问 127.0.0.1，外部访问域名由 ALLOWED_HOSTS 追加。
+      # 回环地址与编排服务名必须始终保留，否则运维把 ALLOWED_HOSTS
+      # 换成主机 IP 后探针会被 Django 以 400 拒绝，django_app 永不就绪。
+      ALLOWED_HOSTS: 127.0.0.1,localhost,${ALLOWED_HOSTS:?ALLOWED_HOSTS is required},django_app,nginx,worker,scheduler
+      DATABASE_URL: 'postgres://Tenon:${POSTGRES_PASSWORD}@postgres:5432/sm_sys_data'
+      REDIS_URL: 'redis://redis:6379'
+      # 不启动 TDengine 时序库；节点遥测写入会失败但不影响 Panel 主体功能，
+      # 因此把时序库从就绪判定中移除，只保留 database/cache 两项硬依赖。
+      TENON_HEALTH_REQUIRED_CHECKS: 'database,cache'
+      TDENGINE_URL: ${TDENGINE_URL:-http://127.0.0.1:6041}
+      TDENGINE_USER: ${TDENGINE_USER:-root}
+      TDENGINE_PASSWORD: ${TDENGINE_PASSWORD:-taosdata}
+      TDENGINE_DB: ${TDENGINE_DB:-tenon}
+      S3_ENDPOINT: ${RUSTFS_ENDPOINT:-127.0.0.1:9000}
+      S3_PUBLIC_ENDPOINT: ${RUSTFS_PUBLIC_ENDPOINT:-127.0.0.1:9000}
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin}
+      S3_BUCKET: 'file-distribution'
+      S3_SECURE: 'False'
+      S3_PUBLIC_SECURE: 'False'
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    volumes: &tenon_lite_app_volumes
+      - Tenon_lite_app:/app/data
+      - Tenon_lite_logs:/app/logs
+      - /etc/localtime:/etc/localtime:ro
+    # 默认只绑回环：对外入口统一走 nginx 的 80→443，Daphne 明文端口暴露到
+    # 0.0.0.0 会绕过 TLS 与安全上下文要求，使"必须 HTTPS 才能登录"形同建议。
+    # 需要直连调试时用 PANEL_BIND_ADDRESS 显式放开。
+    ports:
+      - "${PANEL_BIND_ADDRESS:-127.0.0.1}:${PANEL_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # 探针在容器内直连 Daphne，不经过宿主机端口映射。单板首次启动要串行
+    # 完成迁移、插件清单同步与系统状态同步，慢速 eMMC 上可能超过
+    # 4 分钟，因此放宽重试次数；被判 unhealthy 时不会自动重启，只能靠
+    # 这里留足预算避免下游 worker/scheduler 永久缺失。
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5); assert response.status == 200"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+    networks:
+      - backend
+
+  # 单板内存不足以在机上执行 vite build（峰值 1.5~3GB），前端产物先在构建机
+  # 生成，再以只读目录挂载给 nginx。STATIC_DIRECTORY 指向 dist 内容。
+  nginx:
+    image: ${NGINX_IMAGE:-nginx:latest}
+    restart: always
+    entrypoint: ["/bin/sh", "/opt/tenon/lite/nginx-entrypoint.sh"]
+    command: ["nginx", "-g", "daemon off;"]
+    environment:
+      # 登录密码必须用 WebCrypto RSA-OAEP 加密，而 crypto.subtle 只在安全
+      # 上下文（HTTPS 或 localhost）可用；纯 HTTP + 内网 IP 会导致无法登录。
+      LITE_TLS_SELF_SIGNED: ${TLS_SELF_SIGNED:-true}
+      LITE_TLS_HOSTNAME: ${TLS_HOSTNAME:-localhost}
+      LITE_TLS_IP: ${TLS_IP:-127.0.0.1}
+    volumes:
+      - ./deploy/lite/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/lite/default.conf.template:/opt/tenon/default.conf.template:ro
+      - ./deploy/lite/panel-locations.conf:/etc/nginx/tenon/panel-locations.conf:ro
+      - ./deploy/lite/nginx-entrypoint.sh:/opt/tenon/lite/nginx-entrypoint.sh:ro
+      - ${STATIC_DIRECTORY:?STATIC_DIRECTORY is required}:/www/static:ro
+      - Tenon_lite_tls:/etc/nginx/tenon/tls
+    ports:
+      - "${HTTP_BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${HTTPS_BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    depends_on:
+      django_app:
+        condition: service_started
+    # nginx 自带 healthcheck，证书不可用或配置渲染失败会显式暴露为
+    # unhealthy，而不是让操作员从 502 反推。
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - backend
+
+  worker:
+    build: *tenon_lite_app_build
+    image: *tenon_lite_app_image
+    restart: always
+    command: ["python", "manage.py", "run_worker"]
+    environment: *tenon_lite_app_environment
+    volumes: *tenon_lite_app_volumes
+    # 宿主机设备直通示例（仅 worker 可启用；按需取消注释并配合 TENON_HOST_DEVICE_AGENT=1）：
+    # devices:
+    #   - /dev/ttyS0:/dev/ttyS0
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
+    #   - /dev/bus/usb:/dev/bus/usb
+    depends_on:
+      django_app:
+        condition: service_healthy
+    networks:
+      - backend
+
+  scheduler:
+    build: *tenon_lite_app_build
+    image: *tenon_lite_app_image
+    restart: always
+    command: ["python", "manage.py", "run_scheduler"]
+    environment: *tenon_lite_app_environment
+    volumes: *tenon_lite_app_volumes
+    depends_on:
+      django_app:
+        condition: service_healthy
+    networks:
+      - backend
+
+volumes:
+  Tenon_lite_db:
+  Tenon_lite_app:
+  Tenon_lite_logs:
+  Tenon_lite_tls:
+networks:
+  backend:

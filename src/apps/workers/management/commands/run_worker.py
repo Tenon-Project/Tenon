@@ -1,0 +1,103 @@
+"""run_worker — 启动只消费任务队列的独立 worker 进程。
+
+用法:
+    python manage.py run_worker                          # 默认消费全部主系统与插件基础队列
+    python manage.py run_worker --queue telemetry        # 只消费 telemetry
+    python manage.py run_worker --queue files,plugin     # 消费多个队列
+"""
+import signal
+import threading
+from django.core.management.base import BaseCommand
+from src.apps.core.preflight import PreflightBlockingError, ensure_preflight_passed, format_report
+from src.apps.core.runtime_startup import initialize_runtime_state_once
+from src.apps.workers.runtime import DEFAULT_STANDALONE_QUEUES
+from src.apps.workers.runner import WorkerRunner
+from src.apps.workers.task_queue import get_all_handlers
+
+
+def _load_enabled_plugins() -> None:
+    """加载已启用插件，使插件 worker handler 在独立 worker 进程可用。"""
+    from src.apps.plugin.startup import load_plugins_once
+
+    load_plugins_once()
+
+
+def _start_host_process_supervisor():
+    """开启设备代理后保留后台监管器，等待取得 leader 锁。"""
+    from src.apps.core.host_process.config import is_host_device_agent_enabled
+    from src.apps.core.host_process.supervisor import HostProcessSupervisor
+
+    if not is_host_device_agent_enabled():
+        return None
+    supervisor = HostProcessSupervisor()
+    if not supervisor.start():
+        return None
+    return supervisor
+
+
+class Command(BaseCommand):
+    help = "Run Tenon worker queues"
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--queue",
+            default=",".join(DEFAULT_STANDALONE_QUEUES),
+            help="逗号分隔的队列名",
+        )
+        parser.add_argument(
+            "--poll-timeout",
+            type=int,
+            default=5,
+            help="BRPOP 超时秒数（默认: 5）",
+        )
+
+    def handle(self, *args, **options):
+        # 启动前外部依赖检查：compose 里 worker 直跑本命令、不经 docker-entrypoint，
+        # 必须自带 fail-fast（必需依赖不可用即退出，容器重启策略会接管重试）。
+        try:
+            ensure_preflight_passed()
+        except PreflightBlockingError as exc:
+            self.stderr.write(format_report(exc.report))
+            self.stderr.write(str(exc))
+            raise
+
+        queues = [q.strip() for q in options["queue"].split(",") if q.strip()]
+        poll_timeout = options["poll_timeout"]
+        initialize_runtime_state_once()
+        _load_enabled_plugins()
+        handlers = get_all_handlers()
+
+        if not handlers:
+            self.stdout.write(self.style.WARNING("没有注册任何任务处理器，请确保在启动前导入 handler 模块。"))
+
+        self.stdout.write(f"启动 worker，队列: {queues}")
+
+        supervisor = _start_host_process_supervisor()
+        if supervisor is not None:
+            self.stdout.write("HostProcessSupervisor 已启动（后台竞选设备代理 leader）")
+
+        runners = []
+        threads = []
+        for queue in queues:
+            runner = WorkerRunner(queue, handlers, poll_timeout=poll_timeout)
+            runners.append(runner)
+            t = threading.Thread(target=runner.run, name=f"worker-{queue}", daemon=True)
+            threads.append(t)
+            t.start()
+
+        def shutdown(*_):
+            self.stdout.write("收到停止信号，正在关闭...")
+            for r in runners:
+                r.stop()
+            if supervisor is not None:
+                supervisor.stop()
+
+        signal.signal(signal.SIGTERM, shutdown)
+        signal.signal(signal.SIGINT, shutdown)
+
+        try:
+            for t in threads:
+                t.join()
+        finally:
+            if supervisor is not None:
+                supervisor.stop()

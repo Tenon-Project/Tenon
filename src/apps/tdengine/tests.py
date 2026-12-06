@@ -1,0 +1,1287 @@
+import asyncio
+import os
+import time
+from datetime import datetime, timezone as datetime_timezone
+from unittest.mock import patch, AsyncMock
+from zoneinfo import ZoneInfo
+
+import pytest
+from django.test import SimpleTestCase
+from django.test import override_settings
+from src.util.cache_keys import (
+    TD_SUBTABLE_NODE_USAGE, TD_SUBTABLE_NODE_CPU_CORE,
+    TD_SUBTABLE_NODE_NETWORK, TD_SUBTABLE_NODE_ACCELERATOR,
+)
+
+TEST_NODE_UUID = '11111111-2222-3333-4444-555555555555'
+TEST_NODE_SAFE = '11111111_2222_3333_4444_555555555555'
+
+
+@pytest.fixture(autouse=True)
+def _reset_tdengine_degraded_state():
+    """每个用例前清除 Redis 中的 TDengine 降级状态键。
+
+    降级状态是跨进程共享的运行期事实：开发机上 TDengine 未运行时，
+    并发的 dev server 会持续把 ``tdengine_degraded`` 置位，令本文件的
+    写入用例误走主库降级分支（SimpleTestCase 下触发 threaded-connection
+    守卫）。既有用例的契约是"未降级"，因此这里显式复位。
+    """
+    from src.apps.tdengine.degradation import _cache_clear_degraded
+
+    _cache_clear_degraded()
+    yield
+    _cache_clear_degraded()
+
+
+class TDengineConfigTests(SimpleTestCase):
+    @override_settings(TDENGINE={
+        'URL': 'http://persisted:6041', 'USER': 'persisted-user',
+        'PASSWORD': 'persisted-password', 'DATABASE': 'persisted-db', 'KEEP_DAYS': 180,
+    })
+    def test_explicit_runtime_environment_overrides_persisted_install_config(self):
+        from src.apps.tdengine.config import get_tdengine_config
+
+        with patch.dict(os.environ, {
+            'TDENGINE_URL': 'http://runtime:6041',
+            'TDENGINE_USER': 'runtime-user',
+            'TDENGINE_PASSWORD': 'runtime-password',
+            'TDENGINE_DB': 'runtime-db',
+            'TDENGINE_KEEP_DAYS': '30',
+        }):
+            self.assertEqual(get_tdengine_config(), {
+                'url': 'http://runtime:6041',
+                'user': 'runtime-user',
+                'password': 'runtime-password',
+                'database': 'runtime-db',
+                'keep_days': 30,
+            })
+
+
+@override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
+class ParseToMsTests(SimpleTestCase):
+    def test_standard_format(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        result = _parse_to_ms('2025-01-15 14:30:00')
+        expected = int(datetime(2025, 1, 15, 14, 30, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
+        self.assertEqual(result, expected)
+
+    def test_iso_format_t(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        result = _parse_to_ms('2025-01-15T14:30')
+        expected = int(datetime(2025, 1, 15, 14, 30, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
+        self.assertEqual(result, expected)
+
+    def test_iso_format_t_with_seconds(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        result = _parse_to_ms('2025-01-15T14:30:00')
+        expected = int(datetime(2025, 1, 15, 14, 30, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
+        self.assertEqual(result, expected)
+
+    def test_date_only(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        result = _parse_to_ms('2025-01-15')
+        expected = int(datetime(2025, 1, 15, 0, 0, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
+        self.assertEqual(result, expected)
+
+    def test_invalid_format_raises(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        with self.assertRaises(ValueError):
+            _parse_to_ms('not-a-date')
+
+    def test_empty_value_raises(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        with self.assertRaises(ValueError):
+            _parse_to_ms('')
+
+    def test_midnight(self):
+        from src.apps.tdengine.query import _parse_to_ms
+        result = _parse_to_ms('2025-06-01 00:00:00')
+        expected = int(datetime(2025, 6, 1, 0, 0, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
+        self.assertEqual(result, expected)
+
+
+@override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
+class MsToDatetimeTests(SimpleTestCase):
+    def test_valid_milliseconds(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        dt = datetime(2025, 1, 15, 14, 30, 0, tzinfo=datetime_timezone.utc)
+        ms = int(dt.timestamp() * 1000)
+        self.assertEqual(_ms_to_datetime(ms), '2025-01-15T14:30:00+00:00')
+
+    def test_zero_returns_empty(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        self.assertEqual(_ms_to_datetime(0), '')
+
+    def test_none_returns_empty(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        self.assertEqual(_ms_to_datetime(None), '')
+
+    def test_empty_string_returns_empty(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        self.assertEqual(_ms_to_datetime(''), '')
+
+    def test_iso_string_z(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        result = _ms_to_datetime('2025-01-15T14:30:00Z')
+        self.assertIn('2025-01-15', result)
+        self.assertIn('14:30:00', result)
+
+    def test_iso_string_no_z(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        result = _ms_to_datetime('2025-01-15T14:30:00')
+        self.assertEqual(result, '2025-01-15T06:30:00+00:00')
+
+    def test_roundtrip(self):
+        from src.apps.tdengine.query import _parse_to_ms, _ms_to_datetime
+        original = '2025-03-20 10:15:30'
+        ms = _parse_to_ms(original)
+        result = _ms_to_datetime(ms)
+        self.assertEqual(result, '2025-03-20T02:15:30+00:00')
+
+    def test_large_timestamp(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        dt = datetime(2099, 12, 31, 23, 59, 59, tzinfo=datetime_timezone.utc)
+        ms = int(dt.timestamp() * 1000)
+        result = _ms_to_datetime(ms)
+        self.assertIn('2099', result)
+
+    def test_negative_ms_returns_string(self):
+        from src.apps.tdengine.query import _ms_to_datetime
+        result = _ms_to_datetime(-1000)
+        # Negative timestamps may produce unexpected dates but shouldn't crash
+        self.assertIsInstance(result, str)
+
+
+class TDengineApiCallCountTests(SimpleTestCase):
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_write_api_call_count_escapes_path_and_writes(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+
+        mock_client.insert.return_value = True
+
+        result = TDengineQuery.write_api_call_count("/api/a'b", 3, 10)
+
+        self.assertTrue(result)
+        sql = mock_client.insert.call_args.args[0]
+        self.assertIn("USING st_api_call_count TAGS", sql)
+        self.assertIn("d_api_call_count_", sql)
+        self.assertIn("600000", sql)
+        self.assertIn("/api/a''b", sql)
+        self.assertIn("VALUES (600000, 3)", sql)
+
+    def test_api_call_count_paths_use_distinct_deterministic_subtables(self):
+        from src.apps.tdengine.query import api_call_count_subtable_name
+
+        self.assertEqual(
+            api_call_count_subtable_name("/api/dashboard/statistics"),
+            api_call_count_subtable_name("/api/dashboard/statistics"),
+        )
+        self.assertNotEqual(
+            api_call_count_subtable_name("/api/dashboard/statistics"),
+            api_call_count_subtable_name("/api/auth/login"),
+        )
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_write_api_call_count_returns_false_on_client_error(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+
+        mock_client.insert.side_effect = RuntimeError("td down")
+
+        self.assertFalse(TDengineQuery.write_api_call_count("/api/test", 1, 1))
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_write_api_call_count_returns_false_when_client_missing(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+
+        mock_client.insert.side_effect = AttributeError("missing")
+
+        self.assertFalse(TDengineQuery.write_api_call_count("/api/test", 1, 1))
+
+
+def _run_async(coro):
+    """Helper to run async functions in sync tests."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+class TDengineQueryWriteTests(SimpleTestCase):
+    """Tests for TDengineQuery write methods."""
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    def test_write_node_usage_with_timestamp(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        ts = datetime(2025, 6, 1, 12, 0, 0)
+        result = _run_async(TDengineQuery.write_node_usage(
+            TEST_NODE_UUID, 50, 1024, 512, 100, 200, 1.5, 2.0, 1.8, timestamp=ts
+        ))
+        self.assertTrue(result)
+        mock_ensure.assert_called_once_with(TEST_NODE_UUID)
+        mock_client.ainsert.assert_called_once()
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_USAGE}_{TEST_NODE_SAFE}', sql)
+        self.assertIn('50', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    def test_write_node_usage_now(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_node_usage(
+            TEST_NODE_UUID, 50, 1024, 512, 100, 200, 1.5, 2.0, 1.8
+        ))
+        self.assertTrue(result)
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn('NOW', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
+    def test_write_cpu_core_usage(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        ts = datetime(2025, 6, 1, 12, 0, 0)
+        result = _run_async(TDengineQuery.write_cpu_core_usage(
+            TEST_NODE_UUID, 0, 75.5, timestamp=ts
+        ))
+        self.assertTrue(result)
+        mock_ensure.assert_called_once_with(TEST_NODE_UUID, 0)
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_CPU_CORE}_{TEST_NODE_SAFE}_0', sql)
+        self.assertIn('75.5', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
+    def test_write_cpu_core_usage_now(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_cpu_core_usage(
+            TEST_NODE_UUID, 1, 50.0
+        ))
+        self.assertTrue(result)
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn('NOW', sql)
+        self.assertIn(f'{TD_SUBTABLE_NODE_CPU_CORE}_{TEST_NODE_SAFE}_1', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
+    def test_write_network_usage(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        ts = datetime(2025, 6, 1, 12, 0, 0)
+        result = _run_async(TDengineQuery.write_network_usage(
+            TEST_NODE_UUID, 'eth0', 1000, 2000, timestamp=ts
+        ))
+        self.assertTrue(result)
+        mock_ensure.assert_called_once_with(TEST_NODE_UUID, 'eth0')
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_eth0', sql)
+        self.assertIn('1000', sql)
+        self.assertIn('2000', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
+    def test_write_network_usage_port_with_dots(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_network_usage(
+            TEST_NODE_UUID, 'eth0.1', 100, 200
+        ))
+        self.assertTrue(result)
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_eth0_1', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
+    def test_write_network_usage_all_port_uses_schema_table_name(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_network_usage(
+            TEST_NODE_UUID, '_all', 100, 200
+        ))
+        self.assertTrue(result)
+        mock_ensure.assert_called_once_with(TEST_NODE_UUID, '_all')
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_all', sql)
+        self.assertNotIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}__all', sql)
+
+
+@override_settings(USE_TZ=True, TIME_ZONE='America/New_York')
+class TDengineQueryTimestampTimezoneTests(SimpleTestCase):
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    def test_naive_write_timestamp_uses_project_default_timezone(self, mock_ensure, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+
+        mock_client.ainsert = AsyncMock(return_value=True)
+        timestamp = datetime(2025, 1, 15, 14, 30, 0)
+        expected = int(timestamp.replace(tzinfo=ZoneInfo('America/New_York')).timestamp() * 1000)
+
+        original_tz = os.environ.get('TZ')
+        try:
+            os.environ['TZ'] = 'Asia/Shanghai'
+            time.tzset()
+            _run_async(TDengineQuery.write_node_usage(
+                TEST_NODE_UUID, 50, 1024, 512, 100, 200, 1.5, 2.0, 1.8, timestamp=timestamp
+            ))
+        finally:
+            if original_tz is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = original_tz
+            time.tzset()
+
+        sql = mock_client.ainsert.call_args.args[0]
+        self.assertIn(f'({expected},', sql)
+
+
+class TDengineQueryBatchWriteTests(SimpleTestCase):
+    """Tests for write_node_usage_batch."""
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
+    @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
+    def test_batch_write_all_types(self, mock_net, mock_cpu, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        ts = datetime(2025, 6, 1, 12, 0, 0)
+        result = _run_async(TDengineQuery.write_node_usage_batch(
+            TEST_NODE_UUID,
+            cpu_usage=50, memory_used=1024, swap_used=512,
+            disk_io_read=100, disk_io_write=200,
+            loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+            cpu_cores=[{'core_index': 0, 'usage': 75.0}, {'core_index': 1, 'usage': 80.0}],
+            network_io={'eth0': {'bytes_sent': 1000, 'bytes_recv': 2000}},
+            timestamp=ts,
+        ))
+        self.assertTrue(result)
+        self.assertEqual(mock_client.ainsert.call_count, 3)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    def test_batch_write_no_cores_no_network(self, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_node_usage_batch(
+            TEST_NODE_UUID,
+            cpu_usage=50, memory_used=1024, swap_used=512,
+            disk_io_read=100, disk_io_write=200,
+            loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+            cpu_cores=[], network_io={},
+        ))
+        self.assertTrue(result)
+        self.assertEqual(mock_client.ainsert.call_count, 1)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
+    def test_batch_write_network_io_as_int(self, mock_net, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_node_usage_batch(
+            TEST_NODE_UUID,
+            cpu_usage=50, memory_used=1024, swap_used=512,
+            disk_io_read=100, disk_io_write=200,
+            loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+            cpu_cores=[], network_io={'eth0': 5000},
+        ))
+        self.assertTrue(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
+    def test_batch_write_network_all_port_uses_schema_table_name(self, mock_net, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_node_usage_batch(
+            TEST_NODE_UUID,
+            cpu_usage=50, memory_used=1024, swap_used=512,
+            disk_io_read=100, disk_io_write=200,
+            loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+            cpu_cores=[],
+            network_io={'_all': {'bytes_sent': 1000, 'bytes_recv': 2000}},
+        ))
+        self.assertTrue(result)
+        sql = mock_client.ainsert.call_args_list[-1][0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_all', sql)
+        self.assertNotIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}__all', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    def test_batch_write_rejects_invalid_network_port_before_insert(self, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        with self.assertRaises(ValueError):
+            _run_async(TDengineQuery.write_node_usage_batch(
+                TEST_NODE_UUID,
+                cpu_usage=50, memory_used=1024, swap_used=512,
+                disk_io_read=100, disk_io_write=200,
+                loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+                cpu_cores=[],
+                network_io={'eth0;DROP': {'bytes_sent': 1000, 'bytes_recv': 2000}},
+            ))
+        mock_node.assert_not_called()
+        mock_client.ainsert.assert_not_called()
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    def test_batch_write_failure(self, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=False)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_node_usage_batch(
+            TEST_NODE_UUID,
+            cpu_usage=50, memory_used=1024, swap_used=512,
+            disk_io_read=100, disk_io_write=200,
+            loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+            cpu_cores=[], network_io={},
+        ))
+        self.assertFalse(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
+    @patch('src.apps.tdengine.query.ensure_accelerator_subtable', new_callable=AsyncMock)
+    def test_batch_write_accelerators(self, mock_accelerator, mock_node, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.write_node_usage_batch(
+            TEST_NODE_UUID,
+            cpu_usage=50, memory_used=1024, swap_used=512,
+            disk_io_read=100, disk_io_write=200,
+            loadavg_1m=1.5, loadavg_5m=2.0, loadavg_15m=1.8,
+            cpu_cores=[],
+            network_io={},
+            accelerators=[{
+                'type': 'GPU',
+                'vendor': 'NVIDIA',
+                'uuid': 'GPU-abc',
+                'name': 'NVIDIA A100',
+                'usage': 76,
+                'memory': {'total': 4096, 'used': 1024, 'usage': 25},
+                'temperature': 61,
+                'power': 250.5,
+            }],
+        ))
+        self.assertTrue(result)
+        self.assertEqual(mock_client.ainsert.call_count, 2)
+        mock_accelerator.assert_called_once_with(TEST_NODE_UUID, 'GPU-abc', 'GPU', 'NVIDIA', 'NVIDIA A100')
+        sql = mock_client.ainsert.call_args_list[-1][0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_ACCELERATOR}_{TEST_NODE_SAFE}_GPU_abc', sql)
+        self.assertIn('76.0', sql)
+
+
+class TDengineQueryReadTests(SimpleTestCase):
+    """Tests for TDengineQuery query methods."""
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_node_usage(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[
+            {'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
+             'swap_used': 0, 'disk_io_read': 100, 'disk_io_write': 200,
+             'loadavg_1m': 1.0, 'loadavg_5m': 1.5, 'loadavg_15m': 1.2}
+        ])
+        from src.apps.tdengine.query import TDengineQuery
+        rows = _run_async(TDengineQuery.query_node_usage(
+            TEST_NODE_UUID, '2025-01-01 00:00:00', '2025-12-31 23:59:59'
+        ))
+        self.assertEqual(len(rows), 1)
+        self.assertIn('timestamp', rows[0])
+        self.assertEqual(rows[0]['cpu_usage'], 50)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_node_usage_empty(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[])
+        from src.apps.tdengine.query import TDengineQuery
+        rows = _run_async(TDengineQuery.query_node_usage(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31'
+        ))
+        self.assertEqual(len(rows), 0)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_cpu_core_usage(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[
+            {'ts': 1700000000000, 'core_index': 0, 'usage': 75.0},
+            {'ts': 1700000000000, 'core_index': 1, 'usage': 80.0},
+        ])
+        from src.apps.tdengine.query import TDengineQuery
+        rows = _run_async(TDengineQuery.query_cpu_core_usage(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31'
+        ))
+        self.assertEqual(len(rows), 2)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_network_usage(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[
+            {'ts': 1700000000000, 'port_name': 'eth0', 'bytes_sent': 1000, 'bytes_recv': 2000},
+        ])
+        from src.apps.tdengine.query import TDengineQuery
+        rows = _run_async(TDengineQuery.query_network_usage(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31'
+        ))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['port_name'], 'eth0')
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_accelerator_usage(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[
+            {'ts': 1700000000000, 'accelerator_id': 'GPU-abc', 'usage': 76.0, 'device_index': 3},
+        ])
+        from src.apps.tdengine.query import TDengineQuery
+        rows = _run_async(TDengineQuery.query_accelerator_usage(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31'
+        ))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['accelerator_id'], 'GPU-abc')
+        self.assertIn('device_index', mock_client.aquery.call_args.args[0])
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_get_last_node_usage(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[
+            {'ts': 1700000000000, 'cpu_usage': 30, 'memory_used': 512,
+             'swap_used': 0, 'disk_io_read': 50, 'disk_io_write': 100,
+             'loadavg_1m': 0.5, 'loadavg_5m': 0.8, 'loadavg_15m': 0.7}
+        ])
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.get_last_node_usage(TEST_NODE_UUID))
+        self.assertIsNotNone(result)
+        self.assertIn('timestamp', result)
+        self.assertEqual(result['cpu_usage'], 30)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_get_last_node_usage_empty(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[])
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.get_last_node_usage(TEST_NODE_UUID))
+        self.assertIsNone(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_get_last_node_usage_exception(self, mock_client):
+        mock_client.aquery = AsyncMock(side_effect=Exception('connection error'))
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.get_last_node_usage(TEST_NODE_UUID))
+        self.assertIsNone(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_has_node_usage_data_true(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[{'count': 5}])
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
+        self.assertTrue(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_has_node_usage_data_false_empty(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[])
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
+        self.assertFalse(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_has_node_usage_data_false_zero(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[{'count': 0}])
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
+        self.assertFalse(result)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_has_node_usage_data_exception(self, mock_client):
+        mock_client.aquery = AsyncMock(side_effect=Exception('error'))
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
+        self.assertFalse(result)
+
+
+class TDengineQueryPerformanceRecordTests(SimpleTestCase):
+    """Tests for query_performance_record."""
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_performance_record_all_devices(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+        usage_rows = [{
+            'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
+            'swap_used': 0, 'disk_io_read': 100, 'disk_io_write': 200,
+            'loadavg_1m': 1.0, 'loadavg_5m': 1.5, 'loadavg_15m': 1.2,
+            'timestamp': '2023-11-14 22:13:20',
+        }]
+        cpu_rows = [{'ts': 1700000000000, 'core_index': 0, 'usage': 75.0}]
+        net_rows = [{'ts': 1700000000000, 'port_name': 'eth0', 'bytes_sent': 1000, 'bytes_recv': 2000}]
+        accelerator_rows = [{
+            'ts': 1700000000000,
+            'accelerator_id': 'GPU-abc',
+            'accelerator_type': 'GPU',
+            'vendor': 'NVIDIA',
+            'name': 'NVIDIA A100',
+            'device_index': 3,
+            'usage': 76.0,
+            'memory_total': 4096,
+            'memory_used': 1024,
+            'memory_usage': 25.0,
+            'temperature': 61.0,
+            'power': 250.5,
+        }]
+
+        async def mock_query(sql):
+            if 'st_node_usage' in sql:
+                return usage_rows
+            elif 'st_node_cpu_core' in sql:
+                return cpu_rows
+            elif 'st_node_network' in sql:
+                return net_rows
+            elif 'st_node_accelerator' in sql:
+                return accelerator_rows
+            return []
+
+        mock_client.aquery = AsyncMock(side_effect=mock_query)
+        result = _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31',
+            device='_all', processor_count=4, memory_total=8192
+        ))
+        self.assertEqual(len(result), 1)
+        item = result[0]
+        self.assertIn('cpu_usage', item)
+        self.assertIn('memory_total', item)
+        self.assertIn('disk_io_read_bytes', item)
+        self.assertIn('network_usage', item)
+        self.assertIn('system_loadavg', item)
+        self.assertIn('accelerator_usage', item)
+        self.assertEqual(item['accelerator_usage'][0]['id'], 'GPU-abc')
+        # 物理索引必须透传给前端，否则同型号多张卡无法分线。
+        self.assertEqual(item['accelerator_usage'][0]['index'], 3)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_performance_record_cpu_only(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+        usage_rows = [{
+            'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
+            'swap_used': 0, 'disk_io_read': 100, 'disk_io_write': 200,
+            'loadavg_1m': 1.0, 'loadavg_5m': 1.5, 'loadavg_15m': 1.2,
+            'timestamp': '2023-11-14 22:13:20',
+        }]
+
+        async def mock_query(sql):
+            if 'st_node_usage' in sql:
+                return usage_rows
+            return []
+
+        mock_client.aquery = AsyncMock(side_effect=mock_query)
+        result = _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31', device='cpu'
+        ))
+        self.assertEqual(len(result), 1)
+        self.assertIn('cpu_usage', result[0])
+        self.assertNotIn('memory_total', result[0])
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_performance_record_network_only_queries_network_not_cpu(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+        usage_rows = [{
+            'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
+            'swap_used': 0, 'disk_io_read': 100, 'disk_io_write': 200,
+            'loadavg_1m': 1.0, 'loadavg_5m': 1.5, 'loadavg_15m': 1.2,
+            'timestamp': '2023-11-14 22:13:20',
+        }]
+        net_rows = [{'ts': 1700000000000, 'port_name': 'eth0', 'bytes_sent': 1000, 'bytes_recv': 2000}]
+        queries = []
+
+        async def mock_query(sql):
+            queries.append(sql)
+            if 'st_node_usage' in sql:
+                return usage_rows
+            if 'st_node_network' in sql:
+                return net_rows
+            return []
+
+        mock_client.aquery = AsyncMock(side_effect=mock_query)
+        result = _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31', device='network'
+        ))
+
+        self.assertEqual(len(result), 1)
+        self.assertIn('network_usage', result[0])
+        self.assertNotIn('cpu_usage', result[0])
+        self.assertTrue(any('st_node_network' in sql for sql in queries))
+        self.assertFalse(any('st_node_cpu_core' in sql for sql in queries))
+        self.assertFalse(any('st_node_accelerator' in sql for sql in queries))
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_performance_record_memory_only_does_not_query_detail_tables(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+        usage_rows = [{
+            'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
+            'swap_used': 0, 'disk_io_read': 100, 'disk_io_write': 200,
+            'loadavg_1m': 1.0, 'loadavg_5m': 1.5, 'loadavg_15m': 1.2,
+            'timestamp': '2023-11-14 22:13:20',
+        }]
+        queries = []
+
+        async def mock_query(sql):
+            queries.append(sql)
+            if 'st_node_usage' in sql:
+                return usage_rows
+            return []
+
+        mock_client.aquery = AsyncMock(side_effect=mock_query)
+        result = _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31', device='memory', memory_total=8192
+        ))
+
+        self.assertEqual(result[0]['memory_total'], 8192)
+        self.assertEqual(result[0]['memory_used'], 1024)
+        self.assertNotIn('cpu_usage', result[0])
+        self.assertFalse(any('st_node_cpu_core' in sql for sql in queries))
+        self.assertFalse(any('st_node_network' in sql for sql in queries))
+        self.assertFalse(any('st_node_accelerator' in sql for sql in queries))
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_performance_record_empty(self, mock_client):
+        mock_client.aquery = AsyncMock(return_value=[])
+        from src.apps.tdengine.query import TDengineQuery
+        result = _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID, '2025-01-01', '2025-12-31'
+        ))
+        self.assertEqual(result, [])
+
+
+class _FakeAsyncSession:
+    def __init__(self):
+        self.closed = False
+        self.close_called = False
+
+    async def close(self):
+        self.close_called = True
+        self.closed = True
+
+
+class _FakeTDengineResponse:
+    """模拟 aiohttp 响应上下文。"""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+    async def json(self):
+        return {'code': 0, 'rows': 0}
+
+
+class _LoopBoundAsyncSession:
+    """检测 ClientSession 是否被错误复用到另一个事件循环。"""
+
+    def __init__(self):
+        self.closed = False
+        self.close_called = False
+        self.loop = asyncio.get_running_loop()
+
+    def post(self, *_args, **_kwargs):
+        if asyncio.get_running_loop() is not self.loop:
+            raise RuntimeError('Event loop is closed')
+        return _FakeTDengineResponse()
+
+    async def close(self):
+        self.close_called = True
+        self.closed = True
+
+
+class TDengineClientLifecycleTests(SimpleTestCase):
+    def test_reconfigure_closes_existing_async_session(self):
+        from src.apps.tdengine.client import TDengineClient
+
+        client = TDengineClient()
+        session = _FakeAsyncSession()
+        client._async_session = session
+        client._initialized = True
+
+        client.reconfigure()
+
+        self.assertTrue(session.close_called)
+        self.assertIsNone(client._async_session)
+        self.assertFalse(client._initialized)
+
+    def test_areconfigure_closes_existing_async_session(self):
+        from src.apps.tdengine.client import TDengineClient
+
+        client = TDengineClient()
+        session = _FakeAsyncSession()
+        client._async_session = session
+        client._initialized = True
+
+        _run_async(client.areconfigure())
+
+        self.assertTrue(session.close_called)
+        self.assertIsNone(client._async_session)
+        self.assertFalse(client._initialized)
+
+    def test_client_has_no_unused_sync_session_field(self):
+        from src.apps.tdengine.client import TDengineClient
+
+        client = TDengineClient()
+
+        self.assertFalse(hasattr(client, '_sync_session'))
+
+    def test_async_session_is_not_reused_across_event_loops(self):
+        """同步桥接创建新事件循环时必须重建 aiohttp 会话。"""
+        from src.apps.tdengine.client import TDengineClient
+
+        client = TDengineClient()
+        sessions: list[_LoopBoundAsyncSession] = []
+
+        def make_session():
+            session = _LoopBoundAsyncSession()
+            sessions.append(session)
+            return session
+
+        with patch('src.apps.tdengine.client.aiohttp.ClientSession', side_effect=make_session):
+            _run_async(client._raw_aexecute('SELECT 1'))
+            _run_async(client._raw_aexecute('SELECT 1'))
+
+        self.assertEqual(len(sessions), 2)
+        # 旧循环已随 asyncio.run 结束：不能在当前循环上 await 旧会话 close()
+        # （会触发 "Future attached to a different loop"），只能丢弃引用。
+        self.assertFalse(sessions[0].close_called)
+
+    def test_stale_session_close_is_scheduled_on_its_own_loop(self):
+        """旧循环仍在运行时，旧会话的 close 必须调度回旧循环执行。"""
+        import threading
+
+        from src.apps.tdengine.client import TDengineClient
+
+        client = TDengineClient()
+        sessions: list[_LoopBoundAsyncSession] = []
+        old_loop = asyncio.new_event_loop()
+
+        def make_session():
+            session = _LoopBoundAsyncSession()
+            sessions.append(session)
+            return session
+
+        try:
+            # 第一次调用在旧循环上完成（循环尚未启动），绑定会话。
+            with patch('src.apps.tdengine.client.aiohttp.ClientSession', side_effect=make_session):
+                old_loop.run_until_complete(client._raw_aexecute('SELECT 1'))
+            # 启动旧循环线程，使其处于"仍在运行"状态。
+            thread = threading.Thread(target=old_loop.run_forever, daemon=True)
+            thread.start()
+            # 第二次调用切到新循环：旧会话应被替换，close 调度回旧循环。
+            with patch('src.apps.tdengine.client.aiohttp.ClientSession', side_effect=make_session):
+                _run_async(client._raw_aexecute('SELECT 1'))
+            deadline = time.time() + 2
+            while time.time() < deadline and not sessions[0].close_called:
+                time.sleep(0.05)
+            self.assertTrue(sessions[0].close_called)
+        finally:
+            old_loop.call_soon_threadsafe(old_loop.stop)
+            thread.join(timeout=2)
+
+    def test_response_body_raises_for_already_exists_errors(self):
+        from src.apps.tdengine.client import TDengineClient
+        from src.apps.tdengine.exceptions import TDengineQueryError
+
+        with self.assertRaises(TDengineQueryError):
+            TDengineClient._check_response_body(
+                {'code': -1, 'desc': 'Database already exists'},
+                'CREATE DATABASE tenon',
+            )
+
+
+class TDengineClientSyncTests(SimpleTestCase):
+    """Tests for TDengineClient sync methods (execute, query, insert)."""
+
+    def test_execute_success(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        with patch.object(client, 'aexecute', new=AsyncMock(return_value={'code': 0, 'rows': 1})):
+            result = client.execute('SELECT 1')
+        self.assertEqual(result['code'], 0)
+
+    def test_query_success(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        with patch.object(client, 'aquery', new=AsyncMock(return_value=[{'ts': 1700000000000, 'val': 42}])):
+            result = client.query('SELECT ts, val FROM t')
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['val'], 42)
+
+    def test_query_error_code(self):
+        from src.apps.tdengine.client import TDengineClient
+        from src.apps.tdengine.exceptions import TDengineQueryError
+        client = TDengineClient()
+        with patch.object(client, 'aquery', new=AsyncMock(side_effect=TDengineQueryError('error'))):
+            with self.assertRaises(TDengineQueryError):
+                client.query('BAD SQL')
+
+    def test_insert_success(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        with patch.object(client, 'ainsert', new=AsyncMock(return_value=True)):
+            result = client.insert('INSERT INTO t VALUES (NOW, 1)')
+        self.assertTrue(result)
+
+    def test_insert_failure(self):
+        from src.apps.tdengine.client import TDengineClient
+        from src.apps.tdengine.exceptions import TDengineConnectionError
+        client = TDengineClient()
+        with patch.object(client, 'ainsert', new=AsyncMock(side_effect=TDengineConnectionError('refused'))):
+            with self.assertRaises(TDengineConnectionError):
+                client.insert('INSERT INTO t VALUES (NOW, 1)')
+
+    def test_execute_connection_error(self):
+        from src.apps.tdengine.client import TDengineClient
+        from src.apps.tdengine.exceptions import TDengineConnectionError
+        client = TDengineClient()
+        with patch.object(client, 'aexecute', new=AsyncMock(side_effect=TDengineConnectionError('refused'))):
+            with self.assertRaises(TDengineConnectionError):
+                client.execute('SELECT 1')
+
+    def test_insert_query_error_returns_false(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        with patch.object(client, 'ainsert', new=AsyncMock(return_value=False)):
+            result = client.insert('INSERT INTO t VALUES (NOW, 1)')
+        self.assertFalse(result)
+
+    def test_auth_header(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        header = client._auth_header()
+        self.assertIn('Authorization', header)
+        self.assertTrue(header['Authorization'].startswith('Basic '))
+
+    def test_headers(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        headers = client._headers()
+        self.assertIn('Authorization', headers)
+        self.assertIn('Content-Type', headers)
+
+    def test_rest_url(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        url = client._rest_url()
+        self.assertTrue(url.endswith('/rest/sql'))
+
+    def test_rest_url_with_db(self):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        url = client._rest_url_with_db()
+        self.assertIn('/rest/sql/', url)
+
+
+class TDengineClientAsyncTests(SimpleTestCase):
+    """Tests for TDengineClient async methods."""
+
+    @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
+    def test_aquery_success(self, mock_raw):
+        mock_raw.return_value = {
+            'code': 0,
+            'column_meta': [['ts', 'TIMESTAMP'], ['cpu', 'INT']],
+            'data': [[1700000000000, 50]],
+        }
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        result = _run_async(client.aquery('SELECT ts, cpu FROM t'))
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['cpu'], 50)
+
+    @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
+    def test_aquery_error_returns_empty(self, mock_raw):
+        mock_raw.return_value = {'code': -1, 'desc': 'error'}
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        result = _run_async(client.aquery('BAD SQL'))
+        self.assertEqual(result, [])
+
+    @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
+    def test_ainsert_success(self, mock_raw):
+        mock_raw.return_value = {'code': 0, 'rows': 1}
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        result = _run_async(client.ainsert('INSERT INTO t VALUES (NOW, 1)'))
+        self.assertTrue(result)
+
+    @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
+    def test_ainsert_failure(self, mock_raw):
+        from src.apps.tdengine.exceptions import TDengineQueryError
+        mock_raw.side_effect = TDengineQueryError('insert failed')
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        result = _run_async(client.ainsert('INSERT INTO t VALUES (NOW, 1)'))
+        self.assertFalse(result)
+
+    @patch('src.apps.tdengine.client.TDengineClient.aquery', new_callable=AsyncMock)
+    def test_health_check_success(self, mock_aquery):
+        mock_aquery.return_value = [{'server_version()': '3.0'}]
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        result = _run_async(client.health_check())
+        self.assertTrue(result)
+
+    @patch('src.apps.tdengine.client.TDengineClient.aquery', new_callable=AsyncMock)
+    def test_health_check_failure(self, mock_aquery):
+        mock_aquery.side_effect = Exception('connection error')
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        result = _run_async(client.health_check())
+        self.assertFalse(result)
+
+    @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
+    def test_ensure_database(self, mock_raw):
+        mock_raw.return_value = {'code': 0}
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        _run_async(client.ensure_database())
+        self.assertEqual(mock_raw.call_count, 2)
+        first_sql = mock_raw.call_args_list[0][0][0]
+        self.assertIn('CREATE DATABASE', first_sql)
+
+    @patch('src.apps.tdengine.client.TDengineClient.ensure_database', new_callable=AsyncMock)
+    @patch('src.apps.tdengine.schema.ensure_stables', new_callable=AsyncMock)
+    def test_ensure_initialized(self, mock_stables, mock_db):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        client._initialized = False
+        _run_async(client.ensure_initialized())
+        self.assertTrue(client._initialized)
+        mock_db.assert_called_once()
+
+    @patch('src.apps.tdengine.client.TDengineClient.ensure_database', new_callable=AsyncMock)
+    def test_ensure_initialized_already_done(self, mock_db):
+        from src.apps.tdengine.client import TDengineClient
+        client = TDengineClient()
+        client._initialized = True
+        _run_async(client.ensure_initialized())
+        mock_db.assert_not_called()
+
+
+class TDengineSchemaTests(SimpleTestCase):
+    """Tests for schema helpers."""
+
+    def test_subtable_key(self):
+        from src.apps.tdengine.schema import _subtable_key
+        result = _subtable_key('st_node_usage', f'{TD_SUBTABLE_NODE_USAGE}_abc')
+        self.assertEqual(result, f'st_node_usage:{TD_SUBTABLE_NODE_USAGE}_abc')
+
+    def test_get_stable_definition_valid(self):
+        from src.apps.tdengine.schema import get_stable_definition
+        defn = get_stable_definition('st_node_usage')
+        self.assertIsNotNone(defn)
+        self.assertIn('sql', defn)
+
+    def test_get_stable_definition_invalid(self):
+        from src.apps.tdengine.schema import get_stable_definition
+        defn = get_stable_definition('nonexistent')
+        self.assertIsNone(defn)
+
+    def test_plugin_metric_schema_quotes_reserved_identifiers(self) -> None:
+        """通用插件指标表必须引用所有 TDengine 保留字字段。"""
+        from src.apps.tdengine.schema import get_stable_definition
+
+        definition = get_stable_definition('st_plugin_metric')
+
+        self.assertIsNotNone(definition)
+        self.assertIn('`partition` INT', definition['sql'])
+        self.assertIn('`stream` NCHAR(80)', definition['sql'])
+
+    def test_api_call_count_schema_uses_path_tag_per_subtable(self) -> None:
+        from src.apps.tdengine.schema import get_stable_definition
+
+        definition = get_stable_definition('st_api_call_count')
+
+        self.assertIsNotNone(definition)
+        self.assertIn('`count` BIGINT', definition['sql'])
+        self.assertIn('path NCHAR(256)', definition['sql'])
+        self.assertEqual(definition['tag_template'], '(path)')
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_stables(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        mock_client.aquery = AsyncMock(return_value=[{'field': 'device_index'}])
+        from src.apps.tdengine.schema import ensure_stables
+        _run_async(ensure_stables())
+        from src.apps.tdengine.schema import _STABLE_DEFINITIONS
+        self.assertEqual(mock_client.aexecute.call_count, len(_STABLE_DEFINITIONS))
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_stables_adds_accelerator_device_index_to_existing_schema(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        mock_client.aquery = AsyncMock(return_value=[{'field': 'ts'}, {'field': 'usage'}])
+        from src.apps.tdengine.schema import ensure_stables, _STABLE_DEFINITIONS
+
+        _run_async(ensure_stables())
+
+        self.assertEqual(mock_client.aexecute.call_count, len(_STABLE_DEFINITIONS) + 1)
+        self.assertEqual(
+            mock_client.aexecute.call_args.args[0],
+            'ALTER STABLE st_node_accelerator ADD COLUMN device_index INT',
+        )
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_node_subtables(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        from src.apps.tdengine.schema import ensure_node_subtables
+        _run_async(ensure_node_subtables(TEST_NODE_UUID))
+        sql = mock_client.aexecute.call_args[0][0]
+        self.assertIn('CREATE TABLE IF NOT EXISTS', sql)
+        self.assertIn(f'{TD_SUBTABLE_NODE_USAGE}_{TEST_NODE_SAFE}', sql)
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_cpu_core_subtable(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        from src.apps.tdengine.schema import ensure_cpu_core_subtable
+        _run_async(ensure_cpu_core_subtable(TEST_NODE_UUID, 2))
+        sql = mock_client.aexecute.call_args[0][0]
+        self.assertIn(f'd_node_cpu_core_{TEST_NODE_SAFE}_2', sql)
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_network_subtable(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        from src.apps.tdengine.schema import ensure_network_subtable
+        _run_async(ensure_network_subtable(TEST_NODE_UUID, 'eth0'))
+        sql = mock_client.aexecute.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_eth0', sql)
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_network_subtable_all_port_matches_query_name(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        from src.apps.tdengine.schema import ensure_network_subtable, network_subtable_name
+        _run_async(ensure_network_subtable(TEST_NODE_UUID, '_all'))
+        sql = mock_client.aexecute.call_args[0][0]
+        expected = f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_all'
+        self.assertEqual(network_subtable_name(TEST_NODE_UUID, '_all'), expected)
+        self.assertIn(expected, sql)
+        self.assertNotIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}__all', sql)
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_accelerator_subtable(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        from src.apps.tdengine.schema import ensure_accelerator_subtable
+        _run_async(ensure_accelerator_subtable(TEST_NODE_UUID, 'GPU-abc', 'GPU', 'NVIDIA', 'NVIDIA A100'))
+        sql = mock_client.aexecute.call_args[0][0]
+        self.assertIn(f'{TD_SUBTABLE_NODE_ACCELERATOR}_{TEST_NODE_SAFE}_GPU_abc', sql)
+        self.assertIn('st_node_accelerator', sql)
+
+    @patch('src.apps.tdengine.schema.tdengine_client')
+    def test_ensure_subtable_caches(self, mock_client):
+        mock_client.aexecute = AsyncMock(return_value={'code': 0})
+        from src.apps.tdengine.schema import ensure_subtable, _SUBTABLE_CREATED
+        _SUBTABLE_CREATED.pop('st_node_usage:d_node_usage_cache_test', None)
+        _run_async(ensure_subtable('st_node_usage', f'{TD_SUBTABLE_NODE_USAGE}_cache_test', "('uuid')"))
+        call_count = mock_client.aexecute.call_count
+        _run_async(ensure_subtable('st_node_usage', f'{TD_SUBTABLE_NODE_USAGE}_cache_test', "('uuid')"))
+        self.assertEqual(mock_client.aexecute.call_count, call_count)
+
+
+class TDengineAcceleratorProcessTests(SimpleTestCase):
+    """按进程加速器采样的写入与查询。"""
+
+    @staticmethod
+    def _sample(**overrides):
+        sample = {
+            'accelerator_id': 'gpu-0',
+            'pid': 4242,
+            'container_id': 'abc123',
+            'process_start_time_ns': 1_700_000_000_000_000_000,
+            'ts': 1_700_000_030_000,
+            'gpu_mem_used_bytes': 2_048,
+            'sm_util_pct': 55.5,
+            'enc_util_pct': 1.0,
+            'dec_util_pct': 2.0,
+            'job_id_hint': 'job-abc',
+        }
+        sample.update(overrides)
+        return sample
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock)
+    def test_write_batch_inserts_all_samples(self, mock_ensure, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+
+        written = _run_async(TDengineQuery.write_accelerator_process_batch(
+            TEST_NODE_UUID, [self._sample(), self._sample(pid=4243)],
+        ))
+
+        self.assertEqual(written, 2)
+        self.assertEqual(mock_ensure.await_count, 2)
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn('INSERT INTO ', sql)
+        self.assertIn('job-abc', sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock)
+    def test_write_batch_skips_missing_process_start_time(self, mock_ensure, mock_client):
+        """缺少 process_start_time_ns 的样本必须跳过，避免 PID 复用误归属。"""
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+
+        broken = self._sample()
+        broken.pop('process_start_time_ns')
+        written = _run_async(TDengineQuery.write_accelerator_process_batch(
+            TEST_NODE_UUID, [broken, self._sample()],
+        ))
+
+        self.assertEqual(written, 1)
+        self.assertEqual(mock_ensure.await_count, 1)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_write_batch_skips_non_dict_and_invalid(self, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+
+        written = _run_async(TDengineQuery.write_accelerator_process_batch(
+            TEST_NODE_UUID,
+            ['not-a-dict', self._sample(pid=0), self._sample(ts=0)],
+        ))
+
+        self.assertEqual(written, 0)
+        mock_client.ainsert.assert_not_called()
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_write_batch_escapes_job_id_hint(self, mock_client):
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+        with patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock):
+            _run_async(TDengineQuery.write_accelerator_process_batch(
+                TEST_NODE_UUID, [self._sample(job_id_hint="job'OR'1'='1")],
+            ))
+
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertIn("job''OR''1''=''1", sql)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    @patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock)
+    def test_write_batch_drops_non_finite_values(self, mock_ensure, mock_client):
+        """NaN/Inf 不得进入 SQL，否则 TDengine 会拒绝整批写入。"""
+        mock_client.ainsert = AsyncMock(return_value=True)
+        from src.apps.tdengine.query import TDengineQuery
+
+        _run_async(TDengineQuery.write_accelerator_process_batch(
+            TEST_NODE_UUID,
+            [self._sample(sm_util_pct=float('nan'), enc_util_pct=float('inf'))],
+        ))
+
+        sql = mock_client.ainsert.call_args[0][0]
+        self.assertNotIn('nan', sql.lower())
+        self.assertNotIn('inf', sql.lower())
+
+    def test_ingest_handler_is_registered(self):
+        """Panel 侧入队的任务类型必须有真实 handler，否则样本永远丢在队列里。"""
+        import src.apps.workers.handlers  # noqa: F401 — 触发注册
+        from src.apps.workers.task_queue import get_handler
+
+        handler = get_handler('telemetry:ingest_per_process_gpu')
+        self.assertIsNotNone(handler)
+
+    def test_ingest_handler_validates_payload(self):
+        import src.apps.workers.handlers  # noqa: F401
+        from src.apps.workers.task_queue import get_handler
+
+        handler = get_handler('telemetry:ingest_per_process_gpu')
+        with self.assertRaises(ValueError):
+            handler({'node_uuid': '', 'samples': []})
+        with self.assertRaises(ValueError):
+            handler({'node_uuid': TEST_NODE_UUID, 'samples': []})
+        with self.assertRaises(ValueError):
+            handler({'node_uuid': TEST_NODE_UUID, 'samples': [], 'extra': 1})

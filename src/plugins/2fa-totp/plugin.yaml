@@ -1,0 +1,89 @@
+id: 2fa-totp
+group: auth
+name: TOTP 二次验证
+version: 1.0.0
+author: Tenon
+description: 基于 RFC 6238 的 TOTP 二次验证适配器，提供原 OTP 令牌绑定、校验和解绑能力。
+api_version: 2
+sdk_version: "^3.0"
+bootstrap_auth_adapter: true
+icon:
+  type: mdi
+  value: mdi-key-variant
+  background: "#2196F3"
+i18n:
+  zh-hans:
+    name: TOTP 二次验证
+    description: 基于 RFC 6238 的 TOTP 二次验证适配器，提供原 OTP 令牌绑定、校验和解绑能力。
+  en:
+    name: TOTP Two-Factor
+    description: RFC 6238 TOTP adapter for two-factor authentication.
+
+permissions:
+  - permission: plugin.hook
+    purpose: { zh-CN: 声明 TOTP 用户状态、绑定、校验和解绑 Hook, en: Declare TOTP user state, bind, verify, and unbind hooks }
+    effect: { zh-CN: 系统二次验证核心会调用本插件完成 TOTP 操作, en: System Two-Factor Core calls this plugin to perform TOTP operations }
+  - permission: setting.define
+    purpose: { zh-CN: 注册 TOTP 适配器配置项, en: Register TOTP adapter settings }
+    effect: { zh-CN: 管理员可配置 TOTP 启用状态和校验窗口, en: Admins can configure TOTP enablement and verification window }
+  - permission: setting.read
+    purpose: { zh-CN: 读取 TOTP 适配器配置项, en: Read TOTP adapter settings }
+    effect: { zh-CN: 插件会按配置决定是否启用及允许的时间窗口, en: The plugin decides enablement and time window according to settings }
+  - permission: package.import
+    purpose: { zh-CN: 导入 pyotp 第三方库, en: Import pyotp third-party library }
+    effect: { zh-CN: 从插件虚拟环境导入已声明的 pyotp 依赖, en: Import declared pyotp dependency from plugin venv }
+
+database_models:
+  - name: UserTotpBinding
+    table: bindings
+    fields:
+      user_id: { type: int, index: true }
+      secret: { type: str, max_length: 64 }
+      confirmed: { type: bool, default: false, index: true }
+      version: { type: int, default: 1 }
+      idempotency_key: { type: str, max_length: 64 }
+      created_at: { type: datetime, auto_now_add: true }
+    indexes:
+      - fields: [user_id, confirmed]
+        name: twofa_totp_user_confirmed_idx
+    unique_together:
+      - [user_id, idempotency_key]
+    access:
+      operations: [get, list, create, update, delete]
+      readable_fields: [id, user_id, secret, confirmed, version]
+      writable_fields: [secret, confirmed]
+      filters:
+        confirmed: [eq]
+      ordering: []
+      max_page_size: 10
+      scope: { kind: user, user_field: user_id }
+      concurrency: { version_field: version, idempotency_field: idempotency_key }
+    relations: []
+
+settings:
+  - key: enabled
+    label: 启用 TOTP 二次验证
+    description: ''
+    type: bool
+    default: true
+    ui:
+      component: switch
+      order: 10
+  - key: valid_window
+    label: 校验时间窗口
+    description: 允许的前后时间偏移窗口（0–2）
+    type: int
+    default: 1
+    verify: "[0-2]"
+    use_verify: true
+    ui:
+      component: number
+      order: 20
+  - key: expose_secret
+    label: 暴露明文密钥
+    description: 仅用于不支持扫码的客户端，默认关闭
+    type: bool
+    default: false
+    ui:
+      component: switch
+      order: 90

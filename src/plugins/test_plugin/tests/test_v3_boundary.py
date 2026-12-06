@@ -1,0 +1,55 @@
+import importlib.util
+from pathlib import Path
+
+import yaml
+
+from src.plugin_sdk.runtime import bind_context
+from src.plugin_sdk.testing import FakeHost
+
+
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
+
+
+def _backend_module():
+    spec = importlib.util.spec_from_file_location("test_plugin_v3_backend", PLUGIN_DIR / "backend" / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def _host():
+    return FakeHost(plugin_id="test_plugin").with_user(9, "tester", email="tester@example.test").declare_model(
+        "TestResult",
+        fields={"id": "int", "owner_user_id": "int", "result_key": "str", "value": "json", "version": "int"},
+        operations=("get", "list", "create", "update", "delete"),
+        readable_fields=("id", "owner_user_id", "result_key", "value", "version"),
+        writable_fields=("result_key", "value"), filters={"result_key": ("eq",)}, ordering=("id",), scope="user", user_field="owner_user_id",
+    ).declare_cache_namespace(
+        "test_state", operations=("get", "set", "delete"), key_fields=(("item_id", "str"),),
+        default_ttl_seconds=60, max_ttl_seconds=300, max_value_bytes=8192, recovery="rerun_cache_test",
+    )
+
+
+def test_test_plugin_uses_v3_repository_user_client_and_cache_namespace():
+    manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"))
+    source = (PLUGIN_DIR / "backend" / "__init__.py").read_text(encoding="utf-8")
+    assert manifest["api_version"] == 2
+    assert manifest["sdk_version"] == "^3.0"
+    assert "database_access" not in manifest
+    assert "cache_keys" not in manifest
+    assert "PluginService" not in source
+    assert "context.models" not in source
+    assert "cache_set(" not in source
+
+    module = _backend_module()
+    host = _host()
+    context = host.context()
+    with bind_context(context):
+        stored = module.api_test_data(context, host.request(method="POST", data={"action": "set_result", "key": "sdk", "value": {"ok": True}}))
+        read = module.api_test_data(context, host.request(method="POST", data={"action": "get_result", "key": "sdk"}))
+        cache = module.api_test_sandbox(context, host.request(method="POST", data={"test": "cache_test"}))
+
+    assert stored["status"] == 1
+    assert read["data"] == {"sdk": {"ok": True}}
+    assert cache["data"]["status"] == "pass"

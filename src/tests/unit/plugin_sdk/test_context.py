@@ -1,0 +1,1300 @@
+import asyncio
+import os
+import secrets
+import sys
+from pathlib import Path
+import pytest
+from types import SimpleNamespace
+
+import src.plugin_sdk as public_sdk
+from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway, SdkPluginAdapter, build_sdk_plugin_class
+from src.apps.plugin.core.registry import PluginRegistry
+from src.plugin_sdk import EventSubscription, Log, PluginEvent, PluginService
+from src.plugin_sdk.context import PluginContext
+from src.plugin_sdk.runtime import bind_context, bind_plugin, get_context, get_plugin
+from src.plugin_sdk.response import api_success
+
+
+class RecordingGateway:
+    def __init__(self):
+        self.calls = []
+        self.storage_root = ""
+        self.presigned_get_url = "https://example.invalid/object"
+        # 与真实网关契约一致：SdkPluginContext 直接读取该属性。
+        self.plugin_dir = ""
+
+    def call(self, operation, *args, **kwargs):
+        self.calls.append((operation, args, kwargs))
+        if operation == "storage.ensure_dir":
+            root = self.storage_root
+            if not root:
+                return str(Path.cwd() / ".plugin-tmp")
+            path = Path(root) / str(args[0] or "")
+            path.mkdir(parents=True, exist_ok=True)
+            return str(path)
+        if operation == "object_storage.presigned_get":
+            return self.presigned_get_url
+        if operation == "object_storage.write":
+            return SimpleNamespace(
+                key=str(args[0]),
+                size_bytes=len(args[1]) if len(args) > 1 else 0,
+                content_type=kwargs.get("content_type", ""),
+            )
+        return {"operation": operation, "args": args, "kwargs": kwargs}
+
+    async def call_async(self, operation, *args, **kwargs):
+        self.calls.append((operation, args, kwargs))
+        return {"operation": operation, "args": args, "kwargs": kwargs}
+
+
+class PermissionGateway(RecordingGateway):
+    def __init__(self, permissions):
+        super().__init__()
+        self.permissions = set(permissions)
+
+    def has_permission(self, permission):
+        return permission in self.permissions
+
+
+def _host_plugin_context(plugin_id: str, *, permissions: tuple[str, ...] = ()):
+    from src.apps.plugin.base import PluginContext as HostPluginContext
+    from src.apps.plugin.core.event_bus import EventBus
+
+    return HostPluginContext(
+        plugin_id=plugin_id,
+        event_bus=EventBus(),
+        registry=PluginRegistry(),
+        permissions=list(permissions),
+        plugin_dir=f"/tmp/{plugin_id}",
+    )
+
+
+class RecordingLog:
+    def __init__(self):
+        self.calls = []
+
+    def exception(self, message, **fields):
+        self.calls.append(("exception", message, fields))
+
+
+def test_log_exception_uses_bound_context_logger():
+    ctx = type("ContextWithLog", (), {"log": RecordingLog()})()
+
+    with bind_context(ctx):
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError:
+            Log.exception("插件异常", code="E_TEST")
+
+    assert ctx.log.calls == [("exception", "插件异常", {"code": "E_TEST"})]
+
+
+def test_runtime_bind_plugin_exposes_current_plugin_only_during_call():
+    plugin = SimpleNamespace(plugin_id="sample")
+
+    with bind_plugin(plugin):
+        assert get_plugin("sample") is plugin
+        with pytest.raises(RuntimeError):
+            get_plugin("other")
+
+    with pytest.raises(RuntimeError):
+        get_plugin()
+
+
+def test_runtime_get_plugin_unwraps_bound_plugin_service_adapter():
+    service = PluginService('sample')
+    adapter = SimpleNamespace(plugin_id='sample', sdk_service=service)
+
+    with bind_plugin(adapter):
+        assert get_plugin('sample') is service
+
+
+def test_plugins_delegated_call_keeps_reference_and_purpose_out_of_payload():
+    gateway = RecordingGateway()
+    ctx = PluginContext("scheduler", gateway)
+
+    result = ctx.plugins.call_api_delegated(
+        "runner",
+        "dispatch.v3",
+        "opaque-reference",
+        "dispatch-purpose:abc",
+        {"dispatch_id": "abc"},
+    )
+
+    assert result["operation"] == "plugins.call_api_delegated"
+    assert gateway.calls[-1] == (
+        "plugins.call_api_delegated",
+        (
+            "runner",
+            "dispatch.v3",
+            "opaque-reference",
+            "dispatch-purpose:abc",
+            {"dispatch_id": "abc"},
+        ),
+        {},
+    )
+
+
+def test_public_get_plugin_unwraps_registered_plugin_service_adapter(monkeypatch):
+    service = PluginService('sample')
+    adapter = SimpleNamespace(plugin_id='sample', sdk_service=service)
+    monkeypatch.setattr(PluginRegistry, 'get_plugin', lambda self, plugin_id: adapter)
+
+    assert public_sdk.get_plugin('sample') is service
+
+
+def test_legacy_transaction_module_is_absent():
+    import importlib
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("src.plugin_sdk.database.transaction")
+
+
+def test_plugin_service_uses_declared_cache_facade():
+    from src.plugin_sdk.cache_namespace import CacheKey
+    from src.plugin_sdk.testing import FakeHost
+
+    plugin = PluginService("sample")
+    host = FakeHost(plugin_id="sample").declare_cache_namespace(
+        "state",
+        operations=("get", "set", "add"),
+        key_fields=(("name", "str"),),
+        default_ttl_seconds=60,
+        max_ttl_seconds=300,
+        max_value_bytes=1024,
+        recovery="rebuild_from_source",
+    )
+    plugin.set_context(host.context())
+    namespace = plugin.context.cache.namespace("state")
+    key = CacheKey({"name": "k"})
+
+    assert namespace.get(key=key) is None
+    assert namespace.add(key=key, value="v", ttl_seconds=30) is True
+    assert namespace.add(key=key, value="v2", ttl_seconds=30) is False
+    namespace.set(key=key, value="v3", ttl_seconds=60)
+    assert namespace.get(key=key) == "v3"
+
+
+def test_plugin_service_package_port_delegates_to_declared_host_gateway(tmp_path):
+    plugin = PluginService("sample")
+    gateway = PermissionGateway(["package.install"])
+    plugin.set_context(PluginContext("sample", gateway))
+
+    result = plugin.host_build_pip_wheelhouse(
+        requirements_path=str(tmp_path / "requirements.txt"),
+        wheel_dir=str(tmp_path / "wheels"),
+        python_version=f"{sys.version_info.major}.{sys.version_info.minor}",
+        timeout_seconds=60,
+    )
+
+    assert result["operation"] == "packages.build_wheelhouse"
+    assert gateway.calls[-1][0] == "packages.build_wheelhouse"
+
+
+def test_plugin_service_package_port_requires_declared_permission():
+    plugin = PluginService("sample")
+    plugin.set_context(PluginContext("sample", PermissionGateway([])))
+
+    with pytest.raises(PermissionError):
+        plugin.host_build_pip_wheelhouse(
+            requirements_path="requirements.txt",
+            wheel_dir="wheels",
+            python_version="3.13",
+            timeout_seconds=60,
+        )
+
+
+def test_plugin_service_secret_store_uses_declared_host_gateway():
+    plugin = PluginService("sample")
+    gateway = PermissionGateway(["plugin.secret.write"])
+    plugin.set_context(PluginContext("sample", gateway))
+
+    result = plugin.host_store_secret("project-1", "TOKEN", "secret")
+
+    assert result["operation"] == "secrets.store"
+    assert gateway.calls[-1][0] == "secrets.store"
+
+
+def test_plugin_service_secret_claim_and_compare_delete_use_declared_host_gateway():
+    plugin = PluginService("sample")
+    gateway = PermissionGateway(["plugin.secret.write"])
+    plugin.set_context(PluginContext("sample", gateway))
+
+    claimed = plugin.host_claim_secret(
+        "project-1",
+        "TOKEN",
+        "secret",
+        "claim-1",
+        metadata={"purpose": "test"},
+    )
+    deleted = plugin.host_delete_claimed_secret(
+        "project-1",
+        "TOKEN",
+        "claim-1",
+        "00000000-0000-0000-0000-000000000001",
+        1,
+    )
+
+    assert claimed["operation"] == "secrets.claim"
+    assert deleted["operation"] == "secrets.delete_claim"
+    assert [call[0] for call in gateway.calls] == ["secrets.claim", "secrets.delete_claim"]
+
+
+def test_plugin_service_uses_reserved_system_actor_for_background_audit():
+    plugin = PluginService("sample")
+    gateway = PermissionGateway(["audit.write"])
+    plugin.set_context(PluginContext("sample", gateway))
+
+    assert plugin.host_get_system_audit_user_id() == 1
+    assert gateway.calls == []
+
+
+def test_log_exception_without_context_falls_back_to_host_logger():
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        Log.exception("插件异常")
+
+
+def test_context_plugins_facade_uses_target_plugin_id_argument():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    result = ctx.plugins.call_api("target-plugin", "register", plugin_id="runner-1")
+
+    assert result["operation"] == "plugins.call_api"
+    assert gateway.calls == [
+        ("plugins.call_api", ("target-plugin", "register"), {"plugin_id": "runner-1"})
+    ]
+
+
+def test_context_help_facade_uses_final_user_context():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    result = ctx.help.search(7, "如何使用训练任务", language="zh-CN", limit=3)
+
+    assert result["operation"] == "help.search"
+    assert gateway.calls == [
+        ("help.search", (7, "如何使用训练任务"), {
+            "language": "zh-CN",
+            "limit": 3,
+        }),
+    ]
+
+
+def test_context_events_facade_exposes_subscribe_and_unsubscribe():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    subscription = ctx.events.subscribe("sample.task.finished")
+    ctx.events.unsubscribe("sample.task.finished")
+
+    assert isinstance(subscription, EventSubscription)
+    assert subscription.event_name == "sample.task.finished"
+    assert gateway.calls == [
+        ("events.subscribe", ("sample.task.finished", None), {}),
+        ("events.unsubscribe", ("sample.task.finished",), {}),
+    ]
+
+
+def test_context_temp_storage_creates_and_cleans_directory(tmp_path):
+    gateway = RecordingGateway()
+    gateway.storage_root = str(tmp_path / "plugin-data")
+    ctx = PluginContext("sample", gateway)
+
+    with ctx.temp_storage.tempdir(prefix="demo-") as tmpdir:
+        path = Path(tmpdir)
+        assert path.is_dir()
+        assert path.name.startswith("demo-")
+        assert str(path).startswith(str(tmp_path / "plugin-data" / ".plugin-tmp"))
+
+    assert not Path(tmpdir).exists()
+    assert gateway.calls[0] == ("storage.ensure_dir", (".plugin-tmp",), {})
+
+
+def test_context_object_storage_upload_file_uses_host_write(tmp_path):
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+    source = tmp_path / "payload.txt"
+    source.write_text("hello", encoding="utf-8")
+
+    result = ctx.object_storage.upload_file(str(source), "datasets/demo.txt", content_type="text/plain")
+
+    assert result.key == "datasets/demo.txt"
+    assert result.content_type == "text/plain"
+    assert gateway.calls == [
+        ("object_storage.write", ("datasets/demo.txt", b"hello"), {"content_type": "text/plain"}),
+    ]
+
+
+def test_context_object_storage_read_forwards_max_bytes():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    ctx.object_storage.read("datasets/demo.txt", max_bytes=4096)
+
+    assert gateway.calls == [
+        ("object_storage.read", ("datasets/demo.txt", "rb"), {"max_bytes": 4096}),
+    ]
+
+
+def test_context_object_storage_download_to_tempfile_uses_workspace(tmp_path, monkeypatch):
+    gateway = RecordingGateway()
+    gateway.storage_root = str(tmp_path / "plugin-data")
+    gateway.presigned_get_url = "https://example.invalid/download/demo.txt"
+    ctx = PluginContext("sample", gateway)
+
+    class _FakeResponse:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+            self._consumed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self, size=-1):
+            if self._consumed:
+                return b""
+            self._consumed = True
+            return self._payload
+
+    def fake_urlopen(req, timeout=0):
+        return _FakeResponse(b"downloaded-bytes")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    temp_path = ctx.object_storage.download_to_tempfile("datasets/demo.txt", suffix=".txt")
+    try:
+        assert Path(temp_path).read_bytes() == b"downloaded-bytes"
+        assert temp_path.startswith(str(tmp_path / "plugin-data" / ".plugin-tmp"))
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+    assert gateway.calls[0] == ("storage.ensure_dir", (".plugin-tmp",), {})
+    # 下载必须取绝对地址：对象存储降级为本地后端时签发的是 Panel 相对票据
+    # 路径，直接交给 urlopen 会以「unknown url type」失败。
+    assert gateway.calls[1] == (
+        "object_storage.presigned_get",
+        ("datasets/demo.txt",),
+        {"expires_seconds": 900, "absolute": True},
+    )
+
+
+def test_context_events_facade_normalizes_event_objects():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+    received = []
+
+    def handler(event):
+        received.append((type(event), event.name, event.data, event.source_plugin, event.raw))
+
+    ctx.events.subscribe("sample.task.finished", handler)
+    wrapped_handler = gateway.calls[0][1][1]
+
+    asyncio.run(wrapped_handler({
+        "name": "sample.task.finished",
+        "payload": {"job_id": "job-1"},
+        "source_plugin": "sample-plugin",
+        "timestamp": 123.45,
+    }))
+    asyncio.run(wrapped_handler({
+        "payload": {"job_id": "job-2"},
+    }))
+
+    assert received[0][0] is PluginEvent
+    assert received[0][1:] == (
+        "sample.task.finished",
+        {"job_id": "job-1"},
+        "sample-plugin",
+        {
+            "name": "sample.task.finished",
+            "payload": {"job_id": "job-1"},
+            "source_plugin": "sample-plugin",
+            "timestamp": 123.45,
+        },
+    )
+    assert received[1][1:] == (
+        "sample.task.finished",
+        {"job_id": "job-2"},
+        "",
+        {"payload": {"job_id": "job-2"}},
+    )
+
+
+def test_plugin_capability_gateway_exposes_nodes_list_and_usage(monkeypatch):
+    dummy_context = SimpleNamespace(
+        permissions=["node.info"],
+        capability_set=None,
+        has_permission=lambda permission: permission == "node.info",
+    )
+    dummy_plugin = SimpleNamespace(plugin_id="sample", context=dummy_context)
+    gateway = PluginCapabilityGateway(dummy_plugin, {})
+
+    node_summary = SimpleNamespace(uuid="n-1", name="node-1", ip="10.0.0.1", online=True, group_name="g")
+    node_usage = SimpleNamespace(cpu_usage=11, memory_used=22, memory_total=33)
+
+    class _NodeAdapter:
+        def list(self, online_only=False):
+            return [node_summary] if online_only else [node_summary]
+
+        def get(self, uuid):
+            return {"uuid": uuid}
+
+        def get_usage(self, uuid):
+            return node_usage
+
+    monkeypatch.setattr("src.apps.plugin.core.port_adapters.NodePortAdapter", _NodeAdapter)
+
+    class _VisibleNodes:
+        """可见节点查询替身：只返回 n-1，避免单元测试触库。"""
+
+        def values_list(self, field, flat=False):
+            """返回可见节点 uuid 集合。"""
+            return ["n-1"]
+
+    monkeypatch.setattr(
+        "src.apps.plugin.core.resource_guard.PluginResourceGuard.filter_visible_nodes",
+        classmethod(lambda cls, *args, **kwargs: _VisibleNodes()),
+    )
+    monkeypatch.setattr(
+        "src.apps.plugin.core.resource_guard.PluginResourceGuard.authorize_node",
+        classmethod(lambda cls, *args, **kwargs: True),
+    )
+
+    assert gateway.call("nodes.list", True) == [node_summary]
+    assert gateway.call("nodes.get", "n-1") == {"uuid": "n-1"}
+    assert gateway.call("nodes.usage", "n-1") == node_usage
+
+
+def test_plugin_capability_gateway_exposes_complete_node_operation_lifecycle(monkeypatch):
+    dummy_context = SimpleNamespace(
+        permissions=["node.command"],
+        has_permission=lambda permission: permission == "node.command",
+    )
+    gateway = PluginCapabilityGateway(
+        SimpleNamespace(plugin_id="sample-runner", context=dummy_context),
+        {},
+    )
+    calls = []
+
+    class _HostOpsAdapter:
+        def __init__(self, plugin_id):
+            assert plugin_id == "sample-runner"
+
+        def dispatch_node_file_action(self, *args):
+            calls.append(("file", args))
+            return {"request_id": "file-1"}
+
+        def get_node_operation_result(self, *args):
+            calls.append(("get", args))
+            return {"status": "completed", "result": {"ok": True}}
+
+        def complete_node_operation(self, *args):
+            calls.append(("complete", args))
+            return {"updated": True}
+
+    monkeypatch.setattr(
+        "src.apps.plugin.core.port_adapters.HostOpsPortAdapter",
+        _HostOpsAdapter,
+    )
+    actor = {"user_id": 7}
+
+    assert gateway.call(
+        "ops.dispatch_node_file_action", actor, "node-1", "mkdir", {"path": "/tmp/a"}
+    ) == {"request_id": "file-1"}
+    assert gateway.call("ops.get_node_operation_result", actor, "req-1") == {
+        "status": "completed",
+        "result": {"ok": True},
+    }
+    assert gateway.call(
+        "ops.complete_node_operation", actor, "req-1", "completed", {"ok": True}, ""
+    ) == {"updated": True}
+    assert calls == [
+        ("file", (actor, "node-1", "mkdir", {"path": "/tmp/a"})),
+        ("get", (actor, "req-1")),
+        ("complete", (actor, "req-1", "completed", {"ok": True}, "")),
+    ]
+
+
+def test_plugin_capability_gateway_node_operation_result_requires_node_command():
+    dummy_context = SimpleNamespace(
+        permissions=[],
+        has_permission=lambda _permission: False,
+    )
+    gateway = PluginCapabilityGateway(
+        SimpleNamespace(plugin_id="sample-runner", context=dummy_context),
+        {},
+    )
+
+    with pytest.raises(PermissionError, match="node.command"):
+        gateway.call("ops.get_node_operation_result", {"user_id": 7}, "req-1")
+
+
+def test_plugin_capability_gateway_allows_symmetric_event_cleanup():
+    dummy_context = SimpleNamespace(
+        permissions=["event.subscribe"],
+        has_permission=lambda permission: permission == "event.subscribe",
+    )
+    gateway = PluginCapabilityGateway(
+        SimpleNamespace(plugin_id="sample", context=dummy_context),
+        {},
+    )
+
+    assert gateway.call("events.subscribe_once", "sample.finished") == {
+        "event": "sample.finished",
+        "timeout_seconds": 30.0,
+    }
+    assert gateway.call("events.unsubscribe", "sample.finished") == {
+        "event": "sample.finished",
+        "unsubscribed": True,
+    }
+
+
+def test_plugin_capability_gateway_resolves_only_loaded_runner_kind(monkeypatch):
+    dummy_context = SimpleNamespace(
+        permissions=["plugin.api"],
+        has_permission=lambda permission: permission == "plugin.api",
+    )
+    gateway = PluginCapabilityGateway(
+        SimpleNamespace(plugin_id="sample-scheduler", context=dummy_context),
+        {},
+    )
+    docker = SimpleNamespace(KIND="docker")
+    venv_service = SimpleNamespace(KIND="venv")
+    venv = SimpleNamespace(KIND=None, sdk_service=venv_service)
+    monkeypatch.setattr(
+        PluginRegistry,
+        "get_all_plugins",
+        lambda self: {
+            "sample-runner-venv": venv,
+            "sample-runner-docker": docker,
+        },
+    )
+
+    assert gateway.call("runners.resolve", "docker") == "sample-runner-docker"
+    assert gateway.call("runners.resolve", "venv") == "sample-runner-venv"
+    assert gateway.call("runners.resolve", "unknown") is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_plugin_capability_gateway_serializes_secret_reference(monkeypatch):
+    from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
+    from src.apps.plugin.ports.secrets import (
+        SecretClaimReference,
+        SecretCompareDeleteResult,
+        SecretReference,
+    )
+
+    dummy_context = SimpleNamespace(
+        permissions=["plugin.secret.write"],
+        has_permission=lambda permission: permission == "plugin.secret.write",
+    )
+    dummy_plugin = SimpleNamespace(plugin_id="sample", context=dummy_context)
+    gateway = PluginCapabilityGateway(dummy_plugin, {})
+    requests = []
+    audits = []
+    prepared_marker = object()
+
+    class _SecretAdapter:
+        def prepare_write(self, request):
+            return prepared_marker
+
+        def store(self, request, *, prepared_value: object):
+            assert prepared_value is prepared_marker
+            requests.append(request)
+            return SecretReference(
+                plugin_id=request.plugin_id,
+                namespace=request.namespace,
+                key=request.key,
+                secret_ref=f"plugin-secret://{request.plugin_id}/{request.namespace}/{request.key}",
+                key_version=2,
+                masked_value="***ENCRYPTED***",
+                metadata={"purpose": "test"},
+            )
+
+        def claim(self, request, *, prepared_value: object):
+            assert prepared_value is prepared_marker
+            requests.append(request)
+            return SecretClaimReference(
+                reference=SecretReference(
+                    plugin_id=request.plugin_id,
+                    namespace=request.namespace,
+                    key=request.key,
+                    secret_ref=f"plugin-secret://{request.plugin_id}/{request.namespace}/{request.key}",
+                    key_version=2,
+                    masked_value="***ENCRYPTED***",
+                    metadata={"purpose": "test"},
+                ),
+                claim_token=request.claim_token,
+                claim_id="00000000-0000-0000-0000-000000000001",
+                claim_generation=1,
+                created=True,
+            )
+
+        def delete_claim(self, request):
+            requests.append(request)
+            return SecretCompareDeleteResult(deleted=True, replayed=False, stale=False)
+
+    monkeypatch.setattr("src.apps.plugin.core.port_adapters.SecretPortAdapter", _SecretAdapter)
+    monkeypatch.setattr(
+        "src.apps.plugin.core.sdk_adapter._audit_secret_access",
+        lambda *args, **kwargs: audits.append((args, kwargs)),
+    )
+
+    invocation = create_invocation_context(
+        caller_plugin_id="system",
+        target_plugin_id="sample",
+        capability="plugin.route",
+        callable_name="secret-test",
+        actor_user_id=42,
+        request_id="secret-request-1",
+    )
+    with InvocationContextManager(invocation):
+        result = gateway.call("secrets.store", "project-1", "TOKEN", "secret")
+        claimed = gateway.call("secrets.claim", "project-1", "TOKEN", "secret", "claim-1")
+        deleted = gateway.call(
+            "secrets.delete_claim",
+            "project-1",
+            "TOKEN",
+            "claim-1",
+            "00000000-0000-0000-0000-000000000001",
+            1,
+        )
+
+    assert result == {
+        "plugin_id": "sample",
+        "namespace": "project-1",
+        "key": "TOKEN",
+        "secret_ref": "plugin-secret://sample/project-1/TOKEN",
+        "key_version": 2,
+        "masked_value": "***ENCRYPTED***",
+        "metadata": {"purpose": "test"},
+        "expires_at": None,
+        "revoked": False,
+    }
+    assert claimed == {
+        **result,
+        "claim_token": "claim-1",
+        "claim_id": "00000000-0000-0000-0000-000000000001",
+        "claim_generation": 1,
+        "created": True,
+    }
+    assert deleted == {"deleted": True, "replayed": False, "stale": False}
+    assert [request.actor_id for request in requests] == [42, 42, 42]
+    assert [event[1]["actor_id"] for event in audits] == [42, 42, 42]
+    assert [event[1]["result"] for event in audits] == ["stored", "created", "deleted"]
+
+
+@pytest.mark.django_db
+def test_node_port_adapter_reads_node_baseinfo_relation():
+    from src.apps.node_manager.models import Node, Node_BaseInfo
+    from src.apps.plugin.core.port_adapters import NodePortAdapter
+
+    node = Node.objects.create(
+        name=f"node-{secrets.token_hex(4)}",
+        token_hash=secrets.token_hex(16),
+        token_salt=secrets.token_hex(16),
+        description="demo",
+        protocol_version=10,
+        capabilities=["node:heartbeat", "node:exec_shell_single"],
+        safe_flags={"execute_command": True, "load_plugins": True},
+    )
+    Node_BaseInfo.objects.create(
+        node=node,
+        system="Linux",
+        hostname="GPU-Server",
+        memory_total=64 * 1024**3,
+        core_count=16,
+        processor_count=32,
+        online=True,
+    )
+
+    adapter = NodePortAdapter()
+    summaries = adapter.list(online_only=True)
+    detail = adapter.get(str(node.uuid))
+
+    assert summaries and summaries[0].uuid == str(node.uuid)
+    assert summaries[0].online is True
+    assert summaries[0].protocol_version == 10
+    assert summaries[0].capabilities == ("node:heartbeat", "node:exec_shell_single")
+    assert summaries[0].safe_flags == {"execute_command": True, "load_plugins": True}
+    assert detail is not None
+    assert detail.uuid == str(node.uuid)
+    assert detail.os == "Linux"
+    assert detail.cpu_count == 16
+    assert detail.memory_total == 64 * 1024**3
+    assert detail.protocol_version == 10
+    assert detail.capabilities == ("node:heartbeat", "node:exec_shell_single")
+    assert detail.safe_flags == {"execute_command": True, "load_plugins": True}
+
+
+@pytest.mark.django_db
+def test_node_port_adapter_prefers_live_redis_session_over_stale_database_flag() -> None:
+    """跨进程插件查询节点时应以 Redis 在线锁覆盖滞后的数据库状态。"""
+
+    from django.core.cache import cache
+
+    from src.apps.node_manager.models import Node, Node_BaseInfo
+    from src.apps.plugin.core.port_adapters import NodePortAdapter
+    from src.util.cache_keys import CACHE_KEY_NODE_ONLINE
+
+    node = Node.objects.create(
+        name=f"redis-online-{secrets.token_hex(4)}",
+        token_hash=secrets.token_hex(16),
+        token_salt=secrets.token_hex(16),
+        description="redis session wins",
+    )
+    Node_BaseInfo.objects.create(
+        node=node,
+        system="Linux",
+        hostname="GPU-Server",
+        memory_total=64 * 1024**3,
+        core_count=16,
+        processor_count=32,
+        online=False,
+    )
+    online_key = f"{CACHE_KEY_NODE_ONLINE}_{node.uuid}"
+    cache.set(online_key, "channels-node-session", timeout=60)
+
+    try:
+        summaries = NodePortAdapter().list(online_only=True)
+        detail = NodePortAdapter().get(str(node.uuid))
+    finally:
+        cache.delete(online_key)
+
+    assert any(summary.uuid == str(node.uuid) and summary.online for summary in summaries)
+    assert detail is not None
+    assert detail.online is True
+
+
+def test_sdk_adapter_binds_plain_handlers_without_event_normalization():
+    received = []
+
+    class DummyAdapter:
+        def _invoke(self, handler, *args, **kwargs):
+            return handler(*args, **kwargs)
+
+        async def _invoke_async(self, handler, *args, **kwargs):
+            return await handler(*args, **kwargs)
+
+    dummy = DummyAdapter()
+
+    def handler(payload):
+        received.append(payload)
+
+    bound = SdkPluginAdapter.bind_external_handler(dummy, handler)
+
+    sentinel = {"route": "projects/create"}
+    bound(sentinel)
+
+    assert received == [sentinel]
+
+
+def test_sdk_adapter_normalizes_event_handlers():
+    received = []
+
+    class DummyAdapter:
+        def _invoke(self, handler, *args, **kwargs):
+            return handler(*args, **kwargs)
+
+        async def _invoke_async(self, handler, *args, **kwargs):
+            return await handler(*args, **kwargs)
+
+    dummy = DummyAdapter()
+
+    async def handler(event):
+        received.append((type(event), event.name, event.data, event.raw))
+
+    bound = SdkPluginAdapter.bind_event_handler(dummy, handler, default_name="sample.task.finished")
+
+    asyncio.run(bound({
+        "payload": {"job_id": "job-1"},
+    }))
+
+    assert received == [
+        (
+            PluginEvent,
+            "sample.task.finished",
+            {"job_id": "job-1"},
+            {"payload": {"job_id": "job-1"}},
+        )
+    ]
+
+
+def test_sdk_adapter_passes_context_and_normalizes_host_events():
+    from src.apps.plugin.core.event_bus import Event
+    received = []
+    class Adapter:
+        _sdk_context = object()
+        def _invoke(self, handler, *args, **kwargs):
+            return SdkPluginAdapter._invoke(self, handler, *args, **kwargs)
+    adapter = Adapter()
+    def handler(ctx, event):
+        received.append((ctx, event.name, event.data, event.source_plugin))
+    bound = SdkPluginAdapter.bind_event_handler(adapter, handler)
+    asyncio.run(bound(Event("sample.changed", {"id": 7}, "provider-demo")))
+    assert received == [(adapter._sdk_context, "sample.changed", {"id": 7}, "provider-demo")]
+
+
+def test_plugin_service_adapter_normalizes_host_event_handlers():
+    import inspect
+    import threading
+
+    from src.apps.plugin.core.event_bus import Event
+    from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
+
+    received = []
+    caller_thread_id = threading.get_ident()
+
+    class DummyAdapter:
+        def _invoke_bound(self, handler, *args, **kwargs):
+            return handler(*args, **kwargs)
+
+        async def _invoke_async_bound(self, handler, *args, **kwargs):
+            return await handler(*args, **kwargs)
+
+    def handler(event):
+        received.append((event, threading.get_ident()))
+
+    bound = PluginServiceAdapter.bind_event_handler(
+        DummyAdapter(),
+        handler,
+        default_name="node.accelerator_inventory.updated",
+    )
+    host_event = Event(
+        "node.accelerator_inventory.updated",
+        {"node_uuid": "node-1", "accelerators": []},
+        "system",
+    )
+
+    assert inspect.iscoroutinefunction(bound) is False
+    bound(host_event)
+
+    assert len(received) == 1
+    assert received[0][0] == PluginEvent(
+        name="node.accelerator_inventory.updated",
+        data={"node_uuid": "node-1", "accelerators": []},
+        source_plugin="system",
+        timestamp=host_event.timestamp,
+        raw=host_event,
+    )
+    assert received[0][1] == caller_thread_id
+
+
+def test_plugin_service_event_handler_rebinds_target_plugin_over_publisher_context():
+    from types import SimpleNamespace
+
+    from src.apps.plugin.core.event_bus import Event
+    from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
+    from src.plugin_sdk.runtime import bind_plugin, get_plugin
+
+    class DummyAdapter:
+        plugin_id = "target-plugin"
+
+        def _invoke_bound(self, handler, *args, **kwargs):
+            return handler(*args, **kwargs)
+
+    target = DummyAdapter()
+    source = SimpleNamespace(plugin_id="source-plugin")
+    seen = []
+
+    def handler(_event):
+        seen.append(get_plugin("target-plugin").plugin_id)
+
+    bound = PluginServiceAdapter.bind_event_handler(target, handler, default_name="sample.event")
+    with bind_plugin(source):
+        bound(Event("sample.event", {}))
+
+    assert seen == ["target-plugin"]
+
+
+def test_context_events_subscribe_once_without_handler_closes_after_first_event():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    subscription = ctx.events.subscribe_once("sample.task.finished")
+    wrapped_handler = gateway.calls[0][1][1]
+
+    asyncio.run(wrapped_handler({"name": "sample.task.finished", "data": {"job_id": "job-1"}}))
+
+    assert subscription.closed
+    assert gateway.calls[-1] == ("events.unsubscribe", ("sample.task.finished",), {})
+
+
+def test_plugin_service_event_decorator_registers_declared_events():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+        def on_job_settled(self, ctx, event):
+            return {"ctx": ctx.plugin_id, "event": event}
+
+        event_handlers = {"sample.task.finished": on_job_settled}
+
+    plugin = SamplePlugin()
+
+    definition = plugin.sdk_definition()
+
+    assert "sample.task.finished" in definition.events
+    assert definition.get_event_handler("sample.task.finished") is not SamplePlugin.on_job_settled
+
+
+def test_plugin_service_cleanup_stack_runs_once():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    plugin = SamplePlugin()
+    called = []
+
+    plugin.register_cleanup(lambda: called.append("cleanup"))
+    plugin.cleanup()
+    plugin.cleanup()
+
+    assert called == ["cleanup"]
+
+
+def test_plugin_service_subscribe_event_tracks_runtime_event_names():
+    gateway = PermissionGateway(["event.subscribe"])
+    ctx = PluginContext("sample", gateway)
+    received = []
+
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    plugin = SamplePlugin()
+    plugin.set_context(ctx)
+
+    def handler(ctx, event):
+        received.append((ctx.plugin_id, type(event), event.name, event.data))
+
+    subscription = plugin.subscribe_event("sample.task.finished", handler)
+    wrapped_handler = gateway.calls[0][1][1]
+
+    asyncio.run(wrapped_handler({"name": "sample.task.finished", "data": {"job_id": "job-1"}}))
+
+    assert "sample.task.finished" in plugin.event_subscriptions()
+    assert received == [("sample", PluginEvent, "sample.task.finished", {"job_id": "job-1"})]
+    assert isinstance(subscription, EventSubscription)
+
+    subscription.close()
+
+    assert subscription.closed
+    assert "sample.task.finished" not in plugin.event_subscriptions()
+    assert gateway.calls[-1] == ("events.unsubscribe", ("sample.task.finished",), {})
+
+
+def test_plugin_service_subscribe_once_closes_after_first_event():
+    gateway = PermissionGateway(["event.subscribe"])
+    ctx = PluginContext("sample", gateway)
+    received = []
+
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    plugin = SamplePlugin()
+    plugin.set_context(ctx)
+
+    def handler(ctx, event):
+        received.append((ctx.plugin_id, event.data))
+
+    subscription = plugin.subscribe_once("sample.task.finished", handler)
+    wrapped_handler = gateway.calls[0][1][1]
+
+    asyncio.run(wrapped_handler({"name": "sample.task.finished", "data": {"job_id": "job-1"}}))
+
+    assert received == [("sample", {"job_id": "job-1"})]
+    assert subscription.closed
+    assert "sample.task.finished" not in plugin.event_subscriptions()
+    assert gateway.calls[-1] == ("events.unsubscribe", ("sample.task.finished",), {})
+
+
+def test_plugin_service_subscribe_once_uses_declared_event_port():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    gateway = PermissionGateway(["event.subscribe"])
+    plugin = SamplePlugin()
+    plugin.set_context(PluginContext("sample", gateway))
+    received = []
+
+    def handler(ctx, event):
+        received.append((ctx.plugin_id, event.name, event.data))
+
+    subscription = plugin.subscribe_once("sample.task.finished", handler)
+    wrapped_handler = gateway.calls[0][1][1]
+
+    asyncio.run(wrapped_handler({"name": "sample.task.finished", "data": {"job_id": "job-1"}}))
+
+    assert received == [("sample", "sample.task.finished", {"job_id": "job-1"})]
+    assert subscription.closed
+    assert "sample.task.finished" not in plugin.event_subscriptions()
+    assert gateway.calls[-1] == ("events.unsubscribe", ("sample.task.finished",), {})
+
+
+def test_context_exposes_core_facades():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+    gateway.presigned_get_url = "https://example.invalid/artifact.bin"
+
+    assert ctx.settings.get("enabled", True)["operation"] == "settings.get"
+    assert ctx.messages.send({"title": "hello"})["operation"] == "messages.send"
+    assert ctx.object_storage.presigned_get("artifact.bin", expires_seconds=60) == "https://example.invalid/artifact.bin"
+    assert ctx.scheduler.list_jobs()["operation"] == "scheduler.list_jobs"
+    assert ctx.auth.two_factor_state(1)["operation"] == "auth.two_factor_state"
+
+    assert ("settings.get", ("enabled", True), {}) in gateway.calls
+
+
+@pytest.mark.asyncio
+async def test_context_exposes_async_realtime_facade():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    result = await ctx.realtime.send_group("plugin.sample", {"type": "ping"})
+
+    assert result["operation"] == "realtime.send_group"
+    assert gateway.calls == [("realtime.send_group", ("plugin.sample", {"type": "ping"}), {})]
+
+
+def test_bind_context_scopes_current_context():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    with pytest.raises(RuntimeError):
+        get_context()
+
+
+def test_response_helpers_delegate_to_current_context():
+    gateway = RecordingGateway()
+    ctx = PluginContext("sample", gateway)
+
+    with bind_context(ctx):
+        result = api_success(data={"ok": True}, message="created")
+
+    assert result["operation"] == "http.success"
+    assert gateway.calls == [
+        ("http.success", ({"ok": True}, "created"), {"http_status": 200})
+    ]
+
+    with bind_context(ctx):
+        assert get_context() is ctx
+
+    with pytest.raises(RuntimeError):
+        get_context()
+
+
+def test_plugin_service_host_methods_require_sdk_gateway_permissions():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    plugin = SamplePlugin()
+
+    with bind_context(PluginContext("sample", PermissionGateway([]))):
+        with pytest.raises(PermissionError):
+            plugin.host_register_worker_handler("sample.task", lambda payload: payload)
+
+    with bind_context(PluginContext("sample", PermissionGateway(["worker.handler"]))):
+        result = plugin.host_register_worker_handler("sample.task", lambda payload: payload)
+
+    assert result["operation"] == "workers.register_handler"
+
+
+def test_plugin_service_worker_handler_is_unregistered_on_cleanup():
+    """PluginService 清理时必须注销通过宿主注册的 Worker handler。"""
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    gateway = PermissionGateway(["worker.handler"])
+    plugin = SamplePlugin()
+    plugin.set_context(PluginContext("sample", gateway))
+
+    plugin.host_register_worker_handler("sample.task", lambda payload: payload)
+    plugin.cleanup()
+
+    assert [call[0] for call in gateway.calls] == [
+        "workers.register_handler",
+        "workers.unregister_handler",
+    ]
+    assert gateway.calls[-1][1] == ("sample.task",)
+
+
+def test_plugin_service_adapter_unload_runs_registered_cleanup():
+    """宿主卸载 SDK 插件时必须执行 PluginService 的资源清理栈。"""
+    cleanup_calls = []
+
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+        def on_unload(self):
+            cleanup_calls.append("on_unload")
+
+    service = SamplePlugin()
+    service.register_cleanup(lambda: cleanup_calls.append("cleanup"))
+    adapter_class = build_sdk_plugin_class(
+        "sample",
+        SimpleNamespace(plugin=service),
+        {},
+    )
+    adapter = adapter_class()
+    adapter.set_context(_host_plugin_context("sample"))
+
+    adapter.on_unload()
+
+    assert cleanup_calls == ["on_unload", "cleanup"]
+
+
+def test_plugin_service_adapter_injects_scm_facade_into_wrapped_host_context():
+    """SDK 服务通过标准宿主上下文获得中性的 SCM port。"""
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    service = SamplePlugin()
+    adapter_class = build_sdk_plugin_class(
+        "sample",
+        SimpleNamespace(plugin=service),
+        {"permissions": ["scm.provider.register"]},
+    )
+    adapter = adapter_class()
+
+    adapter.set_context(_host_plugin_context("sample", permissions=("scm.provider.register",)))
+
+    assert service.context.scm is adapter._sdk_context.scm
+
+
+def test_plugin_service_adapter_api_v2_binds_the_complete_sdk_context():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    service = SamplePlugin()
+    adapter_class = build_sdk_plugin_class(
+        "sample",
+        SimpleNamespace(plugin=service),
+        {"api_version": 2},
+    )
+    adapter = adapter_class()
+
+    adapter.set_context(_host_plugin_context("sample"))
+
+    assert service.context is adapter._sdk_context
+    assert service.context.data is not None
+    assert service.context.network is not None
+
+
+def test_plugin_service_adapter_api_v2_workers_facade_uses_host_worker_port():
+    from src.apps.workers.task_queue import get_handler, unregister_handler
+
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    service = SamplePlugin()
+    adapter_class = build_sdk_plugin_class(
+        "sample",
+        SimpleNamespace(plugin=service),
+        {"api_version": 2, "permissions": ["worker.handler"]},
+    )
+    adapter = adapter_class()
+    adapter.set_context(_host_plugin_context("sample", permissions=("worker.handler",)))
+    unregister_handler("sample.task")
+
+    try:
+        handler = lambda payload: payload
+        assert service.host_register_worker_handler("sample.task", handler) is handler
+        assert get_handler("sample.task") is not None
+    finally:
+        service.cleanup()
+        unregister_handler("sample.task")
+
+
+def test_plugin_service_raw_redis_client_requires_cache_permission(monkeypatch):
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    def fake_get_redis_client(key=None, *, write=False):
+        return {"key": key, "write": write}
+
+    monkeypatch.setattr("src.util.redis_client.get_redis_client", fake_get_redis_client)
+    plugin = SamplePlugin()
+
+    with bind_context(PluginContext("sample", PermissionGateway(["cache.read"]))):
+        assert plugin.host_get_redis_client(key="sample:") == {"key": "sample:", "write": False}
+        with pytest.raises(PermissionError):
+            plugin.host_get_redis_client(key="sample:", write=True)
+
+    with bind_context(PluginContext("sample", PermissionGateway(["cache.write"]))):
+        assert plugin.host_get_redis_client(key="sample:", write=True) == {"key": "sample:", "write": True}
+
+
+def test_plugin_service_high_risk_host_ops_require_permissions():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    plugin = SamplePlugin()
+
+    with bind_context(PluginContext("sample", PermissionGateway([]))):
+        with pytest.raises(PermissionError):
+            plugin.host_execute_command_on_node("node-1", "uptime")
+        with pytest.raises(PermissionError):
+            plugin.host_request_node_artifact_upload({}, "node-1", "/tmp/a.log", "logs/a.log")
+
+    with bind_context(PluginContext("sample", PermissionGateway(["command.execute_node", "plugin.artifact.upload"]))):
+        command_result = plugin.host_execute_command_on_node("node-1", "uptime")
+        upload_result = plugin.host_request_node_artifact_upload({}, "node-1", "/tmp/a.log", "logs/a.log")
+
+    assert command_result["operation"] == "command.execute_on_node"
+    assert upload_result["operation"] == "artifacts.request_upload"
+
+
+def test_sdk_adapter_api_v2_keeps_declared_data_client_separate_from_v1_models():
+    class SamplePlugin(PluginService):
+        plugin_id = "sample"
+
+    module = SimpleNamespace(plugin=SamplePlugin())
+    adapter_class = build_sdk_plugin_class("sample", module, {"api_version": 2})
+    adapter = adapter_class()
+    adapter.set_context(_host_plugin_context("sample"))
+
+    assert adapter.sdk_service.context is adapter._sdk_context
+    assert adapter.sdk_service.context.data is not None
+
+
+@pytest.mark.parametrize(
+    "plugin_object",
+    [
+        pytest.param(lambda: SimpleNamespace(plugin=_declarative_plugin("sample")), id="declarative"),
+        pytest.param(lambda: SimpleNamespace(plugin=_service_plugin("sample")), id="service"),
+    ],
+)
+def test_sdk_adapter_exposes_injected_plugin_dir(monkeypatch, plugin_object):
+    """两条适配路径都必须把宿主注入的插件根目录暴露给插件代码。
+
+    ``SdkPluginAdapter`` / ``PluginServiceAdapter`` 都不走 ``BasePlugin.__init__``，
+    因此 ``plugin_dir`` 只能由 ``build_sdk_plugin_class`` 注入；缺了它，插件侧
+    读写 ``ctx.plugin_dir`` 或让 ``StoragePortAdapter`` 拼数据目录都会失败。
+    """
+    module = plugin_object()
+    adapter_class = build_sdk_plugin_class("sample", module, {"api_version": 2}, plugin_dir="/srv/plugins/sample")
+    adapter = adapter_class()
+
+    assert adapter.plugin_dir == "/srv/plugins/sample"
+    # 网关与 SDK 上下文都必须转发同一个目录，不能靠调用方兜底成空串。
+    assert adapter._gateway.plugin_dir == "/srv/plugins/sample"
+    assert adapter._sdk_context.plugin_dir == "/srv/plugins/sample"
+
+
+def _declarative_plugin(plugin_id: str):
+    from src.plugin_sdk.definition import Plugin as SdkPluginDefinition
+
+    return SdkPluginDefinition(plugin_id)
+
+
+def _service_plugin(plugin_id: str):
+    class ServicePlugin(PluginService):
+        pass
+
+    service = ServicePlugin()
+    service.plugin_id = plugin_id
+    return service

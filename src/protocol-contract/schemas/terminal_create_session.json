@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "session_id": {"type": "string"},
+    "username": {"type": "string"},
+    "encrypted_password": {"type": "string"},
+    "cols": {"type": "integer", "minimum": 1},
+    "rows": {"type": "integer", "minimum": 1}
+  },
+  "required": ["session_id"]
+}

@@ -1,0 +1,30 @@
+import pytest
+from django.test import RequestFactory
+from apps.screen.api.screen import view_data
+from apps.screen.hooks.api import get_screen_hooks
+
+
+@pytest.mark.django_db
+class TestScreenApi:
+    def test_screen_data_returns_enhanced(self):
+        factory = RequestFactory()
+        request = factory.get('/api/screen/data')
+        response = view_data(request)
+        assert response.status_code == 200
+        data = response.json()
+        assert data['status'] == 1
+        assert 'top' in data['data']
+        assert 'body' in data['data']
+        assert 'time' in data['data']
+        assert 'plugin_panels' in data['data']
+        assert 'plugin_stats' in data['data']
+
+    def test_screen_hooks_returns_config(self):
+        factory = RequestFactory()
+        request = factory.get('/api/screen/hooks')
+        response = get_screen_hooks(request)
+        assert response.status_code == 200
+        data = response.json()
+        assert data['status'] == 1
+        assert 'panels' in data['data']
+        assert 'stats' in data['data']

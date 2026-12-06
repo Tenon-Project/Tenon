@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+
+from src.apps.node_manager.services.node_installer.contracts import InstallPlan, InstallStepResult
+from src.apps.node_manager.services.node_installer.ssh_executor import SshSession
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + str(value or "").replace("'", "''") + "'"
+
+
+def windows_download_command(url: str, destination: str) -> str:
+    return f'powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri {_ps_quote(url)} -OutFile {_ps_quote(destination)}"'
+
+
+def windows_sha256_command(path: str, expected: str) -> str:
+    return (
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command '
+        f'"$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath {_ps_quote(path)}).Hash.ToLower(); '
+        f"if ($actual -ne '{str(expected).lower()}') {{ throw 'sha256 mismatch' }}\""
+    )
+
+
+async def _emit_or_raise(result: InstallStepResult, emit: Callable[[InstallStepResult], Awaitable[None]]) -> None:
+    await emit(result)
+    if not result.success:
+        raise RuntimeError(result.log or result.step)
+
+
+async def install(
+    plan: InstallPlan,
+    session: SshSession,
+    emit: Callable[[InstallStepResult], Awaitable[None]],
+) -> list[InstallStepResult]:
+    results: list[InstallStepResult] = []
+
+    async def _emit(result: InstallStepResult) -> None:
+        results.append(result)
+        await _emit_or_raise(result, emit)
+
+    config_path = f"{plan.install_dir}\\config.toml"
+    script_path = "$env:TEMP\\tenon-node-install.ps1"
+    binary_path = f"{plan.install_dir}\\{plan.binary_name}"
+
+    await _emit(await session.run("prepare_install_dir", f'powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force -Path {_ps_quote(plan.install_dir)} | Out-Null"', timeout=60))
+    await _emit(await session.put_text(config_path, plan.config_toml))
+    if not plan.artifacts.binary or not plan.artifacts.install_script:
+        raise RuntimeError("Windows 安装制品不完整")
+    await _emit(await session.run("download_binary", windows_download_command(plan.artifacts.binary.url, binary_path), timeout=300))
+    await _emit(await session.run("verify_binary", windows_sha256_command(binary_path, plan.artifacts.binary.sha256), timeout=60))
+    await _emit(await session.run("download_install_script", windows_download_command(plan.artifacts.install_script.url, script_path), timeout=120))
+    await _emit(await session.run("run_install_script", f'powershell -NoProfile -ExecutionPolicy Bypass -File "{script_path}" -InstallDir {_ps_quote(plan.install_dir)}', timeout=1200))
+    await _emit(await session.run("check_service", f'powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Service -Name {_ps_quote(plan.service_name)} | Select-Object -ExpandProperty Status"', timeout=30))
+    return results

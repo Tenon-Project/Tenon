@@ -1,0 +1,712 @@
+# 通用全量部署编排（x86_64 / arm64 共用，LoongArch 见 docker-compose.loongarch.yml）。
+# 最小部署（单板/低配服务器）请使用 docker-compose.lite.yml。
+
+services:
+  # 数据库服务
+  postgres:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      POSTGRES_DB: 'sm_sys_data'
+      POSTGRES_USER: 'Tenon'
+      POSTGRES_PASSWORD: 'Tenon'
+    volumes:
+      - Tenon_db:/var/lib/postgresql/data
+    networks:
+      - backend
+      - gitea_storage
+
+  # 缓存
+  redis:
+    image: redis:latest
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    networks:
+      - backend
+
+  # 对象存储
+  rustfs:
+    image: ${RUSTFS_IMAGE:-${RUSTFS_X86_IMAGE:?RUSTFS_IMAGE（兼容旧名 RUSTFS_X86_IMAGE）必须使用不可变的 sha256 digest}}
+    restart: always
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: 'true'
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+    volumes:
+      - Tenon_rustfs:/data
+    networks:
+      - backend
+      - gitea_storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # Gitea 独立 PostgreSQL 数据库/账号初始化，仅执行幂等元数据操作
+  gitea_db_init:
+    image: postgres:15-alpine
+    restart: "no"
+    entrypoint: ["/bin/sh", "/opt/tenon/gitea/init-db.sh"]
+    environment:
+      POSTGRES_HOST: 'postgres'
+      POSTGRES_PORT: '5432'
+      POSTGRES_DB: 'sm_sys_data'
+      POSTGRES_USER: 'Tenon'
+      POSTGRES_PASSWORD: 'Tenon'
+    secrets:
+      - gitea_db_password
+    volumes:
+      - ./src/plugins/scm-gitea/deploy/gitea/init-db.sh:/opt/tenon/gitea/init-db.sh:ro
+    depends_on:
+      - postgres
+    networks:
+      - gitea_storage
+
+  # 为 Gitea 创建独立 bucket、runtime 用户和只写备份用户
+  gitea_minio_init:
+    image: ${RUSTFS_RC_IMAGE:?RUSTFS_RC_IMAGE must use an immutable sha256 digest}
+    restart: "no"
+    entrypoint: ["/bin/sh", "/opt/tenon/gitea/init-minio.sh"]
+    environment:
+      RUSTFS_URL: 'http://rustfs:9000'
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+    secrets:
+      - gitea_minio_access_key
+      - gitea_minio_secret_key
+      - gitea_backup_minio_access_key
+      - gitea_backup_minio_secret_key
+      - gitea_inventory_minio_access_key
+      - gitea_inventory_minio_secret_key
+      - gitea_restore_minio_access_key
+      - gitea_restore_minio_secret_key
+      - gitea_lfs_verify_minio_access_key
+      - gitea_lfs_verify_minio_secret_key
+    volumes:
+      - ./src/plugins/scm-gitea/deploy/gitea/init-minio.sh:/opt/tenon/gitea/init-minio.sh:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/minio-runtime-policy.json:/policies/minio-runtime-policy.json:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/minio-backup-policy.json:/policies/minio-backup-policy.json:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/minio-inventory-policy.json:/policies/minio-inventory-policy.json:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/minio-restore-policy.json:/policies/minio-restore-policy.json:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/minio-lfs-verify-policy.json:/policies/minio-lfs-verify-policy.json:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/rustfs-lifecycle-policy.json:/policies/rustfs-lifecycle-policy.json:ro
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    networks:
+      - gitea_storage
+
+  gitea:
+    image: ${GITEA_IMAGE:-gitea/gitea:1.26.4@sha256:8e25c717b8f748445e15ec46e0390f577cb628101184cb0a150d1dae126c1f39}
+    restart: always
+    entrypoint: ["/usr/local/bin/tenon-gitea-entrypoint"]
+    command: ["/usr/bin/s6-svscan", "/etc/s6"]
+    environment:
+      GITEA_DOMAIN: ${GITEA_DOMAIN:-git.panel.example.com}
+      PANEL_DOMAIN: ${PANEL_DOMAIN:-localhost}
+      GITEA_PUBLIC_URL_STYLE: ${GITEA_PUBLIC_URL_STYLE:-base_path}
+      GITEA_PUBLIC_BASE_PATH: ${GITEA_PUBLIC_BASE_PATH:-/plugins/training}
+      GITEA_ROOT_URL: ${GITEA_ROOT_URL:-}
+      GITEA_SSH_DOMAIN: ${GITEA_SSH_DOMAIN:-git.panel.example.com}
+      GITEA_SSH_PORT: ${GITEA_SSH_PORT:-443}
+      GITEA_MINIO_ENDPOINT: ${GITEA_MINIO_ENDPOINT:-rustfs:9000}
+      GITEA_MINIO_USE_SSL: ${GITEA_MINIO_USE_SSL:-false}
+      GITEA_MINIO_SERVE_DIRECT: ${GITEA_MINIO_SERVE_DIRECT:-false}
+    secrets:
+      - gitea_db_password
+      - gitea_secret_key
+      - gitea_internal_token
+      - gitea_lfs_jwt_secret
+      - gitea_oauth2_jwt_secret
+      - gitea_minio_access_key
+      - gitea_minio_secret_key
+    volumes:
+      - Tenon_gitea:/data
+      - Tenon_gitea_repositories:/data/git/repositories
+      - Tenon_gitea_maintenance:/run/tenon-maintenance:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/entrypoint.sh:/usr/local/bin/tenon-gitea-entrypoint:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/api/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      gitea_db_init:
+        condition: service_completed_successfully
+      gitea_minio_init:
+        condition: service_completed_successfully
+    networks:
+      - gitea_control
+      - gitea_storage
+
+  # 仅通过 `docker compose --profile gitea-operations run --rm gitea_backup`
+  # 执行；调用者必须在运行前隔离写流量并显式确认维护窗口。
+  gitea_backup:
+    profiles: ["gitea-operations"]
+    build:
+      context: .
+      dockerfile: src/plugins/scm-gitea/deploy/gitea/backup.Dockerfile
+      args:
+        RUSTFS_RC_IMAGE: ${RUSTFS_RC_IMAGE:?RUSTFS_RC_IMAGE must use an immutable sha256 digest}
+    image: ${GITEA_BACKUP_RESTORE_IMAGE:-tenon/gitea-backup-restore:local}
+    restart: "no"
+    read_only: true
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=0700
+    entrypoint: ["/bin/sh", "/opt/tenon/gitea/backup.sh"]
+    environment:
+      GITEA_BACKUP_SET_ID: ${GITEA_BACKUP_SET_ID:-}
+      GITEA_MAINTENANCE_LEASE_ID: ${GITEA_MAINTENANCE_LEASE_ID:-}
+      GITEA_DB_HOST: postgres
+      GITEA_DB_PORT: '5432'
+      GITEA_DB_NAME: gitea
+      GITEA_DB_USER: gitea
+      GITEA_RUSTFS_URL: http://rustfs:9000
+    secrets:
+      - gitea_db_password
+      - gitea_backup_minio_access_key
+      - gitea_backup_minio_secret_key
+      - gitea_inventory_minio_access_key
+      - gitea_inventory_minio_secret_key
+    volumes:
+      - Tenon_gitea:/data:ro
+      - Tenon_gitea_repositories:/data/git/repositories:ro
+      - Tenon_gitea_maintenance:/maintenance
+      - ./src/plugins/scm-gitea/deploy/gitea/backup.sh:/opt/tenon/gitea/backup.sh:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/rustfs_inventory.py:/opt/tenon/gitea/rustfs_inventory.py:ro
+    depends_on:
+      gitea_db_init:
+        condition: service_completed_successfully
+      gitea_minio_init:
+        condition: service_completed_successfully
+    networks:
+      - gitea_storage
+
+  # restore 不能接触 writer/runtime 凭据；所有归档校验完成后才写数据库或卷。
+  gitea_restore:
+    profiles: ["gitea-operations"]
+    build:
+      context: .
+      dockerfile: src/plugins/scm-gitea/deploy/gitea/backup.Dockerfile
+      args:
+        RUSTFS_RC_IMAGE: ${RUSTFS_RC_IMAGE:?RUSTFS_RC_IMAGE must use an immutable sha256 digest}
+    image: ${GITEA_BACKUP_RESTORE_IMAGE:-tenon/gitea-backup-restore:local}
+    restart: "no"
+    read_only: true
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+      - FOWNER
+      - CHOWN
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=0700
+    entrypoint: ["/bin/sh", "/opt/tenon/gitea/restore.sh"]
+    environment:
+      GITEA_RESTORE_SET_ID: ${GITEA_RESTORE_SET_ID:-}
+      GITEA_MAINTENANCE_LEASE_ID: ${GITEA_MAINTENANCE_LEASE_ID:-}
+      GITEA_DB_HOST: postgres
+      GITEA_DB_PORT: '5432'
+      GITEA_DB_NAME: gitea
+      GITEA_DB_USER: gitea
+      GITEA_RUSTFS_URL: http://rustfs:9000
+    secrets:
+      - gitea_db_password
+      - gitea_restore_minio_access_key
+      - gitea_restore_minio_secret_key
+      - gitea_inventory_minio_access_key
+      - gitea_inventory_minio_secret_key
+      - gitea_lfs_verify_minio_access_key
+      - gitea_lfs_verify_minio_secret_key
+    volumes:
+      - Tenon_gitea:/data
+      - Tenon_gitea_repositories:/data/git/repositories
+      - Tenon_gitea_maintenance:/maintenance
+      - ./src/plugins/scm-gitea/deploy/gitea/restore.sh:/opt/tenon/gitea/restore.sh:ro
+      - ./src/plugins/scm-gitea/deploy/gitea/rustfs_inventory.py:/opt/tenon/gitea/rustfs_inventory.py:ro
+    depends_on:
+      gitea_db_init:
+        condition: service_completed_successfully
+      gitea_minio_init:
+        condition: service_completed_successfully
+    networks:
+      - gitea_storage
+
+  # 容器镜像仓库，存储后端使用 RustFS
+  registry:
+    image: registry:2
+    restart: always
+    environment:
+      REGISTRY_STORAGE: 's3'
+      REGISTRY_STORAGE_S3_REGION: 'us-east-1'
+      REGISTRY_STORAGE_S3_REGIONENDPOINT: 'http://rustfs:9000'
+      REGISTRY_STORAGE_S3_BUCKET: 'file-distribution'
+      REGISTRY_STORAGE_S3_ACCESSKEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      REGISTRY_STORAGE_S3_SECRETKEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+      REGISTRY_STORAGE_S3_SECURE: 'false'
+      REGISTRY_STORAGE_S3_V4AUTH: 'true'
+      REGISTRY_HTTP_ADDR: ':5000'
+      REGISTRY_STORAGE_DELETE_ENABLED: 'true'
+    depends_on:
+      - rustfs
+    networks:
+      - backend
+
+  # 时序数据库
+  tdengine:
+    image: ${TDENGINE_IMAGE:-${TDENGINE_X86_IMAGE:?TDENGINE_IMAGE（兼容旧名 TDENGINE_X86_IMAGE）必须使用不可变的 sha256 digest}}
+    restart: always
+    environment:
+      TAOS_FQDN: 'tdengine'
+      TAOS_ROOT_PASSWORD: ${TDENGINE_PASSWORD:?TDENGINE_PASSWORD is required}
+    volumes:
+      - Tenon_tdengine:/var/lib/taos
+    networks:
+      - backend
+
+  # 应用服务器
+  django_app:
+    build: &tenon_app_build
+      context: .  # Dockerfile 的上下文路径
+      dockerfile: ${TENON_APP_DOCKERFILE:-Dockerfile}  # 指定要使用的 Dockerfile（arm64 用 Dockerfile.arm64）
+    image: &tenon_app_image ${TENON_APP_IMAGE:-${TENON_X86_APP_IMAGE:-tenon/tenon:x86-local}}
+    restart: always
+    environment: &tenon_app_environment
+      DEBUG: 'False'
+      DJANGO_SETTINGS_MODULE: 'Tenon.settings'
+      ALLOWED_HOSTS: 'localhost,127.0.0.1,panel-internal,${PANEL_DOMAIN:-localhost}'
+      DATABASE_URL: 'postgres://Tenon:Tenon@postgres:5432/sm_sys_data'
+      REDIS_URL: 'redis://redis:6379'
+      S3_ENDPOINT: 'rustfs:9000'
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:?S3_PUBLIC_ENDPOINT is required}
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
+      S3_BUCKET: 'file-distribution'
+      S3_SECURE: 'False'
+      S3_PUBLIC_SECURE: 'True'
+      CONTAINER_REGISTRY_HOST: 'localhost'
+      CONTAINER_REGISTRY_SCHEME: 'http'
+      CONTAINER_REGISTRY_SERVICE_URL: 'http://registry:5000'
+      CONTAINER_REGISTRY_STORAGE_PREFIX: ''
+      GITEA_PUBLIC_BASE_PATH: \${GITEA_PUBLIC_BASE_PATH:-/plugins/training}
+      TDENGINE_URL: 'http://tdengine:6041'
+      TDENGINE_USER: 'root'
+      TDENGINE_PASSWORD: ${TDENGINE_PASSWORD:?TDENGINE_PASSWORD is required}
+      TDENGINE_DB: 'tenon'
+      REMOTE_DESKTOP_GATEWAY_URL: '/remote-desktop'
+      REMOTE_DESKTOP_CLIENT_GATEWAY_URL: '/remote-desktop/ws'
+      REMOTE_DESKTOP_CLIENT_CONNECT_URL: 'http://remote_desktop_gateway:8080/connect'
+      REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
+      PLUGIN_NODE_TCP_RELAY_BIND_HOST: '0.0.0.0'
+      PLUGIN_NODE_TCP_RELAY_PUBLIC_HOST: ${PLUGIN_NODE_TCP_RELAY_PUBLIC_HOST:-}
+      PLUGIN_NODE_TCP_RELAY_PORT_START: ${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}
+      PLUGIN_NODE_TCP_RELAY_PORT_END: ${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}
+      RUNTIME_TICKET_KEY_ID: ${WORKSPACE_RUNTIME_TICKET_KEY_ID:-runtime-key-1}
+      RUNTIME_GATEWAY_CONTROL_URL: http://workspace_runtime_gateway:8080
+      RUNTIME_ALLOWED_AGENT_DIGESTS: ${WORKSPACE_RUNTIME_ALLOWED_AGENT_DIGESTS:-${WORKSPACE_RUNTIME_AGENT_DIGEST:?WORKSPACE_RUNTIME_AGENT_DIGEST is required}}
+      RUNTIME_GATEWAY_SERVER_NAME: ${WORKSPACE_GATEWAY_SERVER_NAME:?WORKSPACE_GATEWAY_SERVER_NAME is required}
+      RUNTIME_GATEWAY_CERTIFICATE_SHA256: ${WORKSPACE_GATEWAY_CERTIFICATE_SHA256:?WORKSPACE_GATEWAY_CERTIFICATE_SHA256 is required}
+      RUNTIME_GATEWAY_CONTROL_PORT: '8443'
+      RUNTIME_GATEWAY_CONTROL_PUBLIC_HOST: ${WORKSPACE_GATEWAY_CONTROL_PUBLIC_HOST:?WORKSPACE_GATEWAY_CONTROL_PUBLIC_HOST is required}
+      WORKSPACE_GATEWAY_WORKSPACE_ORIGIN: ${WORKSPACE_GATEWAY_WORKSPACE_ORIGIN:?WORKSPACE_GATEWAY_WORKSPACE_ORIGIN is required}
+      WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE: ${WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE:-base_path}
+      WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH: ${WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH:-/panel/plugins/training}
+      RUNTIME_PANEL_LOCAL_BOOTSTRAP: ${WORKSPACE_RUNTIME_PANEL_LOCAL_BOOTSTRAP:-false}
+      RUNTIME_PANEL_LOCAL_CA_CERTIFICATE_FILE: /run/secrets/workspace_runtime_ca
+      RUNTIME_PANEL_LOCAL_AGENT_CERTIFICATE_FILE: /run/secrets/workspace_agent_certificate
+      RUNTIME_PANEL_LOCAL_TRUSTED_HOSTS_FILE: /run/secrets/workspace_trusted_hosts
+      RUNTIME_PANEL_LOCAL_IMAGE_CATALOG_FILE: /run/secrets/workspace_runtime_image_catalog
+      RUNTIME_PANEL_HOST_ID: ${WORKSPACE_RUNTIME_PANEL_HOST_ID:?WORKSPACE_RUNTIME_PANEL_HOST_ID is required}
+      RUNTIME_PANEL_HOST_INSTANCE_ID: ${WORKSPACE_RUNTIME_PANEL_HOST_INSTANCE_ID:?WORKSPACE_RUNTIME_PANEL_HOST_INSTANCE_ID is required}
+      RUNTIME_PANEL_ARCHITECTURE: ${WORKSPACE_RUNTIME_PANEL_ARCHITECTURE:-x86_64}
+      RUNTIME_PANEL_AGENT_VERSION: ${WORKSPACE_RUNTIME_AGENT_VERSION:-1.0.0}
+      RUNTIME_PANEL_AGENT_DIGEST: ${WORKSPACE_RUNTIME_AGENT_DIGEST:?WORKSPACE_RUNTIME_AGENT_DIGEST is required}
+      RUNTIME_PANEL_CPU_CAPACITY_MILLICORES: ${WORKSPACE_RUNTIME_PANEL_CPU_CAPACITY_MILLICORES:-4000}
+      RUNTIME_PANEL_MEMORY_CAPACITY_BYTES: ${WORKSPACE_RUNTIME_PANEL_MEMORY_CAPACITY_BYTES:-8589934592}
+      RUNTIME_PANEL_DISK_CAPACITY_BYTES: ${WORKSPACE_RUNTIME_PANEL_DISK_CAPACITY_BYTES:-107374182400}
+      RUNTIME_PANEL_MAX_RUNNING: ${WORKSPACE_RUNTIME_PANEL_MAX_RUNNING:-4}
+      RUNTIME_PANEL_MAX_STARTING: ${WORKSPACE_RUNTIME_PANEL_MAX_STARTING:-2}
+      RUNTIME_CONTROL_SECRET_FILE: /run/secrets/workspace_control_hmac
+      RUNTIME_CA_CERTIFICATE_FILE: /run/secrets/workspace_runtime_ca
+      RUNTIME_CA_PRIVATE_KEY_FILE: /run/secrets/workspace_runtime_ca_private_key
+      RUNTIME_TICKET_PRIVATE_KEY_FILE: /run/secrets/workspace_ticket_private_key
+      RUNTIME_RELEASE_PUBLIC_KEYS_FILE: /run/secrets/workspace_runtime_release_public_keys
+      TRUSTED_INGRESS_SECRET_FILE: /run/secrets/workspace_ingress_proxy_secret
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PIP_INDEX_URL: ${PLUGIN_PIP_INDEX_URL:-https://pypi.org/simple}
+      PIP_EXTRA_INDEX_URL: ${PLUGIN_PIP_EXTRA_INDEX_URL:-}
+    volumes: &tenon_app_volumes
+      - Tenon_app:/app/data
+      - Tenon_app:/app/logs
+      - /etc/localtime:/etc/localtime:ro
+    secrets: &tenon_app_secrets
+      - workspace_control_hmac
+      - workspace_ticket_private_key
+      - workspace_runtime_ca
+      - workspace_runtime_ca_private_key
+      - workspace_runtime_release_public_keys
+      - workspace_agent_certificate
+      - workspace_trusted_hosts
+      - workspace_runtime_image_catalog
+      - workspace_ingress_proxy_secret
+    ports:
+      - "${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}:${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}"
+    links:
+      - redis
+      - postgres
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      rustfs:
+        condition: service_started
+        required: false
+      registry:
+        condition: service_started
+        required: false
+      tdengine:
+        condition: service_started
+        required: false
+      remote_desktop_gateway:
+        condition: service_started
+    # entrypoint 完成迁移和系统状态同步（sync_system_state）后才启动 Daphne。
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); assert response.status == 200"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      backend:
+        aliases:
+          - panel-internal
+      gitea_control: {}
+      workspace_control:
+        aliases:
+          - panel-internal
+
+  # 一次性把 MinIO inventory 身份导入宿主 Secret Port；长运行 Django 不挂载凭据文件。
+  worker:
+    build: *tenon_app_build
+    image: *tenon_app_image
+    restart: always
+    command: ["python", "manage.py", "run_worker"]
+    environment: *tenon_app_environment
+    volumes: *tenon_app_volumes
+    # 宿主机设备直通示例（仅 worker 可启用；按需取消注释并配合 TENON_HOST_DEVICE_AGENT=1）：
+    # devices:
+    #   - /dev/ttyS0:/dev/ttyS0
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
+    #   - /dev/bus/usb:/dev/bus/usb
+    secrets: *tenon_app_secrets
+    depends_on: &tenon_background_dependencies
+      django_app:
+        condition: service_healthy
+      gitea:
+        condition: service_started
+        required: false
+    networks:
+      - backend
+      - gitea_control
+      - workspace_control
+
+  scheduler:
+    build: *tenon_app_build
+    image: *tenon_app_image
+    restart: always
+    command: ["python", "manage.py", "run_scheduler"]
+    environment: *tenon_app_environment
+    volumes: *tenon_app_volumes
+    secrets: *tenon_app_secrets
+    depends_on: *tenon_background_dependencies
+    networks:
+      - backend
+
+  # Workspace 数据面网关；不接触 Docker socket，不经 Django 转发 IDE 字节
+  workspace_runtime_gateway:
+    build:
+      context: .
+      dockerfile: src/plugins/training/training-workspace/python/workspace_runtime_gateway/Dockerfile
+      args:
+        BASE_IMAGE: ${WORKSPACE_RUNTIME_X86_BASE_IMAGE:?WORKSPACE_RUNTIME_X86_BASE_IMAGE is required}
+    restart: always
+    command: ["python", "-m", "workspace_runtime_gateway.main"]
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      WORKSPACE_GATEWAY_PANEL_ORIGIN: ${WORKSPACE_GATEWAY_PANEL_ORIGIN:?WORKSPACE_GATEWAY_PANEL_ORIGIN is required}
+      WORKSPACE_GATEWAY_WORKSPACE_ORIGIN: ${WORKSPACE_GATEWAY_WORKSPACE_ORIGIN:?WORKSPACE_GATEWAY_WORKSPACE_ORIGIN is required}
+      WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE: ${WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE:-base_path}
+      WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH: ${WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH:-/panel/plugins/training}
+      WORKSPACE_GATEWAY_LISTEN_PORT: '8080'
+      WORKSPACE_GATEWAY_CONTROL_PORT: '8443'
+      WORKSPACE_PANEL_RUNTIME_EVENT_URL: http://panel-internal:8000/_internal/runtime/events
+    secrets:
+      - workspace_runtime_ca
+      - workspace_gateway_certificate
+      - workspace_gateway_private_key
+      - workspace_ticket_public_keys
+      - workspace_trusted_hosts
+      - workspace_control_hmac
+    volumes:
+      - Tenon_workspace_gateway:/var/lib/workspace-gateway
+    # Docker Desktop 的 host 网络位于 Linux VM；Panel-local Agent 经
+    # host.docker.internal 到达固定 mTLS 控制端口，不依赖可选的 Nginx。
+    ports:
+      - "8443:8443"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    networks:
+      - workspace_gateway_edge
+      - workspace_control
+      - workspace_runtime_data
+      # 仅承载已做 mTLS 的 Host 控制入口；不连接 Panel backend。
+      # Docker Desktop 不能从全 internal 网络发布端口，Panel-local Agent
+      # 需要通过此入口访问固定的 8443 控制端口。
+      - workspace_control_ingress
+
+  # 仅供显式 Panel-local 单租户开发/小型部署；生产默认使用专用 Host Agent
+  workspace_runtime_agent:
+    profiles: ["workspace-panel-local"]
+    image: ${WORKSPACE_RUNTIME_AGENT_IMAGE:?WORKSPACE_RUNTIME_AGENT_IMAGE must use an immutable sha256 digest}
+    restart: always
+    command: ["python", "-m", "workspace_runtime_agent.main"]
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    environment:
+      WORKSPACE_RUNTIME_SECURITY_MODE: trusted_single_tenant
+      WORKSPACE_GATEWAY_HOST: host.docker.internal
+      WORKSPACE_GATEWAY_CONTROL_PORT: '8443'
+      WORKSPACE_GATEWAY_SERVER_NAME: ${WORKSPACE_GATEWAY_SERVER_NAME:?WORKSPACE_GATEWAY_SERVER_NAME is required}
+      WORKSPACE_GATEWAY_CERTIFICATE_SHA256: ${WORKSPACE_GATEWAY_CERTIFICATE_SHA256:?WORKSPACE_GATEWAY_CERTIFICATE_SHA256 is required}
+      WORKSPACE_RUNTIME_HOST_ID: ${WORKSPACE_RUNTIME_PANEL_HOST_ID:?WORKSPACE_RUNTIME_PANEL_HOST_ID is required}
+      WORKSPACE_RUNTIME_HOST_INSTANCE_ID: ${WORKSPACE_RUNTIME_PANEL_HOST_INSTANCE_ID:?WORKSPACE_RUNTIME_PANEL_HOST_INSTANCE_ID is required}
+      WORKSPACE_RUNTIME_AGENT_DIGEST: ${WORKSPACE_RUNTIME_AGENT_DIGEST:?WORKSPACE_RUNTIME_AGENT_DIGEST is required}
+      WORKSPACE_RUNTIME_AGENT_IMAGE: ${WORKSPACE_RUNTIME_AGENT_IMAGE:?WORKSPACE_RUNTIME_AGENT_IMAGE must use an immutable sha256 digest}
+      WORKSPACE_RUNTIME_UPSTREAM_HOST: ${WORKSPACE_RUNTIME_UPSTREAM_HOST:-127.0.0.1}
+      WORKSPACE_RUNTIME_LOCAL_GIT_HOST_GATEWAY_HOST: ${WORKSPACE_RUNTIME_LOCAL_GIT_HOST_GATEWAY_HOST:-}
+      WORKSPACE_RUNTIME_DATA_ROOT: ${WORKSPACE_RUNTIME_DATA_ROOT_HOST_PATH:?WORKSPACE_RUNTIME_DATA_ROOT_HOST_PATH is required}
+      WORKSPACE_RUNTIME_IPC_VOLUME_NAME: ${WORKSPACE_RUNTIME_IPC_VOLUME_NAME:-tenon_workspace_runtime_ipc}
+      WORKSPACE_RUNTIME_RECOVERY_MAX_BYTES: ${WORKSPACE_RUNTIME_RECOVERY_MAX_BYTES:-107374182400}
+    secrets:
+      - workspace_runtime_ca
+      - workspace_agent_certificate
+      - workspace_agent_private_key
+      - workspace_runtime_image_catalog
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - ${WORKSPACE_RUNTIME_DATA_ROOT_HOST_PATH:?WORKSPACE_RUNTIME_DATA_ROOT_HOST_PATH is required}:${WORKSPACE_RUNTIME_DATA_ROOT_HOST_PATH:?WORKSPACE_RUNTIME_DATA_ROOT_HOST_PATH is required}
+      - Tenon_workspace_runtime_ipc:/run/workspace-runtime-agent/ipc
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+      - /run/workspace-runtime-agent:rw,noexec,nosuid,nodev,size=16m,mode=0700
+    depends_on:
+      - nginx
+    # code-server 仅发布到 Runtime 主机 127.0.0.1；Agent 必须共享宿主
+    # 网络命名空间，反向隧道才能访问该端口且不对外暴露 IDE。
+    network_mode: host
+    pid: host
+    cgroup: host
+
+  # 远程桌面协议转换服务
+  guacd:
+    image: guacamole/guacd:latest
+    restart: always
+    networks:
+      - backend
+
+  # 远程桌面外部流量网关，Django仅负责鉴权
+  remote_desktop_gateway:
+    build:
+      context: deploy/remote_desktop_gateway
+      dockerfile: Dockerfile
+    restart: always
+    environment:
+      DJANGO_VERIFY_URL: 'http://panel-internal:8000/api/nodes/remote-desktop/sessions/verify'
+      REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
+      GUACD_HOST: 'guacd'
+      GUACD_PORT: '4822'
+      RELAY_TCP_ADVERTISE_HOST: 'remote_desktop_gateway'
+    depends_on:
+      - guacd
+    networks:
+      - backend
+
+  # 编译静态资源
+  build_static:
+    build:
+      context: ./web_develop
+      dockerfile: ${WEB_APP_DOCKERFILE:-Dockerfile}  # 前端构建文件（arm64 全量部署需提供 arm64 构建文件）
+    volumes:
+      - Tenon_static:/app/dist
+    command: [ "sh", "-c", "npm install && npm run build" ]
+
+  # 反向代理
+  nginx:
+    image: nginx:latest
+    restart: always
+    entrypoint: ["/bin/sh", "/opt/tenon/nginx/entrypoint.sh"]
+    command: ["nginx", "-g", "daemon off;"]
+    environment:
+      PANEL_DOMAIN: ${PANEL_DOMAIN:-localhost}
+      GITEA_DOMAIN: ${GITEA_DOMAIN:-git.panel.example.com}
+      GITEA_PUBLIC_URL_STYLE: ${GITEA_PUBLIC_URL_STYLE:-base_path}
+      S3_PUBLIC_DOMAIN: ${S3_PUBLIC_DOMAIN:-storage.panel.example.com}
+      GITEA_PUBLIC_BASE_PATH: ${GITEA_PUBLIC_BASE_PATH:-/plugins/training}
+      WORKSPACE_RUNTIME_WORKSPACE_DOMAIN: ${WORKSPACE_RUNTIME_WORKSPACE_DOMAIN:?WORKSPACE_RUNTIME_WORKSPACE_DOMAIN is required}
+      WORKSPACE_RUNTIME_CONTROL_DOMAIN: ${WORKSPACE_GATEWAY_SERVER_NAME:?WORKSPACE_GATEWAY_SERVER_NAME is required}
+      WORKSPACE_GATEWAY_WORKSPACE_ORIGIN: ${WORKSPACE_GATEWAY_WORKSPACE_ORIGIN:?WORKSPACE_GATEWAY_WORKSPACE_ORIGIN is required}
+      WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE: ${WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE:-base_path}
+      WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH: ${WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH:-/panel/plugins/training}
+    secrets:
+      - workspace_ingress_proxy_secret
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/default.conf:/opt/tenon/nginx/default.conf.template:ro
+      - ./deploy/nginx/entrypoint.sh:/opt/tenon/nginx/entrypoint.sh:ro
+      - ${PANEL_TLS_DIRECTORY_HOST_PATH:-./deploy/nginx/tls-empty}:/run/tenon-tls:ro
+      - Tenon_static:/www/static
+    links:
+      - django_app
+      - remote_desktop_gateway
+    ports:
+      - "80:80"
+      - '443:443'
+    depends_on:
+      build_static:
+        condition: service_started
+      django_app:
+        condition: service_started
+      gitea:
+        condition: service_started
+        required: false
+      registry:
+        condition: service_started
+        required: false
+      remote_desktop_gateway:
+        condition: service_started
+      workspace_runtime_gateway:
+        condition: service_started
+    networks:
+      - backend
+      - gitea_control
+      - workspace_gateway_edge
+
+volumes:
+  Tenon_db:
+  Tenon_app:
+  Tenon_static:
+  Tenon_rustfs:
+  Tenon_tdengine:
+  Tenon_gitea:
+  Tenon_gitea_repositories:
+  Tenon_gitea_maintenance:
+  Tenon_workspace_gateway:
+  Tenon_workspace_runtime_ipc:
+    name: ${WORKSPACE_RUNTIME_IPC_VOLUME_NAME:-tenon_workspace_runtime_ipc}
+
+secrets:
+  gitea_db_password:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/db_password
+  gitea_inventory_minio_access_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/inventory_minio_access_key
+  gitea_inventory_minio_secret_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/inventory_minio_secret_key
+  gitea_secret_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/secret_key
+  gitea_internal_token:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/internal_token
+  gitea_lfs_jwt_secret:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/lfs_jwt_secret
+  gitea_oauth2_jwt_secret:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/oauth2_jwt_secret
+  gitea_minio_access_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/minio_access_key
+  gitea_minio_secret_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/minio_secret_key
+  gitea_backup_minio_access_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/backup_minio_access_key
+  gitea_backup_minio_secret_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/backup_minio_secret_key
+  gitea_restore_minio_access_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/restore_minio_access_key
+  gitea_restore_minio_secret_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/restore_minio_secret_key
+  gitea_lfs_verify_minio_access_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/lfs_verify_minio_access_key
+  gitea_lfs_verify_minio_secret_key:
+    file: ${GITEA_SECRETS_DIR:-./data/secrets/gitea}/lfs_verify_minio_secret_key
+  workspace_runtime_ca:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/ca.pem
+  workspace_runtime_ca_private_key:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/ca.key
+  workspace_gateway_certificate:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/gateway.pem
+  workspace_gateway_private_key:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/gateway.key
+  workspace_ticket_public_keys:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/ticket-public-keys.json
+  workspace_ticket_private_key:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/ticket-private-key.pem
+  workspace_runtime_release_public_keys:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/release-public-keys.json
+  workspace_trusted_hosts:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/trusted-hosts.json
+  workspace_agent_certificate:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/agent.pem
+  workspace_agent_private_key:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/agent.key
+  workspace_runtime_image_catalog:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/image-catalog.json
+  workspace_control_hmac:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/control-hmac
+  workspace_ingress_proxy_secret:
+    file: ${WORKSPACE_RUNTIME_SECRETS_DIR:-./data/secrets/workspace-runtime}/ingress-proxy-secret
+
+networks:
+  backend:
+  gitea_control:
+    internal: true
+  gitea_storage:
+    internal: true
+  workspace_gateway_edge:
+    internal: true
+  workspace_control:
+    internal: true
+  workspace_runtime_data:
+    internal: true
+  # 仅供 Gateway 发布 mTLS 控制端口；不得挂载 Panel、存储或 Runtime 数据服务。
+  workspace_control_ingress: {}

@@ -1,0 +1,1913 @@
+mappings:
+  # 内置插件不可删除守卫（双插件根落地，2026-11）
+  - test_id: tests.security.plugin.test_builtin_plugin_immutable
+    surfaces: [plugin, api, file]
+    entrypoints: [src/apps/plugin/core/manager.py]
+    attack_types: [privilege_escalation, validation, rollback]
+    matrix_refs: [plugin_runtime.builtin_plugin_immutable]
+  # MCP Server + API Key 开放面（外部 Agent 接入，2026-11）
+  - test_id: tests.security.test_api_key_security
+    surfaces: [api, authentication, database, audit]
+    entrypoints: [apps/core/api_key/views.py, apps/core/api_key/services/management.py, apps/core/api_key/serializers.py]
+    attack_types: [privilege_escalation, idor, replay, information_disclosure, validation]
+    matrix_refs: [mcp_open_api.credential_management]
+  - test_id: tests.security.test_mcp_oauth_security
+    surfaces: [api, authentication, network, audit]
+    entrypoints: [apps/core/api_key/api/oauth.py, apps/core/api_key/views.py, apps/auth/utils/otpUtils.py]
+    attack_types: [phishing, replay, privilege_escalation, information_disclosure, validation]
+    matrix_refs: [mcp_open_api.oauth_as]
+  - test_id: tests.security.test_mcp_server_security
+    surfaces: [api, network, authentication, audit, worker]
+    entrypoints: [apps/mcp/asgi_router.py, apps/mcp/services/auth.py, apps/mcp/services/executor.py, apps/mcp/tasks.py]
+    attack_types: [privilege_escalation, idor, replay, denial_of_service, information_disclosure, isolation]
+    matrix_refs: [mcp_open_api.transport_and_gating]
+  - test_id: plugins.site_watch.tests.test_probe_security
+    surfaces: [plugin, network, sandbox]
+    entrypoints: [apps/plugin/core/probe_adapter.py, apps/core/probe/executor.py, apps/plugin/ports/probe.py]
+    attack_types: [ssrf, privilege_escalation, validation, information_disclosure]
+    matrix_refs: [plugin_runtime.probe_port_boundary]
+  - test_id: apps.plugin.tests.security.test_definition_sync_cache
+    surfaces: [plugin, database, audit]
+    entrypoints: [apps/plugin/core/definitions.py]
+    attack_types: [rollback, replay, recovery]
+    matrix_refs: [plugin_definitions.transactional_sync]
+  - test_id: tests.security.plugin.test_secret_batch_security
+    surfaces: [plugin, secret, database, audit]
+    entrypoints: [apps/plugin/core/sdk_adapter.py, apps/plugin/ports/secret_batches.py, src/plugin_sdk/context.py]
+    attack_types: [idor, privilege_escalation, validation, information_disclosure, replay, rollback]
+    matrix_refs: [plugin_secrets.atomic_batches]
+  - test_id: tests.security.plugin.test_telemetry_host_runtime_context
+    surfaces: [plugin, telemetry, network, sandbox]
+    entrypoints: [apps/plugin/core/port_adapters.py:TelemetryPortAdapter]
+    attack_types: [privilege_escalation, validation, isolation]
+    matrix_refs: [plugin_telemetry.host_runtime_context]
+  - test_id: tests.security.test_container_context_secrets
+    surfaces: [container, file, deployment]
+    entrypoints: [.dockerignore, Dockerfile, Dockerfile.loongarch]
+    attack_types: [information_disclosure, validation]
+    matrix_refs: [container.build_context_boundary]
+  - test_id: apps.core.runtime_control.tests.test_runtime_control_plane.test_control_plane_renew_retry_within_one_second_advances_wire_expiry
+    surfaces: [runtime, api, database]
+    entrypoints: [apps/core/runtime_control/control_plane.py, apps/core/runtime_control/services.py]
+    attack_types: [replay, recovery, race]
+    matrix_refs: [runtime_control.management_control_lease_renewal]
+  - test_id: tests.security.plugin.test_secret_storage_recovery.test_secret_audit_storage_failure_rolls_back_and_can_retry
+    surfaces: [plugin, worker, secret, database]
+    entrypoints: [apps/plugin/core/sdk_adapter.py, apps/plugin/core/database_errors.py]
+    attack_types: [recovery, rollback, replay, information_disclosure]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+  - test_id: apps/core/approval/tests/test_plugin_review.py
+    surfaces: [plugin, approval, api]
+    entrypoints: [apps/core/approval/review_plugin_services.py, src/plugin_sdk/system/approval_review.py, src/plugin_sdk/services/approval.py]
+    attack_types: [validation, idor, replay, rollback, race, privilege_escalation]
+    matrix_refs: [plugin_approval.bound_final_user_review]
+  - test_id: tests.security.plugin.test_secret_delegation_security
+    surfaces: [plugin, api, secret]
+    entrypoints: [apps/plugin/core/secret_delegation_adapter.py, apps/plugin/core/port_adapters.py, apps/plugin/ports/secret_delegation.py, apps/plugin/ports/secrets.py]
+    attack_types: [validation, idor, replay, rollback, race, privilege_escalation]
+    matrix_refs: [plugin_secret.target_bound_one_time_delegation, plugin_secret.atomic_claim_fencing]
+  - test_id: tests.plugin.ports.test_source_archive_ssh_credentials.test_explicit_loopback_egress_keeps_pinned_dns_and_host_key_checks
+    surfaces: [plugin, worker, network]
+    entrypoints: [apps/plugin/core/source_archive_adapter.py, apps/plugin/core/network_policy.py]
+    attack_types: [ssrf, validation, information_disclosure]
+    matrix_refs: [plugin_source_archive.commit_metadata]
+  - test_id: tests.plugin.ports.test_source_archive_ssh_credentials.test_loopback_archive_does_not_bypass_public_wildcard_port_or_host_policy
+    surfaces: [plugin, worker, network]
+    entrypoints: [apps/plugin/core/source_archive_adapter.py, apps/plugin/core/network_policy.py]
+    attack_types: [ssrf, validation]
+    matrix_refs: [plugin_source_archive.commit_metadata]
+  - test_id: apps/plugin/tests/ports/test_runtime_catalog_port.py
+    surfaces: [plugin, runtime]
+    entrypoints: [apps/plugin/core/sdk_adapter.py]
+    attack_types: [validation, idor, privilege_escalation]
+    matrix_refs: [runtime_control.management_control_lease_renewal]
+  - test_id: tests/security/test_runtime_start_cancel_boundary.py
+    surfaces: [plugin, worker, runtime]
+    entrypoints: [apps/plugin/ports/runtime.py, apps/plugin/core/sdk_adapter.py]
+    attack_types: [validation, idor, privilege_escalation]
+    matrix_refs: [runtime_control.management_control_lease_renewal]
+  - test_id: apps/core/runtime_control/tests/test_runtime_start_cancel.py
+    surfaces: [runtime, worker, audit]
+    entrypoints: [apps/core/runtime_control/control_plane.py, apps/core/runtime_control/models.py]
+    attack_types: [replay, rollback, idor, privilege_escalation]
+    matrix_refs: [runtime_control.management_control_lease_renewal]
+  - test_id: web_develop/tests/security/plugin-presigned-upload.spec.ts
+    surfaces: [plugin, frontend]
+    entrypoints:
+      - web_develop/src/shared/plugin-sdk/presignedUpload.ts
+      - web_develop/src/shared/plugin-sdk/pluginHttpClient.ts
+    attack_types: [idor, validation, information_disclosure, forbidden]
+    matrix_refs: [plugin_ui.presigned_object_upload]
+  - test_id: apps/plugin/tests/security/test_hot_reload_watch_scope.py
+    surfaces: [plugin, frontend]
+    entrypoints: [apps/plugin/core/hot_reload.py]
+    attack_types: [validation, cross_session_leakage]
+    matrix_refs: [plugin_lifecycle.install_upgrade_disable_uninstall]
+  - test_id: web_develop/tests/security/development-proxy-target.spec.ts
+    surfaces: [frontend]
+    entrypoints: [web_develop/scripts/development-proxy-target.mjs]
+    attack_types: [validation, information_disclosure]
+    matrix_refs: [frontend.development_proxy_target]
+  - test_id: web_develop/tests/security/sheet-controls.spec.ts
+    surfaces: [frontend]
+    entrypoints: [web_develop/src/shared/plugin-sdk/sheet-controls.ts]
+    attack_types: [xss, validation]
+    matrix_refs: [plugin_ui.sheet_controls]
+  - test_id: web_develop/tests/unit/sheet-controls.spec.ts
+    surfaces: [frontend]
+    entrypoints: [web_develop/src/shared/plugin-sdk/sheet-controls.ts]
+    attack_types: [validation, cross_session_leakage]
+    matrix_refs: [plugin_ui.sheet_controls]
+  - test_id: web_develop/tests/unit/surfaces.spec.ts
+    surfaces: [frontend]
+    entrypoints: [web_develop/src/styles/surfaces.scss]
+    attack_types: [validation]
+    matrix_refs: [plugin_ui.sheet_controls]
+  - test_id: web_develop/tests/security/dashboard-visible-layout.spec.ts
+    surfaces: [frontend]
+    entrypoints: [web_develop/src/components/dashboard/customizer/DashboardCanvas.vue, web_develop/src/modules/dashboard/visibleLayout.ts]
+    attack_types: [forbidden, validation]
+    matrix_refs: [dashboard.available_module_layout]
+  - test_id: apps/dashboard/tests/security/test_config_data_scope.py
+    surfaces: [api]
+    entrypoints: [apps/dashboard/modules/service.py]
+    attack_types: [idor, information_disclosure]
+    matrix_refs: [dashboard.available_module_layout]
+  - test_id: apps/node_manager/tests/security/test_dashboard_node_scope.py
+    surfaces: [api]
+    entrypoints: [apps/node_manager/dashboard.py]
+    attack_types: [idor, information_disclosure]
+    matrix_refs: [dashboard.available_module_layout]
+  - test_id: web_develop/tests/security/plugin-page-query-lifecycle.spec.ts
+    surfaces: [plugin, frontend]
+    entrypoints:
+      - web_develop/src/views/plugin/PluginPage.vue
+    attack_types: [validation, cross_session_leakage]
+  - test_id: tests.security.plugin.test_realtime_stream_security.TestSubscriptionTicketSecurity.test_ws_ticket_single_use
+    surfaces: [plugin, websocket, api]
+    entrypoints:
+      - apps/plugin/core/realtime_stream_adapter.py:issue_subscription_ticket
+    attack_types: [replay, authentication_bypass]
+    matrix_refs: [plugin_realtime.stream_subscription_ticket]
+  - test_id: tests.security.plugin.test_realtime_stream_security.TestSubscriptionTicketSecurity.test_ws_ticket_path_bound
+    surfaces: [plugin, websocket, api]
+    entrypoints:
+      - apps/plugin/core/realtime_stream_adapter.py:issue_subscription_ticket
+    attack_types: [replay, cross_session_leakage]
+    matrix_refs: [plugin_realtime.stream_subscription_ticket]
+  - test_id: apps.auth.tests.AuthStatusTests.test_status_unauthenticated
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:status
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.AuthStatusTests.test_http_query_token_is_not_accepted
+    surfaces: [api]
+    entrypoints:
+      - apps/user_manager/urls.py:me
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.AuthStatusTests.test_download_ticket_is_one_time
+    surfaces: [api]
+    entrypoints:
+      - apps/user_manager/urls.py:me/avatar
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.AuthLoginTests.test_login_empty_fields
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:login
+    attack_types: [validation]
+
+  - test_id: apps.auth.tests.AuthLoginTests.test_login_disabled_user
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:login
+    attack_types: [forbidden]
+
+  - test_id: apps.auth.tests.AuthLoginTests.test_login_over_device_limit_revokes_oldest_device
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:login
+    attack_types: [forbidden]
+
+  - test_id: apps.auth.tests.AuthRefreshTests.test_refresh_empty_token
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:refresh
+    attack_types: [validation]
+
+  - test_id: apps.auth.tests.AuthRefreshTests.test_refresh_invalid_token
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:refresh
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.AuthLogoutTests.test_logout_revokes_device_refresh_token
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:logout
+      - apps/auth/urls.py:refresh
+    attack_types: [unauthenticated]
+
+  - test_id: apps.user_manager.tests.UserMeTests.test_login_device_list_requires_auth
+    surfaces: [api]
+    entrypoints:
+      - apps/user_manager/urls.py:me/login-devices
+    attack_types: [unauthenticated]
+
+  - test_id: apps.user_manager.tests.UserMeTests.test_login_device_management_rejects_current_device_revoke
+    surfaces: [api]
+    entrypoints:
+      - apps/user_manager/urls.py:me/login-devices/<uuid:session_id>
+    attack_types: [validation]
+
+  - test_id: apps.user_manager.tests.UserMeTests.test_login_device_revoke_is_scoped_to_current_user
+    surfaces: [api]
+    entrypoints:
+      - apps/user_manager/urls.py:me/login-devices/<uuid:session_id>
+    attack_types: [idor]
+
+  - test_id: apps.auth.tests.NodeAuthTests.test_node_login_plaintext_token_is_rejected_even_if_correct
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:node-login
+    attack_types: [validation]
+
+  - test_id: apps.auth.tests.NodeAuthTests.test_node_login_nonexistent_node
+    surfaces: [api]
+    entrypoints:
+      - apps/auth/urls.py:node-login
+    attack_types: [idor]
+
+  - test_id: apps.install.tests.InstallSecurityTests.test_all_write_apis_blocked_when_installed
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:validate/admin
+      - apps/install/urls.py:validate/basic-config
+      - apps/install/urls.py:validate/database
+      - apps/install/urls.py:validate/redis
+      - apps/install/urls.py:validate/security
+      - apps/install/urls.py:validate/external-services
+      - apps/install/urls.py:test-email
+      - apps/install/urls.py:complete
+    attack_types: [forbidden]
+
+  - test_id: apps.install.tests.InstallSecurityTests.test_check_env_blocked_when_installed
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:check-env
+    attack_types: [forbidden]
+
+  - test_id: apps.install.tests.InstallSecurityTests.test_install_prefill_blocked_when_installed
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:initial-data
+    attack_types: [forbidden]
+
+  - test_id: apps.install.tests.InstallSecurityTests.test_xss_in_username
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:validate/admin
+    attack_types: [validation]
+
+  - test_id: apps.install.tests.InstallSecurityTests.test_xss_in_website_name
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:validate/basic-config
+    attack_types: [validation]
+
+  - test_id: apps.install.tests.InstallSecurityTests.test_malformed_json
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:validate/admin
+    attack_types: [csrf_cors_origin]
+
+  - test_id: apps.install.tests.InstallCompleteAPITests.test_complete_malformed_json
+    surfaces: [api]
+    entrypoints:
+      - apps/install/urls.py:complete
+    attack_types: [validation]
+
+  - test_id: apps.permission_manager.tests.PermissionListTests.test_get_all_permissions_no_auth
+    surfaces: [api]
+    entrypoints:
+      - apps/permission_manager/urls.py:list
+    attack_types: [unauthenticated]
+
+  - test_id: apps.permission_manager.tests.PermissionGroupTests.test_delete_non_superuser_cannot_delete_superuser_group
+    surfaces: [api]
+    entrypoints:
+      - apps/permission_manager/urls.py:groups/<int:group_id>
+    attack_types: [forbidden]
+
+  - test_id: apps.permission_manager.tests.PermissionGroupTests.test_delete_group_missing_otp_code
+    surfaces: [api]
+    entrypoints:
+      - apps/permission_manager/urls.py:groups/<int:group_id>
+    attack_types: [validation]
+
+  - test_id: apps.node_manager.tests.DockerPermissionTests.test_docker_write_operation_requires_write_permission
+    surfaces: [api]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/docker/<str:resource>/<str:operation>
+    attack_types: [forbidden]
+
+  - test_id: apps.node_manager.tests.DockerPermissionTests.test_docker_wait_true_dispatches_immediately_without_polling
+    surfaces: [api]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/docker/<str:resource>/<str:operation>
+    attack_types: [validation]
+
+  - test_id: tests.security.test_node_control_performance_payload_security.test_performance_query_rejects_unknown_fields_and_invalid_device
+    surfaces: [websocket]
+    entrypoints:
+      - apps/node_manager/control/performance.py:performance_record:load
+    attack_types: [validation]
+    matrix_refs:
+      - node_control.performance_query_validation
+
+  - test_id: tests.security.test_terminal_consumer_isolation_security.TerminalConsumerIsolationSecurityTests.test_unknown_cross_consumer_event_fails_closed
+    surfaces: [websocket, node]
+    entrypoints:
+      - apps/node_manager/control/terminal_consumer.py:terminal_control.dispatch
+    attack_types: [cross_channel_leakage, fail_closed]
+    matrix_refs:
+      - node_control.terminal_session_isolation
+
+  - test_id: tests.security.test_terminal_stream_session_isolation_security.TerminalStreamSessionIsolationSecurityTests.test_terminal_stream_cannot_emit_output_for_another_session
+    surfaces: [websocket, node]
+    entrypoints:
+      - apps/node_manager/node_client/terminal.py:handle_terminal_output
+    attack_types: [idor, cross_session_leakage]
+    matrix_refs:
+      - node_control.terminal_session_isolation
+
+  - test_id: tests.unit.node_manager.test_terminal_consumer_boundary.TerminalConsumerDispatchBoundaryTests.test_continuous_terminal_input_releases_fire_and_forget_permits
+    surfaces: [websocket, node]
+    entrypoints:
+      - apps/node_manager/control/terminal.py:send_fire_and_forget_to_node
+    attack_types: [availability, resource_exhaustion]
+    matrix_refs:
+      - node_control.terminal_session_isolation
+
+  - test_id: tests.security.test_node_system_operation_security.NodeSystemOperationSecurityTests.test_unknown_system_operation_fields_are_rejected_before_dispatch
+    surfaces: [api, websocket]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/system-operations
+    attack_types: [validation, forbidden]
+    matrix_refs:
+      - node_control.system_operations
+
+  - test_id: apps.node_manager.tests_system_operations.NodeSystemOperationApiTests.test_regular_user_cannot_submit_operation_for_another_users_node
+    surfaces: [api, websocket]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/system-operations
+    attack_types: [idor, forbidden]
+    matrix_refs:
+      - node_control.system_operations
+
+  - test_id: tests.security.test_node_system_maintenance_security.NodeSystemMaintenanceSecurityTests.test_package_injection_is_rejected_before_dispatch
+    surfaces: [api, websocket]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/system-maintenance/operations
+    attack_types: [validation, command_injection]
+    matrix_refs:
+      - node_system_maintenance.signed_package_operations
+
+  - test_id: tests.security.test_node_system_maintenance_security.NodeSystemMaintenanceSecurityTests.test_confirmation_token_is_single_use
+    surfaces: [api, websocket]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/system-maintenance/operations/<str:operation_id>/confirm
+    attack_types: [replay, forbidden]
+    matrix_refs:
+      - node_system_maintenance.high_risk_governance
+
+  - test_id: tests.security.test_cluster_maintenance_security.ClusterMaintenanceSecurityTests.test_cluster_execute_permission_does_not_override_target_node_scope
+    surfaces: [api, worker]
+    entrypoints:
+      - "apps/cluster_maintenance/urls.py:"
+    attack_types: [idor, forbidden]
+    matrix_refs:
+      - node_cluster_maintenance.rolling_orchestration
+
+  - test_id: apps.node_manager.tests_maintenance_mode.NodeMaintenanceModeTests.test_cluster_maintenance_rejects_idempotency_key_reused_with_different_target_or_policy
+    surfaces: [api, worker]
+    entrypoints:
+      - "apps/cluster_maintenance/urls.py:"
+    attack_types: [replay, validation]
+    matrix_refs:
+      - node_cluster_maintenance.rolling_orchestration
+
+  - test_id: apps.node_manager.tests_maintenance_mode.NodeMaintenanceModeTests.test_vulnerability_api_rejects_unknown_fields_and_cross_node_scan_access
+    surfaces: [api, worker]
+    entrypoints:
+      - apps/node_manager/urls.py:<str:node_uuid>/vulnerability-scans
+      - apps/node_manager/urls.py:<str:node_uuid>/vulnerabilities
+    attack_types: [idor, forbidden, validation]
+    matrix_refs:
+      - node_vulnerability.provider_sources_and_findings
+
+  - test_id: tests.security.test_group_task_update_security.GroupTaskUpdateSecurityTests.test_operator_cannot_update_task_owned_by_another_group
+    surfaces: [api]
+    entrypoints:
+      - apps/group/group_task/urls.py:<str:task_uuid>
+    attack_types: [idor, forbidden, validation]
+    matrix_refs:
+      - group_task.detail_update_scope
+
+  - test_id: tests.security.test_group_task_object_scope_security.GroupTaskObjectScopeSecurityTests.test_dependency_writes_reject_foreign_target_and_upstream_atomically
+    surfaces: [api]
+    entrypoints:
+      - "apps/group/group_task/urls.py:"
+    attack_types: [idor, forbidden, validation, race]
+    matrix_refs:
+      - group_task.object_scoped_operations
+
+  - test_id: tests.security.test_playbook_dry_run_security.PlaybookDryRunSecurityTests.test_preview_rejects_cross_group_and_unknown_fields_without_side_effects
+    surfaces: [api]
+    entrypoints:
+      - apps/group/playbook/urls.py:<str:playbook_uuid>/run
+    attack_types: [idor, forbidden, validation]
+    matrix_refs:
+      - playbook.dry_run_preview_scope
+
+  - test_id: tests.security.test_playbook_execution_security.PlaybookExecutionSecurityTests.test_rendered_danger_waits_for_bound_approval_before_dispatch
+    surfaces: [worker, websocket]
+    entrypoints:
+      - apps/group/playbook/tasks.py:execute_playbook_worker
+      - apps/group/playbook/services/playbook_runner.py:_authorize_rendered_command
+    attack_types: [validation, replay, forbidden]
+    matrix_refs:
+      - playbook.execution_scope_and_approval
+
+  - test_id: tests.security.test_playbook_execution_security.PlaybookExecutionSecurityTests.test_run_history_and_detail_hide_foreign_group_variables
+    surfaces: [api]
+    entrypoints:
+      - apps/group/playbook/urls.py:runs/
+      - apps/group/playbook/urls.py:runs/<str:run_uuid>
+    attack_types: [idor, forbidden]
+    matrix_refs:
+      - playbook.execution_scope_and_approval
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_cluster_reader_cannot_list_or_open_an_unscoped_group
+    surfaces: [api]
+    entrypoints:
+      - "apps/group/manager/urls.py:"
+      - apps/group/manager/urls.py:<int:group_id>
+    attack_types: [idor, forbidden]
+    matrix_refs:
+      - group_resource.object_scoped_read
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_group_mutation_rejects_nested_unknown_duplicate_and_invalid_enum_inputs
+    surfaces: [api]
+    entrypoints:
+      - "apps/group/manager/urls.py:"
+      - apps/group/manager/urls.py:<int:group_id>
+    attack_types: [validation, idor]
+    matrix_refs:
+      - group_resource.object_scoped_read
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_federation_write_rejects_unknown_fields_and_cross_group_members
+    surfaces: [api]
+    entrypoints:
+      - apps/group/manager/urls.py:federations
+    attack_types: [idor, forbidden, validation]
+    matrix_refs:
+      - group_federation.scoped_mutation
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_federation_read_hides_a_federation_with_an_unscoped_member
+    surfaces: [api]
+    entrypoints:
+      - apps/group/manager/urls.py:federations
+    attack_types: [idor, forbidden]
+    matrix_refs:
+      - group_federation.scoped_mutation
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_federation_execution_requires_idempotency_and_execute_permission
+    surfaces: [api, worker]
+    entrypoints:
+      - apps/group/manager/urls.py:federations/<str:federation_uuid>/execute
+      - apps/group/manager/urls.py:federations/<str:federation_uuid>/executions/<uuid:task_id>
+    attack_types: [idor, forbidden, validation, replay]
+    matrix_refs:
+      - group_federation.scoped_mutation
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_federation_execution_result_is_bound_to_federation_and_submitter
+    surfaces: [api, worker]
+    entrypoints:
+      - apps/group/manager/urls.py:federations/<str:federation_uuid>/executions/<uuid:task_id>
+    attack_types: [idor, forbidden, replay]
+    matrix_refs:
+      - group_federation.scoped_mutation
+
+  - test_id: tests.security.test_group_workspace_security.GroupWorkspaceSecurityTests.test_command_stream_and_retry_require_command_capabilities
+    surfaces: [api, realtime]
+    entrypoints:
+      - apps/group/commandExecution/urls.py:<str:task_uuid>/stream
+      - apps/group/commandExecution/urls.py:<str:task_uuid>/retry-failed
+    attack_types: [idor, forbidden]
+    matrix_refs:
+      - command_execution.scoped_stream_retry
+
+  - test_id: apps.plugin.tests.BasePluginTest.test_require_file_path_permission_denied
+    surfaces: [api]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/static/<path:file_path>
+    attack_types: [forbidden]
+
+  - test_id: apps.plugin.tests.PluginContextPermissionTests.test_file_path_permission_exact
+    surfaces: [api]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/static/<path:file_path>
+    attack_types: [idor]
+
+  - test_id: apps.plugin.tests.PluginRegistryTests.test_register_node_action_with_signature
+    surfaces: [api]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/node/process/kill
+      - apps/plugin/urls.py:<str:plugin_id>/command/execute
+    attack_types: [validation]
+
+  - test_id: tests.security.test_plugin_security.PluginSecurityTest.test_plugin_config_requires_enabled_database_status
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/config
+      - apps/plugin/urls.py:<str:plugin_id>/static/<path:file_path>
+    attack_types: [forbidden]
+    matrix_refs:
+      - plugin_lifecycle.install_upgrade_disable_uninstall
+
+  - test_id: tests.plugin.ports.test_local_service_port.test_local_service_rejects_oversized_response_while_streaming
+    surfaces: [plugin, process, api]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter
+      - apps/plugin/core/loader.py:PluginLoader.unload_plugin
+    attack_types: [forbidden, validation, resource_exhaustion]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
+  # Plugin developer toolchain v2 security boundaries
+
+  - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_regular_user_cannot_access_devtools_catalog
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:devtools/catalog
+      - apps/plugin/urls.py:devtools/validate
+      - apps/plugin/urls.py:devtools/test
+      - apps/plugin/urls.py:devtools/analyze
+      - apps/plugin/urls.py:devtools/profile
+    attack_types: [forbidden]
+    matrix_refs:
+      - plugin_devtools.catalog_validate_test_analyze_profile
+
+  - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_validate_devtools_creates_recoverable_idempotent_job
+    surfaces: [api, worker, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:devtools/validate
+      - apps/plugin/urls.py:devtools/jobs/<uuid:job_id>
+    attack_types: [nonce_replay, validation]
+    matrix_refs:
+      - plugin_devtools.jobs
+
+  - test_id: tests.plugin.test_sdk_devtools_cli.test_contract_test_validates_api_handler_and_schema_files
+    surfaces: [cli, plugin]
+    entrypoints:
+      - src/plugin_sdk/tools/devtools.py:validate_contracts
+      - src/plugin_sdk/tools/devtools.py:run_test
+    attack_types: [validation]
+    matrix_refs:
+      - plugin_contracts.api_events_hooks_plugin_api
+
+  - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_api_probe_dispatches_through_plugin_route_view
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/devtools/api-probe
+      - apps/plugin/urls.py:<str:plugin_id>/<path:route_path>
+    attack_types: [forbidden, validation]
+    matrix_refs:
+      - plugin_devtools.api_probe
+
+  - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_storage_probe_rejects_unknown_fields_before_service_call
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/devtools/storage-probe
+      - apps/plugin/urls.py:<str:plugin_id>/devtools/stream-probe
+    attack_types: [validation, idor]
+    matrix_refs:
+      - plugin_devtools.stream_storage_probe
+
+  - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_user_preferences_are_scoped_to_current_user
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/user-preferences
+    attack_types: [idor, validation]
+    matrix_refs:
+      - plugin_preferences.user_preferences
+
+  - test_id: tests.plugin.test_devtools_service.test_symbolicate_stacktrace_uses_source_map_index
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/urls.py:<str:plugin_id>/devtools/source-map
+      - apps/plugin/urls.py:<str:plugin_id>/devtools/stacktrace-symbolicate
+    attack_types: [validation, idor]
+    matrix_refs:
+      - plugin_source_map.symbolicate
+
+  - test_id: tests.plugin.test_lifecycle_snapshots.PluginLifecycleSnapshotTests.test_snapshot_artifact_and_lifecycle_are_visible_in_diagnostics
+    surfaces: [api, plugin]
+    entrypoints:
+      - apps/plugin/core/manager.py:_create_install_snapshot
+      - apps/plugin/core/manager.py:_record_lifecycle_run
+      - apps/plugin/urls.py:<str:plugin_id>/devtools/diagnostics
+    attack_types: [validation]
+    matrix_refs:
+      - plugin_lifecycle.install_upgrade_disable_uninstall
+
+  - test_id: tests.plugin.test_sdk_devtools_cli.test_release_sbom_excludes_editor_only_files
+    surfaces: [cli, plugin]
+    entrypoints:
+      - src/plugin_sdk/tools/packager.py:package_plugin
+      - src/plugin_sdk/tools/devtools.py:release_plugin
+    attack_types: [validation]
+    matrix_refs:
+      - plugin_supply_chain.package_signature_sbom
+
+  - test_id: tests.security.test_message_channel_security.MessageChannelSecurityTest.test_regular_user_cannot_change_message_channels
+    surfaces: [api]
+    entrypoints:
+      - apps/setting/urls.py:
+    attack_types: [forbidden]
+
+  - test_id: tests.security.test_message_channel_security.MessageChannelSecurityTest.test_disabled_plugin_channel_not_selectable
+    surfaces: [api]
+    entrypoints:
+      - apps/setting/urls.py:schema
+    attack_types: [forbidden]
+
+  - test_id: tests.security.test_dynamic_group.DynamicGroupSecurityTest.test_regular_user_cannot_edit_group_rule_or_resolve
+    surfaces: [api]
+    entrypoints:
+      - apps/group/manager/urls.py:<int:group_id>/rule
+      - apps/group/manager/urls.py:<int:group_id>/rule/resolve
+    attack_types: [forbidden]
+
+  - test_id: tests.security.test_dynamic_group.DynamicGroupSecurityTest.test_regular_user_cannot_view_resolved_nodes
+    surfaces: [api]
+    entrypoints:
+      - apps/group/manager/urls.py:<int:group_id>/resolved-nodes
+    attack_types: [idor]
+
+  # Agent REST endpoints（宿主 apps/agent/api/，原 agent-core 插件路由已下线）
+
+  - test_id: apps.agent.tests.test_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/sessions.py
+    attack_types: [unauthenticated]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/sessions.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/sessions.py:<str:session_id>
+    attack_types: [idor]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/sessions.py:<str:session_id>
+    attack_types: [idor]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/sessions.py:<str:session_id>/messages
+    attack_types: [idor]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/sessions.py:<str:session_id>/audits
+    attack_types: [forbidden]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/catalog.py
+    attack_types: [unauthenticated]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/catalog.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/providers.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/providers.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/providers.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.security.test_agent_configuration
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/configuration.py
+    attack_types: [unauthenticated]
+    matrix_refs: [agent.configuration_scopes]
+
+  - test_id: apps.agent.tests.security.test_agent_configuration
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/configuration.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.configuration_scopes]
+
+  - test_id: apps.agent.tests.security.test_mcp_execution
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/tools/mcp_bridge.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.mcp_execution]
+
+  - test_id: apps.agent.tests.security.test_mcp_execution
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/tools/mcp_bridge.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.mcp_execution]
+
+  - test_id: apps.agent.tests.test_audit_body
+    surfaces: [api, audit]
+    entrypoints:
+      - apps/agent/api/usage.py
+    attack_types: [forbidden]
+    matrix_refs: [agent.llm_audit]
+
+  # Agent WebSocket（宿主固定路由 /ws/agent/chat/<session_id>）
+
+  - test_id: apps.plugin.tests.PluginLoaderTests.test_plugin_websocket_without_auth_closes_with_4001
+    surfaces: [ws]
+    entrypoints:
+      - Tenon/routing.py:ws/agent/chat/<str:session_id>
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.WebSocketAuthMiddlewareTests.test_missing_websocket_auth_closes_connection
+    surfaces: [ws]
+    entrypoints:
+      - Tenon/routing.py:ws/agent/chat/<str:session_id>
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.WebSocketAuthMiddlewareTests.test_ws_jwt_invalid_token_closes_connection
+    surfaces: [ws]
+    entrypoints:
+      - Tenon/routing.py:ws/agent/chat/<str:session_id>
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.WebSocketAuthMiddlewareTests.test_ws_jwt_expired_token_closes_connection
+    surfaces: [ws]
+    entrypoints:
+      - Tenon/routing.py:ws/agent/chat/<str:session_id>
+    attack_types: [unauthenticated]
+
+  - test_id: apps.auth.tests.WebSocketAuthMiddlewareTests.test_ws_jwt_authorization_header_can_be_reused
+    surfaces: [ws]
+    entrypoints:
+      - Tenon/routing.py:ws/agent/chat/<str:session_id>
+    attack_types: [nonce_replay]
+
+  - test_id: apps.agent.tests.test_websocket
+    surfaces: [ws]
+    entrypoints:
+      - apps/agent/consumer.py:AgentChatConsumer
+    attack_types: [idor]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.test_websocket
+    surfaces: [ws]
+    entrypoints:
+      - apps/agent/consumer.py:AgentChatConsumer
+    attack_types: [forbidden]
+    matrix_refs: [agent.session_management]
+
+  # Agent tools (command execution, file ops, Docker)
+
+  - test_id: apps.agent.tests.test_command_tools
+    surfaces: [tool, node, process]
+    entrypoints:
+      - apps/agent/tools/command.py
+    attack_types: [forbidden, privilege_escalation]
+    matrix_refs: [agent.panel_host_tools]
+
+  - test_id: apps.agent.tests.test_workspace
+    surfaces: [tool, file]
+    entrypoints:
+      - apps/agent/tools/workspace.py
+    attack_types: [forbidden, idor]
+    matrix_refs: [agent.session_workspace_vfs]
+
+  - test_id: apps.agent.tests.test_docker_tools
+    surfaces: [tool, container]
+    entrypoints:
+      - apps/agent/tools/docker.py
+    attack_types: [forbidden, privilege_escalation]
+    matrix_refs: [agent.panel_host_tools]
+
+  - test_id: apps.agent.tests.test_tools
+    surfaces: [tool, node]
+    entrypoints:
+      - apps/agent/agents.py:_make_tool_function
+    attack_types: [idor, privilege_escalation]
+    matrix_refs: [agent.tool_prompt_contract]
+
+  # Approval modes（宿主 apps/agent 四档执行模型，原 agent-core 插件已下线）
+
+  - test_id: apps.agent.tests.test_permission_modes
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/tools/modes.py
+    attack_types: [validation]
+    matrix_refs: [agent.session_permission_policy]
+
+  - test_id: apps.agent.tests.test_permission_modes
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/tools/modes.py
+    attack_types: [validation]
+    matrix_refs: [agent.session_permission_policy]
+
+  - test_id: apps.agent.tests.test_permission_modes
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/tools/modes.py
+    attack_types: [validation]
+    matrix_refs: [agent.session_permission_policy]
+
+  - test_id: apps.agent.tests.test_approval_step_up
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/tools/approval_flow.py
+    attack_types: [forbidden, authentication_bypass]
+    matrix_refs: [agent.session_permission_policy]
+
+  - test_id: apps.agent.tests.test_approvals
+    surfaces: [api, database]
+    entrypoints:
+      - apps/agent/services/approvals.py
+    attack_types: [idor]
+    matrix_refs: [agent.session_permission_policy]
+
+  # Secret handling
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_gateway_no_reclaim_policy_prevents_late_reactivation
+    surfaces: [plugin, api]
+    entrypoints: [src/plugin_sdk/context.py:_SecretsApi.claim, src/plugin_sdk/service.py:PluginService.host_claim_secret, apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway._secrets_claim]
+    attack_types: [replay, race, validation]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_gateway_no_reclaim_policy_rejects_expired_position
+    surfaces: [plugin, api]
+    entrypoints: [apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway._secrets_claim]
+    attack_types: [replay, race]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_gateway_rejects_non_boolean_reclaim_policy_before_mutation
+    surfaces: [plugin, api]
+    entrypoints: [apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway._secrets_claim]
+    attack_types: [validation]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_unprivileged_secret_claim_is_denied_audited_and_non_mutating
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway.call
+    attack_types: [forbidden, validation]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_claim_fencing_rejects_late_aba_delete_without_leaking_secret_material
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway.call
+      - apps/plugin/core/port_adapters.py:SecretPortAdapter
+    attack_types: [replay, race, idor]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_secret_gateway_rejects_forged_invocation_target_before_resolution
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway._trusted_invocation_identity
+    attack_types: [forbidden, idor]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_secret_claim_port_security.test_oversized_secret_is_rejected_audited_before_encryption_or_mutation
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway.call
+      - apps/plugin/ports/secrets.py:SecretClaimRequest
+    attack_types: [validation, resource_exhaustion]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_plugin_data_transactions.test_rejected_secret_call_is_audited_after_data_transaction_rollback
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/data_transactions.py:finish_plugin_data_transaction
+      - apps/plugin/core/sdk_adapter.py:PluginCapabilityGateway.call
+    attack_types: [forbidden, replay]
+    matrix_refs: [plugin_secret.atomic_claim_fencing]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api, secret]
+    entrypoints:
+      - apps/agent/api/providers.py
+    attack_types: [idor, information_disclosure]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api, secret]
+    entrypoints:
+      - apps/agent/api/providers.py
+    attack_types: [validation, information_disclosure]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api, secret]
+    entrypoints:
+      - apps/agent/api/providers.py
+    attack_types: [idor, information_disclosure]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.security.test_tool_output_redaction
+    surfaces: [api, tool, secret]
+    entrypoints:
+      - apps/agent/security/sanitizer.py
+    attack_types: [idor, information_disclosure]
+    matrix_refs: [agent.panel_host_tools]
+
+  # Plugin help framework
+
+  - test_id: tests.unit.core.test_help_docs_directory.test_docs_directory_rejects_path_traversal
+    surfaces: [plugin, file, api]
+    entrypoints:
+      - apps/core/help/docs_directory.py:load_docs_directory
+      - apps/plugin/core/help_manifest.py:normalize_plugin_docs_manifest
+    attack_types: [path_traversal, validation]
+    matrix_refs: [plugin_help.markdown_directory]
+
+  - test_id: tests.integration.api.test_help_api.HelpApiTests.test_regular_user_cannot_discover_permission_protected_plugin_docs
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/core/help/api.py:help_search
+      - apps/core/help/registry.py:HelpRegistry.search
+    attack_types: [idor, forbidden]
+    matrix_refs: [plugin_help.markdown_directory]
+
+  - test_id: tests.unit.core.test_help_docs_directory.test_docs_directory_rejects_custom_javascript_and_active_html
+    surfaces: [plugin, file]
+    entrypoints:
+      - apps/core/help/docs_directory.py:load_docs_directory
+    attack_types: [xss, validation]
+    matrix_refs: [plugin_help.markdown_directory]
+
+  # Plugin-owned node services
+
+  - test_id: apps.plugin.tests.security.test_node_service_proxy.test_node_service_proxy_uses_authenticated_peer_only
+    surfaces: [plugin, node, api]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:NodeServicePortAdapter
+    attack_types: [ssrf, idor]
+    matrix_refs: [plugin_node_service.authenticated_peer_proxy]
+
+  - test_id: apps.plugin.tests.security.test_node_service_proxy.test_node_service_proxy_rejects_path_traversal_and_oversized_body
+    surfaces: [plugin, node, api]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:NodeServicePortAdapter
+    attack_types: [path_traversal, resource_exhaustion, validation]
+    matrix_refs: [plugin_node_service.authenticated_peer_proxy]
+
+  # Signed node plugin delivery and runtime
+
+  - test_id: tests.unit.plugin.test_node_bundle_delivery.test_production_falls_back_to_secret_key_when_no_key_configured
+    surfaces: [plugin, node, worker]
+    entrypoints:
+      - apps/plugin/core/node_bundle_signing.py:NodePluginBundleSigner
+    attack_types: [signature_forgery, validation]
+    matrix_refs: [plugin_node_supply_chain.ed25519_mtls]
+
+  - test_id: tests.unit.node_manager.test_node_mtls.test_trusted_proxy_cidr_cannot_forge_certificate_headers_without_secret
+    surfaces: [api, node, ws]
+    entrypoints:
+      - apps/auth/api/auth/node_mtls.py:verify_node_mtls_identity
+    attack_types: [authentication_bypass, header_spoofing]
+    matrix_refs: [plugin_node_supply_chain.ed25519_mtls]
+
+  - test_id: tests.unit.plugin.test_node_plugin_sync_protocol.test_plugin_runtime_log_is_strict_and_attributed_to_node
+    surfaces: [plugin, node, ws]
+    entrypoints:
+      - apps/node_manager/node_client/plugins.py:plugin_runtime_log
+    attack_types: [log_injection, validation]
+    matrix_refs: [plugin_node_runtime.sandbox_channels_logs]
+
+  # Multi-channel node transport recovery
+
+  - test_id: tests.security.test_ws_security.WebSocketSecurityTest.test_secondary_channel_retry_does_not_accept_non_node_identity
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/node_client/multi_channel/__init__.py:NodeTelemetryConsumer
+    attack_types: [authentication_bypass]
+    matrix_refs: [node_transport.multi_channel_reconnect]
+
+  - test_id: tests.unit.node_manager.test_websocket_core_paths.NodeClientActionsRegistryTest.test_secondary_channel_without_control_session_closes_recoverably
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/node_client/multi_channel/__init__.py:NodeTelemetryConsumer
+    attack_types: [availability, race_condition]
+    matrix_refs: [node_transport.multi_channel_reconnect]
+
+  - test_id: tests.security.test_node_telemetry_payload_security.test_node_telemetry_rejects_malformed_network_and_loadavg_values
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/protocol/schemas.py:parse_telemetry_payload
+      - apps/node_manager/services/telemetry_ingest.py:TelemetryIngestService.handle_upload_running_data
+    attack_types: [validation]
+    matrix_refs: [node_transport.telemetry_payload_validation]
+
+  # Restricted node system-log following
+
+  - test_id: tests.security.test_node_system_log_follow_security.NodeSystemLogFollowSecurityTests.test_regular_user_cannot_start_system_log_follow
+    surfaces: [api, node]
+    entrypoints:
+      - apps/node_manager/api/system_logs.py:start_follow
+      - apps/node_manager/services/system_log_follow.py:NodeSystemLogFollowService.create
+    attack_types: [forbidden, validation]
+    matrix_refs: [node_system_logs.restricted_follow]
+
+  - test_id: tests.security.test_node_system_log_follow_security.NodeSystemLogFollowSecurityTests.test_follow_detail_is_scoped_to_its_node_and_requesting_user
+    surfaces: [api, sse]
+    entrypoints:
+      - apps/node_manager/api/system_logs.py:follow_detail
+      - apps/node_manager/services/system_log_follow_events.py:NodeLogFollowStreamSSEView
+    attack_types: [idor]
+    matrix_refs: [node_system_logs.restricted_follow]
+
+  - test_id: apps.node_manager.tests_maintenance_mode.NodeMaintenanceModeTests.test_time_diagnostic_uses_panel_clock_and_rejects_result_shape_drift
+    surfaces: [api, node, ws]
+    entrypoints:
+      - apps/node_manager/api/network_diagnostics.py:create
+      - apps/node_manager/services/network_diagnostics.py:handle_result
+      - node_agent/services/network_diagnostics.py:execute
+    attack_types: [validation, response_tampering]
+    matrix_refs: [node_network_diagnostics.panel_clock]
+
+  - test_id: apps.node_manager.tests_maintenance_mode.NodeMaintenanceModeTests.test_http_network_diagnostic_requires_frozen_target_port_and_bounded_summary
+    surfaces: [api, ws, node]
+    entrypoints:
+      - apps/node_manager/api/network_diagnostics.py:create
+      - apps/node_manager/services/network_diagnostics.py:handle_result
+      - node_agent/services/network_diagnostics.py:validate_request
+    attack_types: [ssrf, validation, response_tampering]
+    matrix_refs: [node_network_diagnostics.fixed_http_head]
+
+  - test_id: tests.unit.test_network_diagnostics.test_mtu_diagnostic_uses_only_fixed_ping_argv_against_revalidated_address
+    surfaces: [node]
+    entrypoints:
+      - node_agent/services/network_diagnostics.py:validate_request
+      - node_agent/services/network_diagnostics.py:execute
+    attack_types: [ssrf, command_injection, validation]
+    matrix_refs: [node_network_diagnostics.fixed_path_mtu]
+
+  - test_id: apps.node_manager.tests_maintenance_mode.NodeMaintenanceModeTests.test_extended_network_diagnostic_results_are_typed_and_bounded
+    surfaces: [api, ws, node]
+    entrypoints:
+      - apps/node_manager/api/network_diagnostics.py:create
+      - apps/node_manager/services/network_diagnostics.py:handle_result
+      - node_agent/protocol/parsers.py:parse_network_diagnose
+    attack_types: [ssrf, validation, response_tampering]
+    matrix_refs: [node_network_diagnostics.route_mtu_ntp]
+
+  - test_id: apps.node_manager.tests_maintenance_mode.NodeMaintenanceModeTests.test_inventory_result_deduplicates_equal_snapshots_and_records_changes
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/services/inventory.py:handle_inventory_result
+      - node_agent/services/inventory.py:collect_inventory
+    attack_types: [validation, response_tampering]
+    matrix_refs: [node_inventory.structured_snapshot]
+
+  - test_id: apps.node_manager.tests.test_gpu_health_api.GpuHealthApiTests.test_collect_rejects_extra_fields
+    surfaces: [ws, node, api]
+    entrypoints:
+      - apps/node_manager/api/gpu_health.py:collect
+      - apps/node_manager/services/gpu_health.py:request_gpu_health
+    attack_types: [validation, injection]
+    matrix_refs: [node_gpu_health.closed_report]
+
+  - test_id: apps.node_manager.tests.test_gpu_health_api.GpuHealthApiTests.test_user_without_inventory_permission_is_denied
+    surfaces: [api, node]
+    entrypoints:
+      - apps/node_manager/api/gpu_health.py:current
+    attack_types: [idor, privilege_escalation]
+    matrix_refs: [node_gpu_health.closed_report]
+
+  - test_id: apps.node_manager.tests.test_gpu_health_service.TestNormalization.test_unknown_device_field_rejects_whole_report
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/services/gpu_health.py:_normalize_report
+    attack_types: [validation, response_tampering]
+    matrix_refs: [node_gpu_health.closed_report]
+
+  - test_id: apps.node_manager.tests.test_gpu_health_service.TestHealthDerivation.test_non_ecc_device_is_unknown_not_ok
+    surfaces: [node]
+    entrypoints:
+      - apps/node_manager/services/gpu_health.py:derive_device_health
+    attack_types: [validation]
+    matrix_refs: [node_gpu_health.closed_report]
+
+  - test_id: apps.node_manager.tests.test_gpu_health_api.GpuAlertStateMachineTests.test_recovery_closes_event_without_prior_notification
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/services/gpu_health.py:evaluate_gpu_alerts
+    attack_types: [recovery]
+    matrix_refs: [node_gpu_health.closed_report]
+
+  - test_id: tests.security.test_file_send_v2_dispatch_security.FileSendV2DispatchSecurityTests.test_dispatch_uses_the_registered_signed_protocol_action
+    surfaces: [worker, ws, node]
+    entrypoints:
+      - apps/group/file_send/services/file_send_service_v2.py:FileSendServiceV2.dispatch_task
+      - apps/node_manager/protocol/__init__.py:FILE_DEPLOY_BUNDLE
+    attack_types: [validation, authentication_bypass]
+    matrix_refs: [file_distribution.v2_signed_manifest_recovery]
+
+  - test_id: tests.security.test_file_send_v2_dispatch_security.test_v2_inline_channel_event_reaches_signed_node_sender_with_exact_payload
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/node_client/runtime.py:send_message
+      - apps/node_manager/node_client/runtime.py:_send_signed_action
+    attack_types: [validation, response_tampering]
+    matrix_refs: [file_distribution.v2_signed_manifest_recovery]
+
+  - test_id: tests.security.test_file_send_v2_node_callbacks_security.test_v2_malformed_callback_closes_node_connection_without_state_write
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/group/file_send/node_protocol.py:parse_deploy_bundle_progress
+      - apps/group/file_send/node_protocol.py:parse_deploy_bundle_complete
+      - apps/node_manager/node_client/files.py:deploy_bundle_complete
+    attack_types: [validation, response_tampering]
+    matrix_refs: [file_distribution.v2_signed_manifest_recovery]
+
+  - test_id: tests.unit.group.test_file_send_v2_recovery.FileSendV2RecoveryTests.test_recovery_invalidates_stale_worker_claim_and_requeues_only_pending_nodes
+    surfaces: [worker, scheduler, ws]
+    entrypoints:
+      - apps/group/file_send/recovery.py:recover_file_distribution_tasks
+      - apps/group/file_send/services/file_send_service_v2.py:FileSendServiceV2.dispatch_task
+    attack_types: [replay, race, state_recovery]
+    matrix_refs: [file_distribution.v2_signed_manifest_recovery]
+
+  - test_id: apps.container_image.tests.RegistryAccountCRUDAPISecurityTests.test_api_response_never_contains_plaintext_password
+    surfaces: [api, node]
+    entrypoints:
+      - apps/container_image/api/registry_account_manager.py
+      - apps/node_manager/api/docker_manager.py:_resolve_registry_auth
+    attack_types: [information_disclosure, authorization]
+    matrix_refs: [container_image.registry_account_auth_injection]
+
+  - test_id: apps.auth.tests.AuthMiddlewarePluginRouteTests.test_protected_route_returns_503_when_token_revocation_backend_is_down
+    surfaces: [api, cache]
+    entrypoints:
+      - middleware/AuthMiddleware.py
+    attack_types: [availability, authentication_bypass]
+    matrix_refs: [core_auth.token_revocation_backend_availability]
+
+  - test_id: tests.security.test_node_task_process_payload_security.test_task_process_schema_rejects_unknown_fields_and_invalid_timestamps
+    surfaces: [websocket, node]
+    entrypoints:
+      - apps/node_manager/protocol/schemas.py:parse_task_process_payload
+    attack_types: [validation, response_tampering]
+    matrix_refs: [node_transport.task_process_payload_validation]
+
+  - test_id: tests.security.test_builtin_auth_adapter_bootstrap.test_invalid_builtin_manifest_never_receives_automatic_permission_approval
+    surfaces: [plugin, setting]
+    entrypoints:
+      - apps/plugin/core/bootstrap.py
+    attack_types: [privilege_escalation, validation]
+    matrix_refs: [plugin_auth.bootstrap_adapter_trust]
+
+  - test_id: tests.security.plugin.test_invocation_delegation_security.test_registry_delegated_call_binds_actor_and_project_without_trusting_payload
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/invocation_delegation.py
+    attack_types: [idor, authorization, replay]
+    matrix_refs: [plugin_invocation.background_final_user_delegation]
+
+  - test_id: tests.security.plugin.test_s3_inventory_port_security.test_s3_inventory_rejects_cross_plugin_resolved_secret
+    surfaces: [plugin, network]
+    entrypoints:
+      - apps/plugin/core/s3_inventory_adapter.py
+    attack_types: [authorization, information_disclosure, ssrf]
+    matrix_refs: [plugin_s3_inventory.sigv4_read_only_accounting]
+
+  - test_id: tests.security.plugin.test_provider_invocation_context_security.test_scm_provider_dispatch_rebinds_target_without_widening_parent_identity
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/scm_provider_registry.py
+    attack_types: [authorization, idor]
+    matrix_refs: [plugin_scm.trusted_provider_identity]
+
+  - test_id: tests.security.plugin.test_secret_delegation_security.test_secret_delegation_fails_closed_before_copy_and_never_returns_plaintext
+    surfaces: [plugin, api]
+    entrypoints:
+      - apps/plugin/core/secret_delegation_adapter.py
+    attack_types: [authorization, replay, information_disclosure]
+    matrix_refs: [plugin_secret.target_bound_one_time_delegation]
+
+  - test_id: tests.security.plugin.test_secret_delegation_security.test_retained_delegation_claim_is_atomic_expiring_and_does_not_consume_or_overwrite_source
+    surfaces: [plugin, api, secret]
+    entrypoints: [apps/plugin/core/secret_delegation_adapter.py, apps/plugin/core/port_adapters.py, apps/plugin/ports/secret_delegation.py, apps/plugin/ports/secrets.py, src/plugin_sdk/service.py]
+    attack_types: [authorization, validation, replay, information_disclosure]
+    matrix_refs: [plugin_secret.target_bound_one_time_delegation, plugin_secret.atomic_claim_fencing]
+
+  - test_id: tests.security.plugin.test_worker_terminal_failure_security.test_terminal_failure_handler_owner_is_fixed_and_cleanup_is_atomic
+    surfaces: [plugin, worker]
+    entrypoints:
+      - apps/workers/task_queue.py
+    attack_types: [authorization, state_recovery]
+    matrix_refs: [plugin_workers.terminal_failure_context]
+
+  - test_id: apps.core.runtime_control.tests.test_runtime_contracts.test_lease_enforces_one_active_holder_idempotency_and_epoch_history
+    surfaces: [api, runtime, database]
+    entrypoints:
+      - apps/core/runtime_control/services.py:LeaseService
+    attack_types: [race, replay, idor]
+    matrix_refs: [runtime_control.inventory_lease_fencing]
+
+  - test_id: apps.agent.tests.security.test_user_preferences
+    surfaces: [api, database, audit]
+    entrypoints:
+      - apps/agent/api/user_preferences.py
+      - apps/agent/services/user_preferences.py
+      - apps/agent/views.py:AgentUserPreferenceAPIView
+    attack_types: [idor, validation, privilege_escalation, replay]
+    matrix_refs: [agent.user_preferences]
+
+  - test_id: apps.agent.tests.security.test_model_authorization
+    surfaces: [api, database]
+    entrypoints:
+      - apps/agent/api/model_grants.py
+      - apps/agent/services/model_access.py
+      - apps/agent/api/sessions.py
+    attack_types: [privilege_escalation, idor, replay]
+    matrix_refs: [agent.model_authorization]
+
+  - test_id: apps.agent.tests.security.test_model_authorization
+    surfaces: [api, database]
+    entrypoints:
+      - apps/agent/api/model_grants.py
+      - apps/agent/services/model_access.py
+      - apps/agent/api/sessions.py
+    attack_types: [privilege_escalation, idor, replay]
+    matrix_refs: [agent.model_authorization]
+
+  - test_id: apps.agent.tests.test_host_ops_tools
+    surfaces: [tool, filesystem, process, database]
+    entrypoints:
+      - apps/agent/tools/host_ops.py
+      - apps/agent/tools/host_ops_data.py
+    attack_types: [validation, replay, privilege_escalation]
+    matrix_refs: [agent.panel_host_tools]
+
+  - test_id: apps.agent.tests.security.test_mcp_sandbox
+    surfaces: [process, container, network, tool]
+    entrypoints:
+      - apps/agent/services/mcp_sandbox.py
+      - apps/agent/tools/mcp_bridge.py
+    attack_types: [sandbox_escape, resource_abuse, validation]
+    matrix_refs: [agent.mcp_sandbox]
+
+  - test_id: apps.agent.tests.security.test_mcp_credentials
+    surfaces: [api, database, secret]
+    entrypoints:
+      - apps/agent/services/mcp_credentials.py
+      - apps/agent/api/catalog.py
+    attack_types: [credential_leak, privilege_escalation, validation]
+    matrix_refs: [agent.mcp_execution]
+
+  - test_id: apps.agent.tests.security.test_personal_extension_install
+    surfaces: [api, network, filesystem, worker, database]
+    entrypoints:
+      - apps/agent/services/extension_install.py
+      - apps/agent/services/extension_install_runner.py
+      - apps/agent/api/extension_installs.py
+    attack_types: [ssrf, path_traversal, replay, privilege_escalation, validation]
+    matrix_refs: [agent.extension_install]
+
+  - test_id: apps.agent.tests.security.test_attachment_upload_api
+    surfaces: [api, file]
+    entrypoints:
+      - apps/agent/api/artifacts.py
+      - apps/agent/services/artifacts.py
+    attack_types: [idor, validation, unauthenticated, forbidden]
+    matrix_refs: [agent.attachment_upload_scope]
+
+  - test_id: apps.agent.tests.security.test_coding_workflow
+    surfaces: [api, ws]
+    entrypoints:
+      - apps/agent/services/chat.py
+      - apps/agent/contracts.py
+    attack_types: [validation, idor, replay]
+    matrix_refs: [agent.coding_workflow]
+
+  - test_id: apps.agent.tests.security.test_agent_configuration
+    surfaces: [api, frontend]
+    entrypoints:
+      - apps/agent/api/configuration.py
+      - apps/agent/services/configuration.py
+      - apps/agent/api/user_preferences.py
+    attack_types: [privilege_escalation, idor, validation]
+    matrix_refs: [agent.configuration_scopes]
+
+  - test_id: apps.agent.tests.security.test_generative_ui
+    surfaces: [api, frontend]
+    entrypoints:
+      - apps/agent/tools/presentation.py
+      - apps/agent/services/ui_responses.py
+    attack_types: [validation, response_tampering, privilege_escalation]
+    matrix_refs: [agent.controlled_generative_ui]
+
+  - test_id: apps.agent.tests.security.test_ui_responses
+    surfaces: [api, ws, database]
+    entrypoints:
+      - apps/agent/services/ui_responses.py
+      - apps/agent/services/chat.py
+    attack_types: [idor, validation, replay, race]
+    matrix_refs: [agent.form_response_recovery]
+
+  - test_id: apps.agent.tests.security.test_history_search_api
+    surfaces: [api, database]
+    entrypoints:
+      - apps/agent/api/sessions.py
+      - apps/agent/services/chat.py
+    attack_types: [idor, unauthenticated, forbidden]
+    matrix_refs: [agent.history_search_scope]
+
+  - test_id: apps.agent.tests.test_audit_body
+    surfaces: [api, file, audit]
+    entrypoints:
+      - apps/agent/api/usage.py
+      - apps/agent/services/audit_store.py
+    attack_types: [idor, information_disclosure, forbidden]
+    matrix_refs: [agent.llm_audit]
+
+  - test_id: web_develop/src/components/agent/assistant-ui/markdown.test.ts
+    surfaces: [frontend]
+    entrypoints:
+      - web_develop/src/components/agent/assistant-ui/markdown.ts
+      - web_develop/src/components/agent/assistant-ui/markdown-content.vue
+    attack_types: [response_tampering, validation, information_disclosure]
+    matrix_refs: [agent.message_markdown]
+
+  - test_id: apps.agent.tests.test_providers_api
+    surfaces: [api]
+    entrypoints:
+      - apps/agent/api/catalog.py
+      - apps/agent/llm.py
+    attack_types: [unauthenticated, forbidden, information_disclosure]
+    matrix_refs: [agent.model_provider_catalog]
+
+  - test_id: apps.agent.tests.security.test_session_lifecycle
+    surfaces: [api, database, ws]
+    entrypoints:
+      - apps/agent/api/session_lifecycle.py
+      - apps/agent/services/session_lifecycle.py
+    attack_types: [idor, race, unauthenticated, authorization]
+    matrix_refs: [agent.session_management]
+
+  - test_id: apps.agent.tests.security.test_session_policy
+    surfaces: [api, database]
+    entrypoints:
+      - apps/agent/services/session_policy.py
+      - apps/agent/api/sessions.py
+    attack_types: [privilege_escalation, validation, idor]
+    matrix_refs: [agent.session_permission_policy]
+
+  - test_id: apps.agent.tests.security.test_workspace_security
+    surfaces: [file, api, tool]
+    entrypoints:
+      - apps/agent/tools/workspace.py
+      - apps/agent/services/workspace.py
+    attack_types: [path_traversal, idor, validation, information_disclosure]
+    matrix_refs: [agent.session_workspace_vfs]
+
+  - test_id: apps.agent.tests.test_tools
+    surfaces: [api, tool]
+    entrypoints:
+      - apps/agent/agents.py
+      - apps/agent/tools/base.py
+    attack_types: [validation, privilege_escalation, response_tampering]
+    matrix_refs: [agent.tool_prompt_contract]
+
+  - test_id: tests.security.test_approval_workflow_security
+    surfaces: [api, database, audit]
+    entrypoints:
+      - apps/core/approval/services/policy.py
+      - apps/core/approval/services/approval_service.py
+      - apps/core/approval/views.py
+    attack_types: [privilege_escalation, idor, bypass, validation]
+    matrix_refs: [approval.operating_mode_isolation]
+
+  - test_id: tests.security.test_approval_resume_scope
+    surfaces: [api, worker, plugin]
+    entrypoints:
+      - apps/core/approval/hooks.py
+      - apps/group/commandExecution/services/recovery.py
+    attack_types: [privilege_escalation, replay, validation, race]
+    matrix_refs: [approval.resume_subject_scope]
+
+  - test_id: tests.security.test_user_session_revocation_events
+    surfaces: [worker, database, api]
+    entrypoints:
+      - apps/auth/services/session_revocation_events.py
+      - apps/command_tool/management/commands/discard_stale_session_revocations.py
+    attack_types: [replay, rollback, recovery]
+    matrix_refs: [core_auth.session_revocation_backlog_discard]
+
+  - test_id: tests.security.plugin.test_external_archive_import_security
+    surfaces: [plugin, file, secret]
+    entrypoints:
+      - apps/plugin/core/external_archive_import_adapter.py
+      - apps/plugin/ports/external_archive_import.py
+    attack_types: [validation, replay, privilege_escalation, rollback]
+    matrix_refs: [external_archive.result_attestation]
+
+  - test_id: web_develop/tests/security/development-file-roots.spec.ts
+    surfaces: [frontend, file]
+    entrypoints:
+      - web_develop/scripts/development-file-roots.mjs
+    attack_types: [path_traversal, information_disclosure, validation]
+    matrix_refs: [frontend.development_file_roots]
+
+  - test_id: web_develop/tests/security/icon-font-live.spec.ts
+    surfaces: [frontend, file]
+    entrypoints:
+      - web_develop/scripts/development-file-roots.mjs
+    attack_types: [path_traversal, information_disclosure]
+    matrix_refs: [frontend.development_file_roots]
+
+  - test_id: web_develop/tests/security/token-storage-vitest.spec.ts
+    surfaces: [frontend, api]
+    entrypoints:
+      - web_develop/src/shared/auth/tokenStorage.ts
+      - web_develop/src/shared/api/http.ts
+    attack_types: [cross_session_leakage, replay, authentication_bypass, validation]
+    matrix_refs: [frontend.http_auth_session]
+
+  - test_id: tests.security.test_oceanbase_compatibility
+    surfaces: [database, runtime]
+    entrypoints:
+      - Tenon/db_backends/oceanbase/features.py
+      - Tenon/db_backends/oceanbase/schema.py
+      - apps/install/api/config_manager.py
+    attack_types: [validation, rollback, recovery]
+    matrix_refs: [infrastructure.oceanbase_mysql_compatibility]
+
+  - test_id: apps.s3_storage.tests.test_s3_degradation
+    surfaces: [file, database, runtime]
+    entrypoints:
+      - util/s3Utils.py
+      - apps/s3_storage/recovery.py
+      - apps/s3_storage/state.py
+      - apps/s3_storage/local_backend.py
+    attack_types: [recovery, rollback, information_disclosure, validation]
+    matrix_refs: [infrastructure.s3_compatibility]
+
+  - test_id: tests.security.test_s3_ticket_proxy_security
+    surfaces: [file, api, network]
+    entrypoints:
+      - apps/s3_storage/tickets.py
+      - apps/s3_storage/api/proxy.py
+    attack_types: [replay, path_traversal, validation, information_disclosure, unauthenticated]
+    matrix_refs: [infrastructure.s3_ticket_proxy]
+
+  - test_id: tests.security.test_installation_state_outage
+    surfaces: [api, database, runtime]
+    entrypoints:
+      - apps/install/api/install_state.py
+      - apps/install/api/install_api.py
+    attack_types: [validation, recovery, information_disclosure]
+    matrix_refs: [installation.status_failure_closed]
+
+  - test_id: tests.security.test_node_lifecycle_transaction_boundary
+    surfaces: [api, database, audit]
+    entrypoints:
+      - apps/node_manager/services/node_lifecycle.py
+      - apps/node_manager/repositories/node_repository.py
+    attack_types: [rollback, race, replay, privilege_escalation]
+    matrix_refs: [node_lifecycle.transactional_credentials]
+
+  - test_id: tests.security.test_node_presence_recovery
+    surfaces: [node, ws]
+    entrypoints:
+      - apps/node_manager/node_client/multi_channel/__init__.py
+      - apps/node_manager/node_client/runtime.py
+      - apps/node_manager/node_client/channel_registry.py
+    attack_types: [recovery, authentication_bypass, race, denial_of_service]
+    matrix_refs: [node_transport.redis_subscription_recovery]
+
+  - test_id: tests.security.test_host_event_publishers_security
+    surfaces: [plugin, ws, audit]
+    entrypoints:
+      - apps/core/events/host_publish.py
+      - apps/core/events/plugin_bridge.py
+    attack_types: [information_disclosure, validation, recovery]
+    matrix_refs: [plugin_contracts.host_event_bus_publishers]
+
+  - test_id: tests.unit.node_manager.test_node_event_publishers
+    surfaces: [plugin, ws, audit]
+    entrypoints:
+      - apps/core/events/host_publish.py
+    attack_types: [information_disclosure, replay]
+    matrix_refs: [plugin_contracts.host_event_bus_publishers]
+
+  - test_id: tests.security.plugin.test_named_relation_filters
+    surfaces: [plugin, database, api]
+    entrypoints:
+      - apps/plugin/core/data_repository.py
+      - src/plugin_sdk/data.py
+    attack_types: [idor, privilege_escalation, validation, denial_of_service]
+    matrix_refs: [plugin_data.related_named_queries]
+
+  - test_id: tests.security.plugin.test_executor_database_lifecycle
+    surfaces: [plugin, runtime, database]
+    entrypoints:
+      - apps/plugin/core/sandbox.py
+    attack_types: [recovery, rollback, isolation]
+    matrix_refs: [plugin_runtime.database_connection_recovery]
+
+  - test_id: tests.security.plugin.test_gpu_process_node_authorization
+    surfaces: [plugin, node]
+    entrypoints:
+      - apps/plugin/core/sdk_adapter.py
+      - apps/node_manager/node_client/per_proc_gpu.py
+    attack_types: [privilege_escalation, authentication_bypass, validation]
+    matrix_refs: [plugin_runtime.gpu_process_port_boundary]
+
+  - test_id: tests.security.plugin.test_sandbox_import_resources
+    surfaces: [plugin, runtime, file]
+    entrypoints:
+      - apps/plugin/core/sandbox.py
+      - apps/plugin/core/venv_manager.py
+    attack_types: [path_traversal, isolation, information_disclosure, privilege_escalation]
+    matrix_refs: [plugin_runtime.isolated_dependency_import]
+
+  - test_id: apps.plugin.tests.test_sandbox_static_scan
+    surfaces: [plugin, runtime]
+    entrypoints:
+      - apps/plugin/core/sandbox.py
+      - scripts/check_plugin_sandbox.py
+    attack_types: [isolation, validation, privilege_escalation]
+    matrix_refs: [plugin_runtime.static_sandbox_scan]
+
+  - test_id: tests.security.plugin.test_plugin_sandbox_gate
+    surfaces: [plugin, runtime]
+    entrypoints:
+      - apps/plugin/core/loader.py
+    attack_types: [isolation, validation]
+    matrix_refs: [plugin_runtime.static_sandbox_scan]
+
+  - test_id: plugins.training-runner-docker.tests.security.test_sandbox_network_gate
+    surfaces: [plugin, runtime, network]
+    entrypoints:
+      - apps/plugin/core/sandbox.py
+    attack_types: [isolation, privilege_escalation]
+    matrix_refs: [plugin_runtime.static_sandbox_scan]
+
+  - test_id: tests.security.plugin.test_storage_port_security
+    surfaces: [plugin, file, secret]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:StoragePortAdapter
+      - apps/plugin/ports/storage.py
+    attack_types: [resource_exhaustion, validation, path_traversal, privilege_escalation, information_disclosure]
+    matrix_refs: [plugin_storage.bounded_upload_credentials]
+
+  - test_id: web_develop/tests/security/plugin-page-navigation.spec.ts
+    surfaces: [frontend, plugin]
+    entrypoints:
+      - web_develop/src/shared/plugin-sdk/pageNavigation.ts
+    attack_types: [idor, privilege_escalation, cross_session_leakage, validation]
+    matrix_refs: [plugin_ui.page_navigation]
+
+  - test_id: apps.s3_storage.tests.test_recovery_integration
+    surfaces: [file, api, database]
+    entrypoints:
+      - apps/s3_storage/tickets.py
+      - apps/s3_storage/api/proxy.py
+      - apps/s3_storage/recovery.py
+    attack_types: [replay, path_traversal, validation, recovery]
+    matrix_refs: [storage.fallback_object_ticket]
+
+  - test_id: tests.plugin.ports.test_telemetry_port
+    surfaces: [plugin, database]
+    entrypoints:
+      - apps/tdengine/fallback.py
+      - apps/plugin/core/port_adapters.py
+    attack_types: [idor, validation, denial_of_service]
+    matrix_refs: [telemetry.fallback_query_scope]
+
+  - test_id: apps.tdengine.tests.test_read_self_healing
+    surfaces: [plugin, database]
+    entrypoints:
+      - apps/tdengine/fallback.py
+    attack_types: [recovery, validation]
+    matrix_refs: [telemetry.fallback_query_scope]
+
+  - test_id: tests.security.plugin.test_two_factor_worker_identity
+    surfaces: [plugin, worker, runtime]
+    entrypoints:
+      - apps/auth/services/two_factor.py
+      - apps/core/two_factor/registry.py
+    attack_types: [authentication_bypass, privilege_escalation, isolation, cross_session_leakage]
+    matrix_refs: [two_factor.worker_identity]
+
+  # 宿主权限组与账户提权边界（C-1 / C-2，2026-11）
+  - test_id: tests.security.test_privilege_escalation_admin_guard
+    surfaces: [api, authentication, database, audit]
+    entrypoints:
+      - apps/permission_manager/api/permission.py
+      - apps/user_manager/api/user_manager.py
+      - apps/user_manager/services/admin_guard.py
+      - apps/auth/services/password_reset.py
+    attack_types: [privilege_escalation, idor, validation]
+    matrix_refs: [host_access.permission_and_account_escalation]
+
+  # 终端录像与节点事件/告警的节点作用域（C-3 / H-5，2026-11）
+  - test_id: tests.security.test_node_resource_scope
+    surfaces: [api, file, audit]
+    entrypoints:
+      - apps/node_manager/api/terminal_record.py
+      - apps/node_manager/api/node_event.py
+      - apps/node_manager/api/node_info.py
+    attack_types: [idor, information_disclosure, privilege_escalation]
+    matrix_refs: [host_access.node_scope_read_endpoints]
+
+  # 一次性下载票据作用域（H-2，2026-11）
+  - test_id: tests.security.test_security_hardening_round2
+    surfaces: [api, authentication, sse, plugin, llm]
+    entrypoints:
+      - middleware/AuthMiddleware.py
+      - util/download_ticket_paths.py
+      - Tenon/eventstream_channel_manager.py
+      - apps/plugin/core/manager.py
+      - apps/node_manager/api/node_security.py
+      - apps/core/approval/services/ai_assessor.py
+      - util/sse_stream.py
+    attack_types: [authentication_bypass, idor, ssrf, privilege_escalation, denial_of_service, information_disclosure]
+    matrix_refs:
+      - host_access.download_ticket_scope
+      - host_access.eventstream_channel_isolation
+      - host_access.node_secret_and_file_delegation
+      - host_access.plugin_git_task_boundary
+      - host_access.command_ai_risk_floor
+      - host_access.container_registry_account_scope
+
+  # 节点文件下载授权与裸命名空间收敛（H-3，2026-11）
+  - test_id: tests.plugin.test_host_ops_artifact
+    surfaces: [plugin, api, storage]
+    entrypoints:
+      - apps/node_manager/api/file_manager.py
+    attack_types: [idor, information_disclosure, validation]
+    matrix_refs: [host_access.node_secret_and_file_delegation]
+
+  # 审查回单补齐：登录限速原子、refresh 单次使用、ws_ticket 分层、WS 帧与 LOW 端点（2026-11）
+  - test_id: tests.security.test_hardening_followups
+    surfaces: [api, authentication, websocket, cache, sse]
+    entrypoints:
+      - apps/core/captcha/auth_hooks.py
+      - apps/auth/api/auth/user_auth_drf.py
+      - apps/auth/services/login_devices.py
+      - middleware/JWTWebSocketMiddleware.py
+      - Tenon/consumers/AsyncConsumer.py
+      - Tenon/urls.py
+      - util/sse_stream.py
+      - apps/user_manager/api/user_manager.py
+    attack_types: [authentication_bypass, replay, privilege_escalation, denial_of_service, validation]
+    matrix_refs:
+      - host_access.auth_session_and_frame_lifecycle
+      - host_access.permission_and_account_escalation
+      - host_access.eventstream_channel_isolation
+
+  # Docker 私库账户跨节点 IDOR（H-4，2026-11）
+  - test_id: tests.security.test_registry_account_node_scope
+    surfaces: [api, docker, secrets]
+    entrypoints:
+      - apps/container_image/api/registry_account_manager.py
+      - apps/node_manager/api/docker_manager.py
+      - apps/node_manager/control/docker.py
+    attack_types: [idor, information_disclosure]
+    matrix_refs: [host_access.container_registry_account_scope]
+
+  # 插件动态模型改名安全性（2026-11）
+  - test_id: apps.plugin.tests.PluginMigrationGenerationTests
+    surfaces: [plugin, database]
+    entrypoints:
+      - apps/plugin/core/database.py
+      - apps/plugin/core/migrations.py
+    attack_types: [integrity, data_loss, validation]
+    matrix_refs: [plugin_model.rename_safety]
+
+  # 插件并行下载端口边界（2026-11）
+  - test_id: tests/plugin/ports/test_transfer_port.py
+    surfaces: [plugin, network, sandbox]
+    entrypoints:
+      - apps/plugin/core/transfer_adapter.py
+      - apps/plugin/ports/transfer.py
+      - src/plugin_sdk/transfer.py
+    attack_types: [ssrf, resource_exhaustion, integrity, information_disclosure, validation]
+    matrix_refs: [plugin_transfer.download_boundaries]
+
+  # 数据大屏按最终用户资源范围隔离（资源授权重构，2026-11）
+  - test_id: apps.screen.tests.test_stream_scope_isolation
+    surfaces: [api, realtime, authorization]
+    entrypoints:
+      - apps/screen/sse.py
+      - apps/screen/api/screen.py
+      - apps/screen/utils/screen_data.py
+    attack_types: [idor, information_disclosure, privilege_escalation, revocation]
+    matrix_refs: [screen.stream_scope_isolation]
+
+  # 数据大屏 HTTP 快照与推送共用同一授权判定（资源授权重构，2026-11）
+  - test_id: tests.unit.test_screen_api
+    surfaces: [api, authorization]
+    entrypoints:
+      - apps/screen/api/screen.py
+      - apps/screen/permissions.py
+    attack_types: [privilege_escalation, information_disclosure]
+    matrix_refs: [screen.http_authorization_parity]
+
+  # 节点工作区首屏最小可见面（资源授权重构，2026-11）
+  - test_id: web_develop/src/modules/nodes/node-control/views/NodeControlView.test.ts
+    surfaces: [web]
+    entrypoints:
+      - web_develop/src/modules/nodes/node-control/views/NodeControlView.vue
+      - web_develop/src/modules/nodes/node-control/operations/registry.ts
+    attack_types: [privilege_escalation, information_disclosure, race]
+    matrix_refs: [node_control.first_paint_permission_gate]
+
+  # 节点工作区自身授权变更后重算有效权限（资源授权重构，2026-11）
+  - test_id: web_develop/src/modules/nodes/node-control/panels/AccessControlPanel.vue
+    surfaces: [web]
+    entrypoints:
+      - web_develop/src/modules/nodes/node-control/panels/AccessControlPanel.vue
+      - web_develop/src/components/permissions/ResourceAccessControlPanel.vue
+    attack_types: [privilege_escalation, revocation]
+    matrix_refs: [node_control.self_authorization_refresh]
+
+  # 资源授权到期时刻编辑语义（资源授权重构，2026-11）
+  - test_id: web_develop/src/components/permissions/ResourceGrantEditorDialog.test.ts
+    surfaces: [web, authorization]
+    entrypoints:
+      - web_develop/src/components/permissions/ResourceGrantEditorDialog.vue
+      - web_develop/src/shared/time/datetime.ts
+    attack_types: [validation, privilege_escalation]
+    matrix_refs: [permission_manager.grant_temporal_constraints]
+
+  # 资源授权撤销确认与权限模拟错误处理（资源授权重构，2026-11）
+  - test_id: web_develop/src/components/permissions/ResourceAccessControlPanel.test.ts
+    surfaces: [web, authorization]
+    entrypoints:
+      - web_develop/src/components/permissions/ResourceAccessControlPanel.vue
+    attack_types: [replay, validation, information_disclosure]
+    matrix_refs: [permission_manager.grant_mutation_safety]
+
+  # 消息发送授权与入队失败反馈（2026-11）
+  - test_id: tests.security.test_message_delivery_regressions
+    surfaces: [api, database]
+    entrypoints:
+      - apps/message/views.py
+      - apps/message/tasks.py
+      - apps/message/serializers.py
+    attack_types: [privilege_escalation, information_disclosure, denial_of_service]
+    matrix_refs: [message.session_delivery]
+
+  # 逐收件人投递持久幂等、认领隔离与过期恢复（2026-11）
+  - test_id: apps.message.test_delivery
+    surfaces: [database, worker]
+    entrypoints:
+      - apps/message/tasks.py
+      - apps/message/models.py
+    attack_types: [replay, race, recovery]
+    matrix_refs: [message.session_delivery]
+
+  # 消息中心前端会话切换隔离与旧流旧请求拒绝（2026-11）
+  - test_id: web_develop/tests/security/message-session-vitest.spec.ts
+    surfaces: [web, realtime, authentication]
+    entrypoints:
+      - web_develop/src/shared/composables/useMessageCenter.ts
+      - web_develop/src/shared/realtime/messageNotificationStream.ts
+      - web_develop/src/shared/auth/tokenStorage.ts
+    attack_types: [cross_session_leakage, race, information_disclosure]
+    matrix_refs: [message.session_delivery]
+
+  # LP 权限组 / 通配符 / 上下文 / 缓存分层安全与性能（2026-11）
+  - test_id: tests.security.test_lp_permission_security_and_cache
+    surfaces: [api, authorization, database, audit]
+    entrypoints:
+      - apps/permission_manager/api/permission.py
+      - apps/permission_manager/engine/resolver.py
+      - apps/permission_manager/engine/compiler.py
+      - apps/permission_manager/services/group_service.py
+      - apps/permission_manager/services/legacy_migration.py
+      - apps/auth/service.py
+    attack_types: [privilege_escalation, idor, validation, replay, race]
+    matrix_refs: [permission_manager.lp_authorization_and_cache]
+
+  # 节点存储治理与磁盘管理（2026-11）
+  - test_id: apps.node_manager.tests.security.test_storage_security.StorageSecurityTests
+    surfaces: [api, node, authorization]
+    entrypoints:
+      - apps/node_manager/api/storage.py:inventory
+      - apps/node_manager/api/storage.py:collect_inventory
+      - apps/node_manager/api/storage.py:health
+      - apps/node_manager/services/storage.py:request_storage_inventory
+      - apps/node_manager/services/storage.py:handle_storage_inventory_result
+    attack_types: [idor, validation, replay, privilege_escalation]
+    matrix_refs: [node_storage.read_and_collect]
+
+  - test_id: apps.node_manager.tests.security.test_storage_security.StorageServiceHardeningTests
+    surfaces: [api, node, authorization, approval]
+    entrypoints:
+      - apps/node_manager/api/storage.py:operations
+      - apps/node_manager/services/storage_approval.py:ensure_operation_approval
+      - apps/node_manager/services/storage.py:submit_storage_operation
+      - apps/node_manager/services/storage.py:cancel_storage_operation
+    attack_types: [privilege_escalation, validation, replay, race, idor]
+    matrix_refs: [node_storage.operation_gating]
+
+  - test_id: apps.node_manager.tests.test_storage_service.ReservationTests
+    surfaces: [api, node, authorization]
+    entrypoints:
+      - apps/node_manager/api/storage.py:reservations
+      - apps/node_manager/api/storage.py:storage_config
+      - apps/node_manager/services/storage.py:create_reservation
+      - apps/node_manager/services/storage.py:submit_data_root_change
+    attack_types: [idor, validation, privilege_escalation]
+    matrix_refs: [node_storage.data_root_and_credentials]
+
+  - test_id: apps.node_manager.tests.security.test_storage_gating
+    surfaces: [api, node, authorization, audit]
+    entrypoints:
+      - apps/node_manager/services/storage_approval.py:dispatch_approved
+      - apps/node_manager/services/storage_approval.py:ensure_operation_approval
+      - apps/node_manager/services/storage.py:submit_data_root_change
+      - apps/node_manager/services/storage.py:reconcile_data_root_receipts
+      - apps/node_manager/services/storage.py:handle_storage_config_result
+    attack_types: [privilege_escalation, idor, replay, validation, rollback]
+    matrix_refs:
+      - node_storage.operation_gating
+      - node_storage.data_root_and_credentials
+
+  - test_id: tests.unit.system_storage.test_switch_gate
+    surfaces: [node, file, concurrency]
+    entrypoints:
+      - node_agent/services/system_storage/gate.py:WriteLease
+      - node_agent/services/system_storage/gate.py:acquire_switch
+      - node_agent/services/system_storage/gate.py:reclaim_stale_marker
+      - node_agent/services/system_storage/gate.py:record_receipt
+      - node_agent/services/system_storage/switch_gate.py:refuse_when_switching
+    attack_types: [denial_of_service, race_condition, validation, rollback]
+    matrix_refs:
+      - node_storage.data_root_and_credentials
+
+  - test_id: tests.unit.system_storage.test_platform_linux
+    surfaces: [node]
+    entrypoints:
+      - node_agent/services/system_storage/platform_linux.py:LinuxStorageBackend
+      - node_agent/services/system_storage/platform_windows.py:WindowsStorageBackend
+      - node_agent/services/system_storage/platform_macos.py:MacosStorageBackend
+      - node_agent/services/system_storage/contracts.py:StorageOperation.parse
+    attack_types: [injection, validation, privilege_escalation]
+    matrix_refs: [node_storage.platform_parity]

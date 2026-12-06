@@ -1,0 +1,136 @@
+name: tenon-code-local
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: gitea
+      POSTGRES_DB: gitea
+      POSTGRES_PASSWORD_FILE: /run/secrets/gitea_db_password
+    secrets: [gitea_db_password]
+    volumes: [database:/var/lib/postgresql/data]
+    networks: [storage]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U gitea -d gitea']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rustfs:
+    image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_ACCESS_KEY: TenonCodeLocal
+      RUSTFS_SECRET_KEY_FILE: /run/secrets/s3_root_password
+    secrets: [s3_root_password]
+    volumes: [objects:/data]
+    networks: [storage]
+
+  s3_init:
+    image: rustfs/rc:v0.1.37@sha256:7e93fd410a8fe51514f89373e093392c92095b98dc6140335fcfe956810c4c80
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - 'export RUSTFS_SECRET_KEY="$$(cat /run/secrets/s3_root_password)"; exec /bin/sh /opt/gitea/init-minio.sh'
+    environment:
+      RUSTFS_URL: http://rustfs:9000
+      RUSTFS_ACCESS_KEY: TenonCodeLocal
+      RUSTFS_INIT_MAX_ATTEMPTS: '30'
+    secrets:
+      - s3_root_password
+      - gitea_minio_access_key
+      - gitea_minio_secret_key
+      - gitea_backup_minio_access_key
+      - gitea_backup_minio_secret_key
+      - gitea_inventory_minio_access_key
+      - gitea_inventory_minio_secret_key
+      - gitea_restore_minio_access_key
+      - gitea_restore_minio_secret_key
+      - gitea_lfs_verify_minio_access_key
+      - gitea_lfs_verify_minio_secret_key
+    volumes:
+      - ../gitea/init-minio.sh:/opt/gitea/init-minio.sh:ro
+      - ../gitea/minio-runtime-policy.json:/policies/minio-runtime-policy.json:ro
+      - ../gitea/minio-backup-policy.json:/policies/minio-backup-policy.json:ro
+      - ../gitea/minio-inventory-policy.json:/policies/minio-inventory-policy.json:ro
+      - ../gitea/minio-restore-policy.json:/policies/minio-restore-policy.json:ro
+      - ../gitea/minio-lfs-verify-policy.json:/policies/minio-lfs-verify-policy.json:ro
+      - ../gitea/rustfs-lifecycle-policy.json:/policies/rustfs-lifecycle-policy.json:ro
+    networks: [storage]
+    depends_on: [rustfs]
+
+  gitea:
+    image: gitea/gitea:1.26.4@sha256:8e25c717b8f748445e15ec46e0390f577cb628101184cb0a150d1dae126c1f39
+    entrypoint: [/bin/sh, /opt/gitea/entrypoint.sh]
+    command: [/usr/bin/s6-svscan, /etc/s6]
+    environment:
+      PANEL_DOMAIN: localhost
+      GITEA_DOMAIN: localhost
+      GITEA_ROOT_URL: http://localhost/gitea/
+      GITEA_PUBLIC_URL_STYLE: base_path
+      GITEA_PUBLIC_BASE_PATH: /gitea
+      GITEA_SSH_DOMAIN: localhost
+      GITEA_SSH_PORT: '443'
+      GITEA_MINIO_ENDPOINT: rustfs:9000
+      GITEA_MINIO_USE_SSL: 'false'
+      GITEA_MINIO_SERVE_DIRECT: 'false'
+    secrets:
+      - gitea_db_password
+      - gitea_secret_key
+      - gitea_internal_token
+      - gitea_lfs_jwt_secret
+      - gitea_oauth2_jwt_secret
+      - gitea_minio_access_key
+      - gitea_minio_secret_key
+    volumes:
+      - configuration:/data
+      - repositories:/data/git/repositories
+      - ../gitea/entrypoint.sh:/opt/gitea/entrypoint.sh:ro
+    networks: [control, storage]
+    depends_on:
+      postgres: {condition: service_healthy}
+      s3_init: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://localhost:3000/api/healthz']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  ingress:
+    image: nginx:1.27-alpine
+    entrypoint: [/bin/sh, /opt/scm-local/entrypoint.sh]
+    ports: ['127.0.0.1:80:80', '127.0.0.1:33000:33000', '127.0.0.1:443:443']
+    volumes: ['./nginx.conf:/etc/nginx/nginx.conf:ro', './entrypoint.sh:/opt/scm-local/entrypoint.sh:ro']
+    extra_hosts: ['host.docker.internal:host-gateway']
+    networks: [control, panel]
+    depends_on:
+      gitea: {condition: service_healthy}
+
+secrets:
+  s3_root_password: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/s3_root_password'}
+  gitea_db_password: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/db_password'}
+  gitea_secret_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/secret_key'}
+  gitea_internal_token: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/internal_token'}
+  gitea_lfs_jwt_secret: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/lfs_jwt_secret'}
+  gitea_oauth2_jwt_secret: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/oauth2_jwt_secret'}
+  gitea_minio_access_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/minio_access_key'}
+  gitea_minio_secret_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/minio_secret_key'}
+  gitea_backup_minio_access_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/backup_minio_access_key'}
+  gitea_backup_minio_secret_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/backup_minio_secret_key'}
+  gitea_inventory_minio_access_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/inventory_minio_access_key'}
+  gitea_inventory_minio_secret_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/inventory_minio_secret_key'}
+  gitea_restore_minio_access_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/restore_minio_access_key'}
+  gitea_restore_minio_secret_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/restore_minio_secret_key'}
+  gitea_lfs_verify_minio_access_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/lfs_verify_minio_access_key'}
+  gitea_lfs_verify_minio_secret_key: {file: '${GITEA_LOCAL_SECRETS_DIR:?Set GITEA_LOCAL_SECRETS_DIR}/lfs_verify_minio_secret_key'}
+
+volumes:
+  database: {}
+  objects: {}
+  configuration: {}
+  repositories: {}
+
+networks:
+  control: {internal: true}
+  storage: {internal: true}
+  panel: {}

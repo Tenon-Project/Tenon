@@ -1,0 +1,528 @@
+"""工具执行执行器。
+
+审批判定已迁到 `apps/agent/tools/modes.py`（四档权限模型）——那里是
+"能不能做"的**唯一**权威。本模块只负责"怎么执行"：
+
+1. 把同步 handler 挪到线程池（Django ORM 需要）
+2. 施加超时
+3. 把异常映射成 `ExecutionResult`（工具失败不应炸掉整个运行）
+
+为什么权限校验不在这里：权限用最终用户身份校验，而"最终用户"与
+"档位"都在 `ToolContext` 里。把它放在执行器里会让同一个判定有两份实现
+（`modes.decide_for_mode` 与这里），迟早漂移。
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Mapping
+
+from asgiref.sync import sync_to_async
+
+from src.apps.agent.models import AgentApproval, ApprovalStatus, ToolCallStatus
+from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolOutcome, ToolSpec
+from src.util.logger import Log
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    """一次工具执行的结果。
+
+    Attributes
+    ----------
+    outcome:
+        粗分类结果。
+    payload:
+        工具返回的数据；失败时可能含错误说明。
+    tool_call_id:
+        审计用的工具调用主键；创建失败时为 None。
+    """
+
+    outcome: ToolOutcome
+    payload: Mapping[str, object]
+    tool_call_id: int | None = None
+
+
+class ToolArgumentError(ValueError):
+    """模型参数校验失败，不记录包含原始参数的异常堆栈。"""
+
+
+def _validation_nodes(value: object, limit: int) -> int:
+    """有界统计有限 JSON 的校验规模。"""
+    count = 0
+    pending = [value]
+    while pending:
+        count += 1
+        if count > limit:
+            raise ToolArgumentError("工具参数校验规模超出限制，请拆分请求")
+        item = pending.pop()
+        if isinstance(item, Mapping):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return count
+
+
+def _run_handler_with_delegation(
+    spec: ToolSpec,
+    args: Mapping[str, object],
+    context: ToolContext,
+    approval_record: AgentApproval | None,
+) -> Mapping[str, object]:
+    """为插件工具签发委托凭据后执行 handler。
+
+    插件贡献的工具通常会在内部调用宿主的委托型系统服务（例如
+    `node_install.repair_command.execute`）。那类服务要求 `delegation_id`
+    指向一条已批准、且 hook payload 摘要匹配的 `plugin_delegated_operation`
+    审批。Agent 审批本身不是插件委托，因此这里在**审批已通过**后补签一条，
+    并把 uuid 放进 contextvar 供 handler 读取。
+
+    只在插件工具 + 审批已通过时签发：
+    - 宿主内置工具不走插件系统服务，无需委托；
+    - 未审批的调用不该拿到任何委托（失败关闭）。
+
+    Parameters
+    ----------
+    spec:
+        工具声明。
+    args:
+        参数。
+    context:
+        运行上下文。
+    approval_record:
+        已批准的审批记录；`None` 表示该工具不需要审批。
+
+    Returns
+    -------
+    Mapping[str, object]
+        handler 返回值。
+    """
+    if spec.handler is None:
+        return {}
+
+    issued = None
+    # 委托只在「插件声明了委托型系统服务」时签发。
+    #
+    # 三个条件都要看：
+    # 是插件工具（宿主内置工具不走插件系统服务）；
+    # 这次调用确实经过了宿主审批（`approval_record` 非空）——免审批或
+    # 只读的调用不该拿到任何委托；
+    # 声明了 system_service / system_operation——没声明说明插件不调委托型
+    # 服务，硬签一条空绑定只会让 create_delegation 报错，把本来能成功的
+    # 工具判成拒绝。
+    #
+    # 不用 `spec.requires_approval` 判断是否"需要审批"：SYSTEM 等级在未显式
+    # 声明时也会被 decide_for_mode 强制审批，按声明猜会漏掉这类工具。
+    needs_delegation = bool(
+        spec.plugin_id
+        and spec.plugin_system_service
+        and spec.plugin_system_operation
+        and approval_record is not None
+        and approval_record.status == ApprovalStatus.APPROVED
+    )
+    if needs_delegation:
+        from src.apps.agent.services.delegation import create_delegation
+
+        try:
+            issued = create_delegation(
+                user_id=int(context.user_id or 0),
+                tool_name=spec.name,
+                target_plugin_id=spec.plugin_id,
+                hook_name=spec.plugin_hook_name or "invoke_operation",
+                operation_id=spec.name,
+                args=args,
+                # 委托型系统服务会逐字段比对这些绑定项；不传就等于签一条
+                # 永远匹配不上的委托。
+                system_service=spec.plugin_system_service,
+                system_operation=spec.plugin_system_operation,
+                run_id=context.run_id,
+                # Django 外键自动提供 `<field>_id`，这里取的是工具调用主键。
+                tool_call_id=approval_record.tool_call_id,
+                requires_step_up=bool(spec.requires_two_factor),
+            )
+        except ValueError as error:
+            # 签发失败要明确报错：让插件在缺委托的情况下调系统服务只会得到
+            # 更难定位的「需要宿主审批委托」。
+            raise PermissionError(f"无法签发插件执行委托: {error}") from error
+
+    from src.apps.plugin.core.invocation import (
+        reset_current_approved_execution,
+        set_current_approved_execution,
+    )
+
+    # 委托凭据必须走 registry 读取的那个 contextvar：`trigger_plugin_hook`
+    # 用 `get_current_approved_execution()` 取绑定并复核摘要，自建一个通道
+    # 会让 delegation_id 在插件侧永远是空。
+    token = set_current_approved_execution(issued.binding) if issued else None
+    try:
+        return spec.handler(args, context)
+    finally:
+        if token is not None:
+            reset_current_approved_execution(token)
+
+
+async def execute_tool(
+    spec: ToolSpec,
+    args: Mapping[str, object],
+    context: ToolContext,
+    *,
+    approval_record: AgentApproval | None = None,
+    call_id: str = "",
+    tool_call_id: int | None = None,
+) -> ExecutionResult:
+    """执行一个工具（已通过审批时由调用方传入 `approval_record`）。
+
+    Parameters
+    ----------
+    spec:
+        工具声明。
+    args:
+        已校验的参数。
+    context:
+        运行上下文。
+    approval_record:
+        已批准的审批记录；未审批的写操作不应走到这里。
+    call_id:
+        模型侧的调用标识；写入消息内联结构后前端据此与实时事件对齐。
+    tool_call_id:
+        审计投影行主键；由门控层在创建工具调用记录后传入，收尾时推进状态。
+
+    Returns
+    -------
+    ExecutionResult
+        执行结果。
+
+    Notes
+    -----
+    超时用 `asyncio.wait_for` 而不是工具内部自己计时：工具可能阻塞在
+    同步 IO 里，只有外层强制超时才能真正中断。
+    """
+    if spec.handler is None:
+        return ExecutionResult(
+            outcome=ToolOutcome.FAILED,
+            payload={"error": f"工具 {spec.name} 未实现"},
+        )
+
+    if (
+        spec.risk_level is not RiskLevel.READ
+        and approval_record is not None
+        and approval_record.status != ApprovalStatus.APPROVED
+    ):
+        return ExecutionResult(
+            outcome=ToolOutcome.DENIED,
+            payload={"error": "审批未通过"},
+        )
+
+    try:
+        from jsonschema import Draft202012Validator
+        from referencing import Registry
+        import json
+
+        try:
+            encoded=json.dumps(dict(args),allow_nan=False,ensure_ascii=False)
+        except (ValueError,TypeError,RecursionError) as error:
+            raise ToolArgumentError("工具参数必须是有限 JSON") from error
+        if len(encoded.encode())>65536:
+            raise ToolArgumentError("工具参数过大")
+        if spec.validation_work_limit:
+            schema_nodes = _validation_nodes(spec.parameters_schema, spec.validation_work_limit)
+            _validation_nodes(args, max(1, spec.validation_work_limit // schema_nodes))
+        error=next(Draft202012Validator(spec.parameters_schema,registry=Registry()).iter_errors(dict(args)),None)
+        if error is not None:
+            if error.validator == "required":
+                # required 错误挂在对象层级（absolute_path 为空），缺失字段名
+                # 只在 message 里（"'node_uuid' is a required property"）。
+                missing=error.message.split("'")[1] if "'" in error.message else ""
+                prefix=".".join(str(part) for part in error.absolute_path)
+                field=f"{prefix}.{missing}" if prefix else (missing or "parameters")
+            else:
+                field=".".join(str(part) for part in error.absolute_path) or "parameters"
+            raise ToolArgumentError(f"工具参数不符合声明: {field} ({error.validator})")
+        # 统一资源级权限门禁（覆盖直接执行、审批后恢复执行与子 Agent）：
+        # 在实际执行 handler 之前由宿主 ResourceAuthzService 校验目标节点/集群权限。
+        def _check_resource_gate() -> tuple[bool, str]:
+            from src.apps.agent.tools.modes import check_tool_resource_permission
+            from src.apps.user_manager.models import User
+
+            uid = getattr(context, "user_id", None)
+            if not uid:
+                return False, "缺少执行主体用户身份"
+            actor = User.objects.filter(id=int(uid), disable=False).first()
+            if actor is None:
+                return False, "执行主体用户不存在或已禁用"
+            return check_tool_resource_permission(spec, args, actor)
+
+        res_allowed, res_reason = await sync_to_async(_check_resource_gate, thread_sensitive=True)()
+        if not res_allowed:
+            return await _finalize(
+                spec,
+                args,
+                context,
+                approval_record,
+                ToolOutcome.DENIED,
+                {"error": res_reason or "无权访问目标资源"},
+                res_reason or "无权访问目标资源",
+                call_id=call_id,
+                tool_call_id=tool_call_id,
+            )
+
+        # 工具执行由 pydantic_ai 在**异步上下文**里调用，而工具内部几乎都要
+        # 走 ORM。Django 在事件循环线程里直连同步 ORM 会抛
+        # `SynchronousOnlyOperation`，因此统一用 `sync_to_async` 把 handler
+        # 挪到线程池执行。handler 必须是同步函数——若它是 async，
+        # `sync_to_async` 仍会在新线程里建事件循环，检测照样命中。
+        #
+        # 注意 `wait_for` 只能放弃**等待**，无法中断已在线程池里跑的同步
+        # handler：超时返回时 handler 可能仍在继续并产生副作用。因此超时
+        # 一律按"结果未知、不可自动重试"处理（见下面的告警）。
+        result = await asyncio.wait_for(
+            sync_to_async(_run_handler_with_delegation, thread_sensitive=False)(
+                spec, args, context, approval_record,
+            ),
+            timeout=max(1, int(spec.timeout_seconds)),
+        )
+    except asyncio.TimeoutError:
+        Log.warning(
+            f"[Agent] 工具超时 {spec.name}（{spec.timeout_seconds}s）；"
+            "同步 handler 无法被中断，副作用可能仍在进行，禁止自动重试",
+        )
+        return await _finalize(
+            spec, args, context, approval_record, ToolOutcome.TIMEOUT,
+            {
+                "error": f"执行超时（{spec.timeout_seconds} 秒）",
+                # 结果未知且可能已有副作用：调用方（LLM）不应自动重试。
+                "retryable": False,
+            },
+            "执行超时",
+            call_id=call_id, tool_call_id=tool_call_id,
+        )
+    except ToolArgumentError as error:
+        return await _finalize(spec,args,context,approval_record,ToolOutcome.FAILED,{"error":str(error)},str(error),call_id=call_id,tool_call_id=tool_call_id)
+    except PermissionError as error:
+        # 工具内部的对象级权限拒绝：这是正常结果，不是系统错误。
+        return await _finalize(
+            spec, args, context, approval_record, ToolOutcome.DENIED,
+            {"error": str(error)}, str(error),
+            call_id=call_id, tool_call_id=tool_call_id,
+        )
+    except Exception as error:  # noqa: BLE001 - 工具失败要转成结果而不是炸掉运行
+        from src.apps.agent.security.sanitizer import sanitize_payload
+
+        message=str(sanitize_payload(str(error)))
+        Log.error(f"[Agent] 工具执行失败 {spec.name} ({type(error).__name__}): {message}")
+        return await _finalize(
+            spec, args, context, approval_record, ToolOutcome.FAILED,
+            {"error": message}, message,
+            call_id=call_id, tool_call_id=tool_call_id,
+        )
+
+    # handler 可以用返回值里的 `outcome` 表达失败（插件工具就是这么做的：
+    # 异常被包成 {"outcome": "failed", ...} 返回）。不认这个字段会把失败
+    # 记成成功，审计与前端状态双双失真。
+    payload = dict(result or {})
+    reported = str(payload.get("outcome") or "").strip().lower()
+    if reported == ToolOutcome.FAILED.value:
+        return await _finalize(
+            spec, args, context, approval_record, ToolOutcome.FAILED,
+            payload, str(payload.get("error") or "工具报告失败"),
+            call_id=call_id, tool_call_id=tool_call_id,
+        )
+    if reported == ToolOutcome.DENIED.value:
+        return await _finalize(
+            spec, args, context, approval_record, ToolOutcome.DENIED,
+            payload, str(payload.get("error") or "工具报告拒绝"),
+            call_id=call_id, tool_call_id=tool_call_id,
+        )
+
+    return await _finalize(
+        spec, args, context, approval_record, ToolOutcome.SUCCESS, payload, "",
+        call_id=call_id, tool_call_id=tool_call_id,
+    )
+
+
+async def _finalize(
+    spec: ToolSpec,
+    args: Mapping[str, object],
+    context: ToolContext,
+    approval_record: AgentApproval | None,
+    outcome: ToolOutcome,
+    payload: Mapping[str, object],
+    error_message: str,
+    *,
+    call_id: str = "",
+    tool_call_id: int | None = None,
+) -> ExecutionResult:
+    """收尾一次工具执行：落审计投影 + 推进工具调用状态。
+
+    两件事都是旁路（失败不影响结果），但都必须做：
+    - 审计投影是审计页的数据来源；
+    - `AgentToolCall` 状态不推进会永远停在 `approved`，前端工具卡与
+      "已结束任务仍显示运行中" 的缺陷都源于此。
+
+    Parameters
+    ----------
+    spec:
+        工具声明。
+    args:
+        本次参数。
+    context:
+        运行上下文。
+    approval_record:
+        已批准的审批记录；未走审批时为 None。
+    outcome:
+        执行结果分类。
+    payload:
+        返回给调用方的载荷。
+    error_message:
+        失败原因；成功时为空串。
+    call_id:
+        模型侧调用标识。
+    tool_call_id:
+        已存在的审计投影行主键；None 时本函数负责补建一行。
+
+    Returns
+    -------
+    ExecutionResult
+        归一后的执行结果。
+    """
+    from src.apps.agent.security.sanitizer import sanitize_payload
+
+    payload = sanitize_payload(dict(payload or {}))
+    error_message = str(sanitize_payload(error_message))
+    record_id = tool_call_id or (approval_record.tool_call_id if approval_record else None)
+    settled_id = await _settle_audit(
+        spec, args, context, outcome, payload, error_message,
+        call_id=call_id, tool_call_id=record_id,
+    )
+    return ExecutionResult(
+        outcome=outcome,
+        payload=dict(payload or {}),
+        tool_call_id=settled_id or record_id,
+    )
+
+
+async def _settle_audit(
+    spec: ToolSpec,
+    args: Mapping[str, object],
+    context: ToolContext,
+    outcome: ToolOutcome,
+    payload: Mapping[str, object],
+    error_message: str,
+    *,
+    call_id: str = "",
+    tool_call_id: int | None = None,
+) -> int | None:
+    """落一次工具调用的审计投影（含结果），并推进状态。
+
+    审计是**所有**工具调用的唯一投影：成功、拒绝、超时、失败四条路径都
+    要记，否则"做了什么"只有一半；权限拒绝与档位拒绝也走这里（由门控层
+    预建行后传入 `tool_call_id`），否则安全排查看不到"被挡住的尝试"。
+
+    无既有行时补建一行（只读与免审批工具的正常路径），保证审计页不因
+    "这个工具没走审批"而漏记录。
+
+    记审计失败不能影响工具结果——审计是旁路，不是主链路。
+
+    Parameters
+    ----------
+    spec:
+        工具声明。
+    args:
+        本次参数（脱敏后落库）。
+    context:
+        运行上下文。
+    outcome:
+        执行结果分类。
+    payload:
+        返回给调用方的载荷（脱敏后作为结果落库）。
+    error_message:
+        失败原因；成功时为空串。
+    call_id:
+        模型侧调用标识。
+    tool_call_id:
+        已存在的投影行主键；None 时补建。
+
+    Returns
+    -------
+    int | None
+        实际写入的投影行主键；写入失败时为 None。
+    """
+    from asgiref.sync import sync_to_async as _sync_to_async
+
+    def _write() -> int | None:
+        try:
+            from src.apps.agent import repositories as repo
+            from src.apps.agent.security.sanitizer import sanitize_payload
+
+            sanitized_args = sanitize_payload(dict(args or {}))
+            sanitized_result = sanitize_payload(dict(payload or {}))
+            status = tool_call_status_for(outcome)
+            result_value = (
+                sanitized_result if isinstance(sanitized_result, dict)
+                else {"value": sanitized_result}
+            )
+            record_id = tool_call_id
+            if record_id is None:
+                record = repo.create_tool_call(
+                    context.run_id,
+                    tool_name=spec.name,
+                    operation_id=spec.name,
+                    args_redacted=sanitized_args if isinstance(sanitized_args, dict) else {},
+                    risk_level=str(spec.risk_level.value),
+                    source_plugin_id=spec.plugin_id or "host",
+                    user_id=int(context.user_id or 0),
+                    session_id=context.session_id,
+                    call_id=call_id,
+                    metadata={"category": spec.category},
+                    status=status,
+                    error=str(error_message or "")[:2000],
+                )
+                # 补建行的结果必须在这里写入：直接终态建行（只读工具、
+                # 免审批工具）不会经过 `set_tool_call_status`，漏了这步
+                # 审计就只有"调用了什么"没有"返回了什么"。
+                repo.set_tool_call_status(record.pk, status=status, result=result_value)
+                record_id = int(record.pk)
+            else:
+                repo.set_tool_call_status(
+                    record_id,
+                    status=status,
+                    result=result_value,
+                    error=str(error_message or ""),
+                )
+            return record_id
+        except Exception as error:  # noqa: BLE001 — 审计旁路失败不应影响工具结果
+            Log.warning(f"[Agent] 写工具审计失败 {spec.name}: {error}")
+            return None
+
+    return await _sync_to_async(_write, thread_sensitive=False)()
+
+
+def tool_call_status_for(outcome: ToolOutcome) -> str:
+    """把执行结果映射为 `AgentToolCall` 状态。
+
+    Parameters
+    ----------
+    outcome:
+        执行结果。
+
+    Returns
+    -------
+    str
+        `ToolCallStatus` 中的值。
+    """
+    if outcome is ToolOutcome.SUCCESS:
+        return ToolCallStatus.COMPLETED
+    if outcome is ToolOutcome.DENIED:
+        return ToolCallStatus.DENIED
+    if outcome is ToolOutcome.TIMEOUT:
+        # 超时与失败分开：超时的结果是"未知"且可能有副作用，禁止自动重试，
+        # 与"确定失败"的处置方式不同。
+        return ToolCallStatus.TIMEOUT
+    return ToolCallStatus.FAILED
+
+
+__all__ = [
+    "ExecutionResult",
+    "execute_tool",
+    "tool_call_status_for",
+]

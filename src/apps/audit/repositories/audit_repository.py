@@ -1,0 +1,51 @@
+"""审计 ORM 写入仓储。
+
+业务层和 core publisher 不直接 import 审计模型，统一经由该仓储落库。
+"""
+from __future__ import annotations
+
+from src.apps.audit.models import Audit, AuditExtension
+from src.apps.core.contracts.audit import AuditRecord
+
+
+class AuditRepository:
+    """封装操作审计表写入。"""
+
+    @staticmethod
+    def create_operation(record: AuditRecord) -> Audit:
+        """根据 AuditRecord 写入操作审计表。"""
+        audit = Audit.objects.create(
+            user_id=record.actor_id,
+            category=record.category,
+            module_id=record.module_id,
+            action_id=record.action_id,
+            severity=record.severity,
+            action=record.action,
+            action_key=record.action_key,
+            action_params=record.action_params,
+            module=record.module,
+            module_key=record.module_key,
+            module_params=record.module_params,
+            content=record.content,
+            content_key=record.content_key,
+            content_params=record.content_params,
+            actor_snapshot=record.actor_snapshot,
+            node_snapshot=record.node_snapshot,
+            group_snapshot=record.group_snapshot,
+            plugin_snapshot=record.plugin_snapshot,
+            ip=record.ip or None,
+            user_agent=record.user_agent,
+            request_id=record.request_id,
+        )
+        if record.payload or record.payload_schema_id:
+            AuditExtension.objects.create(
+                audit=audit,
+                schema_id=record.payload_schema_id,
+                schema_version=record.payload_schema_version or 1,
+                payload=record.payload,
+                target_type=record.target_type,
+                target_id=record.target_id,
+                related_node_uuid=record.related_node_uuid,
+                related_user_id=record.related_user_id,
+            )
+        return audit

@@ -1,0 +1,64 @@
+{
+  "plugin": {
+    "duty_records": {
+      "menu": {
+        "title": "Duty Records"
+      },
+      "dutyRecords": {
+        "page": {
+          "eyebrow": "Duty records",
+          "monthTitle": "{month}/{year}",
+          "actions": {
+            "checkInToday": "Check in today",
+            "reSign": "Retro check-in",
+            "today": "Today"
+          },
+          "filters": {
+            "user": "Filter users",
+            "userPlaceholder": "View duty by user"
+          }
+        },
+        "weekdays": {
+          "mon": "Mon",
+          "tue": "Tue",
+          "wed": "Wed",
+          "thu": "Thu",
+          "fri": "Fri",
+          "sat": "Sat",
+          "sun": "Sun"
+        },
+        "records": {
+          "eyebrow": "Duty details",
+          "title": "Check-in records",
+          "empty": "No duty records yet",
+          "total": "{total} in total",
+          "userFallback": "User {id}",
+          "fields": {
+            "endTime": "End time",
+            "operator": "Operator",
+            "startTime": "Start time",
+            "targetUser": "Checked-in user"
+          },
+          "status": {
+            "checkedIn": "Checked in",
+            "incomplete": "Incomplete"
+          }
+        },
+        "reSign": {
+          "date": "Retro check-in date",
+          "title": "Retro duty check-in",
+          "user": "User for retro check-in",
+          "userPlaceholder": "Search and select a user"
+        },
+        "messages": {
+          "checkInFailed": "Check-in failed",
+          "checkInSuccess": "Checked in successfully",
+          "httpClientMissing": "Plugin HTTP client was not injected",
+          "recordsLoadFailed": "Failed to load duty details",
+          "reSignFailed": "Retro check-in failed",
+          "reSignSuccess": "Retro check-in succeeded"
+        }
+      }
+    }
+  }
+}

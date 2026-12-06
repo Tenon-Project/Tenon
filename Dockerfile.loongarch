@@ -1,0 +1,52 @@
+FROM cr.loongnix.cn/library/python:3.11.9-slim-buster
+LABEL authors="fsj, yf"
+
+EXPOSE 8000
+
+ARG RUST_INSTALL_PACKAGE=rust-1.80.0-loongarch64-linux.tar.xz
+
+USER root
+
+WORKDIR /
+
+RUN apt update
+
+RUN DEBIAN_FRONTEND=noninteractive apt install -y gcc libpq-dev libffi-dev libmagic1 g++ wget libssl-dev pkg-config tzdata git openssh-client
+
+RUN wget https://lib.storage.pigeon-server.cn/$RUST_INSTALL_PACKAGE
+
+RUN mkdir rust-install
+
+RUN tar -xvf $RUST_INSTALL_PACKAGE -C rust-install
+
+RUN ./rust-install/install.sh
+
+RUN rm $RUST_INSTALL_PACKAGE
+
+RUN rm -rf ./rust-install
+
+RUN mkdir -p /root/.cargo && \
+    echo "[source.crates-io]" > /root/.cargo/config.toml && \
+    echo "replace-with = 'mirror'" >> /root/.cargo/config.toml && \
+    echo "" >> /root/.cargo/config.toml && \
+    echo "[source.mirror]" >> /root/.cargo/config.toml && \
+    echo "registry = \"sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/\"" >> /root/.cargo/config.toml
+
+WORKDIR /app
+
+COPY requirements.txt ./requirements.txt
+
+RUN pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 原先在此硬编码 cryptography==42.0.8（为 LoongArch 预编 wheel），但该版本落在
+# PKCS#7 Bleichenbacher oracle（CVE-2026-69247）与证书链通配符约束绕过
+# （CVE-2026-69248）的影响范围内，且会覆盖 requirements.txt 里 >=50.0.0 的下限。
+# 现改为直接由 requirements.txt 统一约束；LoongArch 若无 50.x wheel，
+# 让构建显式失败而不是悄悄装回有漏洞的版本。
+RUN pip install --no-cache-dir --upgrade "pip>=26.2.2"
+
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . /app
+
+CMD ["sh", "/app/scripts/docker-entrypoint.sh", "daphne", "-b", "0.0.0.0", "-p", "8000", "--ping-interval", "20", "--ping-timeout", "30", "Tenon.asgi:application"]

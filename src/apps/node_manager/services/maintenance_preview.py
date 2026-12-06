@@ -1,0 +1,728 @@
+"""不可变维护预览的结构化归一化与回包持久化。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import uuid
+from datetime import timedelta
+from typing import Any
+
+from django.utils import timezone
+
+from src.apps.core.contracts.node_commands import NodeChannelMessage
+from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from django.db import transaction
+
+from src.apps.node_manager.models import MaintenancePreviewItem, Node, NodeMaintenancePreview, Node_BaseInfo
+from src.apps.node_manager.services.maintenance_protection import is_protected, plugin_protected_resources
+
+
+def _total(rows: object, key: str) -> int:
+    if not isinstance(rows, list):
+        return 0
+    return sum(
+        row.get(key)
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get(key), int)
+        and not isinstance(row.get(key), bool)
+        and row.get(key) >= 0
+    )
+
+
+def _nonnegative_int(row: dict[str, object], key: str) -> int:
+    value = row.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _labels(row: dict[str, object]) -> dict[str, str]:
+    value = row.get("Labels") or row.get("labels")
+    return {str(key): str(item) for key, item in value.items()} if isinstance(value, dict) else {}
+
+
+def _resource_id(row: dict[str, object], index: int) -> str:
+    for key in ("ID", "Id", "id", "Name", "name"):
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            return value[:256]
+    return f"unidentified-{index}"
+
+
+def normalize_docker_df(data: object, *, node_uuid: str | None = None) -> dict[str, object]:
+    payload = data if isinstance(data, dict) else {}
+    mapping = (("images", "Images"), ("containers", "Containers"), ("volumes", "Volumes"), ("build_cache", "BuildCache"))
+    categories = {
+        name: {"size_bytes": _total(payload.get(source), "Size"), "reclaimable_bytes": _total(payload.get(source), "Reclaimable")}
+        for name, source in mapping
+    }
+    candidates: list[tuple[str, dict[str, object], str, dict[str, str]]] = []
+    for resource_type, source in mapping:
+        rows = payload.get(source)
+        if not isinstance(rows, list):
+            continue
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            resource_id, labels = _resource_id(row, index), _labels(row)
+            candidates.append((resource_type.rstrip("s"), row, resource_id, labels))
+    hook_decisions = plugin_protected_resources(
+        node_uuid,
+        ((resource_type, resource_id, labels) for resource_type, _row, resource_id, labels in candidates),
+    ) if node_uuid else {}
+    items: list[dict[str, object]] = []
+    for row_type, row, resource_id, labels in candidates:
+        decision = is_protected(node_uuid, row_type, resource_id, labels) if node_uuid else None
+        hook_decision = hook_decisions.get((row_type, resource_id))
+        running_container = row_type == "container" and (
+            str(row.get("State") or "").lower() == "running"
+            or str(row.get("Status") or "").lower().startswith("up ")
+        )
+        referenced_image = row_type == "image" and _nonnegative_int(row, "Containers") > 0
+        # Build-cache prune is collection-wide in Docker API, so it has no safe per-item execution path.
+        protected = (
+            row_type in {"volume", "build_cache"}
+            or running_container
+            or referenced_image
+            or bool(decision and decision.protected)
+            or bool(hook_decision and hook_decision.protected)
+        )
+        if row_type == "volume":
+            protection_reason = "volume_default"
+        elif row_type == "build_cache":
+            protection_reason = "build_cache_no_exact_target"
+        elif running_container:
+            protection_reason = "container_running"
+        elif referenced_image:
+            protection_reason = "image_referenced_by_container"
+        elif hook_decision and hook_decision.protected:
+            protection_reason = hook_decision.reason
+        else:
+            protection_reason = decision.reason if decision and decision.protected else ""
+        items.append({
+            "resource_type": row_type, "resource_id": resource_id,
+            "size_bytes": _nonnegative_int(row, "Size"), "reclaimable_bytes": _nonnegative_int(row, "Reclaimable"),
+            "labels": labels, "resource_snapshot": row, "protected": protected,
+            "protection_reason": protection_reason,
+            "selectable": not protected,
+        })
+    return {"categories": categories, "estimated_reclaimable_bytes": sum(item["reclaimable_bytes"] for item in categories.values()), "items": items}
+
+
+def snapshot_sha256(snapshot: dict[str, object]) -> str:
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class MaintenancePreviewError(ValueError):
+    """维护预览在派发新版 Node action 前的可恢复前置条件错误。"""
+
+    def __init__(self, code: str, message: str, http_status: int = 409):
+        super().__init__(message)
+        self.code, self.message, self.http_status = code, message, http_status
+
+
+class MaintenancePreviewService:
+    _EXECUTION_PROTOCOLS = {"docker_space": 22, "package_cache": 20}
+
+    @staticmethod
+    def _require_node_action_support(node_uuid: str, *, minimum_protocol: int, action_label: str) -> Node:
+        node = Node.objects.filter(uuid=node_uuid).first()
+        if node is None:
+            raise MaintenancePreviewError("NODE_NOT_FOUND", "节点不存在", 404)
+        if not Node_BaseInfo.objects.filter(node=node, online=True).exists():
+            raise MaintenancePreviewError("NODE_OFFLINE", f"节点当前离线，无法{action_label}")
+        if node.protocol_version < minimum_protocol:
+            raise MaintenancePreviewError(
+                "NODE_PROTOCOL_UNSUPPORTED",
+                f"节点 Agent 不支持当前{action_label}协议",
+            )
+        return node
+
+    @classmethod
+    def _require_execution_support(cls, preview: NodeMaintenancePreview) -> None:
+        minimum_protocol = cls._EXECUTION_PROTOCOLS.get(preview.kind)
+        if minimum_protocol is None:
+            raise MaintenancePreviewError("PREVIEW_KIND_INVALID", "维护预览类型非法")
+        cls._require_node_action_support(
+            str(preview.node_id),
+            minimum_protocol=minimum_protocol,
+            action_label="维护预览执行",
+        )
+
+    @staticmethod
+    def freeze_execution_selection(
+        *, preview_id: str, snapshot_sha256: str, resource_ids: tuple[str, ...], allow_volume_deletion: bool = False,
+        idempotency_key: str = "",
+    ) -> NodeMaintenancePreview:
+        if not resource_ids or len(resource_ids) > 500 or len(set(resource_ids)) != len(resource_ids):
+            raise ValueError("维护执行资源选择非法")
+        with transaction.atomic():
+            preview = NodeMaintenancePreview.objects.select_for_update().filter(preview_id=preview_id).first()
+            if preview is None or preview.snapshot_sha256 != snapshot_sha256 or preview.expires_at <= timezone.now():
+                raise ValueError("维护预览不存在、已过期或哈希不匹配")
+            if preview.status == NodeMaintenancePreview.Status.WAITING_APPROVAL:
+                if (
+                    idempotency_key
+                    and preview.execution_idempotency_key == idempotency_key
+                    and set(preview.selected_resource_ids) == set(resource_ids)
+                ):
+                    return preview
+                raise ValueError("维护预览已由其他执行请求冻结")
+            if preview.status != NodeMaintenancePreview.Status.READY:
+                raise ValueError("维护预览不在可冻结状态")
+            # 在改变冻结预览状态前校验实际执行 action 的 Node 能力，避免旧 Agent
+            # 遗留一个永远无法审批恢复的 WAITING_APPROVAL 记录。
+            MaintenancePreviewService._require_execution_support(preview)
+            if preview.kind == "package_cache" and allow_volume_deletion:
+                raise ValueError("包缓存预览不支持数据卷删除")
+            permitted_types = ("package_cache",) if preview.kind == "package_cache" else ("image", "container", "volume")
+            selectable_items = [
+                (item.resource_type, item.resource_id)
+                for item in preview.items.filter(resource_type__in=permitted_types)
+                if (
+                    (item.selectable and not item.protected)
+                    or (
+                        allow_volume_deletion
+                        and item.resource_type == "volume"
+                        and item.protected
+                        and item.protection_reason == "volume_default"
+                    )
+                )
+            ]
+            selectable_ids = [resource_id for _resource_type, resource_id in selectable_items]
+            if len(selectable_ids) != len(set(selectable_ids)) or set(resource_ids) != set(selectable_ids).intersection(resource_ids):
+                raise ValueError("维护执行包含受保护或预览外资源")
+            if preview.kind == "package_cache":
+                requested = set(resource_ids)
+                selected_items = list(preview.items.filter(resource_type="package_cache", resource_id__in=requested, selectable=True, protected=False))
+                managers = {str(item.labels.get("package_manager") or "") for item in selected_items if isinstance(item.labels, dict)}
+                if len(managers) != 1 or not all(managers):
+                    raise ValueError("包缓存执行只能选择同一包管理器")
+                manager = next(iter(managers))
+                manager_ids = {
+                    item.resource_id for item in preview.items.filter(resource_type="package_cache", selectable=True, protected=False)
+                    if isinstance(item.labels, dict) and item.labels.get("package_manager") == manager
+                }
+                if requested != manager_ids:
+                    raise ValueError("包缓存执行必须选择该管理器的全部冻结缓存类别")
+            preview.selected_resource_ids = list(resource_ids)
+            preview.execution_request_id = uuid.uuid4()
+            preview.execution_idempotency_key = idempotency_key
+            preview.status = NodeMaintenancePreview.Status.WAITING_APPROVAL
+            preview.save(update_fields=["selected_resource_ids", "execution_request_id", "execution_idempotency_key", "status"])
+            return preview
+
+    @staticmethod
+    def request_execution_approval(preview_id: str, *, actor) -> NodeMaintenancePreview:
+        preview = NodeMaintenancePreview.objects.select_related("node").filter(
+            preview_id=preview_id,
+            status=NodeMaintenancePreview.Status.WAITING_APPROVAL,
+        ).first()
+        if preview is None:
+            raise ValueError("维护预览不在等待审批状态")
+        if preview.approval_request_id is not None:
+            return preview
+        MaintenancePreviewService._require_execution_support(preview)
+        from src.apps.core.approval.models import DangerLevel
+        from src.apps.core.approval.services.approval_service import ApprovalService
+        includes_volume = preview.kind == "docker_space" and preview.items.filter(
+            resource_type="volume", resource_id__in=preview.selected_resource_ids,
+        ).exists()
+        approval = ApprovalService().create_request(
+            requester_id=actor.id,
+            subject_type="node_maintenance_preview",
+            subject_id=str(preview.preview_id),
+            reason=f"Docker 清理预览 {preview.preview_id}，固定资源数: {len(preview.selected_resource_ids)}" + ("，包含数据卷删除" if includes_volume else ""),
+            danger_level=DangerLevel.CRITICAL,
+            pending_context={"preview_id": str(preview.preview_id), "snapshot_sha256": preview.snapshot_sha256, "volume_deletion": includes_volume},
+            execution_task_uuid=str(preview.execution_request_id),
+            required_reviewers=2 if includes_volume else 1,
+        )
+        with transaction.atomic():
+            locked = NodeMaintenancePreview.objects.select_for_update().filter(
+                preview_id=preview_id,
+                status=NodeMaintenancePreview.Status.WAITING_APPROVAL,
+            ).first()
+            if locked is None:
+                return preview
+            locked.approval_request_id = approval["uuid"]
+            locked.save(update_fields=["approval_request_id"])
+            if approval.get("status") == "approved":
+                transaction.on_commit(
+                    lambda pid=str(locked.preview_id), aid=str(approval["uuid"]): (
+                        MaintenancePreviewService.resume_approved_execution(pid, aid)
+                    )
+                )
+            return locked
+
+    @staticmethod
+    def cancel(*, preview_id: str, actor, idempotency_key: str = "") -> NodeMaintenancePreview:
+        """只取消尚未向 Node 下发破坏性执行的预览。"""
+        cancellable = (
+            NodeMaintenancePreview.Status.REQUESTED,
+            NodeMaintenancePreview.Status.READY,
+            NodeMaintenancePreview.Status.WAITING_APPROVAL,
+        )
+        with transaction.atomic():
+            preview = NodeMaintenancePreview.objects.select_for_update().filter(preview_id=preview_id).first()
+            if preview is None:
+                raise ValueError("维护预览不存在")
+            if preview.status == NodeMaintenancePreview.Status.CANCELLED:
+                if not idempotency_key or preview.cancellation_idempotency_key == idempotency_key:
+                    return preview
+                raise ValueError("取消幂等键与已有取消请求不一致")
+            if preview.status not in cancellable:
+                raise ValueError("维护预览已下发执行或已结束，不能取消")
+            preview.status = NodeMaintenancePreview.Status.CANCELLED
+            preview.executed_at = timezone.now()
+            preview.cancellation_idempotency_key = idempotency_key
+            preview.save(update_fields=["status", "executed_at", "cancellation_idempotency_key"])
+            transaction.on_commit(lambda: MaintenancePreviewService._audit(str(preview.preview_id), actor.id, "cancelled"))
+            return preview
+
+    @staticmethod
+    def _audit(preview_id: str, actor_id: int | None, phase: str) -> None:
+        preview = NodeMaintenancePreview.objects.select_related("node").filter(preview_id=preview_id).first()
+        if preview is None:
+            return
+        from src.apps.core.audit.publisher import default_audit_publisher
+        default_audit_publisher.write(
+            action_id="node_manager.maintenance_preview",
+            actor=actor_id,
+            node=preview.node,
+            target_type="node_maintenance_preview",
+            target_id=str(preview.preview_id),
+            related_node_uuid=str(preview.node_id),
+            content=f"节点维护预览 {phase}: {preview.kind}",
+            payload={"phase": phase, "kind": preview.kind, "status": preview.status},
+            idempotency_key=f"node-maintenance-preview:{preview.preview_id}:{phase}",
+        )
+
+    @staticmethod
+    def resume_approved_execution(preview_id: str, approval_request_id: str) -> bool:
+        with transaction.atomic():
+            preview = NodeMaintenancePreview.objects.select_for_update().filter(preview_id=preview_id).first()
+            if preview is None or preview.status != NodeMaintenancePreview.Status.WAITING_APPROVAL:
+                return False
+            if str(preview.approval_request_id or "") != approval_request_id:
+                raise ValueError("审批请求与维护预览不匹配")
+            if preview.expires_at <= timezone.now():
+                preview.status = NodeMaintenancePreview.Status.EXPIRED
+                preview.save(update_fields=["status"])
+                return False
+            preview.status = NodeMaintenancePreview.Status.EXECUTING
+            preview.save(update_fields=["status"])
+            transaction.on_commit(lambda: MaintenancePreviewService.dispatch_approved_execution(str(preview.preview_id)))
+            return True
+
+    @staticmethod
+    def resume_parent_approved_execution(preview_id: str) -> NodeMaintenancePreview:
+        """由已绑定冻结快照的集群审批恢复执行，不创建节点级并行审批。"""
+        with transaction.atomic():
+            preview = NodeMaintenancePreview.objects.select_for_update().filter(preview_id=preview_id).first()
+            if preview is None or preview.status != NodeMaintenancePreview.Status.WAITING_APPROVAL:
+                raise ValueError("维护预览不在等待集群审批状态")
+            if preview.approval_request_id is not None or preview.expires_at <= timezone.now():
+                if preview.expires_at <= timezone.now():
+                    preview.status = NodeMaintenancePreview.Status.EXPIRED
+                    preview.save(update_fields=["status"])
+                raise ValueError("维护预览不能继承集群审批")
+            preview.status = NodeMaintenancePreview.Status.EXECUTING
+            preview.save(update_fields=["status"])
+            transaction.on_commit(lambda: MaintenancePreviewService.dispatch_approved_execution(str(preview.preview_id)))
+            return preview
+
+    @staticmethod
+    def dispatch_approved_execution(preview_id: str) -> None:
+        preview = NodeMaintenancePreview.objects.prefetch_related("items").filter(
+            preview_id=preview_id,
+            status=NodeMaintenancePreview.Status.EXECUTING,
+        ).first()
+        if preview is None:
+            return
+        try:
+            MaintenancePreviewService._require_execution_support(preview)
+        except MaintenancePreviewError as exc:
+            NodeMaintenancePreview.objects.filter(
+                preview_id=preview.preview_id,
+                status=NodeMaintenancePreview.Status.EXECUTING,
+            ).update(status=NodeMaintenancePreview.Status.FAILED, error_message=exc.message, executed_at=timezone.now())
+            MaintenancePreviewService._audit(str(preview.preview_id), preview.requested_by_id, "dispatch_rejected")
+            return
+        if preview.kind == "package_cache":
+            items = list(preview.items.filter(resource_id__in=preview.selected_resource_ids, resource_type="package_cache", selectable=True, protected=False))
+            managers = {str(item.labels.get("package_manager") or "") for item in items if isinstance(item.labels, dict)}
+            if not items or len(managers) != 1 or not all(managers):
+                NodeMaintenancePreview.objects.filter(preview_id=preview.preview_id, status=NodeMaintenancePreview.Status.EXECUTING).update(status=NodeMaintenancePreview.Status.FAILED, error_message="包缓存执行必须选择同一包管理器的冻结缓存", executed_at=timezone.now())
+                return
+            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
+                node_uuid=str(preview.node_id), event_type="send.message", action="node:package_cache_execute",
+                payload={"request_id": str(preview.execution_request_id), "preview_id": str(preview.preview_id), "snapshot_sha256": preview.snapshot_sha256, "package_manager": managers.pop()},
+                payload_key="payload", request_id=str(preview.execution_request_id),
+            ))
+            return
+        allowed_items = {
+            item.resource_id: item
+            for item in preview.items.filter(resource_id__in=preview.selected_resource_ids, resource_type__in=("image", "container", "volume"))
+            if (
+                item.selectable and not item.protected
+                or (
+                    item.resource_type == "volume"
+                    and item.protected
+                    and item.protection_reason == "volume_default"
+                )
+            )
+        }
+        targets = [
+            {
+                "resource_type": allowed_items[resource_id].resource_type,
+                "resource_id": resource_id,
+                "labels": allowed_items[resource_id].labels if isinstance(allowed_items[resource_id].labels, dict) else {},
+            }
+            for resource_id in preview.selected_resource_ids
+            if resource_id in allowed_items
+        ]
+        if not targets:
+            NodeMaintenancePreview.objects.filter(
+                preview_id=preview.preview_id,
+                status=NodeMaintenancePreview.Status.EXECUTING,
+            ).update(
+                status=NodeMaintenancePreview.Status.FAILED,
+                error_message="冻结的维护预览不包含可执行资源",
+                executed_at=timezone.now(),
+            )
+            return
+        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
+            node_uuid=str(preview.node_id),
+            event_type="docker_action",
+            action="node:maintenance_preview_execute",
+            payload={
+                "request_id": str(preview.execution_request_id),
+                "preview_id": str(preview.preview_id),
+                "snapshot_sha256": preview.snapshot_sha256,
+                "targets": targets,
+            },
+            payload_key="data",
+            request_id=str(preview.execution_request_id),
+            extra=(("suppress_control_response", True),),
+        ))
+    @staticmethod
+    def request_docker_preview(*, node_uuid: str, actor, idempotency_key: str = "") -> NodeMaintenancePreview:
+        request_id = uuid.uuid4()
+        with transaction.atomic():
+            node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
+            if node is None:
+                raise MaintenancePreviewError("NODE_NOT_FOUND", "节点不存在", 404)
+            if not Node_BaseInfo.objects.filter(node=node, online=True).exists():
+                raise MaintenancePreviewError("NODE_OFFLINE", "节点当前离线，无法采集 Docker 维护预览")
+            if idempotency_key:
+                existing = NodeMaintenancePreview.objects.filter(
+                    node=node, requested_by=actor, kind="docker_space", idempotency_key=idempotency_key,
+                ).first()
+                if existing is not None:
+                    return existing
+            preview = NodeMaintenancePreview.objects.create(
+                node=node, requested_by=actor, request_id=request_id, idempotency_key=idempotency_key,
+                expires_at=timezone.now() + timedelta(minutes=15),
+            )
+            transaction.on_commit(lambda: default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
+                node_uuid=node_uuid, event_type="docker_action", action="docker:system:df",
+                payload={"request_id": str(request_id), "resource": "system", "operation": "df"},
+                payload_key="data", request_id=str(request_id), extra=(("suppress_control_response", True),),
+            )))
+        return preview
+
+    @staticmethod
+    def request_package_cache_preview(*, node_uuid: str, actor, idempotency_key: str = "") -> NodeMaintenancePreview:
+        request_id = uuid.uuid4()
+        with transaction.atomic():
+            node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
+            if node is None:
+                raise MaintenancePreviewError("NODE_NOT_FOUND", "节点不存在", 404)
+            if idempotency_key:
+                existing = NodeMaintenancePreview.objects.filter(
+                    node=node, requested_by=actor, kind="package_cache", idempotency_key=idempotency_key,
+                ).first()
+                if existing is not None:
+                    return existing
+            MaintenancePreviewService._require_node_action_support(
+                node_uuid,
+                minimum_protocol=19,
+                action_label="包缓存预览",
+            )
+            preview = NodeMaintenancePreview.objects.create(
+                node=node,
+                requested_by=actor,
+                request_id=request_id,
+                idempotency_key=idempotency_key,
+                kind="package_cache",
+                expires_at=timezone.now() + timedelta(minutes=15),
+            )
+            transaction.on_commit(lambda: default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
+                node_uuid=node_uuid,
+                event_type="send.message",
+                action="node:package_cache_preview",
+                payload={"request_id": str(request_id)},
+                payload_key="payload",
+            )))
+        return preview
+
+    @staticmethod
+    def handle_package_cache_preview_result(node_uuid: str, data: dict[str, Any]) -> None:
+        preview = NodeMaintenancePreview.objects.filter(
+            node_id=node_uuid,
+            request_id=data.get("request_id"),
+            kind="package_cache",
+            status=NodeMaintenancePreview.Status.REQUESTED,
+        ).first()
+        if preview is None:
+            return
+        if not data.get("ok"):
+            preview.status = NodeMaintenancePreview.Status.FAILED
+            preview.error_message = str(data.get("error") or data.get("error_code") or "包缓存预览采集失败")[:1024]
+            preview.save(update_fields=["status", "error_message"])
+            return
+        result = data.get("result")
+        if not isinstance(result, dict) or set(result) != {"platform", "sources", "estimated_reclaimable_bytes"}:
+            return
+        raw_sources = result.get("sources")
+        estimated = result.get("estimated_reclaimable_bytes")
+        if not isinstance(raw_sources, list) or len(raw_sources) > 32 or isinstance(estimated, bool) or not isinstance(estimated, int) or estimated < 0:
+            return
+        items: list[dict[str, object]] = []
+        source_ids: set[str] = set()
+        for source in raw_sources:
+            if not isinstance(source, dict) or set(source) != {"source_id", "package_manager", "category", "size_bytes", "truncated"}:
+                return
+            source_id = str(source.get("source_id") or "")
+            manager = str(source.get("package_manager") or "")
+            category = str(source.get("category") or "")
+            size_bytes = source.get("size_bytes")
+            truncated = source.get("truncated")
+            if (not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", source_id) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", manager)
+                    or category not in {"download", "metadata"} or isinstance(size_bytes, bool) or not isinstance(size_bytes, int)
+                    or size_bytes < 0 or not isinstance(truncated, bool) or source_id in source_ids):
+                return
+            source_ids.add(source_id)
+            items.append({
+                "resource_type": "package_cache",
+                "resource_id": source_id,
+                "size_bytes": size_bytes,
+                "reclaimable_bytes": size_bytes,
+                "labels": {"package_manager": manager, "category": category},
+                "resource_snapshot": {"truncated": truncated},
+                "protected": False,
+                "protection_reason": "",
+                "selectable": True,
+            })
+        snapshot = {
+            "platform": str(result.get("platform") or "")[:32],
+            "estimated_reclaimable_bytes": estimated,
+            "sources": [{
+                "source_id": item["resource_id"],
+                "package_manager": item["labels"]["package_manager"],
+                "category": item["labels"]["category"],
+                "size_bytes": item["size_bytes"],
+                "truncated": bool(item["resource_snapshot"]["truncated"]),
+            } for item in items],
+        }
+        if sum(int(item["reclaimable_bytes"]) for item in items) != estimated:
+            return
+        preview.status = NodeMaintenancePreview.Status.READY
+        preview.snapshot = snapshot
+        preview.snapshot_sha256 = snapshot_sha256(snapshot)
+        preview.save(update_fields=["status", "snapshot", "snapshot_sha256"])
+        MaintenancePreviewItem.objects.bulk_create([MaintenancePreviewItem(preview=preview, **item) for item in items], ignore_conflicts=True)
+
+    @staticmethod
+    def handle_package_cache_execution_result(node_uuid: str, data: dict[str, Any]) -> None:
+        with transaction.atomic():
+            preview = NodeMaintenancePreview.objects.select_for_update().prefetch_related("items").filter(
+                node_id=node_uuid,
+                preview_id=data.get("preview_id"),
+                execution_request_id=data.get("request_id"),
+                snapshot_sha256=data.get("snapshot_sha256"),
+                kind="package_cache",
+                status=NodeMaintenancePreview.Status.EXECUTING,
+            ).first()
+            if preview is None:
+                return
+            if not data.get("ok"):
+                preview.status = NodeMaintenancePreview.Status.FAILED
+                preview.error_message = str(data.get("error") or data.get("error_code") or "包缓存执行失败")[:1024]
+            else:
+                result = data.get("result")
+                expected_fields = {
+                    "actual_freed_bytes", "before_reclaimable_bytes", "after_reclaimable_bytes", "package_manager",
+                }
+                selected_managers = {
+                    str(item.labels.get("package_manager") or "")
+                    for item in preview.items.all()
+                    if item.resource_type == "package_cache"
+                    and item.resource_id in preview.selected_resource_ids
+                    and item.selectable
+                    and not item.protected
+                    and isinstance(item.labels, dict)
+                }
+                snapshot_total = preview.snapshot.get("estimated_reclaimable_bytes") if isinstance(preview.snapshot, dict) else None
+                valid = (
+                    isinstance(result, dict)
+                    and set(result) == expected_fields
+                    and len(selected_managers) == 1
+                    and isinstance(snapshot_total, int)
+                    and not isinstance(snapshot_total, bool)
+                )
+                if valid:
+                    freed = result.get("actual_freed_bytes")
+                    before = result.get("before_reclaimable_bytes")
+                    after = result.get("after_reclaimable_bytes")
+                    manager = result.get("package_manager")
+                    valid = (
+                        all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in (freed, before, after))
+                        and isinstance(manager, str)
+                        and manager == next(iter(selected_managers))
+                        and before == snapshot_total
+                        and after <= before
+                        and freed == before - after
+                    )
+                if valid:
+                    preview.status = NodeMaintenancePreview.Status.EXECUTED
+                    preview.execution_result = {
+                        "actual_freed_bytes": freed,
+                        "before_reclaimable_bytes": before,
+                        "after_reclaimable_bytes": after,
+                        "package_manager": manager,
+                    }
+                else:
+                    preview.status = NodeMaintenancePreview.Status.FAILED
+                    preview.error_message = "包缓存执行结果非法或与冻结预览不一致"
+            preview.executed_at = timezone.now()
+            preview.save(update_fields=["status", "error_message", "execution_result", "executed_at"])
+
+    @staticmethod
+    def handle_docker_result(node_uuid: str, data: dict[str, Any]) -> None:
+        try:
+            request_id = uuid.UUID(str(data.get("request_id") or ""))
+        except (TypeError, ValueError, AttributeError):
+            return
+        preview = NodeMaintenancePreview.objects.filter(node_id=node_uuid, request_id=request_id, status=NodeMaintenancePreview.Status.REQUESTED).first()
+        if preview is None:
+            return
+        if not data.get("ok"):
+            preview.status = NodeMaintenancePreview.Status.FAILED
+            preview.error_message = str(data.get("error") or "Docker 预览采集失败")[:1024]
+        else:
+            snapshot = normalize_docker_df(data.get("data"), node_uuid=node_uuid)
+            preview.status = NodeMaintenancePreview.Status.READY
+            preview.snapshot = snapshot
+            preview.snapshot_sha256 = snapshot_sha256(snapshot)
+        preview.save(update_fields=["status", "snapshot", "snapshot_sha256", "error_message"])
+        if preview.status == NodeMaintenancePreview.Status.READY:
+            MaintenancePreviewItem.objects.bulk_create([
+                MaintenancePreviewItem(preview=preview, **item) for item in snapshot["items"]
+            ], ignore_conflicts=True)
+
+    @staticmethod
+    def handle_execution_result(node_uuid: str, data: dict[str, Any]) -> None:
+        """仅接受专用 action 的有界执行摘要，按冻结请求精确落库。"""
+        request_id = str(data.get("request_id") or "")
+        preview_id = str(data.get("preview_id") or "")
+        snapshot_hash = str(data.get("snapshot_sha256") or "")
+        if not all((request_id, preview_id, snapshot_hash)):
+            return
+        with transaction.atomic():
+            preview = NodeMaintenancePreview.objects.select_for_update().filter(
+                node_id=node_uuid,
+                preview_id=preview_id,
+                execution_request_id=request_id,
+                snapshot_sha256=snapshot_hash,
+                status=NodeMaintenancePreview.Status.EXECUTING,
+            ).prefetch_related("items").first()
+            if preview is None:
+                return
+
+            def fail_invalid_result(message: str) -> None:
+                preview.status = NodeMaintenancePreview.Status.FAILED
+                preview.error_message = message[:1024]
+                preview.executed_at = timezone.now()
+                preview.save(update_fields=["status", "error_message", "executed_at"])
+
+            if not data.get("ok"):
+                preview.status = NodeMaintenancePreview.Status.FAILED
+                preview.error_message = str(data.get("error") or data.get("error_code") or "节点维护执行失败")[:1024]
+                preview.execution_result = {"items": [], "actual_freed_bytes": 0}
+                preview.executed_at = timezone.now()
+                preview.save(update_fields=["status", "error_message", "execution_result", "executed_at"])
+                return
+            result = data.get("result")
+            if not isinstance(result, dict) or set(result) - {"items", "actual_freed_bytes", "before_disk", "after_disk"}:
+                fail_invalid_result("节点维护执行结果格式非法")
+                return
+            items = result.get("items")
+            freed = result.get("actual_freed_bytes")
+            if not isinstance(items, list) or len(items) > 500 or isinstance(freed, bool) or not isinstance(freed, int) or freed < 0:
+                fail_invalid_result("节点维护执行结果超出限制")
+                return
+            selected = {
+                (item.resource_type, item.resource_id)
+                for item in preview.items.all()
+                if item.resource_id in preview.selected_resource_ids
+                and item.resource_type in {"image", "container", "volume"}
+                and (
+                    item.selectable and not item.protected
+                    or item.resource_type == "volume" and item.protected and item.protection_reason == "volume_default"
+                )
+            }
+            normalized: list[dict[str, object]] = []
+            returned: set[tuple[str, str]] = set()
+            for item in items:
+                if not isinstance(item, dict) or set(item) - {"resource_type", "resource_id", "status", "reason"}:
+                    fail_invalid_result("节点维护执行条目格式非法")
+                    return
+                resource_type, resource_id, status = item.get("resource_type"), item.get("resource_id"), item.get("status")
+                if resource_type not in {"image", "container", "volume"} or not isinstance(resource_id, str) or len(resource_id) > 256 or status not in {"removed", "skipped", "failed"}:
+                    fail_invalid_result("节点维护执行条目非法")
+                    return
+                key = (resource_type, resource_id)
+                if key not in selected or key in returned:
+                    fail_invalid_result("节点维护执行条目不属于冻结预览")
+                    return
+                returned.add(key)
+                normalized.append({
+                    "resource_type": resource_type,
+                    "resource_id": resource_id,
+                    "status": status,
+                    "reason": str(item.get("reason") or "")[:512],
+                })
+            if returned != selected:
+                fail_invalid_result("节点维护执行结果未覆盖冻结预览")
+                return
+            failed = any(item["status"] == "failed" for item in normalized)
+            preview.status = NodeMaintenancePreview.Status.FAILED if failed else NodeMaintenancePreview.Status.EXECUTED
+            def disk_summary(value: object) -> dict[str, int]:
+                if not isinstance(value, dict):
+                    return {}
+                return {
+                    key: item
+                    for key, item in value.items()
+                    if key in {"layers_size", "images_size", "containers_size", "volumes_size"}
+                    and isinstance(item, int)
+                    and not isinstance(item, bool)
+                    and item >= 0
+                }
+
+            preview.execution_result = {
+                "items": normalized,
+                "actual_freed_bytes": freed,
+                "before_disk": disk_summary(result.get("before_disk")),
+                "after_disk": disk_summary(result.get("after_disk")),
+            }
+            preview.executed_at = timezone.now()
+            preview.save(update_fields=["status", "execution_result", "executed_at"])
+
+    @staticmethod
+    def expire_due() -> int:
+        return NodeMaintenancePreview.objects.filter(
+            status__in=(NodeMaintenancePreview.Status.REQUESTED, NodeMaintenancePreview.Status.READY),
+            expires_at__lte=timezone.now(),
+        ).update(status=NodeMaintenancePreview.Status.EXPIRED)

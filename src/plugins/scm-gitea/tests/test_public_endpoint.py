@@ -1,0 +1,90 @@
+import pytest
+
+from backend.services.public_endpoint import (
+    DEFAULT_GITEA_PUBLIC_BASE_PATH,
+    GiteaPublicEndpoint,
+    deployment_gitea_public_base_path,
+)
+
+
+PROJECT_ID = "123e4567-e89b-12d3-a456-426614174001"
+
+
+def test_gitea_path_endpoint_contains_project_and_never_adds_a_random_port():
+    endpoint = GiteaPublicEndpoint(
+        "http://localhost",
+        url_style="base_path",
+        base_path="/panel/plugins/training",
+    )
+
+    assert endpoint.url_for(PROJECT_ID) == (
+        "http://localhost/panel/plugins/training/"
+        f"{PROJECT_ID}/gitea"
+    )
+    assert endpoint.clone_url_for(PROJECT_ID, "sm-p-123", "demo") == (
+        "http://localhost/panel/plugins/training/"
+        f"{PROJECT_ID}/gitea/sm-p-123/demo.git"
+    )
+    assert ":" not in endpoint.url_for(PROJECT_ID).removeprefix("http://localhost")
+
+
+def test_gitea_subdomain_endpoint_remains_available():
+    endpoint = GiteaPublicEndpoint(
+        "https://git.panel.example.com",
+        url_style="subdomain",
+    )
+
+    assert endpoint.url_for(PROJECT_ID) == "https://git.panel.example.com/"
+    assert endpoint.clone_url_for(PROJECT_ID, "sm-p-123", "demo") == (
+        "https://git.panel.example.com/sm-p-123/demo.git"
+    )
+
+
+def test_deployment_default_path_uses_the_generic_scm_mount(monkeypatch):
+    monkeypatch.delenv("GITEA_PUBLIC_BASE_PATH", raising=False)
+    endpoint = GiteaPublicEndpoint(
+        "http://localhost",
+        base_path=deployment_gitea_public_base_path(),
+    )
+
+    assert endpoint.url_for() == "http://localhost/plugins/gitea"
+    assert (
+        endpoint.url_for(PROJECT_ID)
+        == f"http://localhost/plugins/gitea/{PROJECT_ID}/gitea"
+    )
+
+
+def test_explicit_administrator_base_path_overrides_deployment_default(monkeypatch):
+    """环境变量不得影响挂载路径：插件沙箱禁止读取进程环境。
+
+    部署挂载路径只能来自管理员配置，未配置时回落到默认值。
+    """
+    monkeypatch.setenv("GITEA_PUBLIC_BASE_PATH", "/plugins/training")
+
+    assert deployment_gitea_public_base_path() == DEFAULT_GITEA_PUBLIC_BASE_PATH
+    assert deployment_gitea_public_base_path("/services/scm") == "/services/scm"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://git.example.com",
+        "https://panel.example.com/path/../escape",
+        "https://panel.example.com/?query=1",
+    ],
+)
+def test_gitea_endpoint_rejects_non_loopback_http_or_invalid_origin(value):
+    with pytest.raises(ValueError):
+        GiteaPublicEndpoint(value, url_style="base_path")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://localhost:3000",
+        "https://git.example.com:8080",
+    ],
+)
+def test_gitea_endpoint_rejects_arbitrary_public_ports(value):
+    with pytest.raises(ValueError, match="arbitrary port"):
+        GiteaPublicEndpoint(value, url_style="base_path")

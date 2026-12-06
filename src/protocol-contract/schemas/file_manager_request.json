@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["list", "read", "write", "mkdir", "delete", "rename", "chmod", "upload"]},
+    "path": {"type": "string"},
+    "target": {"type": "string"},
+    "content": {"type": "string"},
+    "mode": {"type": "string"}
+  },
+  "required": ["action", "path"]
+}

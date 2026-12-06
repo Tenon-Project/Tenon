@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tenon"
+version = "0.1.0"
+description = "Django-based server cluster management platform"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+# 测试目录随源码包放置，但不进入发布物。
+exclude = ["*.tests", "*.tests.*"]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+consider_namespace_packages = true
+# 本仓的 Django app 测试多数命名为 ``tests.py``（Django 默认约定），
+# pytest 默认只收 ``test_*.py``，会把它们整体漏掉——曾导致 877 个用例
+# （含审计、容器镜像、上传等模块）从未进入回归。
+python_files = ["test_*.py", "*_test.py", "tests.py"]
+testpaths = [
+    "src/apps",
+    "src/tests",
+    # 插件套件曾长期不在此列，导致千余用例只在显式传路径时才跑，
+    # 缺陷因此长期以「已知基线」形式存在。
+    "src/plugins",
+]
+markers = [
+    "unit: isolated unit test",
+    "e2e: end-to-end tests that require live services or browser credentials",
+    "integration: integration tests that exercise cross-component behavior",
+    "security: security and authorization boundary regression tests",
+]
