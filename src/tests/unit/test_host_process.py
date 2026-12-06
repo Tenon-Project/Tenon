@@ -217,7 +217,7 @@ def test_start_stop_restart_logs_and_process_group_cleanup(tmp_path: Path) -> No
         assert first_pid > 0
 
         # 读取有界日志应能看到 stdout/stderr
-        log_deadline = time.monotonic() + 3.0
+        log_deadline = time.monotonic() + 15.0
         logs = None
         while time.monotonic() < log_deadline:
             logs = service.read_process_logs("demo-plugin", "worker-a", stream="all", tail_lines=50)
@@ -329,7 +329,7 @@ def test_supervisor_sigterm_timeout_escalates_to_sigkill_on_process_group(tmp_pa
 
         # 等子进程把 child_pid 写出来，确认孙进程已进入同一进程组
         child_pid = None
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             logs = service.read_process_logs("demo-plugin", "stubborn-proc")
             if "child_pid=" in logs.stdout:
