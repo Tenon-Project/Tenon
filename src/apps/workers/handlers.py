@@ -7,6 +7,7 @@ from src.util.logger import Log
 from src.util.shell_safety import shell_fingerprint
 
 import src.apps.node_manager.workers.rpc_tasks  # noqa: F401 - 注册网关流式 RPC 任务处理器
+import src.apps.node_manager.workers.terminal_archive  # noqa: F401 - 注册终端录像归档任务
 
 
 @task_handler("auth.session_revocation.dispatch")

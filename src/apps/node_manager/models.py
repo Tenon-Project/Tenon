@@ -1543,6 +1543,9 @@ class Node_TerminalRecord(models.Model):
     node = models.ForeignKey(Node, on_delete=models.CASCADE)
     session_id = models.CharField(max_length=100, null=True)
     timestamp = models.DateTimeField(auto_now_add=True)
+    close_event_dispatch_claimed_at = models.DateTimeField(null=True, blank=True)
+    close_audit_written_at = models.DateTimeField(null=True, blank=True)
+    close_event_dispatched_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = 'node_terminal_record'

@@ -204,7 +204,10 @@ class WorkerRunner:
         def _is_retryable(error: Exception) -> bool:
             from src.plugin_sdk.errors import PluginError
             from src.apps.plugin.core.sandbox import PluginExecutionError
+            from src.apps.workers.errors import RetryableTaskError
 
+            if isinstance(error, RetryableTaskError):
+                return True
             if isinstance(error, PluginError):
                 return error.retryable
             if isinstance(error, PluginExecutionError):
@@ -214,8 +217,11 @@ class WorkerRunner:
         def _retry_delay_for_error(error: Exception) -> float | None:
             from src.plugin_sdk.errors import PluginError
             from src.apps.plugin.core.sandbox import PluginExecutionError
+            from src.apps.workers.errors import RetryableTaskError
 
-            if isinstance(error, PluginError):
+            if isinstance(error, RetryableTaskError):
+                retry_after = error.retry_after
+            elif isinstance(error, PluginError):
                 retry_after = error.retry_after
             elif isinstance(error, PluginExecutionError):
                 retry_after = error.retry_after
@@ -268,7 +274,7 @@ class WorkerRunner:
             Log.info(f"Worker: task {task_id} ({task_type}) completed")
         except RetryExhausted as exc:
             Log.error(f"Worker: task {task_id} ({task_type}) failed after retries: {exc}")
-            if self._defer_retryable_plugin_error(
+            if self._defer_retryable_error(
                 task,
                 task_id=task_id,
                 task_type=task_type,
@@ -323,7 +329,7 @@ class WorkerRunner:
             )
 
     @staticmethod
-    def _defer_retryable_plugin_error(
+    def _defer_retryable_error(
         task: dict,
         *,
         task_id: str,
@@ -334,12 +340,16 @@ class WorkerRunner:
         error: Exception,
         persist_result: Callable[[dict], None],
     ) -> bool:
-        """将短暂的插件不可用重排队，避免把异步收敛误记为终态失败。"""
+        """将可重试的任务错误重新入队。"""
         from src.apps.workers.task_queue import MAX_RETRYABLE_ERROR_ATTEMPTS, TaskQueue
         from src.apps.plugin.core.sandbox import PluginExecutionError
         from src.plugin_sdk.errors import PluginError
+        from src.apps.workers.errors import RetryableTaskError
 
-        if isinstance(error, PluginError):
+        if isinstance(error, RetryableTaskError):
+            retryable = True
+            retry_after = error.retry_after
+        elif isinstance(error, PluginError):
             retryable = error.retryable
             retry_after = error.retry_after
         elif isinstance(error, PluginExecutionError):
@@ -385,7 +395,7 @@ class WorkerRunner:
         })
         WorkerRunner._release_idempotency_lock(idempotency_key, task_id)
         Log.info(
-            f"Worker: task {task_id} ({task_type}) deferred after retryable plugin "
+            f"Worker: task {task_id} ({task_type}) deferred after retryable "
             f"error attempt={next_attempt} delay={delay_seconds}s"
         )
         return True

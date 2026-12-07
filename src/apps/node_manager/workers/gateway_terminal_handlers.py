@@ -1,8 +1,10 @@
 """Go Gateway 终端会话与高危命令拦截事件处理器。"""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
+from django.db.models import Q
 from django.utils import timezone
 
 from src.util.logger import Log
@@ -26,11 +28,18 @@ def _safe_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _publish_plugin_event(event_name: str, payload: dict[str, Any]) -> None:
+def _publish_plugin_event(
+    event_name: str,
+    payload: dict[str, Any],
+    *,
+    raise_on_error: bool = False,
+) -> None:
     try:
         from src.apps.plugin.core.event_bus import EventBus
-        EventBus().publish_sync(event_name, payload)
+        EventBus().publish_sync(event_name, payload, raise_on_error=raise_on_error)
     except Exception as exc:
+        if raise_on_error:
+            raise
         Log.warning(f"[GatewayEvents] 发布插件事件失败 name={event_name}: {exc}")
 
 
@@ -67,33 +76,90 @@ def handle_terminal_session_closed(node_uuid: str, payload: dict[str, Any]) -> N
     session_id = str(payload.get("session_id") or "").strip()
     user_id = _safe_int(payload.get("user_id"), default=0)
     node = Node.objects.filter(uuid=resolved_uuid).first()
-    if node is not None and session_id and user_id:
-        Node_TerminalRecord.objects.get_or_create(
-            session_id=session_id[:100],
-            defaults={"user_id": user_id, "node": node, "user_ip_address": "127.0.0.1"},
-        )
-    if session_id:
-        default_audit_publisher.write(
-            action_id="node_manager.terminal_session_closed",
-            actor=user_id or None,
-            node=node,
-            target_type="node_terminal_session",
-            target_id=session_id,
-            related_node_uuid=resolved_uuid,
-            content=f"节点终端会话结束: {session_id}",
-            payload={
-                "session_id": session_id,
-                "cast_path": str(payload.get("cast_path") or ""),
-                "duration_seconds": payload.get("duration_seconds"),
-                "reason": str(payload.get("reason") or ""),
-            },
-            idempotency_key=f"terminal-closed:{resolved_uuid}:{session_id}",
-        )
-        _publish_plugin_event("terminal.session_closed", {
-            "node_uuid": resolved_uuid,
-            "session_id": session_id,
+    if node is None or not session_id or not user_id:
+        return
+
+    terminal_record, _ = Node_TerminalRecord.objects.get_or_create(
+        session_id=session_id[:100],
+        defaults={
             "user_id": user_id,
-        })
+            "node": node,
+            "user_ip_address": "127.0.0.1",
+        },
+    )
+
+    from src.apps.workers.task_queue import TaskQueue
+
+    TaskQueue.enqueue(
+        queue="default",
+        task_type="node_manager.terminal_record.archive",
+        payload={"node_uuid": resolved_uuid, "session_id": session_id},
+        idempotency_key=f"terminal-record-archive:{resolved_uuid}:{session_id}",
+    )
+
+    dispatch_started_at = timezone.now()
+    stale_claim_before = dispatch_started_at - timedelta(minutes=2)
+    claimed = Node_TerminalRecord.objects.filter(
+        pk=terminal_record.pk,
+        close_event_dispatched_at__isnull=True,
+    ).filter(
+        Q(close_event_dispatch_claimed_at__isnull=True)
+        | Q(close_event_dispatch_claimed_at__lt=stale_claim_before)
+    ).update(close_event_dispatch_claimed_at=dispatch_started_at)
+    if not claimed:
+        if Node_TerminalRecord.objects.filter(
+            pk=terminal_record.pk,
+            close_event_dispatched_at__isnull=False,
+        ).exists():
+            return
+        raise RuntimeError(f"终端关闭事件仍在处理中，等待租约到期后重试: {session_id}")
+
+    try:
+        if terminal_record.close_audit_written_at is None:
+            default_audit_publisher.write(
+                action_id="node_manager.terminal_session_closed",
+                actor=user_id,
+                node=node,
+                target_type="node_terminal_session",
+                target_id=session_id,
+                related_node_uuid=resolved_uuid,
+                content=f"节点终端会话结束: {session_id}",
+                payload={
+                    "session_id": session_id,
+                    "cast_path": str(payload.get("cast_path") or ""),
+                    "duration_seconds": payload.get("duration_seconds"),
+                    "reason": str(payload.get("reason") or ""),
+                },
+                idempotency_key=f"terminal-closed:{resolved_uuid}:{session_id}",
+            )
+            Node_TerminalRecord.objects.filter(
+                pk=terminal_record.pk,
+                close_audit_written_at__isnull=True,
+            ).update(close_audit_written_at=timezone.now())
+        _publish_plugin_event(
+            "terminal.session_closed",
+            {
+                "event_id": f"terminal-session-closed:{resolved_uuid}:{session_id}",
+                "node_uuid": resolved_uuid,
+                "session_id": session_id,
+                "user_id": user_id,
+            },
+            raise_on_error=True,
+        )
+    except Exception:
+        Node_TerminalRecord.objects.filter(
+            pk=terminal_record.pk,
+            close_event_dispatched_at__isnull=True,
+        ).update(close_event_dispatch_claimed_at=None)
+        raise
+
+    Node_TerminalRecord.objects.filter(
+        pk=terminal_record.pk,
+        close_event_dispatched_at__isnull=True,
+    ).update(
+        close_event_dispatch_claimed_at=None,
+        close_event_dispatched_at=timezone.now(),
+    )
 
 
 def handle_terminal_command_blocked(node_uuid: str, payload: dict[str, Any]) -> None:

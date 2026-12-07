@@ -65,7 +65,7 @@ def test_worker_defers_retryable_plugin_failure_instead_of_terminalizing():
     with patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue, patch.object(
         WorkerRunner, "_release_idempotency_lock", release_lock
     ):
-        assert WorkerRunner._defer_retryable_plugin_error(
+        assert WorkerRunner._defer_retryable_error(
             task,
             task_id="11111111-1111-4111-8111-111111111111",
             task_type="plugin.repository.create",
@@ -102,7 +102,7 @@ def test_worker_defers_retryable_sandbox_wrapped_plugin_failure():
     with patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue, patch.object(
         WorkerRunner, "_release_idempotency_lock"
     ):
-        assert WorkerRunner._defer_retryable_plugin_error(
+        assert WorkerRunner._defer_retryable_error(
             {"queue": "default"},
             task_id="22222222-2222-4222-8222-222222222222",
             task_type="plugin.operation",
@@ -114,3 +114,28 @@ def test_worker_defers_retryable_sandbox_wrapped_plugin_failure():
         ) is True
 
     assert enqueue.call_args.kwargs["delay_seconds"] == 5
+
+
+def test_worker_defers_retryable_host_task_failure():
+    from unittest.mock import Mock
+
+    from src.apps.workers.errors import RetryableTaskError
+
+    persist_result = Mock()
+    with patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue, patch.object(
+        WorkerRunner, "_release_idempotency_lock"
+    ):
+        assert WorkerRunner._defer_retryable_error(
+            {"queue": "default"},
+            task_id="33333333-3333-4333-8333-333333333333",
+            task_type="node_manager.terminal_record.archive",
+            payload={"node_uuid": "node", "session_id": "session"},
+            idempotency_key="terminal-record",
+            source_dlq_task_id="",
+            error=RetryableTaskError("S3 temporarily unavailable", retry_after=30),
+            persist_result=persist_result,
+        ) is True
+
+    assert enqueue.call_args.kwargs["delay_seconds"] == 30
+    assert enqueue.call_args.kwargs["retryable_error_attempts"] == 1
+    assert persist_result.call_args.args[0]["status"] == "deferred"
