@@ -68,7 +68,8 @@ class Settings(models.Model):
         from src.apps.setting.entity.Config import ConfigItem
         unknown_sections: dict = {}
         for row in cls.objects.all():
-            if row.key.startswith("system."):
+            # system.* 与 authz.* 是宿主内部状态/迁移标记，不属于用户配置实体。
+            if row.key.startswith(("system.", "authz.")):
                 continue
             keys = row.key.split(".")
             if len(keys) != 2:

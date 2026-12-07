@@ -326,13 +326,18 @@ class SettingTests(BaseTestCase):
         self.assertTrue(data['data']['forceOTP_Bind'])
 
     @patch('src.apps.setting.models.Log.warning')
-    def test_load_config_skips_system_markers(self, mock_warning):
+    def test_load_config_skips_internal_markers(self, mock_warning):
         Settings.objects.update_or_create(key='system.installed', defaults={'value': 'true'})
+        Settings.objects.update_or_create(
+            key='authz.legacy_group_policies_migrated_v1',
+            defaults={'value': '1'},
+        )
 
         Settings.load_config(Config())
 
         warning_messages = [str(call.args[0]) for call in mock_warning.call_args_list if call.args]
         self.assertFalse(any('Config entity section not found: system' in msg for msg in warning_messages))
+        self.assertFalse(any('Config entity section not found: authz' in msg for msg in warning_messages))
 
     def test_settings_model_uses_key_field(self):
         row = Settings.objects.create(key='custom.test_key', value='https://panel.example.com')
