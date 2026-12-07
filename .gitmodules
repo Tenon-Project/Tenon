@@ -19,3 +19,6 @@
 [submodule "src/plugins/ups"]
 	path = src/plugins/ups
 	url = https://github.com/skyfsj/Tenon-UPS.git
+[submodule "gateway"]
+	path = gateway
+	url = https://github.com/skyfsj/Tenon-Gateway.git
