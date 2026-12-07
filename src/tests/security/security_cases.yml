@@ -2043,3 +2043,10 @@ mappings:
       - apps/core/runtime_control/pki.py:verify_x509_certificate_signature
     attack_types: [signature_forgery, downgrade, weak_crypto, mtls_bypass]
     matrix_refs: [pqc.cryptographic_baseline]
+
+  - test_id: tests.security.test_gateway_method_policy_endpoint.GatewayMethodPolicyEndpointSecurityTest
+    surfaces: [api, gateway, node, auth]
+    entrypoints:
+      - apps/auth/api/auth/node_pki.py:get_node_method_policies
+    attack_types: [authentication_bypass, policy_tampering, method_confusion]
+    matrix_refs: [plugin_node_supply_chain.ed25519_mtls]

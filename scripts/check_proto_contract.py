@@ -73,7 +73,16 @@ def _check_go_policy(go_path: Path, expected: dict[str, ExtractedMethodPolicy]) 
     if not go_path.exists():
         return [f"missing generated go policy file: {go_path}"]
     text = go_path.read_text(encoding="utf-8")
-    methods_in_go = set(re.findall(r'"(/[a-zA-Z0-9_.]+/[a-zA-Z0-9_]+)":\s*\{', text))
+    entries = {
+        match.group("method"): match.group("body")
+        for match in re.finditer(
+            r'(?m)^\s*"(?P<method>/[a-zA-Z0-9_.]+/[a-zA-Z0-9_]+)":\s*\{\n'
+            r'(?P<body>.*?)^\s*\},',
+            text,
+            re.DOTALL,
+        )
+    }
+    methods_in_go = set(entries)
     exp = set(expected.keys())
     errors: list[str] = []
     if methods_in_go != exp:
@@ -83,6 +92,47 @@ def _check_go_policy(go_path: Path, expected: dict[str, ExtractedMethodPolicy]) 
             errors.append(f"go policy missing methods: {missing}")
         if extra:
             errors.append(f"go policy has extra methods: {extra}")
+
+    go_fields = (
+        ("FullMethod", "full_method", str),
+        ("Service", "service_full_name", str),
+        ("Method", "method_name", str),
+        ("Critical", "critical", lambda value: str(value).lower()),
+        ("PermissionCode", "permission_code", str),
+        ("SafeFlag", "safe_flag", str),
+        ("DefaultTimeoutMs", "default_timeout_ms", str),
+        ("AuditCategory", "audit_category", str),
+        ("ClientStreaming", "client_streaming", lambda value: str(value).lower()),
+        ("ServerStreaming", "server_streaming", lambda value: str(value).lower()),
+    )
+    for full_method in sorted(methods_in_go & exp):
+        body = entries[full_method]
+        policy = expected[full_method]
+        source_values = {
+            "full_method": policy.full_method,
+            "service_full_name": policy.service_full_name,
+            "method_name": policy.method_name,
+            "critical": policy.critical,
+            "permission_code": policy.permission_code,
+            "safe_flag": policy.safe_flag,
+            "default_timeout_ms": policy.default_timeout_ms,
+            "audit_category": policy.audit_category,
+            "client_streaming": policy.client_streaming,
+            "server_streaming": policy.server_streaming,
+        }
+        for go_name, policy_name, render in go_fields:
+            match = re.search(rf"(?m)^\s*{go_name}:\s*(.+),\s*$", body)
+            if match is None:
+                errors.append(f"go policy missing {full_method}.{go_name}")
+                continue
+            actual = match.group(1).strip()
+            source_value = source_values[policy_name]
+            expected_value = json.dumps(source_value, ensure_ascii=False) if render is str else render(source_value)
+            if actual != expected_value:
+                errors.append(
+                    f"go policy mismatch on {full_method}.{go_name}: "
+                    f"{actual!r} != {expected_value!r}"
+                )
     return errors
 
 

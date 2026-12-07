@@ -15,6 +15,7 @@ urlpatterns = [
     path('node-login', views.NodeAuthAPIView.as_view(), name='node-login'),
     path('nodeAuth', views.NodeAuthAPIView.as_view(), name='node-auth-legacy'),
     path('node/ca', views.NodeCaAPIView.as_view(), name='node-ca'),
+    path('node/method-policies', views.NodeMethodPoliciesAPIView.as_view(), name='node-method-policies'),
     path('node/enroll', views.NodeEnrollAPIView.as_view(), name='node-enroll'),
     path('node/renew-cert', views.NodeRenewCertAPIView.as_view(), name='node-renew-cert'),
     path('otp/bind/send-email', views.OtpBindSendEmailAPIView.as_view(), name='otp-bind-send-email'),

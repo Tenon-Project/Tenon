@@ -159,6 +159,15 @@ class NodeCaAPIView(SerializerAPIView):
         return node_pki.get_active_node_ca(request)
 
 
+class NodeMethodPoliciesAPIView(SerializerAPIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        return node_pki.get_node_method_policies(request)
+
+
 class NodeEnrollAPIView(SerializerAPIView):
     authentication_classes = []
     permission_classes = [AllowAny]
