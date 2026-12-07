@@ -1,0 +1,1089 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// DockerService 完整覆盖 61 个 docker:* 动作及 node:docker_builder_prune（共 62 个 RPC）。
+service DockerService {
+  // ---- System ----
+  rpc SystemDf(DockerSystemDfRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc SystemInfo(DockerSystemInfoRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc SystemVersion(DockerSystemVersionRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc StreamEvents(DockerStreamEventsRequest) returns (stream DockerEventFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 0
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Image ----
+  rpc ImageList(DockerImageListRequest) returns (DockerImageListResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 20000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImageInspect(DockerImageInspectRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImageHistory(DockerImageHistoryRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImagePull(DockerImagePullRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 300000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImageBuild(DockerImageBuildRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 600000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImageRemove(DockerImageRemoveRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImageTag(DockerImageTagRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ImagePrune(DockerPruneRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 60000
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Container ----
+  rpc ContainerList(DockerContainerListRequest) returns (DockerContainerListResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 20000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerInspect(DockerContainerIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerStats(DockerContainerStatsRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerLogs(DockerContainerLogsRequest) returns (stream DockerContainerLogChunk) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 0
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerCreate(DockerContainerCreateRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 300000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerStart(DockerContainerIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerStop(DockerContainerTimeoutRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 60000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerRestart(DockerContainerTimeoutRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 60000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerKill(DockerContainerKillRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerPause(DockerContainerIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerUnpause(DockerContainerIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerRemove(DockerContainerRemoveRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerRename(DockerContainerRenameRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerUpdate(DockerContainerUpdateRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ContainerExec(DockerContainerExecRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Network ----
+  rpc NetworkList(DockerNetworkListRequest) returns (DockerNetworkListResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc NetworkInspect(DockerNetworkIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc NetworkCreate(DockerNetworkCreateRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc NetworkRemove(DockerNetworkIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc NetworkConnect(DockerNetworkConnectRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc NetworkDisconnect(DockerNetworkDisconnectRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc NetworkPrune(DockerPruneRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Volume ----
+  rpc VolumeList(DockerVolumeListRequest) returns (DockerVolumeListResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc VolumeInspect(DockerVolumeIdRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc VolumeCreate(DockerVolumeCreateRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc VolumeRemove(DockerVolumeRemoveRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc VolumePrune(DockerPruneRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Compose ----
+  rpc ComposeList(DockerComposeListRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposePs(DockerComposeProjectRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeLogs(DockerComposeLogsRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeConfig(DockerComposeProjectRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeSave(DockerComposeSaveRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeUp(DockerComposeUpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 300000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeDown(DockerComposeDownRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeStart(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeStop(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeRestart(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposePull(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 300000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeBuild(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 300000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeRm(DockerComposeServiceOpRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 60000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ComposeDelete(DockerComposeDeleteRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Config / Daemon ----
+  rpc ConfigGet(DockerConfigGetRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ConfigUpdate(DockerDaemonConfigRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ConfigValidate(DockerDaemonConfigRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.read"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ConfigReload(DockerConfigActionRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 60000
+      audit_category: "node.docker"
+    };
+  }
+  rpc ConfigRestartService(DockerConfigActionRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 60000
+      audit_category: "node.docker"
+    };
+  }
+
+  // ---- Registry / Workspace / Builder ----
+  rpc RegistrySync(DockerRegistrySyncRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc WorkspaceCollect(DockerWorkspaceCollectRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 300000
+      audit_category: "node.docker"
+    };
+  }
+  rpc WorkspaceRemove(DockerWorkspaceRemoveRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.docker"
+    };
+  }
+  rpc BuilderPrune(DockerBuilderPruneRequest) returns (DockerResultResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.docker.write"
+      safe_flag: "docker_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.docker"
+    };
+  }
+}
+
+// 通用 Docker 执行结果（对应 docker:result）
+message DockerResultResponse {
+  string request_id = 1;
+  string resource = 2;
+  string operation = 3;
+  bool ok = 4;
+  string error = 5;
+  tenon.common.v1.JsonFallback data = 6;
+  string error_code = 7;
+  string message = 8;
+}
+
+message DockerSystemDfRequest {
+  string request_id = 1;
+}
+
+message DockerSystemInfoRequest {
+  string request_id = 1;
+}
+
+message DockerSystemVersionRequest {
+  string request_id = 1;
+}
+
+message DockerStreamEventsRequest {
+  string request_id = 1;
+  int64 since = 2;
+  int64 until = 3;
+  uint32 window = 4;
+  uint32 limit = 5;
+  tenon.common.v1.JsonFallback filters = 6;
+}
+
+message DockerEventFrame {
+  string request_id = 1;
+  int64 time = 2;
+  string type = 3;
+  string action = 4;
+  tenon.common.v1.JsonFallback raw_event = 5;
+}
+
+message DockerImageListRequest {
+  string request_id = 1;
+  bool all = 2;
+}
+
+message DockerImageSummary {
+  string id = 1;
+  string short_id = 2;
+  repeated string tags = 3;
+  map<string, string> labels = 4;
+  string created = 5;
+  uint64 size = 6;
+  uint64 virtual_size = 7;
+  string architecture = 8;
+  string os = 9;
+}
+
+message DockerImageListResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error = 3;
+  repeated DockerImageSummary images = 4;
+}
+
+message DockerImageInspectRequest {
+  string request_id = 1;
+  string image = 2;
+}
+
+message DockerImageHistoryRequest {
+  string request_id = 1;
+  string image = 2;
+}
+
+message DockerImagePullRequest {
+  string request_id = 1;
+  string repository = 2;
+  string tag = 3;
+  tenon.common.v1.RegistryAuth registry_auth = 4;
+  uint64 registry_account_id = 5;
+}
+
+message DockerRegistryLogin {
+  string server = 1;
+  string username = 2;
+  string password = 3;
+}
+
+message DockerImageBuildRequest {
+  string request_id = 1;
+  string context_url = 2;
+  string dockerfile = 3;
+  string image = 4;
+  string repository = 5;
+  string tag = 6;
+  uint32 timeout = 7;
+  bool ephemeral = 8;
+  bool push = 9;
+  DockerRegistryLogin registry_login = 10;
+}
+
+message DockerImageRemoveRequest {
+  string request_id = 1;
+  string image = 2;
+  bool force = 3;
+  bool noprune = 4;
+}
+
+message DockerImageTagRequest {
+  string request_id = 1;
+  string image = 2;
+  string repository = 3;
+  string tag = 4;
+  bool force = 5;
+}
+
+message DockerPruneRequest {
+  string request_id = 1;
+  tenon.common.v1.JsonFallback filters = 2;
+}
+
+message DockerContainerListRequest {
+  string request_id = 1;
+  bool all = 2;
+  tenon.common.v1.JsonFallback filters = 3;
+}
+
+message DockerContainerSummary {
+  string id = 1;
+  string short_id = 2;
+  string name = 3;
+  string image = 4;
+  string image_id = 5;
+  string status = 6;
+  map<string, string> labels = 7;
+  string created = 8;
+  string started_at = 9;
+  string finished_at = 10;
+  int32 exit_code = 11;
+  uint32 restart_count = 12;
+  tenon.common.v1.JsonFallback ports = 13;
+  tenon.common.v1.JsonFallback networks = 14;
+}
+
+message DockerContainerListResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error = 3;
+  repeated DockerContainerSummary containers = 4;
+}
+
+message DockerContainerIdRequest {
+  string request_id = 1;
+  string container = 2;
+}
+
+message DockerContainerStatsRequest {
+  string request_id = 1;
+  string container = 2;
+  bool batch = 3;
+  bool all = 4;
+  bool running_only = 5;
+  uint32 limit = 6;
+  tenon.common.v1.JsonFallback filters = 7;
+}
+
+message DockerContainerLogsRequest {
+  string request_id = 1;
+  string container = 2;
+  bool stdout = 3;
+  bool stderr = 4;
+  uint32 tail = 5;
+  bool timestamps = 6;
+  bool follow = 7;
+  uint64 stdout_offset = 8;
+  uint64 stderr_offset = 9;
+  string stream = 10;
+  uint64 since_offset = 11;
+  string encoding = 12; // "utf-8" | "base64"
+}
+
+message DockerContainerLogChunk {
+  string request_id = 1;
+  string stream = 2; // "stdout" | "stderr" | "combined"
+  bytes data = 3;
+  string text = 4;
+  bool stdout_has_more = 5;
+  bool stderr_has_more = 6;
+  bool eof = 7;
+}
+
+message DockerMountSpec {
+  string type = 1; // "bind" | "volume" | "managed_workspace"
+  string source = 2;
+  string target = 3;
+  string mode = 4;
+}
+
+message ManagedWorkspaceSpec {
+  string workspace_id = 1;
+  repeated string writable_directories = 2;
+}
+
+message CodeRepoRef {
+  string snapshot_id = 1;
+  string object_key = 2;
+  string content_hash = 3;
+  string archive_format = 4;
+  string commit_sha = 5;
+  string presigned_url = 6;
+}
+
+message DatasetFileRef {
+  string path = 1;
+  string sha256 = 2;
+  uint64 size_bytes = 3;
+  string presigned_url = 4;
+}
+
+message DatasetVolumeRef {
+  uint32 volume_index = 1;
+  string object_key_hint = 2;
+  uint64 size_bytes = 3;
+  string sha256 = 4;
+  string presigned_url = 5;
+}
+
+message DatasetVersionRef {
+  string version_id = 1;
+  string content_hash = 2;
+  string archive_format = 3;
+  repeated DatasetFileRef files = 4;
+  repeated DatasetVolumeRef volumes = 5;
+}
+
+message WorkloadInputFileRef {
+  string path = 1;
+  uint64 size_bytes = 2;
+  string sha256 = 3;
+  string presigned_url = 4;
+}
+
+message DockerContainerCreateRequest {
+  string request_id = 1;
+  string image = 2;
+  string name = 3;
+  repeated string command = 4;
+  string command_str = 5;
+  string hostname = 6;
+  string user = 7;
+  bool detach = 8;
+  map<string, string> environment = 9;
+  tenon.common.v1.JsonFallback ports = 10;
+  tenon.common.v1.JsonFallback volumes = 11;
+  repeated DockerMountSpec mounts = 12;
+  string network = 13;
+  string working_dir = 14;
+  repeated string entrypoint = 15;
+  map<string, string> labels = 16;
+  tenon.common.v1.JsonFallback restart_policy = 17;
+  string mem_limit = 18;
+  uint64 cpu_shares = 19;
+  double cpu_limit = 20;
+  uint64 nano_cpus = 21;
+  string gpus = 22;
+  bool privileged = 23;
+  bool tty = 24;
+  bool stdin_open = 25;
+  bool auto_remove = 26;
+  repeated string cap_drop = 27;
+  repeated string security_opt = 28;
+  bool read_only = 29;
+  int64 pids_limit = 30;
+  bool pull_missing = 31;
+  tenon.common.v1.RegistryAuth registry_auth = 32;
+  uint64 registry_account_id = 33;
+  ManagedWorkspaceSpec managed_workspace = 34;
+  CodeRepoRef code_repo_ref = 35;
+  repeated DatasetVersionRef dataset_version_refs = 36;
+  repeated WorkloadInputFileRef input_file_refs = 37;
+  tenon.common.v1.JsonFallback options = 38;
+}
+
+message DockerContainerTimeoutRequest {
+  string request_id = 1;
+  string container = 2;
+  uint32 timeout = 3;
+}
+
+message DockerContainerKillRequest {
+  string request_id = 1;
+  string container = 2;
+  string signal = 3;
+}
+
+message DockerContainerRemoveRequest {
+  string request_id = 1;
+  string container = 2;
+  bool force = 3;
+  bool volumes = 4;
+}
+
+message DockerContainerRenameRequest {
+  string request_id = 1;
+  string container = 2;
+  string new_name = 3;
+}
+
+message DockerContainerUpdateRequest {
+  string request_id = 1;
+  string container = 2;
+  tenon.common.v1.JsonFallback update = 3;
+}
+
+message DockerContainerExecRequest {
+  string request_id = 1;
+  string container = 2;
+  repeated string command = 3;
+  string command_str = 4;
+  bool tty = 5;
+  bool privileged = 6;
+  string user = 7;
+  string workdir = 8;
+  map<string, string> environment = 9;
+}
+
+message DockerNetworkListRequest {
+  string request_id = 1;
+  tenon.common.v1.JsonFallback filters = 2;
+}
+
+message DockerNetworkSummary {
+  string id = 1;
+  string short_id = 2;
+  string name = 3;
+  string driver = 4;
+  string scope = 5;
+  tenon.common.v1.JsonFallback containers = 6;
+  map<string, string> labels = 7;
+}
+
+message DockerNetworkListResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error = 3;
+  repeated DockerNetworkSummary networks = 4;
+}
+
+message DockerNetworkIdRequest {
+  string request_id = 1;
+  string network = 2;
+}
+
+message DockerNetworkCreateRequest {
+  string request_id = 1;
+  string name = 2;
+  tenon.common.v1.JsonFallback options = 3;
+}
+
+message DockerNetworkConnectRequest {
+  string request_id = 1;
+  string network = 2;
+  string container = 3;
+  tenon.common.v1.JsonFallback options = 4;
+}
+
+message DockerNetworkDisconnectRequest {
+  string request_id = 1;
+  string network = 2;
+  string container = 3;
+  bool force = 4;
+}
+
+message DockerVolumeListRequest {
+  string request_id = 1;
+  tenon.common.v1.JsonFallback filters = 2;
+}
+
+message DockerVolumeSummary {
+  string name = 1;
+  string driver = 2;
+  string mountpoint = 3;
+  map<string, string> labels = 4;
+  string scope = 5;
+  string created_at = 6;
+}
+
+message DockerVolumeListResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error = 3;
+  repeated DockerVolumeSummary volumes = 4;
+}
+
+message DockerVolumeIdRequest {
+  string request_id = 1;
+  string volume = 2;
+}
+
+message DockerVolumeCreateRequest {
+  string request_id = 1;
+  string name = 2;
+  string driver = 3;
+  map<string, string> driver_opts = 4;
+  map<string, string> labels = 5;
+}
+
+message DockerVolumeRemoveRequest {
+  string request_id = 1;
+  string volume = 2;
+  bool force = 3;
+}
+
+message DockerComposeListRequest {
+  string request_id = 1;
+}
+
+message DockerComposeProjectRequest {
+  string request_id = 1;
+  string project = 2;
+}
+
+message DockerComposeLogsRequest {
+  string request_id = 1;
+  string project = 2;
+  uint32 tail = 3;
+  string service = 4;
+}
+
+message DockerComposeSaveRequest {
+  string request_id = 1;
+  string project = 2;
+  string content = 3;
+}
+
+message DockerComposeUpRequest {
+  string request_id = 1;
+  string project = 2;
+  bool build = 3;
+}
+
+message DockerComposeDownRequest {
+  string request_id = 1;
+  string project = 2;
+  bool volumes = 3;
+}
+
+message DockerComposeServiceOpRequest {
+  string request_id = 1;
+  string project = 2;
+  string service = 3;
+}
+
+message DockerComposeDeleteRequest {
+  string request_id = 1;
+  string project = 2;
+  bool down = 3;
+}
+
+message DockerConfigGetRequest {
+  string request_id = 1;
+}
+
+message DockerDaemonConfigRequest {
+  string request_id = 1;
+  string daemon_json = 2;
+  tenon.common.v1.JsonFallback config = 3;
+}
+
+message DockerConfigActionRequest {
+  string request_id = 1;
+}
+
+message DockerRegistrySyncRequest {
+  string request_id = 1;
+  repeated tenon.common.v1.RegistryAuth accounts = 2;
+}
+
+message DockerWorkspaceCollectFileSpec {
+  string path = 1;
+  string presigned_url = 2;
+  repeated tenon.common.v1.KeyValue presigned_headers = 3;
+  uint64 max_size_bytes = 4;
+  string checksum_algo = 5;
+}
+
+message DockerWorkspaceCollectRequest {
+  string request_id = 1;
+  string workspace_id = 2;
+  string directory = 3;
+  repeated DockerWorkspaceCollectFileSpec files = 4;
+}
+
+message DockerWorkspaceRemoveRequest {
+  string request_id = 1;
+  string workspace_id = 2;
+}
+
+message DockerBuilderPruneRequest {
+  string request_id = 1;
+  uint32 keep_storage_gb = 2;
+}

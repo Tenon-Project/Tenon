@@ -186,7 +186,7 @@ print(json.dumps({
             set(services),
             {
                 "postgres", "redis", "rustfs", "registry", "tdengine", "guacd",
-                "remote_desktop_gateway", "django_app", "worker", "scheduler",
+                "remote_desktop_gateway", "node_gateway", "django_app", "worker", "scheduler",
             },
         )
         self.assertEqual(services["postgres"]["image"], "postgres:13-alpine")

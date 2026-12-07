@@ -54,7 +54,7 @@ def query(**filters):
 try:
     for body in ({}, {'idempotency_key': 'bad-' + prefix, 'source': 'unknown'},
                  {'idempotency_key': 'bad-' + prefix, 'page': 'abc'},
-                 {'idempotency_key': 'bad-' + prefix, 'page_size': 501},
+                 {'idempotency_key': 'bad-' + prefix, 'pageSize': 501},
                  {'idempotency_key': 'bad-' + prefix, 'extra': True}):
         request(admin, 'POST', root, body, 400)
     request(user, 'POST', root, {'idempotency_key': 'denied-' + prefix}, 403)
@@ -76,7 +76,7 @@ try:
     assert operation['status'] == 'succeeded', operation
     created = True
     request(admin, 'POST', root + '/operations', {**payload, 'username': name + 'x'}, 409)
-    rows = query(source='managed', tags=['custom:acceptance'], page_size=1)
+    rows = query(source='managed', tags=['custom:acceptance'], pageSize=1)
     assert rows['total'] >= 1 and len(rows['users']) == 1, rows
     names = [row['username'] for row in query(source='managed', tags=['custom:acceptance'])['users']]
     assert names.count(name) == 1, names

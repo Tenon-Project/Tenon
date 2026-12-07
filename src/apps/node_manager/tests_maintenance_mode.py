@@ -64,7 +64,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             requirements_url="https://updates.example.test/requirements.txt", requirements_sha256="b" * 64,
             idempotency_key="agent-upgrade-20260716-001",
         )
-        with patch("src.apps.node_manager.services.agent_upgrade.default_node_command_bus.send_channel_message_sync") as send, self.captureOnCommitCallbacks(execute=True):
+        with patch("src.apps.node_manager.services.agent_upgrade.default_lifecycle_control_rpc.trigger_agent_upgrade") as send, self.captureOnCommitCallbacks(execute=True):
             operation = AgentUpgradeService.create(node_uuid=str(node.uuid), command=command, actor=self.admin_user)
         operation.refresh_from_db()
         self.assertEqual(operation.status, "sent")
@@ -548,7 +548,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         run = ClusterMaintenanceRun.objects.create(requested_by=self.admin_user, idempotency_key="cluster-agent-upgrade-20260716-001", action_type="agent_upgrade", action_snapshot=snapshot, target_snapshot=target, batch_policy={}, status=ClusterMaintenanceRun.Status.EXECUTING, deadline_at=timezone.now() + timedelta(hours=1))
         batch = ClusterMaintenanceBatch.objects.create(run=run, ordinal=1, target_snapshot=target, status=ClusterMaintenanceBatch.Status.EXECUTING)
         node_run = ClusterMaintenanceNodeRun.objects.create(run=run, batch=batch, node=node, target_snapshot=target[0], operation_snapshot=snapshot, status=ClusterMaintenanceNodeRun.Status.DRAINING)
-        with patch("src.apps.node_manager.services.agent_upgrade.default_node_command_bus.send_channel_message_sync"), self.captureOnCommitCallbacks(execute=True):
+        with patch("src.apps.node_manager.services.agent_upgrade.default_lifecycle_control_rpc.trigger_agent_upgrade"), self.captureOnCommitCallbacks(execute=True):
             ClusterMaintenanceService._dispatch_batch(str(run.run_id), str(batch.batch_id))
         node_run.refresh_from_db()
         self.assertEqual(node_run.status, "executing")
@@ -996,15 +996,15 @@ class NodeMaintenanceModeTests(BaseTestCase):
             idempotency_key="parent-approved-firewall-dispatch-20260716-001",
             rule={"name": "deny-ssh", "direction": "in", "action": "deny", "protocol": "tcp", "destination_ports": ["22"]},
         )
-        with patch("src.apps.node_manager.services.system_management.default_node_command_bus.send_channel_message_sync") as send, self.captureOnCommitCallbacks(execute=True):
+        with patch("src.apps.node_manager.services.system_management.default_system_management_rpc") as rpc_mock, self.captureOnCommitCallbacks(execute=True):
+            rpc_mock.apply_management_operation.return_value = {}
             item = NodeSystemManagementService.create(
                 node=node, actor=self.admin_user, request=request, parent_approval_granted=True,
             )
         item.refresh_from_db()
         self.assertEqual(item.status, NodeSystemManagementOperation.Status.SENT)
-        message = send.call_args.args[0]
-        self.assertEqual(message.action, "node:system_management")
-        self.assertTrue(message.payload["risk_approved"])
+        payload = rpc_mock.apply_management_operation.call_args.args[1]
+        self.assertTrue(payload["risk_approved"])
 
     def test_package_cache_preview_detail_preserves_protection_and_execution_evidence(self):
         import uuid
@@ -1176,8 +1176,10 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
     @patch("src.apps.node_manager.services.inventory.default_audit_publisher.write")
-    @patch("src.apps.node_manager.services.inventory.default_node_command_bus.send_channel_message_sync")
-    def test_inventory_collection_requests_are_audited_after_dispatch(self, send_message, write_audit):
+    @patch("src.apps.node_manager.services.inventory.default_diagnostics_rpc")
+    def test_inventory_collection_requests_are_audited_after_dispatch(self, diag_rpc, write_audit):
+        diag_rpc.collect_inventory.return_value = {}
+        diag_rpc.collect_package_inventory.return_value = {}
         from src.apps.node_manager.models import Node_BaseInfo
 
         node = self.create_node(name="inventory-audit-node")
@@ -1191,13 +1193,16 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
         self.assertEqual(hardware.status_code, 202)
         self.assertEqual(packages.status_code, 202)
-        self.assertEqual([item.args[0].action for item in send_message.call_args_list], ["node:inventory_collect", "node:package_inventory_collect"])
+        diag_rpc.collect_inventory.assert_called_once()
+        diag_rpc.collect_package_inventory.assert_called_once()
         self.assertNotEqual(hardware.json()["data"]["request_id"], packages.json()["data"]["request_id"])
         self.assertEqual([item.kwargs["payload"]["collection_kind"] for item in write_audit.call_args_list], ["硬件与系统", "软件包"])
         self.assertTrue(all(item.kwargs["action_id"] == "node_manager.inventory_collected" for item in write_audit.call_args_list))
 
-    @patch("src.apps.node_manager.services.inventory.default_node_command_bus.send_channel_message_sync")
-    def test_inventory_collection_reuses_the_same_request_id_for_an_idempotent_retry(self, send_message):
+    @patch("src.apps.node_manager.services.inventory.default_diagnostics_rpc")
+    def test_inventory_collection_reuses_the_same_request_id_for_an_idempotent_retry(self, diag_rpc):
+        diag_rpc.collect_inventory.return_value = {}
+        diag_rpc.collect_package_inventory.return_value = {}
         from src.apps.node_manager.models import Node_BaseInfo
 
         node = self.create_node(name="inventory-idempotency-node")
@@ -1214,7 +1219,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(second.status_code, 202)
         self.assertEqual(first.json()["data"]["request_id"], second.json()["data"]["request_id"])
         self.assertEqual(
-            [call.args[0].request_id for call in send_message.call_args_list],
+            [call.kwargs["request_id"] for call in diag_rpc.collect_inventory.call_args_list],
             [first.json()["data"]["request_id"], first.json()["data"]["request_id"]],
         )
 
@@ -1282,7 +1287,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 400)
-    @patch("src.apps.node_manager.services.system_logs.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.system_logs.default_diagnostics_rpc.query_system_logs", return_value={})
     def test_system_log_query_is_idempotent_and_persists_bounded_result(self, send_message):
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.system_logs import NodeSystemLogService, SystemLogRequest
@@ -1304,16 +1309,15 @@ class NodeMaintenanceModeTests(BaseTestCase):
                 actor=self.admin_user,
             )
         self.assertEqual(context.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
-        self.assertEqual(send_message.call_args.args[0].action, "node:system_log_query")
-        self.assertEqual(send_message.call_args.args[0].payload["severity"], "warning")
+        self.assertEqual(send_message.call_args.kwargs["severity"], "warning")
         NodeSystemLogService.handle_result(str(node.uuid), {"request_id": str(item.request_id), "ok": True, "result": {"source": "agent", "entries": ["line one"], "truncated": False}})
         item.refresh_from_db()
         self.assertEqual(item.status, "succeeded")
         self.assertEqual(item.severity, "warning")
         self.assertEqual(item.result["entries"], ["line one"])
 
-    @patch("src.apps.node_manager.services.system_log_follow.default_node_command_bus.send_channel_message_sync")
-    def test_system_log_follow_is_idempotent_and_finishes_from_node_result(self, send_message):
+    @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="follow-task-1")
+    def test_system_log_follow_is_idempotent_and_finishes_from_node_result(self, enqueue_mock):
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService, SystemLogFollowRequest
 
@@ -1333,7 +1337,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
                 actor=self.admin_user,
             )
         self.assertEqual(context.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
-        self.assertEqual(send_message.call_args.args[0].action, "node:system_log_follow")
+        self.assertEqual(enqueue_mock.call_args.args[1], "node_manager.system_log_follow_stream")
         NodeSystemLogFollowService.handle_started(str(node.uuid), {"request_id": str(item.request_id)})
         NodeSystemLogFollowService.handle_entry(str(node.uuid), {"request_id": str(item.request_id), "sequence": 1, "entry": "warning redacted"})
         NodeSystemLogFollowService.handle_result(str(node.uuid), {"request_id": str(item.request_id), "status": "completed"})
@@ -1341,8 +1345,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.status, "completed")
         self.assertEqual(item.entry_count, 1)
 
-    @patch("src.apps.node_manager.services.system_log_follow.default_node_command_bus.send_channel_message_sync")
-    def test_system_log_follow_output_limit_dispatches_stop_then_preserves_failure(self, send_message):
+    def test_system_log_follow_output_limit_dispatches_stop_then_preserves_failure(self):
         import uuid
         from src.apps.node_manager.models import NodeLogFollowSession
         from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService
@@ -1356,7 +1359,8 @@ class NodeMaintenanceModeTests(BaseTestCase):
         )
         with self.captureOnCommitCallbacks(execute=True):
             NodeSystemLogFollowService.handle_entry(str(node.uuid), {"request_id": str(item.request_id), "sequence": 1, "entry": "one more"})
-        self.assertEqual(send_message.call_args.args[0].action, "node:system_log_follow_stop")
+        item.refresh_from_db()
+        self.assertEqual(item.status, NodeLogFollowSession.Status.STOPPING)
         NodeSystemLogFollowService.handle_result(str(node.uuid), {"request_id": str(item.request_id), "status": "stopped"})
         item.refresh_from_db()
         self.assertEqual(item.status, NodeLogFollowSession.Status.FAILED)
@@ -1722,7 +1726,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.status, NodeLogExport.Status.EXPIRED)
         self.assertEqual(item.result, {})
 
-    @patch("src.apps.node_manager.services.system_logs.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.system_logs.default_diagnostics_rpc.query_system_logs", return_value={})
     @patch("src.apps.node_manager.services.system_logs.system_log_retention_hours", return_value=2)
     def test_system_log_export_uses_configured_retention(self, _retention, _send_message):
         from src.apps.node_manager.models import Node_BaseInfo
@@ -1757,7 +1761,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertGreaterEqual(job.expires_at, before + timedelta(days=2) - timedelta(seconds=1))
         self.assertLessEqual(job.expires_at, timezone.now() + timedelta(days=2, seconds=1))
 
-    @patch("src.apps.node_manager.services.diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={})
     def test_diagnostic_job_is_idempotent_and_uses_fixed_collect_action(self, send_message):
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticError, DiagnosticJobRequest, NodeDiagnosticService
@@ -1776,11 +1780,12 @@ class NodeMaintenanceModeTests(BaseTestCase):
         first.refresh_from_db()
         self.assertEqual(first.job_id, replay.job_id)
         self.assertEqual(first.status, "collecting")
-        self.assertEqual(send_message.call_args.args[0].action, "node:diagnostic_collect")
+        send_message.assert_called_once()
 
-    @patch("src.apps.node_manager.services.diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.diagnostics.default_file_rpc.artifact_upload", return_value=SimpleNamespace(accepted=True))
+    @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={})
     @patch("src.apps.node_manager.services.diagnostics.get_presigned_put_url", return_value="https://storage.example/upload")
-    def test_diagnostic_collection_result_transitions_to_verified_artifact(self, _presign, send_message):
+    def test_diagnostic_collection_result_transitions_to_verified_artifact(self, _presign, _collect_rpc, upload_rpc):
         from types import SimpleNamespace
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticJobRequest, NodeDiagnosticService
@@ -1796,7 +1801,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             NodeDiagnosticService.handle_collection_result(str(node.uuid), {"request_id": str(job.request_id), "ok": True, "local_path": "/var/lib/tenon/diagnostics/x.tar.gz", "size_bytes": 42})
         job.refresh_from_db()
         self.assertEqual(job.status, "uploading")
-        self.assertEqual(send_message.call_args.args[0].action, "node:artifact_upload")
+        upload_rpc.assert_called_once()
         self.assertIsNotNone(job.upload_authorization_expires_at)
         self.assertLessEqual(job.upload_authorization_expires_at, job.execution_deadline_at)
         self.assertLessEqual(_presign.call_args.kwargs["expires"], 1800)
@@ -1892,9 +1897,10 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(job.error_code, "ARTIFACT_VERIFY_FAILED")
         self.assertFalse(DiagnosticArtifact.objects.filter(job=job).exists())
 
-    @patch("src.apps.node_manager.services.diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.diagnostics.default_file_rpc.artifact_upload", return_value=SimpleNamespace(accepted=True))
+    @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={})
     @patch("src.apps.node_manager.services.diagnostics.get_presigned_put_url", return_value="https://storage.example/upload")
-    def test_diagnostic_upload_authorization_is_deferred_until_transaction_commit(self, presign, _send_message):
+    def test_diagnostic_upload_authorization_is_deferred_until_transaction_commit(self, presign, _collect_rpc, _upload_rpc):
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticJobRequest, NodeDiagnosticService
 
@@ -2060,7 +2066,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(delete_object.call_args_list[0].args[0], artifact.object_key)
         self.assertEqual(delete_object.call_args_list[1].args[0], artifact.object_key)
 
-    @patch("src.apps.node_manager.services.network_diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.network_diagnostics.default_diagnostics_rpc.network_diagnose", return_value={})
     def test_network_diagnostic_is_idempotent_and_uses_fixed_node_payload(self, send_message):
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.network_diagnostics import (
@@ -2085,8 +2091,11 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(first.run_id, replay.run_id)
         self.assertEqual(first.status, "sent")
         self.assertEqual(send_message.call_count, 1)
-        payload = send_message.call_args.args[0].payload
-        self.assertEqual(payload, {
+        kw = send_message.call_args.kwargs
+        self.assertEqual({
+            "request_id": kw["request_id"], "kind": kw["kind"], "target": kw["target"],
+            "port": kw["port"], "timeout_seconds": kw["timeout_seconds"],
+        }, {
             "request_id": str(first.request_id), "kind": "tls", "target": "example.com",
             "port": 443, "timeout_seconds": 5,
         })
@@ -2255,7 +2264,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         event.refresh_from_db()
         self.assertIsNotNone(event.end_time)
 
-    @patch("src.apps.node_manager.services.network_diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.network_diagnostics.default_diagnostics_rpc.network_diagnose", return_value={})
     def test_time_diagnostic_uses_panel_clock_and_rejects_result_shape_drift(self, send_message):
         import uuid
         from src.apps.node_manager.models import NetworkDiagnosticRun, Node_BaseInfo, Node_Event
@@ -2270,9 +2279,9 @@ class NodeMaintenanceModeTests(BaseTestCase):
                 node_uuid=str(node.uuid), kind="time", target="panel", port=0,
                 timeout_seconds=5, idempotency_key="time-diagnostic-20260716-001",
             ), actor=self.admin_user)
-        payload = send_message.call_args.args[0].payload
-        self.assertEqual(payload["target"], "panel")
-        self.assertIsInstance(payload["panel_time_unix_ms"], int)
+        kw = send_message.call_args.kwargs
+        self.assertEqual(kw["target"], "panel")
+        self.assertIsInstance(kw["panel_time_unix_ms"], int)
         handle_result(str(node.uuid), {
             "request_id": str(run.request_id), "ok": True,
             "result": {
@@ -2492,9 +2501,12 @@ class NodeMaintenanceModeTests(BaseTestCase):
         frozen = MaintenancePreviewService.freeze_execution_selection(preview_id=str(preview.preview_id), snapshot_sha256="a" * 64, resource_ids=("sha256:good",))
         self.assertEqual(frozen.status, "waiting_approval")
 
-    @patch("src.apps.node_manager.services.maintenance_preview.default_node_command_bus.send_channel_message_sync")
-    def test_docker_execution_dispatches_only_the_frozen_preview_targets(self, send_message):
+    @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
+    def test_docker_execution_dispatches_only_the_frozen_preview_targets(self, op_rpc):
         import uuid
+        op_rpc.preview_maintenance_execute.return_value = SimpleNamespace(
+            request_id=str(uuid.uuid4()), preview_id="", snapshot_sha256="", ok=False, result=None, error_code="", error="",
+        )
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
 
@@ -2530,11 +2542,10 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
         MaintenancePreviewService.dispatch_approved_execution(str(preview.preview_id))
 
-        self.assertEqual(send_message.call_count, 1)
-        message = send_message.call_args.args[0]
-        self.assertEqual(message.action, "node:maintenance_preview_execute")
-        self.assertEqual(message.payload["snapshot_sha256"], "c" * 64)
-        self.assertEqual(message.payload["targets"], [{
+        self.assertEqual(op_rpc.preview_maintenance_execute.call_count, 1)
+        kw = op_rpc.preview_maintenance_execute.call_args.kwargs
+        self.assertEqual(kw["snapshot_sha256"], "c" * 64)
+        self.assertEqual(kw["targets"], [{
             "resource_type": "image",
             "resource_id": "sha256:approved",
             "labels": {"managed-by": "tenon"},
@@ -2587,8 +2598,11 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(preview.execution_result["actual_freed_bytes"], 0)
         self.assertEqual(preview.execution_result["before_disk"], {"layers_size": 9})
 
-    @patch("src.apps.node_manager.services.maintenance_preview.default_node_command_bus.send_channel_message_sync")
-    def test_package_cache_preview_is_requested_and_persists_hash_bound_sources(self, send_message):
+    @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
+    def test_package_cache_preview_is_requested_and_persists_hash_bound_sources(self, op_rpc):
+        op_rpc.preview_package_cache.return_value = SimpleNamespace(
+            request_id=str(uuid.uuid4()), ok=False, result=None, error_code="", error="",
+        )
         from src.apps.node_manager.models import MaintenancePreviewItem, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
 
@@ -2598,7 +2612,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         Node_BaseInfo.objects.create(node=node, online=True)
         with self.captureOnCommitCallbacks(execute=True):
             preview = MaintenancePreviewService.request_package_cache_preview(node_uuid=str(node.uuid), actor=self.admin_user)
-        self.assertEqual(send_message.call_args.args[0].action, "node:package_cache_preview")
+        op_rpc.preview_package_cache.assert_called_once()
         MaintenancePreviewService.handle_package_cache_preview_result(str(node.uuid), {
             "request_id": str(preview.request_id), "ok": True,
             "result": {
@@ -2617,8 +2631,11 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.resource_type, "package_cache")
         self.assertEqual(item.reclaimable_bytes, 12)
 
-    @patch("src.apps.node_manager.services.maintenance_preview.default_node_command_bus.send_channel_message_sync")
-    def test_package_cache_preview_rejects_offline_or_legacy_agent(self, send_message):
+    @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
+    def test_package_cache_preview_rejects_offline_or_legacy_agent(self, op_rpc):
+        op_rpc.preview_package_cache.return_value = SimpleNamespace(
+            request_id=str(uuid.uuid4()), ok=False, result=None, error_code="", error="",
+        )
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewError, MaintenancePreviewService
 
@@ -2632,10 +2649,10 @@ class NodeMaintenanceModeTests(BaseTestCase):
         node.save(update_fields=["protocol_version"])
         with self.captureOnCommitCallbacks(execute=True):
             MaintenancePreviewService.request_package_cache_preview(node_uuid=str(node.uuid), actor=self.admin_user)
-        send_message.assert_called_once()
+        op_rpc.preview_package_cache.assert_called_once()
 
-    @patch("src.apps.node_manager.services.maintenance_preview.default_node_command_bus.send_channel_message_sync")
-    def test_execution_dispatch_fails_closed_when_agent_capability_changes(self, send_message):
+    @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
+    def test_execution_dispatch_fails_closed_when_agent_capability_changes(self, op_rpc):
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2660,10 +2677,13 @@ class NodeMaintenanceModeTests(BaseTestCase):
         preview.refresh_from_db()
         self.assertEqual(preview.status, NodeMaintenancePreview.Status.FAILED)
         self.assertIn("不支持", preview.error_message)
-        send_message.assert_not_called()
+        op_rpc.preview_maintenance_execute.assert_not_called()
 
-    @patch("src.apps.node_manager.services.maintenance_preview.default_node_command_bus.send_channel_message_sync")
-    def test_maintenance_preview_creation_reuses_the_same_idempotency_key(self, send_message):
+    @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
+    def test_maintenance_preview_creation_reuses_the_same_idempotency_key(self, op_rpc):
+        op_rpc.preview_package_cache.return_value = SimpleNamespace(
+            request_id=str(uuid.uuid4()), ok=False, result=None, error_code="", error="",
+        )
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
 
@@ -2682,7 +2702,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             )
 
         self.assertEqual(first.preview_id, second.preview_id)
-        send_message.assert_called_once()
+        op_rpc.preview_package_cache.assert_called_once()
 
     def test_maintenance_preview_execution_reuses_frozen_approval_request(self):
         import uuid

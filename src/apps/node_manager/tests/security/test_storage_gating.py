@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeCommandResult
 from src.apps.node_manager.models import (
     Node,
     Node_BaseInfo,
@@ -19,9 +18,7 @@ from src.apps.node_manager.services import storage_approval
 from src.apps.node_manager.services.storage import StorageError, StorageOperationRequest
 from src.tests.base import BaseTestCase
 
-#: 总线成功结果。用真实冻结类型而不是裸 ``Mock``：``Mock.status`` 不匹配
-#: 任何拒绝集合，测试会静默通过，看不出判定分支实际走没走。
-_SENT = NodeCommandResult(request_id="", status="sent")
+_SENT = {}
 
 
 def _flags(**overrides: bool) -> dict[str, bool]:
@@ -230,25 +227,25 @@ class PostApprovalRecheckTests(BaseTestCase):
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=True, enable_destructive=True),
-        ), patch.object(storage_approval.default_node_command_bus, "send_channel_message_sync", return_value=_SENT):
+        ), patch.object(storage_approval.default_storage_rpc, "execute_operation", return_value=_SENT):
             storage_approval.dispatch_approved(str(self.item.operation_id))
         self.item.refresh_from_db()
         self.assertEqual(self.item.status, NodeStorageOperation.Status.SENT)
 
     def _dispatch_at_protocol(self, protocol_version: int) -> tuple[str, int]:
-        """在指定节点协议版本下派发，返回（状态, 总线调用次数）。"""
+        """在指定节点协议版本下派发，返回（状态, RPC 调用次数）。"""
         Node.objects.filter(uuid=self.node.uuid).update(protocol_version=protocol_version)
         self.node.refresh_from_db()
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=True, enable_destructive=True),
         ), patch.object(
-            storage_approval.default_node_command_bus, "send_channel_message_sync",
+            storage_approval.default_storage_rpc, "execute_operation",
             return_value=_SENT,
-        ) as bus:
+        ) as rpc_exec:
             storage_approval.dispatch_approved(str(self.item.operation_id))
         self.item.refresh_from_db()
-        return str(self.item.status), bus.call_count
+        return str(self.item.status), rpc_exec.call_count
 
     def test_protocol_below_storage_minimum_blocks_dispatch(self) -> None:
         """26 及以下没有存储 action，审批必须作废且不得触碰总线。
@@ -302,7 +299,7 @@ class DataRootBusyGuardTests(BaseTestCase):
         self.assertEqual(ctx.exception.code, "NODE_BUSY")
 
     def test_idle_node_allows_root_change(self) -> None:
-        with patch.object(svc.default_node_command_bus, "send_channel_message_sync"):
+        with patch.object(svc.default_storage_rpc, "set_storage_config", return_value=_SENT):
             change = svc.submit_data_root_change(
                 node=self.node, actor=self.user, request=None,
                 data_root="/data/new", migrate_existing=False, idempotency_key="busy-cfg-2",
@@ -345,8 +342,8 @@ class DataRootBusyGuardTests(BaseTestCase):
             node=self.node, defaults={"applied_root": "/data/old"},
         )
         with patch.object(
-            svc.default_node_command_bus, "send_channel_message_sync",
-        ) as bus:
+            svc.default_storage_rpc, "set_storage_config", return_value=_SENT,
+        ) as rpc_cfg:
             change = svc.submit_data_root_change(
                 node=self.node, actor=self.user, request=None,
                 data_root="/data//./old", migrate_existing=False,
@@ -354,7 +351,7 @@ class DataRootBusyGuardTests(BaseTestCase):
             )
         self.assertEqual(change.status, NodeStorageDataRootChange.Status.SUCCEEDED)
         self.assertFalse(change.result.get("changed"))
-        self.assertEqual(bus.call_count, 0)
+        self.assertEqual(rpc_cfg.call_count, 0)
 
 
 class ApprovalEvidenceTests(BaseTestCase):

@@ -1,6 +1,6 @@
 """文件与 Docker 域数据访问。
 
-两个域都通过 `NodeCommandBus` 派发到节点，形态与 `dev_data` 一致，但
+两个域均通过 `src.apps.node_manager.rpc` 同步调用 Go 网关 gRPC 到节点，形态与 `dev_data` 一致，但
 各有自己的资源/操作白名单：
 
 - 文件：`file_manager:<op>`
@@ -136,18 +136,39 @@ def dispatch_docker(
     PermissionError
         节点不可见时抛出。
     """
+    import uuid
+    from django.core.cache import cache
+    from src.apps.node_manager.rpc import default_docker_rpc
+
     normalized_resource, normalized_operation = normalize_docker_action(resource, operation)
     normalized_node = dev_data.require_visible_node(user, node_uuid)
-    request_id = dev_data.dispatch_node_message(
-        user,
+    request_id = str(uuid.uuid4())
+    response_cache_key = f"{dev_data.RESULT_KEY_PREFIX}:{normalized_node}:{request_id}"
+    req_payload = {"request_id": request_id, **dict(payload or {})}
+    result = default_docker_rpc.dispatch_action(
         normalized_node,
-        event_type="docker_action",
-        action=f"docker:{normalized_resource}:{normalized_operation}",
-        payload=dict(payload or {}),
+        normalized_resource,
+        normalized_operation,
+        req_payload,
+        actor_user_id=int(user.pk),
+    )
+    status = "completed" if result.get("ok") else "failed"
+    err_msg = str(result.get("error") or result.get("message") or "")
+    cache.set(
+        response_cache_key,
+        {"status": status, "result": result, "error": err_msg},
+        timeout=dev_data.RESULT_CACHE_TTL_SECONDS,
+    )
+    cache.set(
+        f"{dev_data.INDEX_KEY_PREFIX}:{request_id}",
+        response_cache_key,
+        timeout=dev_data.RESULT_CACHE_TTL_SECONDS,
     )
     return DispatchResult(
         request_id=request_id,
-        status="dispatched",
+        status=status,
+        result=result,
+        message=err_msg,
     )
 
 

@@ -23,29 +23,24 @@ async def test_authentication_store_outage_emits_a_daphne_compatible_close(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failure,expected', [('connect', 4011), ('receive', 4011), ('identity', 4001), ('legacy-identity', 4001)])
-async def test_node_rejections_use_daphne_compatible_close_codes(failure, expected):
-    from src.apps.node_manager.node_client import lifecycle
-    from src.apps.node_manager.node_client.multi_channel import NodeControlConsumer
-
+@pytest.mark.parametrize('state,expected', [('unavailable', 4013), ('disabled', 4003), ('invalid', 4001)])
+async def test_browser_consumer_auth_failures_use_daphne_compatible_close_codes(monkeypatch, state, expected):
+    monkeypatch.setattr(JWTWebSocketMiddleware, 'refresh_websocket_authentication', AsyncMock(return_value=state))
     protocol = WebSocketProtocol()
     protocol.sendCloseFrame = Mock()
 
     async def close(code):
         protocol.serverClose(code)
 
-    consumer = NodeControlConsumer()
+    class _TestConsumer(AsyncBaseConsumer):
+        async def connect(self):
+            pass
+
+        async def disconnect(self, close_code):
+            pass
+
+    consumer = _TestConsumer()
     consumer.scope = {}
     consumer.close = close
-    if failure == 'connect':
-        consumer._connect_impl = AsyncMock(side_effect=RuntimeError('test failure'))
-        await consumer.connect()
-    elif failure == 'receive':
-        consumer.refresh_authentication = AsyncMock(return_value=True)
-        consumer._receive_impl = AsyncMock(side_effect=RuntimeError('test failure'))
-        await consumer.receive(text_data='{}')
-    elif failure == 'identity':
-        await consumer._connect_impl()
-    else:
-        await lifecycle.connect(consumer)
+    assert await consumer.refresh_authentication() is False
     protocol.sendCloseFrame.assert_called_once_with(code=expected, reasonUtf8=None, isReply=False)

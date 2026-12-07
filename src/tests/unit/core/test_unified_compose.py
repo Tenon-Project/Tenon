@@ -34,6 +34,7 @@ EXPECTED_SERVICES = {
     "workspace_runtime_agent",
     "guacd",
     "remote_desktop_gateway",
+    "node_gateway",
     "build_static",
     "nginx",
 }

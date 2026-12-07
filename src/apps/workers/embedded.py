@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import threading
 
+from src.apps.node_manager.workers import (
+    start_gateway_stream_consumers,
+    stop_gateway_stream_consumers,
+)
 from src.apps.workers.runner import WorkerRunner
 from src.apps.workers.task_queue import get_all_handlers
 
@@ -28,6 +32,8 @@ class EmbeddedWorker:
         self.poll_timeout = int(poll_timeout or 1)
         self.runners: list[WorkerRunner] = []
         self.threads: list[threading.Thread] = []
+        self._stream_consumers: list[object] = []
+        self._stream_threads: list[threading.Thread] = []
         self.started = False
 
     def start(self):
@@ -45,6 +51,9 @@ class EmbeddedWorker:
             self.runners.append(runner)
             self.threads.append(thread)
             thread.start()
+        stream_consumers, stream_threads = start_gateway_stream_consumers()
+        self._stream_consumers.extend(stream_consumers)
+        self._stream_threads.extend(stream_threads)
         self.started = True
         return self
 
@@ -53,6 +62,12 @@ class EmbeddedWorker:
             return
         for runner in self.runners:
             runner.stop()
+        stop_gateway_stream_consumers(
+            self._stream_consumers,
+            self._stream_threads,
+            join=join,
+            timeout=timeout,
+        )
         if join:
             for thread in self.threads:
                 thread.join(timeout=timeout)

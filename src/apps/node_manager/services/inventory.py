@@ -4,9 +4,8 @@ import hashlib, json, re, uuid
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeInventoryChange, NodeInventorySnapshot, NodeMaintenanceWindow, NodePackageChange, NodePackageSnapshot
+from src.apps.node_manager.rpc import default_diagnostics_rpc
 from src.apps.core.audit.publisher import default_audit_publisher
 
 MAX_PACKAGE_COUNT = 10_000
@@ -221,14 +220,21 @@ def _request_collection(*, node, actor, request, action: str, collection_kind: s
         uuid.NAMESPACE_URL,
         f"node-inventory:{current_node.uuid}:{actor.pk}:{collection_kind}:{idempotency_key}",
     ))
-    default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-        node_uuid=str(current_node.uuid),
-        event_type="send.message",
-        action=action,
-        payload={"request_id": request_id},
-        payload_key="payload",
-        request_id=request_id,
-    ))
+    node_uuid_str = str(current_node.uuid)
+    if action == "node:inventory_collect":
+        res = default_diagnostics_rpc.collect_inventory(
+            node_uuid_str,
+            request_id=request_id,
+            actor_user_id=getattr(actor, "pk", None),
+        )
+        handle_inventory_result(node_uuid_str, res)
+    else:
+        res = default_diagnostics_rpc.collect_package_inventory(
+            node_uuid_str,
+            request_id=request_id,
+            actor_user_id=getattr(actor, "pk", None),
+        )
+        handle_package_inventory_result(node_uuid_str, res)
     default_audit_publisher.write(
         action_id="node_manager.inventory_collected",
         actor=actor,
@@ -236,7 +242,7 @@ def _request_collection(*, node, actor, request, action: str, collection_kind: s
         node=current_node,
         target_type="node_inventory_collection",
         target_id=request_id,
-        related_node_uuid=str(current_node.uuid),
+        related_node_uuid=node_uuid_str,
         content=f"下发节点{collection_kind}清单采集",
         payload={"collection_kind": collection_kind, "request_id": request_id},
         idempotency_key=f"node-inventory:{current_node.uuid}:{request_id}:requested",

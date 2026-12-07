@@ -17,14 +17,15 @@ NODE_A = "11111111-2222-3333-4444-555555555555"
 NODE_B = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
-class _Bus:
-    """记录下发到节点的通道消息。"""
+class _Rpc:
+    """记录下发到节点的强类型 ProcessService RPC 调用。"""
 
     def __init__(self) -> None:
-        self.messages: list = []
+        self.calls: list[tuple[str, dict]] = []
 
-    def send_channel_message_sync(self, message) -> None:
-        self.messages.append(message)
+    def configure_per_proc_gpu(self, node_uuid: str, **kwargs) -> dict:
+        self.calls.append((node_uuid, kwargs))
+        return {"ok": True}
 
 
 class _Cache:
@@ -40,21 +41,21 @@ class _Cache:
         self.data[key] = value
 
 
-def _adapter() -> tuple[PerProcessGpuPortAdapter, _Bus, _Cache]:
-    bus = _Bus()
+def _adapter() -> tuple[PerProcessGpuPortAdapter, _Rpc, _Cache]:
+    rpc = _Rpc()
     cache = _Cache()
-    return PerProcessGpuPortAdapter(node_command_bus=bus, cache_backend=cache), bus, cache
+    return PerProcessGpuPortAdapter(process_rpc=rpc, cache_backend=cache), rpc, cache
 
 
 def test_enable_rejects_actor_without_node_access() -> None:
     """节点不在授权范围时必须拒绝，防止跨节点操控采集。"""
-    adapter, bus, _ = _adapter()
+    adapter, rpc, _ = _adapter()
     actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=(NODE_B,))
 
     with pytest.raises(PermissionError):
         adapter.enable(actor, NODE_A)
 
-    assert bus.messages == []
+    assert rpc.calls == []
 
 
 def test_enable_rejects_self_declared_superuser_on_foreign_node() -> None:
@@ -63,34 +64,34 @@ def test_enable_rejects_self_declared_superuser_on_foreign_node() -> None:
     ``is_superuser`` 来自插件自己的映射，不能作为放行依据；否则任何
     声明了 enable 权限的插件都能对任意节点开启采样。
     """
-    adapter, bus, _ = _adapter()
+    adapter, rpc, _ = _adapter()
     actor = ActorContext(user_id=7, is_superuser=True, allowed_nodes=(NODE_B,))
 
     with pytest.raises(PermissionError):
         adapter.enable(actor, NODE_A)
 
-    assert bus.messages == []
+    assert rpc.calls == []
 
 
 def test_enable_rejects_superuser_without_node_scope() -> None:
     """超管身份但没有具体节点授权时也不放行。"""
-    adapter, bus, _ = _adapter()
+    adapter, rpc, _ = _adapter()
     actor = ActorContext(user_id=7, is_superuser=True, allowed_nodes=())
 
     with pytest.raises(PermissionError):
         adapter.enable(actor, NODE_A)
 
-    assert bus.messages == []
+    assert rpc.calls == []
 
 
 def test_disable_rejects_actor_without_node_access() -> None:
-    adapter, bus, _ = _adapter()
+    adapter, rpc, _ = _adapter()
     actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=())
 
     with pytest.raises(PermissionError):
         adapter.disable(actor, NODE_A)
 
-    assert bus.messages == []
+    assert rpc.calls == []
 
 
 def test_read_config_rejects_actor_without_node_access() -> None:
@@ -102,17 +103,19 @@ def test_read_config_rejects_actor_without_node_access() -> None:
 
 
 def test_enable_dispatches_signed_action() -> None:
-    """启用动作必须经签名通道下发，并要求节点签名校验。"""
-    adapter, bus, cache = _adapter()
+    """启用动作必须经签名保护的 ConfigurePerProcGpu RPC 下发。"""
+    from src.gen.tenon_proto.method_policy import METHOD_POLICIES
+
+    adapter, rpc, cache = _adapter()
     actor = ActorContext(user_id=1, allowed_nodes=(NODE_A,))
 
     adapter.enable(actor, NODE_A, sample_interval_seconds=5, batch_seconds=30)
 
-    assert len(bus.messages) == 1
-    message = bus.messages[0]
-    assert message.node_uuid == NODE_A
-    extra = dict(message.extra)
-    assert extra["__node_command__"]["requires_signature"] is True
+    assert len(rpc.calls) == 1
+    target_uuid, kwargs = rpc.calls[0]
+    assert target_uuid == NODE_A
+    assert kwargs["enabled"] is True
+    assert METHOD_POLICIES["/tenon.node.v1.ProcessService/ConfigurePerProcGpu"].critical is True
     # 期望配置被缓存，便于后续 reconcile 与读回
     assert cache.data[f"per_process_gpu:config:{NODE_A}"]["enabled"] is True
 
@@ -129,13 +132,13 @@ def test_enable_dispatches_signed_action() -> None:
 )
 def test_enable_rejects_out_of_range_limits(field: str, value: int) -> None:
     """插件不得提高宿主设定的采样上限。"""
-    adapter, bus, _ = _adapter()
+    adapter, rpc, _ = _adapter()
     actor = ActorContext(user_id=1, allowed_nodes=(NODE_A,))
 
     with pytest.raises(ValueError):
         adapter.enable(actor, NODE_A, **{field: value})
 
-    assert bus.messages == []
+    assert rpc.calls == []
 
 
 @pytest.mark.parametrize(
@@ -186,9 +189,9 @@ def test_enable_emits_audit() -> None:
         def write_audit(self, user_id, action, module, content):
             audits.append((user_id, action, module, content))
 
-    bus = _Bus()
+    rpc = _Rpc()
     adapter = PerProcessGpuPortAdapter(
-        node_command_bus=bus, audit_publisher=_Audit(), cache_backend=_Cache(),
+        process_rpc=rpc, audit_publisher=_Audit(), cache_backend=_Cache(),
     )
     actor = ActorContext(user_id=42, allowed_nodes=(NODE_A,))
 
@@ -214,7 +217,7 @@ def test_enable_emits_audit() -> None:
 )
 def test_configure_rejects_out_of_range_limits(field: str, value: int) -> None:
     """configure 与 enable 必须共享同一套上限，插件不得借 configure 提额。"""
-    adapter, bus, cache = _adapter()
+    adapter, rpc, cache = _adapter()
     actor = ActorContext(user_id=1, allowed_nodes=(NODE_A,))
     config = {
         "enabled": True,
@@ -227,13 +230,13 @@ def test_configure_rejects_out_of_range_limits(field: str, value: int) -> None:
     with pytest.raises(ValueError):
         adapter.configure(actor, NODE_A, config)
 
-    assert bus.messages == []
+    assert rpc.calls == []
     assert cache.data == {}
 
 
 def test_configure_accepts_in_range_limits() -> None:
     """合法范围内的 configure 必须正常下发。"""
-    adapter, bus, cache = _adapter()
+    adapter, rpc, cache = _adapter()
     actor = ActorContext(user_id=1, allowed_nodes=(NODE_A,))
 
     adapter.configure(actor, NODE_A, {
@@ -243,5 +246,5 @@ def test_configure_accepts_in_range_limits() -> None:
         "max_samples_per_batch": 120,
     })
 
-    assert len(bus.messages) == 1
+    assert len(rpc.calls) == 1
     assert cache.data[f"per_process_gpu:config:{NODE_A}"]["sample_interval_seconds"] == 10

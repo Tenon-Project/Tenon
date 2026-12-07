@@ -17,9 +17,9 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from src.apps.core.audit.publisher import default_audit_publisher
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeSystemUserOperation
+from src.apps.node_manager.rpc import default_system_management_rpc
 
 SYSTEM_USER_QUERY_ACTION = "node:system_user_query"
 SYSTEM_USER_MANAGE_ACTION = "node:system_user_manage"
@@ -186,7 +186,7 @@ class SystemUserService:
                 payload: dict[str, object] = {"request_id": str(operation.operation_id), **spec}
                 action = SYSTEM_USER_QUERY_ACTION
                 # 查询 payload 的键集合必须与节点 UserQuery.from_data 的闭集一致。
-                unknown = set(payload) - {"request_id", "source", "tags", "statuses", "include_usage", "page", "page_size"}
+                unknown = set(payload) - {"request_id", "source", "tags", "statuses", "include_usage", "page", "pageSize"}
                 if unknown:
                     raise SystemUserError("invalid_parameter", f"查询载荷含未知字段: {sorted(unknown)}")
             else:
@@ -197,20 +197,31 @@ class SystemUserService:
                 }
                 action = SYSTEM_USER_MANAGE_ACTION
         try:
-            outcome = default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type="send.message",
-                action=action,
-                payload=payload,
-                payload_key="inline",
-                request_id=str(operation_id),
-            ))
-            if outcome.status == "failed":
-                NodeSystemUserOperation.objects.filter(operation_id=operation_id, status=NodeSystemUserOperation.Status.SENT).update(
-                    status=NodeSystemUserOperation.Status.FAILED,
-                    completed_at=timezone.now(), error_code="node_backpressure",
-                    error_message="节点请求繁忙，请稍后重试",
+            if operation.operation == "query":
+                res = default_system_management_rpc.query_system_users(
+                    node_uuid,
+                    payload,
+                    actor_user_id=operation.requested_by_id,
                 )
+            else:
+                res = default_system_management_rpc.manage_system_user(
+                    node_uuid,
+                    payload,
+                    actor_user_id=operation.requested_by_id,
+                )
+            SystemUserService.handle_result(node_uuid, res)
+        except GatewayRpcError as exc:
+            err_code = "node_backpressure" if exc.code == "NODE_BACKPRESSURE_LIMIT_EXCEEDED" else "node_offline"
+            err_msg = "节点请求繁忙，请稍后重试" if err_code == "node_backpressure" else (exc.message or "节点控制消息下发失败")
+            NodeSystemUserOperation.objects.filter(
+                operation_id=operation_id,
+                status=NodeSystemUserOperation.Status.SENT,
+            ).update(
+                status=NodeSystemUserOperation.Status.FAILED,
+                completed_at=timezone.now(),
+                error_code=err_code,
+                error_message=err_msg[:1024],
+            )
         except Exception:  # noqa: BLE001 - 下发失败必须落成终态，不能等超时
             NodeSystemUserOperation.objects.filter(
                 operation_id=operation_id,

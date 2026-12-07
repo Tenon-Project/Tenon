@@ -11,12 +11,11 @@ import uuid
 from django.db import transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import (
     Node,
     NodeStorageOperation,
 )
+from src.apps.node_manager.rpc import default_storage_rpc
 from src.apps.node_manager.services.storage import (
     OPERATION_TIERS,
     STORAGE_ACTION,
@@ -494,20 +493,17 @@ def dispatch_approved(operation_id: str) -> None:
             "payload": item.request_payload,
         }
     try:
-        # 必须消费返回值：背压等情况下总线是**返回** status=failed 而不是抛错，
-        # 只 catch 异常会让操作停在 sent 直到超时。
-        from src.apps.node_manager.services.storage import _check_dispatch_result
+        from src.apps.node_manager.services.storage import handle_storage_operation_result
 
-        _check_dispatch_result(default_node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=str(item.node_id),
-                event_type="send.message",
-                action=STORAGE_ACTION,
-                payload=payload,
-                payload_key="inline",
-                request_id=str(item.operation_id),
-            )
-        ))
+        res = default_storage_rpc.execute_operation(
+            str(item.node_id),
+            request_id=str(item.operation_id),
+            operation=item.operation,
+            tier=item.tier,
+            payload=item.request_payload,
+            actor_user_id=item.requested_by_id,
+        )
+        handle_storage_operation_result(str(item.node_id), res)
     except Exception as exc:  # noqa: BLE001 - 下发失败必须落终态
         Log.error(f"磁盘操作下发失败 operation_id={item.operation_id}: {exc}")
         NodeStorageOperation.objects.filter(

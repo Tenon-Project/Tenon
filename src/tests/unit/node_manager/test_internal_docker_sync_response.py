@@ -1,24 +1,33 @@
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-import pytest
+from src.apps.core.realtime import node_command_bus as bus_module
+from src.apps.core.realtime.gateway_client import GatewayRpcResult
+from src.apps.node_manager.rpc import default_docker_rpc
+from src.gen.tenon_proto.tenon.node.v1 import docker_pb2
 
-from src.apps.node_manager.services import docker_bridge
-from src.apps.node_manager.services.docker_bridge import DockerBridge
 
-
-@pytest.mark.asyncio
-async def test_internal_docker_request_response_is_not_broadcast_to_node_control_group():
-    bridge = DockerBridge(consumer=None, node_uuid="node-1")
-    bridge.register_request(
-        "registry-sync-1",
-        sender_channel=None,
-        suppress_control_response=True,
+def test_internal_docker_registry_sync_uses_rpc_without_broadcasting_to_control_group():
+    resp = docker_pb2.DockerResultResponse(ok=True, message="ok")
+    call_result = GatewayRpcResult(
+        ok=True,
+        grpc_code=0,
+        error_message="",
+        response_protobuf=b"",
+        latency_ms=1,
+        message=resp,
     )
+    with (
+        patch.object(default_docker_rpc._client, "invoke_unary_sync", return_value=call_result) as invoke_rpc,
+        patch.object(bus_module.default_node_command_bus, "send_control_message_sync") as ctrl_send,
+        patch.object(bus_module.default_node_command_bus, "send_channel_event_sync") as chan_send,
+    ):
+        result = default_docker_rpc.registry_sync(
+            "node-1",
+            [{"registry_url": "https://registry.example.com"}],
+            request_id="registry-sync-1",
+        )
 
-    with patch.object(docker_bridge, "default_node_command_bus") as command_bus:
-        command_bus.send_channel_event = AsyncMock()
-        command_bus.send_control_message = AsyncMock()
-        await bridge.handle_result({"request_id": "registry-sync-1", "ok": False, "error": "write failed"})
-
-    command_bus.send_channel_event.assert_not_awaited()
-    command_bus.send_control_message.assert_not_awaited()
+    assert result["ok"] is True
+    invoke_rpc.assert_called_once()
+    ctrl_send.assert_not_called()
+    chan_send.assert_not_called()

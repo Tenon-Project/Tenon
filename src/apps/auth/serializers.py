@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from src.util.drf_serializers import RejectUnknownFieldsMixin
 from src.util.response_serializers import PassthroughRepresentationMixin, response_serializer
 
 
@@ -43,6 +44,50 @@ class NodeAuthSerializer(NodeAuthFieldsSerializer):
 
 class NodeAuthRequestSerializer(NodeAuthFieldsSerializer):
     pass
+
+
+class NodeEnrollSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """节点 mTLS 证书注册（支持 bootstrap_token 或 node_token HMAC-SHA512 证明）。"""
+
+    node_uuid = serializers.UUIDField(required=True, help_text="节点 UUID")
+    csr_pem = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=False,
+        help_text="PEM 格式 X.509 CSR",
+    )
+    bootstrap_token = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        write_only=True,
+        help_text="一次性引导令牌",
+    )
+    timestamp = serializers.CharField(required=False, allow_blank=False, help_text="HMAC 时间戳")
+    nonce = serializers.CharField(required=False, allow_blank=False, help_text="防重放 nonce")
+    signature = serializers.CharField(required=False, allow_blank=False, help_text="HMAC-SHA512 签名")
+
+    def validate(self, attrs):
+        has_bootstrap = bool(attrs.get("bootstrap_token"))
+        hmac_fields = ("timestamp", "nonce", "signature")
+        provided_hmac = [field for field in hmac_fields if attrs.get(field)]
+        if has_bootstrap and provided_hmac:
+            raise serializers.ValidationError("bootstrap_token 与 HMAC 签名证明不能同时提供")
+        if not has_bootstrap and len(provided_hmac) != len(hmac_fields):
+            raise serializers.ValidationError("必须提供 bootstrap_token 或完整的 timestamp/nonce/signature")
+        return attrs
+
+
+class NodeRenewCertSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """网关内部调用的节点 mTLS 证书续期请求序列化器。"""
+
+    node_uuid = serializers.UUIDField(required=True, help_text="节点 UUID")
+    csr_pem = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=False,
+        help_text="PEM 格式 X.509 CSR",
+    )
+    current_cert_serial = serializers.CharField(required=True, allow_blank=False, help_text="当前证书序列号")
 
 
 class RefreshTokenSerializer(serializers.Serializer):

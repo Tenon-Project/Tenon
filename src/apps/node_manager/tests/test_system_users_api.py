@@ -7,16 +7,33 @@ from __future__ import annotations
 
 import json
 import uuid
-from unittest.mock import patch
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
 
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.node_manager.models import Node_BaseInfo, NodeSystemUserOperation
 from src.apps.node_manager.services.system_users import SystemUserService
 from src.tests.base import BaseTestCase
 
-_BUS = "src.apps.node_manager.services.system_users.default_node_command_bus.send_channel_message_sync"
+
+@contextmanager
+def _patch_sys_user_rpc(*, side_effect=None):
+    calls: list[dict] = []
+
+    def _record(node_uuid, payload, *, actor_user_id=None, **kwargs):
+        calls.append({"node_uuid": node_uuid, "payload": dict(payload), "actor_user_id": actor_user_id})
+        if side_effect is not None:
+            raise side_effect
+        return {}
+
+    fake_rpc = MagicMock()
+    fake_rpc.query_system_users.side_effect = _record
+    fake_rpc.manage_system_user.side_effect = _record
+    with patch("src.apps.node_manager.services.system_users.default_system_management_rpc", fake_rpc):
+        yield calls
 
 
 @pytest.mark.security
@@ -42,7 +59,7 @@ class SystemUserApiTests(BaseTestCase):
         """查询返回 202 与操作句柄，便于前端轮询。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users",
                 {"source": "all", "idempotency_key": "sys-user-query-0001"},
@@ -88,7 +105,7 @@ class SystemUserApiTests(BaseTestCase):
         """创建返回 202 并已下发。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -101,34 +118,29 @@ class SystemUserApiTests(BaseTestCase):
         data = response.json()["data"]
         assert data["operation"] == "create"
         assert data["target"] == "trainer01"
-        assert send.called
-        payload = send.call_args.args[0].payload
+        assert calls
+        payload = calls[0]["payload"]
         assert payload["operation"] == "create"
         assert payload["create"]["username"] == "trainer01"
         assert payload["create"]["shell"] == "/usr/sbin/nologin"
-        assert send.call_args.args[0].payload_key == "inline"
 
     def test_query_uses_inline_transport_payload(self) -> None:
-        """真实总线封装保留DTO字段在顶层，不能额外嵌套payload。"""
-        from src.apps.core.realtime.node_command_bus import NodeCommandBus
-
+        """查询 RPC 载荷保留扁平参数，不嵌套多余 wrapper。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             response = self._post(f"/api/nodes/{node.uuid}/system-users", {"source": "all", "idempotency_key": "inline-query-0001"})
         assert response.status_code == 202
-        event = NodeCommandBus()._channel_message_to_event(send.call_args.args[0])
+        event = calls[0]["payload"]
         assert event["source"] == "all"
         assert event["request_id"] == response.json()["data"]["operation_id"]
         assert "payload" not in event
 
     def test_bus_backpressure_is_a_failed_operation(self) -> None:
-        """总线拒绝下发不能把请求永久留在已发送状态。"""
-        from src.apps.core.contracts.node_commands import NodeCommandResult
-
+        """网关背压拒绝下发不能把请求永久留在已发送状态。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS, return_value=NodeCommandResult(request_id="", status="failed", message="NODE_BACKPRESSURE_LIMIT_EXCEEDED")):
+        with _patch_sys_user_rpc(side_effect=GatewayRpcError("NODE_BACKPRESSURE_LIMIT_EXCEEDED", "backpressure")):
             response = self._post(f"/api/nodes/{node.uuid}/system-users", {"source": "all", "idempotency_key": "busy-query-0001"})
         assert response.json()["data"]["status"] == "failed"
         assert response.json()["data"]["error_code"] == "node_backpressure"
@@ -136,12 +148,12 @@ class SystemUserApiTests(BaseTestCase):
     def test_offline_node_fails_before_bus_dispatch(self) -> None:
         self.auth_client()
         node = self._node(online=False)
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             response = self._post(f"/api/nodes/{node.uuid}/system-users", {"idempotency_key": "offline-query-0001"})
         assert response.status_code == 202
         assert response.json()["data"]["status"] == "failed"
         assert response.json()["data"]["error_code"] == "node_offline"
-        send.assert_not_called()
+        assert calls == []
 
     def test_create_is_idempotent(self) -> None:
         """同一幂等键重复提交得到同一操作号且只下发一次。"""
@@ -152,22 +164,22 @@ class SystemUserApiTests(BaseTestCase):
             "username": "trainer02",
             "idempotency_key": "sys-user-create-0002",
         }
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             first = self._post(f"/api/nodes/{node.uuid}/system-users/operations", body)
             second = self._post(f"/api/nodes/{node.uuid}/system-users/operations", body)
         assert first.json()["data"]["operation_id"] == second.json()["data"]["operation_id"]
-        assert send.call_count == 1
+        assert len(calls) == 1
 
     def test_manage_idempotency_key_rejects_changed_target_and_payload(self) -> None:
         self.auth_client()
         node = self._node()
         url = f"/api/nodes/{node.uuid}/system-users/operations"
         body = {"node_uuid": str(node.uuid), "username": "trainer02", "idempotency_key": "conflict-create-0001"}
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             assert self._post(url, body).status_code == 202
             assert self._post(url, {**body, "username": "trainer03"}).status_code == 409
             assert self._post(url, {**body, "note": "changed"}).status_code == 409
-        assert send.call_count == 1
+        assert len(calls) == 1
         assert NodeSystemUserOperation.objects.filter(node=node).count() == 1
 
     def test_query_idempotency_key_rejects_changed_filters_and_operation(self) -> None:
@@ -175,11 +187,11 @@ class SystemUserApiTests(BaseTestCase):
         node = self._node()
         url = f"/api/nodes/{node.uuid}/system-users"
         body = {"source": "all", "idempotency_key": "conflict-query-0001"}
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             assert self._post(url, body).status_code == 202
             assert self._post(url, {**body, "source": "managed"}).status_code == 409
             assert self._post(url + "/operations", {"node_uuid": str(node.uuid), "username": "trainer02", "idempotency_key": body["idempotency_key"]}).status_code == 409
-        assert send.call_count == 1
+        assert len(calls) == 1
         assert NodeSystemUserOperation.objects.filter(node=node).count() == 1
 
     def test_create_rejects_reserved_prefix(self) -> None:
@@ -234,7 +246,7 @@ class SystemUserApiTests(BaseTestCase):
         """只把提供的字段放进下发载荷。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             response = self.client.patch(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 data=json.dumps({
@@ -246,7 +258,7 @@ class SystemUserApiTests(BaseTestCase):
                 content_type="application/json",
             )
         assert response.status_code == 202
-        payload = send.call_args.args[0].payload
+        payload = calls[0]["payload"]
         # username 必须进 spec：节点侧 UserUpdateSpec 以 spec 内的 username 定位目标。
         assert payload["update"] == {"username": "trainer05", "locked": True}
 
@@ -254,7 +266,7 @@ class SystemUserApiTests(BaseTestCase):
         """删除请求携带 remove_home。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             response = self.client.delete(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 data=json.dumps({
@@ -266,14 +278,14 @@ class SystemUserApiTests(BaseTestCase):
                 content_type="application/json",
             )
         assert response.status_code == 202
-        payload = send.call_args.args[0].payload
+        payload = calls[0]["payload"]
         assert payload["delete"] == {"username": "trainer06", "remove_home": True}
 
     def test_cleanup_dispatches_usernames(self) -> None:
         """批量清理去重后下发。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS) as send:
+        with _patch_sys_user_rpc() as calls:
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/cleanup",
                 {
@@ -284,7 +296,7 @@ class SystemUserApiTests(BaseTestCase):
                 },
             )
         assert response.status_code == 202
-        payload = send.call_args.args[0].payload
+        payload = calls[0]["payload"]
         assert payload["cleanup"]["usernames"] == ["smu-a", "smu-b"]
         assert payload["cleanup"]["force"] is True
 
@@ -294,7 +306,7 @@ class SystemUserApiTests(BaseTestCase):
         """节点回执成功后状态推进到 succeeded。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -329,7 +341,7 @@ class SystemUserApiTests(BaseTestCase):
         """失败回执记录错误码。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -354,7 +366,7 @@ class SystemUserApiTests(BaseTestCase):
         """超时后到达的回执不能把终态改回 succeeded。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -389,7 +401,7 @@ class SystemUserApiTests(BaseTestCase):
         """超时任务被置为 timeout 并落错误码。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -412,7 +424,7 @@ class SystemUserApiTests(BaseTestCase):
         """下发失败必须落 failed，不能留在 sent 等超时。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS, side_effect=RuntimeError("bus down")):
+        with _patch_sys_user_rpc(side_effect=GatewayRpcError("NODE_OFFLINE", "bus down")):
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -432,7 +444,7 @@ class SystemUserApiTests(BaseTestCase):
         """详情与历史都返回受控字段。"""
         self.auth_client()
         node = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {
@@ -459,7 +471,7 @@ class SystemUserApiTests(BaseTestCase):
         self.auth_client()
         node = self._node()
         other = self._node()
-        with patch(_BUS):
+        with _patch_sys_user_rpc():
             response = self._post(
                 f"/api/nodes/{node.uuid}/system-users/operations",
                 {

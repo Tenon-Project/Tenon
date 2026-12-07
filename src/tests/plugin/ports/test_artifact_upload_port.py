@@ -1,23 +1,15 @@
-"""ArtifactUploadPort 单元测试。
-
-验证：
-- ``request_upload`` 通过 NodeCommandBus 派发签名 ``node:artifact_upload`` 并返回 handle
-- 状态缓存写入 + 审计事件触发
-- ``get_status`` 初始返回 pending
-- 节点回报后 ``get_status`` 返回 completed
-- 节点上报超大 size 时降级为 failed
-"""
+"""ArtifactUploadPort 单元测试（经 FileRpcClient.artifact_upload + GatewayAsyncHandlers）。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from django.test import override_settings
 
+from src.apps.node_manager.workers.gateway_async_handlers import ASYNC_PAYLOAD_HANDLERS
 from src.apps.plugin.core.port_adapters import (
     ArtifactUploadPortAdapter,
-    artifact_upload_status_cache_key,
     update_artifact_upload_status,
 )
 from src.apps.plugin.ports.artifact import (
@@ -27,28 +19,26 @@ from src.apps.plugin.ports.artifact import (
 )
 from src.apps.plugin.ports.command import ActorContext
 from src.apps.plugin.ports.storage import PresignedPutResult
+from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
 
 PLUGIN_ID = "sample-plugin"
 NODE_UUID = "node-uuid-a"
 
 
-class _FakeBus:
-    """In-memory NodeCommandBus replacement that records messages."""
+class _FakeFileRpc:
+    calls: list[dict[str, Any]] = []
 
-    sent: list[Any] = []
-
-    def send_channel_message_sync(self, message):
-        type(self).sent.append(message)
+    def artifact_upload(self, node_uuid: str, **kwargs):
+        type(self).calls.append({"node_uuid": node_uuid, **kwargs})
+        return {"ok": True}
 
     @classmethod
     def reset(cls):
-        cls.sent = []
+        cls.calls = []
 
 
 class _FakeStorage:
-    """In-memory PluginStoragePort that returns a deterministic PresignedPutResult."""
-
     def __init__(self, plugin_id: str):
         self._plugin_id = plugin_id
         self.put_calls: list[dict] = []
@@ -82,11 +72,12 @@ def _node_access_ok(actor, node_uuid):
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache():
-    from django.core.cache import cache
-    cache.clear()
-    yield
-    cache.clear()
+def _locmem_cache():
+    with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
+        from django.core.cache import cache
+        cache.clear()
+        yield
+        cache.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -96,18 +87,18 @@ def _mute_audit():
 
 
 @pytest.fixture
-def fake_bus():
-    _FakeBus.reset()
-    yield _FakeBus()
+def fake_rpc():
+    _FakeFileRpc.reset()
+    yield _FakeFileRpc()
 
 
 @pytest.fixture
-def adapter(fake_bus):
+def adapter(fake_rpc):
     storage = _FakeStorage(PLUGIN_ID)
     return ArtifactUploadPortAdapter(
         storage_adapter_factory=lambda pid: storage,
         node_access_check=_node_access_ok,
-        command_bus=fake_bus,
+        file_rpc=fake_rpc,
         clock=lambda: 1_700_000_000,
     )
 
@@ -141,24 +132,17 @@ def test_request_upload_returns_handle_with_request_id(adapter, actor):
     assert len(handle.request_id) > 0
 
 
-def test_request_upload_dispatches_signed_node_action(adapter, actor, fake_bus):
+def test_request_upload_dispatches_signed_node_rpc(adapter, actor, fake_rpc):
     handle = adapter.request_upload(actor, _request())
-    assert len(_FakeBus.sent) == 1
-    msg = _FakeBus.sent[0]
-    assert msg.action == "node:artifact_upload"
-    assert msg.node_uuid == NODE_UUID
-    assert msg.request_id == handle.request_id
-    # payload must carry the presigned URL + headers + size cap
-    assert msg.payload["request_id"] == handle.request_id
-    assert msg.payload["local_path"] == "/var/workloads/output/checkpoint.pt"
-    assert msg.payload["max_size_bytes"] == 10 * 1024 * 1024
-    assert msg.payload["checksum_algo"] == "sha256"
-    assert msg.payload["presigned_url"].startswith("https://")
-    # ActionSpec must be SIGNED so the consumer auto-signs
-    from src.apps.node_manager.protocol import get_action, SecurityLevel
-    spec = get_action("node:artifact_upload")
-    assert spec is not None
-    assert spec.security == SecurityLevel.SIGNED
+    assert len(_FakeFileRpc.calls) == 1
+    call = _FakeFileRpc.calls[0]
+    assert call["node_uuid"] == NODE_UUID
+    assert call["request_id"] == handle.request_id
+    assert call["local_path"] == "/var/workloads/output/checkpoint.pt"
+    assert call["max_size_bytes"] == 10 * 1024 * 1024
+    assert call["checksum_algo"] == "sha256"
+    assert call["presigned_url"].startswith("https://")
+    assert METHOD_POLICIES["/tenon.node.v1.FileService/ArtifactUpload"].critical is True
 
 
 def test_request_upload_emits_audit_event(adapter, actor):
@@ -176,7 +160,6 @@ def test_request_upload_emits_audit_event(adapter, actor):
     assert captured.get("user") == 42
     assert handle.request_id in captured.get("content", "")
     assert "namespace_key=" in captured.get("content", "")
-    # presigned URL must NEVER leak into audit content (credential)
     assert "X-Amz-Signature" not in captured.get("content", "")
 
 
@@ -210,8 +193,6 @@ def test_get_status_returns_completed_after_node_result(adapter, actor):
 
 
 def test_node_result_too_large_marked_failed(adapter, actor):
-    """Worker 以对象存储的实际大小拒绝超限制品，而非信任节点上报。"""
-    from src.apps.node_manager.node_client.commands import artifact_upload_result
     from src.apps.plugin.core.port_adapters import verify_artifact_upload_worker
 
     handle = adapter.request_upload(actor, _request(max_size_bytes=1024))
@@ -222,15 +203,12 @@ def test_node_result_too_large_marked_failed(adapter, actor):
         "size_bytes": 1_000_000,
         "completed_at": 1_700_000_200,
     }
-    class _Consumer:
-        _node_client__node_uuid = NODE_UUID
-
-    import asyncio
+    handler = ASYNC_PAYLOAD_HANDLERS["artifact_upload_result"]
     with (
         patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False),
         patch("src.apps.workers.task_queue.TaskQueue.enqueue"),
     ):
-        asyncio.run(artifact_upload_result(_Consumer(), payload))
+        handler(NODE_UUID, payload)
 
     verifying = adapter.get_status(PLUGIN_ID, actor.user_id, handle.request_id)
     assert verifying is not None

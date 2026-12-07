@@ -3,7 +3,7 @@ import time
 import pytest
 from django.test import TestCase
 
-from src.apps.node_manager.protocol.schemas import (
+from src.apps.node_manager.services.telemetry_schemas import (
     parse_telemetry_payload, TelemetryPayload, CpuData, MemoryData, SwapData,
     DiskData, IoData, NetworkData, NetworkInterface, LoadavgData,
 )

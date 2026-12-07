@@ -8,8 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from src.apps.core.audit.actions import write_registered_audit
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.node_manager.rpc import default_diagnostics_rpc
 from src.apps.group.drift.models import (
     CustomCommandSchema,
     DriftBaseline,
@@ -288,24 +287,30 @@ class DriftService:
         probes = list(run.profile.probes.all())
         probe_payloads = [_build_probe_payload(probe) for probe in probes]
 
+        run.status = DriftRun.Status.COLLECTING
+        run.save(update_fields=["status"])
+
         for node in nodes:
-            message = NodeChannelMessage(
-                node_uuid=str(node.uuid),
-                event_type="collect_drift_probe",
-                payload={
-                    "request_id": str(run.uuid),
-                    "request_type": "drift_run",
-                    "probes": probe_payloads,
-                },
-                payload_key="inline",
-            )
+            node_uuid = str(node.uuid)
             try:
-                default_node_command_bus.send_channel_message_sync(message)
+                resp = default_diagnostics_rpc.collect_drift_probe(
+                    node_uuid,
+                    run_uuid=str(run.uuid),
+                    request_id=str(run.uuid),
+                    probes=probe_payloads,
+                    actor_user_id=actor_id,
+                )
+                results = resp.get("results") or []
+                if results:
+                    DriftService.process_result(
+                        run_uuid=str(run.uuid),
+                        node_uuid=node_uuid,
+                        results=results,
+                        verified_node=node,
+                    )
             except Exception as e:
                 Log.error(f"[DriftService] 向节点 {node.uuid} 下发失败: {e}")
 
-        run.status = DriftRun.Status.COLLECTING
-        run.save(update_fields=["status"])
         Log.info(f"[DriftService] 运行 {run_uuid} 已下发到 {len(nodes)} 个节点")
 
         # 漂移运行开始事件：状态落库为 COLLECTING 后发布（本方法无事务，直接发）

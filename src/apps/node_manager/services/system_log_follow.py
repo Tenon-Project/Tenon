@@ -9,9 +9,8 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, NodeLogFollowSession, Node_BaseInfo
+from src.apps.workers.task_queue import TaskQueue
 
 
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
@@ -118,11 +117,7 @@ class NodeSystemLogFollowService:
             if item is None:
                 return
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(item.node_id), event_type="send.message", action="node:system_log_follow",
-                payload={"request_id": str(item.request_id), "source": item.source, "service_id": item.service_id, "contains": item.contains, "max_seconds": item.max_seconds},
-                payload_key="payload", request_id=str(item.request_id),
-            ))
+            TaskQueue.enqueue("default", "node_manager.system_log_follow_stream", {"follow_id": str(follow_id)})
         except Exception:
             cls._complete(follow_id, status=NodeLogFollowSession.Status.FAILED, error_code="DISPATCH_FAILED", error_message="日志跟随下发失败")
 
@@ -145,13 +140,8 @@ class NodeSystemLogFollowService:
         item = NodeLogFollowSession.objects.filter(follow_id=follow_id, status=NodeLogFollowSession.Status.STOPPING).first()
         if item is None:
             return
-        try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(item.node_id), event_type="send.message", action="node:system_log_follow_stop",
-                payload={"request_id": str(item.request_id)}, payload_key="payload", request_id=str(item.request_id),
-            ))
-        except Exception:
-            cls._complete(follow_id, status=NodeLogFollowSession.Status.FAILED, error_code="STOP_DISPATCH_FAILED", error_message="日志跟随停止下发失败")
+        # gRPC Server-Stream Worker 消费端每帧检查数据库状态（status=STOPPING 即优雅终止流）。
+        return
 
     @classmethod
     def handle_started(cls, node_uuid: str, data: dict) -> None:

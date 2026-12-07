@@ -38,7 +38,7 @@ def test_plugin_bridge_targets_are_builtin_events():
 
 def test_file_download_publishers_use_canonical_names():
     """宿主发布方不得使用已废弃的 file_download.* 别名。"""
-    source = (_SRC_ROOT / "apps/node_manager/services/file_manager_bridge.py").read_text(
+    source = (_SRC_ROOT / "apps/node_manager/workers/gateway_async_handlers.py").read_text(
         encoding="utf-8"
     )
     assert "file.download_success" in source, "缺规范名 file.download_success 发布"
@@ -195,19 +195,18 @@ def test_no_duplicate_event_names_in_hook_map():
 # 由 tests/domain/test_event_name_contract 与各自的单测保证。
 # 此表锁定"文档承诺的插件总线路径不至于再次断联"（断链接口见 2026-11 扫描）。
 _HOST_PUBLISHER_FILES = {
-    "node.online": "apps/node_manager/node_client/lifecycle.py",
-    "node.offline": "apps/node_manager/node_client/lifecycle.py",
-    "node.alarm": "apps/node_manager/node_client/telemetry.py",
-    "node.alarm_resolved": "apps/node_manager/node_client/telemetry.py",
-    "node.info_updated": "apps/node_manager/services/telemetry_ingest.py",
-    "node.usage_updated": "apps/node_manager/node_client/runtime.py",
+    "node.online": "apps/node_manager/workers/gateway_presence_handlers.py",
+    "node.offline": "apps/node_manager/workers/gateway_presence_handlers.py",
+    "node.alarm": "apps/node_manager/workers/gateway_presence_handlers.py",
+    "node.alarm_resolved": "apps/node_manager/workers/gateway_presence_handlers.py",
+    "node.info_updated": "apps/node_manager/workers/gateway_presence_handlers.py",
     "node.accelerator_inventory.updated": "apps/workers/handlers.py",
-    "file.download_success": "apps/node_manager/services/file_manager_bridge.py",
-    "file.download_failure": "apps/node_manager/services/file_manager_bridge.py",
+    "file.download_success": "apps/node_manager/workers/gateway_async_handlers.py",
+    "file.download_failure": "apps/node_manager/workers/gateway_async_handlers.py",
     "task.started": "apps/group/commandExecution/services/dispatcher.py",
     "task.failed": "apps/group/commandExecution/services/dispatcher.py",
-    "terminal.session_created": "apps/node_manager/node_client/terminal.py",
-    "terminal.session_closed": "apps/node_manager/node_client/terminal.py",
+    "terminal.session_created": "apps/node_manager/workers/gateway_terminal_handlers.py",
+    "terminal.session_closed": "apps/node_manager/workers/gateway_terminal_handlers.py",
     "user.login": "apps/auth/api/auth/user_auth_drf.py",
     "user.logout": "apps/auth/api/auth/user_auth_drf.py",
     "user.created": "apps/user_manager/api/user_manager.py",
@@ -258,6 +257,7 @@ def test_host_publisher_files_stay_inside_contract():
 # publish_sync_strict）投递，不是宿主主流程直发（见 apps/auth 撤销链路）。
 _PUBLISHER_EXEMPTIONS = {
     "identity.user_sessions_revoked": "经 session-revocation outbox 投递，非宿主动态直发",
+    "node.usage_updated": "高频遥测已由 Go Gateway 直写 TDengine 与 Redis NodeUsageData，不再逐帧经 Panel 事件总线广播",
 }
 
 

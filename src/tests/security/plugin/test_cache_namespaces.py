@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 from uuid import UUID
 
 import pytest
 from django.test import override_settings
-from cryptography.fernet import Fernet, InvalidToken
 
+from src.apps.core.crypto.symmetric import CryptoSymmetricError, SymmetricCipher
 from src.apps.plugin.core import plugin_cache
 from src.apps.plugin.core.data_contracts import CacheKeyFieldGrant, CacheNamespaceGrant
 from src.apps.plugin.core.plugin_cache import PluginCacheGateway, validate_sensitive_cache_encryption
@@ -50,9 +48,8 @@ def _grant(*, sensitive=True):
     )
 
 
-def _cipher_for(master_key: str) -> Fernet:
-    key = base64.urlsafe_b64encode(hashlib.sha256(master_key.encode("utf-8")).digest())
-    return Fernet(key)
+def _cipher_for(master_key: str) -> SymmetricCipher:
+    return SymmetricCipher(master_key, domain="plugin_sensitive_cache")
 
 
 def test_sensitive_namespace_hides_physical_key_and_plaintext(monkeypatch):
@@ -128,8 +125,9 @@ def test_sensitive_namespace_ignores_legacy_plugin_master_key(monkeypatch):
 
     envelope = json.loads(next(iter(backend.values.values())))
     ciphertext = envelope["encrypted"].encode("ascii")
+    assert ciphertext.startswith(b"enc:v2:")
     assert _cipher_for("django-secret-key").decrypt(ciphertext) == b'{"code":"123456"}'
-    with pytest.raises(InvalidToken):
+    with pytest.raises(CryptoSymmetricError):
         _cipher_for("legacy-plugin-master-key").decrypt(ciphertext)
 
 

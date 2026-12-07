@@ -8,7 +8,6 @@ from src.apps.core.contracts.modules import (
     PermissionRequirement,
     RouteSpec,
     SchedulerJobSpec,
-    WebSocketActionSpec,
 )
 from src.apps.core.guard.contracts import ScopeProviderSpec
 from src.apps.core.guard.scopes import group_reviewers, group_viewers
@@ -36,11 +35,20 @@ MODULE_MANIFEST = ModuleManifest(
     urls_module="src.apps.node_manager.urls",
     permissions=PERMISSIONS,
     permission_categories=PERMISSION_CATEGORIES,
-    routes=(RouteSpec("nodes", "api/nodes/", permission=PermissionRequirement.any("node.view", "node.edit")),),
-    websocket_actions=(
-        WebSocketActionSpec("node_control", "terminal:input", "browser_to_panel", PermissionRequirement.any("node.view", "node.edit"), True),
-        WebSocketActionSpec("node_control", "process_list:kill", "browser_to_panel", PermissionRequirement.any("node.process.kill"), True),
-        WebSocketActionSpec("node_client", "node:upload_running_data", "node_to_panel", PermissionRequirement.internal("节点上报"), False),
+    routes=(
+        RouteSpec("nodes", "api/nodes/", permission=PermissionRequirement.any("node.view", "node.edit")),
+        RouteSpec(
+            "node-bootstrap-token",
+            "api/nodes/<str:node_uuid>/bootstrap-token",
+            methods=("POST",),
+            permission=PermissionRequirement.any("node.credential.reset"),
+        ),
+        RouteSpec(
+            "node-ws-ticket",
+            "api/nodes/<str:node_uuid>/ws-ticket",
+            methods=("POST",),
+            permission=PermissionRequirement.any("node.view", "node.terminal.connect"),
+        ),
     ),
     scheduler_jobs=(
         SchedulerJobSpec(
@@ -233,6 +241,8 @@ MODULE_MANIFEST = ModuleManifest(
         AuditActionSpec(id="node_manager.storage_reservation", audit_module_id="node_manager.storage", module_id="node_manager", label_key="audit.action.nodeStorageReservation", severity="high", sensitive=True),
         AuditActionSpec(id="node_manager.system_user_query", audit_module_id="node_manager.system_user", module_id="node_manager", label_key="audit.action.nodeSystemUserQuery", severity="medium", sensitive=True),
         AuditActionSpec(id="node_manager.system_user_manage", audit_module_id="node_manager.system_user", module_id="node_manager", label_key="audit.action.nodeSystemUserManage", severity="high", sensitive=True),
+        AuditActionSpec(id="node_manager.terminal_session_closed", audit_module_id="node_manager.diagnostics", module_id="node_manager", label_key="audit.action.nodeTerminalSessionClosed", severity="medium", sensitive=False, requires_actor=False),
+        AuditActionSpec(id="node_manager.terminal_command_blocked", audit_module_id="node_manager.diagnostics", module_id="node_manager", label_key="audit.action.nodeTerminalCommandBlocked", severity="high", sensitive=True, requires_actor=False),
     ),
     plugin_services=(NODES_PLUGIN_SERVICE, NODE_INSTALL_PLUGIN_SERVICE, NODE_MAINTENANCE_PLUGIN_SERVICE, NODE_SYSTEM_MANAGEMENT_PLUGIN_SERVICE, NODE_SYSTEM_OPERATIONS_PLUGIN_SERVICE),
     message_categories=(

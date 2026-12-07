@@ -2,8 +2,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Optional, List, TYPE_CHECKING
 import os
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.node_manager.rpc import default_plugin_rpc, default_process_rpc
 from src.apps.plugin.permissions import is_scoped_plugin_permission, scoped_plugin_permission_matches
 from src.apps.plugin.core.capabilities import RuntimeCapabilitySet
 from src.util.datetime_utils import parse_datetime_as_aware
@@ -312,31 +311,29 @@ class BasePlugin(ABC):
 
     async def send_to_node(self, node_uuid: str, action: str, data: dict = None):
         """向指定节点发送动作（需要 node.command 权限）"""
+        from asgiref.sync import sync_to_async
+
         BasePlugin._require_permission(self, 'node.command')
         full_action = f'plugin:{self.plugin_id}:{action}'
         action_info = self.context.registry.get_node_action(full_action)
         if not action_info or action_info.get('direction') not in {'panel_to_node', 'bidirectional'}:
             raise PermissionError(f"插件 {self.plugin_id} 未声明 Panel 下发 action: {action}")
-        await default_node_command_bus.send_channel_message(
-            NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type='run_shell',
-                payload={'action': full_action, 'payload': data or {}},
-                payload_key='data',
-            )
+        return await sync_to_async(default_plugin_rpc.invoke, thread_sensitive=False)(
+            node_uuid,
+            plugin_id=self.plugin_id,
+            action=full_action,
+            payload=data or {},
         )
 
     def send_to_node_sync(self, node_uuid: str, action: str, data: dict = None):
         """同步向指定节点发送动作（需要 node.command 权限）"""
         BasePlugin._require_permission(self, 'node.command')
         full_action = f'plugin:{self.plugin_id}:{action}'
-        return default_node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type='run_shell',
-                payload={'action': full_action, 'payload': data or {}},
-                payload_key='data',
-            )
+        return default_plugin_rpc.invoke(
+            node_uuid,
+            plugin_id=self.plugin_id,
+            action=full_action,
+            payload=data or {},
         )
 
     def register_ws_route(
@@ -963,9 +960,8 @@ class BasePlugin(ABC):
         """获取节点实时使用率（需要 node.info 权限）"""
         BasePlugin._require_permission(self, 'node.info')
         with _trusted_internal_imports():
-            from django.core.cache import cache
-            from src.util.cache_keys import CACHE_KEY_NODE_USAGE
-        return cache.get(f'{CACHE_KEY_NODE_USAGE}_{node_uuid}')
+            from src.apps.node_manager.utils.node_cache import get_node_usage
+        return get_node_usage(str(node_uuid))
 
     def get_node_events(self, node_uuid: str, page=1, page_size=20, date_range=None, level=None, status=None, search=None):
         """查询节点事件（需要 node.info 权限）"""
@@ -1086,25 +1082,25 @@ class BasePlugin(ABC):
         return tq.query_performance_record(node_uuid, start_time, end_time, device)
 
     def get_node_processes(self, node_uuid: str):
-        """获取节点进程列表（从缓存读取）（需要 node.info 权限）"""
+        """获取节点进程列表（优先读短期缓存，未命中则走 gRPC 采样）（需要 node.info 权限）"""
         BasePlugin._require_permission(self, 'node.info')
         with _trusted_internal_imports():
             from django.core.cache import cache
-        return cache.get(f'node_{node_uuid}_process_list')
+        cached = cache.get(f'node_{node_uuid}_process_list')
+        if cached is not None:
+            return cached
+        try:
+            return default_process_rpc.get_process_snapshot(node_uuid)
+        except Exception:
+            return None
 
     def kill_node_process(self, node_uuid: str, pid: int, tree_mode: bool = False):
         """终止节点进程（需要 node.command 权限）"""
         BasePlugin._require_permission(self, 'node.command')
-        default_node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type='kill_process',
-                payload={
-                    'pid': int(pid),
-                    'tree_mode': bool(tree_mode),
-                },
-                payload_key='inline',
-            )
+        return default_process_rpc.kill_process(
+            node_uuid,
+            pid=int(pid),
+            tree_mode=bool(tree_mode),
         )
 
     def get_group(self, group_id: str):

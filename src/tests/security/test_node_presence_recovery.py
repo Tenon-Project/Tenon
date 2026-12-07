@@ -1,138 +1,87 @@
-"""节点在线状态与命令订阅的丢失恢复边界。"""
-from types import SimpleNamespace
-from collections.abc import Iterator
-from unittest.mock import AsyncMock, patch
-from uuid import UUID
+"""网关事件消费者与节点在线状态/路由恢复安全边界测试。"""
+from __future__ import annotations
 
-from asgiref.sync import async_to_sync
-import pytest
+import json
+from unittest.mock import MagicMock, patch
 
-from src.apps.node_manager.node_client import runtime
-from src.apps.node_manager.node_client import channel_registry
-from src.apps.node_manager.protocol import PONG
-from src.apps.node_manager.node_client.multi_channel import NodeControlConsumer
-from src.util.cache_keys import CHANNEL_NODE_CLIENT
+from django.test import override_settings
 
-
-def test_telemetry_cannot_renew_a_stale_control_lease():
-    import json
-    from src.apps.node_manager.node_client import multi_channel
-
-    consumer = SimpleNamespace(channel_kind='telemetry', _node_client__auth=True, _node_client__closing=False,
-        _node_client__node_uuid='a0050000-0000-4000-8000-000000000001',
-        _node_client__config=SimpleNamespace(node=SimpleNamespace(timeout=10000)),
-        verify_incoming_signatures=False, actions={})
-    with patch.object(multi_channel.cache, 'get', return_value='stale-control'), \
-            patch.object(multi_channel.cache, 'set') as renew:
-        async_to_sync(multi_channel.MultiChannelNodeConsumer._receive_impl)(consumer,
-            text_data=json.dumps({'action': 'resume', 'data': {}}))
-    renew.assert_not_called()
-
-@pytest.fixture(autouse=True)
-def isolated_registry() -> Iterator[None]:
-    """每例使用独立的连接注册状态。"""
-    with patch.dict(channel_registry._CHANNEL_CONSUMERS, clear=True):
-        yield
+from src.apps.node_manager.models import Node_BaseInfo
+from src.apps.node_manager.utils.node_cache import is_node_gateway_online
+from src.apps.node_manager.workers.gateway_events import GatewayEventsConsumer
+from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_online
+from src.tests.base import BaseTestCase
 
 
-@pytest.mark.parametrize('payload', [None, {}, {'node_uuid': 'foreign-node'}])
-def test_heartbeat_restores_only_its_authenticated_node_group(payload: dict[str, object] | None) -> None:
-    """心跳恢复自己连接的命令订阅，不采用载荷中的节点身份。"""
-    node_uuid = UUID('a0050000-0000-4000-8000-000000000001')
-    sent = AsyncMock()
-    consumer = SimpleNamespace(_node_client__node=SimpleNamespace(uuid=node_uuid), channel_name='active-control-channel',
-        _node_client__auth=True, _node_client__closing=False, send_action=sent)
-    channel_registry.register_channel(str(node_uuid), 'control', consumer)
-    layer = SimpleNamespace(group_add=AsyncMock(), group_discard=AsyncMock())
-    with patch.object(runtime, 'update_cache_timeout', new_callable=AsyncMock) as update:
-        with patch('src.apps.core.realtime.channels_adapter.get_channel_layer', return_value=layer):
-            async_to_sync(runtime.handle_heartbeat)(consumer, payload)
-    update.assert_awaited_once_with(consumer)
-    layer.group_add.assert_awaited_once_with(f'{CHANNEL_NODE_CLIENT}_{node_uuid}', consumer.channel_name)
-    layer.group_discard.assert_not_awaited()
-    sent.assert_awaited_once_with(PONG)
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class NodeGatewayPresenceRecoveryTests(BaseTestCase):
+    def test_failed_event_processing_does_not_xack_and_recovers_on_retry(self) -> None:
+        fake_redis = MagicMock()
+        entry = (
+            b"1700000000000-0",
+            {
+                b"event_type": b"node.online",
+                b"node_uuid": b"node-retry-1",
+                b"payload": json.dumps({"remote_addr": "10.0.0.5:443"}).encode("utf-8"),
+            },
+        )
+        fake_redis.xreadgroup.return_value = [(b"sm:gateway:events", [entry])]
+        consumer = GatewayEventsConsumer(redis_factory=lambda: fake_redis)
 
+        from src.apps.node_manager.workers import gateway_events as gateway_events_module
 
-def test_failed_subscription_is_retried_on_the_next_heartbeat() -> None:
-    """协调服务短暂失败不会永久阻断后续心跳的订阅恢复。"""
-    consumer = SimpleNamespace(_node_client__node=SimpleNamespace(uuid=UUID('a0050000-0000-4000-8000-000000000001')),
-        channel_name='active-control-channel', _node_client__auth=True, _node_client__closing=False, send_action=AsyncMock())
-    channel_registry.register_channel(str(consumer._node_client__node.uuid), 'control', consumer)
-    layer = SimpleNamespace(group_add=AsyncMock(side_effect=[RuntimeError('coordination unavailable'), None]))
-    with patch.object(runtime, 'update_cache_timeout', new_callable=AsyncMock) as update:
-        with patch('src.apps.core.realtime.channels_adapter.get_channel_layer', return_value=layer):
-            async_to_sync(runtime.handle_heartbeat)(consumer)
-            update.assert_not_awaited()
-            async_to_sync(runtime.handle_heartbeat)(consumer)
-    assert layer.group_add.await_count == 2
-    update.assert_awaited_once_with(consumer)
+        with patch.object(
+            gateway_events_module,
+            "GATEWAY_EVENT_HANDLERS",
+            {
+                **gateway_events_module.GATEWAY_EVENT_HANDLERS,
+                "node.online": MagicMock(side_effect=[RuntimeError("db temporary error"), None]),
+            },
+        ):
+            first = consumer.run_once(count=10, block_ms=10)
+            self.assertEqual(first, 0)
+            fake_redis.xack.assert_not_called()
 
+            second = consumer.run_once(count=10, block_ms=10)
+            self.assertEqual(second, 1)
+            fake_redis.xack.assert_called_once_with(
+                consumer.stream_key, consumer.group_name, b"1700000000000-0"
+            )
 
-def test_unauthenticated_connection_cannot_restore_a_node_subscription() -> None:
-    """失效认证在消息分发前被拒绝，不向任何节点组注册。"""
-    consumer = NodeControlConsumer()
-    consumer.refresh_authentication = AsyncMock(return_value=False)
-    consumer._receive_impl = AsyncMock()
-    layer = SimpleNamespace(group_add=AsyncMock())
-    with patch('src.apps.core.realtime.channels_adapter.get_channel_layer', return_value=layer):
-        async_to_sync(consumer.receive)(text_data='{"action":"node:heartbeat","data":{}}')
-    consumer._receive_impl.assert_not_awaited()
-    layer.group_add.assert_not_awaited()
+    def test_node_online_restores_status_and_syncs_plugins(self) -> None:
+        node = self.create_node("presence-recovery-node")
+        node_uuid = str(node.uuid)
+        base_info = Node_BaseInfo.objects.create(node=node, online=False)
 
+        with (
+            patch("src.apps.screen.utils.screenUtil.node_go_online"),
+            patch("src.apps.plugin.core.manager.plugin_manager.sync_enabled_node_plugins_for_node") as sync_on,
+            patch("src.apps.plugin.core.manager.plugin_manager.sync_disabled_plugins_for_node") as sync_off,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            handle_node_online(node_uuid, {"remote_addr": "10.0.0.8:5000"})
 
-def test_heartbeat_keeps_connection_when_online_cache_is_unavailable() -> None:
-    """在线缓存刷新失败只推迟恢复，不关闭仍可重试的控制连接。"""
-    consumer = SimpleNamespace(_node_client__node=SimpleNamespace(uuid=UUID('a0050000-0000-4000-8000-000000000001')),
-        channel_name='active-control-channel', _node_client__auth=True, _node_client__closing=False, send_action=AsyncMock())
-    channel_registry.register_channel(str(consumer._node_client__node.uuid), 'control', consumer)
-    layer = SimpleNamespace(group_add=AsyncMock(), group_discard=AsyncMock())
-    with patch.object(runtime, 'update_cache_timeout', new_callable=AsyncMock,
-            side_effect=[RuntimeError('cache unavailable'), None]) as update:
-        with patch('src.apps.core.realtime.channels_adapter.get_channel_layer', return_value=layer):
-            async_to_sync(runtime.handle_heartbeat)(consumer)
-            async_to_sync(runtime.handle_heartbeat)(consumer)
-    assert layer.group_add.await_count == 2
-    assert update.await_count == 2
+        base_info.refresh_from_db()
+        self.assertTrue(base_info.online)
+        sync_on.assert_called_once_with(node_uuid)
+        sync_off.assert_called_once_with(node_uuid)
 
+    def test_is_node_gateway_online_uses_route_or_persisted_fallback(self) -> None:
+        node = self.create_node("route-fallback-node")
+        node_uuid = str(node.uuid)
+        Node_BaseInfo.objects.create(node=node, online=True)
 
-def test_control_message_refresh_failure_does_not_close_connection() -> None:
-    """Redis 故障不能把普通控制消息误判为协议错误并断开连接。"""
-    consumer = NodeControlConsumer()
-    consumer._node_client__auth = True
-    consumer._node_client__closing = False
-    consumer._node_client__node_uuid = 'a0050000-0000-4000-8000-000000000001'
-    consumer._node_client__node = SimpleNamespace(uuid=UUID(consumer._node_client__node_uuid))
-    consumer.channel_name = 'active-control-channel'
-    consumer.close = AsyncMock()
-    channel_registry.register_channel(consumer._node_client__node_uuid, 'control', consumer)
-    with patch.object(runtime, 'update_cache_timeout', new_callable=AsyncMock,
-            side_effect=RuntimeError('cache unavailable')):
-        with patch.object(runtime.default_channels_node_adapter, 'register_node_channel', new_callable=AsyncMock):
-            async_to_sync(consumer._receive_impl)(text_data='{"action":"node:heartbeat","data":{}}')
-    consumer.close.assert_not_awaited()
+        with patch(
+            "src.apps.node_manager.utils.node_cache.get_node_gateway_route",
+            return_value={"internal_grpc_addr": "10.0.0.9:9090"},
+        ):
+            self.assertTrue(is_node_gateway_online(node_uuid))
 
-
-def test_timeout_checker_survives_cache_error_and_recovers_ownership() -> None:
-    """在线锁短暂不可用后恢复时，超时检查任务仍保持运行。"""
-    consumer = SimpleNamespace(
-        _node_client__node=SimpleNamespace(uuid=UUID('a0050000-0000-4000-8000-000000000001')),
-        _node_client__config=SimpleNamespace(node=SimpleNamespace(timeout=3000)),
-        channel_name='active-control-channel',
-        _node_client__closing=False,
-        close=AsyncMock(),
-    )
-    sleeps = 0
-
-    async def fake_sleep(_seconds):
-        nonlocal sleeps
-        sleeps += 1
-        if sleeps >= 3:
-            consumer._node_client__closing = True
-
-    with patch.object(runtime.cache, 'get', side_effect=[
-            ConnectionError('cache unavailable'), False, consumer.channel_name, consumer.channel_name,
-        ]):
-        with patch.object(runtime.asyncio, 'sleep', side_effect=fake_sleep):
-            async_to_sync(runtime.check_node_timeout)(consumer)
-    assert sleeps == 3
-    consumer.close.assert_not_awaited()
+        with patch(
+            "src.apps.node_manager.utils.node_cache.get_node_gateway_route",
+            return_value=None,
+        ):
+            self.assertTrue(is_node_gateway_online(node_uuid))
+            self.assertFalse(is_node_gateway_online(node_uuid, persisted_online=False))

@@ -1,15 +1,7 @@
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.util.logger import Log
+
 
 @Log.catch
 def init_tty(sender, **kwargs):
-    node_uuid = kwargs['node_uuid']
-    default_node_command_bus.send_channel_message_sync(
-        NodeChannelMessage(
-            node_uuid=str(node_uuid),
-            event_type='init_tty',
-            payload={'sender': sender},
-            payload_key='inline',
-        )
-    )
+    """终端会话现已由 Go Gateway gRPC 隧道接管，此旧信号钩子为空操作。"""
+    Log.debug(f"[Terminal] 跳过已弃用 WS init_tty 信号 node={kwargs.get('node_uuid')}")

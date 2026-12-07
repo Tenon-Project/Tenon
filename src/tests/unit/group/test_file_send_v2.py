@@ -297,9 +297,10 @@ class FileSendServiceV2Test(BaseTestCase):
             FileBundle,
         )
         from src.apps.workers.task_queue import get_handler
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        from types import SimpleNamespace
         from src.apps.node_manager.models import Node_BaseInfo
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         group = self.create_group("duplicate-dispatch-group")
         node = self.create_node("duplicate-dispatch-node")
@@ -331,8 +332,8 @@ class FileSendServiceV2Test(BaseTestCase):
             return_value=self._prepared_manifest(),
         ) as prepare_manifest, patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
-            return_value=NodeCommandResult(request_id="", status="sent"),
+            "default_file_rpc.deploy_bundle",
+            return_value=SimpleNamespace(ok=True, message=""),
         ) as mock_send:
             worker_payload = {
                 "task_uuid": str(task.uuid),
@@ -359,9 +360,9 @@ class FileSendServiceV2Test(BaseTestCase):
         )
         mock_send.assert_called_once()
         prepare_manifest.assert_called_once()
-        self.assertEqual(mock_send.call_args.args[0].action, FILE_DEPLOY_BUNDLE)
+        self.assertEqual(mock_send.call_args.args[0], str(node.uuid))
         self.assertEqual(
-            mock_send.call_args.args[0].payload,
+            mock_send.call_args.kwargs,
             {
                 "task_uuid": str(task.uuid),
                 "bundle_type": "file",
@@ -383,7 +384,8 @@ class FileSendServiceV2Test(BaseTestCase):
         """旧 Redis 队列项延迟到达时不得抢占新代次。"""
         from src.apps.group.file_send.models import DistributionTaskV2
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, _nodes, progresses = self._create_pending_dispatch_task(
             "stale-generation",
@@ -398,7 +400,7 @@ class FileSendServiceV2Test(BaseTestCase):
             "default_bundle_manifest_service.prepare",
         ) as prepare_manifest, patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
         ) as send:
             self.assertFalse(FileSendServiceV2.dispatch_task(str(task.uuid), 0))
 
@@ -419,7 +421,8 @@ class FileSendServiceV2Test(BaseTestCase):
 
         from src.apps.group.file_send.recovery import recover_file_distribution_tasks
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, _nodes, progresses = self._create_pending_dispatch_task(
             "claim-revoked-during-manifest",
@@ -438,7 +441,7 @@ class FileSendServiceV2Test(BaseTestCase):
             side_effect=recover_during_manifest,
         ), patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
         ) as send, patch(
             "src.apps.group.file_send.services.file_send_service_v2.TaskQueue.enqueue",
         ) as enqueue, self.captureOnCommitCallbacks(execute=True):
@@ -458,9 +461,10 @@ class FileSendServiceV2Test(BaseTestCase):
 
     def test_dispatch_continues_after_one_node_send_exception_and_converges_partial(self):
         """单节点派发异常不得中断后续节点，最终应收敛为 partial。"""
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        from types import SimpleNamespace
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, nodes, progresses = self._create_pending_dispatch_task(
             "partial-send-error",
@@ -470,7 +474,7 @@ class FileSendServiceV2Test(BaseTestCase):
                 (True, [FILE_DEPLOY_BUNDLE]),
             ],
         )
-        sent = NodeCommandResult(request_id="", status="sent")
+        sent = SimpleNamespace(ok=True, message="")
 
         with patch(
             "src.apps.group.file_send.services.file_send_service_v2."
@@ -478,7 +482,7 @@ class FileSendServiceV2Test(BaseTestCase):
             return_value=self._prepared_manifest(),
         ), patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
             side_effect=[sent, RuntimeError("transport unavailable"), sent],
         ) as mock_send:
             self.assertTrue(FileSendServiceV2.dispatch_task(
@@ -521,7 +525,7 @@ class FileSendServiceV2Test(BaseTestCase):
 
         with patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
         ) as mock_send:
             self.assertTrue(FileSendServiceV2.dispatch_task(
                 str(task.uuid), task.dispatch_generation,
@@ -539,7 +543,8 @@ class FileSendServiceV2Test(BaseTestCase):
     def test_dispatch_offline_node_converges_failed_without_sending(self):
         """已离线节点不能被 Channels 静默丢弃后永久停在 downloading。"""
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, _nodes, progresses = self._create_pending_dispatch_task(
             "offline",
@@ -548,7 +553,7 @@ class FileSendServiceV2Test(BaseTestCase):
 
         with patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
         ) as mock_send:
             self.assertTrue(FileSendServiceV2.dispatch_task(
                 str(task.uuid), task.dispatch_generation,
@@ -563,9 +568,10 @@ class FileSendServiceV2Test(BaseTestCase):
 
     def test_dispatch_bus_rejection_converges_failed(self):
         """NodeCommandBus 显式拒绝派发时不得误记为 downloading。"""
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        from types import SimpleNamespace
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, _nodes, progresses = self._create_pending_dispatch_task(
             "bus-rejected",
@@ -578,10 +584,9 @@ class FileSendServiceV2Test(BaseTestCase):
             return_value=self._prepared_manifest(),
         ), patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
-            return_value=NodeCommandResult(
-                request_id="",
-                status="failed",
+            "default_file_rpc.deploy_bundle",
+            return_value=SimpleNamespace(
+                ok=False,
                 message="NODE_BACKPRESSURE_LIMIT_EXCEEDED",
             ),
         ):
@@ -597,9 +602,10 @@ class FileSendServiceV2Test(BaseTestCase):
 
     def test_dispatch_marks_progress_inflight_before_transport_to_close_disconnect_race(self):
         """节点在派发调用期间断线时，补偿逻辑必须看见 inflight 状态。"""
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        from types import SimpleNamespace
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, nodes, progresses = self._create_pending_dispatch_task(
             "disconnect-during-send",
@@ -609,7 +615,7 @@ class FileSendServiceV2Test(BaseTestCase):
         observed_statuses = []
         offline_changes = []
 
-        def disconnect_during_send(_message):
+        def disconnect_during_send(*_args, **_kwargs):
             progresses[0].refresh_from_db()
             observed_statuses.append(progresses[0].status)
             offline_changes.append(
@@ -618,7 +624,7 @@ class FileSendServiceV2Test(BaseTestCase):
                     reason="transport disconnected",
                 )
             )
-            return NodeCommandResult(request_id="", status="sent")
+            return SimpleNamespace(ok=True, message="")
 
         with patch(
             "src.apps.group.file_send.services.file_send_service_v2."
@@ -626,7 +632,7 @@ class FileSendServiceV2Test(BaseTestCase):
             return_value=self._prepared_manifest(),
         ), patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
             side_effect=disconnect_during_send,
         ):
             self.assertTrue(FileSendServiceV2.dispatch_task(
@@ -643,7 +649,7 @@ class FileSendServiceV2Test(BaseTestCase):
     def test_terminal_callback_releases_backpressure_exactly_once(self):
         """重复完成回执不能重复释放同一条 V2 派发许可。"""
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, nodes, progresses = self._create_pending_dispatch_task(
             "terminal-backpressure-release",
@@ -675,7 +681,7 @@ class FileSendServiceV2Test(BaseTestCase):
     def test_offline_compensation_releases_backpressure_exactly_once(self):
         """断线补偿只释放实际从 inflight 转入终态的许可。"""
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, nodes, progresses = self._create_pending_dispatch_task(
             "offline-backpressure-release",
@@ -712,7 +718,7 @@ class FileSendServiceV2Test(BaseTestCase):
             BundleManifestPreparationError,
         )
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, _nodes, progresses = self._create_pending_dispatch_task(
             "manifest-failure",
@@ -725,7 +731,7 @@ class FileSendServiceV2Test(BaseTestCase):
             side_effect=BundleManifestPreparationError("MANIFEST_UPLOAD_FAILED"),
         ), patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
         ) as dispatch:
             self.assertTrue(FileSendServiceV2.dispatch_task(
                 str(task.uuid), task.dispatch_generation,
@@ -743,7 +749,7 @@ class FileSendServiceV2Test(BaseTestCase):
     def test_offline_failure_is_terminal_until_explicit_retry(self):
         """断线补偿后的迟到成功回执不得翻转已收敛结果。"""
         from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         task, nodes, progresses = self._create_pending_dispatch_task(
             "offline-terminal",

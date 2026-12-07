@@ -192,7 +192,7 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertNotIn("Bearer abc", redacted)
 
     def test_node_maintenance_event_rejects_unbounded_profile_and_preflight(self):
-        from src.apps.node_manager.protocol.schemas import parse_system_maintenance_event
+        from src.apps.node_manager.services.maintenance_schemas import parse_system_maintenance_event
 
         request_id = str(uuid.uuid4())
         payload, errors = parse_system_maintenance_event(

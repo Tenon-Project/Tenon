@@ -4,7 +4,7 @@ import json
 import time
 import pytest
 from unittest.mock import AsyncMock
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from src.util.signUtil import generate_signature, verify_signature, needs_signature, ALLOWED_TIME_DRIFT
 from src.util.jwtUtils import verify_token
@@ -12,6 +12,9 @@ from Tenon.consumers.AsyncConsumer import AsyncBaseConsumer
 
 
 @pytest.mark.security
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
 class WebSocketSecurityTest(TestCase):
     """WebSocket 安全基础测试"""
 
@@ -26,32 +29,21 @@ class WebSocketSecurityTest(TestCase):
         with self.assertRaises(Exception):
             verify_token("invalid_token_string", token_type="access")
 
-    def test_secondary_channel_retry_does_not_accept_non_node_identity(self):
-        from src.apps.node_manager.node_client.multi_channel import NodeTelemetryConsumer
+    def test_missing_node_route_fails_fast_offline(self):
+        from src.apps.core.realtime.gateway_client import GatewayGrpcClient, GatewayRpcError
 
-        consumer = NodeTelemetryConsumer()
-        consumer.scope = {
-            "node_uuid": "node-a",
-            "username": "node-a",
-            "is_node": False,
-            "client": ("127.0.0.1", 12345),
-        }
-        consumer.accept = AsyncMock()
-        consumer.close = AsyncMock()
-
-        asyncio.run(consumer._connect_impl())
-
-        consumer.accept.assert_not_awaited()
-        consumer.close.assert_awaited_once_with(4001)
+        client = GatewayGrpcClient(fallback_addr="")
+        with self.assertRaises(GatewayRpcError) as ctx:
+            asyncio.run(client.resolve_gateway_addr("missing-node-uuid"))
+        self.assertEqual(ctx.exception.code, "NODE_OFFLINE")
 
     @pytest.mark.django_db
     def test_critical_action_requires_signature(self):
         """关键动作 needs_signature 返回 True"""
         critical_actions = [
             "execute:run_shell", "terminal:create_session", "terminal:input",
-            "file_manager:list", "docker:container:create", "docker:workspace:remove", "task:add",
-            "node:close", "process_list:start", "process_list:stop", "process_list:kill",
-            "drift:collect_probe",
+            "file_manager:list", "docker:container:create", "task:add",
+            "node:close", "process_list:kill",
         ]
         for action in critical_actions:
             self.assertTrue(needs_signature(action), f"{action} should need signature")

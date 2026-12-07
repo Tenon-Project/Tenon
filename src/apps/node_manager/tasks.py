@@ -6,9 +6,9 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from src.apps.node_manager.models import Node_BaseInfo
 from src.apps.node_manager.utils.nodeUtil import get_node_warning_count
+from src.apps.node_manager.utils.node_cache import get_node_gateway_route
 from src.util.cache_keys import (
     CACHE_KEY_NODE_ALARM_TREND_LOCK,
-    CACHE_KEY_NODE_ONLINE,
     CACHE_KEY_NODE_SWEEP_LOCK,
     CACHE_PREFIX_ALARM_TREND,
 )
@@ -149,7 +149,7 @@ class tasks:
         return warning_count
 
     def sweep_stale_online_nodes(self) -> int:
-        """将 WS 在线缓存已过期的节点从 online=True 清扫为离线。"""
+        """将网关在线路由缓存已过期的节点从 online=True 清扫为离线。"""
         if not cache.add(CACHE_KEY_NODE_SWEEP_LOCK, "1", timeout=120):
             return -1
         transitioned = 0
@@ -157,7 +157,7 @@ class tasks:
             online_infos = Node_BaseInfo.objects.select_related("node").filter(online=True)
             for base_info in online_infos:
                 node_uuid = str(base_info.node_id)
-                if cache.get(f"{CACHE_KEY_NODE_ONLINE}_{node_uuid}"):
+                if get_node_gateway_route(node_uuid):
                     continue
                 Node_BaseInfo.objects.filter(pk=base_info.pk, online=True).update(online=False)
                 transitioned += 1

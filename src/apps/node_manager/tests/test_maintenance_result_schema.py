@@ -41,7 +41,7 @@ def _valid_result(**overrides) -> dict:
 
 def test_updates_field_is_validated_without_name_error() -> None:
     """含合法 updates 的结果必须通过校验（不能 NameError）。"""
-    from src.apps.node_manager.protocol.schemas import parse_system_maintenance_event
+    from src.apps.node_manager.services.maintenance_schemas import parse_system_maintenance_event
 
     parsed, errors = parse_system_maintenance_event(_valid_result(), result=True)
 
@@ -51,7 +51,7 @@ def test_updates_field_is_validated_without_name_error() -> None:
 
 def test_malformed_update_id_is_reported_as_field_error() -> None:
     """非法 id 应报「字段非法」，而不是抛异常。非法字符会被正则拒绝。"""
-    from src.apps.node_manager.protocol.schemas import parse_system_maintenance_event
+    from src.apps.node_manager.services.maintenance_schemas import parse_system_maintenance_event
 
     payload = _valid_result()
     payload["result"]["updates"][0]["id"] = "bad/id with slash"

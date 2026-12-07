@@ -475,7 +475,16 @@ class NodeDeleteTests(BaseTestCase):
         cache.set(f"{CACHE_PREFIX_NODE_SAFE_FLAGS}{node.uuid}", {"file_manager": True})
         cache.set(f"{CACHE_PREFIX_NODE_CAPABILITIES}{node.uuid}", ["process:list"])
         with self.captureOnCommitCallbacks(execute=True):
-            resp = self.client.delete(f'/api/nodes/{node.uuid}?code=123456')
+            with patch(
+                'src.apps.node_manager.pki.revocation.revoke_node_certificates'
+            ) as revoke_certificates:
+                resp = self.client.delete(f'/api/nodes/{node.uuid}?code=123456')
+        revoke_certificates.assert_called_once_with(
+            str(node.uuid),
+            reason='node_deleted',
+            actor_id=self.admin_user.id,
+            notify_gateway=True,
+        )
         data = resp.json()
         self.assertEqual(data['status'], 1)
         self.assertEqual(self._get_message_text(data), '节点已删除')
@@ -531,10 +540,19 @@ class NodeTokenTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name='token-reset-ok')
         old_hash = node.token_hash
-        resp = self.client.post(
-            f'/api/nodes/{node.uuid}/reset-token',
-            data=json.dumps({'code': '123456'}),
-            content_type='application/json',
+        with patch(
+            'src.apps.node_manager.pki.revocation.revoke_node_certificates'
+        ) as revoke_certificates:
+            resp = self.client.post(
+                f'/api/nodes/{node.uuid}/reset-token',
+                data=json.dumps({'code': '123456'}),
+                content_type='application/json',
+            )
+        revoke_certificates.assert_called_once_with(
+            str(node.uuid),
+            reason='credential_reset',
+            actor_id=self.admin_user.id,
+            notify_gateway=True,
         )
         data = resp.json()
         self.assertEqual(data['status'], 1)
@@ -1983,9 +2001,7 @@ class VerifyNodeTokenEdgeCaseTests(BaseTestCase):
         from src.util.passwordUtils import encrypt_password
         hashed, salt = encrypt_password('real-token')
         node = self.create_node(name='none-token-node', token_hash=str(hashed), token_salt=salt)
-        # None token causes error in verify_password (no .encode())
-        with self.assertRaises(AttributeError):
-            verify_node_token(node, None)
+        self.assertFalse(verify_node_token(node, None))
 
     def test_verify_with_empty_token(self):
         from src.apps.node_manager.utils.nodeUtil import verify_node_token
@@ -2270,10 +2286,11 @@ class DockerPermissionTests(BaseTestCase):
         user = self.create_user('docker-writer', permission_group=group)
         self.assertTrue(user_has_docker_permission(user, 'restart'))
 
-    @patch('src.apps.node_manager.api.docker_manager.default_node_command_bus.send_channel_message_sync')
-    def test_docker_wait_true_dispatches_immediately_without_polling(self, mock_send):
+    @patch('src.apps.node_manager.api.docker_manager.default_node_rpc.docker.dispatch_action')
+    def test_docker_wait_true_dispatches_immediately_without_polling(self, mock_dispatch):
         from src.apps.node_manager.models import Node_BaseInfo
 
+        mock_dispatch.return_value = {'ok': True, 'data': {'containers': []}}
         self.auth_client()
         node = self.create_node(name='docker-dispatch-node')
         Node_BaseInfo.objects.create(node=node, online=True)
@@ -2289,11 +2306,12 @@ class DockerPermissionTests(BaseTestCase):
         self.assertEqual(body['data']['request_id'], 'docker-req-1')
         self.assertEqual(body['data']['resource'], 'container')
         self.assertEqual(body['data']['operation'], 'list')
-        mock_send.assert_called_once()
-        message = mock_send.call_args.args[0]
-        self.assertEqual(message.action, 'docker:container:list')
-        self.assertEqual(message.request_id, 'docker-req-1')
-        self.assertEqual(message.payload['request_id'], 'docker-req-1')
+        mock_dispatch.assert_called_once()
+        args = mock_dispatch.call_args.args
+        self.assertEqual(args[0], str(node.uuid))
+        self.assertEqual(args[1], 'container')
+        self.assertEqual(args[2], 'list')
+        self.assertEqual(args[3]['request_id'], 'docker-req-1')
 
 
 @override_settings(
@@ -2308,7 +2326,7 @@ class DockerPermissionTests(BaseTestCase):
         }
     },
 )
-class NodeWebSocketStateRegressionTests(TransactionTestCase):
+class NodeGatewayControlStateRegressionTests(TransactionTestCase):
     def setUp(self):
         self.client = APIClient()
         self._setup_test_data()
@@ -2371,9 +2389,8 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
             leader=kwargs.get('leader', self.admin_user),
         )
 
-    def test_control_initial_snapshot_contains_primary_group_deep_link_id(self):
+    def test_control_overview_contains_primary_group_deep_link_id(self):
         from src.apps.group.manager.models import NodeGroupMembership
-        from src.apps.node_manager.control import overview
         from src.apps.node_manager.models import Node_BaseInfo
 
         node = self.create_node(name='group-linked-control-node')
@@ -2381,127 +2398,28 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
         Node_BaseInfo.objects.create(node=node, online=True, hostname='group-linked-control-node')
         NodeGroupMembership.objects.create(node=node, group=group, primary=True)
 
-        class Consumer:
-            _node_control__node = node
-            _node_control__node_uuid = node.uuid
-            _node_control__node_base_info = None
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.admin_token}')
+        with patch('src.apps.node_manager.utils.node_cache.get_node_gateway_route', return_value=None), \
+                patch('src.apps.node_manager.utils.node_cache.get_node_usage', return_value=None):
+            resp = self.client.get(f'/api/nodes/{node.uuid}/overview')
 
-            def __init__(self):
-                self.sent = []
-
-            async def send_action(self, action, payload=None):
-                self.sent.append((action, payload))
-
-        consumer = Consumer()
-        asyncio.run(overview.send_initial_data(consumer))
-
-        self.assertEqual(consumer.sent[0][0], 'init')
-        base_info = consumer.sent[0][1]['base_info']
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        base_info = body['data']['base_info']
         self.assertEqual(base_info['node_group_id'], group.id)
         self.assertEqual(base_info['node_group'], group.name)
 
-    def test_docker_action_registers_request_on_session_bridge_without_sender(self):
-        from src.apps.node_manager.node_client import files
-
-        class Bridge:
-            def __init__(self):
-                self.calls = []
-
-            def register_request(self, *args, suppress_control_response=False):
-                self.calls.append((args, suppress_control_response))
-
-        class Session:
-            def __init__(self):
-                self.docker = Bridge()
-
-        class Consumer:
-            def __init__(self):
-                self._node_client__docker_manager_request_senders = {}
-                self._node_client__session = Session()
-                self.sent = None
-
-            async def send_action(self, action, data):
-                self.sent = (action, data)
-
-        consumer = Consumer()
-        asyncio.run(files.docker_action(consumer, {
-            'action': 'docker:container:list',
-            'data': {'request_id': 'docker-req-1'},
-            'response_cache_key': 'docker-cache-key',
-            'request_user_id': 45,
-        }))
-
-        self.assertEqual(consumer.sent[0], 'docker:container:list')
-        self.assertEqual(consumer._node_client__session.docker.calls[0][1], False)
-        self.assertEqual(
-            consumer._node_client__session.docker.calls[0][0][:4],
-            ('docker-req-1', None, 'docker-cache-key', 45),
-        )
-
-    def test_file_manager_action_registers_request_on_session_bridge_without_sender(self):
-        from src.apps.node_manager.node_client import files
-
-        class Bridge:
-            def __init__(self):
-                self.calls = []
-
-            def register_request(self, *args):
-                self.calls.append(args)
-
-        class Session:
-            def __init__(self):
-                self.file_manager = Bridge()
-
-        class Consumer:
-            def __init__(self):
-                self._node_client__file_manager_request_senders = {}
-                self._node_client__session = Session()
-                self.sent = None
-
-            async def send_action(self, action, data):
-                self.sent = (action, data)
-
-        consumer = Consumer()
-        asyncio.run(files.file_manager_action(consumer, {
-            'action': 'file_manager:upload',
-            'data': {'request_id': 'file-req-1'},
-            'response_cache_key': 'file-cache-key',
-            'request_user_id': 45,
-        }))
-
-        self.assertEqual(consumer.sent[0], 'file_manager:upload')
-        self.assertEqual(
-            consumer._node_client__session.file_manager.calls[0][:4],
-            ('file-req-1', None, 'file-cache-key', 45),
-        )
-
-    def test_abort_file_distribution_marks_activity_progress_offline(self):
-        import asyncio
-        from src.apps.group.file_send.models import File_DistributionTask
-        from src.apps.node_manager.node_client.consumer import node_client
-
-        node = self.create_node(name='file-progress-node')
-        progress = File_DistributionTask.Progress.objects.create(node=node, status='Activity')
-
-        consumer = node_client()
-        consumer._node_client__node = node
-        consumer._node_client__node_uuid = str(node.uuid)
-
-        asyncio.run(consumer._node_client__abort_file_distribution('test disconnect'))
-
-        progress.refresh_from_db()
-        self.assertEqual(progress.status, 'Offline')
-
-    def test_abort_file_distribution_marks_v2_inflight_progress_failed(self):
-        import asyncio
+    def test_gateway_offline_marks_v2_inflight_progress_failed(self):
         from src.apps.group.file_send.models import (
             DistributionNodeProgress,
             DistributionTaskV2,
             FileBundle,
         )
-        from src.apps.node_manager.node_client.consumer import node_client
+        from src.apps.node_manager.models import Node_BaseInfo
+        from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_offline
 
         node = self.create_node(name='file-v2-progress-node')
+        Node_BaseInfo.objects.create(node=node, online=True)
         bundle = FileBundle.objects.create(name='file-v2-progress', creator=self.admin_user)
         task = DistributionTaskV2.objects.create(
             group=self.create_group('file-v2-progress-group'),
@@ -2516,11 +2434,9 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
             status='downloading',
         )
 
-        consumer = node_client()
-        consumer._node_client__node = node
-        consumer._node_client__node_uuid = str(node.uuid)
-
-        asyncio.run(consumer._node_client__abort_file_distribution('test disconnect'))
+        with patch('src.apps.node_manager.utils.node_cache.get_node_gateway_route', return_value=None), \
+                patch('src.apps.node_manager.utils.node_cache.delete_node_usage'):
+            handle_node_offline(str(node.uuid), {'node_uuid': str(node.uuid), 'reason': 'test disconnect'})
 
         progress.refresh_from_db()
         task.refresh_from_db()
@@ -2529,267 +2445,61 @@ class NodeWebSocketStateRegressionTests(TransactionTestCase):
         self.assertEqual(task.status, 'failed')
         self.assertIsNotNone(task.completed_at)
 
-    def test_file_manager_bridge_disconnect_compensates_v2_progress(self):
-        import asyncio
+    def test_file_distribution_progress_success_and_failure_updates(self):
         from src.apps.group.file_send.models import (
             DistributionNodeProgress,
             DistributionTaskV2,
             FileBundle,
         )
-        from src.apps.node_manager.services.file_manager_bridge import FileManagerBridge
+        from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
 
-        node = self.create_node(name='file-v2-bridge-node')
-        bundle = FileBundle.objects.create(name='file-v2-bridge', creator=self.admin_user)
+        node = self.create_node(name='file-status-node')
+        bundle = FileBundle.objects.create(name='file-status-bundle', creator=self.admin_user)
         task = DistributionTaskV2.objects.create(
-            group=self.create_group('file-v2-bridge-group'),
+            group=self.create_group('file-status-group'),
             bundle=bundle,
-            receive_directory='/tmp/file-v2-bridge',
+            receive_directory='/tmp/file-status',
             status='running',
             creator=self.admin_user,
         )
-        progress = DistributionNodeProgress.objects.create(
-            task=task,
-            node=node,
-            status='deploying',
+        progress = DistributionNodeProgress.objects.create(task=task, node=node, status='downloading')
+        FileSendServiceV2.update_progress(
+            task_uuid=str(task.uuid),
+            node_uuid=str(node.uuid),
+            data={'status': 'success'},
+            verified_node=node,
         )
-
-        class Consumer:
-            _node_client__node = node
-
-        bridge = FileManagerBridge(Consumer(), str(node.uuid))
-        asyncio.run(bridge.abort_all('bridge disconnect'))
-
         progress.refresh_from_db()
-        task.refresh_from_db()
-        self.assertEqual(progress.status, 'failure')
-        self.assertIn('离线', progress.error_message)
-        self.assertEqual(task.status, 'failed')
+        self.assertEqual(progress.status, 'success')
 
-    def test_file_distribution_progress_success_updates_status(self):
-        import asyncio
-        from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
-        from src.apps.node_manager.node_client.consumer import node_client
-
-        node = self.create_node(name='file-success-node')
-        progress = File_DistributionTask.Progress.objects.create(node=node, status='Activity')
-        file_obj = FileDistribution_FileList.objects.create(file_hash='f' * 64, uploader=self.admin_user)
-        task = File_DistributionTask.objects.create(
-            group=self.create_group('file-success-group'),
-            receive_directory='/tmp',
-            creator=self.admin_user,
-        )
-        task.files.add(file_obj)
-        task.progress.add(progress)
-        progress.success_files.add(file_obj)
-
-        consumer = node_client()
-        asyncio.run(consumer._node_client__update_file_progress_status(task, progress))
-
-        progress.refresh_from_db()
-        self.assertEqual(progress.status, 'Success')
-
-    def test_file_distribution_progress_failure_updates_status(self):
-        import asyncio
-        from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
-        from src.apps.node_manager.node_client.consumer import node_client
-
-        node = self.create_node(name='file-failure-node')
-        progress = File_DistributionTask.Progress.objects.create(node=node, status='Activity')
-        file_obj = FileDistribution_FileList.objects.create(file_hash='e' * 64, uploader=self.admin_user)
-        task = File_DistributionTask.objects.create(
-            group=self.create_group('file-failure-group'),
-            receive_directory='/tmp',
-            creator=self.admin_user,
-        )
-        task.files.add(file_obj)
-        task.progress.add(progress)
-        progress.failure_files.add(file_obj)
-
-        consumer = node_client()
-        asyncio.run(consumer._node_client__update_file_progress_status(task, progress, force_status='Failure'))
-
-        progress.refresh_from_db()
-        self.assertEqual(progress.status, 'Failure')
-
-    def test_node_client_terminal_maps_are_instance_scoped(self):
-        from src.apps.node_manager.node_client.consumer import node_client
-
-        left = node_client()
-        right = node_client()
-        left._node_client__tty_uuid['sender-a'] = 'session-a'
-
-        self.assertNotIn('sender-a', right._node_client__tty_uuid)
-
-    def test_node_client_terminal_ready_is_sent_to_origin_channel(self):
-        from tempfile import TemporaryDirectory
-        from types import SimpleNamespace
-        from src.apps.node_manager.node_client import terminal
-
-        sent = []
-        session_id = str(uuid.uuid4())
-
-        async def capture(channel_name, message):
-            sent.append((channel_name, message))
-
-        with TemporaryDirectory() as tmpdir:
-            consumer = SimpleNamespace(
-                _node_client__init_tty_queue={'idx-1': 'sender-a'},
-                _node_client__tty_uuid={},
-                _node_client__terminal_record_fd={},
-                _node_client__node_terminal_record_dir=tmpdir,
-                _node_client__node_uuid='node-a',
-            )
-            with patch.object(terminal.default_node_command_bus, 'send_channel_event', new=AsyncMock(side_effect=capture)):
-                asyncio.run(terminal.create_terminal_session(consumer, {'index': 'idx-1', 'uuid': session_id}))
-
-            self.assertEqual(consumer._node_client__tty_uuid['sender-a'], session_id)
-            self.assertEqual(sent[0][0], 'sender-a')
-            self.assertEqual(sent[0][1].event_type, 'terminal_ready')
-            self.assertEqual(sent[0][1].extra, (('session_id', session_id),))
-
-            fd = consumer._node_client__terminal_record_fd.pop(session_id)
-            fd.close()
-
-    def test_node_client_terminal_output_is_sent_only_to_owner_channel(self):
-        from types import SimpleNamespace
-        from src.apps.node_manager.node_client import terminal
-
-        sent = []
-
-        async def capture(channel_name, message):
-            sent.append((channel_name, message))
-
-        consumer = SimpleNamespace(
-            _node_client__tty_uuid={'sender-a': 'session-a', 'sender-b': 'session-b'},
-            _node_client__terminal_record_fd={},
-            _node_client__node_uuid='node-a',
-        )
-
-        with patch.object(terminal.default_node_command_bus, 'send_channel_event', new=AsyncMock(side_effect=capture)):
-            asyncio.run(terminal.handle_terminal_output(consumer, {'uuid': 'session-a', 'output': 'secret'}))
-
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][0], 'sender-a')
-        self.assertEqual(sent[0][1].event_type, 'terminal_output')
-        self.assertEqual(sent[0][1].payload, {'output': 'secret'})
-
-    def test_send_action_recovers_node_token_from_node_client_uuid(self):
-        from src.apps.node_manager.utils.nodeUtil import save_node_token_secret
-        from Tenon.consumers.AsyncConsumer import AsyncBaseConsumer
-
-        node = self.create_node(name='signed-action-node')
-        save_node_token_secret(node, 'signed-action-token')
-        cache.delete(f'node_token_{node.uuid}')
-
-        class Consumer(AsyncBaseConsumer):
-            def __init__(self):
-                super().__init__()
-                self.scope = {}
-                self.sent = []
-                self._node_client__node = node
-                self._node_client__node_uuid = str(node.uuid)
-
-            async def send(self, text_data=None, bytes_data=None, close=False):
-                self.sent.append(text_data)
-
-            async def connect(self):
-                pass
-
-            async def disconnect(self, close_code):
-                pass
-
-        consumer = Consumer()
-        asyncio.run(consumer.send_action('node:artifact_upload', {'request_id': str(uuid.uuid4())}))
-
-        self.assertEqual(len(consumer.sent), 1)
-        payload = json.loads(consumer.sent[0])
-        self.assertEqual(payload['action'], 'node:artifact_upload')
-        self.assertIn('_sign', payload)
-        self.assertTrue(cache.get(f'node_token_{node.uuid}'))
-
-    def test_terminal_login_encrypts_password_before_group_send(self):
-        import asyncio
-        from unittest.mock import AsyncMock, patch
-        from src.apps.node_manager.models import Node_BaseInfo
-        from src.apps.node_manager.utils.nodeUtil import save_node_token_secret
-        from src.apps.node_manager.control.consumer import node_control
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+    def test_terminal_credential_encrypts_password_for_node(self):
         from src.apps.core.crypto.password_kem import encrypt_password_envelope
+        from src.apps.core.crypto.symmetric import decrypt_ephemeral_token
+        from src.apps.node_manager.services.terminal_credentials import TerminalCredentialService
+        from src.apps.node_manager.utils.nodeUtil import save_node_token_secret
 
         node = self.create_node(name='terminal-encrypted-node')
-        Node_BaseInfo.objects.create(node=node, online=True, system='Linux', architecture='x86_64')
         save_node_token_secret(node, 'node-terminal-token')
-        control = node_control()
-        control._node_control__node = node
-        control._node_control__node_uuid = node.uuid
-        control._node_control__node_base_info = node.node_baseinfo
-        control._node_control__user = self.admin_user
-        control._node_control__clientIP = '127.0.0.1'
-        control._node_control__connect_terminal_flag = False
-        control.channel_name = 'control-channel'
-
+        svc = TerminalCredentialService(ttl_seconds=45)
         encrypted_password = encrypt_password_envelope('ssh-password')
+        raw = svc.password_from_payload({'encrypted_password': encrypted_password})
+        self.assertEqual(raw, 'ssh-password')
 
-        sent = {}
-
-        async def fake_send(message):
-            sent['message'] = message
-            return NodeCommandResult(request_id='', status='sent')
-
-        with patch('src.apps.node_manager.control.terminal.createEvent', new=AsyncMock(return_value=object())), \
-                patch('src.apps.node_manager.control.terminal.createPhase', new=AsyncMock()), \
-                patch('src.apps.node_manager.control.terminal.BackpressureEnforcer.decrement_pending'), \
-                patch('src.apps.node_manager.control.consumer.default_node_command_bus.send_channel_message', new=AsyncMock(side_effect=fake_send)):
-            awaitable = control.terminal_login({
-                'host': '127.0.0.1',
-                'port': 22,
-                'username': 'root',
-                'encrypted_password': encrypted_password,
-            })
-            asyncio.run(awaitable)
-
-        message = sent['message']
-        event = {
-            "type": message.event_type,
-            **message.payload,
-        }
-        self.assertEqual(event['type'], 'connect_terminal')
-        self.assertNotIn('password', event)
-        self.assertIn('password_encrypted', event)
-        from src.apps.core.crypto.symmetric import decrypt_ephemeral_token
-
+        sealed = svc.encrypt_for_node(node, raw)
         decrypted = decrypt_ephemeral_token(
             b'node-terminal-token',
-            event['password_encrypted'],
+            sealed,
             domain='node_terminal_credential',
             max_age_seconds=45,
         )
         self.assertEqual(decrypted['password'], 'ssh-password')
 
-    def test_node_client_runtime_watchers_are_async_tasks(self):
+    def test_worker_and_rpc_modules_avoid_blocking_sleep_and_threads(self):
         import inspect
-        from src.apps.node_manager.node_client import consumer as node_client_module
-        from src.apps.node_manager.node_client.consumer import node_client
+        from src.apps.node_manager.rpc import docker as docker_rpc_mod
+        from src.apps.node_manager.workers import gateway_events, gateway_presence_handlers
 
-        source = inspect.getsource(node_client_module)
-        self.assertNotIn('import threading', source)
-        self.assertNotIn('from threading import Thread', source)
-        self.assertNotIn('time.sleep', source)
-        self.assertTrue(inspect.iscoroutinefunction(node_client._node_client__check_get_process_list_activity))
-        self.assertTrue(inspect.iscoroutinefunction(node_client._node_client__check_node_timeout))
-
-    def test_node_client_disconnect_cancels_runtime_tasks(self):
-        import asyncio
-        from src.apps.node_manager.node_client.consumer import node_client
-
-        async def _run():
-            consumer = node_client()
-            task = asyncio.create_task(asyncio.sleep(60))
-            consumer._node_client__check_get_process_list_activity_task = task
-            consumer._node_client__check_node_timeout_task = None
-            consumer._node_client__cancel_runtime_tasks()
-            await asyncio.sleep(0)
-            self.assertTrue(task.cancelled())
-            self.assertIsNone(consumer._node_client__check_get_process_list_activity_task)
-
-        asyncio.run(_run())
+        for mod in (docker_rpc_mod, gateway_events, gateway_presence_handlers):
+            source = inspect.getsource(mod)
+            self.assertNotIn('from threading import Thread', source)
+            self.assertNotIn('time.sleep', source)

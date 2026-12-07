@@ -136,30 +136,34 @@ def test_distribute_artifact_creates_group_file_distribution(monkeypatch):
 
 
 def test_dispatch_docker_action_sends_node_command(monkeypatch):
+    from django.test import override_settings
+
     adapter = HostOpsPortAdapter("agent-ops-module")
-    sent = []
+    calls = []
     monkeypatch.setattr(
-        "src.apps.plugin.core.port_adapters.default_node_command_bus.send_channel_message_sync",
-        lambda message: sent.append(message),
+        "src.apps.plugin.core.port_adapters.default_docker_rpc.dispatch_action",
+        lambda node_uuid, resource, operation, payload, **kwargs: calls.append((node_uuid, resource, operation, payload, kwargs)) or {"ok": True},
     )
     monkeypatch.setattr("src.apps.plugin.core.port_adapters.uuid.uuid4", lambda: "docker-request-1")
 
-    result = adapter.dispatch_docker_action(
-        {"user_id": 7, "is_superuser": True},
-        "node-1",
-        "container",
-        "restart",
-        {"container": "redis"},
-    )
+    with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
+        result = adapter.dispatch_docker_action(
+            {"user_id": 7, "is_superuser": True},
+            "node-1",
+            "container",
+            "restart",
+            {"container": "redis"},
+        )
 
     assert result["request_id"] == "docker-request-1"
     assert result["resource"] == "container"
     assert result["operation"] == "restart"
-    assert sent[0].event_type == "docker_action"
-    assert sent[0].action == "docker:container:restart"
-    assert sent[0].payload["container"] == "redis"
-    assert sent[0].response_cache_key.endswith("docker-request-1")
-    assert sent[0].request_user_id == 7
+    assert result["status"] == "completed"
+    assert calls[0][0] == "node-1"
+    assert calls[0][1] == "container"
+    assert calls[0][2] == "restart"
+    assert calls[0][3]["container"] == "redis"
+    assert calls[0][4]["actor_user_id"] == 7
 
 
 @pytest.mark.parametrize("path", ["relative/file.bin", "/tmp/../secret", "/tmp/"])
@@ -170,11 +174,10 @@ def test_distribute_artifact_rejects_unsafe_remote_path(path):
 
 @pytest.mark.django_db
 def test_node_download_file_requires_node_scoped_authorization(monkeypatch):
+    from django.test import override_settings
     from src.apps.node_manager.api import file_manager
     from src.apps.node_manager.models import Node
 
-    # 节点主键是 UUIDField：夹具必须是合法 UUID 且行真实存在，
-    # 否则 filter(uuid=...) 在字段校验阶段抛 ValidationError。
     node_uuid = "00000000-0000-0000-0000-000000000001"
     Node.objects.create(
         uuid=node_uuid,
@@ -203,20 +206,19 @@ def test_node_download_file_requires_node_scoped_authorization(monkeypatch):
         lambda data=None, **kwargs: {"data": data, **kwargs},
     )
 
-    # 未登记节点归属授权时，即便对象存在于裸哈希命名空间也拒绝（跨节点 IDOR 防护）。
-    denied = file_manager.node_download_file(request, node_uuid, digest)
-    assert denied["error"]["code"] == "FILE_DOWNLOAD_NOT_AUTHORIZED"
+    with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
+        denied = file_manager.node_download_file(request, node_uuid, digest)
+        assert denied["error"]["code"] == "FILE_DOWNLOAD_NOT_AUTHORIZED"
 
-    # 授权后也不再回退裸哈希命名空间：对象只在裸哈希下存在 → 404，避免与
-    # 集群分发 file_send 命名空间混用。
-    file_manager.authorize_node_file_download(node_uuid, digest)
-    not_found = file_manager.node_download_file(request, node_uuid, digest)
-    assert not_found["error"]["http_status"] == 404
+        file_manager.authorize_node_file_download(node_uuid, digest)
+        not_found = file_manager.node_download_file(request, node_uuid, digest)
+        assert not_found["error"]["http_status"] == 404
 
 
 @pytest.mark.django_db
 def test_node_download_file_resolves_node_file_namespace(monkeypatch):
     """已授权且对象位于 node_files/ 命名空间时返回该对象的预签名 URL。"""
+    from django.test import override_settings
     from src.apps.node_manager.api import file_manager
     from src.apps.node_manager.models import Node
 
@@ -228,7 +230,6 @@ def test_node_download_file_resolves_node_file_namespace(monkeypatch):
         token_salt="artifact-download-token-salt-2",
     )
     digest = "b" * 64
-    file_manager.authorize_node_file_download(node_uuid, digest)
     request = SimpleNamespace(query_params={"file_name": "file.bin"})
     monkeypatch.setattr(file_manager, "is_node_request", lambda req: True)
     monkeypatch.setattr(file_manager, "get_node_uuid_from_request", lambda req: node_uuid)
@@ -244,7 +245,9 @@ def test_node_download_file_resolves_node_file_namespace(monkeypatch):
         lambda data=None, **kwargs: {"data": data, **kwargs},
     )
 
-    response = file_manager.node_download_file(request, node_uuid, digest)
+    with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
+        file_manager.authorize_node_file_download(node_uuid, digest)
+        response = file_manager.node_download_file(request, node_uuid, digest)
 
     assert response["data"]["url"] == f"https://s3/{file_manager.OBJECT_PREFIX}{digest}"
     assert response["data"]["file_name"] == "file.bin"

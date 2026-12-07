@@ -345,6 +345,35 @@ mappings:
     matrix_refs:
       - node_control.performance_query_validation
 
+  # 节点控制面迁移到 Go Gateway 内部 gRPC 与同步 REST（gRPC 网关改造，2026-12）
+  - test_id: tests.unit.node_manager.test_gateway_grpc_client.GatewayGrpcClientTest.test_critical_rpc_attaches_hmac_headers_and_gateway_secret
+    surfaces: [api, authentication, authorization, network, audit]
+    entrypoints:
+      - apps/core/realtime/gateway_client.py
+      - apps/node_manager/services/node_control_rpc.py
+    attack_types: [privilege_escalation, replay, validation]
+    matrix_refs:
+      - node_control.gateway_grpc_rest_control_plane
+
+  - test_id: tests.unit.node_manager.test_node_control_rest_apis.NodeControlRestApisTests.test_docker_action_endpoint_sync_rpc_success_offline_and_rbac
+    surfaces: [api, authentication, authorization, network]
+    entrypoints:
+      - apps/node_manager/api/docker_manager.py
+      - apps/node_manager/api/file_actions.py
+      - apps/node_manager/api/process_manager.py
+      - apps/node_manager/api/remote_desktop.py
+    attack_types: [idor, forbidden, validation]
+    matrix_refs:
+      - node_control.gateway_grpc_rest_control_plane
+
+  - test_id: tests.unit.node_manager.test_gateway_grpc_client.GatewayGrpcClientTest.test_missing_route_fails_fast_with_node_offline
+    surfaces: [api, network, availability]
+    entrypoints:
+      - apps/core/realtime/gateway_client.py
+    attack_types: [denial_of_service, fail_closed]
+    matrix_refs:
+      - node_control.gateway_grpc_rest_control_plane
+
   - test_id: tests.security.test_terminal_consumer_isolation_security.TerminalConsumerIsolationSecurityTests.test_unknown_cross_consumer_event_fails_closed
     surfaces: [websocket, node]
     entrypoints:

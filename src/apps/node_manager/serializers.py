@@ -4,7 +4,7 @@ import ipaddress
 import re
 from drf_spectacular.utils import extend_schema_field
 from src.apps.node_manager.entity.alarm_setting import NETWORK_RATE_UNIT_CHOICES
-from src.util.drf_serializers import JSONPrimitiveField, JSON_PRIMITIVE_SCHEMA, structured_map_field
+from src.util.drf_serializers import JSONPrimitiveField, JSON_PRIMITIVE_SCHEMA, RejectUnknownFieldsMixin, structured_map_field
 from src.util.pageUtils import DEFAULT_MAX_PAGE_SIZE
 from src.util.response_serializers import PaginationDataSerializer, PassthroughRepresentationMixin, response_serializer
 
@@ -1324,12 +1324,12 @@ class NodeSystemUserQuerySerializer(serializers.Serializer):
     )
     include_usage = serializers.BooleanField(required=False, default=False)
     page = serializers.IntegerField(required=False, default=1, min_value=1, max_value=100000)
-    page_size = serializers.IntegerField(required=False, default=100, min_value=1, max_value=500)
+    pageSize = serializers.IntegerField(required=False, default=100, min_value=1, max_value=500)
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
         unknown = set(self.initial_data) - {
-            "source", "tags", "statuses", "include_usage", "page", "page_size",
+            "source", "tags", "statuses", "include_usage", "page", "pageSize",
             "idempotency_key",
         }
         if unknown:
@@ -1428,3 +1428,65 @@ class NodeSystemUserCleanupSerializer(serializers.Serializer):
             raise serializers.ValidationError(f"用户清理请求包含未知字段: {sorted(unknown)}")
         attrs["usernames"] = list(dict.fromkeys(attrs["usernames"]))
         return attrs
+
+
+class NodeBootstrapTokenCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """签发节点 mTLS Bootstrap Token 请求序列化器。"""
+
+    ttl_seconds = serializers.IntegerField(
+        required=False,
+        default=900,
+        min_value=60,
+        max_value=86400,
+        help_text="引导令牌有效期（秒，默认 900）",
+    )
+
+
+class NodeWsTicketCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """签发浏览器短期 WebSocket 票据请求序列化器。"""
+
+    kind = serializers.ChoiceField(choices=("terminal", "live"), required=True, help_text="票据类型")
+    host = serializers.CharField(required=False, allow_blank=True, default="", max_length=255, help_text="SSH 目标主机")
+    port = serializers.IntegerField(required=False, default=22, min_value=1, max_value=65535, help_text="SSH 端口")
+    username = serializers.CharField(required=False, allow_blank=True, default="", max_length=128, help_text="SSH 用户名")
+    encrypted_password = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        write_only=True,
+        help_text="ML-KEM-1024 加密后的 SSH 密码信封",
+    )
+    cols = serializers.IntegerField(required=False, default=80, min_value=1, max_value=1000, help_text="终端列数")
+    rows = serializers.IntegerField(required=False, default=24, min_value=1, max_value=500, help_text="终端行数")
+
+
+class NodeFileActionSerializer(serializers.Serializer):
+    """节点文件管理同步操作请求序列化器（详细字段白名单由 API 按 action 校验）。"""
+
+    def to_internal_value(self, data):
+        if data in (None, ""):
+            return {}
+        if not isinstance(data, dict):
+            raise serializers.ValidationError("请求数据必须是对象")
+        return dict(data)
+
+
+class NodeProcessKillSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """终止节点进程请求序列化器。"""
+
+    pid = serializers.IntegerField(required=True, min_value=1, help_text="目标进程 PID")
+    tree_mode = serializers.BooleanField(required=False, help_text="是否连同子进程树一起终止")
+    tree = serializers.BooleanField(required=False, help_text="tree_mode 兼容别名")
+
+
+class NodePerformanceQuerySerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """节点性能历史查询参数序列化器。"""
+
+    device = serializers.ChoiceField(
+        choices=("_all", "cpu", "memory", "disk_io", "network", "loadavg", "accelerator"),
+        required=False,
+        default="_all",
+        help_text="监控维度",
+    )
+    start_time = serializers.CharField(required=False, allow_blank=False, help_text="起始时间 (ISO8601)")
+    end_time = serializers.CharField(required=False, allow_blank=False, help_text="结束时间 (ISO8601)")

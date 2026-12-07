@@ -23,64 +23,29 @@ class CoreContractTests(unittest.TestCase):
         event = DomainEvent("evt-1", "node.online", datetime.now(), principal, {"node_uuid": "node-a"})
         self.assertEqual(event.actor, principal)
 
-    def test_node_channel_message_builds_legacy_consumer_event(self):
+    def test_node_command_bus_dispatches_control_group_event_only(self):
         class Adapter:
             def __init__(self):
                 self.sent = None
 
-            def send_to_node_sync(self, node_uuid, event):
-                self.sent = (node_uuid, event)
+            def send_to_group_sync(self, group_name, event):
+                self.sent = (group_name, event)
 
         adapter = Adapter()
         bus = NodeCommandBus(adapter=adapter)
-        result = bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid="node-a",
-            event_type="docker_action",
-            action="docker:container:list",
-            payload={"request_id": "req-1"},
-            payload_key="data",
-            request_id="req-1",
-            response_cache_key="docker:req-1",
-            request_user_id=7,
-        ))
-
+        result = bus.send_control_message_sync(
+            NodeChannelMessage(
+                node_uuid="node-a",
+                event_type="terminal_output",
+                payload={"line": "ok"},
+                payload_key="inline",
+                request_id="req-1",
+            )
+        )
         self.assertEqual(result.status, "sent")
-        self.assertEqual(adapter.sent[0], "node-a")
-        self.assertEqual(adapter.sent[1]["type"], "docker_action")
-        self.assertEqual(adapter.sent[1]["data"]["request_id"], "req-1")
-        self.assertEqual(adapter.sent[1]["response_cache_key"], "docker:req-1")
-
-    def test_node_channel_message_respects_backpressure(self):
-        class Adapter:
-            def __init__(self):
-                self.sent = None
-
-            def send_to_node_sync(self, node_uuid, event):
-                self.sent = (node_uuid, event)
-
-        class BlockAllBackpressure:
-            calls = []
-
-            @staticmethod
-            def try_acquire(node_uuid):
-                BlockAllBackpressure.calls.append(node_uuid)
-                return False
-
-        adapter = Adapter()
-        bus = NodeCommandBus(adapter=adapter, backpressure_enforcer=BlockAllBackpressure)
-        result = bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid="node-a",
-            event_type="docker_action",
-            action="docker:container:list",
-            payload={"request_id": "req-1"},
-            payload_key="data",
-            request_id="req-1",
-        ))
-
-        self.assertEqual(result.status, "failed")
-        self.assertEqual(result.message, "NODE_BACKPRESSURE_LIMIT_EXCEEDED")
-        self.assertEqual(BlockAllBackpressure.calls, ["node-a"])
-        self.assertIsNone(adapter.sent)
+        self.assertEqual(adapter.sent[0], "NodeControl_node-a")
+        self.assertEqual(adapter.sent[1]["type"], "terminal_output")
+        self.assertEqual(adapter.sent[1]["line"], "ok")
 
 
 if __name__ == "__main__":

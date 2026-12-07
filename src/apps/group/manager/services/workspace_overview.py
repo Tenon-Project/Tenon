@@ -17,7 +17,7 @@ from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.repositories.group_access_repository import GroupAccessRepository
 from src.apps.group.manager.services.group_resolver import group_resolver
 from src.apps.node_manager.models import NodeMaintenanceWindow, Node_BaseInfo, Node_Event
-from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+from src.apps.node_manager.utils.node_cache import get_node_usage
 
 
 ACTIVE_EXECUTION_PHASES = ("pending", "canary", "running", "paused")
@@ -134,7 +134,7 @@ class ClusterWorkspaceOverviewService:
             member_count = len(nodes)
             online_count = sum(1 for node in nodes if _is_online(node))
             usages = [
-                cache.get(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}", {}) or {}
+                get_node_usage(str(node.uuid)) or {}
                 for node in nodes
             ]
             # 未上报遥测不等于 0%。仅用已上报该指标的成员计算平均值，避免

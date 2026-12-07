@@ -65,6 +65,13 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         description="将超时的节点服务和防火墙管理操作标记为超时",
     ),
     BuiltinJobDescriptor(
+        job_id="node_manager.expire_system_user_operations",
+        owner="node_manager",
+        kind="interval",
+        schedule="every 30s",
+        description="将超时的节点系统用户操作标记为超时",
+    ),
+    BuiltinJobDescriptor(
         job_id="node_manager.recover_pending_system_operations",
         owner="node_manager",
         kind="interval",

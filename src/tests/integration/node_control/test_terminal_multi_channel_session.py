@@ -1,101 +1,36 @@
+"""终端会话生命周期事件集成测试（经 GatewayEvents 消费端更新记录与审计）。"""
 from __future__ import annotations
 
-import asyncio
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+import uuid
 
-from django.test import SimpleTestCase
+from django.test import override_settings
 
-from src.apps.node_manager.node_client import terminal
-from src.apps.node_manager.services.terminal_bridge import TerminalBridge
+from src.apps.audit.models import Audit
+from src.apps.node_manager.models import Node_TerminalRecord
+from src.apps.node_manager.workers.gateway_events import GATEWAY_EVENT_HANDLERS
+from src.tests.base import BaseTestCase
 
 
-class TerminalMultiChannelSessionIntegrationTests(SimpleTestCase):
-    def test_output_close_and_stream_reconnect_share_control_session_state(self):
-        async def scenario():
-            with TemporaryDirectory() as record_dir:
-                control = SimpleNamespace(
-                    channel_name="node-control-channel",
-                    _node_client__node_uuid="node-a",
-                    _node_client__node_terminal_record_dir=record_dir,
-                    _node_client__init_tty_queue={},
-                    _node_client__tty_uuid={},
-                    _node_client__terminal_record_fd={},
-                    send_action=AsyncMock(),
-                )
-                bridge = TerminalBridge(control, "node-a")
-                session = SimpleNamespace(terminal=bridge)
-                control._node_client__session = session
-                bridge.bind_consumer_state(control)
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class TerminalMultiChannelSessionIntegrationTests(BaseTestCase):
+    def test_gateway_terminal_session_lifecycle_events_persist_records(self) -> None:
+        node = self.create_node("term-multi-gw")
+        session_id = str(uuid.uuid4())
 
-                browser_channel = "specific.browser-terminal"
-                await terminal.connect_terminal(control, {
-                    "host": "127.0.0.1",
-                    "port": 22,
-                    "username": "root",
-                    "password_encrypted": "",
-                    "sender": browser_channel,
-                })
-                create_payload = control.send_action.await_args.args[1]
-                request_index = create_payload["index"]
+        GATEWAY_EVENT_HANDLERS["terminal.session_created"](
+            str(node.uuid),
+            {"session_id": session_id, "user_id": self.admin_user.id, "client_ip": "10.0.0.8:1234"},
+        )
+        self.assertTrue(Node_TerminalRecord.objects.filter(session_id=session_id).exists())
 
-                first_stream = SimpleNamespace(
-                    _node_client__session=session,
-                    _node_client__node_uuid="node-a",
-                    _node_client__node_terminal_record_dir=record_dir,
-                    _node_client__init_tty_queue={},
-                    _node_client__tty_uuid={},
-                    _node_client__terminal_record_fd={},
-                    scope={"url_route": {"kwargs": {"session_id": "f0010000-0000-4000-8000-000000000001"}}},
-                )
-                bridge.bind_consumer_state(first_stream)
+        with self.captureOnCommitCallbacks(execute=True):
+            GATEWAY_EVENT_HANDLERS["terminal.session_closed"](
+                str(node.uuid),
+                {"session_id": session_id, "user_id": self.admin_user.id, "reason": "client_close", "duration_seconds": 5},
+            )
 
-                sent = []
-
-                async def capture(channel_name, message):
-                    sent.append((channel_name, message))
-
-                with patch.object(
-                    terminal.default_node_command_bus,
-                    "send_channel_event",
-                    new=AsyncMock(side_effect=capture),
-                ):
-                    await terminal.create_terminal_session(first_stream, {
-                        "index": request_index,
-                        "uuid": "f0010000-0000-4000-8000-000000000001",
-                    })
-
-                    # terminal_stream 传输断开重连后，新 consumer 重新绑定同一
-                    # NodeSession，仍应找到原 browser sender。
-                    reconnected_stream = SimpleNamespace(
-                        _node_client__session=session,
-                        _node_client__node_uuid="node-a",
-                        _node_client__node_terminal_record_dir=record_dir,
-                        _node_client__init_tty_queue={},
-                        _node_client__tty_uuid={},
-                        _node_client__terminal_record_fd={},
-                        scope={"url_route": {"kwargs": {"session_id": "f0010000-0000-4000-8000-000000000001"}}},
-                    )
-                    bridge.bind_consumer_state(reconnected_stream)
-                    await terminal.handle_terminal_output(reconnected_stream, {
-                        "uuid": "f0010000-0000-4000-8000-000000000001",
-                        "output": "stream-output",
-                    })
-
-                self.assertEqual(
-                    [channel_name for channel_name, _message in sent],
-                    [browser_channel, browser_channel],
-                )
-                self.assertEqual(sent[0][1].event_type, "terminal_ready")
-                self.assertEqual(sent[1][1].event_type, "terminal_output")
-                self.assertEqual(sent[1][1].payload, {"output": "stream-output"})
-
-                await terminal.close_terminal(control, {"sender": browser_channel})
-                close_action, close_payload = control.send_action.await_args.args
-                self.assertEqual(close_action, "terminal:close_session")
-                self.assertEqual(close_payload, {"uuid": "f0010000-0000-4000-8000-000000000001"})
-                self.assertNotIn(browser_channel, control._node_client__tty_uuid)
-                self.assertNotIn("f0010000-0000-4000-8000-000000000001", control._node_client__terminal_record_fd)
-
-        asyncio.run(scenario())
+        self.assertTrue(
+            Audit.objects.filter(action_id="node_manager.terminal_session_closed", content__contains=session_id).exists()
+        )

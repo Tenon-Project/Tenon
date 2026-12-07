@@ -20,7 +20,7 @@ class NodeAuthSecurityTest(TestCase):
         payload = {"status": "ok"}
         sign_data = generate_signature(token, action, payload)
         self.assertNotIn(token, sign_data["signature"])
-        self.assertEqual(len(sign_data["signature"]), 64)  # SHA256 hex
+        self.assertEqual(len(sign_data["signature"]), 128)  # SHA512 hex
 
     @pytest.mark.django_db
     def test_hmac_timestamp_drift_rejected(self):

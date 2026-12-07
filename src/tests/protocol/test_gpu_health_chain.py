@@ -125,73 +125,41 @@ def test_node_ecc_and_nvlink_reach_panel_health_derivation() -> None:
     assert health["level"] == LEVEL_CRITICAL
 
 
-def _build_node_frame(payload_key: str, request_id: str) -> dict:
-    """完整复现服务端到节点的装帧过程，返回节点实际收到的 data。
-
-    链路：NodeChannelMessage → _channel_message_to_event → runtime.send_message
-    按 payload_key 取值 → AsyncConsumer.send_action 包成 {"action", "data"}。
-    """
-    from src.apps.core.contracts.node_commands import NodeChannelMessage
-    from src.apps.core.realtime.node_command_bus import NodeCommandBus
-
-    message = NodeChannelMessage(
-        node_uuid="node-uuid",
-        event_type="send.message",
-        action="node:gpu_health_collect",
-        payload={"request_id": request_id},
-        payload_key=payload_key,
-        request_id=request_id,
-    )
-    event = NodeCommandBus()._channel_message_to_event(message)
-
-    # runtime.send_message 的取值逻辑
-    payload = event.get("data", event.get("payload"))
-    if payload_key == "inline":
-        if payload is None:
-            reserved = {
-                "type", "action", "payload_key", "payload", "data",
-                "sender", "response_cache_key", "request_user_id",
-            }
-            payload = {key: value for key, value in event.items() if key not in reserved}
-        frame_data = payload
-    else:
-        frame_data = {payload_key: payload}
-    return {"action": event["action"], "data": frame_data}
-
-
 def test_collect_frame_passes_flat_request_id_to_node_parser() -> None:
-    """Panel 下发的帧必须让 Node 解析器收到扁平的 request_id。
-
-    回归保护：``payload`` 与 ``data`` 都会让 runtime 再包一层，Node 收到
-    ``{"payload": {...}}`` 而解析器只接受 ``{request_id}``，整条链路静默失败。
-    """
+    """DiagnosticsRpcClient.collect_gpu_health 构造的请求字段可被 Node 解析器接受。"""
     _exit_on_missing_node_repo()
+    from unittest.mock import patch
     from node_agent.protocol.parsers import parse_gpu_health_collect
+    from src.apps.node_manager.rpc.diagnostics import DiagnosticsRpcClient
+    from src.gen.tenon_proto.tenon.node.v1 import diagnostics_pb2
 
     request_id = "5e51c5ea-98d4-4c6a-bf98-a9d33a5b81a0"
-    frame = _build_node_frame("inline", request_id)
+    captured: dict[str, object] = {}
 
-    # Node 侧只取帧的 data 字段作为 handler payload。
-    parsed = parse_gpu_health_collect(frame["data"])
+    def _fake_unary(self, node_uuid, full_method, req, resp_cls, **kwargs):
+        captured["req"] = req
+        return diagnostics_pb2.CollectGpuHealthResponse(request_id=req.request_id, ok=True)
+
+    with patch.object(DiagnosticsRpcClient, "_unary_sync", _fake_unary):
+        DiagnosticsRpcClient().collect_gpu_health("node-uuid", request_id=request_id)
+
+    parsed = parse_gpu_health_collect({"request_id": captured["req"].request_id})
     assert parsed.request_id == request_id
 
 
-@pytest.mark.parametrize("payload_key", ["payload", "data"])
-def test_wrapping_payload_keys_are_rejected_by_node_parser(payload_key: str) -> None:
-    """非 inline 模式会被节点拒绝，锁死这条易踩的装帧陷阱。"""
+def test_wrapping_payload_keys_are_rejected_by_node_parser() -> None:
+    """非扁平包装字段仍会被节点解析器拒绝。"""
     _exit_on_missing_node_repo()
     from node_agent.protocol.parsers import parse_gpu_health_collect
 
-    frame = _build_node_frame(payload_key, "5e51c5ea-98d4-4c6a-bf98-a9d33a5b81a0")
-    with pytest.raises(ValueError):
-        parse_gpu_health_collect(frame["data"])
+    for wrapper in ("payload", "data"):
+        with pytest.raises(ValueError):
+            parse_gpu_health_collect({wrapper: {"request_id": "5e51c5ea-98d4-4c6a-bf98-a9d33a5b81a0"}})
 
 
-def test_service_uses_inline_payload_key_for_gpu_collection() -> None:
-    """服务层必须使用 inline，否则重新引入装帧漂移。"""
+def test_service_uses_typed_diagnostics_rpc_for_gpu_collection() -> None:
+    """服务层必须通过 default_diagnostics_rpc.collect_gpu_health 下发。"""
     from src.apps.node_manager.services import gpu_health as service
 
     source = Path(service.__file__).read_text(encoding="utf-8")
-    assert 'action="node:gpu_health_collect"' in source
-    for block in source.split('action="node:gpu_health_collect"')[1:]:
-        assert 'payload_key="inline"' in block.split("))")[0]
+    assert "default_diagnostics_rpc.collect_gpu_health" in source

@@ -35,7 +35,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
             invocation_id="agent-system-operation-001",
             source="plugin_api",
         )
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             result = start_node_system_operation(
                 identity,
                 NodeSystemOperationStartRequest(
@@ -56,7 +56,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         Node_BaseInfo.objects.create(node=node, online=True)
 
         with patch(
-            "src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"
+            "src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"
         ) as send:
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
@@ -75,10 +75,9 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.operation, NodeSystemOperation.Operation.REBOOT)
         self.assertEqual(operation.status, NodeSystemOperation.Status.SENT)
         self.assertEqual(operation.reason, "应用内核安全更新")
-        sent = send.call_args.args[0]
-        self.assertEqual(sent.action, "node:system_operation")
-        self.assertEqual(sent.payload["operation"], "reboot")
-        self.assertEqual(sent.payload["request_id"], str(operation.operation_id))
+        sent = send.call_args.kwargs
+        self.assertEqual(sent["operation"], "reboot")
+        self.assertEqual(sent["request_id"], str(operation.operation_id))
 
     def test_system_operation_rejects_offline_node_and_does_not_create_record(self):
         from src.apps.node_manager.models import NodeSystemOperation
@@ -144,7 +143,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         )
         Group_Task_Audit.objects.create(group_task=task, node=node, status="running")
 
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync") as dispatch:
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation") as dispatch:
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "shutdown", "idempotency_key": "busy-node-20260715-001"}),
@@ -166,7 +165,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         with patch(
             "src.apps.node_manager.services.system_operations.SystemOperationHookService.reserve_node",
             return_value=2,
-        ), patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync") as dispatch:
+        ), patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation") as dispatch:
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "shutdown", "idempotency_key": "plugin-busy-node-20260717"}),
@@ -415,7 +414,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         with patch(
             "src.apps.node_manager.services.system_operations.SystemOperationHookService.reserve_node",
             side_effect=[0, Exception("must not reserve twice")],
-        ) as reserve, patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"):
+        ) as reserve, patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             first = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations", data=request_data, content_type="application/json",
             )
@@ -467,7 +466,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         with patch(
             "src.apps.node_manager.services.system_operations.SystemOperationHookService.reserve_node",
             return_value=0,
-        ) as reserve, patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync") as dispatch:
+        ) as reserve, patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation") as dispatch:
             self.assertEqual(NodeSystemOperationService.recover_pending(), 1)
 
         operation.refresh_from_db()
@@ -539,7 +538,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name="conflicting-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             first = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "reboot", "idempotency_key": "reboot-20260715-002"}),
@@ -563,7 +562,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         node = self.create_node(name="idempotent-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
         request_data = json.dumps({"operation": "reboot", "idempotency_key": "reboot-idempotent-20260715"})
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync") as dispatch:
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation") as dispatch:
             first = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations", data=request_data, content_type="application/json",
             )
@@ -584,9 +583,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name="failed-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"), patch(
-            "src.apps.node_manager.services.system_operations.default_node_command_bus.send_control_message", new_callable=AsyncMock,
-        ):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "shutdown", "idempotency_key": "failed-shutdown-20260715"}),
@@ -611,9 +608,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name="reconnect-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"), patch(
-            "src.apps.node_manager.services.system_operations.default_node_command_bus.send_control_message", new_callable=AsyncMock
-        ):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "reboot", "idempotency_key": "reboot-20260715-003"}),
@@ -641,9 +636,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name="shutdown-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"), patch(
-            "src.apps.node_manager.services.system_operations.default_node_command_bus.send_control_message", new_callable=AsyncMock
-        ):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "shutdown", "idempotency_key": "shutdown-20260715-003"}),
@@ -680,8 +673,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
             requested_by=self.admin_user,
             deadline_at=timezone.now() - timedelta(seconds=1),
         )
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_control_message", new_callable=AsyncMock):
-            self.assertEqual(NodeSystemOperationService.expire_overdue(), 1)
+        self.assertEqual(NodeSystemOperationService.expire_overdue(), 1)
 
         operation.refresh_from_db()
         self.assertEqual(operation.status, NodeSystemOperation.Status.TIMEOUT)
@@ -694,9 +686,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name="acknowledged-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"), patch(
-            "src.apps.node_manager.services.system_operations.default_node_command_bus.send_control_message", new_callable=AsyncMock,
-        ):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"):
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({"operation": "shutdown", "idempotency_key": "acknowledged-shutdown-20260717"}),
@@ -753,7 +743,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
             deadline_at=timezone.now() + timedelta(minutes=5),
         )
 
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync") as dispatch:
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation") as dispatch:
             self.assertEqual(NodeSystemOperationService.recover_pending(), 1)
 
         pending.refresh_from_db()
@@ -761,7 +751,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(pending.status, NodeSystemOperation.Status.SENT)
         self.assertEqual(sent.status, NodeSystemOperation.Status.SENT)
         dispatch.assert_called_once()
-        self.assertEqual(dispatch.call_args.args[0].payload["request_id"], str(pending.operation_id))
+        self.assertEqual(dispatch.call_args.kwargs["request_id"], str(pending.operation_id))
 
     def test_stale_online_sweep_confirms_accepted_shutdown_disconnect(self):
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
@@ -779,8 +769,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
             deadline_at=timezone.now() + timedelta(minutes=5),
         )
 
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_control_message", new_callable=AsyncMock):
-            self.assertEqual(tasks().sweep_stale_online_nodes(), 1)
+        self.assertEqual(tasks().sweep_stale_online_nodes(), 1)
 
         operation.refresh_from_db()
         self.assertEqual(operation.status, NodeSystemOperation.Status.SUCCEEDED)
@@ -793,7 +782,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.auth_client()
         node = self.create_node(name="audited-system-operation-node")
         Node_BaseInfo.objects.create(node=node, online=True)
-        with patch("src.apps.node_manager.services.system_operations.default_node_command_bus.send_channel_message_sync"), self.captureOnCommitCallbacks(execute=True):
+        with patch("src.apps.node_manager.services.system_operations.default_system_operation_rpc.execute_power_operation"), self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/system-operations",
                 data=json.dumps({

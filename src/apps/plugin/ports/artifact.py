@@ -6,7 +6,7 @@
    - 校验调用者对 ``node_uuid`` 的访问权（IDOR）；
    - 通过 ``PluginStoragePort.presigned_put_url`` 在插件命名空间 ``plugin/<id>/``
      下铸造短期预签名 PUT URL；
-   - 通过 ``NodeCommandBus`` 派发签名的 ``node:artifact_upload`` action；
+   - 通过节点 gRPC ``FileService`` 派发签名的 artifact 上传指令；
    - 在 Redis 缓存 ``{status: pending, request_user_id: actor.user_id, ...}``。
 3. 节点直接 PUT 文件到 S3存储，computes checksum，回发签名的
    ``panel:artifact_upload_result``。

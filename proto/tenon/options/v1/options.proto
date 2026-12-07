@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package tenon.options.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/options/v1;optionsv1";
+
+// RpcSecurityRule 定义每个 gRPC Method 必须显式声明的安全与调度元数据。
+// 作为唯一真相源提取到 Go 网关与 Python 两端的冻结策略表中。
+message RpcSecurityRule {
+  bool critical = 1;
+  string permission_code = 2;
+  string safe_flag = 3;
+  uint32 default_timeout_ms = 4;
+  string audit_category = 5;
+}
+
+extend google.protobuf.MethodOptions {
+  RpcSecurityRule security = 51001;
+}

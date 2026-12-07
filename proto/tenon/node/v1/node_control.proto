@@ -1,0 +1,120 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/gateway/v1/lifecycle.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// NodeLifecycleControlService 承载下行控制类动作（配置推送、自升级、断连、远程桌面）。
+service NodeLifecycleControlService {
+  // node:init_config
+  rpc PushInitConfig(PushInitConfigRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: ""
+      default_timeout_ms: 15000
+      audit_category: "node.lifecycle"
+    };
+  }
+
+  // node:upgrade
+  rpc TriggerAgentUpgrade(TriggerAgentUpgradeRequest) returns (TriggerAgentUpgradeResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "node_upgrade"
+      default_timeout_ms: 30000
+      audit_category: "node.upgrade"
+    };
+  }
+
+  // node:close
+  rpc DisconnectNode(DisconnectNodeControlRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: ""
+      default_timeout_ms: 10000
+      audit_category: "node.lifecycle"
+    };
+  }
+
+  // remote_desktop:prepare -> remote_desktop:ready / remote_desktop:error
+  rpc PrepareRemoteDesktop(PrepareRemoteDesktopRequest) returns (PrepareRemoteDesktopResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.remote_desktop"
+      safe_flag: "remote_desktop"
+      default_timeout_ms: 30000
+      audit_category: "node.remote_desktop"
+    };
+  }
+
+  // remote_desktop:close
+  rpc CloseRemoteDesktop(CloseRemoteDesktopRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.remote_desktop"
+      safe_flag: "remote_desktop"
+      default_timeout_ms: 10000
+      audit_category: "node.remote_desktop"
+    };
+  }
+}
+
+message PushInitConfigRequest {
+  tenon.gateway.v1.NodeInitConfig init_config = 1;
+}
+
+message TriggerAgentUpgradeRequest {
+  string request_id = 1;
+  string version = 2;
+  string install_dir = 3;
+  string venv_dir = 4;
+  string service_name = 5;
+  string source_url = 6;
+  string source_sha256 = 7;
+  string requirements_url = 8;
+  string requirements_sha256 = 9;
+  string wheelhouse_url = 10;
+  string wheelhouse_sha256 = 11;
+}
+
+message TriggerAgentUpgradeResponse {
+  string request_id = 1;
+  string status = 2; // "started" | "failed"
+  string version = 3;
+  string error = 4;
+}
+
+message DisconnectNodeControlRequest {
+  string reason = 1;
+}
+
+message PrepareRemoteDesktopRequest {
+  string session_id = 1;
+  string token = 2;
+  string protocol = 3; // "rdp" | "vnc"
+  string target_host = 4;
+  uint32 target_port = 5;
+  string node_relay_url = 6;
+  string verify_url = 7;
+  uint32 ttl = 8;
+}
+
+message PrepareRemoteDesktopResponse {
+  string session_id = 1;
+  bool ready = 2;
+  string protocol = 3;
+  string target_host = 4;
+  uint32 target_port = 5;
+  string msg = 6;
+}
+
+message CloseRemoteDesktopRequest {
+  string session_id = 1;
+}

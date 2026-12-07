@@ -21,8 +21,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import connection
 from src.util.logger import Log
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.node_manager.rpc import default_plugin_rpc
 from src.apps.plugin.core.database import (
     PluginModelRegistry,
     normalize_database_models,
@@ -1207,14 +1206,16 @@ class PluginManager:
         )
 
     def _send_plugin_sync_to_node(self, node_uuid: str, payload: dict[str, object]) -> None:
-        """通过 NodeCommandBus 下发一个节点插件 bundle。"""
-        default_node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type='plugin_sync',
-                payload=payload,
-                payload_key='inline',
-            )
+        """通过强类型 PluginService.SyncBundle RPC 下发一个节点插件 bundle。"""
+        res = default_plugin_rpc.sync_bundle(node_uuid, payload)
+        self.handle_node_plugin_sync_result(
+            plugin_id=str(res.get('plugin_id') or payload.get('plugin_id') or ''),
+            node_uuid=node_uuid,
+            version=str(res.get('version') or payload.get('version') or ''),
+            ok=bool(res.get('ok')),
+            changed=bool(res.get('changed', False)),
+            error=str(res.get('error') or ''),
+            request_id=str(res.get('request_id') or payload.get('sync_request_id') or ''),
         )
 
     def sync_enabled_node_plugins_for_node(self, node_uuid: str) -> None:
@@ -1280,14 +1281,7 @@ class PluginManager:
 
     def _send_plugin_uninstall_to_node(self, node_uuid: str, plugin_id: str):
         try:
-            default_node_command_bus.send_channel_message_sync(
-                NodeChannelMessage(
-                    node_uuid=node_uuid,
-                    event_type='plugin_uninstall',
-                    payload={'plugin_id': plugin_id},
-                    payload_key='inline',
-                )
-            )
+            default_plugin_rpc.uninstall_bundle(node_uuid, plugin_id=plugin_id)
         except Exception as e:
             Log.warning(f"[PluginManager] 通知节点 {node_uuid} 卸载插件 {plugin_id} 失败: {e}")
 
@@ -3929,26 +3923,26 @@ class PluginManager:
 
         for node_uuid in online_node_uuids:
             try:
-                Log.debug(f"[PluginManager] 向节点 {node_uuid} 发送插件卸载命令: {plugin_id}")
-                await default_node_command_bus.send_channel_message(
-                    NodeChannelMessage(
-                        node_uuid=node_uuid,
-                        event_type='plugin_uninstall',
-                        payload={
-                            'plugin_id': plugin_id,
-                            'uninstall_request_id': task_info.get('request_id'),
-                            'remove_files': True,
-                            'remove_venv': True,
-                        },
-                        payload_key='inline',
-                    )
+                Log.debug(f"[PluginManager] 向节点 {node_uuid} 发送插件卸载 RPC: {plugin_id}")
+                res = await sync_to_async(default_plugin_rpc.uninstall_bundle, thread_sensitive=False)(
+                    node_uuid,
+                    plugin_id=plugin_id,
+                    remove_files=True,
+                    remove_venv=True,
+                    uninstall_request_id=str(task_info.get('request_id') or ''),
                 )
                 latest = self._get_uninstall_task(plugin_id) or task_info
                 latest.setdefault('sent_nodes', [])
                 if node_uuid not in latest['sent_nodes']:
                     latest['sent_nodes'].append(node_uuid)
                 cache.set(f'{CACHE_KEY_PLUGIN_UNINSTALL}_{plugin_id}', latest, timeout=3600)
-                await asyncio.sleep(0.5)
+                if 'ok' in res:
+                    self._update_uninstall_progress(
+                        plugin_id,
+                        node_uuid,
+                        success=bool(res.get('ok')),
+                        error=str(res.get('error') or ''),
+                    )
             except Exception as e:
                 Log.error(f"[PluginManager] 向节点 {node_uuid} 发送卸载命令失败: {e}")
                 self._update_uninstall_progress(plugin_id, node_uuid, success=False, error=str(e))
@@ -4263,18 +4257,12 @@ class PluginManager:
                     import asyncio
 
                     async def send_uninstall():
-                        await default_node_command_bus.send_channel_message(
-                            NodeChannelMessage(
-                                node_uuid=node_uuid,
-                                event_type='plugin_uninstall',
-                                payload={
-                                    'plugin_id': plugin_id,
-                                    'uninstall_request_id': task_info.get('request_id'),
-                                    'remove_files': True,
-                                    'remove_venv': True,
-                                },
-                                payload_key='inline',
-                            )
+                        await sync_to_async(default_plugin_rpc.uninstall_bundle, thread_sensitive=False)(
+                            node_uuid,
+                            plugin_id=plugin_id,
+                            remove_files=True,
+                            remove_venv=True,
+                            uninstall_request_id=str(task_info.get('request_id') or ''),
                         )
 
                     try:

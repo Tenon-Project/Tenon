@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// SystemManagementService 承载服务/防火墙探测与管理、系统用户查询与管理。
+service SystemManagementService {
+  // node:system_management_probe
+  rpc ProbeCapabilities(ProbeCapabilitiesRequest) returns (ProbeCapabilitiesResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.service.read"
+      safe_flag: "system_service_management"
+      default_timeout_ms: 15000
+      audit_category: "node.system_management"
+    };
+  }
+
+  // node:system_management
+  rpc ApplyManagementOperation(ManagementOperationRequest) returns (ManagementOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.service.manage"
+      safe_flag: "system_service_management"
+      default_timeout_ms: 60000
+      audit_category: "node.system_management"
+    };
+  }
+
+  // node:system_user_query
+  rpc QuerySystemUsers(QuerySystemUsersRequest) returns (QuerySystemUsersResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.system_user.view"
+      safe_flag: "system_user_manage"
+      default_timeout_ms: 30000
+      audit_category: "node.system_user"
+    };
+  }
+
+  // node:system_user_manage
+  rpc ManageSystemUser(ManageSystemUserRequest) returns (ManageSystemUserResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.system_user.manage"
+      safe_flag: "system_user_manage"
+      default_timeout_ms: 60000
+      audit_category: "node.system_user"
+    };
+  }
+}
+
+message ProbeCapabilitiesRequest {
+  bool refresh = 1;
+}
+
+message ProbeCapabilitiesResponse {
+  string platform = 1;
+  string version = 2;
+  string distribution = 3;
+  string service_backend = 4;
+  string firewall_backend = 5;
+  repeated string service_operations = 6;
+  repeated string firewall_capabilities = 7;
+  bool elevated = 8;
+  bool restricted = 9;
+  repeated string reasons = 10;
+  int64 detected_at = 11;
+}
+
+message FirewallRuleDraft {
+  string name = 1;
+  string direction = 2; // "in" | "out"
+  string action = 3; // "allow" | "deny" | "reject"
+  string protocol = 4; // "tcp" | "udp" | "icmp" | "any"
+  repeated string source_addresses = 5;
+  repeated string destination_addresses = 6;
+  repeated string source_ports = 7;
+  repeated string destination_ports = 8;
+  repeated string interfaces = 9;
+  string address_family = 10; // "ipv4" | "ipv6" | "any"
+  int32 priority = 11;
+  bool has_priority = 12;
+  bool persistent = 13;
+  string description = 14;
+}
+
+message ManagementOperationRequest {
+  string request_id = 1;
+  string domain = 2; // "service" | "firewall"
+  string operation = 3;
+  string resource_id = 4;
+  repeated string service_ids = 5;
+  FirewallRuleDraft rule = 6;
+  string confirm_token = 7;
+  string preview_operation = 8;
+  bool risk_approved = 9;
+}
+
+message ManagementOperationResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string operation = 3;
+  string platform = 4;
+  string backend = 5;
+  tenon.common.v1.JsonFallback before = 6;
+  tenon.common.v1.JsonFallback after = 7;
+  tenon.common.v1.JsonFallback changes = 8;
+  string error_code = 9;
+  string message = 10;
+  string raw_error_summary = 11;
+  bool rollback_performed = 12;
+  bool rollback_ok = 13;
+  bool has_rollback_ok = 14;
+  uint64 duration_ms = 15;
+}
+
+message QuerySystemUsersRequest {
+  string request_id = 1;
+  string source = 2; // "all" | "managed" | "system"
+  repeated string tags = 3;
+  repeated string statuses = 4;
+  bool include_usage = 5;
+  uint32 page = 6;
+  uint32 page_size = 7;
+}
+
+message SystemUserRecord {
+  string username = 1;
+  int64 uid = 2;
+  int64 gid = 3;
+  string group_name = 4;
+  string shell = 5;
+  string home = 6;
+  repeated string extra_groups = 7;
+  bool locked = 8;
+  string source = 9; // "system" | "managed"
+  string kind = 10;
+  repeated string tags = 11;
+  string owner_plugin_id = 12;
+  string external_key = 13;
+  string status = 14;
+  uint64 quota_bytes = 15;
+  bool quota_enforced = 16;
+  uint64 quota_used_bytes = 17;
+  bool has_quota_used_bytes = 18;
+  uint32 active_refs = 19;
+  uint32 active_workloads = 20;
+  double last_active_at = 21;
+  bool has_last_active_at = 22;
+  double created_at = 23;
+  bool has_created_at = 24;
+  string created_by = 25;
+  string note = 26;
+}
+
+message QuerySystemUsersResponse {
+  string request_id = 1;
+  bool ok = 2;
+  repeated SystemUserRecord users = 3;
+  uint32 total = 4;
+  uint32 page = 5;
+  uint32 page_size = 6;
+  string quota_mode = 7;
+  double usage_scanned_at = 8;
+  bool has_usage_scanned_at = 9;
+  string error_code = 10;
+  string message = 11;
+}
+
+message UserCreateSpec {
+  string username = 1;
+  string shell = 2;
+  repeated string extra_groups = 3;
+  repeated string tags = 4;
+  bool create_home = 5;
+  string note = 6;
+}
+
+message UserUpdateSpec {
+  string username = 1;
+  string shell = 2;
+  bool has_shell = 3;
+  repeated string extra_groups = 4;
+  bool has_extra_groups = 5;
+  bool locked = 6;
+  bool has_locked = 7;
+  string note = 8;
+  bool has_note = 9;
+}
+
+message UserDeleteSpec {
+  string username = 1;
+  bool remove_home = 2;
+}
+
+message UserCleanupSpec {
+  repeated string usernames = 1;
+  bool force = 2;
+}
+
+message ManageSystemUserRequest {
+  string request_id = 1;
+  string operation = 2; // "create" | "update" | "delete" | "cleanup"
+  oneof spec {
+    UserCreateSpec create = 3;
+    UserUpdateSpec update = 4;
+    UserDeleteSpec delete = 5;
+    UserCleanupSpec cleanup = 6;
+  }
+}
+
+message ManageSystemUserResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string operation = 3;
+  string target = 4;
+  tenon.common.v1.JsonFallback detail = 5;
+  repeated tenon.common.v1.JsonFallback results = 6;
+  string error_code = 7;
+  string message = 8;
+  uint64 duration_ms = 9;
+}

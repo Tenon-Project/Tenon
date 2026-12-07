@@ -7,8 +7,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from django.db import transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage, NodeCommandResult
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.group.file_send.models import (
     DistributionNodeProgress,
     DistributionTaskV2,
@@ -22,10 +21,12 @@ from src.apps.group.file_send.services.bundle_manifest import (
 from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.services.group_resolver import group_resolver
 from src.apps.node_manager.models import Node_BaseInfo
-from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
+from src.apps.node_manager.rpc import default_file_rpc
 from src.apps.user_manager.models import User
 from src.apps.workers.task_queue import TaskQueue
 from src.util.logger import Log
+
+FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
 
 def _report_guard_terminal(task_uuid: str, task_status: str) -> None:
@@ -479,24 +480,6 @@ class FileSendServiceV2:
             if prepared_manifest is None or claim_lost:
                 break
             node_uuid = str(prog.node.uuid)
-            message = NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type="send.message",
-                action=FILE_DEPLOY_BUNDLE,
-                payload={
-                    "task_uuid": str(task.uuid),
-                    "bundle_type": bundle.bundle_type,
-                    "manifest_url": prepared_manifest.manifest_url,
-                    "manifest_hash": prepared_manifest.manifest_hash,
-                    "target_dir": task.receive_directory,
-                    "backup": backup,
-                    "rollback_on_fail": rollback_on_fail,
-                },
-                payload_key="inline",
-            )
-            # 先在 task 行锁内验证派发租约并持久化 inflight，再执行
-            # Channels 外部副作用。节点断线/极速回执不会被后续覆盖，
-            # 被 recovery 撤销的旧 worker 也无法继续下发。
             claim_result = FileSendServiceV2._claim_progress_for_dispatch(
                 task_uuid=str(task.uuid),
                 claim_token=claim_token,
@@ -508,58 +491,49 @@ class FileSendServiceV2:
             if claim_result != "claimed":
                 continue
             try:
-                dispatch_result = default_node_command_bus.send_channel_message_sync(message)
+                ack = default_file_rpc.deploy_bundle(
+                    node_uuid,
+                    task_uuid=str(task.uuid),
+                    bundle_type=bundle.bundle_type,
+                    manifest_url=prepared_manifest.manifest_url,
+                    manifest_hash=prepared_manifest.manifest_hash,
+                    target_dir=task.receive_directory,
+                    backup=backup,
+                    rollback_on_fail=rollback_on_fail,
+                )
+            except GatewayRpcError as error:
+                transitioned = FileSendServiceV2._fail_inflight_progress(
+                    task_uuid=str(task.uuid),
+                    progress_uuid=str(prog.uuid),
+                    error_message=f"节点命令派发失败：{error.message[:256]}",
+                )
+                if transitioned:
+                    failed_count += 1
+                Log.error(f"[FileSendV2] 节点 {node_uuid} 派发 RPC 失败: {error.code}")
+                continue
             except Exception as error:
                 transitioned = FileSendServiceV2._fail_inflight_progress(
                     task_uuid=str(task.uuid),
                     progress_uuid=str(prog.uuid),
-                    error_message=(
-                        f"节点命令派发失败（{type(error).__name__}）"
-                    ),
+                    error_message=f"节点命令派发失败（{type(error).__name__}）",
                 )
                 if transitioned:
-                    FileSendServiceV2._release_backpressure_on_commit(node_uuid)
                     failed_count += 1
-                Log.error(
-                    f"[FileSendV2] 节点 {node_uuid} 派发失败: "
-                    f"{type(error).__name__}"
-                )
+                Log.error(f"[FileSendV2] 节点 {node_uuid} 派发失败: {type(error).__name__}")
                 continue
 
-            if (
-                not isinstance(dispatch_result, NodeCommandResult)
-                or dispatch_result.status not in ("queued", "sent")
-            ):
-                failure_detail = "NODE_COMMAND_DISPATCH_REJECTED"
-                if isinstance(dispatch_result, NodeCommandResult):
-                    failure_detail = (
-                        dispatch_result.message.strip()
-                        or f"NODE_COMMAND_{dispatch_result.status.upper()}"
-                    )
+            if not getattr(ack, "ok", True):
+                failure_detail = str(getattr(ack, "message", "") or "NODE_COMMAND_DISPATCH_REJECTED")
                 transitioned = FileSendServiceV2._fail_inflight_progress(
                     task_uuid=str(task.uuid),
                     progress_uuid=str(prog.uuid),
-                    error_message=(
-                        f"节点命令派发失败：{failure_detail[:256]}"
-                    ),
+                    error_message=f"节点命令派发失败：{failure_detail[:256]}",
                 )
-                # failed + backpressure 是未获取许可；timeout/畸形结果则
-                # 可能已获取许可，需要显式释放，防止 5 分钟计数泄漏。
-                if transitioned and (
-                    not isinstance(dispatch_result, NodeCommandResult)
-                    or dispatch_result.status != "failed"
-                ):
-                    FileSendServiceV2._release_backpressure_on_commit(node_uuid)
                 if transitioned:
                     failed_count += 1
-                Log.warning(
-                    f"[FileSendV2] 节点 {node_uuid} 派发被拒绝: "
-                    f"{failure_detail[:256]}"
-                )
+                Log.warning(f"[FileSendV2] 节点 {node_uuid} 派发被拒绝: {failure_detail[:256]}")
                 continue
 
-            # 外部发送期间可能已收到完成回执或断线补偿；只刷新观察，
-            # 绝不能把终态重新覆盖成 downloading。
             prog.refresh_from_db(fields=["status", "error_message"])
             dispatched_count += 1
 

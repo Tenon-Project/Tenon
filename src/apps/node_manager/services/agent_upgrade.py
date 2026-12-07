@@ -10,9 +10,8 @@ from urllib.parse import urlparse
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, NodeAgentUpgradeOperation, Node_BaseInfo
+from src.apps.node_manager.rpc import default_lifecycle_control_rpc
 
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -105,7 +104,11 @@ class AgentUpgradeService:
             operation.status, operation.sent_at = NodeAgentUpgradeOperation.Status.SENT, timezone.now()
             operation.save(update_fields=["status", "sent_at"])
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=str(operation.node_id), event_type="send.message", action="node:upgrade", payload=operation.payload, payload_key="payload"))
+            default_lifecycle_control_rpc.trigger_agent_upgrade(
+                str(operation.node_id),
+                operation.payload,
+                actor_user_id=operation.requested_by_id,
+            )
         except Exception:
             NodeAgentUpgradeOperation.objects.filter(operation_id=operation_id, status=NodeAgentUpgradeOperation.Status.SENT).update(status=NodeAgentUpgradeOperation.Status.FAILED, completed_at=timezone.now(), error_code="DISPATCH_FAILED", error_message="Agent 升级动作下发失败")
         AgentUpgradeService._audit(operation_id, "dispatched")

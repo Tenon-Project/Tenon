@@ -6,8 +6,8 @@ from django.db.models import Count, Q
 from drf_spectacular.utils import OpenApiTypes, extend_schema
 from rest_framework.views import APIView
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
+from src.apps.node_manager.rpc import default_file_rpc
 from src.util.drf_views import SerializerAPIView
 from src.util.permissions import PERM_CLUSTER_FILE_SEND
 from src.util.response_serializers import api_fail, api_success, i18n_text
@@ -176,18 +176,15 @@ class FileTaskRetryFailedAPIView(APIView):
 
             def dispatch_retry():
                 for node in retried_nodes:
-                    default_node_command_bus.send_channel_message_sync(
-                        NodeChannelMessage(
-                            node_uuid=str(node.uuid),
-                            event_type="download_files",
-                            payload={
-                                "task": task_uuid,
-                                "files": file_entries,
-                                "save_path": receive_directory,
-                            },
-                            payload_key="inline",
+                    try:
+                        default_file_rpc.download_tasks(
+                            str(node.uuid),
+                            task=task_uuid,
+                            save_path=receive_directory,
+                            files=file_entries,
                         )
-                    )
+                    except GatewayRpcError as exc:
+                        Log.warning(f"[FileSend] 重试文件下载 RPC 失败 node={node.uuid} code={exc.code}: {exc.message}")
 
             transaction.on_commit(dispatch_retry)
 

@@ -60,7 +60,7 @@ def list_users(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
                 "statuses": list(data["statuses"]),
                 "include_usage": data["include_usage"],
                 "page": data["page"],
-                "page_size": data["page_size"],
+                "pageSize": data["pageSize"],
             },
             idempotency_key=data["idempotency_key"],
             actor=user,

@@ -1,0 +1,267 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/gateway/v1/lifecycle.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// DiagnosticsService 承载网络诊断、故障包采集、系统日志查询/实时跟随、清单与 GPU/MIG/漂移采集。
+service DiagnosticsService {
+  // node:network_diagnose
+  rpc NetworkDiagnose(NetworkDiagnoseRequest) returns (NetworkDiagnoseResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.diagnostics.execute"
+      safe_flag: "network_diagnose"
+      default_timeout_ms: 20000
+      audit_category: "node.diagnostics"
+    };
+  }
+
+  // node:diagnostic_collect
+  rpc CollectDiagnostic(CollectDiagnosticRequest) returns (CollectDiagnosticResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.diagnostics.execute"
+      safe_flag: "diagnostic_collect"
+      default_timeout_ms: 60000
+      audit_category: "node.diagnostics"
+    };
+  }
+
+  // node:system_log_query
+  rpc QuerySystemLogs(QuerySystemLogsRequest) returns (QuerySystemLogsResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.logs.read"
+      safe_flag: "system_log_query"
+      default_timeout_ms: 30000
+      audit_category: "node.logs"
+    };
+  }
+
+  // node:system_log_follow / node:system_log_follow_stop
+  rpc FollowSystemLogs(FollowSystemLogsRequest) returns (stream SystemLogFollowFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.logs.read"
+      safe_flag: "system_log_follow"
+      default_timeout_ms: 0
+      audit_category: "node.logs"
+    };
+  }
+
+  // node:inventory_collect
+  rpc CollectInventory(CollectInventoryRequest) returns (CollectInventoryResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.inventory.collect"
+      safe_flag: "inventory_collect"
+      default_timeout_ms: 30000
+      audit_category: "node.inventory"
+    };
+  }
+
+  // node:package_inventory_collect
+  rpc CollectPackageInventory(CollectPackageInventoryRequest) returns (CollectPackageInventoryResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.inventory.collect"
+      safe_flag: "package_inventory_collect"
+      default_timeout_ms: 45000
+      audit_category: "node.inventory"
+    };
+  }
+
+  // node:gpu_health_collect
+  rpc CollectGpuHealth(CollectGpuHealthRequest) returns (CollectGpuHealthResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.inventory.collect"
+      safe_flag: "gpu_health_collect"
+      default_timeout_ms: 30000
+      audit_category: "node.inventory"
+    };
+  }
+
+  // 主动拉取 MIG 清单（对应 node:upload_mig_inventory 数据结构）
+  rpc CollectMigInventory(CollectMigInventoryRequest) returns (CollectMigInventoryResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.inventory.collect"
+      safe_flag: ""
+      default_timeout_ms: 30000
+      audit_category: "node.inventory"
+    };
+  }
+
+  // drift:collect_probe
+  rpc CollectDriftProbe(CollectDriftProbeRequest) returns (CollectDriftProbeResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.inventory.collect"
+      safe_flag: "drift_probe"
+      default_timeout_ms: 30000
+      audit_category: "node.drift"
+    };
+  }
+}
+
+message NetworkDiagnoseRequest {
+  string request_id = 1;
+  string kind = 2; // "dns"|"tcp"|"tls"|"http"|"https"|"route"|"mtu"|"ntp"|"time"
+  string target = 3;
+  uint32 port = 4;
+  uint32 timeout_seconds = 5;
+  int64 panel_time_unix_ms = 6;
+  bool has_panel_time_unix_ms = 7;
+}
+
+message NetworkDiagnoseResponse {
+  string request_id = 1;
+  bool ok = 2;
+  tenon.common.v1.JsonFallback result = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message CollectDiagnosticRequest {
+  string request_id = 1;
+  string template = 2; // "offline"|"disk"|"network"|"time"|"docker"|"gpu"|"update"|"service"|"agent"
+}
+
+message CollectDiagnosticResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string local_path = 3;
+  uint64 size_bytes = 4;
+  string error_code = 5;
+  string error = 6;
+}
+
+message QuerySystemLogsRequest {
+  string request_id = 1;
+  string source = 2; // "system"|"kernel"|"agent"|"service"
+  uint32 since_minutes = 3;
+  uint32 limit = 4;
+  string service_id = 5;
+  string contains = 6;
+  string severity = 7; // ""|"debug"|"info"|"warning"|"error"|"critical"
+}
+
+message QuerySystemLogsResponse {
+  string request_id = 1;
+  bool ok = 2;
+  tenon.common.v1.JsonFallback result = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message FollowSystemLogsRequest {
+  string request_id = 1;
+  string source = 2;
+  string service_id = 3;
+  string contains = 4;
+  uint32 max_seconds = 5;
+}
+
+message SystemLogFollowFrame {
+  string event_kind = 1; // "started" | "entry" | "result"
+  string request_id = 2;
+  uint64 sequence = 3;
+  string entry = 4;
+  tenon.common.v1.JsonFallback entry_data = 5;
+  string status = 6; // "completed" | "stopped" | "failed"
+  string error_code = 7;
+  string error = 8;
+}
+
+message CollectInventoryRequest {
+  string request_id = 1;
+}
+
+message CollectInventoryResponse {
+  string request_id = 1;
+  bool ok = 2;
+  tenon.common.v1.JsonFallback result = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message CollectPackageInventoryRequest {
+  string request_id = 1;
+}
+
+message PackageInventoryEntry {
+  string name = 1;
+  string version = 2;
+  string source = 3;
+}
+
+message PackageInventoryData {
+  string platform = 1;
+  string package_manager = 2;
+  string agent_version = 3;
+  bool reboot_required = 4;
+  bool truncated = 5;
+  repeated PackageInventoryEntry packages = 6;
+}
+
+message CollectPackageInventoryResponse {
+  string request_id = 1;
+  bool ok = 2;
+  PackageInventoryData result = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message CollectGpuHealthRequest {
+  string request_id = 1;
+}
+
+message CollectGpuHealthResponse {
+  string request_id = 1;
+  bool ok = 2;
+  tenon.common.v1.JsonFallback result = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message CollectMigInventoryRequest {
+  string request_id = 1;
+}
+
+message CollectMigInventoryResponse {
+  string request_id = 1;
+  bool ok = 2;
+  tenon.gateway.v1.MigInventoryReport inventory = 3;
+  string error = 4;
+}
+
+message DriftProbeSpec {
+  string uuid = 1;
+  string type = 2;
+  tenon.common.v1.JsonFallback config = 3;
+}
+
+message CollectDriftProbeRequest {
+  string run_uuid = 1;
+  repeated DriftProbeSpec probes = 2;
+  string request_id = 3;
+}
+
+message DriftProbeResultItem {
+  string probe_uuid = 1;
+  string value = 2;
+  string actual_value = 3;
+}
+
+message CollectDriftProbeResponse {
+  string run_uuid = 1;
+  string request_id = 2;
+  repeated DriftProbeResultItem results = 3;
+  double timestamp = 4;
+}

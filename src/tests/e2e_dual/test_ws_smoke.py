@@ -7,10 +7,13 @@ WebSocket smoke 测试 — 连接认证、action 派发
 - action 消息通过 consumer 派发
 """
 import pytest
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 
 @pytest.mark.integration
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
 class WebSocketAuthTest(TestCase):
     """WebSocket 认证测试"""
 
@@ -46,7 +49,7 @@ class WebSocketAuthTest(TestCase):
 
 @pytest.mark.integration
 class WebSocketConsumerTest(TestCase):
-    """WebSocket Consumer 行为测试"""
+    """WebSocket Consumer 与 gRPC 签名策略行为测试"""
 
     @pytest.mark.django_db
     def test_async_base_consumer_has_actions(self):
@@ -55,50 +58,23 @@ class WebSocketConsumerTest(TestCase):
         self.assertTrue(hasattr(AsyncBaseConsumer, 'actions'))
 
     @pytest.mark.django_db
-    def test_node_client_consumer_has_actions(self):
-        """node_client consumer 注册了 actions"""
-        from src.apps.node_manager.node_client.consumer import node_client
-        self.assertTrue(hasattr(node_client, 'actions'))
-        self.assertGreater(len(node_client.actions), 0)
+    def test_gateway_event_handlers_registered(self):
+        """Go Gateway Redis Stream 事件处理器已注册且不可变"""
+        from types import MappingProxyType
+        from src.apps.node_manager.workers.gateway_events import GATEWAY_EVENT_HANDLERS
+
+        self.assertIsInstance(GATEWAY_EVENT_HANDLERS, MappingProxyType)
+        self.assertIn("terminal.session_created", GATEWAY_EVENT_HANDLERS)
+        self.assertIn("terminal.session_closed", GATEWAY_EVENT_HANDLERS)
+        self.assertIn("terminal.command_blocked", GATEWAY_EVENT_HANDLERS)
 
     @pytest.mark.django_db
-    def test_node_control_consumer_has_actions(self):
-        """node_control consumer 注册了 actions"""
-        from src.apps.node_manager.control.consumer import node_control
-        self.assertTrue(hasattr(node_control, 'actions'))
-        self.assertGreater(len(node_control.actions), 0)
+    def test_critical_rpc_enforces_signing(self):
+        """关键命令类 RPC 方法强制要求签名"""
+        from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
-    @pytest.mark.django_db
-    def test_node_client_handles_terminal_actions(self):
-        """node_client 注册了终端相关 action"""
-        from src.apps.node_manager.node_client.consumer import node_client
-        from src.apps.node_manager.protocol import (
-            TERMINAL_RETURN_SESSION,
-        )
-        self.assertIn(TERMINAL_RETURN_SESSION, node_client.actions)
-
-    @pytest.mark.django_db
-    def test_node_control_handles_terminal_actions(self):
-        """node_control 注册了终端相关 action"""
-        from src.apps.node_manager.control.consumer import node_control
-        # node_control uses terminal:login (not terminal:create_session)
-        self.assertIn("terminal:login", node_control.actions)
-        self.assertIn("terminal:input", node_control.actions)
-        self.assertIn("terminal:resize", node_control.actions)
-
-    @pytest.mark.django_db
-    def test_consumer_rejects_unsigned_critical_action(self):
-        """Consumer 拒绝缺少签名的关键动作"""
-        from src.apps.node_manager.protocol import needs_signature, EXECUTE_RUN_SHELL
-
-        self.assertTrue(needs_signature(EXECUTE_RUN_SHELL))
-
-    @pytest.mark.django_db
-    def test_consumer_accepts_non_critical_action_without_sign(self):
-        """非关键动作不需要签名"""
-        from src.apps.node_manager.protocol import needs_signature, NODE_HEARTBEAT
-
-        self.assertFalse(needs_signature(NODE_HEARTBEAT))
+        self.assertTrue(METHOD_POLICIES["/tenon.node.v1.CommandExecutionService/ExecShellSingle"].critical)
+        self.assertTrue(METHOD_POLICIES["/tenon.node.v1.CommandExecutionService/RunShell"].critical)
 
     @pytest.mark.django_db
     def test_sanitize_ws_payload_masks_tokens(self):
@@ -143,21 +119,8 @@ class WebSocketRoutingTest(TestCase):
         self.assertGreater(len(websocket_urlpatterns), 0)
 
     @pytest.mark.django_db
-    def test_node_client_ws_route_exists(self):
-        """node_client WebSocket 路由存在"""
+    def test_ws_routing_excludes_legacy_node_routes(self):
+        """旧 node_client / node_control WebSocket 路由已下线"""
         from Tenon.routing import websocket_urlpatterns
         paths = [str(p.pattern) for p in websocket_urlpatterns]
-        self.assertTrue(
-            any("node_client" in p for p in paths),
-            f"node_client route not found in: {paths}",
-        )
-
-    @pytest.mark.django_db
-    def test_node_control_ws_route_exists(self):
-        """node_control WebSocket 路由存在"""
-        from Tenon.routing import websocket_urlpatterns
-        paths = [str(p.pattern) for p in websocket_urlpatterns]
-        self.assertTrue(
-            any("node_control" in p for p in paths),
-            f"node_control route not found in: {paths}",
-        )
+        self.assertFalse(any("node_client" in p or "node_control" in p for p in paths), f"legacy route left: {paths}")

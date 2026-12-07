@@ -283,6 +283,14 @@ class NodeLifecycleService:
 
         with transaction.atomic():
             node = NodeRepository.get_by_uuid_for_update(cmd.node_uuid)
+            from src.apps.node_manager.pki.revocation import revoke_node_certificates
+
+            revoke_node_certificates(
+                str(node.uuid),
+                reason="credential_reset",
+                actor_id=actor_id,
+                notify_gateway=True,
+            )
             NodeRepository.update_token(node, token_hash=token_hash, token_salt=token_salt)
             _save_token_secret(node, token)
 
@@ -305,6 +313,14 @@ class NodeLifecycleService:
         with transaction.atomic():
             node = NodeRepository.get_by_uuid_for_update(cmd.node_uuid)
             _node_uuid = str(node.uuid)
+            from src.apps.node_manager.pki.revocation import revoke_node_certificates
+
+            revoke_node_certificates(
+                _node_uuid,
+                reason="node_deleted",
+                actor_id=actor_id,
+                notify_gateway=True,
+            )
             NodeRepository.delete_node(node)
 
             from src.apps.core.audit.publisher import default_audit_publisher
@@ -315,8 +331,9 @@ class NodeLifecycleService:
                 f"UUID: {_node_uuid}"
             ))
             transaction.on_commit(screenUtil.reset_cache)
-            from src.util.cache_keys import CACHE_KEY_NODE_USAGE, CACHE_PREFIX_NODE_CAPABILITIES, CACHE_PREFIX_NODE_SAFE_FLAGS
+            from src.apps.node_manager.utils.node_cache import delete_node_usage
+            from src.util.cache_keys import CACHE_PREFIX_NODE_CAPABILITIES, CACHE_PREFIX_NODE_SAFE_FLAGS
             transaction.on_commit(lambda: cache.delete(f"node_token_{_node_uuid}"))
-            transaction.on_commit(lambda: cache.delete(f"{CACHE_KEY_NODE_USAGE}_{_node_uuid}"))
+            transaction.on_commit(lambda: delete_node_usage(_node_uuid))
             transaction.on_commit(lambda: cache.delete(f"{CACHE_PREFIX_NODE_SAFE_FLAGS}{_node_uuid}"))
             transaction.on_commit(lambda: cache.delete(f"{CACHE_PREFIX_NODE_CAPABILITIES}{_node_uuid}"))

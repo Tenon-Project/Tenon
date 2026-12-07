@@ -61,7 +61,7 @@ class PlaybookDryRunApiTests(BaseTestCase):
         with (
             patch(
                 "src.apps.group.commandExecution.services.dispatcher."
-                "default_node_command_bus.send_channel_message_sync",
+                "default_command_rpc.run_shell_stream",
             ) as command_bus,
         ):
             response = self.client.post(

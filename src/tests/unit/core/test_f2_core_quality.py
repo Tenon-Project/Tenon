@@ -146,15 +146,8 @@ def test_llm_registry_reads_plugin_settings_by_full_key():
     assert values["api_key"] == "configured"
 
 
-def test_node_command_bus_rejects_when_atomic_backpressure_gate_is_full():
-    from src.apps.core.contracts.node_commands import NodeChannelMessage
-    from src.apps.core.realtime.node_command_bus import NodeCommandBus
-
-    class Adapter:
-        sent = None
-
-        def send_to_node_sync(self, node_uuid, event):
-            self.sent = (node_uuid, event)
+def test_gateway_grpc_client_rejects_when_atomic_backpressure_gate_is_full(monkeypatch):
+    from src.apps.core.realtime.gateway_client import GatewayGrpcClient, GatewayRpcError
 
     class BlockAllBackpressure:
         calls = []
@@ -164,20 +157,24 @@ def test_node_command_bus_rejects_when_atomic_backpressure_gate_is_full():
             BlockAllBackpressure.calls.append(node_uuid)
             return False
 
-    adapter = Adapter()
-    bus = NodeCommandBus(adapter=adapter, backpressure_enforcer=BlockAllBackpressure)
-    result = bus.send_channel_message_sync(NodeChannelMessage(
-        node_uuid="node-a",
-        event_type="docker_action",
-        action="docker:container:list",
-        payload={},
-        request_id="req-1",
-    ))
+    monkeypatch.setattr(
+        "src.apps.core.realtime.gateway_client._read_gateway_route_from_redis",
+        lambda node_uuid: {"internal_grpc_addr": "127.0.0.1:9091", "gateway_id": "gw-test"},
+    )
+    client = GatewayGrpcClient(backpressure_enforcer=BlockAllBackpressure)
+    try:
+        with pytest.raises(GatewayRpcError) as exc_info:
+            client.invoke_unary_sync(
+                "node-a",
+                "/tenon.node.v1.DockerService/InspectContainer",
+                b"",
+                response_cls=lambda: None,
+            )
+    finally:
+        pass
 
-    assert result.status == "failed"
-    assert result.message == "NODE_BACKPRESSURE_LIMIT_EXCEEDED"
+    assert exc_info.value.code == "NODE_BACKPRESSURE_LIMIT_EXCEEDED"
     assert BlockAllBackpressure.calls == ["node-a"]
-    assert adapter.sent is None
 
 
 def test_pending_result_stream_wait_uses_redis_adapter(monkeypatch):

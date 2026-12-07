@@ -100,6 +100,9 @@ services:
     environment:
       DJANGO_VERIFY_URL: 'http://host.docker.internal:8000/api/nodes/remote-desktop/sessions/verify'
       REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-dev-gateway-secret}
+      TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
+      TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
       GUACD_HOST: 'guacd'
       GUACD_PORT: '4822'
       RELAY_TCP_ADVERTISE_HOST: 'remote_desktop_gateway'
@@ -142,9 +145,13 @@ services:
       REMOTE_DESKTOP_CLIENT_GATEWAY_URL: '/remote-desktop/ws'
       REMOTE_DESKTOP_CLIENT_CONNECT_URL: 'http://remote_desktop_gateway:8080/connect'
       REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET: 'TenonRemoteDesktopGateway'
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-dev-gateway-secret}
+      TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
+      TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
     volumes: &tenon_dev_volumes
       - .:/app
       - Tenon_app_dev:/app/data
+      - Tenon_gateway_records_dev:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
     ports:
       - "8000:8000"
@@ -165,6 +172,47 @@ services:
       timeout: 5s
       retries: 12
       start_period: 30s
+    networks:
+      - backend
+
+  # 节点 mTLS gRPC + 浏览器 WS 桥网关（开发模式）
+  node_gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    image: tenon/node-gateway:dev-local
+    container_name: node_gateway_dev
+    restart: unless-stopped
+    environment:
+      GATEWAY_ID: ${GATEWAY_ID:-node-gateway-dev}
+      GATEWAY_MTLS_ADDR: ':8443'
+      GATEWAY_WS_ADDR: ':8090'
+      GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
+      GATEWAY_INTERNAL_ADVERTISE_ADDR: node_gateway:9443
+      TENON_PANEL_INTERNAL_URL: http://django_app:8000
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-dev-gateway-secret}
+      REDIS_URL: 'redis://redis:6379'
+      TDENGINE_URL: 'http://tdengine:6041'
+      TDENGINE_USER: 'root'
+      TDENGINE_PASSWORD: 'taosdata'
+      TDENGINE_DB: 'tenon'
+      GATEWAY_TLS_CERT_PATH: ${GATEWAY_TLS_CERT_PATH:-/app/data/pki/gateway_server.crt}
+      GATEWAY_TLS_KEY_PATH: ${GATEWAY_TLS_KEY_PATH:-/app/data/pki/gateway_server.key}
+      GATEWAY_CA_CERT_PATH: ${GATEWAY_CA_CERT_PATH:-/app/data/pki/ca.crt}
+      GATEWAY_WS_ALLOWED_ORIGINS: ${GATEWAY_WS_ALLOWED_ORIGINS:-}
+      GATEWAY_TERMINAL_RECORD_DIR: /app/data/terminal_records
+    volumes:
+      - Tenon_app_dev:/app/data:ro
+      - Tenon_gateway_records_dev:/app/data/terminal_records
+    ports:
+      - "8443:8443"
+      - "8090:8090"
+      - "9443:9443"
+    depends_on:
+      redis:
+        condition: service_healthy
+      django_app:
+        condition: service_healthy
     networks:
       - backend
 
@@ -207,6 +255,7 @@ volumes:
   Tenon_rustfs_dev:
   Tenon_tdengine_dev:
   Tenon_app_dev:
+  Tenon_gateway_records_dev:
 
 networks:
   backend:

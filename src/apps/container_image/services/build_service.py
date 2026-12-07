@@ -32,14 +32,13 @@ from src.apps.container_image.utils.registry_storage import (
     repository_manifest_revision_link,
     repository_manifest_tag_current_link,
 )
-from src.apps.core.contracts.node_commands import NodeChannelMessage
 from src.apps.core.persistence.transactions import run_with_lock_retry
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.core.validation.network_rules import SSRFBlockedError, assert_outbound_url
 from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.services.group_resolver import GroupResolver
 from src.apps.node_manager.models import Node, Node_BaseInfo
-from src.util.cache_keys import CACHE_PREFIX_DOCKER_RESPONSE
+from src.apps.node_manager.rpc import default_node_rpc
 from src.util.logger import Log
 from src.util.s3Utils import file_exists_in_s3, read_s3_object_text
 
@@ -667,34 +666,27 @@ def _node_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
             request_id=request_id,
             node_uuid=str(node.uuid),
         )
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=str(node.uuid),
-            event_type="docker_action",
-            action="docker:image:build",
-            payload=payload,
-            payload_key="data",
-            request_id=request_id,
-            response_cache_key=response_cache_key,
-            request_user_id=task.creator_id,
-        ))
+        _raise_if_cancelled(task)
+        rpc_timeout_ms = max(1000, min(timeout_seconds + 60, _build_result_wait_seconds()) * 1000)
+        try:
+            result = default_node_rpc.docker.image_build(
+                str(node.uuid),
+                payload,
+                actor_user_id=task.creator_id,
+                timeout_ms=rpc_timeout_ms,
+            )
+        except GatewayRpcError as exc:
+            raise ContainerImageBuildError(f"节点 Docker Build RPC 失败: {exc.message}") from exc
 
-        deadline = time.monotonic() + min(timeout_seconds + 60, _build_result_wait_seconds())
-        while time.monotonic() < deadline:
-            _raise_if_cancelled(task)
-            cached = cache.get(response_cache_key)
-            if cached:
-                result = cached.get("result", {}) if isinstance(cached, dict) else {}
-                if not result.get("ok"):
-                    raise ContainerImageBuildError(result.get("error") or result.get("message") or "节点 Docker Build 失败")
-                data = result.get("data") or {}
-                return {
-                    "digest": data.get("digest") or data.get("repo_digest", ""),
-                    "logs": data.get("logs", ""),
-                    "node_uuid": str(node.uuid),
-                    "request_id": request_id,
-                }
-            time.sleep(_build_result_poll_seconds())
-        raise ContainerImageBuildError("等待节点 Docker Build 结果超时")
+        if not result.get("ok"):
+            raise ContainerImageBuildError(result.get("error") or result.get("message") or "节点 Docker Build 失败")
+        data = result.get("data") or {}
+        return {
+            "digest": data.get("digest") or data.get("repo_digest", ""),
+            "logs": data.get("logs", ""),
+            "node_uuid": str(node.uuid),
+            "request_id": request_id,
+        }
     finally:
         _revoke_push_session(session)
 

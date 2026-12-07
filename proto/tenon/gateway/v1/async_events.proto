@@ -1,0 +1,275 @@
+syntax = "proto3";
+
+package tenon.gateway.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/gateway/v1;gatewayv1";
+
+// NodeAsyncEventService 承载节点向网关异步上行回传的事件（非 RPC 响应的后台事件、进度、日志、异步任务回执）。
+service NodeAsyncEventService {
+  rpc ReportEvent(AsyncNodeEvent) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "internal.node"
+      safe_flag: ""
+      default_timeout_ms: 10000
+      audit_category: "node.async_event"
+    };
+  }
+}
+
+message MaintenanceBlocker {
+  string code = 1;
+  string message = 2;
+}
+
+message MaintenancePreflight {
+  bool ok = 1;
+  repeated MaintenanceBlocker blockers = 2;
+  uint64 disk_free_bytes = 3;
+  bool requires_privilege = 4;
+}
+
+message MaintenanceUpdateItem {
+  string id = 1;
+  string title = 2;
+  repeated string kb = 3;
+  repeated string categories = 4;
+  uint64 size_bytes = 5;
+  bool reboot_required = 6;
+}
+
+message MaintenancePackageItem {
+  string id = 1;
+  string name = 2;
+  string version = 3;
+  string kind = 4; // "formula" | "cask"
+}
+
+message MaintenanceStructuredResult {
+  string status = 1;
+  int32 result_code = 2;
+  bool reboot_required = 3;
+  repeated MaintenanceUpdateItem updates = 4;
+  repeated MaintenancePackageItem packages = 5;
+}
+
+// panel:system_maintenance_progress
+message SystemMaintenanceProgressEvent {
+  string request_id = 1;
+  string phase = 2;
+  string current_package = 3;
+  uint32 completed = 4;
+  uint32 total = 5;
+  string output = 6;
+  string stream = 7;
+  bool output_truncated = 8;
+  tenon.common.v1.SystemProfile profile = 9;
+  MaintenancePreflight preflight = 10;
+}
+
+// panel:system_maintenance_result
+message SystemMaintenanceResultEvent {
+  string request_id = 1;
+  string status = 2; // "succeeded" | "failed" | "partially_succeeded" | "cancelled"
+  string error_code = 3;
+  string error_message = 4;
+  int32 exit_code = 5;
+  bool has_exit_code = 6;
+  MaintenancePreflight preflight = 7;
+  bool reboot_required = 8;
+  MaintenanceStructuredResult result = 9;
+}
+
+// panel:upgrade_started / panel:upgrade_progress / panel:upgrade_completed / panel:upgrade_failed
+message UpgradeStatusEvent {
+  string request_id = 1;
+  string phase = 2; // "started" | "progress" | "completed" | "failed"
+  string version = 3;
+  uint32 percent = 4;
+  string message = 5;
+  string error = 6;
+}
+
+// file:deploy_bundle_progress
+message DeployBundleProgressEvent {
+  string task_uuid = 1;
+  string event = 2;
+  string file = 3;
+  uint32 downloaded = 4;
+  double timestamp = 5;
+}
+
+// file:deploy_bundle_complete
+message DeployBundleCompleteEvent {
+  string task_uuid = 1;
+  string status = 2; // "success" | "failure"
+  string error = 3;
+  uint32 downloaded = 4;
+  uint32 skipped = 5;
+  double timestamp = 6;
+}
+
+// file_download:success / file_download:failure
+message FileDownloadResultEvent {
+  string task = 1;
+  string file = 2;
+  bool success = 3;
+  string save_path = 4;
+  string error_type = 5;
+  string error_content = 6;
+  uint64 size_bytes = 7;
+}
+
+// task:process_start / task:process_output / task:process_stop
+message TaskProcessEvent {
+  string event_kind = 1; // "start" | "output" | "stop"
+  string uuid = 2;
+  string mark = 3;
+  double timestamp = 4;
+  string line = 5;
+  int32 code = 6;
+  bool has_code = 7;
+  string error = 8;
+  bool interrupted = 9;
+}
+
+// panel:exec_shell_single_output
+message ShellSingleOutputEvent {
+  string request_id = 1;
+  string stream = 2; // "stdout" | "stderr"
+  uint64 seq = 3;
+  bytes payload = 4;
+}
+
+// panel:exec_shell_single_completed
+message ShellSingleCompletedEvent {
+  string request_id = 1;
+  int32 exit_code = 2;
+  bool has_exit_code = 3;
+  int64 finished_at = 4;
+  bool truncated = 5;
+  string error = 6;
+}
+
+// execute:start / execute:output / execute:stdout_chunk / execute:result / execute:stop
+message CommandAsyncOutputEvent {
+  string event_kind = 1; // "start" | "output" | "stdout_chunk" | "result" | "stop"
+  string uuid = 2;
+  string request_id = 3;
+  string stream = 4;
+  uint64 seq = 5;
+  bytes chunk = 6;
+  string line = 7;
+  int32 code = 8;
+  bool has_code = 9;
+  string error = 10;
+  double timestamp = 11;
+}
+
+// panel:artifact_upload_result
+message ArtifactUploadResultEvent {
+  string request_id = 1;
+  string status = 2; // "uploading" | "completed" | "failed"
+  string checksum_hex = 3;
+  uint64 size_bytes = 4;
+  string error = 5;
+  int64 completed_at = 6;
+}
+
+// plugin:runtime_log
+message PluginRuntimeLogEvent {
+  string plugin_id = 1;
+  string level = 2; // "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL"
+  string event = 3;
+  string message = 4;
+  uint64 sequence = 5;
+  double timestamp = 6;
+}
+
+// node:upload_msg
+message NodeMessageEvent {
+  string type = 1;
+  string desc = 2;
+  string level = 3;
+}
+
+// error:action_failed
+message ActionFailedEvent {
+  string request_id = 1;
+  string action = 2;
+  bool ok = 3;
+  string error = 4;
+}
+
+// panel:system_operation_result
+message SystemOperationResultEvent {
+  string request_id = 1;
+  string status = 2; // "accepted" | "executing" | "failed"
+  string error_code = 3;
+  string error_message = 4;
+}
+
+// remote_desktop:ready / remote_desktop:error
+message RemoteDesktopStatusEvent {
+  string session_id = 1;
+  bool ready = 2;
+  string protocol = 3;
+  string target_host = 4;
+  uint32 target_port = 5;
+  string msg = 6;
+}
+
+// plugin:sync:result / plugin:uninstall:result
+message PluginLifecycleEvent {
+  string event_kind = 1; // "sync_result" | "uninstall_result"
+  string plugin_id = 2;
+  string version = 3;
+  string sha256 = 4;
+  bool ok = 5;
+  bool changed = 6;
+  string error = 7;
+  string request_id = 8;
+}
+
+message DriftProbeItemResult {
+  string probe_uuid = 1;
+  string value = 2;
+  string actual_value = 3;
+}
+
+// drift:probe_result
+message DriftProbeResultEvent {
+  string run_uuid = 1;
+  string request_id = 2;
+  repeated DriftProbeItemResult results = 3;
+  double timestamp = 4;
+}
+
+message AsyncNodeEvent {
+  string node_uuid = 1;
+  string event_id = 2;
+  int64 timestamp_ms = 3;
+  oneof event {
+    SystemMaintenanceProgressEvent system_maintenance_progress = 10;
+    SystemMaintenanceResultEvent system_maintenance_result = 11;
+    UpgradeStatusEvent upgrade_status = 12;
+    DeployBundleProgressEvent deploy_bundle_progress = 13;
+    DeployBundleCompleteEvent deploy_bundle_complete = 14;
+    FileDownloadResultEvent file_download_result = 15;
+    TaskProcessEvent task_process = 16;
+    ShellSingleOutputEvent shell_single_output = 17;
+    ShellSingleCompletedEvent shell_single_completed = 18;
+    CommandAsyncOutputEvent command_async_output = 19;
+    ArtifactUploadResultEvent artifact_upload_result = 20;
+    PluginRuntimeLogEvent plugin_runtime_log = 21;
+    NodeMessageEvent node_message = 22;
+    ActionFailedEvent action_failed = 23;
+    SystemOperationResultEvent system_operation_result = 24;
+    RemoteDesktopStatusEvent remote_desktop_status = 25;
+    PluginLifecycleEvent plugin_lifecycle = 26;
+    DriftProbeResultEvent drift_probe_result = 27;
+  }
+}

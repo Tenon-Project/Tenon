@@ -10,9 +10,8 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeSystemManagementOperation, NodeSystemManagementProfile
+from src.apps.node_manager.rpc import default_system_management_rpc
 from src.util.logger import Log
 
 
@@ -81,9 +80,7 @@ class NodeSystemManagementService:
         item = NodeSystemManagementOperation.objects.select_related("node").filter(operation_id=operation_id).first()
         if item is None:
             return
-        default_node_command_bus.send_control_message_sync(NodeChannelMessage(
-            node_uuid=str(item.node_id), event_type="system_management_status", payload=operation_to_dict(item),
-        ))
+        Log.debug(f"[SystemManagement] 操作状态更新 op={operation_id} status={item.status}")
 
     @staticmethod
     def _payload(item: NodeSystemManagementOperation, *, approved: bool = False) -> dict[str, object]:
@@ -215,9 +212,12 @@ class NodeSystemManagementService:
             item.save(update_fields=["status", "sent_at"])
             payload = cls._payload(item, approved=approved)
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(item.node_id), event_type="send.message", action=SYSTEM_MANAGEMENT_ACTION, payload=payload, payload_key="payload",
-            ))
+            res = default_system_management_rpc.apply_management_operation(
+                str(item.node_id),
+                payload,
+                actor_user_id=item.requested_by_id,
+            )
+            cls.handle_result(str(item.node_id), res)
         except Exception:
             NodeSystemManagementOperation.objects.filter(operation_id=operation_id, status=NodeSystemManagementOperation.Status.SENT).update(
                 status=NodeSystemManagementOperation.Status.FAILED, completed_at=timezone.now(), error_code="node_offline", error_message="节点控制消息下发失败",
@@ -268,7 +268,15 @@ class NodeSystemManagementService:
 
     @classmethod
     def handle_result(cls, node_uuid: str, data: dict[str, object]) -> None:
-        request_id = str(data.get("request_id") or "")
+        if not isinstance(data, dict):
+            return
+        request_id = str(data.get("request_id") or "").strip()
+        if not request_id:
+            return
+        try:
+            uuid.UUID(request_id)
+        except ValueError:
+            return
         item = NodeSystemManagementOperation.objects.filter(
             operation_id=request_id,
             node_id=node_uuid,
@@ -344,7 +352,8 @@ class NodeSystemManagementService:
 
     @staticmethod
     def refresh_capabilities(node: Node) -> None:
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=str(node.uuid), event_type="send.message", action=SYSTEM_MANAGEMENT_PROBE_ACTION, payload={"refresh": True}, payload_key="payload"))
+        res = default_system_management_rpc.probe_capabilities(str(node.uuid), refresh=True)
+        NodeSystemManagementService.handle_capabilities(str(node.uuid), res)
 
     @classmethod
     def confirm_rollback(cls, *, item: NodeSystemManagementOperation, token: str) -> None:
@@ -354,7 +363,8 @@ class NodeSystemManagementService:
         if not expected or not secrets.compare_digest(str(expected), token):
             raise SystemManagementError("permission_denied", "回滚确认令牌无效", 403)
         payload = {"request_id": str(item.operation_id), "domain": "firewall", "operation": "confirm", "confirm_token": token}
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=str(item.node_id), event_type="send.message", action=SYSTEM_MANAGEMENT_ACTION, payload=payload, payload_key="payload"))
+        res = default_system_management_rpc.apply_management_operation(str(item.node_id), payload)
+        cls.handle_result(str(item.node_id), res)
         result = dict(item.result)
         result["rollback_confirmation_requested"] = True
         item.result = result

@@ -2,8 +2,7 @@
 
 这套能力在插件时代由 `agent-dev-module` 的适配器通过宿主
 `HostOpsPortAdapter.dispatch_node_file_action` 调用，中间隔着插件 SDK 与
-`plugin_api` 白名单。这里直接走 `NodeCommandBus`（`dispatch_node_file_action`
-的底层）：少两层转发，且审计里的调用方是真实用户而不是插件身份。
+`plugin_api` 白名单。这里直接调用 `src.apps.node_manager.rpc` 调 Go 网关 gRPC：少两层转发，且审计里的调用方是真实用户而不是插件身份。
 
 设计约束（与原实现一致，都是安全边界）：
 - 目标节点必须属于用户的可见范围（`node_data.visible_nodes`）
@@ -98,43 +97,44 @@ def dispatch_node_message(
     action: str,
     payload: dict,
 ) -> str:
-    """向节点派发一条消息并返回 request_id。
-
-    Parameters
-    ----------
-    user:
-        最终用户；写进消息供节点侧二次校验。
-    node_uuid:
-        目标节点。
-    event_type:
-        消息类型（`file_manager_action` / `node_shell` 等）。
-    action:
-        具体动作名。
-    payload:
-        动作参数。
-
-    Returns
-    -------
-    str
-        request_id。
-    """
-    from src.apps.core.realtime.node_command_bus import default_node_command_bus
-    from src.apps.core.realtime.node_command_bus import NodeChannelMessage
+    """兼容同步结果派发并写入缓存索引。"""
+    from src.apps.node_manager.rpc import default_docker_rpc, default_file_rpc
 
     request_id = str(uuid.uuid4())
     response_cache_key = f"{RESULT_KEY_PREFIX}:{node_uuid}:{request_id}"
-    default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-        node_uuid=node_uuid,
-        event_type=event_type,
-        action=action,
-        payload={"request_id": request_id, **dict(payload or {})},
-        payload_key="data",
-        request_id=request_id,
-        response_cache_key=response_cache_key,
-        request_user_id=int(user.pk),
-    ))
+    req_payload = {"request_id": request_id, **dict(payload or {})}
+
+    if event_type == "file_manager_action" or action.startswith("file_manager:"):
+        op = action.split(":", 1)[-1]
+        result = default_file_rpc.dispatch_file_action(
+            node_uuid,
+            op,
+            req_payload,
+            actor_user_id=int(user.pk),
+        )
+    elif event_type == "docker_action" or action.startswith("docker:"):
+        parts = action.split(":", 2)
+        resource = parts[1] if len(parts) > 1 else "system"
+        op = parts[2] if len(parts) > 2 else "info"
+        result = default_docker_rpc.dispatch_action(
+            node_uuid,
+            resource,
+            op,
+            req_payload,
+            actor_user_id=int(user.pk),
+        )
+    else:
+        raise ValueError(f"不支持同步 RPC 分发的动作: {action}")
+
+    status = "completed" if result.get("ok") else "failed"
     cache.set(
-        f"{INDEX_KEY_PREFIX}:{request_id}", response_cache_key,
+        response_cache_key,
+        {"status": status, "result": result, "error": result.get("error") or result.get("message") or ""},
+        timeout=RESULT_CACHE_TTL_SECONDS,
+    )
+    cache.set(
+        f"{INDEX_KEY_PREFIX}:{request_id}",
+        response_cache_key,
         timeout=RESULT_CACHE_TTL_SECONDS,
     )
     return request_id
@@ -179,18 +179,39 @@ def dispatch_file_action(
             f"{', '.join(sorted(ALLOWED_FILE_OPERATIONS))}"
         )
     normalized_node = require_visible_node(user, node_uuid)
-    request_id = dispatch_node_message(
-        user,
+    from src.apps.node_manager.rpc import default_file_rpc
+
+    request_id = str(uuid.uuid4())
+    response_cache_key = f"{RESULT_KEY_PREFIX}:{normalized_node}:{request_id}"
+    req_payload = {"request_id": request_id, **dict(payload or {})}
+    result = default_file_rpc.dispatch_file_action(
         normalized_node,
-        event_type="file_manager_action",
-        action=f"file_manager:{normalized_operation}",
-        payload=payload,
+        normalized_operation,
+        req_payload,
+        actor_user_id=int(user.pk),
+    )
+    status = "completed" if result.get("ok") else "failed"
+    err_msg = str(result.get("error") or result.get("message") or "")
+    cache.set(
+        response_cache_key,
+        {"status": status, "result": result, "error": err_msg},
+        timeout=RESULT_CACHE_TTL_SECONDS,
+    )
+    cache.set(
+        f"{INDEX_KEY_PREFIX}:{request_id}",
+        response_cache_key,
+        timeout=RESULT_CACHE_TTL_SECONDS,
     )
     Log.info(
-        f"[Agent] 节点文件操作已派发 node={normalized_node} "
-        f"op={normalized_operation} request={request_id}"
+        f"[Agent] 节点文件操作完成 node={normalized_node} "
+        f"op={normalized_operation} request={request_id} status={status}"
     )
-    return DispatchResult(request_id=request_id, status="dispatched")
+    return DispatchResult(
+        request_id=request_id,
+        status=status,
+        result=result,
+        message=err_msg,
+    )
 
 
 def dispatch_node_command(
@@ -204,13 +225,8 @@ def dispatch_node_command(
 ) -> DispatchResult:
     """在单个节点上执行一条 Shell 命令。
 
-    走节点真实注册的单次签名命令 action ``node:exec_shell_single``（节点侧
-    解析字段：request_id/shell/base_path/timeout_seconds/capture_stdout/
-    max_output_lines；回传走 ``panel:exec_shell_single_output/completed``，
-    由 node_client 直接落 ``sm:command_handle:{request_id}``）。通道事件名
-    用已绑定的通用转发器 ``send.message``——写入非法通道事件名（历史上是
-    ``node_shell``）会让 node_client consumer 因找不到绑定方法抛
-    ``ValueError`` 直接断开节点连接。
+    通过 `src.apps.node_manager.rpc.command.exec_shell_single_collect` 同步
+    调用 Go 网关 ``CommandService.ExecShellSingle`` 流式收集执行结果。
 
     Parameters
     ----------
@@ -244,7 +260,7 @@ def dispatch_node_command(
         raise ValueError("必须提供 command")
     normalized_node = require_visible_node(user, node_uuid)
 
-    from src.apps.core.realtime.node_command_bus import NodeChannelMessage, default_node_command_bus
+    from src.apps.node_manager.rpc import default_command_rpc
     from src.apps.plugin.core.port_adapters import (
         COMMAND_HANDLE_TTL,
         _command_handle_cache_key,
@@ -253,60 +269,64 @@ def dispatch_node_command(
 
     request_id = str(uuid.uuid4())
     started_at = int(time.time())
-    # 预建命令句柄状态（与插件命令端口同一存储 ``sm:command_handle:{request_id}``）。
-    # 节点回传由 node_client 的 exec_shell_single_output/completed handler 更新
-    # 这一中性存储；agent 只读它做结果投影，不再维护第二份缓存，避免两套键漂移。
-    cache.set(
-        _command_handle_cache_key(request_id),
-        {
-            "handle_id": request_id,
-            "node_uuid": normalized_node,
-            "owner_user_id": int(user.pk),
-            "started_at": started_at,
-            "status": "running",
-            "exit_code": None,
-            "finished_at": None,
-            "truncated": False,
-            "stdout": "",
-            "stderr": "",
-            "error": "",
-            "stdout_bytes": 0,
-            "stderr_bytes": 0,
-            "capture_stdout": True,
-            "timeout_seconds": max(1, min(int(timeout_seconds), 3600)),
-            "base_path": str(base_path or "/"),
-            "max_output_lines": max(1, min(int(max_output_lines), 100_000)),
-            "shell_digest": CommandPortAdapter._shell_digest(normalized_command),
-        },
-        COMMAND_HANDLE_TTL,
+    bounded_timeout = max(1, min(int(timeout_seconds), 3600))
+    bounded_lines = max(1, min(int(max_output_lines), 100_000))
+    resolved_base_path = str(base_path or "/")
+
+    handle_key = _command_handle_cache_key(request_id)
+    summary = default_command_rpc.exec_shell_single_collect(
+        normalized_node,
+        request_id=request_id,
+        shell=normalized_command,
+        base_path=resolved_base_path,
+        timeout_seconds=bounded_timeout,
+        capture_stdout=True,
+        max_output_lines=bounded_lines,
+        actor_user_id=int(user.pk),
     )
-    # 索引指向中性命令句柄存储，fetch_result 据此区分「shell 命令」与
-    # 「file/docker 操作」两种结果形态。
+    stdout_text = str(summary.get("stdout") or "")
+    stderr_text = str(summary.get("stderr") or "")
+    handle_state: dict = {
+        "handle_id": request_id,
+        "node_uuid": normalized_node,
+        "owner_user_id": int(user.pk),
+        "started_at": started_at,
+        "status": summary["status"],
+        "exit_code": summary["exit_code"],
+        "finished_at": summary["finished_at"] or int(time.time()),
+        "truncated": bool(summary["truncated"]),
+        "stdout": stdout_text,
+        "stderr": stderr_text,
+        "error": str(summary.get("error") or ""),
+        "stdout_bytes": len(stdout_text.encode("utf-8")),
+        "stderr_bytes": len(stderr_text.encode("utf-8")),
+        "capture_stdout": True,
+        "timeout_seconds": bounded_timeout,
+        "base_path": resolved_base_path,
+        "max_output_lines": bounded_lines,
+        "shell_digest": CommandPortAdapter._shell_digest(normalized_command),
+    }
+
+    cache.set(handle_key, handle_state, COMMAND_HANDLE_TTL)
     cache.set(
         f"{INDEX_KEY_PREFIX}:{request_id}",
-        _command_handle_cache_key(request_id),
+        handle_key,
         timeout=RESULT_CACHE_TTL_SECONDS,
     )
-    default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-        node_uuid=normalized_node,
-        event_type="send.message",
-        action="node:exec_shell_single",
-        payload={
-            "request_id": request_id,
-            "shell": normalized_command,
-            "base_path": str(base_path or "/"),
-            "timeout_seconds": max(1, min(int(timeout_seconds), 3600)),
-            "capture_stdout": True,
-            "max_output_lines": max(1, min(int(max_output_lines), 100_000)),
-        },
-        payload_key="inline",
-        request_id=request_id,
-        request_user_id=int(user.pk),
-    ))
     Log.info(
-        f"[Agent] 节点命令已派发 node={normalized_node} request={request_id}"
+        f"[Agent] 节点命令已执行 node={normalized_node} request={request_id} status={handle_state['status']}"
     )
-    return DispatchResult(request_id=request_id, status="dispatched")
+    return DispatchResult(
+        request_id=request_id,
+        status=handle_state["status"],
+        result={
+            "exit_code": handle_state["exit_code"],
+            "stdout": stdout_text,
+            "stderr": stderr_text,
+            "truncated": handle_state["truncated"],
+        },
+        message=handle_state["error"],
+    )
 
 
 def fetch_result(request_id: str) -> DispatchResult:

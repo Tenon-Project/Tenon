@@ -12,10 +12,11 @@ from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 from src.apps.core.audit.publisher import default_audit_publisher
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.node_manager.models import Node, Node_BaseInfo
+from src.apps.node_manager.rpc import default_node_rpc
 from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid, is_node_available_for_user, node_uuid_exists
+from src.apps.node_manager.utils.node_cache import is_node_gateway_online
 from src.apps.user_manager.util.userUtils import get_user_by_id
 from src.util.cache_keys import CACHE_PREFIX_REMOTE_DESKTOP_SESSION, CACHE_PREFIX_REMOTE_DESKTOP_TOKEN
 from src.util.response_serializers import api_success, api_fail, api_error, i18n_text
@@ -233,7 +234,7 @@ def _get_request_user(request: HttpRequest):
     return get_user_by_id(user_id) if user_id else None
 def _is_node_online(node: Node) -> bool:
     base_info = Node_BaseInfo.objects.filter(node=node).first()
-    return bool(base_info and base_info.online)
+    return is_node_gateway_online(str(node.uuid), persisted_online=bool(base_info and base_info.online))
 def _remaining_timeout(session: dict) -> int:
     return max(1, int(session.get("expires_at", 0) - time.time()))
 def _cache_session(session: dict, client_token: str, node_token: str, ttl: int):
@@ -270,22 +271,6 @@ def _public_session(session: dict, role: str | None = None) -> dict:
     if role:
         data["role"] = role
     return data
-def _send_to_node(message: NodeChannelMessage) -> bool:
-    try:
-        default_node_command_bus.send_channel_message_sync(message)
-        return True
-    except Exception as e:
-        Log.error(f"远程桌面会话下发失败: {e}")
-        return False
-
-
-def _send_to_control(message: NodeChannelMessage) -> bool:
-    try:
-        default_node_command_bus.send_control_message_sync(message)
-        return True
-    except Exception as e:
-        Log.error(f"远程桌面控制端通知失败: {e}")
-        return False
 def create_session(request: HttpRequest, node_uuid: str) -> HttpResponse:
     """
     创建远程桌面短期授权会话。
@@ -343,25 +328,30 @@ def create_session(request: HttpRequest, node_uuid: str) -> HttpResponse:
         "expires_at": now + ttl,
     }
     _cache_session(session, client_token, node_token, ttl)
-    node_payload = {
-        **_public_session(session, role="node"),
-        "token": node_token,
-        "expires_in": ttl,
-    }
-    if not _send_to_node(NodeChannelMessage(
-        node_uuid=str(node.uuid),
-        event_type="remote_desktop_prepare",
-        payload=node_payload,
-        request_id=session_id,
-    )):
+    try:
+        prep = default_node_rpc.lifecycle_control.prepare_remote_desktop(
+            str(node.uuid),
+            session_id=session_id,
+            token=node_token,
+            protocol=protocol,
+            target_host=target_host,
+            target_port=int(target_port),
+            node_relay_url=node_relay_url,
+            verify_url=verify_url,
+            ttl=int(ttl),
+            actor_user_id=user.id if user else None,
+        )
+        if not prep.get("ready", True):
+            _delete_session(session)
+            return api_fail(message=str(prep.get("msg") or i18n_text(MSG_REMOTE_DESKTOP_DISPATCH_FAILED, fallback="远程桌面会话下发失败")))
+    except GatewayRpcError as exc:
+        Log.error(f"远程桌面会话 gRPC 下发失败: {exc}")
         _delete_session(session)
         return api_fail(message=i18n_text(MSG_REMOTE_DESKTOP_DISPATCH_FAILED, fallback="远程桌面会话下发失败"))
-    _send_to_control(NodeChannelMessage(
-        node_uuid=str(node.uuid),
-        event_type="remote_desktop_session_created",
-        payload=_public_session(session),
-        request_id=session_id,
-    ))
+    except Exception as exc:
+        Log.error(f"远程桌面会话下发异常: {exc}")
+        _delete_session(session)
+        return api_fail(message=i18n_text(MSG_REMOTE_DESKTOP_DISPATCH_FAILED, fallback="远程桌面会话下发失败"))
     default_audit_publisher.write_audit(
         user.id if user else get_user_id_from_request(request),
         "创建远程桌面会话",
@@ -481,25 +471,14 @@ def close_session(request: HttpRequest, node_uuid: str, session_id: str) -> Http
     if not session or session.get("node_uuid") != str(node.uuid):
         return api_fail(message=i18n_text(MSG_REMOTE_DESKTOP_EXPIRED, fallback="远程桌面会话不存在或已过期"))
     _delete_session(session)
-    _send_to_node(NodeChannelMessage(
-        node_uuid=str(node.uuid),
-        event_type="remote_desktop_close",
-        payload={
-            "session_id": session_id,
-            "protocol": session.get("protocol"),
-            "reason": "user_close",
-        },
-        request_id=session_id,
-    ))
-    _send_to_control(NodeChannelMessage(
-        node_uuid=str(node.uuid),
-        event_type="remote_desktop_closed",
-        payload={
-            "session_id": session_id,
-            "reason": "user_close",
-        },
-        request_id=session_id,
-    ))
+    try:
+        default_node_rpc.lifecycle_control.close_remote_desktop(
+            str(node.uuid),
+            session_id=session_id,
+            actor_user_id=get_user_id_from_request(request),
+        )
+    except Exception as exc:
+        Log.warning(f"关闭节点远程桌面会话 RPC 失败 node={node.uuid} session={session_id}: {exc}")
     default_audit_publisher.write_audit(
         get_user_id_from_request(request),
         "关闭远程桌面会话",

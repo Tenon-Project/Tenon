@@ -1,10 +1,4 @@
-"""SingleNodeCommandPort 单元测试。
-
-验证：
-- ``execute_on_node`` 通过 NodeCommandBus 派发并返回 ``CommandHandle`` (request_id)
-- ``stream_command_output`` 通过 Redis Stream 逐 chunk yield，直到 ``_done`` 哨兵
-- ``get_command_handle`` 在节点完成后返回带 ``exit_code`` 的 ``CommandResult``
-"""
+"""SingleNodeCommandPort 单元测试（经 TaskQueue -> ExecShellSingle RPC + Redis Stream）。"""
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +6,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from django.test import override_settings
 
 from src.apps.plugin.core.port_adapters import (
     CommandPortAdapter,
@@ -25,39 +20,38 @@ from src.apps.plugin.ports.command import (
     CommandOutputChunk,
     CommandResult,
 )
+from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
 
-class _FakeBus:
-    sent: list[Any] = []
-
-    def send_channel_message_sync(self, message):
-        type(self).sent.append(message)
-
-    async def send(self, command):
-        type(self).sent.append(command)
+class _FakeTaskQueue:
+    enqueued: list[tuple[str, str, dict[str, Any]]] = []
 
     @classmethod
-    def reset(cls):
-        cls.sent = []
+    def enqueue(cls, queue: str, task_type: str, payload: dict[str, Any], **_kwargs) -> str:
+        cls.enqueued.append((queue, task_type, dict(payload)))
+        return "task-1"
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.enqueued = []
+
+
+@pytest.fixture(autouse=True)
+def _locmem_cache():
+    with override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}):
+        yield
 
 
 @pytest.fixture
-def fake_bus():
-    _FakeBus.reset()
-    instance = _FakeBus()
-    with patch("src.apps.plugin.core.port_adapters.default_node_command_bus", instance, create=True):
-        with patch("src.apps.core.realtime.node_command_bus.default_node_command_bus", instance):
-            yield _FakeBus
+def fake_queue():
+    _FakeTaskQueue.reset()
+    with patch("src.apps.workers.task_queue.TaskQueue.enqueue", _FakeTaskQueue.enqueue):
+        yield _FakeTaskQueue
 
 
 @pytest.fixture
 def actor_superuser():
     return ActorContext(user_id=1, is_superuser=True)
-
-
-@pytest.fixture
-def actor_regular():
-    return ActorContext(user_id=42, is_superuser=False, allowed_nodes=("node-allowed-uuid",))
 
 
 @pytest.fixture
@@ -67,7 +61,6 @@ def adapter():
 
 @pytest.fixture(autouse=True)
 def _patch_node_access():
-    """Bypass DB-backed Node lookup so unit tests don't need the ORM."""
     def _ok(self, actor_context, node_uuid, **_kwargs):
         if actor_context.is_superuser:
             return
@@ -86,7 +79,7 @@ def _mute_audit():
         yield
 
 
-def test_execute_returns_handle_with_request_id(adapter, fake_bus, actor_superuser):
+def test_execute_returns_handle_with_request_id(adapter, fake_queue, actor_superuser):
     handle = adapter.execute_on_node(
         actor_superuser,
         "node-uuid-a",
@@ -98,28 +91,23 @@ def test_execute_returns_handle_with_request_id(adapter, fake_bus, actor_superus
     assert isinstance(handle, CommandHandle)
     assert handle.node_uuid == "node-uuid-a"
     assert len(handle.handle_id) > 0
-    assert len(fake_bus.sent) == 1
+    assert len(fake_queue.enqueued) == 1
 
-    sent = fake_bus.sent[0]
-    assert sent.action == "node:exec_shell_single"
-    assert sent.node_uuid == "node-uuid-a"
-    assert sent.request_id == handle.handle_id
-    assert sent.payload["shell"] == "echo hi"
-    assert sent.payload["request_id"] == handle.handle_id
-    assert sent.payload["timeout_seconds"] == 10
-    assert sent.payload["max_output_lines"] == CommandPortAdapter.MAX_OUTPUT_LINES
-    # The signing policy is enforced by the action registry; verify the action
-    # is registered as SIGNED so the consumer will sign on send.
-    from src.apps.node_manager.protocol import get_action, SecurityLevel
-    spec = get_action("node:exec_shell_single")
-    assert spec is not None and spec.security == SecurityLevel.SIGNED
+    queue, task_type, payload = fake_queue.enqueued[0]
+    assert queue == "default"
+    assert task_type == "node_manager.exec_shell_single"
+    assert payload["node_uuid"] == "node-uuid-a"
+    assert payload["request_id"] == handle.handle_id
+    assert payload["shell"] == "echo hi"
+    assert payload["timeout_seconds"] == 10
+    assert payload["max_output_lines"] == CommandPortAdapter.MAX_OUTPUT_LINES
+    assert METHOD_POLICIES["/tenon.node.v1.CommandExecutionService/ExecShellSingle"].critical is True
 
 
 @pytest.mark.asyncio
-async def test_stream_yields_chunks_then_terminal_event(adapter, fake_bus, actor_superuser):
+async def test_stream_yields_chunks_then_terminal_event(adapter, fake_queue, actor_superuser):
     handle = adapter.execute_on_node(actor_superuser, "node-uuid-b", "ls", timeout_seconds=5)
 
-    # In-memory fake of the Redis Stream client surface used by the adapter.
     stream_store: dict[str, list[tuple[str, dict]]] = {}
     counter = [0]
 
@@ -166,7 +154,7 @@ async def test_stream_yields_chunks_then_terminal_event(adapter, fake_bus, actor
     assert collected[2].stream == "_done"
 
 
-def test_read_command_output_collects_until_done(adapter, fake_bus, actor_superuser):
+def test_read_command_output_collects_until_done(adapter, fake_queue, actor_superuser):
     handle = adapter.execute_on_node(actor_superuser, "node-uuid-b", "ls", timeout_seconds=5)
 
     stream_store: dict[str, list[tuple[str, dict]]] = {}
@@ -209,7 +197,7 @@ def test_read_command_output_collects_until_done(adapter, fake_bus, actor_superu
     assert result["chunks"][1]["text"] == "world\n"
 
 
-def test_get_handle_returns_completed_after_node_response(adapter, fake_bus, actor_superuser):
+def test_get_handle_returns_completed_after_node_response(adapter, fake_queue, actor_superuser):
     handle = adapter.execute_on_node(actor_superuser, "node-uuid-c", "true", timeout_seconds=5)
 
     pending = adapter.get_command_handle(handle.handle_id)
@@ -228,15 +216,15 @@ def test_get_handle_returns_completed_after_node_response(adapter, fake_bus, act
     assert final.truncated is False
 
 
-def test_invalid_timeout_rejected(adapter, fake_bus, actor_superuser):
+def test_invalid_timeout_rejected(adapter, fake_queue, actor_superuser):
     with pytest.raises(ValueError, match="timeout_seconds"):
         adapter.execute_on_node(actor_superuser, "node-x", "ls", timeout_seconds=0)
     with pytest.raises(ValueError, match="timeout_seconds"):
         adapter.execute_on_node(actor_superuser, "node-x", "ls", timeout_seconds=99999)
-    assert fake_bus.sent == []
+    assert fake_queue.enqueued == []
 
 
-def test_empty_shell_rejected(adapter, fake_bus, actor_superuser):
+def test_empty_shell_rejected(adapter, fake_queue, actor_superuser):
     with pytest.raises(ValueError, match="shell"):
         adapter.execute_on_node(actor_superuser, "node-x", "   ", timeout_seconds=5)
 
@@ -258,7 +246,7 @@ def test_node_command_support_requires_capability_and_safe_flag():
     )) is False
 
 
-def test_execute_rejects_node_without_command_support(adapter, fake_bus, actor_superuser):
+def test_execute_rejects_node_without_command_support(adapter, fake_queue, actor_superuser):
     with patch.object(
         CommandPortAdapter,
         "_check_node_command_support",
@@ -266,7 +254,7 @@ def test_execute_rejects_node_without_command_support(adapter, fake_bus, actor_s
     ):
         with pytest.raises(PermissionError, match="通用单节点命令能力"):
             adapter.execute_on_node(actor_superuser, "node-x", "ls", timeout_seconds=5)
-    assert fake_bus.sent == []
+    assert fake_queue.enqueued == []
 
 
 def test_get_handle_returns_none_for_unknown(adapter):

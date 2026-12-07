@@ -1,0 +1,146 @@
+syntax = "proto3";
+
+package tenon.gateway.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/gateway/v1;gatewayv1";
+
+// NodeTelemetryService 承载节点向网关的流式遥测上报，完整覆盖 7 张 TDengine 超级表
+// （st_node_usage, st_node_cpu_core, st_node_network, st_node_accelerator,
+//  st_node_accelerator_process, st_node_disk_health, st_plugin_metric）及 per_proc_gpu_batch。
+service NodeTelemetryService {
+  rpc PushTelemetry(stream TelemetryBatch) returns (TelemetryAck) {
+    option (tenon.options.v1.security) = {
+      critical: false
+      permission_code: "internal.node"
+      safe_flag: ""
+      default_timeout_ms: 10000
+      audit_category: "node.telemetry"
+    };
+  }
+}
+
+// st_node_usage + 分区快照（node:upload_running_data）
+message NodeUsageSample {
+  int64 ts_ms = 1;
+  double cpu_usage = 2;
+  uint64 memory_total = 3;
+  uint64 memory_used = 4;
+  uint64 swap_total = 5;
+  uint64 swap_used = 6;
+  uint64 disk_io_read = 7;
+  uint64 disk_io_write = 8;
+  double loadavg_1m = 9;
+  double loadavg_5m = 10;
+  double loadavg_15m = 11;
+  repeated tenon.common.v1.DiskPartition disk_partitions = 12;
+}
+
+// st_node_cpu_core
+message CpuCoreSample {
+  int64 ts_ms = 1;
+  int32 core_index = 2;
+  double usage = 3;
+}
+
+// st_node_network
+message NetworkSample {
+  int64 ts_ms = 1;
+  string port_name = 2;
+  uint64 bytes_sent = 3;
+  uint64 bytes_recv = 4;
+}
+
+// st_node_accelerator
+message AcceleratorSample {
+  int64 ts_ms = 1;
+  string accelerator_id = 2;
+  string accelerator_type = 3;
+  string vendor = 4;
+  string name = 5;
+  int32 device_index = 6;
+  double usage = 7;
+  uint64 memory_total = 8;
+  uint64 memory_used = 9;
+  double memory_usage = 10;
+  double temperature = 11;
+  double power = 12;
+  string source = 13;
+  bool has_usage = 14;
+  bool has_memory_total = 15;
+  bool has_memory_used = 16;
+  bool has_memory_usage = 17;
+  bool has_temperature = 18;
+  bool has_power = 19;
+}
+
+// st_node_accelerator_process（对应 panel:per_proc_gpu_batch）
+message AcceleratorProcessSample {
+  int64 ts_ms = 1;
+  string accelerator_id = 2;
+  int32 pid = 3;
+  string container_id = 4;
+  int64 process_start_time_ns = 5;
+  uint64 gpu_mem_used_bytes = 6;
+  double sm_util_pct = 7;
+  double enc_util_pct = 8;
+  double dec_util_pct = 9;
+  string job_id_hint = 10;
+  bool has_gpu_mem_used_bytes = 11;
+  bool has_sm_util_pct = 12;
+  bool has_enc_util_pct = 13;
+  bool has_dec_util_pct = 14;
+}
+
+// st_node_disk_health
+message DiskHealthSample {
+  int64 ts_ms = 1;
+  string device_fingerprint = 2;
+  int32 temperature_c = 3;
+  int32 wear_level_percent = 4;
+  int64 power_on_hours = 5;
+  int64 reallocated_sectors = 6;
+  int32 status_code = 7;
+  bool has_temperature_c = 8;
+  bool has_wear_level_percent = 9;
+  bool has_power_on_hours = 10;
+  bool has_reallocated_sectors = 11;
+  bool has_status_code = 12;
+}
+
+// st_plugin_metric / st_plugin_metric_samples
+message PluginMetricSample {
+  int64 ts_ms = 1;
+  string plugin_id = 2;
+  string project_id = 3;
+  string stream = 4;
+  string entity_id = 5;
+  string metric_name = 6;
+  int64 sequence = 7;
+  double numeric_value = 8;
+  string source = 9;
+  int32 partition = 10;
+  string sample_key = 11;
+}
+
+message TelemetryBatch {
+  string node_uuid = 1;
+  uint64 batch_seq = 2;
+  int64 sent_at_ms = 3;
+  repeated NodeUsageSample node_usages = 4;
+  repeated CpuCoreSample cpu_cores = 5;
+  repeated NetworkSample networks = 6;
+  repeated AcceleratorSample accelerators = 7;
+  repeated AcceleratorProcessSample accelerator_processes = 8;
+  repeated DiskHealthSample disk_healths = 9;
+  repeated PluginMetricSample plugin_metrics = 10;
+}
+
+message TelemetryAck {
+  bool ok = 1;
+  uint64 last_accepted_seq = 2;
+  uint64 accepted_samples = 3;
+  string message = 4;
+}

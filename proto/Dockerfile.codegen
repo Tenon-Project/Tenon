@@ -1,0 +1,29 @@
+# Tenon Protobuf & gRPC 三端代码生成镜像
+FROM python:3.11.14-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GOPATH=/go \
+    PATH=/usr/local/go/bin:/go/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      protobuf-compiler \
+      libprotobuf-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# 安装 Go 1.23+（与 protoc-gen-go / protoc-gen-go-grpc 兼容）
+ARG GO_VERSION=1.24.2
+RUN ARCH=$(dpkg --print-architecture) && \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" | tar -C /usr/local -xzf -
+
+RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11 && \
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+
+RUN pip install --no-cache-dir \
+      "grpcio-tools>=1.70.0" \
+      "protobuf>=5.29.0" \
+      "grpclib>=0.4.7"
+
+WORKDIR /workspace

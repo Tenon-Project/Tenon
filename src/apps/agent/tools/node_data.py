@@ -213,9 +213,7 @@ def get_node_detail(user, node_uuid: str) -> dict[str, object]:
     PermissionError
         节点不在当前用户可见范围内时抛出。
     """
-    from django.core.cache import cache
-
-    from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+    from src.apps.node_manager.utils.node_cache import get_node_usage
 
     node = (
         visible_nodes(user)
@@ -229,7 +227,7 @@ def get_node_detail(user, node_uuid: str) -> dict[str, object]:
         raise PermissionError("节点不存在或不在当前用户范围内")
 
     base_info = _base_info(node)
-    raw_usage = cache.get(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}")
+    raw_usage = get_node_usage(str(node.uuid))
     usage = raw_usage if isinstance(raw_usage, dict) else {}
 
     def percentage(name: str) -> float:

@@ -10,7 +10,7 @@ from src.util.async_utils import run_async
 from src.util.datetime_utils import datetime_to_iso8601
 from src.util.permissions import PERM_CLUSTER_TASK, PERM_VIEW_ALL_NODE
 from src.util.requestUtils import get_user_id_from_request
-from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+from src.apps.node_manager.utils.node_cache import get_node_usage
 
 
 def _run_async(coro):
@@ -163,7 +163,7 @@ def node_performance_provider(request, config, source):
     nodes = _visible_nodes(user).filter(node_baseinfo__online=True).select_related('node_baseinfo')[:10]
     items = []
     for node in nodes:
-        usage = cache.get(f'{CACHE_KEY_NODE_USAGE}_{node.uuid}', {})
+        usage = get_node_usage(str(node.uuid)) or {}
         items.append({
             'name': node.name,
             'uuid': str(node.uuid),

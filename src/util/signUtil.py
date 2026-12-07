@@ -12,8 +12,7 @@ from src.util.logger import Log
 ALLOWED_TIME_DRIFT = 300  # 5分钟时间容差
 NONCE_CACHE_PREFIX = CACHE_KEY_HMAC_NONCE
 
-# 向后兼容：保留 CRITICAL_ACTIONS，但内部使用 ActionSpec
-# 新代码应使用 apps.node_manager.protocol.needs_signature()
+# 节点控制与 gRPC 关键 RPC 签名动作清单（gRPC 侧参见 src.gen.tenon_proto.method_policy）
 CRITICAL_ACTIONS = {
     "execute:run_shell",
     "download_file:add_tasks",
@@ -166,18 +165,7 @@ def verify_signature(token: str, action: str, payload: dict, sign_data: dict, no
 
 
 def needs_signature(action: str) -> bool:
-    """检查该动作是否需要签名验证（优先使用 ActionSpec，fallback 到 CRITICAL_ACTIONS）"""
-    # 优先使用 ActionSpec 注册表
-    try:
-        from src.apps.node_manager.protocol import needs_signature as _protocol_needs_signature
-        result = _protocol_needs_signature(action)
-        # ActionSpec 中注册了的动作直接返回结果
-        from src.apps.node_manager.protocol import get_action
-        if get_action(action) is not None:
-            return result
-    except Exception as exc:
-        Log.warning(f"读取节点协议签名注册表失败，回退到关键 action 列表: {exc}")
-    # fallback: 使用旧 CRITICAL_ACTIONS + plugin 判断
+    """检查该动作是否需要签名验证。"""
     if action in CRITICAL_ACTIONS:
         return True
     if action and action.startswith('plugin:'):

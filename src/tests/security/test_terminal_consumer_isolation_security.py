@@ -1,88 +1,63 @@
+"""终端 WS 票据隔离、Pivot 权限与 SSRF 防护安全测试（替代旧 Channels terminal_control 测试）。"""
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import uuid
+from unittest.mock import patch
 
-from channels.layers import get_channel_layer
-from channels.routing import URLRouter
-from channels.testing import WebsocketCommunicator
-from django.test import TransactionTestCase, override_settings
-from django.urls import path
+from django.test import override_settings
 
-from src.apps.node_manager.control.terminal_consumer import terminal_control
-from src.apps.node_manager.models import Node, Node_BaseInfo
-from src.apps.user_manager.models import User
-from src.tests.security.fixtures import make_user_super_admin
+from src.apps.node_manager.models import Node_BaseInfo
+from src.tests.base import BaseTestCase
+from src.util.jwtUtils import generate_access_token
 
 
 @override_settings(
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
-    CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
 )
-class TerminalConsumerIsolationSecurityTests(TransactionTestCase):
-    reset_sequences = True
+class TerminalConsumerIsolationSecurityTests(BaseTestCase):
+    def test_terminal_ticket_requires_terminal_permission_separate_from_live(self) -> None:
+        role = self.create_role("live-only-role-sec", permissions=["node.view", "node.view_all"])
+        user = self.create_user("live-only-user-sec", role=role)
+        node = self.create_node("terminal-sec-node")
+        Node_BaseInfo.objects.create(node=node, online=True, hostname="terminal-sec-node", system="Linux")
 
-    def setUp(self):
-        self.user = User.objects.create(
-            userName="terminal-security-admin",
-            realName="Terminal Security Admin",
-            email="terminal-security-admin@example.com",
-            password=hashlib.md5(b"Admin@123456").hexdigest(),
-            passwordSalt="terminal-security-salt",
-            disable=False,
-            isNewUser=False,
-        )
-        make_user_super_admin(self.user)
-        self.node = Node.objects.create(
-            uuid=uuid.uuid4(),
-            name="terminal-isolation-node",
-            token_hash="terminal-isolation-token-hash",
-            token_salt="terminal-isolation-token-salt",
-            creator=self.user,
-        )
-        Node_BaseInfo.objects.create(
-            node=self.node,
-            online=True,
-            hostname="terminal-isolation-node",
-            system="Linux",
-        )
-
-    def _application(self, consumer_class):
-        router = URLRouter([
-            path("ws/node/terminal/<str:node_uuid>/", consumer_class.as_asgi()),
-        ])
-
-        async def authenticated_application(scope, receive, send):
-            authenticated_scope = dict(scope)
-            authenticated_scope["user_id"] = self.user.id
-            await router(authenticated_scope, receive, send)
-
-        return authenticated_application
-
-    def test_unknown_cross_consumer_event_fails_closed(self):
-        class RecordingTerminalControl(terminal_control):
-            connected_channel: str | None = None
-
-            async def connect(self):
-                await super().connect()
-                type(self).connected_channel = self.channel_name
-
-        async def scenario():
-            communicator = WebsocketCommunicator(
-                self._application(RecordingTerminalControl),
-                f"/ws/node/terminal/{self.node.uuid}/",
+        self.auth_client(generate_access_token(user.id, user.userName))
+        stored: dict[str, dict[str, object]] = {}
+        with patch(
+            "src.apps.node_manager.api.ws_ticket._store_ws_ticket",
+            side_effect=lambda ticket, payload: stored.__setitem__(ticket, payload),
+        ):
+            live_resp = self.client.post(f"/api/nodes/{node.uuid}/ws-ticket", {"kind": "live"}, format="json")
+            term_resp = self.client.post(
+                f"/api/nodes/{node.uuid}/ws-ticket",
+                {"kind": "terminal", "host": "127.0.0.1", "port": 22, "username": "root"},
+                format="json",
             )
-            connected, _ = await communicator.connect(timeout=3)
-            self.assertTrue(connected)
-            await communicator.receive_json_from(timeout=3)
 
-            await get_channel_layer().send(
-                RecordingTerminalControl.connected_channel,
-                {"type": "unexpected_control_event", "secret": "must-not-be-forwarded"},
-            )
-            close_event = await communicator.receive_output(timeout=3)
-            self.assertEqual(close_event, {"type": "websocket.close", "code": 3002})
-            await communicator.wait(timeout=3)
+        self.assertEqual(live_resp.status_code, 200)
+        self.assertEqual(term_resp.status_code, 403)
+        ticket = live_resp.json()["data"]["ticket"]
+        self.assertNotIn("terminal", stored[ticket])
+        self.assertNotIn("node_sign_key", stored[ticket])
 
-        asyncio.run(scenario())
+    def test_pivot_requires_permission_and_blocks_ssrf_targets(self) -> None:
+        no_pivot_role = self.create_role("term-no-pivot-sec", permissions=["node.view", "node.view_all", "node.terminal.connect"])
+        no_pivot_user = self.create_user("term-no-pivot-user-sec", role=no_pivot_role)
+        node = self.create_node("terminal-pivot-node")
+        Node_BaseInfo.objects.create(node=node, online=True, hostname="terminal-pivot-node", system="Linux")
+
+        self.auth_client(generate_access_token(no_pivot_user.id, no_pivot_user.userName))
+        denied_pivot = self.client.post(
+            f"/api/nodes/{node.uuid}/ws-ticket",
+            {"kind": "terminal", "host": "93.184.216.34", "port": 22, "username": "ops", "encrypted_password": "pw"},
+            format="json",
+        )
+        self.assertEqual(denied_pivot.status_code, 403)
+
+        self.auth_client()
+        blocked_ssrf = self.client.post(
+            f"/api/nodes/{node.uuid}/ws-ticket",
+            {"kind": "terminal", "host": "169.254.169.254", "port": 22, "username": "ops", "encrypted_password": "pw"},
+            format="json",
+        )
+        self.assertEqual(blocked_ssrf.status_code, 403)
+        self.assertEqual(blocked_ssrf.json()["code"], "SSRF_BLOCKED")

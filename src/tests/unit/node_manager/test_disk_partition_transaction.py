@@ -45,10 +45,12 @@ class DiskPartitionTransactionTests(TransactionTestCase):
         self.assertFalse(Node_DiskPartition.objects.filter(node=self.node, device='/dev/new').exists())
 
     def test_refresh_service_commits_base_info_and_partitions_together(self):
-        consumer = type('Consumer', (), {
-            '_node_client__node': self.node,
-            '_node_client__node_base_info': self.base_info,
-        })()
+        from types import SimpleNamespace
+
+        consumer = SimpleNamespace(
+            _node_client__node=self.node,
+            _node_client__node_base_info=self.base_info,
+        )
 
         asyncio.run(TelemetryIngestService(consumer, str(self.node.pk)).handle_refresh_info({
             'system': 'Linux',

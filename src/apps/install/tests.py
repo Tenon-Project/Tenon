@@ -5,7 +5,7 @@ from dataclasses import is_dataclass
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 from django.conf import settings
-from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from src.tests.base import BaseTestCase
 from src.apps.setting.models import Settings
 from src.apps.permission_manager.models import (
@@ -32,6 +32,7 @@ from src.apps.install.api.config_manager import (
     read_config,
     write_config,
     ENCRYPTED_VALUE_MARKER,
+    ENCRYPTED_VALUE_VERSION,
 )
 from src.apps.install.api.install_state import INSTALLING_MARKER, begin_installation_attempt, is_system_installed
 from src.apps.install.api.runtime_config import build_config_to_save
@@ -1551,6 +1552,34 @@ class SystemSyncStateTests(TransactionTestCase):
         for plugin in Plugin.objects.filter(name__in={'2fa-totp', 'captcha-traditional'}):
             self.assertEqual(plugin.status, 'enabled', plugin.name)
 
+    def test_gateway_terminal_records_dir_is_chowned_for_gateway_uid(self):
+        """共享卷上的终端记录目录必须归属网关 UID，否则非 root 网关无法写回放文件。"""
+        import tempfile
+        from src.apps.install.services import system_sync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            records_dir = Path(tmp) / "terminal_session_record"
+            records_dir.mkdir()
+            calls = []
+            with (
+                patch.object(system_sync.os, "geteuid", return_value=0),
+                patch.object(
+                    system_sync.os,
+                    "chown",
+                    side_effect=lambda path, uid, gid: calls.append(("chown", path, uid, gid)),
+                ),
+                patch.object(
+                    system_sync.os,
+                    "chmod",
+                    side_effect=lambda path, mode: calls.append(("chmod", path, mode)),
+                ),
+                override_settings(DATA_DIR=tmp),
+            ):
+                system_sync._align_gateway_terminal_records_dir()
+
+        self.assertIn(("chown", records_dir, 65532, 65532), calls)
+        self.assertIn(("chmod", records_dir, 0o750), calls)
+
     def test_sync_purges_retired_setting_rows(self):
         """启动同步必须清掉已退役配置项的存量行，且重复执行幂等。"""
         Settings.objects.update_or_create(
@@ -1651,7 +1680,7 @@ class InstallRuntimeConfigDataclassTests(InstallConfigFileIsolationMixin, Simple
         self.assertEqual(payload['database']['type'], 'postgresql')
         self.assertEqual(payload['database']['host'], 'db.example.test')
         self.assertIsInstance(payload['database']['password'], dict)
-        self.assertEqual(payload['database']['password'][ENCRYPTED_VALUE_MARKER], 'fernet:v1')
+        self.assertEqual(payload['database']['password'][ENCRYPTED_VALUE_MARKER], ENCRYPTED_VALUE_VERSION)
         self.assertIsInstance(payload['database']['url'], dict)
         raw_database_payload = json.dumps(payload['database'], ensure_ascii=False)
         self.assertNotIn('"password": "secret"', raw_database_payload)

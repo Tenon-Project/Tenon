@@ -245,14 +245,14 @@ class TestValidTokenAccepts:
             "username": "ticket-user",
             "is_node": False,
             "purpose": "general",
-            "path": "/ws/node/node_control/node-1/",
+            "path": "/ws/screen/",
             "issued_at": time.time() - age,
         }
         scope = _make_scope(
             query_string=b"ws_ticket=valid-ticket",
             client=["127.0.0.1", 0],
         )
-        scope["path"] = "/ws/node/node_control/node-1/"
+        scope["path"] = "/ws/screen/"
         scope["headers"] = [(b"user-agent", b"test-agent")]
 
         inner = AsyncMock()
@@ -286,7 +286,7 @@ class TestValidTokenAccepts:
             query_string=b"ws_ticket=wrong-path-ticket",
             client=["127.0.0.1", 0],
         )
-        scope["path"] = "/ws/node/node_control/node-1/"
+        scope["path"] = "/ws/screen/"
         inner = AsyncMock()
         sent_messages = []
 

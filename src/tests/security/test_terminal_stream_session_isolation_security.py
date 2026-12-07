@@ -1,49 +1,68 @@
+"""终端网关事件处理器会话与节点隔离安全测试。"""
 from __future__ import annotations
 
-import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import override_settings
 
-from src.apps.node_manager.node_client import terminal
-from src.apps.node_manager.services.terminal_bridge import TerminalBridge
+from src.apps.audit.models import Audit
+from src.apps.node_manager.models import Node_Event, Node_TerminalRecord
+from src.apps.node_manager.workers.gateway_terminal_handlers import (
+    handle_terminal_command_blocked,
+    handle_terminal_session_closed,
+    handle_terminal_session_created,
+)
+from src.tests.base import BaseTestCase
 
 
-class TerminalStreamSessionIsolationSecurityTests(SimpleTestCase):
-    def test_terminal_stream_cannot_emit_output_for_another_session(self):
-        control = SimpleNamespace(
-            channel_name="node-control",
-            _node_client__init_tty_queue={},
-            _node_client__tty_uuid={},
-            _node_client__terminal_record_fd={},
-        )
-        bridge = TerminalBridge(control, "node-a")
-        bridge.bind_consumer_state(control)
-        control._node_client__tty_uuid.update({
-            "browser-a": "session-a",
-            "browser-b": "session-b",
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class TerminalStreamSessionIsolationSecurityTests(BaseTestCase):
+    def test_session_created_ignores_unknown_node_or_missing_identity(self) -> None:
+        handle_terminal_session_created("00000000-0000-0000-0000-000000000000", {
+            "session_id": "sess-orphan",
+            "user_id": self.admin_user.id,
         })
+        handle_terminal_session_created("00000000-0000-0000-0000-000000000000", {
+            "session_id": "sess-no-user",
+        })
+        self.assertEqual(Node_TerminalRecord.objects.filter(session_id__startswith="sess-").count(), 0)
 
-        stream_a = SimpleNamespace(
-            _node_client__session=SimpleNamespace(terminal=bridge),
-            _node_client__node_uuid="node-a",
-            _node_client__init_tty_queue={},
-            _node_client__tty_uuid={},
-            _node_client__terminal_record_fd={},
-            scope={"url_route": {"kwargs": {"session_id": "session-a"}}},
-        )
-        bridge.bind_consumer_state(stream_a)
+    def test_terminal_events_remain_scoped_to_their_own_node_and_session(self) -> None:
+        node_a = self.create_node("term-scope-a")
+        node_b = self.create_node("term-scope-b")
 
-        send_channel_event = AsyncMock()
-        with patch.object(
-            terminal.default_node_command_bus,
-            "send_channel_event",
-            new=send_channel_event,
+        with (
+            patch("src.apps.node_manager.workers.gateway_terminal_handlers._publish_plugin_event"),
+            self.captureOnCommitCallbacks(execute=True),
         ):
-            asyncio.run(terminal.handle_terminal_output(stream_a, {
-                "uuid": "session-b",
-                "output": "cross-session-secret",
-            }))
+            handle_terminal_session_created(str(node_a.uuid), {
+                "session_id": "sess-a",
+                "user_id": self.admin_user.id,
+                "client_ip": "10.1.2.3:50000",
+            })
+            handle_terminal_command_blocked(str(node_a.uuid), {
+                "session_id": "sess-a",
+                "user_id": self.admin_user.id,
+                "pattern": "rm -rf /",
+                "username": "admin",
+            })
+            handle_terminal_session_closed(str(node_a.uuid), {
+                "session_id": "sess-a",
+                "user_id": self.admin_user.id,
+                "cast_path": "/tmp/a.cast",
+                "duration_seconds": 12,
+                "reason": "client_closed",
+            })
 
-        send_channel_event.assert_not_awaited()
+        self.assertEqual(Node_TerminalRecord.objects.filter(node=node_a, session_id="sess-a").count(), 1)
+        self.assertEqual(Node_TerminalRecord.objects.filter(node=node_b).count(), 0)
+        self.assertEqual(Node_Event.objects.filter(node=node_a, type="终端高危命令拦截").count(), 1)
+        self.assertEqual(Node_Event.objects.filter(node=node_b).count(), 0)
+        blocked_audit = Audit.objects.filter(action_id="node_manager.terminal_command_blocked").first()
+        closed_audit = Audit.objects.filter(action_id="node_manager.terminal_session_closed").first()
+        self.assertIsNotNone(blocked_audit)
+        self.assertIsNotNone(closed_audit)
+        self.assertIn("sess-a", closed_audit.content)
+        self.assertEqual(str(closed_audit.node_snapshot.get("uuid")), str(node_a.uuid))

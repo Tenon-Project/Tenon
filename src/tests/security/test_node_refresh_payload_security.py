@@ -1,4 +1,4 @@
-from src.apps.node_manager.protocol.schemas import parse_node_refresh_info_payload
+from src.apps.node_manager.services.telemetry_schemas import parse_node_refresh_info_payload
 
 
 def _valid_payload() -> dict:

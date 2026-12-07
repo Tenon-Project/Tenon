@@ -5,18 +5,17 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
-from asgiref.sync import async_to_sync
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.group.group_task.models import Group_Task_Audit
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeSystemOperation
+from src.apps.node_manager.rpc import default_system_operation_rpc
 from src.apps.node_manager.services.system_operation_hooks import (
     SystemOperationHookError,
     SystemOperationHookService,
 )
+from src.util.logger import Log
 
 
 SYSTEM_OPERATION_ACTION = "node:system_operation"
@@ -413,11 +412,7 @@ class NodeSystemOperationService:
         operation = NodeSystemOperation.objects.select_related("node").filter(operation_id=operation_id).first()
         if operation is None:
             return
-        async_to_sync(default_node_command_bus.send_control_message)(NodeChannelMessage(
-            node_uuid=str(operation.node_id),
-            event_type="system_operation_status",
-            payload=operation_to_dict(operation),
-        ))
+        Log.debug(f"[SystemOperation] 操作状态更新 op={operation_id} status={operation.status}")
 
     @staticmethod
     def _audit_terminal_result(operation_id: str) -> None:
@@ -461,13 +456,14 @@ class NodeSystemOperationService:
             operation_kind = operation.operation
 
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type="send.message",
-                action=SYSTEM_OPERATION_ACTION,
-                payload={"request_id": request_id, "operation": operation_kind},
-                payload_key="payload",
-            ))
+            resp = default_system_operation_rpc.execute_power_operation(
+                node_uuid,
+                request_id=request_id,
+                operation=operation_kind,
+                actor_user_id=operation.requested_by_id,
+            )
+            if not getattr(resp, "accepted", True):
+                raise RuntimeError(str(getattr(resp, "error", "") or "节点拒绝系统操作"))
         except Exception:
             NodeSystemOperation.objects.filter(
                 operation_id=operation_id, status=NodeSystemOperation.Status.SENT,

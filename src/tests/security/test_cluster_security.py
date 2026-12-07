@@ -344,25 +344,38 @@ class DispatcherPendingOrderTest(SimpleTestCase):
         """pending 必须先于 WS 下发创建，避免快速回包丢失。"""
         from src.apps.group.commandExecution.services import dispatcher as dispatcher_module
         from src.apps.group.commandExecution.services.dispatcher import CommandDispatcher
+        from src.gen.tenon_proto.tenon.node.v1 import command_pb2
 
         order = []
 
-        class FakePendingStore:
-            def create_future(self, request_id):
-                order.append('future')
-                return asyncio.get_running_loop().create_future()
+        class FakeGroupManager:
+            def __init__(self, _node_uuid):
+                pass
 
-            async def wait(self, request_id, future, timeout):
-                order.append('wait')
-                return {'status_code': 0, 'duration_ms': 7}
+            async def start(self, _data):
+                order.append('start')
 
-        class FakeBus:
-            async def send_channel_message(self, message):
-                order.append('send')
-                self.message = message
-                return SimpleNamespace(status='sent', message='')
+            async def runtime(self, _data):
+                order.append('runtime')
 
-        fake_bus = FakeBus()
+            async def stdout_chunk(self, _data):
+                order.append('chunk')
+
+            async def stop(self, _data):
+                order.append('stop')
+
+        async def fake_stream(node_uuid, **kwargs):
+            order.append('rpc')
+            yield SimpleNamespace(
+                grpc_code=0,
+                error_message='',
+                message=command_pb2.RunShellOutputFrame(
+                    event_kind='completed',
+                    code=0,
+                    has_code=True,
+                ),
+            )
+
         task = SimpleNamespace(uuid=uuid.uuid4(), shell='echo ok', base_path='', strategy={})
         node = SimpleNamespace(uuid=uuid.uuid4(), name='n1', capabilities=['execute:run_shell'])
         selection = SimpleNamespace(nodes=(node,))
@@ -371,39 +384,39 @@ class DispatcherPendingOrderTest(SimpleTestCase):
             cmd = CommandDispatcher(task, selection)
             return await cmd._execute_single_inner(node)
 
-        with patch.object(dispatcher_module, 'pending_result_store', FakePendingStore()), \
-                patch.object(dispatcher_module, 'default_node_command_bus', fake_bus):
+        with patch('src.apps.group.commandExecution.utils.group_command_manager.GroupCommandManager', FakeGroupManager), \
+                patch.object(dispatcher_module.default_command_rpc, 'run_shell_stream', side_effect=fake_stream):
             result = asyncio.run(run_case())
 
-        self.assertEqual(order, ['future', 'send', 'wait'])
+        self.assertEqual(order, ['start', 'rpc', 'stop'])
         self.assertTrue(result.success)
-        self.assertEqual(fake_bus.message.payload['protocol_version'], 2)
 
     def test_rejected_async_send_fails_without_waiting_for_result(self):
-        """背压或路由拒绝必须立即失败，并释放尚未使用的 pending future。"""
+        """背压或路由拒绝必须立即失败，并退出单节点执行。"""
+        from src.apps.core.realtime.gateway_client import GatewayRpcError
         from src.apps.group.commandExecution.services import dispatcher as dispatcher_module
         from src.apps.group.commandExecution.services.dispatcher import CommandDispatcher
 
         events = []
 
-        class FakePendingStore:
-            def create_future(self, request_id):
-                events.append('future')
-                return asyncio.get_running_loop().create_future()
+        class FakeGroupManager:
+            def __init__(self, _node_uuid):
+                pass
 
-            def discard(self, request_id):
-                events.append('discard')
+            async def start(self, _data):
+                events.append('start')
 
-            async def wait(self, request_id, future, timeout):
-                raise AssertionError('派发被拒绝后不应等待节点结果')
+            async def stop(self, _data):
+                events.append('stop')
 
-        class RejectingBus:
-            async def send_channel_message(self, message):
-                events.append('send')
-                return SimpleNamespace(
-                    status='failed',
-                    message='NODE_BACKPRESSURE_LIMIT_EXCEEDED',
-                )
+        async def rejecting_stream(node_uuid, **kwargs):
+            events.append('rpc')
+            raise GatewayRpcError(
+                'NODE_BACKPRESSURE_LIMIT_EXCEEDED',
+                'NODE_BACKPRESSURE_LIMIT_EXCEEDED',
+                node_uuid=node_uuid,
+            )
+            yield  # pragma: no cover
 
         task = SimpleNamespace(uuid=uuid.uuid4(), shell='echo ok', base_path='', strategy={})
         node = SimpleNamespace(uuid=uuid.uuid4(), name='n1', capabilities=['execute:run_shell'])
@@ -413,11 +426,11 @@ class DispatcherPendingOrderTest(SimpleTestCase):
             dispatcher = CommandDispatcher(task, selection)
             return await dispatcher._execute_single_inner(node)
 
-        with patch.object(dispatcher_module, 'pending_result_store', FakePendingStore()), \
-                patch.object(dispatcher_module, 'default_node_command_bus', RejectingBus()):
+        with patch('src.apps.group.commandExecution.utils.group_command_manager.GroupCommandManager', FakeGroupManager), \
+                patch.object(dispatcher_module.default_command_rpc, 'run_shell_stream', side_effect=rejecting_stream):
             result = asyncio.run(run_case())
 
-        self.assertEqual(events, ['future', 'send', 'discard'])
+        self.assertEqual(events, ['start', 'rpc'])
         self.assertFalse(result.success)
         self.assertEqual(result.error, 'NODE_BACKPRESSURE_LIMIT_EXCEEDED')
 

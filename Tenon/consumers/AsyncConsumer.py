@@ -150,10 +150,8 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
         try:
             from django.core.cache import cache
             node_uuid = self.scope.get("node_uuid")
-            node = self._node_client__node or self._node_control__node
-            if not node_uuid:
-                node_uuid = self._node_client__node_uuid or self._node_control__node_uuid
-            if not node_uuid:
+            node = self.scope.get("node")
+            if not node_uuid and node is not None:
                 node_uuid = node.uuid
             if node_uuid:
                 node_token = cache.get(f"node_token_{node_uuid}")
@@ -178,12 +176,7 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
         return None
 
     def __signature_nonce_scope(self) -> str:
-        node_uuid = (
-            self.scope.get("node_uuid")
-            or self._node_client__node_uuid
-            or self._node_control__node_uuid
-            or "unknown-node"
-        )
+        node_uuid = self.scope.get("node_uuid") or "unknown-node"
         return f"{self.__class__.__name__}:{node_uuid}"
 
     def _get_signature_secret(self) -> str | None:

@@ -318,11 +318,134 @@ def run_plugin_capabilities_check() -> CheckResult:
     )
 
 
+_CORE_REALTIME_FORBIDDEN_IMPORTS = (
+    "src.apps.node_manager",
+    "src.apps.group",
+    "src.apps.plugin",
+    "src.apps.agent",
+    "src.apps.container_image",
+)
+_LEGACY_WS_FORBIDDEN_MODULES = (
+    "src.apps.node_manager.control",
+    "src.apps.node_manager.protocol",
+    "src.apps.node_manager.node_client",
+)
+_LEGACY_WS_ALLOWED_MODULES = frozenset({
+    "src.apps.node_manager.node_client.mig_inventory",
+})
+_RPC_WORKER_MAX_LINES = 450
+_RPC_WORKER_MAX_STR_IF_ELIF = 4
+
+
+def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
+    imports: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.append((node.lineno, node.module))
+    return imports
+
+
+def _is_string_literal_compare(test: ast.AST) -> bool:
+    if not isinstance(test, ast.Compare) or len(test.comparators) != 1:
+        return False
+    op = test.ops[0]
+    comparator = test.comparators[0]
+    if isinstance(op, (ast.Eq, ast.NotEq)):
+        return isinstance(comparator, ast.Constant) and isinstance(comparator.value, str)
+    if isinstance(op, ast.In):
+        if isinstance(comparator, (ast.Set, ast.Tuple, ast.List)):
+            return any(isinstance(elt, ast.Constant) and isinstance(elt.value, str) for elt in comparator.elts)
+    return False
+
+
+def _max_str_elif_chain(node: ast.If) -> int:
+    chain = 1 if _is_string_literal_compare(node.test) else 0
+    cur = node
+    while len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+        cur = cur.orelse[0]
+        if _is_string_literal_compare(cur.test):
+            chain += 1
+    return chain
+
+
+def run_node_gateway_architecture_check() -> CheckResult:
+    """反回归检查：core/realtime 中性边界、旧 WS 清理与 RPC/Worker 模块化约束。"""
+    findings: list[str] = []
+
+    realtime_dir = REPOSITORY_ROOT / "src" / "apps" / "core" / "realtime"
+    if realtime_dir.is_dir():
+        for path in sorted(realtime_dir.rglob("*.py")):
+            rel = path.relative_to(REPOSITORY_ROOT)
+            if _is_plugin_host_test_source(rel):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(rel))
+            for lineno, mod in _iter_imported_modules(tree):
+                if any(mod == prefix or mod.startswith(f"{prefix}.") for prefix in _CORE_REALTIME_FORBIDDEN_IMPORTS):
+                    findings.append(f"{rel}:{lineno} core/realtime 禁止导入业务模块: {mod}")
+
+    for root_dir in (REPOSITORY_ROOT / "Tenon", REPOSITORY_ROOT / "src" / "apps", REPOSITORY_ROOT / "src" / "util"):
+        if not root_dir.is_dir():
+            continue
+        for path in sorted(root_dir.rglob("*.py")):
+            rel = path.relative_to(REPOSITORY_ROOT)
+            if _is_plugin_host_test_source(rel):
+                continue
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(rel))
+            for lineno, mod in _iter_imported_modules(tree):
+                if mod in _LEGACY_WS_ALLOWED_MODULES:
+                    continue
+                if any(mod == prefix or mod.startswith(f"{prefix}.") for prefix in _LEGACY_WS_FORBIDDEN_MODULES):
+                    findings.append(f"{rel}:{lineno} 禁止导入已下线节点 WS 模块: {mod}")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr in {"send_channel_message", "send_channel_message_sync"}:
+                    findings.append(f"{rel}:{node.lineno} 禁止调用已废弃 NodeCommandBus.{node.attr}")
+                elif isinstance(node, ast.Name) and node.id in {"send_channel_message", "send_channel_message_sync"}:
+                    findings.append(f"{rel}:{node.lineno} 禁止引用已废弃符号: {node.id}")
+
+    routing_path = REPOSITORY_ROOT / "Tenon" / "routing.py"
+    if routing_path.is_file() and "ws/node/" in routing_path.read_text(encoding="utf-8"):
+        findings.append("Tenon/routing.py 禁止保留 /ws/node/ 路由")
+    if (REPOSITORY_ROOT / "src" / "protocol-contract").exists():
+        findings.append("src/protocol-contract 目录必须保持删除状态")
+    if (REPOSITORY_ROOT / "scripts" / "check_action_registry_parity.py").exists():
+        findings.append("scripts/check_action_registry_parity.py 必须保持删除状态")
+
+    for modular_dir in (
+        REPOSITORY_ROOT / "src" / "apps" / "node_manager" / "rpc",
+        REPOSITORY_ROOT / "src" / "apps" / "node_manager" / "workers",
+    ):
+        if not modular_dir.is_dir():
+            findings.append(f"缺少模块化目录: {modular_dir.relative_to(REPOSITORY_ROOT)}")
+            continue
+        for path in sorted(modular_dir.rglob("*.py")):
+            rel = path.relative_to(REPOSITORY_ROOT)
+            text = path.read_text(encoding="utf-8")
+            line_count = len(text.splitlines())
+            if line_count > _RPC_WORKER_MAX_LINES:
+                findings.append(f"{rel}: 行数 {line_count} 超过上限 {_RPC_WORKER_MAX_LINES}")
+            tree = ast.parse(text, filename=str(rel))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.If) and _max_str_elif_chain(node) > _RPC_WORKER_MAX_STR_IF_ELIF:
+                    findings.append(
+                        f"{rel}:{node.lineno} 存在超过 {_RPC_WORKER_MAX_STR_IF_ELIF} 分支的字符串 if/elif 分派链，应改为 @register 冻结注册表"
+                    )
+
+    return CheckResult(
+        name="node-gateway",
+        status="ok" if not findings else "failed",
+        findings=findings,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run Tenon architecture checks")
     parser.add_argument(
         "command",
-        choices=("all", "validation", "transactions", "plugin-boundary", "plugin-capabilities"),
+        choices=("all", "validation", "transactions", "plugin-boundary", "plugin-capabilities", "node-gateway"),
     )
     parser.add_argument("--report-only", action="store_true", help="print report and always return success")
     parser.add_argument(
@@ -346,6 +469,8 @@ def main() -> int:
         checks.append(run_plugin_boundary_check(companion_roots))
     if args.command in ('all', 'plugin-capabilities'):
         checks.append(run_plugin_capabilities_check())
+    if args.command in ('all', 'node-gateway'):
+        checks.append(run_node_gateway_architecture_check())
 
     report = {
         "status": "ok" if all(item.status == "ok" for item in checks) else "failed",

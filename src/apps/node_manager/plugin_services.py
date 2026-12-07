@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from django.core.cache import cache
+
 from src.apps.core.plugin_services.contracts import (
     PluginInvocationIdentity,
     SystemOperationSpec,
@@ -224,10 +226,9 @@ def read_node_detail(identity: PluginInvocationIdentity, request: NodeDetailRequ
     if node is None:
         raise PluginNotFoundError("节点不存在或不在当前用户范围内")
     base_info = _base_info_or_none(node)
-    from django.core.cache import cache
-    from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+    from src.apps.node_manager.utils.node_cache import get_node_usage
 
-    raw_usage = cache.get(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}")
+    raw_usage = get_node_usage(str(node.uuid))
     usage = raw_usage if isinstance(raw_usage, dict) else {}
 
     def percentage(name: str) -> float:
@@ -281,10 +282,9 @@ def read_node_runtime(identity: PluginInvocationIdentity, request: NodeRuntimeRe
         raise PluginNotFoundError("节点不存在或不在当前用户范围内")
     if isinstance(request.process_limit, bool) or not 1 <= int(request.process_limit) <= 200:
         raise ValueError("进程数量范围无效")
-    from django.core.cache import cache
-    from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+    from src.apps.node_manager.utils.node_cache import get_node_usage
 
-    raw_usage = cache.get(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}")
+    raw_usage = get_node_usage(str(node.uuid))
     usage = raw_usage if isinstance(raw_usage, dict) else {}
 
     def percentage(value: object) -> float:

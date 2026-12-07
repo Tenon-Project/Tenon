@@ -1,21 +1,18 @@
-from types import SimpleNamespace
+"""遥测降级入库及节点内存总和辅助函数单测。"""
+from __future__ import annotations
 
-from src.apps.node_manager.node_client.telemetry import (
-    resolve_memory_total_for_usage,
-    safe_calculate_percentage,
+from src.apps.node_manager.services.telemetry_ingest import (
+    TelemetryIngestService,
 )
+from src.apps.node_manager.workers.telemetry_fallback import _fval, _ival, _opt_fval, _opt_ival
 
 
-def test_resolve_memory_total_uses_payload_when_base_info_is_empty():
-    base_info = SimpleNamespace(memory_total=None)
-
-    memory_total = resolve_memory_total_for_usage(base_info, {"total": 1024, "used": 256})
-
-    assert memory_total == 1024
-    assert base_info.memory_total == 1024
-    assert safe_calculate_percentage(256, memory_total) == 25.0
-
-
-def test_safe_calculate_percentage_returns_zero_for_missing_total():
-    assert safe_calculate_percentage(256, None) == 0
-    assert safe_calculate_percentage(256, 0) == 0
+def test_fallback_numeric_coercion_handles_missing_values():
+    assert _ival(None) == 0
+    assert _ival("1024") == 1024
+    assert _ival("bad", default=5) == 5
+    assert _opt_ival(None) is None
+    assert _fval(None) == 0.0
+    assert _fval("25.5") == 25.5
+    assert _opt_fval("bad") is None
+    assert TelemetryIngestService is not None

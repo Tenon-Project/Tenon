@@ -73,7 +73,7 @@ PLUGIN_PERMISSIONS = {
     "group.manage": "管理分组信息",
     "command.read": "读取集群命令执行结果",
     "command.execute": "执行集群命令",
-    "command.execute_node": "在单个节点上执行命令（通过 NodeCommandBus）",
+    "command.execute_node": "在单个节点上执行命令（通过节点 gRPC RPC）",
     "file.distribute": "分发集群文件",
     "network.access": "受控 HTTP 网络访问（不允许直接 socket）",
     "plugin.probe.execute": "通过宿主执行受控 HTTP/TCP/ICMP/DNS/TLS 连通性探测",

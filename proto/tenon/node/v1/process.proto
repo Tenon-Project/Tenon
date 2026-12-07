@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// ProcessService 承载进程列表流、杀进程与进程级 GPU 遥测配置（process_list:* / node:per_proc_gpu_*）。
+service ProcessService {
+  // process_list:start / process_list:stop / process_list:show
+  rpc StreamProcessList(StreamProcessListRequest) returns (stream ProcessListSnapshot) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.process.read"
+      safe_flag: "process_list"
+      default_timeout_ms: 0
+      audit_category: "node.process"
+    };
+  }
+
+  // process_list:kill
+  rpc KillProcess(KillProcessRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.process.kill"
+      safe_flag: "process_kill"
+      default_timeout_ms: 15000
+      audit_category: "node.process"
+    };
+  }
+
+  // node:per_proc_gpu_enable / node:per_proc_gpu_disable / node:per_proc_gpu_configure
+  rpc ConfigurePerProcGpu(ConfigurePerProcGpuRequest) returns (ConfigurePerProcGpuResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.telemetry.read"
+      safe_flag: "per_proc_gpu"
+      default_timeout_ms: 15000
+      audit_category: "node.telemetry"
+    };
+  }
+}
+
+message StreamProcessListRequest {
+  string request_id = 1;
+  uint32 interval_seconds = 2;
+}
+
+message ProcessInfo {
+  int32 pid = 1;
+  string name = 2;
+  string username = 3;
+  string status = 4;
+  double cpu_percent = 5;
+  double memory_usage = 6;
+  uint64 swap_usage = 7;
+}
+
+message ProcessListSnapshot {
+  int64 timestamp_ms = 1;
+  repeated ProcessInfo process_list = 2;
+}
+
+message KillProcessRequest {
+  int32 pid = 1;
+  bool tree_mode = 2;
+}
+
+enum PerProcGpuMode {
+  PER_PROC_GPU_MODE_UNSPECIFIED = 0;
+  PER_PROC_GPU_MODE_ENABLE = 1;
+  PER_PROC_GPU_MODE_DISABLE = 2;
+  PER_PROC_GPU_MODE_CONFIGURE = 3;
+}
+
+message ConfigurePerProcGpuRequest {
+  string node_uuid = 1;
+  PerProcGpuMode mode = 2;
+  bool enabled = 3;
+  uint32 sample_interval_seconds = 4;
+  uint32 batch_seconds = 5;
+  uint32 max_samples_per_batch = 6;
+}
+
+message ConfigurePerProcGpuResponse {
+  bool ok = 1;
+  bool enabled = 2;
+  string reason = 3;
+}

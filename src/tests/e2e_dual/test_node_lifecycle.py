@@ -11,7 +11,7 @@ import uuid
 import time
 import pytest
 from unittest.mock import patch, MagicMock
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.core.cache import cache
 
 from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
@@ -132,6 +132,9 @@ class NodeCreationLifecycleTest(TestCase):
 
 
 @pytest.mark.integration
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
 class NodeTokenLifecycleTest(TestCase):
     """节点 Token 生命周期测试"""
 
@@ -262,7 +265,7 @@ class TelemetryIngestionPathTest(TestCase):
     @pytest.mark.django_db
     def test_telemetry_schema_parses_valid_data(self):
         """遥测 schema 解析合法数据"""
-        from src.apps.node_manager.protocol.schemas import parse_telemetry_payload
+        from src.apps.node_manager.services.telemetry_schemas import parse_telemetry_payload
 
         data = {
             "cpu": {"usage": 45.2, "core_usage": [40.1, 50.3]},
@@ -282,7 +285,7 @@ class TelemetryIngestionPathTest(TestCase):
     @pytest.mark.django_db
     def test_telemetry_schema_rejects_out_of_range_cpu(self):
         """CPU 超出范围被拒绝"""
-        from src.apps.node_manager.protocol.schemas import parse_telemetry_payload
+        from src.apps.node_manager.services.telemetry_schemas import parse_telemetry_payload
 
         data = {
             "cpu": {"usage": 150.0, "core_usage": []},
@@ -301,7 +304,7 @@ class TelemetryIngestionPathTest(TestCase):
     @pytest.mark.django_db
     def test_telemetry_schema_rejects_negative_memory(self):
         """负内存值被拒绝"""
-        from src.apps.node_manager.protocol.schemas import parse_telemetry_payload
+        from src.apps.node_manager.services.telemetry_schemas import parse_telemetry_payload
 
         data = {
             "cpu": {"usage": 50.0, "core_usage": []},
@@ -320,31 +323,20 @@ class TelemetryIngestionPathTest(TestCase):
     @pytest.mark.django_db
     def test_telemetry_schema_rejects_missing_fields(self):
         """缺失必要字段被拒绝"""
-        from src.apps.node_manager.protocol.schemas import parse_telemetry_payload
+        from src.apps.node_manager.services.telemetry_schemas import parse_telemetry_payload
 
         data = {"cpu": {"usage": 50.0, "core_usage": []}}
         payload, errors = parse_telemetry_payload(data)
         self.assertGreater(len(errors), 0)
 
     @pytest.mark.django_db
-    def test_node_upload_running_data_action_registered(self):
-        """node:upload_running_data action 已注册"""
-        from src.apps.node_manager.protocol import (
-            get_action,
-            NODE_UPLOAD_RUNNING_DATA,
-            SecurityLevel,
-        )
-        spec = get_action(NODE_UPLOAD_RUNNING_DATA)
-        self.assertIsNotNone(spec)
-        self.assertEqual(spec.security, SecurityLevel.CHANNEL_AUTH)
+    def test_node_online_offline_handlers_registered(self):
+        """node.online / node.offline 网关事件处理器已注册"""
+        from src.apps.node_manager.workers.gateway_events import GATEWAY_EVENT_HANDLERS
 
-    @pytest.mark.django_db
-    def test_node_online_offline_actions_registered(self):
-        """node:online / node:offline 动作已注册在 consumer 中"""
-        from src.apps.node_manager.node_client.consumer import node_client
-        from src.apps.node_manager.protocol import NODE_REFRESH_INFO
-
-        self.assertIn(NODE_REFRESH_INFO, node_client.actions)
+        self.assertIn("node.online", GATEWAY_EVENT_HANDLERS)
+        self.assertIn("node.offline", GATEWAY_EVENT_HANDLERS)
+        self.assertIn("node.inventory_reported", GATEWAY_EVENT_HANDLERS)
 
     @pytest.mark.django_db
     def test_telemetry_ingest_service_importable(self):

@@ -197,7 +197,7 @@ def _node_disk_usage_percent(node) -> float | None:
 def cluster_health_overview_provider(request, config, source):
     """集群健康概览：每个组的节点数、在线数、平均 CPU/内存、健康评分"""
     from src.apps.group.manager.services.group_resolver import GroupResolver
-    from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+    from src.apps.node_manager.utils.node_cache import get_node_usage
 
     user = _request_user(request)
     groups = _visible_groups(user)
@@ -242,7 +242,7 @@ def cluster_health_overview_provider(request, config, source):
                 online_count += 1
 
             # 从 Redis 缓存获取最新使用数据
-            usage = cache.get(f'{CACHE_KEY_NODE_USAGE}_{node.uuid}', {})
+            usage = get_node_usage(str(node.uuid)) or {}
             cpu = usage.get('cpu_usage', 0) or 0
             mem_used = usage.get('memory_used', 0) or 0
             mem_total = base.memory_total or 0

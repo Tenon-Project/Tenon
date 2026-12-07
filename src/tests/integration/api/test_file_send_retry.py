@@ -53,10 +53,11 @@ class FileSendRetryFailedV2ApiTests(BaseTestCase):
 
     def test_retry_failed_resets_failed_nodes_and_redispatches(self):
         """重试失败节点后，Worker 应通过真实服务重新向该节点派发。"""
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        from types import SimpleNamespace
         from src.apps.node_manager.models import Node_BaseInfo
-        from src.apps.node_manager.protocol import FILE_DEPLOY_BUNDLE
         from src.apps.group.file_send.services.bundle_manifest import PreparedBundleManifest
+
+        FILE_DEPLOY_BUNDLE = "file_manager:deploy_bundle"
 
         self.auth_client()
         group = self.create_group("retry-group")
@@ -93,9 +94,9 @@ class FileSendRetryFailedV2ApiTests(BaseTestCase):
             ),
         ), patch(
             "src.apps.group.file_send.services.file_send_service_v2."
-            "default_node_command_bus.send_channel_message_sync",
+            "default_file_rpc.deploy_bundle",
         ) as mock_send, self.captureOnCommitCallbacks(execute=True):
-            mock_send.return_value = NodeCommandResult(request_id="", status="sent")
+            mock_send.return_value = SimpleNamespace(ok=True, message="")
             resp = self.client.post(f"/api/files/tasks-v2/{task.uuid}/retry-failed", format="json")
 
         self.assertEqual(resp.status_code, 200)
@@ -125,10 +126,8 @@ class FileSendRetryFailedV2ApiTests(BaseTestCase):
         )
 
         mock_send.assert_called_once()
-        message = mock_send.call_args.args[0]
-        self.assertEqual(message.node_uuid, str(failed_node.uuid))
-        self.assertEqual(message.action, FILE_DEPLOY_BUNDLE)
-        self.assertEqual(message.payload["task_uuid"], str(task.uuid))
+        self.assertEqual(mock_send.call_args.args[0], str(failed_node.uuid))
+        self.assertEqual(mock_send.call_args.kwargs["task_uuid"], str(task.uuid))
 
     def test_retry_failed_returns_error_when_no_failed_nodes(self):
         """没有失败节点时返回受控错误消息"""
@@ -275,7 +274,7 @@ class FileSendRetryFailedV1ApiTests(BaseTestCase):
         self.auth_client()
         task, node, progress = self._create_v1_task_with_progress()
 
-        with patch("src.apps.group.file_send.views.default_node_command_bus.send_channel_message_sync") as mock_send, \
+        with patch("src.apps.group.file_send.views.default_file_rpc.download_tasks") as mock_send, \
                 patch("src.apps.group.file_send.views.transaction.on_commit", side_effect=_immediate_on_commit):
             resp = self.client.post(f"/api/files/tasks/{task.uuid}/retry-failed", format="json")
 
@@ -289,12 +288,10 @@ class FileSendRetryFailedV1ApiTests(BaseTestCase):
         self.assertEqual(progress.failure_files.count(), 0)
 
         mock_send.assert_called_once()
-        message = mock_send.call_args.args[0]
-        self.assertEqual(message.node_uuid, str(node.uuid))
-        self.assertEqual(message.event_type, "download_files")
-        self.assertEqual(message.payload["task"], str(task.uuid))
-        self.assertEqual(message.payload["save_path"], "/tmp/retry-v1")
-        self.assertEqual(message.payload["files"], [{"hash": "a" * 64, "file_name": "retry.txt"}])
+        self.assertEqual(mock_send.call_args.args[0], str(node.uuid))
+        self.assertEqual(mock_send.call_args.kwargs["task"], str(task.uuid))
+        self.assertEqual(mock_send.call_args.kwargs["save_path"], "/tmp/retry-v1")
+        self.assertEqual(mock_send.call_args.kwargs["files"], [{"hash": "a" * 64, "file_name": "retry.txt"}])
 
     def test_v1_retry_failed_rejects_v2_task_uuid_on_v1_route(self):
         self.auth_client()

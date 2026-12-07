@@ -16,7 +16,12 @@ MODULE_MANIFEST = ModuleManifest(
     urls_module="src.apps.auth.urls",
     permissions=PERMISSIONS,
     permission_categories=PERMISSION_CATEGORIES,
-    routes=(RouteSpec("auth", "api/auth/", permission=PermissionRequirement.public("认证入口自行校验")),),
+    routes=(
+        RouteSpec("auth", "api/auth/", permission=PermissionRequirement.public("认证入口自行校验")),
+        RouteSpec("node-ca", "api/auth/node/ca", methods=("GET",), permission=PermissionRequirement.public("节点 CA 公钥只读发现")),
+        RouteSpec("node-enroll", "api/auth/node/enroll", methods=("POST",), permission=PermissionRequirement.public("节点一次性引导注册")),
+        RouteSpec("node-renew-cert", "api/auth/node/renew-cert", methods=("POST",), permission=PermissionRequirement.internal("Go 网关内部密钥校验")),
+    ),
     scheduler_jobs=(
         # 会话撤销事件补投：identity 事件总线重推 pending 的
         # user_sessions_revoked 事件（幂等键 24h 保留成功记录）。

@@ -110,9 +110,13 @@ services:
       S3_PUBLIC_SECURE: 'False'
       PLUGIN_VENV_ROOT: /app/data/plugin-venvs
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-gateway-lite-secret-change-me}
+      TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
+      TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
     volumes: &tenon_lite_app_volumes
       - Tenon_lite_app:/app/data
       - Tenon_lite_logs:/app/logs
+      - Tenon_lite_gateway_records:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
     # 默认只绑回环：对外入口统一走 nginx 的 80→443，Daphne 明文端口暴露到
     # 0.0.0.0 会绕过 TLS 与安全上下文要求，使"必须 HTTPS 才能登录"形同建议。
@@ -163,6 +167,9 @@ services:
     depends_on:
       django_app:
         condition: service_started
+      node_gateway:
+        condition: service_started
+        required: false
     # nginx 自带 healthcheck，证书不可用或配置渲染失败会显式暴露为
     # unhealthy，而不是让操作员从 502 反推。
     healthcheck:
@@ -171,6 +178,49 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    networks:
+      - backend
+
+  node_gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+      args:
+        TARGETARCH: ${GATEWAY_TARGETARCH:-arm64}
+    image: ${TENON_LITE_GATEWAY_IMAGE:-tenon/node-gateway:lite-local}
+    restart: always
+    read_only: true
+    mem_limit: ${GATEWAY_MEMORY_LIMIT:-128m}
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      GATEWAY_ID: ${GATEWAY_ID:-node-gateway-lite}
+      GATEWAY_MTLS_ADDR: ':8443'
+      GATEWAY_WS_ADDR: ':8090'
+      GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
+      GATEWAY_INTERNAL_ADVERTISE_ADDR: ${GATEWAY_INTERNAL_ADVERTISE_ADDR:-node_gateway:9443}
+      TENON_PANEL_INTERNAL_URL: http://django_app:8000
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-gateway-lite-secret-change-me}
+      REDIS_URL: 'redis://redis:6379'
+      TDENGINE_URL: ${TDENGINE_URL:-}
+      TDENGINE_USER: ${TDENGINE_USER:-root}
+      TDENGINE_PASSWORD: ${TDENGINE_PASSWORD:-taosdata}
+      TDENGINE_DB: ${TDENGINE_DB:-tenon}
+      GATEWAY_TLS_CERT_PATH: ${GATEWAY_TLS_CERT_PATH:-/app/data/pki/gateway_server.crt}
+      GATEWAY_TLS_KEY_PATH: ${GATEWAY_TLS_KEY_PATH:-/app/data/pki/gateway_server.key}
+      GATEWAY_CA_CERT_PATH: ${GATEWAY_CA_CERT_PATH:-/app/data/pki/ca.crt}
+      GATEWAY_WS_ALLOWED_ORIGINS: ${GATEWAY_WS_ALLOWED_ORIGINS:-}
+      GATEWAY_TERMINAL_RECORD_DIR: /app/data/terminal_records
+    volumes:
+      - Tenon_lite_app:/app/data:ro
+      - Tenon_lite_gateway_records:/app/data/terminal_records
+    ports:
+      - "${GATEWAY_MTLS_PORT:-8443}:8443"
+    depends_on:
+      redis:
+        condition: service_healthy
+      django_app:
+        condition: service_healthy
     networks:
       - backend
 
@@ -210,5 +260,6 @@ volumes:
   Tenon_lite_app:
   Tenon_lite_logs:
   Tenon_lite_tls:
+  Tenon_lite_gateway_records:
 networks:
   backend:

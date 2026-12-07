@@ -82,7 +82,7 @@ services:
     image: tenon-django:latest
     build:
       context: .
-      dockerfile: Dockerfile.x86
+      dockerfile: ${TENON_TEST_DOCKERFILE:-Dockerfile}
     container_name: sm_django
     restart: always
     environment:
@@ -105,11 +105,14 @@ services:
       PLUGIN_NODE_TCP_RELAY_PORT_START: ${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}
       PLUGIN_NODE_TCP_RELAY_PORT_END: ${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}
       SECRET_KEY: django-insecure-dev-test-key-2024-change-me-in-production
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
     volumes:
+      - django_app_data:/app/data
       - django_static:/app/static
       - django_media:/app/media
       - django_logs:/app/logs
       - object_fallback_data:/app/data/objectstore
+      - gateway_terminal_records:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
     ports:
       - "${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}:${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}"
@@ -147,9 +150,12 @@ services:
       TDENGINE_PASSWORD: taosdata
       TDENGINE_DB: tenon
       SECRET_KEY: django-insecure-dev-test-key-2024-change-me-in-production
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
     volumes:
+      - django_app_data:/app/data
       - django_logs:/app/logs
       - object_fallback_data:/app/data/objectstore
+      - gateway_terminal_records:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
     # 宿主机设备直通示例（仅 worker 可启用；按需取消注释并配合 TENON_HOST_DEVICE_AGENT=1）：
     # devices:
@@ -188,9 +194,12 @@ services:
       TDENGINE_PASSWORD: taosdata
       TDENGINE_DB: tenon
       SECRET_KEY: django-insecure-dev-test-key-2024-change-me-in-production
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
     volumes:
+      - django_app_data:/app/data
       - django_logs:/app/logs
       - object_fallback_data:/app/data/objectstore
+      - gateway_terminal_records:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
     networks:
       - sm_network
@@ -206,12 +215,55 @@ services:
   frontend:
     build:
       context: ./web_develop
-      dockerfile: web_develop/Dockerfile
+      dockerfile: Dockerfile
     container_name: sm_frontend_build
     volumes:
       - django_static:/app/dist
     networks:
       - sm_network
+
+  node_gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    image: tenon/node-gateway:test-local
+    container_name: sm_node_gateway
+    restart: always
+    environment:
+      GATEWAY_ID: ${GATEWAY_ID:-node-gateway-test}
+      GATEWAY_MTLS_ADDR: ':8443'
+      GATEWAY_WS_ADDR: ':8090'
+      GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
+      GATEWAY_INTERNAL_ADVERTISE_ADDR: node_gateway:9443
+      TENON_PANEL_INTERNAL_URL: http://django_app:8000
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
+      REDIS_URL: redis://redis:6379/0
+      TDENGINE_URL: http://tdengine:6041
+      TDENGINE_USER: root
+      TDENGINE_PASSWORD: taosdata
+      TDENGINE_DB: tenon
+      GATEWAY_TLS_CERT_PATH: ${GATEWAY_TLS_CERT_PATH:-/app/data/pki/gateway_server.crt}
+      GATEWAY_TLS_KEY_PATH: ${GATEWAY_TLS_KEY_PATH:-/app/data/pki/gateway_server.key}
+      GATEWAY_CA_CERT_PATH: ${GATEWAY_CA_CERT_PATH:-/app/data/pki/ca.crt}
+      GATEWAY_WS_ALLOWED_ORIGINS: ${GATEWAY_WS_ALLOWED_ORIGINS:-}
+      GATEWAY_TERMINAL_RECORD_DIR: /app/data/terminal_records
+    volumes:
+      - django_app_data:/app/data:ro
+      - gateway_terminal_records:/app/data/terminal_records
+    ports:
+      - "8443:8443"
+      - "8090:8090"
+      - "9443:9443"
+    networks:
+      - sm_network
+    depends_on:
+      redis:
+        condition: service_healthy
+      django:
+        condition: service_started
+      tdengine:
+        condition: service_started
+        required: false
 
   nginx:
     image: nginx:alpine
@@ -227,11 +279,28 @@ services:
     depends_on:
       - django
       - frontend
+      - node_gateway
+
+  test-node:
+    build:
+      context: ./node
+      dockerfile: Dockerfile.test
+    restart: unless-stopped
+    environment:
+      TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-node_gateway:8443}
+      TENON_PANEL_URL: ${TENON_PANEL_URL:-http://django_app:8000}
+    networks:
+      - sm_network
+    depends_on:
+      - node_gateway
+    profiles:
+      - test
+      - node-scale
 
   test-runner:
     build:
       context: .
-      dockerfile: Dockerfile.x86
+      dockerfile: ${TENON_TEST_DOCKERFILE:-Dockerfile}
     container_name: sm_test_runner
     environment:
       DEBUG: 'True'
@@ -250,6 +319,7 @@ services:
       TDENGINE_PASSWORD: taosdata
       TDENGINE_DB: tenon
       SECRET_KEY: django-insecure-dev-test-key-2024-change-me-in-production
+      TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
     volumes:
       # 内置插件根（src/plugins）随源码只读挂载；下方外置根 plugins 已被
       # gitignore，宿主侧目录可能不存在（compose 会因路径缺失报错），
@@ -272,10 +342,12 @@ volumes:
   postgres_data:
   rustfs_data:
   tdengine_data:
+  django_app_data:
   django_static:
   django_media:
   django_logs:
   object_fallback_data:
+  gateway_terminal_records:
   test_reports:
 
 networks:

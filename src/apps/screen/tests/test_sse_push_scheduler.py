@@ -53,10 +53,21 @@ class PushScreenDataTests(SimpleTestCase):
         registered: list[dict[str, object]] = []
 
         class _FakeRegistrar:
-            """捕获 add_interval_job 的最小 duck-type 注册器。"""
+            """捕获内置注册函数调用的最小 duck-type 注册器。"""
 
             def add_interval_job(self, func: object, job_id: str, seconds: int, *, owner: str = "scheduler") -> None:
                 registered.append({"job_id": job_id, "seconds": seconds, "owner": owner})
+
+            def add_cron_job(
+                self,
+                func: object,
+                job_id: str,
+                *,
+                hour: int | str,
+                minute: int | str,
+                owner: str = "scheduler",
+            ) -> None:
+                return None
 
         register_builtin_scheduler_jobs(_FakeRegistrar())
 

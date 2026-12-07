@@ -8,9 +8,8 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeLogExport
+from src.apps.node_manager.rpc import default_diagnostics_rpc
 from src.apps.node_manager.services.node_retention import system_log_retention_hours
 
 
@@ -77,7 +76,18 @@ class NodeSystemLogService:
             if item is None: return
             item.status = "running"; item.save(update_fields=["status"])
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=str(item.node_id), event_type="send.message", action="node:system_log_query", payload={"request_id": str(item.request_id), "source": item.source, "since_minutes": item.since_minutes, "limit": item.limit, "service_id": item.service_id, "contains": item.contains, "severity": item.severity}, payload_key="payload", request_id=str(item.request_id)))
+            res = default_diagnostics_rpc.query_system_logs(
+                str(item.node_id),
+                request_id=str(item.request_id),
+                source=item.source,
+                since_minutes=item.since_minutes,
+                limit=item.limit,
+                service_id=item.service_id,
+                contains=item.contains,
+                severity=item.severity,
+                actor_user_id=item.requested_by_id,
+            )
+            cls.handle_result(str(item.node_id), res)
         except Exception:
             NodeLogExport.objects.filter(export_id=export_id, status="running").update(status="failed", completed_at=timezone.now(), error_code="DISPATCH_FAILED", error_message="日志查询下发失败")
 

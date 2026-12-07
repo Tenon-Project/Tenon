@@ -24,6 +24,7 @@ from src.apps.node_manager.install.event_stream import (
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
 from src.apps.node_manager.services.node_installer.artifacts import resolve_artifacts, resolve_install_artifact_version
 from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
+from src.apps.node_manager.pki.enrollment import resolve_gateway_grpc_endpoint
 from src.apps.plugin.core.node_bundle_signing import get_node_plugin_signing_public_key_descriptor
 from src.apps.node_manager.services.node_installer.contracts import (
     BatchInstallCommand,
@@ -49,9 +50,9 @@ from src.apps.node_manager.services.node_installer.platform_linux import install
 from src.apps.node_manager.services.node_installer.platform_windows import install as install_windows
 from src.apps.node_manager.services.node_installer.ssh_executor import SshExecutor, detect_target_platform, redact_remote_log
 from src.apps.node_manager.utils.nodeUtil import get_node_token_secret, is_node_available_for_user
+from src.apps.node_manager.utils.node_cache import is_node_gateway_online
 from src.apps.user_manager.models import User
 from src.apps.workers.task_queue import TaskQueue
-from src.util.cache_keys import CACHE_KEY_NODE_ONLINE
 from src.util.logger import Log
 from src.util.permissions import PERM_EDIT_NODE, PERM_VIEW_ALL_NODE
 from src.util.requestUtils import get_user_id_from_request
@@ -387,11 +388,8 @@ def _persist_host_key(task: NodeInstallTask, credential: PlainSshCredential, hos
 
 
 def _is_node_online(node_uuid: str) -> bool:
-    try:
-        if cache.get(f"{CACHE_KEY_NODE_ONLINE}_{node_uuid}"):
-            return True
-    except Exception:
-        pass
+    if is_node_gateway_online(node_uuid):
+        return True
     return Node_BaseInfo.objects.filter(node__uuid=node_uuid, online=True).exists()
 
 
@@ -660,6 +658,7 @@ class NodeInstallerService:
                     node_token=node_token,
                     enable_docker=task.enable_docker,
                     trusted_plugin_signing_keys=(get_node_plugin_signing_public_key_descriptor(),),
+                    gateway_endpoint=resolve_gateway_grpc_endpoint(),
                 )
                 install_dir = "C:\\Program Files\\TenonNode" if platform.is_windows else "/opt/node-client"
                 plan = InstallPlan(

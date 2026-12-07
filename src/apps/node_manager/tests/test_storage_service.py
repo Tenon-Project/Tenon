@@ -666,13 +666,20 @@ class OverviewTests(_StorageTestBase):
 
 class DispatchCollectionTests(_StorageTestBase):
     def test_dispatches_only_to_inventory_enabled_nodes(self) -> None:
+        from unittest.mock import patch
+
         disabled = self.create_node(name="no-inventory")
         Node_BaseInfo.objects.update_or_create(node=disabled, defaults={"online": True})
         Node.objects.filter(uuid=disabled.uuid).update(
             protocol_version=27,
             safe_flags={"storage_inventory": False},
         )
-        result = dispatch_storage_collection(limit=10)
+        with patch(
+            "src.apps.node_manager.rpc.default_storage_rpc.collect_inventory",
+            return_value=self._inventory_payload("req-1"),
+        ) as mock_collect:
+            result = dispatch_storage_collection(limit=10)
+        mock_collect.assert_called_once()
         self.assertEqual(result["status"], "dispatched")
         self.assertEqual(result["dispatched"], 1)
         self.assertEqual(result["skipped"], 1)

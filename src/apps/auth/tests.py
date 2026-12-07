@@ -1,3 +1,4 @@
+import base64
 import json
 import hmac
 import hashlib
@@ -34,14 +35,19 @@ def run_async(coro):
     },
 )
 class AuthPublicTests(BaseTestCase):
-    def test_public_key_returns_pem(self):
+    def test_public_key_returns_mlkem_bundle(self):
         resp = self.client.get('/api/auth/public-key')
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
         self.assertEqual(data['status'], 1)
         self.assertEqual(self._get_message_text(data), 'success')
-        self.assertIn('public_key', data['data'])
-        self.assertIn('-----BEGIN PUBLIC KEY-----', data['data']['public_key'])
+        bundle = data['data']
+        self.assertEqual(bundle['algorithm'], 'ML-KEM-1024+HKDF-SHA384+AES-256-GCM')
+        self.assertEqual(bundle['envelope_version'], 'pqc1')
+        self.assertTrue(bundle['key_id'])
+        decoded = base64.b64decode(bundle['public_key'], validate=True)
+        # ML-KEM-1024 公钥固定 1568 字节；PEM 头尾不再是接口契约。
+        self.assertEqual(len(decoded), 1568)
 
 
 @override_settings(
@@ -1160,7 +1166,7 @@ class WsTicketPathTests(BaseTestCase):
     def test_ws_ticket_allows_registered_realtime_paths(self):
         self.auth_client()
         allowed_paths = [
-            "/ws/node/node_control/node-1/",
+            "/ws/node/terminal/node-1/",
             "/api/plugins/example-extension/streams/jobs/sse",
             "/api/container-images/streams/tasks/sse",
             "/api/dashboard/stream",

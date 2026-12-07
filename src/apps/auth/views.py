@@ -1,4 +1,5 @@
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiTypes, extend_schema
+from rest_framework.permissions import AllowAny
 from src.util.drf_views import SerializerAPIView
 
 from src.apps.auth.serializers import (
@@ -13,6 +14,8 @@ from src.apps.auth.serializers import (
     AuthTokenPairResponseSerializer,
     ForgotPasswordResetSerializer,
     NodeAuthRequestSerializer,
+    NodeEnrollSerializer,
+    NodeRenewCertSerializer,
     OtpEmailCodeResponseSerializer,
     OtpQrcodeResponseSerializer,
     OtpCodeSerializer,
@@ -29,6 +32,7 @@ from src.apps.auth.serializers import (
     TwoFactorChallengeResponseSerializer,
 )
 from src.apps.auth.api.auth.node_auth_drf import NodeAuthViewSet
+from src.apps.auth.api.auth import node_pki
 from src.apps.auth.api.auth.user_auth_drf import AuthViewSet
 from src.apps.auth.api import two_factor
 from src.apps.auth.api import password_reset
@@ -144,6 +148,35 @@ class NodeAuthAPIView(SerializerAPIView):
     @extend_schema(request=NodeAuthRequestSerializer, responses=AuthNodeLoginResponseSerializer)
     def post(self, request):
         return NodeAuthViewSet().auth(request)
+
+
+class NodeCaAPIView(SerializerAPIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request):
+        return node_pki.get_active_node_ca(request)
+
+
+class NodeEnrollAPIView(SerializerAPIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    request_serializer_classes = {"post": NodeEnrollSerializer}
+
+    @extend_schema(request=NodeEnrollSerializer, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        return node_pki.enroll_node_certificate(request)
+
+
+class NodeRenewCertAPIView(SerializerAPIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    request_serializer_classes = {"post": NodeRenewCertSerializer}
+
+    @extend_schema(request=NodeRenewCertSerializer, responses=OpenApiTypes.OBJECT)
+    def post(self, request):
+        return node_pki.renew_node_certificate_internal(request)
 
 
 class OtpBindSendEmailAPIView(SerializerAPIView):

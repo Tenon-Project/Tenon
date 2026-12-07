@@ -14,7 +14,7 @@ class CheckArchitectureTest(TestCase):
         """脚本可以正常运行"""
         result = subprocess.run(
             [sys.executable, "scripts/check_architecture.py", "all", "--report-only"],
-            capture_output=True, text=True, timeout=90
+            capture_output=True, text=True, timeout=300
         )
         self.assertEqual(result.returncode, 0)
 

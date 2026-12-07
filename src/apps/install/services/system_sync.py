@@ -23,10 +23,13 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import OperationalError
 
@@ -46,6 +49,21 @@ RETIRED_SETTING_KEYS: frozenset[str] = frozenset({
     # 节点认证改为每节点独立 node_token 后不再有读取方的全局共享密钥。
     "base.server_token",
 })
+
+
+def _align_gateway_terminal_records_dir() -> None:
+    """把共享终端记录目录交给容器内网关 UID，保证非 root 网关可写。"""
+    if os.name != "posix" or os.geteuid() != 0:
+        return
+    data_dir = Path(getattr(settings, "DATA_DIR", Path(settings.BASE_DIR) / "data"))
+    records_dir = data_dir / "terminal_session_record"
+    if not records_dir.is_dir():
+        return
+    try:
+        os.chown(records_dir, 65532, 65532)
+        os.chmod(records_dir, 0o750)
+    except OSError as exc:
+        Log.warning(f"调整网关终端记录目录属主失败 path={records_dir}: {exc}")
 
 
 @dataclass(frozen=True)
@@ -122,6 +140,13 @@ def _run_sync_steps() -> SystemSyncResult:
 
     from src.apps.container_image.api.registry_account_manager import seed_default_docker_hub_account
     seed_default_docker_hub_account()
+
+    from src.apps.node_manager.pki.ca import ensure_active_ca, ensure_gateway_server_certificate
+    from src.apps.node_manager.pki.revocation import sync_crl_to_redis
+    ensure_active_ca()
+    ensure_gateway_server_certificate()
+    _align_gateway_terminal_records_dir()
+    sync_crl_to_redis()
 
     Log.info(
         f"系统状态同步完成: 插件清单 {len(registered_plugins)} 个, "

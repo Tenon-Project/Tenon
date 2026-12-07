@@ -1,16 +1,7 @@
-import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from src.apps.node_manager.services.performance_query import parse_performance_record_query
 
 
 def test_performance_query_rejects_unknown_fields_and_invalid_device() -> None:
-    from src.apps.node_manager.control.performance import get_performance_record
-
-    consumer = SimpleNamespace(
-        _node_control__node_uuid='node-1',
-        _node_control__node_base_info=SimpleNamespace(processor_count=8, memory_total=1024),
-        send_action=AsyncMock(),
-    )
     payload = {
         'device': 'arbitrary_table',
         'start_time': '2026-07-14T08:00:00Z',
@@ -18,8 +9,7 @@ def test_performance_query_rejects_unknown_fields_and_invalid_device() -> None:
         'unexpected': True,
     }
 
-    with patch('src.apps.node_manager.control.performance.TDengineQuery.query_performance_record', new_callable=AsyncMock) as query:
-        asyncio.run(get_performance_record(consumer, payload))
+    query, errors = parse_performance_record_query(payload)
 
-    query.assert_not_awaited()
-    consumer.send_action.assert_not_awaited()
+    assert query is None
+    assert errors

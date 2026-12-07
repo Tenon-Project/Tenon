@@ -1,0 +1,105 @@
+"""节点 PKI/CA 对外与网关内部接口（/api/auth/node/ca, enroll, renew-cert）。"""
+from __future__ import annotations
+
+import hmac
+import os
+
+from django.http import HttpRequest
+
+from src.apps.node_manager.pki.ca import NodePkiError, get_active_ca
+from src.apps.node_manager.pki.enrollment import (
+    NodePkiEnrollmentError,
+    enroll_node,
+    renew_node_certificate,
+)
+from src.util.Request import getClientIp
+from src.util.logger import Log
+from src.util.response_serializers import api_error, api_fail, api_success
+
+_GATEWAY_SECRET_HEADER = "HTTP_X_TENON_GATEWAY_SECRET"
+_GATEWAY_INTERNAL_SECRET_ENV = "TENON_GATEWAY_INTERNAL_SECRET"
+
+
+def get_active_node_ca(request: HttpRequest):
+    """公开只读端点：返回当前活跃节点 CA 公钥 PEM 与指纹。"""
+    try:
+        ca = get_active_ca(auto_init=True)
+        if ca is None:
+            return api_error(message="节点 CA 尚未就绪", code="PKI_CA_UNAVAILABLE", http_status=503)
+    except NodePkiError as exc:
+        Log.error(f"[NodePKI] 读取活跃 CA 失败: {exc}")
+        return api_error(message="节点 CA 不可用", code="PKI_CA_UNAVAILABLE", http_status=503)
+
+    return api_success(
+        data={
+            "ca_pem": ca.cert_pem,
+            "fingerprint_sha256": ca.fingerprint_sha256,
+            "source": ca.source,
+            "not_before": ca.not_before.isoformat(),
+            "not_after": ca.not_after.isoformat(),
+        }
+    )
+
+
+def enroll_node_certificate(request: HttpRequest):
+    """节点免登录注册端点：使用 bootstrap_token 或存量 node_token HMAC 证明换取 mTLS 证书。"""
+    data = dict(getattr(request, "validated_data", None) or {})
+    client_ip = getClientIp(request) or ""
+
+    try:
+        result = enroll_node(
+            node_uuid=str(data.get("node_uuid") or ""),
+            csr_pem=str(data.get("csr_pem") or ""),
+            bootstrap_token=data.get("bootstrap_token"),
+            timestamp=data.get("timestamp"),
+            nonce=data.get("nonce"),
+            signature=data.get("signature"),
+            client_ip=client_ip,
+        )
+    except NodePkiEnrollmentError as exc:
+        return api_fail(message=exc.message, code=exc.code, http_status=exc.http_status)
+    except NodePkiError as exc:
+        Log.error(f"[NodePKI] 签发节点证书失败: {exc}")
+        return api_error(message="证书签发服务不可用", code="PKI_ERROR", http_status=503)
+
+    return api_success(data=result)
+
+
+def renew_node_certificate_internal(request: HttpRequest):
+    """网关内部调用端点：校验 X-Tenon-Gateway-Secret 后为节点续期 mTLS 证书。"""
+    expected_secret = str(os.getenv(_GATEWAY_INTERNAL_SECRET_ENV) or "")
+    if not expected_secret:
+        return api_fail(
+            message="网关内部认证密钥未配置",
+            code="GATEWAY_SECRET_NOT_CONFIGURED",
+            http_status=403,
+        )
+    actual_secret = str(request.META.get(_GATEWAY_SECRET_HEADER) or "")
+    if not actual_secret or not hmac.compare_digest(actual_secret, expected_secret):
+        return api_fail(
+            message="网关内部身份校验失败",
+            code="GATEWAY_AUTH_FAILED",
+            http_status=403,
+        )
+
+    data = dict(getattr(request, "validated_data", None) or {})
+    try:
+        result = renew_node_certificate(
+            node_uuid=str(data.get("node_uuid") or ""),
+            csr_pem=str(data.get("csr_pem") or ""),
+            current_cert_serial=str(data.get("current_cert_serial") or ""),
+        )
+    except NodePkiEnrollmentError as exc:
+        return api_fail(message=exc.message, code=exc.code, http_status=exc.http_status)
+    except NodePkiError as exc:
+        Log.error(f"[NodePKI] 续期节点证书失败: {exc}")
+        return api_error(message="证书签发服务不可用", code="PKI_ERROR", http_status=503)
+
+    return api_success(data=result)
+
+
+__all__ = [
+    "enroll_node_certificate",
+    "get_active_node_ca",
+    "renew_node_certificate_internal",
+]

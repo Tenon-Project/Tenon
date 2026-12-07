@@ -9,7 +9,8 @@ from django.utils import timezone
 from src.apps.group.group_task.models import GroupTask_Cycle, GroupTask
 from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.services.group_resolver import group_resolver
-from src.apps.group.manager.utils.groupUtil import send_event_to_selection
+from src.apps.node_manager.rpc import default_command_rpc
+from src.apps.node_manager.utils.node_cache import sync_node_init_config_cache
 from src.util.logger import Log
 
 day_mapping = {
@@ -165,7 +166,27 @@ def handle_change_task(t, task_uuid: UUID = None, group=None, task: GroupTask = 
 
 def group_task_change(group: Node_Group, data, user=None):
     selection = group_resolver.resolve(group, user=user or group.leader)
-    send_event_to_selection(selection, event='group_task_change', data=data)
+    action = str((data or {}).get("action") or "").strip().lower() if isinstance(data, dict) else ""
+    raw_data = (data or {}).get("data") if isinstance(data, dict) else None
+    task_dict = raw_data if isinstance(raw_data, dict) else None
+    task_uuid = str(raw_data or (task_dict.get("uuid") if task_dict else "") or "")
+    actor_id = getattr(user, "id", None) if user is not None else getattr(group, "leader_id", None)
+    for node in selection.nodes:
+        node_uuid = str(node.uuid)
+        try:
+            default_command_rpc.manage_scheduled_task(
+                node_uuid,
+                action=action or "reload",
+                task=task_dict,
+                task_uuid=task_uuid,
+                actor_user_id=actor_id,
+            )
+        except Exception as exc:
+            Log.warning(f"[GroupTask] 节点 {node_uuid} 定时任务下发跳过 ({action}): {exc}")
+        try:
+            sync_node_init_config_cache(node_uuid, mark_stale=True)
+        except Exception as exc:
+            Log.warning(f"[GroupTask] 刷新节点 init_config 缓存失败 node={node_uuid}: {exc}")
 
 
 def task_should_not_push(task: GroupTask) -> bool:

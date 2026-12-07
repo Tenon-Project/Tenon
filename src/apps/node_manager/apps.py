@@ -4,6 +4,19 @@ from django.apps import AppConfig, apps
 from src.util.logger import Log
 
 
+class _DbNodeSigningSecretProvider:
+    """延迟读取节点签名密钥的适配器（ready 时不访问数据库）。"""
+
+    def get_signing_secret(self, node_uuid: str) -> str:
+        from src.apps.node_manager.models import Node
+        from src.apps.node_manager.utils.nodeUtil import get_node_token_secret
+
+        node = Node.objects.filter(uuid=node_uuid).first()
+        if node is None:
+            return ""
+        return str(get_node_token_secret(node) or "")
+
+
 class NodeManagerConfig(AppConfig):
     default_auto_field = 'django.db.models.BigAutoField'
     name = 'src.apps.node_manager'
@@ -27,6 +40,8 @@ class NodeManagerConfig(AppConfig):
 
     def ready(self):
         self._register_dashboard()
+        self._register_signing_provider()
+        self._register_gateway_disconnect_hook()
 
     def _register_dashboard(self):
         try:
@@ -34,3 +49,23 @@ class NodeManagerConfig(AppConfig):
             register_dashboard()
         except Exception as e:
             Log.warning(f"Node Manager: 注册仪表盘组件失败: {e}")
+
+    def _register_signing_provider(self):
+        try:
+            from src.apps.core.realtime.gateway_client import register_node_signing_secret_provider
+            register_node_signing_secret_provider(_DbNodeSigningSecretProvider())
+        except Exception as e:
+            Log.warning(f"Node Manager: 注册节点签名密钥提供器失败: {e}")
+
+    def _register_gateway_disconnect_hook(self):
+        try:
+            from src.apps.node_manager.pki.revocation import register_gateway_disconnect_hook
+
+            def _disconnect(node_uuid: str, reason: str) -> None:
+                from src.apps.core.realtime.gateway_client import default_gateway_client
+
+                default_gateway_client.disconnect_node_sync(node_uuid, reason=reason)
+
+            register_gateway_disconnect_hook(_disconnect)
+        except Exception as e:
+            Log.warning(f"Node Manager: 注册证书吊销断连钩子失败: {e}")

@@ -4337,8 +4337,8 @@ class PluginManagerTests(BaseTestCase):
         self.manager._update_plugin_status.assert_called_once_with('p1', 'disabled')
         self.manager._notify_nodes_plugin_uninstall.assert_called_once_with('p1')
 
-    @patch('src.apps.plugin.core.manager.default_node_command_bus.send_channel_message_sync')
-    def test_disable_plugin_notifies_nodes_to_uninstall_runtime(self, mock_send):
+    @patch('src.apps.plugin.core.manager.default_plugin_rpc.uninstall_bundle')
+    def test_disable_plugin_notifies_nodes_to_uninstall_runtime(self, mock_uninstall):
         self.create_plugin(
             name='p1',
             status='disabled',
@@ -4348,20 +4348,23 @@ class PluginManagerTests(BaseTestCase):
 
         self.manager._notify_nodes_plugin_uninstall('p1')
 
-        self.assertEqual(mock_send.call_count, 2)
-        sent_messages = [call.args[0] for call in mock_send.call_args_list]
-        self.assertEqual([message.node_uuid for message in sent_messages], ['node-1', 'node-2'])
-        self.assertTrue(all(message.event_type == 'plugin_uninstall' for message in sent_messages))
-        self.assertTrue(all(message.payload == {'plugin_id': 'p1'} for message in sent_messages))
+        self.assertEqual(mock_uninstall.call_count, 2)
+        self.assertEqual(
+            [call.args[0] for call in mock_uninstall.call_args_list],
+            ['node-1', 'node-2'],
+        )
+        self.assertTrue(
+            all(call.kwargs.get('plugin_id') == 'p1' for call in mock_uninstall.call_args_list)
+        )
 
-    @patch('src.apps.plugin.core.manager.default_node_command_bus.send_channel_message_sync')
-    def test_disable_panel_only_plugin_does_not_contact_nodes(self, mock_send):
+    @patch('src.apps.plugin.core.manager.default_plugin_rpc.uninstall_bundle')
+    def test_disable_panel_only_plugin_does_not_contact_nodes(self, mock_uninstall):
         self.create_plugin(name='panel-only', status='disabled', manifest={})
         self.manager._get_online_nodes = MagicMock(return_value=['node-1'])
 
         self.manager._notify_nodes_plugin_uninstall('panel-only')
 
-        mock_send.assert_not_called()
+        mock_uninstall.assert_not_called()
 
     @patch('src.apps.plugin.core.manager.PluginManager._send_plugin_uninstall_to_node')
     def test_sync_disabled_plugins_for_node_unloads_non_enabled_runtime(self, mock_send):
@@ -4438,46 +4441,42 @@ class PluginManagerTests(BaseTestCase):
             count=100,
         )
 
-    @patch('src.apps.plugin.core.manager.plugin_manager.check_pending_uninstalls_for_node')
     @patch('src.apps.plugin.core.manager.plugin_manager.sync_disabled_plugins_for_node')
     @patch('src.apps.plugin.core.manager.plugin_manager.sync_enabled_node_plugins_for_node')
     def test_sync_plugin_runtime_state_runs_sync_orm_from_async_context(
         self,
         mock_sync_enabled,
         mock_sync_disabled,
-        mock_pending,
     ):
-        from src.apps.node_manager.node_client.consumer import node_client
+        from src.apps.node_manager.models import Node
+        from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_online
 
-        consumer = node_client()
-        consumer._node_client__node_uuid = 'node-async'
-        consumer._node_client__node = MagicMock(safe_flags={'load_plugins': True})
-        asyncio.run(consumer._node_client__sync_plugin_runtime_state())
+        node = Node.objects.create(
+            name='plugin-sync-online',
+            token_hash='h1',
+            token_salt='s1',
+            safe_flags={'load_plugins': True},
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            handle_node_online(str(node.uuid), {'node_uuid': str(node.uuid), 'remote_addr': '10.0.0.1'})
 
-        mock_sync_enabled.assert_called_once_with('node-async')
-        mock_sync_disabled.assert_called_once_with('node-async')
-        mock_pending.assert_called_once_with('node-async')
+        mock_sync_enabled.assert_called_once_with(str(node.uuid))
+        mock_sync_disabled.assert_called_once_with(str(node.uuid))
 
-    @patch('src.apps.plugin.core.manager.plugin_manager.check_pending_uninstalls_for_node')
     @patch('src.apps.plugin.core.manager.plugin_manager.sync_disabled_plugins_for_node')
     @patch('src.apps.plugin.core.manager.plugin_manager.sync_enabled_node_plugins_for_node')
     def test_sync_plugin_runtime_state_skips_node_with_plugin_runtime_disabled(
         self,
         mock_sync_enabled,
         mock_sync_disabled,
-        mock_pending,
     ):
-        from src.apps.node_manager.node_client.consumer import node_client
+        from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_online
 
-        consumer = node_client()
-        consumer._node_client__node_uuid = 'node-plugin-runtime-disabled'
-        consumer._node_client__node = MagicMock(safe_flags={'load_plugins': False})
-
-        asyncio.run(consumer._node_client__sync_plugin_runtime_state())
+        with self.captureOnCommitCallbacks(execute=True):
+            handle_node_online('00000000-0000-0000-0000-000000000999', {})
 
         mock_sync_enabled.assert_not_called()
         mock_sync_disabled.assert_not_called()
-        mock_pending.assert_not_called()
 
     def test_unload_plugin(self):
         mock_plugin = self._make_plugin_instance('p1')
@@ -10517,7 +10516,8 @@ class PluginServiceHostOpsTests(BaseTestCase):
         adapter = HostOpsPortAdapter('sdk-host-ops')
         actor = {'user_id': 45, 'is_superuser': True}
 
-        with patch('src.apps.plugin.core.port_adapters.default_node_command_bus') as bus:
+        with patch('src.apps.plugin.core.port_adapters.default_file_rpc') as file_rpc:
+            file_rpc.dispatch_file_action.return_value = {'ok': True, 'path': '/var/lib/tenon/workloads/job-1/checkpoints'}
             result = adapter.dispatch_node_file_action(
                 actor,
                 'node-uuid',
@@ -10525,10 +10525,10 @@ class PluginServiceHostOpsTests(BaseTestCase):
                 {'path': '/var/lib/tenon/workloads/job-1/checkpoints'},
             )
 
-        self.assertEqual(result['status'], 'dispatched')
-        message = bus.send_channel_message_sync.call_args.args[0]
-        self.assertEqual(message.event_type, 'file_manager_action')
-        self.assertEqual(message.action, 'file_manager:mkdir')
+        self.assertEqual(result['status'], 'completed')
+        file_rpc.dispatch_file_action.assert_called_once()
+        self.assertEqual(file_rpc.dispatch_file_action.call_args.args[0], 'node-uuid')
+        self.assertEqual(file_rpc.dispatch_file_action.call_args.args[1], 'mkdir')
 
     def test_host_ops_dispatch_node_action_uses_send_message_event(self):
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
@@ -10544,7 +10544,8 @@ class PluginServiceHostOpsTests(BaseTestCase):
             direction='panel_to_node',
         )
 
-        with patch('src.apps.plugin.core.port_adapters.default_node_command_bus') as bus:
+        with patch('src.apps.plugin.core.port_adapters.default_plugin_rpc') as plugin_rpc:
+            plugin_rpc.invoke.return_value = {'ok': True}
             result = adapter.dispatch_node_action(
                 actor,
                 'node-uuid',
@@ -10552,12 +10553,11 @@ class PluginServiceHostOpsTests(BaseTestCase):
                 {'request_id': 'req-1', 'job_id': 'job-1'},
             )
 
-        self.assertEqual(result['status'], 'dispatched')
-        message = bus.send_channel_message_sync.call_args.args[0]
-        self.assertEqual(message.event_type, 'send.message')
-        self.assertEqual(message.action, 'plugin:sdk-host-ops:prepare')
-        self.assertEqual(message.payload_key, 'inline')
-        self.assertEqual(message.payload['request_id'], 'req-1')
+        self.assertEqual(result['status'], 'completed')
+        plugin_rpc.invoke.assert_called_once()
+        self.assertEqual(plugin_rpc.invoke.call_args.args[0], 'node-uuid')
+        self.assertEqual(plugin_rpc.invoke.call_args.kwargs['action'], 'plugin:sdk-host-ops:prepare')
+        self.assertEqual(plugin_rpc.invoke.call_args.kwargs['payload']['request_id'], 'req-1')
 
 
 class PluginPermissionsTests(BaseTestCase):
@@ -12322,20 +12322,18 @@ class BasePluginPermissionTests(BaseTestCase):
         with self.assertRaises(PermissionError):
             plugin.send_to_node_sync('uuid', 'reboot')
 
-    @patch('src.apps.plugin.base.default_node_command_bus.send_channel_message_sync')
-    def test_send_to_node_sync_uses_node_command_bus(self, mock_send):
+    @patch('src.apps.plugin.base.default_plugin_rpc.invoke')
+    def test_send_to_node_sync_uses_node_command_bus(self, mock_invoke):
         plugin = self._make_plugin(['node.command'])
 
         plugin.send_to_node_sync('uuid', 'reboot', {'force': True})
 
-        message = mock_send.call_args.args[0]
-        self.assertEqual(message.node_uuid, 'uuid')
-        self.assertEqual(message.event_type, 'run_shell')
-        self.assertEqual(message.payload, {
-            'action': 'plugin:test:reboot',
-            'payload': {'force': True},
-        })
-        self.assertEqual(message.payload_key, 'data')
+        mock_invoke.assert_called_once_with(
+            'uuid',
+            plugin_id='test',
+            action='plugin:test:reboot',
+            payload={'force': True},
+        )
 
     def test_set_node_alarm_requires_node_command(self):
         plugin = self._make_plugin([])

@@ -13,13 +13,16 @@ from src.util.cache_keys import (
     CACHE_KEY_LOGIN_DEVICE_TOUCH,
     CACHE_KEY_MCP_CATALOG_EPOCH,
     CACHE_KEY_NODE_AUTH_NONCE,
-    CACHE_KEY_NODE_ONLINE,
     CACHE_KEY_NODE_PROCESS_LIST,
     CACHE_KEY_NODE_SWEEP_LOCK,
     CACHE_KEY_NODE_USAGE,
     CACHE_KEY_PASSWORD_RESET_ATTEMPTS,
     CACHE_KEY_PASSWORD_RESET_EMAIL,
     CACHE_KEY_PASSWORD_RESET_RATE,
+    CACHE_KEY_PWD_KEM_ACTIVE,
+    CACHE_PREFIX_PWD_KEM_KEY,
+    CACHE_TTL_PWD_KEM_ACTIVE,
+    CACHE_TTL_PWD_KEM_KEY,
     CACHE_KEY_PLUGIN_UNINSTALL,
     CACHE_KEY_S3_BUCKET_CORS_READY,
     CACHE_KEY_S3_DEGRADED,
@@ -114,6 +117,27 @@ from src.util.cache_keys import (
     CACHE_TTL_PERM_CACHE,
     CACHE_PREFIX_HOST_PROCESS_STATE,
     CACHE_TTL_HOST_PROCESS_STATE,
+    CACHE_PREFIX_GATEWAY_INSTANCE,
+    CACHE_TTL_GATEWAY_INSTANCE,
+    CACHE_PREFIX_NODE_ROUTE,
+    CACHE_TTL_NODE_ROUTE,
+    CACHE_KEY_PKI_CRL,
+    CACHE_CHANNEL_PKI_CRL_NOTIFY,
+    CACHE_KEY_PKI_ACTIVE_CA_PEM,
+    CACHE_STREAM_GATEWAY_EVENTS,
+    CACHE_STREAM_TELEMETRY_FALLBACK,
+    CACHE_PREFIX_WS_BROWSER_TICKET,
+    CACHE_TTL_WS_BROWSER_TICKET,
+    CACHE_PREFIX_NODE_ALARM_RULE,
+    CACHE_TTL_NODE_ALARM_RULE,
+    CACHE_PREFIX_INIT_CONFIG,
+    CACHE_TTL_INIT_CONFIG,
+    CACHE_PREFIX_CONFIG_STALE,
+    CACHE_TTL_CONFIG_STALE,
+    CACHE_PREFIX_NODE_ENROLL_RATE,
+    CACHE_TTL_NODE_ENROLL_RATE,
+    CACHE_PREFIX_PROTO_SIGNING_NONCE,
+    CACHE_TTL_PROTO_SIGNING_NONCE,
 )
 
 CACHE_KEY_SPECS = [
@@ -212,6 +236,8 @@ CACHE_KEY_SPECS = [
     # Node handshake metadata mirrors DB state for quick runtime checks
     (CACHE_PREFIX_NODE_SAFE_FLAGS, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
     (CACHE_PREFIX_NODE_CAPABILITIES, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
+    # 节点服务端点（node.online 上报的认证对端 IP）：丢失后由节点重连/心跳重建。
+    (CACHE_PREFIX_NODE_SERVICE_ENDPOINT, "node_manager", 3600, "recoverable", "next_node_online_upsert"),
     # Password reset anonymous IP rate limit
     (CACHE_KEY_PASSWORD_RESET_IP_RATE, "auth", 3600, "recoverable", "expire_and_retry"),
     # Permission cache generation. Bumping this invalidates all per-user permission cache entries.
@@ -247,12 +273,6 @@ CACHE_KEY_SPECS = [
     # 进程列表快照与拉取活动标记（TTL 5s / 10s，取较大者登记）。
     (CACHE_KEY_NODE_PROCESS_LIST, "node_manager", 10, "acceptable", "refetch_on_demand"),
     # === 节点与会话在线态 ===
-    # 节点在线态（连接 channel 名）：丢失让面板把节点视为离线，下一心跳恢复。
-    (CACHE_KEY_NODE_ONLINE, "node_manager", 300, "recoverable", "next_heartbeat_rewrite"),
-    # 节点 WS 签名密钥（短时票据）：丢失即该连接需重新握手换取新 key。
-    (CACHE_PREFIX_WS_SIGNING_KEY, "node_manager", 300, "critical", "rehandshake"),
-    # 节点服务端点登记：丢失回退到面板配置的静态端点，下一握手重写。
-    (CACHE_PREFIX_NODE_SERVICE_ENDPOINT, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
     # 节点在线清扫单实例锁：丢失只导致一次重复清扫（幂等）。
     (CACHE_KEY_NODE_SWEEP_LOCK, "node_manager", 120, "acceptable", "next_interval_recompute"),
     # 告警趋势写入去重前缀（与逐分钟锁配合）。
@@ -353,6 +373,119 @@ CACHE_KEY_SPECS = [
         CACHE_TTL_HOST_PROCESS_STATE,
         "acceptable",
         "supervisor_reconcile_rewrite",
+    ),
+    # === gRPC Gateway 与节点 PKI/mTLS ===
+    (
+        CACHE_PREFIX_GATEWAY_INSTANCE,
+        "node_gateway",
+        CACHE_TTL_GATEWAY_INSTANCE,
+        "recoverable",
+        "gateway_heartbeat_reregister",
+    ),
+    (
+        CACHE_PREFIX_NODE_ROUTE,
+        "node_gateway",
+        CACHE_TTL_NODE_ROUTE,
+        "recoverable",
+        "node_reconnect_or_heartbeat_rebind",
+    ),
+    (
+        CACHE_KEY_PKI_CRL,
+        "node_manager.pki",
+        86400,
+        "critical",
+        "startup_sync_backfill_from_db",
+    ),
+    (
+        CACHE_CHANNEL_PKI_CRL_NOTIFY,
+        "node_manager.pki",
+        60,
+        "acceptable",
+        "gateway_periodic_crl_resync",
+    ),
+    (
+        CACHE_KEY_PKI_ACTIVE_CA_PEM,
+        "node_manager.pki",
+        86400,
+        "recoverable",
+        "reload_from_db_on_sync",
+    ),
+    (
+        CACHE_STREAM_GATEWAY_EVENTS,
+        "node_gateway",
+        86400,
+        "recoverable",
+        "node_resync_state_and_reconcile",
+    ),
+    (
+        CACHE_STREAM_TELEMETRY_FALLBACK,
+        "node_gateway",
+        86400,
+        "acceptable",
+        "next_telemetry_push_or_db_fallback",
+    ),
+    (
+        CACHE_PREFIX_WS_BROWSER_TICKET,
+        "node_manager.ws_ticket",
+        CACHE_TTL_WS_BROWSER_TICKET,
+        "critical",
+        "client_reissue_ticket",
+    ),
+    (
+        CACHE_PREFIX_WS_SIGNING_KEY,
+        "node_manager.ws_security",
+        60,
+        "critical",
+        "client_reissue_ticket",
+    ),
+    (
+        CACHE_PREFIX_NODE_ALARM_RULE,
+        "node_manager.alarm",
+        CACHE_TTL_NODE_ALARM_RULE,
+        "recoverable",
+        "reload_from_db",
+    ),
+    (
+        CACHE_PREFIX_INIT_CONFIG,
+        "node_manager.config",
+        CACHE_TTL_INIT_CONFIG,
+        "recoverable",
+        "rebuild_from_db",
+    ),
+    (
+        CACHE_PREFIX_CONFIG_STALE,
+        "node_manager.config",
+        CACHE_TTL_CONFIG_STALE,
+        "acceptable",
+        "next_config_change_or_handshake",
+    ),
+    (
+        CACHE_PREFIX_NODE_ENROLL_RATE,
+        "node_manager.pki",
+        CACHE_TTL_NODE_ENROLL_RATE,
+        "acceptable",
+        "expire_and_retry",
+    ),
+    (
+        CACHE_PREFIX_PROTO_SIGNING_NONCE,
+        "node_manager.proto_signing",
+        CACHE_TTL_PROTO_SIGNING_NONCE,
+        "acceptable",
+        "signature_timestamp_window",
+    ),
+    (
+        CACHE_KEY_PWD_KEM_ACTIVE,
+        "auth.pwd_kem",
+        CACHE_TTL_PWD_KEM_ACTIVE,
+        "acceptable",
+        "rotate_new_keypair",
+    ),
+    (
+        CACHE_PREFIX_PWD_KEM_KEY,
+        "auth.pwd_kem",
+        CACHE_TTL_PWD_KEM_KEY,
+        "acceptable",
+        "client_refetch_active_key",
     ),
 ]
 

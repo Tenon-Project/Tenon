@@ -4,12 +4,16 @@ from src.util.drf_views import SerializerAPIView
 
 from src.apps.node_manager.api import (
     docker_manager,
+    file_actions,
     file_manager,
     node_security,
     node_event,
     node_info,
     node_manager,
     node_tag,
+    overview,
+    performance as node_performance,
+    process_manager,
     storage,
     system_operations,
     system_maintenance,
@@ -40,6 +44,9 @@ from src.apps.node_manager.serializers import (
     DockerActionSerializer,
     NodeAlarmResponseSerializer,
     NodeAlarmSettingSerializer,
+    NodeFileActionSerializer,
+    NodePerformanceQuerySerializer,
+    NodeProcessKillSerializer,
     NodeCodeSerializer,
     NodeCreateSerializer,
     NodeCreateResponseSerializer,
@@ -67,6 +74,7 @@ from src.apps.node_manager.serializers import (
     NodeImportSaveResponseSerializer,
     NodeListResponseSerializer,
     NodeBaseListResponseSerializer,
+    NodeBootstrapTokenCreateSerializer,
     NodeListQuerySerializer,
     NodeMessageResponseSerializer,
     NodeResetTokenResponseSerializer,
@@ -103,6 +111,7 @@ from src.apps.node_manager.serializers import (
     NodeTagResponseSerializer,
     NodeTagSerializer,
     NodeUpdateSerializer,
+    NodeWsTicketCreateSerializer,
     RemoteDesktopConnectSerializer,
     RemoteDesktopConnectResponseSerializer,
     RemoteDesktopSessionSerializer,
@@ -1079,3 +1088,57 @@ class NodeFileDownloadAPIView(SerializerAPIView):
     @extend_schema(responses=NodeFileDownloadResponseSerializer)
     def get(self, request, node_uuid, file_hash):
         return file_manager.node_download_file(request, node_uuid=node_uuid, file_hash=file_hash)
+
+
+class NodeBootstrapTokenAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeBootstrapTokenCreateSerializer}
+
+    @extend_schema(request=NodeBootstrapTokenCreateSerializer, responses=OpenApiTypes.OBJECT)
+    def post(self, request, node_uuid):
+        from src.apps.node_manager.api import pki
+        return pki.create_bootstrap_token(request, node_uuid=node_uuid)
+
+
+class NodeWsTicketAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeWsTicketCreateSerializer}
+
+    @extend_schema(request=NodeWsTicketCreateSerializer, responses=OpenApiTypes.OBJECT)
+    def post(self, request, node_uuid):
+        from src.apps.node_manager.api import ws_ticket
+        return ws_ticket.issue_browser_ws_ticket(request, node_uuid=node_uuid)
+
+
+class NodeOverviewAPIView(SerializerAPIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, node_uuid):
+        return overview.get_node_overview(request, node_uuid=node_uuid)
+
+
+class NodeFileActionAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeFileActionSerializer}
+
+    @extend_schema(request=NodeFileActionSerializer, responses=OpenApiTypes.OBJECT)
+    def post(self, request, node_uuid, action):
+        return file_actions.execute_file_action(request, node_uuid=node_uuid, action=action)
+
+
+class NodeProcessListAPIView(SerializerAPIView):
+    @extend_schema(responses=OpenApiTypes.OBJECT)
+    def get(self, request, node_uuid):
+        return process_manager.list_processes(request, node_uuid=node_uuid)
+
+
+class NodeProcessKillAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeProcessKillSerializer}
+
+    @extend_schema(request=NodeProcessKillSerializer, responses=OpenApiTypes.OBJECT)
+    def post(self, request, node_uuid):
+        return process_manager.kill_process(request, node_uuid=node_uuid)
+
+
+class NodePerformanceRecordsAPIView(SerializerAPIView):
+    query_serializer_classes = {"get": NodePerformanceQuerySerializer}
+
+    @extend_schema(parameters=[NodePerformanceQuerySerializer], responses=OpenApiTypes.OBJECT)
+    def get(self, request, node_uuid):
+        return node_performance.get_performance_records(request, node_uuid=node_uuid)

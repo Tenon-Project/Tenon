@@ -1,0 +1,191 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// SystemOperationService 承载电源控制、受控系统维护与预览执行操作。
+service SystemOperationService {
+  // node:system_operation (reboot / shutdown)
+  rpc ExecutePowerOperation(PowerOperationRequest) returns (PowerOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.power.reboot"
+      safe_flag: "system_operation"
+      default_timeout_ms: 15000
+      audit_category: "node.power"
+    };
+  }
+
+  // node:system_maintenance
+  rpc ExecuteMaintenance(ExecuteMaintenanceRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.maintenance.execute"
+      safe_flag: "system_maintenance"
+      default_timeout_ms: 30000
+      audit_category: "node.maintenance"
+    };
+  }
+
+  // node:system_maintenance_cancel
+  rpc CancelMaintenance(CancelMaintenanceRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.maintenance.execute"
+      safe_flag: "system_maintenance"
+      default_timeout_ms: 15000
+      audit_category: "node.maintenance"
+    };
+  }
+
+  // node:maintenance_preview_execute
+  rpc PreviewMaintenanceExecute(PreviewMaintenanceExecuteRequest) returns (PreviewMaintenanceExecuteResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.maintenance.execute"
+      safe_flag: "maintenance_preview_execute"
+      default_timeout_ms: 120000
+      audit_category: "node.maintenance"
+    };
+  }
+
+  // node:package_cache_preview
+  rpc PreviewPackageCache(PreviewPackageCacheRequest) returns (PreviewPackageCacheResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.maintenance.read"
+      safe_flag: "package_cache_preview"
+      default_timeout_ms: 30000
+      audit_category: "node.maintenance"
+    };
+  }
+
+  // node:package_cache_execute
+  rpc ExecutePackageCache(ExecutePackageCacheRequest) returns (ExecutePackageCacheResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.maintenance.execute"
+      safe_flag: "package_cache_execute"
+      default_timeout_ms: 120000
+      audit_category: "node.maintenance"
+    };
+  }
+}
+
+message PowerOperationRequest {
+  string request_id = 1;
+  string operation = 2; // "reboot" | "shutdown"
+}
+
+message PowerOperationResponse {
+  string request_id = 1;
+  string status = 2; // "accepted" | "executing" | "failed"
+  string error_code = 3;
+  string error_message = 4;
+}
+
+message ExecuteMaintenanceRequest {
+  string request_id = 1;
+  string operation = 2;
+  repeated string packages = 3;
+  repeated string update_ids = 4;
+  string query = 5;
+  string package_kind = 6; // "formula" | "cask"
+  uint32 timeout_seconds = 7;
+}
+
+message CancelMaintenanceRequest {
+  string request_id = 1;
+}
+
+message MaintenancePreviewTarget {
+  string resource_type = 1; // "image" | "container" | "volume"
+  string resource_id = 2;
+  map<string, string> labels = 3;
+}
+
+message PreviewMaintenanceExecuteRequest {
+  string request_id = 1;
+  string preview_id = 2;
+  string snapshot_sha256 = 3;
+  repeated MaintenancePreviewTarget targets = 4;
+}
+
+message MaintenancePreviewOutcomeItem {
+  string resource_type = 1;
+  string resource_id = 2;
+  string status = 3; // "removed" | "skipped"
+  string reason = 4;
+}
+
+message MaintenancePreviewResultData {
+  repeated MaintenancePreviewOutcomeItem items = 1;
+  uint64 actual_freed_bytes = 2;
+  map<string, uint64> before_disk = 3;
+  map<string, uint64> after_disk = 4;
+}
+
+message PreviewMaintenanceExecuteResponse {
+  string request_id = 1;
+  string preview_id = 2;
+  string snapshot_sha256 = 3;
+  bool ok = 4;
+  MaintenancePreviewResultData result = 5;
+  string error_code = 6;
+  string error = 7;
+}
+
+message PreviewPackageCacheRequest {
+  string request_id = 1;
+}
+
+message PackageCacheSource {
+  string source_id = 1;
+  string package_manager = 2;
+  string category = 3;
+  uint64 size_bytes = 4;
+  bool truncated = 5;
+}
+
+message PackageCachePreviewData {
+  string platform = 1;
+  repeated PackageCacheSource sources = 2;
+  uint64 estimated_reclaimable_bytes = 3;
+  string snapshot_sha256 = 4;
+}
+
+message PreviewPackageCacheResponse {
+  string request_id = 1;
+  bool ok = 2;
+  PackageCachePreviewData result = 3;
+  string error_code = 4;
+  string error = 5;
+}
+
+message ExecutePackageCacheRequest {
+  string request_id = 1;
+  string preview_id = 2;
+  string snapshot_sha256 = 3;
+  string package_manager = 4;
+}
+
+message PackageCacheExecutionData {
+  uint64 actual_freed_bytes = 1;
+  uint64 before_reclaimable_bytes = 2;
+  uint64 after_reclaimable_bytes = 3;
+  string package_manager = 4;
+}
+
+message ExecutePackageCacheResponse {
+  string request_id = 1;
+  string preview_id = 2;
+  string snapshot_sha256 = 3;
+  bool ok = 4;
+  PackageCacheExecutionData result = 5;
+  string error_code = 6;
+  string error = 7;
+}

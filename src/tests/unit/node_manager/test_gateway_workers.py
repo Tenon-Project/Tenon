@@ -1,0 +1,240 @@
+"""node_cache 与网关 Redis Stream 消费者（GatewayEventsConsumer / TelemetryFallbackConsumer）单元测试。"""
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock, patch
+
+from django.test import override_settings
+
+from src.apps.audit.models import Audit
+from src.apps.node_manager.models import Node_BaseInfo, Node_TerminalRecord, NodeSystemProfile
+from src.apps.node_manager.utils.node_cache import (
+    delete_node_usage,
+    get_node_usage,
+    sync_node_alarm_rule_cache,
+    sync_node_init_config_cache,
+)
+from src.apps.node_manager.workers.gateway_events import GatewayEventsConsumer
+from src.apps.node_manager.workers.telemetry_fallback import (
+    FALLBACK_TABLE_HANDLERS,
+    TelemetryFallbackConsumer,
+)
+from src.apps.tdengine.models import (
+    TelemetryAcceleratorProcess,
+    TelemetryAcceleratorUsage,
+    TelemetryCpuCoreUsage,
+    TelemetryNetworkUsage,
+    TelemetryNodeDiskHealth,
+    TelemetryNodeUsage,
+    TelemetryPluginMetric,
+)
+from src.tests.base import BaseTestCase
+
+
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class NodeCacheAndGatewayWorkersTests(BaseTestCase):
+    def test_node_usage_and_config_sync_with_raw_redis(self):
+        node = self.create_node("cache-sync-node")
+        node_uuid = str(node.uuid).lower()
+        store: dict[str, bytes] = {}
+        pipe = MagicMock()
+        pipe.set.side_effect = lambda k, v, ex=None: store.__setitem__(k, v.encode("utf-8"))
+
+        fake_redis = MagicMock()
+        fake_redis.get.side_effect = lambda k: store.get(k)
+        fake_redis.delete.side_effect = lambda k: store.pop(k, None)
+        fake_redis.set.side_effect = lambda k, v, ex=None: store.__setitem__(k, v.encode("utf-8"))
+        fake_redis.pipeline.return_value = pipe
+
+        store[f"NodeUsageData_{node_uuid}"] = json.dumps({"cpu": {"usage": 33.5}}).encode("utf-8")
+        with patch("src.apps.node_manager.utils.node_cache.get_redis_client", return_value=fake_redis):
+            self.assertEqual(get_node_usage(node_uuid), {"cpu": {"usage": 33.5}})
+            delete_node_usage(node_uuid)
+            self.assertIsNone(get_node_usage(node_uuid))
+
+            alarm_snap = sync_node_alarm_rule_cache(node_uuid)
+            self.assertIn(f"sm:node:alarm_rule:{node_uuid}", store)
+            self.assertFalse(alarm_snap["enable"])
+
+            with patch("src.apps.group.group_task.api.group_task.by_node_uuid_get_task", return_value=[]):
+                sync_node_init_config_cache(node_uuid, mark_stale=True, push_rpc=False)
+            self.assertIn(f"sm:gw:init_config:{node_uuid}", store)
+            self.assertEqual(store[f"sm:gw:config_stale:{node_uuid}"], b"1")
+
+    def test_gateway_events_consumer_reclaims_pending_before_new_messages(self):
+        """消费者崩溃遗留的 pending 消息必须先 XAUTOCLAIM 重放并 ACK。"""
+        fake_redis = MagicMock()
+        fake_redis.xautoclaim.return_value = (
+            "0-0",
+            [(b"9-0", {b"event_type": b"unknown.event", b"node_uuid": b"x", b"payload": b"{}"})],
+            [],
+        )
+        fake_redis.xreadgroup.return_value = []
+        consumer = GatewayEventsConsumer(redis_factory=lambda: fake_redis)
+
+        processed = consumer.run_once(count=10, block_ms=1)
+
+        self.assertEqual(processed, 1)
+        fake_redis.xautoclaim.assert_called_once_with(
+            consumer.stream_key,
+            consumer.group_name,
+            consumer.consumer_name,
+            min_idle_time=60_000,
+            start_id="0-0",
+            count=10,
+        )
+        fake_redis.xack.assert_called_once_with(consumer.stream_key, consumer.group_name, b"9-0")
+
+    def test_gateway_events_consumer_end_to_end_dispatch_and_xack(self):
+        node = self.create_node("gw-worker-node")
+        node_uuid = str(node.uuid)
+        Node_BaseInfo.objects.create(node=node, online=False)
+
+        entries = [
+            (
+                b"1-0",
+                {
+                    b"event_type": b"node.online",
+                    b"node_uuid": node_uuid.encode(),
+                    b"payload": json.dumps({
+                        "remote_addr": "10.0.0.10:5555",
+                        "capabilities": ["execute:run_shell"],
+                        "safe_flags": {"system_maintenance": True},
+                    }).encode(),
+                },
+            ),
+            (
+                b"2-0",
+                {
+                    b"event_type": b"node.inventory_reported",
+                    b"node_uuid": node_uuid.encode(),
+                    b"payload": json.dumps({
+                        "refresh_info": {
+                            "hostname": "gw-worker-host",
+                            "system": "Linux",
+                            "system_release": "6.8",
+                            "memory_total": 8192,
+                            "cpu": {"architecture": "x86_64", "core": 4, "processor": 4},
+                            "system_profile": {"os_family": "linux", "product_name": "Debian", "support_state": "supported"},
+                        },
+                        "mig_inventory": {"gpus": []},
+                    }).encode(),
+                },
+            ),
+            (
+                b"3-0",
+                {
+                    b"event_type": b"terminal.session_created",
+                    b"node_uuid": node_uuid.encode(),
+                    b"payload": json.dumps({"session_id": "term-gw-1", "user_id": self.admin_user.id, "client_ip": "10.1.1.2"}).encode(),
+                },
+            ),
+            (
+                b"4-0",
+                {
+                    b"event_type": b"terminal.session_closed",
+                    b"node_uuid": node_uuid.encode(),
+                    b"payload": json.dumps({"session_id": "term-gw-1", "user_id": self.admin_user.id, "duration_seconds": 5, "reason": "eof"}).encode(),
+                },
+            ),
+            (
+                b"5-0",
+                {
+                    b"event_type": b"node.async_event",
+                    b"node_uuid": node_uuid.encode(),
+                    b"payload": json.dumps({
+                        "payload_kind": "action_failed",
+                        "action_failed": {"request_id": "req-async-1", "error": "err", "error_code": "E_FAIL"},
+                    }).encode(),
+                },
+            ),
+            (
+                b"6-0",
+                {
+                    b"event_type": b"node.online",
+                    b"node_uuid": node_uuid.encode(),
+                    b"payload": b"{malformed-json",
+                },
+            ),
+        ]
+
+        fake_redis = MagicMock()
+        fake_redis.xreadgroup.return_value = [(b"sm:gateway:events", entries)]
+        consumer = GatewayEventsConsumer(redis_factory=lambda: fake_redis)
+
+        with (
+            patch("src.apps.workers.task_queue.TaskQueue.enqueue") as mock_enqueue,
+            patch("src.apps.core.realtime.pending_result.pending_result_store.resolve") as mock_resolve,
+            patch("src.apps.screen.utils.screenUtil.node_go_online"),
+            patch("src.apps.plugin.core.manager.plugin_manager.sync_enabled_node_plugins_for_node"),
+            patch("src.apps.plugin.core.manager.plugin_manager.sync_disabled_plugins_for_node"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            processed = consumer.run_once(count=50, block_ms=10)
+
+        self.assertEqual(processed, 6)
+        self.assertEqual(fake_redis.xack.call_count, 6)
+
+        node.refresh_from_db()
+        base_info = Node_BaseInfo.objects.get(node=node)
+        self.assertTrue(base_info.online)
+        self.assertEqual(base_info.hostname, "gw-worker-host")
+        self.assertEqual(node.capabilities, ["execute:run_shell"])
+        self.assertEqual(node.safe_flags, {"system_maintenance": True})
+        self.assertTrue(NodeSystemProfile.objects.filter(node=node, product_name="Debian").exists())
+        mock_enqueue.assert_called_once()
+        self.assertTrue(Node_TerminalRecord.objects.filter(node=node, session_id="term-gw-1").exists())
+        audit_row = Audit.objects.filter(action_id="node_manager.terminal_session_closed").first()
+        self.assertIsNotNone(audit_row)
+        self.assertIn("term-gw-1", audit_row.content)
+        mock_resolve.assert_called_once_with("req-async-1", {"ok": False, "error": "err", "error_code": "E_FAIL"})
+
+    def test_telemetry_fallback_consumer_inserts_all_7_tables_and_is_idempotent(self):
+        self.assertEqual(
+            set(FALLBACK_TABLE_HANDLERS.keys()),
+            {
+                "st_node_usage",
+                "st_node_cpu_core",
+                "st_node_network",
+                "st_node_accelerator",
+                "st_node_disk_health",
+                "st_node_accelerator_process",
+                "st_plugin_metric",
+            },
+        )
+        node_uuid = "fb-node-001"
+        ts = 1_700_000_000_000
+        entries = [
+            (b"1-1", {b"table": b"st_node_usage", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "cpu_usage": 42, "memory_used": 1000, "swap_used": 0, "disk_io_read": 1, "disk_io_write": 2, "loadavg_1m": 0.5, "loadavg_5m": 0.4, "loadavg_15m": 0.3}).encode()}),
+            (b"1-2", {b"table": b"st_node_cpu_core", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "core_index": 0, "usage": 40.5}).encode()}),
+            (b"1-3", {b"table": b"st_node_network", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "port_name": "eth0", "bytes_sent": 10, "bytes_recv": 20}).encode()}),
+            (b"1-4", {b"table": b"st_node_accelerator", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "accelerator_id": "GPU-0", "accelerator_type": "gpu", "usage": 80.0}).encode()}),
+            (b"1-5", {b"table": b"st_node_disk_health", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "device": "/dev/sda", "device_fingerprint": "fp-1", "temperature_c": 38}).encode()}),
+            (b"1-6", {b"table": b"st_node_accelerator_process", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "accelerator_id": "GPU-0", "pid": 123, "container_id": "host", "process_start_time_ns": 9999, "gpu_mem_used_bytes": 1024}).encode()}),
+            (b"1-7", {b"table": b"st_plugin_metric", b"node_uuid": node_uuid.encode(), b"payload": json.dumps({"ts": ts, "plugin_id": "p1", "project_id": "proj1", "stream": "s1", "entity_id": "e1", "metric_name": "loss", "sequence": 1, "numeric_value": 0.125, "source": "node", "partition": 0}).encode()}),
+        ]
+
+        fake_redis = MagicMock()
+        fake_redis.xreadgroup.return_value = [(b"sm:gateway:telemetry_fallback", entries)]
+        consumer = TelemetryFallbackConsumer(redis_factory=lambda: fake_redis)
+
+        inserted = consumer.run_once(count=50, block_ms=10)
+        self.assertEqual(inserted, 7)
+        fake_redis.xack.assert_called_once_with(
+            consumer.stream_key,
+            consumer.group_name,
+            b"1-1", b"1-2", b"1-3", b"1-4", b"1-5", b"1-6", b"1-7",
+        )
+
+        # 重放同一批次，应幂等成功不报错不翻倍
+        fake_redis.xack.reset_mock()
+        consumer.run_once(count=50, block_ms=10)
+        self.assertEqual(TelemetryNodeUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
+        self.assertEqual(TelemetryCpuCoreUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
+        self.assertEqual(TelemetryNetworkUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
+        self.assertEqual(TelemetryAcceleratorUsage.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
+        self.assertEqual(TelemetryNodeDiskHealth.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
+        self.assertEqual(TelemetryAcceleratorProcess.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
+        self.assertEqual(TelemetryPluginMetric.objects.filter(plugin_id="p1", ts=ts).count(), 1)

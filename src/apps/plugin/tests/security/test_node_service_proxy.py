@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -33,12 +34,15 @@ def test_node_service_proxy_rejects_unknown_or_offline_node(monkeypatch) -> None
 def test_node_service_proxy_uses_authenticated_peer_only(monkeypatch) -> None:
     """HTTP 代理目标必须来自当前在线节点的认证 WebSocket 对端。"""
     from src.apps.plugin.core.port_adapters import NodeServicePortAdapter
-    from src.util.cache_keys import CACHE_KEY_NODE_ONLINE, CACHE_PREFIX_NODE_SERVICE_ENDPOINT
+    from src.util.cache_keys import CACHE_PREFIX_NODE_SERVICE_ENDPOINT
 
-    node_uuid = 'node-proxy-1'
+    node_uuid = str(uuid4())
     channel_name = 'node-channel-1'
+    monkeypatch.setattr(
+        'src.apps.node_manager.utils.node_cache.get_node_gateway_route',
+        lambda _uuid: {'internal_grpc_addr': 'gateway:9443'},
+    )
     cache = _MemoryCache()
-    cache.set(f'{CACHE_KEY_NODE_ONLINE}_{node_uuid}', channel_name, timeout=60)
     cache.set(
         f'{CACHE_PREFIX_NODE_SERVICE_ENDPOINT}{node_uuid}',
         {'channel_name': channel_name, 'host': '192.168.100.10'},

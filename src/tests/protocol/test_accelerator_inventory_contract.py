@@ -67,10 +67,10 @@ def test_panel_rejects_unknown_hardware_gpu_field() -> None:
 
 def test_accelerator_channel_forwards_every_vendor_field_it_declares() -> None:
     """加速器清单通道声明的厂商字段必须全部被透传，不被裁掉。"""
-    from src.apps.node_manager.node_client import mig_inventory
+    from src.apps.node_manager.services import mig_inventory
 
     declared = set(mig_inventory._GPU_OPTIONAL_TEXT_FIELDS)  # noqa: SLF001
-    normalized = mig_inventory._normalize_inventory([{  # noqa: SLF001
+    normalized = mig_inventory.normalize_mig_inventory([{
         "gpu_uuid": "TCA24619050501",
         "name": "Hygon DCU BW",
         "memory_total_mib": 65520,
@@ -93,10 +93,10 @@ def test_accelerator_channel_forwards_every_vendor_field_it_declares() -> None:
 
 def test_accelerator_channel_rejects_overlong_vendor_field() -> None:
     """厂商字段超长必须在宿主边界拒绝，不得透传到下游。"""
-    from src.apps.node_manager.node_client import mig_inventory
+    from src.apps.node_manager.services import mig_inventory
 
     with pytest.raises(ValueError):
-        mig_inventory._normalize_inventory([{  # noqa: SLF001
+        mig_inventory.normalize_mig_inventory([{
             "gpu_uuid": "x",
             "name": "n",
             "memory_total_mib": 1,

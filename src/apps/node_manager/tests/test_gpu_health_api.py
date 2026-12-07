@@ -126,7 +126,7 @@ class GpuHealthApiTests(BaseTestCase):
         """采集请求必须返回 202 与请求号。"""
         self.auth_client()
         node = self._node()
-        with patch("src.apps.node_manager.services.gpu_health.default_node_command_bus.send_channel_message_sync") as send:
+        with patch("src.apps.node_manager.services.gpu_health.default_diagnostics_rpc.collect_gpu_health", return_value={"accepted": True}) as send:
             response = self.client.post(
                 f"/api/nodes/{node.uuid}/gpu-health",
                 data=json.dumps({"idempotency_key": "gpu-health-collect-0001"}),
@@ -142,7 +142,7 @@ class GpuHealthApiTests(BaseTestCase):
         self.auth_client()
         node = self._node()
         body = json.dumps({"idempotency_key": "gpu-health-collect-0002"})
-        with patch("src.apps.node_manager.services.gpu_health.default_node_command_bus.send_channel_message_sync"):
+        with patch("src.apps.node_manager.services.gpu_health.default_diagnostics_rpc.collect_gpu_health", return_value={"accepted": True}):
             first = self.client.post(f"/api/nodes/{node.uuid}/gpu-health", data=body, content_type="application/json")
             second = self.client.post(f"/api/nodes/{node.uuid}/gpu-health", data=body, content_type="application/json")
 

@@ -48,3 +48,6 @@ pydantic-ai-slim[openai,anthropic,mcp]>=2.66.0
 fastmcp-slim[client]>=4.2,<5
 httpx2>=2.16,<3
 zstandard>=0.23.0
+grpclib>=0.4.7
+h2>=4.1.0
+protobuf>=5.26.0

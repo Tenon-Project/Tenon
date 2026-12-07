@@ -1,0 +1,108 @@
+"""节点进程列表与按进程 GPU 采样配置 RPC 客户端。"""
+from __future__ import annotations
+
+import uuid as _uuid
+from typing import Any
+
+from src.apps.node_manager.rpc.registry import DomainRpcBase
+from src.gen.tenon_proto.tenon.common.v1 import common_pb2
+from src.gen.tenon_proto.tenon.node.v1 import process_pb2
+
+SVC = "/tenon.node.v1.ProcessService"
+
+_PER_PROC_MODE_MAP = {
+    "enable": process_pb2.PER_PROC_GPU_MODE_ENABLE,
+    "disable": process_pb2.PER_PROC_GPU_MODE_DISABLE,
+    "configure": process_pb2.PER_PROC_GPU_MODE_CONFIGURE,
+}
+
+
+class ProcessRpcClient(DomainRpcBase):
+    """强类型进程与按进程 GPU 采样 RPC 客户端。"""
+
+    SVC = SVC
+
+    def get_process_snapshot(
+        self,
+        node_uuid: str,
+        *,
+        interval_seconds: int = 2,
+        actor_user_id: int | str | None = None,
+        timeout_ms: int = 8000,
+    ) -> list[dict[str, Any]]:
+        req = process_pb2.StreamProcessListRequest(
+            request_id=str(_uuid.uuid4()),
+            interval_seconds=int(interval_seconds or 2),
+        )
+        chunks = self._client.invoke_server_stream_sync(
+            node_uuid,
+            f"{SVC}/StreamProcessList",
+            req,
+            response_cls=process_pb2.ProcessListSnapshot,
+            actor_user_id=actor_user_id,
+            timeout_ms=timeout_ms,
+            max_frames=1,
+        )
+        if not chunks:
+            return []
+        first = chunks[0].message
+        if not isinstance(first, process_pb2.ProcessListSnapshot):
+            return []
+        return [
+            {
+                "pid": int(p.pid),
+                "name": p.name,
+                "username": p.username,
+                "status": p.status,
+                "cpu_percent": float(p.cpu_percent),
+                "memory_usage": float(p.memory_usage),
+                "swap_usage": int(p.swap_usage),
+            }
+            for p in first.process_list
+        ]
+
+    def kill_process(
+        self,
+        node_uuid: str,
+        *,
+        pid: int,
+        tree_mode: bool = False,
+        actor_user_id: int | str | None = None,
+    ) -> common_pb2.Ack:
+        req = process_pb2.KillProcessRequest(pid=int(pid), tree_mode=bool(tree_mode))
+        return self._unary_sync(
+            node_uuid, f"{SVC}/KillProcess", req, common_pb2.Ack,
+            actor_user_id=actor_user_id,
+        )
+
+    def configure_per_proc_gpu(
+        self,
+        node_uuid: str,
+        *,
+        mode: str,
+        enabled: bool,
+        sample_interval_seconds: int,
+        batch_seconds: int,
+        max_samples_per_batch: int,
+        actor_user_id: int | str | None = None,
+    ) -> process_pb2.ConfigurePerProcGpuResponse:
+        mode_enum = _PER_PROC_MODE_MAP.get(
+            str(mode or "").strip().lower(),
+            process_pb2.PER_PROC_GPU_MODE_CONFIGURE,
+        )
+        req = process_pb2.ConfigurePerProcGpuRequest(
+            node_uuid=str(node_uuid),
+            mode=mode_enum,
+            enabled=bool(enabled),
+            sample_interval_seconds=int(sample_interval_seconds),
+            batch_seconds=int(batch_seconds),
+            max_samples_per_batch=int(max_samples_per_batch),
+        )
+        return self._unary_sync(
+            node_uuid, f"{SVC}/ConfigurePerProcGpu", req,
+            process_pb2.ConfigurePerProcGpuResponse,
+            actor_user_id=actor_user_id,
+        )
+
+
+default_process_rpc = ProcessRpcClient()

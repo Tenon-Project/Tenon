@@ -6,6 +6,8 @@ from src.apps.workers.task_queue import task_handler
 from src.util.logger import Log
 from src.util.shell_safety import shell_fingerprint
 
+import src.apps.node_manager.workers.rpc_tasks  # noqa: F401 - 注册网关流式 RPC 任务处理器
+
 
 @task_handler("auth.session_revocation.dispatch")
 def handle_auth_session_revocation_dispatch(payload: dict) -> dict[str, object]:

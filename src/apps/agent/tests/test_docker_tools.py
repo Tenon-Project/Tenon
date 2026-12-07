@@ -12,10 +12,18 @@ from __future__ import annotations
 import pytest
 from asgiref.sync import sync_to_async
 
+from django.core.cache import cache
+
 from src.apps.agent.tools import docker_data
 from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolOutcome
 from src.apps.agent.tools.docker import DOCKER_TOOLS, FILE_TOOLS
 from src.apps.agent.tools.gate import execute_tool
+
+
+@pytest.fixture(autouse=True)
+def _use_locmem_cache(settings):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    cache.clear()
 
 
 @pytest.fixture
@@ -45,23 +53,33 @@ def superuser(db):
 
 @pytest.fixture
 def dispatched(monkeypatch):
-    """捕获派发消息。"""
+    """捕获同步 gRPC Docker/File RPC 调用。"""
     sent: list[dict] = []
 
-    from src.apps.core.realtime.node_command_bus import NodeCommandBus
+    from src.apps.node_manager.rpc import default_docker_rpc, default_file_rpc
 
-    def fake_send(self, message):
-        """记录消息。"""
+    def fake_docker(node_uuid, resource, operation, payload=None, *, actor_user_id=None, request_id=None):
+        req_id = request_id or (payload or {}).get("request_id") or "docker-req-1"
         sent.append({
-            "event_type": message.event_type,
-            "action": message.action,
-            "payload": message.payload,
+            "event_type": "docker_action",
+            "action": f"docker:{resource}:{operation}",
+            "payload": dict(payload or {}),
+            "request_id": req_id,
         })
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        return {"ok": True, "request_id": req_id}
 
-        return NodeCommandResult(request_id=message.request_id, status="sent")
+    def fake_file(node_uuid, operation, payload=None, *, actor_user_id=None, request_id=None):
+        req_id = request_id or (payload or {}).get("request_id") or "file-req-1"
+        sent.append({
+            "event_type": "file_manager_action",
+            "action": f"file_manager:{operation}",
+            "payload": dict(payload or {}),
+            "request_id": req_id,
+        })
+        return {"ok": True, "request_id": req_id}
 
-    monkeypatch.setattr(NodeCommandBus, "send_channel_message_sync", fake_send)
+    monkeypatch.setattr(default_docker_rpc, "dispatch_action", fake_docker)
+    monkeypatch.setattr(default_file_rpc, "dispatch_file_action", fake_file)
     return sent
 
 

@@ -1,120 +1,76 @@
-"""多通道 disconnect 的门控判定。
+"""Go Gateway 离线事件 epoch 门控判定测试。
 
-原 `NameError` 事故的触发条件正是「门控通过后进入清理块」，但此前只有
-`_mark_node_offline` 的行为测试，没有验证 disconnect 到底在什么时候才会
-触发离线清理。这里固化三条 gating 分支：
-
-1. 非 control 通道 → 不清理（只有 control 拥有会话）。
-2. control 但 owns_session=False（会话已被新连接接管）→ 不清理。
-3. control + owns_session=True 但在线锁归属别的连接 → 不清理。
-4. control + owns_session=True 且在线锁归自己 → 必须清理。
+替代原 ``MultiChannelNodeConsumer.disconnect`` 门控测试：在 gRPC 网关架构下，
+网关持有唯一连接代次 ``conn_epoch`` 并写入 ``sm:gw:route:<uuid>``；控制面消费
+``node.offline`` 事件时按代次防错杀：
+1. 路由表仍存在且缺少 ``conn_epoch`` -> 不清理（防止误杀活跃连接）。
+2. 路由表存在且代次不匹配（已被新连接接管） -> 不清理。
+3. 无活跃路由表 -> 执行离线清理。
+4. 路由表代次匹配事件代次 -> 执行离线清理。
 """
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
 
-import pytest
+from django.test import override_settings
 
+from src.apps.node_manager.models import Node_BaseInfo
+from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_offline
 from src.tests.base import BaseTestCase
 
 
-class DisconnectGatingTests(BaseTestCase):
-    """disconnect 只在「本连接拥有会话且持有在线锁」时清理。"""
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class GatewayDisconnectGatingTests(BaseTestCase):
+    """handle_node_offline 必须按 conn_epoch 防止误杀新连接。"""
 
-    def _make_consumer(self, node, *, channel_kind: str, channel_name: str):
-        """构造一个只填了 disconnect 所需属性的 consumer 实例。"""
-        from src.apps.node_manager.node_client.multi_channel import (
-            MultiChannelNodeConsumer,
-        )
+    def _create_online_node(self, name: str):
+        node = self.create_node(name=name)
+        Node_BaseInfo.objects.update_or_create(node=node, defaults={"online": True})
+        return node
 
-        consumer = object.__new__(MultiChannelNodeConsumer)
-        consumer.channel_kind = channel_kind
-        consumer.channel_name = channel_name
-        consumer._node_client__auth = True
-        consumer._node_client__closing = False
-        consumer._node_client__node = node
-        consumer._node_client__node_uuid = str(node.uuid)
-        consumer._node_client__name = node.name
-        consumer._node_client__ip = '10.0.0.7'
-        consumer._node_client__session = object()
-        consumer.channel_layer = Mock()
-        consumer.channel_layer.group_discard = AsyncMock()
-        return consumer
+    def test_active_route_missing_epoch_skips_cleanup(self) -> None:
+        node = self._create_online_node("gate-missing-epoch")
+        route = {"internal_grpc_addr": "10.0.0.5:9091", "conn_epoch": "epoch-2"}
+        with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=route), \
+                patch("src.apps.node_manager.workers.gateway_presence_handlers._publish_plugin_event") as pub:
+            handle_node_offline(str(node.uuid), {"node_uuid": str(node.uuid)})
 
-    async def _run_disconnect(self, consumer, *, owns_session: bool, online_owner):
-        """跑 disconnect 并返回 _mark_node_offline 是否被调用。"""
-        from src.apps.node_manager.node_client import multi_channel
+        self.assertTrue(Node_BaseInfo.objects.get(node=node).online)
+        pub.assert_not_called()
 
-        calls: list[tuple[str, str]] = []
+    def test_stale_epoch_with_newer_route_skips_cleanup(self) -> None:
+        node = self._create_online_node("gate-stale-epoch")
+        route = {"internal_grpc_addr": "10.0.0.5:9091", "conn_epoch": "epoch-2"}
+        with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=route), \
+                patch("src.apps.node_manager.workers.gateway_presence_handlers._publish_plugin_event") as pub:
+            handle_node_offline(str(node.uuid), {"node_uuid": str(node.uuid), "conn_epoch": "epoch-1"})
 
-        async def _fake_mark(self_arg, node_uuid: str, online_key: str) -> None:
-            calls.append((node_uuid, online_key))
+        self.assertTrue(Node_BaseInfo.objects.get(node=node).online)
+        pub.assert_not_called()
 
-        with patch.object(multi_channel, 'get_channel_consumer', return_value=consumer), \
-                patch.object(
-                    multi_channel, '_NODE_SESSIONS',
-                    {str(consumer._node_client__node.uuid):
-                     consumer._node_client__session if owns_session else object()},
-                ), \
-                patch.object(multi_channel.cache, 'get', return_value=online_owner), \
-                patch.object(multi_channel.runtime, 'cancel_runtime_tasks', Mock()), \
-                patch.object(multi_channel.MultiChannelNodeConsumer, '_mark_node_offline', _fake_mark):
-            from channels.exceptions import StopConsumer
+    def test_no_route_runs_offline_cleanup(self) -> None:
+        node = self._create_online_node("gate-no-route")
+        with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=None), \
+                patch("src.apps.node_manager.utils.node_cache.delete_node_usage"), \
+                patch("src.apps.node_manager.workers.gateway_presence_handlers._publish_plugin_event") as pub:
+            with self.captureOnCommitCallbacks(execute=True):
+                handle_node_offline(str(node.uuid), {"node_uuid": str(node.uuid), "conn_epoch": "epoch-1"})
 
-            with pytest.raises(StopConsumer):
-                await consumer.disconnect(1000)
-        return calls
+        self.assertFalse(Node_BaseInfo.objects.get(node=node).online)
+        pub.assert_called_once()
+        self.assertEqual(pub.call_args.args[0], "node.offline")
 
-    @pytest.mark.asyncio
-    async def test_non_control_channel_never_runs_offline_cleanup(self) -> None:
-        node = await self._async(self._make_node, 'gate-node-a')
-        consumer = await self._async(
-            self._make_consumer, node, channel_kind='telemetry', channel_name='ch-a',
-        )
+    def test_matching_epoch_runs_offline_cleanup(self) -> None:
+        node = self._create_online_node("gate-matching-epoch")
+        route = {"internal_grpc_addr": "10.0.0.5:9091", "conn_epoch": "epoch-2"}
+        with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=route), \
+                patch("src.apps.node_manager.utils.node_cache.delete_node_usage"), \
+                patch("src.apps.node_manager.workers.gateway_presence_handlers._publish_plugin_event") as pub:
+            with self.captureOnCommitCallbacks(execute=True):
+                handle_node_offline(str(node.uuid), {"node_uuid": str(node.uuid), "conn_epoch": "epoch-2"})
 
-        calls = await self._run_disconnect(consumer, owns_session=True, online_owner='ch-a')
-
-        assert calls == [], '只有 control 通道拥有会话，次通道不应触发离线清理'
-
-    @pytest.mark.asyncio
-    async def test_control_without_session_ownership_skips_cleanup(self) -> None:
-        node = await self._async(self._make_node, 'gate-node-b')
-        consumer = await self._async(
-            self._make_consumer, node, channel_kind='control', channel_name='ch-b',
-        )
-
-        calls = await self._run_disconnect(consumer, owns_session=False, online_owner='ch-b')
-
-        assert calls == [], '会话已被新连接接管时旧连接不得清理'
-
-    @pytest.mark.asyncio
-    async def test_control_with_foreign_online_lock_skips_cleanup(self) -> None:
-        node = await self._async(self._make_node, 'gate-node-c')
-        consumer = await self._async(
-            self._make_consumer, node, channel_kind='control', channel_name='ch-c',
-        )
-
-        calls = await self._run_disconnect(consumer, owns_session=True, online_owner='other-ch')
-
-        assert calls == [], '在线锁归属别的连接时不得清理'
-
-    @pytest.mark.asyncio
-    async def test_control_owner_runs_offline_cleanup(self) -> None:
-        node = await self._async(self._make_node, 'gate-node-d')
-        consumer = await self._async(
-            self._make_consumer, node, channel_kind='control', channel_name='ch-d',
-        )
-
-        calls = await self._run_disconnect(consumer, owns_session=True, online_owner='ch-d')
-
-        assert len(calls) == 1, '拥有会话且持有在线锁的连接必须执行离线清理'
-        assert 'online' in calls[0][1], f'离线清理必须传在线锁 key，实际: {calls[0][1]}'
-
-    async def _async(self, func, *args, **kwargs):
-        """把同步 fixture 调用搬进线程，避免 async 上下文直连 ORM。"""
-        from asgiref.sync import sync_to_async
-
-        return await sync_to_async(func, thread_sensitive=True)(*args, **kwargs)
-
-    def _make_node(self, name: str):
-        return self.create_node(name=name)
+        self.assertFalse(Node_BaseInfo.objects.get(node=node).online)
+        pub.assert_called_once()
+        self.assertEqual(pub.call_args.args[0], "node.offline")

@@ -1,5 +1,3 @@
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.group.manager.models import Node_Group, Group_User_Permission
 from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
 from src.apps.node_manager.models import Node
@@ -108,47 +106,10 @@ class GroupUtil:
         return node in self.get_node_list()
 
     def send_event_to_all_nodes(self, event: str, data: dict, exclude: list[Node] = None):
-        """
-        向所有节点实例发送事件（旧接口，保留向后兼容）
-        :param event: 事件名 对应节点客户端WebSocket实例中的方法名
-        :param data: 载荷数据
-        :param exclude: 排除的节点实例
-
-        .. deprecated::
-            新代码应使用 group_resolver 获取 NodeSelection，再调用 send_event_to_selection。
-        """
-        if exclude is None:
-            exclude = []
-
-        group_nodes = self.get_node_list()
-        for node in group_nodes:
-            if node in exclude:
-                Log.debug(f"Node {node.name}({node.uuid}) is already in the excluded list, skip the send event")
-                continue
-            default_node_command_bus.send_channel_message_sync(
-                NodeChannelMessage(
-                    node_uuid=str(node.uuid),
-                    event_type=event,
-                    payload=data,
-                    payload_key='inline',
-                )
-            )
+        """已弃用：请改用强类型 RPC 客户端（``src.apps.node_manager.rpc``）。"""
+        raise ValueError(f"旧 WS 组播事件 {event!r} 已废弃，请改用强类型 gRPC RPC")
 
 
 def send_event_to_selection(selection, event: str, data: dict):
-    """向 NodeSelection 中的节点发送 WebSocket 事件（新接口）。
-
-    与 GroupUtil 解耦，直接接受 GroupResolver 返回的 NodeSelection。
-    :param selection: GroupResolver 返回的 NodeSelection
-    :param event: 事件名
-    :param data: 载荷数据
-    """
-    for node in selection.nodes:
-        default_node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=str(node.uuid),
-                event_type=event,
-                payload=data,
-                payload_key='inline',
-            )
-        )
+    """已弃用：请改用强类型 RPC 客户端（``src.apps.node_manager.rpc``）。"""
+    raise ValueError(f"旧 WS 组播事件 {event!r} 已废弃，请改用强类型 gRPC RPC")

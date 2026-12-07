@@ -1012,9 +1012,10 @@ class AdminCLI:
         with transaction.atomic():
             node.delete()
             transaction.on_commit(screenUtil.reset_cache)
-            from src.util.cache_keys import CACHE_KEY_NODE_USAGE, CACHE_PREFIX_NODE_CAPABILITIES, CACHE_PREFIX_NODE_SAFE_FLAGS
+            from src.apps.node_manager.utils.node_cache import delete_node_usage
+            from src.util.cache_keys import CACHE_PREFIX_NODE_CAPABILITIES, CACHE_PREFIX_NODE_SAFE_FLAGS
             transaction.on_commit(lambda: cache.delete(f"node_token_{node_uuid}"))
-            transaction.on_commit(lambda: cache.delete(f"{CACHE_KEY_NODE_USAGE}_{node_uuid}"))
+            transaction.on_commit(lambda: delete_node_usage(node_uuid))
             transaction.on_commit(lambda: cache.delete(f"{CACHE_PREFIX_NODE_SAFE_FLAGS}{node_uuid}"))
             transaction.on_commit(lambda: cache.delete(f"{CACHE_PREFIX_NODE_CAPABILITIES}{node_uuid}"))
             transaction.on_commit(lambda: _write_cli_system_log("节点管理", f"管理员CLI删除节点: {node_name}"))

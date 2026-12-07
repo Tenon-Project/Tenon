@@ -17,8 +17,7 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage, NodeCommandResult
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.node_manager.models import (
     Node,
     Node_BaseInfo,
@@ -30,6 +29,7 @@ from src.apps.node_manager.models import (
     NodeStorageOperation,
     NodeStorageReservation,
 )
+from src.apps.node_manager.rpc import default_docker_rpc, default_storage_rpc
 from src.util.logger import Log
 
 
@@ -387,27 +387,14 @@ def _online_node(node: Node) -> Node:
     return current
 
 
-def _check_dispatch_result(result: NodeCommandResult) -> None:
-    """把总线返回的结构化拒绝转成 ``StorageError``。
-
-    ``send_channel_message_sync`` 在背压等情况下**返回** ``status="failed"``
-    而不是抛异常。只 catch 异常会让这类拒绝被当成发送成功：记录留在 pending、
-    审计照记"已下发"，而节点从未收到请求。
-
-    Args:
-        result: 总线返回的冻结结果对象。
-    """
-    if result.status in {"failed", "timeout"}:
-        raise StorageError(
-            "DISPATCH_REJECTED",
-            f"节点命令被拒绝: {result.message or result.status}",
-            502,
-        )
+def _raise_for_rpc_error(exc: GatewayRpcError) -> None:
+    if exc.code == "NODE_BACKPRESSURE_LIMIT_EXCEEDED":
+        raise StorageError("NODE_BACKPRESSURE", "节点命令请求繁忙，请稍后重试", 429) from exc
+    if exc.code == "NODE_OFFLINE":
+        raise StorageError("NODE_OFFLINE", "节点当前离线", 409) from exc
+    raise StorageError("DISPATCH_REJECTED", f"节点命令被拒绝: {exc.message or exc.code}", 502) from exc
 
 
-def _dispatch_or_raise(message: NodeChannelMessage) -> None:
-    """下发节点命令，把结构化拒绝也当失败抛出。"""
-    _check_dispatch_result(default_node_command_bus.send_channel_message_sync(message))
 def _safe_flags(node: Node) -> dict[str, object]:
     """读取节点安全开关；缺失一律按关闭处理。"""
     return node.safe_flags if isinstance(node.safe_flags, dict) else {}
@@ -455,14 +442,15 @@ def request_storage_inventory(*, node: Node, actor, request, idempotency_key: st
     ))
     from src.apps.core.audit.publisher import default_audit_publisher
 
-    _dispatch_or_raise(NodeChannelMessage(
-        node_uuid=str(current.uuid),
-        event_type="send.message",
-        action=STORAGE_INVENTORY_ACTION,
-        payload={"request_id": request_id, "operation": "inventory", "tier": "a_read", "payload": {}},
-        payload_key="inline",
-        request_id=request_id,
-    ))
+    try:
+        res = default_storage_rpc.collect_inventory(
+            str(current.uuid),
+            request_id=request_id,
+            actor_user_id=getattr(actor, "pk", None),
+        )
+    except GatewayRpcError as exc:
+        _raise_for_rpc_error(exc)
+    handle_storage_inventory_result(str(current.uuid), res)
     default_audit_publisher.write(
         action_id="node_manager.storage_collected",
         actor=actor,
@@ -992,28 +980,22 @@ def submit_storage_operation(
 
 def _dispatch_operation(item: NodeStorageOperation, actor, request) -> None:
     """实际下发到节点；失败时把操作标记为 failed 而不是留在 pending。"""
-    payload = {
-        "request_id": str(item.operation_id),
-        "operation": item.operation,
-        "tier": item.tier,
-        "payload": item.request_payload,
-    }
+    op_payload = dict(item.request_payload)
     if item.tier == "c_destructive":
-        payload["payload"] = {**item.request_payload, "confirmation": str(item.request_payload.get("confirmation") or "")}
+        op_payload["confirmation"] = str(item.request_payload.get("confirmation") or "")
 
     def _on_commit() -> None:
         try:
-            _dispatch_or_raise(NodeChannelMessage(
-                node_uuid=str(item.node_id),
-                event_type="send.message",
-                action=STORAGE_ACTION,
-                payload=payload,
-                payload_key="inline",
+            res = default_storage_rpc.execute_operation(
+                str(item.node_id),
                 request_id=str(item.operation_id),
-            ))
+                operation=item.operation,
+                tier=item.tier,
+                payload=op_payload,
+                actor_user_id=getattr(actor, "pk", None),
+            )
         except Exception as exc:  # noqa: BLE001 - 下发失败必须落状态而不是抛给调用方
             Log.error(f"存储操作下发失败 operation_id={item.operation_id}: {exc}")
-            # 只收敛活跃态：晚到的下发失败不能把已 SUCCEEDED 的操作改坏。
             NodeStorageOperation.objects.filter(
                 operation_id=item.operation_id,
                 status__in=NodeStorageOperation.ACTIVE_STATUSES,
@@ -1024,16 +1006,11 @@ def _dispatch_operation(item: NodeStorageOperation, actor, request) -> None:
                 completed_at=timezone.now(),
             )
             return
-        # 只从活跃态推进到 SENT：总线返回前节点可能已经把结果回执送回来
-        # （实测终态先到 succeeded，随后这次 UPDATE 把它改回 sent，还留下
-        # completed_at），无条件更新会覆盖更早到达的终态。
         NodeStorageOperation.objects.filter(
             operation_id=item.operation_id,
-            status__in=NodeStorageOperation.ACTIVE_STATUSES,
-        ).update(
-            status=NodeStorageOperation.Status.SENT,
-            sent_at=timezone.now(),
-        )
+            status=NodeStorageOperation.Status.PENDING,
+        ).update(status=NodeStorageOperation.Status.SENT, sent_at=timezone.now())
+        handle_storage_operation_result(str(item.node_id), res)
 
     transaction.on_commit(_on_commit, robust=True)
 
@@ -1312,19 +1289,15 @@ def submit_data_root_change(
 
     def _on_commit() -> None:
         try:
-            _dispatch_or_raise(NodeChannelMessage(
-                node_uuid=str(current.uuid),
-                event_type="send.message",
-                action=STORAGE_CONFIG_ACTION,
-                payload={
-                    "request_id": str(change.change_id),
-                    "data_root": change.target_root,
-                    "migrate_existing": change.migrate_existing,
-                    "expected_scopes": ["workload", "cache", "retained"],
-                },
-                payload_key="inline",
+            res = default_storage_rpc.set_storage_config(
+                str(current.uuid),
                 request_id=str(change.change_id),
-            ))
+                data_root=change.target_root,
+                migrate_existing=change.migrate_existing,
+                expected_scopes=["workload", "cache", "retained"],
+                actor_user_id=getattr(actor, "pk", None),
+            )
+            handle_storage_config_result(str(current.uuid), res)
         except Exception as exc:  # noqa: BLE001 - 下发失败需落状态
             Log.error(f"数据目录变更下发失败 change_id={change.change_id}: {exc}")
             # 先确认这次 update 真的命中了活跃态：下面的配置收敛必须基于
@@ -1701,20 +1674,16 @@ def submit_credential(
     except IntegrityError as exc:
         raise StorageError("CREDENTIAL_CONFLICT", "同一幂等键的凭据已存在", 409) from exc
     try:
-        _dispatch_or_raise(NodeChannelMessage(
-            node_uuid=str(current.uuid),
-            event_type="send.message",
-            action=STORAGE_CREDENTIAL_ACTION,
-            payload={
-                "request_id": request_id,
-                "kind": safe_kind,
-                "username": str(username or "")[:256],
-                "password": password,
-                "domain": str(domain or "")[:256],
-            },
-            payload_key="inline",
+        res = default_storage_rpc.put_credential(
+            str(current.uuid),
             request_id=request_id,
-        ))
+            kind=safe_kind,
+            username=str(username or "")[:256],
+            password=password,
+            domain=str(domain or "")[:256],
+            actor_user_id=getattr(actor, "pk", None),
+        )
+        handle_storage_credential_result(str(current.uuid), res)
     except Exception as exc:  # noqa: BLE001 - 下发失败必须显式报错
         NodeStorageCredential.objects.filter(credential_id=record.credential_id).update(
             status=NodeStorageCredential.Status.FAILED,
@@ -2088,14 +2057,8 @@ def dispatch_storage_collection(limit: int = 200) -> dict[str, object]:
             continue
         try:
             request_id = str(uuid.uuid4())
-            _dispatch_or_raise(NodeChannelMessage(
-                node_uuid=str(node.uuid),
-                event_type="send.message",
-                action=STORAGE_INVENTORY_ACTION,
-                payload={"request_id": request_id, "operation": "inventory", "tier": "a_read", "payload": {}},
-                payload_key="inline",
-                request_id=request_id,
-            ))
+            res = default_storage_rpc.collect_inventory(str(node.uuid), request_id=request_id)
+            handle_storage_inventory_result(str(node.uuid), res)
             dispatched += 1
         except Exception as exc:  # noqa: BLE001 - 单节点失败不影响批量
             skipped += 1
@@ -2156,14 +2119,7 @@ def dispatch_docker_builder_prune(limit: int = 200) -> dict[str, object]:
             continue
         try:
             request_id = str(uuid.uuid4())
-            _dispatch_or_raise(NodeChannelMessage(
-                node_uuid=str(node.uuid),
-                event_type="send.message",
-                action=STORAGE_DOCKER_PRUNE_ACTION,
-                payload={"request_id": request_id, "keep_storage_gb": keep_gb},
-                payload_key="inline",
-                request_id=request_id,
-            ))
+            default_docker_rpc.builder_prune(str(node.uuid), request_id=request_id, keep_storage_gb=keep_gb)
             dispatched += 1
         except Exception as exc:  # noqa: BLE001 - 单节点失败不影响其余
             skipped += 1

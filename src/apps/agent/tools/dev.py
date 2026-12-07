@@ -2,7 +2,7 @@
 
 这一域对应原 `agent-dev-module` 的 11 个 operation。旧实现通过插件 SDK 的
 `host_dispatch_node_file_action` 等宿主端口调用，中间隔着插件与
-`plugin_api` 白名单；现在直接走 `NodeCommandBus`。
+`plugin_api` 白名单；现在直接通过 `src.apps.node_manager.rpc` 调 Go 网关 gRPC。
 
 取舍：**只做单节点操作**，不做跨节点产物分发（原 dev 的
 `dev_build_artifact` / `dev_deploy_uploaded_artifact`）。理由：

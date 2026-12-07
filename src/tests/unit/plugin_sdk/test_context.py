@@ -734,14 +734,11 @@ def test_node_port_adapter_reads_node_baseinfo_relation():
 
 
 @pytest.mark.django_db
-def test_node_port_adapter_prefers_live_redis_session_over_stale_database_flag() -> None:
-    """跨进程插件查询节点时应以 Redis 在线锁覆盖滞后的数据库状态。"""
-
-    from django.core.cache import cache
+def test_node_port_adapter_prefers_live_gateway_route_over_stale_database_flag(monkeypatch) -> None:
+    """跨进程插件查询节点时应以网关路由覆盖滞后的数据库状态。"""
 
     from src.apps.node_manager.models import Node, Node_BaseInfo
     from src.apps.plugin.core.port_adapters import NodePortAdapter
-    from src.util.cache_keys import CACHE_KEY_NODE_ONLINE
 
     node = Node.objects.create(
         name=f"redis-online-{secrets.token_hex(4)}",
@@ -758,14 +755,13 @@ def test_node_port_adapter_prefers_live_redis_session_over_stale_database_flag()
         processor_count=32,
         online=False,
     )
-    online_key = f"{CACHE_KEY_NODE_ONLINE}_{node.uuid}"
-    cache.set(online_key, "channels-node-session", timeout=60)
+    monkeypatch.setattr(
+        "src.apps.node_manager.utils.node_cache.get_node_gateway_route",
+        lambda _uuid: {"internal_grpc_addr": "gateway:9443"},
+    )
 
-    try:
-        summaries = NodePortAdapter().list(online_only=True)
-        detail = NodePortAdapter().get(str(node.uuid))
-    finally:
-        cache.delete(online_key)
+    summaries = NodePortAdapter().list(online_only=True)
+    detail = NodePortAdapter().get(str(node.uuid))
 
     assert any(summary.uuid == str(node.uuid) and summary.online for summary in summaries)
     assert detail is not None

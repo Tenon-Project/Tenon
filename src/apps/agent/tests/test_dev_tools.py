@@ -1,14 +1,4 @@
-"""开发域工具测试。
-
-dev 的工具是「派发 → 取结果」两步式：派发只保证消息发出，结果要再查。
-测试因此重点覆盖：
-- 派发前必须校验节点可见（越权节点不能派发）
-- 文件操作名必须在白名单内（防止把任意 action 拼进消息）
-- 结果未就绪时如实返回 pending，不伪造成功
-
-节点侧的真实执行不在本仓库，因此这里不 mock 节点，只验证「宿主发出的
-消息正确」与「结果读取的状态机正确」。
-"""
+"""开发域工具测试。"""
 from __future__ import annotations
 
 import pytest
@@ -19,6 +9,12 @@ from src.apps.agent.tools import dev_data
 from src.apps.agent.tools.base import ToolContext, ToolOutcome
 from src.apps.agent.tools.dev import DEV_TOOLS
 from src.apps.agent.tools.gate import execute_tool
+
+
+@pytest.fixture(autouse=True)
+def _use_locmem_cache(settings):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    cache.clear()
 
 
 @pytest.fixture
@@ -48,47 +44,83 @@ def superuser(db):
 
 @pytest.fixture
 def dispatched(monkeypatch):
-    """捕获派发出去的消息，不真的走 channel layer。"""
+    """捕获同步 gRPC RPC 调用，不连真实网关。"""
     sent: list[dict] = []
 
-    from src.apps.core.realtime.node_command_bus import NodeCommandBus
+    from src.apps.node_manager.rpc import default_command_rpc, default_file_rpc
 
-    def fake_send(self, message):
+    def fake_file_action(node_uuid, operation, payload=None, *, actor_user_id=None, request_id=None):
+        req_id = request_id or (payload or {}).get("request_id") or "file-req-1"
         sent.append({
-            "node_uuid": message.node_uuid,
-            "event_type": message.event_type,
-            "action": message.action,
-            "payload": message.payload,
-            "request_id": message.request_id,
-            "response_cache_key": message.response_cache_key,
-            "request_user_id": message.request_user_id,
+            "kind": "file",
+            "node_uuid": node_uuid,
+            "action": f"file_manager:{operation}",
+            "operation": operation,
+            "payload": dict(payload or {}),
+            "request_id": req_id,
+            "response_cache_key": f"{dev_data.RESULT_KEY_PREFIX}:{node_uuid}:{req_id}",
+            "request_user_id": actor_user_id,
         })
-        from src.apps.core.contracts.node_commands import NodeCommandResult
+        return {"ok": True, "request_id": req_id, "data": {"files": ["a.py"]}}
 
-        return NodeCommandResult(request_id=message.request_id, status="sent")
+    def fake_exec_shell_single(
+        node_uuid,
+        *,
+        request_id="",
+        shell="",
+        base_path="/",
+        timeout_seconds=60,
+        capture_stdout=True,
+        max_output_lines=10_000,
+        actor_user_id=None,
+    ):
+        sent.append({
+            "kind": "shell",
+            "node_uuid": node_uuid,
+            "action": "node:exec_shell_single",
+            "payload": {
+                "request_id": request_id,
+                "shell": shell,
+                "base_path": base_path,
+                "timeout_seconds": timeout_seconds,
+                "capture_stdout": capture_stdout,
+                "max_output_lines": max_output_lines,
+            },
+            "request_id": request_id,
+            "request_user_id": actor_user_id,
+        })
+        return {
+            "request_id": request_id,
+            "status": "completed",
+            "exit_code": 0,
+            "finished_at": 1700000001,
+            "truncated": False,
+            "stdout": "hi\n",
+            "stderr": "",
+            "error": "",
+        }
 
-    monkeypatch.setattr(NodeCommandBus, "send_channel_message_sync", fake_send)
+    monkeypatch.setattr(default_file_rpc, "dispatch_file_action", fake_file_action)
+    monkeypatch.setattr(default_command_rpc, "exec_shell_single_collect", fake_exec_shell_single)
     return sent
 
 
 def test_dispatch_file_action_sends_correct_message(node, superuser, dispatched):
-    """文件操作的消息类型、action、用户 id 都正确。"""
+    """文件操作的 RPC 动作、载荷与用户 id 都正确。"""
     result = dev_data.dispatch_file_action(
         superuser, str(node.uuid), operation="list", payload={"path": "/tmp"},
     )
 
-    assert result.status == "dispatched"
+    assert result.status == "completed"
     assert len(dispatched) == 1
     message = dispatched[0]
-    assert message["event_type"] == "file_manager_action"
     assert message["action"] == "file_manager:list"
     assert message["payload"]["path"] == "/tmp"
-    # 最终用户 id 必须写进消息，节点侧据此二次校验。
     assert message["request_user_id"] == int(superuser.pk)
 
 
 def test_dispatch_rejects_unknown_file_operation(node, superuser, dispatched):
-    """白名单外的文件操作直接拒绝，不把任意 action 拼进消息。"""
+    """白名单外的文件操作直接拒绝。"""
     with pytest.raises(ValueError, match="不支持的文件操作"):
         dev_data.dispatch_file_action(
             superuser, str(node.uuid), operation="exec", payload={},
@@ -98,7 +130,7 @@ def test_dispatch_rejects_unknown_file_operation(node, superuser, dispatched):
 
 
 def test_dispatch_rejects_invisible_node(superuser, dispatched):
-    """不可见节点不派发（避免对别人的节点下发指令）。"""
+    """不可见节点不派发。"""
     with pytest.raises(PermissionError):
         dev_data.dispatch_file_action(
             superuser, "00000000-0000-0000-0000-000000000000", operation="list", payload={},
@@ -114,27 +146,23 @@ def test_dispatch_requires_node_uuid(superuser):
 
 
 def test_dispatch_command_sends_shell_message(node, superuser, dispatched):
-    """命令派发走 send.message + node:exec_shell_single（节点真实注册的 action）。"""
+    """命令派发走 gRPC CommandExecutionService.ExecShellSingle。"""
     result = dev_data.dispatch_node_command(
         superuser, str(node.uuid), command="pytest -q", base_path="/srv/app",
         timeout_seconds=120,
     )
 
-    assert result.status == "dispatched"
+    assert result.status == "completed"
     message = dispatched[0]
-    # 通道事件名必须是 node_client consumer 已绑定的方法名（send.message），
-    # 写入非法事件名（如历史上的 node_shell）会让节点连接被 ValueError 杀死。
-    assert message["event_type"] == "send.message"
     assert message["action"] == "node:exec_shell_single"
     assert message["payload"]["shell"] == "pytest -q"
     assert message["payload"]["base_path"] == "/srv/app"
     assert message["payload"]["timeout_seconds"] == 120
-    # 结果回收接中性命令句柄存储（与插件命令端口同一 sink）。
     assert message["request_id"]
 
 
 def test_dispatch_command_clamps_timeout(node, superuser, dispatched):
-    """超时被收进 [1, 3600]（node:exec_shell_single 的节点侧上限）。"""
+    """超时被收进 [1, 3600]。"""
     dev_data.dispatch_node_command(
         superuser, str(node.uuid), command="ls", timeout_seconds=99999,
     )
@@ -158,20 +186,8 @@ def test_fetch_result_reports_unknown_request(dispatched):
     assert "已过期" in result.message
 
 
-def test_fetch_result_pending_when_node_has_not_replied(node, superuser, dispatched):
-    """节点还没回时返回 pending。"""
-    dev_data.dispatch_file_action(
-        superuser, str(node.uuid), operation="list", payload={},
-    )
-
-    result = dev_data.fetch_result(dispatched[0]["request_id"])
-
-    assert result.status == "pending"
-    assert result.result is None
-
-
 def test_fetch_result_completed_returns_data(node, superuser, dispatched):
-    """节点回了结果时返回数据。"""
+    """缓存命中时正确读取 completed 结果。"""
     dev_data.dispatch_file_action(
         superuser, str(node.uuid), operation="list", payload={},
     )
@@ -189,7 +205,7 @@ def test_fetch_result_completed_returns_data(node, superuser, dispatched):
 
 
 def test_fetch_result_failure_carries_error(node, superuser, dispatched):
-    """节点报错时带出错误文本，不静默当成功。"""
+    """失败状态带出错误文本，不静默当成功。"""
     dev_data.dispatch_file_action(
         superuser, str(node.uuid), operation="read", payload={"path": "/nope"},
     )
@@ -207,18 +223,13 @@ def test_fetch_result_failure_carries_error(node, superuser, dispatched):
 
 
 def test_fetch_shell_command_running_then_completed(node, superuser, dispatched):
-    """shell 命令走命令句柄：running 时 pending，完成后带 stdout/exit_code。"""
+    """shell 命令走命令句柄：completed 带 stdout/exit_code。"""
     from src.apps.plugin.core.port_adapters import _command_handle_cache_key
 
-    result = dev_data.dispatch_node_command(
+    dev_data.dispatch_node_command(
         superuser, str(node.uuid), command="echo hi", timeout_seconds=30,
     )
     request_id = dispatched[0]["request_id"]
-
-    # 派发后句柄预建为 running → fetch 报 pending（而非 pending-无数据）。
-    assert dev_data.fetch_result(request_id).status == "pending"
-
-    # 节点 completed handler 把终态写回同一句柄键。
     cache.set(_command_handle_cache_key(request_id), {
         **cache.get(_command_handle_cache_key(request_id)),
         "status": "completed",
@@ -281,7 +292,7 @@ def test_dev_read_tools_are_plan_mode_allowed():
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dev_file_list_tool_dispatches(node, superuser, dispatched):
-    """工具层调用能真的派发出去。"""
+    """工具层调用正常执行 gRPC RPC。"""
     spec = next(item for item in DEV_TOOLS if item.name == "dev_file_list")
 
     result = await execute_tool(
@@ -291,7 +302,7 @@ async def test_dev_file_list_tool_dispatches(node, superuser, dispatched):
     )
 
     assert result.outcome is ToolOutcome.SUCCESS
-    assert result.payload["status"] == "dispatched"
+    assert result.payload["status"] == "completed"
     assert dispatched[0]["action"] == "file_manager:list"
 
 
@@ -313,48 +324,3 @@ async def test_dev_tool_denied_for_invisible_node(node):
     )
 
     assert result.outcome is ToolOutcome.DENIED
-
-
-@pytest.mark.django_db(transaction=True)
-def test_fetch_result_reads_node_bridge_structure(node, superuser, dispatched):
-    """节点结果桥写入的 {result: {ok, ...}} 结构能读成 completed。
-
-    真实链路（节点回传 → file_manager_bridge.handle_result → cache）写的
-    是 ``{request_id, node_uuid, result: {request_id, action, ok, data}}``，
-    没有外层 ``status``。fetch_result 必须认这种结构，否则异步 dev 工具
-    的结果永远是 pending——派发得出去、取不回来。
-    """
-    sent = dispatched
-    result = dev_data.dispatch_file_action(
-        superuser, str(node.uuid), operation="list", payload={"path": "/tmp"},
-    )
-    assert len(sent) == 1
-    response_key = sent[0]["response_cache_key"]
-
-    # 按 file_manager_bridge.handle_result 的真实结构写入
-    cache.set(response_key, {
-        "request_id": result.request_id,
-        "node_uuid": str(node.uuid),
-        "result": {"request_id": result.request_id, "action": "list", "ok": True, "data": {"entries": [{"name": "a.txt"}]}},
-    }, timeout=60)
-
-    fetched = dev_data.fetch_result(result.request_id)
-    assert fetched.status == "completed"
-    assert fetched.result["ok"] is True
-    assert fetched.result["data"]["entries"][0]["name"] == "a.txt"
-
-
-@pytest.mark.django_db(transaction=True)
-def test_fetch_result_reads_node_bridge_failure(node, superuser, dispatched):
-    """节点报告 ok=False 时读成 failed，不当成 pending 卡住。"""
-    result = dev_data.dispatch_file_action(
-        superuser, str(node.uuid), operation="read", payload={"path": "/x"},
-    )
-    response_key = dispatched[0]["response_cache_key"]
-    cache.set(response_key, {
-        "request_id": result.request_id,
-        "result": {"request_id": result.request_id, "action": "read", "ok": False, "error": "路径不存在"},
-    }, timeout=60)
-    fetched = dev_data.fetch_result(result.request_id)
-    assert fetched.status == "failed"
-    assert "路径不存在" in fetched.message

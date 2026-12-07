@@ -38,7 +38,7 @@ class CredentialSubmissionTests(BaseTestCase):
             "idempotency_key": key,
         }
         payload.update(overrides)
-        with patch.object(svc.default_node_command_bus, "send_channel_message_sync"), \
+        with patch.object(svc.default_storage_rpc, "put_credential"), \
              patch.object(svc, "default_audit_publisher") if hasattr(svc, "default_audit_publisher") else patch(
                  "src.apps.core.audit.publisher.default_audit_publisher"
              ):
@@ -75,8 +75,8 @@ class CredentialSubmissionTests(BaseTestCase):
 
     def test_dispatch_failure_marks_record_failed(self) -> None:
         with patch.object(
-            svc.default_node_command_bus,
-            "send_channel_message_sync",
+            svc.default_storage_rpc,
+            "put_credential",
             side_effect=RuntimeError("node offline"),
         ), patch("src.apps.core.audit.publisher.default_audit_publisher"):
             with self.assertRaises(StorageError) as ctx:

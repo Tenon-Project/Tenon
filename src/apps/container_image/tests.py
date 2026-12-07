@@ -453,11 +453,11 @@ class ContainerImageBuildCredentialTests(TestCase):
             node_uuid="node-1",
         )
 
-        with patch("src.apps.container_image.services.build_service.default_node_command_bus.send_channel_message_sync") as send:
+        with patch("src.apps.container_image.services.build_service.default_node_rpc.docker.image_build") as rpc_call:
             with self.assertRaises(build_service.ContainerImageBuildError):
                 build_service._node_build(task, timeout_seconds=60)
 
-        send.assert_not_called()
+        rpc_call.assert_not_called()
 
 
 class ContainerImageBuildConcurrencyTests(TransactionTestCase):

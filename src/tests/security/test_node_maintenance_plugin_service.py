@@ -146,7 +146,7 @@ class NodeMaintenancePluginServiceTests(BaseTestCase):
         window.refresh_from_db()
         self.assertEqual(window.status, NodeMaintenanceWindow.Status.COMPLETED)
 
-    @patch("src.apps.node_manager.services.diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={"ok": False})
     def test_diagnostic_start_uses_template_and_never_returns_download_url(self, _send):
         node = self._ready_node()
         node.protocol_version = 14
@@ -159,7 +159,7 @@ class NodeMaintenancePluginServiceTests(BaseTestCase):
         self.assertEqual(result.template, "network")
         self.assertFalse(hasattr(result, "url"))
 
-    @patch("src.apps.node_manager.services.network_diagnostics.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.network_diagnostics.default_diagnostics_rpc.network_diagnose", return_value={"ok": False})
     def test_network_diagnostic_rejects_non_typed_url_payloads(self, _send):
         node = self._ready_node()
         node.protocol_version = 23
@@ -174,7 +174,7 @@ class NodeMaintenancePluginServiceTests(BaseTestCase):
         self.assertEqual(result.target, "example.com")
         self.assertEqual(result.port, 443)
 
-    @patch("src.apps.node_manager.services.maintenance_preview.default_node_command_bus.send_channel_message_sync")
+    @patch("src.apps.node_manager.services.maintenance_preview.default_docker_rpc.dispatch_action", return_value={"ok": True, "preview": {}})
     def test_preview_request_returns_only_aggregate_protection_metadata(self, _send):
         node = self._ready_node()
         result = self._dispatcher().dispatch(

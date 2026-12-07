@@ -22,11 +22,11 @@ from asgiref.sync import sync_to_async
 from django.core.cache import cache
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
-from src.apps.core.realtime.pending_result import pending_result_store
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.group.commandExecution.models import ClusterExecute
 from src.apps.node_manager.models import Node
+from src.apps.node_manager.rpc import default_command_rpc
+from src.gen.tenon_proto.tenon.node.v1 import command_pb2
 from src.util.cache_keys import (
     CACHE_PREFIX_DISPATCH_ABORT,
     CACHE_PREFIX_COMMAND_RESULT,
@@ -377,63 +377,87 @@ class CommandDispatcher:
                 return _NodeResult(node_uuid=node_uuid, success=False, status_code=-1, error="已中止")
 
             request_id = str(uuid.uuid4())
+            started_mono = time.monotonic()
             try:
-                # 替换命令中的变量（按节点解析，支持 ${node.name} 等）
                 resolved_shell = _resolve_shell_variables(self._task.shell, node, self._task)
+                from src.apps.group.commandExecution.utils.group_command_manager import GroupCommandManager
 
-                # 必须先登记 pending，再发送 WS，避免节点快速回包时结果无人接收。
-                fut = pending_result_store.create_future(request_id)
+                manager = GroupCommandManager(node_uuid)
+                await manager.start({"uuid": self._task_uuid, "request_id": request_id})
 
-                # CommandDispatcher 本身运行在异步 Worker 流程中，必须使用
-                # NodeCommandBus 的异步边界；同步包装内部会调用
-                # async_to_sync，在真实事件循环中会触发 SynchronousOnlyOperation。
-                dispatch_result = await default_node_command_bus.send_channel_message(
-                    NodeChannelMessage(
-                        node_uuid=node_uuid,
-                        event_type="run_shell",
-                        payload={
-                            "shell": resolved_shell,
-                            "task_uuid": self._task_uuid,
-                            "base_path": self._task.base_path,
-                            "request_id": request_id,
-                            "protocol_version": 2,
-                        },
-                        payload_key="inline",
-                    )
-                )
-                if dispatch_result.status not in {"queued", "sent"}:
-                    pending_result_store.discard(request_id)
+                async def _consume_stream() -> _NodeResult:
+                    final_code: int | None = None
+                    final_error = ""
+                    stream_error = ""
+                    async for chunk in default_command_rpc.run_shell_stream(
+                        node_uuid,
+                        task_uuid=self._task_uuid,
+                        shell=resolved_shell,
+                        base_path=self._task.base_path or "",
+                        request_id=request_id,
+                        timeout_ms=int(timeout * 1000),
+                    ):
+                        if chunk.grpc_code not in (0, None) and chunk.error_message:
+                            stream_error = chunk.error_message
+                        frame = chunk.message
+                        if not isinstance(frame, command_pb2.RunShellOutputFrame):
+                            continue
+                        kind = str(frame.event_kind or "").strip().lower()
+                        if kind == "output":
+                            line_text = frame.line
+                            if not line_text and frame.chunk:
+                                line_text = bytes(frame.chunk).decode("utf-8", errors="replace").rstrip("\n")
+                            await manager.runtime({"uuid": self._task_uuid, "line": line_text, "action": "execute:output"})
+                            await manager.stdout_chunk({
+                                "uuid": self._task_uuid,
+                                "line": line_text,
+                                "seq": int(frame.seq or 0),
+                                "timestamp": float(frame.timestamp or time.time()),
+                            })
+                        elif kind in ("completed", "stop"):
+                            final_code = int(frame.code) if frame.has_code else 0
+                            final_error = str(frame.error or "")
+
+                    duration_ms = int((time.monotonic() - started_mono) * 1000)
+                    if final_code is None:
+                        if stream_error:
+                            return _NodeResult(node_uuid=node_uuid, success=False, status_code=-1, error=stream_error, duration_ms=duration_ms)
+                        final_code = 0
+                    await manager.stop({
+                        "uuid": self._task_uuid,
+                        "request_id": request_id,
+                        "code": final_code,
+                        "error": final_error,
+                        "timestamp": time.time(),
+                        "duration_ms": duration_ms,
+                    })
                     return _NodeResult(
                         node_uuid=node_uuid,
-                        success=False,
-                        status_code=-1,
-                        error=(
-                            str(dispatch_result.message or "").strip()
-                            or f"NODE_COMMAND_{dispatch_result.status.upper()}"
-                        ),
+                        success=(final_code == 0 and not final_error),
+                        status_code=final_code,
+                        error=final_error,
+                        duration_ms=duration_ms,
                     )
 
-                result = await pending_result_store.wait(request_id, fut, timeout=timeout)
-
-                status_code = result.get("status_code", result.get("code", -1))
-                success = status_code == 0
-                duration = result.get("duration_ms", 0)
-
-                return _NodeResult(
-                    node_uuid=node_uuid,
-                    success=success,
-                    status_code=status_code,
-                    duration_ms=duration,
-                )
+                return await asyncio.wait_for(_consume_stream(), timeout=timeout)
 
             except asyncio.TimeoutError:
                 Log.warning(f"[CommandDispatcher] 节点 {node_uuid} 超时（第 {attempt + 1} 次）")
+                try:
+                    await default_command_rpc.abort_shell(node_uuid, task_uuid=self._task_uuid, request_id=request_id)
+                except Exception:
+                    pass
                 if attempt < max_retries:
                     continue
                 return _NodeResult(node_uuid=node_uuid, success=False, status_code=-1, error="超时")
 
+            except GatewayRpcError as e:
+                if attempt < max_retries and e.code not in ("NODE_OFFLINE",):
+                    Log.warning(f"[CommandDispatcher] 节点 {node_uuid} RPC 失败（第 {attempt + 1} 次，将重试）: {e.message}")
+                    continue
+                return _NodeResult(node_uuid=node_uuid, success=False, status_code=-1, error=e.message or e.code)
+
             except Exception as e:
-                pending_result_store.discard(request_id)
                 if attempt < max_retries:
                     Log.warning(f"[CommandDispatcher] 节点 {node_uuid} 异常（第 {attempt + 1} 次，将重试）: {e}")
                     continue
@@ -505,35 +529,15 @@ class CommandDispatcher:
         Log.info(f"[CommandDispatcher] 设置中止信号: {reason}")
 
     async def _abort_inflight_nodes(self) -> None:
-        """中止终态后主动终止各节点上仍在运行的命令进程。
-
-        Redis 中止键只能拦截尚未派发的节点；命令已在节点执行中的，
-        shell 进程会一直跑到结束或节点侧超时。这里经 ``send.message`` 派发
-        协议化的 ``execute:run_shell_abort``（SIGNED，Node 侧
-        ``shell_execute.abort_command`` 按 task_uuid 精确匹配会话），
-        覆盖已派发未回收的全部 in-flight 节点。
-
-        Best-effort：节点离线 / 进程已自然结束都不会阻断中止收尾流程。
-        """
+        """中止终态后通过 gRPC AbortShell 终止各节点仍在运行的命令进程。"""
         if not self._inflight_nodes:
             return
-        from src.apps.node_manager.protocol import EXECUTE_RUN_SHELL_ABORT
-
-        payload = {"task_uuid": self._task_uuid}
         for node_uuid in list(self._inflight_nodes.keys()):
             try:
-                result = await default_node_command_bus.send_channel_message(
-                    NodeChannelMessage(
-                        node_uuid=node_uuid,
-                        event_type="send.message",
-                        action=EXECUTE_RUN_SHELL_ABORT,
-                        payload=payload,
-                        payload_key="data",
-                    )
-                )
-                if result.status not in {"queued", "sent"}:
+                ack = await default_command_rpc.abort_shell(node_uuid, task_uuid=self._task_uuid)
+                if not ack.ok:
                     Log.warning(
-                        f"[CommandDispatcher] 节点 {node_uuid} 中止信号投送失败: {result.status}"
+                        f"[CommandDispatcher] 节点 {node_uuid} 中止信号未确认: {ack.message}"
                     )
             except Exception as exc:
                 Log.warning(f"[CommandDispatcher] 节点 {node_uuid} 中止信号异常: {exc}")

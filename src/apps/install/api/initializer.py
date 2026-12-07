@@ -157,10 +157,12 @@ def execute_installation(
             from src.apps.plugin.core.bootstrap import enable_builtin_auth_adapters
             from src.apps.group.playbook.services.seed_templates import seed_default_templates
             from src.apps.container_image.api.registry_account_manager import seed_default_docker_hub_account
+            from src.apps.node_manager.pki.ca import ensure_active_ca
 
             adapters_enabled = enable_builtin_auth_adapters()
             templates_created, _ = seed_default_templates()
             seed_default_docker_hub_account()
+            ensure_active_ca()
             record_install_step(
                 "seed_extras",
                 "complete",

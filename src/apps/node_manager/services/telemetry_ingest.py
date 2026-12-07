@@ -1,13 +1,11 @@
 """节点上报的解析、事务性持久化与遥测处理入口。"""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from asgiref.sync import sync_to_async
 from django.db import transaction
 
 from src.apps.node_manager.models import Node, Node_BaseInfo, Node_DiskPartition, NodeSystemProfile
-from src.apps.node_manager.protocol.schemas import (
+from src.apps.node_manager.services.telemetry_schemas import (
     NodeRefreshInfoPayload,
     parse_node_refresh_info_payload,
     parse_telemetry_payload,
@@ -15,9 +13,6 @@ from src.apps.node_manager.protocol.schemas import (
 from src.apps.node_manager.utils.nodeUtil import dedupe_disk_partitions
 from src.util.datetime_utils import parse_datetime_as_aware
 from src.util.logger import Log
-
-if TYPE_CHECKING:
-    from src.apps.node_manager.node_client.consumer import node_client
 
 
 @sync_to_async
@@ -146,12 +141,12 @@ def _update_cached_base_info(base_info: Node_BaseInfo, payload: NodeRefreshInfoP
 class TelemetryIngestService:
     """节点遥测与基础信息上报的唯一服务入口。"""
 
-    def __init__(self, consumer: node_client, node_uuid: str):
+    def __init__(self, consumer: object, node_uuid: str):
         self._consumer = consumer
         self._node_uuid = node_uuid
 
     async def handle_refresh_info(self, data: dict) -> None:
-        """严格校验 ``node:refresh_info`` 后，原子更新节点基础信息。"""
+        """严格校验节点基础信息上报后，原子更新节点基础信息。"""
         payload, errors = parse_node_refresh_info_payload(data)
         if errors or payload is None:
             Log.warning(f"节点 {self._node_uuid} 基础信息校验失败: {errors[:3]}")
@@ -162,8 +157,9 @@ class TelemetryIngestService:
             Log.warning(f"节点 {self._node_uuid} 上报的启动时间格式非法")
             return
 
-        node = self._consumer._node_client__node
-        base_info = self._consumer._node_client__node_base_info
+        scope_map = vars(self._consumer) if self._consumer is not None else {}
+        node = scope_map.get("_node_client__node")
+        base_info = scope_map.get("_node_client__node_base_info")
         if not node or not base_info:
             return
         try:
@@ -174,17 +170,8 @@ class TelemetryIngestService:
         _update_cached_base_info(base_info, payload, boot_time)
 
     async def handle_upload_running_data(self, data: dict) -> None:
-        """校验运行遥测并复用唯一的写入、告警与实时推送实现。"""
-        from src.apps.node_manager.node_client.telemetry import _save_running_data_impl, validate_running_data
-
-        _, errors = parse_telemetry_payload(data)
-        if errors:
+        """校验运行遥测载荷（实时遥测已由 Go 网关直接写 TDengine/Redis）。"""
+        payload, errors = parse_telemetry_payload(data)
+        if errors or payload is None:
             Log.warning(f"节点 {self._node_uuid} 遥测数据校验失败: {errors[:3]}")
             return
-        if not validate_running_data(data):
-            Log.warning(f"节点 {self._node_uuid} 上报数据格式非法")
-            return
-        try:
-            await _save_running_data_impl(self._consumer, data)
-        except Exception as exc:
-            Log.warning(f"节点 {self._node_uuid} 遥测处理异常: {type(exc).__name__}: {exc}")

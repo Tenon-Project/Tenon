@@ -583,9 +583,8 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
         return task, nodes
 
     def test_finalize_aborted_sends_abort_to_inflight_nodes(self):
-        """中止终态必须向全部 in-flight 节点发送 execute:run_shell_abort。"""
+        """中止终态必须向全部 in-flight 节点发送 gRPC AbortShell。"""
         from unittest.mock import AsyncMock
-        from src.apps.node_manager.protocol import EXECUTE_RUN_SHELL_ABORT
 
         task, nodes = self._create_task_with_nodes()
         selection = type("Selection", (), {"nodes": tuple(nodes)})()
@@ -594,7 +593,6 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
             _NodeResult(node_uuid=str(n.uuid), success=False, status_code=-1, error="已中止")
             for n in nodes
         ]
-        # 模拟派发已发出（节点上进程仍在跑），尚未回收
         for n in nodes:
             dispatcher._inflight_nodes[str(n.uuid)] = n
         dispatcher._aborted = True
@@ -602,14 +600,14 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
 
         sent: list[tuple] = []
 
-        def _fake_send(msg):
-            sent.append((msg.node_uuid, msg.action, msg.payload, msg.payload_key))
-            return type("R", (), {"status": "sent"})()
+        async def _fake_abort(node_uuid, *, task_uuid):
+            sent.append((node_uuid, task_uuid))
+            return type("R", (), {"ok": True, "message": ""})()
 
         with patch(
-            "src.apps.group.commandExecution.services.dispatcher.default_node_command_bus",
-        ) as mock_bus:
-            mock_bus.send_channel_message = AsyncMock(side_effect=_fake_send)
+            "src.apps.group.commandExecution.services.dispatcher.default_command_rpc.abort_shell",
+            new=AsyncMock(side_effect=_fake_abort),
+        ):
             async def save_task(**kwargs):
                 return 1
 
@@ -617,10 +615,8 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
             async_to_sync(dispatcher._finalize)(time.monotonic(), len(nodes))
 
         self.assertEqual(len(sent), len(nodes))
-        for node_uuid, action, payload, payload_key in sent:
-            self.assertEqual(action, EXECUTE_RUN_SHELL_ABORT)
-            self.assertEqual(payload, {"task_uuid": str(task.uuid)})
-            self.assertEqual(payload_key, "data")
+        for node_uuid, task_uuid in sent:
+            self.assertEqual(task_uuid, str(task.uuid))
             self.assertIn(node_uuid, {str(n.uuid) for n in nodes})
 
     def test_finalize_completed_does_not_send_abort(self):
@@ -638,14 +634,13 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
             dispatcher._inflight_nodes[str(n.uuid)] = n
 
         with patch(
-            "src.apps.group.commandExecution.services.dispatcher.default_node_command_bus",
-        ) as mock_bus:
-            mock_bus.send_channel_message = AsyncMock()
-
+            "src.apps.group.commandExecution.services.dispatcher.default_command_rpc.abort_shell",
+            new=AsyncMock(),
+        ) as mock_abort:
             async def save_task(**kwargs):
                 return 1
 
             dispatcher._save_task = save_task
             async_to_sync(dispatcher._finalize)(time.monotonic(), len(nodes))
 
-        mock_bus.send_channel_message.assert_not_called()
+        mock_abort.assert_not_awaited()

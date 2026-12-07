@@ -2,7 +2,6 @@
 
 # 节点
 CACHE_KEY_NODE_USAGE = "NodeUsageData"
-CACHE_KEY_NODE_ONLINE = "node_client_online"
 CACHE_KEY_NODE_PROCESS_LIST = "node_process_list"
 CACHE_PREFIX_NODE_SAFE_FLAGS = "node_safe_flags:"
 CACHE_PREFIX_NODE_CAPABILITIES = "node_capabilities:"
@@ -10,9 +9,7 @@ CACHE_PREFIX_NODE_SERVICE_ENDPOINT = "node_service_endpoint:"
 CACHE_TTL_NODE_HANDSHAKE_METADATA = 24 * 60 * 60
 CACHE_PREFIX_ALARM_TREND = "alarm_trend:"
 
-# WebSocket Channel
-CHANNEL_NODE_CLIENT = "NodeClient"
-CHANNEL_NODE_CONTROL = "NodeControl"
+# WebSocket Channel（仅非节点：Guard/Agent/Plugin 等复用 group/channel 辅助，节点通道已迁至 Go Gateway gRPC）
 CACHE_PREFIX_WS_SIGNING_KEY = "ws_signing_key:"
 
 # Web 监控
@@ -294,3 +291,38 @@ CACHE_TTL_GROUP_TASK_OWNER_SWEEP = 86400
 # 客户端重试会产生新的 request_id 与审批单，不丢业务事实。
 CACHE_PREFIX_MCP_GUARD_PENDING = "mcp:guard_pending:"
 CACHE_TTL_MCP_GUARD_PENDING = 24 * 60 * 60
+
+# gRPC Gateway 与节点 PKI/mTLS（owner=node_gateway / node_manager.pki）。
+# - CACHE_PREFIX_GATEWAY_INSTANCE: 网关实例注册心跳（TTL 60s，丢失容忍——实例心跳自动续登）
+# - CACHE_PREFIX_NODE_ROUTE: node_uuid → gateway_id 路由映射（TTL 120s，丢失容忍——节点重连/心跳重绑）
+# - CACHE_KEY_PKI_CRL: 吊销证书序列号 ZSet（score=证书过期时间戳，member=serial_hex；无 TTL，
+#   随 ZREMRANGEBYSCORE 清理过期成员；丢失由启动 sync 从 DB 回填）
+# - CACHE_CHANNEL_PKI_CRL_NOTIFY: 证书吊销 Pub/Sub 通知频道（即发即弃，丢失由网关周期全量校准 CRL 兜底）
+# - CACHE_KEY_PKI_ACTIVE_CA_PEM: 当前活跃节点 CA 公钥 PEM（供 Go 网关与节点获取；丢失由启动 sync 从 DB 恢复）
+# - CACHE_STREAM_GATEWAY_EVENTS: 网关事件 Redis Stream（有界 MAXLEN，丢失后节点重新握手同步全量态）
+# - CACHE_STREAM_TELEMETRY_FALLBACK: 网关遥测降级缓冲 Stream（丢失只影响瞬时缓冲，下批遥测重写）
+# - CACHE_PREFIX_WS_BROWSER_TICKET: 浏览器终端/实时流短期一次性 WS 票据（TTL 30s，丢失需浏览器重签）
+# - CACHE_PREFIX_NODE_ALARM_RULE: 节点告警规则快照缓存（TTL 300s，丢失容忍——回源 DB 重建）
+# - CACHE_PREFIX_NODE_ENROLL_RATE: 节点证书注册匿名限流计数（TTL 60s，丢失容忍——窗口重计）
+# - CACHE_PREFIX_PROTO_SIGNING_NONCE: Protobuf 信封防重放 nonce（TTL 330s，丢失容忍——时间戳窗口兜底）
+CACHE_PREFIX_GATEWAY_INSTANCE = "sm:gw:instance:"
+CACHE_TTL_GATEWAY_INSTANCE = 60
+CACHE_PREFIX_NODE_ROUTE = "sm:gw:route:"
+CACHE_TTL_NODE_ROUTE = 120
+CACHE_KEY_PKI_CRL = "sm:pki:crl"
+CACHE_CHANNEL_PKI_CRL_NOTIFY = "sm:pki:crl:notify"
+CACHE_KEY_PKI_ACTIVE_CA_PEM = "sm:pki:active_ca_pem"
+CACHE_STREAM_GATEWAY_EVENTS = "sm:gateway:events"
+CACHE_STREAM_TELEMETRY_FALLBACK = "sm:gateway:telemetry_fallback"
+CACHE_PREFIX_WS_BROWSER_TICKET = "sm:gw:ws_ticket:"
+CACHE_TTL_WS_BROWSER_TICKET = 30
+CACHE_PREFIX_NODE_ALARM_RULE = "sm:node:alarm_rule:"
+CACHE_TTL_NODE_ALARM_RULE = 300
+CACHE_PREFIX_INIT_CONFIG = "sm:gw:init_config:"
+CACHE_TTL_INIT_CONFIG = 86400
+CACHE_PREFIX_CONFIG_STALE = "sm:gw:config_stale:"
+CACHE_TTL_CONFIG_STALE = 300
+CACHE_PREFIX_NODE_ENROLL_RATE = "sm:pki:enroll_rate:"
+CACHE_TTL_NODE_ENROLL_RATE = 60
+CACHE_PREFIX_PROTO_SIGNING_NONCE = "sm:proto:nonce:"
+CACHE_TTL_PROTO_SIGNING_NONCE = 330

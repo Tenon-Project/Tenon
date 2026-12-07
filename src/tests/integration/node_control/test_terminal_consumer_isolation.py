@@ -1,128 +1,42 @@
+"""浏览器 WS 票据隔离边界集成测试（替代旧 Channels terminal_control 测试）。"""
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import uuid
+from unittest.mock import patch
 
-from channels.layers import get_channel_layer
-from channels.routing import URLRouter
-from channels.testing import WebsocketCommunicator
-from django.test import TransactionTestCase, override_settings
-from django.urls import path
+from django.test import override_settings
 
-from src.apps.node_manager.control.terminal_consumer import terminal_control
-from src.apps.node_manager.models import Node, Node_BaseInfo
-from src.apps.permission_manager.models import (
-    GroupPermissionNode,
-    PermissionGroup,
-    UserGroupMembership,
-)
-from src.apps.user_manager.models import User
-from src.util.cache_keys import CHANNEL_NODE_CONTROL
+from src.apps.node_manager.models import Node_BaseInfo
+from src.tests.base import BaseTestCase
+from src.util.jwtUtils import generate_access_token
 
 
 @override_settings(
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
-    CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
 )
-class TerminalConsumerIsolationIntegrationTests(TransactionTestCase):
-    reset_sequences = True
+class TerminalConsumerIsolationIntegrationTests(BaseTestCase):
+    """验证节点终端与 live 监控 WS 票据各自独立签发与权限隔离。"""
 
-    def setUp(self):
-        admin_group = PermissionGroup.objects.create(
-            key="super_admin",
-            name="超级管理员(super_admin)",
-            disable=False,
-            builtin=True,
-            weight=1000,
-        )
-        GroupPermissionNode.objects.create(
-            group=admin_group,
-            node="*",
-            context_hash="global",
-            value=True,
-            contexts={},
-        )
-        self.user = User.objects.create(
-            userName="terminal-integration-admin",
-            realName="Terminal Integration Admin",
-            email="terminal-integration-admin@example.com",
-            password=hashlib.md5(b"Admin@123456").hexdigest(),
-            passwordSalt="terminal-integration-salt",
-            disable=False,
-            isNewUser=False,
-        )
-        UserGroupMembership.objects.create(
-            user=self.user, group=admin_group, context_hash="global", contexts={}
-        )
-        self.node = Node.objects.create(
-            uuid=uuid.uuid4(),
-            name="terminal-integration-node",
-            token_hash="terminal-integration-token-hash",
-            token_salt="terminal-integration-token-salt",
-            creator=self.user,
-        )
-        Node_BaseInfo.objects.create(
-            node=self.node,
-            online=True,
-            hostname="terminal-integration-node",
-            system="Linux",
-        )
+    def test_live_and_terminal_tickets_carry_distinct_kinds_and_isolated_claims(self) -> None:
+        live_only_role = self.create_role("live-only-role", permissions=["node.view", "node.view_all"])
+        live_only_user = self.create_user("live-only-user", permission_group=live_only_role)
+        node = self.create_node("terminal-integration-node")
+        Node_BaseInfo.objects.create(node=node, online=True, hostname="terminal-integration-node", system="Linux")
 
-    def _application(self, consumer_class):
-        router = URLRouter([
-            path("ws/node/terminal/<str:node_uuid>/", consumer_class.as_asgi()),
-        ])
-
-        async def authenticated_application(scope, receive, send):
-            authenticated_scope = dict(scope)
-            authenticated_scope["user_id"] = self.user.id
-            await router(authenticated_scope, receive, send)
-
-        return authenticated_application
-
-    def test_control_group_telemetry_does_not_kill_terminal_and_terminal_event_still_arrives(self):
-        class RecordingTerminalControl(terminal_control):
-            connected_channel: str | None = None
-
-            async def connect(self):
-                await super().connect()
-                type(self).connected_channel = self.channel_name
-
-        async def scenario():
-            communicator = WebsocketCommunicator(
-                self._application(RecordingTerminalControl),
-                f"/ws/node/terminal/{self.node.uuid}/",
+        self.auth_client(generate_access_token(live_only_user.id, live_only_user.userName))
+        stored: dict[str, dict[str, object]] = {}
+        with patch(
+            "src.apps.node_manager.api.ws_ticket._store_ws_ticket",
+            side_effect=lambda ticket, payload: stored.__setitem__(ticket, payload),
+        ):
+            live_resp = self.client.post(f"/api/nodes/{node.uuid}/ws-ticket", {"kind": "live"}, format="json")
+            denied_term = self.client.post(
+                f"/api/nodes/{node.uuid}/ws-ticket",
+                {"kind": "terminal", "host": "127.0.0.1", "port": 22, "username": "root"},
+                format="json",
             )
-            connected, _ = await communicator.connect(timeout=3)
-            self.assertTrue(connected)
-            signing_session = await communicator.receive_json_from(timeout=3)
-            self.assertEqual(signing_session["action"], "security:signing_session")
 
-            channel_name = RecordingTerminalControl.connected_channel
-            self.assertIsNotNone(channel_name)
-            channel_layer = get_channel_layer()
-            control_group = f"{CHANNEL_NODE_CONTROL}_{self.node.uuid}"
-            self.assertNotIn(channel_name, channel_layer.groups.get(control_group, {}))
-
-            await channel_layer.group_send(
-                control_group,
-                {
-                    "type": "update_node_usage_data",
-                    "usage_data": {"cpu": {"usage": 47.5}},
-                },
-            )
-            self.assertTrue(await communicator.receive_nothing(timeout=0.1))
-
-            await channel_layer.send(
-                channel_name,
-                {"type": "terminal_output", "output": "terminal-still-alive"},
-            )
-            terminal_output = await communicator.receive_json_from(timeout=3)
-            self.assertEqual(terminal_output, {
-                "action": "terminal:output",
-                "data": "terminal-still-alive",
-            })
-            await communicator.disconnect(timeout=3)
-
-        asyncio.run(scenario())
+        self.assertEqual(live_resp.status_code, 200)
+        self.assertEqual(denied_term.status_code, 403)
+        ticket = live_resp.json()["data"]["ticket"]
+        self.assertEqual(stored[ticket]["kind"], "live")
+        self.assertNotIn("terminal", stored[ticket])

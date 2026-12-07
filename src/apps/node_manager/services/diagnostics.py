@@ -9,9 +9,8 @@ from datetime import timedelta
 from django.db import models, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import DiagnosticArtifact, Node, Node_BaseInfo, NodeDiagnosticJob
+from src.apps.node_manager.rpc import default_diagnostics_rpc, default_file_rpc
 from src.apps.node_manager.services.node_retention import diagnostic_retention_days
 from src.util.s3Utils import (
     absolute_url,
@@ -100,7 +99,13 @@ class NodeDiagnosticService:
             job.status, job.started_at = NodeDiagnosticJob.Status.COLLECTING, timezone.now()
             job.save(update_fields=["status", "started_at"])
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=str(job.node_id), event_type="send.message", action="node:diagnostic_collect", payload={"request_id": str(job.request_id), "template": job.template}, payload_key="payload", request_id=str(job.request_id)))
+            res = default_diagnostics_rpc.collect_diagnostic(
+                str(job.node_id),
+                request_id=str(job.request_id),
+                template=job.template,
+                actor_user_id=job.requested_by_id,
+            )
+            cls.handle_collection_result(str(job.node_id), res)
         except Exception:
             NodeDiagnosticJob.objects.filter(job_id=job_id, status=NodeDiagnosticJob.Status.COLLECTING).update(status="failed", completed_at=timezone.now(), error_code="DISPATCH_FAILED", error_message="诊断采集下发失败")
 
@@ -177,21 +182,28 @@ class NodeDiagnosticService:
         if not updated:
             return
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(job.node_id),
-                event_type="send.message",
-                action="node:artifact_upload",
-                payload={
-                    "request_id": upload_request_id,
-                    "local_path": local_path,
-                    "presigned_url": url,
-                    "headers": {},
-                    "max_size_bytes": MAX_ARTIFACT_BYTES,
-                    "checksum_algo": "sha256",
-                },
-                payload_key="payload",
+            resp = default_file_rpc.artifact_upload(
+                str(job.node_id),
                 request_id=upload_request_id,
-            ))
+                local_path=local_path,
+                presigned_url=url,
+                headers={},
+                max_size_bytes=MAX_ARTIFACT_BYTES,
+                checksum_algo="sha256",
+                actor_user_id=job.requested_by_id,
+            )
+            if resp.accepted:
+                return
+            if hasattr(cls, "handle_upload_result"):
+                cls.handle_upload_result(
+                    str(job.node_id),
+                    {
+                        "request_id": resp.request_id or upload_request_id,
+                        "ok": False,
+                        "error_code": resp.error_code or "UPLOAD_REJECTED",
+                        "error": resp.error or "诊断制品上传被拒绝",
+                    },
+                )
         except Exception:
             NodeDiagnosticJob.objects.filter(
                 job_id=job_id,

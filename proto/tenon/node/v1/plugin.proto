@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// PluginService 承载节点插件 bundle 同步、卸载与动态插件动作执行。
+service PluginService {
+  // plugin:sync
+  rpc SyncBundle(PluginSyncBundleRequest) returns (PluginSyncBundleResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "load_plugins"
+      default_timeout_ms: 120000
+      audit_category: "node.plugin"
+    };
+  }
+
+  // plugin:uninstall
+  rpc UninstallBundle(PluginUninstallBundleRequest) returns (PluginUninstallBundleResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "load_plugins"
+      default_timeout_ms: 60000
+      audit_category: "node.plugin"
+    };
+  }
+
+  // plugin:<plugin_id>:<action> 单次调用
+  rpc Invoke(PluginInvokeRequest) returns (PluginInvokeResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "load_plugins"
+      default_timeout_ms: 60000
+      audit_category: "node.plugin"
+    };
+  }
+
+  // plugin:<plugin_id>:<action> 双向流式调用
+  rpc InvokeStream(stream PluginInvokeStreamFrame) returns (stream PluginInvokeStreamFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "load_plugins"
+      default_timeout_ms: 0
+      audit_category: "node.plugin"
+    };
+  }
+}
+
+message PluginSyncBundleRequest {
+  string plugin_id = 1;
+  string version = 2;
+  string bundle_url = 3;
+  string sha256 = 4;
+  uint64 size_bytes = 5;
+  string archive_format = 6; // "tar.gz"
+  string sync_request_id = 7;
+  string signature_schema = 8;
+  string signature_scheme = 9;
+  string signing_key_id = 10;
+  string bundle_signature = 11;
+  int64 signature_issued_at = 12;
+  int64 signature_expires_at = 13;
+}
+
+message PluginSyncBundleResponse {
+  string plugin_id = 1;
+  string version = 2;
+  string sha256 = 3;
+  bool ok = 4;
+  bool changed = 5;
+  string error = 6;
+  string sync_request_id = 7;
+}
+
+message PluginUninstallBundleRequest {
+  string plugin_id = 1;
+  bool remove_files = 2;
+  bool remove_venv = 3;
+  string uninstall_request_id = 4;
+}
+
+message PluginUninstallBundleResponse {
+  string plugin_id = 1;
+  bool ok = 2;
+  string error = 3;
+  string uninstall_request_id = 4;
+}
+
+message PluginInvokeRequest {
+  string plugin_id = 1;
+  string action = 2; // full action e.g. "plugin:<id>:<name>" or short name
+  string request_id = 3;
+  bytes payload_json = 4;
+  tenon.common.v1.JsonFallback payload = 5;
+  uint32 timeout_seconds = 6;
+}
+
+message PluginInvokeResponse {
+  string plugin_id = 1;
+  string action = 2;
+  string request_id = 3;
+  bool ok = 4;
+  bytes result_json = 5;
+  tenon.common.v1.JsonFallback result = 6;
+  string error = 7;
+}
+
+message PluginInvokeStreamFrame {
+  string plugin_id = 1;
+  string action = 2;
+  string request_id = 3;
+  string frame_type = 4; // "open" | "data" | "close" | "error"
+  bytes payload_bytes = 5;
+  bool end_of_stream = 6;
+  string error = 7;
+}

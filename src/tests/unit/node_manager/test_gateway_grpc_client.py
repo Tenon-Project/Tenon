@@ -1,0 +1,271 @@
+"""内部 gRPC GatewayGrpcClient 路由、签名、背压与通道池单元测试。"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from django.test import SimpleTestCase, override_settings
+from grpclib import GRPCError, Status
+
+from src.apps.core.realtime.gateway_client import (
+    HEADER_GATEWAY_SECRET,
+    GatewayGrpcClient,
+    GatewayRpcError,
+    register_node_signing_secret_provider,
+)
+from src.gen.tenon_proto.tenon.common.v1 import common_pb2
+from src.gen.tenon_proto.tenon.gateway.v1 import lifecycle_pb2
+from src.gen.tenon_proto.tenon.node.v1 import files_pb2
+from src.util.proto_signing import verify_proto_envelope
+
+
+class _SecretProvider:
+    def __init__(self, secret: str) -> None:
+        self.secret = secret
+        self.requested: list[str] = []
+
+    def get_signing_secret(self, node_uuid: str) -> str:
+        self.requested.append(node_uuid)
+        return self.secret
+
+
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
+class GatewayGrpcClientTest(SimpleTestCase):
+    def test_missing_route_fails_fast_with_node_offline(self):
+        client = GatewayGrpcClient(internal_secret="sec", fallback_addr="")
+        with patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value=None):
+            with self.assertRaises(GatewayRpcError) as ctx:
+                asyncio.run(client.resolve_gateway_addr("ABCD-1234"))
+        self.assertEqual(ctx.exception.code, "NODE_OFFLINE")
+
+    def test_redis_hash_route_resolution_prefers_internal_grpc_addr(self):
+        fake_redis = MagicMock()
+        fake_redis.hgetall.return_value = {b"internal_grpc_addr": b"10.10.1.5:9443"}
+        client = GatewayGrpcClient(internal_secret="sec")
+        with patch("src.apps.core.realtime.gateway_client.get_redis_client", return_value=fake_redis):
+            addr = asyncio.run(client.resolve_gateway_addr("NODE-ABC"))
+        self.assertEqual(addr, "10.10.1.5:9443")
+        fake_redis.hgetall.assert_called_once_with("sm:gw:route:node-abc")
+
+    def test_fallback_addr_verifies_gateway_stats_connection(self):
+        client = GatewayGrpcClient(internal_secret="sec", fallback_addr="127.0.0.1:9443")
+        connected_stats = SimpleNamespace(nodes=[SimpleNamespace(node_uuid="node-1")])
+        disconnected_stats = SimpleNamespace(nodes=[SimpleNamespace(node_uuid="other-node")])
+
+        with (
+            patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value=None),
+            patch.object(client, "get_gateway_stats", new=AsyncMock(return_value=connected_stats)),
+        ):
+            self.assertEqual(asyncio.run(client.resolve_gateway_addr("NODE-1")), "127.0.0.1:9443")
+
+        with (
+            patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value=None),
+            patch.object(client, "get_gateway_stats", new=AsyncMock(return_value=disconnected_stats)),
+        ):
+            with self.assertRaises(GatewayRpcError) as ctx:
+                asyncio.run(client.resolve_gateway_addr("NODE-1"))
+        self.assertEqual(ctx.exception.code, "NODE_OFFLINE")
+
+    def test_critical_rpc_attaches_hmac_headers_and_gateway_secret(self):
+        provider = _SecretProvider("node-secret-xyz")
+        bp = MagicMock()
+        bp.try_acquire.return_value = True
+        client = GatewayGrpcClient(internal_secret="gw-secret-1", backpressure_enforcer=bp, signing_secret_provider=provider)
+
+        captured: dict[str, object] = {}
+        ok_ack = common_pb2.Ack(ok=True, message="done")
+
+        class FakeStub:
+            def __init__(self, _channel):
+                pass
+
+            async def InvokeNodeUnary(self, req, timeout=None, metadata=None):
+                captured["req"] = req
+                captured["metadata"] = metadata
+                return SimpleNamespace(
+                    ok=True,
+                    grpc_code=0,
+                    error_message="",
+                    response_protobuf=ok_ack.SerializeToString(),
+                    latency_ms=4,
+                )
+
+        req_msg = files_pb2.FileDeleteRequest(path="/tmp/test.txt", recursive=False)
+        fake_channel = MagicMock()
+        with (
+            patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value={"internal_grpc_addr": "10.0.0.2:9443"}),
+            patch("src.apps.core.realtime.gateway_client.Channel", return_value=fake_channel),
+            patch("src.apps.core.realtime.gateway_client.GatewayInternalServiceStub", FakeStub),
+        ):
+            res = asyncio.run(
+                client.invoke_unary(
+                    "node-sig-1",
+                    "/tenon.node.v1.FileService/Delete",
+                    req_msg,
+                    response_cls=common_pb2.Ack,
+                    actor_user_id=7,
+                )
+            )
+
+        self.assertTrue(res.ok)
+        self.assertEqual(res.message.message, "done")
+        self.assertEqual(captured["metadata"], [(HEADER_GATEWAY_SECRET, "gw-secret-1")])
+        req_sent = captured["req"]
+        fwd = dict(req_sent.forward_metadata)
+        self.assertEqual(fwd["x-tenon-actor-user-id"], "7")
+        self.assertIn("x-tenon-sign-ts", fwd)
+        self.assertIn("x-tenon-sign-nonce", fwd)
+        self.assertIn("x-tenon-sign-hmac", fwd)
+        self.assertTrue(
+            verify_proto_envelope(
+                "node-secret-xyz",
+                "/tenon.node.v1.FileService/Delete",
+                req_msg.SerializeToString(deterministic=True),
+                fwd,
+                "node-sig-1",
+            )
+        )
+        bp.try_acquire.assert_called_once_with("node-sig-1")
+        bp.decrement_pending.assert_called_once_with("node-sig-1")
+
+    def test_non_critical_rpc_skips_hmac_headers_and_checks_registered_provider(self):
+        provider = _SecretProvider("unused")
+        register_node_signing_secret_provider(provider)
+        try:
+            bp = MagicMock()
+            bp.try_acquire.return_value = True
+            client = GatewayGrpcClient(internal_secret="gw-secret", backpressure_enforcer=bp)
+            captured: dict[str, object] = {}
+
+            class FakeStub:
+                def __init__(self, _channel):
+                    pass
+
+                async def InvokeNodeUnary(self, req, timeout=None, metadata=None):
+                    captured["req"] = req
+                    return SimpleNamespace(ok=True, grpc_code=0, error_message="", response_protobuf=b"", latency_ms=1)
+
+            with (
+                patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value={"internal_grpc_addr": "10.0.0.2:9443"}),
+                patch("src.apps.core.realtime.gateway_client.Channel", return_value=MagicMock()),
+                patch("src.apps.core.realtime.gateway_client.GatewayInternalServiceStub", FakeStub),
+            ):
+                asyncio.run(
+                    client.invoke_unary(
+                        "node-ping-1",
+                        "/tenon.gateway.v1.NodeLifecycleService/Heartbeat",
+                        lifecycle_pb2.HeartbeatRequest(),
+                    )
+                )
+            fwd = dict(captured["req"].forward_metadata)
+            self.assertNotIn("x-tenon-sign-hmac", fwd)
+            self.assertEqual(provider.requested, [])
+        finally:
+            register_node_signing_secret_provider(None)
+
+    def test_backpressure_rejection_and_channel_eviction_on_unavailable(self):
+        bp_denied = MagicMock()
+        bp_denied.try_acquire.return_value = False
+        client_denied = GatewayGrpcClient(internal_secret="sec", backpressure_enforcer=bp_denied)
+        with patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value={"internal_grpc_addr": "10.0.0.3:9443"}):
+            with self.assertRaises(GatewayRpcError) as ctx:
+                asyncio.run(client_denied.invoke_unary("node-bp", "/tenon.gateway.v1.NodeLifecycleService/Heartbeat", b""))
+        self.assertEqual(ctx.exception.code, "NODE_BACKPRESSURE_LIMIT_EXCEEDED")
+        bp_denied.decrement_pending.assert_not_called()
+
+        bp_ok = MagicMock()
+        bp_ok.try_acquire.return_value = True
+        client = GatewayGrpcClient(internal_secret="sec", backpressure_enforcer=bp_ok)
+        fake_channel = MagicMock()
+
+        class FailingStub:
+            def __init__(self, _channel):
+                pass
+
+            async def InvokeNodeUnary(self, req, timeout=None, metadata=None):
+                raise GRPCError(Status.UNAVAILABLE, "connection broken")
+
+        with (
+            patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value={"internal_grpc_addr": "10.0.0.3:9443"}),
+            patch("src.apps.core.realtime.gateway_client.Channel", return_value=fake_channel),
+            patch("src.apps.core.realtime.gateway_client.GatewayInternalServiceStub", FailingStub),
+        ):
+            with self.assertRaises(GatewayRpcError) as err_ctx:
+                asyncio.run(client.invoke_unary("node-unavail", "/tenon.gateway.v1.NodeLifecycleService/Heartbeat", b""))
+
+        self.assertEqual(err_ctx.exception.code, "NODE_OFFLINE")
+        self.assertEqual(client._pool._entries, {})
+        fake_channel.close.assert_called_once()
+        bp_ok.decrement_pending.assert_called_once_with("node-unavail")
+
+    def test_channel_pool_reuses_same_loop_host_port_and_closes_all(self):
+        client = GatewayGrpcClient(internal_secret="sec")
+        created_channels = [MagicMock(), MagicMock()]
+
+        async def scenario():
+            with patch("src.apps.core.realtime.gateway_client.Channel", side_effect=created_channels):
+                ch1, key1 = client._acquire_channel("10.0.0.1:9443")
+                ch2, key2 = client._acquire_channel("10.0.0.1:9443")
+                ch3, key3 = client._acquire_channel("10.0.0.2:9443")
+                self.assertIs(ch1, ch2)
+                self.assertEqual(key1, key2)
+                self.assertIsNot(ch1, ch3)
+                self.assertNotEqual(key1, key3)
+            closed = await client.close_all()
+            self.assertEqual(closed, 2)
+            self.assertEqual(client._pool._entries, {})
+
+        asyncio.run(scenario())
+        created_channels[0].close.assert_called_once()
+        created_channels[1].close.assert_called_once()
+
+    def test_invoke_server_stream_yields_chunks_and_releases_backpressure(self):
+        bp = MagicMock()
+        bp.try_acquire.return_value = True
+        client = GatewayGrpcClient(internal_secret="gw-sec", backpressure_enforcer=bp)
+        ack_bytes = common_pb2.Ack(ok=True, message="frame-1").SerializeToString()
+
+        class FakeStream:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def send_message(self, req, end=True):
+                self.req = req
+
+            def __aiter__(self):
+                async def _gen():
+                    yield SimpleNamespace(seq=1, response_protobuf=ack_bytes, eof=True, grpc_code=0, error_message="")
+                return _gen()
+
+        class FakeStub:
+            def __init__(self, _ch):
+                self.InvokeNodeServerStream = SimpleNamespace(open=lambda **kwargs: FakeStream())
+
+        async def collect():
+            chunks = []
+            with (
+                patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value={"internal_grpc_addr": "10.0.0.5:9443"}),
+                patch("src.apps.core.realtime.gateway_client.Channel", return_value=MagicMock()),
+                patch("src.apps.core.realtime.gateway_client.GatewayInternalServiceStub", FakeStub),
+            ):
+                async for item in client.invoke_server_stream(
+                    "node-stream",
+                    "/tenon.gateway.v1.NodeLifecycleService/Heartbeat",
+                    b"",
+                    response_cls=common_pb2.Ack,
+                ):
+                    chunks.append(item)
+            return chunks
+
+        chunks = asyncio.run(collect())
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].seq, 1)
+        self.assertTrue(chunks[0].eof)
+        self.assertEqual(chunks[0].message.message, "frame-1")
+        bp.decrement_pending.assert_called_once_with("node-stream")

@@ -33,8 +33,12 @@ if TYPE_CHECKING:
 from django.core.cache import cache
 from django.conf import settings
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.node_manager.rpc import (
+    default_docker_rpc,
+    default_file_rpc,
+    default_plugin_rpc,
+    default_process_rpc,
+)
 from src.apps.plugin.ports.artifact import ArtifactUploadHandle, ArtifactUploadResult
 from src.apps.plugin.ports.command import (
     ActorContext,
@@ -74,7 +78,6 @@ from src.apps.plugin.ports.telemetry import (
 )
 from src.util.logger import Log
 from src.util.cache_keys import (
-    CACHE_KEY_NODE_ONLINE,
     CACHE_PREFIX_NODE_SERVICE_ENDPOINT,
     CACHE_PREFIX_PLUGIN_ARTIFACT_UPLOAD,
     CACHE_PREFIX_PLUGIN_ARTIFACT_VERIFY_LOCK,
@@ -172,18 +175,11 @@ class NodePortAdapter:
             return None
 
     def get_usage(self, uuid: str):
-        """读取节点实时使用率（Redis 实时缓存）。
-
-        键用系统统一的 ``{CACHE_KEY_NODE_USAGE}_{uuid}``（遥测心跳经
-        ``node_client.runtime.update_node_usage_update`` 落缓存），帧顶层字段
-        为 ``cpu_usage``(%)、``memory``(已用字节)、``memory_used``(%)、
-        ``swap``(已用字节)、``disk_io``(read/write 字节)。``memory_total``
-        帧内不携带，取自节点 base_info。无缓存（离线/未上报）返回 None。
-        """
+        """读取节点实时使用率（Redis 原生 JSON / Django cache 兼容）。"""
+        from src.apps.node_manager.utils.node_cache import get_node_usage
         from src.apps.plugin.ports.node import NodeUsage
-        from src.util.cache_keys import CACHE_KEY_NODE_USAGE
 
-        data = cache.get(f"{CACHE_KEY_NODE_USAGE}_{uuid}")
+        data = get_node_usage(uuid)
         if not isinstance(data, dict):
             return None
 
@@ -214,27 +210,23 @@ class NodePortAdapter:
         )
 
     def send_action(self, uuid: str, action: str, data: dict) -> bool:
-        """经 NodeCommandBus 向节点 consumer 派发一个已有绑定的 action。
-
-        ``event_type`` 必须是 node_client consumer 上已绑定的方法名（Channels
-        按 ``event[type]`` 找同名方法，找不到会 ValueError 杀死节点连接）。
-        这里走通用转发器 ``send.message``（绑定在 node_client consumer 的
-        ``runtime.send_message``，它读取 ``action`` 字段再转发给节点进程），
-        与 :348 的 ``node:exec_shell_single`` 派发口径一致。
-        """
+        """通过强类型 PluginService.Invoke RPC 向节点派发插件动作。"""
+        act = str(action or "").strip()
+        if not act.startswith("plugin:"):
+            Log.error(f"[PluginNodeActionPort] 不支持的节点动作: {act}")
+            return False
+        parts = act.split(":", 2)
+        plugin_id = parts[1] if len(parts) > 1 else ""
         try:
-            default_node_command_bus.send_channel_message_sync(
-                NodeChannelMessage(
-                    node_uuid=uuid,
-                    event_type="send.message",
-                    action=action,
-                    payload=data,
-                    payload_key="data",
-                )
+            res = default_plugin_rpc.invoke(
+                uuid,
+                plugin_id=plugin_id,
+                action=act,
+                payload=data or {},
             )
-            return True
+            return bool(res.get("ok", True))
         except Exception as e:
-            Log.error(f"[PluginNodeActionPort] 发送节点动作失败: {e}")
+            Log.error(f"[PluginNodeActionPort] 发送节点动作 RPC 失败: {e}")
             return False
 
 
@@ -508,27 +500,23 @@ class CommandPortAdapter:
         except Exception as exc:
             Log.warning(f"[PluginCommandPort] 写入节点命令审计失败 handle_id={request_id}: {exc}")
 
-        from src.apps.core.realtime.node_command_bus import default_node_command_bus as node_command_bus
+        from src.apps.workers.task_queue import TaskQueue
 
-        node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type="send.message",
-                action="node:exec_shell_single",
-                payload={
-                    "request_id": request_id,
-                    "shell": shell,
-                    "base_path": base_path,
-                    "timeout_seconds": timeout_seconds,
-                    "capture_stdout": capture_stdout,
-                    "max_output_lines": max_output_lines,
-                },
-                payload_key="inline",
-                request_id=request_id,
-                request_user_id=(
+        TaskQueue.enqueue(
+            "default",
+            "node_manager.exec_shell_single",
+            {
+                "request_id": request_id,
+                "node_uuid": node_uuid,
+                "shell": shell,
+                "base_path": base_path,
+                "timeout_seconds": timeout_seconds,
+                "capture_stdout": capture_stdout,
+                "max_output_lines": max_output_lines,
+                "actor_user_id": (
                     actor.user_id if isinstance(actor, ActorContext) else None
                 ),
-            )
+            },
         )
         return CommandHandle(
             handle_id=request_id,
@@ -2251,19 +2239,25 @@ class NodeServicePortAdapter:
         node_uuid: str,
         port: int,
     ) -> NodeServiceTarget:
-        """从在线锁和认证 WebSocket 对端缓存解析节点目标。"""
+        """从网关在线路由与认证端点缓存解析节点目标。"""
+        from src.apps.node_manager.utils.node_cache import is_node_gateway_online
+
         safe_plugin_id = str(plugin_id or '').strip()
         safe_node_uuid = str(node_uuid or '').strip()
         safe_port = self._validate_port(port)
         if not safe_plugin_id or not safe_node_uuid:
             raise PermissionError('节点服务端点不可用')
-        online_channel = cache.get(f'{CACHE_KEY_NODE_ONLINE}_{safe_node_uuid}')
-        endpoint = cache.get(f'{CACHE_PREFIX_NODE_SERVICE_ENDPOINT}{safe_node_uuid}')
-        if not online_channel or not isinstance(endpoint, dict):
+        if not is_node_gateway_online(safe_node_uuid):
             raise PermissionError('节点服务端点不可用')
-        if str(endpoint.get('channel_name') or '') != str(online_channel):
-            raise PermissionError('节点服务端点已失效')
-        host = str(endpoint.get('host') or '').strip()
+        endpoint = cache.get(f'{CACHE_PREFIX_NODE_SERVICE_ENDPOINT}{safe_node_uuid}')
+        if isinstance(endpoint, dict):
+            host = str(endpoint.get('host') or '').strip()
+        else:
+            from src.apps.node_manager.models import Node
+            node = Node.objects.filter(uuid=safe_node_uuid).only('ip').first()
+            host = str(node.ip or '').strip() if node is not None else ''
+        if not host:
+            raise PermissionError('节点服务端点不可用')
         try:
             address = ipaddress.ip_address(host)
         except ValueError as exc:
@@ -2652,8 +2646,8 @@ def default_scheduler_port_adapter() -> SchedulerPortAdapter:
 class PerProcessGpuPortAdapter:
     CONFIG_TTL_SECONDS = 7 * 24 * 3600
 
-    def __init__(self, *, node_command_bus=None, audit_publisher=None, cache_backend=None):
-        self._node_command_bus = node_command_bus or default_node_command_bus
+    def __init__(self, *, process_rpc=None, audit_publisher=None, cache_backend=None):
+        self._process_rpc = process_rpc or default_process_rpc
         self._audit_publisher = audit_publisher
         self._cache = cache_backend or cache
 
@@ -2687,26 +2681,16 @@ class PerProcessGpuPortAdapter:
     def _save_config(self, node_uuid: str, config: PerProcessGpuConfig) -> None:
         self._cache.set(self._config_key(node_uuid), self._payload_from_config(config), timeout=self.CONFIG_TTL_SECONDS)
 
-    def _dispatch(self, actor_context: ActorContext, node_uuid: str, action: str, config: PerProcessGpuConfig) -> None:
-        request_id = str(uuid.uuid4())
-        self._node_command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=node_uuid,
-            event_type="send.message",
-            action=action,
-            payload={
-                "request_id": request_id,
-                # 节点端 per-process GPU 动作要求携带 node_uuid 做身份校验。
-                "node_uuid": node_uuid,
-                **self._payload_from_config(config),
-            },
-            payload_key="data",
-            request_id=request_id,
-            request_user_id=actor_context.user_id,
-            extra=(("__node_command__", {
-                "requires_signature": True,
-                "command_action": action,
-            }),),
-        ))
+    def _dispatch(self, actor_context: ActorContext, node_uuid: str, mode: str, config: PerProcessGpuConfig) -> None:
+        self._process_rpc.configure_per_proc_gpu(
+            node_uuid,
+            mode=mode,
+            enabled=bool(config.enabled),
+            sample_interval_seconds=int(config.sample_interval_seconds),
+            batch_seconds=int(config.batch_seconds),
+            max_samples_per_batch=int(config.max_samples_per_batch),
+            actor_user_id=actor_context.user_id,
+        )
 
     def _audit(self, user_id: int | None, action: str, node_uuid: str) -> None:
         if self._audit_publisher is not None:
@@ -2715,8 +2699,6 @@ class PerProcessGpuPortAdapter:
         write_registered_audit(actor=user_id, action_id=action, content=f"node_uuid={node_uuid}")
 
     def enable(self, actor_context: ActorContext, spec: PerProcessGpuEnableSpec | str, **kwargs) -> None:
-        from src.apps.node_manager.protocol import NODE_PER_PROC_GPU_ENABLE
-
         if not isinstance(spec, PerProcessGpuEnableSpec):
             spec = PerProcessGpuEnableSpec(
                 node_uuid=str(spec or ""),
@@ -2732,12 +2714,10 @@ class PerProcessGpuPortAdapter:
             max_samples_per_batch=spec.max_samples_per_batch,
         )
         self._save_config(spec.node_uuid, config)
-        self._dispatch(actor_context, spec.node_uuid, NODE_PER_PROC_GPU_ENABLE, config)
+        self._dispatch(actor_context, spec.node_uuid, "enable", config)
         self._audit(actor_context.user_id, "plugin.per_process_gpu.enable", spec.node_uuid)
 
     def disable(self, actor_context: ActorContext, node_uuid: str) -> None:
-        from src.apps.node_manager.protocol import NODE_PER_PROC_GPU_DISABLE
-
         node_uuid = str(node_uuid or "").strip()
         self._check_node_access(actor_context, node_uuid)
         current = self.get_node_config(actor_context, node_uuid)
@@ -2749,12 +2729,10 @@ class PerProcessGpuPortAdapter:
             disabled_reason="disabled_by_host",
         )
         self._save_config(node_uuid, config)
-        self._dispatch(actor_context, node_uuid, NODE_PER_PROC_GPU_DISABLE, config)
+        self._dispatch(actor_context, node_uuid, "disable", config)
         self._audit(actor_context.user_id, "plugin.per_process_gpu.disable", node_uuid)
 
     def configure(self, actor_context: ActorContext, node_uuid: str, config: PerProcessGpuConfig | dict) -> None:
-        from src.apps.node_manager.protocol import NODE_PER_PROC_GPU_CONFIGURE
-
         node_uuid = str(node_uuid or "").strip()
         # 即便入参已是配置实例也重建一次：冻结 dataclass 可被 object.__setattr__
         # 绕过校验，重建才能保证范围约束生效。
@@ -2767,7 +2745,7 @@ class PerProcessGpuPortAdapter:
         ) if isinstance(config, PerProcessGpuConfig) else PerProcessGpuConfig(**dict(config or {}))
         self._check_node_access(actor_context, node_uuid)
         self._save_config(node_uuid, config)
-        self._dispatch(actor_context, node_uuid, NODE_PER_PROC_GPU_CONFIGURE, config)
+        self._dispatch(actor_context, node_uuid, "configure", config)
         self._audit(actor_context.user_id, "plugin.per_process_gpu.configure", node_uuid)
 
     def get_node_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None:
@@ -2839,19 +2817,18 @@ class HostOpsPortAdapter:
 
     def dispatch_node_file_action(self, actor_context, node_uuid: str, operation: str, payload: dict) -> dict:
         request_id = str(uuid.uuid4())
+        request_user_id = int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id
         response_cache_key = f"node_file_action:{node_uuid}:{request_id}"
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=str(node_uuid),
-            event_type="file_manager_action",
-            action=f"file_manager:{operation}",
-            payload={"request_id": request_id, **dict(payload or {})},
-            payload_key="data",
-            request_id=request_id,
-            response_cache_key=response_cache_key,
-            request_user_id=int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id,
-        ))
+        result = default_file_rpc.dispatch_file_action(
+            str(node_uuid),
+            operation,
+            {"request_id": request_id, **dict(payload or {})},
+            actor_user_id=request_user_id,
+        )
+        status = "completed" if result.get("ok") else "failed"
+        cache.set(response_cache_key, {"status": status, "result": result, "error": result.get("error") or ""}, timeout=300)
         self._index_operation_cache_key(request_id, response_cache_key)
-        return {"request_id": request_id, "status": "dispatched"}
+        return {"request_id": request_id, "status": status, "result": result}
 
     def dispatch_docker_action(self, actor_context, node_uuid: str, resource: str, operation: str, payload: dict) -> dict:
         request_id = str(uuid.uuid4())
@@ -2859,22 +2836,22 @@ class HostOpsPortAdapter:
         operation = str(operation or "").strip()
         request_user_id = int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id
         response_cache_key = f"docker_action:{node_uuid}:{request_id}"
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=str(node_uuid),
-            event_type="docker_action",
-            action=f"docker:{resource}:{operation}",
-            payload={"request_id": request_id, **dict(payload or {})},
-            payload_key="data",
-            request_id=request_id,
-            response_cache_key=response_cache_key,
-            request_user_id=request_user_id,
-        ))
+        result = default_docker_rpc.dispatch_action(
+            str(node_uuid),
+            resource,
+            operation,
+            {"request_id": request_id, **dict(payload or {})},
+            actor_user_id=request_user_id,
+        )
+        status = "completed" if result.get("ok") else "failed"
+        cache.set(response_cache_key, {"status": status, "result": result, "error": result.get("error") or result.get("message") or ""}, timeout=300)
         self._index_operation_cache_key(request_id, response_cache_key)
         return {
             "request_id": request_id,
-            "status": "dispatched",
+            "status": status,
             "resource": resource,
             "operation": operation,
+            "result": result,
         }
 
     def dispatch_node_action(self, actor_context, node_uuid: str, action: str, payload: dict) -> dict:
@@ -2892,21 +2869,22 @@ class HostOpsPortAdapter:
         request_id = str((payload or {}).get("request_id") or uuid.uuid4())
         request_user_id = int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id
         response_cache_key = f"node_action:{node_uuid}:{request_id}"
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=str(node_uuid),
-            event_type="send.message",
+        res = default_plugin_rpc.invoke(
+            str(node_uuid),
+            plugin_id=self.plugin_id,
             action=action,
-            payload={"request_id": request_id, **dict(payload or {})},
-            payload_key="inline",
             request_id=request_id,
-            response_cache_key=response_cache_key,
-            request_user_id=request_user_id,
-        ))
+            payload=dict(payload or {}),
+            actor_user_id=request_user_id,
+        )
+        status = "completed" if res.get("ok") else "failed"
+        cache.set(response_cache_key, {"status": status, "result": res, "error": res.get("error") or ""}, timeout=300)
         self._index_operation_cache_key(request_id, response_cache_key)
         return {
             "request_id": request_id,
-            "status": "dispatched",
+            "status": status,
             "action": action,
+            "result": res,
         }
 
     @classmethod
@@ -3144,12 +3122,12 @@ class ArtifactUploadPortAdapter:
         *,
         storage_adapter_factory,
         node_access_check,
-        command_bus=None,
+        file_rpc=None,
         clock=None,
     ):
         self._storage_adapter_factory = storage_adapter_factory
         self._node_access_check = node_access_check
-        self._command_bus = command_bus or default_node_command_bus
+        self._file_rpc = file_rpc or default_file_rpc
         self._clock = clock or (lambda: int(time.time()))
 
     def request_upload(self, actor_context, request) -> ArtifactUploadHandle:
@@ -3184,21 +3162,16 @@ class ArtifactUploadPortAdapter:
             "content_type": request.content_type,
         }
         cache.set(artifact_upload_status_cache_key(request_id), state, ARTIFACT_UPLOAD_STATUS_TTL)
-        self._command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=request.node_uuid,
-            event_type="send.message",
-            action="node:artifact_upload",
-            payload={
-                "request_id": request_id,
-                "local_path": request.local_path,
-                "presigned_url": put.url,
-                "headers": dict(put.headers),
-                "max_size_bytes": request.max_size_bytes,
-                "checksum_algo": request.checksum_algo,
-            },
-            payload_key="data",
+        self._file_rpc.artifact_upload(
+            request.node_uuid,
             request_id=request_id,
-        ))
+            local_path=request.local_path,
+            presigned_url=put.url,
+            headers=dict(put.headers),
+            max_size_bytes=request.max_size_bytes,
+            checksum_algo=request.checksum_algo,
+            actor_user_id=actor_context.user_id,
+        )
         _emit_artifact_audit(state, "plugin.artifact.upload_requested", "pending")
         return ArtifactUploadHandle(
             request_id=request_id,

@@ -15,7 +15,7 @@ from django.test import override_settings
 
 from src.apps.auth.api.auth.node_auth import verify_node_signature
 from src.apps.core.crypto.symmetric import encrypt_ephemeral_token
-from src.apps.node_manager.control.terminal import TerminalCredentialService
+from src.apps.node_manager.services.terminal_credentials import TerminalCredentialService
 from src.apps.plugin.core.node_bundle_signing import (
     BUNDLE_SIGNATURE_SCHEMA,
     BUNDLE_SIGNATURE_SCHEME,

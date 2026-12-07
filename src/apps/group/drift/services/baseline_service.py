@@ -4,11 +4,11 @@ from __future__ import annotations
 from django.db import transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.group.drift.models import BaselineRequest, DriftBaseline, DriftProbe
 from src.apps.group.drift.permissions import DRIFT_PROBE_NODE_PERMISSION
 from src.apps.node_manager.models import Node
+from src.apps.node_manager.rpc import default_diagnostics_rpc
 from src.apps.user_manager.models import User
 from src.apps.workers.task_queue import TaskQueue
 from src.util.logger import Log
@@ -101,22 +101,31 @@ class BaselineService:
             return
 
         probe_config = _build_probe_payload(req.probe)
-        message = NodeChannelMessage(
-            node_uuid=str(req.node.uuid),
-            event_type="collect_drift_probe",
-            payload={
-                "request_id": str(req.uuid),
-                "request_type": "baseline",
-                "probes": [probe_config],
-            },
-            payload_key="inline",
-        )
-
         try:
-            default_node_command_bus.send_channel_message_sync(message)
+            resp = default_diagnostics_rpc.collect_drift_probe(
+                str(req.node.uuid),
+                run_uuid=str(req.uuid),
+                request_id=str(req.uuid),
+                probes=[probe_config],
+                actor_user_id=req.requested_by_id,
+            )
             req.status = BaselineRequest.Status.DISPATCHED
             req.save(update_fields=["status"])
             Log.info(f"[BaselineService] 基线请求 {request_uuid} 已下发到节点 {req.node.uuid}")
+            results = resp.get("results") or []
+            if results:
+                first = results[0] if isinstance(results[0], dict) else {}
+                value = str(first.get("actual_value", first.get("value", "")))
+                BaselineService.process_baseline_result(
+                    request_id=str(req.uuid),
+                    node_uuid=str(req.node.uuid),
+                    value=value,
+                    verified_node=req.node,
+                )
+        except GatewayRpcError as e:
+            req.status = BaselineRequest.Status.FAILED
+            req.save(update_fields=["status"])
+            Log.error(f"[BaselineService] 基线请求 {request_uuid} RPC 失败 code={e.code}: {e.message}")
         except Exception as e:
             req.status = BaselineRequest.Status.FAILED
             req.save(update_fields=["status"])

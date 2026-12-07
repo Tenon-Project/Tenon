@@ -182,6 +182,18 @@ class ConfigService(metaclass=SingletonMeta):
         diff_items = self._find_diff_items(old_config, new_config)
         for key, (old_val, new_val) in diff_items.items():
             self._dispatch_event(key, old_val, new_val)
+        _INIT_CONFIG_KEYS = {
+            "node.heartbeat_time",
+            "node_usage.upload_data_interval",
+            "terminal_audit.disable_command_list",
+            "terminal_audit.warn_command_list",
+        }
+        if _INIT_CONFIG_KEYS & set(diff_items.keys()):
+            try:
+                from src.apps.node_manager.utils.node_cache import sync_all_nodes_init_config
+                sync_all_nodes_init_config(mark_stale=True)
+            except Exception as exc:
+                Log.warning(f"同步节点 init_config 缓存失败: {exc}")
 
     @staticmethod
     def _find_diff_items(old: Config, new: Config) -> Dict[str, tuple]:

@@ -1,0 +1,171 @@
+syntax = "proto3";
+
+package tenon.gateway.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/gateway/v1;gatewayv1";
+
+// NodeLifecycleService 承载节点向网关上报的握手、心跳、清单与证书续期（正向 RPC）。
+service NodeLifecycleService {
+  // 对应 node:handshake + 返回 node:init_config 初始化配置
+  rpc Handshake(HandshakeRequest) returns (HandshakeResponse) {
+    option (tenon.options.v1.security) = {
+      critical: false
+      permission_code: "internal.node"
+      safe_flag: ""
+      default_timeout_ms: 15000
+      audit_category: "node.lifecycle"
+    };
+  }
+
+  // 对应 node:heartbeat / ping -> pong
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse) {
+    option (tenon.options.v1.security) = {
+      critical: false
+      permission_code: "internal.node"
+      safe_flag: ""
+      default_timeout_ms: 5000
+      audit_category: "node.lifecycle"
+    };
+  }
+
+  // 对应 node:refresh_info 与 node:upload_mig_inventory
+  rpc ReportInventory(ReportInventoryRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: false
+      permission_code: "internal.node"
+      safe_flag: ""
+      default_timeout_ms: 15000
+      audit_category: "node.inventory"
+    };
+  }
+
+  // 节点 mTLS 客户端证书续期
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "internal.node"
+      safe_flag: ""
+      default_timeout_ms: 15000
+      audit_category: "node.security"
+    };
+  }
+}
+
+message HandshakeRequest {
+  string node_uuid = 1;
+  string node_name = 2;
+  uint32 protocol_version = 3;
+  string agent_version = 4;
+  repeated string capabilities = 5;
+  map<string, bool> safe_flags = 6;
+  string client_ip = 7;
+  int64 timestamp_ms = 8;
+}
+
+message NodeInitConfig {
+  uint32 heartbeat_time = 1;
+  uint32 upload_data_interval = 2;
+  repeated tenon.common.v1.ScheduledTaskSpec tasks = 3;
+  tenon.common.v1.CommandPolicy command_policy = 4;
+}
+
+message HandshakeResponse {
+  bool ok = 1;
+  string code = 2;
+  string message = 3;
+  NodeInitConfig init_config = 4;
+  int64 server_time_ms = 5;
+}
+
+message HeartbeatRequest {
+  string node_uuid = 1;
+  int64 timestamp_ms = 2;
+  uint64 sequence = 3;
+  uint32 active_terminals = 4;
+  uint32 active_commands = 5;
+  bool ping_only = 6;
+}
+
+message HeartbeatResponse {
+  bool ok = 1;
+  int64 server_time_ms = 2;
+  bool config_stale = 3;
+}
+
+message CpuInventoryInfo {
+  string architecture = 1;
+  uint32 processor = 2;
+  uint32 core = 3;
+}
+
+message NodeRefreshInfo {
+  string system = 1;
+  string system_release = 2;
+  string system_build_version = 3;
+  string hostname = 4;
+  string boot_time = 5;
+  CpuInventoryInfo cpu = 6;
+  uint64 memory_total = 7;
+  repeated tenon.common.v1.DiskPartition disks = 8;
+  tenon.common.v1.SystemProfile system_profile = 9;
+}
+
+message MigSliceInfo {
+  string slice_uuid = 1;
+  string parent_gpu_uuid = 2;
+  uint32 gpu_index = 3;
+  uint32 gi_id = 4;
+  uint32 ci_id = 5;
+  string profile = 6;
+  uint64 memory_size_mib = 7;
+  uint32 compute_slices = 8;
+}
+
+message MigGpuInfo {
+  string gpu_uuid = 1;
+  uint32 gpu_index = 2;
+  string name = 3;
+  string mig_mode = 4; // "", "enabled", "disabled"
+  uint64 memory_total_mib = 5;
+  repeated MigSliceInfo slices = 6;
+  string vendor = 7;
+  string accelerator_backend = 8;
+  string architecture = 9;
+  string generation = 10;
+  string sdk_family = 11;
+  string sdk_version = 12;
+  string compute_capability = 13;
+  string driver_version = 14;
+}
+
+message MigInventoryReport {
+  string node_uuid = 1;
+  int64 timestamp = 2;
+  repeated MigGpuInfo gpus = 3;
+}
+
+message ReportInventoryRequest {
+  string node_uuid = 1;
+  NodeRefreshInfo refresh_info = 2;
+  MigInventoryReport mig_inventory = 3;
+}
+
+message RenewCertificateRequest {
+  string node_uuid = 1;
+  bytes csr_pem = 2;
+  string current_serial = 3;
+  int64 timestamp_ms = 4;
+}
+
+message RenewCertificateResponse {
+  bool ok = 1;
+  string code = 2;
+  string message = 3;
+  bytes certificate_pem = 4;
+  bytes ca_chain_pem = 5;
+  int64 expires_at_ms = 6;
+  string serial = 7;
+}

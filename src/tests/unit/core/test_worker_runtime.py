@@ -229,17 +229,21 @@ class WorkerRuntimeTests(TestCase):
 
         with patch("src.apps.workers.embedded.get_all_handlers", return_value={"tests.noop": object()}), \
                 patch("src.apps.workers.embedded.WorkerRunner", FakeRunner), \
+                patch("src.apps.workers.embedded.start_gateway_stream_consumers", return_value=([], [])) as mock_start_gw, \
+                patch("src.apps.workers.embedded.stop_gateway_stream_consumers") as mock_stop_gw, \
                 patch("src.apps.workers.embedded.threading.Thread", FakeThread):
             worker = EmbeddedWorker(["default", "telemetry", "default"], max_concurrent=1, poll_timeout=2)
             worker.start()
             worker.start()
 
-        self.assertTrue(worker.started)
-        self.assertEqual([thread.name for thread in started_threads], ["embedded-worker-default"])
-        self.assertEqual(len(worker.threads), 1)
+            mock_start_gw.assert_called_once()
+            self.assertTrue(worker.started)
+            self.assertEqual([thread.name for thread in started_threads], ["embedded-worker-default"])
+            self.assertEqual(len(worker.threads), 1)
 
-        worker.stop(join=True, timeout=0)
+            worker.stop(join=True, timeout=0)
 
+        mock_stop_gw.assert_called_once()
         self.assertFalse(worker.started)
         self.assertEqual(stopped_runners, ["default"])
         self.assertTrue(started_threads[0].joined)
@@ -565,6 +569,9 @@ class WorkerRuntimeTests(TestCase):
                 return 0
 
             def expire_system_management_operations(self) -> int:
+                return 0
+
+            def expire_system_user_operations(self) -> int:
                 return 0
 
             def recover_pending_system_operations(self) -> int:

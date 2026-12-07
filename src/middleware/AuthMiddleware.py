@@ -10,6 +10,7 @@ class AuthMiddleware(MiddlewareMixin):
     INTERNAL_HMAC_PATHS = {
         "/_internal/runtime/events",
         "/_internal/runtime/hosts/heartbeat",
+        "/api/auth/node/renew-cert",
     }
     NODE_ALLOWED_PATHS = {
         "/api/files/node/download",
@@ -31,6 +32,8 @@ class AuthMiddleware(MiddlewareMixin):
         "/api/auth/node-login/",
         "/api/auth/nodeAuth",
         "/api/auth/nodeAuth/",
+        "/api/auth/node/ca",
+        "/api/auth/node/enroll",
         "/api/settings/server-config",
         "/api/auth/refresh",
         "/api/auth/password-reset/request",

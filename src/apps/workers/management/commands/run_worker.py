@@ -10,6 +10,10 @@ import threading
 from django.core.management.base import BaseCommand
 from src.apps.core.preflight import PreflightBlockingError, ensure_preflight_passed, format_report
 from src.apps.core.runtime_startup import initialize_runtime_state_once
+from src.apps.node_manager.workers import (
+    start_gateway_stream_consumers,
+    stop_gateway_stream_consumers,
+)
 from src.apps.workers.runtime import DEFAULT_STANDALONE_QUEUES
 from src.apps.workers.runner import WorkerRunner
 from src.apps.workers.task_queue import get_all_handlers
@@ -85,10 +89,14 @@ class Command(BaseCommand):
             threads.append(t)
             t.start()
 
+        stream_consumers, stream_threads = start_gateway_stream_consumers()
+        threads.extend(stream_threads)
+
         def shutdown(*_):
             self.stdout.write("收到停止信号，正在关闭...")
             for r in runners:
                 r.stop()
+            stop_gateway_stream_consumers(stream_consumers, stream_threads)
             if supervisor is not None:
                 supervisor.stop()
 
@@ -99,5 +107,6 @@ class Command(BaseCommand):
             for t in threads:
                 t.join()
         finally:
+            stop_gateway_stream_consumers(stream_consumers, stream_threads)
             if supervisor is not None:
                 supervisor.stop()

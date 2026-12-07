@@ -1,39 +1,58 @@
-# 建议把节点 API/WS 放到独立节点域名，避免要求浏览器用户提供客户端证书。
+# 节点数据面由独立的 Go node_gateway（默认直接暴露 :8443 mTLS HTTP/2 gRPC 端口）承载，
+# Nginx 不再终结节点 WebSocket。若需经前端域名代理节点 CA/签发 API 与浏览器 WS 桥，可参考下方示例。
 server {
     listen 443 ssl;
     server_name node-panel.example.com;
 
     ssl_certificate /etc/nginx/tls/panel.crt;
     ssl_certificate_key /etc/nginx/tls/panel.key;
-    ssl_client_certificate /etc/nginx/tls/node-ca.crt;
-    ssl_verify_client on;
-    ssl_verify_depth 2;
     ssl_protocols TLSv1.3;
     ssl_ecdh_curve SecP384r1MLKEM1024:X25519MLKEM768:X25519:secp384r1;
 
-    # 该文件应由部署系统以 0600 权限生成，内容示例：
-    # set $node_mtls_proxy_secret "至少32字符的随机密钥";
-    include /etc/nginx/secrets/node-mtls-proxy-secret.conf;
-
-    location /api/auth/nodeAuth {
-        proxy_pass http://django:8000;
+    # 节点 CA 与 mTLS 证书签发（使用一次性 bootstrap_token 或 X-Tenon-Gateway-Secret）
+    location /api/auth/node/ {
+        proxy_pass http://django_app:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-SSL-Client-Verify $ssl_client_verify;
-        proxy_set_header X-SSL-Client-Cert $ssl_client_escaped_cert;
-        proxy_set_header X-Node-MTLS-Proxy-Secret $node_mtls_proxy_secret;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    location /ws/node/ {
-        proxy_pass http://django:8000;
+    # 浏览器一次性票据终端与实时监控 WS 桥转发至 Go node_gateway
+    location ^~ /ws/node/terminal/ {
+        proxy_pass http://node_gateway:8090;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "Upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-SSL-Client-Verify $ssl_client_verify;
-        proxy_set_header X-SSL-Client-Cert $ssl_client_escaped_cert;
-        proxy_set_header X-Node-MTLS-Proxy-Secret $node_mtls_proxy_secret;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_socket_keepalive on;
+        proxy_buffering off;
         proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location ^~ /ws/node/live/ {
+        proxy_pass http://node_gateway:8090;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_socket_keepalive on;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
     }
 }
+
+# 如需通过 Nginx stream 四层透传节点 mTLS gRPC 至 node_gateway:8443（保留节点端原始 TLS 证书校验），
+# 可在主 nginx.conf 的 stream {} 块中启用：
+# server {
+#     listen 8443;
+#     proxy_pass node_gateway:8443;
+# }

@@ -1,30 +1,20 @@
+"""命令异步输出流（AsyncNodeEvent.command_async_output）契约测试。"""
 from __future__ import annotations
 
-import json
 import asyncio
-from pathlib import Path
-from unittest.mock import AsyncMock
 
-from src.apps.node_manager.protocol import EXECUTE_STDOUT_CHUNK, export_action_specs
-from src.apps.node_manager.node_client.registry import WEBSOCKET_ACTIONS
+from src.apps.node_manager.workers.gateway_async_handlers import ASYNC_PAYLOAD_HANDLERS
+from src.gen.tenon_proto.tenon.gateway.v1 import async_events_pb2
 
 
-CONTRACT_PATH = Path(__file__).resolve().parents[3] / "src" / "protocol-contract" / "actions.json"
+def test_command_async_output_registered_in_proto_and_worker() -> None:
+    assert "command_async_output" in async_events_pb2.AsyncNodeEvent.DESCRIPTOR.fields_by_name
+    assert "command_async_output" in ASYNC_PAYLOAD_HANDLERS
 
 
-def test_stdout_chunk_action_declared_in_contract_and_panel_registry():
-    contract = {row["action"]: row for row in json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["actions"]}
-    runtime = {row["action"]: row for row in export_action_specs()}
-
-    assert contract[EXECUTE_STDOUT_CHUNK]["direction"] == "node_to_panel"
-    assert contract[EXECUTE_STDOUT_CHUNK]["critical"] is False
-    assert runtime[EXECUTE_STDOUT_CHUNK]["direction"] == "node_to_panel"
-    assert runtime[EXECUTE_STDOUT_CHUNK]["critical"] is False
-    assert EXECUTE_STDOUT_CHUNK in WEBSOCKET_ACTIONS
-
-
-def test_stdout_chunk_handler_publishes_cache_chunk():
+def test_stdout_chunk_handler_publishes_cache_chunk() -> None:
     from src.apps.group.commandExecution.utils.group_command_manager import GroupCommandManager
+    import src.apps.group.commandExecution.utils.group_command_manager as manager_module
 
     saved = {}
 
@@ -38,7 +28,6 @@ def test_stdout_chunk_handler_publishes_cache_chunk():
         saved[key] = value
 
     original_check = GroupCommandManager._check
-    import src.apps.group.commandExecution.utils.group_command_manager as manager_module
     original_get = manager_module._cache_get
     original_set = manager_module._cache_set
     GroupCommandManager._check = fake_check
@@ -54,16 +43,3 @@ def test_stdout_chunk_handler_publishes_cache_chunk():
 
     assert saved["sm:command_stream:task-1"][0]["line"] == "hello"
     assert saved["sm:command_stream:task-1"][0]["node_uuid"] == "node-1"
-
-
-def test_command_bridge_delegates_stdout_chunk_to_manager():
-    from src.apps.node_manager.services.command_bridge import CommandBridge
-
-    payload = {"uuid": "task-bridge", "line": "live", "seq": 2}
-    bridge = CommandBridge(None, "node-bridge")
-    manager = AsyncMock()
-    bridge._manager = manager
-
-    asyncio.run(bridge.stdout_chunk(payload))
-
-    manager.stdout_chunk.assert_awaited_once_with(payload)

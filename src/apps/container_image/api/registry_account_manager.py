@@ -23,10 +23,10 @@ from src.apps.container_image.utils.crypto import (
     mask_registry_password,
 )
 from src.apps.core.authz.service import default_authorization_service as authz
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.core.validation.network_rules import SSRFBlockedError, assert_outbound_host
 from src.apps.node_manager.models import Node
+from src.apps.node_manager.rpc import default_docker_rpc
 from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid, is_node_available_for_user
 from src.apps.user_manager.util.userUtils import get_user_by_id
 from src.util.logger import Log
@@ -90,24 +90,23 @@ def sync_registry_accounts_to_node(node_uuid: str) -> bool:
 
     accounts_data = _build_registry_sync_payload(node)
     request_id = f"registry-sync-{node_uuid}-{uuid.uuid4().hex}"
-    message = NodeChannelMessage(
-        node_uuid=node_uuid,
-        event_type="docker_action",
-        payload={"accounts": accounts_data, "request_id": request_id},
-        payload_key="data",
-        action="docker:registry:sync",
-        request_id=request_id,
-        extra=(("suppress_control_response", True),),
-    )
     try:
-        result = default_node_command_bus.send_channel_message_sync(message)
-        if result.status != "sent":
+        res = default_docker_rpc.registry_sync(
+            node_uuid,
+            accounts_data,
+            request_id=request_id,
+        )
+        if not res.get("ok"):
             Log.warning(
-                "仓库账户同步未发送: "
-                f"node_uuid={node_uuid}, request_id={request_id}, reason={result.message}"
+                "仓库账户同步返回非成功状态: "
+                f"node_uuid={node_uuid}, request_id={request_id}, "
+                f"reason={res.get('error') or res.get('message')}"
             )
             return False
         return True
+    except GatewayRpcError as e:
+        Log.warning(f"仓库账户同步 RPC 失败: node_uuid={node_uuid}, code={e.code}, error={e.message}")
+        return False
     except Exception as e:
         Log.warning(f"仓库账户同步到节点未完成: node_uuid={node_uuid}, error={e}")
         return False

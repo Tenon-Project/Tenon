@@ -1,43 +1,31 @@
-"""ArtifactUploadPort security boundary tests.
-
-Covers AGENTS.md mandatory items:
-- Cross-node access denied (IDOR)
-- Cross-user status query denied (Agent-initiated async ops request_user_id isolation)
-- Node namespace isolation (plugin/<id>/ prefix enforced)
-- Node-reported oversize downgraded to failed
-- Verification failure / head_object size mismatch downgraded to failed
-- ActionSpec must be SIGNED
-- Unknown payload fields rejected
-- Audit events emitted on request + termination
-- get_status without permission denied
-"""
+"""ArtifactUploadPort security boundary tests."""
 from __future__ import annotations
 
-import asyncio
-from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from src.apps.node_manager.workers.gateway_async_handlers import _on_artifact_upload_result
 from src.apps.plugin.core.port_adapters import (
     ArtifactUploadPortAdapter,
-    artifact_upload_status_cache_key,
-    update_artifact_upload_status,
+    verify_artifact_upload_worker,
 )
 from src.apps.plugin.ports.artifact import ArtifactUploadRequest
 from src.apps.plugin.ports.command import ActorContext
 from src.apps.plugin.ports.storage import PresignedPutResult
+from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
 
 PLUGIN_ID = "sample-plugin"
 NODE_UUID = "node-allowed-uuid"
 
 
-class _Bus:
-    sent: list[Any] = []
+class _FakeFileRpc:
+    sent: list[tuple[str, dict]] = []
 
-    def send_channel_message_sync(self, message):
-        type(self).sent.append(message)
+    def artifact_upload(self, node_uuid, **kwargs):
+        type(self).sent.append((node_uuid, kwargs))
+        return {"ok": True}
 
     @classmethod
     def reset(cls):
@@ -73,7 +61,8 @@ def _node_access(actor, node_uuid):
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache():
+def _clear_cache(settings):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from django.core.cache import cache
     cache.clear()
     yield
@@ -81,18 +70,18 @@ def _clear_cache():
 
 
 @pytest.fixture
-def fake_bus():
-    _Bus.reset()
-    yield _Bus()
+def fake_rpc():
+    _FakeFileRpc.reset()
+    yield _FakeFileRpc()
 
 
 @pytest.fixture
-def adapter(fake_bus):
+def adapter(fake_rpc):
     storage = _FakeStorage(PLUGIN_ID)
     return ArtifactUploadPortAdapter(
         storage_adapter_factory=lambda pid: storage,
         node_access_check=_node_access,
-        command_bus=fake_bus,
+        file_rpc=fake_rpc,
         clock=lambda: 1_700_000_000,
     )
 
@@ -116,7 +105,7 @@ def test_cross_node_access_denied(adapter):
     actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=("mine-only",))
     with pytest.raises(PermissionError):
         adapter.request_upload(actor, _request(node_uuid="someone-elses-uuid"))
-    assert _Bus.sent == [], "must not dispatch to unauthorized node"
+    assert _FakeFileRpc.sent == [], "must not dispatch to unauthorized node"
 
 
 def test_cross_user_status_query_denied(adapter):
@@ -146,24 +135,18 @@ def test_namespace_path_traversal_denied(adapter):
 
 
 def test_oversize_node_response_rejected(adapter):
-    from src.apps.node_manager.node_client.commands import artifact_upload_result
-    from src.apps.plugin.core.port_adapters import verify_artifact_upload_worker
-
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request(max_size_bytes=1024))
-    class _Consumer:
-        _node_client__node_uuid = NODE_UUID
-
     with (
         patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False),
         patch("src.apps.workers.task_queue.TaskQueue.enqueue"),
     ):
-        asyncio.run(artifact_upload_result(_Consumer(), {
+        _on_artifact_upload_result(NODE_UUID, {
             "request_id": handle.request_id,
             "status": "completed",
             "checksum_hex": "ab" * 32,
             "size_bytes": 99_999_999,
-        }))
+        })
     with patch("src.util.s3Utils.get_s3_object_info") as object_info:
         object_info.return_value = type("Info", (), {"size": 99_999_999, "etag": "etag-1"})()
         verify_artifact_upload_worker({"request_id": handle.request_id})
@@ -175,25 +158,19 @@ def test_oversize_node_response_rejected(adapter):
 
 def test_checksum_mismatch_marked_failed(adapter):
     """节点声称的摘要必须与 Panel 从对象存储计算的摘要相同。"""
-    from src.apps.node_manager.node_client.commands import artifact_upload_result
-    from src.apps.plugin.core.port_adapters import verify_artifact_upload_worker
-
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request(max_size_bytes=2_000_000))
-
-    class _Consumer:
-        _node_client__node_uuid = NODE_UUID
 
     with (
         patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False),
         patch("src.apps.workers.task_queue.TaskQueue.enqueue"),
     ):
-        asyncio.run(artifact_upload_result(_Consumer(), {
-                "request_id": handle.request_id,
-                "status": "completed",
-                "checksum_hex": "ab" * 32,
-                "size_bytes": 500,
-        }))
+        _on_artifact_upload_result(NODE_UUID, {
+            "request_id": handle.request_id,
+            "status": "completed",
+            "checksum_hex": "ab" * 32,
+            "size_bytes": 500,
+        })
     with (
         patch("src.util.s3Utils.get_s3_object_info", return_value=type("Info", (), {"size": 500, "etag": "etag-1"})()),
         patch("src.util.s3Utils.calculate_s3_object_digest", return_value="cd" * 32),
@@ -206,55 +183,27 @@ def test_checksum_mismatch_marked_failed(adapter):
     assert "摘要不一致" in (result.error or "")
 
 
-def test_action_signed():
-    from src.apps.node_manager.protocol import (
-        NODE_ARTIFACT_UPLOAD,
-        PANEL_ARTIFACT_UPLOAD_RESULT,
-        Direction,
-        SecurityLevel,
-        get_action,
-    )
-    spec_request = get_action(NODE_ARTIFACT_UPLOAD)
-    assert spec_request is not None
-    assert spec_request.security == SecurityLevel.SIGNED
-    assert spec_request.direction == Direction.SERVER_TO_NODE
-
-    spec_result = get_action(PANEL_ARTIFACT_UPLOAD_RESULT)
-    assert spec_result is not None
-    assert spec_result.security == SecurityLevel.SIGNED
-    assert spec_result.direction == Direction.NODE_TO_SERVER
-
-
-def test_signUtil_recognizes_artifact_actions_as_critical():
-    from src.util.signUtil import needs_signature
-    assert needs_signature("node:artifact_upload") is True
-    assert needs_signature("panel:artifact_upload_result") is True
+def test_artifact_grpc_rpcs_signed_critical():
+    assert METHOD_POLICIES["/tenon.node.v1.FileService/ArtifactUpload"].critical is True
+    assert METHOD_POLICIES["/tenon.gateway.v1.NodeAsyncEventService/ReportEvent"].critical is True
 
 
 def test_unknown_payload_field_rejected(adapter):
-    from src.apps.node_manager.node_client.commands import artifact_upload_result
-
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request())
-    loop = asyncio.new_event_loop()
-    try:
-        loop.run_until_complete(artifact_upload_result(None, {
+    with patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False):
+        _on_artifact_upload_result(NODE_UUID, {
             "request_id": handle.request_id,
             "status": "completed",
             "size_bytes": 100,
             "evil_field": "ignore-me",
-        }))
-    finally:
-        loop.close()
+        })
     result = adapter.get_status(PLUGIN_ID, actor.user_id, handle.request_id)
     assert result is not None
     assert result.status == "pending"
 
 
 def test_audit_emitted_on_request_and_completion(adapter):
-    from src.apps.node_manager.node_client.commands import artifact_upload_result
-    from src.apps.plugin.core.port_adapters import verify_artifact_upload_worker
-
     actor = ActorContext(user_id=77, is_superuser=True)
     audit_calls: list[dict] = []
 
@@ -268,19 +217,16 @@ def test_audit_emitted_on_request_and_completion(adapter):
     with patch("src.apps.plugin.core.port_adapters.write_registered_audit", side_effect=_capture):
         handle = adapter.request_upload(actor, _request(max_size_bytes=2_000_000))
 
-        class _Consumer:
-            _node_client__node_uuid = NODE_UUID
-
         with (
             patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False),
             patch("src.apps.workers.task_queue.TaskQueue.enqueue"),
         ):
-            asyncio.run(artifact_upload_result(_Consumer(), {
-                    "request_id": handle.request_id,
-                    "status": "completed",
-                    "checksum_hex": "ab" * 32,
-                    "size_bytes": 500,
-            }))
+            _on_artifact_upload_result(NODE_UUID, {
+                "request_id": handle.request_id,
+                "status": "completed",
+                "checksum_hex": "ab" * 32,
+                "size_bytes": 500,
+            })
         with (
             patch("src.util.s3Utils.get_s3_object_info", return_value=type("Info", (), {"size": 500, "etag": "etag-x"})()),
             patch("src.util.s3Utils.calculate_s3_object_digest", return_value="ab" * 32),
@@ -300,8 +246,6 @@ def test_audit_emitted_on_request_and_completion(adapter):
 
 
 def test_audit_emitted_on_failure(adapter):
-    from src.apps.node_manager.node_client.commands import artifact_upload_result
-
     actor = ActorContext(user_id=88, is_superuser=True)
     audit_calls: list[dict] = []
 
@@ -314,15 +258,12 @@ def test_audit_emitted_on_failure(adapter):
 
     with patch("src.apps.plugin.core.port_adapters.write_registered_audit", side_effect=_capture):
         handle = adapter.request_upload(actor, _request(max_size_bytes=1024))
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(artifact_upload_result(None, {
+        with patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False):
+            _on_artifact_upload_result(NODE_UUID, {
                 "request_id": handle.request_id,
                 "status": "failed",
                 "error": "node disk full",
-            }))
-        finally:
-            loop.close()
+            })
 
     actions = [c["action"] for c in audit_calls]
     assert "plugin.artifact.upload_failed" in actions

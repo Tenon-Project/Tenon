@@ -2,8 +2,6 @@ from django.db import transaction
 from django.http import HttpRequest
 
 from src.apps.core.audit.publisher import default_audit_publisher
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node_DiskPartition, Node_AlarmSetting
 from src.apps.node_manager.utils.nodeUtil import (
     get_node_by_uuid,
@@ -11,6 +9,7 @@ from src.apps.node_manager.utils.nodeUtil import (
     is_node_available_for_user,
     node_uuid_exists,
 )
+from src.apps.node_manager.utils.node_cache import sync_node_alarm_rule_cache
 from src.apps.node_manager.entity.alarm_setting import NETWORK_RATE_UNIT_DEFAULT
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.apps.user_manager.util.userUtils import get_user_by_id
@@ -185,13 +184,6 @@ def save_alarm_setting(req: HttpRequest, node_uuid=None):
         a_setting.save()
     def _post_save():
         default_audit_publisher.write_audit(get_user_id_from_request(req), "编辑节点告警设置", "节点信息", f"设置数据：{setting}")
-        default_node_command_bus.send_channel_message_sync(
-            NodeChannelMessage(
-                node_uuid=str(node_uuid),
-                event_type='reload_alarm_setting',
-                payload={},
-                payload_key='inline',
-            )
-        )
+        sync_node_alarm_rule_cache(str(node_uuid))
     transaction.on_commit(_post_save)
     return api_success(message=i18n_text(MSG_NODE_ALARM_UPDATED, fallback="保存成功"))

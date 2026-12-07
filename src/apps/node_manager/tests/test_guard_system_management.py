@@ -15,20 +15,15 @@ from src.apps.node_manager.services.system_management import (
 from src.tests.base import BaseTestCase
 
 
-class _FakeNodeCommandBus:
-    """记录节点命令，不依赖真实 WebSocket。"""
+class _FakeSystemMgmtRpc:
+    """记录通过 gRPC 发送的系统管理操作。"""
 
     def __init__(self) -> None:
-        self.channel_messages: list[object] = []
-        self.control_messages: list[object] = []
+        self.calls: list[tuple[str, dict]] = []
 
-    def send_channel_message_sync(self, message) -> None:
-        """记录下行命令。"""
-        self.channel_messages.append(message)
-
-    def send_control_message_sync(self, message) -> None:
-        """记录控制消息。"""
-        self.control_messages.append(message)
+    def apply_management_operation(self, node_uuid: str, payload: dict, *, actor_user_id=None) -> dict:
+        self.calls.append((node_uuid, dict(payload)))
+        return {"ok": True}
 
 
 class NodeSystemManagementGuardTests(BaseTestCase):
@@ -53,11 +48,11 @@ class NodeSystemManagementGuardTests(BaseTestCase):
             service_operations=["list", "stop"],
             firewall_capabilities=["list", "preview"],
         )
-        fake_bus = _FakeNodeCommandBus()
+        fake_rpc = _FakeSystemMgmtRpc()
         with (
             patch(
-                "src.apps.node_manager.services.system_management.default_node_command_bus",
-                fake_bus,
+                "src.apps.node_manager.services.system_management.default_system_management_rpc",
+                fake_rpc,
             ),
             patch(
                 "src.apps.core.guard.confirm.offline.issue_ticket",
@@ -88,7 +83,7 @@ class NodeSystemManagementGuardTests(BaseTestCase):
             )
             self.assertEqual(confirmation.kind_id, "node.system.manage")
             self.assertEqual(confirmation.owner_user_id, self.admin_user.id)
-            self.assertEqual(fake_bus.channel_messages, [])
+            self.assertEqual(fake_rpc.calls, [])
 
             GuardEntry().confirm(
                 str(confirmation.id),
@@ -109,7 +104,7 @@ class NodeSystemManagementGuardTests(BaseTestCase):
 
         operation.refresh_from_db()
         self.assertEqual(operation.status, NodeSystemManagementOperation.Status.SENT)
-        self.assertTrue(fake_bus.channel_messages)
+        self.assertTrue(fake_rpc.calls)
         self.assertIsNotNone(operation.sent_at)
 
         NodeSystemManagementService.handle_result(
@@ -147,8 +142,8 @@ class NodeSystemManagementGuardTests(BaseTestCase):
         )
         with (
             patch(
-                "src.apps.node_manager.services.system_management.default_node_command_bus",
-                _FakeNodeCommandBus(),
+                "src.apps.node_manager.services.system_management.default_system_management_rpc",
+                _FakeSystemMgmtRpc(),
             ),
             patch(
                 "src.apps.core.guard.confirm.offline.issue_ticket",

@@ -1,0 +1,275 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// FileService 承载节点文件管理、分块上传、集群文件下载、V2 Bundle 分发与制品上传。
+service FileService {
+  // file_manager:list
+  rpc List(FileListRequest) returns (FileListResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.list"
+      safe_flag: "file_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:read
+  rpc Read(FileReadRequest) returns (FileReadResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.read"
+      safe_flag: "file_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:write
+  rpc Write(FileWriteRequest) returns (FileOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.write"
+      safe_flag: "file_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:mkdir
+  rpc Mkdir(FileMkdirRequest) returns (FileOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.write"
+      safe_flag: "file_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:delete
+  rpc Delete(FileDeleteRequest) returns (FileOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.delete"
+      safe_flag: "file_manager"
+      default_timeout_ms: 30000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:rename
+  rpc Rename(FileRenameRequest) returns (FileOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.write"
+      safe_flag: "file_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:chmod
+  rpc Chmod(FileChmodRequest) returns (FileOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.chmod"
+      safe_flag: "file_manager"
+      default_timeout_ms: 15000
+      audit_category: "node.file"
+    };
+  }
+
+  // file_manager:upload
+  rpc UploadChunk(FileUploadRequest) returns (FileOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.upload"
+      safe_flag: "file_manager"
+      default_timeout_ms: 120000
+      audit_category: "node.file"
+    };
+  }
+
+  // download_file:add_tasks
+  rpc DownloadTasks(DownloadTasksRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.write"
+      safe_flag: "download_file"
+      default_timeout_ms: 30000
+      audit_category: "node.file"
+    };
+  }
+
+  // file:deploy_bundle
+  rpc DeployBundle(DeployBundleRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.write"
+      safe_flag: "download_file"
+      default_timeout_ms: 30000
+      audit_category: "node.file"
+    };
+  }
+
+  // node:artifact_upload
+  rpc ArtifactUpload(ArtifactUploadRequest) returns (ArtifactUploadResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.file.read"
+      safe_flag: "artifact_upload"
+      default_timeout_ms: 300000
+      audit_category: "node.file"
+    };
+  }
+}
+
+message FileListRequest {
+  string request_id = 1;
+  string path = 2;
+  bool show_hidden = 3;
+}
+
+message FileEntry {
+  string name = 1;
+  string path = 2;
+  string type = 3; // "dir" | "file" | "other" | "unknown"
+  uint64 size = 4;
+  string mode = 5;
+  double mtime = 6;
+  bool is_symlink = 7;
+  bool readable = 8;
+  bool writable = 9;
+  string error = 10;
+}
+
+message FileListResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error = 3;
+  string path = 4;
+  string parent = 5;
+  repeated FileEntry entries = 6;
+}
+
+message FileReadRequest {
+  string request_id = 1;
+  string path = 2;
+}
+
+message FileReadResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string error = 3;
+  string path = 4;
+  string name = 5;
+  uint64 size = 6;
+  string encoding = 7; // "utf-8" | "base64"
+  bool binary = 8;
+  string content = 9;
+  bytes raw_bytes = 10;
+}
+
+message FileWriteRequest {
+  string request_id = 1;
+  string path = 2;
+  string content = 3;
+  string encoding = 4; // "utf-8" | "base64"
+  bytes raw_bytes = 5;
+}
+
+message FileMkdirRequest {
+  string request_id = 1;
+  string path = 2;
+  bool parents = 3;
+}
+
+message FileDeleteRequest {
+  string request_id = 1;
+  string path = 2;
+  bool recursive = 3;
+}
+
+message FileRenameRequest {
+  string request_id = 1;
+  string path = 2;
+  string target_path = 3;
+}
+
+message FileChmodRequest {
+  string request_id = 1;
+  string path = 2;
+  string mode = 3;
+}
+
+message FileUploadRequest {
+  string request_id = 1;
+  string target_dir = 2;
+  string path = 3;
+  string file_name = 4;
+  string download_url = 5;
+  string hash = 6;
+  uint32 chunk_index = 7;
+  uint32 total_chunks = 8;
+  uint64 offset = 9;
+  bytes chunk_data = 10;
+  bool is_last = 11;
+}
+
+message FileOperationResponse {
+  string request_id = 1;
+  string action = 2;
+  bool ok = 3;
+  string error = 4;
+  string path = 5;
+  string target_path = 6;
+  string target_dir = 7;
+  uint64 size = 8;
+  string mode = 9;
+}
+
+message DownloadFileItem {
+  string hash = 1;
+  string file_name = 2;
+}
+
+message DownloadTasksRequest {
+  string task = 1; // UUID
+  string save_path = 2;
+  repeated DownloadFileItem files = 3;
+}
+
+message DeployBundleRequest {
+  string task_uuid = 1;
+  string bundle_type = 2; // "file" | "dir" | "archive"
+  string manifest_url = 3;
+  string manifest_hash = 4;
+  string target_dir = 5;
+  bool backup = 6;
+  bool rollback_on_fail = 7;
+}
+
+message ArtifactUploadRequest {
+  string request_id = 1;
+  string local_path = 2;
+  string presigned_url = 3;
+  repeated tenon.common.v1.KeyValue presigned_headers = 4;
+  uint64 max_size_bytes = 5;
+  string checksum_algo = 6; // "sha256" | "sha512"
+}
+
+message ArtifactUploadResponse {
+  string request_id = 1;
+  string status = 2; // "uploading" | "completed" | "failed"
+  string checksum_hex = 3;
+  uint64 size_bytes = 4;
+  string error = 5;
+  int64 completed_at = 6;
+}

@@ -1,0 +1,116 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// CommandExecutionService 承载 Shell 命令执行、单次命令与定时任务管理（execute:* / node:exec_shell_single / task:*）。
+service CommandExecutionService {
+  // 对应 execute:run_shell + 流式回传 execute:start / execute:output / execute:stdout_chunk / execute:result / execute:stop
+  rpc RunShell(RunShellRequest) returns (stream RunShellOutputFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "execute_command"
+      default_timeout_ms: 0
+      audit_category: "node.command"
+    };
+  }
+
+  // 对应 execute:run_shell_abort / execute:stop
+  rpc AbortShell(AbortShellRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "execute_command"
+      default_timeout_ms: 10000
+      audit_category: "node.command"
+    };
+  }
+
+  // 对应 node:exec_shell_single + 流式回传 panel:exec_shell_single_output / panel:exec_shell_single_completed
+  rpc ExecShellSingle(ExecShellSingleRequest) returns (stream ExecShellSingleFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "execute_command"
+      default_timeout_ms: 300000
+      audit_category: "node.command"
+    };
+  }
+
+  // 对应 task:add / task:remove / task:reload
+  rpc ManageScheduledTask(ManageScheduledTaskRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.edit"
+      safe_flag: "execute_command"
+      default_timeout_ms: 15000
+      audit_category: "node.task"
+    };
+  }
+}
+
+message RunShellRequest {
+  string task_uuid = 1;
+  string shell = 2;
+  string base_path = 3;
+  string request_id = 4;
+}
+
+message RunShellOutputFrame {
+  string event_kind = 1; // "start" | "output" | "stdout_chunk" | "result" | "stop"
+  string task_uuid = 2;
+  string request_id = 3;
+  string stream = 4; // "stdout" | "stderr"
+  uint64 seq = 5;
+  bytes chunk = 6;
+  string line = 7;
+  int32 code = 8;
+  bool has_code = 9;
+  string error = 10;
+  double timestamp = 11;
+}
+
+message AbortShellRequest {
+  string task_uuid = 1;
+  string request_id = 2;
+}
+
+message ExecShellSingleRequest {
+  string request_id = 1;
+  string shell = 2;
+  string base_path = 3;
+  uint32 timeout_seconds = 4;
+  bool capture_stdout = 5;
+  uint32 max_output_lines = 6;
+}
+
+message ExecShellSingleFrame {
+  string event_kind = 1; // "output" | "completed"
+  string request_id = 2;
+  string stream = 3; // "stdout" | "stderr"
+  uint64 seq = 4;
+  bytes payload = 5;
+  int32 exit_code = 6;
+  bool has_exit_code = 7;
+  int64 finished_at = 8;
+  bool truncated = 9;
+  string error = 10;
+}
+
+enum ScheduledTaskAction {
+  SCHEDULED_TASK_ACTION_UNSPECIFIED = 0;
+  SCHEDULED_TASK_ACTION_ADD = 1;
+  SCHEDULED_TASK_ACTION_REMOVE = 2;
+  SCHEDULED_TASK_ACTION_RELOAD = 3;
+}
+
+message ManageScheduledTaskRequest {
+  ScheduledTaskAction action = 1;
+  tenon.common.v1.ScheduledTaskSpec task = 2;
+  string task_uuid = 3; // remove 时可仅传 UUID
+}

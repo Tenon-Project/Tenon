@@ -12,9 +12,8 @@ from typing import Any
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, NodeMaintenanceLog, NodeMaintenanceOperation, NodeSystemProfile
+from src.apps.node_manager.rpc import default_system_operation_rpc
 
 
 MAINTENANCE_ACTION = "node:system_maintenance"
@@ -292,7 +291,17 @@ class NodeMaintenanceService:
             operation.save(update_fields=["status", "started_at"])
             node_uuid = str(operation.node_id)
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=node_uuid, event_type="send.message", action=MAINTENANCE_ACTION, payload=payload, payload_key="payload"))
+            default_system_operation_rpc.execute_maintenance(
+                node_uuid,
+                request_id=str(operation.operation_id),
+                operation=operation.operation,
+                packages=operation.packages,
+                update_ids=operation.update_ids,
+                query=operation.query,
+                package_kind=operation.package_kind,
+                timeout_seconds=4 * 3600,
+                actor_user_id=operation.requested_by_id,
+            )
         except Exception as exc:
             with transaction.atomic():
                 operation = NodeMaintenanceOperation.objects.select_for_update().select_related("node").filter(operation_id=operation_id).first()
@@ -333,8 +342,9 @@ class NodeMaintenanceService:
             operation.save(update_fields=["status", "completed_at"])
             cls._audit(operation, actor.id if actor else None, "取消", "已请求安全终止")
             if operation.started_at:
-                payload = {"request_id": str(operation.operation_id)}
-                transaction.on_commit(lambda: default_node_command_bus.send_channel_message_sync(NodeChannelMessage(node_uuid=str(operation.node_id), event_type="send.message", action=MAINTENANCE_CANCEL_ACTION, payload=payload, payload_key="payload")))
+                req_id = str(operation.operation_id)
+                n_uuid = str(operation.node_id)
+                transaction.on_commit(lambda: default_system_operation_rpc.cancel_maintenance(n_uuid, request_id=req_id))
             return operation
 
     @classmethod

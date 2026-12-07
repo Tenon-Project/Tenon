@@ -708,17 +708,14 @@ PLUGIN_DEVTOOLS_MATRIX = [
     {
         "id": "node_control.terminal_session_isolation",
         "area": "node_control",
-        "surface": "signed browser terminal control and per-session node terminal stream",
+        "surface": "Go Gateway WS 终端桥接票据鉴权与 gRPC 双向流会话隔离",
         "required_permissions": ["terminal", "terminal.pivot"],
         "must_cover": [
-            "浏览器终端只接收显式终端事件且不得加入节点遥测广播组",
-            "节点输出按发起 browser channel 单播且 terminal_stream 路由 session_id 必须匹配 payload",
+            "浏览器仅凭 Panel 签发的一次性 Redis 票据连接网关 /ws/node/terminal/<uuid>/，Panel 不再开放 ws/node/ 路由",
+            "终端凭据通过短期节点密钥信封重加密转发并在 TTL 过期后失效",
             "不同节点、用户和终端会话之间的输出、关闭与录制句柄相互隔离",
-            "control 与 terminal_stream 重连共享有界 per-node 会话状态，control 断开时完成清理",
-            "opening 阶段关闭会撤销 pending，迟到 return_session 必须主动关闭节点会话",
-            "高频 input/resize/close 的 fire-and-forget 背压许可及时释放且拒绝结果反馈给用户",
-            "凭据或派发失败必须回滚连接标记并结束审计事件",
-            "任意 SSH 跳转继续执行 terminal.pivot 权限和 SSRF 校验",
+            "terminal.pivot 权限与 SSRF 策略在签发票据前强制执行，禁止明文 password 字段",
+            "审计轨迹与终态回填通过 sm:gateway:events 流幂等落库",
         ],
     },
     {
@@ -739,9 +736,20 @@ PLUGIN_DEVTOOLS_MATRIX = [
     {
         "id": "node_control.performance_query_validation",
         "area": "node_control",
-        "surface": "performance_record:get and performance_record:load payload",
+        "surface": "GET /api/nodes/<node_uuid>/performance/records query validation",
         "required_permissions": ["node.access"],
-        "must_cover": ["仅允许已声明的设备枚举和字段", "无偏移时间按 Django 默认时区解释后规范化 UTC", "无效或不完整时间范围不得查询 TDengine"],
+        "must_cover": ["仅允许已声明的设备枚举和字段并拒绝未知查询参数", "无偏移时间按 Django 默认时区解释后规范化 UTC", "无效或不完整时间范围不得查询 TDengine"],
+    },
+    {
+        "id": "node_control.gateway_grpc_rest_control_plane",
+        "area": "node_control",
+        "surface": "同步 REST 节点控制面（overview/docker/files/processes/remote-desktop）与内部 gRPC 网关边界",
+        "required_permissions": ["node.view", "node.file.manage", "node.process.read", "node.process.kill"],
+        "must_cover": [
+            "内部 gRPC 每次调用强制携带 x-tenon-gateway-secret 与 critical 方法的节点 HMAC envelope",
+            "6 组节点控制 REST 接口强制执行用户登录、细粒度功能权限、节点范围 IDOR 与未知字段拒绝",
+            "目标节点无 sm:gw:route 路由或通道异常时快速失败返回 NODE_OFFLINE 并释放背压许可",
+        ],
     },
     {
         "id": "node_network_diagnostics.panel_clock",

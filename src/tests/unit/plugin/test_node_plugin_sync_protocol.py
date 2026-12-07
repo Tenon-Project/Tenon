@@ -1,74 +1,39 @@
-"""Panel 管理节点插件同步协议的通用契约测试。"""
+"""Panel 管理节点插件同步协议的 gRPC RPC 契约测试。"""
 from __future__ import annotations
 
-import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from src.apps.node_manager.node_client import plugins as plugin_client
-from src.apps.node_manager.protocol import (
-    PLUGIN_SYNC,
-    PLUGIN_SYNC_RESULT,
-    PLUGIN_RUNTIME_LOG,
-    Direction,
-    SecurityLevel,
-    get_all_actions,
-)
+from src.apps.node_manager.rpc.plugin import PluginRpcClient
 from src.apps.plugin.core.manager import PluginManager
+from src.gen.tenon_proto.method_policy import METHOD_POLICIES
+from src.gen.tenon_proto.tenon.node.v1 import plugin_pb2
 
 
-class _Consumer:
-    """记录 Panel 向节点发送的动作。"""
-
-    def __init__(self) -> None:
-        self._node_client__node_uuid = "node-a"
-        self.sent: list[tuple[str, dict[str, object]]] = []
-
-    async def send_action(self, action: str, payload: dict[str, object]) -> None:
-        """记录一次节点动作下发。"""
-        self.sent.append((action, payload))
+def test_plugin_sync_grpc_methods_require_critical_signature() -> None:
+    """PluginService 同步、卸载与调用均要求签名校验。"""
+    for full_method in (
+        "/tenon.node.v1.PluginService/SyncBundle",
+        "/tenon.node.v1.PluginService/UninstallBundle",
+        "/tenon.node.v1.PluginService/Invoke",
+    ):
+        assert METHOD_POLICIES[full_method].critical is True
 
 
-def test_plugin_sync_protocol_is_signed_and_directional() -> None:
-    """同步和结果动作必须是双端静态、签名、定向契约。"""
-    actions = get_all_actions()
-    assert actions[PLUGIN_SYNC].direction is Direction.SERVER_TO_NODE
-    assert actions[PLUGIN_SYNC].security is SecurityLevel.SIGNED
-    assert actions[PLUGIN_SYNC].protocol_version == 9
-    assert actions[PLUGIN_SYNC_RESULT].direction is Direction.NODE_TO_SERVER
-    assert actions[PLUGIN_SYNC_RESULT].security is SecurityLevel.SIGNED
-    assert actions[PLUGIN_SYNC_RESULT].protocol_version == 9
-    assert actions[PLUGIN_RUNTIME_LOG].direction is Direction.NODE_TO_SERVER
-    assert actions[PLUGIN_RUNTIME_LOG].security is SecurityLevel.SIGNED
-    assert actions[PLUGIN_RUNTIME_LOG].protocol_version == 10
+def test_plugin_rpc_sync_bundle_builds_typed_protobuf() -> None:
+    """PluginRpcClient.sync_bundle 构造完整签名字段与包摘要。"""
+    captured: dict[str, object] = {}
 
+    def _fake_unary(self, node_uuid, full_method, req, resp_cls, **kwargs):
+        captured["node_uuid"] = node_uuid
+        captured["full_method"] = full_method
+        captured["req"] = req
+        return plugin_pb2.PluginSyncBundleResponse(
+            plugin_id=req.plugin_id,
+            ok=True,
+            sync_request_id=req.sync_request_id,
+        )
 
-def test_plugin_runtime_log_is_strict_and_attributed_to_node() -> None:
-    """节点插件日志必须严格校验并带 node/plugin 归属。"""
-    consumer = _Consumer()
     payload = {
-        "plugin_id": "sample-runtime",
-        "level": "INFO",
-        "event": "plugin_log",
-        "message": "worker ready",
-        "sequence": 1,
-        "timestamp": 1_700_000_000.0,
-    }
-    log_info = MagicMock()
-    original = plugin_client.Log.info
-    plugin_client.Log.info = log_info
-    try:
-        asyncio.run(plugin_client.plugin_runtime_log(consumer, payload))
-    finally:
-        plugin_client.Log.info = original
-    log_info.assert_called_once()
-    assert "node-a" in log_info.call_args.args[0]
-    assert "sample-runtime" in log_info.call_args.args[0]
-
-
-def test_plugin_sync_channel_event_sends_inline_payload() -> None:
-    """Channel 事件应原样转成节点同步动作。"""
-    consumer = _Consumer()
-    event = {
         "plugin_id": "sample-runtime",
         "version": "1.0.0",
         "bundle_url": "https://objects.invalid/runtime.tar.gz",
@@ -83,10 +48,14 @@ def test_plugin_sync_channel_event_sends_inline_payload() -> None:
         "signature_issued_at": 1_700_000_000,
         "signature_expires_at": 1_700_003_600,
     }
+    client = PluginRpcClient()
+    with patch.object(PluginRpcClient, "_unary_sync", _fake_unary):
+        resp = client.sync_bundle("node-a", payload)
 
-    asyncio.run(plugin_client.plugin_sync(consumer, event))
-
-    assert consumer.sent == [(PLUGIN_SYNC, event)]
+    assert captured["node_uuid"] == "node-a"
+    assert captured["full_method"] == "/tenon.node.v1.PluginService/SyncBundle"
+    assert captured["req"].bundle_signature == "c2lnbmF0dXJl"
+    assert resp["ok"] is True
 
 
 def test_manager_enqueues_one_bundle_task_for_all_online_nodes(monkeypatch) -> None:

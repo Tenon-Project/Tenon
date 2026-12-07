@@ -9,10 +9,9 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
 from src.apps.node_manager.models import NetworkDiagnosticRun
+from src.apps.node_manager.rpc import default_diagnostics_rpc
 from src.apps.node_manager.services.node_retention import clock_offset_warning_ms
 
 
@@ -202,10 +201,19 @@ class NodeNetworkDiagnosticService:
             if run.kind == "time":
                 payload["panel_time_unix_ms"] = int(timezone.now().timestamp() * 1000)
         try:
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(run.node_id), event_type="send.message", action=NETWORK_DIAGNOSE_ACTION,
-                payload=payload, payload_key="payload", request_id=str(run.request_id),
-            ))
+            res = default_diagnostics_rpc.network_diagnose(
+                str(run.node_id),
+                request_id=str(run.request_id),
+                kind=run.kind,
+                target=run.target,
+                port=run.port,
+                timeout_seconds=run.timeout_seconds,
+                panel_time_unix_ms=payload.get("panel_time_unix_ms"),
+                actor_user_id=run.requested_by_id,
+            )
+            cls._audit(run_id, "dispatched")
+            handle_result(str(run.node_id), res)
+            return
         except Exception:
             NetworkDiagnosticRun.objects.filter(run_id=run_id, status=NetworkDiagnosticRun.Status.SENT).update(
                 status=NetworkDiagnosticRun.Status.FAILED, completed_at=timezone.now(),

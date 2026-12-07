@@ -1,0 +1,94 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// TerminalService 承载双向流式交互终端会话（terminal:* / safe:Terminal_not_enabled）。
+service TerminalService {
+  rpc OpenSession(stream TerminalClientFrame) returns (stream TerminalServerFrame) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.terminal.connect"
+      safe_flag: "connect_terminal"
+      default_timeout_ms: 0
+      audit_category: "node.terminal"
+    };
+  }
+}
+
+message TerminalCreateSession {
+  string index = 1;
+  string host = 2;
+  uint32 port = 3;
+  string username = 4;
+  string password_encrypted = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  // 仅当 Panel 票据已校验 terminal.pivot 与 SSRF 策略后置为 true；
+  // Node 侧据此允许连接非 loopback 的 SSH 目标。
+  bool allow_pivot = 8;
+}
+
+message TerminalInput {
+  string uuid = 1;
+  bytes data = 2;
+  string command = 3;
+}
+
+message TerminalResize {
+  string uuid = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+message TerminalCloseSession {
+  string uuid = 1;
+}
+
+message TerminalClientFrame {
+  oneof frame {
+    TerminalCreateSession create_session = 1;
+    TerminalInput input = 2;
+    TerminalResize resize = 3;
+    TerminalCloseSession close_session = 4;
+  }
+}
+
+message TerminalSessionCreated {
+  string index = 1;
+  string uuid = 2;
+}
+
+message TerminalOutput {
+  string uuid = 1;
+  bytes data = 2;
+  string output = 3;
+}
+
+message TerminalLoginFailed {
+  string index = 1;
+  string reason = 2;
+}
+
+message TerminalNotEnabled {
+  string index = 1;
+  string msg = 2;
+}
+
+message TerminalSessionClosed {
+  string uuid = 1;
+  string reason = 2;
+}
+
+message TerminalServerFrame {
+  oneof frame {
+    TerminalSessionCreated session_created = 1;
+    TerminalOutput output = 2;
+    TerminalLoginFailed login_failed = 3;
+    TerminalNotEnabled not_enabled = 4;
+    TerminalSessionClosed session_closed = 5;
+  }
+}

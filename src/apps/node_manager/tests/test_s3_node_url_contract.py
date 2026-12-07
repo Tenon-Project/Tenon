@@ -83,12 +83,11 @@ class S3NodeUrlContractTestCase(BaseTestCase):
         )
         DiagnosticArtifact.objects.create(job=job, object_key=f"node-diag/{job.job_id}.tar.gz")
 
-        with patch("src.apps.node_manager.services.diagnostics.default_node_command_bus") as bus:
+        with patch("src.apps.node_manager.services.diagnostics.default_file_rpc") as file_rpc:
             NodeDiagnosticService.issue_upload(str(job.job_id), str(job.upload_request_id), "/tmp/diag")
 
-        bus.send_channel_message_sync.assert_called_once()
-        message = bus.send_channel_message_sync.call_args[0][0]
-        upload_url = message.payload["presigned_url"]
+        file_rpc.artifact_upload.assert_called_once()
+        upload_url = file_rpc.artifact_upload.call_args.kwargs["presigned_url"]
         self.assertTrue(
             upload_url.startswith(f"{PANEL_BASE}/api/s3/storage/object/"),
             f"诊断包上传授权必须绝对化（节点独立进程无法解析相对路径），实际: {upload_url!r}",

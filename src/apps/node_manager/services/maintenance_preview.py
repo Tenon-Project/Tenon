@@ -9,12 +9,10 @@ from datetime import timedelta
 from typing import Any
 
 from django.utils import timezone
-
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from django.db import transaction
 
 from src.apps.node_manager.models import MaintenancePreviewItem, Node, NodeMaintenancePreview, Node_BaseInfo
+from src.apps.node_manager.rpc import default_docker_rpc, default_system_operation_rpc, json_fallback_to_obj
 from src.apps.node_manager.services.maintenance_protection import is_protected, plugin_protected_resources
 
 
@@ -370,11 +368,26 @@ class MaintenancePreviewService:
             if not items or len(managers) != 1 or not all(managers):
                 NodeMaintenancePreview.objects.filter(preview_id=preview.preview_id, status=NodeMaintenancePreview.Status.EXECUTING).update(status=NodeMaintenancePreview.Status.FAILED, error_message="包缓存执行必须选择同一包管理器的冻结缓存", executed_at=timezone.now())
                 return
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(preview.node_id), event_type="send.message", action="node:package_cache_execute",
-                payload={"request_id": str(preview.execution_request_id), "preview_id": str(preview.preview_id), "snapshot_sha256": preview.snapshot_sha256, "package_manager": managers.pop()},
-                payload_key="payload", request_id=str(preview.execution_request_id),
-            ))
+            resp = default_system_operation_rpc.execute_package_cache(
+                str(preview.node_id),
+                request_id=str(preview.execution_request_id),
+                preview_id=str(preview.preview_id),
+                snapshot_sha256=preview.snapshot_sha256,
+                package_manager=managers.pop(),
+                actor_user_id=preview.requested_by_id,
+            )
+            MaintenancePreviewService.handle_package_cache_execution_result(
+                str(preview.node_id),
+                {
+                    "request_id": resp.request_id,
+                    "preview_id": resp.preview_id,
+                    "snapshot_sha256": resp.snapshot_sha256,
+                    "ok": bool(resp.ok),
+                    "result": json_fallback_to_obj(resp.result, default={}),
+                    "error_code": resp.error_code,
+                    "error": resp.error,
+                },
+            )
             return
         allowed_items = {
             item.resource_id: item
@@ -407,20 +420,26 @@ class MaintenancePreviewService:
                 executed_at=timezone.now(),
             )
             return
-        default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-            node_uuid=str(preview.node_id),
-            event_type="docker_action",
-            action="node:maintenance_preview_execute",
-            payload={
-                "request_id": str(preview.execution_request_id),
-                "preview_id": str(preview.preview_id),
-                "snapshot_sha256": preview.snapshot_sha256,
-                "targets": targets,
-            },
-            payload_key="data",
+        resp_exec = default_system_operation_rpc.preview_maintenance_execute(
+            str(preview.node_id),
             request_id=str(preview.execution_request_id),
-            extra=(("suppress_control_response", True),),
-        ))
+            preview_id=str(preview.preview_id),
+            snapshot_sha256=preview.snapshot_sha256,
+            targets=targets,
+            actor_user_id=preview.requested_by_id,
+        )
+        MaintenancePreviewService.handle_execution_result(
+            str(preview.node_id),
+            {
+                "request_id": resp_exec.request_id,
+                "preview_id": resp_exec.preview_id,
+                "snapshot_sha256": resp_exec.snapshot_sha256,
+                "ok": bool(resp_exec.ok),
+                "result": json_fallback_to_obj(resp_exec.result, default={}),
+                "error_code": resp_exec.error_code,
+                "error": resp_exec.error,
+            },
+        )
     @staticmethod
     def request_docker_preview(*, node_uuid: str, actor, idempotency_key: str = "") -> NodeMaintenancePreview:
         request_id = uuid.uuid4()
@@ -440,11 +459,15 @@ class MaintenancePreviewService:
                 node=node, requested_by=actor, request_id=request_id, idempotency_key=idempotency_key,
                 expires_at=timezone.now() + timedelta(minutes=15),
             )
-            transaction.on_commit(lambda: default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=node_uuid, event_type="docker_action", action="docker:system:df",
-                payload={"request_id": str(request_id), "resource": "system", "operation": "df"},
-                payload_key="data", request_id=str(request_id), extra=(("suppress_control_response", True),),
-            )))
+            actor_id = getattr(actor, "pk", None)
+
+            def _fetch_docker_preview() -> None:
+                res = default_docker_rpc.dispatch_action(
+                    node_uuid, "system", "df", {"request_id": str(request_id)}, actor_user_id=actor_id,
+                )
+                MaintenancePreviewService.handle_docker_result(node_uuid, res)
+
+            transaction.on_commit(_fetch_docker_preview)
         return preview
 
     @staticmethod
@@ -473,13 +496,24 @@ class MaintenancePreviewService:
                 kind="package_cache",
                 expires_at=timezone.now() + timedelta(minutes=15),
             )
-            transaction.on_commit(lambda: default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=node_uuid,
-                event_type="send.message",
-                action="node:package_cache_preview",
-                payload={"request_id": str(request_id)},
-                payload_key="payload",
-            )))
+            actor_id = getattr(actor, "pk", None)
+
+            def _fetch_pkg_cache_preview() -> None:
+                resp = default_system_operation_rpc.preview_package_cache(
+                    node_uuid, request_id=str(request_id), actor_user_id=actor_id,
+                )
+                MaintenancePreviewService.handle_package_cache_preview_result(
+                    node_uuid,
+                    {
+                        "request_id": resp.request_id,
+                        "ok": bool(resp.ok),
+                        "result": json_fallback_to_obj(resp.result, default={}),
+                        "error_code": resp.error_code,
+                        "error": resp.error,
+                    },
+                )
+
+            transaction.on_commit(_fetch_pkg_cache_preview)
         return preview
 
     @staticmethod

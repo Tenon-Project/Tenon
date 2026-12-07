@@ -161,6 +161,22 @@ def _run_handler_with_delegation(
             reset_current_approved_execution(token)
 
 
+def _run_handler_in_worker(
+    spec: ToolSpec,
+    args: Mapping[str, object],
+    context: ToolContext,
+    approval_record: AgentApproval | None,
+) -> Mapping[str, object]:
+    """在线程池执行 handler 前后关闭线程本地 DB 连接，避免连接池外的旧事务占锁。"""
+    from django.db import close_old_connections
+
+    close_old_connections()
+    try:
+        return _run_handler_with_delegation(spec, args, context, approval_record)
+    finally:
+        close_old_connections()
+
+
 async def execute_tool(
     spec: ToolSpec,
     args: Mapping[str, object],
@@ -276,7 +292,7 @@ async def execute_tool(
         # handler：超时返回时 handler 可能仍在继续并产生副作用。因此超时
         # 一律按"结果未知、不可自动重试"处理（见下面的告警）。
         result = await asyncio.wait_for(
-            sync_to_async(_run_handler_with_delegation, thread_sensitive=False)(
+            sync_to_async(_run_handler_in_worker, thread_sensitive=False)(
                 spec, args, context, approval_record,
             ),
             timeout=max(1, int(spec.timeout_seconds)),

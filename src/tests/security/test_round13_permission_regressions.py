@@ -135,25 +135,17 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.assertFalse(is_node_available_for_user(user, node))
 
     def test_terminal_actions_require_terminal_permission(self):
-        import asyncio
-        from src.apps.node_manager.control import terminal
-
-        role = self.create_role("node-access-no-terminal", permissions=["viewAllNode"])
+        role = self.create_role("node-access-no-terminal", permissions=["node.view", "node.view_all"])
         user = self.create_user("node-no-terminal-user", role=role)
-        async def deny_permission(_permission):
-            return False
-        consumer = SimpleNamespace(
-            _node_control__connect_terminal_flag=False,
-            _node_control__terminal_connect_event=None,
-            _node_control__node=self.create_node(name="terminal-node", creator=user),
-            _node_control__node_base_info=SimpleNamespace(system="Linux"),
-            _node_control__user=user,
-            _node_control__clientIP="127.0.0.1",
-            has_permission=deny_permission,
-        )
+        node = self.create_node(name="terminal-node", creator=self.admin_user)
 
-        with self.assertRaises(PermissionError):
-            asyncio.run(terminal.terminal_login(consumer, {"username": "root", "host": "127.0.0.1"}))
+        self.auth_client(generate_access_token(user.id, user.userName))
+        resp = self.client.post(
+            f"/api/nodes/{node.uuid}/ws-ticket",
+            {"kind": "terminal", "host": "127.0.0.1", "port": 22, "username": "root"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 403)
 
     def test_remote_desktop_dns_rebinding_to_blocked_ip_is_rejected(self):
         from src.apps.node_manager.api import remote_desktop

@@ -1,0 +1,115 @@
+syntax = "proto3";
+
+package tenon.internal.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+// Go 的 internal 目录可见性会阻止 gateway/internal/* 导入 tenon/internal/v1，
+// 因此生成目录使用 internalapi，包名仍为 internalv1。
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/internalapi;internalv1";
+
+// GatewayInternalService 供 Django 控制面通过内部 gRPC 调用 Go Gateway 反向派发节点 RPC 或查询连接状态。
+service GatewayInternalService {
+  rpc InvokeNodeUnary(InvokeNodeUnaryRequest) returns (InvokeNodeUnaryResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "internal.control_plane"
+      safe_flag: ""
+      default_timeout_ms: 30000
+      audit_category: "gateway.internal"
+    };
+  }
+
+  rpc InvokeNodeServerStream(InvokeNodeServerStreamRequest) returns (stream InvokeNodeStreamChunk) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "internal.control_plane"
+      safe_flag: ""
+      default_timeout_ms: 0
+      audit_category: "gateway.internal"
+    };
+  }
+
+  rpc DisconnectNode(DisconnectNodeRequest) returns (tenon.common.v1.Ack) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "internal.control_plane"
+      safe_flag: ""
+      default_timeout_ms: 10000
+      audit_category: "gateway.internal"
+    };
+  }
+
+  rpc GetGatewayStats(GetGatewayStatsRequest) returns (GetGatewayStatsResponse) {
+    option (tenon.options.v1.security) = {
+      critical: false
+      permission_code: "internal.control_plane"
+      safe_flag: ""
+      default_timeout_ms: 5000
+      audit_category: "gateway.internal"
+    };
+  }
+}
+
+message InvokeNodeUnaryRequest {
+  string node_uuid = 1;
+  string full_method = 2; // e.g. "/tenon.node.v1.FileService/List"
+  bytes request_protobuf = 3;
+  uint32 timeout_ms = 4;
+  string actor_user_id = 5;
+  string trace_id = 6;
+  map<string, string> forward_metadata = 7;
+}
+
+message InvokeNodeUnaryResponse {
+  bool ok = 1;
+  int32 grpc_code = 2;
+  string error_message = 3;
+  bytes response_protobuf = 4;
+  uint64 latency_ms = 5;
+}
+
+message InvokeNodeServerStreamRequest {
+  string node_uuid = 1;
+  string full_method = 2;
+  bytes request_protobuf = 3;
+  uint32 timeout_ms = 4;
+  string actor_user_id = 5;
+  string trace_id = 6;
+  map<string, string> forward_metadata = 7;
+}
+
+message InvokeNodeStreamChunk {
+  uint64 seq = 1;
+  bytes response_protobuf = 2;
+  bool eof = 3;
+  int32 grpc_code = 4;
+  string error_message = 5;
+}
+
+message DisconnectNodeRequest {
+  string node_uuid = 1;
+  string reason = 2;
+}
+
+message GetGatewayStatsRequest {
+  repeated string node_uuids = 1;
+}
+
+message ConnectedNodeStats {
+  string node_uuid = 1;
+  string remote_addr = 2;
+  uint32 active_streams = 3;
+  int64 connected_at_ms = 4;
+  int64 last_heartbeat_ms = 5;
+  uint32 protocol_version = 6;
+}
+
+message GetGatewayStatsResponse {
+  uint32 connected_nodes = 1;
+  uint64 total_reverse_rpcs = 2;
+  uint64 total_telemetry_batches = 3;
+  int64 uptime_seconds = 4;
+  repeated ConnectedNodeStats nodes = 5;
+}

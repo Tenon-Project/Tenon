@@ -1,76 +1,73 @@
-"""NodeCommandBus 通道事件名 ↔ node_client consumer 绑定一致性回归。
+"""节点 RPC 与 Worker 声明式冻结注册表契约测试。
 
-Channels 按 ``event[type]``（``.`` 换成 ``_`` 后）找 node_client consumer
-的同名方法（``channels.consumer.ApplicationCommunicator.dispatch``：
-``getattr(self, get_handler_name(message), None)`` 为 None 即抛
-``ValueError``），找不到会直接杀死该节点 WS 连接。历史上三处把
-「协议 action 名 / 不存在的名字」当成了通道事件名
-（``process_list:start`` / ``node.action`` / ``node_shell``），
-导致「触发一次即断连」。
-
-本模块固定两个回归面：
-1. 已知派发点（control/process、插件 NodeActionPort、agent dev shell）
-   使用的 event_type 必须是 node_client consumer 上真实绑定的方法名；
-2. 通道事件 ``type`` 本身含冒号 / 缺绑定 ⇒ dispatch 必抛 ValueError。
+确认所有新 RPC 与事件/任务分发均采用不可变 ``MappingProxyType`` 与类型化
+装饰器/注册器（无 ``getattr`` / ``hasattr`` 运行时扫描与字符串通道分派）。
 """
 from __future__ import annotations
 
-import inspect
+from types import MappingProxyType
 import unittest
 
-import django
-
-from src.apps.node_manager.node_client.consumer import node_client
-
-
-def _dispatch_handler_name(event_type: str) -> object:
-    """按 Channels ``dispatch`` 的判定路径解析通道事件名对应的 handler。"""
-    from channels.consumer import get_handler_name
-
-    handler_name = get_handler_name({"type": event_type})
-    return getattr(node_client, handler_name, None)
+from src.apps.node_manager.rpc.docker import DOCKER_OPERATIONS
+from src.apps.node_manager.rpc.files import FILE_OPERATIONS
+from src.apps.node_manager.rpc.registry import OperationRegistry
+from src.apps.node_manager.rpc.system_management import USER_MUTATION_OPERATIONS
+from src.apps.node_manager.workers.gateway_async_handlers import ASYNC_PAYLOAD_HANDLERS
+from src.apps.node_manager.workers.gateway_events import GATEWAY_EVENT_HANDLERS
+from src.apps.node_manager.workers.telemetry_fallback import FALLBACK_TABLE_HANDLERS
 
 
-class NodeCommandBindingTests(django.test.TestCase):
-    """派发点 channel event 名必须对应 node_client consumer 绑定方法。"""
+class NodeRpcAndWorkerRegistryTests(unittest.TestCase):
+    """验证节点 RPC 与 Worker 注册表均为不可变 MappingProxyType 且完备。"""
 
-    def test_known_dispatch_sites_use_bound_event_types(self) -> None:
-        """三个已修复的派发点用的 event_type 都在 consumer 上有绑定。"""
-        bound = (
-            "start_get_process_list",  # control/process.py get_process_list
-            "send.message",            # 插件 NodeActionPort / agent dev shell
-            "file_manager_action",     # agent 文件操作（对照项）
-            "docker_action",           # agent docker 操作（对照项）
-        )
-        for event_type in bound:
-            with self.subTest(event_type=event_type):
-                handler = _dispatch_handler_name(event_type)
-                self.assertIsNotNone(
-                    handler,
-                    f"通道事件 {event_type!r} 在 node_client consumer 上无绑定，"
-                    f"dispatch 会抛 ValueError 杀节点连接",
-                )
-                self.assertTrue(inspect.iscoroutinefunction(handler))
+    def test_all_registries_are_frozen_mapping_proxies(self) -> None:
+        for reg in (
+            DOCKER_OPERATIONS,
+            FILE_OPERATIONS,
+            USER_MUTATION_OPERATIONS,
+            GATEWAY_EVENT_HANDLERS,
+            ASYNC_PAYLOAD_HANDLERS,
+            FALLBACK_TABLE_HANDLERS,
+        ):
+            self.assertIsInstance(reg, MappingProxyType)
+            self.assertGreater(len(reg), 0)
 
-    def test_legacy_event_names_would_kill_connection(self) -> None:
-        """历史三个坏名按 dispatch 路径解析都取不到 handler（应抛 ValueError）。"""
-        for legacy in ("process_list:start", "node_shell", "node.action"):
-            self.assertIsNone(
-                _dispatch_handler_name(legacy),
-                f"{legacy!r} 若还能解析到 handler，说明绑定表回滚了",
-            )
+    def test_duplicate_operation_registration_raises(self) -> None:
+        registry = OperationRegistry("test")
 
-    def test_process_list_handler_signature_accepts_event(self) -> None:
-        """start_get_process_list 接受 (consumer, event) —— 带 payload 的
-        通道事件由 communicator 额外传入实例自身，缺第二参会 TypeError。"""
-        import src.apps.node_manager.node_client.process as process_module
+        @registry.register(("res", "op"), permission="node.write", write=True)
+        def _first(_payload):
+            return {}
 
-        fn = process_module.start_get_process_list
-        self.assertTrue(inspect.iscoroutinefunction(fn))
-        params = list(inspect.signature(fn).parameters)
-        self.assertEqual(params[:2], ["consumer", "event"],
-                         "通道事件 handler 必须接受 (consumer, event) 两参")
+        with self.assertRaises(ValueError):
+            @registry.register(("res", "op"), permission="node.write", write=True)
+            def _dup(_payload):
+                return {}
 
+    def test_gateway_event_and_async_handlers_cover_expected_events(self) -> None:
+        for evt in (
+            "node.online",
+            "node.offline",
+            "node.inventory_reported",
+            "node.alarm.transition",
+            "terminal.session_created",
+            "terminal.session_closed",
+            "terminal.command_blocked",
+            "node.async_event",
+        ):
+            self.assertIn(evt, GATEWAY_EVENT_HANDLERS)
+            self.assertTrue(callable(GATEWAY_EVENT_HANDLERS[evt]))
 
-if __name__ == "__main__":
-    unittest.main()
+        for subtype in (
+            "system_maintenance_progress",
+            "system_maintenance_result",
+            "upgrade_status",
+            "deploy_bundle_progress",
+            "deploy_bundle_complete",
+            "file_download_result",
+            "task_process",
+            "shell_single_output",
+            "shell_single_completed",
+        ):
+            self.assertIn(subtype, ASYNC_PAYLOAD_HANDLERS)
+            self.assertTrue(callable(ASYNC_PAYLOAD_HANDLERS[subtype]))

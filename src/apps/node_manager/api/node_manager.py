@@ -5,7 +5,7 @@ from typing import Callable
 from django.apps import apps
 from django.core.cache import cache
 from django.db import transaction
-from src.util.cache_keys import CACHE_KEY_NODE_USAGE
+from src.apps.node_manager.utils.node_cache import get_node_usage
 from django.db.models import Count, Q
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
@@ -324,7 +324,7 @@ def get_node_list(req):
                 node_base_info = node.node_baseinfo
             except Node_BaseInfo.DoesNotExist:
                 node_base_info = None
-            node_usage = cache.get(f"{CACHE_KEY_NODE_USAGE}_{node.uuid}") or {}
+            node_usage = get_node_usage(str(node.uuid)) or {}
             online = node_base_info.online if node_base_info else False
             try:
                 cpu_usage_val = node_usage.get('cpu_usage', 0)

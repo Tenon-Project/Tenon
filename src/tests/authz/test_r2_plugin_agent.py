@@ -220,20 +220,15 @@ class PluginToolResourceScopeChainTests(TestCase):
         self.assertIsNone(find_tool("scope_plugin_node_action"))
 
 
-class _RecordingNodeCommandBus:
-    """记录派发到节点的命令信封，不产生真实宿主命令副作用。"""
+class _RecordingTaskQueue:
+    """记录插件命令端口入队的流式 gRPC Worker 任务，不产生真实节点副作用。"""
 
     def __init__(self) -> None:
-        """初始化空的消息记录。"""
-        self.messages: list[Any] = []
+        self.tasks: list[dict[str, Any]] = []
 
-    def send_channel_message_sync(self, message: Any) -> None:
-        """记录一条节点命令消息。
-
-        Args:
-            message: 宿主下发的节点通道消息。
-        """
-        self.messages.append(message)
+    def enqueue(self, queue_name: str, task_type: str, payload: dict[str, Any], **_kwargs: Any) -> str:
+        self.tasks.append({"queue": queue_name, "task_type": task_type, "payload": dict(payload)})
+        return str(payload.get("request_id") or "")
 
 
 @override_settings(CACHES=CACHE_OVERRIDE)
@@ -244,14 +239,14 @@ class BackgroundCommandActorTests(TestCase):
     node_uuid = "6b1f5a4e-1111-4a2b-9c3d-1f2e3d4c5b6a"
 
     def setUp(self) -> None:
-        """准备插件网关、记录型节点总线和清理钩子。"""
+        """准备插件网关、记录型任务队列和清理钩子。"""
         from src.apps.plugin.base import BasePlugin
         from src.apps.plugin.core.port_adapters import CommandPortAdapter
 
         cache.clear()
-        self.bus = _RecordingNodeCommandBus()
+        self.queue = _RecordingTaskQueue()
         self.addCleanup(set_current_invocation, None)
-        self._patch("src.apps.core.realtime.node_command_bus.default_node_command_bus", self.bus)
+        self._patch("src.apps.workers.task_queue.TaskQueue.enqueue", self.queue.enqueue)
         # 无真实节点行时跳过能力探测（真实派发仍走下面记录型总线）。
         self._patch_method(CommandPortAdapter, "_check_node_command_support", lambda _self, _node: None)
         permissions = ("command.execute", "command.read")
@@ -317,13 +312,13 @@ class BackgroundCommandActorTests(TestCase):
         self._set_background_invocation()
         handle = self.gateway._command_execute_on_node(None, self.node_uuid, "echo hi")
 
-        self.assertEqual(len(self.bus.messages), 1, "必须真实下发到节点命令总线")
-        message = self.bus.messages[0]
-        self.assertEqual(message.node_uuid, self.node_uuid)
-        self.assertEqual(message.action, "node:exec_shell_single")
-        self.assertEqual(message.payload["shell"], "echo hi")
-        self.assertEqual(message.request_id, handle.handle_id)
-        self.assertIsNone(message.request_user_id, "后台命令不得携带伪造的用户 ID")
+        self.assertEqual(len(self.queue.tasks), 1, "必须真实入队到节点 gRPC 命令 worker")
+        task = self.queue.tasks[0]
+        self.assertEqual(task["task_type"], "node_manager.exec_shell_single")
+        self.assertEqual(task["payload"]["node_uuid"], self.node_uuid)
+        self.assertEqual(task["payload"]["shell"], "echo hi")
+        self.assertEqual(task["payload"]["request_id"], handle.handle_id)
+        self.assertIsNone(task["payload"]["actor_user_id"], "后台命令不得携带伪造的用户 ID")
 
         state = cache.get(f"sm:command_handle:{handle.handle_id}")
         self.assertIsNotNone(state)
@@ -400,14 +395,14 @@ class BackgroundCommandActorTests(TestCase):
                 self.node_uuid,
                 "echo hi",
             )
-        self.assertEqual(self.bus.messages, [])
+        self.assertEqual(self.queue.tasks, [])
 
     def test_background_identity_rejected_when_final_user_exists(self) -> None:
         """有最终用户的调用不得降级为后台系统身份。"""
         self._set_background_invocation(final_user_id=42)
         with self.assertRaises(PermissionError):
             self.gateway._command_execute_on_node(None, self.node_uuid, "echo hi")
-        self.assertEqual(self.bus.messages, [])
+        self.assertEqual(self.queue.tasks, [])
 
     def test_foreground_user_handle_owner_is_user_ref(self) -> None:
         """用户路径句柄归属保持 ``user:<id>``，旧 ``owner_user_id`` 校验仍可用。"""
@@ -435,7 +430,7 @@ class BackgroundCommandActorTests(TestCase):
         state = cache.get(f"sm:command_handle:{handle.handle_id}")
         self.assertEqual(state["owner_ref"], f"user:{user.id}")
         self.assertEqual(state["owner_user_id"], user.id)
-        self.assertEqual(self.bus.messages[0].request_user_id, user.id)
+        self.assertEqual(self.queue.tasks[0]["payload"]["actor_user_id"], user.id)
         self.assertIsNotNone(
             self.gateway._command_get_command_handle(handle.handle_id, owner_user_id=user.id)
         )

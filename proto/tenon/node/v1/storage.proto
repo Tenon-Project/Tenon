@@ -1,0 +1,261 @@
+syntax = "proto3";
+
+package tenon.node.v1;
+
+import "tenon/common/v1/common.proto";
+import "tenon/options/v1/options.proto";
+
+option go_package = "tenon/gateway/pkg/tenonproto/tenon/node/v1;nodev1";
+
+// StorageService 承载节点存储清单、受控磁盘操作、数据根目录切换、对账回执与加密凭据写入。
+service StorageService {
+  // node:storage_inventory_collect
+  rpc CollectStorageInventory(CollectStorageInventoryRequest) returns (StorageOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.storage.read"
+      safe_flag: "storage_inventory"
+      default_timeout_ms: 30000
+      audit_category: "node.storage"
+    };
+  }
+
+  // node:storage_operation
+  rpc ExecuteStorageOperation(ExecuteStorageOperationRequest) returns (StorageOperationResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.storage.manage"
+      safe_flag: "storage_manage"
+      default_timeout_ms: 120000
+      audit_category: "node.storage"
+    };
+  }
+
+  // node:storage_config_set
+  rpc SetStorageConfig(SetStorageConfigRequest) returns (SetStorageConfigResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.storage.configure"
+      safe_flag: "storage_config"
+      default_timeout_ms: 300000
+      audit_category: "node.storage"
+    };
+  }
+
+  // node:storage_config_receipt_query
+  rpc QueryStorageConfigReceipt(QueryStorageConfigReceiptRequest) returns (QueryStorageConfigReceiptResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.storage.configure"
+      safe_flag: "storage_config"
+      default_timeout_ms: 15000
+      audit_category: "node.storage"
+    };
+  }
+
+  // node:storage_credential_put
+  rpc PutStorageCredential(PutStorageCredentialRequest) returns (PutStorageCredentialResponse) {
+    option (tenon.options.v1.security) = {
+      critical: true
+      permission_code: "node.storage.manage"
+      safe_flag: "storage_manage"
+      default_timeout_ms: 15000
+      audit_category: "node.storage"
+    };
+  }
+}
+
+message CollectStorageInventoryRequest {
+  string request_id = 1;
+}
+
+message StorageHealthOperationPayload {
+  repeated string device_fingerprints = 1;
+}
+
+message MountDevicePayload {
+  string device_fingerprint = 1;
+  string mount_point = 2;
+  bool read_only = 3;
+}
+
+message UnmountDevicePayload {
+  string mount_point = 1;
+}
+
+message ConnectSmbPayload {
+  string share = 1;
+  string mount_point = 2;
+  string credential_ref = 3;
+  bool read_only = 4;
+  string domain = 5;
+  string username = 6;
+}
+
+message ConnectNfsPayload {
+  string server = 1;
+  string export_path = 2;
+  string mount_point = 3;
+  string credential_ref = 4;
+  bool read_only = 5;
+}
+
+message ConnectIscsiPayload {
+  string portal = 1;
+  string target_iqn = 2;
+  string mount_point = 3;
+  string credential_ref = 4;
+  bool read_only = 5;
+}
+
+message DisconnectNetworkMountPayload {
+  string mount_point = 1;
+}
+
+message CreatePartitionPayload {
+  string device_fingerprint = 1;
+  uint64 size_bytes = 2;
+  string label = 3;
+  string partition_table = 4;
+  string confirmation = 5;
+}
+
+message DeletePartitionPayload {
+  string device_fingerprint = 1;
+  uint32 partition_number = 2;
+  string confirmation = 3;
+}
+
+message FormatDevicePayload {
+  string device_fingerprint = 1;
+  string filesystem = 2;
+  string label = 3;
+  string confirmation = 4;
+}
+
+message CreateRaidPayload {
+  repeated string device_fingerprints = 1;
+  string level = 2;
+  string name = 3;
+  string confirmation = 4;
+  string resolved_unique_id = 5;
+}
+
+message DestroyRaidPayload {
+  string name = 1;
+  string confirmation = 2;
+  string resolved_unique_id = 3;
+}
+
+message CreateZpoolPayload {
+  repeated string device_fingerprints = 1;
+  string name = 2;
+  string raid_level = 3;
+  string confirmation = 4;
+  string resolved_unique_id = 5;
+}
+
+message DestroyZpoolPayload {
+  string name = 1;
+  string confirmation = 2;
+  string resolved_unique_id = 3;
+}
+
+message ExecuteStorageOperationRequest {
+  string request_id = 1;
+  string operation = 2;
+  string tier = 3; // "a_read" | "b_reversible" | "c_destructive"
+  oneof payload {
+    StorageHealthOperationPayload health = 10;
+    MountDevicePayload mount_device = 11;
+    UnmountDevicePayload unmount_device = 12;
+    ConnectSmbPayload connect_smb = 13;
+    ConnectNfsPayload connect_nfs = 14;
+    ConnectIscsiPayload connect_iscsi = 15;
+    DisconnectNetworkMountPayload disconnect_network_mount = 16;
+    CreatePartitionPayload create_partition = 17;
+    DeletePartitionPayload delete_partition = 18;
+    FormatDevicePayload format_device = 19;
+    CreateRaidPayload create_raid = 20;
+    DestroyRaidPayload destroy_raid = 21;
+    CreateZpoolPayload create_zpool = 22;
+    DestroyZpoolPayload destroy_zpool = 23;
+  }
+  tenon.common.v1.JsonFallback raw_payload = 30;
+}
+
+message StorageOperationResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string operation = 3;
+  string platform = 4;
+  string tier = 5;
+  tenon.common.v1.JsonFallback before = 6;
+  tenon.common.v1.JsonFallback after = 7;
+  tenon.common.v1.JsonFallback data = 8;
+  string error_code = 9;
+  string message = 10;
+  string raw_error_summary = 11;
+  string error = 12;
+  uint64 duration_ms = 13;
+}
+
+message SetStorageConfigRequest {
+  string request_id = 1;
+  string data_root = 2;
+  bool migrate_existing = 3;
+  repeated string expected_scopes = 4; // "workload" | "cache" | "retained"
+}
+
+message SetStorageConfigResponse {
+  string request_id = 1;
+  bool ok = 2;
+  bool changed = 3;
+  string root = 4;
+  bool migrated = 5;
+  tenon.common.v1.JsonFallback data = 6;
+  string error_code = 7;
+  string message = 8;
+  string error = 9;
+}
+
+message QueryStorageConfigReceiptRequest {
+  string request_id = 1;
+}
+
+message StorageConfigReceipt {
+  string request_id = 1;
+  bool ok = 2;
+  string root = 3;
+  bool cancelled_after_commit = 4;
+  string error_code = 5;
+  string message = 6;
+  int64 timestamp = 7;
+  tenon.common.v1.JsonFallback extra = 8;
+}
+
+message QueryStorageConfigReceiptResponse {
+  string request_id = 1;
+  bool ok = 2;
+  repeated StorageConfigReceipt receipts = 3;
+  string error_code = 4;
+  string message = 5;
+  string error = 6;
+}
+
+message PutStorageCredentialRequest {
+  string request_id = 1;
+  string kind = 2;
+  string username = 3;
+  string password = 4;
+  string domain = 5;
+}
+
+message PutStorageCredentialResponse {
+  string request_id = 1;
+  bool ok = 2;
+  string credential_ref = 3;
+  string error_code = 4;
+  string message = 5;
+  string error = 6;
+}

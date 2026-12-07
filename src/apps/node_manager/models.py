@@ -1731,3 +1731,83 @@ class NodeSystemUserOperation(models.Model):
                 name="uniq_node_sys_user_op_idem",
             ),
         ]
+
+
+class NodeCertificateAuthority(models.Model):
+    """节点 mTLS PKI 证书颁发机构（内置自签 CA 或外部挂载 CA）。"""
+
+    class Source(models.TextChoices):
+        BUILTIN = "builtin", "内置 CA"
+        EXTERNAL = "external", "外部 CA"
+
+    ca_id = models.UUIDField("CA ID", primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField("CA 名称", max_length=128)
+    source = models.CharField("CA 来源", max_length=16, choices=Source.choices, default=Source.BUILTIN)
+    cert_pem = models.TextField("CA 证书 PEM")
+    private_key_ciphertext = models.TextField("CA 私钥密文", blank=True, default="")
+    fingerprint_sha256 = models.CharField("CA SHA-256 指纹", max_length=64, unique=True)
+    is_active = models.BooleanField("是否活跃", default=False, db_index=True)
+    not_before = models.DateTimeField("生效时间")
+    not_after = models.DateTimeField("过期时间")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "node_certificate_authorities"
+        db_table_comment = "节点 mTLS 证书颁发机构"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("is_active",),
+                condition=models.Q(is_active=True),
+                name="uniq_active_node_ca",
+            ),
+        ]
+
+
+class NodeBootstrapToken(models.Model):
+    """节点 mTLS 证书首次签发的一次性引导令牌（DB 仅存 SHA-256 哈希）。"""
+
+    token_id = models.UUIDField("引导令牌 ID", primary_key=True, default=uuid.uuid4, editable=False)
+    node = models.ForeignKey(Node, on_delete=models.CASCADE, related_name="bootstrap_tokens")
+    token_hash = models.CharField("令牌 SHA-256 哈希", max_length=64, unique=True)
+    expires_at = models.DateTimeField("过期时间")
+    used_at = models.DateTimeField("使用时间", null=True, blank=True)
+    created_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_node_bootstrap_tokens",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        db_table = "node_bootstrap_tokens"
+        db_table_comment = "节点 mTLS 引导令牌"
+        indexes = [
+            models.Index(fields=("node", "expires_at"), name="node_boot_tok_node_exp_idx"),
+        ]
+
+
+class NodeCertificate(models.Model):
+    """已签发给节点的 mTLS 客户端叶证书台账与吊销状态。"""
+
+    serial_number = models.CharField("证书序列号", max_length=64, unique=True)
+    node = models.ForeignKey(Node, on_delete=models.CASCADE, related_name="certificates")
+    authority = models.ForeignKey(
+        NodeCertificateAuthority,
+        on_delete=models.PROTECT,
+        related_name="issued_certificates",
+    )
+    fingerprint_sha256 = models.CharField("证书 SHA-256 指纹", max_length=64, db_index=True)
+    issued_at = models.DateTimeField("签发时间")
+    expires_at = models.DateTimeField("过期时间")
+    revoked_at = models.DateTimeField("吊销时间", null=True, blank=True)
+    revoke_reason = models.CharField("吊销原因", max_length=128, blank=True, default="")
+
+    class Meta:
+        db_table = "node_certificates"
+        db_table_comment = "节点 mTLS 客户端证书"
+        indexes = [
+            models.Index(fields=("node", "revoked_at"), name="node_cert_node_revoked_idx"),
+            models.Index(fields=("revoked_at", "expires_at"), name="node_cert_revoked_exp_idx"),
+        ]

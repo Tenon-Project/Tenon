@@ -24,8 +24,6 @@ from django.db.models import Q
 from django.utils import timezone
 
 from src.apps.core.audit.publisher import default_audit_publisher
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import (
     Node,
     NodeGpuHealthSnapshot,
@@ -33,6 +31,7 @@ from src.apps.node_manager.models import (
     Node_BaseInfo,
     Node_Event,
 )
+from src.apps.node_manager.rpc import default_diagnostics_rpc
 from src.util.logger import Log
 
 IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
@@ -577,17 +576,13 @@ def request_gpu_health(*, node, actor, request, idempotency_key: str) -> str:
         uuid.NAMESPACE_URL,
         f"node-gpu-health:{current_node.uuid}:{actor.pk}:{idempotency_key}",
     ))
-    default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-        node_uuid=str(current_node.uuid),
-        event_type="send.message",
-        action="node:gpu_health_collect",
-        payload={"request_id": request_id},
-        # 必须用 inline：runtime 会按 payload_key 再包一层，用 payload/data 都会
-        # 让节点收到 {"payload": {...}} / {"data": {...}}，而节点解析器只接受
-        # 扁平的 {request_id}，整条链路会静默失败。
-        payload_key="inline",
+    node_uuid_str = str(current_node.uuid)
+    res = default_diagnostics_rpc.collect_gpu_health(
+        node_uuid_str,
         request_id=request_id,
-    ))
+        actor_user_id=getattr(actor, "pk", None),
+    )
+    handle_gpu_health_result(node_uuid_str, res)
     default_audit_publisher.write(
         action_id="node_manager.gpu_health_collected",
         actor=actor,
@@ -595,7 +590,7 @@ def request_gpu_health(*, node, actor, request, idempotency_key: str) -> str:
         node=current_node,
         target_type="node_gpu_health_collection",
         target_id=request_id,
-        related_node_uuid=str(current_node.uuid),
+        related_node_uuid=node_uuid_str,
         content="下发节点 GPU 健康采集",
         # 审计只记录请求号，不写入 GPU 序列号或 PCI 地址。
         payload={"request_id": request_id},
@@ -1105,14 +1100,11 @@ def dispatch_gpu_health_collection(limit: int = 200) -> dict[str, object]:
         node = base_info.node
         try:
             request_id = str(uuid.uuid4())
-            default_node_command_bus.send_channel_message_sync(NodeChannelMessage(
-                node_uuid=str(node.uuid),
-                event_type="send.message",
-                action="node:gpu_health_collect",
-                payload={"request_id": request_id},
-                payload_key="inline",
+            res = default_diagnostics_rpc.collect_gpu_health(
+                str(node.uuid),
                 request_id=request_id,
-            ))
+            )
+            handle_gpu_health_result(str(node.uuid), res)
             dispatched += 1
         except Exception as exc:
             skipped += 1

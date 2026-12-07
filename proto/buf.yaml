@@ -1,0 +1,17 @@
+version: v2
+modules:
+  - path: .
+lint:
+  use:
+    - STANDARD
+  except:
+    - PACKAGE_VERSION_SUFFIX
+    # 协议刻意复用公共信封（Ack/TelemetryBatch）与流式帧（*Frame）作为多个
+    # RPC 的请求/响应类型，以保持跨语言 wire 契约与生成类型名稳定；这三条
+    # 命名规则要求每个 RPC 独占一个 Request/Response 类型，与本设计冲突。
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+breaking:
+  use:
+    - FILE

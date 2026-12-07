@@ -65,9 +65,12 @@ class CommandExecTests(BaseTestCase):
         self.assertEqual(data['data']['task_uuid'], data['data']['uuid'])
         self.assertTrue(data['data']['task_uuid'])
         self.assertTrue(ClusterExecute.objects.filter(uuid=data['data']['task_uuid']).exists())
-        mock_enqueue.assert_called_once()
-        self.assertEqual(mock_enqueue.call_args.kwargs['queue'], 'command_dispatch')
-        self.assertEqual(mock_enqueue.call_args.kwargs['task_type'], 'command.execute')
+        command_calls = [
+            call for call in mock_enqueue.call_args_list
+            if call.kwargs.get('queue') == 'command_dispatch'
+        ]
+        self.assertEqual(len(command_calls), 1)
+        self.assertEqual(command_calls[0].kwargs['task_type'], 'command.execute')
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_create_task_missing_fields(self, mock_enqueue):

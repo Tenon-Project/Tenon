@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -7,9 +7,9 @@ from src.apps.group.file_send.node_protocol import (
     parse_deploy_bundle_complete,
     parse_deploy_bundle_progress,
 )
-from src.apps.node_manager.node_client.files import (
-    deploy_bundle_complete,
-    deploy_bundle_progress,
+from src.apps.node_manager.workers.gateway_async_handlers import (
+    _on_deploy_bundle_complete,
+    _on_deploy_bundle_progress,
 )
 
 
@@ -129,32 +129,20 @@ def test_v2_complete_parser_rejects_malformed_or_unknown_payload(payload):
         parse_deploy_bundle_complete(payload)
 
 
-class _Consumer:
-    def __init__(self):
-        self._node_client__node_uuid = "node-1"
-        self._node_client__node = object()
-        self.close = AsyncMock()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("handler", (deploy_bundle_progress, deploy_bundle_complete))
-async def test_v2_malformed_callback_closes_node_connection_without_state_write(handler):
-    consumer = _Consumer()
-
+@pytest.mark.parametrize("handler", (_on_deploy_bundle_progress, _on_deploy_bundle_complete))
+def test_v2_malformed_callback_ignored_without_state_write(handler):
     with patch(
         "src.apps.group.file_send.services.file_send_service_v2."
         "FileSendServiceV2.update_progress"
     ) as update_progress:
-        await handler(consumer, {"task_uuid": TASK_UUID})
+        handler("node-1", {"task_uuid": TASK_UUID})
 
-    consumer.close.assert_awaited_once_with(3002)
     update_progress.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_v2_valid_complete_callback_passes_typed_values_to_service():
-    consumer = _Consumer()
+def test_v2_valid_complete_callback_passes_typed_values_to_service():
     calls = []
+    fake_node = object()
 
     def capture_update(**kwargs):
         calls.append(kwargs)
@@ -171,10 +159,12 @@ async def test_v2_valid_complete_callback_passes_typed_values_to_service():
         "src.apps.group.file_send.services.file_send_service_v2."
         "FileSendServiceV2.update_progress",
         side_effect=capture_update,
-    ):
-        await deploy_bundle_complete(consumer, payload)
+    ), patch(
+        "src.apps.node_manager.models.Node.objects.filter",
+    ) as filter_mock:
+        filter_mock.return_value.first.return_value = fake_node
+        _on_deploy_bundle_complete("node-1", payload)
 
-    consumer.close.assert_not_awaited()
     assert calls == [
         {
             "task_uuid": TASK_UUID,
@@ -184,6 +174,6 @@ async def test_v2_valid_complete_callback_passes_typed_values_to_service():
                 "downloaded_files": 1,
                 "error_message": "",
             },
-            "verified_node": consumer._node_client__node,
+            "verified_node": fake_node,
         }
     ]

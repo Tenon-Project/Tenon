@@ -3,14 +3,15 @@ import uuid
 from django.http import HttpRequest, HttpResponse
 
 from src.apps.core.audit.publisher import default_audit_publisher
+from src.apps.core.realtime.gateway_client import GatewayRpcError
 from src.apps.container_image.api.registry_account_manager import (
     resolve_registry_auth_by_account_id,
     resolve_registry_auth_for_node,
 )
-from src.apps.core.contracts.node_commands import NodeChannelMessage
-from src.apps.core.realtime.node_command_bus import default_node_command_bus
 from src.apps.node_manager.models import Node, Node_BaseInfo
+from src.apps.node_manager.rpc import default_node_rpc
 from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid, is_node_available_for_user, node_uuid_exists
+from src.apps.node_manager.utils.node_cache import is_node_gateway_online
 from src.apps.core.authz.service import default_authorization_service as authz
 from src.util.permissions import PERM_MANAGE_NODE_DOCKER, PERM_MANAGE_NODE_DOCKER_WRITE
 from src.apps.user_manager.util.userUtils import get_user_by_id
@@ -98,16 +99,7 @@ def _get_user_node(request: HttpRequest, node_uuid: str) -> tuple[Node | None, H
 
 def _is_node_online(node: Node) -> bool:
     base_info = Node_BaseInfo.objects.filter(node=node).first()
-    return bool(base_info and base_info.online)
-
-
-def _send_to_node(node_uuid: str, message: NodeChannelMessage) -> bool:
-    try:
-        default_node_command_bus.send_channel_message_sync(message)
-        return True
-    except Exception as e:
-        Log.error(f"Docker管理动作下发失败: {e}")
-        return False
+    return is_node_gateway_online(str(node.uuid), persisted_online=bool(base_info and base_info.online))
 
 
 def _parse_bool(value, default: bool = False) -> bool:
@@ -205,7 +197,11 @@ def dispatch_docker_action(
     if error:
         return error
     if not _is_node_online(node):
-        return api_fail(message=i18n_text(MSG_DOCKER_NODE_OFFLINE, fallback="节点未在线，无法执行Docker管理操作"))
+        return api_fail(
+            message=i18n_text(MSG_DOCKER_NODE_OFFLINE, fallback="节点未在线，无法执行Docker管理操作"),
+            code="NODE_OFFLINE",
+            http_status=503,
+        )
     normalized_resource, normalized_operation, node_action = normalize_docker_action(resource, operation)
     if not node_action:
         return api_fail(message=i18n_text(MSG_DOCKER_ACTION_UNSUPPORTED, fallback="不支持的Docker管理操作"), http_status=400)
@@ -238,37 +234,62 @@ def dispatch_docker_action(
     if normalized_resource == "container" and normalized_operation == "create":
         from src.apps.node_manager.services.docker_registry_auth import prepare_container_create_payload
         payload = prepare_container_create_payload(payload, creator=user)
-    wait_response = _parse_bool(request.query_params.get("wait", payload.get("wait")), False)
-    response_cache_key = f"{RESPONSE_CACHE_PREFIX}:{node.uuid}:{request_id}"
-    if not _send_to_node(str(node.uuid), NodeChannelMessage(
-        node_uuid=str(node.uuid),
-        event_type="docker_action",
-        action=node_action,
-        payload=payload,
-        payload_key="data",
-        request_id=request_id,
-        response_cache_key=response_cache_key,
-        request_user_id=get_user_id_from_request(request),
-    )):
-        return api_fail(message=i18n_text(MSG_DOCKER_DISPATCH_FAILED, fallback="Docker管理操作下发失败"))
-    _write_docker_log(request, node, normalized_resource, normalized_operation, payload)
-    if not wait_response:
-        return api_success(
+    try:
+        result = default_node_rpc.docker.dispatch_action(
+            str(node.uuid),
+            normalized_resource,
+            normalized_operation,
+            payload,
+            actor_user_id=user.pk,
+        )
+    except GatewayRpcError as exc:
+        status_code = 503 if exc.code == "NODE_OFFLINE" else (429 if exc.code == "NODE_BACKPRESSURE_LIMIT_EXCEEDED" else 502)
+        return api_fail(
+            message=exc.message or i18n_text(MSG_DOCKER_DISPATCH_FAILED, fallback="Docker管理操作调用失败"),
+            code=exc.code or "DOCKER_RPC_FAILED",
+            http_status=status_code,
             data={
+                "ok": False,
                 "request_id": request_id,
                 "resource": normalized_resource,
                 "operation": normalized_operation,
             },
-            message=i18n_text(MSG_DOCKER_DISPATCHED, fallback="Docker管理操作已下发")
         )
-    Log.warning("Docker HTTP wait=true 已废弃；请求线程不再同步等待节点回包，请使用 request_id 订阅 WebSocket 结果")
+    except Exception as exc:
+        Log.error(f"Docker管理动作 RPC 异常: {exc}")
+        return api_fail(
+            message=i18n_text(MSG_DOCKER_DISPATCH_FAILED, fallback="Docker管理操作下发失败"),
+            code="DOCKER_RPC_ERROR",
+            http_status=502,
+            data={
+                "ok": False,
+                "request_id": request_id,
+                "resource": normalized_resource,
+                "operation": normalized_operation,
+            },
+        )
+    _write_docker_log(request, node, normalized_resource, normalized_operation, payload)
+    if not result.get("ok"):
+        return api_fail(
+            message=str(result.get("error") or result.get("message") or "Docker管理操作失败"),
+            code=str(result.get("error_code") or "DOCKER_ACTION_FAILED"),
+            data={
+                "ok": False,
+                "request_id": request_id,
+                "resource": normalized_resource,
+                "operation": normalized_operation,
+                "result": result,
+            },
+        )
     return api_success(
         data={
+            "ok": True,
             "request_id": request_id,
             "resource": normalized_resource,
             "operation": normalized_operation,
+            "result": result,
         },
-        message=i18n_text(MSG_DOCKER_DISPATCHED, fallback="Docker管理操作已下发")
+        message=i18n_text(MSG_DOCKER_DISPATCHED, fallback="Docker管理操作成功"),
     )
 
 

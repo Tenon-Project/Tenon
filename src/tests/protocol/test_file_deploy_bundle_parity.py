@@ -1,15 +1,12 @@
-import json
-from pathlib import Path
+"""FileService.DeployBundle Protobuf 契约字段测试。"""
+from __future__ import annotations
+
+from src.gen.tenon_proto.method_policy import METHOD_POLICIES
+from src.gen.tenon_proto.tenon.node.v1 import files_pb2
 
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-SCHEMA_DIR = REPO_ROOT / "src" / "protocol-contract" / "schemas"
-
-
-def test_file_deploy_bundle_schema_matches_node_parser_fields():
-    payload = json.loads(
-        (SCHEMA_DIR / "file_deploy_bundle.json").read_text(encoding="utf-8")
-    )
+def test_deploy_bundle_proto_fields_match_service_contract():
+    fields = set(files_pb2.DeployBundleRequest.DESCRIPTOR.fields_by_name)
     expected = {
         "task_uuid",
         "bundle_type",
@@ -19,25 +16,5 @@ def test_file_deploy_bundle_schema_matches_node_parser_fields():
         "backup",
         "rollback_on_fail",
     }
-    assert payload["additionalProperties"] is False
-    assert set(payload["required"]) == expected
-    assert set(payload["properties"]) == expected
-    assert payload["properties"]["manifest_url"]["pattern"] == "^https://"
-    assert payload["properties"]["manifest_url"]["maxLength"] == 4096
-
-
-def test_file_deploy_manifest_schema_is_bounded_and_rejects_extra_fields():
-    payload = json.loads(
-        (SCHEMA_DIR / "file_deploy_manifest.json").read_text(encoding="utf-8")
-    )
-    item = payload["items"]
-    assert payload["minItems"] == 1
-    assert payload["maxItems"] == 5000
-    assert item["additionalProperties"] is False
-    assert set(item["required"]) == {
-        "rel_path",
-        "file_hash",
-        "download_url",
-        "mode",
-    }
-    assert item["properties"]["download_url"]["maxLength"] == 4096
+    assert expected.issubset(fields)
+    assert METHOD_POLICIES["/tenon.node.v1.FileService/DeployBundle"].critical is True

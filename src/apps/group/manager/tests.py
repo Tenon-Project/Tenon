@@ -795,30 +795,15 @@ class GroupUtilTests(BaseTestCase):
         self.assertIn(self.admin_user, rules[0].user_list.all())
         self.assertIn(self.regular_user, rules[1].user_list.all())
 
-    @patch('src.apps.group.manager.utils.groupUtil.default_node_command_bus.send_channel_message_sync')
-    def test_group_util_send_event_to_all_nodes(self, mock_send):
-        from src.apps.group.manager.utils.groupUtil import GroupUtil
-        group = self.create_group('send-event-group')
-        node = self.create_node(name='send-event-node')
-        NodeGroupMembership.objects.create(node=node, group=group, primary=True)
-        gutil = GroupUtil(group)
-        gutil.send_event_to_all_nodes('test_event', {'key': 'value'})
-        mock_send.assert_called_once()
-        message = mock_send.call_args[0][0]
-        self.assertEqual(message.node_uuid, str(node.uuid))
-        self.assertEqual(message.event_type, 'test_event')
-        self.assertEqual(message.payload, {'key': 'value'})
+    def test_group_util_send_event_to_all_nodes_is_deprecated(self):
+        from src.apps.group.manager.utils.groupUtil import GroupUtil, send_event_to_selection
 
-    @patch('src.apps.group.manager.utils.groupUtil.default_node_command_bus.send_channel_message_sync')
-    def test_group_util_send_event_excludes_nodes(self, mock_send):
-        from src.apps.group.manager.utils.groupUtil import GroupUtil
-        group = self.create_group('exclude-event-group')
-        node = self.create_node(name='exclude-event-node')
-        NodeGroupMembership.objects.create(node=node, group=group, primary=True)
+        group = self.create_group('send-event-group')
         gutil = GroupUtil(group)
-        nodes_in_group = list(gutil.get_node_list())
-        gutil.send_event_to_all_nodes('test_event', {'key': 'value'}, exclude=nodes_in_group)
-        self.assertEqual(mock_send.call_count, 0)
+        with self.assertRaises(ValueError):
+            gutil.send_event_to_all_nodes('test_event', {'key': 'value'})
+        with self.assertRaises(ValueError):
+            send_event_to_selection(None, 'test_event', {'key': 'value'})
 
     def test_federation_execute_enqueues_worker_task(self):
         import uuid
