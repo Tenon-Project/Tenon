@@ -39,3 +39,4 @@ Dockerfile
 Dockerfile.*
 test.py
 .init
+/plan/
