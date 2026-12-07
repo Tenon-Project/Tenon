@@ -1,6 +1,7 @@
 """Go Gateway 终端会话与高危命令拦截事件处理器。"""
 from __future__ import annotations
 
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -88,14 +89,19 @@ def handle_terminal_session_closed(node_uuid: str, payload: dict[str, Any]) -> N
         },
     )
 
-    from src.apps.workers.task_queue import TaskQueue
+    try:
+        uuid.UUID(session_id)
+    except (AttributeError, TypeError, ValueError):
+        pass
+    else:
+        from src.apps.workers.task_queue import TaskQueue
 
-    TaskQueue.enqueue(
-        queue="default",
-        task_type="node_manager.terminal_record.archive",
-        payload={"node_uuid": resolved_uuid, "session_id": session_id},
-        idempotency_key=f"terminal-record-archive:{resolved_uuid}:{session_id}",
-    )
+        TaskQueue.enqueue(
+            queue="default",
+            task_type="node_manager.terminal_record.archive",
+            payload={"node_uuid": resolved_uuid, "session_id": session_id},
+            idempotency_key=f"terminal-record-archive:{resolved_uuid}:{session_id}",
+        )
 
     dispatch_started_at = timezone.now()
     stale_claim_before = dispatch_started_at - timedelta(minutes=2)
