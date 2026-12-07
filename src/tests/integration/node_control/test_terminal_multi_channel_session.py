@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from unittest.mock import patch
 
 from django.test import override_settings
 
@@ -25,12 +26,19 @@ class TerminalMultiChannelSessionIntegrationTests(BaseTestCase):
         )
         self.assertTrue(Node_TerminalRecord.objects.filter(session_id=session_id).exists())
 
-        with self.captureOnCommitCallbacks(execute=True):
+        with patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue, \
+                self.captureOnCommitCallbacks(execute=True):
             GATEWAY_EVENT_HANDLERS["terminal.session_closed"](
                 str(node.uuid),
                 {"session_id": session_id, "user_id": self.admin_user.id, "reason": "client_close", "duration_seconds": 5},
             )
 
+        enqueue.assert_called_once()
+        self.assertEqual(enqueue.call_args.kwargs["task_type"], "node_manager.terminal_record.archive")
+        self.assertEqual(
+            enqueue.call_args.kwargs["idempotency_key"],
+            f"terminal-record-archive:{node.uuid}:{session_id}",
+        )
         self.assertTrue(
             Audit.objects.filter(action_id="node_manager.terminal_session_closed", content__contains=session_id).exists()
         )
