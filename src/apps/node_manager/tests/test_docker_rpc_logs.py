@@ -64,6 +64,47 @@ def test_container_logs_preserves_dual_stream_base64():
     assert result["data"]["stderr_has_more"] is False
 
 
+def test_container_logs_dual_stream_text_without_base64():
+    """双流偏移但未要求 base64 时，返回 stdout/stderr 文本而不是合并 logs。"""
+    rpc = _Rpc([
+        docker_pb2.DockerContainerLogChunk(request_id="r3", stream="stdout", text="out\n", data=b"out\n"),
+        docker_pb2.DockerContainerLogChunk(request_id="r3", stream="stderr", text="err\n", data=b"err\n"),
+    ])
+
+    result = _container_logs(
+        rpc,
+        "node-1",
+        "r3",
+        {"container": "c1", "stdout_offset": 0, "stderr_offset": 0},
+        actor_user_id=1,
+        timeout_ms=1000,
+    )
+
+    assert result["ok"] is True
+    assert result["data"] == {"stdout": "out\n", "stderr": "err\n"}
+
+
+def test_container_logs_base64_empty_streams():
+    """空流仍返回合法 base64 与 has_more 字段。"""
+    rpc = _Rpc([])
+
+    result = _container_logs(
+        rpc,
+        "node-1",
+        "r4",
+        {"container": "c1", "stdout_offset": 0, "stderr_offset": 0, "encoding": "base64"},
+        actor_user_id=1,
+        timeout_ms=1000,
+    )
+
+    assert result["data"] == {
+        "stdout_base64": "",
+        "stderr_base64": "",
+        "stdout_has_more": False,
+        "stderr_has_more": False,
+    }
+
+
 def test_container_logs_keeps_legacy_logs_shape_without_offsets():
     """无偏移的通用日志查询保持原 logs 文本形态，供管理页面使用。"""
     rpc = _Rpc([
