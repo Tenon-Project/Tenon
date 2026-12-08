@@ -23,6 +23,19 @@ class Response:
     users: tuple[int, ...] = ()
 
 
+@dataclass(frozen=True)
+class SdkRequest:
+    """模拟插件 SDK 自己定义的、与宿主同构的请求类型。"""
+
+    user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class OversizedSdkRequest:
+    user_ids: tuple[int, ...]
+    unexpected: str = ""
+
+
 def _identity() -> PluginInvocationIdentity:
     return PluginInvocationIdentity(
         caller_plugin_id="sample-plugin",
@@ -79,6 +92,34 @@ def test_dispatcher_rejects_undeclared_service_operation():
 
     with pytest.raises(PluginPermissionError, match="未获授权"):
         dispatcher.dispatch(_identity(), (), "users", "summaries.read", Request(user_ids=(2,)))
+
+
+def test_dispatcher_converts_plugin_sdk_request_to_host_type():
+    """SDK 只读 dataclass 必须转换为宿主注册的请求类型后交给 handler。"""
+    seen = []
+    dispatcher = _dispatcher(lambda identity, request: seen.append(request) or Response())
+    grant = SystemOperationGrant("users", "summaries.read", "render owner")
+
+    dispatcher.dispatch(_identity(), (grant,), "users", "summaries.read", SdkRequest(user_ids=(3,)))
+
+    assert len(seen) == 1
+    assert type(seen[0]) is Request
+    assert seen[0].user_ids == (3,)
+
+
+def test_dispatcher_rejects_sdk_request_with_extra_fields():
+    """字段集不完全一致的请求仍按 fail-closed 拒绝。"""
+    called = []
+    dispatcher = _dispatcher(lambda identity, request: called.append(request) or Response())
+    grant = SystemOperationGrant("users", "summaries.read", "render owner")
+
+    with pytest.raises(PluginValidationError):
+        dispatcher.dispatch(
+            _identity(), (grant,), "users", "summaries.read",
+            OversizedSdkRequest(user_ids=(3,), unexpected="x"),
+        )
+
+    assert called == []
 
 
 def test_dispatcher_rejects_untyped_request_before_handler():
