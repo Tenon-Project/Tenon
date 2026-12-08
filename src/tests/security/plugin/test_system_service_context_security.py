@@ -119,8 +119,7 @@ def test_gateway_uses_trusted_invocation_actor_for_system_service():
     finally:
         module_registry.default_module_registry = original_module_registry
 
-    # 插件边界返回纯数据，不把宿主 dataclass 类身份泄漏给插件。
-    assert result == {"users": ()}
+    assert result.users == ()
     assert seen[0].caller_plugin_id == "sample-plugin"
     assert seen[0].final_user_id == 9
     assert seen[0].project_ids == ("project-a",)
@@ -437,6 +436,6 @@ def test_gateway_runs_system_service_handler_outside_plugin_sandbox_context():
         uninstall_import_guard()
         module_registry.default_module_registry = original_module_registry
 
-    assert result == {"users": ()}
+    assert result.users == ()
     assert observed == {"plugin_id": "", "import_allowed": True}
     assert current_plugin_id() == ""

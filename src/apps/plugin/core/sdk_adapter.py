@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, is_dataclass, replace
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Callable
 
@@ -362,10 +362,7 @@ class PluginCapabilityGateway:
         # 系统服务 handler 是宿主代码，可能惰性导入宿主内部模块（如凭据服务）；
         # 这里必须切到宿主运行上下文，否则会被调用方插件的沙箱导入守卫拦截。
         with host_runtime_context():
-            response = self._system_dispatcher.dispatch(identity, grants, service, operation, request)
-        if is_dataclass(response) and not isinstance(response, type):
-            return asdict(response)
-        return response
+            return self._system_dispatcher.dispatch(identity, grants, service, operation, request)
 
     def call_data(self, repository: str, operation: str, request: object) -> object:
         """SDK v3 数据客户端的私有分发入口，不接受目标插件标识。"""

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import fields, is_dataclass
+from collections.abc import Callable
 from time import monotonic
 
 from src.apps.core.plugin_services.contracts import (
@@ -55,7 +54,7 @@ class SystemServiceDispatcher:
         if spec is None:
             raise PluginNotFoundError("声明的系统服务操作不存在")
         if not isinstance(request, spec.request_type):
-            request = self._coerce_request(request, spec.request_type)
+            raise PluginValidationError("系统服务请求类型不符合契约")
         if spec.requires_delegation and not identity.delegation_id:
             raise PluginPermissionError("系统服务操作需要宿主审批委托")
         self._check_rate(identity, service, operation, spec.max_calls, spec.window_seconds)
@@ -86,24 +85,6 @@ class SystemServiceDispatcher:
                 )
             )
         return response
-
-    @staticmethod
-    def _coerce_request(request: object, request_type: type) -> object:
-        """把插件 SDK 的同构请求对象转换为宿主注册的请求类型。
-
-        SDK 为每个系统服务定义自己的只读 dataclass，不能 import 宿主类型；
-        以字段名做严格映射，缺字段/多字段都拒绝，保持契约校验的 fail-closed。
-        """
-        if is_dataclass(request):
-            payload = {field.name: getattr(request, field.name) for field in fields(request)}
-        elif isinstance(request, Mapping):
-            payload = dict(request)
-        else:
-            raise PluginValidationError("系统服务请求类型不符合契约")
-        try:
-            return request_type(**payload)
-        except TypeError as exc:
-            raise PluginValidationError("系统服务请求类型不符合契约") from exc
 
     def _check_rate(
         self,

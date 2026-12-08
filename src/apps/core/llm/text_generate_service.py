@@ -10,7 +10,6 @@ import 宿主 LLM 模块（会被插件边界检查拦截），也避免为每�
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from typing import Any
 
 from src.apps.core.llm.gateway import LLMGatewayError, build_model
@@ -19,25 +18,7 @@ from src.apps.core.plugin_services.contracts import (
     SystemOperationSpec,
     SystemServiceSpec,
 )
-
-
-@dataclass(frozen=True)
-class GenerateTextRequest:
-    """一次单轮文本生成请求。"""
-
-    prompt: str
-    instructions: str = ""
-    max_chars: int = 200
-    timeout_seconds: int = 20
-
-
-@dataclass(frozen=True)
-class GenerateTextResult:
-    """生成结果；失败时 ``ok=False`` 且 ``error`` 说明原因。"""
-
-    ok: bool
-    text: str = ""
-    error: str = ""
+from src.plugin_sdk.system.llm_generate import GenerateTextRequest, GenerateTextResult
 
 
 def _clean_output(raw: Any, max_chars: int) -> str:
