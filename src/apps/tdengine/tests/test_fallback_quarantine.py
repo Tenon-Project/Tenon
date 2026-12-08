@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from django.test import TransactionTestCase
 
-from src.apps.tdengine import recovery
+from src.apps.tdengine import fallback, recovery
 from src.apps.tdengine.models import (
     TelemetryFallbackQuarantine,
     TelemetryNetworkUsage,
@@ -60,6 +60,29 @@ class TestFallbackQuarantine(TransactionTestCase):
         assert quarantined.payload['port_name'] == ''
         assert quarantined.payload['ts'] == 0
 
+    def test_invalid_node_uuid_is_quarantined(self):
+        """非空但不是 UUID 的节点标识也不能永久卡住回迁。"""
+        row = TelemetryNetworkUsage.objects.create(
+            node_uuid='not-a-uuid', ts=TS_BASE, port_name='eth0',
+            bytes_sent=1, bytes_recv=2,
+        )
+
+        with patch(
+            'src.apps.tdengine.recovery.degradation.is_tdengine_enabled',
+            return_value=True,
+        ):
+            results = asyncio.run(recovery.migrate_pending(batch_size=10))
+
+        network_result = next(item for item in results if item.family == 'network')
+        assert network_result.quarantined == 1
+        assert network_result.failed == 0
+        assert not TelemetryNetworkUsage.objects.filter(pk=row.pk).exists()
+        quarantined = TelemetryFallbackQuarantine.objects.get(
+            family='network', source_pk=row.pk,
+        )
+        assert quarantined.reason == 'invalid_node_uuid'
+        assert quarantined.payload['node_uuid'] == 'not-a-uuid'
+
     def test_dry_run_does_not_quarantine(self):
         """dry-run 只统计，不得删除或隔离任何降级行。"""
         TelemetryNetworkUsage.objects.create(
@@ -75,6 +98,24 @@ class TestFallbackQuarantine(TransactionTestCase):
 
         assert results
         assert TelemetryNetworkUsage.objects.filter(node_uuid=NODE_UUID).count() == 1
+        assert not TelemetryFallbackQuarantine.objects.exists()
+
+    def test_quarantine_does_not_delete_a_row_updated_after_it_was_fetched(self):
+        """隔离前被同一采样键覆盖的新值必须保留。"""
+        stale = TelemetryNetworkUsage.objects.create(
+            node_uuid=NODE_UUID, ts=0, port_name='',
+            bytes_sent=1, bytes_recv=2,
+        )
+        TelemetryNetworkUsage.objects.filter(pk=stale.pk).update(bytes_sent=99)
+
+        quarantined = fallback.quarantine_rows(
+            TelemetryNetworkUsage,
+            'network',
+            [(stale, 'invalid_ts')],
+        )
+
+        assert quarantined == 0
+        assert TelemetryNetworkUsage.objects.get(pk=stale.pk).bytes_sent == 99
         assert not TelemetryFallbackQuarantine.objects.exists()
 
     def test_run_recovery_job_reports_quarantined_as_partial(self):

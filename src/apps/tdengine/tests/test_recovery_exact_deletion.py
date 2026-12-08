@@ -33,6 +33,7 @@ from django.test import TransactionTestCase
 from src.apps.tdengine import fallback, recovery
 from src.apps.tdengine.models import (
     TelemetryCpuCoreUsage,
+    TelemetryFallbackQuarantine,
     TelemetryNetworkUsage,
     TelemetryNodeUsage,
 )
@@ -288,9 +289,17 @@ class TestBatchFailureRowIsolation(TransactionTestCase):
         assert not TelemetryNodeUsage.objects.filter(id__in=valid_ids).exists(), (
             '合法行必须被回迁并删除，不得被同批坏行阻塞'
         )
-        assert TelemetryNodeUsage.objects.filter(id=poison.id).exists(), (
-            '坏行必须保留在降级表等待人工处理'
+        assert not TelemetryNodeUsage.objects.filter(id=poison.id).exists(), (
+            '不可回迁的坏行必须转入隔离表，避免永久占据待回迁批次'
+        )
+        assert TelemetryFallbackQuarantine.objects.filter(
+            family='node_usage',
+            source_pk=poison.id,
+            reason='invalid_node_uuid',
+        ).exists(), (
+            '隔离记录必须保留坏行快照与原因'
         )
         usage_result = next(r for r in results if r.family == 'node_usage')
         assert usage_result.written == 2
-        assert usage_result.failed == 1
+        assert usage_result.failed == 0
+        assert usage_result.quarantined == 1

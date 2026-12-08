@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from uuid import UUID
 
 from django.db.models import Model
 
@@ -309,8 +310,14 @@ def _quarantine_reason(family: str, row) -> str | None:
     这些行如果继续留在待回迁队列，每轮恢复都会重复失败；必须隔离而不是
     让单条脏数据永久占据批次。
     """
-    if family != "plugin_metric" and not str(row.node_uuid or "").strip():
-        return "empty_node_uuid"
+    if family != "plugin_metric":
+        node_uuid = str(row.node_uuid or "").strip()
+        if not node_uuid:
+            return "empty_node_uuid"
+        try:
+            UUID(node_uuid)
+        except ValueError:
+            return "invalid_node_uuid"
     if type(row.ts) is not int or row.ts <= 0:
         return "invalid_ts"
     if family == "network" and not str(row.port_name or "").strip():

@@ -695,8 +695,13 @@ def quarantine_rows(
     quarantined = 0
     with transaction.atomic():
         for row, reason in entries:
+            expected = model_to_dict(row, exclude=("id", "migrated_at"))
             snapshot = model.objects.filter(pk=row.pk).values().first()
             if snapshot is None:
+                continue
+            delete_filter = Q(pk=row.pk, migrated_at__isnull=True, **expected)
+            deleted, _ = model.objects.filter(delete_filter).delete()
+            if not deleted:
                 continue
             payload = json.loads(json.dumps(snapshot, cls=DjangoJSONEncoder))
             TelemetryFallbackQuarantine.objects.update_or_create(
@@ -708,7 +713,6 @@ def quarantine_rows(
                     "payload": payload,
                 },
             )
-            deleted, _ = model.objects.filter(pk=row.pk).delete()
             quarantined += deleted
     return quarantined
 
