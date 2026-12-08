@@ -98,7 +98,7 @@ def apply_default_role_grants(plugin_id: str, raw: object) -> int:
         for role_key, nodes in grants.items():
             group = PermissionGroup.objects.filter(key=role_key, builtin=True).first()
             if group is None:
-                Log.warning(
+                Log.debug(
                     f'[PluginDefaultGrants] 插件 {plugin_id} 的默认授权角色不存在或非内置组: {role_key}'
                 )
                 continue
