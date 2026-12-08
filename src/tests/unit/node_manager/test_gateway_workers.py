@@ -238,3 +238,67 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
         self.assertEqual(TelemetryNodeDiskHealth.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
         self.assertEqual(TelemetryAcceleratorProcess.objects.filter(node_uuid=node_uuid, ts=ts).count(), 1)
         self.assertEqual(TelemetryPluginMetric.objects.filter(plugin_id="p1", ts=ts).count(), 1)
+
+    def test_telemetry_fallback_consumer_expands_gateway_batch_and_skips_poison_rows(self):
+        """网关 ``{rows:[...]}`` 批次必须逐行落库，ts=0/空网卡的 poison 行不得写入。"""
+        node_uuid = "fb-node-002"
+        ts = 1_700_000_100_000
+        batch_usage = {
+            "table": "st_node_usage",
+            "node_uuid": node_uuid,
+            "rows": [
+                {"ts": ts, "cpu_usage": 10, "memory_used": 100, "swap_used": 0,
+                 "disk_io_read": 1, "disk_io_write": 2,
+                 "loadavg_1m": 0.1, "loadavg_5m": 0.2, "loadavg_15m": 0.3},
+                {"ts": ts + 1000, "cpu_usage": 20, "memory_used": 200, "swap_used": 0,
+                 "disk_io_read": 1, "disk_io_write": 2,
+                 "loadavg_1m": 0.1, "loadavg_5m": 0.2, "loadavg_15m": 0.3},
+                {"ts": 0, "cpu_usage": 30},
+            ],
+        }
+        batch_network = {
+            "table": "st_node_network",
+            "node_uuid": node_uuid,
+            "rows": [
+                {"ts": ts, "port_name": "eth0", "bytes_sent": 10, "bytes_recv": 20},
+                {"ts": ts, "port_name": "", "bytes_sent": 30, "bytes_recv": 40},
+            ],
+        }
+        entries = [
+            (b"2-1", {
+                b"table": b"st_node_usage",
+                b"node_uuid": node_uuid.encode(),
+                b"payload": json.dumps(batch_usage).encode(),
+            }),
+            (b"2-2", {
+                b"table": b"st_node_network",
+                b"node_uuid": node_uuid.encode(),
+                b"payload": json.dumps(batch_network).encode(),
+            }),
+        ]
+
+        fake_redis = MagicMock()
+        fake_redis.xreadgroup.return_value = [(b"sm:gateway:telemetry_fallback", entries)]
+        consumer = TelemetryFallbackConsumer(redis_factory=lambda: fake_redis)
+
+        inserted = consumer.run_once(count=50, block_ms=10)
+        self.assertEqual(inserted, 3)
+        self.assertEqual(
+            TelemetryNodeUsage.objects.filter(node_uuid=node_uuid).count(),
+            2,
+        )
+        self.assertFalse(
+            TelemetryNodeUsage.objects.filter(node_uuid=node_uuid, ts=0).exists(),
+        )
+        self.assertEqual(
+            TelemetryNetworkUsage.objects.filter(node_uuid=node_uuid, port_name="eth0").count(),
+            1,
+        )
+        self.assertFalse(
+            TelemetryNetworkUsage.objects.filter(node_uuid=node_uuid, port_name="").exists(),
+        )
+        fake_redis.xack.assert_called_once_with(
+            consumer.stream_key,
+            consumer.group_name,
+            b"2-1", b"2-2",
+        )

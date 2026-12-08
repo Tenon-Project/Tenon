@@ -1,0 +1,78 @@
+"""TDengine 降级 poison 行隔离测试。"""
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import patch
+
+import pytest
+from django.test import TransactionTestCase
+
+from src.apps.tdengine import recovery
+from src.apps.tdengine.models import (
+    TelemetryFallbackQuarantine,
+    TelemetryNetworkUsage,
+)
+
+NODE_UUID = 'bbbb1111-2222-3333-4444-555555555555'
+TS_BASE = 1_799_100_000_000
+
+
+class TestFallbackQuarantine(TransactionTestCase):
+    """不可回迁行必须移入隔离表，不能阻塞合法行。"""
+
+    def setUp(self) -> None:
+        TelemetryNetworkUsage.objects.all().delete()
+        TelemetryFallbackQuarantine.objects.all().delete()
+
+    def test_invalid_network_row_is_quarantined_and_valid_row_migrates(self):
+        """ts=0/空网卡名行被隔离，同批合法行仍成功回迁。"""
+        poison = TelemetryNetworkUsage.objects.create(
+            node_uuid=NODE_UUID, ts=0, port_name='',
+            bytes_sent=1, bytes_recv=2,
+        )
+        poison_id = poison.pk
+        TelemetryNetworkUsage.objects.create(
+            node_uuid=NODE_UUID, ts=TS_BASE, port_name='eth0',
+            bytes_sent=3, bytes_recv=4,
+        )
+
+        async def fake_write(**kwargs):
+            return True
+
+        with patch(
+            'src.apps.tdengine.recovery.TDengineQuery.write_network_usage',
+            side_effect=fake_write,
+        ), patch(
+            'src.apps.tdengine.recovery.degradation.is_tdengine_enabled',
+            return_value=True,
+        ):
+            results = asyncio.run(recovery.migrate_pending(batch_size=10))
+
+        network_result = next(item for item in results if item.family == 'network')
+        assert network_result.written == 1
+        assert network_result.quarantined == 1
+        assert network_result.failed == 0
+        assert not TelemetryNetworkUsage.objects.filter(node_uuid=NODE_UUID).exists()
+        quarantined = TelemetryFallbackQuarantine.objects.get(
+            family='network', source_pk=poison_id,
+        )
+        assert quarantined.reason == 'invalid_ts'
+        assert quarantined.payload['port_name'] == ''
+        assert quarantined.payload['ts'] == 0
+
+    def test_dry_run_does_not_quarantine(self):
+        """dry-run 只统计，不得删除或隔离任何降级行。"""
+        TelemetryNetworkUsage.objects.create(
+            node_uuid=NODE_UUID, ts=0, port_name='',
+            bytes_sent=1, bytes_recv=2,
+        )
+
+        with patch(
+            'src.apps.tdengine.recovery.degradation.is_tdengine_enabled',
+            return_value=True,
+        ):
+            results = asyncio.run(recovery.migrate_pending(batch_size=10, dry_run=True))
+
+        assert results
+        assert TelemetryNetworkUsage.objects.filter(node_uuid=NODE_UUID).count() == 1
+        assert not TelemetryFallbackQuarantine.objects.exists()

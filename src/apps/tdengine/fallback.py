@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from typing import Iterable
 
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db import models as django_models
 from django.db.models import Q, QuerySet
@@ -669,6 +671,46 @@ def delete_migrated(model: type[django_models.Model], rows: list[django_models.M
         count, _ = model.objects.filter(snapshots, migrated_at__isnull=True).delete()
         deleted += count
     return deleted
+
+
+def quarantine_rows(
+    model: type[django_models.Model],
+    family: str,
+    entries: list[tuple[django_models.Model, str]],
+) -> int:
+    """把无法回迁的降级行复制到隔离表并删除原行。
+
+    Args:
+        model: 降级表模型。
+        family: 遥测族标识。
+        entries: ``(降级行, 隔离原因)`` 列表。
+
+    Returns:
+        成功隔离并移除的降级行数。
+    """
+    from src.apps.tdengine.models import TelemetryFallbackQuarantine
+
+    if not entries:
+        return 0
+    quarantined = 0
+    with transaction.atomic():
+        for row, reason in entries:
+            snapshot = model.objects.filter(pk=row.pk).values().first()
+            if snapshot is None:
+                continue
+            payload = json.loads(json.dumps(snapshot, cls=DjangoJSONEncoder))
+            TelemetryFallbackQuarantine.objects.update_or_create(
+                family=family,
+                source_pk=row.pk,
+                defaults={
+                    "node_uuid": str(snapshot.get("node_uuid") or "")[:64],
+                    "reason": str(reason)[:64],
+                    "payload": payload,
+                },
+            )
+            deleted, _ = model.objects.filter(pk=row.pk).delete()
+            quarantined += deleted
+    return quarantined
 
 
 def purge_older_than(model: type[django_models.Model], days: int) -> int:

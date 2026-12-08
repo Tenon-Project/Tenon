@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
+from django.db.models import Model
+
 from src.apps.tdengine import degradation, fallback
 from src.apps.tdengine.fallback import iter_batched
 from src.apps.tdengine.models import (
@@ -40,6 +42,7 @@ class FamilyMigrationResult:
     read: int
     written: int
     failed: int
+    quarantined: int = 0
 
 
 def _family_models() -> dict:
@@ -300,6 +303,32 @@ async def _replay_rows_individually(family: str, chunk) -> set[int]:
     return succeeded
 
 
+def _quarantine_reason(family: str, row) -> str | None:
+    """返回降级行的不可回迁原因；``None`` 表示可以尝试回放。
+
+    这些行如果继续留在待回迁队列，每轮恢复都会重复失败；必须隔离而不是
+    让单条脏数据永久占据批次。
+    """
+    if family != "plugin_metric" and not str(row.node_uuid or "").strip():
+        return "empty_node_uuid"
+    if type(row.ts) is not int or row.ts <= 0:
+        return "invalid_ts"
+    if family == "network" and not str(row.port_name or "").strip():
+        return "empty_port_name"
+    if family == "disk_health" and not str(row.device_fingerprint or "").strip():
+        return "empty_device_fingerprint"
+    if family in ("accelerator", "accelerator_process") and not str(row.accelerator_id or "").strip():
+        return "empty_accelerator_id"
+    if family == "accelerator_process":
+        if row.pid <= 0 or row.process_start_time_ns <= 0:
+            return "invalid_process_identity"
+    if family == "plugin_metric":
+        for value in (row.plugin_id, row.project_id, row.stream, row.entity_id, row.metric_name):
+            if not str(value or "").strip():
+                return "empty_plugin_metric_identity"
+    return None
+
+
 async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool = False) -> list[FamilyMigrationResult]:
     """回迁全部族的待回迁行；返回各族结果。
 
@@ -324,14 +353,30 @@ async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool
     results: list[FamilyMigrationResult] = []
     connection_lost = False
     for family, model in _family_models().items():
-        rows = await sync_to_async(lambda m=model: list(fallback.pending_batch(m, batch_size)))()
-        if not rows:
+        fetched = await sync_to_async(lambda m=model: list(fallback.pending_batch(m, batch_size)))()
+        if not fetched:
             continue
+        total_read = len(fetched)
+        poison: list[tuple[Model, str]] = []
+        rows = []
+        for row in fetched:
+            reason = _quarantine_reason(family, row)
+            if reason:
+                poison.append((row, reason))
+            else:
+                rows.append(row)
         if dry_run:
-            results.append(FamilyMigrationResult(family, len(rows), 0, 0))
+            results.append(FamilyMigrationResult(family, total_read, 0, 0))
             continue
+        quarantined = 0
+        if poison:
+            quarantined = await sync_to_async(fallback.quarantine_rows)(model, family, poison)
+            reasons = ", ".join(sorted({reason for _row, reason in poison}))
+            Log.warning(
+                f"TDengine 回迁 {family} 隔离 {quarantined} 条不可回迁降级行: {reasons}"
+            )
         if connection_lost:
-            results.append(FamilyMigrationResult(family, len(rows), 0, len(rows)))
+            results.append(FamilyMigrationResult(family, total_read, 0, len(rows), quarantined))
             continue
         written = 0
         for chunk in iter_batched(rows, 50):
@@ -351,7 +396,9 @@ async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool
                     continue
             written += await sync_to_async(fallback.delete_migrated)(model, [row for row in chunk if row.pk in succeeded])
         results.append(
-            FamilyMigrationResult(family, len(rows), written, len(rows) - written),
+            FamilyMigrationResult(
+                family, total_read, written, len(rows) - written, quarantined,
+            ),
         )
     return results
 
@@ -381,8 +428,9 @@ def run_recovery_job() -> dict:
     if results is None:
         return {"status": "degraded"}
     return {
-        "status": "partial" if any(result.failed for result in results) else "ok",
+        "status": "partial" if any(result.failed or result.quarantined for result in results) else "ok",
         "migrated": {r.family: r.written for r in results},
+        "quarantined": {r.family: r.quarantined for r in results if r.quarantined},
         "failed": {r.family: r.failed for r in results if r.failed},
     }
 

@@ -81,6 +81,81 @@ def _opt_fval(v: Any) -> float | None:
         return None
 
 
+_REQUIRED_TEXT_FIELDS: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({
+    "st_node_network": ("port_name",),
+    "st_node_accelerator": ("accelerator_id",),
+    "st_node_disk_health": ("device_fingerprint",),
+    "st_node_accelerator_process": ("accelerator_id",),
+    "st_plugin_metric": ("plugin_id", "project_id", "stream", "entity_id", "metric_name"),
+})
+_REQUIRED_POSITIVE_FIELDS: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({
+    "st_node_accelerator_process": ("pid", "process_start_time_ns"),
+})
+_REQUIRED_NON_NEGATIVE_FIELDS: MappingProxyType[str, tuple[str, ...]] = MappingProxyType({
+    "st_node_cpu_core": ("core_index",),
+    "st_plugin_metric": ("sequence", "partition"),
+})
+
+
+def _int_or_none(value: Any) -> int | None:
+    """解析精确整数；拒绝布尔值与无法无损转换的文本/浮点。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or not text.lstrip("-").isdigit():
+            return None
+        return int(text)
+    return None
+
+
+def _normalize_fallback_row(
+    table: str,
+    node_uuid: str,
+    row: dict[str, Any],
+) -> dict[str, Any] | None:
+    """校验网关降级行；不可回迁的行明确丢弃并返回 ``None``。
+
+    Gateway 发布的是 ``{table,node_uuid,rows:[...]}`` 批次；旧版消费者误把
+    整个批次当成单行，导致 ``ts=0``、``port_name=''`` 的 poison 行永久卡在
+    回迁队列。这里在落库前拒绝缺失时间戳、空标识的行。
+    """
+    normalized_uuid = str(node_uuid or "").strip()
+    if not normalized_uuid:
+        return None
+    ts = _int_or_none(row.get("ts"))
+    if ts is None or ts <= 0:
+        return None
+    for field in _REQUIRED_TEXT_FIELDS.get(table, ()):
+        if not str(row.get(field) or "").strip():
+            return None
+    for field in _REQUIRED_POSITIVE_FIELDS.get(table, ()):
+        value = _int_or_none(row.get(field))
+        if value is None or value <= 0:
+            return None
+    for field in _REQUIRED_NON_NEGATIVE_FIELDS.get(table, ()):
+        value = _int_or_none(row.get(field))
+        if value is None or value < 0:
+            return None
+    normalized = dict(row)
+    normalized["ts"] = ts
+    return normalized
+
+
+def _payload_rows(payload: Any) -> list[dict[str, Any]]:
+    """兼容网关批量载荷与历史单行载荷，返回行列表。"""
+    if not isinstance(payload, dict):
+        return []
+    rows = payload.get("rows")
+    if isinstance(rows, list):
+        return [row for row in rows if isinstance(row, dict)]
+    return [payload]
+
+
 @fallback_table_handler("st_node_usage")
 def _insert_node_usage(items: list[tuple[str, dict[str, Any]]]) -> int:
     objs = [
@@ -277,6 +352,7 @@ class TelemetryFallbackConsumer:
 
         grouped: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         ack_ids: list[Any] = []
+        dropped: dict[str, int] = {}
         for _stream, entries in batches:
             for entry_id, raw_fields in entries:
                 fields = _decode_stream_fields(raw_fields)
@@ -285,10 +361,18 @@ class TelemetryFallbackConsumer:
                 try:
                     payload = json.loads(fields.get("payload") or "{}")
                 except (TypeError, ValueError):
+                    dropped[table or "unknown"] = dropped.get(table or "unknown", 0) + 1
                     ack_ids.append(entry_id)
                     continue
-                if table in FALLBACK_TABLE_HANDLERS and isinstance(payload, dict):
-                    grouped.setdefault(table, []).append((node_uuid, payload))
+                if table in FALLBACK_TABLE_HANDLERS:
+                    for row in _payload_rows(payload):
+                        normalized = _normalize_fallback_row(table, node_uuid, row)
+                        if normalized is None:
+                            dropped[table] = dropped.get(table, 0) + 1
+                            continue
+                        grouped.setdefault(table, []).append((node_uuid, normalized))
+                else:
+                    dropped[table or "unknown"] = dropped.get(table or "unknown", 0) + 1
                 ack_ids.append(entry_id)
 
         inserted = 0
@@ -296,6 +380,9 @@ class TelemetryFallbackConsumer:
             with transaction.atomic():
                 for table, items in grouped.items():
                     inserted += FALLBACK_TABLE_HANDLERS[table](items)
+        if dropped:
+            summary = ", ".join(f"{table}={count}" for table, count in sorted(dropped.items()))
+            Log.warning(f"[TelemetryFallback] 丢弃不可回迁的降级遥测批次: {summary}")
         if ack_ids:
             client.xack(self.stream_key, self.group_name, *ack_ids)
         return inserted

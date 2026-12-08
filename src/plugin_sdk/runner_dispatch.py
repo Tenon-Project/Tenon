@@ -41,6 +41,7 @@ _JOB_FIELDS = {
     "secret_bindings",
     "code_repo_ref",
     "service_endpoints",
+    "submitted_by_user_id",
 }
 _MAX_DEPTH = 16
 _MAX_NODES = 16_384
@@ -307,6 +308,9 @@ def _parse_request(
         for item in job["secret_bindings"]
     ):
         raise ValueError("job_spec secret_bindings shape 无效")
+    submitted_by = job["submitted_by_user_id"]
+    if type(submitted_by) is not int or submitted_by < 0:
+        raise ValueError("job_spec.submitted_by_user_id 必须是精确非负整数")
     if type(job["code_repo_ref"]) is not dict or any(
         type(key) is not str or type(value) is not str
         for key, value in job["code_repo_ref"].items()
