@@ -10764,6 +10764,12 @@ class PluginVenvManagerTests(BaseTestCase):
                 'sample-plugin',
                 'package_metadata.json',
             )))
+            with open(os.path.join(
+                root,
+                'sample-plugin',
+                'package_metadata.json',
+            ), encoding='utf-8') as metadata_file:
+                self.assertTrue(metadata_file.read().endswith('\n'))
 
     def test_has_venv_true(self):
         with patch('os.path.isfile', return_value=True):

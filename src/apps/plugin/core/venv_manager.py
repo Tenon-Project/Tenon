@@ -327,6 +327,7 @@ class PluginVenvManager:
         os.makedirs(os.path.dirname(metadata_path), mode=0o700, exist_ok=True)
         with open(metadata_path, 'w', encoding='utf-8') as f:
             json.dump(metadata, f, ensure_ascii=False, indent=2)
+            f.write('\n')
 
     def _metadata_path(self, plugin_dir: str) -> str:
         if str(os.environ.get('PLUGIN_VENV_ROOT') or '').strip():
