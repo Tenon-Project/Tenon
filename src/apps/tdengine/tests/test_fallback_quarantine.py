@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from django.test import TransactionTestCase
@@ -76,3 +76,21 @@ class TestFallbackQuarantine(TransactionTestCase):
         assert results
         assert TelemetryNetworkUsage.objects.filter(node_uuid=NODE_UUID).count() == 1
         assert not TelemetryFallbackQuarantine.objects.exists()
+
+    def test_run_recovery_job_reports_quarantined_as_partial(self):
+        """隔离成功但未回迁的行必须让任务状态变为 partial 并返回数量。"""
+        results = [recovery.FamilyMigrationResult('network', 2, 1, 0, 1)]
+
+        with patch(
+            'src.apps.tdengine.recovery.degradation.is_tdengine_enabled',
+            return_value=True,
+        ), patch(
+            'src.apps.tdengine.recovery.recover_batch',
+            new=AsyncMock(return_value=results),
+        ):
+            outcome = recovery.run_recovery_job()
+
+        assert outcome['status'] == 'partial'
+        assert outcome['migrated'] == {'network': 1}
+        assert outcome['quarantined'] == {'network': 1}
+        assert outcome['failed'] == {}
