@@ -197,3 +197,32 @@ class TelemetryPluginMetric(models.Model):
             models.Index(fields=["plugin_id", "ts"], name="td_fb_plugin_metric_ts"),
             models.Index(fields=["migrated_at"], name="td_fb_plugin_metric_migrated"),
         ]
+
+
+class TelemetryFallbackQuarantine(models.Model):
+    """无法回迁的降级遥测行隔离记录。
+
+    降级表里的行如果缺少合法时间戳或必需标签，TDengine 会永久拒绝写入；
+    继续留在待回迁队列会让每轮恢复任务重复失败。隔离表保留原始行内容与
+    失败原因，供人工排查后再决定修复或丢弃。
+    """
+
+    family = models.CharField("遥测族", max_length=32, db_index=True)
+    source_pk = models.BigIntegerField("原降级行ID")
+    node_uuid = models.CharField("节点UUID", max_length=64, default="", blank=True)
+    reason = models.CharField("隔离原因", max_length=64)
+    payload = models.JSONField("原始行", default=dict)
+    quarantined_at = models.DateTimeField("隔离时间", auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = "遥测降级-隔离行"
+        verbose_name_plural = "遥测降级-隔离行"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["family", "source_pk"],
+                name="td_fb_quarantine_source_unique",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["family", "quarantined_at"], name="td_fb_quarantine_family_at"),
+        ]

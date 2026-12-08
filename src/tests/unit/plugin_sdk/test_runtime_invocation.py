@@ -66,6 +66,7 @@ def _payload(*, service_caller_plugin_id: str = EXPECTED_CALLER):
             "secret_bindings": [],
             "code_repo_ref": {},
             "service_endpoints": [],
+            "submitted_by_user_id": 42,
         },
         "allocation": {
             "job_id": "job-1",
@@ -98,6 +99,7 @@ def _coerce_dtos(_job, _allocation):
             timeout_seconds=1,
             repro_bundle={},
             dataset_version_refs=(),
+            submitted_by_user_id=42,
         ),
         GpuAllocationForRunner(
             job_id="job-1",
@@ -202,6 +204,33 @@ def test_common_dispatch_binds_expected_trusted_and_payload_caller() -> None:
 
     assert receipt.dispatch_id == DISPATCH_ID
     assert len(claims) == 1
+
+
+def test_common_dispatch_rejects_negative_submitted_by_user_id() -> None:
+    """job_spec 提交人身份必须是非负整数，负数不得进入 Runner 派发。"""
+    payload = _payload()
+    payload["job_spec"]["submitted_by_user_id"] = -1
+
+    with pytest.raises(ValueError, match="submitted_by_user_id"):
+        _dispatch(
+            payload,
+            trusted_caller_plugin_id=EXPECTED_CALLER,
+            claim_state=lambda _dispatch_id, _state: True,
+        )
+
+
+@pytest.mark.parametrize("invalid_value", [True, False, 1.0, "42", None])
+def test_common_dispatch_rejects_non_integer_submitted_by_user_id(invalid_value) -> None:
+    """布尔、浮点、字符串和缺失值都不得被当作提交人 id。"""
+    payload = _payload()
+    payload["job_spec"]["submitted_by_user_id"] = invalid_value
+
+    with pytest.raises(ValueError, match="submitted_by_user_id"):
+        _dispatch(
+            payload,
+            trusted_caller_plugin_id=EXPECTED_CALLER,
+            claim_state=lambda _dispatch_id, _state: True,
+        )
 
 
 def test_common_dispatch_replays_when_only_presigned_dataset_urls_change() -> None:
