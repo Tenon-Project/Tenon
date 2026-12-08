@@ -690,6 +690,11 @@ def sync_manifest_definitions(plugin_id: str, manifest: Dict[str, Any], deactiva
             plugin.permission_definitions.exclude(permission__in=seen_permissions).update(active=False)
             cleanup_inactive_permission_items(plugin_id)
 
+    from .default_role_grants import apply_default_role_grants
+
+    # 默认授权是插件声明的能力默认值：启动加载与启用都要补齐缺失节点。
+    apply_default_role_grants(plugin_id, manifest.get('default_role_grants'))
+
     if _has_permission(permissions, 'audit.define'):
         for item in manifest.get('audit_actions') or []:
             registered = register_plugin_audit_action(plugin_id, item, permissions)

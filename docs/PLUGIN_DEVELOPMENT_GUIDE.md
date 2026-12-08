@@ -645,6 +645,7 @@ plugins/
 | `permission_requirements` | list | 权限要求说明（用于审批 UI） |
 | `permission_items` | list | 插件用户权限项定义，必须声明 `permission.define` |
 | `permission_presets` | list | 角色权限预设，必须声明 `permission.define` |
+| `default_role_grants` | object | 内置权限组的默认授权，形如 `{user: [plugin.self.*.read]}`；只能授予本插件命名空间，见 §权限项 |
 | `dependencies` | list | 插件依赖，启用和加载当前插件前必须启用必需依赖 |
 | `events` | list | 事件订阅定义 |
 | `node_actions` | list | 节点动作定义（详见 §7） |
@@ -1194,6 +1195,25 @@ permission_presets:
 - `permissions` 只能引用本插件 `permission_items` 已声明的用户权限，禁止引用核心权限或其他插件权限。
 - `permission_prefixes` 只能匹配本插件命名空间内的已声明权限。
 - `title` / `description` 应至少提供 `zh-CN` 和 `en`，也可以使用前端已有 i18n key。
+
+**默认角色授权 `default_role_grants`**
+
+插件可以声明内置权限组（`user` / `operator` / `admin` 等）应默认获得的权限节点；插件加载、启用或升级时宿主会补齐缺失节点。它适合“安装后开箱可读”的能力；项目成员关系仍由插件自己的数据授权校验，不会被绕过。
+
+```yaml
+default_role_grants:
+  user:
+    - plugin.my_plugin.*.read
+  operator:
+    - plugin.my_plugin.job.submit
+```
+
+约束：
+
+- 节点表达式必须以 `plugin.<plugin_id>.` 开头，禁止授予核心权限、其他插件权限或通配 `*` 根。
+- 只作用于 `builtin=True` 的内置权限组；未知或自定义组会告警跳过。
+- 只增补不删除管理员手工配置；插件卸载/禁用时宿主按插件命名空间清理对应节点。
+- 授权是声明式默认值，重复加载保持幂等；不要用它表达临时授权或按用户授权。
 
 **审计项 `audit_actions`**
 

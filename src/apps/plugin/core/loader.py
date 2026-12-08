@@ -433,6 +433,10 @@ class PluginLoader:
                     f"插件声明了不存在的系统服务操作: {grant.service}.{grant.operation}"
                 )
 
+        from src.apps.plugin.core.default_role_grants import normalize_default_role_grants
+
+        normalize_default_role_grants(plugin_id, manifest.get('default_role_grants'))
+
         permissions = get_manifest_permission_names(manifest)
         for perm in permissions:
             if perm == '*':
