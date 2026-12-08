@@ -359,7 +359,10 @@ class PluginCapabilityGateway:
         if capabilities is None:
             raise PermissionError("插件运行能力尚未编译")
         grants = tuple(capabilities.system_operations or ())
-        return self._system_dispatcher.dispatch(identity, grants, service, operation, request)
+        # 系统服务 handler 是宿主代码，可能惰性导入宿主内部模块（如凭据服务）；
+        # 这里必须切到宿主运行上下文，否则会被调用方插件的沙箱导入守卫拦截。
+        with host_runtime_context():
+            return self._system_dispatcher.dispatch(identity, grants, service, operation, request)
 
     def call_data(self, repository: str, operation: str, request: object) -> object:
         """SDK v3 数据客户端的私有分发入口，不接受目标插件标识。"""

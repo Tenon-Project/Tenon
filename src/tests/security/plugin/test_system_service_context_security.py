@@ -373,3 +373,69 @@ def test_gateway_data_dispatch_uses_current_plugin_grants_and_trusted_actor():
     assert seen["identity"].final_user_id == 9
     assert seen["request"][0:2] == ("Record", "list")
     assert seen["grants"] == (model_grant,)
+
+
+def test_gateway_runs_system_service_handler_outside_plugin_sandbox_context():
+    """系统服务 handler 是宿主代码，不能继承调用方插件的沙箱导入限制。"""
+    import importlib
+
+    from src.apps.plugin.core.sandbox import (
+        current_plugin_id,
+        enter_plugin_context,
+        exit_plugin_context,
+        install_import_guard,
+        uninstall_import_guard,
+    )
+
+    probe = "src.apps.plugin.core.__host_import_probe__"
+    observed: dict[str, object] = {}
+
+    def handler(identity, request):
+        """宿主 handler：模拟 LLM 网关惰性导入宿主内部模块。"""
+        observed["plugin_id"] = current_plugin_id()
+        try:
+            importlib.import_module(probe)
+        except ModuleNotFoundError:
+            observed["import_allowed"] = True
+        return UserSummariesResponse(users=())
+
+    operation = SystemOperationSpec(
+        name="summaries.read",
+        request_type=UserSummariesRequest,
+        response_type=UserSummariesResponse,
+        handler=handler,
+        effect="read",
+    )
+    registry = SystemServiceRegistry((SystemServiceSpec("users", (operation,)),))
+    original_module_registry = module_registry.default_module_registry
+    module_registry.default_module_registry = SimpleNamespace(plugin_service_registry=lambda: registry)
+    gateway = PluginCapabilityGateway(
+        SimpleNamespace(
+            plugin_id="sample-plugin",
+            context=SimpleNamespace(
+                capability_set=SimpleNamespace(
+                    system_operations=(SystemOperationGrant("users", "summaries.read", "显示创建人"),),
+                )
+            ),
+        ),
+        {"api_version": 2},
+    )
+    invocation = create_invocation_context(
+        caller_plugin_id="system", target_plugin_id="sample-plugin", capability="plugin.route",
+        callable_name="read_records", actor_user_id=9, request_id="request-host-context",
+    )
+    install_import_guard()
+    token = enter_plugin_context("sample-plugin", ["users.summaries.read"])
+    try:
+        with pytest.raises(ImportError, match="插件无权直接导入"):
+            importlib.import_module(probe)
+        with InvocationContextManager(invocation):
+            result = gateway.call_system("users", "summaries.read", UserSummariesRequest((1,)))
+    finally:
+        exit_plugin_context(token)
+        uninstall_import_guard()
+        module_registry.default_module_registry = original_module_registry
+
+    assert result.users == ()
+    assert observed == {"plugin_id": "", "import_allowed": True}
+    assert current_plugin_id() == ""

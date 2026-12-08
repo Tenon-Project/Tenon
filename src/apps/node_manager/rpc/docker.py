@@ -1,6 +1,7 @@
 """Docker 全域 RPC 客户端（基于 ``@DOCKER_OPS.register`` 冻结注册表 O(1) 分派）。"""
 from __future__ import annotations
 
+import base64
 import uuid as _uuid
 from collections.abc import Mapping
 from typing import Any
@@ -159,13 +160,63 @@ def _container_logs(rpc, node_uuid: str, request_id: str, data: dict[str, Any], 
         actor_user_id=actor_user_id, timeout_ms=timeout_ms,
     )
     lines: list[str] = []
+    stdout_bytes = bytearray()
+    stderr_bytes = bytearray()
+    stdout_text: list[str] = []
+    stderr_text: list[str] = []
     stdout_more = stderr_more = False
     for ch in chunks:
         if isinstance(ch.message, docker_pb2.DockerContainerLogChunk):
-            lines.append(ch.message.text or (ch.message.data.decode("utf-8", errors="replace") if ch.message.data else ""))
-            stdout_more = stdout_more or bool(ch.message.stdout_has_more)
-            stderr_more = stderr_more or bool(ch.message.stderr_has_more)
-    return {"request_id": request_id, "resource": "container", "operation": "logs", "ok": True, "data": {"logs": "".join(lines), "stdout_has_more": stdout_more, "stderr_has_more": stderr_more}}
+            message = ch.message
+            stream = str(message.stream or "stdout").strip().lower()
+            raw = bytes(message.data) if message.data else b""
+            text = message.text or raw.decode("utf-8", errors="replace")
+            lines.append(text)
+            if stream == "stderr":
+                stderr_bytes.extend(raw)
+                stderr_text.append(text)
+            else:
+                stdout_bytes.extend(raw)
+                stdout_text.append(text)
+            stdout_more = stdout_more or bool(message.stdout_has_more)
+            stderr_more = stderr_more or bool(message.stderr_has_more)
+    encoding = str(data.get("encoding") or "").strip().lower()
+    dual_offsets = "stdout_offset" in data or "stderr_offset" in data
+    if dual_offsets and encoding == "base64":
+        return {
+            "request_id": request_id,
+            "resource": "container",
+            "operation": "logs",
+            "ok": True,
+            "data": {
+                "stdout_base64": base64.b64encode(bytes(stdout_bytes)).decode("ascii"),
+                "stderr_base64": base64.b64encode(bytes(stderr_bytes)).decode("ascii"),
+                "stdout_has_more": stdout_more,
+                "stderr_has_more": stderr_more,
+            },
+        }
+    if dual_offsets:
+        return {
+            "request_id": request_id,
+            "resource": "container",
+            "operation": "logs",
+            "ok": True,
+            "data": {
+                "stdout": "".join(stdout_text),
+                "stderr": "".join(stderr_text),
+            },
+        }
+    return {
+        "request_id": request_id,
+        "resource": "container",
+        "operation": "logs",
+        "ok": True,
+        "data": {
+            "logs": "".join(lines),
+            "stdout_has_more": stdout_more,
+            "stderr_has_more": stderr_more,
+        },
+    }
 
 
 for _res, _op, _method, _cls in (

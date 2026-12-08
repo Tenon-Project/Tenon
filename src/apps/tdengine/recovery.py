@@ -17,6 +17,8 @@ from uuid import UUID
 
 from django.db.models import Model
 
+from django.db.models import Model
+
 from src.apps.tdengine import degradation, fallback
 from src.apps.tdengine.fallback import iter_batched
 from src.apps.tdengine.models import (
