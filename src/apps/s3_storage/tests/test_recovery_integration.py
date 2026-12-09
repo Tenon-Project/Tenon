@@ -56,6 +56,16 @@ def test_remote_compose_uses_minio_compose_sources(settings, isolated_store):
     assert [source.object_name for source in sources] == ['one', 'two']
 
 
+def test_remote_compose_single_source_uses_server_side_copy(settings, isolated_store):
+    """单源合成走复制，绕开 RustFS 极小单段 compose 的伪磁盘满。"""
+    settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'):
+        assert s3Utils.compose_s3_object('target', ['one'])
+
+    get_client.return_value.copy_object.assert_called_once()
+    get_client.return_value.compose_object.assert_not_called()
+
+
 def test_ticket_rejects_other_bucket_and_enforces_upload_size(client, isolated_store):
     """实际代理路由检查桶和已签名的字节上限。"""
     other_ticket = issue_ticket(op='put', bucket='old-bucket', key='file')

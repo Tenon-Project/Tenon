@@ -792,6 +792,10 @@ def compose_s3_object(object_name: str, source_objects: list[str], *, content_ty
         client = get_s3_client()
         ensure_bucket_exists(client)
         bucket = get_s3_bucket()
+        # 单源合成等价于复制。RustFS 对极小的单段 multipart compose 会报
+        # 伪 "Disk full"，且复制不需要经过 Panel 中转，优先走服务端复制。
+        if len(source_objects) == 1 and copy_s3_object(source_objects[0], object_name):
+            return True
         compose_sources = [ComposeSource(bucket, key) for key in source_objects]
         client.compose_object(
             bucket,
