@@ -694,7 +694,6 @@ SFTPGO = {
     'MAX_FILES': int(os.getenv('SFTPGO_MAX_FILES') or '50000'),
     'AUTO_DOWNLOAD': _as_bool(os.getenv('SFTPGO_AUTO_DOWNLOAD'), True),
     'TRUSTED_CIDRS': os.getenv('SFTPGO_TRUSTED_CIDRS', '127.0.0.0/8,::1/128'),
-    'RUN_AS_USER': os.getenv('SFTPGO_RUN_AS_USER', ''),
     'VERSION': os.getenv('SFTPGO_VERSION', '2.7.6'),
 }
 
