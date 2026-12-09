@@ -2143,6 +2143,45 @@ plugin.host_stop_local_service('demo-ui')
 - 浏览器入口必须由插件签发短期票据并校验用户、项目和资源归属，不能把环回端口、
   宿主鉴权头或上游 `Set-Cookie` 直接暴露给用户。
 
+### 5.6.1 数据集 SFTP 上传能力
+
+需要让最终用户通过 FileZilla / WinSCP / `sftp` 直接上传文件时，不要自行启动
+SFTP 服务或把 S3 凭据返回前端。声明 `host.sftp.upload` 后，宿主托管的 SFTPGo
+按插件给定的对象前缀签发短期临时账号：
+
+```yaml
+permissions:
+  - permission: host.sftp.upload
+    purpose:
+      zh-CN: 为数据集版本签发短期 SFTP 上传凭据
+      en: Issue short-lived SFTP upload credentials for dataset versions
+```
+
+```python
+issued = plugin.host_sftp_issue_upload(
+    'datasets/<dataset_id>/<version>/',      # 插件命名空间内的相对前缀
+    scope={'dataset_id': '<id>', 'version': '<version>'},
+    max_total_bytes=remaining_quota_bytes,    # 0 表示不限
+    public_host=request_host,
+)
+# issued: host / port / username / password / expires_at / expires_in_seconds
+status = plugin.host_sftp_status(public_host=request_host)
+plugin.host_sftp_revoke_upload('datasets/<dataset_id>/<version>/')
+```
+
+强制边界：
+
+- 前缀必须位于 `plugin/<plugin_id>/` 命名空间内，不能包含 `..`、绝对路径或
+  `plugin/` 前缀；宿主只按调用插件自身命名空间拼接。
+- 凭据只存在 Redis（密码仅存 HMAC），默认 30 分钟失效；同一前缀重新签发会让
+  旧密码立即失效。
+- SFTPGo 用户权限固定为 `list/upload/create_dirs/overwrite/rename`，不授予
+  `download`/`delete`；`key_prefix` 是 chroot，不能访问其他版本。
+- S3 凭据只注入 SFTPGo 的用户 JSON，不返回前端、不写日志与审计；插件只需处理
+  连接信息与上传完成后的索引。
+- 上传完成后由插件主动提交索引（training-core 为 `sftp-commit` 异步操作），
+  在 worker 中逐文件 sha256 + CAS 入库，不能在 HTTP 请求路径做对象存储 IO。
+
 ### 5.7 在线节点服务代理与 TCP relay
 
 Runner 在节点上公开 Jupyter、code-server、SSH 等端口时，插件不得读取节点 WebSocket

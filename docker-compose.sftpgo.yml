@@ -1,0 +1,43 @@
+# 外置 SFTPGo（可选）：仅当 SFTPGO_MODE=external 或目标架构无内置二进制时使用。
+# 默认部署由 Panel 自动拉起内置 SFTPGo，不需要本文件。
+#
+# 使用前：
+#   1. Panel 设置 SFTPGO_MODE=external、SFTPGO_HOOK_SECRET=<共享密钥>、
+#      SFTPGO_PANEL_INTERNAL_URL=http://panel-internal:8000；
+#   2. 导出的 SFTPGO_HOOK_SECRET 与本文件保持一致；
+#   3. 确认主编排中的 django_app 不再占用 2022 端口
+#      （设置 SFTPGO_PUBLISH_PORT 为其他值或移除该端口映射）。
+services:
+  sftpgo:
+    image: ${SFTPGO_IMAGE:-drakkan/sftpgo:v2.7.6}
+    restart: always
+    command: ["serve"]
+    environment:
+      SFTPGO_SFTPD__BINDINGS__0__ADDRESS: 0.0.0.0
+      SFTPGO_SFTPD__BINDINGS__0__PORT: 2022
+      SFTPGO_DATA_PROVIDER__DRIVER: sqlite
+      SFTPGO_DATA_PROVIDER__NAME: /var/lib/sftpgo/sftpgo.db
+      SFTPGO_DATA_PROVIDER__EXTERNAL_AUTH_HOOK: ${SFTPGO_PANEL_INTERNAL_URL:-http://panel-internal:8000}/internal/sftp/auth/
+      SFTPGO_DATA_PROVIDER__EXTERNAL_AUTH_SCOPE: 1
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
+      SFTPGO_HTTP__HEADERS__0__KEY: X-SM-SFTP-Hook
+      SFTPGO_HTTP__HEADERS__0__VALUE: ${SFTPGO_HOOK_SECRET:?SFTPGO_HOOK_SECRET is required}
+      SFTPGO_HTTP__HEADERS__0__URL: ${SFTPGO_PANEL_INTERNAL_URL:-http://panel-internal:8000}/internal/sftp/auth/
+      SFTPGO_COMMON__SETSTAT_MODE: 1
+      SFTPGO_COMMON__IDLE_TIMEOUT: 15
+      SFTPGO_HTTPD__BINDINGS__0__PORT: 0
+      SFTPGO_TELEMETRY__BIND_PORT: 0
+    ports:
+      - "${SFTPGO_PUBLIC_PORT:-2022}:2022"
+    volumes:
+      - sftpgo_data:/var/lib/sftpgo
+    networks:
+      - tenon_backend
+
+volumes:
+  sftpgo_data:
+
+networks:
+  tenon_backend:
+    external: true
+    name: ${TENON_BACKEND_NETWORK:-servermanager_backend}

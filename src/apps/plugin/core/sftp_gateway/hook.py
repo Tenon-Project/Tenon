@@ -123,7 +123,9 @@ def _sftpgo_user_payload(record: SftpCredentialRecord) -> dict[str, Any]:
     return {
         "status": 1,
         "username": record.username,
-        "home_dir": "/",
+        # S3 后端把 home_dir 当作本地缓冲目录使用，必须是可写目录；
+        # 虚拟根由 key_prefix 决定，不能使用只读的 "/"。
+        "home_dir": str(settings.SFTPGO.get("HOME_DIR") or "/tmp"),
         "uid": 0,
         "gid": 0,
         "permissions": {"/": list(_SFTP_PERMISSIONS)},
@@ -131,7 +133,7 @@ def _sftpgo_user_payload(record: SftpCredentialRecord) -> dict[str, Any]:
             "provider": 1,
             "s3config": s3config,
         },
-        "expiration_date": record.expires_at,
+        "expiration_date": record.expires_at * 1000,
         "quota_size": record.quota_size,
         "quota_files": record.quota_files,
         "max_sessions": _MAX_SESSIONS,
