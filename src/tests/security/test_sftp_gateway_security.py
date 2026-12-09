@@ -28,7 +28,7 @@ def _settings(tmp_path, **overrides):
         'S3_FORCE_PATH_STYLE': True, 'S3_SKIP_TLS_VERIFY': False,
         'CREDENTIAL_TTL_SECONDS': 1800, 'MAX_FILES': 50000,
         'AUTO_DOWNLOAD': False, 'TRUSTED_CIDRS': '127.0.0.0/8,::1/128',
-        'RUN_AS_USER': '', 'VERSION': '2.7.6',
+        'VERSION': '2.7.6',
     }
     sftpgo.update(overrides)
     return sftpgo

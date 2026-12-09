@@ -54,7 +54,6 @@ def _sftpgo_settings(tmp_path: Path, **overrides: object) -> dict[str, object]:
         'MAX_FILES': 50000,
         'AUTO_DOWNLOAD': False,
         'TRUSTED_CIDRS': '127.0.0.0/8,::1/128',
-        'RUN_AS_USER': '',
         'VERSION': '2.7.6',
     }
     values.update(overrides)
