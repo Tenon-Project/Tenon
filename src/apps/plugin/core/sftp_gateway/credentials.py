@@ -341,6 +341,15 @@ def validate_credential(username: str, password: str) -> SftpCredentialRecord | 
     expected = _password_digest(record.username, password)
     if not hmac.compare_digest(expected, record.password_hash):
         return None
+    # 同一前缀只允许最新凭据生效：并发签发时即使旧记录尚未被显式删除，
+    # 只要前缀索引已指向新用户名，旧用户名也立即失效。
+    if active_username_for_prefix(record.storage_prefix) != record.username:
+        cache.delete(credential_cache_key(record.username))
+        Log.warning(
+            f"[sftpgo] SFTP 凭据已被同前缀新凭据取代 username={record.username} "
+            f"prefix={record.storage_prefix}"
+        )
+        return None
     return record
 
 

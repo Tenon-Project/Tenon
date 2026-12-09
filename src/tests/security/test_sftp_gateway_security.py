@@ -1,13 +1,19 @@
 """宿主 host.sftp.upload 能力的安全边界测试。"""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 from django.core.cache import cache
+from django.test import RequestFactory
 
 from src.apps.plugin.core.invocation import InvocationContextManager, PluginInvocationContext
 from src.apps.plugin.core.sftp_gateway import credentials
+from src.apps.plugin.core.sftp_gateway.hook import (
+    _AUTH_ATTEMPTS_PER_MINUTE,
+    sftp_auth_hook,
+)
 from src.plugin_sdk.sftp import SftpUploadIssueRequest, SftpUploadRevokeRequest
 from src.tests.security.test_host_process_security import _make_gateway
 
@@ -151,3 +157,47 @@ def test_sftp_issue_writes_audit_without_secrets(host_settings, tmp_path):
     rendered = str(payload).lower()
     assert 'password' not in rendered
     assert 'secret' not in rendered
+
+
+def test_sftp_hook_rate_limit_is_scoped_per_username(host_settings):
+    """embedded 模式下所有请求来自 127.0.0.1，限流必须按用户名隔离。"""
+    factory = RequestFactory()
+
+    def call(username: str):
+        request = factory.post(
+            '/internal/sftp/auth/',
+            data=json.dumps({'username': username, 'password': 'wrong-password'}),
+            content_type='application/json',
+            HTTP_X_SM_SFTP_HOOK='h' * 48,
+        )
+        return sftp_auth_hook(request)
+
+    first_username = 'up_aaaaaaaaaaaaaaaa'
+    for _ in range(_AUTH_ATTEMPTS_PER_MINUTE):
+        assert call(first_username).status_code == 401
+    assert call(first_username).status_code == 429
+    assert call('up_bbbbbbbbbbbbbbbb').status_code == 401
+
+
+def test_sftp_credential_validation_rejects_replaced_prefix(host_settings):
+    """同前缀并发签发时，即使旧记录未被显式删除也必须立即失效。"""
+    first = credentials.issue_credential(
+        plugin_id='training-core',
+        actor_user_id=7,
+        prefix='datasets/p/d/v1/',
+        scope={'project_id': 'p'},
+    )
+    second = credentials.issue_credential(
+        plugin_id='training-core',
+        actor_user_id=7,
+        prefix='datasets/p/d/v1/',
+        scope={'project_id': 'p'},
+    )
+    # 模拟并发交错：旧记录在显式 revoke 之后被重新写回。
+    cache.set(
+        credentials.credential_cache_key(first.record.username),
+        first.record.to_payload(),
+        timeout=600,
+    )
+    assert credentials.validate_credential(first.record.username, first.password) is None
+    assert credentials.validate_credential(second.record.username, second.password) is not None

@@ -7,6 +7,7 @@ S3 filesystem（provider=1）绑定到该数据集版本的 ``key_prefix``，权
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import time
@@ -41,8 +42,10 @@ _SFTP_PERMISSIONS: tuple[str, ...] = (
     "overwrite",
     "rename",
 )
-#: Hook 入口每 IP 每分钟允许的认证尝试次数。
+#: 同一 IP + 临时用户名每分钟允许的认证尝试次数。
 _AUTH_ATTEMPTS_PER_MINUTE = 60
+#: 同一来源 IP 每分钟允许的总 Hook 请求次数（覆盖畸形请求与用户名轮换）。
+_IP_ATTEMPTS_PER_MINUTE = 300
 #: 同一用户允许的并发 SFTP 会话数。
 _MAX_SESSIONS = 4
 
@@ -52,10 +55,11 @@ def _json_error(status: int, code: str) -> JsonResponse:
     return JsonResponse({"error": code}, status=status)
 
 
-def _rate_limited(remote_addr: str) -> bool:
-    """固定窗口限流：同一来源每分钟最多 ``_AUTH_ATTEMPTS_PER_MINUTE`` 次。"""
+def _rate_limited(identity: str, limit: int) -> bool:
+    """固定窗口限流：同一身份每分钟最多 ``limit`` 次。"""
     bucket = int(time.time() // 60)
-    key = f"{CACHE_PREFIX_SFTP_AUTH_RATE}{remote_addr}:{bucket}"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+    key = f"{CACHE_PREFIX_SFTP_AUTH_RATE}{digest}:{bucket}"
     try:
         if cache.add(key, 1, timeout=CACHE_TTL_SFTP_AUTH_RATE):
             return False
@@ -67,7 +71,7 @@ def _rate_limited(remote_addr: str) -> bool:
         # 这里记录告警并继续，避免 Redis 抖动导致所有 SFTP 登录失败。
         Log.warning(f"[sftpgo] 认证限流缓存不可用: {type(exc).__name__}")
         return False
-    return count > _AUTH_ATTEMPTS_PER_MINUTE
+    return count > limit
 
 
 def _parse_credentials(request: HttpRequest) -> tuple[str, str] | None:
@@ -160,14 +164,18 @@ def sftp_auth_hook(request: HttpRequest) -> JsonResponse:
         Log.warning(f"[sftpgo] Hook 共享密钥校验失败 ip={remote_addr}")
         return _json_error(403, "forbidden")
 
-    if _rate_limited(remote_addr):
-        Log.warning(f"[sftpgo] Hook 认证尝试超过限流 ip={remote_addr}")
+    if _rate_limited(f"ip:{remote_addr}", _IP_ATTEMPTS_PER_MINUTE):
+        Log.warning(f"[sftpgo] Hook 来源 IP 请求超过限流 ip={remote_addr}")
         return _json_error(429, "rate_limited")
 
     parsed = _parse_credentials(request)
     if parsed is None:
         return _json_error(401, "invalid_credentials")
     username, password = parsed
+
+    if _rate_limited(f"user:{remote_addr}:{username}", _AUTH_ATTEMPTS_PER_MINUTE):
+        Log.warning(f"[sftpgo] Hook 认证尝试超过限流 ip={remote_addr} username={username[:19]}")
+        return _json_error(429, "rate_limited")
 
     record = validate_credential(username, password)
     if record is None:

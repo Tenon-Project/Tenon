@@ -46,8 +46,9 @@ docker compose -f docker-compose.sftpgo.yml up -d
 - 主编排 `django_app` 默认也发布 2022；外置模式请设置
   `SFTPGO_PUBLISH_PORT=12022` 或移除该端口，避免冲突。
 - `SFTPGO_HOOK_SECRET` 必须同时传给 Panel 与外置容器。
-- LoongArch 没有官方 SFTPGo 二进制，内置模式会在状态接口返回
-  `unsupported_arch`，不会伪装可用。
+- LoongArch 没有官方 SFTPGo 二进制，编排默认 `SFTPGO_MODE=disabled`，状态接口
+  返回 `disabled`，不会伪装可用；需要时显式设置 `SFTPGO_MODE=external` 并部署
+  `docker-compose.sftpgo.yml`。
 
 ## 排障
 
