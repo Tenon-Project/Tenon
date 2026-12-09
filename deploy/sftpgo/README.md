@@ -40,6 +40,9 @@ docker compose -f docker-compose.sftpgo.yml up -d
 
 - 外置容器必须与 Panel 位于同一 Docker 网络（默认
   `servermanager_backend`），并可访问 RustFS/S3 内网 endpoint。
+- Panel 侧的 `SFTPGO_TRUSTED_CIDRS` 必须包含外置 SFTPGo 的来源网段
+  （Docker 默认桥接网络通常为 `172.16.0.0/12`），否则 Hook 会以 403 拒绝；
+  共享密钥校验仍然始终生效。
 - 主编排 `django_app` 默认也发布 2022；外置模式请设置
   `SFTPGO_PUBLISH_PORT=12022` 或移除该端口，避免冲突。
 - `SFTPGO_HOOK_SECRET` 必须同时传给 Panel 与外置容器。

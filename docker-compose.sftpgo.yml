@@ -4,6 +4,8 @@
 # 使用前：
 #   1. Panel 设置 SFTPGO_MODE=external、SFTPGO_HOOK_SECRET=<共享密钥>、
 #      SFTPGO_PANEL_INTERNAL_URL=http://panel-internal:8000；
+#      Panel 的 SFTPGO_TRUSTED_CIDRS 需包含外置容器的来源网段
+#      （Docker 默认桥接网络通常为 172.16.0.0/12）。
 #   2. 导出的 SFTPGO_HOOK_SECRET 与本文件保持一致；
 #   3. 确认主编排中的 django_app 不再占用 2022 端口
 #      （设置 SFTPGO_PUBLISH_PORT 为其他值或移除该端口映射）。
