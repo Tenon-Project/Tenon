@@ -12,6 +12,7 @@ from src.apps.plugin.core.invocation import InvocationContextManager, PluginInvo
 from src.apps.plugin.core.sftp_gateway import credentials
 from src.apps.plugin.core.sftp_gateway.hook import (
     _AUTH_ATTEMPTS_PER_MINUTE,
+    _IP_ATTEMPTS_PER_MINUTE,
     sftp_auth_hook,
 )
 from src.plugin_sdk.sftp import SftpUploadIssueRequest, SftpUploadRevokeRequest
@@ -201,3 +202,53 @@ def test_sftp_credential_validation_rejects_replaced_prefix(host_settings):
     )
     assert credentials.validate_credential(first.record.username, first.password) is None
     assert credentials.validate_credential(second.record.username, second.password) is not None
+
+
+def test_expired_stale_credential_does_not_revoke_current(host_settings):
+    """过期旧记录被写回时不得连带吊销前缀下的当前凭据。"""
+    first = credentials.issue_credential(
+        plugin_id='training-core',
+        actor_user_id=7,
+        prefix='datasets/p/d/v1/',
+        scope={'project_id': 'p'},
+    )
+    second = credentials.issue_credential(
+        plugin_id='training-core',
+        actor_user_id=7,
+        prefix='datasets/p/d/v1/',
+        scope={'project_id': 'p'},
+    )
+    expired_payload = dict(first.record.to_payload())
+    expired_payload['expires_at'] = 1
+    cache.set(
+        credentials.credential_cache_key(first.record.username),
+        expired_payload,
+        timeout=600,
+    )
+    assert credentials.validate_credential(first.record.username, first.password) is None
+    assert credentials.validate_credential(second.record.username, second.password) is not None
+
+
+def test_sftp_hook_ip_rate_limit_caps_username_rotation(host_settings, monkeypatch):
+    """用户名轮换不能绕过 IP 级粗限流。"""
+    import src.apps.plugin.core.sftp_gateway.hook as hook_module
+
+    monkeypatch.setattr(
+        hook_module,
+        'Log',
+        SimpleNamespace(warning=lambda *args, **kwargs: None, info=lambda *args, **kwargs: None),
+    )
+    factory = RequestFactory()
+
+    def call(username: str):
+        request = factory.post(
+            '/internal/sftp/auth/',
+            data=json.dumps({'username': username, 'password': 'wrong-password'}),
+            content_type='application/json',
+            HTTP_X_SM_SFTP_HOOK='h' * 48,
+        )
+        return sftp_auth_hook(request)
+
+    for index in range(_IP_ATTEMPTS_PER_MINUTE):
+        assert call(f'up_{index:016x}').status_code == 401
+    assert call('up_ffffffffffffffff').status_code == 429

@@ -122,6 +122,7 @@ services:
       SFTPGO_BINARY: '${SFTPGO_BINARY:-/usr/local/bin/sftpgo}'
       SFTPGO_HOME_DIR: '${SFTPGO_HOME_DIR:-/tmp}'
       SFTPGO_AUTO_DOWNLOAD: '${SFTPGO_AUTO_DOWNLOAD:-0}'
+      SFTPGO_TRUSTED_CIDRS: '${SFTPGO_TRUSTED_CIDRS:-}'
     volumes: &tenon_lite_app_volumes
       - Tenon_lite_app:/app/data
       - Tenon_lite_logs:/app/logs

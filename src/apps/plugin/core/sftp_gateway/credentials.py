@@ -336,7 +336,7 @@ def validate_credential(username: str, password: str) -> SftpCredentialRecord | 
     if record is None:
         return None
     if record.expires_at <= int(time.time()):
-        revoke_by_prefix(record.storage_prefix)
+        revoke_credential(record.username)
         return None
     expected = _password_digest(record.username, password)
     if not hmac.compare_digest(expected, record.password_hash):
