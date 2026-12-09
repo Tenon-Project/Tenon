@@ -15,21 +15,33 @@ from src.util.cache_keys import (
 
 TEST_NODE_UUID = '11111111-2222-3333-4444-555555555555'
 TEST_NODE_SAFE = '11111111_2222_3333_4444_555555555555'
+TEST_TDENGINE_SETTINGS = {
+    'URL': 'http://tdengine.test:6041',
+    'USER': 'root',
+    'PASSWORD': 'taosdata',
+    'DATABASE': 'tenon',
+    'KEEP_DAYS': 180,
+}
 
 
 @pytest.fixture(autouse=True)
-def _reset_tdengine_degraded_state():
-    """每个用例前清除 Redis 中的 TDengine 降级状态键。
+def _isolate_tdengine_runtime_mode():
+    """把用例固定在"TDengine 已配置且未降级"模式。
 
-    降级状态是跨进程共享的运行期事实：开发机上 TDengine 未运行时，
-    并发的 dev server 会持续把 ``tdengine_degraded`` 置位，令本文件的
-    写入用例误走主库降级分支（SimpleTestCase 下触发 threaded-connection
-    守卫）。既有用例的契约是"未降级"，因此这里显式复位。
+    本文件的查询/写入用例只验证 TDengine 侧 SQL 与客户端行为。宿主未配置
+    ``TDENGINE_URL``（主库模式）或常驻 dev server 持续刷新
+    ``tdengine_degraded`` 键时，分流会改走主库降级表，在 SimpleTestCase
+    下触发 threaded-connection 守卫。这里显式固定运行模式，避免用例依赖
+    部署环境与并发进程。
     """
-    from src.apps.tdengine.degradation import _cache_clear_degraded
+    from src.apps.tdengine.degradation import TdengineMode, _cache_clear_degraded
 
     _cache_clear_degraded()
-    yield
+    with patch(
+        'src.apps.tdengine.degradation.current_mode',
+        return_value=TdengineMode(enabled=True, degraded=False),
+    ):
+        yield
     _cache_clear_degraded()
 
 
@@ -231,12 +243,15 @@ class TDengineQueryWriteTests(SimpleTestCase):
     def test_write_node_usage_now(self, mock_ensure, mock_client):
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
+        before = int(time.time() * 1000)
         result = _run_async(TDengineQuery.write_node_usage(
             TEST_NODE_UUID, 50, 1024, 512, 100, 200, 1.5, 2.0, 1.8
         ))
         self.assertTrue(result)
         sql = mock_client.ainsert.call_args[0][0]
-        self.assertIn('NOW', sql)
+        timestamp = int(sql.split('VALUES (', 1)[1].split(',', 1)[0])
+        self.assertLessEqual(before, timestamp)
+        self.assertLessEqual(timestamp, int(time.time() * 1000))
 
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
@@ -258,12 +273,15 @@ class TDengineQueryWriteTests(SimpleTestCase):
     def test_write_cpu_core_usage_now(self, mock_ensure, mock_client):
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
+        before = int(time.time() * 1000)
         result = _run_async(TDengineQuery.write_cpu_core_usage(
             TEST_NODE_UUID, 1, 50.0
         ))
         self.assertTrue(result)
         sql = mock_client.ainsert.call_args[0][0]
-        self.assertIn('NOW', sql)
+        timestamp = int(sql.split('VALUES (', 1)[1].split(',', 1)[0])
+        self.assertLessEqual(before, timestamp)
+        self.assertLessEqual(timestamp, int(time.time() * 1000))
         self.assertIn(f'{TD_SUBTABLE_NODE_CPU_CORE}_{TEST_NODE_SAFE}_1', sql)
 
     @patch('src.apps.tdengine.query.tdengine_client')
@@ -969,6 +987,7 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertIn('/rest/sql/', url)
 
 
+@override_settings(TDENGINE=TEST_TDENGINE_SETTINGS)
 class TDengineClientAsyncTests(SimpleTestCase):
     """Tests for TDengineClient async methods."""
 
@@ -1148,8 +1167,10 @@ class TDengineSchemaTests(SimpleTestCase):
         from src.apps.tdengine.schema import ensure_network_subtable, network_subtable_name
         _run_async(ensure_network_subtable(TEST_NODE_UUID, '_all'))
         sql = mock_client.aexecute.call_args[0][0]
-        expected = f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_all'
+        expected = network_subtable_name(TEST_NODE_UUID, '_all')
         self.assertEqual(network_subtable_name(TEST_NODE_UUID, '_all'), expected)
+        self.assertTrue(expected.startswith(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}_all_'))
+        self.assertEqual(len(expected.rsplit('_', 1)[-1]), 16)
         self.assertIn(expected, sql)
         self.assertNotIn(f'{TD_SUBTABLE_NODE_NETWORK}_{TEST_NODE_SAFE}__all', sql)
 
