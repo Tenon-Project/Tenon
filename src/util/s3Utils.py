@@ -792,16 +792,16 @@ def compose_s3_object(object_name: str, source_objects: list[str], *, content_ty
         client = get_s3_client()
         ensure_bucket_exists(client)
         bucket = get_s3_bucket()
-        # 单源合成等价于复制，但复制会保留源对象的 Content-Type。仅当调用方
-        # 期望的类型与源一致时才走复制，否则继续用 compose 写入目标类型。
-        # RustFS 对极小的单段 multipart compose 会报伪 "Disk full"，复制路径
-        # 同时避开该缺陷且不需要经过 Panel 中转。
+        # 单源 compose 在 minio 中会短路为 CopyObject；旧路径发送
+        # metadata_directive=REPLACE，在 RustFS 磁盘压力下的具体失败条件尚未证实。
+        # 显式复制可避开该路径，但会继承源 Content-Type，因此仅在类型一致时使用。
         if len(source_objects) == 1:
             source_info = get_s3_object_info(source_objects[0], hash_local=False)
-            source_type = (source_info.content_type if source_info is not None else None) or 'application/octet-stream'
-            if source_type == content_type and copy_s3_object(
-                    source_objects[0], object_name, allow_stream_fallback=False):
-                return True
+            if source_info is not None:
+                source_type = source_info.content_type or 'application/octet-stream'
+                if source_type == content_type and copy_s3_object(
+                        source_objects[0], object_name, allow_stream_fallback=False):
+                    return True
         compose_sources = [ComposeSource(bucket, key) for key in source_objects]
         client.compose_object(
             bucket,

@@ -71,6 +71,8 @@ def test_remote_compose_single_source_uses_server_side_copy(settings, isolated_s
     assert (bucket, target) == (isolated_store['BUCKET'], 'target')
     assert isinstance(source, CopySource)
     assert (source.bucket_name, source.object_name) == (isolated_store['BUCKET'], 'one')
+    get_client.return_value.copy_object.assert_called_once()
+    get_client.return_value.get_object.assert_not_called()
     get_client.return_value.compose_object.assert_not_called()
 
 
@@ -83,6 +85,7 @@ def test_remote_compose_single_source_copy_failure_does_not_relay_through_panel(
         get_client.return_value.copy_object.side_effect = RuntimeError('copy unsupported')
         assert s3Utils.compose_s3_object('target', ['one'])
 
+    get_client.return_value.copy_object.assert_called_once()
     get_client.return_value.get_object.assert_not_called()
     get_client.return_value.compose_object.assert_called_once()
 
@@ -97,6 +100,27 @@ def test_remote_compose_single_source_keeps_requested_content_type(settings, iso
 
     get_client.return_value.copy_object.assert_not_called()
     get_client.return_value.compose_object.assert_called_once()
+    assert get_client.return_value.compose_object.call_args.kwargs['metadata'] == {
+        'Content-Type': 'application/x-tar',
+    }
+
+
+def test_remote_compose_single_source_missing_object_skips_copy(settings, isolated_store):
+    """源对象不存在时跳过复制，交 compose 处理。"""
+    settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
+            patch.object(s3Utils, 'get_s3_object_info', return_value=None):
+        s3Utils.compose_s3_object('target', ['missing'])
+
+    get_client.return_value.copy_object.assert_not_called()
+    get_client.return_value.compose_object.assert_called_once()
+
+
+def test_local_single_source_compose_preserves_bytes(isolated_store):
+    """本地模式单源合成仍按流式拼接写入目标。"""
+    assert s3Utils.upload_bytes_to_s3(b'local-bytes', 'local-source')
+    assert s3Utils.compose_s3_object('local-target', ['local-source'])
+    assert local_backend.read_bytes(isolated_store['BUCKET'], 'local-target') == b'local-bytes'
 
 
 def test_ticket_rejects_other_bucket_and_enforces_upload_size(client, isolated_store):
