@@ -684,6 +684,8 @@ SFTPGO = {
     'HOOK_SECRET': os.getenv('SFTPGO_HOOK_SECRET', ''),
     'HOOK_SECRET_FILE': os.getenv('SFTPGO_HOOK_SECRET_FILE', ''),
     'DATA_DIR': os.getenv('SFTPGO_DATA_DIR') or str(DATA_DIR / 'sftpgo'),
+    # S3 后端的本地缓冲目录（不是虚拟根）；必须是 SFTPGo 进程可写目录。
+    'HOME_DIR': os.getenv('SFTPGO_HOME_DIR') or '/tmp',
     'S3_ENDPOINT': os.getenv('SFTPGO_S3_ENDPOINT', ''),
     'S3_REGION': os.getenv('SFTPGO_S3_REGION', 'us-east-1'),
     'S3_FORCE_PATH_STYLE': _as_bool(os.getenv('SFTPGO_S3_FORCE_PATH_STYLE'), True),

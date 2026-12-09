@@ -113,6 +113,15 @@ services:
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
+      SFTPGO_ENABLED: '${SFTPGO_ENABLED:-1}'
+      SFTPGO_MODE: '${SFTPGO_MODE:-embedded}'
+      SFTPGO_BIND_ADDRESS: '${SFTPGO_BIND_ADDRESS:-0.0.0.0}'
+      SFTPGO_SFTP_PORT: '${SFTPGO_SFTP_PORT:-2022}'
+      SFTPGO_PUBLIC_PORT: '${SFTPGO_PUBLIC_PORT:-2022}'
+      SFTPGO_PUBLIC_HOST: '${SFTPGO_PUBLIC_HOST:-}'
+      SFTPGO_BINARY: '${SFTPGO_BINARY:-/usr/local/bin/sftpgo}'
+      SFTPGO_HOME_DIR: '${SFTPGO_HOME_DIR:-/tmp}'
+      SFTPGO_AUTO_DOWNLOAD: '${SFTPGO_AUTO_DOWNLOAD:-0}'
     volumes: &tenon_lite_app_volumes
       - Tenon_lite_app:/app/data
       - Tenon_lite_logs:/app/logs
@@ -123,6 +132,7 @@ services:
     # 需要直连调试时用 PANEL_BIND_ADDRESS 显式放开。
     ports:
       - "${PANEL_BIND_ADDRESS:-127.0.0.1}:${PANEL_PORT:-8000}:8000"
+      - "${SFTPGO_PUBLISH_PORT:-2022}:${SFTPGO_SFTP_PORT:-2022}"
     depends_on:
       postgres:
         condition: service_healthy
