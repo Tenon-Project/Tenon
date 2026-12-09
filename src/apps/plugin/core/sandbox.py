@@ -1552,6 +1552,10 @@ class PluginSandbox:
     def set_timeout(self, plugin_id: str, seconds: int):
         self._execution_timeouts[plugin_id] = seconds
 
+    def reset_timeout(self, plugin_id: str):
+        """恢复插件默认执行超时，避免清单移除声明后沿用旧值。"""
+        self._execution_timeouts.pop(plugin_id, None)
+
     def _resolve_timeout(self, plugin_id: str, override) -> int:
         """解析单次执行超时：显式 override 优先，其次插件级配置，最后全局默认。"""
         if override is None:

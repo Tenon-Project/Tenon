@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from src.apps.plugin.core.loader import manifest_execution_timeout_seconds
 from src.apps.plugin.core.sandbox import PluginSandbox
 
 pytestmark = pytest.mark.unit
@@ -56,6 +57,39 @@ def test_resolve_timeout_rejects_invalid_override() -> None:
         sandbox._resolve_timeout("plugin-a", 0)
     with pytest.raises(ValueError):
         sandbox._resolve_timeout("plugin-a", 4000)
+
+
+def test_manifest_execution_timeout_defaults_to_none() -> None:
+    """未声明 runtime.execution_timeout_seconds 时沿用沙箱默认值。"""
+    assert manifest_execution_timeout_seconds({}) is None
+    assert manifest_execution_timeout_seconds({'runtime': {'profile': 'in_process_restricted'}}) is None
+
+
+def test_manifest_execution_timeout_accepts_declared_value() -> None:
+    """跨节点分钟级 prepare 可在 manifest 中声明放宽后的执行超时。"""
+    manifest = {'runtime': {'execution_timeout_seconds': 1900}}
+    assert manifest_execution_timeout_seconds(manifest) == 1900
+
+
+@pytest.mark.parametrize('value', [0, 3601, -1, '60', True, 1.5])
+def test_manifest_execution_timeout_rejects_invalid_value(value: object) -> None:
+    """布尔、字符串、浮点和越界值都必须在加载期被拒绝。"""
+    with pytest.raises(ValueError, match='execution_timeout_seconds'):
+        manifest_execution_timeout_seconds({'runtime': {'execution_timeout_seconds': value}})
+
+
+def test_manifest_execution_timeout_rejects_non_mapping_runtime() -> None:
+    """runtime 必须是对象，避免清单结构错误被静默忽略。"""
+    with pytest.raises(ValueError, match='runtime'):
+        manifest_execution_timeout_seconds({'runtime': 'trusted_builtin'})
+
+
+def test_reset_timeout_restores_sandbox_default() -> None:
+    """插件清单移除声明后必须清除旧的放宽值。"""
+    sandbox = PluginSandbox()
+    sandbox.set_timeout('plugin-a', 1900)
+    sandbox.reset_timeout('plugin-a')
+    assert sandbox._resolve_timeout('plugin-a', None) == 30
 
 
 class _Ctx:

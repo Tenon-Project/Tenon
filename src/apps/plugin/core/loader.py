@@ -107,6 +107,33 @@ def manifest_disables_sandbox(manifest: Dict) -> bool:
     runtime = manifest.get('runtime') or {}
     return bool(manifest.get('disable_sandbox', False) or runtime.get('profile') == 'trusted_builtin')
 
+
+def manifest_execution_timeout_seconds(manifest: Dict) -> int | None:
+    """读取插件声明的单次沙箱执行超时秒数。
+
+    默认沙箱超时为 30 秒，只适合短调用；需要跨节点等待分钟级准备动作的
+    插件可在 ``runtime.execution_timeout_seconds`` 中显式放宽。声明必须
+    是 1..3600 的整数，缺省返回 ``None`` 表示沿用默认值。
+
+    Args:
+        manifest: 已解析的插件清单。
+
+    Returns:
+        声明的超时秒数，未声明时为 ``None``。
+
+    Raises:
+        ValueError: 声明值不是 1..3600 的整数。
+    """
+    runtime = manifest.get('runtime') or {}
+    if not isinstance(runtime, dict):
+        raise ValueError('runtime 必须是对象')
+    value = runtime.get('execution_timeout_seconds')
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 3600:
+        raise ValueError('runtime.execution_timeout_seconds 必须是 1..3600 的整数')
+    return value
+
 # 合法权限集直接从 PLUGIN_PERMISSIONS 派生，避免两处定义漂移
 from src.apps.plugin.permissions import PLUGIN_PERMISSIONS as _PLUGIN_PERM_MAP
 
@@ -1066,6 +1093,13 @@ class PluginLoader:
 
         if manifest_disables_sandbox(manifest):
             sandbox_disabled = True
+
+        execution_timeout_seconds = manifest_execution_timeout_seconds(manifest)
+        sandbox_singleton = PluginSandbox()
+        if execution_timeout_seconds is None:
+            sandbox_singleton.reset_timeout(plugin_id)
+        else:
+            sandbox_singleton.set_timeout(plugin_id, execution_timeout_seconds)
 
         permissions = list(permissions_override) if permissions_override is not None else get_manifest_permission_names(manifest)
 

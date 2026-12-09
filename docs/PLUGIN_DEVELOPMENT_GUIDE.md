@@ -1309,7 +1309,14 @@ import PluginIcon from '@/components/common/PluginIcon.vue'
 ```yaml
 runtime:
   profile: in_process_restricted
+  execution_timeout_seconds: 1900
 ```
+
+`execution_timeout_seconds`（1–3600）用于放宽该插件所有沙箱调用的单次执行超时。
+默认值为 30 秒，只适合短调用；需要跨节点等待分钟级准备动作（例如在目标节点
+创建 venv 并安装大依赖）的插件必须显式声明，并与调用方的等待上限保持一致，
+否则宿主会在节点仍在执行时先判定沙箱超时。未声明时加载器会清除该插件之前
+的放宽值，恢复默认超时。
 
 可选 profile 值：
 
