@@ -45,7 +45,7 @@ _SFTP_PERMISSIONS: tuple[str, ...] = (
 #: 同一 IP + 临时用户名每分钟允许的认证尝试次数。
 _AUTH_ATTEMPTS_PER_MINUTE = 60
 #: 同一来源 IP 每分钟允许的总 Hook 请求次数（覆盖畸形请求与用户名轮换）。
-_IP_ATTEMPTS_PER_MINUTE = 300
+_IP_ATTEMPTS_PER_MINUTE = 1200
 #: 同一用户允许的并发 SFTP 会话数。
 _MAX_SESSIONS = 4
 
