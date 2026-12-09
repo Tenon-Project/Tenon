@@ -792,10 +792,16 @@ def compose_s3_object(object_name: str, source_objects: list[str], *, content_ty
         client = get_s3_client()
         ensure_bucket_exists(client)
         bucket = get_s3_bucket()
-        # 单源合成等价于复制。RustFS 对极小的单段 multipart compose 会报
-        # 伪 "Disk full"，且复制不需要经过 Panel 中转，优先走服务端复制。
-        if len(source_objects) == 1 and copy_s3_object(source_objects[0], object_name):
-            return True
+        # 单源合成等价于复制，但复制会保留源对象的 Content-Type。仅当调用方
+        # 期望的类型与源一致时才走复制，否则继续用 compose 写入目标类型。
+        # RustFS 对极小的单段 multipart compose 会报伪 "Disk full"，复制路径
+        # 同时避开该缺陷且不需要经过 Panel 中转。
+        if len(source_objects) == 1:
+            source_info = get_s3_object_info(source_objects[0], hash_local=False)
+            source_type = (source_info.content_type if source_info is not None else None) or 'application/octet-stream'
+            if source_type == content_type and copy_s3_object(
+                    source_objects[0], object_name, allow_stream_fallback=False):
+                return True
         compose_sources = [ComposeSource(bucket, key) for key in source_objects]
         client.compose_object(
             bucket,
@@ -1031,9 +1037,12 @@ def calculate_s3_object_sha256(object_name: str, *, force_remote: bool = False) 
     return calculate_s3_object_digest(object_name, "sha256", force_remote=force_remote)
 
 
-def copy_s3_object(source_object: str, target_object: str) -> bool:
+def copy_s3_object(source_object: str, target_object: str, *, allow_stream_fallback: bool = True) -> bool:
     """
     在S3存储内部复制对象。
+
+    ``allow_stream_fallback=False`` 供上层 compose 使用：服务端复制失败时
+    直接返回 False，由调用方决定回退方式，避免把大对象经 Panel 全量中转。
     """
     if _prefer_local_write(target_object) or _has_current_local(source_object):
         try:
@@ -1055,6 +1064,8 @@ def copy_s3_object(source_object: str, target_object: str) -> bool:
             client.copy_object(bucket, target_object, CopySource(bucket, source_object))
             return True
         except Exception:
+            if not allow_stream_fallback:
+                return False
             source_info = client.stat_object(bucket, source_object)
             response = client.get_object(bucket, source_object)
             try:

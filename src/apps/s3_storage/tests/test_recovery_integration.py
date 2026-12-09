@@ -4,6 +4,7 @@ import hashlib
 import os
 import socket
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
@@ -57,13 +58,45 @@ def test_remote_compose_uses_minio_compose_sources(settings, isolated_store):
 
 
 def test_remote_compose_single_source_uses_server_side_copy(settings, isolated_store):
-    """单源合成走复制，绕开 RustFS 极小单段 compose 的伪磁盘满。"""
+    """单源合成在类型一致时走复制，绕开 RustFS 极小单段 compose 的伪磁盘满。"""
+    from minio.commonconfig import CopySource
+
     settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
-    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'):
+    info = SimpleNamespace(content_type='application/octet-stream')
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
+            patch.object(s3Utils, 'get_s3_object_info', return_value=info):
         assert s3Utils.compose_s3_object('target', ['one'])
 
-    get_client.return_value.copy_object.assert_called_once()
+    bucket, target, source = get_client.return_value.copy_object.call_args.args
+    assert (bucket, target) == (isolated_store['BUCKET'], 'target')
+    assert isinstance(source, CopySource)
+    assert (source.bucket_name, source.object_name) == (isolated_store['BUCKET'], 'one')
     get_client.return_value.compose_object.assert_not_called()
+
+
+def test_remote_compose_single_source_copy_failure_does_not_relay_through_panel(settings, isolated_store):
+    """服务端复制失败时交给 compose，不允许先全量 get+put 经 Panel 中转。"""
+    settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
+    info = SimpleNamespace(content_type='application/octet-stream')
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
+            patch.object(s3Utils, 'get_s3_object_info', return_value=info):
+        get_client.return_value.copy_object.side_effect = RuntimeError('copy unsupported')
+        assert s3Utils.compose_s3_object('target', ['one'])
+
+    get_client.return_value.get_object.assert_not_called()
+    get_client.return_value.compose_object.assert_called_once()
+
+
+def test_remote_compose_single_source_keeps_requested_content_type(settings, isolated_store):
+    """源类型与目标类型不一致时不能用复制保留旧 Content-Type。"""
+    settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
+    info = SimpleNamespace(content_type='application/zip')
+    with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
+            patch.object(s3Utils, 'get_s3_object_info', return_value=info):
+        assert s3Utils.compose_s3_object('target', ['one'], content_type='application/x-tar')
+
+    get_client.return_value.copy_object.assert_not_called()
+    get_client.return_value.compose_object.assert_called_once()
 
 
 def test_ticket_rejects_other_bucket_and_enforces_upload_size(client, isolated_store):
