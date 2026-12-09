@@ -131,6 +131,21 @@ MODULE_MANIFEST = ModuleManifest(
             severity="critical",
             sensitive=True,
         ),
+        AuditActionSpec(
+            id="plugin.sftp.credential_issue",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginSftpCredentialIssue",
+            severity="info",
+        ),
+        AuditActionSpec(
+            id="plugin.sftp.credential_revoke",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginSftpCredentialRevoke",
+            severity="info",
+            requires_actor=False,
+        ),
     ),
     guard_kinds=(
         build_plugin_delegated_execute_kind(),

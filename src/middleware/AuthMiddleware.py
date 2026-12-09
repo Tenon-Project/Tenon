@@ -12,6 +12,7 @@ class AuthMiddleware(MiddlewareMixin):
         "/_internal/runtime/hosts/heartbeat",
         "/api/auth/node/renew-cert",
         "/api/auth/node/method-policies",
+        "/internal/sftp/auth/",
     }
     NODE_ALLOWED_PATHS = {
         "/api/files/node/download",

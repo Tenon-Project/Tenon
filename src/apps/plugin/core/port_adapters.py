@@ -3576,6 +3576,19 @@ class StoragePortAdapter:
             total += int(item.get("size") or 0)
         return total
 
+    def remaining_bucket_bytes(self, plugin_id: str) -> int:
+        """返回插件命名空间当前剩余的桶配额字节数（不小于 0）。
+
+        Args:
+            plugin_id: 插件 ID。
+
+        Returns:
+            剩余字节数；宿主配额已耗尽时为 0。
+        """
+        plugin_id = self._assert_plugin_scope(plugin_id)
+        quota = self._quota()
+        return max(0, int(quota.bucket_quota_bytes) - self._namespace_usage_bytes(plugin_id))
+
     def presigned_put_url(
         self,
         plugin_id: str,

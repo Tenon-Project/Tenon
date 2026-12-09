@@ -678,6 +678,10 @@ class PluginCapabilityGateway:
             "host.process.managed.exec_once": self._host_process_exec_once,
             "host.process.managed.send_wol": self._host_process_send_wol,
             "host.process.managed.ipmi_power": self._host_process_ipmi_power,
+            "host.sftp.upload": self._host_sftp_upload,
+            "host.sftp.upload.issue": self._host_sftp_issue_upload,
+            "host.sftp.upload.revoke": self._host_sftp_revoke_upload,
+            "host.sftp.upload.status": self._host_sftp_upload_status,
         })
 
     def call(self, operation: str, *args, **kwargs):
@@ -4213,6 +4217,204 @@ class PluginCapabilityGateway:
             )
         with host_runtime_context():
             return HostProcessService().ipmi_power(spec)
+
+    # ------------------------------------------------------------------
+    # 宿主托管 SFTPGo：为插件对象前缀签发短期上传凭据。
+    # ------------------------------------------------------------------
+
+    def _host_sftp_upload(self, action_or_request: object, payload: object = None):
+        """兼容 ``host.sftp.upload`` 泛化调用的动作分发。"""
+        if type(action_or_request) is str:
+            action = action_or_request
+            if action == "issue":
+                return self._host_sftp_issue_upload(payload)
+            if action == "revoke":
+                return self._host_sftp_revoke_upload(payload)
+            if action == "status":
+                return self._host_sftp_upload_status(payload)
+            raise ValueError(f"未知的 host.sftp.upload 动作: {action!r}")
+        from src.plugin_sdk.sftp import SftpUploadIssueRequest
+        if isinstance(action_or_request, SftpUploadIssueRequest):
+            return self._host_sftp_issue_upload(action_or_request)
+        raise ValueError("host.sftp.upload 请求载荷非法")
+
+    def _host_sftp_issue_upload(self, payload: object):
+        """签发绑定插件对象前缀、最终用户与业务作用域的临时 SFTP 凭据。"""
+        self._require_exact_plugin_permission("host.sftp.upload")
+        self._check_rate("host.sftp.upload.issue", max_calls=10, window_seconds=60.0)
+        from src.plugin_sdk.runtime import get_actor_user_id
+        from src.plugin_sdk.sftp import SftpUploadIssueRequest
+
+        if isinstance(payload, SftpUploadIssueRequest):
+            req = payload
+        elif type(payload) is dict:
+            req = SftpUploadIssueRequest.from_mapping(payload)
+        else:
+            raise ValueError("issue 请求载荷非法")
+        actor_user_id = get_actor_user_id(default=None)
+        if type(actor_user_id) is not int or actor_user_id <= 0:
+            raise PluginPermissionError("SFTP 凭据必须绑定最终用户身份")
+
+        with trusted_internal_imports():
+            from src.apps.plugin.core.sftp_gateway import credentials
+            from src.apps.plugin.core.sftp_gateway.config import (
+                resolve_public_host,
+                sftpgo_settings,
+            )
+            from src.apps.plugin.core.sftp_gateway.supervisor import status_snapshot
+
+            snapshot = status_snapshot()
+            if not bool(snapshot.get("available")):
+                reason = str(snapshot.get("reason") or "unavailable")
+                raise PluginUnavailableError(f"SFTP 上传暂不可用（{reason}）")
+            settings_snapshot = sftpgo_settings()
+            remaining = self._object_storage_port().remaining_bucket_bytes(self._plugin.plugin_id)
+            if remaining <= 0:
+                raise PluginQuotaError("插件存储配额不足")
+            issued = credentials.issue_credential(
+                plugin_id=self._plugin.plugin_id,
+                actor_user_id=actor_user_id,
+                prefix=req.prefix,
+                scope=dict(req.frozen_scope()),
+                ttl_seconds=req.ttl_seconds or None,
+                max_total_bytes=req.max_total_bytes,
+                max_files=req.max_files or int(settings_snapshot.get("MAX_FILES") or 0),
+                bucket_remaining_bytes=remaining,
+            )
+            public_host = resolve_public_host(
+                req.public_host,
+                configured=str(settings_snapshot.get("PUBLIC_HOST") or ""),
+            )
+            public_port = int(
+                settings_snapshot.get("PUBLIC_PORT")
+                or settings_snapshot.get("SFTP_PORT")
+                or 2022
+            )
+            expires_in_seconds = max(0, issued.record.expires_at - int(time.time()))
+            self._audit_sftp_credential(
+                action_id="plugin.sftp.credential_issue",
+                actor_user_id=actor_user_id,
+                payload={
+                    "caller_plugin_id": self._plugin.plugin_id,
+                    "final_user_id": actor_user_id,
+                    "username": issued.record.username,
+                    "prefix": issued.record.storage_prefix,
+                    "scope": dict(issued.record.scope),
+                    "expires_at": issued.record.expires_at,
+                    "quota_size": issued.record.quota_size,
+                    "quota_files": issued.record.quota_files,
+                },
+                content=(
+                    f"plugin={self._plugin.plugin_id} username={issued.record.username} "
+                    f"prefix={issued.record.storage_prefix} expires_at={issued.record.expires_at}"
+                ),
+            )
+            return {
+                "host": public_host,
+                "port": public_port,
+                "username": issued.record.username,
+                "password": issued.password,
+                "expires_at": issued.record.expires_at,
+                "expires_in_seconds": expires_in_seconds,
+                "storage_prefix": issued.record.storage_prefix,
+                "relative_prefix": issued.record.relative_prefix,
+                "quota_size": issued.record.quota_size,
+                "quota_files": issued.record.quota_files,
+            }
+
+    def _host_sftp_revoke_upload(self, payload: object):
+        """按插件对象前缀吊销当前活跃的临时 SFTP 凭据。"""
+        self._require_exact_plugin_permission("host.sftp.upload")
+        self._check_rate("host.sftp.upload.revoke", max_calls=30, window_seconds=10.0)
+        from src.plugin_sdk.sftp import SftpUploadRevokeRequest
+
+        if isinstance(payload, SftpUploadRevokeRequest):
+            req = payload
+        elif type(payload) is dict:
+            req = SftpUploadRevokeRequest.from_mapping(payload)
+        else:
+            raise ValueError("revoke 请求载荷非法")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.sftp_gateway import credentials
+
+            relative_prefix, storage_prefix = credentials.normalize_plugin_prefix(
+                self._plugin.plugin_id,
+                req.prefix,
+            )
+            revoked_username = credentials.revoke_by_prefix(storage_prefix)
+            from src.plugin_sdk.runtime import get_actor_user_id
+
+            self._audit_sftp_credential(
+                action_id="plugin.sftp.credential_revoke",
+                actor_user_id=get_actor_user_id(default=None),
+                payload={
+                    "caller_plugin_id": self._plugin.plugin_id,
+                    "prefix": storage_prefix,
+                    "username": revoked_username,
+                    "revoked": bool(revoked_username),
+                },
+                content=(
+                    f"plugin={self._plugin.plugin_id} prefix={storage_prefix} "
+                    f"username={revoked_username or '-'}"
+                ),
+            )
+            return {
+                "relative_prefix": relative_prefix,
+                "storage_prefix": storage_prefix,
+                "revoked": bool(revoked_username),
+                "username": revoked_username,
+            }
+
+    def _host_sftp_upload_status(self, payload: object):
+        """返回 SFTP 能力可用性、对外端口与原因码。"""
+        self._require_exact_plugin_permission("host.sftp.upload")
+        self._check_rate("host.sftp.upload.status", max_calls=60, window_seconds=10.0)
+        from src.plugin_sdk.sftp import SftpUploadStatusRequest
+
+        if payload is None:
+            req = SftpUploadStatusRequest()
+        elif isinstance(payload, SftpUploadStatusRequest):
+            req = payload
+        elif type(payload) is dict:
+            req = SftpUploadStatusRequest.from_mapping(payload)
+        else:
+            raise ValueError("status 请求载荷非法")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.sftp_gateway.config import (
+                resolve_public_host,
+                sftpgo_settings,
+            )
+            from src.apps.plugin.core.sftp_gateway.supervisor import status_snapshot
+
+            snapshot = status_snapshot()
+            settings_snapshot = sftpgo_settings()
+            snapshot["host"] = resolve_public_host(
+                req.public_host,
+                configured=str(settings_snapshot.get("PUBLIC_HOST") or ""),
+            )
+            return snapshot
+
+    @staticmethod
+    def _audit_sftp_credential(
+        *,
+        action_id: str,
+        actor_user_id: int | None,
+        payload: dict,
+        content: str,
+    ) -> None:
+        """写入已注册的 SFTP 凭据审计；失败时让调用方失败关闭。"""
+        with trusted_internal_imports():
+            from src.apps.audit.repositories.audit_repository import AuditRepository
+            from src.apps.core.audit.actions import write_registered_audit
+
+            record = write_registered_audit(
+                action_id=action_id,
+                actor=actor_user_id,
+                content=content,
+                payload=payload,
+                publish=False,
+            )
+            AuditRepository.create_operation(record)
 
 
 class SdkPluginAdapter(BasePlugin):

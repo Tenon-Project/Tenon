@@ -216,6 +216,18 @@ CACHE_KEY_S3_DEGRADED = "s3_degraded"
 # （幂等），无正确性影响。
 CACHE_KEY_S3_BUCKET_CORS_READY = "s3_bucket_cors_ready:"
 
+# SFTPGo 数据集 SFTP 上传的短期凭据与运行态。
+# credential 以临时用户名为键，值含密码 HMAC（不存明文）与版本前缀；
+# prefix 索引支持刷新/提交后按版本前缀吊销；auth_rate 是 Hook 入口限流；
+# sftpgo 状态供插件状态接口读取。全部丢失容忍：凭据重新签发、状态重算。
+CACHE_PREFIX_SFTP_CREDENTIAL = "sm:sftp:credential:v1:"
+CACHE_PREFIX_SFTP_PREFIX_INDEX = "sm:sftp:prefix:v1:"
+CACHE_PREFIX_SFTP_AUTH_RATE = "sm:sftp:auth_rate:v1:"
+CACHE_PREFIX_SFTPGO_STATUS = "sm:sftpgo:status:v1"
+CACHE_TTL_SFTP_CREDENTIAL = 1800
+CACHE_TTL_SFTP_AUTH_RATE = 60
+CACHE_TTL_SFTPGO_STATUS = 60
+
 # 外部 API 凭据（MCP/CLI 通道，owner=apps.core.api_key）。
 # cred 快照以 key 摘要哈希为键（认证时尚无 client_id）；命中后必须复核
 # DB 行 is_active/expires/version，因此吊销在缓存窗内实时失效。limit=core.api_key

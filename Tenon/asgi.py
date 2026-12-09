@@ -56,6 +56,15 @@ try:
 except Exception as _worker_exc:
     Log.error(f"[ASGI] embedded worker 启动失败: {_worker_exc}")
 
+# 启动数据集 SFTP 上传所需的 SFTPGo 托管进程（embedded 模式）。
+# 与 embedded worker 同属 ASGI 引导层，不在 AppConfig.ready() 中执行；
+# supervisor 内部通过 Redis 单实例锁选择唯一宿主，失败只降级该能力。
+try:
+    from src.apps.plugin.core.sftp_gateway.supervisor import start_sftpgo_supervisor_if_needed
+    start_sftpgo_supervisor_if_needed()
+except Exception as _sftpgo_exc:
+    Log.error(f"[ASGI] SFTPGo supervisor 启动失败: {_sftpgo_exc}")
+
 from channels.security.websocket import AllowedHostsOriginValidator
 from django.core.asgi import get_asgi_application
 from channels.routing import ProtocolTypeRouter

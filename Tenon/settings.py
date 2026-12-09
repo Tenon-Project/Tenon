@@ -666,12 +666,49 @@ if _unknown_health_checks:
         + f'（可选值: {", ".join(HEALTH_KNOWN_CHECKS)}）'
     )
 
+# 数据集 SFTP 上传：SFTPGo 服务连接参数与托管方式。
+# 默认由 Panel 拉起并监管 SFTPGo 子进程（embedded）；external 模式复用外部
+# SFTPGo 实例，disabled 关闭能力。二进制/凭据目录只落本机文件，不经 config.json，
+# 避免安装配置重写时丢失该段。
+SFTPGO = {
+    'ENABLED': _as_bool(os.getenv('SFTPGO_ENABLED'), True),
+    'MODE': (os.getenv('SFTPGO_MODE') or 'embedded').strip().lower(),
+    'BINARY': os.getenv('SFTPGO_BINARY', ''),
+    'SFTP_PORT': int(os.getenv('SFTPGO_SFTP_PORT') or '2022'),
+    'BIND_ADDRESS': os.getenv('SFTPGO_BIND_ADDRESS', '0.0.0.0'),
+    'PUBLIC_HOST': os.getenv('SFTPGO_PUBLIC_HOST', ''),
+    'PUBLIC_PORT': int(os.getenv('SFTPGO_PUBLIC_PORT') or os.getenv('SFTPGO_SFTP_PORT') or '2022'),
+    'PANEL_INTERNAL_URL': (
+        os.getenv('SFTPGO_PANEL_INTERNAL_URL') or 'http://127.0.0.1:8000'
+    ).rstrip('/'),
+    'HOOK_SECRET': os.getenv('SFTPGO_HOOK_SECRET', ''),
+    'HOOK_SECRET_FILE': os.getenv('SFTPGO_HOOK_SECRET_FILE', ''),
+    'DATA_DIR': os.getenv('SFTPGO_DATA_DIR') or str(DATA_DIR / 'sftpgo'),
+    'S3_ENDPOINT': os.getenv('SFTPGO_S3_ENDPOINT', ''),
+    'S3_REGION': os.getenv('SFTPGO_S3_REGION', 'us-east-1'),
+    'S3_FORCE_PATH_STYLE': _as_bool(os.getenv('SFTPGO_S3_FORCE_PATH_STYLE'), True),
+    'S3_SKIP_TLS_VERIFY': _as_bool(os.getenv('SFTPGO_S3_SKIP_TLS_VERIFY'), False),
+    'CREDENTIAL_TTL_SECONDS': int(os.getenv('SFTPGO_CREDENTIAL_TTL_SECONDS') or '1800'),
+    'MAX_FILES': int(os.getenv('SFTPGO_MAX_FILES') or '50000'),
+    'AUTO_DOWNLOAD': _as_bool(os.getenv('SFTPGO_AUTO_DOWNLOAD'), True),
+    'TRUSTED_CIDRS': os.getenv('SFTPGO_TRUSTED_CIDRS', '127.0.0.0/8,::1/128'),
+    'RUN_AS_USER': os.getenv('SFTPGO_RUN_AS_USER', ''),
+    'VERSION': os.getenv('SFTPGO_VERSION', '2.7.6'),
+}
+
+if SFTPGO['MODE'] not in {'embedded', 'external', 'disabled'}:
+    raise RuntimeError(
+        f"SFTPGO_MODE 只能是 embedded/external/disabled，当前值: {SFTPGO['MODE']!r}"
+    )
+if not 60 <= SFTPGO['CREDENTIAL_TTL_SECONDS'] <= 86400:
+    raise RuntimeError('SFTPGO_CREDENTIAL_TTL_SECONDS 必须在 60..86400 之间')
+
 # 启动前环境检查（preflight）参与阻断判定的依赖集合。database、redis 恒为
 # 必需且不受本值影响（JWT 认证 fail-closed / ORM 整体停摆，缺失即无法登录）；
-# tdengine/s3 默认仅告警不阻断（缺时序库或对象存储的精简部署可正常运行，
-# 仅监控图表/文件分发降级），显式加入本值时失败即拒绝启动。
+# tdengine/s3/sftpgo 默认仅告警不阻断（缺时序库、对象存储或 SFTP 的精简部署
+# 可正常运行，仅对应能力降级），显式加入本值时失败即拒绝启动。
 # 整体跳过用环境变量 SKIP_ENVIRONMENT_CHECK（任意值），见 apps/core/preflight.py。
-PREFLIGHT_KNOWN_CHECKS = ('database', 'redis', 'tdengine', 's3')
+PREFLIGHT_KNOWN_CHECKS = ('database', 'redis', 'tdengine', 's3', 'sftpgo')
 
 _preflight_required_raw = tuple(
     item.strip()

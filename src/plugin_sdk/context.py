@@ -27,6 +27,11 @@ from src.plugin_sdk.errors import (
 from src.plugin_sdk.events import EventSubscription, PluginEvent
 from src.plugin_sdk.cache_namespace import CacheClient
 from src.plugin_sdk.data import DataClient
+from src.plugin_sdk.sftp import (
+    SftpUploadIssueRequest,
+    SftpUploadRevokeRequest,
+    SftpUploadStatusRequest,
+)
 from src.plugin_sdk.system import NodeInstallClient, NodesClient, UsersClient
 from src.plugin_sdk.system.smtp import SmtpClient
 
@@ -1205,6 +1210,25 @@ class _HostProcessApi:
         return self._gateway.call("host.process.managed.ipmi_power", request)
 
 
+class _SftpApi:
+    """宿主托管 SFTPGo 的临时上传凭据接口（需要 ``host.sftp.upload`` 权限）。"""
+
+    def __init__(self, gateway) -> None:
+        self._gateway = gateway
+
+    def issue_upload(self, request: SftpUploadIssueRequest):
+        """为插件对象前缀签发短期 SFTP 上传凭据。"""
+        return self._gateway.call("host.sftp.upload.issue", request)
+
+    def revoke_upload(self, request: SftpUploadRevokeRequest):
+        """按插件对象前缀吊销当前活跃 SFTP 凭据。"""
+        return self._gateway.call("host.sftp.upload.revoke", request)
+
+    def status(self, request: SftpUploadStatusRequest):
+        """查询宿主 SFTP 能力状态（可用性、公网端口与原因码）。"""
+        return self._gateway.call("host.sftp.upload.status", request)
+
+
 @dataclass(eq=False)
 class PluginContext:
     """Stable SDK facade. The injected gateway is an implementation detail."""
@@ -1261,6 +1285,7 @@ class PluginContext:
         self.ops = _OpsApi(gateway)
         self.help = _HelpApi(gateway)
         self.host_process = _HostProcessApi(gateway)
+        self.sftp = _SftpApi(gateway)
         self.plugin_dir = str(gateway.plugin_dir or "")
         self.data = DataClient(gateway)
         from src.plugin_sdk.system.approval_execution import ApprovalExecutionClient

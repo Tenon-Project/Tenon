@@ -1489,6 +1489,44 @@ class PluginService:
         self._require_permission("plugin.storage.write")
         return self._get_object_storage_port().temporary_credentials(prefix, **kwargs)
 
+    def host_sftp_issue_upload(
+        self,
+        prefix: str,
+        *,
+        scope: Mapping[str, str],
+        max_total_bytes: int = 0,
+        max_files: int = 0,
+        public_host: str = "",
+        ttl_seconds: int = 0,
+    ):
+        """请求宿主为插件对象前缀签发短期 SFTP 上传凭据。"""
+        from src.plugin_sdk.sftp import SftpUploadIssueRequest
+
+        self._require_permission("host.sftp.upload")
+        request = SftpUploadIssueRequest(
+            prefix=prefix,
+            scope=scope,
+            max_total_bytes=int(max_total_bytes),
+            max_files=int(max_files),
+            public_host=public_host,
+            ttl_seconds=int(ttl_seconds),
+        )
+        return self.ctx.sftp.issue_upload(request)
+
+    def host_sftp_revoke_upload(self, prefix: str):
+        """按插件对象前缀吊销当前活跃 SFTP 凭据。"""
+        from src.plugin_sdk.sftp import SftpUploadRevokeRequest
+
+        self._require_permission("host.sftp.upload")
+        return self.ctx.sftp.revoke_upload(SftpUploadRevokeRequest(prefix=prefix))
+
+    def host_sftp_status(self, *, public_host: str = ""):
+        """查询宿主 SFTP 能力状态。"""
+        from src.plugin_sdk.sftp import SftpUploadStatusRequest
+
+        self._require_permission("host.sftp.upload")
+        return self.ctx.sftp.status(SftpUploadStatusRequest(public_host=public_host))
+
     def host_storage_presigned_get(self, key: str, **kwargs):
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().presigned_get(key, **kwargs)

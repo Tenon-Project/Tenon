@@ -92,6 +92,8 @@ urlpatterns = [
     # 业务流一律走各自专属视图。
     path('api/events/', eventstream_events),
     path('_internal/runtime/', include('src.apps.core.runtime_control.urls')),
+    # SFTPGo 外部鉴权 Hook：仅容器/本机回环可达，视图校验共享密钥与来源网段。
+    path('internal/sftp/', include('src.apps.plugin.core.sftp_gateway.urls')),
 ]
 
 urlpatterns += urlpatterns_from_manifests()

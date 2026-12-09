@@ -81,6 +81,11 @@ from src.plugin_sdk.host_process import (
     HostRuntimePackageRegisterRequest,
     HostWolSendRequest,
 )
+from src.plugin_sdk.sftp import (
+    SftpUploadIssueRequest,
+    SftpUploadRevokeRequest,
+    SftpUploadStatusRequest,
+)
 from src.plugin_sdk.definition import Plugin
 from src.plugin_sdk.events import EventSubscription, PluginEvent
 from src.plugin_sdk.errors import (
@@ -158,6 +163,9 @@ __all__ = [
     "HostRuntimePackageListRequest",
     "HostRuntimePackageRegisterRequest",
     "HostWolSendRequest",
+    "SftpUploadIssueRequest",
+    "SftpUploadRevokeRequest",
+    "SftpUploadStatusRequest",
     "CAPABILITY_HOST_PROCESS_MANAGED",
     "EventSubscription",
     "AtomicUpdate",

@@ -30,8 +30,9 @@ from django.conf import settings
 
 from src.util.logger import Log
 
-# 全部检查项；与 /healthz 的 database/cache/tdengine 口径对齐，外加对象存储 s3。
-PREFLIGHT_KNOWN_CHECKS: tuple[str, ...] = ("database", "redis", "tdengine", "s3")
+# 全部检查项；与 /healthz 的 database/cache/tdengine 口径对齐，外加对象存储 s3
+# 与数据集 SFTP 上传所需的 sftpgo。
+PREFLIGHT_KNOWN_CHECKS: tuple[str, ...] = ("database", "redis", "tdengine", "s3", "sftpgo")
 
 # 恒必需项：Redis 不可用导致 JWT 黑名单与 nonce 防重放全部 fail-closed（无法登录），
 # 数据库不可用导致 Django ORM 整体停摆，二者缺失时进程没有可用的运行含义。
@@ -57,6 +58,7 @@ _HINTS: dict[str, str] = {
     "redis": f"检查 REDIS_URL（默认 redis://localhost:6379）与 Redis 服务。登录鉴权、WebSocket、nonce 防重放与任务队列都依赖 Redis，断线将直接导致无法登录。确需受限环境启动时设置 {SKIP_ENVIRONMENT_CHECK_VAR}=1。",
     "tdengine": "检查 TDENGINE_URL（留空即主库模式，不启用时序库）与 TDengine 服务。断线主要影响监控图表、遥测存储与告警，不影响登录与命令执行。",
     "s3": "检查 S3_ENDPOINT（留空即本地文件系统模式；旧名 RUSTFS_ENDPOINT/MINIO_ENDPOINT 仍兼容）与 bucket（默认 file-distribution）。断线影响集群文件分发、节点制品下发与诊断产物上传，不影响登录与命令执行。",
+    "sftpgo": "检查 SFTPGO_BINARY 或 PATH 中的 sftpgo（Linux 可开启 SFTPGO_AUTO_DOWNLOAD 自动下载固定版本）；LoongArch 无官方二进制时请配置 SFTPGO_MODE=external 并自行提供 SFTPGo。SFTP 不可用只影响数据集 SFTP 上传，不影响 Web/Git 上传。",
 }
 
 
@@ -269,13 +271,48 @@ def _probe_s3() -> tuple[bool, str]:
         return False, _detail_of(exc)
 
 
+def _probe_sftpgo() -> tuple[bool, str]:
+    """检查 SFTPGo 托管能力是否具备启动条件。
+
+    不在此处下载二进制（启动期下载由 supervisor 执行并带退避），只解析现有
+    来源：显式配置、自动安装目录或 PATH。未启用/external 模式按通过处理。
+    """
+    configured = settings.SFTPGO
+    if not isinstance(configured, dict):
+        return True, "未配置 SFTPGo，跳过检查"
+    if not bool(configured.get("ENABLED")):
+        return True, "SFTPGo 未启用"
+    mode = str(configured.get("MODE") or "embedded")
+    if mode == "disabled":
+        return True, "SFTPGo 已禁用"
+    if mode == "external":
+        return True, "external 模式由外部 SFTPGo 实例提供"
+
+    from src.apps.plugin.core.sftp_gateway.provisioning import (
+        SftpGoUnavailable,
+        platform_asset,
+        resolve_binary,
+    )
+
+    try:
+        binary = resolve_binary(allow_download=False)
+        return True, f"二进制就绪：{binary.name}"
+    except SftpGoUnavailable as exc:
+        if bool(configured.get("AUTO_DOWNLOAD")) and platform_asset() is not None:
+            return True, "二进制缺失，启动时将自动下载固定版本"
+        return False, f"SFTPGo 不可用（{exc.reason}）"
+    except Exception as exc:
+        return False, f"SFTPGo 检查失败：{type(exc).__name__}"
+
+
 def _default_probes() -> dict[str, Prober]:
-    """默认的四项探测映射。单项探测内部已捕获异常，不会向外抛出中断汇总。"""
+    """默认的探测映射。单项探测内部已捕获异常，不会向外抛出中断汇总。"""
     return {
         "database": _probe_database,
         "redis": _probe_redis,
         "tdengine": _probe_tdengine,
         "s3": _probe_s3,
+        "sftpgo": _probe_sftpgo,
     }
 
 
@@ -373,7 +410,7 @@ def _log_report(report: PreflightReport) -> None:
         names = ", ".join(f"{r.name}（{r.detail}）" for r in optional)
         Log.warning(f"启动前环境检查：可选依赖不可用（不阻断启动，相关功能降级）：{names}")
         return
-    Log.info("启动前环境检查通过：数据库、Redis、TDengine、对象存储均就绪")
+    Log.info("启动前环境检查通过：数据库、Redis、TDengine、对象存储、SFTPGo 均就绪")
 
 
 class PreflightBlockingError(Exception):
