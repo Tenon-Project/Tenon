@@ -134,7 +134,8 @@ print(json.dumps({
         self.assertEqual(
             django_app["ports"],
             [
-                "${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}:${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}"
+                "${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}:${PLUGIN_NODE_TCP_RELAY_PORT_START:-22000}-${PLUGIN_NODE_TCP_RELAY_PORT_END:-22063}",
+                "${SFTPGO_PUBLISH_PORT:-2022}:${SFTPGO_SFTP_PORT:-2022}",
             ],
         )
         self.assertEqual(

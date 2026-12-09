@@ -193,11 +193,14 @@ def test_lite_redis_never_evicts_keys_without_ttl() -> None:
 
 
 def test_lite_daphne_port_is_not_published_by_default() -> None:
-    """明文 Daphne 端口暴露到 0.0.0.0 会绕过 TLS 与安全上下文要求。"""
+    """明文 Daphne 端口不得暴露到 0.0.0.0；SFTP 端口独立发布供客户端上传。"""
 
     ports = _compose()["services"]["django_app"]["ports"]
 
-    assert ports == ["${PANEL_BIND_ADDRESS:-127.0.0.1}:${PANEL_PORT:-8000}:8000"]
+    assert ports == [
+        "${PANEL_BIND_ADDRESS:-127.0.0.1}:${PANEL_PORT:-8000}:8000",
+        "${SFTPGO_PUBLISH_PORT:-2022}:${SFTPGO_SFTP_PORT:-2022}",
+    ]
 
 
 def test_lite_nginx_forwards_websocket_upgrade_for_plugin_routes() -> None:
