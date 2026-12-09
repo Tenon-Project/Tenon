@@ -27,6 +27,10 @@ from src.plugin_sdk.errors import (
 from src.plugin_sdk.events import EventSubscription, PluginEvent
 from src.plugin_sdk.cache_namespace import CacheClient
 from src.plugin_sdk.data import DataClient
+from src.plugin_sdk.git_push import (
+    GitPushIssueRequest,
+    GitPushStatusRequest,
+)
 from src.plugin_sdk.sftp import (
     SftpUploadIssueRequest,
     SftpUploadRevokeRequest,
@@ -1210,6 +1214,21 @@ class _HostProcessApi:
         return self._gateway.call("host.process.managed.ipmi_power", request)
 
 
+class _GitPushApi:
+    """宿主 Git 推送数据面的 Grant 接口（需要 ``host.git.push`` 权限）。"""
+
+    def __init__(self, gateway) -> None:
+        self._gateway = gateway
+
+    def issue(self, request: GitPushIssueRequest) -> dict[str, object]:
+        """签发绑定插件、最终用户与仓库路径的短期推送 Token。"""
+        return self._gateway.call("host.git.push.issue", request)
+
+    def status(self, request: GitPushStatusRequest) -> dict[str, object]:
+        """查询某仓库的推送状态与成功回执。"""
+        return self._gateway.call("host.git.push.status", request)
+
+
 class _SftpApi:
     """宿主托管 SFTPGo 的临时上传凭据接口（需要 ``host.sftp.upload`` 权限）。"""
 
@@ -1286,6 +1305,7 @@ class PluginContext:
         self.help = _HelpApi(gateway)
         self.host_process = _HostProcessApi(gateway)
         self.sftp = _SftpApi(gateway)
+        self.git_push = _GitPushApi(gateway)
         self.plugin_dir = str(gateway.plugin_dir or "")
         self.data = DataClient(gateway)
         from src.plugin_sdk.system.approval_execution import ApprovalExecutionClient

@@ -30,6 +30,7 @@ EXPECTED_SERVICES = {
     "django_app",
     "worker",
     "scheduler",
+    "git_gateway",
     "workspace_runtime_gateway",
     "workspace_runtime_agent",
     "guacd",

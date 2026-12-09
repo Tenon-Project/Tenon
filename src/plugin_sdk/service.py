@@ -1527,6 +1527,44 @@ class PluginService:
         self._require_permission("host.sftp.upload")
         return self.ctx.sftp.status(SftpUploadStatusRequest(public_host=public_host))
 
+    def host_git_push_issue(
+        self,
+        *,
+        namespace: str,
+        resource_id: str,
+        repo: str,
+        object_key: str,
+        scope: Mapping[str, str],
+        max_bytes: int = 0,
+        ttl_seconds: int = 0,
+    ) -> dict[str, object]:
+        """请求宿主签发短期 Git 推送 Grant。"""
+        from src.plugin_sdk.git_push import GitPushIssueRequest
+
+        self._require_permission("host.git.push")
+        return self.ctx.git_push.issue(GitPushIssueRequest(
+            namespace=namespace,
+            resource_id=resource_id,
+            repo=repo,
+            object_key=object_key,
+            scope=scope,
+            max_bytes=int(max_bytes),
+            ttl_seconds=int(ttl_seconds),
+        ))
+
+    def host_git_push_status(
+        self, *, namespace: str, resource_id: str, repo: str,
+    ) -> dict[str, object]:
+        """查询宿主 Git 推送状态与回执。"""
+        from src.plugin_sdk.git_push import GitPushStatusRequest
+
+        self._require_permission("host.git.push")
+        return self.ctx.git_push.status(GitPushStatusRequest(
+            namespace=namespace,
+            resource_id=resource_id,
+            repo=repo,
+        ))
+
     def host_storage_presigned_get(self, key: str, **kwargs):
         self._require_permission("plugin.storage.read")
         return self._get_object_storage_port().presigned_get(key, **kwargs)

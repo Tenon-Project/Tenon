@@ -2182,6 +2182,53 @@ plugin.host_sftp_revoke_upload('datasets/<dataset_id>/<version>/')
 - 上传完成后由插件主动提交索引（training-core 为 `sftp-commit` 异步操作），
   在 worker 中逐文件 sha256 + CAS 入库，不能在 HTTP 请求路径做对象存储 IO。
 
+### 5.6.2 数据集 Git 推送能力
+
+需要让用户直接执行 `git push` 上传 Git bundle 时，不要自行实现 Smart HTTP 或在
+Django 请求里读取 packfile。声明 `host.git.push` 后，宿主签发短期 Token，并由独立
+Git 数据面进程流式解析 `git-receive-pack`、拼装 bundle v2 后写对象存储：
+
+```yaml
+permissions:
+  - permission: host.git.push
+    purpose:
+      zh-CN: 为数据集版本签发短期 Git 推送 Token
+      en: Issue short-lived Git push tokens for dataset versions
+```
+
+```python
+issued = plugin.host_git_push_issue(
+    namespace='datasets',
+    resource_id='<dataset_id>',
+    repo='<version>',
+    object_key='datasets/<project_id>/<dataset_id>/<version>/<version>.bundle',
+    scope={'project_id': '<project_id>', 'dataset_id': '<dataset_id>', 'version': '<version>'},
+    max_bytes=remaining_quota_bytes,   # 0 表示使用宿主默认上限
+    ttl_seconds=900,
+)
+# issued: path / token / expires_at / expires_in_seconds / max_bytes
+status = plugin.host_git_push_status(
+    namespace='datasets', resource_id='<dataset_id>', repo='<version>',
+)
+# status: state(none/pending/uploading/uploaded/expired) + received_bytes + receipt
+```
+
+强制边界：
+
+- Token 只存 SHA-256；绑定调用插件、最终用户、仓库路径与对象 key，默认 15 分钟失效；
+  同 actor + 同仓库重新签发会使旧 Token 立即失效。
+- 数据面为独立 uvicorn 进程，nginx `/git/` 直连并关闭请求缓冲；Daphne/Panel 不接触
+  packfile。数据面不写临时文件、不调用 `git` 子进程。
+- 仅支持单条 `refs/heads/*` 新建 ref；不支持 fetch/clone、Git LFS、多 ref、tag、
+  SHA-256 仓库。PACK 头与 SHA-1 trailer 会校验，异常/断连/超限会 abort multipart。
+- boto3 S3 Multipart 写入插件命名空间；S3 凭据不下发前端。本地存储模式/降级模式
+  明确返回不可用。
+- 推送成功只写回执；插件确认时用 `host_git_push_status` 的 receipt 派生
+  `content_hash`（bundle SHA-256）、size、ref、commit，不得信任前端传入的对象 key。
+- 部署需运行 `python3 manage.py run_git_gateway`（完整 compose 已包含 `git_gateway`
+  服务），并为 nginx 配置 `proxy_request_buffering off`、`client_max_body_size 0`
+  和长超时；建议为 bucket 配置未完成 multipart 生命周期清理规则。
+
 ### 5.7 在线节点服务代理与 TCP relay
 
 Runner 在节点上公开 Jupyter、code-server、SSH 等端口时，插件不得读取节点 WebSocket

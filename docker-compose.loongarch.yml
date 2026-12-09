@@ -445,6 +445,28 @@ services:
     networks:
       - backend
 
+  # Git Smart HTTP 数据面：独立 uvicorn 进程，nginx /git/ 直连。
+  # 不发布端口；只允许 nginx 在 backend 网络访问，避免绕过 TLS/限流。
+  git_gateway:
+    build: *tenon_app_build
+    image: *tenon_app_image
+    restart: always
+    command: ["python", "manage.py", "run_git_gateway"]
+    environment:
+      <<: *tenon_app_environment
+      GIT_GATEWAY_HOST: '0.0.0.0'
+      GIT_GATEWAY_PORT: '8011'
+    volumes: *tenon_app_volumes
+    depends_on: *tenon_background_dependencies
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
   # Workspace 数据面网关；LoongArch 基础镜像必须由管理员显式提供
   workspace_runtime_gateway:
     build:
@@ -652,6 +674,8 @@ services:
       build_static:
         condition: service_started
       django_app:
+        condition: service_started
+      git_gateway:
         condition: service_started
       gitea:
         condition: service_started

@@ -1708,6 +1708,33 @@ mappings:
     attack_types: [resource_exhaustion, validation, path_traversal, privilege_escalation, information_disclosure]
     matrix_refs: [plugin_storage.bounded_upload_credentials]
 
+  - test_id: tests.unit.test_sftp_gateway
+    surfaces: [plugin, storage, api]
+    entrypoints:
+      - src/apps/plugin/core/sftp_gateway/credentials.py
+      - src/apps/plugin/core/sftp_gateway/hook.py
+      - src/plugins/training/training-core/backend/services/dataset.py
+    attack_types: [authentication, authorization, path_traversal, information_disclosure]
+    matrix_refs: [host_access.sftp_upload_credentials]
+
+  - test_id: tests.unit.test_git_push_gateway
+    surfaces: [plugin, storage, api]
+    entrypoints:
+      - src/apps/plugin/core/git_push_gateway/app.py
+      - src/apps/plugin/core/git_push_gateway/grants.py
+      - src/apps/plugin/core/git_push_gateway/s3_multipart.py
+    attack_types: [validation, replay, resource_exhaustion, information_disclosure, path_traversal]
+    matrix_refs: [plugin_storage.git_smart_http_push]
+
+  - test_id: tests.security.test_git_push_deployment
+    surfaces: [deployment, api, storage]
+    entrypoints:
+      - deploy/nginx/default.conf
+      - docker-compose.yml
+      - src/apps/plugin/core/git_push_gateway
+    attack_types: [misconfiguration, information_disclosure, resource_exhaustion]
+    matrix_refs: [plugin_storage.git_smart_http_push]
+
   - test_id: web_develop/tests/security/plugin-page-navigation.spec.ts
     surfaces: [frontend, plugin]
     entrypoints:

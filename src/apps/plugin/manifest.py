@@ -146,6 +146,13 @@ MODULE_MANIFEST = ModuleManifest(
             severity="info",
             requires_actor=False,
         ),
+        AuditActionSpec(
+            id="plugin.git.push.credential_issue",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginGitPushCredentialIssue",
+            severity="info",
+        ),
     ),
     guard_kinds=(
         build_plugin_delegated_execute_kind(),

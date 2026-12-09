@@ -682,6 +682,9 @@ class PluginCapabilityGateway:
             "host.sftp.upload.issue": self._host_sftp_issue_upload,
             "host.sftp.upload.revoke": self._host_sftp_revoke_upload,
             "host.sftp.upload.status": self._host_sftp_upload_status,
+            "host.git.push": self._host_git_push,
+            "host.git.push.issue": self._host_git_push_issue,
+            "host.git.push.status": self._host_git_push_status,
         })
 
     def call(self, operation: str, *args, **kwargs):
@@ -4393,6 +4396,170 @@ class PluginCapabilityGateway:
                 configured=str(settings_snapshot.get("PUBLIC_HOST") or ""),
             )
             return snapshot
+
+    # ------------------------------------------------------------------
+    # 宿主 Git 推送数据面：为插件签发短期 Grant。
+    # ------------------------------------------------------------------
+
+    def _host_git_push(self, action_or_request: object, payload: object = None):
+        """兼容 ``host.git.push`` 泛化调用的动作分发。"""
+        if type(action_or_request) is str:
+            action = action_or_request
+            if action == "issue":
+                return self._host_git_push_issue(payload)
+            if action == "status":
+                return self._host_git_push_status(payload)
+            raise ValueError(f"未知的 host.git.push 动作: {action!r}")
+        from src.plugin_sdk.git_push import GitPushIssueRequest
+
+        if isinstance(action_or_request, GitPushIssueRequest):
+            return self._host_git_push_issue(action_or_request)
+        raise ValueError("host.git.push 请求载荷非法")
+
+    def _host_git_push_issue(self, payload: object):
+        """签发绑定插件对象 key、最终用户与仓库路径的短期推送 Token。"""
+        self._require_exact_plugin_permission("host.git.push")
+        self._check_rate("host.git.push.issue", max_calls=10, window_seconds=60.0)
+        from src.plugin_sdk.git_push import GitPushIssueRequest
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        if isinstance(payload, GitPushIssueRequest):
+            req = payload
+        elif type(payload) is dict:
+            req = GitPushIssueRequest.from_mapping(payload)
+        else:
+            raise PluginValidationError("issue 请求载荷非法")
+        actor_user_id = get_actor_user_id(default=None)
+        if type(actor_user_id) is not int or actor_user_id <= 0:
+            raise PluginPermissionError("Git 推送 Grant 必须绑定最终用户身份")
+
+        with trusted_internal_imports():
+            from src.apps.plugin.core.git_push_gateway.config import DEFAULT_MAX_BUNDLE_BYTES
+            from src.apps.plugin.core.git_push_gateway.grants import (
+                IssueGrantRequest,
+                issue_grant,
+                revoke_grant,
+            )
+            from src.apps.plugin.core.port_adapters import StoragePortAdapter
+            from src.apps.s3_storage.state import is_s3_configured
+
+            if not is_s3_configured():
+                raise PluginUnavailableError("Git 直推需要 S3 对象存储（当前为本地存储模式）")
+            storage_port = self._object_storage_port()
+            remaining = int(storage_port.remaining_bucket_bytes(self._plugin.plugin_id))
+            if remaining <= 0:
+                raise PluginQuotaError("插件存储配额不足")
+            try:
+                storage_key = StoragePortAdapter._normalize_object_key(
+                    self._plugin.plugin_id,
+                    req.object_key,
+                )
+                requested = int(req.max_bytes) if req.max_bytes > 0 else DEFAULT_MAX_BUNDLE_BYTES
+                max_bytes = min(requested, remaining)
+                if max_bytes <= 0:
+                    raise PluginQuotaError("插件存储配额不足")
+                issued = issue_grant(
+                    IssueGrantRequest(
+                        plugin_id=self._plugin.plugin_id,
+                        actor_user_id=actor_user_id,
+                        namespace=req.namespace,
+                        resource_id=req.resource_id,
+                        repo=req.repo,
+                        relative_object_key=req.object_key,
+                        storage_object_key=storage_key,
+                        max_bytes=max_bytes,
+                        scope=req.frozen_scope(),
+                    ),
+                    ttl_seconds=req.ttl_seconds or None,
+                )
+            except (ValueError, PermissionError) as exc:
+                raise PluginValidationError(str(exc)) from exc
+            try:
+                self._audit_git_push_credential(
+                    action_id="plugin.git.push.credential_issue",
+                    actor_user_id=actor_user_id,
+                    payload={
+                        "caller_plugin_id": self._plugin.plugin_id,
+                        "final_user_id": actor_user_id,
+                        "grant_id": issued.grant.grant_id,
+                        "namespace": issued.grant.namespace,
+                        "resource_id": issued.grant.resource_id,
+                        "repo": issued.grant.repo,
+                        "object_key": issued.grant.relative_object_key,
+                        "scope": dict(issued.grant.scope),
+                        "max_bytes": issued.grant.max_bytes,
+                        "expires_at": issued.grant.expires_at,
+                    },
+                    content=(
+                        f"plugin={self._plugin.plugin_id} grant={issued.grant.grant_id} "
+                        f"repo={issued.grant.namespace}/{issued.grant.resource_id}/{issued.grant.repo} "
+                        f"object={issued.grant.relative_object_key} expires_at={issued.grant.expires_at}"
+                    ),
+                )
+            except Exception:
+                revoke_grant(issued.grant)
+                raise
+
+            return {
+                "path": f"/git/{req.namespace}/{req.resource_id}/{req.repo}.git",
+                "token": issued.token,
+                "grant_id": issued.grant.grant_id,
+                "expires_at": issued.grant.expires_at,
+                "expires_in_seconds": max(0, issued.grant.expires_at - int(time.time())),
+                "max_bytes": issued.grant.max_bytes,
+            }
+
+    def _host_git_push_status(self, payload: object):
+        """查询某仓库的推送状态与成功回执。"""
+        self._require_exact_plugin_permission("host.git.push")
+        self._check_rate("host.git.push.status", max_calls=120, window_seconds=60.0)
+        from src.plugin_sdk.git_push import GitPushStatusRequest
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        if isinstance(payload, GitPushStatusRequest):
+            req = payload
+        elif type(payload) is dict:
+            req = GitPushStatusRequest.from_mapping(payload)
+        else:
+            raise PluginValidationError("status 请求载荷非法")
+        actor_user_id = get_actor_user_id(default=None)
+        if type(actor_user_id) is not int or actor_user_id <= 0:
+            raise PluginPermissionError("Git 推送状态必须绑定最终用户身份")
+        with trusted_internal_imports():
+            from src.apps.plugin.core.git_push_gateway import grants
+
+            try:
+                return grants.get_status(
+                    self._plugin.plugin_id,
+                    actor_user_id,
+                    req.namespace,
+                    req.resource_id,
+                    req.repo,
+                )
+            except Exception as exc:
+                raise PluginUnavailableError("Git 推送状态暂不可用") from exc
+
+    @staticmethod
+    def _audit_git_push_credential(
+        *,
+        action_id: str,
+        actor_user_id: int | None,
+        payload: dict,
+        content: str,
+    ) -> None:
+        """写入已注册的 Git 推送凭据审计；失败时让调用方失败关闭。"""
+        with trusted_internal_imports():
+            from src.apps.audit.repositories.audit_repository import AuditRepository
+            from src.apps.core.audit.actions import write_registered_audit
+
+            record = write_registered_audit(
+                action_id=action_id,
+                actor=actor_user_id,
+                content=content,
+                payload=payload,
+                publish=False,
+            )
+            AuditRepository.create_operation(record)
 
     @staticmethod
     def _audit_sftp_credential(

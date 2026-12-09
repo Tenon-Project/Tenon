@@ -23,6 +23,8 @@ python-magic-bin;platform_system=="Windows"
 psycopg2-binary
 PyMySQL>=1.1.2
 minio
+boto3>=1.35,<2
+uvicorn>=0.30,<1
 PyJWT>=2.15.0
 PyYAML>=6.0
 RestrictedPython>=8.4

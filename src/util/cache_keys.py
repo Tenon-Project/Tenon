@@ -228,6 +228,25 @@ CACHE_TTL_SFTP_CREDENTIAL = 1800
 CACHE_TTL_SFTP_AUTH_RATE = 60
 CACHE_TTL_SFTPGO_STATUS = 60
 
+# 数据集 Git Smart HTTP 推送（owner=apps.plugin.core.git_push_gateway）。
+# token -> grant_id 只存 Token 的 SHA-256；grant 绑定插件/最终用户/对象 key；
+# active 支持同一 actor+scope 刷新时吊销旧 Token；receipt 是确认上传的唯一
+# 权威回执；progress 供前端轮询；lock 保证同一仓库同时只有一个 push；
+# session 是推送心跳，进程崩溃后过期即可接管陈旧锁。
+# 全部为可恢复的短时状态：Token 可重签、回执可重推、进度可重算、锁可过期。
+CACHE_PREFIX_GIT_PUSH_TOKEN = "sm:gitpush:token:v1:"
+CACHE_PREFIX_GIT_PUSH_GRANT = "sm:gitpush:grant:v1:"
+CACHE_PREFIX_GIT_PUSH_ACTIVE = "sm:gitpush:active:v1:"
+CACHE_PREFIX_GIT_PUSH_RECEIPT = "sm:gitpush:receipt:v1:"
+CACHE_PREFIX_GIT_PUSH_PROGRESS = "sm:gitpush:progress:v1:"
+CACHE_PREFIX_GIT_PUSH_LOCK = "sm:gitpush:lock:v1:"
+CACHE_PREFIX_GIT_PUSH_SESSION = "sm:gitpush:session:v1:"
+CACHE_TTL_GIT_PUSH_GRANT = 15 * 60
+CACHE_TTL_GIT_PUSH_RECEIPT = 24 * 60 * 60
+CACHE_TTL_GIT_PUSH_PROGRESS = 60 * 60
+CACHE_TTL_GIT_PUSH_LOCK = 2 * 60 * 60
+CACHE_TTL_GIT_PUSH_SESSION = 2 * 60
+
 # 外部 API 凭据（MCP/CLI 通道，owner=apps.core.api_key）。
 # cred 快照以 key 摘要哈希为键（认证时尚无 client_id）；命中后必须复核
 # DB 行 is_active/expires/version，因此吊销在缓存窗内实时失效。limit=core.api_key

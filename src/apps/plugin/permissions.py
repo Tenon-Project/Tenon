@@ -120,6 +120,7 @@ PLUGIN_PERMISSIONS = {
     "plugin.local_service.manage": "启动并代理插件隔离环境中的本地 HTTP 服务",
     "host.process.managed": "在宿主机受控运行时中注册运行时包并托管长驻子进程",
     "host.sftp.upload": "为插件对象存储前缀签发短期 SFTP 上传凭据（宿主托管 SFTPGo）",
+    "host.git.push": "为插件仓库路径签发短期 Git 推送 Token（宿主 Git 数据面）",
     "node.service_proxy": "代理到在线节点认证连接对端的公开 HTTP、WebSocket 或 TCP 服务端口",
     # —— 集群动作 / Playbook / 漂移 / 联邦 端口权限 ——
     "cluster.action.execute": "执行已注册的集群动作",
@@ -231,6 +232,7 @@ PERMISSION_RISKS = {
         "plugin.local_service.manage",
         "host.process.managed",
         "host.sftp.upload",
+        "host.git.push",
         "plugin.gpu_process.enable",
         "runtime.control",
         "runtime.release.verify",
@@ -305,6 +307,7 @@ RISK_DESCRIPTIONS = {
     "plugin.local_service.manage": "允许插件通过宿主端口启动其隔离环境中的本地 HTTP 服务；入口、工作目录、环境变量和代理目标均由宿主限制。",
     "host.process.managed": "允许插件向宿主提交经 SHA-256 校验的运行时包，并请求 worker 侧 supervisor 以受限 argv、环境变量白名单及非 root 权限托管长驻子进程。",
     "host.sftp.upload": "允许插件为自身对象存储前缀签发短期 SFTP 凭据，由宿主托管的 SFTPGo 以该前缀为根写入。凭据绑定插件、最终用户与显式作用域，宿主只向客户端返回连接信息，S3 凭据不下发前端。",
+    "host.git.push": "允许插件为自身仓库路径签发短期 Git 推送 Token，由独立 Git 数据面解析 Smart HTTP 并流式写入对象存储。Token 绑定插件、最终用户、仓库路径与对象 key，S3 凭据不下发前端；数据面不落临时文件、不调用 git 子进程。",
     "node.service_proxy": "允许插件通过宿主代理到在线节点认证 WebSocket 对端上的指定端口；插件不能提供目标主机。HTTP/WebSocket 由宿主限制方法、路径、头和响应大小，TCP relay 使用固定端口范围并随插件生命周期清理。",
     "plugin.preference.read": "允许插件读取当前用户在本插件命名空间下的偏好设置；不得读取其他用户或其他插件数据。",
     "plugin.preference.write": "允许插件写入当前用户在本插件命名空间下的偏好设置；宿主会拒绝敏感值和超大值。",

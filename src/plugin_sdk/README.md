@@ -139,6 +139,8 @@ ctx.user_preferences.set(user_id, "columns", ["name"], namespace="table")
 ctx.stream.open("plugin/my-plugin/logs", owner_user_id=user_id)
 ctx.debug.event("items.loaded", {"count": 3})
 ctx.help.search("怎么创建任务", user_id=user_id, language="zh-CN", limit=5)
+ctx.git_push.issue(...)      # 签发短期 Git push Token（需 host.git.push）
+ctx.git_push.status(...)     # 查询推送状态与成功回执
 ```
 
 API v2 / SDK 3 不提供 `ctx.db_model()`、Django 模型、`QuerySet`、SQL、表达式、Redis 客户端或物理缓存键。插件必须在 `plugin.yaml` 中声明 `database_models` 的字段/操作/作用域/并发约束，以及 `cache_namespaces` 的类型化键、TTL、容量和恢复策略。创建或 upsert 模型必须使用唯一 `idempotency_key`；CAS 更新或删除必须使用当前记录的 `version`；外部副作用只能发生在 `ctx.data.transaction()` 成功退出后。

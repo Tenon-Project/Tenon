@@ -697,6 +697,16 @@ SFTPGO = {
     'VERSION': os.getenv('SFTPGO_VERSION', '2.7.6'),
 }
 
+# 独立 Git Smart HTTP 数据面（uvicorn）。Daphne 会在应用前缓冲整个请求体，
+# 因此 Git pack 不能走 Panel ASGI；nginx 把 /git/ 直接反代到该进程。
+GIT_GATEWAY = {
+    'HOST': os.getenv('GIT_GATEWAY_HOST', '127.0.0.1'),
+    'PORT': int(os.getenv('GIT_GATEWAY_PORT') or '8011'),
+    'PART_SIZE_BYTES': int(os.getenv('GIT_GATEWAY_PART_SIZE_BYTES') or str(16 * 1024 * 1024)),
+    'MAX_BUNDLE_BYTES': int(os.getenv('GIT_GATEWAY_MAX_BUNDLE_BYTES') or str(1024 * 1024 * 1024)),
+    'MAX_CONCURRENT_PUSHES': int(os.getenv('GIT_GATEWAY_MAX_CONCURRENT_PUSHES') or '4'),
+}
+
 if SFTPGO['MODE'] not in {'embedded', 'external', 'disabled'}:
     raise RuntimeError(
         f"SFTPGO_MODE 只能是 embedded/external/disabled，当前值: {SFTPGO['MODE']!r}"
