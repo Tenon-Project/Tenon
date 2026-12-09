@@ -345,15 +345,20 @@ def test_preflight_sftpgo_probe(settings, tmp_path):
 
 
 @pytest.mark.skipif(shutil.which('sftpgo') is None, reason='本机未安装 sftpgo')
-def test_supervisor_starts_and_stops_embedded_sftpgo(sftp_cache, settings, tmp_path):
+def test_supervisor_starts_and_stops_embedded_sftpgo(sftp_cache, settings, tmp_path, monkeypatch):
     """supervisor 自动拉起 SFTPGo、发布 running 状态并在 stop 后回收进程。"""
     import socket
     import time
 
+    import src.apps.plugin.core.sftp_gateway.supervisor as supervisor_module
     from src.apps.plugin.core.sftp_gateway.supervisor import (
         SftpGoSupervisor,
         read_runtime_status,
     )
+
+    # 状态键 TTL 远短于进程生命期：监督循环必须持续续写，否则健康实例会被误判为启动中。
+    monkeypatch.setattr(supervisor_module, 'CACHE_TTL_SFTPGO_STATUS', 1)
+    monkeypatch.setattr(supervisor_module, '_RECONCILE_INTERVAL', 0.2)
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(('127.0.0.1', 0))
@@ -386,6 +391,9 @@ def test_supervisor_starts_and_stops_embedded_sftpgo(sftp_cache, settings, tmp_p
                 break
             time.sleep(0.2)
         assert status is not None and status.state == 'running'
+        time.sleep(1.6)
+        refreshed = read_runtime_status()
+        assert refreshed is not None and refreshed.state == 'running'
         with socket.create_connection(('127.0.0.1', port), timeout=2):
             pass
     finally:

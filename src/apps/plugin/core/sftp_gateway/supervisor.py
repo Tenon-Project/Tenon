@@ -244,6 +244,7 @@ class SftpGoSupervisor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[bytes] | None = None
+        self._port_ready = False
         self._lock = SchedulerLock(_SUPERVISOR_LOCK_NAME, ttl=_LOCK_TTL_SECONDS)
         self._run_forever = run_forever
 
@@ -317,9 +318,19 @@ class SftpGoSupervisor:
                         return
                     backoff = min(backoff * 2, _MAX_BACKOFF_SECONDS)
                 self._start_process(binary, config_path)
+                self._port_ready = False
                 if self._wait_port_open():
+                    self._port_ready = True
                     backoff = 1.0
                     _write_runtime_status(self._status("running", pid=self._process.pid if self._process else 0))
+                else:
+                    _write_runtime_status(self._status("starting", reason="waiting_port"))
+            if self._process is not None and self._process.poll() is None:
+                if not self._port_ready:
+                    self._port_ready = self._wait_port_open(timeout=1.0)
+                if self._port_ready:
+                    # 状态键 TTL 短于进程生命期，必须周期性续写，否则健康实例会被误判为启动中。
+                    _write_runtime_status(self._status("running", pid=self._process.pid))
                 else:
                     _write_runtime_status(self._status("starting", reason="waiting_port"))
             self._stop.wait(_RECONCILE_INTERVAL)
