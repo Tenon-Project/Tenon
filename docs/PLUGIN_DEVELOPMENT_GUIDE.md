@@ -538,7 +538,7 @@ src/plugins/
   captcha/                        # 分组目录（git 子模块）：captcha-hcaptcha / captcha-recaptcha / captcha-tencent / captcha-traditional / captcha-turnstile
   oauth2/                         # 分组目录（git 子模块）：oauth2-github / oauth2-google / oauth2-microsoft
   message/                        # 分组目录（git 子模块）：message-aliyun-sms / message-feishu / message-smtp / message-wecom
-  training/                       # 分组目录（git 子模块）：training-core（含调度器子包）/ training-runner-docker / training-runner-venv / training-cvat / training-agent-optimizer / training-workspace
+  training/                       # 分组目录（git 子模块）：training-core（含调度器与 Agent 工具子包）/ training-runner-docker / training-runner-venv / training-cvat / training-workspace
   devtools/
     example_plugin/               # 开发样例插件
   2fa-totp/                       # 以下为平铺单插件
@@ -662,6 +662,7 @@ plugins/
 | `management_commands` | list | 暴露给 `manage.py` 的管理命令，`module` 必须为 `backend.management.commands.<name>` |
 | `database_models` | list | 插件自有数据库模型定义，必须声明 `database.write` |
 | `cache_namespaces` | list | 类型化逻辑缓存命名空间，固定键字段、TTL、值上限、敏感性和恢复策略 |
+| `retired_plugin_contracts` | list | 退役插件接替声明：宿主在启动同步时按声明执行一次性的旧表搬数、权限节点与 Guard kind 前缀改写、Agent 工具模块清理与旧插件行删除（详见 4.11.1） |
 | `system_services` | object | 已声明的系统固定客户端及其操作，`{service: [{operation, purpose}]}` |
 | `settings` | list | 插件设置项定义，必须声明 `setting.define` |
 | `audit_actions` | list | 插件审计项定义，必须声明 `audit.define` |
@@ -1430,6 +1431,31 @@ scheduler_jobs:
 ```
 
 `schedule` 支持 `interval_seconds` 或 `cron`（`hour` / `minute` / `day_of_week`）。`single_instance: true` 会使用分布式锁，避免多个调度进程同时触发同一任务。
+
+### 4.11.1 退役插件接替声明（retired_plugin_contracts）
+
+当一个插件接替了已删除插件的历史运行时数据时，可在 manifest 声明接替契约。宿主在启动同步（`sync_system_state`）阶段按声明执行一次性、幂等的清理，宿主代码本身不内建任何具体插件 ID 或领域前缀：
+
+```yaml
+retired_plugin_contracts:
+  - retired_plugin_ids: [old-plugin-id]
+    # 旧表前缀 → 新表前缀：数据仅在目标表为空时复制，成功后删除旧表
+    legacy_table_prefixes:
+      - old: plugin_old_plugin_id_
+        new: plugin_current_plugin_id_
+    # 用户直授与权限组的节点前缀改写（撞唯一约束时删除旧行）
+    permission_node_prefix_rewrites:
+      - old: plugin.old-plugin-id.
+        new: plugin.current-plugin-id.
+      - old: old.domain.
+        new: plugin.current-plugin-id.old.domain.
+    # Guard 决策/授权/outbox/覆盖/确认/请求记录的 kind 前缀改写
+    guard_kind_prefix_rewrites:
+      - old: plugin:old-plugin-id/
+        new: plugin:current-plugin-id/
+```
+
+清理还包括：删除退役插件登记的 Agent 工具模块行（接替插件启用后重新注册），以及删除退役插件行与按插件名索引的生命周期/开发任务记录。声明在 manifest 加载期校验结构，非法条目直接拒绝加载。
 
 ### 4.12 WebSocket 路由声明与连接存续期鉴权
 

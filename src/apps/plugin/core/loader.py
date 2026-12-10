@@ -449,7 +449,11 @@ class PluginLoader:
         data_contract = normalize_api_v2_data_contract(manifest)
         guard_contract = normalize_api_v2_guard_contract(manifest, plugin_id=plugin_id)
         from src.apps.plugin.core.plugin_cache import validate_sensitive_cache_encryption
+        from src.apps.plugin.core.retired_contracts import normalize_retired_contracts
         from src.apps.core.modules.registry import default_module_registry
+
+        # 退役接替声明必须在加载期通过结构校验，避免升级清理在启动阶段才暴露非法数据。
+        normalize_retired_contracts(manifest)
 
         validate_sensitive_cache_encryption(data_contract.cache_namespaces)
 

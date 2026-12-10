@@ -130,6 +130,13 @@ def _run_sync_steps() -> SystemSyncResult:
     seed_service.sync_tables(apply_default_groups=False)
     from src.apps.core.authz.resource.migration import migrate_legacy_group_policies_to_resource_grants
     migrate_legacy_group_policies_to_resource_grants()
+
+    # 退役插件接替清理：由插件清单的 ``retired_plugin_contracts`` 声明驱动（旧表
+    # 搬数、权限节点与 Guard kind 前缀改写、Agent 工具模块行清理、旧插件行删除）。
+    # 宿主不含任何具体插件标识；幂等，全新安装为零操作。
+    from src.apps.plugin.core.retired_contracts import apply_retired_contracts
+    apply_retired_contracts()
+
     seed_service.invalidate_all_permission_cache()
 
     from src.apps.plugin.core.bootstrap import enable_builtin_auth_adapters

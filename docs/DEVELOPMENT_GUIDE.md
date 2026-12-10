@@ -551,9 +551,12 @@ python3 -m pytest tests/ -q
 - **声明检查**：扫描 training-core 的 ``hooks.py``（含调度器子包
   ``backend/scheduler/hooks.py``），确保所有 ``@plugin_api`` 声明都有对应的
   函数实现。
-- **调用方检查**：扫描 training-agent-optimizer 等插件，确保它们调用的
-  training-core API 都有对应的 ``@plugin_api`` 声明；调度器子包的进程内调用
-  （``call_training_core``）必须命中其显式注册表。
+- **调用方检查**：扫描仍以独立插件存在的调用方（如 `training-workspace`、
+  `training-runner-*`），确保它们调用的 training-core API 都有对应的
+  ``@plugin_api`` 声明；已并入 training-core 的调度器与 Agent 工具子包
+  （`backend/scheduler/`、`backend/agent_optimizer/`）进程内调用
+  （``call_training_core`` / ``call_core_api``）必须命中
+  ``backend/inprocess_api.py`` 的显式注册表。
 - **全局检查**：确保所有插件调用的 training-core API 都有声明。
 
 新增 plugin_api 或修改跨插件调用后，务必运行上述测试确保注册完整性。
