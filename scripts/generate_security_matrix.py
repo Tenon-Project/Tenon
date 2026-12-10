@@ -1652,7 +1652,7 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             'area': 'plugin',
             'surface': 'Plugin-owned operation approvals and worker maintenance leases',
             'required_permissions': ['plugin.guard.kind', 'plugin.guard.scope', 'system:node_maintenance:mode.background'],
-            'must_cover': ['拒绝替换审批请求者与跨插件读取', '审批幂等键绑定完整参数且禁止后台自动通过', '后台维护拒绝HTTP与最终用户身份', '维护租约按插件和节点隔离并在事务提交后才触发排空', '排空失败或超时不得继续危险动作', '插件禁用后清理其后台维护租约，保留其他插件与用户窗口'],
+            'must_cover': ['拒绝替换审批请求者与跨插件读取', '审批幂等键绑定完整参数且禁止后台自动通过', 'Guard 在沙箱执行时绑定所属插件的 SDK 和真实用户，拒绝错配插件实例', '后台维护拒绝HTTP与最终用户身份', '维护租约按插件和节点隔离并在事务提交后才触发排空', '排空失败或超时不得继续危险动作', '插件禁用后清理其后台维护租约，保留其他插件与用户窗口'],
         },
         {
             'id': 'plugin.hook_provider_scope',

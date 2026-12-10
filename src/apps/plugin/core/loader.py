@@ -1225,6 +1225,7 @@ class PluginLoader:
                 plugin_dir=plugin_dir,
                 permissions=permissions,
                 sandbox_disabled=sandbox_disabled,
+                plugin=plugin_instance,
             )
             register_plugin_docs(plugin_id, plugin_dir, manifest.get('docs'))
             self._register_agent_tool_modules(plugin_instance, manifest)

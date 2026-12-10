@@ -9,8 +9,10 @@ from __future__ import annotations
 import importlib
 import json
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from src.apps.core.guard.approval.backend import (
     BackendHandle,
@@ -57,7 +59,11 @@ from src.apps.plugin.core.sandbox import (
     trusted_internal_imports,
 )
 from src.plugin_sdk import guard as guard_sdk
+from src.plugin_sdk.runtime import bind_context, bind_plugin
 from src.util.logger import Log
+
+if TYPE_CHECKING:
+    from src.apps.plugin.base import BasePlugin
 
 PLUGIN_GUARD_TIMEOUT_SECONDS = 60
 PLUGIN_GUARD_CAPABILITY = "plugin.guard"
@@ -75,26 +81,11 @@ class PluginGuardRuntime:
     sandbox_disabled: bool
     handlers: Mapping[str, Mapping[str, Callable]]
     extensions: Mapping[str, Mapping[str, Callable]]
+    plugin: BasePlugin | None = None
 
     def invoke(self, handler_name: str, func: Callable, *args: object) -> object:
         """在插件沙箱与可信调用上下文中执行回调。"""
-        invocation = create_invocation_context(
-            caller_plugin_id="guard",
-            target_plugin_id=self.plugin_id,
-            capability=PLUGIN_GUARD_CAPABILITY,
-            callable_name=handler_name,
-            actor_user_id=None,
-        )
-        with InvocationContextManager(invocation):
-            return PluginSandbox().execute_safe(
-                self.plugin_id,
-                func,
-                *args,
-                permissions=list(self.permissions),
-                plugin_dir=self.plugin_dir,
-                sandbox_disabled=self.sandbox_disabled,
-                timeout=PLUGIN_GUARD_TIMEOUT_SECONDS,
-            )
+        return self.invoke_for_user(handler_name, func, None, *args)
 
     def invoke_for_user(
         self,
@@ -111,7 +102,10 @@ class PluginGuardRuntime:
             callable_name=handler_name,
             actor_user_id=actor_user_id,
         )
-        with InvocationContextManager(invocation):
+        with InvocationContextManager(invocation), ExitStack() as bindings:
+            if self.plugin is not None:
+                bindings.enter_context(bind_plugin(self.plugin))
+                bindings.enter_context(bind_context(self.plugin._bound_sdk_context()))
             return PluginSandbox().execute_safe(
                 self.plugin_id,
                 func,
@@ -793,10 +787,13 @@ def register_plugin_guard(
     permissions: Iterable[str],
     sandbox_disabled: bool,
     registry: GuardRegistry | None = None,
+    plugin: BasePlugin | None = None,
 ) -> PluginGuardContract:
     """注册插件 Guard 契约；失败时整体回滚并提供明确错误。"""
     from src.apps.core.guard.registry import default_guard_registry
 
+    if plugin is not None and plugin.plugin_id != plugin_id:
+        raise ValueError("Guard 回调的插件实例与注册主体不匹配")
     active_registry = registry or default_guard_registry()
     permissions_tuple = tuple(str(item) for item in permissions)
     contract = normalize_api_v2_guard_contract(manifest, plugin_id=plugin_id)
@@ -814,6 +811,7 @@ def register_plugin_guard(
         sandbox_disabled=bool(sandbox_disabled),
         handlers=guard_sdk.registered_handlers(plugin_id),
         extensions=guard_sdk.registered_extensions(plugin_id),
+        plugin=plugin,
     )
     contract = _build_contract(plugin_id, manifest, runtime)
     if not any((

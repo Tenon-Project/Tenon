@@ -1526,6 +1526,14 @@ mappings:
     attack_types: [privilege_escalation, replay, validation, race_condition]
     matrix_refs: [plugin.operation_approval_and_background_maintenance]
 
+  - test_id: tests.security.plugin.test_guard_sdk_context
+    surfaces: [plugin, authorization, worker]
+    entrypoints:
+      - src/apps/plugin/guard_registration.py
+      - src/apps/plugin/core/loader.py
+    attack_types: [privilege_escalation, isolation, validation]
+    matrix_refs: [plugin.operation_approval_and_background_maintenance]
+
   - test_id: tests.security.test_plugin_lifecycle_concurrency
     surfaces: [plugin, concurrency, worker]
     entrypoints:
