@@ -29,6 +29,7 @@ from src.apps.plugin.core.database import (
 )
 from src.apps.plugin.core.loader import PluginLoader, manifest_disables_sandbox
 from src.apps.plugin.core.loader import normalize_plugin_agreements, normalize_plugin_dependencies
+from src.apps.plugin.core.retired_contracts import RETIRED_CONTRACTS_KEY
 from src.apps.plugin.core.event_bus import EventBus
 from src.apps.plugin.core.registry import PluginRegistry
 from src.apps.plugin.core.sandbox import PluginSandbox, PluginExecutionError
@@ -527,6 +528,7 @@ class PluginManager:
                         'manifest': manifest,
                         'sandbox_disabled': sandbox_disabled,
                         'db_plugin': db_plugin,
+                        'apply_retirement': is_builtin and bool(manifest.get(RETIRED_CONTRACTS_KEY)),
                     })
                 except Exception as e:
                     Log.error(f"[PluginManager] 登记插件 {dir_name} 失败: {e}")
@@ -563,6 +565,7 @@ class PluginManager:
                         sandbox_disabled=sandbox_disabled,
                         permissions_override=runtime_permissions,
                         approved_capability_ids=self._get_approved_permissions(plugin_id),
+                        **({'apply_retirement': True} if entry['apply_retirement'] else {}),
                     )
                     self._enforce_effective_manifest_approvals(
                         plugin_id,
@@ -722,6 +725,7 @@ class PluginManager:
                         sandbox_disabled=sandbox_disabled,
                         permissions_override=runtime_permissions,
                         approved_capability_ids=self._get_approved_permissions(plugin_id),
+                        **({'apply_retirement': True} if is_builtin and manifest.get(RETIRED_CONTRACTS_KEY) else {}),
                     )
                     self._enforce_effective_manifest_approvals(
                         plugin_id,
@@ -845,6 +849,7 @@ class PluginManager:
             sandbox_disabled=sandbox_disabled,
             permissions_override=runtime_permissions,
             approved_capability_ids=self._get_approved_permissions(plugin_id),
+            **({'apply_retirement': True} if db_plugin.is_builtin and manifest.get(RETIRED_CONTRACTS_KEY) else {}),
         )
         self._enforce_effective_manifest_approvals(
             plugin_id,
@@ -1991,7 +1996,13 @@ class PluginManager:
         approval UI, but never leave the runtime loaded until every structured
         capability has been explicitly approved.
         """
-        effective_manifest = plugin.context.manifest or {}
+        try:
+            self._assert_effective_manifest_approvals(plugin_id, plugin.context.manifest or {})
+        except PermissionNotApprovedError:
+            self._loader.unload_plugin(plugin_id, sandbox_disabled=sandbox_disabled)
+            raise
+
+    def _assert_effective_manifest_approvals(self, plugin_id: str, effective_manifest: dict) -> None:
         declared = get_declared_capability_approval_ids(effective_manifest)
         approved = set(self._get_approved_permissions(plugin_id))
         unapproved = [identifier for identifier in declared if identifier not in approved]
@@ -2004,7 +2015,6 @@ class PluginManager:
             manifest=_json_safe_manifest(effective_manifest),
             permissions=get_manifest_permission_names(effective_manifest),
         )
-        self._loader.unload_plugin(plugin_id, sandbox_disabled=sandbox_disabled)
         raise PermissionNotApprovedError(
             plugin_id,
             unapproved,

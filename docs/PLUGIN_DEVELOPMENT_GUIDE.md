@@ -662,7 +662,8 @@ plugins/
 | `management_commands` | list | 暴露给 `manage.py` 的管理命令，`module` 必须为 `backend.management.commands.<name>` |
 | `database_models` | list | 插件自有数据库模型定义，必须声明 `database.write` |
 | `cache_namespaces` | list | 类型化逻辑缓存命名空间，固定键字段、TTL、值上限、敏感性和恢复策略 |
-| `retired_plugin_contracts` | list | 退役插件接替声明：宿主在启动同步时按声明执行一次性的旧表搬数、权限节点与 Guard kind 前缀改写、Agent 工具模块清理与旧插件行删除（详见 4.11.1） |
+| `retired_plugin_contracts` | list | 内置插件接替声明，在接替方加载时迁移旧表、权限和审批记录（详见 4.11.1） |
+| `agent_tools` | list | Agent 工具模块声明，在插件加载时注册，卸载时注销（详见 4.11.2） |
 | `system_services` | object | 已声明的系统固定客户端及其操作，`{service: [{operation, purpose}]}` |
 | `settings` | list | 插件设置项定义，必须声明 `setting.define` |
 | `audit_actions` | list | 插件审计项定义，必须声明 `audit.define` |
@@ -1434,16 +1435,19 @@ scheduler_jobs:
 
 ### 4.11.1 退役插件接替声明（retired_plugin_contracts）
 
-当一个插件接替了已删除插件的历史运行时数据时，可在 manifest 声明接替契约。宿主在启动同步（`sync_system_state`）阶段按声明执行一次性、幂等的清理，宿主代码本身不内建任何具体插件 ID 或领域前缀：
+内置插件可在 manifest 声明已退役内置插件的数据接替关系。宿主在接替插件通过加载审批、物化目标表之后，注册运行时能力之前执行接替。接替插件已停用时，旧数据保留到管理员启用接替插件。
 
 ```yaml
 retired_plugin_contracts:
   - retired_plugin_ids: [old-plugin-id]
-    # 旧表前缀 → 新表前缀：数据仅在目标表为空时复制，成功后删除旧表
+    # 旧表按主键搬入接替插件声明的表，校验后按外键依赖删除旧表
     legacy_table_prefixes:
       - old: plugin_old_plugin_id_
         new: plugin_current_plugin_id_
-    # 用户直授与权限组的节点前缀改写（撞唯一约束时删除旧行）
+    legacy_secret_ref_columns:
+      - table: job_binding
+        column: secret_ref
+    # 改写用户直授与权限组节点
     permission_node_prefix_rewrites:
       - old: plugin.old-plugin-id.
         new: plugin.current-plugin-id.
@@ -1455,7 +1459,20 @@ retired_plugin_contracts:
         new: plugin:current-plugin-id/
 ```
 
-清理还包括：删除退役插件登记的 Agent 工具模块行（接替插件启用后重新注册），以及删除退役插件行与按插件名索引的生命周期/开发任务记录。声明在 manifest 加载期校验结构，非法条目直接拒绝加载。
+升级前结束持有退役插件有效密钥的作业，再停掉旧版本的 Panel、Worker 和 Scheduler。目标表缺失、同一主键存在不同内容或审批记录冲突时，加载报错并保留待处理记录。成功后删除旧插件行、旧 Agent 工具模块和生命周期记录。外置插件清单中的接替声明不执行。
+
+`legacy_secret_ref_columns` 使用逻辑表名和列名，随旧表迁移改写退役插件的 `plugin-secret://` 历史引用。仍持有有效密钥的插件需要先完成关联作业。
+
+### 4.11.2 Agent 工具模块声明
+
+`agent_tools` 声明一个工具模块，`module_id` 使用插件 ID。`hook_name` 必须是插件已声明的 Hook，`provider` 必须是通过插件处理函数注册表暴露的零参数函数，返回 SDK 的 `AgentToolModuleDeclaration`。同时在 `system_services.agent_tools` 声明 `module.register`，并为各个工具声明所需的宿主权限和审批要求。
+
+```yaml
+agent_tools:
+  - module_id: my-plugin
+    hook_name: invoke_operation
+    provider: build_agent_tool_module
+```
 
 ### 4.12 WebSocket 路由声明与连接存续期鉴权
 

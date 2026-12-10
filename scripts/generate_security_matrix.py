@@ -60,6 +60,18 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["扫描仓库真实插件", "下发容器的脚本文本通过", "宿主直接导入和动态执行受限模块被拒绝", "源码无法读取时拒绝加载", "Docker Runner 按生效权限加载并注册网络预检接口", "网络预检拒绝无可信调度委托的调用"],
     },
     {
+        "id": "plugin_runtime.retired_contracts",
+        "area": "plugin_runtime",
+        "surface": "built-in plugin retirement during plugin load",
+        "required_permissions": [],
+        "must_cover": [
+            "外置声明不执行且不能退役仍有目录的插件",
+            "表名只能对应退役方与接替方，拒绝自映射",
+            "外键表按依赖搬迁，目标数据冲突时回滚",
+            "目标表缺失或旧插件仍有有效密钥时保留数据",
+        ],
+    },
+    {
         "id": "agent.mcp_execution",
         "area": "agent",
         "surface": "MCP tool registry, current connection authorization and pinned public transport",

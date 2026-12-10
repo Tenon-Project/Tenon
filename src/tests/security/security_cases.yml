@@ -1693,6 +1693,14 @@ mappings:
     attack_types: [isolation, validation]
     matrix_refs: [plugin_runtime.static_sandbox_scan]
 
+  - test_id: tests.unit.plugin.test_retired_contracts
+    surfaces: [plugin, runtime]
+    entrypoints:
+      - apps/plugin/core/retired_contracts.py
+      - apps/plugin/core/loader.py
+    attack_types: [isolation, validation, integrity, recovery]
+    matrix_refs: [plugin_runtime.retired_contracts]
+
   - test_id: plugins.training-runner-docker.tests.security.test_sandbox_network_gate
     surfaces: [plugin, runtime, network]
     entrypoints:

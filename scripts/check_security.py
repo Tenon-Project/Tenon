@@ -29,12 +29,13 @@ class SecurityCheck:
 
 
 def _security_case_paths() -> tuple[Path, ...]:
-    """返回宿主与各插件声明的安全案例文件。"""
+    """返回宿主与各插件声明的安全案例文件（支持任意嵌套的 tests/ 目录）。"""
     builtin_root = ROOT / 'src/plugins'
+    external_root = ROOT / 'plugins'
     plugin_paths = tuple(sorted(
-        [*builtin_root.glob('*/tests/security/security_cases.yml'),
-         *builtin_root.glob('*/*/tests/security/security_cases.yml'),
-         *(ROOT / 'plugins').glob('*/tests/security/security_cases.yml')]
+        [*builtin_root.glob('*/tests/**/security/security_cases.yml'),
+         *builtin_root.glob('*/*/tests/**/security/security_cases.yml'),
+         *external_root.glob('*/tests/**/security/security_cases.yml')]
     ))
     paths = [SECURITY_CASES_PATH, *plugin_paths]
     if COMPANION_SECURITY_CASES_PATH.is_file():

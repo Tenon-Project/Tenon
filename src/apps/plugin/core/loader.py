@@ -1091,6 +1091,7 @@ class PluginLoader:
         sandbox_disabled: bool = False,
         permissions_override: Optional[List[str]] = None,
         approved_capability_ids: Optional[List[str]] = None,
+        apply_retirement: bool = False,
     ) -> BasePlugin:
         manifest = self.load_manifest(plugin_dir)
         plugin_id = manifest['id']
@@ -1139,6 +1140,11 @@ class PluginLoader:
             manifest = HookRegistry.merge_with_yaml(hook_defs, manifest, plugin_id)
             Log.debug(f"[PluginLoader] 插件 {plugin_id} 已从 Python Hook 注册表合并 {hook_defs.count()} 个 Hook 声明")
 
+        if apply_retirement or (manifest.get("agent_tools") and approved_capability_ids is not None):
+            from src.apps.plugin.core.manager import plugin_manager
+
+            plugin_manager._assert_effective_manifest_approvals(plugin_id, manifest)
+
         event_bus = EventBus()
         registry = PluginRegistry()
         dependencies = normalize_plugin_dependencies(plugin_id, manifest.get('dependencies', []))
@@ -1177,17 +1183,28 @@ class PluginLoader:
         ensure_plugin_worker_port(plugin_instance, context)
         plugin_instance.set_context(context)
 
-        self._loaded_plugins[plugin_id] = {
-            'instance': plugin_instance,
-            'manifest': manifest,
-            'dir': plugin_dir,
-        }
-        registry.register_plugin(plugin_instance, context)
-        registry.register_plugin_dependencies(plugin_id, dependencies)
         from src.apps.plugin.core.database import register_api_v2_models
-        register_api_v2_models(plugin_id, manifest.get("database_models", []))
 
         try:
+            models = register_api_v2_models(plugin_id, manifest.get("database_models", []))
+            if apply_retirement:
+                from src.apps.plugin.core.retired_contracts import apply_retired_contracts, discover_retired_contracts
+
+                contracts = discover_retired_contracts(plugin_dir)
+                cleanup = apply_retired_contracts(
+                    contracts,
+                    target_tables=frozenset(model._meta.db_table for model in models),
+                    allow_disabled=True,
+                )
+                if cleanup.legacy_tables_pending:
+                    raise ValueError(f"退役插件仍有 {cleanup.legacy_tables_pending} 张旧表没有迁移目标")
+            self._loaded_plugins[plugin_id] = {
+                'instance': plugin_instance,
+                'manifest': manifest,
+                'dir': plugin_dir,
+            }
+            registry.register_plugin(plugin_instance, context)
+            registry.register_plugin_dependencies(plugin_id, dependencies)
             self._register_manifest_callables(plugin_instance, manifest)
             if sandbox_disabled:
                 plugin_instance.on_load()
@@ -1210,6 +1227,7 @@ class PluginLoader:
                 sandbox_disabled=sandbox_disabled,
             )
             register_plugin_docs(plugin_id, plugin_dir, manifest.get('docs'))
+            self._register_agent_tool_modules(plugin_instance, manifest)
             Log.success(f"[PluginLoader] 插件 {plugin_id} ({manifest['name']} v{manifest['version']}) 加载成功")
             # 生命周期事件在加载完全成功后发布（上面任一步失败会走 except 补偿
             # 并整体推翻加载）；载荷只含插件身份，事件机制非阻断。
@@ -1581,6 +1599,43 @@ class PluginLoader:
                     )
                 except Exception as e:
                     Log.error(f"[PluginLoader] 注册集群动作提供者失败: {provider_class_path}: {e}")
+
+    def _register_agent_tool_modules(self, plugin: BasePlugin, manifest: Dict) -> None:
+        declarations = manifest.get("agent_tools")
+        if declarations is None:
+            return
+        from src.plugin_sdk.system.agent_tools import AgentToolModuleDeclaration
+
+        if not isinstance(declarations, list) or len(declarations) != 1:
+            raise ValueError("agent_tools 必须声明一个工具模块")
+        declaration = declarations[0]
+        if not isinstance(declaration, dict) or set(declaration) != {"module_id", "hook_name", "provider"}:
+            raise ValueError("agent_tools 声明必须包含 module_id、hook_name 和 provider")
+        if declaration["module_id"] != plugin.plugin_id:
+            raise ValueError("agent_tools.module_id 必须与插件 ID 一致")
+        hooks = {hook["name"] for hook in manifest.get("plugin_hooks", [])}
+        if not isinstance(declaration["hook_name"], str) or declaration["hook_name"] not in hooks:
+            raise ValueError("agent_tools.hook_name 必须是已声明的 Hook")
+        if not isinstance(declaration["provider"], str) or not declaration["provider"].isidentifier():
+            raise ValueError("agent_tools.provider 必须是已注册的处理函数名")
+        provider = self._resolve_handler(plugin, declaration["provider"])
+        if provider is None or not isinstance(plugin, (SdkPluginAdapter, PluginServiceAdapter)):
+            raise ValueError("agent_tools.provider 未注册")
+        context = plugin.context
+        module = PluginSandbox().execute_safe(
+            plugin.plugin_id,
+            provider,
+            permissions=context.permissions,
+            plugin_dir=context.plugin_dir,
+            sandbox_disabled=context.sandbox_disabled,
+        )
+        if (
+            not isinstance(module, AgentToolModuleDeclaration)
+            or module.module_id != declaration["module_id"]
+            or module.hook_name != declaration["hook_name"]
+        ):
+            raise ValueError("Agent 工具模块与清单声明不一致")
+        plugin._bound_sdk_context().agent_tools.register(module)
 
     def _register_manifest_callables(self, plugin: BasePlugin, manifest: Dict):
         for api_def in manifest.get('plugin_apis', []):
