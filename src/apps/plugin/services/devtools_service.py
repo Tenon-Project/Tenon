@@ -883,20 +883,178 @@ def _decorator_name(node: ast.AST) -> str:
     return ""
 
 
-def _decorator_call_payload(decorator: ast.AST) -> tuple[str, list[Any], dict[str, Any]]:
+def _decorator_call_payload(
+    decorator: ast.AST,
+    bindings: dict[str, Any] | None = None,
+) -> tuple[str, list[Any], dict[str, Any]]:
     if isinstance(decorator, ast.Call):
         name = _decorator_name(decorator.func)
         args = [_literal_ast_value(arg) for arg in decorator.args]
         kwargs: dict[str, Any] = {}
         for keyword in decorator.keywords:
-            value = _literal_ast_value(keyword.value)
+            resolved = _resolve_decorator_reference(keyword.value, bindings)
             if keyword.arg is None:
-                if isinstance(value, dict):
-                    kwargs.update(value)
+                # ``**CONST`` / ``**CONST["key"]``：展开同文件字面量字典。
+                if isinstance(resolved, dict):
+                    kwargs.update(resolved)
+                else:
+                    value = _literal_ast_value(keyword.value)
+                    if isinstance(value, dict):
+                        kwargs.update(value)
                 continue
-            kwargs[keyword.arg] = value
+            if resolved is not None:
+                kwargs[keyword.arg] = resolved
+                continue
+            kwargs[keyword.arg] = _literal_ast_value(keyword.value)
         return name, args, kwargs
     return _decorator_name(decorator), [], {}
+
+
+def _resolve_relative_module(path: Path, level: int, module: str) -> Path | None:
+    """把 ``from .x import y`` 解析为同一插件 backend 内的目标文件。
+
+    只解析 backend 根内的相对导入；越界、绝对导入或目标不存在时返回 None。
+    """
+    base = path.parent
+    for _ in range(max(level - 1, 0)):
+        base = base.parent
+    target = base / module.replace(".", "/")
+    for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _module_bindings(
+    path: Path,
+    cache: dict[Path, dict[str, Any]],
+    visiting: set[Path] | None = None,
+    tree: ast.AST | None = None,
+) -> dict[str, Any]:
+    """收集模块顶层字面量绑定，并沿同包相对导入合并被导入模块的绑定。
+
+    ``@model(**XXX_BY_NAME["Name"])`` 这类声明常把字典定义在相邻
+    ``model_definitions.py`` 里；诊断扫描必须在同包内解析这些名字，否则模型
+    详情（字段与外键）会全部丢失。
+    """
+    key = path.resolve()
+    if key in cache:
+        return cache[key]
+    active = visiting if visiting is not None else set()
+    if key in active:
+        return {}
+    active.add(key)
+    try:
+        if tree is None:
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+            except Exception:
+                cache[key] = {}
+                return {}
+        merged = dict(_file_name_bindings(tree))
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if (node.level or 0) < 1 or not node.module:
+                continue
+            target = _resolve_relative_module(path, node.level, node.module)
+            if target is None or target.resolve() in active:
+                continue
+            other = _module_bindings(target, cache, active)
+            for alias in node.names:
+                if alias.name in other:
+                    merged.setdefault(alias.name, other[alias.name])
+        cache[key] = merged
+        return merged
+    finally:
+        active.discard(key)
+
+
+def _by_name_comprehension(node: ast.AST) -> tuple[str, str] | None:
+    """识别模块级 ``XXX = {item["name"]: item for item in LIST}`` 派生惯用法。
+
+    返回 (列表常量名, 键字段名)；不匹配时返回 None。仅匹配单生成器、
+    无过滤条件、键为列表元素字符串字段、值为元素本身的写法。
+    """
+    if not isinstance(node, ast.DictComp) or len(node.generators) != 1:
+        return None
+    generator = node.generators[0]
+    if generator.ifs:
+        return None
+    if not isinstance(generator.target, ast.Name):
+        return None
+    if (
+        not isinstance(node.value, ast.Name)
+        or node.value.id != generator.target.id
+        or not isinstance(node.key, ast.Subscript)
+        or not isinstance(node.key.value, ast.Name)
+        or node.key.value.id != generator.target.id
+        or not isinstance(node.key.slice, ast.Constant)
+        or not isinstance(node.key.slice.value, str)
+        or not isinstance(generator.iter, ast.Name)
+    ):
+        return None
+    return generator.iter.id, node.key.slice.value
+
+
+def _file_name_bindings(tree: ast.AST) -> dict[str, Any]:
+    """收集文件模块级字面量常量，用于装饰器参数引用解析。
+
+    只解析同文件、同层级的字面量赋值及其 ``_BY_NAME`` 派生式；不做任何
+    导入、执行或求值，跨文件引用保持无法解析（回退到原有行为）。
+    """
+    direct: dict[str, Any] = {}
+    derived: list[tuple[str, str, str]] = []
+    for top in tree.body:
+        if (
+            not isinstance(top, ast.Assign)
+            or len(top.targets) != 1
+            or not isinstance(top.targets[0], ast.Name)
+        ):
+            continue
+        target_name = top.targets[0].id
+        try:
+            direct[target_name] = ast.literal_eval(top.value)
+            continue
+        except Exception:
+            pass
+        pattern = _by_name_comprehension(top.value)
+        if pattern is not None:
+            derived.append((target_name, pattern[0], pattern[1]))
+    for target_name, list_name, key_field in derived:
+        source = direct.get(list_name)
+        if not isinstance(source, list):
+            continue
+        direct[target_name] = {
+            str(item[key_field]): item
+            for item in source
+            if isinstance(item, dict) and key_field in item
+        }
+    return direct
+
+
+def _resolve_decorator_reference(node: ast.AST, bindings: dict[str, Any] | None) -> Any:
+    """把同文件模块级的 ``CONST`` 或 ``CONST["key"]`` 引用解析为字面量值。
+
+    无法解析（跨文件、非常量键、绑定缺失）时返回 None，由调用方回退到
+    原有字面量处理。
+    """
+    if bindings is None:
+        return None
+    target: ast.AST = node
+    key: str | None = None
+    if isinstance(node, ast.Subscript):
+        if not isinstance(node.slice, ast.Constant) or not isinstance(node.slice.value, str):
+            return None
+        target, key = node.value, node.slice.value
+    if not isinstance(target, ast.Name):
+        return None
+    value = bindings.get(target.id)
+    if key is None:
+        return value
+    if isinstance(value, dict) and key in value:
+        return value[key]
+    return None
 
 
 def _first_arg_or_kw(args: list[Any], kwargs: dict[str, Any], key: str, default: Any = "") -> Any:
@@ -1009,9 +1167,21 @@ def _scan_backend_hook_declarations(plugin: Plugin) -> dict:
 
     result = {key: list(value) if isinstance(value, list) else value for key, value in empty.items()}
     scanned_bytes = 0
-    for path in sorted(backend_dir.rglob("*.py")):
-        if any(part in {"__pycache__", "tests", "test", ".venv", "venv"} for part in path.parts):
-            continue
+    bindings_cache: dict[Path, dict[str, Any]] = {}
+    candidate_files = [
+        path for path in backend_dir.rglob("*.py")
+        if not any(
+            part in {"__pycache__", "tests", "test", ".venv", "venv", "plugin_migrations"}
+            for part in path.parts
+        )
+    ]
+    # Hook 声明文件（hooks.py / hooks 包入口）优先扫描：大型插件的扫描预算
+    # 有限，声明细节不能被非声明文件挤出预算。
+    ordered_files = sorted(
+        candidate_files,
+        key=lambda path: (0 if path.name == "hooks.py" else 1, str(path)),
+    )
+    for path in ordered_files:
         if result["scanned_files"] >= BACKEND_HOOK_SCAN_MAX_FILES or scanned_bytes >= BACKEND_HOOK_SCAN_MAX_BYTES:
             result["truncated"] = True
             break
@@ -1027,12 +1197,13 @@ def _scan_backend_hook_declarations(plugin: Plugin) -> dict:
         result["scanned_files"] += 1
         scanned_bytes += size
         rel_path = str(path.relative_to(plugin_dir))
+        bindings = _module_bindings(path, bindings_cache, tree=tree)
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             handler_name = node.name
             for decorator in node.decorator_list:
-                name, args, kwargs = _decorator_call_payload(decorator)
+                name, args, kwargs = _decorator_call_payload(decorator, bindings)
                 common = {"handler_name": handler_name, "source": rel_path}
                 if name == "route":
                     methods = kwargs.get("methods") or (args[1] if len(args) > 1 else ["GET"])

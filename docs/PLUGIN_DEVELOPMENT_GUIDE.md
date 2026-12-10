@@ -538,7 +538,7 @@ src/plugins/
   captcha/                        # 分组目录（git 子模块）：captcha-hcaptcha / captcha-recaptcha / captcha-tencent / captcha-traditional / captcha-turnstile
   oauth2/                         # 分组目录（git 子模块）：oauth2-github / oauth2-google / oauth2-microsoft
   message/                        # 分组目录（git 子模块）：message-aliyun-sms / message-feishu / message-smtp / message-wecom
-  training/                       # 分组目录（git 子模块）：training-core / training-scheduler / training-runner-docker / training-runner-venv / training-cvat / training-agent-optimizer / training-workspace
+  training/                       # 分组目录（git 子模块）：training-core（含调度器子包）/ training-runner-docker / training-runner-venv / training-cvat / training-agent-optimizer / training-workspace
   devtools/
     example_plugin/               # 开发样例插件
   2fa-totp/                       # 以下为平铺单插件
@@ -4877,8 +4877,9 @@ status = ctx.plugins.call_api("provider_plugin", "get_status")
 
 #### 20.8.1 训练类插件边界
 
-训练平台插件必须把 `training-core` 视为任务、项目、预算和产物的事实源，
-`training-scheduler` 只能保存队列和 GPU 分配投影。队列取消、重排、调度
+训练平台插件必须把 `training-core` 视为任务、项目、预算和产物的事实源；
+训练调度（原 `training-scheduler` 插件，2026-12 并入 `training-core`）只能
+保存队列和 GPU 分配投影。队列取消、重排、调度
 恢复等管理动作不能要求前端同时调用多个接口来维持一致性；服务层必须通过
 `plugin_api`、Hook 或事件在事务提交后同步事实状态，并提供幂等键或可重放
 reconciler。
