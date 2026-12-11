@@ -858,14 +858,46 @@ class _RuntimeGuardEnvironment(MutableMapping):
             raise KeyError(key)
         return self._delegate[key]
 
+    @staticmethod
+    def _authorized_dependency_caller(caller_globals) -> bool:
+        """调用方 globals 是否属于授权第三方依赖的代码执行栈。
+
+        ``caller_globals`` 必须由 ``__setitem__`` / ``__delitem__`` 通过
+        ``sys._getframe(1)`` 提取后传入——那是真正执行
+        ``os.environ[k] = v`` 的代码帧（如 numpy 模块体导入时写
+        OPENBLAS_MAIN_FREE）。沙箱自身帧（双重包装时的内层代理）不视为
+        第三方栈。与 ``_guarded_getattr`` 等既有豁免同口径：第三方模块帧
+        信任，插件自身代码帧（plugins.*）拒绝。
+        """
+        ctx = _active_runtime_context()
+        if ctx is None:
+            return False
+        if isinstance(caller_globals, dict) and caller_globals is globals():
+            return False
+        return _is_authorized_dependency_import(ctx, caller_globals)
+
     def __setitem__(self, key, value):
         if self._blocked():
+            try:
+                caller_globals = sys._getframe(1).f_globals
+            except ValueError:
+                caller_globals = None
+            if self._authorized_dependency_caller(caller_globals):
+                self._delegate[key] = value
+                return
             plugin_id = (_plugin_context.get() or {}).get('plugin_id', 'unknown')
             raise PermissionError(f"插件 {plugin_id} 无权修改环境变量")
         self._delegate[key] = value
 
     def __delitem__(self, key):
         if self._blocked():
+            try:
+                caller_globals = sys._getframe(1).f_globals
+            except ValueError:
+                caller_globals = None
+            if self._authorized_dependency_caller(caller_globals):
+                del self._delegate[key]
+                return
             plugin_id = (_plugin_context.get() or {}).get('plugin_id', 'unknown')
             raise PermissionError(f"插件 {plugin_id} 无权修改环境变量")
         del self._delegate[key]

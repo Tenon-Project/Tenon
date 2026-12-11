@@ -166,6 +166,11 @@ class WorkerRunner:
                 )
                 return
             if handler is None:
+                persist_result({
+                    "status": "error",
+                    "reason": "no_handler",
+                    "task_type": task_type,
+                })
                 Log.warning(f"Worker: no handler for task_type={task_type} (task_id={task_id})")
                 return
 
