@@ -188,7 +188,10 @@ def test_real_minio_ticket_survives_outage_and_replay(client, isolated_store):
     if not endpoint:
         pytest.skip('需要隔离的 MinIO 测试实例')
     isolated_store.update(
-        ENDPOINT=endpoint, ACCESS_KEY='smfallback', SECRET_KEY='smfallback-test-only', SECURE=False,
+        ENDPOINT=endpoint,
+        ACCESS_KEY=os.getenv('SM_TEST_MINIO_ACCESS_KEY', 'smfallback'),
+        SECRET_KEY=os.getenv('SM_TEST_MINIO_SECRET_KEY', 'smfallback-test-only'),
+        SECURE=False,
         PUBLIC_ENDPOINT='', PUBLIC_SECURE=False,
     )
     assert s3Utils.upload_bytes_to_s3(b'remote', 'original')
