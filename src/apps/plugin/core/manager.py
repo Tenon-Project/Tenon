@@ -3096,7 +3096,7 @@ class PluginManager:
     def _validate_git_source(self, git_url: str, branch: str | None) -> tuple[str, str | None]:
         """校验 Git 仓库地址与分支，返回归一化后的 (git_url, branch)。
 
-        校验是纯计算（SSRF 目标解析 + 参数格式），可在 HTTP 请求路径同步执行；
+        校验是纯计算（出站目标解析固定 + 参数格式），可在 HTTP 请求路径同步执行；
         真正的 ``git clone`` 与安装必须走后台任务。
 
         Args:
@@ -3107,12 +3107,12 @@ class PluginManager:
             归一化后的仓库地址与分支。
 
         Raises:
-            ValueError: 地址或分支非法，或解析到内网/回环/云元数据地址。
+            ValueError: 地址或分支非法，或 DNS 解析失败时抛出。
         """
         git_url = str(git_url or '').strip()
         if not re.match(r'^(https?://|git@)', git_url) or any(ch.isspace() or ord(ch) < 0x20 for ch in git_url):
             raise ValueError('无效的 Git 仓库地址')
-        # 出站 SSRF 防护：拦截内网/回环/云元数据地址
+        # 出站目标解析与固定（防 DNS rebinding；IP 归属不做限制）
         from src.apps.core.validation.network_rules import (
             SSRFBlockedError,
             assert_outbound_host,

@@ -300,9 +300,9 @@ def test_dns_capacity_is_bounded(monkeypatch) -> None:
         asyncio.run(mcp_transport.public_mcp_transport(target().url))
 
 
-@pytest.mark.parametrize("url", ["https://127.0.0.1/mcp", "https://[::1]/mcp", "https://169.254.169.254/mcp", "http://example.com/mcp", "https://user:password@example.com/mcp"])
-def test_public_connection_rejects_private_or_plaintext_targets(url: str) -> None:
-    """实际公网解析入口拒绝回环、元数据、明文和 URL 凭据。"""
+@pytest.mark.parametrize("url", ["http://example.com/mcp", "https://user:password@example.com/mcp"])
+def test_public_connection_rejects_plaintext_and_credential_targets(url: str) -> None:
+    """公网解析入口拒绝明文 http 与 URL 凭据（IP 归属不做限制）。"""
     from src.apps.agent.services.mcp_transport import public_mcp_transport
 
     with pytest.raises(SSRFBlockedError):

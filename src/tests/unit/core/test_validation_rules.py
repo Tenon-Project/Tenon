@@ -1,3 +1,4 @@
+import socket
 import unittest
 
 from src.apps.core.validation.command_rules import validate_command_argument
@@ -21,10 +22,10 @@ class ValidationRuleTests(unittest.TestCase):
         self.assertTrue(issues)
         self.assertEqual(issues[0].code, "PATH_TRAVERSAL")
 
-    def test_ssrf_blocked_for_loopback(self):
+    def test_loopback_endpoint_allowed(self):
+        """回环地址不做 IP 归属限制，URL 本身合法即通过。"""
         issues = validate_public_endpoint("http://127.0.0.1:8000")
-        self.assertTrue(issues)
-        self.assertEqual(issues[0].code, "SSRF_BLOCKED")
+        self.assertEqual(issues, [])
 
     def test_command_injection_blocked(self):
         issues = validate_command_argument("ls && rm -rf /")
@@ -33,37 +34,11 @@ class ValidationRuleTests(unittest.TestCase):
 
 
 class TestOutboundExemptIps(unittest.TestCase):
-    """部署层豁免 IP 列表：Fake-IP 代理栈放行，其余维持 SSRF 口径。"""
+    """部署层豁免 IP 列表（``TENON_OUTBOUND_EXEMPT_IPS``）解析语义。"""
 
     def setUp(self) -> None:
         self._original = network_rules.EXEMPT_NETWORKS
         self.addCleanup(setattr, network_rules, "EXEMPT_NETWORKS", self._original)
-
-    def test_no_exempt_keeps_private_blocked(self):
-        """未登记豁免时保留段照旧拒绝（登记前行为不变）。"""
-        network_rules.EXEMPT_NETWORKS = ()
-        import ipaddress
-
-        self.assertTrue(network_rules._is_forbidden_ip(ipaddress.ip_address("198.18.0.38")))
-        self.assertTrue(network_rules._is_forbidden_ip(ipaddress.ip_address("127.0.0.1")))
-
-    def test_exempt_range_allows_fake_ip(self):
-        """登记 198.18.0.0/16 后该段放行，其他私网仍拒绝。"""
-        import ipaddress
-
-        network_rules.EXEMPT_NETWORKS = (ipaddress.ip_network("198.18.0.0/16"),)
-        self.assertFalse(network_rules._is_forbidden_ip(ipaddress.ip_address("198.18.0.38")))
-        self.assertTrue(network_rules._is_forbidden_ip(ipaddress.ip_address("10.0.0.8")))
-        self.assertTrue(network_rules._is_forbidden_ip(ipaddress.ip_address("127.0.0.1")))
-        self.assertTrue(network_rules._is_forbidden_ip(ipaddress.ip_address("169.254.169.254")))
-
-    def test_single_ip_exempt(self):
-        """单 IP 条目同样生效。"""
-        import ipaddress
-
-        network_rules.EXEMPT_NETWORKS = (ipaddress.ip_network("198.18.5.7/32"),)
-        self.assertFalse(network_rules._is_forbidden_ip(ipaddress.ip_address("198.18.5.7")))
-        self.assertTrue(network_rules._is_forbidden_ip(ipaddress.ip_address("198.18.5.8")))
 
     def test_invalid_entries_are_ignored(self):
         """格式非法的条目告警跳过；合法条目（含私网段）照常登记。"""
@@ -78,15 +53,44 @@ class TestOutboundExemptIps(unittest.TestCase):
             (ipaddress.ip_network("198.18.0.0/16"), ipaddress.ip_network("10.0.0.0/8")),
         )
 
-    def test_resolve_outbound_url_uses_exemption(self):
-        """解析到豁免 IP 时 resolve_outbound_host 成功返回固定目标。"""
-        import ipaddress
+
+class TestOutboundResolution(unittest.TestCase):
+    """出站目标解析：不做 IP 归属限制，保留格式/端口/DNS 固定校验。"""
+
+    def test_private_ip_literal_allowed(self):
+        resolved = network_rules.resolve_outbound_host("10.0.0.5", 5432)
+        self.assertEqual(resolved.address, "10.0.0.5")
+
+    def test_loopback_literal_allowed(self):
+        resolved = network_rules.resolve_outbound_host("127.0.0.1", 6379)
+        self.assertEqual(resolved.address, "127.0.0.1")
+
+    def test_metadata_ip_literal_allowed(self):
+        resolved = network_rules.resolve_outbound_host("169.254.169.254", 80)
+        self.assertEqual(resolved.address, "169.254.169.254")
+
+    def test_dns_result_pinned_including_reserved(self):
+        """解析到保留段时同样返回固定目标（不再按归属拒绝）。"""
         from unittest import mock
 
-        network_rules.EXEMPT_NETWORKS = (ipaddress.ip_network("198.18.0.0/16"),)
         with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("198.18.0.38", 443))]):
             resolved = network_rules.resolve_outbound_host("mcp.deepwiki.com", 443)
         self.assertEqual(resolved.address, "198.18.0.38")
+
+    def test_empty_host_rejected(self):
+        with self.assertRaises(network_rules.SSRFBlockedError):
+            network_rules.resolve_outbound_host("")
+
+    def test_invalid_port_rejected(self):
+        with self.assertRaises(network_rules.SSRFBlockedError):
+            network_rules.resolve_outbound_host("10.0.0.5", 0)
+
+    def test_dns_failure_rejected(self):
+        from unittest import mock
+
+        with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror("nope")):
+            with self.assertRaises(network_rules.SSRFBlockedError):
+                network_rules.resolve_outbound_host("no-such-host.invalid", 80)
 
 
 if __name__ == "__main__":

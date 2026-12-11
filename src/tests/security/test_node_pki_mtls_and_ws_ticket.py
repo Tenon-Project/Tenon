@@ -740,16 +740,16 @@ class NodePkiAndWsTicketTests(BaseTestCase):
             403,
         )
 
-        # 6. 超管持有 terminal.pivot，但内网/云元数据 IP 必须被 SSRF 拦截（403）
+        # 6. 持有 terminal.pivot 权限时跳板目标按权限放行：不做 IP 归属限制
+        #    （无权限的 403 门禁见上方第 5 步）
         self.auth_client(self.admin_token)
-        for blocked_host in ("10.0.0.5", "192.168.1.10", "169.254.169.254"):
-            ssrf_resp = self.client.post(
+        for pivot_host in ("10.0.0.5", "192.168.1.10", "169.254.169.254"):
+            pivot_ticket = self.client.post(
                 url,
-                {"kind": "terminal", "host": blocked_host, "port": 22},
+                {"kind": "terminal", "host": pivot_host, "port": 22, "username": "ops"},
                 format="json",
             )
-            self.assertEqual(ssrf_resp.status_code, 403, msg=f"{blocked_host} should be blocked")
-            self.assertEqual(ssrf_resp.json()["code"], "SSRF_BLOCKED")
+            self.assertEqual(pivot_ticket.status_code, 200, msg=f"{pivot_host} should be allowed for pivot holder")
 
         # 公网 IP 跳板成功
         pivot_resp = self.client.post(

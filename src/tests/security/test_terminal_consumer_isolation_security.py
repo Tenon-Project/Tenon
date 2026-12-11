@@ -39,7 +39,7 @@ class TerminalConsumerIsolationSecurityTests(BaseTestCase):
         self.assertNotIn("terminal", stored[ticket])
         self.assertNotIn("node_sign_key", stored[ticket])
 
-    def test_pivot_requires_permission_and_blocks_ssrf_targets(self) -> None:
+    def test_pivot_requires_permission_and_allows_pivot_holder_targets(self) -> None:
         no_pivot_role = self.create_role("term-no-pivot-sec", permissions=["node.view", "node.view_all", "node.terminal.connect"])
         no_pivot_user = self.create_user("term-no-pivot-user-sec", role=no_pivot_role)
         node = self.create_node("terminal-pivot-node")
@@ -53,11 +53,11 @@ class TerminalConsumerIsolationSecurityTests(BaseTestCase):
         )
         self.assertEqual(denied_pivot.status_code, 403)
 
+        # 持有 terminal.pivot 权限时按权限放行：跳板目标不做 IP 归属限制
         self.auth_client()
-        blocked_ssrf = self.client.post(
+        allowed_pivot = self.client.post(
             f"/api/nodes/{node.uuid}/ws-ticket",
-            {"kind": "terminal", "host": "169.254.169.254", "port": 22, "username": "ops", "encrypted_password": "pw"},
+            {"kind": "terminal", "host": "169.254.169.254", "port": 22, "username": "ops"},
             format="json",
         )
-        self.assertEqual(blocked_ssrf.status_code, 403)
-        self.assertEqual(blocked_ssrf.json()["code"], "SSRF_BLOCKED")
+        self.assertEqual(allowed_pivot.status_code, 200)

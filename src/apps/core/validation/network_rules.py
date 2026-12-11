@@ -1,13 +1,14 @@
-"""出站网络目标校验 — SSRF 防护共享模块。
+"""出站网络目标解析与固定 — 连接层共享模块。
 
-提供 DNS 解析 + 私网/保留 IP 拦截，供所有需要发起外部网络请求的模块复用。
-插件沙箱出口校验仍保留在 apps/plugin/core/network_policy.py（含 host allowlist 等）。
+提供 DNS 解析 + 固定出站目标（pinning），供所有需要发起外部网络请求的模块复用。
+调用方必须用固定后的地址建连（见 ``pinned_requests_session`` /
+``pinned_urllib3_poolmanager``），防止校验与建连之间 DNS 再次解析
+（防 DNS rebinding）。
 
-**Fake-IP 代理栈豁免**：部分部署机运行 Surge/Clash 类代理时，系统 DNS 会把
-所有外部域名解析到保留段（常见 ``198.18.0.0/15``），SSRF 策略按设计拒绝这些
-地址。此时用 ``TENON_OUTBOUND_EXEMPT_IPS`` 显式登记「本机代理栈的
-预期形态」：仅当解析结果落在登记的 IP/CIDR 内才放行，其余私网/保留地址
-仍拒绝——这是部署层的显式声明，不是关闭防护。
+本模块不做 IP 归属限制：私网/内网/回环等地址均可解析，实际连接与否由
+调用方的权限与业务策略裁决。插件沙箱出口校验仍保留在
+``apps/plugin/core/network_policy.py``（含 host allowlist、
+``allow_private_network``、``TENON_OUTBOUND_EXEMPT_IPS`` 等）。
 """
 from __future__ import annotations
 
@@ -37,9 +38,9 @@ METADATA_IPS = frozenset({
     "169.254.170.2",
 })
 
-#: 部署层显式豁免的 IP / CIDR 列表（``TENON_OUTBOUND_EXEMPT_IPS``，
-#: 逗号分隔）。仅用于本机代理栈把外部域名解析到保留段的场景；列表为空时
-#: 行为与登记前完全一致（没有任何豁免）。
+#: 部署层登记的豁免 IP / CIDR 列表（``TENON_OUTBOUND_EXEMPT_IPS``，逗号分隔）。
+#: 供插件沙箱出口策略（``apps/plugin/core/network_policy.py``）判定放行；
+#: 列表为空时没有任何豁免。
 _EXEMPT_IP_ENV = "TENON_OUTBOUND_EXEMPT_IPS"
 
 
@@ -100,25 +101,6 @@ class ResolvedOutboundUrl(ResolvedOutboundHost):
     scheme: str = ""
 
 
-def _is_forbidden_ip(ip: ipaddress._BaseAddress) -> bool:
-    """判断 IP 是否属于禁止访问的范围。
-
-    部署层登记的豁免 IP/CIDR（本机代理栈 Fake-IP 场景）优先：命中即放行，
-    其余维持原口径（回环/私网/链路本地/组播/未指定/保留/云元数据）。
-    """
-    if is_exempt_ip(ip):
-        return False
-    return (
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip.is_reserved
-        or str(ip) in METADATA_IPS
-    )
-
-
 def _validate_hostname_syntax(host: str) -> None:
     """在 DNS 查询前拒绝不是网络主机名的输入。
 
@@ -131,13 +113,14 @@ def _validate_hostname_syntax(host: str) -> None:
 
 
 def resolve_outbound_host(host: str, port: int | None = None) -> ResolvedOutboundHost:
-    """解析并固定一个公网目标，供真实连接直接使用。
+    """解析并固定一个出站目标，供真实连接直接使用。
 
-    所有解析结果均需为公网地址，防止攻击者通过混合 A/AAAA 记录让不同客户端
-    选择内网地址。调用方不得再传原始域名给 socket / requests / SMTP 等连接库。
+    所有解析结果均被固定，防止同一域名在连接时解析到不同地址
+    （防 DNS rebinding）。调用方不得再传原始域名给 socket / requests / SMTP
+    等连接库，应使用本方法返回的固定地址。
 
     :param host: 主机名或 IP 字面量
-    :raises SSRFBlockedError: 目标解析到禁止地址时抛出
+    :raises SSRFBlockedError: 目标为空、格式无效或 DNS 解析失败时抛出
     """
     if port is not None:
         try:
@@ -149,15 +132,11 @@ def resolve_outbound_host(host: str, port: int | None = None) -> ResolvedOutboun
     host = (host or "").lower().rstrip(".")
     if not host:
         raise SSRFBlockedError("网络目标 host 为空")
-    if host in PRIVATE_HOSTNAMES or host.endswith(".localhost"):
-        raise SSRFBlockedError(f"禁止访问本地主机: {host}")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
     if ip is not None:
-        if _is_forbidden_ip(ip):
-            raise SSRFBlockedError(f"禁止访问内网或保留 IP: {host}")
         return ResolvedOutboundHost(host=host, address=str(ip), port=port)
     _validate_hostname_syntax(host)
     try:
@@ -166,20 +145,12 @@ def resolve_outbound_host(host: str, port: int | None = None) -> ResolvedOutboun
         raise SSRFBlockedError(f"网络目标 DNS 解析失败: {host}") from exc
     resolved_addresses: list[str] = []
     for item in addresses:
-        resolved_ip = ipaddress.ip_address(item[4][0])
-        if _is_forbidden_ip(resolved_ip):
-            raise SSRFBlockedError(f"网络目标解析到内网或保留 IP: {host} -> {resolved_ip}")
-        value = str(resolved_ip)
+        value = str(ipaddress.ip_address(item[4][0]))
         if value not in resolved_addresses:
             resolved_addresses.append(value)
     if not resolved_addresses:
         raise SSRFBlockedError(f"网络目标 DNS 解析为空: {host}")
     return ResolvedOutboundHost(host=host, address=resolved_addresses[0], port=port)
-
-
-def assert_host_is_public(host: str) -> None:
-    """校验主机名不指向内网/本机/保留地址。"""
-    resolve_outbound_host(host)
 
 
 def resolve_outbound_url(

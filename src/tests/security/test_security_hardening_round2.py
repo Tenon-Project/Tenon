@@ -202,13 +202,23 @@ class TestPluginGitTaskAsync:
     def setup_method(self):
         cache.clear()
 
-    def test_ssrf_targets_are_rejected(self):
+    def test_git_source_resolution_keeps_format_validation(self):
         from src.apps.plugin.core.manager import plugin_manager
 
+        # 出站目标解析不做 IP 归属限制：私网/回环/元数据地址可作为 Git 源，
+        # 地址格式与分支注入防护仍然生效。
         for url in (
             "http://169.254.169.254/latest/meta-data/",
             "http://127.0.0.1:6379/repo.git",
             "http://10.0.0.5/repo.git",
+        ):
+            normalized, branch = plugin_manager._validate_git_source(url, None)
+            assert normalized == url
+            assert branch is None
+
+        for url in (
+            "ftp://10.0.0.5/repo.git",
+            "http://bad host/repo.git",
         ):
             with pytest.raises(ValueError):
                 plugin_manager._validate_git_source(url, None)

@@ -254,7 +254,7 @@ python manage.py migrate_fallback_to_tdengine --dry-run          # 只统计不�
 | `SKIP_ENVIRONMENT_CHECK` | — | 设置即跳过启动前外部环境检查（panel/worker/scheduler 三进程均生效） |
 | `TENON_PREFLIGHT_REQUIRED_CHECKS` | `database,redis` | 启动前检查参与阻断判定的依赖集合；`database`/`redis` 恒必需，可加 `tdengine`/`s3` 使其失败时拒绝启动 |
 | `LOG_LEVEL` | `INFO` | 日志等级（console 与文件 sink 同口径，含 stdlib 侧）；默认 DEBUG 不落盘不入控制台，排障设 `LOG_LEVEL=DEBUG` |
-| `TENON_OUTBOUND_EXEMPT_IPS` | 空 | 出站 SSRF 校验的豁免 IP/CIDR（逗号分隔）。仅用于本机代理栈（Surge/Clash 类）把外部域名解析到 Fake-IP 保留段（如 `198.18.0.0/15`）的场景：命中登记范围才放行，其余回环/私网/元数据地址照旧拒绝；格式非法条目告警跳过 |
+| `TENON_OUTBOUND_EXEMPT_IPS` | 空 | 插件沙箱出口策略（`apps/plugin/core/network_policy.py`）的豁免 IP/CIDR（逗号分隔）。宿主侧出站路径（安装向导、节点控制、MCP 等经 `network_rules` 的解析）不做 IP 归属限制，本变量对其不生效；仅用于本机代理栈（Surge/Clash 类）把外部域名解析到 Fake-IP 保留段（如 `198.18.0.0/15`）时放行插件出口的场景；格式非法条目告警跳过 |
 | `TENON_HOST_DEVICE_AGENT` | `0`（未启用） | 设为 `1` 时允许独立 `run_worker` 进程竞争分布式 leader 锁并启动宿主侧托管子进程 supervisor（`src/apps/core/host_process`） |
 
 ## 验收规则

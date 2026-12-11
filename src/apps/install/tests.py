@@ -1104,7 +1104,8 @@ class InstallCheckEnvAPITests(InstallConfigFileIsolationMixin, BaseTestCase):
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.json()['code'], 'INSTALL_TOKEN_INVALID')
 
-    def test_check_env_blocks_private_targets_for_remote_client(self):
+    def test_check_env_allows_private_targets_for_remote_client(self):
+        """远程客户端不再按 IP 归属拒绝：私网/回环目标放行，连通性逐项报告。"""
         token_resp = self.client.get('/api/install/initial-data', REMOTE_ADDR='203.0.113.10')
         token = token_resp.json()['data']['install_token']
         resp = self.client.post('/api/install/check-env', {
@@ -1116,13 +1117,16 @@ class InstallCheckEnvAPITests(InstallConfigFileIsolationMixin, BaseTestCase):
                 'password': 'secret',
                 'name': 'tenon',
             },
-            'redis': {'host': 'redis.example.test', 'port': 6380},
-            's3': {'endpoint': 'minio.example.test:9000', 'access_key': 'minio', 'secret_key': 'secret', 'bucket': 'b'},
-            'tdengine': {'url': 'http://tdengine.example.test:6041', 'user': 'root', 'password': 'taosdata', 'database': 'tenon'},
+            'redis': {'host': '127.0.0.1', 'port': 6380},
+            's3': {'endpoint': '127.0.0.1:9000', 'access_key': 'minio', 'secret_key': 'secret', 'bucket': 'tenon'},
+            'tdengine': {'url': 'http://127.0.0.1:6041', 'user': 'root', 'password': 'taosdata', 'database': 'tenon'},
         }, format='json', REMOTE_ADDR='203.0.113.10', HTTP_X_INSTALL_TOKEN=token)
 
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(resp.json()['code'], 'INSTALL_NETWORK_TARGET_UNSAFE')
+        self.assertEqual(resp.status_code, 200)
+        # 目标不再被 INSTALL_NETWORK_TARGET_UNSAFE 拦截；连通性结果逐项返回
+        # （测试环境无对应服务监听，各检查项如实报告 fail）
+        self.assertNotEqual(resp.json().get('code'), 'INSTALL_NETWORK_TARGET_UNSAFE')
+        self.assertEqual(len(resp.json()['data']), 4)
 
     def test_check_env_rejects_get(self):
         resp = self.client.get('/api/install/check-env')

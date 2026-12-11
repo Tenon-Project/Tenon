@@ -1,8 +1,9 @@
 """个人扩展安装：来源校验、归档边界与任务生命周期。
 
-覆盖策略拒绝（私网/凭据/仓库根地址/坏声明）、归档安全（穿越、链接、
+覆盖策略拒绝（非 https/凭据/仓库根地址/坏声明）、归档安全（穿越、链接、
 超限）、安装落库（个人作用域、同名冲突、幂等重放）与任务状态机
 （推进、取消竞争、结束拒取消）。下载边界用本地桩服务验证，不访问外网。
+来源与 MCP 端点不做 IP 归属限制（私网/回环地址放行），见 network_rules。
 """
 from __future__ import annotations
 
@@ -77,9 +78,9 @@ def user(db) -> User:
 def _public_dns(monkeypatch) -> None:
     """把示例域名的 DNS 解析固定到公网 IP。
 
-    本机 DNS 对 ``*.invalid`` 返回 Fake-IP 保留段（198.18.x），公网
-    校验会拒绝一切示例域名。只替换 `getaddrinfo`：IP 字面量与本地
-    主机名的拒绝逻辑仍在原路径真实执行。
+    本机 DNS 对 ``*.invalid`` 返回 Fake-IP 保留段（198.18.x），会干扰
+    解析固定结果的断言。只替换 ``getaddrinfo``；IP 字面量不经 DNS，
+    直接按固定目标返回（不再做 IP 归属拒绝）。
     """
     import socket as socket_module
 
@@ -114,16 +115,24 @@ def _tar_bytes(manifest: dict) -> bytes:
 @pytest.mark.parametrize("source_url", [
     "http://public.example.invalid/skill.json",
     "https://user:secret@public.example.invalid/skill.json",
-    "https://127.0.0.1/skill.json",
-    "https://10.0.0.8/skill.json",
-    "https://169.254.169.254/skill.json",
     "ssh://git@public.example.invalid/repo.git",
     "https://public.example.invalid/repo",
 ])
 def test_source_url_policy_rejections(source_url: str) -> None:
-    """非 https、带凭据、私网与仓库根地址均在入口拒绝。"""
+    """非 https、带凭据与仓库根地址在入口拒绝（私网/回环 IP 字面量不再拦截）。"""
     with pytest.raises(InstallValidationError):
         install.validate_install_request("skill", source_url, "deploy-runbook", "部署手册", "key-1")
+
+
+@pytest.mark.parametrize("source_url", [
+    "https://127.0.0.1/skill.json",
+    "https://10.0.0.8/skill.json",
+    "https://169.254.169.254/skill.json",
+])
+def test_source_url_private_ip_allowed(source_url: str) -> None:
+    """私网/元数据 IP 字面量不再被 IP 归属拦截，按 https 来源正常放行。"""
+    request = install.validate_install_request("skill", source_url, "deploy-runbook", "部署手册", "key-1")
+    assert request.source_url == source_url
 
 
 def test_valid_request_is_normalized(user: None) -> None:
@@ -156,12 +165,16 @@ def test_manifest_rejects_bad_key_and_size() -> None:
         install.parse_manifest("skill", json.dumps(oversized).encode(), source_digest="d")
 
 
-def test_mcp_manifest_rejects_private_endpoint() -> None:
-    """MCP 声明里的服务地址同样过公网校验。"""
+def test_mcp_manifest_rejects_non_https_endpoint() -> None:
+    """MCP 声明里的服务地址只允许 https（IP 归属不做限制，私网 https 地址放行）。"""
     with pytest.raises(InstallValidationError):
         install.parse_manifest(
-            "mcp", json.dumps({**MCP_MANIFEST, "endpoint_url": "https://127.0.0.1/mcp"}).encode(), source_digest="d",
+            "mcp", json.dumps({**MCP_MANIFEST, "endpoint_url": "http://127.0.0.1/mcp"}).encode(), source_digest="d",
         )
+    parsed = install.parse_manifest(
+        "mcp", json.dumps({**MCP_MANIFEST, "endpoint_url": "https://127.0.0.1/mcp"}).encode(), source_digest="d",
+    )
+    assert parsed.endpoint_url == "https://127.0.0.1/mcp"
 
 
 def test_archive_rejects_path_traversal() -> None:
