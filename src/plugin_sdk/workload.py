@@ -456,6 +456,7 @@ class ProbeResult:
     state: str
     exit_code: Optional[int]
     last_heartbeat: Optional[int]
+    finished_at: Optional[int] = None
 
     def __post_init__(self):
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
@@ -470,6 +471,11 @@ class ProbeResult:
                 raise ValueError("ProbeResult.last_heartbeat 必须是 int 或 None")
             if self.last_heartbeat < 0:
                 raise ValueError("ProbeResult.last_heartbeat 必须 >= 0")
+        if self.finished_at is not None:
+            if isinstance(self.finished_at, bool) or not isinstance(self.finished_at, int):
+                raise ValueError("ProbeResult.finished_at 必须是 int 或 None")
+            if self.finished_at < 0:
+                raise ValueError("ProbeResult.finished_at 必须 >= 0")
         if self.state in ("completed", "failed", "killed") and self.exit_code is None:
             raise ValueError(f"ProbeResult.state={self.state} 时 exit_code 必填")
 
