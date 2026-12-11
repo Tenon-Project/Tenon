@@ -710,6 +710,13 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["Node 仓无具体插件源码", "独立进程与宿主 PID 存活", "Linux seccomp/macOS sandbox fail closed", "导入白名单和受限 builtins", "文件/网络/子进程/反射逃逸拒绝", "Runtime Port owner 与能力校验", "多通道数量/速率/并发/payload 配额", "未声明和跨 owner action 拒绝", "日志脱敏/截断/洪泛限流", "插件日志分离落盘与主日志分级过滤", "出错自动 Dump 脱敏/0600 权限/指纹节流/跨插件 IDOR 与路径穿越拒绝", "崩溃重启/熔断/进程组清理"],
     },
     {
+        "id": "plugin_node_async_event.authenticated_dispatch",
+        "area": "plugin_node_runtime",
+        "surface": "authenticated gRPC node-to-panel plugin action events",
+        "required_permissions": ["node.action", "plugin.node_action"],
+        "must_cover": ["异步插件 action 经 gRPC 事件契约完整传递", "仅调用已注册且允许 node-to-panel 的 action", "拒绝非法 JSON、非对象、超限载荷与超长 action", "事件载荷不能伪造其他 node UUID", "节点路由未就绪时延迟重试并可进入通用 DLQ"],
+    },
+    {
         "id": "node_transport.multi_channel_reconnect",
         "area": "node_transport",
         "surface": "authenticated control and secondary WebSocket channel recovery",

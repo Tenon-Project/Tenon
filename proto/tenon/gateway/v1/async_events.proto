@@ -248,6 +248,12 @@ message DriftProbeResultEvent {
   double timestamp = 4;
 }
 
+// plugin:<plugin_id>:<action> node-to-panel callbacks.
+message PluginNodeActionEvent {
+  string action = 1;
+  string payload_json = 2;
+}
+
 message AsyncNodeEvent {
   string node_uuid = 1;
   string event_id = 2;
@@ -271,5 +277,6 @@ message AsyncNodeEvent {
     RemoteDesktopStatusEvent remote_desktop_status = 25;
     PluginLifecycleEvent plugin_lifecycle = 26;
     DriftProbeResultEvent drift_probe_result = 27;
+    PluginNodeActionEvent plugin_node_action = 28;
   }
 }

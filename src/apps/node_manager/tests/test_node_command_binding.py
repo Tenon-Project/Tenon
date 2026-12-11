@@ -68,6 +68,7 @@ class NodeRpcAndWorkerRegistryTests(unittest.TestCase):
             "task_process",
             "shell_single_output",
             "shell_single_completed",
+            "plugin_node_action",
         ):
             self.assertIn(subtype, ASYNC_PAYLOAD_HANDLERS)
             self.assertTrue(callable(ASYNC_PAYLOAD_HANDLERS[subtype]))

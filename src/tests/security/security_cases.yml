@@ -1090,6 +1090,14 @@ mappings:
     attack_types: [log_injection, validation]
     matrix_refs: [plugin_node_runtime.sandbox_channels_logs]
 
+  - test_id: tests.security.test_plugin_async_event_security.TestPluginAsyncEventSecurity.test_plugin_node_event_rejects_invalid_and_cross_node_payloads
+    surfaces: [plugin, node, grpc]
+    entrypoints:
+      - apps/node_manager/workers/gateway_async_handlers.py:plugin_node_action
+      - apps/plugin/core/manager.py:handle_plugin_action
+    attack_types: [authentication_bypass, cross_tenant_access, resource_exhaustion, validation]
+    matrix_refs: [plugin_node_async_event.authenticated_dispatch]
+
   # Multi-channel node transport recovery
 
   - test_id: tests.security.test_ws_security.WebSocketSecurityTest.test_secondary_channel_retry_does_not_accept_non_node_identity
