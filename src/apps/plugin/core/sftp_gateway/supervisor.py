@@ -32,9 +32,10 @@ from .config import (
     ensure_private_dir,
     load_hook_secret,
     panel_hook_url,
+    runtime_assets_dir,
     sftpgo_settings,
 )
-from .provisioning import SftpGoUnavailable, resolve_binary
+from .provisioning import SftpGoUnavailable, ensure_runtime_assets, resolve_binary
 
 #: 单实例锁名称与 TTL。
 _SUPERVISOR_LOCK_NAME = "sftpgo_embedded"
@@ -187,6 +188,7 @@ def build_config() -> dict[str, object]:
     port = int(settings.get("SFTP_PORT") or 2022)
     bind_address = str(settings.get("BIND_ADDRESS") or "0.0.0.0")
     hook_url = panel_hook_url()
+    assets = runtime_assets_dir()
     config: dict[str, object] = {
         "common": {
             "idle_timeout": 15,
@@ -216,7 +218,11 @@ def build_config() -> dict[str, object]:
         },
         "httpd": {
             "bindings": [{"address": "127.0.0.1", "port": 0}],
+            "templates_path": str(assets / "templates"),
+            "static_files_path": str(assets / "static"),
+            "openapi_path": str(assets / "openapi"),
         },
+        "smtp": {"templates_path": str(assets / "templates")},
         "telemetry": {"bind_port": 0},
     }
     return config
@@ -299,6 +305,7 @@ class SftpGoSupervisor:
     def _run_with_lock(self) -> None:
         """持锁阶段：准备二进制/配置，启动并监控进程直到丢锁或停止。"""
         binary = resolve_binary(allow_download=True)
+        ensure_runtime_assets(binary)
         config_path = data_dir() / "sftpgo.json"
         _write_config(build_config(), config_path)
         backoff = 1.0

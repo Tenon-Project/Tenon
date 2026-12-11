@@ -17,11 +17,11 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from src.util.logger import Log
 
-from .config import data_dir
+from .config import data_dir, runtime_assets_dir
 
 #: 固定发布的版本与各平台归档 SHA-256。
 PINNED_VERSION = "2.7.6"
@@ -38,6 +38,9 @@ PINNED_ASSETS: dict[tuple[str, str], tuple[str, str]] = {
 }
 _RELEASE_BASE = "https://github.com/drakkan/sftpgo/releases/download"
 _MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+_MAX_ASSET_FILES = 3000
+_MAX_ASSET_BYTES = 64 * 1024 * 1024
+_ASSET_DIRECTORIES = {"templates", "static", "openapi"}
 _VERSION_RE = re.compile(r"^SFTPGo\s+(\d+)\.(\d+)\.(\d+)", re.MULTILINE)
 
 
@@ -183,6 +186,70 @@ def _extract_binary(archive: Path, destination: Path) -> None:
         raise SftpGoUnavailable("download_failed", f"SFTPGo 解包失败: {type(exc).__name__}") from exc
 
 
+def _extract_assets(archive: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp_dir = Path(tempfile.mkdtemp(prefix="sftpgo-assets-", dir=str(destination.parent)))
+    total_size = 0
+    file_count = 0
+    try:
+        with tarfile.open(archive, "r:xz") as handle:
+            for member in handle:
+                relative = PurePosixPath(member.name)
+                if not relative.parts or relative.parts[0] not in _ASSET_DIRECTORIES:
+                    continue
+                if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+                    raise SftpGoUnavailable("download_failed", "SFTPGo 资源包路径非法")
+                if not (member.isdir() or member.isfile()):
+                    raise SftpGoUnavailable("download_failed", "SFTPGo 资源包包含不支持的文件类型")
+                target = temp_dir.joinpath(*relative.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if member.isdir():
+                    target.mkdir(exist_ok=True)
+                    continue
+                file_count += 1
+                total_size += member.size
+                if file_count > _MAX_ASSET_FILES or total_size > _MAX_ASSET_BYTES:
+                    raise SftpGoUnavailable("download_failed", "SFTPGo 资源包超过大小限制")
+                source = handle.extractfile(member)
+                if source is None:
+                    raise SftpGoUnavailable("download_failed", "SFTPGo 资源文件无法读取")
+                with source, target.open("xb") as output:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        output.write(chunk)
+        required_template = temp_dir / "templates" / "email" / "reset-password.html"
+        if not required_template.is_file():
+            raise SftpGoUnavailable("download_failed", "SFTPGo 资源包缺少邮件模板")
+        if destination.exists():
+            shutil.rmtree(destination)
+        os.replace(temp_dir, destination)
+    except SftpGoUnavailable:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise SftpGoUnavailable("download_failed", f"SFTPGo 资源解包失败: {type(exc).__name__}") from exc
+
+
+def ensure_runtime_assets(binary: Path) -> None:
+    if sftpgo_version(binary) != tuple(map(int, PINNED_VERSION.split("."))):
+        return
+    assets = runtime_assets_dir()
+    if (assets / "templates" / "email" / "reset-password.html").is_file():
+        return
+    asset = platform_asset()
+    if asset is None:
+        raise SftpGoUnavailable("unsupported_arch", "当前平台没有固定版本 SFTPGo 资源包")
+    asset_suffix, expected_sha256 = asset
+    archive = _download_archive(PINNED_VERSION, asset_suffix)
+    try:
+        actual = _sha256_file(archive)
+        if not _constant_time_equal(actual, expected_sha256):
+            raise SftpGoUnavailable("checksum_mismatch", "SFTPGo 资源包 SHA-256 校验失败")
+        _extract_assets(archive, assets)
+    finally:
+        archive.unlink(missing_ok=True)
+
+
 def provision_binary(version: str = PINNED_VERSION) -> Path:
     """下载、校验并安装固定版本的 SFTPGo 二进制。
 
@@ -214,6 +281,7 @@ def provision_binary(version: str = PINNED_VERSION) -> Path:
             raise SftpGoUnavailable("checksum_mismatch", "SFTPGo 归档 SHA-256 校验失败")
         destination = binary_path()
         _extract_binary(archive, destination)
+        _extract_assets(archive, runtime_assets_dir())
         sftpgo_version(destination)
         Log.info(f"[sftpgo] 已安装 SFTPGo {version} path={destination} sha256={actual}")
         return destination
@@ -272,6 +340,7 @@ __all__ = [
     "PINNED_VERSION",
     "SftpGoUnavailable",
     "binary_path",
+    "ensure_runtime_assets",
     "platform_asset",
     "provision_binary",
     "resolve_binary",

@@ -42,6 +42,10 @@ def data_dir() -> Path:
     return Path(str(sftpgo_settings()["DATA_DIR"])).expanduser().resolve()
 
 
+def runtime_assets_dir() -> Path:
+    return data_dir() / "share"
+
+
 def ensure_private_dir(path: Path) -> Path:
     """创建仅当前用户可访问的目录（0700），并返回同一路径。"""
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
