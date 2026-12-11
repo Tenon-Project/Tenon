@@ -1257,7 +1257,21 @@ class PluginManager:
             return {'published': False, 'sent_nodes': 0}
         sent_nodes = 0
         for node_uuid in dict.fromkeys(str(value) for value in node_uuids):
-            self._send_plugin_sync_to_node(node_uuid, payload)
+            try:
+                self._send_plugin_sync_to_node(node_uuid, payload)
+            except Exception as exc:
+                from src.apps.core.realtime.gateway_client import GatewayRpcError
+                from src.apps.workers.errors import RetryableTaskError
+
+                if isinstance(exc, GatewayRpcError) and (
+                    exc.code in {'NODE_OFFLINE', 'NODE_BACKPRESSURE_LIMIT_EXCEEDED'}
+                    or exc.grpc_code in {4, 8, 13, 14}
+                ):
+                    raise RetryableTaskError(
+                        f"节点 {node_uuid} 的插件通道暂不可用",
+                        retry_after=10,
+                    ) from exc
+                raise
             sent_nodes += 1
         return {'published': True, 'sent_nodes': sent_nodes}
 
