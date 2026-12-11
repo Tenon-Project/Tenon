@@ -16,14 +16,14 @@
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `SFTPGO_ENABLED` | `1` | 关闭后数据集只支持 Web/Git 上传 |
+| `SFTPGO_ENABLED` | `true` | 关闭后数据集只支持 Web/Git 上传（布尔为词式 `true`/`false`，`1`/`0` 会解析为关闭） |
 | `SFTPGO_MODE` | `embedded` | `embedded` / `external` / `disabled` |
 | `SFTPGO_SFTP_PORT` | `2022` | 容器内监听端口 |
 | `SFTPGO_PUBLIC_PORT` | `2022` | 展示给用户的端口（需在 compose 发布） |
 | `SFTPGO_PUBLIC_HOST` | 空 | 留空使用请求 Host；反向代理/独立域名时显式设置 |
 | `SFTPGO_BINARY` | 空 | 显式二进制路径；留空用 `/usr/local/bin/sftpgo` 或 PATH |
 | `SFTPGO_HOME_DIR` | `/tmp` | S3 后端本地缓冲目录，必须可写 |
-| `SFTPGO_AUTO_DOWNLOAD` | `1` | Linux amd64/arm64 原生首次启动自动下载并校验 |
+| `SFTPGO_AUTO_DOWNLOAD` | `false` | Linux amd64/arm64 原生首次启动自动下载并校验（词式 `true`/`false`） |
 | `SFTPGO_HOOK_SECRET` | 空 | 外置模式必须与 SFTPGo 容器一致；内置模式留空自动生成 |
 
 ## 外置模式
