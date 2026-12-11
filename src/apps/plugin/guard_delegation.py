@@ -764,6 +764,10 @@ def request_plugin_operation_approval(
     }
     PluginBusinessApprovalPayload(**payload)
     token = str(idempotency_token or "").strip() or uuid.uuid4().hex
+    # 客户端未提供幂等令牌时由宿主生成；必须回写进 payload 并参与哈希，
+    # 执行器回放（re-enter 业务入口）依赖 payload 中的令牌命中同一审批行，
+    # 否则回放会派生新的 pending 审批，审批后执行永远失败。
+    payload["idempotency_token"] = token
     key = "plugin-approval:" + hashlib.sha256(
         f"{payload['owner_plugin_id']}:{token}".encode("utf-8")
     ).hexdigest()

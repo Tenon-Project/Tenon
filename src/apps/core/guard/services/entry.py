@@ -1237,7 +1237,7 @@ class GuardEntry:
             requester_user_id=actor.user_id,
             recipients=(),
             summary=summary,
-            link=f"/guard/confirmations?highlight={guard_id}",
+            link=f"/guard?confirmation={guard_id}",
         )
 
     @staticmethod
