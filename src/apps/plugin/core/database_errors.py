@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from django.db import OperationalError
+from django.db import InterfaceError, OperationalError
+
+from src.plugin_sdk.errors import PluginConflictError, PluginError, PluginUnavailableError
 
 
 _TRANSIENT_CONFLICT_SQLSTATES = frozenset({"40001", "40P01"})
@@ -25,3 +27,9 @@ def is_transient_database_conflict(error: OperationalError) -> bool:
         except AttributeError:
             return False
     return str(sqlstate or "").upper() in _TRANSIENT_CONFLICT_SQLSTATES
+
+
+def plugin_data_error(error: InterfaceError | OperationalError) -> PluginError:
+    if isinstance(error, OperationalError) and is_transient_database_conflict(error):
+        return PluginConflictError("数据操作发生瞬时并发冲突")
+    return PluginUnavailableError("插件数据存储暂时不可用")

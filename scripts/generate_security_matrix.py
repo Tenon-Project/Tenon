@@ -237,7 +237,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_runtime",
         "surface": "sandbox executor and lifecycle watcher database connections",
         "required_permissions": [],
-        "must_cover": ["线程任务前后在宿主上下文清理失效连接", "异常清理不重复执行插件写操作", "同步与异步入口身份不泄漏", "数据库正常重启及进程崩溃后API自动恢复", "认证存储中断使用Daphne允许的关闭码并拒绝继续操作", "已提交数据保留且未提交事务回滚", "故障注入只允许独立数据库且存在活动训练时拒绝"],
+        "must_cover": ["线程任务前后在宿主上下文清理失效连接", "异常清理不重复执行插件写操作", "同步与异步入口身份不泄漏", "数据库正常重启及进程崩溃后API自动恢复", "认证存储中断使用Daphne允许的关闭码并拒绝继续操作", "已提交数据保留且未提交事务回滚", "事务提交响应断开返回脱敏的可重试错误", "故障注入只允许独立数据库且存在活动训练时拒绝"],
     },
     {
         "id": "plugin_runtime.builtin_plugin_immutable",

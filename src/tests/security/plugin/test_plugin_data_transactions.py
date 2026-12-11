@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
+from django.db import InterfaceError, OperationalError
 
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
 from src.apps.plugin.core import data_transactions
@@ -18,15 +19,33 @@ from src.apps.plugin.core.data_transactions import (
     is_plugin_data_transaction_active,
 )
 from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
+from src.apps.plugin.core.plugin_data import PluginDataGateway
 from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 from src.plugin_sdk.data import DataClient, DataQuery
-from src.plugin_sdk.errors import PluginConflictError, PluginQuotaError
+from src.plugin_sdk.errors import PluginConflictError, PluginQuotaError, PluginUnavailableError
 
 
 def _identity():
     return PluginInvocationIdentity(
         caller_plugin_id="sample", final_user_id=1, project_ids=(), invocation_id="request-1", source="event",
     )
+
+
+@pytest.mark.parametrize("database_error", (InterfaceError, OperationalError))
+def test_commit_connection_failure_returns_retryable_sdk_error(database_error, monkeypatch):
+    from src.apps.plugin.core import plugin_data
+
+    def lose_commit_response(plugin_id, identity, *, rollback):
+        assert plugin_id == "sample" and identity == _identity() and not rollback
+        raise database_error("connection lost while finishing the transaction")
+
+    monkeypatch.setattr(plugin_data, "finish_plugin_data_transaction", lose_commit_response)
+    gateway = PluginDataGateway(plugin_id="sample", identity=_identity(), grants=())
+    with pytest.raises(PluginUnavailableError) as failure:
+        gateway.call("_transaction", "commit", None)
+
+    assert failure.value.retryable
+    assert "connection lost" not in str(failure.value)
 
 
 @contextmanager

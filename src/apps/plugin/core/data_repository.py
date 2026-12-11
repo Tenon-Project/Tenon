@@ -16,7 +16,7 @@ from typing import Any, Iterable
 from uuid import UUID
 
 from django.core.exceptions import FieldDoesNotExist, ValidationError as DjangoValidationError
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import IntegrityError, InterfaceError, OperationalError, transaction
 from django.db.models import (
     Case, Count, DateField, F, ForeignKey, JSONField, Max, Min, Model, Q, Sum,
     UniqueConstraint, UUIDField, Value, When,
@@ -26,7 +26,7 @@ from django.db.models.fields.related import RelatedField
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
 from src.apps.plugin.core.data_contracts import PluginModelGrant, RelationGrant
 from src.apps.plugin.core.database import PluginModelRegistry
-from src.apps.plugin.core.database_errors import is_transient_database_conflict
+from src.apps.plugin.core.database_errors import plugin_data_error
 from src.plugin_sdk.data import (
     AtomicUpdate,
     CreateRecord,
@@ -140,10 +140,8 @@ class PluginDataRepository:
             raise PluginPermissionError("未声明的数据仓储操作")
         try:
             return handler(grant, request)
-        except OperationalError as exc:
-            if is_transient_database_conflict(exc):
-                raise PluginConflictError("数据操作发生瞬时并发冲突") from exc
-            raise PluginUnavailableError("插件数据存储暂时不可用") from exc
+        except (InterfaceError, OperationalError) as exc:
+            raise plugin_data_error(exc) from exc
 
     def _grant(self, repository: str) -> PluginModelGrant:
         grant = self._grants.get(str(repository))

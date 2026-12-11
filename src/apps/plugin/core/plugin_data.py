@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from django.db import InterfaceError, OperationalError
+
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
 from src.apps.plugin.core.data_contracts import PluginModelGrant
 from src.apps.plugin.core.data_repository import PluginDataRepository
@@ -16,6 +18,7 @@ from src.apps.plugin.core.data_transactions import (
     begin_plugin_data_transaction,
     finish_plugin_data_transaction,
 )
+from src.apps.plugin.core.database_errors import plugin_data_error
 from src.plugin_sdk.errors import PluginValidationError
 
 
@@ -37,20 +40,19 @@ class PluginDataGateway:
         if repository == "_transaction":
             if request is not None:
                 raise PluginValidationError("数据事务请求无效")
-            if operation == "begin":
-                begin_plugin_data_transaction(self._repository.plugin_id, self._repository.identity)
-                return None
-            if operation == "commit":
-                finish_plugin_data_transaction(
-                    self._repository.plugin_id, self._repository.identity, rollback=False,
-                )
-                return None
-            if operation == "rollback":
-                finish_plugin_data_transaction(
-                    self._repository.plugin_id, self._repository.identity, rollback=True,
-                )
-                return None
-            raise PluginValidationError("数据事务操作无效")
+            try:
+                if operation == "begin":
+                    begin_plugin_data_transaction(self._repository.plugin_id, self._repository.identity)
+                    return None
+                if operation in {"commit", "rollback"}:
+                    finish_plugin_data_transaction(
+                        self._repository.plugin_id, self._repository.identity,
+                        rollback=operation == "rollback",
+                    )
+                    return None
+                raise PluginValidationError("数据事务操作无效")
+            except (InterfaceError, OperationalError) as exc:
+                raise plugin_data_error(exc) from exc
         assert_data_transaction_owner(self._repository.plugin_id, self._repository.identity)
         return self._repository.dispatch(repository, operation, request)
 

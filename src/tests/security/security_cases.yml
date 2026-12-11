@@ -990,6 +990,14 @@ mappings:
     attack_types: [forbidden, replay]
     matrix_refs: [plugin_secret.atomic_claim_fencing]
 
+  - test_id: tests.security.plugin.test_plugin_data_transactions.test_commit_connection_failure_returns_retryable_sdk_error
+    surfaces: [plugin, database, worker]
+    entrypoints:
+      - src/apps/plugin/core/plugin_data.py
+      - src/apps/plugin/core/database_errors.py
+    attack_types: [replay, recovery, information_disclosure]
+    matrix_refs: [plugin_runtime.database_connection_recovery]
+
   - test_id: apps.agent.tests.test_providers_api
     surfaces: [api, secret]
     entrypoints:
