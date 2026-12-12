@@ -242,13 +242,18 @@ read_secret() {
 db_password=$(read_secret /run/secrets/gitea_db_password gitea_db_password)
 s3_access_key=$(read_secret /run/secrets/gitea_minio_access_key gitea_minio_access_key)
 s3_secret_key=$(read_secret /run/secrets/gitea_minio_secret_key gitea_minio_secret_key)
+# Gitea 1.26.4 的 secret provider 只覆盖 SECURITY 层（SECRET_KEY/INTERNAL_TOKEN）；
+# oauth2 与 LFS 的 JWT 走普通 ini 读取，`*_URI` 不被视为“已设置”，运行时会生成
+# 明文秘钥并回写 app.ini，与 URI 键冲突触发 loadSecret fatal（建仓 500）。
+# 因此这两个密钥从 Secret 文件读取后以明文写入 app.ini（文件权限 0600，
+# 与数据库密码同等待遇）。
+lfs_jwt_secret=$(read_secret /run/secrets/gitea_lfs_jwt_secret gitea_lfs_jwt_secret)
+oauth2_jwt_secret=$(read_secret /run/secrets/gitea_oauth2_jwt_secret gitea_oauth2_jwt_secret)
 export MINIO_ACCESS_KEY="$s3_access_key"
 export MINIO_SECRET_KEY="$s3_secret_key"
 for secret_path in \
     /run/secrets/gitea_secret_key \
-    /run/secrets/gitea_internal_token \
-    /run/secrets/gitea_lfs_jwt_secret \
-    /run/secrets/gitea_oauth2_jwt_secret; do
+    /run/secrets/gitea_internal_token; do
     if [ ! -s "$secret_path" ]; then
         printf 'gitea startup: required secret file is missing or empty: %s\n' "$secret_path" >&2
         exit 64
@@ -280,7 +285,7 @@ chmod 0750 "$repository_root"
     printf '%s\n' 'SSH_LISTEN_PORT = 22'
     printf '%s\n' 'START_SSH_SERVER = false'
     printf '%s\n' 'LFS_START_SERVER = true'
-    printf '%s\n' 'LFS_JWT_SECRET_URI = file:/run/secrets/gitea_lfs_jwt_secret'
+    printf 'LFS_JWT_SECRET = %s\n' "$lfs_jwt_secret"
     printf '%s\n' 'OFFLINE_MODE = true'
     printf '\n[database]\n'
     printf '%s\n' 'DB_TYPE = postgres'
@@ -305,7 +310,7 @@ chmod 0750 "$repository_root"
     printf '%s\n' 'ACCESS_TOKEN_EXPIRATION_TIME = 600'
     printf '%s\n' 'REFRESH_TOKEN_EXPIRATION_TIME = 24'
     printf '%s\n' 'INVALIDATE_REFRESH_TOKENS = true'
-    printf '%s\n' 'JWT_SECRET_URI = file:/run/secrets/gitea_oauth2_jwt_secret'
+    printf 'JWT_SECRET = %s\n' "$oauth2_jwt_secret"
     printf '\n[storage]\n'
     printf '%s\n' 'STORAGE_TYPE = minio'
     printf 'MINIO_ENDPOINT = %s\n' "$gitea_s3_endpoint"
@@ -333,6 +338,6 @@ chmod 600 "$config_tmp"
 chown git:git "$config_tmp"
 mv -f "$config_tmp" "$config_path"
 
-unset db_password s3_access_key s3_secret_key
+unset db_password s3_access_key s3_secret_key lfs_jwt_secret oauth2_jwt_secret
 
 exec /usr/bin/entrypoint "$@"

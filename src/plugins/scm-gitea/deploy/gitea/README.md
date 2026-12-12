@@ -21,6 +21,19 @@ sh plugins/scm-gitea/scripts/generate_gitea_secrets.sh --add-missing ./data/secr
 
 RustFS access key/secret 不写入持久化 `app.ini`；Gitea 1.26.4 的 S3 兼容存储配置使用 `minio-go/v7` 的 `EnvMinio` 凭据提供器，因此入口脚本仅在 Gitea 进程环境中导出它实际读取的 `MINIO_ACCESS_KEY` 与 `MINIO_SECRET_KEY`。数据库驱动没有对应的文件型密码配置，因此数据库密码仍保存在权限为 `0600` 的 Gitea 私有配置卷中。
 
+`SECRET_KEY` 与 `INTERNAL_TOKEN` 使用 `*_URI` 文件提供器（Gitea 1.26.4 的
+secret provider 覆盖 SECURITY 层）。oauth2 与 LFS 的 JWT 密钥则相反：该版本的
+secret provider 不覆盖这两项，`*_URI` 不被视为“已设置”，Gitea 会在运行时生成
+明文秘钥并回写 `app.ini`，与 URI 键同时存在时 `loadSecret` 直接 fatal（表现为
+建仓等内部 git 操作 500）。因此入口脚本从 `gitea_oauth2_jwt_secret` 与
+`gitea_lfs_jwt_secret` 读值后以明文写入 `app.ini` 的 `[oauth2]` 与 `[server]`
+段，与数据库密码同等待遇（文件权限 `0600`，Gitea 私有配置卷）。
+
+JWT 密钥的值必须使用 `generate_gitea_secrets.sh` 生成的格式（32 字节 base64、
+URL-safe、无填充、43 字符）。该版本的 Gitea 对不符合格式的 JWT 密钥会**静默
+重新生成并替换**（不报错、不落日志），操作者提供的密钥即失效；e2e 通过
+「app.ini 值 == Secret 文件值」的断言拦截这类静默替换。
+
 Gitea 上游 `[storage]` 段的 `MINIO_*` 键属于 Gitea 自身配置格式，不属于一方命名，
 保持原样；以下仅为一方向 Gitea 容器注入的外部地址变量：
 

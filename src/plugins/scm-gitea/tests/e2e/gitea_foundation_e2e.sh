@@ -202,8 +202,21 @@ if grep -q '^\[storage\.minio\]$' "$config"; then
     printf 'unexpected named storage section in generated app.ini\n' >&2
     exit 1
 fi
-if grep -Eq '^(LFS_JWT_SECRET|JWT_SECRET) = ' "$config"; then
-    printf 'Gitea rewrote a JWT secret instead of using its file URI\n' >&2
+# Gitea 1.26.4 不认 oauth2/LFS JWT 的 `*_URI` 为“已设置”：运行时会生成明文秘钥
+# 并回写 app.ini，与 URI 键冲突触发 loadSecret fatal。入口脚本改为从 Secret 文件
+# 读值写明文；这里反向校验回写后值仍是入口提供的密钥（未被 Gitea 重新生成）。
+lfs_jwt_secret_value=$(cat "$secret_dir/lfs_jwt_secret")
+oauth2_jwt_secret_value=$(cat "$secret_dir/oauth2_jwt_secret")
+if [ "$(grep '^LFS_JWT_SECRET = ' "$config" || true)" != "LFS_JWT_SECRET = $lfs_jwt_secret_value" ]; then
+    printf 'Gitea rewrote or lost the entrypoint-provided LFS JWT secret in app.ini\n' >&2
+    exit 1
+fi
+if [ "$(grep '^JWT_SECRET = ' "$config" || true)" != "JWT_SECRET = $oauth2_jwt_secret_value" ]; then
+    printf 'Gitea rewrote or lost the entrypoint-provided oauth2 JWT secret in app.ini\n' >&2
+    exit 1
+fi
+if grep -Eq '^(LFS_JWT_SECRET_URI|JWT_SECRET_URI) = ' "$config"; then
+    printf 'stale JWT secret URI key remains in generated app.ini\n' >&2
     exit 1
 fi
 docker logs "$gitea_container" 2>&1 | grep -q 'Creating Minio storage at s3:9000:gitea'

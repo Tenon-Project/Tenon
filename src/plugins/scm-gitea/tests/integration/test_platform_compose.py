@@ -306,8 +306,16 @@ def test_gitea_entrypoint_is_atomic_and_reads_docker_secrets():
     assert "MINIO_SECRET_ACCESS_KEY = %s" not in script
     assert "SECRET_KEY_URI = file:/run/secrets/gitea_secret_key" in script
     assert "INTERNAL_TOKEN_URI = file:/run/secrets/gitea_internal_token" in script
-    assert "LFS_JWT_SECRET_URI = file:/run/secrets/gitea_lfs_jwt_secret" in script
-    assert "JWT_SECRET_URI = file:/run/secrets/gitea_oauth2_jwt_secret" in script
+    # Gitea 1.26.4 的 secret provider 只覆盖 SECURITY 层；oauth2/LFS 的 JWT 用
+    # `*_URI` 会被运行时生成并回写明文，与 URI 键冲突触发 loadSecret fatal。
+    # 这两个密钥必须从 Secret 文件读值后以明文写入 app.ini。
+    assert "read_secret /run/secrets/gitea_lfs_jwt_secret" in script
+    assert "read_secret /run/secrets/gitea_oauth2_jwt_secret" in script
+    assert "printf 'LFS_JWT_SECRET = %s\\n' \"$lfs_jwt_secret\"" in script
+    assert "printf 'JWT_SECRET = %s\\n' \"$oauth2_jwt_secret\"" in script
+    assert "LFS_JWT_SECRET_URI" not in script
+    assert "JWT_SECRET_URI" not in script
+    assert "unset db_password s3_access_key s3_secret_key lfs_jwt_secret oauth2_jwt_secret" in script
     assert "START_SSH_SERVER = false" in script
     assert "unset db_password" in script
 
