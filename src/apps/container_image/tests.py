@@ -205,6 +205,55 @@ class ContainerImageImportProgressTests(TestCase):
         self.assertTrue(any(0 < item["current"] < item["total"] for item in pull_snapshots))
         self.assertEqual(pull_snapshots[-1]["current"], pull_snapshots[-1]["total"])
 
+    def test_public_import_marks_task_failed_on_non_registry_error(self):
+        """网络/SSL 等非 RegistryImportError 异常也应把任务落 failed，而非卡在 running（僵尸任务）。"""
+        child_one = _child_manifest(_blob_digest("a"), _blob_digest("b"))
+        child_one_digest = digest_for_bytes(child_one)
+        root_manifest = _json_bytes({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST_LIST_MEDIA_TYPE,
+            "manifests": [
+                {
+                    "mediaType": CHILD_MANIFEST_MEDIA_TYPE,
+                    "size": len(child_one),
+                    "digest": child_one_digest,
+                    "platform": {"os": "linux", "architecture": "amd64"},
+                },
+            ],
+        })
+
+        task = ContainerImageImportTask.objects.create(
+            source_reference="python:3.11.15-trixie",
+            target_repository="library/python",
+            target_tag="3.11.15-trixie",
+            architecture="multi",
+        )
+
+        def get_manifest(reference):
+            if reference == "3.11.15-trixie":
+                return root_manifest, MANIFEST_LIST_MEDIA_TYPE, digest_for_bytes(root_manifest)
+            if reference == child_one_digest:
+                return child_one, CHILD_MANIFEST_MEDIA_TYPE, child_one_digest
+            raise AssertionError(f"Unexpected manifest reference: {reference}")
+
+        def copy_blob_to_s3(digest):
+            raise RuntimeError("SSLError: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF")
+
+        with patch("src.apps.container_image.utils.importer.PublicRegistryClient") as client_cls, \
+             patch("src.apps.container_image.utils.public_registry.assert_outbound_host"):
+            client = client_cls.return_value
+            client.get_manifest.side_effect = get_manifest
+            client.copy_blob_to_s3.side_effect = copy_blob_to_s3
+
+            importer.import_public_image(str(task.id))
+
+        task.refresh_from_db()
+        self.assertEqual(task.status, "failed")
+        self.assertEqual(task.progress["stage"], "failed")
+        self.assertEqual(task.progress["errorKey"], "api.containerImage.importFailed")
+        self.assertIn("detail", task.progress["errorParams"])
+        self.assertIn("SSLError", task.error_message)
+
 
 class ContainerImageCreateTests(TestCase):
     def test_create_without_optional_id_generates_catalog_uuid(self):

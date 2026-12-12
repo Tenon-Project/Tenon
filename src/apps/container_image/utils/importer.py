@@ -368,13 +368,14 @@ def import_public_image(task_id: str):
         Log.error(f"公网镜像拉取失败: {e}")
         task.status = "failed"
         task.error_message = str(e)
+        is_registry_error = isinstance(e, RegistryImportError)
         task.finished_at = timezone.now()
         task.progress = {
             **(task.progress or {}),
             "stage": "failed",
             "stageKey": "containerImages.importStage.failed",
-            "errorKey": e.msg_key,
-            "errorParams": e.msg_params if isinstance(e, RegistryImportError) else {"detail": str(e)},
+            "errorKey": e.msg_key if is_registry_error else "api.containerImage.importFailed",
+            "errorParams": e.msg_params if is_registry_error else {"detail": str(e)},
         }
         task.save(update_fields=["status", "error_message", "finished_at", "progress"])
 
