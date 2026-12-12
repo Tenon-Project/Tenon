@@ -397,6 +397,9 @@ def editSetting(req):
                             http_status=403,
                         )
 
+    # OTP 仅在敏感键的值「实际变更」时触发：前端整量提交既有设置，
+    # 按存在性判定会让纯插件/非敏感配置的保存也被 OTP 拦截。
+    # 复用上方预读的 settings_map（已覆盖 payload 中全部非插件键）。
     has_sensitive_change = False
     for section_key, section_data in req_json.items():
         if str(section_key).startswith('plugin.'):
@@ -404,7 +407,20 @@ def editSetting(req):
         if isinstance(section_data, dict):
             for key in section_data.keys():
                 full_key = f"{section_key}.{key}"
-                if full_key in REQUIRE_OTP_SETTINGS:
+                if full_key not in REQUIRE_OTP_SETTINGS:
+                    continue
+                # 与上方 blocked 判定同一口径：预读行比对，缺失时回落 config 默认值
+                incoming_value = section_data.get(key)
+                row = settings_map.get(full_key)
+                if row is not None:
+                    changed = str(incoming_value) != str(row.value)
+                else:
+                    item = _get_current_config_item(section_key, key)
+                    if isinstance(item, ConfigItem):
+                        changed = str(incoming_value) != str(item.value)
+                    else:
+                        changed = bool(incoming_value)
+                if changed:
                     has_sensitive_change = True
                     break
         if has_sensitive_change:

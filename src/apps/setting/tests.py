@@ -99,7 +99,41 @@ class SettingTests(BaseTestCase):
         self.assertEqual(Settings.objects.get(key='security.force_otp_bind').value, 'False')
         mock_otp.assert_called_once()
 
-    def test_get_setting_schema(self):
+    def test_edit_setting_unchanged_sensitive_key_does_not_require_otp(self):
+        """E52：敏感键值未变化（前端整量提交既有设置）时不得触发 OTP 门。"""
+        self.auth_client()
+        with patch('src.apps.auth.utils.otpUtils.verify_otp_for_request',
+                   return_value=False) as mock_otp:
+            resp = self.client.put('/api/settings/', {
+                'security': {
+                    'force_otp_bind': 'False',  # 与既有值相同
+                },
+                'base': {
+                    'website_name': '非敏感变更',
+                },
+            }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        mock_otp.assert_not_called()
+        self.assertEqual(Settings.objects.get(key='base.website_name').value, '非敏感变更')
+        self.assertEqual(Settings.objects.get(key='security.force_otp_bind').value, 'False')
+
+    def test_edit_setting_changed_sensitive_key_still_requires_otp(self):
+        """E52 修复①不得削弱门：敏感键值实际变更仍必须 OTP。"""
+        self.auth_client()
+        with patch('src.apps.auth.utils.otpUtils.verify_otp_for_request',
+                   return_value=False) as mock_otp:
+            resp = self.client.put('/api/settings/', {
+                'security': {
+                    'force_otp_bind': 'True',  # 由既有 'False' 变更
+                    'password_level': '2',     # 另一敏感键未变化（无 DB 行，走默认值比对）
+                },
+                'base': {
+                    'website_name': '同批非敏感变更',
+                },
+            }, format='json')
+        self.assertEqual(resp.status_code, 403)
+        mock_otp.assert_called_once()
+        self.assertEqual(Settings.objects.get(key='security.force_otp_bind').value, 'False')
         self.auth_client()
         resp = self.client.get('/api/settings/schema')
         self.assertEqual(resp.status_code, 200)
