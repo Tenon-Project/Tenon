@@ -44,7 +44,9 @@ def _publish_state_event(event_type: str, payload: dict) -> None:
             payload=payload,
         ))
     except Exception as exc:
-        Log.debug(f"TDengine 状态事件发布失败（忽略）: {exc}")
+        # 订阅者异常必须可见：历史上此处为 Log.debug，导致事件循环内
+        # SynchronousOnlyOperation 被静默吞掉、恢复通知丢失且无告警。
+        Log.warning(f"TDengine 状态事件发布失败: {type(exc).__name__}: {exc}")
 
 
 def _utc_now():

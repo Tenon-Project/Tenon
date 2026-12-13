@@ -1,6 +1,12 @@
 """消息中心事件订阅 —— 监听核心域事件，按集群权限边界通过模板契约派发通知。"""
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import functools
+from collections.abc import Callable
+from typing import Any
+
 from django.core.cache import cache
 
 from src.apps.core.contracts.events import DomainEvent
@@ -13,6 +19,42 @@ from src.util.cache_keys import (
     CACHE_TTL_NOTIFICATION_RATE_LIMIT,
 )
 from src.util.logger import Log
+
+# 事件循环内切换同步 ORM 执行的工作线程池（有界，进程级复用）。
+_DB_WORKER_POOL: concurrent.futures.ThreadPoolExecutor | None = None
+_DB_WORKER_POOL_MAX_WAIT_SECONDS = 15
+
+
+def _db_worker_pool() -> concurrent.futures.ThreadPoolExecutor:
+    """惰性创建有界工作线程池。"""
+    global _DB_WORKER_POOL
+    if _DB_WORKER_POOL is None:
+        _DB_WORKER_POOL = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="message-subscriber-db",
+        )
+    return _DB_WORKER_POOL
+
+
+def _async_db_safe(fn: Callable[[DomainEvent], None]) -> Callable[[DomainEvent], None]:
+    """订阅者入口包装：发布方处于运行中事件循环时，整体切到工作线程执行。
+
+    订阅者注册为同步回调，但发布方可能在异步上下文中（调度器恢复任务的
+    事件循环、WS 消费者）。Django 禁止在带异步标记的线程执行同步 ORM
+    （SynchronousOnlyOperation），该异常会沿事件总线冒泡并被发布方的
+    try/except 吞掉，导致通知静默丢失且无告警（实测 TDengine 恢复通知
+    缺失即此路径：调度器恢复任务在事件循环内 mark_ok）。工作线程无异步
+    标记，同步 ORM 可安全执行；阻塞时长仅为一次数据库往返。
+    """
+    @functools.wraps(fn)
+    def _wrapper(event: DomainEvent) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return fn(event)
+        future = _db_worker_pool().submit(fn, event)
+        return future.result(timeout=_DB_WORKER_POOL_MAX_WAIT_SECONDS)
+
+    return _wrapper
 
 
 def _rate_limit_acquire(event_type: str, entity_id: str) -> bool:
@@ -98,6 +140,7 @@ def _send_to_users(
         return 0
 
 
+@_async_db_safe
 def _on_node_offline(event: DomainEvent) -> None:
     payload = event.payload if isinstance(event.payload, dict) else {}
     node_uuid = payload.get("uuid")
@@ -135,6 +178,7 @@ def _on_node_offline(event: DomainEvent) -> None:
     )
 
 
+@_async_db_safe
 def _on_cluster_task_run_finished(event: DomainEvent) -> None:
     payload = event.payload if isinstance(event.payload, dict) else {}
     task_uuid = payload.get("task_uuid")
@@ -187,6 +231,7 @@ def _on_cluster_task_run_finished(event: DomainEvent) -> None:
     )
 
 
+@_async_db_safe
 def _on_node_tags_changed(event: DomainEvent) -> None:
     payload = event.payload if isinstance(event.payload, dict) else {}
     node_uuid = payload.get("uuid")
@@ -273,6 +318,7 @@ def _subscribe_plugin_once(bus, event_name: str, handler) -> None:
     bus.subscribe(event_name, _SUBSCRIBER_OWNER, handler)
 
 
+@_async_db_safe
 def _on_tdengine_state_changed(event: DomainEvent) -> None:
     from src.apps.permission_manager.models import UserGroupMembership
 
@@ -315,6 +361,7 @@ def _on_tdengine_state_changed(event: DomainEvent) -> None:
         )
 
 
+@_async_db_safe
 def _on_s3_state_changed(event: DomainEvent) -> None:
     from src.apps.permission_manager.models import UserGroupMembership
 

@@ -10,11 +10,18 @@
 6. _on_node_tags_changed: 无 uuid → 返回; 限流 → 返回;
     无动态规则组 → 返回; 正常发送
 7. register_notification_subscribers: 注册 3 个事件
+8. _async_db_safe: 同步上下文内联执行; 异步上下文切工作线程执行且该线程无事件循环;
+   异常透传
+9. 降级/恢复通知异步安全回归: 调度器恢复任务在事件循环内 mark_ok 发布事件时，
+   订阅者同步 ORM 曾触发 SynchronousOnlyOperation 被发布方吞掉导致通知丢失；
+   修复后 tdengine/s3 的 degraded/recovered 在异步上下文必须正常落库通知
 """
+import asyncio
+import threading
 from datetime import datetime
 from unittest.mock import patch, MagicMock
 
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.core.cache import cache
 
 from src.apps.core.contracts.auth import AuthPrincipal
@@ -389,4 +396,203 @@ class TestRegisterNotificationSubscribers(TestCase):
         self.assertNotIn(
             _on_node_offline,
             default_event_bus._subscribers.get("node.offline", []),
+        )
+
+
+class TestAsyncDbSafe(TestCase):
+    """_async_db_safe 装饰器语义覆盖。"""
+
+    def test_sync_context_runs_inline(self):
+        """无运行中事件循环时同步内联执行，不切线程。"""
+        from src.apps.message.subscribers import _async_db_safe
+
+        main_tid = threading.get_ident()
+        seen: dict = {}
+
+        @_async_db_safe
+        def fn(event):
+            seen["tid"] = threading.get_ident()
+            return 42
+
+        self.assertEqual(fn(None), 42)
+        self.assertEqual(seen["tid"], main_tid)
+
+    def test_async_context_runs_in_worker_thread_without_loop(self):
+        """事件循环内调用时整体切到工作线程，且工作线程无运行中事件循环。"""
+        from src.apps.message.subscribers import _async_db_safe
+
+        main_tid = threading.get_ident()
+        seen: dict = {}
+
+        @_async_db_safe
+        def fn(event):
+            seen["tid"] = threading.get_ident()
+            try:
+                asyncio.get_running_loop()
+                seen["has_loop"] = True
+            except RuntimeError:
+                seen["has_loop"] = False
+            return "ok"
+
+        async def runner():
+            return fn(None)
+
+        self.assertEqual(asyncio.run(runner()), "ok")
+        self.assertNotEqual(seen["tid"], main_tid)
+        self.assertFalse(seen["has_loop"])
+
+    def test_async_context_propagates_exception(self):
+        """工作线程内的异常必须透传给发布方，不得被吞掉。"""
+        from src.apps.message.subscribers import _async_db_safe
+
+        @_async_db_safe
+        def fn(event):
+            raise ValueError("subscriber-boom")
+
+        async def runner():
+            fn(None)
+
+        with self.assertRaises(ValueError):
+            asyncio.run(runner())
+
+    def test_worker_pool_is_bounded_and_reused(self):
+        """线程池有界且进程级复用，防止高频事件下线程膨胀。"""
+        from src.apps.message import subscribers
+
+        pool = subscribers._db_worker_pool()
+        self.assertIs(pool, subscribers._db_worker_pool())
+        self.assertLessEqual(pool._max_workers, 8)
+
+
+@override_settings(
+    CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}},
+)
+class TestStateNotificationAsyncSafety(TransactionTestCase):
+    """降级/恢复通知在异步发布上下文中的落库回归（E82）。
+
+    生产链路：tdengine.recovery_migrate 的 recover_batch（async）→ mark_ok →
+    _publish_state_event → 订阅者同步 ORM。事件循环线程执行同步 ORM 触发
+    SynchronousOnlyOperation，被发布方 try/except + Log.debug 吞掉，恢复通知
+    静默丢失（2026-12-13 A16 实测）。修复：订阅者入口经 _async_db_safe 切到
+    无异步标记的工作线程执行。
+
+    用 TransactionTestCase 而非 TestCase：TestCase 把用例包在事务里，工作线程
+    的新数据库连接看不到未提交的 fixture 行；生产数据是已提交的，这里必须
+    以已提交数据复现。
+    """
+
+    def setUp(self):
+        import uuid
+
+        from src.apps.permission_manager.models import (
+            PermissionGroup,
+            UserGroupMembership,
+        )
+        from src.apps.user_manager.models import User
+
+        group = PermissionGroup.objects.create(key="super_admin", name="超级管理员")
+        self.user = User.objects.create(
+            userName="async-notify-admin",
+            password="hash-not-used",
+            passwordSalt=uuid.uuid4().hex,
+        )
+        UserGroupMembership.objects.create(user=self.user, group=group)
+
+    def _clear_rate_key(self, event_type: str, entity_id: str) -> None:
+        from src.util.cache_keys import CACHE_PREFIX_NOTIFICATION_RATE_LIMIT
+
+        cache.delete(f"{CACHE_PREFIX_NOTIFICATION_RATE_LIMIT}{event_type}:{entity_id}")
+
+    def _publish_in_async_context(self, handler, event) -> None:
+        """复现调度器事件循环内同步发布事件的调用形态。"""
+
+        async def runner():
+            handler(event)
+
+        asyncio.run(runner())
+
+    def test_tdengine_recovered_in_async_context_creates_message(self):
+        from src.apps.message.models import Message, UserMessage
+        from src.apps.message.subscribers import _on_tdengine_state_changed
+        from src.apps.tdengine.degradation import TDENGINE_EVENT_RECOVERED
+
+        self._clear_rate_key(TDENGINE_EVENT_RECOVERED, "tdengine")
+        event = _make_event(TDENGINE_EVENT_RECOVERED, {})
+        self._publish_in_async_context(_on_tdengine_state_changed, event)
+
+        message = Message.objects.filter(
+            template_key="system.tdengine_recovered"
+        ).first()
+        self.assertIsNotNone(
+            message, "TDengine 恢复通知未落库（异步上下文订阅者未切工作线程？）"
+        )
+        self.assertEqual(message.level, "success")
+        self.assertTrue(
+            UserMessage.objects.filter(user_id=self.user.id, message=message).exists(),
+            "超管未收到 TDengine 恢复通知",
+        )
+
+    def test_tdengine_recovered_in_sync_context_creates_message(self):
+        """同步上下文（API 请求线程发布）回归：修复不得破坏原路径。"""
+        from src.apps.message.models import Message
+        from src.apps.message.subscribers import _on_tdengine_state_changed
+        from src.apps.tdengine.degradation import TDENGINE_EVENT_RECOVERED
+
+        self._clear_rate_key(TDENGINE_EVENT_RECOVERED, "tdengine")
+        _on_tdengine_state_changed(_make_event(TDENGINE_EVENT_RECOVERED, {}))
+
+        self.assertTrue(
+            Message.objects.filter(template_key="system.tdengine_recovered").exists(),
+            "同步上下文 TDengine 恢复通知未落库",
+        )
+
+    def test_tdengine_degraded_in_async_context_creates_message(self):
+        from src.apps.message.models import Message
+        from src.apps.message.subscribers import _on_tdengine_state_changed
+        from src.apps.tdengine.degradation import TDENGINE_EVENT_DEGRADED
+
+        self._clear_rate_key(TDENGINE_EVENT_DEGRADED, "tdengine")
+        event = _make_event(TDENGINE_EVENT_DEGRADED, {"reason": "rest_api_timeout"})
+        self._publish_in_async_context(_on_tdengine_state_changed, event)
+
+        message = Message.objects.filter(
+            template_key="system.tdengine_degraded"
+        ).first()
+        self.assertIsNotNone(message, "TDengine 降级通知未落库")
+        self.assertEqual(message.level, "warning")
+        self.assertIn("rest_api_timeout", message.content)
+
+    def test_s3_recovered_in_async_context_creates_message(self):
+        from src.apps.message.models import Message, UserMessage
+        from src.apps.message.subscribers import _on_s3_state_changed
+        from src.apps.s3_storage.state import S3_EVENT_RECOVERED
+
+        self._clear_rate_key(S3_EVENT_RECOVERED, "s3")
+        event = _make_event(S3_EVENT_RECOVERED, {})
+        self._publish_in_async_context(_on_s3_state_changed, event)
+
+        message = Message.objects.filter(
+            template_key="system.s3_recovered"
+        ).first()
+        self.assertIsNotNone(message, "S3 恢复通知未落库")
+        self.assertEqual(message.level, "success")
+        self.assertTrue(
+            UserMessage.objects.filter(user_id=self.user.id, message=message).exists(),
+            "超管未收到 S3 恢复通知",
+        )
+
+    def test_async_context_without_superuser_creates_nothing(self):
+        """无超管成员时不发送（不依赖缓存键，验证查询路径在异步上下文可执行）。"""
+        from src.apps.message.models import Message
+        from src.apps.message.subscribers import _on_tdengine_state_changed
+        from src.apps.permission_manager.models import UserGroupMembership
+        from src.apps.tdengine.degradation import TDENGINE_EVENT_RECOVERED
+
+        UserGroupMembership.objects.all().delete()
+        self._clear_rate_key(TDENGINE_EVENT_RECOVERED, "tdengine")
+        event = _make_event(TDENGINE_EVENT_RECOVERED, {})
+        self._publish_in_async_context(_on_tdengine_state_changed, event)
+
+        self.assertFalse(
+            Message.objects.filter(template_key="system.tdengine_recovered").exists()
         )
