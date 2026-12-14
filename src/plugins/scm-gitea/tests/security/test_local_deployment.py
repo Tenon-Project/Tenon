@@ -139,6 +139,9 @@ def test_local_seed_checks_saved_password_before_resuming(tmp_path):
     password, salt = encrypt_password(calls[0]['raw_password'])
     module.seed_local_admin(path, existing_user=SimpleNamespace(password=password, passwordSalt=salt), seed_user=lambda **kwargs: calls.append(kwargs))
     assert len(calls) == 2
+    # Argon2id 编码串内嵌盐（verify_password 的 salt 参数仅 PBKDF2 旧格式兼容分支使用），
+    # 盐列不参与校验；护栏要防的真实场景是凭据文件口令与库内管理员口令不一致。
+    mismatched, mismatched_salt = encrypt_password(calls[0]['raw_password'] + '-mismatched')
     with pytest.raises(RuntimeError, match='differ'):
-        module.seed_local_admin(path, existing_user=SimpleNamespace(password=password, passwordSalt='different'), seed_user=lambda **kwargs: calls.append(kwargs))
+        module.seed_local_admin(path, existing_user=SimpleNamespace(password=mismatched, passwordSalt=mismatched_salt), seed_user=lambda **kwargs: calls.append(kwargs))
     assert len(calls) == 2
