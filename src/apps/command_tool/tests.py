@@ -979,3 +979,34 @@ class ResetAdminCommandTests(TestCase):
             reason=UserSessionRevocationEvent.REASON_PASSWORD_RESET,
         )
         self.assertEqual(events.count(), 2)
+
+
+class AcceptanceCommandShimTests(TestCase):
+    """``manage.py acceptance`` 薄壳转发测试。
+
+    覆盖 REMAINDER 位置参数转发路径：Django ``run_from_argv``/``call_command``
+    把剩余参数作为位置参数传入 ``handle(*argv)``（不在 options 里），
+    壳必须原样转发给 ``src.acceptance.cli.main``。
+    """
+
+    def test_shim_forwards_argv_verbatim(self):
+        with patch(
+            'src.apps.command_tool.management.commands.acceptance.main'
+        ) as main_stub:
+            main_stub.return_value = 0
+            call_command('acceptance', 'env', '--param', 'run_name=sm1')
+            main_stub.assert_called_once_with(['env', '--param', 'run_name=sm1'])
+
+    def test_shim_missing_subcommand_raises(self):
+        with self.assertRaises(CommandError):
+            call_command('acceptance')
+
+    def test_shim_nonzero_exit_raises_command_error(self):
+        with patch(
+            'src.apps.command_tool.management.commands.acceptance.main'
+        ) as main_stub:
+            main_stub.return_value = 2
+            with self.assertRaises(CommandError) as ctx:
+                call_command('acceptance', 'env')
+            self.assertIn('2', str(ctx.exception))
+

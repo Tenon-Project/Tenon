@@ -1,0 +1,637 @@
+"""栈生命周期离线面：端口分配 / compose 生成 / 回执 / 安装 JSON。"""
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from src.acceptance.profiles import resolve_all
+from src.acceptance.stack import (
+    _PUBLISH_MAP,
+    _abs_bind_path,
+    _absolutize_bind_volumes,
+    _docker_published_ports,
+    _install_json,
+    _stuck_port_overrides,
+    find_free_port,
+    generate_compose,
+    read_receipt,
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_find_free_port() -> None:
+    # 占用一个端口：find_free_port 应顺延
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        holder.bind(('127.0.0.1', 0))
+        occupied = holder.getsockname()[1]
+        assert find_free_port(occupied) != occupied
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as checker:
+        checker.bind(('127.0.0.1', 0))
+        free = checker.getsockname()[1]
+        checker.close()
+        assert find_free_port(free) == free
+
+
+def _params() -> Any:
+    return resolve_all(cli_params={'run_name': 'tst1'}, env={})
+
+
+def _full_ports(params: Any) -> dict[str, int]:
+    """确定性端口映射：直接取参数默认值，不做宿主端口探测
+    （allocate_ports 依赖实时端口占用，会随环境漂移；其探测逻辑有独立测试）。"""
+    return {param_name: int(params.get(param_name, 0))
+            for entries in _PUBLISH_MAP.values()
+            for param_name, _ in entries}
+
+
+def test_generate_compose_rewrites(tmp_path: Path) -> None:
+    params = _params()
+    ports = _full_ports(params)
+    out_path, summary = generate_compose(_REPO_ROOT, params, tmp_path, ports)
+    assert out_path.is_file()
+    doc = yaml.safe_load(out_path.read_text(encoding='utf-8'))
+
+    services = doc['services']
+    # 测试辅助服务被剔除
+    assert 'test-node' not in services and 'test-runner' not in services
+    # 容器名统一前缀
+    assert summary['project'] == 'ac_tst1'
+    for name, service in services.items():
+        assert service['container_name'] == f'ac_tst1_{name}', name
+    # 卷/网络不做预前缀：compose 按项目名自动前缀，避免双重前缀
+    # （真实冒烟发现的缺陷：回执按名 rm 必然落空）
+    assert 'sm_network' in doc['networks']
+    assert 'postgres_data' in doc['volumes']
+    assert 'postgres_data:/var/lib/postgresql/data' in services['postgres']['volumes']
+    # 摘要记录的是实际创建名（项目名 + 原名）
+    assert summary['volumes'] == [f'ac_tst1_{name}' for name in doc['volumes']]
+    assert 'ac_tst1_postgres_data' in summary['volumes']
+    assert summary['network'] == 'ac_tst1_sm_network'
+
+    # 应用镜像固定为 run tag，去掉 build
+    assert services['django']['image'] == params.values['image_django']
+    assert 'build' not in services['django']
+    assert 'build' not in services['worker']
+    assert services['node_gateway']['image'] == params.values['image_gateway']
+    # 端口重绑到分配值
+    assert services['nginx']['ports'] == [f"{params.values['port_nginx']}:80"]
+    assert services['rustfs']['ports'] == [
+        f"{params.values['port_s3']}:9000", f"{params.values['port_s3_console']}:9001"]
+    # S3 公共端点按**实际分配端口**固定（基础文件默认值对验收无效；
+    # 不得跟随派生参数——改绑场景下派生值可能停留在旧端口，见下方回归测试）
+    expected_s3 = f"127.0.0.1:{ports['port_s3']}"
+    s3_envs = [service['environment']['S3_PUBLIC_ENDPOINT']
+               for service in services.values()
+               if isinstance(service.get('environment'), dict)
+               and 'S3_PUBLIC_ENDPOINT' in service['environment']]
+    assert s3_envs, '基础 compose 应至少一处 S3_PUBLIC_ENDPOINT'
+    assert all(value == expected_s3 for value in s3_envs)
+    # 回执摘要可驱动按名回收
+    assert summary['containers']['nginx'] == 'ac_tst1_nginx'
+    assert summary['network'] == 'ac_tst1_sm_network'
+
+
+def test_generate_compose_s3_follows_allocated_port(tmp_path: Path) -> None:
+    """P0-2 回归：端口改绑后 S3 env 必须跟随实际分配端口。
+
+    冒烟场景：port_s3 被顺延改绑，但 run 层回灌的陈旧派生值
+    s3_public_endpoint 仍指旧端口——compose 若跟随派生值，节点/浏览器
+    拿到的预签名 URL 全部指向死端口。
+    """
+    params = _params()
+    ports = _full_ports(params)
+    old_s3 = int(ports['port_s3'])
+    ports = dict(ports, port_s3=old_s3 + 7)
+    # 派生值此时停留在旧端口（等价于 run 层回灌的陈旧派生值）
+    assert params.values['s3_public_endpoint'] == f'127.0.0.1:{old_s3}'
+    out_path, _ = generate_compose(_REPO_ROOT, params, tmp_path, ports)
+    doc = yaml.safe_load(out_path.read_text(encoding='utf-8'))
+    s3_envs = [service['environment']['S3_PUBLIC_ENDPOINT']
+               for service in doc['services'].values()
+               if isinstance(service.get('environment'), dict)
+               and 'S3_PUBLIC_ENDPOINT' in service['environment']]
+    assert s3_envs
+    assert all(value == f'127.0.0.1:{old_s3 + 7}' for value in s3_envs)
+    assert doc['services']['rustfs']['ports'][0] == f'{old_s3 + 7}:9000'
+
+
+def test_generate_compose_missing_base_raises(tmp_path: Path) -> None:
+    params = _params()
+    params2 = type(params)(
+        values=dict(params.values, compose_base='nope.yml'),
+        provenance=params.provenance, warnings=params.warnings,
+        missing=params.missing, sensitive=params.sensitive)
+    from src.acceptance.stack import StackError
+    with pytest.raises(StackError, match='不存在'):
+        generate_compose(_REPO_ROOT, params2, tmp_path, _full_ports(params2))
+
+
+def test_receipt_roundtrip_and_corrupt(tmp_path: Path) -> None:
+    from src.acceptance.stack import _write_receipt
+
+    assert read_receipt(tmp_path) is None
+    (tmp_path / 'stack-receipt.json').write_text('{bad json', encoding='utf-8')
+    assert read_receipt(tmp_path) is None
+    _write_receipt(tmp_path, {'containers': {'nginx': 'ac_x_nginx'}})
+    assert read_receipt(tmp_path) == {'containers': {'nginx': 'ac_x_nginx'}}
+    import os
+    import stat
+    assert stat.S_IMODE(os.stat(tmp_path / 'stack-receipt.json').st_mode) == 0o600
+
+
+def test_install_json_contract() -> None:
+    params = _params()
+    payload = _install_json(params)
+    assert payload['admin']['username'] == 'admin'
+    assert payload['admin']['password'] == params.values['admin_password']
+    assert payload['basic']['website_name'] == 'Tenon 验收'
+    assert payload['security'] == {'password_level': 2, 'force_otp_bind': False}
+    assert payload['database'] == {
+        'type': 'postgresql', 'host': 'postgres', 'port': 5432,
+        'user': 'Tenon', 'password': 'Tenon', 'name': 'sm_sys_data'}
+    assert payload['redis'] == {'host': 'redis', 'port': 6379}
+    assert payload['s3']['bucket'] == 'file-distribution'
+    assert payload['s3']['secure'] is False
+    assert payload['tdengine']['url'] == 'http://tdengine:6041'
+    assert json.dumps(payload, ensure_ascii=False)  # 可序列化
+
+
+def test_abs_bind_path_and_bind_volume_absolutize() -> None:
+    assert _abs_bind_path('./web_develop', _REPO_ROOT) == str(_REPO_ROOT / 'web_develop')
+    assert _abs_bind_path('/abs/path', _REPO_ROOT) == '/abs/path'
+    assert _abs_bind_path('relative', _REPO_ROOT) == 'relative'
+    rewritten = _absolutize_bind_volumes(
+        ['postgres_data', 'postgres_data:/var/lib/pg', './data:/data',
+         'plain:ro'], _REPO_ROOT)
+    # 命名卷保持原名（compose 按项目名自动前缀，预前缀会双重前缀）
+    assert rewritten[0] == 'postgres_data'
+    assert rewritten[1] == 'postgres_data:/var/lib/pg'
+    assert rewritten[2] == str((_REPO_ROOT / 'data').resolve()) + ':/data'
+    assert rewritten[3] == 'plain:ro'
+
+
+def test_build_images_missing_inspect_treated_as_build(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """镜像不存在时 ``docker image inspect`` exit 1 抛异常：走构建分支，
+    存在性检查本身不得让栈启动前置失败（真实冒烟发现的缺陷）。"""
+    from src.acceptance import stack
+    from src.acceptance.stack import StackError
+
+    params = _params()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        calls.append(cmd)
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            raise StackError(f'命令失败（exit=1）：{" ".join(cmd[:3])}')
+        return 'image-json'
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+    tags = stack.build_images(_REPO_ROOT, params)
+    built = [c for c in calls if c[:2] == ['docker', 'build']]
+    assert len(built) == 2, 'django/gateway 都应走构建分支'
+    assert tags == {'django': params.values['image_django'],
+                    'gateway': params.values['image_gateway']}
+
+
+def test_build_images_present_skips_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """missing 模式下 tag 已存在：跳过构建。"""
+    from src.acceptance import stack
+
+    params = _params()
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        calls.append(cmd)
+        return 'image-json'
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+    stack.build_images(_REPO_ROOT, params)
+    assert not [c for c in calls if c[:2] == ['docker', 'build']]
+    assert len([c for c in calls if c[:3] == ['docker', 'image', 'inspect']]) == 2
+
+
+def test_wait_panel_ready_probes_healthz_directly(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """就绪探针直连 /healthz（不经 PanelClient 的 /api/ 路径守卫——
+    守卫会把探针请求自身拒掉，真实冒烟发现的缺陷）。"""
+    import types
+    import urllib.request
+    from src.acceptance import stack
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self) -> '_Resp':
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    calls: list[str] = []
+
+    def fake_urlopen(url: str, timeout: float | None = None) -> _Resp:
+        calls.append(url)
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
+    stack._wait_panel_ready(types.SimpleNamespace(log=lambda _m: None),
+                            _params(), {'port_nginx': 28080})
+    assert calls == ['http://127.0.0.1:28080/healthz']
+
+
+def test_wait_panel_ready_timeout_raises(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """探针持续失败：超时抛 StackError 并附最后一次错误。"""
+    import types
+    import urllib.request
+    from src.acceptance import stack
+    from src.acceptance.stack import StackError
+
+    def fake_urlopen(url: str, timeout: float | None = None) -> object:
+        raise OSError('connection refused')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    monkeypatch.setattr(stack, '_PANEL_READY_TIMEOUT', 0.01)
+    monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
+    with pytest.raises(StackError, match='connection refused'):
+        stack._wait_panel_ready(types.SimpleNamespace(log=lambda _m: None),
+                                _params(), {'port_nginx': 28080})
+
+
+def test_docker_published_ports_parses(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """docker ps 的 Ports 列解析为宿主端口集合（孤儿簿记优先于 socket 探测）。"""
+    from src.acceptance import stack
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        return ('0.0.0.0:29000->9000/tcp, 127.0.0.1:26379->6379/tcp, '
+                '127.0.0.1:25432->5432/tcp')
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+    assert _docker_published_ports() == frozenset({29000, 26379, 25432})
+
+    def boom(cmd: list[str], ctx: object, timeout: float,
+             log_cmd: bool = True) -> str:
+        raise stack.StackError('docker 不可用')
+
+    monkeypatch.setattr(stack, '_run', boom)
+    assert _docker_published_ports() == frozenset()
+
+
+def test_find_free_port_avoids_docker_bookkeeping(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """avoid 集合（docker 已发布端口）即使 socket 空闲也必须顺延。"""
+    from src.acceptance import stack
+
+    monkeypatch.setattr(stack, '_port_free', lambda port: True)
+    assert find_free_port(28080, avoid=frozenset({28080, 28081})) == 28082
+
+
+def test_stuck_port_overrides(tmp_path: Path) -> None:
+    """bind 冲突报错 → 参数改绑 +1；解析不到返回 None（不瞎猜）。"""
+    compose = tmp_path / 'compose.yml'
+    compose.write_text(
+        'services:\n'
+        '  rustfs:\n'
+        '    ports:\n'
+        '      - "29002:9000"\n'
+        '      - "29003:9001"\n', encoding='utf-8')
+    # IPv4 通配地址
+    assert _stuck_port_overrides(
+        'Bind for 0.0.0.0:29002 failed: port is already allocated',
+        compose) == {'port_s3': 29003}
+    # IPv6 地址格式同样可解析
+    assert _stuck_port_overrides(
+        'Bind for [::]:29002 failed: port is already allocated',
+        compose) == {'port_s3': 29003}
+    # 报错端口与 compose 不匹配 / 无 Bind 特征 / 文件缺失 → None
+    assert _stuck_port_overrides(
+        'Bind for 0.0.0.0:31111 failed: port is already allocated',
+        compose) is None
+    assert _stuck_port_overrides('port is already allocated', compose) is None
+    assert _stuck_port_overrides(
+        'Bind for 0.0.0.0:29002 failed: port is already allocated',
+        tmp_path / 'missing.yml') is None
+
+
+def test_start_stack_retries_on_stuck_port(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """孤儿端口分配（socket 可绑、docker 簿记仍占）：首次 up bind 冲突，
+    解析报错端口 +1 改绑、down 回收半成品后重试成功，回执记录实际端口。"""
+    import shutil
+    from src.acceptance import stack
+    from src.acceptance.evidence import RunContext
+    from src.acceptance.profiles import build_default_registry
+
+    params = _params_with(run_name='tst2', port_s3='29002')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    monkeypatch.setattr(stack, '_port_free', lambda port: True)
+    monkeypatch.setattr(stack, '_docker_published_ports',
+                        lambda: frozenset())
+    sequence: list[str] = []
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            return 'x'  # 镜像已存在，跳过构建
+        if cmd[:2] == ['docker', 'compose']:
+            if 'up' in cmd:
+                sequence.append('up')
+                if len(sequence) == 1:
+                    raise stack.StackError(
+                        'Error response from daemon: driver failed '
+                        'programming external connectivity on endpoint '
+                        'ac_tst2_rustfs: Bind for 0.0.0.0:29002 failed: '
+                        'port is already allocated')
+            elif 'down' in cmd:
+                sequence.append('down')
+            return ''
+        raise AssertionError(f'未预期的命令：{cmd}')
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+    monkeypatch.setattr(stack, '_wait_panel_ready',
+                        lambda ctx, params, ports: None)
+    report_dir = work_dir / 'reports'
+    registry = build_default_registry()
+    ctx = RunContext(work_dir, report_dir, params, registry)
+    receipt: dict[str, Any] | None = None
+    resolved: Any = None
+    try:
+        resolved = stack.start_stack(ctx, params)
+        receipt = read_receipt(work_dir)
+    finally:
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+    assert sequence == ['up', 'down', 'up']
+    # 重试成功后回执记录实际改绑端口
+    assert receipt is not None
+    assert receipt['ports']['port_s3'] == 29003
+    assert resolved.values['port_s3'] == 29003
+
+
+def test_allocate_ports_no_duplicate_assignment(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """相邻两参数偏好值同时被占（sm 栈占 29000/29001）：顺延结果不得
+    落到同一候选端口——真实冒烟中 rustfs 双绑 29002 的根因。"""
+    from src.acceptance import stack
+
+    blocked = frozenset({29000, 29001})
+    monkeypatch.setattr(stack, '_port_free',
+                        lambda port: port not in blocked)
+    monkeypatch.setattr(stack, '_docker_published_ports',
+                        lambda: blocked)
+    params = _params_with(run_name='tst1')
+    overrides = stack.allocate_ports(params, None)
+    assert overrides.get('port_s3') == 29002
+    assert overrides.get('port_s3_console') == 29003
+    values = list(overrides.values())
+    assert len(values) == len(set(values)), '存在重复分配'
+
+
+def _full_adopt_compose() -> str:
+    """构造带全套发布端口的 compose 副本内容（采纳路径的正向夹具）。"""
+    port_map = (
+        ('postgres', ['25532:5432']),
+        ('redis', ['26579:6379']),
+        ('rustfs', ['29101:9000', '29102:9001']),
+        ('tdengine', ['26141:6041', '26130:6030']),
+        ('django', ['28100:8000']),
+        ('node_gateway', ['28543:8443', '28190:8090', '29543:9443']),
+        ('git_gateway', ['28111:8011']),
+        ('nginx', ['28101:80']),
+    )
+    lines = ['services:']
+    for name, ports in port_map:
+        lines.append(f'  {name}:')
+        lines.append(f'    container_name: ac_tst3_{name}')
+        lines.append('    ports:')
+        for port in ports:
+            lines.append(f'      - "{port}"')
+    lines += ['volumes:', '  postgres_data:', 'networks:', '  sm_network:']
+    return '\n'.join(lines)
+
+
+def test_start_stack_adopts_orphan_stack(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """up 已完成但回执未写入（就绪超时/中断）：重跑时领养在跑栈、
+    按 compose 实际端口重建回执，不得重新探测改绑或重建容器。"""
+    import shutil
+    from src.acceptance import stack
+    from src.acceptance.evidence import RunContext
+    from src.acceptance.profiles import build_default_registry
+
+    params = _params_with(run_name='tst3')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
+    (work_dir / 'compose.yml').write_text(_full_adopt_compose(),
+                                          encoding='utf-8')
+    sequence: list[str] = []
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        if cmd[:2] == ['docker', 'inspect']:
+            sequence.append('inspect')
+            return 'true'
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            return 'x'
+        raise AssertionError(f'未预期的命令：{cmd}')
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+    monkeypatch.setattr(stack, '_wait_panel_ready',
+                        lambda ctx, p, ports: None)
+    ctx = RunContext(work_dir, work_dir / 'reports', params,
+                     build_default_registry())
+    receipt: dict[str, Any] | None = None
+    resolved: Any = None
+    try:
+        resolved = stack.start_stack(ctx, params)
+        receipt = read_receipt(work_dir)
+    finally:
+        shutil.rmtree(work_dir)
+    assert 'inspect' in sequence  # 采纳前确认项目容器在跑
+    assert receipt is not None
+    assert receipt['adopted_at']
+    assert receipt['ports']['port_nginx'] == 28101
+    assert receipt['ports']['port_s3'] == 29101
+    assert receipt['ports']['port_s3_console'] == 29102
+    assert resolved.values['port_nginx'] == 28101
+
+
+def test_adopted_ports_requires_running_project(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """采纳前提：compose 存在且项目容器在跑；缺失/停止/容器已删 → None。"""
+    import shutil
+    from src.acceptance import stack
+
+    params = _params_with(run_name='tst3')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    try:
+        assert stack._adopted_ports(work_dir, params) is None
+        work_dir.mkdir(parents=True)
+        (work_dir / 'compose.yml').write_text(_full_adopt_compose(),
+                                              encoding='utf-8')
+        monkeypatch.setattr(stack, '_run',
+                            lambda *a, **k: 'false')
+        assert stack._adopted_ports(work_dir, params) is None
+        def gone(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+            raise stack.StackError('No such object')
+        monkeypatch.setattr(stack, '_run', gone)
+        assert stack._adopted_ports(work_dir, params) is None
+    finally:
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+
+
+def test_reresolve_rederives_stale_derived(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """端口改绑必须驱动派生重算——真实冒烟根因：port_gateway_mtls 改绑
+    28444 后 gateway_mtls_local 仍是 127.0.0.1:28443（节点连错网关）、
+    panel_base_url 仍指默认端口（浏览器会验收错栈）。"""
+    import shutil
+    from src.acceptance import stack
+    from src.acceptance.evidence import RunContext
+    from src.acceptance.profiles import build_default_registry
+
+    params = _params_with(run_name='tst4')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
+    ctx = RunContext(work_dir, work_dir / 'reports', params,
+                     build_default_registry())
+    try:
+        resolved = stack._reresolve(ctx, params,
+                                    {'port_gateway_mtls': 28444,
+                                     'port_nginx': 28081,
+                                     'port_s3': 29002})
+    finally:
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+    assert resolved.values['port_gateway_mtls'] == 28444
+    assert resolved.values['gateway_mtls_local'] == '127.0.0.1:28444'
+    assert resolved.values['panel_base_url'] == 'http://127.0.0.1:28081'
+
+
+def test_run_state_snapshot_excludes_derived() -> None:
+    """run 层回灌副本不含派生值（否则派生被钉死），显式/探测值保留。"""
+    from src.acceptance.params import run_state_snapshot
+    from src.acceptance.profiles import build_default_registry
+
+    registry = build_default_registry()
+    params = resolve_all(cli_params={'run_name': 'tst5'}, env={})
+    snapshot = run_state_snapshot(params, registry)
+    derived = {spec.name for spec in registry.specs()
+               if spec.derive is not None}
+    assert not (set(snapshot) & derived), f'回灌副本携带派生值：{set(snapshot) & derived}'
+    # 显式值保留
+    assert snapshot['run_name'] == 'tst5'
+    assert snapshot['admin_password'] == params.values['admin_password']
+
+
+def _params_with(**cli: str) -> Any:
+    return resolve_all(cli_params={'run_name': 'tst1', **cli}, env={})
+
+
+def test_run_optional_swallows_missing_target(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """回收兜底：目标不存在（已被 compose down -v 回收等）时只记日志，
+    不中断回收流程（真实冒烟发现的缺陷：回执名与实际名不符必抛）。"""
+    import types
+    from src.acceptance import stack
+
+    def boom(cmd: list[str], ctx: object, timeout: float,
+             log_cmd: bool = True) -> str:
+        raise stack.StackError('No such volume: ac_x_postgres_data')
+
+    monkeypatch.setattr(stack, '_run', boom)
+    logs: list[str] = []
+    ctx = types.SimpleNamespace(log=lambda m: logs.append(str(m)))
+    stack._run_optional(['docker', 'volume', 'rm', 'ac_x_postgres_data'],
+                        ctx, 30.0)
+    assert logs and 'ac_x_postgres_data' in logs[0]
+
+
+def test_ensure_s3_bucket(tmp_path: Path,
+                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """安装后幂等确保 S3 bucket（git 数据面/上传链路的前置）。
+
+    成功：经面板容器的 S3 配置执行 ensure_bucket_exists；
+    失败：仅记日志返回不阻断（S3 降级场景）。
+    """
+    import types
+    from src.acceptance import stack
+
+    params = _params_with(run_name='tst9', work_root=str(tmp_path))
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    work_dir.mkdir(parents=True, exist_ok=True)
+    (work_dir / 'stack-receipt.json').write_text(
+        json.dumps({'containers': {'django': 'ac_tst9_django'}}),
+        encoding='utf-8')
+    logs: list[str] = []
+    ctx = types.SimpleNamespace(log=lambda m: logs.append(str(m)))
+
+    seen: list[list[str]] = []
+
+    def ok_run(cmd: list[str], ctx_: object, timeout: float,
+               log_cmd: bool = True) -> str:
+        seen.append(cmd)
+        return 'S3 bucket 就绪'
+
+    monkeypatch.setattr(stack, '_run', ok_run)
+    assert stack._ensure_s3_bucket(ctx, params) == 'S3 bucket 就绪'
+    assert seen[0][:3] == ['docker', 'exec', 'ac_tst9_django']
+    assert 'ensure_bucket_exists' in seen[0][5]
+
+    def fail_run(cmd: list[str], ctx_: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        raise stack.StackError('s3 不可达')
+
+    monkeypatch.setattr(stack, '_run', fail_run)
+    assert stack._ensure_s3_bucket(ctx, params) == '失败（不阻断）'
+    assert logs and 'S3 bucket 确保失败' in logs[0]
+
+    # 回执缺失：跳过而不是报错
+    (work_dir / 'stack-receipt.json').unlink()
+    assert '跳过' in stack._ensure_s3_bucket(ctx, params)
+
+
+def test_install_panel_skip_still_ensures_bucket(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """已安装跳过路径同样确保 bucket（幂等契约）。"""
+    import types
+    from src.acceptance import stack
+
+    params = _params_with(run_name='tst10', work_root=str(tmp_path),
+                          panel_api_url='http://127.0.0.1:1')
+
+    class FakeClient:
+        def install_state(self) -> bool:
+            return True
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(stack, 'PanelClient', lambda url: FakeClient())
+    monkeypatch.setattr(stack, '_ensure_s3_bucket',
+                        lambda ctx, p: 'S3 bucket 就绪')
+    ctx = types.SimpleNamespace(log=lambda m: None)
+    assert stack.install_panel(ctx, params) == '面板已安装（跳过）；S3 bucket 就绪'

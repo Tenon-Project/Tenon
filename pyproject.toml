@@ -27,6 +27,8 @@ testpaths = [
     # 插件套件曾长期不在此列，导致千余用例只在显式传路径时才跑，
     # 缺陷因此长期以「已知基线」形式存在。
     "src/plugins",
+    # 验收框架（纯离线单测：参数/编排/栈生成/节点接线/套件/CLI）
+    "src/acceptance",
 ]
 markers = [
     "unit: isolated unit test",

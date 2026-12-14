@@ -1,0 +1,136 @@
+"""标准注册表 / 内置 profile / 派生联动（离线单测）。"""
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from src.acceptance.params import ParamError, ResolutionView, resolve
+from src.acceptance.profiles import (
+    build_default_registry,
+    build_sources,
+    default_profile_values,
+    resolve_all,
+)
+
+
+def test_default_registry_validates() -> None:
+    registry = build_default_registry()
+    registry.validate()  # 依赖齐备且无环
+    assert 'admin_password' in registry.names()
+    assert 'port_nginx' in registry.names()
+
+
+def test_default_derivation_test_stack() -> None:
+    params = resolve_all(cli_params={'run_name': 'acc123'}, env={})
+    assert params.values['profile'] == 'test-stack'
+    # 派生链：端口 → URL / 镜像 tag / 工作目录
+    assert params.values['panel_base_url'] == 'http://127.0.0.1:28080'
+    assert params.values['panel_api_url'] == 'http://127.0.0.1:28000'
+    assert params.values['image_django'] == 'tenon-django:acc123'
+    assert params.values['image_gateway'] == 'tenon/node-gateway:acc123'
+    assert params.values['image_node_amd64'] == 'tenon/test-node:acc123-amd64'
+    # 工作目录锚定仓库根（相对路径会随 CWD 漂移）
+    repo_root = str(params.values['repo_root'])
+    assert params.values['work_dir'] == f'{repo_root}/work/acc123'
+    assert params.values['state_file'] == f'{repo_root}/work/acc123/params.json'
+    assert params.values['node_cpu_run_dir'] == '/tmp/acc123/node-run'
+    assert params.values['node_gpu_dir'] == '/var/tmp/acc123-gpu'
+    # 数据库访问端口跟随 port_pg
+    assert params.values['db_access_port'] == 25432
+    assert params.values['db_access_host'] == '127.0.0.1'
+    # 无 external_ip 时 S3 公共端点回环
+    assert params.values['s3_public_endpoint'] == '127.0.0.1:29000'
+
+
+def test_derives_follow_external_ip_run_state() -> None:
+    params = resolve_all(cli_params={}, env={},
+                         run_state={'external_ip': '10.0.0.5'})
+    assert params.values['s3_public_endpoint'] == '10.0.0.5:29000'
+    assert params.values['gateway_mtls_external'] == '10.0.0.5:28443'
+    assert params.values['panel_external_url'] == '10.0.0.5:28000'
+
+
+def test_env_layer_acceptance_convention() -> None:
+    params = resolve_all(cli_params={},
+                         env={'ACCEPTANCE_PORT_PG': '25433'})
+    assert params.values['port_pg'] == 25433
+    assert params.provenance['port_pg'] == 'env'
+    # 派生跟随 env 覆盖
+    assert params.values['db_access_port'] == 25433
+
+
+def test_cli_beats_env() -> None:
+    params = resolve_all(cli_params={'port_pg': '25434'},
+                         env={'ACCEPTANCE_PORT_PG': '25433'})
+    assert params.values['port_pg'] == 25434
+    assert params.provenance['port_pg'] == 'cli'
+
+
+def test_dev_profile_overrides() -> None:
+    params = resolve_all(cli_params={'profile': 'dev'}, env={})
+    assert params.values['port_nginx'] == 8000
+    assert params.values['port_panel'] == 8000
+    assert params.values['node_cpu_mode'] == 'none'
+    assert params.values['node_gpu_mode'] == 'none'
+    assert default_profile_values('test-stack') == {}
+
+
+def test_profile_yaml_beats_builtin_defaults() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        profile = Path(tmp) / 'profile.yml'
+        profile.write_text('port_nginx: 8081\n', encoding='utf-8')
+        params = resolve_all(profile_path=str(profile), env={})
+        assert params.values['port_nginx'] == 8081
+        assert params.values['panel_base_url'] == 'http://127.0.0.1:8081'
+
+
+def test_scaffold_credentials_masked() -> None:
+    params = resolve_all(cli_params={}, env={})
+    registry = build_default_registry()
+    assert 'admin_password' in params.sensitive
+    assert params.masked(registry)['admin_password'] == '********'
+    # 展示副本不泄漏安装口令
+    assert params.masked(registry)['install_db_password'] == '********'
+
+
+def test_run_name_pattern_enforced() -> None:
+    with pytest.raises(ParamError):
+        resolve_all(cli_params={'run_name': 'Bad-Name'}, env={})
+    with pytest.raises(ParamError):
+        resolve_all(cli_params={'run_name': 'a' * 40}, env={})
+
+
+def test_choice_enforced_for_modes() -> None:
+    with pytest.raises(ParamError, match='枚举'):
+        resolve_all(cli_params={'node_cpu_mode': 'docker'}, env={})
+
+
+def test_probe_runs_after_its_dependencies() -> None:
+    """探测顺序回归：探测执行时其读取的派生依赖必须已在视图。
+
+    历史缺陷：探测参数未声明 depends_on，拓扑序先于 panel_api_url /
+    db_access_* 的派生执行；run 层回灌含派生值时侥幸取到值，
+    run_state_snapshot 剔除派生值后暴露为批量「缺少 panel_api_url」。
+    """
+    seen: dict[str, object] = {}
+
+    def probe_install_state(view: ResolutionView) -> str:
+        seen['panel_api_url'] = view.get('panel_api_url')
+        return 'installed'
+
+    def probe_totp(view: ResolutionView) -> None:
+        seen['db_access_port'] = view.get('db_access_port')
+        seen['db_access_host'] = view.get('db_access_host')
+        return None
+
+    registry = build_default_registry()
+    sources = build_sources(registry, cli_params={'run_name': 'ord1'}, env={})
+    params = resolve(registry, sources,
+                     probes={'install_state': probe_install_state,
+                             'totp_secret': probe_totp})
+    assert seen['panel_api_url'], '面板 API 派生值须在探测前入视图'
+    assert seen['db_access_port'] and seen['db_access_host'], \
+        '数据库访问派生值须在 TOTP 探测前入视图'
+    assert params.values['install_state'] == 'installed'

@@ -1,0 +1,256 @@
+"""验收套件编排与 Playwright 驱动。
+
+验收主体是**浏览器测试**：每个浏览器阶段对应一组 Playwright spec
+（宿主域在 web_develop，training 域在插件目录），由本模块从统一参数
+生成运行配置并驱动执行。Python 侧只承担两类非浏览器职责：
+
+- ``op`` 阶段：纯运维动作（栈启动/节点接线/降级演练/回收），不替代页面断言；
+- 环境适配：阶段声明 ``requires`` 参数，缺失即整体 SKIP（记原因不报错），
+  同一套件在不同环境（无 GPU 节点/无 CVAT/无 LLM）自动裁剪。
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from src.acceptance.evidence import PhaseResult, RunContext
+from src.acceptance.params import ResolvedParams
+
+#: op 阶段函数签名：返回执行说明文本；异常即阶段失败。
+OpFunc = Callable[[RunContext, ResolvedParams], str]
+
+
+class PhaseError(RuntimeError):
+    """阶段执行失败。"""
+
+
+@dataclass(frozen=True)
+class OpPhase:
+    """Python 运维阶段（栈/节点/降级演练等）。"""
+
+    id: str
+    title: str
+    fn: OpFunc
+    requires: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BrowserPhase:
+    """Playwright 浏览器验收阶段。"""
+
+    id: str
+    title: str
+    config: str  # 基础 playwright 配置（相对仓库根）
+    grep: str | None = None  # --grep 过滤（逗号分隔多个模式）
+    requires: tuple[str, ...] = ()
+
+
+Phase = OpPhase | BrowserPhase
+
+
+@dataclass(frozen=True)
+class Suite:
+    """验收套件：有序阶段序列。"""
+
+    id: str
+    title: str
+    phases: tuple[Phase, ...]
+    description: str = ''
+
+
+def _missing_requires(params: ResolvedParams, requires: tuple[str, ...]) -> list[str]:
+    missing: list[str] = []
+    for name in requires:
+        if name in params.missing:
+            missing.append(name)
+            continue
+        value = params.values.get(name)
+        if value is None or value == '':
+            missing.append(name)
+    return missing
+
+
+def _viewport_size(value: str) -> tuple[int, int]:
+    try:
+        width_text, height_text = value.lower().split('x')
+        return int(width_text), int(height_text)
+    except (ValueError, TypeError) as exc:
+        raise PhaseError(f'视口参数非法：{value!r}') from exc
+
+
+class Runner:
+    """执行套件并把结果汇入统一报告。"""
+
+    def __init__(self, repo_root: Path, web_develop_dir: Path | None = None) -> None:
+        self.repo_root = repo_root
+        self.web_develop_dir = web_develop_dir or (repo_root / 'web_develop')
+
+    # ── 单阶段 ──────────────────────────────────────────────────
+
+    def run_phase(self, ctx: RunContext, params: ResolvedParams,
+                  phase: Phase) -> PhaseResult:
+        """执行单个阶段（含环境适配跳过判定）。"""
+        missing = _missing_requires(params, phase.requires)
+        if missing:
+            ctx.log(f'[{phase.id}] 跳过（环境缺参数：{", ".join(missing)}）')
+            return PhaseResult(phase.id, phase.title, 'skipped',
+                               f'环境缺参数：{", ".join(missing)}')
+        started = time.monotonic()
+        try:
+            if isinstance(phase, OpPhase):
+                detail = phase.fn(ctx, params)
+            else:
+                base_config = (self.repo_root / phase.config).resolve()
+                if not base_config.is_file():
+                    ctx.log(f'[{phase.id}] 跳过（Playwright 配置未就位：{phase.config}）')
+                    return PhaseResult(phase.id, phase.title, 'skipped',
+                                       f'Playwright 配置未就位：{phase.config}')
+                detail = self._run_playwright(ctx, params, phase)
+                if detail is None:
+                    ctx.log(f'[{phase.id}] 跳过（无测试用例/规格未就位）')
+                    return PhaseResult(phase.id, phase.title, 'skipped',
+                                       '无测试用例（规格未就位）')
+            return PhaseResult(phase.id, phase.title, 'passed', detail,
+                               round(time.monotonic() - started, 2))
+        except Exception as exc:  # noqa: BLE001 - 阶段失败隔离，继续后续阶段
+            ctx.log(f'[{phase.id}] 失败：{exc}')
+            return PhaseResult(phase.id, phase.title, 'failed', str(exc),
+                               round(time.monotonic() - started, 2))
+
+    # ── Playwright 驱动 ─────────────────────────────────────────
+
+    def _generate_config(self, ctx: RunContext, params: ResolvedParams,
+                         phase: BrowserPhase) -> Path:
+        base_config = (self.repo_root / phase.config).resolve()
+        if not base_config.is_file():
+            raise PhaseError(f'Playwright 配置不存在：{base_config}')
+        playwright_dir = ctx.playwright_dir
+        playwright_dir.mkdir(parents=True, exist_ok=True)
+        width, height = _viewport_size(str(params.get('browser_viewport', '1600x1200')))
+        headless = params.get_bool('browser_headless')
+        base_url = str(params.get('panel_base_url', ''))
+        timeout_ms = params.get_int('browser_timeout_ms')
+        expect_ms = min(5000, timeout_ms)  # expect 必须不高于 actionTimeout
+        generated = playwright_dir / f'config-{phase.id}.ts'
+        content = (
+            'import type { PlaywrightTestConfig } from \'@playwright/test\'\n'
+            f'import base from {json.dumps(str(base_config))}\n'
+            'export default {\n'
+            '  ...base,\n'
+            f'  testDir: {json.dumps(str(base_config.parent))},\n'
+            f'  testMatch: {json.dumps(["**/*.spec.ts"])},\n'
+            '  testIgnore: [],\n'
+            '  webServer: undefined,\n'
+            f'  timeout: {timeout_ms},\n'
+            # outputDir 必须是本阶段专属子目录：Playwright 启动时会清空
+            # outputDir，若与生成的 config-*.ts 同目录，worker require 配置
+            # 前文件已被自身清空（真实冒烟发现的缺陷）
+            f'  outputDir: {json.dumps(str(playwright_dir / f"{phase.id}-results"))},\n'
+            '  reporter: [["json", { outputFile: '
+            f'{json.dumps(str(playwright_dir / f"results-{phase.id}.json"))}'
+            '}], ["list"]],\n'
+            '  use: {\n'
+            '    ...base.use,\n'
+            f'    baseURL: {json.dumps(base_url)},\n'
+            f'    headless: {str(headless).lower()},\n'
+            f'    viewport: {{ width: {width}, height: {height} }},\n'
+            f'    actionTimeout: {timeout_ms},\n'
+            f'    expect: {{ timeout: {expect_ms} }},\n'
+            "    locale: 'zh-CN',\n"
+            "    trace: 'retain-on-failure',\n"
+            "    screenshot: 'on',\n"
+            '  },\n'
+            '}\n'
+        )
+        generated.write_text(content, encoding='utf-8')
+        return generated
+
+    def _run_playwright(self, ctx: RunContext, params: ResolvedParams,
+                        phase: BrowserPhase) -> str | None:
+        """生成配置并执行 Playwright，解析 JSON reporter 结果。
+
+        返回 None 表示本轮无任何用例（规格未就位），由调用方按跳过处理。
+        """
+        ctx.write_params_files()
+        generated = self._generate_config(ctx, params, phase)
+        cmd = ['npx', '--no-install', 'playwright', 'test', '--config', str(generated)]
+        if phase.grep:
+            cmd += ['--grep', phase.grep]
+        env = dict(os.environ)
+        env['ACCEPTANCE_PARAMS_FILE'] = str(ctx.work_dir / 'params.browser.json')
+        ctx.log(f'[{phase.id}] 执行：{" ".join(cmd)}（cwd={self.web_develop_dir}）')
+        proc = subprocess.run(cmd, cwd=str(self.web_develop_dir), env=env,
+                              capture_output=True, text=True, timeout=3600, check=False)
+        tail = (proc.stdout or '')[-4000:]
+        if proc.stderr:
+            tail += '\n[stderr]\n' + proc.stderr[-2000:]
+        with open(ctx.report_dir / f'playwright-{phase.id}.log', 'a', encoding='utf-8') as handle:
+            handle.write(tail + '\n')
+        result_path = ctx.playwright_dir / f'results-{phase.id}.json'
+        if not result_path.is_file():
+            raise PhaseError(f'Playwright 未产出结果（exit={proc.returncode}）；'
+                             f'日志尾：{tail[-800:]}')
+        payload = json.loads(result_path.read_text(encoding='utf-8'))
+        stats = self._summarize_results(payload)
+        if stats['passed'] + stats['failed'] + stats['skipped'] == 0:
+            return None
+        detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
+                  f'{stats["skipped"]} 跳过')
+        if stats['failed']:
+            # 同 spec 的每个用例都检查（不止首个），失败清单全量进消息
+            failed_specs = [
+                f'{spec["file"]}:{spec["fullTitle"]}'
+                for spec in self._iter_specs(payload)
+                if any(
+                    any(outcome.get('status') == 'unexpected'
+                        for outcome in (test or {}).get('results') or [])
+                    for test in spec.get('tests') or [{}]
+                )
+            ][:10]
+            raise PhaseError(f'{detail}；失败：{"; ".join(failed_specs)}')
+        return detail
+
+    @staticmethod
+    def _iter_specs(payload: Mapping[str, Any]):
+        """递归遍历 Playwright JSON 的嵌套 suites（specs 位于任意深度）。"""
+        for node in payload.get('suites') or []:
+            if type(node) is not dict:
+                continue
+            for spec in node.get('specs') or []:
+                if type(spec) is dict:
+                    yield spec
+            yield from Runner._iter_specs(node)
+
+    @staticmethod
+    def _summarize_results(payload: Mapping[str, Any]) -> dict[str, int]:
+        """从 Playwright JSON reporter 汇总计数（递归嵌套 suites）。"""
+        passed = failed = skipped = 0
+        for spec in Runner._iter_specs(payload):
+            for test in spec.get('tests', []):
+                statuses = [outcome.get('status') for outcome in test.get('results', [])]
+                if not statuses:
+                    continue
+                if 'unexpected' in statuses:
+                    failed += 1
+                elif all(status == 'skipped' for status in statuses):
+                    skipped += 1
+                else:
+                    passed += 1
+        return {'passed': passed, 'failed': failed, 'skipped': skipped}
+
+    # ── 套件 ────────────────────────────────────────────────────
+
+    def run_suite(self, ctx: RunContext, params: ResolvedParams, suite: Suite) -> list[PhaseResult]:
+        """顺序执行套件全部阶段，返回逐阶段结果（失败隔离）。"""
+        results: list[PhaseResult] = []
+        ctx.log(f'═══ 套件 {suite.id}：{suite.title} ═══')
+        for phase in suite.phases:
+            result = self.run_phase(ctx, params, phase)
+            results.append(result)
+            ctx.log(f'[{phase.id}] {result.status}（{result.detail}）')
+        return results

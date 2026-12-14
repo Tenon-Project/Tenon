@@ -1,0 +1,150 @@
+"""验收套件声明与加载。
+
+套件是**数据**：内置宿主域套件在本模块以显式声明给出；插件域套件（如
+training）以 YAML 放在插件目录（``tests/acceptance-suites.yml``），由
+``--suite-file`` 载入——宿主代码不内置任何插件 ID 或插件路径。
+
+YAML 形态::
+
+    id: training-core
+    title: Training 核心验收
+    description: 数据集/任务/CVAT/HPO/IDOR 浏览器验收
+    phases:
+      - kind: browser            # browser | op
+        id: datasets
+        title: 数据集上传与版本
+        config: src/plugins/training/training-core/tests/frontend_playwright/playwright.config.ts
+        grep: "@datasets"
+        requires: [node_cpu_uuid]
+      - kind: op
+        id: s3_degrade
+        title: S3 降级演练
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
+
+from src.acceptance.ops import OPS
+from src.acceptance.runner import BrowserPhase, OpPhase, Phase, Suite
+
+__all__ = ['SuiteSpec', 'load_suite', 'host_suite']
+
+
+@dataclass(frozen=True)
+class _PhaseSpec:
+    """套件内的单阶段声明（YAML 行 → 类型化对象）。"""
+
+    kind: str  # browser / op
+    id: str
+    title: str
+    config: str = ''
+    grep: str | None = None
+    op: str = ''
+    requires: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SuiteSpec:
+    """套件的声明式形态（与 runner.Suite 分离：此处是数据，彼处是执行单元）。"""
+
+    id: str
+    title: str
+    description: str
+    phases: tuple[_PhaseSpec, ...]
+
+
+def _build_suite(spec: SuiteSpec) -> Suite:
+    """把声明转成 runner 可执行的 Suite（op 名按显式注册表解析）。"""
+    phases: list[Phase] = []
+    for item in spec.phases:
+        if item.kind == 'browser':
+            if not item.config:
+                raise ValueError(f'浏览器阶段缺 config：{item.id}')
+            phases.append(BrowserPhase(item.id, item.title, item.config,
+                                       grep=item.grep, requires=item.requires))
+        elif item.kind == 'op':
+            fn = OPS.get(item.op or item.id)
+            if fn is None:
+                raise ValueError(f'op 阶段未注册：{item.op or item.id} '
+                                 f'（可用：{", ".join(sorted(OPS))}）')
+            phases.append(OpPhase(item.id, item.title, fn, requires=item.requires))
+        else:
+            raise ValueError(f'未知阶段类型：{item.kind}（{item.id}）')
+    return Suite(spec.id, spec.title, tuple(phases), spec.description)
+
+
+def _spec_from_yaml(payload: Mapping[str, Any]) -> SuiteSpec:
+    phases: list[_PhaseSpec] = []
+    for raw in payload.get('phases') or []:
+        if not isinstance(raw, dict) or not raw.get('id'):
+            raise ValueError(f'套件阶段缺 id：{raw!r}')
+        kind = str(raw.get('kind') or 'browser')
+        requires = tuple(str(name) for name in (raw.get('requires') or []))
+        grep = raw.get('grep')
+        phases.append(_PhaseSpec(
+            kind=kind,
+            id=str(raw['id']),
+            title=str(raw.get('title') or raw['id']),
+            config=str(raw.get('config') or ''),
+            grep=str(grep) if grep else None,
+            op=str(raw.get('op') or ''),
+            requires=requires,
+        ))
+    if not phases:
+        raise ValueError('套件无阶段')
+    return SuiteSpec(
+        id=str(payload.get('id') or 'suite'),
+        title=str(payload.get('title') or payload.get('id') or 'suite'),
+        description=str(payload.get('description') or ''),
+        phases=tuple(phases),
+    )
+
+
+def load_suite(path: Path | None, suite_id: str = 'host') -> Suite:
+    """载入套件：``path`` 为 YAML 文件；``None`` 时取内置宿主域套件。"""
+    if path is not None:
+        payload = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
+        if not isinstance(payload, dict):
+            raise ValueError(f'套件 YAML 顶层必须是映射：{path}')
+        return _build_suite(_spec_from_yaml(payload))
+    return _build_suite(host_suite())
+
+
+#: 宿主域验收配置（相对仓库根）。宿主页面 spec 位于 web_develop 测试目录。
+_HOST_BROWSER_CONFIG = 'web_develop/tests/e2e/acceptance/playwright.config.ts'
+
+
+def host_suite() -> SuiteSpec:
+    """内置宿主域套件：认证/用户/确认中心/节点/插件管理/降级演练。
+
+    阶段与 spec 的对应关系由 ``grep`` 标签维护（spec 内 ``@tag`` 注释）。
+    spec 未就位时阶段按「未就位」跳过（runner 记原因），不视为失败。
+    """
+    return SuiteSpec(
+        id='host',
+        title='宿主域验收',
+        description='认证/2FA、用户、确认中心（guard）、节点、插件管理与降级 UI',
+        phases=(
+            _PhaseSpec('browser', 'auth', '登录与 2FA',
+                       config=_HOST_BROWSER_CONFIG, grep='@auth'),
+            _PhaseSpec('browser', 'users', '用户管理 CRUD',
+                       config=_HOST_BROWSER_CONFIG, grep='@users',
+                       requires=('admin_user_id',)),
+            _PhaseSpec('browser', 'guard', '确认中心（guard）',
+                       config=_HOST_BROWSER_CONFIG, grep='@guard',
+                       requires=('admin_user_id',)),
+            _PhaseSpec('browser', 'nodes', '节点管理',
+                       config=_HOST_BROWSER_CONFIG, grep='@nodes',
+                       requires=('node_cpu_uuid',)),
+            _PhaseSpec('browser', 'plugins', '插件管理',
+                       config=_HOST_BROWSER_CONFIG, grep='@plugins'),
+            _PhaseSpec('op', 's3_degrade', 'S3 降级演练', op='s3_degrade'),
+            _PhaseSpec('browser', 'degradation', '降级 UI（S3）',
+                       config=_HOST_BROWSER_CONFIG, grep='@degradation'),
+            _PhaseSpec('op', 's3_recover', 'S3 恢复', op='s3_recover'),
+        ),
+    )
