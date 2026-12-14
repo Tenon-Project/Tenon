@@ -270,6 +270,149 @@ def test_wait_panel_ready_timeout_raises(
                                 _params(), {'port_nginx': 28080})
 
 
+def _write_ready_compose(tmp_path: Path) -> None:
+    """写一份含全部核心服务容器名的 compose 副本（就绪监视解析用）。"""
+    (tmp_path / 'compose.yml').write_text(yaml.safe_dump({'services': {
+        'postgres': {'container_name': 'ac_test_postgres'},
+        'redis': {'container_name': 'ac_test_redis'},
+        'django': {'container_name': 'ac_test_django'},
+        'nginx': {'container_name': 'ac_test_nginx'},
+        'frontend': {'container_name': 'ac_test_frontend'},
+    }}), encoding='utf-8')
+
+
+def _status_run(statuses: dict[str, str],
+                log_tails: dict[str, str] | None = None) -> Any:
+    """伪造 docker inspect/logs：按容器名返回指定状态与日志尾部。"""
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        if cmd[1] == 'logs':
+            return (log_tails or {}).get(cmd[-1], '<empty>')
+        if cmd[1] == 'inspect' and cmd[-3] == '--format':
+            return statuses.get(cmd[-1], 'running')
+        raise AssertionError(f'未预期的命令：{cmd}')
+
+    return fake_run
+
+
+def test_wait_panel_ready_core_container_dead_fails_fast(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """核心容器持续退出（外部停栈/崩溃）：超宽限即快速失败并附日志尾部，
+    而不是空轮询 /healthz 直到 600s 超时（真实事件：人工 compose down 后
+    600s 无信息量 0 阶段报告）。"""
+    import types
+    import urllib.request
+    from src.acceptance import stack
+    from src.acceptance.stack import StackError
+
+    _write_ready_compose(tmp_path)
+    params = resolve_all(cli_params={'run_name': 'tst1',
+                                     'work_dir': str(tmp_path)}, env={})
+
+    class _Clock:
+        def __init__(self) -> None:
+            self.now = 1000.0
+
+        def monotonic(self) -> float:
+            self.now += 0.5
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(stack.time, 'monotonic', clock.monotonic)
+    monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
+    monkeypatch.setattr(stack, '_CORE_DEAD_GRACE', 1.5)
+    monkeypatch.setattr(stack, '_run',
+                        _status_run({'ac_test_postgres': 'exited'},
+                                    {'ac_test_postgres':
+                                     'received fast shutdown request'}))
+
+    def fake_urlopen(url: str, timeout: float | None = None) -> object:
+        raise OSError('connection refused')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    with pytest.raises(StackError, match='核心容器已退出.*ac_test_postgres'):
+        stack._wait_panel_ready(types.SimpleNamespace(log=lambda _m: None),
+                                params, {'port_nginx': 28080})
+
+
+def test_wait_panel_ready_core_container_transient_recovery(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """核心容器瞬时退出后宽限内恢复（restart 策略常态）：不触发快速失败，
+    面板就绪后正常返回。"""
+    import types
+    import urllib.request
+    from src.acceptance import stack
+
+    _write_ready_compose(tmp_path)
+    params = resolve_all(cli_params={'run_name': 'tst1',
+                                     'work_dir': str(tmp_path)}, env={})
+
+    class _Clock:
+        def __init__(self) -> None:
+            self.now = 1000.0
+
+        def monotonic(self) -> float:
+            self.now += 0.5
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(stack.time, 'monotonic', clock.monotonic)
+    monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
+    monkeypatch.setattr(stack, '_CORE_DEAD_GRACE', 1.5)
+
+    statuses = {'ac_test_django': 'exited'}
+    calls = {'inspect': 0}
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        if cmd[1] == 'inspect':
+            calls['inspect'] += 1
+            # 首轮 inspect  django 为 exited，其后恢复 running
+            if calls['inspect'] <= 4:
+                return statuses['ac_test_django']
+            return 'running'
+        raise AssertionError(f'未预期的命令：{cmd}')
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+    probe = {'n': 0}
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self) -> '_Resp':
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    def fake_urlopen(url: str, timeout: float | None = None) -> _Resp:
+        probe['n'] += 1
+        if probe['n'] < 3:
+            raise OSError('connection refused')
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    stack._wait_panel_ready(types.SimpleNamespace(log=lambda _m: None),
+                            params, {'port_nginx': 28080})
+    assert probe['n'] == 3
+
+
+def test_core_container_names_parses_compose(tmp_path: Path) -> None:
+    """核心容器名只解析核心服务；非核心（frontend 一次性构建）不参与监视。"""
+    from src.acceptance import stack
+
+    _write_ready_compose(tmp_path)
+    names = stack._core_container_names(tmp_path)
+    assert names == {
+        'postgres': 'ac_test_postgres',
+        'redis': 'ac_test_redis',
+        'django': 'ac_test_django',
+        'nginx': 'ac_test_nginx',
+    }
+    assert stack._core_container_names(tmp_path / 'missing') == {}
+
+
 def test_docker_published_ports_parses(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """docker ps 的 Ports 列解析为宿主端口集合（孤儿簿记优先于 socket 探测）。"""

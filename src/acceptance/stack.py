@@ -66,6 +66,13 @@ _COMPOSE_UP_TIMEOUT = 900.0
 _BUILD_TIMEOUT = 1800.0
 _INSTALL_TIMEOUT = 600.0
 
+#: 面板就绪等待期间必须保活的核心容器：任一退出即面板永不就绪
+_CORE_SERVICES = ('postgres', 'redis', 'django', 'nginx')
+#: 核心容器退出态的宽限秒数：restart 策略的瞬时崩溃几秒内会回到
+#: restarting/running；被 compose down/stop 停掉的容器则恒为 exited——
+#: 持续超出宽限才判栈死亡（真实事件：栈被外部停止后空轮询 /healthz 600s）
+_CORE_DEAD_GRACE = 15.0
+
 
 # ── 子进程 ──────────────────────────────────────────────────────
 
@@ -595,21 +602,95 @@ _ALL_PORT_PARAMS: tuple[str, ...] = tuple(
     name for entries in _PUBLISH_MAP.values() for name, _ in entries)
 
 
+def _core_container_names(work_dir: Path) -> dict[str, str]:
+    """从 compose 副本解析核心容器名（缺失/不可解析时为空，检查自动跳过）。"""
+    compose_file = work_dir / 'compose.yml'
+    if not compose_file.is_file():
+        return {}
+    doc = yaml.safe_load(compose_file.read_text(encoding='utf-8')) or {}
+    services = doc.get('services') or {}
+    return {name: str((services.get(name) or {}).get('container_name', ''))
+            for name in _CORE_SERVICES
+            if str((services.get(name) or {}).get('container_name', ''))}
+
+
+def _dead_core_containers(names: Mapping[str, str]) -> dict[str, str]:
+    """返回处于 exited/dead 态的核心容器（服务名 → 容器名）。
+
+    仅显式退出态计死亡：created/running/restarting 在 bring-up 期都正常；
+    容器尚不存在（compose up 未建完）不算死亡。
+    """
+    dead: dict[str, str] = {}
+    for service, container in names.items():
+        try:
+            status = _run(['docker', 'inspect', '--format',
+                           '{{.State.Status}}', container],
+                          None, 15.0, log_cmd=False).strip()
+        except StackError:
+            continue
+        if status in ('exited', 'dead'):
+            dead[service] = container
+    return dead
+
+
+def _container_log_excerpts(dead: Mapping[str, str]) -> str:
+    """收集已退出容器的日志尾部（诊断外部停栈/崩溃的直接证据），带截断。"""
+    excerpts: list[str] = []
+    for service, container in dead.items():
+        try:
+            tail = _run(['docker', 'logs', '--tail', '10', container],
+                        None, 15.0, log_cmd=False)
+        except StackError:
+            tail = '<日志不可用>'
+        tail = tail.strip()[-400:]
+        excerpts.append(f'[{service}] {tail}')
+    return '；'.join(excerpts)
+
+
 def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
                       ports: Mapping[str, int]) -> None:
     """轮询面板 /healthz 直至就绪（超时抛 StackError）。
 
     healthz 是存活探针而非面板 API，不经 ``PanelClient``（其请求守卫只放行
     ``/api/`` 之下路径），直接发起 HTTP GET。
+
+    等待期间同时监视核心容器：栈被外部停止（如人工 compose down）或核心
+    服务崩溃时容器恒处退出态，此时继续轮询只会空耗整个 600s 窗口并留下
+    无信息量的 0 阶段报告——核心容器退出态持续超宽限即快速失败，附容器
+    日志尾部供直接定位。
     """
     import urllib.request
 
     port_nginx = int(ports.get('port_nginx') or params.get('port_nginx', 0))
     base = f'http://127.0.0.1:{port_nginx}'
     url = f'{base}/healthz'
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    core_names = _core_container_names(work_dir)
+    dead_since: dict[str, float] = {}
     deadline = time.monotonic() + _PANEL_READY_TIMEOUT
     last_error = ''
     while time.monotonic() < deadline:
+        if core_names:
+            dead = _dead_core_containers(core_names)
+            now = time.monotonic()
+            for service in dead:
+                dead_since.setdefault(service, now)
+            for service in list(dead_since):
+                if service not in dead:
+                    dead_since.pop(service, None)
+            stale = {service: ts for service, ts in dead_since.items()
+                     if now - ts >= _CORE_DEAD_GRACE}
+            if stale:
+                dead_now = {service: dead[service] for service in stale}
+                detail = '、'.join(
+                    f'{service}（{container}）'
+                    for service, container in dead_now.items())
+                ctx.log(f'面板就绪等待期间核心容器退出：{detail}')
+                raise StackError(
+                    f'面板不可能就绪：核心容器已退出（{detail}）且持续超'
+                    f'{_CORE_DEAD_GRACE:.0f}s——栈可能被外部停止（人工 '
+                    f'compose down/stop）或核心服务崩溃。容器日志尾部：'
+                    f'{_container_log_excerpts(dead_now)}')
         try:
             # url = 字面 http scheme + 字面 127.0.0.1 host + 参数层严格 int
             # 校验的端口：外部输入无法改变 scheme/host，file:// 与 SSRF 不可达

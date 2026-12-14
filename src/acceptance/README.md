@@ -66,6 +66,11 @@ python3 manage.py acceptance run --param run_name=sm1
   簿记双重避让，且多参数顺延互不重复（避免同容器双绑同端口）；冲突自动
   顺延改绑并回写运行态（`allocate_ports` + `_reresolve`）；compose up
   bind 仍冲突（孤儿端口分配等）时解析报错端口 +1 改绑、回收半成品重试；
+- 面板就绪等待（/healthz 轮询，上限 600s）同时监视核心容器
+  （postgres/redis/django/nginx）：任一核心容器处于退出态且持续超 15s
+  即快速失败并附容器日志尾部——栈被外部停止（人工 compose down/stop）
+  或核心服务崩溃时，继续轮询只会空耗整个窗口并留下无信息量的 0 阶段
+  报告；restart 策略的瞬时崩溃宽限内自动恢复，不误判；
 - 应用镜像固定为 run tag（`build_images` 先行构建，`image_build=always` 强制重建）；
 - 剔除 profile 门控的测试辅助服务（test-node/test-runner）；
 - S3 公共端点（`S3_PUBLIC_ENDPOINT`）按**实际分配端口**固定为
