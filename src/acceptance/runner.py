@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from src.acceptance.evidence import PhaseResult, RunContext
+from src.acceptance.evidence import ItemResult, PhaseResult, RunContext
 from src.acceptance.params import ResolvedParams
 
 #: op 阶段函数签名：返回执行说明文本；异常即阶段失败。
@@ -33,7 +33,15 @@ def _exec(cmd: list[str], cwd: str, env: dict[str, str],
 
 
 class PhaseError(RuntimeError):
-    """阶段执行失败。"""
+    """阶段执行失败。
+
+    ``items`` 携带对应浏览器阶段的用例级明细（耗时与卡点），
+    由报告逐条落盘。
+    """
+
+    def __init__(self, message: str, items: tuple[ItemResult, ...] = ()) -> None:
+        super().__init__(message)
+        self.items = items
 
 
 @dataclass(frozen=True)
@@ -108,6 +116,7 @@ class Runner:
             return PhaseResult(phase.id, phase.title, 'skipped',
                                f'环境缺参数：{", ".join(missing)}')
         started = time.monotonic()
+        items: tuple[ItemResult, ...] = ()
         try:
             if isinstance(phase, OpPhase):
                 detail = phase.fn(ctx, params)
@@ -117,13 +126,19 @@ class Runner:
                     ctx.log(f'[{phase.id}] 跳过（Playwright 配置未就位：{phase.config}）')
                     return PhaseResult(phase.id, phase.title, 'skipped',
                                        f'Playwright 配置未就位：{phase.config}')
-                detail = self._run_playwright(ctx, params, phase)
+                detail, items = self._run_playwright(ctx, params, phase)
                 if detail is None:
                     ctx.log(f'[{phase.id}] 跳过（无测试用例/规格未就位）')
                     return PhaseResult(phase.id, phase.title, 'skipped',
                                        '无测试用例（规格未就位）')
             return PhaseResult(phase.id, phase.title, 'passed', detail,
-                               round(time.monotonic() - started, 2))
+                               round(time.monotonic() - started, 2),
+                               items=items)
+        except PhaseError as exc:
+            ctx.log(f'[{phase.id}] 失败：{exc}')
+            return PhaseResult(phase.id, phase.title, 'failed', str(exc),
+                               round(time.monotonic() - started, 2),
+                               items=tuple(exc.items))
         except Exception as exc:  # noqa: BLE001 - 阶段失败隔离，继续后续阶段
             ctx.log(f'[{phase.id}] 失败：{exc}')
             return PhaseResult(phase.id, phase.title, 'failed', str(exc),
@@ -183,10 +198,11 @@ class Runner:
         return generated
 
     def _run_playwright(self, ctx: RunContext, params: ResolvedParams,
-                        phase: BrowserPhase) -> str | None:
+                        phase: BrowserPhase) -> tuple[str | None, tuple[ItemResult, ...]]:
         """生成配置并执行 Playwright，解析 JSON reporter 结果。
 
-        返回 None 表示本轮无任何用例（规格未就位），由调用方按跳过处理。
+        返回 ``(汇总, 用例明细)``；汇总为 None 表示本轮无任何用例
+        （规格未就位），由调用方按跳过处理。
         """
         ctx.write_params_files()
         generated = self._generate_config(ctx, params, phase)
@@ -209,14 +225,19 @@ class Runner:
         payload = json.loads(result_path.read_text(encoding='utf-8'))
         stats = self._summarize_results(payload)
         if stats['passed'] + stats['failed'] + stats['skipped'] == 0:
-            return None
+            return None, ()
+        items = self._test_items(payload)
         detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
                   f'{stats["skipped"]} 跳过')
         if stats['failed']:
             # 失败清单取 test 级 unexpected/flaky（result 级无该状态值）
             failed_specs = self._failed_specs(payload)[:10]
-            raise PhaseError(f'{detail}；失败：{"; ".join(failed_specs)}')
-        return detail
+            stuck_parts = [f'{item.name} → {item.stuck}' for item in items
+                           if item.status == 'failed' and item.stuck][:10]
+            stuck_text = f'；卡点：{" | ".join(stuck_parts)}' if stuck_parts else ''
+            raise PhaseError(f'{detail}；失败：{"; ".join(failed_specs)}{stuck_text}',
+                             items=items)
+        return detail, items
 
     @staticmethod
     def _iter_specs(payload: Mapping[str, Any]):
@@ -274,6 +295,63 @@ class Runner:
                 if test.get('status') in ('unexpected', 'flaky'):
                     out.append(f'{spec.get("file", "?")}:{name}')
         return out
+
+    @staticmethod
+    def _test_items(payload: Mapping[str, Any]) -> list[ItemResult]:
+        """浏览器阶段用例级明细（逐项耗时 + 失败卡点）。
+
+        用例名取 ``spec.title``（spec/test 级 ``fullTitle`` 恒 None）；
+        状态按 test 级映射（unexpected/flaky/interrupted 均计失败）；
+        耗时为 ``test.duration``（毫秒，含重试）；卡点取最后一个
+        failed/timedOut result 的 error（file:line + 消息摘要）。
+        """
+        items: list[ItemResult] = []
+        for spec in Runner._iter_specs(payload):
+            name = spec.get('fullTitle') or spec.get('title') or '?'
+            for test in spec.get('tests') or []:
+                if type(test) is not dict:
+                    continue
+                status = test.get('status')
+                if status in ('unexpected', 'flaky', 'interrupted'):
+                    mapped = 'failed'
+                elif status == 'skipped':
+                    mapped = 'skipped'
+                else:
+                    mapped = 'passed'
+                raw_duration = test.get('duration')
+                duration = (round(raw_duration / 1000.0, 1)
+                            if type(raw_duration) in (int, float) else 0.0)
+                items.append(ItemResult(
+                    name=name, status=mapped, duration_sec=duration,
+                    stuck=Runner._stuck_point(test) if mapped == 'failed' else ''))
+        return items
+
+    @staticmethod
+    def _stuck_point(test: Mapping[str, Any]) -> str:
+        """失败用例的卡点：最后一个 failed/timedOut result 的 error。
+
+        取 ``location``（file:line）+ ``message``（空白压缩、截 160 字符）；
+        error 缺位或为纯字符串时退化为消息摘要（真实 Playwright payload
+        的 failed/timedOut result 均带 error 对象）。
+        """
+        for result in reversed(test.get('results') or []):
+            if type(result) is not dict:
+                continue
+            if result.get('status') not in ('failed', 'timedOut'):
+                continue
+            error = result.get('error')
+            if type(error) is dict:
+                location = error.get('location')
+                if type(location) is dict:
+                    prefix = f'{location.get("file", "?")}:{location.get("line", "?")}'
+                else:
+                    prefix = ''
+                message = ' '.join(str(error.get('message') or '').split())[:160]
+                return f'{prefix} {message}'.strip()
+            if type(error) is str:
+                return ' '.join(error.split())[:160]
+            return ''
+        return ''
 
     # ── 套件 ────────────────────────────────────────────────────
 

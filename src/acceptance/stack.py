@@ -59,12 +59,18 @@ _PUBLISH_MAP: dict[str, list[tuple[str, int]]] = {
 #: 基础 compose 中需要剔除的服务（profile 门控的测试辅助服务；节点由 nodeops 外部接线）
 _EXCLUDED_SERVICES = ('test-node', 'test-runner')
 
-#: 面板就绪轮询（秒）；全新卷首启需跑完整迁移链+系统同步，实测可超 300s
+#: 面板就绪轮询（秒）；全新卷首启需跑完整迁移链+系统同步，宿主高负载
+#: （并发的栈起停/浏览器收尾）下实测可超 600s（真实事件：migration 进行
+#: 中窗口到期，daphne 在窗口外几分钟后才监听）
 _PANEL_POLL_INTERVAL = 3.0
-_PANEL_READY_TIMEOUT = 600.0
+_PANEL_READY_TIMEOUT = 900.0
 _COMPOSE_UP_TIMEOUT = 900.0
 _BUILD_TIMEOUT = 1800.0
 _INSTALL_TIMEOUT = 600.0
+
+#: 面板就绪等待的进度日志间隔（秒）：报告已等待时长、核心容器状态与
+#: django 日志末行（迁移进度），卡住时可直接定位卡在哪个容器/哪条迁移
+_PANEL_PROGRESS_INTERVAL = 30.0
 
 #: 面板就绪等待期间必须保活的核心容器：任一退出即面板永不就绪
 _CORE_SERVICES = ('postgres', 'redis', 'django', 'nginx')
@@ -647,6 +653,45 @@ def _container_log_excerpts(dead: Mapping[str, str]) -> str:
     return '；'.join(excerpts)
 
 
+def _stack_states(names: Mapping[str, str]) -> dict[str, str]:
+    """批量查询容器状态（单次 inspect），返回容器名 → 状态。
+
+    单条命令覆盖全部容器（避免每容器一次子进程）；docker 不可用时
+    返回空映射（进度行降级为仅状态未知，不阻断等待）。
+    """
+    try:
+        output = _run(['docker', 'inspect', '--format',
+                       '{{.Name}} {{.State.Status}}', *list(names.values())],
+                      None, 15.0, log_cmd=False)
+    except StackError:
+        return {}
+    states: dict[str, str] = {}
+    for line in output.splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2:
+            states[parts[0].lstrip('/')] = parts[1]
+    return states
+
+
+def _progress_report(ctx: RunContext, elapsed: float,
+                     names: Mapping[str, str]) -> None:
+    """面板就绪等待期间的一行进度：已等待时长 + 容器状态 + django 日志末行。"""
+    states = _stack_states(names)
+    state_text = ', '.join(f'{service}={states.get(container, "?")}'
+                           for service, container in names.items())
+    line = f'面板未就绪（已等待 {elapsed:.0f}s）：{state_text}'
+    django = names.get('django')
+    if django:
+        try:
+            last = _run(['docker', 'logs', '--tail', '1', django],
+                        None, 15.0, log_cmd=False).strip()
+        except StackError:
+            last = ''
+        if last:
+            line += f'；django 日志末行：{last[-200:]}'
+    ctx.log(line)
+
+
 def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
                       ports: Mapping[str, int]) -> None:
     """轮询面板 /healthz 直至就绪（超时抛 StackError）。
@@ -655,9 +700,12 @@ def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
     ``/api/`` 之下路径），直接发起 HTTP GET。
 
     等待期间同时监视核心容器：栈被外部停止（如人工 compose down）或核心
-    服务崩溃时容器恒处退出态，此时继续轮询只会空耗整个 600s 窗口并留下
+    服务崩溃时容器恒处退出态，此时继续轮询只会空耗整个 900s 窗口并留下
     无信息量的 0 阶段报告——核心容器退出态持续超宽限即快速失败，附容器
     日志尾部供直接定位。
+
+    另按固定间隔打进度行（已等待时长 + 容器状态 + django 日志末行），
+    高负载首启的长迁移不再是一段静默等待，卡点可直接读出。
     """
     import urllib.request
 
@@ -667,8 +715,10 @@ def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
     work_dir = Path(str(params.get('work_dir', 'work')))
     core_names = _core_container_names(work_dir)
     dead_since: dict[str, float] = {}
-    deadline = time.monotonic() + _PANEL_READY_TIMEOUT
+    started = time.monotonic()
+    deadline = started + _PANEL_READY_TIMEOUT
     last_error = ''
+    progress_at = started
     while time.monotonic() < deadline:
         if core_names:
             dead = _dead_core_containers(core_names)
@@ -701,6 +751,10 @@ def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
             return
         except Exception as exc:  # noqa: BLE001 - 探针失败一律重试至超时
             last_error = str(exc)
+            now = time.monotonic()
+            if core_names and now - progress_at >= _PANEL_PROGRESS_INTERVAL:
+                progress_at = now
+                _progress_report(ctx, now - started, core_names)
             time.sleep(_PANEL_POLL_INTERVAL)
     raise StackError(f'面板在 {_PANEL_READY_TIMEOUT:.0f}s 内未就绪（{base}）：{last_error}')
 

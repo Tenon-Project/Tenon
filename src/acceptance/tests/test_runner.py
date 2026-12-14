@@ -198,3 +198,131 @@ def test_run_playwright_real_failure_raises(
     msg = str(exc_info.value)
     assert '1 通过 / 1 失败' in msg
     assert 'b.spec.ts:失败-0' in msg
+
+
+def test_test_items_maps_status_and_duration() -> None:
+    """用例级明细：test 级状态映射 + 耗时（ms→秒）+ 卡点（file:line + 摘要）。"""
+    error: dict[str, Any] = {
+        'message': ('expect(locator).toBeVisible()\n'
+                    'Timeout 30000ms exceeded.\n'
+                    '    at step (b.spec.ts:12:9)'),
+        'location': {'file': 'b.spec.ts', 'line': 12},
+    }
+    failed_test: dict[str, Any] = {
+        'status': 'unexpected', 'duration': 60000,
+        'results': [{'status': 'failed', 'error': error}],
+    }
+    payload: dict[str, Any] = {
+        'stats': {'expected': 1, 'unexpected': 1, 'skipped': 1, 'flaky': 0},
+        'suites': [{'specs': [
+            {'title': '通过-例', 'file': 'a.spec.ts', 'tests': [
+                {'status': 'expected', 'duration': 1234,
+                 'results': [{'status': 'passed'}]}]},
+            {'title': '失败-例', 'file': 'b.spec.ts', 'tests': [failed_test]},
+            {'title': '跳过-例', 'file': 'c.spec.ts', 'tests': [
+                {'status': 'skipped',
+                 'results': [{'status': 'skipped'}]}]},
+        ]}],
+    }
+    items = Runner._test_items(payload)
+    assert [(item.name, item.status, item.duration_sec) for item in items] == [
+        ('通过-例', 'passed', 1.2),
+        ('失败-例', 'failed', 60.0),
+        ('跳过-例', 'skipped', 0.0),
+    ]
+    stuck = items[1].stuck
+    assert stuck.startswith('b.spec.ts:12')
+    assert 'Timeout 30000ms exceeded' in stuck
+    # 消息摘要须空白压缩（报告表格内不得保留换行）
+    assert '\n' not in stuck
+    # 通过/跳过用例无卡点
+    assert items[0].stuck == '' and items[2].stuck == ''
+
+
+def test_stuck_point_string_error_and_absent() -> None:
+    """error 为纯字符串时退化为消息摘要；error 缺位时卡点为空（不臆造）。"""
+    assert Runner._stuck_point({'results': [
+        {'status': 'failed', 'error': 'Test timeout of 120000ms exceeded'}
+    ]}) == 'Test timeout of 120000ms exceeded'
+    assert Runner._stuck_point({'results': [{'status': 'timedOut'}]}) == ''
+    # 多 result（重试场景）：取最后一个 failed/timedOut 的 error
+    assert Runner._stuck_point({'results': [
+        {'status': 'failed', 'error': 'first'},
+        {'status': 'passed'},
+        {'status': 'failed', 'error': 'second'},
+    ]}) == 'second'
+
+
+def test_run_phase_browser_carries_items(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """浏览器阶段：逐项耗时/卡点落到 PhaseResult.items（报告数据源），
+    失败消息携带卡点段。"""
+    import src.acceptance.runner as runner_mod
+
+    ctx = _ctx(tmp_path, _params())
+    phase = BrowserPhase('auth', '登录', _ACCEPTANCE_CONFIG)
+    error: dict[str, Any] = {
+        'message': 'Timeout 120000ms exceeded.',
+        'location': {'file': 'b.spec.ts', 'line': 40},
+    }
+    failed_test: dict[str, Any] = {
+        'status': 'unexpected', 'duration': 30000,
+        'results': [{'status': 'timedOut', 'error': error}],
+    }
+    payload: dict[str, Any] = {
+        'stats': {'expected': 1, 'unexpected': 1, 'skipped': 0, 'flaky': 0},
+        'suites': [{'specs': [
+            {'title': '通过-例', 'file': 'a.spec.ts', 'tests': [
+                {'status': 'expected', 'duration': 1500,
+                 'results': [{'status': 'passed'}]}]},
+            {'title': '失败-例', 'file': 'b.spec.ts', 'tests': [failed_test]},
+        ]}],
+    }
+
+    def fake_exec(cmd: list[str], cwd: str, env: dict[str, str],
+                  timeout: float) -> subprocess.CompletedProcess[str]:
+        out = ctx.playwright_dir / f'results-{phase.id}.json'
+        out.write_text(json.dumps(payload), encoding='utf-8')
+        return subprocess.CompletedProcess(cmd, 1, stdout='1 failed',
+                                           stderr='')
+
+    monkeypatch.setattr(runner_mod, '_exec', fake_exec)
+    result = Runner(_REPO_ROOT).run_phase(ctx, _params(), phase)
+    assert result.status == 'failed'
+    by_name = {item.name: item for item in result.items}
+    assert by_name['通过-例'].status == 'passed'
+    assert by_name['通过-例'].duration_sec == 1.5
+    assert by_name['失败-例'].status == 'failed'
+    assert by_name['失败-例'].stuck == 'b.spec.ts:40 Timeout 120000ms exceeded.'
+    # 失败消息（阶段 detail）携带卡点段
+    assert '卡点：失败-例 → b.spec.ts:40' in result.detail
+
+
+def test_run_playwright_success_tuple_return(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """成功路径：返回 (汇总, 用例明细) 元组，全绿不抛异常。"""
+    import src.acceptance.runner as runner_mod
+
+    ctx = _ctx(tmp_path, _params())
+    phase = BrowserPhase('auth', '登录', _ACCEPTANCE_CONFIG)
+    payload: dict[str, Any] = {
+        'stats': {'expected': 1, 'unexpected': 0, 'skipped': 0, 'flaky': 0},
+        'suites': [{'specs': [
+            {'title': '通过-例', 'file': 'a.spec.ts', 'tests': [
+                {'status': 'expected', 'duration': 2000,
+                 'results': [{'status': 'passed'}]}]}]}],
+    }
+
+    def fake_exec(cmd: list[str], cwd: str, env: dict[str, str],
+                  timeout: float) -> subprocess.CompletedProcess[str]:
+        out = ctx.playwright_dir / f'results-{phase.id}.json'
+        out.write_text(json.dumps(payload), encoding='utf-8')
+        return subprocess.CompletedProcess(cmd, 0, stdout='1 passed',
+                                           stderr='')
+
+    monkeypatch.setattr(runner_mod, '_exec', fake_exec)
+    detail, items = Runner(_REPO_ROOT)._run_playwright(ctx, _params(), phase)
+    assert detail == '1 通过 / 0 失败 / 0 跳过'
+    assert len(items) == 1
+    assert items[0].name == '通过-例' and items[0].duration_sec == 2.0
+    assert items[0].stuck == ''

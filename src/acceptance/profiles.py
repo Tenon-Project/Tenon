@@ -314,7 +314,9 @@ def build_default_registry() -> ParamRegistry:
             '训练实验 UUID（提交页契约验收用；缺失时该阶段 SKIP）', group='assets')
 
     # ── 浏览器 ───────────────────────────────────────────────────
-    reg.add('browser_headless', k.BOOL, '浏览器是否无头运行', default=False, group='browser')
+    reg.add('browser_headless', k.BOOL,
+            '浏览器是否无头运行（默认无头；需人工旁观/调试时 '
+            '--param browser_headless=false）', default=True, group='browser')
     reg.add('browser_viewport', k.STR, '浏览器视口（宽x高）', default='1600x1200', group='browser')
     reg.add('browser_timeout_ms', k.INT, '浏览器默认超时（毫秒）', default=30000, group='browser')
 

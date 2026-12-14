@@ -66,11 +66,15 @@ python3 manage.py acceptance run --param run_name=sm1
   簿记双重避让，且多参数顺延互不重复（避免同容器双绑同端口）；冲突自动
   顺延改绑并回写运行态（`allocate_ports` + `_reresolve`）；compose up
   bind 仍冲突（孤儿端口分配等）时解析报错端口 +1 改绑、回收半成品重试；
-- 面板就绪等待（/healthz 轮询，上限 600s）同时监视核心容器
+- 面板就绪等待（/healthz 轮询，上限 900s——高负载首启的完整迁移链实测
+  可超 600s）同时监视核心容器
   （postgres/redis/django/nginx）：任一核心容器处于退出态且持续超 15s
   即快速失败并附容器日志尾部——栈被外部停止（人工 compose down/stop）
   或核心服务崩溃时，继续轮询只会空耗整个窗口并留下无信息量的 0 阶段
   报告；restart 策略的瞬时崩溃宽限内自动恢复，不误判；
+- 就绪等待期间每 30s 打一行进度：已等待时长 + 核心容器状态 + django
+  日志末行（迁移进度）——长迁移不再是一段静默等待，卡住时可直接读出
+  卡在哪个容器/哪条迁移；
 - 应用镜像固定为 run tag（`build_images` 先行构建，`image_build=always` 强制重建）；
 - 剔除 profile 门控的测试辅助服务（test-node/test-runner）；
 - S3 公共端点（`S3_PUBLIC_ENDPOINT`）按**实际分配端口**固定为
@@ -140,6 +144,11 @@ python3 -m src.acceptance run --steps auth,nodes    # 只跑指定阶段
   （宿主 120s / training 300s）；`browser_timeout_ms` 是**动作超时**
   （`use.actionTimeout`），`expect` 上限 `min(5000, actionTimeout)`。
   曾把顶层 timeout 覆盖为 30s，两轮真实 E2E 共 15 例长等待用例被强杀。
+- 默认无头浏览器运行（`browser_headless` 默认 true）；需人工旁观或调试
+  时用 `--param browser_headless=false`。
+- 报告含逐项用例明细（`report.md` 的「用例明细（耗时与卡点）」表、
+  `report.json` 的 `phases[].items`）：每条用例的耗时（含重试）+ 失败/
+  超时卡点（spec 文件:行 + 错误摘要）；阶段失败消息同样携带卡点段。
 - spec 禁止硬编码端口/凭据/地址：一律经 `support/params.ts` 读取
   `ACCEPTANCE_PARAMS_FILE`（运行器注入）。
 

@@ -105,6 +105,16 @@ class ResourceLedger:
 
 
 @dataclass
+class ItemResult:
+    """浏览器阶段内单条用例的执行结果（耗时与卡点汇报用）。"""
+
+    name: str
+    status: str  # passed / failed / skipped
+    duration_sec: float = 0.0
+    stuck: str = ''  # 失败/超时时的卡点（file:line + 错误摘要）
+
+
+@dataclass
 class PhaseResult:
     """单个阶段执行结果。"""
 
@@ -114,6 +124,7 @@ class PhaseResult:
     detail: str = ''
     duration_sec: float = 0.0
     evidence: tuple[str, ...] = ()
+    items: tuple[ItemResult, ...] = ()
 
 
 class RunContext:
@@ -180,7 +191,12 @@ class RunContext:
             'summary': {'total': total, 'passed': passed, 'failed': failed, 'skipped': skipped},
             'phases': [
                 {'id': p.phase_id, 'title': p.title, 'status': p.status, 'detail': p.detail,
-                 'duration_sec': round(p.duration_sec, 2), 'evidence': list(p.evidence)}
+                 'duration_sec': round(p.duration_sec, 2), 'evidence': list(p.evidence),
+                 'items': [
+                     {'name': item.name, 'status': item.status,
+                      'duration_sec': round(item.duration_sec, 2), 'stuck': item.stuck}
+                     for item in p.items
+                 ]}
                 for p in phases
             ],
             'ledger': [entry.to_dict() for entry in self.ledger.entries()],
@@ -214,6 +230,20 @@ class RunContext:
             mark = {'passed': 'PASS', 'failed': 'FAIL', 'error': 'ERROR', 'skipped': 'SKIP'}
             lines.append(f'| {phase["title"]} | {mark.get(phase["status"], phase["status"])} '
                          f'| {phase["detail"]} | {phase["duration_sec"]} |')
+        # 浏览器阶段用例级明细：逐项耗时 + 失败卡点（file:line + 错误摘要）
+        item_rows = [(phase, item) for phase in payload['phases']
+                     for item in phase.get('items', [])]
+        if item_rows:
+            lines.append('')
+            lines.append('## 用例明细（耗时与卡点）')
+            lines.append('')
+            lines.append('| 阶段 | 用例 | 结果 | 耗时(s) | 卡点 |')
+            lines.append('|---|---|---|---|---|')
+            item_mark = {'passed': 'PASS', 'failed': 'FAIL', 'skipped': 'SKIP'}
+            for phase, item in item_rows:
+                lines.append(f'| {phase["title"]} | {item["name"]} '
+                             f'| {item_mark.get(item["status"], item["status"])} '
+                             f'| {item["duration_sec"]} | {item.get("stuck") or "—"} |')
         active = [entry for entry in payload['ledger'] if entry['status'] == 'active']
         lines.append('')
         if active:

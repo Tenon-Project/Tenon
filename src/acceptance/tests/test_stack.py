@@ -413,6 +413,78 @@ def test_core_container_names_parses_compose(tmp_path: Path) -> None:
     assert stack._core_container_names(tmp_path / 'missing') == {}
 
 
+def test_wait_panel_ready_reports_progress(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """就绪等待每 30s 打进度行：已等待时长 + 核心容器状态 + django 日志
+    末行（迁移进度）——高负载首启的长迁移不得是静默等待。"""
+    import types
+    import urllib.request
+    from src.acceptance import stack
+    from src.acceptance.stack import StackError
+
+    _write_ready_compose(tmp_path)
+    params = resolve_all(cli_params={'run_name': 'tst1',
+                                     'work_dir': str(tmp_path)}, env={})
+
+    class _Clock:
+        def __init__(self) -> None:
+            self.now = 0.0
+
+        def monotonic(self) -> float:
+            self.now += 10.0
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(stack.time, 'monotonic', clock.monotonic)
+    monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
+    monkeypatch.setattr(stack, '_PANEL_READY_TIMEOUT', 50.0)
+
+    batch_inspects = {'n': 0}
+
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        if cmd[1] == 'logs':
+            return 'Applying user_manager.0003_add_xxx... OK'
+        if cmd[1] == 'inspect':
+            # 批量状态（进度行）：单次 inspect 覆盖全部容器
+            if cmd[3].startswith('{{.Name}}'):
+                batch_inspects['n'] += 1
+                return '\n'.join(f'/{c} running' for c in cmd[4:])
+            # 单容器状态（死亡监视）
+            return 'running'
+        raise AssertionError(f'未预期的命令：{cmd}')
+
+    monkeypatch.setattr(stack, '_run', fake_run)
+
+    def fake_urlopen(url: str, timeout: float | None = None) -> object:
+        raise OSError('HTTP Error 502: Bad Gateway')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    logs: list[str] = []
+    with pytest.raises(StackError, match='在 50s 内未就绪'):
+        stack._wait_panel_ready(
+            types.SimpleNamespace(log=lambda m: logs.append(str(m))),
+            params, {'port_nginx': 28080})
+    progress = [line for line in logs if line.startswith('面板未就绪')]
+    assert len(progress) == 2, logs
+    assert '已等待 30s' in progress[0]
+    assert 'postgres=running' in progress[0] and 'django=running' in progress[0]
+    assert 'user_manager.0003_add_xxx' in progress[0]
+    assert '已等待 60s' in progress[1]
+    # 批量状态查询只由进度行触发（每行单次 inspect，不逐容器起子进程）
+    assert batch_inspects['n'] == 2
+
+
+def test_panel_ready_window_budget() -> None:
+    """就绪窗口须覆盖高负载首启的完整迁移链（实测迁移可超 600s——
+    窗口到期时 daphne 尚未监听、窗口外几分钟才转 200）；进度行间隔
+    不得长到「卡住时长时间无输出」。"""
+    from src.acceptance import stack
+
+    assert stack._PANEL_READY_TIMEOUT >= 900.0
+    assert 0 < stack._PANEL_PROGRESS_INTERVAL <= 60.0
+
+
 def test_docker_published_ports_parses(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """docker ps 的 Ports 列解析为宿主端口集合（孤儿簿记优先于 socket 探测）。"""
