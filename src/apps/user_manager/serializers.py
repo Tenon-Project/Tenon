@@ -69,14 +69,10 @@ class UserUpdateSerializer(serializers.Serializer):
 
 class UserDeleteSerializer(serializers.Serializer):
     id = serializers.IntegerField(required=False, help_text="待删除用户 ID")
-    code = serializers.CharField(required=False, allow_blank=False, help_text="删除用户二次验证凭证")
-
-    def validate(self, attrs):
-        request = self.context.get("request")
-        query_code = request.query_params.get("code") if request is not None else None
-        if not attrs.get("code") and query_code is None:
-            raise serializers.ValidationError("参数不完整")
-        return attrs
+    # 二次验证凭证可选：是否必须实核由 verify_two_factor 按操作者绑定态裁决
+    # （未绑定免验、已绑定必须有效码），与节点删除/集群删除/改密同一口径。
+    # 此处不得无条件要求 code——空码/缺码的 UI 删除请求会被 400 拦死。
+    code = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="删除用户二次验证凭证（操作者已绑定二次验证时必填）")
 
 
 class CurrentUserUpdateDataSerializer(serializers.Serializer):

@@ -364,12 +364,15 @@ def delUser(req: HttpRequest, user_id=None):
             userId = req_json.get("id")
         if code is None:
             code = req_json.get("code")
-    if not userId or code is None:
+    if not userId:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
     try:
         userId = int(userId)
     except (TypeError, ValueError):
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
+    # 二次验证按系统统一非严格 step-up 口径：未绑定操作者免验、已绑定必须
+    # 有效码（空码/缺码在 verify_two_factor 内判失败）。此处不得强制 code
+    # 非空，否则未绑定 2FA 的操作者（含首装 admin）无法删除任何用户。
     if not verify_otp_for_request(req, code):
         return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
     operator_id = get_user_id_from_request(req)

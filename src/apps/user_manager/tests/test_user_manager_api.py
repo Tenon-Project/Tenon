@@ -462,16 +462,61 @@ class UserDeleteTests(BaseTestCase):
         self.assertEqual(data['status'], 0)
         self.assertIn('不存在', self._get_message_text(data))
 
-    def test_delete_user_missing_otp(self):
+    def test_delete_user_unbound_operator_omits_code_succeeds(self):
+        """回归：未绑定二次验证的操作者可不提交凭证删除。
+
+        旧契约在 serializer + view 两层无条件要求 code，与
+        verify_two_factor「未绑定免验」语义（与节点删除/集群删除/改密
+        同一口径）矛盾，UI 删除请求恒 400，任何用户都删不掉（真实验收
+        失败根因）。
+        """
+        from src.apps.user_manager.models import User
         self.auth_client()
         user = self.create_user('no_otp', email='no_otp@test.com')
-        resp = self.client.delete(f'/api/users/{user.id}', {
-            'id': user.id,
-        }, format='json')
-        self.assertEqual(resp.status_code, 400)
+        with patch('src.apps.auth.services.two_factor.get_two_factor_state',
+                   return_value={'bound': False, 'methods': []}), \
+                patch('src.apps.auth.services.two_factor._force_required', return_value=False):
+            resp = self.client.delete(f'/api/users/{user.id}', {
+                'id': user.id,
+            }, format='json')
+        self.assertEqual(resp.status_code, 200)
         data = resp.json()
-        self.assertEqual(data['status'], -1)
-        self.assertIn('参数不完整', self._get_message_text(data))
+        self.assertEqual(data['status'], 1)
+        self.assertEqual(self._get_message_text(data), '用户已删除')
+        self.assertFalse(User.objects.filter(id=user.id).exists())
+
+    def test_delete_user_ui_empty_code_unbound_succeeds(self):
+        """前端删除按钮的真实请求形态是 body 空串 code（{"code": ""}），
+        serializer 不得以 allow_blank=False 拒掉（原 400 的直接来源）。"""
+        from src.apps.user_manager.models import User
+        self.auth_client()
+        user = self.create_user('ui_empty_code', email='ui_empty_code@test.com')
+        with patch('src.apps.auth.services.two_factor.get_two_factor_state',
+                   return_value={'bound': False, 'methods': []}), \
+                patch('src.apps.auth.services.two_factor._force_required', return_value=False):
+            resp = self.client.delete(f'/api/users/{user.id}', {
+                'code': '',
+            }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data['status'], 1)
+        self.assertFalse(User.objects.filter(id=user.id).exists())
+
+    def test_delete_user_bound_operator_without_code_rejected(self):
+        """已绑定二次验证的操作者无码不得免验（step-up 口径不放松）。"""
+        from src.apps.user_manager.models import User
+        self.auth_client()
+        user = self.create_user('bound_del', email='bound_del@test.com')
+        with patch('src.apps.auth.services.two_factor.get_two_factor_state',
+                   return_value={'bound': True, 'methods': ['totp']}):
+            resp = self.client.delete(f'/api/users/{user.id}', {
+                'code': '',
+            }, format='json')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data['status'], 0)
+        self.assertIn('验证失败', self._get_message_text(data))
+        self.assertTrue(User.objects.filter(id=user.id).exists())
 
     @patch('src.apps.user_manager.api.user_manager.verify_otp_for_request', return_value=True)
     def test_delete_user_requires_auth(self, mock_verify):
