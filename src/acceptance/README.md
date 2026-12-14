@@ -154,9 +154,11 @@ S3 读——产品降级检测是**读写驱动**的（S3 操作连接失败 →
   曾把顶层 timeout 覆盖为 30s，两轮真实 E2E 共 15 例长等待用例被强杀。
 - 默认无头浏览器运行（`browser_headless` 默认 true）；需人工旁观或调试
   时用 `--param browser_headless=false`。
-- 报告含逐项用例明细（`report.md` 的「用例明细（耗时与卡点）」表、
-  `report.json` 的 `phases[].items`）：每条用例的耗时（含重试）+ 失败/
-  超时卡点（spec 文件:行 + 错误摘要）；阶段失败消息同样携带卡点段。
+- 报告含逐项用例明细（`report.md` 的「用例明细（耗时、页面加载与卡点）」表、
+  `report.json` 的 `phases[].items`）：每条用例的耗时（`results[].duration`
+  之和，含重试）+ 页面加载耗时（逐导航明细，`support/pageTiming` 自动采集
+  落 `page-timing-<阶段>.jsonl`，报告展示 Σ 总时长与最慢 3 次导航）+
+  失败/超时卡点（spec 文件:行 + 错误摘要）；阶段失败消息同样携带卡点段。
 - spec 禁止硬编码端口/凭据/地址：一律经 `support/params.ts` 读取
   `ACCEPTANCE_PARAMS_FILE`（运行器注入）。
 
