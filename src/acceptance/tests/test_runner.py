@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from src.acceptance.evidence import RunContext
+from src.acceptance.evidence import PageLoad, RunContext
 from src.acceptance.params import ResolvedParams
 from src.acceptance.profiles import build_default_registry
 from src.acceptance.runner import BrowserPhase, OpPhase, PhaseError, Runner, _viewport_size
@@ -201,7 +201,11 @@ def test_run_playwright_real_failure_raises(
 
 
 def test_test_items_maps_status_and_duration() -> None:
-    """用例级明细：test 级状态映射 + 耗时（ms→秒）+ 卡点（file:line + 摘要）。"""
+    """用例级明细：test 级状态映射 + 耗时（results[].duration 之和 ms→秒）+ 卡点。
+
+    真实 Playwright JSON 中 spec/test 级 ``duration`` 恒为 None，
+    只有 result 级有值；重试时多 result 的耗时需要累加。
+    """
     error: dict[str, Any] = {
         'message': ('expect(locator).toBeVisible()\n'
                     'Timeout 30000ms exceeded.\n'
@@ -209,25 +213,28 @@ def test_test_items_maps_status_and_duration() -> None:
         'location': {'file': 'b.spec.ts', 'line': 12},
     }
     failed_test: dict[str, Any] = {
-        'status': 'unexpected', 'duration': 60000,
-        'results': [{'status': 'failed', 'error': error}],
+        'status': 'unexpected', 'duration': None,
+        'results': [
+            {'status': 'failed', 'duration': 50000, 'error': error},
+            {'status': 'failed', 'duration': 50000, 'error': error},
+        ],
     }
     payload: dict[str, Any] = {
         'stats': {'expected': 1, 'unexpected': 1, 'skipped': 1, 'flaky': 0},
         'suites': [{'specs': [
-            {'title': '通过-例', 'file': 'a.spec.ts', 'tests': [
-                {'status': 'expected', 'duration': 1234,
-                 'results': [{'status': 'passed'}]}]},
+            {'title': '通过-例', 'file': 'a.spec.ts', 'duration': None, 'tests': [
+                {'status': 'expected', 'duration': None,
+                 'results': [{'status': 'passed', 'duration': 1234}]}]},
             {'title': '失败-例', 'file': 'b.spec.ts', 'tests': [failed_test]},
             {'title': '跳过-例', 'file': 'c.spec.ts', 'tests': [
-                {'status': 'skipped',
-                 'results': [{'status': 'skipped'}]}]},
+                {'status': 'skipped', 'duration': None,
+                 'results': [{'status': 'skipped', 'duration': None}]}]},
         ]}],
     }
     items = Runner._test_items(payload)
     assert [(item.name, item.status, item.duration_sec) for item in items] == [
         ('通过-例', 'passed', 1.2),
-        ('失败-例', 'failed', 60.0),
+        ('失败-例', 'failed', 100.0),
         ('跳过-例', 'skipped', 0.0),
     ]
     stuck = items[1].stuck
@@ -237,6 +244,55 @@ def test_test_items_maps_status_and_duration() -> None:
     assert '\n' not in stuck
     # 通过/跳过用例无卡点
     assert items[0].stuck == '' and items[2].stuck == ''
+    # 无页面加载采集时明细不带 page_loads
+    assert all(item.page_loads == () for item in items)
+
+
+def test_test_items_merges_page_timing() -> None:
+    """页面加载明细按用例标题对位；不匹配的标题不得静默报错。"""
+    payload: dict[str, Any] = {'suites': [{'specs': [
+        {'title': '用例A', 'tests': [
+            {'status': 'expected',
+             'results': [{'status': 'passed', 'duration': 100}]}]},
+        {'title': '用例B', 'tests': [
+            {'status': 'expected',
+             'results': [{'status': 'passed', 'duration': 200}]}]},
+    ]}]}
+    timing = {
+        '用例A': (
+            PageLoad(url='http://panel/users', wait_until='load', ms=812),
+            PageLoad(url='http://panel/groups', wait_until='domcontentloaded', ms=233),
+        ),
+        # 用例C 在本 payload 中不存在：不匹配项不得导致异常
+        '用例C': (PageLoad(url='http://panel/other', wait_until='load', ms=10),),
+    }
+    items = Runner._test_items(payload, timing)
+    assert [item.page_loads for item in items] == [timing['用例A'], ()]
+
+
+def test_read_page_timing_groups_and_skips_bad_lines(tmp_path: Path) -> None:
+    """JSONL 按标题归组；缺文件/空行/坏行/缺标题均安全跳过。"""
+    path = tmp_path / 'page-timing-users.jsonl'
+    path.write_text(
+        '\n'
+        + json.dumps({'title': '用例A', 'url': 'http://p/u', 'wait_until': 'load',
+                      'ms': 1200, 'at': '2026-12-14T22:00:00Z'}) + '\n'
+        + json.dumps({'title': '用例A', 'url': 'http://p/v', 'wait_until': 'load',
+                      'ms': 300, 'at': '2026-12-14T22:00:05Z'}) + '\n'
+        + 'not-json\n'
+        + json.dumps({'url': 'http://p/no-title', 'ms': 5}) + '\n'
+        + json.dumps({'title': '用例B', 'url': 'http://p/w', 'ms': 'bad'}) + '\n',
+        encoding='utf-8')
+    grouped = Runner._read_page_timing(path)
+    assert grouped['用例A'] == (
+        PageLoad(url='http://p/u', wait_until='load', ms=1200,
+                 at='2026-12-14T22:00:00Z'),
+        PageLoad(url='http://p/v', wait_until='load', ms=300,
+                 at='2026-12-14T22:00:05Z'))
+    # ms 非法时退化为 0（不丢整条记录）
+    assert grouped['用例B'] == (PageLoad(url='http://p/w', wait_until='load',
+                                         ms=0, at=''),)
+    assert Runner._read_page_timing(tmp_path / 'missing.jsonl') == {}
 
 
 def test_stuck_point_string_error_and_absent() -> None:
@@ -266,15 +322,15 @@ def test_run_phase_browser_carries_items(
         'location': {'file': 'b.spec.ts', 'line': 40},
     }
     failed_test: dict[str, Any] = {
-        'status': 'unexpected', 'duration': 30000,
-        'results': [{'status': 'timedOut', 'error': error}],
+        'status': 'unexpected', 'duration': None,
+        'results': [{'status': 'timedOut', 'duration': 30000, 'error': error}],
     }
     payload: dict[str, Any] = {
         'stats': {'expected': 1, 'unexpected': 1, 'skipped': 0, 'flaky': 0},
         'suites': [{'specs': [
             {'title': '通过-例', 'file': 'a.spec.ts', 'tests': [
-                {'status': 'expected', 'duration': 1500,
-                 'results': [{'status': 'passed'}]}]},
+                {'status': 'expected', 'duration': None,
+                 'results': [{'status': 'passed', 'duration': 1500}]}]},
             {'title': '失败-例', 'file': 'b.spec.ts', 'tests': [failed_test]},
         ]}],
     }
@@ -300,7 +356,8 @@ def test_run_phase_browser_carries_items(
 
 def test_run_playwright_success_tuple_return(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """成功路径：返回 (汇总, 用例明细) 元组，全绿不抛异常。"""
+    """成功路径：返回 (汇总, 用例明细) 元组，全绿不抛异常；
+    页面加载 env 注入 + JSONL 采集文件合并进 item.page_loads。"""
     import src.acceptance.runner as runner_mod
 
     ctx = _ctx(tmp_path, _params())
@@ -309,20 +366,33 @@ def test_run_playwright_success_tuple_return(
         'stats': {'expected': 1, 'unexpected': 0, 'skipped': 0, 'flaky': 0},
         'suites': [{'specs': [
             {'title': '通过-例', 'file': 'a.spec.ts', 'tests': [
-                {'status': 'expected', 'duration': 2000,
-                 'results': [{'status': 'passed'}]}]}]}],
+                {'status': 'expected', 'duration': None,
+                 'results': [{'status': 'passed', 'duration': 2000}]}]}]}],
     }
+    captured_env: dict[str, str] = {}
 
     def fake_exec(cmd: list[str], cwd: str, env: dict[str, str],
                   timeout: float) -> subprocess.CompletedProcess[str]:
+        captured_env.update(env)
         out = ctx.playwright_dir / f'results-{phase.id}.json'
         out.write_text(json.dumps(payload), encoding='utf-8')
         return subprocess.CompletedProcess(cmd, 0, stdout='1 passed',
                                            stderr='')
 
     monkeypatch.setattr(runner_mod, '_exec', fake_exec)
+    # spec 侧 pageTiming fixture 会按 runner 注入的 env 路径写 JSONL
+    timing_path = ctx.report_dir / 'page-timing-auth.jsonl'
+    timing_path.write_text(
+        json.dumps({'title': '通过-例', 'url': 'http://p/login',
+                    'wait_until': 'load', 'ms': 812,
+                    'at': '2026-12-14T22:00:00Z'}) + '\n', encoding='utf-8')
     detail, items = Runner(_REPO_ROOT)._run_playwright(ctx, _params(), phase)
     assert detail == '1 通过 / 0 失败 / 0 跳过'
     assert len(items) == 1
     assert items[0].name == '通过-例' and items[0].duration_sec == 2.0
     assert items[0].stuck == ''
+    # 页面加载耗时 env 注入且采集明细合并到对位用例
+    assert captured_env['ACCEPTANCE_PAGE_TIMING_FILE'] == str(timing_path)
+    assert items[0].page_loads == (
+        PageLoad(url='http://p/login', wait_until='load', ms=812,
+                 at='2026-12-14T22:00:00Z'),)

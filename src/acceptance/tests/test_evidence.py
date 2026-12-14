@@ -11,9 +11,11 @@ import pytest
 
 from src.acceptance.evidence import (
     LedgerEntry,
+    PageLoad,
     ResourceLedger,
     RunContext,
     _BROWSER_PARAM_KEYS,
+    _page_loads_cell,
 )
 from src.acceptance.params import ResolvedParams
 from src.acceptance.profiles import build_default_registry
@@ -112,6 +114,55 @@ def test_write_report_markdown_and_json(tmp_path: Path) -> None:
     assert payload['summary'] == {'total': 3, 'passed': 1, 'failed': 1, 'skipped': 1}
     assert payload['phases'][1]['status'] == 'failed'
     assert payload['ledger'][0]['name'] == 'uuid-1'
+
+
+def test_page_loads_cell_rendering() -> None:
+    """页面加载单元格：空态 / 慢者在前 / 超 3 条折叠 / URL 截断。"""
+    assert _page_loads_cell([]) == '—'
+    one = _page_loads_cell([
+        {'url': 'http://panel/users', 'ms': 812},
+        {'url': 'http://panel/guard', 'ms': 2330},
+    ])
+    assert one.startswith('Σ3.1s：')
+    assert '2.3s http://panel/guard' in one
+    assert one.index('2.3s') < one.index('0.8s')  # 慢者在前
+    long_url = 'http://panel/' + 'x' * 80
+    assert long_url[:48] in _page_loads_cell([{'url': long_url, 'ms': 1}])
+    four = _page_loads_cell([
+        {'url': f'http://p/{i}', 'ms': 1000 * (i + 1)} for i in range(4)])
+    assert '+1' in four
+    assert 'http://p/0' not in four  # 最慢 3 条之外的不展示
+
+
+def test_write_report_items_with_page_loads(tmp_path: Path) -> None:
+    """用例明细表带「页面加载」列，JSON 落 page_loads 明细。"""
+    from src.acceptance.evidence import ItemResult, PhaseResult
+
+    ctx = RunContext(tmp_path / 'work', tmp_path / 'report',
+                     _params(), build_default_registry())
+    phases = [PhaseResult(
+        'users', '用户', 'passed', '2 通过', 3.0,
+        items=(
+            ItemResult(name='列表渲染', status='passed', duration_sec=1.2,
+                       page_loads=(
+                           PageLoad(url='http://panel/users', wait_until='load',
+                                    ms=812, at='2026-12-14T22:00:00Z'),
+                       )),
+            ItemResult(name='删除闭环', status='failed', duration_sec=2.0,
+                       stuck='users.spec.ts:99 超时', page_loads=()),
+        ))]
+    md_path = ctx.write_report(phases, '2026-12-14 00:00:00+0800')
+    text = md_path.read_text(encoding='utf-8')
+    assert '| 阶段 | 用例 | 结果 | 耗时(s) | 页面加载 | 卡点 |' in text
+    assert '0.8s http://panel/users' in text
+    assert 'users.spec.ts:99 超时' in text
+
+    payload = json.loads((tmp_path / 'report' / 'report.json').read_text(encoding='utf-8'))
+    items = payload['phases'][0]['items']
+    assert items[0]['page_loads'] == [
+        {'url': 'http://panel/users', 'wait_until': 'load', 'ms': 812,
+         'at': '2026-12-14T22:00:00Z'}]
+    assert items[1]['page_loads'] == []
 
 
 def test_log_appends_console(tmp_path: Path) -> None:

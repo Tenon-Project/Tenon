@@ -104,6 +104,16 @@ class ResourceLedger:
         os.chmod(self._path, stat.S_IRUSR | stat.S_IWUSR)
 
 
+@dataclass(frozen=True)
+class PageLoad:
+    """一次导航（page.goto/reload）到 waitUntil 就绪的页面加载耗时。"""
+
+    url: str
+    wait_until: str
+    ms: int
+    at: str = ''
+
+
 @dataclass
 class ItemResult:
     """浏览器阶段内单条用例的执行结果（耗时与卡点汇报用）。"""
@@ -112,6 +122,7 @@ class ItemResult:
     status: str  # passed / failed / skipped
     duration_sec: float = 0.0
     stuck: str = ''  # 失败/超时时的卡点（file:line + 错误摘要）
+    page_loads: tuple[PageLoad, ...] = ()  # 页面加载耗时明细（JSONL 采集）
 
 
 @dataclass
@@ -125,6 +136,29 @@ class PhaseResult:
     duration_sec: float = 0.0
     evidence: tuple[str, ...] = ()
     items: tuple[ItemResult, ...] = ()
+
+
+def _page_loads_cell(page_loads: list[Mapping[str, Any]]) -> str:
+    """用例明细表的「页面加载」单元格：逐导航耗时（慢者在前）。
+
+    超过 3 次导航时只列最慢 3 条 + ``+n``；URL 截 48 字符防表格挤爆；
+    空列表渲染为 ``—``（该用例无导航或采集 env 未设置）。
+    """
+    if not page_loads:
+        return '—'
+    loads = sorted(
+        (
+            {'url': str(entry.get('url') or ''),
+             'ms': int(entry.get('ms') or 0)}
+            for entry in page_loads
+        ),
+        key=lambda entry: entry['ms'], reverse=True)
+    total_ms = sum(entry['ms'] for entry in loads)
+    shown = loads[:3]
+    parts = [f"{entry['ms'] / 1000.0:.1f}s {entry['url'][:48]}" for entry in shown]
+    if len(loads) > 3:
+        parts.append(f'+{len(loads) - 3}')
+    return f'Σ{total_ms / 1000.0:.1f}s：' + '，'.join(parts)
 
 
 class RunContext:
@@ -194,7 +228,12 @@ class RunContext:
                  'duration_sec': round(p.duration_sec, 2), 'evidence': list(p.evidence),
                  'items': [
                      {'name': item.name, 'status': item.status,
-                      'duration_sec': round(item.duration_sec, 2), 'stuck': item.stuck}
+                      'duration_sec': round(item.duration_sec, 2), 'stuck': item.stuck,
+                      'page_loads': [
+                          {'url': pl.url, 'wait_until': pl.wait_until,
+                           'ms': pl.ms, 'at': pl.at}
+                          for pl in item.page_loads
+                      ]}
                      for item in p.items
                  ]}
                 for p in phases
@@ -230,20 +269,22 @@ class RunContext:
             mark = {'passed': 'PASS', 'failed': 'FAIL', 'error': 'ERROR', 'skipped': 'SKIP'}
             lines.append(f'| {phase["title"]} | {mark.get(phase["status"], phase["status"])} '
                          f'| {phase["detail"]} | {phase["duration_sec"]} |')
-        # 浏览器阶段用例级明细：逐项耗时 + 失败卡点（file:line + 错误摘要）
+        # 浏览器阶段用例级明细：逐项耗时 + 页面加载（逐导航耗时）+ 失败卡点
         item_rows = [(phase, item) for phase in payload['phases']
                      for item in phase.get('items', [])]
         if item_rows:
             lines.append('')
-            lines.append('## 用例明细（耗时与卡点）')
+            lines.append('## 用例明细（耗时、页面加载与卡点）')
             lines.append('')
-            lines.append('| 阶段 | 用例 | 结果 | 耗时(s) | 卡点 |')
-            lines.append('|---|---|---|---|---|')
+            lines.append('| 阶段 | 用例 | 结果 | 耗时(s) | 页面加载 | 卡点 |')
+            lines.append('|---|---|---|---|---|---|')
             item_mark = {'passed': 'PASS', 'failed': 'FAIL', 'skipped': 'SKIP'}
             for phase, item in item_rows:
                 lines.append(f'| {phase["title"]} | {item["name"]} '
                              f'| {item_mark.get(item["status"], item["status"])} '
-                             f'| {item["duration_sec"]} | {item.get("stuck") or "—"} |')
+                             f'| {item["duration_sec"]} '
+                             f'| {_page_loads_cell(item.get("page_loads") or [])} '
+                             f'| {item.get("stuck") or "—"} |')
         active = [entry for entry in payload['ledger'] if entry['status'] == 'active']
         lines.append('')
         if active:

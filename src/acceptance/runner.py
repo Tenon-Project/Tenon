@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from src.acceptance.evidence import ItemResult, PhaseResult, RunContext
+from src.acceptance.evidence import ItemResult, PageLoad, PhaseResult, RunContext
 from src.acceptance.params import ResolvedParams
 
 #: op 阶段函数签名：返回执行说明文本；异常即阶段失败。
@@ -211,6 +211,9 @@ class Runner:
             cmd += ['--grep', phase.grep]
         env = dict(os.environ)
         env['ACCEPTANCE_PARAMS_FILE'] = str(ctx.work_dir / 'params.browser.json')
+        # spec 侧 pageTiming fixture 据此采集逐导航耗时（JSONL），
+        # 用例结束落盘，这里合并进报告「页面加载」列
+        env['ACCEPTANCE_PAGE_TIMING_FILE'] = str(ctx.report_dir / f'page-timing-{phase.id}.jsonl')
         ctx.log(f'[{phase.id}] 执行：{" ".join(cmd)}（cwd={self.web_develop_dir}）')
         proc = _exec(cmd, str(self.web_develop_dir), env, 3600)
         tail = (proc.stdout or '')[-4000:]
@@ -226,7 +229,9 @@ class Runner:
         stats = self._summarize_results(payload)
         if stats['passed'] + stats['failed'] + stats['skipped'] == 0:
             return None, ()
-        items = self._test_items(payload)
+        page_timing = self._read_page_timing(
+            ctx.report_dir / f'page-timing-{phase.id}.jsonl')
+        items = self._test_items(payload, page_timing)
         detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
                   f'{stats["skipped"]} 跳过')
         if stats['failed']:
@@ -297,14 +302,20 @@ class Runner:
         return out
 
     @staticmethod
-    def _test_items(payload: Mapping[str, Any]) -> list[ItemResult]:
-        """浏览器阶段用例级明细（逐项耗时 + 失败卡点）。
+    def _test_items(payload: Mapping[str, Any],
+                    page_timing: Mapping[str, tuple[PageLoad, ...]] | None = None
+                    ) -> list[ItemResult]:
+        """浏览器阶段用例级明细（逐项耗时 + 页面加载 + 失败卡点）。
 
         用例名取 ``spec.title``（spec/test 级 ``fullTitle`` 恒 None）；
         状态按 test 级映射（unexpected/flaky/interrupted 均计失败）；
-        耗时为 ``test.duration``（毫秒，含重试）；卡点取最后一个
-        failed/timedOut result 的 error（file:line + 消息摘要）。
+        耗时取 ``results[].duration`` 之和（毫秒，含重试）——真实 payload
+        中 spec/test 级 ``duration`` 恒为 None，只有 result 级有值，
+        早期版本读 test 级导致明细耗时恒 0.0；
+        页面加载明细按用例标题对位（spec.title 与 testInfo.title 一致）；
+        卡点取最后一个 failed/timedOut result 的 error（file:line + 消息摘要）。
         """
+        page_timing = page_timing or {}
         items: list[ItemResult] = []
         for spec in Runner._iter_specs(payload):
             name = spec.get('fullTitle') or spec.get('title') or '?'
@@ -318,13 +329,53 @@ class Runner:
                     mapped = 'skipped'
                 else:
                     mapped = 'passed'
-                raw_duration = test.get('duration')
-                duration = (round(raw_duration / 1000.0, 1)
-                            if type(raw_duration) in (int, float) else 0.0)
+                raw_duration = sum(
+                    float(result.get('duration') or 0)
+                    for result in (test.get('results') or [])
+                    if type(result) is dict)
                 items.append(ItemResult(
-                    name=name, status=mapped, duration_sec=duration,
-                    stuck=Runner._stuck_point(test) if mapped == 'failed' else ''))
+                    name=name, status=mapped,
+                    duration_sec=round(raw_duration / 1000.0, 1),
+                    stuck=Runner._stuck_point(test) if mapped == 'failed' else '',
+                    page_loads=page_timing.get(name, ())))
         return items
+
+    @staticmethod
+    def _read_page_timing(path: Path) -> dict[str, list[PageLoad]]:
+        """读取页面加载采集 JSONL（spec 侧 pageTiming fixture 写入）。
+
+        文件缺失/空/行损坏均不报错（采集是增强信息，不得拖垮验收）；
+        按用例标题（title）归组。
+        """
+        grouped: dict[str, list[PageLoad]] = {}
+        if not path.is_file():
+            return grouped
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except OSError:
+            return grouped
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if type(entry) is not dict:
+                continue
+            title = str(entry.get('title') or '')
+            if not title:
+                continue
+            try:
+                ms = int(entry.get('ms') or 0)
+            except (TypeError, ValueError):
+                ms = 0
+            grouped.setdefault(title, []).append(PageLoad(
+                url=str(entry.get('url') or ''),
+                wait_until=str(entry.get('wait_until') or 'load'),
+                ms=ms, at=str(entry.get('at') or '')))
+        return {title: tuple(loads) for title, loads in grouped.items()}
 
     @staticmethod
     def _stuck_point(test: Mapping[str, Any]) -> str:
