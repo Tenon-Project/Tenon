@@ -40,7 +40,8 @@ class _ScriptedClient:
     def _request(self, method: str, path: str, *, body: Any = None,
                  headers: Any = None, auth: bool = True,
                  timeout: float | None = None) -> PanelReply:
-        self.calls.append({'method': method, 'path': path, 'body': body})
+        self.calls.append({'method': method, 'path': path, 'body': body,
+                           'timeout': timeout})
         if path.endswith('/enable'):
             if not self.script:
                 raise AssertionError('enable 调用超出脚本')
@@ -51,6 +52,21 @@ class _ScriptedClient:
         if self.statuses:
             return self.statuses.pop(0)
         return 'disabled'
+
+
+def test_enable_default_timeout_covers_cold_venv() -> None:
+    """enable 默认超时必须覆盖冷启动 venv+pip（实测 3.5 分钟）。
+
+    真实事件：180s 旧默认在面板同步安装依赖途中掐断请求，插件被留在
+    error 态、审批闭环（第二轮更大权限集）尚未走完；回归断言默认
+    读超时 ≥ 600s。
+    """
+    client = _ScriptedClient(script=[_reply(200, 'OK')])
+    client.client.plugin_enable('p1')
+    enable_call = next(c for c in client.calls
+                       if c['path'].endswith('/enable'))
+    assert enable_call['timeout'] is not None
+    assert enable_call['timeout'] >= 600
 
 
 def test_enable_ok_first_round() -> None:
@@ -274,7 +290,7 @@ def test_plugin_set_config_puts_values() -> None:
     client.client.plugin_set_config('some-plugin', {'skip_verification': True})
     assert client.calls == [
         {'method': 'PUT', 'path': '/api/plugins/some-plugin/config',
-         'body': {'values': {'skip_verification': True}}}]
+         'body': {'values': {'skip_verification': True}}, 'timeout': None}]
 
 
 def test_plugin_set_config_failure_raises() -> None:

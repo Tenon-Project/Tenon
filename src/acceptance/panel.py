@@ -285,10 +285,16 @@ class PanelClient:
         if not reply.ok:
             raise PanelError(f'插件协议接受失败：{reply.message}', reply.http, reply.code)
 
-    def plugin_enable(self, plugin_id: str, timeout: float = 180.0,
+    def plugin_enable(self, plugin_id: str, timeout: float = 600.0,
                       enable_dependencies: bool = False) -> PanelReply:
-        """发起启用（同步慢操作：首装依赖可达 60s+，默认放宽到 180s），
-        返回原始响应（失败分支由调用方按 ``code`` 处置）。"""
+        """发起启用（同步慢操作），返回原始响应（失败分支由调用方按 ``code`` 处置）。
+
+        默认 600s：首次启用在 HTTP 请求内同步完成 venv 创建 +
+        requirements 安装（training-core 冷启动实测约 3.5 分钟）；180s
+        旧默认会在面板处理途中掐断请求，插件被留在 error 态而
+        :meth:`plugin_enable_with_approval` 的审批轮次尚未走完。
+        测试栈为本地环境，长超时不放大风险。
+        """
         return self.request('POST', f'/api/plugins/{plugin_id}/enable', body={
             'confirm_sandbox_disable': False,
             'enable_dependencies': enable_dependencies,
