@@ -40,12 +40,13 @@ from src.acceptance.runner import Runner, Suite
 def _resolve(cli_params: Mapping[str, str], profile_path: str | None,
              run_state: Mapping[str, Any] | None = None,
              probes: Mapping[str, Any] | None = None,
-             require_discovery: tuple[str, ...] = ()) -> ResolvedParams:
-    """组装来源并解析（env 变量恒参与）。"""
+             require_discovery: tuple[str, ...] = (),
+             suite_params: Mapping[str, Any] | None = None) -> ResolvedParams:
+    """组装来源并解析（env 变量恒参与；suite 层为最低优先级默认值）。"""
     registry = build_default_registry()
     sources = build_sources(registry, profile_path=profile_path,
                             cli_params=cli_params, run_state=run_state,
-                            env=os.environ)
+                            env=os.environ, suite_params=suite_params)
     return resolve(registry, sources, probes=probes,
                    require_discovery=require_discovery)
 
@@ -185,21 +186,24 @@ def _load_suite(args: argparse.Namespace) -> Suite:
 def cmd_run(args: argparse.Namespace) -> int:
     from src.acceptance import nodeops, stack
     started_at = time.strftime('%Y-%m-%d %H:%M:%S%z')
-    try:
-        cli_params = parse_cli_params(args.param)
-        # 第一遍：仅本机探测（external_ip），栈未启动不依赖面板
-        params = _resolve(cli_params, args.profile,
-                          probes={'external_ip':
-                                  build_probes()['external_ip']})
-    except ParamError as exc:
-        print(f'参数解析失败：{exc}', file=sys.stderr)
-        return 2
-    # --steps 先于栈操作校验：全未知 ID 时 fail-fast，不产生任何栈副作用
+    # 套件先于参数解析载入：套件级 params: 默认值（最低优先级）
+    # 必须进入第一遍解析——plugins_to_enable 等在栈准备期消费
     try:
         suite = _load_suite(args)
     except ValueError as exc:
         print(f'套件加载失败：{exc}', file=sys.stderr)
         return 2
+    try:
+        cli_params = parse_cli_params(args.param)
+        # 第一遍：仅本机探测（external_ip），栈未启动不依赖面板
+        params = _resolve(cli_params, args.profile,
+                          probes={'external_ip':
+                                  build_probes()['external_ip']},
+                          suite_params=suite.params)
+    except ParamError as exc:
+        print(f'参数解析失败：{exc}', file=sys.stderr)
+        return 2
+    # --steps 先于栈操作校验：全未知 ID 时 fail-fast，不产生任何栈副作用
     wanted: tuple[str, ...] = ()
     if args.steps:
         wanted = tuple(item.strip() for item in args.steps.split(',')
@@ -216,7 +220,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             wanted = tuple(item for item in wanted if item in known)
         suite = Suite(suite.id, suite.title,
                       tuple(p for p in suite.phases if p.id in wanted),
-                      suite.description)
+                      suite.description, params=suite.params)
     ctx = _make_ctx(params, args.report_dir)
     ctx.log(f'═══ 验收运行 {params.get("run_name", "")} / '
             f'{params.get("profile", "")} ═══')
@@ -242,7 +246,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         # 会把联动钉死（端口改绑后 URL 类派生参数不跟随）
         run_state = run_state_snapshot(params)
         params = _resolve(cli_params, args.profile, run_state=run_state,
-                          probes=build_probes())
+                          probes=build_probes(), suite_params=suite.params)
         ctx.params = params
         for warning in params.warnings:
             ctx.log(f'参数告警：{warning}')

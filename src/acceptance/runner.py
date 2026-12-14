@@ -14,7 +14,7 @@ import json
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -70,12 +70,19 @@ Phase = OpPhase | BrowserPhase
 
 @dataclass(frozen=True)
 class Suite:
-    """验收套件：有序阶段序列。"""
+    """验收套件：有序阶段序列。
+
+    ``params`` 为套件级参数默认值（YAML 顶层 ``params:`` 声明），
+    取值优先级**最低**（suite < profile < env < cli < run）：
+    套件自带前置参数（如插件域套件必须启用所属插件），
+    环境/profile/CLI 仍可按需覆盖。
+    """
 
     id: str
     title: str
     phases: tuple[Phase, ...]
     description: str = ''
+    params: Mapping[str, Any] = field(default_factory=dict)
 
 
 def _missing_requires(params: ResolvedParams, requires: tuple[str, ...]) -> list[str]:

@@ -17,6 +17,7 @@ import re
 from typing import Any, Callable, Mapping
 
 from src.acceptance.params import (
+    ParamError,
     ParamKind,
     ParamRegistry,
     ParamSpec,
@@ -347,10 +348,23 @@ def build_sources(
     cli_params: Mapping[str, str] | None = None,
     run_state: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
+    suite_params: Mapping[str, Any] | None = None,
 ) -> SourceStack:
-    """按优先级组装四个取值来源。"""
+    """按优先级组装取值来源（suite 层最低：suite < profile < env < cli < run）。
+
+    套件级 ``params:`` 是机器可读的套件数据，未知参数名立即报错
+    （fail-fast）——profile/env 层的未知键沿用「忽略」约定，但套件
+    声明写错键名若被静默忽略，会退化成「干净栈上套件无声失败」
+    （真实事件：training-core 套件未带 plugins_to_enable，
+    5 例全等页面 heading 超时）。
+    """
     from src.acceptance.params import env_sources, load_profile
 
+    if suite_params:
+        unknown = [name for name in suite_params if name not in registry.names()]
+        if unknown:
+            raise ParamError(
+                f'套件 params 含未注册参数：{", ".join(sorted(unknown))}')
     profile_data: dict[str, Any] = {}
     profile_name = 'test-stack'
     if cli_params and 'profile' in cli_params:
@@ -361,6 +375,7 @@ def build_sources(
     if profile_path:
         profile_data.update(load_profile(profile_path))
     return SourceStack(
+        suite=dict(suite_params or {}),
         profile=profile_data,
         env=env_sources(registry, env),
         cli=dict(cli_params or {}),
@@ -376,8 +391,10 @@ def resolve_all(
     probes: Mapping[str, Callable[[Any], Any]] | None = None,
     require_discovery: tuple[str, ...] = (),
     env: Mapping[str, str] | None = None,
+    suite_params: Mapping[str, Any] | None = None,
 ) -> ResolvedParams:
     """一站式解析入口（供 CLI/步骤/测试共用）。"""
     reg = registry or build_default_registry()
-    return resolve(reg, build_sources(reg, profile_path, cli_params, run_state, env),
+    return resolve(reg, build_sources(reg, profile_path, cli_params, run_state, env,
+                                      suite_params),
                    probes=probes, require_discovery=require_discovery)

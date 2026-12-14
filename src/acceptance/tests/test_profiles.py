@@ -68,6 +68,39 @@ def test_cli_beats_env() -> None:
     assert params.provenance['port_pg'] == 'cli'
 
 
+def test_suite_layer_is_lowest_priority() -> None:
+    """套件 params 是最低优先级默认值：suite < profile < env < cli < run。"""
+    # suite 提供，其余来源未覆盖 → 取 suite，provenance 标注来源
+    params = resolve_all(cli_params={}, env={},
+                         suite_params={'plugins_to_enable': 'training-core'})
+    assert params.values['plugins_to_enable'] == 'training-core'
+    assert params.provenance['plugins_to_enable'] == 'suite'
+    # env 覆盖 suite
+    params = resolve_all(cli_params={},
+                         env={'ACCEPTANCE_PLUGINS_TO_ENABLE': 'captcha-oauth2'},
+                         suite_params={'plugins_to_enable': 'training-core'})
+    assert params.values['plugins_to_enable'] == 'captcha-oauth2'
+    assert params.provenance['plugins_to_enable'] == 'env'
+    # cli 覆盖 suite
+    params = resolve_all(cli_params={'plugins_to_enable': 'site-watch'},
+                         env={},
+                         suite_params={'plugins_to_enable': 'training-core'})
+    assert params.values['plugins_to_enable'] == 'site-watch'
+    assert params.provenance['plugins_to_enable'] == 'cli'
+    # run（运行态回写）覆盖 suite
+    params = resolve_all(cli_params={}, env={},
+                         run_state={'plugins_to_enable': 'scm-gitea'},
+                         suite_params={'plugins_to_enable': 'training-core'})
+    assert params.values['plugins_to_enable'] == 'scm-gitea'
+
+
+def test_suite_params_unknown_key_fails_fast() -> None:
+    """套件 params 写错键名立即报错（静默忽略会退化成干净栈无声失败）。"""
+    with pytest.raises(ParamError, match='未注册参数'):
+        resolve_all(cli_params={}, env={},
+                    suite_params={'plugins_to_enabl': 'training-core'})
+
+
 def test_dev_profile_overrides() -> None:
     params = resolve_all(cli_params={'profile': 'dev'}, env={})
     assert params.values['port_nginx'] == 8000

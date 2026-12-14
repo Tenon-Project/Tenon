@@ -72,6 +72,34 @@ def test_yaml_suite_loads(tmp_path: Path) -> None:
     assert degrade.fn is OPS['s3_degrade']
 
 
+def test_yaml_suite_params_load_and_carry(tmp_path: Path) -> None:
+    """套件级 params: 默认值解析并带入执行单元；缺省时为空。"""
+    path = tmp_path / 'suite.yml'
+    path.write_text(_YAML + 'params:\n'
+                    '  plugins_to_enable: training-core\n'
+                    '  node_cpu_mode: local\n', encoding='utf-8')
+    suite = load_suite(path)
+    assert suite.params == {'plugins_to_enable': 'training-core',
+                            'node_cpu_mode': 'local'}
+    # 无 params 块的套件默认为空（不影响既有 YAML）
+    plain_path = tmp_path / 'plain.yml'
+    plain_path.write_text(_YAML, encoding='utf-8')
+    plain = load_suite(plain_path)
+    assert plain.params == {}
+
+
+def test_yaml_suite_params_malformed_rejected(tmp_path: Path) -> None:
+    """params 非映射 / 嵌套分组键：fail-fast（套件是机器可读数据）。"""
+    path = tmp_path / 's.yml'
+    path.write_text(_YAML + 'params:\n  - a\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='params 必须是键值映射'):
+        load_suite(path)
+    path.write_text(_YAML + 'params:\n  group:\n    a: 1\n',
+                    encoding='utf-8')
+    with pytest.raises(ValueError, match='不支持嵌套分组键'):
+        load_suite(path)
+
+
 def test_yaml_unknown_op_rejected(tmp_path: Path) -> None:
     path = tmp_path / 's.yml'
     path.write_text('id: x\ntitle: x\nphases:\n'

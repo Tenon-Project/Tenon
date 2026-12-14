@@ -22,7 +22,7 @@ YAML 形态::
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -55,6 +55,7 @@ class SuiteSpec:
     title: str
     description: str
     phases: tuple[_PhaseSpec, ...]
+    params: Mapping[str, Any] = field(default_factory=dict)
 
 
 def _build_suite(spec: SuiteSpec) -> Suite:
@@ -74,7 +75,8 @@ def _build_suite(spec: SuiteSpec) -> Suite:
             phases.append(OpPhase(item.id, item.title, fn, requires=item.requires))
         else:
             raise ValueError(f'未知阶段类型：{item.kind}（{item.id}）')
-    return Suite(spec.id, spec.title, tuple(phases), spec.description)
+    return Suite(spec.id, spec.title, tuple(phases), spec.description,
+                 params=dict(spec.params))
 
 
 def _spec_from_yaml(payload: Mapping[str, Any]) -> SuiteSpec:
@@ -96,11 +98,23 @@ def _spec_from_yaml(payload: Mapping[str, Any]) -> SuiteSpec:
         ))
     if not phases:
         raise ValueError('套件无阶段')
+    # 套件级参数默认值（顶层 params:，扁平映射，同 profile 规则）。
+    # 取值优先级最低（suite < profile < env < cli < run）：
+    # 套件自带前置参数（如插件域套件必须启用所属插件），环境/profile/CLI 可覆盖。
+    params_raw = payload.get('params') or {}
+    if not isinstance(params_raw, dict):
+        raise ValueError(f'套件 params 必须是键值映射：{params_raw!r}')
+    params: dict[str, Any] = {}
+    for key, value in params_raw.items():
+        if isinstance(value, dict):
+            raise ValueError(f'套件 params 不支持嵌套分组键：{key}（请写扁平参数名）')
+        params[str(key)] = value
     return SuiteSpec(
         id=str(payload.get('id') or 'suite'),
         title=str(payload.get('title') or payload.get('id') or 'suite'),
         description=str(payload.get('description') or ''),
         phases=tuple(phases),
+        params=params,
     )
 
 

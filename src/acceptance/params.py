@@ -178,8 +178,9 @@ class ParamRegistry:
 
 @dataclass(frozen=True)
 class SourceStack:
-    """四个取值来源，按优先级从低到高排列。"""
+    """五个取值来源，按优先级从低到高排列。"""
 
+    suite: Mapping[str, Any] = field(default_factory=dict)
     profile: Mapping[str, Any] = field(default_factory=dict)
     env: Mapping[str, Any] = field(default_factory=dict)
     cli: Mapping[str, Any] = field(default_factory=dict)
@@ -189,7 +190,8 @@ class SourceStack:
         """返回 (取值, 来源名)；未在任何来源出现时 (None, None)。"""
         for source_name, source in (
                 ('run', self.run), ('cli', self.cli),
-                ('env', self.env), ('profile', self.profile)):
+                ('env', self.env), ('profile', self.profile),
+                ('suite', self.suite)):
             if name in source:
                 return source[name], source_name
         return None, None
