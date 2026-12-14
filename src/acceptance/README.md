@@ -131,6 +131,14 @@ python3 -m src.acceptance run --steps auth,nodes    # 只跑指定阶段
 已死或接线未执行时 fail-fast 并附进程状态与 node.log 尾部，浏览器断言
 不再 30 秒超时后只留「元素不可见」。
 
+降级演练 op 的驱动语义：`s3_degrade` 停 S3 容器后必须由面板侧执行一次
+S3 读——产品降级检测是**读写驱动**的（S3 操作连接失败 → `mark_degraded`
+→ `s3.degraded` 域事件 → 消息中心通知），无周期存活探测，只停容器面板
+永不降级，通知用例会 90s 超时；op 以产品状态机 `mode=degraded` 为成功
+判据（S3 仍可达即显式失败）。`s3_recover` 的健康探测走
+`docker inspect` 的 `.State.Health`（顶层 `.Health` 键不存在，Go 模板
+直接报错）。
+
 ## 浏览器 spec 契约
 
 - 宿主域：`web_develop/tests/e2e/acceptance/`（auth/users/guard/nodes/plugins/

@@ -40,10 +40,38 @@ def _container(ctx: RunContext, params: ResolvedParams, service: str) -> str:
 
 
 def s3_degrade(ctx: RunContext, params: ResolvedParams) -> str:
-    """停 S3 容器，触发面板 S3 降级（票据代理/本地对象存储路径）。"""
+    """停 S3 容器并驱动面板侧降级探测。
+
+    停容器只断开了连接：产品降级检测是**读写驱动**的（S3 操作连接失败 →
+    ``mark_degraded`` → ``s3.degraded`` 域事件 → 消息中心通知），无周期
+    存活探测——面板侧不执行任何 S3 操作就永不降级，降级通知用例只会
+    轮询 90s 超时（真实验收失败根因）。故停容器后由面板容器自己执行一次
+    S3 读（预期连接失败），再读产品自身状态机确认已降级。
+    """
     container = _container(ctx, params, 'rustfs')
     run_command(['docker', 'stop', container], ctx, 60.0)
-    return f'S3 已停（{container}）'
+    django = _container(ctx, params, 'django')
+    # 读一个必然不存在的对象：S3 停止 → 连接失败 → mark_degraded（发
+    # s3.degraded 事件）；S3 健康 → FileNotFoundError（不降级）。两种情形
+    # 都不写任何对象；最后打印产品状态机的模式做确定性断言。
+    # 必须走 manage.py shell（完整 Django 上下文）：裸 python -c 不加载
+    # 应用注册表，降级→事件→消息订阅者（ORM）链路会断，通知发不出来。
+    output = run_command(
+        ['docker', 'exec', django, 'python', 'manage.py', 'shell', '-c',
+         'from src.util.s3Utils import open_s3_read_stream\n'
+         'from src.apps.s3_storage import state\n'
+         'try:\n'
+         '    with open_s3_read_stream("__acceptance_degrade_probe__") as stream:\n'
+         '        stream.read(1)\n'
+         'except Exception:\n'
+         '    pass\n'
+         'print("mode=" + state.current_mode().mode)'],
+        ctx, 90.0, log_cmd=False)
+    if 'mode=degraded' not in output:
+        raise OpsError(f'未驱动 S3 降级（面板状态 {output.strip()!r}）：'
+                       f'容器可能未停或 S3 端点配置异常')
+    return (f'S3 已停（{container}）；面板侧 S3 读已触发降级状态机'
+            f'（s3.degraded 域事件已发布，消息中心通知链路生效）')
 
 
 def s3_recover(ctx: RunContext, params: ResolvedParams) -> str:
@@ -56,8 +84,12 @@ def s3_recover(ctx: RunContext, params: ResolvedParams) -> str:
     deadline = time.monotonic() + 60.0
     last = ''
     while time.monotonic() < deadline:
+        # docker inspect 的 Health 对象在 .State.Health（无 healthcheck 时
+        # 为 null）：顶层 .Health 键不存在会使 Go 模板直接报
+        # "map has no entry for key" 退出码 1（真实验收 s3_recover 失败根因）
         out = run_command(['docker', 'inspect', '--format',
-                           '{{if .Health}}{{.Health.Status}}{{else}}none{{end}}',
+                           '{{if .State.Health}}{{.State.Health.Status}}'
+                           '{{else}}none{{end}}',
                            container], ctx, 10.0, log_cmd=False)
         state = out.strip()
         if state in {'healthy', 'none'}:

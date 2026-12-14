@@ -49,6 +49,15 @@ def test_host_suite_shape() -> None:
     assert len(spec.phases) == 9
 
 
+def test_load_suite_unknown_id_fails_fast() -> None:
+    """未知内置套件 ID 必须显式报错：静默回落 host 会把整轮验收跑错
+    套件（真实事件：--suite training-core 被静默执行成 host 套件）。"""
+    with pytest.raises(ValueError, match='未知内置套件 ID'):
+        load_suite(None, suite_id='training-core')
+    # 默认仍为 host
+    assert load_suite(None).id == 'host'
+
+
 def test_yaml_suite_loads(tmp_path: Path) -> None:
     path = tmp_path / 'suite.yml'
     path.write_text(_YAML, encoding='utf-8')

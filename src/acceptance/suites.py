@@ -105,12 +105,22 @@ def _spec_from_yaml(payload: Mapping[str, Any]) -> SuiteSpec:
 
 
 def load_suite(path: Path | None, suite_id: str = 'host') -> Suite:
-    """载入套件：``path`` 为 YAML 文件；``None`` 时取内置宿主域套件。"""
+    """载入套件：``path`` 为 YAML 文件；``None`` 时取内置宿主域套件。
+
+    无 YAML 时只接受内置套件 ID，未知 ID 立即报错——静默回落 host 会把
+    整轮验收跑错套件且报告名与实际不符（真实事件：``--suite
+    training-core`` 被静默执行成 host 套件；插件域套件须经
+    ``--suite-file`` 载入，宿主代码不引用插件路径）。
+    """
     if path is not None:
         payload = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
         if not isinstance(payload, dict):
             raise ValueError(f'套件 YAML 顶层必须是映射：{path}')
         return _build_suite(_spec_from_yaml(payload))
+    if suite_id != 'host':
+        raise ValueError(
+            f'未知内置套件 ID：{suite_id!r}（内置仅有 "host"；插件域套件'
+            f'请用 --suite-file 指定插件目录内的 YAML）')
     return _build_suite(host_suite())
 
 
