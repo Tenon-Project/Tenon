@@ -1,6 +1,8 @@
 """Playwright 驱动 / 阶段跳过 / 生成配置 / 结果汇总（离线单测）。"""
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +26,7 @@ def _params(**extra: Any) -> ResolvedParams:
     }
     values.update(extra)
     return ResolvedParams(values=values, provenance={}, missing=(),
-                           sensitive=frozenset())
+                          sensitive=frozenset())
 
 
 def _ctx(tmp_path: Path, params: ResolvedParams) -> RunContext:
@@ -84,36 +86,115 @@ def test_generate_config_overrides(tmp_path: Path) -> None:
     assert 'baseURL: "http://127.0.0.1:28080"' in text
     assert 'headless: true' in text
     assert 'viewport: { width: 1280, height: 720 }' in text
-    # browser_timeout_ms 必须真正接线进生成配置（expect 上限 5000）
-    assert 'timeout: 30000,' in text
+    # 顶层 timeout 不得出现（每测试预算必须跟随 base 配置 120s/300s；
+    # 曾覆盖为 30s 致两轮真实 E2E 共 15 例被强杀）
+    assert '\n  timeout: ' not in text
+    # browser_timeout_ms 语义是动作超时：只接线 use.actionTimeout
+    # （expect 上限 min(5000, actionTimeout)）
     assert 'actionTimeout: 30000,' in text
     assert 'expect: { timeout: 5000 },' in text
     # 报告输出落在运行目录
     assert str(ctx.playwright_dir) in text
 
-    # 超时改绑联动：60000 → timeout/actionTimeout 跟随，expect 仍封顶 5000
+    # 动作超时改绑联动：60000 → actionTimeout 跟随，expect 仍封顶 5000
     fast = Runner(_REPO_ROOT)._generate_config(
         ctx, _params(browser_timeout_ms=60000), phase)
     fast_text = fast.read_text(encoding='utf-8')
-    assert 'timeout: 60000,' in fast_text
+    assert '\n  timeout: ' not in fast_text
     assert 'actionTimeout: 60000,' in fast_text
     assert 'expect: { timeout: 5000 },' in fast_text
 
 
+def _pw_payload(expected: int, unexpected: int, skipped: int,
+                flaky: int = 0) -> dict[str, Any]:
+    """真实 Playwright JSON reporter 形状的 payload。
+
+    状态层级契约：顶层 ``stats`` 权威；test 级 ``status`` 为
+    expected/unexpected/flaky/skipped；result 级（``results[].status``）
+    只可能是 passed/failed/timedOut/skipped/interrupted。
+    """
+    specs: list[dict[str, Any]] = []
+    for index in range(expected):
+        specs.append({'title': f'通过-{index}', 'file': 'a.spec.ts',
+                      'tests': [{'status': 'expected',
+                                 'results': [{'status': 'passed'}]}]})
+    for index in range(unexpected):
+        specs.append({'title': f'失败-{index}', 'file': 'b.spec.ts',
+                      'tests': [{'status': 'unexpected',
+                                 'results': [{'status': 'timedOut'}]}]})
+    for index in range(flaky):
+        specs.append({'title': f'不稳-{index}', 'file': 'c.spec.ts',
+                      'tests': [{'status': 'flaky',
+                                 'results': [{'status': 'failed'},
+                                             {'status': 'passed'}]}]})
+    for index in range(skipped):
+        specs.append({'title': f'跳过-{index}', 'file': 'd.spec.ts',
+                      'tests': [{'status': 'skipped',
+                                 'results': [{'status': 'skipped'}]}]})
+    return {'stats': {'expected': expected, 'unexpected': unexpected,
+                      'skipped': skipped, 'flaky': flaky},
+            'suites': [{'specs': specs}]}
+
+
 def test_summarize_results() -> None:
-    payload: dict[str, Any] = {
-        'suites': [
-            {'specs': [
-                {'tests': [{'results': [{'status': 'expected'}]}]},
-                {'tests': [{'results': [{'status': 'unexpected'}]}]},
-                {'tests': [{'results': [{'status': 'skipped'}]}]},
-                {'tests': [{'results': []}]},
-                {'tests': [
-                    {'results': [{'status': 'expected'},
-                                 {'status': 'expected'}]},
-                ]},
-            ]},
-        ],
-    }
+    # 反向断言（拦截原假绿缺陷）：result 级只有 timedOut/failed 时，
+    # 绝不得计为 passed——旧实现在此形状下会报 passed
+    payload = _pw_payload(expected=1, unexpected=2, skipped=1, flaky=1)
     assert Runner._summarize_results(payload) == {
-        'passed': 2, 'failed': 1, 'skipped': 1}
+        'passed': 1, 'failed': 3, 'skipped': 1}
+    # 全过 / 全跳
+    assert Runner._summarize_results(_pw_payload(3, 0, 0)) == {
+        'passed': 3, 'failed': 0, 'skipped': 0}
+    assert Runner._summarize_results(_pw_payload(0, 0, 2)) == {
+        'passed': 0, 'failed': 0, 'skipped': 2}
+    # 顶层 stats 缺失（旧形状）：按 test 级状态兜底计数
+    legacy_specs = [
+        {'tests': [{'status': 'expected',
+                    'results': [{'status': 'passed'}]}]},
+        {'tests': [{'status': 'unexpected',
+                    'results': [{'status': 'failed'}]}]},
+        {'tests': [{'status': 'skipped',
+                    'results': [{'status': 'skipped'}]}]},
+    ]
+    legacy: dict[str, Any] = {'suites': [{'specs': legacy_specs}]}
+    assert Runner._summarize_results(legacy) == {
+        'passed': 1, 'failed': 1, 'skipped': 1}
+
+
+def test_failed_specs_uses_test_level_status() -> None:
+    """失败清单取 test 级 unexpected/flaky，用例名取 spec.title
+    （真实 payload 的 fullTitle 恒为 None）。"""
+    payload = _pw_payload(expected=1, unexpected=1, skipped=0)
+    assert Runner._failed_specs(payload) == ['b.spec.ts:失败-0']
+    assert Runner._failed_specs(_pw_payload(1, 0, 0)) == []
+    flaky = _pw_payload(expected=0, unexpected=0, skipped=0, flaky=1)
+    assert Runner._failed_specs(flaky) == ['c.spec.ts:不稳-0']
+
+
+def test_run_playwright_real_failure_raises(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """端到端：真实失败 payload → PhaseError（阶段 failed）+ 失败清单。
+
+    假绿缺陷回归：timedOut/failed 曾被计为 passed → 阶段 passed →
+    exit 0 → 失败现场被自动回收销毁。本用例断言失败 payload 必然抛
+    PhaseError 且消息含真实失败用例名。
+    """
+    import src.acceptance.runner as runner_mod
+
+    ctx = _ctx(tmp_path, _params())
+    phase = BrowserPhase('auth', '登录', _ACCEPTANCE_CONFIG)
+    payload = _pw_payload(expected=1, unexpected=1, skipped=0)
+
+    def fake_exec(cmd: list[str], cwd: str, env: dict[str, str],
+                  timeout: float) -> subprocess.CompletedProcess[str]:
+        out = ctx.playwright_dir / f'results-{phase.id}.json'
+        out.write_text(json.dumps(payload), encoding='utf-8')
+        return subprocess.CompletedProcess(cmd, 1, stdout='1 failed',
+                                           stderr='')
+
+    monkeypatch.setattr(runner_mod, '_exec', fake_exec)
+    with pytest.raises(PhaseError) as exc_info:
+        Runner(_REPO_ROOT)._run_playwright(ctx, _params(), phase)
+    msg = str(exc_info.value)
+    assert '1 通过 / 1 失败' in msg
+    assert 'b.spec.ts:失败-0' in msg

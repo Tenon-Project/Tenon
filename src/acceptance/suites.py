@@ -137,6 +137,8 @@ def host_suite() -> SuiteSpec:
             _PhaseSpec('browser', 'guard', '确认中心（guard）',
                        config=_HOST_BROWSER_CONFIG, grep='@guard',
                        requires=('admin_user_id',)),
+            _PhaseSpec('op', 'node_health', '节点接线健康检查',
+                       op='node_health'),
             _PhaseSpec('browser', 'nodes', '节点管理',
                        config=_HOST_BROWSER_CONFIG, grep='@nodes',
                        requires=('node_cpu_uuid',)),

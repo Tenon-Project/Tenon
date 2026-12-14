@@ -334,6 +334,15 @@ class PanelClient:
             last_error = f'code={code}'
         raise PanelError(f'插件 {plugin_id} 启用失败（{max_rounds} 轮）：{last_error}')
 
+    def plugin_set_config(self, plugin_id: str, values: Mapping[str, Any]) -> None:
+        """写入插件设置（``PUT /api/plugins/<id>/config``，section 为
+        ``plugin.<id>``）。插件必须处于 enabled 状态（否则端点 404）。"""
+        reply = self.request('PUT', f'/api/plugins/{plugin_id}/config',
+                             body={'values': dict(values)})
+        if not reply.ok:
+            raise PanelError(f'插件设置写入失败：{reply.message} (code={reply.code})',
+                             reply.http, reply.code)
+
     # ── 节点 ────────────────────────────────────────────────────
 
     def node_list(self, search: str = '', page_size: int = 100) -> list[dict[str, Any]]:

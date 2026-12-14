@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import yaml
 
+from src.acceptance.params import ResolvedParams
 from src.acceptance.profiles import resolve_all
 from src.acceptance.stack import (
     _PUBLISH_MAP,
@@ -532,19 +533,40 @@ def test_reresolve_rederives_stale_derived(
 
 
 def test_run_state_snapshot_excludes_derived() -> None:
-    """run 层回灌副本不含派生值（否则派生被钉死），显式/探测值保留。"""
+    """run 层回灌副本不含**真派生值**（provenance=derived，否则派生被钉死），
+    显式/探测/默认值保留。"""
     from src.acceptance.params import run_state_snapshot
     from src.acceptance.profiles import build_default_registry
 
     registry = build_default_registry()
     params = resolve_all(cli_params={'run_name': 'tst5'}, env={})
-    snapshot = run_state_snapshot(params, registry)
+    snapshot = run_state_snapshot(params)
     derived = {spec.name for spec in registry.specs()
                if spec.derive is not None}
     assert not (set(snapshot) & derived), f'回灌副本携带派生值：{set(snapshot) & derived}'
     # 显式值保留
     assert snapshot['run_name'] == 'tst5'
     assert snapshot['admin_password'] == params.values['admin_password']
+
+
+def test_run_state_snapshot_keeps_explicit_override_of_derived() -> None:
+    """派生参数被显式指定时 provenance 是显式来源（非 derived），
+    回灌副本必须原样保留——显式值应压过 derive，按注册表一律剔除
+    会把用户的显式覆盖静默回退成派生值（P2-1）。"""
+    from src.acceptance.params import run_state_snapshot
+    from src.acceptance.profiles import resolve_all
+
+    base = resolve_all(cli_params={'run_name': 'tst6'}, env={})
+    overridden = resolve_all(
+        cli_params={'run_name': 'tst6',
+                    'gateway_mtls_local': '127.0.0.1:9999'}, env={})
+    assert overridden.provenance['gateway_mtls_local'] == 'cli'
+    assert overridden.values['gateway_mtls_local'] == '127.0.0.1:9999'
+    kept = run_state_snapshot(overridden)
+    assert kept.get('gateway_mtls_local') == '127.0.0.1:9999'
+    # 对照：未显式指定时该派生值必须被剔除
+    plain = run_state_snapshot(base)
+    assert 'gateway_mtls_local' not in plain
 
 
 def _params_with(**cli: str) -> Any:
@@ -635,3 +657,111 @@ def test_install_panel_skip_still_ensures_bucket(
                         lambda ctx, p: 'S3 bucket 就绪')
     ctx = types.SimpleNamespace(log=lambda m: None)
     assert stack.install_panel(ctx, params) == '面板已安装（跳过）；S3 bucket 就绪'
+
+
+class _FakePluginConfigClient:
+    """plugin_status/plugin_set_config 脚本化，捕获设置写入。"""
+
+    def __init__(self, base_url: str, timeout: float = 30.0,
+                 status: str = 'enabled') -> None:
+        self._status = status
+        self.set_configs: list[tuple[str, dict[str, Any]]] = []
+
+    def login(self, username: str, password: str,
+              device_name: str = '') -> int:
+        return 1
+
+    def plugin_status(self, plugin_id: str) -> str:
+        return self._status
+
+    def plugin_set_config(self, plugin_id: str, values: Any) -> None:
+        self.set_configs.append((plugin_id, dict(values)))
+
+    def close(self) -> None:
+        return None
+
+
+def _settings_params(tmp_path: Path, **extra: Any) -> ResolvedParams:
+    return _params_with(run_name='tst11', work_root=str(tmp_path),
+                        panel_api_url='http://127.0.0.1:1', **extra)
+
+
+def test_plugin_test_settings_empty(tmp_path: Path) -> None:
+    import types
+    from src.acceptance import stack
+
+    params = _settings_params(tmp_path, plugin_test_settings='')
+    ctx = types.SimpleNamespace(log=lambda m: None)
+    assert stack._apply_plugin_test_settings(ctx, params) == \
+        '无测试开关（plugin_test_settings 为空）'
+
+
+def test_plugin_test_settings_applied(tmp_path: Path,
+                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """已启用插件按 JSON 逐项写入设置（真实契约：验证码
+    skip_verification 测试开关，登录错误口令用例的验证码墙阻塞）。"""
+    import types
+    from src.acceptance import stack
+
+    params = _settings_params(
+        tmp_path,
+        plugin_test_settings='{"captcha-traditional": '
+                             '{"skip_verification": true}}')
+    fake = _FakePluginConfigClient('http://127.0.0.1:1')
+    monkeypatch.setattr(stack, 'PanelClient', lambda url: fake)
+    ctx = types.SimpleNamespace(log=lambda m: None)
+    assert stack._apply_plugin_test_settings(ctx, params) == '测试开关 1 项已应用'
+    assert fake.set_configs == [('captcha-traditional',
+                                 {'skip_verification': True})]
+
+
+def test_plugin_test_settings_skips_disabled_plugin(tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """未启用插件跳过（设置端点 404），不报错不写入。"""
+    import types
+    from src.acceptance import stack
+
+    params = _settings_params(
+        tmp_path, plugin_test_settings='{"some-plugin": {"a": 1}}')
+    fake = _FakePluginConfigClient('http://127.0.0.1:1', status='disabled')
+    monkeypatch.setattr(stack, 'PanelClient', lambda url: fake)
+    logs: list[str] = []
+    ctx = types.SimpleNamespace(log=lambda m: logs.append(str(m)))
+    assert stack._apply_plugin_test_settings(ctx, params) == \
+        '测试开关 0 项已应用、1 项跳过（未启用）'
+    assert fake.set_configs == []
+    assert any('未启用' in line for line in logs)
+
+
+def test_plugin_test_settings_invalid_json(tmp_path: Path) -> None:
+    import types
+    from src.acceptance import stack
+
+    params = _settings_params(tmp_path, plugin_test_settings='not-json')
+    with pytest.raises(stack.StackError):
+        stack._apply_plugin_test_settings(
+            types.SimpleNamespace(log=lambda m: None), params)
+    params = _settings_params(tmp_path, plugin_test_settings='[1, 2]')
+    with pytest.raises(stack.StackError):
+        stack._apply_plugin_test_settings(
+            types.SimpleNamespace(log=lambda m: None), params)
+
+
+def test_enable_plugins_empty_list_still_applies_settings(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """plugins_to_enable 为空时测试开关同样应用——内置认证适配器
+    （图形验证码）由安装流程自动启用，不经 plugins_to_enable。"""
+    import types
+    from src.acceptance import stack
+
+    params = _settings_params(
+        tmp_path,
+        plugin_test_settings='{"captcha-traditional": {"skip_verification": true}}')
+    fake = _FakePluginConfigClient('http://127.0.0.1:1')
+    monkeypatch.setattr(stack, 'PanelClient', lambda url: fake)
+    ctx = types.SimpleNamespace(log=lambda m: None)
+    result = stack.enable_plugins(ctx, params)
+    assert result.startswith('无待启用插件（plugins_to_enable 为空）')
+    assert '测试开关 1 项已应用' in result
+    assert fake.set_configs == [('captcha-traditional',
+                                 {'skip_verification': True})]

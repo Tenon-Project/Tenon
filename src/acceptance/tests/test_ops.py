@@ -25,7 +25,8 @@ def _ctx(tmp_path: Path, params: ResolvedParams) -> RunContext:
 
 def test_ops_registry_frozen() -> None:
     assert set(OPS) == {'s3_degrade', 's3_recover',
-                        'tdengine_degrade', 'tdengine_recover'}
+                        'tdengine_degrade', 'tdengine_recover',
+                        'node_health'}
     with pytest.raises(TypeError):
         OPS['nope'] = s3_degrade  # type: ignore[index]
 

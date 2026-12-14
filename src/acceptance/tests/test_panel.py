@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from src.acceptance.panel import PanelClient, PanelError, PanelReply
 
 
@@ -263,3 +265,22 @@ def test_node_online_reads_basedata() -> None:
     assert client.node_online('u1') is True
     assert client.node_online('u2') is False
     assert client.node_online('nope') is False
+
+
+def test_plugin_set_config_puts_values() -> None:
+    """插件设置写入走 PUT /api/plugins/<id>/config，body 为
+    {"values": {...}}（真实契约：update_plugin_config 的 section 归一）。"""
+    client = _ScriptedClient(script=[])
+    client.client.plugin_set_config('some-plugin', {'skip_verification': True})
+    assert client.calls == [
+        {'method': 'PUT', 'path': '/api/plugins/some-plugin/config',
+         'body': {'values': {'skip_verification': True}}}]
+
+
+def test_plugin_set_config_failure_raises() -> None:
+    """写入失败（如 404 插件未启用 / 400 字段非法）必须抛 PanelError。"""
+    client = PanelClient('http://127.0.0.1:1')
+    client.request = (lambda method, path, **k:  # type: ignore[method-assign]
+                      _reply(404, 'PLUGIN_UNAVAILABLE', message='插件不可用'))
+    with pytest.raises(PanelError, match='插件不可用'):
+        client.plugin_set_config('some-plugin', {'a': 1})

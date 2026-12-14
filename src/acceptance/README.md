@@ -80,6 +80,13 @@ python3 manage.py acceptance run --param run_name=sm1
   全集重试、NOT_DECLARED 时剔除未声明者）、协议接受、级联依赖确认；
   沙箱禁用确认（`PLUGIN_SANDBOX_CONFIRMATION_REQUIRED`）绝不自动通过，
   必须人工处理。
+- 插件测试开关（`plugin_test_settings`，JSON：插件 ID → 设置对象）：
+  启用闭环收尾逐项经 `PUT /api/plugins/<id>/config` 写入；未启用插件
+  跳过并记录（设置端点对未启用插件 404），已启用但写入失败则阶段失败
+  。默认打开图形验证码的 `skip_verification`（内置认证适配器由安装流程
+  自动启用，不经过 `plugins_to_enable`）——否则登录错误口令用例会触发
+  验证码墙阻塞后续浏览器用例；需要验收验证码流程本身时用
+  `--param plugin_test_settings='{}'` 关闭。
 
 回收按回执精确执行（`stack down -v` 仅本轮前缀 + 台账镜像删除），不做全局
 prune。失败时 `keep_on_failure=true` 保留现场。
@@ -111,6 +118,9 @@ python3 -m src.acceptance run --steps auth,nodes    # 只跑指定阶段
 
 浏览器阶段的 `requires` 参数缺失时整阶段 SKIP（记原因，不报错）：
 同一套件在无 GPU 节点/无 CVAT/无 LLM 的环境自动裁剪。
+内置宿主域套件在节点浏览器阶段前含 `node_health` op 前置检查：接线进程
+已死或接线未执行时 fail-fast 并附进程状态与 node.log 尾部，浏览器断言
+不再 30 秒超时后只留「元素不可见」。
 
 ## 浏览器 spec 契约
 
@@ -121,6 +131,10 @@ python3 -m src.acceptance run --steps auth,nodes    # 只跑指定阶段
 - spec 内 `@tag` 与套件 YAML 的 `grep` 对应；运行器按阶段生成覆盖配置
   （`baseURL`/`testDir`/`testMatch`/`testIgnore`/`webServer: undefined`/报告输出），
   基线配置中的 vite devServer 与 testMatch 白名单一律被中和。
+- 超时语义：生成配置**不覆盖顶层 `timeout`**——每测试预算跟随 base 配置
+  （宿主 120s / training 300s）；`browser_timeout_ms` 是**动作超时**
+  （`use.actionTimeout`），`expect` 上限 `min(5000, actionTimeout)`。
+  曾把顶层 timeout 覆盖为 30s，两轮真实 E2E 共 15 例长等待用例被强杀。
 - spec 禁止硬编码端口/凭据/地址：一律经 `support/params.ts` 读取
   `ACCEPTANCE_PARAMS_FILE`（运行器注入）。
 

@@ -260,19 +260,20 @@ class ResolvedParams:
         return result
 
 
-def run_state_snapshot(params: ResolvedParams,
-                       registry: ParamRegistry) -> dict[str, Any]:
-    """可安全回灌 run 层的运行态副本：剔除缺失值与**派生值**。
+def run_state_snapshot(params: ResolvedParams) -> dict[str, Any]:
+    """可安全回灌 run 层的运行态副本：剔除缺失值与**真派生值**。
 
     run 层优先级高于 ``derive``；把上一轮派生结果当来源回灌会把联动钉死
     （真实冒烟：端口改绑 28444 后 ``gateway_mtls_local`` 仍是 28443，
-    节点连错网关）。派生参数一律剔除，由解析器按新依赖重新求值。
+    节点连错网关）。剔除以 provenance 为准：只剔除解析器算出来的值
+    （``derived``）；派生参数被用户显式指定（cli/env/profile/run）时
+    provenance 是显式来源，必须原样回灌——显式值本就应压过 ``derive``，
+    按注册表一律剔除会把显式覆盖静默回退成派生值。
     """
-    derived = {spec.name for spec in registry.specs()
-               if spec.derive is not None}
     return {name: value for name, value in
             params.to_dict(include_secrets=True).items()
-            if name not in params.missing and name not in derived}
+            if name not in params.missing
+            and params.provenance.get(name) != 'derived'}
 
 
 def _iter_topological(specs: Mapping[str, ParamSpec]) -> list[str]:

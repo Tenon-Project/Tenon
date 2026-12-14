@@ -451,7 +451,7 @@ def _reresolve(ctx: RunContext, params: ResolvedParams,
     )
     from src.acceptance.profiles import build_sources
 
-    run_state = run_state_snapshot(params, ctx.registry)
+    run_state = run_state_snapshot(params)
     run_state.update(overrides)
     _write_run_state(ctx, run_state)
     registry = ctx.registry
@@ -746,14 +746,18 @@ def install_panel(ctx: RunContext, params: ResolvedParams) -> str:
 
 
 def enable_plugins(ctx: RunContext, params: ResolvedParams) -> str:
-    """按 ``plugins_to_enable``（逗号分隔）逐个走审批-启用闭环。
+    """按 ``plugins_to_enable``（逗号分隔）逐个走审批-启用闭环，
+    收尾应用 ``plugin_test_settings`` 测试开关。
 
-    插件清单来自参数（profile/CLI 数据），宿主代码不内置任何插件 ID。
+    插件清单与开关值均来自参数（profile/CLI 数据），宿主代码不内置任何插件 ID；
+    测试开关在插件清单为空时同样应用——内置认证适配器由安装流程自动启用，
+    不经过 ``plugins_to_enable``。
     """
     raw = str(params.get('plugins_to_enable', ''))
     plugin_ids = [item.strip() for item in raw.split(',') if item.strip()]
+    settings_detail = _apply_plugin_test_settings(ctx, params)
     if not plugin_ids:
-        return '无待启用插件（plugins_to_enable 为空）'
+        return f'无待启用插件（plugins_to_enable 为空）；{settings_detail}'
     api_url = str(params.get('panel_api_url', ''))
     client = PanelClient(api_url)
     enabled: list[str] = []
@@ -773,7 +777,52 @@ def enable_plugins(ctx: RunContext, params: ResolvedParams) -> str:
     receipt['plugins_enabled'] = sorted(set(receipt.get('plugins_enabled', []))
                                         | set(enabled))
     _write_receipt(work_dir, receipt)
-    return f'已启用 {len(enabled)} 个插件：{", ".join(enabled)}'
+    return (f'已启用 {len(enabled)} 个插件：{", ".join(enabled)}；'
+            f'{settings_detail}')
+
+
+def _apply_plugin_test_settings(ctx: RunContext, params: ResolvedParams) -> str:
+    """安装/启用后应用插件测试开关（``plugin_test_settings``）。
+
+    契约为 JSON 对象：插件 ID → 设置对象。设置端点对未启用插件返回 404，
+    故逐项先查状态：未启用即跳过并记录（对应功能未生效，无开关可言）；
+    已启用但写入失败则阶段失败——否则浏览器验收会静默撞上验证码墙这类
+    非显性阻塞。
+    """
+    raw = str(params.get('plugin_test_settings', '')).strip()
+    if not raw:
+        return '无测试开关（plugin_test_settings 为空）'
+    try:
+        declared = json.loads(raw)
+    except ValueError as exc:
+        raise StackError(f'plugin_test_settings 不是合法 JSON：{exc}') from exc
+    if type(declared) is not dict:
+        raise StackError('plugin_test_settings 必须是 JSON 对象（插件 ID → 设置对象）')
+    applied: list[str] = []
+    skipped: list[str] = []
+    client = PanelClient(str(params.get('panel_api_url', '')))
+    try:
+        client.login(str(params.get('admin_username', '')),
+                     str(params.get('admin_password', '')))
+        for plugin_id, values in declared.items():
+            if type(plugin_id) is not str or type(values) is not dict:
+                raise StackError(
+                    f'plugin_test_settings 条目非法：{plugin_id!r} → {values!r}')
+            if client.plugin_status(plugin_id) != 'enabled':
+                ctx.log(f'插件测试开关跳过（插件未启用）：{plugin_id}')
+                skipped.append(plugin_id)
+                continue
+            ctx.log(f'应用插件测试开关：{plugin_id}（{len(values)} 项）')
+            client.plugin_set_config(plugin_id, values)
+            applied.append(plugin_id)
+    except PanelError as exc:
+        raise StackError(f'插件测试开关应用失败：{exc}') from exc
+    finally:
+        client.close()
+    detail = f'{len(applied)} 项已应用'
+    if skipped:
+        detail += f'、{len(skipped)} 项跳过（未启用）'
+    return f'测试开关 {detail}'
 
 
 # ── 回收 ────────────────────────────────────────────────────────

@@ -206,6 +206,13 @@ def build_default_registry() -> ParamRegistry:
     reg.add('install_site_name', k.STR, '安装配置：站点名', default='Tenon 验收', group='install')
     reg.add('plugins_to_enable', k.STR, '待启用插件 ID 清单（逗号分隔，由 profile/CLI 提供）',
             default='', group='install')
+    # 插件测试开关：JSON 对象（插件 ID → 设置对象），安装/插件启用后逐项应用。
+    # 内置认证适配器（图形验证码）由安装流程自动启用，其 skip_verification 测试
+    # 开关（供自动化与本地联调）默认打开，否则登录错误口令测试会触发验证码墙
+    # 阻塞后续浏览器用例；需要验收验证码流程本身时用 --param 覆盖为 '{}'
+    reg.add('plugin_test_settings', k.STR, '插件测试开关（JSON：插件 ID → 设置对象）',
+            default='{"captcha-traditional": {"skip_verification": true}}',
+            group='install')
     # 对外可达地址（探测本机 LAN IP；远端节点/预签名公共端点依赖它）
     reg.add('external_ip', k.STR, '本机对外可达 IP（探测 en0；无外网需求时可 127.0.0.1）',
             discovery='external_ip', group='install')

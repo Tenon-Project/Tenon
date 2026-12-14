@@ -33,7 +33,8 @@ from src.acceptance.shell import ShellError, run_command
 
 __all__ = [
     'NodeOpsError', 'render_node_config', 'fetch_signing_descriptor',
-    'ensure_panel_node', 'attach_nodes', 'purge_nodes', 'node_status',
+    'ensure_panel_node', 'attach_nodes', 'node_health', 'purge_nodes',
+    'node_status',
 ]
 
 #: 在线等待（秒）：含 CA 发现、CSR 注册、mTLS 隧道建立
@@ -418,6 +419,83 @@ def attach_nodes(ctx: RunContext, params: ResolvedParams) -> str:
     if not results:
         return '节点未接线（cpu/gpu 模式均为 none）'
     return '；'.join(results)
+
+
+def node_health(ctx: RunContext, params: ResolvedParams) -> str:
+    """浏览器验收前的节点接线健康检查（fail-fast，根因显性化）。
+
+    节点页面断言依赖节点「在线」；接线进程已死或接线未执行时，浏览器
+    阶段只会 30 秒超时且断言失败不指向根因。本 op 先查面板在线状态，
+    失败时本地节点附进程存活与 node.log 尾部，直接给出可执行线索。
+    """
+    checks: list[tuple[str, str, str]] = []  # (role, 名称, 本地运行目录)
+    cpu_mode = str(params.get('node_cpu_mode', 'none'))
+    gpu_mode = str(params.get('node_gpu_mode', 'none'))
+    if cpu_mode not in {'local', 'none'} or gpu_mode not in {'ssh', 'none'}:
+        raise NodeOpsError(f'节点模式非法：cpu={cpu_mode} gpu={gpu_mode}')
+    if cpu_mode == 'local':
+        checks.append(('cpu', str(params.get('node_cpu_name', '')),
+                       str(params.get('node_cpu_run_dir', ''))))
+    if gpu_mode == 'ssh':
+        checks.append(('gpu', str(params.get('node_gpu_name', '')), ''))
+    if not checks:
+        return '跳过节点健康检查（cpu/gpu 模式均为 none）'
+    client = _panel_client(params)
+    try:
+        client.login(str(params.get('admin_username', '')),
+                     str(params.get('admin_password', '')))
+        for role, name, run_dir in checks:
+            if not name:
+                raise NodeOpsError(f'缺少节点名称参数：node_{role}_name')
+            uuid = client.node_uuid_by_name(name)
+            if not uuid:
+                raise NodeOpsError(f'{role} 节点在面板不存在：{name}'
+                                   f'（attach_nodes 未执行？）')
+            if client.node_online(uuid):
+                ctx.log(f'节点在线：{name}（{uuid}）')
+                continue
+            hint = _local_offline_hint(run_dir) if role == 'cpu' else ''
+            raise NodeOpsError(f'{role} 节点离线：{name}（{uuid}）{hint}')
+    except PanelError as exc:
+        raise NodeOpsError(f'节点健康检查失败：{exc}') from exc
+    finally:
+        client.close()
+    return f'{len(checks)} 个节点在线'
+
+
+def _local_offline_hint(run_dir: str) -> str:
+    """本地 CPU 节点离线的诊断附加：进程存活状态 + node.log 尾部。"""
+    if not run_dir:
+        return ''
+    directory = Path(run_dir)
+    if not directory.is_dir():
+        return '（本地运行目录不存在，attach_nodes 未执行或已回收）'
+    pid_file = directory / 'node.pid'
+    if pid_file.is_file():
+        try:
+            pid = int(pid_file.read_text(encoding='utf-8').strip())
+        except (ValueError, OSError):
+            pid = 0
+        if pid:
+            try:
+                os.kill(pid, 0)
+                process_state = f'进程 {pid} 存活但未上线'
+            except ProcessLookupError:
+                process_state = f'进程 {pid} 未运行'
+            except PermissionError:
+                process_state = f'进程 {pid} 存活（属主不同）但未上线'
+            except OSError as exc:
+                process_state = f'进程 {pid} 状态未知（{exc}）'
+        else:
+            process_state = 'pid 文件内容非法'
+    else:
+        process_state = '无 pid 文件'
+    log_path = directory / 'node.log'
+    tail = ''
+    if log_path.is_file():
+        raw = log_path.read_bytes()[-800:]
+        tail = raw.decode('utf-8', 'replace').strip()[-400:]
+    return f'（{process_state}' + (f'；node.log 尾：{tail}' if tail else '') + '）'
 
 
 def _purge_cpu(ctx: RunContext, params: ResolvedParams) -> list[str]:

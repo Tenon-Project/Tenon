@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 from src.acceptance.evidence import RunContext
+from src.acceptance.nodeops import node_health
 from src.acceptance.params import ResolvedParams
 from src.acceptance.shell import ShellError, run_command
 from src.acceptance.stack import read_receipt
@@ -86,4 +87,5 @@ OPS: Mapping[str, OpFunc] = MappingProxyType({
     's3_recover': s3_recover,
     'tdengine_degrade': tdengine_degrade,
     'tdengine_recover': tdengine_recover,
+    'node_health': node_health,
 })

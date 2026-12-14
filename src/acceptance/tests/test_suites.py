@@ -30,10 +30,10 @@ def test_host_suite_shape() -> None:
     suite = load_suite(None)
     assert suite.id == 'host'
     ids = [phase.id for phase in suite.phases]
-    assert ids == ['auth', 'users', 'guard', 'nodes', 'plugins',
-                   's3_degrade', 'degradation', 's3_recover']
+    assert ids == ['auth', 'users', 'guard', 'node_health', 'nodes',
+                   'plugins', 's3_degrade', 'degradation', 's3_recover']
     for phase in suite.phases:
-        if phase.id in ('s3_degrade', 's3_recover'):
+        if phase.id in ('s3_degrade', 's3_recover', 'node_health'):
             assert isinstance(phase, OpPhase)
             assert phase.fn is OPS[phase.id]
         else:
@@ -46,7 +46,7 @@ def test_host_suite_shape() -> None:
     # guard spec 当前只做登录与页面渲染（2FA 面板自适应），不消费 TOTP 种子
     assert by_id['guard'].requires == ('admin_user_id',)
     spec = host_suite()
-    assert len(spec.phases) == 8
+    assert len(spec.phases) == 9
 
 
 def test_yaml_suite_loads(tmp_path: Path) -> None:

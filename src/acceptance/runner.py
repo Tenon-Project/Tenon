@@ -25,6 +25,13 @@ from src.acceptance.params import ResolvedParams
 OpFunc = Callable[[RunContext, ResolvedParams], str]
 
 
+def _exec(cmd: list[str], cwd: str, env: dict[str, str],
+          timeout: float) -> subprocess.CompletedProcess[str]:
+    """子进程执行入口（测试以 fake 注入，验证真实失败 payload 的处置路径）。"""
+    return subprocess.run(cmd, cwd=cwd, env=env, timeout=timeout,
+                          capture_output=True, text=True, check=False)
+
+
 class PhaseError(RuntimeError):
     """阶段执行失败。"""
 
@@ -134,8 +141,12 @@ class Runner:
         width, height = _viewport_size(str(params.get('browser_viewport', '1600x1200')))
         headless = params.get_bool('browser_headless')
         base_url = str(params.get('panel_base_url', ''))
-        timeout_ms = params.get_int('browser_timeout_ms')
-        expect_ms = min(5000, timeout_ms)  # expect 必须不高于 actionTimeout
+        # browser_timeout_ms 语义是**动作超时**（use.actionTimeout），不是每测试
+        # 预算：生成配置不得设顶层 timeout，否则会覆盖 base 配置的每测试预算
+        # （宿主 120s / training 300s），长等待用例被 30s 强杀（两轮真实 E2E
+        # 共 15 例因此 timedOut）
+        action_ms = params.get_int('browser_timeout_ms')
+        expect_ms = min(5000, action_ms)  # expect 必须不高于 actionTimeout
         generated = playwright_dir / f'config-{phase.id}.ts'
         content = (
             'import type { PlaywrightTestConfig } from \'@playwright/test\'\n'
@@ -146,7 +157,8 @@ class Runner:
             f'  testMatch: {json.dumps(["**/*.spec.ts"])},\n'
             '  testIgnore: [],\n'
             '  webServer: undefined,\n'
-            f'  timeout: {timeout_ms},\n'
+            # 顶层 timeout 不覆盖：每测试预算跟随 base 配置（宿主 120s /
+            # training 300s）；动作预算由 use.actionTimeout 提供
             # outputDir 必须是本阶段专属子目录：Playwright 启动时会清空
             # outputDir，若与生成的 config-*.ts 同目录，worker require 配置
             # 前文件已被自身清空（真实冒烟发现的缺陷）
@@ -159,7 +171,7 @@ class Runner:
             f'    baseURL: {json.dumps(base_url)},\n'
             f'    headless: {str(headless).lower()},\n'
             f'    viewport: {{ width: {width}, height: {height} }},\n'
-            f'    actionTimeout: {timeout_ms},\n'
+            f'    actionTimeout: {action_ms},\n'
             f'    expect: {{ timeout: {expect_ms} }},\n'
             "    locale: 'zh-CN',\n"
             "    trace: 'retain-on-failure',\n"
@@ -184,8 +196,7 @@ class Runner:
         env = dict(os.environ)
         env['ACCEPTANCE_PARAMS_FILE'] = str(ctx.work_dir / 'params.browser.json')
         ctx.log(f'[{phase.id}] 执行：{" ".join(cmd)}（cwd={self.web_develop_dir}）')
-        proc = subprocess.run(cmd, cwd=str(self.web_develop_dir), env=env,
-                              capture_output=True, text=True, timeout=3600, check=False)
+        proc = _exec(cmd, str(self.web_develop_dir), env, 3600)
         tail = (proc.stdout or '')[-4000:]
         if proc.stderr:
             tail += '\n[stderr]\n' + proc.stderr[-2000:]
@@ -202,16 +213,8 @@ class Runner:
         detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
                   f'{stats["skipped"]} 跳过')
         if stats['failed']:
-            # 同 spec 的每个用例都检查（不止首个），失败清单全量进消息
-            failed_specs = [
-                f'{spec["file"]}:{spec["fullTitle"]}'
-                for spec in self._iter_specs(payload)
-                if any(
-                    any(outcome.get('status') == 'unexpected'
-                        for outcome in (test or {}).get('results') or [])
-                    for test in spec.get('tests') or [{}]
-                )
-            ][:10]
+            # 失败清单取 test 级 unexpected/flaky（result 级无该状态值）
+            failed_specs = self._failed_specs(payload)[:10]
             raise PhaseError(f'{detail}；失败：{"; ".join(failed_specs)}')
         return detail
 
@@ -228,20 +231,49 @@ class Runner:
 
     @staticmethod
     def _summarize_results(payload: Mapping[str, Any]) -> dict[str, int]:
-        """从 Playwright JSON reporter 汇总计数（递归嵌套 suites）。"""
+        """汇总计数，以顶层 ``stats`` 为权威（Playwright 自身判定）。
+
+        状态层级契约：result 级（``results[].status``）只可能是
+        passed/failed/timedOut/skipped/interrupted；``unexpected``/``flaky``
+        是 **test 级**状态（``tests[].status``）。历史缺陷：在 result 级找
+        ``unexpected`` 永远落空，timedOut/failed 全被计为 passed——两轮
+        E2E「全绿」实为全红且失败后自动回收了现场。
+        """
+        stats = payload.get('stats')
+        if type(stats) is dict and stats:
+            return {
+                'passed': int(stats.get('expected') or 0),
+                'failed': int(stats.get('unexpected') or 0)
+                          + int(stats.get('flaky') or 0),
+                'skipped': int(stats.get('skipped') or 0),
+            }
+        # 旧形状兜底：按 test 级状态计数（层级与上面保持一致）
         passed = failed = skipped = 0
         for spec in Runner._iter_specs(payload):
-            for test in spec.get('tests', []):
-                statuses = [outcome.get('status') for outcome in test.get('results', [])]
-                if not statuses:
-                    continue
-                if 'unexpected' in statuses:
+            for test in spec.get('tests') or []:
+                status = test.get('status')
+                if status in ('unexpected', 'flaky'):
                     failed += 1
-                elif all(status == 'skipped' for status in statuses):
+                elif status == 'skipped':
                     skipped += 1
-                else:
+                elif status == 'expected':
                     passed += 1
         return {'passed': passed, 'failed': failed, 'skipped': skipped}
+
+    @staticmethod
+    def _failed_specs(payload: Mapping[str, Any]) -> list[str]:
+        """失败用例清单（test 级 unexpected/flaky），file:用例名。
+
+        真实 payload 中 spec/test 级均无 ``fullTitle``（恒 None），用例名
+        在 ``spec.title``（一个 spec 即一个 ``test()`` 块）。
+        """
+        out: list[str] = []
+        for spec in Runner._iter_specs(payload):
+            name = spec.get('fullTitle') or spec.get('title') or '?'
+            for test in spec.get('tests') or []:
+                if test.get('status') in ('unexpected', 'flaky'):
+                    out.append(f'{spec.get("file", "?")}:{name}')
+        return out
 
     # ── 套件 ────────────────────────────────────────────────────
 

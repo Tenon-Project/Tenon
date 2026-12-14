@@ -240,7 +240,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         # 第二遍：栈与节点就绪后全量探测（安装状态/节点 UUID/TOTP 等）
         # run_state 剔除派生值：run 层优先级高于 derive，回灌旧派生结果
         # 会把联动钉死（端口改绑后 URL 类派生参数不跟随）
-        run_state = run_state_snapshot(params, build_default_registry())
+        run_state = run_state_snapshot(params)
         params = _resolve(cli_params, args.profile, run_state=run_state,
                           probes=build_probes())
         ctx.params = params
