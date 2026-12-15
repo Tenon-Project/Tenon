@@ -1097,3 +1097,151 @@ def test_enable_plugins_empty_list_still_applies_settings(
     assert '测试开关 1 项已应用' in result
     assert fake.set_configs == [('captcha-traditional',
                                  {'skip_verification': True})]
+
+
+def _prewarm_params(tmp_path: Path, **extra: Any) -> ResolvedParams:
+    return _settings_params(
+        tmp_path,
+        plugins_to_enable='training-core,plugin-b',
+        **extra)
+
+
+def test_prewarm_plugin_deps_command_and_partial_skip(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """预热只作用于未启用插件（回执），经 docker exec 中性路径模式执行，
+    索引跟随 pip_index_url（默认 aliyun / 显式 / 空），预算经参数层。"""
+    import types
+    from src.acceptance import stack
+
+    params = _prewarm_params(
+        tmp_path,
+        plugin_prewarm_timeout_sec='600',
+        pip_index_url='https://mirrors.example/simple/')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    work_dir.mkdir(parents=True)
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': ['plugin-b'],
+    })
+    cmds: list[tuple[list[str], float]] = []
+    def fake_run(cmd: list[str], ctx: object, timeout: float,
+                 log_cmd: bool = True) -> str:
+        cmds.append((list(cmd), timeout))
+        return 'ok'
+    monkeypatch.setattr(stack, '_run', fake_run)
+    result = stack.prewarm_plugin_deps(
+        types.SimpleNamespace(log=lambda m: None), params)
+    # 已启用 plugin-b 不重复预热；预算 600s 原样传递
+    assert len(cmds) == 1
+    cmd, timeout = cmds[0]
+    assert cmd[:3] == ['docker', 'exec', 'ac_tst11_django']
+    assert cmd[3:5] == ['sh', '-c']
+    script = cmd[5]
+    assert '*/training-core/requirements.txt' in script
+    assert '/app/data/plugin-venvs/training-core' in script
+    assert '--index-url https://mirrors.example/simple/' in script
+    assert '--no-cache-dir' in script
+    assert timeout == 600.0
+    assert 'training-core 已预热' in result
+    assert '已启用跳过：plugin-b' in result
+
+    # 索引缺省回退默认 aliyun；显式空则不注入 --index-url
+    cmds.clear()
+    params2 = _prewarm_params(tmp_path)
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': ['plugin-b'],
+    })
+    stack.prewarm_plugin_deps(types.SimpleNamespace(log=lambda m: None),
+                              params2)
+    assert ('--index-url https://mirrors.aliyun.com/pypi/simple/'
+            in cmds[0][0][5])
+    cmds.clear()
+    params3 = _prewarm_params(tmp_path, pip_index_url='')
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': ['plugin-b'],
+    })
+    stack.prewarm_plugin_deps(types.SimpleNamespace(log=lambda m: None),
+                              params3)
+    assert '--index-url' not in cmds[0][0][5]
+
+
+def test_prewarm_plugin_deps_failure_non_blocking(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """预热失败不阻断（产品自身安装/重试仍兜底），结果响亮记录。"""
+    import types
+    from src.acceptance import stack
+
+    params = _prewarm_params(tmp_path)
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    work_dir.mkdir(parents=True)
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': [],
+    })
+    def boom(cmd: list[str], ctx: object, timeout: float,
+             log_cmd: bool = True) -> str:
+        raise stack.StackError('pip 下载超时')
+    monkeypatch.setattr(stack, '_run', boom)
+    result = stack.prewarm_plugin_deps(
+        types.SimpleNamespace(log=lambda m: None), params)
+    assert 'training-core 预热失败' in result
+    assert 'plugin-b 预热失败' in result
+
+
+def test_prewarm_plugin_deps_guardrail_skips(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """守卫面：禁用预算 / 无清单 / 均已启用 / ID 含 shell 元字符 / 回执无
+    项目名——一律跳过且不触碰 docker（参数流入容器内 shell，注入面闭合）。"""
+    import types
+    from src.acceptance import stack
+
+    logs: list[str] = []
+    ctx = types.SimpleNamespace(log=logs.append)
+    called: list[str] = []
+    def guard(cmd: list[str], ctxx: object, timeout: float,
+              log_cmd: bool = True) -> str:
+        called.append(str(cmd))
+        return 'ok'
+    monkeypatch.setattr(stack, '_run', guard)
+
+    params = _prewarm_params(tmp_path, plugin_prewarm_timeout_sec='0')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    work_dir.mkdir(parents=True)
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': [],
+    })
+    assert '已禁用' in stack.prewarm_plugin_deps(ctx, params)
+
+    # 无待启用清单
+    params_none = _settings_params(tmp_path, plugins_to_enable='')
+    assert '无待启用插件' in stack.prewarm_plugin_deps(ctx, params_none)
+
+    # 均已启用（预算取默认，禁用分支已在上一个用例覆盖）
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': ['training-core', 'plugin-b'],
+    })
+    params_budgeted = _prewarm_params(tmp_path)
+    assert '均已启用跳过' in stack.prewarm_plugin_deps(ctx, params_budgeted)
+
+    # 插件 ID 含 shell 元字符 → 逐个跳过，不执行
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': 'ac_tst11',
+        'plugins_enabled': [],
+    })
+    params_evil = _settings_params(
+        tmp_path, plugins_to_enable='evil; rm -rf /')
+    result = stack.prewarm_plugin_deps(ctx, params_evil)
+    assert 'ID 非法' in result
+
+    # 回执无项目名 → 跳过
+    params_noproj = _prewarm_params(tmp_path)
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst11', 'project': '', 'plugins_enabled': [],
+    })
+    assert '回执无栈项目名' in stack.prewarm_plugin_deps(ctx, params_noproj)
+
+    assert called == []

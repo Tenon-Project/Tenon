@@ -305,6 +305,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 ctx.log(stack.install_panel(ctx, params))
             if params.get_bool('do_enable_plugins'):
                 ctx.log('插件启用审批闭环')
+                # 预热插件隔离依赖（best-effort）：产品 venv 安装固定 600s 预算
+                # 且冷装全量重下，慢链路上新栈首次启用必超时（预热失败不阻断，
+                # 产品自身安装/重试仍兜底）
+                ctx.log(stack.prewarm_plugin_deps(ctx, params))
                 ctx.log(stack.enable_plugins(ctx, params))
         # 节点接线先于全量探测：节点 UUID 只有节点在面板存在后才可探测
         nodeops.attach_nodes(ctx, params)

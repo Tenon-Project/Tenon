@@ -201,6 +201,12 @@ def build_default_registry() -> ParamRegistry:
             '——真实事件 20261215-181226 轮插件启用依赖安装国际线超时失败；'
             '空 = 基础 compose 默认 pypi.org）',
             default='https://mirrors.aliyun.com/pypi/simple/', group='stack')
+    reg.add('plugin_prewarm_timeout_sec', k.INT,
+            '插件隔离依赖预热超时预算（秒；0 = 禁用。产品插件 venv 安装固定 '
+            '600s 预算且 --no-cache-dir 冷装全量重下，慢链路上新栈首次启用必'
+            '超时——真实事件 20261215-191047 轮启用 615218ms 失败；预热把产品'
+            '启用收敛到 satisfied 跳过分支，预热自身失败不阻断启用）',
+            default=1800, group='stack')
 
     # ── 安装配置（栈内连接参数）─────────────────────────────────
     reg.add('install_db_host', k.STR, '安装配置：数据库 host（栈内服务名）', default='postgres', group='install')

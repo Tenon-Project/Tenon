@@ -907,6 +907,77 @@ def install_panel(ctx: RunContext, params: ResolvedParams) -> str:
 # ── 插件启用 ────────────────────────────────────────────────────
 
 
+def prewarm_plugin_deps(ctx: RunContext, params: ResolvedParams) -> str:
+    """预热插件隔离依赖安装（best-effort，失败不阻断）。
+
+    产品插件 venv 安装是固定 600s 预算且 ``--no-cache-dir``（冷装全量重下），
+    慢链路上新栈首次启用必超时（真实事件：20261215-191047 轮启用 615218ms
+    失败）。本步骤把清单内尚未启用（回执）插件的 requirements 预装进产品
+    插件 venv：产品侧校验顶层 dist-info 满足后即收敛为跳过或秒级 no-op。
+    venv 缺失时按产品方式先创建（``python -m venv`` + pip upgrade）；
+    安装索引跟随 ``pip_index_url``。宿主零插件知识：插件 ID 仅用于构造
+    中性路径模式 ``*/<id>/requirements.txt``，ID 须匹配安全字符集，
+    否则跳过（参数流入容器内 shell 脚本，注入面必须闭合）。
+    """
+    raw = str(params.get('plugins_to_enable', ''))
+    plugin_ids = [item.strip() for item in raw.split(',') if item.strip()]
+    if not plugin_ids:
+        return '插件依赖预热：无待启用插件，跳过'
+    try:
+        budget = float(str(params.get('plugin_prewarm_timeout_sec', 1800)))
+    except ValueError:
+        ctx.log(f'插件依赖预热：plugin_prewarm_timeout_sec 非法，跳过'
+                f'（值={params.get("plugin_prewarm_timeout_sec", "")!r}）')
+        return '插件依赖预热：跳过（超时预算非法）'
+    if budget <= 0:
+        return '插件依赖预热：已禁用（plugin_prewarm_timeout_sec<=0）'
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    receipt = read_receipt(work_dir) or {}
+    already = {str(item) for item in receipt.get('plugins_enabled', [])}
+    todo = [pid for pid in plugin_ids if pid not in already]
+    skipped = [pid for pid in plugin_ids if pid in already]
+    if not todo:
+        return f'插件依赖预热：均已启用跳过（{", ".join(skipped)}）'
+    project = str(receipt.get('project', ''))
+    if not project:
+        ctx.log('插件依赖预热：回执无栈项目名，跳过')
+        return '插件依赖预热：跳过（回执无栈项目名）'
+    pip_index = str(params.get('pip_index_url', '') or '').strip()
+    index_flag = f'--index-url {pip_index} ' if pip_index else ''
+    results: list[str] = []
+    for pid in todo:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', pid):
+            ctx.log(f'插件依赖预热：插件 ID 含非法字符，跳过：{pid!r}')
+            results.append(f'{pid} 跳过（ID 非法）')
+            continue
+        # 插件 ID 仅用于中性路径模式（*/<id>/requirements.txt）与 venv 目录名
+        # （与产品 PLUGIN_VENV_ROOT 约定一致），宿主不内置任何插件结构知识
+        script = (
+            'V=/app/data/plugin-venvs/{pid}; '
+            'R=$(find /app/src/plugins /app/plugins -maxdepth 6 -type f '
+            ' -path "*/{pid}/requirements.txt" 2>/dev/null | head -1); '
+            'if [ -z "$R" ]; then echo "no requirements.txt, skip"; exit 0; fi; '
+            'if [ ! -x "$V/bin/pip" ]; then '
+            '/usr/local/bin/python3 -m venv "$V" && "$V/bin/pip" install '
+            '--upgrade pip; fi; '
+            '"$V/bin/pip" install --no-cache-dir --retries 5 --timeout 60 '
+            '{index}-r "$R"'
+        ).format(pid=pid, index=index_flag)
+        ctx.log(f'预热插件依赖：{pid}（预算 {budget:.0f}s，索引 '
+                f'{"镜像" if pip_index else "pypi.org"}）')
+        try:
+            _run(['docker', 'exec', f'{project}_django', 'sh', '-c', script],
+                 ctx, budget, log_cmd=False)
+            results.append(f'{pid} 已预热')
+        except StackError as exc:
+            ctx.log(f'插件依赖预热失败（不阻断，产品自身安装兜底）：{pid}: {exc}')
+            results.append(f'{pid} 预热失败')
+    detail = '；'.join(results)
+    if skipped:
+        detail += f'（已启用跳过：{", ".join(skipped)}）'
+    return f'插件依赖预热：{detail}'
+
+
 def enable_plugins(ctx: RunContext, params: ResolvedParams) -> str:
     """按 ``plugins_to_enable``（逗号分隔）逐个走审批-启用闭环，
     收尾应用 ``plugin_test_settings`` 测试开关。
