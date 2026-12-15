@@ -169,10 +169,14 @@ def test_summarize_results() -> None:
                     'results': [{'status': 'failed'}]}]},
         {'tests': [{'status': 'skipped',
                     'results': [{'status': 'skipped'}]}]},
+        # interrupted（worker 被杀/超时中断）属未通过，兜底路径不得从计数
+        # 消失（P2-3：与 _failed_names 口径一致）
+        {'tests': [{'status': 'interrupted',
+                    'results': [{'status': 'interrupted'}]}]},
     ]
     legacy: dict[str, Any] = {'suites': [{'specs': legacy_specs}]}
     assert _summarize_results(legacy) == {
-        'passed': 1, 'failed': 1, 'skipped': 1}
+        'passed': 1, 'failed': 2, 'skipped': 1}
 
 
 def test_failed_names_uses_test_level_status() -> None:
