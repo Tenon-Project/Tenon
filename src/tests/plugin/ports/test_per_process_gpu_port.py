@@ -116,6 +116,59 @@ class TestDisable:
         assert config.enabled is False
 
 
+class TestAnonymousOwnerBoundDisable:
+    """Worker 清理路径：无最终用户时只允许关闭本插件开启的采样。"""
+
+    def _enable(self, adapter, super_actor, owner: str) -> None:
+        adapter.enable(
+            super_actor,
+            PerProcessGpuEnableSpec(node_uuid=NODE_UUID),
+            owner_plugin_id=owner,
+        )
+
+    def test_owner_matched_anonymous_disable_succeeds(self, adapter, super_actor):
+        self._enable(adapter, super_actor, "training-runner-venv")
+        worker_actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=(NODE_UUID,))
+
+        adapter.disable(
+            worker_actor,
+            NODE_UUID,
+            owner_plugin_id="training-runner-venv",
+            allow_anonymous=True,
+        )
+
+        assert adapter._test_rpc.calls[-1]["mode"] == "disable"
+        config = adapter.get_node_config(super_actor, NODE_UUID)
+        assert config is not None
+        assert config.enabled is False
+        assert config.owner_plugin_id == "training-runner-venv"
+
+    def test_owner_mismatch_is_rejected(self, adapter, super_actor):
+        self._enable(adapter, super_actor, "training-runner-venv")
+        worker_actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=(NODE_UUID,))
+
+        with pytest.raises(PermissionError):
+            adapter.disable(
+                worker_actor,
+                NODE_UUID,
+                owner_plugin_id="training-runner-docker",
+                allow_anonymous=True,
+            )
+
+        config = adapter.get_node_config(super_actor, NODE_UUID)
+        assert config is not None and config.enabled is True
+
+    def test_missing_config_is_noop(self, adapter):
+        worker_actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=(NODE_UUID,))
+        adapter.disable(
+            worker_actor,
+            NODE_UUID,
+            owner_plugin_id="training-runner-venv",
+            allow_anonymous=True,
+        )
+        assert adapter._test_rpc.calls == []
+
+
 class TestConfigure:
     def test_configure_dispatches_per_proc_gpu_rpc(self, adapter, super_actor):
         cfg = PerProcessGpuConfig(
@@ -129,6 +182,22 @@ class TestConfigure:
         assert adapter._test_rpc.calls[0]["mode"] == "configure"
         config = adapter.get_node_config(super_actor, NODE_UUID)
         assert config == cfg
+
+    def test_configure_owner_cannot_be_spoofed(self, adapter, super_actor):
+        """插件传入的 owner 不得覆盖宿主识别的调用插件身份。"""
+        cfg = PerProcessGpuConfig(
+            enabled=True,
+            sample_interval_seconds=10,
+            batch_seconds=60,
+            max_samples_per_batch=120,
+            owner_plugin_id="another-plugin",
+        )
+        adapter.configure(
+            super_actor, NODE_UUID, cfg, owner_plugin_id="training-runner-docker",
+        )
+        config = adapter.get_node_config(super_actor, NODE_UUID)
+        assert config is not None
+        assert config.owner_plugin_id == "training-runner-docker"
 
 
 class TestFallbackTableHandler:

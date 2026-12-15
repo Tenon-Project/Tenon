@@ -578,6 +578,7 @@ class PluginManager:
                 except Exception as e:
                     Log.error(f"[PluginManager] 加载插件 {dir_name} 失败: {e}")
                     self._mark_plugin_error(dir_name, str(e))
+                    self._publish_load_failed_event(dir_name, str(e))
 
             self._register_dynamic_urls()
             # 把已落库的插件工具模块重新投影进 Agent 工具注册表。工具注册
@@ -1951,25 +1952,15 @@ class PluginManager:
             obj.save(update_fields=['status'])
         else:
             update_fields = []
-            source_approved = (
-                approved_permissions_override
-                if approved_permissions_override is not None
-                else (obj.approved_permissions or [])
-            )
-            if manifest.get('api_version') == 2 and 'database_models' not in manifest:
-                approval_ids = list(dict.fromkeys(approval_ids + [
-                    permission
-                    for permission in source_approved
-                    if str(permission).startswith('data:')
-                ]))
-            approved = [
-                permission
-                for permission in source_approved
-                if permission in approval_ids
-            ]
-            if approved != (obj.approved_permissions or []):
-                obj.approved_permissions = approved
-                update_fields.append('approved_permissions')
+            if approved_permissions_override is not None:
+                allowed = set(approval_ids).union(obj.approved_permissions or [])
+                approved = list(dict.fromkeys(
+                    permission for permission in approved_permissions_override
+                    if permission in allowed
+                ))
+                if approved != (obj.approved_permissions or []):
+                    obj.approved_permissions = approved
+                    update_fields.append('approved_permissions')
             if obj.status == 'error':
                 obj.status = 'disabled'
                 update_fields.append('status')
@@ -2141,11 +2132,6 @@ class PluginManager:
     ) -> List[str]:
         declared = set(get_manifest_approval_ids(manifest))
         existing_approved = self._get_approved_permissions(plugin_id)
-        current = [
-            permission
-            for permission in existing_approved
-            if permission in declared
-        ]
         submitted = []
         for permission in approved_permissions or []:
             if isinstance(permission, str) and permission not in submitted:
@@ -2157,7 +2143,7 @@ class PluginManager:
         ]
         if invalid:
             raise ValueError(f"只能审批升级后插件已声明的权限: {', '.join(invalid)}")
-        merged = list(dict.fromkeys(current + [
+        merged = list(dict.fromkeys(existing_approved + [
             permission
             for permission in submitted
             if permission in declared
@@ -2500,6 +2486,37 @@ class PluginManager:
             self._set_runtime_error(plugin_id, error_message)
         except Exception as exc:
             Log.error(f"[PluginManager] 标记插件 {plugin_id} 错误状态失败: {exc}")
+
+    @staticmethod
+    def _publish_load_failed_event(plugin_id: str, error_message: str) -> None:
+        """发布插件加载失败域事件，供消息中心向超管派发错误级别告警。"""
+        try:
+            import sys
+            import uuid
+            from datetime import datetime, timezone
+            from src.apps.core.contracts.events import DomainEvent
+            from src.apps.core.events.bus import default_event_bus
+
+            process_role = "panel"
+            for arg in sys.argv[1:]:
+                if arg in ("run_worker", "run_scheduler", "runserver"):
+                    process_role = arg
+                    break
+            default_event_bus.publish(DomainEvent(
+                event_id=str(uuid.uuid4()),
+                event_type="plugin.load_failed",
+                occurred_at=datetime.now(timezone.utc),
+                actor=None,
+                payload={
+                    "plugin_id": str(plugin_id),
+                    "error": str(error_message or "")[:500],
+                    "process": process_role,
+                },
+                aggregate_type="plugin",
+                aggregate_id=str(plugin_id),
+            ))
+        except Exception as exc:
+            Log.warning(f"[PluginManager] 发布插件加载失败告警事件失败（忽略）: {exc}")
 
     def _register_dynamic_urls(self):
         try:

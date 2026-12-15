@@ -542,7 +542,7 @@ EVENTSTREAM_CHANNELMANAGER_CLASS = (
 
 CHANNEL_LAYERS = {
     'default': {
-        'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        'BACKEND': 'Tenon.redis_channel_layer.RetryingRedisChannelLayer',
         'CONFIG': {
             'hosts': [{
                 'address': _redis_url,

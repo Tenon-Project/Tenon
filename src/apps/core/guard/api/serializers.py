@@ -173,6 +173,12 @@ class ConfirmationListQuerySerializer(StrictSerializer):
     pageSize = serializers.IntegerField(required=False, min_value=1, max_value=100, default=20)
 
 
+class PluginCardQuerySerializer(StrictSerializer):
+    """插件确认卡片查询参数。"""
+
+    kind_id = serializers.CharField(max_length=160, allow_blank=False, trim_whitespace=True)
+
+
 class LegacyArchiveQuerySerializer(StrictSerializer):
     """旧审批归档查询参数。"""
 

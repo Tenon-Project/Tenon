@@ -61,13 +61,56 @@ def test_lite_health_check_excludes_optional_tdengine() -> None:
     assert environment["TENON_HEALTH_REQUIRED_CHECKS"] == "database,cache"
 
 
+def _literal_hosts(allowed_hosts: str) -> list[str]:
+    """取出 ALLOWED_HOSTS 里编排写死的主机名，排除运维可变的插值项。"""
+    return [item for item in allowed_hosts.split(",") if item and not item.startswith("${")]
+
+
+def _django_accepts(host: str) -> bool:
+    """Django 在比对 ALLOWED_HOSTS 之前先解析主机名，带下划线等非法名直接被拒。"""
+    from django.http.request import split_domain_port
+
+    return split_domain_port(host)[0] != ""
+
+
 def test_lite_allowed_hosts_includes_container_service_names() -> None:
-    """编排内服务名必须可被 Django 接受，否则反代与容器互调会 400。"""
+    """容器互调使用的主机名必须能被 Django 接受，否则反代与容器互调会 400。"""
 
-    allowed_hosts = _compose()["services"]["django_app"]["environment"]["ALLOWED_HOSTS"]
+    services = _compose()["services"]
+    allowed_hosts = _literal_hosts(services["django_app"]["environment"]["ALLOWED_HOSTS"])
 
-    for name in ("django_app", "nginx", "worker", "scheduler"):
+    for name in ("panel-internal", "nginx", "worker", "scheduler"):
         assert name in allowed_hosts
+    for name in allowed_hosts:
+        assert _django_accepts(name), f"Django 不接受的主机名: {name}"
+
+
+def test_lite_internal_callers_reach_panel_by_an_accepted_host() -> None:
+    """节点网关刷新节点 RPC 策略时带的主机名必须可被 Django 接受且能在容器网络内解析。
+
+    服务名 django_app 带下划线，Django 在比对 ALLOWED_HOSTS 之前就判其非法：
+    以它作为内部地址时每次策略刷新都被 400 拒绝，节点无法执行 RPC。
+    """
+    from urllib.parse import urlsplit
+
+    services = _compose()["services"]
+    gateway_url = services["node_gateway"]["environment"]["TENON_PANEL_INTERNAL_URL"]
+    host = urlsplit(gateway_url).hostname or ""
+
+    assert _django_accepts(host)
+    django_networks = services["django_app"]["networks"]
+    backend = django_networks["backend"] if isinstance(django_networks, dict) else {}
+    assert host in set(backend.get("aliases") or ()) | {"django_app"}
+
+
+def test_lite_nginx_keeps_client_port_when_deriving_panel_urls() -> None:
+    """Panel 按请求 Host 派生对外 URL，/api/ 与 /ws/ 段不得丢掉客户端访问端口。"""
+
+    locations = (ROOT / LOCATIONS).read_text(encoding="utf-8")
+
+    for marker in ("location /api/ {", "location /ws/ {"):
+        block = locations.split(marker, 1)[1].split("\n}", 1)[0]
+        assert "proxy_set_header Host $http_host;" in block, marker
 
 
 def test_lite_secrets_are_required_not_defaulted() -> None:

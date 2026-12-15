@@ -8,7 +8,7 @@ const WebSocket = require('ws');
 
 const HOST = process.env.LISTEN_HOST || '0.0.0.0';
 const PORT = parseInt(process.env.PORT || '8080', 10);
-const VERIFY_URL = process.env.DJANGO_VERIFY_URL || 'http://django_app:8000/api/nodes/remote-desktop/sessions/verify';
+const VERIFY_URL = process.env.DJANGO_VERIFY_URL || 'http://panel-internal:8000/api/nodes/remote-desktop/sessions/verify';
 const VERIFY_SECRET = process.env.REMOTE_DESKTOP_GATEWAY_VERIFY_SECRET || '';
 const GUACD_HOST = process.env.GUACD_HOST || 'guacd';
 const GUACD_PORT = parseInt(process.env.GUACD_PORT || '4822', 10);

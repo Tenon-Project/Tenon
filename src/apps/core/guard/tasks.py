@@ -101,6 +101,7 @@ def _expire_assessing_request(request: GuardRequest, registry: GuardRegistry) ->
     from django.db import transaction
 
     from src.apps.core.guard.contracts import Risk, ScopeRef
+    from src.apps.core.guard.presentation import render_headline_for_kind
     from src.apps.core.guard.services.dispatch import enqueue_terminal
     from src.apps.core.guard.services.events import publish_guard_event
 
@@ -145,6 +146,13 @@ def _expire_assessing_request(request: GuardRequest, registry: GuardRegistry) ->
         recipients=(),
         summary=request.summary,
         link=f"/guard?request={request.id}",
+        headline=render_headline_for_kind(
+            kind.id,
+            request.payload,
+            Risk.parse(request.risk),
+            fallback_summary=request.summary,
+            registry=registry,
+        ),
     )
     Log.warning(f"Guard 异步评估超时收敛 request={request.id}")
     return True
@@ -258,33 +266,32 @@ def handle_confirmation_expire(payload: dict) -> dict[str, object]:
 def run_confirmation_expiry_sweep(limit: int = 200) -> dict[str, int]:
     """把超时的确认挑战置为过期，并投递终态收敛任务。"""
     from django.db import transaction
+    from django.db.models import Q
 
+    from src.apps.core.guard.config import get_challenge_ttl_seconds, get_offline_ticket_ttl_seconds
     from src.apps.core.guard.contracts import ConfirmationStatus, Risk, ScopeRef
     from src.apps.core.guard.models import GuardConfirmation
     from src.apps.core.guard.services.dispatch import enqueue_terminal
     from src.apps.core.guard.services.events import publish_guard_event
 
     now = timezone.now()
+    legacy_cutoff = now - timedelta(seconds=max(get_challenge_ttl_seconds(), get_offline_ticket_ttl_seconds()))
+    expired_challenge = Q(challenge_expires_at__lte=now) | Q(
+        mode="async", challenge_expires_at__isnull=True, created_at__lte=legacy_cutoff,
+    )
+    unconfirmed = GuardConfirmation.objects.filter(
+        expired_challenge,
+        status__in=(ConfirmationStatus.CHALLENGED.value, ConfirmationStatus.COOLING.value),
+        confirmed_at__isnull=True,
+        receipt_consumed_at__isnull=True,
+    )
     candidates = list(
-        GuardConfirmation.objects.filter(
-            status__in=(
-                ConfirmationStatus.CHALLENGED.value,
-                ConfirmationStatus.COOLING.value,
-            ),
-            challenge_expires_at__lt=now,
-        ).exclude(mode="async").order_by("challenge_expires_at")[:limit]
+        unconfirmed.order_by("created_at", "id")[:limit]
     )
     expired = 0
     for confirmation in candidates:
         with transaction.atomic():
-            updated = GuardConfirmation.objects.filter(
-                id=confirmation.id,
-                status__in=(
-                    ConfirmationStatus.CHALLENGED.value,
-                    ConfirmationStatus.COOLING.value,
-                ),
-                challenge_expires_at__lt=now,
-            ).update(
+            updated = unconfirmed.filter(id=confirmation.id).update(
                 status=ConfirmationStatus.EXPIRED.value,
                 dispatch_status=ConfirmationStatus.EXPIRED.value,
                 updated_at=now,
@@ -305,6 +312,8 @@ def run_confirmation_expiry_sweep(limit: int = 200) -> dict[str, int]:
                     f"Guard 确认过期事件无法解析类型 {confirmation.kind_id}: {exc}"
                 )
             else:
+                from src.apps.core.guard.presentation import render_headline_for_kind
+
                 publish_guard_event(
                     "guard.expired",
                     guard_id=str(confirmation.id),
@@ -327,6 +336,12 @@ def run_confirmation_expiry_sweep(limit: int = 200) -> dict[str, int]:
                     ),
                     summary=confirmation.summary,
                     link=f"/guard?confirmation={confirmation.id}",
+                    headline=render_headline_for_kind(
+                        kind.id,
+                        confirmation.payload,
+                        Risk.parse(confirmation.risk),
+                        fallback_summary=confirmation.summary,
+                    ),
                 )
         expired += 1
     return {"scanned": len(candidates), "expired": expired}

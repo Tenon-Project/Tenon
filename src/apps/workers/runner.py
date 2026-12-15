@@ -37,11 +37,11 @@ class WorkerRunner:
         queue_retry_delay = 1
         while self._running:
             try:
-                task = TaskQueue.dequeue(self.queue, timeout=self.poll_timeout)
+                delivery = TaskQueue.claim(self.queue, timeout=self.poll_timeout)
                 queue_retry_delay = 1
-                if task is None:
+                if delivery is None:
                     continue
-                self._process(task)
+                self._process_delivery(delivery)
             except WorkerQueueUnavailable as exc:
                 Log.warning(
                     f"Worker queue unavailable on {self.queue}; "
@@ -55,6 +55,27 @@ class WorkerRunner:
 
         Log.info(f"Worker stopped on queue: {self.queue}")
 
+    def _process_delivery(self, delivery) -> None:
+        from src.apps.workers.task_queue import CLAIM_LEASE_SECONDS, TaskQueue
+
+        done = threading.Event()
+
+        def renew_claim():
+            while not done.wait(CLAIM_LEASE_SECONDS / 3):
+                try:
+                    if not TaskQueue.renew(delivery):
+                        return
+                except Exception as exc:
+                    Log.warning(f"Worker: cannot renew claim on {delivery.queue}: {type(exc).__name__}")
+
+        heartbeat = threading.Thread(target=renew_claim, name="worker-claim", daemon=True)
+        heartbeat.start()
+        try:
+            self._process(delivery.task)
+            TaskQueue.acknowledge(delivery)
+        finally:
+            done.set()
+
     def _process(self, task: dict) -> None:
         """处理单个任务并写入执行结果。"""
         from src.apps.workers.task_queue import TaskQueue
@@ -64,6 +85,7 @@ class WorkerRunner:
 
         task_type = task.get("task_type", "")
         task_id = task.get("task_id", "unknown")
+        Log.info(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
         payload = task.get("payload", {})
         source_dlq_task_id = str(task.get("source_dlq_task_id") or "").strip()
         handler = self._resolve_handler(task_type)

@@ -654,6 +654,7 @@ class NodeInstallerService:
                 artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch)
                 config_toml = render_config_toml(
                     website_url=_website_url(),
+                    node_uuid=str(task.node_id),
                     node_name=task.node.name,
                     node_token=node_token,
                     enable_docker=task.enable_docker,
@@ -686,7 +687,7 @@ class NodeInstallerService:
                         _append_task_log,
                         task,
                         step=result.step,
-                        level="info" if result.success else "error",
+                        level="warn" if result.step == "quota_mount_warning" else ("info" if result.success else "error"),
                         message=result.log,
                         progress_current=result.progress_current,
                         progress_total=result.progress_total,

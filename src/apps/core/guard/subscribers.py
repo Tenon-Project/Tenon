@@ -9,6 +9,7 @@ from src.apps.core.contracts.events import DomainEvent
 from src.apps.core.contracts.notifications import NotificationRequest
 from src.apps.core.events.bus import default_event_bus
 from src.apps.core.guard.contracts import GuardEventPayload
+from src.apps.core.guard.presentation import render_headline_text
 from src.util.logger import Log
 
 _SOURCE = "guard"
@@ -69,8 +70,14 @@ def _handle_guard_event(event: DomainEvent) -> None:
         correlation_key = f"guard:{payload.guard_id}:stage:{stage}"
     elif event.event_type == "guard.confirmation_required":
         correlation_key = f"guard:{payload.guard_id}:confirm"
+    headline_text = payload.headline or render_headline_text(
+        payload.kind_id,
+        None,
+        fallback_summary=payload.summary,
+    )
     request = NotificationRequest(
         recipient_user_ids=recipients,
+        title=headline_text[:100],
         category="guard",
         level=level,
         source=_SOURCE,
@@ -82,6 +89,7 @@ def _handle_guard_event(event: DomainEvent) -> None:
             "status": payload.status,
             "risk": int(payload.risk),
             "summary": payload.summary,
+            "headline": headline_text,
             "guard_id": payload.guard_id,
             "stage": "" if payload.stage_index is None else payload.stage_index + 1,
         },

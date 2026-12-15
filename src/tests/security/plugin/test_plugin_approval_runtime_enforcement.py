@@ -86,6 +86,13 @@ class TestEffectivePermissionNames:
         effective = get_effective_permission_names(manifest, ["cache.read", "cache.write"])
         assert effective == ["cache.read", "cache.write"]
 
+    def test_rollback_keeps_historical_grants_out_of_effective_permissions(self):
+        approved = ["cache.read", "cache.write"]
+        read = {"permission": "cache.read", "purpose": {"zh": "p"}, "effect": {"zh": "e"}}
+        write = dict(read, permission="cache.write")
+        for declared, expected in [([read, write], approved), ([read], ["cache.read"]), ([read, write], approved)]:
+            assert get_effective_permission_names({"permissions": declared}, approved) == expected
+
     def test_partial_approval_returns_subset(self):
         manifest = {
             "permissions": [

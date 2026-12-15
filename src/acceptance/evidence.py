@@ -1,20 +1,33 @@
-"""运行目录、浏览器参数桥、资源台账与统一报告。
+"""运行目录、浏览器参数桥、资源台账、测试点结果与统一报告。
 
-一次验收运行（run）的产物布局::
+一次验收运行（run）的产物分两层（工作层可整体清理，记录层持久）::
 
-    <work_dir>/
+    <work_dir>/                        # 工作层（work/<run_name>，可清理）
       params.json            完整解析参数（含敏感值，0600，私有）
       params.browser.json    浏览器侧参数子集（0600，供 TS spec 读取）
-      run-<时间戳>/
-        console.log          运行器日志
-        ledger.json          本轮创建资源台账（回收依据）
-        report.json          统一结果（机器可读）
-        report.md            统一报告（人读，区分 验证方式/通过/失败/跳过）
-        playwright/          Playwright 结果（json + 截图 + trace）
+      compose.yml            独立 compose 副本
+      stack-receipt.json     栈回执（容器名/端口，回收依据）
+
+    <records_root>/runs/<run_name>/<时间戳>/   # 记录层（缺省 .acceptance，
+                                               # 持久；截图/trace/日志/报告
+                                               # 不可再生，不得落工作层）
+      console.log            运行器日志
+      logs/<point-id>.log    测试点执行日志（op 与浏览器点统一通道）
+      ledger.json            本轮创建资源台账（回收依据）
+      report.json            统一结果（机器可读，含 verdict）
+      report.md              统一报告（人读，区分 通过/失败/跳过/中止 + 跳过原因）
+      playwright/            Playwright 结果（json + 截图 + trace；
+                              含每点生成的 config-<点>.ts 覆盖配置——
+                              生成物随本轮证据归档，非源脚本；spec 源码
+                              在 web_develop/tests/e2e/acceptance/ 源树）
 
 台账原则（来自验收会话教训）：框架创建的每个资源（容器、镜像、节点、
 平台内项目/数据集、2FA 绑定等）立即登记；回收按台账精确执行，
 禁止全局 prune/模糊匹配误删既有资源。
+
+聚合硬约束：**跳过/中止/失败永不计通过**。四态独立计数
+（passed/failed/skipped/aborted），顶层 verdict 按
+failed>0 → failed；passed>0 → passed；其余（全跳过/全中止）→ incomplete。
 """
 from __future__ import annotations
 
@@ -23,10 +36,11 @@ import os
 import stat
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
-from src.acceptance.params import ParamRegistry, ResolvedParams
+from src.acceptance.params import ParamError, ParamRegistry, ResolvedParams
 
 _BROWSER_PARAM_KEYS = (
     'profile', 'run_name', 'panel_base_url', 'panel_api_url',
@@ -36,8 +50,19 @@ _BROWSER_PARAM_KEYS = (
     'admin_user_id', 'install_state',
     'browser_headless', 'browser_viewport', 'browser_timeout_ms',
     'cvat_base_url', 'cvat_token', 'cvat_project_name', 'cvat_task_name',
-    'cvat_template_name', 'llm_base_url', 'llm_model',
+    'cvat_template_name', 'llm_base_url', 'llm_api_key', 'llm_model',
 )
+
+#: 测试点终态（四态；skipped/aborted 永不折叠进 passed）。
+POINT_PASSED = 'passed'
+POINT_FAILED = 'failed'
+POINT_SKIPPED = 'skipped'
+POINT_ABORTED = 'aborted'
+
+#: verdict 三值。
+VERDICT_PASSED = 'passed'
+VERDICT_FAILED = 'failed'
+VERDICT_INCOMPLETE = 'incomplete'
 
 
 @dataclass
@@ -115,31 +140,72 @@ class PageLoad:
 
 
 @dataclass
-class ItemResult:
-    """浏览器阶段内单条用例的执行结果（耗时与卡点汇报用）。"""
+class PointResult:
+    """单个测试点的执行结果（耗时、页面加载、卡点、日志与产物）。
 
-    name: str
-    status: str  # passed / failed / skipped
+    :param skip_reason: 跳过/中止原因码：
+      ``env-missing-params:<参数清单>``（环境适配）、
+      ``dep:<前置点>:<failed|skipped>[;...]``（传递跳过，含全部触发前置）、
+      ``strategy-skip:<触发点>``（on_failure=skip）、
+      ``aborted-by:<触发点>``（on_failure=abort）。
+    :param log: 测试点执行日志（相对报告目录）。
+    :param artifacts: Playwright 产物（trace/截图/视频，相对报告目录）。
+    """
+
+    point_id: str
+    title: str
+    kind: str  # browser / op
+    status: str  # passed / failed / skipped / aborted
+    detail: str = ''
+    skip_reason: str = ''
     duration_sec: float = 0.0
     stuck: str = ''  # 失败/超时时的卡点（file:line + 错误摘要）
     page_loads: tuple[PageLoad, ...] = ()  # 页面加载耗时明细（JSONL 采集）
+    log: str = ''
+    artifacts: tuple[str, ...] = ()
 
 
-@dataclass
-class PhaseResult:
-    """单个阶段执行结果。"""
+def compute_summary(results: list[PointResult]) -> dict[str, int]:
+    """四态独立计数（聚合硬约束：跳过/中止不进 passed）。"""
+    return {
+        'total': len(results),
+        'passed': sum(1 for r in results if r.status == POINT_PASSED),
+        'failed': sum(1 for r in results if r.status == POINT_FAILED),
+        'skipped': sum(1 for r in results if r.status == POINT_SKIPPED),
+        'aborted': sum(1 for r in results if r.status == POINT_ABORTED),
+    }
 
-    phase_id: str
-    title: str
-    status: str  # passed / failed / skipped / error
-    detail: str = ''
-    duration_sec: float = 0.0
-    evidence: tuple[str, ...] = ()
-    items: tuple[ItemResult, ...] = ()
+
+def compute_verdict(summary: Mapping[str, int]) -> str:
+    """顶层判定：失败优先；无失败有通过为 passed；全跳过/全中止为 incomplete。
+
+    「禁止将跳过或失败视为通过」的固化点：无 passed 时 verdict 永不
+    是 passed，调用方（CLI 退出码、历史索引）据此判定。
+    """
+    if summary.get('failed', 0) > 0 or summary.get('aborted', 0) > 0:
+        return VERDICT_FAILED
+    if summary.get('passed', 0) > 0:
+        return VERDICT_PASSED
+    return VERDICT_INCOMPLETE
+
+
+def _duration_sec(started_raw: str, finished_raw: str) -> float | None:
+    """started_at/finished_at 都是 ``%Y-%m-%d %H:%M:%S%z``，相减取秒。
+
+    报告顶层与历史索引共用此单一来源（两者 duration 口径必须一致）；
+    解析失败返回 None（耗时是增强信息，不得阻断报告落盘）。
+    """
+    fmt = '%Y-%m-%d %H:%M:%S%z'
+    try:
+        delta = (datetime.strptime(finished_raw, fmt)
+                 - datetime.strptime(started_raw, fmt))
+        return round(delta.total_seconds(), 1)
+    except (TypeError, ValueError):
+        return None
 
 
 def _page_loads_cell(page_loads: list[Mapping[str, Any]]) -> str:
-    """用例明细表的「页面加载」单元格：逐导航耗时（慢者在前）。
+    """测试点表的「页面加载」单元格：逐导航耗时（慢者在前）。
 
     超过 3 次导航时只列最慢 3 条 + ``+n``；URL 截 48 字符防表格挤爆；
     空列表渲染为 ``—``（该用例无导航或采集 env 未设置）。
@@ -162,7 +228,7 @@ def _page_loads_cell(page_loads: list[Mapping[str, Any]]) -> str:
 
 
 class RunContext:
-    """一次验收运行的上下文：目录、日志、台账、参数桥。"""
+    """一次验收运行的上下文：目录、日志（按点通道）、台账、参数桥、produced 暂存。"""
 
     def __init__(self, work_dir: Path, report_dir: Path, params: ResolvedParams,
                  registry: ParamRegistry) -> None:
@@ -172,17 +238,66 @@ class RunContext:
         self.registry = registry
         self.ledger = ResourceLedger(report_dir / 'ledger.json')
         self._log_path = report_dir / 'console.log'
+        self._point_channel: str | None = None
+        self._produced: dict[str, Any] = {}
+        self._declared_produces: tuple[str, ...] = ()
         report_dir.mkdir(parents=True, exist_ok=True)
 
-    # ── 日志 ────────────────────────────────────────────────────
+    # ── 日志（console + 当前测试点通道镜像）─────────────────────
 
-    def log(self, message: str) -> None:
+    def log(self, message: str, channel: str | None = None) -> None:
         line = f'[{time.strftime("%Y-%m-%d %H:%M:%S%z")}] {message}'
         print(line, flush=True)
         with open(self._log_path, 'a', encoding='utf-8') as handle:
             handle.write(line + '\n')
+        active = channel or self._point_channel
+        if active:
+            point_log = self.report_dir / 'logs' / f'{active}.log'
+            point_log.parent.mkdir(parents=True, exist_ok=True)
+            with open(point_log, 'a', encoding='utf-8') as handle:
+                handle.write(line + '\n')
 
-    # ── 参数桥 ──────────────────────────────────────────────────
+    # ── 测试点执行通道（produced 暂存）──────────────────────────
+
+    def begin_point(self, point_id: str, produces: tuple[str, ...]) -> None:
+        """进入测试点执行域：声明其产出参数（strict：未声明即拒绝）。"""
+        self._point_channel = point_id
+        self._produced = {}
+        self._declared_produces = produces
+        self.log(f'── 测试点 {point_id} 开始 ──')
+
+    def end_point(self) -> None:
+        self._point_channel = None
+        self._declared_produces = ()
+
+    def produce(self, name: str, value: Any) -> None:
+        """登记测试点运行期产出的参数值（op 侧入口；浏览器侧经 JSONL）。
+
+        strict：参数必须在当前点声明的 produces 内，否则报错
+        （未声明的产出意味着套件声明与实现漂移）。
+        """
+        if self._point_channel is None:
+            raise ParamError(f'produce 必须在测试点执行域内调用：{name}')
+        if name not in self._declared_produces:
+            raise ParamError(
+                f'测试点 {self._point_channel} 产出未声明参数 {name}'
+                f'（声明的 produces：{", ".join(self._declared_produces) or "无"}）')
+        if name in self._produced:
+            raise ParamError(f'测试点 {self._point_channel} 重复产出参数 {name}')
+        self._produced[name] = value
+
+    def take_produced(self) -> dict[str, Any]:
+        """取出并清空当前点的产出（点在成功路径上由 runner 消费）。"""
+        produced, self._produced = self._produced, {}
+        return produced
+
+    @property
+    def point_log_path(self) -> Path | None:
+        if self._point_channel is None:
+            return None
+        return self.report_dir / 'logs' / f'{self._point_channel}.log'
+
+    # ── 参数桥 ─────────────────────────────────────────────────
 
     def write_params_files(self) -> tuple[Path, Path]:
         """写完整参数文件与浏览器参数子集（均 0600）。"""
@@ -197,6 +312,15 @@ class RunContext:
         for key in _BROWSER_PARAM_KEYS:
             if key in self.params.values and key not in self.params.missing:
                 browser_payload[key] = self.params.values[key]
+        # 运行期产出参数（provenance=produced:<产出点>）：静态白名单只覆盖
+        # 宿主核心参数，产出参数（套件声明 + 前序点 produces 注入）必须
+        # 放行，否则参数流消费点的 requires 恒「验收参数缺失」（真实事件：
+        # training_dataset_version 产出的版本 UUID 未进入浏览器桥，
+        # training_dataset_version_flow 消费失败）
+        for key, source in self.params.provenance.items():
+            if str(source).startswith('produced:') \
+                    and key in self.params.values and key not in self.params.missing:
+                browser_payload[key] = self.params.values[key]
         browser_path = self.work_dir / 'params.browser.json'
         browser_path.write_text(json.dumps(browser_payload, ensure_ascii=False, indent=2),
                                 encoding='utf-8')
@@ -207,36 +331,39 @@ class RunContext:
     def playwright_dir(self) -> Path:
         return self.report_dir / 'playwright'
 
-    # ── 报告 ────────────────────────────────────────────────────
+    # ── 报告 ───────────────────────────────────────────────────
 
-    def write_report(self, phases: list[PhaseResult], started_at: str,
-                     environment: Mapping[str, Any] | None = None) -> Path:
-        """汇总统一报告（json + markdown）。"""
-        total = len(phases)
-        passed = sum(1 for p in phases if p.status == 'passed')
-        failed = sum(1 for p in phases if p.status in {'failed', 'error'})
-        skipped = sum(1 for p in phases if p.status == 'skipped')
+    def write_report(self, points: list[PointResult], started_at: str,
+                     environment: Mapping[str, Any] | None = None,
+                     suite_id: str = '') -> Path:
+        """汇总统一报告（json + markdown，含 verdict 与逐点明细）。"""
+        summary = compute_summary(points)
+        verdict = compute_verdict(summary)
+        finished_raw = time.strftime('%Y-%m-%d %H:%M:%S%z')
         payload: dict[str, Any] = {
+            'suite_id': suite_id,
             'run_name': self.params.get('run_name', ''),
             'profile': self.params.get('profile', ''),
             'started_at': started_at,
-            'finished_at': time.strftime('%Y-%m-%d %H:%M:%S%z'),
+            'finished_at': finished_raw,
+            # 顶层 duration 与历史索引同口径（_duration_sec 单一来源）：
+            # 报告契约与历史契约一致，消费方不必自行相减时间戳
+            'duration_sec': _duration_sec(started_at, finished_raw),
             'environment': dict(environment or {}),
-            'summary': {'total': total, 'passed': passed, 'failed': failed, 'skipped': skipped},
-            'phases': [
-                {'id': p.phase_id, 'title': p.title, 'status': p.status, 'detail': p.detail,
-                 'duration_sec': round(p.duration_sec, 2), 'evidence': list(p.evidence),
-                 'items': [
-                     {'name': item.name, 'status': item.status,
-                      'duration_sec': round(item.duration_sec, 2), 'stuck': item.stuck,
-                      'page_loads': [
-                          {'url': pl.url, 'wait_until': pl.wait_until,
-                           'ms': pl.ms, 'at': pl.at}
-                          for pl in item.page_loads
-                      ]}
-                     for item in p.items
+            'verdict': verdict,
+            'summary': summary,
+            'points': [
+                {'id': p.point_id, 'title': p.title, 'kind': p.kind,
+                 'status': p.status, 'detail': p.detail,
+                 'skip_reason': p.skip_reason,
+                 'duration_sec': round(p.duration_sec, 2), 'stuck': p.stuck,
+                 'log': p.log, 'artifacts': list(p.artifacts),
+                 'page_loads': [
+                     {'url': pl.url, 'wait_until': pl.wait_until,
+                      'ms': pl.ms, 'at': pl.at}
+                     for pl in p.page_loads
                  ]}
-                for p in phases
+                for p in points
             ],
             'ledger': [entry.to_dict() for entry in self.ledger.entries()],
         }
@@ -246,45 +373,50 @@ class RunContext:
         md_path.write_text(self._render_markdown(payload), encoding='utf-8')
         os.chmod(json_path, stat.S_IRUSR | stat.S_IWUSR)
         os.chmod(md_path, stat.S_IRUSR | stat.S_IWUSR)
+        self._payload = payload
         return md_path
+
+    @property
+    def last_payload(self) -> dict[str, Any] | None:
+        """最近一次 write_report 的机器可读载荷（历史索引消费）。"""
+        return getattr(self, '_payload', None)
 
     def _render_markdown(self, payload: dict[str, Any]) -> str:
         lines: list[str] = []
         lines.append(f'# 验收报告（{payload["run_name"]} / {payload["profile"]}）')
         lines.append('')
+        lines.append(f'- 套件：{payload.get("suite_id") or "—"}')
         lines.append(f'- 开始：{payload["started_at"]}')
         lines.append(f'- 结束：{payload["finished_at"]}')
+        if payload.get('duration_sec') is not None:
+            lines.append(f'- 总耗时：{payload["duration_sec"]}s')
         if payload.get('environment'):
             lines.append('- 环境：')
             for key, value in payload['environment'].items():
                 lines.append(f'  - {key}: {value}')
         summary = payload['summary']
         lines.append('')
-        lines.append(f'**汇总：{summary["passed"]}/{summary["total"]} 通过，'
-                     f'{summary["failed"]} 失败，{summary["skipped"]} 跳过**')
+        lines.append(f'**判定：{payload["verdict"].upper()}** — '
+                     f'{summary["passed"]}/{summary["total"]} 通过，'
+                     f'{summary["failed"]} 失败，{summary["skipped"]} 跳过，'
+                     f'{summary["aborted"]} 中止'
+                     f'（跳过/中止/失败不计通过）')
         lines.append('')
-        lines.append('| 阶段 | 结果 | 说明 | 耗时(s) |')
-        lines.append('|---|---|---|---|')
-        for phase in payload['phases']:
-            mark = {'passed': 'PASS', 'failed': 'FAIL', 'error': 'ERROR', 'skipped': 'SKIP'}
-            lines.append(f'| {phase["title"]} | {mark.get(phase["status"], phase["status"])} '
-                         f'| {phase["detail"]} | {phase["duration_sec"]} |')
-        # 浏览器阶段用例级明细：逐项耗时 + 页面加载（逐导航耗时）+ 失败卡点
-        item_rows = [(phase, item) for phase in payload['phases']
-                     for item in phase.get('items', [])]
-        if item_rows:
-            lines.append('')
-            lines.append('## 用例明细（耗时、页面加载与卡点）')
-            lines.append('')
-            lines.append('| 阶段 | 用例 | 结果 | 耗时(s) | 页面加载 | 卡点 |')
-            lines.append('|---|---|---|---|---|---|')
-            item_mark = {'passed': 'PASS', 'failed': 'FAIL', 'skipped': 'SKIP'}
-            for phase, item in item_rows:
-                lines.append(f'| {phase["title"]} | {item["name"]} '
-                             f'| {item_mark.get(item["status"], item["status"])} '
-                             f'| {item["duration_sec"]} '
-                             f'| {_page_loads_cell(item.get("page_loads") or [])} '
-                             f'| {item.get("stuck") or "—"} |')
+        lines.append('| 测试点 | 类型 | 结果 | 原因/说明 | 耗时(s) | 页面加载 | 卡点 | 日志 |')
+        lines.append('|---|---|---|---|---|---|---|---|')
+        mark = {'passed': 'PASS', 'failed': 'FAIL',
+                'skipped': 'SKIP', 'aborted': 'ABORT'}
+        for point in payload['points']:
+            reason = point['skip_reason'] or point['detail'] or '—'
+            lines.append(
+                f'| {point["title"]}（`{point["id"]}`） '
+                f'| {point["kind"]} '
+                f'| {mark.get(point["status"], point["status"])} '
+                f'| {reason} '
+                f'| {point["duration_sec"]} '
+                f'| {_page_loads_cell(point.get("page_loads") or [])} '
+                f'| {point.get("stuck") or "—"} '
+                f'| {point.get("log") or "—"} |')
         active = [entry for entry in payload['ledger'] if entry['status'] == 'active']
         lines.append('')
         if active:

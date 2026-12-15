@@ -679,6 +679,7 @@ def save_import_node_list(req):
             success_node_tokens.append(token)
             success_node_list.append(node)
     node_data = [{
+        'node_uuid': str(node.uuid),
         'node_name': node.name,
         'node_token': success_node_tokens[index]
     } for index, node in enumerate(success_node_list)]

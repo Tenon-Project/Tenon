@@ -148,6 +148,7 @@ services:
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-dev-gateway-secret}
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
+      PLUGIN_VENV_ROOT: '/app/data/plugin-venvs'
       SFTPGO_ENABLED: '${SFTPGO_ENABLED:-true}'
       SFTPGO_MODE: '${SFTPGO_MODE:-embedded}'
       SFTPGO_SFTP_PORT: '${SFTPGO_SFTP_PORT:-2022}'
@@ -183,7 +184,9 @@ services:
       retries: 12
       start_period: 30s
     networks:
-      - backend
+      backend:
+        aliases:
+          - panel-internal
 
   # 节点 mTLS gRPC + 浏览器 WS 桥网关（开发模式）
   node_gateway:
@@ -199,7 +202,7 @@ services:
       GATEWAY_WS_ADDR: ':8090'
       GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
       GATEWAY_INTERNAL_ADVERTISE_ADDR: node_gateway:9443
-      TENON_PANEL_INTERNAL_URL: http://django_app:8000
+      TENON_PANEL_INTERNAL_URL: http://panel-internal:8000
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-tenon-dev-gateway-secret}
       REDIS_URL: 'redis://redis:6379'
       TDENGINE_URL: 'http://tdengine:6041'

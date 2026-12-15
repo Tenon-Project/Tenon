@@ -7,6 +7,7 @@ import hashlib
 import importlib.metadata
 import threading
 import shutil
+import time
 from contextlib import contextmanager
 from typing import Dict, List, Tuple
 
@@ -40,6 +41,7 @@ class PluginVenvManager:
     VENV_DIR = 'venv'
     REQUIREMENTS_FILE = 'requirements.txt'
     METADATA_FILE = 'package_metadata.json'
+    INSTALL_RETRY_DELAY = 30
 
     def __new__(cls):
         if cls._instance is None:
@@ -47,6 +49,9 @@ class PluginVenvManager:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
                     cls._instance._plugin_paths: Dict[str, List[str]] = {}
+                    cls._instance._configured_root = str(
+                        os.environ.get('PLUGIN_VENV_ROOT') or ''
+                    ).strip()
         return cls._instance
 
     @classmethod
@@ -54,8 +59,17 @@ class PluginVenvManager:
         with cls._instance_lock:
             cls._instance = None
 
-    def get_venv_dir(self, plugin_dir: str) -> str:
+    def _persistent_root(self) -> str:
+        """返回持久化插件环境根目录。
+
+        插件沙箱会清空环境变量，宿主启动期缓存的根目录作为回退，避免
+        Worker 内解析本地服务入口时退回 ``<plugin>/venv``。
+        """
         configured_root = str(os.environ.get('PLUGIN_VENV_ROOT') or '').strip()
+        return configured_root or self._configured_root
+
+    def get_venv_dir(self, plugin_dir: str) -> str:
+        configured_root = self._persistent_root()
         if configured_root:
             if not os.path.isabs(configured_root):
                 raise ValueError('PLUGIN_VENV_ROOT 必须是绝对路径')
@@ -187,6 +201,11 @@ class PluginVenvManager:
             Log.info(f"[PluginVenv] 插件依赖已满足，记录 hash 并跳过安装: {requirements_path}")
             return True, "依赖已满足，跳过安装"
 
+        retry = metadata.get('install_retry')
+        if isinstance(retry, dict) and retry.get('requirements_hash') == requirements_hash:
+            retry_at = retry.get('after')
+            if type(retry_at) in (int, float) and 0 < retry_at - time.time() <= self.INSTALL_RETRY_DELAY:
+                return False, "插件依赖安装刚刚失败，请稍后重试"
         try:
             result = subprocess.run(
                 [pip_path, 'install', '-r', requirements_path, '--no-cache-dir'],
@@ -194,9 +213,11 @@ class PluginVenvManager:
             )
             if result.returncode != 0:
                 Log.error(f"[PluginVenv] 安装插件依赖失败: {result.stderr}")
+                self._record_install_retry(plugin_dir, metadata, requirements_hash)
                 return False, result.stderr
 
             metadata = self._read_metadata(plugin_dir)
+            metadata.pop('install_retry', None)
             metadata['installed_packages'] = required_packages
             metadata['requirements_hash'] = requirements_hash
             self._write_metadata(plugin_dir, metadata)
@@ -205,10 +226,21 @@ class PluginVenvManager:
             return True, result.stdout
         except subprocess.TimeoutExpired:
             Log.error("[PluginVenv] 安装插件依赖超时")
+            self._record_install_retry(plugin_dir, metadata, requirements_hash)
             return False, "安装依赖超时"
         except Exception as e:
             Log.error(f"[PluginVenv] 安装插件依赖失败: {e}")
+            self._record_install_retry(plugin_dir, metadata, requirements_hash)
             return False, str(e)
+
+    def _record_install_retry(self, plugin_dir: str, metadata: dict, requirements_hash: str) -> None:
+        try:
+            self._write_metadata(plugin_dir, {
+                **metadata,
+                'install_retry': {'requirements_hash': requirements_hash, 'after': time.time() + self.INSTALL_RETRY_DELAY},
+            })
+        except OSError as exc:
+            Log.warning(f"[PluginVenv] 无法记录依赖安装重试时间: {exc}")
 
     def install_package(self, plugin_dir: str, package_name: str) -> Tuple[bool, str]:
         if not self.has_venv(plugin_dir):
@@ -330,7 +362,7 @@ class PluginVenvManager:
             f.write('\n')
 
     def _metadata_path(self, plugin_dir: str) -> str:
-        if str(os.environ.get('PLUGIN_VENV_ROOT') or '').strip():
+        if self._persistent_root():
             return os.path.join(self.get_venv_dir(plugin_dir), self.METADATA_FILE)
         return os.path.join(plugin_dir, self.METADATA_FILE)
 

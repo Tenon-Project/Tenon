@@ -254,12 +254,19 @@ def dedupe_disk_partitions(partitions) -> list[dict]:
     这不是错误数据；缺少合法 device 的条目会被跳过。
     """
     best: dict[str, dict] = {}
+    limits = {key: Node_DiskPartition._meta.get_field(key).max_length
+              for key in ("device", "mount_point", "fs_type")}
     for partition in partitions:
         if not isinstance(partition, dict):
             continue
         device = partition.get("device")
-        if not isinstance(device, str) or not device:
+        if not isinstance(device, str) or not device or len(device) > limits["device"] or "\x00" in device:
             continue
+        partition = dict(partition)
+        for key in ("mount_point", "fs_type"):
+            value = partition.get(key)
+            if not isinstance(value, str) or len(value) > limits[key] or "\x00" in value:
+                partition[key] = None
         current = best.get(device)
         if current is None or _mount_point_rank(partition) < _mount_point_rank(current):
             best[device] = partition

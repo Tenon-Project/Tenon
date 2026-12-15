@@ -9,9 +9,11 @@ from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any
 
+from django.db import DataError
+
 from src.apps.node_manager.workers import gateway_presence_handlers as _handlers
 from src.apps.node_manager.workers.gateway_async_handlers import dispatch_async_node_event
-from src.util.cache_keys import CACHE_STREAM_GATEWAY_EVENTS
+from src.util.cache_keys import CACHE_STREAM_GATEWAY_EVENTS, CACHE_STREAM_GATEWAY_FAILED
 from src.util.logger import Log
 from src.util.redis_client import get_redis_client
 
@@ -19,6 +21,16 @@ EventHandlerFn = Callable[[str, dict[str, Any]], None]
 _EVENT_REGISTRY: dict[str, EventHandlerFn] = {}
 
 CONSUMER_GROUP = "django-control-plane"
+_QUARANTINE_FAILED_EVENT = """
+local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
+if #pending == 0 or pending[1][2] ~= ARGV[3] or pending[1][4] < 5 then return 0 end
+local entry = redis.call('XRANGE', KEYS[1], ARGV[2], ARGV[2])
+if #entry == 0 then return 0 end
+redis.call('XADD', KEYS[2], 'MAXLEN', 1000, '*', 'source_id', ARGV[2],
+           'failure', ARGV[4], 'deliveries', pending[1][4], unpack(entry[1][2]))
+redis.call('EXPIRE', KEYS[2], 86400)
+return redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
+"""
 
 
 def event_handler(event_type: str):
@@ -176,7 +188,18 @@ class GatewayEventsConsumer:
                 self.process_entry(entry_id, raw_fields, client=client)
                 processed += 1
             except Exception as exc:
-                Log.error(f"[GatewayEvents] 重放 pending 消息失败 id={entry_id}: {exc}")
+                if isinstance(exc, (DataError, ValueError, TypeError, KeyError)):
+                    try:
+                        moved = client.eval(
+                            _QUARANTINE_FAILED_EVENT, 2, self.stream_key, CACHE_STREAM_GATEWAY_FAILED,
+                            self.group_name, entry_id, self.consumer_name, type(exc).__name__,
+                        )
+                        if moved == 1:
+                            Log.error(f"[GatewayEvents] 事件连续处理失败，已转入死信流 id={entry_id} error={type(exc).__name__}")
+                            continue
+                    except Exception as retry_error:
+                        Log.warning(f"[GatewayEvents] 死信转存失败 id={entry_id} error={type(retry_error).__name__}")
+                Log.error(f"[GatewayEvents] 重放 pending 消息失败 id={entry_id} error={type(exc).__name__}")
         return processed
 
     def run_once(self, *, count: int = 100, block_ms: int = 1000) -> int:
@@ -198,7 +221,7 @@ class GatewayEventsConsumer:
                     self.process_entry(entry_id, raw_fields, client=client)
                     processed += 1
                 except Exception as exc:
-                    Log.error(f"[GatewayEvents] 处理消息失败 id={entry_id} (暂不 ACK 待重试): {exc}")
+                    Log.error(f"[GatewayEvents] 处理消息失败 id={entry_id} (暂不 ACK 待重试): {type(exc).__name__}")
         return processed
 
     def run(self, stop_event: threading.Event | None = None) -> None:

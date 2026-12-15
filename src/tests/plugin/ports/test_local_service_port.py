@@ -186,6 +186,89 @@ def test_local_service_starts_from_plugin_venv_and_proxies_relative_path(
     assert http_client.calls[0]['headers'] == {'Accept': 'application/json'}
 
 
+def test_local_service_resolves_configured_venv_root(
+    local_service_paths: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PLUGIN_VENV_ROOT 部署下入口必须从持久化插件 venv 解析。"""
+    plugin_dir, data_dir = local_service_paths
+    venv_root = tmp_path / 'plugin-venvs'
+    executable = venv_root / plugin_dir.name / 'bin' / 'tensorboard'
+    executable.parent.mkdir(parents=True)
+    executable.write_text('#!/bin/sh\n', encoding='utf-8')
+    executable.chmod(0o755)
+    monkeypatch.setenv('PLUGIN_VENV_ROOT', str(venv_root))
+    launched: list[dict[str, object]] = []
+
+    adapter = LocalServicePortAdapter(
+        popen_factory=lambda command, **kwargs: (
+            launched.append({'command': command, **kwargs}) or _FakeProcess()
+        ),
+        port_allocator=lambda: 34567,
+        health_probe=lambda _port, _path: True,
+    )
+    adapter.start(
+        'sample-plugin',
+        str(plugin_dir),
+        str(data_dir),
+        LocalServiceStartSpec(
+            service_id='tensorboard-session-1',
+            entry_point='tensorboard',
+            args=('--port', '{port}'),
+            cwd=str(data_dir),
+            health_path='/',
+        ),
+    )
+
+    assert launched[0]['command'][0] == str(executable)
+
+
+def test_local_service_uses_cached_venv_root_when_env_is_stripped(
+    local_service_paths: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """插件沙箱清空环境变量后仍须使用宿主启动期缓存的持久化根目录。"""
+    from src.apps.plugin.core.venv_manager import PluginVenvManager
+
+    plugin_dir, data_dir = local_service_paths
+    venv_root = tmp_path / 'plugin-venvs'
+    executable = venv_root / plugin_dir.name / 'bin' / 'tensorboard'
+    executable.parent.mkdir(parents=True)
+    executable.write_text('#!/bin/sh\n', encoding='utf-8')
+    executable.chmod(0o755)
+    monkeypatch.setenv('PLUGIN_VENV_ROOT', str(venv_root))
+    PluginVenvManager.reset()
+    PluginVenvManager()
+    monkeypatch.delenv('PLUGIN_VENV_ROOT', raising=False)
+    launched: list[dict[str, object]] = []
+    try:
+        adapter = LocalServicePortAdapter(
+            popen_factory=lambda command, **kwargs: (
+                launched.append({'command': command, **kwargs}) or _FakeProcess()
+            ),
+            port_allocator=lambda: 34567,
+            health_probe=lambda _port, _path: True,
+        )
+        adapter.start(
+            'sample-plugin',
+            str(plugin_dir),
+            str(data_dir),
+            LocalServiceStartSpec(
+                service_id='tensorboard-session-1',
+                entry_point='tensorboard',
+                args=('--port', '{port}'),
+                cwd=str(data_dir),
+                health_path='/',
+            ),
+        )
+    finally:
+        PluginVenvManager.reset()
+
+    assert launched[0]['command'][0] == str(executable)
+
+
 def test_local_service_rejects_external_executable_and_path_traversal(
     local_service_paths: tuple[Path, Path],
 ) -> None:

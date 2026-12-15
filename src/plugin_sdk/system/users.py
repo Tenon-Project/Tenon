@@ -35,6 +35,22 @@ class UserSummariesResponse:
 
 
 @dataclass(frozen=True)
+class UserDisplayNamesRequest:
+    user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class UserDisplayName:
+    user_id: int
+    display_name: str
+
+
+@dataclass(frozen=True)
+class UserDisplayNamesResponse:
+    users: tuple[UserDisplayName, ...]
+
+
+@dataclass(frozen=True)
 class UserAccountStatusRequest:
     user_id: int
 
@@ -127,6 +143,17 @@ class UsersClient(FixedSystemClient):
             email=str(raw.get("email") or ""),
         )
 
+    def get_display_names(self, *, user_ids: tuple[int, ...]) -> UserDisplayNamesResponse:
+        request = UserDisplayNamesRequest(_normalise_user_ids(user_ids))
+        raw = self._dispatch("users", "display_names.read", request)
+        if isinstance(raw, UserDisplayNamesResponse):
+            return raw
+        if not isinstance(raw, dict) or not isinstance(raw.get("users"), (list, tuple)):
+            raise TypeError("宿主返回的用户显示名不符合契约")
+        return UserDisplayNamesResponse(
+            users=tuple(UserDisplayName(int(item["user_id"]), str(item["display_name"])) for item in raw["users"])
+        )
+
     def get_current_profile(self) -> CurrentUserProfile:
         """读取当前最终用户自己的资料，身份由宿主 invocation 固定。"""
         raw = self._dispatch("users", "profile.read", CurrentUserProfileRequest())
@@ -183,6 +210,9 @@ __all__ = [
     "CurrentUserProfileRequest",
     "UserAccountStatusRequest",
     "UserAccountStatusResponse",
+    "UserDisplayName",
+    "UserDisplayNamesRequest",
+    "UserDisplayNamesResponse",
     "UserPermissionCheckRequest",
     "UserPermissionCheckResponse",
     "UserSummariesRequest",

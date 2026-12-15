@@ -644,6 +644,7 @@ class TestTelemetryPortReadSelfHealing:
             TelemetryPluginMetric.objects.all().delete()
 
         assert len(rows) == 1, '连接异常时必须自愈读降级表而不是返回空'
+        assert rows[0].from_fallback is True
         values = dict(rows[0].values)
         assert values['numeric_value'] == pytest.approx(0.25)
         assert degradation.current_mode().degraded is True

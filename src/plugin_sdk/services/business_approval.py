@@ -48,6 +48,7 @@ class BusinessApprovalDecision:
     operation: str = ""
     resource_id: str = ""
     pending_context: Mapping[str, object] = field(default_factory=dict)
+    source_status: str = ""
 
     @property
     def approved(self) -> bool:
@@ -99,6 +100,7 @@ def _decision(payload: Mapping[str, object]) -> BusinessApprovalDecision:
     return BusinessApprovalDecision(
         approval_id=str(payload.get("approval_id") or ""),
         status=status,
+        source_status=str(payload.get("source_status") or ""),
         resolution_note=str(payload.get("resolution_note") or ""),
         reason=str(payload.get("reason") or ""),
         resolved_by_user_id=int(payload.get("resolved_by_user_id") or 0),

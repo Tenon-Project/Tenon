@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Mapping, TYPE_CHECKING
 
 from channels.db import database_sync_to_async
@@ -1543,10 +1544,26 @@ def _decide_guard_for_approval(
     return ""
 
 
+_REMEMBER_GRANT_LIFETIMES = frozenset({"session", "until", "forever"})
+
+
+def _is_superuser(user) -> bool:
+    """判断用户是否为未禁用的超级管理员。"""
+    from src.apps.core.authz.service import default_authorization_service as authz
+
+    try:
+        if user is not None and user.pk:
+            return bool(authz.is_superuser(user))
+    except Exception:
+        return False
+    return False
+
+
 async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
     """处理审批决策，含服务端 step-up 校验。
 
-    载荷：`approval_id` / `decision`（approve|reject）/ `otp_code`（可选）。
+    载荷：`approval_id` / `decision`（approve|reject）/ `otp_code`（可选）/
+    `remember`（可选）/ `grant_lifetime`（可选：session|until|forever）。
 
     为什么 step-up 必须在服务端做：此前 OTP 只由前端先调 REST 校验、再把
     `otp_verified` 布尔值发过来，后端直接采信——一个伪造的 WebSocket 帧
@@ -1588,6 +1605,45 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
     target_status = (
         ApprovalStatus.APPROVED if decision == "approve" else ApprovalStatus.REJECTED
     )
+    remember = bool(data.get("remember"))
+    grant_lifetime = "session"
+    if target_status == ApprovalStatus.APPROVED and remember:
+        raw_lifetime = data.get("grant_lifetime")
+        grant_lifetime = (
+            str(raw_lifetime).strip().lower()
+            if raw_lifetime is not None and str(raw_lifetime).strip()
+            else "session"
+        )
+        if grant_lifetime not in _REMEMBER_GRANT_LIFETIMES:
+            await consumer.send_envelope(EventType.ERROR, {
+                "code": ErrorCode.INVALID_REQUEST,
+                "message": "grant_lifetime 必须是 session、until 或 forever",
+            })
+            return
+        if grant_lifetime == "forever":
+            is_super = await database_sync_to_async(_is_superuser)(owner)
+            if not is_super:
+                Log.warning(
+                    f"[Agent] 非超管用户 user={owner.pk} 尝试授予 forever 预授权，已拒绝"
+                )
+                await consumer.send_envelope(EventType.ERROR, {
+                    "code": ErrorCode.APPROVAL_FAILED,
+                    "message": "只有超级管理员可以授予永久预授权",
+                })
+                return
+            from src.apps.core.guard.config import get_preset
+
+            is_strict = await database_sync_to_async(lambda: get_preset() == "strict")()
+            if is_strict:
+                Log.warning(
+                    f"[Agent] 严格预设下禁止授予 forever 预授权 user={owner.pk}"
+                )
+                await consumer.send_envelope(EventType.ERROR, {
+                    "code": ErrorCode.APPROVAL_FAILED,
+                    "message": "严格预设下不允许授予永久预授权",
+                })
+                return
+
     # 只有批准才需要 step-up：拒绝是"什么都不做"，不该被验证码挡住。
     otp_verified = False
     if target_status == ApprovalStatus.APPROVED:
@@ -1657,10 +1713,17 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
             await database_sync_to_async(broadcast_approval_decision)(
                 approval.session_id, approval.pk, approval.status,
             )
+        remembered = False
+        if target_status == ApprovalStatus.APPROVED and remember:
+            remembered = await database_sync_to_async(_remember_approval)(
+                approval.pk,
+                grant_lifetime=grant_lifetime,
+                allow_guard_confirmed=True,
+            )
         await consumer.send_envelope(EventType.APPROVAL_RESOLVED, {
             "approval_id": str(approval.pk),
             "status": local_status or ApprovalStatus.PENDING,
-            "remembered": False,
+            "remembered": remembered,
         })
         return
 
@@ -1698,15 +1761,18 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
         approval.session_id, approval.pk, approval.status,
     )
 
-    # "本会话内允许"：用户显式勾选时才登记会话记忆，后续同工具同参数的
-    # 调用不再弹框。系统级操作不登记（`has_approval` 侧也会拒绝命中）。
-    if target_status == ApprovalStatus.APPROVED and bool(data.get("remember")):
-        await database_sync_to_async(_remember_approval)(approval.pk)
+    # 预授权记忆：用户显式勾选时按指定作用域登记（session / until / forever），
+    # 后续同工具同参数的调用不再弹框。系统级操作不登记（`has_approval` 侧也会拒绝命中）。
+    remembered = False
+    if target_status == ApprovalStatus.APPROVED and remember:
+        remembered = await database_sync_to_async(_remember_approval)(
+            approval.pk, grant_lifetime=grant_lifetime,
+        )
 
     await consumer.send_envelope(EventType.APPROVAL_RESOLVED, {
         "approval_id": str(approval.pk),
         "status": approval.status,
-        "remembered": bool(data.get("remember")),
+        "remembered": remembered,
     })
 
     # 续跑：审批决策后把断掉的那一轮接上。唯一流程——工具需要审批时挂起
@@ -1781,68 +1847,136 @@ async def _resume_after_decision(consumer, owner, approval) -> None:
         })
 
 
-def _remember_approval(approval_id: int) -> None:
-    """把一次已批准调用登记为会话级 Guard 预授权（系统级操作跳过）。"""
+def _remember_approval(
+    approval_id: int,
+    grant_lifetime: str = "session",
+    *,
+    allow_guard_confirmed: bool = False,
+) -> bool:
+    """把一次已批准调用登记为 Guard 预授权（系统级操作跳过，非超管禁止 forever）。"""
     from src.apps.agent.guard_handlers import build_agent_tool_call_kind
     from src.apps.agent.models import AgentApproval, ApprovalStatus
     from src.apps.agent.tools.base import RiskLevel
+    from src.apps.auth.service import is_super_admin_user
     from src.apps.core.guard.contracts import GrantLifetime, Risk, ScopeRef
     from src.apps.core.guard.models import GuardGrant
     from src.apps.core.guard.services.grants import (
         grant_fingerprint,
         issue_grant,
+        models_q_expiry,
     )
 
-    approval = (
-        AgentApproval.objects.select_related("tool_call")
-        .filter(pk=approval_id, status=ApprovalStatus.APPROVED)
-        .first()
-    )
-    if approval is None or approval.tool_call is None:
-        return
-    tool_call = approval.tool_call
-    if str(tool_call.risk_level) == str(RiskLevel.SYSTEM.value):
-        Log.info(
-            f"[Agent] 系统级操作不登记会话预授权 tool={tool_call.tool_name}",
+    lifetime = str(grant_lifetime or GrantLifetime.SESSION.value).strip().lower()
+    if lifetime not in _REMEMBER_GRANT_LIFETIMES:
+        Log.warning(f"[Agent] 非法预授权有效期类型 lifetime={lifetime!r}")
+        return False
+
+    query = AgentApproval.objects.select_related("tool_call").filter(pk=approval_id)
+    if not allow_guard_confirmed:
+        query = query.filter(status=ApprovalStatus.APPROVED)
+    else:
+        query = query.filter(
+            status__in=(ApprovalStatus.PENDING, ApprovalStatus.APPROVED)
         )
-        return
+    approval = query.first()
+    if approval is None or approval.tool_call is None:
+        return False
+    if approval.status != ApprovalStatus.APPROVED:
+        guard_id = str((approval.metadata or {}).get("guard_id") or "")
+        if not guard_id:
+            return False
+        from src.apps.core.guard.models import GuardConfirmation, GuardRequest
+
+        guard_ok = (
+            GuardConfirmation.objects.filter(
+                id=guard_id,
+                status__in=("confirmed", "dispatched", "succeeded"),
+            ).exists()
+            or GuardRequest.objects.filter(
+                id=guard_id,
+                status__in=("approved", "dispatched", "succeeded"),
+            ).exists()
+        )
+        if not guard_ok:
+            return False
+    tool_call = approval.tool_call
+    if str(tool_call.risk_level) in {
+        str(RiskLevel.DANGER.value),
+        str(RiskLevel.SYSTEM.value),
+    }:
+        Log.info(
+            f"[Agent] 高危/系统级操作不登记预授权 tool={tool_call.tool_name} risk={tool_call.risk_level}",
+        )
+        return False
+    if lifetime == GrantLifetime.FOREVER.value:
+        from src.apps.core.guard.config import get_preset
+
+        if not approval.approver_id or not is_super_admin_user(int(approval.approver_id)):
+            Log.warning(
+                f"[Agent] 非超管用户 user={approval.approver_id} 不允许登记 forever 预授权"
+            )
+            return False
+        if get_preset() == "strict":
+            Log.warning(
+                f"[Agent] 严格预设下禁止登记 forever 预授权 user={approval.approver_id}"
+            )
+            return False
     metadata = dict(approval.metadata or {})
     args_digest = str(metadata.get("args_digest") or "")
     if not args_digest:
         from src.apps.agent.tools.approval_flow import _args_digest
 
         args_digest = _args_digest(dict(tool_call.args_redacted or {}))
-    if not args_digest or not approval.approver_id or not approval.session_id:
-        return
+    if not args_digest or not approval.approver_id:
+        return False
+    if lifetime == GrantLifetime.SESSION.value and not approval.session_id:
+        return False
     kind = build_agent_tool_call_kind()
     fingerprint = grant_fingerprint(
         kind,
         {"tool_name": str(tool_call.tool_name), "args_digest": args_digest},
     )
-    if GuardGrant.objects.filter(
+    existing = GuardGrant.objects.filter(
         kind_id=kind.id,
         grantee_user_id=approval.approver_id,
-        lifetime=GrantLifetime.SESSION.value,
-        session_ref=str(approval.session_id),
+        lifetime=lifetime,
         match_fingerprint=fingerprint,
         revoked_at__isnull=True,
-    ).exists():
-        return
+    )
+    if lifetime == GrantLifetime.SESSION.value:
+        existing = existing.filter(session_ref=str(approval.session_id))
+    elif lifetime == GrantLifetime.UNTIL.value:
+        existing = existing.filter(models_q_expiry(timezone.now()))
+    if existing.exists():
+        return True
     risk = {
+        str(RiskLevel.READ.value): Risk.LOW,
         str(RiskLevel.WRITE.value): Risk.MEDIUM,
         str(RiskLevel.DANGER.value): Risk.HIGH,
+        str(RiskLevel.SYSTEM.value): Risk.CRITICAL,
     }.get(str(tool_call.risk_level), Risk.LOW)
+    expires_at = (
+        timezone.now() + timedelta(hours=24)
+        if lifetime == GrantLifetime.UNTIL.value
+        else None
+    )
     issue_grant(
         kind_id=kind.id,
         scope=ScopeRef(kind="system", id="agent"),
         grantee_user_id=int(approval.approver_id),
-        lifetime=GrantLifetime.SESSION.value,
+        lifetime=lifetime,
         max_risk=risk,
         issued_by=int(approval.approver_id),
         issued_via="agent_session_memory",
-        session_ref=str(approval.session_id),
+        session_ref=(
+            str(approval.session_id)
+            if lifetime == GrantLifetime.SESSION.value
+            else ""
+        ),
+        expires_at=expires_at,
         match_fingerprint=fingerprint,
     )
+    return True
 
 
 @dataclass(frozen=True)

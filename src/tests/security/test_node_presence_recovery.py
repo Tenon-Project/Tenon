@@ -17,6 +17,19 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class NodeGatewayPresenceRecoveryTests(BaseTestCase):
+    def test_failed_quarantine_keeps_pending_and_does_not_log_payload(self) -> None:
+        client = MagicMock()
+        client.xautoclaim.return_value = ("0-0", [(b"1-0", {b"payload": b"private-data"})])
+        client.eval.side_effect = RuntimeError("private-data")
+        consumer = GatewayEventsConsumer()
+        with patch.object(consumer, "process_entry", side_effect=ValueError("private-data")), patch(
+            "src.apps.node_manager.workers.gateway_events.Log",
+        ) as log:
+            consumer._reclaim_stale(client, count=1)
+        client.eval.assert_called_once()
+        client.xack.assert_not_called()
+        self.assertNotIn("private-data", str(log.mock_calls))
+
     def test_failed_event_processing_does_not_xack_and_recovers_on_retry(self) -> None:
         fake_redis = MagicMock()
         entry = (

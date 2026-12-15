@@ -403,6 +403,37 @@ def _on_s3_state_changed(event: DomainEvent) -> None:
         )
 
 
+@_async_db_safe
+def _on_plugin_load_failed(event: DomainEvent) -> None:
+    from src.apps.permission_manager.models import UserGroupMembership
+
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    plugin_id = str(payload.get("plugin_id") or "unknown")
+    process_role = str(payload.get("process") or "panel")
+    error = str(payload.get("error") or "未知错误")[:300]
+    if not _rate_limit_acquire(event.event_type, f"{process_role}:{plugin_id}"):
+        return
+    user_ids: set[int] = {
+        int(uid)
+        for uid in UserGroupMembership.objects.filter(
+            group__key="super_admin",
+            group__disable=False,
+        ).values_list("user_id", flat=True)
+        if uid
+    }
+    if not user_ids:
+        return
+    _send_to_users(
+        title=f"插件加载失败：{plugin_id}",
+        content=f"进程 {process_role} 加载已启用插件 {plugin_id} 失败：{error}",
+        user_ids=user_ids,
+        category="system",
+        level="error",
+        source="plugin_runtime",
+        link="/plugins",
+    )
+
+
 def register_notification_subscribers() -> None:
     from src.apps.plugin.core.event_bus import EventBus
     from src.apps.s3_storage.state import S3_EVENT_DEGRADED, S3_EVENT_RECOVERED
@@ -441,5 +472,10 @@ def register_notification_subscribers() -> None:
         default_event_bus,
         S3_EVENT_RECOVERED,
         _on_s3_state_changed,
+    )
+    _subscribe_domain_once(
+        default_event_bus,
+        "plugin.load_failed",
+        _on_plugin_load_failed,
     )
     Log.info("消息中心事件订阅已注册")

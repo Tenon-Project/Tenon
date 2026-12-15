@@ -1069,7 +1069,21 @@ mappings:
 
   # Signed node plugin delivery and runtime
 
-  - test_id: tests.unit.plugin.test_node_bundle_delivery.test_production_falls_back_to_secret_key_when_no_key_configured
+  - test_id: tests.security.guard.test_guard_api_security.test_offline_confirmation_phrase_and_ticket_survive_failed_validation
+    surfaces: [api]
+    entrypoints:
+      - apps/core/guard/api/views.py:act
+    attack_types: [idor, replay, validation]
+    matrix_refs: [guard.confirmation_lifecycle]
+
+  - test_id: tests.security.plugin.test_system_service_dispatcher.test_user_display_names_require_grant_and_exclude_private_fields
+    surfaces: [plugin]
+    entrypoints:
+      - apps/user_manager/plugin_services.py:read_user_display_names
+    attack_types: [authorization, information_disclosure]
+    matrix_refs: [plugin_users.project_display_names]
+
+  - test_id: tests.unit.plugin.test_node_bundle_delivery.test_production_refuses_to_sign_when_no_key_configured
     surfaces: [plugin, node, worker]
     entrypoints:
       - apps/plugin/core/node_bundle_signing.py:NodePluginBundleSigner

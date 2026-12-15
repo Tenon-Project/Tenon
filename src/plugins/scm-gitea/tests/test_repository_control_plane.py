@@ -120,6 +120,26 @@ def _control_plane(caller="workspace-provider"):
     return service, store, repository, audits, identity, teams
 
 
+@pytest.mark.parametrize("status", [400, 500, 501, 429, 502, 503, 504])
+def test_repository_creation_classifies_provider_errors(monkeypatch, status):
+    from backend import ScmGiteaPlugin
+    from backend.client import GiteaApiError
+    from src.plugin_sdk.errors import PluginUnavailableError, PluginValidationError
+
+    plugin = ScmGiteaPlugin()
+    service, *_ = _control_plane()
+
+    def fail(payload):
+        raise GiteaApiError("provider diagnostics", status_code=status)
+
+    monkeypatch.setattr(service, "create", fail)
+    monkeypatch.setattr(plugin, "_repository_control_plane", lambda caller: service)
+    expected = PluginUnavailableError if status in {429, 502, 503, 504} else PluginValidationError
+    with pytest.raises(expected) as error:
+        plugin.plugin_repository_create(_payload(), caller_plugin_id="training-core")
+    assert "provider diagnostics" not in str(error.value)
+
+
 def test_repository_create_provisions_org_repo_without_guessing_actor_membership():
     service, store, _, audits, identity, teams = _control_plane()
 

@@ -1,6 +1,8 @@
 """Guard outbox 重试与死信测试。"""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from django.utils import timezone
 
@@ -279,8 +281,8 @@ def test_claim_does_not_steal_active_lock() -> None:
     assert outbox.attempt == 1
 
 
-def test_confirmation_expiry_sweep_ignores_async_confirmations() -> None:
-    """异步确认单不过期，只有交互式挑战按 TTL 收敛。"""
+@pytest.mark.parametrize("legacy", [False, True])
+def test_confirmation_expiry_sweep_expires_unconfirmed_async_rows(legacy) -> None:
     import uuid
 
     from src.apps.core.guard.models import GuardConfirmation
@@ -298,14 +300,18 @@ def test_confirmation_expiry_sweep_ignores_async_confirmations() -> None:
         status="challenged",
         mode="async",
         summary="x",
-        challenge_expires_at=None,
+        challenge_expires_at=None if legacy else timezone.now() - timedelta(seconds=1),
     )
+    if legacy:
+        GuardConfirmation.objects.filter(id=confirmation.id).update(
+            created_at=timezone.now() - timedelta(days=1),
+        )
 
     result = run_confirmation_expiry_sweep()
 
     confirmation.refresh_from_db()
-    assert confirmation.status == "challenged"
-    assert result == {"scanned": 0, "expired": 0}
+    assert confirmation.status == "expired"
+    assert result == {"scanned": 1, "expired": 1}
 
 
 def test_report_result_during_execute_is_not_overwritten(monkeypatch) -> None:

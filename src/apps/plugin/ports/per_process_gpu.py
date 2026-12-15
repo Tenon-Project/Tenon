@@ -52,6 +52,7 @@ class PerProcessGpuConfig:
     batch_seconds: int
     max_samples_per_batch: int = 60
     disabled_reason: str = ""
+    owner_plugin_id: str = ""
 
     def __post_init__(self):
         if not isinstance(self.enabled, bool):
@@ -72,6 +73,8 @@ class PerProcessGpuConfig:
             raise ValueError("max_samples_per_batch must be in [1, 10000]")
         if not isinstance(self.disabled_reason, str):
             raise ValueError("disabled_reason must be str")
+        if not isinstance(self.owner_plugin_id, str) or len(self.owner_plugin_id) > 100:
+            raise ValueError("owner_plugin_id must be a short string")
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,14 @@ class PerProcessGpuSample:
 
 class PerProcessGpuPort(Protocol):
     def enable(self, actor_context: ActorContext, spec: PerProcessGpuEnableSpec) -> None: ...
-    def disable(self, actor_context: ActorContext, node_uuid: str) -> None: ...
+    def disable(
+        self,
+        actor_context: ActorContext,
+        node_uuid: str,
+        *,
+        owner_plugin_id: str = "",
+        allow_anonymous: bool = False,
+    ) -> None: ...
     def configure(self, actor_context: ActorContext, node_uuid: str, config: PerProcessGpuConfig) -> None: ...
     def get_node_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None: ...
 

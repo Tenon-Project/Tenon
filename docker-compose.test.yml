@@ -90,6 +90,7 @@ services:
       DJANGO_SETTINGS_MODULE: Tenon.settings
       DATABASE_URL: postgres://Tenon:Tenon@postgres:5432/sm_sys_data
       REDIS_URL: redis://redis:6379/0
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
       S3_ENDPOINT: rustfs:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-192.168.1.22:9000}
       S3_ACCESS_KEY: Tenon
@@ -130,6 +131,7 @@ services:
       sm_network:
         aliases:
           - django_app
+          - panel-internal
     depends_on:
       postgres:
         condition: service_healthy
@@ -144,11 +146,12 @@ services:
     container_name: sm_worker
     restart: always
     command: ["python", "manage.py", "run_worker"]
-    environment:
+    environment: &test_app_environment
       DEBUG: 'True'
       DJANGO_SETTINGS_MODULE: Tenon.settings
       DATABASE_URL: postgres://Tenon:Tenon@postgres:5432/sm_sys_data
       REDIS_URL: redis://redis:6379/0
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
       S3_ENDPOINT: rustfs:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-192.168.1.22:9000}
       S3_ACCESS_KEY: Tenon
@@ -161,7 +164,7 @@ services:
       TDENGINE_DB: tenon
       SECRET_KEY: django-insecure-dev-test-key-2024-change-me-in-production
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
-    volumes:
+    volumes: &test_app_volumes
       - django_app_data:/app/data
       - django_logs:/app/logs
       - object_fallback_data:/app/data/objectstore
@@ -174,7 +177,7 @@ services:
     #   - /dev/bus/usb:/dev/bus/usb
     networks:
       - sm_network
-    depends_on:
+    depends_on: &test_app_dependencies
       postgres:
         condition: service_healthy
       redis:
@@ -193,6 +196,7 @@ services:
       DJANGO_SETTINGS_MODULE: Tenon.settings
       DATABASE_URL: postgres://Tenon:Tenon@postgres:5432/sm_sys_data
       REDIS_URL: redis://redis:6379/0
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
       S3_ENDPOINT: rustfs:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-192.168.1.22:9000}
       S3_ACCESS_KEY: Tenon
@@ -221,6 +225,19 @@ services:
       rustfs:
         condition: service_started
         required: false
+
+  git_gateway:
+    image: tenon-django:latest
+    restart: always
+    command: ["python", "manage.py", "run_git_gateway"]
+    environment:
+      <<: *test_app_environment
+      GIT_GATEWAY_HOST: '0.0.0.0'
+      GIT_GATEWAY_PORT: '8011'
+    volumes: *test_app_volumes
+    depends_on: *test_app_dependencies
+    networks:
+      - sm_network
 
   frontend:
     build:
@@ -245,7 +262,7 @@ services:
       GATEWAY_WS_ADDR: ':8090'
       GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
       GATEWAY_INTERNAL_ADVERTISE_ADDR: node_gateway:9443
-      TENON_PANEL_INTERNAL_URL: http://django_app:8000
+      TENON_PANEL_INTERNAL_URL: http://panel-internal:8000
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:-test-gateway-secret}
       REDIS_URL: redis://redis:6379/0
       TDENGINE_URL: http://tdengine:6041
@@ -280,16 +297,21 @@ services:
     container_name: sm_nginx
     restart: always
     volumes:
-      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/nginx/test.conf:/etc/nginx/conf.d/default.conf:ro
       - django_static:/www/static:ro
     ports:
       - "80:80"
     networks:
       - sm_network
     depends_on:
-      - django
-      - frontend
-      - node_gateway
+      django:
+        condition: service_started
+      frontend:
+        condition: service_completed_successfully
+      node_gateway:
+        condition: service_started
+      git_gateway:
+        condition: service_started
 
   test-node:
     build:
@@ -298,7 +320,7 @@ services:
     restart: unless-stopped
     environment:
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-node_gateway:8443}
-      TENON_PANEL_URL: ${TENON_PANEL_URL:-http://django_app:8000}
+      TENON_PANEL_URL: ${TENON_PANEL_URL:-http://panel-internal:8000}
     networks:
       - sm_network
     depends_on:

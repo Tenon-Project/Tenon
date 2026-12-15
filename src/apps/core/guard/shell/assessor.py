@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 
 from src.apps.core.guard.config import get_shell_mode
-from src.apps.core.guard.contracts import GuardKindSpec, Risk, RiskFinding
+from src.apps.core.guard.contracts import DangerSpan, GuardKindSpec, Risk, RiskFinding
 from src.apps.setting.services.settings_reader import get_settings_values
 from src.util.logger import Log
 
@@ -173,6 +173,31 @@ def _assess_ai(shell: str) -> tuple[Risk, list[str], str]:
     else:
         risk = Risk.NONE
     return risk, list(result.risk_categories), str(result.explanation)[:500]
+
+
+def find_danger_spans(shell: str) -> tuple[DangerSpan, ...]:
+    """扫描命令文本中的危险片段并返回字符范围。"""
+    if not shell:
+        return ()
+    candidates: list[tuple[int, int, Risk, str]] = []
+    for pattern, risk, category in _COMPILED:
+        for match in pattern.finditer(shell):
+            if match.end() > match.start():
+                candidates.append((match.start(), match.end(), risk, category))
+    for pattern, risk in _custom_patterns():
+        for match in pattern.finditer(shell):
+            if match.end() > match.start():
+                candidates.append((match.start(), match.end(), risk, "自定义规则"))
+    best_by_range: dict[tuple[int, int], tuple[Risk, str]] = {}
+    for start, end, risk, category in candidates:
+        key = (start, end)
+        existing = best_by_range.get(key)
+        if existing is None or risk > existing[0]:
+            best_by_range[key] = (risk, category)
+    return tuple(
+        DangerSpan(start=start, end=end, reason=category)
+        for (start, end), (_risk, category) in sorted(best_by_range.items())
+    )
 
 
 def _normalize(shell: str) -> str:

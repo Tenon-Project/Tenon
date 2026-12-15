@@ -1,12 +1,4 @@
 """插件启用前的审批状态准备（测试共用）。
-
-``enable_plugin`` 会校验数据库里记录的 ``approved_permissions``，而
-``register``（``_sync_manifest_to_db``）会把该字段**收缩到
-``get_manifest_approval_ids`` 的交集**。于是「先写全量审批 → 再 register」的
-顺序会丢掉权限，后续 enable 就失败；参数化用例复用同一插件行时尤其容易踩到。
-
-正确做法是每次都完整重写审批/协议/沙箱确认状态，本模块把这一动作集中一处，
-避免各测试文件各写一份顺序不同的实现。
 """
 from __future__ import annotations
 
@@ -37,8 +29,7 @@ def prepare_plugin_row(
 ) -> object:
     """幂等写入插件行的审批、协议与沙箱确认状态，并把状态置为 disabled。
 
-    先同步 manifest（拿到稳定的插件行），再覆盖审批与协议字段，避免
-    ``_sync_manifest_to_db`` 的收缩逻辑把本次审批裁掉。
+    每次使用当前清单重建测试初始状态。
 
     Args:
         manager: 宿主 ``plugin_manager``。

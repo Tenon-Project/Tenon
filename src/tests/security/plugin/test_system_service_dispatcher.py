@@ -33,6 +33,32 @@ def _identity() -> PluginInvocationIdentity:
     )
 
 
+def test_user_display_names_require_grant_and_exclude_private_fields(db):
+    from src.apps.user_manager.models import User
+    from src.apps.user_manager.plugin_services import USERS_PLUGIN_SERVICE
+    from src.plugin_sdk.system.users import UserDisplayName, UserDisplayNamesRequest
+
+    actor = User.objects.create(userName="display-reader", password="x", passwordSalt="display-reader")
+    author = User.objects.create(
+        userName="display-author", realName="Project author", email="author@example.com",
+        password="x", passwordSalt="display-author",
+    )
+    inactive = User.objects.create(
+        userName="display-inactive", disable=True, password="x", passwordSalt="display-inactive",
+    )
+    identity = PluginInvocationIdentity("sample-plugin", actor.id, ("project-a",), "display", "http")
+    audits = []
+    dispatcher = SystemServiceDispatcher(SystemServiceRegistry((USERS_PLUGIN_SERVICE,)), audit_sink=audits.append)
+    request = UserDisplayNamesRequest((author.id, inactive.id))
+    with pytest.raises(PluginPermissionError):
+        dispatcher.dispatch(identity, (), "users", "display_names.read", request)
+    grant = SystemOperationGrant("users", "display_names.read", "show project authors")
+    result = dispatcher.dispatch(identity, (grant,), "users", "display_names.read", request)
+    assert result.users == (UserDisplayName(author.id, "Project author"),)
+    assert not hasattr(result.users[0], "email")
+    assert [audit.operation for audit in audits] == ["display_names.read"]
+
+
 def _dispatcher(handler):
     operation = SystemOperationSpec(
         name="summaries.read",

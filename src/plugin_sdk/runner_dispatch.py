@@ -5,7 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 from json import dumps
 from math import isfinite
-from re import fullmatch
+from re import IGNORECASE, compile as compile_regex, fullmatch
 from typing import Callable
 
 from src.plugin_sdk.workload import (
@@ -97,6 +97,10 @@ class RunnerDispatchInProgressError(RuntimeError):
 
 class RunnerDispatchCompensatedError(RuntimeError):
     """本次失败已确认没有遗留执行资源，可以安全重试。"""
+
+
+class RunnerDispatchValidationError(RunnerDispatchCompensatedError):
+    """确定性派发载荷或启动参数校验失败；已确认未启动外部执行资源，可直接结算失败。"""
 
 
 class RunnerDispatchUncertainError(RuntimeError):
@@ -397,6 +401,75 @@ def _parse_request(
     return copied, sha256(canonical).hexdigest()
 
 
+_CREDENTIAL_PATTERNS = (
+    compile_regex(r"(?i)\bBearer\s+\S+"),
+    compile_regex(r"(?i)\b(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token)=[^&\s\"']+"),
+    compile_regex(r"(?i)\b(?:token|password|passwd|secret|apikey|api_key|sig|signature)=[^&\s\"']+"),
+    compile_regex(r"(https?://[^\s?\"']+)\?[^\s\"']+"),
+)
+
+
+def _collect_request_secrets(value: object, *, _out: list[str] | None = None) -> list[str]:
+    out = _out if _out is not None else []
+    if isinstance(value, dict):
+        secret_env_names: set[str] = set()
+        bindings = value.get("secret_bindings")
+        if isinstance(bindings, list):
+            for item in bindings:
+                if isinstance(item, dict) and isinstance(item.get("env_name"), str):
+                    secret_env_names.add(item["env_name"])
+        for key, item in value.items():
+            key_str = str(key)
+            if key_str in _EPHEMERAL_PAYLOAD_FIELDS and isinstance(item, str) and len(item) >= 8:
+                out.append(item)
+            elif key_str == "env_vars" and isinstance(item, list):
+                for pair in item:
+                    if (
+                        isinstance(pair, list)
+                        and len(pair) == 2
+                        and isinstance(pair[0], str)
+                        and isinstance(pair[1], str)
+                        and (pair[0] in _EPHEMERAL_ENV_NAMES or pair[0] in secret_env_names)
+                        and len(pair[1]) >= 4
+                    ):
+                        out.append(pair[1])
+            elif key_str == "rdzv_secret" and isinstance(item, str) and len(item) >= 4:
+                out.append(item)
+            else:
+                _collect_request_secrets(item, _out=out)
+    elif isinstance(value, list):
+        if (
+            len(value) == 2
+            and isinstance(value[0], str)
+            and value[0] in _EPHEMERAL_ENV_NAMES
+            and isinstance(value[1], str)
+            and len(value[1]) >= 4
+        ):
+            out.append(value[1])
+        else:
+            for item in value:
+                _collect_request_secrets(item, _out=out)
+    return out
+
+
+def _safe_uncertain_error_summary(exc: BaseException, *, request: dict | None = None) -> str:
+    """提取用于状态缓存和重放诊断的有界、已脱敏、无控制字符错误摘要。"""
+    text = str(exc or "").strip()
+    if request is not None:
+        for secret in _collect_request_secrets(request):
+            if secret and secret in text:
+                text = text.replace(secret, "[REDACTED]")
+    text = _CREDENTIAL_PATTERNS[0].sub("Bearer [REDACTED]", text)
+    text = _CREDENTIAL_PATTERNS[1].sub("[REDACTED_QUERY]", text)
+    text = _CREDENTIAL_PATTERNS[2].sub("[REDACTED_SECRET]", text)
+    text = _CREDENTIAL_PATTERNS[3].sub(r"\1?[REDACTED]", text)
+    cleaned = "".join(
+        " " if (ord(ch) < 32 or 127 <= ord(ch) <= 159) else ch
+        for ch in text
+    ).strip()
+    return cleaned[:240]
+
+
 def _receipt_from_state(state: dict) -> RunnerDispatchReceipt:
     raw = state.get("receipt")
     if type(raw) is not dict:
@@ -516,30 +589,44 @@ def dispatch_runner_envelope_v3(
                 )
                 return rebuilt
             raise RunnerDispatchInProgressError("dispatch 正在处理中")
+        cached_error = str(current.get("error") or "").strip()
+        if cached_error:
+            raise RunnerDispatchUncertainError(
+                f"dispatch 状态不确定，禁止自动重放（{cached_error}）"
+            )
         raise RunnerDispatchUncertainError("dispatch 状态不确定，禁止自动重放")
 
     try:
-        receipt = executor(
-            plugin=plugin,
+        receipt = recover_receipt(
             request=request,
             dispatch_id=dispatch_id,
             request_digest=request_digest,
         )
+        if receipt is None:
+            receipt = executor(
+                plugin=plugin,
+                request=request,
+                dispatch_id=dispatch_id,
+                request_digest=request_digest,
+            )
     except RunnerDispatchCompensatedError:
         delete_state(dispatch_id)
         raise
-    except RunnerDispatchUncertainError:
-        save_state(
-            dispatch_id,
-            {**claimed, "status": "uncertain"},
-        )
+    except RunnerDispatchUncertainError as exc:
+        uncertain_state = {**claimed, "status": "uncertain"}
+        summary = _safe_uncertain_error_summary(exc, request=request)
+        if summary:
+            uncertain_state["error"] = summary
+        save_state(dispatch_id, uncertain_state)
         raise
     except Exception as exc:
         save_state(
             dispatch_id,
-            {**claimed, "status": "uncertain"},
+            {**claimed, "status": "uncertain", "error": type(exc).__name__},
         )
-        raise RunnerDispatchUncertainError("runner dispatch 不确定") from exc
+        raise RunnerDispatchUncertainError(
+            f"runner dispatch 不确定 ({type(exc).__name__})"
+        ) from exc
 
     try:
         rebuilt = _validate_receipt(
@@ -571,5 +658,6 @@ __all__ = (
     "RunnerDispatchCompensatedError",
     "RunnerDispatchInProgressError",
     "RunnerDispatchUncertainError",
+    "RunnerDispatchValidationError",
     "dispatch_runner_envelope_v3",
 )

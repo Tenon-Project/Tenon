@@ -7,7 +7,33 @@ from unittest.mock import patch
 from src.tests.base import BaseTestCase
 
 
+class QuotaMountCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_service_capability_warning_does_not_fail_installation(self):
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.platform_linux import _check_quota_mount
+
+        for mask, warning in (("a80425fb", True), ("000001ffffffffff", False), ("invalid", True)):
+            session = AsyncMock()
+            session.run.return_value = InstallStepResult("check_quota_mount", True, mask)
+            result = await _check_quota_mount(session, "node-client.service")
+            self.assertTrue(result.success)
+            self.assertEqual(result.step == "quota_mount_warning", warning)
+            self.assertIn("MainPID", session.run.call_args.args[1])
+
+
 class NodeInstallerApiTests(BaseTestCase):
+    def test_render_config_rejects_display_name_as_uuid(self):
+        from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
+
+        with self.assertRaises(ValueError):
+            render_config_toml(
+                website_url="https://panel.example.com",
+                node_name="gpu-node",
+                node_uuid="gpu-node",
+                node_token="test-token",
+            )
+
     def test_render_config_with_docker_uses_unique_toml_keys(self) -> None:
         """启用 Docker 的节点配置必须可解析且每个安全键只声明一次。"""
         from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
@@ -15,12 +41,14 @@ class NodeInstallerApiTests(BaseTestCase):
         content = render_config_toml(
             website_url="https://panel.example.com",
             node_name="gpu-node",
+            node_uuid="bcc158a4-7bd2-4512-bae1-58d084a99325",
             node_token="secret-token",
             enable_docker=True,
             trusted_plugin_signing_keys=("key-id:public-key",),
         )
 
         parsed = tomllib.loads(content)
+        self.assertEqual(parsed["server"]["node_uuid"], "bcc158a4-7bd2-4512-bae1-58d084a99325")
         self.assertTrue(parsed["safe"]["docker_manager"])
         self.assertTrue(parsed["safe"]["docker_image_manage"])
         self.assertTrue(parsed["safe"]["docker_container_manage"])

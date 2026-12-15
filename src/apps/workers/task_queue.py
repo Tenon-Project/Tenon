@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Callable
 
 from django.core.cache import cache
@@ -19,17 +20,26 @@ from src.util.cache_keys import (
 )
 from src.util.redis_client import get_redis_client
 from src.apps.workers.contracts import TaskEnvelope
-from src.apps.workers.keys import worker_delayed_queue_key, worker_queue_key, worker_result_key
+from src.apps.workers.keys import worker_claimed_queue_key, worker_delayed_queue_key, worker_queue_key, worker_result_key
+from src.util.logger import Log
 
 DEFAULT_TIMEOUT = CACHE_TTL_WORKER_RESULT  # 普通结果保留 5 分钟
 SCOPED_RESULT_TTL_FIELD = "result_ttl_seconds"
 MAX_DELAY_SECONDS = 24 * 60 * 60
 MAX_RUNTIME_WAIT_ATTEMPTS = 6
 MAX_RETRYABLE_ERROR_ATTEMPTS = 60
+CLAIM_LEASE_SECONDS = 60
 
 
 class WorkerQueueUnavailable(RuntimeError):
     """Worker 队列后端当前不可用。"""
+
+
+@dataclass(frozen=True)
+class TaskDelivery:
+    queue: str
+    lease: bytes
+    task: dict
 
 
 _PROMOTE_DUE_SCRIPT = """
@@ -40,6 +50,34 @@ for _, item in ipairs(items) do
     end
 end
 return #items
+"""
+
+_CLAIM_SCRIPT = """
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
+local due = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', now, 'LIMIT', 0, 100)
+for _, task in ipairs(due) do
+    redis.call('LPUSH', KEYS[1], task)
+    redis.call('ZREM', KEYS[3], task)
+end
+local expired = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'LIMIT', 0, 100)
+for _, claim in ipairs(expired) do
+    redis.call('LPUSH', KEYS[1], string.sub(claim, 34))
+    redis.call('ZREM', KEYS[2], claim)
+end
+if #expired + #due > 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+local task = redis.call('RPOP', KEYS[1])
+if not task then return {false, #expired} end
+local claim = ARGV[1] .. ':' .. task
+redis.call('ZADD', KEYS[2], now + tonumber(ARGV[2]), claim)
+redis.call('EXPIRE', KEYS[2], ARGV[3])
+return {claim, #expired}
+"""
+
+_RENEW_CLAIM_SCRIPT = """
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
+return redis.call('ZADD', KEYS[1], 'XX', 'CH', now + tonumber(ARGV[2]), ARGV[1])
 """
 
 
@@ -134,6 +172,10 @@ class TaskQueue:
             raise WorkerQueueUnavailable(
                 f"worker queue {queue} unavailable ({type(exc).__name__})"
             ) from exc
+        Log.info(
+            f"Worker enqueue: queue={queue} key={delayed_key or queue_key} "
+            f"task_id={task_id} task_type={task_type} delay={delay_seconds}"
+        )
         return task_id
 
     @staticmethod
@@ -165,6 +207,57 @@ class TaskQueue:
             raise WorkerQueueUnavailable(
                 f"worker queue {queue} unavailable ({type(exc).__name__})"
             ) from exc
+
+    @staticmethod
+    def claim(queue: str, timeout: int = 5) -> TaskDelivery | None:
+        ready = worker_queue_key(queue)
+        claimed = worker_claimed_queue_key(queue)
+        delayed = worker_delayed_queue_key(queue)
+        deadline = time.monotonic() + timeout
+        try:
+            client = _redis()
+            while True:
+                raw_result = client.eval(
+                    _CLAIM_SCRIPT, 3, ready, claimed, delayed, uuid.uuid4().hex,
+                    CLAIM_LEASE_SECONDS, CACHE_TTL_WORKER_QUEUE,
+                )
+                reclaimed = 0
+                if isinstance(raw_result, (list, tuple)):
+                    lease = raw_result[0] if raw_result else None
+                    reclaimed = int(raw_result[1] or 0) if len(raw_result) > 1 else 0
+                else:
+                    lease = raw_result
+                if reclaimed > 0:
+                    Log.warning(
+                        f"Worker claim: reclaimed {reclaimed} expired lease(s) on queue={queue}"
+                    )
+                if lease:
+                    lease = lease if isinstance(lease, bytes) else lease.encode('utf-8')
+                    try:
+                        task = json.loads(lease[33:])
+                    except (ValueError, UnicodeError):
+                        task = None
+                    if isinstance(task, dict):
+                        return TaskDelivery(queue, lease, task)
+                    client.zrem(claimed, lease)
+                    Log.error(f"Worker: invalid task envelope on queue {queue}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                time.sleep(min(0.5, remaining))
+        except Exception as exc:
+            raise WorkerQueueUnavailable(f"worker queue {queue} unavailable ({type(exc).__name__})") from exc
+
+    @staticmethod
+    def renew(delivery: TaskDelivery) -> bool:
+        return bool(_redis().eval(
+            _RENEW_CLAIM_SCRIPT, 1, worker_claimed_queue_key(delivery.queue),
+            delivery.lease, CLAIM_LEASE_SECONDS,
+        ))
+
+    @staticmethod
+    def acknowledge(delivery: TaskDelivery) -> None:
+        _redis().zrem(worker_claimed_queue_key(delivery.queue), delivery.lease)
 
     @staticmethod
     def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT) -> None:

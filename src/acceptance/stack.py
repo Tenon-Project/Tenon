@@ -503,6 +503,11 @@ def start_stack(ctx: RunContext, params: ResolvedParams) -> ResolvedParams:
         ports = {k: int(v) for k, v in (receipt.get('ports') or {}).items()}
         if _stack_running(receipt):
             ctx.log(f'栈 {str(receipt.get("project", ""))} 已在运行，复用')
+            # 复用也必须保证面板就绪：上一轮运行若在启动期被中断
+            # （kill/超时），容器存活但面板仍在迁移链上，直接探测安装
+            # 会以裸 connection reset 失败；面板已就绪时首轮探测即过，
+            # 无额外成本
+            _wait_panel_ready(ctx, params, ports)
             return _reresolve(ctx, params, ports)
         # 回执端口已被外部占用（其他部署/服务）时不复用：重新分配端口
         # 再生成 compose（同项目名，命名卷随项目保留），否则会 bind 冲突
@@ -716,7 +721,10 @@ def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
     core_names = _core_container_names(work_dir)
     dead_since: dict[str, float] = {}
     started = time.monotonic()
-    deadline = started + _PANEL_READY_TIMEOUT
+    # 就绪上限经参数层严格 int 校验（宿主高负载时迁移链可超默认 900s）
+    ready_timeout = float(params.get('panel_ready_timeout_sec',
+                                     _PANEL_READY_TIMEOUT))
+    deadline = started + ready_timeout
     last_error = ''
     progress_at = started
     while time.monotonic() < deadline:
@@ -756,7 +764,7 @@ def _wait_panel_ready(ctx: RunContext, params: ResolvedParams,
                 progress_at = now
                 _progress_report(ctx, now - started, core_names)
             time.sleep(_PANEL_POLL_INTERVAL)
-    raise StackError(f'面板在 {_PANEL_READY_TIMEOUT:.0f}s 内未就绪（{base}）：{last_error}')
+    raise StackError(f'面板在 {ready_timeout:.0f}s 内未就绪（{base}）：{last_error}')
 
 
 # ── 无头安装 ────────────────────────────────────────────────────

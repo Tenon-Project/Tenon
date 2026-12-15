@@ -102,6 +102,52 @@ def test_legacy_archives_requires_history_permission():
     assert body["data"]["items"][0]["source_id"] == "legacy-1"
 
 
+def test_confirmation_deadline_is_visible_only_to_participants():
+    from django.utils import timezone
+    from src.apps.core.guard.models import GuardConfirmation
+
+    owner, other = _user("deadline_owner"), _user("deadline_other")
+    deadline = timezone.now() + timezone.timedelta(minutes=9)
+    GuardConfirmation.objects.create(
+        kind_id="cluster.command.execute", actor_kind="user", actor_user_id=owner.id,
+        owner_user_id=owner.id, mode="async", strength="type_phrase", status="challenged",
+        payload_hash="b" * 64, challenge_expires_at=deadline,
+    )
+    path = "/api/guard/confirmations"
+    assert _client(owner).get(path).json()["data"]["items"][0]["challenge_expires_at"] == deadline.isoformat()
+    assert _client(other).get(path).json()["data"]["items"] == []
+
+
+def test_offline_confirmation_phrase_and_ticket_survive_failed_validation(monkeypatch):
+    from src.apps.core.guard.api import views
+    from src.apps.core.guard.models import GuardConfirmation
+
+    owner, other = _user("offline_owner"), _user("offline_other")
+    confirmation = GuardConfirmation.objects.create(
+        kind_id="cluster.command.execute", actor_kind="user",
+        actor_user_id=owner.id, owner_user_id=owner.id, mode="async",
+        strength="type_phrase", status="challenged", payload={"resource_name": "训练项目"},
+        payload_hash="a" * 64,
+    )
+    ticket = {"guard_id": str(confirmation.id), "recipient_user_id": owner.id, "revision": confirmation.revision}
+    consumed = []
+    monkeypatch.setattr(views, "load_ticket", lambda _: ticket)
+    monkeypatch.setattr(views, "consume_ticket", consumed.append)
+    path = "/api/guard/act/offline-ticket"
+    assert _client(other).get(path).status_code == 403
+    assert _client(other).post(path, {"phrase": "训练项目"}, format="json").status_code == 403
+    owner_client = _client(owner)
+    response = owner_client.get(path)
+    assert response.status_code == 200
+    assert response.json()["data"]["confirmation_phrase"] == "训练项目"
+    assert owner_client.post(path, {"phrase": "错误"}, format="json").status_code == 403
+    confirmation.refresh_from_db()
+    assert confirmation.status == "challenged"
+    assert consumed == []
+    ticket["revision"] += 1
+    assert owner_client.get(path).status_code == 403
+
+
 def test_undo_rejects_non_undoable_kind():
     """未声明 undoable 的 kind 不能发起撤销。"""
     from src.apps.core.guard.models import GuardConfirmation
@@ -208,6 +254,9 @@ def test_im_callback_requires_signature_and_rejects_replay():
 
 def test_preflight_confirm_flow_returns_single_use_receipt(monkeypatch):
     """预检到确认只签发一张绑定 payload 的一次性回执。"""
+    from src.apps.group.manager.models import Node_Group
+    from src.apps.permission_manager.models import ResourceGrant
+
     monkeypatch.setattr(
         "src.apps.core.guard.services.policy.get_preset",
         lambda: "personal",
@@ -217,12 +266,21 @@ def test_preflight_confirm_flow_returns_single_use_receipt(monkeypatch):
         lambda: "personal",
     )
     user = _user("guard_api_a")
+    group = Node_Group.objects.create(name="guard_api_group_a", leader=user)
+    ResourceGrant.objects.create(
+        principal_type="user",
+        principal_id=user.id,
+        scope_type="node_group",
+        scope_id=str(group.id),
+        effect="allow",
+        permission_codes=["cluster.group.read"],
+    )
     client = _client(user)
     response = client.post(
         "/api/guard/preflight",
         {
             "kind_id": "cluster.command.execute",
-            "payload": {"shell": "echo hi", "group_id": 1},
+            "payload": {"shell": "echo hi", "group_id": group.id},
         },
         format="json",
     )
@@ -281,3 +339,63 @@ def test_request_detail_and_vote_reject_non_candidate():
     )
     assert approved.status_code == 200
     assert approved.json()["data"]["status"] == "approved"
+
+
+def test_reissue_confirmation_link_enforces_owner_and_state(monkeypatch):
+    """U-13：重签离线确认链接仅允许发起人本人对未过期的 challenged 异步确认调用，禁止跨用户 IDOR。"""
+    from datetime import timedelta
+    from django.utils import timezone as dj_tz
+    from src.apps.core.guard.contracts import ConfirmStrength, ConfirmationStatus, Mode
+    from src.apps.core.guard.models import GuardConfirmation
+
+    owner = _user("guard_reissue_owner")
+    outsider = _user("guard_reissue_other")
+    stored: dict[str, str] = {}
+
+    class _FakeRedis:
+        def set(self, key, value, ex=None):
+            stored[key] = value
+            return True
+
+        def get(self, key):
+            return stored.get(key)
+
+    monkeypatch.setattr("src.apps.core.guard.confirm.offline.get_redis_client", lambda write=True: _FakeRedis())
+
+    conf = GuardConfirmation.objects.create(
+        kind_id="cluster.command.execute",
+        actor_user_id=owner.id,
+        owner_user_id=owner.id,
+        payload_hash="h" * 64,
+        summary="重签测试",
+        risk=3,
+        strength=ConfirmStrength.TYPE_PHRASE.value,
+        mode=Mode.ASYNC.value,
+        status=ConfirmationStatus.CHALLENGED.value,
+        challenge_expires_at=dj_tz.now() + timedelta(minutes=10),
+    )
+
+    # 跨用户重签必须被拒绝
+    outsider_resp = _client(outsider).post(f"/api/guard/confirmations/{conf.id}/reissue-link")
+    assert outsider_resp.status_code == 403
+
+    # 列表应向本人暴露 can_reissue=True
+    list_resp = _client(owner).get("/api/guard/confirmations")
+    assert list_resp.status_code == 200
+    row = next(item for item in list_resp.json()["data"]["items"] if item["id"] == str(conf.id))
+    assert row["can_reissue"] is True
+
+    # 发起人本人重签成功，返回的票据可访问 GET /api/guard/act/<ticket>
+    reissued = _client(owner).post(f"/api/guard/confirmations/{conf.id}/reissue-link")
+    assert reissued.status_code == 200
+    ticket = reissued.json()["data"]["ticket"]
+    assert reissued.json()["data"]["url"] == f"/guard/act/{ticket}"
+    act_resp = _client(owner).get(f"/api/guard/act/{ticket}")
+    assert act_resp.status_code == 200
+    assert act_resp.json()["data"]["id"] == str(conf.id)
+
+    # 过期后不允许重签
+    conf.challenge_expires_at = dj_tz.now() - timedelta(seconds=1)
+    conf.save(update_fields=["challenge_expires_at"])
+    expired_resp = _client(owner).post(f"/api/guard/confirmations/{conf.id}/reissue-link")
+    assert expired_resp.status_code == 403

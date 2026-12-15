@@ -63,6 +63,23 @@ class NodeCacheAndGatewayWorkersTests(BaseTestCase):
             self.assertIn(f"sm:gw:init_config:{node_uuid}", store)
             self.assertEqual(store[f"sm:gw:config_stale:{node_uuid}"], b"1")
 
+    def test_gateway_quarantines_invalid_events_but_retries_connection_errors(self):
+        from django.db import DataError, OperationalError
+
+        for kind, error in (
+            ("node.inventory_reported", DataError),
+            ("node.inventory_reported", OperationalError),
+            ("node.disconnected", DataError),
+        ):
+            client = MagicMock()
+            client.xautoclaim.return_value = ("0-0", [(b"1-0", {b"event_type": kind.encode()})])
+            client.eval.return_value = 1
+            consumer = GatewayEventsConsumer()
+            with patch.object(consumer, "process_entry", side_effect=error("failure")):
+                consumer._reclaim_stale(client, count=1)
+            self.assertEqual(client.eval.called, error is DataError)
+            client.xack.assert_not_called()
+
     def test_gateway_events_consumer_reclaims_pending_before_new_messages(self):
         """消费者崩溃遗留的 pending 消息必须先 XAUTOCLAIM 重放并 ACK。"""
         fake_redis = MagicMock()

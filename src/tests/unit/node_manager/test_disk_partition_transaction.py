@@ -21,6 +21,20 @@ class DiskPartitionTransactionTests(TransactionTestCase):
         )
         self.base_info.disk_list.add(self.original)
 
+    def test_long_bind_mount_does_not_block_inventory(self):
+        from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_inventory_reported
+
+        disk = dict(device="/dev/loop1", mount_point="/" + "x" * 100, fs_type="ext4", total=100, used=10)
+        handle_node_inventory_reported(str(self.node.uuid), {"refresh_info": {
+            "disks": [disk, dict(disk, device="x" * 101), dict(disk, device="/dev/root", mount_point="/")],
+            "cpu": {"architecture": "a" * 80}, "system_profile": {"product_name": "p" * 300},
+        }})
+        self.base_info.refresh_from_db()
+        self.assertEqual(len(self.base_info.architecture), 50)
+        self.assertEqual(len(self.node.system_profile.product_name), 256)
+        self.assertEqual(dict(self.base_info.disk_list.values_list("device", "mount_point")),
+                         {"/dev/loop1": None, "/dev/root": "/"})
+
     def test_invalid_later_partition_rolls_back_all_partition_changes(self):
         partitions = [
             {

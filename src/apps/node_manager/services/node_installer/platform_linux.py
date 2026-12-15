@@ -25,6 +25,24 @@ async def _emit_or_raise(result: InstallStepResult, emit: Callable[[InstallStepR
         raise RuntimeError(result.log or result.step)
 
 
+async def _check_quota_mount(session: SshSession, service_name: str) -> InstallStepResult:
+    command = (
+        f"pid=$(systemctl show --property=MainPID --value {_remote_quote(service_name)}) && "
+        "case $pid in ''|0|*[!0-9]*) exit 1;; esac && "
+        "awk '/^CapEff:/ {print $2}' /proc/$pid/status"
+    )
+    try:
+        result = await session.run("check_quota_mount", command, timeout=10)
+        if result.success and result.log.strip():
+            if int(result.log.strip(), 16) & (1 << 21):
+                return InstallStepResult("check_quota_mount", True, "节点服务具备挂载权限")
+            return InstallStepResult("quota_mount_warning", True,
+                                     "节点服务缺少 CAP_SYS_ADMIN，无法挂载磁盘配额卷。请为工作目录配置文件系统项目配额，或改选节点。")
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return InstallStepResult("quota_mount_warning", True, "未能确认节点服务的磁盘配额卷挂载权限，请检查节点运行环境。")
+
+
 async def install(
     plan: InstallPlan,
     session: SshSession,
@@ -75,4 +93,5 @@ async def install(
     command = " ".join(_remote_quote(part) for part in install_cmd_parts)
     await _emit(await session.run("run_install_script", command, timeout=1800))
     await _emit(await session.run("check_service", f"systemctl is-active {_remote_quote(plan.service_name)}", timeout=30))
+    await _emit(await _check_quota_mount(session, plan.service_name))
     return results

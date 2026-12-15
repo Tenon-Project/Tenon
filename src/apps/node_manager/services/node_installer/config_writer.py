@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from urllib.parse import urlsplit
+from uuid import UUID
 
 
 def _quote_toml(value: str) -> str:
@@ -59,6 +60,7 @@ def render_config_toml(
     *,
     website_url: str,
     node_name: str,
+    node_uuid: str,
     node_token: str,
     enable_docker: bool = False,
     trusted_plugin_signing_keys: tuple[str, ...] = (),
@@ -83,6 +85,7 @@ def render_config_toml(
         f"server_host = {_quote_toml(host)}",
         f"server_port = {port}",
         f"enable_SSL = {'true' if enable_ssl else 'false'}",
+        f"node_uuid = {_quote_toml(str(UUID(node_uuid)))}",
         f"client_name = {_quote_toml(node_name)}",
         f"client_token = {_quote_toml(node_token)}",
         *([f"gateway_grpc_endpoint = {_quote_toml(gateway_endpoint)}"] if gateway_endpoint else []),

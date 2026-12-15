@@ -23,6 +23,8 @@ class NodeSummary:
     cpu_model: str = ""
     cpu_count: int = 0
     memory_bytes: int = 0
+    architecture: str = ""
+    os_family: str = ""
 
 
 @dataclass(frozen=True)
@@ -156,6 +158,8 @@ def _node_summary(value: dict) -> NodeSummary:
         cpu_model=str(value.get("cpu_model") or ""),
         cpu_count=int(value.get("cpu_count") or 0),
         memory_bytes=int(value.get("memory_bytes") or 0),
+        architecture=str(value.get("architecture") or ""),
+        os_family=str(value.get("os_family") or ""),
     )
 
 

@@ -262,6 +262,49 @@ class ResolvedParams:
         return result
 
 
+def inject_produced(params: ResolvedParams, point_id: str,
+                    values: Mapping[str, Any],
+                    registry: ParamRegistry) -> tuple[ResolvedParams, tuple[str, ...]]:
+    """注入测试点运行期产出的参数值（来源 ``produced:<point_id>``）。
+
+    优先级契约：运行期事实只覆盖**派生值/默认值/旧 produced 值**；
+    显式来源（suite/profile/env/cli/run）与探测值（discovered:*）恒优先——
+    注入冲突时告警并保留原值，防止测试点用产出覆盖环境配置。
+    参数名必须在注册表中（未注册即 :class:`ParamError`，fail-fast）。
+
+    :param params: 当前解析结果。
+    :param point_id: 产出方测试点 ID（记入 provenance 供追溯）。
+    :param values: 产出的参数名→值。
+    :param registry: 参数注册表。
+    :return: (新解析结果, 告警清单)。
+    """
+    warnings: list[str] = []
+    new_values = dict(params.values)
+    new_provenance = dict(params.provenance)
+    new_missing = set(params.missing)
+    sensitive = set(params.sensitive)
+    for name, value in values.items():
+        spec = registry.spec(name)
+        if value is None or (type(value) is str and not value.strip()):
+            warnings.append(f'测试点 {point_id} 产出空值：{name}（不注入）')
+            continue
+        coerced = _coerce(spec.kind, value, name)
+        old = new_provenance.get(name)
+        if old is not None and not (
+                old in {'derived', 'default'} or old.startswith('produced:')):
+            warnings.append(
+                f'produced 值未生效：参数 {name} 已有更高优先级来源（{old}），'
+                f'测试点 {point_id} 的产出被丢弃')
+            continue
+        new_values[name] = coerced
+        new_provenance[name] = f'produced:{point_id}'
+        new_missing.discard(name)
+        if spec.kind in _SENSITIVE:
+            sensitive.add(name)
+    return ResolvedParams(new_values, new_provenance, params.warnings,
+                          tuple(sorted(new_missing)), frozenset(sensitive)), tuple(warnings)
+
+
 def run_state_snapshot(params: ResolvedParams) -> dict[str, Any]:
     """可安全回灌 run 层的运行态副本：剔除缺失值与**真派生值**。
 

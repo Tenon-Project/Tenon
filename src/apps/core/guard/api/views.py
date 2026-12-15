@@ -28,6 +28,7 @@ from src.apps.core.guard.api.serializers import (
     GuardRuntimeSettingsSerializer,
     ImCallbackSerializer,
     LegacyArchiveQuerySerializer,
+    PluginCardQuerySerializer,
     PolicyOverrideSerializer,
     PreflightSerializer,
     PresetApplySerializer,
@@ -47,12 +48,15 @@ from src.apps.core.guard.config import (
 from src.apps.core.guard.confirm.offline import consume_ticket, load_ticket
 from src.apps.core.guard.contracts import (
     ActorKind,
+    ConfirmStrength,
+    ConfirmationStatus,
     GuardActor,
     GuardDenied,
     GuardIntent,
     GuardKindSpec,
     GuardReceipt,
     GuardUnresolvable,
+    Mode,
     Outcome,
     PreflightResult,
     ReceiptInvalid,
@@ -60,11 +64,17 @@ from src.apps.core.guard.contracts import (
     ScopeRef,
 )
 from src.apps.core.guard.models import GuardConfirmation, GuardGrant, GuardRequest
+from src.apps.core.guard.presentation import (
+    confirmation_phrase,
+    plugin_card_ui_for_kind,
+)
 from src.apps.core.guard.services.policy import policy_from_dict
 from src.apps.core.guard.registry import GuardRegistryError, default_guard_registry
 from src.apps.core.guard.services import grants as grant_service
 from src.apps.core.guard.services.entry import GuardEntry
+from src.apps.core.guard.services.plugin_cards import build_plugin_card_srcdoc
 from src.apps.core.guard.services.policy import preset_diff
+from src.apps.core.guard.services.preflight_authz import authorize_preflight
 from src.util.cache_keys import CACHE_PREFIX_GUARD_IM_CALLBACK_NONCE
 from src.util.logger import Log
 
@@ -223,7 +233,17 @@ def preflight(request: Request) -> Response:
     """预检。"""
     serializer = PreflightSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    result = GuardEntry().preflight(_intent(serializer), _actor(request))
+    intent = _intent(serializer)
+    registry = default_guard_registry()
+    kind = registry.get_kind(intent.kind_id)
+    authorize_preflight(
+        request.user,
+        kind,
+        intent.payload,
+        intent.scope,
+        registry=registry,
+    )
+    result = GuardEntry(registry).preflight(intent, _actor(request))
     return _ok(_serialize_preflight(result))
 
 
@@ -259,6 +279,8 @@ def list_confirmations(request: Request) -> Response:
     ).order_by("-created_at")
     total = queryset.count()
     offset = (page - 1) * page_size
+    now = timezone.now()
+    viewer_id = _user_id(request)
     items = [
         {
             "id": str(item.id),
@@ -275,6 +297,19 @@ def list_confirmations(request: Request) -> Response:
             "result": item.result,
             "undo_status": item.undo_status,
             "preview": item.preview,
+            "challenge_expires_at": item.challenge_expires_at.isoformat() if item.challenge_expires_at else None,
+            "can_cancel": item.receipt_consumed_at is None and item.status in {
+                ConfirmationStatus.CHALLENGED.value,
+                ConfirmationStatus.CONFIRMED.value,
+                ConfirmationStatus.COOLING.value,
+            },
+            "can_reissue": (
+                item.actor_user_id == viewer_id
+                and item.mode == Mode.ASYNC.value
+                and item.receipt_consumed_at is None
+                and item.status == ConfirmationStatus.CHALLENGED.value
+                and (item.challenge_expires_at is None or item.challenge_expires_at > now)
+            ),
         }
         for item in queryset[offset : offset + page_size]
     ]
@@ -288,6 +323,15 @@ def cancel_confirmation(request: Request, confirmation_id: str) -> Response:
     """取消冷静期内的确认。"""
     GuardEntry().cancel_confirmation(confirmation_id, _user_id(request))
     return _ok({"cancelled": True})
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@guard_api
+def reissue_confirmation_link(request: Request, confirmation_id: str) -> Response:
+    """为当前用户处于 challenged 状态的异步确认重新签发一次性离线确认链接。"""
+    data = GuardEntry().reissue_offline_ticket(str(confirmation_id), _user_id(request))
+    return _ok(data)
 
 
 @api_view(["GET"])
@@ -519,13 +563,21 @@ def grants(request: Request) -> Response:
     data = serializer.validated_data
     if str(data["lifetime"]) == "forever" and get_preset() == "strict":
         raise GuardDenied("严格预设下不能发放永久预授权")
+    kind_id = str(data["kind_id"])
+    max_risk = Risk.parse(data["max_risk"])
+    grant_scope = _scope(data.get("scope"))
+    kind = default_guard_registry().get_kind(kind_id)
+    from src.apps.core.guard.services.policy import resolve_policy
+
+    if not resolve_policy(kind, max_risk, grant_scope).grantable:
+        raise GuardDenied("该操作类型的当前风险等级不允许发放预授权")
     item = grant_service.issue_grant(
-        kind_id=str(data["kind_id"]),
-        scope=_scope(data.get("scope")),
+        kind_id=kind_id,
+        scope=grant_scope,
         grantee_user_id=data.get("grantee_user_id"),
         grantee_automation_ref=str(data.get("grantee_automation_ref") or ""),
         lifetime=str(data["lifetime"]),
-        max_risk=Risk.parse(data["max_risk"]),
+        max_risk=max_risk,
         issued_by=_user_id(request),
         issued_via="admin",
         session_ref=str(data.get("session_ref") or ""),
@@ -728,16 +780,28 @@ def _public_runtime_settings(values: Mapping[str, object]) -> dict[str, object]:
 @guard_api
 def act(request: Request, ticket: str) -> Response:
     """离线确认页。"""
+    data = load_ticket(ticket)
+    if int(data.get("recipient_user_id") or 0) != _user_id(request):
+        raise GuardDenied("确认链接不属于当前用户")
+    guard_id = str(data.get("guard_id") or "")
+    revision = int(data.get("revision") or 0)
+    confirmation = GuardConfirmation.objects.filter(
+        id=guard_id, owner_user_id=_user_id(request), revision=revision,
+        status=ConfirmationStatus.CHALLENGED.value,
+    ).first()
+    if confirmation is None:
+        raise GuardDenied("确认链接已失效")
     if request.method == "GET":
-        data = load_ticket(ticket)
-        if int(data.get("recipient_user_id") or 0) != _user_id(request):
-            raise GuardDenied("确认链接不属于当前用户")
-        guard_id = str(data.get("guard_id") or "")
-        if not guard_id:
-            raise GuardDenied("确认链接无效")
-        confirmation = GuardConfirmation.objects.filter(id=guard_id).first()
-        if confirmation is None:
-            raise GuardDenied("确认记录不存在")
+        registry = default_guard_registry()
+        try:
+            kind = registry.get_kind(confirmation.kind_id)
+        except GuardRegistryError:
+            kind = None
+        phrase = ""
+        if confirmation.strength == ConfirmStrength.TYPE_PHRASE.value:
+            if kind is None:
+                kind = registry.get_kind(confirmation.kind_id)
+            phrase = confirmation_phrase(kind, confirmation.payload)
         return _ok(
             {
                 "id": str(confirmation.id),
@@ -746,19 +810,16 @@ def act(request: Request, ticket: str) -> Response:
                 "risk": confirmation.risk,
                 "strength": confirmation.strength,
                 "step_up_required": confirmation.step_up_required,
+                "cooldown_seconds": confirmation.cooldown_seconds,
                 "preview": confirmation.preview,
                 "payload_hash": confirmation.payload_hash,
+                "confirmation_phrase": phrase,
+                "plugin_card_ui": plugin_card_ui_for_kind(kind),
             }
         )
 
     serializer = ConfirmSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    data = consume_ticket(ticket)
-    if int(data.get("recipient_user_id") or 0) != _user_id(request):
-        raise GuardDenied("确认链接不属于当前用户")
-    guard_id = str(data.get("guard_id") or "")
-    if not guard_id:
-        raise GuardDenied("确认链接无效")
     step_up_method = _verify_step_up(request, serializer.validated_data, "operation")
     receipt = GuardEntry().confirm(
         guard_id,
@@ -766,8 +827,23 @@ def act(request: Request, ticket: str) -> Response:
         phrase=str(serializer.validated_data.get("phrase") or ""),
         step_up_method=step_up_method,
         confirmed_via="offline_link",
+        ticket_revision=revision,
     )
+    try:
+        consume_ticket(ticket)
+    except GuardDenied:
+        pass
     return _ok(_serialize_receipt(receipt))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+@guard_api
+def plugin_card(request: Request) -> Response:
+    """获取插件声明的确认卡片 srcdoc。"""
+    query = PluginCardQuerySerializer(data=request.query_params)
+    query.is_valid(raise_exception=True)
+    return _ok(build_plugin_card_srcdoc(str(query.validated_data["kind_id"])))
 
 
 @api_view(["POST"])

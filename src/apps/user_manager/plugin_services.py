@@ -13,6 +13,9 @@ from src.plugin_sdk.system.users import (
     CurrentUserProfileRequest,
     UserAccountStatusRequest,
     UserAccountStatusResponse,
+    UserDisplayName,
+    UserDisplayNamesRequest,
+    UserDisplayNamesResponse,
     UserPermissionCheckRequest,
     UserPermissionCheckResponse,
     UserSummariesRequest,
@@ -119,6 +122,26 @@ def read_user_account_status(
     )
 
 
+def read_user_display_names(
+    identity: PluginInvocationIdentity,
+    request: UserDisplayNamesRequest,
+) -> UserDisplayNamesResponse:
+    _actor(identity)
+    if (
+        not isinstance(request, UserDisplayNamesRequest)
+        or type(request.user_ids) is not tuple
+        or len(request.user_ids) > 500
+        or any(type(user_id) is not int or user_id <= 0 for user_id in request.user_ids)
+    ):
+        raise ValueError("用户显示名查询参数无效")
+    from src.apps.user_manager.models import User
+
+    names = User.objects.filter(id__in=request.user_ids, disable=False).values_list("id", "realName", "userName")
+    return UserDisplayNamesResponse(
+        tuple(UserDisplayName(user_id, real_name or username) for user_id, real_name, username in names)
+    )
+
+
 def list_visible_users(
     identity: PluginInvocationIdentity,
     request: VisibleUsersRequest,
@@ -176,6 +199,14 @@ USERS_PLUGIN_SERVICE = SystemServiceSpec(
             request_type=UserSummariesRequest,
             response_type=UserSummariesResponse,
             handler=read_user_summaries,
+            effect="read",
+            audit="sensitive_read",
+        ),
+        SystemOperationSpec(
+            name="display_names.read",
+            request_type=UserDisplayNamesRequest,
+            response_type=UserDisplayNamesResponse,
+            handler=read_user_display_names,
             effect="read",
             audit="sensitive_read",
         ),

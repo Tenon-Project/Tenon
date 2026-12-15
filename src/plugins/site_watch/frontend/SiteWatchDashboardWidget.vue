@@ -20,36 +20,42 @@
     </div>
 
     <div v-if="dashboardSize !== 'small'" class="site-watch-widget__list">
-      <div
-        v-for="item in visibleSites"
-        :key="item.id"
-        class="site-watch-widget__item"
-        @click="openPage"
+      <PluginStateView
+        :state="loading && !sites.length ? 'loading' : failed && !sites.length ? 'error' : !visibleSites.length ? 'empty' : 'ready'"
+        :skeleton-rows="3"
+        :title="failed ? '加载站点状态失败' : $t('plugin.site_watch.empty.sites')"
+        @retry="fetchSummary"
       >
-        <span class="site-watch-widget__dot" :class="`site-watch-widget__dot--${item.status}`" />
-        <div class="site-watch-widget__text">
-          <strong>{{ item.name }}</strong>
-          <p>{{ statusText(item.status) }} · {{ item.endpointCount }} {{ endpointUnit }}</p>
-        </div>
-        <span
-          class="dashboard-module-status"
-          :class="`dashboard-module-status--${statusTone(item.status)}`"
+        <div
+          v-for="item in visibleSites"
+          :key="item.id"
+          class="site-watch-widget__item"
+          @click="openPage"
         >
-          <i class="dashboard-module-status__dot" />
-          {{ statusText(item.status) }}
-        </span>
-      </div>
-      <div v-if="!visibleSites.length" class="dashboard-module-empty site-watch-widget__empty">
-        <v-icon icon="mdi-web-check" size="22" />
-        <span>{{ $t("plugin.site_watch.empty.sites") }}</span>
-      </div>
+          <span class="site-watch-widget__dot" :class="`site-watch-widget__dot--${item.status}`" />
+          <div class="site-watch-widget__text">
+            <strong>{{ item.name }}</strong>
+            <p>{{ statusText(item.status) }} · {{ item.endpointCount }} {{ endpointUnit }}</p>
+          </div>
+          <span
+            class="dashboard-module-status"
+            :class="`dashboard-module-status--${statusTone(item.status)}`"
+          >
+            <i class="dashboard-module-status__dot" />
+            {{ statusText(item.status) }}
+          </span>
+        </div>
+      </PluginStateView>
     </div>
   </div>
 </template>
 
 <script>
+import { PluginStateView } from "@tenon/plugin-ui";
+
 export default {
   name: "SiteWatchDashboardWidget",
+  components: { PluginStateView },
   inject: {
     httpClient: { default: null },
   },
@@ -161,7 +167,7 @@ export default {
   padding: 8px 4px;
   border-bottom: 1px solid rgba(var(--v-border-color), 0.08);
   cursor: pointer;
-  transition: background-color 0.14s ease;
+  transition: opacity var(--tenon-motion-duration-short, 150ms) var(--tenon-motion-ease-standard, cubic-bezier(0.25, 0.1, 0.25, 1));
 }
 
 .site-watch-widget__item:hover {

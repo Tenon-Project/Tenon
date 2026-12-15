@@ -11,9 +11,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA87PrivateKey
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
 BUNDLE_SIGNATURE_SCHEMA = "tenon.node-plugin-bundle.v2"
@@ -64,9 +63,7 @@ class NodePluginBundleSigner:
     def from_environment(cls) -> "NodePluginBundleSigner":
         """加载发布私钥。
 
-        优先级：显式环境变量 → 私钥文件 → 安装流程写入的 ``data/config.json``
-        → Django SECRET_KEY HKDF-SHA384 派生兜底。安装流程会在 security 节生成并加密持久化
-        32 字节 ML-DSA-87 种子，因此生产环境无需额外注入环境变量即可完成节点安装。
+        从环境变量、私钥文件或安装配置加载独立的 ML-DSA-87 发布私钥。
         """
         configured_key = str(os.environ.get("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY") or "").strip()
         key_file = str(os.environ.get("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE") or "").strip()
@@ -78,18 +75,9 @@ class NodePluginBundleSigner:
             private_key = cls._load_private_key(configured_key.encode("ascii"))
         else:
             installed_key = cls._load_from_install_config()
-            if installed_key:
-                private_key = cls._load_private_key(installed_key.encode("ascii"))
-            else:
-                from django.conf import settings
-
-                seed = HKDF(
-                    algorithm=hashes.SHA384(),
-                    length=32,
-                    salt=b"tenon/node-plugin-bundle/ml-dsa-87/v2",
-                    info=b"bundle-signing-seed",
-                ).derive(settings.SECRET_KEY.encode("utf-8"))
-                private_key = MLDSA87PrivateKey.from_seed_bytes(seed)
+            if not installed_key:
+                raise RuntimeError("未配置节点插件发布签名私钥")
+            private_key = cls._load_private_key(installed_key.encode("ascii"))
         requested_key_id = str(os.environ.get("PLUGIN_BUNDLE_SIGNING_KEY_ID") or "").strip()
         key_id = requested_key_id or cls._derived_key_id(private_key)
         if not _KEY_ID_RE.fullmatch(key_id):
@@ -98,31 +86,11 @@ class NodePluginBundleSigner:
 
     @staticmethod
     def _load_from_install_config() -> str:
-        """读取安装流程持久化到 ``data/config.json`` 的 bundle 签名私钥明文。
-
-        ``read_config()`` 已对敏感字段完成解密，返回的是明文字符串，因此这里
-        不再重复解密。若配置里确有该字段却解不出明文（例如自举根密钥或
-        SECRET_KEY 被替换），记录告警后用空串回落，避免无声地切换到另一把
-        签名密钥、让已安装节点集体拒签。
-        """
-        from src.util.logger import Log
-
+        from src.apps.install.api.config_manager import read_config
         try:
-            from src.apps.install.api.config_manager import read_config
-
-            config = read_config()
-            raw_value = str(config.security.bundle_signing_private_key or "").strip()
-            if raw_value:
-                return raw_value
-            if config.installed:
-                Log.warning(
-                    "[NodeBundleSigning] 安装配置中未读取到插件 bundle 签名私钥，将回落到 SECRET_KEY 派生；"
-                    "若此前已完成节点安装，节点可能拒绝新的插件 bundle"
-                )
-            return ""
+            return str(read_config().security.bundle_signing_private_key or "").strip()
         except Exception as exc:
-            Log.warning(f"[NodeBundleSigning] 读取安装配置中的插件 bundle 签名私钥失败: {exc}")
-            return ""
+            raise RuntimeError("无法读取安装配置中的节点插件发布签名私钥") from exc
 
     @classmethod
     def from_seed(cls, seed: bytes, *, key_id: str = "") -> "NodePluginBundleSigner":

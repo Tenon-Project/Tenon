@@ -124,6 +124,24 @@ def _authorize_gpu_process_node(
         raise PermissionError(f"actor 无权访问节点: {node_uuid}")
 
 
+def _require_gpu_process_node_exists(node_uuid: str) -> None:
+    """校验节点标识合法且真实存在（匿名清理路径的归属校验前置）。
+
+    插件 Worker 清理任务没有最终用户身份，不能按用户可见节点裁决；这里
+    只确认目标节点真实存在，配置归属由端口层按 ``owner_plugin_id`` 校验。
+    """
+    import uuid as uuid_module
+
+    from src.apps.node_manager.models import Node
+
+    try:
+        normalized_uuid = str(uuid_module.UUID(str(node_uuid)))
+    except (TypeError, ValueError) as exc:
+        raise PermissionError(f"节点标识非法: {node_uuid}") from exc
+    if not Node.objects.filter(uuid=normalized_uuid).exists():
+        raise PermissionError(f"节点不存在: {node_uuid}")
+
+
 def _coerce_gpu_process_actor(value: object) -> object:
     """把插件传入的 actor 映射校验并转换为按进程 GPU 端口 DTO。
 
@@ -1842,22 +1860,39 @@ class PluginCapabilityGateway:
                 max_samples_per_batch=int(kwargs.get("max_samples_per_batch") or 60),
             )
         with host_runtime_context():
-            return default_per_process_gpu_port_adapter().enable(actor, spec)
+            return default_per_process_gpu_port_adapter().enable(
+                actor, spec, owner_plugin_id=self._plugin.plugin_id,
+            )
 
     def _gpu_process_disable(self, actor_context, node_uuid):
-        """按插件身份停止节点按进程加速器采样。"""
+        """按插件身份停止节点按进程加速器采样。
+
+        Worker 清理路径没有最终用户身份：此时不按用户可见节点裁决，改为
+        校验节点真实存在，并要求缓存配置归属当前插件（端口层校验），避免
+        任意插件关闭其他插件开启的采样。
+        """
         self._require_exact_plugin_permission("plugin.gpu_process.enable")
         self._check_rate("gpu_process.disable", max_calls=20, window_seconds=10.0)
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import default_per_process_gpu_port_adapter
 
             actor = _coerce_gpu_process_actor(actor_context)
-            _authorize_gpu_process_node(
-                actor, str(node_uuid or "").strip(),
-                trusted_user_id=self._trusted_invocation_identity().final_user_id,
-            )
+            node = str(node_uuid or "").strip()
+            trusted_user_id = self._trusted_invocation_identity().final_user_id
+            allow_anonymous = trusted_user_id is None
+            if allow_anonymous:
+                _require_gpu_process_node_exists(node)
+            else:
+                _authorize_gpu_process_node(
+                    actor, node, trusted_user_id=trusted_user_id,
+                )
         with host_runtime_context():
-            return default_per_process_gpu_port_adapter().disable(actor, str(node_uuid or "").strip())
+            return default_per_process_gpu_port_adapter().disable(
+                actor,
+                node,
+                owner_plugin_id=self._plugin.plugin_id,
+                allow_anonymous=allow_anonymous,
+            )
 
     def _gpu_process_configure(self, actor_context, node_uuid, config):
         """按插件身份改写节点按进程加速器采样配置。"""
@@ -1881,6 +1916,7 @@ class PluginCapabilityGateway:
         with host_runtime_context():
             return default_per_process_gpu_port_adapter().configure(
                 actor, str(node_uuid or "").strip(), normalized,
+                owner_plugin_id=self._plugin.plugin_id,
             )
 
     def _gpu_process_read(self, actor_context, node_uuid):

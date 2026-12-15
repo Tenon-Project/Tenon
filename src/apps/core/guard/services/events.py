@@ -27,6 +27,7 @@ def publish_guard_event(
     summary: str = "",
     link: str = "",
     stage_index: int | None = None,
+    headline: str = "",
 ) -> None:
     """在事务提交后发布 Guard 事件。"""
     if not event_type.startswith("guard."):
@@ -46,6 +47,7 @@ def publish_guard_event(
         recipients_hint=tuple(int(item) for item in recipients),
         summary=str(summary)[:255],
         link=str(link)[:500],
+        headline=str(headline or "")[:255],
     )
     def _publish() -> None:
         event_id = str(uuid4())

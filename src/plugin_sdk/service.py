@@ -704,7 +704,7 @@ class PluginService:
         """Return a safe path inside the plugin data directory."""
         import os
 
-        data_dir = self.ctx.get_plugin_data_dir()
+        data_dir = self.ensure_data_dir()
         if not filename:
             return data_dir
         filepath = os.path.join(data_dir, filename)

@@ -1,6 +1,7 @@
 """Agent 工具调用的 Guard 处理函数。"""
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -9,13 +10,17 @@ from src.apps.core.guard.contracts import (
     ExecuteContext,
     ExecuteResult,
     GuardKindSpec,
+    Headline,
+    ImpactBlock,
+    ImpactFactor,
     InvalidationVerdict,
     PreviewBundle,
     Risk,
     RiskPolicy,
     ScopeRef,
-    Summary,
     TerminalContext,
+    ToolArgItem,
+    ToolArgsBlock,
 )
 
 
@@ -40,17 +45,115 @@ class AgentToolCallGuard:
         return ScopeRef(kind="system", id="agent")
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示工具名称与风险等级。"""
-        return PreviewBundle(
-            blocks=(
-                Summary(
-                    text=(
-                        f"Agent 工具 {payload.get('tool_name')} "
-                        f"（risk={payload.get('risk_level')}）"
-                    )
-                ),
-            )
+        """安全读取脱敏工具参数与影响说明（绝不泄露原始凭据）。"""
+        from src.apps.agent.models import AgentApproval
+        from src.apps.agent.security.sanitizer import (
+            REDACTED as AGENT_REDACTED,
+            is_sensitive_key,
+            sanitize_payload,
         )
+        from src.apps.core.guard.preview_schema import (
+            REDACTED_VALUE,
+            is_sensitive_preview_key,
+            sanitize_preview_bundle,
+        )
+
+        tool_name = str(payload.get("tool_name") or "")
+        requires_step_up = bool(payload.get("requires_step_up"))
+        approval = None
+        raw_approval_id = payload.get("approval_id")
+        try:
+            if raw_approval_id is not None:
+                approval = (
+                    AgentApproval.objects.select_related("tool_call")
+                    .filter(pk=int(raw_approval_id))
+                    .first()
+                )
+        except (TypeError, ValueError):
+            approval = None
+
+        arg_items: list[ToolArgItem] = []
+        rationale = ""
+        if approval is not None and approval.tool_call is not None:
+            tool_call = approval.tool_call
+            if tool_call.tool_name:
+                tool_name = str(tool_call.tool_name)
+            rationale = str(approval.reason or "")
+            raw_args = (
+                tool_call.args_redacted
+                if isinstance(tool_call.args_redacted, Mapping)
+                else {}
+            )
+            for key, value in raw_args.items():
+                key_str = str(key)
+                if (
+                    is_sensitive_preview_key(key_str)
+                    or is_sensitive_key(key_str)
+                    or value == AGENT_REDACTED
+                    or value == REDACTED_VALUE
+                ):
+                    arg_items.append(
+                        ToolArgItem(key=key_str, value=REDACTED_VALUE, redacted=True)
+                    )
+                else:
+                    cleaned = sanitize_payload(value)
+                    val_str = (
+                        cleaned
+                        if isinstance(cleaned, str)
+                        else json.dumps(cleaned, ensure_ascii=False, default=str)
+                    )
+                    arg_items.append(
+                        ToolArgItem(key=key_str, value=val_str, redacted=False)
+                    )
+        else:
+            args_digest = str(payload.get("args_digest") or "")
+            if args_digest:
+                arg_items.append(
+                    ToolArgItem(key="args_digest", value=args_digest, redacted=False)
+                )
+
+        risk_labels = {
+            Risk.NONE: "无风险",
+            Risk.LOW: "低风险",
+            Risk.MEDIUM: "中风险",
+            Risk.HIGH: "高风险",
+            Risk.CRITICAL: "极高风险",
+        }
+        factors: list[ImpactFactor] = [
+            ImpactFactor(
+                label_key=f"guard.impact.agent_risk.{risk.name.lower()}",
+                risk=risk,
+                detail=f"工具风险级别：{risk_labels.get(risk, '受控级别')}",
+            )
+        ]
+        if requires_step_up:
+            factors.append(
+                ImpactFactor(
+                    label_key="guard.impact.step_up_required",
+                    risk=risk,
+                    detail="该操作需要完成二次验证后方可执行",
+                )
+            )
+
+        bundle = PreviewBundle(
+            version=2,
+            headline=Headline(
+                action="call_tool",
+                object_kind="tool",
+                object_label=tool_name or None,
+            ),
+            blocks=(
+                ToolArgsBlock(
+                    tool_name=tool_name,
+                    tool_title=tool_name,
+                    args=tuple(arg_items),
+                    rationale=rationale,
+                ),
+                ImpactBlock(reversible=False, factors=tuple(factors)),
+            ),
+        )
+        sanitized = sanitize_preview_bundle(bundle)
+        return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
         """生成纯文本摘要。"""
@@ -168,7 +271,7 @@ def build_agent_tool_call_kind() -> GuardKindSpec:
         owner="agent",
         label_key="guard.kinds.agentToolCall",
         payload_schema=AgentToolCallPayload,
-        base_risk=Risk.HIGH,
+        base_risk=Risk.MEDIUM,
         scope_kind="system",
         assessors=(),
         grant_match_fields=("tool_name", "args_digest"),
@@ -177,12 +280,32 @@ def build_agent_tool_call_kind() -> GuardKindSpec:
         async_capable=True,
         interactive_capable=True,
         default_policy={
-            # Agent 工具调用按会话内确认处理：点击 + 二次验证，不进入团队审批，
-            # 避免个人预设下把同一用户的工具调用降级成无负责人审批。
+            # 普通读/写工具允许会话与 24h 预授权；高危（DANGER）与系统级（SYSTEM）
+            # 严禁预授权自动放行，始终走确认并按需叠加二次验证。
+            Risk.LOW: RiskPolicy(
+                outcome="confirm",
+                confirm_strength=ConfirmStrength.CLICK,
+                cooldown_seconds=0,
+                grantable=True,
+            ),
+            Risk.MEDIUM: RiskPolicy(
+                outcome="confirm",
+                confirm_strength=ConfirmStrength.CLICK,
+                cooldown_seconds=0,
+                grantable=True,
+            ),
             Risk.HIGH: RiskPolicy(
                 outcome="confirm",
                 confirm_strength=ConfirmStrength.CLICK,
                 cooldown_seconds=0,
+                grantable=False,
+            ),
+            Risk.CRITICAL: RiskPolicy(
+                outcome="confirm",
+                confirm_strength=ConfirmStrength.CLICK,
+                step_up_required=True,
+                cooldown_seconds=0,
+                grantable=False,
             ),
         },
         handlers=AgentToolCallGuard,

@@ -42,14 +42,17 @@ from src.apps.core.guard.contracts import (
     GuardDenied,
     GuardIntent,
     GuardKindSpec,
+    Headline,
+    ImpactBlock,
+    ImpactFactor,
     InvalidationVerdict,
+    KeyValues,
     Outcome,
     PreviewBundle,
     RequestStatus,
     Risk,
     RiskPolicy,
     ScopeRef,
-    Summary,
     TerminalContext,
 )
 from src.apps.core.guard.models import (
@@ -212,18 +215,48 @@ class PluginDelegatedExecuteGuard:
         return _DELEGATION_SCOPE
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示被委托的插件操作。"""
-        return PreviewBundle(
-            blocks=(
-                Summary(
-                    text=(
-                        f"插件委托 {payload.get('plugin_id')} / "
-                        f"{payload.get('hook')} -> "
-                        f"{payload.get('system_service')}.{payload.get('system_operation')}"
-                    )
-                ),
-            )
+        """展示被委托的插件操作与影响评估。"""
+        from src.apps.core.guard.preview_schema import sanitize_preview_bundle
+
+        plugin_id = str(payload.get("plugin_id") or "")
+        hook = str(payload.get("hook") or "")
+        system_service = str(payload.get("system_service") or "")
+        system_operation = str(payload.get("system_operation") or "")
+        execution_task_uuid = str(payload.get("execution_task_uuid") or "")
+        payload_digest = str(payload.get("payload_digest") or "")
+
+        kv_items = (
+            ("插件 ID", plugin_id or "-"),
+            ("Hook", hook or "-"),
+            ("系统服务", system_service or "-"),
+            ("系统操作", system_operation or "-"),
+            ("委托任务 UUID", execution_task_uuid or "-"),
+            ("载荷摘要", payload_digest[:16] if payload_digest else "-"),
         )
+        bundle = PreviewBundle(
+            version=2,
+            headline=Headline(
+                action="delegate_plugin",
+                object_kind="plugin",
+                count=1,
+                object_label=plugin_id or None,
+            ),
+            blocks=(
+                KeyValues(items=kv_items),
+                ImpactBlock(
+                    reversible=False,
+                    factors=(
+                        ImpactFactor(
+                            label_key="guard.impact.plugin_delegation",
+                            risk=risk,
+                            detail=f"插件 {plugin_id or '-'} 将经由 {hook or '-'} 委托执行宿主操作 {system_service}.{system_operation}",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        sanitized = sanitize_preview_bundle(bundle)
+        return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
         """生成纯文本摘要。"""
@@ -791,6 +824,7 @@ def request_plugin_operation_approval(
             "approval_id": str(existing.id),
             "status": status,
             "decision": status,
+            "source_status": str(existing.status),
             "resolution_note": "",
         }
 
@@ -838,6 +872,7 @@ def request_plugin_operation_approval(
         "approval_id": result.guard_id,
         "status": public,
         "decision": public,
+        "source_status": result.status,
         "resolution_note": "",
     }
 
@@ -990,6 +1025,13 @@ def get_plugin_operation_decision(
             "pending_context": dict(payload.get("context") or {}),
         }
 
+    return _confirmation_receipt(row, payload)
+
+
+def _confirmation_receipt(
+    row: GuardConfirmation, payload: Mapping[str, object],
+) -> dict[str, object]:
+    """仅序列化当前调用已校验的确认记录。"""
     public = _public_status_for_row(row)
     return {
         "approval_id": str(row.id),
@@ -1138,11 +1180,9 @@ def decide_plugin_operation_approval(
             )
     except GuardDenied as exc:
         raise PluginPermissionError(str(exc)) from exc
-    return get_plugin_operation_decision(
-        approval_id=str(confirmation.id),
-        owner_plugin_id=owner_plugin_id,
-        requester_user_id=None,
-    )
+    # GuardEntry 已校验本次操作人；仅刷新本条确认的状态，不扩大查询可见范围。
+    confirmation.refresh_from_db(fields=["status", "cooldown_until"])
+    return _confirmation_receipt(confirmation, payload)
 
 
 __all__ = [

@@ -19,6 +19,7 @@ import pytest
 from src.apps.plugin.core.sdk_adapter import (
     _authorize_gpu_process_node,
     _coerce_gpu_process_actor,
+    _require_gpu_process_node_exists,
 )
 from src.apps.plugin.ports.command import ActorContext
 
@@ -68,6 +69,18 @@ def _actor(user_id: int, node_uuid: str) -> ActorContext:
         'is_superuser': False,
         'allowed_nodes': [node_uuid],
     })
+
+
+@pytest.mark.django_db(transaction=True)
+def test_anonymous_cleanup_requires_existing_node():
+    """Worker 清理路径只能操作真实存在的节点。"""
+    node = _make_node()
+    _require_gpu_process_node_exists(str(node.uuid))
+
+    with pytest.raises(PermissionError):
+        _require_gpu_process_node_exists(str(uuid.uuid4()))
+    with pytest.raises(PermissionError):
+        _require_gpu_process_node_exists("not-a-uuid")
 
 
 @pytest.mark.django_db(transaction=True)

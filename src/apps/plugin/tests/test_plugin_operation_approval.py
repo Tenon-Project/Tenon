@@ -287,6 +287,23 @@ def test_confirmation_status_stays_pending_during_cooldown(tmp_path, monkeypatch
         unregister_plugin_guard("demo-plugin", registry=default_guard_registry())
 
 
+def test_confirmation_cancel_receipt_is_bound_to_the_owner(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("src.apps.core.guard.services.policy.get_preset", lambda: "personal")
+    monkeypatch.setattr("src.apps.core.guard.services.routing.get_preset", lambda: "personal")
+    _register_sample_plugin(tmp_path, monkeypatch)
+    try:
+        created = _request("cancel-receipt", requester_id=99)
+        operation = dict(approval_id=created["approval_id"], owner_plugin_id="demo-plugin", approved=False)
+        with pytest.raises(PluginPermissionError):
+            decide_plugin_operation_approval(user_id=100, **operation)
+        receipt = decide_plugin_operation_approval(user_id=99, **operation)
+        assert receipt["approval_id"] == created["approval_id"]
+        assert receipt["requester_user_id"] == 99
+        assert receipt["status"] == "denied"
+    finally:
+        unregister_plugin_guard("demo-plugin", registry=default_guard_registry())
+
+
 def test_background_plugin_cannot_impersonate_user_in_request() -> None:
     """无可信最终用户时，后台插件不得用参数里的用户 ID 发起审批。"""
     victim = _user("approval-victim")

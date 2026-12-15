@@ -1,11 +1,13 @@
 """Scheduler single-instance lock — Redis advisory lock 防止多实例重复调度。"""
 from __future__ import annotations
 
+import json
 import uuid
 from contextlib import contextmanager
 from typing import Iterator
 
 from django.core.cache import cache
+from src.util.cache_keys import CACHE_PREFIX_SCHEDULER_JOB_SNAPSHOT, CACHE_TTL_SCHEDULER_JOB_SNAPSHOT
 from src.util.logger import Log
 from src.util.redis_client import get_redis_client
 
@@ -95,6 +97,7 @@ class SchedulerLock:
         if client is None:
             Log.warning(f"SchedulerLock[{self.lock_name}]: 无法续期，Redis 客户端不可用")
             return False
+
         # 返回 1=正常续期；2=键已消失（被清空/过期）且 SET NX 原子重新夺回；0=已被其他实例持有。
         # 键消失不代表有别的实例接管：NX 夺回保证不会出现双持锁，避免调度器因 Redis 键被误清而自停。
         script = """
@@ -120,6 +123,32 @@ class SchedulerLock:
         except Exception as exc:
             Log.warning(f"SchedulerLock[{self.lock_name}]: 续期异常: {exc}")
             return False
+
+    def record_jobs(self, jobs: dict[str, str]) -> None:
+        client = self._redis_client()
+        if client is None:
+            return
+        try:
+            client.set(
+                f"{CACHE_PREFIX_SCHEDULER_JOB_SNAPSHOT}{self.lock_name}:{self._owner}",
+                json.dumps(jobs), ex=CACHE_TTL_SCHEDULER_JOB_SNAPSHOT,
+            )
+        except Exception as exc:
+            Log.warning(f"SchedulerLock[{self.lock_name}]: 发布任务清单失败: {exc}")
+
+    def current_jobs(self) -> dict[str, str] | None:
+        owner = self.current_owner()
+        client = self._redis_client()
+        if not owner or client is None:
+            return None
+        try:
+            raw = client.get(f"{CACHE_PREFIX_SCHEDULER_JOB_SNAPSHOT}{self.lock_name}:{owner}")
+            jobs = json.loads(raw) if raw else None
+            if isinstance(jobs, dict) and all(isinstance(key, str) and isinstance(value, str) for key, value in jobs.items()):
+                return jobs
+        except Exception as exc:
+            Log.warning(f"SchedulerLock[{self.lock_name}]: 读取任务清单失败: {exc}")
+        return None
 
     @contextmanager
     def hold(self) -> Iterator[bool]:

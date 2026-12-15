@@ -40,7 +40,14 @@ from src.apps.core.guard.models import (
     GuardDecisionLog,
     GuardRequest,
 )
-from src.apps.core.guard.presentation import confirmation_phrase, preview_to_dict
+from src.apps.core.guard.presentation import (
+    confirmation_phrase,
+    plugin_card_ui_for_kind,
+    preview_to_dict,
+    render_headline_for_kind,
+    render_headline_text,
+)
+from src.apps.core.guard.preview_schema import sanitize_preview_bundle
 from src.apps.core.guard.registry import GuardRegistry, default_guard_registry
 from src.apps.core.guard.services import grants, receipts
 from src.apps.core.guard.services.events import publish_guard_event
@@ -60,6 +67,21 @@ _REPORTABLE_CONFIRMATION_STATUSES = frozenset(
         ConfirmationStatus.DISPATCHED.value,
     }
 )
+
+
+def _grantable_lifetimes(actor: GuardActor) -> list[str]:
+    """根据用户角色与预设收敛允许的预授权期限列表。"""
+    lifetimes = ["session", "until"]
+    if actor.user_id is None:
+        return lifetimes
+    from src.apps.core.authz.service import default_authorization_service as authz
+    from src.apps.core.guard.config import get_preset
+    from src.apps.user_manager.models import User
+
+    user = User.objects.filter(id=int(actor.user_id), disable=False).first()
+    if user is not None and get_preset() != "strict" and authz.is_superuser(user):
+        lifetimes.append("forever")
+    return lifetimes
 
 
 def _scope_key(scope: ScopeRef | None) -> tuple[object, ...]:
@@ -88,13 +110,20 @@ def _publish_row_event(
     actor_user_id = (
         row.actor_user_id if is_confirmation else row.requester_user_id
     )
+    risk = Risk.parse(row.risk)
+    headline_text = render_headline_for_kind(
+        kind.id,
+        row.payload,
+        risk,
+        fallback_summary=row.summary,
+    )
     publish_guard_event(
         event_type,
         guard_id=str(row.id),
         subsystem="confirm" if is_confirmation else "approval",
         kind=kind,
         scope=scope,
-        risk=Risk.parse(row.risk),
+        risk=risk,
         status=status,
         revision=row.revision,
         actor_user_id=actor_user_id,
@@ -106,6 +135,7 @@ def _publish_row_event(
             if is_confirmation
             else f"/guard?request={row.id}"
         ),
+        headline=headline_text,
     )
 
 
@@ -144,7 +174,16 @@ class GuardEntry:
                 risk = async_risk
             findings = findings + async_findings
         policy = resolve_policy(kind, risk, scope)
+        grantable_info: dict[str, object] | None = (
+            {
+                "lifetimes": _grantable_lifetimes(actor),
+                "scope_label": scope.kind if scope else "system",
+            }
+            if policy.grantable
+            else None
+        )
         bundle = self._preview(kind, handlers, intent.payload, risk)
+        plugin_card_ui = plugin_card_ui_for_kind(kind)
         digest = compute_hash(intent.payload)
         summary = self._summary(kind, handlers, intent.payload)
 
@@ -182,6 +221,10 @@ class GuardEntry:
                 degraded_from=None,
                 preview=bundle,
                 receipt=receipt,
+                kind_id=kind.id,
+                confirm_phrase=None,
+                grantable=grantable_info,
+                plugin_card_ui=plugin_card_ui,
             )
 
         grant_match = None
@@ -231,6 +274,10 @@ class GuardEntry:
                 degraded_from=None,
                 preview=bundle,
                 receipt=receipt,
+                kind_id=kind.id,
+                confirm_phrase=None,
+                grantable=grantable_info,
+                plugin_card_ui=plugin_card_ui,
             )
 
         decision = route(
@@ -272,6 +319,7 @@ class GuardEntry:
                     risk=risk,
                     guard_id=str(log.id),
                     summary=summary,
+                    bundle=bundle,
                 )
             return PreflightResult(
                 outcome=Outcome.PASS,
@@ -285,6 +333,10 @@ class GuardEntry:
                 degraded_from=decision.degraded_from,
                 preview=bundle,
                 receipt=receipt,
+                kind_id=kind.id,
+                confirm_phrase=None,
+                grantable=grantable_info,
+                plugin_card_ui=plugin_card_ui,
             )
 
         if decision.outcome == Outcome.CONFIRM:
@@ -309,6 +361,7 @@ class GuardEntry:
                     risk=risk,
                     guard_id=str(confirmation.id),
                     summary=summary,
+                    bundle=bundle,
                 )
             with transaction.atomic():
                 self._write_decision(
@@ -322,11 +375,17 @@ class GuardEntry:
                     summary=summary,
                     degraded_from=decision.degraded_from,
                 )
+            resolved_strength = ConfirmStrength(confirmation.strength)
+            phrase = (
+                confirmation_phrase(kind, intent.payload)
+                if resolved_strength == ConfirmStrength.TYPE_PHRASE
+                else None
+            )
             return PreflightResult(
                 outcome=Outcome.CONFIRM,
                 risk=risk,
                 risk_explanations=findings,
-                confirm_strength=ConfirmStrength(confirmation.strength),
+                confirm_strength=resolved_strength,
                 cooldown_seconds=confirmation.cooldown_seconds,
                 challenge_id=str(confirmation.id),
                 payload_hash=digest,
@@ -334,6 +393,10 @@ class GuardEntry:
                 degraded_from=decision.degraded_from,
                 preview=bundle,
                 step_up_required=confirmation.step_up_required,
+                kind_id=kind.id,
+                confirm_phrase=phrase,
+                grantable=grantable_info,
+                plugin_card_ui=plugin_card_ui,
             )
 
         if decision.outcome == Outcome.APPROVAL:
@@ -360,6 +423,10 @@ class GuardEntry:
                 grant_hit=None,
                 degraded_from=decision.degraded_from,
                 preview=bundle,
+                kind_id=kind.id,
+                confirm_phrase=None,
+                grantable=grantable_info,
+                plugin_card_ui=plugin_card_ui,
             )
 
         raise GuardDenied("策略拒绝该操作")
@@ -372,6 +439,7 @@ class GuardEntry:
         phrase: str = "",
         step_up_method: str = "",
         confirmed_via: str = "host_ui",
+        ticket_revision: int | None = None,
         now=None,
     ) -> GuardReceipt:
         """确认交互式挑战并签发回执。"""
@@ -386,6 +454,11 @@ class GuardEntry:
                 raise GuardDenied("确认挑战不存在")
             if confirmation.owner_user_id != actor_user_id:
                 raise GuardDenied("确认挑战不属于当前用户")
+            if ticket_revision is not None and (
+                confirmation.revision != ticket_revision
+                or confirmation.status != ConfirmationStatus.CHALLENGED.value
+            ):
+                raise GuardDenied("确认链接已失效")
             if confirmation.status == ConfirmationStatus.EXPIRED.value:
                 raise GuardDenied("确认挑战已过期")
             if confirmation.receipt_consumed_at is not None:
@@ -709,10 +782,12 @@ class GuardEntry:
                     risk=risk,
                     guard_id=str(log.id),
                     summary=summary,
+                    bundle=self._preview(kind, handlers, intent.payload, risk),
                 )
             return SubmitResult(outcome=Outcome.PASS, guard_id=str(log.id), status="pass")
 
         if decision.outcome == Outcome.CONFIRM:
+            preview_bundle = self._preview(kind, handlers, intent.payload, risk)
             confirmation = self._create_confirmation(
                 kind=kind,
                 intent=intent,
@@ -723,7 +798,7 @@ class GuardEntry:
                 policy=policy,
                 digest=digest,
                 summary=summary,
-                bundle=self._preview(kind, handlers, intent.payload, risk),
+                bundle=preview_bundle,
                 # submit 是异步发起语义：业务对象已经落库等待，确认完成后
                 # 必须由 outbox 执行，而不是让调用方再拿回执同步提交。
                 mode=Mode.ASYNC,
@@ -737,6 +812,7 @@ class GuardEntry:
                     risk=risk,
                     guard_id=str(confirmation.id),
                     summary=summary,
+                    bundle=preview_bundle,
                 )
             with transaction.atomic():
                 self._write_decision(
@@ -854,6 +930,37 @@ class GuardEntry:
                 event_type="guard.cancelled",
                 status=ConfirmationStatus.CANCELLED.value,
             )
+
+    def reissue_offline_ticket(self, confirmation_id: str, actor_user_id: int) -> dict[str, object]:
+        """为当前用户自己仍处于 challenged 状态的异步确认重签一次性离线确认链接（U-13）。"""
+        from src.apps.core.guard.config import get_offline_ticket_ttl_seconds
+        from src.apps.core.guard.confirm.offline import issue_ticket
+
+        confirmation = GuardConfirmation.objects.filter(id=confirmation_id).first()
+        if confirmation is None:
+            raise GuardDenied("确认记录不存在")
+        if confirmation.actor_user_id != actor_user_id:
+            raise GuardDenied("仅确认发起人本人可重新签发确认链接")
+        if confirmation.mode != Mode.ASYNC.value:
+            raise GuardDenied("仅异步确认支持离线确认链接")
+        if confirmation.receipt_consumed_at is not None or confirmation.status != ConfirmationStatus.CHALLENGED.value:
+            raise GuardDenied("当前确认状态不支持重新签发确认链接")
+        now = timezone.now()
+        if confirmation.challenge_expires_at is not None and confirmation.challenge_expires_at <= now:
+            raise GuardDenied("确认记录已过期，请重新发起操作")
+        ticket = issue_ticket(
+            guard_id=str(confirmation.id),
+            recipient_user_id=int(actor_user_id),
+            revision=int(confirmation.revision),
+        )
+        if not ticket:
+            raise GuardDenied("离线确认暂不可用")
+        ttl = get_offline_ticket_ttl_seconds()
+        return {
+            "ticket": ticket,
+            "url": f"/guard/act/{ticket}",
+            "expires_in_seconds": ttl,
+        }
 
     def report_result(
         self,
@@ -1037,11 +1144,7 @@ class GuardEntry:
                     status=ConfirmationStatus.CHALLENGED.value,
                     mode=mode.value,
                     summary=summary[:255],
-                    challenge_expires_at=(
-                        None
-                        if mode == Mode.ASYNC
-                        else now + timedelta(seconds=expiry_seconds)
-                    ),
+                    challenge_expires_at=now + timedelta(seconds=expiry_seconds),
                     idempotency_key=idempotency_key,
                 )
             except IntegrityError:
@@ -1079,6 +1182,7 @@ class GuardEntry:
                 recipients=(owner_user_id,),
                 summary=summary,
                 link=f"/guard/act/{ticket}" if ticket else "",
+                headline=render_headline_text(kind.id, bundle, fallback_summary=summary),
             )
         return confirmation
 
@@ -1160,13 +1264,25 @@ class GuardEntry:
         payload: Mapping[str, object],
         risk: Risk,
     ) -> PreviewBundle | None:
-        """调用类型预览函数；插件模式允许为空。"""
+        """调用类型预览函数并执行清洗脱敏；插件模式允许为空。"""
         try:
-            return handlers.preview(payload, risk)
+            raw = handlers.preview(payload, risk)
         except AttributeError:
             return None
         except Exception as exc:
             Log.warning(f"Guard 类型 {kind.id} 的 preview 失败: {exc}")
+            return None
+        if raw is None:
+            return None
+        if not isinstance(raw, PreviewBundle):
+            Log.warning(
+                f"Guard 类型 {kind.id} 的 preview 返回非 PreviewBundle: {type(raw).__name__}"
+            )
+            return None
+        try:
+            return sanitize_preview_bundle(raw)
+        except Exception as exc:
+            Log.warning(f"Guard 类型 {kind.id} 的 preview 清洗失败: {exc}")
             return None
 
     def _resolve_scope(self, kind: GuardKindSpec, handlers, intent: GuardIntent) -> ScopeRef | None:
@@ -1222,6 +1338,7 @@ class GuardEntry:
         risk: Risk,
         guard_id: str,
         summary: str,
+        bundle: PreviewBundle | None = None,
     ) -> None:
         """发布降级事件，通知管理员事后复核。"""
         publish_guard_event(
@@ -1238,6 +1355,7 @@ class GuardEntry:
             recipients=(),
             summary=summary,
             link=f"/guard?confirmation={guard_id}",
+            headline=render_headline_text(kind.id, bundle, fallback_summary=summary),
         )
 
     @staticmethod

@@ -143,11 +143,20 @@ def build_default_registry() -> ParamRegistry:
             default='smtest', pattern=re.compile(r'[a-z0-9][a-z0-9-]{1,31}'), group='env')
     reg.add('repo_root', k.STR, '仓库根目录（自动派生，一般无需覆盖）',
             depends_on=(), derive=_repo_root, group='env')
-    reg.add('work_root', k.STR, '工作目录根（栈副本/运行态/报告落点）', default='work', group='env')
+    reg.add('work_root', k.STR, '工作目录根（栈副本/运行态回执；单轮可清理，'
+                                '运行证据不落此处——见 records_root）',
+            default='work', group='env')
+    reg.add('records_root', k.STR,
+            '持久记录层根（每轮运行证据 + 历史索引；与可清理的 work/ 分离，'
+            '清理工作层不得销毁不可再生的截图/trace/日志/报告）',
+            default='.acceptance', group='env')
     reg.add('work_dir', k.STR, '本轮工作目录（派生：work_root/run_name）',
             depends_on=('work_root', 'run_name'), derive=_work_dir, group='env')
     reg.add('state_file', k.STR, '运行态参数文件（探测值/凭据回写，0600）',
             depends_on=('work_root', 'run_name'), derive=_state_file, group='env')
+    reg.add('panel_ready_timeout_sec', k.INT,
+            '面板就绪等待上限（秒；宿主高负载时迁移链可超默认值，需上调）',
+            default=900, group='env')
 
     # ── 面板访问 ─────────────────────────────────────────────────
     reg.add('port_nginx', k.INT, '面板 nginx 宿主端口（浏览器入口）', default=28080, group='panel')
@@ -326,7 +335,9 @@ def build_default_registry() -> ParamRegistry:
     reg.add('steps', k.STR, '逗号分隔的步骤 ID（覆盖 suite）', group='run')
     reg.add('fail_fast', k.BOOL, '首个失败即停止', default=False, group='run')
     reg.add('keep_on_failure', k.BOOL, '失败时保留运行现场（不回收本轮资源）', default=False, group='run')
-    reg.add('report_dir', k.STR, '报告目录（缺省 work_dir/reports/<时间戳>）', group='run')
+    reg.add('report_dir', k.STR,
+            '报告目录（缺省 records_root/runs/<run_name>/<时间戳>，持久记录层）',
+            group='run')
     return reg
 
 

@@ -1340,7 +1340,7 @@ class TelemetryPortAdapter:
         return int(parse_datetime_as_aware(timestamp).timestamp() * 1000)
 
     @classmethod
-    def _row_from_mapping(cls, row: dict) -> TelemetryRow:
+    def _row_from_mapping(cls, row: dict, *, from_fallback: bool = False) -> TelemetryRow:
         ts = cls._timestamp_to_milliseconds(row.get("ts"))
         tags = []
         values = []
@@ -1349,7 +1349,7 @@ class TelemetryPortAdapter:
                 continue
             target = tags if key in TELEMETRY_TAG_FIELDS else values
             target.append((key, value))
-        return TelemetryRow(ts=ts, tags=tuple(tags), values=tuple(values))
+        return TelemetryRow(ts=ts, tags=tuple(tags), values=tuple(values), from_fallback=from_fallback)
 
     def query(
         self,
@@ -1379,7 +1379,7 @@ class TelemetryPortAdapter:
 
             mode = degradation.current_mode()
             if mode.use_fallback:
-                return self._query_fallback(super_table, filters, time_range, aggregation)
+                return self._query_fallback(super_table, filters, time_range, aggregation, degraded=mode.degraded)
 
             predicates = [
                 f"ts >= {int(time_range.start_ts) * 1000}",
@@ -1454,17 +1454,23 @@ class TelemetryPortAdapter:
         """对已按样本身份合并的插件数值计算聚合。"""
         width = (aggregation.bucket_seconds or 0) * 1000
         buckets: dict[int, list[float]] = {}
+        fallback_buckets: set[int] = set()
         for row in rows:
             value = dict(row.values).get('numeric_value')
             if isinstance(value, (int, float)):
                 bucket = row.ts // width * width if width else 0
                 buckets.setdefault(bucket, []).append(value)
+                if row.from_fallback:
+                    fallback_buckets.add(bucket)
         functions = {
             'avg': lambda values: sum(values) / len(values), 'max': max, 'min': min,
             'sum': sum, 'count': len, 'first': lambda values: values[0], 'last': lambda values: values[-1],
         }
         aggregate = functions[aggregation.function]
-        return tuple(TelemetryRow(ts, (), (('numeric_value', aggregate(values)),)) for ts, values in buckets.items())
+        return tuple(
+            TelemetryRow(ts, (), (('numeric_value', aggregate(values)),), from_fallback=ts in fallback_buckets)
+            for ts, values in buckets.items()
+        )
 
     def _query_fallback(
         self,
@@ -1472,6 +1478,8 @@ class TelemetryPortAdapter:
         filters: tuple[TelemetryFilter, ...],
         time_range: TelemetryTimeRange,
         aggregation: TelemetryAggregation | None,
+        *,
+        degraded: bool = True,
     ) -> tuple[TelemetryRow, ...]:
         """按授权后的全部筛选条件查询主库降级数据。"""
         from src.apps.tdengine import fallback
@@ -1484,7 +1492,7 @@ class TelemetryPortAdapter:
             time_range.start_ts * 1000,
             time_range.end_ts * 1000,
         )
-        return tuple(self._row_from_mapping(row) for row in rows)
+        return tuple(self._row_from_mapping(row, from_fallback=degraded) for row in rows)
 
     def write_metrics(
         self,
@@ -1729,7 +1737,11 @@ class LocalServicePortAdapter:
             pattern=self._ENTRY_POINT_RE,
         )
         key = (safe_plugin_id, service_id)
-        with self._lock:
+        from .sandbox import host_runtime_context
+
+        # 本地服务是宿主能力：入口 stat、日志文件与子进程都必须脱离插件
+        # 沙箱上下文执行，否则持久化 venv 与 /dev/null 会被文件守卫拒绝。
+        with self._lock, host_runtime_context():
             existing = self._services.get(key)
             if existing is not None and existing.process.poll() is None:
                 return self._handle(existing)
@@ -1743,7 +1755,10 @@ class LocalServicePortAdapter:
                 spec.cwd,
                 message='本地服务工作目录必须位于插件数据目录',
             )
-            executable_dir = Path(plugin_dir).resolve() / 'venv' / 'bin'
+            from .venv_manager import PluginVenvManager
+
+            venv_dir = Path(PluginVenvManager().get_venv_dir(plugin_dir))
+            executable_dir = venv_dir / 'bin'
             executable = executable_dir / entry_point
             if not executable.is_file() or not os.access(executable, os.X_OK):
                 raise FileNotFoundError(f'插件 venv 入口不存在或不可执行: {entry_point}')
@@ -2547,6 +2562,7 @@ class _InProcessSchedulerRunner:
                     self._release_lock()
                     return False
             self._started = True
+            self._record_jobs()
             self._refresh_stop_event.clear()
             self._refresh_thread = threading.Thread(
                 target=self._refresh_lock_loop,
@@ -2588,12 +2604,20 @@ class _InProcessSchedulerRunner:
                 if not self._started:
                     return
             if self._lock.refresh():
+                self._record_jobs()
                 continue
             Log.warning("[SchedulerPortAdapter] 单实例锁续期失败，停止插件调度生产器")
             with self._state_lock:
                 self._lock_acquired = False
             self.stop()
             return
+
+    def _record_jobs(self) -> None:
+        from src.apps.scheduler.locks import SchedulerLock
+
+        scheduler = self._scheduler
+        if scheduler is not None and isinstance(self._lock, SchedulerLock):
+            self._lock.record_jobs({job.id: str(job.trigger) for job in scheduler.get_jobs()})
 
     def add_interval_job(self, func, job_id, seconds, *, owner="scheduler"):
         from apscheduler.triggers.interval import IntervalTrigger
@@ -2676,6 +2700,7 @@ class PerProcessGpuPortAdapter:
             "batch_seconds": config.batch_seconds,
             "max_samples_per_batch": config.max_samples_per_batch,
             "disabled_reason": config.disabled_reason,
+            "owner_plugin_id": config.owner_plugin_id,
         }
 
     def _save_config(self, node_uuid: str, config: PerProcessGpuConfig) -> None:
@@ -2698,7 +2723,14 @@ class PerProcessGpuPortAdapter:
             return
         write_registered_audit(actor=user_id, action_id=action, content=f"node_uuid={node_uuid}")
 
-    def enable(self, actor_context: ActorContext, spec: PerProcessGpuEnableSpec | str, **kwargs) -> None:
+    def enable(
+        self,
+        actor_context: ActorContext,
+        spec: PerProcessGpuEnableSpec | str,
+        *,
+        owner_plugin_id: str = "",
+        **kwargs,
+    ) -> None:
         if not isinstance(spec, PerProcessGpuEnableSpec):
             spec = PerProcessGpuEnableSpec(
                 node_uuid=str(spec or ""),
@@ -2712,27 +2744,62 @@ class PerProcessGpuPortAdapter:
             sample_interval_seconds=spec.sample_interval_seconds,
             batch_seconds=spec.batch_seconds,
             max_samples_per_batch=spec.max_samples_per_batch,
+            owner_plugin_id=str(owner_plugin_id or ""),
         )
         self._save_config(spec.node_uuid, config)
         self._dispatch(actor_context, spec.node_uuid, "enable", config)
         self._audit(actor_context.user_id, "plugin.per_process_gpu.enable", spec.node_uuid)
 
-    def disable(self, actor_context: ActorContext, node_uuid: str) -> None:
+    def disable(
+        self,
+        actor_context: ActorContext,
+        node_uuid: str,
+        *,
+        owner_plugin_id: str = "",
+        allow_anonymous: bool = False,
+    ) -> None:
+        """关闭节点采样。
+
+        ``allow_anonymous`` 仅供宿主在无可信最终用户的插件 Worker 清理路径
+        使用：此时不按 actor 的可见节点校验，而是要求缓存中的配置归属与
+        调用插件一致，避免任意插件关闭其他插件开启的采样。
+        """
         node_uuid = str(node_uuid or "").strip()
-        self._check_node_access(actor_context, node_uuid)
-        current = self.get_node_config(actor_context, node_uuid)
+        if allow_anonymous:
+            import uuid as uuid_module
+
+            try:
+                uuid_module.UUID(node_uuid)
+            except (TypeError, ValueError) as exc:
+                raise PermissionError(f"节点标识非法: {node_uuid}") from exc
+            current = self._cached_config(node_uuid)
+            if current is None or not current.enabled:
+                return
+            if not owner_plugin_id or current.owner_plugin_id != owner_plugin_id:
+                raise PermissionError(f"插件无权关闭其他来源开启的采样: {node_uuid}")
+        else:
+            self._check_node_access(actor_context, node_uuid)
+            current = self.get_node_config(actor_context, node_uuid)
         config = PerProcessGpuConfig(
             enabled=False,
             sample_interval_seconds=(current.sample_interval_seconds if current else 5),
             batch_seconds=(current.batch_seconds if current else 30),
             max_samples_per_batch=(current.max_samples_per_batch if current else 60),
             disabled_reason="disabled_by_host",
+            owner_plugin_id=(current.owner_plugin_id if current else str(owner_plugin_id or "")),
         )
         self._save_config(node_uuid, config)
         self._dispatch(actor_context, node_uuid, "disable", config)
         self._audit(actor_context.user_id, "plugin.per_process_gpu.disable", node_uuid)
 
-    def configure(self, actor_context: ActorContext, node_uuid: str, config: PerProcessGpuConfig | dict) -> None:
+    def configure(
+        self,
+        actor_context: ActorContext,
+        node_uuid: str,
+        config: PerProcessGpuConfig | dict,
+        *,
+        owner_plugin_id: str = "",
+    ) -> None:
         node_uuid = str(node_uuid or "").strip()
         # 即便入参已是配置实例也重建一次：冻结 dataclass 可被 object.__setattr__
         # 绕过校验，重建才能保证范围约束生效。
@@ -2742,21 +2809,17 @@ class PerProcessGpuPortAdapter:
             batch_seconds=config.batch_seconds,
             max_samples_per_batch=config.max_samples_per_batch,
             disabled_reason=config.disabled_reason,
+            owner_plugin_id=(
+                str(owner_plugin_id or "") or config.owner_plugin_id
+            ),
         ) if isinstance(config, PerProcessGpuConfig) else PerProcessGpuConfig(**dict(config or {}))
         self._check_node_access(actor_context, node_uuid)
         self._save_config(node_uuid, config)
         self._dispatch(actor_context, node_uuid, "configure", config)
         self._audit(actor_context.user_id, "plugin.per_process_gpu.configure", node_uuid)
 
-    def get_node_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None:
-        """读取缓存的采样配置，对历史越界值做钳制而不抛错。
-
-        旧版本可能写入过超出当前上限的采样参数；升级后这些缓存仍存活
-        （TTL 7 天）。若直接重建配置对象会抛 ValueError，导致 `disable`
-        永久失败、节点采样关不掉。因此这里按上限钳制后返回。
-        """
-        node_uuid = str(node_uuid or "").strip()
-        self._check_node_access(actor_context, node_uuid)
+    def _cached_config(self, node_uuid: str) -> PerProcessGpuConfig | None:
+        """读取缓存配置，不执行 actor 节点授权（仅限内部/匿名归属校验）。"""
         value = self._cache.get(self._config_key(node_uuid))
         if not isinstance(value, dict):
             return None
@@ -2770,7 +2833,19 @@ class PerProcessGpuPortAdapter:
                 value.get("max_samples_per_batch"), 60, 1, 10000,
             ),
             disabled_reason=str(value.get("disabled_reason") or ""),
+            owner_plugin_id=str(value.get("owner_plugin_id") or ""),
         )
+
+    def get_node_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None:
+        """读取缓存的采样配置，对历史越界值做钳制而不抛错。
+
+        旧版本可能写入过超出当前上限的采样参数；升级后这些缓存仍存活
+        （TTL 7 天）。若直接重建配置对象会抛 ValueError，导致 `disable`
+        永久失败、节点采样关不掉。因此这里按上限钳制后返回。
+        """
+        node_uuid = str(node_uuid or "").strip()
+        self._check_node_access(actor_context, node_uuid)
+        return self._cached_config(node_uuid)
 
     def get_config(self, actor_context: ActorContext, node_uuid: str) -> PerProcessGpuConfig | None:
         return self.get_node_config(actor_context, node_uuid)
@@ -2875,10 +2950,22 @@ class HostOpsPortAdapter:
             action=action,
             request_id=request_id,
             payload=dict(payload or {}),
+            timeout_seconds=action_info.get('timeout_seconds', 30),
             actor_user_id=request_user_id,
         )
-        status = "completed" if res.get("ok") else "failed"
-        cache.set(response_cache_key, {"status": status, "result": res, "error": res.get("error") or ""}, timeout=300)
+        inner_result = res.get("result")
+        inner_rejected = isinstance(inner_result, dict) and inner_result.get("ok") is False
+        status = "completed" if (res.get("ok") and not inner_rejected) else "failed"
+        error_text = str(
+            res.get("error")
+            or (
+                (inner_result.get("error") or inner_result.get("message") or "")
+                if isinstance(inner_result, dict)
+                else ""
+            )
+            or ""
+        )
+        cache.set(response_cache_key, {"status": status, "result": res, "error": error_text}, timeout=300)
         self._index_operation_cache_key(request_id, response_cache_key)
         return {
             "request_id": request_id,
@@ -2914,8 +3001,17 @@ class HostOpsPortAdapter:
                 cached_status = str(cached.get("status") or "").strip().lower()
                 result = cached.get("result")
                 if isinstance(result, dict):
-                    status = cached_status or ("completed" if result.get("ok", True) is not False else "failed")
-                    return {"status": status, "result": result}
+                    inner = result.get("result")
+                    inner_rejected = isinstance(inner, dict) and inner.get("ok") is False
+                    status = cached_status or (
+                        "completed"
+                        if (result.get("ok", True) is not False and not inner_rejected)
+                        else "failed"
+                    )
+                    payload_out: dict[str, Any] = {"status": status, "result": result}
+                    if cached.get("error"):
+                        payload_out["error"] = cached["error"]
+                    return payload_out
                 return {"status": cached_status or "completed", "result": cached}
             return {"status": "pending"}
 

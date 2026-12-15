@@ -23,7 +23,7 @@
 | `SFTPGO_PUBLIC_HOST` | 空 | 留空使用请求 Host；反向代理/独立域名时显式设置 |
 | `SFTPGO_BINARY` | 空 | 显式二进制路径；留空用 `/usr/local/bin/sftpgo` 或 PATH |
 | `SFTPGO_HOME_DIR` | `/tmp` | S3 后端本地缓冲目录，必须可写 |
-| `SFTPGO_AUTO_DOWNLOAD` | `false` | Linux amd64/arm64 原生首次启动自动下载并校验（词式 `true`/`false`） |
+| `SFTPGO_AUTO_DOWNLOAD` | `true`（Compose/镜像模板默认 `false`） | Linux amd64/arm64 原生首次启动自动下载并校验（词式 `true`/`false`，Docker 镜像已内置二进制故模板设为 `false`） |
 | `SFTPGO_HOOK_SECRET` | 空 | 外置模式必须与 SFTPGo 容器一致；内置模式留空自动生成 |
 
 ## 外置模式

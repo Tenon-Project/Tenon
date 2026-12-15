@@ -15,7 +15,8 @@ from src.acceptance.cli import main
 
 
 class Command(BaseCommand):
-    help = '验收框架（浏览器验收 + 统一参数/环境适配）：env/discover/stack/node/run/report'
+    help = ('验收框架（测试点级浏览器验收 + 统一参数/依赖/历史）：'
+            'env/discover/suites/stack/node/run/report/history')
 
     def add_arguments(self, parser) -> None:
         parser.add_argument('args', nargs=argparse.REMAINDER,
@@ -26,8 +27,9 @@ class Command(BaseCommand):
         # （execute(*args, **cmd_options)），不在 options 里。
         argv = [str(item) for item in argv]
         if not argv:
-            raise CommandError('缺少子命令：env / discover / stack / node / run / report'
-                               '（用法：manage.py acceptance <子命令> ...）')
+            raise CommandError(
+                '缺少子命令：env / discover / suites / stack / node / run / report / history'
+                '（用法：manage.py acceptance <子命令> ...）')
         try:
             code = main(argv)
         except SystemExit as exc:

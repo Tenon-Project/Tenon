@@ -17,7 +17,9 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
+from time import monotonic
 
 from src.util.logger import Log
 
@@ -38,6 +40,7 @@ PINNED_ASSETS: dict[tuple[str, str], tuple[str, str]] = {
 }
 _RELEASE_BASE = "https://github.com/drakkan/sftpgo/releases/download"
 _MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+_ARCHIVE_DEADLINE_SECONDS = 600
 _MAX_ASSET_FILES = 3000
 _MAX_ASSET_BYTES = 64 * 1024 * 1024
 _ASSET_DIRECTORIES = {"templates", "static", "openapi"}
@@ -105,7 +108,7 @@ def sftpgo_version(binary: Path) -> tuple[int, int, int]:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
-def _download_archive(version: str, asset_suffix: str) -> Path:
+def _download_archive(version: str, asset_suffix: str, *, heartbeat: Callable[[], None] | None = None) -> Path:
     """下载版本归档到临时文件并返回路径。
 
     Raises:
@@ -117,30 +120,31 @@ def _download_archive(version: str, asset_suffix: str) -> Path:
     descriptor, temp_name = tempfile.mkstemp(prefix="sftpgo-", suffix=".tar.xz")
     os.close(descriptor)
     target = Path(temp_name)
-    digest = hashlib.sha256()
     total = 0
+    deadline = monotonic() + _ARCHIVE_DEADLINE_SECONDS
     try:
         request = urllib.request.Request(
             url,
             headers={"User-Agent": "tenon-sftpgo-provisioner/1.0"},
         )
-        with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as handle:
-            while True:
-                chunk = response.read(1024 * 1024)
+        with urllib.request.urlopen(request, timeout=25) as response, target.open("wb") as handle:
+            while monotonic() < deadline:
+                if heartbeat is not None:
+                    heartbeat()
+                chunk = response.read1(1024 * 1024)
                 if not chunk:
-                    break
+                    return target
                 total += len(chunk)
                 if total > _MAX_ARCHIVE_BYTES:
                     raise SftpGoUnavailable("download_failed", "SFTPGo 归档超过大小上限")
-                digest.update(chunk)
                 handle.write(chunk)
+            raise SftpGoUnavailable("download_timeout", "SFTPGo 资源下载超时")
     except SftpGoUnavailable:
         target.unlink(missing_ok=True)
         raise
     except Exception as exc:
         target.unlink(missing_ok=True)
         raise SftpGoUnavailable("download_failed", f"SFTPGo 下载失败: {type(exc).__name__}") from exc
-    return target
 
 
 def _sha256_file(path: Path) -> str:
@@ -230,7 +234,7 @@ def _extract_assets(archive: Path, destination: Path) -> None:
         raise SftpGoUnavailable("download_failed", f"SFTPGo 资源解包失败: {type(exc).__name__}") from exc
 
 
-def ensure_runtime_assets(binary: Path) -> None:
+def ensure_runtime_assets(binary: Path, *, heartbeat: Callable[[], None] | None = None) -> None:
     if sftpgo_version(binary) != tuple(map(int, PINNED_VERSION.split("."))):
         return
     assets = runtime_assets_dir()
@@ -240,7 +244,7 @@ def ensure_runtime_assets(binary: Path) -> None:
     if asset is None:
         raise SftpGoUnavailable("unsupported_arch", "当前平台没有固定版本 SFTPGo 资源包")
     asset_suffix, expected_sha256 = asset
-    archive = _download_archive(PINNED_VERSION, asset_suffix)
+    archive = _download_archive(PINNED_VERSION, asset_suffix, heartbeat=heartbeat)
     try:
         actual = _sha256_file(archive)
         if not _constant_time_equal(actual, expected_sha256):
@@ -250,7 +254,7 @@ def ensure_runtime_assets(binary: Path) -> None:
         archive.unlink(missing_ok=True)
 
 
-def provision_binary(version: str = PINNED_VERSION) -> Path:
+def provision_binary(version: str = PINNED_VERSION, *, heartbeat: Callable[[], None] | None = None) -> Path:
     """下载、校验并安装固定版本的 SFTPGo 二进制。
 
     Args:
@@ -274,7 +278,7 @@ def provision_binary(version: str = PINNED_VERSION) -> Path:
             f"当前平台 {_platform()}/{_machine_arch()} 无官方 SFTPGo 二进制",
         )
     asset_suffix, expected_sha256 = asset
-    archive = _download_archive(version, asset_suffix)
+    archive = _download_archive(version, asset_suffix, heartbeat=heartbeat)
     try:
         actual = _sha256_file(archive)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256) or not _constant_time_equal(actual, expected_sha256):
@@ -305,7 +309,7 @@ def _verified_binary(candidate: Path) -> Path:
     return candidate
 
 
-def resolve_binary(*, allow_download: bool = True) -> Path:
+def resolve_binary(*, allow_download: bool = True, heartbeat: Callable[[], None] | None = None) -> Path:
     """解析可用的 SFTPGo 二进制，必要时按平台自动下载。
 
     Raises:
@@ -328,7 +332,7 @@ def resolve_binary(*, allow_download: bool = True) -> Path:
         if _executable(candidate):
             return _verified_binary(candidate)
     if allow_download and bool(sftpgo_settings().get("AUTO_DOWNLOAD")):
-        return provision_binary(str(sftpgo_settings().get("VERSION") or PINNED_VERSION))
+        return provision_binary(str(sftpgo_settings().get("VERSION") or PINNED_VERSION), heartbeat=heartbeat)
     raise SftpGoUnavailable(
         "binary_missing",
         "未找到 SFTPGo 二进制：请安装 sftpgo、设置 SFTPGO_BINARY，或开启 SFTPGO_AUTO_DOWNLOAD",

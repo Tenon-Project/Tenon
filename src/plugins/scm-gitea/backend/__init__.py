@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from src.plugin_sdk import Log, PluginService
-from src.plugin_sdk.errors import PluginUnavailableError
+from src.plugin_sdk.errors import PluginUnavailableError, PluginValidationError
 from src.plugin_sdk.request import load_request
 from src.plugin_sdk.response import (
     api_fail,
@@ -836,9 +836,9 @@ class ScmGiteaPlugin(PluginService):
         try:
             return self._repository_control_plane(caller_plugin_id).create(payload)
         except GiteaApiError as error:
-            if error.status_code == 429 or (error.status_code is not None and error.status_code >= 500):
+            if error.status_code in {408, 429, 502, 503, 504}:
                 raise PluginUnavailableError("代码平台暂时不可用") from error
-            raise
+            raise PluginValidationError("仓库开通失败，请检查代码平台配置和权限") from None
 
     def plugin_membership_change(self, payload, *, caller_plugin_id: str):
         from .services.identity import IdentityService

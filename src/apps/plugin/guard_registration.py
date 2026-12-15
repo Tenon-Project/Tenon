@@ -25,6 +25,7 @@ from src.apps.core.guard.contracts import (
     ExecuteResult,
     GuardKindSpec,
     InvalidationVerdict,
+    PreviewBundle,
     ReviewerSourceRef,
     ReviewerSourceSpec,
     Risk,
@@ -37,6 +38,10 @@ from src.apps.core.guard.contracts import (
     TerminalContext,
     UndoContext,
     UndoResult,
+)
+from src.apps.core.guard.preview_schema import (
+    parse_plugin_preview,
+    sanitize_preview_bundle,
 )
 from src.apps.core.guard.registry import GuardBackendRegistration, GuardRegistry
 from src.apps.plugin.core.invocation import (
@@ -146,13 +151,22 @@ class PluginGuardHandlers:
         result = self._runtime.invoke("summary", func, dict(payload))
         return str(result or self._kind_id)[:255]
 
-    def preview(self, payload: Mapping[str, object], risk: Risk):
-        """返回插件预览；插件 UI 模式下允许为空。"""
+    def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle | None:
+        """返回插件预览；插件 UI 模式下允许为空，dict 输入严格校验并清洗。"""
         try:
             func = self._handler("preview")
         except AttributeError:
             return None
-        return self._runtime.invoke("preview", func, dict(payload), int(risk))
+        result = self._runtime.invoke("preview", func, dict(payload), int(risk))
+        if result is None:
+            return None
+        if isinstance(result, PreviewBundle):
+            return sanitize_preview_bundle(result)
+        if isinstance(result, guard_sdk.PreviewBundle):
+            return parse_plugin_preview(result.to_dict())
+        if isinstance(result, Mapping):
+            return parse_plugin_preview(result)
+        raise ValueError("插件 preview 必须返回字典或 None")
 
     def invalidation(self, payload: Mapping[str, object]) -> InvalidationVerdict:
         """调用插件失效检查并归一化结论。"""
@@ -716,6 +730,8 @@ def _kind_spec(
             runtime.handlers.get(declaration.id, {}),
         ),
         labels=dict(declaration.label),
+        ui_component=declaration.ui_component,
+        plugin_dir=runtime.plugin_dir,
     )
 
 

@@ -534,6 +534,36 @@ def test_get_scheduler_overview_running_job_detected():
     lock.release()
 
 
+def test_scheduler_overview_reads_the_runner_lock_from_raw_redis():
+    from src.apps.scheduler.services.monitoring import get_scheduler_overview
+
+    redis = MagicMock()
+    redis.get.side_effect = lambda key: b"runner-owner" if key == "sm:scheduler:lock:scheduler_runner" else None
+    redis.exists.side_effect = lambda key: key == "sm:scheduler:lock:job:node_manager.alarm_trends"
+    with patch("src.apps.scheduler.locks.get_redis_client", return_value=redis):
+        overview = get_scheduler_overview()
+    assert overview["runner_active"]
+    assert overview["running"] == 1
+
+
+def test_scheduler_overview_counts_jobs_from_both_running_schedulers():
+    from src.apps.scheduler.services.monitoring import get_scheduler_overview
+
+    redis = MagicMock()
+    records = {
+        "sm:scheduler:lock:scheduler_runner": b"core-owner",
+        "sm:scheduler:lock:plugin_scheduler_port": b"plugin-owner",
+        "sm:scheduler:jobs:scheduler_runner:core-owner": b'{"node_manager.alarm_trends":"interval[0:01:00]"}',
+        "sm:scheduler:jobs:plugin_scheduler_port:plugin-owner": b'{"plugin:sample:refresh":"interval[0:01:00]"}',
+    }
+    redis.get.side_effect = records.get
+    redis.exists.return_value = 0
+    with patch("src.apps.scheduler.locks.get_redis_client", return_value=redis):
+        overview = get_scheduler_overview()
+    assert (overview["builtin_count"], overview["plugin_count"], overview["total"]) == (1, 1, 2)
+    assert overview["jobs"][1]["owner"] == "sample"
+
+
 def test_scheduler_overview_api_requires_permission(db):
     from rest_framework.test import APIClient
 

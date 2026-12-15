@@ -1,7 +1,7 @@
 """团队审批服务：创建、投票、修订、转交、加签、紧急审批。"""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
@@ -28,6 +28,7 @@ from src.apps.core.guard.contracts import (
     GuardDenied,
     GuardKindSpec,
     GuardUnresolvable,
+    PreviewBundle,
     RequestStatus,
     ReviewerSourceRef,
     Risk,
@@ -1047,7 +1048,7 @@ def get_request_detail(
         raise GuardDenied("审批请求不存在")
     if not can_view_request(user_id, request, active_registry, allow_all=allow_all):
         raise GuardDenied("无权查看该审批请求")
-    return serialize_request(request, detail=True)
+    return serialize_request(request, detail=True, registry=active_registry)
 
 
 def _kind_labels(kind_id: str) -> dict[str, str]:
@@ -1059,18 +1060,96 @@ def _kind_labels(kind_id: str) -> dict[str, str]:
     return dict(kind.labels)
 
 
-def serialize_request(request: GuardRequest, *, detail: bool = False) -> dict[str, object]:
+def _plugin_card_ui_for_kind_id(
+    kind_id: str,
+    registry: GuardRegistry | None = None,
+) -> dict[str, str] | None:
+    """安全读取受控操作类型的插件卡片元数据；未注册时返回 None。"""
+    from src.apps.core.guard.presentation import plugin_card_ui_for_kind
+
+    try:
+        active_registry = registry or default_guard_registry()
+        kind = active_registry.get_kind(kind_id)
+    except GuardRegistryError:
+        return None
+    return plugin_card_ui_for_kind(kind)
+
+
+def _build_request_preview(
+    request: GuardRequest,
+    registry: GuardRegistry | None = None,
+) -> dict[str, object] | None:
+    """安全构建审批详情的结构化预览；无处理器或异常时降级为 None。"""
+    from src.apps.core.guard.presentation import preview_to_dict
+    from src.apps.core.guard.preview_schema import sanitize_preview_bundle
+
+    try:
+        active_registry = registry or default_guard_registry()
+        kind = active_registry.get_kind(request.kind_id)
+        handlers = active_registry.handlers_for(kind)
+        risk = Risk.parse(request.risk)
+        payload = request.payload if isinstance(request.payload, Mapping) else {}
+        bundle = handlers.preview(payload, risk)
+        if not isinstance(bundle, PreviewBundle):
+            return None
+        sanitized = sanitize_preview_bundle(bundle)
+        if sanitized is None:
+            return None
+        return preview_to_dict(sanitized)
+    except Exception as exc:
+        Log.warning(f"Guard 审批详情构建预览失败 {request.id} ({request.kind_id}): {exc}")
+        return None
+
+
+def _resolve_user_names(user_ids: Iterable[int | None]) -> dict[int, str]:
+    """批量解析用户展示名（优先 realName，回退 userName）。"""
+    ids = sorted({int(uid) for uid in user_ids if uid is not None})
+    if not ids:
+        return {}
+    from src.apps.user_manager.models import User
+
+    result: dict[int, str] = {}
+    for row in User.objects.filter(id__in=ids).values("id", "realName", "userName"):
+        display = str(row.get("realName") or "").strip() or str(row.get("userName") or "").strip()
+        if display:
+            result[int(row["id"])] = display
+    return result
+
+
+def serialize_request(
+    request: GuardRequest,
+    *,
+    detail: bool = False,
+    registry: GuardRegistry | None = None,
+    user_names: Mapping[int, str] | None = None,
+) -> dict[str, object]:
     """序列化审批请求。"""
+    stage_rows = list(
+        request.stages.filter(revision=request.revision)
+        .prefetch_related("votes", "assignments", "inbox_entries")
+        .order_by("index")
+    )
+    comment_rows = list(request.comments.order_by("created_at")) if detail else []
+    if user_names is None:
+        ids_to_resolve: list[int | None] = [request.requester_user_id]
+        for stage in stage_rows:
+            for item in stage.votes.all():
+                ids_to_resolve.append(item.user_id)
+        for item in comment_rows:
+            ids_to_resolve.append(item.author_id)
+        user_names = _resolve_user_names(ids_to_resolve)
+
     stages = []
-    for stage in request.stages.filter(revision=request.revision).order_by("index"):
+    for stage in stage_rows:
         votes = [
             {
                 "user_id": item.user_id,
+                "user_name": user_names.get(item.user_id, ""),
                 "decision": item.decision,
                 "note": item.note,
                 "created_at": item.created_at.isoformat(),
             }
-            for item in stage.votes.order_by("created_at")
+            for item in sorted(stage.votes.all(), key=lambda v: v.created_at)
         ]
         assignments = [
             {
@@ -1080,7 +1159,7 @@ def serialize_request(request: GuardRequest, *, detail: bool = False) -> dict[st
                 "hop": item.hop,
                 "active": item.active,
             }
-            for item in stage.assignments.order_by("created_at")
+            for item in sorted(stage.assignments.all(), key=lambda a: a.created_at)
         ]
         stages.append(
             {
@@ -1092,7 +1171,7 @@ def serialize_request(request: GuardRequest, *, detail: bool = False) -> dict[st
                 "votes": votes,
                 "assignments": assignments,
                 "candidates": sorted(
-                    stage.inbox_entries.values_list("user_id", flat=True).distinct()
+                    {entry.user_id for entry in stage.inbox_entries.all()}
                 ),
             }
         )
@@ -1101,6 +1180,7 @@ def serialize_request(request: GuardRequest, *, detail: bool = False) -> dict[st
         "kind_id": request.kind_id,
         "kind_labels": _kind_labels(request.kind_id),
         "requester_user_id": request.requester_user_id,
+        "requester_name": user_names.get(request.requester_user_id, "") if request.requester_user_id is not None else "",
         "scope_kind": request.scope_kind,
         "scope_id": request.scope_id,
         "risk": request.risk,
@@ -1123,10 +1203,11 @@ def serialize_request(request: GuardRequest, *, detail: bool = False) -> dict[st
             {
                 "id": str(item.id),
                 "author_id": item.author_id,
+                "author_name": user_names.get(item.author_id, ""),
                 "body": item.body,
                 "created_at": item.created_at.isoformat(),
             }
-            for item in request.comments.order_by("created_at")
+            for item in comment_rows
         ]
         data["revisions"] = [
             {
@@ -1137,6 +1218,11 @@ def serialize_request(request: GuardRequest, *, detail: bool = False) -> dict[st
             }
             for item in request.revisions.order_by("revision")
         ]
+        data["preview"] = _build_request_preview(request, registry=registry)
+        data["plugin_card_ui"] = _plugin_card_ui_for_kind_id(
+            request.kind_id,
+            registry=registry,
+        )
     return data
 
 
@@ -1168,9 +1254,21 @@ def list_requests(
         raise GuardDenied("未知的待办箱")
     total = queryset.distinct().count()
     offset = max(0, (page - 1) * page_size)
-    items = queryset.order_by("-created_at").distinct()[offset : offset + page_size]
+    items = list(
+        queryset.order_by("-created_at")
+        .distinct()
+        .prefetch_related("stages__votes", "stages__assignments", "stages__inbox_entries")[offset : offset + page_size]
+    )
+    ids_to_resolve: list[int | None] = []
+    for item in items:
+        ids_to_resolve.append(item.requester_user_id)
+        for stage in item.stages.all():
+            if stage.revision == item.revision:
+                for vote in stage.votes.all():
+                    ids_to_resolve.append(vote.user_id)
+    user_names = _resolve_user_names(ids_to_resolve)
     return {
-        "items": [serialize_request(item) for item in items],
+        "items": [serialize_request(item, user_names=user_names) for item in items],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -1306,13 +1404,22 @@ def _publish(
     reason: str = "",
 ) -> None:
     """发布审批事件。"""
+    from src.apps.core.guard.presentation import render_headline_for_kind
+
+    risk = Risk.parse(request.risk)
+    headline_text = render_headline_for_kind(
+        kind.id,
+        request.payload,
+        risk,
+        fallback_summary=request.summary,
+    )
     publish_guard_event(
         event_type,
         guard_id=str(request.id),
         subsystem="approval",
         kind=kind,
         scope=scope_from_request(request),
-        risk=Risk.parse(request.risk),
+        risk=risk,
         status=request.status,
         revision=request.revision,
         actor_user_id=request.requester_user_id,
@@ -1325,6 +1432,7 @@ def _publish(
             else f"/guard?request={request.id}"
         ),
         stage_index=stage_index,
+        headline=headline_text,
     )
 
 

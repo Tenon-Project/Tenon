@@ -98,6 +98,312 @@ class RiskFinding:
     message: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class Headline:
+    """预览卡片顶部标题摘要。"""
+
+    action: str
+    object_kind: str
+    count: int | None = None
+    object_label: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "action": self.action,
+            "object_kind": self.object_kind,
+            "count": self.count,
+            "object_label": self.object_label,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """纯文本摘要区块。"""
+
+    text: str
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {"type": "summary", "text": self.text}
+
+
+@dataclass(frozen=True, slots=True)
+class KeyValues:
+    """键值对区块。"""
+
+    items: tuple[tuple[str, str], ...]
+    redacted_keys: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "key_values",
+            "items": [[key, value] for key, value in self.items],
+            "redacted_keys": list(self.redacted_keys),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DangerSpan:
+    """代码块中的危险片段标注。"""
+
+    start: int
+    end: int
+    reason: str
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "start": self.start,
+            "end": self.end,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CodeBlock:
+    """代码区块。"""
+
+    code: str
+    language: str = ""
+    danger_spans: tuple[DangerSpan, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "code",
+            "code": self.code,
+            "language": self.language,
+            "danger_spans": [span.to_dict() for span in self.danger_spans],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TargetRef:
+    """单个目标引用。"""
+
+    id: str
+    label: str
+    status: str = "unknown"
+    note: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "id": self.id,
+            "label": self.label,
+            "status": self.status,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TargetsBlock:
+    """目标资源清单区块。"""
+
+    kind: str
+    items: tuple[TargetRef, ...] = ()
+    total: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "targets",
+            "kind": self.kind,
+            "total": self.total,
+            "items": [item.to_dict() for item in self.items],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FileRef:
+    """待分发或操作的文件引用。"""
+
+    name: str
+    size: int = 0
+    dest_path: str = ""
+    overwrite: bool = False
+    sha256_short: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "name": self.name,
+            "size": self.size,
+            "dest_path": self.dest_path,
+            "overwrite": self.overwrite,
+            "sha256_short": self.sha256_short,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FilesBlock:
+    """文件列表区块。"""
+
+    items: tuple[FileRef, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "files",
+            "items": [item.to_dict() for item in self.items],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PlanStep:
+    """执行计划的单个步骤。"""
+
+    label: str
+    detail: str = ""
+    at: str | None = None
+    batch: int | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "label": self.label,
+            "detail": self.detail,
+            "at": self.at,
+            "batch": self.batch,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PlanBlock:
+    """分批或定时执行计划区块。"""
+
+    steps: tuple[PlanStep, ...] = ()
+    strategy: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "plan",
+            "strategy": self.strategy,
+            "steps": [step.to_dict() for step in self.steps],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Diff:
+    """前后差异区块。"""
+
+    before: str
+    after: str
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "diff",
+            "before": self.before,
+            "after": self.after,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ImpactFactor:
+    """单条影响因素。"""
+
+    label_key: str
+    risk: int
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "label_key": self.label_key,
+            "risk": int(self.risk),
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ImpactBlock:
+    """影响评估区块。"""
+
+    reversible: bool = False
+    undo_window_s: int | None = None
+    factors: tuple[ImpactFactor, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "impact",
+            "reversible": self.reversible,
+            "undo_window_s": self.undo_window_s,
+            "factors": [factor.to_dict() for factor in self.factors],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ToolArgItem:
+    """工具调用的单个参数项。"""
+
+    key: str
+    value: str
+    redacted: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "key": self.key,
+            "value": self.value,
+            "redacted": self.redacted,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ToolArgsBlock:
+    """Agent 工具参数区块。"""
+
+    tool_name: str
+    tool_title: str = ""
+    args: tuple[ToolArgItem, ...] = ()
+    rationale: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可 JSON 序列化的标准字典。"""
+        return {
+            "type": "tool_args",
+            "tool_name": self.tool_name,
+            "tool_title": self.tool_title,
+            "rationale": self.rationale,
+            "args": [arg.to_dict() for arg in self.args],
+        }
+
+
+PreviewBlock = (
+    Summary
+    | KeyValues
+    | CodeBlock
+    | Diff
+    | TargetsBlock
+    | FilesBlock
+    | PlanBlock
+    | ImpactBlock
+    | ToolArgsBlock
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewBundle:
+    """插件返回的 v2 预览数据构造器。"""
+
+    blocks: tuple[PreviewBlock, ...] = ()
+    version: int = 2
+    headline: Headline | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """转换为可交给宿主 parse_plugin_preview() 校验的字典。"""
+        return {
+            "version": self.version,
+            "headline": self.headline.to_dict() if self.headline is not None else None,
+            "blocks": [block.to_dict() for block in self.blocks],
+        }
+
+
 class GuardError(Exception):
     """SDK 侧 Guard 错误基类。"""
 

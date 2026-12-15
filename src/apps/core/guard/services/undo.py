@@ -6,6 +6,7 @@ manifest，由注册表在查找时从原类型显式派生（原类型必须声
 """
 from __future__ import annotations
 
+import uuid as _uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -14,8 +15,12 @@ from src.apps.core.guard.contracts import (
     ExecuteContext,
     ExecuteResult,
     GuardKindSpec,
+    Headline,
+    ImpactBlock,
+    ImpactFactor,
     InvalidationVerdict,
     PreviewBundle,
+    Risk,
     ScopeRef,
     Summary,
     TerminalContext,
@@ -38,15 +43,25 @@ class UndoPayload:
     undo_of: str
     revision: int = 0
 
+    def __post_init__(self) -> None:
+        try:
+            _uuid.UUID(str(self.undo_of or "").strip())
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("undo_of 必须是合法 UUID") from exc
+
 
 def load_original(undo_of: str):
     """按标识加载原确认或审批单。"""
     from src.apps.core.guard.models import GuardConfirmation, GuardRequest
 
-    confirmation = GuardConfirmation.objects.filter(id=undo_of).first()
+    try:
+        parsed_id = _uuid.UUID(str(undo_of or "").strip())
+    except (TypeError, ValueError, AttributeError):
+        return None
+    confirmation = GuardConfirmation.objects.filter(id=parsed_id).first()
     if confirmation is not None:
         return confirmation
-    return GuardRequest.objects.filter(id=undo_of).first()
+    return GuardRequest.objects.filter(id=parsed_id).first()
 
 
 def _original_scope(row) -> ScopeRef | None:
@@ -68,10 +83,43 @@ class DerivedUndoHandlers:
         return _original_scope(row) if row is not None else None
 
     def preview(self, payload: Mapping[str, object], risk) -> PreviewBundle:
-        """展示被撤销操作的摘要。"""
+        """展示被撤销操作的摘要与影响评估。"""
+        from src.apps.core.guard.preview_schema import sanitize_preview_bundle
+
         row = load_original(str(payload.get("undo_of") or ""))
-        summary = row.summary if row is not None else ""
-        return PreviewBundle(blocks=(Summary(text=f"撤销：{summary}"[:200]),))
+        orig_summary = str(row.summary or "") if row is not None else ""
+        parsed_risk = Risk.parse(risk)
+        summary_text = (
+            f"撤销：{orig_summary}"
+            if orig_summary
+            else f"撤销操作：{self._base_kind.id}"
+        )
+        bundle = PreviewBundle(
+            version=2,
+            headline=Headline(
+                action="undo",
+                object_kind="operation",
+                count=1,
+                object_label=(
+                    orig_summary[:120] if orig_summary else self._base_kind.id
+                ),
+            ),
+            blocks=(
+                Summary(text=summary_text[:200]),
+                ImpactBlock(
+                    reversible=False,
+                    factors=(
+                        ImpactFactor(
+                            label_key="guard.impact.undo_operation",
+                            risk=parsed_risk,
+                            detail=f"将撤销原操作（{self._base_kind.id}），撤销执行后不可再次撤销",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        sanitized = sanitize_preview_bundle(bundle)
+        return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
         """生成纯文本摘要。"""

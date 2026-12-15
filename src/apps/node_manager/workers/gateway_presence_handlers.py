@@ -214,7 +214,7 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
             base_info.hostname = str(refresh_info.get("hostname") or base_info.hostname or "")[:255]
             if boot_time is not None:
                 base_info.boot_time = boot_time
-            base_info.architecture = str(cpu_info.get("architecture") or base_info.architecture or "")[:100]
+            base_info.architecture = str(cpu_info.get("architecture") or base_info.architecture or "")[:50]
             base_info.core_count = _safe_int(cpu_info.get("core"), base_info.core_count or 0)
             base_info.processor_count = _safe_int(cpu_info.get("processor"), base_info.processor_count or 0)
             base_info.memory_total = _safe_int(refresh_info.get("memory_total"), base_info.memory_total or 0)
@@ -239,31 +239,35 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
             base_info.save()
             profile = refresh_info.get("system_profile")
             if isinstance(profile, Mapping):
+                def profile_text(key: str) -> str:
+                    limit = NodeSystemProfile._meta.get_field(key).max_length
+                    return str(profile.get(key) or "").replace("\x00", "")[:limit]
+
                 NodeSystemProfile.objects.update_or_create(
                     node=node,
                     defaults={
-                        "os_family": str(profile.get("os_family") or ""),
-                        "product_name": str(profile.get("product_name") or ""),
-                        "version": str(profile.get("version") or ""),
-                        "build_version": str(profile.get("build_version") or ""),
-                        "architecture": str(profile.get("architecture") or ""),
-                        "system_role": str(profile.get("system_role") or ""),
-                        "linux_id": str(profile.get("linux_id") or ""),
+                        "os_family": profile_text("os_family"),
+                        "product_name": profile_text("product_name"),
+                        "version": profile_text("version"),
+                        "build_version": profile_text("build_version"),
+                        "architecture": profile_text("architecture"),
+                        "system_role": profile_text("system_role"),
+                        "linux_id": profile_text("linux_id"),
                         "id_like": list(profile.get("id_like") or []),
-                        "version_id": str(profile.get("version_id") or ""),
-                        "version_codename": str(profile.get("version_codename") or ""),
-                        "pretty_name": str(profile.get("pretty_name") or ""),
-                        "init_system": str(profile.get("init_system") or ""),
-                        "package_manager": str(profile.get("package_manager") or ""),
-                        "execution_identity": str(profile.get("execution_identity") or ""),
+                        "version_id": profile_text("version_id"),
+                        "version_codename": profile_text("version_codename"),
+                        "pretty_name": profile_text("pretty_name"),
+                        "init_system": profile_text("init_system"),
+                        "package_manager": profile_text("package_manager"),
+                        "execution_identity": profile_text("execution_identity"),
                         "elevated": bool(profile.get("elevated", False)),
                         "supports_sudo": bool(profile.get("supports_sudo", False)),
                         "capabilities": list(profile.get("capabilities") or []),
-                        "support_state": str(profile.get("support_state") or "unrecognized"),
+                        "support_state": profile_text("support_state") or "unrecognized",
                         "reboot_required": bool(profile.get("reboot_required", False)),
                         "windows_update_api_supported": bool(profile.get("windows_update_api_supported", False)),
-                        "windows_update_service_state": str(profile.get("windows_update_service_state") or ""),
-                        "windows_update_policy_state": str(profile.get("windows_update_policy_state") or ""),
+                        "windows_update_service_state": profile_text("windows_update_service_state"),
+                        "windows_update_policy_state": profile_text("windows_update_policy_state"),
                         "windows_update_wsus_managed": bool(profile.get("windows_update_wsus_managed", False)),
                     },
                 )

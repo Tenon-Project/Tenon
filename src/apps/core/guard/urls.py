@@ -17,6 +17,11 @@ urlpatterns = [
         name="guard-confirmation-cancel",
     ),
     path(
+        "confirmations/<uuid:confirmation_id>/reissue-link",
+        views.reissue_confirmation_link,
+        name="guard-confirmation-reissue-link",
+    ),
+    path(
         "confirmations/<uuid:confirmation_id>/undo",
         views.undo_confirmation,
         name="guard-confirmation-undo",
@@ -94,6 +99,7 @@ urlpatterns = [
         name="guard-preset-apply",
     ),
     path("act/<str:ticket>", views.act, name="guard-act"),
+    path("plugin-card", views.plugin_card, name="guard-plugin-card"),
     path(
         "automation/dry-assess",
         views.automation_dry_assess,

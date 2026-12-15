@@ -320,7 +320,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "node_transport",
         "surface": "authenticated node heartbeat and command subscription recovery",
         "required_permissions": [],
-        "must_cover": ["Redis 丢失后不重启连接即可恢复命令回包", "仅注册可信连接的节点身份与通道", "订阅失败后心跳可再次重试", "每次心跳订阅写入有界", "遥测消息不能续期失效控制连接租约", "遥测半开连接有界探测并独立重连且保留控制认证", "恢复后GPU任务、日志及资源结算正常"],
+        "must_cover": ["Redis 丢失后不重启连接即可恢复命令回包", "仅注册可信连接的节点身份与通道", "订阅失败后心跳可再次重试", "每次心跳订阅写入有界", "遥测消息不能续期失效控制连接租约", "遥测半开连接有界探测并独立重连且保留控制认证", "恢复后GPU任务、日志及资源结算正常", "网关事件不可恢复失败达到投递上限后转入死信并确认，瞬时故障继续重试", "死信转存失败时保留待确认消息且日志不记录事件载荷"],
     },
     {
         "id": "frontend.development_file_roots",
@@ -334,7 +334,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "guard",
         "surface": "Guard confirmation cancellation, expiry and terminal convergence",
         "required_permissions": ["guard.center.access"],
-        "must_cover": ["取消确认后不再派发执行", "过期确认由清扫任务收敛并通知业务", "重复取消幂等", "业务对象离开等待态后恢复可调度", "取消/过期终态不可再次执行"],
+        "must_cover": ["确认列表仅展示本人可见确认单的确认截止时间", "取消确认后不再派发执行", "过期的交互和异步确认由清扫任务收敛并通知业务", "离线票据绑定收件人和确认修订，校验失败可重试，成功后不可重放", "重复取消幂等", "业务对象离开等待态后恢复可调度", "取消/过期终态不可再次执行", "审批中心切换标签后忽略前一标签的晚到响应"],
     },
     {
         "id": "guard.preset_and_step_up_isolation",
@@ -375,6 +375,13 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "surface": "bounded owner-scoped encrypted Secret batches",
         "required_permissions": ["plugin.secret.read", "plugin.secret.write"],
         "must_cover": ["单项保持64KiB及批次8MiB边界", "批量写入与审计原子回滚", "不得指定其他owner", "缺少权限或身份不匹配时拒绝", "重复写入和删除不增加资源", "明文不进入数据库及审计"],
+    },
+    {
+        "id": "plugin_users.project_display_names",
+        "area": "plugin_system_service",
+        "surface": "approved display-name lookup for project member and author labels",
+        "required_permissions": ["system:users:display_names.read"],
+        "must_cover": ["缺少插件授权或最终用户身份时拒绝", "仅返回可用账户的显示名", "不返回邮箱或账户详情", "有界批量查询和审计"],
     },
     {
         "id": "plugin_telemetry.host_runtime_context",
@@ -700,7 +707,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_node_supply_chain",
         "surface": "Panel to Node signed bundle delivery and node identity",
         "required_permissions": ["managePlugins", "node.action"],
-        "must_cover": ["HMAC-SHA512 同步动作", "独立 ML-DSA-87 发布密钥与 v2 签发契约", "未知发布者与旧版 ed25519 拒绝且不下载", "签名过期与字段篡改拒绝", "原始归档和安装文件复验", "生产私钥 fail closed 与 0600", "mTLS 错证书/无证书/伪造代理头与错误代理密钥拒绝", "节点证书不发送给对象存储", "HTTPS-only 预签名下载", "失败原子回滚"],
+        "must_cover": ["HMAC-SHA512 同步动作", "独立 ML-DSA-87 发布密钥与 v2 签发契约", "未知发布者与旧版 ed25519 拒绝且不下载", "签名过期与字段篡改拒绝", "原始归档和安装文件复验", "私钥缺失或无法读取时拒绝签发，密钥文件权限为 0600", "mTLS 错证书/无证书/伪造代理头与错误代理密钥拒绝", "节点证书不发送给对象存储", "HTTPS-only 预签名下载", "失败原子回滚"],
     },
     {
         "id": "plugin_node_runtime.sandbox_channels_logs",
@@ -765,6 +772,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": [
             "CPU workloads claim and replay a node assignment without allocating GPU devices",
             "managed_resource relative mounts resolve only inside the node-owned workload root",
+            "containerized nodes reject managed mounts without an absolute host data root",
             "managed_resource mounts do not require arbitrary host bind permission, while mixed arbitrary host bind requests still fail closed",
             "code snapshot download binds the exact trusted URL, size and SHA-256 before atomic extraction",
             "archive traversal, links, special files and missing members are rejected without exposing a partial code directory",
@@ -788,6 +796,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "内部 gRPC 每次调用强制携带 x-tenon-gateway-secret 与 critical 方法的节点 HMAC envelope",
             "6 组节点控制 REST 接口强制执行用户登录、细粒度功能权限、节点范围 IDOR 与未知字段拒绝",
             "目标节点无 sm:gw:route 路由或通道异常时快速失败返回 NODE_OFFLINE 并释放背压许可",
+            "网关事件重放校验消费归属与投递次数，死信写入失败不确认，瞬时故障保留重试且日志不记录载荷",
         ],
     },
     {
@@ -1655,6 +1664,13 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
     """返回宿主通用项与插件自有项组成的完整安全矩阵。"""
     matrix = [
         {
+            'id': 'plugin.manifest_approval_history',
+            'area': 'plugin',
+            'surface': 'Plugin approval history and effective manifest permissions',
+            'required_permissions': [],
+            'must_cover': ['清单回退与升级保留审批记录', '未声明的历史权限不生效', '拒绝审批未声明的新权限', '显式撤销不被同步恢复'],
+        },
+        {
             'id': 'plugin.operation_approval_and_background_maintenance',
             'area': 'plugin',
             'surface': 'Plugin-owned operation approvals and worker maintenance leases',
@@ -1693,7 +1709,7 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             'area': 'tdengine',
             'surface': 'Plugin telemetry main-database fallback queries',
             'required_permissions': ['plugin.telemetry.read'],
-            'must_cover': ['降级前后执行相同的插件及项目作用域检查', '所有等值和集合条件均生效', '拒绝无法执行的筛选和聚合', 'SQL 错误不触发全局降级'],
+            'must_cover': ['降级前后执行相同的插件及项目作用域检查', '所有等值和集合条件均生效', '拒绝无法执行的筛选和聚合', 'SQL 错误不触发全局降级', '主库补读保留降级来源'],
         },
         {
             'id': 'plugin_model.rename_safety',
@@ -1759,11 +1775,63 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             'must_cover': ['非发起人、候选人或已投票人不能查看审批详情', '非当前阶段候选人不能投票', '转交后原审批人失效且目标必须满足范围可见', '加签只能提高门槛且不能加给发起人', '紧急审批仅超管且需要二次验证', '同一幂等键不能复用于不同 payload', '已处理投票重复提交幂等返回', '无 guard.center.access 读取中心元信息返回 403'],
         },
         {
+            'id': 'node.plugin_action_timeout',
+            'area': 'node',
+            'surface': 'Plugin RPC timeout and workload isolation',
+            'required_permissions': ['node.command'],
+            'must_cover': ['插件动作限本命名空间', '超时为 1 至 3600 秒的整数', '保留已挂载目录', '有引用的账号禁止重建'],
+        },
+        {
+            'id': 'node.workload_capacity',
+            'area': 'node',
+            'surface': 'Workload quota enforcement and accelerator telemetry',
+            'required_permissions': [],
+            'must_cover': ['安装时检查服务进程挂载能力', '原生项目配额可用时不依赖挂载', '强制配额不可用时拒绝启动', '多卡遥测区分显存零值和未上报'],
+        },
+        {
+            'id': 'node.bootstrap_config',
+            'area': 'node',
+            'surface': 'Node enrollment configuration',
+            'required_permissions': ['node.create'],
+            'must_cover': ['配置引导与安装器使用面板分配的节点 UUID', '批量创建逐项对应节点', '拒绝用节点显示名代替 UUID'],
+        },
+        {
+            'id': 'setting.save',
+            'area': 'setting',
+            'surface': 'Settings changes and two-factor verification',
+            'required_permissions': ['setting.manage'],
+            'must_cover': ['仅提交修改过的设置项', '敏感设置要求二次验证', '普通权限拒绝不触发验证码重试', '取消验证保留未保存修改'],
+        },
+        {
             'id': 'guard.runtime_settings',
             'area': 'guard',
             'surface': 'Guard runtime settings and preset changes',
             'required_permissions': ['guard.policy.manage'],
             'must_cover': ['普通用户读取或修改运行期设置返回 403', '未知设置键与越界值拒绝', '预设切换需要二次验证并写审计', '运行期参数落库后配置读取立即生效'],
+        },
+        {
+            'id': 'guard.preview_v2',
+            'area': 'guard',
+            'surface': 'Guard Preview v2 sanitization, schema validation, target scoping and forever grants',
+            'required_permissions': ['guard.center.access', 'useAgent'],
+            'must_cover': [
+                '集群节点预览严格按目标 group_id 过滤防止跨组 IDOR 泄露',
+                'Agent 工具预览强制脱敏凭据字段且非超管禁止通过 chat.confirm 授予 forever 预授权',
+                '插件 preview 严格校验已知类型与字段并保留原始文本不被篡改',
+            ],
+        },
+        {
+            'id': 'guard.plugin_card_srcdoc',
+            'area': 'guard',
+            'surface': 'GET /api/guard/plugin-card and build_plugin_card_srcdoc sandboxed HTML assembly',
+            'required_permissions': ['authenticated'],
+            'must_cover': [
+                '未登录访问 /api/guard/plugin-card 拒绝且拒绝未知查询参数与空 kind_id',
+                '仅允许 plugin: 前缀且声明 ui_component 的已注册 kind，非插件与未声明类型拒绝',
+                '路径穿越(../反斜杠绝对路径)与符号链接逃逸(含 frontend 目录与文件软链)拒绝',
+                '严格限制扩展名为 .html/.js/.mjs 且文件大小不超过 256 KB',
+                '强制剥离 <base> 与伪造 CSP meta 并注入宿主严格 CSP，脚本内 </script 转义防止闭合逃逸',
+            ],
         },
     ]
     identifiers = [str(item['id']) for item in matrix]

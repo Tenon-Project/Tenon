@@ -1,28 +1,63 @@
-"""验收套件编排与 Playwright 驱动。
+"""验收套件编排与 Playwright 驱动（测试点级调度）。
 
-验收主体是**浏览器测试**：每个浏览器阶段对应一组 Playwright spec
-（宿主域在 web_develop，training 域在插件目录），由本模块从统一参数
-生成运行配置并驱动执行。Python 侧只承担两类非浏览器职责：
+验收主体是**浏览器测试**：每个浏览器测试点对应一条 Playwright 用例
+（spec 文件 + 用例标题），由本模块从统一参数生成运行配置并**逐点驱动**
+执行——调度权在编排层，Playwright 只执行单条用例：
 
-- ``op`` 阶段：纯运维动作（栈启动/节点接线/降级演练/回收），不替代页面断言；
-- 环境适配：阶段声明 ``requires`` 参数，缺失即整体 SKIP（记原因不报错），
+- **依赖与传递跳过**：前置点失败/被跳过时，直接/间接依赖该点的所有点
+  主动跳过并记录原因（``dep:<前置>:<状态>``），不计通过；
+- **失败策略**（按点 ``on_failure``）：continue（默认，继续独立点）/
+  abort（立即终止，剩余点记 aborted）/ skip（跳过剩余，记 strategy-skip）；
+- **按点超时**：浏览器点映射 Playwright 每测试预算（未声明跟随 base 配置），
+  进程级 deadline = 超时 + 启动缓冲；op 点经线程 deadline 约束；
+- **produced 注入**：点成功后运行期产出（op 经 ``ctx.produce``，浏览器
+  经 pointResult fixture 的 JSONL）注入参数层，供后续点的 requires 判定
+  与参数流依赖消费；
+- **环境适配**：点声明 ``requires`` 参数缺失即整体 SKIP（记原因不报错），
   同一套件在不同环境（无 GPU 节点/无 CVAT/无 LLM）自动裁剪。
+
+浏览器点运行前以 ``playwright test --list`` 输出对账：声明的
+``spec``/``test_title`` 必须恰好命中一条用例（标题改名/删除立即报错，
+防静默漂移成「无测试用例」跳过）。
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import threading
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from src.acceptance.evidence import ItemResult, PageLoad, PhaseResult, RunContext
-from src.acceptance.params import ResolvedParams
+from src.acceptance.evidence import (
+    POINT_ABORTED, POINT_FAILED, POINT_PASSED, POINT_SKIPPED,
+    PageLoad, PointResult, RunContext,
+)
+from src.acceptance.graph import DependencyGraph, build_graph
+from src.acceptance.params import ResolvedParams, inject_produced
+from src.acceptance.suites import PointSpec, Suite
 
-#: op 阶段函数签名：返回执行说明文本；异常即阶段失败。
-OpFunc = Callable[[RunContext, ResolvedParams], str]
+#: 浏览器点进程级 deadline 的启动/产物缓冲（秒）：node 启动 + 浏览器
+#: 上下文 + 失败产物落盘的固定开销，不计入每测试预算。
+_BROWSER_DEADLINE_BUFFER_SEC = 180.0
+#: op 点线程 deadline 的缓冲（秒）。
+_OP_DEADLINE_BUFFER_SEC = 60.0
+#: 未声明按点超时的浏览器点，进程级硬上限（秒）。
+_BROWSER_DEFAULT_DEADLINE_SEC = 3600.0
+#: Playwright 子进程输出捕获上限（字符）；单用例 list reporter 输出通常
+#: 远小于此值，超限截断并在日志中标记。
+_PROC_OUTPUT_CAP = 1_000_000
+
+#: ``--list`` 行形态（Playwright 1.61 实测）：
+#: ``  [chromium] › auth.spec.ts:8:7 › @auth 登录与 2FA › 用例标题``
+_LIST_LINE_RE = re.compile(
+    r'^\s*\[(?P<project>[^\]]+)\]\s*›\s*(?P<file>[^:]+):(\d+):(\d+)\s*›\s*(?P<titles>.+)$')
+
+
+class PointError(RuntimeError):
+    """测试点执行失败。"""
 
 
 def _exec(cmd: list[str], cwd: str, env: dict[str, str],
@@ -32,57 +67,12 @@ def _exec(cmd: list[str], cwd: str, env: dict[str, str],
                           capture_output=True, text=True, check=False)
 
 
-class PhaseError(RuntimeError):
-    """阶段执行失败。
-
-    ``items`` 携带对应浏览器阶段的用例级明细（耗时与卡点），
-    由报告逐条落盘。
-    """
-
-    def __init__(self, message: str, items: tuple[ItemResult, ...] = ()) -> None:
-        super().__init__(message)
-        self.items = items
-
-
-@dataclass(frozen=True)
-class OpPhase:
-    """Python 运维阶段（栈/节点/降级演练等）。"""
-
-    id: str
-    title: str
-    fn: OpFunc
-    requires: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class BrowserPhase:
-    """Playwright 浏览器验收阶段。"""
-
-    id: str
-    title: str
-    config: str  # 基础 playwright 配置（相对仓库根）
-    grep: str | None = None  # --grep 过滤（逗号分隔多个模式）
-    requires: tuple[str, ...] = ()
-
-
-Phase = OpPhase | BrowserPhase
-
-
-@dataclass(frozen=True)
-class Suite:
-    """验收套件：有序阶段序列。
-
-    ``params`` 为套件级参数默认值（YAML 顶层 ``params:`` 声明），
-    取值优先级**最低**（suite < profile < env < cli < run）：
-    套件自带前置参数（如插件域套件必须启用所属插件），
-    环境/profile/CLI 仍可按需覆盖。
-    """
-
-    id: str
-    title: str
-    phases: tuple[Phase, ...]
-    description: str = ''
-    params: Mapping[str, Any] = field(default_factory=dict)
+def _viewport_size(value: str) -> tuple[int, int]:
+    try:
+        width_text, height_text = value.lower().split('x')
+        return int(width_text), int(height_text)
+    except (ValueError, TypeError) as exc:
+        raise PointError(f'视口参数非法：{value!r}') from exc
 
 
 def _missing_requires(params: ResolvedParams, requires: tuple[str, ...]) -> list[str]:
@@ -92,101 +82,313 @@ def _missing_requires(params: ResolvedParams, requires: tuple[str, ...]) -> list
             missing.append(name)
             continue
         value = params.values.get(name)
-        if value is None or value == '':
+        if value is None or (type(value) is str and not value.strip()):
             missing.append(name)
     return missing
 
 
-def _viewport_size(value: str) -> tuple[int, int]:
-    try:
-        width_text, height_text = value.lower().split('x')
-        return int(width_text), int(height_text)
-    except (ValueError, TypeError) as exc:
-        raise PhaseError(f'视口参数非法：{value!r}') from exc
+def parse_list_output(stdout: str) -> list[dict[str, str]]:
+    """解析 ``playwright test --list`` 输出为用例清单。
+
+    :return: 每项 ``{'project', 'file', 'titles'}``；titles 为
+      describe→test 标题段（`` › `` 分隔）。无法解析的行忽略
+      （``Total:`` 汇总行、警告行等）。
+    """
+    out: list[dict[str, str]] = []
+    for line in stdout.splitlines():
+        matched = _LIST_LINE_RE.match(line)
+        if not matched:
+            continue
+        titles = [item.strip() for item in
+                  matched.group('titles').split(' › ') if item.strip()]
+        out.append({'project': matched.group('project'),
+                    'file': matched.group('file').strip(),
+                    'titles': titles})
+    return out
 
 
 class Runner:
-    """执行套件并把结果汇入统一报告。"""
+    """按测试点调度套件并把结果汇入统一报告。"""
 
     def __init__(self, repo_root: Path, web_develop_dir: Path | None = None) -> None:
         self.repo_root = repo_root
         self.web_develop_dir = web_develop_dir or (repo_root / 'web_develop')
 
-    # ── 单阶段 ──────────────────────────────────────────────────
+    # ── 调度 ────────────────────────────────────────────────────
 
-    def run_phase(self, ctx: RunContext, params: ResolvedParams,
-                  phase: Phase) -> PhaseResult:
-        """执行单个阶段（含环境适配跳过判定）。"""
-        missing = _missing_requires(params, phase.requires)
+    def run_suite(self, ctx: RunContext, params: ResolvedParams,
+                  suite: Suite) -> tuple[list[PointResult], ResolvedParams]:
+        """顺序（声明序）调度套件全部测试点。
+
+        返回 (逐点结果, 注入 produced 后的最终参数)。依赖/传递跳过/
+        失败策略在调度层裁决；Playwright 只执行单条用例。
+        """
+        graph = build_graph(suite)
+        ctx.log(f'═══ 套件 {suite.id}：{suite.title}（{len(suite.points)} 点）═══')
+        results: list[PointResult] = []
+        state: dict[str, str] = {}
+        final_params = params
+        stopped = False
+        for point in suite.points:
+            if stopped:
+                # 剩余点已由失败策略标记（aborted/skipped），不再调度
+                break
+            result = self._schedule_point(ctx, graph, state, final_params, point)
+            results.append(result)
+            state[point.id] = result.status
+            ctx.log(f'[{point.id}] {result.status}'
+                    + (f'（{result.skip_reason}）' if result.skip_reason else '')
+                    + (f'：{result.detail}' if result.detail else ''))
+            if result.status == POINT_PASSED:
+                produced = ctx.take_produced()
+                if produced:
+                    final_params, warnings = inject_produced(
+                        final_params, point.id, produced, ctx.registry)
+                    ctx.params = final_params
+                    ctx.write_params_files()
+                    for warning in warnings:
+                        ctx.log(f'参数告警：{warning}')
+                    ctx.log(f'[{point.id}] 产出注入：{", ".join(sorted(produced))}')
+                continue
+            if result.status == POINT_FAILED:
+                # 失败策略仅对失败生效：传递跳过/环境跳过是裁剪不是失败
+                stopped = _apply_failure_policy(ctx, point, point.id,
+                                                suite, results)
+        return results, final_params
+
+    def _schedule_point(self, ctx: RunContext, graph: DependencyGraph,
+                        state: Mapping[str, str], params: ResolvedParams,
+                        point: PointSpec) -> PointResult:
+        """单点调度：传递跳过判定 → 环境适配判定 → 执行。"""
+        # 传递跳过：任一直接/间接前置 failed/skipped（含传递跳过自身）
+        blocked = sorted(dep for dep in graph.transitive_deps(point.id)
+                         if state.get(dep) in {POINT_FAILED, POINT_SKIPPED})
+        if blocked:
+            root = _root_causes(graph, state, blocked)
+            reason = 'dep:' + ';'.join(f'{dep}:{state.get(dep, "?")}' for dep in blocked)
+            detail = f'前置失败/跳过传递跳过：{", ".join(blocked)}'
+            if root and set(root) != set(blocked):
+                detail += f'（根因：{", ".join(sorted(root))}）'
+            ctx.log(f'[{point.id}] 跳过（{reason}）')
+            return PointResult(point.id, point.title, point.kind,
+                               POINT_SKIPPED, detail, skip_reason=reason)
+        missing = _missing_requires(params, point.requires)
         if missing:
-            ctx.log(f'[{phase.id}] 跳过（环境缺参数：{", ".join(missing)}）')
-            return PhaseResult(phase.id, phase.title, 'skipped',
-                               f'环境缺参数：{", ".join(missing)}')
+            reason = 'env-missing-params:' + ','.join(missing)
+            ctx.log(f'[{point.id}] 跳过（环境缺参数：{", ".join(missing)}）')
+            return PointResult(point.id, point.title, point.kind,
+                               POINT_SKIPPED,
+                               f'环境缺参数：{", ".join(missing)}',
+                               skip_reason=reason)
+        return self._run_point(ctx, params, point)
+
+    # ── 单点执行 ────────────────────────────────────────────────
+
+    def _run_point(self, ctx: RunContext, params: ResolvedParams,
+                   point: PointSpec) -> PointResult:
+        ctx.begin_point(point.id, point.produces)
         started = time.monotonic()
-        items: tuple[ItemResult, ...] = ()
         try:
-            if isinstance(phase, OpPhase):
-                detail = phase.fn(ctx, params)
-            else:
-                base_config = (self.repo_root / phase.config).resolve()
-                if not base_config.is_file():
-                    ctx.log(f'[{phase.id}] 跳过（Playwright 配置未就位：{phase.config}）')
-                    return PhaseResult(phase.id, phase.title, 'skipped',
-                                       f'Playwright 配置未就位：{phase.config}')
-                detail, items = self._run_playwright(ctx, params, phase)
-                if detail is None:
-                    ctx.log(f'[{phase.id}] 跳过（无测试用例/规格未就位）')
-                    return PhaseResult(phase.id, phase.title, 'skipped',
-                                       '无测试用例（规格未就位）')
-            return PhaseResult(phase.id, phase.title, 'passed', detail,
-                               round(time.monotonic() - started, 2),
-                               items=items)
-        except PhaseError as exc:
-            ctx.log(f'[{phase.id}] 失败：{exc}')
-            return PhaseResult(phase.id, phase.title, 'failed', str(exc),
-                               round(time.monotonic() - started, 2),
-                               items=tuple(exc.items))
-        except Exception as exc:  # noqa: BLE001 - 阶段失败隔离，继续后续阶段
-            ctx.log(f'[{phase.id}] 失败：{exc}')
-            return PhaseResult(phase.id, phase.title, 'failed', str(exc),
-                               round(time.monotonic() - started, 2))
+            if point.kind == 'op':
+                detail = self._run_op(ctx, params, point)
+                return PointResult(point.id, point.title, point.kind,
+                                   POINT_PASSED, detail,
+                                   duration_sec=round(time.monotonic() - started, 2),
+                                   log=_rel_log(ctx))
+            status, detail, duration, stuck, page_loads, artifacts, \
+                skip_reason = self._run_browser_point(ctx, params, point)
+            if status == POINT_FAILED:
+                ctx.log(f'[{point.id}] 失败：{detail}')
+            elif status == POINT_PASSED:
+                # 浏览器点产出经 pointResult fixture 落 JSONL；仅通过用例
+                # 有值（fixture 侧已按状态过滤），读回注册供后续点消费。
+                for key, value in _read_point_result(ctx, point).items():
+                    ctx.produce(key, value)
+            return PointResult(point.id, point.title, point.kind, status,
+                               detail, duration_sec=duration, stuck=stuck,
+                               page_loads=page_loads, artifacts=artifacts,
+                               skip_reason=skip_reason,
+                               log=_rel_log(ctx))
+        except PointError as exc:
+            ctx.log(f'[{point.id}] 失败：{exc}')
+            return PointResult(point.id, point.title, point.kind,
+                               POINT_FAILED, str(exc),
+                               duration_sec=round(time.monotonic() - started, 2),
+                               log=_rel_log(ctx))
+        except Exception as exc:  # noqa: BLE001 - 点失败隔离，策略由调度层裁决
+            ctx.log(f'[{point.id}] 失败：{exc}')
+            return PointResult(point.id, point.title, point.kind,
+                               POINT_FAILED, str(exc),
+                               duration_sec=round(time.monotonic() - started, 2),
+                               log=_rel_log(ctx))
+        finally:
+            ctx.end_point()
 
-    # ── Playwright 驱动 ─────────────────────────────────────────
+    def _run_op(self, ctx: RunContext, params: ResolvedParams,
+                point: PointSpec) -> str:
+        """执行 op 点（线程 deadline 约束：op 函数内部子进程均有自身超时，
+        deadline 是整体兜底；超时后残留子进程自终止——op 均为
+        docker stop/start 类幂等短命令）。"""
+        from src.acceptance.ops import OPS
+        fn = OPS[point.op]
+        deadline = (point.timeout_ms / 1000.0 + _OP_DEADLINE_BUFFER_SEC) \
+            if point.timeout_ms else 1800.0
+        box: dict[str, Any] = {}
 
-    def _generate_config(self, ctx: RunContext, params: ResolvedParams,
-                         phase: BrowserPhase) -> Path:
-        base_config = (self.repo_root / phase.config).resolve()
+        def _work() -> None:
+            try:
+                box['detail'] = fn(ctx, params)
+            except BaseException as exc:  # noqa: BLE001 - 跨线程传递异常
+                box['error'] = exc
+
+        thread = threading.Thread(target=_work, daemon=True)
+        thread.start()
+        thread.join(deadline)
+        if thread.is_alive():
+            raise PointError(f'op 超时（>{deadline:.0f}s）：{point.op}')
+        if 'error' in box:
+            raise PointError(str(box['error']))
+        return str(box.get('detail') or '完成')
+
+    # ── 浏览器点 ────────────────────────────────────────────────
+
+    def _run_browser_point(self, ctx: RunContext, params: ResolvedParams,
+                           point: PointSpec
+                           ) -> tuple[str, str, float, str,
+                                       tuple[PageLoad, ...], tuple[str, ...],
+                                       str]:
+        """生成配置、对账、执行单条用例、解析结果。
+
+        返回 ``(状态, 汇总, 耗时, 卡点, 页面加载明细, 产物, 跳过原因)``；
+        状态三值：passed / failed / skipped（用例内动态 skip，末位携带
+        结构化原因码）。
+        """
+        ctx.write_params_files()
+        base_config = (self.repo_root / point.config).resolve()
         if not base_config.is_file():
-            raise PhaseError(f'Playwright 配置不存在：{base_config}')
+            raise PointError(f'Playwright 配置未就位：{point.config}')
+        spec_path = (self.repo_root / point.spec)
+        if not spec_path.is_file():
+            raise PointError(f'spec 文件未就位：{point.spec}')
+        if spec_path.parent != base_config.parent:
+            raise PointError(
+                f'spec 与 config 须同目录：{point.spec} vs {point.config}')
         playwright_dir = ctx.playwright_dir
         playwright_dir.mkdir(parents=True, exist_ok=True)
+
         width, height = _viewport_size(str(params.get('browser_viewport', '1600x1200')))
         headless = params.get_bool('browser_headless')
         base_url = str(params.get('panel_base_url', ''))
-        # browser_timeout_ms 语义是**动作超时**（use.actionTimeout），不是每测试
-        # 预算：生成配置不得设顶层 timeout，否则会覆盖 base 配置的每测试预算
-        # （宿主 120s / training 300s），长等待用例被 30s 强杀（两轮真实 E2E
-        # 共 15 例因此 timedOut）
         action_ms = params.get_int('browser_timeout_ms')
-        expect_ms = min(5000, action_ms)  # expect 必须不高于 actionTimeout
-        generated = playwright_dir / f'config-{phase.id}.ts'
+        expect_ms = min(5000, action_ms)
+        generated = self._generate_config(ctx, point, base_config, playwright_dir,
+                                          base_url, headless, width, height,
+                                          action_ms, expect_ms)
+        env = dict(os.environ)
+        env['ACCEPTANCE_PARAMS_FILE'] = str(ctx.work_dir / 'params.browser.json')
+        env['ACCEPTANCE_PAGE_TIMING_FILE'] = str(
+            ctx.report_dir / f'page-timing-{point.id}.jsonl')
+        env['ACCEPTANCE_POINT_ID'] = point.id
+        env['ACCEPTANCE_POINT_RESULT_FILE'] = str(
+            ctx.report_dir / f'point-result-{point.id}.jsonl')
+
+        # 对账：--list 命中声明用例（防标题漂移静默跳过）
+        list_cmd = ['npx', '--no-install', 'playwright', 'test',
+                    '--config', str(generated), '--list']
+        list_proc = _exec(list_cmd, str(self.web_develop_dir), env, 300)
+        listed = parse_list_output(list_proc.stdout or '')
+        matches = [item for item in listed
+                   if item['file'] == spec_path.name
+                   and point.test_title in item['titles']]
+        if not matches:
+            available = '; '.join(
+                f'{item["file"]}: {item["titles"][-1]}'
+                for item in listed if item['file'] == spec_path.name)[:800]
+            raise PointError(
+                f'用例对账失败：{spec_path.name} 中未找到用例「{point.test_title}」'
+                f'（spec 现存：{available or "（收集为空，检查模块级异常）"}）')
+        if len(matches) > 1:
+            raise PointError(f'用例标题不唯一：{point.test_title}（{len(matches)} 条）')
+        match = matches[0]
+        # grep 全标题 = project + ' ' + file + ' ' + titles.join(' ')
+        # （Playwright _grepTitleWithTags 契约：titlePath 以空格拼接；
+        # 全部取自 --list 输出本身，零格式猜测）
+        full_title = ' '.join([match['project'], match['file']] + match['titles'])
+        grep_pattern = '^' + re.escape(full_title) + '$'
+
+        result_path = playwright_dir / f'results-{point.id}.json'
+        cmd = ['npx', '--no-install', 'playwright', 'test',
+               '--config', str(generated), '--grep', grep_pattern]
+        deadline = ((point.timeout_ms + _BROWSER_DEADLINE_BUFFER_SEC * 1000) / 1000.0
+                    if point.timeout_ms else _BROWSER_DEFAULT_DEADLINE_SEC)
+        ctx.log(f'[{point.id}] 执行：{" ".join(cmd)}（cwd={self.web_develop_dir}）')
+        proc = _exec(cmd, str(self.web_develop_dir), env, deadline)
+        tail = (proc.stdout or '')[-_PROC_OUTPUT_CAP:]
+        if proc.stderr:
+            tail += '\n[stderr]\n' + proc.stderr[-_PROC_OUTPUT_CAP:]
+        with open(ctx.report_dir / f'playwright-{point.id}.log', 'a',
+                  encoding='utf-8') as handle:
+            handle.write(tail + '\n')
+        if not result_path.is_file():
+            raise PointError(f'Playwright 未产出结果（exit={proc.returncode}）；'
+                             f'日志尾：{tail[-800:]}')
+        payload = json.loads(result_path.read_text(encoding='utf-8'))
+        stats = _summarize_results(payload)
+        if stats['passed'] + stats['failed'] + stats['skipped'] == 0:
+            raise PointError('Playwright 执行 0 条用例（对账后不应发生；'
+                             f'exit={proc.returncode}；日志尾：{tail[-500:]}')
+        duration_sec = round(_test_duration(payload) / 1000.0, 1)
+        page_loads = _read_page_loads(
+            ctx.report_dir / f'page-timing-{point.id}.jsonl')
+        artifacts = _collect_artifacts(playwright_dir / f'{point.id}-results')
+        if stats['failed']:
+            stuck = _stuck_point(payload)
+            failed_names = _failed_names(payload)[:3]
+            detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
+                      f'{stats["skipped"]} 跳过；失败：{"; ".join(failed_names)}')
+            return (POINT_FAILED, detail, duration_sec, stuck,
+                    page_loads, artifacts, '')
+        if stats['skipped'] and not stats['passed']:
+            # 用例内动态 test.skip（环境自裁剪）：计跳过不计失败
+            reason = _skip_reason(payload)
+            ctx.log(f'[{point.id}] 用例内跳过：{reason or "（无原因）"}')
+            detail = f'用例内跳过（{(reason or "设计内跳过")[:120]}）'
+            return (POINT_SKIPPED, detail, duration_sec, '',
+                    page_loads, artifacts, 'in-test-skip')
+        detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
+                  f'{stats["skipped"]} 跳过')
+        return (POINT_PASSED, detail, duration_sec, '',
+                page_loads, artifacts, '')
+
+    def _generate_config(self, ctx: RunContext, point: PointSpec,
+                         base_config: Path, playwright_dir: Path,
+                         base_url: str, headless: bool,
+                         width: int, height: int,
+                         action_ms: int, expect_ms: int) -> Path:
+        """生成本点专属运行配置（testMatch 单 spec + 按点超时）。"""
+        # browser_timeout_ms 语义是**动作超时**（use.actionTimeout），不是每
+        # 测试预算；每测试预算仅当点声明 timeout_ms 时覆盖（否则跟随 base
+        # 配置默认：宿主 120s / 300s）
+        timeout_line = (f'  timeout: {point.timeout_ms},\n'
+                        if point.timeout_ms else
+                        '  // 每测试预算跟随 base 配置（点未声明 timeout_ms）\n')
+        # outputDir 必须是本点专属子目录：Playwright 启动时会清空 outputDir，
+        # 若与生成的 config-*.ts 同目录，worker require 配置前文件已被自身
+        # 清空（真实冒烟发现的缺陷）
+        playwright_dir.mkdir(parents=True, exist_ok=True)
         content = (
             'import type { PlaywrightTestConfig } from \'@playwright/test\'\n'
             f'import base from {json.dumps(str(base_config))}\n'
             'export default {\n'
             '  ...base,\n'
             f'  testDir: {json.dumps(str(base_config.parent))},\n'
-            f'  testMatch: {json.dumps(["**/*.spec.ts"])},\n'
+            f'  testMatch: {json.dumps([point.spec.split("/")[-1]])},\n'
             '  testIgnore: [],\n'
             '  webServer: undefined,\n'
-            # 顶层 timeout 不覆盖：每测试预算跟随 base 配置（宿主 120s /
-            # training 300s）；动作预算由 use.actionTimeout 提供
-            # outputDir 必须是本阶段专属子目录：Playwright 启动时会清空
-            # outputDir，若与生成的 config-*.ts 同目录，worker require 配置
-            # 前文件已被自身清空（真实冒烟发现的缺陷）
-            f'  outputDir: {json.dumps(str(playwright_dir / f"{phase.id}-results"))},\n'
+            + timeout_line +
+            f'  outputDir: {json.dumps(str(playwright_dir / f"{point.id}-results"))},\n'
             '  reporter: [["json", { outputFile: '
-            f'{json.dumps(str(playwright_dir / f"results-{phase.id}.json"))}'
+            f'{json.dumps(str(playwright_dir / f"results-{point.id}.json"))}'
             '}], ["list"]],\n'
             '  use: {\n'
             '    ...base.use,\n'
@@ -201,224 +403,253 @@ class Runner:
             '  },\n'
             '}\n'
         )
+        generated = playwright_dir / f'config-{point.id}.ts'
         generated.write_text(content, encoding='utf-8')
         return generated
 
-    def _run_playwright(self, ctx: RunContext, params: ResolvedParams,
-                        phase: BrowserPhase) -> tuple[str | None, tuple[ItemResult, ...]]:
-        """生成配置并执行 Playwright，解析 JSON reporter 结果。
 
-        返回 ``(汇总, 用例明细)``；汇总为 None 表示本轮无任何用例
-        （规格未就位），由调用方按跳过处理。
-        """
-        ctx.write_params_files()
-        generated = self._generate_config(ctx, params, phase)
-        cmd = ['npx', '--no-install', 'playwright', 'test', '--config', str(generated)]
-        if phase.grep:
-            cmd += ['--grep', phase.grep]
-        env = dict(os.environ)
-        env['ACCEPTANCE_PARAMS_FILE'] = str(ctx.work_dir / 'params.browser.json')
-        # spec 侧 pageTiming fixture 据此采集逐导航耗时（JSONL），
-        # 用例结束落盘，这里合并进报告「页面加载」列
-        env['ACCEPTANCE_PAGE_TIMING_FILE'] = str(ctx.report_dir / f'page-timing-{phase.id}.jsonl')
-        ctx.log(f'[{phase.id}] 执行：{" ".join(cmd)}（cwd={self.web_develop_dir}）')
-        proc = _exec(cmd, str(self.web_develop_dir), env, 3600)
-        tail = (proc.stdout or '')[-4000:]
-        if proc.stderr:
-            tail += '\n[stderr]\n' + proc.stderr[-2000:]
-        with open(ctx.report_dir / f'playwright-{phase.id}.log', 'a', encoding='utf-8') as handle:
-            handle.write(tail + '\n')
-        result_path = ctx.playwright_dir / f'results-{phase.id}.json'
-        if not result_path.is_file():
-            raise PhaseError(f'Playwright 未产出结果（exit={proc.returncode}）；'
-                             f'日志尾：{tail[-800:]}')
-        payload = json.loads(result_path.read_text(encoding='utf-8'))
-        stats = self._summarize_results(payload)
-        if stats['passed'] + stats['failed'] + stats['skipped'] == 0:
-            return None, ()
-        page_timing = self._read_page_timing(
-            ctx.report_dir / f'page-timing-{phase.id}.jsonl')
-        items = self._test_items(payload, page_timing)
-        detail = (f'{stats["passed"]} 通过 / {stats["failed"]} 失败 / '
-                  f'{stats["skipped"]} 跳过')
-        if stats['failed']:
-            # 失败清单取 test 级 unexpected/flaky（result 级无该状态值）
-            failed_specs = self._failed_specs(payload)[:10]
-            stuck_parts = [f'{item.name} → {item.stuck}' for item in items
-                           if item.status == 'failed' and item.stuck][:10]
-            stuck_text = f'；卡点：{" | ".join(stuck_parts)}' if stuck_parts else ''
-            raise PhaseError(f'{detail}；失败：{"; ".join(failed_specs)}{stuck_text}',
-                             items=items)
-        return detail, items
-
-    @staticmethod
-    def _iter_specs(payload: Mapping[str, Any]):
-        """递归遍历 Playwright JSON 的嵌套 suites（specs 位于任意深度）。"""
-        for node in payload.get('suites') or []:
-            if type(node) is not dict:
-                continue
-            for spec in node.get('specs') or []:
-                if type(spec) is dict:
-                    yield spec
-            yield from Runner._iter_specs(node)
-
-    @staticmethod
-    def _summarize_results(payload: Mapping[str, Any]) -> dict[str, int]:
-        """汇总计数，以顶层 ``stats`` 为权威（Playwright 自身判定）。
-
-        状态层级契约：result 级（``results[].status``）只可能是
-        passed/failed/timedOut/skipped/interrupted；``unexpected``/``flaky``
-        是 **test 级**状态（``tests[].status``）。历史缺陷：在 result 级找
-        ``unexpected`` 永远落空，timedOut/failed 全被计为 passed——两轮
-        E2E「全绿」实为全红且失败后自动回收了现场。
-        """
-        stats = payload.get('stats')
-        if type(stats) is dict and stats:
-            return {
-                'passed': int(stats.get('expected') or 0),
-                'failed': int(stats.get('unexpected') or 0)
-                          + int(stats.get('flaky') or 0),
-                'skipped': int(stats.get('skipped') or 0),
-            }
-        # 旧形状兜底：按 test 级状态计数（层级与上面保持一致）
-        passed = failed = skipped = 0
-        for spec in Runner._iter_specs(payload):
-            for test in spec.get('tests') or []:
-                status = test.get('status')
-                if status in ('unexpected', 'flaky'):
-                    failed += 1
-                elif status == 'skipped':
-                    skipped += 1
-                elif status == 'expected':
-                    passed += 1
-        return {'passed': passed, 'failed': failed, 'skipped': skipped}
-
-    @staticmethod
-    def _failed_specs(payload: Mapping[str, Any]) -> list[str]:
-        """失败用例清单（test 级 unexpected/flaky），file:用例名。
-
-        真实 payload 中 spec/test 级均无 ``fullTitle``（恒 None），用例名
-        在 ``spec.title``（一个 spec 即一个 ``test()`` 块）。
-        """
-        out: list[str] = []
-        for spec in Runner._iter_specs(payload):
-            name = spec.get('fullTitle') or spec.get('title') or '?'
-            for test in spec.get('tests') or []:
-                if test.get('status') in ('unexpected', 'flaky'):
-                    out.append(f'{spec.get("file", "?")}:{name}')
-        return out
-
-    @staticmethod
-    def _test_items(payload: Mapping[str, Any],
-                    page_timing: Mapping[str, tuple[PageLoad, ...]] | None = None
-                    ) -> list[ItemResult]:
-        """浏览器阶段用例级明细（逐项耗时 + 页面加载 + 失败卡点）。
-
-        用例名取 ``spec.title``（spec/test 级 ``fullTitle`` 恒 None）；
-        状态按 test 级映射（unexpected/flaky/interrupted 均计失败）；
-        耗时取 ``results[].duration`` 之和（毫秒，含重试）——真实 payload
-        中 spec/test 级 ``duration`` 恒为 None，只有 result 级有值，
-        早期版本读 test 级导致明细耗时恒 0.0；
-        页面加载明细按用例标题对位（spec.title 与 testInfo.title 一致）；
-        卡点取最后一个 failed/timedOut result 的 error（file:line + 消息摘要）。
-        """
-        page_timing = page_timing or {}
-        items: list[ItemResult] = []
-        for spec in Runner._iter_specs(payload):
-            name = spec.get('fullTitle') or spec.get('title') or '?'
-            for test in spec.get('tests') or []:
-                if type(test) is not dict:
-                    continue
-                status = test.get('status')
-                if status in ('unexpected', 'flaky', 'interrupted'):
-                    mapped = 'failed'
-                elif status == 'skipped':
-                    mapped = 'skipped'
-                else:
-                    mapped = 'passed'
-                raw_duration = sum(
-                    float(result.get('duration') or 0)
-                    for result in (test.get('results') or [])
-                    if type(result) is dict)
-                items.append(ItemResult(
-                    name=name, status=mapped,
-                    duration_sec=round(raw_duration / 1000.0, 1),
-                    stuck=Runner._stuck_point(test) if mapped == 'failed' else '',
-                    page_loads=page_timing.get(name, ())))
-        return items
-
-    @staticmethod
-    def _read_page_timing(path: Path) -> dict[str, list[PageLoad]]:
-        """读取页面加载采集 JSONL（spec 侧 pageTiming fixture 写入）。
-
-        文件缺失/空/行损坏均不报错（采集是增强信息，不得拖垮验收）；
-        按用例标题（title）归组。
-        """
-        grouped: dict[str, list[PageLoad]] = {}
-        if not path.is_file():
-            return grouped
-        try:
-            lines = path.read_text(encoding='utf-8').splitlines()
-        except OSError:
-            return grouped
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if type(entry) is not dict:
-                continue
-            title = str(entry.get('title') or '')
-            if not title:
-                continue
-            try:
-                ms = int(entry.get('ms') or 0)
-            except (TypeError, ValueError):
-                ms = 0
-            grouped.setdefault(title, []).append(PageLoad(
-                url=str(entry.get('url') or ''),
-                wait_until=str(entry.get('wait_until') or 'load'),
-                ms=ms, at=str(entry.get('at') or '')))
-        return {title: tuple(loads) for title, loads in grouped.items()}
-
-    @staticmethod
-    def _stuck_point(test: Mapping[str, Any]) -> str:
-        """失败用例的卡点：最后一个 failed/timedOut result 的 error。
-
-        取 ``location``（file:line）+ ``message``（空白压缩、截 160 字符）；
-        error 缺位或为纯字符串时退化为消息摘要（真实 Playwright payload
-        的 failed/timedOut result 均带 error 对象）。
-        """
-        for result in reversed(test.get('results') or []):
-            if type(result) is not dict:
-                continue
-            if result.get('status') not in ('failed', 'timedOut'):
-                continue
-            error = result.get('error')
-            if type(error) is dict:
-                location = error.get('location')
-                if type(location) is dict:
-                    prefix = f'{location.get("file", "?")}:{location.get("line", "?")}'
-                else:
-                    prefix = ''
-                message = ' '.join(str(error.get('message') or '').split())[:160]
-                return f'{prefix} {message}'.strip()
-            if type(error) is str:
-                return ' '.join(error.split())[:160]
-            return ''
+def _rel_log(ctx: RunContext) -> str:
+    path = ctx.point_log_path
+    if path is None:
         return ''
+    return f'logs/{path.name}'
 
-    # ── 套件 ────────────────────────────────────────────────────
 
-    def run_suite(self, ctx: RunContext, params: ResolvedParams, suite: Suite) -> list[PhaseResult]:
-        """顺序执行套件全部阶段，返回逐阶段结果（失败隔离）。"""
-        results: list[PhaseResult] = []
-        ctx.log(f'═══ 套件 {suite.id}：{suite.title} ═══')
-        for phase in suite.phases:
-            result = self.run_phase(ctx, params, phase)
-            results.append(result)
-            ctx.log(f'[{phase.id}] {result.status}（{result.detail}）')
-        return results
+def _apply_failure_policy(ctx: RunContext, point: PointSpec, trigger: str,
+                          suite: Suite, results: list[PointResult]) -> bool:
+    """按点 on_failure 策略处置失败：标记剩余点并终止调度。
+
+    传递跳过（依赖该点的点）由调度循环逐点判定并记录 ``dep:`` 原因；
+    策略在此处置的是**剩余全体**（含与失败点无依赖关系的独立点）：
+    abort → aborted（中止不计跳过）；skip → skipped（strategy-skip）。
+    """
+    policy = point.on_failure
+    if policy == 'continue':
+        return False
+    done = {r.point_id for r in results}
+    for other in suite.points:
+        if other.id in done:
+            continue
+        if policy == 'abort':
+            results.append(PointResult(
+                other.id, other.title, other.kind, POINT_ABORTED,
+                f'测试点 {trigger} 失败，策略 abort 终止本轮',
+                skip_reason=f'aborted-by:{trigger}'))
+        else:  # skip
+            results.append(PointResult(
+                other.id, other.title, other.kind, POINT_SKIPPED,
+                f'测试点 {trigger} 失败，策略 skip 跳过剩余',
+                skip_reason=f'strategy-skip:{trigger}'))
+        ctx.log(f'[{other.id}] {"aborted" if policy == "abort" else "skipped"}'
+                f'（策略 {policy}，触发点 {trigger}）')
+    return True
+
+
+def _root_causes(graph: DependencyGraph, state: Mapping[str, str],
+                 blocked: list[str]) -> list[str]:
+    """传递跳过中的根因：blocked 中前置无 failed 的点（失败源头）。"""
+    roots: list[str] = []
+    for dep in blocked:
+        upstream = graph.transitive_deps(dep)
+        if all(state.get(item) != POINT_FAILED for item in upstream):
+            roots.append(dep)
+    return roots
+
+
+# ── Playwright JSON 契约解析 ────────────────────────────────────
+
+
+def _iter_specs(payload: Mapping[str, Any]):
+    """递归遍历 Playwright JSON 的嵌套 suites（specs 位于任意深度）。"""
+    for node in payload.get('suites') or []:
+        if type(node) is not dict:
+            continue
+        for spec in node.get('specs') or []:
+            if type(spec) is dict:
+                yield spec
+        yield from _iter_specs(node)
+
+
+def _summarize_results(payload: Mapping[str, Any]) -> dict[str, int]:
+    """汇总计数，以顶层 ``stats`` 为权威（Playwright 自身判定）。
+
+    状态层级契约：result 级（``results[].status``）只可能是
+    passed/failed/timedOut/skipped/interrupted；``unexpected``/``flaky``
+    是 **test 级**状态（``tests[].status``）。历史缺陷：在 result 级找
+    ``unexpected`` 永远落空，timedOut/failed 全被计为 passed——两轮
+    E2E「全绿」实为全红且失败后自动回收了现场。
+    """
+    stats = payload.get('stats')
+    if type(stats) is dict and stats:
+        return {
+            'passed': int(stats.get('expected') or 0),
+            'failed': int(stats.get('unexpected') or 0)
+                      + int(stats.get('flaky') or 0),
+            'skipped': int(stats.get('skipped') or 0),
+        }
+    passed = failed = skipped = 0
+    for spec in _iter_specs(payload):
+        for test in spec.get('tests') or []:
+            status = test.get('status')
+            # interrupted 与 unexpected/flaky 同属未通过（_failed_names
+            # 已计入）：兜底路径下不得从计数消失
+            if status in ('unexpected', 'flaky', 'interrupted'):
+                failed += 1
+            elif status == 'skipped':
+                skipped += 1
+            elif status == 'expected':
+                passed += 1
+    return {'passed': passed, 'failed': failed, 'skipped': skipped}
+
+
+def _failed_names(payload: Mapping[str, Any]) -> list[str]:
+    """失败用例清单（test 级 unexpected/flaky/interrupted）。"""
+    out: list[str] = []
+    for spec in _iter_specs(payload):
+        name = spec.get('fullTitle') or spec.get('title') or '?'
+        for test in spec.get('tests') or []:
+            if test.get('status') in ('unexpected', 'flaky', 'interrupted'):
+                out.append(f'{spec.get("file", "?")}:{name}')
+    return out
+
+
+def _test_duration(payload: Mapping[str, Any]) -> float:
+    """单用例耗时 = results[].duration 之和（毫秒，含重试）。
+
+    真实 payload 中 spec/test 级 ``duration`` 恒为 None，只有 result 级
+    有值，早期版本读 test 级导致明细耗时恒 0.0。
+    """
+    total = 0.0
+    for spec in _iter_specs(payload):
+        for test in spec.get('tests') or []:
+            for result in test.get('results') or []:
+                if type(result) is dict:
+                    total += float(result.get('duration') or 0)
+    return total
+
+
+def _stuck_point(payload: Mapping[str, Any]) -> str:
+    """失败卡点：最后一个 failed/timedOut result 的 error（file:line + 摘要）。"""
+    for spec in _iter_specs(payload):
+        for test in spec.get('tests') or []:
+            for result in reversed(test.get('results') or []):
+                if type(result) is not dict:
+                    continue
+                if result.get('status') not in ('failed', 'timedOut'):
+                    continue
+                error = result.get('error')
+                if type(error) is dict:
+                    location = error.get('location')
+                    if type(location) is dict:
+                        prefix = f'{location.get("file", "?")}:{location.get("line", "?")}'
+                    else:
+                        prefix = ''
+                    message = ' '.join(str(error.get('message') or '').split())[:160]
+                    return f'{prefix} {message}'.strip()
+                if type(error) is str:
+                    return ' '.join(error.split())[:160]
+    return ''
+
+
+def _skip_reason(payload: Mapping[str, Any]) -> str:
+    """用例内动态跳过的原因（test.skip 的 message）。
+
+    真实契约（Playwright 1.61 JSON）：动态 ``test.skip(cond, '原因')``
+    的原因落在 **test 级 annotations**（``type: 'skip'``，原因在
+    ``description``）；skipped result 的 ``error`` 为 ``None``。旧实现
+    只从 ``results[].error`` 找裸 str，动态跳过原因恒空（真实事件：
+    IDOR 点 spec 内 ``test.skip(true, 'dev1 账号缺失：...')`` 带原因，
+    报告却显示「用例内跳过（设计内跳过）」）。error 提取保留为兜底，
+    覆盖 ``--grep`` 预置跳过等以 error 形态落原因的场景。
+    """
+    for spec in _iter_specs(payload):
+        for test in spec.get('tests') or []:
+            if test.get('status') != 'skipped':
+                continue
+            for annotation in test.get('annotations') or []:
+                if type(annotation) is dict and annotation.get('type') == 'skip':
+                    description = annotation.get('description')
+                    if type(description) is str and description:
+                        return ' '.join(description.split())[:200]
+            for result in test.get('results') or []:
+                if type(result) is not dict:
+                    continue
+                error = result.get('error')
+                if type(error) is str and error:
+                    return ' '.join(error.split())[:200]
+                if type(error) is dict:
+                    message = error.get('message')
+                    if type(message) is str and message:
+                        return ' '.join(message.split())[:200]
+    return ''
+
+
+def _read_page_loads(path: Path) -> tuple[PageLoad, ...]:
+    """读取页面加载采集 JSONL（spec 侧 pageTiming fixture 写入）。
+
+    文件缺失/空/行损坏均不报错（采集是增强信息，不得拖垮验收）。
+    """
+    loads: list[PageLoad] = []
+    if not path.is_file():
+        return tuple(loads)
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return tuple(loads)
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if type(entry) is not dict:
+            continue
+        try:
+            ms = int(entry.get('ms') or 0)
+        except (TypeError, ValueError):
+            ms = 0
+        loads.append(PageLoad(url=str(entry.get('url') or ''),
+                              wait_until=str(entry.get('wait_until') or 'load'),
+                              ms=ms, at=str(entry.get('at') or '')))
+    return tuple(loads)
+
+
+def _collect_artifacts(output_dir: Path, cap: int = 20) -> tuple[str, ...]:
+    """收集 Playwright 产物（trace/截图/视频/错误上下文），相对报告目录。"""
+    if not output_dir.is_dir():
+        return ()
+    out: list[str] = []
+    for path in sorted(output_dir.rglob('*')):
+        if path.is_file():
+            out.append(str(path.relative_to(output_dir.parent.parent)))
+        if len(out) >= cap:
+            break
+    return tuple(out)
+
+
+def _read_point_result(ctx: RunContext, point: PointSpec) -> dict[str, Any]:
+    """读取浏览器点运行期产出 JSONL（pointResult fixture 写入；仅通过用例
+    有 produced 值——fixture 侧已按状态过滤）。"""
+    path = ctx.report_dir / f'point-result-{point.id}.jsonl'
+    if not path.is_file():
+        return {}
+    produced: dict[str, Any] = {}
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if type(entry) is not dict or entry.get('status') != 'passed':
+            continue
+        for key, value in (entry.get('produced') or {}).items():
+            produced[str(key)] = value
+    return produced

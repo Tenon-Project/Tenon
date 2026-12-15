@@ -228,7 +228,22 @@ class BasePlugin(ABC):
             event_name,
             self.plugin_id,
             invoke_subscriber,
+            timeout_seconds=self._manifest_event_timeout_seconds(),
         )
+
+    def _manifest_event_timeout_seconds(self) -> int | None:
+        """读取插件 manifest 声明的事件处理执行预算。
+
+        事件处理器可能同步等待跨节点长任务（如 Runner 准备环境），默认
+        30 秒超时会中断仍在进行的准备。声明了
+        ``runtime.execution_timeout_seconds`` 的插件按该预算执行。
+        """
+        manifest = self._get_plugin_manifest()
+        if not manifest:
+            return None
+        from src.apps.plugin.core.loader import manifest_execution_timeout_seconds
+
+        return manifest_execution_timeout_seconds(manifest)
 
     def _get_allowed_events(self) -> tuple[str, ...]:
         """从 manifest 获取允许订阅的事件名列表。
@@ -295,6 +310,7 @@ class BasePlugin(ABC):
         handler=None,
         needs_signature: bool = False,
         direction: str = 'node_to_panel',
+        timeout_seconds: int = 30,
     ):
         """注册当前插件拥有的节点 action 契约。"""
         BasePlugin._require_permission(self, 'node.action.critical' if needs_signature else 'node.action')
@@ -304,6 +320,7 @@ class BasePlugin(ABC):
             handler,
             needs_signature,
             direction,
+            timeout_seconds,
         )
 
     def unregister_node_action(self, action_name: str):

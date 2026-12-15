@@ -65,6 +65,20 @@ def test_extract_assets_rejects_traversal_without_replacing_existing_assets(tmp_
     assert not (tmp_path / "escaped").exists()
 
 
+def test_archive_download_deadline_removes_partial_file(tmp_path, monkeypatch) -> None:
+    from io import BytesIO
+    from src.apps.plugin.core.sftp_gateway import provisioning
+
+    retry_deadline = provisioning._ARCHIVE_DEADLINE_SECONDS
+    clock = iter((0, 1, retry_deadline + 1))
+    monkeypatch.setattr(provisioning, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(provisioning.urllib.request, "urlopen", lambda *_args, **_kwargs: BytesIO(b"partial"))
+    monkeypatch.setattr(provisioning.tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(provisioning.SftpGoUnavailable, match="下载超时"):
+        provisioning._download_archive("2.7.6", "linux_x86_64")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_build_config_points_to_installed_runtime_assets(tmp_path) -> None:
     settings = {
         "DATA_DIR": str(tmp_path / "sftpgo"),

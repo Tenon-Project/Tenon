@@ -91,7 +91,9 @@ services:
       # 容器内探针固定访问 127.0.0.1，外部访问域名由 ALLOWED_HOSTS 追加。
       # 回环地址与编排服务名必须始终保留，否则运维把 ALLOWED_HOSTS
       # 换成主机 IP 后探针会被 Django 以 400 拒绝，django_app 永不就绪。
-      ALLOWED_HOSTS: 127.0.0.1,localhost,${ALLOWED_HOSTS:?ALLOWED_HOSTS is required},django_app,nginx,worker,scheduler
+      # django_app 带下划线，Django 在比对 ALLOWED_HOSTS 之前就判其非法，
+      # 容器互调统一使用下方声明的网络别名 panel-internal。
+      ALLOWED_HOSTS: 127.0.0.1,localhost,${ALLOWED_HOSTS:?ALLOWED_HOSTS is required},panel-internal,nginx,worker,scheduler
       DATABASE_URL: 'postgres://Tenon:${POSTGRES_PASSWORD}@postgres:5432/sm_sys_data'
       REDIS_URL: 'redis://redis:6379'
       # 不启动 TDengine 时序库；节点遥测写入会失败但不影响 Panel 主体功能，
@@ -150,7 +152,9 @@ services:
       retries: 20
       start_period: 90s
     networks:
-      - backend
+      backend:
+        aliases:
+          - panel-internal
 
   # 单板内存不足以在机上执行 vite build（峰值 1.5~3GB），前端产物先在构建机
   # 生成，再以只读目录挂载给 nginx。STATIC_DIRECTORY 指向 dist 内容。
@@ -210,7 +214,7 @@ services:
       GATEWAY_WS_ADDR: ':8090'
       GATEWAY_INTERNAL_GRPC_ADDR: ':9443'
       GATEWAY_INTERNAL_ADVERTISE_ADDR: ${GATEWAY_INTERNAL_ADVERTISE_ADDR:-node_gateway:9443}
-      TENON_PANEL_INTERNAL_URL: http://django_app:8000
+      TENON_PANEL_INTERNAL_URL: http://panel-internal:8000
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}
       REDIS_URL: 'redis://redis:6379'
       TDENGINE_URL: ${TDENGINE_URL:-}

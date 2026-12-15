@@ -19,6 +19,7 @@ from src.apps.core.guard.contracts import (
     ScopeRef,
 )
 from src.apps.core.guard.models import GuardRequest
+from src.apps.core.guard.presentation import render_headline_for_kind
 from src.apps.core.guard.registry import GuardRegistry, default_guard_registry
 from src.apps.core.guard.services import grants
 from src.apps.core.guard.services.events import publish_guard_event
@@ -73,6 +74,12 @@ def _publish_requested(request: GuardRequest, kind, scope: ScopeRef | None, risk
         summary=request.summary,
         link=f"/guard?request={request.id}",
         stage_index=0,
+        headline=render_headline_for_kind(
+            kind.id,
+            request.payload,
+            risk,
+            fallback_summary=request.summary,
+        ),
     )
 
 
@@ -109,6 +116,12 @@ def _mark_errored(
         recipients=(),
         summary=request.summary,
         link=f"/guard?request={request.id}",
+        headline=render_headline_for_kind(
+            kind.id,
+            request.payload,
+            risk,
+            fallback_summary=request.summary,
+        ),
     )
     return {"request_id": str(request.id), "status": request.status, "reason": reason}
 
@@ -219,6 +232,13 @@ def complete_assessing_request(
                     recipients=(request.requester_user_id,) if request.requester_user_id else (),
                     summary=request.summary,
                     link=f"/guard?request={request.id}",
+                    headline=render_headline_for_kind(
+                        kind.id,
+                        request.payload,
+                        final_risk,
+                        fallback_summary=request.summary,
+                        registry=registry,
+                    ),
                 )
                 return {"request_id": request_id, "status": request.status, "grant": True}
 

@@ -965,6 +965,7 @@ class NodeImportMergeDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class NodeImportNodeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    node_uuid = serializers.UUIDField(help_text="导入成功节点 UUID")
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="导入成功节点名称")
     node_token = serializers.CharField(required=False, allow_blank=True, help_text="导入成功节点注册令牌")
 

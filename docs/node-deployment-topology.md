@@ -25,10 +25,13 @@
 ```yaml
 services:
   node_agent:
+    pid: host # 开启按进程 GPU 归因（NVML PID 映射到容器内进程）
     volumes:
       - /var/lib/tenon/node-data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock
 ```
+
+> **按进程 GPU 采样说明**：当容器化节点需要采集训练任务的按进程显存/算力遥测时，须为节点容器配置 `pid: host`（或 `docker run --pid=host`），否则节点进程无法在独立 PID 命名空间内关联兄弟容器进程，会在节点日志中触发 `--pid=host` 告警并丢弃无法识别的 PID 采样。
 
 节点的 `config.toml` 里声明反向映射：
 

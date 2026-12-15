@@ -212,6 +212,16 @@ class KeyValues:
     """键值对区块。"""
 
     items: tuple[tuple[str, str], ...]
+    redacted_keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DangerSpan:
+    """代码块中的危险片段标注。"""
+
+    start: int
+    end: int
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +230,7 @@ class CodeBlock:
 
     code: str
     language: str = ""
+    danger_spans: tuple[DangerSpan, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +273,108 @@ class Link:
     url: str
 
 
+@dataclass(frozen=True, slots=True)
+class Headline:
+    """预览卡片顶部标题摘要。"""
+
+    action: str
+    object_kind: str
+    count: int | None = None
+    object_label: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TargetRef:
+    """单个目标引用。"""
+
+    id: str
+    label: str
+    status: str = "unknown"
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class TargetsBlock:
+    """目标资源清单区块。"""
+
+    kind: str
+    items: tuple[TargetRef, ...] = ()
+    total: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FileRef:
+    """待分发或操作的文件引用。"""
+
+    name: str
+    size: int = 0
+    dest_path: str = ""
+    overwrite: bool = False
+    sha256_short: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FilesBlock:
+    """文件列表区块。"""
+
+    items: tuple[FileRef, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ImpactFactor:
+    """单条影响因素。"""
+
+    label_key: str
+    risk: Risk
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ImpactBlock:
+    """影响评估区块。"""
+
+    reversible: bool = False
+    undo_window_s: int | None = None
+    factors: tuple[ImpactFactor, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ToolArgItem:
+    """工具调用的单个参数项。"""
+
+    key: str
+    value: str
+    redacted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolArgsBlock:
+    """Agent 工具参数区块。"""
+
+    tool_name: str
+    tool_title: str = ""
+    args: tuple[ToolArgItem, ...] = ()
+    rationale: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PlanStep:
+    """执行计划的单个步骤。"""
+
+    label: str
+    detail: str = ""
+    at: str | None = None
+    batch: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PlanBlock:
+    """分批或定时执行计划区块。"""
+
+    steps: tuple[PlanStep, ...] = ()
+    strategy: str = ""
+
+
 PreviewBlock = (
     Summary
     | KeyValues
@@ -271,6 +384,11 @@ PreviewBlock = (
     | DryRunResult
     | RiskNote
     | Link
+    | TargetsBlock
+    | FilesBlock
+    | ImpactBlock
+    | ToolArgsBlock
+    | PlanBlock
 )
 
 
@@ -279,6 +397,8 @@ class PreviewBundle:
     """确认卡片、审批详情、邮件与 IM 共用的预览数据。"""
 
     blocks: tuple[PreviewBlock, ...] = ()
+    version: int = 2
+    headline: Headline | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +417,10 @@ class PreflightResult:
     preview: PreviewBundle | None
     receipt: "GuardReceipt | None" = None
     step_up_required: bool = False
+    kind_id: str = ""
+    confirm_phrase: str | None = None
+    grantable: Mapping[str, object] | None = None
+    plugin_card_ui: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +457,8 @@ class GuardKindSpec:
     agent_risk_bump: bool = False
     handlers: object | None = None
     labels: Mapping[str, str] = field(default_factory=dict)
+    ui_component: str = ""
+    plugin_dir: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -568,6 +694,7 @@ class GuardEventPayload:
     recipients_hint: tuple[int, ...]
     summary: str
     link: str
+    headline: str = ""
 
 
 @runtime_checkable

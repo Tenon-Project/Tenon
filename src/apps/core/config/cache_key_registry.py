@@ -30,6 +30,8 @@ from src.util.cache_keys import (
     CACHE_PREFIX_SFTP_CREDENTIAL,
     CACHE_PREFIX_SFTP_PREFIX_INDEX,
     CACHE_PREFIX_SFTPGO_STATUS,
+    CACHE_PREFIX_SCHEDULER_JOB_SNAPSHOT,
+    CACHE_TTL_SCHEDULER_JOB_SNAPSHOT,
     CACHE_TTL_SFTP_CREDENTIAL,
     CACHE_TTL_SFTP_AUTH_RATE,
     CACHE_TTL_SFTPGO_STATUS,
@@ -144,6 +146,7 @@ from src.util.cache_keys import (
     CACHE_CHANNEL_PKI_CRL_NOTIFY,
     CACHE_KEY_PKI_ACTIVE_CA_PEM,
     CACHE_STREAM_GATEWAY_EVENTS,
+    CACHE_STREAM_GATEWAY_FAILED,
     CACHE_STREAM_TELEMETRY_FALLBACK,
     CACHE_PREFIX_WS_BROWSER_TICKET,
     CACHE_TTL_WS_BROWSER_TICKET,
@@ -205,7 +208,7 @@ CACHE_KEY_SPECS = [
         "worker-runtime",
         CACHE_TTL_WORKER_QUEUE,
         "recoverable",
-        "scheduler_requeue",
+        "requeue_expired_worker_claims",
     ),
     # JWT 撤销黑名单：同一前缀承载两种寿命——access token 为 2 小时，
     # refresh token 为 7 天（refresh 轮换时撤销旧 refresh）。按最长寿命登记，
@@ -348,6 +351,7 @@ CACHE_KEY_SPECS = [
     (CACHE_PREFIX_SFTP_PREFIX_INDEX, "plugin.core.sftp_gateway", CACHE_TTL_SFTP_CREDENTIAL, "acceptable", "reissue_credential"),
     (CACHE_PREFIX_SFTP_AUTH_RATE, "plugin.core.sftp_gateway", CACHE_TTL_SFTP_AUTH_RATE, "acceptable", "recompute_on_miss"),
     (CACHE_PREFIX_SFTPGO_STATUS, "plugin.core.sftp_gateway", CACHE_TTL_SFTPGO_STATUS, "acceptable", "recompute_on_miss"),
+    (CACHE_PREFIX_SCHEDULER_JOB_SNAPSHOT, "scheduler", CACHE_TTL_SCHEDULER_JOB_SNAPSHOT, "acceptable", "recompute_on_miss"),
     # 数据集 Git Smart HTTP 推送：Token/Grant/Active 丢失等价于重新签发；
     # Receipt 丢失需重新推送；Progress 只影响展示；Lock 过期后可重试。
     (CACHE_PREFIX_GIT_PUSH_TOKEN, "plugin.core.git_push_gateway", CACHE_TTL_GIT_PUSH_GRANT, "acceptable", "reissue_token"),
@@ -442,6 +446,13 @@ CACHE_KEY_SPECS = [
         86400,
         "recoverable",
         "reload_from_db_on_sync",
+    ),
+    (
+        CACHE_STREAM_GATEWAY_FAILED,
+        "node_gateway",
+        86400,
+        "recoverable",
+        "node_resync_state_and_reconcile",
     ),
     (
         CACHE_STREAM_GATEWAY_EVENTS,

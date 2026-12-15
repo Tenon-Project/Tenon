@@ -3413,7 +3413,9 @@ class PluginRouteTests(BaseTestCase):
         self.assertIn('value', resp.json()['data'])
 
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/escape')
-        self.assertEqual(resp.status_code, 500)
+        # 沙箱危险属性拦截属授权拒绝，统一映射 403——500 会把权限拒绝
+        # 伪装成内部错误（与流订阅拒绝映射同一口径）
+        self.assertEqual(resp.status_code, 403)
         data = resp.json()
         self.assertEqual(data['status'], 0)
         self.assertEqual(data['data']['error']['error_type'], 'PluginExecutionError')
@@ -5372,7 +5374,7 @@ class PluginManagerTests(BaseTestCase):
         with self.assertRaises(PermissionNotApprovedError):
             self.manager._assert_permissions_approved('risky-plugin', manifest)
 
-    def test_sync_manifest_to_db_drops_stale_approved_permissions(self):
+    def test_sync_manifest_preserves_approval_history_without_granting_undeclared_permissions(self):
         plugin = self.create_plugin(
             name='approval-cleanup',
             permissions=['network.access'],
@@ -5387,6 +5389,21 @@ class PluginManagerTests(BaseTestCase):
 
         self.manager._sync_manifest_to_db(manifest, plugin.name)
 
+        plugin.refresh_from_db()
+        self.assertEqual(plugin.approved_permissions, ['network.access', 'command.execute'])
+        effective = self.manager._get_effective_permissions(plugin.name, manifest)
+        self.assertNotIn('network.access', effective)
+        self.assertNotIn('command.execute', effective)
+        restored = dict(manifest, permissions=perm_decls('network.access'))
+        self.manager._sync_manifest_to_db(restored, plugin.name)
+        self.assertIn('network.access', self.manager._get_effective_permissions(plugin.name, restored))
+        merged = self.manager._prepare_upgrade_approved_permissions(plugin.name, restored)
+        self.manager._sync_manifest_to_db(restored, plugin.name, approved_permissions_override=merged)
+        plugin.refresh_from_db()
+        self.assertEqual(plugin.approved_permissions, ['network.access', 'command.execute'])
+        with self.assertRaises(ValueError):
+            self.manager._prepare_upgrade_approved_permissions(plugin.name, restored, ['undeclared.new'])
+        self.manager._sync_manifest_to_db(restored, plugin.name, approved_permissions_override=[])
         plugin.refresh_from_db()
         self.assertEqual(plugin.approved_permissions, [])
 
@@ -5415,7 +5432,7 @@ class PluginManagerTests(BaseTestCase):
         plugin.refresh_from_db()
         self.assertEqual(
             plugin.approved_permissions,
-            ['database.read', 'data:Project:get'],
+            ['database.read', 'data:Project:get', 'command.execute'],
         )
         self.assertEqual(plugin.manifest['database_models'][0]['name'], 'Project')
 
@@ -5945,6 +5962,37 @@ class EventBusTests(BaseTestCase):
     def test_publish_no_subscribers(self):
         asyncio.run(self.bus.publish('nonexistent.event', 'data'))
 
+    def test_publish_honors_subscriber_timeout_beyond_default(self) -> None:
+        """显式声明事件超时的订阅者，不得被默认 30s 预算提前中断。"""
+        import time as time_module
+
+        def slow_handler(event) -> None:
+            time_module.sleep(0.12)
+
+        self.bus.subscribe('test.event', 'plugin-slow', slow_handler, timeout_seconds=2.0)
+        with patch('src.apps.plugin.core.event_bus._EVENT_HANDLER_TIMEOUT_SECONDS', 0.05):
+            asyncio.run(self.bus.publish('test.event', 'ok', raise_on_error=True))
+
+    def test_publish_rejects_timeout_above_execution_budget(self) -> None:
+        with self.assertRaises(ValueError):
+            self.bus.subscribe('test.event', 'plugin1', lambda _event: None, timeout_seconds=3601)
+        with self.assertRaises(ValueError):
+            self.bus.subscribe('test.event', 'plugin1', lambda _event: None, timeout_seconds=0)
+
+    def test_publish_still_times_out_default_subscriber(self) -> None:
+        """未声明预算的订阅者仍受默认短超时保护。"""
+        from src.apps.plugin.core.event_bus import EventDeliveryError
+        import time as time_module
+
+        def slow_handler(_event) -> None:
+            time_module.sleep(0.12)
+
+        self.bus.subscribe('test.event', 'plugin-default', slow_handler)
+        with patch('src.apps.plugin.core.event_bus._EVENT_HANDLER_TIMEOUT_SECONDS', 0.05):
+            with self.assertRaises(EventDeliveryError) as raised:
+                asyncio.run(self.bus.publish('test.event', 'data', raise_on_error=True))
+        self.assertEqual(raised.exception.failed_plugins, ('plugin-default',))
+
     def test_publish_handler_exception(self):
         def bad_handler(event):
             raise RuntimeError('boom')
@@ -6004,7 +6052,13 @@ class EventBusTests(BaseTestCase):
         self.assertIn('node.online', events)
 
     def test_publish_sync_no_loop(self) -> None:
-        """无线程事件循环时，同步发布必须完整等待异步发布协程。"""
+        """无线程事件循环时，同步发布必须完整等待异步发布协程。
+
+        publish_sync 对无订阅者事件有 no-op 快速路径（直接返回、不走
+        asyncio.run）：必须先注册订阅者，否则 publish 根本不会被调用，
+        断言验证的是一条从未真实执行的路径。
+        """
+        self.bus.subscribe('test.event', 'test-plugin', lambda _event: None)
         with patch.object(self.bus, 'publish', new_callable=AsyncMock) as mock_publish:
             self.bus.publish_sync('test.event', 'data')
 
@@ -8168,7 +8222,7 @@ class PluginLoaderTests(BaseTestCase):
             with patch.object(
                 router,
                 '_bound_plugin_consumer_asgi',
-                side_effect=lambda _plugin_id, consumer: consumer.as_asgi(),
+                side_effect=lambda _plugin_id, consumer, **_kwargs: consumer.as_asgi(),
             ):
                 router.register_route('late-plugin', 'chat/<str:session_id>', AcceptConsumer)
                 router.get_url_router()
@@ -8256,7 +8310,7 @@ class PluginLoaderTests(BaseTestCase):
             with patch.object(
                 router,
                 '_bound_plugin_consumer_asgi',
-                side_effect=lambda _plugin_id, consumer: consumer.as_asgi(),
+                side_effect=lambda _plugin_id, consumer, **_kwargs: consumer.as_asgi(),
             ):
                 router.register_route('secure-plugin', 'chat/<str:session_id>', AcceptConsumer)
                 router.get_url_router()
@@ -9217,6 +9271,16 @@ class BasePluginTests(BaseTestCase):
         with self.assertRaises(PermissionError):
             self.plugin.subscribe_event('test.event')
 
+    def test_subscribe_event_uses_manifest_execution_timeout(self):
+        """声明长任务执行预算的插件，事件处理器超时必须按该预算注册。"""
+        self.ctx.manifest = {
+            'events': {'subscribe': ['test.event']},
+            'runtime': {'execution_timeout_seconds': 3600},
+        }
+        self.plugin.subscribe_event('test.event', MagicMock())
+        subs = self.ctx.event_bus.get_subscribers('test.event')
+        self.assertEqual(subs[0]['timeout_seconds'], 3600.0)
+
     def test_overriding_require_permission_cannot_bypass_base_api(self):
         from src.apps.plugin.base import PluginContext
         from src.apps.plugin.core.event_bus import EventBus
@@ -9564,12 +9628,15 @@ class BasePluginTests(BaseTestCase):
             task_uuid = plugin.execute_command('12', 'echo ok', '/tmp', user_id=self.admin_user.id)
 
         self.assertEqual(task_uuid, 'task-uuid-001')
+        # guard_async=True：插件发起的命令执行走 guard 异步审批路径
+        # （高危操作门控），委托契约不含该参数时说明 guard 接线丢失
         create_task.assert_called_once_with(
             user=self.admin_user,
             group_id=12,
             shell='echo ok',
             base_path='/tmp',
             source='plugin:p1',
+            guard_async=True,
         )
         execute_group.assert_not_called()
 
@@ -9794,6 +9861,13 @@ class PluginServiceHostOpsTests(BaseTestCase):
             self.assertIs(get_context(), publisher_context)
 
     def test_plugin_capability_gateway_enters_host_boundary_before_internal_imports(self):
+        """能力网关 handler 必须在宿主边界执行（沙箱 execute_safe 包装下
+        仍能取到宿主侧能力表），而不是被困在插件导入沙箱里。
+
+        网关分发表是实例构造时冻结的显式 handler 表（_build_handlers），
+        持绑定方法引用——patch 实例属性对已建表无效，只能用真实契约
+        断言（真实宿主能力 realtime 可达、未知能力按表拒绝）。
+        """
         from src.apps.plugin.core.sandbox import PluginSandbox
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
@@ -9807,19 +9881,26 @@ class PluginServiceHostOpsTests(BaseTestCase):
         adapter = HostBoundaryPluginServiceAdapter()
         adapter.set_context(self.ctx)
 
-        with patch.object(
-            adapter._gateway,
-            '_capabilities_available',
-            return_value={'available': True},
-        ):
-            result = PluginSandbox().execute_safe(
-                'sdk-host-ops',
-                lambda: adapter._gateway.call('capabilities.available', 'runtime'),
-                permissions=[],
-                plugin_dir='/tmp/sdk-host-ops',
-            )
+        sandbox = PluginSandbox()
+        result = sandbox.execute_safe(
+            'sdk-host-ops',
+            lambda: adapter._gateway.call('capabilities.available', 'realtime'),
+            permissions=[],
+            plugin_dir='/tmp/sdk-host-ops',
+        )
+        self.assertEqual(result['available'], True)
+        self.assertEqual(result['name'], 'realtime')
+        self.assertEqual(result['host_version'], '1')
+        self.assertEqual(result['reason'], '')
 
-        self.assertEqual(result, {'available': True})
+        unknown = sandbox.execute_safe(
+            'sdk-host-ops',
+            lambda: adapter._gateway.call('capabilities.available', 'runtime'),
+            permissions=[],
+            plugin_dir='/tmp/sdk-host-ops',
+        )
+        self.assertEqual(unknown['available'], False)
+        self.assertEqual(unknown['reason'], 'host unsupported')
 
     def test_plugin_capability_handler_runs_outside_plugin_import_sandbox(self):
         from src.apps.plugin.core.sandbox import PluginSandbox
@@ -10934,7 +11015,8 @@ class PluginVenvManagerTests(BaseTestCase):
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
              patch.object(self.mgr, '_requirements_hash', return_value='abc123'), \
              patch.object(self.mgr, '_parse_requirements', return_value=['requests']), \
-             patch.object(self.mgr, '_read_metadata', return_value={}):
+             patch.object(self.mgr, '_read_metadata', return_value={}), \
+             patch.object(self.mgr, '_write_metadata'):
             ok, msg = self.mgr.install_requirements('/tmp/plugin')
             self.assertFalse(ok)
 
@@ -10946,10 +11028,28 @@ class PluginVenvManagerTests(BaseTestCase):
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
              patch.object(self.mgr, '_requirements_hash', return_value='abc123'), \
              patch.object(self.mgr, '_parse_requirements', return_value=['requests']), \
-             patch.object(self.mgr, '_read_metadata', return_value={}):
+             patch.object(self.mgr, '_read_metadata', return_value={}), \
+             patch.object(self.mgr, '_write_metadata'):
             ok, msg = self.mgr.install_requirements('/tmp/plugin')
             self.assertFalse(ok)
             self.assertIn('超时', msg)
+
+    @patch('src.apps.plugin.core.venv_manager.time.time', return_value=100)
+    @patch('subprocess.run')
+    @patch('os.path.isfile', return_value=True)
+    def test_install_requirements_respects_recent_failure_for_same_hash(self, mock_isfile, mock_run, mock_time):
+        with patch.object(self.mgr, 'has_venv', return_value=True), \
+             patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
+             patch.object(self.mgr, '_requirements_hash', return_value='same-hash'), \
+             patch.object(self.mgr, '_parse_requirements', return_value=['requests']), \
+             patch.object(self.mgr, '_requirements_satisfied_in_venv', return_value=False), \
+             patch.object(self.mgr, '_read_metadata', return_value={
+                 'install_retry': {'requirements_hash': 'same-hash', 'after': 120},
+             }):
+            ok, msg = self.mgr.install_requirements('/tmp/plugin')
+        self.assertFalse(ok)
+        self.assertIn('刚刚失败', msg)
+        mock_run.assert_not_called()
 
     @patch('subprocess.run')
     def test_install_package_success(self, mock_run):

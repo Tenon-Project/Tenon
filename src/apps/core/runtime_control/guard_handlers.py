@@ -1,6 +1,7 @@
 """Runtime Host 强制释放的 Guard 处理函数。"""
 from __future__ import annotations
 
+import uuid as _uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -8,11 +9,16 @@ from src.apps.core.guard.contracts import (
     ExecuteContext,
     ExecuteResult,
     GuardKindSpec,
+    Headline,
+    ImpactBlock,
+    ImpactFactor,
     InvalidationVerdict,
+    KeyValues,
     PreviewBundle,
     Risk,
     ScopeRef,
-    Summary,
+    TargetRef,
+    TargetsBlock,
     TerminalContext,
 )
 
@@ -35,10 +41,93 @@ class HostForceReleaseGuard:
         return ScopeRef(kind="system", id="runtime")
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示待释放的主机。"""
-        host_id = str(payload.get("host_id") or "")
+        """展示待强制释放的 Runtime Host、受影响租约信息与影响评估。"""
+        from src.apps.core.guard.preview_schema import sanitize_preview_bundle
+        from src.apps.core.runtime_control.models import (
+            RuntimeHost,
+            RuntimeLease,
+            RuntimeLeaseState,
+        )
+
+        host_id_raw = str(payload.get("host_id") or "").strip()
+        host_instance_id = str(payload.get("host_instance_id") or "")
         reason = str(payload.get("reason") or "")
-        return PreviewBundle(blocks=(Summary(text=f"强制释放 Runtime Host {host_id}：{reason}"),))
+        operation_id = str(payload.get("operation_id") or "")
+
+        host = None
+        leases: list[RuntimeLease] = []
+        lease_total = 0
+        if host_id_raw:
+            try:
+                host_uuid = _uuid.UUID(host_id_raw)
+                host = RuntimeHost.objects.filter(id=host_uuid).first()
+                leases_qs = (
+                    RuntimeLease.objects.filter(host_id=host_uuid)
+                    .exclude(state=RuntimeLeaseState.RELEASED)
+                    .order_by("fencing_epoch")
+                )
+                lease_total = leases_qs.count()
+                leases = list(leases_qs[:10])
+            except (TypeError, ValueError):
+                host = None
+
+        host_name = str(host.display_name or host_id_raw) if host is not None else host_id_raw
+        host_status = str(host.status or "unknown") if host is not None else "unknown"
+
+        kv_items: list[tuple[str, str]] = [
+            ("操作 ID", operation_id or "-"),
+            ("主机 ID", host_id_raw or "-"),
+            ("主机实例 ID", host_instance_id or "-"),
+            ("待释放租约数", str(lease_total)),
+            ("强制释放原因", reason or "-"),
+        ]
+        for idx, lease in enumerate(leases[:5], start=1):
+            kv_items.append(
+                (
+                    f"受影响租约 #{idx}",
+                    f"resource={lease.resource_id} state={lease.state} epoch={lease.fencing_epoch}",
+                )
+            )
+
+        bundle = PreviewBundle(
+            version=2,
+            headline=Headline(
+                action="force_release",
+                object_kind="host",
+                count=lease_total,
+                object_label=host_name or None,
+            ),
+            blocks=(
+                TargetsBlock(
+                    kind="host",
+                    items=(
+                        TargetRef(
+                            id=host_id_raw or "unknown",
+                            label=host_name or "unknown",
+                            status=host_status,
+                            note=f"实例 {host_instance_id or '-'}",
+                        ),
+                    ),
+                    total=1,
+                ),
+                KeyValues(items=tuple(kv_items)),
+                ImpactBlock(
+                    reversible=False,
+                    factors=(
+                        ImpactFactor(
+                            label_key="guard.impact.runtime_force_release",
+                            risk=risk,
+                            detail=(
+                                f"将强制隔离主机 {host_name or host_id_raw} 并释放 "
+                                f"{lease_total} 个未释放租约，未持久化工作区状态可能丢失"
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        sanitized = sanitize_preview_bundle(bundle)
+        return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
         """生成纯文本摘要。"""

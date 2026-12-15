@@ -27,6 +27,7 @@ __pycache__/
 /web_develop/pre_view/
 /src/plugins/.*/venv/*
 /work/
+/.acceptance/
 /.venv/
 /.pytest_cache/
 /.ruff_cache/
@@ -60,3 +61,4 @@ node_modules
 /src/plugins/*/*/venv/
 /src/plugins/*/*/logs/
 /plan/
+/src/plugins/logs/2026-12-09.log

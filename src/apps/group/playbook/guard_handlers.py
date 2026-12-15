@@ -1,6 +1,7 @@
 """Playbook 运行的 Guard 处理函数。"""
 from __future__ import annotations
 
+import uuid as _uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -9,11 +10,16 @@ from src.apps.core.guard.contracts import (
     ExecuteContext,
     ExecuteResult,
     GuardKindSpec,
+    Headline,
+    ImpactBlock,
+    ImpactFactor,
     InvalidationVerdict,
+    PlanBlock,
+    PlanStep,
     PreviewBundle,
     Risk,
     ScopeRef,
-    Summary,
+    TargetsBlock,
     TerminalContext,
 )
 
@@ -42,14 +48,137 @@ class PlaybookRunGuard:
         return ScopeRef(kind="group", id=str(group_id))
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示待执行的渲染命令。"""
+        """展示 Playbook 步骤、目标节点、主脚本与影响说明。"""
+        from src.apps.core.guard.preview_schema import sanitize_preview_bundle
+        from src.apps.core.guard.shell.assessor import find_danger_spans
+        from src.apps.group.manager.services.group_resolver import (
+            resolve_group_preview_targets,
+        )
+        from src.apps.group.playbook.models import PlaybookRun, PlaybookStep
+
+        raw_gid = payload.get("target_group_id")
+        try:
+            gid = None if isinstance(raw_gid, bool) or raw_gid is None else int(raw_gid)
+        except (TypeError, ValueError):
+            gid = None
+        if gid is not None and gid <= 0:
+            gid = None
+
+        group_name, targets, node_total = resolve_group_preview_targets(
+            payload.get("target_group_id"),
+            payload.get("node_uuids"),
+            limit=50,
+        )
+        run_uuid_raw = str(payload.get("run_uuid") or "").strip()
+        step_uuid_raw = str(payload.get("step_uuid") or "").strip()
+        step_order = payload.get("step_order")
+        operation = str(payload.get("operation") or "")
         shell = str(payload.get("shell") or "")
-        return PreviewBundle(
-            blocks=(
-                Summary(text=f"Playbook 步骤 {payload.get('step_order')}"),
-                CodeBlock(code=shell, language="shell"),
+
+        playbook_name = ""
+        plan_steps: list[PlanStep] = []
+        run = None
+        if run_uuid_raw and gid is not None:
+            try:
+                run = (
+                    PlaybookRun.objects.select_related("playbook")
+                    .filter(uuid=_uuid.UUID(run_uuid_raw), target_group_id=gid)
+                    .first()
+                )
+            except (TypeError, ValueError):
+                run = None
+
+        if run is not None and run.playbook is not None:
+            playbook_name = str(run.playbook.name or "")
+            steps = list(
+                PlaybookStep.objects.select_related("template")
+                .filter(playbook=run.playbook)
+                .order_by("order")[:50]
+            )
+            for step in steps:
+                is_current = (
+                    (step_uuid_raw and str(step.uuid) == step_uuid_raw)
+                    or (step_order is not None and int(step.order) == int(step_order))
+                )
+                step_label = f"步骤 {step.order}" + (
+                    f"：{step.name}" if step.name else ""
+                )
+                template_name = step.template.name if step.template_id else ""
+                detail_parts = []
+                if template_name:
+                    detail_parts.append(f"模板：{template_name}")
+                detail_parts.append(f"失败策略：{step.on_failure}")
+                if is_current:
+                    detail_parts.append(f"当前待审批（{operation or 'execute'}）")
+                plan_steps.append(
+                    PlanStep(
+                        label=step_label,
+                        detail=" · ".join(detail_parts),
+                        batch=int(step.order),
+                    )
+                )
+
+        if not plan_steps:
+            order_label = f"步骤 {step_order}" if step_order is not None else "当前步骤"
+            plan_steps.append(
+                PlanStep(
+                    label=order_label,
+                    detail=f"操作：{operation or 'execute'}",
+                    batch=int(step_order) if isinstance(step_order, int) else None,
+                )
+            )
+
+        spans = find_danger_spans(shell)
+        factors: list[ImpactFactor] = []
+        if spans:
+            categories = "、".join(dict.fromkeys(span.reason for span in spans))
+            factors.append(
+                ImpactFactor(
+                    label_key="guard.impact.danger_shell_pattern",
+                    risk=risk,
+                    detail=f"命中高危命令规则：{categories}",
+                )
+            )
+        factors.append(
+            ImpactFactor(
+                label_key="guard.impact.playbook_execution",
+                risk=risk,
+                detail=(
+                    f"将在 {node_total} 台受管节点执行 Playbook"
+                    + (f"「{playbook_name}」" if playbook_name else "")
+                    + f"（步骤 {step_order if step_order is not None else '-'}）"
+                ),
             )
         )
+        if node_total > 1:
+            factors.append(
+                ImpactFactor(
+                    label_key="guard.impact.batch_targets",
+                    risk=Risk.MEDIUM if risk < Risk.MEDIUM else risk,
+                    detail=f"将作用于 {node_total} 台受管节点",
+                )
+            )
+
+        blocks: list[object] = [
+            TargetsBlock(kind="node", items=targets, total=node_total),
+            PlanBlock(strategy="sequential", steps=tuple(plan_steps)),
+        ]
+        if shell.strip():
+            blocks.append(CodeBlock(code=shell, language="shell", danger_spans=spans))
+        blocks.append(ImpactBlock(reversible=False, factors=tuple(factors)))
+
+        bundle = PreviewBundle(
+            version=2,
+            headline=Headline(
+                action="run_playbook",
+                object_kind="playbook",
+                count=node_total,
+                object_label=playbook_name or group_name or operation or None,
+            ),
+            blocks=tuple(blocks),  # type: ignore[arg-type]
+        )
+        sanitized = sanitize_preview_bundle(bundle)
+        return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
         """生成纯文本摘要。"""

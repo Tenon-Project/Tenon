@@ -253,7 +253,12 @@ def test_wait_panel_ready_probes_healthz_directly(
 
 def test_wait_panel_ready_timeout_raises(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """探针持续失败：超时抛 StackError 并附最后一次错误。"""
+    """探针持续失败：超时抛 StackError 并附最后一次错误。
+
+    就绪上限经参数层（默认 900s）——monkeypatch 常量已失效（真实回归：
+    全量单测被本条测试真实睡满 900s 拖到 915s）。假时钟 + 参数化 1s
+    超时锁死快路径。
+    """
     import types
     import urllib.request
     from src.acceptance import stack
@@ -263,11 +268,25 @@ def test_wait_panel_ready_timeout_raises(
         raise OSError('connection refused')
 
     monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
-    monkeypatch.setattr(stack, '_PANEL_READY_TIMEOUT', 0.01)
+    params = resolve_all(cli_params={'run_name': 'tst1',
+                                     'panel_ready_timeout_sec': '1'},
+                          env={})
+
+    class _Clock:
+        def __init__(self) -> None:
+            self.now = 1000.0
+
+        def monotonic(self) -> float:
+            self.now += 0.5
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(stack.time, 'monotonic', clock.monotonic)
     monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
-    with pytest.raises(StackError, match='connection refused'):
+    with pytest.raises(StackError,
+                       match='面板在 1s 内未就绪.*connection refused'):
         stack._wait_panel_ready(types.SimpleNamespace(log=lambda _m: None),
-                                _params(), {'port_nginx': 28080})
+                                params, {'port_nginx': 28080})
 
 
 def _write_ready_compose(tmp_path: Path) -> None:
@@ -423,8 +442,11 @@ def test_wait_panel_ready_reports_progress(
     from src.acceptance.stack import StackError
 
     _write_ready_compose(tmp_path)
+    # 就绪上限现为参数（默认 900s）：本用例经 cli 参数压到 50s 驱动假时钟
     params = resolve_all(cli_params={'run_name': 'tst1',
-                                     'work_dir': str(tmp_path)}, env={})
+                                     'work_dir': str(tmp_path),
+                                     'panel_ready_timeout_sec': 50},
+                         env={})
 
     class _Clock:
         def __init__(self) -> None:
@@ -437,7 +459,6 @@ def test_wait_panel_ready_reports_progress(
     clock = _Clock()
     monkeypatch.setattr(stack.time, 'monotonic', clock.monotonic)
     monkeypatch.setattr(stack, '_PANEL_POLL_INTERVAL', 0)
-    monkeypatch.setattr(stack, '_PANEL_READY_TIMEOUT', 50.0)
 
     batch_inspects = {'n': 0}
 
@@ -687,6 +708,46 @@ def test_start_stack_adopts_orphan_stack(
     assert receipt['ports']['port_s3'] == 29101
     assert receipt['ports']['port_s3_console'] == 29102
     assert resolved.values['port_nginx'] == 28101
+
+
+def test_start_stack_reuse_waits_panel_ready(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """复用运行中栈也必须走就绪等待：上一轮在启动期被中断（kill/超时）时
+    容器存活而面板仍在迁移链，直接探测安装以裸 connection reset 失败；
+    面板已就绪时首轮探测即过，无额外成本。"""
+    import shutil
+    from src.acceptance import stack
+    from src.acceptance.evidence import RunContext
+    from src.acceptance.profiles import build_default_registry
+
+    params = _params_with(run_name='tst4')
+    work_dir = Path(str(params.get('work_dir', 'work')))
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
+    (work_dir / 'compose.yml').write_text('services: {}\n', encoding='utf-8')
+    stack._write_receipt(work_dir, {
+        'run_name': 'tst4', 'created_at': '2026-12-15 00:00:00+0800',
+        'project': 'ac_tst4',
+        'compose_file': str(work_dir / 'compose.yml'),
+        'containers': {'nginx': 'ac_tst4_nginx'},
+        'ports': {'port_nginx': 28201, 'port_s3': 29201,
+                  'port_s3_console': 29202},
+        'installed': False, 'plugins_enabled': [],
+    })
+    monkeypatch.setattr(stack, '_stack_running', lambda receipt: True)
+    waited: list[int] = []
+    monkeypatch.setattr(stack, '_wait_panel_ready',
+                        lambda ctx, p, ports: waited.append(1) or None)
+    ctx = RunContext(work_dir, work_dir / 'reports', params,
+                     build_default_registry())
+    resolved: Any = None
+    try:
+        resolved = stack.start_stack(ctx, params)
+    finally:
+        shutil.rmtree(work_dir)
+    assert waited == [1]  # 复用路径必须经过就绪等待
+    assert resolved.values['port_nginx'] == 28201
 
 
 def test_adopted_ports_requires_running_project(

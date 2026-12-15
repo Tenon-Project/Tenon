@@ -60,8 +60,8 @@ def has_approval(
 ) -> bool:
     """判断本次调用是否可以凭会话记忆免审批。
 
-    **系统级操作永不命中**：它要求审批 + 二次验证，不接受会话记忆。
-    这是刻意的边界——系统级操作影响面最大，豁免的风险高于便利收益。
+    **高危与系统级操作永不命中**：`DANGER` 与 `SYSTEM` 均不允许通过
+    会话记忆豁免。
 
     Parameters
     ----------
@@ -77,28 +77,49 @@ def has_approval(
     bool
         可以免审批返回 True。
     """
-    if spec.risk_level is RiskLevel.SYSTEM:
+    risk_value = (
+        spec.risk_level.value
+        if isinstance(spec.risk_level, RiskLevel)
+        else str(spec.risk_level)
+    )
+    if risk_value in {RiskLevel.DANGER.value, RiskLevel.SYSTEM.value}:
         return False
-    if not context.session_id or not context.user_id:
+    if not context.user_id:
         return False
+    from django.db.models import Q
+    from django.utils import timezone
     from src.apps.agent.guard_handlers import build_agent_tool_call_kind
+    from src.apps.core.guard.contracts import Risk
     from src.apps.core.guard.models import GuardGrant
     from src.apps.core.guard.services.grants import grant_fingerprint, models_q_expiry
-    from django.utils import timezone
+
+    required_risk = {
+        RiskLevel.READ.value: Risk.LOW,
+        RiskLevel.WRITE.value: Risk.MEDIUM,
+        RiskLevel.DANGER.value: Risk.HIGH,
+        RiskLevel.SYSTEM.value: Risk.CRITICAL,
+    }.get(risk_value, Risk.HIGH)
 
     kind = build_agent_tool_call_kind()
     fingerprint = grant_fingerprint(
         kind,
         {"tool_name": spec.name, "args_digest": _args_digest(args)},
     )
-    return GuardGrant.objects.filter(
-        kind_id=kind.id,
-        grantee_user_id=int(context.user_id),
-        lifetime="session",
-        session_ref=str(context.session_id),
-        revoked_at__isnull=True,
-        match_fingerprint=fingerprint,
-    ).filter(models_q_expiry(timezone.now())).exists()
+    scope_filter = Q(lifetime__in=("until", "forever"))
+    if context.session_id:
+        scope_filter |= Q(lifetime="session", session_ref=str(context.session_id))
+    return (
+        GuardGrant.objects.filter(
+            kind_id=kind.id,
+            grantee_user_id=int(context.user_id),
+            revoked_at__isnull=True,
+            match_fingerprint=fingerprint,
+            max_risk__gte=int(required_risk),
+        )
+        .filter(scope_filter)
+        .filter(models_q_expiry(timezone.now()))
+        .exists()
+    )
 
 
 def _sanitize_args(args: dict) -> dict:
@@ -212,6 +233,23 @@ def _record_call_id(approval_id: int, call_id: str) -> None:
     AgentApproval.objects.filter(pk=approval_id).update(metadata=metadata)
 
 
+def _guard_risk_for_tool(risk_level: object):
+    """把 Agent 工具风险等级映射到 Guard Risk。"""
+    from src.apps.core.guard.contracts import Risk
+
+    raw = risk_level.value if isinstance(risk_level, RiskLevel) else risk_level
+    value = str(raw or "").strip().lower()
+    if value == RiskLevel.SYSTEM.value:
+        return Risk.CRITICAL
+    if value == RiskLevel.DANGER.value:
+        return Risk.HIGH
+    if value == RiskLevel.WRITE.value:
+        return Risk.MEDIUM
+    if value == RiskLevel.READ.value:
+        return Risk.LOW
+    return Risk.HIGH
+
+
 def _submit_guard_approval(approval: AgentApproval, spec: ToolSpec, context: ToolContext):
     """把工具审批提交给 Guard 异步审批/确认。"""
     from src.apps.core.guard.contracts import (
@@ -235,6 +273,7 @@ def _submit_guard_approval(approval: AgentApproval, spec: ToolSpec, context: Too
                 "args_digest": str((approval.metadata or {}).get("args_digest") or ""),
             },
             scope=ScopeRef(kind="system", id="agent"),
+            declared_risk=_guard_risk_for_tool(spec.risk_level),
         ),
         GuardActor(
             kind=ActorKind.AGENT,
@@ -313,7 +352,27 @@ async def request_approval(
         approval.pk,
         guard_result.guard_id,
     )
+    raw_risk = spec.risk_level.value if isinstance(spec.risk_level, RiskLevel) else spec.risk_level
+    risk_value = str(raw_risk or "").strip().lower()
     if guard_result.outcome is Outcome.PASS:
+        if risk_value in {RiskLevel.DANGER.value, RiskLevel.SYSTEM.value}:
+            Log.error(
+                f"[Agent] 高危/系统级工具拒绝免确认自动放行 tool={spec.name} "
+                f"risk={risk_value} guard_id={guard_result.guard_id}"
+            )
+            await sync_to_async(repo.decide_approval, thread_sensitive=False)(
+                approver=approval.approver,
+                approval_id=approval.pk,
+                status=ApprovalStatus.REJECTED,
+                otp_verified=False,
+                reason="高危或系统级操作禁止自动放行",
+            )
+            return ApprovalOutcome(
+                approved=False,
+                approval_id=int(approval.pk),
+                status=ApprovalStatus.REJECTED,
+                reason="高危或系统级操作禁止自动放行",
+            )
         # 预授权 / 低风险直接放行：同步批准 AgentApproval 并让调用方继续执行。
         approval = await sync_to_async(repo.decide_approval, thread_sensitive=False)(
             approver=approval.approver,

@@ -1,18 +1,23 @@
 """配置漂移运行的 Guard 处理函数。"""
 from __future__ import annotations
 
+import uuid as _uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from src.apps.core.guard.contracts import (
+    Diff,
     ExecuteContext,
     ExecuteResult,
     GuardKindSpec,
+    Headline,
+    ImpactBlock,
+    ImpactFactor,
     InvalidationVerdict,
     PreviewBundle,
     Risk,
     ScopeRef,
-    Summary,
+    TargetsBlock,
     TerminalContext,
 )
 
@@ -38,17 +43,121 @@ class DriftRunGuard:
         return ScopeRef(kind="group", id=str(group_id))
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示待采集节点数。"""
-        return PreviewBundle(
-            blocks=(
-                Summary(
-                    text=(
-                        f"漂移检测 profile={payload.get('profile_uuid')}，"
-                        f"{len(payload.get('node_uuids') or ())} 个节点"
+        """展示待修复/检测的目标节点、配置漂移前后对比与影响。"""
+        from src.apps.core.guard.preview_schema import sanitize_preview_bundle
+        from src.apps.group.drift.models import DriftFinding, DriftProfile
+        from src.apps.group.manager.models import NodeGroupRule
+        from src.apps.group.manager.services.group_resolver import (
+            resolve_group_preview_targets,
+        )
+
+        group_id_raw = payload.get("group_id")
+        group_name, targets, node_total = resolve_group_preview_targets(
+            group_id_raw,
+            payload.get("node_uuids"),
+            limit=50,
+        )
+        try:
+            gid = int(group_id_raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            gid = 0
+
+        profile_uuid_raw = str(payload.get("profile_uuid") or "").strip()
+        if not group_name and profile_uuid_raw and gid > 0:
+            try:
+                profile = (
+                    DriftProfile.objects.select_related("group")
+                    .filter(uuid=_uuid.UUID(profile_uuid_raw), group_id=gid)
+                    .first()
+                )
+                if profile is not None and profile.group is not None:
+                    group_name = str(profile.group.name or "")
+            except (TypeError, ValueError):
+                pass
+
+        diff_blocks: list[Diff] = []
+        drift_count = 0
+        run_uuid_raw = str(payload.get("run_uuid") or "").strip()
+        if run_uuid_raw and gid > 0:
+            try:
+                run_uuid = _uuid.UUID(run_uuid_raw)
+                is_dynamic = NodeGroupRule.objects.filter(
+                    group_id=gid, kind="dynamic"
+                ).exists()
+                findings_qs = DriftFinding.objects.select_related("node", "probe").filter(
+                    run_id=run_uuid,
+                    run__profile__group_id=gid,
+                )
+                if is_dynamic:
+                    findings_qs = findings_qs.filter(
+                        node__group_resolutions__group_id=gid,
+                        node__group_resolutions__source="rule",
                     )
+                else:
+                    findings_qs = findings_qs.filter(
+                        node__group_memberships__group_id=gid
+                    )
+                raw_node_uuids = payload.get("node_uuids")
+                if isinstance(raw_node_uuids, (list, tuple, set, frozenset)) and raw_node_uuids:
+                    parsed_nodes: list[_uuid.UUID] = []
+                    for item in raw_node_uuids:
+                        try:
+                            parsed_nodes.append(_uuid.UUID(str(item)))
+                        except (TypeError, ValueError):
+                            continue
+                    if parsed_nodes:
+                        findings_qs = findings_qs.filter(node_id__in=parsed_nodes)
+                    else:
+                        findings_qs = findings_qs.none()
+                findings_qs = findings_qs.distinct()
+                drift_count = findings_qs.count()
+                for finding in findings_qs.order_by("-detected_at", "uuid")[:10]:
+                    prefix = f"[{finding.node.name} / {finding.probe.name}]"
+                    diff_blocks.append(
+                        Diff(
+                            before=f"{prefix}\n{finding.baseline_value}",
+                            after=f"{prefix}\n{finding.actual_value}",
+                        )
+                    )
+            except (TypeError, ValueError):
+                drift_count = 0
+
+        factors: list[ImpactFactor] = [
+            ImpactFactor(
+                label_key="guard.impact.drift_remediation",
+                risk=risk,
+                detail=(
+                    f"涉及 {node_total} 台受管节点的配置漂移检测与处理"
+                    + (f"（发现 {drift_count} 处偏差）" if drift_count else "")
                 ),
             )
+        ]
+        if node_total > 1:
+            factors.append(
+                ImpactFactor(
+                    label_key="guard.impact.batch_targets",
+                    risk=Risk.MEDIUM if risk < Risk.MEDIUM else risk,
+                    detail=f"将作用于 {node_total} 台受管节点",
+                )
+            )
+
+        blocks: list[object] = [
+            TargetsBlock(kind="node", items=targets, total=node_total),
+            *diff_blocks,
+            ImpactBlock(reversible=False, factors=tuple(factors)),
+        ]
+        bundle = PreviewBundle(
+            version=2,
+            headline=Headline(
+                action="remediate_drift",
+                object_kind="drift",
+                count=drift_count,
+                object_label=group_name or None,
+            ),
+            blocks=tuple(blocks),  # type: ignore[arg-type]
         )
+        sanitized = sanitize_preview_bundle(bundle)
+        return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
         """生成纯文本摘要。"""

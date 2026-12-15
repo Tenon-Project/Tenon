@@ -49,6 +49,10 @@ def worker_delayed_queue_key(queue: str) -> str:
     return f"{worker_queue_key(queue)}:delayed"
 
 
+def worker_claimed_queue_key(queue: str) -> str:
+    return f"{worker_queue_key(queue)}:claimed"
+
+
 def worker_result_key(task_id: str) -> str:
     """构造 Worker 任务结果缓存键。"""
     return _worker_key("result", _required_value(task_id, "task_id"))

@@ -189,6 +189,7 @@ class SchedulerRunner:
         assert self._scheduler is not None
         try:
             self._scheduler.start()
+            self._record_jobs()
             self._refresh_stop_event.clear()
             self._refresh_thread = threading.Thread(
                 target=self._refresh_lock_loop,
@@ -211,6 +212,12 @@ class SchedulerRunner:
                 Log.warning("Scheduler: lock refresh failed, another instance may have taken over")
                 self.stop()
                 return
+            self._record_jobs()
+
+    def _record_jobs(self) -> None:
+        scheduler = self._scheduler
+        if scheduler is not None:
+            self._lock.record_jobs({job.id: str(job.trigger) for job in scheduler.get_jobs()})
 
     def run_forever(self) -> None:
         """启动调度器并阻塞运行。"""

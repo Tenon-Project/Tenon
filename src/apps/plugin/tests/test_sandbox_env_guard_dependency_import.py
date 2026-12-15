@@ -1,8 +1,4 @@
-"""沙箱环境变量守卫对第三方依赖 import 期副作用的豁免（E38 回归）。
-
-E38：插件注册 worker handler 期间首次 import numpy，numpy 模块体在导入时
-写 ``OPENBLAS_MAIN_FREE`` 环境变量，撞 env 守卫的 PermissionError，导致
-training-core 整段注册中断、12 个 handler 静默丢失（调度/治理/HPO 全失效）。
+"""沙箱环境变量守卫对第三方依赖导入期副作用的隔离。
 
 守卫契约：插件自身代码（``plugins.*`` 模块帧）修改环境变量必须被拒绝；
 处于已授权第三方依赖的模块导入执行栈时的写入/删除归属于依赖的导入执行，
@@ -16,7 +12,7 @@ import types
 from src.apps.plugin.core import sandbox as sbx
 
 _PLUGIN_ID = 'env-guard-dep-test'
-_ENV_KEY = 'SM_E38_TEST_ENV_KEY'
+_ENV_KEY = 'SM_SANDBOX_TEST_ENV_KEY'
 
 
 def _dependency_module() -> types.ModuleType:

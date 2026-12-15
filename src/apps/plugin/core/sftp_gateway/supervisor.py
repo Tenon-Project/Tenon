@@ -251,6 +251,7 @@ class SftpGoSupervisor:
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._port_ready = False
+        self._terminal_status: SftpGoRuntimeStatus | None = None
         self._lock = SchedulerLock(_SUPERVISOR_LOCK_NAME, ttl=_LOCK_TTL_SECONDS)
         self._run_forever = run_forever
 
@@ -264,6 +265,7 @@ class SftpGoSupervisor:
         if self._thread is not None and self._thread.is_alive():
             return False
         self._stop.clear()
+        self._terminal_status = None
         self._thread = threading.Thread(target=self._run, name="sftpgo-supervisor", daemon=True)
         self._thread.start()
         return True
@@ -276,25 +278,64 @@ class SftpGoSupervisor:
             thread.join(timeout=timeout)
         self._terminate_process()
 
+    _MAX_CONSECUTIVE_DOWNLOAD_FAILURES = 3
+    _DOWNLOAD_FAILURE_REASONS = frozenset({
+        "download_timeout", "download_failed", "checksum_mismatch",
+    })
+
     def _run(self) -> None:
         """监管主循环：抢锁 → 准备二进制 → 启动 → 监控 → 丢锁停止。"""
         backoff = 1.0
+        consecutive_download_failures = 0
         while not self._stop.is_set():
             if not self._lock.acquire():
-                _write_runtime_status(self._status("stopped", reason="lock_held"))
                 self._stop.wait(_RECONCILE_INTERVAL)
                 continue
+            latched_terminal: SftpGoRuntimeStatus | None = None
             try:
                 self._run_with_lock()
+                consecutive_download_failures = 0
             except SftpGoUnavailable as exc:
-                _write_runtime_status(self._status("unavailable", reason=exc.reason))
-                Log.warning(f"[sftpgo] 运行时不可用: {exc.reason}")
+                terminal = self._status("unavailable", reason=exc.reason)
+                if not self._stop.is_set() and (
+                    self._lock.refresh() or exc.reason in self._DOWNLOAD_FAILURE_REASONS
+                ):
+                    _write_runtime_status(terminal)
+                Log.warning(f"[sftpgo] 运行时不可用: {exc}")
+                if exc.reason in self._DOWNLOAD_FAILURE_REASONS:
+                    consecutive_download_failures += 1
+                    if consecutive_download_failures >= self._MAX_CONSECUTIVE_DOWNLOAD_FAILURES:
+                        self._terminal_status = terminal
+                        latched_terminal = terminal
+                        Log.error(
+                            f"[sftpgo] 连续 {consecutive_download_failures} 次下载/准备失败"
+                            f"（reason={exc.reason}），停止自动重试并保持 unavailable 状态"
+                        )
+                else:
+                    consecutive_download_failures = 0
             except Exception as exc:
                 _write_runtime_status(self._status("unavailable", reason="supervisor_error"))
                 Log.error(f"[sftpgo] supervisor 异常: {type(exc).__name__}: {exc}")
             finally:
                 self._terminate_process()
-                self._lock.release()
+                if latched_terminal is None:
+                    self._lock.release()
+            if latched_terminal is not None:
+                try:
+                    if not self._run_forever:
+                        return
+                    # 保持不可用状态刷新，避免 Redis TTL 到期后回落为 starting。
+                    while not self._stop.is_set():
+                        self._stop.wait(_LOCK_REFRESH_INTERVAL)
+                        if self._stop.is_set():
+                            break
+                        if self._lock.refresh():
+                            _write_runtime_status(latched_terminal)
+                        else:
+                            return
+                finally:
+                    self._lock.release()
+                return
             if self._stop.is_set():
                 break
             self._stop.wait(backoff)
@@ -304,8 +345,23 @@ class SftpGoSupervisor:
 
     def _run_with_lock(self) -> None:
         """持锁阶段：准备二进制/配置，启动并监控进程直到丢锁或停止。"""
-        binary = resolve_binary(allow_download=True)
-        ensure_runtime_assets(binary)
+        last_refresh = time.monotonic()
+
+        def provision_heartbeat() -> None:
+            nonlocal last_refresh
+            if self._stop.is_set():
+                raise SftpGoUnavailable("stopped", "SFTPGo 已停止")
+            if time.monotonic() - last_refresh >= _LOCK_REFRESH_INTERVAL:
+                if not self._lock.refresh():
+                    raise SftpGoUnavailable("lock_held", "SFTPGo 监管锁已失效")
+                last_refresh = time.monotonic()
+                _write_runtime_status(self._status("starting", reason="preparing_assets"))
+
+        _write_runtime_status(self._status("starting", reason="preparing_assets"))
+        binary = resolve_binary(allow_download=True, heartbeat=provision_heartbeat)
+        ensure_runtime_assets(binary, heartbeat=provision_heartbeat)
+        if self._stop.is_set() or not self._lock.refresh():
+            return
         config_path = data_dir() / "sftpgo.json"
         _write_config(build_config(), config_path)
         backoff = 1.0
@@ -432,7 +488,7 @@ def start_sftpgo_supervisor_if_needed() -> SftpGoSupervisor | None:
     settings = sftpgo_settings()
     mode = str(settings.get("MODE") or "embedded")
     if not bool(settings.get("ENABLED")):
-        Log.info("[sftpgo] SFTPGO_ENABLED=0，跳过 supervisor")
+        Log.info("[sftpgo] SFTPGO_ENABLED=false，跳过 supervisor")
         return None
     if mode != "embedded":
         Log.info(f"[sftpgo] mode={mode}，跳过 embedded supervisor")
@@ -480,6 +536,8 @@ def status_snapshot() -> dict[str, object]:
     if mode == "disabled":
         return {"available": False, "mode": mode, "port": port, "reason": "disabled"}
     status = read_runtime_status()
+    if status is None and _SUPERVISOR is not None and _SUPERVISOR._terminal_status is not None:
+        status = _SUPERVISOR._terminal_status
     if status is None:
         return {"available": False, "mode": mode, "port": port, "reason": "starting"}
     return {

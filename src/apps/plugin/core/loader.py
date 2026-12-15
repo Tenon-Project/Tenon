@@ -1429,6 +1429,7 @@ class PluginLoader:
                     handler,
                     needs_sig,
                     direction,
+                    action_def.get('timeout_seconds', 30) if isinstance(action_def, dict) else 30,
                 )
 
         for comp_def in manifest.get('frontend', []):

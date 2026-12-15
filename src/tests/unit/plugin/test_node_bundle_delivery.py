@@ -144,14 +144,9 @@ def test_publish_uses_manager_resolved_plugin_directory(tmp_path: Path) -> None:
     assert payload["plugin_id"] == "sample-runtime"
 
 
-def test_production_falls_back_to_secret_key_when_no_key_configured(
+def test_production_refuses_to_sign_when_no_key_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """生产环境未显式配置私钥时不再硬失败，而是回落到 SECRET_KEY 派生。
-
-    安装流程会生成 ML-DSA-87 种子写入 data/config.json；本用例覆盖该配置缺失
-    （例如老部署未重装）时的兜底路径，避免节点安装直接 RuntimeError。
-    """
     from src.apps.install.api.config_manager import InstallConfig
 
     monkeypatch.setattr(
@@ -161,19 +156,14 @@ def test_production_falls_back_to_secret_key_when_no_key_configured(
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_KEY_ID", raising=False)
-    with override_settings(DEBUG=False):
-        signer = NodePluginBundleSigner.from_environment()
-    descriptor = signer.public_key_descriptor()
-    key_id, _, public_b64 = descriptor.rpartition(":")
-    assert key_id
-    assert len(base64.b64decode(public_b64)) == 2592
+    with override_settings(DEBUG=False), pytest.raises(RuntimeError, match="未配置节点插件发布签名私钥"):
+        NodePluginBundleSigner.from_environment()
 
 
-def test_install_config_signing_key_takes_precedence_over_secret_key_derivation(
+def test_install_config_signing_key_is_used(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """安装流程写入 data/config.json 的私钥应优先于 SECRET_KEY 派生。"""
     from src.apps.install.api.config_manager import (
         InstallConfig,
         SecurityConfig,
@@ -199,22 +189,20 @@ def test_install_config_signing_key_takes_precedence_over_secret_key_derivation(
     assert installed_signer.public_key_descriptor() == expected_signer.public_key_descriptor()
 
 
-def test_install_config_signing_key_missing_falls_back(
+def test_install_config_signing_key_read_failure_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """配置文件存在但未含签名私钥时，应回落到 SECRET_KEY 派生而不是抛错。"""
-    from src.apps.install.api.config_manager import InstallConfig
-
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("PLUGIN_BUNDLE_SIGNING_PRIVATE_KEY_FILE", raising=False)
-    monkeypatch.setattr(
-        "src.apps.install.api.config_manager.read_config",
-        lambda: InstallConfig(),
-    )
+    def broken_config():
+        raise ValueError("配置无法解密")
+
+    monkeypatch.setattr("src.apps.install.api.config_manager.read_config", broken_config)
 
     from src.apps.plugin.core.node_bundle_signing import NodePluginBundleSigner as Signer
 
-    assert Signer.from_environment().public_key_descriptor()
+    with pytest.raises(RuntimeError, match="无法读取安装配置"):
+        Signer.from_environment()
 
 
 def test_generate_bundle_signing_private_key_returns_32_byte_base64_seed() -> None:

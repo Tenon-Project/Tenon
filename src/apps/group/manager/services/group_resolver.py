@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Sequence
+import uuid as _uuid
 
 from src.apps.core.authz.resource import default_resource_authz_service
+from src.apps.core.guard.contracts import TargetRef
 from src.apps.group.manager.models import Node_Group
 from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
 from src.apps.node_manager.models import Node
@@ -338,6 +340,84 @@ def _user_can_access_group(user, group: Node_Group) -> bool:
         GroupAccessRepository,
     )
     return GroupAccessRepository.can_access_group(user, group)
+
+
+def resolve_group_preview_targets(
+    group_id: object,
+    node_uuids: object = (),
+    *,
+    limit: int = 50,
+    user=None,
+) -> tuple[str, tuple[TargetRef, ...], int]:
+    """仅从 DB 只读解析属于目标集群的节点摘要（绝不发节点 RPC，防跨组泄露）。"""
+    try:
+        gid = int(group_id)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "", (), 0
+    if gid <= 0:
+        return "", (), 0
+    if user is not None and not default_resource_authz_service.can_group(
+        user, gid, "cluster.group.read"
+    ):
+        return "", (), 0
+    group = Node_Group.objects.filter(id=gid).only("id", "name").first()
+    if group is None:
+        return "", (), 0
+
+    from src.apps.group.manager.models import NodeGroupRule
+
+    is_dynamic = NodeGroupRule.objects.filter(group_id=gid, kind="dynamic").exists()
+    if is_dynamic:
+        queryset = Node.objects.filter(
+            group_resolutions__group_id=gid,
+            group_resolutions__source="rule",
+        )
+    else:
+        queryset = Node.objects.filter(group_memberships__group_id=gid)
+
+    if isinstance(node_uuids, (list, tuple, set, frozenset)) and len(node_uuids) > 0:
+        parsed_uuids: list[_uuid.UUID] = []
+        for raw_uuid in node_uuids:
+            try:
+                parsed_uuids.append(_uuid.UUID(str(raw_uuid)))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        if not parsed_uuids:
+            return str(group.name or ""), (), 0
+        queryset = queryset.filter(uuid__in=parsed_uuids)
+
+    if user is not None:
+        candidate_uuids = list(queryset.distinct().values_list("uuid", flat=True))
+        permitted = node_membership_repo.filter_nodes_by_permission(
+            candidate_uuids, user, permission_code="node.view"
+        )
+        if not permitted:
+            return str(group.name or ""), (), 0
+        queryset = queryset.filter(uuid__in=list(permitted))
+
+    total = queryset.distinct().count()
+    rows = list(
+        queryset.distinct()
+        .order_by("name", "uuid")
+        .values("uuid", "name", "node_baseinfo__online")[: max(1, int(limit))]
+    )
+    items: list[TargetRef] = []
+    for row in rows:
+        online = row.get("node_baseinfo__online")
+        if online is True:
+            status = "online"
+        elif online is False:
+            status = "offline"
+        else:
+            status = "unknown"
+        items.append(
+            TargetRef(
+                id=str(row["uuid"]),
+                label=str(row["name"]),
+                status=status,
+            )
+        )
+    return str(group.name or ""), tuple(items), total
 
 
 group_resolver = GroupResolver()

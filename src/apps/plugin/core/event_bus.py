@@ -10,6 +10,8 @@ from src.util.logger import Log
 
 # 单个事件处理器的执行超时（秒），防止插件卡住整条事件分发链路
 _EVENT_HANDLER_TIMEOUT_SECONDS = 30
+# 订阅时显式声明的处理器超时上限（与插件沙箱执行预算一致）
+_EVENT_HANDLER_MAX_TIMEOUT_SECONDS = 3600.0
 # publish_sync 在已有运行中事件循环内桥接时复用的有界线程池，避免每次事件临时起线程
 _SYNC_PUBLISH_EXECUTOR_LOCK = threading.Lock()
 _SYNC_PUBLISH_EXECUTOR: ThreadPoolExecutor | None = None
@@ -109,12 +111,45 @@ class EventBus:
     def reset(cls):
         cls._instance = None
 
-    def subscribe(self, event_name: str, plugin_id: str, handler: Callable):
+    def subscribe(
+        self,
+        event_name: str,
+        plugin_id: str,
+        handler: Callable,
+        timeout_seconds: float | None = None,
+    ):
+        """注册事件订阅者。
+
+        ``timeout_seconds`` 用于声明该插件处理事件时可用的执行预算；未声明时
+        沿用全局默认的短超时。插件需要在订阅回调中等待分钟级外部任务（例如
+        跨节点环境准备）时，应从 manifest 的执行预算传入，不能依赖默认 30s。
+        """
+        if timeout_seconds is not None:
+            if (
+                isinstance(timeout_seconds, bool)
+                or not isinstance(timeout_seconds, (int, float))
+                or not 0 < float(timeout_seconds) <= _EVENT_HANDLER_MAX_TIMEOUT_SECONDS
+            ):
+                raise ValueError("timeout_seconds 必须在 (0, 3600] 秒内")
+            timeout_seconds = float(timeout_seconds)
         self._subscribers[event_name].append({
             'plugin_id': plugin_id,
             'handler': handler,
+            'timeout_seconds': timeout_seconds,
         })
         Log.debug(f"[EventBus] 插件 {plugin_id} 订阅事件: {event_name}")
+
+    @staticmethod
+    def _subscriber_timeout_seconds(sub: Dict) -> float:
+        """解析订阅者的事件处理超时，未声明时回退全局默认值。"""
+        value = sub.get('timeout_seconds')
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and 0 < float(value) <= _EVENT_HANDLER_MAX_TIMEOUT_SECONDS
+        ):
+            return float(value)
+        return float(_EVENT_HANDLER_TIMEOUT_SECONDS)
 
     def unsubscribe(self, event_name: str, plugin_id: str):
         self._subscribers[event_name] = [
@@ -153,11 +188,12 @@ class EventBus:
         source_plugin: str,
     ) -> str | None:
         plugin_id = str(sub['plugin_id'])
+        timeout_seconds = self._subscriber_timeout_seconds(sub)
         try:
             handler = sub['handler']
             await asyncio.wait_for(
                 self._invoke_handler(handler, event),
-                timeout=_EVENT_HANDLER_TIMEOUT_SECONDS,
+                timeout=timeout_seconds,
             )
             return None
         except asyncio.TimeoutError as exc:
@@ -170,11 +206,11 @@ class EventBus:
                     phase="plugin.event",
                     callable_name=event_name,
                     caller_plugin_id=str(source_plugin or "system"),
-                    extra={"timeout_seconds": _EVENT_HANDLER_TIMEOUT_SECONDS},
+                    extra={"timeout_seconds": timeout_seconds},
                 ),
             )
             Log.bind(plugin_id=plugin_id).error(
-                f"[EventBus] 插件 {plugin_id} 处理事件 {event_name} 超时（{_EVENT_HANDLER_TIMEOUT_SECONDS}s），已跳过"
+                f"[EventBus] 插件 {plugin_id} 处理事件 {event_name} 超时（{timeout_seconds:g}s），已跳过"
             )
             return plugin_id
         except Exception as e:

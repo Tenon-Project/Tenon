@@ -112,8 +112,11 @@ class TelemetryRow:
     ts: int
     tags: tuple[tuple[str, object], ...]
     values: tuple[tuple[str, object], ...]
+    from_fallback: bool = False
 
     def __post_init__(self):
+        if type(self.from_fallback) is not bool:
+            raise ValueError("TelemetryRow.from_fallback 必须是 bool")
         if not isinstance(self.ts, int) or isinstance(self.ts, bool):
             raise ValueError("TelemetryRow.ts 必须是 int")
         if not isinstance(self.tags, tuple):

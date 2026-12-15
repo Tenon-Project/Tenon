@@ -333,6 +333,7 @@ class NodeImportSaveSecurityTests(BaseTestCase):
 
     @patch('src.apps.node_manager.api.node_manager.verify_otp_for_request', return_value=True)
     def test_import_save_returns_one_time_config_ticket_without_plain_tokens(self, mock_verify):
+        from src.apps.node_manager.models import Node
         self.auth_client()
 
         resp = self.client.post(
@@ -366,6 +367,7 @@ class NodeImportSaveSecurityTests(BaseTestCase):
         config_data = config_resp.json()
         self.assertEqual(config_data['status'], 1)
         self.assertEqual(config_data['data']['node_data_list'][0]['node_name'], 'import-ticket-node')
+        self.assertEqual(config_data['data']['node_data_list'][0]['node_uuid'], str(Node.objects.get(name='import-ticket-node').uuid))
         self.assertTrue(config_data['data']['node_data_list'][0]['node_token'])
 
         replay_resp = self.client.post(

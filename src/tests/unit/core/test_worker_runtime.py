@@ -262,7 +262,7 @@ class WorkerRuntimeTests(TestCase):
         with patch("src.apps.workers.runner.threading.main_thread", return_value=main_thread), \
                 patch("src.apps.workers.runner.threading.current_thread", return_value=worker_thread), \
                 patch("src.apps.workers.runner.signal.signal") as signal_handler, \
-                patch("src.apps.workers.task_queue.TaskQueue.dequeue", side_effect=dequeue_once):
+                patch("src.apps.workers.task_queue.TaskQueue.claim", side_effect=dequeue_once):
             runner.run()
 
         signal_handler.assert_not_called()
@@ -290,7 +290,7 @@ class WorkerRuntimeTests(TestCase):
             return outcome
 
         with patch(
-            "src.apps.workers.task_queue.TaskQueue.dequeue",
+            "src.apps.workers.task_queue.TaskQueue.claim",
             side_effect=dequeue_until_stopped,
         ), patch("src.apps.workers.runner.time.sleep") as sleep, patch(
             "src.apps.workers.runner.Log.warning"

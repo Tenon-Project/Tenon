@@ -11,6 +11,8 @@ CACHE_PREFIX_ALARM_TREND = "alarm_trend:"
 
 # WebSocket Channel（仅非节点：Guard/Agent/Plugin 等复用 group/channel 辅助，节点通道已迁至 Go Gateway gRPC）
 CACHE_PREFIX_WS_SIGNING_KEY = "ws_signing_key:"
+CACHE_PREFIX_SCHEDULER_JOB_SNAPSHOT = "sm:scheduler:jobs:"
+CACHE_TTL_SCHEDULER_JOB_SNAPSHOT = 120
 
 # Web 监控
 CACHE_KEY_WEB_ENDPOINT_LAST = "web_endpoint_last"
@@ -344,6 +346,7 @@ CACHE_KEY_PKI_CRL = "sm:pki:crl"
 CACHE_CHANNEL_PKI_CRL_NOTIFY = "sm:pki:crl:notify"
 CACHE_KEY_PKI_ACTIVE_CA_PEM = "sm:pki:active_ca_pem"
 CACHE_STREAM_GATEWAY_EVENTS = "sm:gateway:events"
+CACHE_STREAM_GATEWAY_FAILED = "sm:gateway:events:failed"
 CACHE_STREAM_TELEMETRY_FALLBACK = "sm:gateway:telemetry_fallback"
 CACHE_PREFIX_WS_BROWSER_TICKET = "sm:gw:ws_ticket:"
 CACHE_TTL_WS_BROWSER_TICKET = 30

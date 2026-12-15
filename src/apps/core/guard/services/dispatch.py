@@ -16,6 +16,7 @@ from src.apps.core.guard.contracts import (
 )
 from src.apps.core.guard.models import GuardOutbox, GuardRequest, GuardVote
 from src.apps.core.guard.registry import GuardRegistryError, default_guard_registry
+from src.apps.core.guard.presentation import render_headline_for_kind
 from src.apps.core.guard.services.events import publish_guard_event
 from src.util.logger import Log
 
@@ -258,6 +259,12 @@ def _run(outbox_id) -> None:
         recipients=(request.requester_user_id,) if request.requester_user_id else (),
         summary=request.summary,
         link=f"/guard?request={request.id}",
+        headline=render_headline_for_kind(
+            kind.id,
+            request.payload,
+            Risk.parse(request.risk),
+            fallback_summary=request.summary,
+        ),
     )
     result = handlers.execute(
         ExecuteContext(
@@ -312,6 +319,12 @@ def _run(outbox_id) -> None:
         recipients=(request.requester_user_id,) if request.requester_user_id else (),
         summary=request.summary,
         link=f"/guard?request={request.id}",
+        headline=render_headline_for_kind(
+            kind.id,
+            request.payload,
+            Risk.parse(request.risk),
+            fallback_summary=request.summary,
+        ),
     )
 
 
@@ -422,6 +435,12 @@ def _run_confirmation(outbox: GuardOutbox, handlers, kind) -> None:
         recipients=(confirmation.owner_user_id,) if confirmation.owner_user_id else (),
         summary=confirmation.summary,
         link=f"/guard?confirmation={confirmation.id}",
+        headline=render_headline_for_kind(
+            kind.id,
+            confirmation.payload,
+            Risk.parse(confirmation.risk),
+            fallback_summary=confirmation.summary,
+        ),
     )
 
 
@@ -550,6 +569,13 @@ def _fail_request(outbox: GuardOutbox) -> None:
         recipients=(request.requester_user_id,) if request.requester_user_id else (),
         summary=request.summary,
         link=f"/guard?request={request.id}",
+        headline=render_headline_for_kind(
+            kind.id,
+            request.payload,
+            Risk.parse(request.risk),
+            fallback_summary=request.summary,
+            registry=registry,
+        ),
     )
 
 

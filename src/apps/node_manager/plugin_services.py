@@ -124,6 +124,8 @@ def _summary(node) -> NodeSummary:
         cpu_model=str(node.inventory_cpu_model or ""),
         cpu_count=int(base_info.processor_count or base_info.core_count or 0) if base_info else 0,
         memory_bytes=int(base_info.memory_total or 0) if base_info else 0,
+        architecture=str(base_info.architecture or "") if base_info else "",
+        os_family=str(base_info.system or "") if base_info else "",
     )
 
 

@@ -15,6 +15,17 @@ from src.plugin_sdk.runtime import bind_context, bind_plugin, get_context, get_p
 from src.plugin_sdk.response import api_success
 
 
+def test_service_data_path_uses_context_storage_and_rejects_escape(tmp_path):
+    gateway = RecordingGateway()
+    gateway.storage_root = str(tmp_path / "owned")
+    service = PluginService("sample")
+    service.set_context(PluginContext("sample", gateway))
+    assert service.data_path("tensorboard") == str(tmp_path / "owned" / "tensorboard")
+    assert (tmp_path / "owned").is_dir()
+    with pytest.raises(PermissionError):
+        service.data_path("../outside")
+
+
 class RecordingGateway:
     def __init__(self):
         self.calls = []

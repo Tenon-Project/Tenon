@@ -3,9 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from django.core.cache import cache
-
-from src.apps.scheduler.locks import LOCK_PREFIX
+from src.apps.scheduler.locks import JobLock, SchedulerLock
 
 
 @dataclass(frozen=True)
@@ -413,13 +411,11 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
 
 
 def _job_running(job_id: str) -> bool:
-    """通过 Redis JobLock key 判断 job 是否正在运行。"""
-    return cache.get(f"{LOCK_PREFIX}job:{job_id}") is not None
+    return JobLock(job_id).is_locked()
 
 
 def _runner_lock_held() -> bool:
-    """调度器单实例锁是否被持有（即调度器进程是否在运行）。"""
-    return cache.get(f"{LOCK_PREFIX}scheduler_runner") is not None
+    return bool(SchedulerLock("scheduler_runner").current_owner())
 
 
 def _builtin_jobs_snapshot() -> list[dict]:
@@ -491,8 +487,8 @@ def _plugin_jobs_snapshot() -> list[dict]:
 
 def get_scheduler_overview() -> dict:
     """返回调度任务总览，供管理 API 展示。"""
-    builtin = _builtin_jobs_snapshot()
-    plugin = _plugin_jobs_snapshot()
+    builtin = _runtime_jobs_snapshot("scheduler_runner", "builtin", _builtin_jobs_snapshot())
+    plugin = _runtime_jobs_snapshot("plugin_scheduler_port", "plugin", _plugin_jobs_snapshot())
     all_jobs = builtin + plugin
     running_count = sum(1 for job in all_jobs if job["running"])
     return {
@@ -503,3 +499,22 @@ def get_scheduler_overview() -> dict:
         "plugin_count": len(plugin),
         "jobs": all_jobs,
     }
+
+
+def _runtime_jobs_snapshot(lock_name: str, source: str, declared: list[dict]) -> list[dict]:
+    jobs = SchedulerLock(lock_name).current_jobs()
+    if jobs is None:
+        return declared
+    by_id = {job["job_id"]: job for job in declared}
+    snapshot = []
+    for job_id, schedule in sorted(jobs.items()):
+        details = by_id.get(job_id)
+        if details is None:
+            owner = job_id.split(":", 2)[1] if source == "plugin" and job_id.count(":") >= 2 else job_id.split(".", 1)[0]
+            details = {
+                "job_id": job_id, "owner": owner, "source": source,
+                "kind": "cron" if schedule.startswith("cron[") else "interval",
+                "schedule": schedule, "description": "", "running": _job_running(job_id),
+            }
+        snapshot.append(details)
+    return snapshot

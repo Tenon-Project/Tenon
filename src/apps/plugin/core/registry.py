@@ -953,6 +953,7 @@ class PluginRegistry:
         handler: Optional[Callable],
         needs_signature: bool = False,
         direction: str = 'node_to_panel',
+        timeout_seconds: int = 30,
     ):
         """注册插件节点 action 契约；仅入站 action 绑定处理器。"""
         if direction not in {'panel_to_node', 'node_to_panel', 'bidirectional'}:
@@ -961,6 +962,8 @@ class PluginRegistry:
             raise ValueError("节点回传 action 必须绑定处理器")
         if direction == 'panel_to_node' and handler is not None:
             raise ValueError("Panel 下发 action 不得绑定宿主处理器")
+        if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
+            raise ValueError('节点动作 timeout_seconds 必须为 1 到 3600 的整数')
         if plugin_id not in self._node_actions:
             self._node_actions[plugin_id] = {}
         full_action = f"plugin:{plugin_id}:{action_name}"
@@ -969,6 +972,7 @@ class PluginRegistry:
             'needs_signature': needs_signature,
             'original_name': action_name,
             'direction': direction,
+            'timeout_seconds': timeout_seconds,
         }
         Log.debug(f"[Registry] 插件 {plugin_id} 注册节点动作: {full_action}")
 

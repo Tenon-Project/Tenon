@@ -438,3 +438,124 @@ def test_common_dispatch_rejects_any_caller_binding_mismatch_before_claim(
         )
 
     assert claims == []
+
+
+def test_common_dispatch_validation_error_clears_claim_and_never_marks_uncertain() -> None:
+    """E146: 确定性校验错误（RunnerDispatchValidationError）必须清理 claim 而非写入 uncertain。"""
+    from src.plugin_sdk.runner_dispatch import RunnerDispatchValidationError
+
+    stored: dict[str, dict] = {}
+    deleted: list[str] = []
+
+    with pytest.raises(RunnerDispatchValidationError, match="safe relative path"):
+        dispatch_runner_envelope_v3(
+            _Plugin(),
+            _payload(),
+            runner_kind="docker",
+            runner_plugin_id=RUNNER_PLUGIN_ID,
+            expected_caller_plugin_id=EXPECTED_CALLER,
+            trusted_caller_plugin_id=EXPECTED_CALLER,
+            invocation_actor_user_id=42,
+            coerce_dtos=_coerce_dtos,
+            claim_state=lambda dispatch_id, state: (stored.__setitem__(dispatch_id, state) or True),
+            load_state=lambda dispatch_id: stored.get(dispatch_id),
+            save_state=lambda dispatch_id, state: stored.__setitem__(dispatch_id, state),
+            delete_state=lambda dispatch_id: (deleted.append(dispatch_id), stored.pop(dispatch_id, None)),
+            executor=lambda **_kwargs: (_ for _ in ()).throw(
+                RunnerDispatchValidationError("entrypoint must be a safe relative path")
+            ),
+            recover_receipt=lambda **_kwargs: None,
+        )
+
+    assert deleted == [DISPATCH_ID]
+    assert stored == {}
+
+
+def test_common_dispatch_uncertain_persists_error_and_exposes_it_on_replay() -> None:
+    """E146: 真正的不确定 IO 故障应把脱敏摘要存入 uncertain 缓存并在重放报错中带出，且脱敏凭据。"""
+    from src.plugin_sdk.runner_dispatch import RunnerDispatchUncertainError
+
+    stored: dict[str, dict] = {}
+    calls = 0
+
+    def _executor(**_kwargs):
+        nonlocal calls
+        calls += 1
+        raise RunnerDispatchUncertainError(
+            "node rpc timeout after 30s Bearer super-secret-jwt https://s3.local/a?X-Amz-Signature=deadbeef"
+        )
+
+    def _run():
+        return dispatch_runner_envelope_v3(
+            _Plugin(),
+            _payload(),
+            runner_kind="docker",
+            runner_plugin_id=RUNNER_PLUGIN_ID,
+            expected_caller_plugin_id=EXPECTED_CALLER,
+            trusted_caller_plugin_id=EXPECTED_CALLER,
+            invocation_actor_user_id=42,
+            coerce_dtos=_coerce_dtos,
+            claim_state=lambda dispatch_id, state: (
+                False if dispatch_id in stored else (stored.__setitem__(dispatch_id, state) or True)
+            ),
+            load_state=lambda dispatch_id: stored.get(dispatch_id),
+            save_state=lambda dispatch_id, state: stored.__setitem__(dispatch_id, state),
+            delete_state=lambda dispatch_id: stored.pop(dispatch_id, None),
+            executor=_executor,
+            recover_receipt=lambda **_kwargs: None,
+        )
+
+    with pytest.raises(RunnerDispatchUncertainError, match="node rpc timeout after 30s"):
+        _run()
+    assert stored[DISPATCH_ID]["status"] == "uncertain"
+    assert "node rpc timeout after 30s" in stored[DISPATCH_ID]["error"]
+    assert "super-secret-jwt" not in stored[DISPATCH_ID]["error"]
+    assert "deadbeef" not in stored[DISPATCH_ID]["error"]
+
+    with pytest.raises(RunnerDispatchUncertainError, match="node rpc timeout after 30s") as replay_exc:
+        _run()
+    assert "super-secret-jwt" not in str(replay_exc.value)
+    assert "deadbeef" not in str(replay_exc.value)
+    assert calls == 1
+
+
+def test_host_ops_port_adapter_marks_nested_ok_false_as_failed(monkeypatch) -> None:
+    """E146: 节点插件动作在 RPC 双层信封内返回 ok=False 时必须判定为 failed 并保留原因。"""
+    from src.apps.plugin.core import port_adapters
+    from src.apps.plugin.core.registry import PluginRegistry
+
+    cache_store: dict[str, object] = {}
+
+    class _FakeCache:
+        def set(self, key, value, timeout=None):
+            cache_store[key] = value
+
+        def get(self, key, default=None):
+            return cache_store.get(key, default)
+
+    monkeypatch.setattr(port_adapters, "cache", _FakeCache())
+    monkeypatch.setattr(
+        PluginRegistry,
+        "get_node_action",
+        lambda _self, _action: {"direction": "panel_to_node", "timeout_seconds": 30},
+    )
+    monkeypatch.setattr(
+        port_adapters.default_plugin_rpc,
+        "invoke",
+        lambda *_a, **_kw: {
+            "plugin_id": "training-runner-venv",
+            "action": "plugin:training-runner-venv:launch",
+            "request_id": "req-e146",
+            "ok": True,
+            "result": {"ok": False, "message": "训练启动参数无效: entrypoint must be a safe relative path"},
+            "error": "",
+        },
+    )
+    adapter = port_adapters.HostOpsPortAdapter("training-runner-venv")
+    dispatched = adapter.dispatch_node_action(
+        {"user_id": 1}, "node-1", "plugin:training-runner-venv:launch", {"request_id": "req-e146"},
+    )
+    assert dispatched["status"] == "failed"
+    op_result = adapter.get_node_operation_result({"user_id": 1}, "req-e146")
+    assert op_result["status"] == "failed"
+    assert "entrypoint must be a safe relative path" in op_result["error"]

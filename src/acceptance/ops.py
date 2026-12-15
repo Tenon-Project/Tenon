@@ -20,7 +20,7 @@ from src.acceptance.stack import read_receipt
 __all__ = ['OpsError', 'OPS', 's3_degrade', 's3_recover',
            'tdengine_degrade', 'tdengine_recover']
 
-#: op 阶段函数签名（与 runner.OpPhase.fn 一致）。
+#: op 点函数签名（套件 op 点经本注册表分发执行）。
 OpFunc = Callable[[RunContext, ResolvedParams], str]
 
 
@@ -100,10 +100,36 @@ def s3_recover(ctx: RunContext, params: ResolvedParams) -> str:
 
 
 def tdengine_degrade(ctx: RunContext, params: ResolvedParams) -> str:
-    """停 TDengine 容器，触发遥测降级写主库。"""
+    """停 TDengine 容器并驱动面板侧降级探测。
+
+    与 S3 同语义：产品降级检测是**读写驱动**的（连接失败 →
+    ``mark_degraded`` → ``tdengine.degraded`` 域事件 → 消息中心通知），
+    无节点遥测流量时面板侧不做 TDengine 读写就永不降级，通知用例只会
+    轮询超时。故停容器后由面板容器自己执行一次查询（预期连接失败），
+    再读产品自身状态机确认已降级。必须走 manage.py shell（完整 Django
+    上下文），原因同 s3_degrade。
+    """
     container = _container(ctx, params, 'tdengine')
     run_command(['docker', 'stop', container], ctx, 60.0)
-    return f'TDengine 已停（{container}）'
+    django = _container(ctx, params, 'django')
+    # 读一个不存在节点的遥测：TDengine 停止 → 连接失败 → mark_degraded
+    # （发 tdengine.degraded 事件）；TDengine 健康 → 空结果（不降级）。
+    # 查询窗口为 2000 年的 1 秒，健康时也不会读到真实数据。
+    output = run_command(
+        ['docker', 'exec', django, 'python', 'manage.py', 'shell', '-c',
+         'import asyncio\n'
+         'from src.apps.tdengine.query import TDengineQuery\n'
+         'from src.apps.tdengine import degradation\n'
+         'asyncio.run(TDengineQuery.query_node_usage('
+         '"00000000-0000-4000-8000-000000000000", '
+         '"2000-01-01T00:00:00Z", "2000-01-01T00:00:01Z"))\n'
+         'print("degraded=" + str(degradation.current_mode().degraded))'],
+        ctx, 90.0, log_cmd=False)
+    if 'degraded=True' not in output:
+        raise OpsError(f'未驱动 TDengine 降级（面板状态 {output.strip()!r}）：'
+                       f'容器可能未停或 TDengine 端点配置异常')
+    return (f'TDengine 已停（{container}）；面板侧查询已触发降级状态机'
+            f'（tdengine.degraded 域事件已发布，消息中心通知链路生效）')
 
 
 def tdengine_recover(ctx: RunContext, params: ResolvedParams) -> str:
