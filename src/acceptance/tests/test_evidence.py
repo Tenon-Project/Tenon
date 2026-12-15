@@ -136,6 +136,7 @@ def test_write_report_markdown_and_json(tmp_path: Path) -> None:
     assert '**判定：FAILED**' in text  # 有失败 → verdict failed
     assert '1/4 通过，1 失败，1 跳过，1 中止' in text
     assert '（跳过/中止/失败不计通过）' in text
+    assert '- 总耗时：' in text  # md 顶层耗时行（与 JSON 顶层 duration_sec 同口径）
     assert '| 登录（`auth_login`） | browser | PASS |' in text
     assert '| 用户（`users_list`） | browser | FAIL |' in text
     assert '| 节点（`nodes_list`） | browser | SKIP |' in text
