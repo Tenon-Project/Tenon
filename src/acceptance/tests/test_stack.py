@@ -751,9 +751,13 @@ def test_start_stack_adopts_orphan_stack(
 
 def test_start_stack_reuse_waits_panel_ready(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """复用运行中栈也必须走就绪等待：上一轮在启动期被中断（kill/超时）时
+    """复用运行中栈必须走就绪等待：上一轮在启动期被中断（kill/超时）时
     容器存活而面板仍在迁移链，直接探测安装以裸 connection reset 失败；
-    面板已就绪时首轮探测即过，无额外成本。"""
+    面板已就绪时首轮探测即过，无额外成本。
+
+    复用还必须重新生成 compose 并 up：参数变更（如 pip 镜像）要落进
+    运行中容器（真实事件：20261215-191047 轮复用旧 compose，容器无
+    PIP_INDEX_URL，pip 国际线再败）。"""
     import shutil
     from src.acceptance import stack
     from src.acceptance.evidence import RunContext
@@ -765,27 +769,40 @@ def test_start_stack_reuse_waits_panel_ready(
         shutil.rmtree(work_dir)
     work_dir.mkdir(parents=True)
     (work_dir / 'compose.yml').write_text('services: {}\n', encoding='utf-8')
+    # 真实回执端口覆盖全部发布端口（fixture 必须与真实形态一致）
+    receipt_ports = _full_ports(params)
+    receipt_ports.update({'port_nginx': 28201, 'port_s3': 29201,
+                          'port_s3_console': 29202})
     stack._write_receipt(work_dir, {
         'run_name': 'tst4', 'created_at': '2026-12-15 00:00:00+0800',
         'project': 'ac_tst4',
         'compose_file': str(work_dir / 'compose.yml'),
         'containers': {'nginx': 'ac_tst4_nginx'},
-        'ports': {'port_nginx': 28201, 'port_s3': 29201,
-                  'port_s3_console': 29202},
+        'ports': receipt_ports,
         'installed': False, 'plugins_enabled': [],
     })
     monkeypatch.setattr(stack, '_stack_running', lambda receipt: True)
     waited: list[int] = []
     monkeypatch.setattr(stack, '_wait_panel_ready',
                         lambda ctx, p, ports: waited.append(1) or None)
+    up_cmds: list[list[str]] = []
+    monkeypatch.setattr(stack, '_run',
+                        lambda cmd, ctx, timeout, log_cmd=True:
+                        up_cmds.append(list(cmd)) or 'ok')
     ctx = RunContext(work_dir, work_dir / 'reports', params,
                      build_default_registry())
     resolved: Any = None
     try:
         resolved = stack.start_stack(ctx, params)
+        assert waited == [1]  # 复用路径必须经过就绪等待
+        # 复用路径必须重新生成 compose 并 up（参数变更落到运行中容器）
+        doc = yaml.safe_load((work_dir / 'compose.yml').read_text(
+            encoding='utf-8'))
+        assert doc['services']['django']['environment']['PIP_INDEX_URL']
+        assert any('up' in cmd for cmd in up_cmds), \
+            '复用路径必须 compose up（按再生成 compose 重建变更服务）'
     finally:
         shutil.rmtree(work_dir)
-    assert waited == [1]  # 复用路径必须经过就绪等待
     assert resolved.values['port_nginx'] == 28201
 
 

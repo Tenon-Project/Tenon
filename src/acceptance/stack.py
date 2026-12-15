@@ -513,6 +513,14 @@ def start_stack(ctx: RunContext, params: ResolvedParams) -> ResolvedParams:
         ports = {k: int(v) for k, v in (receipt.get('ports') or {}).items()}
         if _stack_running(receipt):
             ctx.log(f'栈 {str(receipt.get("project", ""))} 已在运行，复用')
+            # 复用也须跟踪当前运行参数：不重生成 compose + up，参数变更
+            # （如 pip 镜像）不会落进运行中容器（真实事件：20261215-191047
+            # 轮复用旧 compose，容器无 PIP_INDEX_URL，pip 国际线再败）。
+            # compose 只重建配置变更的服务，未变更服务无扰动
+            compose_file, _ = generate_compose(repo_root, params, work_dir, ports)
+            _run(_compose_bin() + ['-f', str(compose_file), '-p',
+                                   str(receipt.get('project', '')), 'up', '-d',
+                                   '--remove-orphans'], ctx, _COMPOSE_UP_TIMEOUT)
             # 复用也必须保证面板就绪：上一轮运行若在启动期被中断
             # （kill/超时），容器存活但面板仍在迁移链上，直接探测安装
             # 会以裸 connection reset 失败；面板已就绪时首轮探测即过，
@@ -523,9 +531,10 @@ def start_stack(ctx: RunContext, params: ResolvedParams) -> ResolvedParams:
         # 再生成 compose（同项目名，命名卷随项目保留），否则会 bind 冲突
         if all(_port_free(port) for port in ports.values()):
             ctx.log('回执存在但栈未运行，按回执端口重新启动')
-            compose_file = Path(str(receipt.get('compose_file', '')))
-            if not compose_file.is_file():
-                raise StackError(f'回执指向的 compose 缺失：{compose_file}')
+            # 按回执端口重新生成 compose：旧副本可能不反映当前运行参数
+            # （同「复用须跟踪参数」缺陷面）；回执端口齐全时 compose
+            # 缺失不再是阻断（可完整重建）
+            compose_file, _ = generate_compose(repo_root, params, work_dir, ports)
             build_images(repo_root, params, ctx)
             _run(_compose_bin() + ['-f', str(compose_file), '-p',
                                    str(receipt.get('project', '')), 'up', '-d',
