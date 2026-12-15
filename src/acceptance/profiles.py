@@ -196,6 +196,11 @@ def build_default_registry() -> ParamRegistry:
             default=True, group='stack')
     reg.add('do_enable_plugins', k.BOOL, 'stack up 是否执行插件启用审批闭环',
             default=True, group='stack')
+    reg.add('pip_index_url', k.STR,
+            '栈内 Python 服务 pip 索引（插件隔离依赖安装；pypi.org 国际线不稳定'
+            '——真实事件 20261215-181226 轮插件启用依赖安装国际线超时失败；'
+            '空 = 基础 compose 默认 pypi.org）',
+            default='https://mirrors.aliyun.com/pypi/simple/', group='stack')
 
     # ── 安装配置（栈内连接参数）─────────────────────────────────
     reg.add('install_db_host', k.STR, '安装配置：数据库 host（栈内服务名）', default='postgres', group='install')

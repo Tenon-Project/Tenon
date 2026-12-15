@@ -292,6 +292,16 @@ def generate_compose(repo_root: Path, params: ResolvedParams, work_dir: Path,
             for key, value in list(env.items()):
                 if key == 'S3_PUBLIC_ENDPOINT' and s3_public:
                     env[key] = s3_public
+        # 栈内 pip（插件隔离依赖安装）默认直连 pypi.org 国际线
+        # （真实事件：20261215-181226 轮插件启用 pip 依赖安装国际线超时
+        # 失败）；pip_index_url 非空时统一注入 Python 服务
+        pip_index = str(params.get('pip_index_url', '') or '')
+        if pip_index and service_name in ('django', 'worker', 'scheduler', 'git_gateway'):
+            pip_env = service.get('environment')
+            if isinstance(pip_env, dict):
+                pip_env['PIP_INDEX_URL'] = pip_index
+            elif isinstance(pip_env, list):
+                pip_env.append(f'PIP_INDEX_URL={pip_index}')
 
     doc['services'] = services
 

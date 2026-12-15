@@ -123,6 +123,45 @@ def test_generate_compose_s3_follows_allocated_port(tmp_path: Path) -> None:
     assert doc['services']['rustfs']['ports'][0] == f'{old_s3 + 7}:9000'
 
 
+def test_generate_compose_pip_index_url_injected(tmp_path: Path) -> None:
+    """pip_index_url 非空时注入 Python 服务 PIP_INDEX_URL（插件隔离依赖
+    安装）；空则不注入（保持基础 compose 默认 pypi.org）。
+
+    真实事件：20261215-181226 轮插件启用 pip 依赖安装国际线超时失败，
+    默认镜像登记在参数注册表（环境适配，可经参数覆盖）。
+    """
+    params = _params()
+    ports = _full_ports(params)
+    assert params.values['pip_index_url'], '默认镜像必须非空（环境适配）'
+    out_path, _ = generate_compose(_REPO_ROOT, params, tmp_path, ports)
+    doc = yaml.safe_load(out_path.read_text(encoding='utf-8'))
+    services = doc['services']
+    for name in ('django', 'worker', 'scheduler', 'git_gateway'):
+        assert services[name]['environment']['PIP_INDEX_URL'] \
+            == params.values['pip_index_url'], name
+    # 非 Python 服务不得携带（node_gateway 为 Go 镜像）
+    node_env = services['node_gateway'].get('environment')
+    if isinstance(node_env, dict):
+        assert 'PIP_INDEX_URL' not in node_env
+    elif isinstance(node_env, list):
+        assert not any(str(item).startswith('PIP_INDEX_URL=') for item in node_env)
+
+    # 空参数 = 不注入（回落基础 compose 默认 pypi.org）
+    params_empty = type(params)(
+        values=dict(params.values, pip_index_url=''),
+        provenance=params.provenance, warnings=params.warnings,
+        missing=params.missing, sensitive=params.sensitive)
+    out_path2, _ = generate_compose(_REPO_ROOT, params_empty, tmp_path / 'empty', ports)
+    doc2 = yaml.safe_load(out_path2.read_text(encoding='utf-8'))
+    for name in ('django', 'worker', 'scheduler', 'git_gateway'):
+        env2 = doc2['services'][name].get('environment')
+        if isinstance(env2, dict):
+            assert 'PIP_INDEX_URL' not in env2, name
+        elif isinstance(env2, list):
+            assert not any(str(item).startswith('PIP_INDEX_URL=')
+                           for item in env2), name
+
+
 def test_generate_compose_missing_base_raises(tmp_path: Path) -> None:
     params = _params()
     params2 = type(params)(
