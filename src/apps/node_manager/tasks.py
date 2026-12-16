@@ -233,6 +233,15 @@ class tasks:
             except Exception as exc:
                 Log.warning(f"标记系统维护操作在线失败 node={node_uuid}: {exc}")
             try:
+                from src.apps.node_manager.utils.node_cache import (
+                    sync_node_alarm_rule_cache,
+                    sync_node_init_config_cache,
+                )
+                sync_node_alarm_rule_cache(node_uuid)
+                sync_node_init_config_cache(node_uuid)
+            except Exception as exc:
+                Log.warning(f"[NodeSweep] 刷新节点告警规则/初始化配置缓存失败 node={node_uuid}: {exc}")
+            try:
                 from src.apps.screen.utils import screenUtil
                 screenUtil.node_go_online({
                     "uuid": node_uuid,

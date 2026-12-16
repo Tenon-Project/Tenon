@@ -210,7 +210,13 @@ class SweepSelfHealOnlineTests(TestCase):
                 patch(
                     "src.apps.node_manager.services.system_operations"
                     ".NodeSystemOperationService.mark_node_online"
-                ) as mark_online:
+                ) as mark_online, \
+                patch(
+                    "src.apps.node_manager.utils.node_cache.sync_node_alarm_rule_cache"
+                ) as sync_alarm, \
+                patch(
+                    "src.apps.node_manager.utils.node_cache.sync_node_init_config_cache"
+                ) as sync_init:
             instance = MagicMock()
             event_bus_cls.return_value = instance
             transitioned = tasks().sweep_stale_online_nodes()
@@ -224,9 +230,43 @@ class SweepSelfHealOnlineTests(TestCase):
             raise_on_error=False,
         )
         mark_online.assert_called_once_with(str(node.uuid))
+        sync_alarm.assert_called_once_with(str(node.uuid))
+        sync_init.assert_called_once_with(str(node.uuid))
         plugin_manager.sync_enabled_node_plugins_for_node.assert_called_once_with(str(node.uuid))
         plugin_manager.sync_disabled_plugins_for_node.assert_called_once_with(str(node.uuid))
         self.assertTrue(
+            Node_Event.objects.filter(node=node, type="节点在线状态已恢复").exists()
+        )
+
+    def test_concurrent_heal_rowcount_zero_skips_side_effects(self):
+        """并发竞写：快照读取后节点已被其他实例置在线 → 条件更新 rowcount=0 → 不计迁移且不发在线副作用"""
+        from src.apps.node_manager.models import Node_Event
+
+        node = _make_node(name="raced-node", online=False)
+
+        def _route_check_with_race(node_uuid: str) -> object:
+            # 模拟另一实例在快照与条件更新之间完成自愈：
+            # 本次 sweep 的 filter(online=False).update 将返回 0 行
+            if node_uuid == str(node.uuid):
+                Node_BaseInfo.objects.filter(pk=node.node_baseinfo.pk).update(online=True)
+            return {"gateway_id": "gw-race"}
+
+        with patch(
+            "src.apps.node_manager.tasks.get_node_gateway_route",
+            side_effect=_route_check_with_race,
+        ), \
+                patch("src.apps.plugin.core.event_bus.EventBus") as event_bus_cls, \
+                patch("src.apps.plugin.core.manager.plugin_manager") as plugin_manager:
+            instance = MagicMock()
+            event_bus_cls.return_value = instance
+            transitioned = tasks().sweep_stale_online_nodes()
+
+        self.assertEqual(transitioned, 0)
+        instance.publish_sync.assert_not_called()
+        plugin_manager.sync_enabled_node_plugins_for_node.assert_not_called()
+        node.node_baseinfo.refresh_from_db()
+        self.assertTrue(node.node_baseinfo.online)
+        self.assertFalse(
             Node_Event.objects.filter(node=node, type="节点在线状态已恢复").exists()
         )
 
