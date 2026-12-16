@@ -149,36 +149,107 @@ class tasks:
         return warning_count
 
     def sweep_stale_online_nodes(self) -> int:
-        """将网关在线路由缓存已过期的节点从 online=True 清扫为离线。"""
+        """以网关路由为准双向对账节点在线状态。
+
+        - 路由缺失/过期且 online=True → 置离线（原有清扫行为）；
+        - 路由存在且 online=False → 自愈置回在线：节点在长任务（如分钟级
+          venv prepare）中心跳长时间停滞会使路由 TTL 过期、被置离线；心跳
+          在同一条隧道上恢复后网关只重写路由、不产生新的连接事件，DB 状态
+          将永久停留在离线（节点实际可用但调度入口判其离线）。本分支以
+          网关路由为事实来源消除该状态漂移。
+
+        返回本轮状态迁移总数（离线迁移 + 自愈迁移）；锁已被其他实例持有时
+        返回 -1。
+        """
         if not cache.add(CACHE_KEY_NODE_SWEEP_LOCK, "1", timeout=120):
             return -1
         transitioned = 0
         try:
-            online_infos = Node_BaseInfo.objects.select_related("node").filter(online=True)
-            for base_info in online_infos:
-                node_uuid = str(base_info.node_id)
-                if get_node_gateway_route(node_uuid):
-                    continue
-                Node_BaseInfo.objects.filter(pk=base_info.pk, online=True).update(online=False)
-                transitioned += 1
-                try:
-                    from src.apps.dashboard.event_stream import notify_node_count_changed
-                    notify_node_count_changed()
-                except Exception as exc:
-                    Log.warning(f"推送仪表盘节点计数变更失败: {exc}")
-                from src.apps.node_manager.services.system_operations import NodeSystemOperationService
-                NodeSystemOperationService.mark_node_offline(node_uuid)
-                try:
-                    from src.apps.plugin.core.event_bus import EventBus
-                    EventBus().publish_sync(
-                        "node.offline",
-                        {"uuid": node_uuid, "name": base_info.node.name},
-                    )
-                except Exception as exc:
-                    Log.warning(f"发布节点离线事件失败 node_uuid={node_uuid}: {exc}")
+            transitioned += self._sweep_offline_by_missing_route()
+            transitioned += self._self_heal_online_by_live_route()
             return transitioned
         finally:
             cache.delete(CACHE_KEY_NODE_SWEEP_LOCK)
+
+    def _sweep_offline_by_missing_route(self) -> int:
+        """将网关在线路由缓存已过期的节点从 online=True 清扫为离线。"""
+        transitioned = 0
+        online_infos = Node_BaseInfo.objects.select_related("node").filter(online=True)
+        for base_info in online_infos:
+            node_uuid = str(base_info.node_id)
+            if get_node_gateway_route(node_uuid):
+                continue
+            Node_BaseInfo.objects.filter(pk=base_info.pk, online=True).update(online=False)
+            transitioned += 1
+            try:
+                from src.apps.dashboard.event_stream import notify_node_count_changed
+                notify_node_count_changed()
+            except Exception as exc:
+                Log.warning(f"推送仪表盘节点计数变更失败: {exc}")
+            from src.apps.node_manager.services.system_operations import NodeSystemOperationService
+            NodeSystemOperationService.mark_node_offline(node_uuid)
+            try:
+                from src.apps.plugin.core.event_bus import EventBus
+                EventBus().publish_sync(
+                    "node.offline",
+                    {"uuid": node_uuid, "name": base_info.node.name},
+                )
+            except Exception as exc:
+                Log.warning(f"发布节点离线事件失败 node_uuid={node_uuid}: {exc}")
+        return transitioned
+
+    def _self_heal_online_by_live_route(self) -> int:
+        """网关路由存在但 online=False 的节点自愈回在线，并恢复在线副作用。"""
+        from src.apps.node_manager.models import Node_Event
+        from src.apps.node_manager.services.system_operations import NodeSystemOperationService
+        from src.apps.node_manager.workers.gateway_terminal_handlers import _publish_plugin_event
+
+        transitioned = 0
+        offline_infos = Node_BaseInfo.objects.select_related("node").filter(online=False)
+        for base_info in offline_infos:
+            node_uuid = str(base_info.node_id)
+            if not get_node_gateway_route(node_uuid):
+                continue
+            if not Node_BaseInfo.objects.filter(pk=base_info.pk, online=False).update(online=True):
+                continue
+            transitioned += 1
+            Log.info(f"[NodeSweep] 节点 {node_uuid} 网关路由恢复，在线状态自愈为在线")
+            try:
+                Node_Event.objects.create(
+                    node=base_info.node,
+                    type="节点在线状态已恢复",
+                    description="网关路由对账：长任务心跳中断后恢复",
+                    end_time=timezone.now(),
+                )
+            except Exception as exc:
+                Log.warning(f"写入节点在线自愈事件失败 node_uuid={node_uuid}: {exc}")
+            try:
+                from src.apps.dashboard.event_stream import notify_node_count_changed
+                notify_node_count_changed()
+            except Exception as exc:
+                Log.warning(f"推送仪表盘节点计数变更失败: {exc}")
+            try:
+                NodeSystemOperationService.mark_node_online(node_uuid)
+            except Exception as exc:
+                Log.warning(f"标记系统维护操作在线失败 node={node_uuid}: {exc}")
+            try:
+                from src.apps.screen.utils import screenUtil
+                screenUtil.node_go_online({
+                    "uuid": node_uuid,
+                    "ip": "0.0.0.0",
+                    "name": base_info.node.name,
+                    "baseInfo": base_info,
+                })
+            except Exception as exc:
+                Log.warning(f"[NodeSweep] screenUtil.node_go_online 异常 node={node_uuid}: {exc}")
+            _publish_plugin_event("node.online", {"uuid": node_uuid, "name": base_info.node.name})
+            try:
+                from src.apps.plugin.core.manager import plugin_manager
+                plugin_manager.sync_enabled_node_plugins_for_node(node_uuid)
+                plugin_manager.sync_disabled_plugins_for_node(node_uuid)
+            except Exception as exc:
+                Log.warning(f"[NodeSweep] 同步节点插件状态失败 node={node_uuid}: {exc}")
+        return transitioned
 
     def expire_system_operations(self) -> int:
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from ..serializers import repository_slug
@@ -87,6 +88,7 @@ class RepositoryService:
         remote_owner = str(((remote or {}).get("owner") or {}).get("login") or "")
         if remote_name != name or remote_owner != organization:
             raise ValueError("Gitea repository response does not match requested owner/name")
+        https_url, ssh_url = self._derived_clone_urls(project_id, organization, name)
         return self._store.save_repository_binding({
             "owner_plugin_id": str(owner_plugin_id),
             "project_id": str(project_id),
@@ -95,14 +97,17 @@ class RepositoryService:
             "organization_name": organization,
             "repository_name": name,
             "default_branch": str((remote or {}).get("default_branch") or branch),
-            "https_clone_url": self._public_endpoint.clone_url_for(
-                project_id, organization, name
-            ),
-            "ssh_clone_url": (
-                f"ssh://git@{self._ssh_domain}:{self._ssh_port}/{organization}/{name}.git"
-            ),
+            "https_clone_url": https_url,
+            "ssh_clone_url": ssh_url,
             "state": "active",
         })
+
+    def _derived_clone_urls(self, project_id: object, organization: str, name: str) -> tuple[str, str]:
+        """按当前设置与仓库身份派生 https/ssh 克隆地址（唯一的地址推导处）。"""
+        return (
+            self._public_endpoint.clone_url_for(str(project_id or ""), organization, name),
+            f"ssh://git@{self._ssh_domain}:{self._ssh_port}/{organization}/{name}.git",
+        )
 
     def archive_repository(self, *, code_repository_id: object) -> dict:
         binding = self._store.get_repository_binding(str(code_repository_id))
@@ -120,6 +125,25 @@ class RepositoryService:
         updated = dict(binding)
         updated["state"] = "archived"
         return self._store.save_repository_binding(updated)
+
+    def reconcile_clone_urls(self, binding: Mapping[str, object]) -> dict[str, object]:
+        """按当前设置重算克隆地址，并自愈设置变更后遗留的快照。
+
+        克隆地址由「部署设置 × 仓库身份」派生：``ssh_domain``、``ssh_port``、
+        ``public_url`` 变更后，创建时落库的快照即过期（例如网关主机从单标签
+        别名改为多标签域名）。读取前统一按当前设置重算，有差异时回写绑定行，
+        保证所有消费方拿到当前可达的地址；身份字段非法时直接报错，不静默改写。
+        """
+        data = dict(binding)
+        organization = _organization_name(data.get("organization_name"))
+        name = repository_slug(data.get("repository_name"))
+        project_id = str(data.get("project_id") or "")
+        https_url, ssh_url = self._derived_clone_urls(project_id, organization, name)
+        if data.get("https_clone_url") == https_url and data.get("ssh_clone_url") == ssh_url:
+            return data
+        data["https_clone_url"] = https_url
+        data["ssh_clone_url"] = ssh_url
+        return self._store.save_repository_binding(data)
 
 
 def _remote_repository_id(payload: object) -> int:

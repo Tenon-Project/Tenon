@@ -326,6 +326,115 @@ def test_repository_service_creates_private_repo_and_uses_external_clone_urls():
     assert "gitea:3000" not in str(result)
 
 
+def test_reconcile_clone_urls_heals_stale_snapshot_after_gateway_host_change():
+    """ssh_domain 变更后读取重算克隆地址并自愈绑定行（run17 回归）。"""
+    from backend.services.repository import RepositoryService
+
+    project_id = "123e4567-e89b-12d3-a456-426614174000"
+    code_repository_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    org = "sm-p-123e4567e89b12d3a456426614174000"
+    store = FakeStore()
+    store.repositories[code_repository_id] = {
+        "code_repository_id": code_repository_id,
+        "project_id": project_id,
+        "organization_name": org,
+        "repository_name": "demo",
+        "https_clone_url": (
+            "https://git.panel.example.com/plugins/gitea/"
+            f"{project_id}/gitea/{org}/demo.git"
+        ),
+        # 变更前的旧快照：单标签网关别名
+        "ssh_clone_url": f"ssh://git@gitea-ssh:443/{org}/demo.git",
+        "state": "active",
+        "webhook_id": 77,
+        "webhook_secret_ref": "plugin-secret://scm-gitea/repository-webhooks/repo-900",
+        "last_commit": "b" * 40,
+    }
+    service = RepositoryService(
+        client=FakeClient(),
+        store=store,
+        public_url="https://git.panel.example.com/",
+        ssh_domain="gitea-ssh.localhost",
+        ssh_port=443,
+    )
+
+    healed = service.reconcile_clone_urls(store.repositories[code_repository_id])
+
+    assert healed["ssh_clone_url"] == f"ssh://git@gitea-ssh.localhost:443/{org}/demo.git"
+    persisted = store.repositories[code_repository_id]
+    assert persisted["ssh_clone_url"] == healed["ssh_clone_url"]
+    # 非地址字段原样保留
+    assert persisted["webhook_id"] == 77
+    assert persisted["last_commit"] == "b" * 40
+    assert persisted["state"] == "active"
+
+
+def test_reconcile_clone_urls_is_write_free_when_urls_current():
+    """地址与当前设置一致时重算为无差异，不触发落库写入。"""
+    from backend.services.repository import RepositoryService
+
+    project_id = "123e4567-e89b-12d3-a456-426614174000"
+    code_repository_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    org = "sm-p-123e4567e89b12d3a456426614174000"
+    store = FakeStore()
+    saves = []
+    store.save_repository_binding = lambda record: saves.append(dict(record))
+    binding = {
+        "code_repository_id": code_repository_id,
+        "project_id": project_id,
+        "organization_name": org,
+        "repository_name": "demo",
+        "https_clone_url": (
+            "https://git.panel.example.com/plugins/gitea/"
+            f"{project_id}/gitea/{org}/demo.git"
+        ),
+        "ssh_clone_url": f"ssh://git@gitea-ssh.localhost:443/{org}/demo.git",
+        "state": "active",
+    }
+    service = RepositoryService(
+        client=FakeClient(),
+        store=store,
+        public_url="https://git.panel.example.com/",
+        ssh_domain="gitea-ssh.localhost",
+        ssh_port=443,
+    )
+
+    result = service.reconcile_clone_urls(binding)
+
+    assert result["ssh_clone_url"] == binding["ssh_clone_url"]
+    assert saves == []
+
+
+def test_reconcile_clone_urls_rejects_malformed_identity_without_writing():
+    """身份字段非法时报错拒绝，不静默改写绑定行。"""
+    from backend.services.repository import RepositoryService
+
+    store = FakeStore()
+    saves = []
+    store.save_repository_binding = lambda record: saves.append(dict(record))
+    service = RepositoryService(
+        client=FakeClient(),
+        store=store,
+        public_url="https://git.panel.example.com/",
+        ssh_domain="gitea-ssh.localhost",
+        ssh_port=443,
+    )
+    malformed = {
+        "code_repository_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "project_id": "123e4567-e89b-12d3-a456-426614174000",
+        "organization_name": "bad organization",
+        "repository_name": "demo",
+        "https_clone_url": "https://git.panel.example.com/plugins/gitea/x.git",
+        "ssh_clone_url": "ssh://git@gitea-ssh:443/bad/demo.git",
+        "state": "active",
+    }
+
+    with pytest.raises(ValueError, match="organization_name is invalid"):
+        service.reconcile_clone_urls(malformed)
+
+    assert saves == []
+
+
 def test_repository_service_accepts_loopback_http_clone_origin_and_rejects_remote_http():
     from backend.services.repository import _public_url
 

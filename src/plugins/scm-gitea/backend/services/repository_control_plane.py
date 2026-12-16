@@ -66,7 +66,7 @@ class RepositoryControlPlane:
             if not ready:
                 self._audit(actor, "scm.gitea.repository.provision",
                     f"project_id={project_id} code_repository_id={code_repository_id}")
-            return _public_repository(existing)
+            return self._view(existing)
         self._identity.ensure_user(
             user_id=actor,
             email="",
@@ -97,7 +97,7 @@ class RepositoryControlPlane:
             "scm.gitea.repository.provision",
             f"project_id={project_id} code_repository_id={code_repository_id}",
         )
-        return _public_repository(binding)
+        return self._view(binding)
 
     def get(self, payload: object) -> dict:
         data = _object(payload, {"actor", "project_id", "code_repository_id"})
@@ -105,7 +105,7 @@ class RepositoryControlPlane:
         project_id = _uuid(data.get("project_id"), "project_id")
         _project_scope(project_id)
         code_repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
-        return _public_repository(self._owned_binding(project_id, code_repository_id))
+        return self._view(self._owned_binding(project_id, code_repository_id))
 
     def list(self, payload: object) -> list[dict]:
         data = _object(payload, {"actor", "project_id"})
@@ -113,7 +113,7 @@ class RepositoryControlPlane:
         project_id = _uuid(data.get("project_id"), "project_id")
         _project_scope(project_id)
         return [
-            _public_repository(item)
+            self._view(item)
             for item in self._store.list_repository_bindings(
                 owner_plugin_id=self._caller,
                 project_id=project_id,
@@ -133,7 +133,11 @@ class RepositoryControlPlane:
             "scm.gitea.repository.archive",
             f"project_id={project_id} code_repository_id={code_repository_id}",
         )
-        return _public_repository(binding)
+        return self._view(binding)
+
+    def _view(self, binding: Mapping[str, object]) -> dict:
+        """返回仓库身份视图前按当前设置重算克隆地址（快照漂移时自愈落库）。"""
+        return _public_repository(self._repositories.reconcile_clone_urls(dict(binding)))
 
     def _owned_binding(self, project_id: str, code_repository_id: str) -> dict:
         binding = self._store.get_repository_binding(code_repository_id)

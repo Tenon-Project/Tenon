@@ -1,9 +1,10 @@
-"""节点心跳超时清扫任务测试 (sweep_stale_online_nodes)
+"""节点在线状态网关路由对账任务测试 (sweep_stale_online_nodes)
 
-验证 APScheduler 调度的节点存活清扫任务：
+验证 APScheduler/独立调度器 的节点存活对账任务：
 - 对每个 online=True 的节点，检查网关路由 ``sm:gw:route:<uuid>`` 是否存在
 - 缺失/过期则将节点置为 offline，发布 node.offline 事件
-- 仅 online→offline 单向转换；已离线节点不重复发布
+- 对每个 online=False 的节点，路由重新出现（同隧道心跳恢复、无新连接
+  事件）则自愈回 online，发布 node.online 事件并恢复在线副作用
 - Redis SETNX 单实例锁防止重复执行
 """
 from __future__ import annotations
@@ -90,7 +91,7 @@ class SweepStaleOnlineNodesTests(TestCase):
         self.assertEqual(payload["name"], "stale-node")
 
     def test_already_offline_node_is_skipped(self):
-        """已离线节点被跳过：不修改 DB，不发布事件"""
+        """已离线且无路由的节点被跳过：不修改 DB，不发布事件"""
         node = _make_node(name="offline-node", online=False)
 
         with patch("src.apps.plugin.core.event_bus.EventBus") as event_bus_cls:
@@ -180,3 +181,111 @@ class SweepStaleOnlineNodesTests(TestCase):
         warning_count.assert_called_once()
         self.assertEqual(cache.get(f"{CACHE_PREFIX_ALARM_TREND}{current_minute}"), 7)
         self.assertEqual(cache.get(f"{CACHE_KEY_NODE_ALARM_TREND_LOCK}:{current_minute}"), "1")
+
+
+class SweepSelfHealOnlineTests(TestCase):
+    """online=False 但网关路由恢复的节点应自愈回在线（长任务心跳中断场景）"""
+
+    def setUp(self):
+        cache.clear()
+        raw_redis_patcher = patch(
+            "src.apps.node_manager.utils.node_cache._raw_redis",
+            return_value=None,
+        )
+        raw_redis_patcher.start()
+        self.addCleanup(raw_redis_patcher.stop)
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_offline_node_with_live_route_self_heals_to_online(self):
+        """路由存在 + online=False → 置回 online，发布 node.online 并恢复副作用"""
+        from src.apps.node_manager.models import Node_Event
+
+        node = _make_node(name="healed-node", online=False)
+        cache.set(_route_key(node), {"gateway_id": "gw-1"}, timeout=120)
+
+        with patch("src.apps.plugin.core.event_bus.EventBus") as event_bus_cls, \
+                patch("src.apps.plugin.core.manager.plugin_manager") as plugin_manager, \
+                patch(
+                    "src.apps.node_manager.services.system_operations"
+                    ".NodeSystemOperationService.mark_node_online"
+                ) as mark_online:
+            instance = MagicMock()
+            event_bus_cls.return_value = instance
+            transitioned = tasks().sweep_stale_online_nodes()
+
+        self.assertEqual(transitioned, 1)
+        node.node_baseinfo.refresh_from_db()
+        self.assertTrue(node.node_baseinfo.online)
+        instance.publish_sync.assert_called_once_with(
+            "node.online",
+            {"uuid": str(node.uuid), "name": "healed-node"},
+            raise_on_error=False,
+        )
+        mark_online.assert_called_once_with(str(node.uuid))
+        plugin_manager.sync_enabled_node_plugins_for_node.assert_called_once_with(str(node.uuid))
+        plugin_manager.sync_disabled_plugins_for_node.assert_called_once_with(str(node.uuid))
+        self.assertTrue(
+            Node_Event.objects.filter(node=node, type="节点在线状态已恢复").exists()
+        )
+
+    def test_offline_node_without_route_stays_offline(self):
+        """路由不存在 + online=False → 保持离线，无副作用"""
+        node = _make_node(name="dead-node", online=False)
+
+        with patch("src.apps.plugin.core.event_bus.EventBus") as event_bus_cls, \
+                patch("src.apps.plugin.core.manager.plugin_manager") as plugin_manager:
+            instance = MagicMock()
+            event_bus_cls.return_value = instance
+            transitioned = tasks().sweep_stale_online_nodes()
+
+        self.assertEqual(transitioned, 0)
+        instance.publish_sync.assert_not_called()
+        plugin_manager.sync_enabled_node_plugins_for_node.assert_not_called()
+        node.node_baseinfo.refresh_from_db()
+        self.assertFalse(node.node_baseinfo.online)
+
+    def test_mixed_nodes_offline_sweep_and_online_self_heal(self):
+        """同一轮内：过期在线节点置离线 + 路由恢复离线节点自愈，各计一次迁移"""
+        stale = _make_node(name="stale-online", online=True)
+        recovered = _make_node(name="recovered-offline", online=False)
+        cache.set(_route_key(recovered), {"gateway_id": "gw-2"}, timeout=120)
+
+        with patch("src.apps.plugin.core.event_bus.EventBus") as event_bus_cls, \
+                patch("src.apps.plugin.core.manager.plugin_manager") as plugin_manager:
+            instance = MagicMock()
+            event_bus_cls.return_value = instance
+            transitioned = tasks().sweep_stale_online_nodes()
+
+        self.assertEqual(transitioned, 2)
+        stale.node_baseinfo.refresh_from_db()
+        recovered.node_baseinfo.refresh_from_db()
+        self.assertFalse(stale.node_baseinfo.online)
+        self.assertTrue(recovered.node_baseinfo.online)
+        published = {
+            (c.args[0], c.args[1]["uuid"]) for c in instance.publish_sync.call_args_list
+        }
+        self.assertEqual(
+            published,
+            {("node.offline", str(stale.uuid)), ("node.online", str(recovered.uuid))},
+        )
+        plugin_manager.sync_enabled_node_plugins_for_node.assert_called_once_with(
+            str(recovered.uuid)
+        )
+
+    def test_lock_held_blocks_self_heal(self):
+        """锁被持有时自愈分支同样不执行"""
+        cache.set(CACHE_KEY_NODE_SWEEP_LOCK, "other-instance", timeout=120)
+        node = _make_node(name="locked-offline", online=False)
+        cache.set(_route_key(node), {"gateway_id": "gw-3"}, timeout=120)
+
+        with patch("src.apps.plugin.core.event_bus.EventBus") as event_bus_cls:
+            instance = MagicMock()
+            event_bus_cls.return_value = instance
+            result = tasks().sweep_stale_online_nodes()
+
+        self.assertEqual(result, -1)
+        instance.publish_sync.assert_not_called()
+        node.node_baseinfo.refresh_from_db()
+        self.assertFalse(node.node_baseinfo.online)

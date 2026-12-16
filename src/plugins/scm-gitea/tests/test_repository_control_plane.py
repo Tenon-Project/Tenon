@@ -56,6 +56,7 @@ class FakeRepository:
     def __init__(self, store):
         self.store = store
         self.archived = []
+        self.reconcile_calls = 0
 
     def ensure_repository(self, **kwargs):
         binding = {
@@ -69,6 +70,10 @@ class FakeRepository:
             "last_commit": "",
         }
         self.store.repositories[str(kwargs["code_repository_id"])] = binding
+        return dict(binding)
+
+    def reconcile_clone_urls(self, binding):
+        self.reconcile_calls += 1
         return dict(binding)
 
     def archive_repository(self, *, code_repository_id):
@@ -301,3 +306,44 @@ def test_repository_create_rejects_removed_deploy_key_compatibility_fields():
             deploy_key_public_key="ssh-ed25519 AAAA",
             deploy_key_title="workspace-key",
         ))
+
+
+def test_repository_read_views_reconcile_clone_urls_and_persist_healing():
+    """get/list/archive 视图前按当前设置重算克隆地址，自愈结果回写绑定行。"""
+    service, store, repository, *_ = _control_plane()
+    service.create(_payload())
+    current_ssh = store.repositories[REPOSITORY_ID]["ssh_clone_url"]
+    # 模拟部署设置变更后的遗留快照：存储行回退到旧的单标签网关 host
+    store.repositories[REPOSITORY_ID]["ssh_clone_url"] = current_ssh.replace(
+        "git.panel.example.test:2222", "gitea-ssh:443", 1,
+    )
+
+    def heal(binding):
+        data = dict(binding)
+        data["ssh_clone_url"] = current_ssh
+        store.repositories[str(data["code_repository_id"])] = dict(data)
+        return data
+
+    repository.reconcile_clone_urls = heal
+
+    got = service.get({
+        "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+    })
+    assert got["ssh_clone_url"] == current_ssh
+    assert store.repositories[REPOSITORY_ID]["ssh_clone_url"] == current_ssh
+
+    listed = service.list({
+        "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+        "project_id": PROJECT_ID,
+    })
+    assert [item["ssh_clone_url"] for item in listed] == [current_ssh]
+
+    archived = service.archive({
+        "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+    })
+    assert archived["ssh_clone_url"] == current_ssh
+    assert archived["state"] == "archived"
