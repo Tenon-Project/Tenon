@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from src.apps.plugin.core.port_adapters import LocalServicePortAdapter
+from src.apps.plugin.core.sandbox import enter_plugin_context, exit_plugin_context, runtime_guard
 from src.apps.plugin.ports.local_service import LocalServiceStartSpec
 
 
@@ -386,3 +387,57 @@ def test_local_service_rejects_oversized_response_while_streaming(
         adapter.request('sample-plugin', 'oversized', method='GET', path='/large')
 
     assert client.response.closed is True
+
+
+def test_local_service_resolves_bind_host_env_under_plugin_guard(
+    local_service_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """插件执行上下文（沙箱环境守卫激活）中部署 env 仍需解析监听接口与对端地址。
+
+    回归场景：worker 执行插件 handler 时 ``execute_safe`` 对环境守卫
+    全进程生效；宿主侧的 bind_host / registration_host 解析若落在
+    ``host_runtime_context`` 之外，``os.environ.get`` 会静默落回默认值，
+    跨容器部署退化为环回监听（对端进程探测不到，注册键被清除）。
+    """
+    plugin_dir, data_dir = local_service_paths
+    process = _FakeProcess()
+    launched: list[list[str]] = []
+    monkeypatch.setenv('TENON_LOCAL_SERVICE_BIND_HOST', '0.0.0.0')
+    monkeypatch.setenv('TENON_LOCAL_SERVICE_REGISTRATION_HOST', 'sm-worker')
+
+    def popen_factory(command: list[str], **_kwargs: object) -> _FakeProcess:
+        """记录宿主实际启动参数。"""
+        launched.append(list(command))
+        return process
+
+    adapter = LocalServicePortAdapter(
+        popen_factory=popen_factory,
+        port_allocator=lambda: 34567,
+        health_probe=lambda _port, _path: True,
+    )
+    token = enter_plugin_context('sample-plugin')
+    try:
+        with runtime_guard():
+            adapter.start(
+                'sample-plugin',
+                str(plugin_dir),
+                str(data_dir),
+                LocalServiceStartSpec(
+                    service_id='tensorboard-session-1',
+                    entry_point='tensorboard',
+                    args=('--host', '{host}', '--port', '{port}'),
+                    cwd=str(data_dir),
+                    health_path='/',
+                ),
+            )
+    finally:
+        exit_plugin_context(token)
+
+    assert launched[0] == [
+        str(plugin_dir / 'venv' / 'bin' / 'tensorboard'),
+        '--host',
+        '0.0.0.0',
+        '--port',
+        '34567',
+    ]

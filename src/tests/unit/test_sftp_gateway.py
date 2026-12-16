@@ -22,6 +22,7 @@ from src.apps.plugin.core.sftp_gateway.config import (
 from src.apps.plugin.core.sftp_gateway.provisioning import (
     SftpGoUnavailable,
     _extract_binary,
+    platform_asset,
     resolve_binary,
     sftpgo_version,
 )
@@ -343,7 +344,16 @@ def test_preflight_sftpgo_probe(settings, tmp_path):
     assert '未启用' in detail
 
 
-@pytest.mark.skipif(shutil.which('sftpgo') is None, reason='本机未安装 sftpgo')
+def _embedded_sftpgo_skippable() -> bool:
+    """内嵌 SFTPGo 监督测试是否因环境不可执行而跳过。
+
+    固定版本 SFTPGo 资源包仅对声明平台提供（PINNED_ASSETS 目前仅 linux）；
+    当前平台无资源包时 supervisor 无法拉起内嵌实例，属平台限制而非缺陷。
+    """
+    return shutil.which('sftpgo') is None or platform_asset() is None
+
+
+@pytest.mark.skipif(_embedded_sftpgo_skippable(), reason='本机未安装 sftpgo 或当前平台无固定版本 SFTPGo 资源包')
 def test_supervisor_starts_and_stops_embedded_sftpgo(sftp_cache, settings, tmp_path, monkeypatch):
     """supervisor 自动拉起 SFTPGo、发布 running 状态并在 stop 后回收进程。"""
     import socket

@@ -282,7 +282,14 @@ def test_claim_does_not_steal_active_lock() -> None:
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_confirmation_expiry_sweep_expires_unconfirmed_async_rows(legacy) -> None:
+def test_confirmation_expiry_sweep_async_row_handling(legacy) -> None:
+    """异步确认单与过期清扫的契约分界。
+
+    legacy=False：设了 challenge_expires_at 的异步确认单**不**随 TTL 置过期
+    （该字段是「保持到票据失效」的下限而非过期触发点，窗口保持等待人工
+    确认，见 node_manager 维护窗口收敛测试）；
+    legacy=True：无过期时间的存量异步单按创建时间兜底置过期。
+    """
     import uuid
 
     from src.apps.core.guard.models import GuardConfirmation
@@ -310,8 +317,12 @@ def test_confirmation_expiry_sweep_expires_unconfirmed_async_rows(legacy) -> Non
     result = run_confirmation_expiry_sweep()
 
     confirmation.refresh_from_db()
-    assert confirmation.status == "expired"
-    assert result == {"scanned": 1, "expired": 1}
+    if legacy:
+        assert confirmation.status == "expired"
+        assert result == {"scanned": 1, "expired": 1}
+    else:
+        assert confirmation.status == "challenged"
+        assert result["expired"] == 0
 
 
 def test_report_result_during_execute_is_not_overwritten(monkeypatch) -> None:

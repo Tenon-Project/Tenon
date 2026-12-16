@@ -138,6 +138,8 @@ from src.util.cache_keys import (
     CACHE_TTL_PERM_CACHE,
     CACHE_PREFIX_HOST_PROCESS_STATE,
     CACHE_TTL_HOST_PROCESS_STATE,
+    CACHE_PREFIX_LOCAL_SERVICE_REGISTRY,
+    CACHE_TTL_LOCAL_SERVICE_REGISTRY,
     CACHE_PREFIX_GATEWAY_INSTANCE,
     CACHE_TTL_GATEWAY_INSTANCE,
     CACHE_PREFIX_NODE_ROUTE,
@@ -410,6 +412,16 @@ CACHE_KEY_SPECS = [
         CACHE_TTL_HOST_PROCESS_STATE,
         "acceptable",
         "supervisor_reconcile_rewrite",
+    ),
+    # 插件本地服务跨进程注册（host/port/pid/owner_pid）：由启动进程写入，
+    # 供其他进程代理/查询/停止。进程生命周期权威在启动进程，Redis 丢失或
+    # 陈旧时 status 回退本地表与存活探测，重新 prepare 或 stop 即恢复。
+    (
+        CACHE_PREFIX_LOCAL_SERVICE_REGISTRY,
+        "plugin.core.local_service",
+        CACHE_TTL_LOCAL_SERVICE_REGISTRY,
+        "acceptable",
+        "reprobe_or_reprepare_on_miss",
     ),
     # === gRPC Gateway 与节点 PKI/mTLS ===
     (

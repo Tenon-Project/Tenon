@@ -1132,8 +1132,15 @@ class PluginService:
         env: tuple[tuple[str, str], ...] = (),
         health_path: str = '/',
         startup_timeout_seconds: float = 30.0,
+        bind_host: str = '',
+        registration_host: str = '',
     ):
-        """启动插件隔离环境内的本地 HTTP 服务。"""
+        """启动插件隔离环境内的本地 HTTP 服务。
+
+        ``args`` 支持 ``{port}`` / ``{host}`` 占位符。``bind_host`` /
+        ``registration_host`` 留空时由宿主按部署环境变量解析（跨容器部署
+        由 worker 侧环境变量给出监听接口与对端可达地址）。
+        """
         self._require_permission('plugin.local_service.manage')
         from src.apps.plugin.ports.local_service import LocalServiceStartSpec
 
@@ -1150,6 +1157,8 @@ class PluginService:
                 env=tuple((str(key), str(value)) for key, value in env),
                 health_path=str(health_path or '/'),
                 startup_timeout_seconds=float(startup_timeout_seconds),
+                bind_host=str(bind_host or ''),
+                registration_host=str(registration_host or ''),
             ),
         )
 

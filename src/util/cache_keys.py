@@ -68,6 +68,15 @@ CACHE_TTL_RUNTIME_EVENT_NONCE = 90
 CACHE_PREFIX_HOST_PROCESS_STATE = "sm:host_process:state:"
 CACHE_TTL_HOST_PROCESS_STATE = 120
 
+# 插件本地服务跨进程注册（owner=apps.plugin.core.port_adapters）：
+# 子进程由某进程（如独立 worker）成功启动后登记 host/port/pid，供其他
+# 进程（如 django）跨进程代理、查询状态与请求停止。Redis 仅存观测态，
+# 进程生命周期权威在启动进程本身；丢失容忍——status 回退本地表，
+# 重新 prepare / stop 清理即可恢复。TTL 24h，存活期间由 status/request
+# 命中时续写，避免长任务超过 TTL 后被误判停止。
+CACHE_PREFIX_LOCAL_SERVICE_REGISTRY = "sm:local_service:"
+CACHE_TTL_LOCAL_SERVICE_REGISTRY = 24 * 60 * 60
+
 # OTP
 CACHE_KEY_BIND_OTP_EMAIL = "BindOtpEmailCode"
 CACHE_KEY_UNBIND_OTP_EMAIL = "UnbindOtpEmailCode"

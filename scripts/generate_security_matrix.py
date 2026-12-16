@@ -525,9 +525,21 @@ PLUGIN_DEVTOOLS_MATRIX = [
     {
         "id": "plugin_local_service.loopback_process_isolation",
         "area": "plugin_local_service",
-        "surface": "plugin venv local HTTP process and loopback proxy",
+        "surface": "plugin venv local HTTP process, loopback proxy and cross-process registry proxy",
         "required_permissions": ["plugin.local_service.manage"],
-        "must_cover": ["仅允许插件 venv 入口", "cwd 限定插件数据目录", "不继承宿主敏感环境变量", "代理目标固定环回地址", "路径穿越与外部 URL 拒绝", "请求响应头白名单", "请求体与流式响应体限流", "插件卸载自动停止全部子进程"],
+        "must_cover": [
+            "仅允许插件 venv 入口",
+            "cwd 限定插件数据目录",
+            "不继承宿主敏感环境变量",
+            "代理目标为本进程环回或宿主校验的跨进程注册地址，插件不能直接注入对端",
+            "跨进程注册主机/端口格式校验，异常值按未注册处理防越界代理目标",
+            "陈旧注册与不可达对端失败关闭并清理",
+            "路径穿越与外部 URL 拒绝",
+            "请求响应头白名单",
+            "请求体与流式响应体限流",
+            "跨进程停止任务载荷严格校验（未知字段/类型非法/越界 pid 拒绝）",
+            "插件卸载自动停止全部子进程",
+        ],
     },
     {
         "id": "plugin_node_service.authenticated_peer_proxy",

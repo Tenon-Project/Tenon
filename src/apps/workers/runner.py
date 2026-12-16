@@ -85,7 +85,6 @@ class WorkerRunner:
 
         task_type = task.get("task_type", "")
         task_id = task.get("task_id", "unknown")
-        Log.info(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
         payload = task.get("payload", {})
         source_dlq_task_id = str(task.get("source_dlq_task_id") or "").strip()
         handler = self._resolve_handler(task_type)
@@ -195,6 +194,10 @@ class WorkerRunner:
                 })
                 Log.warning(f"Worker: no handler for task_type={task_type} (task_id={task_id})")
                 return
+
+        # 走到这里的任务都会实际执行（禁用插件/延后/DLQ/无 handler 已提前终结），
+        # 在此打接收日志：被提前终结的任务不产生每轮轮询的接收日志噪音。
+        Log.info(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
 
         # handler 一律接收 TaskEnvelope，避免各处再从裸 dict 里各自取键
         envelope = TaskEnvelope(

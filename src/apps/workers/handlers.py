@@ -2,6 +2,9 @@
 
 在 apps.py 的 ready() 中导入此模块即可注册 handler。
 """
+import os
+import time
+
 from src.apps.workers.task_queue import task_handler
 from src.util.logger import Log
 from src.util.shell_safety import shell_fingerprint
@@ -599,6 +602,68 @@ def handle_cluster_federation_execute(payload: dict):
             for member in result.members
         ],
     }
+
+
+@task_handler("plugin.local_service.stop")
+def handle_plugin_local_service_stop(payload: dict[str, object]) -> dict[str, object]:
+    """跨进程终止插件本地服务子进程（请求方进程未持有该服务运行时）。
+
+    请求方（如 django）的 ``stop()`` 查不到本进程运行态时入队此任务，由
+    持有子进程的 worker 执行：优先经进程内运行态表终止（可同时关闭日志
+    句柄）；未命中时（属主进程已重启/多副本）按注册 pid 兜底清理孤儿
+    子进程，防止 stop 请求后服务泄漏。
+    """
+    if not isinstance(payload, dict) or set(payload) != {"plugin_id", "service_id", "pid"}:
+        raise ValueError("本地服务停止任务载荷无效")
+    plugin_id = str(payload.get("plugin_id") or "").strip()
+    service_id = str(payload.get("service_id") or "").strip()
+    pid = payload.get("pid")
+    if not plugin_id or not service_id:
+        raise ValueError("本地服务停止任务缺少标识")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ValueError("本地服务停止任务 pid 非法")
+
+    from src.apps.plugin.core.port_adapters import default_local_service_port_adapter
+
+    adapter = default_local_service_port_adapter()
+    stopped_locally = adapter.stop(plugin_id, service_id)
+    if not stopped_locally:
+        _kill_local_service_pid(pid)
+    return {"stopped": True, "stopped_locally": stopped_locally}
+
+
+def _kill_local_service_pid(pid: int) -> None:
+    """按 pid 兜底终止本地服务子进程：先优雅终止，超时后强制杀死。"""
+    import signal
+
+    def _alive(target_pid: int) -> bool:
+        try:
+            os.kill(target_pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    if not _alive(pid):
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 5.0
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if _alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            # 非本进程子进程（属主已退出）无法 waitpid，跳过即可。
+            pass
 
 
 @task_handler("agent.extension.install")

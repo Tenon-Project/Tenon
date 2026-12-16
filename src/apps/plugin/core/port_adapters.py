@@ -33,6 +33,11 @@ if TYPE_CHECKING:
 from django.core.cache import cache
 from django.conf import settings
 
+from src.util.cache_keys import (
+    CACHE_PREFIX_LOCAL_SERVICE_REGISTRY,
+    CACHE_TTL_LOCAL_SERVICE_REGISTRY,
+)
+
 from src.apps.node_manager.rpc import (
     default_docker_rpc,
     default_file_rpc,
@@ -1616,6 +1621,18 @@ class LocalServicePortAdapter:
     })
     _MAX_REQUEST_BYTES = 8 * 1024 * 1024
     _MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+    # 跨进程注册与主机名校验：地址必须是合法主机名/域名/IP，防止注册值
+    # 被用于拼出越界代理目标（SSRF）。
+    _HOSTNAME_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$')
+    _WILDCARD_BIND_HOSTS = frozenset({'0.0.0.0', '::'})
+    # 跨进程停止任务：请求方进程未持有子进程运行时，入队给 worker 终结。
+    LOCAL_SERVICE_STOP_TASK = 'plugin.local_service.stop'
+    # 跨容器部署的中性宿主环境变量（对全部使用本地服务的插件同等生效）：
+    # 服务预期监听接口与其他进程代理地址。spec 显式值优先于环境变量。
+    BIND_HOST_ENV = 'TENON_LOCAL_SERVICE_BIND_HOST'
+    REGISTRATION_HOST_ENV = 'TENON_LOCAL_SERVICE_REGISTRATION_HOST'
+    # 跨进程注册地址的存活探测超时（秒）。
+    _REGISTRY_PROBE_TIMEOUT_SECONDS = 0.25
 
     def __init__(
         self,
@@ -1664,6 +1681,128 @@ class LocalServicePortAdapter:
                 return True
         except OSError:
             return False
+
+    @classmethod
+    def _validate_host(cls, value: str, *, field_name: str) -> str:
+        """校验服务监听/代理地址（主机名、域名或 IP），防越界代理目标。"""
+        normalized = str(value or '').strip()
+        if not normalized or len(normalized) > 253:
+            raise ValueError(f'本地服务 {field_name} 必须为不超过 253 字符的地址')
+        if not cls._HOSTNAME_RE.fullmatch(normalized):
+            raise ValueError(f'本地服务 {field_name} 格式非法')
+        return normalized
+
+    @classmethod
+    def _resolve_bind_host(cls, spec: LocalServiceStartSpec) -> str:
+        """解析服务监听接口：spec 显式值 > 宿主环境变量 > 环回。"""
+        if spec.bind_host:
+            return cls._validate_host(spec.bind_host, field_name='bind_host')
+        return cls._validate_host(
+            os.environ.get(cls.BIND_HOST_ENV, '') or '127.0.0.1',
+            field_name='bind_host',
+        )
+
+    @classmethod
+    def _resolve_registration_host(cls, spec: LocalServiceStartSpec, bind_host: str) -> str:
+        """解析其他进程的代理地址：spec 显式值 > 宿主环境变量 > 监听接口。
+
+        通配监听地址（0.0.0.0/::）没有可直接代理的具体地址，回退环回；
+        跨容器部署由环境变量显式给出对端可达地址（如容器服务名）。
+        """
+        if spec.registration_host:
+            return cls._validate_host(spec.registration_host, field_name='registration_host')
+        environment_host = str(os.environ.get(cls.REGISTRATION_HOST_ENV, '') or '').strip()
+        if environment_host:
+            return cls._validate_host(environment_host, field_name='registration_host')
+        if bind_host in cls._WILDCARD_BIND_HOSTS:
+            return '127.0.0.1'
+        return bind_host
+
+    @staticmethod
+    def _probe_target_host(bind_host: str) -> str:
+        """解析健康探测地址：通配绑定按环回探测（0.0.0.0 含环回）。"""
+        if bind_host in LocalServicePortAdapter._WILDCARD_BIND_HOSTS:
+            return '127.0.0.1'
+        return bind_host
+
+    @staticmethod
+    def _probe_host_port(host: str, port: int) -> bool:
+        """探测跨进程注册地址是否仍在监听。"""
+        try:
+            with socket.create_connection((str(host), int(port)), timeout=LocalServicePortAdapter._REGISTRY_PROBE_TIMEOUT_SECONDS):
+                return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _registry_key(plugin_id: str, service_id: str) -> str:
+        """构造本地服务跨进程注册键。"""
+        return f'{CACHE_PREFIX_LOCAL_SERVICE_REGISTRY}{plugin_id}:{service_id}'
+
+    @classmethod
+    def _read_registry(cls, plugin_id: str, service_id: str) -> dict[str, object] | None:
+        """读取跨进程服务注册；异常或值非法按未注册处理（失败关闭）。"""
+        try:
+            value = cache.get(cls._registry_key(plugin_id, service_id))
+        except Exception as exc:
+            Log.debug(f"[LocalServicePort] 读取服务注册失败 {plugin_id}/{service_id}: {type(exc).__name__}")
+            return None
+        if not isinstance(value, dict):
+            return None
+        host = str(value.get('host') or '').strip()
+        port = value.get('port')
+        pid = value.get('pid')
+        if not host or isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+            return None
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        # 读取侧复核主机格式：注册值仅允许合法主机名/域名/IP，防止异常
+        # Redis 内容被拼出越界代理目标。
+        try:
+            cls._validate_host(host, field_name='registration_host')
+        except ValueError:
+            return None
+        return {'host': host, 'port': int(port), 'pid': int(pid)}
+
+    def _write_registry(self, plugin_id: str, service_id: str, host: str, port: int, pid: int) -> None:
+        """启动成功后登记观测态；登记失败仅降级为单进程可见，不阻断服务。"""
+        try:
+            cache.set(
+                self._registry_key(plugin_id, service_id),
+                {
+                    'host': host,
+                    'port': int(port),
+                    'pid': int(pid),
+                    'owner_pid': os.getpid(),
+                    'started_at': time.time(),
+                },
+                timeout=CACHE_TTL_LOCAL_SERVICE_REGISTRY,
+            )
+        except Exception as exc:
+            Log.warning(
+                f"[LocalServicePort] 服务注册写入失败 {plugin_id}/{service_id}: {type(exc).__name__}"
+            )
+
+    def _renew_registry(self, plugin_id: str, service_id: str, host: str, port: int, pid: int) -> None:
+        """存活探测命中后续写 TTL，避免长任务超过 TTL 被误判停止。"""
+        self._write_registry(plugin_id, service_id, host, port, pid)
+
+    def _delete_registry(self, plugin_id: str, service_id: str) -> None:
+        """删除跨进程服务注册（幂等，失败容忍）。"""
+        try:
+            cache.delete(self._registry_key(plugin_id, service_id))
+        except Exception as exc:
+            Log.debug(f"[LocalServicePort] 删除服务注册失败 {plugin_id}/{service_id}: {type(exc).__name__}")
+
+    def _registered_handle(self, plugin_id: str, service_id: str, registration: dict[str, object]) -> LocalServiceHandle:
+        """把跨进程注册转换为公开句柄。"""
+        return LocalServiceHandle(
+            plugin_id=plugin_id,
+            service_id=service_id,
+            port=int(registration['port']),
+            pid=int(registration['pid']),
+            running=True,
+        )
 
     @classmethod
     def _validate_identifier(cls, value: str, *, field_name: str, pattern: re.Pattern[str]) -> str:
@@ -1728,7 +1867,13 @@ class LocalServicePortAdapter:
         data_dir: str,
         spec: LocalServiceStartSpec,
     ) -> LocalServiceHandle:
-        """启动插件 venv 内入口并等待环回端口就绪。"""
+        """启动插件 venv 内入口并等待端口就绪，成功后登记跨进程观测态。
+
+        监听接口与跨进程代理地址由 spec / 宿主环境变量解析（见
+        ``_resolve_bind_host`` / ``_resolve_registration_host``）；``args`` 中的
+        ``{host}`` 占位符替换为监听接口。本地表未命中但跨进程注册仍存活时
+        直接复用（幂等），避免重复拉起子进程。
+        """
         safe_plugin_id = self._validate_identifier(plugin_id, field_name='plugin_id', pattern=self._SERVICE_ID_RE)
         service_id = self._validate_identifier(spec.service_id, field_name='service_id', pattern=self._SERVICE_ID_RE)
         entry_point = self._validate_identifier(
@@ -1741,13 +1886,30 @@ class LocalServicePortAdapter:
 
         # 本地服务是宿主能力：入口 stat、日志文件与子进程都必须脱离插件
         # 沙箱上下文执行，否则持久化 venv 与 /dev/null 会被文件守卫拒绝。
+        # 部署环境变量解析（bind_host / registration_host）同属宿主侧关注，
+        # 必须放在 host_runtime_context 内：从插件 handler 帧调用时沙箱的
+        # 环境守卫对全进程生效，os.environ.get 会静默落回默认值，使跨容器
+        # 部署退化为环回监听。
         with self._lock, host_runtime_context():
+            bind_host = self._resolve_bind_host(spec)
+            registration_host = self._resolve_registration_host(spec, bind_host)
             existing = self._services.get(key)
             if existing is not None and existing.process.poll() is None:
                 return self._handle(existing)
             if existing is not None:
                 self._close_runtime(existing)
                 self._services.pop(key, None)
+
+            # 本地表未命中时回查跨进程注册：其他进程（如 worker）拉起且仍存活
+            # 的服务直接复用；注册已陈旧则清理后重新拉起。
+            registration = self._read_registry(safe_plugin_id, service_id)
+            if registration is not None:
+                reg_host = str(registration['host'])
+                reg_port = int(registration['port'])
+                if self._probe_host_port(reg_host, reg_port):
+                    self._renew_registry(safe_plugin_id, service_id, reg_host, reg_port, int(registration['pid']))
+                    return self._registered_handle(safe_plugin_id, service_id, registration)
+                self._delete_registry(safe_plugin_id, service_id)
 
             safe_data_dir = self._assert_within(data_dir, data_dir, message='插件数据目录非法')
             safe_cwd = self._assert_within(
@@ -1769,7 +1931,7 @@ class LocalServicePortAdapter:
                 raise ValueError('本地服务端口非法')
             arguments: list[str] = []
             for raw_arg in spec.args:
-                argument = str(raw_arg).replace('{port}', str(port))
+                argument = str(raw_arg).replace('{port}', str(port)).replace('{host}', bind_host)
                 if '\x00' in argument or len(argument) > 4096:
                     raise ValueError('本地服务参数非法')
                 arguments.append(argument)
@@ -1799,12 +1961,20 @@ class LocalServicePortAdapter:
             self._services[key] = runtime
 
         timeout = max(0.1, min(float(spec.startup_timeout_seconds), 120.0))
+        # 通配/环回绑定沿用注入的健康探测（默认探环回）；具体 IP 绑定直接
+        # 探测该地址，避免探错接口误判未就绪。
+        probe_host = self._probe_target_host(bind_host)
+        if probe_host == '127.0.0.1':
+            live_probe = lambda: self._health_probe(port, spec.health_path)  # noqa: E731
+        else:
+            live_probe = lambda: self._probe_host_port(probe_host, port)  # noqa: E731
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 self.stop(safe_plugin_id, service_id)
                 raise RuntimeError(f'本地服务启动失败，退出码: {process.poll()}')
-            if self._health_probe(port, spec.health_path):
+            if live_probe():
+                self._write_registry(safe_plugin_id, service_id, registration_host, port, int(process.pid))
                 return self._handle(runtime)
             time.sleep(0.1)
         self.stop(safe_plugin_id, service_id)
@@ -1837,7 +2007,12 @@ class LocalServicePortAdapter:
         body: bytes = b'',
         timeout_seconds: float = 15.0,
     ) -> LocalServiceHttpResponse:
-        """代理到插件拥有的环回服务并限制头、请求体和响应体。"""
+        """代理到插件拥有的本地服务并限制头、请求体和响应体。
+
+        优先使用本进程运行态（环回）；本进程未持有时回查跨进程注册，代理
+        到注册的对端地址（支持 worker 容器内服务被 django 容器代理）。对端
+        连接失败视为服务已停止：清理陈旧注册并按「本地服务未运行」处理。
+        """
         safe_path = self._safe_proxy_path(path)
         safe_method = str(method or '').upper()
         if safe_method not in {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'}:
@@ -1845,9 +2020,27 @@ class LocalServicePortAdapter:
         payload = bytes(body or b'')
         if len(payload) > self._MAX_REQUEST_BYTES:
             raise ValueError('本地服务代理请求体过大')
-        runtime = self._services.get((str(plugin_id), str(service_id)))
-        if runtime is None or runtime.process.poll() is not None:
-            raise RuntimeError('本地服务未运行')
+        key = (str(plugin_id), str(service_id))
+        with self._lock:
+            runtime = self._services.get(key)
+        via_registry = False
+        registration: dict[str, object] | None = None
+        target_host = '127.0.0.1'
+        target_port: int
+        if runtime is not None and runtime.process.poll() is None:
+            target_port = runtime.port
+        else:
+            if runtime is not None:
+                with self._lock:
+                    if self._services.get(key) is runtime:
+                        self._close_runtime(runtime)
+                        self._services.pop(key, None)
+            registration = self._read_registry(*key)
+            if registration is None:
+                raise RuntimeError('本地服务未运行')
+            via_registry = True
+            target_host = str(registration['host'])
+            target_port = int(registration['port'])
         forwarded_headers = {
             str(name): str(value)
             for name, value in headers
@@ -1857,15 +2050,23 @@ class LocalServicePortAdapter:
         if client is None:
             import requests
             client = requests
-        response = client.request(
-            safe_method,
-            f'http://127.0.0.1:{runtime.port}{safe_path}',
-            headers=forwarded_headers,
-            data=payload,
-            timeout=max(0.1, min(float(timeout_seconds), 30.0)),
-            allow_redirects=False,
-            stream=True,
-        )
+        try:
+            response = client.request(
+                safe_method,
+                f'http://{target_host}:{target_port}{safe_path}',
+                headers=forwarded_headers,
+                data=payload,
+                timeout=max(0.1, min(float(timeout_seconds), 30.0)),
+                allow_redirects=False,
+                stream=True,
+            )
+        except OSError as exc:
+            # 仅对跨进程对端把连接失败判定为服务停止；本进程环回失败
+            # 保持原样抛出，避免掩盖代理实现错误。
+            if via_registry:
+                self._delete_registry(*key)
+                raise RuntimeError('本地服务未运行') from exc
+            raise
         try:
             content = self._read_limited_response(response)
             response_headers = tuple(
@@ -1876,6 +2077,8 @@ class LocalServicePortAdapter:
                     and str(name).lower() in self._FORWARDED_RESPONSE_HEADERS
                 )
             )
+            if via_registry and registration is not None:
+                self._renew_registry(*key, target_host, target_port, int(registration['pid']))
             return LocalServiceHttpResponse(
                 status_code=int(response.status_code),
                 headers=response_headers,
@@ -1913,12 +2116,20 @@ class LocalServicePortAdapter:
             runtime.log_handle.close()
 
     def stop(self, plugin_id: str, service_id: str) -> bool:
-        """幂等停止插件拥有的单个服务。"""
+        """幂等停止插件拥有的单个服务。
+
+        本进程持有运行态时直接终止子进程；本进程未持有但跨进程注册仍存在
+        时，入队停止任务由持有进程（worker）终结子进程，并立即清理注册
+        （失败关闭：后续 status/request 按未运行处理）。
+        """
         key = (str(plugin_id), str(service_id))
         with self._lock:
             runtime = self._services.pop(key, None)
         if runtime is None:
-            return False
+            registration = self._read_registry(*key)
+            if registration is None:
+                return False
+            return self._dispatch_cross_process_stop(key, int(registration['pid']))
         try:
             if runtime.process.poll() is None:
                 runtime.process.terminate()
@@ -1929,29 +2140,95 @@ class LocalServicePortAdapter:
                     runtime.process.wait(timeout=2.0)
         finally:
             self._close_runtime(runtime)
+            self._delete_registry(*key)
+        return True
+
+    def _dispatch_cross_process_stop(self, key: tuple[str, str], pid: int) -> bool:
+        """把停止请求入队给持有子进程的 worker 进程。"""
+        from src.apps.workers.task_queue import TaskQueue
+
+        try:
+            TaskQueue.enqueue(
+                'default',
+                self.LOCAL_SERVICE_STOP_TASK,
+                {
+                    'plugin_id': key[0],
+                    'service_id': key[1],
+                    'pid': int(pid),
+                },
+                idempotency_key=f'local-service-stop:{key[0]}:{key[1]}',
+            )
+        except Exception as exc:
+            Log.error(
+                f"[LocalServicePort] 跨进程停止任务入队失败 {key[0]}/{key[1]}: {type(exc).__name__}: {exc}"
+            )
+            return False
+        self._delete_registry(*key)
         return True
 
     def stop_all(self, plugin_id: str) -> int:
-        """停止指定插件的全部本地服务。"""
+        """停止指定插件的全部本地服务（含跨进程注册项，尽力而为）。"""
+        owner_plugin_id = str(plugin_id)
         service_ids = [
             service_id
-            for owner_plugin_id, service_id in tuple(self._services.keys())
-            if owner_plugin_id == str(plugin_id)
+            for owner_plugin_id_, service_id in tuple(self._services.keys())
+            if owner_plugin_id_ == owner_plugin_id
         ]
-        return sum(1 for service_id in service_ids if self.stop(str(plugin_id), service_id))
+        for service_id in self._registered_service_ids(owner_plugin_id):
+            if service_id not in service_ids:
+                service_ids.append(service_id)
+        return sum(1 for service_id in service_ids if self.stop(owner_plugin_id, service_id))
+
+    def _registered_service_ids(self, plugin_id: str) -> list[str]:
+        """列出指定插件在跨进程注册表中的服务 ID；后端非 Redis 或不可用时返回空。"""
+        from src.util.redis_client import get_redis_client
+
+        try:
+            client = get_redis_client(write=False)
+        except Exception:
+            return []
+        try:
+            service_ids: list[str] = []
+            for raw_key in client.scan_iter(
+                match=f'{CACHE_PREFIX_LOCAL_SERVICE_REGISTRY}{plugin_id}:*', count=100,
+            ):
+                key_str = raw_key.decode('utf-8', 'replace') if isinstance(raw_key, bytes) else str(raw_key)
+                service_id = key_str.rsplit(':', 1)[-1]
+                if service_id:
+                    service_ids.append(service_id)
+            return service_ids
+        except Exception as exc:
+            Log.debug(f"[LocalServicePort] 扫描服务注册失败 {plugin_id}: {type(exc).__name__}")
+            return []
 
     def status(self, plugin_id: str, service_id: str) -> LocalServiceHandle:
-        """查询插件本地服务状态，未注册时返回停止态句柄。"""
-        runtime = self._services.get((str(plugin_id), str(service_id)))
-        if runtime is None:
-            return LocalServiceHandle(
-                plugin_id=str(plugin_id),
-                service_id=str(service_id),
-                port=0,
-                pid=0,
-                running=False,
-            )
-        return self._handle(runtime)
+        """查询插件本地服务状态，未注册时返回停止态句柄。
+
+        本进程未持有时回查跨进程注册：注册地址仍可连接则视为运行中并续写
+        TTL；连接失败说明服务已停（启动进程崩溃/已退出），清理陈旧注册。
+        """
+        key = (str(plugin_id), str(service_id))
+        runtime = self._services.get(key)
+        if runtime is not None and runtime.process.poll() is None:
+            return self._handle(runtime)
+        if runtime is not None:
+            with self._lock:
+                if self._services.get(key) is runtime:
+                    self._close_runtime(runtime)
+                    self._services.pop(key, None)
+        registration = self._read_registry(*key)
+        if registration is not None:
+            if self._probe_host_port(str(registration['host']), int(registration['port'])):
+                self._renew_registry(*key, str(registration['host']), int(registration['port']), int(registration['pid']))
+                return self._registered_handle(*key, registration)
+            self._delete_registry(*key)
+        return LocalServiceHandle(
+            plugin_id=key[0],
+            service_id=key[1],
+            port=0,
+            pid=0,
+            running=False,
+        )
 
 
 def default_local_service_port_adapter() -> LocalServicePortAdapter:

@@ -1253,6 +1253,11 @@ class PluginLoader:
             unregister_plugin_guard(plugin_id)
             unregister_plugin_docs(plugin_id)
             registry.unregister_plugin(plugin_id)
+            # 重载失败时共享注册表仍持有上一代实例与陈旧路由：陈旧 handler
+            # 指向已被清空的模块缓存，必须一并注销，否则后续请求命中旧
+            # handler 会在延迟导入时因模块缓存缺失而 500。
+            from src.apps.plugin.core.manager import plugin_manager
+            plugin_manager.registry.unregister_plugin(plugin_id)
             if manifest.get("api_version") == 2:
                 from src.apps.plugin.core.database import PluginModelRegistry
                 PluginModelRegistry.unregister_plugin(plugin_id)
@@ -1811,9 +1816,14 @@ class PluginLoader:
         unregister_plugin_docs(plugin_id)
 
         event_bus = EventBus()
-        registry = PluginRegistry()
         event_bus.unsubscribe_all(plugin_id)
-        registry.unregister_plugin(plugin_id)
+        # 从共享注册表（API 层读取侧）注销：临时 PluginRegistry 实例只能清理
+        # sys.modules 模块缓存，共享表里的陈旧路由与 handler 引用会残留——
+        # 卸载后下一次请求命中陈旧路由，其延迟相对导入在已被清空的模块
+        # 缓存上解析失败（ModuleNotFoundError），且陈旧路由还会短路冷运行时
+        # 的按需重载。
+        from src.apps.plugin.core.manager import plugin_manager
+        plugin_manager.registry.unregister_plugin(plugin_id)
         clear_declared_hooks_for_module(f'plugins.{plugin_id}.backend')
         plugin_venv_manager.remove_from_path(plugin_id, info.get('dir', ''))
         self._loaded_plugins.pop(plugin_id, None)

@@ -594,6 +594,40 @@ mappings:
     matrix_refs:
       - plugin_local_service.loopback_process_isolation
 
+  - test_id: tests.plugin.ports.test_local_service_cross_process.test_start_writes_cross_process_registration
+    surfaces: [plugin, process, cache]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter.start
+      - apps/workers/handlers.py:handle_plugin_local_service_stop
+    attack_types: [forbidden, validation]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
+  - test_id: tests.plugin.ports.test_local_service_cross_process.test_request_unreachable_peer_treated_as_not_running
+    surfaces: [plugin, process, network]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter.request
+    attack_types: [validation, forbidden]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
+  - test_id: tests.plugin.ports.test_local_service_cross_process.test_registry_rejects_malformed_values
+    surfaces: [plugin, process, cache, network]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter._read_registry
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter.request
+    attack_types: [validation, ssrf]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
+  - test_id: tests.plugin.ports.test_local_service_cross_process.test_stop_handler_rejects_invalid_payload
+    surfaces: [plugin, process, worker]
+    entrypoints:
+      - apps/workers/handlers.py:handle_plugin_local_service_stop
+    attack_types: [validation, forbidden]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
   # Plugin developer toolchain v2 security boundaries
 
   - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_regular_user_cannot_access_devtools_catalog
@@ -2123,3 +2157,61 @@ mappings:
       - apps/auth/api/auth/node_pki.py:get_node_method_policies
     attack_types: [authentication_bypass, policy_tampering, method_confusion]
     matrix_refs: [plugin_node_supply_chain.ed25519_mtls]
+
+  # Guard Preview v2 与插件卡片 srcdoc（跨组 IDOR、凭据脱敏、forever 门禁、
+  # 路径穿越/软链/大小/扩展名、伪造 CSP 剥离与严格 CSP 注入）
+  - test_id: tests.security.test_guard_preview_security
+    surfaces: [api, authorization, file, sandbox]
+    entrypoints:
+      - apps/core/guard/preview_schema.py
+      - apps/core/guard/presentation.py
+      - apps/core/guard/api/views.py
+    attack_types: [idor, information_disclosure, path_traversal, injection, validation, replay]
+    matrix_refs: [guard.preview_v2, guard.plugin_card_srcdoc]
+  - test_id: apps.core.guard.tests.test_phase3_plugin_cards
+    surfaces: [api, file, sandbox]
+    entrypoints:
+      - apps/core/guard/services/plugin_cards.py
+      - apps/core/guard/api/views.py
+    attack_types: [path_traversal, injection, information_disclosure, validation]
+    matrix_refs: [guard.plugin_card_srcdoc]
+  - test_id: apps.core.guard.tests.test_phase2_previews
+    surfaces: [api, authorization]
+    entrypoints:
+      - apps/core/guard/preview_schema.py
+      - apps/core/guard/presentation.py
+    attack_types: [idor, information_disclosure, validation]
+    matrix_refs: [guard.preview_v2]
+
+  # 节点接入引导（安装器使用面板分配 UUID、批量逐项对应、拒绝显示名冒充实 UUID）
+  - test_id: tests.unit.node_manager.test_node_installer_api
+    surfaces: [api, node, file]
+    entrypoints:
+      - apps/node_manager/services/node_installer/installer_service.py
+      - apps/node_manager/services/node_installer/platform_linux.py
+    attack_types: [validation, privilege_escalation, information_disclosure]
+    matrix_refs: [node.bootstrap_config, node.workload_capacity]
+  - test_id: apps.node_manager.tests.test_gpu_health_service.TestNormalization.test_unknown_device_field_rejects_whole_report
+    surfaces: [ws, node]
+    entrypoints:
+      - apps/node_manager/services/gpu_health.py:_normalize_report
+    attack_types: [validation, response_tampering]
+    matrix_refs: [node_gpu_health.closed_report, node.workload_capacity]
+
+  # 插件清单权限与运行时能力一致性（未声明/未审批不生效、撤销即时生效）
+  - test_id: tests.security.plugin.test_manifest_capability_runtime_parity
+    surfaces: [plugin, authorization, database]
+    entrypoints:
+      - apps/plugin/core/capabilities.py
+      - apps/plugin/permissions.py
+    attack_types: [privilege_escalation, validation, rollback]
+    matrix_refs: [plugin.manifest_approval_history]
+
+  # 设置保存（仅提交修改项、敏感项二次验证、无权限拒绝）
+  - test_id: apps.setting.tests
+    surfaces: [api, authentication, database]
+    entrypoints:
+      - apps/setting/api/settings.py
+      - apps/setting/serializers.py
+    attack_types: [privilege_escalation, information_disclosure, replay, validation]
+    matrix_refs: [setting.save]

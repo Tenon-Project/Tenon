@@ -269,15 +269,18 @@ def run_confirmation_expiry_sweep(limit: int = 200) -> dict[str, int]:
     from django.db.models import Q
 
     from src.apps.core.guard.config import get_challenge_ttl_seconds, get_offline_ticket_ttl_seconds
-    from src.apps.core.guard.contracts import ConfirmationStatus, Risk, ScopeRef
+    from src.apps.core.guard.contracts import ConfirmationStatus, Mode, Risk, ScopeRef
     from src.apps.core.guard.models import GuardConfirmation
     from src.apps.core.guard.services.dispatch import enqueue_terminal
     from src.apps.core.guard.services.events import publish_guard_event
 
     now = timezone.now()
     legacy_cutoff = now - timedelta(seconds=max(get_challenge_ttl_seconds(), get_offline_ticket_ttl_seconds()))
-    expired_challenge = Q(challenge_expires_at__lte=now) | Q(
-        mode="async", challenge_expires_at__isnull=True, created_at__lte=legacy_cutoff,
+    # 交互挑战按 challenge_expires_at 过期；异步确认单的过期时间是「保持到
+    # 票据失效」的下限而非自动过期触发点，不随 TTL 置过期（保持等待人工
+    # 确认），仅无过期时间的存量异步单按创建时间兜底过期。
+    expired_challenge = Q(mode=Mode.INTERACTIVE.value, challenge_expires_at__lte=now) | Q(
+        mode=Mode.ASYNC.value, challenge_expires_at__isnull=True, created_at__lte=legacy_cutoff,
     )
     unconfirmed = GuardConfirmation.objects.filter(
         expired_challenge,

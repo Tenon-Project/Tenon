@@ -820,9 +820,16 @@ class PluginManager:
         if existing:
             return existing
 
-        # loader 已加载但 registry 未注册属异常状态，此时直接重新注册，不再重复查 registry
-        if self._loader.get_loaded_plugin(plugin_id):
-            Log.warning(f"[PluginManager] 插件 {plugin_id} 已在 loader 中加载但未在 registry 中注册，尝试重新注册")
+        # loader 已加载但 registry 未注册属异常状态（并发按需加载完成了
+        # loader 侧但共享注册表尚未写入）：直接把现有实例补注册并返回，
+        # 不得再执行整轮 load_plugin——重复加载会二次注册 Guard 类型、
+        # Agent 工具等宿主资源，与在途注册相撞报「受控操作类型重复」。
+        loaded_info = self._loader.get_loaded_plugin(plugin_id)
+        loaded = loaded_info.get('instance') if loaded_info else None
+        if loaded is not None:
+            Log.warning(f"[PluginManager] 插件 {plugin_id} 已在 loader 中加载但未在 registry 中注册，补注册现有实例")
+            self._registry.register_plugin(loaded, loaded.context)
+            return loaded
 
         from src.apps.plugin.models import Plugin as PluginModel
 
@@ -858,6 +865,11 @@ class PluginManager:
             sandbox_disabled=sandbox_disabled,
         )
         self._cache_runtime_capabilities(plugin_id, plugin.context.capability_set)
+        # 与常规加载路径（load_plugin / 批量恢复）对称：按需加载的实例必须
+        # 写回共享注册表，否则 API 层（路由 / context / get_plugin）读不到
+        # 运行时对象，冷加载成功后仍会返回 404，且并发调用方因读不到
+        # existing 会重复执行整轮加载。
+        self._registry.register_plugin(plugin, plugin.context)
         self._clear_plugin_error(plugin_id)
         return plugin
 
