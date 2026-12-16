@@ -628,6 +628,23 @@ mappings:
     matrix_refs:
       - plugin_local_service.loopback_process_isolation
 
+  - test_id: tests.plugin.ports.test_local_service_cross_process.test_spec_registration_host_is_ignored_by_host
+    surfaces: [plugin, process, cache]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter._resolve_registration_host
+    attack_types: [forbidden, ssrf]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
+  - test_id: tests.plugin.ports.test_local_service_cross_process.test_spec_registration_host_cannot_inject_peer
+    surfaces: [plugin, process, cache, network]
+    entrypoints:
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter._resolve_registration_host
+      - apps/plugin/core/port_adapters.py:LocalServicePortAdapter.request
+    attack_types: [ssrf, forbidden]
+    matrix_refs:
+      - plugin_local_service.loopback_process_isolation
+
   # Plugin developer toolchain v2 security boundaries
 
   - test_id: tests.plugin.test_devtools_api.PluginDevtoolsApiTests.test_regular_user_cannot_access_devtools_catalog

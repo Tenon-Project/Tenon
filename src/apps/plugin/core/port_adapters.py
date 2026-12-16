@@ -1597,8 +1597,9 @@ class LocalServicePortAdapter:
     """受控插件本地 HTTP 服务端口实现。
 
     仅允许执行插件自身 ``venv/bin`` 下的入口文件，工作目录必须位于插件
-    数据目录，代理目标固定为 ``127.0.0.1``，因此不会成为通用命令执行或
-    SSRF 通道。
+    数据目录。代理目标取自跨进程注册表，而注册主机只由宿主解析（部署
+    环境变量或监听接口推导），插件无法注入对端地址，因此不会成为通用
+    命令执行或 SSRF 通道。
     """
 
     _default: "LocalServicePortAdapter | None" = None
@@ -1628,7 +1629,8 @@ class LocalServicePortAdapter:
     # 跨进程停止任务：请求方进程未持有子进程运行时，入队给 worker 终结。
     LOCAL_SERVICE_STOP_TASK = 'plugin.local_service.stop'
     # 跨容器部署的中性宿主环境变量（对全部使用本地服务的插件同等生效）：
-    # 服务预期监听接口与其他进程代理地址。spec 显式值优先于环境变量。
+    # 服务预期监听接口与其他进程代理地址。注册（代理）地址仅由宿主环境
+    # 变量或监听接口推导，插件 spec 中声明的对端值一律忽略。
     BIND_HOST_ENV = 'TENON_LOCAL_SERVICE_BIND_HOST'
     REGISTRATION_HOST_ENV = 'TENON_LOCAL_SERVICE_REGISTRATION_HOST'
     # 跨进程注册地址的存活探测超时（秒）。
@@ -1704,13 +1706,19 @@ class LocalServicePortAdapter:
 
     @classmethod
     def _resolve_registration_host(cls, spec: LocalServiceStartSpec, bind_host: str) -> str:
-        """解析其他进程的代理地址：spec 显式值 > 宿主环境变量 > 监听接口。
+        """解析其他进程的代理地址：宿主环境变量 > 监听接口推导。
 
+        注册（代理）地址必须与真实进程的监听位置对应，属宿主部署关注；
+        spec 中声明的对端值一律忽略并记录告警——若允许插件指定任意主机名，
+        宿主进程会被当作出站代理拨号该目标（SSRF/沙箱出口策略绕过）。
         通配监听地址（0.0.0.0/::）没有可直接代理的具体地址，回退环回；
         跨容器部署由环境变量显式给出对端可达地址（如容器服务名）。
         """
         if spec.registration_host:
-            return cls._validate_host(spec.registration_host, field_name='registration_host')
+            Log.warning(
+                f"[LocalServicePort] 忽略插件声明的 registration_host="
+                f"{spec.registration_host!r}（代理地址仅由宿主解析，插件不能注入对端）"
+            )
         environment_host = str(os.environ.get(cls.REGISTRATION_HOST_ENV, '') or '').strip()
         if environment_host:
             return cls._validate_host(environment_host, field_name='registration_host')

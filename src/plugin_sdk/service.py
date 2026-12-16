@@ -1137,9 +1137,10 @@ class PluginService:
     ):
         """启动插件隔离环境内的本地 HTTP 服务。
 
-        ``args`` 支持 ``{port}`` / ``{host}`` 占位符。``bind_host`` /
-        ``registration_host`` 留空时由宿主按部署环境变量解析（跨容器部署
-        由 worker 侧环境变量给出监听接口与对端可达地址）。
+        ``args`` 支持 ``{port}`` / ``{host}`` 占位符。``bind_host`` 留空时
+        由宿主按部署环境变量解析（跨容器部署由 worker 侧环境变量给出监听
+        接口）。``registration_host`` 仅为兼容历史签名保留，宿主忽略其值
+        （跨进程代理地址只由宿主环境变量或监听接口推导，插件不能注入对端）。
         """
         self._require_permission('plugin.local_service.manage')
         from src.apps.plugin.ports.local_service import LocalServiceStartSpec

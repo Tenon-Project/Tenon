@@ -11,10 +11,9 @@ class LocalServiceStartSpec:
 
     ``bind_host`` 是入口进程预期监听的接口：``args`` 中的 ``{host}`` 占位
     会被替换为该值，健康探测也按该值解析（通配地址按环回探测）。
-    ``registration_host`` 是其他进程代理该服务时应使用的地址；留空时
-    回退 ``bind_host``（通配地址回退 ``127.0.0.1``）。跨容器部署时由宿主
-    环境变量 ``TENON_LOCAL_SERVICE_BIND_HOST`` /
-    ``TENON_LOCAL_SERVICE_REGISTRATION_HOST`` 提供默认值，spec 显式值优先。
+    ``registration_host`` 保留兼容历史签名，宿主**忽略**其值：跨进程代理
+    地址只由宿主环境变量 ``TENON_LOCAL_SERVICE_REGISTRATION_HOST`` 或监听
+    接口推导（通配地址回退 ``127.0.0.1``），插件不能注入对端。
     """
 
     service_id: str

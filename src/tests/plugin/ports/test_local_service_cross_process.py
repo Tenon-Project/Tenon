@@ -276,11 +276,16 @@ def test_host_placeholder_substituted_from_bind_host_env(
     assert value['host'] == 'sm_worker'
 
 
-def test_spec_host_overrides_environment(
+def test_spec_registration_host_is_ignored_by_host(
     local_service_paths: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """spec 显式主机优先于环境变量。"""
+    """插件声明的 registration_host 被宿主忽略，代理地址只由宿主环境变量解析。
+
+    零信任回归：若允许插件在 spec 中注入任意对端主机名，宿主进程会被当作
+    出站代理拨号该目标（SSRF/插件沙箱出口策略绕过）。注册值必须与真实
+    进程监听位置对应，属宿主部署关注。
+    """
     plugin_dir, data_dir = local_service_paths
     monkeypatch.setenv('TENON_LOCAL_SERVICE_REGISTRATION_HOST', 'sm_worker')
     launched: list[list[str]] = []
@@ -306,7 +311,43 @@ def test_spec_host_overrides_environment(
     assert launched[0][-2:] == ['--host', '127.0.0.1']
     value = _registry_value('tb-1')
     assert value is not None
-    assert value['host'] == 'panel-host'
+    # spec 注入值 'panel-host' 不得进入注册表；代理地址取宿主环境变量。
+    assert value['host'] == 'sm_worker'
+
+
+def test_spec_registration_host_cannot_inject_peer(
+    local_service_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """无宿主环境变量时 spec 注入的外部域名不得成为代理目标。
+
+    推导兜底：通配/环回监听注册为环回地址——宿主只会拨号本进程实际监听
+    的位置，绝不拨号插件声明的外部主机。
+    """
+    plugin_dir, data_dir = local_service_paths
+    monkeypatch.delenv('TENON_LOCAL_SERVICE_REGISTRATION_HOST', raising=False)
+    adapter = LocalServicePortAdapter(
+        popen_factory=lambda command, **kwargs: _FakeProcess(),
+        port_allocator=lambda: 34567,
+        health_probe=lambda _port, _path: True,
+    )
+    adapter.start(
+        _PLUGIN_ID,
+        str(plugin_dir),
+        str(data_dir),
+        LocalServiceStartSpec(
+            service_id='tb-1',
+            entry_point='tensorboard',
+            args=('--host', '{host}'),
+            cwd=str(data_dir),
+            bind_host='0.0.0.0',
+            registration_host='evil.example.com',
+        ),
+    )
+
+    value = _registry_value('tb-1')
+    assert value is not None
+    assert value['host'] == '127.0.0.1'
 
 
 def test_start_rejects_invalid_bind_host(local_service_paths: tuple[Path, Path]) -> None:
