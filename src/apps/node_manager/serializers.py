@@ -1480,6 +1480,16 @@ class NodeProcessKillSerializer(RejectUnknownFieldsMixin, serializers.Serializer
     tree = serializers.BooleanField(required=False, help_text="tree_mode 兼容别名")
 
 
+class NodeProcessListQuerySerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """节点进程列表查询参数序列化器。"""
+
+    fresh = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="跳过面板短时缓存，向节点请求最新快照",
+    )
+
+
 class NodePerformanceQuerySerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """节点性能历史查询参数序列化器。"""
 

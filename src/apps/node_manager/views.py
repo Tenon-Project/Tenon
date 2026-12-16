@@ -47,6 +47,7 @@ from src.apps.node_manager.serializers import (
     NodeFileActionSerializer,
     NodePerformanceQuerySerializer,
     NodeProcessKillSerializer,
+    NodeProcessListQuerySerializer,
     NodeCodeSerializer,
     NodeCreateSerializer,
     NodeCreateResponseSerializer,
@@ -1123,7 +1124,9 @@ class NodeFileActionAPIView(SerializerAPIView):
 
 
 class NodeProcessListAPIView(SerializerAPIView):
-    @extend_schema(responses=OpenApiTypes.OBJECT)
+    query_serializer_classes = {"get": NodeProcessListQuerySerializer}
+
+    @extend_schema(parameters=[NodeProcessListQuerySerializer], responses=OpenApiTypes.OBJECT)
     def get(self, request, node_uuid):
         return process_manager.list_processes(request, node_uuid=node_uuid)
 

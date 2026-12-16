@@ -45,6 +45,7 @@ service ProcessService {
 
 message StreamProcessListRequest {
   string request_id = 1;
+  // 0 表示单次快照：服务端发送一帧后结束流；大于 0 时按该间隔持续推送。
   uint32 interval_seconds = 2;
 }
 

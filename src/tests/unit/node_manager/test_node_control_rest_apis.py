@@ -145,14 +145,40 @@ class NodeControlRestApisTests(BaseTestCase):
     def test_process_list_and_kill_endpoints(self):
         node = self._create_online_node("proc-rest-node")
         self.auth_client()
+        snapshot_rows = [{"pid": 1234, "name": "python3"}]
 
         with patch(
             "src.apps.node_manager.api.process_manager.default_node_rpc.process.get_process_snapshot",
-            return_value=[{"pid": 1234, "name": "python3"}],
-        ):
+            return_value=snapshot_rows,
+        ) as snapshot_mock:
             list_resp = self.client.get(f"/api/nodes/{node.uuid}/processes")
-        self.assertEqual(list_resp.status_code, 200)
-        self.assertEqual(list_resp.json()["data"]["process_list"], [{"pid": 1234, "name": "python3"}])
+            self.assertEqual(list_resp.status_code, 200)
+            self.assertEqual(list_resp.json()["data"]["process_list"], snapshot_rows)
+            snapshot_mock.assert_called_once()
+            self.assertEqual(snapshot_mock.call_args.kwargs["interval_seconds"], 0)
+
+            # 短时新鲜缓存：同一轮询窗口内的第二个请求不再穿透到节点。
+            cached_resp = self.client.get(f"/api/nodes/{node.uuid}/processes")
+            self.assertEqual(cached_resp.status_code, 200)
+            self.assertEqual(cached_resp.json()["data"]["process_list"], snapshot_rows)
+            snapshot_mock.assert_called_once()
+
+            # fresh=true 强制重新采集（杀进程后立即刷新）。
+            fresh_resp = self.client.get(f"/api/nodes/{node.uuid}/processes", {"fresh": "true"})
+            self.assertEqual(fresh_resp.status_code, 200)
+            self.assertEqual(snapshot_mock.call_count, 2)
+
+        # 节点 RPC 失败时回退到最近一次快照缓存。
+        with patch(
+            "src.apps.node_manager.api.process_manager.default_node_rpc.process.get_process_snapshot",
+            side_effect=GatewayRpcError("UPSTREAM_ERROR", "boom"),
+        ):
+            fallback_resp = self.client.get(f"/api/nodes/{node.uuid}/processes", {"fresh": "true"})
+        self.assertEqual(fallback_resp.status_code, 200)
+        self.assertEqual(fallback_resp.json()["data"]["process_list"], snapshot_rows)
+
+        unknown_query = self.client.get(f"/api/nodes/{node.uuid}/processes", {"unexpected": 1})
+        self.assertEqual(unknown_query.status_code, 400)
 
         with patch(
             "src.apps.node_manager.api.process_manager.default_node_rpc.process.kill_process",
@@ -167,6 +193,16 @@ class NodeControlRestApisTests(BaseTestCase):
         self.assertTrue(kill_resp.json()["data"]["ok"])
         kill_mock.assert_called_once()
         self.assertTrue(Audit.objects.filter(action="终止节点进程").exists())
+
+        # 终止成功会清理面板快照缓存，下一次列表请求必须重新向节点拉取。
+        with patch(
+            "src.apps.node_manager.api.process_manager.default_node_rpc.process.get_process_snapshot",
+            return_value=snapshot_rows,
+        ) as after_kill_mock:
+            after_kill_resp = self.client.get(f"/api/nodes/{node.uuid}/processes")
+        self.assertEqual(after_kill_resp.status_code, 200)
+        self.assertEqual(after_kill_resp.json()["data"]["process_list"], snapshot_rows)
+        after_kill_mock.assert_called_once()
 
         # 无效 pid 拒绝
         bad_pid = self.client.post(

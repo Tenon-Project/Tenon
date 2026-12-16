@@ -2,13 +2,26 @@
 from __future__ import annotations
 
 import uuid as _uuid
-from typing import Any
+from typing import TypedDict
 
 from src.apps.node_manager.rpc.registry import DomainRpcBase
 from src.gen.tenon_proto.tenon.common.v1 import common_pb2
 from src.gen.tenon_proto.tenon.node.v1 import process_pb2
 
 SVC = "/tenon.node.v1.ProcessService"
+
+
+class ProcessSnapshotRow(TypedDict):
+    """单条进程快照的最小字段集。"""
+
+    pid: int
+    name: str
+    username: str
+    status: str
+    cpu_percent: float
+    memory_usage: float
+    swap_usage: int
+
 
 _PER_PROC_MODE_MAP = {
     "enable": process_pb2.PER_PROC_GPU_MODE_ENABLE,
@@ -26,13 +39,27 @@ class ProcessRpcClient(DomainRpcBase):
         self,
         node_uuid: str,
         *,
-        interval_seconds: int = 2,
+        interval_seconds: int = 0,
         actor_user_id: int | str | None = None,
         timeout_ms: int = 8000,
-    ) -> list[dict[str, Any]]:
+    ) -> list[ProcessSnapshotRow]:
+        """拉取进程快照。
+
+        ``interval_seconds=0`` 表示单次快照：节点发送一帧后结束流，面板
+        轮询不再依赖客户端取消来停止节点侧循环；大于 0 时保持流式推送。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            interval_seconds: 推送间隔秒数，``0`` 为单次快照。
+            actor_user_id: 审计归属的用户主键。
+            timeout_ms: 网关侧 RPC 超时毫秒数。
+
+        Returns:
+            按节点采集顺序排列的进程快照行。
+        """
         req = process_pb2.StreamProcessListRequest(
             request_id=str(_uuid.uuid4()),
-            interval_seconds=int(interval_seconds or 2),
+            interval_seconds=max(0, int(interval_seconds)),
         )
         chunks = self._client.invoke_server_stream_sync(
             node_uuid,
