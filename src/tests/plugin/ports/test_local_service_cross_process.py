@@ -18,6 +18,7 @@ import sys
 import subprocess
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,28 @@ class _FailingHttpClient:
     def request(self, method: str, url: str, **kwargs: object) -> _FakeHttpResponse:
         """抛出连接异常。"""
         raise ConnectionError('connection refused')
+
+
+@contextmanager
+def _capture_loguru_warnings() -> Iterator[list[str]]:
+    """临时挂 Loguru sink 收集 WARNING 及以上消息。
+
+    宿主侧 Log 为 Loguru（非 stdlib logging 桥接），caplog 捕获不到；
+    断言宿主告警行为（如插件注入地址被忽略）时用动态 sink，用毕即摘除。
+    """
+    from src.util.logger import Log
+
+    captured: list[str] = []
+    handler_id = Log.add(
+        lambda message: captured.append(str(message)),
+        level='WARNING',
+        format='{message}',
+        catch=True,
+    )
+    try:
+        yield captured
+    finally:
+        Log.remove(handler_id)
 
 
 @pytest.fixture
@@ -294,25 +317,31 @@ def test_spec_registration_host_is_ignored_by_host(
         port_allocator=lambda: 34567,
         health_probe=lambda _port, _path: True,
     )
-    adapter.start(
-        _PLUGIN_ID,
-        str(plugin_dir),
-        str(data_dir),
-        LocalServiceStartSpec(
-            service_id='tb-1',
-            entry_point='tensorboard',
-            args=('--host', '{host}'),
-            cwd=str(data_dir),
-            bind_host='127.0.0.1',
-            registration_host='panel-host',
-        ),
-    )
+    with _capture_loguru_warnings() as warnings:
+        adapter.start(
+            _PLUGIN_ID,
+            str(plugin_dir),
+            str(data_dir),
+            LocalServiceStartSpec(
+                service_id='tb-1',
+                entry_point='tensorboard',
+                args=('--host', '{host}'),
+                cwd=str(data_dir),
+                bind_host='127.0.0.1',
+                registration_host='panel-host',
+            ),
+        )
 
     assert launched[0][-2:] == ['--host', '127.0.0.1']
     value = _registry_value('tb-1')
     assert value is not None
     # spec 注入值 'panel-host' 不得进入注册表；代理地址取宿主环境变量。
     assert value['host'] == 'sm_worker'
+    # 忽略注入值必须留宿主告警痕迹（可审计、可追溯注入来源）。
+    assert any(
+        '忽略插件声明的 registration_host' in message and "'panel-host'" in message
+        for message in warnings
+    )
 
 
 def test_spec_registration_host_cannot_inject_peer(
@@ -331,23 +360,56 @@ def test_spec_registration_host_cannot_inject_peer(
         port_allocator=lambda: 34567,
         health_probe=lambda _port, _path: True,
     )
-    adapter.start(
-        _PLUGIN_ID,
-        str(plugin_dir),
-        str(data_dir),
-        LocalServiceStartSpec(
-            service_id='tb-1',
-            entry_point='tensorboard',
-            args=('--host', '{host}'),
-            cwd=str(data_dir),
-            bind_host='0.0.0.0',
-            registration_host='evil.example.com',
-        ),
-    )
+    with _capture_loguru_warnings() as warnings:
+        adapter.start(
+            _PLUGIN_ID,
+            str(plugin_dir),
+            str(data_dir),
+            LocalServiceStartSpec(
+                service_id='tb-1',
+                entry_point='tensorboard',
+                args=('--host', '{host}'),
+                cwd=str(data_dir),
+                bind_host='0.0.0.0',
+                registration_host='evil.example.com',
+            ),
+        )
 
     value = _registry_value('tb-1')
     assert value is not None
     assert value['host'] == '127.0.0.1'
+    # 外部域名注入同样必须留宿主告警痕迹。
+    assert any(
+        '忽略插件声明的 registration_host' in message and "'evil.example.com'" in message
+        for message in warnings
+    )
+
+
+def test_environment_registration_host_invalid_rejected(
+    local_service_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """宿主环境变量注册地址非法值拒绝启动（与 bind_host 同一校验器）。"""
+    plugin_dir, data_dir = local_service_paths
+    monkeypatch.setenv('TENON_LOCAL_SERVICE_REGISTRATION_HOST', 'evil.com:9999/path')
+    adapter = LocalServicePortAdapter(
+        popen_factory=lambda command, **kwargs: _FakeProcess(),
+        port_allocator=lambda: 34567,
+        health_probe=lambda _port, _path: True,
+    )
+    with pytest.raises(ValueError, match='registration_host'):
+        adapter.start(
+            _PLUGIN_ID,
+            str(plugin_dir),
+            str(data_dir),
+            LocalServiceStartSpec(
+                service_id='tb-1',
+                entry_point='tensorboard',
+                args=('--host', '{host}'),
+                cwd=str(data_dir),
+                bind_host='0.0.0.0',
+            ),
+        )
 
 
 def test_start_rejects_invalid_bind_host(local_service_paths: tuple[Path, Path]) -> None:
