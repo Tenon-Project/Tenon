@@ -862,3 +862,39 @@ class PermissionSeedCoverageTests(BaseTestCase):
         website_url_after = Settings.objects.filter(key="base.website_url").first()
         if website_url_before and website_url_after:
             self.assertEqual(website_url_before.value, website_url_after.value)
+
+    def test_sync_deactivates_legacy_flat_permission_rows(self):
+        """旧版扁平权限目录行在启动同步后失活，不再出现在权限树。
+
+        这些目录行由 0009 迁移从旧 ``Permission_Item`` 复制而来，授权已由
+        legacy_mapping 映射为点分节点；继续 active 只会给角色编辑器制造无法生效的伪权限。
+        """
+        from src.apps.permission_manager.services import PermissionSeedService
+
+        PermissionCode.objects.update_or_create(
+            code="killNodeProcess",
+            defaults={
+                "module_id": "legacy",
+                "category_id": "legacy",
+                "label_key": "killNodeProcess",
+                "description_key": "",
+                "risk_level": "read",
+                "active": True,
+            },
+        )
+        PermissionCode.objects.update_or_create(
+            code="node.process.kill",
+            defaults={
+                "module_id": "node_manager",
+                "category_id": "nodes.control",
+                "label_key": "permission.node.process.kill",
+                "description_key": "permission.node.process.kill.desc",
+                "risk_level": "danger",
+                "active": True,
+            },
+        )
+
+        PermissionSeedService().sync_tables(apply_default_groups=False)
+
+        self.assertFalse(PermissionCode.objects.get(code="killNodeProcess").active)
+        self.assertTrue(PermissionCode.objects.get(code="node.process.kill").active)

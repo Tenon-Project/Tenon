@@ -25,6 +25,7 @@ from src.apps.permission_manager.models import (
     canonicalize_contexts,
     compute_context_hash,
 )
+from src.util.logger import Log
 
 
 class PermissionSeedService:
@@ -179,6 +180,12 @@ class PermissionSeedService:
             PermissionCode.objects.filter(module_id__in=managed_module_ids).exclude(
                 code__in=permission_by_code.keys()
             ).delete()
+
+        # 旧版扁平权限码已由 legacy_mapping 迁移为点分节点，目录行本身没有授权语义；
+        # 保留 active 会让角色编辑器展示一批永远无法生效的伪权限。
+        retired_legacy_rows = PermissionCode.objects.filter(module_id="legacy", active=True).update(active=False)
+        if retired_legacy_rows:
+            Log.info(f"已停用旧版权限目录行 {retired_legacy_rows} 条")
 
         # 同步内置 6 套资源角色模板（增量模式仅补建或同步 builtin 模板定义）
         for rtpl in DEFAULT_RESOURCE_ROLE_TEMPLATES:
