@@ -161,6 +161,56 @@ def test_find_links_dirs_are_appended_from_env(tmp_path, monkeypatch) -> None:
     joined = " ".join(captured["cmd"])
     assert str(links) in joined
     assert str(tmp_path / "missing") not in joined
+    assert "--no-index" in captured["cmd"]
+    calls = []
+
+    def partial(cmd, **kwargs):
+        calls.append(cmd)
+        if "--no-index" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "ERROR: No matching distribution found for six")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", partial)
+    adapter.call(
+        "packages.build_wheelhouse", requirements_path=str(req),
+        wheel_dir=str(tmp_path / "wheelhouse"), python_version="3.15",
+    )
+    assert len(calls) == 2
+    assert "--no-index" in calls[0] and "--no-index" not in calls[1]
+    assert str(links) in calls[1]
+
+
+def test_pip_resolves_partial_cache_with_target_markers(tmp_path, monkeypatch):
+    import os
+    import sys
+    from zipfile import ZipFile
+
+    pytest.importorskip("pip")
+    target = "3.11" if sys.version_info[:2] != (3, 11) else "3.12"
+    cache = tmp_path / "cache"
+    index = tmp_path / "index"
+    output = tmp_path / "output"
+    cache.mkdir()
+    for name, directory in (("localprobe", cache), ("remoteprobe", index / "remoteprobe")):
+        directory.mkdir(parents=True, exist_ok=True)
+        wheel = directory / f"{name}-1.0-py3-none-any.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr(f"{name}-1.0.dist-info/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n")
+            archive.writestr(f"{name}-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n")
+        if directory != cache:
+            (directory / "index.html").write_text(f'<a href="{wheel.name}">{wheel.name}</a>')
+    req = tmp_path / "requirements.txt"
+    req.write_text(f'localprobe\nremoteprobe; python_version == "{target}"\n')
+    monkeypatch.setenv("PLUGIN_PIP_FIND_LINKS", str(cache))
+    monkeypatch.setenv("PIP_INDEX_URL", index.as_uri())
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.delenv("PIP_EXTRA_INDEX_URL", raising=False)
+    monkeypatch.delenv("PIP_NO_INDEX", raising=False)
+    adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
+    result = adapter.call("packages.build_wheelhouse", requirements_path=str(req),
+                          wheel_dir=str(output), python_version=target)
+    assert result["ok"], result["stderr"]
+    assert {file.name.split("-")[0] for file in output.glob("*.whl")} == {"localprobe", "remoteprobe"}
 
 
 def test_missing_requirements_file_is_rejected(tmp_path) -> None:
@@ -313,7 +363,7 @@ def test_streaming_timeout_kills_process_and_reports_timeout(tmp_path, monkeypat
     assert killed == [999999]
 
 
-def test_callback_runs_inside_caller_sandbox(tmp_path) -> None:
+def test_callback_runs_inside_caller_sandbox(tmp_path, settings) -> None:
     """``on_output`` 回调必须在调用方插件沙箱帧内执行。
 
     宿主能力经由 ``host_runtime_context()`` 调用，该上下文关闭了
@@ -326,11 +376,13 @@ def test_callback_runs_inside_caller_sandbox(tmp_path) -> None:
     from src.apps.plugin.core.sandbox import host_runtime_context
 
     plugin_root = tmp_path / "plug"
-    data_dir = plugin_root / "data"
+    settings.DATA_DIR = tmp_path
+    data_dir = tmp_path / "plugin-data" / "probe-plugin"
     data_dir.mkdir(parents=True)
     handler = PackagesBuildWheelhouseHandler(
         plugin_id="probe-plugin",
         permissions={"package.install", "file.write"},
+        plugin_dir=str(plugin_root),
         data_dir=str(data_dir),
         sandbox_permissions={"package.install", "file.write"},
     )
@@ -372,6 +424,8 @@ def test_pip_platform_tag_maps_known_architectures() -> None:
 
     from src.apps.plugin.core.packages_capability import _pip_platform_tag
 
+    assert _pip_platform_tag("windows", "amd64") == "win_amd64"
+    assert _pip_platform_tag("win32", "arm64") == "win_arm64"
     assert _pip_platform_tag("linux", "x86_64") == "manylinux2014_x86_64"
     assert _pip_platform_tag("linux", "aarch64") == "manylinux2014_aarch64"
     assert _pip_platform_tag("linux", "loongarch64") == "manylinux2014_loongarch64"
@@ -424,3 +478,96 @@ def test_cross_platform_warning_silent_without_torch(tmp_path) -> None:
     assert PackagesBuildWheelhouseHandler._cross_platform_marker_warning(
         "manylinux2014_x86_64", tmp_path,
     ) == ""
+
+
+def test_target_marker_overrides_match_target_platform() -> None:
+    """目标平台 marker 必须与 --platform 一致，避免跳过架构条件依赖。"""
+
+    from src.apps.plugin.core.packages_capability import _target_marker_overrides
+
+    linux_x86 = _target_marker_overrides("linux", "x86_64", "3.11")
+    assert linux_x86["platform_machine"] == "x86_64"
+    assert linux_x86["platform_system"] == "Linux"
+    assert linux_x86["sys_platform"] == "linux"
+    assert linux_x86["python_version"] == "3.11"
+    assert linux_x86["python_full_version"] == "3.11.0"
+
+    linux_arm = _target_marker_overrides("linux", "arm64", "3.12")
+    assert linux_arm["platform_machine"] == "aarch64"
+    assert linux_arm["python_version"] == "3.12"
+
+    mac_arm = _target_marker_overrides("darwin", "arm64", "3.11")
+    assert mac_arm["platform_machine"] == "arm64"
+    assert mac_arm["sys_platform"] == "darwin"
+
+    win = _target_marker_overrides("windows", "amd64", "3.11")
+    assert win["platform_system"] == "Windows"
+    assert win["os_name"] == "nt"
+    assert win["platform_machine"] == "AMD64"
+
+
+def test_cross_platform_build_runs_pip_through_marker_bootstrap(tmp_path, monkeypatch) -> None:
+    """跨架构构建必须在目标 marker 环境中执行 pip，而不是沿用宿主架构。"""
+    import json
+    import subprocess
+
+    adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
+    req = tmp_path / "requirements.txt"
+    req.write_text("torch==2.3.1\n")
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = adapter.call(
+        "packages.build_wheelhouse",
+        requirements_path=str(req),
+        wheel_dir=str(tmp_path / "wheelhouse"),
+        python_version="3.11",
+        target_platform="linux",
+        target_architecture="x86_64",
+    )
+    assert result["ok"] is True
+    cmd = captured["cmd"]
+    assert cmd[1] == "-c"
+    assert "default_environment" in cmd[2]
+    overrides = json.loads(cmd[3])
+    assert overrides["platform_machine"] == "x86_64"
+    assert overrides["platform_system"] == "Linux"
+    assert overrides["python_version"] == "3.11"
+    assert "download" in cmd
+    assert "--platform" in cmd and "manylinux2014_x86_64" in cmd
+    assert "--only-binary=:all:" in cmd
+
+
+def test_local_arch_build_selects_target_python_markers(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
+    req = tmp_path / "requirements.txt"
+    req.write_text("six\n")
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    adapter.call(
+        "packages.build_wheelhouse",
+        requirements_path=str(req),
+        wheel_dir=str(tmp_path / "wheelhouse"),
+        python_version="3.11",
+    )
+    cmd = captured["cmd"]
+    import sys
+    import json
+    if sys.version_info[:2] == (3, 11):
+        assert cmd[1:3] == ["-m", "pip"]
+    else:
+        assert cmd[1] == "-c"
+        assert json.loads(cmd[3])["python_version"] == "3.11"
+    assert "download" in cmd
+    assert "--platform" not in cmd

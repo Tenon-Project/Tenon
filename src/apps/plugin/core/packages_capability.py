@@ -18,6 +18,7 @@ requirements 与 wheel 输出目录；宿主以 ``pip download --only-binary=:al
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import select
 import subprocess
@@ -53,6 +54,88 @@ _MACOS_ARCH_TAGS = {
 }
 
 
+def _target_marker_overrides(
+    platform: str,
+    architecture: str,
+    python_version: str,
+) -> dict[str, str]:
+    """生成跨平台构建时 packaging environment marker 的目标平台覆盖值。
+
+    pip 的 ``--platform`` 只过滤 wheel 兼容标签，不会重算 environment
+    markers；在 arm64 面板上为 x86_64 节点构建 torch 时，
+    ``platform_machine == "x86_64"`` 的 nvidia-* 依赖会被错误跳过，导致节点
+    安装失败。这里返回目标平台的 marker 环境，由子进程引导器注入 pip。
+
+    Args:
+        platform: 目标操作系统族（linux/darwin/windows）。
+        architecture: 目标架构（x86_64/amd64/aarch64/arm64/loongarch64）。
+        python_version: 目标 Python 主版本（如 3.11）。
+
+    Returns:
+        需要覆盖的 marker 环境变量字典。
+    """
+    normalized_platform = str(platform or "linux").strip().lower()
+    normalized_arch = str(architecture or "").strip().lower()
+    if normalized_platform in {"darwin", "macos", "macosx"}:
+        sys_platform, platform_system, os_name = "darwin", "Darwin", "posix"
+        machine = {"arm64": "arm64", "aarch64": "arm64"}.get(normalized_arch, "x86_64")
+    elif normalized_platform in {"windows", "win32"}:
+        sys_platform, platform_system, os_name = "win32", "Windows", "nt"
+        machine = "AMD64" if normalized_arch in {"x86_64", "amd64"} else normalized_arch
+    else:
+        sys_platform, platform_system, os_name = "linux", "Linux", "posix"
+        machine = {
+            "amd64": "x86_64",
+            "x86_64": "x86_64",
+            "arm64": "aarch64",
+            "aarch64": "aarch64",
+        }.get(normalized_arch, normalized_arch)
+    version_parts = str(python_version or "").split(".")
+    python_short = ".".join(version_parts[:2]) if len(version_parts) >= 2 else str(python_version or "3")
+    return {
+        "os_name": os_name,
+        "sys_platform": sys_platform,
+        "platform_system": platform_system,
+        "platform_machine": machine,
+        "python_version": python_short,
+        "python_full_version": f"{python_short}.0",
+        "implementation_name": "cpython",
+        "platform_python_implementation": "CPython",
+    }
+
+
+_TARGET_PIP_MARKER_BOOTSTRAP = r"""
+import importlib
+import json
+import sys
+
+overrides = json.loads(sys.argv[1])
+
+
+def _patched_environment(original):
+    def environment():
+        values = original()
+        values.update(overrides)
+        return values
+    return environment
+
+
+for module_name in ("pip._vendor.packaging.markers", "packaging.markers"):
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError:
+        continue
+    original = getattr(module, "default_environment", None)
+    if callable(original):
+        module.default_environment = _patched_environment(original)
+
+from pip._internal.cli.main import main
+
+sys.argv = ["pip", *sys.argv[2:]]
+sys.exit(main())
+"""
+
+
 def _pip_platform_tag(platform: str, architecture: str) -> str:
     """把平台与架构归一为 pip ``--platform`` 标签。
 
@@ -65,6 +148,13 @@ def _pip_platform_tag(platform: str, architecture: str) -> str:
         if tag is None:
             raise ValueError(f"不支持的目标架构: {architecture!r}")
         return tag
+    if platform in {"windows", "win32"}:
+        tag = {"amd64": "win_amd64", "x86_64": "win_amd64", "arm64": "win_arm64", "aarch64": "win_arm64"}.get(architecture)
+        if tag is None:
+            raise ValueError(f"不支持的目标架构: {architecture!r}")
+        return tag
+    if platform != "linux":
+        raise ValueError(f"不支持的目标平台: {platform!r}")
     tag = _ARCH_PLATFORM_TAGS.get(architecture)
     if tag is None:
         raise ValueError(f"不支持的目标架构: {architecture!r}")
@@ -88,11 +178,13 @@ class PackagesBuildWheelhouseHandler:
         plugin_id: str,
         permissions: frozenset[str] | set[str],
         data_dir: str,
+        plugin_dir: str = "",
         sandbox_permissions: frozenset[str] | set[str] | None = None,
     ) -> None:
         self._plugin_id = str(plugin_id)
         self._permissions = frozenset(str(item) for item in (permissions or ()))
         self._data_dir = Path(data_dir)
+        self._plugin_dir = plugin_dir
         # 回调在插件沙箱帧内执行时的有效权限集：应传入插件的完整运行时权限，
         # 而非仅本次 capability 校验所需的 ``package.install``。
         self._sandbox_permissions = frozenset(
@@ -140,53 +232,78 @@ class PackagesBuildWheelhouseHandler:
         timeout = min(max(int(timeout_seconds or 3600), _MIN_TIMEOUT_SECONDS), _MAX_TIMEOUT_SECONDS)
         wheel_output.mkdir(parents=True, exist_ok=True)
 
-        cmd = [
-            sys.executable, "-m", "pip", "download",
+        pip_args = [
+            "download",
             "--only-binary=:all:",
             "--no-cache-dir",
             "--disable-pip-version-check",
             "-r", str(requirements),
             "-d", str(wheel_output),
         ]
-        # 弱网/离线部署可经环境变量提供本地轮子目录（分号分隔）；
-        # pip 会优先从 find-links 命中已下载的 wheel，缺失项才走 index。
+
         find_links = [
             Path(item.strip())
             for item in os.environ.get("PLUGIN_PIP_FIND_LINKS", "").split(";")
             if item.strip()
         ]
-        for directory in find_links:
-            if directory.is_dir():
-                cmd += ["--find-links", str(directory)]
+        links_dirs = [directory for directory in find_links if directory.is_dir()]
+        if links_dirs:
+            pip_args.append("--no-index")
+        for directory in links_dirs:
+            pip_args += ["--find-links", str(directory)]
         host_version = f"{sys.version_info.major}.{sys.version_info.minor}"
         if version != host_version:
             # 跨解释器版本下载：显式目标 tag（节点解释器与宿主不同时轮子标签仍匹配目标版本）。
-            cmd += ["--python-version", version, "--implementation", "cp", "--abi", f"cp{version.split('.', 1)[0]}{version.split('.', 1)[1]}"]
+            pip_args += ["--python-version", version, "--implementation", "cp", "--abi", f"cp{version.split('.', 1)[0]}{version.split('.', 1)[1]}"]
 
         guard = None if on_output is None else self._guard_callback(on_output)
 
+        def download(cmd: list[str]) -> dict[str, object]:
+            started = time.monotonic()
+            result = self._execute(cmd, timeout=timeout, on_output=guard)
+            if not links_dirs or result.get("ok"):
+                return result
+            remaining = int(timeout - (time.monotonic() - started))
+            if remaining < 1 or "No matching distribution found" not in str(result.get("stderr", "")):
+                return result
+            return self._execute([arg for arg in cmd if arg != "--no-index"], timeout=remaining, on_output=guard)
+
         arch = str(target_architecture or "").strip().lower()
         if arch:
-            platform_tag = _pip_platform_tag(str(target_platform or "linux").strip().lower(), arch)
+            target_platform = str(target_platform or "linux").strip().lower()
+            platform_tag = _pip_platform_tag(target_platform, arch)
             # 指定目标平台后 pip 只接受该平台的二进制轮子；纯 Python 轮子
             # （py3-none-any）本来就跨平台，不受影响。
-            cmd += [
+            pip_args += [
                 "--platform", platform_tag,
                 "--only-binary=:all:",
+            ]
+            # 目标平台 environment marker 必须与 --platform 一致，否则
+            # platform_machine 等条件依赖（如 torch 的 nvidia-* 子包）会被
+            # 按宿主架构错误跳过，在节点安装阶段才失败。
+            marker_overrides = _target_marker_overrides(target_platform, arch, version)
+            cmd = [
+                sys.executable, "-c", _TARGET_PIP_MARKER_BOOTSTRAP,
+                json.dumps(marker_overrides, sort_keys=True),
+                *pip_args,
             ]
             Log.info(
                 f"[packages] 跨架构构建：target_platform={platform_tag} "
                 f"(python={version})"
             )
-            result = self._execute(cmd, timeout=timeout, on_output=guard)
+            result = download(cmd)
             if result.get("ok"):
                 warning = self._cross_platform_marker_warning(platform_tag, wheel_output)
                 if warning:
                     Log.warning(f"[packages] {warning}")
             return result
 
+        if version != host_version:
+            overrides = {"python_version": version, "python_full_version": f"{version}.0"}
+            return download([sys.executable, "-c", _TARGET_PIP_MARKER_BOOTSTRAP, json.dumps(overrides), *pip_args])
+        cmd = [sys.executable, "-m", "pip", *pip_args]
         Log.info(f"[packages] 插件 {self._plugin_id} 触发 wheelhouse 构建 python={version}")
-        return self._execute(cmd, timeout=timeout, on_output=guard)
+        return download(cmd)
 
     @staticmethod
     def _cross_platform_marker_warning(platform_tag: str, wheel_output: Path) -> str:
@@ -240,9 +357,7 @@ class PackagesBuildWheelhouseHandler:
 
         plugin_id = self._plugin_id
         permissions = sorted(self._sandbox_permissions)
-        # 沙箱的 plugin_dir 是插件根目录（内部再拼 /data 得到数据目录），
-        # 因此这里传 data_dir 的父目录，保持与运行时上下文一致。
-        plugin_dir = str(self._data_dir.parent)
+        plugin_dir = self._plugin_dir
 
         def guarded(stream: str, text: str) -> None:
             token = enter_plugin_context(plugin_id, permissions, plugin_dir)
