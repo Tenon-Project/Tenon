@@ -143,6 +143,51 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertFalse(NodeInstallTask.objects.exists())
         enqueue.assert_not_called()
 
+    def test_start_install_accepts_blank_otp_when_account_has_no_two_factor(self):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("no-two-factor-node")
+        self.auth_client()
+
+        with patch(
+            "src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request",
+            return_value=True,
+        ) as verify, patch(
+            "src.apps.node_manager.services.node_installer.installer_service.transaction.on_commit",
+            side_effect=lambda fn: fn(),
+        ), patch(
+            "src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue",
+            return_value="worker-no-2fa",
+        ):
+            response = self._post_start(str(node.uuid), {"code": ""})
+
+        payload = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["status"], 1)
+        self.assertTrue(payload["data"]["task_id"])
+        self.assertEqual(verify.call_args.args[1], "", "未绑定二次验证的账户应把空验证码原样交给免验判定")
+        self.assertTrue(NodeInstallTask.objects.filter(node=node).exists())
+
+    def test_start_install_rejects_blank_otp_when_account_requires_two_factor(self):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("two-factor-required-node")
+        self.auth_client()
+
+        with patch(
+            "src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request",
+            return_value=False,
+        ), patch(
+            "src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue",
+        ) as enqueue:
+            response = self._post_start(str(node.uuid), {"code": ""})
+
+        payload = response.json()
+        self.assertEqual(payload["status"], 0)
+        self.assertEqual(payload.get("code"), "OTP_VERIFY_FAILED")
+        self.assertFalse(NodeInstallTask.objects.filter(node=node).exists())
+        enqueue.assert_not_called()
+
     def test_regular_user_cannot_start_install(self):
         from src.apps.node_manager.models import NodeInstallTask
 
@@ -155,6 +200,29 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(payload["status"], 0)
         self.assertFalse(NodeInstallTask.objects.exists())
+
+    def test_start_install_blocked_when_node_has_waiting_sudo_task(self):
+        """有等待 sudo 密码任务的节点同样视为有安装任务在进行：禁止并发二次安装同一台主机。"""
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("sudo-waiting-guard-node")
+        NodeInstallTask.objects.create(
+            node=node,
+            action=NodeInstallTask.Action.INSTALL,
+            status=NodeInstallTask.Status.WAITING_SUDO_PASSWORD,
+        )
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue") as enqueue:
+            response = self._post_start(str(node.uuid))
+
+        payload = response.json()
+        self.assertEqual(payload["status"], 0)
+        self.assertEqual(payload.get("code"), "INVALID_PARAMS")
+        self.assertIn("该节点已有安装任务正在执行", payload["message"])
+        self.assertEqual(NodeInstallTask.objects.filter(node=node).count(), 1, "不得创建第二个安装任务")
+        enqueue.assert_not_called()
 
     def test_list_detail_cancel_and_delete_credential_endpoints(self):
         from src.apps.node_manager.models import NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
@@ -234,6 +302,91 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(task.worker_task_id, "worker-batch")
         self.assertTrue(task.enable_docker)
         self.assertTrue(NodeSshCredential.objects.filter(node=node).exists())
+
+    def test_start_install_persists_auto_elevate_root_flag_and_detail_response(self):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("elevate-node")
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.transaction.on_commit", side_effect=lambda fn: fn()), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue", return_value="worker-elevate"):
+            response = self._post_start(str(node.uuid), {"auto_elevate_root": True})
+
+        payload = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["status"], 1)
+        task = NodeInstallTask.objects.get(node=node)
+        self.assertTrue(task.auto_elevate_root)
+
+        detail = self.client.get(f"/api/nodes/{node.uuid}/install/tasks/{task.task_id}").json()
+        self.assertEqual(detail["data"]["auto_elevate_root"], True)
+
+    def test_start_install_defaults_auto_elevate_root_off(self):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("elevate-off-node")
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.transaction.on_commit", side_effect=lambda fn: fn()), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue", return_value="worker-elevate-off"):
+            response = self._post_start(str(node.uuid), {"auto_elevate_root": False})
+
+        self.assertEqual(response.json()["status"], 1)
+        task = NodeInstallTask.objects.get(node=node)
+        self.assertFalse(task.auto_elevate_root)
+
+    def test_start_install_defaults_auto_elevate_root_off_when_field_omitted(self):
+        """省略 auto_elevate_root 字段时走 serializer 默认值 False，而不是报错。"""
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("elevate-omit-node")
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.transaction.on_commit", side_effect=lambda fn: fn()), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue", return_value="worker-elevate-omit"):
+            response = self._post_start(str(node.uuid))
+
+        self.assertEqual(response.json()["status"], 1)
+        task = NodeInstallTask.objects.get(node=node)
+        self.assertFalse(task.auto_elevate_root)
+
+    def test_start_install_rejects_unknown_fields(self):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("elevate-unknown-node")
+        self.auth_client()
+
+        response = self._post_start(str(node.uuid), {"unexpected_param": 1})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(NodeInstallTask.objects.filter(node=node).exists())
+
+    def test_batch_install_persists_auto_elevate_root_flag(self):
+        from src.apps.node_manager.models import Node, NodeInstallTask
+
+        self.auth_client()
+        payload = {
+            "code": "123456",
+            "nodes": [{
+                "node_name": "batch-elevate-node",
+                "ssh": self._ssh_payload(password="batch-secret"),
+                "auto_elevate_root": True,
+            }],
+        }
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.transaction.on_commit", side_effect=lambda fn: fn()), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue", return_value="worker-batch-elevate"):
+            response = self.client.post("/api/nodes/install/batch", payload, format="json")
+
+        self.assertEqual(response.json()["status"], 1)
+        node = Node.objects.get(name="batch-elevate-node")
+        task = NodeInstallTask.objects.get(node=node)
+        self.assertTrue(task.auto_elevate_root)
 
     def test_worker_handler_delegates_and_task_error_is_redacted(self):
         from src.apps.node_manager.models import NodeInstallTask, NodeInstallTaskLog
@@ -384,3 +537,484 @@ class NodeInstallerWebsiteUrlTests(unittest.TestCase):
         ), patch.object(installer_service, "Log") as log:
             self.assertEqual(installer_service._website_url(), "http://127.0.0.1:8000")
         self.assertTrue(log.warning.called, "站点地址缺失必须留下可诊断告警")
+
+
+class _FakeConnResult:
+    def __init__(self, stdout: str = "", stderr: str = "", exit_status: int = 0):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.exit_status = exit_status
+
+
+class RootElevationTests(unittest.IsolatedAsyncioTestCase):
+    """自动提权探测与 sudo 前缀行为。"""
+
+    def _session(self) -> tuple:
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.ssh_executor import SshSession
+
+        conn = AsyncMock()
+        return SshSession(conn), conn
+
+    def _linux(self):
+        from src.apps.node_manager.services.node_installer.contracts import TargetPlatform
+        return TargetPlatform(os_name="linux", arch="x86_64")
+
+    def _windows(self):
+        from src.apps.node_manager.services.node_installer.contracts import TargetPlatform
+        return TargetPlatform(os_name="windows", arch="amd64")
+
+    async def test_run_prefixes_sudo_only_when_elevated(self):
+        from src.apps.node_manager.services.node_installer.ssh_executor import SUDO_ELEVATE_PREFIX
+
+        session, conn = self._session()
+        conn.run.return_value = _FakeConnResult("0")
+        await session.run("probe", "id -u")
+        self.assertEqual(conn.run.call_args.args[0], "id -u")
+        session.elevated = True
+        await session.run("probe", "id -u")
+        self.assertEqual(conn.run.call_args.args[0], SUDO_ELEVATE_PREFIX + "id -u")
+
+    async def test_linux_root_user_needs_no_elevation(self):
+        from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
+
+        session, conn = self._session()
+        conn.run.return_value = _FakeConnResult("0")
+        await ensure_root_elevation(session, self._linux(), "root")
+        self.assertFalse(session.elevated)
+        self.assertEqual(conn.run.call_count, 1)
+
+    async def test_linux_non_root_with_passwordless_sudo_elevates(self):
+        from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
+
+        session, conn = self._session()
+        conn.run.side_effect = [_FakeConnResult("1000"), _FakeConnResult("")]
+        await ensure_root_elevation(session, self._linux(), "deploy")
+        self.assertTrue(session.elevated)
+        self.assertEqual(conn.run.call_args.args[0], "sudo -n true")
+
+    async def test_linux_non_root_without_passwordless_sudo_fails_fast(self):
+        from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
+
+        session, conn = self._session()
+        conn.run.side_effect = [_FakeConnResult("1000"), _FakeConnResult("sudo: a password is required", "", 1)]
+        with self.assertRaises(RuntimeError) as ctx:
+            await ensure_root_elevation(session, self._linux(), "deploy")
+        self.assertIn("免密 sudo", str(ctx.exception))
+        self.assertIn("deploy", str(ctx.exception))
+        self.assertFalse(session.elevated)
+
+    async def test_windows_non_admin_fails_with_clear_error(self):
+        from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
+
+        session, conn = self._session()
+        conn.run.return_value = _FakeConnResult("", "", 1)
+        with self.assertRaises(RuntimeError) as ctx:
+            await ensure_root_elevation(session, self._windows(), "admin")
+        self.assertIn("管理员", str(ctx.exception))
+        self.assertFalse(session.elevated)
+
+    async def test_windows_admin_passes_without_elevation(self):
+        from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
+
+        session, conn = self._session()
+        conn.run.return_value = _FakeConnResult("", "", 0)
+        await ensure_root_elevation(session, self._windows(), "admin")
+        self.assertFalse(session.elevated)
+
+    async def test_non_root_with_password_sudo_success_elevates(self):
+        """非 root 且免密 sudo 不可用时，提供的 sudo 密码经 stdin 校验通过则提权。"""
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
+
+        session, conn = self._session()
+        conn.run.side_effect = [_FakeConnResult("1000"), _FakeConnResult("sudo: a password is required", "", 1)]
+        stdin_calls: list = []
+
+        async def fake_run_stdin(step, command, stdin_text, *, timeout=None, check=False):
+            stdin_calls.append((step, command, stdin_text))
+            return InstallStepResult(step=step, success=True, log="")
+
+        session.run_stdin = fake_run_stdin
+        await ensure_root_elevation(session, self._linux(), "deploy", sudo_password="sudo-pw")
+        self.assertTrue(session.elevated)
+        self.assertEqual(session.sudo_password, "sudo-pw")
+        self.assertEqual(len(stdin_calls), 1)
+        self.assertEqual(stdin_calls[0][0], "privilege_check_sudo_password")
+        self.assertEqual(stdin_calls[0][1], "sudo -S -p '' true")
+        self.assertEqual(stdin_calls[0][2], "sudo-pw")
+
+    async def test_non_root_with_wrong_password_raises_rejected(self):
+        """sudo 密码被拒绝时抛 SudoPasswordRequiredError，并提示重新输入。"""
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.ssh_executor import (
+            SudoPasswordRequiredError,
+            ensure_root_elevation,
+        )
+
+        session, conn = self._session()
+        conn.run.side_effect = [_FakeConnResult("1000"), _FakeConnResult("sudo: a password is required", "", 1)]
+
+        async def fake_run_stdin(step, command, stdin_text, *, timeout=None, check=False):
+            return InstallStepResult(step=step, success=False, log="sudo: password incorrect")
+
+        session.run_stdin = fake_run_stdin
+        with self.assertRaises(SudoPasswordRequiredError) as ctx:
+            await ensure_root_elevation(session, self._linux(), "deploy", sudo_password="wrong")
+        self.assertIn("被拒绝", str(ctx.exception))
+        self.assertFalse(session.elevated)
+        self.assertIsNone(session.sudo_password)
+
+    async def test_non_root_without_password_raises_enter_hint(self):
+        """无密码可尝试（密钥登录）时抛 SudoPasswordRequiredError，并提示输入密码。"""
+        from src.apps.node_manager.services.node_installer.ssh_executor import (
+            SudoPasswordRequiredError,
+            ensure_root_elevation,
+        )
+
+        session, conn = self._session()
+        conn.run.side_effect = [_FakeConnResult("1000"), _FakeConnResult("sudo: a password is required", "", 1)]
+        with self.assertRaises(SudoPasswordRequiredError) as ctx:
+            await ensure_root_elevation(session, self._linux(), "deploy")
+        self.assertIn("请输入", str(ctx.exception))
+        self.assertFalse(session.elevated)
+
+    async def test_run_with_password_elevation_feeds_password_via_stdin(self):
+        """提权且持 sudo 密码时，命令走 stdin 通道，密码不出现在命令行。"""
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.ssh_executor import SUDO_PASSWORD_PREFIX, SshSession
+
+        conn = AsyncMock()
+        session = SshSession(conn)
+        session.elevated = True
+        session.sudo_password = "secret-pw"
+        session.run_stdin = AsyncMock(return_value=InstallStepResult("s", True, ""))
+        await session.run("probe", "whoami")
+        session.run_stdin.assert_called_once()
+        args, _ = session.run_stdin.call_args
+        self.assertEqual(args[1], SUDO_PASSWORD_PREFIX + "whoami")
+        self.assertEqual(args[2], "secret-pw")
+        self.assertNotIn("secret-pw", args[1], "密码不得出现在命令行中")
+        conn.run.assert_not_called()
+
+
+class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
+    """提权模式下 Linux 部署：文件经临时路径 + sudo install，CA 变量经 env 注入。"""
+
+    def _plan(self, *, with_ca: bool):
+        from src.apps.node_manager.services.node_installer.contracts import (
+            InstallArtifact,
+            InstallArtifactBundle,
+            InstallPlan,
+            PlainSshCredential,
+            TargetPlatform,
+        )
+
+        bundle = InstallArtifactBundle(
+            install_script=InstallArtifact("install.sh", "https://panel.example/a/install.sh", "sha-install"),
+            source=InstallArtifact("src.tar.gz", "https://panel.example/a/src.tar.gz", "sha-source"),
+            requirements=InstallArtifact("requirements.txt", "https://panel.example/a/requirements.txt", "sha-req"),
+        )
+        return InstallPlan(
+            task_id="task-abc",
+            node_uuid="node-1",
+            node_name="node",
+            action=1,
+            website_url="https://panel.example",
+            node_token="tok",
+            credential=PlainSshCredential(host="192.0.2.1", port=22, username="deploy", auth_method=1),
+            allow_unknown_host=False,
+            use_saved_credential=False,
+            enable_docker=False,
+            auto_elevate_root=with_ca,
+            python_version="3.11",
+            platform=TargetPlatform(os_name="linux", arch="x86_64"),
+            artifacts=bundle,
+            config_toml='server = {}\n',
+            panel_ca_pem="PEM" if with_ca else "",
+        )
+
+    @staticmethod
+    def _run_commands(session) -> dict:
+        return {call.args[0]: call.args[1] for call in session.run.call_args_list}
+
+    @staticmethod
+    async def _no_op_emit(result) -> None:
+        return None
+
+    async def test_elevated_mode_deploys_files_via_tmp_and_sudo_install(self):
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
+
+        session = AsyncMock()
+        session.elevated = True
+        session.run.return_value = InstallStepResult("s", True, "")
+        await install_linux(self._plan(with_ca=True), session, self._no_op_emit)
+
+        calls = self._run_commands(session)
+        self.assertEqual(
+            calls["install_config"],
+            "install -m 600 /tmp/.tenon-task-abc-config.toml /opt/node-client/config.toml && rm -f /tmp/.tenon-task-abc-config.toml",
+        )
+        self.assertTrue(calls["install_panel_ca"].startswith("install -m 644 /tmp/.tenon-task-abc-panel-ca.pem"))
+        put_targets = [call.args[0] for call in session.put_text.call_args_list]
+        self.assertIn("/tmp/.tenon-task-abc-config.toml", put_targets)
+        self.assertIn("/tmp/.tenon-task-abc-panel-ca.pem", put_targets)
+        self.assertNotIn("/opt/node-client/config.toml", put_targets, "提权模式禁止 SFTP 直写系统目录")
+        run_script = calls["run_install_script"]
+        self.assertTrue(run_script.startswith("env TENON_SOURCE_CA="), run_script)
+        self.assertNotIn("env env", run_script)
+
+    async def test_non_elevated_mode_writes_final_paths_directly(self):
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
+
+        session = AsyncMock()
+        session.elevated = False
+        session.run.return_value = InstallStepResult("s", True, "")
+        await install_linux(self._plan(with_ca=False), session, self._no_op_emit)
+
+        calls = self._run_commands(session)
+        self.assertNotIn("install_config", calls)
+        self.assertNotIn("install_panel_ca", calls)
+        put_targets = [call.args[0] for call in session.put_text.call_args_list]
+        self.assertEqual(put_targets, ["/opt/node-client/config.toml"])
+        self.assertTrue(calls["run_install_script"].startswith("bash /tmp/tenon-task-abc-install.sh"), calls["run_install_script"])
+
+
+class SudoPasswordStoreTests(BaseTestCase):
+    """sudo 密码短时效暂存的加密、归属与一次性消费契约。"""
+
+    def test_store_consume_roundtrip_and_consume_once(self):
+        from src.apps.node_manager.services.node_installer.sudo_password_store import (
+            consume_sudo_password,
+            store_sudo_password,
+        )
+
+        store_sudo_password("task-1", "s3cret-pw")
+        self.assertEqual(consume_sudo_password("task-1"), "s3cret-pw")
+        # 消费一次后即失效
+        self.assertIsNone(consume_sudo_password("task-1"))
+
+    def test_consume_isolated_per_task(self):
+        from src.apps.node_manager.services.node_installer.sudo_password_store import (
+            consume_sudo_password,
+            store_sudo_password,
+        )
+
+        store_sudo_password("task-a", "pw-a")
+        # 其他任务取不到，且不会误删 task-a 的票据
+        self.assertIsNone(consume_sudo_password("task-b"))
+        self.assertEqual(consume_sudo_password("task-a"), "pw-a")
+
+    def test_missing_task_returns_none(self):
+        from src.apps.node_manager.services.node_installer.sudo_password_store import consume_sudo_password
+
+        self.assertIsNone(consume_sudo_password("never-stored"))
+
+    def test_store_rejects_blank_and_overlong(self):
+        from src.apps.node_manager.services.node_installer.sudo_password_store import store_sudo_password
+
+        with self.assertRaises(ValueError):
+            store_sudo_password("task-1", "   ")
+        with self.assertRaises(ValueError):
+            store_sudo_password("task-1", "x" * 513)
+        with self.assertRaises(ValueError):
+            store_sudo_password("", "pw")
+
+
+class SudoStateTransitionTests(BaseTestCase):
+    """WAITING_SUDO_PASSWORD 状态机的原子转换与序列化标记。"""
+
+    def _task(self, status):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node()
+        return NodeInstallTask.objects.create(node=node, action=NodeInstallTask.Action.INSTALL, status=status)
+
+    def test_mark_waiting_sudo_only_from_running(self):
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.installer_service import _mark_task_waiting_sudo
+
+        running = self._task(NodeInstallTask.Status.RUNNING)
+        self.assertTrue(_mark_task_waiting_sudo(running, "需要 sudo 密码"))
+        running.refresh_from_db()
+        self.assertEqual(running.status, NodeInstallTask.Status.WAITING_SUDO_PASSWORD)
+        self.assertTrue(running.logs.filter(step="waiting_sudo_password").exists())
+
+        canceled = self._task(NodeInstallTask.Status.CANCELED)
+        self.assertFalse(_mark_task_waiting_sudo(canceled, "需要 sudo 密码"))
+        canceled.refresh_from_db()
+        self.assertEqual(canceled.status, NodeInstallTask.Status.CANCELED)
+
+    def test_mark_running_resume_keeps_started_at(self):
+        from django.utils import timezone
+
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.installer_service import _mark_task_running
+
+        waiting = self._task(NodeInstallTask.Status.WAITING_SUDO_PASSWORD)
+        original_start = timezone.now()
+        waiting.started_at = original_start
+        waiting.save(update_fields=["started_at"])
+        self.assertTrue(_mark_task_running(waiting))
+        waiting.refresh_from_db()
+        self.assertEqual(waiting.status, NodeInstallTask.Status.RUNNING)
+        self.assertEqual(waiting.started_at, original_start, "重入不应重置开始时间")
+        self.assertTrue(waiting.logs.filter(message__contains="sudo 密码已接收").exists())
+
+    def test_mark_running_from_pending_sets_started_at(self):
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.installer_service import _mark_task_running
+
+        pending = self._task(NodeInstallTask.Status.PENDING)
+        self.assertTrue(_mark_task_running(pending))
+        pending.refresh_from_db()
+        self.assertIsNotNone(pending.started_at)
+
+    def test_mark_running_rejects_terminal(self):
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.installer_service import _mark_task_running
+
+        finished = self._task(NodeInstallTask.Status.SUCCESS)
+        self.assertFalse(_mark_task_running(finished))
+        finished.refresh_from_db()
+        self.assertEqual(finished.status, NodeInstallTask.Status.SUCCESS)
+
+    def test_serialize_task_marks_needs_sudo_password(self):
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.installer_service import _serialize_task
+
+        waiting = self._task(NodeInstallTask.Status.WAITING_SUDO_PASSWORD)
+        self.assertTrue(_serialize_task(waiting)["needs_sudo_password"])
+        running = self._task(NodeInstallTask.Status.RUNNING)
+        self.assertFalse(_serialize_task(running)["needs_sudo_password"])
+
+
+class NodeInstallSudoPasswordApiTests(BaseTestCase):
+    """提交 sudo 密码端点的权限、状态守卫、幂等与密码安全。"""
+
+    def _waiting_task(self, name="sudo-api-node"):
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node(name)
+        task = NodeInstallTask.objects.create(
+            node=node,
+            action=NodeInstallTask.Action.INSTALL,
+            status=NodeInstallTask.Status.WAITING_SUDO_PASSWORD,
+            target_host="192.0.2.30",
+            initiator=self.admin_user,
+        )
+        return node, task
+
+    def _post_sudo(self, node_uuid, task_id, body):
+        return self.client.post(
+            f"/api/nodes/{node_uuid}/install/tasks/{task_id}/sudo-password", body, format="json"
+        )
+
+    def test_submit_happy_path_stores_password_and_requeues(self):
+        from unittest.mock import patch
+
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.sudo_password_store import consume_sudo_password
+
+        node, task = self._waiting_task()
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.transaction.on_commit", side_effect=lambda fn: fn()), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue", return_value="worker-sudo-1") as enqueue:
+            response = self._post_sudo(str(node.uuid), task.task_id, {"password": "sudo-pw"})
+
+        payload = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload["status"], 1)
+        self.assertTrue(payload["data"]["needs_sudo_password"])
+        task.refresh_from_db()
+        self.assertEqual(task.worker_task_id, "worker-sudo-1")
+        enqueue.assert_called_once()
+        kwargs = enqueue.call_args.kwargs
+        self.assertEqual(kwargs["queue"], "node-install")
+        self.assertEqual(kwargs["task_type"], "node.install")
+        self.assertTrue(kwargs["idempotency_key"].startswith(f"node-install:{task.task_id}:sudo:"))
+        self.assertEqual(consume_sudo_password(task.task_id), "sudo-pw")
+
+    def test_submit_rejects_non_waiting_status(self):
+        from unittest.mock import patch
+
+        from src.apps.node_manager.models import NodeInstallTask
+
+        node = self.create_node("sudo-bad-status-node")
+        task = NodeInstallTask.objects.create(node=node, action=NodeInstallTask.Action.INSTALL, status=NodeInstallTask.Status.RUNNING)
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue") as enqueue:
+            response = self._post_sudo(str(node.uuid), task.task_id, {"password": "sudo-pw"})
+
+        payload = response.json()
+        self.assertEqual(payload["status"], 0)
+        self.assertEqual(payload.get("code"), "INVALID_PARAMS")
+        task.refresh_from_db()
+        self.assertEqual(task.status, NodeInstallTask.Status.RUNNING)
+        enqueue.assert_not_called()
+
+    def test_submit_rejects_unknown_field(self):
+        node, task = self._waiting_task()
+        self.auth_client()
+
+        response = self._post_sudo(str(node.uuid), task.task_id, {"password": "p", "evil": 1})
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_submit_requires_otp(self):
+        from unittest.mock import patch
+
+        node, task = self._waiting_task()
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=False), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue") as enqueue:
+            response = self._post_sudo(str(node.uuid), task.task_id, {"password": "sudo-pw"})
+
+        payload = response.json()
+        self.assertEqual(payload["status"], 0)
+        self.assertEqual(payload.get("code"), "OTP_VERIFY_FAILED")
+        enqueue.assert_not_called()
+
+    def test_submit_rejects_blank_password(self):
+        from unittest.mock import patch
+
+        node, task = self._waiting_task()
+        self.auth_client()
+
+        with patch("src.apps.node_manager.services.node_installer.installer_service.verify_otp_for_request", return_value=True), \
+                patch("src.apps.node_manager.services.node_installer.installer_service.TaskQueue.enqueue") as enqueue:
+            response = self._post_sudo(str(node.uuid), task.task_id, {"password": "   "})
+
+        payload = response.json()
+        self.assertEqual(payload["status"], 0)
+        self.assertEqual(payload.get("code"), "INVALID_PARAMS")
+        enqueue.assert_not_called()
+
+    def test_regular_user_cannot_submit_sudo_password(self):
+        node, task = self._waiting_task()
+        self.auth_client(self.regular_token)
+
+        response = self._post_sudo(str(node.uuid), task.task_id, {"password": "sudo-pw"})
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_task_not_found(self):
+        node, _ = self._waiting_task()
+        self.auth_client()
+
+        response = self._post_sudo(str(node.uuid), "missing-task", {"password": "sudo-pw"})
+
+        payload = response.json()
+        self.assertEqual(payload["status"], 0)
+        self.assertEqual(payload.get("code"), "INVALID_PARAMS")

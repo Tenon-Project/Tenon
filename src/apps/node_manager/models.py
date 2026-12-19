@@ -1596,6 +1596,7 @@ class NodeInstallTask(models.Model):
         FAILED = 4, "failed"
         CANCELED = 5, "canceled"
         WAITING_ONLINE = 6, "waiting_online"
+        WAITING_SUDO_PASSWORD = 7, "waiting_sudo_password"
 
     task_id = models.CharField("任务 ID", max_length=64, unique=True, default=generate_install_task_id)
     node = models.ForeignKey(Node, on_delete=models.CASCADE, related_name="install_tasks")
@@ -1604,6 +1605,8 @@ class NodeInstallTask(models.Model):
     allow_unknown_host = models.BooleanField("允许未知 SSH 主机", default=False)
     use_saved_credential = models.BooleanField("使用已保存凭据", default=False)
     enable_docker = models.BooleanField("安装 Docker", default=False)
+    provision_ssh_key = models.BooleanField("配置 SSH 登录密钥", default=False)
+    auto_elevate_root = models.BooleanField("自动提权到 root 安装", default=False)
     python_version = models.CharField("Python 版本", max_length=32, default="3.11", blank=True)
     target_host = models.CharField("目标主机", max_length=255, blank=True, default="")
     target_arch = models.CharField("目标架构", max_length=64, blank=True, default="")

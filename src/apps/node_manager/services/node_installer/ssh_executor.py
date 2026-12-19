@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -11,7 +15,7 @@ from src.apps.node_manager.services.node_installer.contracts import InstallStepR
 
 try:
     import asyncssh  # type: ignore
-except Exception:
+except ImportError:
     def _missing(*args, **kwargs):
         raise RuntimeError("asyncssh 未安装")
 
@@ -23,12 +27,31 @@ SECRET_LINE_RE = re.compile(r'((?:password|passphrase)\s*=\s*")[^"]*(")', re.IGN
 SECRET_KV_RE = re.compile(r"((?:password|passphrase)\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s&;,]+)", re.IGNORECASE)
 PRESIGNED_QUERY_RE = re.compile(r"([?&](?:X-Amz-[^=\s&]+|AWSAccessKeyId|Signature|Expires|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token)=[^&\s]+)")
 
+SUDO_ELEVATE_PREFIX = "sudo -n "
+SUDO_PASSWORD_PREFIX = "sudo -S -p '' "
+
+
+class SudoPasswordRequiredError(RuntimeError):
+    """需要用户提供 sudo 密码才能完成提权安装。
+
+    免密 sudo（``sudo -n``）不可用、提供的 sudo 密码被拒绝、或当前为密钥登录
+    无密码可自动尝试时抛出，由安装服务把任务转入等待用户输入 sudo 密码的状态。
+    """
+
 
 def redact_remote_log(text: str) -> str:
     redacted = TOKEN_LINE_RE.sub(r"\1***\2", str(text or ""))
     redacted = SECRET_LINE_RE.sub(r"\1***\2", redacted)
     redacted = SECRET_KV_RE.sub(r"\1***", redacted)
     return PRESIGNED_QUERY_RE.sub(lambda match: match.group(0).split("=")[0] + "=***", redacted)
+
+
+def _matches_host_key(expected: str, public_data: bytes) -> bool:
+    digest = hashlib.sha256(public_data).digest()
+    fingerprint = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+    return hmac.compare_digest(expected.encode(), fingerprint.encode()) or hmac.compare_digest(
+        expected.lower().encode(), digest.hex().encode()
+    )
 
 
 def build_connect_kwargs(credential: PlainSshCredential, *, allow_unknown_host: bool = False, login_timeout: int = 20) -> dict:
@@ -42,9 +65,15 @@ def build_connect_kwargs(credential: PlainSshCredential, *, allow_unknown_host: 
     if credential.auth_method == int(NodeSshCredential.AuthMethod.PASSWORD):
         target["password"] = credential.password
     else:
+        target.update(agent_path=None, preferred_auth="publickey", config=None)
         target["client_keys"] = [asyncssh.import_private_key(credential.private_key, passphrase=credential.passphrase or None)]
-    if credential.host_key_sha256 and not allow_unknown_host:
-        target["pinned_host_key"] = credential.host_key_sha256
+    if credential.host_key_sha256:
+        class PinnedClient(asyncssh.SSHClient):
+            def validate_host_public_key(self, host, addr, port, key):
+                return _matches_host_key(credential.host_key_sha256, key.public_data)
+
+        target["known_hosts"] = ((), (), ())
+        target["client_factory"] = PinnedClient
     return target
 
 
@@ -102,13 +131,77 @@ async def detect_target_platform(session: "SshSession") -> TargetPlatform:
     raise RuntimeError("无法识别目标系统")
 
 
+_WINDOWS_ADMIN_PROBE = (
+    "powershell -NoProfile -Command \"if (-not ([Security.Principal.WindowsPrincipal]"
+    "[Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole("
+    "[Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }\""
+)
+
+
+async def ensure_root_elevation(session: "SshSession", platform: TargetPlatform, username: str, *, sudo_password: str | None = None) -> None:
+    """探测远端 root / 管理员权限，供自动提权安装使用。
+
+    Linux 非 root 用户按以下顺序提权：root 直接通过；免密 sudo（``sudo -n true``）
+    探测通过则后续命令用 ``sudo -n``；否则若提供 ``sudo_password``，经 ``sudo -S``
+    （密码只走 stdin）再试；仍不可用则抛 :class:`SudoPasswordRequiredError`，由安装
+    服务转入等待用户输入 sudo 密码的状态。Windows 只校验管理员组成员身份，不支持
+    自动提权。权限不满足时抛出明确错误让任务快速失败，避免安装到一半因权限不足
+    留下半成品。
+    """
+    if platform.is_windows:
+        probe = await session.run("privilege_check_admin", _WINDOWS_ADMIN_PROBE, timeout=15)
+        if not probe.success:
+            raise RuntimeError(
+                f"Windows 节点 SSH 用户 '{username}' 不是管理员，暂不支持自动提权安装，请改用管理员账号重试"
+            )
+        return
+    uid_probe = await session.run("privilege_check_uid", "id -u", timeout=10)
+    if not uid_probe.success:
+        raise RuntimeError(f"无法探测远端用户权限（id -u 执行失败）: {redact_remote_log(uid_probe.log) or '无输出'}")
+    if _first_non_empty_line(uid_probe.log) == "0":
+        return
+    sudo_probe = await session.run("privilege_check_sudo", "sudo -n true", timeout=10)
+    if sudo_probe.success:
+        session.elevated = True
+        return
+    if sudo_password:
+        password_probe = await session.run_stdin("privilege_check_sudo_password", "sudo -S -p '' true", sudo_password, timeout=10)
+        if password_probe.success:
+            session.elevated = True
+            session.sudo_password = sudo_password
+            return
+    hint = "，提供的 sudo 密码被拒绝，请重新输入" if sudo_password else "，请输入该用户的 sudo 密码"
+    raise SudoPasswordRequiredError(
+        f"SSH 用户 '{username}' 不是 root 且没有免密 sudo 权限{hint}"
+    )
+
+
 @dataclass
 class SshSession:
     conn: object
+    # 提权模式：探测 sudo 权限通过后置位，后续远程命令统一加 sudo 前缀
+    elevated: bool = False
+    # 提权用 sudo 密码：经 stdin 传递给 ``sudo -S``，不出现在命令行与日志中
+    sudo_password: str | None = None
+    on_output: Callable[[InstallStepResult], Awaitable[None]] | None = None
+
+    def _sudo_prefix(self) -> str:
+        if not self.elevated:
+            return ""
+        return SUDO_PASSWORD_PREFIX if self.sudo_password else SUDO_ELEVATE_PREFIX
+
+    def _needs_sudo_stdin(self) -> bool:
+        return bool(self.elevated and self.sudo_password)
 
     async def run(self, step: str, command: str, *, timeout: int | None = None, check: bool = False) -> InstallStepResult:
+        actual_command = self._sudo_prefix() + command
+        stdin_text = self.sudo_password if self._needs_sudo_stdin() else None
         start = time.monotonic()
-        result = await self.conn.run(command, check=check, timeout=timeout)
+        if step == "run_install_script" and self.on_output and not isinstance(self.conn, _ParamikoConn):
+            return await asyncio.wait_for(self._stream_script(actual_command, self.on_output, stdin_text=stdin_text), timeout)
+        if stdin_text is not None:
+            return await self.run_stdin(step, actual_command, stdin_text, timeout=timeout, check=check)
+        result = await self.conn.run(actual_command, check=check, timeout=timeout)
         output = "\n".join(part for part in (result.stdout, result.stderr) if part)
         success = int(result.exit_status or 0) == 0
         return InstallStepResult(
@@ -117,6 +210,105 @@ class SshSession:
             log=redact_remote_log(output),
             duration_ms=int((time.monotonic() - start) * 1000),
         )
+
+    async def run_stdin(self, step: str, command: str, stdin_text: str, *, timeout: int | None = None, check: bool = False) -> InstallStepResult:
+        """执行远程命令并经 stdin 写入 ``stdin_text``，用于向 ``sudo -S`` 传递密码。
+
+        密码只写入 stdin，不出现在命令行（``ps``）或任务日志；返回日志经
+        ``redact_remote_log`` 脱敏。
+        """
+        start = time.monotonic()
+        if isinstance(self.conn, _ParamikoConn):
+            result = await self.conn.run(command, check=check, timeout=timeout, stdin_text=stdin_text)
+            output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+            success = int(result.exit_status or 0) == 0
+            return InstallStepResult(
+                step=step,
+                success=success,
+                log=redact_remote_log(output),
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+
+        async def _run_asyncssh() -> tuple[str, int]:
+            async with self.conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace", stdin=asyncssh.PIPE) as process:
+                # asyncssh 的 SSHWriter.write/close 是同步方法（返回 None），不可 await
+                process.stdin.write(stdin_text + "\n")
+                process.stdin.close()
+                stdout_data = await process.stdout.read()
+                result = await process.wait()
+            output = stdout_data if isinstance(stdout_data, str) else (stdout_data or b"").decode("utf-8", "replace")
+            return output, int(result.exit_status or 0)
+
+        output, exit_status = await asyncio.wait_for(_run_asyncssh(), timeout)
+        success = exit_status == 0
+        if check and not success:
+            raise RuntimeError(redact_remote_log(output) or f"command failed: {exit_status}")
+        return InstallStepResult(
+            step=step,
+            success=success,
+            log=redact_remote_log(output),
+            duration_ms=int((time.monotonic() - start) * 1000),
+        )
+
+    async def _stream_script(self, command: str, emit: Callable[[InstallStepResult], Awaitable[None]], *, stdin_text: str | None = None) -> InstallStepResult:
+        started = time.monotonic()
+        last = started - 1
+        pending = ""
+        batch = ""
+        count = 0
+        hidden = False
+        create_kwargs: dict = {"stderr": asyncssh.STDOUT, "errors": "replace"}
+        if stdin_text is not None:
+            create_kwargs["stdin"] = asyncssh.PIPE
+        async with self.conn.create_process(command, **create_kwargs) as process:
+            if stdin_text is not None:
+                # asyncssh 的 SSHWriter.write/close 是同步方法（返回 None），不可 await
+                process.stdin.write(stdin_text + "\n")
+                process.stdin.close()
+            while True:
+                chunk = await process.stdout.read(4096)
+                lines = (pending + chunk).split("\n")
+                pending = lines.pop() if chunk else ""
+                if len(pending) > 16384:
+                    pending = ""
+                    hidden = True
+                for line in lines:
+                    if "BEGIN " in line and "PRIVATE KEY" in line:
+                        hidden = True
+                    if hidden:
+                        if "END " in line and "PRIVATE KEY" in line:
+                            hidden = False
+                        continue
+                    if line.strip():
+                        text = re.sub(r"(?i)(?:token|authorization|secret|password|passphrase)\s*[:=].*", "***", line)
+                        batch = (batch + redact_remote_log(text.strip())[:2000] + "\n")[-8000:]
+                if batch and count < 300 and (not chunk or time.monotonic() - last >= 0.5):
+                    await emit(InstallStepResult("run_install_script", True, batch.rstrip(), progress_current=4, progress_total=6))
+                    count += 1
+                    last = time.monotonic()
+                    batch = ""
+                if not chunk:
+                    break
+            result = await process.wait()
+        ok = result.exit_status == 0
+        message = "安装脚本已完成" if ok else f"安装脚本失败，退出码 {result.exit_status}"
+        if count >= 300:
+            message += "（输出已截断）"
+        return InstallStepResult("run_install_script", ok, message, int((time.monotonic() - started) * 1000))
+
+    def host_fingerprint(self) -> str:
+        if isinstance(self.conn, _ParamikoConn):
+            key = self.conn.client.get_transport().get_remote_server_key()
+            return hashlib.sha256(key.asbytes()).hexdigest()
+        key = self.conn.get_server_host_key()
+        return key.get_fingerprint("sha256") if key else ""
+
+    async def close(self) -> None:
+        if isinstance(self.conn, _ParamikoConn):
+            await asyncio.to_thread(self.conn.client.close)
+        else:
+            self.conn.close()
+            await self.conn.wait_closed()
 
     async def put_text(self, remote_path: str, content: str, *, mode: int | None = None) -> InstallStepResult:
         start = time.monotonic()
@@ -135,11 +327,10 @@ class SshSession:
 
 class SshExecutor:
     async def connect(self, credential: PlainSshCredential, *, allow_unknown_host: bool = False) -> SshSession:
-        try:
-            conn = await asyncssh.connect(**build_connect_kwargs(credential, allow_unknown_host=allow_unknown_host))
-            return SshSession(conn)
-        except RuntimeError:
+        if isinstance(asyncssh, SimpleNamespace):
             return await asyncio.to_thread(self._connect_paramiko, credential, allow_unknown_host)
+        conn = await asyncssh.connect(**build_connect_kwargs(credential, allow_unknown_host=allow_unknown_host))
+        return SshSession(conn)
 
     def _connect_paramiko(self, credential: PlainSshCredential, allow_unknown_host: bool) -> SshSession:
         import paramiko
@@ -156,7 +347,14 @@ class SshExecutor:
             "ciphers": ["3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc"],
         }
         client = paramiko.SSHClient()
-        if allow_unknown_host:
+        if credential.host_key_sha256:
+            class PinnedPolicy(paramiko.MissingHostKeyPolicy):
+                def missing_host_key(self, client, hostname, key):
+                    if not _matches_host_key(credential.host_key_sha256, key.asbytes()):
+                        raise paramiko.SSHException("SSH 主机指纹不匹配")
+
+            client.set_missing_host_key_policy(PinnedPolicy())
+        elif allow_unknown_host:
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         else:
             client.load_system_host_keys()
@@ -166,6 +364,8 @@ class SshExecutor:
             "port": int(credential.port or 22),
             "username": credential.username,
             "timeout": 20,
+            "look_for_keys": False,
+            "allow_agent": False,
             "disabled_algorithms": disabled_algorithms,
         }
         if credential.auth_method == int(NodeSshCredential.AuthMethod.PASSWORD):
@@ -203,10 +403,13 @@ class _ParamikoConn:
     def __init__(self, client):
         self.client = client
 
-    async def run(self, command: str, *, check: bool = False, timeout: int | None = None):
+    async def run(self, command: str, *, check: bool = False, timeout: int | None = None, stdin_text: str | None = None):
         def _run():
             stdin, stdout, stderr = self.client.exec_command(command, timeout=timeout)
-            del stdin
+            if stdin_text is not None:
+                stdin.write(stdin_text + "\n")
+                stdin.flush()
+                stdin.channel.close_stdin()
             out = stdout.read().decode("utf-8", errors="replace")
             err = stderr.read().decode("utf-8", errors="replace")
             status = stdout.channel.recv_exit_status()

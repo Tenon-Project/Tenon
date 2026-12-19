@@ -328,7 +328,10 @@ async def _execute_remote(command_id: int) -> tuple[bool, int, str, int]:
     if not credential.host_key_sha256:
         raise PluginPermissionError("节点未记录 SSH 主机指纹，拒绝修复连接")
     session = await SshExecutor().connect(credential, allow_unknown_host=False)
-    result = await session.run("repair_command", command.command, timeout=120)
+    try:
+        result = await session.run("repair_command", command.command, timeout=120)
+    finally:
+        await session.close()
     return bool(result.success), 0 if result.success else 1, redact_remote_log(result.log)[:8000], int(result.duration_ms)
 
 

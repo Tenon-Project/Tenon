@@ -33,6 +33,7 @@ from src.apps.node_manager.install.serializers import (
     NodeInstallMessageResponseSerializer,
     NodeInstallStartResponseSerializer,
     NodeInstallStartSerializer,
+    NodeInstallSudoPasswordSerializer,
     NodeInstallTaskListQuerySerializer,
     NodeInstallTaskListResponseSerializer,
     NodeInstallTaskResponseSerializer,
@@ -241,6 +242,15 @@ class NodeInstallCancelAPIView(SerializerAPIView):
     @extend_schema(request=NodeInstallCancelSerializer, responses=NodeInstallTaskResponseSerializer)
     def post(self, request, node_uuid):
         return node_install.cancel_install(request, node_uuid=node_uuid)
+
+
+class NodeInstallSudoPasswordAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeInstallSudoPasswordSerializer}
+    response_serializer_classes = {"post": NodeInstallTaskResponseSerializer}
+
+    @extend_schema(request=NodeInstallSudoPasswordSerializer, responses=NodeInstallTaskResponseSerializer)
+    def post(self, request, node_uuid, task_id):
+        return node_install.submit_sudo_password(request, node_uuid=node_uuid, task_id=task_id)
 
 
 class NodeInstallTasksAPIView(SerializerAPIView):

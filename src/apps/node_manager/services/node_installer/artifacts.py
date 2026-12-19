@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.conf import settings
 
@@ -80,6 +81,15 @@ def presign_existing_artifact(object_name: str, *, expires: int = 3600) -> str:
     if not url:
         raise RuntimeError(f"S3存储 预签名 URL 生成失败: {object_name}")
     # 安装指令由节点执行：票据相对路径必须绝对化。
+    target = urlsplit(url)
+    base = urlsplit(str(settings.S3.get("PUBLIC_BASE") or ""))
+    if (
+        target.scheme == base.scheme == "https"
+        and target.netloc == base.netloc
+        and "X-Amz-Signature=" in target.query
+        and not target.path.startswith(("/api/", "/s3/"))
+    ):
+        return target._replace(path="/s3" + target.path).geturl()
     return absolute_url(url)
 
 

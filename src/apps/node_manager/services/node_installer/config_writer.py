@@ -65,6 +65,7 @@ def render_config_toml(
     enable_docker: bool = False,
     trusted_plugin_signing_keys: tuple[str, ...] = (),
     gateway_endpoint: str = "",
+    panel_ca_file: str = "",
 ) -> str:
     host, port, enable_ssl = _split_website_url(website_url)
     safe_lines = list(_SAFE_DEFAULT_LINES)
@@ -90,6 +91,7 @@ def render_config_toml(
         f"client_token = {_quote_toml(node_token)}",
         *([f"gateway_grpc_endpoint = {_quote_toml(gateway_endpoint)}"] if gateway_endpoint else []),
         "require_mtls = true",
+        *([f"panel_tls_ca_file = {_quote_toml(panel_ca_file)}"] if panel_ca_file else []),
         'tls_ca_file = ""',
         'tls_client_cert_file = ""',
         'tls_client_key_file = ""',

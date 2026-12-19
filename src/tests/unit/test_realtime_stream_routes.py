@@ -60,14 +60,18 @@ def test_native_sse_router_resolves_node_install_ticket(monkeypatch):
     monkeypatch.setattr("src.util.ticketUtils.consume_ws_ticket", fake_consume_ws_ticket)
     router = NativeSSEHttpRouter(lambda scope, receive, send: None)
 
+    from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
+    checked = []
+    monkeypatch.setattr(NodeInstallerService, "require_node_access", lambda node, actor_id: checked.append((node, actor_id)))
     channel = asyncio.run(
         router._resolve_channel(
             NODE_INSTALL_TASK_STREAM_PATH,
-            b"ws_ticket=node-install-ticket",
+            b"ws_ticket=node-install-ticket&node_uuid=123456781234123412341234567890ab",
         )
     )
 
-    assert channel == NODE_INSTALL_TASK_STREAM_CHANNEL
+    assert checked == [("123456781234123412341234567890ab", 1)]
+    assert channel == NODE_INSTALL_TASK_STREAM_CHANNEL + "-123456781234123412341234567890ab"
     assert captured == {
         "ticket": "node-install-ticket",
         "expected_path": NODE_INSTALL_TASK_STREAM_PATH,
@@ -206,7 +210,7 @@ def test_node_install_task_event_redacts_sensitive_payload(monkeypatch):
     )
 
     iterator = _event_iterator(
-        NODE_INSTALL_TASK_STREAM_CHANNEL,
+        NODE_INSTALL_TASK_STREAM_CHANNEL + "-123456781234123412341234567890ab",
         heartbeat_seconds=30,
         poll_seconds=0.001,
     )
@@ -214,7 +218,7 @@ def test_node_install_task_event_redacts_sensitive_payload(monkeypatch):
 
     publish_install_task_event(
         "task-1",
-        node_uuid="node-1",
+        node_uuid="123456781234123412341234567890ab",
         status=2,
         log={"message": "connecting", "password": "super-secret"},
         data={"worker_task_id": "worker-1", "token": "node-token-secret"},
@@ -223,7 +227,7 @@ def test_node_install_task_event_redacts_sensitive_payload(monkeypatch):
     chunk = next(iterator)
     iterator.close()
 
-    assert sent[0][0] == NODE_INSTALL_TASK_STREAM_CHANNEL
+    assert sent[0][0] == NODE_INSTALL_TASK_STREAM_CHANNEL + "-123456781234123412341234567890ab"
     assert sent[0][1] == NODE_INSTALL_TASK_STREAM_EVENT
     payload = sent[0][2]
     assert payload["task_id"] == "task-1"

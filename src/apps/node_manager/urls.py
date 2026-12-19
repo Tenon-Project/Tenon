@@ -38,6 +38,7 @@ urlpatterns = [
     path('<str:node_uuid>/install/cancel', views.NodeInstallCancelAPIView.as_view(), name='node-install-cancel'),
     path('<str:node_uuid>/install/tasks', views.NodeInstallTasksAPIView.as_view(), name='node-install-tasks'),
     path('<str:node_uuid>/install/tasks/<str:task_id>', views.NodeInstallTaskDetailAPIView.as_view(), name='node-install-task-detail'),
+    path('<str:node_uuid>/install/tasks/<str:task_id>/sudo-password', views.NodeInstallSudoPasswordAPIView.as_view(), name='node-install-sudo-password'),
     path('<str:node_uuid>/install/credential', views.NodeInstallCredentialAPIView.as_view(), name='node-install-credential'),
     path('<str:node_uuid>/reset-token', views.NodeResetTokenAPIView.as_view(), name='node-reset-token'),
     path('<str:node_uuid>/bootstrap-token', views.NodeBootstrapTokenAPIView.as_view(), name='node-bootstrap-token'),

@@ -23,9 +23,9 @@ class NodeInstallSshSerializer(StrictSerializer):
     port = serializers.IntegerField(required=False, default=22, min_value=1, max_value=65535, help_text="SSH 端口")
     username = serializers.CharField(required=False, allow_blank=False, default="root", max_length=128, help_text="SSH 用户名")
     auth_method = serializers.CharField(required=True, allow_blank=False, help_text="认证方式: password/private_key")
-    password = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 密码")
+    password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 密码")
     private_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 私钥")
-    passphrase = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 私钥口令")
+    passphrase = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, write_only=True, help_text="SSH 私钥口令")
     host_key_sha256 = serializers.CharField(required=False, allow_blank=True, default="", help_text="已固定的主机公钥指纹")
 
     def validate_auth_method(self, value):
@@ -37,11 +37,13 @@ class NodeInstallSshSerializer(StrictSerializer):
 
 class NodeInstallStartSerializer(StrictSerializer):
     action = serializers.CharField(required=False, allow_blank=True, default="install", help_text="安装动作")
-    code = serializers.CharField(required=True, allow_blank=False, help_text="OTP 验证码")
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
     ssh = NodeInstallSshSerializer(required=False, allow_null=True, help_text="SSH 凭据")
     allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
     use_saved_credential = serializers.BooleanField(required=False, default=False, help_text="是否使用已保存 SSH 凭据")
     enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
+    auto_elevate_root = serializers.BooleanField(required=False, default=False, help_text="SSH 用户非 root 时是否经免密 sudo 自动提权安装")
+    provision_ssh_key = serializers.BooleanField(required=False, default=False)
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
 
     def validate_action(self, value):
@@ -60,13 +62,18 @@ class NodeInstallCancelSerializer(StrictSerializer):
     task_id = serializers.CharField(required=True, allow_blank=False, help_text="安装任务 ID")
 
 
+class NodeInstallSudoPasswordSerializer(StrictSerializer):
+    password = serializers.CharField(trim_whitespace=False, required=True, allow_blank=False, max_length=512, write_only=True, help_text="sudo 密码")
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
+
+
 class NodeInstallTaskListQuerySerializer(StrictSerializer):
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100, help_text="每页数量")
 
 
 class NodeInstallCredentialDeleteSerializer(StrictSerializer):
-    code = serializers.CharField(required=True, allow_blank=False, help_text="OTP 验证码")
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
 
 
 class NodeBatchInstallNodeSerializer(StrictSerializer):
@@ -78,10 +85,12 @@ class NodeBatchInstallNodeSerializer(StrictSerializer):
     ssh = NodeInstallSshSerializer(required=True, help_text="SSH 凭据")
     allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
     enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
+    auto_elevate_root = serializers.BooleanField(required=False, default=False, help_text="SSH 用户非 root 时是否经免密 sudo 自动提权安装")
+    provision_ssh_key = serializers.BooleanField(required=False, default=False)
 
 
 class NodeBatchInstallSerializer(StrictSerializer):
-    code = serializers.CharField(required=True, allow_blank=False, help_text="OTP 验证码")
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
     nodes = NodeBatchInstallNodeSerializer(many=True, allow_empty=False, help_text="批量安装节点")
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
 
@@ -103,9 +112,12 @@ class NodeInstallTaskDataSerializer(PassthroughRepresentationMixin, serializers.
     action = serializers.IntegerField(required=False)
     status = serializers.IntegerField(required=False)
     status_label = serializers.CharField(required=False, allow_blank=True)
+    needs_sudo_password = serializers.BooleanField(required=False)
     allow_unknown_host = serializers.BooleanField(required=False)
     use_saved_credential = serializers.BooleanField(required=False)
     enable_docker = serializers.BooleanField(required=False)
+    auto_elevate_root = serializers.BooleanField(required=False)
+    provision_ssh_key = serializers.BooleanField(required=False)
     target_host = serializers.CharField(required=False, allow_blank=True)
     target_arch = serializers.CharField(required=False, allow_blank=True)
     target_os = serializers.CharField(required=False, allow_blank=True)

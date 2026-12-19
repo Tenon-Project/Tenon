@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, HttpResponseNotFound
@@ -8,7 +9,7 @@ from django.views import View
 
 from src.util.logger import Log
 from src.util.secret_masking import mask_sensitive_fields
-from src.util.sse_stream import publish_sse_event, streaming_sse_response, supports_grip_response
+from src.util.sse_stream import publish_compatible_sse_event, streaming_sse_response, supports_grip_response
 from src.util.ticketUtils import consume_ws_ticket
 
 
@@ -16,6 +17,23 @@ NODE_INSTALL_TASK_STREAM_CHANNEL = "node-install-tasks"
 NODE_INSTALL_TASK_STREAM_EVENT = "node_install.task.changed"
 NODE_INSTALL_TASK_STREAM_PATH = "/api/nodes/installs/streams/tasks/sse"
 NODE_INSTALL_TASK_STREAM_PURPOSE = "node_install_tasks"
+
+
+def install_channel(node_uuid: str) -> str:
+    return f"{NODE_INSTALL_TASK_STREAM_CHANNEL}-{UUID(node_uuid).hex}"
+
+
+def authorized_install_channel(payload: dict | None, node_uuid: str) -> str:
+    from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
+
+    if not payload or not node_uuid:
+        return ""
+    try:
+        channel = install_channel(node_uuid)
+        NodeInstallerService.require_node_access(node_uuid, actor_id=int(payload.get("user_id") or 0))
+    except (ValueError, TypeError, PermissionError):
+        return ""
+    return channel
 
 
 def _redact_mapping(value: Any) -> Any:
@@ -58,20 +76,10 @@ def publish_install_task_event(
     if data:
         payload.update(mask_sensitive_fields(dict(data)))
 
-    try:
-        import django_eventstream
-    except ImportError:
-        Log.debug("[NodeInstallSSE] django-eventstream 未安装，仅推送本地 SSE")
-    else:
-        django_eventstream.send_event(
-            NODE_INSTALL_TASK_STREAM_CHANNEL,
-            NODE_INSTALL_TASK_STREAM_EVENT,
-            payload,
-        )
-    publish_sse_event(
-        NODE_INSTALL_TASK_STREAM_CHANNEL,
+    publish_compatible_sse_event(
+        install_channel(str(payload["node_uuid"])),
         NODE_INSTALL_TASK_STREAM_EVENT,
-        payload,
+        payload, logger=Log, log_prefix="NodeInstallSSE",
     )
 
 
@@ -93,11 +101,12 @@ class NodeInstallTaskStreamSSEView(View):
             expected_path=NODE_INSTALL_TASK_STREAM_PATH,
             expected_purpose=NODE_INSTALL_TASK_STREAM_PURPOSE,
         )
-        if not payload:
+        channel = authorized_install_channel(payload, request.GET.get("node_uuid", ""))
+        if not channel:
             return HttpResponseForbidden("invalid ws_ticket")
 
         if not supports_grip_response(request):
-            return streaming_sse_response(NODE_INSTALL_TASK_STREAM_CHANNEL, request=request)
+            return streaming_sse_response(channel, request=request)
 
         try:
             import django_eventstream
@@ -106,7 +115,7 @@ class NodeInstallTaskStreamSSEView(View):
 
         return django_eventstream.views.events(
             request,
-            channels=[NODE_INSTALL_TASK_STREAM_CHANNEL],
+            channels=[channel],
         )
 
 

@@ -36,6 +36,8 @@ class StartInstallCommand:
     allow_unknown_host: bool = False
     use_saved_credential: bool = False
     enable_docker: bool = False
+    auto_elevate_root: bool = False
+    provision_ssh_key: bool = False
     python_version: str = "3.11"
 
 
@@ -58,6 +60,8 @@ class BatchInstallItem:
     ssh: SshCredentialInput | None = None
     allow_unknown_host: bool = False
     enable_docker: bool = False
+    auto_elevate_root: bool = False
+    provision_ssh_key: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,3 +148,13 @@ class InstallPlan:
     venv_dir: str = "/opt/node-client/venv"
     entrypoint: str = "-m node_agent"
     skip: bool = False
+    panel_ca_pem: str = ""
+    auto_elevate_root: bool = False
+
+    @property
+    def panel_ca_path(self) -> str:
+        return panel_ca_path(self.install_dir, self.platform.is_windows) if self.panel_ca_pem else ""
+
+
+def panel_ca_path(directory: str, windows: bool) -> str:
+    return directory + ("\\" if windows else "/") + "panel-ca.pem"

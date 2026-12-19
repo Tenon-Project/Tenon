@@ -186,6 +186,14 @@ MODULE_MANIFEST = ModuleManifest(
             sensitive=True,
         ),
         AuditActionSpec(
+            id="node_manager.node.install.sudo_password",
+            audit_module_id="node_manager.install",
+            module_id="node_manager",
+            label_key="audit.action.nodeInstallSudoPassword",
+            severity="high",
+            sensitive=True,
+        ),
+        AuditActionSpec(
             id="node_manager.system_maintenance",
             audit_module_id="node_manager.maintenance",
             module_id="node_manager",

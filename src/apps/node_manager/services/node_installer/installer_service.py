@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -24,6 +25,8 @@ from src.apps.node_manager.install.event_stream import (
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
 from src.apps.node_manager.services.node_installer.artifacts import resolve_artifacts, resolve_install_artifact_version
 from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
+from src.apps.node_manager.services.node_installer.contracts import panel_ca_path
+from src.apps.node_manager.services.node_installer.panel_trust import panel_trust_pem
 from src.apps.node_manager.pki.enrollment import resolve_gateway_grpc_endpoint
 from src.apps.plugin.core.node_bundle_signing import get_node_plugin_signing_public_key_descriptor
 from src.apps.node_manager.services.node_installer.contracts import (
@@ -46,9 +49,20 @@ from src.apps.node_manager.services.node_installer.credential_store import (
     read_plain_credential,
     upsert_credential,
 )
+from src.apps.node_manager.services.node_installer.login_key import provision_login_key
 from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
 from src.apps.node_manager.services.node_installer.platform_windows import install as install_windows
-from src.apps.node_manager.services.node_installer.ssh_executor import SshExecutor, detect_target_platform, redact_remote_log
+from src.apps.node_manager.services.node_installer.ssh_executor import (
+    SshExecutor,
+    SudoPasswordRequiredError,
+    detect_target_platform,
+    ensure_root_elevation,
+    redact_remote_log,
+)
+from src.apps.node_manager.services.node_installer.sudo_password_store import (
+    consume_sudo_password,
+    store_sudo_password,
+)
 from src.apps.node_manager.utils.nodeUtil import get_node_token_secret, is_node_available_for_user
 from src.apps.node_manager.utils.node_cache import is_node_gateway_online
 from src.apps.user_manager.models import User
@@ -245,9 +259,12 @@ def _serialize_task(task: NodeInstallTask, *, include_logs: bool = False) -> dic
         "action": task.action,
         "status": task.status,
         "status_label": _status_label(task.status),
+        "needs_sudo_password": task.status == NodeInstallTask.Status.WAITING_SUDO_PASSWORD,
         "allow_unknown_host": task.allow_unknown_host,
         "use_saved_credential": task.use_saved_credential,
         "enable_docker": task.enable_docker,
+        "auto_elevate_root": task.auto_elevate_root,
+        "provision_ssh_key": task.provision_ssh_key,
         "target_host": task.target_host,
         "target_arch": task.target_arch,
         "target_os": task.target_os,
@@ -297,13 +314,52 @@ def _append_task_log(task: NodeInstallTask, *, step: str, level: str, message: s
     return record
 
 
-def _mark_task_running(task: NodeInstallTask) -> None:
+@transaction.atomic
+def _mark_task_running(task: NodeInstallTask) -> bool:
+    resumed = task.status == NodeInstallTask.Status.WAITING_SUDO_PASSWORD
+    if not NodeInstallTask.objects.filter(
+        pk=task.pk,
+        status__in=[NodeInstallTask.Status.PENDING, NodeInstallTask.Status.WAITING_SUDO_PASSWORD],
+    ).update(status=NodeInstallTask.Status.RUNNING):
+        return False
     task.status = NodeInstallTask.Status.RUNNING
-    task.started_at = timezone.now()
+    if not resumed:
+        task.started_at = timezone.now()
     task.error_message = ""
     task.save(update_fields=["status", "started_at", "error_message", "updated_at"])
-    _append_task_log(task, step="prepare", level="info", message="安装任务开始", progress_current=1, progress_total=6)
+    _append_task_log(
+        task,
+        step="prepare",
+        level="info",
+        message="sudo 密码已接收，继续安装" if resumed else "安装任务开始",
+        progress_current=1,
+        progress_total=6,
+    )
+    return True
+
+
+def _mark_task_waiting_sudo(task: NodeInstallTask, hint: str = "") -> bool:
+    """把运行中的安装任务转入等待 sudo 密码状态并释放 worker。
+
+    仅在任务仍为 ``RUNNING`` 时原子转换（防止与取消/并发重入竞争）；转入后 worker
+    关闭 SSH 连接并结束本轮，由用户经 API 提交密码后重新入队重入。
+    """
+    if not NodeInstallTask.objects.filter(pk=task.pk, status=NodeInstallTask.Status.RUNNING).update(
+        status=NodeInstallTask.Status.WAITING_SUDO_PASSWORD
+    ):
+        return False
+    task.status = NodeInstallTask.Status.WAITING_SUDO_PASSWORD
+    task.save(update_fields=["status", "updated_at"])
+    _append_task_log(
+        task,
+        step="waiting_sudo_password",
+        level="warn",
+        message=hint or "SSH 用户需要 sudo 密码才能提权安装，请输入后继续",
+        progress_current=task.progress_current,
+        progress_total=task.progress_total,
+    )
     _publish_task(task)
+    return True
 
 
 def _mark_task_waiting_online(task: NodeInstallTask) -> None:
@@ -384,7 +440,23 @@ def _load_artifacts(os_name: str, arch: str, version: str | None = None):
 def _persist_host_key(task: NodeInstallTask, credential: PlainSshCredential, host_key_sha256: str) -> None:
     if not host_key_sha256:
         return
-    upsert_credential(task.node, credential, host_key_sha256=host_key_sha256)
+    with transaction.atomic():
+        current = NodeSshCredential.objects.select_for_update().get(node=task.node)
+        if read_plain_credential(task.node) != credential:
+            raise RuntimeError("SSH 凭据已变更")
+        current.host_key_sha256 = host_key_sha256
+        current.save(update_fields=["host_key_sha256", "updated_at"])
+
+
+@transaction.atomic
+def _save_verified_key(task: NodeInstallTask, previous: PlainSshCredential, candidate: PlainSshCredential) -> None:
+    current = NodeInstallTask.objects.select_for_update().get(pk=task.pk)
+    if current.status != NodeInstallTask.Status.RUNNING or not current.provision_ssh_key:
+        raise RuntimeError("安装任务已停止")
+    NodeSshCredential.objects.select_for_update().get(node=task.node)
+    if read_plain_credential(task.node) != replace(previous, host_key_sha256=candidate.host_key_sha256):
+        raise RuntimeError("SSH 凭据已变更")
+    upsert_credential(task.node, candidate, host_key_sha256=candidate.host_key_sha256)
 
 
 def _is_node_online(node_uuid: str) -> bool:
@@ -420,8 +492,8 @@ class NodeInstallerService:
         return mask_credential(credential)
 
     @staticmethod
-    def require_node_access(node_uuid: str, *, request=None) -> Node:
-        actor = _get_actor(request)
+    def require_node_access(node_uuid: str, *, request=None, actor_id: int | None = None) -> Node:
+        actor = _get_actor(request) if actor_id is None else User.objects.filter(id=actor_id).first()
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
             raise ValueError("节点不存在")
@@ -467,6 +539,11 @@ class NodeInstallerService:
             if node is None:
                 raise ValueError("节点不存在")
             _require_node_access(actor, node)
+            if NodeInstallTask.objects.filter(node=node, status__in=[
+                NodeInstallTask.Status.PENDING, NodeInstallTask.Status.RUNNING, NodeInstallTask.Status.WAITING_ONLINE,
+                NodeInstallTask.Status.WAITING_SUDO_PASSWORD,
+            ]).exists():
+                raise ValueError("该节点已有安装任务正在执行")
             if command.use_saved_credential:
                 credential = load_credential(node)
                 if credential is None:
@@ -476,6 +553,11 @@ class NodeInstallerService:
                 credential = upsert_credential(node, command.ssh)
                 target_host = credential.host
 
+            if command.provision_ssh_key and (
+                action == NodeInstallTask.Action.UNINSTALL or credential.auth_method != NodeSshCredential.AuthMethod.PASSWORD
+            ):
+                raise ValueError("仅密码认证的安装或重装任务可以配置登录密钥")
+
             task = NodeInstallTask.objects.create(
                 task_id=NodeInstallerService._generate_task_id(),
                 node=node,
@@ -484,6 +566,8 @@ class NodeInstallerService:
                 allow_unknown_host=bool(command.allow_unknown_host),
                 use_saved_credential=bool(command.use_saved_credential),
                 enable_docker=bool(command.enable_docker),
+                auto_elevate_root=bool(command.auto_elevate_root),
+                provision_ssh_key=command.provision_ssh_key,
                 python_version=str(command.python_version or "3.11"),
                 target_host=target_host,
                 batch_id=batch_id,
@@ -513,7 +597,7 @@ class NodeInstallerService:
                 "node_manager.node.install.start",
                 actor,
                 f"节点远程安装任务已创建: {node.name}",
-                {"node_uuid": str(node.uuid), "task_id": task.task_id, "action": action},
+                {"node_uuid": str(node.uuid), "task_id": task.task_id, "action": action, "provision_ssh_key": task.provision_ssh_key},
                 request,
             ))
 
@@ -564,6 +648,63 @@ class NodeInstallerService:
         return {"deleted": deleted}
 
     @staticmethod
+    def submit_sudo_password(node_uuid: str, task_id: str, *, password: str, code: str = "", request=None) -> dict:
+        """提交安装任务等待中的 sudo 密码，并重新入队让 worker 重入继续安装。
+
+        仅当任务处于 ``WAITING_SUDO_PASSWORD`` 时可提交；密码经 AES-256-GCM 短时效
+        暂存于 Redis，由 worker 重入时消费一次。权限与 OTP 在事务内校验，外部副作用
+        （Redis 写入 + 重新入队）在事务提交后按序执行，避免未落库即被 worker 读取。
+        并发与幂等由原子状态守卫 + 独立幂等键保证，重复提交覆盖密码且只重入一次。
+        """
+        actor = _get_actor(request)
+        if not verify_otp_for_request(request, code):
+            raise PermissionError("操作验证失败，请检查您的手机令牌")
+        with transaction.atomic():
+            node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
+            if node is None:
+                raise ValueError("节点不存在")
+            _require_node_access(actor, node)
+            task = NodeInstallTask.objects.select_for_update().filter(node=node, task_id=task_id).first()
+            if task is None:
+                raise ValueError("安装任务不存在")
+            if task.status != NodeInstallTask.Status.WAITING_SUDO_PASSWORD:
+                raise ValueError("任务当前不处于等待 sudo 密码状态")
+            if not password or not password.strip():
+                raise ValueError("sudo 密码不能为空")
+            if len(password) > 512:
+                raise ValueError("sudo 密码过长")
+            payload = NodeInstallWorkerPayload(task_id=task.task_id, node_uuid=str(node.uuid), initiator_id=actor.id if actor else None)
+            idempotency_key = f"node-install:{task.task_id}:sudo:{secrets.token_hex(8)}"
+
+            def _submit_sudo() -> None:
+                store_sudo_password(task.task_id, password)
+                try:
+                    worker_task_id = TaskQueue.enqueue(
+                        queue="node-install",
+                        task_type="node.install",
+                        payload=asdict(payload),
+                        idempotency_key=idempotency_key,
+                    )
+                except Exception as exc:
+                    Log.error(f"[NodeInstall] task {task.task_id} 提交 sudo 密码后入队失败: {type(exc).__name__}: {exc}")
+                    fresh = NodeInstallTask.objects.select_related("node").get(task_id=task.task_id)
+                    _append_task_log(fresh, step="sudo_password", level="error", message="sudo 密码已接收，但任务重新入队失败，请重试提交")
+                    raise
+                _update_worker_task_id(task.task_id, worker_task_id)
+                fresh = NodeInstallTask.objects.select_related("node").get(task_id=task.task_id)
+                _publish_task(fresh)
+
+            transaction.on_commit(_submit_sudo)
+            transaction.on_commit(lambda: _audit(
+                "node_manager.node.install.sudo_password",
+                actor,
+                f"节点安装 sudo 密码已提交: {node.name}",
+                {"node_uuid": str(node.uuid), "task_id": task.task_id},
+                request,
+            ))
+        return NodeInstallerService.task_to_dict(task)
+
+    @staticmethod
     def batch_install(command: BatchInstallCommand, *, request=None) -> BatchInstallResult:
         actor = _get_actor(request)
         _require_edit_permission(actor)
@@ -599,6 +740,8 @@ class NodeInstallerService:
                         allow_unknown_host=item.allow_unknown_host,
                         use_saved_credential=False,
                         enable_docker=item.enable_docker,
+                        auto_elevate_root=item.auto_elevate_root,
+                        provision_ssh_key=item.provision_ssh_key,
                         python_version=command.python_version,
                     ),
                     request=request,
@@ -635,25 +778,65 @@ class NodeInstallerService:
             task = await _call_db(lambda: NodeInstallTask.objects.select_related("node").get(task_id=validated["task_id"]))
             if await _call_db(_is_task_canceled, task.task_id):
                 return {"success": False, "canceled": True, "task_id": task.task_id}
-            await _call_db(_mark_task_running, task)
+            was_waiting_sudo = task.status == NodeInstallTask.Status.WAITING_SUDO_PASSWORD
+            if not await _call_db(_mark_task_running, task):
+                return {"success": False, "skipped": True, "task_id": task.task_id}
+            session = None
             try:
                 credential = await _call_db(_load_task_credential, task)
                 node_token = await _call_db(_load_node_token, task.node)
+                async def report(message: str) -> None:
+                    await _call_db(_append_task_log, task, step="prepare", level="info", message=message)
+
+                await report("正在连接 SSH 服务")
                 executor = SshExecutor()
                 session = await executor.connect(credential, allow_unknown_host=task.allow_unknown_host)
-                conn = session.conn
-                server_key = conn.get_server_host_key() if conn else None
-                remote_fingerprint = ""
-                if server_key is not None:
-                    remote_fingerprint = server_key.get_fingerprint().hex()
+                remote_fingerprint = session.host_fingerprint()
                 if remote_fingerprint:
                     await _call_db(_persist_host_key, task, credential, remote_fingerprint)
 
+                await report("SSH 认证成功，正在识别目标系统")
                 platform = await detect_target_platform(session)
                 await _call_db(_update_task_platform, task, platform.os_name, platform.arch)
+                if task.provision_ssh_key:
+                    if not platform.is_linux:
+                        raise RuntimeError("自动配置 SSH 登录密钥仅支持 Linux")
+                    await report("正在配置并验证 SSH 登录密钥")
+                    await provision_login_key(
+                        session, executor, credential, str(task.node_id),
+                        lambda candidate: _call_db(_save_verified_key, task, credential, candidate),
+                    )
+                    await report("SSH 密钥登录验证成功，已替换保存的密码")
+                if task.auto_elevate_root:
+                    await report("正在检查安装权限")
+                    if was_waiting_sudo:
+                        # 交互接管重入：取用户已提交的 sudo 密码（消费一次）
+                        sudo_password = await _call_db(consume_sudo_password, task.task_id)
+                        if not sudo_password:
+                            await _call_db(_mark_task_waiting_sudo, task, "sudo 密码已过期或失效，请重新提交")
+                            await session.close()
+                            session = None
+                            return {"success": False, "waiting_sudo_password": True, "task_id": task.task_id}
+                    else:
+                        # 首次运行：自动尝试用 SSH 登录密码作为 sudo 密码（仅密码登录）
+                        sudo_password = credential.password or None
+                    try:
+                        await ensure_root_elevation(session, platform, credential.username, sudo_password=sudo_password)
+                    except SudoPasswordRequiredError as exc:
+                        # 需要（或重新需要）sudo 密码：转入等待态并释放 worker，
+                        # 由用户经 API 提交密码后重新入队重入
+                        await _call_db(_mark_task_waiting_sudo, task, str(exc))
+                        await session.close()
+                        session = None
+                        return {"success": False, "waiting_sudo_password": True, "task_id": task.task_id}
+                await _call_db(_append_task_log, task, step="prepare", level="info", message="正在准备安装包", progress_current=2, progress_total=6)
                 artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch)
+                install_dir = "C:\\Program Files\\TenonNode" if platform.is_windows else "/opt/node-client"
+                website_url = await _call_db(_website_url)
+                trust = await _call_db(panel_trust_pem, website_url)
                 config_toml = render_config_toml(
-                    website_url=_website_url(),
+                    website_url=website_url,
+                    panel_ca_file=panel_ca_path(install_dir, platform.is_windows) if trust else "",
                     node_uuid=str(task.node_id),
                     node_name=task.node.name,
                     node_token=node_token,
@@ -661,18 +844,19 @@ class NodeInstallerService:
                     trusted_plugin_signing_keys=(get_node_plugin_signing_public_key_descriptor(),),
                     gateway_endpoint=resolve_gateway_grpc_endpoint(),
                 )
-                install_dir = "C:\\Program Files\\TenonNode" if platform.is_windows else "/opt/node-client"
                 plan = InstallPlan(
                     task_id=task.task_id,
                     node_uuid=str(task.node_id),
                     node_name=task.node.name,
                     action=task.action,
-                    website_url=_website_url(),
+                    website_url=website_url,
+                    panel_ca_pem=trust,
                     node_token=node_token,
                     credential=credential,
                     allow_unknown_host=task.allow_unknown_host,
                     use_saved_credential=task.use_saved_credential,
                     enable_docker=task.enable_docker,
+                    auto_elevate_root=task.auto_elevate_root,
                     python_version=task.python_version or "3.11",
                     platform=platform,
                     artifacts=artifacts,
@@ -688,11 +872,13 @@ class NodeInstallerService:
                         task,
                         step=result.step,
                         level="warn" if result.step == "quota_mount_warning" else ("info" if result.success else "error"),
-                        message=result.log,
+                        message=(result.log or f"{result.step} 完成").replace(node_token, "***") if node_token else result.log,
                         progress_current=result.progress_current,
                         progress_total=result.progress_total,
                     )
 
+                await _call_db(_append_task_log, task, step="prepare_install_dir", level="info", message="开始部署节点客户端", progress_current=3, progress_total=6)
+                session.on_output = _emit_step
                 if platform.is_linux:
                     await install_linux(plan, session, _emit_step)
                 elif platform.is_windows:
@@ -700,19 +886,26 @@ class NodeInstallerService:
                 else:
                     raise RuntimeError(f"不支持的目标系统: {platform.os_name}")
 
+                await session.close()
+                session = None
                 await _call_db(_mark_task_waiting_online, task)
                 node_online = await _wait_node_online(str(task.node_id))
                 await _call_db(_mark_task_finished, task, success=node_online, error_message="" if node_online else "安装脚本完成，但节点未在超时时间内上线")
                 return {"success": node_online, "task_id": task.task_id}
             except Exception as exc:
-                Log.error(f"[NodeInstallWorker] task {task.task_id} failed: {exc}")
-                await _call_db(_update_task_error, task, str(exc))
+                reason = redact_remote_log(str(exc) or type(exc).__name__)
+                Log.exception(f"[NodeInstallWorker] task {task.task_id} failed: {reason}")
+                await _call_db(_update_task_error, task, reason)
                 return {
                     "success": False,
                     "task_id": task.task_id,
-                    "error": str(exc),
+                    "error": reason,
                     "repair_hint": "可使用安装修复 Agent 基于已保存 SSH 凭据执行诊断命令",
                 }
+
+            finally:
+                if session is not None:
+                    await session.close()
 
         return asyncio.run(_run())
 

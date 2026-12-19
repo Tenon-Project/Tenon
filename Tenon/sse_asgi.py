@@ -46,7 +46,7 @@ class NativeSSEHttpRouter:
             CONTAINER_IMAGE_TASK_STREAM_PURPOSE,
         )
         from src.apps.node_manager.install.event_stream import (
-            NODE_INSTALL_TASK_STREAM_CHANNEL,
+            authorized_install_channel,
             NODE_INSTALL_TASK_STREAM_PATH,
             NODE_INSTALL_TASK_STREAM_PURPOSE,
         )
@@ -82,7 +82,9 @@ class NativeSSEHttpRouter:
                 expected_path=NODE_INSTALL_TASK_STREAM_PATH,
                 expected_purpose=NODE_INSTALL_TASK_STREAM_PURPOSE,
             )
-            return NODE_INSTALL_TASK_STREAM_CHANNEL if payload else ""
+            return await sync_to_async(authorized_install_channel, thread_sensitive=True)(
+                payload, (query.get("node_uuid") or [""])[0]
+            )
 
         if path == DASHBOARD_STREAM_PATH:
             if not ticket:

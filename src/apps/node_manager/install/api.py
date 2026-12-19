@@ -62,6 +62,8 @@ def start_install(request, node_uuid: str):
                 allow_unknown_host=bool(data.get("allow_unknown_host", False)),
                 use_saved_credential=bool(data.get("use_saved_credential", False)),
                 enable_docker=bool(data.get("enable_docker", False)),
+                auto_elevate_root=bool(data.get("auto_elevate_root", False)),
+                provision_ssh_key=bool(data.get("provision_ssh_key", False)),
                 python_version=str(data.get("python_version") or "3.11"),
             ),
             request=request,
@@ -79,6 +81,22 @@ def cancel_install(request, node_uuid: str):
     except Exception as exc:
         return _handle_install_error(exc)
     return api_success(data=result, message="安装任务已取消")
+
+
+@api_permission(PERM_EDIT_NODE)
+def submit_sudo_password(request, node_uuid: str, task_id: str):
+    data = request.validated_data
+    try:
+        result = NodeInstallerService.submit_sudo_password(
+            node_uuid,
+            task_id,
+            password=str(data.get("password") or ""),
+            code=str(data.get("code") or ""),
+            request=request,
+        )
+    except Exception as exc:
+        return _handle_install_error(exc)
+    return api_success(data=result, message="sudo 密码已提交，安装将继续")
 
 
 @api_permission(PERM_EDIT_NODE)
@@ -148,6 +166,8 @@ def batch_install(request):
             ssh=_ssh_from_data(item.get("ssh")),
             allow_unknown_host=bool(item.get("allow_unknown_host", False)),
             enable_docker=bool(item.get("enable_docker", False)),
+            auto_elevate_root=bool(item.get("auto_elevate_root", False)),
+            provision_ssh_key=bool(item.get("provision_ssh_key", False)),
         ))
     try:
         result = NodeInstallerService.batch_install(
