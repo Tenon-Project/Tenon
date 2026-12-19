@@ -119,6 +119,8 @@
                     variant="text"
                     size="x-small"
                     icon="mdi-delete"
+                    color="error"
+                    :title="$t('plugin.site_watch.action.delete')"
                     :aria-label="$t('plugin.site_watch.action.delete')"
                     @click="confirmDeleteEndpoint(site, endpoint)"
                   />

@@ -7,7 +7,7 @@ from pathlib import Path
 from loguru import logger as Log
 
 # 文件日志目录（相对仓库根）。
-LOG_DIR = 'logs'
+LOG_DIR = str(Path(__file__).resolve().parents[2] / 'logs')
 # Loguru 文件 sink 的日期命名格式。
 LOG_DATE_FORMAT = '%Y-%m-%d'
 # manage.py runserver 入口标记：进程 argv 含该词即为 runserver 进程实例。
@@ -273,7 +273,7 @@ def _install_log_sinks() -> None:
         level=level,
         filter=_plugin_file_log_filter,
     )
-    _sweep_expired_logs(max_total_bytes=max_total_bytes)
+    _sweep_expired_logs(log_dir=LOG_DIR, max_total_bytes=max_total_bytes)
     sweep_expired_plugin_logs(days=LOG_RETENTION_DAYS, logs_dir=LOG_DIR)
     try:
         from src.apps.plugin.core.crash_dump import sweep_expired_plugin_dumps

@@ -550,6 +550,7 @@ async def serve_sse_asgi(
     """
     heartbeat_interval = max(float(heartbeat_seconds), 0.001)
     poll_interval = max(min(float(poll_seconds), heartbeat_interval), 0.001)
+    ensure_sse_bridge_listener()
     subscriber = _AsyncSubscriber(asyncio.get_running_loop())
     disconnect_task = asyncio.create_task(_wait_for_http_disconnect(receive))
     with _SUBSCRIBERS_LOCK:
