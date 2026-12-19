@@ -53,3 +53,5 @@ zstandard>=0.23.0
 grpclib>=0.4.7
 h2>=4.1.0
 protobuf>=5.26.0
+asyncssh>=2.24.2,<3
+paramiko>=5.1,<6

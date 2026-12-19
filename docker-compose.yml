@@ -371,6 +371,7 @@ services:
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
     volumes: &tenon_app_volumes
       - Tenon_app:/app/data
+      - Tenon_panel_trust:/run/tenon-panel-trust:ro
       - Tenon_app:/app/logs
       - Tenon_node_gateway_records:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
@@ -680,6 +681,7 @@ services:
       - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/nginx/default.conf:/opt/tenon/nginx/default.conf.template:ro
       - ./deploy/nginx/entrypoint.sh:/opt/tenon/nginx/entrypoint.sh:ro
+      - Tenon_panel_trust:/run/tenon-panel-trust
       - ${PANEL_TLS_DIRECTORY_HOST_PATH:-./deploy/nginx/tls-empty}:/run/tenon-tls:ro
       - Tenon_static:/www/static
     links:
@@ -713,6 +715,7 @@ services:
       - workspace_gateway_edge
 
 volumes:
+  Tenon_panel_trust:
   Tenon_db:
   Tenon_app:
   Tenon_static:

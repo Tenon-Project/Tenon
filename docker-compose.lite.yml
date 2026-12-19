@@ -127,6 +127,7 @@ services:
       SFTPGO_TRUSTED_CIDRS: '${SFTPGO_TRUSTED_CIDRS:-}'
     volumes: &tenon_lite_app_volumes
       - Tenon_lite_app:/app/data
+      - Tenon_panel_trust:/run/tenon-panel-trust:ro
       - Tenon_lite_logs:/app/logs
       - Tenon_lite_gateway_records:/app/data/terminal_session_record
       - /etc/localtime:/etc/localtime:ro
@@ -176,6 +177,7 @@ services:
       - ./deploy/lite/nginx-entrypoint.sh:/opt/tenon/lite/nginx-entrypoint.sh:ro
       - ${STATIC_DIRECTORY:?STATIC_DIRECTORY is required}:/www/static:ro
       - Tenon_lite_tls:/etc/nginx/tenon/tls
+      - Tenon_panel_trust:/run/tenon-panel-trust
     ports:
       - "${HTTP_BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:80"
       - "${HTTPS_BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443"
@@ -271,6 +273,7 @@ services:
       - backend
 
 volumes:
+  Tenon_panel_trust:
   Tenon_lite_db:
   Tenon_lite_app:
   Tenon_lite_logs:

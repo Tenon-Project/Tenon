@@ -163,4 +163,22 @@ awk -v redirect_file="$fragment_directory/tls-redirect.conf" \
 ' "${target}.stage" > "$target"
 rm -f "${target}.stage"
 
+trust_dir=/run/tenon-panel-trust
+if [ -d "$trust_dir" ]; then
+    if [ -r "$certificate" ]; then
+        trust_source="$certificate"
+        if [ -f "$tls_directory/panel-ca.pem" ]; then
+            trust_source="$tls_directory/panel-ca.pem"
+        fi
+        awk '/^-----BEGIN CERTIFICATE-----\r?$/ {cert=1}
+             cert && /^(-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|[A-Za-z0-9+\/=]+)\r?$/ {print}
+             /^-----END CERTIFICATE-----\r?$/ {cert=0; count++}
+             END {if (!count || cert) exit 1}' "$trust_source" > "$trust_dir/panel.tmp"
+        chmod 644 "$trust_dir/panel.tmp"
+        mv -f "$trust_dir/panel.tmp" "$trust_dir/panel.pem"
+    else
+        rm -f "$trust_dir/panel.pem"
+    fi
+fi
+
 exec "$@"
