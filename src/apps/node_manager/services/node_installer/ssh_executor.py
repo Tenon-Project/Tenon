@@ -314,6 +314,16 @@ class SshSession:
             await self.conn.wait_closed()
 
     async def put_text(self, remote_path: str, content: str, *, mode: int | None = None) -> InstallStepResult:
+        """通过 SFTP 将文本内容写入远程文件。
+
+        Args:
+            remote_path: 远程目标文件路径。
+            content: 待写入的文本内容。
+            mode: 可选 Unix 权限位，非 ``None`` 时写入完成后对该文件 ``chmod``。
+
+        Returns:
+            ``InstallStepResult``：成功标记与耗时；``step`` 为定长 token，远程路径只落在 ``log``。
+        """
         start = time.monotonic()
         async with self.conn.start_sftp_client() as sftp:
             async with sftp.open(remote_path, "w") as handle:
