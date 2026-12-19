@@ -3,6 +3,8 @@ from src.apps.audit import views
 from src.apps.node_manager import views as node_views
 
 urlpatterns = [
+    path('events', views.AuditEventsAPIView.as_view(), name='audit-events'),
+    path('events/<str:event_id>', views.AuditEventsAPIView.as_view(), name='audit-event-detail'),
     path('registry', views.AuditRegistryAPIView.as_view(), name='audit-registry'),
     path('registry/', views.AuditRegistryAPIView.as_view(), name='audit-registry-slash'),
     path('operations', views.AuditOperationsAPIView.as_view(), name='audit-operations'),

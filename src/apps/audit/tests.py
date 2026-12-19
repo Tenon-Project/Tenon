@@ -105,6 +105,21 @@ class AuditTests(BaseTestCase):
         self.assertEqual(second.status_code, 429)
         self.assertEqual(second.json()['code'], 'AUDIT_EXPORT_RATE_LIMITED')
 
+    def test_event_feed_cursor_and_detail(self):
+        self.auth_client()
+        for i in range(3):
+            Audit.objects.create(action="event-test", module="test", content=str(i))
+        url = "/api/audit/events"
+        query = {"pageSize": 2, "search": "event-test"}
+        first = self.client.get(url, query).json()["data"]
+        self.assertTrue(first["hasMore"])
+        second = self.client.get(url, {**query, "cursor": first["nextCursor"]}).json()["data"]
+        rows = first["list"] + second["list"]
+        self.assertEqual([row["message"] for row in rows], ["2", "1", "0"])
+        detail = self.client.get(url + "/" + rows[0]["eventId"]).json()["data"]
+        self.assertEqual(detail["actor"]["kind"], "system")
+        self.assertEqual(self.client.get(url, {"cursor": "invalid"}).status_code, 400)
+
     def test_audit_pagination(self):
         self.auth_client()
         resp = self.client.get('/api/audit/operations', {'page': 1, 'pageSize': 10})
