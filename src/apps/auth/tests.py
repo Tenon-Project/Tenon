@@ -1191,6 +1191,35 @@ class WsTicketPathTests(BaseTestCase):
         data = resp.json()
         self.assertEqual(data["code"], "INVALID_PATH")
 
+    def test_ws_ticket_for_install_task_stream_requires_node_edit(self):
+        """安装任务流与任务接口同权限：能看节点但不能编辑节点的用户取不到票。"""
+        stream_path = "/api/nodes/installs/streams/tasks/sse"
+        viewer = self.create_user(
+            "install-stream-viewer",
+            permission_group=self.create_role("install-stream-viewer", permissions=["node.view", "node.create"]),
+        )
+        editor = self.create_user(
+            "install-stream-editor",
+            permission_group=self.create_role("install-stream-editor", permissions=["node.view", "node.edit"]),
+        )
+
+        self.auth_client(generate_access_token(viewer.id, viewer.userName))
+        resp = self.client.post("/api/auth/ws-ticket", {"path": stream_path}, format="json")
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["code"], "PERMISSION_DENIED")
+
+        self.auth_client(generate_access_token(editor.id, editor.userName))
+        resp = self.client.post("/api/auth/ws-ticket", {"path": stream_path}, format="json")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["status"], 1)
+        self.assertTrue(data["data"]["ticket"])
+
+        # 其他实时通道不受这条映射影响。
+        self.auth_client(generate_access_token(viewer.id, viewer.userName))
+        resp = self.client.post("/api/auth/ws-ticket", {"path": "/api/dashboard/stream"}, format="json")
+        self.assertEqual(resp.status_code, 200)
+
 
 class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
     def test_missing_websocket_auth_closes_connection(self):

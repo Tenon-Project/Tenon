@@ -84,6 +84,8 @@ def is_allowed_ws_ticket_path(path: str) -> bool:
 # 未列入的 path 仍走默认放行逻辑。
 _WS_TICKET_PATH_PERMISSIONS = {
     "/api/screen/stream": "screen.read",
+    # 安装任务流是全局频道，推送全部节点的安装目标与日志：与任务接口同权限。
+    "/api/nodes/installs/streams/tasks/sse": "node.edit",
 }
 
 
