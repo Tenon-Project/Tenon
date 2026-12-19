@@ -3,7 +3,7 @@
 本模块刻意保持纯标准库实现（无 Django 顶层导入），以便 `src/util/logger.py`
 在进程启动极早期安全挂载，不会引发循环导入或提前触发 Django settings 初始化。
 
-目录布局：
+目录布局（`logs` 为基于仓库根解析的绝对路径，不随进程工作目录变化）：
     logs/plugins/<plugin_id>/<YYYY-MM-DD>.log
     logs/plugins/<plugin_id>/<YYYY-MM-DD>.<pid>.log   # manage.py runserver 模式
 """

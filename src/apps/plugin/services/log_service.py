@@ -2,8 +2,8 @@ import os
 import re
 from pathlib import Path
 
-from django.conf import settings
 from src.apps.plugin.core.plugin_logging import (
+    DEFAULT_LOG_DIRECTORY,
     get_plugin_log_dir,
     redact_log_text,
     validate_safe_plugin_id,
@@ -109,7 +109,7 @@ def read_plugin_logs(
     normalized_level = str(level or "").strip().upper()
     if normalized_level not in VALID_LOG_LEVELS:
         normalized_level = ""
-    base_dir = Path(logs_dir) if logs_dir is not None else Path(settings.BASE_DIR) / "logs"
+    base_dir = Path(logs_dir) if logs_dir is not None else DEFAULT_LOG_DIRECTORY
     if not base_dir.is_dir():
         return []
 

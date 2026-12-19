@@ -15,7 +15,6 @@
 """
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import linecache
@@ -34,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from src.apps.plugin.core.plugin_logging import (
-    _prune_paths,
+    DEFAULT_LOG_DIRECTORY,
     get_plugin_log_dir,
     get_plugin_logs_root,
     get_recent_plugin_logs,
@@ -167,7 +166,7 @@ def _default_logs_dir() -> Path:
             return Path(settings.BASE_DIR) / "logs"
     except Exception:
         pass
-    return Path("logs")
+    return DEFAULT_LOG_DIRECTORY
 
 
 def validate_safe_dump_id(dump_id: object) -> str | None:

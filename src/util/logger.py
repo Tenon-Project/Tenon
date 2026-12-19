@@ -6,7 +6,7 @@ from pathlib import Path
 
 from loguru import logger as Log
 
-# 文件日志目录（相对仓库根）。
+# 文件日志目录（基于仓库根解析的绝对路径，不随进程工作目录变化）。
 LOG_DIR = str(Path(__file__).resolve().parents[2] / 'logs')
 # Loguru 文件 sink 的日期命名格式。
 LOG_DATE_FORMAT = '%Y-%m-%d'

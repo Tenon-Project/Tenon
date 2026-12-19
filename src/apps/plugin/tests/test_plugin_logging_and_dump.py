@@ -6,6 +6,7 @@ import os
 import stat
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -14,16 +15,17 @@ from loguru import logger as loguru_logger
 
 from src.apps.plugin.core.crash_dump import (
     PluginDumpContext,
+    _default_logs_dir,
     capture_plugin_error_dump,
-    clear_plugin_dumps,
-    delete_plugin_dump,
     get_plugin_dump,
     list_plugin_dumps,
     reset_crash_dump_state,
 )
 from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
 from src.apps.plugin.core.plugin_logging import (
+    DEFAULT_LOG_DIRECTORY,
     PluginLogRouter,
+    get_plugin_log_dir,
     resolve_active_plugin_id,
     validate_safe_plugin_id,
 )
@@ -68,6 +70,55 @@ class TestPluginSeparatedLogging:
         )
         with InvocationContextManager(inv):
             assert resolve_active_plugin_id("src.some.helper") == "target_plugin"
+
+    def test_default_log_directory_is_absolute_and_cwd_independent(self):
+        """默认日志根目录为绝对路径，不随进程 cwd 落到插件代码目录。"""
+        assert DEFAULT_LOG_DIRECTORY.is_absolute()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_code_dir = Path(tmpdir) / "plugin-code"
+            plugin_code_dir.mkdir()
+            previous = os.getcwd()
+            os.chdir(plugin_code_dir)
+            try:
+                plugin_dir = get_plugin_log_dir("alpha-plugin")
+            finally:
+                os.chdir(previous)
+            assert plugin_dir == DEFAULT_LOG_DIRECTORY / "plugins" / "alpha-plugin"
+            assert not (plugin_code_dir / "logs").exists()
+
+    def test_dump_default_log_directory_is_absolute_without_settings(self):
+        """Django 设置未配置时，Dump 默认日志目录不得回退为相对路径。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_code_dir = Path(tmpdir) / "plugin-code"
+            plugin_code_dir.mkdir()
+            previous = os.getcwd()
+            os.chdir(plugin_code_dir)
+            try:
+                with patch("django.conf.settings", SimpleNamespace(configured=False)):
+                    base_dir = _default_logs_dir()
+            finally:
+                os.chdir(previous)
+            assert base_dir.is_absolute()
+            assert base_dir == DEFAULT_LOG_DIRECTORY
+            assert not (plugin_code_dir / "logs").exists()
+
+    def test_log_service_default_root_matches_plugin_log_directory(self, monkeypatch):
+        """日志读取服务未显式传 logs_dir 时使用统一绝对日志根目录。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plugin_dir = Path(tmpdir) / "plugins" / "alpha-plugin"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "2026-06-01.log").write_text(
+                "2026-06-01 12:00:00.000 | INFO | plugins.alpha-plugin.backend:handler:1 - ready\n",
+                encoding="utf-8",
+            )
+            monkeypatch.setattr(
+                "src.apps.plugin.services.log_service.DEFAULT_LOG_DIRECTORY",
+                Path(tmpdir),
+            )
+            logs = read_plugin_logs("alpha-plugin")
+
+        assert len(logs) == 1
+        assert logs[0]["message"] == "ready"
 
     def test_router_separates_redacts_rotates_and_reads_logs(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -124,6 +175,29 @@ class TestPluginCrashDumpEngine:
 
     def teardown_method(self):
         reset_crash_dump_state()
+
+    def test_default_dump_path_is_cwd_independent(self):
+        """不传 logs_dir 且 cwd 位于插件代码目录时，Dump 仍落在配置的绝对日志根。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_dir = Path(tmpdir) / "repo"
+            plugin_code_dir = base_dir / "plugins" / "demo-code"
+            plugin_code_dir.mkdir(parents=True)
+            previous = os.getcwd()
+            os.chdir(plugin_code_dir)
+            try:
+                with override_settings(BASE_DIR=base_dir):
+                    try:
+                        raise RuntimeError("default path dump")
+                    except RuntimeError as exc:
+                        dump_id = capture_plugin_error_dump("default-path-plugin", exc)
+            finally:
+                os.chdir(previous)
+            assert dump_id is not None
+            dump_file = (
+                base_dir / "logs" / "plugins" / "default-path-plugin" / "dumps" / f"{dump_id}.json"
+            )
+            assert dump_file.is_file()
+            assert not (plugin_code_dir / "logs").exists()
 
     def test_capture_redacts_locals_and_sets_0600_permissions(self):
         class _DangerousObject:

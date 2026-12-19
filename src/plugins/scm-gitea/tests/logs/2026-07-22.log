@@ -1,9 +1,0 @@
-2026-07-22 02:30:48.025 | INFO     | apps.plugin.core.event_bus:subscribe:82 - 插件 container_image 订阅事件: node.online
-2026-07-22 02:31:02.691 | INFO     | apps.plugin.core.event_bus:subscribe:82 - 插件 scm-gitea-durable-integration 订阅事件: identity.user_sessions_revoked
-2026-07-22 02:31:07.012 | INFO     | tenon_plugin_sdk.logger:_emit:96 - scm-gitea provider loaded
-2026-07-22 02:31:07.015 | INFO     | tenon_plugin_sdk.logger:_emit:96 - scm-gitea storage accounting generation=42 status=accounting_incomplete projects=2 facts=9
-2026-07-22 02:31:47.647 | INFO     | apps.plugin.core.event_bus:subscribe:82 - 插件 container_image 订阅事件: node.online
-2026-07-22 02:34:28.907 | INFO     | apps.plugin.core.event_bus:subscribe:82 - 插件 container_image 订阅事件: node.online
-2026-07-22 02:34:40.394 | INFO     | apps.plugin.core.event_bus:subscribe:82 - 插件 scm-gitea-durable-integration 订阅事件: identity.user_sessions_revoked
-2026-07-22 02:34:44.202 | INFO     | tenon_plugin_sdk.logger:_emit:96 - scm-gitea provider loaded
-2026-07-22 02:34:44.207 | INFO     | tenon_plugin_sdk.logger:_emit:96 - scm-gitea storage accounting generation=42 status=accounting_incomplete projects=2 facts=9
