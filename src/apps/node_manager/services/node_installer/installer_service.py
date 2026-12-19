@@ -296,12 +296,18 @@ def _publish_task(task: NodeInstallTask, *, log: NodeInstallTaskLog | None = Non
 
 
 def _append_task_log(task: NodeInstallTask, *, step: str, level: str, message: str, progress_current: int = 0, progress_total: int = 0) -> NodeInstallTaskLog:
+    """追加安装任务日志行。
+
+    ``step``/``level`` 是 varchar(64)/varchar(16) 列：调用方传入的 step 可能
+    携带动态内容（历史上曾把完整远程路径拼进 step，PostgreSQL 直接
+    DataError 拖垮整个安装任务），这里在落库边界按列宽截断兜底。
+    """
     max_sequence = task.logs.aggregate(max_sequence=Max("sequence")).get("max_sequence") or 0
     record = NodeInstallTaskLog.objects.create(
         task=task,
         sequence=int(max_sequence) + 1,
-        step=str(step or ""),
-        level=str(level or "info"),
+        step=str(step or "")[:64],
+        level=str(level or "info")[:16],
         message=redact_remote_log(str(message or ""))[:12000],
         progress_current=int(progress_current or 0),
         progress_total=int(progress_total or 0),

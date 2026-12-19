@@ -320,8 +320,10 @@ class SshSession:
                 await handle.write(content)
             if mode is not None:
                 await sftp.chmod(remote_path, mode)
+        # step 是定长 token（任务日志 step 列为 varchar(64)）；
+        # 远程路径放 log，不能拼进 step（提权临时路径 57+9=66 字符会溢出）
         return InstallStepResult(
-            step=f"put_text:{remote_path}",
+            step="put_text",
             success=True,
             log=f"written {remote_path}",
             duration_ms=int((time.monotonic() - start) * 1000),
