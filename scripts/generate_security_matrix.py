@@ -1133,6 +1133,19 @@ GROUP_OPERATIONS_MATRIX = [
         ],
     },
     {
+        "id": "node_installer.pip_index_and_retries",
+        "area": "node_manager",
+        "surface": "node install/upgrade pip index source and network download retries",
+        "required_permissions": ["node.edit"],
+        "must_cover": [
+            "pip 索引源只来自面板进程 PIP_INDEX_URL（经 --pip-index-url 显式透传且 shell 引号包裹），不来自节点侧或任何外部输入",
+            "PIP_INDEX_URL 未设置时回落安装脚本内置国内镜像默认，解析顺序为参数 > 环境变量 > 内置默认",
+            "节点侧网络下载（requirements/源码/wheelhouse）与 pip install 按递增间隔自动重试，最终失败显式报错并删除半成品文件",
+            "重试次数与间隔仅可经 TENON_* 环境变量覆盖，非法值回落默认",
+            "upgrade.sh 下载保持 no-redirect（不跟随重定向）安全语义",
+        ],
+    },
+    {
         "id": "node_installer.auto_elevate_root",
         "area": "node_manager",
         "surface": "optional auto-elevation to root for remote install",

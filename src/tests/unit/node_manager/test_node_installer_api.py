@@ -785,6 +785,38 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(put_targets, ["/opt/node-client/config.toml"])
         self.assertTrue(calls["run_install_script"].startswith("bash /tmp/tenon-task-abc-install.sh"), calls["run_install_script"])
 
+    async def test_pip_index_url_env_propagated_to_install_script(self):
+        """面板进程 PIP_INDEX_URL 已设置时，安装命令显式透传 --pip-index-url。"""
+        import os
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
+
+        session = AsyncMock()
+        session.elevated = False
+        session.run.return_value = InstallStepResult("s", True, "")
+        with patch.dict(os.environ, {"PIP_INDEX_URL": "https://mirrors.example/pypi/simple/"}):
+            await install_linux(self._plan(with_ca=False), session, self._no_op_emit)
+        run_script = self._run_commands(session)["run_install_script"]
+        self.assertIn("--pip-index-url", run_script, run_script)
+        self.assertIn("https://mirrors.example/pypi/simple/", run_script, run_script)
+
+    async def test_no_pip_index_arg_when_env_unset(self):
+        """PIP_INDEX_URL 未设置时不传 --pip-index-url，由脚本内置国内镜像默认兜底。"""
+        import os
+        from unittest.mock import AsyncMock
+        from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
+        from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
+
+        session = AsyncMock()
+        session.elevated = False
+        session.run.return_value = InstallStepResult("s", True, "")
+        env = {key: value for key, value in os.environ.items() if key != "PIP_INDEX_URL"}
+        with patch.dict(os.environ, env, clear=True):
+            await install_linux(self._plan(with_ca=False), session, self._no_op_emit)
+        run_script = self._run_commands(session)["run_install_script"]
+        self.assertNotIn("--pip-index-url", run_script, run_script)
+
 
 class SudoPasswordStoreTests(BaseTestCase):
     """sudo 密码短时效暂存的加密、归属与一次性消费契约。"""

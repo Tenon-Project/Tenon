@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from collections.abc import Awaitable, Callable
@@ -142,6 +143,11 @@ async def install(
         install_cmd_parts.extend(["--wheelhouse-url", plan.artifacts.wheelhouse.url, "--wheelhouse-sha256", plan.artifacts.wheelhouse.sha256])
     if plan.artifacts.service_template:
         install_cmd_parts.extend(["--service-template", service_template_path])
+    # 节点 pip 索引源复用面板进程的 PIP_INDEX_URL（标准 pip 环境变量）；
+    # 未设置时由安装脚本内置国内镜像默认兜底，避免节点直连海外 PyPI 下载中断
+    pip_index_url = os.getenv("PIP_INDEX_URL", "").strip()
+    if pip_index_url:
+        install_cmd_parts.extend(["--pip-index-url", pip_index_url])
     command = " ".join(_remote_quote(part) for part in install_cmd_parts)
     ca_envs: list[str] = []
     for key, artifact in (("SOURCE", plan.artifacts.source), ("REQUIREMENTS", plan.artifacts.requirements), ("WHEELHOUSE", plan.artifacts.wheelhouse)):
