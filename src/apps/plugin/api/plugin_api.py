@@ -1302,13 +1302,26 @@ def enable_plugin(req, plugin_id):
         req_json = {}
     confirm_sandbox = req_json['confirm_sandbox_disable'] if req_json.get('confirm_sandbox_disable') is not None else False
     enable_dependencies = req_json['enable_dependencies'] if req_json.get('enable_dependencies') is not None else False
+    user_id = get_user_id_from_request(req)
+    if getattr(req, "headers", {}).get("Prefer") == "respond-async":
+        from src.apps.plugin.services.enable_tasks import submit
+        return submit(user_id, plugin_id, confirm_sandbox, enable_dependencies, _enable)
+    return _enable(user_id, plugin_id, confirm_sandbox, enable_dependencies)
+
+
+@api_permission(PERM_MANAGE_PLUGINS)
+def enable_result(req, plugin_id, task_id):
+    from src.apps.plugin.services.enable_tasks import result
+    return result(get_user_id_from_request(req), plugin_id, task_id)
+
+
+def _enable(user_id, plugin_id, confirm_sandbox, enable_dependencies):
     try:
         plugin_manager.enable_plugin(
             plugin_id,
             confirm_sandbox_disable=confirm_sandbox,
             enable_dependencies=enable_dependencies,
         )
-        user_id = get_user_id_from_request(req)
         default_audit_publisher.write_audit(user_id, "启用插件", "插件管理", f"插件: {plugin_id}")
         return api_success(message=i18n_text(MSG_PLUGIN_ENABLED, fallback="插件已启用"))
     except SandboxNotConfirmedError as e:

@@ -235,6 +235,13 @@ class PluginEnableAPIView(SerializerAPIView):
         return plugin_api.enable_plugin(request, plugin_id=plugin_id)
 
 
+class PluginEnableResultAPIView(SerializerAPIView):
+    response_serializer_class = PluginEnableResponseSerializer
+
+    def get(self, request, plugin_id, task_id):
+        return plugin_api.enable_result(request, plugin_id, task_id)
+
+
 class PluginDisableAPIView(SerializerAPIView):
     request_serializer_classes = {"post": PluginEmptyPayloadSerializer}
     response_serializer_class = PluginMessageResponseSerializer

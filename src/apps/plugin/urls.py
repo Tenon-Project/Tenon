@@ -39,6 +39,7 @@ urlpatterns = [
     path('<str:plugin_id>/devtools/stacktrace-symbolicate', views.PluginStacktraceSymbolicateAPIView.as_view(), name='plugin-devtools-stacktrace-symbolicate'),
     path('<str:plugin_id>/user-preferences', views.PluginUserPreferencesAPIView.as_view(), name='plugin-user-preferences'),
     path('<str:plugin_id>', views.PluginDetailAPIView.as_view(), name='plugin-detail'),
+    path('<str:plugin_id>/enable/<uuid:task_id>', views.PluginEnableResultAPIView.as_view(), name='plugin-enable-result'),
     path('<str:plugin_id>/enable', views.PluginEnableAPIView.as_view(), name='plugin-enable'),
     path('<str:plugin_id>/disable', views.PluginDisableAPIView.as_view(), name='plugin-disable'),
     path('<str:plugin_id>/reload', views.PluginReloadAPIView.as_view(), name='plugin-reload'),
