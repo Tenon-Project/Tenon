@@ -226,6 +226,20 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["数据库故障不误判未安装", "未知状态返回503且不签发安装票据或返回初始配置", "已有安装配置保持安装入口关闭", "确认缺失表结构仍可首次安装", "连接不可用不得视为空数据库", "数据库恢复后安装入口继续拒绝且业务数据保留"],
     },
     {
+        "id": "plugin_runtime.enable_result",
+        "area": "plugin_runtime",
+        "surface": "POST /api/plugins/{id}/enable and GET /api/plugins/{id}/enable/{task_id}",
+        "required_permissions": ["plugin.manage"],
+        "must_cover": ["跨用户和跨插件任务不可读", "重复提交不重复执行", "保留审批校验"],
+    },
+    {
+        "id": "audit.events.page",
+        "area": "audit",
+        "surface": "GET /api/audit/events and GET /api/audit/events/{event_id}",
+        "required_permissions": ["audit.read"],
+        "must_cover": ["未授权拒绝", "游标防篡改", "详情脱敏"],
+    },
+    {
         "id": "plugin_runtime.probe_port_boundary",
         "area": "plugin_runtime",
         "surface": "host-executed ProbePort network probes on behalf of sandboxed plugins",
@@ -423,7 +437,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "frontend_runtime",
         "surface": "HTTP request response and refresh session isolation",
         "required_permissions": [],
-        "must_cover": ["旧会话续期成功或失败不能覆盖和清理新凭据", "新登录和退出取消旧续期及等待队列", "旧会话请求不得重试到新身份", "正常续期保留页面草稿和有效POST重试", "跨窗口换身份先清旧授权再读取资料", "迟到用户资料绑定认证代次"],
+        "must_cover": ["旧会话续期成功或失败不能覆盖和清理新凭据", "新登录和退出取消旧续期及等待队列", "旧会话请求不得重试到新身份", "正常续期保留页面草稿和有效POST重试", "跨窗口换身份先清旧授权再读取资料", "迟到用户资料绑定认证代次", "状态查询异常不放行受限页面且保留凭据", "业务认证错误与续期撤销分开处理"],
     },
     {
         "id": "plugin_ui.page_navigation",
@@ -445,6 +459,13 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "surface": "neutral bottom sheet handle and expandable title",
         "required_permissions": [],
         "must_cover": ["资源标题与可访问标签按文本转义", "关闭仅发布界面事件且沿用页面原授权关闭链路", "活动指针隔离与取消恢复", "同名资源切换重置展开状态", "内容滚动修饰类仅对显式启用面板生效且头部固定"],
+    },
+    {
+        "id": "plugin.packages_wheelhouse",
+        "area": "plugin",
+        "surface": "packages.build_wheelhouse",
+        "required_permissions": ["package.install"],
+        "must_cover": ["插件数据目录隔离", "缺包回源共用超时预算", "目标平台及解释器条件依赖"],
     },
     {
         "id": "plugin_devtools.catalog_validate_test_analyze_profile",
@@ -846,6 +867,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "required_permissions": ["runtime.manage", "runtime.force_release"],
         "must_cover": [
             "unknown DTO fields and unsafe runtime spec are rejected",
+            "volume deletion without current placement rejects previously placed resources",
             "stale capability/probe TTL and revoked or draining Host are rejected",
             "hostile multi-tenant Pool requires cgroup v2, hard byte/inode quota, IO and network namespace controls",
             "node_group resolves only NodeGroupMembership/NodeGroupResolution and never deprecated Node.group",
@@ -1101,6 +1123,51 @@ GROUP_OPERATIONS_MATRIX = [
         ],
     },
     {
+        "id": "node_installer.panel_tls",
+        "area": "node_manager",
+        "surface": "SSH node installation and HTTPS enrollment",
+        "required_permissions": ["node.edit"],
+        "must_cover": [
+            "只通过已配置的面板公钥证书建立信任，禁止下发私钥或关闭证书验证",
+            "面板 HTTPS 信任与网关 mTLS CA 独立，非面板下载保留系统信任",
+        ],
+    },
+    {
+        "id": "node_installer.auto_elevate_root",
+        "area": "node_manager",
+        "surface": "optional auto-elevation to root for remote install",
+        "required_permissions": ["node.edit"],
+        "must_cover": [
+            "auto_elevate_root 经严格 serializer 白名单校验，未知字段拒绝",
+            "安装流按节点验证编辑权限与资源范围，跨进程事件隔离",
+            "SSH 登录密钥默认关闭，固定主机指纹验证后保存，验证失败保留旧凭据并回滚公钥",
+            "普通用户无 node.edit 时无法提交带提权标志的安装",
+            "Linux 非 root 先探测免密 sudo（sudo -n），不可用时自动以 SSH 登录密码经 sudo -S 尝试，密码只经 stdin 传递、不出现在命令行与任务日志",
+            "sudo 密码被拒绝或无密码可尝试时任务转入 WAITING_SUDO_PASSWORD 并释放 worker，而非直接失败",
+            "提权模式远程命令统一加 sudo 前缀：持 sudo 密码走 sudo -S + stdin，免密 sudo 走 sudo -n；sudo 探测命令本身不加前缀",
+            "提权模式文件部署经临时路径 + install 原子移入系统目录，禁止 SFTP 直写",
+            "Windows 非管理员直接拒绝，不尝试提权",
+            "flag 持久化于安装任务并在任务详情中可见",
+        ],
+    },
+    {
+        "id": "node_installer.sudo_password_takeover",
+        "area": "node_manager",
+        "surface": "interactive sudo-password submission for a waiting install task",
+        "required_permissions": ["node.edit"],
+        "must_cover": [
+            "仅当任务处于 WAITING_SUDO_PASSWORD 时可提交，其他状态返回 INVALID_PARAMS 且不重新入队",
+            "需 node.edit 权限且校验节点归属，跨节点 task_id 或无权限用户被拒绝（403/404），不泄露他节点任务",
+            "密码经 AES-256-GCM 域隔离密文暂存于 Redis（短 TTL 300s），从不明文落库或驻留，worker 重入消费一次即删除",
+            "密码票据内嵌 task_id 与过期时间，跨任务取用或过期票据被拒并丢弃，consume 后二次消费返回空",
+            "提交与 OTP 校验在事务内完成，Redis 写入与重新入队在事务提交后按序执行（on_commit）",
+            "重新入队使用独立幂等键（node-install:{task_id}:sudo:{rand}），不复用原键，重复提交覆盖密码且只重入一次",
+            "请求体经严格 serializer 白名单校验，未知字段拒绝；password 为 write_only 不出现在响应中",
+            "worker 重入经原子状态守卫（WAITING→RUNNING CAS）保证单实例执行，密码缺失/过期回退到 WAITING 并提示重新提交",
+            "等待态任务可被取消，取消后重入被 _is_task_canceled 与 CAS 拦截，不执行安装",
+        ],
+    },
+    {
         "id": "node_process.native_account_isolation",
         "area": "node_manager",
         "surface": "managed user lifecycle, bounded workspace volumes and native process launchers",
@@ -1315,6 +1382,20 @@ GROUP_OPERATIONS_MATRIX = [
 
 
 SYSTEM_MAINTENANCE_MATRIX = [
+    {
+        "id": "plugin.file_paths",
+        "area": "plugin",
+        "surface": "插件资源、私有数据和离线迁移",
+        "required_permissions": ["file.read", "file.write"],
+        "must_cover": ["源码只读", "私有数据按插件隔离", "禁止路径穿越和链接越界", "自动迁移并发重试不得覆盖已有数据", "安装包不得注入运行数据"],
+    },
+    {
+        "id": "dashboard.api_count_cache_keys",
+        "area": "dashboard",
+        "surface": "API path counters and pending flush index",
+        "required_permissions": [],
+        "must_cover": ["长路径按字节限制缓存键且不同路径计数隔离", "对象下载票据不进入索引", "重复请求只登记一次，刷写成功后清理标记"],
+    },
     {
         "id": "dashboard.available_module_layout",
         "area": "dashboard",
@@ -1640,6 +1721,19 @@ RESOURCE_AUTHZ_MATRIX = [
             "授权新增或撤销后按服务端判定重新拉取 effectivePermissions",
             "失去权限后受限面板立即卸载并回退",
             "仅访问授权面板接收该事件，其他面板不接收透传监听",
+        ],
+    },
+    {
+        "id": "node_control.install_status_surface",
+        "area": "node_control",
+        "surface": "节点状态页安装状态卡片、远程安装面板进度入口与安装任务实时流",
+        "required_permissions": ["node.edit"],
+        "must_cover": [
+            "没有 node.edit 的用户在状态页不请求安装接口也不渲染安装卡片与重试入口",
+            "远程安装功能域的导航入口、切换入口与路由直达对无 node.edit 用户均不可达",
+            "安装任务流取票要求 node.edit，能看节点但不能编辑节点的用户被拒",
+            "实时任务事件按节点归属过滤，其他节点的安装任务不进入当前节点页面",
+            "重试沿用原任务的动作与安装选项并经过操作级二次验证，取消验证时不发起请求",
         ],
     },
     {
