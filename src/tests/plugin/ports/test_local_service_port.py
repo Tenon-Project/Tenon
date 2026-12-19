@@ -106,10 +106,12 @@ class _OversizedHttpClient:
 
 
 @pytest.fixture
-def local_service_paths(tmp_path: Path) -> tuple[Path, Path]:
+def local_service_paths(tmp_path: Path, settings) -> tuple[Path, Path]:
     """创建插件 venv 入口与独立数据目录。"""
     plugin_dir = tmp_path / 'plugin'
-    executable = plugin_dir / 'venv' / 'bin' / 'tensorboard'
+    plugin_dir.mkdir()
+    settings.DATA_DIR = tmp_path / 'host'
+    executable = settings.DATA_DIR / 'plugin-venvs' / plugin_dir.name / 'bin' / 'tensorboard'
     executable.parent.mkdir(parents=True)
     executable.write_text('#!/bin/sh\n', encoding='utf-8')
     executable.chmod(0o755)
@@ -165,7 +167,7 @@ def test_local_service_starts_from_plugin_venv_and_proxies_relative_path(
 
     assert handle.port == 34567
     assert launched[0]['command'] == [
-        str(plugin_dir / 'venv' / 'bin' / 'tensorboard'),
+        str(plugin_dir.parent / 'host' / 'plugin-venvs' / plugin_dir.name / 'bin' / 'tensorboard'),
         '--logdir',
         str(data_dir / 'logs'),
         '--port',
@@ -435,7 +437,7 @@ def test_local_service_resolves_bind_host_env_under_plugin_guard(
         exit_plugin_context(token)
 
     assert launched[0] == [
-        str(plugin_dir / 'venv' / 'bin' / 'tensorboard'),
+        str(plugin_dir.parent / 'host' / 'plugin-venvs' / plugin_dir.name / 'bin' / 'tensorboard'),
         '--host',
         '0.0.0.0',
         '--port',

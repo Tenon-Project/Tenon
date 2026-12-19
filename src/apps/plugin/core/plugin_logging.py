@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+DEFAULT_LOG_DIRECTORY = Path(__file__).resolve().parents[4] / "logs"
 PLUGIN_LOG_DIRNAME = "plugins"
 PLUGIN_LOG_DATE_FORMAT = "%Y-%m-%d"
 RUNSERVER_ARGV_MARKER = "runserver"
@@ -190,11 +191,11 @@ def _prune_paths(
     return removed
 
 
-def get_plugin_logs_root(logs_dir: str | Path = "logs") -> Path:
+def get_plugin_logs_root(logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> Path:
     return (Path(logs_dir) / PLUGIN_LOG_DIRNAME).resolve()
 
 
-def get_plugin_log_dir(plugin_id: str, logs_dir: str | Path = "logs") -> Path:
+def get_plugin_log_dir(plugin_id: str, logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> Path:
     safe_id = validate_safe_plugin_id(plugin_id)
     if not safe_id:
         raise ValueError(f"无效的 plugin_id: {plugin_id!r}")
@@ -221,7 +222,7 @@ class PluginLogRouter:
     def __init__(
         self,
         *,
-        logs_dir: str | Path = "logs",
+        logs_dir: str | Path = DEFAULT_LOG_DIRECTORY,
         max_file_bytes: int | None = None,
         max_total_bytes: int | None = None,
         retention_days: int = PLUGIN_LOG_RETENTION_DAYS,
@@ -396,7 +397,7 @@ _ROUTER_LOCK = threading.Lock()
 _DEFAULT_ROUTER: PluginLogRouter | None = None
 
 
-def get_plugin_log_router(logs_dir: str | Path = "logs") -> PluginLogRouter:
+def get_plugin_log_router(logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> PluginLogRouter:
     global _DEFAULT_ROUTER
     if _DEFAULT_ROUTER is None:
         with _ROUTER_LOCK:
@@ -424,7 +425,7 @@ def remove_plugin_log_artifacts(plugin_id: str, *, logs_dir: str | Path | None =
 def sweep_expired_plugin_logs(
     days: int = PLUGIN_LOG_RETENTION_DAYS,
     *,
-    logs_dir: str | Path = "logs",
+    logs_dir: str | Path = DEFAULT_LOG_DIRECTORY,
     max_total_bytes: int | None = None,
 ) -> list[str]:
     """清理各插件独立日志目录中过期或超出总容量上限的 .log 文件。"""

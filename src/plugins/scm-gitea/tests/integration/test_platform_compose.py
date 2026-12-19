@@ -1,5 +1,6 @@
 """SCM Gitea 部署与存储基础设施静态契约。"""
 from __future__ import annotations
+from src.tests.plugin_modules import REPOSITORY_ROOT, plugin_paths_for
 
 import json
 from pathlib import Path
@@ -7,9 +8,9 @@ from pathlib import Path
 import yaml
 
 
-ROOT = Path(__file__).resolve().parents[5]
+ROOT = REPOSITORY_ROOT
 # 内置插件源码位于 ``src/plugins/``；``ROOT`` 是仓库根，不能直接拼插件路径。
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 GITEA_SECRET_NAMES = {
     "gitea_db_password",
     "gitea_secret_key",

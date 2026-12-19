@@ -602,9 +602,18 @@ plugins/
       MyComponent.vue        # Vue 单文件组件（可选）
     node/                    # 节点端代码（可选）
       handler.py             # 节点动作处理器（可选）
-    data/                    # 插件数据目录（运行时创建）
     README.md                # 插件文档（可选）
 ```
+
+#### 文件访问与升级
+
+插件源码目录只读。随包资源使用 `ctx.resources.read_text("templates/default.txt")` 或 `ctx.resources.read_bytes("assets/icon.png")`，路径相对当前插件根目录，文本编码为 UTF-8，单文件上限为 8 MiB。隐藏路径、旧数据目录、虚拟环境和符号链接不可作为资源读取。
+
+运行数据通过 `ctx.storage.read("state.json")` 和 `ctx.storage.write("state.json", content)` 访问，分别需要 `file.read` 和 `file.write`。宿主将其保存在 `DATA_DIR/plugin-data/<插件 ID>/`。虚拟环境默认位于 `DATA_DIR/plugin-venvs/<插件 ID>/`，可通过 `PLUGIN_VENV_ROOT` 指定独立的绝对目录。旧虚拟环境由宿主按依赖重建。
+
+插件首次加载、Git 升级替换源码及卸载清理前，宿主自动迁移旧版工作数据，无需手动执行升级命令。同一文件系统内直接移动目录，跨文件系统时先复制到临时目录，完成后再发布。多个进程同时启动时按插件串行迁移。新旧数据冲突、链接或不支持的特殊文件会阻止该插件迁移，宿主不会覆盖已有数据。可选用 `python3 manage.py migrate_plugin_files` 预检。上传包和 Git 仓库不得携带运行数据。
+
+Python 测试可通过 `src.tests.plugin_modules.plugin_paths_for(__file__)` 定位当前插件，或通过 `plugin_paths(plugin_id)` 按标识定位。前端使用 `@plugin/` 引用本插件的 `frontend/`，测试还可用 `@plugin-root/` 和 `@plugin-tests/` 引用本插件根目录和测试目录。
 
 ### 3.3 最小目录结构
 
@@ -2120,9 +2129,12 @@ def on_workspace_stop(ctx, request):
   - 离线或弱网环境下，可在宿主环境变量 `PLUGIN_PIP_FIND_LINKS` 中指定预置轮子目录（多个目录用 `;` 分隔），构建时会优先使用本地包，缺失部分再从镜像源下载。
 
   ```python
+  from pathlib import Path
+
+  ctx.storage.write("requirements.txt", ctx.resources.read_text("requirements.txt"))
   result = ctx.packages.build_wheelhouse(
-      requirements_path="data/requirements.txt",
-      wheel_dir="data/wheelhouse",
+      requirements_path=str(Path(ctx.storage.ensure_dir()) / "requirements.txt"),
+      wheel_dir=ctx.storage.ensure_dir("wheelhouse"),
       python_version="3.11",
       timeout_seconds=3600,
       on_output=lambda stream, text: ...,
@@ -2756,6 +2768,38 @@ frontend:
 > ```
 >
 > `PluginChart` 支持 `option`、`height`、`fill`、`paused`、`loading`、`empty`、`empty-text` 与 `empty` 具名插槽，内部已处理容器尺寸变化、主题切换重上色与卸载释放。裸模块名 `echarts` 也在白名单内，但运行时模块缓存只按精确裸名解析，`echarts/core`、`echarts/charts` 这类子路径不可用；需要定制图表时仍应通过 `PluginChart` 传入 option。
+
+> **优先用宿主 option 构造器，不要手写 grid / legend / 轴色**：`@tenon/plugin-ui` 同时导出宿主图表基线，深浅色主题、图例与坐标轴的配色由宿主统一负责。插件只需传数据与展示意图：
+>
+> ```vue
+> <script setup>
+> import { computed } from 'vue'
+> import { PluginChart, buildLineOption } from '@tenon/plugin-ui'
+>
+> const option = computed(() => buildLineOption({
+>   labels: [],
+>   xAxisType: 'time',
+>   min: 0,
+>   max: 100,
+>   valueFormatter: value => `${value}%`,
+>   themeDriven: true,
+>   series: [
+>     { label: '电量', data: chargePoints },   // [[毫秒时间戳, 数值], ...]
+>     { label: '负载', data: loadPoints },
+>   ],
+> }))
+> </script>
+>
+> <template>
+>   <PluginChart :option="option" :height="220" :empty="!hasData" empty-text="暂无数据" />
+> </template>
+> ```
+>
+> 可用构造器：`buildLineOption`、`buildBarOption`、`buildComboOption`、`buildSparklineOption`、`buildDoughnutOption`、`buildGaugeOption`，配套类型 `ChartOptionInput`、`ChartSeriesInput`、`ChartAxisType`。
+>
+> 传 `themeDriven: true` 时序列颜色、坐标轴文字、图例文字与 tooltip 全部取自宿主注册的 `tenon-light` / `tenon-dark` 主题，主题切换无需重建 option。**不要在插件里自行探测深浅色**（`this.$vuetify`、`$?.appContext.config.globalProperties.$vuetify` 这类写法在 Vue 3 + Vuetify 3 下取不到值），探测失败会让图表在暗色页面上渲染深灰文字而几乎不可读。确需自定义颜色时，用 `series[].color` 显式给定同时能适配两种主题的色值。
+>
+> 布局注意事项：图例固定贴底（`legend.bottom: 0`），构造器已按图例高度预留 `grid.bottom`，自定义 `padding.bottom` 时不要小于 34，否则图例会压住时间轴刻度。
 
 > **代码类输入请使用宿主提供的编辑器组件**：从 `@tenon/plugin-ui` 导入，无需声明任何前端依赖，插件源码里也不需要出现编辑器库名。
 >
@@ -3575,7 +3619,7 @@ curl -X POST http://localhost:8000/api/plugins/my_plugin/unload/ \
 
 - `registered_data`：清理插件声明并注册的动态数据表及其业务数据。
 - `object_storage`：清理插件对象存储命名空间下的上传文件、制品和日志附件。
-- `local_data`：清理服务器本地插件工作数据。未选择时，`data/` 会迁移到宿主 `data/plugin-retained/{plugin_id}/...` 留存。
+- `local_data`：清理服务器本地插件工作数据。未选择时，宿主将 `data/plugin-data/{plugin_id}/` 迁移到 `data/plugin-retained/{plugin_id}/...` 留存。
 
 ```bash
 curl -X POST http://localhost:8000/api/plugins/my_plugin/delete/ \
@@ -4636,7 +4680,7 @@ async def on_command_done(self, data):
 ### 19.2 节点端安全
 
 - 插件代码在沙箱中运行，危险模块被阻止
-- 文件操作限制在 `plugins/{id}/data/` 目录
+- 本地工作文件通过 `ctx.storage` 读写，存放于宿主 `data/plugin-data/{id}/` 目录
 - 网络访问需要 `network.access` 权限和受控出口声明
 - 第三方插件不得直接执行系统命令；需要命令能力时通过宿主命令/节点 API、审批 Hook 和审计链路
 - 所有 `plugin:*` 动作需要 HMAC 签名

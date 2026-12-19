@@ -385,7 +385,8 @@ class TestStorageRuntimeCapability:
             "text/plain",
         )
 
-    def test_object_storage_adapter_does_not_create_local_data_directory(self, tmp_path):
+    def test_object_storage_adapter_does_not_create_local_data_directory(self, tmp_path, settings):
+        settings.DATA_DIR = tmp_path / "runtime"
         plugin_dir = tmp_path / "plugin"
         plugin_dir.mkdir()
 
@@ -404,6 +405,7 @@ class TestStorageRuntimeCapability:
         )
 
         assert not (plugin_dir / "data").exists()
+        assert not (settings.DATA_DIR / "plugin-data" / "object-only").exists()
 
 
 class TestListObjects:

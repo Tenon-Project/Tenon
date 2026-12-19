@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-_local_root = Path(__file__).resolve().parents[4] / 'data' / 'gitea-code-local'
+_local_root = next(p for p in Path(__file__).resolve().parents if (p / "manage.py").is_file()) / 'data' / 'gitea-code-local'
 DATABASES = {'default': {
     'ENGINE': 'django.db.backends.sqlite3',
     'NAME': _local_root / 'panel.sqlite3',

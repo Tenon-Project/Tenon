@@ -354,6 +354,7 @@ class MyClass:
 """, should_block=False)
     test_escape("print", """
 print('Hello')
+output = printed
 """, should_block=False)
     test_escape("len/str/int", """
 x = len('hello')

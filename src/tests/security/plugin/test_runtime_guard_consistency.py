@@ -163,10 +163,11 @@ class TestRuntimeAttributeGuard:
 class TestFileSystemGuard:
     """验证运行时文件系统守卫拦截越权访问。"""
 
-    def test_temporary_directory_cleanup_inside_plugin_data_dir(self, tmp_path):
+    def test_temporary_directory_cleanup_inside_plugin_data_dir(self, tmp_path, settings):
         """stdlib 的安全 rmtree 会通过目录 fd 清理插件临时目录。"""
         plugin_dir = tmp_path / "myplug"
-        data_dir = plugin_dir / "data"
+        settings.DATA_DIR = tmp_path
+        data_dir = tmp_path / "plugin-data" / "myplug"
         data_dir.mkdir(parents=True)
 
         token = enter_plugin_context(

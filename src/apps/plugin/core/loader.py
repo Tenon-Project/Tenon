@@ -15,6 +15,7 @@ from functools import wraps
 from typing import Dict, List, Optional, Any
 
 from src.util.logger import Log
+from src.apps.plugin.core.data_migration import migrate_plugin_data
 from src.plugin_sdk.runtime import bind_context, bind_plugin, get_context
 from src.apps.plugin.base import BasePlugin, PluginContext
 from src.apps.plugin.core.event_bus import EventBus
@@ -1118,6 +1119,8 @@ class PluginLoader:
                     Log.debug(f"[PluginLoader] 插件 {plugin_id} 代码检查: {w}")
                 raise ValueError(f"插件 {plugin_id} 包含沙箱禁止的代码: {'; '.join(warnings[:5])}")
 
+        if migrate_plugin_data(plugin_dir, plugin_id):
+            Log.info(f"[PluginLoader] 插件 {plugin_id} 旧数据已自动迁移")
         requirements_path = os.path.join(plugin_dir, 'requirements.txt')
         if os.path.isfile(requirements_path):
             self._setup_plugin_venv(plugin_id, plugin_dir)
@@ -1164,6 +1167,9 @@ class PluginLoader:
             ),
         )
         context.manifest = manifest
+        if 'file.write' in permissions or 'file.read' in permissions:
+            from src.apps.plugin.core.file_paths import check_data_dir
+            check_data_dir(plugin_id).parent.mkdir(parents=True, exist_ok=True)
         if context.capability_set.storage_quota is not None:
             from src.apps.plugin.core.port_adapters import StoragePortAdapter
 

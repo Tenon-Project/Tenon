@@ -628,6 +628,8 @@ class PluginCapabilityGateway:
             "http.error": self._http_error,
             "http.file_response": self._http_file_response,
             "storage.read": self._storage_read,
+            "resources.read_text": self._resource_text,
+            "resources.read_bytes": self._resource_bytes,
             "storage.write": self._storage_write,
             "storage.write_private": self._storage_write_private,
             "storage.ensure_managed_dir": self._storage_ensure_managed_dir,
@@ -2600,10 +2602,19 @@ class PluginCapabilityGateway:
             plugin_id=self._plugin.plugin_id,
             permissions=self.permissions,
             data_dir=self._plugin.context.get_plugin_data_dir(),
+            plugin_dir=self.plugin_dir,
             # 回调在插件沙箱帧内执行，需要插件自身的完整运行时权限。
             sandbox_permissions=self.permissions,
         )
         return handler.run(**kwargs)
+
+    def _resource_text(self, filename):
+        from src.apps.plugin.core.file_paths import read_resource
+        return read_resource(self.plugin_dir, filename, binary=False)
+
+    def _resource_bytes(self, filename):
+        from src.apps.plugin.core.file_paths import read_resource
+        return read_resource(self.plugin_dir, filename, binary=True)
 
     def _storage_read(self, filename, mode="r"):
         return BasePlugin.read_file(self._plugin, filename, mode)
@@ -2619,14 +2630,15 @@ class PluginCapabilityGateway:
         if type(managed_reader) is not bool:
             raise ValueError("托管读取标识非法")
         owner = self._managed_storage_owner() if managed_reader else None
-        root = Path(self._plugin.context.get_plugin_data_dir()).resolve()
-        path = (root / filename).resolve()
-        if not path.is_relative_to(root) or path == root:
+        root = Path(self._plugin.context.get_plugin_data_dir())
+        path = Path(BasePlugin.data_path(self._plugin, filename))
+        if path == root:
             raise PermissionError("私有文件超出插件数据目录")
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             if owner is not None:
+                root.chmod(0o711)
                 os.fchown(output.fileno(), *owner)
             os.fchmod(output.fileno(), 0o600)
             output.write(content)
@@ -2642,12 +2654,13 @@ class PluginCapabilityGateway:
         if type(dirname) is not str or not dirname or len(dirname) > 128:
             raise ValueError("托管目录名称非法")
         owner = self._managed_storage_owner()
-        root = Path(self._plugin.context.get_plugin_data_dir()).resolve()
-        path = (root / dirname).resolve()
-        if not path.is_relative_to(root) or path == root:
+        root = Path(self._plugin.context.get_plugin_data_dir())
+        path = Path(BasePlugin.data_path(self._plugin, dirname))
+        if path == root:
             raise PermissionError("托管目录超出插件数据目录")
         path.mkdir(parents=True, exist_ok=True)
         if owner is not None:
+            root.chmod(0o711)
             os.chown(path, *owner)
         path.chmod(0o700)
         return str(path)

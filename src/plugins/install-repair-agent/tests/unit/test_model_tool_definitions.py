@@ -1,3 +1,4 @@
+from src.tests.plugin_modules import plugin_paths_for
 from dataclasses import asdict
 from pathlib import Path
 import sys
@@ -6,7 +7,7 @@ import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 

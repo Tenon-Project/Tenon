@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = next(p for p in Path(__file__).resolve().parents if (p / "manage.py").is_file())
 ROUTE_PATH = "/api/plugins/scm-gitea/webhooks/repository"
 PANEL_IMAGE = os.environ.get(
     "SCM_GITEA_WEBHOOK_PANEL_E2E_IMAGE",

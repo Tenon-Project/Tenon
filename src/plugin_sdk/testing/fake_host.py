@@ -157,6 +157,7 @@ class FakeHostGateway:
     # 真实网关从宿主适配器解析插件根目录；替身必须提供同名字段，否则
     # SdkPluginContext 构造会直接 AttributeError。
     plugin_dir: str = ""
+    resources: dict[str, bytes] = field(default_factory=dict)
     permissions: set[str] = field(default_factory=set)
     capabilities: dict[str, str] = field(default_factory=lambda: {
         "realtime": "1",
@@ -235,6 +236,8 @@ class FakeHostGateway:
             "http.error": lambda message=None, **kw: {"status": 0, "message": message or "error", **kw},
             "http.file_response": lambda filename, **kw: {"filename": filename, **kw},
             "storage.read": self._storage_read,
+            "resources.read_bytes": self._resource_bytes,
+            "resources.read_text": lambda name: self._resource_bytes(name).decode("utf-8"),
             "storage.write": self._storage_write,
             "storage.exists": lambda filename: str(filename) in self.storage_files,
             "storage.ensure_dir": lambda dirname="": f"/tmp/tenon-fake-host/{dirname}".rstrip("/"),
@@ -1031,6 +1034,11 @@ class FakeHostGateway:
         record = {"user": user, "action": action, "module": module, "content": content, "created_at": self.fixed_time}
         self.audit_records.append(record)
         return record
+
+    def _resource_bytes(self, name: str) -> bytes:
+        if name not in self.resources:
+            raise FileNotFoundError(name)
+        return self.resources[name]
 
     def _storage_read(self, filename: str, mode: str = "r"):
         value = self.storage_files.get(str(filename))

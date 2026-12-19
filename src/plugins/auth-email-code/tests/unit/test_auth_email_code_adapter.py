@@ -1,4 +1,5 @@
 from __future__ import annotations
+from src.tests.plugin_modules import plugin_paths_for
 
 import hashlib
 import importlib.util
@@ -18,7 +19,7 @@ from src.plugin_sdk.errors import PluginUnavailableError
 from src.plugin_sdk.testing import FakeHost
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = plugin_paths_for(__file__).root
 
 
 class _Cache:

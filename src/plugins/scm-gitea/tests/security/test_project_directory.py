@@ -1,3 +1,4 @@
+from src.tests.plugin_modules import plugin_paths_for
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,7 +13,7 @@ from src.plugin_sdk.testing import FakeHost
 def store():
     from backend.repositories import ScmDataRepository
 
-    definition = next(row for row in yaml.safe_load((Path(__file__).resolve().parents[2] / 'plugin.yaml').read_text())['database_models']
+    definition = next(row for row in yaml.safe_load((plugin_paths_for(__file__).root / 'plugin.yaml').read_text())['database_models']
                       if row['name'] == 'GiteaObjectMapping')
     access = definition['access']
     host = FakeHost(plugin_id='scm-gitea')

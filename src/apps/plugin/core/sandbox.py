@@ -15,6 +15,8 @@ from contextvars import ContextVar, copy_context
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from django.db import close_old_connections
+from src.apps.plugin.core.file_paths import check_data_dir, plugin_data_root
+from django.conf import settings
 
 try:
     import fcntl
@@ -622,20 +624,36 @@ def _resolve_file_access_path(path, *, dir_fd=None) -> str:
     return os.path.join(_path_from_file_descriptor(dir_fd), file_path)
 
 
+def _runtime_data_dir(plugin_id: str) -> str:
+    token = _policy_path_resolution.set(True)
+    try:
+        return str(check_data_dir(plugin_id))
+    finally:
+        _policy_path_resolution.reset(token)
+
+
 def _assert_file_access(plugin_id: str, permissions: List[str], plugin_dir: str,
                         file_path: str, *, read: bool = False, write: bool = False):
     inside_data_dir = False
     inside_plugin_dir = False
-    data_dir = os.path.join(plugin_dir, 'data') if plugin_dir else None
+    data_dir = _runtime_data_dir(plugin_id) if plugin_dir else None
     if plugin_dir:
         inside_plugin_dir = _is_path_inside(plugin_dir, file_path)
+        if inside_plugin_dir and (write or _is_path_inside(os.path.join(plugin_dir, 'data'), file_path)):
+            raise PermissionError(f"插件 {plugin_id} 不允许访问此源码路径: {file_path}")
     if data_dir:
         inside_data_dir = _is_path_inside(data_dir, file_path)
+        if not inside_data_dir and _is_path_inside(str(plugin_data_root()), file_path):
+            raise PermissionError("无权访问其他插件的数据")
 
     if read and not write and _is_trusted_import_library_resource(file_path):
         return
 
     has_path_permission = _has_path_permission(permissions, file_path)
+    if write and has_path_permission and any(
+        _is_path_inside(root, file_path) for root in (settings.BUILTIN_PLUGINS_DIR, settings.PLUGINS_DIR)
+    ):
+        raise PermissionError("插件源码目录只读")
     if not inside_data_dir and not inside_plugin_dir and not has_path_permission:
         raise PermissionError(f"插件 {plugin_id} 无权访问文件: {file_path}")
 
@@ -707,7 +725,7 @@ def _guarded_path_mutation_factory(original_func, operation: str):
         read_allowed_for_data_dir = (
             operation in ('mkdir', 'makedirs')
             and ctx.get('plugin_dir')
-            and os.path.realpath(file_path) == os.path.realpath(os.path.join(ctx.get('plugin_dir'), 'data'))
+            and os.path.abspath(file_path) == _runtime_data_dir(plugin_id)
             and _has_permission(ctx.get('permissions', []), 'file.read')
         )
         try:
@@ -734,8 +752,10 @@ def _guarded_path_read_factory(original_func, operation: str):
         plugin_id = ctx.get('plugin_id', 'unknown')
         permissions = ctx.get('permissions', [])
         plugin_dir = ctx.get('plugin_dir')
-        data_dir = os.path.join(plugin_dir, 'data') if plugin_dir else None
+        data_dir = _runtime_data_dir(plugin_id) if plugin_dir else None
         file_path = _resolve_file_access_path(path, dir_fd=kwargs.get('dir_fd'))
+        if operation in ('stat', 'lstat') and data_dir and os.path.abspath(file_path) == os.path.dirname(data_dir):
+            return original_func(path, *args, **kwargs)
         if (
                 operation in ('stat', 'lstat')
                 and data_dir

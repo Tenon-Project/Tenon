@@ -5,9 +5,9 @@ import pytest
 from src.tests.security.test_host_process_security import _make_gateway
 
 
-@pytest.mark.django_db
-def test_private_storage_confines_paths_and_removes_world_readability(tmp_path):
-    directory = tmp_path / "plugin" / "data"
+def test_private_storage_confines_paths_and_removes_world_readability(tmp_path, settings):
+    settings.DATA_DIR = tmp_path
+    directory = tmp_path / "plugin-data" / "private-example"
     directory.mkdir(parents=True)
     gateway = _make_gateway(plugin_id="private-example", plugin_dir=tmp_path / "plugin", data_dir=directory, permissions=("file.write",))
     target = directory / "config.txt"
@@ -27,8 +27,8 @@ def test_private_storage_confines_paths_and_removes_world_readability(tmp_path):
     assert target.read_text() == "private-value"
 
 
-@pytest.mark.django_db
-def test_managed_storage_requires_process_permission_and_confines_owner_changes(tmp_path, monkeypatch):
+def test_managed_storage_requires_process_permission_and_confines_owner_changes(tmp_path, monkeypatch, settings):
+    settings.DATA_DIR = tmp_path
     from src.apps.core.host_process import services
     monkeypatch.setattr(services, "resolve_drop_privileges", lambda _: None)
     gateway = _make_gateway(plugin_id="managed-example", plugin_dir=tmp_path / "plugin", data_dir=tmp_path / "data", permissions=("file.write", "host.process.managed"))

@@ -338,6 +338,17 @@ class _HttpApi:
         return self._gateway.call("http.file_response", filename, **kwargs)
 
 
+class _ResourcesApi:
+    def __init__(self, gateway):
+        self._gateway = gateway
+
+    def read_text(self, filename: str) -> str:
+        return self._gateway.call("resources.read_text", filename)
+
+    def read_bytes(self, filename: str) -> bytes:
+        return self._gateway.call("resources.read_bytes", filename)
+
+
 class _StorageApi:
     def __init__(self, gateway):
         self._gateway = gateway
@@ -1272,6 +1283,7 @@ class PluginContext:
         self.audit = _AuditApi(gateway)
         self.http = _HttpApi(gateway)
         self.storage = _StorageApi(gateway)
+        self.resources = _ResourcesApi(gateway)
         self.temp_storage = _PluginTempStorageApi(gateway)
         self.object_storage = _ObjectStorageApi(gateway)
         self.smtp = SmtpClient(gateway)

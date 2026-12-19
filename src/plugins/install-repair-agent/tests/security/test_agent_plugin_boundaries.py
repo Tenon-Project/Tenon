@@ -5,13 +5,14 @@
 """
 
 from __future__ import annotations
+from src.tests.plugin_modules import plugin_paths_for
 
 from pathlib import Path
 
 import yaml
 
 
-PLUGIN_ROOTS = (Path(__file__).resolve().parents[2],)
+PLUGIN_ROOTS = (plugin_paths_for(__file__).root,)
 
 
 def _backend_source(plugin_root: Path) -> str:

@@ -1,10 +1,11 @@
 """安装修复插件不得越过声明式 node_install SDK 边界。"""
+from src.tests.plugin_modules import plugin_paths_for
 from pathlib import Path
 
 import yaml
 
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 
 
 def test_install_repair_hook_has_no_host_or_credential_imports():

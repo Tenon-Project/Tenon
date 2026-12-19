@@ -107,7 +107,7 @@ class TestInstalledSinks:
     ) -> None:
         """默认 INFO：控制台与文件 sink 都不见 DEBUG，但同等级 WARNING 可见。"""
         marker = uuid.uuid4().hex
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(logger_module, "LOG_DIR", str(tmp_path / "logs"))
         (tmp_path / "logs").mkdir()
         fake_stderr = io.StringIO()
         monkeypatch.setattr(sys, "stderr", fake_stderr)
@@ -137,7 +137,7 @@ class TestInstalledSinks:
         """LOG_LEVEL=DEBUG：DEBUG 同时进控制台与文件（排障开关语义）。"""
         marker = uuid.uuid4().hex
         monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(logger_module, "LOG_DIR", str(tmp_path / "logs"))
         (tmp_path / "logs").mkdir()
         fake_stderr = io.StringIO()
         monkeypatch.setattr(sys, "stderr", fake_stderr)
@@ -160,7 +160,7 @@ class TestInstalledSinks:
     ) -> None:
         """重新装配后 console 侧只应有我们显式添加的一个受控等级 sink：
         即便有人直接调 Log.debug，默认环境下 stderr 也不应出现调试行。"""
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(logger_module, "LOG_DIR", str(tmp_path / "logs"))
         (tmp_path / "logs").mkdir()
         fake_stderr = io.StringIO()
         monkeypatch.setattr(sys, "stderr", fake_stderr)
@@ -265,7 +265,7 @@ class TestBoundedLogSize:
     ) -> None:
         monkeypatch.setenv("LOG_MAX_FILE_BYTES", "512")
         monkeypatch.setenv("LOG_MAX_TOTAL_BYTES", "1536")
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(logger_module, "LOG_DIR", str(tmp_path / "logs"))
         (tmp_path / "logs").mkdir()
         monkeypatch.setattr(sys, "stderr", io.StringIO())
 

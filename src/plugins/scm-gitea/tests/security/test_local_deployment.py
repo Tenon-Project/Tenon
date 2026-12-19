@@ -1,3 +1,4 @@
+from src.tests.plugin_modules import plugin_paths_for
 from pathlib import Path
 import importlib.util
 import asyncio
@@ -8,7 +9,7 @@ import pytest
 import yaml
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = plugin_paths_for(__file__).root
 
 
 def test_local_stack_does_not_reuse_volumes_or_publish_raw_data_services():

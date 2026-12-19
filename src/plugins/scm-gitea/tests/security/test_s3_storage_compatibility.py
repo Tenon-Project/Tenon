@@ -1,3 +1,4 @@
+from src.tests.plugin_modules import plugin_paths_for
 import importlib.util
 import io
 import json
@@ -5,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 DEPLOY_ROOT = PLUGIN_ROOT / "deploy" / "gitea"
 
 

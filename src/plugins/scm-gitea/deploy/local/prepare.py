@@ -7,9 +7,10 @@ from pathlib import Path
 
 
 def main() -> None:
-    repository = Path(__file__).resolve().parents[4]
+    repository = next(p for p in Path(__file__).resolve().parents if (p / "manage.py").is_file())
     local = repository / 'data' / 'gitea-code-local'
-    generator = repository / 'plugins/scm-gitea/scripts/generate_gitea_secrets.sh'
+    plugin = next(p for p in Path(__file__).resolve().parents if (p / "plugin.yaml").is_file())
+    generator = plugin / 'scripts/generate_gitea_secrets.sh'
     for name in ('secrets', 'panel-secrets'):
         subprocess.run(('sh', str(generator), '--add-missing', str(local / name)), check=True)
     root_password = local / 'secrets' / 's3_root_password'

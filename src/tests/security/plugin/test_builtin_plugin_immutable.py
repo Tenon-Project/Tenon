@@ -344,14 +344,15 @@ class BuiltinPluginDataPurgeTests(BaseTestCase):
     def test_clear_plugin_data_dir_contents_keeps_directory(self):
         """本地数据清理只清空 data 目录内容，目录本身保留。"""
         plugin_root = tempfile.mkdtemp()
-        data_dir = os.path.join(plugin_root, 'data')
+        data_dir = os.path.join(plugin_root, 'plugin-data', 'sample')
         os.makedirs(os.path.join(data_dir, 'nested'))
         with open(os.path.join(data_dir, 'nested', 'child.txt'), 'w', encoding='utf-8') as fp:
             fp.write('data')
         with open(os.path.join(data_dir, 'flat.txt'), 'w', encoding='utf-8') as fp:
             fp.write('data')
 
-        summary = self.manager._clear_plugin_data_dir_contents(plugin_root)
+        with self.settings(DATA_DIR=plugin_root):
+            summary = self.manager._clear_plugin_data_dir_contents('sample')
 
         self.assertTrue(summary['cleared'])
         self.assertEqual(summary['removed_entries'], 2)

@@ -3650,6 +3650,7 @@ class PluginManagerTests(BaseTestCase):
         _reset_singletons()
         from src.apps.plugin.core.manager import PluginManager
         self.manager = PluginManager()
+        self.enterContext(patch("src.apps.plugin.core.manager.plugin_manager", self.manager))
 
     def tearDown(self):
         super().tearDown()
@@ -4818,13 +4819,13 @@ class PluginManagerTests(BaseTestCase):
 
         base_dir = tempfile.mkdtemp()
         plugin_dir = tempfile.mkdtemp()
-        data_dir = os.path.join(plugin_dir, 'data')
+        data_dir = os.path.join(base_dir, 'data', 'plugin-data', 'p1')
         os.makedirs(data_dir, exist_ok=True)
         with open(os.path.join(data_dir, 'state.json'), 'w', encoding='utf-8') as handle:
             handle.write('{"ok": true}')
         try:
-            with override_settings(BASE_DIR=base_dir):
-                result = self.manager._preserve_plugin_data_dir('p1', plugin_dir)
+            with override_settings(DATA_DIR=os.path.join(base_dir, 'data')):
+                result = self.manager._preserve_plugin_data_dir('p1')
 
             self.assertTrue(result['preserved'])
             self.assertFalse(os.path.exists(data_dir))
@@ -5767,8 +5768,9 @@ class PluginManagerTests(BaseTestCase):
 
         mock_run.side_effect = fake_git
         try:
-            with self.assertRaises(PermissionNotApprovedError) as ctx:
+            with patch("src.apps.plugin.core.manager.migrate_plugin_data") as migrate, self.assertRaises(PermissionNotApprovedError) as ctx:
                 self.manager.upgrade_from_git('git_permission_plugin')
+            migrate.assert_not_called()
             self.assertEqual(ctx.exception.unapproved, ['network.access'])
             self.assertTrue(os.path.exists(marker))
             with open(marker) as f:
@@ -6785,7 +6787,8 @@ class PluginSandboxTests(BaseTestCase):
         import tempfile
         tmpdir = tempfile.mkdtemp()
         plugin_dir = os.path.join(tmpdir, 'plugin')
-        data_dir = os.path.join(plugin_dir, 'data')
+        self.enterContext(self.settings(DATA_DIR=tmpdir))
+        data_dir = os.path.join(tmpdir, 'plugin-data', 'p1')
         os.makedirs(data_dir)
         try:
             def write_data():
@@ -6808,12 +6811,14 @@ class PluginSandboxTests(BaseTestCase):
     def test_execute_safe_allows_makedirs_in_data_dir(self):
         import tempfile
         tmpdir = tempfile.mkdtemp()
+        self.enterContext(self.settings(DATA_DIR=tmpdir))
+        os.makedirs(os.path.join(tmpdir, 'plugin-data'))
         plugin_dir = os.path.join(tmpdir, 'plugin')
         try:
             os.makedirs(plugin_dir)
 
             def create_data_subdir():
-                target = os.path.join(plugin_dir, 'data', 'images')
+                target = os.path.join(tmpdir, 'plugin-data', 'p1', 'images')
                 os.makedirs(target, exist_ok=True)
                 return os.path.isdir(target)
 
@@ -6875,7 +6880,8 @@ class PluginSandboxTests(BaseTestCase):
         from pathlib import Path
         tmpdir = tempfile.mkdtemp()
         plugin_dir = os.path.join(tmpdir, 'plugin')
-        data_dir = os.path.join(plugin_dir, 'data')
+        self.enterContext(self.settings(DATA_DIR=tmpdir))
+        data_dir = os.path.join(tmpdir, 'plugin-data', 'p1')
         os.makedirs(data_dir)
         try:
             def write_data():
@@ -9145,7 +9151,8 @@ class PluginContextTests(BaseTestCase):
     def test_get_plugin_data_dir(self):
         with patch('os.makedirs'):
             data_dir = self.ctx.get_plugin_data_dir()
-            self.assertTrue(data_dir.endswith('data'))
+            from django.conf import settings
+            self.assertEqual(data_dir, os.path.join(settings.DATA_DIR, 'plugin-data', self.ctx.plugin_id))
 
 
 class BasePluginTests(BaseTestCase):
@@ -10814,7 +10821,8 @@ class PluginVenvManagerTests(BaseTestCase):
 
     def test_get_venv_dir(self):
         result = self.mgr.get_venv_dir('/tmp/plugin')
-        self.assertEqual(result, '/tmp/plugin/venv')
+        from django.conf import settings
+        self.assertEqual(result, os.path.join(settings.DATA_DIR, 'plugin-venvs', 'plugin'))
 
     def test_get_venv_dir_uses_persistent_root(self):
         with patch.dict(os.environ, {'PLUGIN_VENV_ROOT': '/var/lib/plugin-venvs'}):
@@ -10875,7 +10883,7 @@ class PluginVenvManagerTests(BaseTestCase):
         mock_run.return_value = MagicMock(returncode=0, stdout='', stderr='')
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertTrue(ok)
-        mock_rmtree.assert_called_once_with('/tmp/plugin/venv')
+        mock_rmtree.assert_called_once_with(self.mgr.get_venv_dir('/tmp/plugin'))
 
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=False)
@@ -10950,11 +10958,12 @@ class PluginVenvManagerTests(BaseTestCase):
             requirements_path = os.path.join(plugin_dir, 'requirements.txt')
             with open(requirements_path, 'w', encoding='utf-8') as requirements_file:
                 requirements_file.write('optuna>=4.0,<5\n')
-            os.makedirs(os.path.join(plugin_dir, 'venv', 'bin'))
+            self.enterContext(self.settings(DATA_DIR=self.enterContext(tempfile.TemporaryDirectory())))
+            os.makedirs(os.path.join(self.mgr.get_venv_dir(plugin_dir), 'bin'))
             os.makedirs(self.mgr.site_packages_dir(plugin_dir))
-            with open(os.path.join(plugin_dir, 'venv', 'bin', 'python'), 'w', encoding='utf-8'):
+            with open(os.path.join(self.mgr.get_venv_dir(plugin_dir), 'bin', 'python'), 'w', encoding='utf-8'):
                 pass
-            with open(os.path.join(plugin_dir, 'package_metadata.json'), 'w', encoding='utf-8') as metadata_file:
+            with open(self.mgr._metadata_path(plugin_dir), 'w', encoding='utf-8') as metadata_file:
                 json.dump({
                     'installed_packages': ['optuna'],
                     'requirements_hash': self.mgr._requirements_hash(requirements_path),
@@ -12248,8 +12257,9 @@ class PluginContextPermissionTests(BaseTestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmpdir:
             ctx = self._ctx([], plugin_dir=tmpdir)
-            result = ctx.get_plugin_data_dir()
-            self.assertEqual(result, os.path.join(tmpdir, 'data'))
+            with self.settings(DATA_DIR=tmpdir):
+                result = ctx.get_plugin_data_dir()
+            self.assertEqual(result, os.path.join(tmpdir, 'plugin-data', 'test'))
             self.assertTrue(os.path.exists(result))
 
 

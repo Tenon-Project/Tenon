@@ -112,10 +112,12 @@ def _capture_loguru_warnings() -> Iterator[list[str]]:
 
 
 @pytest.fixture
-def local_service_paths(tmp_path: Path) -> tuple[Path, Path]:
+def local_service_paths(tmp_path: Path, settings) -> tuple[Path, Path]:
     """创建插件 venv 入口与独立数据目录。"""
     plugin_dir = tmp_path / 'plugin'
-    executable = plugin_dir / 'venv' / 'bin' / 'tensorboard'
+    plugin_dir.mkdir()
+    settings.DATA_DIR = tmp_path / 'host'
+    executable = settings.DATA_DIR / 'plugin-venvs' / plugin_dir.name / 'bin' / 'tensorboard'
     executable.parent.mkdir(parents=True)
     executable.write_text('#!/bin/sh\n', encoding='utf-8')
     executable.chmod(0o755)

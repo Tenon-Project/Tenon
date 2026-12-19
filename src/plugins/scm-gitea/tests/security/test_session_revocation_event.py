@@ -1,4 +1,5 @@
 from __future__ import annotations
+from src.tests.plugin_modules import plugin_paths_for
 
 from copy import deepcopy
 from uuid import UUID
@@ -143,7 +144,7 @@ def test_manifest_declares_neutral_revocation_subscription_and_permission():
     from src.apps.plugin.core.loader import PluginLoader
     from src.plugin_sdk.hook_registry import HookRegistry
 
-    plugin_root = Path(__file__).resolve().parents[2]
+    plugin_root = plugin_paths_for(__file__).root
     raw = yaml.safe_load((plugin_root / "plugin.yaml").read_text(encoding="utf-8"))
     permissions = {item["permission"] for item in raw["permissions"]}
     assert "event.subscribe" in permissions

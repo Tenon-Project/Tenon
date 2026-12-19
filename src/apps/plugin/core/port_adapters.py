@@ -3737,7 +3737,8 @@ class StoragePortAdapter:
             # 空目录会让数据落到进程 CWD，多插件共用同一个 data/ 且无告警；
             # 这里直接拒绝，把「宿主没注入目录」变成显式失败。
             raise ValueError("StoragePortAdapter 需要非空的 plugin_dir")
-        self._data_dir = os.path.join(resolved_dir, 'data')
+        from src.apps.plugin.core.file_paths import check_data_dir
+        self._data_dir = str(check_data_dir(self._plugin_id))
         self._quota_config = quota_config
         self._s3_client_factory = s3_client_factory
         self._presign_client_factory = presign_client_factory or s3_client_factory
@@ -3750,8 +3751,6 @@ class StoragePortAdapter:
         # 对象操作统一经 util.s3Utils 门面（S3/本地模式分流）；s3_facade
         # 仅供测试注入替身，生产为 None 时逐方法 import 真实门面。
         self._s3_facade = s3_facade
-        if quota_config is None and s3_client_factory is None and presign_client_factory is None:
-            os.makedirs(self._data_dir, exist_ok=True)
 
     def _s3(self):
         """返回对象存储门面（测试替身、client 工厂适配或真实 util.s3Utils）。
@@ -3768,13 +3767,17 @@ class StoragePortAdapter:
         return s3Utils
 
     def _resolve(self, path: str) -> str:
-        full = os.path.normpath(os.path.join(self._data_dir, path))
-        if not full.startswith(self._data_dir):
-            raise ValueError(f"路径越界: {path}")
-        return full
+        from src.apps.plugin.core.file_paths import check_data_dir, child_path
+        try:
+            return str(child_path(check_data_dir(self._plugin_id), path))
+        except PermissionError as exc:
+            raise ValueError(f"路径越界: {path}") from exc
 
     def open_data_file(self, path: str, mode: str = 'r') -> IO:
-        return open(self._resolve(path), mode)
+        target = self._resolve(path)
+        if any(flag in mode for flag in "wax"):
+            os.makedirs(self._data_dir, mode=0o700, exist_ok=True)
+        return open(target, mode)
 
     def list_data_dir(self, path: str = '.') -> List[str]:
         target = self._resolve(path)
@@ -3783,17 +3786,16 @@ class StoragePortAdapter:
         return os.listdir(target)
 
     def data_path(self, *parts: str) -> str:
-        return self._resolve(os.path.join(*parts))
+        return self._resolve("/".join(parts))
 
     def ensure_data_dir(self, path: str = '.') -> str:
         target = self._resolve(path)
+        os.makedirs(self._data_dir, mode=0o700, exist_ok=True)
         os.makedirs(target, exist_ok=True)
         return target
 
     def ensure_dir(self, path: str = '.') -> str:
-        target = self._resolve(path)
-        os.makedirs(target, exist_ok=True)
-        return target
+        return self.ensure_data_dir(path)
 
     def _bucket_name(self) -> str:
         if self._bucket:
@@ -3839,9 +3841,8 @@ class StoragePortAdapter:
 
     @staticmethod
     def _clean_plugin_id(plugin_id: str) -> str:
-        plugin_id = str(plugin_id or "").strip().strip("/")
-        if not plugin_id or ".." in plugin_id.split("/"):
-            raise ValueError("plugin_id 无效")
+        from src.apps.plugin.core.file_paths import plugin_data_dir
+        plugin_data_dir(plugin_id)
         return plugin_id
 
     def _assert_plugin_scope(self, plugin_id: str) -> str:

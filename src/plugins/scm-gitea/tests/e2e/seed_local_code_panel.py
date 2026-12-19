@@ -45,7 +45,7 @@ def main() -> None:
     from src.apps.install.services.system_sync import sync_system_state
     from src.apps.user_manager.models import User
 
-    root = Path(__file__).resolve().parents[4]
+    root = next(p for p in Path(__file__).resolve().parents if (p / "manage.py").is_file())
     local = root / 'data' / 'gitea-code-local'
     expected_database = local / 'panel.sqlite3'
     if Path(settings.DATABASES['default']['NAME']).resolve() != expected_database.resolve():

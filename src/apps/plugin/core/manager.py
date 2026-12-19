@@ -19,6 +19,8 @@ from typing import Any, Callable, Concatenate, Dict, List, Optional, ParamSpec, 
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from src.apps.plugin.core.file_paths import check_data_dir, validate_package_data
+from src.apps.plugin.core.data_migration import migrate_plugin_data
 from django.db import connection
 from src.util.logger import Log
 from src.apps.node_manager.rpc import default_plugin_rpc
@@ -739,6 +741,8 @@ class PluginManager:
                     self._clear_plugin_error(plugin_id)
                     self._register_dynamic_urls()
                     return plugin
+                except (PermissionNotApprovedError, PluginAgreementRequiredError, SandboxNotConfirmedError):
+                    raise
                 except Exception as e:
                     from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
 
@@ -3062,6 +3066,7 @@ class PluginManager:
                 raise ValueError('压缩包中未找到 plugin.yaml 文件')
             self._assert_no_symlinks_or_special_files(plugin_subdir)
             self._assert_no_hidden_runtime_downloads(plugin_subdir)
+            validate_package_data(plugin_subdir)
 
             manifest = self._loader.load_manifest(plugin_subdir)
             plugin_id = manifest['id']
@@ -3210,6 +3215,7 @@ class PluginManager:
             source_hash = self._plugin_dir_digest(plugin_subdir)
             if expected_plugin_id and plugin_id != expected_plugin_id:
                 raise ValueError(f"Git 仓库插件 ID 不匹配: {plugin_id} != {expected_plugin_id}")
+            validate_package_data(plugin_subdir)
             self._assert_external_install_target(plugin_id)
             sandbox_disabled = manifest_disables_sandbox(manifest)
 
@@ -3225,12 +3231,13 @@ class PluginManager:
                 raise ValueError(f'插件 {plugin_id} 目录已存在，但数据库中没有对应插件记录')
             approved_permissions_override = None
             if existing_plugin:
-                self._create_install_snapshot(plugin_id, rollback_path=dest_dir)
                 approved_permissions_override = self._prepare_upgrade_approved_permissions(
                     plugin_id,
                     manifest,
                     approved_permissions=approved_permissions,
                 )
+                migrate_plugin_data(dest_dir, plugin_id)
+                self._create_install_snapshot(plugin_id, rollback_path=dest_dir)
 
             self._sync_manifest_to_db(
                 manifest,
@@ -3855,6 +3862,9 @@ class PluginManager:
             dir_name = db_plugin.directory_name if db_plugin else plugin_id
             plugin_dir, _is_builtin_dir = self.resolve_plugin_dir(dir_name)
             cleanup_options = normalize_plugin_delete_cleanup_options(task.get('cleanup_options'))
+            if cleanup_options["local_data"]:
+                migrate_plugin_data(plugin_dir, plugin_id)
+                check_data_dir(plugin_id)
             summary: Dict[str, object] = {
                 'registered_data': {'requested': cleanup_options['registered_data']},
                 'object_storage': {'requested': cleanup_options['object_storage']},
@@ -3877,7 +3887,7 @@ class PluginManager:
             if cleanup_options['local_data']:
                 task['current_step'] = 'local_data'
                 self._save_purge_task(plugin_id, task)
-                summary['local_data'] = self._clear_plugin_data_dir_contents(plugin_dir)
+                summary['local_data'] = self._clear_plugin_data_dir_contents(plugin_id)
                 _advance('local_data')
 
             task['current_step'] = 'venv'
@@ -3913,21 +3923,18 @@ class PluginManager:
                 error_message=str(exc),
             )
 
-    def _clear_plugin_data_dir_contents(self, plugin_dir: str) -> Dict[str, object]:
+    def _clear_plugin_data_dir_contents(self, plugin_id: str) -> Dict[str, object]:
         """清空插件 data 目录内容但保留目录本身（内置源码树不动）。"""
-        data_dir = os.path.join(plugin_dir, 'data') if plugin_dir else ''
+        data_dir = str(check_data_dir(plugin_id))
         if not data_dir or not os.path.isdir(data_dir):
             return {'requested': True, 'cleared': False, 'existed': False, 'path': data_dir}
         removed_entries = 0
         for entry in os.listdir(data_dir):
             entry_path = os.path.join(data_dir, entry)
             if os.path.isdir(entry_path) and not os.path.islink(entry_path):
-                shutil.rmtree(entry_path, ignore_errors=True)
+                shutil.rmtree(entry_path)
             else:
-                try:
-                    os.remove(entry_path)
-                except OSError:
-                    continue
+                os.remove(entry_path)
             removed_entries += 1
         return {
             'requested': True,
@@ -4062,13 +4069,15 @@ class PluginManager:
             'truncated': len(deleted_keys) > 50,
         }
 
-    def _preserve_plugin_data_dir(self, plugin_id: str, plugin_dir: str) -> dict[str, object]:
+    def _preserve_plugin_data_dir(self, plugin_id: str) -> dict[str, object]:
         """在未选择清理本地工作数据时迁移保留插件 data 目录。"""
-        source_dir = os.path.join(plugin_dir, 'data')
+        source_dir = str(check_data_dir(plugin_id))
         if not os.path.isdir(source_dir):
             return {'requested': False, 'preserved': False, 'path': ''}
-        retention_root = os.path.join(settings.BASE_DIR, 'data', 'plugin-retained', plugin_id)
-        os.makedirs(retention_root, exist_ok=True)
+        retention_root = os.path.join(settings.DATA_DIR, 'plugin-retained', plugin_id)
+        if Path(retention_root).parent.is_symlink() or Path(retention_root).is_symlink():
+            raise PermissionError("保留目录不能是链接")
+        os.makedirs(retention_root, mode=0o700, exist_ok=True)
         target_dir = os.path.join(retention_root, f"{int(time.time())}-{uuid.uuid4().hex[:8]}")
         shutil.move(source_dir, target_dir)
         return {'requested': False, 'preserved': True, 'path': target_dir}
@@ -4096,7 +4105,8 @@ class PluginManager:
             plugin_dir, is_builtin_dir = self.resolve_plugin_dir(dir_name)
             if not plugin_dir and db_plugin and not db_plugin.is_builtin:
                 plugin_dir = os.path.join(self.get_plugins_dir(), dir_name)
-            local_data_dir_exists = bool(plugin_dir) and os.path.isdir(os.path.join(plugin_dir, 'data'))
+            migrate_plugin_data(plugin_dir, plugin_id)
+            local_data_dir = check_data_dir(plugin_id)
             task_info = self._get_uninstall_task(plugin_id)
             cleanup_options = normalize_plugin_delete_cleanup_options(
                 (task_info or {}).get('cleanup_options')
@@ -4110,17 +4120,17 @@ class PluginManager:
                 cleanup_summary['registered_data'] = self._delete_plugin_database_tables(plugin_id, db_plugin)
             if cleanup_options['object_storage']:
                 cleanup_summary['object_storage'] = self._delete_plugin_object_storage(plugin_id, plugin_dir)
+            if cleanup_options['local_data']:
+                if local_data_dir.exists():
+                    shutil.rmtree(local_data_dir)
+                cleanup_summary['local_data'] = {'requested': True, 'preserved': False, 'path': ''}
+            else:
+                cleanup_summary['local_data'] = self._preserve_plugin_data_dir(plugin_id)
             if plugin_dir and os.path.exists(plugin_dir):
                 try:
                     self.destroy_venv(plugin_id)
                 except Exception as exc:
                     Log.warning(f"[PluginManager] 删除插件 {plugin_id} 虚拟环境失败: {exc}")
-                if cleanup_options['local_data']:
-                    cleanup_summary['local_data'] = {'requested': True, 'preserved': False, 'path': ''}
-                elif local_data_dir_exists:
-                    cleanup_summary['local_data'] = self._preserve_plugin_data_dir(plugin_id, plugin_dir)
-                else:
-                    cleanup_summary['local_data'] = {'requested': False, 'preserved': False, 'path': ''}
                 if is_builtin_dir:
                     Log.warning(f"[PluginManager] 插件 {plugin_id} 为内置插件，跳过源码目录删除")
                 else:

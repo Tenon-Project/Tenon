@@ -1,11 +1,12 @@
 """install-repair-agent 的 SDK 调用边界测试。"""
+from src.tests.plugin_modules import plugin_paths_for
 import sys
 from pathlib import Path
 from src.plugin_sdk.errors import PluginPermissionError
 from src.plugin_sdk.system.node_install import RepairCommandResult
 
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 if str(PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT))
 

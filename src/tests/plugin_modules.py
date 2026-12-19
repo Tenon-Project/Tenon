@@ -20,10 +20,89 @@ from __future__ import annotations
 import importlib.util
 import sys
 import types
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
 
-__all__ = ['ensure_plugin_namespace', 'load_plugin_module', 'resolve_plugin_dir']
+__all__ = ['ensure_plugin_namespace', 'load_plugin_module', 'resolve_plugin_dir',
+           'plugin_paths', 'plugin_paths_for', 'PluginPaths', 'REPOSITORY_ROOT', 'BUILTIN_PLUGINS_ROOT']
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+BUILTIN_PLUGINS_ROOT = REPOSITORY_ROOT / "src" / "plugins"
+
+
+@lru_cache(maxsize=32)
+def _parse_manifest(source: str) -> dict:
+    import yaml
+    return yaml.safe_load(source)
+
+
+@dataclass(frozen=True)
+class PluginPaths:
+    root: Path
+
+    @property
+    def manifest(self) -> Path:
+        return self.root / "plugin.yaml"
+
+    @property
+    def frontend(self) -> Path:
+        return self.root / "frontend"
+
+    @property
+    def backend(self) -> Path:
+        return self.root / "backend"
+
+    @property
+    def tests(self) -> Path:
+        return self.root / "tests"
+
+    @property
+    def contracts(self) -> Path:
+        return self.root / "contracts"
+
+    def file(self, relative: str) -> Path:
+        from src.apps.plugin.core.file_paths import child_path
+        return child_path(self.root, relative)
+
+    def read_text(self, relative: str) -> str:
+        return self.file(relative).read_text(encoding="utf-8")
+
+    def load_manifest(self) -> dict:
+        return deepcopy(_parse_manifest(self.read_text("plugin.yaml")))
+
+    def load_effective_manifest(self) -> dict:
+        from src.apps.plugin.core.loader import PluginLoader
+        from src.plugin_sdk.hook_registry import HookDefinitions, HookRegistry
+
+        loader = PluginLoader()
+        manifest = loader.load_manifest(str(self.root))
+        plugin_id = manifest["id"]
+        loaded = loader.get_loaded_plugin(plugin_id)
+        if loaded and Path(loaded["dir"]).resolve() == self.root.resolve():
+            return deepcopy(loaded["manifest"])
+        plugin_class = loader._find_plugin_class(plugin_id, str(self.backend), manifest,
+                                                 sandbox_disabled=False, permissions=None)
+        if plugin_class is None:
+            raise LookupError(plugin_id)
+        try:
+            definitions = plugin_class._hook_definitions
+        except AttributeError:
+            definitions = HookDefinitions()
+        return deepcopy(HookRegistry.merge_with_yaml(definitions, manifest, plugin_id))
+
+
+def plugin_paths(plugin_id: str) -> PluginPaths:
+    return PluginPaths(resolve_plugin_dir(plugin_id))
+
+
+def plugin_paths_for(source: str | Path) -> PluginPaths:
+    for directory in Path(source).resolve().parents:
+        if (directory / "plugin.yaml").is_file():
+            return PluginPaths(directory)
+    raise LookupError(f"找不到文件所属插件: {source}")
 
 
 def _manager():
@@ -150,16 +229,16 @@ def load_plugin_module(
     Raises:
         RuntimeError: 模块文件不存在或无法构造 loader。
     """
-    relative = str(relative_path).strip().strip('/')
-    if not relative:
-        raise ValueError('relative_path 不能为空')
+    relative = str(relative_path).strip()
+    if not all(part.isidentifier() for part in relative.split('/')):
+        raise ValueError('无效的插件模块路径')
     plugin_dir = resolve_plugin_dir(plugin_id)
     package_name = _ensure_namespace_packages(plugin_dir, exec_package_init=exec_package_init)
     module_name = f'{package_name}.{relative.replace("/", ".")}'
     cached = sys.modules.get(module_name)
     if cached is not None:
         return cached
-    module_path = plugin_dir / 'backend' / f'{relative}.py'
+    module_path = PluginPaths(plugin_dir).file(f'backend/{relative}.py')
     if not module_path.is_file():
         raise RuntimeError(f'插件模块不存在: {plugin_id}/backend/{relative}.py')
     spec = importlib.util.spec_from_file_location(module_name, module_path)

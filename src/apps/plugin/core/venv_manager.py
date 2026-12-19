@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 import sys
 import subprocess
@@ -12,6 +13,7 @@ from contextlib import contextmanager
 from typing import Dict, List, Tuple
 
 from src.util.logger import Log
+from django.conf import settings
 
 # 安全限制：禁止危险的 pip 安装来源
 _DANGEROUS_PATTERNS = [
@@ -38,7 +40,6 @@ class PluginVenvManager:
     _instance = None
     _instance_lock = threading.Lock()
 
-    VENV_DIR = 'venv'
     REQUIREMENTS_FILE = 'requirements.txt'
     METADATA_FILE = 'package_metadata.json'
     INSTALL_RETRY_DELAY = 30
@@ -66,18 +67,20 @@ class PluginVenvManager:
         Worker 内解析本地服务入口时退回 ``<plugin>/venv``。
         """
         configured_root = str(os.environ.get('PLUGIN_VENV_ROOT') or '').strip()
-        return configured_root or self._configured_root
+        return configured_root or self._configured_root or os.path.join(settings.DATA_DIR, "plugin-venvs")
 
     def get_venv_dir(self, plugin_dir: str) -> str:
         configured_root = self._persistent_root()
-        if configured_root:
-            if not os.path.isabs(configured_root):
-                raise ValueError('PLUGIN_VENV_ROOT 必须是绝对路径')
-            plugin_id = os.path.basename(os.path.realpath(plugin_dir))
-            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,99}', plugin_id):
-                raise ValueError('插件目录名不能用于持久化虚拟环境')
-            return os.path.join(os.path.realpath(configured_root), plugin_id)
-        return os.path.join(plugin_dir, self.VENV_DIR)
+        if not os.path.isabs(configured_root):
+            raise ValueError('PLUGIN_VENV_ROOT 必须是绝对路径')
+        plugin_id = os.path.basename(os.path.realpath(plugin_dir))
+        if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}', plugin_id) or plugin_id.endswith('.'):
+            raise ValueError('插件目录名不能用于持久化虚拟环境')
+        target = os.path.join(os.path.realpath(configured_root), plugin_id)
+        roots = (plugin_dir, settings.BUILTIN_PLUGINS_DIR, settings.PLUGINS_DIR)
+        if os.path.islink(target) or any(Path(target).is_relative_to(os.path.realpath(root)) for root in roots):
+            raise ValueError('虚拟环境必须独立于插件源码目录')
+        return target
 
     @contextmanager
     def dependency_lock(self, plugin_dir: str):
@@ -362,9 +365,7 @@ class PluginVenvManager:
             f.write('\n')
 
     def _metadata_path(self, plugin_dir: str) -> str:
-        if self._persistent_root():
-            return os.path.join(self.get_venv_dir(plugin_dir), self.METADATA_FILE)
-        return os.path.join(plugin_dir, self.METADATA_FILE)
+        return os.path.join(self.get_venv_dir(plugin_dir), self.METADATA_FILE)
 
     def _requirements_hash(self, requirements_path: str) -> str:
         digest = hashlib.sha256()

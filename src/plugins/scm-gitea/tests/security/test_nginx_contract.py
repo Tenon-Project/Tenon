@@ -1,4 +1,5 @@
 from __future__ import annotations
+from src.tests.plugin_modules import REPOSITORY_ROOT, plugin_paths_for
 
 import os
 import subprocess
@@ -6,9 +7,9 @@ import tempfile
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[5]
+ROOT = REPOSITORY_ROOT
 # 内置插件源码位于 ``src/plugins/``；``ROOT`` 是仓库根，不能直接拼插件路径。
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 CONFIG = ROOT / "deploy/nginx/default.conf"
 ENTRYPOINT = ROOT / "deploy/nginx/entrypoint.sh"
 GITEA_DOMAIN = "git.panel.example.com"

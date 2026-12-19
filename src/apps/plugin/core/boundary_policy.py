@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 from collections.abc import Iterable
@@ -1100,6 +1101,24 @@ def find_plugin_guard_contract_violations(
     return tuple(violations)
 
 
+def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBoundaryViolation]:
+    python_path = re.compile(r'Path\(__file__\)(?:\.resolve\(\))?(?:\.parents\[(?:[2-9]|\d{2,})\]|(?:\.parent){3})')
+    web_path = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|vi\.(?:doMock|mock)\(\s*)['"](?:\.\./){3}""")
+    ignored = {'.git', 'data', 'venv', '.venv', 'node_modules', 'dist', '__pycache__', 'coverage'}
+    root = repository_root.resolve()
+    for plugin in _iter_plugin_manifest_dirs(root):
+        for directory, dirs, files in os.walk(plugin):
+            dirs[:] = [name for name in dirs if name not in ignored]
+            for name in files:
+                path = Path(directory) / name
+                if path.suffix not in {'.py', '.ts', '.js', '.vue', '.mjs', '.tsx'} or path.is_symlink():
+                    continue
+                pattern = python_path if path.suffix == '.py' else web_path
+                for line, value in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+                    if match := pattern.search(value):
+                        yield HostPluginBoundaryViolation(plugin.name, str(path.relative_to(root)), line, match[0])
+
+
 def find_plugin_boundary_violations(repository_root: Path) -> tuple[HostPluginBoundaryViolation, ...]:
     """汇总宿主反向依赖、测试错位、插件直连和文档目录边界问题。"""
     findings = (
@@ -1108,6 +1127,7 @@ def find_plugin_boundary_violations(repository_root: Path) -> tuple[HostPluginBo
         *find_plugin_direct_host_access_violations(repository_root),
         *find_plugin_help_documentation_violations(repository_root),
         *find_plugin_guard_contract_violations(repository_root),
+        *find_plugin_path_violations(repository_root),
     )
     unique: dict[tuple[str, str, int, str], HostPluginBoundaryViolation] = {}
     for finding in findings:

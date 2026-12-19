@@ -7,6 +7,7 @@ agent-core 插件已删除，工具模块改经宿主的声明式系统服务 `a
 - 模块声明结构与生命周期调用都走新通道
 """
 from __future__ import annotations
+from src.tests.plugin_modules import plugin_paths_for
 
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 import yaml
 
 
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_ROOT = plugin_paths_for(__file__).root
 MANIFEST_PATH = PLUGIN_ROOT / "plugin.yaml"
 
 if str(PLUGIN_ROOT) not in sys.path:

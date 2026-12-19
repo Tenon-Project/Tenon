@@ -5,6 +5,7 @@ import os
 from src.apps.node_manager.rpc import default_plugin_rpc, default_process_rpc
 from src.apps.plugin.permissions import is_scoped_plugin_permission, scoped_plugin_permission_matches
 from src.apps.plugin.core.capabilities import RuntimeCapabilitySet
+from src.apps.plugin.core.file_paths import check_data_dir, child_path
 from src.util.datetime_utils import parse_datetime_as_aware
 from src.util.logger import Log
 
@@ -786,14 +787,8 @@ class BasePlugin(ABC):
 
     def data_path(self, filename: str = '') -> str:
         """返回插件数据目录内的安全路径。"""
-        import os
-        data_dir = self.context.get_plugin_data_dir()
-        if not filename:
-            return data_dir
-        filepath = os.path.join(data_dir, filename)
-        if not _is_path_inside(data_dir, filepath):
-            raise PermissionError(f"插件 {self.plugin_id} 无权访问数据目录之外的路径: {filename}")
-        return filepath
+        from pathlib import Path
+        return str(child_path(Path(self.context.get_plugin_data_dir()), filename))
 
     def ensure_data_dir(self, dirname: str = '') -> str:
         """创建并返回插件数据目录下的子目录（需要 file.write 权限）。"""
@@ -902,10 +897,7 @@ class BasePlugin(ABC):
         if not _is_read_mode(mode):
             raise PermissionError(f"读取文件不允许使用写入模式: {mode}")
         import os
-        data_dir = self.context.get_plugin_data_dir()
-        filepath = os.path.join(data_dir, filename)
-        if not _is_path_inside(data_dir, filepath):
-            raise PermissionError(f"无权访问插件数据目录之外的文件: {filename}")
+        filepath = BasePlugin.data_path(self, filename)
         with open(filepath, mode) as f:
             return f.read()
 
@@ -915,10 +907,7 @@ class BasePlugin(ABC):
         if not _is_write_mode(mode):
             raise PermissionError(f"写入文件不允许使用读取模式: {mode}")
         import os
-        data_dir = self.context.get_plugin_data_dir()
-        filepath = os.path.join(data_dir, filename)
-        if not _is_path_inside(data_dir, filepath):
-            raise PermissionError(f"无权访问插件数据目录之外的文件: {filename}")
+        filepath = BasePlugin.data_path(self, filename)
         os.makedirs(os.path.dirname(filepath), exist_ok=True)
         with open(filepath, mode) as f:
             f.write(content)
@@ -1940,6 +1929,6 @@ class PluginContext:
 
     def get_plugin_data_dir(self) -> str:
         import os
-        data_dir = os.path.join(self.plugin_dir, 'data')
-        os.makedirs(data_dir, exist_ok=True)
-        return data_dir
+        data_dir = check_data_dir(self.plugin_id)
+        os.makedirs(data_dir, mode=0o700, exist_ok=True)
+        return str(data_dir)

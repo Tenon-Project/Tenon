@@ -1,4 +1,5 @@
 from __future__ import annotations
+from src.tests.plugin_modules import REPOSITORY_ROOT
 
 import os
 import subprocess
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = REPOSITORY_ROOT / "src"
 ENTRYPOINT = ROOT / "plugins/scm-gitea/deploy/gitea/entrypoint.sh"
 
 
