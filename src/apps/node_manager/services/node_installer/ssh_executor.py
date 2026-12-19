@@ -231,9 +231,11 @@ class SshSession:
 
         async def _run_asyncssh() -> tuple[str, int]:
             async with self.conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace", stdin=asyncssh.PIPE) as process:
-                # asyncssh 的 SSHWriter.write/close 是同步方法（返回 None），不可 await
+                # asyncssh 的 SSHWriter.write 是同步方法（返回 None），不可 await；
+                # 写 stdin 收尾必须用 write_eof()（只半关闭发送侧），close() 会关闭整个通道，
+                # 客户端将收不到远端输出与退出码，wait() 的 exit_status 恒为 None
                 process.stdin.write(stdin_text + "\n")
-                process.stdin.close()
+                process.stdin.write_eof()
                 stdout_data = await process.stdout.read()
                 result = await process.wait()
             output = stdout_data if isinstance(stdout_data, str) else (stdout_data or b"").decode("utf-8", "replace")
@@ -262,9 +264,10 @@ class SshSession:
             create_kwargs["stdin"] = asyncssh.PIPE
         async with self.conn.create_process(command, **create_kwargs) as process:
             if stdin_text is not None:
-                # asyncssh 的 SSHWriter.write/close 是同步方法（返回 None），不可 await
+                # asyncssh 的 SSHWriter.write 是同步方法（返回 None），不可 await；
+                # 写 stdin 收尾必须用 write_eof()（只半关闭发送侧），close() 会关闭整个通道
                 process.stdin.write(stdin_text + "\n")
-                process.stdin.close()
+                process.stdin.write_eof()
             while True:
                 chunk = await process.stdout.read(4096)
                 lines = (pending + chunk).split("\n")
