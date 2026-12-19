@@ -33,16 +33,20 @@ pytestmark = pytest.mark.skipif(
 
 
 class _FakeProcessStdin:
-    """模拟 asyncssh 文本模式 stdin：write/close 为**同步方法**（返回 None）。
+    """按真实 asyncssh 文本模式契约模拟 process.stdin（2.24.x 实测语义）。
 
-    真实 asyncssh 的 ``SSHWriter.write/close`` 是同步方法；对其返回值 None
-    做 ``await`` 会抛 ``object NoneType can't be used in 'await' expression``。
-    本假连接按真实契约实现（而非按被测试代码的用法实现），误 await 会直接失败；
-    写 bytes 则抛与真实文本模式实现一致的 TypeError。
+    - ``write`` 是**同步方法**（返回 None），只接受 str，写 bytes 抛与真实
+      文本模式一致的 ``TypeError``；误 ``await`` 会因返回 None 直接失败；
+    - ``write_eof`` 是同步方法，只半关闭发送侧，通道保持可读远端输出与退出码；
+    - ``close`` 的真实语义是 ``self._chan.close()``——**关闭整个通道**：
+      此后收不到远端输出，``wait()`` 的 exit_status 为 None。
+      误用 close 收尾会让错误的 sudo 密码被静默判为成功，测试必须能暴露它。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, process: "_FakeProcess") -> None:
+        self._process = process
         self.written: list[str] = []
+        self.eof_sent = False
         self.closed = False
 
     def write(self, data: object) -> None:
@@ -50,18 +54,25 @@ class _FakeProcessStdin:
             raise TypeError("utf_8_encode() argument 1 must be str, not bytes")
         self.written.append(data)  # type: ignore[arg-type]
 
+    def write_eof(self) -> None:
+        self.eof_sent = True
+
     def close(self) -> None:
         self.closed = True
+        self._process.channel_closed_early = True
 
 
 class _FakeProcessStdout:
     """模拟 asyncssh 文本模式 stdout：首次 read 返回数据，之后返回空串。"""
 
-    def __init__(self, data: str | bytes) -> None:
+    def __init__(self, data: str | bytes, process: "_FakeProcess") -> None:
         self._data = data
+        self._process = process
         self._drained = False
 
     async def read(self, size: int | None = None) -> str | bytes:
+        if self._process.channel_closed_early:
+            return b"" if isinstance(self._data, bytes) else ""
         if self._drained:
             return b"" if isinstance(self._data, bytes) else ""
         self._drained = True
@@ -70,14 +81,17 @@ class _FakeProcessStdout:
 
 class _FakeProcess:
     def __init__(self, stdout: str | bytes, exit_status: int) -> None:
-        self.stdin = _FakeProcessStdin()
-        self.stdout = _FakeProcessStdout(stdout)
+        self.channel_closed_early = False
+        self.stdin = _FakeProcessStdin(self)
+        self.stdout = _FakeProcessStdout(stdout, self)
         self._exit_status = exit_status
         self.waited = False
 
     async def wait(self) -> SimpleNamespace:
         self.waited = True
-        return SimpleNamespace(exit_status=self._exit_status)
+        # 真实 asyncssh：客户端先关整个通道时收不到远端 exit-status
+        exit_status = None if self.channel_closed_early else self._exit_status
+        return SimpleNamespace(exit_status=exit_status)
 
 
 class _FakeProcessContext:
@@ -136,7 +150,8 @@ async def test_run_stdin_writes_text_to_stdin_and_returns_str_output() -> None:
     assert kwargs["errors"] == "replace"
     process = conn.processes[0]
     assert process.stdin.written == ["p@ssword\n"]
-    assert process.stdin.closed is True
+    assert process.stdin.eof_sent is True
+    assert process.stdin.closed is False
     assert process.waited is True
 
 
@@ -341,6 +356,9 @@ async def test_stream_script_reports_non_zero_exit() -> None:
 @pytest.mark.asyncio
 async def test_run_stdin_timeout_is_enforced() -> None:
     class _SlowStdout(_FakeProcessStdout):
+        def __init__(self, data: str | bytes, process: _FakeProcess) -> None:
+            super().__init__(data, process)
+
         async def read(self, size: int | None = None) -> str | bytes:
             await asyncio.sleep(0.5)
             return await super().read(size)
@@ -348,7 +366,7 @@ async def test_run_stdin_timeout_is_enforced() -> None:
     class _SlowProcess(_FakeProcess):
         def __init__(self, stdout: str | bytes, exit_status: int) -> None:
             super().__init__(stdout, exit_status)
-            self.stdout = _SlowStdout(stdout)
+            self.stdout = _SlowStdout(stdout, self)
 
     class _SlowConn(_FakeAsyncsshConn):
         def create_process(self, command: str, **kwargs: Any) -> _FakeProcessContext:
