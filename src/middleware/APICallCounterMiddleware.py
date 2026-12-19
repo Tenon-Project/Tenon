@@ -7,7 +7,7 @@ from threading import BoundedSemaphore
 from django.core.cache import cache
 from django.db import transaction
 
-from src.util.cache_keys import CACHE_PREFIX_API_COUNT, CACHE_TTL_API_COUNT
+from src.util.cache_keys import CACHE_PREFIX_API_COUNT, CACHE_TTL_API_COUNT, api_count_cache_key
 from src.util.logger import Log
 from src.util.redis_client import get_redis_client
 
@@ -135,7 +135,7 @@ def _normalize_api_path(path: str) -> str:
 def _api_count_key(path: str, current_minute: int) -> str:
     if path == "all":
         return f"{CACHE_PREFIX_API_COUNT}{current_minute}"
-    return f"{CACHE_PREFIX_API_COUNT}{_normalize_api_path(path)}:{current_minute}"
+    return api_count_cache_key(f"{CACHE_PREFIX_API_COUNT}{_normalize_api_path(path)}:{current_minute}")
 
 
 def _pending_marker_key(path: str, current_minute: int) -> str:
@@ -144,7 +144,7 @@ def _pending_marker_key(path: str, current_minute: int) -> str:
 
 
 def _flush_lock_key(marker_key: str) -> str:
-    return f"{_API_COUNT_FLUSH_LOCK_PREFIX}{marker_key[len(_API_COUNT_PENDING_PREFIX):]}"
+    return api_count_cache_key(f"{_API_COUNT_FLUSH_LOCK_PREFIX}{marker_key[len(_API_COUNT_PENDING_PREFIX):]}")
 
 
 def _pending_redis_client():
@@ -171,7 +171,7 @@ def _record_pending_api_count(path: str, current_minute: int) -> None:
     """
     marker_key = _pending_marker_key(path, current_minute)
     try:
-        created = cache.add(marker_key, 1, timeout=CACHE_TTL_API_COUNT)
+        created = cache.add(api_count_cache_key(marker_key), 1, timeout=CACHE_TTL_API_COUNT)
     except Exception as exc:
         degraded_note_failure("redis-caching", exc)
         return
@@ -190,7 +190,7 @@ def _record_pending_api_count(path: str, current_minute: int) -> None:
     except Exception as exc:
         # 索引写入失败时撤销 marker，下一次请求可重新登记，不能把历史写入
         # 永久卡在一个无索引的本地标记上。
-        cache.delete(marker_key)
+        cache.delete(api_count_cache_key(marker_key))
         degraded_note_failure("redis-caching", exc)
 
 
@@ -225,7 +225,7 @@ def _parse_pending_marker(marker_key: str) -> tuple[int, str] | None:
 
 def _remove_pending_api_count(marker_key: str, physical_marker_key: str) -> None:
     try:
-        cache.delete(marker_key)
+        cache.delete(api_count_cache_key(marker_key))
     except Exception:
         pass
     client = _pending_redis_client()
@@ -344,8 +344,8 @@ def flush_pending_api_call_counts(*, now: float | None = None) -> int:
             _remove_pending_api_count(marker_key, physical_marker_key)
             continue
 
-        lock_key = _flush_lock_key(marker_key)
         try:
+            lock_key = _flush_lock_key(marker_key)
             if not cache.add(lock_key, 1, timeout=_API_COUNT_FLUSH_LOCK_TTL):
                 continue
         except Exception:
@@ -504,9 +504,9 @@ class APICallCounterMiddleware:
     def count_api_path_call(self, request):
         current_minute = int(time.time() // 60)
         path = _normalize_api_path(request.path)
-        key = _api_count_key(path, current_minute)
         # 用 cache.incr 原子递增，先 get 再 set 会在并发请求下丢计数
         try:
+            key = _api_count_key(path, current_minute)
             if not cache.add(key, 1, timeout=CACHE_TTL_API_COUNT):
                 try:
                     cache.incr(key)

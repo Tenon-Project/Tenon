@@ -108,6 +108,8 @@ from src.util.cache_keys import (
     CACHE_TTL_WORKER_IDEMPOTENCY,
     CACHE_TTL_WORKER_QUEUE,
     CACHE_TTL_WORKER_SCOPED_RESULT,
+    CACHE_PREFIX_INSTALL_SUDO_PASSWORD,
+    CACHE_TTL_INSTALL_SUDO_PASSWORD,
     CACHE_PREFIX_RUNTIME_EVENT_NONCE,
     CACHE_TTL_RUNTIME_EVENT_NONCE,
     CACHE_KEY_SYSTEM_SYNC_LOCK,
@@ -245,6 +247,16 @@ CACHE_KEY_SPECS = [
         CACHE_TTL_WORKER_DLQ,
         "critical",
         "manual_retry_or_ack",
+    ),
+    # 节点安装交互式 sudo 密码（owner=apps.node_manager.install）：用户经 API
+    # 提交后 AES-256-GCM 加密暂存，worker 重入消费一次即删；丢失/过期等价于
+    # 用户重新提交，属可恢复。
+    (
+        CACHE_PREFIX_INSTALL_SUDO_PASSWORD,
+        "node_manager.install",
+        CACHE_TTL_INSTALL_SUDO_PASSWORD,
+        "recoverable",
+        "resubmit_via_api",
     ),
     (
         CACHE_PREFIX_RUNTIME_EVENT_NONCE,
@@ -390,6 +402,7 @@ CACHE_KEY_SPECS = [
     ("node_file_download_auth:", "node_manager", 3600, "recoverable", "reauthorize_by_reupload"),
     # 插件 Git 安装/升级/更新检查后台任务进度（plugin.core.manager）：
     # 结论同时落 plugin_lifecycle_run，进度丢失只影响轮询展示。
+    ("plugin_enable:", "plugin", 3600, "acceptable", "lifecycle_run_authority"),
     ("plugin_git_task:", "plugin", 900, "acceptable", "lifecycle_run_authority"),
     # 资源作用域授权（ResourceAuthzService）：epoch 代次键与短 TTL 授权/裁决缓存。
     (CACHE_KEY_RESOURCE_AUTHZ_EPOCH, "core.authz.resource", 0, "recoverable", "regenerate"),

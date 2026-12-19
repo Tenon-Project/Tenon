@@ -27,6 +27,13 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
 
         self.assertIs(result, response)
 
+    def test_cache_key_failure_does_not_fail_api_request(self):
+        request = RequestFactory().get("/api/auth/status")
+        response = Mock(status_code=200)
+        middleware = APICallCounterMiddleware(lambda req: response)
+        with patch("src.middleware.APICallCounterMiddleware.cache.make_key", side_effect=RuntimeError("cache down")):
+            self.assertIs(middleware(request), response)
+
     def test_tdengine_persist_runs_when_circuit_is_closed(self):
         current_minute = 123456
         with (
@@ -120,6 +127,50 @@ class APICallCounterMiddlewareTests(SimpleTestCase):
         self.assertEqual(cache.get(module._api_count_key(request.path, minute)), 2)
         self.assertEqual(redis_client.zadd.call_count, 2)
         mock_persist.assert_not_called()
+
+    def test_object_tickets_share_an_anonymous_counter_and_index_entry(self):
+        from src.apps.s3_storage.tickets import OBJECT_PROXY_PREFIX
+        from src.middleware import APICallCounterMiddleware as module
+
+        client = Mock()
+        with patch.object(module, "_pending_redis_client", return_value=client):
+            for ticket in ("a" * 220, "b" * 220):
+                path = OBJECT_PROXY_PREFIX + ticket
+                self.assertEqual(module._api_count_key(path, 10), module._api_count_key(OBJECT_PROXY_PREFIX, 10))
+                module._record_pending_api_count(path, 10)
+        client.zadd.assert_called_once()
+        member = next(iter(client.zadd.call_args.args[1]))
+        marker = module._marker_from_physical_key(member)
+        self.assertEqual(module._parse_pending_marker(marker), (10, OBJECT_PROXY_PREFIX))
+
+    def test_long_paths_keep_distinct_counts_and_reversible_index_entries(self):
+        from src.apps.dashboard.utils.api_call_count import get_hourly_api_path_call_count
+        from src.middleware import APICallCounterMiddleware as module
+
+        paths = ["/api/" + "长" * 200 + suffix for suffix in ("a", "b")]
+        client = Mock()
+        with patch.object(module, "_pending_redis_client", return_value=client):
+            for path in paths:
+                key = module._api_count_key(path, 10)
+                self.assertLessEqual(len(cache.make_key(key).encode()), 250)
+                cache.set(key, 7, timeout=3600)
+                module._record_pending_api_count(path, 10)
+                module._record_pending_api_count(path, 10)
+            self.assertNotEqual(module._api_count_key(paths[0], 10), module._api_count_key(paths[1], 10))
+            with patch("src.apps.dashboard.utils.api_call_count.time.time", return_value=600):
+                self.assertEqual(get_hourly_api_path_call_count(paths[0])["10"], 7)
+            members = [next(iter(call.args[1])) for call in client.zadd.call_args_list]
+            self.assertEqual(len(members), 2)
+            client.zrangebyscore.return_value = members
+            with patch.object(module, "_persist_to_tdengine", return_value=True) as persist:
+                self.assertEqual(module.flush_pending_api_call_counts(now=660), 2)
+                self.assertEqual([call.args[0] for call in persist.call_args_list], paths)
+                for call in persist.call_args_list:
+                    call.kwargs["on_success"]()
+                    call.kwargs["on_finished"]()
+            for path in paths:
+                module._record_pending_api_count(path, 10)
+            self.assertEqual(client.zadd.call_count, 4)
 
     def test_flush_closed_bucket_enqueues_snapshot_and_clears_index_only_after_success(self):
         """关闭分钟按路径落盘；成功回调才删除重试标记。"""

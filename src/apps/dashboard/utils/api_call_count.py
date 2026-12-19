@@ -3,7 +3,7 @@ import time
 from django.core.cache import cache
 
 from src.util.calculate import reverse_value
-from src.util.cache_keys import CACHE_PREFIX_ALARM_TREND
+from src.util.cache_keys import CACHE_PREFIX_ALARM_TREND, api_count_cache_key
 
 
 def get_hourly_api_call_count():
@@ -36,7 +36,7 @@ def get_hourly_api_path_call_count(api_path):
     counts = {}
 
     for i in range(60):
-        key = f"api_count:{api_path}:{current_minute - i}"
+        key = api_count_cache_key(f"api_count:{api_path}:{current_minute - i}")
         count = cache.get(key, 0)
         counts[f"{current_minute - i}"] = int(count)
 

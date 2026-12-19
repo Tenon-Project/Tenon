@@ -1,5 +1,7 @@
 """缓存键前缀常量 — 集中管理所有缓存键，避免硬编码。"""
 
+from hashlib import sha256
+
 # 节点
 CACHE_KEY_NODE_USAGE = "NodeUsageData"
 CACHE_KEY_NODE_PROCESS_LIST = "node_process_list"
@@ -26,6 +28,16 @@ CACHE_KEY_WEB_ENDPOINT_LAST = "web_endpoint_last"
 CACHE_PREFIX_API_COUNT = "api_count:"
 CACHE_TTL_API_COUNT = 2 * 60 * 60
 
+
+def api_count_cache_key(key: str) -> str:
+    from django.core.cache import cache
+    from django.core.cache.backends.base import MEMCACHE_MAX_KEY_LENGTH
+
+    physical = cache.make_key(key).encode("utf-8")
+    if len(physical) > MEMCACHE_MAX_KEY_LENGTH or any(byte <= 32 or byte == 127 for byte in physical):
+        return f"{CACHE_PREFIX_API_COUNT}sha256:{sha256(key.encode('utf-8')).hexdigest()}"
+    return key
+
 # 插件
 CACHE_KEY_PLUGIN_UNINSTALL = "plugin_uninstall"
 # 内置插件数据清理（purge）任务进度。短时协调状态：Redis 丢失仅影响进行中
@@ -35,6 +47,8 @@ CACHE_TTL_PLUGIN_DATA_PURGE = 60 * 60
 # 插件 Git 安装/升级后台任务（HTTP 请求只负责入队，git clone 与安装在工作线程执行）。
 # owner=plugin.core.manager；TTL=15min；丢失容忍——任务结果同时落 plugin_lifecycle_run，
 # 进度丢失只影响前端轮询展示。
+CACHE_PREFIX_PLUGIN_ENABLE = "plugin_enable:"
+CACHE_TTL_PLUGIN_ENABLE = 3600
 CACHE_PREFIX_PLUGIN_GIT_TASK = "plugin_git_task:"
 CACHE_TTL_PLUGIN_GIT_TASK = 15 * 60
 CACHE_PREFIX_PLUGIN_ARTIFACT_UPLOAD = "sm:plugin_artifact_upload:"
@@ -59,6 +73,12 @@ CACHE_TTL_WORKER_IDEMPOTENCY = 24 * 60 * 60
 # 普通任务结果仍使用 CACHE_TTL_WORKER_RESULT。
 CACHE_TTL_WORKER_SCOPED_RESULT = CACHE_TTL_WORKER_IDEMPOTENCY
 CACHE_TTL_WORKER_DLQ = 7 * 24 * 60 * 60
+
+# 节点安装交互式 sudo 密码短时效暂存（owner=apps.node_manager.install）：
+# 用户经 API 提交后 AES-256-GCM 加密写入，worker 重入时消费一次即删除。
+# 丢失/过期等价于用户重新提交，属可恢复。
+CACHE_PREFIX_INSTALL_SUDO_PASSWORD = "sm:install_sudo_password:"
+CACHE_TTL_INSTALL_SUDO_PASSWORD = 300
 
 # Workspace Runtime 内部控制面
 CACHE_PREFIX_RUNTIME_EVENT_NONCE = "sm:runtime:event-nonce:"
