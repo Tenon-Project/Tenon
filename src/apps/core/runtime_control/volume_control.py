@@ -291,6 +291,14 @@ class RuntimeVolumeControlService:
             is_current=True,
         ).first()
         if placement is None:
+            if operation == "delete" and not RuntimePlacement.objects.filter(
+                resource_id=command["resource_id"],
+            ).exists():
+                return {
+                    "resource_id": command["resource_id"],
+                    "volume_ref": command["volume_ref"],
+                    "deleted": True,
+                }
             raise RuntimeVolumeControlError(
                 "resource current Placement is unavailable"
             )

@@ -34,6 +34,17 @@ class FakeVolumeGateway:
         self.migrations = []
         self.restores = []
         self.deletions = []
+        self.volume_deletions = []
+
+    def delete_volume(self, payload):
+        self.volume_deletions.append(payload)
+        command = payload["command"]
+        return {
+            "status": "volume_deleted",
+            "resource_id": command["resource_id"],
+            "volume_ref": command["volume_ref"],
+            "deleted": True,
+        }
 
     def create_recovery_point(self, payload):
         self.recoveries.append(payload)
@@ -264,3 +275,144 @@ def test_volume_control_routes_migrate_and_restore_with_strict_recovery_binding(
     assert len(gateway.migrations) == 1
     assert len(gateway.restores) == 1
     assert len(gateway.deletions) == 1
+
+
+def _volume_delete_request(resource_id: str, volume_ref: str) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "resource_id": resource_id,
+        "volume_ref": volume_ref,
+        "idempotency_key": "resource-volume-delete:test",
+    }
+
+
+@pytest.mark.django_db(transaction=True)
+def test_volume_control_delete_is_idempotent_when_resource_never_placed():
+    """删除一个从未获得 runtime（无 current Placement）的资源应幂等成功。
+
+    覆盖创建阶段失败、从未分配 runtime 的工作区执行删除的恢复路径：
+    受管持久卷从未创建，无删除目标，直接返回成功而不触达网关。
+    """
+    from src.apps.core.runtime_control.volume_control import (
+        RuntimeVolumeControlService,
+    )
+
+    _runtime_inventory()
+    gateway = FakeVolumeGateway()
+    service = RuntimeVolumeControlService(gateway_client=gateway)
+    resource_id = str(uuid.uuid4())
+    volume_ref = f"resource-volume://{resource_id}"
+
+    result = service.delete_volume(
+        owner_plugin_id="owner-plugin",
+        value=_volume_delete_request(resource_id, volume_ref),
+    )
+
+    assert result == {
+        "resource_id": resource_id,
+        "volume_ref": volume_ref,
+        "deleted": True,
+    }
+    # 幂等 no-op：不触达网关、不做真实 purge
+    assert gateway.volume_deletions == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_volume_control_delete_normal_path_purges_via_gateway():
+    """有 current Placement 时删除应经网关真实 purge 并返回 deleted。"""
+    from src.apps.core.runtime_control.control_plane import RuntimeControlService
+    from src.apps.core.runtime_control.volume_control import (
+        RuntimeVolumeControlService,
+    )
+
+    pool, _host = _runtime_inventory()
+    lifecycle = RuntimeControlService(gateway_client=FakeGateway())
+    resource_id = str(uuid.uuid4())
+    original = runtime_spec_payload(secret_files=[])
+    spec = runtime_spec_payload(
+        resource_id=resource_id,
+        secret_files=[],
+        volume={
+            **original["volume"],
+            "volume_ref": f"resource-volume://{resource_id}",
+        },
+    )
+    binding = lifecycle.start(
+        owner_plugin_id="owner-plugin",
+        pool_id=str(pool.id),
+        request_id=str(uuid.uuid4()),
+        idempotency_key="volume-control-start-0003",
+        spec_value=spec,
+        resolve_secret=lambda ref: pytest.fail(f"unexpected secret {ref}"),
+    )
+    lifecycle.stop(
+        owner_plugin_id="owner-plugin",
+        request_id=str(uuid.uuid4()),
+        idempotency_key="volume-control-stop-0003",
+        resource_id=resource_id,
+        lease_id=binding.lease_id,
+        fencing_epoch=binding.fencing_epoch,
+        placement_version=binding.placement_version,
+        grace_seconds=0,
+        reason="admin_forced",
+    )
+    gateway = FakeVolumeGateway()
+    service = RuntimeVolumeControlService(gateway_client=gateway)
+    volume_ref = spec["volume"]["volume_ref"]
+
+    result = service.delete_volume(
+        owner_plugin_id="owner-plugin",
+        value=_volume_delete_request(resource_id, volume_ref),
+    )
+
+    assert result == {
+        "resource_id": resource_id,
+        "volume_ref": volume_ref,
+        "deleted": True,
+    }
+    assert len(gateway.volume_deletions) == 1
+    assert gateway.volume_deletions[0]["placement_version"] == binding.placement_version
+
+    from src.apps.core.runtime_control.models import RuntimePlacement
+    from src.apps.core.runtime_control.volume_control import RuntimeVolumeControlError
+    from django.utils import timezone
+
+    RuntimePlacement.objects.filter(resource_id=resource_id).update(
+        is_current=False, released_at=timezone.now(),
+    )
+    with pytest.raises(RuntimeVolumeControlError, match="current Placement"):
+        service.delete_volume(
+            owner_plugin_id="owner-plugin",
+            value=_volume_delete_request(resource_id, volume_ref),
+        )
+    assert len(gateway.volume_deletions) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_volume_control_recovery_delete_still_requires_placement():
+    """幂等放宽仅限 delete：recovery.delete 无 Placement 仍须报错。"""
+    from src.apps.core.runtime_control.volume_control import (
+        RuntimeVolumeControlError,
+        RuntimeVolumeControlService,
+    )
+
+    _runtime_inventory()
+    gateway = FakeVolumeGateway()
+    service = RuntimeVolumeControlService(gateway_client=gateway)
+    resource_id = str(uuid.uuid4())
+    volume_ref = f"resource-volume://{resource_id}"
+
+    with pytest.raises(RuntimeVolumeControlError, match="Placement is unavailable"):
+        service.delete_recovery_point(
+            owner_plugin_id="owner-plugin",
+            value={
+                "schema_version": 1,
+                "resource_id": resource_id,
+                "volume_ref": volume_ref,
+                "recovery_ref": f"resource-recovery://{resource_id}/upgrade-v2",
+                "source_template_id": str(uuid.uuid4()),
+                "target_template_id": str(uuid.uuid4()),
+                "idempotency_key": "resource-volume-recovery-delete:test",
+            },
+        )
+    assert gateway.deletions == []
