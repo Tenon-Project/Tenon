@@ -102,6 +102,10 @@ class AuthMiddleware(MiddlewareMixin):
         # 这些路径不接受 JWT，由目标视图使用控制面 HMAC 严格认证。
         if request.path_info in self.INTERNAL_HMAC_PATHS:
             return
+        # pip 网关内部桥：调用方是 Go 网关（X-Tenon-Gateway-Secret），
+        # 视图自行校验密钥，缺密钥一律 403（fail-closed）。
+        if self._is_package_proxy_bridge_route(request.path_info):
+            return
         # LLM 中转：跨进程客户端（workspace 容器）拿的是绑定供应商的一次性
         # 票据而不是 JWT，由视图自己校验并消费。这里放行不等于免鉴权——
         # 视图必须拒绝无有效票据的请求。
@@ -286,6 +290,30 @@ class AuthMiddleware(MiddlewareMixin):
             and '/' not in plugin_id
             and stream_id_local
         )
+
+    @staticmethod
+    def _is_package_proxy_bridge_route(path: str) -> bool:
+        """判断是否为 pip 中央代理网关内部桥端点。
+
+        调用方为 Go 网关（持 X-Tenon-Gateway-Secret），无 JWT。放行仅
+        代表跳过 JWT 校验；`gateway_bridge` 视图必须校验密钥，缺失或
+        错误一律 403。
+
+        Parameters
+        ----------
+        path:
+            请求路径。
+
+        Returns
+        -------
+        bool
+            命中内部桥三端点时为 True。
+        """
+        return str(path or "") in {
+            "/api/package-proxy/internal/authorize",
+            "/api/package-proxy/internal/project-files",
+            "/api/package-proxy/internal/resolve-file",
+        }
 
     @staticmethod
     def _is_llm_relay_route(path: str, method: str = "GET") -> bool:

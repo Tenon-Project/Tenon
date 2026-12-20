@@ -369,6 +369,9 @@ services:
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
+      # pip 中央代理受控索引入口（Go 网关 /pip/）：留空时面板侧回落
+      # 默认源组健康镜像；启用后插件 venv 与节点安装走中央缓存。
+      TENON_PIP_PROXY_INDEX_URL: ${TENON_PIP_PROXY_INDEX_URL:-}
     volumes: &tenon_app_volumes
       - Tenon_app:/app/data
       - Tenon_panel_trust:/run/tenon-panel-trust:ro
@@ -633,6 +636,11 @@ services:
       GATEWAY_CA_CERT_PATH: ${GATEWAY_CA_CERT_PATH:-/app/data/pki/ca.crt}
       GATEWAY_WS_ALLOWED_ORIGINS: ${GATEWAY_WS_ALLOWED_ORIGINS:-}
       GATEWAY_TERMINAL_RECORD_DIR: /app/data/terminal_records
+      # pip 中央代理只读入口（/pip/）：默认不启用；部署方显式设置
+      # GATEWAY_PIP_ADDR=:8091 开启，与节点控制通道（8090）分开监听。
+      GATEWAY_PIP_ADDR: ${GATEWAY_PIP_ADDR:-}
+      GATEWAY_PIP_BASE_PATH: ${GATEWAY_PIP_BASE_PATH:-/pip}
+      GATEWAY_PIP_OBJECT_BASE_URL: ${GATEWAY_PIP_OBJECT_BASE_URL:-}
     volumes:
       - Tenon_app:/app/data:ro
       - Tenon_node_gateway_records:/app/data/terminal_records

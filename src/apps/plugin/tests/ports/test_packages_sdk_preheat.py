@@ -2,7 +2,7 @@
 
 任务单要求：宿主从调用上下文推导权限，拒绝伪造身份；插件只见
 自己发起的任务；跨插件越权访问拒绝；训练离线链路 --no-index 安装
-保持不变（由 training 侧既有测试覆盖，本层只验证 SDK 契约）。
+保持不变（由对应插件侧既有测试覆盖，本层只验证 SDK 契约）。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def _group() -> SourceGroup:
     return SourceGroup.objects.create(group_id="sdk-g1", name="sdk", index_hosts=[], file_hosts=[])
 
 
-def _adapter(plugin_id: str = "training-core", *, permission_ok: bool = True) -> mock.MagicMock:
+def _adapter(plugin_id: str = "demo-worker", *, permission_ok: bool = True) -> mock.MagicMock:
     """构造最小可测的 adapter 形态（绕过完整插件装配）。"""
     adapter = object.__new__(PluginGatewayAdapter)
     fake_plugin = mock.MagicMock()
@@ -58,7 +58,7 @@ class SdkPackagesContractTests(TestCase):
     def test_preheat_binds_plugin_identity(self) -> None:
         """预热任务身份绑定 plugin:<id>，幂等键按插件隔离。"""
         group = _group()
-        adapter = self._make_adapter("training-core")
+        adapter = self._make_adapter("demo-worker")
         with mock.patch(
             "src.apps.plugin.base.BasePlugin._require_permission"
         ) as fake_perm:
@@ -69,9 +69,9 @@ class SdkPackagesContractTests(TestCase):
         fake_perm.assert_called_once()
         self.assertTrue(result["created"])
         job = PreheatJob.objects.get(pk=result["job_id"])
-        self.assertEqual(job.requested_by, "plugin:training-core")
-        self.assertEqual(job.plugin_id, "training-core")
-        self.assertTrue(job.idempotency_key.startswith("plugin:training-core:"))
+        self.assertEqual(job.requested_by, "plugin:demo-worker")
+        self.assertEqual(job.plugin_id, "demo-worker")
+        self.assertTrue(job.idempotency_key.startswith("plugin:demo-worker:"))
 
     def test_preheat_idempotency_scoped_by_plugin(self) -> None:
         """同幂等键不同插件互不冲突（键带插件前缀）。"""
@@ -141,12 +141,12 @@ class SdkPackagesContractTests(TestCase):
         artifact = catalog.ensure_artifact(
             snapshot, kind=Artifact.KIND_WHEEL, original_filename="x.whl"
         )
-        adapter = self._make_adapter("training-core")
+        adapter = self._make_adapter("demo-worker")
         with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
             result = adapter._packages_lock_artifact(str(artifact.id))
         lock = ArtifactLock.objects.get(pk=result["lock_id"])
         self.assertEqual(lock.holder_kind, "plugin")
-        self.assertEqual(lock.holder_id, "training-core")
+        self.assertEqual(lock.holder_id, "demo-worker")
 
     def test_unlock_rejects_foreign_lock(self) -> None:
         """解除他人（管理员）持有的锁拒绝。"""
@@ -158,7 +158,7 @@ class SdkPackagesContractTests(TestCase):
         from src.apps.package_proxy.services import locks as locks_svc
 
         locks_svc.lock_artifact(artifact, holder_kind="admin", holder_id="admin-1")
-        adapter = self._make_adapter("training-core")
+        adapter = self._make_adapter("demo-worker")
         with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
             with self.assertRaises(ValueError) as ctx:
                 adapter._packages_unlock_artifact(str(artifact.id))
@@ -171,7 +171,7 @@ class SdkPackagesContractTests(TestCase):
         artifact = catalog.ensure_artifact(
             snapshot, kind=Artifact.KIND_WHEEL, original_filename="z.whl"
         )
-        adapter = self._make_adapter("training-core")
+        adapter = self._make_adapter("demo-worker")
         with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
             adapter._packages_lock_artifact(str(artifact.id))
             result = adapter._packages_unlock_artifact(str(artifact.id))

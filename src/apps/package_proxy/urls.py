@@ -6,7 +6,7 @@
 
 from django.urls import path
 
-from src.apps.package_proxy.api import views
+from src.apps.package_proxy.api import gateway_bridge, views
 
 urlpatterns = [
     path("groups", views.GroupsView.as_view(), name="package-proxy-groups"),
@@ -20,4 +20,21 @@ urlpatterns = [
     path("artifacts/<str:artifact_id>/locks", views.LocksView.as_view(), name="package-proxy-locks"),
     path("cleanup", views.CleanupView.as_view(), name="package-proxy-cleanup"),
     path("usage", views.UsageView.as_view(), name="package-proxy-usage"),
+    # 网关内部桥（X-Tenon-Gateway-Secret 鉴权，不走 JWT）：
+    # AuthMiddleware 以 INTERNAL_HMAC_PATHS 豁免，视图自行校验密钥
+    path(
+        "internal/authorize",
+        gateway_bridge.GatewayInternalAuthorize.as_view(),
+        name="package-proxy-bridge-authorize",
+    ),
+    path(
+        "internal/project-files",
+        gateway_bridge.GatewayInternalProjectFiles.as_view(),
+        name="package-proxy-bridge-project-files",
+    ),
+    path(
+        "internal/resolve-file",
+        gateway_bridge.GatewayInternalResolveFile.as_view(),
+        name="package-proxy-bridge-resolve-file",
+    ),
 ]

@@ -126,6 +126,26 @@ MODULE_MANIFEST = ModuleManifest(
             "api/package-proxy/",
             permission=PermissionRequirement.any("package_proxy.read"),
         ),
+        # 网关内部桥三端点：调用方为 Go 网关（X-Tenon-Gateway-Secret），
+        # 视图层校验密钥；AuthMiddleware 以内部桥判定豁免 JWT
+        RouteSpec(
+            "package-proxy-bridge-authorize",
+            "api/package-proxy/internal/authorize",
+            methods=("POST",),
+            permission=PermissionRequirement.internal("Go 网关内部密钥校验"),
+        ),
+        RouteSpec(
+            "package-proxy-bridge-project-files",
+            "api/package-proxy/internal/project-files",
+            methods=("POST",),
+            permission=PermissionRequirement.internal("Go 网关内部密钥校验"),
+        ),
+        RouteSpec(
+            "package-proxy-bridge-resolve-file",
+            "api/package-proxy/internal/resolve-file",
+            methods=("POST",),
+            permission=PermissionRequirement.internal("Go 网关内部密钥校验"),
+        ),
     ),
     audit_modules=AUDIT_MODULES,
     audit_actions=AUDIT_ACTIONS,

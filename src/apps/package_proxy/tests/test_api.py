@@ -203,7 +203,7 @@ class PackageProxyAPITests(BaseTestCase):
         artifact = catalog.ensure_artifact(
             snapshot, kind=Artifact.KIND_WHEEL, original_filename="foreign.whl"
         )
-        locks_svc.lock_artifact(artifact, holder_kind="plugin", holder_id="training-core")
+        locks_svc.lock_artifact(artifact, holder_kind="plugin", holder_id="demo-worker")
         resp = self.client.delete(f"{BASE}/artifacts/{artifact.id}/locks")
         self.assertEqual(resp.status_code, 400)
         self.assertIn("其他持有者", str(resp.json()))

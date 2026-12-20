@@ -256,6 +256,8 @@ python manage.py migrate_fallback_to_tdengine --dry-run          # 只统计不�
 | `LOG_LEVEL` | `INFO` | 日志等级（console 与文件 sink 同口径，含 stdlib 侧）；默认 DEBUG 不落盘不入控制台，排障设 `LOG_LEVEL=DEBUG` |
 | `TENON_OUTBOUND_EXEMPT_IPS` | 空 | 插件沙箱出口策略（`apps/plugin/core/network_policy.py`）的豁免 IP/CIDR（逗号分隔）。宿主侧出站路径（安装向导、节点控制、MCP 等经 `network_rules` 的解析）不做 IP 归属限制，本变量对其不生效；仅用于本机代理栈（Surge/Clash 类）把外部域名解析到 Fake-IP 保留段（如 `198.18.0.0/15`）时放行插件出口的场景；格式非法条目告警跳过 |
 | `TENON_HOST_DEVICE_AGENT` | `0`（未启用） | 设为 `1` 时允许独立 `run_worker` 进程竞争分布式 leader 锁并启动宿主侧托管子进程 supervisor（`src/apps/core/host_process`） |
+| `TENON_PIP_PROXY_INDEX_URL` | 空 | pip 中央代理受控索引入口（Go 网关 `/pip/simple/` 基址，如 `https://<面板域名>/pip/simple`）；留空时 `resolve_index_url` 回落默认源组健康镜像，两者皆无则明确报错不直连公网 |
+| `GATEWAY_PIP_ADDR` | 空（未启用） | Go 网关 pip 入口监听地址（如 `:8091`）；留空不启用，启用后 nginx `^~ /pip/` 转发至 `pip_gateway` 上游；配套 `GATEWAY_PIP_BASE_PATH`（默认 `/pip`）与 `GATEWAY_PIP_OBJECT_BASE_URL`（缓存对象对外只读基址，留空时命中缓存也走网关转发） |
 
 ## 验收规则
 
