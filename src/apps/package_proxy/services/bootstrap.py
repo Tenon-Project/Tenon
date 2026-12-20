@@ -22,16 +22,15 @@ PUBLIC_MIRROR_INDEX = "https://pypi.org/simple"
 def bootstrap_public_group() -> SourceGroup:
     """幂等创建公共源组及其 PyPI 官方镜像。
 
-    组不存在时以默认组身份创建（全局唯一默认组由
-    ``uniq_pip_source_group_single_default`` 约束保护）；已存在时
-    只补齐缺失的官方镜像，不改动现有配置、不覆盖凭证。
+    并发语义：同 ``group_id`` 并发初始化经 ``get_or_create`` 内部捕获
+    唯一约束冲突后重查，静默收敛为一次创建；只有当库中已存在*另一个*
+    不同 group_id 的默认组时（重查按 group_id 找不到），唯一约束错误
+    才会向上抛出，由调用方显式处理。
+
+    已存在的组只补齐缺失的官方镜像，不改现有配置、不覆盖凭证。
 
     Returns:
         公共源组实体。
-
-    Raises:
-        IntegrityError: 并发初始化撞默认组唯一约束时向上抛出，
-        由调用方（重试一次）收敛——不静默吞掉并发冲突。
     """
     group, created = SourceGroup.objects.get_or_create(
         group_id=PUBLIC_GROUP_ID,

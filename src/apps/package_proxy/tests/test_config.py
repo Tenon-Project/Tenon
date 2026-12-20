@@ -228,6 +228,38 @@ class ManifestRegistrationTests(TestCase):
         self.assertTrue(MODULE_MANIFEST.permissions)
         self.assertEqual(MODULE_MANIFEST.module_id, "package_proxy")
 
+    def test_manifest_registered_in_default_registry(self) -> None:
+        """manifest 已接入 core 聚合链：路由/权限种子/审计真正生效。"""
+        from src.apps.core.modules.loader import (
+            _MANIFESTS_BY_PATH,
+            load_manifest,
+        )
+        from src.apps.core.modules.registry import default_module_registry
+
+        path = "src.apps.package_proxy.manifest.MODULE_MANIFEST"
+        self.assertIn(path, _MANIFESTS_BY_PATH)
+        manifest = load_manifest(path)
+        self.assertEqual(manifest.module_id, "package_proxy")
+        registered = {
+            m.module_id for m in default_module_registry.manifests
+        }
+        self.assertIn("package_proxy", registered)
+
+    def test_multiple_target_rules_per_group_allowed(self) -> None:
+        """同组允许按不同目标环境登记多条 MATCH_TARGET 规则。"""
+        group = _make_group("multi-target")
+        SourceRule.objects.create(
+            group=group, rule_kind=SourceRule.MATCH_TARGET,
+            platform="linux", architecture="aarch64",
+        )
+        SourceRule.objects.create(
+            group=group, rule_kind=SourceRule.MATCH_TARGET,
+            platform="linux", architecture="x86_64",
+        )
+        self.assertEqual(
+            SourceRule.objects.filter(group=group, rule_kind=SourceRule.MATCH_TARGET).count(), 2
+        )
+
     def test_no_global_hardcoded_routes(self) -> None:
         """Tenon/urls.py 不手写本模块路由（聚合来自 manifest）。"""
         import Tenon.urls as project_urls
