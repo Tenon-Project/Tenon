@@ -21,6 +21,7 @@ from src.apps.group.manager.manifest import MODULE_MANIFEST as GROUP_MANAGER_MAN
 from src.apps.group.playbook.manifest import MODULE_MANIFEST as PLAYBOOK_MANIFEST
 from src.apps.message.manifest import MODULE_MANIFEST as MESSAGE_MANIFEST
 from src.apps.node_manager.manifest import MODULE_MANIFEST as NODE_MANAGER_MANIFEST
+from src.apps.package_proxy.manifest import MODULE_MANIFEST as PACKAGE_PROXY_MANIFEST
 from src.apps.permission_manager.manifest import MODULE_MANIFEST as PERMISSION_MANAGER_MANIFEST
 from src.apps.plugin.manifest import MODULE_MANIFEST as PLUGIN_MANIFEST
 from src.apps.scheduler.manifest import MODULE_MANIFEST as SCHEDULER_MANIFEST
@@ -39,6 +40,7 @@ MODULE_MANIFEST_PATHS = (
     "src.apps.permission_manager.manifest.MODULE_MANIFEST",
     "src.apps.agent.manifest.MODULE_MANIFEST",
     "src.apps.node_manager.manifest.MODULE_MANIFEST",
+    "src.apps.package_proxy.manifest.MODULE_MANIFEST",
     "src.apps.cluster_maintenance.manifest.MODULE_MANIFEST",
     "src.apps.group.manager.manifest.MODULE_MANIFEST",
     "src.apps.group.group_task.manifest.MODULE_MANIFEST",
@@ -74,6 +76,7 @@ _MANIFESTS_BY_PATH = dict(zip(
         PERMISSION_MANAGER_MANIFEST,
         AGENT_MANIFEST,
         NODE_MANAGER_MANIFEST,
+        PACKAGE_PROXY_MANIFEST,
         CLUSTER_MAINTENANCE_MANIFEST,
         GROUP_MANAGER_MANIFEST,
         GROUP_TASK_MANIFEST,
