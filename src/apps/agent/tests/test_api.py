@@ -536,8 +536,16 @@ def test_artifact_file_name_is_sanitized(users):
 def test_tool_cards_endpoint_returns_metadata_only(users):
     """工具卡端点只下发元数据，不含文件路径。"""
     alice, _bob = users
-    from src.apps.agent.tool_card_registry import clear_registry, register_agent_tool_card
+    from src.apps.agent.tool_card_registry import (
+        clear_registry,
+        register_agent_tool_card,
+        registered_tool_cards,
+        restore_registry,
+    )
 
+    # 注册表是进程全局：本用例「清空 + 塞单卡」后必须用快照还原，否则字母序
+    # 靠后的 test_tool_cards.py 会看到被清空的注册表而假失败（单独全绿、组合失败）。
+    saved = registered_tool_cards()
     clear_registry()
     register_agent_tool_card(
         card_key="nodeCommandCard",
@@ -553,7 +561,7 @@ def test_tool_cards_endpoint_returns_metadata_only(users):
         assert "path" not in items[0]
         assert ".vue" not in response.content.decode("utf-8")
     finally:
-        clear_registry()
+        restore_registry(saved)
 
 
 # 审计写入在 handler 的线程池里完成，与测试自己的事务是两条连接；

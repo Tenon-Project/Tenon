@@ -83,6 +83,9 @@ def get_node_overview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
             "node_group": node_group.name if node_group else None,
             "node_tags": list(get_node_tags(node)),
             "node_system_info": node_system_info,
+            # 节点握手持久化的功能开关集合（布尔开关 + 少量非敏感配置项，无密钥）。
+            # 前端据此在节点控制面板隐藏节点侧未启用的功能域，避免展示不可用面板。
+            "safe_flags": dict(node.safe_flags or {}),
         },
         "usage": usage,
     })

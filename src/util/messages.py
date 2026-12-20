@@ -146,6 +146,9 @@ MSG_NODE_ALREADY_EXISTS = "api.node.alreadyExists"
 MSG_NODE_AUTH_FAILED = "api.node.authFailed"
 MSG_NODE_AUTH_SUCCESS = "api.node.authSuccess"
 MSG_NODE_PERMISSION_DENIED = "api.node.permissionDenied"
+# 节点侧 safe flag 关闭导致该功能被节点拒绝（gRPC PERMISSION_DENIED），
+# 区别于「当前用户无权限」（MSG_NODE_PERMISSION_DENIED）。
+MSG_NODE_FEATURE_DISABLED = "api.node.featureDisabledOnNode"
 MSG_NODE_ALARM_UPDATED = "api.node.alarmUpdated"
 MSG_NODE_IMPORT_PARTIAL = "api.node.importPartial"
 MSG_NODE_IMPORT_COMPLETED = "api.node.importCompleted"

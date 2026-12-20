@@ -12,6 +12,7 @@ from src.apps.core.realtime.gateway_client import (
     HEADER_GATEWAY_SECRET,
     GatewayGrpcClient,
     GatewayRpcError,
+    map_grpc_status_code,
     register_node_signing_secret_provider,
 )
 from src.gen.tenon_proto.tenon.common.v1 import common_pb2
@@ -34,6 +35,22 @@ class _SecretProvider:
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class GatewayGrpcClientTest(SimpleTestCase):
+    def test_map_grpc_status_code_covers_stream_tail_frame_rejections(self):
+        """流式尾帧携带 gRPC 状态码时，映射口径必须与 unary 路径一致。
+
+        节点侧拦截器（如 safe flag 闸门）以带错误码的尾帧表达拒绝，
+        流式消费方依赖本函数把 PERMISSION_DENIED 等映射为面板内部错误码。
+        """
+        self.assertEqual(
+            map_grpc_status_code(7, "Operation disabled by safe flag: process_list"),
+            "PERMISSION_DENIED",
+        )
+        self.assertEqual(map_grpc_status_code(14, "unavailable"), "NODE_OFFLINE")
+        self.assertEqual(map_grpc_status_code(4, "deadline exceeded"), "NODE_RPC_TIMEOUT")
+        self.assertEqual(map_grpc_status_code(16, "unauthenticated"), "GATEWAY_AUTH_FAILED")
+        self.assertEqual(map_grpc_status_code(3, "invalid argument"), "INVALID_ARGUMENT")
+        self.assertEqual(map_grpc_status_code(12, "unimplemented"), "UNIMPLEMENTED")
+
     def test_missing_route_fails_fast_with_node_offline(self):
         client = GatewayGrpcClient(internal_secret="sec", fallback_addr="")
         with patch("src.apps.core.realtime.gateway_client._read_gateway_route_from_redis", return_value=None):

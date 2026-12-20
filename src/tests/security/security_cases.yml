@@ -2207,7 +2207,74 @@ mappings:
       - apps/node_manager/services/node_installer/installer_service.py
       - apps/node_manager/services/node_installer/platform_linux.py
     attack_types: [validation, privilege_escalation, information_disclosure]
-    matrix_refs: [node.bootstrap_config, node.workload_capacity]
+    matrix_refs: [node.bootstrap_config, node.workload_capacity, node_installer.auto_elevate_root, node_installer.pip_index_and_retries]
+  # 节点安装 sudo 密码交互接管（状态门禁、节点归属、域隔离密文暂存与一次性消费）
+  - test_id: apps.node_manager.tests.test_node_installer_ssh_executor
+    surfaces: [api, node, worker, database]
+    entrypoints:
+      - apps/node_manager/services/node_installer/installer_service.py
+      - apps/node_manager/services/node_installer/ssh_executor.py
+      - apps/node_manager/services/node_installer/sudo_password_store.py
+    attack_types: [idor, privilege_escalation, information_disclosure, replay]
+    matrix_refs: [node_installer.sudo_password_takeover]
+  # 节点安装脚本下载与 pip 索引透传（面板公钥证书信任锚、内置镜像回落、下载重试）
+  - test_id: apps.node_manager.tests.test_node_installer_scripts
+    surfaces: [node, file, network]
+    entrypoints:
+      - apps/node_manager/services/node_installer/artifacts.py
+      - apps/node_manager/services/node_installer/config_writer.py
+    attack_types: [supply_chain, tampering, denial_of_service]
+    matrix_refs: [node_installer.panel_tls, node_installer.pip_index_and_retries]
+  # 节点/面板 TLS 信任边界（生成配置只携带面板公钥证书锚、证书固定与指纹验证）
+  - test_id: tests.security.test_node_panel_trust
+    surfaces: [node, file, network]
+    entrypoints:
+      - apps/node_manager/services/node_installer/panel_trust.py
+      - apps/node_manager/services/node_installer/platform_linux.py
+      - apps/node_manager/services/node_installer/config_writer.py
+    attack_types: [man_in_the_middle, certificate_forge, trust_escalation]
+    matrix_refs: [node_installer.panel_tls]
+  # 安装公开路径（状态页/安装面板进度入口的权限面）
+  - test_id: tests.security.test_install_public_paths
+    surfaces: [api, authorization]
+    entrypoints:
+      - apps/install/api/initializer.py
+      - apps/node_manager/services/node_installer/installer_service.py
+    attack_types: [idor, privilege_escalation]
+    matrix_refs: [node_control.install_status_surface]
+  # 插件资源与私有数据路径边界（只读源码、插件隔离、穿越/链接越界拒绝）
+  - test_id: tests.security.plugin.test_plugin_file_paths
+    surfaces: [plugin, file]
+    entrypoints:
+      - apps/plugin/core/file_paths.py
+      - apps/plugin/core/boundary_policy.py
+      - apps/plugin/core/data_migration.py
+    attack_types: [path_traversal, symlink_escape, isolation]
+    matrix_refs: [plugin.file_paths]
+  # 审计事件分页与详情（游标防篡改、详情脱敏、未认证拒绝）
+  - test_id: apps.audit.tests
+    surfaces: [api, authorization, audit]
+    entrypoints:
+      - apps/audit/views.py
+      - apps/audit/services
+    attack_types: [cursor_tamper, information_disclosure]
+    matrix_refs: [audit.events.page]
+  # API 计数缓存键与刷写索引（长路径限长、票据隔离、重复请求单次登记）
+  - test_id: tests.unit.core.test_api_counter_middleware
+    surfaces: [api, cache]
+    entrypoints:
+      - middleware/APICallCounterMiddleware.py
+      - apps/dashboard/utils/api_call_count.py
+    attack_types: [key_collision, resource_exhaustion, information_disclosure]
+    matrix_refs: [dashboard.api_count_cache_keys]
+  # 插件启用任务作用域与单飞（跨用户/跨插件不可读、重复提交不重复执行）
+  - test_id: tests.security.test_enable_and_feed
+    surfaces: [api, authorization, worker]
+    entrypoints:
+      - apps/plugin/services/enable_tasks.py
+      - apps/plugin/api/plugin_api.py
+    attack_types: [idor, replay, privilege_escalation]
+    matrix_refs: [plugin_runtime.enable_result]
   - test_id: apps.node_manager.tests.test_gpu_health_service.TestNormalization.test_unknown_device_field_rejects_whole_report
     surfaces: [ws, node]
     entrypoints:

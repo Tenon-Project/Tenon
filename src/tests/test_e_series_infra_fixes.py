@@ -47,10 +47,12 @@ def test_e27_venv_manager_records_retry_on_unexpected_exception(tmp_path):
          patch.object(manager, "get_venv_dir", return_value=str(venv_dir)), \
          patch("src.apps.plugin.core.venv_manager.subprocess.run", side_effect=OSError("boom")):
         ok, msg = manager.install_requirements(str(plugin_dir))
+        # 元数据路径经 get_venv_dir 解析（e3ad2efa 起私有数据迁移到宿主数据目录）：
+        # 必须在补丁生效期间读回，否则解析到默认宿主目录而非用例的 venv 目录。
+        meta = manager._read_metadata(str(plugin_dir))
 
     assert ok is False
     assert "boom" in msg
-    meta = manager._read_metadata(str(plugin_dir))
     assert "install_retry" in meta
     assert meta["install_retry"]["after"] > 0
 

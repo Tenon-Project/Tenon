@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid as _uuid
 from typing import TypedDict
 
+from src.apps.core.realtime.gateway_client import GatewayRpcError, map_grpc_status_code
 from src.apps.node_manager.rpc.registry import DomainRpcBase
 from src.gen.tenon_proto.tenon.common.v1 import common_pb2
 from src.gen.tenon_proto.tenon.node.v1 import process_pb2
@@ -56,6 +57,11 @@ class ProcessRpcClient(DomainRpcBase):
 
         Returns:
             按节点采集顺序排列的进程快照行。
+
+        Raises:
+            GatewayRpcError: 节点以非零 gRPC 状态拒绝请求（如 safe flag 关闭时
+                的 PERMISSION_DENIED）时抛出，调用方据此向前端呈现明确错误，
+                而非把拒绝静默成空列表。
         """
         req = process_pb2.StreamProcessListRequest(
             request_id=str(_uuid.uuid4()),
@@ -72,7 +78,19 @@ class ProcessRpcClient(DomainRpcBase):
         )
         if not chunks:
             return []
-        first = chunks[0].message
+        first = chunks[0]
+        # 节点侧拦截器（如 safe flag 闸门）以带错误码的尾帧表达拒绝，
+        # 此时 payload 为空、message 为 None；必须按 grpc_code 显式抛出，
+        # 否则会被误判为空快照。
+        if first.grpc_code not in (0, None):
+            raise GatewayRpcError(
+                map_grpc_status_code(first.grpc_code, first.error_message),
+                first.error_message or f"节点 RPC 调用失败 (grpc_code={first.grpc_code})",
+                node_uuid=node_uuid,
+                full_method=f"{SVC}/StreamProcessList",
+                grpc_code=first.grpc_code,
+            )
+        first = first.message
         if not isinstance(first, process_pb2.ProcessListSnapshot):
             return []
         return [

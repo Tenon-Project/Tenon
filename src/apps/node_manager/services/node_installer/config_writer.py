@@ -19,14 +19,18 @@ def _split_website_url(website_url: str) -> tuple[str, int, bool]:
     return host, int(parsed.port or default_port), enable_ssl
 
 
+# 新节点安全开关默认值。
+# 基础只读/检视类功能默认开启（process_list 进程查看、file_manager 沙箱根内只读
+# 浏览），让节点装完即可用节点控制面板的查看类面板；写类/交互类/危险类
+# （终端、命令执行、Docker、远程桌面、系统管理等）保持默认关闭，按需开启。
 _SAFE_DEFAULT_LINES: tuple[str, ...] = (
     "execute_command = false",
     "connect_terminal = false",
     "download_file = false",
-    "process_list = false",
+    "process_list = true",
     "process_kill = false",
     "load_plugins = false",
-    "file_manager = false",
+    "file_manager = true",
     "file_manager_read = true",
     "file_manager_write = false",
     "file_manager_delete = false",

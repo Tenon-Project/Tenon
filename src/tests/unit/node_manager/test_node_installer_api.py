@@ -55,6 +55,37 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(content.count("docker_image_manage ="), 1)
         self.assertEqual(content.count("docker_container_manage ="), 1)
 
+    def test_render_config_defaults_enable_read_only_batch(self) -> None:
+        """新节点默认开启一批基础只读功能（进程列表/文件浏览），写与逃逸类保持关闭。"""
+        from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
+
+        content = render_config_toml(
+            website_url="https://panel.example.com",
+            node_name="gpu-node",
+            node_uuid="bcc158a4-7bd2-4512-bae1-58d084a99325",
+            node_token="secret-token",
+        )
+        safe = tomllib.loads(content)["safe"]
+        # 只读批次：默认开启。
+        self.assertTrue(safe["process_list"])
+        self.assertTrue(safe["file_manager"])
+        self.assertTrue(safe["file_manager_read"])
+        # 写/破坏性操作与宿主逃逸开关：保持关闭。
+        self.assertFalse(safe["process_kill"])
+        self.assertFalse(safe["execute_command"])
+        self.assertFalse(safe["connect_terminal"])
+        self.assertFalse(safe["download_file"])
+        self.assertFalse(safe["remote_desktop"])
+        self.assertFalse(safe["docker_manager"])
+        self.assertFalse(safe["file_manager_write"])
+        self.assertFalse(safe["file_manager_delete"])
+        self.assertFalse(safe["file_manager_upload"])
+        self.assertFalse(safe["file_manager_chmod"])
+        self.assertFalse(safe["allow_file_manager_host_path"])
+        self.assertFalse(safe["allow_custom_file_manager_root"])
+        # 文件管理器默认限定在节点工作区内，避免默认即可读宿主任意路径。
+        self.assertEqual(safe["file_manager_root"], "data/file_manager")
+
     def _ssh_payload(self, *, password: str = "ssh-secret") -> dict:
         return {
             "host": "192.0.2.10",

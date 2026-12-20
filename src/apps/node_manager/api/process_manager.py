@@ -17,7 +17,12 @@ from src.apps.node_manager.utils.node_cache import is_node_gateway_online
 from src.apps.user_manager.util.userUtils import get_user_by_id
 from src.util.cache_keys import CACHE_KEY_NODE_PROCESS_LIST
 from src.util.logger import Log
-from src.util.messages import MSG_NODE_NOT_FOUND, MSG_NODE_PERMISSION_DENIED, MSG_NOT_LOGGED_IN
+from src.util.messages import (
+    MSG_NOT_LOGGED_IN,
+    MSG_NODE_FEATURE_DISABLED,
+    MSG_NODE_NOT_FOUND,
+    MSG_NODE_PERMISSION_DENIED,
+)
 from src.util.permissions import PERM_NODE_PROCESS_KILL, PERM_NODE_PROCESS_READ
 from src.util.requestUtils import get_user_id_from_request
 from src.util.response_serializers import api_error, api_fail, api_success, i18n_text
@@ -130,6 +135,14 @@ def list_processes(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
         except GatewayRpcError as exc:
             if exc.code == "NODE_OFFLINE":
                 return api_fail(message=exc.message or "节点当前离线", code="NODE_OFFLINE", http_status=503)
+            if exc.code == "PERMISSION_DENIED":
+                # 节点侧 safe flag 关闭该功能：数据已不可用，不能回退旧缓存
+                # 让用户误以为拿到的是实时数据，直接返回明确的 403 语义。
+                return api_fail(
+                    message=i18n_text(MSG_NODE_FEATURE_DISABLED, fallback="节点端未开启该功能"),
+                    code="NODE_FEATURE_DISABLED",
+                    http_status=403,
+                )
             if cached_processes:
                 processes = cached_processes
             else:
@@ -172,8 +185,15 @@ def kill_process(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
             actor_user_id=user.pk,
         )
     except GatewayRpcError as exc:
-        status_code = 503 if exc.code == "NODE_OFFLINE" else 502
-        return api_fail(message=exc.message or "终止进程失败", code=exc.code, http_status=status_code)
+        if exc.code == "NODE_OFFLINE":
+            return api_fail(message=exc.message or "节点当前离线", code="NODE_OFFLINE", http_status=503)
+        if exc.code == "PERMISSION_DENIED":
+            return api_fail(
+                message=i18n_text(MSG_NODE_FEATURE_DISABLED, fallback="节点端未开启该功能"),
+                code="NODE_FEATURE_DISABLED",
+                http_status=403,
+            )
+        return api_fail(message=exc.message or "终止进程失败", code=exc.code, http_status=502)
     except Exception as exc:
         Log.error(f"终止节点进程失败 node={node.uuid} pid={pid}: {exc}")
         return api_fail(message="终止进程失败", code="PROCESS_RPC_ERROR", http_status=502)

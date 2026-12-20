@@ -8,6 +8,7 @@ sleep 被替换为记录函数以断言退避时长。
 from __future__ import annotations
 
 import asyncio
+from typing import ClassVar
 
 import pytest
 from pydantic_ai.exceptions import (
@@ -99,7 +100,14 @@ class _FlakyModel(OpenAIChatModel):
 
     必须继承真实的 pydantic_ai ``Model``：``WrapperModel.__init__`` 会
     调 ``infer_model``，自定义对象会因不是 ``Model`` 或模型名字符串而崩。
+
+    ``_answers_requests_itself=False`` 让 pydantic_ai 跳过特殊 token 恢复
+    包装器——该包装器会访问响应 ``.parts`` / 流 ``._parts_manager``，而桩
+    的返回值不是真实 ModelResponse/StreamedResponse；本测试只关心治理层
+    退避行为，与特殊 token 恢复无关。
     """
+
+    _answers_requests_itself: ClassVar[bool] = False
 
     def __init__(self, fail_times: int, error: BaseException | None = None) -> None:
         from pydantic_ai.providers.openai import OpenAIProvider
@@ -215,7 +223,12 @@ class _FlakyStreamModel(OpenAIChatModel):
     `StreamedResponse` 的完整行为（事件流、parts_manager）与重试边界
     无关，这里只保留被治理层用到的能力：无 usage 属性
     （`_usage_from_response` 读不到时归零，不崩）。
+
+    同 ``_FlakyModel``：``_answers_requests_itself=False`` 让 pydantic_ai
+    跳过会访问流 ``._parts_manager`` 的特殊 token 恢复包装器。
     """
+
+    _answers_requests_itself: ClassVar[bool] = False
 
     def __init__(self, fail_times: int, error: BaseException | None = None) -> None:
         from pydantic_ai.providers.openai import OpenAIProvider

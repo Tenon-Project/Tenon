@@ -401,6 +401,12 @@ else:
         _parsed_db = dj_database_url.parse(_database_url)
         if _oceanbase_url:
             _parsed_db['ENGINE'] = 'Tenon.db_backends.oceanbase'
+        elif _db_scheme in {'postgres', 'postgresql'}:
+            # dj-config-url 0.1.x 把 postgres URL 映射到旧引擎名
+            # django.db.backends.postgresql_psycopg2，而 Django 5.2 已移除该后端：
+            # 统一规范化为现代引擎名，否则任何走 DATABASE_URL 的 Postgres 部署
+            # 在首次连接即报未知引擎。
+            _parsed_db['ENGINE'] = 'django.db.backends.postgresql'
         DATABASES = {
             'default': _parsed_db
         }

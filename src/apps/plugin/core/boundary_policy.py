@@ -1107,6 +1107,7 @@ def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBou
     ignored = {'.git', 'data', 'venv', '.venv', 'node_modules', 'dist', '__pycache__', 'coverage'}
     root = repository_root.resolve()
     for plugin in _iter_plugin_manifest_dirs(root):
+        plugin_resolved = plugin.resolve()
         for directory, dirs, files in os.walk(plugin):
             dirs[:] = [name for name in dirs if name not in ignored]
             for name in files:
@@ -1116,6 +1117,17 @@ def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBou
                 pattern = python_path if path.suffix == '.py' else web_path
                 for line, value in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
                     if match := pattern.search(value):
+                        # web 相对导入 `../../../` 只在其会越过插件根时才算越界。
+                        # 文件目录相对插件根的层级 ≥3 时，3 层上跳最多落到插件根，
+                        # 属于插件内部引用（如 `tests/…/unit/` 引 `frontend/`），
+                        # 不是越界；层级 <3 才会越出插件根，判违规。
+                        if path.suffix != '.py':
+                            try:
+                                depth = len(path.parent.relative_to(plugin_resolved).parts)
+                            except ValueError:
+                                depth = 0
+                            if depth >= 3:
+                                continue
                         yield HostPluginBoundaryViolation(plugin.name, str(path.relative_to(root)), line, match[0])
 
 

@@ -81,6 +81,25 @@ def test_manifest_isolation_and_path_check(source, tmp_path):
     assert len(list(find_plugin_path_violations(tmp_path))) == 2
 
 
+def test_path_violation_depends_on_depth(source, tmp_path):
+    """``../../../`` 越界判定取决于文件深度：深于插件根 3 层内的相对导入
+    3 层上跳最多落到插件根，属插件内部引用不越界；浅于则越出插件根，判违规。
+
+    这是对 ``find_plugin_path_violations`` 深度豁免的回归保护——豁免只为
+    消除插件内深层引用的误判，不得让真正的越界（浅层引用）漏判。
+    """
+    shallow = source / "tests" / "shallow.ts"
+    shallow.parent.mkdir(parents=True)
+    shallow.write_text("import a from '../../../outside'")
+    deep = source / "tests" / "a" / "b"
+    deep.mkdir(parents=True)
+    deep_file = deep / "deep.ts"
+    deep_file.write_text("import b from '../../../frontend/Comp.vue'")
+    violations = {v.path for v in find_plugin_path_violations(tmp_path)}
+    assert str(shallow.relative_to(tmp_path)) in violations
+    assert str(deep_file.relative_to(tmp_path)) not in violations
+
+
 def test_offline_migration(source, monkeypatch):
     monkeypatch.setattr(plugin_manager, "discover_all_plugin_dirs", lambda: [(str(source), "sample", True)])
     monkeypatch.setattr(plugin_manager._loader, "load_manifest", lambda _: {"id": "sample"})

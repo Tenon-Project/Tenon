@@ -13,6 +13,22 @@ from src.util.request_context import (
     set_current_base_url,
 )
 
+# 高频内部/监控端点：正常流量下每 10~30 秒命中一次（健康探测、网关策略同步、
+# 运行时心跳）。这些成功请求按 INFO 打印会刷满生产日志，故成功（2xx）时降级为
+# DEBUG；失败（非 2xx）仍按 INFO 输出，避免掩盖真实故障。
+# 注意：仅精确匹配这些高频路径，不覆盖 /_internal/runtime/ 下的低频生命周期
+# 操作（start/stop/volume 迁移等），它们仍需 INFO 可见。
+_HIGH_FREQUENCY_INTERNAL_PATHS = frozenset({
+    "/healthz",
+    "/api/auth/node/method-policies",
+    "/_internal/runtime/hosts/heartbeat",
+})
+
+
+def _is_high_frequency_internal(path: str) -> bool:
+    """判断是否为高频内部/监控端点（成功时应降级为 DEBUG 日志）。"""
+    return path in _HIGH_FREQUENCY_INTERNAL_PATHS
+
 
 class RequestContextMiddleware:
     def __init__(self, get_response):
@@ -51,11 +67,20 @@ class RequestContextMiddleware:
         finally:
             duration_ms = int((time.monotonic() - started) * 1000)
             status_code = response.status_code if response is not None else "-"
-            Log.bind(
+            logger = Log.bind(
                 request_id=request_id,
                 path=log_path,
                 user=request.username or "-",
-            ).info(f"{request.method} {log_path} {status_code} {duration_ms}ms")
+            )
+            line = f"{request.method} {log_path} {status_code} {duration_ms}ms"
+            if (
+                _is_high_frequency_internal(log_path)
+                and isinstance(status_code, int)
+                and 200 <= status_code < 300
+            ):
+                logger.debug(line)
+            else:
+                logger.info(line)
             for token_set in reversed(request._log_context_tokens):
                 reset_request_context(token_set)
             reset_current_base_url(request._base_url_token)

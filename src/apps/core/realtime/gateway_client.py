@@ -339,6 +339,15 @@ def _map_grpc_status_code(grpc_code: int, error_message: str) -> str:
     return "NODE_RPC_FAILED"
 
 
+def map_grpc_status_code(grpc_code: int, error_message: str) -> str:
+    """将 gRPC 状态码映射为面板内部错误码。
+
+    供流式 RPC 消费方（如节点进程快照）复用，保证与 unary 路径的错误码
+    口径一致（PERMISSION_DENIED / NODE_OFFLINE / NODE_RPC_TIMEOUT 等）。
+    """
+    return _map_grpc_status_code(grpc_code, error_message)
+
+
 class GatewayGrpcClient:
     """面向 Go Gateway ``GatewayInternalService`` 的内部 gRPC 客户端（含长连接池）。"""
 
@@ -860,5 +869,6 @@ __all__ = [
     "NodeSigningSecretProvider",
     "default_gateway_client",
     "get_node_signing_secret_provider",
+    "map_grpc_status_code",
     "register_node_signing_secret_provider",
 ]

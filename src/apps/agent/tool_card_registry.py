@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Mapping
 
 
 #: 内容卡：绑工具或动作标识，参与主匹配。
@@ -256,6 +257,22 @@ def clear_registry() -> None:
     _REGISTRY.clear()
 
 
+def restore_registry(snapshot: Mapping[str, ToolCardSpec]) -> None:
+    """把注册表还原到给定快照（仅测试使用）。
+
+    与 `clear_registry` 配对：注册表是进程全局字典，测试里「清空 + 塞桩」
+    之后不还原，会让字母序靠后的测试文件看到被篡改的卡片集合——典型表现是
+    「单独跑全绿、组合跑失败」的顺序依赖。用快照还原把影响限制在单个用例内。
+
+    Parameters
+    ----------
+    snapshot:
+        由 `registered_tool_cards()` 取得的只读视图（或其 dict 副本）。
+    """
+    _REGISTRY.clear()
+    _REGISTRY.update(snapshot)
+
+
 __all__ = [
     "CARD_KIND_CONTENT",
     "CARD_KIND_STATUS",
@@ -265,5 +282,6 @@ __all__ = [
     "register_agent_tool_card",
     "registered_tool_cards",
     "resolve_card_key",
+    "restore_registry",
     "status_cards",
 ]

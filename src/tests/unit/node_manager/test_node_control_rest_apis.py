@@ -10,7 +10,7 @@ from django.test import override_settings
 
 from src.apps.audit.models import Audit
 from src.apps.core.realtime.gateway_client import GatewayRpcError
-from src.apps.node_manager.models import Node_BaseInfo
+from src.apps.node_manager.models import Node, Node_BaseInfo
 from src.tests.base import BaseTestCase
 from src.util.cache_keys import CACHE_KEY_NODE_USAGE
 from src.util.jwtUtils import generate_access_token
@@ -64,6 +64,24 @@ class NodeControlRestApisTests(BaseTestCase):
         self.auth_client(self.regular_token)
         denied = self.client.get(f"/api/nodes/{node.uuid}/overview")
         self.assertEqual(denied.status_code, 403)
+
+    def test_overview_base_info_exposes_node_safe_flags(self):
+        """base_info 必须透传节点握手持久化的功能开关，前端据此隐藏节点侧未启用的功能域。"""
+        node = self._create_online_node("safe-flags-node")
+        Node.objects.filter(uuid=node.uuid).update(
+            safe_flags={"process_list": True, "file_manager": False, "docker_manager": True}
+        )
+        self.auth_client()
+        resp = self.client.get(f"/api/nodes/{node.uuid}/overview")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            resp.json()["data"]["base_info"]["safe_flags"],
+            {"process_list": True, "file_manager": False, "docker_manager": True},
+        )
+        # 未握手过的节点没有开关快照：字段存在且为空对象，前端按未知态 fail-closed。
+        empty = self.create_node("no-handshake-node")
+        resp2 = self.client.get(f"/api/nodes/{empty.uuid}/overview")
+        self.assertEqual(resp2.json()["data"]["base_info"]["safe_flags"], {})
 
     def test_docker_action_endpoint_sync_rpc_success_offline_and_rbac(self):
         node = self._create_online_node("docker-rest-node")
@@ -215,6 +233,53 @@ class NodeControlRestApisTests(BaseTestCase):
         # 普通用户 403
         self.auth_client(self.regular_token)
         self.assertEqual(self.client.get(f"/api/nodes/{node.uuid}/processes").status_code, 403)
+
+    def test_process_list_maps_node_safe_flag_denial_to_403_without_stale_fallback(self):
+        """节点侧 safe flag 关闭（gRPC PERMISSION_DENIED）：数据已不可用，
+        不得回退旧快照缓存，必须返回 403 + NODE_FEATURE_DISABLED 明确语义。"""
+        node = self._create_online_node("proc-denied-node")
+        self.auth_client()
+        snapshot_rows = [{"pid": 1234, "name": "python3"}]
+
+        # 先取到一份真实快照：新鲜窗口内它已被写入缓存。
+        with patch(
+            "src.apps.node_manager.api.process_manager.default_node_rpc.process.get_process_snapshot",
+            return_value=snapshot_rows,
+        ):
+            warm_resp = self.client.get(f"/api/nodes/{node.uuid}/processes")
+        self.assertEqual(warm_resp.status_code, 200)
+
+        denial = GatewayRpcError(
+            "PERMISSION_DENIED",
+            "Operation disabled by safe flag: process_list",
+            node_uuid=str(node.uuid),
+        )
+        with patch(
+            "src.apps.node_manager.api.process_manager.default_node_rpc.process.get_process_snapshot",
+            side_effect=denial,
+        ):
+            # 节点刚关闭开关：强制重拉被拒，必须 403，
+            # 而不是把开关关闭前缓存的快照当实时数据返回。
+            denied = self.client.get(f"/api/nodes/{node.uuid}/processes", {"fresh": "true"})
+        self.assertEqual(denied.status_code, 403)
+        body = denied.json()
+        self.assertEqual(body["status"], 0)
+        self.assertEqual(body["code"], "NODE_FEATURE_DISABLED")
+        self.assertEqual(body["message"]["key"], "api.node.featureDisabledOnNode")
+        self.assertTrue(body["message"]["fallback"])
+
+        # kill 口径一致。
+        with patch(
+            "src.apps.node_manager.api.process_manager.default_node_rpc.process.kill_process",
+            side_effect=denial,
+        ):
+            kill_resp = self.client.post(
+                f"/api/nodes/{node.uuid}/processes/kill",
+                {"pid": 1234, "tree_mode": False},
+                format="json",
+            )
+        self.assertEqual(kill_resp.status_code, 403)
+        self.assertEqual(kill_resp.json()["code"], "NODE_FEATURE_DISABLED")
 
     def test_performance_records_endpoint(self):
         node = self._create_online_node("perf-rest-node")
