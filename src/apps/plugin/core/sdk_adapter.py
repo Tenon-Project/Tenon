@@ -519,6 +519,11 @@ class PluginCapabilityGateway:
     def _build_handlers(self) -> MappingProxyType:
         return MappingProxyType({
             "packages.build_wheelhouse": self._packages_build_wheelhouse,
+            "packages.preheat": self._packages_preheat,
+            "packages.preheat_status": self._packages_preheat_status,
+            "packages.preheat_cancel": self._packages_preheat_cancel,
+            "packages.lock_artifact": self._packages_lock_artifact,
+            "packages.unlock_artifact": self._packages_unlock_artifact,
             "settings.get": self._settings_get,
             "settings.set": self._settings_set,
             "settings.initialize_if_empty": self._settings_initialize_if_empty,
@@ -2607,6 +2612,126 @@ class PluginCapabilityGateway:
             sandbox_permissions=self.permissions,
         )
         return handler.run(**kwargs)
+
+    def _packages_preheat(self, **kwargs):
+        """插件创建预热任务（声明 package.install；身份从插件上下文推导）。"""
+        from src.apps.plugin.base import BasePlugin
+        from src.apps.package_proxy.services import preheats
+        from src.apps.package_proxy.services.preheats import PreheatError
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        requirements_text = kwargs.get("requirements_text")
+        idempotency_key = kwargs.get("idempotency_key")
+        if type(requirements_text) is not str or not requirements_text:
+            raise ValueError("requirements_text 必须是非空字符串")
+        if type(idempotency_key) is not str or not idempotency_key:
+            raise ValueError("idempotency_key 必须是非空字符串")
+        if len(idempotency_key) > 200:
+            idempotency_key = idempotency_key[:200]
+        group_id = kwargs.get("group_id")
+        if group_id is not None and type(group_id) is not str:
+            raise ValueError("group_id 必须是字符串")
+        target = kwargs.get("target")
+        if target is not None and type(target) is not dict:
+            raise ValueError("target 必须是对象")
+        try:
+            job, created = preheats.create_preheat_job(
+                requested_by=f"plugin:{self._plugin.plugin_id}",
+                requirements_text=requirements_text,
+                idempotency_key=f"plugin:{self._plugin.plugin_id}:{idempotency_key}",
+                group_id=group_id or None,
+                plugin_id=self._plugin.plugin_id,
+                project_id=str(kwargs.get("project_id") or ""),
+                target=target or {},
+            )
+        except (ValueError, PreheatError) as exc:
+            raise ValueError(str(exc)) from exc
+        return {
+            "job_id": str(job.id),
+            "status": job.status,
+            "created": created,
+        }
+
+    def _packages_preheat_status(self, job_id, **kwargs):
+        """插件查询预热任务详情（只可见自己发起的任务）。"""
+        from src.apps.package_proxy.models import PreheatItem, PreheatJob
+        from src.apps.plugin.base import BasePlugin
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        if type(job_id) is not str or not job_id:
+            raise ValueError("job_id 必须是非空字符串")
+        job = PreheatJob.objects.filter(pk=job_id, plugin_id=self._plugin.plugin_id).first()
+        if job is None:
+            # 不泄露其他插件任务的存在性：统一按未找到
+            return {"job_id": job_id, "found": False}
+        items = [
+            {
+                "canonical_name": i.canonical_name,
+                "filename": i.filename,
+                "result": i.result,
+            }
+            for i in job.items.all()
+        ]
+        return {
+            "job_id": str(job.id),
+            "found": True,
+            "status": job.status,
+            "attempt_count": job.attempt_count,
+            "items": items,
+        }
+
+    def _packages_preheat_cancel(self, job_id, **kwargs):
+        """插件取消预热任务（只可取消自己发起的）。"""
+        from src.apps.package_proxy.models import PreheatJob
+        from src.apps.package_proxy.services import preheats
+        from src.apps.plugin.base import BasePlugin
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        if type(job_id) is not str or not job_id:
+            raise ValueError("job_id 必须是非空字符串")
+        job = PreheatJob.objects.filter(pk=job_id, plugin_id=self._plugin.plugin_id).first()
+        if job is None:
+            return {"job_id": job_id, "found": False, "accepted": False}
+        accepted = preheats.request_cancel(job)
+        return {"job_id": str(job.id), "found": True, "accepted": accepted}
+
+    def _packages_lock_artifact(self, artifact_id, **kwargs):
+        """插件锁定缓存文件（holder 固定为 plugin:<id>，不可伪造）。"""
+        from src.apps.package_proxy.models import Artifact
+        from src.apps.package_proxy.services import locks as locks_svc
+        from src.apps.plugin.base import BasePlugin
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        if type(artifact_id) is not str or not artifact_id:
+            raise ValueError("artifact_id 必须是非空字符串")
+        artifact = Artifact.objects.filter(pk=artifact_id).first()
+        if artifact is None:
+            raise ValueError("缓存文件不存在")
+        lock = locks_svc.lock_artifact(
+            artifact, holder_kind="plugin", holder_id=self._plugin.plugin_id
+        )
+        return {"lock_id": str(lock.id)}
+
+    def _packages_unlock_artifact(self, artifact_id, **kwargs):
+        """插件解除自己持有的锁（不能解除他人锁）。"""
+        from src.apps.package_proxy.models import Artifact
+        from src.apps.package_proxy.services import locks as locks_svc
+        from src.apps.package_proxy.services.locks import LockError
+        from src.apps.plugin.base import BasePlugin
+
+        BasePlugin._require_permission(self._plugin, "package.install")
+        if type(artifact_id) is not str or not artifact_id:
+            raise ValueError("artifact_id 必须是非空字符串")
+        artifact = Artifact.objects.filter(pk=artifact_id).first()
+        if artifact is None:
+            raise ValueError("缓存文件不存在")
+        try:
+            removed = locks_svc.unlock_artifact(
+                artifact, holder_kind="plugin", holder_id=self._plugin.plugin_id
+            )
+        except LockError as exc:
+            raise ValueError(str(exc)) from exc
+        return {"removed": removed}
 
     def _resource_text(self, filename):
         from src.apps.plugin.core.file_paths import read_resource

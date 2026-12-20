@@ -967,11 +967,34 @@ class _ArtifactsApi:
 
 
 class _PackagesApi:
+    """pip 依赖能力：wheelhouse 构建与中央代理预热（声明 package.install 的插件专用）。"""
+
     def __init__(self, gateway):
         self._gateway = gateway
 
     def build_wheelhouse(self, **kwargs):
+        """构建离线 wheelhouse（既有契约：本地离线目录模式保留）。"""
         return self._gateway.call("packages.build_wheelhouse", **kwargs)
+
+    def preheat(self, **kwargs):
+        """创建预热任务（异步返回 job_id；幂等键由调用方提供）。"""
+        return self._gateway.call("packages.preheat", **kwargs)
+
+    def preheat_status(self, job_id: str, **kwargs):
+        """查询预热任务详情与逐文件进度。"""
+        return self._gateway.call("packages.preheat_status", job_id, **kwargs)
+
+    def preheat_cancel(self, job_id: str, **kwargs):
+        """请求取消预热任务（幂等；终态拒绝）。"""
+        return self._gateway.call("packages.preheat_cancel", job_id, **kwargs)
+
+    def lock_artifact(self, artifact_id: str, **kwargs):
+        """锁定缓存文件（锁定期间免于自动清理）。"""
+        return self._gateway.call("packages.lock_artifact", artifact_id, **kwargs)
+
+    def unlock_artifact(self, artifact_id: str, **kwargs):
+        """解除自己持有的锁。"""
+        return self._gateway.call("packages.unlock_artifact", artifact_id, **kwargs)
 
 
 class _SecretsApi:

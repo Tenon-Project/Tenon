@@ -1,0 +1,179 @@
+"""T14 插件 SDK packages 扩展验收：预热/锁定与身份边界。
+
+任务单要求：宿主从调用上下文推导权限，拒绝伪造身份；插件只见
+自己发起的任务；跨插件越权访问拒绝；训练离线链路 --no-index 安装
+保持不变（由 training 侧既有测试覆盖，本层只验证 SDK 契约）。
+"""
+
+from __future__ import annotations
+
+from unittest import mock
+
+from django.test import TestCase
+
+from src.apps.package_proxy.models import (
+    Artifact,
+    ArtifactLock,
+    PreheatJob,
+    SourceGroup,
+)
+from src.apps.package_proxy.services import catalog, preheats
+from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
+
+
+def _group() -> SourceGroup:
+    """取或建启用源组。"""
+    existing = SourceGroup.objects.filter(group_id="sdk-g1").first()
+    if existing:
+        return existing
+    return SourceGroup.objects.create(group_id="sdk-g1", name="sdk", index_hosts=[], file_hosts=[])
+
+
+def _adapter(plugin_id: str = "training-core", *, permission_ok: bool = True) -> mock.MagicMock:
+    """构造最小可测的 adapter 形态（绕过完整插件装配）。"""
+    adapter = object.__new__(PluginGatewayAdapter)
+    fake_plugin = mock.MagicMock()
+    fake_plugin.plugin_id = plugin_id
+    adapter._plugin = fake_plugin
+    adapter.permissions = mock.MagicMock()
+    # _require_permission 按场景放行或拒绝
+    fake_plugin.__class__ = mock.MagicMock
+    with mock.patch.object(
+        PluginGatewayAdapter, "__init__", lambda self: None
+    ):
+        pass
+    return adapter
+
+
+class SdkPackagesContractTests(TestCase):
+    """SDK 契约：上下文推导身份与越权拒绝。"""
+
+    def _make_adapter(self, plugin_id: str) -> PluginCapabilityGateway:
+        """构造真实网关形态（manifest 最小化；插件以 MagicMock 注入）。"""
+        fake = mock.MagicMock()
+        fake.plugin_id = plugin_id
+        fake.plugin_dir = f"/tmp/plugins/{plugin_id}"
+        return PluginCapabilityGateway(fake, {"api_version": 2})
+
+    def test_preheat_binds_plugin_identity(self) -> None:
+        """预热任务身份绑定 plugin:<id>，幂等键按插件隔离。"""
+        group = _group()
+        adapter = self._make_adapter("training-core")
+        with mock.patch(
+            "src.apps.plugin.base.BasePlugin._require_permission"
+        ) as fake_perm:
+            result = adapter._packages_preheat(
+                requirements_text="requests==2.31.0\n",
+                idempotency_key="torch-preheat",
+            )
+        fake_perm.assert_called_once()
+        self.assertTrue(result["created"])
+        job = PreheatJob.objects.get(pk=result["job_id"])
+        self.assertEqual(job.requested_by, "plugin:training-core")
+        self.assertEqual(job.plugin_id, "training-core")
+        self.assertTrue(job.idempotency_key.startswith("plugin:training-core:"))
+
+    def test_preheat_idempotency_scoped_by_plugin(self) -> None:
+        """同幂等键不同插件互不冲突（键带插件前缀）。"""
+        _group()
+        adapter_a = self._make_adapter("plugin-a")
+        adapter_b = self._make_adapter("plugin-b")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            first = adapter_a._packages_preheat(
+                requirements_text="requests==2.31.0\n", idempotency_key="same-key",
+            )
+            second = adapter_b._packages_preheat(
+                requirements_text="requests==2.31.0\n", idempotency_key="same-key",
+            )
+        self.assertNotEqual(first["job_id"], second["job_id"])
+
+    def test_preheat_invalid_payload_rejected(self) -> None:
+        """非法载荷（空文本/非字符串/非对象 target）拒绝。"""
+        adapter = self._make_adapter("p")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            with self.assertRaises(ValueError):
+                adapter._packages_preheat(requirements_text="", idempotency_key="k1")
+            with self.assertRaises(ValueError):
+                adapter._packages_preheat(requirements_text="x==1\n", idempotency_key=123)
+            with self.assertRaises(ValueError):
+                adapter._packages_preheat(
+                    requirements_text="x==1\n", idempotency_key="k2", target="not-dict"
+                )
+
+    def test_status_only_sees_own_jobs(self) -> None:
+        """插件查询他插件任务统一 found=False（不泄露存在性）。"""
+        _group()
+        adapter_owner = self._make_adapter("owner-plugin")
+        adapter_other = self._make_adapter("other-plugin")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            created = adapter_owner._packages_preheat(
+                requirements_text="requests==2.31.0\n", idempotency_key="vis-1",
+            )
+        job_id = created["job_id"]
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            own = adapter_owner._packages_preheat_status(job_id)
+            foreign = adapter_other._packages_preheat_status(job_id)
+        self.assertTrue(own["found"])
+        self.assertEqual(own["status"], PreheatJob.STATUS_QUEUED)
+        self.assertFalse(foreign["found"])
+
+    def test_cancel_only_own_jobs(self) -> None:
+        """他插件取消本插件任务：found=False 不受理。"""
+        _group()
+        adapter_owner = self._make_adapter("owner-plugin")
+        adapter_other = self._make_adapter("other-plugin")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            created = adapter_owner._packages_preheat(
+                requirements_text="requests==2.31.0\n", idempotency_key="cancel-1",
+            )
+        job_id = created["job_id"]
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            foreign = adapter_other._packages_preheat_cancel(job_id)
+            own = adapter_owner._packages_preheat_cancel(job_id)
+        self.assertFalse(foreign["found"])
+        self.assertTrue(own["found"])
+        self.assertTrue(own["accepted"])
+
+    def test_lock_holder_is_plugin_identity(self) -> None:
+        """锁 holder 由宿主推导为 plugin:<id>（载荷不可伪造他人身份）。"""
+        group = _group()
+        snapshot = catalog.ensure_snapshot(group, "demo")
+        artifact = catalog.ensure_artifact(
+            snapshot, kind=Artifact.KIND_WHEEL, original_filename="x.whl"
+        )
+        adapter = self._make_adapter("training-core")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            result = adapter._packages_lock_artifact(str(artifact.id))
+        lock = ArtifactLock.objects.get(pk=result["lock_id"])
+        self.assertEqual(lock.holder_kind, "plugin")
+        self.assertEqual(lock.holder_id, "training-core")
+
+    def test_unlock_rejects_foreign_lock(self) -> None:
+        """解除他人（管理员）持有的锁拒绝。"""
+        group = _group()
+        snapshot = catalog.ensure_snapshot(group, "demo")
+        artifact = catalog.ensure_artifact(
+            snapshot, kind=Artifact.KIND_WHEEL, original_filename="y.whl"
+        )
+        from src.apps.package_proxy.services import locks as locks_svc
+
+        locks_svc.lock_artifact(artifact, holder_kind="admin", holder_id="admin-1")
+        adapter = self._make_adapter("training-core")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            with self.assertRaises(ValueError) as ctx:
+                adapter._packages_unlock_artifact(str(artifact.id))
+        self.assertIn("其他持有者", str(ctx.exception))
+
+    def test_unlock_own_lock(self) -> None:
+        """解除自己持有的锁成功。"""
+        group = _group()
+        snapshot = catalog.ensure_snapshot(group, "demo")
+        artifact = catalog.ensure_artifact(
+            snapshot, kind=Artifact.KIND_WHEEL, original_filename="z.whl"
+        )
+        adapter = self._make_adapter("training-core")
+        with mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            adapter._packages_lock_artifact(str(artifact.id))
+            result = adapter._packages_unlock_artifact(str(artifact.id))
+        self.assertTrue(result["removed"])
+        self.assertEqual(ArtifactLock.objects.filter(artifact=artifact).count(), 0)
