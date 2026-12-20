@@ -835,6 +835,18 @@ PLUGIN_DEVTOOLS_MATRIX = [
         ],
     },
     {
+        "id": "node_control.live_usage_frame_boundary",
+        "area": "node_control",
+        "surface": "网关推送的实时用量快照帧（ws/node/live）的前端应用边界",
+        "required_permissions": ["node.view"],
+        "must_cover": [
+            "实时帧至少携带一个已知用量数据字段（timestamp 不算）才写入状态页，其余事件载荷/数组/字符串/空值/仅含 timestamp 的帧一律拒绝",
+            "已知形状的帧按原样进入状态页，加速器与 CPU/内存圆环跟随 5 秒遥测刷新",
+            "返回空快照的 REST 补读不得回退实时帧的读数；带回时间戳早于当前实时值的延迟快照不得回退，较新快照照常应用",
+            "加速器未上报读数时展示占位符而不是 0%，避免把未采集显示成空载；圆环同时带「无读数」标签，避免屏幕阅读器把空数据读成 0% 空载",
+        ],
+    },
+    {
         "id": "node_network_diagnostics.panel_clock",
         "area": "node_network_diagnostics",
         "surface": "Panel-to-node clock comparison diagnostic",

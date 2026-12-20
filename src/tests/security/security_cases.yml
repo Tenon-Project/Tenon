@@ -374,6 +374,16 @@ mappings:
     matrix_refs:
       - node_control.gateway_grpc_rest_control_plane
 
+  # 网关实时用量帧的前端应用边界：形状校验拒绝无关载荷，空补读不回退实时读数
+  - test_id: web_develop/tests/security/node-live-usage-frame.test.ts
+    surfaces: [websocket, validation]
+    entrypoints:
+      - web_develop/src/modules/nodes/node-control/composables/useNodeControl.ts
+      - web_develop/src/components/nodeControl/nodeStatus.vue
+    attack_types: [validation, cross_channel_leakage]
+    matrix_refs:
+      - node_control.live_usage_frame_boundary
+
   - test_id: tests.security.test_terminal_consumer_isolation_security.TerminalConsumerIsolationSecurityTests.test_unknown_cross_consumer_event_fails_closed
     surfaces: [websocket, node]
     entrypoints:
