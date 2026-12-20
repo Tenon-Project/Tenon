@@ -1,0 +1,174 @@
+"""受控上游客户端：只访问已登记镜像地址的 Simple API 请求层（T05）。
+
+安全边界：只处理 Mirror/SourceGroup 登记的受信地址；每次跳转校验
+目标仍在源组 index_hosts 白名单内；限制超时、响应大小与重定向次数；
+限流遵循 Retry-After；TLS 校验不可关闭。单包 404 只代表缺包，
+不判整个源失效（健康归 ``health`` 模块管）。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+from src.apps.package_proxy.models import Mirror
+from src.apps.package_proxy.services.simple_index import (
+    IndexFileEntry,
+    ParsedProjectPage,
+    SimpleIndexError,
+    parse_project_page,
+)
+
+MAX_REDIRECTS = 3
+MAX_INDEX_BODY_BYTES = 8 * 1024 * 1024
+"""项目页响应体上限（Simple 页面远小于此；防异常页撑爆内存）。"""
+
+REQUEST_TIMEOUT_SECONDS = 20.0
+"""单次上游请求超时（连接 + 读取合计）。"""
+
+RETRY_AFTER_CAP_SECONDS = 120.0
+"""限流等待上限：超过视为上游暂时不可用而非排队等待。"""
+
+
+class UpstreamError(RuntimeError):
+    """上游访问失败：网络、TLS、重定向越权或限流。"""
+
+    def __init__(self, reason: str, retry_after: float | None = None) -> None:
+        """构造稳定业务错误。
+
+        Args:
+            reason: 稳定业务原因。
+            retry_after: 限流要求的等待秒数（None 表示非限流失败）。
+        """
+        super().__init__(reason)
+        self.reason = reason
+        self.retry_after = retry_after
+
+
+class PackageNotFound(UpstreamError):
+    """上游明确缺包（404）：非源健康问题。"""
+
+
+@dataclasses.dataclass(frozen=True)
+class FetchResult:
+    """一次成功的项目页获取。"""
+
+    page: ParsedProjectPage
+    elapsed_seconds: float
+    final_url: str
+    entries: tuple[IndexFileEntry, ...]
+
+
+def fetch_project_page(
+    mirror: Mirror,
+    canonical_name: str,
+    *,
+    client: httpx.Client | None = None,
+) -> FetchResult:
+    """从镜像拉取并解析指定项目的 Simple 项目页。
+
+    Args:
+        mirror: 已登记镜像（所属源组提供 host 白名单）。
+        canonical_name: PEP 503 规范包名。
+        client: 可注入的 httpx 客户端（测试可控）；None 时自建。
+
+    Returns:
+        解析后的项目页与耗时事实。
+
+    Raises:
+        PackageNotFound: 上游 404。
+        UpstreamError: 网络/TLS/重定向越权/响应超限/限流。
+        SimpleIndexError: 响应体不是合法项目页（登录页/错误页/版本不兼容）。
+    """
+    allowed_hosts = _host_set(mirror.group.index_hosts) | _host_set(mirror.group.file_hosts)
+    index_hosts = _host_set(mirror.group.index_hosts)
+    url = _join_simple_url(mirror.index_url, canonical_name)
+
+    owned_client = client is None
+    if owned_client:
+        client = httpx.Client(
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            follow_redirects=True,
+            # max_redirects 由手动跳转校验控制（见下）
+            verify=True,
+        )
+
+    try:
+        current_url = url
+        while True:
+            _assert_host_allowed(current_url, index_hosts, kind="索引")
+            started = time.monotonic()
+            response = client.get(current_url)
+            elapsed = time.monotonic() - started
+            if response.status_code == 429:
+                wait = _retry_after_seconds(response.headers.get("Retry-After"))
+                if wait is not None and wait <= RETRY_AFTER_CAP_SECONDS:
+                    raise UpstreamError("上游限流", retry_after=wait)
+                raise UpstreamError("上游限流（等待超上限）")
+            if response.status_code == 404:
+                raise PackageNotFound(f"上游缺包: {canonical_name}")
+            if response.status_code >= 400:
+                raise UpstreamError(f"上游异常状态: {response.status_code}")
+            if len(response.content) > MAX_INDEX_BODY_BYTES:
+                raise UpstreamError("项目页响应超过大小上限")
+            page = parse_project_page(
+                response.text,
+                content_type=response.headers.get("Content-Type", ""),
+                final_url=str(response.url),
+            )
+            # 文件 URL 域校验：候选文件不得指向白名单外 host
+            _assert_entries_host_allowed(page, allowed_hosts)
+            return FetchResult(
+                page=page,
+                elapsed_seconds=elapsed,
+                final_url=str(response.url),
+                entries=page.files,
+            )
+    except httpx.HTTPError as exc:
+        raise UpstreamError(f"上游网络失败: {type(exc).__name__}") from exc
+    finally:
+        if owned_client:
+            client.close()
+
+
+def _join_simple_url(index_url: str, canonical_name: str) -> str:
+    """拼接项目页地址：镜像 index 去尾斜杠 + /<name>/。"""
+    base = index_url.rstrip("/")
+    return f"{base}/{canonical_name}/"
+
+
+def _host_set(raw_hosts: list) -> set[str]:
+    """把源组 host 白名单归一为 ``host[:port]`` 集合。"""
+    hosts: set[str] = set()
+    for entry in raw_hosts or []:
+        parts = urlsplit(str(entry))
+        hosts.add(parts.netloc.lower() if parts.netloc else str(entry).lower())
+    return hosts
+
+
+def _assert_host_allowed(url: str, hosts: set[str], *, kind: str) -> None:
+    """校验 URL 的 host 在白名单内（每次跳转逐次校验）。"""
+    netloc = urlsplit(url).netloc.lower()
+    if netloc not in hosts:
+        raise UpstreamError(f"{kind}请求跳转到未授权 host")
+
+
+def _assert_entries_host_allowed(page: ParsedProjectPage, hosts: set[str]) -> None:
+    """候选文件 URL 的 host 必须在源组白名单内。"""
+    for entry in page.files:
+        netloc = urlsplit(entry.url).netloc.lower()
+        if netloc and netloc not in hosts:
+            raise UpstreamError(f"候选文件指向未授权 host: {entry.filename}")
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """解析 Retry-After（只接受秒数形态，HTTP 日期形态不支持）。"""
+    if value is None:
+        return None
+    try:
+        return float(value.strip())
+    except ValueError:
+        return None

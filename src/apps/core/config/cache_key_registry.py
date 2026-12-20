@@ -500,6 +500,24 @@ CACHE_KEY_SPECS = [
         "critical",
         "client_reissue_ticket",
     ),
+    # pip 中央代理任务会话租约视图：丢失时以 PipSession 数据库事实重建，
+    # 活跃任务不受影响；撤销时同步删除防止已撤销会话在租约窗口内残留。
+    (
+        "pip_session:lease:",
+        "package_proxy",
+        300,
+        "acceptable",
+        "rebuild_from_db_session",
+    ),
+    # pip 下载尝试租约：活跃下载的快速接管判定；丢失时按 DownloadAttempt
+    # 的 claimed_at + 900s 窗口兜底，不会永久卡死 fetching。
+    (
+        "pip_attempt:lease:",
+        "package_proxy",
+        900,
+        "acceptable",
+        "reclaim_by_attempt_window",
+    ),
     (
         CACHE_PREFIX_WS_SIGNING_KEY,
         "node_manager.ws_security",

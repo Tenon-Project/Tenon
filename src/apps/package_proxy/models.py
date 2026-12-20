@@ -10,14 +10,13 @@ from __future__ import annotations
 import uuid
 
 from django.db import models
-from django.utils import timezone
 
 
 class SourceGroup(models.Model):
     """获授权的 pip 源组：一组同信任域的镜像与下载地址集合。
 
     匹配解析顺序为「授权显式选择 > 清单登记映射 > 目标与包名规则 > 默认组」；
-    每个作用域同时至多一个默认组，由数据库唯一约束保护。
+    全局至多一个默认组（条件唯一约束保护），冲突时拒绝不降级。
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -28,7 +27,7 @@ class SourceGroup(models.Model):
     is_default = models.BooleanField(
         "默认组",
         default=False,
-        help_text="同作用域同时至多一个默认组；默认组不可被规则显式降级",
+        help_text="全局至多一个默认组；默认组不可被规则显式降级",
     )
     # 授权域：索引域与文件域必须显式声明，网关按此校验跳转目标
     index_hosts = models.JSONField(
@@ -66,7 +65,11 @@ class SourceGroup(models.Model):
         return f"{self.group_id}（{self.name}）"
 
     def bump_policy_revision(self) -> None:
-        """配置写入时递增版本号（调用方负责在同一事务内保存）。"""
+        """配置写入时递增版本号（调用方在同一事务内保存）。
+
+        保存后本对象内存中的 ``policy_revision`` 仍是未求值的 ``F`` 表达式；
+        需要读取或序列化前必须 ``refresh_from_db()``。
+        """
         self.policy_revision = models.F("policy_revision") + 1
 
 
@@ -174,9 +177,12 @@ class SourceRule(models.Model):
         verbose_name = "pip 源匹配规则"
         verbose_name_plural = verbose_name
         constraints = [
-            # 同组内同类型同模式只登记一条
+            # 同组同类型同包名模式只登记一条；MATCH_TARGET 规则
+            # package_pattern 恒为空，不参与唯一键——同组允许
+            # 按不同目标环境（平台/架构/版本）登记多条目标规则
             models.UniqueConstraint(
                 fields=["group", "rule_kind", "package_pattern"],
+                condition=models.Q(~models.Q(rule_kind="target_rule")),
                 name="uniq_source_rule_group_kind_pattern",
             ),
         ]
@@ -273,11 +279,372 @@ class CachePolicy(models.Model):
         return obj
 
 
-def touch_all_group_revisions() -> int:
-    """触碰全部源组配置版本（健康探测等只读路径不调用）。
+class PipSession(models.Model):
+    """pip 任务会话：短期授权的持久事实（T04）。
 
-    供后续任务（T07/T11）的批量配置变更复用；返回触碰组数。
+    Redis 只存有期限租约视图（``pip_session:lease:<digest>``）；本表是
+    授权事实的持久层——绑定对象、操作范围、撤销态与总寿命上限。
+    令牌本体不落库，只存 SHA-256 摘要；日志与审计排除凭证。
     """
-    now = timezone.now()
-    count = SourceGroup.objects.filter(enabled=True).update(updated_at=now)
-    return count
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actor_id = models.CharField("发起者", max_length=64, db_index=True)
+    task_id = models.CharField("任务标识", max_length=128, db_index=True)
+    group = models.ForeignKey(
+        SourceGroup,
+        on_delete=models.PROTECT,
+        related_name="pip_sessions",
+        verbose_name="绑定源组",
+    )
+    project_id = models.CharField("项目", max_length=64, blank=True, default="", db_index=True)
+    node_id = models.CharField("节点", max_length=64, blank=True, default="", db_index=True)
+    plugin_id = models.CharField("插件", max_length=64, blank=True, default="", db_index=True)
+    operations = models.JSONField(
+        "允许操作",
+        default=list,
+        help_text="index / files 等操作名集合；续租不扩权",
+    )
+    token_digest = models.CharField("令牌摘要", max_length=64, unique=True, db_index=True)
+    expires_at = models.DateTimeField("总寿命上限", db_index=True)
+    revoked_at = models.DateTimeField("撤销时间", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        verbose_name = "pip 任务会话"
+        verbose_name_plural = verbose_name
+        constraints = [
+            # 同任务同绑定对象的会话可多条（重试/新尝试），但令牌摘要全局唯一
+            models.UniqueConstraint(fields=["token_digest"], name="uniq_pip_session_token_digest"),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示（不含令牌）。"""
+        return f"pip-session:{self.task_id}({self.actor_id})"
+
+
+class ProjectSnapshot(models.Model):
+    """项目索引快照：一次上游项目页解析的结论（T07）。
+
+    记录源组、规范包名、响应版本、ETag、刷新时间与候选引用；
+    索引、元数据、压缩包分开记录在 Artifact，本表只承载项目级事实。
+    错误页不入库（解析失败在写入前拒绝）。
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    group = models.ForeignKey(
+        SourceGroup,
+        on_delete=models.CASCADE,
+        related_name="project_snapshots",
+        verbose_name="源组",
+    )
+    canonical_name = models.CharField("规范包名", max_length=200, db_index=True)
+    upstream_version = models.CharField("上游响应版本", max_length=16, default="1.0")
+    etag = models.CharField("ETag", max_length=200, blank=True, default="")
+    refreshed_at = models.DateTimeField("刷新时间", auto_now=True)
+    policy_revision = models.PositiveIntegerField(
+        "解析时配置版本",
+        default=1,
+        help_text="索引缓存按授权域与策略版本隔离的依据",
+    )
+
+    class Meta:
+        verbose_name = "pip 项目快照"
+        verbose_name_plural = verbose_name
+        constraints = [
+            models.UniqueConstraint(
+                fields=["group", "canonical_name"], name="uniq_pip_snapshot_group_name",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示。"""
+        return f"{self.group.group_id}:{self.canonical_name}"
+
+
+class Artifact(models.Model):
+    """缓存文件事实：来源、身份、对象键、校验状态与生命周期（T07）。
+
+    文件身份为（授权域、源组、规范项目名、原始文件名、可信摘要），
+    不得用文件名作唯一键。状态机：
+    ``missing → fetching → ready``；损坏转 ``invalid``；清理先标
+    ``deleting``。无可信摘要时按受控来源与版本临时去重，完成后计算
+    SHA-256 回填并转正式。
+    """
+
+    STATUS_MISSING = "missing"
+    STATUS_FETCHING = "fetching"
+    STATUS_READY = "ready"
+    STATUS_INVALID = "invalid"
+    STATUS_DELETING = "deleting"
+    STATUS_CHOICES = (
+        (STATUS_MISSING, "待下载"),
+        (STATUS_FETCHING, "下载中"),
+        (STATUS_READY, "已就绪"),
+        (STATUS_INVALID, "损坏"),
+        (STATUS_DELETING, "清理中"),
+    )
+
+    KIND_WHEEL = "wheel"
+    KIND_SDIST = "sdist"
+    KIND_METADATA = "metadata"
+    KIND_CHOICES = ((KIND_WHEEL, "wheel"), (KIND_SDIST, "sdist"), (KIND_METADATA, "元数据"))
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    group = models.ForeignKey(
+        SourceGroup,
+        on_delete=models.PROTECT,
+        related_name="artifacts",
+        verbose_name="授权域源组",
+    )
+    snapshot = models.ForeignKey(
+        ProjectSnapshot,
+        on_delete=models.CASCADE,
+        related_name="artifacts",
+        verbose_name="项目快照",
+    )
+    kind = models.CharField("文件类别", max_length=16, choices=KIND_CHOICES)
+    original_filename = models.CharField("原始文件名", max_length=400)
+    source_url = models.URLField("来源地址", max_length=1000, blank=True, default="")
+    sha256 = models.CharField("SHA-256", max_length=64, blank=True, default="", db_index=True)
+    size_bytes = models.PositiveBigIntegerField("大小（字节）", default=0)
+    object_key = models.CharField("对象键", max_length=500, blank=True, default="")
+    status = models.CharField("状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_MISSING, db_index=True)
+    # 下载代次：申领下载权时递增；条件更新发布当前代次，旧持有者不能覆盖新结果
+    download_generation = models.PositiveIntegerField("下载代次", default=0)
+    last_accessed_at = models.DateTimeField("最近访问时间", null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        verbose_name = "pip 缓存文件"
+        verbose_name_plural = verbose_name
+        constraints = [
+            # 文件身份唯一键：授权域 + 快照 + 文件名（摘要可能为空，
+            # 无可信摘要时按此键临时去重，完成后回填 sha256）
+            models.UniqueConstraint(
+                fields=["snapshot", "original_filename"],
+                name="uniq_pip_artifact_snapshot_filename",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示。"""
+        return f"{self.snapshot.canonical_name}/{self.original_filename}[{self.status}]"
+
+
+class DownloadAttempt(models.Model):
+    """一次下载尝试事实：谁申领、哪一代、结果如何（T07）。
+
+    数据库短事务申领下载代次（乐观并发）；并发失败者复用已完成对象，
+    租约丢失后靠代次条件更新防止重复发布。
+    """
+
+    RESULT_PENDING = "pending"
+    RESULT_SUCCEEDED = "succeeded"
+    RESULT_FAILED = "failed"
+    RESULT_CHOICES = ((RESULT_PENDING, "进行中"), (RESULT_SUCCEEDED, "成功"), (RESULT_FAILED, "失败"))
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    artifact = models.ForeignKey(
+        Artifact,
+        on_delete=models.CASCADE,
+        related_name="attempts",
+        verbose_name="目标文件",
+    )
+    generation = models.PositiveIntegerField("申领代次")
+    holder = models.CharField("持有者标识", max_length=128, blank=True, default="")
+    result = models.CharField("结果", max_length=16, choices=RESULT_CHOICES, default=RESULT_PENDING)
+    failure_reason = models.CharField("失败原因", max_length=300, blank=True, default="")
+    claimed_at = models.DateTimeField("申领时间", auto_now_add=True)
+    finished_at = models.DateTimeField("结束时间", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "pip 下载尝试"
+        verbose_name_plural = verbose_name
+        constraints = [
+            # 同文件同代次只允许一条尝试记录（申领互斥的持久保障）
+            models.UniqueConstraint(
+                fields=["artifact", "generation"], name="uniq_pip_attempt_artifact_generation",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示。"""
+        return f"attempt:{self.artifact_id}:{self.generation}"
+
+
+class ArtifactLock(models.Model):
+    """文件锁定：锁定期间免于自动清理（T07）。
+
+    锁按主体与资源唯一；解除自己的锁不影响其他持有者。锁定展开的
+    完整依赖集合由 T11 的清理任务负责复核。
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    artifact = models.ForeignKey(
+        Artifact,
+        on_delete=models.CASCADE,
+        related_name="locks",
+        verbose_name="目标文件",
+    )
+    holder_kind = models.CharField("持有者类型", max_length=16, choices=(("admin", "管理员"), ("plugin", "插件"), ("preheat", "预热任务")))
+    holder_id = models.CharField("持有者标识", max_length=128)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "pip 文件锁"
+        verbose_name_plural = verbose_name
+        constraints = [
+            models.UniqueConstraint(
+                fields=["artifact", "holder_kind", "holder_id"],
+                name="uniq_pip_lock_artifact_holder",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示。"""
+        return f"lock:{self.artifact_id}:{self.holder_kind}:{self.holder_id}"
+
+
+class PreheatJob(models.Model):
+    """预热任务：管理员/获授权插件为目标环境备齐安装文件（T09）。
+
+    状态机：``queued → resolving → downloading → succeeded``；
+    活动态可转 ``cancel_requested → cancelled`` / ``failed`` / ``partial``。
+    partial 仅在有成功文件和失败项时使用；重试新建关联尝试，复用成功
+    对象；终态不复活。同作用域同幂等键同载荷返回既有结果，不同载荷
+    报冲突。
+    """
+
+    STATUS_QUEUED = "queued"
+    STATUS_RESOLVING = "resolving"
+    STATUS_DOWNLOADING = "downloading"
+    STATUS_SUCCEEDED = "succeeded"
+    STATUS_FAILED = "failed"
+    STATUS_CANCEL_REQUESTED = "cancel_requested"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_PARTIAL = "partial"
+    STATUS_CHOICES = (
+        (STATUS_QUEUED, "排队中"),
+        (STATUS_RESOLVING, "解析中"),
+        (STATUS_DOWNLOADING, "下载中"),
+        (STATUS_SUCCEEDED, "完成"),
+        (STATUS_FAILED, "失败"),
+        (STATUS_CANCEL_REQUESTED, "取消请求中"),
+        (STATUS_CANCELLED, "已取消"),
+        (STATUS_PARTIAL, "部分完成"),
+    )
+    ACTIVE_STATUSES = (STATUS_QUEUED, STATUS_RESOLVING, STATUS_DOWNLOADING, STATUS_CANCEL_REQUESTED)
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    requested_by = models.CharField("申请人", max_length=64)
+    plugin_id = models.CharField("插件", max_length=64, blank=True, default="")
+    project_id = models.CharField("项目", max_length=64, blank=True, default="")
+    group = models.ForeignKey(
+        SourceGroup,
+        on_delete=models.PROTECT,
+        related_name="preheat_jobs",
+        verbose_name="目标源组",
+        null=True,
+        blank=True,
+    )
+    target = models.JSONField(
+        "目标环境",
+        default=dict,
+        help_text="Target 契约字段（platform/architecture/python_version 等）",
+    )
+    requirements_digest = models.CharField("请求摘要", max_length=64, db_index=True)
+    requirements_text = models.TextField("依赖清单原文", blank=True, default="")
+    idempotency_key = models.CharField("幂等键", max_length=200, db_index=True)
+    status = models.CharField("状态", max_length=20, choices=STATUS_CHOICES, default=STATUS_QUEUED, db_index=True)
+    failure_reason = models.CharField("失败原因", max_length=300, blank=True, default="")
+    # 尝试代次：重试新建关联尝试；只传任务 ID 与尝试代次给 worker
+    attempt_count = models.PositiveIntegerField("尝试代次", default=0)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+    finished_at = models.DateTimeField("结束时间", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "pip 预热任务"
+        verbose_name_plural = verbose_name
+        constraints = [
+            # 同作用域同幂等键唯一；同键不同载荷由服务层比对摘要报冲突
+            models.UniqueConstraint(
+                fields=["idempotency_key"],
+                condition=models.Q(plugin_id="", project_id=""),
+                name="uniq_preheat_job_admin_scope",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示。"""
+        return f"preheat:{self.id}({self.status})"
+
+    @property
+    def is_active(self) -> bool:
+        """是否仍处活动态（可取消/可推进）。"""
+        return self.status in PreheatJob.ACTIVE_STATUSES
+
+    @property
+    def is_terminal(self) -> bool:
+        """是否已终态（不可推进、不可复活）。"""
+        return self.status in (
+            PreheatJob.STATUS_SUCCEEDED,
+            PreheatJob.STATUS_FAILED,
+            PreheatJob.STATUS_CANCELLED,
+            PreheatJob.STATUS_PARTIAL,
+        )
+
+
+class PreheatItem(models.Model):
+    """预热任务的逐文件条目：解析结果与下载结论（T09）。
+
+    重试只补缺失文件：成功条目跨尝试保留复用。
+    """
+
+    RESULT_PENDING = "pending"
+    RESULT_SUCCEEDED = "succeeded"
+    RESULT_FAILED = "failed"
+    RESULT_SKIPPED = "skipped"
+    RESULT_CHOICES = (
+        (RESULT_PENDING, "待处理"),
+        (RESULT_SUCCEEDED, "成功"),
+        (RESULT_FAILED, "失败"),
+        (RESULT_SKIPPED, "跳过（已缓存）"),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    job = models.ForeignKey(
+        PreheatJob,
+        on_delete=models.CASCADE,
+        related_name="items",
+        verbose_name="所属任务",
+    )
+    canonical_name = models.CharField("规范包名", max_length=200)
+    filename = models.CharField("文件名", max_length=400, blank=True, default="")
+    artifact = models.ForeignKey(
+        Artifact,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="preheat_items",
+        verbose_name="缓存文件",
+    )
+    result = models.CharField("结果", max_length=16, choices=RESULT_CHOICES, default=RESULT_PENDING, db_index=True)
+    failure_reason = models.CharField("失败原因", max_length=300, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        verbose_name = "pip 预热条目"
+        verbose_name_plural = verbose_name
+        constraints = [
+            models.UniqueConstraint(
+                fields=["job", "canonical_name", "filename"],
+                name="uniq_preheat_item_job_file",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """管理后台展示。"""
+        return f"{self.job_id}:{self.canonical_name}/{self.filename}"
