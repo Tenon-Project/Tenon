@@ -101,8 +101,12 @@ class TestInstallScriptPipIndex:
         assert "Unsupported argument" in result.stderr
 
     def test_pip_and_download_commands_wired_to_retry_helpers(self) -> None:
-        """pip 自升级/在线装依赖显式走解析后的索引源；下载与 pip 全部经重试助手；离线 wheelhouse 不引入网络索引。"""
+        """pip 自升级仅在线模式执行（离线 wheelhouse 不联网升级）；下载与 pip 全部经重试助手。"""
         text = INSTALL_SH.read_text(encoding="utf-8")
+        # 纯离线 wheelhouse 安装不产生联网升级（T15 修复：升级曾先于 wheelhouse 判断）
+        assert 'if [[ -z "$WHEELHOUSE_URL" ]]' in text
+        assert '跳过 pip 联网自升级' in text
+        # 在线模式升级与在线装依赖显式走解析后的索引源
         assert 'pip_install_with_retry --upgrade pip --index-url "$PIP_INDEX_URL"' in text
         assert 'pip_install_with_retry --index-url "$PIP_INDEX_URL" -r "$req_file"' in text
         assert "--no-index --find-links" in text

@@ -10,6 +10,31 @@ from src.apps.node_manager.services.node_installer.panel_trust import download_c
 from src.apps.node_manager.services.node_installer.ssh_executor import SshSession
 
 
+def _resolve_managed_pip_index() -> str:
+    """解析节点安装的受控 pip 索引入口（T15）。
+
+    优先级：部署层 ``TENON_PIP_PROXY_INDEX_URL``（中央代理网关基址，
+    T17 接线）> 中央代理默认源组健康镜像 > 空（不透传，安装脚本内置
+    国内镜像兜底）。不再直接透传面板进程的 ``PIP_INDEX_URL``。
+    """
+    managed = os.getenv("TENON_PIP_PROXY_INDEX_URL", "").strip()
+    if managed:
+        return managed
+    try:
+        from src.apps.package_proxy.models import SourceGroup
+        from src.apps.package_proxy.services.health import select_mirror
+
+        group = SourceGroup.objects.filter(is_default=True, enabled=True).first()
+        if group is not None:
+            mirror = select_mirror(group)
+            if mirror is not None:
+                return mirror.index_url
+    except Exception:
+        # package_proxy 不可用（极端降级）时按未配置处理，脚本默认兜底
+        pass
+    return ""
+
+
 def _remote_quote(value: str) -> str:
     return shlex.quote(str(value or ""))
 
@@ -143,9 +168,10 @@ async def install(
         install_cmd_parts.extend(["--wheelhouse-url", plan.artifacts.wheelhouse.url, "--wheelhouse-sha256", plan.artifacts.wheelhouse.sha256])
     if plan.artifacts.service_template:
         install_cmd_parts.extend(["--service-template", service_template_path])
-    # 节点 pip 索引源复用面板进程的 PIP_INDEX_URL（标准 pip 环境变量）；
-    # 未设置时由安装脚本内置国内镜像默认兜底，避免节点直连海外 PyPI 下载中断
-    pip_index_url = os.getenv("PIP_INDEX_URL", "").strip()
+    # 节点 pip 索引源经中央代理受控入口解析（T15：不再直接透传面板进程
+    # 的 PIP_INDEX_URL）；未解析到入口时不透传，由安装脚本内置国内镜像
+    # 默认兜底，避免节点直连海外 PyPI 下载中断
+    pip_index_url = _resolve_managed_pip_index()
     if pip_index_url:
         install_cmd_parts.extend(["--pip-index-url", pip_index_url])
     command = " ".join(_remote_quote(part) for part in install_cmd_parts)

@@ -817,7 +817,8 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(calls["run_install_script"].startswith("bash /tmp/tenon-task-abc-install.sh"), calls["run_install_script"])
 
     async def test_pip_index_url_env_propagated_to_install_script(self):
-        """面板进程 PIP_INDEX_URL 已设置时，安装命令显式透传 --pip-index-url。"""
+        """T15 新契约：面板进程 PIP_INDEX_URL 不再透传；受控入口
+        （TENON_PIP_PROXY_INDEX_URL）已配置时安装命令显式携带。"""
         import os
         from unittest.mock import AsyncMock
         from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
@@ -826,14 +827,21 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
         session = AsyncMock()
         session.elevated = False
         session.run.return_value = InstallStepResult("s", True, "")
-        with patch.dict(os.environ, {"PIP_INDEX_URL": "https://mirrors.example/pypi/simple/"}):
+        env = {key: value for key, value in os.environ.items() if key not in ("PIP_INDEX_URL", "TENON_PIP_PROXY_INDEX_URL")}
+        with patch.dict(os.environ, {
+            **env,
+            "PIP_INDEX_URL": "https://legacy-env.example/simple",
+            "TENON_PIP_PROXY_INDEX_URL": "https://proxy.example/pip/simple",
+        }, clear=True):
             await install_linux(self._plan(with_ca=False), session, self._no_op_emit)
         run_script = self._run_commands(session)["run_install_script"]
         self.assertIn("--pip-index-url", run_script, run_script)
-        self.assertIn("https://mirrors.example/pypi/simple/", run_script, run_script)
+        self.assertIn("https://proxy.example/pip/simple", run_script, run_script)
+        # 旧环境变量语义已退役：不得透传面板进程 PIP_INDEX_URL
+        self.assertNotIn("legacy-env.example", run_script, run_script)
 
     async def test_no_pip_index_arg_when_env_unset(self):
-        """PIP_INDEX_URL 未设置时不传 --pip-index-url，由脚本内置国内镜像默认兜底。"""
+        """受控入口未配置且无默认源组时不传 --pip-index-url，由脚本内置镜像兜底。"""
         import os
         from unittest.mock import AsyncMock
         from src.apps.node_manager.services.node_installer.contracts import InstallStepResult
@@ -842,7 +850,7 @@ class LinuxElevatedDeployTests(unittest.IsolatedAsyncioTestCase):
         session = AsyncMock()
         session.elevated = False
         session.run.return_value = InstallStepResult("s", True, "")
-        env = {key: value for key, value in os.environ.items() if key != "PIP_INDEX_URL"}
+        env = {key: value for key, value in os.environ.items() if key not in ("PIP_INDEX_URL", "TENON_PIP_PROXY_INDEX_URL")}
         with patch.dict(os.environ, env, clear=True):
             await install_linux(self._plan(with_ca=False), session, self._no_op_emit)
         run_script = self._run_commands(session)["run_install_script"]
