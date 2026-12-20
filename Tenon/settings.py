@@ -302,6 +302,7 @@ INSTALLED_APPS = [
     "src.apps.group.file_send",  # 集群文件分发
     "src.apps.group.drift",  # 配置漂移检测
     "src.apps.container_image",  # 容器镜像管理
+    "src.apps.package_proxy",  # pip 中央代理（源组、镜像、缓存策略）
     "src.apps.screen",  # 数据大屏
     'src.apps.plugin',  # 插件系统
     'src.apps.tdengine',  # 时序数据库
