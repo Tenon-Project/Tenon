@@ -12,6 +12,7 @@ from src.apps.core.contracts.modules import (
     PermissionSpec,
     PermissionRequirement,
     RouteSpec,
+    SchedulerJobSpec,
 )
 
 MODULE_ID = "package_proxy"
@@ -128,4 +129,14 @@ MODULE_MANIFEST = ModuleManifest(
     ),
     audit_modules=AUDIT_MODULES,
     audit_actions=AUDIT_ACTIONS,
+    scheduler_jobs=(
+        SchedulerJobSpec(
+            "package_proxy.maintenance_cleanup",
+            PermissionRequirement.internal("run_scheduler"),
+        ),
+        SchedulerJobSpec(
+            "package_proxy.enqueue_recovery",
+            PermissionRequirement.internal("run_scheduler"),
+        ),
+    ),
 )

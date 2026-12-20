@@ -189,6 +189,45 @@ class PackageProxyAPITests(BaseTestCase):
         self.client.post(f"{BASE}/artifacts/{artifact.id}/locks", {"holder_kind": "admin"}, format="json")
         self.assertEqual(ArtifactLock.objects.filter(artifact=artifact).count(), 1)
 
+    def test_unlock_foreign_lock_returns_400_not_500(self) -> None:
+        """他人（插件）持有的锁：解除按 400 业务错误返回，不冒 500。
+
+        回归审查必修①：原实现 except LockError 引用未导入名，
+        该路径触发 NameError → 500。
+        """
+        self._auth_admin()
+        from src.apps.package_proxy.services import catalog, locks as locks_svc
+
+        group = SourceGroup.objects.create(group_id="lg2", name="lg2", index_hosts=[], file_hosts=[])
+        snapshot = catalog.ensure_snapshot(group, "demo")
+        artifact = catalog.ensure_artifact(
+            snapshot, kind=Artifact.KIND_WHEEL, original_filename="foreign.whl"
+        )
+        locks_svc.lock_artifact(artifact, holder_kind="plugin", holder_id="training-core")
+        resp = self.client.delete(f"{BASE}/artifacts/{artifact.id}/locks")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("其他持有者", str(resp.json()))
+        # 他人锁原样保留
+        self.assertEqual(ArtifactLock.objects.filter(artifact=artifact).count(), 1)
+
+    def test_origin_create_success(self) -> None:
+        """直链登记正向链路（回归审查必修②：原实现任何载荷都 400）。"""
+        self._auth_admin()
+        self.client.post(f"{BASE}/groups", {
+            "group_id": "origin-g1", "name": "g", "index_hosts": [], "file_hosts": [],
+        }, format="json")
+        resp = self.client.post(f"{BASE}/origins", {
+            "group_id": "origin-g1",
+            "url": "https://files.example/wheels/demo-1.0.whl",
+            "label": "demo 直链",
+        }, format="json")
+        self.assertEqual(resp.status_code, 200)
+        from src.apps.package_proxy.models import AllowedFileOrigin
+
+        origin = AllowedFileOrigin.objects.get(group__group_id="origin-g1")
+        self.assertEqual(origin.url, "https://files.example/wheels/demo-1.0.whl")
+        self.assertEqual(origin.label, "demo 直链")
+
     # ---- 权限矩阵 ----
 
     def test_viewer_read_only(self) -> None:

@@ -29,7 +29,7 @@ from src.apps.package_proxy.models import (
 )
 from src.apps.package_proxy.services import locks as locks_svc
 from src.apps.package_proxy.services import maintenance, policy as policy_svc, preheats
-from src.apps.package_proxy.services import bootstrap as bootstrap_svc
+from src.apps.package_proxy.services.locks import LockError
 from src.apps.package_proxy.services.preheats import PreheatError
 from src.apps.package_proxy.utils import crypto
 from src.apps.permission_manager.util.api_permission import api_permission
@@ -330,7 +330,7 @@ class OriginsView(APIView):
         """登记直链。"""
         body = _body(request)
         payload = _validated(ser.parse_origin_input, body)
-        group = SourceGroup.objects.filter(group_id=body.get("group_id", "")).first()
+        group = SourceGroup.objects.filter(group_id=payload.get("group_id", "")).first()
         if group is None:
             return _bad_request("字段 group_id 必须指向已存在源组")
         try:

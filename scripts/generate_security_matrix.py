@@ -1070,6 +1070,29 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "验证连接使用 Docker Registry v2 /v2/ 端点 + Bearer token 流程",
         ],
     },
+    {
+        "id": "package_proxy.managed_pip_index",
+        "area": "package_proxy",
+        "surface": "源组/镜像/规则/直链/预热/锁定/清理管理 API、受控 pip 执行、网关只读索引入口",
+        "required_permissions": ["package_proxy.read", "package_proxy.configure", "package_proxy.preheat", "package_proxy.lock", "package_proxy.cleanup"],
+        "must_cover": [
+            "五权限按对象与动作分离；普通成员与无凭证请求全端点拒绝",
+            "管理 API 未知字段默认拒绝；https 与无凭证 URL 校验",
+            "镜像凭证 AES-256-GCM 加密落库且任何响应路径不回显",
+            "404 统一文案不泄露资源存在性差异",
+            "乐观版本冲突（expected_revision）返回 409 而非静默覆盖",
+            "依赖清单解析拒绝 VCS/file:///--trusted-host/任意路径与内嵌源配置变体",
+            "主源与附加源跨信任域无条件合并被拒绝",
+            "任务会话令牌只存 SHA-256 摘要；Redis 丢失从数据库重建且不复活已撤销会话",
+            "续租不扩权（操作范围与总寿命上限不变）",
+            "网关索引请求归一名含路径元字符一律 404；受控文件引用逐次鉴权",
+            "回源转发不携带执行端会话凭证；Range 与条件头白名单透传",
+            "预热 Worker 独立回源不经网关；subprocess 参数全部受控拼装",
+            "越权解除他人锁显式 400（不冒 500）；删除源组前检查运行事实",
+            "LRU 清理跳过锁定与下载中文件；删除前双重检查",
+            "受控 pip 子进程剥离继承 PIP_* 源配置并注入受控入口；无入口明确报错不回落公网",
+        ],
+    },
 ]
 
 

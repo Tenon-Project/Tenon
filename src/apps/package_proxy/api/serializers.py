@@ -168,9 +168,11 @@ def parse_rule_input(payload: dict, *, partial: bool = False) -> dict:
 def parse_origin_input(payload: dict, *, partial: bool = False) -> dict:
     """校验直链登记载荷。"""
     reject_unknown(
-        payload, {"url", "label", "sha256", "allowed_redirect_hosts", "enabled"},
+        payload, {"group_id", "url", "label", "sha256", "allowed_redirect_hosts", "enabled"},
     )
     result: dict = {}
+    if "group_id" in payload or not partial:
+        result["group_id"] = require_str(payload, "group_id", max_length=64)
     if "url" in payload or not partial:
         result["url"] = validate_https_url(
             require_str(payload, "url", max_length=1000), key="url"

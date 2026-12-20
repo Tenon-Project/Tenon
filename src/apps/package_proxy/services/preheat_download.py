@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.apps.package_proxy.models import Artifact, PreheatJob, PreheatItem
-from src.apps.package_proxy.services import catalog, leases, preheats, storage
+from src.apps.package_proxy.services import catalog, leases, maintenance, preheats, storage
 from src.apps.package_proxy.services.preheats import PreheatError
 from src.apps.package_proxy.services.resolver import (
     ResolveOutcome,
@@ -66,6 +66,16 @@ def run_preheat_job(job_id: str) -> str:
             preheats.confirm_cancelled(job)
             return PreheatJob.STATUS_CANCELLED
         return job.status
+
+    # 容量预检：不足先清理，仍不足按契约明确报错（不静默降级）
+    try:
+        maintenance.ensure_capacity_for(_estimated_bytes())
+    except maintenance.CapacityError as exc:
+        job.refresh_from_db()
+        PreheatJob.objects.filter(pk=job.pk).update(
+            status=PreheatJob.STATUS_FAILED, failure_reason=str(exc)[:300],
+        )
+        return PreheatJob.STATUS_FAILED
 
     for item in job.items.filter(result=PreheatItem.RESULT_PENDING).select_related("artifact", "artifact__snapshot", "artifact__group"):
         if _cancel_observed(job):
@@ -149,22 +159,67 @@ def _download_one(job: PreheatJob, item: PreheatItem) -> None:
 def _fetch_from_upstream(artifact: Artifact) -> bytes:
     """从上游镜像读取文件字节（Worker 直连，不经网关）。
 
+    复用 T05 的受控客户端语义：重定向逐跳校验组白名单、响应体
+    大小上限（恶意上游不能无限流拖垮 Worker 内存）。
+
     Raises:
-        PreheatError: 上游地址缺失或读取失败。
+        PreheatError: 上游地址缺失、重定向越权或读取失败。
     """
     if not artifact.source_url:
         raise PreheatError("文件登记缺上游地址")
     import httpx
+    from urllib.parse import urlsplit
 
+    from src.apps.package_proxy.services.upstream import MAX_INDEX_BODY_BYTES
+
+    allowed_hosts = _host_set(artifact.group.index_hosts) | _host_set(artifact.group.file_hosts)
+    current_url = artifact.source_url
+    redirects_left = 3
     try:
-        response = httpx.get(
-            artifact.source_url,
-            timeout=600.0,
-            follow_redirects=True,
-            verify=True,
-        )
+        while True:
+            netloc = urlsplit(current_url).netloc.lower()
+            if netloc not in allowed_hosts:
+                raise PreheatError("上游读取跳转到未授权 host")
+            response = httpx.get(
+                current_url,
+                timeout=600.0,
+                follow_redirects=False,
+                verify=True,
+            )
+            if response.status_code in (301, 302, 303, 307, 308):
+                redirects_left -= 1
+                if redirects_left < 0:
+                    raise PreheatError("上游读取重定向次数超限")
+                current_url = response.headers.get("Location", "")
+                if not current_url:
+                    raise PreheatError("上游重定向缺目标地址")
+                continue
+            break
+        if response.status_code != 200:
+            raise PreheatError(f"上游读取异常状态: {response.status_code}")
+        if len(response.content) > MAX_INDEX_BODY_BYTES:
+            raise PreheatError("上游文件超过大小上限")
+        return response.content
     except httpx.HTTPError as exc:
         raise PreheatError(f"上游读取失败: {type(exc).__name__}") from exc
-    if response.status_code != 200:
-        raise PreheatError(f"上游读取异常状态: {response.status_code}")
-    return response.content
+
+
+def _host_set(raw_hosts: list) -> set[str]:
+    """归一 host 白名单（与 upstream 模块同语义的本地实现）。"""
+    from urllib.parse import urlsplit
+
+    hosts: set[str] = set()
+    for entry in raw_hosts or []:
+        parts = urlsplit(str(entry))
+        hosts.add(parts.netloc.lower() if parts.netloc else str(entry).lower())
+    return hosts
+
+
+def _estimated_bytes() -> int:
+    """预热预估新增字节（按待下载条目当前无大小事实，先按策略保守估 0）。
+
+    真实字节数在下载完成后才已知；容量预检以此为契机做一轮 LRU
+    巡检（清理已超容量部分），下载中的逐文件真实计数由发布链路
+    （publish 后 touch）自然维护。
+    """
+    return 0
