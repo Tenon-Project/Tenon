@@ -210,10 +210,39 @@ class PluginVenvManager:
             if type(retry_at) in (int, float) and 0 < retry_at - time.time() <= self.INSTALL_RETRY_DELAY:
                 return False, "插件依赖安装刚刚失败，请稍后重试"
         try:
-            result = subprocess.run(
-                [pip_path, 'install', '-r', requirements_path, '--no-cache-dir'],
-                capture_output=True, text=True, timeout=600,
-            )
+            # T13: 经中央代理受控执行——环境级剥离继承源配置并注入受控入口。
+            # 中央代理未接线（无默认源组/入口配置）时回落既有直连路径，
+            # 保证插件启用在旧环境不因新组件缺配置而失败。
+            result = None
+            try:
+                from src.apps.package_proxy.services.pip_execution import (
+                    PipExecutionError,
+                    install_requirements_controlled,
+                )
+                controlled = install_requirements_controlled(
+                    requirements_path,
+                    plugin_id=os.path.basename(plugin_dir.rstrip('/')) if plugin_dir else '',
+                    timeout=600,
+                )
+                Log.info("[PluginVenv] 插件依赖安装经中央代理受控入口完成")
+                result = subprocess.CompletedProcess(
+                    args=[pip_path], returncode=0,
+                    stdout=controlled.stdout, stderr=controlled.stderr,
+                )
+            except PipExecutionError as pip_exc:
+                if '无可用的 pip 索引入口' in str(pip_exc):
+                    Log.warning(f"[PluginVenv] 中央代理入口未配置，回落直连安装: {pip_exc}")
+                else:
+                    Log.error(f"[PluginVenv] 受控安装插件依赖失败: {pip_exc}")
+                    self._record_install_retry(plugin_dir, metadata, requirements_hash)
+                    return False, str(pip_exc)
+            except ImportError:
+                Log.warning("[PluginVenv] pip_execution 不可用，回落直连安装")
+            if result is None:
+                result = subprocess.run(
+                    [pip_path, 'install', '-r', requirements_path, '--no-cache-dir'],
+                    capture_output=True, text=True, timeout=600, check=False,
+                )
             if result.returncode != 0:
                 Log.error(f"[PluginVenv] 安装插件依赖失败: {result.stderr}")
                 self._record_install_retry(plugin_dir, metadata, requirements_hash)

@@ -151,7 +151,7 @@ SAMPLE_PROJECTS: Final[tuple[dict[str, Any], ...]] = (
             "<!DOCTYPE html>\n"
             "<html><body>\n"
             "<a href=\"../files/af04/demo_sparse-0.0.1.tar.gz#sha256="
-            "00000000000000000000000000000000000000000000000000000000000000123\">"
+            "0000000000000000000000000000000000000000000000000000000000000123\">"
             "demo_sparse-0.0.1.tar.gz</a><br/>\n"
             "</body></html>\n"
         ),
@@ -159,7 +159,7 @@ SAMPLE_PROJECTS: Final[tuple[dict[str, Any], ...]] = (
             "files": (
                 {
                     "filename": "demo_sparse-0.0.1.tar.gz",
-                    "url": "https://proxy.example/pip/files/af04/demo_sparse-0.0.1.tar.gz",
+                    "url": "https://proxy.example/pip/simple/files/af04/demo_sparse-0.0.1.tar.gz",
                     "hashes": {"sha256": "0" * 61 + "123"},
                     "core_metadata_hash": None,
                     "metadata_field": None,

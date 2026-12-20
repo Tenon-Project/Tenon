@@ -80,7 +80,8 @@ def test_relative_links_resolve_against_source_url() -> None:
     # body 中 href 为 ../../files/af01/...，基于 .../simple/demo-pkg/ 解析
     assert first["url"].startswith("https://proxy.example/pip/files/af01/")
     sparse = next(s for s in vectors.SAMPLE_PROJECTS if s["name"] == "demo-sparse")
-    assert sparse["expected"]["files"][0]["url"].endswith("/files/af04/demo_sparse-0.0.1.tar.gz")
+    # ../files/af04 相对 .../simple/demo-sparse/ 按 RFC 3986 上一层
+    assert sparse["expected"]["files"][0]["url"].endswith("/simple/files/af04/demo_sparse-0.0.1.tar.gz")
 
 
 def test_json_body_generated_from_expectation() -> None:
