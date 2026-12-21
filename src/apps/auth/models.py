@@ -12,6 +12,7 @@ class UserLoginDevice(models.Model):
     REVOKED_BY_LOGOUT = "logout"
     REVOKED_BY_DISABLE = "disable"
     REVOKED_BY_PASSWORD_RESET = "password_reset"
+    REVOKED_BY_EXPIRED = "expired"
 
     REVOKED_REASON_CHOICES = (
         (REVOKED_BY_LIMIT, "超过设备上限"),
@@ -19,6 +20,7 @@ class UserLoginDevice(models.Model):
         (REVOKED_BY_LOGOUT, "退出登录"),
         (REVOKED_BY_DISABLE, "用户被禁用"),
         (REVOKED_BY_PASSWORD_RESET, "密码重置"),
+        (REVOKED_BY_EXPIRED, "会话过期"),
     )
 
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="login_devices", verbose_name="用户")

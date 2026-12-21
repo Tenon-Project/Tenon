@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from django.core.cache import cache
@@ -13,6 +14,7 @@ from src.apps.user_manager.models import User
 from src.util.cache_keys import CACHE_KEY_LOGIN_DEVICE_TOUCH
 from src.util.Request import getClientIp
 from src.util.jwtUtils import (
+    JWT_ACCESS_EXPIRE,
     TokenBackendUnavailable,
     TokenBlacklisted,
     TokenUserDisabled,
@@ -26,6 +28,9 @@ if TYPE_CHECKING:
 DEVICE_NAME_MAX_LEN = 128
 USER_AGENT_MAX_LEN = 512
 TOUCH_THROTTLE_SECONDS = 60
+# 僵尸会话判定窗口：客户端 last_seen_at 早于该窗口即视为早已离线，
+# 在设备上限判定前先按过期清理，不占用活跃设备名额。
+STALE_SESSION_GRACE = JWT_ACCESS_EXPIRE
 
 
 def _clean_text(value: str | None, max_len: int) -> str:
@@ -111,6 +116,26 @@ def create_login_device(
         if locked_user.disable:
             raise TokenUserDisabled()
         limit = max(int(locked_user.maxLoginDevices or 1), 1)
+        now = timezone.now()
+        stale_before = now - timedelta(seconds=STALE_SESSION_GRACE)
+
+        # 先清理僵尸会话：客户端早已不再活跃（last_seen_at 超过访问令牌
+        # 生命周期）的行不占用设备名额，避免陈旧标签页/测试遗留把活跃
+        # 槽位占满，导致新登录误踢仍在线的真实设备。
+        # 并发正确性由入口的 User 行锁串行化保证；QuerySet.update() 本身
+        # 不携带 FOR UPDATE，这里的 select_for_update 只为迭代 SELECT
+        # 的行内容一致性。
+        stale_qs = (
+            UserLoginDevice.objects.select_for_update()
+            .filter(user=locked_user, revoked_at__isnull=True, last_seen_at__lt=stale_before)
+        )
+        for item in stale_qs:
+            revoked_tokens.append((item.access_jti, item.refresh_jti))
+        stale_qs.update(
+            revoked_at=now,
+            revoked_reason=UserLoginDevice.REVOKED_BY_EXPIRED,
+        )
+
         session = UserLoginDevice.objects.create(
             user=locked_user,
             session_id=session_id,
@@ -128,7 +153,6 @@ def create_login_device(
         )
         overflow = active_qs.count() - limit
         if overflow > 0:
-            now = timezone.now()
             revoke_ids: list[int] = []
             for item in active_qs[:overflow]:
                 revoke_ids.append(item.id)

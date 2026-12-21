@@ -177,10 +177,105 @@ class AuthLoginTests(BaseTestCase):
         self.assertEqual(revoked_resp.status_code, 401)
         self.assertEqual(revoked_resp.json()['code'], 'TOKEN_REVOKED')
 
-        self.auth_client(token=second_access)
-        active_resp = self.client.get('/api/users/me')
-        self.assertEqual(active_resp.status_code, 200)
-        self.assertEqual(active_resp.json()['status'], 1)
+    def test_login_same_ip_two_accounts_do_not_kick_each_other(self):
+        """同一 IP 上两个账户先后登录，互不撤销对方会话。"""
+        from src.apps.user_manager.models import User
+        from src.apps.auth.models import UserLoginDevice
+
+        pwd_hash, pwd_salt = encrypt_password('SecondUser@123')
+        second_user = User.objects.create(
+            userName='sameipsecond',
+            realName='Same IP Second',
+            email='sameipsecond@test.com',
+            password=pwd_hash,
+            passwordSalt=pwd_salt,
+            disable=False,
+        )
+        first = self.client.post('/api/auth/login', {
+            'username': 'logintest',
+            'encrypted_password': encrypt_transport_password('LoginTest@123'),
+            'device_name': 'first-account-device',
+        }, format='json', REMOTE_ADDR='10.0.0.9')
+        second = self.client.post('/api/auth/login', {
+            'username': 'sameipsecond',
+            'encrypted_password': encrypt_transport_password('SecondUser@123'),
+            'device_name': 'second-account-device',
+        }, format='json', REMOTE_ADDR='10.0.0.9')
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        first_access = first.json()['data']['access']
+
+        self.assertEqual(
+            UserLoginDevice.objects.filter(user=self.login_user, revoked_at__isnull=True).count(), 1,
+        )
+        self.assertEqual(
+            UserLoginDevice.objects.filter(user=second_user, revoked_at__isnull=True).count(), 1,
+        )
+        self.assertEqual(
+            UserLoginDevice.objects.filter(revoked_reason=UserLoginDevice.REVOKED_BY_LIMIT).count(), 0,
+        )
+
+        # 前一个账户的会话在另一账户登录后依然可用。
+        self.auth_client(token=first_access)
+        still_valid = self.client.get('/api/users/me')
+        self.assertEqual(still_valid.status_code, 200)
+
+    def test_login_clears_stale_sessions_before_limit_check(self):
+        """上限内新登录时，超过宽限期的僵尸会话按 expired 清出且不触发 limit 踢出。"""
+        from datetime import timedelta
+        from django.utils import timezone as dj_timezone
+        from src.apps.auth.models import UserLoginDevice
+
+        stale_at = dj_timezone.now() - timedelta(hours=3)
+        zombie_session = uuid.uuid4()
+        UserLoginDevice.objects.create(
+            user=self.login_user,
+            session_id=zombie_session,
+            device_name='zombie-device',
+            user_agent='',
+            access_jti='zombie-a',
+            refresh_jti='zombie-r',
+            login_at=stale_at,
+            last_seen_at=stale_at,
+        )
+
+        resp = self.client.post('/api/auth/login', {
+            'username': 'logintest',
+            'encrypted_password': encrypt_transport_password('LoginTest@123'),
+            'device_name': 'fresh-device',
+        }, format='json', REMOTE_ADDR='10.0.0.9')
+        self.assertEqual(resp.status_code, 200)
+
+        self.assertEqual(
+            UserLoginDevice.objects.filter(
+                user=self.login_user, revoked_reason=UserLoginDevice.REVOKED_BY_EXPIRED,
+            ).count(), 1,
+        )
+        self.assertEqual(
+            UserLoginDevice.objects.filter(
+                user=self.login_user, revoked_reason=UserLoginDevice.REVOKED_BY_LIMIT,
+            ).count(), 0,
+        )
+        active = UserLoginDevice.objects.filter(user=self.login_user, revoked_at__isnull=True)
+        self.assertEqual(active.count(), 1)
+        self.assertEqual(active.get().device_name, 'fresh-device')
+
+        # 僵尸会话的访问令牌在清理后立即失效。
+        self.auth_client(token=generate_access_token(
+            self.login_user.id, self.login_user.userName, session_id=str(zombie_session), jti='zombie-a',
+        ))
+        zombie_resp = self.client.get('/api/users/me')
+        self.assertEqual(zombie_resp.status_code, 401)
+
+        # 僵尸会话的刷新令牌同样被拉黑，无法轮换出新访问令牌。
+        self.client.credentials()
+        zombie_refresh = self.client.post('/api/auth/refresh', {
+            'refresh': generate_refresh_token(
+                self.login_user.id, self.login_user.userName, session_id=str(zombie_session), jti='zombie-r',
+            ),
+        }, format='json')
+        self.assertEqual(zombie_refresh.status_code, 401)
 
 
 class AuthCaptchaHookTests(BaseTestCase):

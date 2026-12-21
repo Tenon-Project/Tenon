@@ -643,3 +643,91 @@ class TestCreateLoginDevice(TestCase):
 
         active = UserLoginDevice.objects.filter(user=self.user, revoked_at__isnull=True)
         self.assertEqual(active.count(), 2)
+
+    def test_create_clears_stale_sessions_without_consuming_limit(self):
+        """僵尸会话在上限判定前被按 expired 清理，不触发 limit 踢出。"""
+        from datetime import timedelta
+        from src.apps.auth.services.login_devices import create_login_device
+        from src.apps.auth.models import UserLoginDevice
+
+        stale_cutoff = timezone.now() - timedelta(hours=3)
+        for index in range(3):
+            UserLoginDevice.objects.create(
+                user=self.user,
+                session_id=_uuid.uuid4(),
+                device_name=f"stale-{index}",
+                user_agent="",
+                access_jti=f"stale-a{index}",
+                refresh_jti=f"stale-r{index}",
+                login_at=stale_cutoff,
+                last_seen_at=stale_cutoff,
+            )
+
+        request = MagicMock()
+        request.META = {"HTTP_USER_AGENT": "Chrome/120", "REMOTE_ADDR": "10.0.0.1"}
+        with patch("src.apps.auth.services.login_devices.getClientIp", return_value="10.0.0.1"):
+            create_login_device(
+                user=self.user, request=request,
+                session_id=str(_uuid.uuid4()), access_jti="fresh-a", refresh_jti="fresh-r",
+            )
+
+        self.assertEqual(
+            UserLoginDevice.objects.filter(user=self.user, revoked_reason=UserLoginDevice.REVOKED_BY_EXPIRED).count(),
+            3,
+        )
+        active = UserLoginDevice.objects.filter(user=self.user, revoked_at__isnull=True)
+        self.assertEqual(active.count(), 1)
+        self.assertEqual(
+            UserLoginDevice.objects.filter(user=self.user, revoked_reason=UserLoginDevice.REVOKED_BY_LIMIT).count(),
+            0,
+        )
+
+    def test_create_prefers_clearing_stale_over_kicking_active(self):
+        """僵尸与活跃并存时：先清僵尸，活跃设备即使达上限也不被踢。"""
+        from datetime import timedelta
+        from src.apps.auth.services.login_devices import create_login_device
+        from src.apps.auth.models import UserLoginDevice
+
+        stale_cutoff = timezone.now() - timedelta(hours=5)
+        UserLoginDevice.objects.create(
+            user=self.user,
+            session_id=_uuid.uuid4(),
+            device_name="stale-device",
+            user_agent="",
+            access_jti="stale-a",
+            refresh_jti="stale-r",
+            login_at=stale_cutoff,
+            last_seen_at=stale_cutoff,
+        )
+        fresh_at = timezone.now() - timedelta(minutes=5)
+        UserLoginDevice.objects.create(
+            user=self.user,
+            session_id=_uuid.uuid4(),
+            device_name="active-device",
+            user_agent="",
+            access_jti="active-a",
+            refresh_jti="active-r",
+            login_at=fresh_at,
+            last_seen_at=fresh_at,
+        )
+
+        request = MagicMock()
+        request.META = {"HTTP_USER_AGENT": "Chrome/120", "REMOTE_ADDR": "10.0.0.1"}
+        with patch("src.apps.auth.services.login_devices.getClientIp", return_value="10.0.0.1"):
+            create_login_device(
+                user=self.user, request=request,
+                session_id=str(_uuid.uuid4()), access_jti="a3", refresh_jti="r3",
+            )
+
+        active = UserLoginDevice.objects.filter(user=self.user, revoked_at__isnull=True)
+        self.assertEqual(active.count(), 2)
+        active_names = set(active.values_list("device_name", flat=True))
+        self.assertIn("active-device", active_names)
+        self.assertEqual(
+            UserLoginDevice.objects.filter(user=self.user, revoked_reason=UserLoginDevice.REVOKED_BY_EXPIRED).count(),
+            1,
+        )
+        self.assertEqual(
+            UserLoginDevice.objects.filter(user=self.user, revoked_reason=UserLoginDevice.REVOKED_BY_LIMIT).count(),
+            0,
+        )
