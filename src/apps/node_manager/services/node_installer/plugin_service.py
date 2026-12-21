@@ -167,9 +167,9 @@ def read_repair_context(
         node_id=str(task.node.uuid),
         node_name=str(task.node.name),
         allowed_commands=(
-            "systemctl restart sm-agent",
-            "journalctl -u sm-agent -n 100",
-            "pip3 install --force-reinstall --no-deps tenon-node",
+            "systemctl restart node-client",
+            "journalctl -u node-client -n 100",
+            "pip3 install --force-reinstall --no-deps node-client",
         ),
         requires_approval=True,
         task_version=int(task.repair_version),
@@ -322,14 +322,34 @@ async def _execute_remote(command_id: int) -> tuple[bool, int, str, int]:
     from src.apps.node_manager.services.node_installer.credential_store import read_plain_credential
     from src.apps.node_manager.services.node_installer.ssh_executor import SshExecutor, redact_remote_log
 
-    command = NodeRepairCommand.objects.select_related("task", "task__node").get(pk=command_id)
-    credential = read_plain_credential(command.task.node)
+    import shlex
+    from asgiref.sync import sync_to_async
+
+    command = await NodeRepairCommand.objects.select_related("task", "task__node").aget(pk=command_id)
+    validate_repair_command(command.command)
+    credential = await sync_to_async(read_plain_credential)(command.task.node)
     # 修复阶段不接受未知主机：必须使用安装时记录的指纹，避免修复流程变成 MITM 绕过。
     if not credential.host_key_sha256:
         raise PluginPermissionError("节点未记录 SSH 主机指纹，拒绝修复连接")
     session = await SshExecutor().connect(credential, allow_unknown_host=False)
     try:
-        result = await session.run("repair_command", command.command, timeout=120)
+        parts = shlex.split(command.command)
+        if parts[0] in {"pip", "pip3"}:
+            from .installer_service import _website_url
+            from .pip_session import remote_credentials
+
+            website = await sync_to_async(_website_url)()
+            async with remote_credentials(
+                session, website, f"repair:{command.request_id}", str(command.task.node_id),
+            ) as (index, path):
+                invocation = shlex.join([
+                    "env", "PIP_CONFIG_FILE=/dev/null", "PIP_EXTRA_INDEX_URL=", "PIP_FIND_LINKS=",
+                    "PIP_TRUSTED_HOST=", "PIP_NO_INPUT=1", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+                    "PIP_NO_INDEX=0", f"NETRC={path}", *parts, "--index-url", index,
+                ])
+                result = await session.run("repair_command", invocation, timeout=120)
+        else:
+            result = await session.run("repair_command", command.command, timeout=120)
     finally:
         await session.close()
     return bool(result.success), 0 if result.success else 1, redact_remote_log(result.log)[:8000], int(result.duration_ms)

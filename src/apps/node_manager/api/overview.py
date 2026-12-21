@@ -66,6 +66,17 @@ def get_node_overview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
     membership = NodeGroupMembership.objects.filter(node=node, primary=True).select_related("group").first()
     node_group = membership.group if membership else node.group
 
+    from src.apps.node_manager.models import NodeMaintenanceWindow
+    from src.apps.node_manager.services.node_installer.artifacts import (
+        is_upgrade_available,
+        latest_available_agent_version,
+    )
+    agent_version = str((base_info.node_version if base_info else "") or "").strip()
+    latest_agent_ver = latest_available_agent_version()
+    active_window = NodeMaintenanceWindow.objects.filter(
+        node=node, status__in=NodeMaintenanceWindow.ACTIVE_STATUSES
+    ).order_by("-requested_at").first()
+
     usage = get_node_usage(str(node.uuid))
     default_audit_publisher.write_access_log(
         user_id,
@@ -83,6 +94,17 @@ def get_node_overview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
             "node_group": node_group.name if node_group else None,
             "node_tags": list(get_node_tags(node)),
             "node_system_info": node_system_info,
+            "agent_version": agent_version,
+            "latest_agent_version": latest_agent_ver,
+            "upgrade_available": is_upgrade_available(agent_version, latest_agent_ver),
+            "delete_state": node.delete_state,
+            "delete_task_id": node.delete_task_id,
+            "maintenance_window": {
+                "window_id": str(active_window.window_id),
+                "status": active_window.status,
+                "reason": active_window.reason,
+                "expires_at": active_window.expires_at.isoformat() if active_window.expires_at else None,
+            } if active_window else None,
             # 节点握手持久化的功能开关集合（布尔开关 + 少量非敏感配置项，无密钥）。
             # 前端据此在节点控制面板隐藏节点侧未启用的功能域，避免展示不可用面板。
             "safe_flags": dict(node.safe_flags or {}),

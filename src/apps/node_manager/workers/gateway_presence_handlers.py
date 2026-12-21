@@ -44,6 +44,7 @@ def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
     remote_ip = _extract_ip(str(payload.get("remote_addr") or payload.get("client_ip") or ""))
     proto_ver = _safe_int(payload.get("protocol_version"), default=0)
     node_name = str(payload.get("node_name") or "")
+    agent_version = str(payload.get("agent_version") or "").strip()[:256]
     capabilities = payload.get("capabilities")
     safe_flags = payload.get("safe_flags")
 
@@ -67,10 +68,21 @@ def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
 
         base_info = Node_BaseInfo.objects.select_for_update().filter(node=node).first()
         if base_info is None:
-            base_info = Node_BaseInfo.objects.create(node=node, online=True)
-        elif not base_info.online:
-            base_info.online = True
-            base_info.save(update_fields=["online"])
+            base_info = Node_BaseInfo.objects.create(
+                node=node,
+                online=True,
+                node_version=agent_version or None,
+            )
+        else:
+            base_updates: list[str] = []
+            if not base_info.online:
+                base_info.online = True
+                base_updates.append("online")
+            if agent_version and base_info.node_version != agent_version:
+                base_info.node_version = agent_version
+                base_updates.append("node_version")
+            if base_updates:
+                base_info.save(update_fields=base_updates)
 
         Node_Event.objects.create(node=node, type="节点已连接", description="", end_time=timezone.now())
 

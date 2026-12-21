@@ -108,7 +108,9 @@ from src.util.cache_keys import (
     CACHE_TTL_WORKER_IDEMPOTENCY,
     CACHE_TTL_WORKER_QUEUE,
     CACHE_TTL_WORKER_SCOPED_RESULT,
+    CACHE_PREFIX_INSTALL_EPHEMERAL_SSH,
     CACHE_PREFIX_INSTALL_SUDO_PASSWORD,
+    CACHE_TTL_INSTALL_EPHEMERAL_SSH,
     CACHE_TTL_INSTALL_SUDO_PASSWORD,
     CACHE_PREFIX_RUNTIME_EVENT_NONCE,
     CACHE_TTL_RUNTIME_EVENT_NONCE,
@@ -255,6 +257,15 @@ CACHE_KEY_SPECS = [
         CACHE_PREFIX_INSTALL_SUDO_PASSWORD,
         "node_manager.install",
         CACHE_TTL_INSTALL_SUDO_PASSWORD,
+        "recoverable",
+        "resubmit_via_api",
+    ),
+    # 节点安装/卸载候选 SSH 凭据（owner=apps.node_manager.install）：
+    # AES-256-GCM 加密暂存，SSH 鉴权通过后再按 save_credential 落库；终态删除。
+    (
+        CACHE_PREFIX_INSTALL_EPHEMERAL_SSH,
+        "node_manager.install",
+        CACHE_TTL_INSTALL_EPHEMERAL_SSH,
         "recoverable",
         "resubmit_via_api",
     ),
@@ -509,6 +520,8 @@ CACHE_KEY_SPECS = [
         "acceptable",
         "rebuild_from_db_session",
     ),
+    ("pip_index:", "package_proxy", 90, "acceptable", "refresh_project_page"),
+    ("pip_stream:", "package_proxy", 60, "acceptable", "read_download_attempt"),
     # pip 下载尝试租约：活跃下载的快速接管判定；丢失时按 DownloadAttempt
     # 的 claimed_at + 900s 窗口兜底，不会永久卡死 fetching。
     (

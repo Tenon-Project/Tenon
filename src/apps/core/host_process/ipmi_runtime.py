@@ -38,9 +38,7 @@ def main() -> None:
             addresses = socket.getaddrinfo(request["host"], request["port"], type=socket.SOCK_DGRAM)
             parsed = [ipaddress.ip_address(item[4][0]) for item in addresses]
             ips = sorted({str(ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped else ip) for ip in parsed})
-            if not ips or any(ipaddress.ip_address(ip).is_loopback or ipaddress.ip_address(ip).is_link_local or ipaddress.ip_address(ip).is_multicast or ipaddress.ip_address(ip).is_unspecified or ip in {"100.100.100.200", "192.0.0.192", "168.63.129.16"} for ip in ips):
-                raise ValueError()
-            if not request["allow_private"] and any(ipaddress.ip_address(ip).is_private for ip in ips):
+            if not ips:
                 raise ValueError()
             from pyghmi.ipmi.command import Command
             command = Command(bmc=ips[0], userid=request["username"], password=request["password"], port=request["port"], keepalive=False)

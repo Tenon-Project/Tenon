@@ -73,6 +73,14 @@ class SourceGroup(models.Model):
         self.policy_revision = models.F("policy_revision") + 1
 
 
+class CleanupExecution(models.Model):
+    guard_id = models.CharField(max_length=128, primary_key=True)
+    requested_by = models.CharField(max_length=64)
+    target_free_bytes = models.PositiveBigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    result = models.JSONField(null=True)
+
+
 class Mirror(models.Model):
     """源组内镜像：上游索引地址及其健康与凭证引用。
 
@@ -104,6 +112,9 @@ class Mirror(models.Model):
     )
     health_checked_at = models.DateTimeField("最近检测时间", null=True, blank=True)
     health_note = models.CharField("检测备注", max_length=200, blank=True, default="")
+    latency_ms = models.PositiveIntegerField(null=True, blank=True)
+    download_bps = models.PositiveBigIntegerField(null=True, blank=True)
+    retry_at = models.DateTimeField(null=True, blank=True)
     # 凭证引用：密文经 SymmetricCipher(domain="pip_mirror_credential") 加密
     encrypted_credentials = models.TextField(
         "加密凭证",
@@ -405,8 +416,10 @@ class Artifact(models.Model):
     kind = models.CharField("文件类别", max_length=16, choices=KIND_CHOICES)
     original_filename = models.CharField("原始文件名", max_length=400)
     source_url = models.URLField("来源地址", max_length=1000, blank=True, default="")
+    source_mirror = models.ForeignKey(Mirror, null=True, blank=True, on_delete=models.SET_NULL)
     sha256 = models.CharField("SHA-256", max_length=64, blank=True, default="", db_index=True)
     size_bytes = models.PositiveBigIntegerField("大小（字节）", default=0)
+    read_until = models.DateTimeField(null=True, blank=True)
     object_key = models.CharField("对象键", max_length=500, blank=True, default="")
     status = models.CharField("状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_MISSING, db_index=True)
     # 下载代次：申领下载权时递增；条件更新发布当前代次，旧持有者不能覆盖新结果
@@ -455,6 +468,10 @@ class DownloadAttempt(models.Model):
     holder = models.CharField("持有者标识", max_length=128, blank=True, default="")
     result = models.CharField("结果", max_length=16, choices=RESULT_CHOICES, default=RESULT_PENDING)
     failure_reason = models.CharField("失败原因", max_length=300, blank=True, default="")
+    heartbeat = models.DateTimeField(null=True, blank=True)
+    available_bytes = models.PositiveBigIntegerField(default=0)
+    reserved_bytes = models.PositiveBigIntegerField(default=0)
+    cleaned_at = models.DateTimeField(null=True, blank=True)
     claimed_at = models.DateTimeField("申领时间", auto_now_add=True)
     finished_at = models.DateTimeField("结束时间", null=True, blank=True)
 

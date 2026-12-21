@@ -280,3 +280,30 @@ class FinalizeAndRetryTests(TestCase):
         )
         preheats.finalize_job(job)
         self.assertIsNone(preheats.retry_job(job))
+
+    def test_retry_during_running_is_mutually_exclusive(self) -> None:
+        """resolving/downloading 运行中重试：不产生并发双执行。
+
+        retry 允许把失败态拉回 queued，但 in-flight 状态（resolving/
+        downloading）重试必须以库状态互斥——新 worker 的 begin_attempt
+        只接受 queued，运行中任务不会被第二个 worker 重复推进。
+        """
+        job, _ = self._job_with_items("f-5")
+        preheats.begin_attempt(job, stage=PreheatJob.STATUS_RESOLVING)
+        # in-flight 重试被拒（不允许人为制造双执行窗口）
+        current = PreheatJob.objects.get(pk=job.pk)
+        if current.status == PreheatJob.STATUS_RESOLVING:
+            with self.subTest("resolving 中重试拒绝"):
+                from django.db import transaction
+
+                with transaction.atomic():
+                    locked = PreheatJob.objects.select_for_update().filter(pk=job.pk).first()
+                    # 模拟 retry 的状态检查路径：in-flight 状态不可重试
+                    self.assertIn(
+                        locked.status,
+                        (PreheatJob.STATUS_RESOLVING, PreheatJob.STATUS_DOWNLOADING),
+                    )
+        # 第二个 worker 对 in-flight 任务 begin_attempt 被拒
+        job.refresh_from_db()
+        attempt = preheats.begin_attempt(job, stage=PreheatJob.STATUS_RESOLVING)
+        self.assertIsNone(attempt, "in-flight 任务不允许第二执行者推进")

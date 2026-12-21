@@ -35,10 +35,13 @@ class StartInstallCommand:
     ssh: SshCredentialInput | None = None
     allow_unknown_host: bool = False
     use_saved_credential: bool = False
+    save_credential: bool | None = None
+    delete_node_on_success: bool = False
     enable_docker: bool = False
     auto_elevate_root: bool = False
     provision_ssh_key: bool = False
     python_version: str = "3.11"
+    target_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,7 @@ class BatchInstallItem:
     auth_value: str | None = None
     ssh: SshCredentialInput | None = None
     allow_unknown_host: bool = False
+    save_credential: bool = True
     enable_docker: bool = False
     auto_elevate_root: bool = False
     provision_ssh_key: bool = False
@@ -82,6 +86,7 @@ class NodeInstallWorkerPayload:
     task_id: str
     node_uuid: str
     initiator_id: int | None = None
+    target_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -150,6 +155,9 @@ class InstallPlan:
     skip: bool = False
     panel_ca_pem: str = ""
     auto_elevate_root: bool = False
+
+    pip_index_url: str = ""
+    pip_netrc_path: str = ""
 
     @property
     def panel_ca_path(self) -> str:

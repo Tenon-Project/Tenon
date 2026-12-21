@@ -30,6 +30,8 @@ from src.apps.node_manager.install.serializers import (
     NodeInstallCancelSerializer,
     NodeInstallCredentialDeleteSerializer,
     NodeInstallCredentialResponseSerializer,
+    NodeInstallCredentialSaveSerializer,
+    NodeInstallCredentialTestSerializer,
     NodeInstallMessageResponseSerializer,
     NodeInstallStartResponseSerializer,
     NodeInstallStartSerializer,
@@ -49,10 +51,14 @@ from src.apps.node_manager.serializers import (
     NodePerformanceQuerySerializer,
     NodeProcessKillSerializer,
     NodeProcessListQuerySerializer,
+    NodeBatchAgentUpgradeRequestSerializer,
+    NodeBatchDeleteRequestSerializer,
     NodeCodeSerializer,
     NodeCreateSerializer,
     NodeCreateResponseSerializer,
+    NodeDeleteRequestSerializer,
     NodeDetailResponseSerializer,
+    NodeSmartAgentUpgradeRequestSerializer,
     NodeEventDetailResponseSerializer,
     NodeStorageCollectRequestSerializer,
     NodeStorageCredentialRequestSerializer,
@@ -271,9 +277,13 @@ class NodeInstallTaskDetailAPIView(SerializerAPIView):
 
 
 class NodeInstallCredentialAPIView(SerializerAPIView):
-    request_serializer_classes = {"delete": NodeInstallCredentialDeleteSerializer}
+    request_serializer_classes = {
+        "put": NodeInstallCredentialSaveSerializer,
+        "delete": NodeInstallCredentialDeleteSerializer,
+    }
     response_serializer_classes = {
         "get": NodeInstallCredentialResponseSerializer,
+        "put": NodeInstallCredentialResponseSerializer,
         "delete": NodeInstallMessageResponseSerializer,
     }
 
@@ -281,9 +291,22 @@ class NodeInstallCredentialAPIView(SerializerAPIView):
     def get(self, request, node_uuid):
         return node_install.get_credential(request, node_uuid=node_uuid)
 
+    @extend_schema(request=NodeInstallCredentialSaveSerializer, responses=NodeInstallCredentialResponseSerializer)
+    def put(self, request, node_uuid):
+        return node_install.save_credential(request, node_uuid=node_uuid)
+
     @extend_schema(request=NodeInstallCredentialDeleteSerializer, responses=NodeInstallMessageResponseSerializer)
     def delete(self, request, node_uuid):
         return node_install.delete_credential(request, node_uuid=node_uuid)
+
+
+class NodeInstallCredentialTestAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeInstallCredentialTestSerializer}
+    response_serializer_classes = {"post": NodeInstallMessageResponseSerializer}
+
+    @extend_schema(request=NodeInstallCredentialTestSerializer, responses=NodeInstallMessageResponseSerializer)
+    def post(self, request, node_uuid):
+        return node_install.test_credential(request, node_uuid=node_uuid)
 
 
 class NodeEventDetailAPIView(SerializerAPIView):
@@ -384,7 +407,7 @@ class RemoteDesktopVerifyAPIView(SerializerAPIView):
 class NodeDetailAPIView(SerializerAPIView):
     request_serializer_classes = {
         "put": NodeUpdateSerializer,
-        "delete": NodeCodeSerializer,
+        "delete": NodeDeleteRequestSerializer,
     }
     response_serializer_classes = {
         "get": NodeDetailResponseSerializer,
@@ -400,9 +423,46 @@ class NodeDetailAPIView(SerializerAPIView):
     def put(self, request, node_uuid):
         return node_manager.edit_node(request, node_uuid=node_uuid)
 
-    @extend_schema(request=NodeCodeSerializer, responses=NodeMessageResponseSerializer)
+    @extend_schema(request=NodeDeleteRequestSerializer, responses=NodeMessageResponseSerializer)
     def delete(self, request, node_uuid):
         return node_manager.del_node(request, node_uuid=node_uuid)
+
+
+class NodeDeletePreflightAPIView(SerializerAPIView):
+    response_serializer_class = NodeMessageResponseSerializer
+
+    def get(self, request, node_uuid):
+        return node_manager.delete_preflight(request, node_uuid=node_uuid)
+
+
+class NodeBatchDeleteAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeBatchDeleteRequestSerializer}
+    response_serializer_classes = {"post": NodeMessageResponseSerializer}
+
+    def post(self, request):
+        return node_manager.batch_delete_nodes(request)
+
+
+class NodeAgentReleasesAPIView(SerializerAPIView):
+    def get(self, request):
+        from src.apps.node_manager.api import agent_upgrade
+        return agent_upgrade.list_releases(request)
+
+
+class NodeSmartAgentUpgradeAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeSmartAgentUpgradeRequestSerializer}
+
+    def post(self, request, node_uuid):
+        from src.apps.node_manager.api import agent_upgrade
+        return agent_upgrade.smart_upgrade(request, node_uuid=node_uuid)
+
+
+class NodeBatchAgentUpgradeAPIView(SerializerAPIView):
+    request_serializer_classes = {"post": NodeBatchAgentUpgradeRequestSerializer}
+
+    def post(self, request):
+        from src.apps.node_manager.api import agent_upgrade
+        return agent_upgrade.batch_upgrade(request)
 
 
 class NodeResetTokenAPIView(SerializerAPIView):
@@ -582,6 +642,10 @@ class NodeNetworkDiagnosticsAPIView(SerializerAPIView):
     request_serializer_classes = {"post": NetworkDiagnosticRequestSerializer}
     response_serializer_classes = {"post": NetworkDiagnosticRunResponseSerializer}
 
+    def get(self, request, node_uuid):
+        from src.apps.node_manager.api import network_diagnostics
+        return network_diagnostics.list_runs(request, node_uuid=node_uuid)
+
     @extend_schema(request=NetworkDiagnosticRequestSerializer, responses=NetworkDiagnosticRunResponseSerializer)
     def post(self, request, node_uuid):
         from src.apps.node_manager.api import network_diagnostics
@@ -599,6 +663,11 @@ class NodeNetworkDiagnosticDetailAPIView(SerializerAPIView):
 
 class NodeDiagnosticJobsAPIView(SerializerAPIView):
     request_serializer_classes = {"post": NodeDiagnosticRequestSerializer}
+
+    def get(self, request, node_uuid):
+        from src.apps.node_manager.api import diagnostics
+        return diagnostics.list_jobs(request, node_uuid=node_uuid)
+
     def post(self, request, node_uuid):
         from src.apps.node_manager.api import diagnostics
         return diagnostics.create(request, node_uuid=node_uuid)

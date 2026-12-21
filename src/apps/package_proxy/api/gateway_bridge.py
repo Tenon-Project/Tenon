@@ -40,9 +40,7 @@ def _gateway_secret_ok(request: HttpRequest) -> bool:
 def _body_str(payload: dict, key: str) -> str:
     """取必填字符串字段（类型校验；缺失返回空串由调用方拒绝）。"""
     value = payload.get(key)
-    if value is None:
-        return ""
-    return str(value)
+    return value if isinstance(value, str) else ""
 
 
 class GatewayInternalBase(APIView):
@@ -68,12 +66,31 @@ class GatewayInternalBase(APIView):
 
     @staticmethod
     def _session_or_none(request: Request, operation: str) -> "sessions_svc.SessionCheck | None":
-        """按载荷 Authorization 校验会话；无效返回 None。"""
+        """按载荷 Authorization 校验会话；无效返回 None。
+
+        支持两种凭证形态（执行端依据各自生态稳定可用）：
+        - ``Bearer <token>``：显式头形态；
+        - ``Basic base64(pip:<token>)``：pip netrc 形态（pip 对 Basic
+          自动携带，用户名固定 pip，密码为会话令牌）。
+        """
+        import base64
+        import binascii
+
         payload = GatewayInternalAuthorize._json_body(request)
         token_header = _body_str(payload, "authorization")
         token = token_header.removeprefix("Bearer ").strip()
         if not token or token == token_header and not token_header.startswith("Bearer "):
-            return None
+            basic_part = token_header.removeprefix("Basic ").strip()
+            if not basic_part or not token_header.startswith("Basic "):
+                return None
+            try:
+                decoded = base64.b64decode(basic_part, validate=True).decode("utf-8")
+            except (binascii.Error, UnicodeDecodeError):
+                return None
+            username, _, password = decoded.partition(":")
+            if username != "pip" or not password:
+                return None
+            token = password
         return sessions_svc.check_session(token, operation)
 
 
@@ -83,28 +100,34 @@ class GatewayInternalAuthorize(GatewayInternalBase):
     def post(self, request: Request) -> Response:
         """校验 ``Authorization`` 并返回授权视图。"""
         payload = self._json_body(request)
-        if not _body_str(payload, "authorization"):
+        if set(payload) != {"authorization"} or not _body_str(payload, "authorization"):
             return api_fail(message="载荷缺少 authorization", http_status=400)
         check = self._session_or_none(request, "index")
         if check is None:
             return api_fail(message="会话无效或已撤销", code="PIP_SESSION_INVALID", http_status=401)
-        # 授权项目集合：会话绑定 project_id 非空时限定该项目，否则为组内
-        # 已有快照（快照随实际访问产生，根页按组列出可见集合）
+        # 授权项目集合：会话绑定 project_id 非空时限定该项目（严格），
+        # 否则组内全可见（group_scoped=true，冷缓存首访新项目不因快照
+        # 尚未产生被拒；根页仍按已有快照列出）
         from src.apps.package_proxy.models import PipSession, ProjectSnapshot
 
         session = PipSession.objects.filter(id=check.session_id).first()
         if session is None:
             return api_fail(message="会话无效或已撤销", code="PIP_SESSION_INVALID", http_status=401)
         if session.project_id:
-            projects = [session.project_id]
-        else:
-            projects = sorted(
-                ProjectSnapshot.objects.filter(group=session.group).values_list("canonical_name", flat=True)
-            )
+            return api_success(data={
+                "session_id": check.session_id,
+                "group_id": check.group_id,
+                "projects": [session.project_id],
+                "group_scoped": False,
+            })
+        projects = sorted(
+            ProjectSnapshot.objects.filter(group=session.group).values_list("canonical_name", flat=True)
+        )
         return api_success(data={
             "session_id": check.session_id,
             "group_id": check.group_id,
             "projects": projects,
+            "group_scoped": True,
         })
 
 
@@ -114,22 +137,22 @@ class GatewayInternalProjectFiles(GatewayInternalBase):
     def post(self, request: Request) -> Response:
         """返回 canonical_name 的候选文件列表（网关改写为受控引用）。"""
         payload = self._json_body(request)
-        if not _body_str(payload, "authorization") or not _body_str(payload, "canonical_name"):
+        import re
+        if (set(payload) != {"authorization", "canonical_name"} or not _body_str(payload, "authorization")
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,198}[a-z0-9])?", _body_str(payload, "canonical_name"))):
             return api_fail(message="载荷缺少必填字段", http_status=400)
         check = self._session_or_none(request, "index")
         if check is None:
             return api_fail(message="会话无效或已撤销", code="PIP_SESSION_INVALID", http_status=401)
 
-        from src.apps.package_proxy.models import ProjectSnapshot, SourceGroup
+        from src.apps.package_proxy.models import SourceGroup
         from src.apps.package_proxy.services import catalog as catalog_svc
-        from src.apps.package_proxy.services import health as health_svc
-        from src.apps.package_proxy.services import simple_index, upstream
+        from src.apps.package_proxy.services import index_refresh
 
         group = SourceGroup.objects.filter(group_id=check.group_id, enabled=True).first()
         if group is None:
             return api_fail(message="源组不可用", http_status=404)
         canonical = _body_str(payload, "canonical_name")
-        session = self._session_or_none(request, "index")
         # 会话限定 project_id 时越界项目按 404（不泄露组内其他项目）
         from src.apps.package_proxy.models import PipSession
 
@@ -138,42 +161,24 @@ class GatewayInternalProjectFiles(GatewayInternalBase):
             return api_fail(message="项目不存在", http_status=404)
 
         snapshot = catalog_svc.ensure_snapshot(group, canonical, policy_revision=group.policy_revision)
-        # 候选来源优先缓存登记（Artifact 已有事实），缺失时回上游健康镜像
-        entries = self._cached_entries(snapshot)
-        if entries is not None:
-            return api_success(data={"files": entries})
-
-        mirror = health_svc.select_mirror(group)
-        if mirror is None:
-            return api_fail(message="上游镜像不可用", code="PIP_UPSTREAM_UNAVAILABLE", http_status=503)
-        try:
-            fetch = upstream.fetch_project_page(mirror, canonical)
-        except upstream.PackageNotFound:
+        result = index_refresh.lookup(snapshot, group.policy_revision)
+        if "pending" in result or "files" in result:
+            return api_success(data=result)
+        if "missing" in result:
             return api_fail(message="项目不存在", http_status=404)
-        except (upstream.UpstreamError, simple_index.SimpleIndexError) as exc:
-            return api_fail(message=f"上游项目页不可用: {exc}", code="PIP_UPSTREAM_UNAVAILABLE", http_status=503)
-        entries = [
-            {
-                "filename": entry.filename,
-                "hashes": dict(entry.hashes),
-                "requires_python": entry.requires_python or "",
-                "yanked": bool(entry.yanked),
-                "yanked_reason": entry.yanked_reason or "",
-            }
-            for entry in fetch.page.files
-        ]
-        return api_success(data={"files": entries})
+        cached = self._cached_entries(snapshot)
+        if cached is not None:
+            return api_success(data={"files": cached})
+        return api_fail(message="上游镜像不可用", code="PIP_UPSTREAM_UNAVAILABLE", http_status=503)
 
     @staticmethod
     def _cached_entries(snapshot) -> list[dict] | None:
-        """取缓存侧候选（全部 Artifact 均已就绪时直接复用，免回源）。"""
+        """取缓存侧就绪候选（上游不可达时的离线回落）。"""
         from src.apps.package_proxy.models import Artifact
 
-        artifacts = list(snapshot.artifacts.all())
+        artifacts = list(snapshot.artifacts.filter(status=Artifact.STATUS_READY))
         if not artifacts:
             return None
-        if any(a.status != Artifact.STATUS_READY for a in artifacts):
-            return None  # 存在未就绪登记：走上游取最新候选集
         return [
             {
                 "filename": a.original_filename,
@@ -187,56 +192,103 @@ class GatewayInternalProjectFiles(GatewayInternalBase):
 
 
 class GatewayInternalResolveFile(GatewayInternalBase):
-    """文件取件决策桥：opaque 引用 → 跳转或转发决策。"""
+    """Return one committed chunk or a final signed object, never fetch package bytes here."""
 
     def post(self, request: Request) -> Response:
-        """按引用给出取件决策（网关按决策跳转或流式转发）。"""
+        import hashlib
+        from django.db import transaction
+        from django.utils import timezone
+        from src.apps.package_proxy.models import Artifact, PipSession
+        from src.apps.package_proxy.services import catalog, streams
+        from src.apps.workers.task_queue import TaskQueue
+        from src.util.s3Utils import get_s3_bucket, get_s3_presign_client
+
         payload = self._json_body(request)
-        if not _body_str(payload, "authorization") or not _body_str(payload, "opaque_id"):
-            return api_fail(message="载荷缺少必填字段", http_status=400)
+        offset = payload.get("offset", 0)
+        opaque = payload.get("opaque_id")
+        name = payload.get("filename")
+        if (set(payload) - {"opaque_id", "authorization", "offset", "filename"}
+                or type(offset) is not int or not 0 <= offset <= streams.MAX_BYTES
+                or offset % streams.PART_SIZE or not isinstance(opaque, str) or not opaque or not payload.get("authorization")
+                or (name is not None and (not isinstance(name, str) or not name))):
+            return api_fail(message="文件请求无效", http_status=400)
         check = self._session_or_none(request, "files")
         if check is None:
-            return api_fail(message="会话无效或已撤销", code="PIP_SESSION_INVALID", http_status=401)
-        opaque = _body_str(payload, "opaque_id")
-        from src.apps.package_proxy.models import Artifact
-
-        artifact = self._artifact_by_opaque(check.group_id, opaque)
+            return api_fail(message="会话已失效", http_status=401)
+        rows = Artifact.objects.select_related("group", "snapshot").filter(
+            group__group_id=check.group_id, group__enabled=True
+        )
+        if name:
+            rows = rows.filter(original_filename=name)
+        scope = PipSession.objects.get(pk=check.session_id).project_id
+        if scope:
+            rows = rows.filter(snapshot__canonical_name=scope)
+        artifact = next((a for a in rows.iterator() if hashlib.sha256(
+            (a.snapshot.canonical_name + "\x00" + a.original_filename).encode()
+        ).hexdigest()[:32] == opaque), None)
         if artifact is None:
             return api_fail(message="文件不存在", http_status=404)
-        if artifact.status == Artifact.STATUS_READY and artifact.object_key:
-            # 命中缓存：网关侧跳转决策由部署层 S3 票据代理提供；本桥返回
-            # 对象键与摘要，跳转地址由网关按 S3_PUBLIC_BASE 契约生成
-            return api_success(data={
-                "filename": artifact.original_filename,
-                "object_key": artifact.object_key,
-                "sha256": artifact.sha256,
-                "cached": True,
-            })
-        # 未命中：受控回源地址（网关流式转发），来源登记缺失时 503
+        data = {"filename": artifact.original_filename, "sha256": artifact.sha256, "cached": False}
+        now = timezone.now()
+        from src.apps.s3_storage.state import current_mode
+        if current_mode().use_local:
+            return self._fallback(artifact, data)
+        if artifact.status == Artifact.STATUS_READY:
+            if not Artifact.objects.filter(pk=artifact.pk, status=Artifact.STATUS_READY,
+                                           download_generation=artifact.download_generation).update(
+                read_until=now + streams.READ_WINDOW, last_accessed_at=now
+            ):
+                return api_fail(message="文件正在清理", http_status=503)
+            url = get_s3_presign_client().presigned_get_object(
+                get_s3_bucket(), artifact.object_key, expires=timezone.timedelta(minutes=10)
+            )
+            return api_success(data={**data, "cached": True, "cached_url": url})
+        last = artifact.attempts.order_by("-generation").first()
+        if last and last.result == "failed" and last.finished_at and now - last.finished_at < timezone.timedelta(seconds=15):
+            from src.apps.package_proxy.models import CachePolicy
+            if last.failure_reason == "unavailable" or (
+                last.failure_reason == "capacity" and CachePolicy.load().online_fallback_on_full
+            ):
+                return self._fallback(artifact, data)
+            return api_fail(message="文件下载失败", http_status=503)
         if not artifact.source_url:
-            return api_fail(message="缓存未就绪", code="PIP_NOT_READY", http_status=503)
-        return api_success(data={
-            "filename": artifact.original_filename,
-            "source_url": artifact.source_url,
-            "sha256": artifact.sha256,
-            "cached": False,
-        })
+            return api_fail(message="没有可用的来源", http_status=503)
+        try:
+            claim = catalog.claim_download(artifact, holder="online")
+        except catalog.CatalogError:
+            return api_fail(message="文件暂不可用", http_status=503)
+        if claim and not claim.already_ready:
+            attempt = claim.attempt
+            def enqueue():
+                try:
+                    TaskQueue.enqueue("package_download", "package_proxy:stream", {"attempt_id": str(attempt.pk)},
+                                      idempotency_key=f"pip-stream:{attempt.pk}")
+                except Exception:
+                    catalog.fail_attempt(artifact, generation=claim.generation, reason="enqueue")
+                    raise
+            transaction.on_commit(enqueue)
+        else:
+            attempt = artifact.attempts.order_by("-generation").first()
+        if attempt is None:
+            return api_fail(message="下载状态已变化", http_status=503)
+        data["stream"] = streams.channel(attempt)
+        if attempt.available_bytes > offset:
+            number = offset // streams.PART_SIZE
+            data["chunk_url"] = get_s3_presign_client().presigned_get_object(
+                get_s3_bucket(), streams.part_key(attempt, number), expires=timezone.timedelta(minutes=5)
+            )
+        return api_success(data=data)
 
     @staticmethod
-    def _artifact_by_opaque(group_id: str, opaque: str) -> "Artifact | None":
-        """按不透明引用定位登记（引用 = sha256(group:artifact_id) 前 16 字节 hex）。
-
-        与网关侧 opaque 生成保持一致：引用不含可读语义、不可枚举。
-        """
-        import hashlib
-
-        from src.apps.package_proxy.models import Artifact
-
-        candidates = Artifact.objects.filter(group__group_id=group_id, snapshot__isnull=False)
-        for artifact in candidates.only("id", "snapshot__canonical_name", "original_filename"):
-            digest = hashlib.sha256(
-                (artifact.snapshot.canonical_name + "\x00" + artifact.original_filename).encode("utf-8")
-            ).hexdigest()[:32]
-            if hmac.compare_digest(digest, opaque):
-                return Artifact.objects.filter(pk=artifact.pk).first()
-        return None
+    def _fallback(artifact, data):
+        if not artifact.source_url or not artifact.sha256:
+            return api_fail(message="上游文件无法校验", http_status=503)
+        from src.apps.package_proxy.services import upstream
+        from urllib.parse import urlsplit
+        source = urlsplit(artifact.source_url)
+        hosts = upstream._host_set(artifact.group.file_hosts) | upstream._host_set(artifact.group.index_hosts)
+        origin = artifact.group.allowed_origins.filter(url=artifact.source_url).first()
+        allowed = origin.enabled if origin else source.netloc.lower() in hosts
+        if not allowed or source.username or source.password or source.scheme != "https":
+            return api_fail(message="文件来源未授权", http_status=403)
+        return api_success(data={**data, "source_url": artifact.source_url})

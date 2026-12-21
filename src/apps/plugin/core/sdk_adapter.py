@@ -1756,17 +1756,6 @@ class PluginCapabilityGateway:
             error,
         )
 
-    # 出网请求一律拒绝回环、内网与云元数据地址，防止插件借 SSRF 探测内网
-    _SSRF_BLOCKED_NETWORKS = (
-        ipaddress.ip_network("127.0.0.0/8"),
-        ipaddress.ip_network("10.0.0.0/8"),
-        ipaddress.ip_network("172.16.0.0/12"),
-        ipaddress.ip_network("192.168.0.0/16"),
-        ipaddress.ip_network("169.254.0.0/16"),
-        ipaddress.ip_network("::1/128"),
-        ipaddress.ip_network("fc00::/7"),
-    )
-
     def _network_request(self, method, egress, **kwargs):
         BasePlugin._require_permission(self._plugin, "network.access")
         self._check_rate("network.request", max_calls=30, window_seconds=10.0)
@@ -2604,6 +2593,7 @@ class PluginCapabilityGateway:
 
         BasePlugin._require_permission(self._plugin, "package.install")
         handler = PackagesBuildWheelhouseHandler(
+            managed=True,
             plugin_id=self._plugin.plugin_id,
             permissions=self.permissions,
             data_dir=self._plugin.context.get_plugin_data_dir(),
@@ -2613,8 +2603,29 @@ class PluginCapabilityGateway:
         )
         return handler.run(**kwargs)
 
+    def _package_owner(self, identity):
+        from hashlib import sha256
+
+        owner = f"plugin:{self._plugin.plugin_id}"
+        if identity.final_user_id is not None:
+            owner += f":user:{identity.final_user_id}"
+        return owner if len(owner) <= 64 else sha256(owner.encode()).hexdigest()
+
+    def _owned_preheat(self, job_id):
+        from src.apps.package_proxy.models import PreheatJob
+
+        identity = self._trusted_invocation_identity()
+        return PreheatJob.objects.filter(
+            pk=job_id, plugin_id=self._plugin.plugin_id, requested_by=self._package_owner(identity),
+            project_id__in=["", *map(str, identity.project_ids)],
+        ).first()
+
     def _packages_preheat(self, **kwargs):
-        """插件创建预热任务（声明 package.install；身份从插件上下文推导）。"""
+        """插件创建预热任务（声明 package.install；身份从插件上下文推导）。
+
+        项目授权：``project_id`` 必须属于当前可信调用的项目范围
+        （invocation 推导，插件不可伪造）；最终用户身份写入审计字段。
+        """
         from src.apps.plugin.base import BasePlugin
         from src.apps.package_proxy.services import preheats
         from src.apps.package_proxy.services.preheats import PreheatError
@@ -2634,14 +2645,24 @@ class PluginCapabilityGateway:
         target = kwargs.get("target")
         if target is not None and type(target) is not dict:
             raise ValueError("target 必须是对象")
+        # 项目授权：project_id 只能取可信调用身份的项目范围（invocation
+        # 推导，插件载荷不可伪造）；未声明项目范围的调用不得指定项目
+        identity = self._trusted_invocation_identity()
+        requested_project = str(kwargs.get("project_id") or "")
+        allowed_projects = {str(p) for p in identity.project_ids}
+        if requested_project and requested_project not in allowed_projects:
+            raise ValueError("project_id 不在当前调用的项目授权范围内")
+        from hashlib import sha256
+        owner = self._package_owner(identity)
+        scope = sha256(f"{owner}\0{requested_project}\0{idempotency_key}".encode()).hexdigest()
         try:
             job, created = preheats.create_preheat_job(
-                requested_by=f"plugin:{self._plugin.plugin_id}",
+                requested_by=owner,
                 requirements_text=requirements_text,
-                idempotency_key=f"plugin:{self._plugin.plugin_id}:{idempotency_key}",
+                idempotency_key=f"plugin:{self._plugin.plugin_id}:{scope}",
                 group_id=group_id or None,
                 plugin_id=self._plugin.plugin_id,
-                project_id=str(kwargs.get("project_id") or ""),
+                project_id=requested_project,
                 target=target or {},
             )
         except (ValueError, PreheatError) as exc:
@@ -2660,7 +2681,7 @@ class PluginCapabilityGateway:
         BasePlugin._require_permission(self._plugin, "package.install")
         if type(job_id) is not str or not job_id:
             raise ValueError("job_id 必须是非空字符串")
-        job = PreheatJob.objects.filter(pk=job_id, plugin_id=self._plugin.plugin_id).first()
+        job = self._owned_preheat(job_id)
         if job is None:
             # 不泄露其他插件任务的存在性：统一按未找到
             return {"job_id": job_id, "found": False}
@@ -2689,7 +2710,7 @@ class PluginCapabilityGateway:
         BasePlugin._require_permission(self._plugin, "package.install")
         if type(job_id) is not str or not job_id:
             raise ValueError("job_id 必须是非空字符串")
-        job = PreheatJob.objects.filter(pk=job_id, plugin_id=self._plugin.plugin_id).first()
+        job = self._owned_preheat(job_id)
         if job is None:
             return {"job_id": job_id, "found": False, "accepted": False}
         accepted = preheats.request_cancel(job)

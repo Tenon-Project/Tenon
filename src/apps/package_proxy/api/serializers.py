@@ -131,6 +131,19 @@ def parse_mirror_input(payload: dict, *, partial: bool = False) -> dict:
     return result
 
 
+def parse_rotation(payload: dict) -> dict:
+    reject_unknown(payload, {"index_url", "username", "secret", "expected_revision"})
+    revision = payload.get("expected_revision")
+    if type(revision) is not int or not 1 <= revision < 2**31:
+        raise ValidationError("配置版本无效")
+    return {
+        "index_url": validate_https_url(require_str(payload, "index_url", max_length=500), key="index_url"),
+        "expected_revision": revision,
+        "_credentials": (require_str(payload, "username", max_length=200),
+                         require_str(payload, "secret", max_length=500)),
+    }
+
+
 def parse_rule_input(payload: dict, *, partial: bool = False) -> dict:
     """校验规则写入载荷。"""
     reject_unknown(
@@ -215,9 +228,7 @@ def parse_preheat_input(payload: dict) -> dict:
         if not isinstance(target, dict):
             raise ValidationError("字段 target 必须是对象")
         reject_unknown(target, {"platform", "architecture", "python_version", "implementation", "abi", "accelerator"})
-        result["target"] = {
-            k: target[k] for k in target
-        }
+        result["target"] = {k: require_str(target, k, max_length=64) for k in target}
     return result
 
 

@@ -59,6 +59,27 @@ class PackageProxyAPITests(BaseTestCase):
 
     # ---- 管理员读写全链 ----
 
+    def test_rule_preview_and_cache_lock(self):
+        from src.apps.package_proxy.services import catalog
+
+        self._auth_admin()
+        group = SourceGroup.objects.create(group_id="torch", name="Torch")
+        response = self.client.post(f"{BASE}/rules", {
+            "group_id": group.group_id, "rule_kind": "package_rule", "package_pattern": "torch*",
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        match = self.client.post(f"{BASE}/match", {"package": "TorchVision"}, format="json")
+        self.assertEqual(match.json()["data"]["group_id"], "torch")
+        artifact = catalog.ensure_artifact(catalog.ensure_snapshot(group, "torchvision"),
+                                           kind=Artifact.KIND_WHEEL, original_filename="torchvision.whl")
+        Artifact.objects.filter(pk=artifact.pk).update(status="ready")
+        url = f"{BASE}/artifacts/{artifact.pk}/locks"
+        self.assertEqual(self.client.post(url, {"holder_kind": "admin"}, format="json").status_code, 200)
+        data = self.client.get(f"{BASE}/artifacts?q=vision").json()["data"]
+        self.assertTrue(data[0]["locked"])
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.assertFalse(self.client.get(f"{BASE}/artifacts?q=vision").json()["data"][0]["locked"])
+
     def test_admin_group_crud(self) -> None:
         """管理员创建→更新（乐观版本）→删除源组，DB 副作用核对。"""
         self._auth_admin()
@@ -88,6 +109,124 @@ class PackageProxyAPITests(BaseTestCase):
         resp = self.client.delete(f"{BASE}/groups/api-g1")
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(SourceGroup.objects.filter(group_id="api-g1").exists())
+
+    def test_rotate_mirror_credentials(self):
+        from src.apps.package_proxy.utils.crypto import decrypt_mirror_credentials
+
+        group = SourceGroup.objects.create(group_id="rotation", name="rotation")
+        other = SourceGroup.objects.create(group_id="other-api", name="other-api")
+        mirror = Mirror.objects.create(group=group, index_url="https://mirror.example/simple")
+        path = f"{BASE}/groups/rotation/mirrors"
+        data = {"expected_revision": group.policy_revision, "index_url": mirror.index_url,
+                "username": "private-account", "secret": "private-password"}
+        self._auth_viewer()
+        self.assertEqual(self.client.put(path, data, format="json").status_code, 403)
+        self._auth_admin()
+        for invalid in ({"expected_revision": True}, {"secret": ""}, {"extra": 1}):
+            self.assertEqual(self.client.put(path, data | invalid, format="json").status_code, 400)
+        self.assertEqual(self.client.put(f"{BASE}/groups/other-api/mirrors", data, format="json").status_code, 404)
+        other.refresh_from_db()
+        self.assertEqual(other.policy_revision, data["expected_revision"])
+        result = self.client.put(path, data, format="json")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.client.put(path, data | {"secret": "overwritten"}, format="json").status_code, 409)
+        mirror.refresh_from_db()
+        self.assertEqual(decrypt_mirror_credentials(mirror.encrypted_credentials), (data["username"], data["secret"]))
+        for response in (result, self.client.get(path), self.client.get(f"{BASE}/groups/rotation")):
+            self.assertNotIn(data["secret"], str(response.json()))
+            self.assertNotIn(data["username"], str(response.json()))
+
+    def test_cleanup_guard_receipt_and_result_scope(self):
+        from unittest.mock import patch
+        from django.core import signing
+        from src.apps.core.guard.contracts import ActorKind, GuardActor, GuardIntent
+        from src.apps.core.guard.services.entry import GuardEntry
+        from src.apps.package_proxy.services.cleanup import KIND
+
+        self._auth_admin()
+        path = f"{BASE}/cleanup"
+        data = {"target_free_bytes": 512}
+        actor = GuardActor(kind=ActorKind.USER, user_id=self.admin_user.pk)
+        receipt = GuardEntry().preflight(GuardIntent(kind_id=KIND, payload=data), actor).receipt
+        headers = {"HTTP_X_GUARD_RECEIPT": receipt.token}
+        with patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="one") as send:
+            wrong = self.client.post(path, {"target_free_bytes": 513}, format="json", **headers)
+            self.assertEqual(wrong.status_code, 403)
+            result = self.client.post(path, data, format="json", **headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(self.client.post(path, data, format="json", **headers).status_code, 403)
+            send.assert_called_once()
+        ticket = result.json()["data"]["ticket"]
+        foreign = signing.dumps([self.viewer_user.pk, "one"], salt=KIND)
+        with patch("src.apps.workers.task_queue.TaskQueue.get_result") as get:
+            self.assertEqual(self.client.get(path, {"ticket": foreign}).status_code, 404)
+            get.assert_not_called()
+            get.return_value = {"status": "ok", "result": {"evicted": 1, "freed_bytes": 512, "failed_skipped": 0}}
+            self.assertEqual(self.client.get(path, {"ticket": ticket}).json()["data"]["freed_bytes"], 512)
+
+    def test_cleanup_worker_reports_after_execution(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from src.apps.package_proxy.services import cleanup, maintenance
+        from src.apps.package_proxy import tasks
+        from src.apps.workers.task_queue import get_terminal_failure_handler
+
+        ctx = SimpleNamespace(actor=SimpleNamespace(user_id=self.admin_user.pk),
+                              payload={"target_free_bytes": 64}, guard_id="approval-id")
+        with patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="task") as send, \
+             patch("src.apps.core.guard.services.entry.GuardEntry.report_result") as report, \
+             patch("src.apps.package_proxy.services.streams.cleanup_parts"), \
+             patch.object(maintenance, "run_lru_cleanup") as run:
+            self.assertTrue(cleanup.CleanupGuard().execute(ctx).accepted)
+            payload = send.call_args.args[2]
+            self.assertEqual(payload["guard_id"], ctx.guard_id)
+            report.assert_not_called()
+            run.return_value = maintenance.CleanupOutcome(1, 1, 0, 0, 64)
+            result = tasks.handle_maintenance_cleanup(payload)
+            report.assert_called_once_with(ctx.guard_id, ok=True, detail=result)
+            with patch.object(tasks, "report", side_effect=RuntimeError("unavailable")):
+                with self.assertRaises(RuntimeError):
+                    tasks.handle_maintenance_cleanup(payload)
+            self.assertEqual(tasks.handle_maintenance_cleanup(payload), result)
+            run.assert_called_once()
+            ctx.guard_id = "partial-id"
+            payload = payload | {"guard_id": ctx.guard_id}
+            run.return_value = maintenance.CleanupOutcome(1, 0, 0, 0, 0, 1)
+            result = tasks.handle_maintenance_cleanup(payload)
+            report.assert_called_with(ctx.guard_id, ok=False, detail=result)
+            ctx.guard_id = "failed-id"
+            get_terminal_failure_handler(cleanup.TASK)(payload | {"guard_id": ctx.guard_id}, None)
+            report.assert_called_with(ctx.guard_id, ok=False, detail={"reason": "worker_failed"})
+
+    def test_cleanup_enqueued_not_synchronous(self) -> None:
+        """手动清理入队 Worker 受理，HTTP 内不执行 S3 删除。"""
+        from unittest import mock as _mock
+
+        self._auth_admin()
+        with _mock.patch(
+            "src.apps.package_proxy.services.maintenance.run_lru_cleanup"
+        ) as fake_cleanup, _mock.patch(
+            "src.apps.workers.task_queue.TaskQueue.enqueue"
+        ) as fake_enqueue:
+            resp = self.client.post(f"{BASE}/cleanup", {"target_free_bytes": 1024}, format="json")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()["data"]
+        self.assertTrue(data["accepted"])
+        self.assertEqual(data["target_free_bytes"], 1024)
+        # HTTP 路径零外部 IO：同步清理未被调用，入队携带目标
+        fake_cleanup.assert_not_called()
+        self.assertEqual(fake_enqueue.call_count, 1)
+        enqueued = fake_enqueue.call_args
+        self.assertEqual(enqueued.args[0], "package_proxy")
+        self.assertEqual(enqueued.args[1], "package_proxy.maintenance_cleanup")
+        self.assertEqual(enqueued.kwargs.get("payload", enqueued.args[2] if len(enqueued.args) > 2 else {}).get("target_free_bytes"), 1024)
+
+    def test_cleanup_invalid_target_rejected(self) -> None:
+        """非法目标字节（负数/布尔/字符串）拒绝。"""
+        self._auth_admin()
+        for bad in (-1, True, "many"):
+            resp = self.client.post(f"{BASE}/cleanup", {"target_free_bytes": bad}, format="json")
+            self.assertEqual(resp.status_code, 400, f"target={bad!r} 应拒绝")
 
     def test_admin_mirror_credentials_not_echoed(self) -> None:
         """镜像凭证写入后任何响应不回显。"""

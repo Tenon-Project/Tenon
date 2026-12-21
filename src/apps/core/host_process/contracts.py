@@ -614,13 +614,11 @@ def validate_ipv4_address(value: object, *, field_name: str, allow_empty: bool =
         ip = ipaddress.IPv4Address(raw)
     except (ipaddress.AddressValueError, ValueError) as exc:
         raise ValueError(f"{field_name} 必须是合法 IPv4 地址: {value!r}") from exc
-    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_link_local or str(ip) in {"100.100.100.200", "192.0.0.192", "168.63.129.16"}:
-        raise ValueError(f"{field_name} 不属于允许的广播网络")
     return str(ip)
 
 
 def validate_bmc_host(value: object) -> str:
-    """校验 BMC IP 或主机名，拒绝控制字符、空白与 SSRF 元数据地址。"""
+    """校验 BMC IP 或主机名格式（不做私网/回环/元数据拦截）。"""
     if type(value) is not str or not value:
         raise ValueError("bmc_host 必须是非空字符串")
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
@@ -630,30 +628,11 @@ def validate_bmc_host(value: object) -> str:
     except ValueError:
         ip = None
     if ip is not None:
-        mapped = ip.ipv4_mapped if ip.version == 6 else None
-        if (
-            ip.is_unspecified
-            or ip.is_multicast
-            or str(ip) in BMC_METADATA_IP_STRINGS
-            or (ip.version == 4 and ip.is_link_local)
-            or (
-                mapped is not None
-                and (
-                    mapped.is_unspecified
-                    or mapped.is_multicast
-                    or mapped.is_link_local
-                    or str(mapped) in BMC_METADATA_IP_STRINGS
-                )
-            )
-        ):
-            raise ValueError(f"bmc_host 禁止使用保留或元数据地址: {value!r}")
         return str(ip)
 
     lowered = value.lower().rstrip(".")
     if not lowered or len(lowered) > 253:
         raise ValueError(f"bmc_host 主机名格式非法: {value!r}")
-    if lowered in BMC_METADATA_HOSTNAMES or lowered.endswith(".metadata.google.internal"):
-        raise ValueError(f"bmc_host 禁止使用元数据主机名: {value!r}")
     labels = lowered.split(".")
     if any(BMC_HOSTNAME_LABEL_RE.fullmatch(label) is None for label in labels):
         raise ValueError(f"bmc_host 主机名格式非法: {value!r}")

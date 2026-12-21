@@ -349,8 +349,6 @@ def validate_url(method: str, url: str, policy: NetworkRequestPolicy) -> str:
         port = 443 if scheme == "https" else 80
     if policy.ports and port not in policy.ports:
         raise NetworkPolicyError(f"网络出口不允许 port: {port}")
-    if not policy.allow_private_network:
-        _assert_host_is_public(host, False, policy)
     return url
 
 

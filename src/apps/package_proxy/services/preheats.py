@@ -93,7 +93,10 @@ def create_preheat_job(
 
     existing = PreheatJob.objects.filter(idempotency_key=idempotency_key).first()
     if existing is not None:
-        if existing.requirements_digest != digest:
+        if (existing.requirements_digest != digest or existing.target != (target or {})
+                or existing.group_id != (group.pk if group else None)
+                or existing.requested_by != requested_by or existing.plugin_id != (plugin_id or "")
+                or existing.project_id != (project_id or "")):
             raise PreheatError("幂等键已存在且载荷不同", idempotency_key)
         return existing, False
 
@@ -123,7 +126,7 @@ def _enqueue_preheat(job_id: str) -> None:
             PREHEAT_QUEUE,
             PREHEAT_TASK_TYPE,
             {"job_id": job_id},
-            idempotency_key=f"preheat:{job_id}",
+            idempotency_key=f"preheat:{job_id}:{PreheatJob.objects.get(pk=job_id).attempt_count}",
         )
     except Exception as exc:  # noqa: BLE001 - 入队失败补偿，不阻断已提交任务
         Log.warning(f"预热任务入队失败（等待调度补偿）: {job_id} {exc}")
@@ -160,8 +163,8 @@ def begin_attempt(job: PreheatJob, *, stage: str) -> int | None:
         新尝试代次；任务已终态或取消请求中返回 None。
     """
     allowed = {
-        PreheatJob.STATUS_RESOLVING: (PreheatJob.STATUS_QUEUED, PreheatJob.STATUS_RESOLVING),
-        PreheatJob.STATUS_DOWNLOADING: (PreheatJob.STATUS_RESOLVING, PreheatJob.STATUS_DOWNLOADING),
+        PreheatJob.STATUS_RESOLVING: (PreheatJob.STATUS_QUEUED,),
+        PreheatJob.STATUS_DOWNLOADING: (PreheatJob.STATUS_RESOLVING,),
     }
     from_states = allowed.get(stage, ())
     with transaction.atomic():
@@ -176,7 +179,7 @@ def begin_attempt(job: PreheatJob, *, stage: str) -> int | None:
         current.attempt_count += 1
         next_attempt = current.attempt_count
         PreheatJob.objects.filter(pk=current.pk).update(
-            status=stage, attempt_count=next_attempt
+            status=stage, attempt_count=next_attempt, updated_at=timezone.now()
         )
         return next_attempt
 
@@ -243,10 +246,13 @@ def finalize_job(job: PreheatJob) -> str:
         final = PreheatJob.STATUS_PARTIAL
     else:
         final = PreheatJob.STATUS_FAILED
-    PreheatJob.objects.filter(pk=job.pk).update(
+    updated = PreheatJob.objects.filter(pk=job.pk).exclude(status__in=("cancel_requested", "cancelled")).update(
         status=final, finished_at=now,
         failure_reason=(failed[0].failure_reason if failed else "")[:300],
     )
+    if not updated:
+        confirm_cancelled(job)
+        return PreheatJob.STATUS_CANCELLED
     return final
 
 
@@ -263,9 +269,12 @@ def retry_job(job: PreheatJob) -> PreheatJob | None:
         current = PreheatJob.objects.select_for_update().filter(pk=job.pk).first()
         if current is None:
             return None
-        if current.status in (PreheatJob.STATUS_SUCCEEDED, PreheatJob.STATUS_CANCELLED):
+        if current.status not in (PreheatJob.STATUS_FAILED, PreheatJob.STATUS_PARTIAL):
             return None
         current.status = PreheatJob.STATUS_QUEUED
-        current.save(update_fields=["status"])
+        current.finished_at = None
+        current.failure_reason = ""
+        current.save(update_fields=["status", "finished_at", "failure_reason", "updated_at"])
+        current.items.filter(result=PreheatItem.RESULT_FAILED).update(result=PreheatItem.RESULT_PENDING, failure_reason="")
         transaction.on_commit(lambda: _enqueue_preheat(str(current.id)))
         return current

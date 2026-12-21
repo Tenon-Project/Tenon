@@ -77,6 +77,17 @@ def register_builtin_scheduler_jobs(
     独立 ``run_scheduler`` 进程和本地 embedded worker 必须共同调用本函数，
     以保证节点在线清扫、审批过期等主系统任务不会因运行模式不同而缺失。
     """
+    from functools import partial
+    from src.apps.core.modules.loader import load_module_manifests
+    from src.apps.workers.task_queue import TaskQueue
+
+    for module in load_module_manifests():
+        for spec in module.scheduler_jobs:
+            if spec.worker_queue and spec.interval_seconds > 0:
+                runner.add_interval_job(
+                    partial(TaskQueue.enqueue, spec.worker_queue, spec.job_id, {}),
+                    spec.job_id, spec.interval_seconds, owner=module.module_id,
+                )
     node_tasks = NodeManagerTasks()
     runner.add_interval_job(
         node_tasks.handle_alarm_trends,

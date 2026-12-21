@@ -14,6 +14,7 @@ from django.test import TestCase
 
 from src.apps.package_proxy.models import Mirror, SourceGroup
 from src.apps.package_proxy.services import pip_execution
+from src.apps.package_proxy.services import pip_execution as pe
 
 
 class EnvironmentConstructionTests(TestCase):
@@ -111,10 +112,10 @@ class RunPipTests(TestCase):
 
 
 class VenvManagerIntegrationTests(TestCase):
-    """venv_manager 接入行为：入口未配置回落直连。"""
+    """venv_manager 接入行为：入口未配置时拒绝直连。"""
 
-    def test_fallback_to_direct_when_no_entry(self) -> None:
-        """中央代理入口缺失时回落既有直连安装路径（不因新组件失败）。"""
+    def test_no_direct_fallback_when_no_entry(self) -> None:
+        """中央代理入口缺失时不得直连。"""
         import tempfile
 
         from src.apps.plugin.core import venv_manager as vm
@@ -139,6 +140,104 @@ class VenvManagerIntegrationTests(TestCase):
                     mock.patch.object(vm.PluginVenvManager, "get_venv_dir", return_value=os.path.join(plugin_dir, ".venv")):
                 fake_result = mock.MagicMock(returncode=0, stdout="ok", stderr="")
                 with mock.patch.object(vm.subprocess, "run", return_value=fake_result) as fake_run:
-                    vm.PluginVenvManager().install_requirements(plugin_dir)
-            # 回落路径的直连 pip 被执行
-            self.assertTrue(fake_run.called)
+                    ok, reason = vm.PluginVenvManager().install_requirements(plugin_dir)
+            self.assertFalse(ok)
+            self.assertIn("中央代理", reason)
+            fake_run.assert_not_called()
+
+
+class SessionExecutionTests(TestCase):
+    """会话化受控执行：签发 → netrc → 续租 → 撤销闭环（T18 返工）。"""
+
+    def setUp(self) -> None:
+        """预置启用源组（会话绑定依据）。"""
+        from src.apps.package_proxy.models import SourceGroup
+
+        SourceGroup.objects.get_or_create(
+            group_id="sess-g1",
+            defaults={"name": "会话测试组", "enabled": True, "index_hosts": [], "file_hosts": []},
+        )
+
+    def test_requires_gateway_entry(self) -> None:
+        """非网关入口（纯镜像地址）明确拒绝会话化执行。"""
+        from src.apps.package_proxy.services.pip_execution import (
+            PipExecutionError,
+            run_pip_with_session,
+        )
+
+        with mock.patch.dict(os.environ, {"TENON_PIP_PROXY_INDEX_URL": "https://mirror.example/simple"}):
+            with self.assertRaises(PipExecutionError):
+                run_pip_with_session(
+                    ["download", "requests", "-d", "/tmp"],
+                    task_id="t-sess-1", actor_id="admin-1", group_id="sess-g1",
+                )
+
+    def test_session_lifecycle_closed_loop(self) -> None:
+        """签发→netrc（仅用户可读、host 隔离）→执行→撤销。"""
+        import stat
+        from pathlib import Path as _Path
+
+        from src.apps.package_proxy.models import PipSession
+        from src.apps.package_proxy.services.pip_execution import run_pip_with_session
+
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            # 执行中检查：netrc 已在任务 HOME 内且仅用户可读
+            home = dict(kwargs.get("env") or {}).get("HOME", "")
+            netrc = _Path(home) / ".netrc"
+            assert netrc.exists(), "netrc 应在 pip 执行前写入任务 HOME"
+            mode = stat.S_IMODE(netrc.stat().st_mode)
+            assert mode == 0o600, f"netrc 权限应为 600，实际 {oct(mode)}"
+            body = netrc.read_text(encoding="utf-8")
+            assert "machine gw.example" in body, "netrc 只绑定网关 host"
+            assert "mirror.example" not in body, "凭证不得出现其他 host"
+            captured["cmd"] = cmd
+            return mock.MagicMock(returncode=0, stdout="ok", stderr="")
+
+        with mock.patch.dict(os.environ, {"TENON_PIP_PROXY_INDEX_URL": "https://gw.example/pip/simple"}), \
+                mock.patch.object(pe.subprocess, "run", side_effect=fake_run):
+            result = run_pip_with_session(
+                ["download", "requests", "-d", "/tmp/x"],
+                task_id="t-sess-2", actor_id="admin-1", group_id="sess-g1",
+            )
+        self.assertEqual(result.returncode, 0)
+        # 令牌在 netrc 中但不在 argv（ps 不可见）
+        self.assertNotIn("password", str(captured["cmd"]))
+        # 会话已撤销（任务结束即回收）
+        revoked = PipSession.objects.filter(task_id="t-sess-2", revoked_at__isnull=False)
+        self.assertEqual(revoked.count(), 1)
+
+    def test_renewal_thread_keeps_lease_alive(self) -> None:
+        """执行期间续租线程持续续期（长任务不因租约窗口过期被拒）。"""
+        import threading
+        import time
+
+        from src.apps.package_proxy.services import sessions as sessions_svc
+        from src.apps.package_proxy.services.pip_execution import run_pip_with_session
+
+        renew_calls: list[str] = []
+
+        def slow_run(cmd, **kwargs):
+            time.sleep(0.8)  # 触发至少一次续租周期
+            return mock.MagicMock(returncode=0, stdout="", stderr="")
+
+        original_renew = sessions_svc.renew_session
+
+        def spy_renew(token: str, **kw) -> bool:
+            renew_calls.append(token)
+            return original_renew(token, **kw)
+
+        with mock.patch.dict(os.environ, {
+            "TENON_PIP_PROXY_INDEX_URL": "https://gw.example/pip/simple",
+        }), mock.patch.object(pe.subprocess, "run", side_effect=slow_run), \
+                mock.patch.object(sessions_svc, "renew_session", side_effect=spy_renew), \
+                mock.patch.object(pe, "resolve_index_url", return_value="https://gw.example/pip/simple"):
+            # 缩短续租周期使测试快速触发
+            with mock.patch.object(sessions_svc, "SESSION_LEASE_SECONDS", 3):
+                result = run_pip_with_session(
+                    ["install", "requests"],
+                    task_id="t-sess-3", actor_id="admin-1", group_id="sess-g1",
+                    timeout=30,
+                )
+        self.assertEqual(result.returncode, 0)

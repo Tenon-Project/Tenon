@@ -93,9 +93,9 @@ def issue_session(spec: SessionSpec) -> IssuedSession:
             plugin_id=spec.plugin_id or "",
             operations=sorted(spec.operations),
             token_digest=_digest(token),
-            expires_at=now + SESSION_MAX_LIFETIME,
+            expires_at=now + timedelta(seconds=SESSION_LEASE_SECONDS),
         )
-        _write_lease(session, SESSION_LEASE_SECONDS)
+    _write_lease(session, SESSION_LEASE_SECONDS)
     return IssuedSession(token=token, session_id=str(session.id), lease_seconds=SESSION_LEASE_SECONDS)
 
 
@@ -140,7 +140,7 @@ def check_session(token: str, operation: str) -> SessionCheck | None:
         if session is None:
             return None
 
-    if session.revoked_at is not None:
+    if session.revoked_at is not None or not session.group.enabled:
         return None
     if timezone.now() > session.expires_at:
         return None
@@ -174,7 +174,13 @@ def renew_session(token: str, *, renewal_window: int = SESSION_LEASE_SECONDS) ->
     if session.revoked_at is not None or now > session.expires_at:
         _write_lease(session, 0)  # 清理残留租约
         return False
-    _write_lease(session, renewal_window)
+    expiry = min(now + timedelta(seconds=min(SESSION_LEASE_SECONDS, renewal_window)),
+                 session.created_at + SESSION_MAX_LIFETIME)
+    if expiry <= now or not PipSession.objects.filter(
+        pk=session.pk, revoked_at=None, expires_at__gt=now, group__enabled=True,
+    ).update(expires_at=expiry):
+        return False
+    _write_lease(session, int((expiry-now).total_seconds()))
     return True
 
 

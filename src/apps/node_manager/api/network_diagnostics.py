@@ -34,6 +34,16 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
     return node
 
 
+def list_runs(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    try:
+        user = _actor(request)
+        node = _node(user, node_uuid, PERM_VIEW_NODE_DIAGNOSTICS)
+        runs = NetworkDiagnosticRun.objects.filter(node=node).order_by("-created_at")[:30]
+        return api_success(data={"items": [run_to_dict(run) for run in runs]})
+    except NetworkDiagnosticError as exc:
+        return api_fail(message=exc.message, code=exc.code, http_status=exc.http_status)
+
+
 def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
     try:
         user = _actor(request)

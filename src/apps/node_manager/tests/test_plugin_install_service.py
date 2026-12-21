@@ -10,6 +10,9 @@ from src.plugin_sdk.errors import PluginPermissionError, PluginValidationError
 @pytest.mark.parametrize(
     "command",
     (
+        "systemctl restart node-client",
+        "journalctl -u node-client -n 100",
+        "pip3 install --force-reinstall --no-deps node-client",
         "systemctl restart sm-agent",
         "journalctl -u sm-agent -n 100",
         "pip3 install --force-reinstall --no-deps tenon-node",

@@ -2,8 +2,9 @@
 
 复用 ``pip download`` 作为解析器（不手写"取最大版本"）；跨架构
 marker 引导与平台标签归一复用 ``packages_capability`` 的纯函数。
-解析产物是逐文件清单（文件名 + 来源镜像），下载由
-``preheat_download`` 申领 Artifact 后执行。
+``pip download`` 的产物就是最终缓存对象本体——解析阶段直接保留
+落盘文件与真实 SHA-256/大小（下载阶段从本地文件发布，不再二次
+请求上游），杜绝把镜像索引地址当成安装包地址下载。
 
 仅源码且必须运行不受信构建代码时，由调用方标记无法安全预热，
 不得把不完整环境标为离线可用。
@@ -12,6 +13,7 @@ marker 引导与平台标签归一复用 ``packages_capability`` 的纯函数。
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -35,19 +37,23 @@ DOWNLOAD_TIMEOUT_SECONDS = 3600
 
 @dataclasses.dataclass(frozen=True)
 class ResolvedFile:
-    """单个解析产物：文件名与来源镜像（下载申领依据）。"""
+    """单个解析产物：落盘文件与真实摘要（发布依据，不回源）。"""
 
     canonical_name: str
     filename: str
     index_url: str
+    local_path: str = ""
+    sha256: str = ""
+    size_bytes: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
 class ResolveOutcome:
-    """一次预热解析的结论。"""
+    """一次预热解析的结论：产物目录由调用方负责清理。"""
 
     files: tuple[ResolvedFile, ...]
     selected_mirror_url: str
+    work_dir: str
     warnings: tuple[str, ...]
 
 
@@ -64,11 +70,28 @@ def resolve_job_requirements(job: PreheatJob) -> tuple[ParsedRequirements, Sourc
     if not parsed.requirements:
         raise PreheatError("预热清单为空")
 
-    group = job.group
-    if group is None:
-        group = SourceGroup.objects.filter(is_default=True, enabled=True).first()
-    if group is None:
-        raise PreheatError("无可用的默认源组")
+    from . import policy
+    target = job.target or {}
+    environment = policy.Target(
+        platform=target.get("platform", "linux"), architecture=target.get("architecture", ""),
+        python_version=target.get("python_version", "3.11"), implementation=target.get("implementation", "cp"),
+        abi=target.get("abi", ""), accelerator=target.get("accelerator"),
+    )
+    try:
+        groups = {policy.resolve_group_for_url(url).group for url in (
+            parsed.index_urls + parsed.extra_index_urls + parsed.find_links_urls
+        )}
+        if job.group_id:
+            groups.add(job.group)
+        if not job.group_id and not parsed.index_urls:
+            groups.update(policy.resolve_group_for_package(item.name, environment).group for item in parsed.requirements)
+    except policy.PolicyError as exc:
+        raise PreheatError(exc.reason) from exc
+    if len(groups) != 1:
+        raise PreheatError("预热清单包含冲突的源组")
+    group = groups.pop()
+    if not group.enabled:
+        raise PreheatError("预热源组已禁用")
     return parsed, group
 
 
@@ -99,84 +122,111 @@ def resolve_target_files(
     if mirror is None:
         raise PreheatError("源组内无可用镜像（健康结论全降级或冷却中）")
 
-    # 重写清单：剥离源配置（解析只用选中的镜像），保留约束/markers/哈希
-    lines = [
-        f"{entry.name}{'[' + ','.join(entry.extras) + ']' if entry.extras else ''}"
-        f"{' ' + entry.raw_tail if entry.raw_tail else ''}"
-        for entry in parsed.requirements
-        if entry.direct_url is None
-    ]
-    for entry in parsed.requirements:
-        if entry.direct_url is not None:
-            raise PreheatError(
-                "预热清单含直接 URL 引用，请管理员先登记直链", entry.direct_url
-            )
-
+    direct = [item for item in parsed.requirements if item.direct_url]
     overrides = _target_marker_overrides(platform, architecture, python_version)
 
-    with tempfile.TemporaryDirectory(prefix="pip-preheat-resolve-") as tmp:
-        req_path = Path(tmp) / "requirements.txt"
-        req_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        cmd = [
-            sys.executable,
-            "-c",
-            _MARKER_BOOTSTRAP,
-            _json_overrides(overrides),
-            "--",
-            "-m",
-            "pip",
-            "download",
-            "-r",
-            str(req_path),
-            "-d",
-            tmp,
-            "--only-binary=:all:",
-            "--no-cache-dir",
-            "--disable-pip-version-check",
-            "--quiet",
-            "--index-url",
-            mirror.index_url,
-            "--platform",
-            platform_tag,
-            "--python-version",
-            python_version,
-        ]
-        try:
-            completed = subprocess.run(  # noqa: S603 - 参数全部受控拼装
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=DOWNLOAD_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise PreheatError(f"pip 解析超时（{DOWNLOAD_TIMEOUT_SECONDS}s）") from exc
-        if completed.returncode != 0:
-            raise PreheatError(
-                "pip 解析失败（不完整环境不得标记离线可用）",
-                (completed.stderr or completed.stdout)[-300:],
-            )
+    # 产物目录由调用方（run_preheat_job）在发布完成后清理：pip download
+    # 的落盘文件就是缓存对象本体，保留到下载阶段直接发布
+    work_dir = tempfile.mkdtemp(prefix="pip-preheat-resolve-")
+    tmp = work_dir
+    req_path = Path(tmp) / "requirements.txt"
+    cmd = [
+        sys.executable,
+        "-c",
+        _MARKER_BOOTSTRAP,
+        _json_overrides(overrides),
+        "download",
+        "-r",
+        str(req_path),
+        "-d",
+        tmp,
+        "--only-binary=:all:",
+        "--no-cache-dir",
+        "--disable-pip-version-check",
+        "--quiet",
+        "--index-url",
+        mirror.index_url,
+        "--platform",
+        platform_tag,
+        "--python-version",
+        python_version,
+    ]
+    try:
+        from .preheat_index import local_index
+        from .pip_execution import build_pip_environment
 
-        warnings: list[str] = []
-        files: list[ResolvedFile] = []
-        for path in sorted(Path(tmp).iterdir()):
-            if path.is_file() and path.name != req_path.name:
-                filename = path.name
-                canonical = _canonical_from_filename(filename)
-                files.append(
-                    ResolvedFile(
-                        canonical_name=canonical,
-                        filename=filename,
-                        index_url=mirror.index_url,
-                    )
-                )
-        if not files:
-            raise PreheatError("pip 解析未产出任何文件")
-        return ResolveOutcome(
-            files=tuple(files),
-            selected_mirror_url=mirror.index_url,
-            warnings=tuple(warnings),
+        with local_index(job, mirror, direct) as (index, links):
+            lines = [
+                item.raw_line.replace(item.direct_url, links[item.direct_url]) if item.direct_url else item.raw_line
+                for item in parsed.requirements
+            ]
+            req_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            cmd[cmd.index("--index-url") + 1] = index
+            cmd.extend(["--timeout", "3600", "--retries", "0"])
+            completed = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT_SECONDS, check=False,
+                env=build_pip_environment(index_url=index, home_dir=tmp),
+            )
+    except subprocess.TimeoutExpired as exc:
+        _cleanup_work_dir(work_dir)
+        raise PreheatError(f"pip 解析超时（{DOWNLOAD_TIMEOUT_SECONDS}s）") from exc
+    except Exception:
+        _cleanup_work_dir(work_dir)
+        raise
+    if completed.returncode != 0:
+        _cleanup_work_dir(work_dir)
+        raise PreheatError(
+            "pip 解析失败（不完整环境不得标记离线可用）",
+            (completed.stderr or completed.stdout)[-300:],
         )
+
+    warnings: list[str] = []
+    files: list[ResolvedFile] = []
+    for path in sorted(Path(tmp).iterdir()):
+        if path.is_file() and path.name != req_path.name:
+            filename = path.name
+            canonical = _canonical_from_filename(filename)
+            sha256, size_bytes = _digest_file(path)
+            files.append(
+                ResolvedFile(
+                    canonical_name=canonical,
+                    filename=filename,
+                    index_url=mirror.index_url,
+                    local_path=str(path),
+                    sha256=sha256,
+                    size_bytes=size_bytes,
+                )
+            )
+    if not files:
+        _cleanup_work_dir(work_dir)
+        raise PreheatError("pip 解析未产出任何文件")
+    return ResolveOutcome(
+        files=tuple(files),
+        selected_mirror_url=mirror.index_url,
+        work_dir=work_dir,
+        warnings=tuple(warnings),
+    )
+
+
+def _digest_file(path: Path) -> tuple[str, int]:
+    """流式计算文件 SHA-256 与字节数（大文件不整载内存）。"""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _cleanup_work_dir(work_dir: str) -> None:
+    """清理解析产物目录（发布完成或失败收尾时调用）。"""
+    import shutil
+
+    try:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    except Exception:
+        pass
 
 
 def _canonical_from_filename(filename: str) -> str:

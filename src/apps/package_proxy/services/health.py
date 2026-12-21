@@ -58,13 +58,13 @@ def probe_mirror(mirror: Mirror) -> ProbeOutcome:
     except UpstreamError as exc:
         status = _DEGRADED_STATUS if exc.retry_after is not None else _DOWN_STATUS
         note = "上游限流" if exc.retry_after is not None else exc.reason
-        _apply(mirror, status, note=note)
+        _apply(mirror, status, note=note, retry=exc.retry_after)
         return ProbeOutcome(
             mirror_id=str(mirror.id), ok=False, elapsed_seconds=0.0,
             cooldown_seconds=COOLDOWN_SECONDS, status_now=status,
         )
 
-    _apply(mirror, _SUCCESS_STATUS, note="")
+    _apply(mirror, _SUCCESS_STATUS, note="", elapsed=result.elapsed_seconds)
     return ProbeOutcome(
         mirror_id=str(mirror.id), ok=True, elapsed_seconds=result.elapsed_seconds,
         status_now=_SUCCESS_STATUS,
@@ -83,33 +83,71 @@ def probe_group(group: SourceGroup) -> list[ProbeOutcome]:
     return outcomes
 
 
-def select_mirror(group: SourceGroup) -> Mirror | None:
-    """按近期结论选择组内镜像：healthy 优先，degraded 次之，down 排除。
-
-    同档内不排序（选源的真实速率排序由 T08 的实际下载统计接入；
-    本函数只保证不选 down 与冷却未过的镜像）。
-    """
+def ranked_mirrors(group: SourceGroup):
     now = timezone.now()
-    best: Mirror | None = None
+    candidates = []
     for mirror in group.mirrors.filter(enabled=True):
+        if mirror.retry_at and mirror.retry_at > now:
+            continue
         if mirror.health_status == _DOWN_STATUS:
             checked = mirror.health_checked_at
             if checked is None or (now - checked).total_seconds() < COOLDOWN_SECONDS:
                 continue  # 冷却期内：排除
-            # 冷却已过：可作恢复试探对象（备选档）
-            if best is None:
-                best = mirror
-            continue
-        if mirror.health_status == _SUCCESS_STATUS:
-            return mirror
-        if mirror.health_status in {_DEGRADED_STATUS, _UNKNOWN_STATUS} and best is None:
-            best = mirror
-    return best
+        candidates.append(mirror)
+    return sorted(candidates, key=lambda m: (
+        { _SUCCESS_STATUS: 0, _UNKNOWN_STATUS: 1, _DEGRADED_STATUS: 2 }.get(m.health_status, 3),
+        -(m.download_bps or 0), m.latency_ms if m.latency_ms is not None else 60000, m.index_url,
+    ))
 
 
-def _apply(mirror: Mirror, status: str, *, note: str) -> None:
+def select_mirror(group: SourceGroup) -> Mirror | None:
+    return next(iter(ranked_mirrors(group)), None)
+
+
+def _apply(mirror: Mirror, status: str, *, note: str, elapsed=None, retry=None) -> None:
     """写回单镜像健康结论（短事务，只动 Mirror 自身字段）。"""
     mirror.health_status = status
     mirror.health_checked_at = timezone.now()
     mirror.health_note = note[:200]
-    mirror.save(update_fields=["health_status", "health_checked_at", "health_note"])
+    mirror.retry_at = timezone.now() + timezone.timedelta(seconds=min(86400, retry)) if retry else None
+    values = dict(health_status=status, health_checked_at=mirror.health_checked_at,
+                  health_note=mirror.health_note, retry_at=mirror.retry_at)
+    if isinstance(elapsed, (int, float)):
+        mirror.latency_ms = max(0, round(elapsed * 1000))
+        values["latency_ms"] = mirror.latency_ms
+    Mirror.objects.filter(pk=mirror.pk, encrypted_credentials=mirror.encrypted_credentials).update(**values)
+
+
+def fetch_available(mirror: Mirror, canonical_name: str):
+    return fetch_with_source(mirror, canonical_name)[1]
+
+
+def fetch_with_source(mirror: Mirror, canonical_name: str):
+    """只在同一源组内切换镜像，缺包不影响健康状态。"""
+    from . import upstream
+
+    def candidates():
+        ranked = ranked_mirrors(mirror.group)
+        for other in sorted(ranked, key=lambda m: m.pk != mirror.pk):
+            if other.enabled:
+                yield other
+
+    failure = None
+    for candidate in candidates():
+        try:
+            result = upstream.fetch_project_page(candidate, canonical_name)
+        except PackageNotFound:
+            continue
+        except (UpstreamError, upstream.SimpleIndexError) as exc:
+            failure = exc
+            retry = exc.retry_after if isinstance(exc, UpstreamError) else None
+            _apply(candidate, _DEGRADED_STATUS if retry else _DOWN_STATUS, note=type(exc).__name__, retry=retry)
+        else:
+            if isinstance(result, upstream.FetchResult):
+                _apply(candidate, _SUCCESS_STATUS, note="", elapsed=result.elapsed_seconds)
+            elif candidate.health_status != _SUCCESS_STATUS:
+                _apply(candidate, _SUCCESS_STATUS, note="")
+            return candidate, result
+    if failure is not None:
+        raise failure
+    raise PackageNotFound("组内镜像均未收录该包")

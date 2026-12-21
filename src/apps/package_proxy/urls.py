@@ -9,6 +9,8 @@ from django.urls import path
 from src.apps.package_proxy.api import gateway_bridge, views
 
 urlpatterns = [
+    path("match", views.MatchView.as_view(), name="package-proxy-match"),
+    path("artifacts", views.ArtifactsView.as_view(), name="package-proxy-artifacts"),
     path("groups", views.GroupsView.as_view(), name="package-proxy-groups"),
     path("groups/<str:group_id>", views.GroupDetailView.as_view(), name="package-proxy-group-detail"),
     path("groups/<str:group_id>/mirrors", views.MirrorsView.as_view(), name="package-proxy-mirrors"),

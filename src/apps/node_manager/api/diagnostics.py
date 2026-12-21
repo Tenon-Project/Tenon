@@ -29,6 +29,20 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
     return node
 
 
+def list_jobs(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    try:
+        user = _actor(request)
+        node = _node(user, node_uuid, PERM_VIEW_NODE_DIAGNOSTICS)
+        jobs = (
+            NodeDiagnosticJob.objects.select_related("artifact")
+            .filter(node=node)
+            .order_by("-created_at")[:30]
+        )
+        return api_success(data={"items": [job_to_dict(job) for job in jobs]})
+    except DiagnosticError as exc:
+        return api_fail(message=exc.message, code=exc.code, http_status=exc.http_status)
+
+
 def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
     try:
         user = _actor(request)

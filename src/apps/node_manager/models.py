@@ -15,6 +15,12 @@ def generate_install_task_id() -> str:
 
 class Node(models.Model):
     """节点列表"""
+
+    class DeleteState(models.TextChoices):
+        NONE = "none", "正常"
+        UNINSTALLING = "uninstalling", "卸载删除中"
+        UNINSTALL_FAILED = "uninstall_failed", "卸载失败"
+
     uuid = models.UUIDField("节点UUID", primary_key=True, unique=True, default=uuid.uuid4, editable=False)
     name = models.CharField("节点名称", max_length=100, unique=True, null=False)
     token_hash = models.CharField("节点Token Hash值", max_length=256, unique=True, null=False)
@@ -37,6 +43,21 @@ class Node(models.Model):
         blank=True,
         default="",
     )
+    delete_state = models.CharField(
+        "删除编排状态",
+        max_length=24,
+        choices=DeleteState.choices,
+        default=DeleteState.NONE,
+    )
+    delete_task_id = models.CharField("删除关联卸载任务 ID", max_length=64, blank=True, default="")
+    delete_requested_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="requested_node_deletions",
+    )
+    delete_requested_at = models.DateTimeField("删除请求时间", null=True, blank=True)
 
     class Meta:
         db_table = 'node_list'
@@ -1604,6 +1625,8 @@ class NodeInstallTask(models.Model):
     status = models.IntegerField("任务状态", choices=Status.choices, default=Status.PENDING)
     allow_unknown_host = models.BooleanField("允许未知 SSH 主机", default=False)
     use_saved_credential = models.BooleanField("使用已保存凭据", default=False)
+    save_credential = models.BooleanField("鉴权成功后保存 SSH 凭据", default=True)
+    delete_node_on_success = models.BooleanField("卸载成功后自动删除节点", default=False)
     enable_docker = models.BooleanField("安装 Docker", default=False)
     provision_ssh_key = models.BooleanField("配置 SSH 登录密钥", default=False)
     auto_elevate_root = models.BooleanField("自动提权到 root 安装", default=False)

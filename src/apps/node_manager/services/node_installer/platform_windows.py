@@ -50,6 +50,14 @@ async def install(
     script_path = f"{plan.install_dir}\\tenon-node-install.ps1"
     binary_path = f"{plan.install_dir}\\{plan.binary_name}"
 
+    if int(plan.action) == 2:
+        stop_cmd = (
+            'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+            f"$svc = Get-Service -Name {_ps_quote(plan.service_name)} -ErrorAction SilentlyContinue; "
+            f"if ($null -ne $svc -and $svc.Status -ne 'Stopped') {{ Stop-Service -Name {_ps_quote(plan.service_name)} -Force -ErrorAction SilentlyContinue }}\""
+        )
+        await _emit(await session.run("stop_existing_service", stop_cmd, timeout=60))
+
     await _emit(await session.run("prepare_install_dir", f'powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force -Path {_ps_quote(plan.install_dir)} | Out-Null"', timeout=60))
     if plan.panel_ca_pem:
         await _emit(await session.put_text(plan.panel_ca_path, plan.panel_ca_pem))
@@ -62,4 +70,44 @@ async def install(
     await _emit(await session.run("verify_install_script", windows_sha256_command(script_path, plan.artifacts.install_script.sha256), timeout=60))
     await _emit(await session.run("run_install_script", f'powershell -NoProfile -ExecutionPolicy Bypass -File "{script_path}" -InstallDir "{plan.install_dir}"', timeout=1200))
     await _emit(await session.run("check_service", f'powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Service -Name {_ps_quote(plan.service_name)} | Select-Object -ExpandProperty Status"', timeout=30))
+    return results
+
+
+async def uninstall(
+    plan: InstallPlan,
+    session: SshSession,
+    emit: Callable[[InstallStepResult], Awaitable[None]],
+) -> list[InstallStepResult]:
+    """Windows 保守卸载：停并删除服务及程序文件，保留 config.toml 与 data\\。"""
+    results: list[InstallStepResult] = []
+
+    async def _emit(result: InstallStepResult) -> None:
+        results.append(result)
+        await _emit_or_raise(result, emit)
+
+    install_dir = str(plan.install_dir or "").strip()
+    service_name = str(plan.service_name or "").strip()
+    if not install_dir or len(install_dir) <= 3:
+        raise RuntimeError(f"非法安装目录，拒绝卸载: {install_dir!r}")
+    if not service_name:
+        raise RuntimeError("服务名不能为空")
+
+    stop_cmd = (
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+        f"$svc = Get-Service -Name {_ps_quote(service_name)} -ErrorAction SilentlyContinue; "
+        f"if ($null -ne $svc) {{ "
+        f"if ($svc.Status -ne 'Stopped') {{ Stop-Service -Name {_ps_quote(service_name)} -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }}; "
+        f"& sc.exe delete {_ps_quote(service_name)} | Out-Null }}\""
+    )
+    await _emit(await session.run("stop_service", stop_cmd, timeout=90))
+
+    cleanup_cmd = (
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
+        f"if (Test-Path -LiteralPath {_ps_quote(install_dir)}) {{ "
+        "$keep = @('config.toml', 'data'); "
+        f"Get-ChildItem -LiteralPath {_ps_quote(install_dir)} -Force | ForEach-Object {{ "
+        "if ($keep -notcontains $_.Name.ToLower()) { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue } "
+        "} }\""
+    )
+    await _emit(await session.run("cleanup_program_files", cleanup_cmd, timeout=180))
     return results

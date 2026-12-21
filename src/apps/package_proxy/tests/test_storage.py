@@ -211,11 +211,11 @@ class StoragePublishBytesTests(TestCase):
         artifact.refresh_from_db()
         self.assertEqual(artifact.status, Artifact.STATUS_READY)
         self.assertEqual(artifact.size_bytes, 7)
-        # 先写临时键，再复制正式键
+        # 先写临时键，再以 CopySource 对象复制正式键（Minio SDK 契约）
         put_keys = [c.args[1] for c in fake_client.put_object.call_args_list]
         copy_sources = [c.args[2] for c in fake_client.copy_object.call_args_list]
         self.assertTrue(any(".staging/" in k for k in put_keys))
-        self.assertTrue(any(".staging/" in s for s in copy_sources))
+        self.assertTrue(any(".staging/" in str(getattr(s, "object_name", "")) for s in copy_sources))
 
     def test_publish_failure_cleans_staging(self) -> None:
         """S3 写入中途失败：临时对象被清理，不暴露半成品。"""

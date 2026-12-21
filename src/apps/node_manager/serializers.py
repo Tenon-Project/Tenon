@@ -121,6 +121,87 @@ class NodeCodeSerializer(serializers.Serializer):
         return attrs
 
 
+class NodeDeleteRequestSerializer(serializers.Serializer):
+    uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点 UUID")
+    code = serializers.CharField(required=False, allow_blank=True, help_text="节点操作 OTP 验证码")
+    uninstall_agent = serializers.BooleanField(required=False, default=False, help_text="删除前是否通过 SSH 自动卸载客户端")
+    force = serializers.BooleanField(required=False, default=False, help_text="存在进行中任务或预留时是否强制中止并删除")
+    use_saved_credential = serializers.BooleanField(required=False, default=True, help_text="卸载时是否使用已保存 SSH 凭据")
+    ssh = serializers.DictField(required=False, allow_null=True, help_text="一次性卸载 SSH 凭据")
+    allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="卸载时是否允许未知 SSH 主机")
+    auto_elevate_root = serializers.BooleanField(required=False, default=True, help_text="卸载时是否自动 sudo 提权")
+
+    def validate(self, attrs):
+        allowed = set(self.fields.keys())
+        if isinstance(self.initial_data, dict):
+            unknown = sorted(set(self.initial_data.keys()) - allowed)
+            if unknown:
+                raise serializers.ValidationError(f"删除节点请求包含未知字段: {unknown}")
+        request = self.context.get("request")
+        query_code = request.query_params.get("code") if request is not None else None
+        if "code" not in attrs and query_code is None:
+            raise serializers.ValidationError("参数不完整")
+        return attrs
+
+
+class NodeBatchDeleteRequestSerializer(serializers.Serializer):
+    node_uuids = serializers.ListField(
+        child=serializers.CharField(max_length=64),
+        allow_empty=False,
+        max_length=100,
+        help_text="待删除节点 UUID 列表",
+    )
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="操作 OTP 验证码")
+    uninstall_agent = serializers.BooleanField(required=False, default=False, help_text="是否同时通过已保存 SSH 凭据卸载客户端")
+    force = serializers.BooleanField(required=False, default=False, help_text="是否强制中止进行中任务并删除")
+    allow_unknown_host = serializers.BooleanField(required=False, default=False)
+    auto_elevate_root = serializers.BooleanField(required=False, default=True)
+
+    def validate(self, attrs):
+        if isinstance(self.initial_data, dict):
+            unknown = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
+            if unknown:
+                raise serializers.ValidationError(f"批量删除节点请求包含未知字段: {unknown}")
+        return attrs
+
+
+class NodeSmartAgentUpgradeRequestSerializer(serializers.Serializer):
+    target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+    channel = serializers.ChoiceField(choices=("auto", "grpc", "ssh"), required=False, default="auto")
+    idempotency_key = serializers.RegexField(
+        regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$",
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    code = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if isinstance(self.initial_data, dict):
+            unknown = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
+            if unknown:
+                raise serializers.ValidationError(f"Agent 升级请求包含未知字段: {unknown}")
+        return attrs
+
+
+class NodeBatchAgentUpgradeRequestSerializer(serializers.Serializer):
+    node_uuids = serializers.ListField(
+        child=serializers.CharField(max_length=64),
+        allow_empty=False,
+        max_length=100,
+    )
+    target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+    channel = serializers.ChoiceField(choices=("auto", "grpc", "ssh"), required=False, default="auto")
+    code = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if isinstance(self.initial_data, dict):
+            unknown = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
+            if unknown:
+                raise serializers.ValidationError(f"批量升级请求包含未知字段: {unknown}")
+        return attrs
+
+
 class NodeSystemOperationRequestSerializer(serializers.Serializer):
     operation = serializers.ChoiceField(choices=("reboot", "shutdown"), help_text="预定义节点系统操作")
     idempotency_key = serializers.RegexField(
@@ -137,18 +218,35 @@ class NodeSystemOperationRequestSerializer(serializers.Serializer):
 
 
 class NodeAgentUpgradeRequestSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=("manual", "auto"), required=False, allow_blank=True, default="")
+    channel = serializers.ChoiceField(choices=("auto", "grpc", "ssh"), required=False, allow_blank=True, default="")
+    code = serializers.CharField(required=False, allow_blank=True, default="")
     target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
-    source_url = serializers.URLField(max_length=2048)
-    source_sha256 = serializers.RegexField(regex=r"^[a-f0-9]{64}$")
-    requirements_url = serializers.URLField(max_length=2048)
-    requirements_sha256 = serializers.RegexField(regex=r"^[a-f0-9]{64}$")
+    source_url = serializers.URLField(required=False, allow_blank=True, default="", max_length=2048)
+    source_sha256 = serializers.RegexField(required=False, allow_blank=True, default="", regex=r"^[a-f0-9]{64}$")
+    requirements_url = serializers.URLField(required=False, allow_blank=True, default="", max_length=2048)
+    requirements_sha256 = serializers.RegexField(required=False, allow_blank=True, default="", regex=r"^[a-f0-9]{64}$")
     wheelhouse_url = serializers.URLField(required=False, allow_blank=True, default="", max_length=2048)
     wheelhouse_sha256 = serializers.RegexField(required=False, allow_blank=True, default="", regex=r"^[a-f0-9]{64}$")
-    idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
+    idempotency_key = serializers.RegexField(required=False, allow_blank=True, default="", regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
-        if set(self.initial_data) - set(self.fields):
+        if isinstance(self.initial_data, dict) and (set(self.initial_data) - set(self.fields)):
             raise serializers.ValidationError("Agent 升级请求包含未知字段")
+        mode = str(attrs.get("mode") or "").strip()
+        channel = str(attrs.get("channel") or "").strip()
+        if mode == "manual" and channel:
+            raise serializers.ValidationError("manual 模式不支持指定 channel")
+        is_auto = mode == "auto" or bool(channel)
+        if is_auto:
+            return attrs
+        missing = [
+            field
+            for field in ("source_url", "source_sha256", "requirements_url", "requirements_sha256", "idempotency_key")
+            if not str(attrs.get(field) or "").strip()
+        ]
+        if missing:
+            raise serializers.ValidationError({field: "该字段是必填项。" for field in missing})
         if bool(attrs["wheelhouse_url"]) != bool(attrs["wheelhouse_sha256"]):
             raise serializers.ValidationError("wheelhouse 地址和哈希必须同时提供")
         return attrs
@@ -1444,21 +1542,27 @@ class NodeBootstrapTokenCreateSerializer(RejectUnknownFieldsMixin, serializers.S
 
 
 class NodeWsTicketCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
-    """签发浏览器短期 WebSocket 票据请求序列化器。"""
+    """签发浏览器短期 WebSocket 票据请求序列化器（纯本地 PTY，不再接受 SSH/跳板字段）。"""
 
     kind = serializers.ChoiceField(choices=("terminal", "live"), required=True, help_text="票据类型")
-    host = serializers.CharField(required=False, allow_blank=True, default="", max_length=255, help_text="SSH 目标主机")
-    port = serializers.IntegerField(required=False, default=22, min_value=1, max_value=65535, help_text="SSH 端口")
-    username = serializers.CharField(required=False, allow_blank=True, default="", max_length=128, help_text="SSH 用户名")
-    encrypted_password = serializers.CharField(
+    cols = serializers.IntegerField(required=False, default=80, min_value=1, max_value=1000, help_text="终端列数")
+    rows = serializers.IntegerField(required=False, default=24, min_value=1, max_value=500, help_text="终端行数")
+    os_user = serializers.RegexField(
+        regex=r"^[a-zA-Z0-9._-]{1,64}$",
         required=False,
         allow_blank=True,
         default="",
-        write_only=True,
-        help_text="ML-KEM-1024 加密后的 SSH 密码信封",
+        max_length=64,
+        help_text="可选目标系统用户（节点配置 terminal_default_user 时将被强制覆盖）",
     )
-    cols = serializers.IntegerField(required=False, default=80, min_value=1, max_value=1000, help_text="终端列数")
-    rows = serializers.IntegerField(required=False, default=24, min_value=1, max_value=500, help_text="终端行数")
+    shell = serializers.RegexField(
+        regex=r"^/[a-zA-Z0-9/_.-]{1,127}$",
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=128,
+        help_text="可选本机 Shell 绝对路径",
+    )
 
 
 class NodeFileActionSerializer(serializers.Serializer):

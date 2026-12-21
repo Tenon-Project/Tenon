@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import secrets
+import threading
 import uuid
 from dataclasses import asdict, replace
 from typing import Any
@@ -42,16 +44,25 @@ from src.apps.node_manager.services.node_installer.contracts import (
     StartInstallResult,
 )
 from src.apps.node_manager.services.node_installer.credential_store import (
+    clear_ephemeral_ssh_credential,
     credential_snapshot,
     delete_credential,
     load_credential,
+    load_ephemeral_ssh_credential,
     mask_credential,
     read_plain_credential,
+    store_ephemeral_ssh_credential,
     upsert_credential,
 )
 from src.apps.node_manager.services.node_installer.login_key import provision_login_key
-from src.apps.node_manager.services.node_installer.platform_linux import install as install_linux
-from src.apps.node_manager.services.node_installer.platform_windows import install as install_windows
+from src.apps.node_manager.services.node_installer.platform_linux import (
+    install as install_linux,
+    uninstall as uninstall_linux,
+)
+from src.apps.node_manager.services.node_installer.platform_windows import (
+    install as install_windows,
+    uninstall as uninstall_windows,
+)
 from src.apps.node_manager.services.node_installer.ssh_executor import (
     SshExecutor,
     SudoPasswordRequiredError,
@@ -74,6 +85,59 @@ from src.util.requestUtils import get_user_id_from_request
 
 _WAIT_ONLINE_TIMEOUT = 180
 _WAIT_ONLINE_INTERVAL = 5
+_SSH_PROBE_MAX_WORKERS = 8
+_SSH_PROBE_TOTAL_TIMEOUT = 25.0
+_SSH_PROBE_EXECUTOR_LOCK = threading.Lock()
+_SSH_PROBE_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
+
+
+def _get_ssh_probe_executor() -> concurrent.futures.ThreadPoolExecutor:
+    global _SSH_PROBE_EXECUTOR
+    if _SSH_PROBE_EXECUTOR is None:
+        with _SSH_PROBE_EXECUTOR_LOCK:
+            if _SSH_PROBE_EXECUTOR is None:
+                _SSH_PROBE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=_SSH_PROBE_MAX_WORKERS,
+                    thread_name_prefix="node-ssh-probe",
+                )
+    return _SSH_PROBE_EXECUTOR
+
+
+def _run_ssh_probe_bounded(coro_factory, *, total_timeout: float = _SSH_PROBE_TOTAL_TIMEOUT) -> dict[str, Any]:
+    """在有界线程池的独立事件循环中执行 SSH 探测，避免在请求线程直接 asyncio.run 或无界阻塞。"""
+    def _worker() -> dict[str, Any]:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(asyncio.wait_for(coro_factory(), timeout=total_timeout))
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for pending_task in pending:
+                pending_task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+
+    future = _get_ssh_probe_executor().submit(_worker)
+    try:
+        return future.result(timeout=total_timeout + 5.0)
+    except (concurrent.futures.TimeoutError, asyncio.TimeoutError) as exc:
+        future.cancel()
+        raise ValueError("SSH 连通性测试超时") from exc
+
+
+def _resolve_previous_target_version(worker_task_id: str) -> str:
+    if not worker_task_id:
+        return ""
+    try:
+        from src.apps.workers.models import WorkerTask
+
+        prev = WorkerTask.objects.filter(task_id=worker_task_id).values_list("payload", flat=True).first()
+        if isinstance(prev, dict):
+            return str(prev.get("target_version") or "").strip()
+    except Exception:
+        pass
+    return ""
 
 
 class _StrictSerializer(serializers.Serializer):
@@ -91,6 +155,7 @@ class _WorkerPayloadSerializer(_StrictSerializer):
     task_id = serializers.CharField(required=True, allow_blank=False)
     node_uuid = serializers.CharField(required=True, allow_blank=False)
     initiator_id = serializers.IntegerField(required=False, allow_null=True)
+    target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
 
 
 def _config_value(value):
@@ -262,6 +327,8 @@ def _serialize_task(task: NodeInstallTask, *, include_logs: bool = False) -> dic
         "needs_sudo_password": task.status == NodeInstallTask.Status.WAITING_SUDO_PASSWORD,
         "allow_unknown_host": task.allow_unknown_host,
         "use_saved_credential": task.use_saved_credential,
+        "save_credential": task.save_credential,
+        "delete_node_on_success": task.delete_node_on_success,
         "enable_docker": task.enable_docker,
         "auto_elevate_root": task.auto_elevate_root,
         "provision_ssh_key": task.provision_ssh_key,
@@ -375,7 +442,7 @@ def _mark_task_waiting_online(task: NodeInstallTask) -> None:
     _publish_task(task)
 
 
-def _mark_task_finished(task: NodeInstallTask, *, success: bool, error_message: str = "") -> None:
+def _mark_task_finished(task: NodeInstallTask, *, success: bool, error_message: str = "", success_message: str = "安装完成") -> None:
     safe_error = redact_remote_log(str(error_message or "安装失败"))
     task.status = NodeInstallTask.Status.SUCCESS if success else NodeInstallTask.Status.FAILED
     task.finished_at = timezone.now()
@@ -387,11 +454,12 @@ def _mark_task_finished(task: NodeInstallTask, *, success: bool, error_message: 
         task,
         step="complete" if success else "failed",
         level="info" if success else "error",
-        message="安装完成" if success else task.error_message,
+        message=success_message if success else task.error_message,
         progress_current=task.progress_current,
         progress_total=task.progress_total,
     )
     _publish_task(task)
+    clear_ephemeral_ssh_credential(task.task_id)
 
 
 def _update_task_error(task: NodeInstallTask, message: str) -> None:
@@ -399,8 +467,13 @@ def _update_task_error(task: NodeInstallTask, message: str) -> None:
     task.error_message = redact_remote_log(str(message or "安装失败"))
     task.finished_at = timezone.now()
     task.save(update_fields=["status", "error_message", "finished_at", "updated_at"])
+    if task.delete_node_on_success:
+        Node.objects.filter(uuid=task.node_id, delete_task_id=task.task_id).update(
+            delete_state=Node.DeleteState.UNINSTALL_FAILED
+        )
     _append_task_log(task, step="failed", level="error", message=task.error_message)
     _publish_task(task)
+    clear_ephemeral_ssh_credential(task.task_id)
 
 
 def _cancel_task(task: NodeInstallTask, reason: str = "canceled") -> None:
@@ -408,8 +481,13 @@ def _cancel_task(task: NodeInstallTask, reason: str = "canceled") -> None:
     task.error_message = reason
     task.finished_at = timezone.now()
     task.save(update_fields=["status", "error_message", "finished_at", "updated_at"])
+    if task.delete_node_on_success:
+        Node.objects.filter(uuid=task.node_id, delete_task_id=task.task_id).update(
+            delete_state=Node.DeleteState.UNINSTALL_FAILED
+        )
     _append_task_log(task, step="cancel", level="warn", message=reason)
     _publish_task(task)
+    clear_ephemeral_ssh_credential(task.task_id)
 
 
 def _update_task_platform(task: NodeInstallTask, os_name: str, arch: str) -> None:
@@ -428,7 +506,21 @@ def _is_task_canceled(task_id: str) -> bool:
 
 
 def _load_task_credential(task: NodeInstallTask) -> PlainSshCredential:
+    if not task.use_saved_credential:
+        ephemeral = load_ephemeral_ssh_credential(task.task_id)
+        if ephemeral is not None:
+            return ephemeral
     return read_plain_credential(task.node)
+
+
+def _persist_verified_credential(task: NodeInstallTask, credential: PlainSshCredential, host_key_sha256: str) -> None:
+    """SSH 鉴权成功后：新凭据按 save_credential 落库，已保存凭据只补充主机指纹。"""
+    if not task.use_saved_credential:
+        if task.save_credential:
+            upsert_credential(task.node, credential, host_key_sha256=host_key_sha256)
+        return
+    if host_key_sha256:
+        _persist_host_key(task, credential, host_key_sha256)
 
 
 def _load_node_token(node: Node) -> str:
@@ -537,14 +629,28 @@ class NodeInstallerService:
             raise PermissionError("操作验证失败，请检查您的手机令牌")
 
         action = _normalize_action(command.action)
+        save_credential = (
+            (action != NodeInstallTask.Action.UNINSTALL)
+            if command.save_credential is None
+            else bool(command.save_credential)
+        )
         if not command.use_saved_credential:
             _validate_credential_input(command.ssh)
+            ssh_auth_method = (
+                int(NodeSshCredential.AuthMethod.PASSWORD)
+                if str(command.ssh.auth_method) in {"password", "1"}
+                else int(NodeSshCredential.AuthMethod.PRIVATE_KEY)
+            )
+        else:
+            ssh_auth_method = 0
 
         with transaction.atomic():
             node = Node.objects.select_for_update().filter(uuid=command.node_uuid).first()
             if node is None:
                 raise ValueError("节点不存在")
             _require_node_access(actor, node)
+            if node.delete_state == Node.DeleteState.UNINSTALLING and not command.delete_node_on_success:
+                raise ValueError("该节点正在卸载删除中，无法发起新任务")
             if NodeInstallTask.objects.filter(node=node, status__in=[
                 NodeInstallTask.Status.PENDING, NodeInstallTask.Status.RUNNING, NodeInstallTask.Status.WAITING_ONLINE,
                 NodeInstallTask.Status.WAITING_SUDO_PASSWORD,
@@ -555,14 +661,18 @@ class NodeInstallerService:
                 if credential is None:
                     raise ValueError("未保存 SSH 凭据")
                 target_host = credential.host
+                effective_auth_method = int(credential.auth_method)
             else:
-                credential = upsert_credential(node, command.ssh)
-                target_host = credential.host
+                target_host = str(command.ssh.host or "").strip()
+                effective_auth_method = ssh_auth_method
 
             if command.provision_ssh_key and (
-                action == NodeInstallTask.Action.UNINSTALL or credential.auth_method != NodeSshCredential.AuthMethod.PASSWORD
+                action == NodeInstallTask.Action.UNINSTALL
+                or effective_auth_method != int(NodeSshCredential.AuthMethod.PASSWORD)
             ):
                 raise ValueError("仅密码认证的安装或重装任务可以配置登录密钥")
+            if command.provision_ssh_key and not command.use_saved_credential and not save_credential:
+                raise ValueError("启用自动配置 SSH 登录密钥时需开启保存登录凭据")
 
             task = NodeInstallTask.objects.create(
                 task_id=NodeInstallerService._generate_task_id(),
@@ -571,6 +681,8 @@ class NodeInstallerService:
                 status=NodeInstallTask.Status.PENDING,
                 allow_unknown_host=bool(command.allow_unknown_host),
                 use_saved_credential=bool(command.use_saved_credential),
+                save_credential=bool(save_credential) if not command.use_saved_credential else True,
+                delete_node_on_success=bool(command.delete_node_on_success),
                 enable_docker=bool(command.enable_docker),
                 auto_elevate_root=bool(command.auto_elevate_root),
                 provision_ssh_key=command.provision_ssh_key,
@@ -579,12 +691,28 @@ class NodeInstallerService:
                 batch_id=batch_id,
                 initiator=actor,
             )
-            _append_task_log(task, step="queued", level="info", message="安装任务已创建，等待 Worker 执行", progress_current=0, progress_total=6)
+            if command.delete_node_on_success:
+                node.delete_state = Node.DeleteState.UNINSTALLING
+                node.delete_task_id = task.task_id
+                node.delete_requested_by = actor
+                node.delete_requested_at = timezone.now()
+                node.save(update_fields=["delete_state", "delete_task_id", "delete_requested_by", "delete_requested_at"])
 
-            payload = NodeInstallWorkerPayload(task_id=task.task_id, node_uuid=str(node.uuid), initiator_id=actor.id if actor else None)
+            queue_msg = "卸载任务已创建，等待 Worker 执行" if action == NodeInstallTask.Action.UNINSTALL else "安装任务已创建，等待 Worker 执行"
+            _append_task_log(task, step="queued", level="info", message=queue_msg, progress_current=0, progress_total=6)
+
+            payload = NodeInstallWorkerPayload(
+                task_id=task.task_id,
+                node_uuid=str(node.uuid),
+                initiator_id=actor.id if actor else None,
+                target_version=str(command.target_version or "").strip(),
+            )
+            ephemeral_ssh = None if command.use_saved_credential else command.ssh
 
             def _enqueue():
                 try:
+                    if ephemeral_ssh is not None:
+                        store_ephemeral_ssh_credential(task.task_id, ephemeral_ssh)
                     worker_task_id = TaskQueue.enqueue(
                         queue="node-install",
                         task_type="node.install",
@@ -595,6 +723,7 @@ class NodeInstallerService:
                     fresh = NodeInstallTask.objects.select_related("node").get(task_id=task.task_id)
                     _publish_task(fresh)
                 except Exception as exc:
+                    clear_ephemeral_ssh_credential(task.task_id)
                     fresh = NodeInstallTask.objects.select_related("node").get(task_id=task.task_id)
                     _update_task_error(fresh, f"安装任务入队失败: {exc}")
 
@@ -654,6 +783,111 @@ class NodeInstallerService:
         return {"deleted": deleted}
 
     @staticmethod
+    def save_saved_credential(
+        node_uuid: str,
+        ssh: SshCredentialInput,
+        *,
+        request=None,
+        code: str = "",
+        verify_before_save: bool = False,
+        allow_unknown_host: bool = False,
+    ) -> dict:
+        actor = _get_actor(request)
+        _validate_credential_input(ssh)
+        if not verify_otp_for_request(request, code):
+            raise PermissionError("操作验证失败，请检查您的手机令牌")
+        node = Node.objects.filter(uuid=node_uuid).first()
+        if node is None:
+            raise ValueError("节点不存在")
+        _require_node_access(actor, node)
+
+        verified_fingerprint = ""
+        if verify_before_save:
+            probe = NodeInstallerService.test_credential(
+                node_uuid,
+                use_saved_credential=False,
+                ssh=ssh,
+                allow_unknown_host=allow_unknown_host,
+                request=request,
+            )
+            verified_fingerprint = str(probe.get("host_key_sha256") or "")
+
+        with transaction.atomic():
+            locked = Node.objects.select_for_update().get(uuid=node.uuid)
+            record = upsert_credential(locked, ssh, host_key_sha256=verified_fingerprint)
+            transaction.on_commit(lambda: _audit(
+                "node_manager.node.install.credential.save",
+                actor,
+                f"节点 SSH 凭据已保存: {locked.name}",
+                {"node_uuid": str(locked.uuid), "host": record.host, "port": record.port, "auth_method": record.auth_method},
+                request,
+            ))
+        return mask_credential(record)
+
+    @staticmethod
+    def test_credential(
+        node_uuid: str,
+        *,
+        use_saved_credential: bool = True,
+        ssh: SshCredentialInput | None = None,
+        allow_unknown_host: bool = False,
+        request=None,
+    ) -> dict:
+        actor = _get_actor(request)
+        node = Node.objects.filter(uuid=node_uuid).first()
+        if node is None:
+            raise ValueError("节点不存在")
+        _require_node_access(actor, node)
+
+        if use_saved_credential:
+            credential = read_plain_credential(node)
+        else:
+            _validate_credential_input(ssh)
+            auth_method = (
+                int(NodeSshCredential.AuthMethod.PASSWORD)
+                if str(ssh.auth_method) in {"password", "1"}
+                else int(NodeSshCredential.AuthMethod.PRIVATE_KEY)
+            )
+            credential = PlainSshCredential(
+                host=str(ssh.host or "").strip(),
+                port=int(ssh.port or 22),
+                username=str(ssh.username or "root").strip() or "root",
+                auth_method=auth_method,
+                password=str(ssh.password or ""),
+                private_key=str(ssh.private_key or ""),
+                passphrase=str(ssh.passphrase or ""),
+                host_key_sha256=str(ssh.host_key_sha256 or "").strip(),
+            )
+
+        async def _probe() -> dict[str, Any]:
+            started = timezone.now().timestamp()
+            executor = SshExecutor()
+            session = None
+            try:
+                session = await asyncio.wait_for(
+                    executor.connect(credential, allow_unknown_host=allow_unknown_host),
+                    timeout=15,
+                )
+                fingerprint = session.host_fingerprint()
+                platform = await asyncio.wait_for(detect_target_platform(session), timeout=15)
+                latency_ms = max(1, int((timezone.now().timestamp() - started) * 1000))
+                return {
+                    "ok": True,
+                    "host": credential.host,
+                    "port": credential.port,
+                    "username": credential.username,
+                    "os": platform.os_name,
+                    "arch": platform.arch,
+                    "host_key_sha256": fingerprint,
+                    "latency_ms": latency_ms,
+                }
+            finally:
+                if session is not None:
+                    await session.close()
+
+        return _run_ssh_probe_bounded(_probe)
+
+    @staticmethod
     def submit_sudo_password(node_uuid: str, task_id: str, *, password: str, code: str = "", request=None) -> dict:
         """提交安装任务等待中的 sudo 密码，并重新入队让 worker 重入继续安装。
 
@@ -679,7 +913,12 @@ class NodeInstallerService:
                 raise ValueError("sudo 密码不能为空")
             if len(password) > 512:
                 raise ValueError("sudo 密码过长")
-            payload = NodeInstallWorkerPayload(task_id=task.task_id, node_uuid=str(node.uuid), initiator_id=actor.id if actor else None)
+            payload = NodeInstallWorkerPayload(
+                task_id=task.task_id,
+                node_uuid=str(node.uuid),
+                initiator_id=actor.id if actor else None,
+                target_version=_resolve_previous_target_version(task.worker_task_id),
+            )
             idempotency_key = f"node-install:{task.task_id}:sudo:{secrets.token_hex(8)}"
 
             def _submit_sudo() -> None:
@@ -798,13 +1037,12 @@ class NodeInstallerService:
                 executor = SshExecutor()
                 session = await executor.connect(credential, allow_unknown_host=task.allow_unknown_host)
                 remote_fingerprint = session.host_fingerprint()
-                if remote_fingerprint:
-                    await _call_db(_persist_host_key, task, credential, remote_fingerprint)
+                await _call_db(_persist_verified_credential, task, credential, remote_fingerprint)
 
                 await report("SSH 认证成功，正在识别目标系统")
                 platform = await detect_target_platform(session)
                 await _call_db(_update_task_platform, task, platform.os_name, platform.arch)
-                if task.provision_ssh_key:
+                if task.provision_ssh_key and task.action != NodeInstallTask.Action.UNINSTALL:
                     if not platform.is_linux:
                         raise RuntimeError("自动配置 SSH 登录密钥仅支持 Linux")
                     await report("正在配置并验证 SSH 登录密钥")
@@ -814,7 +1052,7 @@ class NodeInstallerService:
                     )
                     await report("SSH 密钥登录验证成功，已替换保存的密码")
                 if task.auto_elevate_root:
-                    await report("正在检查安装权限")
+                    await report("正在检查操作权限")
                     if was_waiting_sudo:
                         # 交互接管重入：取用户已提交的 sudo 密码（消费一次）
                         sudo_password = await _call_db(consume_sudo_password, task.task_id)
@@ -835,9 +1073,77 @@ class NodeInstallerService:
                         await session.close()
                         session = None
                         return {"success": False, "waiting_sudo_password": True, "task_id": task.task_id}
-                await _call_db(_append_task_log, task, step="prepare", level="info", message="正在准备安装包", progress_current=2, progress_total=6)
-                artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch)
+
                 install_dir = "C:\\Program Files\\TenonNode" if platform.is_windows else "/opt/node-client"
+                service_name = "TenonNode" if platform.is_windows else "node-client"
+
+                if task.action == NodeInstallTask.Action.UNINSTALL:
+                    from src.apps.node_manager.services.node_installer.contracts import InstallArtifactBundle
+
+                    uninstall_plan = InstallPlan(
+                        task_id=task.task_id,
+                        node_uuid=str(task.node_id),
+                        node_name=task.node.name,
+                        action=task.action,
+                        website_url="",
+                        node_token="",
+                        credential=credential,
+                        allow_unknown_host=task.allow_unknown_host,
+                        use_saved_credential=task.use_saved_credential,
+                        enable_docker=False,
+                        auto_elevate_root=task.auto_elevate_root,
+                        python_version=task.python_version or "3.11",
+                        platform=platform,
+                        artifacts=InstallArtifactBundle(),
+                        config_toml="",
+                        install_dir=install_dir,
+                        venv_dir=f"{install_dir}/venv" if platform.is_linux else f"{install_dir}\\venv",
+                        service_name=service_name,
+                    )
+
+                    async def _emit_uninstall_step(result: InstallStepResult) -> None:
+                        await _call_db(
+                            _append_task_log,
+                            task,
+                            step=result.step,
+                            level="info" if result.success else "error",
+                            message=result.log or f"{result.step} 完成",
+                            progress_current=result.progress_current or 4,
+                            progress_total=result.progress_total or 6,
+                        )
+
+                    await _call_db(
+                        _append_task_log,
+                        task,
+                        step="stop_service",
+                        level="info",
+                        message="开始保守卸载节点客户端（保留 config.toml 与 data/）",
+                        progress_current=3,
+                        progress_total=6,
+                    )
+                    session.on_output = _emit_uninstall_step
+                    if platform.is_linux:
+                        await uninstall_linux(uninstall_plan, session, _emit_uninstall_step)
+                    elif platform.is_windows:
+                        await uninstall_windows(uninstall_plan, session, _emit_uninstall_step)
+                    else:
+                        raise RuntimeError(f"不支持的目标系统: {platform.os_name}")
+                    await session.close()
+                    session = None
+                    await _call_db(_mark_task_finished, task, success=True, success_message="节点客户端卸载完成（已保留 config.toml 与 data/）")
+                    if task.delete_node_on_success:
+                        from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService
+                        await _call_db(
+                            NodeLifecycleService.complete_deferred_delete,
+                            str(task.node_id),
+                            task_id=task.task_id,
+                            actor_id=task.initiator_id or 0,
+                        )
+                    return {"success": True, "task_id": task.task_id, "uninstalled": True}
+
+                await _call_db(_append_task_log, task, step="prepare", level="info", message="正在准备安装包", progress_current=2, progress_total=6)
+                requested_version = str(validated.get("target_version") or "").strip() or None
+                artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch, requested_version)
                 website_url = await _call_db(_website_url)
                 trust = await _call_db(panel_trust_pem, website_url)
                 config_toml = render_config_toml(
@@ -869,7 +1175,7 @@ class NodeInstallerService:
                     config_toml=config_toml,
                     install_dir=install_dir,
                     venv_dir=f"{install_dir}/venv" if platform.is_linux else f"{install_dir}\\venv",
-                    service_name="TenonNode" if platform.is_windows else "node-client",
+                    service_name=service_name,
                 )
 
                 async def _emit_step(result: InstallStepResult) -> None:
@@ -886,7 +1192,9 @@ class NodeInstallerService:
                 await _call_db(_append_task_log, task, step="prepare_install_dir", level="info", message="开始部署节点客户端", progress_current=3, progress_total=6)
                 session.on_output = _emit_step
                 if platform.is_linux:
-                    await install_linux(plan, session, _emit_step)
+                    from .pip_session import node_pip_session
+                    async with node_pip_session(plan, session) as managed_plan:
+                        await install_linux(managed_plan, session, _emit_step)
                 elif platform.is_windows:
                     await install_windows(plan, session, _emit_step)
                 else:

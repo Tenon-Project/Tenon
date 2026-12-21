@@ -31,6 +31,64 @@ def resolve_install_artifact_version(explicit_version: str | None = None) -> str
     return versions[-1]
 
 
+def _version_sort_key(raw: str) -> tuple:
+    text = str(raw or "").strip().lstrip("vV")
+    parts: list[tuple[int, int | str]] = []
+    token = ""
+    is_num = None
+    for ch in text:
+        ch_num = ch.isdigit()
+        if ch in ".-_+":
+            if token:
+                parts.append((0, int(token)) if is_num else (1, token.lower()))
+                token = ""
+                is_num = None
+            continue
+        if is_num is None or ch_num == is_num:
+            token += ch
+            is_num = ch_num
+        else:
+            parts.append((0, int(token)) if is_num else (1, token.lower()))
+            token = ch
+            is_num = ch_num
+    if token:
+        parts.append((0, int(token)) if is_num else (1, token.lower()))
+    return tuple(parts)
+
+
+def list_available_agent_releases() -> list[dict[str, object]]:
+    """列出本地制品目录中可用的节点客户端版本及支持的 OS/架构矩阵。"""
+    root = _base_artifact_root()
+    if not root.exists():
+        return []
+    releases: list[dict[str, object]] = []
+    for ver_dir in sorted((item for item in root.iterdir() if item.is_dir()), key=lambda p: _version_sort_key(p.name), reverse=True):
+        targets: list[dict[str, str]] = []
+        for os_dir in sorted(item for item in ver_dir.iterdir() if item.is_dir()):
+            for arch_dir in sorted(item for item in os_dir.iterdir() if item.is_dir()):
+                targets.append({"os": os_dir.name, "arch": arch_dir.name})
+        releases.append({"version": ver_dir.name, "targets": targets})
+    return releases
+
+
+def latest_available_agent_version() -> str:
+    """返回本地制品目录中最新版本（目录不存在或为空时返回空串）。"""
+    configured = str(os.getenv("TENON_NODE_INSTALLER_VERSION", "") or "").strip()
+    root = _base_artifact_root()
+    if configured and (root / configured).is_dir():
+        return configured
+    releases = list_available_agent_releases()
+    return str(releases[0]["version"]) if releases else ""
+
+
+def is_upgrade_available(current_version: str | None, latest_version: str | None = None) -> bool:
+    current = str(current_version or "").strip()
+    latest = str(latest_version if latest_version is not None else latest_available_agent_version()).strip()
+    if not current or not latest:
+        return False
+    return _version_sort_key(latest) > _version_sort_key(current)
+
+
 def normalize_os(value: str) -> str:
     text = str(value or "").strip().lower()
     if text.startswith(("win", "mingw", "msys", "cygwin")):

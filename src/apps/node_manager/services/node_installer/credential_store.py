@@ -4,10 +4,22 @@ import base64
 import hashlib
 
 from django.conf import settings
+from django.core.cache import cache
 
-from src.apps.core.crypto.symmetric import CryptoSymmetricError, SymmetricCipher
+from src.apps.core.crypto.symmetric import (
+    CryptoSymmetricError,
+    SymmetricCipher,
+    decrypt_ephemeral_token,
+    encrypt_ephemeral_token,
+)
 from src.apps.node_manager.models import Node, NodeSshCredential
 from src.apps.node_manager.services.node_installer.contracts import PlainSshCredential, SshCredentialInput
+from src.util.cache_keys import (
+    CACHE_PREFIX_INSTALL_EPHEMERAL_SSH,
+    CACHE_TTL_INSTALL_EPHEMERAL_SSH,
+)
+
+EPHEMERAL_SSH_DOMAIN = "node_install_ephemeral_ssh"
 
 
 def _credential_cipher() -> tuple[SymmetricCipher, bytes]:
@@ -83,9 +95,17 @@ def upsert_credential(
     host_key_sha256: str = "",
 ) -> NodeSshCredential:
     auth_method = _normalize_auth_method(credential.auth_method)
+    next_host = str(credential.host or "").strip()
+    next_port = int(credential.port or 22)
     existing = load_credential(node)
-    existing_host_key = existing.host_key_sha256 if existing else ""
-    should_keep_host_key = existing_host_key and not host_key_sha256
+    same_endpoint = bool(
+        existing
+        and existing.host == next_host
+        and int(existing.port) == next_port
+    )
+    existing_host_key = existing.host_key_sha256 if same_endpoint else ""
+    explicit_host_key = str(host_key_sha256 or credential.host_key_sha256 or "").strip()
+    resolved_host_key = explicit_host_key or existing_host_key
     if auth_method == int(NodeSshCredential.AuthMethod.PASSWORD):
         secret = credential.password
         passphrase = ""
@@ -95,16 +115,91 @@ def upsert_credential(
     record, _ = NodeSshCredential.objects.update_or_create(
         node=node,
         defaults={
-            "host": str(credential.host or "").strip(),
-            "port": int(credential.port or 22),
+            "host": next_host,
+            "port": next_port,
             "username": str(credential.username or "root").strip() or "root",
             "auth_method": auth_method,
             "secret_ciphertext": encrypt_text(secret),
             "passphrase_ciphertext": encrypt_text(passphrase),
-            "host_key_sha256": existing_host_key if should_keep_host_key else str(host_key_sha256 or credential.host_key_sha256 or ""),
+            "host_key_sha256": resolved_host_key,
         },
     )
     return record
+
+
+def _ephemeral_ssh_key(task_id: str) -> str:
+    return f"{CACHE_PREFIX_INSTALL_EPHEMERAL_SSH}{str(task_id or '').strip()}"
+
+
+def store_ephemeral_ssh_credential(
+    task_id: str,
+    credential: SshCredentialInput | PlainSshCredential,
+    *,
+    ttl_seconds: int = CACHE_TTL_INSTALL_EPHEMERAL_SSH,
+) -> None:
+    """把未落库（或一次性）的 SSH 凭据加密暂存到 Redis，供 worker 鉴权验证后按策略落库。"""
+    normalized_task_id = str(task_id or "").strip()
+    if not normalized_task_id:
+        raise ValueError("task_id 不能为空")
+    auth_method = _normalize_auth_method(credential.auth_method)
+    payload = {
+        "task_id": normalized_task_id,
+        "host": str(credential.host or "").strip(),
+        "port": int(credential.port or 22),
+        "username": str(credential.username or "root").strip() or "root",
+        "auth_method": auth_method,
+        "password": str(credential.password or "") if auth_method == int(NodeSshCredential.AuthMethod.PASSWORD) else "",
+        "private_key": str(credential.private_key or "") if auth_method == int(NodeSshCredential.AuthMethod.PRIVATE_KEY) else "",
+        "passphrase": str(credential.passphrase or "") if auth_method == int(NodeSshCredential.AuthMethod.PRIVATE_KEY) else "",
+        "host_key_sha256": str(credential.host_key_sha256 or "").strip(),
+    }
+    ttl = max(60, int(ttl_seconds))
+    token = encrypt_ephemeral_token(
+        settings.SECRET_KEY.encode("utf-8"),
+        payload=payload,
+        domain=EPHEMERAL_SSH_DOMAIN,
+        ttl_seconds=ttl,
+    )
+    cache.set(_ephemeral_ssh_key(normalized_task_id), token, timeout=ttl)
+
+
+def load_ephemeral_ssh_credential(task_id: str) -> PlainSshCredential | None:
+    normalized_task_id = str(task_id or "").strip()
+    if not normalized_task_id:
+        return None
+    key = _ephemeral_ssh_key(normalized_task_id)
+    token = cache.get(key)
+    if not token:
+        return None
+    try:
+        payload = decrypt_ephemeral_token(
+            settings.SECRET_KEY.encode("utf-8"),
+            str(token),
+            domain=EPHEMERAL_SSH_DOMAIN,
+            max_age_seconds=CACHE_TTL_INSTALL_EPHEMERAL_SSH,
+        )
+    except (CryptoSymmetricError, ValueError, TypeError):
+        cache.delete(key)
+        return None
+    if str(payload.get("task_id") or "") != normalized_task_id:
+        cache.delete(key)
+        return None
+    return PlainSshCredential(
+        host=str(payload.get("host") or ""),
+        port=int(payload.get("port") or 22),
+        username=str(payload.get("username") or "root"),
+        auth_method=int(payload.get("auth_method") or 1),
+        password=str(payload.get("password") or ""),
+        private_key=str(payload.get("private_key") or ""),
+        passphrase=str(payload.get("passphrase") or ""),
+        host_key_sha256=str(payload.get("host_key_sha256") or ""),
+    )
+
+
+def clear_ephemeral_ssh_credential(task_id: str) -> None:
+    normalized_task_id = str(task_id or "").strip()
+    if normalized_task_id:
+        cache.delete(_ephemeral_ssh_key(normalized_task_id))
 
 
 def delete_credential(node: Node) -> bool:

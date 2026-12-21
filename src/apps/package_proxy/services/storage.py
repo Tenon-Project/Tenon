@@ -86,8 +86,10 @@ def publish_bytes(
             length=len(data),
             content_type="application/octet-stream",
         )
-        # 校验通过的临时对象复制为正式对象
-        client.copy_object(bucket, final_key, _copy_source(bucket, staging_key))
+        # 校验通过的临时对象复制为正式对象（Minio SDK 需要 CopySource 对象）
+        from minio.commonconfig import CopySource
+
+        client.copy_object(bucket, final_key, CopySource(bucket, staging_key))
     except S3StorageUnavailable as exc:
         _cleanup_staging_silent(client, bucket, staging_key)
         raise StorageError("S3 写入失败") from exc
@@ -95,18 +97,17 @@ def publish_bytes(
         _cleanup_staging_silent(client, bucket, staging_key)
         raise StorageError(f"S3 写入失败: {type(exc).__name__}") from exc
 
-    return catalog.publish_artifact(
+    published = catalog.publish_artifact(
         artifact,
         generation=generation,
         object_key=final_key,
         sha256=actual_sha,
         size_bytes=len(data),
     )
-
-
-def _copy_source(bucket: str, key: str) -> str:
-    """Minio copy_object 的源形态。"""
-    return f"/{bucket}/{key}"
+    # 发布后清理临时对象（代次被超越时亦然：正式对象只属于胜出代次，
+    # 临时对象无论如何都不再需要，避免 staging 泄漏膨胀用量）
+    _cleanup_staging_silent(client, bucket, staging_key)
+    return published
 
 
 def _cleanup_staging_silent(client, bucket: str, staging_key: str) -> None:
@@ -122,7 +123,13 @@ def delete_artifact_object(artifact: Artifact) -> bool:
 
     Returns:
         删除成功 True；对象已不存在按成功处理（幂等）。
+
+    Raises:
+        StorageError: S3 删除失败（非“对象不存在”类错误）——调用方
+        必须回滚 deleting 状态并保留登记，不能当作删除成功。
     """
+    from minio.error import S3Error
+
     from src.util.s3Utils import S3StorageUnavailable, get_s3_client, get_s3_bucket
 
     if not artifact.object_key:
@@ -134,7 +141,10 @@ def delete_artifact_object(artifact: Artifact) -> bool:
         raise StorageError("S3 存储不可用") from exc
     try:
         client.remove_object(bucket, artifact.object_key)
-    except Exception:
-        # 幂等：对象不存在视为已删
-        return True
+    except S3Error as exc:
+        if getattr(exc, "code", None) == "NoSuchKey":
+            return True  # 幂等：对象已不存在
+        raise StorageError(f"S3 删除失败: {exc.code}") from exc
+    except Exception as exc:
+        raise StorageError(f"S3 删除失败: {type(exc).__name__}") from exc
     return True

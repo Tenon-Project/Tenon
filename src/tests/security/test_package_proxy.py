@@ -67,6 +67,12 @@ class PackageProxySecurityMatrixTests(BaseTestCase):
         resp = self.client.post(f"{BASE}/groups", {}, format="json")
         self.assertIn(resp.status_code, (403, 400))
 
+    def test_cache_and_group_match_deny_unprivileged_access(self):
+        for auth in ("", f"Bearer {self.regular_token}"):
+            self.client.credentials(HTTP_AUTHORIZATION=auth)
+            self.assertIn(self.client.get(f"{BASE}/artifacts").status_code, (401, 403))
+            self.assertIn(self.client.post(f"{BASE}/match", {"package": "torch"}, format="json").status_code, (401, 403))
+
     def test_mirror_credentials_never_echoed(self) -> None:
         """镜像凭证写入后不回显（加密落库 + 响应只含 has_credentials）。"""
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.admin_token}")

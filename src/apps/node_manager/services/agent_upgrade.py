@@ -7,11 +7,17 @@ from dataclasses import dataclass
 from datetime import timedelta
 from urllib.parse import urlparse
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from src.apps.node_manager.models import Node, NodeAgentUpgradeOperation, Node_BaseInfo
 from src.apps.node_manager.rpc import default_lifecycle_control_rpc
+from src.apps.node_manager.services.system_maintenance_events import (
+    STREAM_PURPOSE as _MAINTENANCE_STREAM_PURPOSE,
+    publish_agent_upgrade_event,
+    stream_path as _maintenance_stream_path,
+)
 
 _IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -35,14 +41,63 @@ class AgentUpgradeRequest:
     wheelhouse_sha256: str = ""
 
 
-def _https_url(value: str, field: str) -> str:
+def _allowed_local_http_netlocs() -> set[str]:
+    """收集允许通过 HTTP 下发升级制品的同源内部主机（S3_PUBLIC_BASE / 内部对象端点 / Panel 站点基址）。"""
+    candidates: list[str] = []
+    s3_cfg = getattr(settings, "S3", {}) or {}
+    public_base = str(s3_cfg.get("PUBLIC_BASE") or "").strip()
+    if public_base:
+        candidates.append(public_base)
+    if not bool(s3_cfg.get("PUBLIC_SECURE", False)):
+        public_ep = str(s3_cfg.get("PUBLIC_ENDPOINT") or "").strip()
+        if public_ep:
+            candidates.append(public_ep if "://" in public_ep else f"http://{public_ep}")
+    if not bool(s3_cfg.get("SECURE", False)):
+        internal_ep = str(s3_cfg.get("ENDPOINT") or "").strip()
+        if internal_ep:
+            candidates.append(internal_ep if "://" in internal_ep else f"http://{internal_ep}")
+    try:
+        from src.util.s3Utils import _panel_base_url
+
+        panel_base = str(_panel_base_url() or "").strip()
+        if panel_base:
+            candidates.append(panel_base)
+    except Exception:
+        pass
+    try:
+        from src.apps.node_manager.services.node_installer.installer_service import _website_url
+
+        site_base = str(_website_url() or "").strip()
+        if site_base:
+            candidates.append(site_base)
+    except Exception:
+        pass
+
+    netlocs: set[str] = set()
+    for raw in candidates:
+        parsed = urlparse(raw)
+        if parsed.scheme == "http" and parsed.netloc:
+            netlocs.add(parsed.netloc.lower())
+    return netlocs
+
+
+def _upgrade_url(value: str, field: str, *, allow_http: bool = False) -> str:
     parsed = urlparse(value)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or len(value) > 2048:
-        raise AgentUpgradeError("AGENT_UPGRADE_PAYLOAD_INVALID", f"{field} 必须是无凭据 HTTPS 地址")
+    allowed_schemes = {"https", "http"} if allow_http else {"https"}
+    if parsed.scheme not in allowed_schemes or not parsed.netloc or parsed.username or parsed.password or len(value) > 2048:
+        scheme_hint = "HTTP/HTTPS" if allow_http else "HTTPS"
+        raise AgentUpgradeError("AGENT_UPGRADE_PAYLOAD_INVALID", f"{field} 必须是无凭据 {scheme_hint} 地址")
+    if parsed.scheme == "http":
+        allowed_netlocs = _allowed_local_http_netlocs()
+        if parsed.netloc.lower() not in allowed_netlocs:
+            raise AgentUpgradeError(
+                "AGENT_UPGRADE_PAYLOAD_INVALID",
+                f"{field} 仅允许同源内部 HTTP 制品地址，外部地址必须使用 HTTPS",
+            )
     return value
 
 
-def _payload(command: AgentUpgradeRequest, request_id: str) -> dict[str, str]:
+def _payload(command: AgentUpgradeRequest, request_id: str, *, allow_http: bool = False) -> dict[str, str]:
     if not _IDEMPOTENCY_RE.fullmatch(command.idempotency_key):
         raise AgentUpgradeError("IDEMPOTENCY_KEY_INVALID", "幂等键非法")
     if not isinstance(command.target_version, str) or len(command.target_version) > 64:
@@ -53,12 +108,12 @@ def _payload(command: AgentUpgradeRequest, request_id: str) -> dict[str, str]:
     if any(not isinstance(item, str) or not _SHA256_RE.fullmatch(item) for item in values.values()):
         raise AgentUpgradeError("AGENT_UPGRADE_PAYLOAD_INVALID", "升级制品哈希必须是 SHA-256")
     data = {
-        "request_id": request_id, "version": command.target_version, "source_url": _https_url(command.source_url, "source_url"),
-        "source_sha256": command.source_sha256, "requirements_url": _https_url(command.requirements_url, "requirements_url"),
+        "request_id": request_id, "version": command.target_version, "source_url": _upgrade_url(command.source_url, "source_url", allow_http=allow_http),
+        "source_sha256": command.source_sha256, "requirements_url": _upgrade_url(command.requirements_url, "requirements_url", allow_http=allow_http),
         "requirements_sha256": command.requirements_sha256,
     }
     if command.wheelhouse_url:
-        data["wheelhouse_url"] = _https_url(command.wheelhouse_url, "wheelhouse_url")
+        data["wheelhouse_url"] = _upgrade_url(command.wheelhouse_url, "wheelhouse_url", allow_http=allow_http)
         data["wheelhouse_sha256"] = command.wheelhouse_sha256
     return data
 
@@ -69,9 +124,9 @@ def operation_to_dict(item: NodeAgentUpgradeOperation) -> dict[str, object]:
 
 class AgentUpgradeService:
     @classmethod
-    def create(cls, *, node_uuid: str, command: AgentUpgradeRequest, actor) -> NodeAgentUpgradeOperation:
+    def create(cls, *, node_uuid: str, command: AgentUpgradeRequest, actor, allow_http: bool = False) -> NodeAgentUpgradeOperation:
         request_id = str(uuid.uuid4())
-        payload = _payload(command, request_id)
+        payload = _payload(command, request_id, allow_http=allow_http)
         with transaction.atomic():
             node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
             if node is None:
@@ -95,6 +150,120 @@ class AgentUpgradeService:
             transaction.on_commit(lambda: cls._audit(str(operation.operation_id), "created"))
             return operation
 
+    @classmethod
+    def create_smart_upgrade(
+        cls,
+        *,
+        node_uuid: str,
+        actor,
+        idempotency_key: str,
+        target_version: str = "",
+        channel: str = "auto",
+        request=None,
+    ) -> dict[str, object]:
+        """双通道自适应一键升级：自动匹配制品库最新版本，在线 Linux 优先 gRPC，否则回退已保存 SSH 凭证。"""
+        from src.apps.node_manager.models import NodeInstallTask
+        from src.apps.node_manager.services.node_installer.artifacts import (
+            resolve_artifacts,
+            resolve_install_artifact_version,
+        )
+        from src.apps.node_manager.services.node_installer.contracts import StartInstallCommand
+        from src.apps.node_manager.services.node_installer.credential_store import load_credential
+        from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
+        from src.apps.node_manager.utils.node_cache import is_node_gateway_online
+
+        node = Node.objects.filter(uuid=node_uuid).first()
+        if node is None:
+            raise AgentUpgradeError("NODE_NOT_FOUND", "节点不存在", 404)
+        base_info = Node_BaseInfo.objects.filter(node=node).first()
+        online = is_node_gateway_online(str(node.uuid), persisted_online=bool(base_info and base_info.online))
+        os_name = str((base_info.system if base_info else "") or "linux").strip().lower()
+        arch = str((base_info.architecture if base_info else "") or "x86_64").strip()
+        is_linux = os_name.startswith("linux")
+        grpc_enabled = bool((node.safe_flags or {}).get("node_upgrade", False))
+        has_saved_ssh = load_credential(node) is not None
+
+        resolved_channel = str(channel or "auto").strip().lower()
+        if resolved_channel not in {"auto", "grpc", "ssh"}:
+            raise AgentUpgradeError("AGENT_UPGRADE_PAYLOAD_INVALID", "不支持的升级通道")
+
+        use_ssh = False
+        if resolved_channel == "ssh":
+            use_ssh = True
+        elif resolved_channel == "auto":
+            use_ssh = not (online and is_linux and grpc_enabled)
+
+        if use_ssh:
+            if not has_saved_ssh:
+                if not online:
+                    raise AgentUpgradeError("NODE_OFFLINE", "节点离线且未保存 SSH 凭据，无法执行升级", 409)
+                if not is_linux:
+                    raise AgentUpgradeError("SSH_CREDENTIAL_REQUIRED", "当前平台需通过已保存 SSH 凭据执行升级", 409)
+                raise AgentUpgradeError("AGENT_UPGRADE_DISABLED", "节点未启用受控 Agent 升级且未保存 SSH 凭据", 409)
+            try:
+                install_res = NodeInstallerService._start_install_sync(
+                    StartInstallCommand(
+                        node_uuid=str(node.uuid),
+                        action=NodeInstallTask.Action.REINSTALL,
+                        use_saved_credential=True,
+                        auto_elevate_root=True,
+                        target_version=target_version,
+                    ),
+                    request=request,
+                    actor=actor,
+                    otp_verified=True,
+                )
+            except Exception as exc:
+                raise AgentUpgradeError("SSH_UPGRADE_FAILED", str(exc) or "SSH 升级任务提交失败", 409) from exc
+            return {
+                "channel": "ssh",
+                "node_uuid": str(node.uuid),
+                "target_version": target_version,
+                "task_id": install_res.task_id,
+                "sse_path": install_res.sse_path,
+                "sse_purpose": install_res.sse_purpose,
+            }
+
+        try:
+            resolved_ver = resolve_install_artifact_version(target_version or None)
+            bundle = resolve_artifacts(os_name, arch, version=resolved_ver)
+        except Exception as exc:
+            raise AgentUpgradeError("ARTIFACTS_UNAVAILABLE", f"升级制品解析失败: {exc}", 409) from exc
+        if not bundle.source or not bundle.requirements:
+            raise AgentUpgradeError("ARTIFACTS_UNAVAILABLE", "当前节点平台缺少源码升级制品", 409)
+
+        op = cls.create(
+            node_uuid=str(node.uuid),
+            command=AgentUpgradeRequest(
+                target_version=resolved_ver,
+                source_url=bundle.source.url,
+                source_sha256=bundle.source.sha256,
+                requirements_url=bundle.requirements.url,
+                requirements_sha256=bundle.requirements.sha256,
+                wheelhouse_url=bundle.wheelhouse.url if bundle.wheelhouse else "",
+                wheelhouse_sha256=bundle.wheelhouse.sha256 if bundle.wheelhouse else "",
+                idempotency_key=idempotency_key,
+            ),
+            actor=actor,
+            allow_http=True,
+        )
+        return {
+            "channel": "grpc",
+            **operation_to_dict(op),
+            "sse_path": _maintenance_stream_path(str(op.operation_id)),
+            "sse_purpose": _MAINTENANCE_STREAM_PURPOSE,
+        }
+
+    @staticmethod
+    def _emit_status_event(operation_id: str, phase: str) -> None:
+        item = NodeAgentUpgradeOperation.objects.filter(operation_id=operation_id).first()
+        if item is None:
+            return
+        try:
+            publish_agent_upgrade_event(item, phase=phase)
+        except Exception:
+            pass
+
     @staticmethod
     def dispatch(operation_id: str) -> None:
         with transaction.atomic():
@@ -103,14 +272,34 @@ class AgentUpgradeService:
                 return
             operation.status, operation.sent_at = NodeAgentUpgradeOperation.Status.SENT, timezone.now()
             operation.save(update_fields=["status", "sent_at"])
+        AgentUpgradeService._emit_status_event(operation_id, "sent")
+        failed = False
         try:
-            default_lifecycle_control_rpc.trigger_agent_upgrade(
+            response = default_lifecycle_control_rpc.trigger_agent_upgrade(
                 str(operation.node_id),
                 operation.payload,
                 actor_user_id=operation.requested_by_id,
             )
+            # 修复：同步 gRPC 返回失败时立即落 FAILED，不再让操作卡在 SENT 30 分钟
+            if isinstance(response, dict):
+                resp_status = str(response.get("status") or "").strip().lower()
+                if resp_status == "failed" or response.get("ok") is False:
+                    err_msg = str(response.get("error") or response.get("message") or "节点拒绝了升级请求")[:512]
+                    updated = NodeAgentUpgradeOperation.objects.filter(
+                        operation_id=operation_id,
+                        status=NodeAgentUpgradeOperation.Status.SENT,
+                    ).update(
+                        status=NodeAgentUpgradeOperation.Status.FAILED,
+                        completed_at=timezone.now(),
+                        error_code="NODE_UPGRADE_REJECTED",
+                        error_message=err_msg,
+                    )
+                    failed = bool(updated)
         except Exception:
-            NodeAgentUpgradeOperation.objects.filter(operation_id=operation_id, status=NodeAgentUpgradeOperation.Status.SENT).update(status=NodeAgentUpgradeOperation.Status.FAILED, completed_at=timezone.now(), error_code="DISPATCH_FAILED", error_message="Agent 升级动作下发失败")
+            updated = NodeAgentUpgradeOperation.objects.filter(operation_id=operation_id, status=NodeAgentUpgradeOperation.Status.SENT).update(status=NodeAgentUpgradeOperation.Status.FAILED, completed_at=timezone.now(), error_code="DISPATCH_FAILED", error_message="Agent 升级动作下发失败")
+            failed = bool(updated)
+        if failed:
+            AgentUpgradeService._emit_status_event(operation_id, "failed")
         AgentUpgradeService._audit(operation_id, "dispatched")
 
     @staticmethod
@@ -129,22 +318,42 @@ class AgentUpgradeService:
             if phase == "started":
                 operation.status, operation.started_at = NodeAgentUpgradeOperation.Status.RUNNING, timezone.now()
                 fields = ["status", "started_at", "result"]
+                event_phase = "running"
             elif phase == "completed":
                 operation.status, operation.completed_at = NodeAgentUpgradeOperation.Status.SUCCEEDED, timezone.now()
                 fields = ["status", "completed_at", "result"]
+                event_phase = "succeeded"
             elif phase == "failed":
                 operation.status, operation.completed_at = NodeAgentUpgradeOperation.Status.FAILED, timezone.now()
                 operation.error_code, operation.error_message = "NODE_UPGRADE_FAILED", str(data.get("error") or "节点升级失败")[:512]
                 fields = ["status", "completed_at", "result", "error_code", "error_message"]
+                event_phase = "failed"
             else:
                 fields = ["result"]
+                event_phase = phase
             operation.save(update_fields=fields)
+            op_id = str(operation.operation_id)
+            transaction.on_commit(lambda oid=op_id, ep=event_phase: AgentUpgradeService._emit_status_event(oid, ep))
+            if phase in {"completed", "failed"}:
+                from src.apps.package_proxy.services.sessions import revoke_session
+                transaction.on_commit(lambda rid=request_id: revoke_session(f"upgrade:{rid}"))
         AgentUpgradeService._audit(str(operation.operation_id), phase)
 
     @classmethod
     def expire_overdue(cls) -> int:
         """收敛未收到终态回执的升级，避免节点重启后永久占用唯一活动槽位。"""
         now = timezone.now()
+        from src.apps.package_proxy.models import PipSession
+        from src.apps.package_proxy.services.sessions import SESSION_LEASE_SECONDS, revoke_session
+
+        active = NodeAgentUpgradeOperation.objects.filter(
+            status__in=NodeAgentUpgradeOperation.ACTIVE_STATUSES, deadline_at__gt=now,
+        ).values_list("request_id", "node_id", "deadline_at")
+        for request_id, node_id, deadline in active:
+            PipSession.objects.filter(
+                task_id=f"upgrade:{request_id}", node_id=str(node_id), revoked_at=None,
+                expires_at__gt=now, group__enabled=True,
+            ).update(expires_at=min(deadline, now + timedelta(seconds=SESSION_LEASE_SECONDS)))
         expired_ids: list[str] = []
         with transaction.atomic():
             operations = list(NodeAgentUpgradeOperation.objects.select_for_update().filter(
@@ -157,8 +366,10 @@ class AgentUpgradeService:
                 operation.error_code = "AGENT_UPGRADE_TIMEOUT"
                 operation.error_message = "未在截止时间前收到节点升级终态回执"
                 operation.save(update_fields=["status", "completed_at", "error_code", "error_message"])
+                transaction.on_commit(lambda rid=operation.request_id: revoke_session(f"upgrade:{rid}"))
                 expired_ids.append(str(operation.operation_id))
             for operation_id in expired_ids:
+                transaction.on_commit(lambda operation_id=operation_id: cls._emit_status_event(operation_id, "timeout"))
                 transaction.on_commit(lambda operation_id=operation_id: cls._audit(operation_id, "timeout"))
         return len(expired_ids)
 

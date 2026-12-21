@@ -12,11 +12,6 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 
 from src.apps.core.authz.service import default_authorization_service as authz
-from src.apps.core.validation.network_rules import SSRFBlockedError, resolve_outbound_host
-from src.apps.node_manager.services.terminal_credentials import (
-    TerminalCredentialError,
-    terminal_credential_service,
-)
 from src.apps.node_manager.utils.nodeUtil import (
     get_node_by_uuid,
     get_node_token_secret,
@@ -32,12 +27,11 @@ from src.util.messages import (
     MSG_NODE_PERMISSION_DENIED,
     MSG_NOT_LOGGED_IN,
 )
-from src.util.permissions import PERM_TERMINAL, PERM_TERMINAL_PIVOT
+from src.util.permissions import PERM_TERMINAL
 from src.util.redis_client import get_redis_client
 from src.util.requestUtils import get_user_id_from_request
 from src.util.response_serializers import api_error, api_fail, api_success, i18n_text
 
-_LOCAL_SSH_HOSTS = frozenset({"", "127.0.0.1", "localhost", "::1"})
 _DEFAULT_TERMINAL_COLS = 80
 _DEFAULT_TERMINAL_ROWS = 24
 
@@ -158,7 +152,6 @@ def issue_browser_ws_ticket(request: HttpRequest, *, node_uuid: str):
         "issued_at": issued_at,
         "expires_in": CACHE_TTL_WS_BROWSER_TICKET,
         "expires_at": issued_at + CACHE_TTL_WS_BROWSER_TICKET,
-        "allow_pivot": False,
         "disable_command_list": "",
     }
 
@@ -177,45 +170,13 @@ def issue_browser_ws_ticket(request: HttpRequest, *, node_uuid: str):
                 http_status=403,
             )
 
-        raw_host = str(data.get("host") or "").strip()
-        target_port = int(data.get("port") or 22)
-        if raw_host not in _LOCAL_SSH_HOSTS:
-            if not is_node_available_for_user(user, node, permission_code=PERM_TERMINAL_PIVOT):
-                return api_fail(
-                    message="当前无权限通过节点 SSH 到任意主机",
-                    code="PERMISSION_DENIED",
-                    http_status=403,
-                )
-            try:
-                target_host = resolve_outbound_host(raw_host, target_port).address
-            except SSRFBlockedError as exc:
-                return api_fail(
-                    message=f"SSH 目标被安全策略拦截: {exc}",
-                    code="SSRF_BLOCKED",
-                    http_status=403,
-                )
-        else:
-            target_host = "127.0.0.1"
-
-        try:
-            password = terminal_credential_service.password_from_payload(data)
-            encrypted_for_node = terminal_credential_service.encrypt_for_node(node, password)
-        except TerminalCredentialError as exc:
-            return api_fail(
-                message=str(exc),
-                code="TERMINAL_CREDENTIAL_ERROR",
-                http_status=400,
-            )
-
         command_policy = _load_terminal_command_policy()
-        ticket_payload["allow_pivot"] = bool(raw_host not in _LOCAL_SSH_HOSTS)
         ticket_payload["disable_command_list"] = str(command_policy["disable_command_list"])
         ticket_payload["node_sign_key"] = get_node_token_secret(node) or ""
         ticket_payload["terminal"] = {
-            "host": target_host,
-            "port": target_port,
-            "username": str(data.get("username") or ""),
-            "password_encrypted": encrypted_for_node,
+            "username": str(user.userName),
+            "os_user": str(data.get("os_user") or "").strip(),
+            "shell": str(data.get("shell") or "").strip(),
             "cols": int(data.get("cols") or _DEFAULT_TERMINAL_COLS),
             "rows": int(data.get("rows") or _DEFAULT_TERMINAL_ROWS),
             "command_policy": command_policy,

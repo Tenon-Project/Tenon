@@ -118,6 +118,10 @@ def _run_sync_steps() -> SystemSyncResult:
 
     # 惰性导入插件 / playbook / 容器镜像模块，与既有管理命令保持一致，
     # 避免在 Django app 注册期连带加载无关运行时。
+    from src.apps.package_proxy.models import SourceGroup
+    from src.apps.package_proxy.services.bootstrap import bootstrap_public_group
+    if not SourceGroup.objects.exists():
+        bootstrap_public_group()
     registered_plugins = plugin_manager.sync_plugin_manifests()
 
     _purge_retired_setting_rows()

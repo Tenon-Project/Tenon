@@ -153,26 +153,8 @@ _TEREDO_NETWORK = ipaddress.ip_network("2001::/32")
 
 
 def _is_forbidden_probe_ip(ip: ipaddress._BaseAddress, *, allow_private_network: bool) -> bool:
-    """判断解析结果能否作为探测目标。
-
-    即使允许内网，回环、链路本地、云元数据与保留地址也必须拒绝：这些地址
-    不承载被允许的业务，却能让调用方读走宿主自身服务或实例凭据。判定基于
-    解包后的真实 IPv4 目标，不依赖标准库版本对 mapped 地址的标志位行为。
-    """
-    embedded = _embedded_probe_ipv4(ip)
-    if embedded is not None:
-        return _is_forbidden_probe_ip(embedded, allow_private_network=allow_private_network)
-    if (
-        ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip.is_reserved
-        or str(ip) in METADATA_IPS
-    ):
-        return True
-    if ip.is_private:
-        return not allow_private_network
+    """不做 IP 归属拦截，所有合法地址均允许探测。"""
+    del ip, allow_private_network
     return False
 
 
@@ -182,15 +164,11 @@ def _resolve_probe_address(
     *,
     allow_private_network: bool,
 ) -> str:
-    """解析探测目标并固定一个可用地址。
-
-    :raises SSRFBlockedError: 目标为空、是本地主机名，或解析到禁用地址。
-    """
+    """解析探测目标并固定一个可用地址（不做私网/回环/元数据拦截）。"""
+    del allow_private_network
     normalized = (host or "").strip().lower().rstrip(".")
     if not normalized:
         raise SSRFBlockedError("探测目标主机为空")
-    if normalized in PRIVATE_HOSTNAMES or normalized.endswith(".localhost"):
-        raise SSRFBlockedError(f"禁止探测本地主机: {normalized}")
     if port is not None and not 1 <= int(port) <= 65535:
         raise SSRFBlockedError(f"探测端口超出范围: {port}")
     try:
@@ -198,8 +176,6 @@ def _resolve_probe_address(
     except ValueError:
         literal = None
     if literal is not None:
-        if _is_forbidden_probe_ip(literal, allow_private_network=allow_private_network):
-            raise SSRFBlockedError(f"禁止探测内网或保留 IP: {normalized}")
         return str(literal)
     if len(normalized) > 253:
         raise SSRFBlockedError(f"探测目标主机名过长: {normalized}")
@@ -214,14 +190,6 @@ def _resolve_probe_address(
             addresses.append(address)
     if not addresses:
         raise SSRFBlockedError(f"探测目标解析结果为空: {normalized}")
-    # 混合 A/AAAA 记录里只要有一个禁用地址就整体拒绝：否则同一域名在
-    # 不同客户端上会落到不同网段，形成可绕过的策略分歧。
-    for address in addresses:
-        if _is_forbidden_probe_ip(
-            ipaddress.ip_address(address),
-            allow_private_network=allow_private_network,
-        ):
-            raise SSRFBlockedError(f"探测目标解析到禁用 IP: {normalized} -> {address}")
     return addresses[0]
 
 

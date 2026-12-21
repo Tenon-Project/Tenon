@@ -82,6 +82,7 @@ message TriggerAgentUpgradeRequest {
   string requirements_sha256 = 9;
   string wheelhouse_url = 10;
   string wheelhouse_sha256 = 11;
+  string pip_session_token = 12;
 }
 
 message TriggerAgentUpgradeResponse {

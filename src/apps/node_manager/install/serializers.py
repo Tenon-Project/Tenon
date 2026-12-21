@@ -41,10 +41,12 @@ class NodeInstallStartSerializer(StrictSerializer):
     ssh = NodeInstallSshSerializer(required=False, allow_null=True, help_text="SSH 凭据")
     allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
     use_saved_credential = serializers.BooleanField(required=False, default=False, help_text="是否使用已保存 SSH 凭据")
+    save_credential = serializers.BooleanField(required=False, allow_null=True, default=None, help_text="SSH 鉴权成功后是否保存登录凭据")
     enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
     auto_elevate_root = serializers.BooleanField(required=False, default=False, help_text="SSH 用户非 root 时是否经免密 sudo 自动提权安装")
     provision_ssh_key = serializers.BooleanField(required=False, default=False)
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
+    target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64, help_text="可选目标客户端版本")
 
     def validate_action(self, value):
         text = str(value or "install").strip()
@@ -74,6 +76,24 @@ class NodeInstallTaskListQuerySerializer(StrictSerializer):
 
 class NodeInstallCredentialDeleteSerializer(StrictSerializer):
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
+
+
+class NodeInstallCredentialSaveSerializer(StrictSerializer):
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
+    ssh = NodeInstallSshSerializer(required=True, help_text="SSH 凭据")
+    verify_before_save = serializers.BooleanField(required=False, default=False, help_text="保存前是否先验证 SSH 连通性")
+    allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="验证时是否允许未知 SSH 主机")
+
+
+class NodeInstallCredentialTestSerializer(StrictSerializer):
+    use_saved_credential = serializers.BooleanField(required=False, default=True, help_text="是否测试已保存 SSH 凭据")
+    ssh = NodeInstallSshSerializer(required=False, allow_null=True, help_text="临时 SSH 凭据")
+    allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
+
+    def validate(self, attrs):
+        if not attrs.get("use_saved_credential") and not attrs.get("ssh"):
+            raise serializers.ValidationError({"ssh": "SSH 凭据不能为空"})
+        return attrs
 
 
 class NodeBatchInstallNodeSerializer(StrictSerializer):
@@ -115,6 +135,8 @@ class NodeInstallTaskDataSerializer(PassthroughRepresentationMixin, serializers.
     needs_sudo_password = serializers.BooleanField(required=False)
     allow_unknown_host = serializers.BooleanField(required=False)
     use_saved_credential = serializers.BooleanField(required=False)
+    save_credential = serializers.BooleanField(required=False)
+    delete_node_on_success = serializers.BooleanField(required=False)
     enable_docker = serializers.BooleanField(required=False)
     auto_elevate_root = serializers.BooleanField(required=False)
     provision_ssh_key = serializers.BooleanField(required=False)

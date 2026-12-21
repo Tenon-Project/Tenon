@@ -665,12 +665,12 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertEqual(stored_live["kind"], "live")
         self.assertEqual(stored_live["user_id"], self.regular_user.id)
         self.assertEqual(stored_live["expires_at"], stored_live["issued_at"] + 30)
-        self.assertFalse(stored_live["allow_pivot"])
+        self.assertNotIn("allow_pivot", stored_live)
         self.assertNotIn("node_sign_key", stored_live)
 
         self.assertEqual(self.client.post(url, {"kind": "terminal"}, format="json").status_code, 403)
 
-        # 5. 授予 node.terminal.connect（无 terminal.pivot）：本机 SSH 成功，非本机 host 403
+        # 5. 授予 node.terminal.connect：纯本地 PTY 票据成功，拒绝遗留 SSH/跳板字段与未知字段
         ResourceGrant.objects.create(
             principal_type="user",
             principal_id=self.regular_user.id,
@@ -681,15 +681,20 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         )
         invalidate_resource_authz_cache(immediate=True)
 
-        # 拒绝明文 password 与未知字段
-        self.assertEqual(
-            self.client.post(url, {"kind": "terminal", "password": "plain"}, format="json").status_code,
-            400,
-        )
-        self.assertEqual(
-            self.client.post(url, {"kind": "terminal", "unknown": 1}, format="json").status_code,
-            400,
-        )
+        # 拒绝明文 password、遗留 SSH 字段与未知字段
+        for rejected in (
+            {"kind": "terminal", "password": "plain"},
+            {"kind": "terminal", "host": "93.184.216.34"},
+            {"kind": "terminal", "port": 22},
+            {"kind": "terminal", "encrypted_password": "enc"},
+            {"kind": "terminal", "allow_pivot": True},
+            {"kind": "terminal", "unknown": 1},
+        ):
+            self.assertEqual(
+                self.client.post(url, rejected, format="json").status_code,
+                400,
+                msg=f"payload should be rejected: {rejected}",
+            )
 
         # 配置危险命令拦截规则
         cfg = Config()
@@ -699,13 +704,14 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         cfg.terminal_audit.warn_command_list.set("reboot")
         Settings.save_config(cfg)
 
-        enc_pw = encrypt_password_envelope("ssh-pass-2026")
         term_resp = self.client.post(
             url,
             {
                 "kind": "terminal",
-                "username": "root",
-                "encrypted_password": enc_pw,
+                "cols": 100,
+                "rows": 32,
+                "os_user": "ops",
+                "shell": "/bin/bash",
             },
             format="json",
         )
@@ -718,53 +724,24 @@ class NodePkiAndWsTicketTests(BaseTestCase):
         self.assertEqual(redis_entry[1], 30)
         stored_term = json.loads(redis_entry[0])
         self.assertEqual(stored_term["expires_at"], stored_term["issued_at"] + 30)
-        self.assertFalse(stored_term["allow_pivot"])
+        self.assertNotIn("allow_pivot", stored_term)
         self.assertEqual(stored_term["disable_command_list"], "rm -rf /")
         self.assertEqual(stored_term["node_sign_key"], plain_token)
-        self.assertEqual(stored_term["terminal"]["host"], "127.0.0.1")
+        self.assertEqual(stored_term["terminal"]["os_user"], "ops")
+        self.assertEqual(stored_term["terminal"]["shell"], "/bin/bash")
+        self.assertEqual(stored_term["terminal"]["cols"], 100)
+        self.assertEqual(stored_term["terminal"]["rows"], 32)
+        self.assertNotIn("host", stored_term["terminal"])
+        self.assertNotIn("password_encrypted", stored_term["terminal"])
         self.assertEqual(stored_term["terminal"]["command_policy"]["danger_command_mode"], "block")
         self.assertEqual(stored_term["terminal"]["command_policy"]["disable_command_list"], "rm -rf /")
 
-        # 节点密钥能解密加密后的 SSH 密码
-        decrypted = decrypt_ephemeral_token(
-            plain_token.encode("utf-8"),
-            stored_term["terminal"]["password_encrypted"],
-            domain="node_terminal_credential",
-            max_age_seconds=30,
-        )
-        self.assertEqual(decrypted["password"], "ssh-pass-2026")
-
-        # 缺乏 terminal.pivot 时跳板目标被拒
-        self.assertEqual(
-            self.client.post(url, {"kind": "terminal", "host": "93.184.216.34"}, format="json").status_code,
-            403,
-        )
-
-        # 6. 持有 terminal.pivot 权限时跳板目标按权限放行：不做 IP 归属限制
-        #    （无权限的 403 门禁见上方第 5 步）
+        # 即使超管也不能传入遗留跳板 SSH 字段
         self.auth_client(self.admin_token)
-        for pivot_host in ("10.0.0.5", "192.168.1.10", "169.254.169.254"):
-            pivot_ticket = self.client.post(
-                url,
-                {"kind": "terminal", "host": pivot_host, "port": 22, "username": "ops"},
-                format="json",
-            )
-            self.assertEqual(pivot_ticket.status_code, 200, msg=f"{pivot_host} should be allowed for pivot holder")
-
-        # 公网 IP 跳板成功
-        pivot_resp = self.client.post(
-            url,
-            {"kind": "terminal", "host": "93.184.216.34", "port": 2222, "username": "ops"},
-            format="json",
+        self.assertEqual(
+            self.client.post(url, {"kind": "terminal", "host": "93.184.216.34", "port": 2222}, format="json").status_code,
+            400,
         )
-        self.assertEqual(pivot_resp.status_code, 200)
-        stored_pivot = json.loads(
-            self.redis_stub.get(f"{CACHE_PREFIX_WS_BROWSER_TICKET}{pivot_resp.json()['data']['ticket']}")
-        )
-        self.assertTrue(stored_pivot["allow_pivot"])
-        self.assertEqual(stored_pivot["node_sign_key"], plain_token)
-        self.assertEqual(stored_pivot["terminal"]["host"], "93.184.216.34")
-        self.assertEqual(stored_pivot["terminal"]["port"], 2222)
 
     def test_system_sync_initializes_ca_and_backfills_crl_and_manifest_validates(self):
         from src.apps.core.modules.registry import default_module_registry

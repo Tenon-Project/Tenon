@@ -80,6 +80,12 @@ CACHE_TTL_WORKER_DLQ = 7 * 24 * 60 * 60
 CACHE_PREFIX_INSTALL_SUDO_PASSWORD = "sm:install_sudo_password:"
 CACHE_TTL_INSTALL_SUDO_PASSWORD = 300
 
+# 节点安装/卸载候选 SSH 凭据短时效暂存（owner=apps.node_manager.install）：
+# 使用新凭证发起安装或卸载时先 AES-256-GCM 加密暂存，仅在 SSH 鉴权成功后按
+# save_credential 决定是否写入 NodeSshCredential，任务终态自动清理。
+CACHE_PREFIX_INSTALL_EPHEMERAL_SSH = "sm:install_ephemeral_ssh:"
+CACHE_TTL_INSTALL_EPHEMERAL_SSH = 3600
+
 # Workspace Runtime 内部控制面
 CACHE_PREFIX_RUNTIME_EVENT_NONCE = "sm:runtime:event-nonce:"
 CACHE_TTL_RUNTIME_EVENT_NONCE = 90

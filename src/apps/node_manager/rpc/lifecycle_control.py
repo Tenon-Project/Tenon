@@ -68,10 +68,29 @@ class LifecycleControlRpcClient(DomainRpcBase):
             wheelhouse_url=str(payload.get("wheelhouse_url") or ""),
             wheelhouse_sha256=str(payload.get("wheelhouse_sha256") or ""),
         )
-        resp: node_control_pb2.TriggerAgentUpgradeResponse = self._unary_sync(
-            node_uuid, f"{SVC}/TriggerAgentUpgrade", req,
-            node_control_pb2.TriggerAgentUpgradeResponse, actor_user_id=actor_user_id,
-        )
+        from src.apps.package_proxy.models import SourceGroup
+        from src.apps.package_proxy.services import sessions
+
+        if not req.wheelhouse_url:
+            from src.apps.node_manager.models import Node
+            if "pip_proxy_v1" not in Node.objects.only("capabilities").get(pk=node_uuid).capabilities:
+                return {"status": "failed", "error": "当前节点版本需要离线依赖包升级"}
+            group = SourceGroup.objects.get(is_default=True, enabled=True)
+            req.pip_session_token = sessions.issue_session(sessions.SessionSpec(
+                task_id=f"upgrade:{req.request_id}", actor_id=f"node:{node_uuid}",
+                node_id=node_uuid, group_id=group.group_id,
+            )).token
+        try:
+            resp: node_control_pb2.TriggerAgentUpgradeResponse = self._unary_sync(
+                node_uuid, f"{SVC}/TriggerAgentUpgrade", req,
+                node_control_pb2.TriggerAgentUpgradeResponse, actor_user_id=actor_user_id,
+            )
+            if resp.status != "started" and req.pip_session_token:
+                sessions.revoke_session(f"upgrade:{req.request_id}")
+        except Exception:
+            if req.pip_session_token:
+                sessions.revoke_session(f"upgrade:{req.request_id}")
+            raise
         return msg_to_dict(resp)
 
     def disconnect_node(self, node_uuid: str, *, reason: str = "panel_disconnect") -> common_pb2.Ack:

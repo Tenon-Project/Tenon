@@ -26,6 +26,7 @@ def _split_website_url(website_url: str) -> tuple[str, int, bool]:
 _SAFE_DEFAULT_LINES: tuple[str, ...] = (
     "execute_command = false",
     "connect_terminal = false",
+    'terminal_default_user = ""',
     "download_file = false",
     "process_list = true",
     "process_kill = false",
@@ -56,7 +57,7 @@ _SAFE_DEFAULT_LINES: tuple[str, ...] = (
     "allow_custom_exec_path = false",
     "allow_insecure_trusted_download_http = false",
     "strict_command_policy = true",
-    "node_upgrade = false",
+    "node_upgrade = true",
 )
 
 

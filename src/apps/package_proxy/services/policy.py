@@ -274,7 +274,8 @@ def upsert_rule(rule: SourceRule) -> SourceRule:
     with transaction.atomic():
         ensure_rule_assignable(rule)
         try:
-            rule.save()
+            with transaction.atomic():
+                rule.save()
         except IntegrityError:
             # 并发或重复登记同 (group, kind, pattern)：取既有实体收敛
             existing = SourceRule.objects.filter(
@@ -327,11 +328,7 @@ def _find_group_by_registered_mirror(normalized_url: str) -> SourceGroup | None:
 
 def _pattern_candidates(canonical: str) -> list[str]:
     """包名规则的可能命中形态：精确名与各前缀段的 ``<prefix>-*`` 通配名。"""
-    candidates = [canonical]
-    parts = canonical.split("-")
-    for i in range(1, len(parts)):
-        candidates.append("-".join(parts[:i]) + "-*")
-    return candidates
+    return [canonical, *(canonical[:i] + "*" for i in range(1, len(canonical) + 1))]
 
 
 def _pattern_matches(pattern: str, canonical: str) -> bool:

@@ -18,15 +18,19 @@ class LockError(RuntimeError):
 @transaction.atomic
 def lock_artifact(artifact: Artifact, *, holder_kind: str, holder_id: str) -> ArtifactLock:
     """加锁（幂等：同主体同资源返回既有锁）。"""
+    artifact = Artifact.objects.select_for_update().get(pk=artifact.pk)
+    if artifact.status == Artifact.STATUS_DELETING:
+        raise LockError("缓存正在清理")
     existing = ArtifactLock.objects.filter(
         artifact=artifact, holder_kind=holder_kind, holder_id=holder_id
     ).first()
     if existing is not None:
         return existing
     try:
-        lock = ArtifactLock.objects.create(
-            artifact=artifact, holder_kind=holder_kind, holder_id=holder_id
-        )
+        with transaction.atomic():
+            lock = ArtifactLock.objects.create(
+                artifact=artifact, holder_kind=holder_kind, holder_id=holder_id
+            )
     except IntegrityError:
         # 并发同主体加锁：取既有实体收敛
         existing = ArtifactLock.objects.filter(

@@ -61,10 +61,12 @@ def start_install(request, node_uuid: str):
                 ssh=_ssh_from_data(data.get("ssh")),
                 allow_unknown_host=bool(data.get("allow_unknown_host", False)),
                 use_saved_credential=bool(data.get("use_saved_credential", False)),
+                save_credential=data.get("save_credential"),
                 enable_docker=bool(data.get("enable_docker", False)),
                 auto_elevate_root=bool(data.get("auto_elevate_root", False)),
                 provision_ssh_key=bool(data.get("provision_ssh_key", False)),
                 python_version=str(data.get("python_version") or "3.11"),
+                target_version=str(data.get("target_version") or "").strip(),
             ),
             request=request,
         )
@@ -147,6 +149,39 @@ def delete_credential(request, node_uuid: str):
     except Exception as exc:
         return _handle_install_error(exc)
     return api_success(data=result, message="SSH 凭据已删除")
+
+
+@api_permission(PERM_EDIT_NODE)
+def save_credential(request, node_uuid: str):
+    data = request.validated_data
+    try:
+        result = NodeInstallerService.save_saved_credential(
+            node_uuid,
+            _ssh_from_data(data.get("ssh")),
+            request=request,
+            code=str(data.get("code") or ""),
+            verify_before_save=bool(data.get("verify_before_save", False)),
+            allow_unknown_host=bool(data.get("allow_unknown_host", False)),
+        )
+    except Exception as exc:
+        return _handle_install_error(exc)
+    return api_success(data=result, message="SSH 凭据已保存")
+
+
+@api_permission(PERM_EDIT_NODE)
+def test_credential(request, node_uuid: str):
+    data = request.validated_data
+    try:
+        result = NodeInstallerService.test_credential(
+            node_uuid,
+            use_saved_credential=bool(data.get("use_saved_credential", True)),
+            ssh=_ssh_from_data(data.get("ssh")),
+            allow_unknown_host=bool(data.get("allow_unknown_host", False)),
+            request=request,
+        )
+    except Exception as exc:
+        return _handle_install_error(exc)
+    return api_success(data=result, message="SSH 连通性测试通过")
 
 
 @api_permission(PERM_EDIT_NODE)

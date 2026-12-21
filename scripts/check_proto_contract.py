@@ -167,7 +167,7 @@ def _load_node_bootstrap_methods(node_repo: Path) -> tuple[bool, set[str], list[
 
 
 def run_check(*, descriptor: Path, node_repo: Path, contract_only: bool) -> dict[str, Any]:
-    if not descriptor.exists():
+    if not descriptor.exists() and descriptor != DEFAULT_DESCRIPTOR:
         raise FileNotFoundError(f"descriptor file not found: {descriptor}")
 
     policies = extract_method_policies(descriptor)

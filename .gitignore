@@ -62,3 +62,4 @@ node_modules
 /src/plugins/*/*/logs/
 /plan/
 /src/plugins/logs/
+/proto/.build/

@@ -69,9 +69,44 @@ def _extract_extension_bytes(serialized_options: bytes, target_field: int) -> by
     return None
 
 
+def _compile_descriptor_bytes(proto_root: Path) -> bytes:
+    """在临时目录中按需用 protoc 编译 FileDescriptorSet，不向仓库落盘中间文件。"""
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+
+    proto_files = sorted(str(p) for p in (proto_root / "tenon").rglob("*.proto"))
+    if not proto_files:
+        raise FileNotFoundError(f"no .proto files found under {proto_root / 'tenon'}")
+
+    with tempfile.TemporaryDirectory(prefix="tenon_proto_desc_") as tmp_dir:
+        out_file = Path(tmp_dir) / "descriptor.pb"
+        protoc_bin = shutil.which("protoc")
+        if protoc_bin:
+            cmd = [protoc_bin]
+        else:
+            cmd = [sys.executable, "-m", "grpc_tools.protoc"]
+        cmd.extend([
+            "-I", str(proto_root),
+            "--include_imports",
+            "--include_source_info",
+            f"--descriptor_set_out={out_file}",
+            *proto_files,
+        ])
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"failed to compile proto descriptor: {proc.stderr.strip() or proc.stdout.strip()}")
+        return out_file.read_bytes()
+
+
 def extract_method_policies(descriptor_path: Path) -> list[ExtractedMethodPolicy]:
-    """解析 descriptor.pb 并提取所有 Tenon RPC 方法的 RpcSecurityRule。"""
-    raw = descriptor_path.read_bytes()
+    """解析 descriptor.pb（缺失时临时编译 proto）并提取所有 Tenon RPC 方法的 RpcSecurityRule。"""
+    if descriptor_path.exists():
+        raw = descriptor_path.read_bytes()
+    else:
+        proto_root = Path(__file__).resolve().parents[1] / "proto"
+        raw = _compile_descriptor_bytes(proto_root)
     fds = descriptor_pb2.FileDescriptorSet()
     fds.ParseFromString(raw)
 

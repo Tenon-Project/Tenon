@@ -73,6 +73,52 @@ class SdkPackagesContractTests(TestCase):
         self.assertEqual(job.plugin_id, "demo-worker")
         self.assertTrue(job.idempotency_key.startswith("plugin:demo-worker:"))
 
+    def test_preheat_project_out_of_scope_rejected(self) -> None:
+        """项目越权：project_id 不在可信调用项目范围内拒绝。"""
+        _group()
+        adapter = self._make_adapter("demo-worker")
+        fake_identity = mock.MagicMock()
+        fake_identity.project_ids = ("proj-allowed",)
+        fake_identity.final_user_id = 42
+        with mock.patch.object(
+            adapter, "_trusted_invocation_identity", return_value=fake_identity
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                adapter._packages_preheat(
+                    requirements_text="requests==2.31.0\n",
+                    idempotency_key="scope-1",
+                    project_id="proj-other",
+                )
+        self.assertIn("项目授权范围", str(ctx.exception))
+        # 授权范围内项目通过，且任务落到该范围
+        with mock.patch.object(
+            adapter, "_trusted_invocation_identity", return_value=fake_identity
+        ), mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            result = adapter._packages_preheat(
+                requirements_text="requests==2.31.0\n",
+                idempotency_key="scope-2",
+                project_id="proj-allowed",
+            )
+        job = PreheatJob.objects.get(pk=result["job_id"])
+        self.assertEqual(job.project_id, "proj-allowed")
+
+    def test_preheat_project_requires_invocation_scope(self) -> None:
+        """无 invocation 上下文（后台 Worker）时指定项目一律拒绝。"""
+        _group()
+        adapter = self._make_adapter("demo-worker")
+        empty_identity = mock.MagicMock()
+        empty_identity.project_ids = ()
+        with mock.patch.object(
+            adapter, "_trusted_invocation_identity", return_value=empty_identity
+        ), mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            with self.assertRaises(ValueError) as ctx:
+                adapter._packages_preheat(
+                    requirements_text="requests==2.31.0\n",
+                    idempotency_key="scope-3",
+                    project_id="proj-any",
+                )
+        self.assertIn("项目授权范围", str(ctx.exception))
+
     def test_preheat_idempotency_scoped_by_plugin(self) -> None:
         """同幂等键不同插件互不冲突（键带插件前缀）。"""
         _group()
@@ -116,6 +162,23 @@ class SdkPackagesContractTests(TestCase):
         self.assertTrue(own["found"])
         self.assertEqual(own["status"], PreheatJob.STATUS_QUEUED)
         self.assertFalse(foreign["found"])
+
+    def test_status_and_cancel_bind_final_user(self):
+        _group()
+        adapter = self._make_adapter("owner-plugin")
+        identity = mock.Mock(project_ids=("project",), final_user_id=11)
+        with mock.patch.object(adapter, "_trusted_invocation_identity", return_value=identity), \
+                mock.patch("src.apps.plugin.base.BasePlugin._require_permission"):
+            job = adapter._packages_preheat(
+                requirements_text="requests==2.31.0", project_id="project", idempotency_key="owner"
+            )["job_id"]
+            self.assertTrue(adapter._packages_preheat_status(job)["found"])
+            identity.final_user_id = 12
+            self.assertFalse(adapter._packages_preheat_status(job)["found"])
+            self.assertFalse(adapter._packages_preheat_cancel(job)["accepted"])
+            identity.final_user_id = 11
+            identity.project_ids = ()
+            self.assertFalse(adapter._packages_preheat_status(job)["found"])
 
     def test_cancel_only_own_jobs(self) -> None:
         """他插件取消本插件任务：found=False 不受理。"""

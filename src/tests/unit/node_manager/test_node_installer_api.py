@@ -125,7 +125,11 @@ class NodeInstallerApiTests(BaseTestCase):
 
     def test_start_install_creates_encrypted_credential_task_and_worker_job(self):
         from src.apps.node_manager.models import NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
-        from src.apps.node_manager.services.node_installer.credential_store import read_plain_credential
+        from src.apps.node_manager.services.node_installer.credential_store import (
+            load_ephemeral_ssh_credential,
+            read_plain_credential,
+        )
+        from src.apps.node_manager.services.node_installer.installer_service import _persist_verified_credential
 
         node = self.create_node("install-node")
         self.auth_client()
@@ -140,16 +144,25 @@ class NodeInstallerApiTests(BaseTestCase):
         self.assertEqual(payload["status"], 1)
         task_id = payload["data"]["task_id"]
         task = NodeInstallTask.objects.get(task_id=task_id)
-        credential = NodeSshCredential.objects.get(node=node)
+        # SSH 鉴权成功前不污染数据库凭据表，仅加密暂存于 Redis 短期凭据存储。
+        self.assertFalse(NodeSshCredential.objects.filter(node=node).exists())
+        staged = load_ephemeral_ssh_credential(task.task_id)
+        self.assertIsNotNone(staged)
+        self.assertEqual(staged.password, "ssh-secret")
         self.assertEqual(int(task.status), int(NodeInstallTask.Status.PENDING))
         self.assertEqual(task.worker_task_id, "worker-1")
         self.assertEqual(task.target_host, "192.0.2.10")
-        self.assertNotIn("ssh-secret", credential.secret_ciphertext)
-        self.assertEqual(read_plain_credential(node).password, "ssh-secret")
         self.assertEqual(NodeInstallTaskLog.objects.filter(task=task).count(), 1)
         enqueue.assert_called_once()
         self.assertEqual(enqueue.call_args.kwargs["queue"], "node-install")
         self.assertEqual(enqueue.call_args.kwargs["task_type"], "node.install")
+
+        # 模拟 SSH 鉴权成功回调：此时正式加密落库并可被查询。
+        _persist_verified_credential(task, staged, "SHA256:verified-fp")
+        credential = NodeSshCredential.objects.get(node=node)
+        self.assertNotIn("ssh-secret", credential.secret_ciphertext)
+        self.assertEqual(read_plain_credential(node).password, "ssh-secret")
+        self.assertEqual(credential.host_key_sha256, "SHA256:verified-fp")
 
         credential_response = self.client.get(f"/api/nodes/{node.uuid}/install/credential")
         credential_payload = credential_response.json()
@@ -332,7 +345,9 @@ class NodeInstallerApiTests(BaseTestCase):
         task = NodeInstallTask.objects.get(node=node)
         self.assertEqual(task.worker_task_id, "worker-batch")
         self.assertTrue(task.enable_docker)
-        self.assertTrue(NodeSshCredential.objects.filter(node=node).exists())
+        from src.apps.node_manager.services.node_installer.credential_store import load_ephemeral_ssh_credential
+        self.assertIsNotNone(load_ephemeral_ssh_credential(task.task_id))
+        self.assertFalse(NodeSshCredential.objects.filter(node=node).exists())
 
     def test_start_install_persists_auto_elevate_root_flag_and_detail_response(self):
         from src.apps.node_manager.models import NodeInstallTask

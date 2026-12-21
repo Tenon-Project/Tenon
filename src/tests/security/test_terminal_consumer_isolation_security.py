@@ -29,7 +29,7 @@ class TerminalConsumerIsolationSecurityTests(BaseTestCase):
             live_resp = self.client.post(f"/api/nodes/{node.uuid}/ws-ticket", {"kind": "live"}, format="json")
             term_resp = self.client.post(
                 f"/api/nodes/{node.uuid}/ws-ticket",
-                {"kind": "terminal", "host": "127.0.0.1", "port": 22, "username": "root"},
+                {"kind": "terminal", "os_user": "root"},
                 format="json",
             )
 
@@ -39,25 +39,24 @@ class TerminalConsumerIsolationSecurityTests(BaseTestCase):
         self.assertNotIn("terminal", stored[ticket])
         self.assertNotIn("node_sign_key", stored[ticket])
 
-    def test_pivot_requires_permission_and_allows_pivot_holder_targets(self) -> None:
-        no_pivot_role = self.create_role("term-no-pivot-sec", permissions=["node.view", "node.view_all", "node.terminal.connect"])
-        no_pivot_user = self.create_user("term-no-pivot-user-sec", role=no_pivot_role)
+    def test_terminal_ticket_rejects_legacy_ssh_pivot_fields_and_allows_local_pty(self) -> None:
+        role = self.create_role("term-local-pty-sec", permissions=["node.view", "node.view_all", "node.terminal.connect"])
+        user = self.create_user("term-local-pty-user-sec", role=role)
         node = self.create_node("terminal-pivot-node")
         Node_BaseInfo.objects.create(node=node, online=True, hostname="terminal-pivot-node", system="Linux")
 
-        self.auth_client(generate_access_token(no_pivot_user.id, no_pivot_user.userName))
-        denied_pivot = self.client.post(
+        self.auth_client(generate_access_token(user.id, user.userName))
+        legacy_ssh = self.client.post(
             f"/api/nodes/{node.uuid}/ws-ticket",
             {"kind": "terminal", "host": "93.184.216.34", "port": 22, "username": "ops", "encrypted_password": "pw"},
             format="json",
         )
-        self.assertEqual(denied_pivot.status_code, 403)
+        self.assertEqual(legacy_ssh.status_code, 400)
 
-        # 持有 terminal.pivot 权限时按权限放行：跳板目标不做 IP 归属限制
         self.auth_client()
-        allowed_pivot = self.client.post(
+        local_pty = self.client.post(
             f"/api/nodes/{node.uuid}/ws-ticket",
-            {"kind": "terminal", "host": "169.254.169.254", "port": 22, "username": "ops"},
+            {"kind": "terminal", "os_user": "ops", "cols": 100, "rows": 30},
             format="json",
         )
-        self.assertEqual(allowed_pivot.status_code, 200)
+        self.assertEqual(local_pty.status_code, 200)

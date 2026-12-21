@@ -15,6 +15,8 @@ from src.apps.core.contracts.modules import (
     SchedulerJobSpec,
 )
 
+from .services.cleanup import SPEC as CLEANUP_GUARD
+
 MODULE_ID = "package_proxy"
 
 PERMISSION_CATEGORIES = (
@@ -77,8 +79,16 @@ AUDIT_MODULES = (
     ),
 )
 
-# T02 只登记配置域动作；预热、锁定与清理动作在对应任务（T09/T11/T12）落地时补充
 AUDIT_ACTIONS = (
+    *(AuditActionSpec(
+        id=f"package_proxy.{operation}", audit_module_id=MODULE_ID, module_id=MODULE_ID,
+        label_key=f"audit.action.{key}", severity="warn",
+    ) for operation, key in (
+        ("policy.update", "pipPolicy"), ("preheat.create", "pipPreheat"),
+        ("preheat.replay", "pipReplay"), ("preheat.cancel", "pipCancel"),
+        ("preheat.retry", "pipRetry"), ("lock", "pipLock"),
+        ("unlock", "pipUnlock"), ("cleanup", "pipCleanup"),
+    )),
     AuditActionSpec(
         id="package_proxy.group.create", audit_module_id=MODULE_ID, module_id=MODULE_ID,
         label_key="audit.action.createPipSourceGroup", severity="critical",
@@ -114,6 +124,7 @@ AUDIT_ACTIONS = (
 )
 
 MODULE_MANIFEST = ModuleManifest(
+    guard_kinds=(CLEANUP_GUARD,),
     module_id=MODULE_ID,
     label="pip 中央代理",
     url_prefix="api/package-proxy/",
@@ -153,10 +164,12 @@ MODULE_MANIFEST = ModuleManifest(
         SchedulerJobSpec(
             "package_proxy.maintenance_cleanup",
             PermissionRequirement.internal("run_scheduler"),
+            interval_seconds=60, worker_queue="package_proxy",
         ),
         SchedulerJobSpec(
             "package_proxy.enqueue_recovery",
             PermissionRequirement.internal("run_scheduler"),
+            interval_seconds=60, worker_queue="package_proxy",
         ),
     ),
 )

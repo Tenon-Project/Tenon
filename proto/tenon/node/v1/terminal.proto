@@ -20,16 +20,15 @@ service TerminalService {
 }
 
 message TerminalCreateSession {
+  reserved 2, 3, 5, 8;
+  reserved "host", "port", "password_encrypted", "allow_pivot";
+
   string index = 1;
-  string host = 2;
-  uint32 port = 3;
   string username = 4;
-  string password_encrypted = 5;
   uint32 cols = 6;
   uint32 rows = 7;
-  // 仅当 Panel 票据已校验 terminal.pivot 与 SSRF 策略后置为 true；
-  // Node 侧据此允许连接非 loopback 的 SSH 目标。
-  bool allow_pivot = 8;
+  string os_user = 9;
+  string shell = 10;
 }
 
 message TerminalInput {

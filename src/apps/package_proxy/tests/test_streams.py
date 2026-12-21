@@ -1,0 +1,156 @@
+import hashlib
+from datetime import timedelta
+from unittest.mock import Mock, patch
+
+from django.test import TestCase
+from django.utils import timezone
+
+from src.apps.package_proxy.models import Artifact, Mirror, SourceGroup
+from src.apps.package_proxy.services import catalog, health, streams, upstream
+from src.apps.package_proxy.services.leases import ATTEMPT_LEASE_SECONDS
+
+
+class StreamTests(TestCase):
+    def setUp(self):
+        self.group = SourceGroup.objects.create(group_id="stream", name="stream")
+        self.data = b"x" * streams.PART_SIZE + b"end"
+        self.artifact = catalog.ensure_artifact(
+            catalog.ensure_snapshot(self.group, "demo"), kind=Artifact.KIND_WHEEL,
+            original_filename="demo.whl", source_url="https://example.org/demo.whl",
+            sha256=hashlib.sha256(self.data).hexdigest(),
+        )
+        self.claim = catalog.claim_download(self.artifact, holder="worker")
+
+    def test_private_file_redirect_scopes_auth_to_original_mirror(self):
+        import httpx
+        from src.apps.package_proxy.utils.crypto import encrypt_mirror_credentials
+
+        self.group.index_hosts = ["https://example.org"]
+        self.group.file_hosts = ["https://cdn.example"]
+        self.group.save()
+        self.artifact.group = self.group
+        self.artifact.source_mirror = Mirror.objects.create(
+            group=self.group, index_url="https://example.org/simple/", has_credentials=True,
+            encrypted_credentials=encrypt_mirror_credentials("operator", "test-password"),
+        )
+        seen = []
+
+        def handle(request):
+            seen.append("authorization" in request.headers)
+            if len(seen) == 1:
+                return httpx.Response(302, headers={"Location": "https://cdn.example/file.whl"})
+            return httpx.Response(200, headers={"Content-Length": "3"}, stream=httpx.ByteStream(b"end"))
+
+        client = httpx.Client(transport=httpx.MockTransport(handle))
+        with patch.object(streams.httpx, "Client", return_value=client):
+            self.assertEqual(list(streams._chunks(self.artifact)), [3, b"end"])
+        self.assertEqual(seen, [True, False])
+        with self.assertRaises(upstream.UpstreamError):
+            upstream._assert_host_allowed("http://example.org/file.whl", {"example.org"}, kind="文件")
+
+    def test_ranking_and_retry_after(self):
+        slow = Mirror.objects.create(group=self.group, index_url="https://a.example/simple",
+                                     health_status="healthy", latency_ms=30)
+        fast = Mirror.objects.create(group=self.group, index_url="https://b.example/simple",
+                                     health_status="healthy", latency_ms=10)
+        self.assertEqual(health.select_mirror(self.group), fast)
+        slow.download_bps = 9999
+        slow.save()
+        self.assertEqual(health.select_mirror(self.group), slow)
+        error = upstream.UpstreamError("limited", retry_after=120)
+        with patch.object(upstream, "fetch_project_page", side_effect=[error, "page"]):
+            self.assertEqual(health.fetch_with_source(slow, "demo"), (fast, "page"))
+        fast.enabled = False
+        fast.save()
+        self.assertIsNone(health.select_mirror(self.group))
+
+    def test_old_link_and_verified_file_failover(self):
+        from types import SimpleNamespace
+        first = Mirror.objects.create(group=self.group, index_url="https://example.org/simple/")
+        other = Mirror.objects.create(group=self.group, index_url="https://other.example/simple/")
+        backup = Mirror.objects.create(group=self.group, index_url="https://z.example/simple/")
+        seen = []
+
+        def read(artifact, **kwargs):
+            seen.append(artifact.source_mirror)
+            if artifact.source_mirror == first:
+                yield 3
+                raise streams.httpx.ReadError("断流")
+            yield 3
+            yield b"end"
+
+        def index(mirror, name):
+            digest = self.artifact.sha256 if mirror == backup else "0" * 64
+            entry = SimpleNamespace(filename="demo.whl", hashes={"sha256": digest}, url=mirror.index_url + "demo.whl")
+            return SimpleNamespace(page=SimpleNamespace(files=[entry]))
+
+        self.assertIsNone(self.artifact.source_mirror_id)
+        with patch.object(streams, "_read_file", read), patch.object(upstream, "fetch_project_page", index):
+            self.assertEqual(list(streams._chunks(self.artifact)), [3, b"end"])
+        self.assertEqual(seen, [first, backup])
+        self.assertNotIn(other, seen)
+
+    def test_rotation_fences_old_probe_and_resets_cooldown(self):
+        from src.apps.package_proxy.services.mirrors import save_mirror
+        mirror = Mirror.objects.create(group=self.group, index_url="https://example.org/simple/",
+                                       health_status="down", retry_at=timezone.now() + timedelta(hours=1))
+        save_mirror(self.group.group_id, mirror.index_url, ("user", "new"), revision=self.group.policy_revision)
+        health._apply(mirror, "down", note="expired")
+        self.assertEqual(health.select_mirror(self.group), mirror)
+        result = upstream.FetchResult(page=None, elapsed_seconds=0.123, final_url=mirror.index_url, entries=())
+        with patch.object(upstream, "fetch_project_page", return_value=result):
+            health.fetch_with_source(mirror, "demo")
+        mirror.refresh_from_db()
+        self.assertEqual(mirror.latency_ms, 123)
+
+    def test_join_and_publish(self):
+        attempt = self.claim.attempt
+        def chunks(*args, **kwargs):
+            yield len(self.data)
+            yield self.data[:-3]
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.available_bytes, streams.PART_SIZE)
+            self.assertIsNone(catalog.claim_download(self.artifact, holder="preheat"))
+            yield self.data[-3:]
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.available_bytes, streams.PART_SIZE)
+
+        client = Mock()
+        client.put_object.return_value.etag = "etag"
+        with patch.object(streams, "_chunks", chunks), patch.object(streams, "notify"), \
+                patch.object(streams, "get_s3_client", return_value=client), \
+                patch.object(streams, "get_s3_bucket", return_value="bucket"):
+            streams.download(self.claim)
+        self.assertEqual(client.put_object.call_count, 2)
+        self.assertEqual(len(client.compose_object.call_args.args[2]), 2)
+        self.artifact.refresh_from_db()
+        self.assertEqual(self.artifact.status, Artifact.STATUS_READY)
+        self.assertEqual(self.artifact.size_bytes, len(self.data))
+
+    def test_crash_releases_capacity_and_delays_cleanup(self):
+        attempt = self.claim.attempt
+        attempt.reserved_bytes = 123
+        attempt.heartbeat = timezone.now() - timedelta(seconds=ATTEMPT_LEASE_SECONDS + 1)
+        attempt.save()
+        with patch.object(streams, "get_s3_client") as client:
+            streams.cleanup_parts()
+            client.assert_not_called()
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.result, "failed")
+        self.assertIsNone(attempt.cleaned_at)
+        attempt.finished_at = timezone.now() - streams.READ_WINDOW - timedelta(seconds=1)
+        attempt.save()
+        with patch.object(streams, "get_s3_client") as client:
+            client.return_value.list_objects.return_value = [Mock(object_name="chunk")]
+            streams.cleanup_parts()
+            self.assertEqual(client.return_value.remove_object.call_count, 2)
+        attempt.refresh_from_db()
+        self.assertIsNotNone(attempt.cleaned_at)
+
+    def test_failover_stays_in_group(self):
+        first = Mirror.objects.create(group=self.group, index_url="https://first.example/simple")
+        second = Mirror.objects.create(group=self.group, index_url="https://second.example/simple")
+        with patch.object(upstream, "fetch_project_page", side_effect=[upstream.UpstreamError("timeout"), "page"]) as get:
+            self.assertEqual(health.fetch_available(first, "demo"), "page")
+        self.assertEqual(get.call_args.args, (second, "demo"))
+        self.assertEqual(health.select_mirror(self.group), second)

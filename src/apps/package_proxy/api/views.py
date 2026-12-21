@@ -11,6 +11,7 @@ locks 支持幂等加解锁；cleanup 幂等。凭证只可替换不回显；跨
 from __future__ import annotations
 
 from django.db import IntegrityError
+from django.db.models import Count
 from django.utils import timezone
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -31,7 +32,6 @@ from src.apps.package_proxy.services import locks as locks_svc
 from src.apps.package_proxy.services import maintenance, policy as policy_svc, preheats
 from src.apps.package_proxy.services.locks import LockError
 from src.apps.package_proxy.services.preheats import PreheatError
-from src.apps.package_proxy.utils import crypto
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.logger import Log
 from src.util.response_serializers import api_success
@@ -41,11 +41,16 @@ PERM_CONFIGURE = "package_proxy.configure"
 PERM_PREHEAT = "package_proxy.preheat"
 PERM_LOCK = "package_proxy.lock"
 PERM_CLEANUP = "package_proxy.cleanup"
+# 手动清理入队复用调度巡检的 Worker 任务类型（载荷带目标字节）
 
 
 def _audit(action: str, *, actor: str, target: str, detail: str = "") -> None:
-    """记录脱敏审计（不含凭证与密文；T12 阶段经日志通道，审计事件流接线在管理台联调时补）。"""
-    Log.info(f"[package_proxy][audit] {action} actor={actor} target={target} {detail}".rstrip())
+    from src.apps.core.audit.actions import write_registered_audit
+
+    write_registered_audit(
+        action_id=action, actor=int(actor), target_type="package_proxy",
+        target_id=str(target), payload={"target": str(target)},
+    )
 
 
 def _page(items: list, request: Request) -> list:
@@ -83,7 +88,7 @@ class GroupsView(APIView):
     @api_permission(PERM_READ)
     def get(self, request: Request) -> Response:
         """列出源组（镜像只回显 has_credentials）。"""
-        groups = SourceGroup.objects.order_by("group_id")
+        groups = SourceGroup.objects.annotate(mirror_count=Count("mirrors")).order_by("group_id")
         enabled_filter = request.query_params.get("enabled")
         if enabled_filter is not None:
             groups = groups.filter(enabled=enabled_filter.lower() == "true")
@@ -95,9 +100,11 @@ class GroupsView(APIView):
                 "enabled": g.enabled,
                 "is_default": g.is_default,
                 "policy_revision": g.policy_revision,
-                "mirror_count": g.mirrors.count(),
+                "mirror_count": g.mirror_count,
+                "index_hosts": g.index_hosts,
+                "file_hosts": g.file_hosts,
             }
-            for g in _page(list(groups), request)
+            for g in _page(groups, request)
         ]
         return api_success(data=rows)
 
@@ -181,11 +188,15 @@ class GroupDetailView(APIView):
         if "is_default" in payload:
             fields["is_default"] = payload["is_default"]
         if fields:
-            group.bump_policy_revision()
-            fields["policy_revision"] = group.policy_revision
-            for key, value in fields.items():
-                setattr(group, key, value)
-            group.save()
+            fields["policy_revision"] = group.policy_revision + 1
+            try:
+                updated = SourceGroup.objects.filter(
+                    pk=group.pk, policy_revision=group.policy_revision
+                ).update(**fields)
+            except IntegrityError as exc:
+                return _conflict("默认源组冲突", group_id, exc)
+            if not updated:
+                return _conflict("配置版本冲突，请刷新后重试", group_id, None)
         _audit("package_proxy.group.update", actor=_actor(request), target=group_id)
         group.refresh_from_db()
         return api_success(data={"group_id": group.group_id, "policy_revision": group.policy_revision})
@@ -220,7 +231,7 @@ class MirrorsView(APIView):
                 "health_status": m.health_status,
                 "has_credentials": m.has_credentials,
             }
-            for m in _page(list(group.mirrors.order_by("index_url")), request)
+            for m in _page(group.mirrors.order_by("index_url"), request)
         ]
         return api_success(data=rows)
 
@@ -234,19 +245,44 @@ class MirrorsView(APIView):
         payload = _validated(ser.parse_mirror_input, _body(request))
         credentials = payload.get("_credentials", ("", ""))
         try:
-            mirror = Mirror.objects.create(
-                group=group,
-                index_url=payload["index_url"],
-                enabled=payload.get("enabled", True),
-                encrypted_credentials=crypto.encrypt_mirror_credentials(*credentials),
-                has_credentials=bool(credentials[0] or credentials[1]),
-            )
+            from ..services.mirrors import save_mirror
+            mirror = save_mirror(group_id, payload["index_url"], credentials, enabled=payload.get("enabled", True))
+        except SourceGroup.DoesNotExist:
+            return _not_found()
         except IntegrityError as exc:
             return _conflict("镜像地址已登记", payload["index_url"], exc)
-        group.bump_policy_revision()
-        group.save()
-        _audit("package_proxy.mirror.create", actor=_actor(request), target=f"{group_id}:{mirror.index_url}")
+        _audit("package_proxy.mirror.create", actor=_actor(request), target=str(mirror.pk))
         return api_success(data={"index_url": mirror.index_url})
+
+    @api_permission(PERM_CONFIGURE)
+    @_handle_view_errors
+    def put(self, request: Request, group_id: str) -> Response:
+        from ..services.mirrors import save_mirror, StaleRevision
+
+        payload = _validated(ser.parse_rotation, _body(request))
+        try:
+            mirror = save_mirror(group_id, payload["index_url"], payload["_credentials"],
+                                 revision=payload["expected_revision"])
+        except (SourceGroup.DoesNotExist, Mirror.DoesNotExist):
+            return _not_found()
+        except StaleRevision:
+            return _conflict("配置版本冲突，请刷新后重试", group_id, None)
+        _audit("package_proxy.mirror.update", actor=_actor(request), target=str(mirror.pk))
+        return api_success(data={"has_credentials": mirror.has_credentials})
+
+
+class MatchView(APIView):
+    @api_permission(PERM_READ)
+    @_handle_view_errors
+    def post(self, request):
+        body = _body(request)
+        try:
+            ser.reject_unknown(body, {"package"})
+            name = ser.require_str(body, "package", max_length=200)
+            resolution = policy_svc.resolve_group_for_package(name)
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        return api_success(data={"group_id": resolution.group.group_id, "name": resolution.group.name})
 
 
 class RulesView(APIView):
@@ -271,7 +307,7 @@ class RulesView(APIView):
                 "package_pattern": r.package_pattern,
                 "description": r.description,
             }
-            for r in _page(list(rules), request)
+            for r in _page(rules, request)
         ]
         return api_success(data=rows)
 
@@ -320,7 +356,7 @@ class OriginsView(APIView):
                 "sha256": o.sha256,
                 "enabled": o.enabled,
             }
-            for o in _page(list(origins), request)
+            for o in _page(origins, request)
         ]
         return api_success(data=rows)
 
@@ -344,7 +380,7 @@ class OriginsView(APIView):
             )
         except IntegrityError as exc:
             return _conflict("直链已登记", payload["url"], exc)
-        _audit("package_proxy.origin.upsert", actor=_actor(request), target=origin.url)
+        _audit("package_proxy.origin.upsert", actor=_actor(request), target=str(origin.pk))
         return api_success(data={"id": str(origin.id)})
 
 
@@ -418,7 +454,7 @@ class PreheatsView(APIView):
     @api_permission(PERM_READ)
     def get(self, request: Request) -> Response:
         """列出预热任务（按状态过滤；只显示有权任务的全局管理员视图）。"""
-        jobs = PreheatJob.objects.order_by("-created_at")
+        jobs = PreheatJob.objects.order_by("-created_at", "-pk")
         status_filter = request.query_params.get("status")
         if status_filter:
             jobs = jobs.filter(status=status_filter)
@@ -433,7 +469,7 @@ class PreheatsView(APIView):
                 "created_at": j.created_at.isoformat(),
                 "finished_at": j.finished_at.isoformat() if j.finished_at else None,
             }
-            for j in _page(list(jobs), request)
+            for j in _page(jobs, request)
         ]
         return api_success(data=rows)
 
@@ -462,6 +498,7 @@ class PreheatDetailView(APIView):
             "requested_by": job.requested_by,
             "attempt_count": job.attempt_count,
             "items": items,
+            "failure_reason": job.failure_reason,
         })
 
     @api_permission(PERM_PREHEAT)
@@ -502,9 +539,12 @@ class LocksView(APIView):
             return _not_found()
         payload = _validated(ser.parse_lock_input, _body(request))
         holder_id = _actor(request)
-        lock = locks_svc.lock_artifact(
-            artifact, holder_kind=payload["holder_kind"], holder_id=holder_id
-        )
+        if payload["holder_kind"] != "admin":
+            return _bad_request("管理接口只能创建当前账户的锁")
+        try:
+            lock = locks_svc.lock_artifact(artifact, holder_kind="admin", holder_id=holder_id)
+        except LockError as exc:
+            return _bad_request(str(exc))
         _audit("package_proxy.lock", actor=holder_id, target=artifact_id)
         return api_success(data={"lock_id": str(lock.id)})
 
@@ -528,29 +568,80 @@ class LocksView(APIView):
 
 
 class CleanupView(APIView):
-    """手动触发清理（幂等；敏感写操作）。"""
+    """手动触发清理（幂等；敏感写操作）。
+
+    S3 对象删除是逐对象网络往返，禁止在 HTTP 请求内同步执行：
+    请求只入队清理任务并返回受理事实，实际清理由 Worker 执行，
+    结果经用量统计与审计可见。
+    """
 
     @api_permission(PERM_CLEANUP)
     @_handle_view_errors
     def post(self, request: Request) -> Response:
-        """触发一轮 LRU 清理。"""
+        """入队一轮 LRU 清理（异步受理）。"""
         body = _body(request)
         try:
             ser.reject_unknown(body, {"target_free_bytes"})
         except ser.ValidationError as exc:
             raise _HandledValidationError(str(exc)) from exc
         target = body.get("target_free_bytes", 0)
-        if isinstance(target, bool) or not isinstance(target, int) or target < 0:
+        if not isinstance(request.data, dict) or type(target) is not int or not 0 <= target < 2**53:
             return _bad_request("target_free_bytes 必须是非负整数")
-        outcome = maintenance.run_lru_cleanup(target_free_bytes=target)
-        _audit("package_proxy.cleanup", actor=_actor(request), target=f"evicted={outcome.evicted}")
-        return api_success(data={
-            "scanned": outcome.scanned,
-            "evicted": outcome.evicted,
-            "locked_skipped": outcome.locked_skipped,
-            "active_skipped": outcome.active_skipped,
-            "freed_bytes": outcome.freed_bytes,
-        })
+        from src.apps.core.guard.contracts import GuardError
+        from ..services.cleanup import request_cleanup
+        from rest_framework.exceptions import PermissionDenied
+
+        actor = _actor(request)
+        try:
+            result = request_cleanup(int(actor), target, request.headers.get("X-Guard-Receipt", ""))
+        except GuardError as exc:
+            raise PermissionDenied("操作未获授权或确认已失效") from exc
+        except Exception as exc:  # noqa: BLE001 - 入队失败如实报错，不伪装受理
+            return _bad_request(f"清理任务入队失败: {type(exc).__name__}")
+        _audit("package_proxy.cleanup", actor=actor, target=f"requested={target}")
+        return api_success(data=result)
+
+    @api_permission(PERM_CLEANUP)
+    def get(self, request):
+        from django.core import signing
+        from src.apps.workers.task_queue import TaskQueue
+        from ..services.cleanup import KIND
+
+        if set(request.query_params) != {"ticket"} or len(request.query_params.getlist("ticket")) != 1:
+            return _bad_request("需要清理任务凭据")
+        try:
+            user, task = signing.loads(request.query_params["ticket"], salt=KIND, max_age=600)
+        except signing.BadSignature:
+            return _not_found()
+        if str(user) != _actor(request):
+            return _not_found()
+        result = TaskQueue.get_result(task)
+        if not result:
+            return api_success(data={"status": "pending"})
+        if result.get("status") != "ok":
+            return api_success(data={"status": "failed"})
+        data = result["result"]
+        return api_success(data={"status": "done", "evicted": data["evicted"],
+                                 "freed_bytes": data["freed_bytes"], "failed_skipped": data["failed_skipped"]})
+
+
+class ArtifactsView(APIView):
+    @api_permission(PERM_READ)
+    def get(self, request):
+        from django.db.models import Exists, OuterRef
+
+        rows = Artifact.objects.filter(status=Artifact.STATUS_READY).annotate(
+            mine=Exists(ArtifactLock.objects.filter(
+                artifact_id=OuterRef("pk"), holder_kind="admin", holder_id=_actor(request)
+            )),
+        ).order_by("-last_accessed_at", "pk")
+        query = request.query_params.get("q", "").strip()
+        if query:
+            rows = rows.filter(original_filename__icontains=query[:400])
+        return api_success(data=[
+            {"id": str(a.pk), "filename": a.original_filename, "size": a.size_bytes, "locked": a.mine}
+            for a in _page(rows, request)
+        ])
 
 
 class UsageView(APIView):
@@ -570,6 +661,7 @@ class UsageView(APIView):
             "ready_files": ready_count,
             "fetching_files": fetching_count,
             "locked_files": locked_count,
+            "lru_eviction_enabled": policy.lru_eviction_enabled,
         })
 
 
@@ -597,10 +689,13 @@ def _validated(parse_fn, body: dict, **kwargs) -> dict:
 
 
 def _actor(request: Request) -> str:
-    """取已认证主体标识（authz 上下文；缺省按未知记账不拒访问——鉴权在装饰器层）。"""
-    principal = getattr(request, "principal", None)
-    user_id = getattr(principal, "user_id", None) if principal is not None else None
-    return str(user_id) if user_id else "unknown"
+    from rest_framework.exceptions import PermissionDenied
+    from src.util.requestUtils import get_user_id_from_request
+
+    user_id = get_user_id_from_request(request)
+    if not user_id:
+        raise PermissionDenied()
+    return str(user_id)
 
 
 def _not_found() -> Response:

@@ -44,6 +44,7 @@ def ensure_artifact(
     kind: str,
     original_filename: str,
     source_url: str = "",
+    source_mirror=None,
     sha256: str = "",
 ) -> Artifact:
     """取或建缓存文件登记（文件身份幂等，不重复建行）。
@@ -57,10 +58,17 @@ def ensure_artifact(
         defaults={
             "kind": kind,
             "source_url": source_url,
+            "source_mirror": source_mirror,
             "sha256": sha256,
             "group": snapshot.group,
         },
     )
+    if sha256 and artifact.sha256 and sha256 != artifact.sha256:
+        raise CatalogError("同名文件摘要与已登记内容不符")
+    if not _created and sha256 and sha256 == artifact.sha256 and source_url and artifact.status == Artifact.STATUS_MISSING:
+        Artifact.objects.filter(pk=artifact.pk, status=Artifact.STATUS_MISSING, sha256=sha256).update(source_url=source_url, source_mirror=source_mirror)
+        artifact.source_mirror = source_mirror
+        artifact.source_url = source_url
     return artifact
 
 
@@ -78,12 +86,17 @@ def claim_download(artifact: Artifact, *, holder: str) -> Claim | None:
         current = rows.first()
         if current is None:
             raise CatalogError("文件登记不存在")
-        if current.status in (Artifact.STATUS_READY, Artifact.STATUS_DELETING):
+        if current.status == Artifact.STATUS_DELETING:
+            raise CatalogError("缓存正在清理")
+        if current.status == Artifact.STATUS_READY:
             return Claim(artifact=current, generation=current.download_generation, attempt=_latest_attempt(current), already_ready=True)
         if current.status == Artifact.STATUS_FETCHING:
             active = _attempt_alive(current)
             if active is not None:
                 return None  # 他人进行中
+            DownloadAttempt.objects.filter(artifact=current, result=DownloadAttempt.RESULT_PENDING).update(
+                result=DownloadAttempt.RESULT_FAILED, finished_at=timezone.now(), failure_reason="租约过期"
+            )
         new_generation = current.download_generation + 1
         attempt = DownloadAttempt.objects.create(
             artifact=current, generation=new_generation, holder=holder
@@ -96,6 +109,7 @@ def claim_download(artifact: Artifact, *, holder: str) -> Claim | None:
         return Claim(artifact=current, generation=new_generation, attempt=attempt, already_ready=False)
 
 
+@transaction.atomic
 def publish_artifact(
     artifact: Artifact,
     *,
@@ -114,6 +128,8 @@ def publish_artifact(
         pk=artifact.pk, download_generation=generation, status=Artifact.STATUS_FETCHING
     ).update(
         status=Artifact.STATUS_READY,
+        source_mirror_id=artifact.source_mirror_id,
+        source_url=artifact.source_url,
         object_key=object_key,
         sha256=sha256,
         size_bytes=size_bytes,
@@ -127,10 +143,12 @@ def publish_artifact(
     return True
 
 
+@transaction.atomic
 def fail_attempt(artifact: Artifact, *, generation: int, reason: str) -> None:
     """记录一次失败尝试并回落状态（新一代次可重新申领）。"""
     now = timezone.now()
-    DownloadAttempt.objects.filter(artifact=artifact, generation=generation).update(
+    Artifact.objects.select_for_update().filter(pk=artifact.pk).first()
+    DownloadAttempt.objects.filter(artifact=artifact, generation=generation, result=DownloadAttempt.RESULT_PENDING).update(
         result=DownloadAttempt.RESULT_FAILED, failure_reason=reason[:300], finished_at=now
     )
     # 仅当仍是本代次时回落 missing；被超越则保持 fetching（新持有者负责）
@@ -158,10 +176,10 @@ def _attempt_alive(artifact: Artifact) -> DownloadAttempt | None:
     """判断当前代次是否仍有活跃租约（过期租约视为可接管）。"""
     from src.apps.package_proxy.services import leases
 
-    latest = _latest_attempt(artifact)
+    latest = artifact.attempts.select_for_update().order_by("-generation").first()
     if latest is None or latest.result != DownloadAttempt.RESULT_PENDING:
         # 无活跃尝试记录：fetching 悬置态按租约超时可接管
         return None
-    if leases.attempt_expired(latest):
+    if timezone.now() - (latest.heartbeat or latest.claimed_at) > timezone.timedelta(seconds=leases.ATTEMPT_LEASE_SECONDS):
         return None
     return latest

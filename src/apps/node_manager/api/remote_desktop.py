@@ -127,67 +127,6 @@ def _check_gateway_secret(request: HttpRequest, data: dict) -> bool:
         return False
     actual = request.META.get("HTTP_X_REMOTE_DESKTOP_SECRET") or data.get("gateway_secret") or ""
     return hmac.compare_digest(str(expected), str(actual))
-_BLOCKED_HOSTS = {
-    "169.254.169.254", "fd00:ec2::254",
-    "metadata.google.internal", "metadata.goog",
-}
-
-
-def _is_blocked_target_host(host: str) -> bool:
-    """检查远程桌面目标地址是否为保留/元数据/link-local地址。"""
-    if host in _BLOCKED_HOSTS:
-        return True
-    try:
-        addr = ipaddress.ip_address(host)
-        if addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast:
-            return True
-        if isinstance(addr, ipaddress.IPv4Address):
-            if addr in ipaddress.IPv4Network("169.254.0.0/16"):
-                return True
-        if isinstance(addr, ipaddress.IPv6Address):
-            if addr.ipv4_mapped and _is_blocked_target_host(str(addr.ipv4_mapped)):
-                return True
-    except ValueError:
-        try:
-            addresses = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except socket.gaierror:
-            # Panel 解析失败时不能假定节点侧解析也安全；节点所在网络可能
-            # 对同一名称得到元数据或 link-local 地址。
-            return True
-        for item in addresses:
-            sockaddr = item[4] if len(item) > 4 else ()
-            resolved = sockaddr[0] if sockaddr else ""
-            if resolved and _is_blocked_target_host(str(resolved)):
-                return True
-    return False
-
-
-def _resolve_remote_desktop_target(host: str) -> str | None:
-    """解析一次远程桌面目标，并把发送给节点的地址固定为该结果。
-
-    远程桌面允许节点访问其内网，因此不能复用"仅公网" SSRF 策略；但
-    loopback、link-local、保留/多播地址仍必须拒绝，且不能让节点再次解析
-    攻击者控制的 DNS 名称。
-    """
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        try:
-            addresses = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except socket.gaierror:
-            return None
-        selected: list[str] = []
-        for item in addresses:
-            sockaddr = item[4] if len(item) > 4 else ()
-            value = str(sockaddr[0]) if sockaddr else ''
-            if not value or _is_blocked_target_host(value):
-                return None
-            if value not in selected:
-                selected.append(value)
-        return selected[0] if selected else None
-    return None if _is_blocked_target_host(str(address)) else str(address)
-
-
 def _validate_target_info(protocol: str, data: dict) -> tuple[str | None, int | None, str | None]:
     protocol = (protocol or "").lower()
     if protocol not in SUPPORTED_PROTOCOLS:
@@ -195,9 +134,6 @@ def _validate_target_info(protocol: str, data: dict) -> tuple[str | None, int | 
     host = str(data.get("host") or data.get("target_host") or "127.0.0.1").strip()
     if not host or len(host) > 255 or any(ch.isspace() for ch in host) or "/" in host or "\\" in host:
         return None, None, "远程桌面目标地址格式不正确"
-    resolved_host = _resolve_remote_desktop_target(host)
-    if not resolved_host:
-        return None, None, "远程桌面目标地址不允许访问保留或元数据地址"
     port = data["port"] or data.get("target_port") or SUPPORTED_PROTOCOLS[protocol]
     try:
         port = int(port)
@@ -205,7 +141,7 @@ def _validate_target_info(protocol: str, data: dict) -> tuple[str | None, int | 
         return None, None, "远程桌面端口格式不正确"
     if port < 1 or port > 65535:
         return None, None, "远程桌面端口范围不正确"
-    return resolved_host, port, None
+    return host, port, None
 def _validate_target(protocol: str, data: dict) -> tuple[str | None, int | None, HttpResponse | None]:
     host, port, msg = _validate_target_info(protocol, data)
     if msg:

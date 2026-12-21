@@ -33,6 +33,9 @@ DEFAULT_EMBEDDED_QUEUES = (
     "plugin-scheduler",
     "plugin-devtools",
     "mcp",
+    "package_proxy",
+    "package_download",
+    "package_index",
 )
 DEFAULT_STANDALONE_QUEUES = (
     "default",
@@ -50,6 +53,9 @@ DEFAULT_STANDALONE_QUEUES = (
     "plugin-scheduler",
     "plugin-devtools",
     "mcp",
+    "package_proxy",
+    "package_download",
+    "package_index",
 )
 _embedded_scheduler_lock = threading.Lock()
 _embedded_scheduler: SchedulerRunner | None = None

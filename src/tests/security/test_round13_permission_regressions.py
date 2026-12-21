@@ -142,18 +142,23 @@ class Round13PermissionRegressionTests(BaseTestCase):
         self.auth_client(generate_access_token(user.id, user.userName))
         resp = self.client.post(
             f"/api/nodes/{node.uuid}/ws-ticket",
-            {"kind": "terminal", "host": "127.0.0.1", "port": 22, "username": "root"},
+            {"kind": "terminal", "os_user": "root"},
             format="json",
         )
         self.assertEqual(resp.status_code, 403)
 
-    def test_remote_desktop_dns_rebinding_to_blocked_ip_is_rejected(self):
+    def test_remote_desktop_target_allows_loopback_and_private_and_rejects_bad_format(self):
         from src.apps.node_manager.api import remote_desktop
 
-        with patch("src.apps.node_manager.api.remote_desktop.socket.getaddrinfo", return_value=[
-            (remote_desktop.socket.AF_INET, remote_desktop.socket.SOCK_STREAM, 6, "", ("169.254.169.254", 3389)),
-        ]):
-            self.assertTrue(remote_desktop._is_blocked_target_host("rdp.example.test"))
+        host, port, err = remote_desktop._validate_target_info("rdp", {"host": "127.0.0.1", "port": 3389})
+        self.assertEqual((host, port, err), ("127.0.0.1", 3389, None))
+
+        host, port, err = remote_desktop._validate_target_info("vnc", {"host": "192.168.10.5", "port": 5900})
+        self.assertEqual((host, port, err), ("192.168.10.5", 5900, None))
+
+        host, port, err = remote_desktop._validate_target_info("rdp", {"host": "bad/host", "port": 3389})
+        self.assertIsNone(host)
+        self.assertIsNotNone(err)
 
     def test_group_creation_rejects_unowned_leader_and_inaccessible_nodes(self):
         role = self.create_role(

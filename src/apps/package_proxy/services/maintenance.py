@@ -38,6 +38,7 @@ class CleanupOutcome:
     locked_skipped: int
     active_skipped: int
     freed_bytes: int
+    failed_skipped: int = 0
 
 
 def current_usage_bytes() -> int:
@@ -60,7 +61,8 @@ def ensure_capacity_for(extra_bytes: int) -> None:
     used = current_usage_bytes()
     if used + extra_bytes <= policy.max_cache_bytes:
         return
-    run_lru_cleanup(target_free_bytes=extra_bytes)
+    if policy.lru_eviction_enabled:
+        run_lru_cleanup(target_free_bytes=used + extra_bytes - policy.max_cache_bytes)
     used = current_usage_bytes()
     if used + extra_bytes > policy.max_cache_bytes:
         raise CapacityError(
@@ -91,12 +93,14 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
             return CleanupOutcome(scanned=0, evicted=0, locked_skipped=0, active_skipped=0, freed_bytes=0)
         target_free_bytes = used - policy.max_cache_bytes
 
-    scanned = evicted = locked_skipped = active_skipped = 0
+    scanned = evicted = locked_skipped = active_skipped = failed_skipped = 0
     freed = 0
     candidates = (
         Artifact.objects.filter(status=Artifact.STATUS_READY)
         .order_by("last_accessed_at", "created_at")
     )
+    if not policy.preheat_evictable:
+        candidates = candidates.exclude(preheat_items__result__in=("succeeded", "skipped"))
     for artifact in candidates[: CLEANUP_BATCH_SIZE * 4]:
         scanned += 1
         # 删除前重新检查：锁定 / 在用 / 代次进行中
@@ -107,13 +111,28 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
             active_skipped += 1
             continue
         with transaction.atomic():
-            # 双重检查：锁可能在本批扫描期间被加上
+            current = Artifact.objects.select_for_update().filter(
+                pk=artifact.pk, status=Artifact.STATUS_READY, download_generation=artifact.download_generation
+            ).first()
+            if not current or (current.read_until and current.read_until > timezone.now()):
+                active_skipped += 1
+                continue
             if ArtifactLock.objects.filter(artifact=artifact).exists():
                 locked_skipped += 1
                 continue
             Artifact.objects.filter(pk=artifact.pk).update(status=Artifact.STATUS_DELETING)
-        storage.delete_artifact_object(artifact)
-        Artifact.objects.filter(pk=artifact.pk).delete()
+        try:
+            storage.delete_artifact_object(artifact)
+        except Exception:
+            # S3 删除失败：回滚 deleting → ready（登记与对象都保留，
+            # 下轮巡检重试；不当作已删导致对象孤儿）
+            Artifact.objects.filter(pk=artifact.pk).update(status=Artifact.STATUS_READY)
+            failed_skipped += 1
+            continue
+        if artifact.source_url or artifact.attempts.filter(cleaned_at=None).exists():
+            Artifact.objects.filter(pk=artifact.pk).update(status=Artifact.STATUS_MISSING, object_key="", size_bytes=0)
+        else:
+            Artifact.objects.filter(pk=artifact.pk).delete()
         evicted += 1
         freed += int(artifact.size_bytes or 0)
         if target_free_bytes and freed >= target_free_bytes:
@@ -125,6 +144,7 @@ def run_lru_cleanup(*, target_free_bytes: int = 0) -> CleanupOutcome:
         evicted=evicted,
         locked_skipped=locked_skipped,
         active_skipped=active_skipped,
+        failed_skipped=failed_skipped,
         freed_bytes=freed,
     )
 

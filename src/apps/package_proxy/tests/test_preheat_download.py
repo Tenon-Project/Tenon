@@ -1,12 +1,16 @@
 """T10 Worker 预热下载执行链验收。
 
-Worker 独立完成解析→申领→下载→发布（不经网关）；取消观测、
-复用成功对象、失败条目与 partial 收敛。网络与 S3 全部 mock，
-验证编排语义而非真实下载（真实链路验收归 T19）。
+Worker 独立完成解析→物化→本地产物发布（不经网关、不回源）；取消
+观测、复用成功对象、失败条目与 partial 收敛。S3 走 publish 替身，
+解析产物是真实落盘文件（新契约：pip download 产物即缓存对象本体，
+下载阶段只从本地文件发布，不再二次请求上游）。
 """
 
 from __future__ import annotations
 
+import hashlib
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 from django.test import TestCase
@@ -43,14 +47,34 @@ def _job(key: str, group: SourceGroup | None = None) -> PreheatJob:
     return job
 
 
-def _outcome() -> ResolveOutcome:
-    """构造两个文件的解析结论。"""
+def _write_product(name: str, content: bytes) -> tuple[Path, str, int]:
+    """落盘一个解析产物文件，返回 (路径, sha256, 大小)。"""
+    path = Path(tempfile.mkdtemp(prefix="t10-product-")) / name
+    path.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    return path, digest, len(content)
+
+
+def _outcome(products: dict[str, bytes]) -> ResolveOutcome:
+    """按落盘产物构造解析结论（真实文件 + 真实摘要）。"""
+    files = []
+    for name, content in products.items():
+        path, sha, size = _write_product(name, content)
+        canonical = name.split("-", 1)[0].replace("_", "-").lower()
+        files.append(
+            ResolvedFile(
+                canonical_name=canonical,
+                filename=name,
+                index_url="https://m.example/simple",
+                local_path=str(path),
+                sha256=sha,
+                size_bytes=size,
+            )
+        )
     return ResolveOutcome(
-        files=(
-            ResolvedFile("requests", "requests-2.31.0-py3-none-any.whl", "https://m.example/simple"),
-            ResolvedFile("flask", "flask-2.0-py3-none-any.whl", "https://m.example/simple"),
-        ),
+        files=tuple(files),
         selected_mirror_url="https://m.example/simple",
+        work_dir=str(files[0].local_path and Path(files[0].local_path).parent),
         warnings=(),
     )
 
@@ -59,16 +83,17 @@ class RunPreheatJobTests(TestCase):
     """执行链编排。"""
 
     def test_full_success_flow(self) -> None:
-        """解析→物化→下载发布→条目成功→succeeded。"""
+        """解析→物化→本地产物发布→条目成功→succeeded。"""
         job = _job("t10-ok")
+        outcome = _outcome({
+            "requests-2.31.0-py3-none-any.whl": b"wheel-bytes-requests",
+            "flask-2.0-py3-none-any.whl": b"wheel-bytes-flask",
+        })
         with mock.patch(
             "src.apps.package_proxy.services.preheat_download.resolve_job_requirements"
         ) as fake_resolve, mock.patch(
             "src.apps.package_proxy.services.preheat_download.resolve_target_files",
-            return_value=_outcome(),
-        ), mock.patch(
-            "src.apps.package_proxy.services.preheat_download._fetch_from_upstream",
-            return_value=b"wheel-bytes",
+            return_value=outcome,
         ), mock.patch(
             "src.apps.package_proxy.services.storage.publish_bytes",
             side_effect=self._fake_publish,
@@ -83,29 +108,30 @@ class RunPreheatJobTests(TestCase):
         self.assertEqual(job.items.filter(result=PreheatItem.RESULT_SUCCEEDED).count(), 2)
 
     def test_partial_when_one_download_fails(self) -> None:
-        """单文件失败 → partial（有成功有失败）。"""
+        """单文件发布失败 → partial（有成功有失败）。"""
         job = _job("t10-partial")
+        outcome = _outcome({
+            "requests-2.31.0-py3-none-any.whl": b"ok-requests",
+            "flask-2.0-py3-none-any.whl": b"ok-flask",
+        })
         calls = {"n": 0}
 
-        def flaky_fetch(artifact: Artifact) -> bytes:
+        def flaky_publish(artifact: Artifact, *, generation: int, data: bytes, expected_sha256: str = "") -> bool:
             calls["n"] += 1
             if calls["n"] == 2:
-                from src.apps.package_proxy.services.preheat_download import PreheatError
+                from src.apps.package_proxy.services.storage import StorageError
 
-                raise PreheatError("上游读取失败: ReadTimeout")
-            return b"ok"
+                raise StorageError("S3 写入失败")
+            return self._fake_publish(artifact, generation=generation, data=data, expected_sha256=expected_sha256)
 
         with mock.patch(
             "src.apps.package_proxy.services.preheat_download.resolve_job_requirements"
         ) as fake_resolve, mock.patch(
             "src.apps.package_proxy.services.preheat_download.resolve_target_files",
-            return_value=_outcome(),
-        ), mock.patch(
-            "src.apps.package_proxy.services.preheat_download._fetch_from_upstream",
-            side_effect=flaky_fetch,
+            return_value=outcome,
         ), mock.patch(
             "src.apps.package_proxy.services.storage.publish_bytes",
-            side_effect=self._fake_publish,
+            side_effect=flaky_publish,
         ):
             fake_resolve.return_value = (
                 preheats.parse_requirements_text(job.requirements_text),
@@ -114,30 +140,34 @@ class RunPreheatJobTests(TestCase):
             final = run_preheat_job(str(job.id))
         self.assertEqual(final, PreheatJob.STATUS_PARTIAL)
         job.refresh_from_db()
-        self.assertIn("上游读取失败", job.failure_reason)
+        self.assertIn("S3 写入失败", job.failure_reason)
         self.assertEqual(job.items.filter(result=PreheatItem.RESULT_SUCCEEDED).count(), 1)
         self.assertEqual(job.items.filter(result=PreheatItem.RESULT_FAILED).count(), 1)
 
     def test_cancel_observed_between_files(self) -> None:
         """逐文件间隙观测取消请求 → cancelled。"""
         job = _job("t10-cancel")
+        outcome = _outcome({
+            "requests-2.31.0-py3-none-any.whl": b"ok-requests",
+            "flask-2.0-py3-none-any.whl": b"ok-flask",
+        })
+        state = {"published": 0}
 
-        def fetch_and_cancel(artifact: Artifact) -> bytes:
-            # 第一个文件下载后外部请求取消
-            preheats.request_cancel(job)
-            return b"ok"
+        def publish_and_cancel(artifact: Artifact, *, generation: int, data: bytes, expected_sha256: str = "") -> bool:
+            state["published"] += 1
+            if state["published"] == 1:
+                # 第一个文件发布后外部请求取消
+                preheats.request_cancel(job)
+            return self._fake_publish(artifact, generation=generation, data=data, expected_sha256=expected_sha256)
 
         with mock.patch(
             "src.apps.package_proxy.services.preheat_download.resolve_job_requirements"
         ) as fake_resolve, mock.patch(
             "src.apps.package_proxy.services.preheat_download.resolve_target_files",
-            return_value=_outcome(),
-        ), mock.patch(
-            "src.apps.package_proxy.services.preheat_download._fetch_from_upstream",
-            side_effect=fetch_and_cancel,
+            return_value=outcome,
         ), mock.patch(
             "src.apps.package_proxy.services.storage.publish_bytes",
-            side_effect=self._fake_publish,
+            side_effect=publish_and_cancel,
         ):
             fake_resolve.return_value = (
                 preheats.parse_requirements_text(job.requirements_text),
@@ -147,9 +177,12 @@ class RunPreheatJobTests(TestCase):
         self.assertEqual(final, PreheatJob.STATUS_CANCELLED)
 
     def test_ready_artifacts_skipped(self) -> None:
-        """已就绪文件（此前尝试完成）复用成功，不重新下载。"""
+        """已就绪文件（此前尝试完成）复用成功，不重新发布。"""
         job = _job("t10-skip")
-        outcome = _outcome()
+        outcome = _outcome({
+            "requests-2.31.0-py3-none-any.whl": b"wheel-requests",
+            "flask-2.0-py3-none-any.whl": b"wheel-flask",
+        })
         # 预先物化并直接置 ready（模拟此前尝试已完成发布的库事实）
         preheats.begin_attempt(job, stage=PreheatJob.STATUS_RESOLVING)
         artifacts = preheats.materialize_items(
@@ -160,7 +193,7 @@ class RunPreheatJobTests(TestCase):
         )
         Artifact.objects.filter(pk=artifacts[0].pk).update(
             status=Artifact.STATUS_READY,
-            object_key="pip-cache/g1/requests/x.whl",
+            object_key="pip-cache/g1/requests/requests-2.31.0-py3-none-any.whl",
             sha256="a" * 64,
             size_bytes=1,
         )
@@ -171,12 +204,9 @@ class RunPreheatJobTests(TestCase):
             "src.apps.package_proxy.services.preheat_download.resolve_target_files",
             return_value=outcome,
         ), mock.patch(
-            "src.apps.package_proxy.services.preheat_download._fetch_from_upstream",
-            return_value=b"should-not-be-called-for-ready",
-        ) as fake_fetch, mock.patch(
             "src.apps.package_proxy.services.storage.publish_bytes",
             side_effect=self._fake_publish,
-        ):
+        ) as fake_publish:
             fake_resolve.return_value = (
                 preheats.parse_requirements_text(job.requirements_text),
                 job.group,
@@ -188,12 +218,74 @@ class RunPreheatJobTests(TestCase):
             canonical_name="requests", result=PreheatItem.RESULT_SKIPPED
         ).count()
         self.assertEqual(skipped, 1)
+        # 只有 flask 走了真实发布（requests 被跳过）
+        self.assertEqual(fake_publish.call_count, 1)
 
     def test_missing_job_returns_missing(self) -> None:
         """不存在的任务返回 missing（幂等不报错）。"""
         import uuid
 
         self.assertEqual(run_preheat_job(str(uuid.uuid4())), "missing")
+
+    def test_missing_local_product_fails_item(self) -> None:
+        """产物文件缺失（目录被清理/中断）→ 条目失败并给出可执行原因。"""
+        job = _job("t10-noproduct")
+        outcome = _outcome({
+            "requests-2.31.0-py3-none-any.whl": b"wheel-requests",
+            "flask-2.0-py3-none-any.whl": b"wheel-flask",
+        })
+        # 删除一个产物模拟异常中断
+        Path(outcome.files[1].local_path).unlink()
+        with mock.patch(
+            "src.apps.package_proxy.services.preheat_download.resolve_job_requirements"
+        ) as fake_resolve, mock.patch(
+            "src.apps.package_proxy.services.preheat_download.resolve_target_files",
+            return_value=outcome,
+        ), mock.patch(
+            "src.apps.package_proxy.services.storage.publish_bytes",
+            side_effect=self._fake_publish,
+        ):
+            fake_resolve.return_value = (
+                preheats.parse_requirements_text(job.requirements_text),
+                job.group,
+            )
+            final = run_preheat_job(str(job.id))
+        self.assertEqual(final, PreheatJob.STATUS_PARTIAL)
+        job.refresh_from_db()
+        failed = job.items.filter(result=PreheatItem.RESULT_FAILED).first()
+        self.assertIn("解析产物缺失", failed.failure_reason)
+
+    def test_capacity_precheck_uses_real_product_bytes(self) -> None:
+        """容量预检按解析产物真实字节数（不再恒 0）。"""
+        job = _job("t10-capacity")
+        content = b"x" * 4096
+        outcome = _outcome({
+            "requests-2.31.0-py3-none-any.whl": content,
+            "flask-2.0-py3-none-any.whl": content,
+        })
+        seen = {}
+
+        def spy_ensure(needed: int) -> None:
+            seen["needed"] = needed
+
+        with mock.patch(
+            "src.apps.package_proxy.services.preheat_download.resolve_job_requirements"
+        ) as fake_resolve, mock.patch(
+            "src.apps.package_proxy.services.preheat_download.resolve_target_files",
+            return_value=outcome,
+        ), mock.patch(
+            "src.apps.package_proxy.services.maintenance.ensure_capacity_for",
+            side_effect=spy_ensure,
+        ), mock.patch(
+            "src.apps.package_proxy.services.storage.publish_bytes",
+            side_effect=self._fake_publish,
+        ):
+            fake_resolve.return_value = (
+                preheats.parse_requirements_text(job.requirements_text),
+                job.group,
+            )
+            run_preheat_job(str(job.id))
+        self.assertEqual(seen.get("needed"), 4096 * 2)
 
     # ---- 共享工具 ----
 
@@ -218,4 +310,4 @@ class ResolverFilenameTests(TestCase):
         from src.apps.package_proxy.services.resolver import _canonical_from_filename
 
         self.assertEqual(_canonical_from_filename("demo_pkg-1.0-py3-none-any.whl"), "demo-pkg")
-        self.assertEqual(_canonical_from_filename("Flit_Core-2.0.tar.gz"), "flit-core")
+        self.assertEqual(_canonical_from_filename("Flit_core-2.0.tar.gz"), "flit-core")

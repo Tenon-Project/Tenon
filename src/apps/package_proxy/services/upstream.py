@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 
 import httpx
 
@@ -91,17 +91,31 @@ def fetch_project_page(
     if owned_client:
         client = httpx.Client(
             timeout=REQUEST_TIMEOUT_SECONDS,
-            follow_redirects=True,
+            follow_redirects=False,
             # max_redirects 由手动跳转校验控制（见下）
             verify=True,
         )
 
     try:
         current_url = url
-        while True:
+        for hop in range(MAX_REDIRECTS + 1):
             _assert_host_allowed(current_url, index_hosts, kind="索引")
             started = time.monotonic()
-            response = client.get(current_url)
+            kwargs = {}
+            if mirror.has_credentials and urlsplit(current_url)[:2] == urlsplit(mirror.index_url)[:2]:
+                from ..utils.crypto import decrypt_mirror_credentials
+                kwargs["auth"] = decrypt_mirror_credentials(mirror.encrypted_credentials)
+            with client.stream("GET", current_url, **kwargs) as response:
+                body = bytearray()
+                for block in response.iter_bytes(chunk_size=65536):
+                    if len(body) + len(block) > MAX_INDEX_BODY_BYTES:
+                        raise UpstreamError("项目页响应超过大小上限")
+                    body.extend(block)
+            if response.status_code in (301, 302, 303, 307, 308):
+                if hop == MAX_REDIRECTS or not response.headers.get("location"):
+                    raise UpstreamError("镜像重定向无效")
+                current_url = urljoin(current_url, response.headers["location"])
+                continue
             elapsed = time.monotonic() - started
             if response.status_code == 429:
                 wait = _retry_after_seconds(response.headers.get("Retry-After"))
@@ -112,10 +126,8 @@ def fetch_project_page(
                 raise PackageNotFound(f"上游缺包: {canonical_name}")
             if response.status_code >= 400:
                 raise UpstreamError(f"上游异常状态: {response.status_code}")
-            if len(response.content) > MAX_INDEX_BODY_BYTES:
-                raise UpstreamError("项目页响应超过大小上限")
             page = parse_project_page(
-                response.text,
+                body.decode("utf-8", errors="replace"),
                 content_type=response.headers.get("Content-Type", ""),
                 final_url=str(response.url),
             )
@@ -151,7 +163,10 @@ def _host_set(raw_hosts: list) -> set[str]:
 
 def _assert_host_allowed(url: str, hosts: set[str], *, kind: str) -> None:
     """校验 URL 的 host 在白名单内（每次跳转逐次校验）。"""
-    netloc = urlsplit(url).netloc.lower()
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.username is not None:
+        raise UpstreamError(f"{kind}请求必须使用无内嵌凭证的 HTTPS 地址")
+    netloc = parsed.netloc.lower()
     if netloc not in hosts:
         raise UpstreamError(f"{kind}请求跳转到未授权 host")
 
@@ -169,6 +184,7 @@ def _retry_after_seconds(value: str | None) -> float | None:
     if value is None:
         return None
     try:
-        return float(value.strip())
+        seconds = value.strip()
+        return float(seconds) if seconds.isascii() and seconds.isdigit() and len(seconds) <= 10 else None
     except ValueError:
         return None

@@ -116,6 +116,8 @@ class DashboardProviderSpec:
 class SchedulerJobSpec:
     job_id: str
     permission: PermissionRequirement = field(default_factory=PermissionRequirement.internal)
+    interval_seconds: int = 0
+    worker_queue: str = ""
 
 
 @dataclass(frozen=True)

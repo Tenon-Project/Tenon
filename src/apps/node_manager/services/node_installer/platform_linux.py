@@ -11,28 +11,7 @@ from src.apps.node_manager.services.node_installer.ssh_executor import SshSessio
 
 
 def _resolve_managed_pip_index() -> str:
-    """解析节点安装的受控 pip 索引入口（T15）。
-
-    优先级：部署层 ``TENON_PIP_PROXY_INDEX_URL``（中央代理网关基址，
-    T17 接线）> 中央代理默认源组健康镜像 > 空（不透传，安装脚本内置
-    国内镜像兜底）。不再直接透传面板进程的 ``PIP_INDEX_URL``。
-    """
-    managed = os.getenv("TENON_PIP_PROXY_INDEX_URL", "").strip()
-    if managed:
-        return managed
-    try:
-        from src.apps.package_proxy.models import SourceGroup
-        from src.apps.package_proxy.services.health import select_mirror
-
-        group = SourceGroup.objects.filter(is_default=True, enabled=True).first()
-        if group is not None:
-            mirror = select_mirror(group)
-            if mirror is not None:
-                return mirror.index_url
-    except Exception:
-        # package_proxy 不可用（极端降级）时按未配置处理，脚本默认兜底
-        pass
-    return ""
+    return os.getenv("TENON_PIP_PROXY_INDEX_URL", "").strip()
 
 
 def _remote_quote(value: str) -> str:
@@ -117,6 +96,16 @@ async def install(
     service_template_path = f"/tmp/tenon-{plan.task_id}-node-client.service"
     requirements_path = f"/tmp/tenon-{plan.task_id}-requirements.txt"
 
+    if int(plan.action) == 2:
+        stop_cmd = (
+            f"if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then "
+            f"systemctl stop {_remote_quote(plan.service_name)} 2>/dev/null || true; "
+            f"elif command -v rc-service >/dev/null 2>&1; then "
+            f"rc-service {_remote_quote(plan.service_name)} stop 2>/dev/null || true; "
+            f"fi"
+        )
+        await _emit(await session.run("stop_existing_service", stop_cmd, timeout=60))
+
     await _emit(await session.run("prepare_install_dir", f"mkdir -p {_remote_quote(plan.install_dir)}", timeout=60))
     if plan.panel_ca_pem:
         await _deploy_text_file(
@@ -168,10 +157,7 @@ async def install(
         install_cmd_parts.extend(["--wheelhouse-url", plan.artifacts.wheelhouse.url, "--wheelhouse-sha256", plan.artifacts.wheelhouse.sha256])
     if plan.artifacts.service_template:
         install_cmd_parts.extend(["--service-template", service_template_path])
-    # 节点 pip 索引源经中央代理受控入口解析（T15：不再直接透传面板进程
-    # 的 PIP_INDEX_URL）；未解析到入口时不透传，由安装脚本内置国内镜像
-    # 默认兜底，避免节点直连海外 PyPI 下载中断
-    pip_index_url = _resolve_managed_pip_index()
+    pip_index_url = plan.pip_index_url or _resolve_managed_pip_index()
     if pip_index_url:
         install_cmd_parts.extend(["--pip-index-url", pip_index_url])
     command = " ".join(_remote_quote(part) for part in install_cmd_parts)
@@ -179,6 +165,14 @@ async def install(
     for key, artifact in (("SOURCE", plan.artifacts.source), ("REQUIREMENTS", plan.artifacts.requirements), ("WHEELHOUSE", plan.artifacts.wheelhouse)):
         if artifact and download_ca(artifact.url, plan.website_url, plan.panel_ca_path):
             ca_envs.append(f"TENON_{key}_CA={_remote_quote(plan.panel_ca_path)}")
+    if plan.pip_netrc_path:
+        ca_envs.extend([
+            f"NETRC={_remote_quote(plan.pip_netrc_path)}", "PIP_CONFIG_FILE=/dev/null",
+            "PIP_EXTRA_INDEX_URL=", "PIP_FIND_LINKS=", "PIP_NO_INDEX=0", "PIP_TRUSTED_HOST=",
+            "PIP_NO_INPUT=1", "PIP_DISABLE_PIP_VERSION_CHECK=1", "PIP_TIMEOUT=300",
+        ])
+        if plan.panel_ca_path:
+            ca_envs.append(f"PIP_CERT={_remote_quote(plan.panel_ca_path)}")
     if ca_envs:
         # 统一经 env 注入 CA 变量：提权模式下命令会被加 sudo -n 前缀，
         # ``sudo VAR=x cmd`` 无法注入环境变量，而 ``sudo env VAR=x cmd`` 有效
@@ -186,4 +180,48 @@ async def install(
     await _emit(await session.run("run_install_script", command, timeout=1800))
     await _emit(await session.run("check_service", f"systemctl is-active {_remote_quote(plan.service_name)}", timeout=30))
     await _emit(await _check_quota_mount(session, plan.service_name))
+    return results
+
+
+async def uninstall(
+    plan: InstallPlan,
+    session: SshSession,
+    emit: Callable[[InstallStepResult], Awaitable[None]],
+) -> list[InstallStepResult]:
+    """Linux 保守卸载：停并移除系统服务及程序/虚拟环境，保留 config.toml 与 data/。"""
+    results: list[InstallStepResult] = []
+
+    async def _emit(result: InstallStepResult) -> None:
+        results.append(result)
+        await _emit_or_raise(result, emit)
+
+    install_dir = str(plan.install_dir or "").strip()
+    service_name = str(plan.service_name or "").strip()
+    if not install_dir or install_dir in {"/", "/opt", "/usr", "/etc"}:
+        raise RuntimeError(f"非法安装目录，拒绝卸载: {install_dir!r}")
+    if not service_name:
+        raise RuntimeError("服务名不能为空")
+
+    stop_service_cmd = (
+        f"if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then "
+        f"systemctl stop {_remote_quote(service_name)} 2>/dev/null || true; "
+        f"systemctl disable {_remote_quote(service_name)} 2>/dev/null || true; "
+        f"rm -f /etc/systemd/system/{_remote_quote(service_name)}.service /lib/systemd/system/{_remote_quote(service_name)}.service; "
+        f"systemctl daemon-reload 2>/dev/null || true; "
+        f"systemctl reset-failed {_remote_quote(service_name)} 2>/dev/null || true; "
+        f"elif command -v rc-service >/dev/null 2>&1; then "
+        f"rc-service {_remote_quote(service_name)} stop 2>/dev/null || true; "
+        f"rc-update del {_remote_quote(service_name)} default 2>/dev/null || true; "
+        f"rm -f /etc/init.d/{_remote_quote(service_name)}; "
+        f"fi"
+    )
+    await _emit(await session.run("stop_service", stop_service_cmd, timeout=90))
+
+    cleanup_cmd = (
+        f"if [ -d {_remote_quote(install_dir)} ]; then "
+        f"find {_remote_quote(install_dir)} -mindepth 1 -maxdepth 1 "
+        f"! -name 'config.toml' ! -name 'data' -exec rm -rf -- {{}} + ; "
+        f"fi"
+    )
+    await _emit(await session.run("cleanup_program_files", cleanup_cmd, timeout=180))
     return results

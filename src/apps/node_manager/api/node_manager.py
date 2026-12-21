@@ -191,33 +191,198 @@ def add_node(req):
         data={"node_uuid": result.node_uuid, "node_name": result.node_name, "token": result.token, "server_host": result.server_host},
         message=i18n_text(MSG_NODE_CREATED, fallback="节点创建成功")
     )
-def del_node(req, node_uuid=None):
-    """删除节点（由 ResourceAuthzService 统一裁决单节点/全局 node.delete，修复 R12）"""
+def delete_preflight(req, node_uuid=None):
+    """删除节点预检：返回在线状态、已保存 SSH 凭证与活跃冲突项。"""
     from src.apps.core.authz.resource import default_resource_authz_service
-    from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, DeleteNodeCommand
+    from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService
+
+    if not node_uuid or not node_uuid_exists(node_uuid):
+        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"), http_status=404)
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+    node = get_node_by_uuid(node_uuid)
+    if not default_resource_authz_service.can_node(user, node.uuid, "node.delete"):
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"), http_status=403)
+    return api_success(data=NodeLifecycleService.delete_preflight(str(node.uuid)))
+
+
+def del_node(req, node_uuid=None):
+    """删除节点（支持可选异步 SSH 卸载、冲突软拦截与强删；由 ResourceAuthzService 统一裁决 node.delete）"""
+    from src.apps.core.authz.resource import default_resource_authz_service
+    from src.apps.node_manager.install.api import _ssh_from_data
+    from src.apps.node_manager.models import NodeInstallTask
+    from src.apps.node_manager.services.node_installer.contracts import StartInstallCommand
+    from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
+    from src.apps.node_manager.services.node_lifecycle import (
+        DeleteNodeCommand,
+        NodeDeleteConflictError,
+        NodeLifecycleService,
+    )
+
+    req_json = dict(getattr(req, "validated_data", None) or {})
     if req.method == 'DELETE' and node_uuid:
         node_id = node_uuid
-        code = req.query_params.get('code')
+        code = req_json.get("code") if "code" in req_json else req.query_params.get('code')
     else:
-        req_json = req.validated_data
-        node_id = req_json['uuid'] or node_uuid
-        code = req_json['code']
+        node_id = req_json.get('uuid') or node_uuid
+        code = req_json.get('code')
     if not node_id or code is None:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
     if not verify_otp_for_request(req, code):
         return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
     if not node_uuid_exists(node_id):
-        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"))
+        return api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"), http_status=404)
     uid = get_user_id_from_request(req)
     user = get_user_by_id(uid)
     node = get_node_by_uuid(node_id)
     if not default_resource_authz_service.can_node(user, node.uuid, "node.delete"):
         return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"), http_status=403)
+
+    uninstall_agent = bool(req_json.get("uninstall_agent", False))
+    force = bool(req_json.get("force", False))
+    if uninstall_agent:
+        if not default_resource_authz_service.can_node(user, node.uuid, "node.edit"):
+            return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="需要节点编辑权限才能远程卸载客户端"), http_status=403)
+        use_saved = bool(req_json.get("use_saved_credential", True))
+        ssh_input = _ssh_from_data(req_json.get("ssh")) if not use_saved else None
+        try:
+            res = NodeLifecycleService.start_uninstall_delete(
+                node_uuid=str(node.uuid),
+                command=StartInstallCommand(
+                    node_uuid=str(node.uuid),
+                    action=NodeInstallTask.Action.UNINSTALL,
+                    code=str(code or ""),
+                    ssh=ssh_input,
+                    allow_unknown_host=bool(req_json.get("allow_unknown_host", False)),
+                    use_saved_credential=use_saved,
+                    save_credential=False,
+                    delete_node_on_success=True,
+                    auto_elevate_root=bool(req_json.get("auto_elevate_root", True)),
+                ),
+                actor=user,
+                request=req,
+                force=force,
+            )
+        except NodeDeleteConflictError as exc:
+            return api_fail(
+                message=str(exc),
+                code="DELETE_CONFLICT",
+                data={"conflicts": exc.conflicts},
+                http_status=409,
+            )
+        except ValueError as exc:
+            return api_fail(message=str(exc), code="INVALID_PARAMS")
+        except PermissionError as exc:
+            return api_fail(message=str(exc), code="PERMISSION_DENIED", http_status=403)
+        except Exception:
+            return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="操作失败"))
+        return api_success(
+            data={
+                "deleting": True,
+                "delete_state": "uninstalling",
+                "task_id": res.task_id,
+                "sse_path": res.sse_path,
+                "sse_purpose": res.sse_purpose,
+            },
+            message="已开始远程卸载客户端，卸载完成后将自动删除节点",
+            http_status=202,
+        )
+
     try:
-        NodeLifecycleService.delete_node(DeleteNodeCommand(node_uuid=node_id), actor_id=uid)
+        NodeLifecycleService.delete_node(DeleteNodeCommand(node_uuid=str(node.uuid), force=force), actor_id=uid)
+    except NodeDeleteConflictError as exc:
+        return api_fail(
+            message=str(exc),
+            code="DELETE_CONFLICT",
+            data={"conflicts": exc.conflicts},
+            http_status=409,
+        )
     except Exception:
         return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="操作失败"))
     return api_success(message=i18n_text(MSG_NODE_DELETED, fallback="节点已删除"))
+
+
+def batch_delete_nodes(req):
+    """批量删除节点（可选通过已保存 SSH 凭证逐个发起卸载删除）。"""
+    from src.apps.core.authz.resource import default_resource_authz_service
+    from src.apps.node_manager.models import NodeInstallTask
+    from src.apps.node_manager.services.node_installer.contracts import StartInstallCommand
+    from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
+    from src.apps.node_manager.services.node_lifecycle import (
+        DeleteNodeCommand,
+        NodeDeleteConflictError,
+        NodeLifecycleService,
+    )
+
+    data = req.validated_data
+    uid = get_user_id_from_request(req)
+    user = get_user_by_id(uid)
+    if user is None:
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="账户未登录"), http_status=403)
+    uninstall_agent = bool(data.get("uninstall_agent", False))
+    requested_uuids = [str(raw or "").strip() for raw in (data.get("node_uuids") or []) if str(raw or "").strip()]
+    if uninstall_agent:
+        authorized_any = any(
+            node_uuid_exists(nid)
+            and default_resource_authz_service.can_node(user, get_node_by_uuid(nid).uuid, "node.delete")
+            and default_resource_authz_service.can_node(user, get_node_by_uuid(nid).uuid, "node.edit")
+            for nid in requested_uuids
+        )
+    else:
+        authorized_any = any(
+            node_uuid_exists(nid) and default_resource_authz_service.can_node(user, get_node_by_uuid(nid).uuid, "node.delete")
+            for nid in requested_uuids
+        )
+    if not authorized_any:
+        return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限删除目标节点"), http_status=403)
+    code = str(data.get("code") or "")
+    if not verify_otp_for_request(req, code):
+        return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
+    force = bool(data.get("force", False))
+    results: list[dict[str, object]] = []
+    for raw_uuid in data.get("node_uuids") or []:
+        node_id = str(raw_uuid or "").strip()
+        if not node_id or not node_uuid_exists(node_id):
+            results.append({"node_uuid": node_id, "status": "error", "error": "节点不存在"})
+            continue
+        node = get_node_by_uuid(node_id)
+        if not default_resource_authz_service.can_node(user, node.uuid, "node.delete"):
+            results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "error", "error": "无删除权限"})
+            continue
+        if uninstall_agent:
+            if not default_resource_authz_service.can_node(user, node.uuid, "node.edit"):
+                results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "error", "error": "无远程卸载权限"})
+                continue
+            try:
+                res = NodeLifecycleService.start_uninstall_delete(
+                    node_uuid=str(node.uuid),
+                    command=StartInstallCommand(
+                        node_uuid=str(node.uuid),
+                        action=NodeInstallTask.Action.UNINSTALL,
+                        use_saved_credential=True,
+                        save_credential=False,
+                        delete_node_on_success=True,
+                        allow_unknown_host=bool(data.get("allow_unknown_host", False)),
+                        auto_elevate_root=bool(data.get("auto_elevate_root", True)),
+                    ),
+                    actor=user,
+                    request=req,
+                    force=force,
+                )
+                results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "uninstalling", "task_id": res.task_id})
+            except NodeDeleteConflictError as exc:
+                results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "conflict", "error": str(exc), "conflicts": exc.conflicts})
+            except Exception as exc:
+                results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "error", "error": str(exc)})
+            continue
+        try:
+            NodeLifecycleService.delete_node(DeleteNodeCommand(node_uuid=str(node.uuid), force=force), actor_id=uid)
+            results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "deleted"})
+        except NodeDeleteConflictError as exc:
+            results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "conflict", "error": str(exc), "conflicts": exc.conflicts})
+        except Exception as exc:
+            results.append({"node_uuid": str(node.uuid), "node_name": node.name, "status": "error", "error": str(exc)})
+    return api_success(data={"items": results}, message="批量删除请求已处理")
 def reset_node_token(req, node_uuid=None):
     """重置节点Token（由 ResourceAuthzService 统一裁决 node.credential.reset，修复 R12）"""
     from src.apps.core.authz.resource import default_resource_authz_service
@@ -319,6 +484,12 @@ def get_node_list(req):
                 end_time__isnull=True,
             ).values("node_id").annotate(count=Count("id"))
         }
+        from src.apps.node_manager.services.node_installer.artifacts import (
+            is_upgrade_available,
+            latest_available_agent_version,
+        )
+        latest_agent_ver = latest_available_agent_version()
+
         for node in pageQuery:
             try:
                 node_base_info = node.node_baseinfo
@@ -326,6 +497,7 @@ def get_node_list(req):
                 node_base_info = None
             node_usage = get_node_usage(str(node.uuid)) or {}
             online = node_base_info.online if node_base_info else False
+            agent_version = str((node_base_info.node_version if node_base_info else "") or "").strip()
             try:
                 cpu_usage_val = node_usage.get('cpu_usage', 0)
                 memory_used_val = node_usage.get('memory', 0)
@@ -358,6 +530,11 @@ def get_node_list(req):
                 'enable_auth_restrictions': node.auth_restrictions_enable,
                 "creator": node.creator.userName if node.creator else None,
                 "warning_count": warning_count_by_node.get(node_uuid, 0),
+                "agent_version": agent_version,
+                "latest_agent_version": latest_agent_ver,
+                "upgrade_available": is_upgrade_available(agent_version, latest_agent_ver),
+                "delete_state": node.delete_state,
+                "delete_task_id": node.delete_task_id,
                 "baseData": {
                     "platform": node_base_info.system if node_base_info else "未知",
                     "hostname": node_base_info.hostname if node_base_info else "未知",
@@ -460,6 +637,13 @@ def get_node_info(req, node_uuid=None):
 
     node_tags = list(get_node_tags(node.uuid))
     effective_perms = default_resource_authz_service.effective_node_permissions(user, node.uuid)
+    from src.apps.node_manager.services.node_installer.artifacts import (
+        is_upgrade_available,
+        latest_available_agent_version,
+    )
+    base_info = Node_BaseInfo.objects.filter(node=node).first()
+    agent_version = str((base_info.node_version if base_info else "") or "").strip()
+    latest_agent_ver = latest_available_agent_version()
     return api_success(data={
         "uuid": str(node.uuid),
         "node_uuid": str(node.uuid),
@@ -468,6 +652,11 @@ def get_node_info(req, node_uuid=None):
         "description": node.description,
         "node_desc": node.description,
         "node_description": node.description,
+        "agent_version": agent_version,
+        "latest_agent_version": latest_agent_ver,
+        "upgrade_available": is_upgrade_available(agent_version, latest_agent_ver),
+        "delete_state": node.delete_state,
+        "delete_task_id": node.delete_task_id,
         "group": node_group_data.get("group_name") if node_group_data else None,
         "node_group": node_group_data,
         "tags": node_tags,
@@ -654,7 +843,7 @@ def save_import_node_list(req):
                     case _:
                         failure += 1
                         continue
-                if auth_restrictions_value:
+                if len(row) > 6 and row[6]:
                     auth_restrictions_value = row[6]
             token = secrets.token_hex(32)
             hashed_token, salt = encrypt_password(token)

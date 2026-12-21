@@ -320,32 +320,11 @@ def _connector_format(connector_id: str) -> Format:
 
 
 def _assert_relay_target_allowed(url: str) -> None:
-    """拒绝指向云元数据/链路本地地址的上游端点。
-
-    供应商地址由管理员配置，因此仍允许私网与回环（本机 llama-swap 等部署
-    形态）；只拦截云元数据段与链路本地地址，避免 SSRF 读取实例凭据。
-
-    Args:
-        url: 已组装的上游完整地址。
-
-    Raises:
-        RelayError: 地址非法或指向被禁止的地址段。
-    """
-    import ipaddress
-
+    """校验上游端点包含有效主机名（不做 IP 归属拦截）。"""
     parts = urlsplit(url)
     host = (parts.hostname or "").strip()
     if not host:
         raise RelayError("供应商 API 地址缺少主机名", status=500)
-    lowered = host.lower()
-    if lowered in {"metadata.google.internal", "metadata", "instance-data"}:
-        raise RelayError("供应商 API 地址指向云元数据端点，已拒绝", status=403)
-    try:
-        address = ipaddress.ip_address(lowered)
-    except ValueError:
-        return
-    if address.is_link_local or address.is_unspecified:
-        raise RelayError("供应商 API 地址指向链路本地/未指定地址，已拒绝", status=403)
 
 
 def _upstream_url(base_url: str, fmt: Format) -> str:

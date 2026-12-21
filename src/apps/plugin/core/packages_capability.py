@@ -179,8 +179,10 @@ class PackagesBuildWheelhouseHandler:
         permissions: frozenset[str] | set[str],
         data_dir: str,
         plugin_dir: str = "",
+        managed: bool = False,
         sandbox_permissions: frozenset[str] | set[str] | None = None,
     ) -> None:
+        self._managed = managed
         self._plugin_id = str(plugin_id)
         self._permissions = frozenset(str(item) for item in (permissions or ()))
         self._data_dir = Path(data_dir)
@@ -377,6 +379,22 @@ class PackagesBuildWheelhouseHandler:
         on_output: Optional[Callable[[str, str], None]],
     ) -> dict[str, object]:
         """以 Popen 执行并可增量读取输出；无回调时退回一次性收集。"""
+        if self._managed:
+            from uuid import uuid4
+            from src.apps.package_proxy.services.pip_execution import (
+                managed_environment, prepared_requirements, resolve_index_url,
+            )
+            cmd = cmd.copy()
+            pos = cmd.index("-r") + 1
+            with prepared_requirements(cmd[pos]) as (manifest, group_id):
+                cmd[pos] = manifest
+                with managed_environment(
+                    resolve_index_url(managed_task=True), str(uuid4()), f"plugin:{self._plugin_id}", group_id
+                ) as env:
+                    env["PYTHONUNBUFFERED"] = "1"
+                    if on_output is None:
+                        return self._execute_captured(cmd, timeout=timeout, env=env)
+                    return self._execute_streaming(cmd, timeout=timeout, env=env, on_output=on_output)
         env = {**os.environ, "PIP_NO_INPUT": "1", "PYTHONUNBUFFERED": "1"}
         if on_output is None:
             return self._execute_captured(cmd, timeout=timeout, env=env)

@@ -47,6 +47,7 @@ fi
 
 rm -rf "${BUILD_DIR}" "${GO_PROTO_OUT}/tenon" "${PANEL_PY_OUT}/tenon" "${NODE_PY_OUT}/tenon"
 mkdir -p "${BUILD_DIR}" "${GO_PROTO_OUT}" "${PANEL_PY_OUT}" "${NODE_PY_OUT}"
+trap 'rm -rf "${BUILD_DIR}"' EXIT
 
 echo "Compiling ${#PROTO_FILES[@]} proto files..."
 "${PROTOC_CMD[@]}" \
