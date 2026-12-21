@@ -14,18 +14,52 @@ from src.apps.core.llm.registry import connector_registry
 from src.apps.setting.util.Config import loadConfig
 
 
+_LLM_ADMIN_PERMISSIONS: tuple[str, ...] = (
+    "llm.provider.read",
+    "llm.provider.manage",
+    "setting.manage",
+)
+_LLM_CATALOG_PERMISSIONS: tuple[str, ...] = (
+    *_LLM_ADMIN_PERMISSIONS,
+    "guard.policy.manage",
+)
+
+
+def _has_any_permission(user, codes: tuple[str, ...]) -> bool:
+    """判断用户是否持有给定权限码中的任意一个。"""
+    try:
+        from src.apps.core.authz.service import default_authorization_service as authz
+
+        if authz.is_superuser(user):
+            return True
+        return any(authz.check_user_permission(user, code) for code in codes)
+    except Exception:
+        return False
+
+
 class HasChangeSettingsPermission(BasePermission):
-    """限制 LLM 连接器管理接口只能由系统设置管理员访问。"""
+    """限制 LLM 连接器管理接口只能由 LLM 管理员或系统设置管理员访问。"""
 
     def has_permission(self, request, view) -> bool:
         user = request.user
         if user is None:
             return False
-        try:
-            from src.apps.core.authz.service import default_authorization_service as authz
-            return authz.is_superuser(user) or authz.check_user_permission(user, "setting.manage")
-        except Exception:
+        return _has_any_permission(user, _LLM_ADMIN_PERMISSIONS)
+
+
+class HasLlmCatalogPermission(BasePermission):
+    """LLM 供应商/模型只读选项端点权限。
+
+    下拉选项同时服务于设置中心（``setting.manage``）、LLM 管理
+    （``llm.provider.*``）与 Guard 审批策略里的 AI 评估配置
+    （``guard.policy.manage``），任一权限成立即可读取展示字段目录。
+    """
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        if user is None:
             return False
+        return _has_any_permission(user, _LLM_CATALOG_PERMISSIONS)
 
 
 def _request_payload(request: Request) -> dict:
@@ -190,7 +224,7 @@ def _provider_option(provider) -> dict:
 
 
 @api_view(["GET"])
-@permission_classes([HasChangeSettingsPermission])
+@permission_classes([HasLlmCatalogPermission])
 def providers(request: Request) -> Response:
     """列出全部供应商，供设置页下拉使用。
 
@@ -204,7 +238,7 @@ def providers(request: Request) -> Response:
 
 
 @api_view(["GET"])
-@permission_classes([HasChangeSettingsPermission])
+@permission_classes([HasLlmCatalogPermission])
 def provider_models(request: Request) -> Response:
     """列出某个供应商目录里的模型，供「模型」下拉联动使用。
 

@@ -2309,3 +2309,11 @@ mappings:
       - apps/setting/serializers.py
     attack_types: [privilege_escalation, information_disclosure, replay, validation]
     matrix_refs: [setting.save]
+
+  # LLM 供应商/模型下拉端点（设置管理员权限、选项脱敏与空值语义）
+  - test_id: apps.core.llm.tests.test_provider_options_api
+    surfaces: [api, authorization, information_disclosure]
+    entrypoints:
+      - src/apps/core/llm/views.py
+    attack_types: [privilege_escalation, information_disclosure, validation]
+    matrix_refs: [llm.provider_option_catalog]

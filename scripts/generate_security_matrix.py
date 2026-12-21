@@ -2024,6 +2024,13 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
             'must_cover': ['普通用户读取或修改运行期设置返回 403', '未知设置键与越界值拒绝', '预设切换需要二次验证并写审计', '运行期参数落库后配置读取立即生效'],
         },
         {
+            'id': 'llm.provider_option_catalog',
+            'area': 'llm',
+            'surface': 'GET /api/llm/providers and GET /api/llm/providers/models dropdown options',
+            'required_permissions': ['llm.provider.read', 'llm.provider.manage', 'setting.manage', 'guard.policy.manage'],
+            'must_cover': ['供应商与模型选项只返回展示字段且不含资源地址或凭据', '模型目录只返回所选供应商已启用的模型', '空 provider_key 与不存在的供应商返回空选项', '无管理权限与匿名请求拒绝访问', 'Guard 策略管理权限可读选项但不能访问连接器管理接口'],
+        },
+        {
             'id': 'guard.preview_v2',
             'area': 'guard',
             'surface': 'Guard Preview v2 sanitization, schema validation, target scoping and forever grants',

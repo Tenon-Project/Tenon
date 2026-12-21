@@ -18,19 +18,39 @@ MODULE_MANIFEST = ModuleManifest(
     permission_categories=PERMISSION_CATEGORIES,
     plugin_services=(LLM_RELAY_PLUGIN_SERVICE, LLM_PLUGIN_SERVICE),
     routes=(
-        RouteSpec("llm-connectors", "api/llm/connectors", methods=("GET", "POST"), permission=PermissionRequirement.any("llm.provider.read", "llm.provider.manage")),
-        RouteSpec("llm-models", "api/llm/models", methods=("GET", "POST"), permission=PermissionRequirement.any("llm.provider.read", "llm.provider.manage")),
+        RouteSpec(
+            "llm-connectors",
+            "api/llm/connectors",
+            methods=("GET", "POST"),
+            permission=PermissionRequirement.any("llm.provider.read", "llm.provider.manage", "setting.manage"),
+        ),
+        RouteSpec(
+            "llm-models",
+            "api/llm/models",
+            methods=("GET", "POST"),
+            permission=PermissionRequirement.any("llm.provider.read", "llm.provider.manage", "setting.manage"),
+        ),
         RouteSpec(
             "llm-providers",
             "api/llm/providers",
             methods=("GET",),
-            permission=PermissionRequirement.any("llm.provider.read", "llm.provider.manage"),
+            permission=PermissionRequirement.any(
+                "llm.provider.read",
+                "llm.provider.manage",
+                "setting.manage",
+                "guard.policy.manage",
+            ),
         ),
         RouteSpec(
             "llm-provider-models",
             "api/llm/providers/models",
             methods=("GET",),
-            permission=PermissionRequirement.any("llm.provider.read", "llm.provider.manage"),
+            permission=PermissionRequirement.any(
+                "llm.provider.read",
+                "llm.provider.manage",
+                "setting.manage",
+                "guard.policy.manage",
+            ),
         ),
         RouteSpec(
             "llm-complete",
