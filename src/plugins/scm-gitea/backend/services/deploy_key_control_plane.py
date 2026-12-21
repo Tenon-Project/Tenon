@@ -368,7 +368,10 @@ def _known_hosts(value: object) -> str:
     text = str(value or "").strip()
     lines = tuple(line.strip() for line in text.splitlines() if line.strip())
     if not lines:
-        raise ValueError("ssh_known_hosts must be configured")
+        # status/revoke 是纯查询/吊销路径，回执里只比对 grant/身份/状态字段，不消费
+        # known_hosts；留空合法（settings_validation 同样允许留空）。需要非空 known_hosts
+        # 的是 ensure/provisioning 写入路径，由调用方（如 training-workspace prepare）自行强制。
+        return ""
     for line in lines:
         fields = line.split()
         if len(fields) < 3 or fields[1] != "ssh-ed25519":

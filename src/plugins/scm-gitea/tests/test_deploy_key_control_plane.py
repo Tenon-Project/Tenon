@@ -221,3 +221,59 @@ def test_ensure_rejects_noncanonical_ssh_wire_format(encoded):
         service.ensure(_payload(public_key=f"ssh-ed25519 {encoded} invalid"))
 
     assert client.calls == []
+
+
+def _service_with_known_hosts(known_hosts: str):
+    from backend.services.deploy_key import DeployKeyService
+    from backend.services.deploy_key_control_plane import DeployKeyControlPlane
+
+    client = FakeClient()
+    store = FakeStore()
+    service = DeployKeyControlPlane(
+        caller_plugin_id="training-workspace",
+        store=store,
+        service=DeployKeyService(client=client, store=store),
+        enqueue_revoke=lambda **kwargs: None,
+        audit=lambda *args: None,
+        ssh_known_hosts=known_hosts,
+    )
+    return service, client
+
+
+def test_status_and_revoke_work_when_known_hosts_unset():
+    """快照源清理走 status→revoke 纯查询/吊销路径，known_hosts 未配置也必须可用；
+    历史缺陷是构造期强制非空，致每 15s 刷 invalid_operation、清理永不完成。"""
+
+    service, _ = _service_with_known_hosts("")
+    from datetime import datetime, timezone
+
+    expires_at = int(datetime.now(timezone.utc).timestamp()) + 300
+    service.ensure(_payload(purpose="code_snapshot", access="read", public_key=PUBLIC_KEY_2, expires_at=expires_at))
+
+    status = service.status({
+        "actor": {"user_id": 42},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+        "consumer_resource_id": CONSUMER_ID,
+        "purpose": "code_snapshot",
+    })
+    assert status["state"] == "active"
+    assert status["ssh_known_hosts"] == ""
+
+    result = service.revoke({
+        "actor": {"user_id": 42},
+        "project_id": PROJECT_ID,
+        "code_repository_id": REPOSITORY_ID,
+        "consumer_resource_id": CONSUMER_ID,
+        "purpose": "code_snapshot",
+        "reason": "snapshot ended",
+        "idempotency_key": f"managed-snapshot-revoke:{CONSUMER_ID}",
+    })
+    assert result["state"] in {"revoking", "revoked"}
+
+
+def test_malformed_known_hosts_still_rejected_on_construct():
+    """留空合法，但非空且格式非法仍构造期拒绝——防止静默写坏 known_hosts。"""
+
+    with pytest.raises(ValueError, match="invalid"):
+        _service_with_known_hosts("host-not-ed25519 ssh-rsa AAAA")
