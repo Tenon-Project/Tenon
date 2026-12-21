@@ -181,17 +181,7 @@
 
 <script>
 import { inject } from "vue";
-
-const AVATAR_COLORS = [
-  "#2563eb",
-  "#059669",
-  "#dc2626",
-  "#7c3aed",
-  "#0891b2",
-  "#d97706",
-  "#4f46e5",
-  "#be185d",
-];
+import { generatedAvatarStyle } from "@tenon/plugin-ui";
 
 function displayBrowserDateTime(value, fallback = "-") {
   if (value === null || value === undefined || value === "") return fallback;
@@ -211,75 +201,6 @@ function displayBrowserDateTime(value, fallback = "-") {
   } catch {
     return date.toLocaleString();
   }
-}
-
-function hashAvatarSeed(seed) {
-  const source = String(seed ?? "tenon-user");
-  let hash = 2166136261;
-  for (let index = 0; index < source.length; index += 1) {
-    hash ^= source.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-function normalizeAvatarImage(source) {
-  const value = String(source ?? "").trim();
-  if (!value) return "";
-  if (
-    value.startsWith("http://")
-    || value.startsWith("https://")
-    || value.startsWith("data:image/")
-    || value.startsWith("blob:")
-    || value.startsWith("/")
-  ) {
-    return value;
-  }
-  return "";
-}
-
-function generatedAvatarDataUrl(seed, size = 420) {
-  const hash = hashAvatarSeed(seed);
-  const foreground = AVATAR_COLORS[hash % AVATAR_COLORS.length];
-  const viewBoxSize = 420;
-  const cell = 70;
-  const padding = 35;
-  const activeCells = [];
-
-  for (let row = 0; row < 5; row += 1) {
-    for (let col = 0; col < 3; col += 1) {
-      const bitIndex = row * 3 + col;
-      const bit = (hash >>> bitIndex) & 1;
-      if (!bit) continue;
-      const mirroredCol = 4 - col;
-      const x = padding + col * cell;
-      const y = padding + row * cell;
-      activeCells.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}"/>`);
-      if (mirroredCol !== col) {
-        activeCells.push(`<rect x="${padding + mirroredCol * cell}" y="${y}" width="${cell}" height="${cell}"/>`);
-      }
-    }
-  }
-
-  if (activeCells.length === 0) {
-    activeCells.push(`<rect x="${padding + 2 * cell}" y="${padding + 2 * cell}" width="${cell}" height="${cell}"/>`);
-  }
-
-  const svg = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${viewBoxSize} ${viewBoxSize}">`,
-    `<rect width="${viewBoxSize}" height="${viewBoxSize}" fill="#fff"/>`,
-    `<g fill="${foreground}">${activeCells.join("")}</g>`,
-    "</svg>",
-  ].join("");
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
-function generatedAvatarStyle(seed, source) {
-  const image = normalizeAvatarImage(source) || generatedAvatarDataUrl(seed);
-  return {
-    backgroundImage: `url("${image}")`,
-    backgroundColor: "#fff",
-  };
 }
 
 /**
