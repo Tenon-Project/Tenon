@@ -201,7 +201,7 @@ class GatewayInternalResolveFile(GatewayInternalBase):
         from src.apps.package_proxy.models import Artifact, PipSession
         from src.apps.package_proxy.services import catalog, streams
         from src.apps.workers.task_queue import TaskQueue
-        from src.util.s3Utils import get_s3_bucket, get_s3_presign_client
+        from src.util.s3Utils import get_s3_bucket, get_s3_client, get_s3_presign_client
 
         payload = self._json_body(request)
         offset = payload.get("offset", 0)
@@ -239,10 +239,13 @@ class GatewayInternalResolveFile(GatewayInternalBase):
                 read_until=now + streams.READ_WINDOW, last_accessed_at=now
             ):
                 return api_fail(message="文件正在清理", http_status=503)
-            url = get_s3_presign_client().presigned_get_object(
+            direct = not offset and os.environ.get("TENON_PIP_PROXY_DIRECT_DOWNLOAD", "").lower() in {"1", "true", "yes"}
+            client = get_s3_presign_client() if direct else get_s3_client()
+            url = client.presigned_get_object(
                 get_s3_bucket(), artifact.object_key, expires=timezone.timedelta(minutes=10)
             )
-            return api_success(data={**data, "cached": True, "cached_url": url})
+            field = "cached_url" if direct or offset else "source_url"
+            return api_success(data={**data, "cached": True, field: url})
         last = artifact.attempts.order_by("-generation").first()
         if last and last.result == "failed" and last.finished_at and now - last.finished_at < timezone.timedelta(seconds=15):
             from src.apps.package_proxy.models import CachePolicy
@@ -274,7 +277,7 @@ class GatewayInternalResolveFile(GatewayInternalBase):
         data["stream"] = streams.channel(attempt)
         if attempt.available_bytes > offset:
             number = offset // streams.PART_SIZE
-            data["chunk_url"] = get_s3_presign_client().presigned_get_object(
+            data["chunk_url"] = get_s3_client().presigned_get_object(
                 get_s3_bucket(), streams.part_key(attempt, number), expires=timezone.timedelta(minutes=5)
             )
         return api_success(data=data)

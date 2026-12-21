@@ -260,6 +260,46 @@ class GatewayBridgeTests(BaseTestCase):
             enqueue.assert_called_once()
             self.assertEqual(enqueue.call_args.args[:2], ("package_download", "package_proxy:stream"))
 
+    def test_gateway_reads_internal_objects_even_when_public_tls_is_untrusted(self):
+        import hashlib
+        from src.apps.package_proxy.services import catalog, streams
+
+        issued = self._issued_files_session("internal-object")
+        filename = "torch-2.6.0-cp312-cp312-manylinux1_x86_64.whl"
+        artifact = catalog.ensure_artifact(
+            catalog.ensure_snapshot(self.group, "torch"), kind="wheel", original_filename=filename,
+            source_url="https://files.example/" + filename, sha256="c" * 64,
+        )
+        claim = catalog.claim_download(artifact, holder="worker")
+        claim.attempt.available_bytes = streams.PART_SIZE
+        claim.attempt.save(update_fields=["available_bytes"])
+        payload = {"authorization": f"Bearer {issued.token}", "filename": filename,
+                   "opaque_id": hashlib.sha256(("torch\0" + filename).encode()).hexdigest()[:32]}
+
+        def resolve(offset=0):
+            response = self.client.post(f"{INTERNAL}/resolve-file", payload | {"offset": offset},
+                                        format="json", **self._bridge_headers())
+            self.assertEqual(response.status_code, 200)
+            return response.json()["data"]
+
+        with mock.patch.dict("os.environ", {"TENON_GATEWAY_INTERNAL_SECRET": "gateway-test-secret",
+                                            "TENON_PIP_PROXY_DIRECT_DOWNLOAD": "false"}), \
+                self.settings(S3={"ENDPOINT": "rustfs:9000", "BUCKET": "test"}), \
+                mock.patch("src.util.s3Utils.get_s3_client") as private, \
+                mock.patch("src.util.s3Utils.get_s3_presign_client") as public:
+            private.return_value.presigned_get_object.return_value = "http://rustfs:9000/internal"
+            public.return_value.presigned_get_object.return_value = "https://public.example/file"
+            self.assertEqual(resolve()["chunk_url"], "http://rustfs:9000/internal")
+            catalog.publish_artifact(artifact, generation=claim.generation, object_key="done",
+                                     sha256="c" * 64, size_bytes=streams.PART_SIZE + 1)
+            hit = resolve()
+            self.assertNotIn("cached_url", hit)
+            self.assertEqual(hit["source_url"], "http://rustfs:9000/internal")
+            public.assert_not_called()
+            with mock.patch.dict("os.environ", {"TENON_PIP_PROXY_DIRECT_DOWNLOAD": "true"}):
+                self.assertEqual(resolve()["cached_url"], "https://public.example/file")
+                self.assertEqual(resolve(streams.PART_SIZE)["cached_url"], "http://rustfs:9000/internal")
+
     def test_online_fill_writes_shared_cache(self) -> None:
         """在线回源写共享缓存：未命中 → 同步下载发布 → 命中决策。"""
         import hashlib
@@ -284,6 +324,7 @@ class GatewayBridgeTests(BaseTestCase):
         client.presigned_get_object.return_value = "https://objects.example/signed"
         with mock.patch.dict("os.environ", {"TENON_GATEWAY_INTERNAL_SECRET": "gateway-test-secret"}), \
                 self.settings(S3={"ENDPOINT": "objects.example", "BUCKET": "test"}), \
+                mock.patch("src.util.s3Utils.get_s3_client", return_value=client), \
                 mock.patch("src.util.s3Utils.get_s3_presign_client", return_value=client), \
                 mock.patch.object(streams, "get_s3_client", return_value=client), \
                 mock.patch.object(streams, "_chunks", side_effect=lambda a, *, cancelled=None: iter([len(content), content])), \

@@ -359,6 +359,7 @@ services:
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
       TENON_GATEWAY_GRPC_ENDPOINT: ${TENON_GATEWAY_GRPC_ENDPOINT:-}
       TENON_PIP_PROXY_INDEX_URL: ${TENON_PIP_PROXY_INDEX_URL:-http://node_gateway:8091/pip/simple/}
+      TENON_PIP_PROXY_DIRECT_DOWNLOAD: ${TENON_PIP_PROXY_DIRECT_DOWNLOAD:-false}
     volumes: &tenon_app_volumes
       - Tenon_app:/app/data
       - Tenon_panel_trust:/run/tenon-panel-trust:ro
