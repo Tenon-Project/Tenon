@@ -88,3 +88,17 @@ def test_gitea_endpoint_rejects_non_loopback_http_or_invalid_origin(value):
 def test_gitea_endpoint_rejects_arbitrary_public_ports(value):
     with pytest.raises(ValueError, match="arbitrary port"):
         GiteaPublicEndpoint(value, url_style="base_path")
+
+
+def test_gitea_endpoint_accepts_deployment_panel_port():
+    """部署现场面板使用非标准端口 18443，公网地址必须放行该端口。"""
+    endpoint = GiteaPublicEndpoint(
+        "https://panel.example.com:18443",
+        url_style="base_path",
+        base_path="/panel/plugins/training",
+    )
+
+    assert endpoint.url_for(PROJECT_ID) == (
+        "https://panel.example.com:18443/panel/plugins/training/"
+        f"{PROJECT_ID}/gitea"
+    )

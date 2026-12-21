@@ -4,7 +4,7 @@ from ipaddress import ip_address
 from urllib.parse import SplitResult
 
 
-PUBLIC_ORIGIN_PORTS = frozenset({80, 443})
+PUBLIC_ORIGIN_PORTS = frozenset({80, 443, 18443})
 
 
 def require_public_url_scheme(parsed: SplitResult, *, field: str) -> None:
