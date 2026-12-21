@@ -58,6 +58,17 @@ class CircuitBreaker:
     def is_available(self) -> bool:
         return self.state != CircuitState.OPEN
 
+    def retry_after_seconds(self) -> int:
+        """OPEN 状态距恢复探测的剩余等待秒数（向上取整、至少 1）；可执行时返回 0。
+
+        被熔断拒绝的任务要按这个值退避重派，而不是按默认策略原地重试耗尽后落死信。
+        """
+        if self.state != CircuitState.OPEN:
+            return 0
+        import time
+        remaining = self.recovery_timeout - (time.time() - self._last_failure_ts)
+        return max(1, int(remaining) + 1)
+
     def snapshot(self) -> dict:
         """返回断路器只读状态。"""
         return {

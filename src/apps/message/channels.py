@@ -68,6 +68,12 @@ class MessageChannelDefinition:
 
 
 def builtin_message_channels() -> list[MessageChannelDefinition]:
+    """内置渠道。邮件渠道的 configured 必须反映真实可用链路：存在已启用且已配置的
+    邮件渠道插件，或宿主 SMTP 已配置。历史实现固定 configured=True，SMTP 未配置时
+    每条通知都会入队执行失败并积压死信。"""
+    email_configured = get_enabled_smtp_plugin_id() is not None
+    if not email_configured:
+        email_configured = bool(apps.get_app_config("setting").get_config().message.email_host)
     return [
         MessageChannelDefinition(
             id=SITE_CHANNEL_ID,
@@ -82,6 +88,7 @@ def builtin_message_channels() -> list[MessageChannelDefinition]:
             description="使用系统 SMTP 设置发送邮件通知。",
             order=20,
             icon="mdi-email-fast-outline",
+            configured=email_configured,
         ),
     ]
 

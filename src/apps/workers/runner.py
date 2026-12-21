@@ -220,11 +220,39 @@ class WorkerRunner:
             self._ack_source_dlq(source_dlq_task_id)
             return
 
+        # 熔断拒绝是对依赖的瞬时保护而非 handler 失败：不进 with_retry 原地重试、
+        # 不增加断路器失败计数，按断路器剩余恢复时长直接延后重派。
+        from src.apps.workers.degradation import get_circuit_breaker
+
+        breaker = get_circuit_breaker(f"handler:{task_type}")
+        if not breaker.is_available():
+            from src.apps.workers.errors import RetryableTaskError
+
+            if self._defer_retryable_error(
+                task,
+                task_id=task_id,
+                task_type=task_type,
+                payload=payload,
+                idempotency_key=idempotency_key,
+                source_dlq_task_id=source_dlq_task_id,
+                error=RetryableTaskError(
+                    f"circuit breaker open for handler:{task_type}",
+                    retry_after=breaker.retry_after_seconds(),
+                ),
+                persist_result=persist_result,
+            ):
+                return
+
         def _invoke():
-            # 依赖处于熔断状态时直接失败，不再向下打请求
+            # 依赖处于熔断状态时直接失败，不再向下打请求；按剩余恢复时长延后重派
             breaker_name = f"handler:{task_type}"
             if not self._degradation.check_dependency(breaker_name):
-                raise RuntimeError(f"circuit breaker open for {breaker_name}")
+                from src.apps.workers.errors import RetryableTaskError
+
+                raise RetryableTaskError(
+                    f"circuit breaker open for {breaker_name}",
+                    retry_after=breaker.retry_after_seconds(),
+                )
             result = handler(envelope.payload)
             self._degradation.check_dependency(breaker_name)  # 触发状态检查
             from src.apps.workers.degradation import get_circuit_breaker

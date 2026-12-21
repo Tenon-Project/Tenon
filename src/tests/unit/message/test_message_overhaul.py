@@ -358,3 +358,41 @@ class MessageOverhaulTests(BaseTestCase):
             meta = NotificationService.get_meta(can_send=True, can_manage_templates=True)
             self.assertTrue(meta["phoneBindingEnabled"])
             self.assertIn("aliyun_sms", {c["value"] for c in meta["channels"]})
+
+    def test_email_channel_configured_reflects_real_availability(self):
+        """内置邮件渠道的 configured 必须反映真实链路：无已配置插件且 SMTP 未配置时
+        不可投递（生产曾因此每条通知入队即失败、重放即再失败，死信反复积压）。"""
+        from unittest.mock import patch
+        from src.apps.message.channels import (
+            get_enabled_smtp_plugin_id,
+            selected_message_channel_ids,
+        )
+
+        with patch("src.apps.message.channels.get_enabled_smtp_plugin_id", return_value=None), \
+                patch("src.apps.message.channels._discover_plugin_message_channels", return_value=[]):
+            self.assertIsNone(get_enabled_smtp_plugin_id())
+            self.assertEqual(selected_message_channel_ids(deliverable_only=True), ["site"])
+            self.assertEqual(selected_message_channel_ids(), ["site", "email"])
+
+        with patch("src.apps.message.channels.get_enabled_smtp_plugin_id", return_value="message-smtp"):
+            self.assertEqual(selected_message_channel_ids(deliverable_only=True), ["site", "email"])
+
+    def test_deliver_task_skips_channel_that_lost_availability(self):
+        """入队后才失去可用性的渠道（如 SMTP 从未配置）必须按跳过收敛，
+        不得让重放的历史任务反复失败进死信。"""
+        from unittest.mock import patch
+        from src.apps.message.tasks import deliver_external_channels_task
+
+        with patch("src.apps.message.channels.get_enabled_smtp_plugin_id", return_value=None), \
+                patch("src.apps.message.channels._discover_plugin_message_channels", return_value=[]):
+            result = deliver_external_channels_task({
+                "delivery_id": "lost-availability-001",
+                "channel_ids": ["email"],
+                "recipient_ids": [],
+                "message_id": None,
+                "title": "历史外发",
+                "content": "内容",
+            })
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["skipped"])
+        self.assertEqual(result["skipped_unconfigured"], ["email"])

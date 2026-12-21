@@ -225,17 +225,23 @@ def deliver_external_channels_task(payload: dict[str, Any]) -> dict[str, Any]:
         EMAIL_CHANNEL_ID,
         SITE_CHANNEL_ID,
         deliver_plugin_message_channels,
+        get_available_message_channel_ids,
     )
     from src.apps.message.models import Message
     from src.apps.user_manager.models import User
 
-    channel_ids = [
+    requested = [
         str(cid).strip()
         for cid in (payload.get("channel_ids") or ())
         if str(cid).strip() and str(cid).strip() != SITE_CHANNEL_ID
     ]
+    # 渠道在入队后可能已失去可用性（如 SMTP 未配置）：未注册/未配置的渠道按
+    # 跳过收敛，避免重放的历史任务因「尚未配置 SMTP」反复失败积压死信。
+    available = get_available_message_channel_ids(deliverable_only=True)
+    skipped_unconfigured = [cid for cid in requested if cid not in available]
+    channel_ids = [cid for cid in requested if cid in available]
     if not channel_ids:
-        return {"ok": True, "skipped": True}
+        return {"ok": True, "skipped": True, "skipped_unconfigured": skipped_unconfigured}
 
     user_ids = [int(uid) for uid in (payload.get("recipient_ids") or ()) if uid]
     users = list(User.objects.filter(id__in=user_ids, disable=False).order_by("id"))

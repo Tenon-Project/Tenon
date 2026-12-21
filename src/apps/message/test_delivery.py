@@ -124,15 +124,23 @@ class MessageDeliveryTests(TestCase):
         self.assertTrue(all(identifiers))
 
     def test_deleted_site_message_does_not_change_retry_scope(self) -> None:
-        """原站内消息删除后重试继续使用原有回执。"""
+        """原站内消息删除后重试继续使用原有回执，已完成回执的收件人不被重复发送。"""
         message = Message.objects.create(title='通知', content='正文')
-        token = _claim_user_delivery('email', f'm:{message.id}', self.users[0].id)
+        scope = f'm:{message.id}'
+        token = _claim_user_delivery('email', scope, self.users[0].id)
         _complete_user_delivery(token)
         payload = {'message_id': message.id, 'delivery_id': 'stable', 'recipient_ids': [self.users[0].id], 'channel_ids': ['email']}
         message.delete()
-        with patch('src.apps.message.channels.get_enabled_smtp_plugin_id') as provider:
+        with patch('src.apps.message.channels.get_enabled_smtp_plugin_id', return_value='message-smtp'), \
+                patch('src.apps.plugin.core.registry.PluginRegistry.trigger_plugin_hook') as send_hook:
             self.assertTrue(deliver_external_channels_task(payload)['ok'])
-        provider.assert_not_called()
+        send_hook.assert_not_called()
+        self.assertEqual(
+            MessageChannelDelivery.objects.filter(
+                scope_id=scope, channel_id='email', delivered_at__isnull=False
+            ).count(),
+            1,
+        )
 
 
 class MessageDeliveryConcurrencyTests(TransactionTestCase):
