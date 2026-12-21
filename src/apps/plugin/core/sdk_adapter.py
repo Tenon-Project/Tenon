@@ -467,7 +467,12 @@ class PluginCapabilityGateway:
             )
 
     def _check_rate(self, key: str, *, max_calls: int = 60, window_seconds: float = 10.0):
-        """简单滑动窗口速率限制。"""
+        """简单滑动窗口速率限制。
+
+        限流是瞬时背压而非权限错误：抛 ``PluginRateLimitError``（retryable，带
+        窗口剩余时长作为 retry_after），让 worker 侧按 retry_after 退避重派，
+        而不是裸 PermissionError 被判不可重试、打挂熔断并刷进死信队列。
+        """
         with self._rate_lock:
             now = time.monotonic()
             bucket = self._rate_windows.setdefault(key, [])
@@ -475,7 +480,11 @@ class PluginCapabilityGateway:
             while bucket and bucket[0] < cutoff:
                 bucket.pop(0)
             if len(bucket) >= max_calls:
-                raise PermissionError(f"插件调用 {key} 超过速率限制（{max_calls}/{window_seconds}s）")
+                wait_seconds = max(1, int(bucket[0] + window_seconds - now) + 1)
+                raise PluginRateLimitError(
+                    f"插件调用 {key} 超过速率限制（{max_calls}/{window_seconds}s）",
+                    retry_after=wait_seconds,
+                )
             bucket.append(now)
 
     def _check_secret_attempt_rate(self) -> None:
