@@ -13,6 +13,7 @@ workspace_origin=${WORKSPACE_GATEWAY_WORKSPACE_ORIGIN:-}
 workspace_url_style=${WORKSPACE_GATEWAY_WORKSPACE_URL_STYLE:-base_path}
 gitea_url_style=${GITEA_PUBLIC_URL_STYLE:-base_path}
 gitea_base_path=${GITEA_PUBLIC_BASE_PATH:-/plugins/training}
+s3_bucket=${S3_BUCKET:-file-distribution}
 trusted_ingress_secret_file=${TRUSTED_INGRESS_SECRET_FILE:-/run/secrets/workspace_ingress_proxy_secret}
 tls_directory=${PANEL_TLS_DIRECTORY:-/run/tenon-tls}
 
@@ -51,8 +52,26 @@ validate_path() {
     fi
 }
 
+# 预签名 URL 的 bucket 段会渲染成 nginx location 前缀，必须与 S3 存储侧
+# 使用同一个名字，且不能包含能让 location 匹配越界或错位的字符。
+validate_bucket() {
+    value="$1"
+    label="$2"
+    case "$value" in
+        *[!A-Za-z0-9._-]*|*..*|-*|*-|'')
+            printf 'nginx startup: invalid %s\n' "$label" >&2
+            exit 64
+            ;;
+    esac
+    if [ "${#value}" -lt 3 ] || [ "${#value}" -gt 63 ]; then
+        printf 'nginx startup: invalid %s\n' "$label" >&2
+        exit 64
+    fi
+}
+
 validate_path "$workspace_base_path" WORKSPACE_GATEWAY_WORKSPACE_BASE_PATH
 validate_path "$gitea_base_path" GITEA_PUBLIC_BASE_PATH
+validate_bucket "$s3_bucket" S3_BUCKET
 
 if [ ! -r "$trusted_ingress_secret_file" ]; then
     printf 'nginx startup: trusted ingress secret is unavailable\n' >&2
@@ -205,6 +224,7 @@ sed \
     -e "s|__PANEL_DOMAIN__|$panel_domain|g" \
     -e "s|__GITEA_DOMAIN__|$domain|g" \
     -e "s|__S3_PUBLIC_DOMAIN__|$storage_domain|g" \
+    -e "s|__S3_BUCKET__|$s3_bucket|g" \
     -e "s|__WORKSPACE_RUNTIME_WORKSPACE_DOMAIN__|$workspace_domain|g" \
     -e "s|__WORKSPACE_RUNTIME_WORKSPACE_ORIGIN__|$workspace_origin|g" \
     -e "s|__WORKSPACE_RUNTIME_WORKSPACE_URL_STYLE__|$workspace_url_style|g" \

@@ -1842,6 +1842,15 @@ mappings:
     attack_types: [misconfiguration, information_disclosure, resource_exhaustion]
     matrix_refs: [plugin_storage.git_smart_http_push]
 
+  - test_id: tests.security.test_nginx_presigned_bucket_location
+    surfaces: [deployment, storage]
+    entrypoints:
+      - deploy/nginx/default.conf
+      - deploy/nginx/entrypoint.sh
+      - docker-compose.yml
+    attack_types: [misconfiguration, validation, information_disclosure]
+    matrix_refs: [plugin_storage.git_smart_http_push, storage.fallback_object_ticket]
+
   - test_id: web_develop/tests/security/plugin-page-navigation.spec.ts
     surfaces: [frontend, plugin]
     entrypoints:
