@@ -201,10 +201,6 @@ fi
 validate_root_url "$gitea_root_url" GITEA_ROOT_URL
 validate_hostname "$gitea_ssh_domain" GITEA_SSH_DOMAIN
 validate_port "$gitea_ssh_port" GITEA_SSH_PORT
-if [ "$gitea_ssh_port" != "443" ]; then
-    printf '%s\n' 'gitea entrypoint: invalid GITEA_SSH_PORT; must be 443' >&2
-    exit 64
-fi
 validate_endpoint "$gitea_s3_endpoint" GITEA_MINIO_ENDPOINT
 validate_boolean "$gitea_s3_use_ssl" GITEA_MINIO_USE_SSL
 validate_boolean "$gitea_s3_serve_direct" GITEA_MINIO_SERVE_DIRECT

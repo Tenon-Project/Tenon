@@ -48,11 +48,13 @@ def validate_public_endpoint_settings(value: object) -> dict[str, bool]:
 
     ssh_domain = validate_ssh_domain(values.get("ssh_domain"))
     ssh_port = values.get("ssh_port")
-    if isinstance(ssh_port, bool) or ssh_port != 443:
-        raise ValueError("Gitea SSH 公共入口必须使用标准 443 端口")
+    if isinstance(ssh_port, bool) or not isinstance(ssh_port, int) or not 1 <= ssh_port <= 65_535:
+        raise ValueError("Gitea SSH 公共入口端口必须是 1..65535 的整数")
     known_hosts = str(values.get("ssh_known_hosts") or "").strip()
     if known_hosts:
-        expected_host = f"[{ssh_domain}]:443"
+        # OpenSSH 在非默认端口上用 `[host]:port` 形式记录主机键，IPv6 主机本身
+        # 带冒号也必须带方括号，所以期望条目随配置端口动态生成。
+        expected_host = f"[{ssh_domain}]:{ssh_port}"
         for line in known_hosts.splitlines():
             fields = line.strip().split()
             if (
@@ -61,7 +63,7 @@ def validate_public_endpoint_settings(value: object) -> dict[str, bool]:
                 or fields[1] != "ssh-ed25519"
                 or not re.fullmatch(r"[A-Za-z0-9+/]+=*", fields[2])
             ):
-                raise ValueError("Gitea SSH 主机公钥与 443 公共入口不一致")
+                raise ValueError("Gitea SSH 主机公钥与配置的 SSH 入口不一致")
             DeployKeyService.fingerprint(f"{fields[1]} {fields[2]}")
     return {"valid": True}
 

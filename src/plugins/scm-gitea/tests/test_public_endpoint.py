@@ -78,16 +78,11 @@ def test_gitea_endpoint_rejects_non_loopback_http_or_invalid_origin(value):
         GiteaPublicEndpoint(value, url_style="base_path")
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        "http://localhost:3000",
-        "https://git.example.com:8080",
-    ],
-)
-def test_gitea_endpoint_rejects_arbitrary_public_ports(value):
-    with pytest.raises(ValueError, match="arbitrary port"):
-        GiteaPublicEndpoint(value, url_style="base_path")
+def test_gitea_endpoint_preserves_configured_public_port():
+    """公开入口端口不做白名单：合法端口按配置原样保留。"""
+    for value in ("http://localhost:3000", "https://git.example.com:8080"):
+        endpoint = GiteaPublicEndpoint(value, url_style="base_path")
+        assert endpoint.url_for(PROJECT_ID).startswith(value + "/")
 
 
 def test_gitea_endpoint_accepts_deployment_panel_port():

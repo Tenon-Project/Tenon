@@ -444,8 +444,7 @@ def test_repository_service_accepts_loopback_http_clone_origin_and_rejects_remot
         _public_url("http://workspace-0123456789ab.localhost/")
         == "http://workspace-0123456789ab.localhost/"
     )
-    with pytest.raises(ValueError, match="arbitrary port"):
-        _public_url("http://localhost:13000/")
+    assert _public_url("http://localhost:13000/") == "http://localhost:13000/"
     with pytest.raises(ValueError, match="localhost/loopback"):
         _public_url("http://git.panel.example.com/")
     with pytest.raises(ValueError, match="localhost/loopback"):

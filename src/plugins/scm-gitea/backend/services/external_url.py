@@ -4,9 +4,6 @@ from ipaddress import ip_address
 from urllib.parse import SplitResult
 
 
-PUBLIC_ORIGIN_PORTS = frozenset({80, 443, 18443})
-
-
 def require_public_url_scheme(parsed: SplitResult, *, field: str) -> None:
     """Allow HTTPS everywhere and HTTP only for an explicitly local test origin."""
 
@@ -20,7 +17,7 @@ def require_public_url_scheme(parsed: SplitResult, *, field: str) -> None:
 
 
 def normalized_origin(parsed: SplitResult) -> str:
-    """Return a public origin without exposing an arbitrary listener port."""
+    """Return the canonical public origin for the configured listener port."""
 
     hostname = parsed.hostname
     if not hostname:
@@ -29,8 +26,6 @@ def normalized_origin(parsed: SplitResult) -> str:
         port = parsed.port
     except ValueError as exc:
         raise ValueError("public URL port is invalid") from exc
-    if port is not None and port not in PUBLIC_ORIGIN_PORTS:
-        raise ValueError("public URL must not expose an arbitrary port")
     host = f"[{hostname}]" if ":" in hostname else hostname
     suffix = f":{port}" if port is not None and (parsed.scheme, port) not in {
         ("http", 80),
@@ -54,4 +49,4 @@ def _is_loopback_host(hostname: str | None) -> bool:
         return False
 
 
-__all__ = ["PUBLIC_ORIGIN_PORTS", "normalized_origin", "require_public_url_scheme"]
+__all__ = ["normalized_origin", "require_public_url_scheme"]

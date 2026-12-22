@@ -47,6 +47,14 @@ def _validate_config(**overrides: str) -> subprocess.CompletedProcess[str]:
             "GITEA_PUBLIC_URL_STYLE": "base_path",
             "GITEA_PUBLIC_BASE_PATH": "/gitea",
         },
+        {
+            # 部署现场 443 被宿主占用时，SSH 入口按管理员选择的端口发布。
+            "PANEL_DOMAIN": "192.168.1.112",
+            "GITEA_SSH_DOMAIN": "192.168.1.112",
+            "GITEA_SSH_PORT": "2022",
+            "GITEA_PUBLIC_URL_STYLE": "base_path",
+            "GITEA_PUBLIC_BASE_PATH": "/plugins/training",
+        },
     ],
 )
 def test_entrypoint_accepts_supported_non_secret_configuration(
@@ -76,7 +84,6 @@ def test_entrypoint_accepts_supported_non_secret_configuration(
         ("GITEA_SSH_DOMAIN", "git.example.com:22"),
         ("GITEA_SSH_DOMAIN", "git.example.com\tSSH_PORT = 22"),
         ("GITEA_SSH_PORT", "0"),
-        ("GITEA_SSH_PORT", "2022"),
         ("GITEA_SSH_PORT", "02222"),
         ("GITEA_SSH_PORT", "65536"),
         ("GITEA_SSH_PORT", "999999999999999999999999999999"),

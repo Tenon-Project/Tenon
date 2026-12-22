@@ -93,21 +93,6 @@ if ! printf '%s\n' "$workspace_origin" | tr -d '[]' | grep -Eq '^[A-Za-z0-9.:/_-
     exit 64
 fi
 
-case "$workspace_origin" in
-    https://\[*\]:*)
-        [ "${workspace_origin##*]:}" = "443" ] || {
-            printf 'nginx startup: invalid WORKSPACE_GATEWAY_WORKSPACE_ORIGIN port\n' >&2
-            exit 64
-        }
-        ;;
-    https://*:* )
-        [ "${workspace_origin##*:}" = "443" ] || {
-            printf 'nginx startup: invalid WORKSPACE_GATEWAY_WORKSPACE_ORIGIN port\n' >&2
-            exit 64
-        }
-        ;;
-esac
-
 paths_overlap() {
     left=$1
     right=$2

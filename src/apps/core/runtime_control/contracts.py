@@ -181,18 +181,20 @@ def _sequence(value: object, *, path: str, maximum: int = 128) -> list:
 def _hostname(value: object, *, path: str) -> str:
     text = _text(value, path=path, maximum=253).lower()
     if "://" in text or "/" in text or text.endswith("."):
-        raise ContractValidationError(f"{path} must be a DNS hostname")
+        raise ContractValidationError(f"{path} must be a hostname or an IP address")
     try:
-        ipaddress.ip_address(text)
+        address = ipaddress.ip_address(text.strip("[]"))
     except ValueError:
         pass
     else:
-        raise ContractValidationError(f"{path} must not be a direct IP address")
+        # str() keeps the canonical form, so ``10.0.0.01`` or ``0:0:0:0:0:0:0:1``
+        # cannot smuggle a spelling variant past the allowlist comparison.
+        return str(address)
     if text in {"localhost", "localhost.localdomain"}:
         return text
     labels = text.split(".")
     if len(labels) < 2 or any(not _HOST_LABEL.fullmatch(label) for label in labels):
-        raise ContractValidationError(f"{path} must be a DNS hostname")
+        raise ContractValidationError(f"{path} must be a hostname or an IP address")
     return text
 
 
