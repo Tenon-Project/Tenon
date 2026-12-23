@@ -67,6 +67,7 @@ def start_install(request, node_uuid: str):
                 provision_ssh_key=bool(data.get("provision_ssh_key", False)),
                 python_version=str(data.get("python_version") or "3.11"),
                 target_version=str(data.get("target_version") or "").strip(),
+                sudo_password=str(data.get("sudo_password") or ""),
             ),
             request=request,
         )

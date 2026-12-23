@@ -81,11 +81,18 @@ def latest_available_agent_version() -> str:
     return str(releases[0]["version"]) if releases else ""
 
 
+def _is_unknown_version(raw: str) -> bool:
+    normalized = str(raw or "").strip().lstrip("vV").strip().lower()
+    return not normalized or normalized == "unknown"
+
+
 def is_upgrade_available(current_version: str | None, latest_version: str | None = None) -> bool:
     current = str(current_version or "").strip()
     latest = str(latest_version if latest_version is not None else latest_available_agent_version()).strip()
-    if not current or not latest:
+    if _is_unknown_version(latest):
         return False
+    if _is_unknown_version(current):
+        return True
     return _version_sort_key(latest) > _version_sort_key(current)
 
 

@@ -450,7 +450,19 @@ def request_storage_inventory(*, node: Node, actor, request, idempotency_key: st
         )
     except GatewayRpcError as exc:
         _raise_for_rpc_error(exc)
-    handle_storage_inventory_result(str(current.uuid), res)
+    if not isinstance(res, dict) or not res.get("ok"):
+        raw_code = str(res.get("error_code") or "").strip() if isinstance(res, dict) else ""
+        error_code = raw_code.upper() if raw_code else "STORAGE_INVENTORY_FAILED"
+        message = (
+            str(res.get("message") or res.get("error") or "").strip()
+            if isinstance(res, dict)
+            else ""
+        ) or "节点磁盘信息采集失败"
+        http_status = 403 if raw_code.lower() in {"permission_denied", "storage_inventory_disabled"} else 502
+        raise StorageError(error_code, message, http_status)
+    persisted = handle_storage_inventory_result(str(current.uuid), res)
+    if not persisted:
+        raise StorageError("STORAGE_INVENTORY_INVALID", "节点返回的磁盘信息格式无效", 502)
     default_audit_publisher.write(
         action_id="node_manager.storage_collected",
         actor=actor,
@@ -609,28 +621,40 @@ def _normalize_health_samples(raw: object) -> list[dict[str, object]]:
     return samples
 
 
-def handle_storage_inventory_result(node_uuid: str, data: dict) -> None:
-    """持久化节点上报的存储采集结果，并按内容去重。"""
-    if not data.get("ok"):
-        return
+def handle_storage_inventory_result(node_uuid: str, data: dict) -> bool:
+    """持久化节点上报的存储采集结果，并按内容去重。
+
+    Returns:
+        bool: 成功持久化（或同 request_id 幂等已存在）返回 True，校验失败或无效返回 False。
+    """
+    if not isinstance(data, dict) or not data.get("ok"):
+        return False
     body = data.get("data")
     if not isinstance(body, dict):
-        return
+        return False
     inner = body.get("data") if isinstance(body.get("data"), dict) else body
     try:
-        request_id = uuid.UUID(str(inner.get("request_id") or body.get("request_id") or ""))
+        request_id = uuid.UUID(
+            str(inner.get("request_id") or body.get("request_id") or data.get("request_id") or "")
+        )
     except (TypeError, ValueError, AttributeError):
-        return
+        return False
     report, reject_reason = _normalize_report(inner.get("data") if isinstance(inner.get("data"), dict) else inner)
     if report is None:
         Log.warning(f"节点 {node_uuid} 上报的存储报告校验失败，已丢弃: {reject_reason}")
-        return
+        return False
     encoded = json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     if len(encoded) > MAX_REPORT_BYTES:
         Log.warning(f"节点 {node_uuid} 上报的存储报告超过体积上限，已丢弃")
-        return
+        return False
     digest = hashlib.sha256(encoded.encode()).hexdigest()
-    platform_name = str(inner.get("platform") or body.get("platform") or "")[:16]
+    platform_name = str(inner.get("platform") or body.get("platform") or data.get("platform") or "")[:16]
+    if "elevated" in inner:
+        elevated = bool(inner.get("elevated"))
+    elif "elevated" in body:
+        elevated = bool(body.get("elevated"))
+    else:
+        elevated = bool(data.get("elevated", False))
 
     def _persist() -> None:
         with transaction.atomic():
@@ -641,7 +665,7 @@ def handle_storage_inventory_result(node_uuid: str, data: dict) -> None:
                 request_id=request_id,
                 content_sha256=digest,
                 platform=platform_name,
-                elevated=bool(inner.get("elevated")),
+                elevated=elevated,
                 devices=report["devices"],
                 raids=report["raids"],
                 network_mounts=report["network_mounts"],
@@ -684,6 +708,7 @@ def handle_storage_inventory_result(node_uuid: str, data: dict) -> None:
         lambda: _refresh_reservations_safely(node_uuid),
         robust=True,
     )
+    return True
 
 
 def _refresh_reservations_safely(node_uuid: str) -> None:

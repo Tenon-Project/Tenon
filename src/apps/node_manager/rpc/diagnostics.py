@@ -174,10 +174,28 @@ class DiagnosticsRpcClient(DomainRpcBase):
             node_uuid, f"{SVC}/CollectPackageInventory", req,
             diagnostics_pb2.CollectPackageInventoryResponse, actor_user_id=actor_user_id,
         )
+        result_dict: dict[str, Any] = {}
+        if resp.HasField("result"):
+            r = resp.result
+            result_dict = {
+                "platform": str(r.platform or ""),
+                "package_manager": str(r.package_manager or ""),
+                "agent_version": str(r.agent_version or ""),
+                "reboot_required": bool(r.reboot_required),
+                "truncated": bool(r.truncated),
+                "packages": [
+                    {
+                        "name": str(pkg.name or ""),
+                        "version": str(pkg.version or ""),
+                        "source": str(pkg.source or ""),
+                    }
+                    for pkg in r.packages
+                ],
+            }
         return {
             "request_id": resp.request_id,
             "ok": bool(resp.ok),
-            "result": msg_to_dict(resp.result) if resp.HasField("result") else {},
+            "result": result_dict,
             "error_code": resp.error_code,
             "error": resp.error,
         }

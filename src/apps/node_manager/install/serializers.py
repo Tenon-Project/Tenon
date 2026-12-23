@@ -47,6 +47,7 @@ class NodeInstallStartSerializer(StrictSerializer):
     provision_ssh_key = serializers.BooleanField(required=False, default=False)
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
     target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64, help_text="可选目标客户端版本")
+    sudo_password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, default="", max_length=512, write_only=True, help_text="可选 sudo 提权密码（非 root 用户需要密码提权时使用，仅短时效加密暂存）")
 
     def validate_action(self, value):
         text = str(value or "install").strip()

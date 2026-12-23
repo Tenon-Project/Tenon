@@ -13,6 +13,7 @@ from django.db import transaction
 
 from src.apps.node_manager.models import MaintenancePreviewItem, Node, NodeMaintenancePreview, Node_BaseInfo
 from src.apps.node_manager.rpc import default_docker_rpc, default_system_operation_rpc, json_fallback_to_obj
+from src.gen.tenon_proto.tenon.common.v1 import common_pb2
 from src.apps.node_manager.services.maintenance_protection import is_protected, plugin_protected_resources
 
 
@@ -47,12 +48,60 @@ def _resource_id(row: dict[str, object], index: int) -> str:
     return f"unidentified-{index}"
 
 
+def _explicit_nonnegative_int(row: dict[str, object], key: str) -> int | None:
+    if key not in row:
+        return None
+    value = row.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _docker_row_bytes(row_type: str, row: dict[str, object], *, running_container: bool, referenced_image: bool) -> tuple[int, int]:
+    """从 Docker Engine `/system/df` 条目计算 (size_bytes, reclaimable_bytes)。
+
+    真实 Docker Engine `/system/df` 的 `Images` / `Containers` / `Volumes` / `BuildCache`
+    并不返回 `Reclaimable` 字段，仅返回 `Size` / `SharedSize` / `SizeRw` / `UsageData` / `InUse`。
+    若输入已显式提供 `Reclaimable`（如测试桩或新版聚合输出）则优先采用。
+    """
+    explicit_reclaimable = _explicit_nonnegative_int(row, "Reclaimable")
+    if row_type == "image":
+        size_bytes = _nonnegative_int(row, "Size")
+        if explicit_reclaimable is not None:
+            return size_bytes, explicit_reclaimable
+        if referenced_image:
+            return size_bytes, 0
+        shared = _nonnegative_int(row, "SharedSize")
+        reclaimable = max(0, size_bytes - shared) if 0 < shared < size_bytes else size_bytes
+        return size_bytes, reclaimable
+    if row_type == "container":
+        size_bytes = _nonnegative_int(row, "Size") or _nonnegative_int(row, "SizeRw")
+        if explicit_reclaimable is not None:
+            return size_bytes, explicit_reclaimable
+        return size_bytes, 0 if running_container else size_bytes
+    if row_type == "volume":
+        usage = row.get("UsageData") if isinstance(row.get("UsageData"), dict) else {}
+        size_bytes = _nonnegative_int(row, "Size") or _nonnegative_int(usage, "Size")
+        if explicit_reclaimable is not None:
+            return size_bytes, explicit_reclaimable
+        ref_count = _nonnegative_int(usage, "RefCount")
+        return size_bytes, size_bytes if ref_count == 0 else 0
+    if row_type == "build_cache":
+        size_bytes = _nonnegative_int(row, "Size")
+        if explicit_reclaimable is not None:
+            return size_bytes, explicit_reclaimable
+        return size_bytes, 0 if bool(row.get("InUse")) else size_bytes
+    size_bytes = _nonnegative_int(row, "Size")
+    return size_bytes, explicit_reclaimable if explicit_reclaimable is not None else 0
+
+
 def normalize_docker_df(data: object, *, node_uuid: str | None = None) -> dict[str, object]:
     payload = data if isinstance(data, dict) else {}
     mapping = (("images", "Images"), ("containers", "Containers"), ("volumes", "Volumes"), ("build_cache", "BuildCache"))
+    category_key_by_type = {name.rstrip("s"): name for name, _source in mapping}
     categories = {
-        name: {"size_bytes": _total(payload.get(source), "Size"), "reclaimable_bytes": _total(payload.get(source), "Reclaimable")}
-        for name, source in mapping
+        name: {"size_bytes": 0, "reclaimable_bytes": 0}
+        for name, _source in mapping
     }
     candidates: list[tuple[str, dict[str, object], str, dict[str, str]]] = []
     for resource_type, source in mapping:
@@ -97,14 +146,85 @@ def normalize_docker_df(data: object, *, node_uuid: str | None = None) -> dict[s
             protection_reason = hook_decision.reason
         else:
             protection_reason = decision.reason if decision and decision.protected else ""
+        size_bytes, reclaimable_bytes = _docker_row_bytes(
+            row_type,
+            row,
+            running_container=running_container,
+            referenced_image=referenced_image,
+        )
+        cat_name = category_key_by_type.get(row_type)
+        if cat_name is not None:
+            categories[cat_name]["size_bytes"] += size_bytes
+            categories[cat_name]["reclaimable_bytes"] += reclaimable_bytes
         items.append({
             "resource_type": row_type, "resource_id": resource_id,
-            "size_bytes": _nonnegative_int(row, "Size"), "reclaimable_bytes": _nonnegative_int(row, "Reclaimable"),
+            "size_bytes": size_bytes, "reclaimable_bytes": reclaimable_bytes,
             "labels": labels, "resource_snapshot": row, "protected": protected,
             "protection_reason": protection_reason,
             "selectable": not protected,
         })
     return {"categories": categories, "estimated_reclaimable_bytes": sum(item["reclaimable_bytes"] for item in categories.values()), "items": items}
+
+
+def _pkg_cache_preview_result_to_dict(msg: Any) -> dict[str, Any]:
+    if msg is None:
+        return {}
+    if isinstance(msg, dict):
+        return msg
+    if isinstance(msg, common_pb2.JsonFallback):
+        return json_fallback_to_obj(msg, default={})
+    return {
+        "platform": str(msg.platform or ""),
+        "estimated_reclaimable_bytes": int(msg.estimated_reclaimable_bytes or 0),
+        "sources": [
+            {
+                "source_id": str(s.source_id or ""),
+                "package_manager": str(s.package_manager or ""),
+                "category": str(s.category or ""),
+                "size_bytes": int(s.size_bytes or 0),
+                "truncated": bool(s.truncated),
+            }
+            for s in msg.sources
+        ],
+    }
+
+
+def _pkg_cache_exec_result_to_dict(msg: Any) -> dict[str, Any]:
+    if msg is None:
+        return {}
+    if isinstance(msg, dict):
+        return msg
+    if isinstance(msg, common_pb2.JsonFallback):
+        return json_fallback_to_obj(msg, default={})
+    return {
+        "actual_freed_bytes": int(msg.actual_freed_bytes or 0),
+        "before_reclaimable_bytes": int(msg.before_reclaimable_bytes or 0),
+        "after_reclaimable_bytes": int(msg.after_reclaimable_bytes or 0),
+        "package_manager": str(msg.package_manager or ""),
+    }
+
+
+def _docker_exec_result_to_dict(msg: Any) -> dict[str, Any]:
+    if msg is None:
+        return {}
+    if isinstance(msg, dict):
+        return msg
+    if isinstance(msg, common_pb2.JsonFallback):
+        return json_fallback_to_obj(msg, default={})
+    return {
+        "items": [
+            {
+                "resource_type": str(item.resource_type or ""),
+                "resource_id": str(item.resource_id or ""),
+                "status": str(item.status or ""),
+                "reason": str(item.reason or ""),
+            }
+            for item in msg.items
+        ],
+        "actual_freed_bytes": int(msg.actual_freed_bytes or 0),
+        "before_disk": {str(k): int(v) for k, v in msg.before_disk.items()},
+        "after_disk": {str(k): int(v) for k, v in msg.after_disk.items()},
+    }
 
 
 def snapshot_sha256(snapshot: dict[str, object]) -> str:
@@ -383,7 +503,7 @@ class MaintenancePreviewService:
                     "preview_id": resp.preview_id,
                     "snapshot_sha256": resp.snapshot_sha256,
                     "ok": bool(resp.ok),
-                    "result": json_fallback_to_obj(resp.result, default={}),
+                    "result": _pkg_cache_exec_result_to_dict(resp.result),
                     "error_code": resp.error_code,
                     "error": resp.error,
                 },
@@ -435,7 +555,7 @@ class MaintenancePreviewService:
                 "preview_id": resp_exec.preview_id,
                 "snapshot_sha256": resp_exec.snapshot_sha256,
                 "ok": bool(resp_exec.ok),
-                "result": json_fallback_to_obj(resp_exec.result, default={}),
+                "result": _docker_exec_result_to_dict(resp_exec.result),
                 "error_code": resp_exec.error_code,
                 "error": resp_exec.error,
             },
@@ -507,7 +627,7 @@ class MaintenancePreviewService:
                     {
                         "request_id": resp.request_id,
                         "ok": bool(resp.ok),
-                        "result": json_fallback_to_obj(resp.result, default={}),
+                        "result": _pkg_cache_preview_result_to_dict(resp.result),
                         "error_code": resp.error_code,
                         "error": resp.error,
                     },

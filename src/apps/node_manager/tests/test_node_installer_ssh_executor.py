@@ -256,9 +256,37 @@ async def test_run_routes_elevated_sudo_password_commands_through_stdin() -> Non
     result = await session.run("apt_install", "apt-get update")
 
     assert result.success is True
-    assert conn.commands == ["sudo -S -p '' apt-get update"]
+    assert conn.commands == ["sudo -S -p '' sh -c 'exec </dev/null; apt-get update'"]
     assert conn.processes[0].stdin.written == ["pw123\n"]
     assert "pw123" not in conn.commands[0]
+
+
+@pytest.mark.asyncio
+async def test_run_wraps_compound_shell_commands_for_sudo_execution() -> None:
+    """if/then/fi、&& 与管道等复合命令经 sh -c 包裹后，不会触发 bash `then` 语法错误。"""
+    import subprocess
+
+    conn = _FakeAsyncsshConn(lambda command: ("stopped\n", 0))
+    session = SshSession(conn)
+    session.elevated = True
+    session.sudo_password = "pw123"
+    stop_cmd = (
+        "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then "
+        "systemctl stop node-client 2>/dev/null || true; "
+        "elif command -v rc-service >/dev/null 2>&1; then "
+        "rc-service node-client stop 2>/dev/null || true; "
+        "fi"
+    )
+
+    result = await session.run("stop_existing_service", stop_cmd)
+
+    assert result.success is True
+    wrapped = conn.commands[0]
+    assert wrapped.startswith("sudo -S -p '' sh -c ")
+    assert "pw123" not in wrapped
+    # 用本机 bash -n 真实解析去掉 sudo 前缀后的命令语法，验证不会再报 syntax error near unexpected token `then'
+    check = subprocess.run(["bash", "-n", "-c", wrapped], capture_output=True, text=True, check=False)
+    assert check.returncode == 0, check.stderr
 
 
 @pytest.mark.asyncio

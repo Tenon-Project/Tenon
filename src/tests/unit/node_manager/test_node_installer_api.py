@@ -619,7 +619,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.run.call_args.args[0], "id -u")
         session.elevated = True
         await session.run("probe", "id -u")
-        self.assertEqual(conn.run.call_args.args[0], SUDO_ELEVATE_PREFIX + "id -u")
+        self.assertEqual(conn.run.call_args.args[0], SUDO_ELEVATE_PREFIX + "sh -c 'id -u'")
 
     async def test_linux_root_user_needs_no_elevation(self):
         from src.apps.node_manager.services.node_installer.ssh_executor import ensure_root_elevation
@@ -740,7 +740,7 @@ class RootElevationTests(unittest.IsolatedAsyncioTestCase):
         await session.run("probe", "whoami")
         session.run_stdin.assert_called_once()
         args, _ = session.run_stdin.call_args
-        self.assertEqual(args[1], SUDO_PASSWORD_PREFIX + "whoami")
+        self.assertEqual(args[1], SUDO_PASSWORD_PREFIX + "sh -c 'exec </dev/null; whoami'")
         self.assertEqual(args[2], "secret-pw")
         self.assertNotIn("secret-pw", args[1], "密码不得出现在命令行中")
         conn.run.assert_not_called()

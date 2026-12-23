@@ -2363,6 +2363,39 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(snapshot["estimated_reclaimable_bytes"], 10)
         self.assertEqual(snapshot["categories"]["images"]["reclaimable_bytes"], 4)
 
+    def test_docker_preview_derives_reclaimable_bytes_from_native_engine_df_payload(self):
+        from src.apps.node_manager.services.maintenance_preview import normalize_docker_df
+
+        snapshot = normalize_docker_df({
+            "Images": [
+                {"Id": "sha256:unused", "Size": 500, "SharedSize": 100, "Containers": 0},
+                {"Id": "sha256:inuse", "Size": 900, "SharedSize": 0, "Containers": 1},
+            ],
+            "Containers": [
+                {"Id": "c-stopped", "SizeRw": 250, "State": "exited"},
+                {"Id": "c-running", "SizeRw": 300, "State": "running"},
+            ],
+            "Volumes": [
+                {"Name": "v-unused", "UsageData": {"Size": 120, "RefCount": 0}},
+                {"Name": "v-inuse", "UsageData": {"Size": 80, "RefCount": 2}},
+            ],
+            "BuildCache": [
+                {"ID": "bc-unused", "Size": 400, "InUse": False},
+                {"ID": "bc-inuse", "Size": 200, "InUse": True},
+            ],
+        })
+
+        items = {(item["resource_type"], item["resource_id"]): item for item in snapshot["items"]}
+        self.assertEqual(items[("image", "sha256:unused")]["reclaimable_bytes"], 400)
+        self.assertEqual(items[("image", "sha256:inuse")]["reclaimable_bytes"], 0)
+        self.assertEqual(items[("container", "c-stopped")]["reclaimable_bytes"], 250)
+        self.assertEqual(items[("container", "c-running")]["reclaimable_bytes"], 0)
+        self.assertEqual(items[("volume", "v-unused")]["reclaimable_bytes"], 120)
+        self.assertEqual(items[("volume", "v-inuse")]["reclaimable_bytes"], 0)
+        self.assertEqual(items[("build_cache", "bc-unused")]["reclaimable_bytes"], 400)
+        self.assertEqual(items[("build_cache", "bc-inuse")]["reclaimable_bytes"], 0)
+        self.assertEqual(snapshot["estimated_reclaimable_bytes"], 400 + 250 + 120 + 400)
+
     def test_docker_preview_result_is_persisted_only_for_matching_pending_request(self):
         from django.utils import timezone
         from src.apps.node_manager.models import NodeMaintenancePreview

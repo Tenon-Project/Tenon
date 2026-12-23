@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import re
+import shlex
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -193,8 +194,16 @@ class SshSession:
     def _needs_sudo_stdin(self) -> bool:
         return bool(self.elevated and self.sudo_password)
 
+    def _wrap_command(self, command: str) -> str:
+        if not self.elevated:
+            return command
+        # 使用 sh -c 包裹提权命令，保证 if/then/fi、&&、管道、重定向与变量赋值都在同一 root shell 中执行；
+        # 密码模式在子 shell 开头执行 exec </dev/null，防止 sudo 命中缓存票据未消费 stdin 时密码泄露给子进程。
+        body = f"exec </dev/null; {command}" if self.sudo_password else command
+        return f"{self._sudo_prefix()}sh -c {shlex.quote(body)}"
+
     async def run(self, step: str, command: str, *, timeout: int | None = None, check: bool = False) -> InstallStepResult:
-        actual_command = self._sudo_prefix() + command
+        actual_command = self._wrap_command(command)
         stdin_text = self.sudo_password if self._needs_sudo_stdin() else None
         start = time.monotonic()
         if step == "run_install_script" and self.on_output and not isinstance(self.conn, _ParamikoConn):

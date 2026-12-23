@@ -708,11 +708,14 @@ class NodeInstallerService:
                 target_version=str(command.target_version or "").strip(),
             )
             ephemeral_ssh = None if command.use_saved_credential else command.ssh
+            initial_sudo_password = str(command.sudo_password or "")
 
             def _enqueue():
                 try:
                     if ephemeral_ssh is not None:
                         store_ephemeral_ssh_credential(task.task_id, ephemeral_ssh)
+                    if initial_sudo_password.strip():
+                        store_sudo_password(task.task_id, initial_sudo_password)
                     worker_task_id = TaskQueue.enqueue(
                         queue="node-install",
                         task_type="node.install",
@@ -1062,8 +1065,8 @@ class NodeInstallerService:
                             session = None
                             return {"success": False, "waiting_sudo_password": True, "task_id": task.task_id}
                     else:
-                        # 首次运行：自动尝试用 SSH 登录密码作为 sudo 密码（仅密码登录）
-                        sudo_password = credential.password or None
+                        # 首次运行：优先使用用户预填的 sudo 密码，否则自动尝试用 SSH 登录密码（仅密码登录）
+                        sudo_password = (await _call_db(consume_sudo_password, task.task_id)) or credential.password or None
                     try:
                         await ensure_root_elevation(session, platform, credential.username, sudo_password=sudo_password)
                     except SudoPasswordRequiredError as exc:

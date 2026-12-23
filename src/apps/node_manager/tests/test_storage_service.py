@@ -1277,3 +1277,76 @@ class ReservationReleaseAndSlotTests(_StorageTestBase):
         rows = list(NodeStorageReservation.objects.filter(node=self.node))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].state, NodeStorageReservation.State.ACTIVE)
+
+
+class RequestStorageInventoryRpcTests(_StorageTestBase):
+    """验证同步采集接口不吞 ok=False 错误，且同步持久化最新快照。"""
+
+    def test_rpc_ok_false_raises_storage_error_and_api_fails(self) -> None:
+        from unittest.mock import patch
+
+        self.auth_client(self.admin_token)
+        with patch.object(
+            svc.default_storage_rpc,
+            "collect_inventory",
+            return_value={
+                "request_id": str(uuid.uuid4()),
+                "ok": False,
+                "error_code": "invalid_parameter",
+                "message": "operation 必须是非空字符串",
+            },
+        ):
+            response = self.client.post(
+                f"/api/nodes/{self.node.uuid}/storage/inventory/collect",
+                {"idempotency_key": "collect-fail-1"},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(NodeStorageInventory.objects.filter(node=self.node).exists())
+
+    def test_rpc_flat_response_persists_synchronously_for_immediate_read(self) -> None:
+        from unittest.mock import patch
+
+        def _fake_collect(node_uuid: str, *, request_id: str, actor_user_id=None):
+            return {
+                "request_id": request_id,
+                "ok": True,
+                "operation": "inventory",
+                "platform": "linux",
+                "tier": "a_read",
+                "data": {
+                    "elevated": True,
+                    "devices": [
+                        {
+                            "fingerprint": "b" * 32,
+                            "device_path": "/dev/nvme0n1",
+                            "model": "NVME TEST",
+                            "serial": "NVME1",
+                            "size_bytes": 1000 * 1024**3,
+                            "partitions": [],
+                        }
+                    ],
+                    "mounts": [],
+                    "network_mounts": [],
+                    "raids": [],
+                    "warnings": [],
+                    "health_samples": [],
+                },
+            }
+
+        self.auth_client(self.admin_token)
+        with patch.object(svc.default_storage_rpc, "collect_inventory", side_effect=_fake_collect):
+            collect_resp = self.client.post(
+                f"/api/nodes/{self.node.uuid}/storage/inventory/collect",
+                {"idempotency_key": "collect-ok-1"},
+                format="json",
+            )
+        self.assertEqual(collect_resp.status_code, 202)
+        get_resp = self.client.get(f"/api/nodes/{self.node.uuid}/storage/inventory")
+        self.assertEqual(get_resp.status_code, 200)
+        inv = get_resp.json()["data"]["inventory"]
+        self.assertIsNotNone(inv)
+        self.assertEqual(inv["platform"], "linux")
+        self.assertTrue(inv["elevated"])
+        self.assertEqual(len(inv["devices"]), 1)
+        self.assertEqual(inv["devices"][0]["device_path"], "/dev/nvme0n1")
