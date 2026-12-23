@@ -52,6 +52,27 @@ _MACOS_ARCH_TAGS = {
     "arm64": "macosx_11_0_arm64",
     "aarch64": "macosx_11_0_arm64",
 }
+# torch 2.7+ 等现代轮子只打 manylinux_2_28 标签（glibc>=2.28），仅传
+# manylinux2014（glibc>=2.14）会被 pip 按「目标 glibc 更低」过滤掉全部
+# 新轮子，报 from versions: none。pytorch cu128 通道的 nvidia-* 子包还
+# 大量使用 manylinux_2_27（cudnn/nvshmem/cublas）、manylinux_2_18（nccl
+# 2.28+）等中间标签，只传 2_28 时这些子包同样被过滤（声明 glibc 比轮子
+# 要求高不算兼容）。pip 的 --platform 是 append 语义：倒序传「2_28、
+# 2_27、2_18、2_17、2014」连续区间，任意 glibc>=2.14 的轮子都能命中
+# 其一。现代发行版（Ubuntu 20.04+/Debian 12+）glibc 均 >= 2.28，满足
+# 2_28 下限。
+_MANYLINUX_TAG_LADDER = {
+    "manylinux2014_x86_64": (
+        "manylinux_2_28_x86_64", "manylinux_2_27_x86_64",
+        "manylinux_2_18_x86_64", "manylinux_2_17_x86_64",
+        "manylinux2014_x86_64",
+    ),
+    "manylinux2014_aarch64": (
+        "manylinux_2_28_aarch64", "manylinux_2_27_aarch64",
+        "manylinux_2_18_aarch64", "manylinux_2_17_aarch64",
+        "manylinux2014_aarch64",
+    ),
+}
 
 
 def _target_marker_overrides(
@@ -276,10 +297,12 @@ class PackagesBuildWheelhouseHandler:
             platform_tag = _pip_platform_tag(target_platform, arch)
             # 指定目标平台后 pip 只接受该平台的二进制轮子；纯 Python 轮子
             # （py3-none-any）本来就跨平台，不受影响。
-            pip_args += [
-                "--platform", platform_tag,
-                "--only-binary=:all:",
-            ]
+            pip_args += ["--platform", platform_tag]
+            for tag in _MANYLINUX_TAG_LADDER.get(platform_tag, ()):
+                # 连续标签区间并集：兼容 manylinux_2_28（torch 2.7+）、
+                # manylinux_2_27（nvidia-* 子包）到 manylinux2014 的全部轮子。
+                pip_args += ["--platform", tag]
+            pip_args += ["--only-binary=:all:"]
             # 目标平台 environment marker 必须与 --platform 一致，否则
             # platform_machine 等条件依赖（如 torch 的 nvidia-* 子包）会被
             # 按宿主架构错误跳过，在节点安装阶段才失败。

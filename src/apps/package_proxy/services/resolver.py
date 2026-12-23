@@ -26,10 +26,8 @@ from src.apps.package_proxy.services.requirements import (
     ParsedRequirements,
     parse_requirements_text,
 )
-from src.apps.plugin.core.packages_capability import (
-    _pip_platform_tag,
-    _target_marker_overrides,
-)
+from src.apps.package_proxy.services.target_platform import preheat_platform_tags
+from src.apps.plugin.core.packages_capability import _target_marker_overrides
 
 DOWNLOAD_TIMEOUT_SECONDS = 3600
 """pip download 解析超时（与现有 wheelhouse 构建预算一致）。"""
@@ -114,9 +112,9 @@ def resolve_target_files(
     python_version = str(target.get("python_version") or "3.11")
 
     try:
-        platform_tag = _pip_platform_tag(platform, architecture)
+        platform_tags = preheat_platform_tags(platform, architecture, target.get("glibc_version"))
     except ValueError as exc:
-        raise PreheatError("目标架构不支持，无法安全预热", str(exc)) from exc
+        raise PreheatError("目标平台配置不受支持，无法预热", str(exc)) from exc
 
     mirror = select_mirror(group)
     if mirror is None:
@@ -146,11 +144,11 @@ def resolve_target_files(
         "--quiet",
         "--index-url",
         mirror.index_url,
-        "--platform",
-        platform_tag,
         "--python-version",
         python_version,
     ]
+    for tag in platform_tags:
+        cmd.extend(("--platform", tag))
     try:
         from .preheat_index import local_index
         from .pip_execution import build_pip_environment

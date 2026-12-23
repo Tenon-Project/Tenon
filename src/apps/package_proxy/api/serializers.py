@@ -9,6 +9,8 @@ from __future__ import annotations
 import dataclasses
 from urllib.parse import urlsplit
 
+from src.apps.package_proxy.services.target_platform import preheat_platform_tags
+
 
 class ValidationError(ValueError):
     """入参校验失败：字段缺失、未知字段或取值非法。"""
@@ -227,8 +229,20 @@ def parse_preheat_input(payload: dict) -> dict:
         target = payload["target"]
         if not isinstance(target, dict):
             raise ValidationError("字段 target 必须是对象")
-        reject_unknown(target, {"platform", "architecture", "python_version", "implementation", "abi", "accelerator"})
-        result["target"] = {k: require_str(target, k, max_length=64) for k in target}
+        reject_unknown(target, {
+            "platform", "architecture", "python_version", "implementation", "abi", "accelerator", "glibc_version",
+        })
+        clean_target = {k: require_str(target, k, max_length=64) for k in target}
+        if "glibc_version" in clean_target:
+            try:
+                preheat_platform_tags(
+                    clean_target.get("platform", "linux").lower(),
+                    clean_target.get("architecture", "").lower(),
+                    clean_target["glibc_version"],
+                )
+            except ValueError as exc:
+                raise ValidationError("目标 glibc 配置无效", str(exc)) from exc
+        result["target"] = clean_target
     return result
 
 

@@ -39,17 +39,28 @@ def refresh(snapshot_id, revision):
         return {"stale": True}
     name = key(snapshot, revision)
     try:
-        mirror = health.select_mirror(snapshot.group)
-        result = {"offline": True}
-        if mirror is not None:
+        # 混合源组（如 CUDA 专用组同时登记 pytorch 与 pypi 镜像）里，单个
+        # 镜像各自只收录一部分包（pypi 无 +cu128 变体、pytorch 通道无纯
+        # PyPI 依赖）。只从单镜像刷新会把快照文件集错误收窄：pypi 覆盖
+        # torch 页时 +cu128 文件从返回列表消失，wheelhouse 构建随即报
+        # versions: none。这里聚合组内全部可用镜像的项目页，取文件并集
+        # 存入快照（_store 本就是增量合并语义，不做删除）。
+        merged: list = []
+        primary = None
+        for mirror in health.ranked_mirrors(snapshot.group):
             try:
-                source, response = health.fetch_with_source(mirror, snapshot.canonical_name)
+                response = upstream.fetch_project_page(mirror, snapshot.canonical_name)
             except upstream.PackageNotFound:
-                result = {"missing": True}
+                continue
             except (upstream.UpstreamError, simple_index.SimpleIndexError):
-                result = {"offline": True}
-            else:
-                result = {"files": _store(snapshot, response.page.files, revision, source)}
+                continue
+            if primary is None:
+                primary = mirror
+            merged.extend(response.page.files)
+        if primary is None:
+            result = {"missing": True}
+        else:
+            result = {"files": _store(snapshot, merged, revision, primary)}
         cache.set(name, result, timeout=60 if "files" in result else 10)
         return {"count": len(result.get("files", []))}
     finally:
