@@ -10,6 +10,7 @@ from django.utils import timezone
 from src.apps.node_manager.services.performance_query import parse_performance_record_query
 from src.apps.node_manager.models import Node, Node_BaseInfo
 from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid, is_node_available_for_user, node_uuid_exists
+from src.apps.tdengine.client import tdengine_client
 from src.apps.tdengine.query import TDengineQuery
 from src.apps.user_manager.util.userUtils import get_user_by_id
 from src.util.logger import Log
@@ -67,15 +68,22 @@ def get_performance_records(request: HttpRequest, *, node_uuid: str) -> HttpResp
         end_time = now.isoformat()
 
     base_info = Node_BaseInfo.objects.filter(node=node).first()
+
+    async def _fetch_records() -> list[dict]:
+        try:
+            return await TDengineQuery.query_performance_record(
+                node_uuid=str(node.uuid),
+                start_time=start_time,
+                end_time=end_time,
+                device=query.device,
+                processor_count=base_info.processor_count if base_info and base_info.processor_count else 0,
+                memory_total=base_info.memory_total if base_info and base_info.memory_total else 0,
+            )
+        finally:
+            await tdengine_client.close_for_current_loop()
+
     try:
-        records = async_to_sync(TDengineQuery.query_performance_record)(
-            node_uuid=str(node.uuid),
-            start_time=start_time,
-            end_time=end_time,
-            device=query.device,
-            processor_count=base_info.processor_count if base_info and base_info.processor_count else 0,
-            memory_total=base_info.memory_total if base_info and base_info.memory_total else 0,
-        )
+        records = async_to_sync(_fetch_records)()
     except Exception as exc:
         Log.error(f"查询节点性能记录失败 node={node.uuid}: {exc}")
         records = []

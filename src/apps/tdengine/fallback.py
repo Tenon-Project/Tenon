@@ -320,7 +320,43 @@ def _optional_float(value) -> float | None:
     return float(value) if isinstance(value, (int, float)) and value is not None else None
 
 
-def query_node_usage(node_uuid: str, start_time: str, end_time: str) -> list[dict]:
+def has_fallback_rows(
+    model: type[django_models.Model],
+    *,
+    node_uuid: str | None = None,
+    node_uuids: list[str] | None = None,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+) -> bool:
+    """轻量检查降级表在指定范围内是否存在行（单次索引 EXISTS）。"""
+    qs = model.objects.all()
+    if node_uuid is not None:
+        qs = qs.filter(node_uuid=str(node_uuid))
+    elif node_uuids is not None:
+        if not node_uuids:
+            return False
+        if len(node_uuids) == 1:
+            qs = qs.filter(node_uuid=str(node_uuids[0]))
+        else:
+            qs = qs.filter(node_uuid__in=[str(u) for u in node_uuids])
+    if start_ms is not None:
+        qs = qs.filter(ts__gte=int(start_ms))
+    if end_ms is not None:
+        qs = qs.filter(ts__lte=int(end_ms))
+    return qs.exists()
+
+
+def _bucket_ts(ts: int, bucket_ms: int) -> int:
+    return (int(ts) // bucket_ms) * bucket_ms
+
+
+def query_node_usage(
+    node_uuid: str,
+    start_time: str,
+    end_time: str,
+    *,
+    bucket_ms: int | None = None,
+) -> list[dict]:
     """查询节点使用率，行形状与 TDengine 一致（附 timestamp ISO 字符串）。"""
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
@@ -335,6 +371,50 @@ def query_node_usage(node_uuid: str, start_time: str, end_time: str) -> list[dic
             "loadavg_1m", "loadavg_5m", "loadavg_15m",
         )
     )
+    if bucket_ms and bucket_ms > 0:
+        buckets: dict[int, list[float]] = {}
+        for row in rows.iterator(chunk_size=2000):
+            bts = _bucket_ts(row["ts"], bucket_ms)
+            acc = buckets.get(bts)
+            if acc is None:
+                buckets[bts] = [
+                    1.0,
+                    float(row["cpu_usage"] or 0),
+                    float(row["memory_used"] or 0),
+                    float(row["swap_used"] or 0),
+                    float(row["disk_io_read"] or 0),
+                    float(row["disk_io_write"] or 0),
+                    float(row["loadavg_1m"] or 0.0),
+                    float(row["loadavg_5m"] or 0.0),
+                    float(row["loadavg_15m"] or 0.0),
+                ]
+            else:
+                acc[0] += 1.0
+                acc[1] += float(row["cpu_usage"] or 0)
+                acc[2] += float(row["memory_used"] or 0)
+                acc[3] += float(row["swap_used"] or 0)
+                acc[4] += float(row["disk_io_read"] or 0)
+                acc[5] += float(row["disk_io_write"] or 0)
+                acc[6] += float(row["loadavg_1m"] or 0.0)
+                acc[7] += float(row["loadavg_5m"] or 0.0)
+                acc[8] += float(row["loadavg_15m"] or 0.0)
+        result = []
+        for bts in sorted(buckets):
+            acc = buckets[bts]
+            cnt = acc[0]
+            result.append({
+                "ts": bts,
+                "timestamp": _ms_to_iso(bts),
+                "cpu_usage": int(round(acc[1] / cnt)),
+                "memory_used": int(round(acc[2] / cnt)),
+                "swap_used": int(round(acc[3] / cnt)),
+                "disk_io_read": int(round(acc[4] / cnt)),
+                "disk_io_write": int(round(acc[5] / cnt)),
+                "loadavg_1m": acc[6] / cnt,
+                "loadavg_5m": acc[7] / cnt,
+                "loadavg_15m": acc[8] / cnt,
+            })
+        return result
     result = []
     for row in rows:
         row["timestamp"] = _ms_to_iso(row.get("ts", 0))
@@ -342,37 +422,91 @@ def query_node_usage(node_uuid: str, start_time: str, end_time: str) -> list[dic
     return result
 
 
-def query_cpu_core_usage(node_uuid: str, start_time: str, end_time: str) -> list[dict]:
+def query_cpu_core_usage(
+    node_uuid: str,
+    start_time: str,
+    end_time: str,
+    *,
+    bucket_ms: int | None = None,
+) -> list[dict]:
     """查询每核 CPU 使用率。"""
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
-    return list(
+    rows = (
         TelemetryCpuCoreUsage.objects.filter(
             node_uuid=node_uuid, ts__gte=start_ms, ts__lte=end_ms,
         )
         .order_by("ts", "core_index")
         .values("ts", "core_index", "usage")
     )
+    if bucket_ms and bucket_ms > 0:
+        buckets: dict[tuple[int, int], list[float]] = {}
+        for row in rows.iterator(chunk_size=2000):
+            key = (_bucket_ts(row["ts"], bucket_ms), int(row["core_index"]))
+            acc = buckets.get(key)
+            if acc is None:
+                buckets[key] = [1.0, float(row["usage"] or 0.0)]
+            else:
+                acc[0] += 1.0
+                acc[1] += float(row["usage"] or 0.0)
+        return [
+            {"ts": bts, "core_index": core_index, "usage": acc[1] / acc[0]}
+            for (bts, core_index), acc in sorted(buckets.items())
+        ]
+    return list(rows)
 
 
-def query_network_usage(node_uuid: str, start_time: str, end_time: str) -> list[dict]:
+def query_network_usage(
+    node_uuid: str,
+    start_time: str,
+    end_time: str,
+    *,
+    bucket_ms: int | None = None,
+) -> list[dict]:
     """查询每网卡收发字节。"""
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
-    return list(
+    rows = (
         TelemetryNetworkUsage.objects.filter(
             node_uuid=node_uuid, ts__gte=start_ms, ts__lte=end_ms,
         )
         .order_by("ts", "port_name")
         .values("ts", "port_name", "bytes_sent", "bytes_recv")
     )
+    if bucket_ms and bucket_ms > 0:
+        buckets: dict[tuple[int, str], list[float]] = {}
+        for row in rows.iterator(chunk_size=2000):
+            key = (_bucket_ts(row["ts"], bucket_ms), str(row["port_name"]))
+            acc = buckets.get(key)
+            if acc is None:
+                buckets[key] = [1.0, float(row["bytes_sent"] or 0), float(row["bytes_recv"] or 0)]
+            else:
+                acc[0] += 1.0
+                acc[1] += float(row["bytes_sent"] or 0)
+                acc[2] += float(row["bytes_recv"] or 0)
+        return [
+            {
+                "ts": bts,
+                "port_name": port_name,
+                "bytes_sent": int(round(acc[1] / acc[0])),
+                "bytes_recv": int(round(acc[2] / acc[0])),
+            }
+            for (bts, port_name), acc in sorted(buckets.items())
+        ]
+    return list(rows)
 
 
-def query_accelerator_usage(node_uuid: str, start_time: str, end_time: str) -> list[dict]:
+def query_accelerator_usage(
+    node_uuid: str,
+    start_time: str,
+    end_time: str,
+    *,
+    bucket_ms: int | None = None,
+) -> list[dict]:
     """查询加速器时序。"""
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
-    return list(
+    rows = (
         TelemetryAcceleratorUsage.objects.filter(
             node_uuid=node_uuid, ts__gte=start_ms, ts__lte=end_ms,
         )
@@ -383,6 +517,52 @@ def query_accelerator_usage(node_uuid: str, start_time: str, end_time: str) -> l
             "temperature", "power", "device_index",
         )
     )
+    if bucket_ms and bucket_ms > 0:
+        buckets: dict[tuple[int, str], dict] = {}
+        for row in rows.iterator(chunk_size=2000):
+            key = (_bucket_ts(row["ts"], bucket_ms), str(row["accelerator_id"]))
+            entry = buckets.get(key)
+            if entry is None:
+                entry = {
+                    "accelerator_type": row["accelerator_type"],
+                    "vendor": row["vendor"],
+                    "name": row["name"],
+                    "memory_total": row["memory_total"],
+                    "device_index": row["device_index"],
+                    "sums": {"usage": 0.0, "memory_used": 0.0, "memory_usage": 0.0, "temperature": 0.0, "power": 0.0},
+                    "counts": {"usage": 0, "memory_used": 0, "memory_usage": 0, "temperature": 0, "power": 0},
+                }
+                buckets[key] = entry
+            else:
+                if row["memory_total"] is not None:
+                    entry["memory_total"] = row["memory_total"]
+                if row["device_index"] is not None:
+                    entry["device_index"] = row["device_index"]
+            for field in ("usage", "memory_used", "memory_usage", "temperature", "power"):
+                val = row[field]
+                if val is not None:
+                    entry["sums"][field] += float(val)
+                    entry["counts"][field] += 1
+        result = []
+        for (bts, acc_id), entry in sorted(buckets.items()):
+            sums = entry["sums"]
+            counts = entry["counts"]
+            result.append({
+                "ts": bts,
+                "accelerator_id": acc_id,
+                "accelerator_type": entry["accelerator_type"],
+                "vendor": entry["vendor"],
+                "name": entry["name"],
+                "device_index": entry["device_index"],
+                "memory_total": entry["memory_total"],
+                "usage": (sums["usage"] / counts["usage"]) if counts["usage"] else None,
+                "memory_used": int(round(sums["memory_used"] / counts["memory_used"])) if counts["memory_used"] else None,
+                "memory_usage": (sums["memory_usage"] / counts["memory_usage"]) if counts["memory_usage"] else None,
+                "temperature": (sums["temperature"] / counts["temperature"]) if counts["temperature"] else None,
+                "power": (sums["power"] / counts["power"]) if counts["power"] else None,
+            })
+        return result
+    return list(rows)
 
 
 def _multi_uuid_filter(node_uuids, queryset):
@@ -586,9 +766,15 @@ def _parse_ms(time_str: str | int | float) -> int:
         if text.isdigit() and len(text) >= 12:
             value = int(text)
         else:
-            from src.util.datetime_utils import datetime_to_unix_milliseconds
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                return datetime_to_unix_milliseconds(text)
+            if parsed.tzinfo is None:
+                from django.utils import timezone as dj_timezone
 
-            return datetime_to_unix_milliseconds(text)
+                parsed = parsed.replace(tzinfo=dj_timezone.get_default_timezone())
+            return int(parsed.timestamp() * 1000)
     if value <= 0:
         raise ValueError(f"无效的时间参数: {time_str}")
     return value

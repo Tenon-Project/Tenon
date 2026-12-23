@@ -1306,3 +1306,130 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
             handler({'node_uuid': TEST_NODE_UUID, 'samples': []})
         with self.assertRaises(ValueError):
             handler({'node_uuid': TEST_NODE_UUID, 'samples': [], 'extra': 1})
+
+
+class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
+    """验证性能记录降采样区间、并发查询、轻量 fallback EXISTS 与会话清理。"""
+
+    def test_select_downsample_interval_tiers(self):
+        from src.apps.tdengine.query import _select_downsample_interval
+
+        base = 1_700_000_000_000
+        self.assertEqual(_select_downsample_interval(base, base + 3600_000), (None, None))
+        self.assertEqual(_select_downsample_interval(base, base + 2 * 3600_000), (None, None))
+        self.assertEqual(_select_downsample_interval(base, base + 6 * 3600_000), ('1m', 60_000))
+        self.assertEqual(_select_downsample_interval(base, base + 24 * 3600_000), ('5m', 300_000))
+        self.assertEqual(_select_downsample_interval(base, base + 72 * 3600_000), ('30m', 1_800_000))
+        self.assertEqual(_select_downsample_interval(base, base + 14 * 24 * 3600_000), ('2h', 7_200_000))
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_performance_record_uses_interval_and_runs_concurrently(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+
+        queries: list[str] = []
+        in_flight = 0
+        max_in_flight = 0
+
+        async def mock_aquery(sql):
+            nonlocal in_flight, max_in_flight
+            queries.append(sql)
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            if 'st_node_usage' in sql:
+                return [{
+                    'ts': 1700000100000, 'cpu_usage': 50.4, 'memory_used': 1024.0,
+                    'swap_used': 0.0, 'disk_io_read': 100.0, 'disk_io_write': 200.0,
+                    'loadavg_1m': 1.0, 'loadavg_5m': 1.5, 'loadavg_15m': 1.2,
+                }]
+            if 'st_node_cpu_core' in sql:
+                return [{'ts': 1700000100000, 'core_index': 0, 'usage': 45.5}]
+            if 'st_node_network' in sql:
+                return [{'ts': 1700000100000, 'port_name': 'eth0', 'bytes_sent': 123.6, 'bytes_recv': 456.2}]
+            if 'st_node_accelerator' in sql:
+                return [{
+                    'ts': 1700000100000, 'accelerator_id': 'gpu0', 'accelerator_type': 'GPU',
+                    'vendor': 'NVIDIA', 'name': 'A100', 'device_index': 0, 'usage': 80.0,
+                    'memory_total': 8192, 'memory_used': 4096.0, 'memory_usage': 50.0,
+                    'temperature': 60.0, 'power': 200.0,
+                }]
+            return []
+
+        mock_client.aquery = AsyncMock(side_effect=mock_aquery)
+        result = _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID,
+            '2026-07-13T00:00:00+00:00',
+            '2026-07-14T00:00:00+00:00',
+            device='_all',
+            processor_count=4,
+            memory_total=8192,
+        ))
+
+        self.assertEqual(len(queries), 4)
+        self.assertGreaterEqual(max_in_flight, 2, '4 个指标查询应并发执行而非串行')
+        for sql in queries:
+            self.assertIn('INTERVAL(5m)', sql)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['cpu_usage'], 50)
+        self.assertEqual(result[0]['network_usage'][0]['bytes_sent'], 124)
+        self.assertEqual(result[0]['accelerator_usage'][0]['memory']['used'], 4096)
+
+    @patch('src.apps.tdengine.query.tdengine_client')
+    def test_query_performance_record_short_span_skips_interval(self, mock_client):
+        from src.apps.tdengine.query import TDengineQuery
+
+        queries: list[str] = []
+
+        async def mock_aquery(sql):
+            queries.append(sql)
+            return []
+
+        mock_client.aquery = AsyncMock(side_effect=mock_aquery)
+        _run_async(TDengineQuery.query_performance_record(
+            TEST_NODE_UUID,
+            '2026-07-14T00:00:00+00:00',
+            '2026-07-14T01:00:00+00:00',
+            device='cpu',
+        ))
+        self.assertEqual(len(queries), 2)
+        for sql in queries:
+            self.assertNotIn('INTERVAL(', sql)
+
+    def test_read_with_fallback_skips_full_scan_when_exists_false(self):
+        from src.apps.tdengine.query import _read_with_fallback
+
+        called = {'fallback_read': 0, 'exists': 0}
+
+        async def ok_read():
+            return [{'ts': 1700000000000, 'cpu_usage': 42}]
+
+        def exists_check():
+            called['exists'] += 1
+            return False
+
+        def fallback_read():
+            called['fallback_read'] += 1
+            return [{'ts': 1700000001000, 'cpu_usage': 99}]
+
+        rows = _run_async(_read_with_fallback(
+            ok_read, fallback_read, reason='test', fallback_exists=exists_check,
+        ))
+        self.assertEqual(called['exists'], 1)
+        self.assertEqual(called['fallback_read'], 0)
+        self.assertEqual(rows, [{'ts': 1700000000000, 'cpu_usage': 42}])
+
+    def test_close_for_current_loop_closes_only_bound_loop_session(self):
+        from src.apps.tdengine.client import TDengineClient
+
+        client = TDengineClient()
+        session = _FakeAsyncSession()
+
+        async def _run_test():
+            client._async_session = session
+            client._async_session_loop = asyncio.get_running_loop()
+            await client.close_for_current_loop()
+
+        _run_async(_run_test())
+        self.assertTrue(session.close_called)
+        self.assertIsNone(client._async_session)

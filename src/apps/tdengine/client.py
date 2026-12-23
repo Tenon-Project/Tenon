@@ -359,18 +359,40 @@ class TDengineClient:
             Log.error(f"TDengine insert error: {e}")
             return False
 
+    async def close_for_current_loop(self) -> None:
+        """关闭绑定在当前临时事件循环上的 aiohttp 会话，避免同步视图循环退出后泄漏告警。"""
+        current_loop = asyncio.get_running_loop()
+        session: Optional[aiohttp.ClientSession] = None
+        with self._lock:
+            if (
+                self._async_session is not None
+                and self._async_session_loop is current_loop
+                and self._active_requests == 0
+            ):
+                session = self._async_session
+                self._async_session = None
+                self._async_session_loop = None
+        if session is not None and not session.closed:
+            await session.close()
+
+    async def _run_and_close_session(self, coro):
+        try:
+            return await coro
+        finally:
+            await self.close_for_current_loop()
+
     # 同步方法全部委托给异步实现，避免 urllib 与 aiohttp 两套代码各自维护
     def execute(self, sql: str) -> dict:
-        """同步 execute：委托至 aexecute，复用 aiohttp 会话。"""
-        return async_to_sync(self.aexecute)(sql)
+        """同步 execute：委托至 aexecute，并在临时事件循环退出前清理会话。"""
+        return async_to_sync(self._run_and_close_session)(self.aexecute(sql))
 
     def query(self, sql: str) -> list[dict]:
-        """同步 query：委托至 aquery。"""
-        return async_to_sync(self.aquery)(sql)
+        """同步 query：委托至 aquery，并在临时事件循环退出前清理会话。"""
+        return async_to_sync(self._run_and_close_session)(self.aquery(sql))
 
     def insert(self, sql: str) -> bool:
-        """同步 insert：委托至 ainsert。"""
-        return async_to_sync(self.ainsert)(sql)
+        """同步 insert：委托至 ainsert，并在临时事件循环退出前清理会话。"""
+        return async_to_sync(self._run_and_close_session)(self.ainsert(sql))
 
     async def health_check(self) -> bool:
         try:

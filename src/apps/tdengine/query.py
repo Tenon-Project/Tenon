@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import math
 import re
@@ -215,16 +216,16 @@ def _is_connection_failure(exc: BaseException) -> bool:
 
 
 async def _read_with_fallback(
-    tdengine_read, fallback_read, *, reason: str, series_fields: tuple[str, ...] | None = (),
+    tdengine_read,
+    fallback_read,
+    *,
+    reason: str,
+    series_fields: tuple[str, ...] | None = (),
+    fallback_exists=None,
 ) -> list[dict]:
-    """合并查询窗口内尚未回迁的主库数据与 TDengine 数据。"""
+    """读取 TDengine；仅当降级或主库存在未回迁行时才读取并合并主库数据。"""
     from asgiref.sync import sync_to_async
 
-    try:
-        local_rows = await sync_to_async(fallback_read)()
-    except Exception as exc:
-        Log.error(f"TDengine 降级读取主库失败: {exc}")
-        local_rows = []
     try:
         remote_rows = await tdengine_read()
     except ValueError:
@@ -234,15 +235,55 @@ async def _read_with_fallback(
             degradation.mark_degraded(f"{reason}: {exc}")
         else:
             Log.warning(f"{reason}: {exc}")
-        return local_rows
+        try:
+            return await sync_to_async(fallback_read)()
+        except Exception as fallback_exc:
+            Log.error(f"TDengine 降级读取主库失败: {fallback_exc}")
+            return []
+
+    local_rows: list[dict] = []
+    is_degraded = degradation.current_mode().degraded
+    if fallback_exists is not None or is_degraded:
+        has_local = True
+        if fallback_exists is not None and not is_degraded:
+            try:
+                has_local = bool(await sync_to_async(fallback_exists)())
+            except Exception:
+                has_local = False
+        if has_local:
+            try:
+                local_rows = await sync_to_async(fallback_read)()
+            except Exception as exc:
+                Log.error(f"TDengine 降级读取主库失败: {exc}")
+                local_rows = []
 
     if series_fields is None:
         return [*remote_rows, *local_rows]
+
+    has_storage_table = bool(remote_rows and 'storage_table' in remote_rows[0])
+    if not local_rows and not has_storage_table:
+        if not remote_rows:
+            return []
+        normalized_rows: list[dict] = []
+        for row in remote_rows:
+            raw_ts = row.get('ts')
+            ts = raw_ts if (isinstance(raw_ts, int) and not isinstance(raw_ts, bool)) else (
+                _parse_to_ms(raw_ts) if raw_ts is not None else 0
+            )
+            if ts is raw_ts:
+                normalized_rows.append(row)
+            else:
+                normalized_rows.append({**row, 'ts': ts})
+        return normalized_rows
+
     merged: dict[tuple[object, ...], dict] = {}
-    if remote_rows and 'storage_table' in remote_rows[0]:
+    if has_storage_table:
         remote_rows.sort(key=lambda row: len(row.pop('storage_table', '') or ''))
     for row in (*remote_rows, *local_rows):
-        ts = _parse_to_ms(row['ts']) if row.get('ts') is not None else 0
+        raw_ts = row.get('ts')
+        ts = raw_ts if (isinstance(raw_ts, int) and not isinstance(raw_ts, bool)) else (
+            _parse_to_ms(raw_ts) if raw_ts is not None else 0
+        )
         merged[(ts, *(row.get(field) for field in series_fields))] = {**row, 'ts': ts}
     return sorted(merged.values(), key=lambda row: row['ts'])
 
@@ -931,34 +972,67 @@ class TDengineQuery:
         node_uuid: str,
         start_time: str,
         end_time: str,
+        *,
+        interval: str | None = None,
+        bucket_ms: int | None = None,
     ) -> list[dict]:
+        from src.apps.tdengine.models import TelemetryNodeUsage
+
         node_uuid = _validate_node_uuid(node_uuid)
         if degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            return await sync_to_async(fallback.query_node_usage)(node_uuid, start_time, end_time)
+            return await sync_to_async(fallback.query_node_usage)(
+                node_uuid, start_time, end_time, bucket_ms=bucket_ms,
+            )
         start_ts = _parse_to_ms(start_time)
         end_ts = _parse_to_ms(end_time)
         safe_uuid = _escape_tdengine_string(node_uuid)
-        sql = (
-            f"SELECT ts, cpu_usage, memory_used, swap_used, "
-            f"disk_io_read, disk_io_write, "
-            f"loadavg_1m, loadavg_5m, loadavg_15m "
-            f"FROM st_node_usage "
-            f"WHERE node_uuid='{safe_uuid}' "
-            f"AND ts >= {start_ts} AND ts <= {end_ts} "
-            f"ORDER BY ts ASC"
-        )
-        # SQL 与结果行数由 tdengine.client._raw_aexecute 统一以 DEBUG 记录，此处不再重复
+        if interval:
+            sql = (
+                f"SELECT _WSTART AS ts, "
+                f"AVG(cpu_usage) AS cpu_usage, "
+                f"AVG(memory_used) AS memory_used, "
+                f"AVG(swap_used) AS swap_used, "
+                f"AVG(disk_io_read) AS disk_io_read, "
+                f"AVG(disk_io_write) AS disk_io_write, "
+                f"AVG(loadavg_1m) AS loadavg_1m, "
+                f"AVG(loadavg_5m) AS loadavg_5m, "
+                f"AVG(loadavg_15m) AS loadavg_15m "
+                f"FROM st_node_usage "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"INTERVAL({interval}) "
+                f"ORDER BY ts ASC"
+            )
+        else:
+            sql = (
+                f"SELECT ts, cpu_usage, memory_used, swap_used, "
+                f"disk_io_read, disk_io_write, "
+                f"loadavg_1m, loadavg_5m, loadavg_15m "
+                f"FROM st_node_usage "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"ORDER BY ts ASC"
+            )
+
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
         rows = await _read_with_fallback(
             _read,
-            lambda: fallback.query_node_usage(node_uuid, start_time, end_time),
+            lambda: fallback.query_node_usage(node_uuid, start_time, end_time, bucket_ms=bucket_ms),
             reason="节点使用率查询失败",
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryNodeUsage, node_uuid=node_uuid, start_ms=start_ts, end_ms=end_ts,
+            ),
         )
         for row in rows:
+            if interval:
+                for int_field in ("cpu_usage", "memory_used", "swap_used", "disk_io_read", "disk_io_write"):
+                    val = row.get(int_field)
+                    if isinstance(val, float):
+                        row[int_field] = int(round(val))
             row['timestamp'] = _ms_to_datetime(row.get('ts', 0))
         return rows
 
@@ -967,97 +1041,180 @@ class TDengineQuery:
         node_uuid: str,
         start_time: str,
         end_time: str,
+        *,
+        interval: str | None = None,
+        bucket_ms: int | None = None,
     ) -> list[dict]:
+        from src.apps.tdengine.models import TelemetryCpuCoreUsage
+
         node_uuid = _validate_node_uuid(node_uuid)
         if degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            return await sync_to_async(fallback.query_cpu_core_usage)(node_uuid, start_time, end_time)
+            return await sync_to_async(fallback.query_cpu_core_usage)(
+                node_uuid, start_time, end_time, bucket_ms=bucket_ms,
+            )
         start_ts = _parse_to_ms(start_time)
         end_ts = _parse_to_ms(end_time)
         safe_uuid = _escape_tdengine_string(node_uuid)
-        sql = (
-            f"SELECT ts, core_index, usage "
-            f"FROM st_node_cpu_core "
-            f"WHERE node_uuid='{safe_uuid}' "
-            f"AND ts >= {start_ts} AND ts <= {end_ts} "
-            f"ORDER BY ts ASC"
-        )
+        if interval:
+            sql = (
+                f"SELECT _WSTART AS ts, core_index, AVG(usage) AS usage "
+                f"FROM st_node_cpu_core "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"PARTITION BY core_index INTERVAL({interval})"
+            )
+        else:
+            sql = (
+                f"SELECT ts, core_index, usage "
+                f"FROM st_node_cpu_core "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"ORDER BY ts ASC"
+            )
 
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
-        return await _read_with_fallback(
+        rows = await _read_with_fallback(
             _read,
-            lambda: fallback.query_cpu_core_usage(node_uuid, start_time, end_time),
+            lambda: fallback.query_cpu_core_usage(node_uuid, start_time, end_time, bucket_ms=bucket_ms),
             reason="每核 CPU 使用率查询失败",
             series_fields=('core_index',),
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryCpuCoreUsage, node_uuid=node_uuid, start_ms=start_ts, end_ms=end_ts,
+            ),
         )
+        if interval and len(rows) > 1:
+            rows.sort(key=lambda r: (r.get('ts', 0), r.get('core_index', 0)))
+        return rows
 
     @staticmethod
     async def query_network_usage(
         node_uuid: str,
         start_time: str,
         end_time: str,
+        *,
+        interval: str | None = None,
+        bucket_ms: int | None = None,
     ) -> list[dict]:
+        from src.apps.tdengine.models import TelemetryNetworkUsage
+
         node_uuid = _validate_node_uuid(node_uuid)
         if degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            return await sync_to_async(fallback.query_network_usage)(node_uuid, start_time, end_time)
+            return await sync_to_async(fallback.query_network_usage)(
+                node_uuid, start_time, end_time, bucket_ms=bucket_ms,
+            )
         start_ts = _parse_to_ms(start_time)
         end_ts = _parse_to_ms(end_time)
         safe_uuid = _escape_tdengine_string(node_uuid)
-        sql = (
-            f"SELECT ts, port_name, bytes_sent, bytes_recv, TBNAME AS storage_table "
-            f"FROM st_node_network "
-            f"WHERE node_uuid='{safe_uuid}' "
-            f"AND ts >= {start_ts} AND ts <= {end_ts} "
-            f"ORDER BY ts ASC"
-        )
+        if interval:
+            sql = (
+                f"SELECT _WSTART AS ts, port_name, "
+                f"AVG(bytes_sent) AS bytes_sent, AVG(bytes_recv) AS bytes_recv "
+                f"FROM st_node_network "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"PARTITION BY port_name INTERVAL({interval})"
+            )
+        else:
+            sql = (
+                f"SELECT ts, port_name, bytes_sent, bytes_recv, TBNAME AS storage_table "
+                f"FROM st_node_network "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"ORDER BY ts ASC"
+            )
 
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
-        return await _read_with_fallback(
+        rows = await _read_with_fallback(
             _read,
-            lambda: fallback.query_network_usage(node_uuid, start_time, end_time),
+            lambda: fallback.query_network_usage(node_uuid, start_time, end_time, bucket_ms=bucket_ms),
             reason="网卡流量查询失败",
             series_fields=('port_name',),
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryNetworkUsage, node_uuid=node_uuid, start_ms=start_ts, end_ms=end_ts,
+            ),
         )
+        if interval:
+            for row in rows:
+                for int_field in ("bytes_sent", "bytes_recv"):
+                    val = row.get(int_field)
+                    if isinstance(val, float):
+                        row[int_field] = int(round(val))
+            if len(rows) > 1:
+                rows.sort(key=lambda r: (r.get('ts', 0), str(r.get('port_name') or '')))
+        return rows
 
     @staticmethod
     async def query_accelerator_usage(
         node_uuid: str,
         start_time: str,
         end_time: str,
+        *,
+        interval: str | None = None,
+        bucket_ms: int | None = None,
     ) -> list[dict]:
+        from src.apps.tdengine.models import TelemetryAcceleratorUsage
+
         node_uuid = _validate_node_uuid(node_uuid)
         if degradation.current_mode().use_fallback:
             from asgiref.sync import sync_to_async
 
-            return await sync_to_async(fallback.query_accelerator_usage)(node_uuid, start_time, end_time)
+            return await sync_to_async(fallback.query_accelerator_usage)(
+                node_uuid, start_time, end_time, bucket_ms=bucket_ms,
+            )
         start_ts = _parse_to_ms(start_time)
         end_ts = _parse_to_ms(end_time)
         safe_uuid = _escape_tdengine_string(node_uuid)
-        sql = (
-            f"SELECT ts, accelerator_id, accelerator_type, vendor, name, "
-            f"usage, memory_total, memory_used, memory_usage, temperature, power, device_index, TBNAME AS storage_table "
-            f"FROM st_node_accelerator "
-            f"WHERE node_uuid='{safe_uuid}' "
-            f"AND ts >= {start_ts} AND ts <= {end_ts} "
-            f"ORDER BY ts ASC"
-        )
+        if interval:
+            sql = (
+                f"SELECT _WSTART AS ts, accelerator_id, accelerator_type, vendor, name, "
+                f"AVG(usage) AS usage, LAST(memory_total) AS memory_total, "
+                f"AVG(memory_used) AS memory_used, AVG(memory_usage) AS memory_usage, "
+                f"AVG(temperature) AS temperature, AVG(power) AS power, "
+                f"LAST(device_index) AS device_index "
+                f"FROM st_node_accelerator "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"PARTITION BY accelerator_id, accelerator_type, vendor, name INTERVAL({interval})"
+            )
+        else:
+            sql = (
+                f"SELECT ts, accelerator_id, accelerator_type, vendor, name, "
+                f"usage, memory_total, memory_used, memory_usage, temperature, power, device_index, TBNAME AS storage_table "
+                f"FROM st_node_accelerator "
+                f"WHERE node_uuid='{safe_uuid}' "
+                f"AND ts >= {start_ts} AND ts <= {end_ts} "
+                f"ORDER BY ts ASC"
+            )
 
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
-        return await _read_with_fallback(
+        rows = await _read_with_fallback(
             _read,
-            lambda: fallback.query_accelerator_usage(node_uuid, start_time, end_time),
+            lambda: fallback.query_accelerator_usage(node_uuid, start_time, end_time, bucket_ms=bucket_ms),
             reason="加速器时序查询失败",
             series_fields=('accelerator_id',),
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryAcceleratorUsage, node_uuid=node_uuid, start_ms=start_ts, end_ms=end_ts,
+            ),
         )
+        if interval:
+            for row in rows:
+                for int_field in ("memory_total", "memory_used", "device_index"):
+                    val = row.get(int_field)
+                    if isinstance(val, float):
+                        row[int_field] = int(round(val))
+            if len(rows) > 1:
+                rows.sort(key=lambda r: (r.get('ts', 0), str(r.get('accelerator_id') or '')))
+        return rows
 
     @staticmethod
     async def write_accelerator_process_batch(
@@ -1216,6 +1373,7 @@ class TDengineQuery:
             _read,
             lambda: _fallback_last_rows(node_uuid),
             reason="节点最新使用率查询失败",
+            fallback_exists=lambda: fallback.has_node_usage_data(node_uuid),
         )
         if not rows:
             return None
@@ -1269,11 +1427,16 @@ class TDengineQuery:
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
+        from src.apps.tdengine.models import TelemetryNodeUsage
+
         rows = await _read_with_fallback(
             _read,
             lambda: _fallback_latest_map_rows(safe_uuids),
             reason="节点最新使用率批量查询失败",
             series_fields=('node_uuid',),
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryNodeUsage, node_uuids=safe_uuids,
+            ),
         )
         result = {}
         for row in rows:
@@ -1380,6 +1543,7 @@ class TDengineQuery:
             lambda: _fallback_has_usage_rows(node_uuid),
             reason="节点遥测存在性查询失败",
             series_fields=None,
+            fallback_exists=lambda: fallback.has_node_usage_data(node_uuid),
         )
         return any(isinstance(value, (int, float)) and value > 0 for row in rows for value in row.values())
 
@@ -1430,11 +1594,16 @@ class TDengineQuery:
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
+        from src.apps.tdengine.models import TelemetryNodeUsage
+
         return await _read_with_fallback(
             _read,
             lambda: fallback.query_node_usage_multi(normalized, start_ts, end_ts),
             reason="多节点遥测趋势查询失败",
             series_fields=('node_uuid',),
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryNodeUsage, node_uuids=normalized, start_ms=start_ts, end_ms=end_ts,
+            ),
         )
 
     @staticmethod
@@ -1478,11 +1647,16 @@ class TDengineQuery:
         async def _read() -> list[dict]:
             return await tdengine_client.aquery(sql)
 
+        from src.apps.tdengine.models import TelemetryNetworkUsage
+
         return await _read_with_fallback(
             _read,
             lambda: fallback.query_network_multi(normalized, start_ts, end_ts),
             reason="多节点网络趋势查询失败",
             series_fields=('node_uuid', 'port_name'),
+            fallback_exists=lambda: fallback.has_fallback_rows(
+                TelemetryNetworkUsage, node_uuids=normalized, start_ms=start_ts, end_ms=end_ts,
+            ),
         )
 
     @staticmethod
@@ -1494,15 +1668,65 @@ class TDengineQuery:
         processor_count: int = 0,
         memory_total: int = 0,
     ) -> list[dict]:
-        usage_rows = await TDengineQuery.query_node_usage(node_uuid, start_time, end_time)
+        node_uuid = _validate_node_uuid(node_uuid)
+        start_ts = _parse_to_ms(start_time)
+        end_ts = _parse_to_ms(end_time)
+        interval, bucket_ms = _select_downsample_interval(start_ts, end_ts)
+
+        need_cpu = device in ("_all", "cpu")
+        need_network = device in ("_all", "network")
+        need_accelerator = device in ("_all", "accelerator")
+
+        if degradation.current_mode().use_fallback:
+            from asgiref.sync import sync_to_async
+
+            def _query_fallback_all() -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+                u_rows = fallback.query_node_usage(node_uuid, start_ts, end_ts, bucket_ms=bucket_ms)
+                if not u_rows:
+                    return [], [], [], []
+                c_rows = (
+                    fallback.query_cpu_core_usage(node_uuid, start_ts, end_ts, bucket_ms=bucket_ms)
+                    if need_cpu else []
+                )
+                n_rows = (
+                    fallback.query_network_usage(node_uuid, start_ts, end_ts, bucket_ms=bucket_ms)
+                    if need_network else []
+                )
+                a_rows = (
+                    fallback.query_accelerator_usage(node_uuid, start_ts, end_ts, bucket_ms=bucket_ms)
+                    if need_accelerator else []
+                )
+                return u_rows, c_rows, n_rows, a_rows
+
+            usage_rows, cpu_core_rows, net_rows, accelerator_rows = await sync_to_async(
+                _query_fallback_all,
+            )()
+        else:
+            async def _empty() -> list[dict]:
+                return []
+
+            usage_rows, cpu_core_rows, net_rows, accelerator_rows = await asyncio.gather(
+                TDengineQuery.query_node_usage(
+                    node_uuid, start_ts, end_ts, interval=interval, bucket_ms=bucket_ms,
+                ),
+                TDengineQuery.query_cpu_core_usage(
+                    node_uuid, start_ts, end_ts, interval=interval, bucket_ms=bucket_ms,
+                ) if need_cpu else _empty(),
+                TDengineQuery.query_network_usage(
+                    node_uuid, start_ts, end_ts, interval=interval, bucket_ms=bucket_ms,
+                ) if need_network else _empty(),
+                TDengineQuery.query_accelerator_usage(
+                    node_uuid, start_ts, end_ts, interval=interval, bucket_ms=bucket_ms,
+                ) if need_accelerator else _empty(),
+            )
         if not usage_rows:
             return []
 
-        cpu_core_map = {}
-        net_map = {}
-        accelerator_map = {}
-        if device in ("_all", "cpu"):
-            cpu_core_rows = await TDengineQuery.query_cpu_core_usage(node_uuid, start_time, end_time)
+        cpu_core_map: dict[int, list[dict]] = {}
+        net_map: dict[int, list[dict]] = {}
+        accelerator_map: dict[int, list[dict]] = {}
+
+        if need_cpu:
             for r in cpu_core_rows:
                 ts = r.get('ts', 0)
                 if ts not in cpu_core_map:
@@ -1512,8 +1736,7 @@ class TDengineQuery:
                     "usage": r.get('usage', 0),
                 })
 
-        if device in ("_all", "network"):
-            net_rows = await TDengineQuery.query_network_usage(node_uuid, start_time, end_time)
+        if need_network:
             for r in net_rows:
                 ts = r.get('ts', 0)
                 if ts not in net_map:
@@ -1524,8 +1747,7 @@ class TDengineQuery:
                     "bytes_recv": r.get('bytes_recv', 0),
                 })
 
-        if device in ("_all", "accelerator"):
-            accelerator_rows = await TDengineQuery.query_accelerator_usage(node_uuid, start_time, end_time)
+        if need_accelerator:
             for r in accelerator_rows:
                 ts = r.get('ts', 0)
                 if ts not in accelerator_map:
@@ -1582,34 +1804,42 @@ class TDengineQuery:
         return result
 
 
+_HOUR_MS = 3_600_000
+
+
+def _select_downsample_interval(start_ms: int, end_ms: int) -> tuple[str | None, int | None]:
+    """按查询跨度选择降采样时间桶，目标每序列 ~200–400 点。"""
+    span_ms = max(0, int(end_ms) - int(start_ms))
+    if span_ms <= 2 * _HOUR_MS:
+        return None, None
+    if span_ms <= 12 * _HOUR_MS:
+        return "1m", 60_000
+    if span_ms <= 48 * _HOUR_MS:
+        return "5m", 300_000
+    if span_ms <= 7 * 24 * _HOUR_MS:
+        return "30m", 1_800_000
+    return "2h", 7_200_000
+
 
 def _parse_to_ms(time_str: str | int | float) -> int:
     """把时间参数解析为 Unix 毫秒。
 
     接受毫秒整数（调用方已换算好的窗口边界）与可解析的 ISO 字符串两种
-    形态；后者交给 ``datetime_to_unix_milliseconds`` 处理时区。
-
-    Args:
-        time_str: 毫秒 int/float 或 ISO 时间字符串。
-
-    Returns:
-        int: Unix 毫秒时间戳。
-
-    Raises:
-        ValueError: 时间参数为空或无法解析。
+    形态；ISO 字符串优先走 C 级 ``datetime.fromisoformat`` 快速路径。
     """
     if isinstance(time_str, bool):
         raise ValueError(f"无效的 TDengine 时间格式: {time_str}")
-    if isinstance(time_str, (int, float)):
-        if not math.isfinite(time_str):
+    if isinstance(time_str, int):
+        if time_str <= 0:
             raise ValueError(f"无效的 TDengine 时间格式: {time_str}")
-        value = int(time_str)
-        if value <= 0:
+        return time_str
+    if isinstance(time_str, float):
+        if not math.isfinite(time_str) or time_str <= 0:
             raise ValueError(f"无效的 TDengine 时间格式: {time_str}")
-        return value
+        return int(time_str)
     if not time_str:
         raise ValueError("TDengine 时间参数不能为空")
-    text = str(time_str).strip()
+    text = time_str.strip() if isinstance(time_str, str) else str(time_str).strip()
     if not text:
         raise ValueError("TDengine 时间参数不能为空")
     # 纯数字字符串按毫秒时间戳处理（查询参数经 URL 传递后都是字符串）。
@@ -1621,9 +1851,17 @@ def _parse_to_ms(time_str: str | int | float) -> int:
             raise ValueError(f"无效的 TDengine 时间格式: {text}")
         return value
     try:
-        return datetime_to_unix_milliseconds(text)
-    except ValueError as exc:
-        raise ValueError(f"无效的 TDengine 时间格式: {text}") from exc
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            return datetime_to_unix_milliseconds(text)
+        except ValueError as exc:
+            raise ValueError(f"无效的 TDengine 时间格式: {text}") from exc
+    if parsed.tzinfo is None:
+        from django.utils import timezone as dj_timezone
+
+        parsed = parsed.replace(tzinfo=dj_timezone.get_default_timezone())
+    return int(parsed.timestamp() * 1000)
 
 
 def _ms_to_datetime(ms) -> str:
