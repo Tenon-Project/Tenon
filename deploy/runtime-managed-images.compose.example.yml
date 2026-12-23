@@ -1,0 +1,35 @@
+# Optional overlay for docker-compose.yml or docker-compose.loongarch.yml.
+# Copy/rename locally, supply operator-provisioned files and exact allowed pool IDs.
+# Attach only the Panel and Worker to the isolated builder's HTTPS control network.
+# No build socket or registry credentials are mounted to either service.
+services:
+  django_app:
+    environment: &managed_image_environment
+      RUNTIME_MANAGED_IMAGE_POLICIES_FILE: /run/secrets/runtime_managed_image_policies
+    secrets: &managed_image_secrets
+      - runtime_managed_image_policies
+      - workspace_builder_token
+      - workspace_builder_ca
+    networks:
+      - workspace_builder_control
+  worker:
+    environment: *managed_image_environment
+    secrets: *managed_image_secrets
+    networks:
+      - workspace_builder_control
+  workspace_runtime_agent:
+    environment:
+      WORKSPACE_RUNTIME_MANAGED_IMAGE_REPOSITORY: ${WORKSPACE_RUNTIME_MANAGED_IMAGE_REPOSITORY:?set the exact trusted builder output repository}
+
+secrets:
+  runtime_managed_image_policies:
+    file: ${RUNTIME_MANAGED_IMAGE_POLICIES_HOST_FILE:?provide the operator-managed owner/pool policy JSON}
+  workspace_builder_token:
+    file: ${WORKSPACE_BUILDER_TOKEN_HOST_FILE:?provide the builder HTTPS token file}
+  workspace_builder_ca:
+    file: ${WORKSPACE_BUILDER_CA_HOST_FILE:?provide the builder TLS CA certificate}
+
+networks:
+  workspace_builder_control:
+    external: true
+    name: ${WORKSPACE_BUILDER_CONTROL_NETWORK:?set the isolated HTTPS builder control network}

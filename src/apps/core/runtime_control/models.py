@@ -203,6 +203,34 @@ class RuntimePool(models.Model):
             raise ValidationError({"fallback_pool": "Pool 不能回退到自身"})
 
 
+class RuntimeManagedImageAdmission(models.Model):
+    """Host-verified builder output; authorization is scoped to owner, repo and arch."""
+
+    owner_plugin_id = models.CharField(max_length=100, validators=[runtime_owner_plugin_id_validator])
+    architecture = models.CharField(max_length=32)
+    repository = models.CharField(max_length=255)
+    builder_origin = models.CharField(max_length=255)
+    image_digest = models.CharField(max_length=71, validators=[digest_validator])
+    builder_job_id = models.CharField(max_length=160)
+    builder_finished_at = models.DateTimeField()
+    recipe_hash = models.CharField(max_length=64, validators=[sha256_hex_validator])
+    admitted_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "runtime"
+        db_table = "runtime_managed_image_admission"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner_plugin_id", "builder_origin", "repository", "architecture", "image_digest"],
+                name="runtime_managed_image_scope_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["owner_plugin_id", "architecture", "image_digest"], name="runtime_managed_image_lookup"),
+        ]
+
+
 class RuntimeHost(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     display_name = models.CharField(max_length=100)

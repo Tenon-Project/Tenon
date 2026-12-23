@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import uuid
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from threading import Lock
 from typing import Protocol
@@ -14,6 +14,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from .contracts import ContractValidationError, parse_runtime_host_capability
+from .managed_images import managed_image_allowed
 from .models import (
     RuntimeLeaseState,
     RuntimeHostKind,
@@ -92,9 +93,12 @@ class RuntimePlacementRequirement:
     cpu_millicores: int
     memory_bytes: int
     disk_bytes: int
+    owner_plugin_id: str | None = None
 
     def __post_init__(self) -> None:
         self.resource_id = _uuid_string(self.resource_id, "resource_id")
+        if self.owner_plugin_id is not None:
+            self.owner_plugin_id = _owner_plugin_id(self.owner_plugin_id)
         if not isinstance(self.image_digest, str) or not _DIGEST.fullmatch(self.image_digest):
             raise ValueError("image_digest must be an immutable sha256 digest")
         self.architecture = _canonical_architecture(self.architecture)
@@ -170,6 +174,11 @@ class OrmRuntimeHostProvider:
         requirement: RuntimePlacementRequirement,
         now: datetime,
     ) -> tuple[RuntimeHostCandidate, ...]:
+        if requirement.image_digest not in pool.allowed_image_digests and not managed_image_allowed(
+            owner=requirement.owner_plugin_id, pool_id=pool.id,
+            architecture=requirement.architecture, image_digest=requirement.image_digest,
+        ):
+            return ()
         target_queryset = self._filter_target(RuntimeHost.objects.all(), pool)
         queryset = target_queryset.filter(
             status=RuntimeHostStatus.READY,
@@ -255,8 +264,6 @@ class OrmRuntimeHostProvider:
         if requirement.storage_mode != pool.storage_mode:
             return None
         if requirement.storage_mode not in capability.storage_modes or requirement.storage_mode not in host.storage_modes:
-            return None
-        if requirement.image_digest not in pool.allowed_image_digests:
             return None
         if not isinstance(pool.label_selector, dict) or not isinstance(host.labels, dict):
             return None
@@ -414,6 +421,11 @@ class RuntimePlacementService:
             raise TypeError("requirement must be RuntimePlacementRequirement")
         normalized_pool_id = _uuid_string(str(pool_id), "pool_id")
         normalized_owner = _owner_plugin_id(owner_plugin_id)
+        if requirement.owner_plugin_id not in (None, normalized_owner):
+            raise RuntimePoolUnavailable("runtime image admission owner differs from runtime request")
+        # The owner originates at the trusted host SDK adapter. Never use an
+        # untrusted request's asserted owner to authorize an image.
+        requirement = replace(requirement, owner_plugin_id=normalized_owner)
         if not isinstance(storage_location_ref, str) or storage_location_ref not in {
             f"resource-volume://{requirement.resource_id}",
             f"shared-volume://{requirement.resource_id}",

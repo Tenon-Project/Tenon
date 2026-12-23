@@ -550,6 +550,8 @@ class PluginCapabilityGateway:
             "container_images.list_ready": self._container_images_list_ready,
             "runtime.pools.list": self._runtime_pools_list,
             "runtime.lease.resolve": self._runtime_lease_resolve,
+            "runtime.placement.resolve": self._runtime_placement_resolve,
+            "runtime.placement.choose": self._runtime_placement_choose,
             "runtime.lease.absence": self._runtime_lease_absence,
             "runtime.lease.resolve_usage": self._runtime_usage_lease_resolve,
             "runtime.control.prepare": self._runtime_control_prepare,
@@ -559,6 +561,10 @@ class PluginCapabilityGateway:
             "runtime.control.stop": self._runtime_control_stop,
             "runtime.control.stop_notice": self._runtime_control_stop_notice,
             "runtime.release.verify": self._runtime_release_verify,
+            "runtime.image.admit": self._runtime_image_admit,
+            "runtime.image.check": self._runtime_image_check,
+            "runtime.image.verify": self._runtime_image_verify,
+            "runtime.image.revoke": self._runtime_image_revoke,
             "runtime.volume.recovery.create": self._runtime_volume_recovery_create,
             "runtime.volume.migrate": self._runtime_volume_migrate,
             "runtime.volume.recovery.restore": self._runtime_volume_recovery_restore,
@@ -922,7 +928,10 @@ class PluginCapabilityGateway:
             from src.apps.core.runtime_control.registry import (
                 RuntimePlacementRequirement,
                 RuntimePlacementService,
+                _canonical_architecture,
             )
+
+            from src.apps.core.runtime_control.managed_images import managed_image_candidates
 
             pools = RuntimePool.objects.filter(enabled=True).order_by(
                 "priority",
@@ -930,12 +939,19 @@ class PluginCapabilityGateway:
             )
             placement_service = RuntimePlacementService()
 
+            def pool_architectures(pool) -> list[str]:
+                if type(pool.architectures) is not list:
+                    return []
+                try:
+                    return list(dict.fromkeys(_canonical_architecture(arch) for arch in pool.architectures))
+                except ValueError:
+                    return []
+
             def has_schedulable_host(pool) -> bool:
-                image_digest = next(
-                    iter(pool.allowed_image_digests or ()),
-                    "sha256:" + "0" * 64,
-                )
-                for architecture in pool.architectures or ():
+                static_digest = next(iter(pool.allowed_image_digests or ()), None)
+                choices = [(arch, static_digest) for arch in pool_architectures(pool) if static_digest]
+                choices.extend(managed_image_candidates(owner=self._plugin.plugin_id, pool_id=pool.id))
+                for architecture, image_digest in choices:
                     try:
                         requirement = RuntimePlacementRequirement(
                             resource_id="00000000-0000-0000-0000-000000000001",
@@ -945,6 +961,7 @@ class PluginCapabilityGateway:
                             cpu_millicores=1,
                             memory_bytes=1,
                             disk_bytes=1,
+                            owner_plugin_id=self._plugin.plugin_id,
                         )
                         if placement_service.eligible_hosts(
                             pool_id=pool.id,
@@ -961,7 +978,7 @@ class PluginCapabilityGateway:
                     "name": str(pool.name),
                     "target_kind": str(pool.target_kind),
                     "storage_mode": str(pool.storage_mode),
-                    "architectures": list(pool.architectures or []),
+                    "architectures": pool_architectures(pool),
                     "health": str(pool.health),
                     "draining": bool(pool.draining),
                     "available": (
@@ -972,6 +989,87 @@ class PluginCapabilityGateway:
                 }
                 for pool in pools
             )
+
+    def _runtime_placement_choose(self, value: object) -> dict[str, object]:
+        """Choose the first currently eligible offered architecture/digest.
+
+        Advisory only: no capacity reservation/physical host identity leaves
+        the control plane. prepare() repeats placement eligibility atomically.
+        """
+        self._require_exact_plugin_permission("runtime.control")
+        required = {"pool_id", "candidates", "storage_mode", "cpu_millicores", "memory_bytes", "disk_bytes"}
+        if type(value) is not dict or set(value) != required:
+            raise ValueError("runtime target selection fields invalid")
+        pool_id = value["pool_id"]
+        if type(pool_id) is not str or str(uuid.UUID(pool_id)) != pool_id:
+            raise ValueError("runtime target selection pool ID must be canonical")
+        candidates = value["candidates"]
+        if type(candidates) is not list or not 1 <= len(candidates) <= 3:
+            raise ValueError("runtime target selection requires one to three architecture candidates")
+        for name in ("cpu_millicores", "memory_bytes", "disk_bytes"):
+            if type(value[name]) is not int or not 0 < value[name] <= 2**63 - 1:
+                raise ValueError("runtime target selection resources invalid")
+        self._check_rate("runtime.placement.choose", max_calls=30, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.registry import RuntimePlacementRequirement, RuntimePlacementService, RuntimePoolUnavailable
+            seen = set()
+            choices = []
+            for candidate in candidates:
+                if (type(candidate) is not dict or set(candidate) != {"architecture", "image_digest"}
+                        or type(candidate["architecture"]) is not str
+                        or candidate["architecture"] not in {"x86_64", "arm64", "loongarch64"}
+                        or candidate["architecture"] in seen):
+                    raise ValueError("runtime target selection architecture invalid")
+                seen.add(candidate["architecture"])
+                choices.append(RuntimePlacementRequirement(
+                    resource_id="00000000-0000-0000-0000-000000000001", owner_plugin_id=self._plugin.plugin_id,
+                    architecture=candidate["architecture"], image_digest=candidate["image_digest"],
+                    storage_mode=value["storage_mode"], cpu_millicores=value["cpu_millicores"],
+                    memory_bytes=value["memory_bytes"], disk_bytes=value["disk_bytes"],
+                ))
+            placement_service = RuntimePlacementService()
+            try:
+                for choice in choices:
+                    if placement_service.eligible_hosts(pool_id=pool_id, requirement=choice):
+                        return {"architecture": choice.architecture, "image_digest": choice.image_digest}
+            except RuntimePoolUnavailable:
+                pass
+        return {"architecture": None, "image_digest": None}
+
+    def _runtime_placement_resolve(self, resource_id: str) -> dict[str, object]:
+        """Expose only the architecture/pool of this owner's current placement."""
+        self._require_exact_plugin_permission("runtime.lease.read")
+        if type(resource_id) is not str or str(uuid.UUID(resource_id)) != resource_id:
+            raise ValueError("runtime placement resource ID must be canonical")
+        self._check_rate("runtime.placement.resolve", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from django.utils import timezone
+            from src.apps.core.runtime_control.contracts import ContractValidationError, parse_runtime_host_capability
+            from src.apps.core.runtime_control.models import RuntimeHostStatus, RuntimePlacement
+            from src.apps.core.runtime_control.registry import _canonical_architecture
+            placement = RuntimePlacement.objects.filter(
+                resource_id=resource_id, owner_plugin_id=self._plugin.plugin_id, is_current=True,
+            ).values("architecture", "pool_id", "host_id", "host_instance_id", "host__host_instance_id",
+                     "host__status", "host__capability_verified_at", "host__probe_expires_at", "host__capabilities").first()
+            architecture = _canonical_architecture(placement["architecture"]) if placement is not None else None
+            quota = None
+            if (placement is not None and placement["host__status"] == RuntimeHostStatus.READY
+                    and placement["host__capability_verified_at"] is not None
+                    and placement["host__probe_expires_at"] is not None
+                    and placement["host__probe_expires_at"] > timezone.now()
+                    and placement["host_instance_id"] == placement["host__host_instance_id"]):
+                try:
+                    capability = parse_runtime_host_capability(placement["host__capabilities"])
+                    if (capability.host_id == str(placement["host_id"])
+                            and capability.host_instance_id == str(placement["host_instance_id"])
+                            and _canonical_architecture(capability.architecture) == architecture):
+                        quota = capability.disk_hard_quota
+                except (TypeError, ValueError, ContractValidationError):
+                    pass
+        return {"resource_id": resource_id,
+                "architecture": architecture,
+                "pool_id": str(placement["pool_id"]) if placement is not None else None,
+                "disk_hard_quota": quota}
 
     def _runtime_lease_absence(self, resource_id: str) -> dict[str, object]:
         """仅在调用插件范围内核对未释放租约是否已不存在。"""
@@ -1287,6 +1385,61 @@ class PluginCapabilityGateway:
                     placement_version=value["placement_version"],
                 )
             )
+
+    def _runtime_image_admit(self, value):
+        self._require_exact_plugin_permission("runtime.image.admit")
+        if self._trusted_invocation_identity().source != "worker":
+            raise PermissionError("runtime image admission requires a background Worker")
+        self._check_rate("runtime.image.admit", max_calls=10, window_seconds=60.0)
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.managed_images import admit_managed_image
+            return admit_managed_image(owner=self._plugin.plugin_id, value=value)
+
+    def _runtime_image_check(self, value):
+        self._require_exact_plugin_permission("runtime.image.admit")
+        self._check_rate("runtime.image.check", max_calls=60, window_seconds=10.0)
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.managed_images import check_managed_image
+            return check_managed_image(owner=self._plugin.plugin_id, value=value)
+
+    def _runtime_image_verify(self, value):
+        self._require_exact_plugin_permission("runtime.image.admit")
+        worker = self._trusted_invocation_identity().source == "worker"
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.managed_images import verify_managed_image
+            if not worker:
+                # Bounded read-only preflight for an authenticated administrator
+                # immediately before guarded apply/rollback, outside the data
+                # transaction. Do not trust a plugin-supplied actor, capability,
+                # Guard ID or URL. Enqueue long operations in the Worker instead.
+                from src.apps.auth.service import is_super_admin_user
+                from src.apps.plugin.core.invocation import get_current_invocation
+                from src.apps.user_manager.models import User
+
+                invocation = get_current_invocation()
+                trusted_route = invocation is not None and invocation.capability == "plugin.route" and invocation.caller_plugin_id == "system"
+                trusted_guard = invocation is not None and invocation.capability == "plugin.guard" and invocation.caller_plugin_id == "guard" and invocation.callable_name == "execute"
+                if (invocation is None or invocation.target_plugin_id != self._plugin.plugin_id
+                        or not (trusted_route or trusted_guard) or type(invocation.actor_user_id) is not int
+                        or invocation.actor_user_id <= 0
+                        or not User.objects.filter(pk=invocation.actor_user_id, disable=False).exists()
+                        or not is_super_admin_user(invocation.actor_user_id)):
+                    raise PermissionError("runtime image live verification requires a background Worker or current super-admin Guard/route")
+                # Only one small, authenticated manifest/config preflight per
+                # digest; registry unavailability times out and prevents apply.
+                self._check_rate("runtime.image.verify.interactive", max_calls=6, window_seconds=30.0)
+            else:
+                self._check_rate("runtime.image.verify", max_calls=30, window_seconds=60.0)
+            return verify_managed_image(owner=self._plugin.plugin_id, value=value, timeout_seconds=10.0 if worker else 6.0)
+
+    def _runtime_image_revoke(self, value):
+        self._require_exact_plugin_permission("runtime.image.admit")
+        if self._trusted_invocation_identity().source != "worker":
+            raise PermissionError("runtime image retirement requires a background Worker")
+        self._check_rate("runtime.image.revoke", max_calls=30, window_seconds=60.0)
+        with trusted_internal_imports():
+            from src.apps.core.runtime_control.managed_images import revoke_managed_image
+            return revoke_managed_image(owner=self._plugin.plugin_id, value=value)
 
     def _runtime_release_verify(self, value):
         self._require_exact_plugin_permission("runtime.release.verify")
@@ -2062,10 +2215,17 @@ class PluginCapabilityGateway:
             )
             from src.apps.plugin.core.port_adapters import NetworkPortAdapter
 
+            from src.apps.core.runtime_control.managed_images import managed_builder_tls_policy
+
+            # Admin-provisioned trust applies only to this plugin's exact
+            # configured builder origin, not arbitrary declared egress.
+            policy = managed_builder_tls_policy(owner=self._plugin.plugin_id, url=request.url)
+            host_tls_options = {} if policy is None else {"host_tls_policy": policy}
             adapter = AuthenticatedHttpPortAdapter(
                 session=NetworkPortAdapter(
                     egress_definition=definition,
                     setting_reader=self._settings_get,
+                    **host_tls_options,
                 ),
             )
         with host_runtime_context():

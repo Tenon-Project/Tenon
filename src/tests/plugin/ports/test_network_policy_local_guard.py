@@ -260,6 +260,25 @@ def test_redirect_downgrades_body_for_302() -> None:
     assert 'json' not in second_kwargs
 
 
+def test_opt_in_reject_redirect_never_replays_trusted_identity():
+    from unittest.mock import MagicMock, patch
+    from src.apps.plugin.core.port_adapters import NetworkPortAdapter
+
+    response = MagicMock(status_code=307, headers={"Location": "https://other.example/next"},
+                         is_redirect=True, is_permanent_redirect=False)
+    session = MagicMock()
+    session.request.return_value = response
+    adapter = NetworkPortAdapter(egress_definition={
+        "hosts": ["*"], "schemes": ["https"], "methods": ["POST"], "allow_private_network": False,
+    })
+    with _resolves_to("93.184.216.34"), patch("requests.Session", return_value=session):
+        with pytest.raises(PermissionError):
+            adapter.request("POST", "https://origin.example/start", reject_redirects=True,
+                            headers={"X-WEBAUTH-USER": "example-user"})
+    assert session.request.call_count == 1
+    response.close.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "extra",
     (

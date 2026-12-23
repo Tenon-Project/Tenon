@@ -4583,12 +4583,14 @@ def _strip_authorization(kwargs: dict) -> dict:
 class NetworkPortAdapter:
     """NetworkPort 实现（带 SSRF 防护）"""
 
-    def __init__(self, egress_definition=None, setting_reader=None):
+    def __init__(self, egress_definition=None, setting_reader=None, *, host_tls_policy=None):
         self._egress_definition = egress_definition
         self._setting_reader = setting_reader
+        self._host_tls_policy = host_tls_policy
 
     def request(self, method: str, url: str = '', **kwargs):
         import requests
+        from urllib.parse import urlsplit
         from src.apps.plugin.ports.network import HttpResponse
         from src.apps.plugin.core.network_policy import (
             MAX_REDIRECTS,
@@ -4608,6 +4610,9 @@ class NetworkPortAdapter:
         except (TypeError, ValueError):
             timeout = policy.timeout_seconds
         kwargs.pop('allow_redirects', None)
+        reject_redirects = kwargs.pop('reject_redirects', False)
+        if type(reject_redirects) is not bool:
+            raise PermissionError('网络请求重定向策略无效')
         # 只放行不影响连接目标的参数：``proxies`` 会把请求导到任意地址（含云元数据），
         # ``verify``/``cert`` 可降级 TLS，``hooks`` 能注入回调，均不允许透传。
         unexpected = set(kwargs) - _ALLOWED_REQUEST_KWARGS
@@ -4619,6 +4624,14 @@ class NetworkPortAdapter:
         session = requests.Session()
         # 环境代理同样能改写连接目标，插件出口必须走自己的策略。
         session.trust_env = False
+        if self._host_tls_policy is not None:
+            parsed = urlsplit(url)
+            if f"{parsed.scheme}://{parsed.netloc}" != self._host_tls_policy.builder_origin:
+                raise PermissionError("managed builder TLS origin mismatch")
+            # The private CA is selected by host policy, never a plugin arg.
+            if self._host_tls_policy.ca_file is not None:
+                session.verify = self._host_tls_policy.ca_file
+            reject_redirects = True
         origin = _url_origin(url)
         for _redirect_index in range(MAX_REDIRECTS + 1):
             validate_url(method, url, policy)
@@ -4632,6 +4645,9 @@ class NetworkPortAdapter:
             resp = session.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
             is_redirect = resp.is_redirect is True or resp.is_permanent_redirect is True
             if is_redirect:
+                if reject_redirects:
+                    resp.close()
+                    raise PermissionError('网络请求禁止重定向')
                 location = resp.headers.get('Location')
                 if not location:
                     break

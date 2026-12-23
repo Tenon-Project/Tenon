@@ -119,6 +119,7 @@ KNOWN_PLUGIN_PERMISSIONS = frozenset({
     "runtime.lease.read",
     "runtime.control",
     "runtime.release.verify",
+    "runtime.image.admit",
     "runtime.volume.migrate",
     "runtime.volume.delete",
     "runtime.ticket.issue",

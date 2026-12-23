@@ -1,4 +1,14 @@
 mappings:
+  - test_id: tests.plugin.ports.test_lfs_metadata_route_ingress.test_lfs_metadata_raw_body_survives_drf_plugin_route_parser
+    surfaces: [plugin, api, http]
+    entrypoints: [src/apps/plugin/views.py:PluginRouteAPIView]
+    attack_types: [validation, spoofing]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: tests.plugin.ports.test_network_policy_local_guard.test_opt_in_reject_redirect_never_replays_trusted_identity
+    surfaces: [plugin, network, api]
+    entrypoints: [src/apps/plugin/core/port_adapters.py:NetworkPortAdapter]
+    attack_types: [ssrf, secret_disclosure]
+    matrix_refs: [scm_gitea.provider_boundary]
   # Guard 审批与操作确认（回执、预授权、审批授权边界）
   - test_id: tests.security.guard.test_guard_api_security
     surfaces: [api, authorization, database]
@@ -1396,6 +1406,12 @@ mappings:
       - apps/workers/task_queue.py
     attack_types: [authorization, state_recovery]
     matrix_refs: [plugin_workers.terminal_failure_context]
+
+  - test_id: apps.core.runtime_control.tests.test_managed_images
+    surfaces: [plugin, runtime, database]
+    entrypoints: [apps/core/runtime_control/managed_images.py, apps/core/runtime_control/registry.py, apps/plugin/core/sdk_adapter.py]
+    attack_types: [authorization, idor, replay, tampering]
+    matrix_refs: [runtime_control.managed_image_admission]
 
   - test_id: apps.core.runtime_control.tests.test_runtime_contracts.test_lease_enforces_one_active_holder_idempotency_and_epoch_history
     surfaces: [api, runtime, database]

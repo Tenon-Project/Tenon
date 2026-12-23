@@ -872,6 +872,8 @@ RUNTIME_TICKET_PRIVATE_KEY_FILE = os.getenv(
     "RUNTIME_TICKET_PRIVATE_KEY_FILE",
     "/run/secrets/runtime_ticket_private_key",
 )
+# Optional trust configuration administered by the host, never by a plugin.
+RUNTIME_MANAGED_IMAGE_POLICIES_FILE = os.getenv("RUNTIME_MANAGED_IMAGE_POLICIES_FILE", "")
 RUNTIME_RELEASE_PUBLIC_KEYS_FILE = os.getenv(
     "RUNTIME_RELEASE_PUBLIC_KEYS_FILE",
     "/run/secrets/runtime_release_public_keys.json",

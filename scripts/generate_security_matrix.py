@@ -899,6 +899,19 @@ PLUGIN_DEVTOOLS_MATRIX = [
         ],
     },
     {
+        "id": "runtime_control.managed_image_admission",
+        "area": "runtime_control",
+        "surface": "host-verified isolated managed image admission and placement identity",
+        "required_permissions": ["runtime.image.admit", "runtime.lease.read"],
+        "must_cover": [
+            "host policy owner, fixed HTTPS builder, exact repository and allowed pool IDs cannot be supplied by the plugin",
+            "only background Worker may admit or retire independently fetched successful clean builder results with matching digest, architecture and recipe",
+            "live verification is read-only and allows only Worker or actual host-bound Guard execute/current active super-admin HTTP; claimed actors, regular users, disabled users, previews, websocket and cross-plugin invocations rejected",
+            "foreign plugin/pool/architecture, forged digest, stale revoked result and invalid policy fail closed; legacy static allowlist remains unchanged",
+            "placement lookup returns only sanitized pool, architecture and verified quota capability for the caller's current resource; selection tries actual eligible offered architectures without host identity or reservation; retirement cannot remove an image with unresolved references",
+        ],
+    },
+    {
         "id": "runtime_control.gateway_ticket_session",
         "area": "runtime_control",
         "surface": "offline Gateway ticket verification and persistent session exchange",
