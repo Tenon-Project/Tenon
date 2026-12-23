@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 MIGRATION_DIR_NAME = "plugin_migrations"
-MIGRATION_FILE_RE = re.compile(r"^(\d{4})_auto_.*\.py$")
+MIGRATION_FILE_RE = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.py$")
 
 
 def _safe_model_state(definitions: list[dict[str, object]]) -> list[dict[str, object]]:
