@@ -305,22 +305,22 @@ class PanelLocalRuntimeBootstrapService:
             )
         if host.status != RuntimeHostStatus.DRAINING:
             host.status = RuntimeHostStatus.READY
-        # A static bootstrap can establish identity but cannot establish a hard
-        # storage backend. Preserve an already live, same-agent mTLS probe
-        # across an idempotent Panel sync; rotation or expired liveness resets
-        # to the conservative bootstrap report until the Agent reconnects.
-        live_probe = False
-        if (not rotated_agent and host.client_cert_sha256 == identity.fingerprint_sha256
-                and host.capability_verified_at is not None and host.probe_expires_at is not None
-                and host.probe_expires_at > now):
-            try:
-                proof = parse_runtime_host_capability(host.capabilities)
-                live_probe = (proof.storage_backend is not None and proof.host_id == config.host_id
-                              and proof.host_instance_id == config.host_instance_id
-                              and proof.agent_digest == config.agent_digest and proof.agent_version == config.agent_version)
-            except (TypeError, ValueError):
-                pass
-        if not live_probe:
+        active_certificate = (
+            RuntimeHostCertificate.objects.select_for_update()
+            .filter(host=host, state="active")
+            .first()
+            if not created_host else None
+        )
+        # Bootstrap validates the static identity, not the runtime's current
+        # liveness or storage backend. After a cold Panel outage the already
+        # authenticated Gateway session may still be alive with the exact same
+        # challenge-bound report. Keep that report *and its expired liveness*
+        # so the next real heartbeat can confirm the unchanged report. A new
+        # or changed report still has to satisfy heartbeat freshness checks.
+        preserved_probe = self._preserve_attestation(
+            config, host=host, identity=identity, active_certificate=active_certificate, now=now,
+        )
+        if not preserved_probe:
             host.capabilities = dict(identity.capability)
         if not host.storage_modes:
             host.storage_modes = [RuntimeStorageMode.NODE_LOCAL]
@@ -328,17 +328,12 @@ class PanelLocalRuntimeBootstrapService:
         host.agent_digest = config.agent_digest
         host.client_cert_sha256 = identity.fingerprint_sha256
         host.certificate_serial = identity.certificate_serial
-        if not live_probe:
+        if not preserved_probe:
             host.capability_verified_at = now
             host.probe_expires_at = now + dt.timedelta(seconds=90)
             host.last_seen_at = now
         self._save_validated(host)
 
-        active_certificate = (
-            RuntimeHostCertificate.objects.select_for_update()
-            .filter(host=host, state="active")
-            .first()
-        )
         rotated_certificate = False
         if active_certificate is None:
             RuntimeHostCertificate.objects.create(
@@ -485,6 +480,51 @@ class PanelLocalRuntimeBootstrapService:
             "rotated_agent": rotated_agent,
             "updated_image_catalog": updated_image_catalog,
         }
+
+    @staticmethod
+    def _preserve_attestation(
+        config: PanelLocalRuntimeBootstrapConfig,
+        *,
+        host: RuntimeHost,
+        identity: _ValidatedPanelLocalIdentity,
+        active_certificate: RuntimeHostCertificate | None,
+        now: dt.datetime,
+    ) -> bool:
+        if (
+            active_certificate is None
+            or str(active_certificate.host_instance_id) != config.host_instance_id
+            or active_certificate.fingerprint_sha256 != identity.fingerprint_sha256
+            or active_certificate.certificate_serial != identity.certificate_serial
+            or active_certificate.expires_at != identity.certificate_expires_at
+            or not active_certificate.issued_at <= now < active_certificate.expires_at
+            or host.client_cert_sha256 != identity.fingerprint_sha256
+            or host.certificate_serial != identity.certificate_serial
+            or host.agent_digest != config.agent_digest
+            or host.agent_version != config.agent_version
+            or host.capability_verified_at is None
+            or host.probe_expires_at is None
+            or host.last_seen_at is None
+        ):
+            return False
+        try:
+            proof = parse_runtime_host_capability(host.capabilities)
+            from .registry import _canonical_architecture
+
+            return (
+                proof.to_dict() == host.capabilities
+                and proof.storage_backend is not None
+                and proof.challenge != "panel_local_bootstrap_verified_v1"
+                and proof.host_id == config.host_id
+                and proof.host_instance_id == config.host_instance_id
+                and proof.agent_digest == config.agent_digest
+                and proof.agent_version == config.agent_version
+                and _canonical_architecture(proof.architecture) == _canonical_architecture(config.architecture)
+                and proof.reverse_tunnel
+                and set(host.storage_modes).issubset(proof.storage_modes)
+                and int(host.capability_verified_at.timestamp()) <= proof.reported_at <= int(now.timestamp()) + 30
+            )
+        except (TypeError, ValueError):
+            return False
 
     @staticmethod
     def _parse_catalog(value: object) -> tuple[str, ...]:
