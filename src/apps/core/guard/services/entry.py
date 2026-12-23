@@ -1137,6 +1137,7 @@ class GuardEntry:
                     risk=int(risk),
                     strength=strength.value,
                     step_up_required=step_up_required,
+                    mfa_required=bool(policy.mfa_required or degraded_from_approval),
                     cooldown_seconds=cooldown,
                     payload=normalized_payload(intent.payload),
                     payload_hash=digest,
@@ -1199,6 +1200,8 @@ class GuardEntry:
         if confirmation.step_up_required or strength == ConfirmStrength.STEP_UP:
             if not step_up_method:
                 raise GuardDenied("该操作需要完成二次验证")
+            if confirmation.mfa_required is True and step_up_method == "password":
+                raise GuardDenied("该操作必须完成多因素验证")
         if strength == ConfirmStrength.TYPE_PHRASE:
             expected = confirmation_phrase(kind, confirmation.payload)
             if phrase.strip() != expected:

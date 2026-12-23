@@ -1102,7 +1102,10 @@ def find_plugin_guard_contract_violations(
 
 
 def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBoundaryViolation]:
-    python_path = re.compile(r'Path\(__file__\)(?:\.resolve\(\))?(?:\.parents\[(?:[2-9]|\d{2,})\]|(?:\.parent){3})')
+    python_path = re.compile(
+        r'Path\(__file__\)(?:\.resolve\(\))?'
+        r'(?:\.parents\[(?P<index>\d+)\]|(?P<chain>(?:\.parent)+(?![A-Za-z0-9_])))'
+    )
     web_path = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|vi\.(?:doMock|mock)\(\s*)['"](?:\.\./){3}""")
     ignored = {'.git', 'data', 'venv', '.venv', 'node_modules', 'dist', '__pycache__', 'coverage'}
     root = repository_root.resolve()
@@ -1116,7 +1119,15 @@ def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBou
                     continue
                 pattern = python_path if path.suffix == '.py' else web_path
                 for line, value in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
-                    if match := pattern.search(value):
+                    for match in pattern.finditer(value):
+                        if path.suffix == '.py':
+                            # Path(__file__).parents[0] is the file directory; the
+                            # number of parent steps must not exceed file depth.
+                            depth = len(path.relative_to(plugin_resolved).parts)
+                            index = match.group('index')
+                            steps = int(index) + 1 if index is not None else match.group('chain').count('.parent')
+                            if steps <= depth:
+                                continue
                         # web 相对导入 `../../../` 只在其会越过插件根时才算越界。
                         # 文件目录相对插件根的层级 ≥3 时，3 层上跳最多落到插件根，
                         # 属于插件内部引用（如 `tests/…/unit/` 引 `frontend/`），

@@ -100,6 +100,22 @@ def test_path_violation_depends_on_depth(source, tmp_path):
     assert str(deep_file.relative_to(tmp_path)) not in violations
 
 
+@pytest.mark.parametrize("relative,expression,violates", [
+    ("python/service/build.py", "Path(__file__).resolve().parents[2] / \"deploy\"", False),
+    ("tests/security/test_paths.py", "Path(__file__).parent.parent.parent / \"deploy\"", False),
+    ("tests/security/test_paths.py", "Path(__file__).resolve().parents[3]", True),
+    ("tests/test_paths.py", "Path(__file__).parent.parent.parent", True),
+    ("plugin.py", "Path(__file__).parents[1]", True),
+    ("plugin.py", "Path(__file__).parents[0]", False),
+])
+def test_python_path_boundary_uses_actual_parent_depth(source, tmp_path, relative, expression, violates):
+    path = source / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(expression)
+    violations = {v.path for v in find_plugin_path_violations(tmp_path)}
+    assert (str(path.relative_to(tmp_path)) in violations) is violates
+
+
 def test_offline_migration(source, monkeypatch):
     monkeypatch.setattr(plugin_manager, "discover_all_plugin_dirs", lambda: [(str(source), "sample", True)])
     monkeypatch.setattr(plugin_manager._loader, "load_manifest", lambda _: {"id": "sample"})

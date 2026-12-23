@@ -433,6 +433,27 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": ["闭包插件身份与预期对象路径一致", "拒绝越界编码重复签名未知参数及传输选项", "固定PUT不携带用户凭据且拒绝重定向", "非2xx及网络错误脱敏", "支持中断并阻止后续确认", "普通HTTP原安全边界不放宽"],
     },
     {
+        "id": "node.events.presence_level",
+        "area": "node_manager",
+        "surface": "Node event filters",
+        "required_permissions": ["node.view"],
+        "must_cover": ["节点访问被拒绝时不读取事件", "历史连接事件按等级筛选", "保留已记录的等级"],
+    },
+    {
+        "id": "frontend.agent_settings_navigation",
+        "area": "frontend_runtime",
+        "surface": "Agent settings in system settings",
+        "required_permissions": ["setting.manage", "agent.manage OR agent.skill.manage OR agent.mcp.manage"],
+        "must_cover": ["无管理权限隐藏分区", "单项管理权限可见", "主菜单无独立入口"],
+    },
+    {
+        "id": "frontend.route_error",
+        "area": "frontend_runtime",
+        "surface": "In-place route errors",
+        "required_permissions": [],
+        "must_cover": ["拒绝访问时不挂载受限页面和操作按钮", "错误保留路径、查询和锚点", "刷新重新校验权限与服务状态"],
+    },
+    {
         "id": "frontend.http_auth_session",
         "area": "frontend_runtime",
         "surface": "HTTP request response and refresh session isolation",

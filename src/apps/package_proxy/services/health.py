@@ -122,6 +122,26 @@ def fetch_available(mirror: Mirror, canonical_name: str):
     return fetch_with_source(mirror, canonical_name)[1]
 
 
+def fetch_one(mirror: Mirror, canonical_name: str):
+    """访问单个镜像并保持健康反馈；缺包不影响镜像健康状态。"""
+    from . import upstream
+
+    try:
+        result = upstream.fetch_project_page(mirror, canonical_name)
+    except PackageNotFound:
+        raise
+    except (UpstreamError, upstream.SimpleIndexError) as exc:
+        retry = exc.retry_after if isinstance(exc, UpstreamError) else None
+        _apply(mirror, _DEGRADED_STATUS if retry else _DOWN_STATUS, note=type(exc).__name__, retry=retry)
+        raise
+    else:
+        if isinstance(result, upstream.FetchResult):
+            _apply(mirror, _SUCCESS_STATUS, note="", elapsed=result.elapsed_seconds)
+        elif mirror.health_status != _SUCCESS_STATUS:
+            _apply(mirror, _SUCCESS_STATUS, note="")
+        return result
+
+
 def fetch_with_source(mirror: Mirror, canonical_name: str):
     """只在同一源组内切换镜像，缺包不影响健康状态。"""
     from . import upstream
@@ -135,18 +155,12 @@ def fetch_with_source(mirror: Mirror, canonical_name: str):
     failure = None
     for candidate in candidates():
         try:
-            result = upstream.fetch_project_page(candidate, canonical_name)
+            result = fetch_one(candidate, canonical_name)
         except PackageNotFound:
             continue
         except (UpstreamError, upstream.SimpleIndexError) as exc:
             failure = exc
-            retry = exc.retry_after if isinstance(exc, UpstreamError) else None
-            _apply(candidate, _DEGRADED_STATUS if retry else _DOWN_STATUS, note=type(exc).__name__, retry=retry)
         else:
-            if isinstance(result, upstream.FetchResult):
-                _apply(candidate, _SUCCESS_STATUS, note="", elapsed=result.elapsed_seconds)
-            elif candidate.health_status != _SUCCESS_STATUS:
-                _apply(candidate, _SUCCESS_STATUS, note="")
             return candidate, result
     if failure is not None:
         raise failure

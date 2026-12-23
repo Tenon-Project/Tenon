@@ -20,6 +20,9 @@ services:
   workspace_runtime_agent:
     environment:
       WORKSPACE_RUNTIME_MANAGED_IMAGE_REPOSITORY: ${WORKSPACE_RUNTIME_MANAGED_IMAGE_REPOSITORY:?set the exact trusted builder output repository}
+      DOCKER_CONFIG: /run/workspace-registry-reader
+    volumes:
+      - ${WORKSPACE_MANAGED_REGISTRY_READER_CONFIG_HOST_FILE:?provide exact registry read-only Docker credential config}:/run/workspace-registry-reader/config.json:ro
 
 secrets:
   runtime_managed_image_policies:

@@ -78,7 +78,7 @@ def get_node_events(req: HttpRequest, node_uuid=None):
                 'event_id': item.get('id'),
                 'type': item.get('type'),
                 'desc': item.get('description'),
-                'level': item.get('level'),
+                'level': item['display_level'],
                 'update_time': item.get('update_time'),
                 'closed': True if item.get('end_time') else False,
             })

@@ -44,6 +44,7 @@ class ConfirmSerializer(StrictSerializer):
     phrase = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
     step_up_code = serializers.CharField(required=False, allow_blank=True, default="", max_length=128)
     step_up_method = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+    step_up_encrypted_password = serializers.CharField(required=False, allow_blank=True, default="", max_length=8192, write_only=True, trim_whitespace=False)
     trust_seconds = serializers.IntegerField(required=False, min_value=0, max_value=14400, default=0)
 
 

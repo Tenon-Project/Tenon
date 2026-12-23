@@ -72,12 +72,22 @@ _PLUGIN_LIST_SUMMARY_FIELDS = (
 )
 
 
-def _plugin_list_summary(plugin: dict) -> dict:
-    return {
+def _plugin_list_summary(plugin: dict, req) -> dict:
+    summary = {
         field: plugin[field]
         for field in _PLUGIN_LIST_SUMMARY_FIELDS
         if field in plugin
     }
+    # System Settings discovers custom config navigation from this summary.
+    # Match the config-entries and individual config API permission gate,
+    # without withholding ordinary plugin-management metadata.
+    if 'config_entry' in summary:
+        entry = summary['config_entry']
+        if not isinstance(entry, dict) or not entry or _require_user_permission(
+            req, entry.get('required_permission') or PERM_CHANGE_SETTINGS,
+        ):
+            summary.pop('config_entry')
+    return summary
 
 
 def _json_parse_failed():
@@ -658,7 +668,7 @@ def list_plugins(req):
                 p['is_builtin'] = plugin_manager.is_builtin_plugin(p.get('id', ''))
     except Exception as exc:
         Log.warning(f"[PluginApi] 补充插件列表数据库字段失败: {exc}")
-    return api_success(data=[_plugin_list_summary(plugin) for plugin in plugins])
+    return api_success(data=[_plugin_list_summary(plugin, req) for plugin in plugins])
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_plugin_detail(req, plugin_id):
     info = plugin_manager.get_plugin_detail_info(plugin_id)

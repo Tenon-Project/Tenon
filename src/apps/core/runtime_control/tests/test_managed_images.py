@@ -240,8 +240,17 @@ def test_permission_and_owner_bound_placement_capability(settings, tmp_path, mon
     assert worker.call("runtime.placement.resolve", RESOURCE_ID) == {"resource_id": RESOURCE_ID, "pool_id": str(pool.id), "architecture": ARCH, "disk_hard_quota": True}
     from django.utils import timezone as dj_timezone
     from src.apps.core.runtime_control.models import RuntimeHost
+    host = RuntimeHost.objects.get(pool_memberships__pool=pool)
+    host.capabilities.update(storage_backend="zfs_dataset", disk_quota_metric="referenced_bytes", inode_quota=False)
+    host.save(update_fields=["capabilities"])
+    assert worker.call("runtime.placement.resolve", RESOURCE_ID) == {
+        "resource_id": RESOURCE_ID, "pool_id": str(pool.id), "architecture": ARCH,
+        "disk_hard_quota": True, "storage_backend": "zfs_dataset", "disk_quota_metric": "referenced_bytes",
+        "storage_backend_verified_at": int(host.capability_verified_at.timestamp()),
+    }
     RuntimeHost.objects.filter(pool_memberships__pool=pool).update(probe_expires_at=dj_timezone.now() - timedelta(seconds=1))
-    assert worker.call("runtime.placement.resolve", RESOURCE_ID)["disk_hard_quota"] is None
+    stale = worker.call("runtime.placement.resolve", RESOURCE_ID)
+    assert stale["disk_hard_quota"] is None and "storage_backend" not in stale
     with pytest.raises(PermissionError):
         _gateway({"runtime.read"}).call("runtime.placement.resolve", RESOURCE_ID)
     worker._plugin.plugin_id = "different-plugin"

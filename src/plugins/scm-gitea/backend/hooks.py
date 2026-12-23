@@ -94,11 +94,7 @@ class _GiteaProviderBootstrap:
     name="GiteaLauncher",
     entry="GiteaLauncher.vue",
     route="/plugins/scm-gitea",
-    menu_title="Gitea 代码仓库",
-    menu_title_key="scm_gitea.launcher.title",
-    menu_icon="mdi-source-repository",
-    menu_order=79,
-    menu_section="operations",
+    title="Gitea 代码仓库",
     required_permission="authenticated",
     props={"navigation_role": "source-control"},
 )

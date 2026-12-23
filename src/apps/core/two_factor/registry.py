@@ -120,9 +120,14 @@ class TwoFactorRegistry:
 
         available = self.list_providers(include_disabled=False)
         bound_methods = []
-        for provider in self._ready_providers():
+        ready_providers = self._ready_providers()
+        # Distinguish a positively checked absence from a provider error or
+        # unconfigured provider; Guard must not downgrade on an unknown state.
+        enrollment_checked = bool(ready_providers) and len(ready_providers) == len(available)
+        for provider in ready_providers:
             state = self._provider_user_state(provider, payload)
-            if not isinstance(state, dict):
+            if not isinstance(state, dict) or type(state.get("bound")) is not bool:
+                enrollment_checked = False
                 state = {}
             if state.get("bound"):
                 method = self._public_provider(provider)
@@ -141,6 +146,7 @@ class TwoFactorRegistry:
             "methods": bound_methods,
             "available_methods": available,
             "preferred_method": str(preferred or ""),
+            "enrollment_checked": enrollment_checked,
         }
 
     def invoke_for_user(

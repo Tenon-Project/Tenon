@@ -63,3 +63,5 @@ node_modules
 /plan/
 /src/plugins/logs/
 /proto/.build/
+/.pytest_out.log
+/docs

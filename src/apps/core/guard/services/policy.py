@@ -188,6 +188,7 @@ def policy_to_dict(policy: RiskPolicy) -> dict[str, object]:
         "outcome": policy.outcome,
         "confirm_strength": policy.confirm_strength.value,
         "step_up_required": policy.step_up_required,
+        "mfa_required": policy.mfa_required,
         "cooldown_seconds": policy.cooldown_seconds,
         "stages": [
             {
@@ -239,6 +240,10 @@ def policy_from_dict(data: Mapping[str, object]) -> RiskPolicy:
         outcome=str(data.get("outcome") or "pass"),
         confirm_strength=strength,
         step_up_required=bool(data.get("step_up_required", False)),
+        # Older explicit administrator overrides used OTP for any step-up.
+        # Keep them fail-closed unless the administrator explicitly opts into
+        # generic identity reauthentication in the new policy format.
+        mfa_required=data.get("mfa_required", bool(data.get("step_up_required", False)) or strength == ConfirmStrength.STEP_UP),
         cooldown_seconds=max(0, int(data.get("cooldown_seconds") or 0)),
         stages=tuple(stages),
         degrade=str(data.get("degrade") or "full"),

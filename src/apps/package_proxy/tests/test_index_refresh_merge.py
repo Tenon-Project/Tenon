@@ -15,11 +15,11 @@ from src.apps.package_proxy.services import catalog, index_refresh, upstream
 from src.tests.base import BaseTestCase
 
 
-def _page(files: list[str]) -> object:
+def _page(files: list[str], index_url: str) -> object:
     """构造带文件名列表的项目页替身。"""
     entries = [
         SimpleNamespace(
-            filename=filename, url=f"https://mirror.example/{filename}",
+            filename=filename, url=f"{index_url}/{filename}",
             hashes={"sha256": "a" * 64}, requires_python=">=3.10",
             yanked=False, yanked_reason="",
         )
@@ -57,20 +57,22 @@ class IndexRefreshMergeTests(BaseTestCase):
 
         def fake_fetch(mirror, canonical_name, *, client=None):
             files = cuda_files if mirror.pk == self.cuda.pk else pypi_files
-            return SimpleNamespace(page=_page(files), elapsed_seconds=0.1,
+            return SimpleNamespace(page=_page(files, mirror.index_url), elapsed_seconds=0.1,
                                    final_url=mirror.index_url, entries=())
 
         with mock.patch.object(upstream, "fetch_project_page", side_effect=fake_fetch):
-            result = index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision)
+            count = index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision)
+        result = index_refresh.lookup(self.snapshot, self.group.policy_revision)
 
         names = {item["filename"] for item in result.get("files", ())} if "files" in result else set()
-        stored = set(
-            self.snapshot.artifacts.values_list("original_filename", flat=True)
-        )
+        self.assertEqual(count, {"count": 2})
+        stored = dict(self.snapshot.artifacts.values_list("original_filename", "source_mirror_id"))
+        self.assertEqual(stored[pypi_files[0]], self.pypi.pk)
+        self.assertEqual(stored[cuda_files[0]], self.cuda.pk)
         self.assertIn("torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl", names)
         self.assertIn("torch-2.6.0-cp311-cp311-manylinux_2_28_x86_64.whl", names)
         self.assertTrue({"torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl",
-                         "torch-2.6.0-cp311-cp311-manylinux_2_28_x86_64.whl"} <= stored)
+                         "torch-2.6.0-cp311-cp311-manylinux_2_28_x86_64.whl"} <= stored.keys())
 
     def test_mirror_missing_package_does_not_narrow_snapshot(self) -> None:
         """某镜像 404/403 不得覆盖快照：其余镜像文件保持可见。"""
@@ -79,12 +81,13 @@ class IndexRefreshMergeTests(BaseTestCase):
 
         def fake_fetch(mirror, canonical_name, *, client=None):
             if mirror.pk == self.cuda.pk:
-                return SimpleNamespace(page=_page(cuda_files), elapsed_seconds=0.1,
+                return SimpleNamespace(page=_page(cuda_files, mirror.index_url), elapsed_seconds=0.1,
                                        final_url=mirror.index_url, entries=())
             raise upstream.PackageNotFound("missing")
 
         with mock.patch.object(upstream, "fetch_project_page", side_effect=fake_fetch):
-            result = index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision)
+            count = index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision)
+        result = index_refresh.lookup(self.snapshot, self.group.policy_revision)
 
         names = {item["filename"] for item in result.get("files", ())} if "files" in result else set()
         self.assertIn("torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl", names)
@@ -96,7 +99,39 @@ class IndexRefreshMergeTests(BaseTestCase):
             raise upstream.PackageNotFound("missing")
 
         with mock.patch.object(upstream, "fetch_project_page", side_effect=fake_fetch):
-            result = index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision)
+            count = index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision)
+        result = index_refresh.lookup(self.snapshot, self.group.policy_revision)
 
-        self.assertIn("missing", result)
-        self.assertNotIn("files", result)
+        self.assertEqual(count, {"count": 0})
+        self.assertEqual(result, {"missing": True})
+        self.assertEqual(self.group.mirrors.filter(health_status="healthy").count(), 2)
+
+    def test_all_mirrors_unavailable_is_offline_not_missing(self) -> None:
+        def fake_fetch(mirror, canonical_name, *, client=None):
+            if mirror.pk == self.pypi.pk:
+                raise upstream.PackageNotFound("missing")
+            raise upstream.UpstreamError("offline")
+
+        with mock.patch.object(upstream, "fetch_project_page", side_effect=fake_fetch):
+            self.assertEqual(index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision), {"count": 0})
+        self.assertEqual(index_refresh.lookup(self.snapshot, self.group.policy_revision), {"offline": True})
+        self.pypi.refresh_from_db()
+        self.cuda.refresh_from_db()
+        self.assertEqual(self.pypi.health_status, "healthy")
+        self.assertEqual(self.cuda.health_status, "down")
+
+    def test_primary_failure_still_yields_secondary_files_and_source(self) -> None:
+        filename = "torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl"
+
+        def fake_fetch(mirror, canonical_name, *, client=None):
+            if mirror.pk == self.pypi.pk:
+                raise upstream.UpstreamError("offline")
+            return SimpleNamespace(page=_page([filename], mirror.index_url), elapsed_seconds=0.1,
+                                   final_url=mirror.index_url, entries=())
+
+        with mock.patch.object(upstream, "fetch_project_page", side_effect=fake_fetch):
+            self.assertEqual(index_refresh.refresh(str(self.snapshot.pk), self.group.policy_revision), {"count": 1})
+        self.assertEqual([entry["filename"] for entry in index_refresh.lookup(self.snapshot, self.group.policy_revision)["files"]], [filename])
+        artifact = self.snapshot.artifacts.get(original_filename=filename)
+        self.assertEqual(artifact.source_mirror_id, self.cuda.pk)
+        self.assertTrue(artifact.source_url.startswith(self.cuda.index_url + "/"))

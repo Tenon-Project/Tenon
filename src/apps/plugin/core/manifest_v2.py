@@ -32,7 +32,7 @@ _MODEL_FIELD_TYPES = frozenset({
 })
 _MODEL_FIELD_KEYS = frozenset({
     "type", "null", "blank", "index", "db_index", "max_length", "max_digits", "decimal_places",
-    "primary_key", "default", "unique", "auto_now_add", "auto_now", "choices", "db_column",
+    "primary_key", "default", "retain_db_default", "unique", "auto_now_add", "auto_now", "choices", "db_column",
 })
 
 

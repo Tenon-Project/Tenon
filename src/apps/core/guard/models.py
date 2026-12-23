@@ -170,6 +170,8 @@ class GuardConfirmation(models.Model):
     risk = models.IntegerField(default=0)
     strength = models.CharField(max_length=16, default="click")
     step_up_required = models.BooleanField(default=False)
+    # NULL marks an already-issued legacy challenge; determine conservatively.
+    mfa_required = models.BooleanField(null=True, default=None)
     cooldown_seconds = models.IntegerField(default=0)
     payload = models.JSONField(default=dict)
     payload_hash = models.CharField(max_length=64, db_index=True)

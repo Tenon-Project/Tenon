@@ -360,6 +360,20 @@ def _field_from_definition(field_name: str, definition: dict[str, Any]):
             except json.JSONDecodeError:
                 pass
         kwargs['default'] = default_value
+    # Opt-in literal database defaults retain insert compatibility with an
+    # earlier plugin image that does not yet know the additive column.
+    retain = definition.get('retain_db_default', False)
+    if type(retain) is not bool:
+        raise PluginDatabaseError('retain_db_default must be boolean')
+    if retain:
+        valid = (
+            (field_class is models.BooleanField and type(kwargs.get('default')) is bool)
+            or (field_class is models.CharField and type(kwargs.get('default')) is str)
+            or (field_class is models.JSONField and kwargs.get('default') == {})
+        )
+        if not valid or kwargs.get('primary_key') or definition.get('unique'):
+            raise PluginDatabaseError('retain_db_default requires literal boolean, string or empty JSON object on a non-unique field')
+        kwargs['db_default'] = kwargs['default']
     if definition.get('unique') and not definition.get('primary_key'):
         kwargs['unique'] = True
     if definition.get('auto_now_add') and issubclass(field_class, (models.DateField, models.DateTimeField)):
@@ -769,7 +783,9 @@ def _sqlite_add_field(
         '__module__': model_class.__module__,
     }
     for model_field in model_class._meta.local_fields:
-        if model_field.column not in existing_columns and model_field.column != field.column:
+        if model_field.column not in existing_columns and (
+            model_field.column != field.column or field.has_db_default()
+        ):
             continue
         cloned_field = model_field.clone()
         if cloned_field.remote_field is not None:
@@ -787,7 +803,10 @@ def _sqlite_add_field(
         temporary_attrs,
     )
     try:
-        temporary_field = temporary_model._meta.get_field(field.name)
+        # For retained defaults, SQLite Django rebuild must receive the old
+        # table model without the new field. Otherwise its copy map selects a
+        # column that does not exist instead of allowing the DB default to fill it.
+        temporary_field = field if field.has_db_default() else temporary_model._meta.get_field(field.name)
         schema_editor.add_field(temporary_model, temporary_field)
     finally:
         registered_models = django_apps.all_models.get(model_class._meta.app_label)
@@ -1111,6 +1130,21 @@ def ensure_model_table(model_class, timeout_seconds: int | None = None):
                         raise
                 columns.add(field.column)
                 processed_columns.add(field.column)
+            # Restore explicit defaults on already-created pre-release columns.
+            # Run after adding missing columns so SQLite table rebuilds never
+            # select columns that are not yet present. Django quotes the literal.
+            retained = {field.column: field for field in model_class._meta.local_fields
+                        if field.has_db_default() and field.column in columns}
+            if retained:
+                with connection.cursor() as cursor:
+                    descriptions = connection.introspection.get_table_description(cursor, table_name)
+                for description in descriptions:
+                    field = retained.get(description.name)
+                    if field is not None and getattr(description, 'default', None) is None:
+                        old_field = field.clone()
+                        old_field.set_attributes_from_name(field.name)
+                        old_field.db_default = models.NOT_PROVIDED
+                        schema_editor.alter_field(model_class, old_field, field)
             with schema_editor.connection.cursor() as cursor:
                 constraints = connection.introspection.get_constraints(cursor, table_name)
             for index in model_class._meta.indexes:

@@ -493,8 +493,12 @@ class RiskPolicy:
     remind_after_hours: int | None = None
     escalate_after_hours: int | None = None
     escalate_to: tuple["ReviewerSourceRef", ...] = ()
+    # Generic identity step-up is distinct from a policy requiring actual MFA.
+    mfa_required: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.mfa_required) is not bool or (self.mfa_required and not self.step_up_required and self.confirm_strength != ConfirmStrength.STEP_UP):
+            raise ValueError("mfa_required requires an identity step-up")
         if self.outcome not in {"pass", "confirm", "approval"}:
             raise ValueError("outcome 只能是 pass/confirm/approval")
         if self.degrade not in {"full", "to_confirm", "none"}:

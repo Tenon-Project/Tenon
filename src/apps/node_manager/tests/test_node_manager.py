@@ -851,6 +851,19 @@ class NodeEventTests(BaseTestCase):
         self.assertEqual(data['status'], 1)
         self.assertEqual(len(data['data']['list']), 3)
 
+    def test_presence_event_levels(self):
+        from src.apps.node_manager.models import Node_Event
+
+        self.auth_client()
+        node = self.create_node(name='presence-events')
+        Node_Event.objects.create(node=node, type='节点已连接', level='')
+        Node_Event.objects.create(node=node, type='节点已断开', level='')
+        Node_Event.objects.create(node=node, type='节点已断开', level='Error')
+        for level, kind in [('Info', '节点已连接'), ('Warning', '节点已断开'), ('Error', '节点已断开')]:
+            response = self.client.get(f'/api/nodes/{node.uuid}/events', {'level': json.dumps([level])})
+            rows = response.json()['data']['list']
+            self.assertEqual([(row['type'], row['level']) for row in rows], [(kind, level)])
+
     def test_get_node_events_filter_level(self):
         self.auth_client()
         node = self.create_node(name='event-filter-node')

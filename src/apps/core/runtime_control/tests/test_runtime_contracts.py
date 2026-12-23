@@ -448,6 +448,32 @@ def test_host_capability_report_requires_verified_hostile_multitenant_controls()
         parse_runtime_host_capability(unknown)
 
 
+def test_storage_backend_probe_metadata_is_additive_and_strict():
+    from src.apps.core.runtime_control.contracts import ContractValidationError, parse_runtime_host_capability
+
+    legacy = capability_payload()
+    assert parse_runtime_host_capability(legacy).to_dict() == legacy
+    valid = {**legacy, "storage_backend": "zfs_dataset", "disk_quota_metric": "referenced_bytes",
+             "inode_quota": False}
+    zfs = parse_runtime_host_capability(valid)
+    assert zfs.to_dict() == valid
+    assert zfs.disk_hard_quota and not zfs.supports_hostile_multitenant
+    assert zfs.disk_quota_metric == "referenced_bytes"
+    assert not parse_runtime_host_capability({**valid, "disk_hard_quota": False}).disk_hard_quota
+    loop = {**legacy, "storage_backend": "loop_ext4", "disk_quota_metric": "logical_bytes"}
+    assert parse_runtime_host_capability(loop).supports_hostile_multitenant
+    named = {**loop, "storage_backend": "named", "disk_hard_quota": False, "inode_quota": False}
+    assert parse_runtime_host_capability(named).to_dict() == named
+    for invalid in (
+        {**valid, "inode_quota": True}, {**valid, "disk_quota_metric": "logical_bytes"},
+        {**valid, "storage_backend": "zvol"}, {**named, "disk_hard_quota": True},
+        {**named, "inode_quota": True}, {**legacy, "storage_backend": "zfs_dataset"},
+        {**legacy, "disk_quota_metric": "referenced_bytes"}, {**loop, "disk_quota_metric": "referenced_bytes"},
+    ):
+        with pytest.raises(ContractValidationError):
+            parse_runtime_host_capability(invalid)
+
+
 def test_placement_and_lease_parsers_reject_physical_endpoint_and_timeline_drift():
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,

@@ -1,5 +1,5 @@
 from asgiref.sync import sync_to_async
-from django.db.models import QuerySet, Q
+from django.db.models import Case, F, QuerySet, Q, Value, When
 from django.utils import timezone
 
 from src.apps.node_manager.models import Node, Node_Event
@@ -95,8 +95,13 @@ def filterEventList(result: QuerySet[Node_Event], search: str = None, date_range
         elif end_date:
             result = result.filter(start_time__lte=end_date)
 
+    result = result.annotate(display_level=Case(
+        When(level='', type='节点已连接', then=Value('Info')),
+        When(level='', type='节点已断开', then=Value('Warning')),
+        default=F('level'),
+    ))
     if level:
-        result = result.filter(level__in=level)
+        result = result.filter(display_level__in=level)
 
     if status is not None:
         if status:

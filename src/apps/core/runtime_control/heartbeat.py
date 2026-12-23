@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from django.db import transaction
 
+from .contracts import parse_runtime_host_capability
 from .models import (
     RuntimeHostStatus,
     RuntimeHost,
@@ -87,12 +88,48 @@ class RuntimeHostHeartbeatService:
             raise ValueError("Runtime Host heartbeat certificate is not active")
         host.last_seen_at = now
         host.probe_expires_at = now + dt.timedelta(seconds=self._liveness_seconds)
-        host.save(update_fields=["last_seen_at", "probe_expires_at", "updated_at"])
+        fields = ["last_seen_at", "probe_expires_at", "updated_at"]
+        if "capability" in payload:
+            capability = parse_runtime_host_capability(payload["capability"])
+            from .registry import _canonical_architecture
+            if (capability.storage_backend is None or capability.host_id != str(host.id) or capability.host_instance_id != str(host.host_instance_id)
+                    or capability.agent_digest != host.agent_digest or capability.agent_version != host.agent_version
+                    or _canonical_architecture(capability.architecture) != _canonical_architecture(host.architecture)
+                    or not set(host.storage_modes).issubset(capability.storage_modes)
+                    or not capability.reverse_tunnel):
+                raise ValueError("Runtime Host heartbeat capability identity differs")
+            from .enrollment import RuntimeEnrollmentService
+            if (RuntimeEnrollmentService._requires_hostile_multitenant(host)
+                    and not capability.supports_hostile_multitenant):
+                raise ValueError("Runtime Host heartbeat capability is insufficient for hostile pool")
+            if capability.to_dict() != host.capabilities:
+                # The TLS Gateway authenticated the exact one-use challenge and
+                # forwarded it in its authenticated heartbeat. Cache only a fresh
+                # report, never turn a repeated heartbeat into a fresh probe.
+                report_age = int(now.timestamp()) - capability.reported_at
+                if report_age < -30 or report_age > 90:
+                    raise ValueError("Runtime Host heartbeat capability report is stale")
+                previous = (host.capabilities.get("reported_at") if isinstance(host.capabilities, dict)
+                            and host.capabilities.get("challenge") != "panel_local_bootstrap_verified_v1" else None)
+                if type(previous) is int and previous > capability.reported_at:
+                    raise ValueError("Runtime Host heartbeat capability report is superseded")
+                prior = host.capabilities if isinstance(host.capabilities, dict) else {}
+                same_storage_epoch = (capability.storage_backend is not None
+                    and prior.get("storage_backend") == capability.storage_backend
+                    and prior.get("disk_quota_metric") == capability.disk_quota_metric
+                    and prior.get("disk_hard_quota") == capability.disk_hard_quota
+                    and prior.get("agent_digest") == capability.agent_digest
+                    and host.capability_verified_at is not None)
+                host.capabilities = capability.to_dict()
+                if not same_storage_epoch:
+                    host.capability_verified_at = dt.datetime.fromtimestamp(capability.reported_at, tz=dt.UTC)
+                fields += ["capabilities", "capability_verified_at"]
+        host.save(update_fields=fields)
         return {"accepted": True}
 
     @staticmethod
     def _parse(value: Mapping[str, object]) -> dict[str, object]:
-        if not isinstance(value, Mapping) or set(value) != _FIELDS:
+        if not isinstance(value, Mapping) or set(value) not in (_FIELDS, _FIELDS | {"capability"}):
             raise ValueError("Runtime Host heartbeat fields are invalid")
         payload = dict(value)
         if payload["schema_version"] != 1:

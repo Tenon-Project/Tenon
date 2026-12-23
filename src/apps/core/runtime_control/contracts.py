@@ -600,6 +600,10 @@ class RuntimeHostCapability:
     reverse_proxy: bool
     reverse_tunnel: bool
     storage_modes: tuple[str, ...]
+    # Additive authenticated probe metadata. Legacy signed probes omit both;
+    # absence must not be interpreted as proof of a particular filesystem.
+    storage_backend: str | None = None
+    disk_quota_metric: str | None = None
 
     @property
     def supports_hostile_multitenant(self) -> bool:
@@ -615,7 +619,7 @@ class RuntimeHostCapability:
         ))
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        value = {
             "schema_version": self.schema_version,
             "contract": self.contract,
             "host_id": self.host_id,
@@ -636,6 +640,10 @@ class RuntimeHostCapability:
             "reverse_tunnel": self.reverse_tunnel,
             "storage_modes": list(self.storage_modes),
         }
+        if self.storage_backend is not None:
+            value["storage_backend"] = self.storage_backend
+            value["disk_quota_metric"] = self.disk_quota_metric
+        return value
 
 
 def parse_runtime_host_capability(value: object) -> RuntimeHostCapability:
@@ -645,6 +653,9 @@ def parse_runtime_host_capability(value: object) -> RuntimeHostCapability:
         "cgroup_v2", "disk_hard_quota", "inode_quota", "io_limit", "network_namespace",
         "reverse_proxy", "reverse_tunnel", "storage_modes",
     }
+    storage_fields = {"storage_backend", "disk_quota_metric"}
+    if isinstance(value, Mapping) and storage_fields.intersection(value):
+        fields |= storage_fields
     payload = _record(value, path="host_capability", fields=fields)
     contract = _text(payload["contract"], path="host_capability.contract", maximum=64)
     if contract != "runtime.v1":
@@ -661,6 +672,20 @@ def parse_runtime_host_capability(value: object) -> RuntimeHostCapability:
     )
     if not storage_modes or len(set(storage_modes)) != len(storage_modes):
         raise ContractValidationError("host_capability.storage_modes is invalid")
+    hard_quota = _boolean(payload["disk_hard_quota"], path="host_capability.disk_hard_quota")
+    inode_quota = _boolean(payload["inode_quota"], path="host_capability.inode_quota")
+    backend = metric = None
+    if "storage_backend" in payload:
+        backend = _choice(payload["storage_backend"], path="host_capability.storage_backend",
+                          choices={"named", "loop_ext4", "zfs_dataset"})
+        metric = _choice(payload["disk_quota_metric"], path="host_capability.disk_quota_metric",
+                         choices={"logical_bytes", "referenced_bytes"})
+        if (metric == "referenced_bytes") != (backend == "zfs_dataset"):
+            raise ContractValidationError("host_capability disk quota metric differs from storage backend")
+        if backend == "named" and (hard_quota or inode_quota):
+            raise ContractValidationError("named volume does not provide hard quota")
+        if backend == "zfs_dataset" and inode_quota:
+            raise ContractValidationError("ZFS dataset does not provide a native inode quota")
     return RuntimeHostCapability(
         schema_version=_integer(payload["schema_version"], path="host_capability.schema_version", minimum=1, maximum=1),
         contract=contract,
@@ -674,13 +699,15 @@ def parse_runtime_host_capability(value: object) -> RuntimeHostCapability:
         container=_boolean(payload["container"], path="host_capability.container"),
         non_root=_boolean(payload["non_root"], path="host_capability.non_root"),
         cgroup_v2=_boolean(payload["cgroup_v2"], path="host_capability.cgroup_v2"),
-        disk_hard_quota=_boolean(payload["disk_hard_quota"], path="host_capability.disk_hard_quota"),
-        inode_quota=_boolean(payload["inode_quota"], path="host_capability.inode_quota"),
+        disk_hard_quota=hard_quota,
+        inode_quota=inode_quota,
         io_limit=_boolean(payload["io_limit"], path="host_capability.io_limit"),
         network_namespace=_boolean(payload["network_namespace"], path="host_capability.network_namespace"),
         reverse_proxy=_boolean(payload["reverse_proxy"], path="host_capability.reverse_proxy"),
         reverse_tunnel=_boolean(payload["reverse_tunnel"], path="host_capability.reverse_tunnel"),
         storage_modes=storage_modes,
+        storage_backend=backend,
+        disk_quota_metric=metric,
     )
 
 

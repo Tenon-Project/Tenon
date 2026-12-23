@@ -305,16 +305,33 @@ class PanelLocalRuntimeBootstrapService:
             )
         if host.status != RuntimeHostStatus.DRAINING:
             host.status = RuntimeHostStatus.READY
-        host.capabilities = dict(identity.capability)
+        # A static bootstrap can establish identity but cannot establish a hard
+        # storage backend. Preserve an already live, same-agent mTLS probe
+        # across an idempotent Panel sync; rotation or expired liveness resets
+        # to the conservative bootstrap report until the Agent reconnects.
+        live_probe = False
+        if (not rotated_agent and host.client_cert_sha256 == identity.fingerprint_sha256
+                and host.capability_verified_at is not None and host.probe_expires_at is not None
+                and host.probe_expires_at > now):
+            try:
+                proof = parse_runtime_host_capability(host.capabilities)
+                live_probe = (proof.storage_backend is not None and proof.host_id == config.host_id
+                              and proof.host_instance_id == config.host_instance_id
+                              and proof.agent_digest == config.agent_digest and proof.agent_version == config.agent_version)
+            except (TypeError, ValueError):
+                pass
+        if not live_probe:
+            host.capabilities = dict(identity.capability)
         if not host.storage_modes:
             host.storage_modes = [RuntimeStorageMode.NODE_LOCAL]
         host.agent_version = config.agent_version
         host.agent_digest = config.agent_digest
         host.client_cert_sha256 = identity.fingerprint_sha256
         host.certificate_serial = identity.certificate_serial
-        host.capability_verified_at = now
-        host.probe_expires_at = now + dt.timedelta(seconds=90)
-        host.last_seen_at = now
+        if not live_probe:
+            host.capability_verified_at = now
+            host.probe_expires_at = now + dt.timedelta(seconds=90)
+            host.last_seen_at = now
         self._save_validated(host)
 
         active_certificate = (

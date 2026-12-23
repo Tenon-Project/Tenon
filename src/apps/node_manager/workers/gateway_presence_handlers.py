@@ -84,7 +84,7 @@ def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
             if base_updates:
                 base_info.save(update_fields=base_updates)
 
-        Node_Event.objects.create(node=node, type="节点已连接", description="", end_time=timezone.now())
+        Node_Event.objects.create(node=node, type="节点已连接", level="Info", description="", end_time=timezone.now())
 
         def _after_commit() -> None:
             if isinstance(safe_flags, Mapping):
@@ -163,7 +163,7 @@ def handle_node_offline(node_uuid: str, payload: dict[str, Any]) -> None:
 
         now = timezone.now()
         Node_Event.objects.filter(node=node, end_time=None).update(end_time=now)
-        Node_Event.objects.create(node=node, type="节点已断开", description=reason[:512], end_time=now)
+        Node_Event.objects.create(node=node, type="节点已断开", level="Warning", description=reason[:512], end_time=now)
         node_name = node.name
 
         def _after_commit() -> None:

@@ -111,7 +111,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         NodeStorageReservation.objects.create(
             node=node,
             mount_point="/data",
-            owner_plugin="training-workspace",
+            owner_plugin="test-plugin",
             owner_ref="ws-1",
             reserved_bytes=1024,
             state=NodeStorageReservation.State.ACTIVE,

@@ -75,6 +75,7 @@ from src.apps.core.guard.services.entry import GuardEntry
 from src.apps.core.guard.services.plugin_cards import build_plugin_card_srcdoc
 from src.apps.core.guard.services.policy import preset_diff
 from src.apps.core.guard.services.preflight_authz import authorize_preflight
+from src.apps.core.guard.services.step_up import confirm_for_request, step_up_info
 from src.util.cache_keys import CACHE_PREFIX_GUARD_IM_CALLBACK_NONCE
 from src.util.logger import Log
 
@@ -244,24 +245,28 @@ def preflight(request: Request) -> Response:
         registry=registry,
     )
     result = GuardEntry(registry).preflight(intent, _actor(request))
-    return _ok(_serialize_preflight(result))
+    response = _serialize_preflight(result)
+    if result.challenge_id:
+        challenge = GuardConfirmation.objects.filter(id=result.challenge_id, owner_user_id=_user_id(request)).first()
+        if challenge is not None:
+            response.update(step_up_info(challenge, request))
+    return _ok(response)
 
 
-@api_view(["POST"])
+@api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 @guard_api
 def confirm(request: Request, challenge_id: str) -> Response:
     """确认挑战。"""
+    if request.method == "GET":
+        challenge = GuardConfirmation.objects.filter(id=challenge_id, owner_user_id=_user_id(request),
+            status=ConfirmationStatus.CHALLENGED.value, receipt_consumed_at__isnull=True).first()
+        if challenge is None or (challenge.challenge_expires_at is not None and challenge.challenge_expires_at <= timezone.now()):
+            raise GuardDenied("确认挑战已失效")
+        return _ok(step_up_info(challenge, request))
     serializer = ConfirmSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    step_up_method = _verify_step_up(request, serializer.validated_data, "operation")
-    receipt = GuardEntry().confirm(
-        challenge_id,
-        actor_user_id=_user_id(request),
-        phrase=str(serializer.validated_data.get("phrase") or ""),
-        step_up_method=step_up_method,
-        confirmed_via="host_ui",
-    )
+    receipt = confirm_for_request(request, challenge_id, serializer.validated_data, confirmed_via="host_ui")
     return _ok(_serialize_receipt(receipt))
 
 
@@ -815,20 +820,14 @@ def act(request: Request, ticket: str) -> Response:
                 "payload_hash": confirmation.payload_hash,
                 "confirmation_phrase": phrase,
                 "plugin_card_ui": plugin_card_ui_for_kind(kind),
+                **step_up_info(confirmation, request),
             }
         )
 
     serializer = ConfirmSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    step_up_method = _verify_step_up(request, serializer.validated_data, "operation")
-    receipt = GuardEntry().confirm(
-        guard_id,
-        actor_user_id=_user_id(request),
-        phrase=str(serializer.validated_data.get("phrase") or ""),
-        step_up_method=step_up_method,
-        confirmed_via="offline_link",
-        ticket_revision=revision,
-    )
+    receipt = confirm_for_request(request, guard_id, serializer.validated_data,
+        confirmed_via="offline_link", ticket_revision=revision)
     try:
         consume_ticket(ticket)
     except GuardDenied:

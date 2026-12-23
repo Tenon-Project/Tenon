@@ -46,21 +46,25 @@ def refresh(snapshot_id, revision):
         # versions: none。这里聚合组内全部可用镜像的项目页，取文件并集
         # 存入快照（_store 本就是增量合并语义，不做删除）。
         merged: list = []
-        primary = None
-        for mirror in health.ranked_mirrors(snapshot.group):
+        candidates = health.ranked_mirrors(snapshot.group)
+        any_success = False
+        any_failure = not candidates
+        for mirror in candidates:
             try:
-                response = upstream.fetch_project_page(mirror, snapshot.canonical_name)
+                response = health.fetch_one(mirror, snapshot.canonical_name)
             except upstream.PackageNotFound:
                 continue
             except (upstream.UpstreamError, simple_index.SimpleIndexError):
+                any_failure = True
                 continue
-            if primary is None:
-                primary = mirror
-            merged.extend(response.page.files)
-        if primary is None:
-            result = {"missing": True}
+            any_success = True
+            merged.extend((entry, mirror) for entry in response.page.files)
+        if any_success:
+            result = {"files": _store(snapshot, merged, revision)}
+        elif any_failure:
+            result = {"offline": True}
         else:
-            result = {"files": _store(snapshot, merged, revision, primary)}
+            result = {"missing": True}
         cache.set(name, result, timeout=60 if "files" in result else 10)
         return {"count": len(result.get("files", []))}
     finally:
@@ -68,26 +72,27 @@ def refresh(snapshot_id, revision):
 
 
 @transaction.atomic
-def _store(snapshot, entries, revision, source=None):
+def _store(snapshot, entries, revision):
     rows = {}
-    for entry in entries:
+    for entry, source in entries:
         if not entry.filename or len(entry.filename) > 400 or len(entry.url) > 1000:
             continue
-        rows.setdefault(entry.filename, entry)
+        rows.setdefault(entry.filename, (entry, source))
     Artifact.objects.bulk_create([
         Artifact(
             snapshot=snapshot, group=snapshot.group, original_filename=filename,
             kind=Artifact.KIND_WHEEL if filename.endswith(".whl") else Artifact.KIND_SDIST,
             source_url=entry.url, source_mirror=source, sha256=entry.hashes.get("sha256", ""),
         )
-        for filename, entry in rows.items()
+        for filename, (entry, source) in rows.items()
     ], ignore_conflicts=True, batch_size=250)
     files = []
     changed = []
     for artifact in snapshot.artifacts.all():
-        entry = rows.get(artifact.original_filename)
-        if not entry:
+        row = rows.get(artifact.original_filename)
+        if not row:
             continue
+        entry, source = row
         sha = entry.hashes.get("sha256", "")
         if artifact.sha256 and sha and sha != artifact.sha256:
             continue

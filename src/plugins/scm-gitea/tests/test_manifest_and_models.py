@@ -212,7 +212,8 @@ def test_manifest_declares_bounded_signed_repository_webhook_route():
     launcher = pages["GiteaLauncher"]
     assert launcher["entry"] == "GiteaLauncher.vue"
     assert launcher["route"] == "/plugins/scm-gitea"
-    assert launcher["menu_title"] == "Gitea 代码仓库"
+    assert not launcher.get("menu_title")
+    assert not launcher.get("menu_title_key")
     assert launcher["required_permission"] == "authenticated"
 
 

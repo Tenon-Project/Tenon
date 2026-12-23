@@ -1053,6 +1053,7 @@ class PluginCapabilityGateway:
                      "host__status", "host__capability_verified_at", "host__probe_expires_at", "host__capabilities").first()
             architecture = _canonical_architecture(placement["architecture"]) if placement is not None else None
             quota = None
+            storage_backend = disk_quota_metric = storage_backend_verified_at = None
             if (placement is not None and placement["host__status"] == RuntimeHostStatus.READY
                     and placement["host__capability_verified_at"] is not None
                     and placement["host__probe_expires_at"] is not None
@@ -1064,12 +1065,20 @@ class PluginCapabilityGateway:
                             and capability.host_instance_id == str(placement["host_instance_id"])
                             and _canonical_architecture(capability.architecture) == architecture):
                         quota = capability.disk_hard_quota
+                        storage_backend = capability.storage_backend
+                        disk_quota_metric = capability.disk_quota_metric
+                        if storage_backend is not None:
+                            storage_backend_verified_at = int(placement["host__capability_verified_at"].timestamp())
                 except (TypeError, ValueError, ContractValidationError):
                     pass
-        return {"resource_id": resource_id,
+        result = {"resource_id": resource_id,
                 "architecture": architecture,
                 "pool_id": str(placement["pool_id"]) if placement is not None else None,
                 "disk_hard_quota": quota}
+        if storage_backend is not None:
+            result.update(storage_backend=storage_backend, disk_quota_metric=disk_quota_metric,
+                          storage_backend_verified_at=storage_backend_verified_at)
+        return result
 
     def _runtime_lease_absence(self, resource_id: str) -> dict[str, object]:
         """仅在调用插件范围内核对未释放租约是否已不存在。"""

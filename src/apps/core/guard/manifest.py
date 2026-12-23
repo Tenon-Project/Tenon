@@ -95,7 +95,7 @@ MODULE_MANIFEST = ModuleManifest(
     message_templates=MESSAGE_TEMPLATES,
     routes=(
         RouteSpec("guard-preflight", "api/guard/preflight", methods=("POST",), permission=_PERMISSION_ANY_CENTER),
-        RouteSpec("guard-confirm", "api/guard/confirm/<str:challenge_id>", methods=("POST",), permission=_PERMISSION_ANY_CENTER),
+        RouteSpec("guard-confirm", "api/guard/confirm/<str:challenge_id>", methods=("GET", "POST"), permission=_PERMISSION_ANY_CENTER),
         RouteSpec("guard-confirmations", "api/guard/confirmations", methods=("GET",), permission=_PERMISSION_ANY_CENTER),
         RouteSpec("guard-confirmation-cancel", "api/guard/confirmations/<uuid:confirmation_id>/cancel", methods=("POST",), permission=_PERMISSION_ANY_CENTER),
         RouteSpec("guard-confirmation-undo", "api/guard/confirmations/<uuid:confirmation_id>/undo", methods=("POST",), permission=_PERMISSION_ANY_CENTER),
@@ -160,6 +160,15 @@ MODULE_MANIFEST = ModuleManifest(
             severity="warn",
             message_key="audit.content.guardConfirm",
             message_params_schema=("confirmation_id", "kind_id"),
+        ),
+        AuditActionSpec(
+            id="guard.password_step_up",
+            audit_module_id="guard.workflow",
+            module_id=_MODULE_ID,
+            label_key="audit.action.guardConfirm",
+            severity="warn",
+            message_key="audit.content.guardConfirm",
+            message_params_schema=("confirmation_id", "kind_id", "outcome"),
         ),
         AuditActionSpec(
             id="guard.request.create",
