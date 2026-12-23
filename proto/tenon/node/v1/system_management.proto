@@ -14,7 +14,6 @@ service SystemManagementService {
     option (tenon.options.v1.security) = {
       critical: true
       permission_code: "node.service.read"
-      safe_flag: "system_service_management"
       default_timeout_ms: 15000
       audit_category: "node.system_management"
     };
