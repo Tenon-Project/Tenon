@@ -272,3 +272,46 @@ def test_screen_push_publishes_neutral_refresh_marker(monkeypatch):
     assert "screen_update" in chunk
     assert SCREEN_STREAM_REFRESH_TYPE in chunk
     assert "total_count" not in chunk
+
+
+def test_auth_middleware_allows_builtin_uuid_sse_routes_only_with_ws_ticket():
+    from src.middleware.AuthMiddleware import AuthMiddleware
+
+    valid_paths = (
+        "/api/nodes/system-maintenance/operations/72e3e361-924c-4937-9296-b4b849da1c8c/stream",
+        "/api/nodes/system-logs/follows/72e3e361-924c-4937-9296-b4b849da1c8c/sse",
+        "/api/cluster-maintenance-runs/72e3e361-924c-4937-9296-b4b849da1c8c/stream/sse",
+    )
+    for path in valid_paths:
+        assert AuthMiddleware._is_builtin_stream_ticket_route(path, "GET", "ticket-123") is True
+        assert AuthMiddleware._is_builtin_stream_ticket_route(path, "GET", "") is False
+        assert AuthMiddleware._is_builtin_stream_ticket_route(path, "POST", "ticket-123") is False
+    assert AuthMiddleware._is_builtin_stream_ticket_route(
+        "/api/nodes/system-maintenance/operations/not-a-uuid/stream", "GET", "ticket-123"
+    ) is False
+
+
+def test_drf_exception_handler_maps_gateway_rpc_error_instead_of_500():
+    from src.apps.core.realtime.gateway_client import GatewayRpcError
+    from src.util.drfExceptionHandler import exception_handler
+
+    safe_flag_resp = exception_handler(
+        GatewayRpcError("PERMISSION_DENIED", "Operation disabled by safe flag: package_inventory_collect", grpc_code=7),
+        {},
+    )
+    assert safe_flag_resp.status_code == 403
+    assert safe_flag_resp.data["code"] == "NODE_SAFE_FLAG_DISABLED"
+    assert "package_inventory_collect" in str(safe_flag_resp.data["message"])
+
+    offline_resp = exception_handler(
+        GatewayRpcError("NODE_OFFLINE", "node offline", grpc_code=14),
+        {},
+    )
+    assert offline_resp.status_code == 503
+    assert offline_resp.data["code"] == "NODE_OFFLINE"
+
+    timeout_resp = exception_handler(
+        GatewayRpcError("RPC_TIMEOUT", "deadline exceeded", grpc_code=4),
+        {},
+    )
+    assert timeout_resp.status_code == 504

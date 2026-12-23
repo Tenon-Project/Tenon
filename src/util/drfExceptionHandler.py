@@ -21,6 +21,47 @@ def exception_handler(exc, context):
     except Exception:  # 兜底路径自身异常不应阻断原有处理
         pass
 
+    try:
+        from src.apps.core.realtime.gateway_client import GatewayRpcError
+
+        if isinstance(exc, GatewayRpcError):
+            raw_msg = str(getattr(exc, "message", "") or str(exc) or "").strip()
+            raw_code = str(getattr(exc, "code", "") or "GATEWAY_RPC_ERROR").strip().upper()
+            grpc_code = int(getattr(exc, "grpc_code", 0) or 0)
+            lower_msg = raw_msg.lower()
+            if "disabled by safe flag:" in lower_msg:
+                flag_name = raw_msg.split(":", 1)[1].strip()
+                return api_fail(
+                    message=f"节点未启用对应安全开关（{flag_name}），请在节点配置中开启后重试",
+                    code="NODE_SAFE_FLAG_DISABLED",
+                    http_status=403,
+                )
+            if grpc_code == 7 or raw_code in {"PERMISSION_DENIED", "NODE_PERMISSION_DENIED"}:
+                return api_fail(
+                    message=raw_msg or "节点拒绝执行该操作",
+                    code="NODE_PERMISSION_DENIED",
+                    http_status=403,
+                )
+            if grpc_code == 14 or raw_code in {"NODE_OFFLINE", "NODE_UNAVAILABLE", "GATEWAY_UNAVAILABLE"}:
+                return api_fail(
+                    message=raw_msg or "目标节点当前离线或暂不可达",
+                    code=raw_code,
+                    http_status=503,
+                )
+            if grpc_code == 4 or "TIMEOUT" in raw_code:
+                return api_fail(
+                    message=raw_msg or "节点响应超时，请稍后重试",
+                    code=raw_code,
+                    http_status=504,
+                )
+            return api_fail(
+                message=raw_msg or "节点通信失败",
+                code=raw_code,
+                http_status=502,
+            )
+    except Exception:  # 兜底路径自身异常不应阻断原有处理
+        pass
+
     response = drf_exception_handler(exc, context)
 
     if response is None:

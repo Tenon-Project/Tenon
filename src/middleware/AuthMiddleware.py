@@ -1,3 +1,4 @@
+import re
 from django.utils.deprecation import MiddlewareMixin
 from src.util.response_serializers import api_fail, i18n_text
 from src.util.messages import MSG_ACCOUNT_DISABLED, MSG_ILLEGAL_ACCESS, MSG_NOT_LOGGED_IN, MSG_TOKEN_EXPIRED, MSG_TOKEN_INVALID, MSG_TOKEN_MISSING, MSG_TOKEN_REVOKED
@@ -117,6 +118,11 @@ class AuthMiddleware(MiddlewareMixin):
             or self._is_s3_object_ticket_route(request.path_info)
             or self._is_plugin_stream_ticket_route(
                 request.path_info,
+                request.GET.get('ws_ticket', ''),
+            )
+            or self._is_builtin_stream_ticket_route(
+                request.path_info,
+                request.method,
                 request.GET.get('ws_ticket', ''),
             )
         ):
@@ -290,6 +296,20 @@ class AuthMiddleware(MiddlewareMixin):
             and '/' not in plugin_id
             and stream_id_local
         )
+
+    _BUILTIN_STREAM_TICKET_PATTERNS = (
+        re.compile(r"^/api/nodes/system-maintenance/operations/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/stream$"),
+        re.compile(r"^/api/nodes/system-logs/follows/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/sse$"),
+        re.compile(r"^/api/cluster-maintenance-runs/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/stream/sse$"),
+    )
+
+    @classmethod
+    def _is_builtin_stream_ticket_route(cls, path: str, method: str, ticket: str) -> bool:
+        """仅放行带一次性 ws_ticket 的内置 SSE 流端点，由目标视图严格消费并鉴权。"""
+        if str(method or "").upper() != "GET" or not str(ticket or "").strip():
+            return False
+        normalized = str(path or "")
+        return any(pattern.fullmatch(normalized) for pattern in cls._BUILTIN_STREAM_TICKET_PATTERNS)
 
     @staticmethod
     def _is_package_proxy_bridge_route(path: str) -> bool:
