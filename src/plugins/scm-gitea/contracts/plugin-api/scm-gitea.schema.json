@@ -13,7 +13,11 @@
     "credential.deploy_key.policy",
     "credential.deploy_key.ensure",
     "credential.deploy_key.status",
-    "credential.deploy_key.revoke"
+    "credential.deploy_key.revoke",
+    "credential.workspace_ssh.issue",
+    "credential.workspace_ssh.revoke",
+    "repository.workspace_user_access",
+    "repository.workspace_lfs_metadata"
   ],
   "deploy_key_contract": {
     "policy_request": {

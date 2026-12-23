@@ -44,6 +44,7 @@ def test_plugin_load_registers_membership_sso_bootstrap_and_storage_workers(monk
         "scm_gitea.membership_sync": backend._membership_sync_worker,
         "scm_gitea.credential_revocation": backend._credential_revocation_worker,
         "scm_gitea.deploy_key": backend._deploy_key_worker,
+        "scm_gitea.workspace_ssh_cleanup": backend._workspace_ssh_cleanup_worker,
         "scm_gitea.pat_revocation": backend._pat_revocation_worker,
         "scm_gitea.sso_cleanup": backend._sso_cleanup_worker,
         "scm_gitea.provider_bootstrap": backend._provider_bootstrap_worker,
@@ -67,6 +68,10 @@ def test_plugin_load_registers_membership_sso_bootstrap_and_storage_workers(monk
         "credential.deploy_key.ensure",
         "credential.deploy_key.status",
         "credential.deploy_key.revoke",
+        "credential.workspace_ssh.issue",
+        "credential.workspace_ssh.revoke",
+        "repository.workspace_user_access",
+        "repository.workspace_lfs_metadata",
         "credential.issue",
         "credential.revoke",
     }
@@ -133,6 +138,12 @@ def test_effective_manifest_has_single_instance_reconcile_jobs():
         "schedule": {"interval_seconds": 30},
         "task_type": "scm_gitea.deploy_key",
         "payload": {"batch_size": 20},
+        "single_instance": True,
+    }, {
+        "id": "workspace-ssh-key-cleanup",
+        "schedule": {"interval_seconds": 60},
+        "task_type": "scm_gitea.workspace_ssh_cleanup",
+        "payload": {"page": 1},
         "single_instance": True,
     }, {
         "id": "pat-revocation-reconcile",

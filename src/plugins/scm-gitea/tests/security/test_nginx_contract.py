@@ -120,25 +120,67 @@ def test_gitea_has_a_dedicated_virtual_host_and_private_upstream():
     data_plane = gitea
     for marker in (
         "location = /_panel_gitea_auth",
+        "location = /_panel_workspace_git_auth",
         "location = /_panel_sso",
         "location = /_panel_gitea_logout",
+        "location @workspace_lfs_metadata",
     ):
         data_plane = data_plane.replace(_block(gitea, marker), "")
     assert "proxy_pass http://django_backend" not in data_plane
 
 
-def test_git_smart_http_and_lfs_bypass_panel_auth_and_stream_directly():
+def test_git_smart_http_and_lfs_only_validate_workspace_proof_and_stream_directly():
     text = _text()
     smart_http = _block(text, "location ~ ^/[^/]+/[^/]+\\.git/")
 
-    assert "auth_request" not in smart_http
+    assert "auth_request /_panel_workspace_git_auth;" in smart_http
     assert "proxy_pass http://gitea_backend;" in smart_http
     assert "proxy_request_buffering off;" in smart_http
     assert "proxy_buffering off;" in smart_http
     assert "client_max_body_size 0;" in smart_http
-    assert "X-WEBAUTH-USER \"\"" in smart_http
+    assert "X-WEBAUTH-USER $tenon_domain_git_user;" in smart_http
+    assert "X-WEBAUTH-EMAIL \"\"" in smart_http
+    assert "Authorization $tenon_git_upstream_auth;" in smart_http
     for endpoint in ("info/refs", "git-upload-pack", "git-receive-pack", "info/lfs"):
         assert endpoint in smart_http
+    for server, upstream_host in ((_server_block(text, GITEA_DOMAIN), "panel-internal"),
+                                  (_server_block(text, PANEL_DOMAIN), "$http_host")):
+        auth = _block(server, "location = /_panel_workspace_git_auth")
+        assert "internal;" in auth
+        assert "proxy_pass_request_body off;" in auth
+        assert 'proxy_set_header Content-Length "";' in auth
+        assert "proxy_set_header Accept application/json;" in auth
+        assert 'proxy_set_header Content-Type "";' in auth
+        assert "if ($tenon_git_workspace_credential = 0) { return 204; }" in auth
+        assert "X-Original-URI $request_uri" in auth
+        assert "X-Original-Host $http_host" in auth
+        assert f"proxy_set_header Host {upstream_host};" in auth
+        assert f"proxy_set_header X-Forwarded-Host {upstream_host};" in auth
+        assert "proxy_set_header X-Forwarded-Proto $scheme;" in auth
+        assert "proxy_pass http://django_backend/api/plugins/training-workspace/git-http/auth;" in auth
+        metadata = _block(server, "location @workspace_lfs_metadata")
+        assert "client_max_body_size 128k;" in metadata
+        assert "proxy_request_buffering on;" in metadata
+        assert "rewrite ^ /api/plugins/training-workspace/git-http/lfs-metadata break;" in metadata
+        assert "proxy_pass http://django_backend;" in metadata
+        assert "X-Original-Method $request_method" in metadata
+        assert "X-Original-URI $request_uri" in metadata
+        assert "X-Original-Host $http_host" in metadata
+        assert f"proxy_set_header Host {upstream_host};" in metadata
+        assert f"proxy_set_header X-Forwarded-Host {upstream_host};" in metadata
+        assert "proxy_set_header X-Forwarded-Proto $scheme;" in metadata
+        assert "Authorization $http_authorization" in metadata
+        assert "X-Original-LFS-Content-Type $http_content_type" in metadata
+        assert "proxy_set_header Content-Type application/json;" in metadata
+        assert "proxy_set_header Accept application/json;" in metadata
+        assert 'Cookie "";' in metadata
+        assert "if ($tenon_git_lfs_metadata = 1) { return 418; }" in server
+        assert "if ($tenon_git_lfs_metadata_too_large = 1) { return 413; }" in server
+        assert "error_page 418 = @workspace_lfs_metadata;" in server
+    assert "return 404;" in _block(text, "location = /api/plugins/training-workspace/git-http/lfs-metadata")
+    assert "return 404;" in _block(text, "location ^~ /api/plugins/training-workspace/git-http/")
+    assert '1:.*[.]git/info/lfs/(?:objects/batch|verify)$' in _block(text, 'map "$tenon_git_workspace_credential:$request_uri"')
+    assert "default $http_authorization;" in _block(text, "map $http_authorization $tenon_git_upstream_auth")
 
 
 def test_gitea_api_and_oauth_token_endpoints_never_use_django_auth_request():

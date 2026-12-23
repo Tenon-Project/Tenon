@@ -1,5 +1,15 @@
 version: 1
 mappings:
+  - test_id: plugins.scm-gitea.tests.test_workspace_lfs_metadata
+    surfaces: [plugin, api, secret, network]
+    entrypoints: [plugins/scm-gitea/backend/services/workspace_lfs_metadata.py, plugins/scm-gitea/backend/__init__.py]
+    attack_types: [idor, secret_disclosure, ssrf, validation]
+    matrix_refs: [scm_gitea.provider_boundary]
+  - test_id: plugins.scm-gitea.tests.test_workspace_ssh_session
+    surfaces: [plugin, api, secret, worker]
+    entrypoints: [plugins/scm-gitea/backend/services/workspace_ssh_session.py, plugins/scm-gitea/backend/__init__.py]
+    attack_types: [idor, replay, privilege_escalation, secret_disclosure, recovery]
+    matrix_refs: [scm_gitea.provider_boundary]
   - test_id: plugins.scm-gitea.tests.security.test_repository_retry_scope
     surfaces: [plugin, scm, secret, worker]
     entrypoints: [plugins/scm-gitea/backend/services/repository_control_plane.py]

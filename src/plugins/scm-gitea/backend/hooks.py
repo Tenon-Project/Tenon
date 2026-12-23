@@ -358,6 +358,18 @@ def _scheduler_deploy_key_reconcile():
 
 
 @scheduler_job(
+    id="workspace-ssh-key-cleanup",
+    schedule={"interval_seconds": 60},
+    task_type="scm_gitea.workspace_ssh_cleanup",
+    payload={"page": 1},
+    single_instance=True,
+)
+def _scheduler_workspace_ssh_key_cleanup():
+    """回收到期的宿主专用用户公钥。"""
+    pass
+
+
+@scheduler_job(
     id="pat-revocation-reconcile",
     schedule={"interval_seconds": 30},
     task_type="scm_gitea.pat_revocation",

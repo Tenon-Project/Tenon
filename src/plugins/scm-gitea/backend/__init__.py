@@ -113,6 +113,44 @@ def _credential_revocation_worker(payload=None):
     return {"completed": completed, "retried": retried}
 
 
+def _workspace_ssh_cleanup_worker(payload=None):
+    """分页回收异常退出后遗留的已到期 Workspace SSH 公钥。"""
+    import time
+    from src.plugin_sdk.data import DataQuery, DataSort, PageDTO
+
+    if _plugin_instance is None:
+        raise RuntimeError("scm-gitea plugin is not loaded")
+    data = {} if payload is None else payload
+    if type(data) is not dict or set(data) - {"page"}:
+        raise ValueError("workspace SSH cleanup payload is invalid")
+    number = data.get("page", 1)
+    if type(number) is not int or not 1 <= number <= 2000:
+        raise ValueError("workspace SSH cleanup page is invalid")
+    service = _plugin_instance._workspace_ssh_session_service(create_secret=False)
+    if service is None:
+        return {"completed": 0, "failed": 0}
+    page = _plugin_instance.ctx.data.repository("GiteaUserMapping").list(DataQuery(
+        ordering=(DataSort("id"),), page=number, page_size=20, select=("user_id",),
+    ))
+    if type(page) is not PageDTO or type(page.total) is not int or page.total < 0:
+        raise ValueError("workspace SSH cleanup directory is invalid")
+    completed = failed = 0
+    for row in page.records:
+        try:
+            completed += service.cleanup_user(row.fields["user_id"])
+        except GiteaApiError as error:
+            if error.status_code != 404:
+                failed += 1
+        except (PermissionError, ValueError, LookupError):
+            failed += 1
+    if page.total > number * 20:
+        _plugin_instance.host_enqueue_task("default", "scm_gitea.workspace_ssh_cleanup",
+            {"page": number + 1}, idempotency_key=f"workspace-ssh-cleanup:{int(time.time()) // 60}:{number + 1}")
+    if failed:
+        Log.warning(f"scm-gitea workspace SSH key cleanup failed for {failed} users on page {number}")
+    return {"completed": completed, "failed": failed}
+
+
 def _deploy_key_worker(payload=None):
     """处理 deploy key 创建、撤销与到期回收条目。
 
@@ -295,6 +333,10 @@ class ScmGiteaPlugin(PluginService):
             _deploy_key_worker,
         )
         self.host_register_worker_handler(
+            "scm_gitea.workspace_ssh_cleanup",
+            _workspace_ssh_cleanup_worker,
+        )
+        self.host_register_worker_handler(
             "scm_gitea.pat_revocation",
             _pat_revocation_worker,
         )
@@ -362,6 +404,18 @@ class ScmGiteaPlugin(PluginService):
             "credential.deploy_key.revoke": lambda payload, caller: self.plugin_deploy_key_revoke(
                 payload,
                 caller_plugin_id=caller,
+            ),
+            "credential.workspace_ssh.issue": lambda payload, caller: self.plugin_workspace_ssh_issue(
+                payload, caller_plugin_id=caller,
+            ),
+            "credential.workspace_ssh.revoke": lambda payload, caller: self.plugin_workspace_ssh_revoke(
+                payload, caller_plugin_id=caller,
+            ),
+            "repository.workspace_user_access": lambda payload, caller: self.plugin_workspace_user_access(
+                payload, caller_plugin_id=caller,
+            ),
+            "repository.workspace_lfs_metadata": lambda payload, caller: self.plugin_workspace_lfs_metadata(
+                payload, caller_plugin_id=caller,
             ),
             "credential.issue": lambda payload, caller: self.plugin_credential_issue(
                 payload,
@@ -967,6 +1021,129 @@ class ScmGiteaPlugin(PluginService):
 
     def plugin_deploy_key_revoke(self, payload, *, caller_plugin_id: str):
         return self._deploy_key_control_plane(caller_plugin_id).revoke(payload)
+
+    def _workspace_ssh_session_service(self, *, create_secret: bool):
+        """使用宿主持久密钥签名公钥标题，避免清理误伤其他用户密钥。"""
+        import secrets
+        import time
+        from src.plugin_sdk.errors import PluginConflictError
+        from .services.workspace_ssh_session import WorkspaceSshSessionService
+
+        namespace, key = "workspace-ssh", "cleanup-signing-v1"
+        try:
+            secret = self.host_resolve_secret(namespace, key)
+        except KeyError:
+            if not create_secret:
+                return None
+            try:
+                self.host_claim_secret(namespace, key, secrets.token_urlsafe(48),
+                    "workspace-ssh-cleanup-signing-v1", allow_reclaim=False)
+            except PluginConflictError:
+                pass
+            secret = self.host_resolve_secret(namespace, key)
+        if (secret.plugin_id != self.plugin_id or secret.namespace != namespace
+                or secret.key != key or type(secret.value) is not str):
+            raise PermissionError("workspace SSH cleanup secret is invalid")
+        return WorkspaceSshSessionService(client=self.build_client(), store=self._data_repository(),
+                                          cleanup_secret=secret.value, now=lambda: int(time.time()))
+
+    def plugin_workspace_ssh_issue(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        """只为可信 Agent 路由的原生 Git 操作登记实际用户一次性公钥。"""
+        from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
+        from .services.deploy_key_control_plane import _known_hosts
+
+        fields = {"actor", "project_id", "repository_id", "request_id", "public_key", "expires_at", "operation"}
+        if caller_plugin_id != "training-workspace" or type(payload) is not dict or set(payload) != fields:
+            raise PermissionError("trusted workspace SSH request is required")
+        actor = payload["actor"]
+        if type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int or actor["user_id"] < 1:
+            raise PermissionError("workspace SSH actor is invalid")
+        context_actor = get_actor_user_id(default=None)
+        if context_actor is not None and context_actor != actor["user_id"]:
+            raise PermissionError("workspace SSH actor differs")
+        scope = get_invocation_project_ids()
+        if scope and payload["project_id"] not in scope:
+            raise PermissionError("workspace SSH project scope differs")
+        account = self.host_get_user_account_status(actor["user_id"])
+        if not account or account.get("is_active") is not True:
+            raise PermissionError("workspace SSH account is unavailable")
+        known_hosts = _known_hosts(str(self.get_setting("ssh_known_hosts", "")))
+        if not known_hosts:
+            raise PermissionError("workspace SSH host key is unavailable")
+        service = self._workspace_ssh_session_service(create_secret=True)
+        result = service.issue(caller=caller_plugin_id, user_id=actor["user_id"],
+            project_id=payload["project_id"], repository_id=payload["repository_id"],
+            request_id=payload["request_id"], public_key=payload["public_key"], expires_at=payload["expires_at"],
+            operation=payload["operation"])
+        self.write_audit(actor["user_id"], "scm.gitea.credential.issue", "ScmGitea",
+                         f"workspace SSH repository_id={payload['repository_id']} key_id={result['key_id']}")
+        return {**result, "ssh_known_hosts": known_hosts}
+
+    def plugin_workspace_user_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        """在每次 Git HTTP/SSH 操作前复验实际用户的仓库权限。"""
+        from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
+        from .services.workspace_ssh_session import authorize_workspace_repository
+
+        fields = {"actor", "project_id", "repository_id", "operation"}
+        if caller_plugin_id != "training-workspace" or type(payload) is not dict or set(payload) != fields:
+            raise PermissionError("trusted workspace SSH request is required")
+        actor = payload["actor"]
+        if type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int or actor["user_id"] < 1:
+            raise PermissionError("workspace SSH actor is invalid")
+        context_actor = get_actor_user_id(default=None)
+        if context_actor is not None and context_actor != actor["user_id"]:
+            raise PermissionError("workspace SSH actor differs")
+        scope = get_invocation_project_ids()
+        if scope and payload["project_id"] not in scope:
+            raise PermissionError("workspace SSH project scope differs")
+        account = self.host_get_user_account_status(actor["user_id"])
+        if not account or account.get("is_active") is not True:
+            raise PermissionError("workspace Git account is unavailable")
+        authorize_workspace_repository(self.build_client(), self._data_repository(), caller=caller_plugin_id, user_id=actor["user_id"],
+            project_id=payload["project_id"], repository_id=payload["repository_id"], operation=payload["operation"])
+        return {"authorized": True}
+
+    def plugin_workspace_lfs_metadata(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        """仅向经过实时授权的实际用户代理有限的 LFS 元数据。"""
+        from .services.workspace_lfs_metadata import workspace_lfs_metadata
+        from .serializers import stable_user_name
+
+        if (type(payload) is not dict or set(payload) != {"actor", "project_id", "repository_id", "operation", "metadata"}
+                or payload["operation"] not in {"download", "upload", "verify"}):
+            raise PermissionError("workspace LFS request is invalid")
+        self.plugin_workspace_user_access({
+            "actor": payload["actor"], "project_id": payload["project_id"], "repository_id": payload["repository_id"],
+            "operation": "read" if payload["operation"] == "download" else "write",
+        }, caller_plugin_id=caller_plugin_id)
+        repository = self._data_repository().get_repository_binding(payload["repository_id"])
+        if (not repository or repository.get("owner_plugin_id") != caller_plugin_id
+                or repository.get("project_id") != payload["project_id"] or repository.get("state") != "active"):
+            raise PermissionError("workspace LFS repository is unavailable")
+        return workspace_lfs_metadata(request=self.http_request, base_url=str(self.get_setting("api_base_url", DEFAULT_API_BASE_URL)),
+            repository=repository, project_id=payload["project_id"], username=stable_user_name(payload["actor"]["user_id"]),
+            operation=payload["operation"], metadata=payload["metadata"])
+
+    def plugin_workspace_ssh_revoke(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        """仅删除通过签名标题确认的临时用户公钥。"""
+        from src.plugin_sdk.runtime import get_actor_user_id
+
+        fields = {"actor", "key_id", "title"}
+        if caller_plugin_id != "training-workspace" or type(payload) is not dict or set(payload) != fields:
+            raise PermissionError("trusted workspace SSH request is required")
+        actor = payload["actor"]
+        if type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int or actor["user_id"] < 1:
+            raise PermissionError("workspace SSH actor is invalid")
+        context_actor = get_actor_user_id(default=None)
+        if context_actor is not None and context_actor != actor["user_id"]:
+            raise PermissionError("workspace SSH actor differs")
+        service = self._workspace_ssh_session_service(create_secret=False)
+        if service is None:
+            raise PermissionError("workspace SSH session cleanup is unavailable")
+        service.revoke(caller=caller_plugin_id, user_id=actor["user_id"],
+                       key_id=payload["key_id"], title=payload["title"])
+        self.write_audit(actor["user_id"], "scm.gitea.credential.revoke", "ScmGitea",
+                         f"workspace SSH key_id={payload['key_id']}")
+        return {"revoked": True}
 
     def plugin_credential_issue(self, payload, *, caller_plugin_id: str):
         """签发凭据：优先 OAuth，不可用时按设置降级到 PAT fallback。"""
