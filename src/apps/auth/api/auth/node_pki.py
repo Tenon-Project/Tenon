@@ -1,10 +1,14 @@
 """节点 PKI/CA 对外与网关内部接口（/api/auth/node/ca, enroll, renew-cert）。"""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
+from functools import cache
+from threading import Lock
 
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
+from django.utils.cache import get_conditional_response, patch_cache_control, patch_vary_headers
 
 from src.apps.node_manager.pki.ca import NodePkiError, get_active_ca
 from src.apps.node_manager.pki.enrollment import (
@@ -18,6 +22,7 @@ from src.util.response_serializers import api_error, api_fail, api_success
 
 _GATEWAY_SECRET_HEADER = "HTTP_X_TENON_GATEWAY_SECRET"
 _GATEWAY_INTERNAL_SECRET_ENV = "TENON_GATEWAY_INTERNAL_SECRET"
+_POLICY_SNAPSHOT_LOCK = Lock()
 
 
 def get_active_node_ca(request: HttpRequest):
@@ -98,17 +103,9 @@ def renew_node_certificate_internal(request: HttpRequest):
     return api_success(data=result)
 
 
-def get_node_method_policies(request: HttpRequest):
-    """向已认证的网关提供当前由 proto 生成的节点 RPC 策略。"""
-    expected_secret = str(os.getenv(_GATEWAY_INTERNAL_SECRET_ENV) or "")
-    actual_secret = str(request.META.get(_GATEWAY_SECRET_HEADER) or "")
-    if not expected_secret or not actual_secret or not hmac.compare_digest(actual_secret, expected_secret):
-        return api_fail(
-            message="网关内部身份校验失败",
-            code="GATEWAY_AUTH_FAILED",
-            http_status=403,
-        )
-
+@cache
+def _node_method_policy_snapshot() -> tuple[bytes, str]:
+    """Serialize the immutable generated policy set once per process."""
     from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
     policies = [
@@ -127,7 +124,28 @@ def get_node_method_policies(request: HttpRequest):
         for policy in METHOD_POLICIES.values()
         if policy.service.startswith("tenon.node.v1.")
     ]
-    return api_success(data={"policies": policies})
+    body = api_success(data={"policies": policies}).content
+    return body, f'"sha256-{hashlib.sha256(body).hexdigest()}"'
+
+
+def get_node_method_policies(request: HttpRequest):
+    """向已认证的网关提供当前由 proto 生成的节点 RPC 策略。"""
+    expected_secret = str(os.getenv(_GATEWAY_INTERNAL_SECRET_ENV) or "")
+    actual_secret = str(request.META.get(_GATEWAY_SECRET_HEADER) or "")
+    if not expected_secret or not actual_secret or not hmac.compare_digest(actual_secret, expected_secret):
+        return api_fail(
+            message="网关内部身份校验失败",
+            code="GATEWAY_AUTH_FAILED",
+            http_status=403,
+        )
+
+    with _POLICY_SNAPSHOT_LOCK:
+        body, etag = _node_method_policy_snapshot()
+    response = HttpResponse(body, content_type="application/json")
+    response["ETag"] = etag
+    patch_cache_control(response, private=True, no_cache=True)
+    patch_vary_headers(response, ["X-Tenon-Gateway-Secret"])
+    return get_conditional_response(request, etag=etag, response=response)
 
 
 __all__ = [
