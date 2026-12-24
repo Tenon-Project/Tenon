@@ -1,0 +1,16 @@
+{
+	"Path": "github.com/drakkan/sftpgo/v2",
+	"Version": "v2.7.6",
+	"Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/drakkan/sftpgo/v2/@v/v2.7.6.info",
+	"GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/drakkan/sftpgo/v2/@v/v2.7.6.mod",
+	"Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/drakkan/sftpgo/v2/@v/v2.7.6.zip",
+	"Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/github.com/drakkan/sftpgo/v2@v2.7.6",
+	"Sum": "h1:DyIeyEXSC99K9SUu+sV0cyt/s+tSSuG7lsYNbnNom/Q=",
+	"GoModSum": "h1:wDiUR2kb6npiUmXYA093GsNHZhHoobcwk/pV2V+Fx4g=",
+	"Origin": {
+		"VCS": "git",
+		"URL": "https://github.com/drakkan/sftpgo",
+		"Hash": "62ae9ba3957e9ed52b44a4f885e805e2d7b35972",
+		"Ref": "refs/tags/v2.7.6"
+	}
+}

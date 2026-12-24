@@ -1,0 +1,42 @@
+Package: openssh-client
+Source: openssh
+Version: 1:10.6p2-1~bpo13+1
+Installed-Size: 3540
+Maintainer: Debian OpenSSH Maintainers <debian-ssh@lists.debian.org>
+Architecture: amd64
+Replaces: openssh-sk-helper, ssh
+Provides: ssh-client
+Depends: init-system-helpers (>= 1.52), openssh-common (= 1:10.6p2-1~bpo13+1), systemd | systemd-standalone-sysusers | systemd-sysusers, libc6 (>= 2.38), libedit2 (>= 2.11-20080614-0), libselinux1 (>= 3.1~), libssl3t64 (>= 3.0.0), zlib1g (>= 1:1.1.4)
+Recommends: xauth
+Suggests: keychain, libpam-ssh, monkeysphere, ssh-askpass
+Conflicts: openssh-server (<< 1:10.3p1-6~)
+Breaks: openssh-sk-helper
+Description: secure shell (SSH) client, for secure access to remote machines
+Description-md5: bc675a306738b4fd02bc20692ac0e688
+Multi-Arch: foreign
+Homepage: https://www.openssh.com/
+Section: net
+Priority: standard
+Filename: pool/main/o/openssh/openssh-client_10.6p2-1~bpo13+1_amd64.deb
+Size: 709944
+SHA256: ba70f547edadc03d5803fbf08c5b6d4dbabb7da7373ef51d88bf70bcd303edd4
+
+Package: openssh-common
+Source: openssh
+Version: 1:10.6p2-1~bpo13+1
+Installed-Size: 1630
+Maintainer: Debian OpenSSH Maintainers <debian-ssh@lists.debian.org>
+Architecture: amd64
+Replaces: openssh-client (<< 1:10.3p1-6~)
+Depends: libc6 (>= 2.38), libfido2-1 (>= 1.8.0), libselinux1 (>= 3.1~), libssl3t64 (>= 3.0.0)
+Breaks: openssh-client (<< 1:10.3p1-6~)
+Description: common files for OpenSSH
+Description-md5: 69a36c0983887f8b7ba625bcece0aefa
+Multi-Arch: foreign
+Homepage: https://www.openssh.com/
+Section: net
+Priority: standard
+Filename: pool/main/o/openssh/openssh-common_10.6p2-1~bpo13+1_amd64.deb
+Size: 520888
+SHA256: d4ce4e43779ff91f88b1af7f49e94275b0180cbdeef384a03fb5ceadd3d0c682
+

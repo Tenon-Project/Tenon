@@ -1,0 +1,108 @@
+{
+  "github.com/go-jose/go-jose/v4": {
+    "Path": "github.com/go-jose/go-jose/v4",
+    "Version": "v4.1.6",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/go-jose/go-jose/v4/@v/v4.1.6.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/go-jose/go-jose/v4/@v/v4.1.6.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/go-jose/go-jose/v4/@v/v4.1.6.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/github.com/go-jose/go-jose/v4@v4.1.6",
+    "Sum": "h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=",
+    "GoModSum": "h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=",
+    "Origin": {
+      "VCS": "git",
+      "URL": "https://github.com/go-jose/go-jose",
+      "Hash": "a0111f82742fa92bceec9ede40845e73319e6230",
+      "Ref": "refs/tags/v4.1.6"
+    }
+  },
+  "github.com/klauspost/compress": {
+    "Path": "github.com/klauspost/compress",
+    "Version": "v1.20.3",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/klauspost/compress/@v/v1.20.3.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/klauspost/compress/@v/v1.20.3.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/github.com/klauspost/compress/@v/v1.20.3.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/github.com/klauspost/compress@v1.20.3",
+    "Sum": "h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=",
+    "GoModSum": "h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=",
+    "Origin": {
+      "VCS": "git",
+      "URL": "https://github.com/klauspost/compress",
+      "Hash": "b946d41b75cee10ea255ced85179e5224748a023",
+      "Ref": "refs/tags/v1.20.3"
+    }
+  },
+  "golang.org/x/crypto": {
+    "Path": "golang.org/x/crypto",
+    "Version": "v0.60.0",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/crypto/@v/v0.60.0.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/crypto/@v/v0.60.0.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/crypto/@v/v0.60.0.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/golang.org/x/crypto@v0.60.0",
+    "Sum": "h1:ZZMKc4TJTB73XU6H3cfAlI5bOWTnn47DUwAop52Vv/I=",
+    "GoModSum": "h1:NhOHI5RBk/SM9yMD4GtHS6kNo+dnvAWYDXffMinM6+U=",
+    "Origin": {
+      "VCS": "git",
+      "URL": "https://go.googlesource.com/crypto",
+      "Hash": "988db5b9fb6ef97414c924ef49936378bcf0ca9c",
+      "Ref": "refs/tags/v0.60.0"
+    }
+  },
+  "golang.org/x/net": {
+    "Path": "golang.org/x/net",
+    "Version": "v0.64.0",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/net/@v/v0.64.0.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/net/@v/v0.64.0.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/net/@v/v0.64.0.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/golang.org/x/net@v0.64.0",
+    "Sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+    "GoModSum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+    "Origin": {
+      "VCS": "git",
+      "URL": "https://go.googlesource.com/net",
+      "Hash": "65c284c7f939c05cc59a39ffb1ce2d420c74c273",
+      "Ref": "refs/tags/v0.64.0"
+    }
+  },
+  "golang.org/x/sys": {
+    "Path": "golang.org/x/sys",
+    "Version": "v0.50.0",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/sys/@v/v0.50.0.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/sys/@v/v0.50.0.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/sys/@v/v0.50.0.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/golang.org/x/sys@v0.50.0",
+    "Sum": "h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=",
+    "GoModSum": "h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og="
+  },
+  "golang.org/x/term": {
+    "Path": "golang.org/x/term",
+    "Version": "v0.48.0",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/term/@v/v0.48.0.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/term/@v/v0.48.0.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/term/@v/v0.48.0.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/golang.org/x/term@v0.48.0",
+    "Sum": "h1:G6UU1eiSB8nl3DzeUGt7Mg+2SctI8tPS6Z5/mBt6cOk=",
+    "GoModSum": "h1:BRDLHCZr2SUjIeBHHpRyQeC9xzSAVbzY2rvKgafnHf4=",
+    "Origin": {
+      "VCS": "git",
+      "URL": "https://go.googlesource.com/term",
+      "Hash": "91b12352ff53e31b89c322da2261ab29e7af83f1",
+      "Ref": "refs/tags/v0.48.0"
+    }
+  },
+  "golang.org/x/text": {
+    "Path": "golang.org/x/text",
+    "Version": "v0.44.0",
+    "Info": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/text/@v/v0.44.0.info",
+    "GoMod": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/text/@v/v0.44.0.mod",
+    "Zip": "/Volumes/External/AppData/Caches/go/pkg/mod/cache/download/golang.org/x/text/@v/v0.44.0.zip",
+    "Dir": "/Volumes/External/AppData/Caches/go/pkg/mod/golang.org/x/text@v0.44.0",
+    "Sum": "h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=",
+    "GoModSum": "h1:S4FR1waQ9LbjQTls97SyRjDaUUVkaM+cXwwuG/G+MwY=",
+    "Origin": {
+      "VCS": "git",
+      "URL": "https://go.googlesource.com/text",
+      "Hash": "6070ac32abcdd1670599eeb3ee4d513c8184a513",
+      "Ref": "refs/tags/v0.44.0"
+    }
+  }
+}

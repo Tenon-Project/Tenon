@@ -1,0 +1,37 @@
+{
+  "source_release": "v2.7.6",
+  "source_commit": "62ae9ba3957e9ed52b44a4f885e805e2d7b35972",
+  "files_sha256": {
+    "linux-out/sftpgo": "747910e48bb5ac2ada693c32857486cc3d31c2286a1200e207784a69d8d2d77e",
+    "sftpgo-old": "c1b3ee4f7ff0baaf8424a3c0c33c5cc470ed4f72c920a3f7a705bdc60fd77124",
+    "vendor-source-verified.tar.xz": "f6da983e8d35bb698e4d8e99120a61cf0234f90eed396950bbee1a58d705cbad",
+    "go-linux-amd64.tar.gz": "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f",
+    "vendor-src/go.mod": "a276a65123bb48e1161b2f2f5c68ead817f6d8dd55e94bfdf42f74e84e510e29",
+    "vendor-src/go.sum": "03f4507ae9c76f2ea9f582ee9d45b8e148dd008ec998e6824fb2af489eae1d15",
+    "vendor-src/vendor/modules.txt": "1d268257435da47434e1ddf919efd6884fb514b747db9b079cf18f323de84139",
+    "module-provenance.json": "20492a0b681894fabbc6362d77ccff0556cf61640959eec7e67882a0653f4e23",
+    "vendor-update-provenance.json": "da7cc189425d1b24941099fdaf6a7d6807dabdd7345a10e496e281e3c6e41b24",
+    "BUILD-RECIPE.txt": "7250c4e3d42c801eed61bf61a02e352f45e6dd3a728f95f86adaf966aec4d48e",
+    "new-buildinfo.txt": "7b896d8a275361916d7927aa465f98d6352074f32bd558bdf33ef00d2b8b1954",
+    "old-buildinfo.txt": "75b65369cc062880556b5d75190a2a2704958d379c572f13ef735ecc500042ce",
+    "new-binary-trivy.json": "6f7037ce7fe193784bbcdcecacac27d8bd98c64cc5be5eb035b90ef8bc2b5d8f",
+    "old-binary-trivy.json": "9419e82e4b00271c5dbee84f81886b12d2204ab31c6f8ba55d5adafde436eaab",
+    "old-sftp-smoke.log": "6efd5e5cd5743447c6938d723ddb82989520b7dee1be4a28da2811f3827cb71b",
+    "new-sftp-smoke.log": "6efd5e5cd5743447c6938d723ddb82989520b7dee1be4a28da2811f3827cb71b",
+    "smoke-sftpgo.py": "6d55e661eefaf6c7efbc59076276905b6684af75b6c9d52afa46dc9729e549b5",
+    "build-cgo.log": "6fc6371e22e7441e657b77caf9f8f867abe2b76c05588fcce7b3494b57537831",
+    "cgo-builder-cached/Dockerfile": "edda7af448833ce380d646465e6530b2195ab6bc147465eead14590230f165c7",
+    "cgo-builder-cached.log": "74223561016f8281bc75feb9763301213589e77783960856e9585790a7b74640",
+    "cgo-builder-offline/PACKAGES.txt": "ff0092e9bcab47236d3c237bbdc4a19fd56ee21451a04232d124041ed3c8125c",
+    "trivy-cache/db/metadata.json": "147750044e5b018ef118889c838ac0504f4852efb338cfa2bcfefee64d0e7b91"
+  },
+  "runtime_features": "+metrics +azblob +gcs +s3 +bolt +mysql +pgsql +sqlite -unixcrypt +portable",
+  "old_new_module_counts": [
+    153,
+    153
+  ],
+  "high": 0,
+  "critical": 0,
+  "unknown": 0,
+  "medium": 3
+}

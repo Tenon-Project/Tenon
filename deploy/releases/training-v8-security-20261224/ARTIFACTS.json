@@ -1,0 +1,76 @@
+{
+  "base_tag": "tenon-nas/panel:training-v8-unified-20261224",
+  "base_image_id": "sha256:128ea68d9593555a7ac824f25290de0af944a67d562e00cf52a39f2b53c2d1da",
+  "target_tag": "tenon-nas/panel:training-v8-unified-security-20261224",
+  "artifacts": [
+    {
+      "path": "debs/openssh-client_1%3a10.6p2-1~bpo13+1_amd64.deb",
+      "sha256": "ba70f547edadc03d5803fbf08c5b6d4dbabb7da7373ef51d88bf70bcd303edd4",
+      "url": "https://deb.debian.org/debian/pool/main/o/openssh/openssh-client_10.6p2-1~bpo13+1_amd64.deb",
+      "package": "openssh-client",
+      "version": "1:10.6p2-1~bpo13+1"
+    },
+    {
+      "path": "debs/openssh-common_1%3a10.6p2-1~bpo13+1_amd64.deb",
+      "sha256": "d4ce4e43779ff91f88b1af7f49e94275b0180cbdeef384a03fb5ceadd3d0c682",
+      "url": "https://deb.debian.org/debian/pool/main/o/openssh/openssh-common_10.6p2-1~bpo13+1_amd64.deb",
+      "package": "openssh-common",
+      "version": "1:10.6p2-1~bpo13+1"
+    },
+    {
+      "path": "debs/systemd-standalone-sysusers_257.13-1~deb13u1_amd64.deb",
+      "sha256": "275f9d8db80664b887ee717fbd3b507c95e11b7805f4223a42a9534f403ba314",
+      "url": "https://deb.debian.org/debian/pool/main/s/systemd/systemd-standalone-sysusers_257.13-1~deb13u1_amd64.deb",
+      "package": "systemd-standalone-sysusers",
+      "version": "257.13-1~deb13u1"
+    },
+    {
+      "path": "debs/libc-bin_2.41-12+deb13u6_amd64.deb",
+      "sha256": "dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc-bin_2.41-12+deb13u6_amd64.deb",
+      "package": "libc-bin",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "path": "debs/libc6_2.41-12+deb13u6_amd64.deb",
+      "sha256": "e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_amd64.deb",
+      "package": "libc6",
+      "version": "2.41-12+deb13u6"
+    },
+    {
+      "path": "debs/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb",
+      "sha256": "23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb",
+      "package": "libzstd1",
+      "version": "1.5.7+dfsg-1+deb13u1"
+    },
+    {
+      "path": "debs/login.defs_1%3a4.17.5-0+deb13u1_all.deb",
+      "sha256": "3fb067d6e9491eb88024ed12f2356394c1ae60e6da50291830ec9bccb28bd798",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/s/shadow/login.defs_4.17.5-0+deb13u1_all.deb",
+      "package": "login.defs",
+      "version": "1:4.17.5-0+deb13u1"
+    },
+    {
+      "path": "debs/passwd_1%3a4.17.5-0+deb13u1_amd64.deb",
+      "sha256": "35deae8ce611c865bc9fc88120d9e4eaa93e001324a1db8403adfec280ce693b",
+      "url": "https://deb.debian.org/debian-security/pool/updates/main/s/shadow/passwd_4.17.5-0+deb13u1_amd64.deb",
+      "package": "passwd",
+      "version": "1:4.17.5-0+deb13u1"
+    },
+    {
+      "path": "python/setuptools-84.1.0-py3-none-any.whl",
+      "sha256": "5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9",
+      "url": "https://files.pythonhosted.org/packages/18/02/b4bbb90f8f29e334898ff45c6d9b1fffaa6f378017052b3023a06262b5f7/setuptools-84.1.0-py3-none-any.whl",
+      "package": "setuptools",
+      "version": "84.1.0"
+    },
+    {
+      "path": "sftpgo/sftpgo",
+      "sha256": "747910e48bb5ac2ada693c32857486cc3d31c2286a1200e207784a69d8d2d77e",
+      "rebuild": "sftpgo/BUILD-RECIPE.txt",
+      "source_release": "v2.7.6"
+    }
+  ]
+}

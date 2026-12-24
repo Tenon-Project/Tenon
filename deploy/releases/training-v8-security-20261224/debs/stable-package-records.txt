@@ -1,0 +1,115 @@
+Package: systemd-standalone-sysusers
+Source: systemd
+Version: 257.13-1~deb13u1
+Installed-Size: 340
+Maintainer: Debian systemd Maintainers <pkg-systemd-maintainers@lists.alioth.debian.org>
+Architecture: amd64
+Replaces: systemd (<< 249.3-3), systemd-sysusers
+Provides: systemd-sysusers (= 257.13-1~deb13u1)
+Depends: libc6 (>= 2.38), libcap2 (>= 1:2.10), libcrypt1 (>= 1:4.4.0), libselinux1 (>= 3.1~)
+Suggests: libcryptsetup12, libidn2-0, libtss2-rc0t64
+Conflicts: systemd (<< 249.3-3), systemd-sysusers
+Description: standalone sysusers binary for use in non-systemd systems
+Description-md5: 59eb167fc8fbdb9ddb8918d80524736d
+Homepage: https://systemd.io
+Section: admin
+Priority: optional
+Filename: pool/main/s/systemd/systemd-standalone-sysusers_257.13-1~deb13u1_amd64.deb
+Size: 170972
+MD5sum: 983d764afe4903a02d1011d64d9ee164
+SHA256: 275f9d8db80664b887ee717fbd3b507c95e11b7805f4223a42a9534f403ba314
+
+Package: libc-bin
+Source: glibc
+Version: 2.41-12+deb13u6
+Installed-Size: 2123
+Maintainer: GNU Libc Maintainers <debian-glibc@lists.debian.org>
+Architecture: amd64
+Depends: libc6 (>> 2.41), libc6 (<< 2.42)
+Breaks: dh-lua (<< 27+nmu1~)
+Description: GNU C Library: Binaries
+Description-md5: 23bffd7c48b5ed8394d07f8132ceb64c
+Homepage: https://www.gnu.org/software/libc/libc.html
+Essential: yes
+Multi-Arch: foreign
+Recommends: manpages
+Section: libs
+Priority: required
+Filename: pool/updates/main/g/glibc/libc-bin_2.41-12+deb13u6_amd64.deb
+Size: 640492
+SHA256: dd40c7d860e114b554160c0c2834b91dd2d8f01d0ed20c7c429621aee15dd3b0
+
+Package: libc6
+Source: glibc
+Version: 2.41-12+deb13u6
+Installed-Size: 13225
+Maintainer: GNU Libc Maintainers <debian-glibc@lists.debian.org>
+Architecture: amd64
+Replaces: libc6-amd64
+Depends: libgcc-s1
+Suggests: glibc-doc, debconf | debconf-2.0, libc-l10n, locales, libnss-nis, libnss-nisplus
+Breaks: base-files (<< 13.3~), chrony (<< 4.2-3~), dhcpcd (<< 1:10.1.0-7~), fakechroot (<< 2.19-3.5), firefox (<< 91~), firefox-esr (<< 91~), gnumach-image-1.8-486 (<< 2:1.8+git20210923~), gnumach-image-1.8-486-dbg (<< 2:1.8+git20210923~), gnumach-image-1.8-xen-486 (<< 2:1.8+git20210923~), gnumach-image-1.8-xen-486-dbg (<< 2:1.8+git20210923~), hurd (<< 1:0.9.git20220301-2), libamdhip64-5 (<< 5.7.1-5+b1), libhiprtc-builtins5 (<< 5.7.1-5+b1), librccl1 (<< 5.4.3-3+b1), libswupdate0.1 (<< 2024.12.1+dfsg-1+b3), locales (<< 2.41), locales-all (<< 2.41), lua-swupdate (<< 2024.12.1+dfsg-1+b3), nscd (<< 2.41), pd-scaf (<< 1:0.14.1+darcs20180201-6+b4), postgresql-15-pllua (<< 1:2.0.12-4), postgresql-17-pllua (<< 1:2.0.12-3+b2), python3-iptables (<< 1.0.0-2), python3-mrgingham (<< 1.25-1), python3-onnxruntime (<< 1.20.1+dfsg-2~), sysvinit (<< 3.09-2~), sysvinit-core (<< 3.09-2~), tinydns (<< 1:1.05-14), uwsgi-plugin-pypy3 (<< 0.0.2+b1), valgrind (<< 1:3.19.0-1~)
+Description: GNU C Library: Shared libraries
+Description-md5: fc3001b0b90a1c8e6690b283a619d57f
+Homepage: https://www.gnu.org/software/libc/libc.html
+Multi-Arch: same
+Recommends: libidn2-0 (>= 2.0.5~)
+Section: libs
+Priority: optional
+Filename: pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_amd64.deb
+Size: 2852508
+SHA256: e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e
+
+Package: libzstd1
+Source: libzstd
+Version: 1.5.7+dfsg-1+deb13u1
+Installed-Size: 847
+Maintainer: RPM packaging team <team+pkg-rpm@tracker.debian.org>
+Architecture: amd64
+Depends: libc6 (>= 2.34)
+Description: fast lossless compression algorithm
+Description-md5: 5529781042229a3d4fc1e69daa94d736
+Homepage: https://github.com/facebook/zstd
+Multi-Arch: same
+Section: libs
+Priority: optional
+Filename: pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb
+Size: 304140
+SHA256: 23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75
+
+Package: login.defs
+Source: shadow
+Version: 1:4.17.5-0+deb13u1
+Installed-Size: 214
+Maintainer: Shadow package maintainers <pkg-shadow-devel@lists.alioth.debian.org>
+Architecture: all
+Replaces: login (<< 1:4.16.0-2~)
+Description: system user management configuration
+Description-md5: 4085dc032cb3ecfa269c4c2c2b85249c
+Homepage: https://github.com/shadow-maint/shadow
+Multi-Arch: foreign
+Section: admin
+Priority: required
+Filename: pool/updates/main/s/shadow/login.defs_4.17.5-0+deb13u1_all.deb
+Size: 186252
+SHA256: 3fb067d6e9491eb88024ed12f2356394c1ae60e6da50291830ec9bccb28bd798
+
+Package: passwd
+Source: shadow
+Version: 1:4.17.5-0+deb13u1
+Installed-Size: 4756
+Maintainer: Shadow package maintainers <pkg-shadow-devel@lists.alioth.debian.org>
+Architecture: amd64
+Replaces: login (<< 1:4.16.0-2~)
+Depends: base-passwd (>= 3.6.4), libpam-modules, login.defs, libacl1 (>= 2.2.23), libattr1 (>= 1:2.4.44), libaudit1 (>= 1:2.2.1), libbsd0 (>= 0.11.0), libc6 (>= 2.38), libcrypt1 (>= 1:4.1.0), libpam0g (>= 0.99.7.1), libselinux1 (>= 3.1~), libsemanage2 (>= 2.0.32)
+Description: change and administer password and group data
+Description-md5: 5bbd70e421ed3367a8299e53bd7afed4
+Homepage: https://github.com/shadow-maint/shadow
+Multi-Arch: foreign
+Recommends: sensible-utils
+Section: admin
+Priority: required
+Filename: pool/updates/main/s/shadow/passwd_4.17.5-0+deb13u1_amd64.deb
+Size: 1227048
+SHA256: 35deae8ce611c865bc9fc88120d9e4eaa93e001324a1db8403adfec280ce693b
+
