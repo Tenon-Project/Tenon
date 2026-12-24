@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from src.apps.core.llm.gateway import LLMGatewayError, build_model
+from src.apps.core.llm.gateway import LLMGatewayError, build_model, resolve_provider
 from src.apps.core.plugin_services.contracts import (
     PluginInvocationIdentity,
     SystemOperationSpec,
@@ -46,10 +46,24 @@ def _generate_text(
     prompt = str(request.prompt or "").strip()
     if not prompt:
         return GenerateTextResult(ok=False, error="缺少生成输入")
+    user_initiated = identity.source in {"http", "websocket", "plugin_api"}
     try:
-        built = build_model(purpose="plugin_text_generate")
-    except LLMGatewayError as exc:
-        return GenerateTextResult(ok=False, error=str(exc))
+        if user_initiated:
+            from src.apps.agent.services.model_access import ensure_model_allowed
+            from src.apps.user_manager.models import User
+
+            if not identity.final_user_id or not User.objects.filter(
+                pk=identity.final_user_id, disable=False,
+            ).exists():
+                return GenerateTextResult(ok=False, error="模型使用授权不可用")
+            resolved = resolve_provider()
+            ensure_model_allowed(identity.final_user_id, resolved.provider_key, resolved.model_name)
+            # Pin the authorized selection; never switch to another provider after the check.
+            built = build_model(resolved.provider_key, resolved.model_name, purpose="plugin_text_generate")
+        else:
+            built = build_model(purpose="plugin_text_generate")
+    except (LLMGatewayError, PermissionError):
+        return GenerateTextResult(ok=False, error="模型不可用或没有使用权限")
 
     instructions = str(request.instructions or "").strip() or "只输出结果本身，不要解释。"
     timeout_s = max(1.0, min(float(request.timeout_seconds or 20), 60.0))
@@ -62,7 +76,10 @@ def _generate_text(
             output_type=str,
             instructions=instructions,
         )
-        result = await agent.run(prompt)
+        if user_initiated:
+            result = await agent.run(prompt, model_settings={"max_tokens": 128})
+        else:
+            result = await agent.run(prompt)
         return str(result.output or "")
 
     try:

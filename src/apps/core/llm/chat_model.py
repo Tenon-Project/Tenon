@@ -20,7 +20,11 @@ class CompatibleChatStreamedResponse(OpenAIStreamedResponse):
 class CompatibleChatModel(OpenAIChatModel):
     """兼容仅结尾上报和逐分片上报累计用量的 Chat 模型。"""
 
-    @property
-    def _streamed_response_cls(self) -> type[OpenAIStreamedResponse]:
+    def _compatible_streamed_response(self) -> type[OpenAIStreamedResponse]:
         """使用 SDK 的响应扩展点统一累计用量。"""
         return CompatibleChatStreamedResponse
+
+    if hasattr(OpenAIChatModel, "streamed_response_cls"):
+        streamed_response_cls = property(_compatible_streamed_response)
+    else:
+        _streamed_response_cls = property(_compatible_streamed_response)
