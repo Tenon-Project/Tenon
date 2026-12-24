@@ -85,7 +85,14 @@ def handle_terminal_command_blocked(node_uuid: str, payload: dict[str, Any]) -> 
 
 @event_handler("node.async_event")
 def handle_node_async_event(node_uuid: str, payload: dict[str, Any]) -> None:
-    resolved_uuid = str(node_uuid or payload.get("node_uuid") or "").strip()
+    outer_uuid = str(node_uuid or "").strip()
+    if payload.get("payload_kind") == "plugin_node_action" or "plugin_node_action" in payload:
+        if not outer_uuid or (payload.get("node_uuid") and str(payload.get("node_uuid")).casefold() != outer_uuid.casefold()):
+            Log.warning("[GatewayAsync] rejected plugin event without verified outer node identity")
+            return
+        dispatch_async_node_event(outer_uuid, payload)
+        return
+    resolved_uuid = str(outer_uuid or payload.get("node_uuid") or "").strip()
     dispatch_async_node_event(resolved_uuid, payload)
 
 

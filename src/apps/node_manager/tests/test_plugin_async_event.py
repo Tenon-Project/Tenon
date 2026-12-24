@@ -19,7 +19,7 @@ def test_plugin_node_action_dispatches_to_registered_plugin_handler() -> None:
             },
         })
 
-    handler.assert_awaited_once_with("plugin:example-runner:state_changed", payload)
+    handler.assert_awaited_once_with("plugin:example-runner:state_changed", payload, authenticated_node_uuid="node-1")
 
 
 def test_invalid_plugin_node_action_is_not_dispatched() -> None:
@@ -50,3 +50,14 @@ def test_plugin_node_action_cannot_claim_a_different_node() -> None:
         })
 
     handler.assert_not_awaited()
+
+def test_trusted_node_action_origin_is_invocation_local_and_not_payload():
+    from src.apps.plugin.core.invocation import bind_authenticated_node_action
+    from src.plugin_sdk.runtime import get_node_action_origin
+    assert get_node_action_origin() is None
+    with bind_authenticated_node_action("node-verified", "plugin:example:output_frame"):
+        assert get_node_action_origin() == ("node-verified", "plugin:example:output_frame")
+        with bind_authenticated_node_action(None, "plugin:example:legacy"):
+            assert get_node_action_origin() is None
+        assert get_node_action_origin() == ("node-verified", "plugin:example:output_frame")
+    assert get_node_action_origin() is None

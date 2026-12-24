@@ -32,9 +32,24 @@ def _on_plugin_node_action(node_uuid: str, payload: dict[str, Any]) -> None:
         Log.warning(f"[GatewayAsync] 拒绝节点身份不匹配的 plugin node action node={node_uuid}")
         return
 
-    from src.apps.plugin.core.manager import plugin_manager
-
-    result = async_to_sync(plugin_manager.handle_plugin_action)(action, data)
+    if action.endswith(":output_frame"):
+        try:
+            from src.apps.node_manager.services.output_envelope import settings_open_output, OutputEnvelopeError
+            from src.apps.plugin.core.manager import plugin_manager
+            if not node_uuid:
+                raise OutputEnvelopeError("missing verified node identity")
+            data = settings_open_output(node_uuid, action, data)
+            result = async_to_sync(plugin_manager.handle_plugin_action)(
+                action, data, authenticated_node_uuid=node_uuid,
+            )
+        except Exception:
+            Log.warning("[GatewayAsync] encrypted reliable output unavailable or rejected")
+            return
+    else:
+        from src.apps.plugin.core.manager import plugin_manager
+        result = async_to_sync(plugin_manager.handle_plugin_action)(
+            action, data, authenticated_node_uuid=node_uuid,
+        )
     if result is None or (isinstance(result, Mapping) and result.get("error")):
         Log.warning(
             f"[GatewayAsync] plugin node action 处理失败 node={node_uuid} action={action}"
