@@ -495,3 +495,9 @@ class PluginDevtoolsJob(models.Model):
             models.Index(fields=["plugin_name", "job_type", "status"], name="plugin_devjob_type_idx"),
             models.Index(fields=["created_at"], name="plugin_devjob_created_idx"),
         ]
+
+
+# Register host guarded storage durable quota/audit models.
+from src.apps.plugin.core.guarded_object_admission import (  # noqa: E402,F401
+    GuardedStorageOwnerQuota, GuardedStorageReservation, GuardedStorageAudit,
+)

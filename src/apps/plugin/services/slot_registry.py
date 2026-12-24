@@ -28,6 +28,11 @@ class SlotSpec:
 
 # 保留 slot 白名单 — 唯一可注入的 slot_id 集合（冻结）。
 RESERVED_SLOTS: MappingProxyType = MappingProxyType({
+    "settings.workspace-runtime.environment-images": SlotSpec(
+        slot_id="settings.workspace-runtime.environment-images",
+        props_keys=("embedded", "registerCanLeave"),
+        description="工作区运行环境的镜像管理分区",
+    ),
     "node.detail.tabs": SlotSpec(
         slot_id="node.detail.tabs",
         props_keys=("node",),

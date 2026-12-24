@@ -232,10 +232,13 @@ def build_runtime_capability_set(
             grant for grant in contract.system_operations if grant.approval_id in approved
         )
         plugin_models = tuple(
-            replace(model, operations=frozenset(operation for operation in model.operations if f"data:{model.name}:{operation}" in approved))
+            replace(model, operations=frozenset(operation for operation in model.operations if f"data:{model.name}:{operation}" in approved),
+                    named_queries=tuple(query for query in model.named_queries
+                        if query.restricted_count is None or query.restricted_approval_id(model.name) in approved))
             for model in contract.plugin_models
         )
-        plugin_models = tuple(model for model in plugin_models if model.operations)
+        plugin_models = tuple(model for model in plugin_models if model.operations or any(
+            query.restricted_count is not None for query in model.named_queries))
         cache_namespaces = tuple(
             replace(namespace, operations=frozenset(operation for operation in namespace.operations if f"cache:{namespace.name}:{operation}" in approved))
             for namespace in contract.cache_namespaces

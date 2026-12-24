@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import re
+
 #: 精确匹配的只读下载/资源端点。
 DOWNLOAD_TICKET_EXACT_PATHS: frozenset[str] = frozenset({
     "/api/users/me/avatar",
@@ -44,6 +46,33 @@ def _is_plugin_static_path(path: str) -> bool:
     return bool(plugin_id) and bool(asset_path) and "/" not in plugin_id
 
 
+def registered_download_stream_route(path: str):
+    """Match only an explicitly granted, active plugin GET download route."""
+    value=str(path or "")
+    prefix="/api/plugins/"
+    if not value.startswith(prefix) or value.endswith("/") or any(x in value for x in ("//","?","#","\\")):
+        return None
+    owner,sep,relative=value[len(prefix):].partition("/")
+    if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}",owner) or not relative:
+        return None
+    try:
+        from src.apps.plugin.core.registry import PluginRegistry
+        from src.apps.plugin.api.plugin_api import _match_plugin_route
+        reg=PluginRegistry();ctx=reg.get_context(owner)
+        if ctx is None or "api.route.download_stream" not in set(ctx.permissions or ()):
+            return None
+        candidates=[route for route in reg.get_all_api_routes().get(owner,[])
+            if route.get("download_stream") is True and route.get("authentication")=="user"
+            and route.get("methods")==["GET"] and route.get("required_permission")
+            and _match_plugin_route(route['path'],relative) is not None]
+        return (owner,candidates[0]) if len(candidates)==1 else None
+    except Exception:
+        return None
+
+
+def is_registered_download_stream_path(path: str) -> bool:
+    return registered_download_stream_route(path) is not None
+
 def is_download_ticket_path_allowed(path: str) -> bool:
     """判断路径是否允许使用一次性下载票据认证。
 
@@ -63,4 +92,5 @@ def is_download_ticket_path_allowed(path: str) -> bool:
     return (
         _is_node_file_download_path(normalized)
         or _is_plugin_static_path(normalized)
+        or is_registered_download_stream_path(normalized)
     )

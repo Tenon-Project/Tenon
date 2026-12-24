@@ -526,6 +526,8 @@ def dispatch_runner_envelope_v3(
     delete_state: Callable[[str], None],
     executor: DispatchExecutor,
     recover_receipt: DispatchRecovery,
+    recover_uncertain_receipt: DispatchRecovery | None = None,
+    reconcile_only: bool = False,
 ) -> RunnerDispatchReceipt:
     """原子 claim 一个信封，首次启动；完成重放返回相同回执。"""
 
@@ -547,6 +549,38 @@ def dispatch_runner_envelope_v3(
         "runner_kind": runner_kind,
         "runner_plugin_id": runner_plugin_id,
     }
+    if reconcile_only:
+        if recover_uncertain_receipt is None:
+            raise RunnerDispatchUncertainError("dispatch exact reconciliation unavailable")
+        # Dedicated reconciliation is safe even if cache was lost: it never
+        # reaches the normal claim/executor path and refuses a changed digest.
+        def verify_current(current):
+            if current is not None and (type(current) is not dict or any(
+                    current.get(k)!=v for k,v in claimed.items() if k!="status")):
+                raise RunnerDispatchUncertainError("dispatch reconciliation identity mismatch")
+        current=load_state(dispatch_id)
+        verify_current(current)
+        try:
+            recovered=recover_uncertain_receipt(request=request,dispatch_id=dispatch_id,request_digest=request_digest)
+            if recovered is None:
+                raise RunnerDispatchUncertainError("dispatch actual start evidence unavailable")
+            rebuilt=_validate_receipt(recovered,request=request,runner_kind=runner_kind,runner_plugin_id=runner_plugin_id)
+            if current is None and not claim_state(dispatch_id,claimed):
+                current=load_state(dispatch_id)
+                if current is None:
+                    raise RunnerDispatchUncertainError("dispatch reconciliation claim unavailable")
+            verify_current(current)
+            if isinstance(current,dict) and current.get("status")=="completed":
+                existing=_validate_receipt(_receipt_from_state(current),request=request,
+                    runner_kind=runner_kind,runner_plugin_id=runner_plugin_id)
+                if existing!=rebuilt:
+                    raise RunnerDispatchUncertainError("dispatch reconciliation receipt differs")
+            save_state(dispatch_id,{**claimed,"status":"completed","receipt":rebuilt.to_payload()})
+            return rebuilt
+        except RunnerDispatchUncertainError:
+            raise
+        except Exception as exc:
+            raise RunnerDispatchUncertainError("dispatch reconciliation proof unavailable") from exc
     if not claim_state(dispatch_id, claimed):
         current = load_state(dispatch_id)
         if type(current) is not dict:
@@ -589,6 +623,21 @@ def dispatch_runner_envelope_v3(
                 )
                 return rebuilt
             raise RunnerDispatchInProgressError("dispatch 正在处理中")
+        if status == "uncertain" and recover_uncertain_receipt is not None:
+            # Opt-in exact read-only reconciliation. The callback MUST NOT
+            # dispatch or mutate a workload. Only existing immutable identity
+            # evidence can rebuild the already-started execution receipt.
+            try:
+                recovered = recover_uncertain_receipt(
+                    request=request, dispatch_id=dispatch_id, request_digest=request_digest)
+                if recovered is not None:
+                    rebuilt = _validate_receipt(recovered,request=request,runner_kind=runner_kind,
+                                                runner_plugin_id=runner_plugin_id)
+                    save_state(dispatch_id,{**claimed,"status":"completed","receipt":rebuilt.to_payload()})
+                    return rebuilt
+            except Exception:
+                # Remain uncertain; never fall through into executor.
+                pass
         cached_error = str(current.get("error") or "").strip()
         if cached_error:
             raise RunnerDispatchUncertainError(

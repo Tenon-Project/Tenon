@@ -448,7 +448,7 @@ def validate_manifest_definitions(plugin_id: str, permissions: List[str], manife
 
 def _ensure_plugin_model(plugin_id: str):
     from src.apps.plugin.models import Plugin
-    plugin = Plugin.objects.filter(name=plugin_id).first()
+    plugin = Plugin.objects.only('name').filter(name=plugin_id).first()
     if not plugin:
         raise PluginDefinitionError(f"插件 {plugin_id} 未登记，无法注册定义项")
     return plugin

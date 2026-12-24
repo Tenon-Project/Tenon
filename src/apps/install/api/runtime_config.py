@@ -243,6 +243,8 @@ def build_cache_settings(redis_config: dict | None) -> dict:
 
 def build_s3_settings(s3_config: dict | None) -> dict:
     s3_config = normalize_s3_config(s3_config)
+    from src.util.s3Utils import assert_not_guarded_bucket
+    assert_not_guarded_bucket(s3_config.get('bucket', 'file-distribution'))
     return {
         # 空 endpoint 即本地文件系统模式（不做 S3 回迁）。
         'ENDPOINT': s3_config.get('endpoint', ''),
@@ -417,7 +419,10 @@ def restore_runtime_config(snapshot: dict):
         pass
 
     settings.CHANNEL_LAYERS['default'] = snapshot['channel_layer']
-    settings.S3 = snapshot.get('s3') or snapshot.get('minio', settings.S3)
+    candidate_s3 = snapshot.get('s3') or snapshot.get('minio', settings.S3)
+    from src.util.s3Utils import assert_not_guarded_bucket
+    assert_not_guarded_bucket(candidate_s3.get('BUCKET'))
+    settings.S3 = candidate_s3
     settings.TDENGINE = snapshot['tdengine']
     settings.CONTAINER_REGISTRY = snapshot.get('container_registry', {})
     _refresh_tdengine_client()

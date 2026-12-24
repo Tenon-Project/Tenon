@@ -135,6 +135,8 @@ KNOWN_PLUGIN_PERMISSIONS = frozenset({
     "plugin.telemetry.write",
     "plugin.probe.execute",
     "plugin.source.archive.create",
+    "plugin.source.edit.commit",
+    "plugin.source.add.commit",
     "plugin.authenticated_http.request",
     "plugin.s3.inventory.read",
     "plugin.external_archive.lease.issue",

@@ -420,6 +420,10 @@ class RepositoryClient:
             raise TypeError("record 必须是 CreateRecord")
         return self._dispatch("upsert", _RecordOperation(key=RecordKey("upsert"), payload=record, idempotency_key=str(idempotency_key), select=select))
 
+    def has_restricted_named_query(self, name: str) -> bool:
+        """Inspect only this plugin's effective exact restricted named-query grant."""
+        return self._dispatch("has_restricted_named_query", _identifier(name, field="query")) is True
+
     def query_named(self, request: NamedQueryRequest) -> ScalarResultDTO | PageDTO:
         if not isinstance(request, NamedQueryRequest):
             raise TypeError("request 必须是 NamedQueryRequest")

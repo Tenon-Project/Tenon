@@ -481,6 +481,18 @@ class _ObjectStorageApi:
     def write(self, key: str, data, *, content_type: str = "application/octet-stream"):
         return self._gateway.call("object_storage.write", key, self._coerce_bytes(data), content_type=content_type)
 
+    def write_immutable(self, key: str, data: bytes, *, expected_sha256: str, content_type: str = "application/octet-stream"):
+        return self._gateway.call("object_storage.write_immutable", key, self._coerce_bytes(data),
+            expected_sha256=expected_sha256, content_type=content_type)
+
+    def read_immutable(self, key: str, *, expected_sha256: str, expected_size: int):
+        return self._gateway.call("object_storage.read_immutable", key,
+            expected_sha256=expected_sha256, expected_size=expected_size)
+
+    def tombstone_immutable(self, key: str, *, expected_sha256: str, expected_size: int):
+        return self._gateway.call("object_storage.tombstone_immutable", key,
+            expected_sha256=expected_sha256, expected_size=expected_size)
+
     def compose(self, destination_key: str, sources, *, content_type: str = "application/octet-stream"):
         return self._gateway.call("object_storage.compose", destination_key, sources, content_type=content_type)
 

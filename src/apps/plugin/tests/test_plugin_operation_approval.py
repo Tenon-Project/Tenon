@@ -177,6 +177,13 @@ def test_business_approval_uses_plugin_kind_and_executor_final_result(
         assert host.kind_id == "plugin:demo-plugin/sample_operation"
         assert host.status == "pending"
         assert host.policy_snapshot["outcome"] == "approval"
+        read_args = dict(
+            approval_id=str(host.id),
+            owner_plugin_id="demo-plugin",
+            requester_user_id=requester.id,
+        )
+        pending = get_plugin_operation_decision(**read_args)
+        assert (pending["status"], pending["source_status"]) == ("pending", "pending")
         stage = host.stages.get(revision=host.revision)
         GuardAssignment.objects.create(stage=stage, user_id=reviewer.id, kind="dynamic")
 
@@ -194,6 +201,8 @@ def test_business_approval_uses_plugin_kind_and_executor_final_result(
             approved=True,
         )
         assert decided["status"] == "approved"
+        approved = get_plugin_operation_decision(**read_args)
+        assert (approved["status"], approved["source_status"]) == ("approved", "approved")
         assert GuardVote.objects.filter(stage=stage, decision="approve").count() == 1
 
         dispatch.dispatch_due(limit=5)
@@ -207,7 +216,8 @@ def test_business_approval_uses_plugin_kind_and_executor_final_result(
             owner_plugin_id="demo-plugin",
             requester_user_id=requester.id,
         )
-        assert decision["status"] == "approved"
+        assert (decision["status"], decision["source_status"]) == ("approved", "succeeded")
+        assert "result" not in decision
     finally:
         unregister_plugin_guard("demo-plugin", registry=default_guard_registry())
 
@@ -267,7 +277,7 @@ def test_confirmation_status_stays_pending_during_cooldown(tmp_path, monkeypatch
             owner_plugin_id="demo-plugin",
             requester_user_id=99,
         )
-        assert decision["status"] == "pending"
+        assert (decision["status"], decision["source_status"]) == ("pending", "confirmed")
         replay = _request("cooldown-1", requester_id=99)
         assert replay["approval_id"] == str(confirmation.id)
         assert replay["status"] == "pending"
@@ -280,7 +290,7 @@ def test_confirmation_status_stays_pending_during_cooldown(tmp_path, monkeypatch
             owner_plugin_id="demo-plugin",
             requester_user_id=99,
         )
-        assert after["status"] == "approved"
+        assert (after["status"], after["source_status"]) == ("approved", "confirmed")
         replay_after = _request("cooldown-1", requester_id=99)
         assert replay_after["status"] == "approved"
     finally:
@@ -361,7 +371,26 @@ def test_any_requester_read_requires_reviewer_eligibility(tmp_path, monkeypatch)
             actor_user_id=reviewer.id,
             any_requester=True,
         )
-        assert allowed["status"] == "pending"
+        assert (allowed["status"], allowed["source_status"]) == ("pending", "pending")
+        with pytest.raises(PluginPermissionError, match="审批请求者不匹配"):
+            get_plugin_operation_decision(
+                approval_id=str(host.id), owner_plugin_id="demo-plugin",
+                requester_user_id=intruder.id,
+            )
+        with pytest.raises(PluginPermissionError, match="审批不属于当前插件"):
+            get_plugin_operation_decision(
+                approval_id=str(host.id), owner_plugin_id="other-plugin",
+                requester_user_id=requester.id,
+            )
+        GuardRequest.objects.filter(id=host.id).update(
+            status="failed", result={"message": "private executor detail"},
+        )
+        failed = get_plugin_operation_decision(
+            approval_id=str(host.id), owner_plugin_id="demo-plugin",
+            requester_user_id=requester.id,
+        )
+        assert (failed["status"], failed["source_status"]) == ("denied", "failed")
+        assert "private executor detail" not in json.dumps(failed)
     finally:
         unregister_plugin_guard("demo-plugin", registry=default_guard_registry())
 

@@ -392,8 +392,17 @@ def get_s3_presign_client() -> Minio:
     return client
 
 
+def assert_not_guarded_bucket(bucket: str) -> str:
+    # This bucket stays reserved even when the guarded feature is disabled.
+    config = getattr(settings, "GUARDED_OBJECT_STORAGE", {})
+    reserved = config.get("BUCKET") if type(config) is dict else None
+    if reserved and bucket == reserved:
+        raise S3StorageUnavailable("ordinary storage cannot target reserved guarded bucket")
+    return bucket
+
+
 def get_s3_bucket() -> str:
-    return settings.S3['BUCKET']
+    return assert_not_guarded_bucket(settings.S3['BUCKET'])
 
 
 def get_s3_public_base_url() -> str | None:

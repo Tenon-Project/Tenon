@@ -222,6 +222,10 @@ class NodePortAdapter:
             return False
         parts = act.split(":", 2)
         plugin_id = parts[1] if len(parts) > 1 else ""
+        from src.apps.plugin.core.registry import PluginRegistry
+        spec=PluginRegistry().get_node_action(act)
+        if spec and spec.get('guarded_input') is not None:
+            raise PermissionError('declared guarded input requires protected host delivery')
         try:
             res = default_plugin_rpc.invoke(
                 uuid,
@@ -3226,6 +3230,48 @@ class HostOpsPortAdapter:
         action_info = PluginRegistry().get_node_action(action)
         if not action_info or action_info.get('direction') not in {'panel_to_node', 'bidirectional'}:
             raise PermissionError("插件未声明该 Panel 下发节点 action")
+        payload = dict(payload or {})
+        if "output_envelope_key" in payload:
+            raise PermissionError("output envelope key is supplied only by the authenticated host")
+        suffix = action.removeprefix(expected_prefix)
+        if "artifact_envelope_key" in payload:
+            raise PermissionError("artifact envelope key is supplied only by the authenticated host")
+        guarded_chunk = suffix == "collect_chunk"
+        if guarded_chunk:
+            if not action_info.get("needs_signature"):
+                raise PermissionError("guarded artifact chunk requires signed node action")
+            from django.conf import settings
+            from src.apps.node_manager.services.artifact_chunk_envelope import host_public_key
+            try:
+                payload["artifact_envelope_key"] = host_public_key(str(node_uuid), action, payload,
+                                                                  secret=settings.SECRET_KEY)
+            except Exception:
+                raise PermissionError("invalid guarded artifact request scope") from None
+        from src.apps.plugin.core.guarded_artifact_input_delivery import REQUEST_PHASES, wire_action, safe_result, save_begin_proof
+        guarded_input=suffix in REQUEST_PHASES
+        if guarded_input:
+            payload=wire_action(self,PluginRegistry(),cache,actor_context,str(node_uuid),suffix,payload,action_info)
+        candidate_output = PluginRegistry().get_node_action(expected_prefix + "output_frame")
+        wants_output = (suffix == "launch" and payload.get("reliable_output") is True) or (
+            suffix == "follow" and bool(candidate_output))
+        if wants_output:
+            output_action = expected_prefix + "output_frame"
+            ack_action = expected_prefix + "output_ack"
+            output_spec = PluginRegistry().get_node_action(output_action)
+            ack_spec = PluginRegistry().get_node_action(ack_action)
+            if (not action_info.get("needs_signature") or not output_spec or not output_spec.get("needs_signature")
+                    or output_spec.get("direction") != "node_to_panel" or not ack_spec or not ack_spec.get("needs_signature")
+                    or ack_spec.get("direction") != "panel_to_node"):
+                raise PermissionError("signed reliable output contract missing")
+            from src.apps.node_manager.services.output_envelope import settings_public_key
+            handle = payload.get("request_id")
+            if suffix == "launch":
+                if type(handle) is not str or not handle.endswith("-launch"):
+                    raise PermissionError("reliable output launch identity missing")
+                handle = handle.removesuffix("-launch")
+                if payload.get("attempt_id") != handle:
+                    raise PermissionError("reliable output attempt identity mismatch")
+            payload["output_envelope_key"] = settings_public_key(str(node_uuid),output_action,payload.get("job_id"),handle)
         request_id = str((payload or {}).get("request_id") or uuid.uuid4())
         request_user_id = int((actor_context or {}).get("user_id") or 0) if isinstance(actor_context, dict) else actor_context.user_id
         response_cache_key = f"node_action:{node_uuid}:{request_id}"
@@ -3238,6 +3284,30 @@ class HostOpsPortAdapter:
             timeout_seconds=action_info.get('timeout_seconds', 30),
             actor_user_id=request_user_id,
         )
+        if guarded_chunk:
+            # This signed operation is synchronous. Never put source bytes
+            # (including decrypted base64) into the general operation cache,
+            # Redis indexes, asynchronous events, or diagnostic error values.
+            if (not isinstance(res, dict) or res.get("ok") is not True or res.get("plugin_id") != self.plugin_id
+                    or res.get("action") != action or res.get("request_id") != request_id):
+                return {"request_id": request_id, "status": "failed", "action": action,
+                        "result": {"ok": False, "error": "guarded artifact chunk unavailable"}}
+            from src.apps.node_manager.services.artifact_chunk_envelope import open_chunk
+            try:
+                chunk = open_chunk(str(node_uuid),action,payload,res.get("result"),
+                    secrets=(settings.SECRET_KEY,*tuple(getattr(settings,"SECRET_KEY_FALLBACKS",()))))
+            except Exception:
+                return {"request_id": request_id, "status": "failed", "action": action,
+                        "result": {"ok": False, "error": "guarded artifact response authentication failed"}}
+            return {"request_id": request_id, "status": "completed", "action": action,
+                    "result": {"ok": True, "plugin_id": self.plugin_id, "action": action,
+                               "request_id": request_id, "result": chunk}}
+        if guarded_input:
+            from src.apps.plugin.core.guarded_artifact_input_envelope import BINDING_FIELDS
+            common={key:payload[key] for key in BINDING_FIELDS}
+            res=safe_result(self.plugin_id,common,suffix.removeprefix('stage_input_'),request_id,res)
+            if suffix=='stage_input_begin' and res.get('ok') is True:
+                save_begin_proof(cache,self.plugin_id,common,request_id,res)
         inner_result = res.get("result")
         inner_rejected = isinstance(inner_result, dict) and inner_result.get("ok") is False
         status = "completed" if (res.get("ok") and not inner_rejected) else "failed"
@@ -3600,11 +3670,10 @@ class _SdkClientFacade:
         return self._client_factory()
 
     def _bucket_name(self) -> str:
+        from src.util.s3Utils import assert_not_guarded_bucket, get_s3_bucket
         if self._bucket:
-            return self._bucket
-        from django.conf import settings
-
-        return settings.S3['BUCKET']
+            return assert_not_guarded_bucket(self._bucket)
+        return get_s3_bucket()
 
     def get_presigned_put_url(self, object_name: str, expires: int = 900, *, max_size: int | None = None) -> str | None:
         """为注入的远端 SDK 签发上传 URL。"""
@@ -3798,9 +3867,9 @@ class StoragePortAdapter:
         return self.ensure_data_dir(path)
 
     def _bucket_name(self) -> str:
+        from src.util.s3Utils import assert_not_guarded_bucket, get_s3_bucket
         if self._bucket:
-            return self._bucket
-        from src.util.s3Utils import get_s3_bucket
+            return assert_not_guarded_bucket(self._bucket)
         return get_s3_bucket()
 
     def _client(self):

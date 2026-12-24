@@ -577,28 +577,84 @@ class PluginRegistry:
                 event,
             )
 
-    def call_plugin_api(self, caller_plugin_id: str, target_plugin_id: str,
-                        api_name: str, *args, **kwargs):
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api')
-        api = self.get_plugin_api(target_plugin_id, api_name)
+    def _private_bulk_declared(self, target_plugin_id, api_name):
+        from src.apps.plugin.core.private_bulk_api import is_declared_bulk_api
+        context=self.get_context(target_plugin_id)
+        return is_declared_bulk_api(context.manifest if context else None,api_name)
+
+    @staticmethod
+    def _private_bulk_identity(caller_plugin_id,target_plugin_id,api_name):
+        return {"action":f"plugin.api:{target_plugin_id}.{api_name}","caller_plugin_id":caller_plugin_id,
+                "target_plugin_id":target_plugin_id,"private_bulk":True}
+
+    def _private_bulk_spec(self, caller_plugin_id, target_plugin_id, api_name):
+        from src.apps.plugin.core.private_bulk_api import declared_bulk_api, assert_bulk_caller
+        context = self.get_context(target_plugin_id)
+        request,response=declared_bulk_api(context.manifest if context else None, api_name)
+        if request or response:
+            permission=build_scoped_plugin_permission("plugin.api.bulk",target_plugin_id,api_name)
+            assert_bulk_caller(caller_plugin_id,request,response,self._context_has_permission(caller_plugin_id,permission))
+        return request,response
+
+    def _reject_non_sync_bulk(self,caller_plugin_id,target_plugin_id,api_name):
+        if self._private_bulk_declared(target_plugin_id,api_name):
+            from src.apps.plugin.core.crash_dump import bind_sensitive_output_diagnostics, mark_sensitive_output_error
+            from src.apps.plugin.core.sandbox import PluginExecutionError
+            identity=self._private_bulk_identity(caller_plugin_id,target_plugin_id,api_name)
+            with bind_sensitive_output_diagnostics(identity):
+                raise mark_sensitive_output_error(PluginExecutionError(target_plugin_id,"private bulk API requires synchronous mode","PrivateBulkCallError"),identity) from None
+
+    def _call_plugin_api_sync_impl(self,caller_plugin_id,target_plugin_id,api_name,args,kwargs,*,private):
+        self._assert_cross_plugin_access(caller_plugin_id,target_plugin_id,'plugin.api')
+        api=self.get_plugin_api(target_plugin_id,api_name)
         if not api:
             raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
-        self._validate_call_payload(args, kwargs, 'plugin.api', api_name)
-        
-        # 创建调用上下文（防止handler信任payload自报来源）
-        parent_context = get_current_invocation()
-        ctx = create_invocation_context(
-            caller_plugin_id=caller_plugin_id,
-            target_plugin_id=target_plugin_id,
-            capability='plugin.api',
-            callable_name=api_name,
+        self._assert_cross_plugin_access(caller_plugin_id,target_plugin_id,'plugin.api',api_name)
+        request=response=None
+        if private:
+            request,response=self._private_bulk_spec(caller_plugin_id,target_plugin_id,api_name)
+            if not (request or response) or args:
+                raise ValueError("private bulk API payload invalid")
+        if request:
+            from src.apps.plugin.core.private_bulk_api import validate_bulk_value
+            validate_bulk_value(kwargs,request)
+        else:
+            self._validate_call_payload(args,kwargs,'plugin.api',api_name)
+        parent_context=get_current_invocation()
+        ctx=create_invocation_context(caller_plugin_id=caller_plugin_id,target_plugin_id=target_plugin_id,
+            capability='plugin.api',callable_name=api_name,
             actor_user_id=parent_context.actor_user_id if parent_context is not None else None,
-            request_id=parent_context.request_id if parent_context is not None else "",
-        )
-        
+            request_id=parent_context.request_id if parent_context is not None else "")
         with InvocationContextManager(ctx):
-            return self._invoke_plugin_callable_sync(target_plugin_id, api['handler'], *args, **kwargs)
+            result=self._invoke_plugin_callable_sync(target_plugin_id,api['handler'],*args,**kwargs)
+        if response:
+            from src.apps.plugin.core.private_bulk_api import validate_bulk_value
+            validate_bulk_value(result,response)
+        return result
+
+    def call_plugin_api(self, caller_plugin_id: str, target_plugin_id: str,
+                        api_name: str, *args, **kwargs):
+        if self._private_bulk_declared(target_plugin_id,api_name):
+            from src.apps.plugin.core.crash_dump import bind_sensitive_output_diagnostics, mark_sensitive_output_error
+            from src.apps.plugin.core.sandbox import PluginExecutionError
+            identity=self._private_bulk_identity(caller_plugin_id,target_plugin_id,api_name)
+            with bind_sensitive_output_diagnostics(identity):
+                try:
+                    return self._call_plugin_api_sync_impl(caller_plugin_id,target_plugin_id,api_name,args,kwargs,private=True)
+                except Exception as exc:
+                    # Never propagate original messages or exception chains;
+                    # they may contain decrypted raw artifact content.
+                    retryable=getattr(exc,"retryable",False) is True
+                    retry_after=getattr(exc,"retry_after",None)
+                    if type(retry_after) is not int or not 0<=retry_after<=600:retry_after=None
+                    sanitized=mark_sensitive_output_error(PluginExecutionError(target_plugin_id,"private bulk API failed","PrivateBulkCallError",
+                        retryable=retryable,retry_after=retry_after),identity)
+                # Raise outside the exception handler so the original raw
+                # exception is not retained as __context__ on the safe error.
+                args=(); kwargs={}
+                raise sanitized from None
+        return self._call_plugin_api_sync_impl(caller_plugin_id,target_plugin_id,api_name,args,kwargs,private=False)
+
 
     def issue_plugin_api_delegation(self, issuer_plugin_id: str, request):
         """签发只可用于一个 caller/target/API 的短期最终用户委托。"""
@@ -651,6 +707,7 @@ class PluginRegistry:
             default_invocation_delegation_signing_key,
         )
 
+        self._reject_non_sync_bulk(caller_plugin_id,target_plugin_id,api_name)
         self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, "plugin.api")
         api = self.get_plugin_api(target_plugin_id, api_name)
         if not api:
@@ -692,6 +749,7 @@ class PluginRegistry:
 
     async def call_plugin_api_async(self, caller_plugin_id: str, target_plugin_id: str,
                                     api_name: str, *args, **kwargs):
+        self._reject_non_sync_bulk(caller_plugin_id,target_plugin_id,api_name)
         self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api')
         api = self.get_plugin_api(target_plugin_id, api_name)
         if not api:
@@ -954,6 +1012,8 @@ class PluginRegistry:
         needs_signature: bool = False,
         direction: str = 'node_to_panel',
         timeout_seconds: int = 30,
+        protocol_version: int = 1,
+        guarded_input: dict | None = None,
     ):
         """注册插件节点 action 契约；仅入站 action 绑定处理器。"""
         if direction not in {'panel_to_node', 'node_to_panel', 'bidirectional'}:
@@ -964,6 +1024,13 @@ class PluginRegistry:
             raise ValueError("Panel 下发 action 不得绑定宿主处理器")
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
             raise ValueError('节点动作 timeout_seconds 必须为 1 到 3600 的整数')
+        if type(protocol_version) is not int or not 1 <= protocol_version <= 255:
+            raise ValueError('节点动作协议版本非法')
+        if guarded_input is not None:
+            from src.apps.plugin.core.guarded_artifact_input_delivery import normalize_guarded_input_spec
+            context=self.get_context(plugin_id)
+            guarded_input=normalize_guarded_input_spec(guarded_input,action_name,direction,needs_signature,
+                context.permissions if context is not None else ())
         if plugin_id not in self._node_actions:
             self._node_actions[plugin_id] = {}
         full_action = f"plugin:{plugin_id}:{action_name}"
@@ -973,6 +1040,8 @@ class PluginRegistry:
             'original_name': action_name,
             'direction': direction,
             'timeout_seconds': timeout_seconds,
+            'protocol_version': protocol_version,
+            **({'guarded_input':guarded_input} if guarded_input is not None else {}),
         }
         Log.debug(f"[Registry] 插件 {plugin_id} 注册节点动作: {full_action}")
 
@@ -1029,7 +1098,7 @@ class PluginRegistry:
                            methods: list = None, required_permission: str = 'plugin.manage',
                            *, authentication: str = 'user', max_body_bytes: int | None = None,
                            webhook_verifier: Callable[..., object] | None = None,
-                           resource_scope: str = '', resource_param: str = ''):
+                           resource_scope: str = '', resource_param: str = '', download_stream: bool = False):
         authentication = str(authentication or 'user')
         normalized_methods = [str(method).upper() for method in (methods or ['GET', 'POST'])]
         clean_scope = str(resource_scope or '').strip()
@@ -1037,6 +1106,13 @@ class PluginRegistry:
             raise ValueError(f"不支持的插件 API resource_scope: {clean_scope}")
         if authentication not in {'user', 'signed_webhook'}:
             raise ValueError(f"不支持的插件 API 认证模式: {authentication}")
+        if type(download_stream) is not bool:
+            raise ValueError("download_stream declaration must be boolean")
+        if download_stream:
+            context = self.get_context(plugin_id)
+            if (authentication!='user' or normalized_methods!=['GET'] or not required_permission
+                    or '<path:' in path or context is None or 'api.route.download_stream' not in set(context.permissions or ())):
+                raise PermissionError('download stream requires approved user-authenticated GET route')
         if authentication == 'signed_webhook':
             if normalized_methods != ['POST']:
                 raise ValueError("强签名 Webhook 路由仅允许 POST")
@@ -1071,6 +1147,7 @@ class PluginRegistry:
             'webhook_verifier': webhook_verifier,
             'resource_scope': clean_scope,
             'resource_param': str(resource_param or '').strip(),
+            **({'download_stream':True} if download_stream else {}),
         })
 
     def get_all_api_routes(self) -> Dict[str, List[Dict]]:
@@ -1101,13 +1178,14 @@ class PluginRegistry:
             callable_name=describe_plugin_callable(handler),
             actor_user_id=get_user_id_from_request(request),
         )
-        with InvocationContextManager(route_context):
-            return self._invoke_plugin_callable_sync(
-                plugin_id,
-                handler,
-                request,
-                **route_kwargs,
-            )
+        from src.apps.plugin.core.declared_download_stream import bind_download_ticket_request
+        with InvocationContextManager(route_context), bind_download_ticket_request(request):
+            result = self._invoke_plugin_callable_sync(plugin_id,handler,request,**route_kwargs)
+        from django.http import StreamingHttpResponse
+        if isinstance(result,StreamingHttpResponse):
+            from src.apps.plugin.core.declared_download_stream import supervise_download_stream
+            return supervise_download_stream(self,plugin_id,context,route_context,handler,request,result)
+        return result
 
     def plugin_action_needs_signature(self, full_action: str) -> bool:
         action = self.get_node_action(full_action)

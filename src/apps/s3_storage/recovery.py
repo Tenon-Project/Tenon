@@ -97,7 +97,8 @@ def run_recovery_job() -> dict:
 def _bucket() -> str:
     from django.conf import settings
 
-    return settings.S3['BUCKET']
+    from src.util.s3Utils import get_s3_bucket
+    return get_s3_bucket()
 
 
 def migrate_pending(
@@ -393,7 +394,8 @@ def reconcile_registrations() -> dict:
     """
     from django.conf import settings
 
-    bucket = settings.S3['BUCKET']
+    from src.util.s3Utils import get_s3_bucket
+    bucket = get_s3_bucket()
     root = local_backend.local_root() / bucket
     local_keys = {path.relative_to(root).as_posix() for path in local_backend.iter_prefix_files(bucket, '')}
 

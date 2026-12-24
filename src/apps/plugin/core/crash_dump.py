@@ -27,6 +27,8 @@ import traceback
 import uuid
 from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,6 +80,77 @@ _IGNORED_ERROR_TYPE_NAMES = frozenset({
     "SandboxNotConfirmedError",
 })
 
+# All canonical output-frame transport actions may carry unredacted process
+# bytes. Match the same generic owner grammar as the authenticated envelope;
+# never rely on arbitrary base64 or secret-pattern detection.
+_SENSITIVE_OUTPUT_ACTION = re.compile(r"plugin:[A-Za-z0-9_.-]{1,64}:output_frame")
+_OUTPUT_DIAGNOSTICS: ContextVar[dict[str, object] | None] = ContextVar(
+    "plugin_sensitive_output_diagnostics", default=None,
+)
+SENSITIVE_OUTPUT_ERROR = "authenticated output frame failure (details withheld)"
+
+
+def sensitive_output_identity(action: str, node_uuid: str | None, payload: Mapping[str, Any]) -> dict[str, object] | None:
+    """Only fixed protocol identity fields may cross the diagnostic boundary."""
+    if not isinstance(action, str) or not _SENSITIVE_OUTPUT_ACTION.fullmatch(action):
+        return None
+    identity: dict[str, object] = {"action": action}
+    for key, value in (("node_uuid", node_uuid), ("job_id", payload.get("job_id"))):
+        if isinstance(value, str):
+            try:
+                if str(uuid.UUID(value)) == value:
+                    identity[key] = value
+            except ValueError:
+                pass
+    handle = payload.get("request_id")
+    if type(handle) is str and re.fullmatch(r"dispatch-[0-9a-f]{64}", handle):
+        identity["handle_id"] = handle
+    seq = payload.get("seq")
+    if type(seq) is int and 0 <= seq <= 2**53 - 1:
+        identity["seq"] = seq
+    if payload.get("stream") in ("stdout", "stderr"):
+        identity["stream"] = payload["stream"]
+    return identity
+
+
+@contextmanager
+def bind_sensitive_output_diagnostics(identity: dict[str, object] | None):
+    token = _OUTPUT_DIAGNOSTICS.set(identity)
+    try:
+        yield
+    finally:
+        _OUTPUT_DIAGNOSTICS.reset(token)
+
+
+def in_sensitive_output_diagnostics() -> bool:
+    return _OUTPUT_DIAGNOSTICS.get() is not None
+
+
+# Host-only trusted marker keeps sensitivity across exception propagation after
+# the ContextVar scope resets. It controls diagnostics only, never authority.
+_SENSITIVE_EXCEPTION_MARKER = object()
+
+
+def mark_sensitive_output_error(error, identity):
+    # Store fixed host-created identifiers, never payload values. Keep metadata
+    # even when route identifiers are malformed rather than fail-open to a dump.
+    safe = {"action": "plugin.private_bulk", "private_bulk": True}
+    if isinstance(identity, Mapping):
+        for name in ("action","caller_plugin_id","target_plugin_id"):
+            value=identity.get(name)
+            if type(value) is str and re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}",value):
+                safe[name]=value
+    setattr(error,"_tenon_sensitive_output_error",(_SENSITIVE_EXCEPTION_MARKER,safe))
+    return error
+
+
+def sensitive_output_error_identity(error):
+    marker=getattr(error,"_tenon_sensitive_output_error",None)
+    if type(marker) is tuple and len(marker)==2 and marker[0] is _SENSITIVE_EXCEPTION_MARKER and type(marker[1]) is dict:
+        return dict(marker[1])
+    return None
+
+
 
 @dataclass(frozen=True)
 class PluginDumpContext:
@@ -91,6 +164,7 @@ class PluginDumpContext:
     route: str = ""
     method: str = ""
     extra: Mapping[str, Any] = field(default_factory=dict)
+    sensitive_output_identity: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -581,9 +655,28 @@ def capture_plugin_error_dump(
             return existing_id
 
         plugin_meta, plugin_dir = _collect_plugin_metadata(safe_id)
-        trigger = _collect_invocation_fallback(context)
+        sensitive_identity = _OUTPUT_DIAGNOSTICS.get() or sensitive_output_error_identity(exc)
+        if sensitive_identity is None and context is not None and context.sensitive_output_identity is not None:
+            # The manager's outer exception handler runs after its context exits.
+            # Re-validate rather than accepting any arbitrary caller metadata.
+            supplied = context.sensitive_output_identity
+            sensitive_identity = sensitive_output_identity(
+                supplied.get("action"), supplied.get("node_uuid"), {
+                    "job_id": supplied.get("job_id"), "request_id": supplied.get("handle_id"),
+                    "seq": supplied.get("seq"), "stream": supplied.get("stream"),
+                },
+            )
         error_type = type(exc).__name__
-        frames = _extract_frames(exc, safe_id, plugin_dir=plugin_dir)
+        if sensitive_identity is not None:
+            # Raw transport bytes can occur in any local, exception argument,
+            # traceback formatter, or recent log. None are diagnostic-safe.
+            trigger = {"phase": "plugin.sensitive_output", "callable": sensitive_identity["action"],
+                       "caller_plugin_id": "", "request_id": "", "actor_user_id": None,
+                       "route": "", "method": "", "extra": sensitive_identity}
+            frames = []
+        else:
+            trigger = _collect_invocation_fallback(context)
+            frames = _extract_frames(exc, safe_id, plugin_dir=plugin_dir)
         fingerprint = _compute_fingerprint(safe_id, trigger["phase"], error_type, frames)
 
         # 指纹节流：同插件同故障指纹在窗口内不重复落盘
@@ -599,7 +692,7 @@ def capture_plugin_error_dump(
 
         now_utc = datetime.now(timezone.utc)
         dump_id = f"{now_utc.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
-        formatted_tb = _safe_format_exception(exc)
+        formatted_tb = "" if sensitive_identity is not None else _safe_format_exception(exc)
 
         payload: dict[str, Any] = {
             "schema_version": DUMP_SCHEMA_VERSION,
@@ -611,14 +704,14 @@ def capture_plugin_error_dump(
             "error": {
                 "type": error_type,
                 "module": type(exc).__module__,
-                "message": _safe_exception_message(exc),
-                "cause_chain": _extract_cause_chain(exc),
+                "message": SENSITIVE_OUTPUT_ERROR if sensitive_identity is not None else _safe_exception_message(exc),
+                "cause_chain": [] if sensitive_identity is not None else _extract_cause_chain(exc),
             },
             "traceback": {
                 "formatted": formatted_tb,
                 "frames": frames,
             },
-            "recent_logs": get_recent_plugin_logs(safe_id, limit=PLUGIN_DUMP_MAX_RECENT_LOGS),
+            "recent_logs": [] if sensitive_identity is not None else get_recent_plugin_logs(safe_id, limit=PLUGIN_DUMP_MAX_RECENT_LOGS),
             "runtime": {
                 "pid": os.getpid(),
                 "thread": threading.current_thread().name,

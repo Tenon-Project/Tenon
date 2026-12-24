@@ -3,8 +3,8 @@ from django.utils.deprecation import MiddlewareMixin
 from src.util.response_serializers import api_fail, i18n_text
 from src.util.messages import MSG_ACCOUNT_DISABLED, MSG_ILLEGAL_ACCESS, MSG_NOT_LOGGED_IN, MSG_TOKEN_EXPIRED, MSG_TOKEN_INVALID, MSG_TOKEN_MISSING, MSG_TOKEN_REVOKED
 from src.util.jwtUtils import TokenBackendUnavailable, TokenPayload, verify_token, SimpleUser, TokenExpired, TokenBlacklisted, TokenInvalid, TokenTypeMismatch
-from src.util.ticketUtils import consume_download_ticket
-from src.util.download_ticket_paths import is_download_ticket_path_allowed
+from src.util.ticketUtils import consume_download_ticket, verify_guarded_stream_download_ticket
+from src.util.download_ticket_paths import is_download_ticket_path_allowed, is_registered_download_stream_path
 
 
 class AuthMiddleware(MiddlewareMixin):
@@ -235,6 +235,10 @@ class AuthMiddleware(MiddlewareMixin):
             return False
         bound_path = str(ticket_payload.get("path") or "").strip()
         if bound_path and bound_path.rstrip("/") != str(request.path_info or "").rstrip("/"):
+            return False
+        # Protected artifacts require an exact one-time path-bound proof; legacy
+        # unbound browser tickets continue to work on their original routes.
+        if is_registered_download_stream_path(request.path_info) and (bound_path != request.path_info or not verify_guarded_stream_download_ticket(ticket,ticket_payload,request.path_info)):
             return False
         try:
             user_id = int(ticket_payload.get("user_id") or 0)

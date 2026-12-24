@@ -1429,13 +1429,14 @@ class PluginSandbox:
                         error,
                         context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=getattr(func, "__name__", "")),
                     ) or ""
-                    Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {error}")
+                    message, _trace, sensitive = _safe_execution_failure(error)
+                    Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {message}")
                     raise PluginExecutionError(
                         plugin_id,
-                        f"导入被阻止: {error}",
+                        f"导入被阻止: {message}",
                         type(error).__name__,
                         dump_id=dump_id,
-                    ) from error
+                    ) from (None if sensitive else error)
                 except PluginExecutionError:
                     raise
                 except Exception as error:
@@ -1446,16 +1447,17 @@ class PluginSandbox:
                         error,
                         context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
                     ) or ""
-                    Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {error}\n{traceback.format_exc()}")
+                    message, trace, sensitive = _safe_execution_failure(error)
+                    Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
                     retryable, retry_after = _plugin_retry_metadata(error)
                     raise PluginExecutionError(
                         plugin_id,
-                        str(error),
+                        message,
                         type(error).__name__,
                         retryable=retryable,
                         retry_after=retry_after,
                         dump_id=dump_id,
-                    ) from error
+                    ) from (None if sensitive else error)
                 finally:
                     exit_plugin_context(token)
 
@@ -1515,16 +1517,17 @@ class PluginSandbox:
                 error,
                 context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
             ) or ""
-            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {error}\n{traceback.format_exc()}")
+            message, trace, sensitive = _safe_execution_failure(error)
+            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
             retryable, retry_after = _plugin_retry_metadata(error)
             raise PluginExecutionError(
                 plugin_id,
-                str(error),
+                message,
                 type(error).__name__,
                 retryable=retryable,
                 retry_after=retry_after,
                 dump_id=dump_id,
-            ) from error
+            ) from (None if sensitive else error)
 
     async def execute_safe_async(self, plugin_id: str, func: Callable, *args, permissions: Optional[List[str]] = None,
                                  plugin_dir: str = None, sandbox_disabled: bool = False, **kwargs) -> Any:
@@ -1578,8 +1581,9 @@ class PluginSandbox:
                 e,
                 context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=getattr(func, "__name__", "")),
             ) or ""
-            Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {e}")
-            raise PluginExecutionError(plugin_id, f"导入被阻止: {e}", type(e).__name__, dump_id=dump_id)
+            message, _trace, sensitive = _safe_execution_failure(e)
+            Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {message}")
+            raise PluginExecutionError(plugin_id, f"导入被阻止: {message}", type(e).__name__, dump_id=dump_id) from (None if sensitive else e)
         except Exception as e:
             from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
 
@@ -1588,16 +1592,17 @@ class PluginSandbox:
                 e,
                 context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
             ) or ""
-            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {e}\n{traceback.format_exc()}")
+            message, trace, sensitive = _safe_execution_failure(e)
+            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
             retryable, retry_after = _plugin_retry_metadata(e)
             raise PluginExecutionError(
                 plugin_id,
-                str(e),
+                message,
                 type(e).__name__,
                 retryable=retryable,
                 retry_after=retry_after,
                 dump_id=dump_id,
-            )
+            ) from (None if sensitive else e)
         finally:
             exit_plugin_context(token)
 
@@ -1616,6 +1621,15 @@ class PluginSandbox:
         if not 1 <= seconds <= 3600:
             raise ValueError(f"执行超时必须在 1..3600 秒内: {seconds}")
         return seconds
+
+
+def _safe_execution_failure(error: Exception) -> tuple[str, str, bool]:
+    """Suppress exception values and traceback formatting only in the raw-output lane."""
+    from src.apps.plugin.core.crash_dump import SENSITIVE_OUTPUT_ERROR, in_sensitive_output_diagnostics, sensitive_output_error_identity
+
+    if in_sensitive_output_diagnostics() or sensitive_output_error_identity(error) is not None:
+        return SENSITIVE_OUTPUT_ERROR, "", True
+    return str(error), "\n" + traceback.format_exc(), False
 
 
 class PluginExecutionError(Exception):

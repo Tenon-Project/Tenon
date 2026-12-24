@@ -523,6 +523,9 @@ class PluginLoader:
                 name = action.get('name', '')
                 direction = str(action.get('direction') or 'node_to_panel')
                 handler_name = action.get('handler')
+                if action.get('guarded_input') is not None:
+                    from src.apps.plugin.core.guarded_artifact_input_delivery import normalize_guarded_input_spec
+                    normalize_guarded_input_spec(action['guarded_input'],name,direction,action.get('needs_signature'),permissions)
                 if action.get('needs_signature') and 'node.action.critical' not in permissions:
                     raise ValueError(f"节点动作 {name} 需要签名时必须声明 node.action.critical 权限")
             else:
@@ -807,6 +810,11 @@ class PluginLoader:
             normalize_plugin_callable_name(api_def.get('name'), 'name')
             if not str(api_def.get('handler') or '').strip():
                 raise ValueError(f"插件 API {api_def.get('name', '')} 缺少 handler")
+            from src.apps.plugin.core.private_bulk_api import normalize_bulk_spec
+            for field in ("bulk_request", "bulk_response"):
+                if field in api_def:
+                    normalize_bulk_spec(api_def[field], response=field == 'bulk_response')
+
 
         plugin_hooks = manifest.get('plugin_hooks', [])
         if plugin_hooks and not self._manifest_has_permission(permissions, 'plugin.hook'):
@@ -840,6 +848,11 @@ class PluginLoader:
             authentication = str(route.get('authentication') or 'user').strip()
             if authentication not in {'user', 'signed_webhook'}:
                 raise ValueError(f"API路由 authentication 非法: {authentication}")
+            download_stream=route.get('download_stream',False)
+            if type(download_stream) is not bool:
+                raise ValueError('download_stream requires boolean declaration')
+            if download_stream and ('api.route.download_stream' not in permissions or authentication!='user' or route.get('methods')!=['GET'] or not route.get('required_permission') or '<path:' in str(route.get('path',''))):
+                raise ValueError('download_stream must declare approved authenticated GET resource route')
             if authentication == 'signed_webhook':
                 if 'api.route.signed_webhook' not in permissions:
                     raise ValueError("强签名 Webhook 路由必须显式声明 api.route.signed_webhook 权限")
@@ -1441,6 +1454,8 @@ class PluginLoader:
                     needs_sig,
                     direction,
                     action_def.get('timeout_seconds', 30) if isinstance(action_def, dict) else 30,
+                    action_def.get('protocol_version', 1) if isinstance(action_def, dict) else 1,
+                    **({'guarded_input':action_def['guarded_input']} if isinstance(action_def,dict) and action_def.get('guarded_input') is not None else {}),
                 )
 
         for comp_def in manifest.get('frontend', []):
@@ -1524,6 +1539,7 @@ class PluginLoader:
                         webhook_verifier=webhook_verifier,
                         resource_scope=resource_scope,
                         resource_param=resource_param,
+                        **({'download_stream':True} if route_def.get('download_stream') is True else {}),
                     )
 
         for route_def in manifest.get('websocket_routes', []):

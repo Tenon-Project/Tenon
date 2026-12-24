@@ -1627,6 +1627,16 @@ class PluginService:
             'credential_namespace': credential_namespace, 'credential_key': credential_key,
         })
 
+    def host_commit_git_file(self, **values):
+        """Commit one text file to an exact Git branch head."""
+        self._require_exact_permission('plugin.source.edit.commit')
+        return self._call_host_capability('source_edit.commit_git', values)
+
+    def host_commit_git_added_files(self, **values):
+        """Commit a bounded set of new ordinary files to one exact ref."""
+        self._require_exact_permission('plugin.source.add.commit')
+        return self._call_host_capability('source_add.commit_git', values)
+
     def host_authenticated_http_request(
         self,
         *,

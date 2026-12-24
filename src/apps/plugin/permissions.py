@@ -33,6 +33,8 @@ PLUGIN_PERMISSIONS = {
     "node.action.critical": "注册需要签名的节点动作",
     "api.route": "注册自定义API路由",
     "api.route.signed_webhook": "注册无需用户 JWT、但必须由插件校验签名的入站 Webhook 路由",
+    "api.route.download_stream": "注册经过用户权限校验的有界文件流下载路由",
+    "node.action.guarded_input": "注册调用授权源 API 的有界加密节点输入传输动作",
     "api.read": "读取API数据",
     "api.write": "写入API数据",
     "ws.route": "注册WebSocket路由",
@@ -102,11 +104,16 @@ PLUGIN_PERMISSIONS = {
     "plugin.storage.read": "读取插件对象存储命名空间下的对象（S3存储 元数据/下载）",
     "plugin.storage.write": "写入插件对象存储命名空间下的对象（S3存储 上传）",
     "plugin.storage.delete": "删除插件对象存储命名空间下的对象（S3存储 删除）",
+    "plugin.storage.guarded.read": "核验并读取专用不可覆盖对象",
+    "plugin.storage.guarded.write": "条件创建专用不可覆盖对象",
+    "plugin.storage.guarded.tombstone": "条件脱敏专用不可覆盖对象并永久阻止重建",
     "plugin.telemetry.read": "读取 TDengine 时序数据（通过受控 telemetry 端口）",
     "plugin.telemetry.write": "写入本插件声明的 TDengine 高密度指标流（通过受控 telemetry 端口）",
     "plugin.gpu_process.enable": "启停与配置节点的按进程加速器采样（通过受控 per-process GPU 端口）",
     "plugin.gpu_process.read": "读取节点的按进程加速器采样配置（通过受控 per-process GPU 端口）",
     "plugin.source.archive.create": "通过宿主创建受控 Git 源码归档",
+    "plugin.source.edit.commit": "通过宿主提交受控 Git 文本修改",
+    "plugin.source.add.commit": "通过宿主提交受限 Git 新文件",
     "plugin.authenticated_http.request": "以本插件受管密钥发起认证 HTTP 请求",
     "plugin.transfer.download": "通过宿主并行传输端口下载大文件到本插件对象命名空间",
     "plugin.s3.inventory.read": "通过宿主读取 S3 版本与分片聚合用量",
@@ -200,6 +207,8 @@ PERMISSION_RISKS = {
         "plugin.telemetry.read",
         "plugin.telemetry.write",
         "plugin.source.archive.create",
+        "plugin.source.edit.commit",
+        "plugin.source.add.commit",
         "plugin.external_archive.lease.issue",
         "plugin.scheduler.register",
         "plugin.scheduler.manage",
@@ -212,6 +221,8 @@ PERMISSION_RISKS = {
     "high": [
         "node.action.critical",
         "api.route.signed_webhook",
+        "api.route.download_stream",
+        "node.action.guarded_input",
         "network.access",
         "plugin.probe.execute",
         "plugin.authenticated_http.request",
@@ -224,6 +235,9 @@ PERMISSION_RISKS = {
         "package.manage",
         "plugin.storage.write",
         "plugin.storage.delete",
+        "plugin.storage.guarded.read",
+        "plugin.storage.guarded.write",
+        "plugin.storage.guarded.tombstone",
         "plugin.secret.write",
         "plugin.secret.read",
         "plugin.secret.delegate",
@@ -286,6 +300,9 @@ RISK_DESCRIPTIONS = {
     "plugin.storage.read": "允许插件读取其对象存储命名空间下的对象（S3存储 元数据/内容），仅限本命名空间。",
     "plugin.storage.write": "允许插件向其对象存储命名空间写入对象（S3存储 上传），可能写入大文件或不可审计内容。",
     "plugin.storage.delete": "允许插件删除其对象存储命名空间下的对象（S3存储 删除），删除不可逆。",
+    "plugin.storage.guarded.read": "仅核验并读取本插件专用 Guarded Bucket 的精确内容。",
+    "plugin.storage.guarded.write": "仅条件创建本插件专用 Guarded Bucket 的不可覆盖内容。",
+    "plugin.storage.guarded.tombstone": "仅对本插件已绑定摘要的精确对象进行条件脱敏，永久保留空围栏。不可逆。",
     "plugin.secret.read": "允许插件读取宿主加密密钥明文，应仅用于短时运行时注入，禁止写入日志或普通配置。",
     "plugin.secret.write": "允许插件通过宿主 Secret 端口保存、轮换或吊销密钥；宿主负责加密和响应脱敏。",
     "plugin.secret.delegate": "允许插件把自有短期 Secret 通过最长 600 秒、目标绑定且一次消费的宿主令牌委托给另一个插件；不返回明文。",
@@ -295,6 +312,8 @@ RISK_DESCRIPTIONS = {
     "plugin.telemetry.write": "允许插件通过受控 telemetry 端口写入 manifest telemetry_write 声明的流；宿主自动绑定插件命名空间。",
     "plugin.gpu_process.enable": "允许插件通过受控 per-process GPU 端口启停和配置节点的按进程加速器采样；采样进程仍由节点侧安全开关约束，插件不能提高采样上限或读取原始 /proc。",
     "plugin.gpu_process.read": "允许插件通过受控 per-process GPU 端口读取节点的按进程加速器采样配置；不返回进程环境、命令行或原始套接字数据。",
+    "plugin.source.edit.commit": "允许 Training Core 使用实际用户短期 SSH 密钥提交单个文本文件；要求分支 HEAD 原子比较。",
+    "plugin.source.add.commit": "允许 Training Core 以实际用户短期 SSH 密钥提交有限数量普通新文件；要求准确的分支版本以及新分支不存在，禁止覆盖与 LFS 过滤旁路。",
     "plugin.source.archive.create": "允许插件通过宿主受控 Git 归档端口创建源码快照；插件不会获得宿主文件系统或凭据明文访问权限。",
     "plugin.authenticated_http.request": "允许宿主解析调用插件自有 Secret 并注入认证头；插件代码不会获得 Secret 明文。",
     "plugin.transfer.download": "允许宿主在自有传输线程池内为插件并行下载大文件，完成分块合成、断点续传、重试与摘要校验；插件不获得 socket 或线程能力，目标对象限定在自身命名空间。",
@@ -466,7 +485,7 @@ def get_manifest_approval_ids(manifest_or_permissions: Any) -> list[str]:
 
 
 def is_scoped_plugin_permission(permission: str) -> bool:
-    return permission.startswith("plugin.api:") or permission.startswith("plugin.hook:")
+    return permission.startswith("plugin.api:") or permission.startswith("plugin.hook:") or permission.startswith("plugin.api.bulk:")
 
 
 def build_scoped_plugin_permission(permission: str, plugin_id: str, callable_name: str = "") -> str:
@@ -479,6 +498,8 @@ def scoped_plugin_permission_matches(declared: str, requested: str) -> bool:
         return False
     declared_base, declared_scope = declared.split(":", 1)
     requested_base, requested_scope = requested.split(":", 1)
+    if requested_base == "plugin.api.bulk":
+        return declared == requested and not any(ch in declared_scope for ch in "*?[]")
     return declared_base == requested_base and fnmatch.fnmatchcase(requested_scope, declared_scope)
 
 
@@ -537,6 +558,8 @@ def get_permission_risk(permission: str) -> str:
         return "critical"
     if permission.startswith("file.path:"):
         return "high"
+    if permission.startswith("plugin.api.bulk:"):
+        return "high"
     if is_scoped_plugin_permission(permission):
         return "medium"
     if permission.endswith(".*"):
@@ -551,6 +574,8 @@ def get_permission_risk(permission: str) -> str:
 
 
 def get_permission_warning(permission: str) -> str:
+    if permission.startswith("plugin.api.bulk:"):
+        return "允许精确批准的私有 API 同步传输有界二进制数据；禁止通配。：" + permission.split(":",1)[1]
     if is_scoped_plugin_permission(permission):
         permission_type = "API" if permission.startswith("plugin.api:") else "Hook"
         scope = permission.split(":", 1)[1]
@@ -597,7 +622,12 @@ def get_permissions_requiring_approval(manifest_or_permissions: Any) -> list[dic
                 }
             )
         for model in contract.plugin_models:
+            optional_counts = {query.restricted_approval_id(model.name) for query in model.named_queries if query.restricted_count is not None}
             for identifier in model.approval_ids:
+                if identifier in optional_counts:
+                    # Exact sensitive count capabilities are independently
+                    # approved optional scopes; absence cannot disable plugins.
+                    continue
                 need_approval.append(
                     {
                         "permission": identifier,
@@ -685,8 +715,19 @@ def get_permission_requirement_details(
                 }
             )
         for model in contract.plugin_models:
+            count_queries = {query.restricted_approval_id(model.name):query for query in model.named_queries if query.restricted_count is not None}
             for identifier in model.approval_ids:
                 if only and identifier not in only:
+                    continue
+                if identifier in count_queries:
+                    query = count_queries[identifier]
+                    details.append({
+                        "permission":identifier, "capability_id":identifier, "group":"data",
+                        "required":False, "risk":"medium", "risk_label":RISK_LABELS["medium"],
+                        "warning":"仅允许经用户权限和资源归属校验的精确计数；不得读取、枚举或修改记录。",
+                        "purpose":{"zh-CN":f"{model.name}.{query.name} 精确关联计数"},
+                        "effect":{"zh-CN":"返回单个计数并记录宿主审计，不授予普通列表、读取或写入能力"},
+                    })
                     continue
                 operation = identifier.rsplit(":", 1)[-1]
                 risk = "medium" if operation in {"create", "update", "delete", "upsert"} else "low"

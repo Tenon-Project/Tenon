@@ -7,6 +7,7 @@ repository、字段、过滤器、排序、关系与作用域均来自已审批�
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from django.db.models import (
 from django.db.models.fields.related import RelatedField
 
 from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
-from src.apps.plugin.core.data_contracts import PluginModelGrant, RelationGrant
+from src.apps.plugin.core.data_contracts import NamedQueryGrant, PluginModelGrant, RelationGrant
 from src.apps.plugin.core.database import PluginModelRegistry
 from src.apps.plugin.core.database_errors import plugin_data_error
 from src.plugin_sdk.data import (
@@ -122,6 +123,15 @@ class PluginDataRepository:
         return self._identity
 
     def dispatch(self, repository: str, operation: str, request: object) -> object:
+        if operation == "has_restricted_named_query":
+            if type(request) is not str or not request or "__" in request or not request.replace("_","a").isalnum():
+                raise PluginValidationError("命名查询标识无效")
+            # This is grant metadata, never a query or enumeration of records.
+            grant = self._grants.get(str(repository))
+            if grant is None:
+                return False
+            return any(item.name == request and item.restricted_count is not None
+                       for item in grant.named_queries)
         grant = self._grant(repository)
         operations = {
             "get": self._get,
@@ -802,6 +812,124 @@ class PluginDataRepository:
         _LOG.info("plugin data write plugin=%s model=%s operation=upsert", self._plugin_id, grant.name)
         return self._record(grant, row, created=created, select=request.select)
 
+    @staticmethod
+    def _restricted_uuid(value: object) -> UUID:
+        if type(value) is not str or len(value) != 36:
+            raise PluginValidationError("restricted count requires canonical UUID arguments")
+        try:
+            result = UUID(value)
+        except ValueError:
+            raise PluginValidationError("restricted count requires canonical UUID arguments") from None
+        if str(result) != value or result.int == 0:
+            raise PluginValidationError("restricted count requires canonical UUID arguments")
+        return result
+
+    def _restricted_model(self, model_name: str, fields: dict[str, str]):
+        # Names are compiled, same-plugin and bound to the reviewed approval;
+        # the caller supplies no model or field names.
+        model = PluginModelRegistry.get(self._plugin_id, model_name)
+        if model is None:
+            raise PluginUnavailableError("restricted count ownership model is not registered")
+        for name, kind in fields.items():
+            field = self._field(model, name)
+            if kind == "uuid" and not isinstance(field, UUIDField):
+                raise PluginValidationError("restricted count ownership field must be UUID")
+            if kind == "int" and field.get_internal_type() not in {"IntegerField", "BigIntegerField", "PositiveIntegerField", "PositiveBigIntegerField", "AutoField", "BigAutoField"}:
+                raise PluginValidationError("restricted count actor field must be integer")
+            if kind == "text" and field.get_internal_type() not in _TEXT_FIELD_TYPES:
+                raise PluginValidationError("restricted count role field must be text")
+        return model
+
+    def _restricted_actor_authorized(self, permission: str) -> bool:
+        # Real user identity and permission are host-derived, never accepted
+        # from query parameters or plugin-supplied actor context.
+        actor = self._identity.final_user_id
+        if type(actor) is not int or actor <= 0 or not permission.startswith("plugin." + self._plugin_id + "."):
+            return False
+        from src.apps.user_manager.models import User
+        from src.apps.core.authz.service import default_authorization_service
+        user = User.objects.filter(id=actor, disable=False).first()
+        return user is not None and default_authorization_service.check_user_permission(user, permission)
+
+    def _restricted_count_audit(self, grant, definition, *, outcome: str,
+                                resource_id: str = "", scope_id: str = "", owner_id: str = "", count: int | None = None) -> None:
+        from src.apps.plugin.core.data_transactions import defer_until_data_transaction_finished
+        from src.apps.core.audit.actions import write_registered_audit
+        payload = {
+            "plugin_id": self._plugin_id, "model": grant.name, "query": definition.name,
+            "invocation_id": self._identity.invocation_id, "outcome": outcome,
+            "resource_id": resource_id, "scope_id": scope_id, "owner_id": owner_id,
+        }
+        if count is not None:
+            payload["count"] = count
+        # A count may be delivered before an enclosing transaction rolls back.
+        # Register audit outside that transaction's commit/rollback outcome.
+        key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        def emit(attempt_count=1, truncated=False):
+            write_registered_audit(action_id="plugin.data.restricted_count",
+                actor=self._identity.final_user_id, payload={**payload, "attempt_count":attempt_count, "truncated":truncated})
+        if not defer_until_data_transaction_finished(self._plugin_id, self._identity, "restricted-count:" + key, emit):
+            emit()
+        _LOG.info("restricted data count plugin=%s model=%s query=%s actor=%s invocation=%s outcome=%s",
+                  self._plugin_id, grant.name, definition.name, self._identity.final_user_id,
+                  self._identity.invocation_id, outcome)
+
+    def _restricted_count(self, grant: PluginModelGrant, definition: NamedQueryGrant, request: NamedQueryRequest) -> ScalarResultDTO:
+        guard = definition.restricted_count
+        assert guard is not None
+        resource_id = owner_id = scope_id = ""
+        try:
+            predicate = request.filters
+            if (request.related_filters or set(request.parameters) != {"owner_id", "scope_id"}
+                    or type(predicate) is not DataPredicate or predicate.operator != "and"
+                    or len(predicate.children) != 1 or type(predicate.children[0]) is not DataFilter
+                    or len(definition.filters) != 1):
+                raise PluginValidationError("restricted count requires exact ownership and single equality")
+            filter_item = predicate.children[0]
+            filter_field, operators = definition.filters[0]
+            if (filter_item.field != filter_field or filter_item.operator != "eq"
+                    or operators != frozenset({"eq"}) or definition.aggregate != "count"
+                    or definition.field != "id" or definition.result != "scalar" or definition.group_fields):
+                raise PluginPermissionError("restricted count operation not authorized")
+            resource = self._restricted_uuid(filter_item.value)
+            owner = self._restricted_uuid(request.parameters["owner_id"])
+            scope = self._restricted_uuid(request.parameters["scope_id"])
+            resource_id, owner_id, scope_id = str(resource), str(owner), str(scope)
+            if not self._restricted_actor_authorized(guard.required_permission):
+                raise PluginPermissionError("restricted count operation not authorized")
+            if self._identity.project_ids and scope_id not in self._identity.project_ids:
+                raise PluginPermissionError("restricted count operation not authorized")
+            reference = self._restricted_model(guard.reference_model, {"id":"uuid",
+                guard.reference_owner_field:"uuid", guard.reference_scope_field:"uuid"})
+            owner_model = self._restricted_model(guard.owner_model, {"id":"uuid", guard.owner_scope_field:"uuid"})
+            scope_model = self._restricted_model(guard.scope_model, {"id":"uuid", guard.scope_owner_user_field:"int"})
+            membership = self._restricted_model(guard.membership_model, {
+                guard.membership_scope_field:"uuid", guard.membership_user_field:"int", guard.membership_role_field:"text"})
+            actor = self._identity.final_user_id
+            if not (scope_model._default_manager.filter(pk=scope, **{guard.scope_owner_user_field:actor}).exists()
+                    or scope_model._default_manager.filter(pk=scope).exists() and membership._default_manager.filter(**{
+                        guard.membership_scope_field:scope, guard.membership_user_field:actor,
+                        guard.membership_role_field + "__in":guard.membership_roles}).exists()):
+                raise PluginPermissionError("restricted count operation not authorized")
+            if not owner_model._default_manager.filter(pk=owner, **{guard.owner_scope_field:scope}).exists():
+                raise PluginPermissionError("restricted count operation not authorized")
+            if not reference._default_manager.filter(pk=resource, **{
+                guard.reference_owner_field:owner, guard.reference_scope_field:scope}).exists():
+                raise PluginPermissionError("restricted count operation not authorized")
+            # Only this signed field may be filter-only. Do not relax the normal
+            # _check_filter_field or expose the hidden UUID through ordinary list.
+            model = self._model(grant)
+            if not isinstance(self._field(model, filter_field), UUIDField):
+                raise PluginValidationError("restricted count reference filter must be UUID")
+            count = int(model._default_manager.filter(**{filter_field:resource}).count())
+            self._restricted_count_audit(grant, definition, outcome="allowed", resource_id=resource_id,
+                                         owner_id=owner_id, scope_id=scope_id, count=count)
+            return ScalarResultDTO(name=definition.name, value=count)
+        except (PluginPermissionError, PluginValidationError):
+            self._restricted_count_audit(grant, definition, outcome="denied", resource_id=resource_id,
+                                         owner_id=owner_id, scope_id=scope_id)
+            raise
+
     def _query_named(self, grant: PluginModelGrant, request: object) -> ScalarResultDTO | PageDTO:
         if not isinstance(request, NamedQueryRequest):
             raise PluginValidationError("命名查询请求无效")
@@ -809,12 +937,16 @@ class PluginDataRepository:
                 or any(type(item) is not RelationFilter or not isinstance(item.filters, tuple)
                     or not 1 <= len(item.filters) <= 8 for item in request.related_filters)):
             raise PluginValidationError('关系筛选数量或类型无效')
-        self._require_operation(grant, "list")
-        if request.parameters:
-            raise PluginPermissionError("命名查询不接受未声明参数")
         definition = next((item for item in grant.named_queries if item.name == request.name), None)
         if definition is None:
             raise PluginPermissionError("命名查询名称未在清单中声明")
+        if definition.restricted_count is not None:
+            # Restricted counts survive runtime compilation only if their exact
+            # descriptor-bound approval ID is present. No list grant needed.
+            return self._restricted_count(grant, definition, request)
+        self._require_operation(grant, "list")
+        if request.parameters:
+            raise PluginPermissionError("命名查询不接受未声明参数")
         query = DataQuery(predicate=request.filters) if request.filters is not None else DataQuery()
         queryset = self._apply_query(
             self._visible_queryset(grant), grant, query,

@@ -310,7 +310,23 @@ def get_host_slot_contributions(req, slot_id: str):
             for permission in contribution.required_permissions
         ):
             continue
-        visible.append(_host_slot_item_to_public_dict(contribution))
+        payload = _host_slot_item_to_public_dict(contribution)
+        if slot_id == "settings.workspace-runtime.environment-images":
+            # Settings contributions must reuse an exact registered component;
+            # never accept a caller-supplied path or broaden its permissions.
+            components = plugin_manager.registry.get_all_frontend_components().get(contribution.plugin_id, ())
+            registered = [component for component in components
+                          if component.get("entry_file") == contribution.component_path
+                          and component.get("component_type") == "page"]
+            if len(registered) != 1:
+                continue
+            component = registered[0]
+            permission = component.get("required_permission")
+            if not isinstance(permission, str) or permission not in contribution.required_permissions or not _user_has_permission(req, permission):
+                continue
+            payload["frontend_dependencies"] = component.get("frontend_dependencies", [])
+            payload["frontend_version"] = component.get("frontend_version", "")
+        visible.append(payload)
     return api_success(data=visible)
 
 
@@ -2657,6 +2673,7 @@ def _ensure_plugin_api_routes_registered(plugin_id: str, route_path: str = ""):
                         webhook_verifier=webhook_verifier,
                         resource_scope=resource_scope,
                         resource_param=resource_param,
+                        **({'download_stream':True} if route_def.get('download_stream') is True else {}),
                     )
         except Exception as exc:
             Log.warning(f"[PluginApi] 插件 {plugin_id} API 路由懒恢复失败: {exc}")

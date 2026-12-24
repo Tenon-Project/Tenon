@@ -177,3 +177,34 @@ def issue_download_ticket(payload: dict[str, Any]) -> str:
 
 def consume_download_ticket(ticket: str) -> dict[str, Any] | None:
     return consume_ticket("download", ticket)
+
+
+# New declared plugin download stream tickets retain the existing atomic cache
+# consume semantics, but bind their opaque capability to the host key as well.
+def _stream_download_signature(ticket,payload):
+    import json
+    from django.utils.crypto import salted_hmac
+    value=json.dumps({'ticket':ticket,'payload':payload},sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+    return salted_hmac('tenon.declared-download-stream-ticket.v1',value,algorithm='sha256').hexdigest()
+
+
+def issue_guarded_stream_download_ticket(*,user_id:int,username:str,path:str)->str:
+    ticket=secrets.token_urlsafe(32)
+    payload={'user_id':user_id,'username':username,'is_node':False,'path':path,'guarded_stream_version':1,
+             'expires':int(time.time())+DOWNLOAD_TICKET_TTL}
+    signed={**payload,'signature':_stream_download_signature(ticket,payload)}
+    cache.set(f"{TICKET_PREFIX}:download:{ticket}",signed,timeout=DOWNLOAD_TICKET_TTL)
+    return ticket
+
+
+def verify_guarded_stream_download_ticket(ticket,payload,path)->bool:
+    from django.utils.crypto import constant_time_compare
+    try:
+        if (type(ticket) is not str or not isinstance(payload,dict) or set(payload)!={'user_id','username','is_node','path','guarded_stream_version','expires','signature'}
+                or type(payload['user_id']) is not int or payload['user_id']<=0 or type(payload['username']) is not str
+                or payload['is_node'] is not False or payload['path']!=path or type(payload['guarded_stream_version']) is not int or payload['guarded_stream_version']!=1
+                or type(payload['expires']) is not int or not int(time.time())<=payload['expires']<=int(time.time())+DOWNLOAD_TICKET_TTL or type(payload['signature']) is not str):
+            return False
+        body={k:v for k,v in payload.items() if k!='signature'}
+        return constant_time_compare(payload['signature'],_stream_download_signature(ticket,body))
+    except Exception:return False

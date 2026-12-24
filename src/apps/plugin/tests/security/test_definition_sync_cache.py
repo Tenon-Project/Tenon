@@ -22,6 +22,27 @@ def manifest():
         'audit_actions': [{'action': 'sample.saved', 'module': 'Sample'}]}
 
 
+def test_definition_registration_does_not_fetch_manifest():
+    from src.apps.plugin.models import PluginPermissionDefinition, PluginSettingDefinition
+
+    complete = {
+        **manifest(),
+        'permissions': ['audit.define', 'permission.define', 'setting.define'],
+        'permission_nodes': [{'permission': 'plugin.cache-owner.view', 'name': 'View'}],
+        'settings': [{'key': 'enabled', 'type': 'bool', 'default': True, 'label': 'Enabled'}],
+    }
+    with CaptureQueriesContext(connection) as queries:
+        definitions.sync_manifest_definitions('cache-owner', complete)
+    assert not any('"manifest"' in query['sql'] or '`manifest`' in query['sql'] for query in queries)
+    assert PluginPermissionDefinition.objects.filter(
+        plugin__name='cache-owner', permission='plugin.cache-owner.view', active=True,
+    ).exists()
+    assert PluginSettingDefinition.objects.filter(
+        plugin__name='cache-owner', key='plugin.cache-owner.enabled', active=True,
+    ).exists()
+    assert PluginAuditActionDefinition.objects.filter(plugin__name='cache-owner', active=True).exists()
+
+
 def test_invalidation_removes_all_owner_shapes_without_touching_other_plugins():
     definitions._MANIFEST_SYNC_CACHE.update({
         'cache-owner:full': 'a', 'cache-owner:upsert': 'b', 'cache-owner-other:full': 'c'})

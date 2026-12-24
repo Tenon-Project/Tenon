@@ -610,6 +610,8 @@ class PluginCapabilityGateway:
             "authenticated_http.request": self._authenticated_http_request,
             "transfer.download": self._transfer_download,
             "source_archive.create_git": self._source_archive_create_git,
+            "source_edit.commit_git": self._source_edit_commit_git,
+            "source_add.commit_git": self._source_add_commit_git,
             "s3_inventory.read": self._s3_inventory_read,
             "external_archive.lease.issue": self._external_archive_lease_issue,
             "external_archive.import": self._external_archive_import,
@@ -663,6 +665,9 @@ class PluginCapabilityGateway:
             "object_storage.read": self._object_storage_read,
             "object_storage.read_range": self._object_storage_read_range,
             "object_storage.write": self._object_storage_write,
+            "object_storage.write_immutable": self._object_storage_write_immutable,
+            "object_storage.read_immutable": self._object_storage_read_immutable,
+            "object_storage.tombstone_immutable": self._object_storage_tombstone_immutable,
             "object_storage.compose": self._object_storage_compose,
             "object_storage.sha256": self._object_storage_sha256,
             "object_storage.delete": self._object_storage_delete,
@@ -998,7 +1003,7 @@ class PluginCapabilityGateway:
         """
         self._require_exact_plugin_permission("runtime.control")
         required = {"pool_id", "candidates", "storage_mode", "cpu_millicores", "memory_bytes", "disk_bytes"}
-        if type(value) is not dict or set(value) != required:
+        if type(value) is not dict or set(value) not in (required, required | {'diagnose'}) or ('diagnose' in value and value['diagnose'] is not True):
             raise ValueError("runtime target selection fields invalid")
         pool_id = value["pool_id"]
         if type(pool_id) is not str or str(uuid.UUID(pool_id)) != pool_id:
@@ -1011,7 +1016,7 @@ class PluginCapabilityGateway:
                 raise ValueError("runtime target selection resources invalid")
         self._check_rate("runtime.placement.choose", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
-            from src.apps.core.runtime_control.registry import RuntimePlacementRequirement, RuntimePlacementService, RuntimePoolUnavailable
+            from src.apps.core.runtime_control.registry import RuntimePlacementRequirement, RuntimePlacementService, RuntimePoolUnavailable, diagnose_runtime_capacity
             seen = set()
             choices = []
             for candidate in candidates:
@@ -1034,6 +1039,8 @@ class PluginCapabilityGateway:
                         return {"architecture": choice.architecture, "image_digest": choice.image_digest}
             except RuntimePoolUnavailable:
                 pass
+            if value.get('diagnose') is True:
+                return {'architecture': None, 'image_digest': None, 'failure': diagnose_runtime_capacity(pool_id=pool_id, requirements=tuple(choices))}
         return {"architecture": None, "image_digest": None}
 
     def _runtime_placement_resolve(self, resource_id: str) -> dict[str, object]:
@@ -1238,6 +1245,9 @@ class PluginCapabilityGateway:
 
     def _runtime_control_prepare(self, value):
         self._require_exact_plugin_permission("runtime.control")
+        diagnose = isinstance(value, dict) and value.get('diagnose') is True
+        if diagnose:
+            value = {key: item for key, item in value.items() if key != 'diagnose'}
         self._runtime_start_fields(value)
         self._check_rate(
             "runtime.control.prepare", max_calls=10, window_seconds=10.0
@@ -1250,15 +1260,46 @@ class PluginCapabilityGateway:
                 RuntimePrepareRequest,
             )
 
-            return RuntimeControlPortAdapter().prepare(
-                RuntimePrepareRequest(
-                    plugin_id=self._plugin.plugin_id,
-                    pool_id=value["pool_id"],
-                    request_id=value["request_id"],
-                    idempotency_key=value["idempotency_key"],
-                    spec=value["spec"],
+            from src.apps.core.runtime_control.registry import NoEligibleRuntimeHost, RuntimePoolUnavailable, RuntimePlacementRequirement, diagnose_runtime_capacity
+            from src.apps.core.runtime_control.services import LeaseCapacityUnavailable
+            from src.apps.core.runtime_control.contracts import parse_runtime_spec
+            from src.apps.core.runtime_control.models import RuntimePlacement, RuntimePool
+            from src.apps.core.runtime_control.registry import _canonical_architecture
+            try:
+                return RuntimeControlPortAdapter().prepare(
+                    RuntimePrepareRequest(
+                        plugin_id=self._plugin.plugin_id,
+                        pool_id=value["pool_id"],
+                        request_id=value["request_id"],
+                        idempotency_key=value["idempotency_key"],
+                        spec=value["spec"],
+                    )
                 )
-            )
+            except (NoEligibleRuntimeHost, LeaseCapacityUnavailable, RuntimePoolUnavailable) as error:
+                if not diagnose:
+                    raise
+                spec = parse_runtime_spec(value['spec'])
+                current = RuntimePlacement.objects.filter(resource_id=spec.resource_id, is_current=True).first()
+                if current is not None and (current.owner_plugin_id != self._plugin.plugin_id or str(current.pool_id) != value['pool_id']):
+                    raise
+                pool = RuntimePool.objects.filter(pk=value['pool_id']).first()
+                arches = (current.architecture,) if current is not None else tuple(pool.architectures or ()) if pool is not None else ()
+                if not arches:
+                    # Missing pool can be identified without guessing resource availability.
+                    if pool is None:
+                        return {'failure': {'code': 'runtime_pool_missing', 'details': {}}}
+                    raise
+                choices = tuple(RuntimePlacementRequirement(resource_id=spec.resource_id, owner_plugin_id=self._plugin.plugin_id,
+                    image_digest=spec.image_digest, architecture=_canonical_architecture(arch), storage_mode=spec.volume.storage_mode,
+                    cpu_millicores=spec.resources.cpu_millicores, memory_bytes=spec.resources.memory_max_bytes,
+                    disk_bytes=spec.volume.bytes_logical_limit) for arch in arches)
+                failure = diagnose_runtime_capacity(pool_id=value['pool_id'], requirements=choices)
+                if isinstance(error, RuntimePoolUnavailable) and failure['code'] not in {'runtime_pool_missing', 'runtime_pool_down', 'runtime_pool_draining'}:
+                    raise
+                if isinstance(error, LeaseCapacityUnavailable) and failure['code'] == 'runtime_pool_placement_unavailable':
+                    # The reservation rejected capacity atomically; the later advisory snapshot cannot prove quantities.
+                    failure = {'code': 'runtime_pool_capacity_unavailable', 'details': {'requested': failure['details']['requested']}}
+                return {'failure': failure}
 
     def _runtime_control_start(self, value):
         self._require_exact_plugin_permission("runtime.control")
@@ -2206,6 +2247,83 @@ class PluginCapabilityGateway:
         with host_runtime_context():
             return default_source_archive_port_adapter(egress_definition=definition).create_git_archive(request)
 
+    def _source_edit_commit_git(self, values: object):
+        self._require_exact_plugin_permission('plugin.source.edit.commit')
+        self._check_rate('source_edit.commit_git', max_calls=10, window_seconds=60.0)
+        if self._plugin.plugin_id != 'training-core':
+            raise PermissionError('Code editor requires the Training Core owner')
+        fields = {'url', 'branch', 'base_commit', 'path', 'content', 'message', 'author', 'email', 'credential_namespace', 'credential_key'}
+        if type(values) is not dict or set(values) != fields or any(type(value) is not str for value in values.values()):
+            raise ValueError('Invalid code edit request')
+        if values['credential_namespace'] != 'code-editor' or not values['credential_key'].startswith('edit-'):
+            raise PermissionError('Invalid code editor credential scope')
+        capabilities = self._plugin.context.capability_set
+        definition = capabilities.get_network_egress('managed_code_editor') if capabilities else self._egress.get('managed_code_editor')
+        if definition is None:
+            raise PermissionError('Missing managed Git egress')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.source_edit_adapter import commit_file
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretLookupRequest
+            secret_port = SecretPortAdapter()
+            lookup = SecretLookupRequest(
+                plugin_id=self._plugin.plugin_id,
+                namespace=values['credential_namespace'], key=values['credential_key'],
+            )
+        with host_runtime_context():
+            description = secret_port.describe(lookup)
+            credential = secret_port.resolve(lookup)
+        from src.plugin_sdk.runtime import get_actor_user_id
+        actor = get_actor_user_id(None)
+        if description.revoked or description.key_version != credential.key_version or type(actor) is not int or actor <= 0 or values['author'] != f'sm-u-{actor}' or description.metadata.get('actor_user_id') != actor:
+            raise PermissionError('Code editor actor differs')
+        if any(description.metadata.get(key) != values[key] for key in ('url', 'branch', 'base_commit', 'path')):
+            raise PermissionError('Code editor credential scope differs')
+        args = {key: values[key] for key in ('url', 'branch', 'base_commit', 'path', 'content', 'message', 'author', 'email')}
+        with host_runtime_context():
+            return commit_file(**args, credential=credential.value, egress_definition=definition)
+
+    def _source_add_commit_git(self, values: object):
+        if 'plugin.source.add.commit' not in self.permissions:
+            raise PermissionError('Missing explicit code upload approval')
+        self._check_rate('source_add.commit_git', max_calls=10, window_seconds=60.0)
+        if self._plugin.plugin_id != 'training-core':
+            raise PermissionError('Code upload requires the Training Core owner')
+        fields = {'url', 'branch', 'target_branch', 'base_commit', 'files', 'message',
+                  'description', 'author', 'email', 'credential_namespace', 'credential_key'}
+        if type(values) is not dict or set(values) != fields or any(
+                type(values[key]) is not str for key in fields - {'files'}) or type(values['files']) is not list:
+            raise ValueError('Invalid code upload request')
+        if values['credential_namespace'] != 'code-editor' or not values['credential_key'].startswith('edit-'):
+            raise PermissionError('Invalid code upload credential scope')
+        capabilities = self._plugin.context.capability_set
+        definition = capabilities.get_network_egress('managed_code_editor') if capabilities else self._egress.get('managed_code_editor')
+        if definition is None:
+            raise PermissionError('Missing managed Git egress')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.source_add_adapter import commit_added_files, parse_files, files_scope_digest
+            from src.apps.plugin.core.port_adapters import SecretPortAdapter
+            from src.apps.plugin.ports.secrets import SecretLookupRequest
+            parse_files(values['files'])
+            secret_port = SecretPortAdapter()
+            lookup = SecretLookupRequest(plugin_id=self._plugin.plugin_id,
+                namespace=values['credential_namespace'], key=values['credential_key'])
+        with host_runtime_context():
+            description = secret_port.describe(lookup)
+            credential = secret_port.resolve(lookup)
+        from src.plugin_sdk.runtime import get_actor_user_id
+        actor = get_actor_user_id(None)
+        if description.revoked or description.key_version != credential.key_version or type(actor) is not int or actor <= 0 or values['author'] != f'sm-u-{actor}' or description.metadata.get('actor_user_id') != actor:
+            raise PermissionError('Code upload actor differs')
+        import hashlib
+        import json
+        intent_digest = hashlib.sha256(json.dumps([values['message'], values['description'], values['author'], values['email']], ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+        if any(description.metadata.get(key) != values[key] for key in ('url', 'branch', 'target_branch', 'base_commit')) or description.metadata.get('files_digest') != files_scope_digest(values['files']) or description.metadata.get('intent_digest') != intent_digest:
+            raise PermissionError('Code upload credential scope differs')
+        args = {key: values[key] for key in fields - {'credential_namespace', 'credential_key'}}
+        with host_runtime_context():
+            return commit_added_files(**args, credential=credential.value, egress_definition=definition)
+
     def _authenticated_http_request(self, request):
         self._require_exact_plugin_permission("plugin.authenticated_http.request")
         if str(request.plugin_id) != self._plugin.plugin_id:
@@ -3104,6 +3222,35 @@ class PluginCapabilityGateway:
             bytes(data or b""),
             content_type=str(kwargs.get("content_type") or "application/octet-stream"),
         )
+
+    def _guarded_storage(self, permission):
+        BasePlugin._require_permission(self._plugin, permission)
+        self._object_storage_port()  # require manifest storage declaration
+        from src.apps.plugin.core.guarded_object_factory import guarded_storage_for_owner
+        return guarded_storage_for_owner(self._plugin.plugin_id)
+
+    def _guarded_call(self, permission, method, *args, **kwargs):
+        from src.apps.plugin.core.guarded_object_storage import GuardedStorageConflict, GuardedStorageUnavailable
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            port = self._guarded_storage(permission)
+            return getattr(port, method)(*args, **kwargs)
+        except GuardedStorageConflict as exc:
+            raise PluginConflictError("Guarded object identity or lifecycle conflict") from exc
+        except (GuardedStorageUnavailable, BotoCoreError, ClientError) as exc:
+            raise PluginUnavailableError("Guarded object storage unavailable") from exc
+
+    def _object_storage_write_immutable(self, key, data, *, expected_sha256, content_type="application/octet-stream"):
+        return self._guarded_call("plugin.storage.guarded.write", "write_immutable",
+            key, data, expected_sha256=expected_sha256, content_type=content_type)
+
+    def _object_storage_read_immutable(self, key, *, expected_sha256, expected_size):
+        return self._guarded_call("plugin.storage.guarded.read", "read_immutable",
+            key, expected_sha256=expected_sha256, expected_size=expected_size)
+
+    def _object_storage_tombstone_immutable(self, key, *, expected_sha256, expected_size):
+        return self._guarded_call("plugin.storage.guarded.tombstone", "tombstone_immutable",
+            key, expected_sha256=expected_sha256, expected_size=expected_size)
 
     def _object_storage_compose(self, destination_key, sources, **kwargs):
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")

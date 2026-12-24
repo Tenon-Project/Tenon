@@ -819,12 +819,13 @@ def request_plugin_operation_approval(
     if existing is not None:
         if existing.payload_hash != digest:
             raise PluginConflictError("审批幂等键已绑定到不同的操作内容")
-        status = _public_status_for_row(existing)
+        source_status = _effective_source_status(existing)
+        status = _public_status_for_row(existing, source_status=source_status)
         return {
             "approval_id": str(existing.id),
             "status": status,
             "decision": status,
-            "source_status": str(existing.status),
+            "source_status": source_status,
             "resolution_note": "",
         }
 
@@ -877,9 +878,24 @@ def request_plugin_operation_approval(
     }
 
 
-def _public_status_for_row(row: GuardRequest | GuardConfirmation) -> str:
+def _effective_source_status(row: GuardRequest | GuardConfirmation) -> str:
+    """对过期且尚未确认的挑战返回真实终态，不以读取动作改写数据库。"""
+    if (
+        isinstance(row, GuardConfirmation)
+        and row.status == "challenged"
+        and row.receipt_consumed_at is None
+        and row.challenge_expires_at is not None
+        and row.challenge_expires_at <= timezone.now()
+    ):
+        return "expired"
+    return str(row.status)
+
+
+def _public_status_for_row(
+    row: GuardRequest | GuardConfirmation, *, source_status: str | None = None,
+) -> str:
     """把 Guard 行状态映射为插件公开状态；冷静期内的确认仍为 pending。"""
-    public = _public_status(str(row.status))
+    public = _public_status(source_status if source_status is not None else _effective_source_status(row))
     if (
         isinstance(row, GuardConfirmation)
         and row.status == "confirmed"
@@ -1007,7 +1023,8 @@ def get_plugin_operation_decision(
     )
 
     if isinstance(row, GuardRequest):
-        public = _public_status_for_row(row)
+        source_status = _effective_source_status(row)
+        public = _public_status_for_row(row, source_status=source_status)
         approved_vote = (
             GuardVote.objects.filter(stage__request=row, decision="approve")
             .order_by("-created_at")
@@ -1017,6 +1034,7 @@ def get_plugin_operation_decision(
             "approval_id": str(row.id),
             "status": public,
             "decision": public,
+            "source_status": source_status,
             "resolution_note": str(row.invalidation_reason or ""),
             "resolved_by_user_id": int(approved_vote.user_id) if approved_vote else 0,
             "requester_user_id": int(row.requester_user_id or 0),
@@ -1032,11 +1050,13 @@ def _confirmation_receipt(
     row: GuardConfirmation, payload: Mapping[str, object],
 ) -> dict[str, object]:
     """仅序列化当前调用已校验的确认记录。"""
-    public = _public_status_for_row(row)
+    source_status = _effective_source_status(row)
+    public = _public_status_for_row(row, source_status=source_status)
     return {
         "approval_id": str(row.id),
         "status": public,
         "decision": public,
+        "source_status": source_status,
         "resolution_note": "",
         "resolved_by_user_id": (
             int(row.actor_user_id or 0) if public == "approved" else 0

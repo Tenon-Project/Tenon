@@ -1338,7 +1338,8 @@ class PluginManager:
         for plugin_id in disabled_plugin_ids:
             self._send_plugin_uninstall_to_node(node_uuid, plugin_id)
 
-    async def handle_plugin_action(self, action: str, payload: dict) -> Optional[dict]:
+    async def handle_plugin_action(self, action: str, payload: dict, *,
+                                   authenticated_node_uuid: str | None = None) -> Optional[dict]:
         if not action.startswith('plugin:'):
             return None
 
@@ -1363,34 +1364,49 @@ class PluginManager:
         if not callable(handler):
             Log.warning(f"[PluginManager] 插件节点回传动作缺少处理器: {action}")
             return {'error': '插件动作处理器不可用'}
+        if int(action_info.get('protocol_version') or 0) >= 8 and authenticated_node_uuid is None:
+            return {'error': '已认证节点来源是此协议的必要条件'}
         context = self._registry.get_context(plugin_id)
         permissions = context.permissions if context else []
+        from src.apps.plugin.core.invocation import bind_authenticated_node_action
+        from src.apps.plugin.core.crash_dump import (
+            DUMP_ID_RE, SENSITIVE_OUTPUT_ERROR, bind_sensitive_output_diagnostics,
+            sensitive_output_identity,
+        )
+        sensitive_identity = sensitive_output_identity(action, authenticated_node_uuid, payload)
         try:
-            if context and context.sandbox_disabled:
-                if asyncio.iscoroutinefunction(handler):
-                    result = await handler(payload)
+            with bind_sensitive_output_diagnostics(sensitive_identity), bind_authenticated_node_action(authenticated_node_uuid, action):
+                if context and context.sandbox_disabled:
+                    if asyncio.iscoroutinefunction(handler):
+                        result = await handler(payload)
+                    else:
+                        result = handler(payload)
+                elif asyncio.iscoroutinefunction(handler):
+                    result = await self._sandbox.execute_safe_async(
+                        plugin_id,
+                        handler,
+                        payload,
+                        permissions=permissions,
+                        plugin_dir=context.plugin_dir if context else None,
+                        sandbox_disabled=False,
+                    )
                 else:
-                    result = handler(payload)
-            elif asyncio.iscoroutinefunction(handler):
-                result = await self._sandbox.execute_safe_async(
-                    plugin_id,
-                    handler,
-                    payload,
-                    permissions=permissions,
-                    plugin_dir=context.plugin_dir if context else None,
-                    sandbox_disabled=False,
-                )
-            else:
-                result = self._sandbox.execute_safe(
-                    plugin_id,
-                    handler,
-                    payload,
-                    permissions=permissions,
-                    plugin_dir=context.plugin_dir if context else None,
-                    sandbox_disabled=False,
-                )
-            return result
+                    result = self._sandbox.execute_safe(
+                        plugin_id,
+                        handler,
+                        payload,
+                        permissions=permissions,
+                        plugin_dir=context.plugin_dir if context else None,
+                        sandbox_disabled=False,
+                    )
+                return result
         except PluginExecutionError as e:
+            if sensitive_identity is not None:
+                detail = {"plugin_id": plugin_id, "action": action,
+                          "error_type": type(e).__name__, "message": SENSITIVE_OUTPUT_ERROR}
+                if isinstance(e.dump_id, str) and DUMP_ID_RE.fullmatch(e.dump_id):
+                    detail["dump_id"] = e.dump_id
+                return {"error": SENSITIVE_OUTPUT_ERROR, "error_detail": detail}
             detail = e.to_dict()
             detail['action'] = action
             return {
@@ -1403,13 +1419,20 @@ class PluginManager:
             dump_id = capture_plugin_error_dump(
                 plugin_id,
                 e,
-                context=PluginDumpContext(phase="plugin.node_action", callable_name=action),
+                context=PluginDumpContext(phase="plugin.node_action", callable_name=action,
+                                          sensitive_output_identity=sensitive_identity),
             ) or ""
             error_type = type(e).__name__
-            message = str(e)
-            Log.bind(plugin_id=plugin_id).error(
-                f"[PluginManager] 插件 {plugin_id} 动作 {action} 执行失败: {type(e).__name__}: {message}\n{traceback.format_exc()}"
-            )
+            if sensitive_identity is not None:
+                message = SENSITIVE_OUTPUT_ERROR
+                Log.bind(plugin_id=plugin_id).error(
+                    f"[PluginManager] 插件 {plugin_id} 动作 {action} 执行失败: {error_type}; {message}"
+                )
+            else:
+                message = str(e)
+                Log.bind(plugin_id=plugin_id).error(
+                    f"[PluginManager] 插件 {plugin_id} 动作 {action} 执行失败: {type(e).__name__}: {message}\n{traceback.format_exc()}"
+                )
             detail = {
                 'plugin_id': plugin_id,
                 'action': action,
@@ -2025,8 +2048,11 @@ class PluginManager:
 
     def _assert_effective_manifest_approvals(self, plugin_id: str, effective_manifest: dict) -> None:
         declared = get_declared_capability_approval_ids(effective_manifest)
+        required = {item["permission"] for item in get_permissions_requiring_approval(effective_manifest)}
         approved = set(self._get_approved_permissions(plugin_id))
-        unapproved = [identifier for identifier in declared if identifier not in approved]
+        # Optional declared capabilities are still denied by the runtime grant
+        # set unless explicitly approved; they do not disable ordinary use.
+        unapproved = [identifier for identifier in declared if identifier in required and identifier not in approved]
         if not unapproved:
             return
 

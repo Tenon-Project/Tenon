@@ -33,6 +33,15 @@ MODULE_MANIFEST = ModuleManifest(
     ),
     audit_actions=(
         AuditActionSpec(
+            id="plugin.data.restricted_count",
+            audit_module_id="plugin_host_ports",
+            module_id="plugin",
+            label_key="audit.action.pluginSystemServiceInvoke",
+            severity="warn",
+            sensitive=True,
+            requires_actor=False,
+        ),
+        AuditActionSpec(
             id="plugin.system_service.invoke",
             audit_module_id="plugin_host_ports",
             module_id="plugin",

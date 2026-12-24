@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError  # narrow exception type; no asynchronous runtime capability
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -94,6 +95,20 @@ def get_invocation_project_ids(default: tuple[str, ...] = ()) -> tuple[str, ...]
     ):
         raise TypeError("invocation project_ids 必须是非空字符串 tuple")
     return project_ids
+
+
+def get_node_action_origin(default=None) -> tuple[str, str] | None:
+    """Read the verified node UUID and registered action of this host dispatch.
+
+    The origin is supplied exclusively by the authenticated Node gateway,
+    not by a frame's caller-controlled JSON. It survives nested plugin API
+    calls through copied invocation context and is reset on dispatch exit.
+    """
+    from src.apps.plugin.core.invocation import get_authenticated_node_action_origin
+    value = get_authenticated_node_action_origin()
+    if value is None:
+        return default
+    return (value.node_uuid, value.action)
 
 
 def get_invocation_delegation_id(default: str = "") -> str:

@@ -17,6 +17,7 @@ from src.apps.plugin.core.data_contracts import (
     NamedQueryGrant,
     PluginModelGrant,
     RelationGrant,
+    RestrictedCountScope,
 )
 
 
@@ -298,6 +299,27 @@ def _relations(value: object, *, source_fields: frozenset[str]) -> tuple[Relatio
     return tuple(relations)
 
 
+def _restricted_count_scope(value: object) -> RestrictedCountScope:
+    data = _mapping(value, field="access.named_queries.restricted_count")
+    parts = (
+        "reference_model", "reference_owner_field", "reference_scope_field",
+        "owner_model", "owner_scope_field", "scope_model", "scope_owner_user_field",
+        "membership_model", "membership_scope_field", "membership_user_field",
+        "membership_role_field",
+    )
+    _unknown_fields(data, frozenset((*parts, "membership_roles", "required_permission")), field="restricted_count")
+    parsed = {name:_identifier(data.get(name), field="restricted_count." + name) for name in parts}
+    roles = _list(data.get("membership_roles"), field="restricted_count.membership_roles")
+    if not 1 <= len(roles) <= 8 or any(type(role) is not str or not _NAMESPACE.fullmatch(role) or len(role)>32 for role in roles) or len(set(roles)) != len(roles):
+        raise ValueError("restricted_count.membership_roles 无效")
+    if len({parsed["reference_model"], parsed["owner_model"], parsed["scope_model"], parsed["membership_model"]}) != 4:
+        raise ValueError("restricted_count 所有权模型必须分别声明")
+    permission = data.get("required_permission")
+    if type(permission) is not str or not re.fullmatch(r"plugin\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]{1,100}", permission) or ".." in permission:
+        raise ValueError("restricted_count.required_permission 必须是精确插件权限")
+    return RestrictedCountScope(**parsed, membership_roles=tuple(sorted(roles)), required_permission=permission)
+
+
 def _named_queries(value: object, *, known: frozenset[str]) -> tuple[NamedQueryGrant, ...]:
     result: list[NamedQueryGrant] = []
     names: set[str] = set()
@@ -305,7 +327,7 @@ def _named_queries(value: object, *, known: frozenset[str]) -> tuple[NamedQueryG
         data = _mapping(item, field="access.named_queries[]")
         _unknown_fields(
             data,
-            frozenset({"name", "result", "filters", "aggregate", "field", "group_fields", "max_groups"}),
+            frozenset({"name", "result", "filters", "aggregate", "field", "group_fields", "max_groups", "restricted_count"}),
             field="access.named_queries[]",
         )
         name = _identifier(data.get("name"), field="access.named_queries.name")
@@ -336,10 +358,15 @@ def _named_queries(value: object, *, known: frozenset[str]) -> tuple[NamedQueryG
                 raise ValueError("未分组命名查询不得声明 max_groups")
         elif aggregate or value_field or group_fields or max_groups:
             raise ValueError("页面命名查询不得声明聚合字段")
+        filters = _filters(data.get("filters", {}), field="access.named_queries.filters", known=known)
+        restricted = _restricted_count_scope(data["restricted_count"]) if "restricted_count" in data else None
+        if restricted is not None and (result_type != "scalar" or aggregate != "count" or value_field != "id" or
+                group_fields or max_groups or len(filters) != 1 or filters[0][1] != frozenset({"eq"})):
+            raise ValueError("restricted_count 仅允许单一精确字段、未分组 count(id)")
         result.append(NamedQueryGrant(
-            name=name, result=result_type,
-            filters=_filters(data.get("filters", {}), field="access.named_queries.filters", known=known),
+            name=name, result=result_type, filters=filters,
             aggregate=aggregate, field=value_field, group_fields=group_fields, max_groups=max_groups,
+            restricted_count=restricted,
         ))
     return tuple(result)
 
@@ -464,6 +491,30 @@ def _models(value: object) -> tuple[PluginModelGrant, ...]:
     by_name = {model.name: model for model in models}
     resolved: list[PluginModelGrant] = []
     for model in models:
+        named_queries: list[NamedQueryGrant] = []
+        for query in model.named_queries:
+            guard = query.restricted_count
+            if guard is None:
+                named_queries.append(query)
+                continue
+            if model.scope.kind != "plugin":
+                raise ValueError("restricted_count 使用单独受审的所有权范围，模型 scope 必须为 plugin")
+            if query.filters[0][0] in model.readable_fields:
+                raise ValueError("restricted_count 过滤字段不得出现在普通可读投影")
+            checks = (
+                (guard.reference_model, ("id", guard.reference_owner_field, guard.reference_scope_field)),
+                (guard.owner_model, ("id", guard.owner_scope_field)),
+                (guard.scope_model, ("id", guard.scope_owner_user_field)),
+                (guard.membership_model, (guard.membership_scope_field, guard.membership_user_field, guard.membership_role_field)),
+            )
+            for name, fields in checks:
+                target = by_name.get(name)
+                if target is None or len(set(fields)) != len(fields) or not set(fields) <= target.declared_fields or name == model.name:
+                    raise ValueError("restricted_count 不得引用未声明的同插件所有权模型或字段")
+            # The same logical model name repointed at a different physical
+            # declaration must not inherit the old approved named scope.
+            tables = tuple(sorted([(model.name, model.table), *[(name, by_name[name].table) for name,_ in checks]]))
+            named_queries.append(replace(query, restricted_count=replace(guard, bound_tables=tables)))
         relations: list[RelationGrant] = []
         for relation in model.relations:
             target = by_name.get(relation.target)
@@ -488,7 +539,7 @@ def _models(value: object) -> tuple[PluginModelGrant, ...]:
             if not relation_ordering <= target_ordering:
                 raise ValueError("relations.ordering 不得超出目标模型排序授权")
             relations.append(relation)
-        resolved.append(replace(model, relations=tuple(relations)))
+        resolved.append(replace(model, relations=tuple(relations), named_queries=tuple(named_queries)))
     return tuple(resolved)
 
 

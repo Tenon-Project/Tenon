@@ -312,9 +312,13 @@ class BasePlugin(ABC):
         needs_signature: bool = False,
         direction: str = 'node_to_panel',
         timeout_seconds: int = 30,
+        protocol_version: int = 1,
+        guarded_input: dict | None = None,
     ):
         """注册当前插件拥有的节点 action 契约。"""
         BasePlugin._require_permission(self, 'node.action.critical' if needs_signature else 'node.action')
+        if guarded_input is not None:
+            BasePlugin._require_permission(self,'node.action.guarded_input')
         self.context.registry.register_node_action(
             self.plugin_id,
             action_name,
@@ -322,6 +326,8 @@ class BasePlugin(ABC):
             needs_signature,
             direction,
             timeout_seconds,
+            protocol_version,
+            **({'guarded_input':guarded_input} if guarded_input is not None else {}),
         )
 
     def unregister_node_action(self, action_name: str):
@@ -336,6 +342,8 @@ class BasePlugin(ABC):
         action_info = self.context.registry.get_node_action(full_action)
         if not action_info or action_info.get('direction') not in {'panel_to_node', 'bidirectional'}:
             raise PermissionError(f"插件 {self.plugin_id} 未声明 Panel 下发 action: {action}")
+        if action_info.get('guarded_input') is not None:
+            raise PermissionError('declared guarded input requires protected host delivery')
         return await sync_to_async(default_plugin_rpc.invoke, thread_sensitive=False)(
             node_uuid,
             plugin_id=self.plugin_id,
@@ -404,8 +412,11 @@ class BasePlugin(ABC):
         webhook_verifier=None,
         resource_scope: str = '',
         resource_param: str = '',
+        download_stream: bool = False,
     ):
         BasePlugin._require_permission(self, 'api.route')
+        if download_stream:
+            BasePlugin._require_permission(self,'api.route.download_stream')
         if authentication == 'signed_webhook':
             permissions = set(_context_permissions(self.context))
             if 'api.route.signed_webhook' not in permissions:
@@ -423,6 +434,7 @@ class BasePlugin(ABC):
             webhook_verifier=webhook_verifier,
             resource_scope=resource_scope,
             resource_param=resource_param,
+            **({'download_stream':True} if download_stream else {}),
         )
 
     def register_plugin_api(self, name: str, handler, description: str = ''):
@@ -435,7 +447,8 @@ class BasePlugin(ABC):
 
     def call_plugin_api(self, plugin_id: str, api_name: str, *args, **kwargs):
         """调用依赖插件暴露的 API（需要 plugin.api 权限，且 manifest.dependencies 已声明目标插件）。"""
-        BasePlugin._require_permission(self, 'plugin.api')
+        if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
+            BasePlugin._require_permission(self, 'plugin.api')
         return self.context.registry.call_plugin_api(self.plugin_id, plugin_id, api_name, *args, **kwargs)
 
     def call_plugin_api_delegated(
@@ -447,7 +460,8 @@ class BasePlugin(ABC):
         *args,
         **kwargs,
     ):
-        BasePlugin._require_permission(self, 'plugin.api')
+        if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
+            BasePlugin._require_permission(self, 'plugin.api')
         return self.context.registry.call_plugin_api_delegated(
             self.plugin_id,
             plugin_id,
@@ -459,7 +473,8 @@ class BasePlugin(ABC):
         )
 
     async def call_plugin_api_async(self, plugin_id: str, api_name: str, *args, **kwargs):
-        BasePlugin._require_permission(self, 'plugin.api')
+        if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
+            BasePlugin._require_permission(self, 'plugin.api')
         return await self.context.registry.call_plugin_api_async(
             self.plugin_id,
             plugin_id,

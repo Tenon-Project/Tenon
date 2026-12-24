@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
+import json
 
 from src.apps.core.plugin_services.contracts import SystemOperationGrant
 
@@ -35,6 +37,25 @@ class RelationGrant:
 
 
 @dataclass(frozen=True)
+class RestrictedCountScope:
+    """Internal ownership proof only; fields are never projected to the caller."""
+    reference_model: str
+    reference_owner_field: str
+    reference_scope_field: str
+    owner_model: str
+    owner_scope_field: str
+    scope_model: str
+    scope_owner_user_field: str
+    membership_model: str
+    membership_scope_field: str
+    membership_user_field: str
+    membership_role_field: str
+    membership_roles: tuple[str, ...]
+    required_permission: str
+    bound_tables: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class NamedQueryGrant:
     name: str
     result: str
@@ -43,6 +64,17 @@ class NamedQueryGrant:
     field: str = ""
     group_fields: tuple[str, ...] = ()
     max_groups: int = 0
+    restricted_count: RestrictedCountScope | None = None
+
+    def restricted_approval_id(self, model: str) -> str:
+        if self.restricted_count is None:
+            raise ValueError("not an independently approved restricted count")
+        # Bind approval to the exact scoped declaration, not only a mutable
+        # query name; changing ownership/roles/filter must require reapproval.
+        body = json.dumps({"name": self.name, "filters": [(k, sorted(v)) for k,v in self.filters],
+                           "scope": asdict(self.restricted_count), "aggregate": self.aggregate,
+                           "field": self.field}, separators=(",",":"), sort_keys=True).encode()
+        return f"data:{model}:restricted_count:{self.name}:{hashlib.sha256(body).hexdigest()}"
 
 
 @dataclass(frozen=True)
@@ -72,7 +104,9 @@ class PluginModelGrant:
 
     @property
     def approval_ids(self) -> tuple[str, ...]:
-        return tuple(sorted(f"data:{self.name}:{operation}" for operation in self.operations))
+        ordinary = [f"data:{self.name}:{operation}" for operation in self.operations]
+        restricted = [query.restricted_approval_id(self.name) for query in self.named_queries if query.restricted_count is not None]
+        return tuple(sorted(ordinary + restricted))
 
 
 @dataclass(frozen=True)

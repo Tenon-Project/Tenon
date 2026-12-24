@@ -952,3 +952,18 @@ def _validate_production_config():
 
 
 _validate_production_config()
+
+# Dedicated host-only immutable object storage; never use the generic S3 bucket.
+# Disabled unless all server-controlled identity, policy and quotas are configured.
+GUARDED_OBJECT_STORAGE = {
+    "ENABLED": _as_bool(os.getenv("TENON_GUARDED_STORAGE_ENABLED"), False),
+    "ENDPOINT": os.getenv("TENON_GUARDED_STORAGE_ENDPOINT", ""),
+    "BUCKET": os.getenv("TENON_GUARDED_STORAGE_BUCKET", ""),
+    "ACCESS_KEY": os.getenv("TENON_GUARDED_STORAGE_ACCESS_KEY", ""),
+    "SECRET_KEY": os.getenv("TENON_GUARDED_STORAGE_SECRET_KEY", ""),
+    "POLICY_SHA256": os.getenv("TENON_GUARDED_STORAGE_POLICY_SHA256", ""),
+    "OWNER_QUOTAS_JSON": os.getenv("TENON_GUARDED_STORAGE_OWNER_QUOTAS_JSON", "{}"),
+}
+
+if GUARDED_OBJECT_STORAGE["BUCKET"] and GUARDED_OBJECT_STORAGE["BUCKET"] == S3["BUCKET"]:
+    raise ValueError("ordinary storage cannot target reserved guarded bucket")

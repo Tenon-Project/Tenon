@@ -46,7 +46,8 @@ def enable_builtin_auth_adapters() -> int:
         manifest = plugin.manifest if isinstance(plugin.manifest, dict) else {}
         all_perms = list(dict.fromkeys(
             (plugin.permissions or [])
-            + get_manifest_approval_ids(manifest)
+            + [identifier for identifier in get_manifest_approval_ids(manifest)
+               if ":restricted_count:" not in identifier]
             + (plugin.approved_permissions or [])
         ))
         plugin.status = 'enabled'

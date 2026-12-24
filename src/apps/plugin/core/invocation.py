@@ -6,6 +6,7 @@
 """
 
 import uuid
+from contextlib import contextmanager
 from contextvars import Token
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -61,6 +62,38 @@ class PluginInvocationContext:
 _current_invocation: ContextVar[Optional[PluginInvocationContext]] = ContextVar(
     'current_invocation', default=None
 )
+
+
+@dataclass(frozen=True)
+class AuthenticatedNodeActionOrigin:
+    """Host-owned transport identity; never constructed from plugin payload."""
+    node_uuid: str
+    action: str
+
+
+_current_node_action_origin: ContextVar[Optional[AuthenticatedNodeActionOrigin]] = ContextVar(
+    "authenticated_node_action_origin", default=None
+)
+
+
+@contextmanager
+def bind_authenticated_node_action(node_uuid: str | None, action: str):
+    origin = None
+    if node_uuid is not None:
+        if type(node_uuid) is not str or not node_uuid or node_uuid != node_uuid.strip() or len(node_uuid) > 128:
+            raise ValueError("invalid authenticated node identity")
+        if type(action) is not str or not action.startswith("plugin:") or len(action) > 200:
+            raise ValueError("invalid authenticated node action")
+        origin = AuthenticatedNodeActionOrigin(node_uuid, action)
+    token = _current_node_action_origin.set(origin)
+    try:
+        yield origin
+    finally:
+        _current_node_action_origin.reset(token)
+
+
+def get_authenticated_node_action_origin() -> Optional[AuthenticatedNodeActionOrigin]:
+    return _current_node_action_origin.get()
 
 
 @dataclass(frozen=True)
