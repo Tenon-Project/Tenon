@@ -136,12 +136,16 @@ def test_unknown_provider_and_password_rate_limit_fail_closed(challenge, monkeyp
     assert exc.value.code=="GUARD_STEP_UP_RATE_LIMITED"
 
 
-def test_actual_offline_api_password_roundtrip_and_owner_scope(challenge, monkeypatch):
+@pytest.mark.parametrize("personal_approval", [False, True])
+def test_actual_offline_api_password_roundtrip_and_owner_scope(challenge, monkeypatch, personal_approval):
     from rest_framework.test import APIClient
     from src.util.jwtUtils import generate_access_token
 
     request,password,create=challenge
+    if personal_approval:
+        _personal_approval_policy()
     row=create()
+    assert row.personal_approval_password_fallback is personal_approval
     ticket={"guard_id":str(row.id),"recipient_user_id":request.user.id,"revision":row.revision}
     consumed=[]
     monkeypatch.setattr("src.apps.core.guard.api.views.load_ticket",lambda _ticket:ticket)
@@ -156,3 +160,122 @@ def test_actual_offline_api_password_roundtrip_and_owner_scope(challenge, monkey
     good=client.post("/api/guard/act/test-ticket",_data(info["step_up_password_token"],password),format="json")
     assert good.status_code==200 and consumed==["test-ticket"]
     assert client.get("/api/guard/confirm/"+str(row.id)).status_code==403
+
+
+def _personal_approval_policy(*, explicit_mfa=False):
+    from src.apps.core.guard.contracts import Risk, RiskPolicy
+    from src.apps.core.guard.models import GuardPolicyOverride
+    from src.apps.core.guard.services.policy import policy_to_dict
+
+    GuardPolicyOverride.objects.create(
+        kind_id="demo.confirm", risk=int(Risk.HIGH),
+        policy=policy_to_dict(RiskPolicy(
+            outcome="approval", step_up_required=explicit_mfa, mfa_required=explicit_mfa,
+        )),
+    )
+
+
+def _setting(key, value, user):
+    from src.apps.setting.models import Settings
+    Settings.objects.update_or_create(key=key, defaults={"value": value, "lastModifiedUser_id": user.id})
+
+
+def test_personal_approval_password_defaults_off_and_requires_phrase_and_challenge(challenge, monkeypatch):
+    request, password, create = challenge
+    _personal_approval_policy()
+    row = create()
+    assert row.personal_approval_password_fallback is True
+    assert row.mfa_required is False and row.step_up_required and row.strength == "type_phrase"
+    token = step_up.step_up_info(row, request)["step_up_password_token"]
+    assert token
+    with pytest.raises(step_up.StepUpDenied, match="密码验证失败"):
+        _confirm(request, row, _data(token, "wrong"))
+    with pytest.raises(GuardDenied, match="确认词"):
+        _confirm(request, row, _data(token, password, "wrong"))
+    with pytest.raises(GuardDenied, match="不允许"):
+        _confirm(request, row, {**_data(token, password), "trust_seconds": 3600})
+    verify_calls = []
+    monkeypatch.setattr(step_up, "verify_two_factor_for_request", lambda *_a, **kw: verify_calls.append(kw) or True)
+    _confirm(request, row, _data(token, password))
+    row.refresh_from_db()
+    assert row.status == "confirmed" and row.step_up_method == "password"
+    assert not verify_calls
+
+
+@pytest.mark.parametrize("setting", ["switch", "force", "force_database", "explicit", "team", "unknown", "legacy"])
+def test_personal_approval_never_relaxes_stronger_or_ambiguous_requirements(challenge, monkeypatch, setting):
+    request, password, create = challenge
+    _personal_approval_policy(explicit_mfa=setting == "explicit")
+    if setting == "switch":
+        _setting("guard.personal_approval_force_mfa", "true", request.user)
+    elif setting == "force":
+        monkeypatch.setattr(step_up, "_force_required", lambda: True)
+    elif setting == "force_database":
+        _setting("security.force_otp_bind", "true", request.user)
+    elif setting == "team":
+        _setting("guard.preset", "standard", request.user)
+    elif setting == "unknown":
+        _setting("guard.personal_approval_force_mfa", "malformed", request.user)
+    row = create()
+    if setting == "legacy":
+        row.personal_approval_password_fallback = False
+        row.mfa_required = None
+        row.save(update_fields=["personal_approval_password_fallback", "mfa_required"])
+    else:
+        assert not row.personal_approval_password_fallback and row.mfa_required is True
+    assert step_up.step_up_info(row, request)["step_up_methods"] == []
+    with pytest.raises(step_up.StepUpDenied) as exc:
+        _confirm(request, row, _data("invalid", password))
+    assert exc.value.code == "GUARD_STEP_UP_ENROLLMENT_REQUIRED"
+
+
+def test_personal_approval_bound_mfa_and_config_tightening_never_accept_password(challenge, monkeypatch):
+    request, password, create = challenge
+    _personal_approval_policy()
+    row = create()
+    token = step_up.step_up_info(row, request)["step_up_password_token"]
+    _setting("guard.personal_approval_force_mfa", "true", request.user)
+    with pytest.raises(step_up.StepUpDenied) as exc:
+        _confirm(request, row, _data(token, password))
+    assert exc.value.code == "GUARD_STEP_UP_ENROLLMENT_REQUIRED"
+    _setting("guard.personal_approval_force_mfa", "false", request.user)
+    _setting("guard.preset", "standard", request.user)
+    assert step_up.step_up_info(row, request)["step_up_methods"] == []
+    _setting("guard.preset", "personal", request.user)
+    monkeypatch.setattr(step_up, "get_two_factor_state", lambda *_a, **_k: {
+        "enabled": True, "bound": True, "required": False,
+        "methods": [{"id": "totp", "bound": True}], "enrollment_checked": True,
+    })
+    assert step_up.step_up_info(row, request)["step_up_methods"] == ["totp"]
+    with pytest.raises(GuardDenied):
+        _confirm(request, row, _data(token, password))
+    calls = []
+    monkeypatch.setattr(step_up, "verify_two_factor_for_request", lambda *_a, **kw: calls.append(kw) or True)
+    _confirm(request, row, {"phrase": "demo-name", "step_up_method": "totp", "step_up_code": "123456"})
+    assert calls[0]["strict"] is True and calls[0]["allow_trust_window"] is False
+
+
+
+def test_old_image_insert_uses_database_default_for_personal_approval_flag(challenge):
+    from django.db import connection
+
+    request, _password, create = challenge
+    _personal_approval_policy()
+    row = create()
+    assert row.personal_approval_password_fallback is True
+    legacy_id = uuid4()
+    quote = connection.ops.quote_name
+    id_field = GuardConfirmation._meta.get_field("id")
+    fields = ", ".join(
+        quote(field.column) for field in GuardConfirmation._meta.concrete_fields
+        if field.name not in {"id", "personal_approval_password_fallback"}
+    )
+    table = quote(GuardConfirmation._meta.db_table)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"INSERT INTO {table} ({quote(id_field.column)}, {fields}) "
+            f"SELECT %s, {fields} FROM {table} WHERE {quote(id_field.column)} = %s",
+            [id_field.get_db_prep_save(legacy_id, connection), id_field.get_db_prep_save(row.id, connection)],
+        )
+    legacy = GuardConfirmation.objects.get(id=legacy_id)
+    assert legacy.personal_approval_password_fallback is False

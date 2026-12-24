@@ -36,6 +36,12 @@ def _force_required() -> bool:
         return True
 
 
+def personal_approval_password_available() -> bool:
+    from src.apps.core.guard.config import personal_approval_password_allowed
+
+    return not _force_required() and personal_approval_password_allowed()
+
+
 class StepUpDenied(GuardDenied):
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -49,6 +55,8 @@ def _requires_step_up(row: GuardConfirmation) -> bool:
 def _mfa_required(row: GuardConfirmation) -> bool:
     if _force_required() or row.mfa_required is True:
         return True
+    if row.personal_approval_password_fallback:
+        return row.mfa_required is not False or not personal_approval_password_available()
     if row.mfa_required is False:
         return False
     # Already-issued rows lack a policy field. Never relax a degraded or
@@ -179,7 +187,8 @@ def confirm_for_request(request, challenge_id: str, data: Mapping, *, confirmed_
                     method = method or methods[0]
                     if method not in methods or not verify_two_factor_for_request(request, code, purpose="operation",
                             method=method, trust_seconds=int(data.get("trust_seconds") or 0) or None,
-                            allow_trust_window=not _mfa_required(row), strict=True):
+                            allow_trust_window=not (row.personal_approval_password_fallback or _mfa_required(row)),
+                            strict=True):
                         raise GuardDenied("二次验证失败")
             else:
                 if password_attempt:

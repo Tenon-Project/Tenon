@@ -1105,6 +1105,15 @@ class GuardEntry:
         if policy.step_up_required and strength == ConfirmStrength.TYPE_PHRASE:
             strength = ConfirmStrength.TYPE_PHRASE
         degraded_from_approval = decision.degraded_from == Outcome.APPROVAL
+        from src.apps.core.guard.services.step_up import personal_approval_password_available
+
+        personal_approval_fallback = (
+            degraded_from_approval
+            and decision.reason == "personal_preset_uses_confirm"
+            and actor.kind == ActorKind.USER
+            and policy.mfa_required is False
+            and personal_approval_password_available()
+        )
         if degraded_from_approval:
             # 审批无法解析而降级时，发起人自确认必须叠加二次验证。
             strength = ConfirmStrength.TYPE_PHRASE
@@ -1137,7 +1146,8 @@ class GuardEntry:
                     risk=int(risk),
                     strength=strength.value,
                     step_up_required=step_up_required,
-                    mfa_required=bool(policy.mfa_required or degraded_from_approval),
+                    mfa_required=bool(policy.mfa_required or (degraded_from_approval and not personal_approval_fallback)),
+                    personal_approval_password_fallback=personal_approval_fallback,
                     cooldown_seconds=cooldown,
                     payload=normalized_payload(intent.payload),
                     payload_hash=digest,
@@ -1200,8 +1210,13 @@ class GuardEntry:
         if confirmation.step_up_required or strength == ConfirmStrength.STEP_UP:
             if not step_up_method:
                 raise GuardDenied("该操作需要完成二次验证")
-            if confirmation.mfa_required is True and step_up_method == "password":
-                raise GuardDenied("该操作必须完成多因素验证")
+            if step_up_method == "password":
+                from src.apps.core.guard.services.step_up import _mfa_required
+
+                if confirmation.mfa_required is True or (
+                    confirmation.personal_approval_password_fallback and _mfa_required(confirmation)
+                ):
+                    raise GuardDenied("该操作必须完成多因素验证")
         if strength == ConfirmStrength.TYPE_PHRASE:
             expected = confirmation_phrase(kind, confirmation.payload)
             if phrase.strip() != expected:

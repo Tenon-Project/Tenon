@@ -14,6 +14,7 @@ from src.util.logger import Log
 
 #: 设置页可写的 Guard 运行期键。
 EDITABLE_KEYS: tuple[str, ...] = (
+    "guard.personal_approval_force_mfa",
     "guard.receipt_ttl_seconds",
     "guard.challenge_ttl_seconds",
     "guard.offline_ticket_ttl_seconds",
@@ -46,6 +47,7 @@ class RuntimeSettingSpec:
 
 
 SPECS: dict[str, RuntimeSettingSpec] = {
+    "guard.personal_approval_force_mfa": RuntimeSettingSpec("bool"),
     "guard.receipt_ttl_seconds": RuntimeSettingSpec("int", 30, 900),
     "guard.challenge_ttl_seconds": RuntimeSettingSpec("int", 60, 3600),
     "guard.offline_ticket_ttl_seconds": RuntimeSettingSpec("int", 300, 3600),
@@ -127,7 +129,11 @@ def load_runtime_settings() -> dict[str, object]:
         spec = SPECS[key]
         try:
             if spec.kind == "bool":
-                result[key] = str(value).strip().lower() in {"1", "true", "yes", "on"}
+                text = str(value).strip().lower()
+                if key == "guard.personal_approval_force_mfa":
+                    result[key] = text not in {"0", "false", "no", "off"}
+                else:
+                    result[key] = text in {"1", "true", "yes", "on"}
             elif spec.kind == "int":
                 result[key] = int(value)
             elif spec.kind == "float":

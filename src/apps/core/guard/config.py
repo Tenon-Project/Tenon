@@ -19,6 +19,7 @@ VALID_PRESETS = frozenset({"personal", "small_team", "standard", "strict"})
 
 DEFAULTS: dict[str, SettingValue] = {
     "guard.preset": DEFAULT_PRESET,
+    "guard.personal_approval_force_mfa": False,
     "guard.receipt_ttl_seconds": 120,
     "guard.challenge_ttl_seconds": 600,
     "guard.offline_ticket_ttl_seconds": 900,
@@ -133,6 +134,27 @@ def get_preset() -> str:
     if value not in VALID_PRESETS:
         raise ValueError(f"未知 Guard 预设: {value}")
     return value
+
+
+def personal_approval_password_allowed() -> bool:
+    """Fail closed unless stored settings permit personal approval password step-up."""
+    try:
+        raw = get_settings_values((
+            "guard.preset", "approval.operating_mode", "guard.personal_approval_force_mfa",
+            "security.force_otp_bind",
+        ))
+        preset = raw.get("guard.preset")
+        if preset is None:
+            legacy = raw.get("approval.operating_mode", "").strip()
+            preset = _LEGACY_PRESET_MAP.get(legacy, legacy or DEFAULT_PRESET)
+        if preset.strip() != "personal":
+            return False
+        off_values = {"false", "0", "no", "off"}
+        return all(raw.get(key, "false").strip().lower() in off_values for key in (
+            "guard.personal_approval_force_mfa", "security.force_otp_bind",
+        ))
+    except Exception:
+        return False
 
 
 def get_receipt_ttl_seconds() -> int:

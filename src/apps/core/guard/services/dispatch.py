@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
+from functools import partial
 
+from django.db import transaction
 from django.utils import timezone
 
 from src.apps.core.guard.contracts import (
@@ -67,6 +69,23 @@ def enqueue_terminal(
     return outbox
 
 
+def _wake_confirmation_outbox(outbox_id: str, next_attempt_at: datetime) -> None:
+    """唤醒已到期的异步确认；周期扫描负责冷静期及队列故障恢复。"""
+    if next_attempt_at > timezone.now():
+        return
+    from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
+
+    try:
+        TaskQueue.enqueue(
+            queue="default",
+            task_type="guard.outbox.dispatch",
+            payload={"limit": 20},
+            idempotency_key=f"guard:outbox:wake:{outbox_id}",
+        )
+    except WorkerQueueUnavailable:
+        Log.warning(f"Guard 确认 outbox {outbox_id} 唤醒失败，等待周期任务补投")
+
+
 def enqueue_confirmation_execute(
     *,
     guard_id: str,
@@ -75,8 +94,8 @@ def enqueue_confirmation_execute(
     revision: int,
     next_attempt_at=None,
 ) -> GuardOutbox:
-    """幂等写入异步操作确认的执行任务。"""
-    outbox, _ = GuardOutbox.objects.get_or_create(
+    """幂等写入异步操作确认的执行任务，事务提交后唤醒 worker。"""
+    outbox, created = GuardOutbox.objects.get_or_create(
         guard_id=guard_id,
         action="confirm_execute",
         revision=revision,
@@ -86,6 +105,11 @@ def enqueue_confirmation_execute(
             "next_attempt_at": next_attempt_at or timezone.now(),
         },
     )
+    if created:
+        transaction.on_commit(
+            partial(_wake_confirmation_outbox, str(outbox.id), outbox.next_attempt_at),
+            robust=True,
+        )
     return outbox
 
 

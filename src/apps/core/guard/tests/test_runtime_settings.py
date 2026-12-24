@@ -50,6 +50,7 @@ def test_load_runtime_settings_returns_defaults() -> None:
     """未配置时返回 Guard 默认值。"""
     values = load_runtime_settings()
     assert values["preset"] == "personal"
+    assert values["guard.personal_approval_force_mfa"] is False
     assert values["guard.receipt_ttl_seconds"] == 120
     assert values["guard.shell.danger_command_mode"] == "off"
     assert values["guard.shell.ai_enabled"] is False
@@ -62,6 +63,7 @@ def test_save_runtime_settings_normalizes_and_persists() -> None:
         {
             "guard.receipt_ttl_seconds": 300,
             "guard.agent_risk_bump": True,
+            "guard.personal_approval_force_mfa": True,
             "guard.shell.ai_threshold": 0.75,
             "guard.approval_backend_by_kind": {"cluster.command.execute": "builtin"},
         },
@@ -69,6 +71,7 @@ def test_save_runtime_settings_normalizes_and_persists() -> None:
     )
     assert saved["guard.receipt_ttl_seconds"] == 300
     assert saved["guard.agent_risk_bump"] is True
+    assert saved["guard.personal_approval_force_mfa"] is True
     assert saved["guard.shell.ai_threshold"] == 0.75
     assert saved["guard.approval_backend_by_kind"] == {
         "cluster.command.execute": "builtin"
@@ -98,11 +101,13 @@ def test_runtime_settings_api_get_and_put(monkeypatch: pytest.MonkeyPatch) -> No
     response = client.get("/api/guard/settings")
     assert response.status_code == 200
     assert response.json()["data"]["receipt_ttl_seconds"] == 120
+    assert response.json()["data"]["personal_approval_force_mfa"] is False
 
     response = client.put(
         "/api/guard/settings",
         {
             "receipt_ttl_seconds": 240,
+            "personal_approval_force_mfa": True,
             "shell_danger_command_mode": "warn",
             "step_up_code": "123456",
             "step_up_method": "totp",
@@ -111,11 +116,12 @@ def test_runtime_settings_api_get_and_put(monkeypatch: pytest.MonkeyPatch) -> No
     )
     assert response.status_code == 200
     assert response.json()["data"]["receipt_ttl_seconds"] == 240
+    assert response.json()["data"]["personal_approval_force_mfa"] is True
     assert response.json()["data"]["shell_danger_command_mode"] == "warn"
 
     missing_step_up = client.put(
         "/api/guard/settings",
-        {"receipt_ttl_seconds": 300},
+        {"personal_approval_force_mfa": False},
         format="json",
     )
     assert missing_step_up.status_code in {400, 403}

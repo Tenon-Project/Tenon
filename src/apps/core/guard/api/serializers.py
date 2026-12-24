@@ -212,6 +212,7 @@ class GuardRuntimeSettingsSerializer(StrictSerializer):
     challenge_ttl_seconds = serializers.IntegerField(required=False, min_value=60, max_value=3600)
     offline_ticket_ttl_seconds = serializers.IntegerField(required=False, min_value=300, max_value=3600)
     cooldown_default_seconds = serializers.IntegerField(required=False, min_value=0, max_value=300)
+    personal_approval_force_mfa = serializers.BooleanField(required=False)
     agent_risk_bump = serializers.BooleanField(required=False)
     grant_suggest_threshold = serializers.IntegerField(required=False, min_value=2, max_value=20)
     nudge_interval_minutes = serializers.IntegerField(required=False, min_value=5, max_value=1440)
@@ -241,6 +242,7 @@ class GuardRuntimeSettingsSerializer(StrictSerializer):
             "challenge_ttl_seconds": "guard.challenge_ttl_seconds",
             "offline_ticket_ttl_seconds": "guard.offline_ticket_ttl_seconds",
             "cooldown_default_seconds": "guard.cooldown_default_seconds",
+            "personal_approval_force_mfa": "guard.personal_approval_force_mfa",
             "agent_risk_bump": "guard.agent_risk_bump",
             "grant_suggest_threshold": "guard.grant_suggest_threshold",
             "nudge_interval_minutes": "guard.nudge_interval_minutes",

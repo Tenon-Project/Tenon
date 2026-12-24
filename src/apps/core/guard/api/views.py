@@ -761,6 +761,7 @@ def _public_runtime_settings(values: Mapping[str, object]) -> dict[str, object]:
         "guard.challenge_ttl_seconds": "challenge_ttl_seconds",
         "guard.offline_ticket_ttl_seconds": "offline_ticket_ttl_seconds",
         "guard.cooldown_default_seconds": "cooldown_default_seconds",
+        "guard.personal_approval_force_mfa": "personal_approval_force_mfa",
         "guard.agent_risk_bump": "agent_risk_bump",
         "guard.grant_suggest_threshold": "grant_suggest_threshold",
         "guard.nudge_interval_minutes": "nudge_interval_minutes",
