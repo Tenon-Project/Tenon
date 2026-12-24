@@ -10,14 +10,14 @@ from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
 from .membership_outbox import MANAGED_ROLES, MembershipOutboxService
 
 
-def membership_directory(*, caller_plugin_id: str, store, payload: object) -> dict[str, object]:
+def membership_directory(*, caller_plugin_id: str, store, payload: object, training_managed: bool = False) -> dict[str, object]:
     if type(payload) is not dict or set(payload) != {'project_id'}:
         raise ValueError('membership directory fields are invalid')
-    project_id = _owned_project(caller_plugin_id, store, payload['project_id'])
+    project_id = _owned_project(caller_plugin_id, store, payload['project_id'], training_managed=training_managed)
     return {'project_id': project_id, 'members': list(store.membership_directory(project_id))}
 
 
-def _owned_project(caller_plugin_id: str, store, project_id: object) -> str:
+def _owned_project(caller_plugin_id: str, store, project_id: object, *, training_managed: bool = False) -> str:
     if type(caller_plugin_id) is not str or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,99}', caller_plugin_id) or caller_plugin_id in {'system', 'scm-gitea'}:
         raise PermissionError('trusted membership caller is required')
     if type(project_id) is not str or str(uuid.UUID(project_id)) != project_id:
@@ -25,20 +25,23 @@ def _owned_project(caller_plugin_id: str, store, project_id: object) -> str:
     project_scope = get_invocation_project_ids()
     if project_scope and project_id not in project_scope:
         raise PermissionError('membership project exceeds invocation scope')
+    if training_managed and caller_plugin_id != 'training-core':
+        raise PermissionError('only Training Core may synchronize training repositories')
+    owner_scope = 'training-workspace' if training_managed else caller_plugin_id
     mapping = store.get_object_mapping('organization', project_id)
     if not mapping:
         raise LookupError('project SCM organization is unavailable')
-    if mapping.get('owner_plugin_id') != caller_plugin_id or mapping.get('local_object_id') != project_id:
+    if mapping.get('owner_plugin_id') != owner_scope or mapping.get('local_object_id') != project_id:
         raise PermissionError('project organization belongs to another caller')
     return project_id
 
 
-def membership_progress(*, caller_plugin_id: str, store, payload: object) -> dict[str, object]:
+def membership_progress(*, caller_plugin_id: str, store, payload: object, training_managed: bool = False) -> dict[str, object]:
     if type(payload) is not dict or set(payload) != {'project_id', 'page'}:
         raise ValueError('membership progress fields are invalid')
     if type(payload['page']) is not int or not 1 <= payload['page'] <= 51:
         raise ValueError('membership progress page is invalid')
-    project_id = _owned_project(caller_plugin_id, store, payload['project_id'])
+    project_id = _owned_project(caller_plugin_id, store, payload['project_id'], training_managed=training_managed)
     return store.membership_progress(project_id, payload['page'])
 
 
@@ -72,10 +75,13 @@ class MembershipChange:
 class MembershipControlPlane:
     def __init__(self, *, caller_plugin_id: str, store, changes: MembershipOutboxService,
                  ensure_user: Callable[[int], object], enqueue: Callable[[MembershipChange], object],
-                 audit: Callable[[int, str], object]):
+                 audit: Callable[[int, str], object], training_managed: bool = False):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,99}", caller_plugin_id) or caller_plugin_id in {'system', 'scm-gitea'}:
             raise PermissionError('trusted membership caller is required')
         self._caller = caller_plugin_id
+        if training_managed and caller_plugin_id != 'training-core':
+            raise PermissionError('only Training Core may synchronize training repositories')
+        self._owner_scope = 'training-workspace' if training_managed else caller_plugin_id
         self._store = store
         self._changes = changes
         self._ensure_user = ensure_user
@@ -93,7 +99,7 @@ class MembershipControlPlane:
         organization = self._store.get_object_mapping('organization', change.project_id)
         if not organization:
             raise LookupError('project SCM organization is unavailable')
-        if organization.get('owner_plugin_id') != self._caller or organization.get('local_object_id') != change.project_id:
+        if organization.get('owner_plugin_id') != self._owner_scope or organization.get('local_object_id') != change.project_id:
             raise PermissionError('project organization belongs to another caller')
         current = self._store.get_desired_membership(change.project_id, change.user_id)
         if current is not None:

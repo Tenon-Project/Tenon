@@ -289,3 +289,70 @@ class TestResponseParsing:
 
         with pytest.raises(RepositoryRefError):
             service.branches(_binding(organization_name=""))
+
+
+def test_empty_file_mode_is_editable_but_symlink_mode_is_not():
+    binding = _binding()
+    for mode, expected in [('100644', True), ('120000', False), ('160000', False)]:
+        client = FakeClient({
+            '/contents/empty.txt': {'type': 'file', 'path': 'empty.txt', 'encoding': 'base64', 'content': '', 'size': 0},
+            f'/git/trees/{COMMIT}': {'tree': [{'path': 'empty.txt', 'mode': mode, 'sha': COMMIT}], 'truncated': False},
+        })
+        result = RepositoryRefService(client=client, bindings=FakeStore()).file(binding, commit=COMMIT, path='empty.txt')
+        assert result['editable'] is expected
+        assert result['mode'] == mode
+        assert result['content'] == ''
+
+def test_recursive_index_page_uses_bound_git_tree_and_metadata_only():
+    client = FakeClient({"/git/trees/" + COMMIT: {
+        "page": 2, "truncated": True, "tree": [
+            {"path":"src/deep", "mode":"040000", "size":0},
+            {"path":"src/deep/hidden.py", "mode":"100644", "size":42},
+            {"path":"src/link", "mode":"120000", "size":12},
+        ],
+    }})
+    store = FakeStore({REPOSITORY_ID:_binding()})
+    plane = _plane(caller="training-core", store=store, ref_service=RepositoryRefService(client=client, bindings=store))
+    response = plane.tree(_payload(commit=COMMIT,index_page=2))
+    assert response["truncated"] is True
+    assert response["entries"] == [
+        {"name":"deep","path":"src/deep","kind":"directory","size_bytes":0},
+        {"name":"hidden.py","path":"src/deep/hidden.py","kind":"file","size_bytes":42},
+    ]
+    assert client.calls == [("GET","/repos/project-abc/demo/git/trees/" + COMMIT, {"recursive":True,"page":2,"per_page":300})]
+    with pytest.raises((PermissionError,LookupError,ValueError)):
+        plane.tree(_payload(project_id=OTHER_PROJECT_ID,commit=COMMIT,index_page=2))
+    with pytest.raises(ValueError):
+        plane.tree(_payload(commit=COMMIT,index_page=101))
+    with pytest.raises(ValueError):
+        plane.tree(_payload(commit="main",index_page=2))
+    assert len(client.calls)==1
+
+def test_recursive_index_rejects_mismatching_page():
+    client = FakeClient({"/git/trees/" + COMMIT: {"page":1,"truncated":False,"tree":[]}})
+    service=RepositoryRefService(client=client,bindings=FakeStore())
+    with pytest.raises(RepositoryRefError):
+        service.tree_index_page(_binding(),commit=COMMIT,page=2)
+
+
+def test_commit_author_uses_native_account_binding_and_never_guesses_email_or_name():
+    store = FakeStore({REPOSITORY_ID: _binding()})
+    def mapping(uid):
+        return {"user_id": 7, "gitea_user_id": 22, "username": "sm-u-7", "state": "active"} if uid == 7 else None
+    store.get_user_mapping = mapping
+    def entry(name, native=None, sha=COMMIT):
+        return {"sha": sha, "commit": {"message": "Update", "author": {"name": name, "email": "matched@example.invalid"}}, "author": native}
+    items = [entry("sm-u-7", {"id": 22, "login": "sm-u-7"}),
+             entry("sm-u-7", {"id": 23, "login": "sm-u-7"}),
+             entry("sm-u-7"),
+             entry("other", {"id": 22, "login": "sm-u-7"}),
+             entry("sm-scm-service", {"id": 3, "login": "sm-scm-service"}),
+             entry("sm-scm-service"),
+             entry("external", {"id": 88, "login": "external"})]
+    service = RepositoryRefService(client=FakeClient({"/commits": items}), bindings=store)
+    result = service.commits(_binding(), ref="main")["list"]
+    assert result[0]["author_user_id"] == 7
+    assert result[4]["author_kind"] == "system"
+    for i in [1, 2, 3, 5, 6]:
+        assert "author_user_id" not in result[i] and "author_kind" not in result[i]
+    assert result[6]["author_name"] == "external"

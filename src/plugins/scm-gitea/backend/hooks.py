@@ -185,6 +185,18 @@ def bootstrap_provider(request):
     return get_plugin("scm-gitea").api_provider_bootstrap(request)
 
 
+@plugin_api(name="scm.project_delete.inspect", description="Inspect exact project-owned repositories for approval")
+def project_delete_inspect(payload):
+    from .services.project_delete import ProjectRepositoryRetirement
+    return ProjectRepositoryRetirement(plugin=get_plugin("scm-gitea")).inspect(payload)
+
+
+@plugin_api(name="scm.project_delete.reclaim", description="Retire only exactly approved project-owned repositories")
+def project_delete_reclaim(payload):
+    from .services.project_delete import ProjectRepositoryRetirement
+    return ProjectRepositoryRetirement(plugin=get_plugin("scm-gitea")).reclaim(payload)
+
+
 @plugin_api(name="scm.repository.create", description="创建或幂等修复调用插件拥有的 Gitea repository")
 def repository_create(payload) -> dict[str, object]:
     return get_plugin("scm-gitea").plugin_repository_create(
@@ -240,6 +252,11 @@ def _audit_repository_provision():
 
 @audit_action(action="scm.gitea.repository.archive", module="ScmGitea", description="归档 Gitea 仓库")
 def _audit_repository_archive():
+    pass
+
+
+@audit_action(action="scm.gitea.repository.project_delete", module="ScmGitea", description="回收项目专属 Gitea 仓库")
+def _audit_repository_project_delete():
     pass
 
 

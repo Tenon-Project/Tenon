@@ -53,6 +53,9 @@ class RepositoryService:
         description: object = "",
         default_branch: object = "main",
     ) -> dict:
+        fence = getattr(self._store, "project_retirement_fenced", None)
+        if callable(fence) and fence(str(project_id)) is True:
+            raise ValueError("project repository retirement fence is active")
         existing = self._store.get_repository_binding(str(code_repository_id))
         if existing:
             if owner_plugin_id and str(existing.get("owner_plugin_id") or "") != owner_plugin_id:
@@ -113,6 +116,8 @@ class RepositoryService:
         binding = self._store.get_repository_binding(str(code_repository_id))
         if not binding:
             raise LookupError("repository binding is unavailable")
+        if binding.get("state") in {"deleting", "deleted"}:
+            raise ValueError("repository retirement fence is active")
         organization = _organization_name(binding.get("organization_name"))
         name = repository_slug(binding.get("repository_name"))
         remote = self._client.request(

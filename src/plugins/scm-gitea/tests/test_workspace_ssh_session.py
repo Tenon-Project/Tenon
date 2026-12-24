@@ -25,6 +25,9 @@ class FakeStore:
     def get_user_mapping(self, user_id):
         return {"username": f"sm-u-{user_id}", "state": "active", "gitea_user_id": 123}
 
+    def get_team_mapping(self, project_id, role):
+        return None
+
     def get_repository_binding(self, repository_id):
         if repository_id == self.repository:
             return {"owner_plugin_id": "training-workspace", "project_id": self.project, "state": "active",
@@ -103,3 +106,40 @@ def test_expiry_cleanup_preserves_other_user_keys_and_fake_title():
     assert [key["id"] for key in client.keys] == [1, 3]
     with pytest.raises(ValueError):
         service.issue(**options)
+
+
+def test_unit_scoped_team_requires_actual_membership_code_permission_and_repo_assignment():
+    from backend.client import GiteaApiError
+    from backend.services.workspace_ssh_session import authorize_workspace_repository
+
+    service, client, _, options = fixture()
+    store = service._store
+    original = store.get_repository_binding
+    store.get_repository_binding = lambda repository_id: {**original(repository_id), 'gitea_repository_id': 900}
+    store.get_team_mapping = lambda project_id, role: ({'project_id': store.project, 'role': 'write', 'team_name': 'sm-write',
+        'team_id': 9, 'permission': 'write'} if role == 'write' else None)
+    client.permission = 'none'
+    inherited = client.request
+    actual = {'member': True, 'unit': 'write', 'repo': True}
+    def request(method, endpoint, **kwargs):
+        if endpoint == f'/orgs/{store.organization}/teams':
+            return [{'id': 9, 'name': 'sm-write', 'permission': 'none', 'units_map': {'repo.code': actual['unit']}}]
+        if endpoint == '/teams/9/members/sm-u-17':
+            if actual['member']:
+                return {'id': 123, 'login': 'sm-u-17', 'active': True}
+            raise GiteaApiError('not a member', status_code=404)
+        if endpoint == f'/teams/9/repos/{store.organization}/repo':
+            if actual['repo']:
+                return {'id': 900, 'full_name': f'{store.organization}/repo'}
+            raise GiteaApiError('repository not assigned', status_code=404)
+        return inherited(method, endpoint, **kwargs)
+    client.request = request
+    args = {k: options[k] for k in ('caller','user_id','project_id','repository_id','operation')}
+    assert authorize_workspace_repository(client, store, **args) == 'sm-u-17'
+    for field, denied in [('member', False), ('unit', 'read'), ('repo', False)]:
+        former=actual[field]
+        actual[field]=denied
+        with pytest.raises(PermissionError):
+            authorize_workspace_repository(client, store, **args)
+        actual[field]=former
+    assert client.post_count==0

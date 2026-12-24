@@ -29,6 +29,12 @@ i18n:
     name: Gitea SCM Provider
     description: Provides the Gitea account, organization, repository, and credential control plane.
 permissions:
+- permission: plugin.api:training-core.training.project.access
+  purpose: {zh-CN: 核验项目仓库管理权限, en: Verify project repository manager}
+  effect: {zh-CN: 校验发起者当前项目角色, en: Check current requester project role}
+- permission: plugin.api:training-core.training.project_delete.verify_repository_scope
+  purpose: {zh-CN: 核验项目仓库删除审批, en: Verify repository deletion approval}
+  effect: {zh-CN: 仅校验已批准的精确删除范围, en: Verify exact approved removal scope}
 - permission: network.access
   purpose:
     zh-CN: 访问 Compose backend 内的 Gitea 管理 API
@@ -571,6 +577,10 @@ database_models:
       type: str
       max_length: 500
       default: ''
+    project_deletion_json:
+      type: json
+      default: '{}'
+      retain_db_default: true
     state:
       type: str
       max_length: 24
@@ -628,6 +638,7 @@ database_models:
     - ssh_clone_url
     - webhook_id
     - webhook_secret_ref
+    - project_deletion_json
     - state
     - last_commit
     - last_synced_at
@@ -647,6 +658,7 @@ database_models:
     - ssh_clone_url
     - webhook_id
     - webhook_secret_ref
+    - project_deletion_json
     - state
     - last_commit
     - last_synced_at
@@ -879,6 +891,8 @@ database_models:
     - completed_at
     filters:
       idempotency_key:
+      - eq
+      project_id:
       - eq
       state:
       - eq
@@ -2628,6 +2642,27 @@ docs:
   required_permissions:
   - authenticated
 security_matrix:
+- id: scm_gitea.project_repository_retirement
+  area: scm
+  surface: exact scoped project repository retirement
+  required_permissions:
+  - plugin.api:training-core.training.project.access
+  - plugin.api:training-core.training.project_delete.verify_repository_scope
+  must_cover:
+  - 已批准稳定仓库ID与引用范围
+  - 跨项目共享及外部仓库保留
+  - 原生仓库双缺失回执和幂等重试
+- id: scm_gitea.training_native_scope
+  area: scm
+  surface: scoped Training Core managed repository grants and editor SSH credential
+  required_permissions:
+  - scm.provider.register
+  must_cover:
+  - 仅Training Core受信调用可使用限定训练仓库生命周期
+  - 其他插件或跨项目绑定不可使用
+  - 保留既有训练仓库owner归属
+  - 编辑器公钥绑定真实用户且与工作区键分开签名清理
+  - 快照专用操作仅允许read和code_snapshot目的
 - id: scm_gitea.project_directory
   area: scm_gitea
   surface: caller-owned paginated project inventory for membership recovery

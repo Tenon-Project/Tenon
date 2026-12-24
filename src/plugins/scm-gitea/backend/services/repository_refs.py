@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Mapping
 
@@ -15,6 +16,8 @@ DEFAULT_PAGE_SIZE = 30
 MAX_PAGE_SIZE = 50
 MAX_PAGE = 10_000
 MAX_PATH_LENGTH = 512
+INDEX_PAGE_SIZE = 300
+INDEX_MAX_PAGE = 100
 
 _COMMIT_SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 # 分支/tag 名沿用 Gitea 的宽松规则，但显式拒绝能改变 URL 语义的字符。
@@ -190,7 +193,32 @@ class RepositoryRefService:
         )
         if not isinstance(payload, list):
             raise RepositoryRefError("commit list response is invalid")
-        items = [_commit_entry(item) for item in payload]
+        items = []
+        mappings: dict[int, object] = {}
+        for item in payload:
+            entry = _commit_entry(item)
+            # Native account association is not inferred from the commit email or raw name.
+            account = item.get("author")
+            if isinstance(account, Mapping):
+                remote_id = account.get("id")
+                login = account.get("login")
+                if type(remote_id) is int and remote_id > 0 and login == entry["author_name"]:
+                    if login == "sm-scm-service":
+                        entry["author_kind"] = "system"
+                    elif isinstance(login, str) and (match := re.fullmatch(r"sm-u-([1-9][0-9]{0,18})", login)):
+                        user_id = int(match.group(1))
+                        if user_id > 2**31 - 1:
+                            items.append(entry)
+                            continue
+                        if user_id not in mappings:
+                            mappings[user_id] = self._bindings.get_user_mapping(user_id)
+                        mapping = mappings[user_id]
+                        if (isinstance(mapping, Mapping) and mapping.get("state") == "active"
+                                and mapping.get("username") == login
+                                and mapping.get("user_id") == user_id
+                                and mapping.get("gitea_user_id") == remote_id):
+                            entry["author_user_id"] = user_id
+            items.append(entry)
         return {
             "list": items,
             "page": page,
@@ -226,6 +254,39 @@ class RepositoryRefService:
             "entries": items,
         }
 
+    def tree_index_page(self, binding: Mapping[str, object], *, commit: str, page: int) -> dict:
+        """Return a bounded recursive Git tree page, never blob contents."""
+        organization, repository = self._coordinates(binding)
+        page = _positive_int(page, "page", maximum=INDEX_MAX_PAGE)
+        payload = self._client.request(
+            "GET", f"/repos/{organization}/{repository}/git/trees/{commit_sha(commit)}",
+            params={"recursive": True, "page": page, "per_page": INDEX_PAGE_SIZE},
+        )
+        if not isinstance(payload, Mapping) or not isinstance(payload.get("tree"), list) or type(payload.get("truncated")) is not bool or payload.get("page") != page:
+            raise RepositoryRefError("tree index response is invalid")
+        rows = payload["tree"]
+        if len(rows) > INDEX_PAGE_SIZE or (not rows and payload["truncated"]):
+            raise RepositoryRefError("tree index page is invalid")
+        entries = []
+        for item in rows:
+            if not isinstance(item, Mapping):
+                raise RepositoryRefError("tree index entry is invalid")
+            raw_path = item.get("path")
+            if type(raw_path) is not str or not raw_path or archive_path(raw_path) != raw_path:
+                raise RepositoryRefError("tree index path is invalid")
+            name = raw_path.rsplit("/", 1)[-1]
+            mode = str(item.get("mode") or "")
+            if len(name) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in raw_path):
+                continue
+            if mode not in {"040000", "40000", "100644", "100755"}:
+                continue
+            directory = mode in {"040000", "40000"}
+            size = 0 if directory else item.get("size")
+            if type(size) is not int or size < 0:
+                raise RepositoryRefError("tree index size is invalid")
+            entries.append({"name": name, "path": raw_path, "kind": "directory" if directory else "file", "size_bytes": size})
+        return {"commit": commit, "path": "", "entries": entries, "page": page, "truncated": payload["truncated"]}
+
     def file(self, binding: Mapping[str, object], *, commit: str, path: str) -> dict:
         """读取单个文件的只读内容；二进制与超限内容不返回正文。"""
         if not path:
@@ -241,12 +302,50 @@ class RepositoryRefService:
         encoding = str(payload.get("encoding") or "")
         content = str(payload.get("content") or "")
         size = int(payload.get("size") or 0)
+        mode = ''
+        editable = False
+        if encoding == 'base64' and 0 <= size <= 512 * 1024:
+            try:
+                raw = base64.b64decode(content.replace('\n', '').replace('\r', ''), validate=True)
+                raw.decode('utf-8')
+                if len(raw) == size and b'\0' not in raw and not raw.startswith(b'version https://git-lfs.github.com/spec/v1'):
+                    mode = self._file_mode(organization, repository, commit, path)
+                    editable = mode in {'100644', '100755'}
+            except (ValueError, UnicodeError):
+                pass
         return {
             "path": str(payload.get("path") or path)[:MAX_PATH_LENGTH],
             "size_bytes": size,
             "encoding": encoding,
             "content": content if encoding == "base64" else "",
+            "kind": "file",
+            "mode": mode,
+            "editable": editable,
         }
+
+    def _file_mode(self, organization: str, repository: str, commit: str, path: str) -> str:
+        # Traverse immutable Git tree entries; contents can hide symlink/gitlink semantics.
+        sha = commit
+        for index, part in enumerate(path.split('/')):
+            entry = None
+            for page in range(1, 21):
+                payload = self._client.request('GET', f'/repos/{organization}/{repository}/git/trees/{sha}',
+                    params={'recursive': False, 'page': page, 'per_page': 100})
+                if type(payload) is not dict or type(payload.get('tree')) is not list:
+                    return ''
+                entries = payload['tree']
+                entry = next((item for item in entries if type(item) is dict and item.get('path') == part), None)
+                if entry is not None or not payload.get('truncated') or not entries:
+                    break
+            if entry is None:
+                return ''
+            mode = str(entry.get('mode') or '')
+            if index == len(path.split('/')) - 1:
+                return mode
+            if mode not in {'040000', '40000'}:
+                return ''
+            sha = commit_sha(entry.get('sha'))
+        return ''
 
     def _coordinates(self, binding: Mapping[str, object]) -> tuple[str, str]:
         organization = str(binding.get("organization_name") or "")

@@ -349,6 +349,11 @@ class ScmGiteaPlugin(PluginService):
             _provider_bootstrap_worker,
         )
         self.host_register_scm_provider({
+            'training.repository.create': lambda payload, caller: self.plugin_repository_create(payload, caller_plugin_id=caller, training_managed=True),
+            'training.repository.get': lambda payload, caller: self._repository_control_plane(caller, training_managed=True).get_training_snapshot(payload),
+            'training.membership.directory': lambda payload, caller: self.plugin_membership_directory(payload, caller_plugin_id=caller, training_managed=True),
+            'training.membership.progress': lambda payload, caller: self.plugin_membership_progress(payload, caller_plugin_id=caller, training_managed=True),
+            'training.membership.change': lambda payload, caller: self.plugin_membership_change(payload, caller_plugin_id=caller, training_managed=True),
             'project.directory': lambda payload, caller: self.plugin_project_directory(payload, caller_plugin_id=caller),
             'membership.progress': lambda payload, caller: self.plugin_membership_progress(payload, caller_plugin_id=caller),
             'repository.capabilities': lambda payload, caller: self.plugin_repository_capabilities(payload, caller_plugin_id=caller),
@@ -392,6 +397,10 @@ class ScmGiteaPlugin(PluginService):
                 payload,
                 caller_plugin_id=caller,
             ),
+            "training.snapshot.key.policy": lambda payload, caller: self._deploy_key_control_plane(caller, training_snapshot=True).policy(payload),
+            "training.snapshot.key.ensure": lambda payload, caller: self._deploy_key_control_plane(caller, training_snapshot=True).ensure(payload),
+            "training.snapshot.key.status": lambda payload, caller: self._deploy_key_control_plane(caller, training_snapshot=True).status(payload),
+            "training.snapshot.key.revoke": lambda payload, caller: self._deploy_key_control_plane(caller, training_snapshot=True).revoke(payload),
             "credential.deploy_key.ensure": lambda payload, caller: self.plugin_deploy_key_ensure(
                 payload,
                 caller_plugin_id=caller,
@@ -405,6 +414,8 @@ class ScmGiteaPlugin(PluginService):
                 payload,
                 caller_plugin_id=caller,
             ),
+            "credential.editor_ssh.issue": lambda payload, caller: self.plugin_editor_ssh_issue(payload, caller_plugin_id=caller),
+            "credential.editor_ssh.revoke": lambda payload, caller: self.plugin_editor_ssh_revoke(payload, caller_plugin_id=caller),
             "credential.workspace_ssh.issue": lambda payload, caller: self.plugin_workspace_ssh_issue(
                 payload, caller_plugin_id=caller,
             ),
@@ -773,7 +784,7 @@ class ScmGiteaPlugin(PluginService):
             Log.warning(f"scm-gitea webhook audit failed: {type(exc).__name__}")
         return api_success(data=result)
 
-    def _repository_control_plane(self, caller_plugin_id: str):
+    def _repository_control_plane(self, caller_plugin_id: str, *, training_managed: bool = False):
         from .services.identity import IdentityService
         from .services.membership import TeamService
         from .services.repository import RepositoryService
@@ -785,6 +796,7 @@ class ScmGiteaPlugin(PluginService):
         client = self.build_client()
         return RepositoryControlPlane(
             caller_plugin_id=caller_plugin_id,
+            training_managed=training_managed,
             store=store,
             ref_service=RepositoryRefService(client=client, bindings=store),
             identity_service=IdentityService(client=client, store=store),
@@ -818,7 +830,7 @@ class ScmGiteaPlugin(PluginService):
             ),
         )
 
-    def _deploy_key_control_plane(self, caller_plugin_id: str):
+    def _deploy_key_control_plane(self, caller_plugin_id: str, *, training_snapshot: bool = False):
         from .services.deploy_key import DeployKeyService
         from .services.deploy_key_control_plane import DeployKeyControlPlane
 
@@ -826,6 +838,7 @@ class ScmGiteaPlugin(PluginService):
         return DeployKeyControlPlane(
             caller_plugin_id=caller_plugin_id,
             store=store,
+            training_snapshot=training_snapshot,
             service=DeployKeyService(client=self.build_client(), store=store),
             enqueue_revoke=self._enqueue_deploy_key_operation,
             audit=lambda user_id, action, content: self.write_audit(
@@ -885,16 +898,16 @@ class ScmGiteaPlugin(PluginService):
             idempotency_key=f"deploy-key-drain:{kwargs['code_repository_id']}",
         )
 
-    def plugin_repository_create(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+    def plugin_repository_create(self, payload: object, *, caller_plugin_id: str, training_managed: bool = False) -> dict[str, object]:
         """创建托管仓库并将代码平台的临时故障返回给调用方。"""
         try:
-            return self._repository_control_plane(caller_plugin_id).create(payload)
+            return (self._repository_control_plane(caller_plugin_id, training_managed=True) if training_managed else self._repository_control_plane(caller_plugin_id)).create(payload)
         except GiteaApiError as error:
             if error.status_code in {408, 429, 502, 503, 504}:
                 raise PluginUnavailableError("代码平台暂时不可用") from error
             raise PluginValidationError("仓库开通失败，请检查代码平台配置和权限") from None
 
-    def plugin_membership_change(self, payload, *, caller_plugin_id: str):
+    def plugin_membership_change(self, payload, *, caller_plugin_id: str, training_managed: bool = False):
         from .services.identity import IdentityService
         from .services.membership_control_plane import MembershipControlPlane
         from .services.membership_outbox import MembershipOutboxService
@@ -910,7 +923,7 @@ class ScmGiteaPlugin(PluginService):
             return identity.ensure_user(user_id=user_id, email='', display_name=f'user-{user_id}')
 
         return MembershipControlPlane(
-            caller_plugin_id=caller_plugin_id, store=store,
+            caller_plugin_id=caller_plugin_id, store=store, training_managed=training_managed,
             changes=MembershipOutboxService(store=store),
             ensure_user=ensure_user,
             enqueue=lambda change: self.host_enqueue_task(
@@ -920,9 +933,9 @@ class ScmGiteaPlugin(PluginService):
             audit=lambda actor, content: self.write_audit(actor, 'scm.gitea.membership.sync', 'ScmGitea', content),
         ).change(payload)
 
-    def plugin_membership_progress(self, payload, *, caller_plugin_id: str):
+    def plugin_membership_progress(self, payload, *, caller_plugin_id: str, training_managed: bool = False):
         from .services.membership_control_plane import membership_progress
-        return membership_progress(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload)
+        return membership_progress(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload, training_managed=training_managed)
 
     def plugin_repository_capabilities(self, payload, *, caller_plugin_id: str):
         from .services.repository_control_plane import _object, _uuid, _project_scope, _CALLER
@@ -969,9 +982,9 @@ class ScmGiteaPlugin(PluginService):
         from .services.project_directory import project_directory
         return project_directory(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload)
 
-    def plugin_membership_directory(self, payload, *, caller_plugin_id: str):
+    def plugin_membership_directory(self, payload, *, caller_plugin_id: str, training_managed: bool = False):
         from .services.membership_control_plane import membership_directory
-        return membership_directory(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload)
+        return membership_directory(caller_plugin_id=caller_plugin_id, store=self._data_repository(), payload=payload, training_managed=training_managed)
 
     def plugin_project_web_entry(self, payload, *, caller_plugin_id: str):
         from .services.project_entry import ProjectWebEntryService
@@ -1078,6 +1091,51 @@ class ScmGiteaPlugin(PluginService):
         self.write_audit(actor["user_id"], "scm.gitea.credential.issue", "ScmGitea",
                          f"workspace SSH repository_id={payload['repository_id']} key_id={result['key_id']}")
         return {**result, "ssh_known_hosts": known_hosts}
+
+    def plugin_editor_ssh_issue(self, payload, *, caller_plugin_id: str):
+        from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
+        from .services.deploy_key_control_plane import _known_hosts
+        fields = {"actor", "project_id", "repository_id", "request_id", "public_key", "expires_at"}
+        if caller_plugin_id != "training-core" or type(payload) is not dict or set(payload) != fields:
+            raise PermissionError("trusted code editor required")
+        actor = payload["actor"]
+        if type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int or actor["user_id"] < 1 or get_actor_user_id(default=None) != actor["user_id"]:
+            raise PermissionError("editor actor differs")
+        scope = get_invocation_project_ids()
+        if scope and payload["project_id"] not in scope:
+            raise PermissionError("editor project scope differs")
+        account = self.host_get_user_account_status(actor["user_id"])
+        if not account or account.get("is_active") is not True:
+            raise PermissionError("editor account is unavailable")
+        known_hosts = _known_hosts(str(self.get_setting("ssh_known_hosts", "")))
+        if not known_hosts:
+            raise PermissionError("editor SSH host key is unavailable")
+        service = self._workspace_ssh_session_service(create_secret=True)
+        result = service.issue(caller=caller_plugin_id, user_id=actor["user_id"],
+            project_id=payload["project_id"], repository_id=payload["repository_id"],
+            request_id=payload["request_id"], public_key=payload["public_key"],
+            expires_at=payload["expires_at"], operation="write")
+        binding = self._data_repository().get_repository_binding(payload["repository_id"])
+        self.write_audit(actor["user_id"], "scm.gitea.credential.issue", "ScmGitea",
+            f"editor SSH repository_id={payload['repository_id']} key_id={result['key_id']}")
+        mapping = self._data_repository().get_user_mapping(actor["user_id"])
+        return {**result, "ssh_known_hosts": known_hosts, "ssh_clone_url": binding["ssh_clone_url"],
+                "author": mapping["username"], "email": mapping["email"]}
+
+    def plugin_editor_ssh_revoke(self, payload, *, caller_plugin_id: str):
+        from src.plugin_sdk.runtime import get_actor_user_id
+        if caller_plugin_id != "training-core" or type(payload) is not dict or set(payload) != {"actor", "key_id", "title"}:
+            raise PermissionError("trusted code editor required")
+        actor = payload["actor"]
+        if type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int or actor["user_id"] < 1 or get_actor_user_id(default=None) != actor["user_id"]:
+            raise PermissionError("editor actor differs")
+        service = self._workspace_ssh_session_service(create_secret=False)
+        if service is None:
+            raise PermissionError("editor SSH session cleanup unavailable")
+        service.revoke(caller=caller_plugin_id, user_id=actor["user_id"], key_id=payload["key_id"], title=payload["title"])
+        self.write_audit(actor["user_id"], "scm.gitea.credential.revoke", "ScmGitea",
+            f"editor SSH key_id={payload['key_id']}")
+        return {"revoked": True}
 
     def plugin_workspace_user_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
         """在每次 Git HTTP/SSH 操作前复验实际用户的仓库权限。"""

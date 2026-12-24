@@ -138,6 +138,9 @@ class MembershipService:
         self._store = store
 
     def add_member(self, *, project_id: object, role: str, username: str):
+        fence = getattr(self._store, "project_retirement_fenced", None)
+        if callable(fence) and fence(str(project_id)) is True:
+            raise ValueError("project repository retirement fence is active")
         team_id = self._team_id(project_id, role)
         normalized_username = _username(username)
         return self._client.request("PUT", f"/teams/{team_id}/members/{normalized_username}")

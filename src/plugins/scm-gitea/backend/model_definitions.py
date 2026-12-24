@@ -81,6 +81,7 @@ DATABASE_MODELS = [
             "ssh_clone_url": {"type": "str", "max_length": 500},
             "webhook_id": {"type": "bigint", "null": True},
             "webhook_secret_ref": {"type": "str", "max_length": 500, "default": ""},
+            "project_deletion_json": {"type": "json", "default": "{}", "retain_db_default": True},
             "state": {"type": "str", "max_length": 24, "default": "active", "index": True},
             "last_commit": {"type": "str", "max_length": 64, "default": ""},
             "last_synced_at": {"type": "datetime", "null": True},

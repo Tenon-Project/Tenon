@@ -25,6 +25,7 @@ from src.plugin_sdk.data import (
     UpdateRecord,
 )
 from src.plugin_sdk.runtime import get_context
+from src.plugin_sdk.errors import PluginConflictError
 from src.plugin_sdk.time import parse_datetime_value
 
 from .dtos import MembershipAccessGuard, MembershipCredentialRevocation
@@ -107,6 +108,39 @@ def _without_technical_fields(record: Mapping[str, object]) -> dict[str, object]
     }
 
 
+def repository_retirement_matches(row: Mapping[str, object], request: dict, scope: dict) -> bool:
+    intent = row.get("project_deletion_json")
+    return isinstance(intent, dict) and set(intent) <= {"approval_id", "actor_user_id", "snapshot", "phase", "retry_not_before", "claim_id", "claim_until"} and all((
+        intent.get("approval_id") == request["approval_id"],
+        intent.get("actor_user_id") == request["actor_user_id"],
+        intent.get("snapshot") == scope,
+    ))
+
+
+def repository_retirement_phase(row: Mapping[str, object]) -> str:
+    intent = row.get("project_deletion_json")
+    if not isinstance(intent, dict):
+        raise ValueError("repository retirement reservation differs")
+    phase = intent.get("phase", "legacy")
+    if phase not in {"legacy", "reserved", "reserved_previous", "checked", "archived", "deleted"}:
+        raise ValueError("repository retirement phase is invalid")
+    return phase
+
+
+def _retirement_claim(intent: Mapping[str, object]) -> tuple[str, int]:
+    claim, until = intent.get("claim_id", ""), intent.get("claim_until", 0)
+    if claim == "" and until == 0:
+        return "", 0
+    if type(claim) is not str or type(until) is not int or until <= 0:
+        raise ValueError("repository retirement claim is invalid")
+    try:
+        if str(uuid.UUID(claim)) != claim:
+            raise ValueError
+    except ValueError as error:
+        raise ValueError("repository retirement claim is invalid") from error
+    return claim, until
+
+
 class ScmDataRepository:
     """当前 SDK 调用上下文中 SCM 已声明仓储的固定操作集合。"""
 
@@ -130,6 +164,8 @@ class ScmDataRepository:
             repository = self._repository(model, transaction)
             existing = _first(repository, filters=filters)
             if existing is not None:
+                if model == "GiteaRepositoryBinding" and existing.get("state") in {"deleting", "deleted"}:
+                    raise ValueError("repository retirement fence is active")
                 updated = repository.update(
                     _record_key(existing["id"]),
                     UpdateRecord(dict(values)),
@@ -262,6 +298,126 @@ class ScmDataRepository:
             page_size=500,
         ))
         return [_record(item) for item in page.records]
+
+    def project_repository_inventory(self, project_id: str, transaction=None) -> list[dict]:
+        page = self._repository("GiteaRepositoryBinding", transaction).list(DataQuery(
+            filters=(DataFilter("project_id", "eq", project_id),), ordering=(DataSort("id"),), page_size=500))
+        if page.total != len(page.records):
+            raise ValueError("project repository inventory is incomplete")
+        return [_record(row) for row in page.records]
+
+    def project_retirement_fenced(self, project_id: str) -> bool:
+        return any(row.get("state") in {"deleting", "deleted"} for row in self.project_repository_inventory(str(project_id)))
+
+    def processing_project_membership(self, project_id: str) -> bool:
+        page = self._repository("GiteaMembershipOutbox").list(DataQuery(filters=(
+            DataFilter("project_id", "eq", project_id), DataFilter("state", "eq", "processing")), page_size=1))
+        return bool(page.total)
+
+    def repository_deploy_key_inventory(self, code_repository_id: str) -> list[dict]:
+        page = self._repository("GiteaDeployKeyBinding").list(DataQuery(
+            filters=(DataFilter("code_repository_id", "eq", code_repository_id),), ordering=(DataSort("id"),), page_size=500))
+        if page.total != len(page.records):
+            raise ValueError("repository deploy key inventory is incomplete")
+        return [_record(row) for row in page.records]
+
+    def reserve_project_repositories(self, request: dict, *, now: int | None = None):
+        now = int(datetime.now(timezone.utc).timestamp()) if now is None else now
+        with self.__data.transaction() as transaction:
+            repository = self._repository("GiteaRepositoryBinding", transaction)
+            rows = {row["id"]: row for row in self.project_repository_inventory(request["project_id"], transaction)}
+            for scope in request["repositories"]:
+                row = rows.get(scope["id"])
+                if row is None:
+                    raise ValueError("repository binding disappeared")
+                if any(row.get(field) != scope[field] for field in ("id", "code_repository_id", "owner_plugin_id", "organization_name", "repository_name", "gitea_repository_id")):
+                    raise ValueError("repository binding identity differs")
+                if row.get("state") in {"deleting", "deleted"} and repository_retirement_matches(row, request, scope):
+                    continue
+                if row.get("state") not in {"active", "archived", "deleting"} or row["version"] != scope["version"]:
+                    raise ValueError("repository binding version differs")
+                phase = "reserved"
+                if row.get("state") == "deleting":
+                    previous = row.get("project_deletion_json")
+                    if isinstance(previous, dict) and _retirement_claim(previous)[1] > now:
+                        raise PluginConflictError("repository retirement still claimed")
+                    if isinstance(previous, dict) and isinstance(previous.get("snapshot"), dict) and all(previous["snapshot"].get(key) == value for key, value in scope.items() if key not in {"version", "refs_sha256"}):
+                        phase = "reserved_previous"
+                intent = {"approval_id": request["approval_id"], "actor_user_id": request["actor_user_id"], "snapshot": scope, "phase": phase}
+                repository.update(_record_key(row["id"]), UpdateRecord({"state": "deleting", "project_deletion_json": intent}),
+                                  expected_version=row["version"])
+
+    def claim_repository_retirement(self, request, scope, expected_phase, claim_id, now, claim_until):
+        with self.__data.transaction() as transaction:
+            repository = self._repository("GiteaRepositoryBinding", transaction)
+            current = repository.get(key=_record_key(scope["id"]))
+            if current is None:
+                raise ValueError("repository retirement reservation missing")
+            row = _record(current)
+            if row.get("state") != "deleting" or not repository_retirement_matches(row, request, scope):
+                raise ValueError("repository retirement reservation differs")
+            if repository_retirement_phase(row) != expected_phase:
+                raise PluginConflictError("repository retirement phase advanced")
+            intent = dict(row["project_deletion_json"])
+            if _retirement_claim(intent)[1] > now:
+                raise PluginConflictError("repository retirement still claimed")
+            intent.update({"claim_id": claim_id, "claim_until": claim_until})
+            _retirement_claim(intent)
+            if claim_until <= now:
+                raise ValueError("repository retirement claim already expired")
+            return _record(repository.update(_record_key(row["id"]), UpdateRecord({"project_deletion_json": intent}), expected_version=row["version"]))
+
+    @staticmethod
+    def _assert_retirement_claim(row, request, scope, phase, claim_id, now, min_remaining=0):
+        if row.get("state") != "deleting" or not repository_retirement_matches(row, request, scope) or repository_retirement_phase(row) != phase:
+            raise PluginConflictError("repository retirement scope or phase advanced")
+        current_claim, until = _retirement_claim(row["project_deletion_json"])
+        if current_claim != claim_id or until <= now + min_remaining:
+            raise PluginConflictError("repository retirement claim expired or superseded")
+
+    def assert_repository_retirement_claim(self, request, scope, phase, claim_id, now, *, min_remaining=0):
+        current = self._repository("GiteaRepositoryBinding").get(key=_record_key(scope["id"]))
+        if current is None:
+            raise PluginConflictError("repository retirement reservation missing")
+        row = _record(current)
+        self._assert_retirement_claim(row, request, scope, phase, claim_id, now, min_remaining)
+        return row
+
+    def finish_repository_retirement(self, request, scope, phase, next_phase, claim_id, now):
+        with self.__data.transaction() as transaction:
+            repository = self._repository("GiteaRepositoryBinding", transaction)
+            current = repository.get(key=_record_key(scope["id"]))
+            if current is None:
+                raise PluginConflictError("repository retirement reservation missing")
+            row = _record(current)
+            self._assert_retirement_claim(row, request, scope, phase, claim_id, now)
+            intent = dict(row["project_deletion_json"])
+            intent.pop("retry_not_before", None)
+            intent.pop("claim_id", None)
+            intent.pop("claim_until", None)
+            intent["phase"] = next_phase
+            values = {"project_deletion_json": intent, "state": "deleting"}
+            if next_phase == "deleted":
+                values.update({"state": "deleted", "webhook_id": None, "webhook_secret_ref": ""})
+            repository.update(_record_key(row["id"]), UpdateRecord(values), expected_version=row["version"])
+
+    def release_repository_retirement(self, request, scope, phase, claim_id, *, retry_not_before=None):
+        with self.__data.transaction() as transaction:
+            repository = self._repository("GiteaRepositoryBinding", transaction)
+            current = repository.get(key=_record_key(scope["id"]))
+            if current is None:
+                return
+            row = _record(current)
+            if row.get("state") != "deleting" or not repository_retirement_matches(row, request, scope) or repository_retirement_phase(row) != phase:
+                return
+            intent = dict(row["project_deletion_json"])
+            if _retirement_claim(intent)[0] != claim_id:
+                return
+            intent.pop("claim_id", None)
+            intent.pop("claim_until", None)
+            if retry_not_before is not None:
+                intent["retry_not_before"] = max(int(intent.get("retry_not_before", 0)), int(retry_not_before))
+            repository.update(_record_key(row["id"]), UpdateRecord({"project_deletion_json": intent}), expected_version=row["version"])
 
     def create_repository_binding(self, record: Mapping[str, object]) -> dict[str, object]:
         values = dict(record)

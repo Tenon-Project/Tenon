@@ -30,11 +30,16 @@ class DeployKeyControlPlane:
         enqueue_revoke: Callable[..., None],
         audit: Callable[[int, str, str], object],
         ssh_known_hosts: str,
+        training_snapshot: bool = False,
     ) -> None:
         caller = str(caller_plugin_id or "")
         if not _CALLER.fullmatch(caller) or caller in {"system", "scm-gitea"}:
             raise PermissionError("trusted caller plugin is required")
         self._caller = caller
+        if training_snapshot and caller != 'training-core':
+            raise PermissionError('only Training Core may prepare native snapshots')
+        self._training_snapshot = training_snapshot
+        self._scope_owner = 'training-workspace' if training_snapshot else caller
         self._store = store
         self._service = service
         self._enqueue_revoke = enqueue_revoke
@@ -59,11 +64,13 @@ class DeployKeyControlPlane:
         consumer_id = _uuid(data.get("consumer_resource_id"), "consumer_resource_id")
         purpose = _purpose(data.get("purpose"))
         access = _access(data.get("access"))
+        if self._training_snapshot and (purpose != 'code_snapshot' or access != 'read'):
+            raise PermissionError('native snapshot grant must be read-only')
         idempotency_key = _idempotency_key(data.get("idempotency_key"))
         public_key = str(data.get("public_key") or "").strip()
         fingerprint = self._service.fingerprint(public_key)
         repository = self._owned_repository(project_id, repository_id)
-        title = f"{self._caller}-{purpose}-{consumer_id if purpose == 'code_snapshot' else consumer_id[:8]}"
+        title = f"{self._scope_owner}-{purpose}-{consumer_id if purpose == 'code_snapshot' else consumer_id[:8]}"
         expires_at = data.get('expires_at')
         if purpose == 'code_snapshot' and expires_at is None:
             raise ValueError('snapshot deploy key requires a fixed expiry')
@@ -71,12 +78,12 @@ class DeployKeyControlPlane:
             now = int(datetime.now(timezone.utc).timestamp())
             if type(expires_at) is not int or not now < expires_at <= now + 600 or access != 'read':
                 raise ValueError('short-lived deploy key scope or expiry is invalid')
-            self._enqueue_revoke(owner_plugin_id=self._caller, project_id=project_id,
+            self._enqueue_revoke(owner_plugin_id=self._scope_owner, project_id=project_id,
                 code_repository_id=repository_id, consumer_resource_id=consumer_id, purpose=purpose,
                 gitea_repository_id=int(repository['gitea_repository_id']), organization_name=str(repository['organization_name']),
                 repository_name=str(repository['repository_name']), key_id=None, title=title,
                 public_key=public_key, read_only=True, operation='expire', available_at=datetime.fromtimestamp(expires_at, timezone.utc),
-                idempotency_key=f"deploy-key-expire:{hashlib.sha256(f'{self._caller}:{idempotency_key}:{expires_at}'.encode()).hexdigest()}")
+                idempotency_key=f"deploy-key-expire:{hashlib.sha256(f'{self._scope_owner}:{idempotency_key}:{expires_at}'.encode()).hexdigest()}")
         existing = self._binding(repository_id, consumer_id, purpose)
         if existing is not None and existing.get('state') == 'revoking':
             raise ValueError('deploy key revocation is pending')
@@ -108,7 +115,7 @@ class DeployKeyControlPlane:
         if isinstance(key_id, bool) or not isinstance(key_id, int) or key_id <= 0:
             raise RuntimeError("Gitea deploy key response is invalid")
         binding = self._store.save_deploy_key_binding({
-            "owner_plugin_id": self._caller,
+            "owner_plugin_id": self._scope_owner,
             "project_id": project_id,
             "code_repository_id": repository_id,
             "consumer_resource_id": consumer_id,
@@ -156,10 +163,12 @@ class DeployKeyControlPlane:
         repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
         consumer_id = _uuid(data.get("consumer_resource_id"), "consumer_resource_id")
         purpose = _purpose(data.get("purpose"))
+        if self._training_snapshot and purpose != 'code_snapshot':
+            raise PermissionError('native snapshot grant purpose differs')
         self._owned_repository(project_id, repository_id, allow_archived=True)
         binding = self._binding(repository_id, consumer_id, purpose)
         if binding is None and purpose == 'code_snapshot':
-            expiry = self._store.get_deploy_key_expiry(owner_plugin_id=self._caller, code_repository_id=repository_id,
+            expiry = self._store.get_deploy_key_expiry(owner_plugin_id=self._scope_owner, code_repository_id=repository_id,
                 consumer_resource_id=consumer_id, purpose=purpose)
             if expiry is not None:
                 binding = {**expiry, 'key_fingerprint': self._service.fingerprint(expiry['public_key']),
@@ -197,6 +206,8 @@ class DeployKeyControlPlane:
         repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
         consumer_id = _uuid(data.get("consumer_resource_id"), "consumer_resource_id")
         purpose = _purpose(data.get("purpose"))
+        if self._training_snapshot and (purpose != 'code_snapshot' or membership_guard is not None or data.get('access', 'read') != 'read'):
+            raise PermissionError('native snapshot revocation scope differs')
         reason = str(data.get("reason") or "").strip()
         if not reason or len(reason) > 120:
             raise ValueError("reason is invalid")
@@ -211,15 +222,15 @@ class DeployKeyControlPlane:
                 raise ValueError('recovery public key is invalid')
             public_key = public_key.strip()
             fingerprint = self._service.fingerprint(public_key) if public_key else ''
-            key = 'deploy-key-recovery:' + hashlib.sha256(f'{self._caller}:{repository_id}:{consumer_id}:{purpose}:{idempotency_key}:{fingerprint}'.encode()).hexdigest()
-            self._enqueue_revoke(owner_plugin_id=self._caller, project_id=project_id,
+            key = 'deploy-key-recovery:' + hashlib.sha256(f'{self._scope_owner}:{repository_id}:{consumer_id}:{purpose}:{idempotency_key}:{fingerprint}'.encode()).hexdigest()
+            self._enqueue_revoke(owner_plugin_id=self._scope_owner, project_id=project_id,
                 code_repository_id=repository_id, consumer_resource_id=consumer_id, purpose=purpose,
                 gitea_repository_id=int(repository['gitea_repository_id']), organization_name=str(repository['organization_name']),
                 repository_name=str(repository['repository_name']), key_id=None,
-                title=f"{self._caller}-{purpose}-{consumer_id if purpose == 'code_snapshot' else consumer_id[:8]}",
+                title=f"{self._scope_owner}-{purpose}-{consumer_id if purpose == 'code_snapshot' else consumer_id[:8]}",
                 public_key=public_key, read_only=access == 'read', operation='revoke_matching', idempotency_key=key,
                 **({'membership_guard': membership_guard} if membership_guard is not None else {}))
-            recovered = self._store.get_deploy_key_recovery(owner_plugin_id=self._caller, code_repository_id=repository_id,
+            recovered = self._store.get_deploy_key_recovery(owner_plugin_id=self._scope_owner, code_repository_id=repository_id,
                 consumer_resource_id=consumer_id, purpose=purpose, idempotency_key=key)
             if recovered is None:
                 raise PluginConflictError('deploy key recovery state is unavailable', code='scm.deploy_key_recovery_pending')
@@ -244,7 +255,7 @@ class DeployKeyControlPlane:
             )
             return _public_binding(recovery or binding, ssh_known_hosts=self._ssh_known_hosts)
         self._enqueue_revoke(
-            owner_plugin_id=self._caller,
+            owner_plugin_id=self._scope_owner,
             project_id=project_id,
             code_repository_id=repository_id,
             consumer_resource_id=consumer_id,
@@ -257,7 +268,7 @@ class DeployKeyControlPlane:
             public_key="",
             read_only=bool(binding["read_only"]),
             operation="revoke",
-            idempotency_key='deploy-key-revoke:' + hashlib.sha256(f'{self._caller}:{repository_id}:{consumer_id}:{purpose}:{idempotency_key}:{binding["key_id"]}'.encode()).hexdigest(),
+            idempotency_key='deploy-key-revoke:' + hashlib.sha256(f'{self._scope_owner}:{repository_id}:{consumer_id}:{purpose}:{idempotency_key}:{binding["key_id"]}'.encode()).hexdigest(),
             **({'membership_guard': membership_guard} if membership_guard is not None else {}),
         )
         self._audit(
@@ -283,7 +294,7 @@ class DeployKeyControlPlane:
         binding = self._store.get_repository_binding(repository_id)
         if binding is None:
             raise LookupError("repository binding is unavailable")
-        if str(binding.get("owner_plugin_id") or "") != self._caller:
+        if str(binding.get("owner_plugin_id") or "") != self._scope_owner:
             raise PermissionError("repository belongs to another caller")
         if str(binding.get("project_id") or "") != project_id:
             raise PermissionError("repository belongs to another project")
@@ -298,7 +309,7 @@ class DeployKeyControlPlane:
         purpose: str,
     ) -> dict[str, object] | None:
         return self._store.get_deploy_key_binding(
-            owner_plugin_id=self._caller,
+            owner_plugin_id=self._scope_owner,
             code_repository_id=repository_id,
             consumer_resource_id=consumer_id,
             purpose=purpose,

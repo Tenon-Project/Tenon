@@ -50,6 +50,16 @@ def test_plugin_load_registers_membership_sso_bootstrap_and_storage_workers(monk
         "scm_gitea.provider_bootstrap": backend._provider_bootstrap_worker,
     }
     assert set(providers[0]) == {
+        'training.repository.create',
+        'training.membership.directory',
+        'training.membership.progress',
+        'training.membership.change',
+        'training.snapshot.key.policy',
+        'training.snapshot.key.ensure',
+        'training.snapshot.key.status',
+        'training.snapshot.key.revoke',
+        'credential.editor_ssh.issue',
+        'credential.editor_ssh.revoke',
         "project.web_entry",
         "repository.create",
         "repository.get",

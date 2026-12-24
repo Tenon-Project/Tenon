@@ -105,7 +105,7 @@ def _payload(**overrides):
     return payload
 
 
-def _control_plane(caller="workspace-provider"):
+def _control_plane(caller="workspace-provider", *, training_managed=False):
     from backend.services.repository_control_plane import RepositoryControlPlane
 
     store = FakeStore()
@@ -115,6 +115,7 @@ def _control_plane(caller="workspace-provider"):
     audits = []
     service = RepositoryControlPlane(
         caller_plugin_id=caller,
+        training_managed=training_managed,
         store=store,
         identity_service=identity,
         team_service=teams,
@@ -347,3 +348,36 @@ def test_repository_read_views_reconcile_clone_urls_and_persist_healing():
     })
     assert archived["ssh_clone_url"] == current_ssh
     assert archived["state"] == "archived"
+
+
+def test_training_core_explicit_scope_preserves_legacy_repository_binding():
+    with pytest.raises(PermissionError):
+        _control_plane("other-plugin", training_managed=True)
+    service, store, *_ = _control_plane("training-core", training_managed=True)
+    result = service.create(_payload(actor={"user_id": 42}))
+    assert result["owner_plugin_id"] == "training-workspace"
+    assert store.repositories[REPOSITORY_ID]["owner_plugin_id"] == "training-workspace"
+    with pytest.raises(PermissionError):
+        service.create(_payload(actor={"user_id": 42}, project_id="223e4567-e89b-12d3-a456-426614174000"))
+
+
+def test_training_snapshot_uses_owned_exact_binding_without_reconciling_remote():
+    service, store, repo, *_ = _control_plane("training-core", training_managed=True)
+    service.create(_payload(actor={"user_id": 42}))
+    payload = {"actor": {"user_id": 42}, "project_id": PROJECT_ID, "code_repository_id": REPOSITORY_ID}
+    before = repo.reconcile_calls
+    result = service.get_training_snapshot(payload)
+    assert result["owner_plugin_id"] == "training-workspace"
+    assert result["project_id"] == PROJECT_ID and result["code_repository_id"] == REPOSITORY_ID
+    assert result["https_clone_url"] == store.repositories[REPOSITORY_ID]["https_clone_url"]
+    assert repo.reconcile_calls == before
+    with pytest.raises(PermissionError):
+        service.get_training_snapshot({**payload, "project_id": "223e4567-e89b-12d3-a456-426614174000"})
+    with pytest.raises(LookupError):
+        service.get_training_snapshot({**payload, "code_repository_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"})
+    store.repositories[REPOSITORY_ID]["state"] = "deleting"
+    with pytest.raises(PermissionError):
+        service.get_training_snapshot(payload)
+    unrelated, *_ = _control_plane("workspace-provider")
+    with pytest.raises(PermissionError):
+        unrelated.get_training_snapshot(payload)

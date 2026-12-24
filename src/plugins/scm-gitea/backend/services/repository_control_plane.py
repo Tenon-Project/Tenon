@@ -26,11 +26,16 @@ class RepositoryControlPlane:
         webhook_service,
         audit: Callable[[int, str, str], object],
         ref_service=None,
+        training_managed: bool = False,
     ):
         caller = str(caller_plugin_id or "")
         if not _CALLER.fullmatch(caller) or caller in {"system", "scm-gitea"}:
             raise PermissionError("trusted caller plugin is required")
         self._caller = caller
+        if training_managed and caller != 'training-core':
+            raise PermissionError('only Training Core may manage training repositories')
+        # Preserve the legacy training repository namespace so old IDEs remain compatible.
+        self._owner_scope = 'training-workspace' if training_managed else caller
         self._store = store
         self._identity = identity_service
         self._teams = team_service
@@ -56,6 +61,9 @@ class RepositoryControlPlane:
             raise ValueError('repository description is invalid')
         if type(default_branch) is not str or not default_branch or default_branch != default_branch.strip() or len(default_branch) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in default_branch):
             raise ValueError('repository default branch is invalid')
+        fence = getattr(self._store, "project_retirement_fenced", None)
+        if callable(fence) and fence(project_id) is True:
+            raise ValueError("project repository retirement fence is active")
         existing = self._store.get_repository_binding(code_repository_id)
         if existing is not None:
             existing = self._owned_binding(project_id, code_repository_id)
@@ -75,7 +83,7 @@ class RepositoryControlPlane:
         organization = self._identity.ensure_organization(
             project_id=project_id,
             display_name=display_name,
-            owner_plugin_id=self._caller,
+            owner_plugin_id=self._owner_scope,
         )
         self._teams.ensure_project_teams(
             project_id=project_id,
@@ -83,7 +91,7 @@ class RepositoryControlPlane:
             organization_id=organization["gitea_object_id"],
         )
         binding = self._repositories.ensure_repository(
-            owner_plugin_id=self._caller,
+            owner_plugin_id=self._owner_scope,
             project_id=project_id,
             code_repository_id=code_repository_id,
             organization_name=organization["gitea_owner"],
@@ -107,6 +115,19 @@ class RepositoryControlPlane:
         code_repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
         return self._view(self._owned_binding(project_id, code_repository_id))
 
+    def get_training_snapshot(self, payload: object) -> dict:
+        if self._caller != "training-core" or self._owner_scope != "training-workspace":
+            raise PermissionError("only Training Core may read its managed repository binding")
+        data = _object(payload, {"actor", "project_id", "code_repository_id"})
+        _actor(data.get("actor"), self._caller)
+        project_id = _uuid(data.get("project_id"), "project_id")
+        _project_scope(project_id)
+        code_repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
+        binding = self._owned_binding(project_id, code_repository_id)
+        if binding.get("state") != "active":
+            raise PermissionError("repository binding is not active")
+        return _public_repository(binding)
+
     def list(self, payload: object) -> list[dict]:
         data = _object(payload, {"actor", "project_id"})
         _actor(data.get("actor"), self._caller)
@@ -115,7 +136,7 @@ class RepositoryControlPlane:
         return [
             self._view(item)
             for item in self._store.list_repository_bindings(
-                owner_plugin_id=self._caller,
+                owner_plugin_id=self._owner_scope,
                 project_id=project_id,
             )
         ]
@@ -143,7 +164,7 @@ class RepositoryControlPlane:
         binding = self._store.get_repository_binding(code_repository_id)
         if not binding:
             raise LookupError("repository binding is unavailable")
-        if str(binding.get("owner_plugin_id") or "") != self._caller:
+        if str(binding.get("owner_plugin_id") or "") != self._owner_scope:
             raise PermissionError("repository belongs to another caller")
         if str(binding.get("project_id") or "") != project_id:
             raise PermissionError("repository belongs to another project")
@@ -207,16 +228,21 @@ class RepositoryControlPlane:
 
     def tree(self, payload: object) -> dict:
         """列出某个提交下指定目录的内容。"""
-        from .repository_refs import archive_path, commit_sha
+        from .repository_refs import archive_path, commit_sha, page_number, INDEX_MAX_PAGE
 
         data = _object(payload, {
-            "actor", "project_id", "code_repository_id", "commit", "path",
+            "actor", "project_id", "code_repository_id", "commit", "path", "index_page",
         })
         _actor(data.get("actor"), self._caller)
         project_id = _uuid(data.get("project_id"), "project_id")
         _project_scope(project_id)
         code_repository_id = _uuid(data.get("code_repository_id"), "code_repository_id")
         binding = self._readable_binding(project_id, code_repository_id)
+        if "index_page" in data:
+            page = page_number(data["index_page"])
+            if page > INDEX_MAX_PAGE or archive_path(data.get("path")):
+                raise ValueError("tree index scope is invalid")
+            return self._require_refs().tree_index_page(binding, commit=commit_sha(data.get("commit")), page=page)
         return self._require_refs().tree(
             binding,
             commit=commit_sha(data.get("commit")),
