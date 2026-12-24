@@ -580,7 +580,7 @@ class PluginManager:
                 except Exception as e:
                     Log.error(f"[PluginManager] 加载插件 {dir_name} 失败: {e}")
                     self._mark_plugin_error(dir_name, str(e))
-                    self._publish_load_failed_event(dir_name, str(e))
+                    self._publish_load_failed_event(plugin_id, e)
 
             self._register_dynamic_urls()
             # 把已落库的插件工具模块重新投影进 Agent 工具注册表。工具注册
@@ -2530,7 +2530,7 @@ class PluginManager:
             Log.error(f"[PluginManager] 标记插件 {plugin_id} 错误状态失败: {exc}")
 
     @staticmethod
-    def _publish_load_failed_event(plugin_id: str, error_message: str) -> None:
+    def _publish_load_failed_event(plugin_id: str, error: Exception | str) -> None:
         """发布插件加载失败域事件，供消息中心向超管派发错误级别告警。"""
         try:
             import sys
@@ -2544,6 +2544,14 @@ class PluginManager:
                 if arg in ("run_worker", "run_scheduler", "runserver"):
                     process_role = arg
                     break
+            if isinstance(error, PermissionNotApprovedError):
+                reason = "permission_not_approved"
+            elif isinstance(error, PluginAgreementRequiredError):
+                reason = "agreement_required"
+            elif isinstance(error, PluginDependencyError):
+                reason = "dependency_unavailable"
+            else:
+                reason = "load_error"
             default_event_bus.publish(DomainEvent(
                 event_id=str(uuid.uuid4()),
                 event_type="plugin.load_failed",
@@ -2551,7 +2559,7 @@ class PluginManager:
                 actor=None,
                 payload={
                     "plugin_id": str(plugin_id),
-                    "error": str(error_message or "")[:500],
+                    "reason": reason,
                     "process": process_role,
                 },
                 aggregate_type="plugin",

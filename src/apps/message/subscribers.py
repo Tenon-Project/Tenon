@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -405,19 +406,33 @@ def _on_s3_state_changed(event: DomainEvent) -> None:
 
 @_async_db_safe
 def _on_plugin_load_failed(event: DomainEvent) -> None:
+    from django.db.models import Q
+    from django.utils import timezone
     from src.apps.permission_manager.models import UserGroupMembership
 
     payload = event.payload if isinstance(event.payload, dict) else {}
     plugin_id = str(payload.get("plugin_id") or "unknown")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}", plugin_id):
+        plugin_id = "unknown"
     process_role = str(payload.get("process") or "panel")
-    error = str(payload.get("error") or "未知错误")[:300]
+    if process_role not in {"panel", "run_worker", "run_scheduler", "runserver"}:
+        process_role = "panel"
+    reason = {
+        "permission_not_approved": "必要权限未审批",
+        "agreement_required": "必要协议未确认",
+        "dependency_unavailable": "依赖插件不可用",
+        "load_error": "加载时发生错误",
+    }.get(str(payload.get("reason") or ""), "加载时发生错误")
     if not _rate_limit_acquire(event.event_type, f"{process_role}:{plugin_id}"):
         return
     user_ids: set[int] = {
         int(uid)
         for uid in UserGroupMembership.objects.filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()),
             group__key="super_admin",
             group__disable=False,
+            context_hash="global",
+            user__disable=False,
         ).values_list("user_id", flat=True)
         if uid
     }
@@ -425,12 +440,13 @@ def _on_plugin_load_failed(event: DomainEvent) -> None:
         return
     _send_to_users(
         title=f"插件加载失败：{plugin_id}",
-        content=f"进程 {process_role} 加载已启用插件 {plugin_id} 失败：{error}",
+        content=f"进程 {process_role} 加载已启用插件 {plugin_id} 失败：{reason}。请前往插件管理查看详情。",
         user_ids=user_ids,
         category="system",
         level="error",
         source="plugin_runtime",
-        link="/plugins",
+        link_url="/plugins",
+        link_label="查看插件管理",
     )
 
 

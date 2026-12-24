@@ -596,3 +596,66 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
         self.assertFalse(
             Message.objects.filter(template_key="system.tdengine_recovered").exists()
         )
+
+
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+    CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
+)
+class TestPluginLoadFailedNotification(TransactionTestCase):
+    def setUp(self):
+        import uuid
+        from django.utils import timezone
+        from datetime import timedelta
+        from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
+        from src.apps.user_manager.models import User
+        from src.apps.message.subscribers import register_notification_subscribers
+
+        cache.clear()
+        group, _ = PermissionGroup.objects.get_or_create(key="super_admin", defaults={"name": "超级管理员"})
+        self.admin = User.objects.create(userName="plugin-alert-admin", password="test", passwordSalt=uuid.uuid4().hex)
+        self.outsider = User.objects.create(userName="plugin-alert-outsider", password="test", passwordSalt=uuid.uuid4().hex)
+        expired = User.objects.create(userName="plugin-alert-expired", password="test", passwordSalt=uuid.uuid4().hex)
+        scoped = User.objects.create(userName="plugin-alert-scoped", password="test", passwordSalt=uuid.uuid4().hex)
+        disabled = User.objects.create(userName="plugin-alert-disabled", password="test", passwordSalt=uuid.uuid4().hex, disable=True)
+        UserGroupMembership.objects.create(user=self.admin, group=group)
+        UserGroupMembership.objects.create(user=expired, group=group, expires_at=timezone.now()-timedelta(seconds=1))
+        UserGroupMembership.objects.create(user=scoped, group=group, contexts={"cluster": "fixture"}, context_hash="scoped-fixture")
+        UserGroupMembership.objects.create(user=disabled, group=group)
+        register_notification_subscribers()
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_real_permission_failure_bus_and_message_delivery(self):
+        from src.apps.message.models import Message, UserMessage
+        from src.apps.plugin.core.manager import PluginManager, PermissionNotApprovedError
+        from src.apps.plugin.models import Plugin
+
+        plugin_id = "fixture-plugin-alert"
+        Plugin.objects.create(name=plugin_id, directory_name=plugin_id, status="enabled", approved_permissions=[])
+        with self.assertRaises(PermissionNotApprovedError) as error:
+            PluginManager()._assert_permissions_approved(plugin_id, ["scm.provider.use"])
+
+        PluginManager._publish_load_failed_event(plugin_id, error.exception)
+        PluginManager._publish_load_failed_event(plugin_id, error.exception)
+        messages = Message.objects.filter(source="plugin_runtime")
+        self.assertEqual(messages.count(), 1)
+        message = messages.get()
+        self.assertEqual(message.level, "error")
+        self.assertEqual(message.link_url, "/plugins")
+        self.assertEqual(message.link_label, "查看插件管理")
+        self.assertIn(plugin_id, message.title)
+        self.assertIn("必要权限未审批", message.content)
+        self.assertEqual(set(UserMessage.objects.filter(message=message).values_list("user_id", flat=True)), {self.admin.id})
+
+    def test_untrusted_exception_never_reaches_message(self):
+        from src.apps.message.models import Message
+        from src.apps.plugin.core.manager import PluginManager
+
+        sensitive = "https://user:fixture-secret@internal.example/api?token=private-fixture"
+        PluginManager._publish_load_failed_event("fixture-load-exception", RuntimeError(sensitive))
+        message = Message.objects.get(source="plugin_runtime")
+        self.assertIn("加载时发生错误", message.content)
+        for value in ("fixture-secret", "internal.example", "private-fixture"):
+            self.assertNotIn(value, message.content)

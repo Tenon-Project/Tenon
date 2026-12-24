@@ -115,12 +115,13 @@ def test_e8_plugin_load_failed_publishes_domain_event():
 
     published = []
     with patch("src.apps.core.events.bus.default_event_bus.publish", side_effect=published.append):
-        PluginManager._publish_load_failed_event("training-core", "missing dep")
+        PluginManager._publish_load_failed_event("training-core", RuntimeError("secret synthetic error"))
 
     assert len(published) == 1
     assert published[0].event_type == "plugin.load_failed"
     assert published[0].payload["plugin_id"] == "training-core"
-    assert "missing dep" in published[0].payload["error"]
+    assert published[0].payload["reason"] == "load_error"
+    assert "secret synthetic error" not in str(published[0].payload)
 
 
 def test_e31_task_queue_enqueue_and_claim_reclaim_logging():
