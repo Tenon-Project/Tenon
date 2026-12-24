@@ -747,3 +747,105 @@ def test_control_plane_notify_stop_imminent_rejects_owner_mismatch_and_stale_bin
         countdown_seconds=120,
     ) is False
     assert gateway.stop_notices == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_save_blocked_stop_restores_only_live_lease_and_allows_renew_and_retry():
+    from src.apps.core.runtime_control.control_plane import RuntimeControlService
+    from src.apps.core.runtime_control.gateway_client import GatewayControlError
+    from src.apps.core.runtime_control.models import RuntimeLease
+
+    pool, host = _runtime_inventory()
+    gateway = FakeGateway()
+    service = RuntimeControlService(gateway_client=gateway)
+    binding = service.start(owner_plugin_id="consumer-plugin", pool_id=str(pool.id),
+        request_id=str(uuid.uuid4()), idempotency_key="control-save-blocked-start-0001",
+        spec_value=runtime_spec_payload(secret_files=[]), resolve_secret=lambda _: b"")
+    before = RuntimeLease.objects.get(pk=binding.lease_id)
+    def refuse(payload):
+        assert RuntimeLease.objects.get(pk=binding.lease_id).state == "revoking"
+        raise GatewayControlError("blocked", status=409, code="runtime_stop_save_blocked")
+    original_stop = gateway.stop
+    gateway.stop = refuse
+    fields = dict(owner_plugin_id="consumer-plugin", resource_id=binding.resource_id,
+        lease_id=binding.lease_id, fencing_epoch=binding.fencing_epoch,
+        placement_version=binding.placement_version, grace_seconds=30, reason="user_requested")
+    blocked = service.stop(request_id=str(uuid.uuid4()), idempotency_key="control-save-blocked-stop-0001", **fields)
+    assert blocked.state == "running"
+    assert blocked.to_dict()["error_code"] == "runtime_stop_save_blocked"
+    assert blocked.forced_with_unsaved_risk is False
+    restored = RuntimeLease.objects.get(pk=binding.lease_id)
+    assert restored.state == "active" and restored.release_reason == ""
+    assert restored.expires_at == before.expires_at and restored.runtime_id == before.runtime_id
+    assert restored.capacity_running and restored.allocated_cpu_millicores == before.allocated_cpu_millicores
+    host.refresh_from_db()
+    assert host.running_count == 1
+    renewed = service.renew(**{k: fields[k] for k in (
+        "owner_plugin_id", "resource_id", "lease_id", "fencing_epoch", "placement_version")})
+    assert renewed.state == "active"
+    gateway.stop = original_stop
+    result = service.stop(request_id=str(uuid.uuid4()), idempotency_key="control-save-blocked-stop-0002", **fields)
+    assert result.state == "stopped" and "error_code" not in result.to_dict()
+    assert RuntimeLease.objects.get(pk=binding.lease_id).state == "released"
+    host.refresh_from_db()
+    assert host.running_count == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("gateway_status,gateway_code,reason", [
+    (503, "runtime_stop_failed", "user_requested"),
+    (409, "different_error", "user_requested"),
+    (409, "runtime_stop_save_blocked", "security_update"),
+])
+def test_stop_only_exact_voluntary_save_block_reactivates_lease(gateway_status, gateway_code, reason):
+    from src.apps.core.runtime_control.control_plane import RuntimeControlService
+    from src.apps.core.runtime_control.gateway_client import GatewayControlError
+    from src.apps.core.runtime_control.models import RuntimeLease
+
+    pool, host = _runtime_inventory()
+    gateway = FakeGateway()
+    service = RuntimeControlService(gateway_client=gateway)
+    binding = service.start(owner_plugin_id="consumer-plugin", pool_id=str(pool.id),
+        request_id=str(uuid.uuid4()), idempotency_key="control-save-other-start-0001",
+        spec_value=runtime_spec_payload(secret_files=[]), resolve_secret=lambda _: b"")
+    def refuse(_payload):
+        raise GatewayControlError("failure", status=gateway_status, code=gateway_code)
+    gateway.stop = refuse
+    with pytest.raises(GatewayControlError):
+        service.stop(owner_plugin_id="consumer-plugin", resource_id=binding.resource_id,
+            lease_id=binding.lease_id, fencing_epoch=binding.fencing_epoch,
+            placement_version=binding.placement_version, grace_seconds=30, reason=reason,
+            request_id=str(uuid.uuid4()), idempotency_key="control-save-other-stop-0001")
+    assert RuntimeLease.objects.get(pk=binding.lease_id).state == "revoking"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("change", ["expired", "released"])
+def test_save_blocked_reply_does_not_resurrect_expired_or_released_lease(change):
+    from django.utils import timezone
+    from src.apps.core.runtime_control.control_plane import RuntimeControlService
+    from src.apps.core.runtime_control.gateway_client import GatewayControlError
+    from src.apps.core.runtime_control.services import LeaseStateConflict
+    from src.apps.core.runtime_control.models import RuntimeLease
+
+    pool, _host = _runtime_inventory()
+    gateway = FakeGateway()
+    current_time = [timezone.now()]
+    service = RuntimeControlService(gateway_client=gateway, clock=lambda: current_time[0])
+    binding = service.start(owner_plugin_id="consumer-plugin", pool_id=str(pool.id),
+        request_id=str(uuid.uuid4()), idempotency_key="control-save-stale-start-0001",
+        spec_value=runtime_spec_payload(secret_files=[]), resolve_secret=lambda _: b"")
+    def refuse(_payload):
+        if change == "expired":
+            current_time[0] = RuntimeLease.objects.get(pk=binding.lease_id).expires_at + timedelta(seconds=1)
+        else:
+            service._leases.release(lease_id=binding.lease_id, fencing_epoch=binding.fencing_epoch,
+                placement_version=binding.placement_version, reason="lease_lost")
+        raise GatewayControlError("blocked", status=409, code="runtime_stop_save_blocked")
+    gateway.stop = refuse
+    with pytest.raises(LeaseStateConflict):
+        service.stop(owner_plugin_id="consumer-plugin", resource_id=binding.resource_id,
+            lease_id=binding.lease_id, fencing_epoch=binding.fencing_epoch,
+            placement_version=binding.placement_version, grace_seconds=30, reason="user_requested",
+            request_id=str(uuid.uuid4()), idempotency_key="control-save-stale-stop-0001")
+    assert RuntimeLease.objects.get(pk=binding.lease_id).state != "active"

@@ -22,6 +22,7 @@ from .contracts import (
     parse_runtime_stop_command,
     parse_runtime_stop_notice_command,
 )
+from .gateway_client import GatewayControlError
 from .models import (
     RuntimeLeaseState,
     RuntimePlacement,
@@ -104,6 +105,7 @@ class RuntimeStopSummary:
     state: str
     expires_at: str
     forced_with_unsaved_risk: bool
+    error_code: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -115,6 +117,7 @@ class RuntimeStopSummary:
             "state": self.state,
             "expires_at": self.expires_at,
             "forced_with_unsaved_risk": self.forced_with_unsaved_risk,
+            **({"error_code": self.error_code} if self.error_code is not None else {}),
         }
 
 
@@ -516,12 +519,27 @@ class RuntimeControlService:
             )
         elif lease.state != RuntimeLeaseState.REVOKING:
             raise LeaseStateConflict(f"lease cannot stop from {lease.state}")
-        gateway_result = self._gateway.stop(
-            {
-                "command": _stop_command_payload(command),
-                "route": _route_revoke_payload(command),
-            }
-        )
+        try:
+            gateway_result = self._gateway.stop(
+                {
+                    "command": _stop_command_payload(command),
+                    "route": _route_revoke_payload(command),
+                }
+            )
+        except GatewayControlError as error:
+            if (
+                error.status != 409
+                or error.code != "runtime_stop_save_blocked"
+                or reason not in {"user_requested", "idle_timeout"}
+            ):
+                raise
+            restored = self._leases.restore_save_blocked_stop(
+                lease_id=str(lease.id),
+                fencing_epoch=command.fencing_epoch,
+                placement_version=command.placement_version,
+                reason=reason,
+            )
+            return _stop_summary(restored, forced_with_unsaved_risk=False, error_code=error.code)
         if (
             not isinstance(gateway_result, Mapping)
             or set(gateway_result) != {"status", "forced_with_unsaved_risk"}
@@ -799,6 +817,7 @@ def _stop_summary(
     lease: RuntimeLease,
     *,
     forced_with_unsaved_risk: bool,
+    error_code: str | None = None,
 ) -> RuntimeStopSummary:
     return RuntimeStopSummary(
         resource_id=str(lease.resource_id),
@@ -806,9 +825,10 @@ def _stop_summary(
         lease_id=str(lease.id),
         fencing_epoch=int(lease.fencing_epoch),
         placement_version=int(lease.placement_version),
-        state="stopped",
+        state="running" if error_code == "runtime_stop_save_blocked" else "stopped",
         expires_at=lease.expires_at.isoformat(),
         forced_with_unsaved_risk=forced_with_unsaved_risk,
+        error_code=error_code,
     )
 
 

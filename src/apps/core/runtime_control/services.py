@@ -36,6 +36,10 @@ class LeaseConflict(RuntimeLeaseError):
     pass
 
 
+class LeaseCapacityUnavailable(LeaseConflict):
+    pass
+
+
 class IdempotencyConflict(RuntimeLeaseError):
     pass
 
@@ -433,7 +437,7 @@ class RuntimeLeaseService:
             or host.allocated_disk_bytes + reservation.disk_bytes
             > host.disk_capacity_bytes
         ):
-            raise LeaseConflict("runtime capacity is unavailable")
+            raise LeaseCapacityUnavailable("runtime capacity is unavailable")
         host.allocated_cpu_millicores += reservation.cpu_millicores
         host.allocated_memory_bytes += reservation.memory_bytes
         host.allocated_disk_bytes += reservation.disk_bytes
@@ -562,6 +566,35 @@ class RuntimeLeaseService:
                 raise LeaseStateConflict(f"lease cannot revoke from {lease.state}")
             lease.state = RuntimeLeaseState.REVOKING
             lease.release_reason = normalized_reason
+            lease.save(update_fields=["state", "release_reason", "updated_at"])
+            return lease
+
+    def restore_save_blocked_stop(
+        self,
+        *,
+        lease_id: object,
+        fencing_epoch: int,
+        placement_version: int,
+        reason: str,
+    ) -> RuntimeLease:
+        if reason not in {"user_requested", "idle_timeout"}:
+            raise LeaseStateConflict("only voluntary stops may be restored")
+        now = _datetime(self._clock(), "clock")
+        with transaction.atomic():
+            lease = self._locked_lease(lease_id)
+            self._assert_identity(lease, fencing_epoch=fencing_epoch, placement_version=placement_version)
+            self._assert_current_placement(lease)
+            if (
+                lease.state != RuntimeLeaseState.REVOKING
+                or lease.release_reason != reason
+                or lease.expires_at <= now
+                or lease.released_at is not None
+                or not lease.capacity_running
+                or not lease.runtime_id
+            ):
+                raise LeaseStateConflict("save-blocked stop lease is no longer restorable")
+            lease.state = RuntimeLeaseState.ACTIVE
+            lease.release_reason = ""
             lease.save(update_fields=["state", "release_reason", "updated_at"])
             return lease
 

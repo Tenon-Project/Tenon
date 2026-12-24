@@ -246,6 +246,7 @@ class OrmRuntimeHostProvider:
         host: RuntimeHost,
         pool: RuntimePool,
         requirement: RuntimePlacementRequirement,
+        ignore_capacity: bool = False,
     ) -> RuntimeHostCandidate | None:
         try:
             host_architecture = _canonical_architecture(host.architecture)
@@ -277,7 +278,7 @@ class OrmRuntimeHostProvider:
         available_cpu = max(0, host.cpu_capacity_millicores - host.allocated_cpu_millicores)
         available_memory = max(0, host.memory_capacity_bytes - host.allocated_memory_bytes)
         available_disk = max(0, host.disk_capacity_bytes - host.allocated_disk_bytes)
-        if (
+        if not ignore_capacity and (
             host.max_running <= 0
             or host.max_starting <= 0
             or host.running_count >= host.max_running
@@ -357,6 +358,77 @@ def _default_registry() -> RuntimeHostProviderRegistry:
 
 
 default_runtime_host_registry = _default_registry()
+
+
+def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacementRequirement, ...]) -> dict[str, object]:
+    """Return a bounded advisory capacity snapshot without exposing host or tenant identities."""
+    if not requirements:
+        raise ValueError('runtime capacity requirements are empty')
+    first = requirements[0]
+    requested = {'cpu_millicores': first.cpu_millicores, 'memory_bytes': first.memory_bytes, 'disk_bytes': first.disk_bytes}
+    if any((item.cpu_millicores, item.memory_bytes, item.disk_bytes) != tuple(requested.values()) for item in requirements):
+        raise ValueError('runtime capacity requirements differ')
+    def failure(code, *, available=None, scope=None, dimensions=()):
+        details = {'requested': requested}
+        if available is not None and all(0 <= item <= 2**53 - 1 for item in available.values()):
+            details.update(available=available, scope=scope, dimensions=list(dimensions))
+        return {'code': code, 'details': details}
+    with transaction.atomic():
+        pool = RuntimePool.objects.select_for_update().filter(pk=pool_id).first()
+        if pool is None or not pool.enabled:
+            return failure('runtime_pool_missing')
+        if pool.draining:
+            return failure('runtime_pool_draining')
+        if pool.health != RuntimePoolHealth.HEALTHY:
+            return failure('runtime_pool_down')
+        provider = OrmRuntimeHostProvider()
+        targets = provider._filter_target(RuntimeHost.objects.all(), pool)
+        # Same lock order as LeaseService._reserve_capacity: pool then target hosts by id.
+        hosts = list(targets.select_for_update().order_by('id'))
+        allocation_fields = ('allocated_cpu_millicores', 'allocated_memory_bytes', 'allocated_disk_bytes')
+        capacity_fields = ('cpu_capacity_millicores', 'memory_capacity_bytes', 'disk_capacity_bytes')
+        dimensions = ('cpu', 'memory', 'disk', 'running_slots', 'starting_slots')
+        available_pool = {key: max(0, getattr(pool, cap) - sum(getattr(host, used) for host in hosts))
+            for key, cap, used in zip(requested, capacity_fields, allocation_fields)}
+        available_pool.update(running_slots=max(0, pool.max_running - sum(host.running_count + host.starting_count for host in hosts)),
+                              starting_slots=max(0, pool.max_starting - sum(host.starting_count for host in hosts)))
+        required = (*requested.values(), 1, 1)
+        shortage = tuple(dim for dim, free, need in zip(dimensions, available_pool.values(), required) if free < need)
+        # Do not expose pool counters for disallowed images/architecture/target scope.
+        ready = targets.filter(status=RuntimeHostStatus.READY, draining=False, probe_expires_at__gt=timezone.now(),
+            capability_verified_at__isnull=False)
+        if pool.target_kind in {RuntimePoolTargetKind.NODE_GROUP, RuntimePoolTargetKind.FIXED_NODE}:
+            ready = ready.filter(node__node_baseinfo__online=True)
+        ready_ids = set(ready.values_list('id', flat=True))
+        eligible = {}
+        for requirement in requirements:
+            if requirement.image_digest not in pool.allowed_image_digests and not managed_image_allowed(
+                owner=requirement.owner_plugin_id, pool_id=pool.id, architecture=requirement.architecture, image_digest=requirement.image_digest):
+                continue
+            for host in hosts:
+                if host.id not in ready_ids:
+                    continue
+                if provider._candidate(host=host, pool=pool, requirement=requirement, ignore_capacity=True) is not None:
+                    eligible[host.id] = host
+        if not eligible:
+            return failure('runtime_pool_placement_unavailable')
+        if shortage:
+            return failure('runtime_pool_capacity_unavailable', available=available_pool, scope='pool', dimensions=shortage)
+        host_free = []
+        for host in eligible.values():
+            free = {key: max(0, getattr(host, cap) - getattr(host, used))
+                for key, cap, used in zip(requested, capacity_fields, allocation_fields)}
+            free.update(running_slots=max(0, host.max_running - host.running_count - host.starting_count),
+                        starting_slots=max(0, host.max_starting - host.starting_count))
+            host_free.append(free)
+        if any(all(free >= need for free, need in zip(row.values(), required)) for row in host_free):
+            # Capacity changed after the failed selection, or a different placement condition failed.
+            return failure('runtime_pool_placement_unavailable')
+        aggregate = {key: min(available_pool[key], sum(row[key] for row in host_free)) for key in available_pool}
+        shortage = tuple(dim for dim, free, need in zip(dimensions, aggregate.values(), required) if free < need)
+        if not shortage:
+            return failure('runtime_pool_placement_unavailable')
+        return failure('runtime_pool_capacity_unavailable', available=aggregate, scope='eligible_hosts', dimensions=shortage)
 
 
 class RuntimePlacementService:
