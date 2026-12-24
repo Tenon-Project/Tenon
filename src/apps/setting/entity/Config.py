@@ -1542,7 +1542,7 @@ SETTING_NAV_GROUPS = [
     },
     {
         "key": "login_security",
-        "title": "登录与安全",
+        "title": "账户与安全",
         "title_key": "settings.nav.loginSecurity",
         "order": 20,
         "sections": [
@@ -1554,9 +1554,9 @@ SETTING_NAV_GROUPS = [
     },
     {
         "key": "approval",
-        "title": "审批设置",
+        "title": "审批与确认",
         "title_key": "settings.nav.approval",
-        "order": 30,
+        "order": 40,
         "sections": [
             {"key": "approval", "title": "审批设置", "title_key": "settings.nav.approval"},
             {"key": "guard", "title": "审批与确认", "title_key": "settings.nav.guard"},
@@ -1564,32 +1564,40 @@ SETTING_NAV_GROUPS = [
     },
     {
         "key": "message",
-        "title": "消息设置",
+        "title": "消息通知",
         "title_key": "settings.nav.message",
-        "order": 40,
+        "order": 30,
         "sections": [{"key": "message", "title": "消息设置", "title_key": "settings.nav.message"}],
     },
     {
         "key": "node_ops",
-        "title": "节点与观测",
+        "title": "显示与节点观测",
         "title_key": "settings.nav.nodeOps",
-        "order": 50,
+        "order": 70,
         "sections": [
             {"key": "node", "title": "节点全局", "title_key": "settings.nav.nodeGlobal"},
             {"key": "node_default_alarm_setting", "title": "节点默认告警", "title_key": "settings.nav.nodeDefaultAlarm"},
             {"key": "node_usage", "title": "节点数据", "title_key": "settings.nav.nodeUsage"},
-            {"key": "storage", "title": "存储治理", "title_key": "settings.nav.storage"},
-            {"key": "disk_management", "title": "磁盘管理", "title_key": "settings.nav.diskManagement"},
             {"key": "gpu_alert", "title": "GPU 告警", "title_key": "settings.nav.gpuAlert"},
             {"key": "terminal_audit", "title": "终端审计", "title_key": "settings.nav.terminalAudit"},
         ],
     },
     {
         "key": "editor_assist",
-        "title": "编辑器辅助",
+        "title": "AI 与编辑器",
         "title_key": "settings.nav.editorAssist",
-        "order": 60,
+        "order": 50,
         "sections": [{"key": "editor_assist", "title": "编辑器辅助", "title_key": "settings.nav.editorAssist"}],
+    },
+    {
+        "key": "runtime_resources",
+        "title": "运行与资源",
+        "title_key": "settings.nav.runtimeResources",
+        "order": 60,
+        "sections": [
+            {"key": "storage", "title": "存储治理", "title_key": "settings.nav.storage"},
+            {"key": "disk_management", "title": "磁盘管理", "title_key": "settings.nav.diskManagement"},
+        ],
     },
     {
         "key": "screen",
@@ -1600,7 +1608,7 @@ SETTING_NAV_GROUPS = [
     },
     {
         "key": "plugin",
-        "title": "插件运行设置",
+        "title": "插件与配置",
         "title_key": "settings.nav.plugin",
         "order": 90,
         "sections": [{"key": "plugin", "title": "插件运行设置", "title_key": "settings.nav.plugin"}],

@@ -374,7 +374,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_runtime",
         "surface": "owner-scoped transactional manifest definitions",
         "required_permissions": ["audit.define", "permission.define", "setting.define"],
-        "must_cover": ["默认值合法定义首次保存", "相同注册不重复写入", "回滚不缓存成功", "失效覆盖完整与增量模式", "迟到提交不得复活缓存", "同事务及跨模式最后声明生效", "失效不影响其他插件"],
+        "must_cover": ["默认值合法定义首次保存", "相同注册不重复写入", "定义注册不读取完整插件清单", "回滚不缓存成功", "失效覆盖完整与增量模式", "迟到提交不得复活缓存", "同事务及跨模式最后声明生效", "失效不影响其他插件"],
     },
     {
         "id": "node_docker.byte_log_transport",

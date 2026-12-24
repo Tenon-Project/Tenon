@@ -60,7 +60,7 @@
       </button>
     </section>
 
-    <section class="duty-records">
+    <section class="duty-records sm-list-table--page-frame">
       <header class="duty-records__header">
         <div>
           <h2>{{ tText('records.title', '签到记录') }}</h2>
@@ -75,7 +75,7 @@
           {{ tText('common.actions.refresh', '刷新') }}
         </v-btn>
       </header>
-      <div class="duty-records__surface">
+      <div class="duty-records__surface sm-page-table__body">
         <table class="duty-records__table">
           <thead>
             <tr>

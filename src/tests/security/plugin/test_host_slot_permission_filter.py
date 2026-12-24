@@ -109,3 +109,40 @@ class HostSlotPermissionFilterTest(TestCase):
         }
         self.assertTrue(set(item.keys()).issubset(allowed_keys),
                         f"unexpected keys in slot payload: {set(item.keys()) - allowed_keys}")
+
+
+def test_environment_slot_reuses_only_exact_registered_permitted_page(monkeypatch):
+    from src.apps.plugin.api import plugin_api
+    from src.apps.plugin.services.slot_registry import SlotRegistry
+
+    slot = "settings.workspace-runtime.environment-images"
+    permission = "plugin.sample.workspace.environment.manage"
+    SlotRegistry.reset()
+    try:
+        SlotRegistry().register_contribution("sample", _entry(
+            slot_id=slot, component_path="Environment.vue", required_permissions=[permission],
+        ))
+        request = RequestFactory().get(f"/api/plugins/slots/{slot}/")
+        page = {"entry_file": "Environment.vue", "component_type": "page",
+                "required_permission": permission, "frontend_dependencies": ["vue-router"],
+                "frontend_version": "1.2.3", "scripts": ["not-exported.js"]}
+        monkeypatch.setattr(plugin_api, "_plugin_is_enabled", lambda _: True)
+        monkeypatch.setattr(plugin_api, "_user_has_permission", lambda _, code: code == permission)
+        monkeypatch.setattr(plugin_api.plugin_manager.registry, "get_all_frontend_components", lambda: {"sample": [page]})
+        response = plugin_api.get_host_slot_contributions(request, slot_id=slot)
+        visible = response.data["data"]
+        assert len(visible) == 1
+        assert visible[0]["component_path"] == "Environment.vue"
+        assert visible[0]["frontend_dependencies"] == ["vue-router"]
+        assert visible[0]["frontend_version"] == "1.2.3"
+        assert "scripts" not in visible[0]
+        page["entry_file"] = "Other.vue"
+        assert plugin_api.get_host_slot_contributions(request, slot_id=slot).data["data"] == []
+        page["entry_file"] = "Environment.vue"
+        page["required_permission"] = "plugin.sample.different"
+        assert plugin_api.get_host_slot_contributions(request, slot_id=slot).data["data"] == []
+        page["required_permission"] = permission
+        monkeypatch.setattr(plugin_api, "_plugin_is_enabled", lambda _: False)
+        assert plugin_api.get_host_slot_contributions(request, slot_id=slot).data["data"] == []
+    finally:
+        SlotRegistry.reset()

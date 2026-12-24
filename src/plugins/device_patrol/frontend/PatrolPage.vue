@@ -14,8 +14,8 @@
       {{ notice }}
     </v-alert>
 
-    <section v-if="records.length" class="patrol-page__panel">
-      <div class="patrol-page__table-wrap">
+    <section v-if="records.length" class="patrol-page__panel sm-list-table--page-frame">
+      <div class="patrol-page__table-wrap sm-page-table__body">
         <table class="patrol-record-table">
           <thead>
             <tr>
