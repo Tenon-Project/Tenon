@@ -9,31 +9,77 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote, unquote, urlsplit
 
-from django.db import close_old_connections, connections
+from django.db import close_old_connections, connections, transaction
 from django.utils import timezone
 from packaging.utils import canonicalize_name
 
-from src.apps.package_proxy.models import Artifact, PreheatJob
+from src.apps.package_proxy.models import Artifact, DownloadAttempt, PreheatJob
 from src.util.s3Utils import get_s3_bucket, get_s3_client
-from . import catalog, health, streams, upstream
-from .preheats import PreheatError
+from . import catalog, index_refresh, leases, streams, upstream
+from .preheats import PreheatError, attempt_active, update_progress
 
 
 def fetch_or_join(artifact, job, stopped, deadline):
+    """加入独立的共享下载；本预热取消不终止其他任务依赖的下载。"""
+    from src.apps.workers.task_queue import TaskQueue
+
     def cancelled():
-        return stopped.is_set() or time.monotonic() >= deadline or not PreheatJob.objects.filter(pk=job.pk, status=PreheatJob.STATUS_RESOLVING).exists()
+        return stopped.is_set() or time.monotonic() >= deadline or not attempt_active(job)
+
+    attempt = None
+    last_received: dict = {}
+
+    def record_transfer(current):
+        from .transfer_progress import read_sample
+        key = (current.pk, current.generation)
+        if last_received.get("key") != key:
+            last_received.clear()
+            last_received["key"] = key
+        sample = read_sample(current)
+        if type(sample.get("received_bytes")) is int:
+            last_received["received_bytes"] = sample["received_bytes"]
+        elif "received_bytes" in last_received:
+            sample = {"received_bytes": last_received["received_bytes"]}
+        update_progress(job, stage="fetch_file", package=artifact.snapshot.canonical_name,
+            filename=artifact.original_filename, source=artifact.source_url, group=artifact.group.name,
+            downloaded_bytes=current.available_bytes, total_bytes=current.reserved_bytes,
+            transfer=sample, shared=True)
 
     while time.monotonic() < deadline:
         if cancelled():
             raise PreheatError("预热已取消")
-        claim = catalog.claim_download(artifact, holder=f"preheat:{job.pk}")
+        artifact.refresh_from_db()
+        if artifact.status == Artifact.STATUS_READY:
+            return artifact
+        if attempt is not None:
+            attempt.refresh_from_db()
+            if attempt.result == DownloadAttempt.RESULT_FAILED:
+                raise PreheatError(attempt.failure_reason or "共享文件下载失败")
+            if attempt.result == DownloadAttempt.RESULT_PENDING and timezone.now() - (attempt.heartbeat or attempt.claimed_at) <= timezone.timedelta(seconds=leases.ATTEMPT_LEASE_SECONDS):
+                record_transfer(attempt)
+                time.sleep(0.5)
+                continue
+            attempt = None
+        with transaction.atomic():
+            if not PreheatJob.objects.select_for_update().filter(pk=job.pk, attempt_count=job.attempt_count,
+                    status=PreheatJob.STATUS_RESOLVING).exists():
+                raise PreheatError("预热已取消")
+            claim = catalog.claim_download(artifact, holder="online")
         if claim is not None:
-            if not claim.already_ready:
-                streams.download(claim, cancelled=cancelled)
-            artifact.refresh_from_db()
-            if artifact.status == Artifact.STATUS_READY:
-                return artifact
-            raise PreheatError("文件未发布")
+            if claim.already_ready:
+                return claim.artifact
+            attempt = claim.attempt
+            try:
+                TaskQueue.enqueue("package_download", "package_proxy:stream", {"attempt_id": str(attempt.pk)},
+                                  idempotency_key=f"pip-stream:{attempt.pk}")
+            except Exception:
+                catalog.fail_attempt(artifact, generation=claim.generation, reason="enqueue")
+                raise
+        else:
+            attempt = artifact.attempts.order_by("-generation").first()
+        if attempt is not None:
+            # 只读取共享任务的原始进度，取消不修改共享下载。
+            record_transfer(attempt)
         time.sleep(0.5)
     raise PreheatError("等待共享下载超时")
 
@@ -70,13 +116,22 @@ def local_index(job, mirror, direct=()):
         def do_GET(self):
             close_old_connections()
             path = urlsplit(self.path).path
+            name = filename = ""
+            stage = "resolve_index"
+            source_url = mirror.index_url
             try:
+                if not attempt_active(job):
+                    raise PreheatError("预热已取消")
                 if path.startswith(prefix + "/simple/"):
                     name = canonicalize_name(path[len(prefix + "/simple/"):].strip("/"), validate=True)
-                    source, response = health.fetch_with_source(mirror, name)
-                    page = response.page
+                    update_progress(job, stage=stage, package=name, source=source_url, group=mirror.group.name)
+                    merged = index_refresh.collect_group_entries(mirror.group, name)
+                    if not merged.any_success:
+                        if merged.failure is not None:
+                            raise merged.failure
+                        raise upstream.PackageNotFound("组内镜像均未收录该包")
                     links = []
-                    for entry in page.files:
+                    for entry, source in index_refresh.select_group_entries(merged.entries).values():
                         if not entry.filename.endswith(".whl") or "/" in entry.filename:
                             continue
                         key = hashlib.sha256(entry.url.encode()).hexdigest()
@@ -96,12 +151,16 @@ def local_index(job, mirror, direct=()):
                     self.wfile.write(body)
                 elif path in files:
                     name, entry, source = files[path]
+                    stage, filename, source_url = "fetch_file", entry.filename, entry.url
+                    update_progress(job, stage=stage, package=name, filename=filename, source=source_url, group=mirror.group.name)
                     snapshot = catalog.ensure_snapshot(mirror.group, name, policy_revision=mirror.group.policy_revision)
                     artifact = catalog.ensure_artifact(
                         snapshot, kind=Artifact.KIND_WHEEL, original_filename=entry.filename,
                         source_url=entry.url, source_mirror=source, sha256=entry.hashes.get("sha256", "")
                     )
                     ready = fetch_or_join(artifact, job, stopped, deadline)
+                    update_progress(job, stage="read_cache", package=name, filename=filename, source=source_url,
+                                    group=mirror.group.name, downloaded_bytes=ready.size_bytes, total_bytes=ready.size_bytes)
                     if not Artifact.objects.filter(pk=ready.pk, status=Artifact.STATUS_READY,
                                                    download_generation=ready.download_generation).update(
                         read_until=timezone.now()+streams.READ_WINDOW, last_accessed_at=timezone.now()
@@ -124,8 +183,13 @@ def local_index(job, mirror, direct=()):
                     self.send_error(404)
             except upstream.PackageNotFound:
                 self.send_error(404)
+            except (BrokenPipeError, ConnectionResetError):
+                return
             except Exception as exc:
-                errors.append(exc)
+                code = exc.reason if isinstance(exc, PreheatError) else type(exc).__name__
+                update_progress(job, stage=stage, package=name, filename=filename, source=source_url,
+                                group=mirror.group.name, error_code=code)
+                errors.append((exc, stage, name, filename, source_url))
                 self.send_error(503)
             finally:
                 connections.close_all()
@@ -148,4 +212,8 @@ def local_index(job, mirror, direct=()):
             if thread.is_alive():
                 raise PreheatError("预热请求清理超时")
         if errors:
-            raise PreheatError(f"预热取件失败: {type(errors[0]).__name__}") from errors[0]
+            first, stage, name, filename, source_url = errors[0]
+            code = first.reason if isinstance(first, PreheatError) else type(first).__name__
+            update_progress(job, stage=stage, package=name, filename=filename, source=source_url,
+                            group=mirror.group.name, error_code=code)
+            raise PreheatError(code) from first

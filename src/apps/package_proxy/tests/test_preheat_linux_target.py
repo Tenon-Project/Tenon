@@ -1,25 +1,91 @@
 """Compatibility checks for pip preheat targets."""
 from contextlib import nullcontext
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from django.test import TestCase
 from packaging.utils import parse_wheel_filename
 from pip._internal.utils.compatibility_tags import get_supported
 
 from src.apps.package_proxy.api.serializers import ValidationError, parse_preheat_input
+from src.apps.package_proxy.services.preheat_diagnostics import resolver_diagnostic
 from src.apps.package_proxy.services.preheats import PreheatError
 from src.apps.package_proxy.services.requirements import parse_requirements_text
-from src.apps.package_proxy.services.resolver import resolve_target_files
+from src.apps.package_proxy.services.resolver import _MARKER_BOOTSTRAP, resolve_target_files
+from src.apps.plugin.core.packages_capability import _target_marker_overrides
 
 _CU128 = "torch-2.7.1+cu128-cp311-cp311-manylinux_2_28_x86_64.whl"
 _TARGET = {"platform": "linux", "architecture": "x86_64", "python_version": "3.11"}
 
 
 class LinuxPreheatTargetTests(TestCase):
+    def test_real_pip_resolves_target_platform_and_python_markers(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+
+            def wheel(name, requires=()):
+                normalized = name.replace("-", "_")
+                dist = f"{normalized}-1.0.dist-info"
+                with ZipFile(source / f"{normalized}-1.0-py3-none-any.whl", "w") as archive:
+                    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+                    metadata += "".join(f"Requires-Dist: {dependency}\n" for dependency in requires)
+                    archive.writestr(dist + "/METADATA", metadata + "\n")
+                    archive.writestr(dist + "/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+                    archive.writestr(dist + "/RECORD", "")
+
+            wheel("marker-plain", ["marker-plain-child"])
+            for name in ("marker-plain-child", "marker-linux", "marker-python", "marker-machine"):
+                wheel(name)
+            wheel("marker-parent", [
+                'marker-linux; platform_system == "Linux"',
+                'marker-python; python_version == "3.12"',
+                'marker-machine; platform_machine == "x86_64"',
+                'marker-absent; platform_system == "Windows"',
+                'marker-absent; python_version == "3.11"',
+                'marker-absent; platform_machine == "aarch64"',
+            ])
+            overrides = _target_marker_overrides("linux", "x86_64", "3.12")
+            env = {**os.environ, "PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1"}
+
+            def pip(bootstrap, package, dest):
+                dest.mkdir()
+                return subprocess.run([
+                    sys.executable, "-c", bootstrap, json.dumps(overrides), "download", "--no-index",
+                    "--disable-pip-version-check", "--no-cache-dir", "--find-links", str(source),
+                    "--dest", str(dest), "--only-binary=:all:", "--platform", "manylinux_2_35_x86_64",
+                    "--python-version", "3.12", package,
+                ], env=env, capture_output=True, text=True, timeout=30)
+
+            for package, expected in (
+                ("marker-plain", {"marker_plain", "marker_plain_child"}),
+                ("marker-parent", {"marker_parent", "marker_linux", "marker_python", "marker_machine"}),
+            ):
+                with self.subTest(package=package):
+                    dest = root / package
+                    result = pip(_MARKER_BOOTSTRAP, package, dest)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual({path.name.split("-")[0] for path in dest.glob("*.whl")}, expected)
+
+            broken = _MARKER_BOOTSTRAP.replace("return environment", "return _patched_environment")
+            result = pip(broken, "marker-parent", root / "old-bootstrap")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("TypeError: _patched_environment()", result.stderr)
+            diagnostic = resolver_diagnostic(
+                result.stderr + "\nERROR: https://secret:password@example.test/pkg", result.returncode,
+            )
+            self.assertEqual(diagnostic, {"kind": "resolver_failed", "terms": ["TypeError"], "exit_code": 2})
+
     def _resolve(self, target):
-        def emulate_pip(cmd, **kwargs):
+        def emulate_pip(_job, cmd, **kwargs):
             platforms = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--platform"]
             supported = {str(tag) for tag in get_supported(version="311", platforms=platforms)}
             wheel_tags = {str(tag) for tag in parse_wheel_filename(_CU128)[3]}
@@ -35,9 +101,11 @@ class LinuxPreheatTargetTests(TestCase):
             patch("src.apps.package_proxy.services.resolver.select_mirror", return_value=mirror),
             patch("src.apps.package_proxy.services.preheat_index.local_index",
                   return_value=nullcontext(("http://127.0.0.1:1/simple/", {}))),
-            patch("src.apps.package_proxy.services.resolver.subprocess.run", side_effect=emulate_pip),
+            patch("src.apps.package_proxy.services.resolver.update_progress"),
+            patch("src.apps.package_proxy.services.resolver.attempt_active", return_value=True),
+            patch("src.apps.package_proxy.services.resolver.run_owned_pip", side_effect=emulate_pip),
         ):
-            outcome = resolve_target_files(job, parsed, object())
+            outcome = resolve_target_files(job, parsed, SimpleNamespace(name="Test"))
         from shutil import rmtree
         self.addCleanup(rmtree, outcome.work_dir)
         return outcome

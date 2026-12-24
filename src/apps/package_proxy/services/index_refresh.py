@@ -1,5 +1,6 @@
 """按源组和配置版本隔离的 Simple 项目页。"""
 
+from dataclasses import dataclass
 from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
@@ -7,6 +8,42 @@ from django.utils import timezone
 from src.apps.package_proxy.models import Artifact, ProjectSnapshot
 from src.apps.workers.task_queue import TaskQueue
 from . import health, simple_index, upstream
+
+
+@dataclass(frozen=True)
+class GroupEntries:
+    entries: tuple
+    any_success: bool
+    failure: Exception | None
+
+
+def collect_group_entries(group, canonical_name) -> GroupEntries:
+    """Collect all currently available index pages without losing file provenance."""
+    merged = []
+    candidates = health.ranked_mirrors(group)
+    success = False
+    failure = None if candidates else upstream.UpstreamError("源组内无可用镜像")
+    for mirror in candidates:
+        try:
+            response = health.fetch_one(mirror, canonical_name)
+        except upstream.PackageNotFound:
+            continue
+        except (upstream.UpstreamError, simple_index.SimpleIndexError) as error:
+            failure = error
+            continue
+        success = True
+        merged.extend((entry, mirror) for entry in response.page.files)
+    return GroupEntries(tuple(merged), success, failure)
+
+
+def select_group_entries(entries):
+    """Keep the first ranked identity for each filename, never merge its digest."""
+    rows = {}
+    for entry, source in entries:
+        if not entry.filename or len(entry.filename) > 400 or len(entry.url) > 1000:
+            continue
+        rows.setdefault(entry.filename, (entry, source))
+    return rows
 
 
 def key(snapshot, revision):
@@ -45,23 +82,10 @@ def refresh(snapshot_id, revision):
         # torch 页时 +cu128 文件从返回列表消失，wheelhouse 构建随即报
         # versions: none。这里聚合组内全部可用镜像的项目页，取文件并集
         # 存入快照（_store 本就是增量合并语义，不做删除）。
-        merged: list = []
-        candidates = health.ranked_mirrors(snapshot.group)
-        any_success = False
-        any_failure = not candidates
-        for mirror in candidates:
-            try:
-                response = health.fetch_one(mirror, snapshot.canonical_name)
-            except upstream.PackageNotFound:
-                continue
-            except (upstream.UpstreamError, simple_index.SimpleIndexError):
-                any_failure = True
-                continue
-            any_success = True
-            merged.extend((entry, mirror) for entry in response.page.files)
-        if any_success:
-            result = {"files": _store(snapshot, merged, revision)}
-        elif any_failure:
+        merged = collect_group_entries(snapshot.group, snapshot.canonical_name)
+        if merged.any_success:
+            result = {"files": _store(snapshot, merged.entries, revision)}
+        elif merged.failure is not None:
             result = {"offline": True}
         else:
             result = {"missing": True}
@@ -73,11 +97,7 @@ def refresh(snapshot_id, revision):
 
 @transaction.atomic
 def _store(snapshot, entries, revision):
-    rows = {}
-    for entry, source in entries:
-        if not entry.filename or len(entry.filename) > 400 or len(entry.url) > 1000:
-            continue
-        rows.setdefault(entry.filename, (entry, source))
+    rows = select_group_entries(entries)
     Artifact.objects.bulk_create([
         Artifact(
             snapshot=snapshot, group=snapshot.group, original_filename=filename,

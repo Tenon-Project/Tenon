@@ -6,7 +6,8 @@ from django.test import TestCase
 from django.utils import timezone
 
 from src.apps.package_proxy.models import Artifact, Mirror, SourceGroup
-from src.apps.package_proxy.services import catalog, health, streams, upstream
+from src.apps.package_proxy.services import catalog, health, outbound, streams, upstream
+from src.apps.core.validation.network_rules import ResolvedOutboundUrl
 from src.apps.package_proxy.services.leases import ATTEMPT_LEASE_SECONDS
 
 
@@ -41,12 +42,54 @@ class StreamTests(TestCase):
                 return httpx.Response(302, headers={"Location": "https://cdn.example/file.whl"})
             return httpx.Response(200, headers={"Content-Length": "3"}, stream=httpx.ByteStream(b"end"))
 
-        client = httpx.Client(transport=httpx.MockTransport(handle))
-        with patch.object(streams.httpx, "Client", return_value=client):
+        def resolve(url, **kwargs):
+            scheme, host, port = outbound.origin(url)
+            return ResolvedOutboundUrl(host, "8.8.8.8", port, url, scheme)
+        def client_for(*args, **kwargs):
+            return httpx.Client(transport=httpx.MockTransport(handle))
+        with (patch.object(outbound, "resolve_outbound_url", side_effect=resolve),
+              patch.object(outbound, "client_for", side_effect=client_for)):
             self.assertEqual(list(streams._chunks(self.artifact)), [3, b"end"])
         self.assertEqual(seen, [True, False])
         with self.assertRaises(upstream.UpstreamError):
             upstream._assert_host_allowed("http://example.org/file.whl", {"example.org"}, kind="文件")
+
+    def test_discovered_public_cdn_download_and_redirect_rechecks_dns(self):
+        import httpx
+        self.artifact.source_mirror = Mirror.objects.create(
+            group=self.group, index_url="https://pypi.org/simple",
+        )
+        self.artifact.source_url = "https://files.pythonhosted.org/demo.whl"
+        visited = []
+
+        def resolve(url, **kwargs):
+            scheme, host, port = outbound.origin(url)
+            address = "169.254.169.254" if host == "rebind.example" else "8.8.8.8"
+            return ResolvedOutboundUrl(host, address, port, url, scheme)
+
+        def handle(request):
+            visited.append(request.url.host)
+            return httpx.Response(200, headers={"Content-Length": "3"}, stream=httpx.ByteStream(b"end"))
+
+        def client_for(*args, **kwargs):
+            return httpx.Client(transport=httpx.MockTransport(handle))
+
+        with (patch.object(outbound, "resolve_outbound_url", side_effect=resolve),
+              patch.object(outbound, "client_for", side_effect=client_for)):
+            self.assertEqual(list(streams._read_file(self.artifact)), [3, b"end"])
+        self.assertEqual(visited, ["files.pythonhosted.org"])
+        visited.clear()
+
+        def redirect(request):
+            visited.append(request.url.host)
+            target = "https://cdn.example/pkg.whl" if len(visited) == 1 else "https://rebind.example/metadata"
+            return httpx.Response(302, headers={"Location": target})
+
+        with (patch.object(outbound, "resolve_outbound_url", side_effect=resolve),
+              patch.object(outbound, "client_for", side_effect=lambda *a, **k: httpx.Client(transport=httpx.MockTransport(redirect)))):
+            with self.assertRaises(upstream.UpstreamError):
+                list(streams._read_file(self.artifact))
+        self.assertEqual(visited, ["files.pythonhosted.org", "cdn.example"])
 
     def test_ranking_and_retry_after(self):
         slow = Mirror.objects.create(group=self.group, index_url="https://a.example/simple",

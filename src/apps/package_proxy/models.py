@@ -575,6 +575,8 @@ class PreheatJob(models.Model):
     idempotency_key = models.CharField("幂等键", max_length=200, db_index=True)
     status = models.CharField("状态", max_length=20, choices=STATUS_CHOICES, default=STATUS_QUEUED, db_index=True)
     failure_reason = models.CharField("失败原因", max_length=300, blank=True, default="")
+    progress_json = models.JSONField("预热进度", default=dict, blank=True,
+                                    db_default=models.Value({}, output_field=models.JSONField()))
     # 尝试代次：重试新建关联尝试；只传任务 ID 与尝试代次给 worker
     attempt_count = models.PositiveIntegerField("尝试代次", default=0)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)

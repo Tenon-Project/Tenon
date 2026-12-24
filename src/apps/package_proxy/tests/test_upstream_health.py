@@ -10,9 +10,11 @@ from __future__ import annotations
 import httpx
 from django.test import TestCase
 from django.utils import timezone
+from unittest.mock import patch
 
 from src.apps.package_proxy.models import Mirror, SourceGroup
-from src.apps.package_proxy.services import health, upstream
+from src.apps.package_proxy.services import health, outbound, upstream
+from src.apps.core.validation.network_rules import ResolvedOutboundUrl
 from src.apps.package_proxy.services.upstream import (
     PackageNotFound,
     UpstreamError,
@@ -48,6 +50,15 @@ def _transport_client(handler) -> httpx.Client:
 
 class FetchProjectPageTests(TestCase):
     """受控客户端语义。"""
+
+    def setUp(self):
+        def resolve(url, **kwargs):
+            scheme, host, port = outbound.origin(url)
+            address = "192.168.1.10" if host == "private.example" else "8.8.8.8"
+            return ResolvedOutboundUrl(host, address, port, url, scheme)
+        resolver = patch.object(outbound, "resolve_outbound_url", side_effect=resolve)
+        resolver.start()
+        self.addCleanup(resolver.stop)
 
     def test_normal_fetch_parses(self) -> None:
         """正常 200 响应解析为向量格式候选。"""
@@ -107,23 +118,55 @@ class FetchProjectPageTests(TestCase):
                 fetch_project_page(mirror, "demo-pkg", client=client)
         self.assertEqual(ctx.exception.retry_after, 30.0)
 
-    def test_redirect_to_unauthorized_host_rejected(self) -> None:
-        """索引跳转到白名单外 host 拒绝。"""
+    def test_registered_index_and_public_redirect_need_no_host_lists(self) -> None:
+        """登记镜像及其公网重定向不要求用户逐个配置域名。"""
         group = _group("g2")
-        # 只允许 mirror-a，但镜像地址本身指向 mirror-b（构造越权场景）
-        group.index_hosts = ["https://mirror-a.example"]
+        group.index_hosts = []
+        group.file_hosts = []
         group.save()
         mirror = Mirror.objects.create(
             group=group, index_url="https://mirror-b.example/simple", enabled=True
         )
 
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, text="ok")
+            if request.url.host == "mirror-b.example":
+                return httpx.Response(302, headers={"Location": "https://index.example/demo-pkg/"})
+            return httpx.Response(200, text='<a href="https://files.pythonhosted.org/packages/pkg.whl">pkg.whl</a>',
+                                  headers={"Content-Type": "text/html"})
 
         with _transport_client(handler) as client:
-            with self.assertRaises(UpstreamError) as ctx:
-                fetch_project_page(mirror, "demo-pkg", client=client)
-        self.assertIn("未授权 host", str(ctx.exception))
+            result = fetch_project_page(mirror, "demo-pkg", client=client)
+        self.assertEqual(result.entries[0].url, "https://files.pythonhosted.org/packages/pkg.whl")
+
+    def test_private_redirect_and_file_candidate_rejected(self):
+        group = _group("g2")
+        mirror = _mirror(group)
+        seen = []
+        def redirect(request):
+            seen.append(request.url.host)
+            return httpx.Response(302, headers={"Location": "https://private.example/simple/demo/"})
+        with _transport_client(redirect) as client:
+            with self.assertRaises(UpstreamError):
+                fetch_project_page(mirror, "demo", client=client)
+        self.assertEqual(seen, ["mirror.example"])
+        def mixed(request):
+            return httpx.Response(200, text=(
+                '<a href="https://private.example/private.whl">private.whl</a>'
+                '<a href="http://files.example/insecure.whl">insecure.whl</a>'
+                '<a href="https://download-r2.pytorch.org/torch.whl">torch.whl</a>'),
+                headers={"Content-Type": "text/html"})
+        with _transport_client(mixed) as client:
+            result = fetch_project_page(mirror, "demo", client=client)
+        self.assertEqual([entry.filename for entry in result.entries], ["torch.whl"])
+
+    def test_explicit_private_mirror_same_origin_allowed(self):
+        mirror = _mirror(_group(), "https://private.example/simple")
+        def handler(request):
+            return httpx.Response(200, text='<a href="/packages/pkg.whl">pkg.whl</a>',
+                                  headers={"Content-Type": "text/html"})
+        with _transport_client(handler) as client:
+            result = fetch_project_page(mirror, "demo", client=client)
+        self.assertEqual(result.entries[0].url, "https://private.example/packages/pkg.whl")
 
     def test_response_size_cap(self) -> None:
         """超过大小上限的响应拒绝。"""

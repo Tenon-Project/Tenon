@@ -327,7 +327,7 @@ class GatewayBridgeTests(BaseTestCase):
                 mock.patch("src.util.s3Utils.get_s3_client", return_value=client), \
                 mock.patch("src.util.s3Utils.get_s3_presign_client", return_value=client), \
                 mock.patch.object(streams, "get_s3_client", return_value=client), \
-                mock.patch.object(streams, "_chunks", side_effect=lambda a, *, cancelled=None: iter([len(content), content])), \
+                mock.patch.object(streams, "_chunks", side_effect=lambda a, **kwargs: (part for part in (len(content), content))), \
                 mock.patch.object(streams, "notify"), \
                 mock.patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue:
             with self.captureOnCommitCallbacks(execute=True):
@@ -382,7 +382,7 @@ class GatewayBridgeTests(BaseTestCase):
                 self.settings(S3={"ENDPOINT": "objects.example", "BUCKET": "test"}), \
                 mock.patch("src.util.s3Utils.get_s3_presign_client", return_value=client), \
                 mock.patch.object(streams, "get_s3_client", return_value=client), \
-                mock.patch.object(streams, "_chunks", side_effect=lambda a, *, cancelled=None: iter([len(content), content])), \
+                mock.patch.object(streams, "_chunks", side_effect=lambda a, **kwargs: (part for part in (len(content), content))), \
                 mock.patch.object(streams, "notify"), \
                 mock.patch("src.apps.workers.task_queue.TaskQueue.enqueue") as enqueue:
             with self.captureOnCommitCallbacks(execute=True):

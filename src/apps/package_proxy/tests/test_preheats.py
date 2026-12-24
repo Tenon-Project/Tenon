@@ -117,14 +117,14 @@ class CancelTests(TestCase):
     """取消语义。"""
 
     def test_cancel_queued(self) -> None:
-        """排队中取消：转 cancel_requested，worker 落终态。"""
+        """排队中尚无 Worker 所有权，立即终态取消。"""
         _group()
         job, _ = preheats.create_preheat_job(
             requested_by="a", requirements_text=REQUIREMENTS, idempotency_key="c-1",
         )
         self.assertTrue(preheats.request_cancel(job))
         job.refresh_from_db()
-        self.assertEqual(job.status, PreheatJob.STATUS_CANCEL_REQUESTED)
+        self.assertEqual(job.status, PreheatJob.STATUS_CANCELLED)
         preheats.confirm_cancelled(job)
         job.refresh_from_db()
         self.assertEqual(job.status, PreheatJob.STATUS_CANCELLED)

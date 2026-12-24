@@ -30,7 +30,10 @@ def handle_preheat_task(payload: dict) -> dict:
     job_id = str(payload.get("job_id") or "").strip()
     if not job_id:
         raise ValueError("预热任务载荷缺 job_id")
-    final_status = run_preheat_job(job_id)
+    expected_attempt = payload.get("attempt_count")
+    if expected_attempt is not None and (type(expected_attempt) is not int or expected_attempt < 0):
+        raise ValueError("预热任务代次无效")
+    final_status = run_preheat_job(job_id, expected_attempt=expected_attempt)
     Log.info(f"pip 预热任务完成: {job_id} -> {final_status}")
     return {"job_id": job_id, "final_status": final_status}
 
@@ -108,12 +111,17 @@ def handle_enqueue_recovery(payload: dict) -> dict:
 
     stale_cutoff = timezone.now() - timedelta(minutes=10)
     recovered = 0
+    # 新 Worker 在取消后至多等待自身子进程和本地解析服务退出，不会等待共享下载。
+    # 重启可能丢失取消回执；两分钟后安全收敛新协议任务，旧任务保留原保守窗口。
+    PreheatJob.objects.filter(status="cancel_requested", updated_at__lt=timezone.now() - timedelta(minutes=2)).exclude(
+        progress_json={}).update(status="cancelled", finished_at=timezone.now(), updated_at=timezone.now())
     stalled = PreheatJob.objects.filter(
         status__in=("resolving", "downloading", "cancel_requested"),
         updated_at__lt=timezone.now() - timedelta(minutes=70),
     )
-    stalled.filter(status="cancel_requested").update(status="cancelled", finished_at=timezone.now())
-    stalled.update(status="failed", failure_reason="Worker 中断或执行超时", finished_at=timezone.now())
+    stalled.filter(status="cancel_requested").update(status="cancelled", finished_at=timezone.now(), updated_at=timezone.now())
+    stalled.filter(status__in=("resolving", "downloading")).update(
+        status="failed", failure_reason="worker_interrupted", finished_at=timezone.now(), updated_at=timezone.now())
     for job in PreheatJob.objects.filter(
         status=PreheatJob.STATUS_QUEUED, updated_at__lt=stale_cutoff
     ):

@@ -247,6 +247,59 @@ class PackageProxyAPITests(BaseTestCase):
         self.assertIn("has_credentials", detail["mirrors"][0])
         self.assertNotIn("secret", str(detail))
         self.assertNotIn("super-secret-token", str(detail))
+        Mirror.objects.create(group=mirror.group, index_url="https://query.example/simple?token=synthetic-test")
+        self._auth_viewer()
+        group = next(g for g in self.client.get(f"{BASE}/groups").json()["data"] if g["group_id"] == "api-g2")
+        self.assertEqual(group["mirror_urls"], ["https://mirror.example/simple", "https://query.example/simple"])
+        self.assertNotIn("synthetic-test", str(group))
+        self.assertNotIn("super-secret-token", str(group))
+        self.assertNotIn("uploader", str(group))
+
+    def test_source_group_only_requires_index_urls_and_preserves_legacy_authorization(self) -> None:
+        self._auth_admin()
+        urls = ["https://pypi.org/simple/", "https://download.pytorch.org/whl/cu126"]
+        result = self.client.post(f"{BASE}/groups", {
+            "group_id": "simple-index-group", "name": "CUDA 12.6", "index_urls": urls,
+        }, format="json")
+        self.assertEqual(result.status_code, 200, result.json())
+        group = SourceGroup.objects.get(group_id="simple-index-group")
+        self.assertEqual(group.index_hosts, [])
+        self.assertEqual(group.file_hosts, [])
+        self.assertCountEqual(group.mirrors.values_list("index_url", flat=True), urls)
+        # Existing extra authorizations and mirror credentials are not overwritten by ordinary updates.
+        group.index_hosts = ["https://legacy-index.example"]
+        group.file_hosts = ["https://legacy-files.example"]
+        group.save()
+        old = group.mirrors.get(index_url=urls[0])
+        old.encrypted_credentials = "opaque-test-credentials"
+        old.has_credentials = True
+        old.save()
+        new_urls = [urls[1], "https://public.example/simple"]
+        result = self.client.put(f"{BASE}/groups/simple-index-group", {
+            "expected_revision": group.policy_revision, "name": "Training CUDA 12.6", "index_urls": new_urls,
+        }, format="json")
+        self.assertEqual(result.status_code, 200, result.json())
+        group.refresh_from_db()
+        old.refresh_from_db()
+        self.assertFalse(old.enabled)
+        self.assertEqual(old.encrypted_credentials, "opaque-test-credentials")
+        self.assertTrue(old.has_credentials)
+        self.assertEqual(group.index_hosts, ["https://legacy-index.example"])
+        self.assertEqual(group.file_hosts, ["https://legacy-files.example"])
+        self.assertCountEqual(group.mirrors.filter(enabled=True).values_list("index_url", flat=True), new_urls)
+        self._auth_viewer()
+        summary = next(g for g in self.client.get(f"{BASE}/groups").json()["data"] if g["group_id"] == group.group_id)
+        self.assertCountEqual(summary["mirror_urls"], new_urls)
+        self.assertNotIn("opaque-test-credentials", str(summary))
+
+    def test_new_index_url_rejects_non_https_credentials_and_query(self) -> None:
+        self._auth_admin()
+        for invalid in ["http://pypi.org/simple", "https://u:p@pypi.org/simple", "https://pypi.org/simple?token=secret", "https://pypi.org:bad/simple"]:
+            result = self.client.post(f"{BASE}/groups", {
+                "group_id": "invalid-index-group", "name": "invalid", "index_urls": [invalid],
+            }, format="json")
+            self.assertEqual(result.status_code, 400, result.json())
+            self.assertFalse(SourceGroup.objects.filter(group_id="invalid-index-group").exists())
 
     def test_unknown_fields_rejected(self) -> None:
         """未知字段拒绝（默认收紧）。"""
@@ -303,7 +356,14 @@ class PackageProxyAPITests(BaseTestCase):
         resp = self.client.post(f"{BASE}/preheats/{job_id}", {"action": "cancel"}, format="json")
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.json()["data"]["accepted"])
-        PreheatJob.objects.filter(pk=job_id).update(status="cancelled")
+        self.assertEqual(resp.json()["data"]["status"], "cancelled")
+        detail_response = self.client.get(f"{BASE}/preheats/{job_id}")
+        self.assertIn("no-store", detail_response["Cache-Control"])
+        self.assertIn("no-store", self.client.get(f"{BASE}/preheats")["Cache-Control"])
+        row = detail_response.json()["data"]
+        self.assertEqual(row["requirements"], [{"name": "requests", "version": "==2.31.0", "direct": False}])
+        self.assertFalse(row["can_cancel"])
+        self.assertIsNotNone(row["finished_at"])
 
         # 终态拒绝重试
         resp = self.client.post(f"{BASE}/preheats/{job_id}", {"action": "retry"}, format="json")

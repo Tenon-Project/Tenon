@@ -4,6 +4,7 @@ import hashlib
 import io
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from urllib.parse import urljoin, urlsplit
 
@@ -17,13 +18,17 @@ from redis.exceptions import RedisError
 from urllib3.exceptions import HTTPError
 
 from src.apps.package_proxy.models import Artifact, CachePolicy, DownloadAttempt
+from src.apps.core.validation.network_rules import SSRFBlockedError
 from src.util.logger import Log
 from src.util.redis_client import get_redis_client
 from src.util.s3Utils import get_s3_bucket, get_s3_client
-from . import catalog, health, maintenance, upstream
+from . import catalog, health, maintenance, outbound, upstream
+from .transfer_progress import TransferProgress
 
 MAX_BYTES = 8 * 1024**3
 PART_SIZE = 8 * 1024 * 1024
+RANGE_WORKERS = 4
+RANGE_MIN_BYTES = 32 * 1024 * 1024
 READ_WINDOW = timedelta(minutes=15)
 STORAGE_ERRORS = (MinioException, HTTPError, OSError)
 
@@ -54,9 +59,9 @@ def _reserve(attempt, total):
             raise catalog.CatalogError("下载已被接管")
 
 
-def _chunks(artifact, *, cancelled=None):
+def _chunks(artifact, *, cancelled=None, progress=None, reserve=None):
     if artifact.group.allowed_origins.filter(url=artifact.source_url).exists():
-        yield from _read_file(artifact, cancelled=cancelled)
+        yield from _read_file(artifact, cancelled=cancelled, progress=progress)
         return
     candidates = health.ranked_mirrors(artifact.group)
     if artifact.source_mirror_id is None:
@@ -64,7 +69,7 @@ def _chunks(artifact, *, cancelled=None):
         if len(matches) == 1:
             artifact.source_mirror = matches[0]
         elif not matches and not candidates:
-            yield from _read_file(artifact, cancelled=cancelled)
+            yield from _read_file(artifact, cancelled=cancelled, progress=progress)
             return
     failure = upstream.UpstreamError("无可用的同组文件来源")
     sent = False
@@ -82,16 +87,22 @@ def _chunks(artifact, *, cancelled=None):
                     continue
                 artifact.source_url = entry.url
             artifact.source_mirror = mirror
-            response = _read_file(artifact, cancelled=cancelled)
-            total = next(response)
-            first = next(response, None)
-            if not first:
-                raise upstream.UpstreamError("安装包内容为空")
-            sent = True
-            yield total
-            yield first
-            for block in response:
-                yield block
+            if progress:
+                progress.reset()
+            response = _read_file(artifact, cancelled=cancelled, progress=progress)
+            try:
+                total = next(response)
+                if reserve:
+                    reserve(total)
+                first = next(response, None)
+                if not first:
+                    raise upstream.UpstreamError("安装包内容为空")
+                sent = True
+                yield total
+                yield first
+                yield from response
+            finally:
+                response.close()
             return
         except (httpx.HTTPError, upstream.UpstreamError, upstream.SimpleIndexError) as exc:
             failure = exc
@@ -103,7 +114,76 @@ def _chunks(artifact, *, cancelled=None):
     raise failure
 
 
-def _read_file(artifact, *, cancelled=None):
+class RangeUnavailable(upstream.UpstreamError):
+    """The server did not honor one exact byte range."""
+
+
+def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *, progress=None):
+    headers = {"Accept-Encoding": "identity", "Range": f"bytes={start}-{end}"}
+    if etag:
+        headers["If-Range"] = etag
+    expected = end - start + 1
+    if stopped() or time.monotonic() >= deadline:
+        raise catalog.CatalogError("下载取消或超时")
+    # Every connection remains pinned to the same validated final URL/IP.
+    with outbound.client_for(target, timeout=httpx.Timeout(15, connect=10),
+                             headers=headers) as client, client.stream(
+                                 "GET", url, auth=auth, follow_redirects=False,
+                             ) as response:
+        if (response.status_code != 206 or
+                response.headers.get("content-range") != f"bytes {start}-{end}/{total}" or
+                response.headers.get("content-encoding", "identity").lower() != "identity" or
+                (etag and response.headers.get("etag") != etag)):
+            raise RangeUnavailable("上游未提供一致的文件分片")
+        length = response.headers.get("content-length")
+        if length is not None and length != str(expected):
+            raise RangeUnavailable("上游分片长度不一致")
+        buf = bytearray()
+        for data in response.iter_raw():
+            if stopped() or time.monotonic() >= deadline:
+                raise catalog.CatalogError("下载取消或超时")
+            if len(buf) + len(data) > expected:
+                raise RangeUnavailable("上游分片超过预期长度")
+            buf.extend(data)
+            if progress:
+                progress.add(len(data))
+        if len(buf) != expected:
+            raise RangeUnavailable("上游分片长度不一致")
+        return bytes(buf)
+
+
+def _range_chunks(target, url, auth, total, etag, deadline, *, cancelled=None, progress=None):
+    """Fetch at most RANGE_WORKERS parts ahead; release in file offset order."""
+    abort = threading.Event()
+
+    def stopped():
+        return abort.is_set() or bool(cancelled and cancelled())
+
+    def part(number):
+        start = number * PART_SIZE
+        return _range_part(target, url, auth, total, start,
+                           min(total, start + PART_SIZE) - 1, etag, deadline,
+                           stopped, progress=progress)
+
+    count = (total + PART_SIZE - 1) // PART_SIZE
+    with ThreadPoolExecutor(max_workers=RANGE_WORKERS, thread_name_prefix="pip-range") as executor:
+        inflight = {number: executor.submit(part, number)
+                    for number in range(min(RANGE_WORKERS, count))}
+        try:
+            for number in range(count):
+                if stopped():
+                    raise catalog.CatalogError("下载已取消")
+                yield inflight.pop(number).result()
+                next_number = number + RANGE_WORKERS
+                if next_number < count:
+                    inflight[next_number] = executor.submit(part, next_number)
+        finally:
+            abort.set()
+            for future in inflight.values():
+                future.cancel()
+
+
+def _read_file(artifact, *, cancelled=None, progress=None):
     hosts = upstream._host_set(artifact.group.index_hosts) | upstream._host_set(artifact.group.file_hosts)
     url = artifact.source_url
     origin = artifact.group.allowed_origins.filter(url=url).first()
@@ -114,16 +194,26 @@ def _read_file(artifact, *, cancelled=None):
         if not origin.enabled or (origin.sha256 and artifact.sha256 != origin.sha256):
             raise upstream.UpstreamError("文件授权已失效")
         hosts = upstream._host_set([origin.url])
-    with httpx.Client(timeout=httpx.Timeout(15, connect=10), headers={"Accept-Encoding": "identity"}) as client:
-        for _ in range(4):
+    try:
+        mirror_origin = outbound.origin(mirror.index_url) if mirror else None
+        private_origins = ((outbound.origin(origin.url),) if origin else
+                           (mirror_origin,) if mirror_origin else ())
+        for _ in range(upstream.MAX_REDIRECTS + 1):
             if urlsplit(url).scheme != urlsplit(artifact.source_url).scheme:
                 raise upstream.UpstreamError("禁止文件下载协议变更")
-            upstream._assert_host_allowed(url, hosts, kind="文件")
+            # Direct legacy URLs keep their explicit authorization; a file
+            # discovered by a registered mirror may follow public CDN URLs.
+            if origin or not mirror:
+                upstream._assert_host_allowed(url, hosts, kind="文件")
+            target = outbound.resolve_target(url, private_origins=private_origins)
             auth = None
-            if not origin and mirror and mirror.has_credentials and urlsplit(url)[:2] == urlsplit(mirror.index_url)[:2]:
+            if not origin and mirror and mirror.has_credentials and outbound.origin(url) == mirror_origin:
                 from ..utils.crypto import decrypt_mirror_credentials
                 auth = decrypt_mirror_credentials(mirror.encrypted_credentials)
-            with client.stream("GET", url, auth=auth) as response:
+            with outbound.client_for(target, timeout=httpx.Timeout(15, connect=10),
+                                     headers={"Accept-Encoding": "identity"}) as client, client.stream(
+                                         "GET", url, auth=auth, follow_redirects=False,
+                                     ) as response:
                 if response.is_redirect:
                     if origin:
                         hosts = upstream._host_set(origin.allowed_redirect_hosts)
@@ -141,12 +231,48 @@ def _read_file(artifact, *, cancelled=None):
                 yield total
                 buf = bytearray()
                 deadline = time.monotonic() + 3600
+                # A complete registered digest is required even when the
+                # server advertises a strong ETag. Never combine mirrors.
+                digest = artifact.sha256 or ""
+                etag = response.headers.get("etag", "")
+                etag = etag if etag.startswith('"') and etag.endswith('"') else None
+                trusted_digest = (origin.sha256 == digest if origin else mirror is not None)
+                if (artifact.kind == Artifact.KIND_WHEEL and trusted_digest and len(digest) == 64 and
+                        RANGE_MIN_BYTES <= total <= MAX_BYTES and
+                        response.headers.get("content-encoding", "identity").lower() == "identity"):
+                    try:
+                        _range_part(target, url, auth, total, 0, 0, etag, deadline,
+                                    lambda: bool(cancelled and cancelled()))
+                    except (RangeUnavailable, httpx.HTTPError):
+                        # The original full response is still open. A failed
+                        # capability probe has not released any file bytes.
+                        pass
+                    else:
+                        ranged = _range_chunks(target, url, auth, total, etag, deadline,
+                                               cancelled=cancelled, progress=progress)
+                        try:
+                            try:
+                                first = next(ranged)
+                            except (RangeUnavailable, httpx.HTTPError):
+                                # Some origins accept tiny probes but reject
+                                # full ranges. No part has been published yet.
+                                if progress:
+                                    progress.reset()
+                            else:
+                                response.close()
+                                yield first
+                                yield from ranged
+                                return
+                        finally:
+                            ranged.close()
                 check = 0
                 for data in response.iter_raw():
                     now = time.monotonic()
                     if now > deadline or (now >= check and cancelled and cancelled()):
                         raise catalog.CatalogError("下载取消或超时")
                     check = now + 1 if now >= check else check
+                    if progress:
+                        progress.add(len(data))
                     view = memoryview(data)
                     while view:
                         take = min(PART_SIZE - len(buf), len(view))
@@ -158,6 +284,8 @@ def _read_file(artifact, *, cancelled=None):
                 if buf:
                     yield bytes(buf)
                 return
+    except SSRFBlockedError as exc:
+        raise upstream.UpstreamError("上游文件网络地址不安全") from exc
     raise upstream.UpstreamError("安装包重定向次数超限")
 
 
@@ -207,15 +335,25 @@ def _transfer(claim, *, cancelled=None):
     size = 0
     started = time.monotonic()
     deadline = started + 3600
+    progress = TransferProgress(attempt)
+    chunks = None
+    reserved_total = None
+
+    def reserve(total):
+        nonlocal reserved_total
+        if not 0 <= total <= MAX_BYTES:
+            raise catalog.CatalogError("文件超过 8 GiB 上限")
+        if reserved_total != total:
+            maintenance.ensure_capacity_for(total)
+            _reserve(attempt, total)
+            reserved_total = total
+
     try:
         CachePolicy.load()
         client, bucket = get_s3_client(), get_s3_bucket()
-        chunks = _chunks(artifact, cancelled=cancelled)
+        chunks = _chunks(artifact, cancelled=cancelled, progress=progress, reserve=reserve)
         total = next(chunks)
-        if not 0 <= total <= MAX_BYTES:
-            raise catalog.CatalogError("文件超过 8 GiB 上限")
-        maintenance.ensure_capacity_for(total)
-        _reserve(attempt, total)
+        reserve(total)
         for number, data in enumerate(chunks):
             if cancelled and cancelled():
                 raise catalog.CatalogError("预热已取消")
@@ -266,6 +404,9 @@ def _transfer(claim, *, cancelled=None):
         catalog.fail_attempt(artifact, generation=claim.generation, reason=reason)
         raise
     finally:
+        if chunks is not None:
+            chunks.close()
+        progress.finish()
         notify(attempt)
 
 

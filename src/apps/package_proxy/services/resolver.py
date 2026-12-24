@@ -14,14 +14,17 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from src.apps.package_proxy.models import PreheatJob, SourceGroup
 from src.apps.package_proxy.services.health import select_mirror
-from src.apps.package_proxy.services.preheats import PreheatError
+from src.apps.package_proxy.services.preheats import PreheatError, attempt_active, update_progress
 from src.apps.package_proxy.services.requirements import (
     ParsedRequirements,
     parse_requirements_text,
@@ -116,10 +119,12 @@ def resolve_target_files(
     except ValueError as exc:
         raise PreheatError("目标平台配置不受支持，无法预热", str(exc)) from exc
 
+    update_progress(job, stage="resolver", group=group.name)
     mirror = select_mirror(group)
     if mirror is None:
         raise PreheatError("源组内无可用镜像（健康结论全降级或冷却中）")
 
+    update_progress(job, stage="resolver", source=mirror.index_url, group=group.name)
     direct = [item for item in parsed.requirements if item.direct_url]
     overrides = _target_marker_overrides(platform, architecture, python_version)
 
@@ -161,10 +166,7 @@ def resolve_target_files(
             req_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             cmd[cmd.index("--index-url") + 1] = index
             cmd.extend(["--timeout", "3600", "--retries", "0"])
-            completed = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=DOWNLOAD_TIMEOUT_SECONDS, check=False,
-                env=build_pip_environment(index_url=index, home_dir=tmp),
-            )
+            completed = run_owned_pip(job, cmd, env=build_pip_environment(index_url=index, home_dir=tmp))
     except subprocess.TimeoutExpired as exc:
         _cleanup_work_dir(work_dir)
         raise PreheatError(f"pip 解析超时（{DOWNLOAD_TIMEOUT_SECONDS}s）") from exc
@@ -173,31 +175,31 @@ def resolve_target_files(
         raise
     if completed.returncode != 0:
         _cleanup_work_dir(work_dir)
+        from .preheat_diagnostics import resolver_diagnostic
+        update_progress(job, stage="resolver", group=group.name)
         raise PreheatError(
             "pip 解析失败（不完整环境不得标记离线可用）",
             (completed.stderr or completed.stdout)[-300:],
+            diagnostic=resolver_diagnostic((completed.stdout or "")[-16000:] + "\n" + (completed.stderr or "")[-16000:], completed.returncode),
         )
 
     warnings: list[str] = []
     files: list[ResolvedFile] = []
-    for path in sorted(Path(tmp).iterdir()):
-        if path.is_file() and path.name != req_path.name:
-            filename = path.name
-            canonical = _canonical_from_filename(filename)
-            sha256, size_bytes = _digest_file(path)
-            files.append(
-                ResolvedFile(
-                    canonical_name=canonical,
-                    filename=filename,
-                    index_url=mirror.index_url,
-                    local_path=str(path),
-                    sha256=sha256,
-                    size_bytes=size_bytes,
-                )
-            )
-    if not files:
+    try:
+        for path in sorted(Path(tmp).iterdir()):
+            if path.is_file() and path.name != req_path.name:
+                filename = path.name
+                canonical = _canonical_from_filename(filename)
+                update_progress(job, stage="verify_file", package=canonical, filename=filename,
+                                source=mirror.index_url, group=group.name)
+                sha256, size_bytes = _digest_file(path, cancelled=lambda: not attempt_active(job))
+                files.append(ResolvedFile(canonical_name=canonical, filename=filename,
+                    index_url=mirror.index_url, local_path=str(path), sha256=sha256, size_bytes=size_bytes))
+        if not files:
+            raise PreheatError("pip 解析未产出任何文件")
+    except Exception:
         _cleanup_work_dir(work_dir)
-        raise PreheatError("pip 解析未产出任何文件")
+        raise
     return ResolveOutcome(
         files=tuple(files),
         selected_mirror_url=mirror.index_url,
@@ -206,12 +208,57 @@ def resolve_target_files(
     )
 
 
-def _digest_file(path: Path) -> tuple[str, int]:
+def run_owned_pip(job: PreheatJob, cmd: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """运行本任务独立的 pip 子进程；取消时仅终止该进程组。"""
+    deadline = time.monotonic() + DOWNLOAD_TIMEOUT_SECONDS
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env=env, start_new_session=(os.name == "posix"))
+    try:
+        while True:
+            if not attempt_active(job):
+                raise PreheatError("预热已取消")
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(cmd, DOWNLOAD_TIMEOUT_SECONDS)
+            try:
+                stdout, stderr = proc.communicate(timeout=0.5)
+                return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if proc.poll() is None:
+            # 子进程使用独立 session，不触及共享下载 Worker。
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                proc.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
+
+
+def _digest_file(path: Path, *, cancelled=None) -> tuple[str, int]:
     """流式计算文件 SHA-256 与字节数（大文件不整载内存）。"""
     digest = hashlib.sha256()
     size = 0
+    check = 0.0
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            now = time.monotonic()
+            if now >= check and cancelled is not None:
+                if cancelled():
+                    raise PreheatError("预热已取消")
+                check = now + 0.5
             digest.update(chunk)
             size += len(chunk)
     return digest.hexdigest(), size
@@ -255,7 +302,7 @@ def _patched_environment(original):
         values = original()
         values.update(overrides)
         return values
-    return _patched_environment
+    return environment
 
 
 for module_name in ("pip._vendor.packaging.markers", "packaging.markers"):

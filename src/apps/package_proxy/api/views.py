@@ -10,8 +10,10 @@ locks 支持幂等加解锁；cleanup 幂等。凭证只可替换不回显；跨
 
 from __future__ import annotations
 
-from django.db import IntegrityError
-from django.db.models import Count
+from urllib.parse import urlsplit, urlunsplit
+
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Prefetch
 from django.utils import timezone
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -32,6 +34,7 @@ from src.apps.package_proxy.services import locks as locks_svc
 from src.apps.package_proxy.services import maintenance, policy as policy_svc, preheats
 from src.apps.package_proxy.services.locks import LockError
 from src.apps.package_proxy.services.preheats import PreheatError
+from src.apps.package_proxy.services.preheat_presentation import job_summary, requester_names, summary_query
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.logger import Log
 from src.util.response_serializers import api_success
@@ -82,13 +85,40 @@ def _handle_view_errors(func):
     return wrapper
 
 
+def _mirror_display_url(value: str) -> str:
+    """Display the configured mirror without URL credentials or query parameters."""
+    parts = urlsplit(value)
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+def _sync_group_indexes(group: SourceGroup, urls: tuple[str, ...]) -> None:
+    """Update configured mirrors without destroying credentials or previous artifact references."""
+    existing = list(group.mirrors.select_for_update())
+    retained = set()
+    for url in urls:
+        matches = [mirror for mirror in existing if _mirror_display_url(mirror.index_url) == url]
+        if len(matches) > 1:
+            raise _HandledValidationError("已存在多个同地址镜像，请在镜像详情中处理")
+        if matches:
+            mirror = matches[0]
+            if not mirror.enabled:
+                mirror.enabled = True
+                mirror.save(update_fields=["enabled"])
+        else:
+            mirror = Mirror.objects.create(group=group, index_url=url)
+        retained.add(mirror.pk)
+    group.mirrors.filter(enabled=True).exclude(pk__in=retained).update(enabled=False)
+
+
 class GroupsView(APIView):
     """源组列表与创建。"""
 
     @api_permission(PERM_READ)
     def get(self, request: Request) -> Response:
-        """列出源组（镜像只回显 has_credentials）。"""
-        groups = SourceGroup.objects.annotate(mirror_count=Count("mirrors")).order_by("group_id")
+        """列出源组和不含凭证的镜像地址。"""
+        groups = SourceGroup.objects.annotate(mirror_count=Count("mirrors")).prefetch_related(
+            Prefetch("mirrors", queryset=Mirror.objects.only("group_id", "index_url", "enabled").order_by("index_url")),
+        ).order_by("group_id")
         enabled_filter = request.query_params.get("enabled")
         if enabled_filter is not None:
             groups = groups.filter(enabled=enabled_filter.lower() == "true")
@@ -101,6 +131,7 @@ class GroupsView(APIView):
                 "is_default": g.is_default,
                 "policy_revision": g.policy_revision,
                 "mirror_count": g.mirror_count,
+                "mirror_urls": [_mirror_display_url(m.index_url) for m in g.mirrors.all() if m.enabled],
                 "index_hosts": g.index_hosts,
                 "file_hosts": g.file_hosts,
             }
@@ -114,15 +145,18 @@ class GroupsView(APIView):
         """创建源组。"""
         payload = _validated(ser.parse_group_input, _body(request))
         try:
-            group = SourceGroup.objects.create(
-                group_id=payload["group_id"],
-                name=payload["name"],
-                description=payload.get("description", ""),
-                index_hosts=list(payload.get("index_hosts", ())),
-                file_hosts=list(payload.get("file_hosts", ())),
-                enabled=payload.get("enabled", True),
-                is_default=payload.get("is_default", False),
-            )
+            with transaction.atomic():
+                group = SourceGroup.objects.create(
+                    group_id=payload["group_id"],
+                    name=payload["name"],
+                    description=payload.get("description", ""),
+                    index_hosts=list(payload.get("index_hosts", ())),
+                    file_hosts=list(payload.get("file_hosts", ())),
+                    enabled=payload.get("enabled", True),
+                    is_default=payload.get("is_default", False),
+                )
+                if "index_urls" in payload:
+                    _sync_group_indexes(group, payload["index_urls"])
         except IntegrityError as exc:
             return _conflict("源组已存在或默认组冲突", payload["group_id"], exc)
         _audit("package_proxy.group.create", actor=_actor(request), target=group.group_id)
@@ -187,16 +221,19 @@ class GroupDetailView(APIView):
             fields["enabled"] = payload["enabled"]
         if "is_default" in payload:
             fields["is_default"] = payload["is_default"]
-        if fields:
+        if fields or "index_urls" in payload:
             fields["policy_revision"] = group.policy_revision + 1
             try:
-                updated = SourceGroup.objects.filter(
-                    pk=group.pk, policy_revision=group.policy_revision
-                ).update(**fields)
+                with transaction.atomic():
+                    updated = SourceGroup.objects.filter(
+                        pk=group.pk, policy_revision=group.policy_revision
+                    ).update(**fields)
+                    if not updated:
+                        return _conflict("配置版本冲突，请刷新后重试", group_id, None)
+                    if "index_urls" in payload:
+                        _sync_group_indexes(group, payload["index_urls"])
             except IntegrityError as exc:
                 return _conflict("默认源组冲突", group_id, exc)
-            if not updated:
-                return _conflict("配置版本冲突，请刷新后重试", group_id, None)
         _audit("package_proxy.group.update", actor=_actor(request), target=group_id)
         group.refresh_from_db()
         return api_success(data={"group_id": group.group_id, "policy_revision": group.policy_revision})
@@ -454,24 +491,16 @@ class PreheatsView(APIView):
     @api_permission(PERM_READ)
     def get(self, request: Request) -> Response:
         """列出预热任务（按状态过滤；只显示有权任务的全局管理员视图）。"""
-        jobs = PreheatJob.objects.order_by("-created_at", "-pk")
+        jobs = summary_query().order_by("-created_at", "-pk")
         status_filter = request.query_params.get("status")
         if status_filter:
             jobs = jobs.filter(status=status_filter)
-        rows = [
-            {
-                "job_id": str(j.id),
-                "status": j.status,
-                "requested_by": j.requested_by,
-                "plugin_id": j.plugin_id,
-                "project_id": j.project_id,
-                "attempt_count": j.attempt_count,
-                "created_at": j.created_at.isoformat(),
-                "finished_at": j.finished_at.isoformat() if j.finished_at else None,
-            }
-            for j in _page(jobs, request)
-        ]
-        return api_success(data=rows)
+        page = list(_page(jobs, request))
+        names = requester_names(page)
+        rows = [job_summary(j, requester_name=names.get(j.requested_by, "")) for j in page]
+        response = api_success(data=rows)
+        response["Cache-Control"] = "no-store, private"
+        return response
 
 
 class PreheatDetailView(APIView):
@@ -480,26 +509,12 @@ class PreheatDetailView(APIView):
     @api_permission(PERM_READ)
     def get(self, request: Request, job_id: str) -> Response:
         """任务详情（逐条目进度）。"""
-        job = PreheatJob.objects.filter(pk=job_id).first()
+        job = summary_query().filter(pk=job_id).first()
         if job is None:
             return _not_found()
-        items = [
-            {
-                "canonical_name": i.canonical_name,
-                "filename": i.filename,
-                "result": i.result,
-                "failure_reason": i.failure_reason,
-            }
-            for i in job.items.all()
-        ]
-        return api_success(data={
-            "job_id": str(job.id),
-            "status": job.status,
-            "requested_by": job.requested_by,
-            "attempt_count": job.attempt_count,
-            "items": items,
-            "failure_reason": job.failure_reason,
-        })
+        response = api_success(data=job_summary(job, detail=True, requester_name=requester_names([job]).get(job.requested_by, "")))
+        response["Cache-Control"] = "no-store, private"
+        return response
 
     @api_permission(PERM_PREHEAT)
     @_handle_view_errors
@@ -517,7 +532,8 @@ class PreheatDetailView(APIView):
         if action == "cancel":
             accepted = preheats.request_cancel(job)
             _audit("package_proxy.preheat.cancel", actor=_actor(request), target=str(job.id))
-            return api_success(data={"accepted": accepted})
+            job.refresh_from_db(fields=["status"])
+            return api_success(data={"accepted": accepted, "status": job.status})
         if action == "retry":
             retried = preheats.retry_job(job)
             _audit("package_proxy.preheat.retry", actor=_actor(request), target=str(job.id))

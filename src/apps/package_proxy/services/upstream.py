@@ -1,20 +1,17 @@
-"""受控上游客户端：只访问已登记镜像地址的 Simple API 请求层（T05）。
-
-安全边界：只处理 Mirror/SourceGroup 登记的受信地址；每次跳转校验
-目标仍在源组 index_hosts 白名单内；限制超时、响应大小与重定向次数；
-限流遵循 Retry-After；TLS 校验不可关闭。单包 404 只代表缺包，
-不判整个源失效（健康归 ``health`` 模块管）。
-"""
+"""Fetch a registered Simple index and discover its package URLs safely."""
 
 from __future__ import annotations
 
 import dataclasses
 import time
+from contextlib import nullcontext
 from urllib.parse import urlsplit, urljoin
 
 import httpx
 
+from src.apps.core.validation.network_rules import SSRFBlockedError
 from src.apps.package_proxy.models import Mirror
+from src.apps.package_proxy.services import outbound
 from src.apps.package_proxy.services.simple_index import (
     IndexFileEntry,
     ParsedProjectPage,
@@ -23,6 +20,7 @@ from src.apps.package_proxy.services.simple_index import (
 )
 
 MAX_REDIRECTS = 3
+MAX_FILE_ORIGINS = 64
 MAX_INDEX_BODY_BYTES = 8 * 1024 * 1024
 """项目页响应体上限（Simple 页面远小于此；防异常页撑爆内存）。"""
 
@@ -71,7 +69,7 @@ def fetch_project_page(
     """从镜像拉取并解析指定项目的 Simple 项目页。
 
     Args:
-        mirror: 已登记镜像（所属源组提供 host 白名单）。
+        mirror: 已登记镜像。
         canonical_name: PEP 503 规范包名。
         client: 可注入的 httpx 客户端（测试可控）；None 时自建。
 
@@ -83,34 +81,27 @@ def fetch_project_page(
         UpstreamError: 网络/TLS/重定向越权/响应超限/限流。
         SimpleIndexError: 响应体不是合法项目页（登录页/错误页/版本不兼容）。
     """
-    allowed_hosts = _host_set(mirror.group.index_hosts) | _host_set(mirror.group.file_hosts)
-    index_hosts = _host_set(mirror.group.index_hosts)
     url = _join_simple_url(mirror.index_url, canonical_name)
-
-    owned_client = client is None
-    if owned_client:
-        client = httpx.Client(
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            follow_redirects=False,
-            # max_redirects 由手动跳转校验控制（见下）
-            verify=True,
-        )
-
     try:
+        mirror_origin = outbound.origin(mirror.index_url)
         current_url = url
         for hop in range(MAX_REDIRECTS + 1):
-            _assert_host_allowed(current_url, index_hosts, kind="索引")
+            target = outbound.resolve_target(current_url, private_origins=(mirror_origin,))
             started = time.monotonic()
             kwargs = {}
-            if mirror.has_credentials and urlsplit(current_url)[:2] == urlsplit(mirror.index_url)[:2]:
+            if mirror.has_credentials and outbound.origin(current_url) == mirror_origin:
                 from ..utils.crypto import decrypt_mirror_credentials
                 kwargs["auth"] = decrypt_mirror_credentials(mirror.encrypted_credentials)
-            with client.stream("GET", current_url, **kwargs) as response:
-                body = bytearray()
-                for block in response.iter_bytes(chunk_size=65536):
-                    if len(body) + len(block) > MAX_INDEX_BODY_BYTES:
-                        raise UpstreamError("项目页响应超过大小上限")
-                    body.extend(block)
+            with (nullcontext(client) if client is not None else outbound.client_for(
+                target, timeout=REQUEST_TIMEOUT_SECONDS,
+            )) as connection:
+                with connection.stream("GET", current_url, follow_redirects=False, **kwargs) as response:
+                    body = bytearray()
+                    if response.status_code not in (301, 302, 303, 307, 308):
+                        for block in response.iter_bytes(chunk_size=65536):
+                            if len(body) + len(block) > MAX_INDEX_BODY_BYTES:
+                                raise UpstreamError("项目页响应超过大小上限")
+                            body.extend(block)
             if response.status_code in (301, 302, 303, 307, 308):
                 if hop == MAX_REDIRECTS or not response.headers.get("location"):
                     raise UpstreamError("镜像重定向无效")
@@ -131,8 +122,7 @@ def fetch_project_page(
                 content_type=response.headers.get("Content-Type", ""),
                 final_url=str(response.url),
             )
-            # 文件 URL 域校验：候选文件不得指向白名单外 host
-            _assert_entries_host_allowed(page, allowed_hosts)
+            page = _safe_file_entries(page, mirror_origin)
             return FetchResult(
                 page=page,
                 elapsed_seconds=elapsed,
@@ -141,9 +131,8 @@ def fetch_project_page(
             )
     except httpx.HTTPError as exc:
         raise UpstreamError(f"上游网络失败: {type(exc).__name__}") from exc
-    finally:
-        if owned_client:
-            client.close()
+    except SSRFBlockedError as exc:
+        raise UpstreamError("上游网络地址不安全") from exc
 
 
 def _join_simple_url(index_url: str, canonical_name: str) -> str:
@@ -171,12 +160,29 @@ def _assert_host_allowed(url: str, hosts: set[str], *, kind: str) -> None:
         raise UpstreamError(f"{kind}请求跳转到未授权 host")
 
 
-def _assert_entries_host_allowed(page: ParsedProjectPage, hosts: set[str]) -> None:
-    """候选文件 URL 的 host 必须在源组白名单内。"""
+def _safe_file_entries(page: ParsedProjectPage, mirror_origin: tuple[str, str, int]) -> ParsedProjectPage:
+    """Publish only safe HTTPS entries returned by the actual index."""
+    checked = {}
+    safe = []
     for entry in page.files:
-        netloc = urlsplit(entry.url).netloc.lower()
-        if netloc and netloc not in hosts:
-            raise UpstreamError(f"候选文件指向未授权 host: {entry.filename}")
+        try:
+            candidate = outbound.origin(entry.url)
+            if candidate not in checked:
+                if len(checked) >= MAX_FILE_ORIGINS:
+                    raise UpstreamError("索引返回的下载地址过多")
+                try:
+                    outbound.resolve_target(entry.url, private_origins=(mirror_origin,))
+                except SSRFBlockedError:
+                    checked[candidate] = False
+                else:
+                    checked[candidate] = True
+            if checked[candidate]:
+                safe.append(entry)
+        except SSRFBlockedError:
+            continue
+    if page.files and not safe:
+        raise UpstreamError("索引没有安全的包下载地址")
+    return dataclasses.replace(page, files=tuple(safe))
 
 
 def _retry_after_seconds(value: str | None) -> float | None:

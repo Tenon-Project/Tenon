@@ -24,7 +24,7 @@ from src.apps.package_proxy.services.resolver import (
 )
 
 
-def run_preheat_job(job_id: str) -> str:
+def run_preheat_job(job_id: str, *, expected_attempt: int | None = None) -> str:
     """Worker 端预热任务主入口（幂等：状态机决定可推进性）。
 
     Args:
@@ -38,30 +38,22 @@ def run_preheat_job(job_id: str) -> str:
         return "missing"
 
     # 阶段推进：queued → resolving（终态/取消请求直接退出）
-    if preheats.begin_attempt(job, stage=PreheatJob.STATUS_RESOLVING) is None:
-        job.refresh_from_db()
-        if job.status == PreheatJob.STATUS_CANCEL_REQUESTED:
-            preheats.confirm_cancelled(job)
-            return PreheatJob.STATUS_CANCELLED
-        return job.status
+    if preheats.begin_attempt(job, stage=PreheatJob.STATUS_RESOLVING, expected_attempt=expected_attempt) is None:
+        # 重复投递不具备当前 worker 所有权，不能抢先确认正在取消的执行。
+        return PreheatJob.objects.get(pk=job.pk).status
 
     outcome = None
     try:
+        preheats.update_progress(job, stage="resolve_requirements")
         parsed, group = resolve_job_requirements(job)
         outcome: ResolveOutcome = resolve_target_files(job, parsed, group)
         return _run_download_phase(job, group, outcome)
     except Exception as exc:
-        if _cancel_observed(job):
-            preheats.confirm_cancelled(job)
-            return PreheatJob.STATUS_CANCELLED
-        from django.utils import timezone
-        PreheatJob.objects.filter(pk=job.pk, status__in=("resolving", "downloading")).update(
-            status=PreheatJob.STATUS_FAILED, failure_reason=exc.reason if isinstance(exc, PreheatError) else type(exc).__name__,
-            finished_at=timezone.now(),
-        )
-        if not isinstance(exc, PreheatError):
+        result = preheats.fail_job(job, exc.reason if isinstance(exc, PreheatError) else type(exc).__name__,
+                                  diagnostic=exc.diagnostic if isinstance(exc, PreheatError) else None)
+        if result == PreheatJob.STATUS_FAILED and not isinstance(exc, PreheatError):
             raise
-        return PreheatJob.STATUS_FAILED
+        return result
     finally:
         _cleanup_outcome_dir(outcome)
 
@@ -77,6 +69,9 @@ def _run_download_phase(
             (resolved.filename, resolved.index_url, resolved.sha256, resolved.size_bytes)
         )
     for canonical_name, entries in by_name.items():
+        if not preheats.attempt_active(job):
+            preheats.confirm_cancelled(job)
+            return PreheatJob.objects.get(pk=job.pk).status
         preheats.materialize_items(
             job,
             canonical_name=canonical_name,
@@ -85,24 +80,17 @@ def _run_download_phase(
         )
 
     # downloading 阶段推进
-    job.refresh_from_db()
-    if preheats.begin_attempt(job, stage=PreheatJob.STATUS_DOWNLOADING) is None:
-        job.refresh_from_db()
-        if job.status == PreheatJob.STATUS_CANCEL_REQUESTED:
-            preheats.confirm_cancelled(job)
-            return PreheatJob.STATUS_CANCELLED
-        return job.status
+    if preheats.begin_attempt(job, stage=PreheatJob.STATUS_DOWNLOADING, expected_attempt=job.attempt_count) is None:
+        preheats.confirm_cancelled(job)
+        return PreheatJob.objects.get(pk=job.pk).status
 
     # 容量预检：按解析产物真实字节数预占（不足先清理，仍不足明确报错）
+    preheats.update_progress(job, stage="capacity_check", group=group.name)
     try:
         missing = set(job.items.exclude(artifact__status=Artifact.STATUS_READY).values_list("filename", flat=True))
         maintenance.ensure_capacity_for(sum(f.size_bytes for f in outcome.files if f.filename in missing))
     except maintenance.CapacityError as exc:
-        job.refresh_from_db()
-        PreheatJob.objects.filter(pk=job.pk).update(
-            status=PreheatJob.STATUS_FAILED, failure_reason=str(exc)[:300],
-        )
-        return PreheatJob.STATUS_FAILED
+        return preheats.fail_job(job, "capacity")
 
     # 落盘文件按文件名索引（发布阶段直接读取，不再回源）
     local_files: dict[str, "Path"] = {
@@ -114,7 +102,9 @@ def _run_download_phase(
     for item in job.items.filter(result=PreheatItem.RESULT_PENDING).select_related("artifact", "artifact__snapshot", "artifact__group"):
         if _cancel_observed(job):
             preheats.confirm_cancelled(job)
-            return PreheatJob.STATUS_CANCELLED
+            return PreheatJob.objects.get(pk=job.pk).status
+        preheats.update_progress(job, stage="publish_file", package=item.canonical_name, filename=item.filename,
+                                 source=item.artifact.source_url if item.artifact else "", group=group.name)
         _publish_one(job, item, local_files)
 
     return preheats.finalize_job(job)
@@ -134,8 +124,7 @@ def _cleanup_outcome_dir(outcome: "ResolveOutcome | None") -> None:
 
 def _cancel_observed(job: PreheatJob) -> bool:
     """检查取消请求（逐文件间隙观测）。"""
-    job.refresh_from_db(fields=["status"])
-    return job.status == PreheatJob.STATUS_CANCEL_REQUESTED
+    return not preheats.attempt_active(job)
 
 
 def _publish_one(job: PreheatJob, item: PreheatItem, local_files: dict) -> None:

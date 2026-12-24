@@ -80,7 +80,7 @@ def parse_group_input(payload: dict, *, partial: bool = False) -> dict:
     """
     reject_unknown(
         payload,
-        {"group_id", "name", "description", "index_hosts", "file_hosts", "enabled", "is_default", "expected_revision"},
+        {"group_id", "name", "description", "index_urls", "index_hosts", "file_hosts", "enabled", "is_default", "expected_revision"},
     )
     result: dict = {}
     if not partial:
@@ -89,8 +89,28 @@ def parse_group_input(payload: dict, *, partial: bool = False) -> dict:
         result["name"] = require_str(payload, "name", max_length=120)
     if "description" in payload:
         result["description"] = optional_str(payload, "description", max_length=1000)
+    if "index_urls" in payload:
+        urls = payload["index_urls"]
+        if not isinstance(urls, list) or len(urls) > 64 or (not partial and not urls):
+            raise ValidationError("index_urls 必须包含 1–64 个 HTTPS 索引地址")
+        validated = []
+        for url in urls:
+            if not isinstance(url, str) or len(url) > 500:
+                raise ValidationError("索引地址格式无效")
+            try:
+                url = validate_https_url(url, key="index_urls")
+                parts = urlsplit(url)
+                if not parts.hostname or parts.port == 0 or parts.username is not None or parts.password is not None:
+                    raise ValidationError("索引地址格式无效")
+            except ValueError as exc:
+                raise ValidationError("索引地址格式无效") from exc
+            if parts.query or parts.fragment:
+                raise ValidationError("索引地址不得包含查询参数或片段")
+            if url not in validated:
+                validated.append(url)
+        result["index_urls"] = tuple(validated)
     for key in ("index_hosts", "file_hosts"):
-        if key in payload or not partial:
+        if key in payload or (not partial and "index_urls" not in payload):
             hosts = payload.get(key)
             if not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
                 raise ValidationError(f"字段 {key} 必须是字符串数组")
