@@ -414,6 +414,15 @@ class ScmGiteaPlugin(PluginService):
                 payload,
                 caller_plugin_id=caller,
             ),
+            "training.credential.git_identity": lambda payload, caller: self.plugin_git_author_identity(
+                payload, caller_plugin_id=caller,
+            ),
+            "training.credential.user_ssh.ensure": lambda payload, caller: self.plugin_user_ssh_key(
+                payload,caller_plugin_id=caller,operation="ensure"),
+            "training.credential.user_ssh.status": lambda payload, caller: self.plugin_user_ssh_key(
+                payload,caller_plugin_id=caller,operation="status"),
+            "training.credential.user_ssh.revoke": lambda payload, caller: self.plugin_user_ssh_key(
+                payload,caller_plugin_id=caller,operation="revoke"),
             "credential.editor_ssh.issue": lambda payload, caller: self.plugin_editor_ssh_issue(payload, caller_plugin_id=caller),
             "credential.editor_ssh.revoke": lambda payload, caller: self.plugin_editor_ssh_revoke(payload, caller_plugin_id=caller),
             "credential.workspace_ssh.issue": lambda payload, caller: self.plugin_workspace_ssh_issue(
@@ -422,6 +431,8 @@ class ScmGiteaPlugin(PluginService):
             "credential.workspace_ssh.revoke": lambda payload, caller: self.plugin_workspace_ssh_revoke(
                 payload, caller_plugin_id=caller,
             ),
+            "training.repository.git_access": lambda payload, caller: self.plugin_training_git_access(
+                payload, caller_plugin_id=caller),
             "repository.workspace_user_access": lambda payload, caller: self.plugin_workspace_user_access(
                 payload, caller_plugin_id=caller,
             ),
@@ -1092,9 +1103,55 @@ class ScmGiteaPlugin(PluginService):
                          f"workspace SSH repository_id={payload['repository_id']} key_id={result['key_id']}")
         return {**result, "ssh_known_hosts": known_hosts}
 
+    def plugin_git_author_identity(self, payload, *, caller_plugin_id):
+        from src.plugin_sdk.runtime import get_actor_user_id
+        from .services.identity import IdentityService
+
+        if caller_plugin_id != "training-core" or type(payload) is not dict or set(payload) != {"actor"}:
+            raise PermissionError("trusted Training Core Git identity request required")
+        actor = payload["actor"]
+        if (type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int
+                or actor["user_id"] <= 0 or get_actor_user_id(default=None) != actor["user_id"]):
+            raise PermissionError("Git author identity actor differs")
+        user_id = actor["user_id"]
+        account = self.host_get_user_account_status(user_id)
+        if not account or account.get("is_active") is not True or account.get("user_id") != user_id:
+            raise PermissionError("Git author identity user is unavailable")
+        return IdentityService(client=self.build_client(), store=self._data_repository()).git_author_identity(user_id)
+
+    def plugin_user_ssh_key(self,payload,*,caller_plugin_id,operation):
+        from src.plugin_sdk.runtime import get_actor_user_id
+        from .services.user_ssh_keys import PersistentUserSshKeys
+        from .services.identity import IdentityService
+        fields={"actor","key_id","fingerprint"}|({"public_key"} if operation=="ensure" else {"native_key_id"} if operation=="revoke" else set())
+        if caller_plugin_id!="training-core" or type(payload) is not dict or set(payload)!=fields:
+            raise PermissionError("trusted Training Core user SSH request required")
+        actor=payload["actor"]
+        if (type(actor) is not dict or set(actor)!={"user_id"} or type(actor["user_id"]) is not int
+                or actor["user_id"]<=0 or get_actor_user_id(default=None)!=actor["user_id"]):
+            raise PermissionError("Persistent SSH actor differs")
+        uid=actor["user_id"]
+        account=self.host_get_user_account_status(uid)
+        if not account or account.get("is_active") is not True or account.get("user_id")!=uid:
+            raise PermissionError("Persistent SSH user is unavailable")
+        client=self.build_client();store=self._data_repository()
+        if operation=="ensure":
+            IdentityService(client=client,store=store).ensure_user(user_id=uid,email="",display_name=f"user-{uid}")
+        service=PersistentUserSshKeys(client,store)
+        if operation=="ensure":
+            result=service.ensure(uid,payload["key_id"],payload["public_key"],payload["fingerprint"])
+        elif operation=="revoke":
+            result=service.revoke(uid,payload["key_id"],payload["fingerprint"],payload["native_key_id"])
+        else:
+            return service.status(uid,payload["key_id"],payload["fingerprint"])
+        self.write_audit(uid,"scm.gitea.credential.issue" if operation=="ensure" else "scm.gitea.credential.revoke",
+                         "ScmGitea",f"persistent SSH key record={payload['key_id']}")
+        return result
+
     def plugin_editor_ssh_issue(self, payload, *, caller_plugin_id: str):
         from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
         from .services.deploy_key_control_plane import _known_hosts
+        from .services.identity import IdentityService
         fields = {"actor", "project_id", "repository_id", "request_id", "public_key", "expires_at"}
         if caller_plugin_id != "training-core" or type(payload) is not dict or set(payload) != fields:
             raise PermissionError("trusted code editor required")
@@ -1110,6 +1167,7 @@ class ScmGiteaPlugin(PluginService):
         known_hosts = _known_hosts(str(self.get_setting("ssh_known_hosts", "")))
         if not known_hosts:
             raise PermissionError("editor SSH host key is unavailable")
+        identity = IdentityService(client=self.build_client(), store=self._data_repository()).git_author_identity(actor["user_id"])
         service = self._workspace_ssh_session_service(create_secret=True)
         result = service.issue(caller=caller_plugin_id, user_id=actor["user_id"],
             project_id=payload["project_id"], repository_id=payload["repository_id"],
@@ -1118,9 +1176,8 @@ class ScmGiteaPlugin(PluginService):
         binding = self._data_repository().get_repository_binding(payload["repository_id"])
         self.write_audit(actor["user_id"], "scm.gitea.credential.issue", "ScmGitea",
             f"editor SSH repository_id={payload['repository_id']} key_id={result['key_id']}")
-        mapping = self._data_repository().get_user_mapping(actor["user_id"])
         return {**result, "ssh_known_hosts": known_hosts, "ssh_clone_url": binding["ssh_clone_url"],
-                "author": mapping["username"], "email": mapping["email"]}
+                "author": identity["name"], "email": identity["email"]}
 
     def plugin_editor_ssh_revoke(self, payload, *, caller_plugin_id: str):
         from src.plugin_sdk.runtime import get_actor_user_id
@@ -1137,13 +1194,23 @@ class ScmGiteaPlugin(PluginService):
             f"editor SSH key_id={payload['key_id']}")
         return {"revoked": True}
 
+    def plugin_training_git_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        if caller_plugin_id!="training-core":
+            raise PermissionError("trusted Training Core Git caller required")
+        return self._plugin_git_user_access(payload,caller_plugin_id=caller_plugin_id)
+
     def plugin_workspace_user_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
+        if caller_plugin_id!="training-workspace":
+            raise PermissionError("trusted workspace Git caller required")
+        return self._plugin_git_user_access(payload,caller_plugin_id=caller_plugin_id)
+
+    def _plugin_git_user_access(self, payload: object, *, caller_plugin_id: str) -> dict[str, object]:
         """在每次 Git HTTP/SSH 操作前复验实际用户的仓库权限。"""
         from src.plugin_sdk.runtime import get_actor_user_id, get_invocation_project_ids
         from .services.workspace_ssh_session import authorize_workspace_repository
 
         fields = {"actor", "project_id", "repository_id", "operation"}
-        if caller_plugin_id != "training-workspace" or type(payload) is not dict or set(payload) != fields:
+        if caller_plugin_id not in {"training-workspace","training-core"} or type(payload) is not dict or set(payload) != fields:
             raise PermissionError("trusted workspace SSH request is required")
         actor = payload["actor"]
         if type(actor) is not dict or set(actor) != {"user_id"} or type(actor["user_id"]) is not int or actor["user_id"] < 1:

@@ -129,7 +129,7 @@ def test_gitea_has_a_dedicated_virtual_host_and_private_upstream():
     assert "proxy_pass http://django_backend" not in data_plane
 
 
-def test_git_smart_http_and_lfs_only_validate_workspace_proof_and_stream_directly():
+def test_git_smart_http_validates_managed_proof_and_streams_directly():
     text = _text()
     smart_http = _block(text, "location ~ ^/[^/]+/[^/]+\\.git/")
 
@@ -151,13 +151,13 @@ def test_git_smart_http_and_lfs_only_validate_workspace_proof_and_stream_directl
         assert 'proxy_set_header Content-Length "";' in auth
         assert "proxy_set_header Accept application/json;" in auth
         assert 'proxy_set_header Content-Type "";' in auth
-        assert "if ($tenon_git_workspace_credential = 0) { return 204; }" in auth
+        assert "if ($tenon_git_managed_credential = 0) { return 204; }" in auth
         assert "X-Original-URI $request_uri" in auth
         assert "X-Original-Host $http_host" in auth
         assert f"proxy_set_header Host {upstream_host};" in auth
         assert f"proxy_set_header X-Forwarded-Host {upstream_host};" in auth
         assert "proxy_set_header X-Forwarded-Proto $scheme;" in auth
-        assert "proxy_pass http://django_backend/api/plugins/training-workspace/git-http/auth;" in auth
+        assert "proxy_pass http://django_backend$tenon_git_auth_uri;" in auth
         metadata = _block(server, "location @workspace_lfs_metadata")
         assert "client_max_body_size 128k;" in metadata
         assert "proxy_request_buffering on;" in metadata

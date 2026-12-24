@@ -151,6 +151,7 @@ def test_identity_service_allows_panel_user_without_email_using_stable_placehold
             ("POST", "/admin/users"): {
                 "id": 102,
                 "login": "sm-u-43",
+                "email": "sm-u-43@users.invalid",
             }
         }
     )
@@ -746,3 +747,90 @@ def test_repository_webhook_service_deletes_secret_when_gitea_creation_fails():
         service.ensure_webhook(binding)
 
     assert deleted == [("repository-webhooks", "repo-900")]
+
+
+def test_native_git_identity_uses_actual_email_and_never_guesses_mapping_email():
+    from backend.services.identity import IdentityService
+    store = FakeStore()
+    store.users[7] = {"user_id": 7, "gitea_user_id": 42, "username": "sm-u-7",
+                      "state": "active", "email": "stale@example.test"}
+    remote = {"id": 42, "login": "sm-u-7", "active": True, "email": "actual@example.test"}
+    client = FakeClient(request_results={("GET", "/users/sm-u-7"): remote})
+    service = IdentityService(client=client, store=store)
+    assert service.git_author_identity(7) == {"name": "sm-u-7", "email": "actual@example.test"}
+    assert store.users[7]["email"] == "stale@example.test"
+    for invalid in ({"id": 99}, {"login": "sm-u-8"}, {"active": False}, {"email": ""}, {"email": "malformed"}, {"is_admin": True}):
+        client.request_results[("GET", "/users/sm-u-7")] = {**remote, **invalid}
+        with pytest.raises(PermissionError):
+            service.git_author_identity(7)
+
+
+def test_adopt_existing_native_user_persists_actual_readback_email_only():
+    from backend.services.identity import IdentityService
+    store = FakeStore()
+    client = FakeClient(optional={"/users/sm-u-7": {"id": 42, "login": "sm-u-7", "email": "actual@example.test"},
+                                  "/users/sm-u-8": {"id": 43, "login": "sm-u-8"}})
+    service = IdentityService(client=client, store=store)
+    assert service.ensure_user(user_id=7, email="stale@example.test", display_name="User")["email"] == "actual@example.test"
+    assert service.ensure_user(user_id=8, email="expected@example.test", display_name="User")["email"] == ""
+    assert not any(method == "POST" for method, _, _ in client.calls)
+
+
+def test_git_author_identity_provider_only_allows_final_actor(monkeypatch):
+    from types import SimpleNamespace
+    from backend import ScmGiteaPlugin
+    import src.plugin_sdk.runtime as runtime
+
+    store = FakeStore()
+    store.users[7] = {"user_id": 7, "gitea_user_id": 42, "username": "sm-u-7", "state": "active"}
+    client = FakeClient(request_results={("GET", "/users/sm-u-7"): {
+        "login": "sm-u-7", "id": 42, "active": True, "email": "actual@example.test",
+    }})
+    fake = SimpleNamespace(build_client=lambda: client, _data_repository=lambda: store,
+                           host_get_user_account_status=lambda uid: {"user_id": uid, "is_active": True})
+    monkeypatch.setattr(runtime, "get_actor_user_id", lambda default=None: 7)
+    method = ScmGiteaPlugin.plugin_git_author_identity
+    assert method(fake, {"actor": {"user_id": 7}}, caller_plugin_id="training-core") == {"name": "sm-u-7", "email": "actual@example.test"}
+    for payload, caller in [
+        ({"actor": {"user_id": 8}}, "training-core"),
+        ({"actor": {"user_id": 7}}, "training-workspace"),
+        ({"actor": {"user_id": 7}, "target_user_id": 8}, "training-core"),
+    ]:
+        with pytest.raises(PermissionError):
+            method(fake, payload, caller_plugin_id=caller)
+    assert len(client.calls) == 1
+
+
+def test_editor_identity_uses_verified_native_email_before_issuing_key(monkeypatch):
+    from types import SimpleNamespace
+    from backend import ScmGiteaPlugin
+    import src.plugin_sdk.runtime as runtime
+    from backend.services import deploy_key_control_plane
+
+    store = FakeStore()
+    store.users[7] = {"user_id": 7, "gitea_user_id": 42, "username": "sm-u-7", "state": "active", "email": "stale@example.test"}
+    client = FakeClient(request_results={("GET", "/users/sm-u-7"): {
+        "login": "sm-u-7", "id": 42, "active": True, "email": "actual@example.test",
+    }})
+    issued = []
+    session = SimpleNamespace(issue=lambda **kw: issued.append(kw) or {"key_id": 100})
+    fake = SimpleNamespace(
+        build_client=lambda: client, _data_repository=lambda: SimpleNamespace(
+            get_user_mapping=store.get_user_mapping,
+            get_repository_binding=lambda rid: {"ssh_clone_url": "ssh://git@example.test/repo.git"},
+        ), host_get_user_account_status=lambda uid: {"user_id": uid, "is_active": True},
+        get_setting=lambda *a: "fixture_hosts", _workspace_ssh_session_service=lambda **kw: session,
+        write_audit=lambda *a: None,
+    )
+    monkeypatch.setattr(runtime, "get_actor_user_id", lambda default=None: 7)
+    monkeypatch.setattr(runtime, "get_invocation_project_ids", lambda: [])
+    monkeypatch.setattr(deploy_key_control_plane, "_known_hosts", lambda value: value)
+    payload = {"actor": {"user_id": 7}, "project_id": "project", "repository_id": "repo",
+               "request_id": "req", "public_key": "fixture", "expires_at": 123}
+    result = ScmGiteaPlugin.plugin_editor_ssh_issue(fake, payload, caller_plugin_id="training-core")
+    assert result["author"] == "sm-u-7" and result["email"] == "actual@example.test"
+    assert len(issued) == 1
+    client.request_results[("GET", "/users/sm-u-7")]["email"] = ""
+    with pytest.raises(PermissionError):
+        ScmGiteaPlugin.plugin_editor_ssh_issue(fake, payload, caller_plugin_id="training-core")
+    assert len(issued) == 1

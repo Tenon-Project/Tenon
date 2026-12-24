@@ -48,9 +48,27 @@ class IdentityService:
             "gitea_user_id": remote_id,
             "username": username,
             "display_name": normalized_display_name,
-            "email": normalized_email,
+            "email": _native_email(remote),
             "state": "active",
         })
+
+    def git_author_identity(self, user_id: int) -> dict[str, str]:
+        """Read the configured identity from the exact mapped native account."""
+        username = stable_user_name(user_id)
+        mapping = self._store.get_user_mapping(user_id)
+        if (not isinstance(mapping, dict) or mapping.get("user_id") != user_id
+                or mapping.get("username") != username or mapping.get("state") != "active"
+                or type(mapping.get("gitea_user_id")) is not int or mapping["gitea_user_id"] <= 0):
+            raise PermissionError("Native Git user mapping is unavailable")
+        remote = self._client.request("GET", f"/users/{username}")
+        if (not isinstance(remote, dict) or remote.get("login") != username
+                or type(remote.get("id")) is not int or remote["id"] != mapping["gitea_user_id"]
+                or remote.get("is_admin") is True or remote.get("active") is not True):
+            raise PermissionError("Native Git user identity differs")
+        email = _native_email(remote)
+        if not email:
+            raise PermissionError("Native Git user email is unavailable")
+        return {"name": username, "email": email}
 
     def ensure_organization(
         self,
@@ -92,6 +110,16 @@ class IdentityService:
             "version": 1,
             "metadata_json": {"display_name": normalized_display_name},
         })
+
+
+def _native_email(remote: object) -> str:
+    if not isinstance(remote, dict) or not isinstance(remote.get("email"), str):
+        return ""
+    email = remote["email"].strip()
+    if not email or email.count("@") != 1 or len(email) > 254 or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email):
+        return ""
+    local, domain = email.split("@")
+    return email if local and domain else ""
 
 
 def _positive_id(payload: object, label: str) -> int:
