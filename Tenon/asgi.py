@@ -31,18 +31,15 @@ initialize_runtime_state_once()
 # 命令先于 apps.workers 注册（INSTALLED_APPS 顺序），故开发模式的启动链路
 # 实际经由本 ASGI 模块级引导，而非 runserver 命令覆盖；生产 Daphne 同样
 # 走这里。必须先于插件加载执行，全新库才能在加载插件前启用适配器。
-# 同步内部有单实例锁：多进程同时启动时只有一个进程真正执行，其余跳过
-# （幂等内容不丢状态），因此这里的 except 只覆盖真实失败。Docker 入口脚本
-# 已先行执行一次（fail-fast），此处为进程内双保险；失败仅告警不阻断启动
-# （与下方 embedded worker 启动的容错风格一致）。
-try:
-    from src.apps.install.services.system_sync import sync_system_state_with_outcome
+if os.environ.pop("TENON_SYSTEM_SYNC_PID", None) != str(os.getpid()):
+    try:
+        from src.apps.install.services.system_sync import sync_system_state_with_outcome
 
-    outcome = sync_system_state_with_outcome()
-    if outcome.result is None:
-        Log.info(f"[ASGI] 系统状态同步跳过: {outcome.skipped_reason}")
-except Exception as _sync_exc:
-    Log.error(f"[ASGI] 系统状态同步失败: {_sync_exc}")
+        outcome = sync_system_state_with_outcome()
+        if outcome.result is None:
+            Log.info(f"[ASGI] 系统状态同步跳过: {outcome.skipped_reason}")
+    except Exception as _sync_exc:
+        Log.error(f"[ASGI] 系统状态同步失败: {_sync_exc}")
 
 load_plugins_once()
 

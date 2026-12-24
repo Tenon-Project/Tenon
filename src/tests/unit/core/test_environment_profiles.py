@@ -15,6 +15,19 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 class EnvironmentProfileTests(TestCase):
+    def test_entrypoint_only_marks_completed_sync(self):
+        script = (ROOT / "scripts/docker-entrypoint.sh").read_text()
+        for status, expected in [(0, "done"), (75, "retry"), (1, "")]:
+            result = subprocess.run(
+                ["sh", "-c", 'python() { if [ "$2" = shell ]; then return "$STATUS"; fi; }\n' + script,
+                 "entrypoint", "sh", "-c",
+                 'if [ "$TENON_SYSTEM_SYNC_PID" = "$$" ]; then echo done; else echo retry; fi'],
+                env={"STATUS": str(status), "PATH": os.defpath, "TENON_SYSTEM_SYNC_PID": "stale"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, int(status == 1))
+            self.assertEqual(result.stdout.strip(), expected)
+
     def _load_compose(self, filename: str) -> dict:
         return yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
 
@@ -168,7 +181,7 @@ print(json.dumps({
             "docker-entrypoint 中预检必须位于迁移之前",
         )
         self.assertIn("python manage.py migrate --noinput", entrypoint)
-        self.assertIn("sync_system_state()", entrypoint)
+        self.assertIn("sync_system_state_with_outcome()", entrypoint)
         self.assertNotIn("load_plugins_once()", entrypoint)
         self.assertNotIn("initial_data", entrypoint)
         self.assertIn("RUNTIME_PANEL_LOCAL_BOOTSTRAP", entrypoint)

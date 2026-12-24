@@ -75,7 +75,7 @@ def _purge_permission_cache_keys() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_permission_cache_between_tests():
+def _reset_permission_cache_between_tests(request):
     """每个测试函数开始前清理权限缓存。
 
     为什么必须做：权限缓存在 Redis 里按用户 ID 与单用户版本存放，而每个
@@ -84,10 +84,17 @@ def _reset_permission_cache_between_tests():
     这里先定向清理权限键，再推进全局代次；缓存不可用时静默跳过。
     """
     _purge_permission_cache_keys()
-    try:
+    # Pure unit tests deliberately have no Django database access. They still need a clean
+    # cache, but must not trigger a transactional DB permission-generation write.
+    from django.test import TransactionTestCase
+
+    test_class = request.node.cls
+    uses_database = (request.node.get_closest_marker('django_db') is not None
+        or bool({'db', 'transactional_db', 'django_db_reset_sequences', 'django_db_serialized_rollback', 'live_server'}
+                & set(request.fixturenames))
+        or (isinstance(test_class, type) and issubclass(test_class, TransactionTestCase)))
+    if uses_database:
         from src.apps.auth.service import invalidate_all
 
         invalidate_all()
-    except Exception:
-        pass
     yield
