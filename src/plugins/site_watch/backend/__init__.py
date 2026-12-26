@@ -300,9 +300,8 @@ def api_sites_list(ctx, request, **_kwargs):
         )
     )
     endpoint_repository = ctx.data.repository("Endpoint")
-    rows = []
-    for site in result.records:
-        rows.append(_site_to_dict(site, _site_endpoints(endpoint_repository, site.key.id)))
+    endpoints = _endpoints_by_site(endpoint_repository, result.records)
+    rows = [_site_to_dict(site, endpoints[str(site.key.id)]) for site in result.records]
     return api_success(data={
         "total": result.total,
         "maxPage": max(1, (result.total + page_size - 1) // page_size),
@@ -400,6 +399,27 @@ def api_site_delete(ctx, request, site_id, **_kwargs):
     repository.delete(site.key)
     _audit(ctx, "site_watch.site.delete", f"{site.key.id}（含 {len(endpoints)} 个端点）")
     return api_success(message=i18n_text("api.plugin.site_watch.deleted", fallback="删除成功"))
+
+
+def _endpoints_by_site(repository, sites):
+    grouped = {str(site.key.id): [] for site in sites}
+    if len(grouped) <= 1:
+        return {key: _site_endpoints(repository, key) for key in grouped}
+    for page in range(1, len(grouped) + 1):
+        result = repository.list(DataQuery(
+            filters=(DataFilter("site_id", "in", tuple(grouped)),),
+            ordering=(DataSort("name", "asc"), DataSort("id", "asc")),
+            page=page, page_size=MAX_PAGE_SIZE,
+        ))
+        if result.total > MAX_PAGE_SIZE * len(grouped):
+            return {key: _site_endpoints(repository, key) for key in grouped}
+        for endpoint in result.records:
+            items = grouped.get(_field(endpoint, "site_id"))
+            if items is not None and len(items) < MAX_PAGE_SIZE:
+                items.append(endpoint)
+        if page * MAX_PAGE_SIZE >= result.total:
+            break
+    return grouped
 
 
 def _site_endpoints(endpoint_repository, site_id):

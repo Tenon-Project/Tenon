@@ -1,16 +1,8 @@
 """中性的对外探测执行器。
 
-宿主里所有需要真实网络套接字的连通性探测（HTTP 状态、TCP 端口、ICMP、DNS
-记录、TLS 证书）都走这里，避免每个调用方各写一套 SSRF 绕过检查。
-
-与 ``apps.core.validation.network_rules`` 的分工：
-
-- ``network_rules`` 负责「这个目标能不能连」，并给出 DNS 固定后的地址；
-- 本模块负责「怎么连、连完怎么判定」，并在每次建连前重新校验。
-
-``allow_private_network=True`` 只放行内网服务（10/172.16/192.168 等私网段），
-回环、链路本地、云元数据与保留地址始终拒绝——后者不承载任何被允许的业务，
-却能读到 Panel 自身服务或实例凭据。
+宿主执行 HTTP、TCP、ICMP、DNS 和 TLS 探测。插件适配器在探测前校验权限及
+初始目标的主机和端口白名单。宿主解析地址时不按 IP 归属过滤，允许范围可能
+包含私网、回环和云元数据地址。HTTP 重定向逐跳解析并固定连接地址。
 
 任何探测都不会把原始请求头、DNS 应答全集或证书原始字节返回给调用方。
 """
@@ -381,7 +373,7 @@ def _probe_http(
     *,
     allow_private_network: bool,
 ) -> ProbeResult:
-    """执行一次 HTTP(S) 探测，含手动重定向与逐跳 SSRF 复核。"""
+    """执行一次 HTTP(S) 探测，逐跳校验 URL 并解析连接地址。"""
     import requests
 
     url = _probe_http_url(target)
@@ -719,7 +711,7 @@ def execute_probe(
 
     :param target: 探测目标。
     :param options: 探测选项；``None`` 表示使用默认值。
-    :param allow_private_network: 是否允许私网目标；为 ``False`` 时只接受公网地址。
+    :param allow_private_network: 出口声明值，不参与宿主探测的 IP 归属判断。
     :return: 探测结论；任何内部异常都转换为 ``internal_error`` 结果。
     """
     if not isinstance(target, ProbeTarget):
@@ -751,8 +743,8 @@ def validate_target_for_egress(
 ) -> None:
     """按网络出口声明校验探测目标。
 
-    出口主机/端口白名单先于地址校验；随后按 ``allow_private_network``
-    决定是否接受私网地址。回环与云元数据地址始终被拒绝。
+    先校验初始目标的主机和端口白名单，再检查目标能否解析。
+    ``allow_private_network`` 不限制宿主探测的地址范围。
 
     :raises SSRFBlockedError: 目标不在出口允许范围内。
     """

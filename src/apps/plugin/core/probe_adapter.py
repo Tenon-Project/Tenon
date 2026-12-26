@@ -5,7 +5,7 @@
 
 - 强制 ``plugin.probe.execute`` 权限，并信任宿主注入的 ``plugin_id``；
 - 解析插件在 manifest 中声明的网络出口，叠加 host/port 白名单；
-- 在进入探测前拒绝显式私网/保留目标（出口允许私网时按出口声明放行）；
+- 校验初始目标能否解析，宿主探测不按 IP 归属过滤；
 - 把任何探测异常收敛为结构化 ``ProbeResult``，不让插件拿到回溯。
 
 本模块不出现任何具体业务插件标识符。
@@ -89,7 +89,7 @@ class ProbePortAdapter:
         :param plugin_id: 宿主注入的调用插件 ID。
         :param target: ``ProbeTarget``。
         :param options: ``ProbeOptions`` 或 ``None``。
-        :param egress: 已解析的网络出口名；空表示仅用默认 SSRF 策略。
+        :param egress: 网络出口名，实际限制由构造时注入的出口定义提供。
         :returns: ``ProbeResult``。
         :raises PermissionError: 插件缺少 ``plugin.probe.execute`` 权限。
         """

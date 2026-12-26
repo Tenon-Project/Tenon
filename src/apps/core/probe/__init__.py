@@ -1,7 +1,7 @@
 """中立外部探测能力。
 
 宿主内需要发起 HTTP / TCP / ICMP / DNS / TLS 连通性探测的调用方统一使用本包，
-不要各自实现 SSRF 校验与套接字管理。
+由调用方负责授权，探测执行器负责目标解析和套接字管理。
 """
 
 from src.apps.core.probe.executor import (

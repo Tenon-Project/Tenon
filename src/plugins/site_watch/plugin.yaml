@@ -57,8 +57,8 @@ permissions:
     zh-CN: 声明探测目标的网络出口
     en: Declare the network egress for probe targets
   effect:
-    zh-CN: 出口白名单与 SSRF 校验由宿主统一执行
-    en: Host enforces egress allowlist and SSRF checks
+    zh-CN: 宿主校验探测目标的主机和端口，允许探测内网和本机地址
+    en: The host checks target hosts and ports. Private and loopback addresses are allowed.
 - permission: plugin.telemetry.read
   purpose:
     zh-CN: 查询探测历史与可用率统计
@@ -556,6 +556,7 @@ database_models:
     filters:
       site_id:
       - eq
+      - in
       status:
       - eq
       - in

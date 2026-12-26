@@ -4,7 +4,7 @@ import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
-from src.plugin_sdk import CreateRecord, DataFilter, DataQuery, DataSort, Plugin, RecordKey, UpdateRecord
+from src.plugin_sdk import CreateRecord, DataFilter, DataQuery, DataSort, Plugin, PluginQuotaError, RecordKey, RelationPath, UpdateRecord
 from src.plugin_sdk.logger import Log
 from src.plugin_sdk.request import RequestLoadJson, RequestLoadQuery
 from src.plugin_sdk.response import api_error, api_fail, api_success, i18n_text
@@ -125,7 +125,14 @@ def api_records(ctx, request, **_kwargs):
         query = RequestLoadQuery(request)
         page = _positive_int(query.get("page", 1), default=1)
         page_size = min(_positive_int(query.get("pageSize", 20), default=20), 100)
-        result = records.list(DataQuery(ordering=(DataSort("time", "desc"), DataSort("id", "desc")), page=page, page_size=page_size))
+        ordering = (DataSort("time", "desc"), DataSort("id", "desc"))
+        try:
+            result = records.list(DataQuery(
+                ordering=ordering, page=page, page_size=page_size,
+                include=(RelationPath("record_images.image"),),
+            ))
+        except PluginQuotaError:
+            result = records.list(DataQuery(ordering=ordering, page=page, page_size=page_size))
         passed = records.list(DataQuery(filters=(DataFilter("status", "eq", "通过"),), page_size=1)).total
         users = _summaries(ctx, tuple(_field(record, "user_id") for record in result.records))
         return api_success(data={
@@ -378,20 +385,26 @@ def patrol_dashboard():
 
 
 def _images_for_record(ctx, record):
-    links = ctx.data.repository("Record").related(record.key, relation="record_images", query=DataQuery(ordering=(DataSort("position", "asc"), DataSort("id", "asc")), page_size=100))
+    links = record.relations.get("record_images")
+    if links is None:
+        links = ctx.data.repository("Record").related(
+            record.key, relation="record_images",
+            query=DataQuery(
+                ordering=(DataSort("position"), DataSort("id")), page_size=100,
+                include=(RelationPath("image"),),
+            ),
+        )
     if links is None:
         return []
-    relation_repository = ctx.data.repository("RecordImage")
-    images = []
-    for link in links.records:
-        image = relation_repository.related(link.key, relation="image", query=DataQuery(page_size=1))
-        if image is not None:
-            images.append({"hash": _field(image, "image_hash"), "position": _field(link, "position")})
-    return images
+    return [
+        {"hash": _field(link.relations["image"], "image_hash"), "position": _field(link, "position")}
+        for link in links.records if link.relations["image"] is not None
+    ]
 
 
 def _record_to_dict(ctx, record, users=None):
-    users = users or _summaries(ctx, (_field(record, "user_id"),))
+    if users is None:
+        users = _summaries(ctx, (_field(record, "user_id"),))
     user = users.get(_field(record, "user_id"), {})
     return {"id": record.key.id, "user": user.get("realName") or user.get("userName"), "content": _field(record, "content"), "status": _field(record, "status"), "title": _field(record, "title"), "time": _format_datetime(_field(record, "time")), "images": _images_for_record(ctx, record)}
 

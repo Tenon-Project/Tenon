@@ -5,9 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 from src.plugin_sdk.runtime import bind_context
+from src.plugin_sdk.errors import PluginQuotaError
 from src.plugin_sdk.testing import FakeHost
 from src.plugin_sdk.time import system_time_zone
 
@@ -78,6 +80,95 @@ def test_device_patrol_uses_v3_repositories_and_declared_relations():
     assert listed["data"]["passCount"] == 1
     assert listed["data"]["pendingCount"] == 1
     assert listed["data"]["list"][0]["user"] == "Alice"
+
+
+def test_patrol_list_keeps_image_order_without_per_image_queries(monkeypatch):
+    module = _backend_module()
+    host = _host()
+    ctx = host.context()
+    hashes = [hashlib.sha256(bytes([index])).hexdigest() for index in range(3)]
+    for index, digest in enumerate(hashes):
+        host.gateway.object_storage[f"images/{digest}"] = bytes([index])
+    with bind_context(ctx):
+        for i in range(10):
+            result = module.api_records(ctx, host.request(method="POST", data={
+                "title": str(i), "status": "通过", "content": "巡检",
+                "images": [{"hash": value} for value in hashes],
+            }))
+            assert result["status"] == 1
+        host.gateway.calls.clear()
+        page = module.api_records(ctx, host.request(method="GET"))["data"]
+    assert len(page["list"]) == 10
+    for row in page["list"]:
+        assert row["images"] == [{"hash": value, "position": i} for i, value in enumerate(hashes)]
+    calls = [name for name, *_ in host.gateway.calls if name.startswith("data:")]
+    assert len(calls) == 2
+    call_data = host.gateway.call_data
+
+    def enforce_limit(model, operation, query):
+        if model == "Record" and operation == "list" and query.include:
+            raise PluginQuotaError("关联展开记录数超过上限")
+        return call_data(model, operation, query)
+
+    monkeypatch.setattr(host.gateway, "call_data", enforce_limit)
+    host.gateway.calls.clear()
+    with bind_context(ctx):
+        assert module.api_records(ctx, host.request(method="GET"))["data"] == page
+    assert not any(name == "data:RecordImage:related" for name, *_ in host.gateway.calls)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_patrol_database_batches_links_and_orders_by_position(django_assert_num_queries):
+    from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
+    from src.apps.plugin.core.database import PluginModelRegistry, register_api_v2_models
+    from src.apps.plugin.core.manifest_v2 import normalize_api_v2_data_contract
+    from src.apps.plugin.core.plugin_data import PluginDataGateway
+    from src.plugin_sdk.data import DataClient, DataFilter, DataQuery, DataSort
+
+    manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())
+    register_api_v2_models("device_patrol", manifest["database_models"])
+    gateway = PluginDataGateway(
+        plugin_id="device_patrol",
+        identity=PluginInvocationIdentity(caller_plugin_id="device_patrol", final_user_id=7,
+                                          project_ids=(), invocation_id="records", source="http"),
+        grants=normalize_api_v2_data_contract(manifest).plugin_models,
+    )
+    records = PluginModelRegistry.get("device_patrol", "Record")
+    links = PluginModelRegistry.get("device_patrol", "RecordImage")
+    images = PluginModelRegistry.get("device_patrol", "Image")
+    pictures = [images.objects.create(image_hash=str(i) * 64, idempotency_key=f"img-{i}") for i in range(3)]
+    for i in range(10):
+        row = records.objects.create(user_id=7, content="ok", status="通过", idempotency_key=f"row-{i}")
+        for pos in (2, 0, 1):
+            links.objects.create(record_id=row.pk, image_id=pictures[pos].pk, position=pos,
+                                 idempotency_key=f"link-{i}-{pos}")
+    host = _host()
+    ctx = host.context()
+    ctx.data = DataClient(SimpleNamespace(call_data=gateway.call))
+    module = _backend_module()
+    expected = {}
+    with bind_context(ctx), django_assert_num_queries(94):
+        repository = ctx.data.repository("Record")
+        individual = repository.list(DataQuery(
+            ordering=(DataSort("time", "desc"), DataSort("id", "desc")), page_size=20,
+        ))
+        passed = repository.list(DataQuery(filters=(DataFilter("status", "eq", "通过"),), page_size=1))
+        for row in individual.records:
+            related = repository.related(row.key, relation="record_images", query=DataQuery(
+                ordering=(DataSort("position"), DataSort("id")), page_size=100,
+            ))
+            expected[row.key.id] = []
+            for link in related.records:
+                picture = ctx.data.repository("RecordImage").related(
+                    link.key, relation="image", query=DataQuery(page_size=1),
+                )
+                expected[row.key.id].append({"hash": picture.fields["image_hash"], "position": link.fields["position"]})
+    with bind_context(ctx), django_assert_num_queries(8):
+        page = module.api_records(ctx, host.request(method="GET"))["data"]
+    assert page["totalCount"] == page["passCount"] == passed.total == 10
+    for item in page["list"]:
+        assert item["images"] == expected[item["id"]]
+        assert item["images"] == [{"hash": str(i) * 64, "position": i} for i in range(3)]
 
 
 def test_device_patrol_datetime_payload_preserves_utc_offset():

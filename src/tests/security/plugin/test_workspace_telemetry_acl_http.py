@@ -1,0 +1,250 @@
+"""Real Django SSE route + PG permission and Redis event delivery for global workspace telemetry."""
+import asyncio
+import uuid
+from urllib.parse import urlsplit
+
+import pytest
+from asgiref.sync import async_to_sync, sync_to_async
+from django.core.cache import cache
+from django.test import Client
+
+from src.apps.auth.service import invalidate
+from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership, GroupPermissionNode
+from src.apps.permission_manager.services import PermissionSeedService
+from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
+from src.apps.plugin.ports.command import ActorContext
+from src.apps.plugin.ports.realtime import StreamEvent, StreamSpec, StreamAccessDenied, StreamNotFound
+from src.apps.user_manager.models import User
+
+pytestmark = pytest.mark.django_db(transaction=True)
+STREAM = "plugin/training-workspace/admin/workspaces/telemetry"
+
+
+def _user():
+    suffix = uuid.uuid4().hex[:16]
+    return User.objects.create(userName="workspace-"+suffix, password="fixture", passwordSalt=suffix, disable=False)
+
+
+def _path(ticket):
+    p = urlsplit(ticket.url)
+    return p.path+"?"+p.query
+
+
+@pytest.mark.parametrize("revoke", ["role", "disable"])
+def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke, monkeypatch):
+    # Each sync test creates its own ASGI loop; do not reuse the dependency's
+    # process-global Redis async connection from the closed prior test loop.
+    import django_eventstream.views as event_views
+    monkeypatch.setattr(event_views, "listener_manager", event_views.ListenerManager())
+    PermissionSeedService().sync_tables()
+    group = PermissionGroup.objects.get(key="super_admin")
+    admin, scoped = _user(), _user()
+    UserGroupMembership.objects.create(user=admin, group=group)
+    project_role = PermissionGroup.objects.create(key="scoped-"+uuid.uuid4().hex[:15], name="Scoped workspace admin", disable=False)
+    GroupPermissionNode.objects.create(group=project_role, node="plugin.manage", value=True)
+    UserGroupMembership.objects.create(user=scoped, group=project_role)
+    invalidate(admin.id); invalidate(scoped.id)
+    RealtimeStreamPortAdapter.reset()
+    adapter = RealtimeStreamPortAdapter()
+    adapter.open_stream("training-workspace", StreamSpec(
+        stream_id=STREAM, owner_actor_context=ActorContext(user_id=admin.id),
+        transport="sse", shared=True))
+    client = Client()
+    def ticket(user):
+        # Even a host-issued ticket with forged is_superuser cannot bypass the live check.
+        return adapter.issue_subscription_ticket(
+            "training-workspace", STREAM, ActorContext(user_id=user.id, is_superuser=True))
+    try:
+        assert client.get(_path(ticket(scoped))).status_code == 403
+        wrong = _path(ticket(admin)).replace("admin/workspaces/telemetry", "admin/other/telemetry")
+        assert client.get(wrong).status_code == 403
+        meta = client.get(_path(ticket(admin))+"&es-meta=1")
+        assert meta.status_code == 403
+        fresh = _path(ticket(admin))
+        response = client.get(fresh)
+        assert response.status_code == 200 and response.streaming
+        assert client.get(fresh).status_code == 403
+        iterator = response.streaming_content
+        async def read_event():
+            while True:
+                chunk = await anext(iterator)
+                if chunk.strip() and not chunk.startswith(b":"):
+                    return chunk
+        def push():
+            adapter.push_event("training-workspace", STREAM,
+                StreamEvent(1, "workspace.telemetry.updated", {}, 1))
+        async def consume():
+            first = await asyncio.wait_for(anext(iterator), timeout=10)
+            assert b"stream-open" in first
+            receiving = asyncio.create_task(read_event())
+            from django_eventstream.views import get_listener_manager
+            manager = get_listener_manager()
+            for _ in range(100):
+                if await manager.redis_listener.redis_client.pubsub_numsub("events_channel") == [(b"events_channel", 1)]:
+                    break
+                await asyncio.sleep(.02)
+            await asyncio.sleep(.15)
+            await sync_to_async(push, thread_sensitive=True)()
+            event = await asyncio.wait_for(receiving, timeout=15)
+            assert b"workspace.telemetry.updated" in event and b"workspace_id" not in event
+            stale = await sync_to_async(ticket, thread_sensitive=True)(admin)
+            def change_role():
+                if revoke == "role":
+                    UserGroupMembership.objects.filter(user=admin).delete()
+                else:
+                    User.objects.filter(pk=admin.pk).update(disable=True)
+                invalidate(admin.id)
+                cache.delete(f"user_permissions:{admin.id}")
+            await sync_to_async(change_role, thread_sensitive=True)()
+            await sync_to_async(push, thread_sensitive=True)()
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(read_event(), timeout=15)
+            denied = await sync_to_async(client.get, thread_sensitive=True)(_path(stale))
+            assert denied.status_code == 403
+        try:
+            async_to_sync(consume)()
+        finally:
+            response.close()
+    finally:
+        adapter.close_stream("training-workspace", STREAM)
+        RealtimeStreamPortAdapter.reset()
+
+def test_shared_redis_ticket_is_consumable_by_a_separate_django_process():
+    import os
+    import subprocess
+    import sys
+    from urllib.parse import urlsplit, urlunsplit
+    from django.db import connection
+    from django.core.cache import caches
+
+    assert connection.vendor == "postgresql"
+    assert type(caches["default"]).__module__.startswith("django.core.cache.backends.redis")
+    PermissionSeedService().sync_tables()
+    admin = _user()
+    UserGroupMembership.objects.create(user=admin, group=PermissionGroup.objects.get(key="super_admin"))
+    invalidate(admin.id)
+    RealtimeStreamPortAdapter.reset()
+    adapter = RealtimeStreamPortAdapter()
+    adapter.open_stream("training-workspace", StreamSpec(
+        stream_id=STREAM, owner_actor_context=ActorContext(user_id=admin.id), transport="sse", shared=True))
+    try:
+        ticket = adapter.issue_subscription_ticket("training-workspace", STREAM, ActorContext(user_id=admin.id))
+        env = dict(os.environ)
+        db_url = urlsplit(env["DATABASE_URL"])
+        env["DATABASE_URL"] = urlunsplit(db_url._replace(path="/"+connection.settings_dict["NAME"]))
+        env["WORKSPACE_TEST_TICKET_PATH"] = _path(ticket)
+        proc = subprocess.run([sys.executable, "-c",
+            "import os, django; django.setup(); from django.test import Client; "
+            "response=Client().get(os.environ['WORKSPACE_TEST_TICKET_PATH']); "
+            "print('REAL_SECOND_PROCESS_STATUS', response.status_code, response.streaming); response.close()"],
+            cwd=os.getcwd(), env=env, capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "REAL_SECOND_PROCESS_STATUS 200 True" in proc.stdout, proc.stdout[-1000:]
+        assert Client().get(_path(ticket)).status_code == 403
+        formerly_valid = adapter.issue_subscription_ticket("training-workspace", STREAM, ActorContext(user_id=admin.id))
+        adapter.close_stream("training-workspace", STREAM)
+        assert Client().get(_path(formerly_valid)).status_code == 404
+    finally:
+        adapter.close_stream("training-workspace", STREAM)
+        RealtimeStreamPortAdapter.reset()
+
+
+
+def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatch):
+    """Host-computed DB approvals on the actual plugin service, not a fake host or adapter-direct event push."""
+    from pathlib import Path
+    import yaml
+    import django_eventstream.views as event_views
+    from src.apps.plugin.base import PluginContext
+    from src.apps.plugin.core.capabilities import build_runtime_capability_set
+    from src.apps.plugin.core.event_bus import EventBus
+    from src.apps.plugin.core.registry import PluginRegistry
+    from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
+    from src.apps.plugin.core.manager import plugin_manager
+    from src.apps.plugin.models import Plugin
+    from src.plugin_sdk.runtime import bind_plugin, bind_context
+    from src.tests.plugin_modules import load_plugin_module
+    monkeypatch.setattr(event_views, "listener_manager", event_views.ListenerManager())
+    module = load_plugin_module("training-workspace", "services/telemetry_stream", exec_package_init=True)
+    backend = __import__(module.__package__.rsplit('.', 1)[0], fromlist=['TrainingWorkspace'])
+    plugin = backend.TrainingWorkspace()
+    directory = Path(module.__file__).parents[2]
+    manifest = yaml.safe_load((directory/'plugin.yaml').read_text())
+    permission = "plugin.realtime.publish"
+    assert permission in {entry["permission"] for entry in manifest["permissions"]}
+    row, _ = Plugin.objects.update_or_create(name="training-workspace", defaults={
+        "version":"0.1.0", "directory_name":"training-workspace", "manifest":manifest,
+        "manifest_version":2, "api_version":2, "status":"enabled", "approved_permissions":[]})
+    class ActualWorkspaceAdapter(PluginServiceAdapter):
+        plugin_id = "training-workspace"
+        sdk_service = plugin
+        sdk_manifest = manifest
+        sdk_plugin_dir = str(directory)
+    adapter = ActualWorkspaceAdapter()
+    def rebind(approved):
+        row.approved_permissions=approved;row.save(update_fields=['approved_permissions'])
+        effective=plugin_manager._get_effective_permissions("training-workspace",manifest)
+        context=PluginContext("training-workspace", EventBus(), PluginRegistry(), effective, str(directory),
+            capability_set=build_runtime_capability_set("training-workspace",manifest,effective,
+                approved_capability_ids=plugin_manager._get_approved_permissions("training-workspace")))
+        context.manifest=manifest
+        adapter.set_context(context)
+        assert (permission in effective) == (permission in approved)
+    PermissionSeedService().sync_tables()
+    admin=_user(); UserGroupMembership.objects.create(user=admin,group=PermissionGroup.objects.get(key="super_admin"));invalidate(admin.id)
+    actor=module.ActorContext(user_id=admin.id,username=admin.userName,is_superuser=True)
+    local="admin/workspaces/telemetry"
+    runtime=RealtimeStreamPortAdapter();runtime.reset()
+    def publish():
+        with bind_plugin(adapter), bind_context(adapter._bound_sdk_context()):
+            module.publish_admin_workspace_telemetry("76805f10-386a-46b1-b94e-eddf28a813b4",kind="storage",ts_ms=123)
+    try:
+        rebind([])
+        with bind_plugin(adapter), bind_context(adapter._bound_sdk_context()):
+            with pytest.raises(PermissionError,match="plugin.realtime.publish"):
+                module.issue_admin_telemetry_stream_ticket(actor)
+            with pytest.raises(PermissionError,match="plugin.realtime.publish"):
+                plugin.host_push_realtime_event(local,"workspace.telemetry.updated",{})
+        publish();assert not runtime._registered(STREAM)
+        rebind([permission]);publish();assert not runtime._registered(STREAM)
+        with bind_plugin(adapter), bind_context(adapter._bound_sdk_context()):
+            ticket=module.issue_admin_telemetry_stream_ticket(actor)
+            foreign="plugin/training-core/jobs/11111111-1111-4111-8111-111111111111/telemetry"
+            runtime.open_stream("training-core",StreamSpec(stream_id=foreign,
+                owner_actor_context=ActorContext(user_id=admin.id),transport="sse",shared=True))
+            try:
+                with pytest.raises(StreamNotFound,match="plugin/training-workspace/plugin/training-core"):
+                    plugin.host_push_realtime_event(foreign,"workspace.telemetry.updated",{})
+                assert runtime._registered(foreign)
+            finally:
+                runtime.close_stream("training-core",foreign)
+        response=Client().get(ticket['url']);assert response.status_code==200 and response.streaming
+        iterator=response.streaming_content
+        async def receive():
+            first=await asyncio.wait_for(anext(iterator),timeout=10);assert b"stream-open" in first
+            async def next_event():
+                while True:
+                    value=await anext(iterator)
+                    if value.strip() and not value.startswith(b":"):
+                        return value
+            task=asyncio.create_task(next_event());manager=event_views.get_listener_manager()
+            for _ in range(100):
+                if await manager.redis_listener.redis_client.pubsub_numsub("events_channel")==[(b"events_channel",1)]:break
+                await asyncio.sleep(.02)
+            await asyncio.sleep(.15)
+            await sync_to_async(publish,thread_sensitive=True)()
+            payload=await asyncio.wait_for(task,timeout=15)
+            assert b"workspace.telemetry.updated" in payload and b"workspace_id" not in payload and b"76805f10" not in payload
+            await sync_to_async(rebind,thread_sensitive=True)([])
+            def rejected():
+                with bind_plugin(adapter), bind_context(adapter._bound_sdk_context()):
+                    with pytest.raises(PermissionError,match="plugin.realtime.publish"):
+                        plugin.host_push_realtime_event(local,"workspace.telemetry.updated",{})
+            await sync_to_async(rejected,thread_sensitive=True)()
+        try:
+            async_to_sync(receive)()
+        finally:
+            response.close()
+    finally:
+        if runtime._registered(STREAM):runtime.close_stream("training-workspace",STREAM)
+        runtime.reset()

@@ -8,8 +8,7 @@
 设计要点（AGENTS.md）：
 
 - 所有跨层 DTO 都是冻结 ``dataclass``，插件无法就地改写宿主返回值。
-- 目标校验复用中性 ``apps.core.validation.network_rules``，本模块不复制
-  SSRF 逻辑；插件若声明了网络出口，则再叠加出口的 host/port/scheme 白名单。
+- 宿主按出口声明校验初始目标的主机和端口，解析地址时不按 IP 归属过滤。
 - 探测在宿主侧执行，插件拿到的只有结论（状态码、耗时、错误类别、证书摘要
   和截断后的响应体前缀），拿不到套接字、DNS 记录全集或凭据。
 - 每次探测都受超时与并发上限约束，避免插件用大量慢目标拖垮宿主。
@@ -247,7 +246,7 @@ class ProbeAccessDenied(PermissionError):
 
 @dataclass(frozen=True)
 class ProbeRequest:
-    """批量探测请求；``egress`` 为空表示仅用宿主默认 SSRF 策略。"""
+    """批量探测请求，``egress`` 指定网络出口名称。"""
 
     requests: tuple[tuple[ProbeTarget, ProbeOptions], ...] = field(default=())
 
