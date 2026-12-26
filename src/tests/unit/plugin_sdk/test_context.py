@@ -396,6 +396,21 @@ def test_context_object_storage_download_to_tempfile_uses_workspace(tmp_path, mo
     )
 
 
+def test_fake_host_async_publish_waits_for_subscribers():
+    from src.plugin_sdk.testing import FakeHost
+
+    ctx = FakeHost(plugin_id="sample").context()
+    seen = []
+
+    async def record(event):
+        await asyncio.sleep(0)
+        seen.append(event.data)
+
+    ctx.events.subscribe("sample.updated", record)
+    asyncio.run(ctx.events.publish_async("sample.updated", {"id": 2}, strict=True))
+    assert seen == [{"id": 2}]
+
+
 def test_context_events_facade_normalizes_event_objects():
     gateway = RecordingGateway()
     ctx = PluginContext("sample", gateway)
@@ -844,7 +859,8 @@ def test_sdk_adapter_passes_context_and_normalizes_host_events():
     def handler(ctx, event):
         received.append((ctx, event.name, event.data, event.source_plugin))
     bound = SdkPluginAdapter.bind_event_handler(adapter, handler)
-    asyncio.run(bound(Event("sample.changed", {"id": 7}, "provider-demo")))
+    assert not asyncio.iscoroutinefunction(bound)
+    bound(Event("sample.changed", {"id": 7}, "provider-demo"))
     assert received == [(adapter._sdk_context, "sample.changed", {"id": 7}, "provider-demo")]
 
 

@@ -132,11 +132,18 @@ def test_shared_redis_ticket_is_consumable_by_a_separate_django_process():
         env = dict(os.environ)
         db_url = urlsplit(env["DATABASE_URL"])
         env["DATABASE_URL"] = urlunsplit(db_url._replace(path="/"+connection.settings_dict["NAME"]))
+        from src.util.ticketUtils import peek_ticket
+        from urllib.parse import parse_qs
+        opaque = parse_qs(urlsplit(ticket.url).query)['ws_ticket'][0]
+        assert peek_ticket('ws', opaque), "ticket must exist before child launch"
         env["WORKSPACE_TEST_TICKET_PATH"] = _path(ticket)
+        # pytest may override cache configuration; propagate the actual test Redis location.
+        from django.conf import settings
+        env["REDIS_URL"] = str(settings.CACHES["default"]["LOCATION"])
         proc = subprocess.run([sys.executable, "-c",
             "import os, django; django.setup(); from django.test import Client; "
             "response=Client().get(os.environ['WORKSPACE_TEST_TICKET_PATH']); "
-            "print('REAL_SECOND_PROCESS_STATUS', response.status_code, response.streaming); response.close()"],
+            "print('REAL_SECOND_PROCESS_STATUS', response.status_code, response.streaming, (response.content[:120].decode('utf-8', 'replace') if not response.streaming else '')); response.close()"],
             cwd=os.getcwd(), env=env, capture_output=True, text=True, timeout=30)
         assert proc.returncode == 0, proc.stderr[-2000:]
         assert "REAL_SECOND_PROCESS_STATUS 200 True" in proc.stdout, proc.stdout[-1000:]

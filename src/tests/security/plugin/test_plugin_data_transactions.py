@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -105,6 +106,7 @@ def test_capability_gateway_pins_generated_identity_for_transaction_lifetime():
 
 
 def test_external_side_effect_is_rejected_while_data_transaction_is_active():
+    gateway = PluginCapabilityGateway(SimpleNamespace(plugin_id="sample"), {"api_version": 2})
     with _without_database_transaction():
         identity = _identity()
         begin_plugin_data_transaction("sample", identity)
@@ -112,6 +114,15 @@ def test_external_side_effect_is_rejected_while_data_transaction_is_active():
             assert is_plugin_data_transaction_active() is True
             with pytest.raises(PluginConflictError, match="事务"):
                 assert_external_side_effect_allowed("network.request")
+            with pytest.raises(PluginConflictError, match="事务"):
+                gateway.call_system("users", "summaries.read", None)
+            with pytest.raises(PluginConflictError, match="事务"):
+                gateway.call_cache("example", "get", None)
+            with pytest.raises(PluginConflictError, match="事务"):
+                gateway.call("network.request")
+            for operation in ("events.publish", "events.publish_strict", "plugins.call_api", "plugins.trigger_hook"):
+                with pytest.raises(PluginConflictError, match="事务"):
+                    asyncio.run(gateway.call_async(operation, "sample.event"))
         finally:
             finish_plugin_data_transaction("sample", identity, rollback=True)
 

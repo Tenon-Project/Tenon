@@ -57,7 +57,39 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_runtime",
         "surface": "plugin loader and release sandbox validation",
         "required_permissions": [],
-        "must_cover": ["扫描仓库真实插件", "下发容器的脚本文本通过", "宿主直接导入和动态执行受限模块被拒绝", "源码无法读取时拒绝加载", "Docker Runner 按生效权限加载并注册网络预检接口", "网络预检拒绝无可信调度委托的调用"],
+        "must_cover": ["扫描仓库真实插件", "下发容器的脚本文本通过", "宿主直接导入和动态执行受限模块被拒绝", "源码无法读取时拒绝加载", "源码或权限变化后重新扫描", "拒绝 YAML 对象构造标签", "Docker Runner 按生效权限加载并注册网络预检接口", "网络预检拒绝无可信调度委托的调用"],
+    },
+    {
+        "id": "plugin_runtime.batch_reads",
+        "area": "plugin_runtime",
+        "surface": "batched plugin data access and read-only protocol commands",
+        "required_permissions": [],
+        "must_cover": [
+            "批量结果按父记录隔离并保持各自排序和上限", "关系超额退回受限分页读取",
+            "资源归属错误拒绝返回", "批量命令校验认证和响应边界",
+        ],
+    },
+    {
+        "id": "plugin_runtime.async_dispatch",
+        "area": "plugin_runtime",
+        "surface": "event subscriptions, API and hook dispatch",
+        "required_permissions": ["plugin.api", "plugin.hook", "event.subscribe"],
+        "must_cover": [
+            "异步调用校验实时启用状态和方法授权", "事件订阅保留调用身份",
+            "取消后同步任务退出前不归还容量", "路由缓存不复用请求参数和权限",
+            "节点回调不阻塞事件循环并保留认证来源", "数据事务中拒绝异步外部调用",
+        ],
+    },
+    {
+        "id": "plugin_runtime.startup_sync",
+        "area": "plugin_runtime",
+        "surface": "prepare_panel and plugin manifest synchronization",
+        "required_permissions": [],
+        "must_cover": [
+            "预检或迁移失败中断启动", "仅完成同步后设置进程标记", "未变化的权限目录不重复写入",
+            "默认授权保留已有拒绝", "按插件隔离设置、权限和审计定义", "审计动作改名后仅当前声明生效",
+            "回滚后重新同步", "首个插件独立注册系统服务", "数据事务内拒绝系统服务和缓存副作用",
+        ],
     },
     {
         "id": "plugin_runtime.retired_contracts",
@@ -244,7 +276,13 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_runtime",
         "surface": "host-executed ProbePort network probes on behalf of sandboxed plugins",
         "required_permissions": ["plugin.probe.execute", "network.access"],
-        "must_cover": ["未声明 plugin.probe.execute 的插件调用探测端口被拒绝", "回环、链路本地与云元数据地址即使出口允许私网也必须拒绝", "出口不声明 allow_private_network 时私网地址被拒绝", "出口 hosts 与 ports 白名单先于地址解析执行", "目标主机为空或非法在 DTO 构造阶段被拒绝", "插件传入非 ProbeTarget 对象被类型拒绝", "探测结论收敛为结构化结果不泄漏套接字与证书原始字节"],
+        "must_cover": [
+            "未声明 plugin.probe.execute 的插件调用探测端口被拒绝",
+            "宿主探测不按 IP 归属过滤，allow_private_network 两种取值均覆盖",
+            "出口 hosts 与 ports 白名单先于地址解析执行", "DNS 解析失败时停止探测",
+            "目标主机为空或非法在 DTO 构造阶段被拒绝", "插件传入非 ProbeTarget 对象被类型拒绝",
+            "探测结论收敛为结构化结果不泄漏套接字与证书原始字节",
+        ],
     },
     {
         "id": "plugin_runtime.database_connection_recovery",
