@@ -81,6 +81,20 @@ class GatewayManagementClient:
             )
         )
 
+    def prepare_image(self, payload: Mapping[str, object]) -> dict[str, object]:
+        identity = {"host_id", "host_instance_id", "request_id", "image_digest", "architecture"}
+        if not isinstance(payload, Mapping) or set(payload) != identity:
+            raise ValueError("Runtime image preparation request fields invalid")
+        result = self._request("/_internal/runtime/images/prepare", payload, expected_status="image_preparation",
+                               expected_extra_fields=identity | {"state", "error_code"}, request_timeout=20.0)
+        if (any(result[key] != payload[key] for key in identity)
+                or type(result["state"]) is not str or result["state"] not in {"ready", "pulling", "busy", "failed"}
+                or (result["state"] == "failed" and (type(result["error_code"]) is not str
+                     or not re.fullmatch(r"image_prepare_[a-z0-9_]{1,48}", result["error_code"])))
+                or (result["state"] != "failed" and result["error_code"] is not None)):
+            raise GatewayControlError("Runtime Gateway image preparation response is invalid")
+        return result
+
     def start(self, payload: Mapping[str, object]) -> dict[str, object]:
         return self._request(
             "/_internal/runtime/start",
@@ -287,6 +301,7 @@ class GatewayManagementClient:
         *,
         expected_status: str,
         expected_extra_fields: set[str] | None = None,
+        request_timeout: float | None = None,
     ) -> dict[str, object]:
         if not isinstance(payload, Mapping):
             raise TypeError("Gateway control payload must be an object")
@@ -315,7 +330,7 @@ class GatewayManagementClient:
         connection = self._connection_factory(
             self._host,
             self._port,
-            self._timeout,
+            min(self._timeout, request_timeout) if request_timeout is not None else self._timeout,
         )
         try:
             connection.request("POST", path, body=body, headers=headers)

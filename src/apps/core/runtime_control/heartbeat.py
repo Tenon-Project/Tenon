@@ -31,6 +31,10 @@ _FIELDS = frozenset(
 )
 
 
+class RuntimeHostCapabilityReportStale(ValueError):
+    """An authenticated, previously unaccepted report exceeded its freshness window."""
+
+
 class RuntimeHostHeartbeatService:
     def __init__(
         self,
@@ -107,8 +111,10 @@ class RuntimeHostHeartbeatService:
                 # forwarded it in its authenticated heartbeat. Cache only a fresh
                 # report, never turn a repeated heartbeat into a fresh probe.
                 report_age = int(now.timestamp()) - capability.reported_at
-                if report_age < -30 or report_age > 90:
-                    raise ValueError("Runtime Host heartbeat capability report is stale")
+                if report_age > 90:
+                    raise RuntimeHostCapabilityReportStale("Runtime Host heartbeat capability report is stale")
+                if report_age < -30:
+                    raise ValueError("Runtime Host heartbeat capability report is from the future")
                 previous = (host.capabilities.get("reported_at") if isinstance(host.capabilities, dict)
                             and host.capabilities.get("challenge") != "panel_local_bootstrap_verified_v1" else None)
                 if type(previous) is int and previous > capability.reported_at:
@@ -170,4 +176,4 @@ class RuntimeHostHeartbeatService:
         return value.astimezone(dt.UTC)
 
 
-__all__ = ["RuntimeHostHeartbeatService"]
+__all__ = ["RuntimeHostHeartbeatService", "RuntimeHostCapabilityReportStale"]

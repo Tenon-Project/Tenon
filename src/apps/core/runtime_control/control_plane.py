@@ -47,6 +47,10 @@ class RuntimeControlError(RuntimeError):
     pass
 
 
+class RuntimeImagePreparationPending(RuntimeControlError):
+    """Admitted image is not yet ready; no real resource lease was acquired."""
+
+
 _OWNER_PLUGIN_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
 
 
@@ -131,6 +135,7 @@ class RuntimeControlService:
         clock: Callable[[], datetime] = timezone.now,
         gateway_id: str = "resource-gateway",
         monotonic_clock: Callable[[], float] = time.monotonic,
+        image_preparation_enabled: bool = False,
     ) -> None:
         if not callable(monotonic_clock):
             raise TypeError("monotonic_clock must be callable")
@@ -140,6 +145,9 @@ class RuntimeControlService:
         self._clock = clock
         self._gateway_id = gateway_id
         self._monotonic = monotonic_clock
+        if type(image_preparation_enabled) is not bool:
+            raise TypeError("image preparation enablement must be boolean")
+        self._image_preparation_enabled = image_preparation_enabled
 
     @staticmethod
     def _locked_start_fence(*, owner: str, resource_id: str, request_id: str, idempotency_key: str, cancel: bool = False) -> tuple[RuntimeStartFence, bool, bool]:
@@ -258,6 +266,8 @@ class RuntimeControlService:
             disk_bytes=spec.volume.bytes_logical_limit,
         )
 
+        warmed_placement = self._prepare_image_before_lease(owner=owner, pool_id=normalized_pool_id,
+            request_id=normalized_request_id, idempotency_key=idempotency_key, spec=spec, reservation=reservation)
         with transaction.atomic():
             fence, _, fence_created = self._locked_start_fence(owner=owner, resource_id=spec.resource_id,
                 request_id=normalized_request_id, idempotency_key=idempotency_key)
@@ -301,6 +311,9 @@ class RuntimeControlService:
                     spec=spec,
                     reservation=reservation,
                 )
+                if self._image_preparation_enabled and placement.pool.pre_pull_images:
+                    if warmed_placement != (str(placement.id), str(placement.host_id), str(placement.host_instance_id)):
+                        raise RuntimeImagePreparationPending("Runtime image preparation requires the current placement")
                 placement_duration = max(
                     0.0,
                     float(self._monotonic()) - placement_started,
@@ -322,6 +335,42 @@ class RuntimeControlService:
                 )
 
             return _summary(lease), observations
+
+    def _prepare_image_before_lease(self, *, owner: str, pool_id: str, request_id: str,
+                                    idempotency_key: str, spec, reservation):
+        if not self._image_preparation_enabled:
+            return None
+        pool_pre_pull = RuntimePool.objects.filter(pk=pool_id).values_list("pre_pull_images", flat=True).first()
+        if pool_pre_pull is not True:
+            return None
+        # Persist only the existing placement anchor and start fence. Never hold
+        # database locks across the remote cache query, or reserve a CPU/GPU/disk
+        # lease before a verified image cache result.
+        with transaction.atomic():
+            self._locked_start_fence(owner=owner, resource_id=spec.resource_id,
+                request_id=request_id, idempotency_key=idempotency_key)
+            if RuntimeLease.objects.filter(idempotency_key=idempotency_key).exists():
+                return None  # Existing acquiring/active lease is revalidated below.
+            placement = self._ensure_placement(owner_plugin_id=owner, pool_id=pool_id, spec=spec, reservation=reservation)
+            if not placement.pool.pre_pull_images:
+                return None
+            from .registry import _canonical_architecture
+            identity = (str(placement.id), str(placement.host_id), str(placement.host_instance_id))
+            payload = {"host_id": identity[1], "host_instance_id": identity[2], "request_id": str(uuid.uuid4()),
+                "image_digest": spec.image_digest, "architecture": _canonical_architecture(placement.architecture)}
+        try:
+            result = self._gateway.prepare_image(payload)
+        except GatewayControlError as error:
+            raise RuntimeImagePreparationPending("Runtime image preparation is unavailable") from error
+        # _ensure_placement already checked exact owner/pool/arch admission;
+        # repeat this placement + admission check in the lease transaction.
+        if result.get("state") == "ready" and all(result.get(key) == val for key, val in payload.items()):
+            return identity
+        if result.get("state") == "failed" and result.get("error_code") in {
+                "image_prepare_architecture_mismatch", "image_prepare_digest_mismatch", "image_prepare_reference_denied",
+                "image_prepare_digest_invalid", "image_prepare_inspect_invalid"}:
+            raise RuntimeControlError("Runtime image preparation failed policy verification")
+        raise RuntimeImagePreparationPending("Runtime image preparation has not completed")
 
     def start(
         self,
@@ -364,6 +413,7 @@ class RuntimeControlService:
             lease=lease,
             spec=spec,
             spec_sha256=spec_sha256,
+            require_cached_image=self._image_preparation_enabled and placement.pool.pre_pull_images,
         )
         try:
             secret_values = {
@@ -716,6 +766,7 @@ class RuntimeControlService:
         lease: RuntimeLease,
         spec,
         spec_sha256: str,
+        require_cached_image: bool = False,
     ) -> RuntimeStartCommand:
         return RuntimeStartCommand(
             request_id=request_id,
@@ -737,6 +788,7 @@ class RuntimeControlService:
             ),
             spec=spec,
             spec_sha256=spec_sha256,
+            require_cached_image=require_cached_image,
         )
 
     @staticmethod
@@ -839,6 +891,7 @@ def _start_command_payload(command: RuntimeStartCommand) -> dict[str, object]:
         "lease": command.lease.to_dict(),
         "spec": command.spec.to_dict(),
         "spec_sha256": command.spec_sha256,
+        **({"require_cached_image": True} if command.require_cached_image else {}),
     }
 
 

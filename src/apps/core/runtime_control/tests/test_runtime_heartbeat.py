@@ -152,3 +152,53 @@ def test_fresh_authenticated_zfs_probe_updates_capability_not_replayed_probe_tim
         _payload(host, observed_at=int(next_probe.timestamp()), capability=named))
     host.refresh_from_db()
     assert host.capabilities == named and host.capability_verified_at == next_probe
+
+
+def _freshness_report(host,now,challenge):
+    return {
+        'schema_version': 1, 'contract': 'runtime.v1', 'host_id': str(host.id),
+        'host_instance_id': str(host.host_instance_id), 'agent_version': host.agent_version,
+        'agent_digest': host.agent_digest, 'architecture': host.architecture,
+        'challenge': challenge, 'reported_at': int(now.timestamp()),
+        'container': True, 'non_root': True, 'cgroup_v2': True, 'disk_hard_quota': True,
+        'inode_quota': False, 'io_limit': True, 'network_namespace': True, 'reverse_proxy': True,
+        'reverse_tunnel': True, 'storage_modes': ['node_local'], 'storage_backend': 'zfs_dataset',
+        'disk_quota_metric': 'referenced_bytes',
+    }
+
+@pytest.mark.django_db(transaction=True)
+def test_slow_panel_does_not_accept_stale_proof_but_new_challenge_recovers(monkeypatch):
+    import hashlib, hmac, json
+    from types import SimpleNamespace
+    from django.test import RequestFactory
+    from src.apps.core.runtime_control import heartbeat as HEARTBEAT, views as VIEWS
+    host=_ready_host()
+    old_proof=_freshness_report(host,NOW,'challenge-0123456789abcdef0123456789abcdef')
+    old_seen=host.last_seen_at
+    secret=b'isolated-test-only-runtime-heartbeat-secret'
+    path='/_internal/runtime/hosts/heartbeat'
+    monkeypatch.setattr(VIEWS,'load_control_secret',lambda _file:secret)
+    def send(now,capability,*,valid=True,**identity):
+        timestamp=int(now.timestamp());nonce=uuid.uuid4().hex
+        payload=json.dumps(_payload(host,observed_at=timestamp,capability=capability,**identity),sort_keys=True,separators=(',',':')).encode()
+        signature=hmac.new(secret,f'v1\nPOST\n{path}\n{timestamp}\n{nonce}\n{hashlib.sha256(payload).hexdigest()}'.encode(),hashlib.sha256).hexdigest()
+        monkeypatch.setattr(VIEWS,'time',SimpleNamespace(time=lambda:timestamp))
+        monkeypatch.setattr(VIEWS,'RuntimeHostHeartbeatService',lambda:HEARTBEAT.RuntimeHostHeartbeatService(clock=lambda:now))
+        response=VIEWS.runtime_host_heartbeat(RequestFactory().post(path,data=payload,content_type='application/json',HTTP_X_SM_CONTROL_TIMESTAMP=str(timestamp),HTTP_X_SM_CONTROL_NONCE=nonce,HTTP_X_SM_CONTROL_SIGNATURE=signature if valid else '0'*64))
+        return response.status_code,json.loads(response.content)
+    for delay in (100,130,160,190):
+        later=NOW+dt.timedelta(seconds=delay)
+        assert send(later,old_proof)==(409,{'ok':False,'error_code':'capability_report_stale'})
+        host.refresh_from_db();assert host.last_seen_at==old_seen and host.capabilities!=old_proof
+    assert send(later,old_proof,valid=False)==(403,{'ok':False,'error_code':'authentication_failed'})
+    assert send(later,old_proof,host_instance_id=str(uuid.uuid4()))==(409,{'ok':False,'error_code':'binding_stale'})
+    assert send(later,{**old_proof,'reported_at':int(later.timestamp())+31})==(409,{'ok':False,'error_code':'binding_stale'})
+    fresh=NOW+dt.timedelta(seconds=200)
+    fresh_proof=_freshness_report(host,fresh,'challenge-new-0123456789abcdef0123456789abcdef')
+    assert send(fresh,fresh_proof)==(200,{'ok':True,'data':{'accepted':True}})
+    host.refresh_from_db();assert host.capabilities==fresh_proof and host.last_seen_at==fresh
+    verified=host.capability_verified_at
+    repeat=fresh+dt.timedelta(minutes=5)
+    assert send(repeat,fresh_proof)==(200,{'ok':True,'data':{'accepted':True}})
+    host.refresh_from_db();assert host.capability_verified_at==verified and host.last_seen_at==repeat
+    assert host.probe_expires_at==repeat+dt.timedelta(seconds=90)

@@ -30,7 +30,7 @@ from .events import (
     parse_runtime_event,
 )
 from .gateway_client import load_control_secret
-from .heartbeat import RuntimeHostHeartbeatService
+from .heartbeat import RuntimeHostHeartbeatService, RuntimeHostCapabilityReportStale
 from .models import RuntimeLeaseState, RuntimeLease
 from src.util.cache_keys import CACHE_PREFIX_RUNTIME_EVENT_NONCE
 
@@ -319,6 +319,10 @@ def runtime_host_heartbeat(request):
     try:
         value = json.loads(body)
         data = RuntimeHostHeartbeatService().touch(value)
+    except RuntimeHostCapabilityReportStale:
+        # The Gateway may refresh this exact mTLS session with a new challenge.
+        # Other identity, auth and capability failures must not request re-auth.
+        return _failure("capability_report_stale", 409)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return _failure("binding_stale", 409)
     return JsonResponse({"ok": True, "data": data}, status=200)

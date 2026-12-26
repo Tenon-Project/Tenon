@@ -849,6 +849,7 @@ class RuntimeStartCommand:
     lease: RuntimeLease
     spec: RuntimeSpec
     spec_sha256: str
+    require_cached_image: bool = False
 
 
 @dataclass(frozen=True)
@@ -876,9 +877,10 @@ def _idempotency_key(value: object, *, path: str) -> str:
 
 
 def parse_runtime_start_command(value: object) -> RuntimeStartCommand:
-    payload = _record(value, path="start_command", fields={
-        "request_id", "idempotency_key", "lease", "spec", "spec_sha256",
-    })
+    fields = {"request_id", "idempotency_key", "lease", "spec", "spec_sha256"}
+    if isinstance(value, Mapping) and "require_cached_image" in value:
+        fields.add("require_cached_image")
+    payload = _record(value, path="start_command", fields=fields)
     if not isinstance(payload["spec"], Mapping):
         raise ContractValidationError("start_command.spec must be an object")
     supplied_hash = _text(payload["spec_sha256"], path="start_command.spec_sha256", minimum=64, maximum=64)
@@ -894,6 +896,7 @@ def parse_runtime_start_command(value: object) -> RuntimeStartCommand:
         lease=lease,
         spec=spec,
         spec_sha256=supplied_hash,
+        require_cached_image=_boolean(payload.get("require_cached_image", False), path="start_command.require_cached_image"),
     )
 
 
