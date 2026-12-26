@@ -44,6 +44,14 @@ class PermissionSeedService:
     def _ensure_wildcard_permission(permission_by_code: dict[str, PermissionCode]) -> None:
         if "*" in permission_by_code:
             return
+        current = PermissionCode.objects.select_for_update().filter(code="*").first()
+        if (
+            current and current.active and current.module_id == "permission_manager"
+            and current.category_id == "system" and current.label_key == "permission.all"
+            and current.description_key == "permission.all.desc" and current.risk_level == "danger"
+        ):
+            permission_by_code["*"] = current
+            return
         permission, _ = PermissionCode.objects.update_or_create(
             code="*",
             defaults={
@@ -71,24 +79,38 @@ class PermissionSeedService:
             self._sync_tables_locked(apply_default_groups=apply_default_groups)
 
     def _sync_tables_locked(self, *, apply_default_groups: bool = True) -> None:
-        permission_by_code: dict[str, PermissionCode] = {}
+        permission_by_code = PermissionCode.objects.select_for_update().in_bulk(
+            [spec.code for manifest in self._registry.manifests for spec in manifest.permissions],
+            field_name="code",
+        )
         managed_module_ids = {manifest.module_id for manifest in self._registry.manifests}
         for manifest in self._registry.manifests:
             for spec in manifest.permissions:
-                permission, _ = PermissionCode.objects.update_or_create(
-                    code=spec.code,
-                    defaults={
-                        "module_id": spec.module_id,
-                        "category_id": spec.category_id,
-                        "label_key": spec.label_key,
-                        "description_key": spec.description_key,
-                        "risk_level": spec.risk_level,
-                        "scopes": list(spec.scopes),
-                        "default_resource_roles": list(spec.default_resource_roles),
-                        "active": True,
-                    },
+                current = permission_by_code.get(spec.code)
+                if (
+                    current and current.active
+                    and current.module_id == spec.module_id
+                    and current.category_id == spec.category_id
+                    and current.label_key == spec.label_key
+                    and current.description_key == spec.description_key
+                    and current.risk_level == spec.risk_level
+                    and current.scopes == list(spec.scopes)
+                    and current.default_resource_roles == list(spec.default_resource_roles)
+                ):
+                    continue
+                fields = {
+                    "module_id": spec.module_id,
+                    "category_id": spec.category_id,
+                    "label_key": spec.label_key,
+                    "description_key": spec.description_key,
+                    "risk_level": spec.risk_level,
+                    "scopes": list(spec.scopes),
+                    "default_resource_roles": list(spec.default_resource_roles),
+                    "active": True,
+                }
+                permission_by_code[spec.code], _ = PermissionCode.objects.update_or_create(
+                    code=spec.code, defaults=fields,
                 )
-                permission_by_code[spec.code] = permission
 
         if any(blueprint.include_all for blueprint in DEFAULT_GROUPS):
             self._ensure_wildcard_permission(permission_by_code)

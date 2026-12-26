@@ -122,7 +122,9 @@ def _run_sync_steps() -> SystemSyncResult:
     from src.apps.package_proxy.services.bootstrap import bootstrap_public_group
     if not SourceGroup.objects.exists():
         bootstrap_public_group()
+    started = time.perf_counter()
     registered_plugins = plugin_manager.sync_plugin_manifests()
+    registered = time.perf_counter()
 
     _purge_retired_setting_rows()
 
@@ -136,6 +138,7 @@ def _run_sync_steps() -> SystemSyncResult:
     migrate_legacy_group_policies_to_resource_grants()
 
     seed_service.invalidate_all_permission_cache()
+    permissions_ready = time.perf_counter()
 
     from src.apps.plugin.core.bootstrap import enable_builtin_auth_adapters
     adapters_enabled = enable_builtin_auth_adapters()
@@ -155,7 +158,9 @@ def _run_sync_steps() -> SystemSyncResult:
 
     Log.info(
         f"系统状态同步完成: 插件清单 {len(registered_plugins)} 个, "
-        f"内置认证适配器新启用 {adapters_enabled} 个, Playbook 模板新建 {templates_created} 个"
+        f"内置认证适配器新启用 {adapters_enabled} 个, Playbook 模板新建 {templates_created} 个，"
+        f"清单登记 {registered - started:.3f}s，权限与配置 {permissions_ready - registered:.3f}s，"
+        f"适配器与默认数据 {time.perf_counter() - permissions_ready:.3f}s"
     )
     return SystemSyncResult(
         plugin_manifests_synced=len(registered_plugins),

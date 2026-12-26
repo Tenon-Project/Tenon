@@ -19,7 +19,7 @@ class EnvironmentProfileTests(TestCase):
         script = (ROOT / "scripts/docker-entrypoint.sh").read_text()
         for status, expected in [(0, "done"), (75, "retry"), (1, "")]:
             result = subprocess.run(
-                ["sh", "-c", 'python() { if [ "$2" = shell ]; then return "$STATUS"; fi; }\n' + script,
+                ["sh", "-c", 'python() { [ "$2" = prepare_panel ] || return 2; return "$STATUS"; }\n' + script,
                  "entrypoint", "sh", "-c",
                  'if [ "$TENON_SYSTEM_SYNC_PID" = "$$" ]; then echo done; else echo retry; fi'],
                 env={"STATUS": str(status), "PATH": os.defpath, "TENON_SYSTEM_SYNC_PID": "stale"},
@@ -172,20 +172,9 @@ print(json.dumps({
         """两种镜像均应在 Daphne 前执行预检、迁移和系统状态同步。"""
         entrypoint = (ROOT / "scripts" / "docker-entrypoint.sh").read_text(encoding="utf-8")
 
-        self.assertIn("python manage.py check_environment", entrypoint)
-        # 预检必须先于迁移：数据库不可达时给出清晰的预检报错而非迁移堆栈，
-        # set -eu 下 check_environment 非零退出即容器拒绝启动。
-        self.assertLess(
-            entrypoint.find("python manage.py check_environment"),
-            entrypoint.find("python manage.py migrate --noinput"),
-            "docker-entrypoint 中预检必须位于迁移之前",
-        )
-        self.assertIn("python manage.py migrate --noinput", entrypoint)
-        self.assertIn("sync_system_state_with_outcome()", entrypoint)
+        self.assertEqual(entrypoint.count("python manage.py prepare_panel"), 1)
         self.assertNotIn("load_plugins_once()", entrypoint)
         self.assertNotIn("initial_data", entrypoint)
-        self.assertIn("RUNTIME_PANEL_LOCAL_BOOTSTRAP", entrypoint)
-        self.assertIn("sync_panel_local_runtime", entrypoint)
         for filename in ("Dockerfile", "Dockerfile.loongarch"):
             dockerfile = (ROOT / filename).read_text(encoding="utf-8")
             self.assertIn('CMD ["sh", "/app/scripts/docker-entrypoint.sh", "daphne"', dockerfile)
