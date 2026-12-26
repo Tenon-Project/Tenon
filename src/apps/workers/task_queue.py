@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -74,6 +75,42 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 return {claim, #expired}
 """
 
+# Reservations exist only for producers that explicitly request coalescing.
+# A retry replaces its own reservation; an older delivery cannot release it.
+_COALESCE_ENQUEUE_SCRIPT = """
+local current = redis.call('GET', KEYS[3])
+if current and current ~= ARGV[1] then return string.sub(current, 1, 36) end
+if tonumber(ARGV[4]) > 0 then
+    redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
+    redis.call('EXPIRE', KEYS[2], ARGV[5])
+else
+    redis.call('LPUSH', KEYS[1], ARGV[3])
+    redis.call('EXPIRE', KEYS[1], ARGV[5])
+end
+redis.call('SET', KEYS[3], ARGV[2], 'EX', ARGV[5])
+return string.sub(ARGV[2], 1, 36)
+"""
+
+_COALESCE_ACK_SCRIPT = """
+if redis.call('ZREM', KEYS[1], ARGV[1]) == 1 then
+    if redis.call('GET', KEYS[2]) == ARGV[2] then redis.call('DEL', KEYS[2]) end
+end
+"""
+
+_COALESCE_RELEASE_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
+"""
+
+
+def _coalesce_reservation(queue: str, task_type: str, key: str) -> str:
+    digest = hashlib.sha256(json.dumps([task_type, key]).encode()).hexdigest()
+    return f"{worker_queue_key(queue)}:coalesce:{digest}"
+
+
+def _coalesce_owner(task: dict) -> str:
+    return f"{task['task_id']}:{task['coalesce_token']}"
+
+
 _RENEW_CLAIM_SCRIPT = """
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
@@ -105,8 +142,14 @@ class TaskQueue:
         delay_seconds: int = 0,
         runtime_wait_attempts: int = 0,
         retryable_error_attempts: int = 0,
+        coalesce_key: str | None = None,
+        coalesce_from_token: str | None = None,
     ) -> str:
-        """入队一个任务，返回 task_id"""
+        """入队并返回任务 ID。
+
+        显式 coalesce_key 合并同一队列、任务类型和作用域内尚未确认的投递；
+        仅用于周期补偿等可重新读取权威状态的任务，不替代业务幂等。
+        """
         if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, int):
             raise ValueError("delay_seconds 必须是整数")
         if not 0 <= delay_seconds <= MAX_DELAY_SECONDS:
@@ -128,9 +171,20 @@ class TaskQueue:
                 "retryable_error_attempts 必须在 0 到 "
                 f"{MAX_RETRYABLE_ERROR_ATTEMPTS} 之间"
             )
+        if coalesce_key is not None and (
+            type(coalesce_key) is not str or not coalesce_key or len(coalesce_key) > 256
+        ):
+            raise ValueError("coalesce_key must be a nonempty string of at most 256 characters")
+        if coalesce_from_token is not None and (
+            coalesce_key is None or task_id is None or type(coalesce_from_token) is not str
+            or len(coalesce_from_token) != 32
+        ):
+            raise ValueError("coalesce retry must identify the original delivery")
         task_id = str(task_id or uuid.uuid4())
         try:
-            uuid.UUID(task_id)
+            parsed_task_id = uuid.UUID(task_id)
+            if coalesce_key is not None and str(parsed_task_id) != task_id:
+                raise ValueError("coalesced task_id must use canonical UUID form")
         except (TypeError, ValueError, AttributeError) as exc:
             raise ValueError("task_id 必须是合法 UUID") from exc
         envelope = TaskEnvelope(
@@ -156,10 +210,25 @@ class TaskQueue:
             serialized["runtime_wait_attempts"] = runtime_wait_attempts
         if retryable_error_attempts:
             serialized["retryable_error_attempts"] = retryable_error_attempts
+        if coalesce_key is not None:
+            serialized["coalesce_key"] = coalesce_key
+            serialized["coalesce_token"] = uuid.uuid4().hex
         encoded = json.dumps(serialized)
         try:
             redis_client = _redis()
-            if delay_seconds:
+            if coalesce_key is not None:
+                owner = _coalesce_owner(serialized)
+                previous = f"{task_id}:{coalesce_from_token}" if coalesce_from_token else ""
+                result = redis_client.eval(
+                    _COALESCE_ENQUEUE_SCRIPT, 3, queue_key, worker_delayed_queue_key(queue),
+                    _coalesce_reservation(queue, task_type, coalesce_key),
+                    previous, owner, encoded, time.time() + delay_seconds if delay_seconds else 0,
+                    CACHE_TTL_WORKER_QUEUE,
+                )
+                existing_id = result.decode() if isinstance(result, bytes) else str(result)
+                if existing_id != task_id:
+                    return existing_id
+            elif delay_seconds:
                 redis_client.zadd(
                     delayed_key,
                     {encoded: time.time() + delay_seconds},
@@ -200,7 +269,14 @@ class TaskQueue:
             _, data = result
             if isinstance(data, bytes):
                 data = data.decode("utf-8", "replace")
-            return json.loads(data)
+            task = json.loads(data)
+            if isinstance(task, dict) and task.get("coalesce_key") and task.get("coalesce_token"):
+                _redis().eval(
+                    _COALESCE_RELEASE_SCRIPT, 1,
+                    _coalesce_reservation(queue, task["task_type"], task["coalesce_key"]),
+                    _coalesce_owner(task),
+                )
+            return task
         except RedisTimeoutError:
             return None
         except Exception as exc:
@@ -257,7 +333,16 @@ class TaskQueue:
 
     @staticmethod
     def acknowledge(delivery: TaskDelivery) -> None:
-        _redis().zrem(worker_claimed_queue_key(delivery.queue), delivery.lease)
+        task = delivery.task
+        if task.get("coalesce_key") and task.get("coalesce_token"):
+            _redis().eval(
+                _COALESCE_ACK_SCRIPT, 2,
+                worker_claimed_queue_key(delivery.queue),
+                _coalesce_reservation(delivery.queue, task["task_type"], task["coalesce_key"]),
+                delivery.lease, _coalesce_owner(task),
+            )
+        else:
+            _redis().zrem(worker_claimed_queue_key(delivery.queue), delivery.lease)
 
     @staticmethod
     def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT) -> None:

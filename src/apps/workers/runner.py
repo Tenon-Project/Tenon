@@ -139,6 +139,7 @@ class WorkerRunner:
                             source_dlq_task_id=source_dlq_task_id or None,
                             delay_seconds=retry_delay,
                             runtime_wait_attempts=next_attempt,
+                            **self._coalesce_retry_kwargs(task),
                         )
                     except Exception as exc:
                         Log.warning(
@@ -387,6 +388,12 @@ class WorkerRunner:
             )
 
     @staticmethod
+    def _coalesce_retry_kwargs(task: dict) -> dict:
+        if task.get("coalesce_key") and task.get("coalesce_token"):
+            return {"coalesce_key": task["coalesce_key"], "coalesce_from_token": task["coalesce_token"]}
+        return {}
+
+    @staticmethod
     def _defer_retryable_error(
         task: dict,
         *,
@@ -437,6 +444,7 @@ class WorkerRunner:
                 source_dlq_task_id=source_dlq_task_id or None,
                 delay_seconds=delay_seconds,
                 retryable_error_attempts=next_attempt,
+                **WorkerRunner._coalesce_retry_kwargs(task),
             )
         except Exception as enqueue_error:
             Log.warning(
