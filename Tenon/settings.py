@@ -783,6 +783,8 @@ RUNTIME_CONTROL_SECRET_FILE = os.getenv(
 RUNTIME_GATEWAY_CONTROL_TIMEOUT = float(
     os.getenv("RUNTIME_GATEWAY_CONTROL_TIMEOUT", "90")
 )
+# Roll out compatible Gateway and Agent first. Off preserves legacy hosts.
+RUNTIME_SAFE_IMAGE_PREPARATION_ENABLED = os.getenv("RUNTIME_SAFE_IMAGE_PREPARATION_ENABLED", "0") == "1"
 RUNTIME_CA_CERTIFICATE_FILE = os.getenv(
     "RUNTIME_CA_CERTIFICATE_FILE",
     "/run/secrets/runtime_ca",
