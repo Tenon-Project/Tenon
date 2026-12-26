@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import inspect
 import random
 import uuid
 from copy import deepcopy
@@ -212,13 +214,15 @@ class FakeHostGateway:
 
         return "*" in self.permissions or permission in self.permissions or permission in set(self.current_user.get("permissions") or [])
 
-    def call(self, operation: str, *args, **kwargs):
-        """按能力名称调用 Fake Host mock 实现。"""
-
+    def _record_call(self, operation, args, kwargs):
         if self.v3_transaction_snapshots:
             raise PluginConflictError(f"数据事务中禁止调用外部能力: {operation}")
 
         self.calls.append((operation, args, kwargs))
+
+    def call(self, operation: str, *args, **kwargs):
+        """按能力名称调用 Fake Host mock 实现。"""
+        self._record_call(operation, args, kwargs)
         handlers = {
             "settings.get": self._settings_get,
             "settings.set": self._settings_set,
@@ -849,6 +853,8 @@ class FakeHostGateway:
             return self._v3_record(target, matched[0]) if matched else None
         start = (query.page - 1) * query.page_size
         records = [self._v3_record(target, row) for row in matched[start:start + query.page_size]]
+        if query.include:
+            records = self._v3_expand_relations(target, records, query.include)
         return PageDTO(tuple(records), len(matched), query.page, query.page_size)
 
     def _v3_expand_relations(
@@ -889,8 +895,22 @@ class FakeHostGateway:
         return result
 
     async def call_async(self, operation: str, *args, **kwargs):
-        """异步能力调用入口，测试环境直接委托同步实现。"""
+        if operation in ("events.publish", "events.publish_strict"):
+            self._record_call(operation, args, kwargs)
+            event = self._record_event(*args, **kwargs)
 
+            async def invoke(handler):
+                result = handler(event)
+                if inspect.isawaitable(result):
+                    await result
+
+            handlers = list(self.event_subscriptions.get(event["event_name"], ()))
+            results = await asyncio.gather(*(invoke(h) for h in handlers), return_exceptions=True)
+            if operation == "events.publish_strict":
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+            return None
         return self.call(operation, *args, **kwargs)
 
     def _container_images_list_ready(self, search="", architecture="", limit=100):
@@ -1012,9 +1032,13 @@ class FakeHostGateway:
         available = str(name or "") in self.capabilities
         return {"available": available, "name": name, "requested": version, "host_version": self.capabilities.get(str(name or ""))}
 
-    def _events_publish(self, event_name: str, data=None):
+    def _record_event(self, event_name: str, data=None):
         event = {"event_name": event_name, "data": data or {}, "published_at": self.fixed_time}
         self.events.append(event)
+        return event
+
+    def _events_publish(self, event_name: str, data=None):
+        event = self._record_event(event_name, data)
         for handler in list(self.event_subscriptions.get(event_name, [])):
             if callable(handler):
                 handler(event)
@@ -1244,7 +1268,11 @@ class FakeHostGateway:
             "revoked": False,
         }
 
-    def _workers_enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key=None, *, delay_seconds=0):
+    def _workers_enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key=None, *, delay_seconds=0, coalesce_key=None):
+        if coalesce_key is not None:
+            for task in self.tasks.values():
+                if (task["queue"], task["task_type"], task.get("coalesce_key"), task["status"]) == (queue, task_type, coalesce_key, "queued"):
+                    return task
         task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{queue}:{task_type}:{idempotency_key}:{len(self.tasks)}"))
         self.tasks[task_id] = {
             "task_id": task_id,
@@ -1253,6 +1281,7 @@ class FakeHostGateway:
             "payload": payload,
             "status": "queued",
             "delay_seconds": int(delay_seconds),
+            **({"coalesce_key": coalesce_key} if coalesce_key is not None else {}),
         }
         return self.tasks[task_id]
 

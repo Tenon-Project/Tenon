@@ -103,8 +103,13 @@ def apply_default_role_grants(plugin_id: str, raw: object) -> int:
                 )
                 continue
             group_created = False
+            existing = set(GroupPermissionNode.objects.filter(
+                group=group, node__in=nodes, context_hash='global',
+            ).values_list('node', flat=True))
             for node in nodes:
-                _, created = GroupPermissionNode.objects.update_or_create(
+                if node in existing:
+                    continue
+                _, created = GroupPermissionNode.objects.get_or_create(
                     group=group,
                     node=node,
                     context_hash='global',

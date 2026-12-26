@@ -385,8 +385,18 @@ class RealtimeStreamPortAdapter:
         return StreamSubscriptionTicket(url=url, expires_at=expires_at)
 
     def _registered(self, stream_id: str) -> bool:
+        """Only a live, exact shared registration authorizes subscription."""
         with self._lock:
-            return stream_id in self._registry
+            try:
+                entry = self._entry_from_payload(cache.get(self._registry_cache_key(stream_id)))
+                if (entry is None or entry.spec.stream_id != stream_id
+                        or not stream_id.startswith(_plugin_namespace_prefix(entry.plugin_id))):
+                    return False
+            except Exception:
+                # Subscription cannot trust an obsolete local entry on Redis failure.
+                return False
+            self._registry[stream_id] = entry
+            return True
 
 
 __all__ = [

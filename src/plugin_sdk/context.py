@@ -259,6 +259,10 @@ class _EventsApi:
         event_name = normalize_event_name(event_name)
         return self._gateway.call("events.publish_strict", event_name, data)
 
+    async def publish_async(self, event_name: str, data: Any = None, *, strict: bool = False):
+        operation = "events.publish_strict" if strict else "events.publish"
+        return await self._gateway.call_async(operation, normalize_event_name(event_name), data)
+
     def _build_handler(self, event_name: str, handler, *, close_callback=None):
         async def wrapped(event, *args, **kwargs):
             normalized = self._normalize_event(event, default_name=event_name)
@@ -489,6 +493,11 @@ class _ObjectStorageApi:
         return self._gateway.call("object_storage.read_immutable", key,
             expected_sha256=expected_sha256, expected_size=expected_size)
 
+    def read_immutable_many(self, specifications, *, timeout_seconds: float):
+        """Read ordered exact (key, SHA256, size) tuples or fail the whole batch."""
+        return self._gateway.call("object_storage.read_immutable_many", specifications,
+            timeout_seconds=timeout_seconds)
+
     def tombstone_immutable(self, key: str, *, expected_sha256: str, expected_size: int):
         return self._gateway.call("object_storage.tombstone_immutable", key,
             expected_sha256=expected_sha256, expected_size=expected_size)
@@ -713,7 +722,7 @@ class _TasksApi:
     def __init__(self, gateway):
         self._gateway = gateway
 
-    def enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key: str | None = None, *, delay_seconds: int = 0):
+    def enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key: str | None = None, *, delay_seconds: int = 0, coalesce_key: str | None = None):
         return self._gateway.call(
             "workers.enqueue",
             queue,
@@ -721,6 +730,7 @@ class _TasksApi:
             payload,
             idempotency_key=idempotency_key,
             delay_seconds=delay_seconds,
+            **({"coalesce_key": coalesce_key} if coalesce_key is not None else {}),
         )
 
     def status(self, task_id: str):
@@ -786,7 +796,7 @@ class _WorkersApi:
     def __init__(self, gateway):
         self._gateway = gateway
 
-    def enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key: str | None = None, *, delay_seconds: int = 0):
+    def enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key: str | None = None, *, delay_seconds: int = 0, coalesce_key: str | None = None):
         return self._gateway.call(
             "workers.enqueue",
             queue,
@@ -794,6 +804,7 @@ class _WorkersApi:
             payload,
             idempotency_key=idempotency_key,
             delay_seconds=delay_seconds,
+            **({"coalesce_key": coalesce_key} if coalesce_key is not None else {}),
         )
 
     def register_handler(self, task_type: str, handler, timeout_seconds: int | None = None):

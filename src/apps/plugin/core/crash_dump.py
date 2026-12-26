@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import linecache
@@ -633,6 +634,12 @@ def _encode_bounded_dump(payload: dict[str, Any]) -> bytes:
     trimmed["traceback"] = tb
     trimmed["truncated"] = True
     return json.dumps(trimmed, ensure_ascii=False, indent=2).encode("utf-8", errors="replace")
+
+
+async def capture_plugin_error_dump_async(
+    plugin_id: str, exc: BaseException, *, context: PluginDumpContext,
+) -> str | None:
+    return await asyncio.to_thread(capture_plugin_error_dump, plugin_id, exc, context=context)
 
 
 def capture_plugin_error_dump(

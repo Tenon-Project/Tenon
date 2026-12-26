@@ -1,4 +1,5 @@
 import re
+from functools import lru_cache
 from weakref import WeakKeyDictionary
 
 import hashlib
@@ -473,6 +474,7 @@ def _dashboard_payload(req) -> dict:
     }
 
 
+@lru_cache(maxsize=2048)
 def _compile_plugin_route(route_path: str):
     route_path = str(route_path or '').strip('/')
     if len(route_path) > 200:
@@ -581,7 +583,6 @@ def _dependency_enable_confirmation_response(exc: PluginDependencyEnableConfirma
         },
     )
 def _get_enabled_plugin(plugin_id: str):
-    from src.apps.plugin.models import Plugin as PluginModel
     from src.apps.plugin.core.manager import (
         PermissionNotApprovedError,
         PluginAgreementRequiredError,
@@ -589,8 +590,7 @@ def _get_enabled_plugin(plugin_id: str):
         SandboxNotConfirmedError,
     )
 
-    db_plugin = PluginModel.objects.filter(name=plugin_id).first()
-    if not db_plugin or db_plugin.status != 'enabled':
+    if not _plugin_is_enabled(plugin_id):
         return None, api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"), http_status=404)
     plugin = plugin_manager.registry.get_plugin(plugin_id)
     if not plugin:
@@ -2626,11 +2626,22 @@ def _ensure_plugin_api_routes_registered(plugin_id: str, route_path: str = ""):
     from src.apps.plugin.core.manager import plugin_manager
 
     routes = plugin_manager.registry.get_all_api_routes().get(plugin_id, [])
-    if routes and (not route_path or any(_match_plugin_route(route.get('path'), route_path) is not None for route in routes)):
+    if routes and not route_path:
         return routes
 
     plugin = plugin_manager.registry.get_plugin(plugin_id)
     info = plugin_manager._loader.get_loaded_plugin(plugin_id)
+    if routes:
+        declared = ((info or {}).get('manifest') or {}).get('api_routes') or ()
+        if not declared or (len(routes) == len(declared) and all(
+            route['path'] == definition.get('path')
+            for route, definition in zip(routes, declared)
+        )):
+            return routes
+        if any(_match_plugin_route(route.get('path'), route_path) is not None for route in routes):
+            return routes
+        if not any(_match_plugin_route(item.get('path'), route_path) is not None for item in declared):
+            return routes
     if plugin is None:
         try:
             plugin = plugin_manager.ensure_plugin_runtime_loaded(plugin_id)

@@ -9,7 +9,7 @@ import tempfile
 import threading
 import uuid
 from django.test import TransactionTestCase
-from unittest.mock import patch, MagicMock, AsyncMock
+from unittest.mock import patch, MagicMock, AsyncMock, mock_open
 from src.util.cache_keys import CACHE_KEY_PLUGIN_UNINSTALL
 from src.tests.base import BaseTestCase, TransactionBaseTestCase
 from src.apps.plugin.models import (
@@ -5328,15 +5328,8 @@ class PluginManagerTests(BaseTestCase):
         self.assertIsNone(result)
 
     @patch('src.apps.plugin.models.Plugin.objects.filter')
-    @patch('src.apps.plugin.core.manager.sync_to_async')
-    def test_handle_plugin_action_error_returns_detail(self, mock_sync_to_async, mock_filter):
-        def immediate_sync_to_async(func):
-            async def wrapper(*args, **kwargs):
-                return func(*args, **kwargs)
-            return wrapper
-
-        mock_sync_to_async.side_effect = immediate_sync_to_async
-        mock_filter.return_value.first.return_value = MagicMock()
+    def test_handle_plugin_action_error_returns_detail(self, mock_filter):
+        mock_filter.return_value.exists.return_value = True
 
         def bad_handler(payload):
             raise RuntimeError('node action exploded')
@@ -7356,19 +7349,15 @@ class PluginSandboxTests(BaseTestCase):
     def test_validate_plugin_code_clean(self):
         with patch('os.path.isdir', return_value=True), \
              patch('os.walk', return_value=[('/tmp/backend', [], ['clean.py'])]), \
-             patch('builtins.open', MagicMock()):
-            with patch('src.apps.plugin.core.sandbox.ASTValidator.validate', return_value=[]):
-                warnings = self.sandbox.validate_plugin_code('/tmp/plugin')
-                self.assertEqual(warnings, [])
+             patch('builtins.open', mock_open(read_data='x = 1')):
+            self.assertEqual(self.sandbox.validate_plugin_code('/tmp/plugin'), [])
 
     def test_validate_plugin_code_with_warnings(self):
         with patch('os.path.isdir', return_value=True), \
              patch('os.walk', return_value=[('/tmp/backend', [], ['bad.py'])]), \
-             patch('builtins.open', MagicMock()):
-            with patch('src.apps.plugin.core.sandbox.ASTValidator.validate',
-                       return_value=['import warning']):
-                warnings = self.sandbox.validate_plugin_code('/tmp/plugin')
-                self.assertEqual(len(warnings), 1)
+             patch('builtins.open', mock_open(read_data='import socket')):
+            warnings = self.sandbox.validate_plugin_code('/tmp/plugin')
+            self.assertEqual(warnings, ['/tmp/backend/bad.py: 导入被禁止的模块: socket'])
 
     def test_compile_restricted_code_fallback(self):
         with patch('src.apps.plugin.core.sandbox.RESTRICTED_PYTHON_AVAILABLE', False):
@@ -7824,13 +7813,8 @@ class PluginLoaderTests(BaseTestCase):
             'id: test-plugin\nname: Test Plugin\nversion: 1.0.0\n'
             'api_version: 2\nsdk_version: ^3.0\n'
         )
-        from io import StringIO
         with patch('os.path.isfile', return_value=True), \
-             patch('builtins.open', MagicMock(return_value=StringIO(manifest_content))), \
-             patch('yaml.safe_load', return_value={
-                 'id': 'test-plugin', 'name': 'Test Plugin', 'version': '1.0.0',
-                 'api_version': 2, 'sdk_version': '^3.0',
-             }):
+             patch('builtins.open', mock_open(read_data=manifest_content)):
             manifest = self.loader.load_manifest('/tmp/plugin')
             self.assertEqual(manifest['id'], 'test-plugin')
 
@@ -7883,8 +7867,7 @@ class PluginLoaderTests(BaseTestCase):
 
     def test_load_manifest_missing_required_field(self):
         with patch('os.path.isfile', return_value=True), \
-             patch('builtins.open', MagicMock()), \
-             patch('yaml.safe_load', return_value={'id': 'test-plugin'}):
+             patch('builtins.open', mock_open(read_data='id: test-plugin')):
             with self.assertRaises(ValueError):
                 self.loader.load_manifest('/tmp/plugin')
 

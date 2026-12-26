@@ -8,6 +8,7 @@ from importlib._bootstrap import _ModuleLockManager
 import inspect
 import re
 import threading
+import time
 import yaml
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -66,6 +67,11 @@ from src.apps.plugin.permissions import (
 )
 from src.apps.plugin.core.management_commands import normalize_management_command_definitions
 
+
+try:
+    from yaml import CSafeLoader as ManifestLoader
+except ImportError:
+    from yaml import SafeLoader as ManifestLoader
 
 MANIFEST_FILENAME = 'plugin.yaml'
 
@@ -411,7 +417,7 @@ class PluginLoader:
                     return copy.deepcopy(cached.get('manifest', {}))
 
         with open(manifest_path, 'r', encoding='utf-8') as f:
-            manifest = yaml.safe_load(f)
+            manifest = yaml.load(f, Loader=ManifestLoader)
 
         for field in REQUIRED_MANIFEST_FIELDS:
             if field not in manifest:
@@ -1107,6 +1113,7 @@ class PluginLoader:
         approved_capability_ids: Optional[List[str]] = None,
         apply_retirement: bool = False,
     ) -> BasePlugin:
+        started = time.perf_counter()
         manifest = self.load_manifest(plugin_dir)
         plugin_id = manifest['id']
 
@@ -1132,12 +1139,14 @@ class PluginLoader:
                     Log.debug(f"[PluginLoader] 插件 {plugin_id} 代码检查: {w}")
                 raise ValueError(f"插件 {plugin_id} 包含沙箱禁止的代码: {'; '.join(warnings[:5])}")
 
+        scanned = time.perf_counter()
         if migrate_plugin_data(plugin_dir, plugin_id):
             Log.info(f"[PluginLoader] 插件 {plugin_id} 旧数据已自动迁移")
         requirements_path = os.path.join(plugin_dir, 'requirements.txt')
         if os.path.isfile(requirements_path):
             self._setup_plugin_venv(plugin_id, plugin_dir)
 
+        prepared = time.perf_counter()
         backend_dir = os.path.join(plugin_dir, 'backend')
         try:
             plugin_class = self._find_plugin_class(plugin_id, backend_dir, manifest, sandbox_disabled, permissions)
@@ -1205,6 +1214,7 @@ class PluginLoader:
         from src.apps.plugin.core.database import register_api_v2_models
 
         try:
+            imported = time.perf_counter()
             models = register_api_v2_models(plugin_id, manifest.get("database_models", []))
             if apply_retirement:
                 from src.apps.plugin.core.retired_contracts import apply_retired_contracts, discover_retired_contracts
@@ -1217,6 +1227,7 @@ class PluginLoader:
                 )
                 if cleanup.legacy_tables_pending:
                     raise ValueError(f"退役插件仍有 {cleanup.legacy_tables_pending} 张旧表没有迁移目标")
+            schema_ready = time.perf_counter()
             self._loaded_plugins[plugin_id] = {
                 'instance': plugin_instance,
                 'manifest': manifest,
@@ -1237,6 +1248,7 @@ class PluginLoader:
                     sandbox_disabled=sandbox_disabled,
                 )
             plugin_instance._auto_subscribe_hooks()
+            initialized = time.perf_counter()
             self._register_from_manifest(plugin_instance, manifest, register_callables=False)
             register_plugin_guard(
                 plugin_id,
@@ -1248,7 +1260,13 @@ class PluginLoader:
             )
             register_plugin_docs(plugin_id, plugin_dir, manifest.get('docs'))
             self._register_agent_tool_modules(plugin_instance, manifest)
-            Log.success(f"[PluginLoader] 插件 {plugin_id} ({manifest['name']} v{manifest['version']}) 加载成功")
+            finished = time.perf_counter()
+            Log.success(
+                f"[PluginLoader] 插件 {plugin_id} ({manifest['name']} v{manifest['version']}) 加载成功 "
+                f"{finished - started:.3f}s（检查 {scanned - started:.3f}s，数据与依赖 {prepared - scanned:.3f}s，"
+                f"导入 {imported - prepared:.3f}s，表结构 {schema_ready - imported:.3f}s，"
+                f"初始化 {initialized - schema_ready:.3f}s，注册 {finished - initialized:.3f}s）"
+            )
             # 生命周期事件在加载完全成功后发布（上面任一步失败会走 except 补偿
             # 并整体推翻加载）；载荷只含插件身份，事件机制非阻断。
             _publish_plugin_lifecycle_event(

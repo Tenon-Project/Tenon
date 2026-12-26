@@ -1,7 +1,9 @@
 import ast
 import asyncio
+import inspect
 import builtins
 import contextlib
+import hashlib
 import io
 import os
 import re
@@ -9,6 +11,7 @@ import threading
 import sys
 import sysconfig
 import traceback
+from collections import OrderedDict
 from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextvars import ContextVar, copy_context
@@ -58,6 +61,8 @@ PLUGIN_SYNC_QUEUE_DEPTH = 64
 PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS = 5.0
 PLUGIN_SYNC_CAPACITY_ERROR_TYPE = "ExecutionCapacityError"
 PLUGIN_SYNC_CAPACITY_RETRY_AFTER = 1
+_JOB_LOG_EXPORT_SLOTS = threading.BoundedSemaphore(2)
+_JOB_LOG_EXPORT_SANDBOX_TIMEOUT = 105
 
 
 BLOCKED_OS_FUNCTIONS = {
@@ -1088,7 +1093,8 @@ class ASTValidator:
     }
 
     @staticmethod
-    def validate(source_code: str, filepath: str = '', blocked_modules: Optional[Set[str]] = None) -> List[str]:
+    def validate(source_code: str, filepath: str = '', blocked_modules: Optional[Set[str]] = None,
+                 *, sink_strings: Optional[List[str]] = None) -> List[str]:
         if blocked_modules is None:
             blocked_modules = BLOCKED_MODULES_BASE | BLOCKED_MODULES_NETWORK
         warnings = []
@@ -1099,7 +1105,16 @@ class ASTValidator:
 
         os_module_aliases = {'os'}
         blocked_os_function_aliases = set()
+        checks = []
+        dynamic_nodes = []
         for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom, ast.Attribute, ast.Call)):
+                checks.append(node)
+            if isinstance(node, ast.Assign) or (
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in _DYNAMIC_EXEC_SINK_NAMES
+            ):
+                dynamic_nodes.append(node)
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == 'os':
@@ -1109,7 +1124,9 @@ class ASTValidator:
                     if alias.name in BLOCKED_OS_FUNCTIONS:
                         blocked_os_function_aliases.add(alias.asname or alias.name)
 
-        for node in ast.walk(tree):
+        if sink_strings is not None:
+            sink_strings.extend(_dynamic_strings_from_nodes(dynamic_nodes))
+        for node in checks:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if _is_module_blocked(alias.name, blocked_modules):
@@ -1210,10 +1227,14 @@ def _collect_dynamic_execution_strings(source_code: str) -> List[str]:
     except Exception:
         return []
 
+    return _dynamic_strings_from_nodes(ast.walk(tree))
+
+
+def _dynamic_strings_from_nodes(nodes) -> List[str]:
     sink_strings: List[str] = []
     sink_names: Set[str] = set()
     bound_strings: Dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Assign):
             folded = _fold_constant_string(node.value)
             if folded is not None:
@@ -1250,6 +1271,9 @@ def _collect_dynamic_execution_strings(source_code: str) -> List[str]:
 
 
 class PluginSandbox:
+    _scan_lock = threading.Lock()
+    _clean_scans = OrderedDict()
+    _scan_capacity = 4096
     _instance = None
     _instance_lock = threading.Lock()
     #: 同步执行器工作线程数（与模块常量保持一致，供测试与容量评估引用）。
@@ -1355,7 +1379,14 @@ class PluginSandbox:
                     with open(filepath, 'r', encoding='utf-8') as fh:
                         content = fh.read()
 
-                    ast_warnings = ASTValidator.validate(content, filepath, blocked)
+                    digest = hashlib.sha256(content.encode('utf-8')).digest()
+                    key = (filepath, digest, blocked)
+                    with self._scan_lock:
+                        if key in self._clean_scans:
+                            self._clean_scans.move_to_end(key)
+                            continue
+                    sink_strings = []
+                    ast_warnings = ASTValidator.validate(content, filepath, blocked, sink_strings=sink_strings)
                     warnings.extend(ast_warnings)
 
                     # Word-boundary aware substring scan: the AST validator
@@ -1367,7 +1398,13 @@ class PluginSandbox:
                     # elsewhere (e.g. container scripts dispatched to nodes)
                     # never execute inside the panel process and must not be
                     # flagged — see _collect_dynamic_execution_strings.
-                    sink_strings = _collect_dynamic_execution_strings(content)
+                    if not sink_strings:
+                        if not ast_warnings:
+                            with self._scan_lock:
+                                self._clean_scans[key] = None
+                                if len(self._clean_scans) > self._scan_capacity:
+                                    self._clean_scans.popitem(last=False)
+                        continue
                     # AST 层已就同一文件同一模块报过告警时不再重复。按 AST 层
                     # 的两种确切文案做全等比较——子串匹配会被 socket 与
                     # socketserver 这类「模块名互为子串」的组合误抑制。
@@ -1403,7 +1440,64 @@ class PluginSandbox:
     def execute_safe(self, plugin_id: str, func: Callable, *args, permissions: Optional[List[str]] = None,
                      plugin_dir: str = None, sandbox_disabled: bool = False, timeout: int | None = None,
                      **kwargs) -> Any:
+        return self._execute_safe_impl(plugin_id, func, args, kwargs, permissions, plugin_dir,
+                                       sandbox_disabled, timeout, None)
+
+    def _execute_job_log_export(self, plugin_id, func, args, kwargs, permissions, plugin_dir):
+        if plugin_id != 'training-core':
+            raise ValueError("unexpected job log export plugin")
+        return self._execute_safe_impl(plugin_id, func, args, kwargs, permissions, plugin_dir,
+                                       False, _JOB_LOG_EXPORT_SANDBOX_TIMEOUT, _JOB_LOG_EXPORT_SLOTS)
+
+    def _execute_safe_impl(self, plugin_id, func, args, kwargs, permissions, plugin_dir,
+                           sandbox_disabled, timeout, route_slots):
         timeout = self._resolve_timeout(plugin_id, timeout)
+        future = self._submit_sync(plugin_id, func, args, kwargs, permissions, plugin_dir,
+                                   sandbox_disabled, route_slots, PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeoutError as error:
+            # Python 线程不能安全地强制终止。槽位直到任务真实退出才释放，
+            # 因此卡死插件最多占满有界执行器，而不会无限占用请求线程或创建线程。
+            future.cancel()
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+
+            dump_id = capture_plugin_error_dump(
+                plugin_id,
+                error,
+                context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=getattr(func, "__name__", ""), extra={"timeout_seconds": timeout}),
+            ) or ""
+            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行超时 ({timeout}s)")
+            raise PluginExecutionError(
+                plugin_id,
+                f"执行超时 ({timeout}s)",
+                "TimeoutError",
+                dump_id=dump_id,
+            ) from error
+        except PluginExecutionError:
+            raise
+        except Exception as error:
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+
+            dump_id = capture_plugin_error_dump(
+                plugin_id,
+                error,
+                context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
+            ) or ""
+            message, trace, sensitive = _safe_execution_failure(error)
+            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
+            retryable, retry_after = _plugin_retry_metadata(error)
+            raise PluginExecutionError(
+                plugin_id,
+                message,
+                type(error).__name__,
+                retryable=retryable,
+                retry_after=retry_after,
+                dump_id=dump_id,
+            ) from (None if sensitive else error)
+
+    def _submit_sync(self, plugin_id, func, args, kwargs, permissions, plugin_dir,
+                     sandbox_disabled, route_slots, queue_timeout):
         caller_context = copy_context()
 
         def run_with_context():
@@ -1469,10 +1563,18 @@ class PluginSandbox:
                 with host_runtime_context():
                     _close_worker_connections()
 
-        if not self._sync_execution_slots.acquire(timeout=PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS):
+        if route_slots is not None and not route_slots.acquire(blocking=False):
+            raise PluginExecutionError(
+                plugin_id, "日志导出并发已满", PLUGIN_SYNC_CAPACITY_ERROR_TYPE,
+                retryable=True, retry_after=PLUGIN_SYNC_CAPACITY_RETRY_AFTER,
+            )
+        slots = self._sync_execution_slots
+        if not slots.acquire(timeout=queue_timeout):
+            if route_slots is not None:
+                route_slots.release()
             Log.error(
                 f"[PluginSandbox] 插件 {plugin_id} 同步执行容量已耗尽"
-                f"（{PLUGIN_SYNC_QUEUE_TIMEOUT_SECONDS}s 内无可用槽位）"
+                f"（{queue_timeout}s 内无可用槽位）"
             )
             raise PluginExecutionError(
                 plugin_id,
@@ -1484,50 +1586,18 @@ class PluginSandbox:
         try:
             future = self._ensure_sync_executor().submit(run_with_context)
         except Exception:
-            self._sync_execution_slots.release()
+            slots.release()
+            if route_slots is not None:
+                route_slots.release()
             raise
-        future.add_done_callback(lambda _future: self._sync_execution_slots.release())
-        try:
-            return future.result(timeout=timeout)
-        except FutureTimeoutError as error:
-            # Python 线程不能安全地强制终止。槽位直到任务真实退出才释放，
-            # 因此卡死插件最多占满有界执行器，而不会无限占用请求线程或创建线程。
-            future.cancel()
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
 
-            dump_id = capture_plugin_error_dump(
-                plugin_id,
-                error,
-                context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=getattr(func, "__name__", ""), extra={"timeout_seconds": timeout}),
-            ) or ""
-            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行超时 ({timeout}s)")
-            raise PluginExecutionError(
-                plugin_id,
-                f"执行超时 ({timeout}s)",
-                "TimeoutError",
-                dump_id=dump_id,
-            ) from error
-        except PluginExecutionError:
-            raise
-        except Exception as error:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+        def release_slots(_future):
+            slots.release()
+            if route_slots is not None:
+                route_slots.release()
 
-            dump_id = capture_plugin_error_dump(
-                plugin_id,
-                error,
-                context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
-            ) or ""
-            message, trace, sensitive = _safe_execution_failure(error)
-            Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
-            retryable, retry_after = _plugin_retry_metadata(error)
-            raise PluginExecutionError(
-                plugin_id,
-                message,
-                type(error).__name__,
-                retryable=retryable,
-                retry_after=retry_after,
-                dump_id=dump_id,
-            ) from (None if sensitive else error)
+        future.add_done_callback(release_slots)
+        return future
 
     async def execute_safe_async(self, plugin_id: str, func: Callable, *args, permissions: Optional[List[str]] = None,
                                  plugin_dir: str = None, sandbox_disabled: bool = False, **kwargs) -> Any:
@@ -1543,30 +1613,25 @@ class PluginSandbox:
             context['callable_globals'] = None
         try:
             timeout = self._execution_timeouts.get(plugin_id, self._default_timeout)
-            is_coroutine_func = asyncio.iscoroutinefunction(func)
-            with _execution_import_guard(), runtime_guard():
-                ctx = copy_context()
-                if is_coroutine_func:
-                    result = await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
-                else:
-                    loop = asyncio.get_event_loop()
-                    def run_with_context():
-                        with host_runtime_context():
-                            _close_worker_connections()
-                        try:
-                            return ctx.run(func, *args, **kwargs)
-                        finally:
-                            with host_runtime_context():
-                                _close_worker_connections()
-                    result = await asyncio.wait_for(
-                        loop.run_in_executor(None, run_with_context),
-                        timeout=timeout
-                    )
-            return result
-        except asyncio.TimeoutError as error:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
 
-            dump_id = capture_plugin_error_dump(
+            async def invoke():
+                if asyncio.iscoroutinefunction(func):
+                    return await func(*args, **kwargs)
+                future = self._submit_sync(plugin_id, func, args, kwargs, permissions, plugin_dir,
+                                           sandbox_disabled, None, 0)
+                result = await asyncio.wrap_future(future)
+                if inspect.isawaitable(result):
+                    return await result
+                return result
+
+            with _execution_import_guard(), runtime_guard():
+                return await asyncio.wait_for(invoke(), timeout=timeout)
+        except PluginExecutionError:
+            raise
+        except asyncio.TimeoutError as error:
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
+
+            dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 error,
                 context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=getattr(func, "__name__", ""), extra={"timeout_seconds": timeout}),
@@ -1574,9 +1639,9 @@ class PluginSandbox:
             Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行超时 ({timeout}s)")
             raise PluginExecutionError(plugin_id, f"执行超时 ({timeout}s)", 'TimeoutError', dump_id=dump_id)
         except ImportError as e:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
 
-            dump_id = capture_plugin_error_dump(
+            dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 e,
                 context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=getattr(func, "__name__", "")),
@@ -1585,9 +1650,9 @@ class PluginSandbox:
             Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {message}")
             raise PluginExecutionError(plugin_id, f"导入被阻止: {message}", type(e).__name__, dump_id=dump_id) from (None if sensitive else e)
         except Exception as e:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
 
-            dump_id = capture_plugin_error_dump(
+            dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 e,
                 context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),

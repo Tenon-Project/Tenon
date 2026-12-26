@@ -125,6 +125,7 @@ ctx.users.get_current_profile()  # 固定的、已声明的系统用户读取
 ctx.data.repository("MyModel")  # 已声明插件模型的受限仓储
 ctx.cache.namespace("state")    # 已声明的逻辑缓存命名空间
 ctx.events.publish("my.event", payload)  # 发布事件
+await ctx.events.publish_async("my.event", payload, strict=True)  # 协程等待订阅完成，失败时抛出 EventDeliveryError
 ctx.tasks.enqueue("plugin", "my_task", payload)  # 投递 worker 任务
 ctx.approval_execution.request(...)  # 请求 Guard 委托审批（SDK 4.0）
 guard.preflight(kind="power_control", payload={...})  # 插件自有 Guard 类型

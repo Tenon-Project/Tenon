@@ -2628,6 +2628,12 @@ class SchedulerPortAdapter:
     _default: "SchedulerPortAdapter | None" = None
 
     PLUGIN_SCHEDULER_QUEUE = "plugin-scheduler"
+    # Only these host-reviewed, exact existing jobs receive dedicated queues.
+    # No plugin manifest can pick another owner's control/priority queue.
+    _ISOLATED_WORKSPACE_JOBS = {
+        ("training-workspace", "training-workspace-runtime-renewals", "training_workspace.runtime_renewal_dispatch"): "workspace-renewals",
+        ("training-workspace", "training-workspace-environment-preview", "training_workspace.environment_preview"): "workspace-previews",
+    }
 
     def __init__(self, *, runner=None, task_queue_cls=None):
         self._runner = runner or _InProcessSchedulerRunner()
@@ -2658,11 +2664,15 @@ class SchedulerPortAdapter:
 
     def _tick(self, spec: SchedulerJobSpec) -> None:
         tick_ts = int(time.time())
+        dedicated = self._ISOLATED_WORKSPACE_JOBS.get((spec.plugin_id, spec.job_id, spec.task_type))
+        options = ({"coalesce_key": f"sched:{spec.plugin_id}:{spec.job_id}"}
+                   if dedicated and spec.single_instance else {})
         self._task_queue_cls.enqueue(
-            queue=self.PLUGIN_SCHEDULER_QUEUE,
+            queue=dedicated or self.PLUGIN_SCHEDULER_QUEUE,
             task_type=spec.task_type,
             payload=dict(spec.payload or {}),
             idempotency_key=self._idempotency_key(spec, tick_ts),
+            **options,
         )
 
     def start(self) -> bool:
@@ -3160,6 +3170,34 @@ def _clamp_int(value: object, default: int, minimum: int, maximum: int) -> int:
     return number
 
 
+# These exact fixed Node guard errors contain no resource path or source bytes.
+# Unknown, malformed and attacker-controlled text is never returned or cached.
+_GUARDED_ARTIFACT_NODE_FAILURE_CODES = {
+    "guarded artifact requires exact stopped current workload": "workload_not_stopped",
+    "workload already closed; late action refused": "workload_closed",
+    "guarded artifact directory differs from workload output root": "output_root_mismatch",
+    "guarded artifact transfer plan changed": "plan_changed",
+    "guarded artifact plan identity mismatch": "plan_changed",
+    "guarded artifact chunk outside immutable plan": "range_rejected",
+    "guarded artifact identity changed": "source_changed",
+    "guarded artifact changed while reading": "source_changed",
+    "guarded artifact archive changed": "source_changed",
+    "guarded artifact archive changed while reading": "source_changed",
+    "guarded artifact source unavailable": "source_unavailable",
+    "previous host operation is still draining; retry after completion": "owner_busy",
+    "guarded artifact collection retired": "owner_retired",
+}
+
+
+def _guarded_artifact_node_failure(res, plugin_id, action, request_id):
+    if (type(res) is dict and res.get("ok") is False and res.get("plugin_id") == plugin_id
+            and res.get("action") == action and res.get("request_id") == request_id):
+        detail = res.get("error")
+        if type(detail) is str:
+            return _GUARDED_ARTIFACT_NODE_FAILURE_CODES.get(detail, "node_action_unavailable")
+    return "node_action_unavailable"
+
+
 class HostOpsPortAdapter:
     OPERATION_CACHE_INDEX_PREFIX = "plugin_node_operation"
     OPERATION_CACHE_TTL_SECONDS = 120
@@ -3284,6 +3322,16 @@ class HostOpsPortAdapter:
             timeout_seconds=action_info.get('timeout_seconds', 30),
             actor_user_id=request_user_id,
         )
+        if suffix == "collect_manifest" and (
+                type(res) is not dict or res.get("ok") is not True
+                or res.get("plugin_id") != self.plugin_id or res.get("action") != action
+                or res.get("request_id") != request_id
+                or (type(res.get("result")) is dict and res["result"].get("ok") is False)):
+            # A manifest is metadata-only, but its error can contain arbitrary
+            # filesystem text. Only fixed classifications cross this boundary.
+            return {"request_id": request_id, "status": "failed", "action": action,
+                    "result": {"ok": False, "error": "guarded artifact manifest unavailable",
+                               "error_code": _guarded_artifact_node_failure(res,self.plugin_id,action,request_id)}}
         if guarded_chunk:
             # This signed operation is synchronous. Never put source bytes
             # (including decrypted base64) into the general operation cache,
@@ -3291,7 +3339,8 @@ class HostOpsPortAdapter:
             if (not isinstance(res, dict) or res.get("ok") is not True or res.get("plugin_id") != self.plugin_id
                     or res.get("action") != action or res.get("request_id") != request_id):
                 return {"request_id": request_id, "status": "failed", "action": action,
-                        "result": {"ok": False, "error": "guarded artifact chunk unavailable"}}
+                        "result": {"ok": False, "error": "guarded artifact chunk unavailable",
+                                   "error_code": _guarded_artifact_node_failure(res,self.plugin_id,action,request_id)}}
             from src.apps.node_manager.services.artifact_chunk_envelope import open_chunk
             try:
                 chunk = open_chunk(str(node_uuid),action,payload,res.get("result"),

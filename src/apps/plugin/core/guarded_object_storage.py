@@ -8,11 +8,22 @@ The caller's job receipt/intent must remain durable until tombstone verified.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as ReadTimeout
 from hashlib import sha256
+from threading import BoundedSemaphore
+from time import monotonic
 import hmac
 import json
 import re
 from botocore.exceptions import ClientError
+
+
+_READ_BATCH_ITEMS = 64
+_READ_BATCH_BYTES = 16 * 1024 * 1024
+_READ_BATCH_SECONDS = 15
+_READ_WORKERS = 8
+_READ_POOL = ThreadPoolExecutor(max_workers=_READ_WORKERS, thread_name_prefix="guarded-read")
+_READ_CAPACITY = BoundedSemaphore(2 * _READ_WORKERS)
 
 
 class GuardedStorageUnavailable(RuntimeError):
@@ -302,6 +313,83 @@ class GuardedObjectStorage:
             raise GuardedStorageUnavailable("immutable object absent")
         self.audit(self.owner, key, digest, size, "read", "verified")
         return data
+
+    def _read_batch_item(self, key, digest, size, deadline):
+        # No capability invocation, Django access or caller context is passed
+        # to workers. The fixed owner/bucket port performs the same physical
+        # verification as a single read, including live policy and version checks.
+        if monotonic() >= deadline:
+            raise GuardedStorageUnavailable("guarded read batch deadline exceeded")
+        self._verify_bucket()
+        if monotonic() >= deadline:
+            raise GuardedStorageUnavailable("guarded read batch deadline exceeded")
+        self._verify_versions(key)
+        if monotonic() >= deadline:
+            raise GuardedStorageUnavailable("guarded read batch deadline exceeded")
+        state, _, data = self._read_state(key, digest, size)
+        if state == "tombstoned":
+            raise GuardedStorageTombstoned("immutable data destroyed")
+        if state != "exists_same":
+            raise GuardedStorageUnavailable("immutable object absent")
+        return data
+
+    def read_immutable_many(self, specifications, *, timeout_seconds):
+        """Bounded, ordered, all-or-error reads using this owner only."""
+        if (
+            type(specifications) not in (list, tuple)
+            or not 1 <= len(specifications) <= _READ_BATCH_ITEMS
+            or type(timeout_seconds) not in (int, float)
+            or not 0 < timeout_seconds <= _READ_BATCH_SECONDS
+        ):
+            raise GuardedStorageConflict("invalid guarded read batch")
+        deadline = monotonic() + timeout_seconds
+        items = []
+        total = 0
+        for specification in specifications:
+            if type(specification) not in (list, tuple) or len(specification) != 3:
+                raise GuardedStorageConflict("invalid guarded read item")
+            item = self._prepare(*specification, verify=False)
+            total += item[2]
+            if total > _READ_BATCH_BYTES:
+                raise GuardedStorageConflict("guarded read batch exceeds byte cap")
+            items.append(item)
+
+        def remaining():
+            value = deadline - monotonic()
+            if value <= 0:
+                raise GuardedStorageUnavailable("guarded read batch deadline exceeded")
+            return value
+
+        output = []
+        for start in range(0, len(items), _READ_WORKERS):
+            wave = items[start:start + _READ_WORKERS]
+            futures = []
+            try:
+                for item in wave:
+                    if not _READ_CAPACITY.acquire(timeout=remaining()):
+                        raise GuardedStorageUnavailable("guarded read batch capacity unavailable")
+                    try:
+                        future = _READ_POOL.submit(self._read_batch_item, *item, deadline)
+                    except Exception:
+                        _READ_CAPACITY.release()
+                        raise
+                    futures.append(future)
+                    future.add_done_callback(lambda _done: _READ_CAPACITY.release())
+                for item, future in zip(wave, futures):
+                    data = future.result(timeout=remaining())
+                    remaining()
+                    # Exact durable reservation and live tombstone state are
+                    # checked on the original host invocation thread.
+                    self.audit(self.owner, *item, "read", "verified")
+                    remaining()
+                    output.append(data)
+            except ReadTimeout as exc:
+                raise GuardedStorageUnavailable("guarded read batch deadline exceeded") from exc
+            finally:
+                for future in futures:
+                    future.cancel()
+        remaining()
+        return tuple(output)
 
     def tombstone_immutable(self, key, *, expected_sha256, expected_size):
         key, digest, size = self._prepare(

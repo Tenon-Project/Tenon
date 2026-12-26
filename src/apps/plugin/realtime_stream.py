@@ -13,6 +13,8 @@ WS Consumer 不解析任何客户端消息体（流是单向的）。
 from __future__ import annotations
 
 import json
+import re
+from asgiref.sync import sync_to_async
 
 from channels.generic.websocket import AsyncWebsocketConsumer
 from django.http import (
@@ -80,6 +82,11 @@ class PluginStreamConsumer(AsyncWebsocketConsumer):
         if not plugin_id or not local:
             await self.close(code=4400)
             return
+        if _workspace_telemetry_stream(plugin_id, local) or (
+            plugin_id == "training-core" and _match_training_core_telemetry(local) is not None
+        ):
+            await self.close(code=4403)
+            return
         stream_id = _full_stream_id(plugin_id, local)
 
         ticket_plugin_id = str(ticket_payload.get("plugin_id") or "")
@@ -127,6 +134,119 @@ class PluginStreamConsumer(AsyncWebsocketConsumer):
             Log.warning(f"[PluginStream] forward failed: {exc}")
 
 
+_UUID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_TRAINING_TELEMETRY = re.compile(rf"jobs/({_UUID_PATTERN})/telemetry")
+_TRAINING_EXPERIMENT_TELEMETRY = re.compile(rf"experiments/({_UUID_PATTERN})/telemetry")
+_TRAINING_PROJECT_TELEMETRY = re.compile(rf"projects/({_UUID_PATTERN})/telemetry")
+_TRAINING_PROJECTS_LIST_TELEMETRY = re.compile(r"users/([1-9][0-9]*)/projects-telemetry")
+
+
+def _match_training_core_telemetry(local: str) -> tuple[str, dict[str, object]] | None:
+    match = _TRAINING_TELEMETRY.fullmatch(local)
+    if match:
+        return ("training.job.telemetry.authorized", {"job_id": match.group(1)})
+    match = _TRAINING_EXPERIMENT_TELEMETRY.fullmatch(local)
+    if match:
+        return ("training.experiment.telemetry.authorized", {"experiment_id": match.group(1)})
+    match = _TRAINING_PROJECT_TELEMETRY.fullmatch(local)
+    if match:
+        return ("training.project.telemetry.authorized", {"project_id": match.group(1)})
+    match = _TRAINING_PROJECTS_LIST_TELEMETRY.fullmatch(local)
+    if match:
+        return ("training.projects.telemetry.authorized", {"user_id": int(match.group(1))})
+    return None
+
+
+def _workspace_telemetry_stream(plugin_id: str, local: str) -> bool:
+    return plugin_id == "training-workspace" and local == "admin/workspaces/telemetry"
+
+
+def _workspace_telemetry_authorized(user_id: int) -> bool:
+    """Global invalidation stream: check the current host principal, not a ticket flag."""
+    if type(user_id) is not int or user_id <= 0:
+        return False
+    try:
+        from src.apps.core.authz.service import default_authorization_service as authz
+        from src.apps.user_manager.models import User
+        user = User.objects.filter(pk=user_id, disable=False).first()
+        return bool(user is not None and authz.is_superuser(user)
+                    and authz.check_user_permission(user, "plugin.manage"))
+    except Exception:
+        return False
+
+
+def _training_core_telemetry_authorized(user_id: int, api_name: str, api_kwargs: dict[str, object]) -> bool:
+    if type(user_id) is not int or user_id <= 0:
+        return False
+    try:
+        from src.apps.plugin.core.invocation import create_invocation_context, InvocationContextManager
+        from src.apps.plugin.core.manager import plugin_manager
+        context = create_invocation_context(
+            caller_plugin_id="system",
+            target_plugin_id="training-core",
+            capability="plugin.api",
+            callable_name=api_name,
+            actor_user_id=user_id,
+        )
+        with InvocationContextManager(context):
+            outcome = plugin_manager.registry.call_plugin_api(
+                "system", "training-core", api_name, **api_kwargs
+            )
+        return type(outcome) is dict and outcome == {"allowed": True}
+    except Exception:
+        return False
+
+
+def _telemetry_authorized(user_id: int, job_id: str) -> bool:
+    return _training_core_telemetry_authorized(user_id, "training.job.telemetry.authorized", {"job_id": job_id})
+
+
+def _guard_telemetry_response(response, *, user_id: int, job_id: str | None = None, authorize=None):
+    """Authorize each emitted batch; idle keepalive also rechecks access."""
+    if not response.streaming:
+        return HttpResponseForbidden("telemetry requires a locally guarded stream")
+    if authorize is not None:
+        authorized = authorize
+    else:
+        def authorized() -> bool:
+            if job_id is None:
+                return _workspace_telemetry_authorized(user_id)
+            return _telemetry_authorized(user_id, job_id)
+    upstream = response.streaming_content
+    original = response._iterator
+    if response.is_async:
+        async def guarded():
+            try:
+                async for chunk in upstream:
+                    if not await sync_to_async(authorized, thread_sensitive=True)():
+                        break
+                    yield chunk
+            finally:
+                try:
+                    if hasattr(upstream, "aclose"):
+                        await upstream.aclose()
+                finally:
+                    if original is not upstream and hasattr(original, "aclose"):
+                        await original.aclose()
+        response.streaming_content = guarded()
+    else:
+        def guarded():
+            try:
+                for chunk in upstream:
+                    if not authorized():
+                        break
+                    yield chunk
+            finally:
+                try:
+                    if hasattr(upstream, "close"):
+                        upstream.close()
+                finally:
+                    if original is not upstream and hasattr(original, "close"):
+                        original.close()
+        response.streaming_content = guarded()
+    return response
+
+
 class PluginStreamSSEView(View):
     """SSE 端点：消费一次性 ws_ticket，再代理到 django-eventstream。
 
@@ -168,6 +288,16 @@ class PluginStreamSSEView(View):
         if not adapter._registered(stream_id):
             return HttpResponseNotFound("stream not found")
 
+        training_telemetry = _match_training_core_telemetry(stream_id_local) if plugin_id == "training-core" else None
+        if training_telemetry:
+            api_name, api_kwargs = training_telemetry
+            if request.GET.get("es-meta") or not _training_core_telemetry_authorized(payload.get("user_id"), api_name, api_kwargs):
+                return HttpResponseForbidden("telemetry access denied")
+
+        workspace_telemetry = _workspace_telemetry_stream(plugin_id, stream_id_local)
+        if workspace_telemetry and (request.GET.get("es-meta") or not _workspace_telemetry_authorized(payload.get("user_id"))):
+            return HttpResponseForbidden("telemetry access denied")
+
         try:
             import django_eventstream
         except ImportError:
@@ -177,7 +307,18 @@ class PluginStreamSSEView(View):
         # ``django_eventstream.views.events`` 接受 ``view_kwargs``-shaped 关键字参数：
         # ``channels=[...]`` 直接指定订阅频道，避免依赖 ChannelManager。
         view = django_eventstream.views.events
-        return view(request, channels=[channel])
+        response = view(request, channels=[channel])
+        if training_telemetry:
+            api_name, api_kwargs = training_telemetry
+            uid = payload["user_id"]
+            return _guard_telemetry_response(
+                response,
+                user_id=uid,
+                authorize=lambda: _training_core_telemetry_authorized(uid, api_name, api_kwargs),
+            )
+        if workspace_telemetry:
+            return _guard_telemetry_response(response, user_id=payload["user_id"])
+        return response
 
 
 # 兼容旧引用 — 新代码应使用 PluginStreamSSEView.as_view()

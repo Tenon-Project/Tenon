@@ -52,7 +52,8 @@ class RuntimeControlPortAdapter:
                     settings.RUNTIME_CONTROL_SECRET_FILE
                 ),
                 timeout_seconds=settings.RUNTIME_GATEWAY_CONTROL_TIMEOUT,
-            )
+            ),
+            image_preparation_enabled=getattr(settings, "RUNTIME_SAFE_IMAGE_PREPARATION_ENABLED", False),
         )
 
     def cancel_start(self, request: RuntimeCancelStartRequest) -> dict[str, object]:

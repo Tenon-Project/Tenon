@@ -484,7 +484,6 @@ def _assert_setting_available(plugin, definition: Dict[str, Any]):
         raise PluginDefinitionError(f"设置项 {key} 已存在，不能由插件覆盖")
 
 
-@transaction.atomic
 def _write_if_changed(instance, fields: Dict[str, Any]) -> bool:
     """字段全等时跳过 UPDATE（幂等同步的核心：重复注册零写入）。
 
@@ -497,7 +496,8 @@ def _write_if_changed(instance, fields: Dict[str, Any]) -> bool:
         return False
     for field_name, field_value in fields.items():
         state[field_name] = field_value
-    instance.save()
+    with transaction.atomic():
+        instance.save()
     return True
 
 
@@ -506,6 +506,11 @@ def register_plugin_setting(plugin_id: str, definition: Dict[str, Any], permissi
     _ensure_definition_permission(permissions, 'setting.define')
     plugin = _ensure_plugin_model(plugin_id)
     item = normalize_setting_definition(plugin_id, definition)
+    return _store_setting(plugin, item)
+
+
+@transaction.atomic
+def _store_setting(plugin, item):
     _assert_setting_available(plugin, item)
 
     from src.apps.plugin.models import PluginSettingDefinition
@@ -588,6 +593,10 @@ def register_plugin_permission(plugin_id: str, definition: Dict[str, Any], permi
     _ensure_definition_permission(permissions, 'permission.define')
     plugin = _ensure_plugin_model(plugin_id)
     item = normalize_permission_definition(plugin_id, definition)
+    return _store_permission(plugin, item)
+
+
+def _store_permission(plugin, item):
     _assert_global_permission_available(plugin, item['permission'], item['translate'])
 
     from src.apps.permission_manager.models import PermissionCode
@@ -603,8 +612,13 @@ def register_plugin_permission(plugin_id: str, definition: Dict[str, Any], permi
     permission_code = PermissionCode.objects.filter(code=item['permission']).first()
     if permission_code is None:
         permission_code = PermissionCode(code=item['permission'])
+    _write_if_changed(permission_code, _permission_code_fields(plugin, item))
+    return perm_def
+
+
+def _permission_code_fields(plugin, item):
     category_id = f"plugin.{plugin.name}.{item['category']}" if item['category'] else f"plugin.{plugin.name}"
-    _write_if_changed(permission_code, {
+    return {
         'module_id': plugin.name,
         'category_id': category_id[:120],
         'label_key': item['translate'],
@@ -615,8 +629,7 @@ def register_plugin_permission(plugin_id: str, definition: Dict[str, Any], permi
         'scopes': item['scopes'],
         'default_resource_roles': item['default_resource_roles'],
         'active': True,
-    })
-    return perm_def
+    }
 
 
 @transaction.atomic
@@ -625,6 +638,10 @@ def register_plugin_audit_action(plugin_id: str, definition: Dict[str, Any], per
     _ensure_definition_permission(permissions, 'audit.define')
     plugin = _ensure_plugin_model(plugin_id)
     item = normalize_audit_action_definition(plugin_id, definition)
+    return _store_audit_action(plugin, item)
+
+
+def _store_audit_action(plugin, item):
 
     from src.apps.plugin.models import PluginAuditActionDefinition
 
@@ -645,6 +662,87 @@ def _manifest_permission_items(manifest: Dict[str, Any]) -> List[Dict[str, Any]]
         + list(manifest.get('permission_items') or [])
         + list(manifest.get('permissions_defined') or [])
     )
+
+
+def _sync_settings(plugin, items, permissions):
+    from src.apps.plugin.models import PluginSettingDefinition
+    from src.apps.setting.models import Settings
+
+    if not items:
+        return set()
+    _ensure_definition_permission(_resolve_call_permissions(plugin.name, permissions), 'setting.define')
+    normalized = [normalize_setting_definition(plugin.name, item) for item in items]
+    keys = {item['key'] for item in normalized}
+    existing = {}
+    for row in PluginSettingDefinition.objects.filter(key__in=keys):
+        if row.plugin_id != plugin.pk:
+            raise PluginDefinitionError(f"设置项 {row.key} 已由其他插件注册")
+        existing[row.key] = row
+    values = Settings.objects.filter(key__in=keys).only('key', 'value').in_bulk(field_name='key')
+    changed = set()
+    for item in normalized:
+        key = item['key']
+        definition = existing.get(key)
+        if key in changed or definition is None or key not in values:
+            _store_setting(plugin, item)
+            changed.add(key)
+            continue
+        _write_if_changed(definition, {**item, 'active': True})
+        if item['data_type'] == 'secret':
+            _migrate_plaintext_secret_setting(plugin, definition, values[key])
+    return keys
+
+
+def _sync_permissions(plugin, items, permissions):
+    from src.apps.permission_manager.models import PermissionCode
+
+    normalized = [normalize_permission_definition(plugin.name, item) for item in items]
+    names = {item['permission'] for item in normalized}
+    if not names:
+        return names
+    _ensure_definition_permission(_resolve_call_permissions(plugin.name, permissions), 'permission.define')
+    definitions = {
+        row['permission']: row for row in plugin.permission_definitions.filter(
+            permission__in=names, active=True,
+        ).values('permission', 'translate', 'description', 'label_i18n', 'description_i18n',
+                 'risk_level', 'category', 'scopes', 'default_resource_roles')
+    }
+    codes = {
+        row['code']: row for row in PermissionCode.objects.filter(code__in=names).values(
+            'code', 'module_id', 'category_id', 'label_key', 'description_key', 'label_i18n',
+            'description_i18n', 'risk_level', 'scopes', 'default_resource_roles', 'active',
+        )
+    }
+    changed = set()
+    for item in normalized:
+        name = item['permission']
+        expected_code = {'code': name, **_permission_code_fields(plugin, item)}
+        if name in changed or definitions.get(name) != item or codes.get(name) != expected_code:
+            _store_permission(plugin, item)
+            changed.add(name)
+    return names
+
+
+def _sync_audits(plugin, items, permissions, deactivate_missing):
+    if items:
+        _ensure_definition_permission(_resolve_call_permissions(plugin.name, permissions), 'audit.define')
+    existing = {(row.action, row.module): row for row in plugin.audit_action_definitions.all()}
+    seen = set()
+    for raw in items:
+        item = normalize_audit_action_definition(plugin.name, raw)
+        key = item['action'], item['module']
+        row = existing.get(key)
+        if row is None:
+            row = _store_audit_action(plugin, item)
+            existing[key] = row
+        else:
+            _write_if_changed(row, {**item, 'active': True})
+        seen.add(row.pk)
+    if deactivate_missing:
+        for row in existing.values():
+            if row.pk not in seen and row.active:
+                row.active = False
+                row.save(update_fields=['active', 'updated_at'])
 
 
 @transaction.atomic
@@ -671,23 +769,16 @@ def sync_manifest_definitions(plugin_id: str, manifest: Dict[str, Any], deactiva
         _MANIFEST_SYNC_EPOCHS[plugin_id] = epoch
     permissions = get_manifest_permission_names(manifest)
     plugin = _ensure_plugin_model(plugin_id)
-    seen_settings = set()
-    seen_permissions = set()
-    seen_audits = set()
 
     if _has_permission(permissions, 'setting.define'):
-        for item in manifest.get('settings') or []:
-            registered = register_plugin_setting(plugin_id, item, permissions)
-            seen_settings.add(registered.key)
+        seen_settings = _sync_settings(plugin, manifest.get('settings') or [], permissions)
         if deactivate_missing:
-            plugin.setting_definitions.exclude(key__in=seen_settings).update(active=False)
+            plugin.setting_definitions.filter(active=True).exclude(key__in=seen_settings).update(active=False)
 
     if _has_permission(permissions, 'permission.define'):
-        for item in _manifest_permission_items(manifest):
-            registered = register_plugin_permission(plugin_id, item, permissions)
-            seen_permissions.add(registered.permission)
+        seen_permissions = _sync_permissions(plugin, _manifest_permission_items(manifest), permissions)
         if deactivate_missing:
-            plugin.permission_definitions.exclude(permission__in=seen_permissions).update(active=False)
+            plugin.permission_definitions.filter(active=True).exclude(permission__in=seen_permissions).update(active=False)
             cleanup_inactive_permission_items(plugin_id)
 
     from .default_role_grants import apply_default_role_grants
@@ -696,14 +787,7 @@ def sync_manifest_definitions(plugin_id: str, manifest: Dict[str, Any], deactiva
     apply_default_role_grants(plugin_id, manifest.get('default_role_grants'))
 
     if _has_permission(permissions, 'audit.define'):
-        for item in manifest.get('audit_actions') or []:
-            registered = register_plugin_audit_action(plugin_id, item, permissions)
-            seen_audits.add((registered.action, registered.module))
-        if deactivate_missing:
-            for audit_def in plugin.audit_action_definitions.all():
-                if (audit_def.action, audit_def.module) not in seen_audits:
-                    audit_def.active = False
-                    audit_def.save(update_fields=['active', 'updated_at'])
+        _sync_audits(plugin, manifest.get('audit_actions') or [], permissions, deactivate_missing)
 
     def remember_sync() -> None:
         """仅缓存本次已提交且未失效的定义同步。"""

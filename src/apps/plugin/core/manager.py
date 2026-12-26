@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Concatenate, Dict, List, Optional, ParamSpec, Tuple, TypeVar, TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
 from django.conf import settings
 from src.apps.plugin.core.file_paths import check_data_dir, validate_package_data
 from src.apps.plugin.core.data_migration import migrate_plugin_data
@@ -497,23 +498,11 @@ class PluginManager:
             discovered = self.discover_all_plugin_dirs()
             Log.info(f"[PluginManager] 发现 {len(discovered)} 个插件")
 
-            from src.apps.plugin.models import Plugin as PluginModel
-
             plugin_entries = []
             for plugin_dir, dir_name, is_builtin in discovered:
                 try:
                     manifest = self._loader.load_manifest(plugin_dir)
-                    plugin_id = manifest.get('id', dir_name)
                     sandbox_disabled = manifest_disables_sandbox(manifest)
-
-                    db_plugin = PluginModel.objects.filter(name=plugin_id).first()
-                    if not db_plugin:
-                        self._sync_manifest_to_db(
-                            manifest, dir_name,
-                            sandbox_disabled=sandbox_disabled, is_builtin=is_builtin,
-                        )
-                        Log.info(f"[PluginManager] 新插件 {plugin_id} 已登记，默认禁用，等待用户启用")
-                        continue
 
                     db_plugin = self._sync_manifest_to_db(
                         manifest, dir_name,
@@ -521,7 +510,7 @@ class PluginManager:
                     )
 
                     if db_plugin and db_plugin.status != 'enabled':
-                        Log.info(f"[PluginManager] 插件 {plugin_id} 状态为 {db_plugin.status}，跳过加载")
+                        Log.info(f"[PluginManager] 插件 {db_plugin.name} 状态为 {db_plugin.status}，跳过加载")
                         continue
 
                     plugin_entries.append({
@@ -1350,10 +1339,10 @@ class PluginManager:
 
         plugin_id = action.split(':', 2)[1] if ':' in action else ''
         from src.apps.plugin.models import Plugin as PluginModel
-        db_plugin = await sync_to_async(
-            lambda: PluginModel.objects.filter(name=plugin_id, status='enabled').first()
+        enabled = await database_sync_to_async(
+            lambda: PluginModel.objects.filter(name=plugin_id, status='enabled').exists()
         )()
-        if not db_plugin:
+        if not enabled or self._registry.get_node_action(action) is not action_info:
             Log.warning(f"[PluginManager] 插件动作来自未启用插件: {action}")
             return {'error': '插件不可用'}
 
@@ -1380,18 +1369,9 @@ class PluginManager:
                     if asyncio.iscoroutinefunction(handler):
                         result = await handler(payload)
                     else:
-                        result = handler(payload)
-                elif asyncio.iscoroutinefunction(handler):
-                    result = await self._sandbox.execute_safe_async(
-                        plugin_id,
-                        handler,
-                        payload,
-                        permissions=permissions,
-                        plugin_dir=context.plugin_dir if context else None,
-                        sandbox_disabled=False,
-                    )
+                        result = await database_sync_to_async(handler, thread_sensitive=False)(payload)
                 else:
-                    result = self._sandbox.execute_safe(
+                    result = await self._sandbox.execute_safe_async(
                         plugin_id,
                         handler,
                         payload,
@@ -1414,9 +1394,9 @@ class PluginManager:
                 'error_detail': detail,
             }
         except Exception as e:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
 
-            dump_id = capture_plugin_error_dump(
+            dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 e,
                 context=PluginDumpContext(phase="plugin.node_action", callable_name=action,
@@ -1965,10 +1945,8 @@ class PluginManager:
                 directory_name=dir_name,
                 icon=_normalize_icon(manifest.get('icon', {})),
                 is_builtin=is_builtin,
+                status='disabled',
             )
-            obj.status = 'disabled'
-            obj.save(update_fields=['status'])
-            created = True
         else:
             # 幂等同步：字段全等时跳过 UPDATE，避免重复加载路径的写放大。
             from src.apps.plugin.core.definitions import _write_if_changed
@@ -1985,11 +1963,6 @@ class PluginManager:
                 'is_builtin': is_builtin,
             })
             obj = existing_obj
-            created = False
-        if created:
-            obj.status = 'disabled'
-            obj.save(update_fields=['status'])
-        else:
             update_fields = []
             if approved_permissions_override is not None:
                 allowed = set(approval_ids).union(obj.approved_permissions or [])

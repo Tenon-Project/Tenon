@@ -22,6 +22,7 @@ from src.apps.core.runtime_control.ticket_control import (
     default_runtime_ticket_service as _default_runtime_ticket_service,
 )
 from src.apps.plugin.base import BasePlugin
+from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
 from src.apps.plugin.core.sandbox import (
     PluginExecutionError,
     host_runtime_context,
@@ -359,7 +360,6 @@ class PluginCapabilityGateway:
         """SDK v3 专用系统客户端的私有分发入口。"""
         if not self.is_api_v2:
             raise PermissionError("仅 api_version: 2 插件可以调用声明式系统服务")
-        from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
         from src.apps.core.modules.registry import default_module_registry
         from src.apps.core.plugin_services.dispatcher import SystemServiceDispatcher
 
@@ -418,7 +418,6 @@ class PluginCapabilityGateway:
         """SDK v3 缓存客户端的私有分发入口，物理 key 不跨越此边界。"""
         if not self.is_api_v2:
             raise PermissionError("仅 api_version: 2 插件可以调用声明式缓存")
-        from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
         from src.apps.plugin.core.plugin_cache import PluginCacheGateway
 
         assert_external_side_effect_allowed(f"cache:{namespace}:{operation}")
@@ -493,7 +492,7 @@ class PluginCapabilityGateway:
         with self._rate_lock:
             try:
                 self._check_rate("secrets.attempt", max_calls=40, window_seconds=10.0)
-            except PermissionError as exc:
+            except PluginRateLimitError as exc:
                 audit_event = not self._secret_attempt_limit_reported
                 self._secret_attempt_limit_reported = True
                 raise _SecretAttemptRateLimitError(
@@ -667,6 +666,7 @@ class PluginCapabilityGateway:
             "object_storage.write": self._object_storage_write,
             "object_storage.write_immutable": self._object_storage_write_immutable,
             "object_storage.read_immutable": self._object_storage_read_immutable,
+            "object_storage.read_immutable_many": self._object_storage_read_immutable_many,
             "object_storage.tombstone_immutable": self._object_storage_tombstone_immutable,
             "object_storage.compose": self._object_storage_compose,
             "object_storage.sha256": self._object_storage_sha256,
@@ -735,12 +735,7 @@ class PluginCapabilityGateway:
     def call(self, operation: str, *args, **kwargs):
         secret_attempt = type(operation) is str and operation.startswith("secrets.")
         if not secret_attempt:
-            with trusted_internal_imports():
-                from src.apps.plugin.core.data_transactions import (
-                    assert_external_side_effect_allowed,
-                )
-
-                assert_external_side_effect_allowed(operation)
+            assert_external_side_effect_allowed(operation)
         handler = self._handlers.get(operation)
         if handler is None:
             if secret_attempt:
@@ -767,10 +762,14 @@ class PluginCapabilityGateway:
         raise PermissionError(f"插件无权调用宿主 Secret 能力: {type(operation).__name__}")
 
     async def call_async(self, operation: str, *args, **kwargs):
-        if operation == "plugins.call_api":
-            return await BasePlugin.call_plugin_api_async(self._plugin, *args, **kwargs)
-        if operation == "plugins.trigger_hook":
-            return await BasePlugin.trigger_plugin_hook_async(self._plugin, *args, **kwargs)
+        if operation in ("plugins.call_api", "plugins.trigger_hook", "events.publish", "events.publish_strict"):
+            assert_external_side_effect_allowed(operation)
+            with host_runtime_context():
+                if operation == "plugins.call_api":
+                    return await BasePlugin.call_plugin_api_async(self._plugin, *args, **kwargs)
+                if operation == "plugins.trigger_hook":
+                    return await BasePlugin.trigger_plugin_hook_async(self._plugin, *args, **kwargs)
+                return await self._events_publish_async(operation == "events.publish_strict", *args, **kwargs)
         result = self.call(operation, *args, **kwargs)
         if inspect.isawaitable(result):
             return await result
@@ -1261,6 +1260,7 @@ class PluginCapabilityGateway:
             )
 
             from src.apps.core.runtime_control.registry import NoEligibleRuntimeHost, RuntimePoolUnavailable, RuntimePlacementRequirement, diagnose_runtime_capacity
+            from src.apps.core.runtime_control.control_plane import RuntimeImagePreparationPending
             from src.apps.core.runtime_control.services import LeaseCapacityUnavailable
             from src.apps.core.runtime_control.contracts import parse_runtime_spec
             from src.apps.core.runtime_control.models import RuntimePlacement, RuntimePool
@@ -1275,6 +1275,8 @@ class PluginCapabilityGateway:
                         spec=value["spec"],
                     )
                 )
+            except RuntimeImagePreparationPending as error:
+                raise PluginConflictError(message=str(error), code="RUNTIME_IMAGE_PREPARATION_PENDING", retryable=True, retry_after=10) from error
             except (NoEligibleRuntimeHost, LeaseCapacityUnavailable, RuntimePoolUnavailable) as error:
                 if not diagnose:
                     raise
@@ -1315,15 +1317,20 @@ class PluginCapabilityGateway:
                 RuntimeStartRequest,
             )
 
-            return RuntimeControlPortAdapter().start(
-                RuntimeStartRequest(
-                    plugin_id=self._plugin.plugin_id,
-                    pool_id=value["pool_id"],
-                    request_id=value["request_id"],
-                    idempotency_key=value["idempotency_key"],
-                    spec=value["spec"],
+            from src.apps.core.runtime_control.control_plane import RuntimeImagePreparationPending
+
+            try:
+                return RuntimeControlPortAdapter().start(
+                    RuntimeStartRequest(
+                        plugin_id=self._plugin.plugin_id,
+                        pool_id=value["pool_id"],
+                        request_id=value["request_id"],
+                        idempotency_key=value["idempotency_key"],
+                        spec=value["spec"],
+                    )
                 )
-            )
+            except RuntimeImagePreparationPending as error:
+                raise PluginConflictError(message=str(error), code="RUNTIME_IMAGE_PREPARATION_PENDING", retryable=True, retry_after=10) from error
 
     def _runtime_control_stop(self, value):
         self._require_exact_plugin_permission("runtime.control")
@@ -2695,6 +2702,12 @@ class PluginCapabilityGateway:
     def _events_publish_strict(self, event_name, data=None):
         return BasePlugin.publish_event_strict(self._plugin, event_name, data)
 
+    async def _events_publish_async(self, strict, event_name, data=None):
+        BasePlugin._require_permission(self._plugin, "event.publish")
+        return await self._plugin.context.event_bus.publish(
+            event_name, data, source_plugin=self._plugin.plugin_id, raise_on_error=strict,
+        )
+
     def _stream_open(self, stream_id, *, owner_user_id, transport="ws", metadata=None, shared=False):
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         if not isinstance(shared, bool):
@@ -2746,11 +2759,15 @@ class PluginCapabilityGateway:
             )
             return {"url": ticket.url, "expires_at": ticket.expires_at}
 
-    def _workers_enqueue(self, queue, task_type, payload, idempotency_key=None, *, delay_seconds=0):
+    def _workers_enqueue(self, queue, task_type, payload, idempotency_key=None, *, delay_seconds=0, coalesce_key=None):
         BasePlugin._require_permission(self._plugin, "worker.enqueue")
+        if coalesce_key is not None and (type(coalesce_key) is not str or not coalesce_key or len(coalesce_key) > 128):
+            raise ValueError("coalesce_key must be a nonempty string of at most 128 characters")
         with trusted_internal_imports():
+            from src.apps.plugin.core.worker_port import require_reserved_worker_queue_access
             from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
 
+            require_reserved_worker_queue_access(str(self._plugin.plugin_id or "").strip(), queue, task_type)
             try:
                 return TaskQueue.enqueue(
                     str(queue or ""),
@@ -2758,6 +2775,7 @@ class PluginCapabilityGateway:
                     dict(payload or {}),
                     idempotency_key=idempotency_key,
                     delay_seconds=delay_seconds,
+                    **({"coalesce_key": f"{self._plugin.plugin_id}:{coalesce_key}"} if coalesce_key is not None else {}),
                 )
             except WorkerQueueUnavailable as error:
                 raise PluginUnavailableError(
@@ -3229,28 +3247,39 @@ class PluginCapabilityGateway:
         from src.apps.plugin.core.guarded_object_factory import guarded_storage_for_owner
         return guarded_storage_for_owner(self._plugin.plugin_id)
 
-    def _guarded_call(self, permission, method, *args, **kwargs):
+    def _guarded_call(self, permission, operation):
         from src.apps.plugin.core.guarded_object_storage import GuardedStorageConflict, GuardedStorageUnavailable
         from botocore.exceptions import BotoCoreError, ClientError
         try:
-            port = self._guarded_storage(permission)
-            return getattr(port, method)(*args, **kwargs)
+            return operation(self._guarded_storage(permission))
         except GuardedStorageConflict as exc:
             raise PluginConflictError("Guarded object identity or lifecycle conflict") from exc
         except (GuardedStorageUnavailable, BotoCoreError, ClientError) as exc:
             raise PluginUnavailableError("Guarded object storage unavailable") from exc
 
     def _object_storage_write_immutable(self, key, data, *, expected_sha256, content_type="application/octet-stream"):
-        return self._guarded_call("plugin.storage.guarded.write", "write_immutable",
-            key, data, expected_sha256=expected_sha256, content_type=content_type)
+        return self._guarded_call(
+            "plugin.storage.guarded.write",
+            lambda port: port.write_immutable(key, data, expected_sha256=expected_sha256, content_type=content_type),
+        )
 
     def _object_storage_read_immutable(self, key, *, expected_sha256, expected_size):
-        return self._guarded_call("plugin.storage.guarded.read", "read_immutable",
-            key, expected_sha256=expected_sha256, expected_size=expected_size)
+        return self._guarded_call(
+            "plugin.storage.guarded.read",
+            lambda port: port.read_immutable(key, expected_sha256=expected_sha256, expected_size=expected_size),
+        )
+
+    def _object_storage_read_immutable_many(self, specifications, *, timeout_seconds):
+        return self._guarded_call(
+            "plugin.storage.guarded.read",
+            lambda port: port.read_immutable_many(specifications, timeout_seconds=timeout_seconds),
+        )
 
     def _object_storage_tombstone_immutable(self, key, *, expected_sha256, expected_size):
-        return self._guarded_call("plugin.storage.guarded.tombstone", "tombstone_immutable",
-            key, expected_sha256=expected_sha256, expected_size=expected_size)
+        return self._guarded_call(
+            "plugin.storage.guarded.tombstone",
+            lambda port: port.tombstone_immutable(key, expected_sha256=expected_sha256, expected_size=expected_size),
+        )
 
     def _object_storage_compose(self, destination_key, sources, **kwargs):
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
@@ -3503,7 +3532,6 @@ class PluginCapabilityGateway:
         from django.db import OperationalError, connection, transaction
 
         from src.apps.plugin.core.database_errors import is_transient_database_conflict
-        from src.apps.plugin.core.data_transactions import assert_external_side_effect_allowed
         from src.plugin_sdk.errors import PluginConflictError, PluginUnavailableError
 
         raw_namespace = raw_args[0] if raw_args else raw_kwargs.get("namespace")
@@ -5167,14 +5195,24 @@ class SdkPluginAdapter(BasePlugin):
         if not callable(handler):
             raise TypeError("handler must be callable")
 
-        async def event_handler(event, *args, **kwargs):
+        def normalize_event(event):
+            from src.apps.plugin.core.event_bus import Event
+
+            if isinstance(event, Event):
+                return PluginEvent(name=event.name or default_name, data=event.data,
+                                   source_plugin=event.source_plugin, timestamp=event.timestamp)
+            return PluginEvent.from_any(event, default_name=default_name)
+
+        if inspect.iscoroutinefunction(handler):
+            async def async_event_handler(event, *args, **kwargs):
+                with bind_plugin(self):
+                    return await self._invoke_async(handler, normalize_event(event), *args, **kwargs)
+
+            return async_event_handler
+
+        def event_handler(event, *args, **kwargs):
             with bind_plugin(self):
-                from src.apps.plugin.core.event_bus import Event
-                normalized = PluginEvent(name=event.name or default_name, data=event.data, source_plugin=event.source_plugin, timestamp=event.timestamp) if isinstance(event, Event) else PluginEvent.from_any(event, default_name=default_name)
-                result = self._invoke(handler, normalized, *args, **kwargs)
-                if inspect.isawaitable(result):
-                    return await result
-                return result
+                return self._invoke(handler, normalize_event(event), *args, **kwargs)
 
         return event_handler
 

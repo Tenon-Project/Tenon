@@ -216,8 +216,8 @@ class BasePlugin(ABC):
         if handler is None:
             handler = self._default_event_handler
 
-        def invoke_subscriber(event):
-            return self.context.registry.invoke_plugin_event(
+        async def invoke_subscriber(event):
+            return await self.context.registry.invoke_plugin_event(
                 event.source_plugin,
                 self.plugin_id,
                 event.name,

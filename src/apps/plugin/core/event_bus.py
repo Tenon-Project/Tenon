@@ -3,6 +3,7 @@ import inspect
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any, Callable, Dict, List
 
 from src.util.logger import Log
@@ -197,9 +198,9 @@ class EventBus:
             )
             return None
         except asyncio.TimeoutError as exc:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
 
-            capture_plugin_error_dump(
+            await capture_plugin_error_dump_async(
                 plugin_id,
                 exc,
                 context=PluginDumpContext(
@@ -214,9 +215,9 @@ class EventBus:
             )
             return plugin_id
         except Exception as e:
-            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+            from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
 
-            capture_plugin_error_dump(
+            await capture_plugin_error_dump_async(
                 plugin_id,
                 e,
                 context=PluginDumpContext(
@@ -288,7 +289,7 @@ class EventBus:
                 Log.error(f"[EventBus] 事件 {event_name} 同步投递失败: {exc}")
                 raise
 
-        future = _get_sync_publish_executor().submit(_runner)
+        future = _get_sync_publish_executor().submit(copy_context().run, _runner)
         future.result()
 
     def publish_sync_strict(

@@ -640,6 +640,19 @@ def _create_dynamic_model(plugin_id: str, model_definition: dict[str, Any]):
 
 
 def _table_exists(table_name: str) -> bool:
+    if connection.vendor == 'postgresql':
+        if table_name in connection.introspection.ignored_tables:
+            return False
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT 1
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relname = %s AND c.relkind IN ('r', 'p', 'f')
+                  AND NOT c.relispartition AND n.nspname NOT IN ('pg_catalog', 'pg_toast')
+                  AND pg_catalog.pg_table_is_visible(c.oid)
+            """, [table_name])
+            return cursor.fetchone() is not None
     return table_name in connection.introspection.table_names()
 
 
@@ -711,6 +724,13 @@ def _index_names_prefixed(table_name: str) -> list[str]:
 
 def _existing_columns(table_name: str) -> set[str]:
     with connection.cursor() as cursor:
+        if connection.vendor == 'postgresql':
+            cursor.execute("""
+                SELECT attname FROM pg_catalog.pg_attribute
+                WHERE attrelid = pg_catalog.to_regclass(%s)
+                  AND attnum > 0 AND NOT attisdropped
+            """, [connection.ops.quote_name(table_name)])
+            return {row[0] for row in cursor.fetchall()}
         return {
             column.name
             for column in connection.introspection.get_table_description(cursor, table_name)
@@ -1062,6 +1082,8 @@ def _rename_declared_columns(model_class) -> None:
     Raises:
         PluginDatabaseError: 新旧列同时存在，或改名语句失败。
     """
+    if not any(getattr(field, 'renamed_from', '') for field in model_class._meta.local_fields):
+        return
     table_name = model_class._meta.db_table
     if not _table_exists(table_name):
         return
@@ -1145,6 +1167,8 @@ def ensure_model_table(model_class, timeout_seconds: int | None = None):
                         old_field.set_attributes_from_name(field.name)
                         old_field.db_default = models.NOT_PROVIDED
                         schema_editor.alter_field(model_class, old_field, field)
+            if not model_class._meta.indexes and not model_class._meta.constraints:
+                return
             with schema_editor.connection.cursor() as cursor:
                 constraints = connection.introspection.get_constraints(cursor, table_name)
             for index in model_class._meta.indexes:

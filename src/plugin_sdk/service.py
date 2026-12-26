@@ -561,6 +561,10 @@ class PluginService:
         source_plugin = self._runtime_plugin_id() or self.plugin_id or "system"
         return events.publish_sync(event_name, data, source_plugin=source_plugin)
 
+    async def publish_event_async(self, event_name: str, data=None, *, strict: bool = False):
+        self._require_permission("event.publish")
+        return await self.ctx.events.publish_async(event_name, data, strict=strict)
+
     def publish_event_strict(self, event_name: str, data=None):
         self._require_permission("event.publish")
         event_name = _normalize_event_name(event_name)
@@ -1077,6 +1081,7 @@ class PluginService:
         idempotency_key: str | None = None,
         *,
         delay_seconds: int = 0,
+        coalesce_key: str | None = None,
     ):
         self._require_permission("worker.enqueue")
         return self.ctx.workers.enqueue(
@@ -1085,6 +1090,7 @@ class PluginService:
             payload,
             idempotency_key,
             delay_seconds=delay_seconds,
+            **({"coalesce_key": coalesce_key} if coalesce_key is not None else {}),
         )
 
     def host_register_worker_handler(

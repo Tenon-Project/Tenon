@@ -13,6 +13,8 @@ from types import FunctionType, MethodType
 from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional
 
+from channels.db import database_sync_to_async
+
 from src.util.logger import Log
 from src.util.requestUtils import get_user_id_from_request
 from src.apps.plugin.base import BasePlugin, PluginContext
@@ -544,7 +546,24 @@ class PluginRegistry:
             for plugin_id, apis in self._plugin_apis.items()
         }
 
-    def invoke_plugin_event(
+    def _resolve_call(self, caller, target, permission, name):
+        is_api = permission == 'plugin.api'
+        entry = self.get_plugin_api(target, name) if is_api else self.get_plugin_hook(target, name)
+        self._assert_cross_plugin_access(caller, target, permission, name if entry else '')
+        if not entry:
+            label = 'API' if is_api else 'Hook'
+            raise ValueError(f"插件 {target} 未注册 {label}: {name}")
+        return entry
+
+    async def _resolve_call_async(self, caller, target, permission, name):
+        target_context = self.get_context(target)
+        caller_context = self.get_context(caller)
+        entry = await database_sync_to_async(self._resolve_call)(caller, target, permission, name)
+        if target_context is not self.get_context(target) or caller_context is not self.get_context(caller):
+            raise PermissionError("插件上下文已变更")
+        return entry
+
+    async def invoke_plugin_event(
         self,
         source_plugin_id: str,
         target_plugin_id: str,
@@ -571,7 +590,7 @@ class PluginRegistry:
             ),
         )
         with InvocationContextManager(ctx):
-            return self._invoke_plugin_callable_sync(
+            return await self._invoke_plugin_callable_async(
                 target_plugin_id,
                 handler,
                 event,
@@ -605,11 +624,7 @@ class PluginRegistry:
                 raise mark_sensitive_output_error(PluginExecutionError(target_plugin_id,"private bulk API requires synchronous mode","PrivateBulkCallError"),identity) from None
 
     def _call_plugin_api_sync_impl(self,caller_plugin_id,target_plugin_id,api_name,args,kwargs,*,private):
-        self._assert_cross_plugin_access(caller_plugin_id,target_plugin_id,'plugin.api')
-        api=self.get_plugin_api(target_plugin_id,api_name)
-        if not api:
-            raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
-        self._assert_cross_plugin_access(caller_plugin_id,target_plugin_id,'plugin.api',api_name)
+        api = self._resolve_call(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
         request=response=None
         if private:
             request,response=self._private_bulk_spec(caller_plugin_id,target_plugin_id,api_name)
@@ -680,11 +695,6 @@ class PluginRegistry:
             request.caller_plugin_id,
             request.target_plugin_id,
             "plugin.api",
-        )
-        self._assert_cross_plugin_access(
-            request.caller_plugin_id,
-            request.target_plugin_id,
-            "plugin.api",
             request.api_name,
         )
         return InvocationDelegationCodec(
@@ -708,16 +718,7 @@ class PluginRegistry:
         )
 
         self._reject_non_sync_bulk(caller_plugin_id,target_plugin_id,api_name)
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, "plugin.api")
-        api = self.get_plugin_api(target_plugin_id, api_name)
-        if not api:
-            raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
-        self._assert_cross_plugin_access(
-            caller_plugin_id,
-            target_plugin_id,
-            "plugin.api",
-            api_name,
-        )
+        api = self._resolve_call(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
         self._validate_call_payload(args, kwargs, "plugin.api", api_name)
         binding = InvocationDelegationCodec(
             default_invocation_delegation_signing_key(),
@@ -750,11 +751,7 @@ class PluginRegistry:
     async def call_plugin_api_async(self, caller_plugin_id: str, target_plugin_id: str,
                                     api_name: str, *args, **kwargs):
         self._reject_non_sync_bulk(caller_plugin_id,target_plugin_id,api_name)
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api')
-        api = self.get_plugin_api(target_plugin_id, api_name)
-        if not api:
-            raise ValueError(f"插件 {target_plugin_id} 未注册 API: {api_name}")
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
+        api = await self._resolve_call_async(caller_plugin_id, target_plugin_id, 'plugin.api', api_name)
         self._validate_call_payload(args, kwargs, 'plugin.api', api_name)
         
         # 创建调用上下文（防止handler信任payload自报来源）
@@ -833,11 +830,7 @@ class PluginRegistry:
 
     def trigger_plugin_hook(self, caller_plugin_id: str, target_plugin_id: str,
                             hook_name: str, *args, **kwargs):
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook')
-        hook = self.get_plugin_hook(target_plugin_id, hook_name)
-        if not hook:
-            raise ValueError(f"插件 {target_plugin_id} 未注册 Hook: {hook_name}")
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
+        hook = self._resolve_call(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
         self._validate_call_payload(args, kwargs, 'plugin.hook', hook_name)
         
         # 创建调用上下文（防止handler信任payload自报来源）
@@ -868,11 +861,7 @@ class PluginRegistry:
 
     async def trigger_plugin_hook_async(self, caller_plugin_id: str, target_plugin_id: str,
                                         hook_name: str, *args, **kwargs):
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook')
-        hook = self.get_plugin_hook(target_plugin_id, hook_name)
-        if not hook:
-            raise ValueError(f"插件 {target_plugin_id} 未注册 Hook: {hook_name}")
-        self._assert_cross_plugin_access(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
+        hook = await self._resolve_call_async(caller_plugin_id, target_plugin_id, 'plugin.hook', hook_name)
         self._validate_call_payload(args, kwargs, 'plugin.hook', hook_name)
         
         # 创建调用上下文（防止handler信任payload自报来源）
@@ -902,6 +891,9 @@ class PluginRegistry:
             return await self._invoke_plugin_callable_async(target_plugin_id, hook['handler'], *args, **kwargs)
 
     def _invoke_plugin_callable_sync(self, plugin_id: str, handler: Callable, *args, **kwargs):
+        return self._invoke_plugin_callable_sync_impl(plugin_id, handler, args, kwargs, False)
+
+    def _invoke_plugin_callable_sync_impl(self, plugin_id, handler, args, kwargs, long_log_export):
         context = self.get_context(plugin_id)
         if not context:
             raise ValueError(f"插件 {plugin_id} 上下文不存在")
@@ -928,6 +920,10 @@ class PluginRegistry:
                                     sandbox_disabled=False,
                                     **kwargs,
                                 )
+                            )
+                        if long_log_export:
+                            return sandbox._execute_job_log_export(
+                                plugin_id, handler, args, kwargs, context.permissions, context.plugin_dir,
                             )
                         result = sandbox.execute_safe(
                             plugin_id,
@@ -968,7 +964,9 @@ class PluginRegistry:
         with runtime_context_mgr:
             try:
                 if context.sandbox_disabled:
-                    result = handler(*args, **kwargs)
+                    if inspect.iscoroutinefunction(handler):
+                        return await handler(*args, **kwargs)
+                    result = await database_sync_to_async(handler, thread_sensitive=False)(*args, **kwargs)
                     if inspect.isawaitable(result):
                         result = await result
                     return result
@@ -988,10 +986,10 @@ class PluginRegistry:
                     result = await result
                 return result
             except Exception as exc:
-                from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
+                from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump_async
 
                 inv = get_current_invocation()
-                capture_plugin_error_dump(
+                await capture_plugin_error_dump_async(
                     plugin_id,
                     exc,
                     context=PluginDumpContext(
@@ -1053,10 +1051,10 @@ class PluginRegistry:
                 del self._node_actions[plugin_id]
 
     def get_node_action(self, full_action: str) -> Optional[Dict]:
-        for plugin_id, actions in self._node_actions.items():
-            if full_action in actions:
-                return actions[full_action]
-        return None
+        parts = full_action.split(':', 2)
+        if len(parts) != 3 or parts[0] != 'plugin':
+            return None
+        return self._node_actions.get(parts[1], {}).get(full_action)
 
     def get_all_node_actions(self) -> Dict[str, Dict]:
         result = {}
@@ -1179,8 +1177,29 @@ class PluginRegistry:
             actor_user_id=get_user_id_from_request(request),
         )
         from src.apps.plugin.core.declared_download_stream import bind_download_ticket_request
+        long_log_export = (
+            plugin_id == 'training-core' and not context.sandbox_disabled
+            and route_context.actor_user_id is not None and not inspect.iscoroutinefunction(handler)
+            and getattr(request, 'method', None) == 'GET'
+            and re.fullmatch(
+                r'/api/plugins/training-core/jobs/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/logs/export',
+                getattr(request, 'path_info', ''),
+            ) is not None
+            and set(route_kwargs) == {'job_id'}
+            and getattr(request, 'path_info', '').split('/')[-3] == str(route_kwargs['job_id'])
+            and any(
+                route.get('handler') is handler and route.get('path') == 'jobs/<uuid:job_id>/logs/export'
+                and route.get('methods') == ['GET'] and route.get('authentication') == 'user'
+                and route.get('required_permission') == 'plugin.training-core.job.read'
+                and not route.get('resource_scope')
+                for route in self._api_routes.get(plugin_id, ())
+            )
+        )
         with InvocationContextManager(route_context), bind_download_ticket_request(request):
-            result = self._invoke_plugin_callable_sync(plugin_id,handler,request,**route_kwargs)
+            if long_log_export:
+                result = self._invoke_plugin_callable_sync_impl(plugin_id, handler, (request,), route_kwargs, True)
+            else:
+                result = self._invoke_plugin_callable_sync(plugin_id,handler,request,**route_kwargs)
         from django.http import StreamingHttpResponse
         if isinstance(result,StreamingHttpResponse):
             from src.apps.plugin.core.declared_download_stream import supervise_download_stream
