@@ -1,3 +1,5 @@
+"""节点系统维护 API：系统资料读取、维护预检、维护操作提交/确认/取消端点。"""
+
 from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse
@@ -16,6 +18,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _actor(request: HttpRequest):
+    """从请求解析当前登录用户；未登录时抛出 MaintenanceError。"""
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
     if user is None:
@@ -50,6 +53,15 @@ def _require_operation(user, node: Node, operation: str) -> None:
 
 
 def profile(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """读取节点系统资料；节点尚未上报资料时返回 unrecognized 占位。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID（关键字参数）。
+
+    Returns:
+        统一响应；data 为系统资料或未识别占位。
+    """
     try:
         user = _actor(request)
         node = _node_for_user(user, node_uuid)
@@ -63,6 +75,15 @@ def profile(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def preflight(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """对请求的维护操作执行预检。
+
+    Args:
+        request: 请求对象（携带已校验的维护请求数据）。
+        node_uuid: 目标节点 UUID（关键字参数）。
+
+    Returns:
+        统一响应；data 为预检结果。
+    """
     try:
         user = _actor(request)
         node = _node_for_user(user, node_uuid)
@@ -74,6 +95,15 @@ def preflight(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def operations(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """GET 列出节点最近 100 条维护操作；POST 创建维护操作。
+
+    Args:
+        request: 请求对象（POST 携带已校验的维护请求数据）。
+        node_uuid: 目标节点 UUID（关键字参数）。
+
+    Returns:
+        统一响应；POST 受理返回 202，需要确认的操作附带确认令牌。
+    """
     try:
         user = _actor(request)
         node = _node_for_user(user, node_uuid)
@@ -92,6 +122,16 @@ def operations(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def operation_detail(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpResponse:
+    """读取单个维护操作的详情与日志。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID（关键字参数）。
+        operation_id: 维护操作 ID（关键字参数）。
+
+    Returns:
+        统一响应；操作不存在时返回 OPERATION_NOT_FOUND。
+    """
     try:
         user = _actor(request)
         node = _node_for_user(user, node_uuid)
@@ -104,6 +144,16 @@ def operation_detail(request: HttpRequest, *, node_uuid: str, operation_id: str)
 
 
 def confirm(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpResponse:
+    """确认待确认的维护操作并继续执行。
+
+    Args:
+        request: 请求对象（携带 confirmation_token）。
+        node_uuid: 目标节点 UUID（关键字参数）。
+        operation_id: 维护操作 ID（关键字参数）。
+
+    Returns:
+        统一响应；返回 202 与最新操作状态。
+    """
     try:
         user = _actor(request)
         node = _node_for_user(user, node_uuid, PERM_MANAGE_NODE_SYSTEM_MAINTENANCE)
@@ -114,6 +164,16 @@ def confirm(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpR
 
 
 def cancel(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpResponse:
+    """取消维护操作。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID（关键字参数）。
+        operation_id: 维护操作 ID（关键字参数）。
+
+    Returns:
+        统一响应；返回 202 与最新操作状态。
+    """
     try:
         user = _actor(request)
         node = _node_for_user(user, node_uuid, PERM_EXECUTE_NODE_SYSTEM_MAINTENANCE)

@@ -19,15 +19,20 @@ class _FakeSystemMgmtRpc:
     """记录通过 gRPC 发送的系统管理操作。"""
 
     def __init__(self) -> None:
+        """初始化调用记录列表。"""
         self.calls: list[tuple[str, dict]] = []
 
     def apply_management_operation(self, node_uuid: str, payload: dict, *, actor_user_id=None) -> dict:
+        """记录一次系统管理操作调用并返回成功结果。"""
         self.calls.append((node_uuid, dict(payload)))
         return {"ok": True}
 
 
 class NodeSystemManagementGuardTests(BaseTestCase):
+    """节点系统管理接入 Guard 的集成测试：审批等待、取消收敛与失效校验。"""
+
     def test_connection_risk_operation_waits_for_guard_and_executes_after_confirm(self):
+        """连接风险类系统管理操作先进入等待审批态，确认后才下发执行。"""
         from src.apps.core.guard.models import GuardConfirmation
         from src.apps.core.guard.services import dispatch as guard_dispatch
         from src.apps.core.guard.services.entry import GuardEntry

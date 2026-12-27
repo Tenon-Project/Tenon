@@ -1,3 +1,5 @@
+"""节点管理模块序列化器集合：请求参数校验、响应数据契约与字段白名单定义。"""
+
 from django.http import QueryDict
 from rest_framework import serializers
 import ipaddress
@@ -26,11 +28,15 @@ def _is_absolute_path(text: str) -> bool:
 
 
 class BoolStringField(serializers.BooleanField):
+    """宽松布尔字段：接受 t/true/1/yes/on 等多种真值与假值写法。"""
+
     TRUE_VALUES = {"t", "T", "true", "True", "TRUE", "1", 1, True, "yes", "on"}
     FALSE_VALUES = {"f", "F", "false", "False", "FALSE", "0", 0, 0.0, False, "no", "off"}
 
 
 class NodeListQuerySerializer(serializers.Serializer):
+    """节点列表分页、搜索与筛选查询参数。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="节点列表页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, help_text="每页节点数量")
     search = serializers.CharField(required=False, allow_blank=True, default="", help_text="节点列表搜索关键词")
@@ -48,12 +54,16 @@ class NodeListQuerySerializer(serializers.Serializer):
 
 
 class NodeAuthRestrictionSerializer(serializers.Serializer):
+    """节点认证限制配置。"""
+
     enable = serializers.BooleanField(required=False, default=False, help_text="是否启用节点认证限制")
     method = serializers.IntegerField(required=False, allow_null=True, help_text="节点认证限制方式")
     value = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点认证限制值")
 
 
 class NodeCreateSerializer(serializers.Serializer):
+    """创建节点请求参数。"""
+
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="待创建节点名称")
     node_description = serializers.CharField(
         required=False,
@@ -81,6 +91,8 @@ class NodeCreateSerializer(serializers.Serializer):
 
 
 class NodeUpdateSerializer(serializers.Serializer):
+    """更新节点请求参数。"""
+
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="待更新节点 UUID")
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="更新后的节点名称")
     node_description = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="更新后的节点描述")
@@ -101,6 +113,14 @@ class NodeUpdateSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs):
+        """归一化更新请求字段：node_description 优先，兼容 node_desc。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            完成兼容字段归一化的字段字典。
+        """
         # node_description 优先，兑容 node_desc
         if "node_description" not in attrs and "node_desc" in attrs:
             attrs["node_description"] = attrs.pop("node_desc")
@@ -110,10 +130,23 @@ class NodeUpdateSerializer(serializers.Serializer):
 
 
 class NodeCodeSerializer(serializers.Serializer):
+    """节点操作验证码请求参数（请求体或查询参数携带 code）。"""
+
     uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点 UUID")
     code = serializers.CharField(required=False, allow_blank=True, help_text="节点操作 OTP 验证码")
 
     def validate(self, attrs):
+        """校验节点操作验证码已提供。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 请求体与查询参数均未提供 code。
+        """
         request = self.context.get("request")
         query_code = request.query_params.get("code") if request is not None else None
         if "code" not in attrs and query_code is None:
@@ -122,6 +155,8 @@ class NodeCodeSerializer(serializers.Serializer):
 
 
 class NodeDeleteRequestSerializer(serializers.Serializer):
+    """删除节点请求参数。"""
+
     uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点 UUID")
     code = serializers.CharField(required=False, allow_blank=True, help_text="节点操作 OTP 验证码")
     uninstall_agent = serializers.BooleanField(required=False, default=False, help_text="删除前是否通过 SSH 自动卸载客户端")
@@ -132,6 +167,17 @@ class NodeDeleteRequestSerializer(serializers.Serializer):
     auto_elevate_root = serializers.BooleanField(required=False, default=True, help_text="卸载时是否自动 sudo 提权")
 
     def validate(self, attrs):
+        """校验删除节点请求：拒绝未知字段并要求操作验证码。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或请求体与查询参数均未提供 code。
+        """
         allowed = set(self.fields.keys())
         if isinstance(self.initial_data, dict):
             unknown = sorted(set(self.initial_data.keys()) - allowed)
@@ -145,6 +191,8 @@ class NodeDeleteRequestSerializer(serializers.Serializer):
 
 
 class NodeBatchDeleteRequestSerializer(serializers.Serializer):
+    """批量删除节点请求参数。"""
+
     node_uuids = serializers.ListField(
         child=serializers.CharField(max_length=64),
         allow_empty=False,
@@ -158,6 +206,17 @@ class NodeBatchDeleteRequestSerializer(serializers.Serializer):
     auto_elevate_root = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
+        """校验批量删除请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if isinstance(self.initial_data, dict):
             unknown = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
             if unknown:
@@ -166,6 +225,8 @@ class NodeBatchDeleteRequestSerializer(serializers.Serializer):
 
 
 class NodeSmartAgentUpgradeRequestSerializer(serializers.Serializer):
+    """智能 Agent 升级请求参数。"""
+
     target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
     channel = serializers.ChoiceField(choices=("auto", "grpc", "ssh"), required=False, default="auto")
     idempotency_key = serializers.RegexField(
@@ -177,6 +238,17 @@ class NodeSmartAgentUpgradeRequestSerializer(serializers.Serializer):
     code = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
+        """校验智能升级请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if isinstance(self.initial_data, dict):
             unknown = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
             if unknown:
@@ -185,6 +257,8 @@ class NodeSmartAgentUpgradeRequestSerializer(serializers.Serializer):
 
 
 class NodeBatchAgentUpgradeRequestSerializer(serializers.Serializer):
+    """批量升级 Agent 请求参数。"""
+
     node_uuids = serializers.ListField(
         child=serializers.CharField(max_length=64),
         allow_empty=False,
@@ -195,6 +269,17 @@ class NodeBatchAgentUpgradeRequestSerializer(serializers.Serializer):
     code = serializers.CharField(required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
+        """校验批量升级请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if isinstance(self.initial_data, dict):
             unknown = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
             if unknown:
@@ -203,6 +288,8 @@ class NodeBatchAgentUpgradeRequestSerializer(serializers.Serializer):
 
 
 class NodeSystemOperationRequestSerializer(serializers.Serializer):
+    """节点系统操作（重启/关机）请求参数。"""
+
     operation = serializers.ChoiceField(choices=("reboot", "shutdown"), help_text="预定义节点系统操作")
     idempotency_key = serializers.RegexField(
         regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$",
@@ -211,6 +298,17 @@ class NodeSystemOperationRequestSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True, max_length=512, default="", help_text="操作原因")
 
     def validate(self, attrs):
+        """校验系统操作请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown_fields = set(self.initial_data) - {"operation", "idempotency_key", "reason"}
         if unknown_fields:
             raise serializers.ValidationError(f"节点系统操作包含未知字段: {sorted(unknown_fields)}")
@@ -218,6 +316,8 @@ class NodeSystemOperationRequestSerializer(serializers.Serializer):
 
 
 class NodeAgentUpgradeRequestSerializer(serializers.Serializer):
+    """Agent 升级请求参数（手动与自动两种模式）。"""
+
     mode = serializers.ChoiceField(choices=("manual", "auto"), required=False, allow_blank=True, default="")
     channel = serializers.ChoiceField(choices=("auto", "grpc", "ssh"), required=False, allow_blank=True, default="")
     code = serializers.CharField(required=False, allow_blank=True, default="")
@@ -231,6 +331,18 @@ class NodeAgentUpgradeRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(required=False, allow_blank=True, default="", regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验 Agent 升级请求字段组合。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段、manual 模式指定 channel、
+                manual 模式缺少必填升级参数，或 wheelhouse 地址与哈希未同时提供。
+        """
         if isinstance(self.initial_data, dict) and (set(self.initial_data) - set(self.fields)):
             raise serializers.ValidationError("Agent 升级请求包含未知字段")
         mode = str(attrs.get("mode") or "").strip()
@@ -253,6 +365,8 @@ class NodeAgentUpgradeRequestSerializer(serializers.Serializer):
 
 
 class NodeMaintenanceRequestSerializer(serializers.Serializer):
+    """节点系统维护操作请求参数。"""
+
     operation = serializers.ChoiceField(choices=(
         "check_system_updates", "check_package_updates", "install_system_updates", "list_installed_packages", "search_packages", "get_package_info",
         "install_packages", "remove_packages", "upgrade_packages", "upgrade_all_packages", "clean_package_cache",
@@ -265,6 +379,17 @@ class NodeMaintenanceRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验维护操作请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         allowed = {"operation", "packages", "update_ids", "query", "package_kind", "idempotency_key"}
         unknown = set(self.initial_data) - allowed
         if unknown:
@@ -273,6 +398,8 @@ class NodeMaintenanceRequestSerializer(serializers.Serializer):
 
 
 class NodeMaintenanceConfirmSerializer(serializers.Serializer):
+    """节点维护操作二次确认请求参数。"""
+
     confirmation_token = serializers.CharField(min_length=16, max_length=256)
 
 
@@ -282,6 +409,17 @@ class NodeStorageCollectRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验磁盘采集请求仅接受幂等键。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {"idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"磁盘采集请求包含未知字段: {sorted(unknown)}")
@@ -302,6 +440,17 @@ class NodeStorageOperationRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验磁盘操作请求字段与 payload 类型。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或 payload 不是对象。
+        """
         unknown = set(self.initial_data) - {
             "operation", "target_fingerprint", "payload", "confirmation", "code", "idempotency_key",
         }
@@ -321,6 +470,17 @@ class NodeStorageConfigRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验存储配置请求：拒绝未知字段并要求 data_root 为合法绝对路径。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过并去除首尾空白的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或 data_root 非绝对路径或含 ``..``。
+        """
         unknown = set(self.initial_data) - {"data_root", "migrate_existing", "idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"存储配置请求包含未知字段: {sorted(unknown)}")
@@ -341,6 +501,17 @@ class NodeStorageReservationRequestSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=512, required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
+        """校验空间预留请求：拒绝未知字段并要求 mount_point 为合法绝对路径。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过并去除首尾空白的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或 mount_point 非绝对路径或含 ``..``。
+        """
         unknown = set(self.initial_data) - {
             "mount_point", "owner_plugin", "owner_ref", "reserved_bytes", "note",
         }
@@ -363,6 +534,17 @@ class NodeStorageCredentialRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验存储凭据请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {"kind", "username", "password", "domain", "idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"凭据请求包含未知字段: {sorted(unknown)}")
@@ -370,6 +552,8 @@ class NodeStorageCredentialRequestSerializer(serializers.Serializer):
 
 
 class NodeSystemManagementRequestSerializer(serializers.Serializer):
+    """节点系统管理（服务/防火墙）操作请求参数。"""
+
     domain = serializers.ChoiceField(choices=("service", "firewall"))
     operation = serializers.CharField(min_length=1, max_length=48)
     resource_id = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$", required=False, allow_blank=True, default="")
@@ -379,6 +563,18 @@ class NodeSystemManagementRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验系统管理请求：拒绝未知字段并核对 domain 与 operation 匹配关系。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段、domain 与 operation 不匹配、
+                缺少必需的资源标识或规则对象。
+        """
         allowed = {"domain", "operation", "resource_id", "service_ids", "rule", "preview_operation", "idempotency_key"}
         unknown = set(self.initial_data) - allowed
         if unknown:
@@ -400,6 +596,15 @@ class NodeSystemManagementRequestSerializer(serializers.Serializer):
 
     @staticmethod
     def _validate_firewall_rule(rule: dict) -> None:
+        """校验防火墙规则的字段白名单与取值合法性。
+
+        Args:
+            rule: 待校验的防火墙规则字典。
+
+        Raises:
+            serializers.ValidationError: 规则包含未知字段，或名称、方向、动作、
+                协议、端口、地址或网卡名非法。
+        """
         allowed = {"name", "direction", "action", "protocol", "source_addresses", "destination_addresses", "source_ports", "destination_ports", "interfaces", "address_family", "priority", "persistent", "description"}
         unknown = set(rule) - allowed
         if unknown:
@@ -445,37 +650,89 @@ class NodeSystemManagementRequestSerializer(serializers.Serializer):
 
 
 class NodeSystemManagementConfirmSerializer(serializers.Serializer):
+    """节点系统管理操作回滚确认请求参数。"""
+
     confirmation_token = serializers.RegexField(regex=r"^[A-Za-z0-9_-]{16,128}$")
 
     def validate(self, attrs):
+        """校验回滚确认请求仅接受确认令牌。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if set(self.initial_data) - {"confirmation_token"}:
             raise serializers.ValidationError("回滚确认请求包含未知字段")
         return attrs
 
 
 class NodeMaintenanceCancelSerializer(serializers.Serializer):
+    """取消节点维护任务请求参数（不接受任何字段）。"""
+
     def validate(self, attrs):
+        """校验取消请求不接受额外字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 请求包含任何字段。
+        """
         if set(self.initial_data):
             raise serializers.ValidationError("取消维护任务不接受额外字段")
         return attrs
 
 
 class NodeMaintenancePreviewCancelSerializer(serializers.Serializer):
+    """取消维护预览请求参数。"""
+
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验取消预览请求仅接受 idempotency_key。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 idempotency_key。
+        """
         if set(self.initial_data) != {"idempotency_key"}:
             raise serializers.ValidationError("取消维护任务仅接受 idempotency_key")
         return attrs
 
 
 class NodeMaintenanceModeRequestSerializer(serializers.Serializer):
+    """进入节点维护模式请求参数。"""
+
     reason = serializers.CharField(min_length=1, max_length=512)
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
     duration_minutes = serializers.IntegerField(min_value=1, max_value=10080)
     task_strategy = serializers.ChoiceField(choices=("block_only", "wait", "drain", "pause"), required=False, default="block_only")
 
     def validate(self, attrs):
+        """校验维护模式请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {"reason", "idempotency_key", "duration_minutes", "task_strategy"}
         if unknown:
             raise serializers.ValidationError(f"维护模式请求包含未知字段: {sorted(unknown)}")
@@ -483,21 +740,47 @@ class NodeMaintenanceModeRequestSerializer(serializers.Serializer):
 
 
 class NodeMaintenanceModeExtendRequestSerializer(serializers.Serializer):
+    """维护窗口延期请求参数。"""
+
     duration_minutes = serializers.IntegerField(min_value=1, max_value=10080)
 
     def validate(self, attrs):
+        """校验延期请求仅接受 duration_minutes。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 duration_minutes。
+        """
         if set(self.initial_data) != {"duration_minutes"}:
             raise serializers.ValidationError("维护延期请求仅接受 duration_minutes")
         return attrs
 
 
 class NodeMaintenancePreviewExecuteSerializer(serializers.Serializer):
+    """执行维护预览请求参数。"""
+
     snapshot_sha256 = serializers.RegexField(regex=SHA256_RE)
     resource_ids = serializers.ListField(child=serializers.CharField(min_length=1, max_length=256), min_length=1, max_length=500)
     allow_volume_deletion = serializers.BooleanField(required=False, default=False)
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验执行预览请求：拒绝未知字段与重复资源。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或 resource_ids 存在重复项。
+        """
         if set(self.initial_data) - {"snapshot_sha256", "resource_ids", "allow_volume_deletion", "idempotency_key"}:
             raise serializers.ValidationError("维护预览执行请求包含未知字段")
         if len(set(attrs["resource_ids"])) != len(attrs["resource_ids"]):
@@ -511,18 +794,42 @@ class NodeMaintenancePreviewRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验维护预览请求仅接受 idempotency_key。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 idempotency_key。
+        """
         if set(self.initial_data) != {"idempotency_key"}:
             raise serializers.ValidationError("维护预览请求仅接受 idempotency_key")
         return attrs
 
 
 class MaintenanceProtectionRuleSerializer(serializers.Serializer):
+    """维护保护规则请求参数。"""
+
     scope = serializers.ChoiceField(choices=("global", "node"), default="node")
     resource_type = serializers.ChoiceField(choices=("image", "container", "network", "volume", "build_cache", "package_cache"))
     selector = serializers.JSONField()
     enabled = serializers.BooleanField(default=True)
 
     def validate_selector(self, value):
+        """校验保护选择器只包含 labels 或 resource_ids 且取值合法。
+
+        Args:
+            value: 请求中的 selector 字段值。
+
+        Returns:
+            校验通过的选择器字典。
+
+        Raises:
+            serializers.ValidationError: 选择器结构或标签、资源标识取值非法。
+        """
         if not isinstance(value, dict) or set(value) - {"labels", "resource_ids"} or not value:
             raise serializers.ValidationError("保护选择器只能包含 labels 或 resource_ids")
         labels = value.get("labels")
@@ -541,6 +848,17 @@ class MaintenanceProtectionRuleSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
+        """校验保护规则请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         allowed = {"scope", "resource_type", "selector", "enabled"}
         unknown = set(self.initial_data) - allowed
         if unknown:
@@ -549,13 +867,28 @@ class MaintenanceProtectionRuleSerializer(serializers.Serializer):
 
 
 class MaintenanceProtectionRuleDeleteSerializer(serializers.Serializer):
+    """删除维护保护规则请求参数（不接受任何字段）。"""
+
     def validate(self, attrs):
+        """校验删除请求不接受额外字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 请求包含任何字段。
+        """
         if self.initial_data:
             raise serializers.ValidationError("删除保护规则不接受额外字段")
         return attrs
 
 
 class NetworkDiagnosticRequestSerializer(serializers.Serializer):
+    """节点网络诊断请求参数。"""
+
     kind = serializers.ChoiceField(choices=("dns", "tcp", "tls", "http", "https", "route", "mtu", "ntp", "time"))
     target = serializers.CharField(required=False, allow_blank=True, default="", max_length=253)
     port = serializers.IntegerField(required=False, default=0, min_value=0, max_value=65535)
@@ -563,6 +896,18 @@ class NetworkDiagnosticRequestSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验网络诊断请求：拒绝未知字段并核对诊断类型与端口、目标主机的组合。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段、类型与端口约束冲突，
+                或缺少目标主机。
+        """
         unknown = set(self.initial_data) - {"kind", "target", "port", "timeout_seconds", "idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"网络诊断请求包含未知字段: {sorted(unknown)}")
@@ -578,10 +923,23 @@ class NetworkDiagnosticRequestSerializer(serializers.Serializer):
 
 
 class NodeDiagnosticRequestSerializer(serializers.Serializer):
+    """节点诊断包采集请求参数。"""
+
     template = serializers.ChoiceField(choices=("offline", "disk", "network", "time", "docker", "gpu", "update", "service", "agent"))
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验诊断采集请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {"template", "idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"诊断采集请求包含未知字段: {sorted(unknown)}")
@@ -589,9 +947,22 @@ class NodeDiagnosticRequestSerializer(serializers.Serializer):
 
 
 class NodeInventoryCollectSerializer(serializers.Serializer):
+    """节点清单采集请求参数。"""
+
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验清单采集请求仅接受 idempotency_key。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 idempotency_key。
+        """
         if set(self.initial_data) != {"idempotency_key"}:
             raise serializers.ValidationError("节点清单采集请求字段非法")
         return attrs
@@ -603,27 +974,55 @@ class NodeGpuHealthCollectSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验 GPU 健康采集请求仅接受 idempotency_key。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 idempotency_key。
+        """
         if set(self.initial_data) != {"idempotency_key"}:
             raise serializers.ValidationError("GPU 健康采集请求字段非法")
         return attrs
 
 
 class NodeSbomCreateSerializer(serializers.Serializer):
+    """SBOM 生成请求参数。"""
+
     format = serializers.ChoiceField(choices=("spdx-json", "cyclonedx-json"))
 
     def validate(self, attrs):
+        """校验 SBOM 生成请求仅接受 format。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 format。
+        """
         if set(self.initial_data) != {"format"}:
             raise serializers.ValidationError("SBOM 生成请求字段非法")
         return attrs
 
 
 class PatchBaselineRuleSerializer(serializers.Serializer):
+    """补丁基线中的单条软件包规则。"""
+
     name = serializers.CharField(min_length=1, max_length=256)
     version = serializers.CharField(required=False, allow_blank=True, default="", max_length=256)
     source = serializers.CharField(required=False, allow_blank=True, default="", max_length=256)
 
 
 class PatchBaselineCreateSerializer(serializers.Serializer):
+    """创建补丁基线请求参数。"""
+
     name = serializers.CharField(min_length=1, max_length=128)
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=512)
     platform = serializers.CharField(required=False, allow_blank=True, default="", max_length=32)
@@ -639,26 +1038,63 @@ class PatchBaselineCreateSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
+        """校验补丁基线请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if set(self.initial_data) - {"name", "description", "platform", "package_manager", "required_packages", "prohibited_packages", "target_group_ids", "required_tags", "minimum_kernel_version", "minimum_agent_version", "os_support_ends_at", "maintenance_grace_until", "enabled"}:
             raise serializers.ValidationError("补丁基线包含未知字段")
         return attrs
 
 
 class NodePatchAssessmentRequestSerializer(serializers.Serializer):
+    """节点补丁评估请求参数。"""
+
     baseline_id = serializers.UUIDField()
 
     def validate(self, attrs):
+        """校验补丁评估请求仅接受 baseline_id。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 字段集合不等于仅 baseline_id。
+        """
         if set(self.initial_data) != {"baseline_id"}:
             raise serializers.ValidationError("补丁评估请求字段非法")
         return attrs
 
 
 class VulnerabilitySourceSerializer(serializers.Serializer):
+    """漏洞源配置请求参数。"""
+
     provider_id = serializers.RegexField(regex=r"^[a-z][a-z0-9_.-]{1,63}$")
     configuration = serializers.JSONField(required=False, default=dict)
     enabled = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
+        """校验漏洞源请求：拒绝未知字段并要求配置为对象。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或 configuration 不是对象。
+        """
         if set(self.initial_data) - {"provider_id", "configuration", "enabled"}:
             raise serializers.ValidationError("漏洞源请求包含未知字段")
         if not isinstance(attrs["configuration"], dict):
@@ -667,27 +1103,55 @@ class VulnerabilitySourceSerializer(serializers.Serializer):
 
 
 class VulnerabilityScanRequestSerializer(serializers.Serializer):
+    """漏洞扫描请求参数。"""
+
     source_id = serializers.UUIDField()
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验漏洞扫描请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if set(self.initial_data) - {"source_id", "idempotency_key"}:
             raise serializers.ValidationError("漏洞扫描请求包含未知字段")
         return attrs
 
 
 class VulnerabilityFindingQuerySerializer(serializers.Serializer):
+    """漏洞检测结果查询参数。"""
+
     source_id = serializers.UUIDField(required=False)
     match_status = serializers.ChoiceField(choices=("confirmed", "possible"), required=False)
     severity = serializers.ChoiceField(choices=("critical", "high", "medium", "low", "unknown"), required=False)
 
     def validate(self, attrs):
+        """校验漏洞查询参数并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         if set(self.initial_data) - {"source_id", "match_status", "severity"}:
             raise serializers.ValidationError("漏洞查询包含未知字段")
         return attrs
 
 
 class NodeSystemLogQuerySerializer(serializers.Serializer):
+    """节点系统日志查询参数。"""
+
     source = serializers.ChoiceField(choices=("system", "kernel", "agent", "service"))
     since_minutes = serializers.IntegerField(min_value=1, max_value=1440, default=60)
     limit = serializers.IntegerField(min_value=1, max_value=1000, default=200)
@@ -696,6 +1160,18 @@ class NodeSystemLogQuerySerializer(serializers.Serializer):
     severity = serializers.ChoiceField(choices=("", "debug", "info", "warning", "error", "critical"), required=False, default="")
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
     def validate(self, attrs):
+        """校验日志查询参数：拒绝未知字段并核对服务日志与服务标识的对应关系。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或服务日志缺少服务标识、
+                非服务日志携带服务标识。
+        """
         if set(self.initial_data) - {"source", "since_minutes", "limit", "service_id", "contains", "severity", "idempotency_key"}:
             raise serializers.ValidationError("日志查询包含未知字段")
         if attrs["source"] == "service" and not attrs["service_id"]:
@@ -706,6 +1182,8 @@ class NodeSystemLogQuerySerializer(serializers.Serializer):
 
 
 class NodeSystemLogFollowSerializer(serializers.Serializer):
+    """节点系统日志跟随请求参数。"""
+
     source = serializers.ChoiceField(choices=("system", "kernel", "agent", "service"))
     service_id = serializers.RegexField(regex=r"^[A-Za-z0-9_.@-]{1,128}$", required=False, allow_blank=True, default="")
     contains = serializers.CharField(required=False, allow_blank=True, max_length=128, default="")
@@ -713,6 +1191,18 @@ class NodeSystemLogFollowSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验日志跟随请求：拒绝未知字段并核对服务日志与服务标识的对应关系。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或服务日志缺少服务标识、
+                非服务日志携带服务标识。
+        """
         if set(self.initial_data) - {"source", "service_id", "contains", "max_seconds", "idempotency_key"}:
             raise serializers.ValidationError("日志跟随请求包含未知字段")
         if attrs["source"] == "service" and not attrs["service_id"]:
@@ -723,6 +1213,8 @@ class NodeSystemLogFollowSerializer(serializers.Serializer):
 
 
 class NodeSystemOperationDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点系统操作响应数据。"""
+
     operation_id = serializers.UUIDField(required=False)
     node_uuid = serializers.UUIDField(required=False)
     node_name = serializers.CharField(required=False, allow_blank=True)
@@ -741,6 +1233,8 @@ class NodeSystemOperationDataSerializer(PassthroughRepresentationMixin, serializ
 
 
 class NetworkDiagnosticRunDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点网络诊断任务响应数据。"""
+
     run_id = serializers.UUIDField(required=False)
     node_uuid = serializers.UUIDField(required=False)
     request_id = serializers.UUIDField(required=False)
@@ -758,6 +1252,8 @@ class NetworkDiagnosticRunDataSerializer(PassthroughRepresentationMixin, seriali
 
 
 class NodeSystemOperationSummaryDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点系统操作提交前检查结果汇总数据。"""
+
     node_uuid = serializers.UUIDField(required=False)
     online = serializers.BooleanField(required=False)
     running_task_count = serializers.IntegerField(required=False)
@@ -782,33 +1278,57 @@ class NodeSystemOperationSummaryDataSerializer(PassthroughRepresentationMixin, s
     }
 )
 class NodeImportRowField(serializers.Field):
+    """节点导入表格行字段：接受数组形式的行数据。"""
+
     def to_internal_value(self, data):
+        """校验导入行必须为数组。
+
+        Args:
+            data: 原始行数据。
+
+        Returns:
+            数组形式的行数据。
+
+        Raises:
+            serializers.ValidationError: 行数据不是数组。
+        """
         if not isinstance(data, list):
             raise serializers.ValidationError("节点导入行必须是数组")
         return data
 
     def to_representation(self, value):
+        """原样返回导入行数组。"""
         return value
 
 
 class NodeImportSaveSerializer(serializers.Serializer):
+    """节点导入保存请求参数。"""
+
     node_list = serializers.ListField(child=NodeImportRowField(), required=True, help_text="待保存导入节点表格行列表")
     code = serializers.CharField(required=False, allow_blank=True, help_text="节点批量导入操作 OTP 验证码")
 
 
 class NodeImportConfigTicketSerializer(serializers.Serializer):
+    """节点导入配置票据请求参数。"""
+
     config_ticket = serializers.CharField(required=True, allow_blank=False, help_text="节点批量导入配置数据一次性票据")
 
 
 class NodeTagQuerySerializer(serializers.Serializer):
+    """节点标签搜索查询参数。"""
+
     tag = serializers.CharField(required=False, allow_blank=True, help_text="节点标签搜索关键词")
 
 
 class NodeTagSerializer(serializers.Serializer):
+    """节点标签请求参数。"""
+
     tag = serializers.CharField(required=True, allow_blank=False, help_text="节点标签名称")
 
 
 class NodeEventsQuerySerializer(serializers.Serializer):
+    """节点事件列表查询参数。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="节点事件列表页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=DEFAULT_MAX_PAGE_SIZE, help_text="每页节点事件数量")
     dateRange = serializers.CharField(required=False, allow_blank=True, default="", help_text="节点事件时间范围")
@@ -818,25 +1338,35 @@ class NodeEventsQuerySerializer(serializers.Serializer):
 
 
 class TerminalNodeQuerySerializer(serializers.Serializer):
+    """终端节点查询参数。"""
+
     node_uuid = serializers.CharField(required=True, allow_blank=False, help_text="终端会话节点 UUID")
 
 
 class TerminalSessionQuerySerializer(serializers.Serializer):
+    """终端会话查询参数。"""
+
     node_uuid = serializers.CharField(required=True, allow_blank=False, help_text="终端会话节点 UUID")
     user_id = serializers.IntegerField(required=True, help_text="终端会话用户 ID")
 
 
 class TerminalRecordQuerySerializer(serializers.Serializer):
+    """终端录制查询参数。"""
+
     node_uuid = serializers.CharField(required=True, allow_blank=False, help_text="终端录制节点 UUID")
     session_uuid = serializers.CharField(required=True, allow_blank=False, help_text="终端录制会话 UUID")
 
 
 class AlarmRuleSerializer(serializers.Serializer):
+    """通用告警规则。"""
+
     enable = serializers.BooleanField(required=False, default=False, help_text="通用告警规则是否启用")
     threshold = serializers.FloatField(required=False, allow_null=True, help_text="通用告警规则阈值")
 
 
 class NetworkAlarmRuleSerializer(serializers.Serializer):
+    """网络速率告警规则。"""
+
     enable = serializers.BooleanField(required=False, default=False, help_text="网络告警规则是否启用")
     send_threshold = serializers.FloatField(required=False, allow_null=True, help_text="网络发送速率告警阈值")
     send_threshold_unit = serializers.ChoiceField(
@@ -855,11 +1385,15 @@ class NetworkAlarmRuleSerializer(serializers.Serializer):
 
 
 class DiskAlarmRuleSerializer(serializers.Serializer):
+    """磁盘使用率告警规则。"""
+
     device = serializers.CharField(required=True, allow_blank=False, help_text="磁盘告警分区设备名")
     threshold = serializers.FloatField(required=False, allow_null=True, help_text="磁盘使用率告警阈值")
 
 
 class NodeAlarmSettingDataSerializer(serializers.Serializer):
+    """节点告警设置数据。"""
+
     enable = serializers.BooleanField(required=False, help_text="节点告警是否启用")
     delay_seconds = serializers.IntegerField(required=False, min_value=0, help_text="节点告警延迟触发秒数")
     interval = serializers.IntegerField(required=False, min_value=0, help_text="节点告警检测间隔")
@@ -870,11 +1404,15 @@ class NodeAlarmSettingDataSerializer(serializers.Serializer):
 
 
 class NodeAlarmSettingSerializer(serializers.Serializer):
+    """保存节点告警设置请求参数。"""
+
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="待保存告警设置的节点 UUID")
     setting = NodeAlarmSettingDataSerializer(required=True, help_text="待保存节点告警设置")
 
 
 class NodeFileUploadSerializer(serializers.Serializer):
+    """节点文件上传请求参数。"""
+
     file_name = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="节点文件上传文件名")
     hash = serializers.RegexField(regex=SHA256_RE, required=False, allow_blank=False, help_text="节点文件上传 SHA256 哈希")
     file_hash = serializers.RegexField(regex=SHA256_RE, required=False, allow_blank=False, help_text="节点文件上传 SHA256 哈希兼容字段")
@@ -882,6 +1420,17 @@ class NodeFileUploadSerializer(serializers.Serializer):
     file_size = serializers.IntegerField(required=False, min_value=0, help_text="节点文件上传大小兼容字段")
 
     def validate(self, attrs):
+        """归一化哈希与大小兼容字段并要求提供哈希。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            完成兼容字段归一化的字段字典。
+
+        Raises:
+            serializers.ValidationError: 未提供文件哈希。
+        """
         attrs["hash"] = attrs.get("hash") or attrs.get("file_hash")
         attrs["size"] = attrs.get("size", attrs.get("file_size"))
         if not attrs.get("hash"):
@@ -890,6 +1439,8 @@ class NodeFileUploadSerializer(serializers.Serializer):
 
 
 class RemoteDesktopSessionSerializer(serializers.Serializer):
+    """创建远程桌面会话请求参数。"""
+
     protocol = serializers.ChoiceField(choices=("rdp", "vnc"), required=True, help_text="远程桌面协议")
     host = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面目标主机")
     target_host = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面目标主机兼容字段")
@@ -900,20 +1451,34 @@ class RemoteDesktopSessionSerializer(serializers.Serializer):
 
 
 class RemoteDesktopVerifySerializer(serializers.Serializer):
+    """远程桌面校验请求参数。"""
+
     token = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面校验令牌")
     role = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面校验角色")
     gateway_secret = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="远程桌面网关密钥")
 
 
 class RemoteDesktopConnectSerializer(serializers.Serializer):
+    """远程桌面连接请求参数。"""
+
     token = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面连接令牌")
 
 
 class DockerActionQuerySerializer(serializers.Serializer):
+    """Docker 操作查询参数。"""
+
     timeout = serializers.IntegerField(required=False, min_value=1, max_value=120, help_text="Docker 操作等待超时时间")
     wait = serializers.CharField(required=False, allow_blank=True, help_text="Docker 操作是否等待结果")
 
     def to_internal_value(self, data):
+        """将查询参数归一化为普通字典。
+
+        Args:
+            data: 原始查询参数（QueryDict 或字典）。
+
+        Returns:
+            归一化后的字典；同名多值键保留为列表。
+        """
         if isinstance(data, QueryDict):
             return {
                 key: values[-1] if len(values) == 1 else values
@@ -923,7 +1488,20 @@ class DockerActionQuerySerializer(serializers.Serializer):
 
 
 class DockerActionSerializer(serializers.Serializer):
+    """Docker 操作请求体。"""
+
     def to_internal_value(self, data):
+        """将请求体归一化为字典；空体视为空字典。
+
+        Args:
+            data: 原始请求体。
+
+        Returns:
+            归一化后的字典；None 或空字符串返回空字典。
+
+        Raises:
+            serializers.ValidationError: 请求体不是对象。
+        """
         if data in (None, ""):
             return {}
         if not isinstance(data, dict):
@@ -932,6 +1510,8 @@ class DockerActionSerializer(serializers.Serializer):
 
 
 class NodeBaseDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点基础运行数据。"""
+
     platform = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点操作系统平台")
     hostname = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点主机名")
     online = serializers.BooleanField(required=False, allow_null=True, help_text="节点是否在线")
@@ -948,6 +1528,8 @@ class NodeBaseDataSerializer(PassthroughRepresentationMixin, serializers.Seriali
 
 
 class NodeListItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点列表项。"""
+
     uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点 UUID")
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点 UUID 兼容字段")
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点名称")
@@ -974,21 +1556,29 @@ class NodeListItemSerializer(PassthroughRepresentationMixin, serializers.Seriali
 
 
 class NodeListDataSerializer(PaginationDataSerializer):
+    """节点分页列表数据。"""
+
     list = NodeListItemSerializer(many=True, help_text="节点列表内容")
     summary = serializers.DictField(required=False, help_text="筛选范围内的节点状态汇总")
 
 
 class NodeBaseListItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点基础列表项。"""
+
     uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点基础列表 UUID")
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点基础列表名称")
     group = serializers.BooleanField(required=False, help_text="节点是否已有所属集群")
 
 
 class NodeBaseListDataSerializer(PaginationDataSerializer):
+    """节点基础列表数据。"""
+
     list = NodeBaseListItemSerializer(many=True, help_text="节点基础列表内容")
 
 
 class NodeCreateDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """创建节点结果数据。"""
+
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="已创建节点 UUID")
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="已创建节点名称")
     token = serializers.CharField(required=False, allow_blank=True, help_text="新节点注册令牌")
@@ -996,15 +1586,21 @@ class NodeCreateDataSerializer(PassthroughRepresentationMixin, serializers.Seria
 
 
 class NodeResetTokenDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点注册令牌重置结果数据。"""
+
     token = serializers.CharField(required=False, allow_blank=True, help_text="重置后的节点注册令牌")
 
 
 class NodeGroupDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点所属集群数据。"""
+
     group_id = serializers.IntegerField(required=False, help_text="节点所属集群 ID")
     group_name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点所属集群名称")
 
 
 class NodeDetailDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点详情数据。"""
+
     uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点详情 UUID 兼容字段")
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="节点详情 UUID")
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点详情名称兼容字段")
@@ -1033,6 +1629,8 @@ class NodeDetailDataSerializer(PassthroughRepresentationMixin, serializers.Seria
 
 
 class NodeImportTableResultsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点导入表格解析结果数据。"""
+
     col_names = serializers.ListField(
         child=serializers.CharField(help_text="节点导入表格列名"),
         required=False,
@@ -1058,17 +1656,23 @@ class NodeImportTableResultsSerializer(PassthroughRepresentationMixin, serialize
 
 
 class NodeImportMergeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点导入文件合并解析结果数据。"""
+
     error = serializers.BooleanField(required=False, help_text="节点导入解析结果是否存在错误")
     results = NodeImportTableResultsSerializer(required=False, help_text="节点导入解析结果")
 
 
 class NodeImportNodeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """导入成功节点数据。"""
+
     node_uuid = serializers.UUIDField(help_text="导入成功节点 UUID")
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="导入成功节点名称")
     node_token = serializers.CharField(required=False, allow_blank=True, help_text="导入成功节点注册令牌")
 
 
 class NodeImportSaveDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点导入保存结果数据。"""
+
     server_host = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="导入节点连接服务器地址")
     node_data_list = NodeImportNodeDataSerializer(many=True, required=False, help_text="导入成功节点信息列表")
     config_ticket = serializers.CharField(required=False, allow_blank=True, help_text="导入配置包数据一次性票据")
@@ -1077,6 +1681,8 @@ class NodeImportSaveDataSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class NodeTagDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点标签列表数据。"""
+
     tags = serializers.ListField(
         child=serializers.CharField(help_text="节点标签名称"),
         required=False,
@@ -1085,6 +1691,8 @@ class NodeTagDataSerializer(PassthroughRepresentationMixin, serializers.Serializ
 
 
 class NodeEventListItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点事件列表项。"""
+
     event_id = serializers.IntegerField(required=False, help_text="节点事件 ID")
     type = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点事件类型")
     desc = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点事件描述")
@@ -1094,16 +1702,22 @@ class NodeEventListItemSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class NodeEventsDataSerializer(PaginationDataSerializer):
+    """节点事件分页列表数据。"""
+
     list = NodeEventListItemSerializer(many=True, help_text="节点事件列表内容")
 
 
 class NodeEventPhaseSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点事件阶段。"""
+
     title = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点事件阶段标题")
     desc = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点事件阶段描述")
     timestamp = serializers.DateTimeField(required=False, allow_null=True, help_text="节点事件阶段时间")
 
 
 class NodeEventDetailDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点事件详情数据。"""
+
     start_time = serializers.DateTimeField(required=False, allow_null=True, help_text="节点事件开始时间")
     update_time = serializers.DateTimeField(required=False, allow_null=True, help_text="节点事件更新时间")
     end_time = serializers.DateTimeField(required=False, allow_null=True, help_text="节点事件结束时间")
@@ -1127,22 +1741,40 @@ class NodeEventDetailDataSerializer(PassthroughRepresentationMixin, serializers.
     }
 )
 class TerminalTreeIdField(serializers.Field):
+    """终端树节点 ID 字段：接受字符串或对象两种形态。"""
+
     def to_representation(self, value):
+        """原样返回终端树节点 ID。"""
         return value
 
     def to_internal_value(self, data):
+        """校验终端树 ID 必须为字符串或对象。
+
+        Args:
+            data: 原始终端树 ID。
+
+        Returns:
+            字符串或对象形式的终端树 ID。
+
+        Raises:
+            serializers.ValidationError: 终端树 ID 格式错误。
+        """
         if isinstance(data, (str, dict)):
             return data
         raise serializers.ValidationError("终端树ID格式错误")
 
 
 class TerminalTreeIdSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """终端树节点 ID 数据。"""
+
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="终端树节点关联节点 UUID")
     user_id = serializers.IntegerField(required=False, allow_null=True, help_text="终端树节点关联用户 ID")
     session_uuid = serializers.CharField(required=False, allow_blank=True, help_text="终端树节点关联会话 UUID")
 
 
 class TerminalNodeTreeChildSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """终端树子节点。"""
+
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="终端树子节点名称")
     id = TerminalTreeIdField(required=False, help_text="终端树子节点 ID")
     node_type = serializers.CharField(required=False, allow_blank=True, help_text="终端树子节点类型")
@@ -1150,6 +1782,8 @@ class TerminalNodeTreeChildSerializer(PassthroughRepresentationMixin, serializer
 
 
 class TerminalNodeTreeItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """终端树节点。"""
+
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="终端树节点名称")
     id = TerminalTreeIdField(required=False, help_text="终端树节点 ID")
     node_type = serializers.CharField(required=False, allow_blank=True, help_text="终端树节点类型")
@@ -1158,6 +1792,8 @@ class TerminalNodeTreeItemSerializer(PassthroughRepresentationMixin, serializers
 
 
 class DiskPartitionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点磁盘分区数据。"""
+
     disk_partition = serializers.ListField(
         child=serializers.CharField(help_text="节点磁盘分区设备名称"),
         required=False,
@@ -1166,12 +1802,16 @@ class DiskPartitionDataSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class AlarmRuleDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点通用告警规则数据。"""
+
     enable = serializers.BooleanField(required=False, help_text="节点通用告警规则是否启用")
     threshold = serializers.FloatField(required=False, allow_null=True, help_text="节点通用告警规则阈值")
     updated_at = serializers.DateTimeField(required=False, allow_null=True, help_text="节点通用告警规则更新时间")
 
 
 class NetworkAlarmRuleDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点网络告警规则数据。"""
+
     enable = serializers.BooleanField(required=False, help_text="节点网络告警规则是否启用")
     send_threshold = serializers.FloatField(required=False, allow_null=True, help_text="节点网络发送阈值")
     send_threshold_unit = serializers.CharField(required=False, allow_blank=True, help_text="节点网络发送阈值单位")
@@ -1181,11 +1821,15 @@ class NetworkAlarmRuleDataSerializer(PassthroughRepresentationMixin, serializers
 
 
 class DiskAlarmRuleDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点磁盘告警规则数据。"""
+
     device = serializers.CharField(required=False, allow_blank=True, help_text="节点磁盘告警设备名")
     threshold = serializers.FloatField(required=False, allow_null=True, help_text="节点磁盘使用率告警阈值")
 
 
 class NodeAlarmDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点告警统计数据。"""
+
     enable = serializers.BooleanField(required=False, help_text="节点告警设置是否启用")
     delay_seconds = serializers.IntegerField(required=False, allow_null=True, help_text="节点告警延迟触发秒数")
     interval = serializers.IntegerField(required=False, allow_null=True, help_text="节点告警检测间隔")
@@ -1196,6 +1840,8 @@ class NodeAlarmDataSerializer(PassthroughRepresentationMixin, serializers.Serial
 
 
 class RemoteDesktopSessionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """远程桌面会话数据。"""
+
     session_id = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面会话 ID")
     protocol = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面会话协议")
     node_uuid = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面节点 UUID")
@@ -1220,10 +1866,13 @@ class RemoteDesktopSessionDataSerializer(PassthroughRepresentationMixin, seriali
 
 
 class RemoteDesktopConnectDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """远程桌面连接数据。"""
+
     gateway_url = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="远程桌面连接网关地址")
     session_id = serializers.CharField(required=False, allow_blank=True, help_text="远程桌面连接会话 ID")
 
     def __init__(self, *args, **kwargs):
+        """构造序列化器并动态追加连接结果字段（ticket、url、token）。"""
         super().__init__(*args, **kwargs)
         self.fields["ticket"] = serializers.CharField(required=False, allow_blank=True, help_text="连接票据")
         self.fields["url"] = serializers.CharField(required=False, allow_blank=True, help_text="连接地址")
@@ -1231,6 +1880,8 @@ class RemoteDesktopConnectDataSerializer(PassthroughRepresentationMixin, seriali
 
 
 class DockerActionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Docker 操作执行结果数据。"""
+
     request_id = serializers.CharField(required=False, allow_blank=True, help_text="Docker 操作请求 ID")
     resource = serializers.CharField(required=False, allow_blank=True, help_text="Docker 操作资源类型")
     operation = serializers.CharField(required=False, allow_blank=True, help_text="Docker 操作名称")
@@ -1241,6 +1892,8 @@ class DockerActionDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class NodeFilePresignDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点文件上传预签名授权数据。"""
+
     file_name = serializers.CharField(required=False, allow_blank=True, help_text="节点文件上传授权文件名")
     hash = serializers.CharField(required=False, allow_blank=True, help_text="节点文件上传授权哈希")
     object_name = serializers.CharField(required=False, allow_blank=True, help_text="节点文件 S3存储 对象名")
@@ -1250,6 +1903,8 @@ class NodeFilePresignDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class NodeFileCompleteDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点文件上传完成数据。"""
+
     file_name = serializers.CharField(required=False, allow_blank=True, help_text="节点文件上传完成文件名")
     hash = serializers.CharField(required=False, allow_blank=True, help_text="节点文件上传完成哈希")
     size = serializers.IntegerField(required=False, help_text="节点文件上传完成大小字节数")
@@ -1258,6 +1913,8 @@ class NodeFileCompleteDataSerializer(PassthroughRepresentationMixin, serializers
 
 
 class NodeFileDownloadDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点文件下载授权数据。"""
+
     url = serializers.CharField(required=False, allow_blank=True, help_text="节点文件预签名下载地址")
     expires = serializers.IntegerField(required=False, help_text="节点文件下载授权过期秒数")
     file_name = serializers.CharField(required=False, allow_blank=True, help_text="节点文件下载文件名")
@@ -1427,6 +2084,17 @@ class NodeSystemUserQuerySerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验系统用户查询参数并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {
             "source", "tags", "statuses", "include_usage", "page", "pageSize",
             "idempotency_key",
@@ -1458,6 +2126,17 @@ class NodeSystemUserCreateSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验用户创建请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {
             "node_uuid", "username", "shell", "extra_groups", "tags",
             "create_home", "note", "idempotency_key",
@@ -1485,6 +2164,18 @@ class NodeSystemUserUpdateSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验用户修改请求：拒绝未知字段并要求至少提供一个可改字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段，或未提供 shell、extra_groups、
+                locked、note 中任何一个。
+        """
         allowed = {"node_uuid", "username", "shell", "extra_groups", "locked", "note", "idempotency_key"}
         unknown = set(self.initial_data) - allowed
         if unknown:
@@ -1503,6 +2194,17 @@ class NodeSystemUserDeleteSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验用户删除请求并拒绝未知字段。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {"node_uuid", "username", "remove_home", "idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"用户删除请求包含未知字段: {sorted(unknown)}")
@@ -1522,6 +2224,17 @@ class NodeSystemUserCleanupSerializer(serializers.Serializer):
     idempotency_key = serializers.RegexField(regex=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,95}$")
 
     def validate(self, attrs):
+        """校验用户清理请求：拒绝未知字段并对用户名列表去重。
+
+        Args:
+            attrs: 字段级校验后的字段字典。
+
+        Returns:
+            校验通过且 usernames 已去重的字段字典。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段。
+        """
         unknown = set(self.initial_data) - {"node_uuid", "usernames", "force", "idempotency_key"}
         if unknown:
             raise serializers.ValidationError(f"用户清理请求包含未知字段: {sorted(unknown)}")
@@ -1569,6 +2282,17 @@ class NodeFileActionSerializer(serializers.Serializer):
     """节点文件管理同步操作请求序列化器（详细字段白名单由 API 按 action 校验）。"""
 
     def to_internal_value(self, data):
+        """将请求体归一化为字典；空体视为空字典。
+
+        Args:
+            data: 原始请求体。
+
+        Returns:
+            归一化后的字典；None 或空字符串返回空字典。
+
+        Raises:
+            serializers.ValidationError: 请求体不是对象。
+        """
         if data in (None, ""):
             return {}
         if not isinstance(data, dict):

@@ -1,3 +1,5 @@
+"""节点生命周期服务：创建、编辑、重置 Token、删除预检与删除节点。"""
+
 from __future__ import annotations
 
 import base64
@@ -25,6 +27,8 @@ NODE_TOKEN_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 @dataclass(frozen=True)
 class CreateNodeCommand:
+    """创建节点命令。"""
+
     name: str
     description: str
     tags: list[str]
@@ -37,6 +41,8 @@ class CreateNodeCommand:
 
 @dataclass(frozen=True)
 class CreateNodeResult:
+    """创建节点结果：节点标识、名称与注册令牌。"""
+
     node_uuid: str
     node_name: str
     token: str
@@ -45,6 +51,8 @@ class CreateNodeResult:
 
 @dataclass(frozen=True)
 class UpdateNodeCommand:
+    """编辑节点命令；``group_provided`` 标记是否显式提交了集群字段。"""
+
     node_uuid: str
     name: str | None
     description: str | None
@@ -59,16 +67,22 @@ class UpdateNodeCommand:
 
 @dataclass(frozen=True)
 class ResetNodeTokenCommand:
+    """重置节点注册 Token 命令。"""
+
     node_uuid: str
 
 
 @dataclass(frozen=True)
 class ResetNodeTokenResult:
+    """重置节点注册 Token 结果。"""
+
     token: str
 
 
 @dataclass(frozen=True)
 class DeleteNodeCommand:
+    """删除节点命令；``force`` 为 True 时强制中止冲突任务。"""
+
     node_uuid: str
     force: bool = False
 
@@ -77,11 +91,20 @@ class NodeDeleteConflictError(ValueError):
     """删除节点存在运行中任务、维护窗口或存储预留等冲突，需显式 force 才允许中止并删除。"""
 
     def __init__(self, message: str, conflicts: list[dict[str, object]]):
+        """初始化异常并携带冲突项列表。"""
         super().__init__(message)
         self.conflicts = conflicts
 
 
 def _collect_delete_conflicts(node: Node) -> list[dict[str, object]]:
+    """收集节点上的删除冲突项（安装/升级/维护任务、维护窗口与存储预留）。
+
+    Args:
+        node: 节点对象。
+
+    Returns:
+        冲突项字典列表，每项含 kind、count 与展示用 label。
+    """
     from src.apps.node_manager.models import (
         ClusterMaintenanceNodeRun,
         NodeAgentUpgradeOperation,
@@ -147,6 +170,11 @@ def _collect_delete_conflicts(node: Node) -> list[dict[str, object]]:
 
 
 def _force_abort_active_work(node: Node) -> None:
+    """强制终止节点全部活跃任务并释放存储预留。
+
+    Args:
+        node: 节点对象。
+    """
     from src.apps.node_manager.models import (
         ClusterMaintenanceNodeRun,
         NodeAgentUpgradeOperation,
@@ -193,6 +221,12 @@ def _force_abort_active_work(node: Node) -> None:
 
 
 def _enqueue_s3_cleanup(object_keys: list[str], *, node_uuid: str = "") -> None:
+    """把节点关联的 S3 对象清理任务入队；入队失败仅记录告警。
+
+    Args:
+        object_keys: 待清理的对象键列表（自动去空与去重）。
+        node_uuid: 节点 UUID（关键字参数）。
+    """
     unique_keys = list(dict.fromkeys(str(k).strip() for k in object_keys if str(k or "").strip()))
     if not unique_keys:
         return
@@ -212,6 +246,12 @@ def _enqueue_s3_cleanup(object_keys: list[str], *, node_uuid: str = "") -> None:
 
 
 def _publish_node_deleted_event(node_uuid: str, node_name: str) -> None:
+    """向插件系统广播 node.deleted 事件；广播失败时静默忽略。
+
+    Args:
+        node_uuid: 节点 UUID。
+        node_name: 节点名称。
+    """
     try:
         from src.apps.plugin.core.manager import plugin_manager
 
@@ -242,6 +282,14 @@ def _save_token_secret(node: Node, token: str) -> None:
 
 
 def _tag_names(node: Node) -> list[str]:
+    """按 id 排序返回节点的标签名称列表。
+
+    Args:
+        node: 节点对象。
+
+    Returns:
+        标签名称列表。
+    """
     return list(node.tags.order_by("id").values_list("tag_name", flat=True))
 
 
@@ -253,6 +301,15 @@ def publish_node_tags_changed(
     new_tags: list[str],
     actor_id: int | None,
 ) -> None:
+    """发布节点标签变更域事件（NODE_TAGS_CHANGED）。
+
+    Args:
+        node_uuid: 节点 UUID（关键字参数）。
+        node_name: 节点名称（关键字参数）。
+        old_tags: 变更前标签列表（关键字参数）。
+        new_tags: 变更后标签列表（关键字参数）。
+        actor_id: 操作者用户 ID（关键字参数）。
+    """
     actor = None
     if actor_id is not None:
         actor = AuthPrincipal.from_user(int(actor_id), username="")
@@ -284,6 +341,15 @@ def _publish_tags_changed(
     new_tags: list[str],
     actor_id: int | None,
 ) -> None:
+    """发布节点标签变更域事件（内部入口，委托 publish_node_tags_changed）。
+
+    Args:
+        node_uuid: 节点 UUID（关键字参数）。
+        node_name: 节点名称（关键字参数）。
+        old_tags: 变更前标签列表（关键字参数）。
+        new_tags: 变更后标签列表（关键字参数）。
+        actor_id: 操作者用户 ID（关键字参数）。
+    """
     publish_node_tags_changed(
         node_uuid=node_uuid,
         node_name=node_name,
@@ -294,6 +360,7 @@ def _publish_tags_changed(
 
 
 class NodeLifecycleService:
+    """节点生命周期服务：创建、编辑、重置 Token、删除预检与删除。"""
 
     @staticmethod
     def create_node(cmd: CreateNodeCommand, *, creator, server_host: str) -> CreateNodeResult:

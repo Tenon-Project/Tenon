@@ -1,7 +1,17 @@
+"""节点搜索工具：解析搜索串中的 tag:/group:/status: 过滤语法。"""
+
 import re
 
 
 def extract_search_info(search_string):
+    """从搜索串中提取过滤条件与普通搜索词。
+
+    Args:
+        search_string: 原始搜索串，可包含 tag:/group:/status: 过滤。
+
+    Returns:
+        （普通搜索词、标签列表、组列表、状态值）元组；无状态过滤时状态为 None。
+    """
     tag_pattern = r'tag:(\w+)'
     group_pattern = r'group:(\w+)'
     status_pattern = r'status:(online|offline|uninitialized|warning)'

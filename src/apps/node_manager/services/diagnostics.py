@@ -1,3 +1,5 @@
+"""节点诊断包服务：诊断任务创建、采集下发、制品上传校验与过期回收。"""
+
 from __future__ import annotations
 
 import hmac
@@ -36,19 +38,32 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 class DiagnosticError(Exception):
+    """诊断流程业务异常，携带错误码、消息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化异常并记录错误码、消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class DiagnosticJobRequest:
+    """诊断任务创建请求：目标节点、诊断模板与幂等键。"""
+
     node_uuid: str
     template: str
     idempotency_key: str
 
 
 def job_to_dict(job: NodeDiagnosticJob) -> dict[str, object]:
+    """把诊断任务模型转换为 API 响应字典。
+
+    Args:
+        job: 诊断任务模型对象。
+
+    Returns:
+        任务响应字典，含任务标识、状态、时间与制品摘要信息。
+    """
     artifact = getattr(job, "artifact", None)
     return {"job_id": str(job.job_id), "node_uuid": str(job.node_id), "template": job.template, "status": job.status,
             "redaction_version": job.redaction_version, "error_code": job.error_code, "error_message": job.error_message,
@@ -58,8 +73,23 @@ def job_to_dict(job: NodeDiagnosticJob) -> dict[str, object]:
 
 
 class NodeDiagnosticService:
+    """节点诊断服务：任务生命周期管理、采集下发、制品上传校验与过期回收。"""
+
     @classmethod
     def create(cls, request: DiagnosticJobRequest, *, actor) -> NodeDiagnosticJob:
+        """校验请求并创建诊断任务；同幂等键重复请求复用既有任务。
+
+        Args:
+            request: 诊断任务创建请求。
+            actor: 发起请求的用户。
+
+        Returns:
+            新建或复用的诊断任务。
+
+        Raises:
+            DiagnosticError: 请求非法、节点不存在、节点离线、节点协议
+                不支持，或幂等键被用于不同诊断模板。
+        """
         if request.template not in TEMPLATES or not IDEMPOTENCY_RE.fullmatch(request.idempotency_key):
             raise DiagnosticError("DIAGNOSTIC_REQUEST_INVALID", "诊断请求非法")
         with transaction.atomic():
@@ -86,6 +116,12 @@ class NodeDiagnosticService:
 
     @staticmethod
     def _audit(job_id: str, phase: str) -> None:
+        """为诊断任务的指定阶段写入审计记录。
+
+        Args:
+            job_id: 诊断任务 ID；任务不存在时直接返回。
+            phase: 审计阶段标识（如 submitted、failed、timed_out）。
+        """
         job = NodeDiagnosticJob.objects.select_related("node").filter(job_id=job_id).first()
         if job is None: return
         from src.apps.core.audit.publisher import default_audit_publisher
@@ -93,6 +129,11 @@ class NodeDiagnosticService:
 
     @classmethod
     def dispatch(cls, job_id: str) -> None:
+        """把待处理诊断任务置为采集中，并经诊断 RPC 下发到节点。
+
+        Args:
+            job_id: 诊断任务 ID；任务不存在或非待处理状态时直接返回。
+        """
         with transaction.atomic():
             job = NodeDiagnosticJob.objects.select_for_update().filter(job_id=job_id, status=NodeDiagnosticJob.Status.PENDING).first()
             if job is None: return
@@ -111,6 +152,12 @@ class NodeDiagnosticService:
 
     @classmethod
     def handle_collection_result(cls, node_uuid: str, data: dict) -> None:
+        """处理节点采集结果回包：失败则标记任务失败，成功则登记 staging 制品并进入上传流程。
+
+        Args:
+            node_uuid: 节点 UUID。
+            data: 节点采集结果回包字典。
+        """
         request_id = data.get("request_id")
         with transaction.atomic():
             job = NodeDiagnosticJob.objects.select_for_update().filter(node_id=node_uuid, request_id=request_id, status=NodeDiagnosticJob.Status.COLLECTING).first()
@@ -218,6 +265,15 @@ class NodeDiagnosticService:
 
     @classmethod
     def _artifact_cleanup_not_before(cls, job: NodeDiagnosticJob, now) -> object:
+        """计算 staging 制品最早可清理时间。
+
+        Args:
+            job: 诊断任务模型对象。
+            now: 当前时间。
+
+        Returns:
+            不早于当前时间、上传授权到期时间加完成窗口与清理宽限之和的时间。
+        """
         return max(
             now,
             (job.upload_authorization_expires_at or now)
@@ -294,6 +350,16 @@ class NodeDiagnosticService:
 
     @classmethod
     def _mark_verification_failed(cls, job_id: str, error_code: str, error_message: str) -> bool:
+        """在事务内把校验中的任务标记为失败并登记制品清理 tombstone。
+
+        Args:
+            job_id: 诊断任务 ID。
+            error_code: 失败错误码。
+            error_message: 失败消息。
+
+        Returns:
+            是否存在处于校验中状态并被标记的任务。
+        """
         with transaction.atomic():
             job = NodeDiagnosticJob.objects.select_for_update().select_related("artifact").filter(
                 job_id=job_id,
@@ -310,6 +376,15 @@ class NodeDiagnosticService:
 
     @staticmethod
     def _verified_artifact_key(job: NodeDiagnosticJob, checksum_sha256: str) -> str:
+        """按节点、任务与 SHA-256 摘要构造 verified 制品对象键。
+
+        Args:
+            job: 诊断任务模型对象。
+            checksum_sha256: 制品 SHA-256 十六进制摘要。
+
+        Returns:
+            verified 目录下的制品对象键。
+        """
         return (
             f"node-diagnostics/verified/{job.node_id}/{job.job_id}/"
             f"{checksum_sha256}.tar.gz"

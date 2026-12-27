@@ -23,6 +23,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
     """审批终止后业务对象必须离开等待审批态，节点恢复可调度。"""
 
     def _create_node(self, name: str):
+        """创建在线测试节点（含 Node_BaseInfo）并返回节点对象。"""
         node = self.create_node(name=name)
         from src.apps.node_manager.models import Node_BaseInfo
 
@@ -41,6 +42,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
     # -- 1. 审批拒绝 → 窗口自动取消，节点恢复调度 --
 
     def test_rejected_window_approve_cancels_window_and_node_schedulable(self):
+        """Guard 确认取消后窗口自动收敛为 CANCELLED（guard_rejected），节点恢复可调度且审计仅一条。"""
         node = self._create_node("conv-reject-window-node")
         window, confirmation_id = self._create_waiting_window(node, hours=3)
 
@@ -89,6 +91,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
     # -- 3. 幂等：非等待审批态的收敛调用直接 no-op --
 
     def test_on_approval_denied_is_idempotent_for_non_waiting_window(self):
+        """非等待审批态窗口调用收敛入口为 no-op，状态与审计均不变。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
@@ -106,6 +109,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
         self.assertEqual(self._maintenance_window_audit_count(window.window_id), 0)
 
     def test_double_cancel_does_not_reconverge(self):
+        """重复取消确认第二次抛 GuardDenied，窗口不重复收敛且审计仍仅一条。"""
         from src.apps.core.guard.contracts import GuardDenied
         from src.apps.core.guard.services import dispatch as guard_dispatch
         from src.apps.core.guard.services.entry import GuardEntry
@@ -132,6 +136,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
     # -- 4. 窗口侧到期兜底（审批行已消失也收敛） --
 
     def test_expire_due_cancels_overdue_waiting_window(self):
+        """审批行缺失时窗口侧到期兜底把超时等待审批窗口收敛为 CANCELLED（APPROVAL_EXPIRED）。"""
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
         node = self._create_node("conv-overdue-window-node")
@@ -148,6 +153,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
         self.assertTrue(NodeMaintenanceModeService.is_node_schedulable(str(node.uuid)))
 
     def test_expire_due_covers_draining_and_waiting_together(self):
+        """到期兜底同一轮同时收敛排空窗口（EXPIRED）与等待审批窗口（CANCELLED）。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
@@ -177,6 +183,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
     # -- 5. FAILED drain 窗口按既有契约继续阻止（回归锚点） --
 
     def test_failed_drain_window_still_blocks_and_is_not_reclaimed(self):
+        """FAILED 排空窗口不被到期兜底回收，仍阻止节点调度（回归锚点）。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
@@ -196,7 +203,7 @@ class MaintenanceApprovalConvergenceTests(BaseTestCase):
         self.assertEqual(window.status, NodeMaintenanceWindow.Status.FAILED)
         self.assertFalse(NodeMaintenanceModeService.is_node_schedulable(str(node.uuid)))
 
-    # -- helpers --
+    # -- 辅助函数 --
 
     def _create_waiting_window(self, node, hours: int = 3):
         """真实走 enter() 建窗口并停在 Guard 确认。"""

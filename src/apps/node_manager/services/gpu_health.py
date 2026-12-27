@@ -103,6 +103,7 @@ class GpuHealthCollectionError(Exception):
     """GPU 健康采集请求失败，携带稳定错误码与 HTTP 状态。"""
 
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误码、消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
@@ -319,10 +320,15 @@ def _normalize_topology(raw: object) -> dict[str, object] | None:
 def _normalize_report(result: object) -> tuple[dict[str, object] | None, str]:
     """闭集校验整份 GPU 健康报告。
 
-    :return: ``(规范化报告, 失败原因)``；成功时原因为空串，失败时报告为
+    Args:
+        result: 节点上报的原始报告。
+
+    Returns:
+        ``(规范化报告, 失败原因)``；成功时原因为空串，失败时报告为
         ``None`` 并给出具体字段级原因——没有原因的拒绝无法排障。
     """
     def _reject(reason: str) -> tuple[None, str]:
+        """返回携带指定原因的拒绝结果。"""
         return None, reason
 
     if not isinstance(result, dict) or set(result) - _REPORT_FIELDS:
@@ -403,12 +409,15 @@ def derive_device_health(
     ``previous`` 是上一份快照中同一设备的条目，用于判断 ECC 计数是否增长——
     绝对计数在长跑卡上天然很高，只有“本次比上次多”才代表新发生的错误。
 
-    :param device: 本次采集的设备条目
-    :param previous: 上一份同设备条目，无历史时为 ``None``
-    :param temperature_c: 高温阈值
-    :param enabled_reasons: 原因码级开关；未列出的原因按开启处理
-    :param topology: 本次采集的拓扑；用于判断 NVLink 是否为本机实际使用的互联
-    :return: ``{"level": ..., "reasons": [...]}``
+    Args:
+        device: 本次采集的设备条目。
+        previous: 上一份同设备条目，无历史时为 ``None``。
+        temperature_c: 高温阈值。
+        enabled_reasons: 原因码级开关；未列出的原因按开启处理。
+        topology: 本次采集的拓扑；用于判断 NVLink 是否为本机实际使用的互联。
+
+    Returns:
+        ``{"level": ..., "reasons": [...]}``。
     """
     enabled = enabled_reasons or {}
     critical: list[str] = []
@@ -554,12 +563,17 @@ def build_api_response(snapshot: NodeGpuHealthSnapshot, previous: NodeGpuHealthS
 def request_gpu_health(*, node, actor, request, idempotency_key: str) -> str:
     """向在线节点下发一次 GPU 健康采集请求并记录审计。
 
-    :param node: 目标节点
-    :param actor: 发起用户
-    :param request: 原始请求，用于审计上下文
-    :param idempotency_key: 调用方幂等键
-    :return: 本次请求号
-    :raises GpuHealthCollectionError: 参数非法、节点离线或协议不支持
+    Args:
+        node: 目标节点。
+        actor: 发起用户。
+        request: 原始请求，用于审计上下文。
+        idempotency_key: 调用方幂等键。
+
+    Returns:
+        本次请求号。
+
+    Raises:
+        GpuHealthCollectionError: 参数非法、节点不存在、节点离线或协议不支持。
     """
     if not IDEMPOTENCY_RE.fullmatch(idempotency_key):
         raise GpuHealthCollectionError("GPU_HEALTH_IDEMPOTENCY_KEY_INVALID", "GPU 健康采集幂等键非法")
@@ -1080,8 +1094,11 @@ def dispatch_gpu_health_collection(limit: int = 200) -> dict[str, object]:
     只下发请求，不等结果：节点回传后由 WebSocket 处理器落库并触发告警评估。
     单节点下发失败不影响其余节点。
 
-    :param limit: 单轮最多下发的节点数，避免一次扫描过大
-    :return: 下发与跳过的节点数
+    Args:
+        limit: 单轮最多下发的节点数，避免一次扫描过大。
+
+    Returns:
+        下发与跳过的节点数。
     """
     settings = gpu_alert_settings()
     if not settings["enable"]:

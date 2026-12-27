@@ -1,3 +1,5 @@
+"""节点终端录像 API：节点/用户/会话列表检索、录像文件下载与会话回放、AI 审计端点。"""
+
 import os.path
 import re
 from django.apps import apps
@@ -51,6 +53,15 @@ def _resolve_accessible_node(req: HttpRequest, node_uuid: str) -> tuple[Node | N
 
 
 def _safe_session_file(node_record: str, session_id: str) -> str | None:
+    """解析指定会话的录像文件路径并防路径穿越。
+
+    Args:
+        node_record: 节点录像目录。
+        session_id: 会话 ID。
+
+    Returns:
+        解析后的文件路径；目标路径逃逸出节点目录时返回 None。
+    """
     base = os.path.realpath(node_record)
     target = os.path.realpath(os.path.join(base, f"{session_id}.txt"))
     try:
@@ -77,6 +88,14 @@ def load_node_list(req: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_VIEW_AUDIT)
 def load_terminal_user_list(req: HttpRequest) -> HttpResponse:
+    """返回指定节点上有终端录像的用户列表（用户选择器用）。
+
+    Args:
+        req: 请求对象（查询参数 node_uuid）。
+
+    Returns:
+        统一响应；data 为用户选择项列表。
+    """
     node_uuid = req.query_params.get('node_uuid', None)
     if not node_uuid:
         return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
@@ -99,6 +118,14 @@ def load_terminal_user_list(req: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_VIEW_AUDIT)
 def load_terminal_session_list(req: HttpRequest) -> HttpResponse:
+    """返回指定节点上某用户的终端会话列表（会话选择器用）。
+
+    Args:
+        req: 请求对象（查询参数 node_uuid、user_id）。
+
+    Returns:
+        统一响应；data 为会话选择项列表。
+    """
     node_uuid = req.query_params.get('node_uuid', None)
     user_id = req.query_params.get('user_id', None)
     if not node_uuid or not user_id:
@@ -124,6 +151,15 @@ def load_terminal_session_list(req: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_VIEW_AUDIT)
 def load_terminal_session_record(req: HttpRequest) -> HttpResponse | FileResponse:
+    """下载指定会话的终端录像文件。
+
+    Args:
+        req: 请求对象（查询参数 node_uuid、session_uuid）。
+
+    Returns:
+        成功时返回录像文件响应；参数缺失、会话 ID 非法、节点无权限、
+        会话不存在或路径非法时返回对应失败响应。
+    """
     node_uuid: str = req.query_params.get('node_uuid', None)
     session_id: str = req.query_params.get('session_uuid', None)
     if not node_uuid or not session_id:
@@ -147,7 +183,7 @@ def load_terminal_session_record(req: HttpRequest) -> HttpResponse | FileRespons
 # 单会话维度的终端回放与 AI 审计端点（AI 分析尚未启用）
 @api_permission(PERM_VIEW_AUDIT)
 def get_session_cast(req: HttpRequest, session_uuid: str) -> HttpResponse:
-    """Return asciinema v2 cast file content for a given session."""
+    """返回指定会话的 asciinema v2 cast 文件内容。"""
     node_uuid = req.query_params.get('node_uuid', '')
     if not node_uuid or not session_uuid:
         return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
@@ -169,7 +205,7 @@ def get_session_cast(req: HttpRequest, session_uuid: str) -> HttpResponse:
 
 @api_permission(PERM_VIEW_AUDIT)
 def get_session_commands(req: HttpRequest, session_uuid: str) -> HttpResponse:
-    """Return command timeline for a given session — parses asciinema cast file."""
+    """返回指定会话的命令时间线（解析 asciinema cast 文件）。"""
     node_uuid = req.query_params.get('node_uuid', '')
     if not node_uuid or not session_uuid:
         return api_error(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
@@ -195,7 +231,7 @@ def get_session_commands(req: HttpRequest, session_uuid: str) -> HttpResponse:
         if not lines:
             return api_success(data={"items": [], "command_count": 0, "high_risk_command_count": 0, "duration_seconds": None})
 
-        # asciinema v2 cast: first line is header JSON, subsequent lines are [ts, "o", data] or [ts, "i", input]
+        # asciinema v2 cast：首行为头部 JSON，后续行为 [ts, "o", data] 或 [ts, "i", input]
         header = None
         for line in lines:
             line = line.strip()
@@ -262,7 +298,7 @@ def get_session_analysis(req: HttpRequest, session_uuid: str) -> HttpResponse:
 
 @api_permission(PERM_VIEW_AUDIT)
 def trigger_session_analyze(req: HttpRequest, session_uuid: str) -> HttpResponse:
-    """Trigger AI audit analysis for a session.
+    """触发指定会话的 AI 审计分析。
 
     AI 驱动的终端会话审计分析功能尚未启用。当前返回明确的未启用状态。
     后续接入 LLM 审计分析后，此端点将投递异步分析任务。
@@ -283,7 +319,7 @@ def trigger_session_analyze(req: HttpRequest, session_uuid: str) -> HttpResponse
 
 @api_permission(PERM_VIEW_AUDIT)
 def ask_session_question(req: HttpRequest, session_uuid: str) -> HttpResponse:
-    """Admin ask question about a terminal session.
+    """管理员就某个终端会话提问。
 
     AI 追问功能尚未启用。当前返回明确的未启用状态，不误导用户。
     后续接入 LLM 后，此端点将基于会话内容回答管理员问题。

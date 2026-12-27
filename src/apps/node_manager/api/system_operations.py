@@ -1,3 +1,5 @@
+"""节点系统操作 API：重启/关机操作提交、操作详情与节点系统操作摘要端点。"""
+
 from django.http import HttpRequest, HttpResponse
 
 from src.apps.node_manager.services.system_operations import (
@@ -14,6 +16,15 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def submit_system_operation(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """提交节点重启或关机操作。
+
+    Args:
+        request: 请求对象（携带 operation、idempotency_key 与 reason）。
+        node_uuid: 目标节点 UUID（关键字参数）。
+
+    Returns:
+        统一响应；受理返回 202，未登录、节点不存在或权限不足返回失败响应。
+    """
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
     if user is None:
@@ -45,6 +56,16 @@ def submit_system_operation(request: HttpRequest, *, node_uuid: str) -> HttpResp
 
 
 def get_system_operation(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpResponse:
+    """读取单个节点系统操作的详情。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID（关键字参数）。
+        operation_id: 系统操作 ID（关键字参数）。
+
+    Returns:
+        统一响应；未登录、操作不存在或权限不足返回失败响应。
+    """
     from src.apps.node_manager.models import NodeSystemOperation
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
@@ -64,6 +85,15 @@ def get_system_operation(request: HttpRequest, *, node_uuid: str, operation_id: 
 
 
 def get_system_operation_summary(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """读取节点系统操作摘要：在线状态、运行任务数、活动操作与能力开关。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID（关键字参数）。
+
+    Returns:
+        统一响应；未登录、节点不存在或权限不足返回失败响应。
+    """
     from src.apps.group.group_task.models import Group_Task_Audit
     from src.apps.node_manager.models import Node, Node_BaseInfo, NodeSystemOperation
     user_id = get_user_id_from_request(request)

@@ -21,7 +21,16 @@ from src.util.response_serializers import api_error, api_fail, api_success, i18n
 
 
 def get_performance_records(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
-    """GET /api/nodes/<node_uuid>/performance/records"""
+    """查询节点性能历史记录（GET /api/nodes/<node_uuid>/performance/records）。
+
+    Args:
+        request: 请求对象（查询参数为时间范围与设备筛选）。
+        node_uuid: 目标节点 UUID（关键字参数）。
+
+    Returns:
+        统一响应；data 含设备、时间范围与使用率历史。未登录、节点不存在
+        或无权限返回失败响应；TDengine 查询失败时返回空列表。
+    """
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
     if user is None:
@@ -70,6 +79,7 @@ def get_performance_records(request: HttpRequest, *, node_uuid: str) -> HttpResp
     base_info = Node_BaseInfo.objects.filter(node=node).first()
 
     async def _fetch_records() -> list[dict]:
+        """异步查询 TDengine 性能历史，并在结束时关闭当前事件循环的连接。"""
         try:
             return await TDengineQuery.query_performance_record(
                 node_uuid=str(node.uuid),

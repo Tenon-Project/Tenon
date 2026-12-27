@@ -33,7 +33,10 @@ QUERY_SECRET_RE = re.compile(r"(?i)([?&](?:token|password|passwd|secret|api[_-]?
 
 
 class MaintenanceError(Exception):
+    """系统维护业务异常：携带错误码、错误消息与建议 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """以错误码、消息与 HTTP 状态码初始化异常。"""
         super().__init__(message)
         self.code = code
         self.message = message
@@ -42,6 +45,8 @@ class MaintenanceError(Exception):
 
 @dataclass(frozen=True)
 class MaintenanceRequest:
+    """校验通过的受控系统维护请求。"""
+
     operation: str
     packages: tuple[str, ...]
     query: str
@@ -51,6 +56,14 @@ class MaintenanceRequest:
 
 
 def _profile_data(profile: NodeSystemProfile | None) -> dict[str, object]:
+    """将节点系统资料模型转换为响应字典；未上报时返回空字典。
+
+    Args:
+        profile: 系统资料模型对象或 None。
+
+    Returns:
+        系统资料字段字典。
+    """
     if profile is None:
         return {}
     return {
@@ -83,6 +96,15 @@ def profile_data_for_node(node: Node, profile: NodeSystemProfile | None) -> dict
 
 
 def operation_to_dict(operation: NodeMaintenanceOperation, *, include_logs: bool = False) -> dict[str, object]:
+    """将维护操作模型转换为响应字典。
+
+    Args:
+        operation: 维护操作模型对象。
+        include_logs: 是否附带执行日志（关键字参数）。
+
+    Returns:
+        维护操作响应字典。
+    """
     data: dict[str, object] = {
         "operation_id": str(operation.operation_id), "node_uuid": str(operation.node_id), "operation": operation.operation,
         "packages": operation.packages, "update_ids": operation.update_ids, "query": operation.query, "package_kind": operation.package_kind,
@@ -97,6 +119,14 @@ def operation_to_dict(operation: NodeMaintenanceOperation, *, include_logs: bool
 
 
 def _risk_for(operation: str) -> str:
+    """按操作所属类别返回风险等级。
+
+    Args:
+        operation: 维护操作名称。
+
+    Returns:
+        风险等级（low/medium/high/critical）。
+    """
     if operation in READ_OPERATIONS:
         return "low"
     if operation in MEDIUM_OPERATIONS:
@@ -112,6 +142,14 @@ def _requires_elevation(profile: NodeSystemProfile | None, operation: str) -> bo
 
 
 def _redact(value: str) -> str:
+    """脱敏文本中的凭据（URL 内嵌凭据、Authorization 头、查询参数密钥等）并截断长度。
+
+    Args:
+        value: 原始文本。
+
+    Returns:
+        脱敏并截断到 8192 字符以内的文本。
+    """
     value = URL_CREDENTIAL_RE.sub(r"\1***:***@", value)
     value = AUTHORIZATION_RE.sub(r"\1***", value)
     value = QUERY_SECRET_RE.sub(r"\1***", value)
@@ -119,8 +157,22 @@ def _redact(value: str) -> str:
 
 
 class NodeMaintenanceService:
+    """节点系统维护服务：请求校验、预检、创建、确认、下发与结果结算。"""
+
     @staticmethod
     def validate_request(data: dict[str, Any]) -> MaintenanceRequest:
+        """校验维护请求原始数据并构建冻结请求对象。
+
+        Args:
+            data: 原始请求数据字典。
+
+        Returns:
+            校验通过的维护请求对象。
+
+        Raises:
+            MaintenanceError: 操作不支持、软件包/搜索词/更新标识/幂等键非法，
+                或操作与参数组合不允许。
+        """
         operation = str(data.get("operation") or "").strip()
         if operation not in ALL_OPERATIONS:
             raise MaintenanceError("OPERATION_UNSUPPORTED", "不支持的系统维护操作")
@@ -149,6 +201,15 @@ class NodeMaintenanceService:
 
     @staticmethod
     def preflight(node: Node, command: MaintenanceRequest) -> dict[str, object]:
+        """维护提交前预检：系统资料、能力声明、权限、安全开关、在线状态与维护窗口。
+
+        Args:
+            node: 目标节点对象。
+            command: 校验通过的维护请求。
+
+        Returns:
+            预检结果字典（ok、blockers、risk_level、确认/审批要求与系统资料）。
+        """
         profile = NodeSystemProfile.objects.filter(node=node).first()
         blockers: list[dict[str, str]] = []
         if profile is None:
@@ -263,6 +324,20 @@ class NodeMaintenanceService:
 
     @classmethod
     def confirm(cls, operation_id: str, token: str, actor, *, node: Node) -> NodeMaintenanceOperation:
+        """校验二次确认令牌并把等待确认的维护任务转为待下发。
+
+        Args:
+            operation_id: 维护任务 ID。
+            token: 二次确认令牌。
+            actor: 发起任务的用户对象。
+            node: 节点对象（关键字参数，用于限定任务归属）。
+
+        Returns:
+            确认后的维护操作模型对象。
+
+        Raises:
+            MaintenanceError: 任务不存在、当前状态不能确认，或令牌无效/已过期。
+        """
         with transaction.atomic():
             operation = NodeMaintenanceOperation.objects.select_for_update().select_related("node").filter(operation_id=operation_id, node=node, requested_by=actor).first()
             if operation is None:
@@ -331,6 +406,19 @@ class NodeMaintenanceService:
 
     @classmethod
     def cancel(cls, operation_id: str, actor, *, node: Node) -> NodeMaintenanceOperation:
+        """取消活跃状态的维护任务；已开始的任务在事务外请求节点安全终止。
+
+        Args:
+            operation_id: 维护任务 ID。
+            actor: 操作用户对象。
+            node: 节点对象（关键字参数，用于限定任务归属）。
+
+        Returns:
+            取消后的维护操作模型对象。
+
+        Raises:
+            MaintenanceError: 任务不存在或当前状态不能取消。
+        """
         with transaction.atomic():
             operation = NodeMaintenanceOperation.objects.select_for_update().select_related("node").filter(operation_id=operation_id, node=node).first()
             if operation is None:
@@ -349,6 +437,12 @@ class NodeMaintenanceService:
 
     @classmethod
     def handle_progress(cls, node_uuid: str, data: dict[str, object]) -> None:
+        """处理节点上报的维护进度：更新进度快照、追加脱敏日志并发布进度事件。
+
+        Args:
+            node_uuid: 节点 UUID。
+            data: 节点上报的进度数据。
+        """
         operation = NodeMaintenanceOperation.objects.filter(operation_id=data.get("request_id"), node_id=node_uuid).first()
         if operation is None:
             return
@@ -367,6 +461,12 @@ class NodeMaintenanceService:
 
     @classmethod
     def handle_result(cls, node_uuid: str, data: dict[str, object]) -> None:
+        """处理节点上报的维护最终结果：结算任务状态、回写重启需求并发布结果事件。
+
+        Args:
+            node_uuid: 节点 UUID。
+            data: 节点上报的结果数据。
+        """
         with transaction.atomic():
             operation = NodeMaintenanceOperation.objects.select_for_update().filter(operation_id=data.get("request_id"), node_id=node_uuid).first()
             if operation is None:
@@ -396,6 +496,14 @@ class NodeMaintenanceService:
 
     @staticmethod
     def _audit(operation: NodeMaintenanceOperation, actor_id: int | None, action: str, result: str) -> None:
+        """写入维护任务审计事件；内容与结果均经脱敏处理。
+
+        Args:
+            operation: 维护操作模型对象。
+            actor_id: 操作者用户 ID。
+            action: 审计动作（如提交、确认、下发、取消、完成）。
+            result: 审计结果描述。
+        """
         from src.apps.core.audit.publisher import default_audit_publisher
         default_audit_publisher.write(
             action_id="node_manager.system_maintenance", actor=actor_id, node=operation.node,

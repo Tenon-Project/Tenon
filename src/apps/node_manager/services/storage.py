@@ -87,6 +87,7 @@ def _same_path(first: str, second: str, *, platform: str = "") -> bool:
         return joined or "."
 
     def _normalize(value: str) -> str:
+        """按目标平台语义归一路径：Windows 折叠分隔符并折大小写，POSIX 仅折叠 ``/``。"""
         text = str(value or "").strip()
         if not windows_semantics:
             # POSIX：只按 `/` 归一，不动反斜杠、不折大小写。
@@ -339,6 +340,7 @@ class StorageError(Exception):
     """可安全回传前端的存储错误。"""
 
     def __init__(self, code: str, message: str, http_status: int = 400) -> None:
+        """初始化错误码、消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code = code
         self.message = message
@@ -357,6 +359,7 @@ class StorageOperationRequest:
 
     @property
     def tier(self) -> str:
+        """返回操作对应的风险档；未登记的操作抛 StorageError。"""
         return operation_tier(self.operation)
 
 
@@ -369,6 +372,17 @@ def operation_tier(operation: str) -> str:
 
 
 def _validate_idempotency_key(value: str) -> str:
+    """校验幂等键格式并返回去空白后的值。
+
+    Args:
+        value: 原始幂等键。
+
+    Returns:
+        合法且去空白后的幂等键。
+
+    Raises:
+        StorageError: 幂等键不符合 1-96 位字母数字或 ``_.:-`` 字符集。
+    """
     text = str(value or "").strip()
     if not _IDEMPOTENCY_RE.fullmatch(text):
         raise StorageError("IDEMPOTENCY_KEY_INVALID", "幂等键必须为 1-96 位字母数字或 _.:-")
@@ -388,6 +402,14 @@ def _online_node(node: Node) -> Node:
 
 
 def _raise_for_rpc_error(exc: GatewayRpcError) -> None:
+    """把网关 RPC 错误映射为面向前端的 StorageError。
+
+    Args:
+        exc: 网关 RPC 抛出的错误。
+
+    Raises:
+        StorageError: 节点背压限流、节点离线或其他派发拒绝。
+    """
     if exc.code == "NODE_BACKPRESSURE_LIMIT_EXCEEDED":
         raise StorageError("NODE_BACKPRESSURE", "节点命令请求繁忙，请稍后重试", 429) from exc
     if exc.code == "NODE_OFFLINE":
@@ -657,6 +679,7 @@ def handle_storage_inventory_result(node_uuid: str, data: dict) -> bool:
         elevated = bool(data.get("elevated", False))
 
     def _persist() -> None:
+        """在事务内落库快照与健康样本，并按 request_id 去重。"""
         with transaction.atomic():
             if NodeStorageInventory.objects.select_for_update().filter(node_id=node_uuid, request_id=request_id).exists():
                 return
@@ -1010,6 +1033,7 @@ def _dispatch_operation(item: NodeStorageOperation, actor, request) -> None:
         op_payload["confirmation"] = str(item.request_payload.get("confirmation") or "")
 
     def _on_commit() -> None:
+        """事务提交后把操作下发到节点，失败时落 failed 状态。"""
         try:
             res = default_storage_rpc.execute_operation(
                 str(item.node_id),
@@ -1313,6 +1337,7 @@ def submit_data_root_change(
         raise StorageError("CHANGE_CONFLICT", "该节点已有进行中的数据目录变更", 409) from exc
 
     def _on_commit() -> None:
+        """事务提交后把数据根变更下发到节点，失败时收敛变更与配置状态。"""
         try:
             res = default_storage_rpc.set_storage_config(
                 str(current.uuid),
@@ -1440,7 +1465,8 @@ def reconcile_data_root_receipts(node_uuid: str, receipts: list) -> int:
     切根。重连时拉一次回执，凡是**有可信回执且根匹配**的变更都收敛为
     SUCCEEDED；没有回执的保持原状（不猜测）。
 
-    :return: 实际收敛的变更数
+    Returns:
+        实际收敛的变更数。
     """
     reconciled = 0
     # 平台决定路径归一语义：POSIX 面板管理 Windows 节点时必须用 Windows

@@ -1,3 +1,5 @@
+"""节点事件 API：节点事件列表分页查询与事件详情端点。"""
+
 from django.http import HttpRequest
 
 from src.apps.core.audit.publisher import default_audit_publisher

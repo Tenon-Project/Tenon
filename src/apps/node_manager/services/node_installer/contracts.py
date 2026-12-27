@@ -1,3 +1,5 @@
+"""节点安装冻结数据契约：安装命令、结果、制品与安装计划。"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -5,6 +7,8 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class SshCredentialInput:
+    """SSH 连接凭据输入。"""
+
     host: str
     port: int = 22
     username: str = "root"
@@ -17,6 +21,8 @@ class SshCredentialInput:
 
 @dataclass(frozen=True)
 class PlainSshCredential:
+    """归一化后的明文 SSH 凭据。"""
+
     host: str
     port: int
     username: str
@@ -29,6 +35,8 @@ class PlainSshCredential:
 
 @dataclass(frozen=True)
 class StartInstallCommand:
+    """启动单节点安装的命令。"""
+
     node_uuid: str
     action: int | str = 1
     code: str = ""
@@ -47,6 +55,8 @@ class StartInstallCommand:
 
 @dataclass(frozen=True)
 class StartInstallResult:
+    """启动安装后的任务与 SSE 订阅信息。"""
+
     task_id: str
     sse_path: str
     sse_purpose: str
@@ -54,6 +64,8 @@ class StartInstallResult:
 
 @dataclass(frozen=True)
 class BatchInstallItem:
+    """批量安装中的单个节点条目。"""
+
     node_name: str
     description: str = ""
     tags: list[str] = field(default_factory=list)
@@ -71,6 +83,8 @@ class BatchInstallItem:
 
 @dataclass(frozen=True)
 class BatchInstallCommand:
+    """批量安装命令。"""
+
     code: str
     nodes: list[BatchInstallItem]
     python_version: str = "3.11"
@@ -78,12 +92,16 @@ class BatchInstallCommand:
 
 @dataclass(frozen=True)
 class BatchInstallResult:
+    """批量安装结果：批次 ID 与各节点任务信息。"""
+
     batch_id: str
     tasks: list[dict]
 
 
 @dataclass(frozen=True)
 class NodeInstallWorkerPayload:
+    """节点安装 Worker 任务载荷。"""
+
     task_id: str
     node_uuid: str
     initiator_id: int | None = None
@@ -92,6 +110,8 @@ class NodeInstallWorkerPayload:
 
 @dataclass(frozen=True)
 class InstallArtifact:
+    """安装制品：远程对象名、下载地址与 SHA-256。"""
+
     object_name: str
     url: str
     sha256: str
@@ -100,6 +120,8 @@ class InstallArtifact:
 
 @dataclass(frozen=True)
 class InstallArtifactBundle:
+    """安装制品集合：脚本、源码、依赖、wheelhouse、服务模板与二进制。"""
+
     install_script: InstallArtifact | None = None
     source: InstallArtifact | None = None
     requirements: InstallArtifact | None = None
@@ -110,20 +132,26 @@ class InstallArtifactBundle:
 
 @dataclass(frozen=True)
 class TargetPlatform:
+    """目标平台：操作系统名与架构。"""
+
     os_name: str
     arch: str
 
     @property
     def is_windows(self) -> bool:
+        """判断目标平台是否为 Windows。"""
         return self.os_name.lower().startswith("windows")
 
     @property
     def is_linux(self) -> bool:
+        """判断目标平台是否为 Linux。"""
         return self.os_name.lower().startswith("linux")
 
 
 @dataclass(frozen=True)
 class InstallStepResult:
+    """单个安装步骤的执行结果与进度。"""
+
     step: str
     success: bool
     log: str
@@ -134,6 +162,8 @@ class InstallStepResult:
 
 @dataclass(frozen=True)
 class InstallPlan:
+    """完整安装计划：任务、凭据、制品、目标路径与 pip 受控源配置。"""
+
     task_id: str
     node_uuid: str
     node_name: str
@@ -162,8 +192,18 @@ class InstallPlan:
 
     @property
     def panel_ca_path(self) -> str:
+        """面板 CA 证书在目标机上的落地路径；未提供 PEM 时为空字符串。"""
         return panel_ca_path(self.install_dir, self.platform.is_windows) if self.panel_ca_pem else ""
 
 
 def panel_ca_path(directory: str, windows: bool) -> str:
+    """按平台分隔符拼接面板 CA 证书在安装目录下的路径。
+
+    Args:
+        directory: 安装目录。
+        windows: 目标平台是否为 Windows（决定路径分隔符）。
+
+    Returns:
+        ``panel-ca.pem`` 的完整路径。
+    """
     return directory + ("\\" if windows else "/") + "panel-ca.pem"

@@ -1,3 +1,5 @@
+"""系统用户管理真实 API 验收脚本：直连真实 HTTP 服务验证鉴权、参数校验、幂等、并发与权限边界。"""
+
 import concurrent.futures
 import json
 import os
@@ -13,6 +15,7 @@ assert urlsplit(BASE).hostname in {'127.0.0.1', 'localhost'}
 
 
 def login(name):
+    """以指定账户登录并返回携带 JWT 的会话。"""
     session = requests.Session()
     response = session.post(BASE + '/api/auth/login', json={'username': name, 'password': os.environ['SM_E2E_PASSWORD']}, timeout=15)
     assert response.status_code == 200, (response.status_code, response.text[:500])
@@ -21,12 +24,14 @@ def login(name):
 
 
 def request(session, method, path, body=None, expected=200):
+    """发起真实 HTTP 请求并断言状态码，返回响应 data。"""
     response = session.request(method, BASE + path, json=body, timeout=20)
     assert response.status_code == expected, (method, path, response.status_code, response.text[:1000])
     return response.json().get('data')
 
 
 def wait(session, operation):
+    """轮询操作详情直到进入终态；超时抛 AssertionError。"""
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         value = request(session, 'GET', f'/api/nodes/{NODE}/system-users/operations/{operation}')
@@ -45,6 +50,7 @@ created = False
 
 
 def query(**filters):
+    """提交一次系统用户查询操作并等待成功，返回查询结果。"""
     operation = request(admin, 'POST', root, {'idempotency_key': 'query-' + uuid.uuid4().hex, **filters}, 202)
     result = wait(admin, operation['operation_id'])
     assert result['status'] == 'succeeded', result
@@ -67,6 +73,7 @@ try:
                'tags': ['custom:acceptance'], 'create_home': True, 'note': 'live acceptance', 'idempotency_key': 'create-' + prefix}
 
     def concurrent_create(_):
+        """并发重放同一幂等键的创建请求，返回操作 ID。"""
         return request(admin, 'POST', root + '/operations', payload, 202)['operation_id']
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:

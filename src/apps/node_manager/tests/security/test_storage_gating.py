@@ -22,6 +22,7 @@ _SENT = {}
 
 
 def _flags(**overrides: bool) -> dict[str, bool]:
+    """构造磁盘管理全局开关标志字典，可用关键字参数覆盖默认值。"""
     base = {
         "enable_read": True,
         "enable_mutation": False,
@@ -36,6 +37,7 @@ class GlobalSwitchTests(BaseTestCase):
     """全局开关必须独立于节点 safe_flag 生效。"""
 
     def setUp(self) -> None:
+        """准备带完整 safe_flag 的用户与节点夹具。"""
         super().setUp()
         self.user = self.create_user("global-switch-user")
         self.node = self.create_node(name="global-switch-node")
@@ -52,6 +54,7 @@ class GlobalSwitchTests(BaseTestCase):
         self.node.refresh_from_db()
 
     def test_mutation_disabled_blocks_reversible_operation(self) -> None:
+        """全局变更开关关闭时，可逆存储操作在审批前即被阻断且不落操作行。"""
         with patch.object(svc, "require_global_switch", wraps=svc.require_global_switch):
             with patch(
                 "src.apps.node_manager.services.storage_settings.disk_management_flags",
@@ -71,6 +74,7 @@ class GlobalSwitchTests(BaseTestCase):
         self.assertFalse(NodeStorageOperation.objects.filter(node=self.node).exists())
 
     def test_destructive_disabled_blocks_even_when_node_flag_on(self) -> None:
+        """节点 safe_flag 开启但全局破坏性开关关闭时，破坏性操作仍被阻断。"""
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=True, enable_destructive=False),
@@ -90,6 +94,7 @@ class GlobalSwitchTests(BaseTestCase):
         self.assertFalse(NodeStorageOperation.objects.filter(node=self.node).exists())
 
     def test_target_must_exist_in_inventory(self) -> None:
+        """操作目标不在磁盘清单中时以 TARGET_NOT_FOUND 阻断。"""
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=True, enable_destructive=True),
@@ -112,6 +117,7 @@ class PostApprovalRecheckTests(BaseTestCase):
     """审批通过后必须复核门控，环境变化时拒绝下发。"""
 
     def setUp(self) -> None:
+        """准备已获审批的破坏性操作夹具（含清单、Guard 审批与二次验证证据）。"""
         super().setUp()
         self.user = self.create_user("recheck-user")
         self.node = self.create_node(name="recheck-node")
@@ -188,6 +194,7 @@ class PostApprovalRecheckTests(BaseTestCase):
         self.item.save(update_fields=["approval_request_id"])
 
     def test_global_switch_turned_off_after_approval_blocks_dispatch(self) -> None:
+        """审批通过后全局开关被关闭时，派发被复核阻断并标记失败。"""
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=False),
@@ -198,6 +205,7 @@ class PostApprovalRecheckTests(BaseTestCase):
         self.assertEqual(self.item.error_code, "STORAGE_MUTATION_DISABLED")
 
     def test_node_flag_turned_off_after_approval_blocks_dispatch(self) -> None:
+        """审批通过后节点 safe_flag 被关闭时，派发被复核阻断并标记失败。"""
         Node.objects.filter(uuid=self.node.uuid).update(
             safe_flags={"storage_inventory": True, "storage_manage": True, "storage_destructive": False},
         )
@@ -211,6 +219,7 @@ class PostApprovalRecheckTests(BaseTestCase):
         self.assertIn(self.item.error_code, {"STORAGE_DESTRUCTIVE_DISABLED", "STORAGE_MANAGE_DISABLED"})
 
     def test_device_gone_after_approval_blocks_dispatch(self) -> None:
+        """审批通过后目标设备从清单消失时，派发以 TARGET_NOT_FOUND 阻断。"""
         NodeStorageInventory.objects.filter(node=self.node).update(
             devices=[{"fingerprint": "d" * 32, "device_path": "/dev/sdc", "writable": True}],
         )
@@ -224,6 +233,7 @@ class PostApprovalRecheckTests(BaseTestCase):
         self.assertEqual(self.item.error_code, "TARGET_NOT_FOUND")
 
     def test_all_gates_intact_allows_dispatch(self) -> None:
+        """全部门控完好时，已审批操作正常派发到节点。"""
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
             return_value=_flags(enable_mutation=True, enable_destructive=True),
@@ -275,6 +285,7 @@ class DataRootBusyGuardTests(BaseTestCase):
     """A 裁决：繁忙节点拒绝切根。"""
 
     def setUp(self) -> None:
+        """准备繁忙判根门控测试所需的用户与节点夹具。"""
         super().setUp()
         self.user = self.create_user("busy-user")
         self.node = self.create_node(name="busy-node")
@@ -286,6 +297,7 @@ class DataRootBusyGuardTests(BaseTestCase):
         self.node.refresh_from_db()
 
     def test_active_operation_blocks_root_change(self) -> None:
+        """存在进行中的存储操作时，切换数据根目录以 NODE_BUSY 拒绝。"""
         NodeStorageOperation.objects.create(
             node=self.node, requested_by=self.user, idempotency_key="busy-op-1",
             tier="b_reversible", operation="mount_device",
@@ -299,6 +311,7 @@ class DataRootBusyGuardTests(BaseTestCase):
         self.assertEqual(ctx.exception.code, "NODE_BUSY")
 
     def test_idle_node_allows_root_change(self) -> None:
+        """节点空闲时允许提交数据根切换并记录目标根。"""
         with patch.object(svc.default_storage_rpc, "set_storage_config", return_value=_SENT):
             change = svc.submit_data_root_change(
                 node=self.node, actor=self.user, request=None,
@@ -358,6 +371,7 @@ class ApprovalEvidenceTests(BaseTestCase):
     """B 裁决：下发前必须核验同一目标的已通过审批。"""
 
     def setUp(self) -> None:
+        """准备审批证据测试所需的用户、节点与磁盘清单夹具。"""
         super().setUp()
         self.user = self.create_user("evidence-user")
         self.node = self.create_node(name="evidence-node")
@@ -376,6 +390,7 @@ class ApprovalEvidenceTests(BaseTestCase):
         )
 
     def _item(self, **overrides) -> NodeStorageOperation:
+        """创建一条待审批的破坏性存储操作记录，可用关键字参数覆盖默认值。"""
         defaults = dict(
             node=self.node, requested_by=self.user, idempotency_key="ev-op-1",
             tier="c_destructive", operation="format_device",
@@ -413,6 +428,7 @@ class ApprovalEvidenceTests(BaseTestCase):
         storage_approval._require_approval_evidence(item)
 
     def test_missing_approval_blocks_dispatch(self) -> None:
+        """缺少审批证据时，已创建操作派发被阻断并标记 APPROVAL_REQUIRED。"""
         item = self._item()
         with patch(
             "src.apps.node_manager.services.storage_settings.disk_management_flags",
@@ -424,6 +440,7 @@ class ApprovalEvidenceTests(BaseTestCase):
         self.assertEqual(item.error_code, "APPROVAL_REQUIRED")
 
     def test_target_mismatch_blocks_dispatch(self) -> None:
+        """审批载荷目标指纹与操作目标不一致时，派发以 APPROVAL_MISMATCH 阻断。"""
         import uuid as _uuid
 
         from src.apps.core.guard.canonical import payload_hash

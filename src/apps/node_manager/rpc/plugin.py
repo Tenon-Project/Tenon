@@ -24,6 +24,16 @@ class PluginRpcClient(DomainRpcBase):
     SVC = SVC
 
     def sync_bundle(self, node_uuid: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """向节点下发插件 bundle 同步，携带校验和与 Ed25519 签名信息。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            payload: bundle 同步参数（plugin_id、version、bundle_url、
+                sha256、签名与时间窗等）。
+
+        Returns:
+            同步结果字典。
+        """
         req = plugin_pb2.PluginSyncBundleRequest(
             plugin_id=str(payload.get("plugin_id") or ""),
             version=str(payload.get("version") or ""),
@@ -53,6 +63,18 @@ class PluginRpcClient(DomainRpcBase):
         remove_venv: bool = True,
         uninstall_request_id: str = "",
     ) -> dict[str, Any]:
+        """向节点下发插件 bundle 卸载。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            plugin_id: 插件 ID。
+            remove_files: 是否删除插件文件。
+            remove_venv: 是否删除插件虚拟环境。
+            uninstall_request_id: 卸载请求 ID；留空时生成随机值。
+
+        Returns:
+            卸载结果字典。
+        """
         req = plugin_pb2.PluginUninstallBundleRequest(
             plugin_id=str(plugin_id),
             remove_files=bool(remove_files),
@@ -75,6 +97,20 @@ class PluginRpcClient(DomainRpcBase):
         timeout_seconds: int = 30,
         actor_user_id: int | str | None = None,
     ) -> dict[str, Any]:
+        """在节点上同步调用插件 action 并等待结果。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            plugin_id: 插件 ID。
+            action: 要调用的 action 名称。
+            request_id: 请求 ID；留空时生成随机值。
+            payload: 调用载荷。
+            timeout_seconds: 调用超时秒数。
+            actor_user_id: 发起人用户 ID。
+
+        Returns:
+            调用结果字典，含成功标记、结果数据与错误信息。
+        """
         payload_dict = dict(payload or {})
         req = plugin_pb2.PluginInvokeRequest(
             plugin_id=str(plugin_id),

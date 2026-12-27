@@ -37,6 +37,7 @@ _DEFAULT_TERMINAL_ROWS = 24
 
 
 def _gateway_ws_base_url() -> str:
+    """从环境变量读取 Go Gateway 的 WS 基址；未配置时返回空串。"""
     return str(
         os.getenv("TENON_GATEWAY_WS_BASE_URL")
         or os.getenv("GATEWAY_WS_URL")
@@ -45,12 +46,23 @@ def _gateway_ws_base_url() -> str:
 
 
 def _build_ws_url(node_uuid: str, kind: str, ticket: str) -> str:
+    """构造携带一次性票据的节点通道 WS 连接 URL。
+
+    Args:
+        node_uuid: 目标节点 UUID。
+        kind: 通道类型（terminal / live）。
+        ticket: 一次性票据。
+
+    Returns:
+        带 ticket 查询参数的 WS URL；未配置基址时返回相对路径。
+    """
     base = _gateway_ws_base_url()
     path = f"/ws/node/{kind}/{node_uuid}/?ticket={ticket}"
     return f"{base}{path}" if base else path
 
 
 def _parse_bool_setting(raw_value: object, default: bool) -> bool:
+    """把配置值解析为布尔；无法识别时返回默认值。"""
     if isinstance(raw_value, bool):
         return raw_value
     normalized = str(raw_value or "").strip().lower()
@@ -62,6 +74,11 @@ def _parse_bool_setting(raw_value: object, default: bool) -> bool:
 
 
 def _load_terminal_command_policy() -> dict[str, object]:
+    """读取终端命令策略，并用数据库 Settings 中的覆盖项修正。
+
+    Returns:
+        命令策略字典，含启用开关、Tab 键开关与警告/危险/禁用命令列表。
+    """
     get_config = apps.get_app_config("setting").get_config
     audit_cfg = get_config().terminal_audit
     policy: dict[str, object] = {
@@ -88,6 +105,12 @@ def _load_terminal_command_policy() -> dict[str, object]:
 
 
 def _store_ws_ticket(ticket: str, payload: dict[str, object]) -> None:
+    """把票据载荷序列化后写入 Redis，并设置短期 TTL。
+
+    Args:
+        ticket: 票据字符串。
+        payload: 票据载荷字典。
+    """
     key = f"{CACHE_PREFIX_WS_BROWSER_TICKET}{ticket}"
     serialized = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     try:

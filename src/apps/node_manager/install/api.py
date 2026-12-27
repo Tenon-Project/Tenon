@@ -1,3 +1,5 @@
+"""节点远程安装 API：安装任务、sudo 密码与 SSH 凭据管理端点。"""
+
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -17,6 +19,14 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _ssh_from_data(data: dict | None) -> SshCredentialInput | None:
+    """由请求数据构建 SSH 凭据输入对象；数据为空时返回 None。
+
+    Args:
+        data: 请求中的 SSH 凭据字典或 None。
+
+    Returns:
+        SSH 凭据输入对象或 None。
+    """
     if not data:
         return None
     return SshCredentialInput(
@@ -32,12 +42,29 @@ def _ssh_from_data(data: dict | None) -> SshCredentialInput | None:
 
 
 def _auth_restrictions(data: dict | None) -> tuple[bool, int | None, str | None]:
+    """从请求数据中提取节点认证限制配置。
+
+    Args:
+        data: 认证限制字典或 None。
+
+    Returns:
+        （是否启用、认证方式、认证值）三元组。
+    """
     value = data or {}
     enabled = bool(value.get("enable", False))
     return enabled, value.get("method"), value.get("value")
 
 
 def _handle_install_error(exc: Exception):
+    """把安装流程异常转换为统一失败响应。
+
+    Args:
+        exc: 捕获到的异常。
+
+    Returns:
+        带错误码的统一失败响应；OTP 验证失败、权限不足、参数非法
+        分别映射为对应错误码，其余异常记录日志后返回通用失败。
+    """
     message = str(exc) or "操作失败"
     if isinstance(exc, PermissionError):
         if "验证" in message or "令牌" in message:
@@ -51,6 +78,15 @@ def _handle_install_error(exc: Exception):
 
 @api_permission(PERM_EDIT_NODE)
 def start_install(request, node_uuid: str):
+    """启动单节点远程安装任务。
+
+    Args:
+        request: 请求对象（携带已校验数据）。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应；成功时返回安装任务提交结果。
+    """
     data = request.validated_data
     try:
         result = NodeInstallerService.start_install(
@@ -78,6 +114,15 @@ def start_install(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def cancel_install(request, node_uuid: str):
+    """取消指定节点的安装任务。
+
+    Args:
+        request: 请求对象（携带 task_id）。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应。
+    """
     data = request.validated_data
     try:
         result = NodeInstallerService.cancel_install(node_uuid, str(data.get("task_id") or ""), request=request)
@@ -88,6 +133,16 @@ def cancel_install(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def submit_sudo_password(request, node_uuid: str, task_id: str):
+    """向等待 sudo 密码的安装任务提交密码并继续安装。
+
+    Args:
+        request: 请求对象（携带 password 与 code）。
+        node_uuid: 目标节点 UUID。
+        task_id: 安装任务 ID。
+
+    Returns:
+        统一响应。
+    """
     data = request.validated_data
     try:
         result = NodeInstallerService.submit_sudo_password(
@@ -104,6 +159,15 @@ def submit_sudo_password(request, node_uuid: str, task_id: str):
 
 @api_permission(PERM_EDIT_NODE)
 def list_tasks(request, node_uuid: str):
+    """分页列出节点的安装任务。
+
+    Args:
+        request: 请求对象（携带分页参数）。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应；data 含任务列表、总数与页码信息。
+    """
     params = request.validated_query_params or request.validated_data
     try:
         NodeInstallerService.require_node_access(node_uuid, request=request)
@@ -124,6 +188,16 @@ def list_tasks(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def get_task(request, node_uuid: str, task_id: str):
+    """读取单个安装任务的详情。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID。
+        task_id: 安装任务 ID。
+
+    Returns:
+        统一响应；data 为任务详情。
+    """
     try:
         NodeInstallerService.require_node_access(node_uuid, request=request)
         result = NodeInstallerService.get_task(node_uuid, task_id)
@@ -134,6 +208,15 @@ def get_task(request, node_uuid: str, task_id: str):
 
 @api_permission(PERM_EDIT_NODE)
 def get_credential(request, node_uuid: str):
+    """读取节点已保存的 SSH 凭据快照。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应；data 为凭据快照（不含明文）。
+    """
     try:
         NodeInstallerService.require_node_access(node_uuid, request=request)
         result = NodeInstallerService.get_credential(node_uuid)
@@ -144,6 +227,15 @@ def get_credential(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def delete_credential(request, node_uuid: str):
+    """删除节点已保存的 SSH 凭据。
+
+    Args:
+        request: 请求对象（携带操作验证码）。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应。
+    """
     data = request.validated_data
     try:
         result = NodeInstallerService.delete_saved_credential(node_uuid, request=request, code=str(data.get("code") or ""))
@@ -154,6 +246,15 @@ def delete_credential(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def save_credential(request, node_uuid: str):
+    """保存节点 SSH 凭据，可选保存前先行连通性验证。
+
+    Args:
+        request: 请求对象（携带 ssh、code 与验证选项）。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应。
+    """
     data = request.validated_data
     try:
         result = NodeInstallerService.save_saved_credential(
@@ -171,6 +272,15 @@ def save_credential(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def test_credential(request, node_uuid: str):
+    """测试节点 SSH 连通性（使用已保存凭据或一次性凭据）。
+
+    Args:
+        request: 请求对象。
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        统一响应。
+    """
     data = request.validated_data
     try:
         result = NodeInstallerService.test_credential(
@@ -187,6 +297,14 @@ def test_credential(request, node_uuid: str):
 
 @api_permission(PERM_EDIT_NODE)
 def batch_install(request):
+    """批量远程安装：为多个节点创建设备记录并提交安装任务。
+
+    Args:
+        request: 请求对象（携带批量节点列表与操作验证码）。
+
+    Returns:
+        统一响应；data 含批次 ID 与各节点任务信息。
+    """
     data = request.validated_data
     nodes: list[BatchInstallItem] = []
     for item in data.get("nodes") or []:
