@@ -50,6 +50,7 @@ def createCycle(cycle: dict, g_task):
 
 
 def str_time_to_second(str_time: str) -> int:
+    """将 HH:MM 格式时间字符串转换为秒数。"""
     time_obj = datetime.strptime(str_time, "%H:%M")
 
     time_only = time_obj.time()
@@ -165,6 +166,7 @@ def handle_change_task(t, task_uuid: UUID = None, group=None, task: GroupTask = 
 
 
 def group_task_change(group: Node_Group, data, user=None):
+    """向节点组内所有节点下发集群任务变更指令。"""
     selection = group_resolver.resolve(group, user=user or group.leader)
     action = str((data or {}).get("action") or "").strip().lower() if isinstance(data, dict) else ""
     raw_data = (data or {}).get("data") if isinstance(data, dict) else None
@@ -213,6 +215,7 @@ def by_key_get_uuid(key: str) -> UUID:
 
 
 def write_file(file_path, content):
+    """追加写入文件内容。"""
     with open(file_path, 'a+', encoding='utf-8') as file:
         file.write(content)
 
@@ -249,6 +252,7 @@ def command_legal(command: str, command_list: list[str]):
 
 
 def is_uuid(uuid_str: str):
+    """判断字符串是否为合法 UUID 格式。"""
     try:
         uuid.UUID(uuid_str)
         return True

@@ -4,11 +4,15 @@ from src.util.response_serializers import PaginationDataSerializer, PassthroughR
 
 
 class ExecuteListQuerySerializer(serializers.Serializer):
+    """集群命令执行任务列表查询参数序列化器。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="集群命令记录页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=DEFAULT_MAX_PAGE_SIZE, help_text="每页集群命令记录数量")
 
 
 class ExecuteCreateSerializer(serializers.Serializer):
+    """集群命令执行任务创建请求序列化器。"""
+
     node_group = serializers.IntegerField(required=False, help_text="执行命令的集群 ID")
     base_path = serializers.CharField(
         required=False,
@@ -26,15 +30,21 @@ class ExecuteCreateSerializer(serializers.Serializer):
 
 
 class ExecuteCreateDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群命令执行任务创建响应数据序列化器。"""
+
     task_uuid = serializers.CharField(help_text="新建集群命令任务 UUID")
     uuid = serializers.CharField(help_text="新建集群命令任务 UUID 别名")
 
 
 class ExecuteDeleteQuerySerializer(serializers.Serializer):
+    """集群命令执行任务删除查询参数序列化器。"""
+
     code = serializers.CharField(required=False, allow_blank=True, help_text="删除命令记录 OTP 验证码")
 
 
 class ExecuteAbortSerializer(serializers.Serializer):
+    """集群命令执行任务中止请求序列化器。"""
+
     reason = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -44,6 +54,8 @@ class ExecuteAbortSerializer(serializers.Serializer):
 
 
 class ExecuteListItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群命令执行任务列表项序列化器。"""
+
     uuid = serializers.CharField(required=False, allow_blank=True, help_text="集群命令记录 UUID")
     user = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="命令执行用户")
     group = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="命令执行集群名称")
@@ -52,10 +64,14 @@ class ExecuteListItemSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class ExecuteListDataSerializer(PaginationDataSerializer):
+    """集群命令执行任务分页列表数据序列化器。"""
+
     list = ExecuteListItemSerializer(many=True, help_text="集群命令记录列表")
 
 
 class ExecuteInfoDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群命令执行任务基础信息数据序列化器。"""
+
     group = serializers.IntegerField(required=False, allow_null=True, help_text="集群命令所属集群 ID")
     shell = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群命令内容")
     basePath = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="集群命令执行目录")
@@ -71,12 +87,16 @@ class ExecuteInfoDataSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class ExecuteNodeResultItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群命令节点执行结果项序列化器。"""
+
     nodeName = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="命令执行节点名称")
     success = serializers.BooleanField(required=False, help_text="节点命令是否执行成功")
     resultUuid = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点命令结果 UUID")
 
 
 class ExecuteResultDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群命令单节点输出内容数据序列化器。"""
+
     tooBig = serializers.BooleanField(required=False, help_text="命令输出是否过大")
     lines = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="命令输出内容")
 
@@ -120,6 +140,8 @@ ExecuteMessageResponseSerializer = response_serializer(
 
 
 class ExecuteProgressDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群命令执行进度数据序列化器。"""
+
     phase = serializers.CharField(required=False, allow_blank=True, help_text="执行阶段")
     total_nodes = serializers.IntegerField(required=False, help_text="总节点数")
     succeeded = serializers.IntegerField(required=False, help_text="成功数")
@@ -140,6 +162,8 @@ ExecuteProgressResponseSerializer = response_serializer(
 
 
 class ActionParamSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群动作参数定义序列化器。"""
+
     name = serializers.CharField(help_text="参数名")
     type = serializers.CharField(help_text="参数类型")
     required = serializers.BooleanField(help_text="是否必填")
@@ -150,6 +174,8 @@ class ActionParamSerializer(PassthroughRepresentationMixin, serializers.Serializ
 
 
 class ClusterActionItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群动作项序列化器。"""
+
     action_id = serializers.CharField(help_text="动作 ID")
     label = serializers.CharField(help_text="动作标签")
     description = serializers.CharField(required=False, allow_blank=True, help_text="动作描述")
@@ -170,6 +196,8 @@ ClusterActionsListResponseSerializer = response_serializer(
 
 
 class ClusterActionExecuteSerializer(serializers.Serializer):
+    """集群动作执行请求序列化器。"""
+
     group_id = serializers.IntegerField(required=True, help_text="目标集群 ID")
     node_uuids = serializers.ListField(
         child=serializers.UUIDField(),
@@ -189,6 +217,7 @@ class ClusterActionExecuteSerializer(serializers.Serializer):
     )
 
     def to_internal_value(self, data):
+        """验证请求数据并拒绝未知字段。"""
         if isinstance(data, dict):
             unknown_fields = set(data) - set(self.fields)
             if unknown_fields:
@@ -201,6 +230,8 @@ class ClusterActionExecuteSerializer(serializers.Serializer):
 
 
 class ClusterActionExecuteDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群动作执行响应数据序列化器。"""
+
     task_uuid = serializers.CharField(help_text="持久执行记录 UUID")
     action_id = serializers.CharField(help_text="动作 ID")
     status = serializers.CharField(help_text="动作排队状态")

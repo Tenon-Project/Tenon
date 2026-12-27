@@ -18,6 +18,7 @@ class DispatchFileBundlePayload:
 
     @classmethod
     def parse(cls, payload: dict) -> "DispatchFileBundlePayload":
+        """解析并验证文件包派发载荷。"""
         if not isinstance(payload, dict):
             raise ValueError("dispatch_file_bundle payload 必须是对象")
         unknown_fields = set(payload) - {"task_uuid", "generation"}
@@ -62,6 +63,7 @@ class CleanupTempUploadsPayload:
 
     @classmethod
     def parse(cls, payload: dict) -> "CleanupTempUploadsPayload":
+        """解析并验证临时上传清理载荷。"""
         if not isinstance(payload, dict):
             raise ValueError("cleanup_file_send_temp_uploads payload 必须是对象")
         unknown_fields = set(payload) - {"limit"}

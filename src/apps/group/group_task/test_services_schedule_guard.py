@@ -13,11 +13,15 @@ from src.util.cache_keys import CACHE_PREFIX_GROUP_TASK_OWNER_SWEEP
 
 
 class GroupTaskScheduleGuardTests(BaseTestCase):
+    """集群定时任务计划下发 Guard 接入测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group("schedule-guard-group")
 
     def _make_task(self, name: str = "schedule-task", *, enable: bool = True) -> GroupTask:
+        """创建测试用集群定时任务。"""
         return GroupTask.objects.create(
             name=name,
             node_group=self.group,
@@ -29,6 +33,7 @@ class GroupTaskScheduleGuardTests(BaseTestCase):
         )
 
     def _submit_result(self, outcome: Outcome, status: str = "challenged") -> SubmitResult:
+        """构建 Guard 提交结果对象。"""
         return SubmitResult(
             outcome=outcome,
             guard_id="11111111-1111-1111-1111-111111111111",

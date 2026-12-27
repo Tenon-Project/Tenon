@@ -22,6 +22,8 @@ SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 @dataclass(frozen=True)
 class BundleManifestEntry:
+    """文件分发清单条目。"""
+
     rel_path: str
     file_hash: str
     mode: str
@@ -29,6 +31,8 @@ class BundleManifestEntry:
 
 @dataclass(frozen=True)
 class PreparedBundleManifest:
+    """已准备好的文件分发清单制品。"""
+
     manifest_url: str
     manifest_hash: str
     object_name: str
@@ -49,6 +53,7 @@ class BundleManifestPreparationError(RuntimeError):
     }
 
     def __init__(self, code: str):
+        """初始化清单准备错误。"""
         self.code = code
         super().__init__(self._MESSAGES.get(code, "文件分发清单准备失败"))
 
@@ -62,6 +67,7 @@ class BundleManifestService:
         max_manifest_bytes: int = MAX_MANIFEST_BYTES,
         max_manifest_files: int = MAX_MANIFEST_FILES,
     ):
+        """初始化文件分发清单服务。"""
         self._max_manifest_bytes = max_manifest_bytes
         self._max_manifest_files = max_manifest_files
 
@@ -71,6 +77,7 @@ class BundleManifestService:
         task_uuid: str,
         entries: tuple[BundleManifestEntry, ...],
     ) -> PreparedBundleManifest:
+        """准备文件分发清单制品并上传到 S3 存储。"""
         try:
             normalized_task_uuid = str(UUID(str(task_uuid)))
         except (TypeError, ValueError) as error:
@@ -183,6 +190,7 @@ class BundleManifestService:
 
     @staticmethod
     def _validate_entry(entry: BundleManifestEntry) -> None:
+        """校验清单条目合法性。"""
         rel_path = str(entry.rel_path or "")
         normalized_path = posixpath.normpath(rel_path)
         if (

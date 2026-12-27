@@ -64,6 +64,7 @@ def _guard_required_response(exc: GuardRequired):
 
 
 def _build_execution_progress_payload(task):
+    """构建指令执行进度 SSE 事件载荷。"""
     running = max(
         int(task.total_nodes or 0)
         - int(task.succeeded or 0)
@@ -88,6 +89,8 @@ def _build_execution_progress_payload(task):
 
 
 class ExecuteListCreateAPIView(SerializerAPIView):
+    """指令执行任务列表与创建视图。"""
+
     query_serializer_classes = {"get": ExecuteListQuerySerializer}
     request_serializer_classes = {"post": ExecuteCreateSerializer}
     response_serializer_classes = {
@@ -97,14 +100,18 @@ class ExecuteListCreateAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[ExecuteListQuerySerializer], responses=ExecuteListResponseSerializer)
     def get(self, request):
+        """获取指令执行任务列表。"""
         return execute.getResultList(request)
 
     @extend_schema(request=ExecuteCreateSerializer, responses=ExecuteCreateResponseSerializer)
     def post(self, request):
+        """创建新的指令执行任务。"""
         return execute.createTask(request)
 
 
 class ExecuteDetailAPIView(SerializerAPIView):
+    """指令执行任务详情与删除视图。"""
+
     query_serializer_classes = {"delete": ExecuteDeleteQuerySerializer}
     request_serializer_classes = {"delete": ExecuteDeleteQuerySerializer}
     response_serializer_classes = {
@@ -114,59 +121,79 @@ class ExecuteDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=ExecuteInfoResponseSerializer)
     def get(self, request, task_uuid):
+        """获取指令执行任务详情。"""
         return execute.getCommandInfo(request, task_uuid=task_uuid)
 
     @extend_schema(parameters=[ExecuteDeleteQuerySerializer], request=None, responses=ExecuteMessageResponseSerializer)
     def delete(self, request, task_uuid):
+        """删除指令执行任务。"""
         return execute.deleteByUUID(request, task_uuid=task_uuid)
 
 
 class ExecuteNodeResultsAPIView(SerializerAPIView):
+    """指令执行节点结果列表视图。"""
+
     response_serializer_class = ExecuteNodeResultsResponseSerializer
 
     @extend_schema(responses=ExecuteNodeResultsResponseSerializer)
     def get(self, request, task_uuid):
+        """获取指令执行节点结果列表。"""
         return execute.getNodeResultList(request, task_uuid=task_uuid)
 
 
 class ExecuteResultAPIView(SerializerAPIView):
+    """指令执行结果视图。"""
+
     response_serializer_class = ExecuteResultResponseSerializer
 
     @extend_schema(responses=ExecuteResultResponseSerializer)
     def get(self, request, task_uuid):
+        """获取指令执行结果。"""
         return execute.getResult(request, task_uuid=task_uuid)
 
 
 class ExecuteDownloadAPIView(SerializerAPIView):
+    """指令执行结果下载视图。"""
+
     @extend_schema(responses=OpenApiTypes.BINARY)
     def get(self, request, task_uuid):
+        """下载指令执行结果文件。"""
         return execute.downloadResult(request, task_uuid=task_uuid)
 
 
 class ExecuteAbortAPIView(SerializerAPIView):
+    """指令执行任务中止视图。"""
+
     request_serializer_classes = {"post": ExecuteAbortSerializer}
     response_serializer_classes = {"post": ExecuteMessageResponseSerializer}
 
     @extend_schema(request=ExecuteAbortSerializer, responses=ExecuteMessageResponseSerializer)
     def post(self, request, task_uuid):
+        """中止指令执行任务。"""
         return execute.abortTask(request, task_uuid=task_uuid)
 
 
 class ExecuteProgressAPIView(SerializerAPIView):
+    """指令执行任务进度视图。"""
+
     response_serializer_classes = {"get": ExecuteProgressResponseSerializer}
 
     @extend_schema(responses=ExecuteProgressResponseSerializer)
     def get(self, request, task_uuid):
+        """获取指令执行任务进度。"""
         return execute.getTaskProgress(request, task_uuid=task_uuid)
 
 
 class ExecuteRetryFailedAPIView(SerializerAPIView):
+    """指令执行失败节点重试视图。"""
+
     permission_classes = [IsAuthenticated]
     response_serializer_classes = {"post": ExecuteMessageResponseSerializer}
 
     @extend_schema(request=None, responses=ExecuteMessageResponseSerializer)
     @api_permission(PERM_COMMAND_EXECUTE)
     def post(self, request, task_uuid):
+        """重试指令执行失败的节点。"""
         from src.apps.group.commandExecution.services.execute_service import ExecuteService
         from src.apps.user_manager.util.userUtils import get_user_by_id
         from src.util.requestUtils import get_user_id_from_request
@@ -205,11 +232,14 @@ class ExecuteRetryFailedAPIView(SerializerAPIView):
 
 
 class ExecuteStreamAPIView(SerializerAPIView):
+    """指令执行进度 SSE 流视图。"""
+
     permission_classes = [IsAuthenticated]
 
     @extend_schema(responses=OpenApiTypes.OBJECT)
     @api_permission(PERM_COMMAND_READ)
     def get(self, request, task_uuid):
+        """通过 SSE 流式推送指令执行进度。"""
         from src.apps.group.commandExecution.services.execute_service import ExecuteService
         from src.apps.user_manager.util.userUtils import get_user_by_id
         from src.util.requestUtils import get_user_id_from_request
@@ -269,10 +299,12 @@ class ClusterActionsListAPIView(SerializerAPIView):
 
     @extend_schema(responses=ClusterActionsListResponseSerializer)
     def get(self, request):
+        """获取已注册集群动作列表。"""
         return self._list_actions(request)
 
     @staticmethod
     def _list_actions(request):
+        """根据用户权限过滤并返回可见的集群动作。"""
         from dataclasses import asdict
         from src.apps.core.authz.service import default_authorization_service as authz
         from src.apps.core.modules.registry import default_module_registry
@@ -313,10 +345,12 @@ class ClusterActionExecuteAPIView(SerializerAPIView):
 
     @extend_schema(request=ClusterActionExecuteSerializer, responses=ClusterActionExecuteResponseSerializer)
     def post(self, request, action_id: str):
+        """执行指定的集群动作。"""
         return self._execute_action(request, action_id)
 
     @staticmethod
     def _execute_action(request, action_id: str):
+        """校验权限与参数后提交集群动作执行任务。"""
         from src.apps.core.authz.resource import default_resource_authz_service
         from src.apps.core.authz.service import default_authorization_service as authz
         from src.apps.core.modules.registry import default_module_registry

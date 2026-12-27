@@ -74,6 +74,7 @@ class FederationDispatcher:
         strategy: dict | None = None,
         execution_id: str = "",
     ):
+        """初始化联邦命令分发器。"""
         self._federation = federation
         self._shell = shell
         self._base_path = base_path

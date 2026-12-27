@@ -47,6 +47,7 @@ class SchedulePushError(Exception):
     """计划下发失败（可诊断错误码）。"""
 
     def __init__(self, code: str) -> None:
+        """初始化计划下发错误。"""
         self.code = str(code)
         super().__init__(self.code)
 
@@ -136,6 +137,7 @@ def node_task_data(payload: Mapping[str, object]) -> dict[str, object]:
 
 
 def _load_task(task_uuid: str) -> "GroupTask | None":
+    """根据 UUID 加载集群任务。"""
     from src.apps.group.group_task.models import GroupTask
 
     return (

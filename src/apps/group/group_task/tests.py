@@ -6,11 +6,20 @@ from src.tests.base import BaseTestCase
 
 
 class GroupTaskTests(BaseTestCase):
+    """集群定时任务核心 API 测试。
+
+    覆盖任务列表、创建（定时/周期/间隔）、更新、删除、启用切换、
+    命令合法性校验、结果查询以及基于节点归属的任务查询等接口，
+    同时验证路由权威性与跨组越权拒绝。
+    """
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('test-task-group')
 
     def test_list_tasks(self):
+        """验证任务列表接口返回正确的数据结构。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/')
         self.assertEqual(resp.status_code, 200)
@@ -21,6 +30,7 @@ class GroupTaskTests(BaseTestCase):
         self.assertIn('total', data['data'])
 
     def test_deprecated_update_route_is_not_registered(self):
+        """验证旧的更新路由已不再注册，回退到详情路由。"""
         from django.urls import resolve
 
         match = resolve('/api/group-tasks/update')
@@ -28,6 +38,7 @@ class GroupTaskTests(BaseTestCase):
         self.assertEqual(match.url_name, 'group-task-detail')
 
     def test_list_tasks_filters(self):
+        """验证任务列表按启用状态、执行类型与节点组过滤。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/', {
             'enable': 1,
@@ -40,6 +51,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_datetime(self, mock_handle):
+        """验证创建定时执行类型任务成功并记录属主。"""
         mock_handle.return_value = None
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
@@ -60,6 +72,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_cycle(self, mock_handle):
+        """验证创建周期执行类型任务成功。"""
         mock_handle.return_value = None
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
@@ -81,6 +94,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_interval(self, mock_handle):
+        """验证创建间隔执行类型任务成功。"""
         mock_handle.return_value = None
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
@@ -97,6 +111,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task(self, mock_handle):
+        """验证更新任务命令与间隔后详情正确反映变更。"""
         mock_handle.return_value = None
         self.auth_client()
         self.client.post('/api/group-tasks/', {
@@ -131,6 +146,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task_rejects_body_uuid_that_conflicts_with_route(self, mock_handle):
+        """验证请求体 UUID 与路由 UUID 不一致时拒绝更新。"""
         from src.apps.group.group_task.models import GroupTask
 
         task = GroupTask.objects.create(
@@ -162,6 +178,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task_rejects_cross_group_resource_id(self, mock_handle):
+        """验证跨组资源 ID 越权修改被 403 拒绝（IDOR 回归）。"""
         from src.apps.auth.service import get_permissions
         from src.apps.group.group_task.models import GroupTask
         from src.util.jwtUtils import generate_access_token
@@ -203,6 +220,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task_rejects_reassignment_to_inaccessible_group(self, mock_handle):
+        """验证把任务改组到无权限访问的组时被拒绝。"""
         from src.apps.group.group_task.models import GroupTask
         from src.util.jwtUtils import generate_access_token
 
@@ -242,6 +260,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task_returns_not_found_for_unknown_route_uuid(self, mock_handle):
+        """验证未知路由 UUID 返回 404 而非 500。"""
         task_uuid = str(uuid.uuid4())
         self.auth_client()
 
@@ -262,6 +281,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task_rejects_malformed_route_uuid(self, mock_handle):
+        """验证非法格式路由 UUID 返回 400。"""
         self.auth_client()
 
         resp = self.client.put('/api/group-tasks/not-a-uuid', {
@@ -281,6 +301,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_update_task_requires_cluster_task_permission(self, mock_handle):
+        """验证无 clusterTask 权限用户更新任务被 403 拒绝。"""
         from src.apps.group.group_task.models import GroupTask
         from src.util.jwtUtils import generate_access_token
 
@@ -315,6 +336,7 @@ class GroupTaskTests(BaseTestCase):
         mock_handle.assert_not_called()
 
     def test_get_task_names(self):
+        """验证获取任务名称列表接口。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/names')
         self.assertEqual(resp.status_code, 200)
@@ -323,11 +345,13 @@ class GroupTaskTests(BaseTestCase):
         self.assertIsInstance(data['data'], list)
 
     def test_get_task_nodes(self):
+        """验证获取任务关联节点接口。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/nodes', {'task_uuid': '00000000-0000-0000-0000-000000000000'})
         self.assertEqual(resp.status_code, 200)
 
     def test_get_task_results(self):
+        """验证获取任务结果接口，未知任务返回 404。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/results', {
             'uuid': '00000000-0000-0000-0000-000000000000',
@@ -339,6 +363,7 @@ class GroupTaskTests(BaseTestCase):
         self.assertEqual(data['code'], 'TASK_NOT_FOUND')
 
     def test_get_result_detail(self):
+        """验证获取结果详情接口，未知任务返回 404。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/results/detail', {
             'uuid': '00000000-0000-0000-0000-000000000000',
@@ -349,6 +374,7 @@ class GroupTaskTests(BaseTestCase):
         self.assertEqual(resp.json()['code'], 'TASK_NOT_FOUND')
 
     def test_get_result_detail_requires_audit_record_before_reading_file(self):
+        """验证结果文件存在但无审计记录时拒绝读取。"""
         from django.apps import apps
 
         result_uuid = uuid.uuid4()
@@ -373,6 +399,7 @@ class GroupTaskTests(BaseTestCase):
 
     @override_settings(GROUP_TASK_RESULT_INLINE_MAX_MB=0.0001)
     def test_get_result_detail_uses_configured_inline_size_limit(self):
+        """验证结果文件超过内联大小时返回文件过大错误。"""
         from django.apps import apps
         from src.apps.group.group_task.models import GroupTask, Group_Task_Audit
 
@@ -408,6 +435,7 @@ class GroupTaskTests(BaseTestCase):
         self.assertIn('文件过大', self._get_message_text(data))
 
     def test_command_legal_check(self):
+        """验证命令合法性校验接口。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/command-legal', {
             'command': 'echo hello',
@@ -418,6 +446,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_get_task_by_uuid(self, mock_handle):
+        """验证按 UUID 获取任务详情接口。"""
         mock_handle.return_value = None
         self.auth_client()
         self.client.post('/api/group-tasks/', {
@@ -440,6 +469,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_get_task_detailed(self, mock_handle):
+        """验证获取任务详细信息接口。"""
         mock_handle.return_value = None
         self.auth_client()
         self.client.post('/api/group-tasks/', {
@@ -460,6 +490,7 @@ class GroupTaskTests(BaseTestCase):
             self.assertEqual(resp_data['status'], 1)
 
     def test_by_node_uuid_get_task_uses_group_membership(self):
+        """验证按节点 UUID 查询任务时基于组成员关系。"""
         from asgiref.sync import async_to_sync
         from src.apps.group.group_task.api.group_task import by_node_uuid_get_task
         from src.apps.group.group_task.models import GroupTask
@@ -481,6 +512,7 @@ class GroupTaskTests(BaseTestCase):
         self.assertEqual(task_list[0]['uuid'], str(task.uuid))
 
     def test_by_node_uuid_get_task_includes_dynamic_resolution_group(self):
+        """验证按节点 UUID 查询任务时包含动态解析组。"""
         from asgiref.sync import async_to_sync
         from src.apps.group.group_task.api.group_task import by_node_uuid_get_task
         from src.apps.group.group_task.models import GroupTask
@@ -521,6 +553,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_toggle_task_enable(self, mock_handle):
+        """验证切换任务启用状态接口。"""
         mock_handle.return_value = None
         self.auth_client()
         from src.apps.group.group_task.models import GroupTask
@@ -539,6 +572,7 @@ class GroupTaskTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_delete_task(self, mock_handle):
+        """验证删除任务接口。"""
         mock_handle.return_value = None
         self.auth_client()
         self.client.post('/api/group-tasks/', {
@@ -563,41 +597,53 @@ from django.test import SimpleTestCase
 
 
 class StrTimeToSecondTests(SimpleTestCase):
+    """str_time_to_second 工具函数测试。"""
+
     def test_midnight(self):
+        """验证午夜零点转换为 0 秒。"""
         from src.apps.group.group_task.utils.group_task_util import str_time_to_second
         self.assertEqual(str_time_to_second('00:00'), 0)
 
     def test_one_hour(self):
+        """验证一小时转换为 3600 秒。"""
         from src.apps.group.group_task.utils.group_task_util import str_time_to_second
         self.assertEqual(str_time_to_second('01:00'), 3600)
 
     def test_one_minute(self):
+        """验证一分钟转换为 60 秒。"""
         from src.apps.group.group_task.utils.group_task_util import str_time_to_second
         self.assertEqual(str_time_to_second('00:01'), 60)
 
     def test_complex_time(self):
+        """验证复杂时间转换为秒数。"""
         from src.apps.group.group_task.utils.group_task_util import str_time_to_second
         self.assertEqual(str_time_to_second('13:45'), 13 * 3600 + 45 * 60)
 
     def test_end_of_day(self):
+        """验证当日结束时间转换为秒数。"""
         from src.apps.group.group_task.utils.group_task_util import str_time_to_second
         self.assertEqual(str_time_to_second('23:59'), 23 * 3600 + 59 * 60)
 
 
 class ByKeyGetUuidTests(SimpleTestCase):
+    """by_key_get_uuid 工具函数测试。"""
+
     def test_returns_uuid(self):
+        """验证返回值为 UUID 类型。"""
         from src.apps.group.group_task.utils.group_task_util import by_key_get_uuid
         import uuid
         result = by_key_get_uuid('test-key')
         self.assertIsInstance(result, uuid.UUID)
 
     def test_deterministic(self):
+        """验证相同键返回相同 UUID。"""
         from src.apps.group.group_task.utils.group_task_util import by_key_get_uuid
         r1 = by_key_get_uuid('same-key')
         r2 = by_key_get_uuid('same-key')
         self.assertEqual(r1, r2)
 
     def test_different_keys_different_uuids(self):
+        """验证不同键返回不同 UUID。"""
         from src.apps.group.group_task.utils.group_task_util import by_key_get_uuid
         r1 = by_key_get_uuid('key-a')
         r2 = by_key_get_uuid('key-b')
@@ -605,23 +651,30 @@ class ByKeyGetUuidTests(SimpleTestCase):
 
 
 class CommandLegalTests(SimpleTestCase):
+    """command_legal 命令合法性校验测试。"""
+
     def test_legal_command(self):
+        """验证合法命令通过校验。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         self.assertTrue(command_legal('echo hello', ['rm ', 'shutdown']))
 
     def test_blocked_command_regex(self):
+        """验证正则规则拦截命令。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         self.assertFalse(command_legal('rm -rf /', ['rm .*']))
 
     def test_blocked_command_substring(self):
+        """验证子串规则拦截命令。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         self.assertFalse(command_legal('sudo rm -rf /', ['rm']))
 
     def test_empty_blocklist(self):
+        """验证空拦截列表时命令通过。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         self.assertTrue(command_legal('any command', []))
 
     def test_empty_string_in_blocklist_skipped(self):
+        """验证拦截列表中空字符串被跳过。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         self.assertTrue(command_legal('echo test', ['', '', '']))
 
@@ -642,39 +695,55 @@ class CommandLegalTests(SimpleTestCase):
         self.assertFalse(command_legal('sudo rm -rf [', ['rm -rf [']))
 
     def test_no_match(self):
+        """验证不匹配任何拦截规则的命令通过。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         self.assertTrue(command_legal('ls -la', ['rm', 'shutdown', 'reboot']))
 
 
 class IsUuidTests(SimpleTestCase):
+    """is_uuid 工具函数测试。"""
+
     def test_valid_uuid(self):
+        """验证合法 UUID 字符串通过。"""
         from src.apps.group.group_task.utils.group_task_util import is_uuid
         self.assertTrue(is_uuid('550e8400-e29b-41d4-a716-446655440000'))
 
     def test_invalid_uuid(self):
+        """验证非法 UUID 字符串被拒绝。"""
         from src.apps.group.group_task.utils.group_task_util import is_uuid
         self.assertFalse(is_uuid('not-a-uuid'))
 
     def test_empty_string(self):
+        """验证空字符串被拒绝。"""
         from src.apps.group.group_task.utils.group_task_util import is_uuid
         self.assertFalse(is_uuid(''))
 
     def test_uuid_with_wrong_length(self):
+        """验证长度错误的 UUID 被拒绝。"""
         from src.apps.group.group_task.utils.group_task_util import is_uuid
         self.assertFalse(is_uuid('550e8400-e29b-41d4-a716'))
 
     def test_valid_uuid_uppercase(self):
+        """验证大写 UUID 字符串通过。"""
         from src.apps.group.group_task.utils.group_task_util import is_uuid
         self.assertTrue(is_uuid('550E8400-E29B-41D4-A716-446655440000'))
 
 
 class GroupTaskCreateExtendedTests(BaseTestCase):
+    """任务创建扩展测试。
+
+    覆盖创建任务时缺少必填字段、重复名称、过去时间、非法间隔、
+    非法 JSON、执行路径格式等边界场景。
+    """
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('ext-task-group')
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_missing_name(self, mock_handle):
+        """验证缺少任务名称时创建失败。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': '',
@@ -688,6 +757,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_missing_group(self, mock_handle):
+        """验证缺少节点组时创建失败。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'no-group-task',
@@ -701,6 +771,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_missing_command(self, mock_handle):
+        """验证缺少命令时创建失败。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'no-cmd-task',
@@ -714,6 +785,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_duplicate_name(self, mock_handle):
+        """验证重复任务名称时创建失败。"""
         self.auth_client()
         self.client.post('/api/group-tasks/', {
             'taskName': 'dup-task',
@@ -735,6 +807,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_datetime_past_time(self, mock_handle):
+        """验证创建定时任务时过去时间被拒绝。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'past-time-task',
@@ -749,6 +822,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_accepts_explicit_utc_datetime(self, mock_handle):
+        """验证创建定时任务时接受显式 UTC 时间格式。"""
         from src.apps.group.group_task.models import GroupTask
 
         self.auth_client()
@@ -765,6 +839,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_interval_missing_interval(self, mock_handle):
+        """验证创建间隔任务时缺少间隔值被拒绝。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'no-interval-task',
@@ -778,6 +853,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_interval_rejects_non_integer_interval(self, mock_handle):
+        """验证创建间隔任务时非整数间隔被拒绝。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'bad-interval-task',
@@ -793,6 +869,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_invalid_json(self, mock_handle):
+        """验证非法 JSON 请求体时创建失败。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/',
             data='not json',
@@ -803,6 +880,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_exec_path_relative(self, mock_handle):
+        """验证相对执行路径被拒绝。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'rel-path-task',
@@ -818,6 +896,7 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_create_task_exec_path_absolute(self, mock_handle):
+        """验证绝对执行路径被接受。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/', {
             'taskName': 'abs-path-task',
@@ -832,11 +911,15 @@ class GroupTaskCreateExtendedTests(BaseTestCase):
 
 
 class GroupTaskGetListTests(BaseTestCase):
+    """任务列表获取测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('list-task-group')
 
     def test_get_list_default_params(self):
+        """验证默认参数获取任务列表。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/')
         self.assertEqual(resp.status_code, 200)
@@ -847,6 +930,7 @@ class GroupTaskGetListTests(BaseTestCase):
         self.assertIn('total', data['data'])
 
     def test_get_list_with_search(self):
+        """验证带搜索参数获取任务列表。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/', {'search': 'nonexistent'})
         data = resp.json()
@@ -854,12 +938,14 @@ class GroupTaskGetListTests(BaseTestCase):
         self.assertEqual(data['data']['total'], 0)
 
     def test_get_list_pagination(self):
+        """验证分页参数获取任务列表。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/', {'page': 1, 'pageSize': 5})
         data = resp.json()
         self.assertEqual(data['status'], 1)
 
     def test_get_list_rejects_invalid_pagination(self):
+        """验证非法分页参数被拒绝。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/', {'page': 'abc', 'pageSize': 5})
         data = resp.json()
@@ -869,12 +955,16 @@ class GroupTaskGetListTests(BaseTestCase):
 
 
 class GroupTaskGetByUuidTests(BaseTestCase):
+    """按 UUID 获取任务测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('uuid-task-group')
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_get_task_by_uuid_found(self, mock_handle):
+        """验证按 UUID 找到任务时返回正确数据。"""
         self.auth_client()
         self.client.post('/api/group-tasks/', {
             'taskName': 'uuid-find-task',
@@ -894,6 +984,7 @@ class GroupTaskGetByUuidTests(BaseTestCase):
             self.assertEqual(resp_data['data']['group'], self.group.id)
 
     def test_get_task_by_uuid_not_found(self):
+        """验证按 UUID 找不到任务时返回不存在。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/00000000-0000-0000-0000-000000000000')
         data = resp.json()
@@ -902,12 +993,16 @@ class GroupTaskGetByUuidTests(BaseTestCase):
 
 
 class GroupTaskDeleteTests(BaseTestCase):
+    """任务删除测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('delete-task-group')
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_delete_task_not_found(self, mock_handle):
+        """验证删除不存在的任务时返回不存在。"""
         self.auth_client()
         resp = self.client.delete('/api/group-tasks/00000000-0000-0000-0000-000000000000')
         data = resp.json()
@@ -916,6 +1011,7 @@ class GroupTaskDeleteTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_delete_task_success(self, mock_handle):
+        """验证成功删除任务。"""
         self.auth_client()
         self.client.post('/api/group-tasks/', {
             'taskName': 'delete-ext-task',
@@ -934,12 +1030,16 @@ class GroupTaskDeleteTests(BaseTestCase):
 
 
 class GroupTaskChangeEnableTests(BaseTestCase):
+    """任务启用状态切换测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('enable-task-group')
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_change_enable_toggle_disable(self, mock_handle):
+        """验证切换任务为禁用状态。"""
         from src.apps.group.group_task.models import GroupTask
         self.auth_client()
         task = GroupTask.objects.create(
@@ -962,6 +1062,7 @@ class GroupTaskChangeEnableTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_change_enable_toggle_enable(self, mock_handle):
+        """验证切换任务为启用状态。"""
         from src.apps.group.group_task.models import GroupTask
         self.auth_client()
         task = GroupTask.objects.create(
@@ -984,7 +1085,10 @@ class GroupTaskChangeEnableTests(BaseTestCase):
 
 
 class GroupTaskCommandLegalApiTests(BaseTestCase):
+    """命令合法性 API 测试。"""
+
     def test_command_legal_empty_command_superuser(self):
+        """验证超级用户空命令通过校验。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/command-legal', {
             'command': '',
@@ -993,6 +1097,7 @@ class GroupTaskCommandLegalApiTests(BaseTestCase):
         self.assertEqual(data['status'], 1)
 
     def test_command_legal_invalid_json(self):
+        """验证非法 JSON 请求体时命令校验失败。"""
         self.auth_client()
         resp = self.client.post('/api/group-tasks/command-legal',
             data='bad json',
@@ -1002,17 +1107,22 @@ class GroupTaskCommandLegalApiTests(BaseTestCase):
         self.assertEqual(data['status'], -1)
 
     def test_command_legal_non_superuser_blocked(self):
+        """验证非超级用户被拦截命令时校验失败。"""
         from src.apps.group.group_task.utils.group_task_util import command_legal
         result = command_legal('rm -rf /', ['rm', 'shutdown'])
         self.assertFalse(result)
 
 
 class CreateCycleTests(BaseTestCase):
+    """createCycle 周期任务创建测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('cycle-test-group')
 
     def test_create_cycle_empty(self):
+        """验证空周期配置时创建周期对象。"""
         from src.apps.group.group_task.utils.group_task_util import createCycle
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1023,6 +1133,7 @@ class CreateCycleTests(BaseTestCase):
         self.assertIsNotNone(result)
 
     def test_create_cycle_with_week_days(self):
+        """验证带星期几的周期配置正确创建。"""
         from src.apps.group.group_task.utils.group_task_util import createCycle
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1039,6 +1150,7 @@ class CreateCycleTests(BaseTestCase):
         self.assertEqual(result.time, '10:30')
 
     def test_create_cycle_default_time(self):
+        """验证周期配置缺少时间时使用默认值。"""
         from src.apps.group.group_task.utils.group_task_util import createCycle
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1050,6 +1162,7 @@ class CreateCycleTests(BaseTestCase):
         self.assertEqual(result.time, '00:00')
 
     def test_create_cycle_empty_time_string(self):
+        """验证周期配置时间字符串为空时使用默认值。"""
         from src.apps.group.group_task.utils.group_task_util import createCycle
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1061,6 +1174,7 @@ class CreateCycleTests(BaseTestCase):
         self.assertEqual(result.time, '00:00')
 
     def test_create_cycle_all_week_days(self):
+        """验证所有星期几的周期配置正确创建。"""
         from src.apps.group.group_task.utils.group_task_util import createCycle
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1078,6 +1192,7 @@ class CreateCycleTests(BaseTestCase):
         self.assertTrue(result.sunday)
 
     def test_create_cycle_invalid_day_ignored(self):
+        """验证无效星期几被静默忽略。"""
         from src.apps.group.group_task.utils.group_task_util import createCycle
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1087,15 +1202,19 @@ class CreateCycleTests(BaseTestCase):
         cycle = {'time': '09:00', 'week': [1, 99, -1]}
         result = createCycle(cycle, task)
         self.assertTrue(result.monday)
-        # Invalid days should be silently ignored
+        # 无效的星期几应被静默忽略。
 
 
 class TaskShouldNotPushTests(BaseTestCase):
+    """task_should_not_push 推送判断测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('push-test-group')
 
     def test_disabled_task_should_not_push(self):
+        """验证禁用任务不应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1105,6 +1224,7 @@ class TaskShouldNotPushTests(BaseTestCase):
         self.assertTrue(task_should_not_push(task))
 
     def test_enabled_interval_task_should_push(self):
+        """验证启用的间隔任务应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1114,6 +1234,7 @@ class TaskShouldNotPushTests(BaseTestCase):
         self.assertFalse(task_should_not_push(task))
 
     def test_datetime_task_past_should_not_push(self):
+        """验证过时的定时任务不应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         from datetime import datetime, timezone
@@ -1125,6 +1246,7 @@ class TaskShouldNotPushTests(BaseTestCase):
         self.assertTrue(task_should_not_push(task))
 
     def test_datetime_task_future_should_push(self):
+        """验证未来的定时任务应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         from datetime import datetime, timezone
@@ -1136,6 +1258,7 @@ class TaskShouldNotPushTests(BaseTestCase):
         self.assertFalse(task_should_not_push(task))
 
     def test_task_with_zero_exec_count_should_not_push(self):
+        """验证执行次数为零的任务不应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1146,6 +1269,7 @@ class TaskShouldNotPushTests(BaseTestCase):
         self.assertTrue(task_should_not_push(task))
 
     def test_task_with_positive_exec_count_should_push(self):
+        """验证执行次数为正的任务应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1156,6 +1280,7 @@ class TaskShouldNotPushTests(BaseTestCase):
         self.assertFalse(task_should_not_push(task))
 
     def test_cycle_task_should_push(self):
+        """验证周期任务应推送。"""
         from src.apps.group.group_task.utils.group_task_util import task_should_not_push
         from src.apps.group.group_task.models import GroupTask
         task = GroupTask.objects.create(
@@ -1166,11 +1291,15 @@ class TaskShouldNotPushTests(BaseTestCase):
 
 
 class FilterPageResultTests(BaseTestCase):
+    """filter_page_result 分页过滤测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group('filer-test-group')
 
     def test_filter_by_enable_true(self):
+        """验证按启用状态过滤任务。"""
         from src.apps.group.group_task.utils.group_task_util import filter_page_result
         from src.apps.group.group_task.models import GroupTask
         GroupTask.objects.create(name='enabled-task', node_group=self.group,
@@ -1182,6 +1311,7 @@ class FilterPageResultTests(BaseTestCase):
         self.assertEqual(result.first().name, 'enabled-task')
 
     def test_filter_by_enable_false(self):
+        """验证按禁用状态过滤任务。"""
         from src.apps.group.group_task.utils.group_task_util import filter_page_result
         from src.apps.group.group_task.models import GroupTask
         GroupTask.objects.create(name='enabled-task2', node_group=self.group,
@@ -1193,6 +1323,7 @@ class FilterPageResultTests(BaseTestCase):
         self.assertEqual(result.first().name, 'disabled-task2')
 
     def test_filter_by_exec_type(self):
+        """验证按执行类型过滤任务。"""
         from src.apps.group.group_task.utils.group_task_util import filter_page_result
         from src.apps.group.group_task.models import GroupTask
         GroupTask.objects.create(name='interval-task', node_group=self.group,
@@ -1203,6 +1334,7 @@ class FilterPageResultTests(BaseTestCase):
         self.assertEqual(result.count(), 1)
 
     def test_filter_by_node_group(self):
+        """验证按节点组过滤任务。"""
         from src.apps.group.group_task.utils.group_task_util import filter_page_result
         from src.apps.group.group_task.models import GroupTask
         other_group = self.create_group('other-filer-group')
@@ -1215,6 +1347,7 @@ class FilterPageResultTests(BaseTestCase):
         self.assertEqual(result.first().name, 'group1-task')
 
     def test_filter_no_params(self):
+        """验证无过滤参数时返回全部任务。"""
         from src.apps.group.group_task.utils.group_task_util import filter_page_result
         from src.apps.group.group_task.models import GroupTask
         GroupTask.objects.create(name='task-a', node_group=self.group,
@@ -1225,6 +1358,7 @@ class FilterPageResultTests(BaseTestCase):
         self.assertEqual(result.count(), 2)
 
     def test_filter_combined(self):
+        """验证组合过滤条件正确工作。"""
         from src.apps.group.group_task.utils.group_task_util import filter_page_result
         from src.apps.group.group_task.models import GroupTask
         GroupTask.objects.create(name='combo-1', node_group=self.group,
@@ -1239,7 +1373,10 @@ class FilterPageResultTests(BaseTestCase):
 
 
 class WriteFileTests(SimpleTestCase):
+    """write_file 工具函数测试。"""
+
     def test_write_file(self):
+        """验证文件写入功能。"""
         import tempfile
         import os
         from src.apps.group.group_task.utils.group_task_util import write_file
@@ -1268,10 +1405,12 @@ class GroupTaskListRowMetaTests(BaseTestCase):
     """
 
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group(f'list-row-meta-group-{uuid.uuid4().hex[:8]}')
 
     def _make_task(self, name, **kwargs):
+        """创建测试用任务对象。"""
         from src.apps.group.group_task.models import GroupTask
         defaults = dict(
             name=name,
@@ -1284,6 +1423,7 @@ class GroupTaskListRowMetaTests(BaseTestCase):
 
     @staticmethod
     def _batch(task, started_at, completed_at=None, trigger_source='cron'):
+        """创建任务运行批次对象。"""
         from src.apps.group.group_task.models import GroupTaskRunBatch
         batch = GroupTaskRunBatch.objects.create(
             group_task=task, trigger_source=trigger_source,
@@ -1294,6 +1434,7 @@ class GroupTaskListRowMetaTests(BaseTestCase):
         return batch
 
     def _list_rows(self, **params):
+        """获取任务列表行数据。"""
         self.auth_client()
         resp = self.client.get('/api/group-tasks/', params)
         self.assertEqual(resp.status_code, 200)
@@ -1302,12 +1443,14 @@ class GroupTaskListRowMetaTests(BaseTestCase):
         return data['data']['list']
 
     def _row(self, rows, task):
+        """从列表中查找指定任务的行。"""
         for row in rows:
             if row['uuid'] == str(task.uuid):
                 return row
         self.fail(f'列表缺少任务行: {task.name}')
 
     def _parse_iso(self, value):
+        """解析 ISO 时间字符串。"""
         from datetime import datetime
         self.assertIsNotNone(value, 'next_run 必须返回 ISO 字符串或 null')
         return datetime.fromisoformat(value)

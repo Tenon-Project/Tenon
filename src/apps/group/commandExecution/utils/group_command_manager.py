@@ -14,14 +14,17 @@ from src.util.logger import Log
 
 
 async def _cache_get(key):
+    """异步获取缓存值。"""
     return cache.get(key)
 
 
 async def _cache_set(key, value, timeout=0):
+    """异步设置缓存值。"""
     cache.set(key, value, timeout)
 
 
 def _publish_cluster_command_event(event_type: str, task_uuid: str, node_uuid: str, payload: dict) -> None:
+    """同步发布集群命令领域事件。"""
     import uuid as _uuid
     from django.utils import timezone
 
@@ -47,6 +50,7 @@ async def _publish_cluster_command_event_async(
     node_uuid: str,
     payload: dict,
 ) -> None:
+    """异步发布集群命令领域事件。"""
     try:
         await sync_to_async(_publish_cluster_command_event, thread_sensitive=False)(
             event_type,
@@ -68,11 +72,13 @@ class GroupCommandManager:
     __map: dict[str, dict]
 
     def __init__(self, node_uuid):
+        """初始化集群指令管理器。"""
         self.__node_uuid: int = node_uuid
         self.__save_base_dir = apps.get_app_config('node_manager').group_command_result_save_dir
         self.__map = {}
 
     async def start(self, data: dict):
+        """开始执行集群命令，初始化运行态与结果文件。"""
         uuid = data.get('uuid')
         if not uuid:
             raise Exception('集群指令运行时UUID为空')
@@ -93,6 +99,7 @@ class GroupCommandManager:
         cache.set(f'{self.__redis_key}{uuid}', data, 60)
 
     async def runtime(self, data: dict):
+        """处理集群命令运行时输出，写入结果文件并发布事件。"""
         if not await self._check(data):
             return
         uuid = data.get('uuid')
@@ -114,6 +121,7 @@ class GroupCommandManager:
         )
 
     async def stdout_chunk(self, data: dict):
+        """处理集群命令标准输出分块，缓存到流式队列。"""
         if not await self._check(data):
             return
         uuid = data.get('uuid')
@@ -128,6 +136,7 @@ class GroupCommandManager:
         await _cache_set(key, chunks[-500:], 300)
 
     async def stop(self, data: dict):
+        """处理集群命令停止事件，保存执行结果并清理事件。"""
         if not await self._check(data):
             return
         uuid = data.get('uuid')
@@ -182,6 +191,7 @@ class GroupCommandManager:
         )
 
     async def _check(self, data: dict):
+        """校验集群命令运行态是否存在。"""
         uuid = data.get('uuid')
         if not uuid:
             raise Exception('集群指令运行时UUID为空')

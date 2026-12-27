@@ -39,6 +39,7 @@ class FileDistributionRecoveryResult:
 
     @property
     def total_changed(self) -> int:
+        """返回本次恢复扫描中发生变更的总数。"""
         return (
             self.pending_requeued
             + self.dispatch_requeued
@@ -48,6 +49,7 @@ class FileDistributionRecoveryResult:
 
 
 def _normalize_limit(limit: int) -> int:
+    """校验并规范化恢复扫描限制值。"""
     if type(limit) is not int or not 1 <= limit <= MAX_RECOVERY_LIMIT:
         raise ValueError(
             f"limit 必须是 1 到 {MAX_RECOVERY_LIMIT} 之间的整数"
@@ -56,6 +58,7 @@ def _normalize_limit(limit: int) -> int:
 
 
 def _pending_candidate_ids(*, now: datetime, limit: int) -> tuple[object, ...]:
+    """获取需要重新投递的待处理任务 ID 列表。"""
     cutoff = now - PENDING_REQUEUE_AFTER
     return tuple(
         DistributionTaskV2.objects.filter(status="pending")
@@ -69,6 +72,7 @@ def _pending_candidate_ids(*, now: datetime, limit: int) -> tuple[object, ...]:
 
 
 def _running_candidate_ids(*, now: datetime, limit: int) -> tuple[object, ...]:
+    """获取需要恢复的运行中任务 ID 列表。"""
     claim_cutoff = now - DISPATCH_CLAIM_TIMEOUT
     inflight_cutoff = now - INFLIGHT_STALE_AFTER
     stale_claim_with_pending = Q(node_progress__status="pending") & (

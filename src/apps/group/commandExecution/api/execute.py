@@ -34,6 +34,7 @@ from src.util.permissions import PERM_COMMAND_READ, PERM_COMMAND_EXECUTE
 
 
 def _request_user(request: HttpRequest):
+    """从请求中获取当前用户对象。"""
     return get_user_by_id(get_user_id_from_request(request))
 
 
@@ -54,6 +55,7 @@ def _guard_required_response(exc: GuardRequired) -> HttpResponse:
 
 
 def _can_access_task(request: HttpRequest, task: ClusterExecute | None) -> bool:
+    """校验当前用户是否有权访问指定集群命令任务。"""
     if task is None:
         return False
     from src.apps.group.manager.repositories.group_access_repository import (
@@ -64,6 +66,7 @@ def _can_access_task(request: HttpRequest, task: ClusterExecute | None) -> bool:
 
 
 def _visible_command_queryset(request: HttpRequest):
+    """获取当前用户可见的集群命令任务查询集。"""
     from src.apps.core.authz.service import default_authorization_service as authz
     from src.apps.group.manager.models import Node_Group
     from src.apps.group.manager.repositories.group_access_repository import (
@@ -91,6 +94,7 @@ def _visible_command_queryset(request: HttpRequest):
 
 
 def _safe_result_path(base_dir: str, result_uuid: str) -> str | None:
+    """校验结果文件路径安全性，防止路径穿越攻击。"""
     base = Path(os.getcwd(), base_dir).resolve()
     target = base.joinpath(str(result_uuid)).resolve()
     if target != base and base in target.parents:
@@ -100,6 +104,7 @@ def _safe_result_path(base_dir: str, result_uuid: str) -> str | None:
 
 @api_permission(PERM_COMMAND_EXECUTE)
 def createTask(request: HttpRequest) -> HttpResponse:
+    """创建集群命令执行任务。"""
     req_json = request.validated_data
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
@@ -137,6 +142,7 @@ def createTask(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_COMMAND_READ)
 def getResultList(request: HttpRequest) -> HttpResponse:
+    """获取集群命令执行任务列表。"""
     items: list = []
     params = request.validated_query_params or request.query_params
     page = parse_positive_int(params.get("page"), 1)
@@ -169,6 +175,7 @@ def getResultList(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_COMMAND_READ)
 def getResult(request: HttpRequest, task_uuid: str = None) -> HttpResponse:
+    """获取集群命令执行结果内容。"""
     r_uuid = task_uuid or request.query_params.get("uuid")
     if not r_uuid:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="uuid不能为空"))
@@ -198,6 +205,7 @@ def getResult(request: HttpRequest, task_uuid: str = None) -> HttpResponse:
 
 @api_permission(PERM_COMMAND_READ)
 def getNodeResultList(request: HttpRequest, task_uuid: str = None) -> HttpResponse:
+    """获取集群命令各节点执行结果列表。"""
     uuid = task_uuid or request.query_params.get("uuid")
     if not uuid:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="uuid不能为空"))
@@ -213,6 +221,7 @@ def getNodeResultList(request: HttpRequest, task_uuid: str = None) -> HttpRespon
 
 @api_permission(PERM_COMMAND_READ)
 def getCommandInfo(request: HttpRequest, task_uuid: str = None):
+    """获取集群命令任务基础信息。"""
     uuid = task_uuid or request.query_params.get("uuid")
     if not uuid:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="uuid不能为空"))
@@ -241,6 +250,7 @@ def getCommandInfo(request: HttpRequest, task_uuid: str = None):
 
 @api_permission(PERM_COMMAND_EXECUTE)
 def deleteByUUID(request: HttpRequest, task_uuid: str = None):
+    """删除集群命令执行任务。"""
     uuid = task_uuid or request.query_params.get("uuid")
     # OTP 验证码优先从请求体读取，放查询参数会留在访问日志里
     code = ""
@@ -265,6 +275,7 @@ def deleteByUUID(request: HttpRequest, task_uuid: str = None):
 
 @api_permission(PERM_COMMAND_READ)
 def downloadResult(request: HttpRequest, task_uuid: str = None):
+    """下载集群命令执行结果文件。"""
     uuid = task_uuid or request.query_params.get("uuid")
     if not is_uuid(uuid):
         return api_fail(message=i18n_text(MSG_REQUEST_INVALID, fallback="参数错误"))
@@ -282,6 +293,7 @@ def downloadResult(request: HttpRequest, task_uuid: str = None):
 
 @api_permission(PERM_COMMAND_EXECUTE)
 def abortTask(request: HttpRequest, task_uuid: str = None) -> HttpResponse:
+    """中止集群命令执行任务。"""
     uuid = task_uuid or request.query_params.get("uuid")
     if not uuid:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="uuid不能为空"))
@@ -305,6 +317,7 @@ def abortTask(request: HttpRequest, task_uuid: str = None) -> HttpResponse:
 
 @api_permission(PERM_COMMAND_READ)
 def getTaskProgress(request: HttpRequest, task_uuid: str = None) -> HttpResponse:
+    """获取集群命令任务执行进度。"""
     uuid = task_uuid or request.query_params.get("uuid")
     if not uuid:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="uuid不能为空"))

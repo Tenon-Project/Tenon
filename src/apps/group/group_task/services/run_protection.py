@@ -35,6 +35,7 @@ DAY_NAME_TO_CRON = {
 
 
 def _lock_key(task_uuid: str) -> str:
+    """构建任务运行锁的缓存键。"""
     return f"{CACHE_PREFIX_GROUP_TASK_RUN_LOCK}{task_uuid}"
 
 

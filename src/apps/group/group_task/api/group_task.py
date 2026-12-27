@@ -42,6 +42,7 @@ DEFAULT_GROUP_TASK_RESULT_INLINE_MAX_MB = 3
 
 
 def _safe_task_result_path(save_dir: str, task_uuid: str, node_uuid: str, result_uuid: str) -> str | None:
+    """校验任务结果文件路径安全性，防止路径穿越攻击。"""
     base = Path(os.getcwd(), save_dir).resolve()
     target = base.joinpath(str(task_uuid), str(node_uuid), str(result_uuid)).resolve()
     if target != base and base in target.parents:
@@ -50,6 +51,7 @@ def _safe_task_result_path(save_dir: str, task_uuid: str, node_uuid: str, result
 
 
 def _group_task_result_inline_max_mb() -> float:
+    """获取任务结果内联读取的最大文件大小限制（MB）。"""
     raw_value = settings.GROUP_TASK_RESULT_INLINE_MAX_MB
     try:
         value = float(raw_value)
@@ -59,6 +61,7 @@ def _group_task_result_inline_max_mb() -> float:
 
 
 def _task_not_found_response():
+    """返回任务不存在的 404 响应。"""
     return api_fail(
         message=i18n_text(MSG_TASK_NOT_FOUND, fallback="任务不存在"),
         code="TASK_NOT_FOUND",
@@ -347,6 +350,7 @@ def by_task_uuid_get_node(req: HttpRequest):
         for n in nodes])
 @api_permission(PERM_CLUSTER_TASK)
 def by_node_uuid_get_result(req: HttpRequest):
+    """根据节点 UUID 和任务 UUID 获取任务执行结果列表。"""
     params = RequestLoadQuery(req)
     node_uuid = params.get('uuid', '')
     task_uuid = params.get('task_uuid', '')
@@ -375,6 +379,7 @@ def by_node_uuid_get_result(req: HttpRequest):
         for t in group_task_audit])
 @api_permission(PERM_CLUSTER_TASK)
 def get_result_detail(req: HttpRequest):
+    """获取任务执行结果详情内容。"""
     uuid = req.query_params.get('uuid', '')
     node_uuid = req.query_params.get('node_uuid', '')
     task_uuid = req.query_params.get('task_uuid', '')

@@ -9,11 +9,15 @@ from src.tests.base import BaseTestCase
 
 
 class GroupTaskScheduleGuardApiTests(BaseTestCase):
+    """集群定时任务 API 与 Guard 下发链路集成测试。"""
+
     def setUp(self):
+        """初始化测试用节点组。"""
         super().setUp()
         self.group = self.create_group("schedule-api-group")
 
     def _create_task(self, *, enable: bool = True) -> dict:
+        """通过 API 创建测试用集群定时任务。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(
