@@ -1,3 +1,5 @@
+"""插件系统 HTTP API：插件生命周期管理、开发工具、插件路由分发与宿主能力代理。"""
+
 import re
 from functools import lru_cache
 from weakref import WeakKeyDictionary
@@ -41,6 +43,7 @@ from src.apps.plugin.services.slot_registry import SlotRegistry
 
 
 def _manifest_agreements(manifest: dict):
+    """归一化清单中的插件协议列表，解析失败时原样返回。"""
     try:
         return normalize_plugin_agreements((manifest or {}).get('agreements', []))
     except Exception:
@@ -74,14 +77,15 @@ _PLUGIN_LIST_SUMMARY_FIELDS = (
 
 
 def _plugin_list_summary(plugin: dict, req) -> dict:
+    """提取插件列表页所需的概要字段，并按权限过滤配置入口。"""
     summary = {
         field: plugin[field]
         for field in _PLUGIN_LIST_SUMMARY_FIELDS
         if field in plugin
     }
-    # System Settings discovers custom config navigation from this summary.
-    # Match the config-entries and individual config API permission gate,
-    # without withholding ordinary plugin-management metadata.
+    # 系统设置通过该摘要发现自定义配置导航入口；
+    # 权限门槛与配置入口列表及单个配置 API 保持一致，
+    # 同时不隐藏普通的插件管理元数据。
     if 'config_entry' in summary:
         entry = summary['config_entry']
         if not isinstance(entry, dict) or not entry or _require_user_permission(
@@ -92,22 +96,27 @@ def _plugin_list_summary(plugin: dict, req) -> dict:
 
 
 def _json_parse_failed():
+    """构造 JSON 解析失败的统一错误响应。"""
     return plugin_responses.json_parse_failed()
 
 
 def _required_param_missing(param: str = '参数'):
+    """构造缺少必填参数的统一错误响应。"""
     return plugin_responses.required_param_missing(param)
 
 
 def _plugin_permission_error(exc: Exception):
+    """将插件权限异常映射为权限拒绝响应。"""
     return plugin_responses.permission_denied(str(exc))
 
 
 def _plugin_runtime_error(exc: Exception):
+    """将插件运行时异常映射为统一错误响应。"""
     return plugin_responses.runtime_error(exc)
 
 
 def _plugin_error_response(plugin_id: str, operation: str, exc: Exception, status: int = 500, **extra):
+    """构造插件操作失败的统一错误响应。"""
     return plugin_responses.operation_error(plugin_id, operation, exc, status, **extra)
 
 
@@ -156,6 +165,7 @@ def _plugin_execution_backpressure(exc: Exception) -> tuple[int, int] | None:
 
 
 def _devtools_error_response(exc: Exception, *, http_status: int = 400, details: dict | None = None):
+    """把开发者工具异常转换为带错误码的统一失败响应。"""
     try:
         code = exc.code
     except AttributeError:
@@ -183,6 +193,7 @@ _REQUEST_PERMISSION_CACHES: WeakKeyDictionary = WeakKeyDictionary()
 
 
 def _permission_cache_key(permission: str | list):
+    """把权限标识归一化为可哈希的缓存键。"""
     if isinstance(permission, (list, tuple, set, frozenset)):
         return tuple(str(item) for item in permission)
     return str(permission)
@@ -193,6 +204,7 @@ def _permission_approval_audit_content(
     previous_permissions: list[str],
     approved_permissions: list[str],
 ) -> str:
+    """生成插件权限审批变更的审计摘要文本。"""
     previous = set(previous_permissions)
     approved = set(approved_permissions)
 
@@ -217,6 +229,7 @@ def _permission_approval_audit_content(
 
 
 def _request_user(req):
+    """从请求解析当前用户，并按请求对象缓存查询结果。"""
     user = _REQUEST_USERS.get(req, _CACHE_MISSING)
     if user is _CACHE_MISSING:
         user = get_user_by_id(get_user_id_from_request(req))
@@ -256,6 +269,7 @@ def _build_plugin_actor_context(req) -> dict[str, object]:
 
 
 def _user_has_permission(req, permission: str | list) -> bool:
+    """判断当前请求用户是否拥有指定权限，结果按请求缓存。"""
     if permission == 'allowAny':
         return True
     if permission == 'authenticated':
@@ -276,16 +290,19 @@ def _user_has_permission(req, permission: str | list) -> bool:
 
 
 def _permission_denied():
+    """构造权限拒绝的统一错误响应。"""
     return plugin_responses.permission_denied()
 
 
 def _require_user_permission(req, permission: str | list):
+    """校验当前请求用户是否拥有指定权限，无权限时返回拒绝响应。"""
     if not _user_has_permission(req, permission):
         return _permission_denied()
     return None
 
 
 def _host_slot_item_to_public_dict(item) -> dict:
+    """把宿主插槽贡献项转为可公开的字典并补充组件访问地址。"""
     payload = item.to_public_dict()
     payload["component_path_url"] = (
         f"/api/plugins/{item.plugin_id}/static/{item.component_path}"
@@ -294,6 +311,7 @@ def _host_slot_item_to_public_dict(item) -> dict:
 
 
 def get_host_slot_contributions(req, slot_id: str):
+    """查询指定插槽的插件贡献列表，并按插件启用状态与用户权限过滤。"""
     try:
         contributions = SlotRegistry().list_contributions(slot_id)
     except KeyError:
@@ -313,8 +331,8 @@ def get_host_slot_contributions(req, slot_id: str):
             continue
         payload = _host_slot_item_to_public_dict(contribution)
         if slot_id == "settings.workspace-runtime.environment-images":
-            # Settings contributions must reuse an exact registered component;
-            # never accept a caller-supplied path or broaden its permissions.
+            # 设置页贡献必须复用已精确注册的组件；
+            # 绝不接受调用方传入的路径，也不得放宽其权限。
             components = plugin_manager.registry.get_all_frontend_components().get(contribution.plugin_id, ())
             registered = [component for component in components
                           if component.get("entry_file") == contribution.component_path
@@ -342,16 +360,19 @@ DASHBOARD_ALLOWED_SIZES = set(DASHBOARD_SIZE_SPANS.keys())
 
 
 def _dashboard_layout_key(req) -> str:
+    """生成当前用户的仪表盘布局存储键。"""
     user_id = get_user_id_from_request(req) or 'anonymous'
     return f"{DASHBOARD_LAYOUT_KEY_PREFIX}{user_id}"
 
 
 def _module_user_visible(req, module: dict) -> bool:
+    """判断仪表盘模块对当前请求用户是否可见。"""
     permission = module.get('required_permission') or (module.get('dashboard') or {}).get('required_permission')
     return not permission or _user_has_permission(req, permission)
 
 
 def _sanitize_dashboard_size(size: str, allowed_sizes: list[str]) -> str:
+    """把尺寸值校正为允许集合内的合法尺寸，非法时回退到首个允许值。"""
     allowed = [
         item
         for item in (allowed_sizes or [])
@@ -363,6 +384,7 @@ def _sanitize_dashboard_size(size: str, allowed_sizes: list[str]) -> str:
 
 
 def _dashboard_module_summary(module: dict, index: int) -> dict:
+    """补全仪表盘模块的展示字段（标题、图标、尺寸、排序等）。"""
     dashboard = module.get('dashboard') or {}
     allowed_sizes = [
         item
@@ -386,6 +408,7 @@ def _dashboard_module_summary(module: dict, index: int) -> dict:
 
 
 def _available_dashboard_modules(req) -> list[dict]:
+    """收集当前用户可见的全部插件仪表盘模块摘要。"""
     modules = []
     for index, module in enumerate(plugin_manager.registry.get_dashboard_modules_for_enabled_plugins()):
         if _module_user_visible(req, module):
@@ -394,6 +417,7 @@ def _available_dashboard_modules(req) -> list[dict]:
 
 
 def _read_dashboard_layout(req) -> dict:
+    """读取当前用户已保存的仪表盘布局，缺失或损坏时返回空布局。"""
     from src.apps.setting.models import Settings
 
     row = Settings.objects.filter(key=_dashboard_layout_key(req)).first()
@@ -407,6 +431,7 @@ def _read_dashboard_layout(req) -> dict:
 
 
 def _save_dashboard_layout(req, layout: dict):
+    """把当前用户的仪表盘布局持久化到系统设置。"""
     from src.apps.setting.models import Settings
     from django.utils import timezone
 
@@ -426,6 +451,7 @@ def _save_dashboard_layout(req, layout: dict):
 
 
 def _normalize_dashboard_layout(req, modules: list[dict], saved_layout: dict | None = None) -> list[dict]:
+    """合并模块定义与已保存布局，生成排序后的最终仪表盘布局。"""
     saved_items = {
         str(item.get('module_id')): item
         for item in (saved_layout or {}).get('modules', [])
@@ -460,6 +486,7 @@ def _normalize_dashboard_layout(req, modules: list[dict], saved_layout: dict | N
 
 
 def _dashboard_payload(req) -> dict:
+    """组装仪表盘接口返回的模块、布局与尺寸选项数据。"""
     modules = _available_dashboard_modules(req)
     layout = _normalize_dashboard_layout(req, modules, _read_dashboard_layout(req))
     return {
@@ -476,14 +503,21 @@ def _dashboard_payload(req) -> dict:
 
 @lru_cache(maxsize=2048)
 def _compile_plugin_route(route_path: str):
+    """把插件路由模板编译为正则表达式并按模板缓存。
+
+    支持 int/str/slug/uuid/path 命名转换器。
+
+    Raises:
+        ValueError: 模板过长、参数过多、参数重复或 path 转换器不在末尾时抛出。
+    """
     route_path = str(route_path or '').strip('/')
     if len(route_path) > 200:
         raise ValueError("插件路由模板过长")
     pattern = []
     index = 0
-    # NOTE: uuid contains regex quantifiers like {8} which would clash with
-    # str.format('{name}'); build converter patterns with named group via %
-    # formatting so the literal braces in the pattern survive.
+    # 注意：uuid 转换器包含 {8} 这类正则量词，会与 str.format('{name}')
+    # 冲突；因此转换器命名分组模式改用 % 格式化拼接，
+    # 保证模式中的花括号字面量原样保留。
     converters = {
         'int': r'(?P<%s>\d+)',
         'str': r'(?P<%s>[^/]+)',
@@ -512,6 +546,7 @@ def _compile_plugin_route(route_path: str):
 
 
 def _match_plugin_route(registered_path: str, request_path: str):
+    """用已注册路由模板匹配请求路径，命中时返回路径参数，未命中返回 None。"""
     registered_path = str(registered_path or '').strip('/')
     request_path = str(request_path or '').strip('/')
     if registered_path == request_path:
@@ -533,6 +568,7 @@ def _match_plugin_route(registered_path: str, request_path: str):
 
 
 def _permission_not_approved_response(exc: PermissionNotApprovedError):
+    """把权限未审批异常映射为需要审批的统一错误响应。"""
     permissions = ', '.join(exc.unapproved)
     return api_fail(
         message=i18n_text(MSG_PLUGIN_PERMS_APPROVAL_REQUIRED, fallback=f"插件启用前需要审批必要权限: {permissions}", permissions=permissions),
@@ -545,6 +581,7 @@ def _permission_not_approved_response(exc: PermissionNotApprovedError):
         },
     )
 def _agreement_required_response(exc: PluginAgreementRequiredError):
+    """把插件协议未确认异常映射为需要同意协议的统一错误响应。"""
     agreement_names = ', '.join(item.get('id', '') for item in exc.agreements)
     return api_fail(
         message=i18n_text(MSG_PLUGIN_AGREEMENT_REQUIRED, fallback=f"启用前需要同意插件协议: {agreement_names}", agreements=agreement_names),
@@ -556,6 +593,7 @@ def _agreement_required_response(exc: PluginAgreementRequiredError):
         },
     )
 def _dependency_error_response(exc: PluginDependencyError):
+    """把插件依赖缺失异常映射为依赖未启用的统一错误响应。"""
     message = exc.message or f"插件依赖未启用: {', '.join(exc.missing_or_disabled)}"
     dependencies = ', '.join(exc.missing_or_disabled)
     return api_fail(
@@ -569,6 +607,7 @@ def _dependency_error_response(exc: PluginDependencyError):
         },
     )
 def _dependency_enable_confirmation_response(exc: PluginDependencyEnableConfirmationRequiredError):
+    """把依赖需联动启用的异常映射为需要用户确认的统一错误响应。"""
     dependencies = ', '.join(item.get('id', '') for item in exc.dependencies)
     return api_fail(
         message=i18n_text(
@@ -583,6 +622,7 @@ def _dependency_enable_confirmation_response(exc: PluginDependencyEnableConfirma
         },
     )
 def _get_enabled_plugin(plugin_id: str):
+    """获取已启用插件实例，必要时按需加载运行时；返回 (插件, 错误响应) 二元组。"""
     from src.apps.plugin.core.manager import (
         PermissionNotApprovedError,
         PluginAgreementRequiredError,
@@ -626,6 +666,7 @@ def _plugin_is_enabled(plugin_id: str) -> bool:
 
     return Plugin.objects.filter(name=plugin_id, status='enabled').exists()
 def _get_authorized_plugin(req, plugin_id: str, permission: str | list):
+    """校验权限后获取已启用插件实例；返回 (插件, 错误响应) 二元组。"""
     denied = _require_user_permission(req, permission)
     if denied:
         return None, denied
@@ -639,6 +680,11 @@ _STATIC_ALLOWED_EXTENSIONS = frozenset({
 
 
 def _safe_plugin_static_path(base_dir: str, requested_path: str) -> str | None:
+    """解析插件静态资源路径，确保位于插件目录内且扩展名在白名单内。
+
+    Returns:
+        安全路径字符串；路径越界或扩展名不合法时返回 None。
+    """
     import os
     base_real = os.path.realpath(base_dir)
     target_real = os.path.realpath(os.path.join(base_real, requested_path))
@@ -656,6 +702,7 @@ def _safe_plugin_static_path(base_dir: str, requested_path: str) -> str | None:
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def list_plugins(req):
+    """列出全部插件的概要信息，并补充数据库中的安装与沙箱字段。"""
     refresh = str(req.GET.get('refresh', '')).lower() in ('1', 'true', 'yes')
     plugins = plugin_manager.get_all_plugin_info(refresh=refresh, summary=True)
     try:
@@ -687,6 +734,7 @@ def list_plugins(req):
     return api_success(data=[_plugin_list_summary(plugin, req) for plugin in plugins])
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_plugin_detail(req, plugin_id):
+    """查询单个插件的详情信息，并补充数据库字段。"""
     info = plugin_manager.get_plugin_detail_info(plugin_id)
     try:
         from src.apps.plugin.models import Plugin as PluginModel
@@ -711,6 +759,7 @@ def get_plugin_detail(req, plugin_id):
     return api_success(data=info)
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_plugin_logs(req, plugin_id):
+    """查询指定插件的运行日志，支持按级别过滤与条数限制。"""
     from src.apps.plugin.models import Plugin as PluginModel
 
     if not PluginModel.objects.filter(name=plugin_id).exists():
@@ -725,6 +774,7 @@ def get_plugin_logs(req, plugin_id):
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def list_plugin_dumps(req, plugin_id):
+    """列出指定插件的崩溃 Dump 摘要。"""
     from src.apps.plugin.core.crash_dump import list_plugin_dumps as _list_plugin_dumps
     from src.apps.plugin.models import Plugin as PluginModel
 
@@ -737,6 +787,7 @@ def list_plugin_dumps(req, plugin_id):
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_plugin_dump_detail(req, plugin_id, dump_id):
+    """查询指定崩溃 Dump 的详情，download 参数为真时直接下载 JSON。"""
     from django.http import HttpResponse
     from src.apps.plugin.core.crash_dump import (
         get_plugin_dump as _get_plugin_dump,
@@ -766,6 +817,7 @@ def get_plugin_dump_detail(req, plugin_id, dump_id):
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def delete_plugin_dump(req, plugin_id, dump_id):
+    """删除指定插件的单个崩溃 Dump 并记录审计。"""
     from src.apps.plugin.core.crash_dump import (
         delete_plugin_dump as _delete_plugin_dump,
         validate_safe_dump_id,
@@ -787,6 +839,7 @@ def delete_plugin_dump(req, plugin_id, dump_id):
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def clear_plugin_dumps(req, plugin_id):
+    """清空指定插件的全部崩溃 Dump 并记录审计。"""
     from src.apps.plugin.core.crash_dump import clear_plugin_dumps as _clear_plugin_dumps
     from src.apps.plugin.models import Plugin as PluginModel
 
@@ -800,6 +853,7 @@ def clear_plugin_dumps(req, plugin_id):
 
 
 def _audit_devtools(req, action: str, plugin_id: str = "", content: str = ""):
+    """为插件开发者工具操作写入审计日志。"""
     user_id = get_user_id_from_request(req)
     if user_id:
         suffix = f"插件: {plugin_id}; {content}" if plugin_id else content
@@ -807,6 +861,7 @@ def _audit_devtools(req, action: str, plugin_id: str = "", content: str = ""):
 
 
 def _publish_devtools_event(event_name: str, req, plugin_id: str = "", payload: dict | None = None):
+    """发布插件开发者工具事件并写入开发者 Trace 记录。"""
     try:
         event_payload = {
             "plugin_id": plugin_id,
@@ -832,6 +887,7 @@ def _publish_devtools_event(event_name: str, req, plugin_id: str = "", payload: 
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_devtools_catalog(req):
+    """返回插件开发者工具目录。"""
     _audit_devtools(req, "查看插件开发者工具目录")
     _publish_devtools_event("plugin.devtools.catalog.viewed", req)
     return api_success(data=devtools_service.devtools_catalog())
@@ -839,6 +895,7 @@ def get_devtools_catalog(req):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def validate_devtools(req):
+    """提交插件开发配置校验任务。"""
     try:
         payload = req.validated_data
         data = devtools_service.enqueue_devtools_job(
@@ -863,6 +920,7 @@ def validate_devtools(req):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def test_devtools(req):
+    """提交插件测试入口执行任务。"""
     try:
         payload = req.validated_data
         data = devtools_service.enqueue_devtools_job(
@@ -887,6 +945,7 @@ def test_devtools(req):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def analyze_devtools(req):
+    """提交插件包体积与性能预算分析任务。"""
     try:
         payload = req.validated_data
         data = devtools_service.enqueue_devtools_job(
@@ -911,6 +970,7 @@ def analyze_devtools(req):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def profile_devtools(req):
+    """提交插件性能画像采集任务。"""
     try:
         payload = req.validated_data
         data = devtools_service.enqueue_devtools_job(
@@ -935,6 +995,7 @@ def profile_devtools(req):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_devtools_job(req, job_id):
+    """查询插件开发任务的执行状态与结果。"""
     try:
         data = devtools_service.get_devtools_job(
             str(job_id),
@@ -958,6 +1019,7 @@ def get_devtools_job(req, job_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def create_trace_session(req, plugin_id):
+    """为指定插件创建 Trace 采集会话。"""
     try:
         payload = req.validated_data
         data = devtools_service.create_trace_session(
@@ -984,6 +1046,7 @@ def create_trace_session(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def close_trace_session(req, plugin_id, session_id):
+    """关闭指定插件的 Trace 采集会话。"""
     try:
         data = devtools_service.close_trace_session(plugin_id, get_user_id_from_request(req), str(session_id))
         trace_id = data["trace_session"]["session_id"]
@@ -998,6 +1061,7 @@ def close_trace_session(req, plugin_id, session_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_trace_events(req, plugin_id):
+    """查询指定插件的 Trace 事件列表及会话信息。"""
     try:
         params = RequestLoadQuery(req)
         data = devtools_service.list_trace_events(
@@ -1023,6 +1087,7 @@ def get_trace_events(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_devtools_diagnostics(req, plugin_id):
+    """查询插件开发诊断信息。"""
     try:
         data = devtools_service.plugin_diagnostics(plugin_id)
         _audit_devtools(req, "查看插件开发诊断", plugin_id)
@@ -1036,6 +1101,7 @@ def get_devtools_diagnostics(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_devtools_model_rows(req, plugin_id, model_name):
+    """分页查询插件模型的数据行。"""
     try:
         params = req.validated_data
         data = devtools_service.list_model_rows(
@@ -1062,6 +1128,7 @@ def get_devtools_model_rows(req, plugin_id, model_name):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_devtools_audit(req, plugin_id):
+    """分页查询插件的审计记录。"""
     try:
         params = RequestLoadQuery(req)
         data = devtools_service.list_audit_records(
@@ -1085,6 +1152,7 @@ def get_devtools_audit(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def probe_plugin_hook(req, plugin_id):
+    """探测插件 Hook 的执行结果，写入型探测需要显式确认。"""
     try:
         payload = req.validated_data
         if payload.get("confirm"):
@@ -1113,6 +1181,7 @@ def probe_plugin_hook(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def probe_node_action(req, plugin_id):
+    """探测插件节点 Action 的执行结果，写入型探测需要显式确认。"""
     try:
         payload = req.validated_data
         if payload.get("confirm"):
@@ -1141,6 +1210,7 @@ def probe_node_action(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def probe_plugin_api(req, plugin_id, *, route_dispatcher=None):
+    """探测插件 API 路由，写方法必须显式确认并具备插件管理权限。"""
     try:
         payload = req.validated_data
         method = str(payload.get("method") or "GET").upper()
@@ -1178,6 +1248,7 @@ def probe_plugin_api(req, plugin_id, *, route_dispatcher=None):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def probe_plugin_stream(req, plugin_id):
+    """探测插件实时流的当前订阅状态。"""
     try:
         payload = req.validated_data
         data = devtools_service.stream_probe(plugin_id, stream_id=payload.get("stream_id") or "")
@@ -1197,6 +1268,7 @@ def probe_plugin_stream(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def probe_plugin_storage(req, plugin_id):
+    """探测插件对象存储的对象概况。"""
     try:
         payload = req.validated_data
         data = devtools_service.storage_probe(plugin_id, prefix=payload.get("prefix") or "")
@@ -1215,6 +1287,7 @@ def probe_plugin_storage(req, plugin_id):
 
 
 def get_user_preferences(req, plugin_id):
+    """读取当前用户在指定插件下的偏好设置。"""
     try:
         params = RequestLoadQuery(req)
         data = {
@@ -1242,6 +1315,7 @@ def get_user_preferences(req, plugin_id):
 
 
 def put_user_preferences(req, plugin_id):
+    """写入当前用户在指定插件下的偏好设置。"""
     try:
         payload = req.validated_data
         data = devtools_service.upsert_user_preferences(
@@ -1268,6 +1342,7 @@ def put_user_preferences(req, plugin_id):
 
 
 def delete_user_preferences(req, plugin_id):
+    """删除当前用户在指定插件下的偏好设置。"""
     try:
         payload = req.validated_data
         data = devtools_service.delete_user_preferences(
@@ -1293,6 +1368,7 @@ def delete_user_preferences(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def get_plugin_source_map(req, plugin_id):
+    """查询插件 Source Map 索引。"""
     try:
         data = devtools_service.source_map_index(plugin_id)
         _audit_devtools(req, "查看插件 Source Map 索引", plugin_id)
@@ -1306,6 +1382,7 @@ def get_plugin_source_map(req, plugin_id):
 
 @api_permission([PERM_DEVELOP_PLUGINS, PERM_MANAGE_PLUGINS])
 def symbolicate_plugin_stacktrace(req, plugin_id):
+    """用 Source Map 反解插件堆栈。"""
     try:
         data = devtools_service.symbolicate_stacktrace(plugin_id, req.validated_data)
         _audit_devtools(req, "反解插件堆栈", plugin_id, f"trace_id={data.get('trace_id', '')}")
@@ -1322,6 +1399,7 @@ def symbolicate_plugin_stacktrace(req, plugin_id):
         return _devtools_error_response(exc, http_status=400)
 @api_permission(PERM_MANAGE_PLUGINS)
 def enable_plugin(req, plugin_id):
+    """启用指定插件，支持沙箱禁用确认、依赖联动启用与异步执行。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -1337,11 +1415,13 @@ def enable_plugin(req, plugin_id):
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def enable_result(req, plugin_id, task_id):
+    """查询插件启用异步任务的执行结果。"""
     from src.apps.plugin.services.enable_tasks import result
     return result(get_user_id_from_request(req), plugin_id, task_id)
 
 
 def _enable(user_id, plugin_id, confirm_sandbox, enable_dependencies):
+    """执行插件启用流程，并把各类确认与依赖异常映射为对应响应。"""
     try:
         plugin_manager.enable_plugin(
             plugin_id,
@@ -1373,6 +1453,7 @@ def _enable(user_id, plugin_id, confirm_sandbox, enable_dependencies):
         return api_fail(message=i18n_text(MSG_PLUGIN_ENABLE_FAILED, fallback=f"启用失败: {str(e)}", detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def disable_plugin(req, plugin_id):
+    """禁用指定插件并记录审计。"""
     try:
         plugin_manager.disable_plugin(plugin_id)
         user_id = get_user_id_from_request(req)
@@ -1385,6 +1466,7 @@ def disable_plugin(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_DISABLE_FAILED, fallback=f"禁用失败: {str(e)}", detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def reload_plugin(req, plugin_id):
+    """重新加载指定插件，支持沙箱禁用确认。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -1416,6 +1498,7 @@ def reload_plugin(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_RELOAD_FAILED, fallback=f"重载失败: {str(e)}", detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def unload_plugin(req, plugin_id):
+    """卸载指定插件的运行时并记录审计。"""
     try:
         plugin_manager.unload_plugin(plugin_id)
         user_id = get_user_id_from_request(req)
@@ -1426,6 +1509,7 @@ def unload_plugin(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_UNLOAD_FAILED, fallback=f"卸载失败: {str(e)}", detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def install_plugin(req):
+    """从源码目录安装插件，处理沙箱确认、权限审批与协议确认。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -1468,6 +1552,7 @@ def install_plugin(req):
     }, message=i18n_text(MSG_PLUGIN_INSTALLED, fallback="插件安装成功"))
 @api_permission(PERM_MANAGE_PLUGINS)
 def upload_plugin(req):
+    """上传插件安装包并安装，处理沙箱确认与各类前置校验。"""
     try:
         uploaded_file = req.FILES.get('file')
         if not uploaded_file:
@@ -1682,6 +1767,7 @@ def get_git_task(req, task_id):
     }, message=i18n_text(message_key, fallback="插件操作成功"))
 @api_permission(PERM_MANAGE_PLUGINS)
 def delete_plugin(req, plugin_id):
+    """删除指定插件，要求显式确认并支持清理范围选项。"""
     try:
         data = req.validated_data
     except Exception:
@@ -1722,6 +1808,7 @@ def delete_plugin(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_DELETE_FAILED, fallback=f"删除失败: {str(e)}", detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_uninstall_progress(req, plugin_id):
+    """查询插件删除任务的执行进度。"""
     progress = plugin_manager.get_uninstall_progress(plugin_id)
     if not progress:
         return api_fail(message=i18n_text(MSG_PLUGIN_UNINSTALL_TASK_NOT_FOUND, fallback="未找到删除任务"))
@@ -1767,18 +1854,21 @@ def purge_plugin_data(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_PURGE_FAILED, fallback=f"清除失败: {str(e)}", detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_purge_progress(req, plugin_id):
+    """查询插件数据清理任务的执行进度。"""
     progress = plugin_manager.get_purge_progress(plugin_id)
     if not progress:
         return api_fail(message=i18n_text(MSG_PLUGIN_PURGE_TASK_NOT_FOUND, fallback="未找到数据清理任务"))
     return api_success(data=progress)
 @api_permission([PERM_MANAGE_PLUGINS, PERM_DEVELOP_PLUGINS])
 def get_available_events(req):
+    """返回事件总线注册的全部插件事件。"""
     event_bus = plugin_manager.event_bus
     events = event_bus.get_all_events()
     return api_success(data=events)
 
 
 def _login_method_items(result):
+    """从 Hook 返回值中提取登录方式条目列表。"""
     if isinstance(result, dict):
         if result.get('status') in (0, -1):
             return []
@@ -1791,6 +1881,7 @@ def _login_method_items(result):
 
 
 def _normalize_login_method(plugin_id: str, method: dict, index: int):
+    """归一化单个登录方式条目，非法或缺少必要字段时返回 None。"""
     if not isinstance(method, dict):
         return None
 
@@ -1833,6 +1924,7 @@ def _normalize_login_method(plugin_id: str, method: dict, index: int):
 
 
 def get_login_methods(req):
+    """聚合各插件提供的登录方式，按排序输出并单独标记不可用项。"""
     locale = get_request_locale(req)
     payload = {
         'locale': locale,
@@ -1869,6 +1961,7 @@ def get_login_methods(req):
 
 
 def get_frontend_components(req):
+    """按位置或菜单返回插件前端组件，并过滤无权限项。"""
     placement = str(req.GET.get('placement') or '').strip()
     if placement in ('app_bar', 'global', 'audit_tab', 'page', 'widget', 'dashboard', 'tab', 'menu_item', 'config'):
         components = plugin_manager.registry.get_frontend_components_by_type(placement)
@@ -1882,6 +1975,7 @@ def get_frontend_components(req):
         visible.append(component)
     return api_success(data=visible)
 def get_config_entries(req):
+    """返回启用插件的配置入口，并过滤无权限项。"""
     entries = []
     for entry in plugin_manager.registry.get_config_entries_for_enabled_plugins():
         denied = _require_user_permission(req, entry.get('required_permission') or PERM_CHANGE_SETTINGS)
@@ -1890,6 +1984,7 @@ def get_config_entries(req):
         entries.append(entry)
     return api_success(data=entries)
 def get_plugin_frontend(req, plugin_id):
+    """返回指定插件注册的全部前端组件。"""
     if not _plugin_is_enabled(plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"))
     info = plugin_manager.get_plugin_info(plugin_id)
@@ -1908,14 +2003,17 @@ def get_plugin_frontend(req, plugin_id):
 
 
 def get_dashboard_modules(req):
+    """返回当前用户可用的仪表盘模块与布局。"""
     return api_success(data=_dashboard_payload(req))
 
 
 def get_dashboard_layout(req):
+    """返回当前用户的仪表盘布局。"""
     return api_success(data=_dashboard_payload(req))
 
 
 def save_dashboard_layout(req):
+    """保存当前用户的仪表盘布局，校验模块合法性后落库。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -1966,6 +2064,7 @@ def save_dashboard_layout(req):
     _save_dashboard_layout(req, saved)
     return api_success(data=_dashboard_payload(req))
 def _plugin_settings_payload(plugin_id: str):
+    """组装插件配置接口的返回数据，敏感字段递归掩码。"""
     from src.apps.plugin.core.definitions import (
         get_plugin_settings_schema,
         get_plugin_settings_values,
@@ -1981,6 +2080,7 @@ def _plugin_settings_payload(plugin_id: str):
         'values': mask_sensitive_fields_recursive(raw_values),
     }
 def get_plugin_config(req, plugin_id):
+    """查询指定插件的配置与 schema，敏感字段掩码后返回。"""
     if not _plugin_is_enabled(plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"), http_status=404)
     entry = plugin_manager.registry.get_config_entry(plugin_id)
@@ -1995,6 +2095,7 @@ def get_plugin_config(req, plugin_id):
     payload['has_custom_page'] = bool(entry)
     return api_success(data=payload)
 def update_plugin_config(req, plugin_id):
+    """更新指定插件的配置，校验 schema 并记录审计与变更事件。"""
     if not _plugin_is_enabled(plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_UNAVAILABLE, fallback="插件不可用"), http_status=404)
     entry = plugin_manager.registry.get_config_entry(plugin_id)
@@ -2040,6 +2141,7 @@ def update_plugin_config(req, plugin_id):
     payload['changed'] = changed
     return api_success(data=payload)
 def get_plugin_static(req, plugin_id, file_path):
+    """提供插件前端静态资源文件，支持 ETag 协商缓存与匿名下载票据。"""
     import os
     from django.http import FileResponse, HttpResponseNotFound
     from src.util.ticketUtils import consume_download_ticket
@@ -2094,10 +2196,12 @@ def get_plugin_static(req, plugin_id, file_path):
         raise
 @api_permission([PERM_MANAGE_PLUGINS, PERM_DEVELOP_PLUGINS])
 def get_permissions_info(req):
+    """返回插件权限项定义列表。"""
     from src.apps.plugin.permissions import PLUGIN_PERMISSIONS
     return api_success(data=PLUGIN_PERMISSIONS)
 @api_permission(PERM_MANAGE_PLUGINS)
 def install_package(req, plugin_id):
+    """为指定插件安装依赖包。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -2118,6 +2222,7 @@ def install_package(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PERMISSION_DENIED, fallback=str(e), detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def uninstall_package(req, plugin_id):
+    """卸载指定插件的依赖包。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -2136,6 +2241,7 @@ def uninstall_package(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PERMISSION_DENIED, fallback=str(e), detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def list_packages(req, plugin_id):
+    """列出指定插件已安装的依赖包。"""
     try:
         packages = plugin_manager.list_packages(plugin_id)
         return api_success(data=packages)
@@ -2143,6 +2249,7 @@ def list_packages(req, plugin_id):
         return api_fail(message=i18n_text(MSG_PLUGIN_OPERATION_FAILED, fallback=str(e), detail=str(e)))
 @api_permission(PERM_MANAGE_PLUGINS)
 def accept_agreements(req, plugin_id):
+    """确认并记录用户对指定插件协议的同意。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -2161,6 +2268,7 @@ def accept_agreements(req, plugin_id):
 
 @api_permission(PERM_MANAGE_PLUGINS)
 def get_permission_risks(req):
+    """返回插件权限的风险分级与告警信息。"""
     from src.apps.plugin.permissions import PERMISSION_RISKS
     risk_info = {}
     for risk_level, perms in PERMISSION_RISKS.items():
@@ -2171,6 +2279,7 @@ def get_permission_risks(req):
     return api_success(data=risk_info)
 @api_permission(PERM_MANAGE_PLUGINS)
 def approve_permissions(req, plugin_id):
+    """审批指定插件的权限集合，校验清单声明与必要权限后落库。"""
     try:
         req_json = req.validated_data
     except Exception:
@@ -2243,6 +2352,7 @@ def approve_permissions(req, plugin_id):
         message=i18n_text(MSG_PLUGIN_PERMISSIONS_SAVED, fallback="权限已审批"),
     )
 def plugin_node_usage(req, plugin_id):
+    """代理插件查询节点实时用量。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_VIEW_ALL_NODE)
     if error:
         return error
@@ -2257,6 +2367,7 @@ def plugin_node_usage(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_node_events(req, plugin_id):
+    """代理插件分页查询节点事件。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_VIEW_ALL_NODE)
     if error:
         return error
@@ -2274,6 +2385,7 @@ def plugin_node_events(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_create_node_event(req, plugin_id):
+    """代理插件在指定节点上创建事件。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE)
     if error:
         return error
@@ -2298,6 +2410,7 @@ def plugin_create_node_event(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_node_alarm(req, plugin_id):
+    """代理插件查询节点告警设置。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_VIEW_ALL_NODE)
     if error:
         return error
@@ -2312,6 +2425,7 @@ def plugin_node_alarm(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_set_node_alarm(req, plugin_id):
+    """代理插件更新节点告警设置。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE)
     if error:
         return error
@@ -2330,6 +2444,7 @@ def plugin_set_node_alarm(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_node_performance(req, plugin_id):
+    """代理插件查询节点性能历史数据。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_VIEW_ALL_NODE)
     if error:
         return error
@@ -2348,6 +2463,7 @@ def plugin_node_performance(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_node_processes(req, plugin_id):
+    """代理插件查询节点进程列表。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_VIEW_ALL_NODE)
     if error:
         return error
@@ -2362,6 +2478,7 @@ def plugin_node_processes(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_kill_process(req, plugin_id):
+    """代理插件终止节点上的指定进程。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, 'node.process.kill')
     if error:
         return error
@@ -2381,6 +2498,7 @@ def plugin_kill_process(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_groups(req, plugin_id):
+    """代理插件分页查询节点组。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE_GROUP)
     if error:
         return error
@@ -2396,6 +2514,7 @@ def plugin_groups(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_group_detail(req, plugin_id):
+    """代理插件查询节点组详情。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE_GROUP)
     if error:
         return error
@@ -2418,6 +2537,7 @@ def plugin_group_detail(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_group_nodes(req, plugin_id):
+    """代理插件查询节点组内的节点。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE_GROUP)
     if error:
         return error
@@ -2433,6 +2553,7 @@ def plugin_group_nodes(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_create_group(req, plugin_id):
+    """代理插件创建节点组。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE_GROUP)
     if error:
         return error
@@ -2454,6 +2575,7 @@ def plugin_create_group(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_update_group(req, plugin_id):
+    """代理插件更新节点组。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE_GROUP)
     if error:
         return error
@@ -2479,6 +2601,7 @@ def plugin_update_group(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_delete_group(req, plugin_id):
+    """代理插件删除节点组。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_EDIT_NODE_GROUP)
     if error:
         return error
@@ -2497,6 +2620,7 @@ def plugin_delete_group(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_execute_command(req, plugin_id):
+    """代理插件向节点组下发命令执行任务。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_COMMAND_EXECUTE)
     if error:
         return error
@@ -2521,6 +2645,7 @@ def plugin_execute_command(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_command_info(req, plugin_id):
+    """代理插件查询命令任务信息。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_COMMAND_READ)
     if error:
         return error
@@ -2536,6 +2661,7 @@ def plugin_command_info(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_command_results(req, plugin_id):
+    """代理插件查询命令任务的节点执行结果。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_COMMAND_READ)
     if error:
         return error
@@ -2551,6 +2677,7 @@ def plugin_command_results(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_command_output(req, plugin_id):
+    """代理插件查询命令任务的输出内容。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_COMMAND_READ)
     if error:
         return error
@@ -2567,6 +2694,7 @@ def plugin_command_output(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_create_distribution_task(req, plugin_id):
+    """代理插件创建集群文件分发任务。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_CLUSTER_FILE_SEND)
     if error:
         return error
@@ -2592,6 +2720,7 @@ def plugin_create_distribution_task(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_distribution_tasks(req, plugin_id):
+    """代理插件分页查询文件分发任务。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_CLUSTER_FILE_SEND)
     if error:
         return error
@@ -2606,6 +2735,7 @@ def plugin_distribution_tasks(req, plugin_id):
     except Exception as e:
         return _plugin_runtime_error(e)
 def plugin_distribution_task_detail(req, plugin_id):
+    """代理插件查询文件分发任务详情。"""
     plugin, error = _get_authorized_plugin(req, plugin_id, PERM_CLUSTER_FILE_SEND)
     if error:
         return error
@@ -2623,6 +2753,7 @@ def plugin_distribution_task_detail(req, plugin_id):
 
 
 def _ensure_plugin_api_routes_registered(plugin_id: str, route_path: str = ""):
+    """确保指定插件的 API 路由已注册，必要时从清单懒恢复。"""
     from src.apps.plugin.core.manager import plugin_manager
 
     routes = plugin_manager.registry.get_all_api_routes().get(plugin_id, [])
@@ -2709,6 +2840,7 @@ def _mask_route_response(response):
 
 
 def plugin_route_handler(req, plugin_id, route_path):
+    """分发插件 API 路由请求，执行签名校验、权限校验与响应脱敏。"""
     from src.apps.plugin.core.manager import plugin_manager
     plugin, error = _get_enabled_plugin(plugin_id)
     if error:

@@ -1,8 +1,7 @@
-"""Host-neutral, read-only S3 inventory Port.
+"""宿主中立的 S3 清单只读 Port 适配层。
 
-This module owns credential resolution, SigV4 signing, bounded XML pagination,
-and aggregate accounting. It deliberately never returns object keys, upload
-identifiers, endpoint URLs, or credential material to plugin code.
+负责凭据解析、SigV4 签名、有界 XML 分页与聚合统计；
+刻意不向插件代码返回对象 Key、上传标识、端点 URL 或任何凭据材料。
 """
 from __future__ import annotations
 
@@ -33,27 +32,33 @@ _MAX_PAGE_SIZE = 1000
 
 
 class S3InventoryError(RuntimeError):
-    """Base error with a value-free, log-safe message."""
+    """读取 S3 清单的基础异常，消息不含敏感值、可安全写入日志。"""
 
 
 class S3InventoryProtocolError(S3InventoryError):
+    """当 S3 响应违反清单读取协议约束时抛出。"""
     pass
 
 
 class S3InventoryLimitError(S3InventoryError):
+    """超出请求预算或条目上限时抛出。"""
     pass
 
 
 class S3InventoryUnavailable(S3InventoryError):
+    """当 S3 端点不可用或请求失败时抛出。"""
     pass
 
 
 class _NoSuchUpload(S3InventoryUnavailable):
+    """分片上传在清单过程中消失时抛出，用于触发重试。"""
     pass
 
 
 @dataclass(frozen=True, slots=True)
 class _S3Credentials:
+    """用于 S3 清单读取的凭据三元组（access key、secret key、会话令牌）。"""
+
     access_key: str = field(repr=False)
     secret_key: str = field(repr=False)
     session_token: str = field(default="", repr=False)
@@ -61,17 +66,26 @@ class _S3Credentials:
 
 @dataclass(frozen=True, slots=True)
 class _HttpResponse:
+    """传输层返回的 HTTP 响应快照。"""
+
     status_code: int
     headers: Mapping[str, str]
     content: bytes = field(repr=False)
 
 
 class _S3Transport(Protocol):
+    """用于 S3 只读传输层的最小协议接口。"""
+
     def request(self, method: str, url: str, *, headers: Mapping[str, str]) -> _HttpResponse:
         ...
 
 
 def _parse_secret_ref(secret_ref: str) -> tuple[str, str, str]:
+    """解析 plugin-secret 形式的 Secret 引用，返回 (owner, namespace, key)。
+
+    Raises:
+        ValueError: 引用格式不合法时抛出。
+    """
     parsed = urlsplit(str(secret_ref or ""))
     parts = tuple(unquote(part) for part in parsed.path.split("/") if part)
     if (
@@ -86,6 +100,11 @@ def _parse_secret_ref(secret_ref: str) -> tuple[str, str, str]:
 
 
 def _credential_component(value: object, field_name: str, *, access_key: bool = False) -> str:
+    """校验并返回单个凭据组件的合法文本。
+
+    Raises:
+        ValueError: 组件为空、含控制字符、超长或 access key 格式非法时抛出。
+    """
     if type(value) is not str or not value or value != value.strip():
         raise ValueError(f"s3_{field_name}_invalid")
     try:
@@ -102,6 +121,11 @@ def _credential_component(value: object, field_name: str, *, access_key: bool = 
 
 
 def _parse_credentials(raw_value: object) -> _S3Credentials:
+    """把 Secret 值解析为凭据对象，字段缺失或多余时拒绝。
+
+    Raises:
+        ValueError: JSON 非法、字段集合不符或组件校验失败时抛出。
+    """
     if type(raw_value) is not str:
         raise ValueError("s3_credentials_invalid")
     try:
@@ -124,6 +148,11 @@ def _parse_credentials(raw_value: object) -> _S3Credentials:
 
 
 def _endpoint_url(value: object) -> str:
+    """校验并归一化 S3 端点 URL。
+
+    Raises:
+        ValueError: scheme、主机、内嵌凭据或路径不合法时抛出。
+    """
     normalized = str(value or "").strip().rstrip("/")
     parsed = urlsplit(normalized)
     if (
@@ -140,19 +169,23 @@ def _endpoint_url(value: object) -> str:
 
 
 def _aws_quote(value: object) -> str:
+    """按 AWS SigV4 规则对 URL 组件做百分号编码。"""
     return quote(str(value), safe="-_.~", encoding="utf-8", errors="strict")
 
 
 def _canonical_query(params: tuple[tuple[str, str], ...]) -> str:
+    """把查询参数编码为 SigV4 规范查询串（按键值编码后排序）。"""
     encoded = sorted((_aws_quote(name), _aws_quote(value)) for name, value in params)
     return "&".join(f"{name}={value}" for name, value in encoded)
 
 
 def _sign(key: bytes, value: str) -> bytes:
+    """用指定密钥对字符串做 HMAC-SHA256 签名。"""
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).digest()
 
 
 def _signing_key(secret_key: str, date_stamp: str, region: str) -> bytes:
+    """派生 SigV4 签名密钥（日期、区域、服务逐级派生）。"""
     date_key = _sign(("AWS4" + secret_key).encode("utf-8"), date_stamp)
     region_key = _sign(date_key, region)
     service_key = _sign(region_key, "s3")
@@ -160,10 +193,16 @@ def _signing_key(secret_key: str, date_stamp: str, region: str) -> bytes:
 
 
 def _local_name(tag: str) -> str:
+    """去掉 XML 标签的命名空间前缀，返回本地名。"""
     return str(tag).rsplit("}", 1)[-1]
 
 
 def _parse_xml(content: bytes, expected_root: str) -> ElementTree.Element:
+    """解析并校验清单 XML 响应的体积、声明、根节点与节点数上限。
+
+    Raises:
+        S3InventoryProtocolError: XML 非法、含 DOCTYPE/ENTITY 声明或超出上限时抛出。
+    """
     if type(content) is not bytes or len(content) > _MAX_XML_BYTES:
         raise S3InventoryProtocolError("s3_xml_size_invalid")
     lowered = content.lower()
@@ -181,6 +220,7 @@ def _parse_xml(content: bytes, expected_root: str) -> ElementTree.Element:
 
 
 def _children(root: ElementTree.Element, name: str) -> tuple[ElementTree.Element, ...]:
+    """返回根节点下指定本地名的全部直接子元素。"""
     return tuple(child for child in root if _local_name(child.tag) == name)
 
 
@@ -191,6 +231,11 @@ def _child_text(
     required: bool = False,
     strip: bool = False,
 ) -> str:
+    """读取唯一子元素的文本内容，可要求字段存在且非空。
+
+    Raises:
+        S3InventoryProtocolError: 字段重复、缺失或必填字段为空时抛出。
+    """
     matches = _children(root, name)
     if len(matches) > 1:
         raise S3InventoryProtocolError("s3_xml_duplicate_field")
@@ -206,6 +251,11 @@ def _child_text(
 
 
 def _xml_boolean(root: ElementTree.Element, name: str) -> bool:
+    """读取布尔型子元素，仅接受 true/false。
+
+    Raises:
+        S3InventoryProtocolError: 字段缺失或取值非法时抛出。
+    """
     value = _child_text(root, name, required=True, strip=True).lower()
     if value == "true":
         return True
@@ -215,6 +265,11 @@ def _xml_boolean(root: ElementTree.Element, name: str) -> bool:
 
 
 def _xml_integer(root: ElementTree.Element, name: str) -> int:
+    """读取非负整型子元素并限制在 64 位有符号整数范围内。
+
+    Raises:
+        S3InventoryProtocolError: 字段缺失、非数字或超出范围时抛出。
+    """
     value = _child_text(root, name, required=True, strip=True)
     if not value.isascii() or not value.isdigit():
         raise S3InventoryProtocolError("s3_xml_integer_invalid")
@@ -225,11 +280,21 @@ def _xml_integer(root: ElementTree.Element, name: str) -> int:
 
 
 def _assert_key_in_prefix(key: str, prefix: str) -> None:
+    """校验对象 Key 非空、不超长且位于指定前缀内。
+
+    Raises:
+        S3InventoryProtocolError: Key 越界或超长时抛出。
+    """
     if not key or len(key.encode("utf-8")) > 1024 or not key.startswith(prefix):
         raise S3InventoryProtocolError("s3_key_scope_invalid")
 
 
 def _bounded_identifier(value: str, *, maximum_bytes: int, error: str) -> str:
+    """校验标识符非空、不超长且不含控制字符。
+
+    Raises:
+        S3InventoryProtocolError: 校验失败时抛出，错误码由 error 指定。
+    """
     try:
         encoded = value.encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -244,6 +309,7 @@ def _bounded_identifier(value: str, *, maximum_bytes: int, error: str) -> str:
 
 
 def _header_value(headers: Mapping[str, str], name: str) -> str:
+    """在响应头中按大小写不敏感方式读取指定头的值，缺失时返回空串。"""
     expected = name.casefold()
     for raw_name, raw_value in headers.items():
         if str(raw_name).casefold() == expected:
@@ -253,28 +319,35 @@ def _header_value(headers: Mapping[str, str], name: str) -> str:
 
 @dataclass(slots=True)
 class _RequestBudget:
+    """单次清单读取的请求数与条目数预算。"""
+
     max_requests: int
     max_items: int
     request_count: int = 0
     item_count: int = 0
 
     def consume_request(self) -> None:
+        """消耗一次请求配额，超限时抛出上限异常。"""
         if self.request_count >= self.max_requests:
             raise S3InventoryLimitError("s3_request_limit_exceeded")
         self.request_count += 1
 
     def consume_items(self, count: int) -> None:
+        """消耗条目配额，数量非法或超限时抛出上限异常。"""
         if type(count) is not int or count < 0 or self.item_count + count > self.max_items:
             raise S3InventoryLimitError("s3_item_limit_exceeded")
         self.item_count += count
 
     def page_size(self) -> int:
+        """计算当前剩余预算下允许的分页大小。"""
         remaining = self.max_items - self.item_count
         return max(1, min(_MAX_PAGE_SIZE, remaining))
 
 
 @dataclass(slots=True)
 class _InventoryTotals:
+    """清单读取过程中的聚合统计计数器与去重集合。"""
+
     object_count: int = 0
     current_object_bytes: int = 0
     version_count: int = 0
@@ -289,9 +362,14 @@ class _InventoryTotals:
 
 
 class NoRedirectS3Transport:
-    """Network-policy-bound transport that rejects every redirect."""
+    """绑定网络出口策略、拒绝一切重定向的只读传输层。"""
 
     def __init__(self, *, egress_definition, setting_reader=None, session=None):
+        """根据出口策略解析端点并构建只读会话。
+
+        Raises:
+            PermissionError: 出口策略未允许 GET 方法时抛出。
+        """
         from src.apps.plugin.core.network_policy import (
             policy_from_egress,
             url_from_egress,
@@ -311,6 +389,13 @@ class NoRedirectS3Transport:
         self._session = session
 
     def request(self, method: str, url: str, *, headers: Mapping[str, str]) -> _HttpResponse:
+        """执行只读 GET 请求，拒绝重定向、压缩编码与超限响应。
+
+        Raises:
+            PermissionError: 方法非 GET 或 URL 违反出口策略时抛出。
+            S3InventoryUnavailable: 网络失败或收到重定向时抛出。
+            S3InventoryProtocolError: 响应编码、长度或体积非法时抛出。
+        """
         import requests
 
         from src.apps.plugin.core.network_policy import validate_url
@@ -369,7 +454,7 @@ class NoRedirectS3Transport:
 
 
 class S3SigV4Client:
-    """Minimal path-style S3 read client for the four inventory APIs."""
+    """面向四个清单只读 API 的最小 path-style S3 客户端。"""
 
     def __init__(
         self,
@@ -380,6 +465,7 @@ class S3SigV4Client:
         transport: _S3Transport,
         now: Callable[[], datetime] | None = None,
     ):
+        """构建 SigV4 客户端并校验端点配置。"""
         self._endpoint_url = _endpoint_url(endpoint_url)
         self._region = str(region)
         self._credentials = credentials
@@ -392,6 +478,13 @@ class S3SigV4Client:
         params: tuple[tuple[str, str], ...],
         budget: _RequestBudget,
     ) -> bytes:
+        """构造并发送一次带 SigV4 签名的 GET 请求，返回响应体。
+
+        Raises:
+            S3InventoryLimitError: 请求预算耗尽时抛出。
+            S3InventoryUnavailable: 收到重定向或非 200 响应时抛出。
+            S3InventoryProtocolError: 时钟或响应游标非法时抛出。
+        """
         budget.consume_request()
         parsed_endpoint = urlsplit(self._endpoint_url)
         canonical_uri = "/" + _aws_quote(bucket)
@@ -472,6 +565,7 @@ class S3SigV4Client:
         return response.content
 
     def get_bucket_versioning(self, bucket: str, budget: _RequestBudget) -> str:
+        """读取桶的版本控制状态并归一化为 enabled/suspended/disabled。"""
         content = self._request(bucket, (("versioning", ""),), budget)
         root = _parse_xml(content, "VersioningConfiguration")
         status = _child_text(root, "Status", strip=True)
@@ -489,6 +583,7 @@ class S3SigV4Client:
         budget: _RequestBudget,
         totals: _InventoryTotals,
     ) -> None:
+        """分页拉取对象版本清单并累计聚合统计，校验游标推进与版本去重。"""
         marker = ("", "")
         seen_markers: set[tuple[str, str]] = set()
         while True:
@@ -585,6 +680,7 @@ class S3SigV4Client:
         budget: _RequestBudget,
         totals: _InventoryTotals,
     ) -> None:
+        """分页拉取未完成的分片上传清单并累计聚合统计。"""
         marker = ("", "")
         seen_markers: set[tuple[str, str]] = set()
         while True:
@@ -658,6 +754,7 @@ class S3SigV4Client:
         budget: _RequestBudget,
         totals: _InventoryTotals,
     ) -> None:
+        """分页拉取指定分片上传的分片清单，校验分片序号严格递增并累计统计。"""
         marker = 0
         seen_markers: set[int] = set()
         while True:
@@ -713,6 +810,7 @@ class S3SigV4Client:
 
 
 def _safe_s3_error_code(content: bytes) -> str:
+    """从错误响应体中尽力提取合法的服务端错误码，失败时返回空串。"""
     try:
         root = _parse_xml(content, "Error")
         code = _child_text(root, "Code", strip=True)
@@ -722,7 +820,7 @@ def _safe_s3_error_code(content: bytes) -> str:
 
 
 class S3InventoryPortAdapter:
-    """Resolve an owned Secret and return one complete aggregate snapshot."""
+    """解析宿主持有的 Secret 凭据并返回一份完整的聚合快照。"""
 
     def __init__(
         self,
@@ -734,6 +832,11 @@ class S3InventoryPortAdapter:
         transport: _S3Transport | None = None,
         now: Callable[[], datetime] | None = None,
     ):
+        """组装 Secret Port、出口策略与传输层，并校验端点来源。
+
+        Raises:
+            ValueError: 缺少出口定义或自定义传输层缺少端点时抛出。
+        """
         if secret_port is None:
             from src.apps.plugin.core.port_adapters import SecretPortAdapter
 
@@ -763,6 +866,14 @@ class S3InventoryPortAdapter:
         self._transport = transport
 
     def read(self, request: S3InventoryReadRequest) -> S3InventorySnapshot:
+        """校验请求归属后解析凭据，执行清单 API 并返回聚合快照。
+
+        分片上传中途消失时自动重试一轮，仍失败则判定清单不稳定。
+
+        Raises:
+            PermissionError: 出口不匹配或 Secret 归属不符时抛出。
+            S3InventoryUnavailable: 清单读取不稳定或请求失败时抛出。
+        """
         if not isinstance(request, S3InventoryReadRequest):
             request = S3InventoryReadRequest(**dict(request or {}))
         if self._egress_name and request.egress != self._egress_name:

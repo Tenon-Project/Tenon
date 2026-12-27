@@ -1,4 +1,4 @@
-"""WebhookPort — reusable outbound webhook delivery for plugins."""
+"""插件可复用的出站 Webhook 投递接口 WebhookPort。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -7,6 +7,8 @@ from typing import Mapping, Protocol
 
 @dataclass(frozen=True)
 class WebhookDeliveryRequest:
+    """一次 Webhook 投递请求（目标地址、载荷、请求头与超时）。"""
+
     plugin_id: str
     url: str
     payload: Mapping
@@ -14,6 +16,7 @@ class WebhookDeliveryRequest:
     timeout_seconds: float = 5.0
 
     def __post_init__(self):
+        """校验请求字段的类型与取值约束。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
             raise ValueError("plugin_id 不能为空")
         if not isinstance(self.url, str) or not self.url.strip():
@@ -32,6 +35,8 @@ class WebhookDeliveryRequest:
 
 @dataclass(frozen=True)
 class WebhookDeliveryResult:
+    """一次 Webhook 投递的结果（是否送达、状态码与错误信息）。"""
+
     delivered: bool
     status_code: int
     response_text: str = ""
@@ -39,6 +44,8 @@ class WebhookDeliveryResult:
 
 
 class WebhookPort(Protocol):
+    """插件出站 Webhook 投递协议（URL 校验与投递）。"""
+
     def validate_url(self, url: str) -> str:
         ...
 

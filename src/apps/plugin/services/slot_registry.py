@@ -1,4 +1,4 @@
-"""HostPageSlotPort — 主页面插槽贡献注册表。
+"""主页面插槽贡献注册表 HostPageSlotPort。
 
 固定保留 slot_id 列表（白名单）。插件只能向已定义的 slot 注入贡献。
 本模块只提供进程内的可冻结注册表与 DTO，不做权限检查、HTTP 处理或前端加载，
@@ -57,14 +57,17 @@ RESERVED_SLOTS: MappingProxyType = MappingProxyType({
 
 
 def is_reserved_slot_id(slot_id: str) -> bool:
+    """判断 slot_id 是否在保留白名单内。"""
     return slot_id in RESERVED_SLOTS
 
 
 def reserved_slot_ids() -> Tuple[str, ...]:
+    """返回全部保留 slot_id 的元组。"""
     return tuple(RESERVED_SLOTS.keys())
 
 
 def _unfreeze(value):
+    """递归解冻 MappingProxyType/dict/tuple，返回可变的普通容器。"""
     if isinstance(value, MappingProxyType):
         return {key: _unfreeze(item) for key, item in value.items()}
     if isinstance(value, dict):
@@ -78,6 +81,8 @@ def _unfreeze(value):
 
 @dataclass(frozen=True)
 class ContributionDTO:
+    """一条插槽贡献的规范化不可变 DTO。"""
+
     plugin_id: str
     slot_id: str
     component_path: str
@@ -86,6 +91,7 @@ class ContributionDTO:
     slot_priority: int
 
     def to_public_dict(self) -> Dict:
+        """转换为可公开返回的字典（props_schema 解冻为普通 dict）。"""
         return {
             "plugin_id": self.plugin_id,
             "slot_id": self.slot_id,
@@ -97,7 +103,7 @@ class ContributionDTO:
 
 
 class InvalidHostSlotContribution(ValueError):
-    """manifest 的 host_slots 条目非法。"""
+    """清单（manifest）的 host_slots 条目非法。"""
 
 
 def _freeze_props_schema(value) -> MappingProxyType:
@@ -215,6 +221,7 @@ class SlotRegistry:
     _instance_lock = RLock()
 
     def __new__(cls):
+        """双检锁单例构造，首次实例化时初始化各 slot 的空桶。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:

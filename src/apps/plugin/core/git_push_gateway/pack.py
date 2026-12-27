@@ -1,4 +1,4 @@
-"""Git PACK 流的轻量完整性校验（不解析对象内容）。"""
+"""对 Git PACK 流做轻量完整性校验（不解析对象内容）。"""
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +6,7 @@ import struct
 
 
 class PackError(ValueError):
-    """PACK 头或 trailer 非法。"""
+    """当 PACK 头或 trailer 非法时抛出。"""
 
 
 class PackVerifier:
@@ -20,6 +20,7 @@ class PackVerifier:
     """
 
     def __init__(self) -> None:
+        """初始化流式校验器状态（头部缓冲、尾部缓冲与摘要）。"""
         self._header = bytearray()
         self._tail = bytearray()
         # Git PACK v2 trailer 固定为 SHA-1，属 wire format，不用于安全签名。

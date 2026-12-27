@@ -1,4 +1,4 @@
-"""CommandPort — 集群命令执行接口。"""
+"""集群命令执行接口 CommandPort。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,11 +10,14 @@ ACTOR_REF_PLUGIN_PREFIX = "plugin:"
 
 @dataclass(frozen=True)
 class ActorContext:
+    """最终用户的命令执行身份（含超管标记与可访问节点集合）。"""
+
     user_id: int
     is_superuser: bool = False
     allowed_nodes: tuple[str, ...] = ()
 
     def __post_init__(self):
+        """校验用户身份字段的类型与取值约束。"""
         if isinstance(self.user_id, bool) or not isinstance(self.user_id, int) or self.user_id <= 0:
             raise ValueError("ActorContext.user_id 必须是正整数")
         if not isinstance(self.is_superuser, bool):
@@ -53,6 +56,7 @@ class SystemActorContext:
     reason: str = ""
 
     def __post_init__(self):
+        """校验插件标识与执行原因的取值约束。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
             raise ValueError("SystemActorContext.plugin_id 必填")
         if self.plugin_id != self.plugin_id.strip():
@@ -75,6 +79,8 @@ CommandActor = ActorContext | SystemActorContext
 
 @dataclass(frozen=True)
 class CommandHandle:
+    """单节点命令的执行句柄（命令尚在运行或刚下发时的轻量凭证）。"""
+
     handle_id: str
     node_uuid: str
     started_at: int
@@ -83,6 +89,7 @@ class CommandHandle:
     status: str = "running"
 
     def __post_init__(self):
+        """校验句柄字段的类型与取值约束。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("CommandHandle.handle_id 必填")
         if not isinstance(self.node_uuid, str) or not self.node_uuid.strip():
@@ -99,6 +106,8 @@ class CommandHandle:
 
 @dataclass(frozen=True)
 class CommandResult:
+    """单节点命令的最终执行结果（含退出码、输出与截断标记）。"""
+
     handle_id: str
     node_uuid: str
     started_at: int
@@ -111,6 +120,7 @@ class CommandResult:
     error: str = ""
 
     def __post_init__(self):
+        """校验结果字段的类型与取值约束。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("CommandResult.handle_id 必填")
         if not isinstance(self.node_uuid, str) or not self.node_uuid.strip():
@@ -135,12 +145,15 @@ class CommandResult:
 
 @dataclass(frozen=True)
 class CommandOutputChunk:
+    """命令输出的流式分片（stdout/stderr/_done 三种流）。"""
+
     handle_id: str
     stream: str
     seq: int
     bytes: bytes
 
     def __post_init__(self):
+        """校验分片字段的类型与取值约束。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("CommandOutputChunk.handle_id 必填")
         if not isinstance(self.stream, str) or not self.stream.strip():
@@ -154,6 +167,7 @@ class CommandOutputChunk:
 
     @property
     def text(self) -> str:
+        """按 UTF-8 解码分片内容，非法字节以替换符呈现。"""
         if self.stream == "_done":
             return ""
         return bytes(self.bytes).decode("utf-8", errors="replace")

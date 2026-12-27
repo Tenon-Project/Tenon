@@ -1,4 +1,4 @@
-"""ArtifactUploadPort — 节点→S3存储 流式 artifact 上传端口
+"""节点→S3存储 流式 artifact 上传端口 ArtifactUploadPort
 
 通用上传链路：
 1. 插件调用 ``request_upload``，传入节点 ``local_path`` 和插件命名空间 ``namespace_key``。
@@ -61,6 +61,7 @@ class ArtifactUploadRequest:
     expires_seconds: int = ARTIFACT_EXPIRES_SECONDS_HARD_CAP
 
     def __post_init__(self):
+        """校验上传请求各字段的类型与硬上限约束。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
             raise ValueError("plugin_id 不能为空")
         if not isinstance(self.node_uuid, str) or not self.node_uuid.strip():
@@ -97,7 +98,7 @@ class ArtifactUploadRequest:
 
 @dataclass(frozen=True)
 class ArtifactUploadHandle:
-    """``request_upload`` 返回的句柄；可作为后续 ``get_status`` 的查询键。"""
+    """由 ``request_upload`` 返回的句柄；可作为后续 ``get_status`` 的查询键。"""
 
     request_id: str
     plugin_id: str
@@ -106,6 +107,7 @@ class ArtifactUploadHandle:
     issued_at: int
 
     def __post_init__(self):
+        """校验句柄字段的类型与取值约束。"""
         if not isinstance(self.request_id, str) or not self.request_id.strip():
             raise ValueError("request_id 不能为空")
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
@@ -120,7 +122,7 @@ class ArtifactUploadHandle:
 
 @dataclass(frozen=True)
 class ArtifactUploadResult:
-    """``get_status`` 返回的最终态快照。
+    """由 ``get_status`` 返回的最终态快照。
 
     状态机：
     - ``pending`` — 已派发到节点，等待节点开始上传
@@ -141,6 +143,7 @@ class ArtifactUploadResult:
     _ALLOWED_STATUSES = ("pending", "uploading", "verifying", "completed", "failed")
 
     def __post_init__(self):
+        """校验结果快照的状态机取值与可选字段类型。"""
         if not isinstance(self.request_id, str) or not self.request_id.strip():
             raise ValueError("request_id 不能为空")
         if self.status not in self._ALLOWED_STATUSES:

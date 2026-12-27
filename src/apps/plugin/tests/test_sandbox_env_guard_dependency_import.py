@@ -26,13 +26,15 @@ def _plugin_module() -> types.ModuleType:
 
 
 class TestSandboxEnvGuardDependencyImport:
-    """env 守卫：放行授权依赖 import 期写入，拒绝插件自身代码写入。"""
+    """环境变量守卫：放行授权依赖 import 期写入，拒绝插件自身代码写入。"""
 
     def setup_method(self):
+        """安装守卫代理并清空本轮测试用环境变量。"""
         self._delegate = self._install_guard()
         self._delegate.pop(_ENV_KEY, None)
 
     def teardown_method(self):
+        """清理本轮测试用环境变量。"""
         self._delegate.pop(_ENV_KEY, None)
 
     def _install_guard(self) -> dict:
@@ -48,10 +50,12 @@ class TestSandboxEnvGuardDependencyImport:
         return os.environ._delegate
 
     def teardown(self):
+        """还原被替换的 ``os.environ``（若存在）。"""
         if getattr(self, '_restore_environ', None) is not None:
             os.environ = self._restore_environ
 
     def _plugin_context(self):
+        """进入带 package.import 权限的插件上下文并返回上下文令牌。"""
         return sbx.enter_plugin_context(
             _PLUGIN_ID,
             permissions=['package.import'],

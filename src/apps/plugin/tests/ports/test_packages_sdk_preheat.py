@@ -1,4 +1,4 @@
-"""T14 插件 SDK packages 扩展验收：预热/锁定与身份边界。
+"""插件 SDK packages 扩展验收（T14）：预热/锁定与身份边界。
 
 任务单要求：宿主从调用上下文推导权限，拒绝伪造身份；插件只见
 自己发起的任务；跨插件越权访问拒绝；训练离线链路 --no-index 安装
@@ -46,7 +46,7 @@ def _adapter(plugin_id: str = "demo-worker", *, permission_ok: bool = True) -> m
 
 
 class SdkPackagesContractTests(TestCase):
-    """SDK 契约：上下文推导身份与越权拒绝。"""
+    """插件 SDK 契约：上下文推导身份与越权拒绝。"""
 
     def _make_adapter(self, plugin_id: str) -> PluginCapabilityGateway:
         """构造真实网关形态（manifest 最小化；插件以 MagicMock 注入）。"""
@@ -164,6 +164,7 @@ class SdkPackagesContractTests(TestCase):
         self.assertFalse(foreign["found"])
 
     def test_status_and_cancel_bind_final_user(self):
+        """状态查询与取消均绑定最终用户与项目范围，身份或项目变化后不再可见/可取消。"""
         _group()
         adapter = self._make_adapter("owner-plugin")
         identity = mock.Mock(project_ids=("project",), final_user_id=11)

@@ -64,9 +64,12 @@ def _json_text(value: object, default: str) -> str:
 
 
 class Command(BaseCommand):
+    """把旧站点监控数据迁移到站点观测插件表的一次性管理命令。"""
+
     help = "把旧 web_monitor_site / web_monitor_endpoint 数据迁移到站点观测插件表"
 
     def add_arguments(self, parser):
+        """注册命令行参数：``--dry-run`` 与 ``--purge-imported``。"""
         parser.add_argument("--dry-run", action="store_true", help="只统计将迁移的记录数，不写入")
         parser.add_argument(
             "--purge-imported",

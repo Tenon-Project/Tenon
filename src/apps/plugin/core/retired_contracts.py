@@ -75,12 +75,14 @@ class RetiredPluginCleanupResult:
 
 
 def _checked_identifier(value: object, *, field: str) -> str:
+    """校验声明中的标识符取值，非法时抛出 ValueError。"""
     if not isinstance(value, str) or not _IDENTIFIER_PATTERN.fullmatch(value):
         raise ValueError(f"{RETIRED_CONTRACTS_KEY} 的 {field} 非法: {value!r}")
     return value
 
 
 def _normalized_plugin_token(plugin_id: str) -> str:
+    """把插件 ID 归一化为标识符 token（连字符转下划线）。"""
     return plugin_id.replace("-", "_")
 
 
@@ -89,6 +91,11 @@ def _checked_rewrites(
     *,
     field: str,
 ) -> tuple[tuple[str, str], ...]:
+    """校验并规范化 old/new 前缀改写列表。
+
+    Raises:
+        ValueError: 类型、条目结构或前缀重叠非法时抛出。
+    """
     if value is None:
         return ()
     if not isinstance(value, list) or len(value) > _MAX_REWRITES:
@@ -104,6 +111,11 @@ def _checked_rewrites(
 
 
 def _validate_rewrite_overlaps(pairs: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """校验改写对不存在 old==new、互为前缀或旧前缀重叠。
+
+    Raises:
+        ValueError: 任一重叠规则被违反时抛出。
+    """
     for index, (old, _) in enumerate(pairs):
         for _, new in pairs:
             if old == new:
@@ -122,6 +134,11 @@ def _validate_table_prefixes(
     retired_ids: tuple[str, ...],
     declared_by: str,
 ) -> tuple[tuple[str, str], ...]:
+    """校验旧表前缀属于退役插件、新前缀属于声明插件。
+
+    Raises:
+        ValueError: 前缀命名空间不符时抛出。
+    """
     retired_tokens = tuple(
         f"plugin_{_normalized_plugin_token(retired_id)}_"
         for retired_id in retired_ids
@@ -140,6 +157,11 @@ def _validate_table_prefixes(
 
 
 def _checked_secret_ref_columns(value: object) -> tuple[tuple[str, str], ...]:
+    """校验旧密钥引用列声明（table/column）并去重。
+
+    Raises:
+        ValueError: 声明结构或标识符非法时抛出。
+    """
     if not isinstance(value, list) or len(value) > _MAX_REWRITES:
         raise ValueError(f"{RETIRED_CONTRACTS_KEY} 的 legacy_secret_ref_columns 必须是列表")
     columns: list[tuple[str, str]] = []
@@ -290,6 +312,7 @@ def _collect_prefixes(
     contracts: tuple[RetiredPluginContract, ...],
     field: str,
 ) -> tuple[tuple[str, str], ...]:
+    """从契约集合中收集指定字段的前缀改写对并去重校验。"""
     pairs: list[tuple[str, str]] = []
     for contract in contracts:
         if field == "legacy_table_prefixes":
@@ -304,6 +327,7 @@ def _collect_prefixes(
 
 
 def _collect_retired_ids(contracts: tuple[RetiredPluginContract, ...]) -> tuple[str, ...]:
+    """收集契约中全部退役插件 ID 并去重。"""
     ids: list[str] = []
     for contract in contracts:
         ids.extend(contract.retired_plugin_ids)
@@ -311,6 +335,7 @@ def _collect_retired_ids(contracts: tuple[RetiredPluginContract, ...]) -> tuple[
 
 
 def _table_columns(cursor: CursorWrapper, table: str) -> list[str]:
+    """读取指定表的列名列表。"""
     return [
         column.name
         for column in connection.introspection.get_table_description(cursor, table)
@@ -318,6 +343,7 @@ def _table_columns(cursor: CursorWrapper, table: str) -> list[str]:
 
 
 def _fk_targets(cursor: CursorWrapper, table: str) -> set[str]:
+    """返回指定表外键指向的表名集合。"""
     constraints = connection.introspection.get_constraints(cursor, table)
     return {
         str(constraint["foreign_key"][0])
@@ -352,6 +378,7 @@ def migrate_legacy_tables(
     *,
     target_tables: frozenset[str] | None = None,
 ) -> tuple[int, int, int]:
+    """迁移退役插件历史表：复制数据、删除旧表，返回 (迁移数, 删除数, 待处理数)。"""
     with (transaction.atomic() if connection.features.can_rollback_ddl else nullcontext()):
         with transaction.atomic():
             migrated, drop_order, pending = _copy_legacy_tables(contracts, target_tables)
@@ -362,6 +389,10 @@ def migrate_legacy_tables(
 def _copy_legacy_tables(
     contracts: tuple[RetiredPluginContract, ...], target_tables: frozenset[str] | None,
 ) -> tuple[int, list[str], int]:
+    """把旧前缀表复制到新前缀表，返回 (迁移数, 删除顺序, 待处理数)。
+
+    目标表不在允许集合内时整体暂缓，返回待处理计数。
+    """
     prefix_pairs = _collect_prefixes(contracts, "legacy_table_prefixes")
     if not prefix_pairs:
         return 0, [], 0
@@ -399,6 +430,7 @@ def _copy_legacy_tables(
 
 
 def _drop_tables(tables: list[str]) -> None:
+    """按给定顺序删除表。"""
     if tables:
         with connection.cursor() as cursor:
             for legacy in tables:
@@ -408,6 +440,7 @@ def _drop_tables(tables: list[str]) -> None:
 def _legacy_secret_ref_maps(
     contracts: tuple[RetiredPluginContract, ...],
 ) -> dict[str, dict[str, tuple[str, str]]]:
+    """构造旧表 → {列 → (旧 Secret 引用前缀, 新引用前缀)} 的改写映射。"""
     result: dict[str, dict[str, tuple[str, str]]] = {}
     for contract in contracts:
         if contract.legacy_secret_ref_columns:
@@ -422,6 +455,11 @@ def _legacy_secret_ref_maps(
 def _copy_table(
     cursor: CursorWrapper, legacy: str, target: str, secret_refs: dict[str, tuple[str, str]],
 ) -> int:
+    """把单张退役表按主键幂等复制到目标表，并改写密钥引用列。
+
+    Raises:
+        ValueError: 表结构不匹配或存在冲突记录时抛出。
+    """
     quote = connection.ops.quote_name
     columns = _table_columns(cursor, legacy)
     pk = connection.introspection.get_primary_key_column(cursor, legacy)
@@ -481,6 +519,7 @@ def _copy_table(
 
 
 def _mapped(prefixes: tuple[tuple[str, str], ...], value: str) -> str:
+    """按前缀改写映射替换取值前缀，无命中时原样返回。"""
     for old_prefix, new_prefix in prefixes:
         if value.startswith(old_prefix):
             return new_prefix + value[len(old_prefix):]
@@ -500,6 +539,7 @@ def remap_permission_nodes(contracts: tuple[RetiredPluginContract, ...]) -> int:
     now = timezone.now()
 
     def _apply_rows(model, rows, lookup) -> int:
+        """改写单类权限节点行，处理与既有授权合并的冲突情形。"""
         rewritten = 0
         for row in rows:
             new_node = _mapped(prefixes, row.node)
@@ -612,6 +652,7 @@ def delete_retired_plugin_rows(contracts: tuple[RetiredPluginContract, ...]) -> 
 
 @contextmanager
 def _migration_lock(declared_by: str):
+    """在 MySQL 后端下用 GET_LOCK 串行化同一接替插件的清理流程。"""
     from hashlib import sha256
 
     if connection.vendor != "mysql":
@@ -634,6 +675,12 @@ def apply_retired_contracts(
     target_tables: frozenset[str] | None = None,
     allow_disabled: bool = False,
 ) -> RetiredPluginCleanupResult:
+    """执行退役插件接替清理：表迁移、权限改写、Guard 改写与行删除。
+
+    Raises:
+        ValueError: 清理前提不满足（外置插件、有效密钥、多声明方）时抛出。
+        RuntimeError: 无法取得清理锁或在外层事务中执行时抛出。
+    """
     from src.apps.plugin.models import Plugin, PluginSecret
 
     active = contracts if allow_disabled else _enabled_contracts(contracts)

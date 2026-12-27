@@ -30,6 +30,7 @@ class PluginInvocationContext:
     delegation_id: str = ""
 
     def __post_init__(self):
+        """校验项目标识与委托标识的类型和取值约束。"""
         if type(self.project_ids) is not tuple:
             raise TypeError("project_ids 必须是可信 tuple")
         if any(
@@ -66,7 +67,8 @@ _current_invocation: ContextVar[Optional[PluginInvocationContext]] = ContextVar(
 
 @dataclass(frozen=True)
 class AuthenticatedNodeActionOrigin:
-    """Host-owned transport identity; never constructed from plugin payload."""
+    """宿主持有的传输层身份；绝不由插件 payload 构造。"""
+
     node_uuid: str
     action: str
 
@@ -78,6 +80,11 @@ _current_node_action_origin: ContextVar[Optional[AuthenticatedNodeActionOrigin]]
 
 @contextmanager
 def bind_authenticated_node_action(node_uuid: str | None, action: str):
+    """在上下文内绑定已通过认证的节点动作身份，结束时自动还原。
+
+    Raises:
+        ValueError: 节点身份或动作名非法时抛出。
+    """
     origin = None
     if node_uuid is not None:
         if type(node_uuid) is not str or not node_uuid or node_uuid != node_uuid.strip() or len(node_uuid) > 128:
@@ -93,11 +100,14 @@ def bind_authenticated_node_action(node_uuid: str | None, action: str):
 
 
 def get_authenticated_node_action_origin() -> Optional[AuthenticatedNodeActionOrigin]:
+    """读取当前上下文中的已认证节点动作身份，未绑定时返回 None。"""
     return _current_node_action_origin.get()
 
 
 @dataclass(frozen=True)
 class ApprovedExecutionBinding:
+    """已审批执行的委托绑定：把审批结论绑定到具体的调用与操作。"""
+
     approval_id: str
     caller_plugin_id: str
     final_user_id: int
@@ -117,16 +127,27 @@ _current_approved_execution: ContextVar[ApprovedExecutionBinding | None] = Conte
 
 
 def get_current_approved_execution() -> ApprovedExecutionBinding | None:
+    """读取当前上下文中的已审批执行绑定，未设置时返回 None。"""
     return _current_approved_execution.get()
 
 
 def set_current_approved_execution(binding: ApprovedExecutionBinding) -> Token:
+    """设置当前上下文的已审批执行绑定，返回用于还原的 token。
+
+    Raises:
+        TypeError: 绑定对象类型非法时抛出。
+    """
     if not isinstance(binding, ApprovedExecutionBinding):
         raise TypeError("审批委托绑定无效")
     return _current_approved_execution.set(binding)
 
 
 def reset_current_approved_execution(token: object) -> None:
+    """用 set 返回的 token 还原已审批执行绑定。
+
+    Raises:
+        TypeError: token 类型非法时抛出。
+    """
     if not isinstance(token, Token):
         raise TypeError("审批委托 token 无效")
     _current_approved_execution.reset(token)
@@ -160,15 +181,18 @@ class InvocationContextManager:
     """
     
     def __init__(self, ctx: PluginInvocationContext):
+        """保存要绑定的调用上下文。"""
         self._ctx = ctx
         self._previous_ctx = None
-    
+
     def __enter__(self):
+        """保存上一层上下文并绑定新上下文。"""
         self._previous_ctx = get_current_invocation()
         set_current_invocation(self._ctx)
         return self
-    
+
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """退出时还原上一层调用上下文。"""
         set_current_invocation(self._previous_ctx)
         return False
 
@@ -215,7 +239,11 @@ def create_invocation_context(
 
 
 def trusted_plugin_invocation_identity(plugin_id: str):
-    """Project the current Host context into the fixed system-service identity."""
+    """把当前宿主调用上下文投影为固定的系统服务身份。
+
+    Raises:
+        PermissionError: 当前调用上下文与目标插件不匹配时抛出。
+    """
 
     from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
 

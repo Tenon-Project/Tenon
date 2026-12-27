@@ -1,4 +1,4 @@
-"""System Settings consumes plugin-list config entry metadata."""
+"""系统设置消费插件列表 config_entry 元数据的可见性测试。"""
 import os
 from types import SimpleNamespace
 
@@ -24,6 +24,7 @@ from src.apps.plugin.api import plugin_api
     ],
 )
 def test_plugin_list_only_discloses_authorized_config_entry(monkeypatch, entry, allowed, visible, required):
+    """仅当用户对 config_entry 所需权限通过时，列表摘要才披露该入口。"""
     seen = []
     request = SimpleNamespace()
     def gate(req, permission):

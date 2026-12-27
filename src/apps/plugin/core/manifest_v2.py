@@ -1,4 +1,4 @@
-"""API v2 插件数据访问清单的严格、无反射编译器。"""
+"""严格、无反射的 API v2 插件数据访问清单编译器。"""
 
 from __future__ import annotations
 
@@ -38,24 +38,36 @@ _MODEL_FIELD_KEYS = frozenset({
 
 
 def _mapping(value: object, *, field: str) -> Mapping:
+    """校验取值为映射对象，否则抛出 ValueError。"""
     if not isinstance(value, Mapping):
         raise ValueError(f"{field} 必须是对象")
     return value
 
 
 def _list(value: object, *, field: str) -> list:
+    """校验取值为列表，否则抛出 ValueError。"""
     if not isinstance(value, list):
         raise ValueError(f"{field} 必须是列表")
     return value
 
 
 def _unknown_fields(value: Mapping, allowed: frozenset[str], *, field: str) -> None:
+    """拒绝映射中出现允许集合之外的未知字段。
+
+    Raises:
+        ValueError: 存在未知字段时抛出。
+    """
     unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"{field} 包含未知字段: {', '.join(sorted(unknown))}")
 
 
 def _identifier(value: object, *, field: str) -> str:
+    """校验并归一化标识符取值。
+
+    Raises:
+        ValueError: 取值不是合法标识符时抛出。
+    """
     normalised = str(value or "").strip()
     if not _IDENTIFIER.fullmatch(normalised):
         raise ValueError(f"{field} 必须是标识符")
@@ -69,6 +81,11 @@ def _operation(
     allowed: frozenset[str],
     allow_empty: bool = False,
 ) -> frozenset[str]:
+    """校验操作列表：去空、去重且不得超出允许集合。
+
+    Raises:
+        ValueError: 含未声明操作、空操作或重复项时抛出。
+    """
     values = _list(value, field=field)
     result = frozenset(str(item or "").strip() for item in values)
     if (not result and not allow_empty) or "" in result or not result <= allowed:
@@ -203,6 +220,11 @@ def _filters(
     field: str,
     known: frozenset[str] | None,
 ) -> tuple[tuple[str, frozenset[str]], ...]:
+    """校验过滤声明映射，返回按字段名排序的 (字段, 操作符集合) 元组。
+
+    Raises:
+        ValueError: 引用未声明字段或操作符非法时抛出。
+    """
     mapping = _mapping(value, field=field)
     result: list[tuple[str, frozenset[str]]] = []
     for name, operators in mapping.items():
@@ -214,6 +236,11 @@ def _filters(
 
 
 def _scope(value: object, *, known: frozenset[str]) -> ModelScopeGrant:
+    """校验 access.scope 声明并构造冻结的范围授权。
+
+    Raises:
+        ValueError: kind 非法或用户/项目字段引用未声明字段时抛出。
+    """
     data = _mapping(value, field="access.scope")
     _unknown_fields(data, frozenset({"kind", "user_field", "project_field"}), field="access.scope")
     kind = str(data.get("kind") or "").strip()
@@ -237,6 +264,11 @@ def _scope(value: object, *, known: frozenset[str]) -> ModelScopeGrant:
 
 
 def _concurrency(value: object, *, known: frozenset[str]) -> ConcurrencyGrant:
+    """校验 access.concurrency 声明（版本字段与幂等键字段）。
+
+    Raises:
+        ValueError: 引用未声明字段时抛出。
+    """
     data = _mapping(value, field="access.concurrency")
     _unknown_fields(data, frozenset({"version_field", "idempotency_field"}), field="access.concurrency")
     version_field = str(data.get("version_field") or "")
@@ -254,6 +286,11 @@ def _concurrency(value: object, *, known: frozenset[str]) -> ConcurrencyGrant:
 
 
 def _relations(value: object, *, source_fields: frozenset[str]) -> tuple[RelationGrant, ...]:
+    """校验模型关系声明列表（方向、基数、本地/远端字段与授权边界）。
+
+    Raises:
+        ValueError: 声明重复、字段越界或取值非法时抛出。
+    """
     relations: list[RelationGrant] = []
     names: set[str] = set()
     for item in _list(value, field="relations"):
@@ -300,6 +337,11 @@ def _relations(value: object, *, source_fields: frozenset[str]) -> tuple[Relatio
 
 
 def _restricted_count_scope(value: object) -> RestrictedCountScope:
+    """校验受限计数查询的所有权模型声明。
+
+    Raises:
+        ValueError: 模型、字段、角色或权限声明非法时抛出。
+    """
     data = _mapping(value, field="access.named_queries.restricted_count")
     parts = (
         "reference_model", "reference_owner_field", "reference_scope_field",
@@ -321,6 +363,11 @@ def _restricted_count_scope(value: object) -> RestrictedCountScope:
 
 
 def _named_queries(value: object, *, known: frozenset[str]) -> tuple[NamedQueryGrant, ...]:
+    """校验命名查询声明列表（标量聚合或分页两种形态）。
+
+    Raises:
+        ValueError: 声明重复、字段越界或形态约束不满足时抛出。
+    """
     result: list[NamedQueryGrant] = []
     names: set[str] = set()
     for item in _list(value, field="access.named_queries"):
@@ -372,6 +419,11 @@ def _named_queries(value: object, *, known: frozenset[str]) -> tuple[NamedQueryG
 
 
 def _atomic_updates(value: object, *, known: frozenset[str]) -> tuple[AtomicUpdateGrant, ...]:
+    """校验原子更新声明列表（增量、减量、置空赋值三种操作）。
+
+    Raises:
+        ValueError: 声明重复、目标字段不可写或输入字段与操作不匹配时抛出。
+    """
     result: list[AtomicUpdateGrant] = []
     names: set[str] = set()
     for item in _list(value, field="access.atomic_updates"):
@@ -406,6 +458,13 @@ def _atomic_updates(value: object, *, known: frozenset[str]) -> tuple[AtomicUpda
 
 
 def _models(value: object) -> tuple[PluginModelGrant, ...]:
+    """编译 database_models 声明：校验字段、访问授权、关系与命名查询引用。
+
+    受限计数的所有权模型绑定物理表指纹，防止同名模型换表后继承旧授权。
+
+    Raises:
+        ValueError: 声明非法或跨模型引用越界时抛出。
+    """
     models: list[PluginModelGrant] = []
     names: set[str] = set()
     for item in _list(value, field="database_models"):
@@ -511,8 +570,7 @@ def _models(value: object) -> tuple[PluginModelGrant, ...]:
                 target = by_name.get(name)
                 if target is None or len(set(fields)) != len(fields) or not set(fields) <= target.declared_fields or name == model.name:
                     raise ValueError("restricted_count 不得引用未声明的同插件所有权模型或字段")
-            # The same logical model name repointed at a different physical
-            # declaration must not inherit the old approved named scope.
+            # 同一逻辑模型名指向不同物理声明时，不得继承旧的已审批命名范围。
             tables = tuple(sorted([(model.name, model.table), *[(name, by_name[name].table) for name,_ in checks]]))
             named_queries.append(replace(query, restricted_count=replace(guard, bound_tables=tables)))
         relations: list[RelationGrant] = []
@@ -544,6 +602,11 @@ def _models(value: object) -> tuple[PluginModelGrant, ...]:
 
 
 def _system_operations(value: object) -> tuple[SystemOperationGrant, ...]:
+    """校验 system_services 声明并构造系统操作授权列表。
+
+    Raises:
+        ValueError: 服务名、操作、用途非法或重复时抛出。
+    """
     if value in (None, {}):
         return ()
     services = _mapping(value, field="system_services")
@@ -572,6 +635,11 @@ def _system_operations(value: object) -> tuple[SystemOperationGrant, ...]:
 
 
 def _cache_key_fields(value: object) -> tuple[CacheKeyFieldGrant, ...]:
+    """校验缓存命名空间的键字段声明（str/int/uuid/enum 四种类型）。
+
+    Raises:
+        ValueError: 字段重复、类型约束不满足或列表为空时抛出。
+    """
     fields: list[CacheKeyFieldGrant] = []
     names: set[str] = set()
     for item in _list(value, field="cache_namespaces.key_fields"):
@@ -604,6 +672,11 @@ def _cache_key_fields(value: object) -> tuple[CacheKeyFieldGrant, ...]:
 
 
 def _cache_namespaces(value: object) -> tuple[CacheNamespaceGrant, ...]:
+    """校验缓存命名空间声明（TTL、值大小、丢失容忍与恢复策略）。
+
+    Raises:
+        ValueError: 命名、TTL、大小或敏感标记非法时抛出。
+    """
     if value in (None, []):
         return ()
     result: list[CacheNamespaceGrant] = []

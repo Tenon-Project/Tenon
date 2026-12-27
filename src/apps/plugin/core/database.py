@@ -1,3 +1,5 @@
+"""插件动态数据库模型层：声明归一化、动态建模、幂等 schema 同步与模型注册表。"""
+
 import json
 import re
 import time
@@ -37,10 +39,12 @@ _PLACEHOLDER_DATE_SECOND_SPAN = 252455616000
 
 
 class PluginDatabaseError(ValueError):
+    """插件数据库声明或同步失败的基础异常。"""
     pass
 
 
 class PluginDatabaseTimeoutError(PluginDatabaseError):
+    """插件自动迁移超出时限抛出。"""
     pass
 
 
@@ -53,6 +57,7 @@ class PluginDateTimeField(models.DateTimeField):
 
     @staticmethod
     def _normalize_naive_value(value):
+        """把无时区的时间值按项目默认时区补齐为 aware datetime。"""
         if not settings.USE_TZ or value is None:
             return value
         if isinstance(value, str):
@@ -65,9 +70,11 @@ class PluginDateTimeField(models.DateTimeField):
         return value
 
     def to_python(self, value):
+        """解析入站值前先补齐时区，避免 naive datetime 警告。"""
         return super().to_python(self._normalize_naive_value(value))
 
     def get_prep_value(self, value):
+        """写库前先把 naive 值转换为 aware datetime。"""
         return super().get_prep_value(self._normalize_naive_value(value))
 
 
@@ -118,6 +125,11 @@ def _acquire_schema_sync_lock(schema_editor, table_name: str) -> None:
 
 
 def _validate_plugin_id(plugin_id: str) -> str:
+    """校验插件 ID 合法性并归一化为标识符形式（连字符转下划线）。
+
+    Raises:
+        PluginDatabaseError: 插件 ID 为空或含非法字符时抛出。
+    """
     plugin_id = str(plugin_id or '').strip()
     if not plugin_id or not PLUGIN_ID_RE.match(plugin_id):
         raise PluginDatabaseError(f'无效的插件ID: {plugin_id}')
@@ -125,6 +137,11 @@ def _validate_plugin_id(plugin_id: str) -> str:
 
 
 def _validate_identifier(name: str, field_name: str = '标识符') -> str:
+    """校验标识符合法性，非法时抛出插件数据库异常。
+
+    Raises:
+        PluginDatabaseError: 名称为空或不符合标识符规则时抛出。
+    """
     name = str(name or '').strip()
     if not IDENTIFIER_RE.match(name):
         raise PluginDatabaseError(f'无效的{field_name}: {name}')
@@ -132,10 +149,12 @@ def _validate_identifier(name: str, field_name: str = '标识符') -> str:
 
 
 def normalize_plugin_table_name(plugin_id: str, name: str) -> str:
+    """生成带全局表前缀的最终插件表名。"""
     return prefixed_name(base_plugin_table_name(plugin_id, name))
 
 
 def base_plugin_table_name(plugin_id: str, name: str) -> str:
+    """生成插件前缀形式的逻辑表名（不含全局前缀）。"""
     plugin_key = _validate_plugin_id(plugin_id)
     name = _validate_identifier(name, '表名')
     prefix = f'plugin_{plugin_key}_'
@@ -174,12 +193,18 @@ ON_DELETE_MAP = {
 
 
 def _plugin_model_class_name(plugin_id: str, model_name: str) -> str:
+    """由插件 ID 与模型名拼出动态模型类名。"""
     plugin_key = ''.join(part.capitalize() for part in _validate_plugin_id(plugin_id).split('_'))
     model_key = ''.join(part.capitalize() for part in re.split(r'[_\-\s]+', model_name) if part)
     return f'Plugin{plugin_key}{model_key}'
 
 
 def normalize_database_models(definitions: Any) -> list[dict[str, Any]]:
+    """归一化并校验插件的数据库模型声明列表。
+
+    Raises:
+        PluginDatabaseError: 声明类型、命名、字段类型或列复用非法时抛出。
+    """
     if definitions in (None, ''):
         return []
     if not isinstance(definitions, list):
@@ -360,8 +385,7 @@ def _field_from_definition(field_name: str, definition: dict[str, Any]):
             except json.JSONDecodeError:
                 pass
         kwargs['default'] = default_value
-    # Opt-in literal database defaults retain insert compatibility with an
-    # earlier plugin image that does not yet know the additive column.
+    # 显式保留的数据库默认值用于兼容尚未认识新增列的旧插件镜像的插入路径。
     retain = definition.get('retain_db_default', False)
     if type(retain) is not bool:
         raise PluginDatabaseError('retain_db_default must be boolean')
@@ -388,6 +412,7 @@ def _field_from_definition(field_name: str, definition: dict[str, Any]):
 
 
 def _choice_constant_name(field_name: str, choice_value: Any) -> str | None:
+    """由字段名与选项值拼出可选常量名，无法构造时返回 None。"""
     field_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(field_name or '').strip()).upper().strip('_')
     value_key = re.sub(r'[^A-Za-z0-9_]+', '_', str(choice_value or '').strip()).upper().strip('_')
     if not field_key or not value_key:
@@ -396,6 +421,7 @@ def _choice_constant_name(field_name: str, choice_value: Any) -> str | None:
 
 
 def _model_has_primary_key(fields: dict[str, dict[str, Any]]) -> bool:
+    """判断字段声明中是否已显式声明主键。"""
     return any(definition.get('primary_key') for definition in fields.values())
 
 
@@ -415,6 +441,7 @@ def _normalize_index_field(field: str) -> str:
 
 
 def _build_indexes(plugin_id: str, model_definition: dict[str, Any]) -> list:
+    """按模型声明构建索引定义列表，并校验索引名与字段合法性。"""
     indexes = []
     table_name = base_plugin_table_name(plugin_id, model_definition['table'])
     for index, definition in enumerate(model_definition.get('indexes') or [], start=1):
@@ -437,6 +464,11 @@ def _build_indexes(plugin_id: str, model_definition: dict[str, Any]) -> list:
 
 
 def _normalize_constraint_fields(fields: Any, field_names: set[str], constraint_name: str) -> list[str]:
+    """归一化约束字段列表，并校验字段均存在于模型声明中。
+
+    Raises:
+        PluginDatabaseError: 字段类型非法、为空或引用不存在的字段时抛出。
+    """
     if isinstance(fields, str):
         fields = [fields]
     if not isinstance(fields, list):
@@ -563,6 +595,7 @@ def _django_registry_model(plugin_id: str, model_name: str):
 
 
 def _create_dynamic_model(plugin_id: str, model_definition: dict[str, Any]):
+    """按声明动态创建 Django 模型类（含外键、索引、约束与选项常量）。"""
     class_name = _plugin_model_class_name(plugin_id, model_definition['name'])
     app_label = _validate_plugin_id(plugin_id)
     existing = django_apps.all_models.get(app_label, {}).get(class_name.lower())
@@ -640,6 +673,7 @@ def _create_dynamic_model(plugin_id: str, model_definition: dict[str, Any]):
 
 
 def _table_exists(table_name: str) -> bool:
+    """判断数据库中是否已存在指定表。"""
     if connection.vendor == 'postgresql':
         if table_name in connection.introspection.ignored_tables:
             return False
@@ -723,6 +757,7 @@ def _index_names_prefixed(table_name: str) -> list[str]:
 
 
 def _existing_columns(table_name: str) -> set[str]:
+    """读取指定表现有的全部列名集合。"""
     with connection.cursor() as cursor:
         if connection.vendor == 'postgresql':
             cursor.execute("""
@@ -823,9 +858,8 @@ def _sqlite_add_field(
         temporary_attrs,
     )
     try:
-        # For retained defaults, SQLite Django rebuild must receive the old
-        # table model without the new field. Otherwise its copy map selects a
-        # column that does not exist instead of allowing the DB default to fill it.
+        # 对保留默认值的列，SQLite 重建表时必须使用不含新字段的旧表模型；
+        # 否则其复制映射会选中尚不存在的列，而不是让数据库默认值完成填充。
         temporary_field = field if field.has_db_default() else temporary_model._meta.get_field(field.name)
         schema_editor.add_field(temporary_model, temporary_field)
     finally:
@@ -1152,9 +1186,8 @@ def ensure_model_table(model_class, timeout_seconds: int | None = None):
                         raise
                 columns.add(field.column)
                 processed_columns.add(field.column)
-            # Restore explicit defaults on already-created pre-release columns.
-            # Run after adding missing columns so SQLite table rebuilds never
-            # select columns that are not yet present. Django quotes the literal.
+            # 为已建成的预发布列恢复显式默认值。必须在补齐缺失列之后执行，
+            # 避免 SQLite 重建表时选中尚不存在的列。Django 会引用字面量。
             retained = {field.column: field for field in model_class._meta.local_fields
                         if field.has_db_default() and field.column in columns}
             if retained:
@@ -1188,6 +1221,8 @@ def ensure_model_table(model_class, timeout_seconds: int | None = None):
 
 
 class PluginModelRegistry:
+    """插件动态模型注册表：按插件与模型名缓存已创建的模型类与声明指纹。"""
+
     _models: dict[tuple[str, str], type] = {}
     _api_v2_schema_fingerprints: dict[str, str] = {}
 

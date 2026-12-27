@@ -46,6 +46,7 @@ class PluginResourceGuard:
         *,
         final_user_id: int | None = None,
     ) -> bool:
+        """判断后台无最终用户的调用是否命中受控后台服务能力而放行。"""
         # 只要上下文中绑定了 final_user_id（即使对应用户已禁用/不存在），绝不允许回退到后台能力放行
         if final_user_id is not None:
             return False

@@ -81,12 +81,16 @@ def _validate_object_prefix(plugin_id: str, raw_prefix: str) -> str:
 
 @dataclass(frozen=True)
 class _BasicCredential:
+    """用于 Git 基础认证的凭据（用户名 + token/密码）。"""
+
     username: str
     password: str
 
 
 @dataclass(frozen=True)
 class _SshCredential:
+    """用于 Git SSH 的凭据（私钥 + known_hosts）。"""
+
     private_key: str
     known_hosts: str
 
@@ -227,6 +231,7 @@ class SourceArchivePortAdapter:
     """源码归档端口实现，负责将归档写入调用插件的 S3存储 命名空间。"""
 
     def __init__(self, *, egress_definition: NetworkEgressGrant | Mapping[str, object] | None = None) -> None:
+        """保存网络出口授权声明，供克隆时构造受控策略。"""
         self._egress_definition = egress_definition
 
     def _resolve_credentials(
