@@ -107,7 +107,7 @@ class DynamicWSRouter:
             static_routes: 静态 WebSocket 路由列表（来自 routing.py）
         """
         self._static_routes = static_routes
-        self._plugin_routes: Dict[str, Dict[str, dict]] = {}  # plugin_id -> {path -> route_info}
+        self._plugin_routes: Dict[str, Dict[str, dict]] = {}  # 结构：plugin_id -> {path -> route_info}
         self._url_router: Optional[URLRouter] = None
         self._needs_rebuild = True
         #: 连接存续期内重查宿主鉴权的节流间隔（秒）

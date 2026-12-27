@@ -340,7 +340,7 @@ class EventBus:
             """在共享线程池内运行发布协程，失败时记日志并上抛。"""
             try:
                 asyncio.run(publish_coro())
-            except BaseException as exc:  # pragma: no cover - defensive
+            except BaseException as exc:  # pragma: no cover - 防御性分支
                 Log.error(f"[EventBus] 事件 {event_name} 同步投递失败: {exc}")
                 raise
 

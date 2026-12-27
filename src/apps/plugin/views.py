@@ -245,6 +245,7 @@ class PluginPermissionsAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginPermissionsInfoResponseSerializer)
     def get(self, request):
+        """处理权限信息清单查询的 GET 请求。"""
         return plugin_api.get_permissions_info(request)
 
 
@@ -255,6 +256,7 @@ class PluginPermissionRisksAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginPermissionRisksResponseSerializer)
     def get(self, request):
+        """处理权限风险分析查询的 GET 请求。"""
         return plugin_api.get_permission_risks(request)
 
 
@@ -265,6 +267,7 @@ class PluginDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginDetailResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件详情查询的 GET 请求。"""
         return plugin_api.get_plugin_detail(request, plugin_id=plugin_id)
 
 
@@ -276,6 +279,7 @@ class PluginEnableAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginConfirmSandboxSerializer, responses=PluginEnableResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件启用的 POST 请求。"""
         return plugin_api.enable_plugin(request, plugin_id=plugin_id)
 
 
@@ -285,6 +289,7 @@ class PluginEnableResultAPIView(SerializerAPIView):
     response_serializer_class = PluginEnableResponseSerializer
 
     def get(self, request, plugin_id, task_id):
+        """处理插件启用结果查询的 GET 请求。"""
         return plugin_api.enable_result(request, plugin_id, task_id)
 
 
@@ -296,6 +301,7 @@ class PluginDisableAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginEmptyPayloadSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件禁用的 POST 请求。"""
         return plugin_api.disable_plugin(request, plugin_id=plugin_id)
 
 
@@ -307,6 +313,7 @@ class PluginReloadAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginConfirmSandboxSerializer, responses=PluginInstallResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件重载的 POST 请求。"""
         return plugin_api.reload_plugin(request, plugin_id=plugin_id)
 
 
@@ -318,6 +325,7 @@ class PluginUnloadAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginEmptyPayloadSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件卸载的 POST 请求。"""
         return plugin_api.unload_plugin(request, plugin_id=plugin_id)
 
 
@@ -329,6 +337,7 @@ class PluginDeleteAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDeleteConfirmSerializer, responses=PluginUninstallProgressResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件删除的 POST 请求。"""
         return plugin_api.delete_plugin(request, plugin_id=plugin_id)
 
 
@@ -341,6 +350,7 @@ class PluginGitUpdateCheckAPIView(SerializerAPIView):
     # 更新检查会触发后台 git clone，必须是显式 POST（GET 不得产生副作用）。
     @extend_schema(request=PluginEmptyPayloadSerializer, responses=PluginGitUpdateResponseSerializer)
     def post(self, request, plugin_id):
+        """处理 Git 更新检查的 POST 请求。"""
         return plugin_api.check_git_update(request, plugin_id=plugin_id)
 
 
@@ -352,6 +362,7 @@ class PluginGitUpgradeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginGitUpgradeSerializer, responses=PluginInstallResponseSerializer)
     def post(self, request, plugin_id):
+        """处理 Git 升级的 POST 请求。"""
         return plugin_api.upgrade_git_plugin(request, plugin_id=plugin_id)
 
 
@@ -362,6 +373,7 @@ class PluginUninstallProgressAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginUninstallProgressResponseSerializer)
     def get(self, request, plugin_id):
+        """处理卸载进度查询的 GET 请求。"""
         return plugin_api.get_uninstall_progress(request, plugin_id=plugin_id)
 
 
@@ -373,6 +385,7 @@ class PluginDataPurgeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDeleteConfirmSerializer, responses=PluginUninstallProgressResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件数据清理的 POST 请求。"""
         return plugin_api.purge_plugin_data(request, plugin_id=plugin_id)
 
 
@@ -383,6 +396,7 @@ class PluginDataPurgeProgressAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginUninstallProgressResponseSerializer)
     def get(self, request, plugin_id):
+        """处理数据清理进度查询的 GET 请求。"""
         return plugin_api.get_purge_progress(request, plugin_id=plugin_id)
 
 
@@ -393,6 +407,7 @@ class PluginFrontendAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginFrontendComponentsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件前端资源清单查询的 GET 请求。"""
         return plugin_api.get_plugin_frontend(request, plugin_id=plugin_id)
 
 
@@ -404,10 +419,12 @@ class PluginConfigAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginConfigResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件配置读取的 GET 请求。"""
         return plugin_api.get_plugin_config(request, plugin_id=plugin_id)
 
     @extend_schema(request=PluginConfigUpdateSerializer, responses=PluginConfigResponseSerializer)
     def put(self, request, plugin_id):
+        """处理插件配置更新的 PUT 请求。"""
         return plugin_api.update_plugin_config(request, plugin_id=plugin_id)
 
 
@@ -419,6 +436,7 @@ class PluginStaticAPIView(SerializerAPIView):
 
     @extend_schema(responses=OpenApiTypes.BINARY)
     def get(self, request, plugin_id, file_path):
+        """处理插件静态文件读取的 GET 请求（免认证）。"""
         return plugin_api.get_plugin_static(request, plugin_id=plugin_id, file_path=file_path)
 
 
@@ -429,6 +447,7 @@ class PluginPackagesAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginPackagesResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件依赖包清单查询的 GET 请求。"""
         return plugin_api.list_packages(request, plugin_id=plugin_id)
 
 
@@ -440,6 +459,7 @@ class PluginLogsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginLogsQuerySerializer], responses=PluginLogsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件日志分页查询的 GET 请求。"""
         return plugin_api.get_plugin_logs(request, plugin_id=plugin_id)
 
 
@@ -454,10 +474,12 @@ class PluginDumpsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginDumpsQuerySerializer], responses=PluginDumpsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件崩溃转储清单查询的 GET 请求。"""
         return plugin_api.list_plugin_dumps(request, plugin_id=plugin_id)
 
     @extend_schema(responses=PluginDumpDeleteResponseSerializer)
     def delete(self, request, plugin_id):
+        """处理插件崩溃转储清空的 DELETE 请求。"""
         return plugin_api.clear_plugin_dumps(request, plugin_id=plugin_id)
 
 
@@ -472,10 +494,12 @@ class PluginDumpDetailAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginDumpDetailQuerySerializer], responses=PluginDumpDetailResponseSerializer)
     def get(self, request, plugin_id, dump_id):
+        """处理单条插件转储详情查询的 GET 请求。"""
         return plugin_api.get_plugin_dump_detail(request, plugin_id=plugin_id, dump_id=dump_id)
 
     @extend_schema(responses=PluginDumpDeleteResponseSerializer)
     def delete(self, request, plugin_id, dump_id):
+        """处理单条插件转储删除的 DELETE 请求。"""
         return plugin_api.delete_plugin_dump(request, plugin_id=plugin_id, dump_id=dump_id)
 
 
@@ -486,6 +510,7 @@ class PluginDevtoolsCatalogAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginDevtoolsResponseSerializer)
     def get(self, request):
+        """处理开发者工具目录查询的 GET 请求。"""
         return plugin_api.get_devtools_catalog(request)
 
 
@@ -497,6 +522,7 @@ class PluginDevtoolsValidateAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDevtoolsValidateSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request):
+        """处理开发者工具校验的 POST 请求。"""
         return plugin_api.validate_devtools(request)
 
 
@@ -508,6 +534,7 @@ class PluginDevtoolsTestAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDevtoolsTestSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request):
+        """处理开发者工具测试的 POST 请求。"""
         return plugin_api.test_devtools(request)
 
 
@@ -519,6 +546,7 @@ class PluginDevtoolsAnalyzeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDevtoolsValidateSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request):
+        """处理开发者工具分析的 POST 请求。"""
         return plugin_api.analyze_devtools(request)
 
 
@@ -530,6 +558,7 @@ class PluginDevtoolsProfileAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDevtoolsValidateSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request):
+        """处理开发者工具性能剖析的 POST 请求。"""
         return plugin_api.profile_devtools(request)
 
 
@@ -540,6 +569,7 @@ class PluginDevtoolsJobAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginDevtoolsResponseSerializer)
     def get(self, request, job_id):
+        """处理开发者工具任务结果查询的 GET 请求。"""
         return plugin_api.get_devtools_job(request, job_id=job_id)
 
 
@@ -551,6 +581,7 @@ class PluginTraceSessionsAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginTraceSessionCreateSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件跟踪会话创建的 POST 请求。"""
         return plugin_api.create_trace_session(request, plugin_id=plugin_id)
 
 
@@ -561,6 +592,7 @@ class PluginTraceSessionDetailAPIView(SerializerAPIView):
 
     @extend_schema(request=None, responses=PluginDevtoolsResponseSerializer)
     def delete(self, request, plugin_id, session_id):
+        """处理插件跟踪会话关闭的 DELETE 请求。"""
         return plugin_api.close_trace_session(request, plugin_id=plugin_id, session_id=session_id)
 
 
@@ -572,6 +604,7 @@ class PluginTraceEventsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginTraceQuerySerializer], responses=PluginDevtoolsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件跟踪事件查询的 GET 请求。"""
         return plugin_api.get_trace_events(request, plugin_id=plugin_id)
 
 
@@ -582,6 +615,7 @@ class PluginDevtoolsDiagnosticsAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginDevtoolsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件诊断信息查询的 GET 请求。"""
         return plugin_api.get_devtools_diagnostics(request, plugin_id=plugin_id)
 
 
@@ -593,6 +627,7 @@ class PluginDevtoolsModelRowsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginDevtoolsPageQuerySerializer], responses=PluginDevtoolsResponseSerializer)
     def get(self, request, plugin_id, model_name):
+        """处理插件模型数据分页查询的 GET 请求。"""
         return plugin_api.get_devtools_model_rows(request, plugin_id=plugin_id, model_name=model_name)
 
 
@@ -604,6 +639,7 @@ class PluginDevtoolsAuditAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginDevtoolsPageQuerySerializer], responses=PluginDevtoolsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件审计记录分页查询的 GET 请求。"""
         return plugin_api.get_devtools_audit(request, plugin_id=plugin_id)
 
 
@@ -615,6 +651,7 @@ class PluginDevtoolsHookProbeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginHookProbeSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件 Hook 探测的 POST 请求。"""
         return plugin_api.probe_plugin_hook(request, plugin_id=plugin_id)
 
 
@@ -626,6 +663,7 @@ class PluginDevtoolsActionProbeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginActionProbeSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件节点 action 探测的 POST 请求。"""
         return plugin_api.probe_node_action(request, plugin_id=plugin_id)
 
 
@@ -637,6 +675,7 @@ class PluginDevtoolsApiProbeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginApiProbeSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件自定义 HTTP 路由探测的 POST 请求。"""
         def _dispatch(probe_request, *, plugin_id, route_path, method):
             """把探测请求按指定 HTTP 方法转发给插件路由视图执行。"""
             route_view = PluginRouteAPIView()
@@ -663,6 +702,7 @@ class PluginDevtoolsStreamProbeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginStreamProbeSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件流通道探测的 POST 请求。"""
         return plugin_api.probe_plugin_stream(request, plugin_id=plugin_id)
 
 
@@ -674,6 +714,7 @@ class PluginDevtoolsStorageProbeAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginStorageProbeSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件对象存储探测的 POST 请求。"""
         return plugin_api.probe_plugin_storage(request, plugin_id=plugin_id)
 
 
@@ -695,14 +736,17 @@ class PluginUserPreferencesAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginUserPreferenceQuerySerializer], responses=PluginUserPreferenceResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件用户偏好读取的 GET 请求。"""
         return plugin_api.get_user_preferences(request, plugin_id=plugin_id)
 
     @extend_schema(request=PluginUserPreferenceUpsertSerializer, responses=PluginUserPreferenceResponseSerializer)
     def put(self, request, plugin_id):
+        """处理插件用户偏好更新的 PUT 请求。"""
         return plugin_api.put_user_preferences(request, plugin_id=plugin_id)
 
     @extend_schema(request=PluginUserPreferenceDeleteSerializer, responses=PluginUserPreferenceResponseSerializer)
     def delete(self, request, plugin_id):
+        """处理插件用户偏好删除的 DELETE 请求。"""
         return plugin_api.delete_user_preferences(request, plugin_id=plugin_id)
 
 
@@ -713,6 +757,7 @@ class PluginSourceMapAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginDevtoolsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件前端 sourcemap 读取的 GET 请求。"""
         return plugin_api.get_plugin_source_map(request, plugin_id=plugin_id)
 
 
@@ -724,6 +769,7 @@ class PluginStacktraceSymbolicateAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginStacktraceSymbolicateSerializer, responses=PluginDevtoolsResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件堆栈符号化的 POST 请求。"""
         return plugin_api.symbolicate_plugin_stacktrace(request, plugin_id=plugin_id)
 
 
@@ -735,6 +781,7 @@ class PluginPackageInstallAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginPackageSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件依赖安装的 POST 请求。"""
         return plugin_api.install_package(request, plugin_id=plugin_id)
 
 
@@ -746,6 +793,7 @@ class PluginPackageUninstallAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginPackageSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件依赖卸载的 POST 请求。"""
         return plugin_api.uninstall_package(request, plugin_id=plugin_id)
 
 
@@ -757,6 +805,7 @@ class PluginPermissionsApproveAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginPermissionsApproveSerializer, responses=PluginPermissionApprovalResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件权限审批的 POST 请求。"""
         return plugin_api.approve_permissions(request, plugin_id=plugin_id)
 
 
@@ -768,6 +817,7 @@ class PluginAgreementsAcceptAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginAgreementsAcceptSerializer, responses=PluginAgreementApprovalResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件协议接受的 POST 请求。"""
         return plugin_api.accept_agreements(request, plugin_id=plugin_id)
 
 
@@ -779,6 +829,7 @@ class PluginNodeUsageAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginNodeUuidQuerySerializer], responses=PluginNodeUsageResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件节点用量查询的 GET 请求。"""
         return plugin_api.plugin_node_usage(request, plugin_id=plugin_id)
 
 
@@ -790,6 +841,7 @@ class PluginNodeEventsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginNodeEventsQuerySerializer], responses=PluginNodeEventsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件节点事件查询的 GET 请求。"""
         return plugin_api.plugin_node_events(request, plugin_id=plugin_id)
 
 
@@ -801,6 +853,7 @@ class PluginCreateNodeEventAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginCreateNodeEventSerializer, responses=PluginEventIdResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件创建节点事件的 POST 请求。"""
         return plugin_api.plugin_create_node_event(request, plugin_id=plugin_id)
 
 
@@ -812,6 +865,7 @@ class PluginNodeAlarmAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginNodeUuidQuerySerializer], responses=PluginNodeAlarmResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件节点告警查询的 GET 请求。"""
         return plugin_api.plugin_node_alarm(request, plugin_id=plugin_id)
 
 
@@ -823,6 +877,7 @@ class PluginSetNodeAlarmAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginSetNodeAlarmSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件设置节点告警的 POST 请求。"""
         return plugin_api.plugin_set_node_alarm(request, plugin_id=plugin_id)
 
 
@@ -834,6 +889,7 @@ class PluginNodePerformanceAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginNodePerformanceQuerySerializer], responses=PluginNodePerformanceResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件节点性能查询的 GET 请求。"""
         return plugin_api.plugin_node_performance(request, plugin_id=plugin_id)
 
 
@@ -845,6 +901,7 @@ class PluginNodeProcessesAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginNodeUuidQuerySerializer], responses=PluginNodeProcessesResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件节点进程查询的 GET 请求。"""
         return plugin_api.plugin_node_processes(request, plugin_id=plugin_id)
 
 
@@ -856,6 +913,7 @@ class PluginKillProcessAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginKillProcessSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件终止进程的 POST 请求。"""
         return plugin_api.plugin_kill_process(request, plugin_id=plugin_id)
 
 
@@ -867,6 +925,7 @@ class PluginGroupsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginGroupsQuerySerializer], responses=PluginGroupsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件节点分组列表查询的 GET 请求。"""
         return plugin_api.plugin_groups(request, plugin_id=plugin_id)
 
 
@@ -878,6 +937,7 @@ class PluginGroupDetailAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginGroupIdQuerySerializer], responses=PluginGroupDetailResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件分组详情查询的 GET 请求。"""
         return plugin_api.plugin_group_detail(request, plugin_id=plugin_id)
 
 
@@ -889,6 +949,7 @@ class PluginGroupNodesAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginGroupIdQuerySerializer], responses=PluginGroupNodesResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件分组节点列表查询的 GET 请求。"""
         return plugin_api.plugin_group_nodes(request, plugin_id=plugin_id)
 
 
@@ -900,6 +961,7 @@ class PluginCreateGroupAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginGroupSerializer, responses=PluginGroupIdResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件创建分组的 POST 请求。"""
         return plugin_api.plugin_create_group(request, plugin_id=plugin_id)
 
 
@@ -911,6 +973,7 @@ class PluginUpdateGroupAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginGroupUpdateSerializer, responses=PluginGroupIdResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件更新分组的 POST 请求。"""
         return plugin_api.plugin_update_group(request, plugin_id=plugin_id)
 
 
@@ -922,6 +985,7 @@ class PluginDeleteGroupAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginGroupDeleteSerializer, responses=PluginMessageResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件删除分组的 POST 请求。"""
         return plugin_api.plugin_delete_group(request, plugin_id=plugin_id)
 
 
@@ -933,6 +997,7 @@ class PluginExecuteCommandAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginExecuteCommandSerializer, responses=PluginTaskUuidResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件执行命令的 POST 请求。"""
         return plugin_api.plugin_execute_command(request, plugin_id=plugin_id)
 
 
@@ -944,6 +1009,7 @@ class PluginCommandInfoAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginTaskUuidQuerySerializer], responses=PluginCommandInfoResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件命令信息查询的 GET 请求。"""
         return plugin_api.plugin_command_info(request, plugin_id=plugin_id)
 
 
@@ -955,6 +1021,7 @@ class PluginCommandResultsAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginTaskUuidQuerySerializer], responses=PluginCommandResultsResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件命令结果查询的 GET 请求。"""
         return plugin_api.plugin_command_results(request, plugin_id=plugin_id)
 
 
@@ -966,6 +1033,7 @@ class PluginCommandOutputAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginCommandOutputQuerySerializer], responses=PluginCommandOutputResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件命令输出查询的 GET 请求。"""
         return plugin_api.plugin_command_output(request, plugin_id=plugin_id)
 
 
@@ -977,6 +1045,7 @@ class PluginCreateDistributionTaskAPIView(SerializerAPIView):
 
     @extend_schema(request=PluginDistributionTaskCreateSerializer, responses=PluginTaskUuidResponseSerializer)
     def post(self, request, plugin_id):
+        """处理插件创建文件分发任务的 POST 请求。"""
         return plugin_api.plugin_create_distribution_task(request, plugin_id=plugin_id)
 
 
@@ -988,6 +1057,7 @@ class PluginDistributionTasksAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginDistributionTasksQuerySerializer], responses=PluginDistributionTasksResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件分发任务清单查询的 GET 请求。"""
         return plugin_api.plugin_distribution_tasks(request, plugin_id=plugin_id)
 
 
@@ -999,6 +1069,7 @@ class PluginDistributionTaskDetailAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[PluginTaskUuidQuerySerializer], responses=PluginDistributionTaskDetailResponseSerializer)
     def get(self, request, plugin_id):
+        """处理插件分发任务详情查询的 GET 请求。"""
         return plugin_api.plugin_distribution_task_detail(request, plugin_id=plugin_id)
 
 
@@ -1025,20 +1096,25 @@ class PluginRouteAPIView(SerializerAPIView):
 
     @extend_schema(responses=PluginRouteResponseSerializer)
     def get(self, request, plugin_id, route_path):
+        """处理插件自定义路由 GET 请求。"""
         return plugin_api.plugin_route_handler(request, plugin_id=plugin_id, route_path=route_path)
 
     @extend_schema(request=PluginRoutePayloadSerializer, responses=PluginRouteResponseSerializer)
     def post(self, request, plugin_id, route_path):
+        """处理插件自定义路由 POST 请求。"""
         return plugin_api.plugin_route_handler(request, plugin_id=plugin_id, route_path=route_path)
 
     @extend_schema(request=PluginRoutePayloadSerializer, responses=PluginRouteResponseSerializer)
     def put(self, request, plugin_id, route_path):
+        """处理插件自定义路由 PUT 请求。"""
         return plugin_api.plugin_route_handler(request, plugin_id=plugin_id, route_path=route_path)
 
     @extend_schema(request=PluginRoutePayloadSerializer, responses=PluginRouteResponseSerializer)
     def patch(self, request, plugin_id, route_path):
+        """处理插件自定义路由 PATCH 请求。"""
         return plugin_api.plugin_route_handler(request, plugin_id=plugin_id, route_path=route_path)
 
     @extend_schema(request=PluginRoutePayloadSerializer, responses=PluginRouteResponseSerializer)
     def delete(self, request, plugin_id, route_path):
+        """处理插件自定义路由 DELETE 请求。"""
         return plugin_api.plugin_route_handler(request, plugin_id=plugin_id, route_path=route_path)
