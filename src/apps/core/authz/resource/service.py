@@ -50,6 +50,14 @@ class ResourceAuthzService:
 
     @staticmethod
     def _normalize_user_id(user: Any) -> int | None:
+        """将用户对象归一化为整型 user_id，无法解析时返回 None。
+
+        Args:
+            user: 用户对象或任意可提取 id 的对象。
+
+        Returns:
+            整型用户 ID；user 为 None、无 id 属性或不可转整数时返回 None。
+        """
         if user is None:
             return None
         uid = getattr(user, "id", None)
@@ -61,6 +69,7 @@ class ResourceAuthzService:
             return None
 
     def _get_principal(self, user: Any):
+        """从用户对象构建授权主体（principal）。"""
         return default_authorization_service._principal_from_user(user)
 
     @staticmethod
@@ -312,6 +321,17 @@ class ResourceAuthzService:
         *,
         now: datetime | None = None,
     ) -> ResourceDecision:
+        """对单个节点执行资源作用域授权裁决。
+
+        Args:
+            user: 目标用户。
+            node_uuid: 节点 UUID。
+            permission_code: 待裁决的权限码。
+            now: 判定时间，缺省取当前时间。
+
+        Returns:
+            授权裁决结果，含 allowed 与命中的原因 trace。
+        """
         clean_uuid = str(node_uuid or "").strip()
         clean_code = str(permission_code or "").strip()
         user_id = self._normalize_user_id(user)
@@ -372,6 +392,17 @@ class ResourceAuthzService:
         *,
         now: datetime | None = None,
     ) -> ResourceDecision:
+        """对单个节点组（集群）执行资源作用域授权裁决。
+
+        Args:
+            user: 目标用户。
+            group_id: 节点组 ID。
+            permission_code: 待裁决的权限码。
+            now: 判定时间，缺省取当前时间。
+
+        Returns:
+            授权裁决结果，含 allowed 与命中的原因 trace。
+        """
         clean_gid = str(group_id or "").strip()
         clean_code = str(permission_code or "").strip()
         user_id = self._normalize_user_id(user)
@@ -430,18 +461,30 @@ class ResourceAuthzService:
     # ------------------------------------------------------------------
 
     def can_node(self, user: Any, node_uuid: str | UUID, permission_code: str) -> bool:
+        """快捷判断：用户是否对节点拥有指定权限。"""
         return self.resolve_node_permission(user, node_uuid, permission_code).allowed
 
     def require_node(self, user: Any, node_uuid: str | UUID, permission_code: str) -> ResourceDecision:
+        """断言用户对节点拥有指定权限，否则抛 AuthorizationDenied。
+
+        Raises:
+            AuthorizationDenied: 节点权限裁决不通过。
+        """
         decision = self.resolve_node_permission(user, node_uuid, permission_code)
         if not decision.allowed:
             raise AuthorizationDenied(f"node_permission_denied:{permission_code}")
         return decision
 
     def can_group(self, user: Any, group_id: int | str, permission_code: str) -> bool:
+        """快捷判断：用户是否对节点组拥有指定权限。"""
         return self.resolve_group_permission(user, group_id, permission_code).allowed
 
     def require_group(self, user: Any, group_id: int | str, permission_code: str) -> ResourceDecision:
+        """断言用户对节点组拥有指定权限，否则抛 AuthorizationDenied。
+
+        Raises:
+            AuthorizationDenied: 节点组权限裁决不通过。
+        """
         decision = self.resolve_group_permission(user, group_id, permission_code)
         if not decision.allowed:
             raise AuthorizationDenied(f"group_permission_denied:{permission_code}")
@@ -459,6 +502,17 @@ class ResourceAuthzService:
         *,
         now: datetime | None = None,
     ) -> QuerySet:
+        """返回用户有权查看的节点 queryset（SQL 索引下推过滤）。
+
+        Args:
+            user: 目标用户。
+            permission_code: 用于过滤的权限码。
+            base_qs: 基础 queryset，缺省为全部节点。
+            now: 判定时间，缺省取当前时间。
+
+        Returns:
+            过滤后的节点 queryset；用户禁用时为空集，超管不缩减。
+        """
         from src.apps.node_manager.models import Node
 
         qs = base_qs if base_qs is not None else Node.objects.all()
@@ -504,6 +558,17 @@ class ResourceAuthzService:
         *,
         now: datetime | None = None,
     ) -> QuerySet:
+        """返回用户有权查看的节点组 queryset（SQL 索引下推过滤）。
+
+        Args:
+            user: 目标用户。
+            permission_code: 用于过滤的权限码。
+            base_qs: 基础 queryset，缺省为全部节点组。
+            now: 判定时间，缺省取当前时间。
+
+        Returns:
+            过滤后的节点组 queryset；用户禁用时为空集，超管不缩减。
+        """
         from src.apps.group.manager.models import Node_Group
 
         qs = base_qs if base_qs is not None else Node_Group.objects.all()
@@ -547,6 +612,7 @@ class ResourceAuthzService:
 
     @staticmethod
     def _catalog_codes_for_scope(scope: str) -> list[str]:
+        """列出权限目录中声明属于指定作用域的全部启用权限码。"""
         from src.apps.permission_manager.models import PermissionCode
 
         codes: list[str] = []
@@ -564,6 +630,17 @@ class ResourceAuthzService:
         codes: Sequence[str] | None = None,
         now: datetime | None = None,
     ) -> EffectiveResourcePermissions:
+        """计算用户对单个节点的有效权限集合。
+
+        Args:
+            user: 目标用户。
+            node_uuid: 节点 UUID。
+            codes: 目标权限码集合，缺省取节点作用域全部目录码。
+            now: 判定时间，缺省取当前时间。
+
+        Returns:
+            有效权限结果：允许集、显式拒绝集与是否全部放行。
+        """
         clean_uuid = str(node_uuid or "").strip()
         target_codes = list(codes) if codes is not None else self._catalog_codes_for_scope("node")
         principal = self._get_principal(user)
@@ -629,6 +706,17 @@ class ResourceAuthzService:
         codes: Sequence[str] | None = None,
         now: datetime | None = None,
     ) -> EffectiveResourcePermissions:
+        """计算用户对单个节点组的有效权限集合。
+
+        Args:
+            user: 目标用户。
+            group_id: 节点组 ID。
+            codes: 目标权限码集合，缺省取节点组作用域全部目录码。
+            now: 判定时间，缺省取当前时间。
+
+        Returns:
+            有效权限结果：允许集、显式拒绝集与是否全部放行。
+        """
         clean_gid = str(group_id or "").strip()
         target_codes = list(codes) if codes is not None else self._catalog_codes_for_scope("node_group")
         principal = self._get_principal(user)

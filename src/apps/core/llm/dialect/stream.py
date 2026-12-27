@@ -44,14 +44,10 @@ _SSE_DONE = "[DONE]"
 class StreamOptions:
     """一次流式转换的配置。
 
-    Attributes
-    ----------
-    model:
-        面向客户端的模型名。
-    response_id:
-        响应 id 种子；目标格式可据此派生。
-    include_usage:
-        是否向客户端发 usage 帧。
+    Attributes:
+        model: 面向客户端的模型名。
+        response_id: 响应 id 种子；目标格式可据此派生。
+        include_usage: 是否向客户端发 usage 帧。
     """
 
     model: str = ""
@@ -97,6 +93,7 @@ class StreamConverter:
         target: Format,
         options: StreamOptions | None = None,
     ) -> None:
+        """初始化有状态转换器；源与目标格式相同时直接拒绝。"""
         if source is target:
             raise ConversionError(
                 "same_dialect",
@@ -132,14 +129,10 @@ class StreamConverter:
     def feed(self, raw_line: str) -> list[Frame]:
         """喂入一行上游 SSE 原始文本。
 
-        Parameters
-        ----------
-        raw_line:
-            上游的一个 SSE 行（可含 `data:` 前缀、`event:` 前缀或空行）。
+        Args:
+            raw_line: 上游的一个 SSE 行（可含 `data:` 前缀、`event:` 前缀或空行）。
 
-        Returns
-        -------
-        list[Frame]
+        Returns:
             需要写给客户端的帧；空列表表示该行无输出（如注释、空行）。
         """
         frames: list[Frame] = []
@@ -153,9 +146,7 @@ class StreamConverter:
         上游正常发了终止事件时这里只补 `[DONE]`；上游是 EOF 截断（未发终止）
         时仍需发出可识别的结束，避免客户端永久等待。
 
-        Returns
-        -------
-        list[Frame]
+        Returns:
             收尾帧。
         """
         frames: list[Frame] = []
@@ -587,6 +578,7 @@ class StreamConverter:
     def _encode_anthropic(self, event: Event) -> list[Frame]:
         """编码为 Anthropic Messages 的流式帧。"""
         def frame(name: str, payload: Mapping[str, Any]) -> Frame:
+            """构造带 event 名的 Anthropic SSE 帧。"""
             return Frame(event=name, data=json.dumps(payload, ensure_ascii=False))
 
         if event.kind is EventKind.START:
@@ -727,6 +719,7 @@ class StreamConverter:
     def _encode_responses(self, event: Event) -> list[Frame]:
         """编码为 OpenAI Responses 的流式帧。"""
         def frame(payload: Mapping[str, Any]) -> Frame:
+            """构造仅含 data 载荷的 Responses SSE 帧。"""
             return Frame(data=json.dumps(payload, ensure_ascii=False))
 
         if event.kind is EventKind.START:

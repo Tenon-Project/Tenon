@@ -1,9 +1,8 @@
-"""Owner-scoped admission of verified managed builder outputs.
+"""按 owner 隔离的受管构建产物准入。
 
-Trust is provisioned exclusively by the operator in a host-local policy file.
-A plugin can request admission by job identity, but cannot supply credentials,
-network destinations, build receipts, repositories, or pool authorization.
-Legacy manually allowlisted images do not depend on this optional facility.
+信任仅由运维在主机本地策略文件中预先配置。插件只能凭构建任务身份申请准入，
+不能自行提供凭据、网络目标、构建回执、仓库或资源池授权。
+旧式手动加白的镜像不依赖此可选设施。
 """
 from __future__ import annotations
 
@@ -35,11 +34,13 @@ _OCI_MANIFEST = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.
 
 
 class ManagedImageUnavailable(RuntimeError):
-    """The configured source is absent, invalid, or temporarily unreachable."""
+    """配置的策略源缺失、非法或暂时不可达。"""
 
 
 @dataclass(frozen=True, slots=True)
 class ManagedImagePolicy:
+    """单个 owner 的受管镜像信任策略：构建源、仓库、令牌与 CA 文件及允许的池。"""
+
     builder_origin: str
     repository: str
     token_file: str
@@ -48,6 +49,18 @@ class ManagedImagePolicy:
 
 
 def _bounded_read(path: str, limit: int) -> bytes:
+    """读取文件内容并限制最大字节数，超限即报错。
+
+    Args:
+        path: 文件路径。
+        limit: 允许的最大字节数。
+
+    Returns:
+        文件原始字节内容。
+
+    Raises:
+        ValueError: 文件内容超过限制。
+    """
     with Path(path).open("rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
@@ -56,6 +69,17 @@ def _bounded_read(path: str, limit: int) -> bytes:
 
 
 def _policy(owner: str) -> ManagedImagePolicy | None:
+    """从主机本地策略文件加载并校验指定 owner 的受管镜像策略。
+
+    Args:
+        owner: 插件 owner 标识符。
+
+    Returns:
+        该 owner 的策略对象；未配置或策略文件未设置时返回 None。
+
+    Raises:
+        ManagedImageUnavailable: 策略文件缺失、非法或校验失败。
+    """
     path = settings.RUNTIME_MANAGED_IMAGE_POLICIES_FILE
     if not path:
         return None
@@ -63,7 +87,7 @@ def _policy(owner: str) -> ManagedImagePolicy | None:
         config = json.loads(_bounded_read(path, 65536))
         if type(config) is not dict:
             raise ValueError("invalid policy mapping")
-        # Builder job identity is tenant-less; reject ambiguous trust sources.
+        # 构建任务身份不带租户信息；拒绝存在歧义的信任源。
         origins: set[tuple[str, int]] = set()
         repositories: set[str] = set()
         for policy_owner, entry in config.items():
@@ -117,10 +141,17 @@ def _policy(owner: str) -> ManagedImagePolicy | None:
 
 
 def managed_builder_tls_policy(*, owner: str, url: str) -> ManagedImagePolicy | None:
-    """Select private TLS trust only for a configured owner's exact HTTPS origin.
+    """仅为已配置 owner 的精确 HTTPS 构建源选择私有 TLS 信任。
 
-    Used by the existing host-authenticated HTTP adapter. The plugin cannot
-    supply a CA path or verifier flags. All other egress uses default trust.
+    供既有的主机认证 HTTP 适配器使用。插件不能提供 CA 路径或校验器标志。
+    其余出站流量一律使用默认信任。
+
+    Args:
+        owner: 插件 owner 标识符。
+        url: 即将发起请求的目标 URL。
+
+    Returns:
+        URL 与策略中 builder_origin 完全一致时返回该策略，否则返回 None。
     """
     try:
         policy = _policy(owner)
@@ -135,12 +166,28 @@ def managed_builder_tls_policy(*, owner: str, url: str) -> ManagedImagePolicy | 
 
 
 class _RejectRedirect(HTTPRedirectHandler):
+    """拒绝所有重定向的 HTTP 处理器，防止构建源被劫持到任意地址。"""
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """对任何重定向响应直接抛出 HTTPError。"""
         raise HTTPError(req.full_url, code, "managed image builder redirect rejected", headers, fp)
 
 
 def _fetch_builder_result(policy: ManagedImagePolicy, job_id: str, live: bool = False, timeout_seconds: float = 10.0) -> object:
-    """Read the authenticated builder's own record, never a plugin receipt."""
+    """读取受信任构建服务自己的任务记录，绝不采信插件提交的回执。
+
+    Args:
+        policy: 该 owner 的受管镜像策略。
+        job_id: 构建任务标识符。
+        live: 是否请求实时校验端点（/verify）。
+        timeout_seconds: 请求超时秒数。
+
+    Returns:
+        构建服务返回的 JSON 记录。
+
+    Raises:
+        ManagedImageUnavailable: 凭据非法、请求失败或响应超限（不泄漏 URL、请求头或凭据）。
+    """
     try:
         token = _bounded_read(policy.token_file, 4096).decode("ascii").rstrip("\n")
         if len(token) < 32 or any(not 32 < ord(c) < 127 for c in token):
@@ -156,11 +203,27 @@ def _fetch_builder_result(policy: ManagedImagePolicy, job_id: str, live: bool = 
             raise ValueError("builder response exceeds limit")
         return json.loads(raw)
     except (OSError, ValueError, TypeError, URLError) as exc:
-        # Do not expose URL/request headers or credential material at the SDK boundary.
+        # SDK 边界不暴露 URL、请求头或凭据材料。
         raise ManagedImageUnavailable("managed image builder verification unavailable") from None
 
 
 def _validated_record(result: object, *, job_id: str, arch: str, digest: str, recipe_hash: str, policy: ManagedImagePolicy) -> datetime:
+    """校验构建服务返回的记录与期望的任务身份完全一致。
+
+    Args:
+        result: 构建服务返回的 JSON 记录。
+        job_id: 期望的构建任务标识符。
+        arch: 期望的架构。
+        digest: 期望的镜像摘要（sha256:...）。
+        recipe_hash: 期望的配方哈希。
+        policy: 该 owner 的受管镜像策略。
+
+    Returns:
+        记录中的构建完成时间。
+
+    Raises:
+        ManagedImageUnavailable: 记录字段不匹配、时间非法、manifest 摘要不符或证据缺失。
+    """
     if type(result) is not dict or any(result.get(field) != value for field, value in {
         "job_id": job_id, "arch": arch, "recipe_hash": recipe_hash,
         "digest": digest, "state": "succeeded", "scan": "clean",
@@ -173,8 +236,8 @@ def _validated_record(result: object, *, job_id: str, arch: str, digest: str, re
             raise ValueError("invalid builder time")
     except (KeyError, TypeError, ValueError):
         raise ManagedImageUnavailable("managed image completion time unavailable") from None
-    # Builder is independently TLS-authenticated and checks platform from the
-    # single-image config pulled by digest. Bind exact bytes again at the host.
+    # 构建服务已独立做 TLS 认证并按摘要拉取单镜像配置核对平台；
+    # 主机侧再对精确字节做一次绑定校验。
     manifest = result.get("manifest")
     if type(manifest) is not str or len(manifest) > 512000:
         raise ManagedImageUnavailable("managed image manifest unavailable")
@@ -197,6 +260,20 @@ def _validated_record(result: object, *, job_id: str, arch: str, digest: str, re
 
 
 def admit_managed_image(*, owner: str, value: object) -> dict[str, object]:
+    """为指定 owner 准入一个已验证的受管构建镜像。
+
+    Args:
+        owner: 插件 owner 标识符。
+        value: 准入请求字段（job_id、arch、image_digest、recipe_hash）。
+
+    Returns:
+        准入结果字典（admitted、repository、image_digest、architecture）。
+
+    Raises:
+        PermissionError: owner 非法、未启用、准入已被吊销或需重新构建。
+        ValueError: 准入字段或任务身份非法。
+        ManagedImageUnavailable: 构建结果不可用、校验失败或校验期间策略变更。
+    """
     if not isinstance(owner, str) or not _OWNER.fullmatch(owner):
         raise PermissionError("invalid managed image owner")
     if type(value) is not dict or set(value) != {"job_id", "arch", "image_digest", "recipe_hash"}:
@@ -223,8 +300,8 @@ def admit_managed_image(*, owner: str, value: object) -> dict[str, object]:
             defaults={"builder_job_id": job_id, "recipe_hash": recipe_hash, "builder_finished_at": finished_at},
         )
         admission = RuntimeManagedImageAdmission.objects.select_for_update().get(pk=admission.pk)
-        # A different verified build can independently authorize the same bytes;
-        # rebinding a previously revoked image requires a distinct fresh job.
+        # 不同的已验证构建可独立授权相同字节；
+        # 恢复一个曾被吊销的镜像需要另一个全新的构建任务。
         if admission.revoked_at is not None:
             if admission.builder_job_id == job_id or finished_at <= admission.revoked_at + timedelta(seconds=5):
                 raise PermissionError("managed image admission has been revoked; rebuild required")
@@ -234,8 +311,8 @@ def admit_managed_image(*, owner: str, value: object) -> dict[str, object]:
             admission.revoked_at = None
             admission.save(update_fields=["builder_job_id", "recipe_hash", "builder_finished_at", "revoked_at"])
         elif admission.builder_job_id != job_id and finished_at > admission.builder_finished_at:
-            # Identical bytes can result from a newer legitimate build. Keep
-            # latest verified provenance for future live registry checks.
+            # 相同字节可能来自更新一次的合法构建。保留最新已验证的
+            # 溯源信息，供后续实时仓库检查使用。
             admission.builder_job_id = job_id
             admission.recipe_hash = recipe_hash
             admission.builder_finished_at = finished_at
@@ -244,6 +321,16 @@ def admit_managed_image(*, owner: str, value: object) -> dict[str, object]:
 
 
 def _allowed_admissions(owner: str | None, pool_id: object):
+    """返回指定 owner 与资源池下当前有效的受管镜像准入记录集。
+
+    Args:
+        owner: 插件 owner 标识符，为空时返回空集。
+        pool_id: 资源池 UUID。
+
+    Returns:
+        未吊销且与策略匹配的准入记录 queryset；owner 未启用或池不在
+        授权列表时返回空 queryset。
+    """
     if not owner:
         return RuntimeManagedImageAdmission.objects.none()
     try:
@@ -259,19 +346,52 @@ def _allowed_admissions(owner: str | None, pool_id: object):
 
 
 def managed_image_allowed(*, owner: str | None, pool_id: object, architecture: str, image_digest: str) -> bool:
+    """判断指定架构与摘要的镜像是否在 owner 与池的准入白名单内。
+
+    Args:
+        owner: 插件 owner 标识符。
+        pool_id: 资源池 UUID。
+        architecture: 目标架构。
+        image_digest: 镜像摘要（sha256:...）。
+
+    Returns:
+        允许使用返回 True，否则 False。
+    """
     rows = _allowed_admissions(owner, pool_id).filter(architecture=architecture, image_digest=image_digest)
-    # Placement creation and rotation repeat this check while holding the
-    # transaction. Lock the admission then so retirement cannot race a start.
+    # 放置创建与轮换在持有事务时重复此检查；先锁准入行，
+    # 防止镜像退役与启动发生竞态。
     if connection.in_atomic_block:
         rows = rows.select_for_update()
     return rows.exists()
 
 
 def managed_image_candidates(*, owner: str, pool_id: object) -> tuple[tuple[str, str], ...]:
+    """列出指定 owner 与池下可用的受管镜像候选（架构与摘要对，最多 256 条）。
+
+    Args:
+        owner: 插件 owner 标识符。
+        pool_id: 资源池 UUID。
+
+    Returns:
+        按架构与摘要排序的 (architecture, image_digest) 元组序列。
+    """
     return tuple(_allowed_admissions(owner, pool_id).order_by("architecture", "image_digest").values_list("architecture", "image_digest")[:256])
 
 
 def _validate_image_identity(owner: str, value: object) -> tuple[str, str]:
+    """校验镜像身份输入（owner 与架构、摘要字段）。
+
+    Args:
+        owner: 插件 owner 标识符。
+        value: 包含 architecture 与 image_digest 的字典。
+
+    Returns:
+        (架构, 镜像摘要) 二元组。
+
+    Raises:
+        PermissionError: owner 非法。
+        ValueError: 字段集合或取值非法。
+    """
     if not isinstance(owner, str) or not _OWNER.fullmatch(owner):
         raise PermissionError("invalid managed image owner")
     if type(value) is not dict or set(value) != {"architecture", "image_digest"}:
@@ -283,6 +403,16 @@ def _validate_image_identity(owner: str, value: object) -> tuple[str, str]:
 
 
 def _find_current_admission(owner: str, arch: str, digest: str):
+    """查找当前有效且未吊销的准入记录及其策略。
+
+    Args:
+        owner: 插件 owner 标识符。
+        arch: 目标架构。
+        digest: 镜像摘要。
+
+    Returns:
+        (准入记录, 策略) 二元组；任一不可用时均为 None。
+    """
     try:
         policy = _policy(owner)
     except ManagedImageUnavailable:
@@ -297,32 +427,59 @@ def _find_current_admission(owner: str, arch: str, digest: str):
 
 
 def check_managed_image(*, owner: str, value: object) -> dict[str, object]:
-    """Read only the current owner's persisted admission and active host policy."""
+    """只读检查：当前 owner 的持久化准入记录与主机生效策略。
+
+    Args:
+        owner: 插件 owner 标识符。
+        value: 包含 architecture 与 image_digest 的字典。
+
+    Returns:
+        检查结果字典（admitted、architecture、image_digest）。
+    """
     arch, digest = _validate_image_identity(owner, value)
     row, _ = _find_current_admission(owner, arch, digest)
     return {"admitted": row is not None, "architecture": arch, "image_digest": digest}
 
 
 def verify_managed_image(*, owner: str, value: object, timeout_seconds: float = 10.0) -> dict[str, object]:
-    """Recheck actual pinned image existence at the fixed trusted builder."""
+    """向固定的受信任构建服务实时复查已锁定镜像的存在性。
+
+    Args:
+        owner: 插件 owner 标识符。
+        value: 包含 architecture 与 image_digest 的字典。
+        timeout_seconds: 请求超时秒数。
+
+    Returns:
+        验证结果字典（verified、architecture、image_digest）。
+    """
     arch, digest = _validate_image_identity(owner, value)
     row, policy = _find_current_admission(owner, arch, digest)
     if row is None or policy is None:
         return {"verified": False, "architecture": arch, "image_digest": digest}
-    # Only the host-persisted job binding can choose the builder route.
+    # 只有主机持久化的任务绑定才能决定构建服务路由。
     result = _fetch_builder_result(policy, row.builder_job_id, True, timeout_seconds)
     _validated_record(result, job_id=row.builder_job_id, arch=arch, digest=digest, recipe_hash=row.recipe_hash, policy=policy)
-    # Recheck the record after I/O: retirement or config replacement won.
+    # I/O 之后复查记录：退役或配置替换可能已抢先发生。
     current, current_policy = _find_current_admission(owner, arch, digest)
     verified = current is not None and current.pk == row.pk and current.builder_job_id == row.builder_job_id and current_policy == policy
     return {"verified": verified, "architecture": arch, "image_digest": digest}
 
 
 def revoke_managed_image(*, owner: str, value: object) -> dict[str, object]:
-    """Retire an owner image after its domain has removed all references.
+    """在领域侧移除全部引用后退役某个 owner 的受管镜像。
 
-    Host still checks current placements and unresolved leases; historical
-    released placements are preserved, and manual legacy allowlists unchanged.
+    主机仍检查当前放置与未释放的租约；历史已释放的放置记录保留，
+    手动 legacy 加白名单不受影响。
+
+    Args:
+        owner: 插件 owner 标识符。
+        value: 包含 architecture 与 image_digest 的字典。
+
+    Returns:
+        吊销结果字典（revoked）；无匹配记录时同样返回 revoked=True。
+
+    Raises:
+        PermissionError: 仍有当前放置或未释放租约引用该镜像。
     """
     arch, digest = _validate_image_identity(owner, value)
     with transaction.atomic():

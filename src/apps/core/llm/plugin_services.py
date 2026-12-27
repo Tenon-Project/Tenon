@@ -24,6 +24,8 @@ from src.apps.core.plugin_services.contracts import (
 
 @dataclass(frozen=True)
 class LLMRelayTicketIssueRequest:
+    """中转票据签发请求：指定供应商与会话键，用途缺省为 workspace_ai。"""
+
     provider_key: str
     session_key: str
     purpose: str = "workspace_ai"
@@ -31,6 +33,8 @@ class LLMRelayTicketIssueRequest:
 
 @dataclass(frozen=True)
 class LLMRelayTicketResponse:
+    """票据签发结果：票据、中转基址、供应商标识与有效期秒数。"""
+
     ticket: str
     relay_base_url: str
     provider_key: str

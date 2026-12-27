@@ -50,6 +50,7 @@ def publish_guard_event(
         headline=str(headline or "")[:255],
     )
     def _publish() -> None:
+        """事务提交后构造域事件并经事件总线与实时通道双路发布。"""
         event_id = str(uuid4())
         event = DomainEvent(
             event_id=event_id,

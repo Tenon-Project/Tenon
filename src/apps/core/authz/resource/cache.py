@@ -33,6 +33,7 @@ _LOCAL_EPOCH_COUNTER = 0
 
 
 def _bump_epoch_now() -> None:
+    """立即递增全局授权代次（时间戳 + 本地计数防同毫秒碰撞）。"""
     global _LOCAL_EPOCH_COUNTER
     _LOCAL_EPOCH_COUNTER += 1
     try:
@@ -51,6 +52,7 @@ def invalidate_resource_authz_cache(*, immediate: bool = False) -> None:
 
 
 def get_cached_user_grants(user_id: int, group_sig: str = "", *, epoch: str | None = None) -> Any | None:
+    """按当前代次读取用户授权缓存；未提交事务内不读共享缓存。"""
     # 未提交事务内的读不命中共享缓存，避免读到与本事务视图不一致的数据
     if connection.in_atomic_block:
         return None
@@ -62,6 +64,7 @@ def get_cached_user_grants(user_id: int, group_sig: str = "", *, epoch: str | No
 
 
 def set_cached_user_grants(user_id: int, value: Any, group_sig: str = "", *, read_epoch: str | None = None) -> None:
+    """按当前代次写入用户授权缓存；代次并发变更时放弃写入。"""
     # 严禁将未提交事务中的数据发布到共享缓存；写入前校验代次未发生并发变更（防 R10 旧结果回填新代）
     if connection.in_atomic_block:
         return
@@ -79,6 +82,7 @@ def set_cached_user_grants(user_id: int, value: Any, group_sig: str = "", *, rea
 
 
 def get_cached_decision(user_id: int, scope_type: str, scope_id: str, code: str) -> Any | None:
+    """按当前代次读取单资源授权裁决缓存。"""
     epoch = get_resource_authz_epoch()
     try:
         return cache.get(f"{CACHE_PREFIX_RESOURCE_AUTHZ_DECISION}{epoch}:{user_id}:{scope_type}:{scope_id}:{code}")
@@ -87,6 +91,7 @@ def get_cached_decision(user_id: int, scope_type: str, scope_id: str, code: str)
 
 
 def set_cached_decision(user_id: int, scope_type: str, scope_id: str, code: str, value: Any) -> None:
+    """按当前代次写入单资源授权裁决缓存。"""
     epoch = get_resource_authz_epoch()
     try:
         cache.set(

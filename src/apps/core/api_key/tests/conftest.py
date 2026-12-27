@@ -23,6 +23,7 @@ def db_clean_cache(db):
 
 @pytest.fixture
 def super_admin_group(db_clean_cache):
+    """创建内置 super_admin 权限组并挂通配节点，返回组对象。"""
     group, _ = PermissionGroup.objects.get_or_create(
         key="super_admin",
         defaults={"name": "超级管理员", "builtin": True, "weight": 1000},
@@ -47,22 +48,28 @@ class TwoFactorStub:
     """
 
     def __init__(self) -> None:
+        """初始化验证码白名单与已绑定用户集合。"""
         self._verify_codes: dict[int, set[str]] = {}
         self._bound: set[int] = set()
 
     def bind(self, user) -> None:
+        """将用户标记为已绑定 2FA。"""
         self._bound.add(int(getattr(user, "pk", 0) or 0))
 
     def unbind(self, user) -> None:
+        """取消用户的 2FA 绑定标记。"""
         self._bound.discard(int(getattr(user, "pk", 0) or 0))
 
     def allow_verify(self, user, code: str) -> None:
+        """为用户登记一个可通过验证的 2FA 码。"""
         self._verify_codes.setdefault(int(getattr(user, "pk", 0) or 0), set()).add(str(code))
 
     def _user_id(self, payload: dict) -> int:
+        """从 hook 载荷中提取用户 ID，缺省返回 0。"""
         return int((payload.get("user") or {}).get("id") or 0)
 
     def _hook(self, hook_name: str, payload: dict):
+        """按 hook 名称分派：verify 校验绑定与码白名单，user_state 返回绑定状态。"""
         if hook_name == "verify":
             uid = self._user_id(payload)
             code = str(payload.get("code") or "")

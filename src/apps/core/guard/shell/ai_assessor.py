@@ -87,6 +87,7 @@ class LLMConnectorProvider(AIProvider):
 只返回 JSON，不要其他文字。"""
 
     def __init__(self, provider_key: str, model_name: str = "") -> None:
+        """保存 LLM 供应商标识与模型名。"""
         self.provider_key = str(provider_key or "").strip()
         self.model_name = str(model_name or "").strip()
 
@@ -146,6 +147,7 @@ class AIAssessor:
         cache_ttl_s: int = 300,
         timeout_s: float = 8.0,
     ) -> None:
+        """保存评估提供者、阈值、缓存 TTL 与超时配置。"""
         self.provider = provider
         self.threshold = threshold
         self.cache_ttl_s = cache_ttl_s
@@ -223,6 +225,7 @@ class AIAssessor:
             return None
 
         def pick(guard_key: str, legacy_key: str, default: str) -> str:
+            """优先取 Guard 新键，缺失时回退旧 AI 安全评估键。"""
             guard_value = str(raw.get(guard_key) or "").strip()
             if guard_value:
                 return guard_value

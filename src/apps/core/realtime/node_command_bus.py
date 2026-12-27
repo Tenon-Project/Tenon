@@ -17,26 +17,32 @@ class NodeCommandBus:
     """仅服务于非节点（浏览器/插件实时流）的 Channels 组与单通道事件发布。"""
 
     def __init__(self, adapter: ChannelsNodeAdapter | None = None):
+        """初始化事件总线，缺省使用全局 Channels 适配器。"""
         self._adapter = adapter or default_channels_node_adapter
 
     async def send_control_message(self, message: NodeChannelMessage) -> NodeCommandResult:
+        """向节点控制组播组发布异步控制消息。"""
         await self._adapter.send_to_group(f"NodeControl_{message.node_uuid}", self._to_event(message))
         return NodeCommandResult(request_id=message.request_id, status="sent")
 
     async def send_channel_event(self, channel_name: str, message: NodeChannelMessage) -> NodeCommandResult:
+        """向指定 Channels 频道发布异步事件。"""
         await self._adapter.send_to_channel(channel_name, self._to_event(message))
         return NodeCommandResult(request_id=message.request_id, status="sent")
 
     def send_control_message_sync(self, message: NodeChannelMessage) -> NodeCommandResult:
+        """同步向节点控制组播组发布控制消息。"""
         self._adapter.send_to_group_sync(f"NodeControl_{message.node_uuid}", self._to_event(message))
         return NodeCommandResult(request_id=message.request_id, status="sent")
 
     def send_channel_event_sync(self, channel_name: str, message: NodeChannelMessage) -> NodeCommandResult:
+        """同步向指定 Channels 频道发布事件。"""
         self._adapter.send_to_channel_sync(channel_name, self._to_event(message))
         return NodeCommandResult(request_id=message.request_id, status="sent")
 
     @staticmethod
     def _to_event(message: NodeChannelMessage) -> dict[str, Any]:
+        """将 NodeChannelMessage 序列化为可组播的事件字典。"""
         payload = message.payload
         if is_dataclass(payload):
             payload = asdict(payload)

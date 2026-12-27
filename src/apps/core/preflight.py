@@ -361,6 +361,7 @@ def run_preflight(
             box: queue.Queue[tuple[bool, str]] = result_box,
             target: Prober = prober,
         ) -> None:
+            """在工作线程内执行单项探测并把结果写入队列。"""
             try:
                 box.put(target(), block=False)
             except Exception as exc:  # 看门狗：单项探测异常不中断其余项的汇总
@@ -421,6 +422,7 @@ class PreflightBlockingError(Exception):
     """
 
     def __init__(self, message: str, report: PreflightReport) -> None:
+        """初始化异常消息并保存预检汇总报告。"""
         super().__init__(message)
         self.report = report
 

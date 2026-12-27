@@ -1,3 +1,5 @@
+"""运行时卷控制测试：恢复点创建、镜像迁移、恢复回滚与卷删除幂等。"""
+
 from __future__ import annotations
 
 import uuid
@@ -12,6 +14,7 @@ from src.apps.core.runtime_control.tests.support import runtime_spec_payload
 
 
 def _recovery_request(resource_id: str, volume_ref: str) -> dict[str, object]:
+    """构造创建恢复点的标准请求字段。"""
     return {
         "schema_version": 1,
         "resource_id": resource_id,
@@ -29,7 +32,10 @@ def _recovery_request(resource_id: str, volume_ref: str) -> dict[str, object]:
 
 
 class FakeVolumeGateway:
+    """记录卷控制调用的网关替身，覆盖删除、恢复点与迁移操作。"""
+
     def __init__(self) -> None:
+        """初始化五类操作记录列表。"""
         self.recoveries = []
         self.migrations = []
         self.restores = []
@@ -37,6 +43,7 @@ class FakeVolumeGateway:
         self.volume_deletions = []
 
     def delete_volume(self, payload):
+        """记录卷删除请求并返回删除成功结果。"""
         self.volume_deletions.append(payload)
         command = payload["command"]
         return {
@@ -47,6 +54,7 @@ class FakeVolumeGateway:
         }
 
     def create_recovery_point(self, payload):
+        """记录恢复点创建请求并返回就绪结果。"""
         self.recoveries.append(payload)
         command = payload["command"]
         return {
@@ -62,6 +70,7 @@ class FakeVolumeGateway:
         }
 
     def migrate_volume(self, payload):
+        """记录卷迁移请求并返回迁移就绪与健康检查结果。"""
         self.migrations.append(payload)
         command = payload["command"]
         return {
@@ -79,6 +88,7 @@ class FakeVolumeGateway:
         }
 
     def restore_recovery_point(self, payload):
+        """记录恢复点回滚请求并返回恢复成功结果。"""
         self.restores.append(payload)
         command = payload["command"]
         return {
@@ -90,6 +100,7 @@ class FakeVolumeGateway:
         }
 
     def delete_recovery_point(self, payload):
+        """记录恢复点删除请求并返回删除成功结果。"""
         self.deletions.append(payload)
         command = payload["command"]
         return {
@@ -103,6 +114,7 @@ class FakeVolumeGateway:
 
 @pytest.mark.django_db(transaction=True)
 def test_volume_control_resolves_current_placement_hides_host_and_requires_absent_runtime():
+    """卷控制解析当前放置、隐藏 host 信息且要求运行时时已停止。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.volume_control import (
         RuntimeVolumeControlError,
@@ -183,6 +195,7 @@ def test_volume_control_resolves_current_placement_hides_host_and_requires_absen
 
 @pytest.mark.django_db(transaction=True)
 def test_volume_control_routes_migrate_and_restore_with_strict_recovery_binding():
+    """迁移与恢复严格按恢复点绑定路由，删除后各操作只触达一次网关。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.volume_control import (
         RuntimeVolumeControlService,
@@ -278,6 +291,7 @@ def test_volume_control_routes_migrate_and_restore_with_strict_recovery_binding(
 
 
 def _volume_delete_request(resource_id: str, volume_ref: str) -> dict[str, object]:
+    """构造卷删除请求字段。"""
     return {
         "schema_version": 1,
         "resource_id": resource_id,

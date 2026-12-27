@@ -82,20 +82,14 @@ class ValidatedModelEntry:
 def validate_provider_key(value: str) -> str:
     """校验供应商标识。
 
-    Parameters
-    ----------
-    value:
-        用户输入的标识。
+    Args:
+        value: 用户输入的标识。
 
-    Returns
-    -------
-    str
+    Returns:
         去空白后的标识。
 
-    Raises
-    ------
-    ProviderValidationError
-        格式不合法时抛出。
+    Raises:
+        ProviderValidationError: 格式不合法时抛出。
     """
     key = str(value or "").strip()
     if not PROVIDER_KEY_PATTERN.fullmatch(key):
@@ -110,20 +104,14 @@ def validate_base_url(value: str) -> str:
     因此不强制 TLS；但必须是 http/https 绝对地址且不含空白或控制字符，
     避免相对路径或 ``file://`` 之类的协议进入模型构造。
 
-    Parameters
-    ----------
-    value:
-        API 地址。
+    Args:
+        value: API 地址。
 
-    Returns
-    -------
-    str
+    Returns:
         去空白后的地址。
 
-    Raises
-    ------
-    ProviderValidationError
-        协议或格式不合法时抛出。
+    Raises:
+        ProviderValidationError: 协议或格式不合法时抛出。
     """
     url = str(value or "").strip()
     if not url or len(url) > 500:
@@ -139,20 +127,14 @@ def validate_base_url(value: str) -> str:
 def validate_models(raw: object) -> list[ValidatedModelEntry]:
     """校验并规范化模型目录。
 
-    Parameters
-    ----------
-    raw:
-        请求里的模型目录数组；``None`` 或空表示不配置模型。
+    Args:
+        raw: 请求里的模型目录数组；``None`` 或空表示不配置模型。
 
-    Returns
-    -------
-    list[ValidatedModelEntry]
+    Returns:
         规范化后的条目，顺序即展示顺序。
 
-    Raises
-    ------
-    ProviderValidationError
-        结构非法、字段越界或模型标识重复时抛出。
+    Raises:
+        ProviderValidationError: 结构非法、字段越界或模型标识重复时抛出。
     """
     if raw is None:
         return []
@@ -241,6 +223,7 @@ class LLMProviderCredentialService:
 
     @classmethod
     def _service(cls):
+        """获取凭据加密所用的插件密钥服务实例。"""
         from src.apps.plugin.core.secrets import get_secret_service
 
         return get_secret_service()
@@ -249,24 +232,16 @@ class LLMProviderCredentialService:
     def store(cls, provider_key: str, plaintext: str, *, actor_id: int | None = None) -> LLMProviderSecret:
         """加密保存（或轮换）供应商标识对应的凭据。
 
-        Parameters
-        ----------
-        provider_key:
-            供应商标识，作为凭据的稳定主键。
-        plaintext:
-            明文密钥；只在此处短暂存在。
-        actor_id:
-            操作人，用于审计归属。
+        Args:
+            provider_key: 供应商标识，作为凭据的稳定主键。
+            plaintext: 明文密钥；只在此处短暂存在。
+            actor_id: 操作人，用于审计归属。
 
-        Returns
-        -------
-        LLMProviderSecret
+        Returns:
             已保存的凭据行（只含加密值，不含明文）。
 
-        Raises
-        ------
-        ProviderValidationError
-            明文为空或过长时抛出。
+        Raises:
+            ProviderValidationError: 明文为空或过长时抛出。
         """
         value = str(plaintext or "").strip()
         if not value:
@@ -303,14 +278,10 @@ class LLMProviderCredentialService:
     def resolve(cls, provider_key: str) -> str:
         """解密读取凭据明文。
 
-        Parameters
-        ----------
-        provider_key:
-            供应商标识。
+        Args:
+            provider_key: 供应商标识。
 
-        Returns
-        -------
-        str
+        Returns:
             凭据明文；未配置时返回空串。调用方负责不落日志。
         """
         row = LLMProviderSecret.objects.filter(provider_key=provider_key).first()
@@ -330,14 +301,10 @@ class LLMProviderCredentialService:
     def delete(cls, provider_key: str) -> bool:
         """删除供应商凭据。
 
-        Parameters
-        ----------
-        provider_key:
-            供应商标识。
+        Args:
+            provider_key: 供应商标识。
 
-        Returns
-        -------
-        bool
+        Returns:
             是否确实删除了一条记录。
         """
         deleted, _ = LLMProviderSecret.objects.filter(provider_key=provider_key).delete()
@@ -393,16 +360,11 @@ class LLMProviderRepository:
     ) -> LLMProvider:
         """创建供应商。
 
-        Parameters
-        ----------
-        provider_key:
-            已校验的标识。
-        secret_key:
-            凭据行的关联键；空串表示尚未配置凭据。
+        Args:
+            provider_key: 已校验的标识。
+            secret_key: 凭据行的关联键；空串表示尚未配置凭据。
 
-        Returns
-        -------
-        LLMProvider
+        Returns:
             新建的供应商。
         """
         provider = LLMProvider(
@@ -424,16 +386,11 @@ class LLMProviderRepository:
     def update(provider: LLMProvider, *, fields: Mapping[str, object]) -> LLMProvider:
         """按字段集合更新供应商并递增版本。
 
-        Parameters
-        ----------
-        provider:
-            待更新实例（调用方已在事务内持有）。
-        fields:
-            只包含需要变更的字段。
+        Args:
+            provider: 待更新实例（调用方已在事务内持有）。
+            fields: 只包含需要变更的字段。
 
-        Returns
-        -------
-        LLMProvider
+        Returns:
             更新后的实例。
         """
         for name, value in fields.items():
@@ -446,9 +403,7 @@ class LLMProviderRepository:
     def clear_other_defaults(provider: LLMProvider) -> int:
         """把其它供应商的默认标记清除，保证只有一个默认。
 
-        Returns
-        -------
-        int
+        Returns:
             被清除的行数。
         """
         return LLMProvider.objects.filter(is_default=True).exclude(pk=provider.pk).update(is_default=False)
@@ -463,22 +418,15 @@ class LLMProviderRepository:
     def resolve_default_model(provider: LLMProvider, requested_model: str) -> tuple[str, dict]:
         """解析本次请求实际使用的模型。
 
-        Parameters
-        ----------
-        provider:
-            目标供应商。
-        requested_model:
-            调用方显式指定的模型名；为空表示用目录首个启用项。
+        Args:
+            provider: 目标供应商。
+            requested_model: 调用方显式指定的模型名；为空表示用目录首个启用项。
 
-        Returns
-        -------
-        tuple[str, dict]
+        Returns:
             ``(模型名, 目录条目)``；目录未声明时条目为空 dict。
 
-        Raises
-        ------
-        ProviderValidationError
-            显式指定的模型不存在或已停用时抛出。
+        Raises:
+            ProviderValidationError: 显式指定的模型不存在或已停用时抛出。
         """
         wanted = str(requested_model or "").strip()
         if wanted:
@@ -503,14 +451,10 @@ def provider_secret_available(provider: LLMProvider) -> bool:
 
     只用于给出「未配置/不可解密」的可执行提示，不做任何明文回显。
 
-    Parameters
-    ----------
-    provider:
-        供应商。
+    Args:
+        provider: 供应商。
 
-    Returns
-    -------
-    bool
+    Returns:
         凭据可用时为 True。
     """
     if not provider.secret_key:

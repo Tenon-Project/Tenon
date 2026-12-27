@@ -9,6 +9,7 @@ MIGRATION_FLAG_KEY = "authz.legacy_group_policies_migrated_v1"
 
 
 def _weekday_bitmask(obj) -> int:
+    """把对象上的 monday..sunday 布尔字段编码为星期位掩码（bit0=周一）。"""
     bits = 0
     for idx, attr in enumerate(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")):
         if bool(getattr(obj, attr, False)):

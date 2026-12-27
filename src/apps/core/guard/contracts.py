@@ -161,6 +161,7 @@ class GuardActor:
     owner_user_id: int | None = None
 
     def __post_init__(self) -> None:
+        """校验 user_id 与 owner_user_id 均为正整数或 None。"""
         if self.user_id is not None and (
             isinstance(self.user_id, bool) or self.user_id <= 0
         ):
@@ -183,6 +184,7 @@ class GuardIntent:
     idempotency_key: str = ""
 
     def __post_init__(self) -> None:
+        """校验 kind_id 非空且 payload 为映射。"""
         if not self.kind_id.strip():
             raise ValueError("kind_id 不能为空")
         if not isinstance(self.payload, Mapping):
@@ -470,6 +472,7 @@ class StagePolicy:
     required: int = 1
 
     def __post_init__(self) -> None:
+        """校验 quorum 与 required 取值合法。"""
         if self.quorum not in {"n", "all"}:
             raise ValueError("quorum 只能是 n 或 all")
         if self.required < 1:
@@ -493,10 +496,11 @@ class RiskPolicy:
     remind_after_hours: int | None = None
     escalate_after_hours: int | None = None
     escalate_to: tuple["ReviewerSourceRef", ...] = ()
-    # Generic identity step-up is distinct from a policy requiring actual MFA.
+    # 通用身份 step-up 与要求真实 MFA 的策略是两回事。
     mfa_required: bool = False
 
     def __post_init__(self) -> None:
+        """校验 outcome、degrade、transfer 与 mfa_required 取值合法。"""
         if type(self.mfa_required) is not bool or (self.mfa_required and not self.step_up_required and self.confirm_strength != ConfirmStrength.STEP_UP):
             raise ValueError("mfa_required requires an identity step-up")
         if self.outcome not in {"pass", "confirm", "approval"}:

@@ -39,13 +39,16 @@ class _Handlers:
     """测试类型处理函数。"""
 
     def summary(self, payload):
+        """生成测试摘要文本。"""
         return f"demo {payload.get('name')}"
 
     def execute(self, context):
+        """测试执行入口，直接返回 None。"""
         return None
 
 
 def _approval_policy() -> dict[str, object]:
+    """构造审批结果策略（单人签核、可破窗、禁止自批）。"""
     return {
         "outcome": "approval",
         "confirm_strength": "click",
@@ -67,6 +70,7 @@ def _approval_policy() -> dict[str, object]:
 
 
 def _reviewer() -> User:
+    """创建持有 guard.review 权限的审批人用户。"""
     user = User.objects.create(
         userName="assessing-reviewer",
         password="x",
@@ -295,6 +299,7 @@ def test_assessing_timeout_rolls_back_when_terminal_enqueue_fails(monkeypatch) -
     )
 
     def _raise(**kwargs):
+        """模拟终态入队抛错，验证回滚行为。"""
         raise RuntimeError("queue down")
 
     monkeypatch.setattr(dispatch, "enqueue_terminal", _raise)

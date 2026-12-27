@@ -40,6 +40,7 @@ class _DecisionEntry:
 
 
 def _safe_uuid(value: str) -> UUID | None:
+    """安全解析 UUID；非法输入返回 None。"""
     try:
         return UUID(str(value))
     except (ValueError, TypeError, AttributeError):
@@ -47,6 +48,7 @@ def _safe_uuid(value: str) -> UUID | None:
 
 
 def _safe_int(value: str) -> int | None:
+    """安全解析整数；非法输入返回 None。"""
     try:
         return int(str(value))
     except (ValueError, TypeError):

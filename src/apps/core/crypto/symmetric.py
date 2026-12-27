@@ -44,10 +44,22 @@ class LegacyCipherRejectedError(CryptoSymmetricError):
 
 
 def _b64url_encode(raw: bytes) -> str:
+    """将字节编码为无填充的 base64url 字符串。"""
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 def _b64url_decode(encoded: str) -> bytes:
+    """解码 base64url 字符串并校验其为规范编码。
+
+    Args:
+        encoded: base64url 编码文本。
+
+    Returns:
+        解码后的原始字节。
+
+    Raises:
+        CryptoSymmetricError: 编码为空、解码失败或非规范 base64url。
+    """
     if not isinstance(encoded, str) or not encoded:
         raise CryptoSymmetricError("密文编码为空")
     padding = "=" * (-len(encoded) % 4)
@@ -61,23 +73,39 @@ def _b64url_decode(encoded: str) -> bytes:
 
 
 def is_v2_ciphertext(value: object) -> bool:
+    """判断值是否为 enc:v2 前缀的 v2 密文。"""
     return isinstance(value, str) and value.startswith(V2_PREFIX) and len(value) > len(V2_PREFIX)
 
 
 def is_legacy_fernet_token(value: object) -> bool:
+    """判断值是否为旧版 Fernet token（gAAAAA 前缀）。"""
     return isinstance(value, str) and value.startswith("gAAAAA")
 
 
 def is_encrypted_marker(value: object) -> bool:
+    """判断值是否为任一受支持格式的加密标记。"""
     return is_v2_ciphertext(value) or is_legacy_fernet_token(value)
 
 
 def allow_legacy_fernet_read() -> bool:
+    """检查环境变量开关是否允许读取旧版 Fernet 密文。"""
     raw = str(os.environ.get("TENON_ALLOW_LEGACY_FERNET_READ") or "1").strip().lower()
     return raw not in _LEGACY_FERNET_DISABLED_VALUES
 
 
 def derive_domain_key(master_secret: bytes, domain: str) -> bytes:
+    """用 HKDF-SHA384 从主密钥材料派生指定域的 256-bit AES-GCM 密钥。
+
+    Args:
+        master_secret: 主密钥材料（非空字节串）。
+        domain: 加密域标识（非空 ASCII 字符串）。
+
+    Returns:
+        派生出的 32 字节域密钥。
+
+    Raises:
+        CryptoSymmetricError: 主密钥材料为空或域标识非法。
+    """
     if not isinstance(master_secret, (bytes, bytearray)) or not master_secret:
         raise CryptoSymmetricError("主密钥材料不能为空")
     if not isinstance(domain, str) or not domain.isascii() or not domain.strip():
@@ -92,6 +120,7 @@ def derive_domain_key(master_secret: bytes, domain: str) -> bytes:
 
 
 def _warn_legacy_once(domain: str) -> None:
+    """对每个域最多一次的旧版 Fernet 密文使用告警（日志失败静默）。"""
     with _WARN_LOCK:
         if domain in _WARNED_DOMAINS:
             return
@@ -111,6 +140,7 @@ class SymmetricCipher:
     """按域隔离的 AES-256-GCM 对称加解密器。"""
 
     def __init__(self, master_secret: bytes | str, *, domain: str) -> None:
+        """按主密钥材料派生域密钥并初始化 AESGCM 实例。"""
         secret_bytes = (
             master_secret.encode("utf-8")
             if isinstance(master_secret, str)
@@ -122,11 +152,21 @@ class SymmetricCipher:
         self._aead = AESGCM(self._key)
 
     def _effective_aad(self, aad: bytes = b"") -> bytes:
+        """构造实际 AAD：域字节前缀加调用方附加认证数据。"""
         if not aad:
             return self._domain_bytes
         return self._domain_bytes + b"\x00" + aad
 
     def encrypt(self, plaintext: str | bytes, *, aad: bytes = b"") -> str:
+        """加密明文并返回 enc:v2 前缀的 base64url 密文串。
+
+        Args:
+            plaintext: 待加密明文（字符串或字节）。
+            aad: 附加认证数据，与域字节合并后参与 GCM 认证。
+
+        Returns:
+            ``enc:v2:<base64url(nonce || ciphertext || tag)>`` 格式密文。
+        """
         raw = plaintext.encode("utf-8") if isinstance(plaintext, str) else bytes(plaintext)
         nonce = secrets.token_bytes(_NONCE_BYTES)
         ct = self._aead.encrypt(nonce, raw, self._effective_aad(aad))
@@ -139,6 +179,20 @@ class SymmetricCipher:
         aad: bytes = b"",
         legacy_fernet_key: bytes | None = None,
     ) -> bytes:
+        """解密密文：v2 格式走 AES-GCM，旧 Fernet 仅在显式传入回退密钥时只读兼容。
+
+        Args:
+            ciphertext: 密文串或字节。
+            aad: 解密时使用的附加认证数据，须与加密时一致。
+            legacy_fernet_key: 旧版 Fernet 密钥；为 None 时不支持旧格式。
+
+        Returns:
+            解密后的原始字节。
+
+        Raises:
+            CryptoSymmetricError: 密文为空、格式不支持、长度不足、认证失败或旧密文解密失败。
+            LegacyCipherRejectedError: 旧版 Fernet 读取已被安全策略禁用。
+        """
         text = ciphertext.decode("utf-8") if isinstance(ciphertext, (bytes, bytearray)) else str(ciphertext or "")
         if not text:
             raise CryptoSymmetricError("密文不能为空")

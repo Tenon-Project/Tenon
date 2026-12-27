@@ -1,3 +1,5 @@
+"""运行时主机注册测试：一次性令牌签发、CSR 绑定签名、能力校验与证书吊销。"""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -19,11 +21,15 @@ NOW = dt.datetime(2026, 7, 14, 12, 0, tzinfo=dt.UTC)
 
 
 class FakeGateway:
+    """记录信任与吊销调用的网关替身。"""
+
     def __init__(self):
+        """初始化信任与吊销两个调用记录列表。"""
         self.trusted = []
         self.revoked = []
 
     def trust_host_certificate(self, payload):
+        """记录主机证书信任请求并返回信任结果。"""
         self.trusted.append(payload)
         return {
             "status": "trusted",
@@ -32,6 +38,7 @@ class FakeGateway:
         }
 
     def revoke_host_certificate(self, payload):
+        """记录主机证书吊销请求并返回吊销结果。"""
         self.revoked.append(payload)
         return {
             "status": "revoked",
@@ -41,6 +48,7 @@ class FakeGateway:
 
 
 def _ca_files(tmp_path):
+    """生成自签测试 CA 证书与私钥文件并返回路径对。"""
     key = generate_runtime_pki_key()
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Runtime Test CA")])
     certificate = (
@@ -68,6 +76,7 @@ def _ca_files(tmp_path):
 
 
 def _csr(host_id: str, host_instance_id: str):
+    """生成带 SPIFFE URI  SAN 的主机 CSR，返回私钥与 PEM 文本。"""
     key = generate_runtime_pki_key()
     uri = (
         "spiffe://tenon/runtime/host/"
@@ -90,6 +99,7 @@ def _csr(host_id: str, host_instance_id: str):
 
 
 def _capability(host, challenge: str, **overrides):
+    """构造完整能力声明载荷，可用 overrides 覆盖个别字段。"""
     value = {
         "schema_version": 1,
         "contract": "runtime.v1",
@@ -116,6 +126,7 @@ def _capability(host, challenge: str, **overrides):
 
 
 def _host():
+    """创建一台容量充足的专用测试主机。"""
     from src.apps.core.runtime_control.models import (
         RuntimeHostKind,
         RuntimeHost,
@@ -138,6 +149,7 @@ def _host():
 
 
 def _service(tmp_path, gateway):
+    """构造使用测试 CA 与固定时钟的注册服务实例。"""
     from src.apps.core.runtime_control.enrollment import (
         RuntimeEnrollmentService,
     )
@@ -170,6 +182,7 @@ def _service(tmp_path, gateway):
 
 @pytest.mark.django_db(transaction=True)
 def test_one_time_enrollment_signs_bound_csr_and_activates_gateway_trust(tmp_path):
+    """一次性注册：签发绑定 CSR 的证书、激活网关信任且令牌只能消费一次。"""
     from src.apps.core.runtime_control.models import (
         RuntimeHostStatus,
         RuntimeEnrollmentToken,
@@ -227,6 +240,7 @@ def test_one_time_enrollment_signs_bound_csr_and_activates_gateway_trust(tmp_pat
 
 @pytest.mark.django_db(transaction=True)
 def test_enrollment_rejects_wrong_identity_digest_and_capability_challenge(tmp_path):
+    """错误 CSR 身份、Agent 摘要或 challenge 均被注册拒绝。"""
     host = _host()
     service = _service(tmp_path, FakeGateway())
     issued = service.issue_token(
@@ -259,6 +273,7 @@ def test_enrollment_rejects_wrong_identity_digest_and_capability_challenge(tmp_p
 
 @pytest.mark.django_db(transaction=True)
 def test_hostile_pool_enrollment_requires_all_hard_isolation_capabilities(tmp_path):
+    """敌意多租户池要求主机具备全部硬隔离能力，缺一项即拒绝。"""
     from src.apps.core.runtime_control.models import (
         RuntimePool,
         RuntimePoolHostMembership,
@@ -301,6 +316,7 @@ def test_hostile_pool_enrollment_requires_all_hard_isolation_capabilities(tmp_pa
 
 @pytest.mark.django_db(transaction=True)
 def test_admin_revocation_blocks_gateway_before_marking_certificate_revoked(tmp_path):
+    """管理员吊销：网关先阻断，主机与证书状态随后落库为已吊销。"""
     from src.apps.core.runtime_control.models import (
         RuntimeHostStatus,
         RuntimeHostCertificate,
@@ -338,6 +354,7 @@ def test_admin_revocation_blocks_gateway_before_marking_certificate_revoked(tmp_
 
 
 def test_security_matrix_covers_runtime_host_enrollment_rotation_and_heartbeat():
+    """安全矩阵覆盖注册、CSR、证书轮换、心跳与网关重启等要点。"""
     from scripts.generate_security_matrix import security_matrix
 
     entry = next(

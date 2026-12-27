@@ -1,3 +1,5 @@
+"""运行时发布声明测试：ML-DSA 签名验证、篡改拒绝与公钥文件加载。"""
+
 from __future__ import annotations
 
 import base64
@@ -13,6 +15,7 @@ DOMAIN = b"TENON_RUNTIME_RELEASE_V2\0"
 
 
 def _attestation(now: datetime) -> dict[str, object]:
+    """构造一份完整的发布声明（attestation）测试数据。"""
     return {
         "schema_version": 2,
         "key_id": "release-key-2026",
@@ -40,6 +43,7 @@ def _attestation(now: datetime) -> dict[str, object]:
 
 
 def _signed(private_key: MLDSA87PrivateKey, attestation: dict[str, object]):
+    """对规范化后的发布声明做 ML-DSA 签名并返回声明与签名字典。"""
     canonical = json.dumps(
         attestation,
         ensure_ascii=False,
@@ -54,6 +58,7 @@ def _signed(private_key: MLDSA87PrivateKey, attestation: dict[str, object]):
 
 
 def _verifier(public_key, now):
+    """构造使用指定公钥与固定时钟的发布声明验证器。"""
     try:
         from src.apps.core.runtime_control.release_attestation import (
             RuntimeReleaseVerifier,
@@ -68,6 +73,7 @@ def _verifier(public_key, now):
 
 
 def test_release_attestation_verifies_ed25519_and_returns_normalized_provenance():
+    """合法签名验证通过并返回归一化的溯源字段。"""
     now = datetime(2026, 7, 14, 2, 0, 0, tzinfo=timezone.utc)
     private_key = MLDSA87PrivateKey.generate()
     attestation = _attestation(now)
@@ -102,6 +108,7 @@ def test_release_attestation_verifies_ed25519_and_returns_normalized_provenance(
 
 
 def test_release_attestation_rejects_tampering_unknown_fields_and_vulnerabilities():
+    """篡改字段、未知字段与存在漏洞的报告均被验证拒绝。"""
     from cryptography.exceptions import InvalidSignature
 
     now = datetime(2026, 7, 14, 2, 0, 0, tzinfo=timezone.utc)
@@ -128,6 +135,7 @@ def test_release_attestation_rejects_tampering_unknown_fields_and_vulnerabilitie
 
 
 def test_release_attestation_preserves_signed_template_definition_metadata():
+    """签名声明中的模板定义元数据原样透传。"""
     now = datetime(2026, 7, 14, 2, 0, 0, tzinfo=timezone.utc)
     private_key = MLDSA87PrivateKey.generate()
     attestation = _attestation(now)
@@ -147,6 +155,7 @@ def test_release_attestation_preserves_signed_template_definition_metadata():
 
 
 def test_release_public_key_file_loader_is_strict_and_supports_rotation(tmp_path):
+    """公钥文件严格加载：支持多 key 轮换，重复 key_id 拒绝。"""
     from src.apps.core.runtime_control.release_attestation import (
         load_runtime_release_public_keys,
     )
@@ -155,6 +164,7 @@ def test_release_public_key_file_loader_is_strict_and_supports_rotation(tmp_path
     new_key = MLDSA87PrivateKey.generate().public_key()
 
     def encoded(public_key):
+        """将公钥编码为 base64 原始字节文本。"""
         raw = public_key.public_bytes(
             encoding=serialization.Encoding.Raw,
             format=serialization.PublicFormat.Raw,

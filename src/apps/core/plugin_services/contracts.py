@@ -12,6 +12,18 @@ InvocationSource = Literal["http", "websocket", "worker", "scheduler", "event", 
 
 
 def _service_name(value: str, *, field: str) -> str:
+    """校验并归一化服务/操作名：非空且不含通配符。
+
+    Args:
+        value: 原始名称。
+        field: 出错提示中使用的字段名。
+
+    Returns:
+        去除首尾空白后的名称。
+
+    Raises:
+        ValueError: 名称为空或包含通配符。
+    """
     name = str(value or "").strip()
     if not name or "*" in name:
         raise ValueError(f"{field} 无效")
@@ -30,6 +42,7 @@ class PluginInvocationIdentity:
     delegation_id: str = ""
 
     def __post_init__(self):
+        """归一化身份字段并校验来源合法。"""
         self.caller_plugin_id = _service_name(self.caller_plugin_id, field="caller_plugin_id")
         if self.final_user_id is not None:
             self.final_user_id = int(self.final_user_id)
@@ -41,11 +54,14 @@ class PluginInvocationIdentity:
 
 @dataclass(slots=True)
 class SystemOperationGrant:
+    """系统服务操作授权：声明服务、操作与用途。"""
+
     service: str
     operation: str
     purpose: str
 
     def __post_init__(self):
+        """校验服务与操作名合法且用途非空。"""
         self.service = _service_name(self.service, field="service")
         self.operation = _service_name(self.operation, field="operation")
         purpose = str(self.purpose or "").strip()
@@ -55,11 +71,14 @@ class SystemOperationGrant:
 
     @property
     def approval_id(self) -> str:
+        """返回该授权对应的审批标识（system:服务:操作）。"""
         return f"system:{self.service}:{self.operation}"
 
 
 @dataclass(slots=True)
 class SystemOperationSpec:
+    """系统服务操作规格：请求/响应类型、handler、副作用与速率限制。"""
+
     name: str
     request_type: type
     response_type: type
@@ -71,6 +90,7 @@ class SystemOperationSpec:
     requires_delegation: bool = False
 
     def __post_init__(self):
+        """校验操作规格各字段并归一化速率限制为整数。"""
         self.name = _service_name(self.name, field="operation")
         if not isinstance(self.request_type, type) or not isinstance(self.response_type, type):
             raise TypeError("系统服务请求和响应必须为类型")
@@ -92,10 +112,13 @@ class SystemOperationSpec:
 
 @dataclass(slots=True)
 class SystemServiceSpec:
+    """系统服务规格：服务名与其全部操作规格。"""
+
     name: str
     operations: tuple[SystemOperationSpec, ...]
 
     def __post_init__(self):
+        """校验服务名合法且至少声明一个操作。"""
         self.name = _service_name(self.name, field="service")
         operations = tuple(self.operations)
         if not operations or any(not isinstance(item, SystemOperationSpec) for item in operations):
@@ -105,6 +128,8 @@ class SystemServiceSpec:
 
 @dataclass(slots=True)
 class SystemServiceAuditRecord:
+    """系统服务调用审计记录：调用身份、服务、操作、副作用与审计级别。"""
+
     identity: PluginInvocationIdentity
     service: str
     operation: str

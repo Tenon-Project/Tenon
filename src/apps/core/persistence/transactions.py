@@ -1,4 +1,4 @@
-"""TransactionPolicy enforcement — 事务策略执行器。"""
+"""事务策略（TransactionPolicy）执行器：按传播方式与锁超时约束事务执行。"""
 from __future__ import annotations
 
 import time
@@ -25,14 +25,10 @@ def is_retryable_lock_error(error: BaseException) -> bool:
     瞬时竞争而非数据错误，重试即可；PostgreSQL 的 deadlock / serialization
     失败同理。
 
-    Parameters
-    ----------
-    error:
-        捕获到的异常。
+    Args:
+        error: 捕获到的异常。
 
-    Returns
-    -------
-    bool
+    Returns:
         可重试返回 True。
     """
     if not isinstance(error, OperationalError):
@@ -56,20 +52,13 @@ def run_with_lock_retry(
     只重试瞬时锁冲突；其它异常立即抛出，不掩盖真实错误。整个 func 应当自带
     事务边界（重试会重新开启事务），因此不能把已提交的副作用放进 func 里。
 
-    Parameters
-    ----------
-    func:
-        无参可调用对象，通常是一个包含 ``transaction.atomic()`` 的闭包。
-    attempts:
-        最多尝试次数（含首次）。
-    base_delay:
-        首次退避秒数，之后按 2 倍增长。
-    max_delay:
-        单次退避上限秒数。
+    Args:
+        func: 无参可调用对象，通常是一个包含 ``transaction.atomic()`` 的闭包。
+        attempts: 最多尝试次数（含首次）。
+        base_delay: 首次退避秒数，之后按 2 倍增长。
+        max_delay: 单次退避上限秒数。
 
-    Returns
-    -------
-    T
+    Returns:
         func 的返回值。
     """
     delay = base_delay
@@ -86,6 +75,8 @@ def run_with_lock_retry(
 
 @dataclass(frozen=True)
 class TransactionPolicy:
+    """事务执行策略：传播方式、锁超时与幂等要求声明。"""
+
     name: str
     propagation: Literal["required", "requires_new", "none"] = "required"
     lock_timeout_ms: int = 3000

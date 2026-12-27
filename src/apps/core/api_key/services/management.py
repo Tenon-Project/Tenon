@@ -32,6 +32,7 @@ class ManagementError(Exception):
     """管理面业务错误；``http_status`` + ``code`` 由视图层映射统一信封。"""
 
     def __init__(self, code: str, message: str, http_status: int = 400) -> None:
+        """保存错误码、消息与 HTTP 状态码。"""
         self.code = code
         self.message = message
         self.http_status = http_status
@@ -57,6 +58,7 @@ def _bounded_int(value: object, default: int, min_v: int, max_v: int, message: s
 
 
 def _resolve_created_by(request) -> User:
+    """从请求解析创建者用户；未登录或用户不存在时抛 UNAUTHORIZED。"""
     user_id = int(getattr(request, "user_id") or 0)
     if user_id <= 0:
         raise ManagementError("UNAUTHORIZED", "未登录", 401)
@@ -241,6 +243,7 @@ def list_keys(request, *, page: int = 1, page_size: int = 20, q: str = "", statu
 
 
 def detail(request, key_id: str) -> dict:
+    """凭据详情；不存在 404，跨创建者 403。"""
     key = ApiKey.objects.select_related("subject_user", "creator_user").filter(pk=key_id).first()
     if key is None:
         raise ManagementError("NOT_FOUND", "凭据不存在", 404)

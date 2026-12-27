@@ -180,7 +180,7 @@ CACHE_KEY_SPECS = [
     ("ai_safety", "guard", 300, "acceptable", "recompute_on_miss"),
     # 命令中止标记（前缀与 execute_service/dispatcher 的 CACHE_PREFIX_DISPATCH_ABORT 一致）
     (CACHE_PREFIX_DISPATCH_ABORT, "command_dispatcher", 3600, "recoverable", "task_requery"),
-    # Plugin secrets
+    # 插件密钥
     ("plugin:secret:", "plugin-system", 86400, "critical", "re-encrypt_from_master"),
     ("plugin:secret:version:", "plugin-system", 86400, "critical", "re-derive"),
     # 插件逻辑缓存：具体 owner、TTL、丢失容忍度与恢复路径由 API v2 manifest
@@ -200,7 +200,7 @@ CACHE_KEY_SPECS = [
         "recoverable",
         "worker_retry_or_node_reupload",
     ),
-    # WS tickets (plugin)
+    # 插件 WebSocket 票据
     ("auth_ticket:ws:", "auth", 60, "critical", "reissue"),
     (
         CACHE_PREFIX_PLUGIN_REALTIME_STREAM,
@@ -276,18 +276,18 @@ CACHE_KEY_SPECS = [
         "acceptable",
         "gateway_retry_with_new_nonce",
     ),
-    # Node import config token tickets
+    # 节点导入配置 token 票据
     ("auth_ticket:node_import_tokens:", "node_manager", 120, "critical", "reimport_or_reset_tokens"),
-    # Node alarm trend per-minute dedupe lock
+    # 节点告警趋势逐分钟去重锁
     (CACHE_KEY_NODE_ALARM_TREND_LOCK, "node_manager", 70, "acceptable", "next_interval_recompute"),
-    # Node handshake metadata mirrors DB state for quick runtime checks
+    # 节点握手元数据镜像数据库状态，供快速运行期校验
     (CACHE_PREFIX_NODE_SAFE_FLAGS, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
     (CACHE_PREFIX_NODE_CAPABILITIES, "node_manager", CACHE_TTL_NODE_HANDSHAKE_METADATA, "recoverable", "reload_from_db_or_handshake"),
     # 节点服务端点（node.online 上报的认证对端 IP）：丢失后由节点重连/心跳重建。
     (CACHE_PREFIX_NODE_SERVICE_ENDPOINT, "node_manager", 3600, "recoverable", "next_node_online_upsert"),
-    # Password reset anonymous IP rate limit
+    # 密码重置匿名 IP 限流
     (CACHE_KEY_PASSWORD_RESET_IP_RATE, "auth", 3600, "recoverable", "expire_and_retry"),
-    # Permission cache generation. Bumping this invalidates all per-user permission cache entries.
+    # 权限缓存代次。递增该键会使所有按用户维度的权限缓存条目失效。
     (CACHE_KEY_USER_PERMISSIONS_VERSION, "auth", 0, "recoverable", "regenerate"),
     # Agent 节点动作结果与其 request_id 索引。丢失只影响「派发后立即取结果」
     # 这一窗口，Agent 会提示重新查询节点操作结果。

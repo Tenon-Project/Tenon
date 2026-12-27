@@ -143,6 +143,7 @@ class GuardEntry:
     """Guard 统一入口。"""
 
     def __init__(self, registry: GuardRegistry | None = None):
+        """绑定 Guard 类型注册表；缺省使用全局默认注册表。"""
         self._registry = registry or default_guard_registry()
 
     @property
@@ -567,6 +568,7 @@ class GuardEntry:
         request_id = str(request.id)
 
         def _enqueue() -> None:
+            """事务提交后向审批队列投递 guard.assess 评估任务。"""
             from src.apps.workers.task_queue import TaskQueue
 
             TaskQueue.enqueue(

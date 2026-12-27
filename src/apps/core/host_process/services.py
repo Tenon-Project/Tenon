@@ -254,6 +254,7 @@ def resolve_drop_privileges(run_as_user: str = "") -> tuple[int, int] | None:
     user_part, has_colon, group_part = target_spec.partition(":")
 
     def _lookup_uid(token: str) -> tuple[int, int]:
+        """将用户名或数字 ID 解析为 (uid, gid)；数字 ID 无 passwd 记录时用自身作 gid。"""
         if token.isdigit():
             uid = int(token)
             try:
@@ -264,6 +265,7 @@ def resolve_drop_privileges(run_as_user: str = "") -> tuple[int, int] | None:
         return int(pw.pw_uid), int(pw.pw_gid)
 
     def _lookup_gid(token: str) -> int:
+        """将组名或数字 ID 解析为 gid。"""
         if token.isdigit():
             return int(token)
         return int(grp.getgrnam(token).gr_gid)
@@ -405,6 +407,7 @@ class HostProcessService:
         wol_sender: Callable[[bytes, str, int, str], int | None] | None = None,
         ipmi_command_factory: Callable[..., object] | None = None,
     ) -> None:
+        """初始化服务：解析运行时根目录并保存可注入的测试钩子。"""
         self._runtime_root = (runtime_root or default_host_runtime_root()).resolve()
         self._wol_socket_factory = wol_socket_factory
         self._wol_sender = wol_sender
@@ -412,6 +415,7 @@ class HostProcessService:
 
     @property
     def runtime_root(self) -> Path:
+        """返回宿主运行时根目录。"""
         return self._runtime_root
 
     def register_runtime_package(
@@ -787,12 +791,14 @@ class HostProcessService:
 
         with socket.create_connection(("127.0.0.1", spec.port), timeout=timeout) as sock:
             def _remaining_timeout() -> float:
+                """计算距总截止时间的剩余秒数，超时即抛 TimeoutError。"""
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("回环 TCP 交互超时")
                 return remaining
 
             def _consume_line(raw_line: bytes) -> str:
+                """校验单行与总行数上限并返回解码后的行文本。"""
                 nonlocal total_lines
                 if raw_line.endswith(b"\r"):
                     raw_line = raw_line[:-1]
@@ -804,6 +810,7 @@ class HostProcessService:
                 return raw_line.decode("utf-8", errors="replace")
 
             def _read_line() -> str:
+                """从缓冲区按行读取响应，必要时继续 recv 并检查行长度上限。"""
                 while True:
                     newline_idx = buffer.find(b"\n")
                     if newline_idx != -1:
@@ -1029,6 +1036,7 @@ class HostProcessService:
 
     @staticmethod
     def _package_snapshot(package: HostRuntimePackage) -> RuntimePackageSnapshot:
+        """将运行时包 ORM 模型转换为对外快照 DTO。"""
         return RuntimePackageSnapshot(
             id=str(package.id),
             plugin_id=package.plugin_id,
@@ -1047,6 +1055,7 @@ class HostProcessService:
 
     @staticmethod
     def _process_snapshot(proc: HostManagedProcess) -> ManagedProcessSnapshot:
+        """合并托管进程期望状态与 Redis 实时观测状态为对外快照 DTO。"""
         live = read_live_process_state(proc.plugin_id, proc.process_name) or {}
         package = proc.runtime_package
         return ManagedProcessSnapshot(

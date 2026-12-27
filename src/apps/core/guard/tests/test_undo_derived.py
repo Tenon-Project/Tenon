@@ -30,20 +30,25 @@ class _Handlers:
     """记录 undo 调用的原类型处理函数。"""
 
     def __init__(self) -> None:
+        """初始化 undo 调用记录列表。"""
         self.calls: list[tuple[str, int]] = []
 
     def summary(self, payload):
+        """生成测试摘要文本。"""
         return f"demo {payload.get('name')}"
 
     def execute(self, context):
+        """测试执行入口，直接返回 None。"""
         return None
 
     def undo(self, ctx: UndoContext):
+        """记录 guard_id 与 revision 后返回 None。"""
         self.calls.append((ctx.guard_id, ctx.revision))
         return None
 
 
 def _kind(handlers: _Handlers) -> GuardKindSpec:
+    """构造声明了 undoable 的测试类型规格。"""
     return GuardKindSpec(
         id="demo.action",
         owner="guard",

@@ -80,7 +80,10 @@ def _super_admin_group() -> PermissionGroup:
 
 
 class TestCreate:
+    """API Key 创建流程测试：正常创建、2FA 校验、subject 权限与各字段拒绝路径。"""
+
     def test_create_write_key_happy_path(self, db_clean_cache, stub_2fa):
+        """write 档正常创建：返回明文与 client_id，DB 不落明文且认证可用。"""
         subject = make_user("subj")
         _use_agent_subject(subject)
         stub_2fa.bind(subject)
@@ -117,6 +120,7 @@ class TestCreate:
         assert cred is not None and cred.client_id == data["client_id"]
 
     def test_create_danger_key_requires_bound_subject_totp(self, db_clean_cache, stub_2fa):
+        """danger 档要求 subject 已绑定 TOTP：未绑定明拒，绑定后通过。"""
         subject = make_user("subj")  # 未绑定 TOTP
         _use_agent_subject(subject)
         creator = make_user("creat")
@@ -152,6 +156,7 @@ class TestCreate:
         assert row.risk_max == "danger"
 
     def test_create_requires_two_factor_code(self, db_clean_cache, stub_2fa):
+        """创建者未绑定 2FA 时缺验证码被拒（403，不泄漏细节）。"""
         subject = make_user("subj")
         _use_agent_subject(subject)
         creator = make_user("creat")
@@ -171,6 +176,7 @@ class TestCreate:
         assert e.value.code == "TWO_FACTOR_REQUIRED" and e.value.http_status == 403
 
     def test_create_invalid_code_rejected_without_detail_leak(self, db_clean_cache, stub_2fa):
+        """2FA 码错误被拒且不泄漏细节，Key 未落库。"""
         subject = make_user("subj")
         _use_agent_subject(subject)
         creator = make_user("creat")
@@ -192,6 +198,7 @@ class TestCreate:
         assert ApiKey.objects.count() == 0
 
     def test_create_rejects_subject_without_use_agent(self, db_clean_cache, stub_2fa):
+        """subject 无 useAgent 权限时创建被拒，避免静默陷阱。"""
         subject = make_user("subj")  # 无 useAgent
         creator = make_user("creat")
         assign_user_permission(creator, "openapi.key.manage")
@@ -226,6 +233,7 @@ class TestCreate:
         ],
     )
     def test_create_invalid_fields_rejected(self, db_clean_cache, stub_2fa, mutate):
+        """风险档、限流、回跳、名称与 subject 等非法值逐项拒绝。"""
         subject = make_user("subj")
         _use_agent_subject(subject)
         creator = make_user("creat")
@@ -244,6 +252,7 @@ class TestCreate:
             management.create(request, payload)
 
     def test_create_expired_window_beyond_90d_rejected(self, db_clean_cache, stub_2fa):
+        """过期时间超过 90 天窗口被拒。"""
         subject = make_user("subj")
         _use_agent_subject(subject)
         creator = make_user("creat")
@@ -267,6 +276,7 @@ class TestCreate:
         assert e.value.code == "INVALID_EXPIRES"
 
     def test_create_disabled_subject_rejected_404(self, db_clean_cache, stub_2fa):
+        """subject 已禁用时创建被拒（404，不暴露存在性）。"""
         subject = make_user("subj")
         _use_agent_subject(subject)
         subject.disable = True
@@ -291,7 +301,10 @@ class TestCreate:
 
 
 class TestListDetailIdor:
+    """列表、详情与调用历史测试：创建者隔离、超管可见性与 IDOR 拒绝。"""
+
     def _two_creators(self, stub_2fa):
+        """创建两个持有 openapi.key.manage 权限的创建者用户。"""
         creator_a = make_user("ca")
         creator_b = make_user("cb")
         assign_user_permission(creator_a, "openapi.key.manage")
@@ -299,6 +312,7 @@ class TestListDetailIdor:
         return creator_a, creator_b
 
     def test_creator_only_sees_own_keys(self, db_clean_cache, stub_2fa):
+        """普通创建者列表只见自己创建的 Key。"""
         creator_a, creator_b = self._two_creators(stub_2fa)
         subj_a, subj_b = make_user("sa"), make_user("sb")
         _use_agent_subject(subj_a)
@@ -312,6 +326,7 @@ class TestListDetailIdor:
         assert got == {str(key_a.pk)}  # 看不到 creator_b 的 key
 
     def test_super_admin_sees_all_keys(self, db_clean_cache, stub_2fa):
+        """超级管理员可见全部 Key 且归属字段完整。"""
         creator_a, creator_b = self._two_creators(stub_2fa)
         subj_a, subj_b = make_user("sa"), make_user("sb")
         _use_agent_subject(subj_a)
@@ -328,6 +343,7 @@ class TestListDetailIdor:
         }
 
     def test_list_search_and_status_filter(self, db_clean_cache, stub_2fa):
+        """列表搜索、状态过滤、分页与公开行不含敏感字段。"""
         creator_a, _ = self._two_creators(stub_2fa)
         subj = make_user("subj")
         _use_agent_subject(subj)
@@ -349,6 +365,7 @@ class TestListDetailIdor:
         assert revoked_row["status"] == "revoked"
 
     def test_detail_cross_creator_idor_rejected_403(self, db_clean_cache, stub_2fa):
+        """跨创建者查看详情被拒（403）。"""
         creator_a, creator_b = self._two_creators(stub_2fa)
         subj = make_user("subj")
         _use_agent_subject(subj)
@@ -358,12 +375,14 @@ class TestListDetailIdor:
         assert e.value.code == "FORBIDDEN" and e.value.http_status == 403
 
     def test_detail_not_found_404(self, db_clean_cache, stub_2fa):
+        """详情查询不存在的 Key 返回 404。"""
         credential = make_user("none")
         with pytest.raises(management.ManagementError) as e:
             management.detail(_fake_request({"user_id": int(credential.pk)}), "0" * 32)
         assert e.value.code == "NOT_FOUND" and e.value.http_status == 404
 
     def test_call_history_idor_scoped_by_client_and_permission(self, db_clean_cache, stub_2fa):
+        """调用历史按创建者与 client_id 双重隔离，跨创建者访问被拒。"""
         from src.apps.agent.models import AgentToolCall
 
         creator_a, creator_b = self._two_creators(stub_2fa)
@@ -398,7 +417,10 @@ class TestListDetailIdor:
 
 
 class TestRotateRevoke:
+    """轮换与吊销测试：2FA 校验、版本递增、缓存失效、幂等与 IDOR 拒绝。"""
+
     def test_rotate_happy_path_and_cache_invalidation(self, db_clean_cache, stub_2fa):
+        """轮换成功：新明文可用、旧明文立即失效、版本号递增。"""
         creator_a, _ = make_user("ca"), None
         assign_user_permission(creator_a, "openapi.key.manage")
         subj = make_user("subj")
@@ -416,6 +438,7 @@ class TestRotateRevoke:
         assert key_service.authenticate(data["key"]) is not None
 
     def test_rotate_invalid_2fa_rejected_key_untouched(self, db_clean_cache, stub_2fa):
+        """2FA 码错误时轮换被拒且 Key 版本号不变。"""
         creator_a = make_user("ca")
         assign_user_permission(creator_a, "openapi.key.manage")
         subj = make_user("subj")
@@ -431,6 +454,7 @@ class TestRotateRevoke:
         assert key.version == version_before
 
     def test_rotate_revoked_key_rejected_409(self, db_clean_cache, stub_2fa):
+        """已吊销的 Key 拒绝轮换（409）。"""
         creator_a = make_user("ca")
         assign_user_permission(creator_a, "openapi.key.manage")
         subj = make_user("subj")
@@ -444,6 +468,7 @@ class TestRotateRevoke:
         assert e.value.code == "KEY_REVOKED" and e.value.http_status == 409
 
     def test_rotate_cross_creator_idor_rejected(self, db_clean_cache, stub_2fa):
+        """跨创建者轮换被拒（FORBIDDEN）。"""
         creator_a, creator_b = make_user("ca"), make_user("cb")
         assign_user_permission(creator_a, "openapi.key.manage")
         assign_user_permission(creator_b, "openapi.key.manage")
@@ -457,6 +482,7 @@ class TestRotateRevoke:
         assert e.value.code == "FORBIDDEN"
 
     def test_revoke_invalidates_key_tokens_audit_writes(self, db_clean_cache, stub_2fa):
+        """吊销后派生 token 立即失效，二次吊销幂等。"""
         from src.apps.core.api_key.services import mcp_tokens as tokens
 
         creator_a = make_user("ca")
@@ -479,6 +505,7 @@ class TestRotateRevoke:
         assert management.revoke(_fake_request({"user_id": int(creator_a.pk)}), str(key.pk)) is True
 
     def test_revoke_cross_creator_idor_rejected(self, db_clean_cache, stub_2fa):
+        """跨创建者吊销被拒（FORBIDDEN）且 Key 仍活跃。"""
         creator_a, creator_b = make_user("ca"), make_user("cb")
         assign_user_permission(creator_a, "openapi.key.manage")
         assign_user_permission(creator_b, "openapi.key.manage")

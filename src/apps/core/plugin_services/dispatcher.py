@@ -22,12 +22,15 @@ from src.plugin_sdk.errors import (
 
 
 class SystemServiceDispatcher:
+    """系统服务分发器：校验授权、类型、委托与速率后调用 handler 并落审计。"""
+
     def __init__(
         self,
         registry: SystemServiceRegistry,
         *,
         audit_sink: Callable[[SystemServiceAuditRecord], None] | None = None,
     ):
+        """初始化分发器：注册表、审计回调与滑动窗口速率记录。"""
         self._registry = registry
         self._audit_sink = audit_sink
         self._rate_windows: dict[tuple[str, str, str], list[float]] = {}
@@ -40,6 +43,25 @@ class SystemServiceDispatcher:
         operation: str,
         request: object,
     ) -> object:
+        """分发一次系统服务调用并返回响应。
+
+        Args:
+            identity: 宿主构造的插件调用身份。
+            grants: 该调用方已获授权的操作列表。
+            service: 目标服务名。
+            operation: 目标操作名。
+            request: 类型化请求对象。
+
+        Returns:
+            handler 返回的响应对象。
+
+        Raises:
+            PluginPermissionError: 身份无效、未授权、缺委托或 handler 拒绝。
+            PluginNotFoundError: 操作未注册或目标资源不存在。
+            PluginValidationError: 请求类型或校验失败。
+            PluginRateLimitError: 超出速率窗口限制。
+            PluginUnavailableError: 服务暂时不可用或响应不符合契约。
+        """
         if not isinstance(identity, PluginInvocationIdentity):
             raise PluginPermissionError("插件调用身份无效")
         service, operation = str(service), str(operation)
@@ -94,6 +116,11 @@ class SystemServiceDispatcher:
         max_calls: int,
         window_seconds: int,
     ) -> None:
+        """滑动窗口速率检查：窗口内超限即抛 PluginRateLimitError。
+
+        Raises:
+            PluginRateLimitError: 窗口内调用次数已达上限。
+        """
         key = (identity.caller_plugin_id, service, operation)
         now = monotonic()
         threshold = now - window_seconds
