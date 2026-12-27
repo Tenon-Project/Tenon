@@ -1,4 +1,4 @@
-"""Host-owned bounded file iterator; every plugin next/close runs in authenticated sandbox."""
+"""宿主所有的有界文件迭代器；插件的每次 next/close 都在经过认证的沙箱中执行。"""
 from __future__ import annotations
 import re
 import threading
@@ -17,12 +17,32 @@ _ROUTE_REQUEST=ContextVar('declared_download_stream_route_request',default=None)
 
 @contextmanager
 def bind_download_ticket_request(request):
+    """在上下文变量中绑定当前下载票据对应的请求对象。
+
+    Args:
+        request: 当前请求对象。
+
+    Yields:
+        绑定生效期间无返回值。
+    """
     token=_ROUTE_REQUEST.set(request)
     try:yield
     finally:_ROUTE_REQUEST.reset(token)
 
 
 def issue_bound_download_ticket(request,path):
+    """为已通过认证的插件路由签发受控流式下载票据。
+
+    Args:
+        request: 当前请求对象。
+        path: 待下载对象的路径。
+
+    Returns:
+        含 download_url 与 expires_seconds 的字典。
+
+    Raises:
+        PermissionError: 请求未绑定原始认证插件路由或权限不足时抛出。
+    """
     from src.apps.plugin.core.invocation import get_current_invocation
     from src.apps.plugin.api.plugin_api import _user_has_permission
     from src.util.requestUtils import get_user_id_from_request
@@ -44,16 +64,33 @@ def issue_bound_download_ticket(request,path):
 
 
 def supervise_download_stream(registry,owner,plugin_context,invocation,handler,request,result):
+    """对插件文件流响应实施宿主侧监督：校验响应契约、在沙箱中驱动迭代器并受控关闭资源。
+
+    Args:
+        registry: 插件调用注册表。
+        owner: 插件标识。
+        plugin_context: 插件上下文。
+        invocation: 当前调用上下文。
+        handler: 插件路由处理函数。
+        request: 当前请求对象。
+        result: 插件返回的流式响应对象。
+
+    Returns:
+        宿主全新构造的 StreamingHttpResponse。
+
+    Raises:
+        PermissionError: 响应契约不合法或来源不受批准时抛出。
+    """
     lock=threading.RLock();closed=False;sent=0
     source_state_lock=threading.Lock();source_busy=False;close_requested=False;source_closed=False
     def run(callback,*,closing=False):
+        """在调用上下文中经注册表同步调用插件回调，失败时按需降级到保守沙箱。"""
         with InvocationContextManager(invocation):
             try:
                 return registry._invoke_plugin_callable_sync(owner,callback)
             except Exception:
                 if not closing: return ('error',None)
-                # Disabled/unloaded plugin: still close its iterator under a
-                # conservative sandbox, never execute a finalizer unsupervised.
+                # 插件已禁用或已卸载：仍须在保守沙箱下关闭其迭代器，绝不脱离监督执行终结逻辑。
                 from src.apps.plugin.core.sandbox import PluginSandbox
                 import inspect
                 try:
@@ -64,18 +101,18 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
                 except Exception:return None
 
     def dispose_unapproved():
+        """尽力关闭未获批准的响应对象，吞掉一切异常。"""
         try:result.close()
         except BaseException:pass
 
-    # Do not touch any attributes of a custom response subclass outside its
-    # sandbox. Even an overridden __getattribute__/close can execute code.
+    # 不要在沙箱之外触碰自定义响应子类的任何属性。即便被覆盖的 __getattribute__/close 也可能执行代码。
     if type(result) is not StreamingHttpResponse:
         run(dispose_unapproved,closing=True)
         raise PermissionError('plugin file stream must use the SDK response contract')
 
     def snapshot():
-        # Entire inspection executes in the plugin sandbox. The host receives
-        # only a raw iterator reference, closers, and allowlisted primitive headers.
+        """在沙箱内提取迭代器、关闭器、状态码与白名单响应头快照。"""
+        # 整个检查过程都在插件沙箱内执行。宿主只拿到原始迭代器引用、关闭器以及白名单内的基础类型响应头。
         try:
             if type(result._resource_closers) is not list or type(result.is_async) is not bool or type(result.status_code) is not int:
                 return None
@@ -97,8 +134,8 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
     source,resource_closers,source_is_async,status,headers=values
 
     def close_sync_source():
-        # Execute inside the authenticated guard. A plugin-defined __eq__,
-        # close or finally is itself untrusted; no failure escapes with locals.
+        """同步关闭源迭代器及全部资源关闭器，吞掉一切异常。"""
+        # 在经过认证的守卫内执行。插件定义的 __eq__、close 或 finally 本身即不可信；任何失败都不得携带局部变量逃逸。
         try:
             closer=getattr(source,'close',None)
             if callable(closer) and not any(closer==old for old in resource_closers):
@@ -110,6 +147,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
             except BaseException:pass
 
     async def close_async_source():
+        """异步关闭源迭代器的 aclose，再回退到同步关闭器。"""
         try:
             closer=getattr(source,'aclose',None)
             if callable(closer):await closer()
@@ -117,14 +155,12 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
         close_sync_source()
 
     def close():
+        """幂等地关闭下载流，协调源迭代器的关闭时机。"""
         nonlocal closed,close_requested,source_closed
         with lock:
             if closed:return
             closed=True
-            # Sandbox timeout can return while its actual executor thread is
-            # still inside next(source). Closing a running generator would
-            # raise and leave its finally to uncontrolled GC. Hand the close
-            # to that same guarded callback; otherwise claim it ourselves.
+            # 沙箱超时可能在真实执行线程仍处于 next(source) 内部时就返回。直接关闭一个正在运行的生成器会抛错，并把它的 finally 交给不可控的 GC。把关闭操作交给同一个受守卫的回调；否则由我们自己认领。
             with source_state_lock:
                 close_requested=True
                 if source_busy or source_closed:return
@@ -132,6 +168,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
             run(close_async_source if source_is_async else close_sync_source,closing=True)
 
     def refuse(message):
+        """关闭当前流并抛出权限错误以拒绝该响应。"""
         close()
         raise PermissionError(message)
 
@@ -149,9 +186,9 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
         start,end,total=map(int,bounds.groups())
         if not 0<=start<=end<total<=MAX_TOTAL or end-start+1!=expected:refuse('declared partial download exceeds host contract')
     def read_one():
+        """从源迭代器读取一个受长度约束的数据块，并维护关闭状态。"""
         nonlocal source_busy,source_closed
-        # Called inside the sandbox: private bytes never appear in a failed
-        # plugin callback's exception or traceback; reject non-bytes here.
+        # 在沙箱内被调用：私有字节绝不会出现在失败的插件回调异常或回溯中；在此拒绝非 bytes 数据。
         with source_state_lock:
             if close_requested or source_closed:return ('error',None)
             source_busy=True
@@ -170,11 +207,11 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
                 finish_close=close_requested and not source_closed
                 if finish_close:source_closed=True
             if finish_close:
-                # We are still inside the actual original sandbox executor,
-                # even when its waiting HTTP thread has timed out/disconnected.
+                # 我们仍处于真实原始沙箱执行器内部，即便其等待中的 HTTP 线程已超时或断开。
                 close_sync_source()
 
     def step():
+        """推进一次读取并在宿主侧累计已发送字节、校验数据块合法性。"""
         nonlocal sent
         with lock:
             if closed:return ('error',None)
@@ -188,6 +225,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
             return ('data',body)
 
     def checked(value):
+        """将 step 的返回元组转换为字节块，结束或出错时分别返回 None 或抛错。"""
         status,body=value
         if status=='end':return None
         if status!='data':raise RuntimeError('declared download stream unavailable')
@@ -196,6 +234,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
     actual_request=getattr(request,'_request',request)
     if isinstance(actual_request,ASGIRequest):
         async def async_body():
+            """异步响应体生成器：逐步推送数据块并在结束时关闭流。"""
             try:
                 while True:
                     body=checked(await sync_to_async(step,thread_sensitive=True)())
@@ -206,6 +245,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
         body_iterator=async_body()
     else:
         def sync_body():
+            """同步响应体生成器：逐步推送数据块并在结束时关闭流。"""
             try:
                 while True:
                     body=checked(step())
@@ -213,14 +253,12 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
                     yield body
             finally:close()
         body_iterator=sync_body()
-    # Construct a fresh host-owned response. No plugin response object or
-    # arbitrary header/close override reaches Django's WSGI/ASGI machinery.
+    # 构造一个全新的宿主所有响应。插件响应对象或任意的 header/close 覆盖都不会触及 Django 的 WSGI/ASGI 机制。
     output=StreamingHttpResponse(body_iterator,content_type='application/octet-stream',status=status)
     for name,value in headers.items():output[name]=value
     for name,value in {'Content-Encoding':'identity','Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer',
                        'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin','X-Accel-Buffering':'no'}.items():
         output[name]=value
-    # Django response close (including client disconnect before first chunk)
-    # must own a supervised closer, not the original plugin iterator closure.
+    # Django 响应的关闭（包括首个分块前的客户端断开）必须持有受监督的关闭器，而非原始插件迭代器的闭包。
     output._resource_closers.append(close)
     return output

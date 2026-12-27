@@ -1,4 +1,4 @@
-"""SFTPGo 自动托管：配置生成、子进程监管与运行状态发布。
+"""自动托管 SFTPGo：配置生成、子进程监管与运行状态发布。
 
 Panel 的 ASGI 进程在启动时调用 :func:`start_sftpgo_supervisor_if_needed`。后台线程
 通过 Redis 单实例锁选出唯一持有者，生成 SFTPGo 配置并拉起 ``sftpgo serve``；
@@ -50,7 +50,7 @@ _MAX_LOG_BYTES = 5 * 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
 class SftpGoRuntimeStatus:
-    """SFTPGo 运行态快照。"""
+    """记录 SFTPGo 运行态的快照。"""
 
     state: str
     mode: str
@@ -117,6 +117,7 @@ class _BoundedLogWriter:
     """把子进程输出按大小滚动到两个文件中，防止日志无限增长。"""
 
     def __init__(self, path: Path, max_bytes: int = _MAX_LOG_BYTES) -> None:
+        """初始化日志写入器：记录路径、备份路径、大小上限、锁与当前大小。"""
         self._path = path
         self._backup = path.with_name(f"{path.name}.1")
         self._max_bytes = max(64 * 1024, int(max_bytes))
@@ -247,6 +248,7 @@ class SftpGoSupervisor:
     """在后台线程中协调 SFTPGo 子进程与 Redis 单实例锁。"""
 
     def __init__(self, *, run_forever: bool = True) -> None:
+        """初始化监管器的停止事件、后台线程、进程句柄与单实例锁。"""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[bytes] | None = None
@@ -348,6 +350,7 @@ class SftpGoSupervisor:
         last_refresh = time.monotonic()
 
         def provision_heartbeat() -> None:
+            """准备阶段的锁续期心跳：检查停止信号并按需刷新单实例锁。"""
             nonlocal last_refresh
             if self._stop.is_set():
                 raise SftpGoUnavailable("stopped", "SFTPGo 已停止")

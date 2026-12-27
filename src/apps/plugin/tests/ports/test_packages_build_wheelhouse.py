@@ -18,6 +18,7 @@ class _FakeAdapter:
     """最小 adapter 替身：复用真实 handler 的权限与路径校验逻辑。"""
 
     def __init__(self, permissions, plugin_id="probe-plugin", data_dir="/tmp/sm-plugin-data"):
+        """构造替身 adapter 并实例化真实 handler 以复用其校验逻辑。"""
         from src.apps.plugin.core.packages_capability import PackagesBuildWheelhouseHandler
 
         self.permissions = frozenset(permissions)
@@ -30,18 +31,21 @@ class _FakeAdapter:
         )
 
     def call(self, operation: str, **kwargs):
+        """仅放行 packages.build_wheelhouse 操作，其余一律拒绝。"""
         if operation != "packages.build_wheelhouse":
             raise PermissionError(f"插件无权调用宿主能力: {operation}")
         return self._handler.run(**kwargs)
 
 
 def test_unknown_operation_is_denied(tmp_path) -> None:
+    """未注册的宿主操作必须被拒绝。"""
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
     with pytest.raises(PermissionError):
         adapter.call("packages.not_a_real_operation")
 
 
 def test_requires_package_install_permission(tmp_path) -> None:
+    """缺少 package.install 权限时构建必须被拒绝。"""
     adapter = _FakeAdapter(permissions=set(), data_dir=str(tmp_path))
     with pytest.raises(PermissionError, match="package.install"):
         adapter.call(
@@ -53,6 +57,7 @@ def test_requires_package_install_permission(tmp_path) -> None:
 
 
 def test_rejects_paths_outside_plugin_data_dir(tmp_path) -> None:
+    """依赖清单 requirements 或 wheel 目录位于插件数据目录之外时必须被拒绝。"""
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path / "data"))
     inside = tmp_path / "data" / "req.txt"
     inside.parent.mkdir(parents=True, exist_ok=True)
@@ -68,6 +73,7 @@ def test_rejects_paths_outside_plugin_data_dir(tmp_path) -> None:
 
 
 def test_run_pip_download_and_return_structured_result(tmp_path, monkeypatch) -> None:
+    """正常路径下执行 pip download 并返回结构化成功结果。"""
     import subprocess
 
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
@@ -103,6 +109,7 @@ def test_run_pip_download_and_return_structured_result(tmp_path, monkeypatch) ->
 
 
 def test_pip_failure_returns_ok_false_with_stderr(tmp_path, monkeypatch) -> None:
+    """当 pip 下载失败时以 ok=False 并携带 stderr 表达，而非抛异常。"""
     import subprocess
 
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
@@ -124,6 +131,7 @@ def test_pip_failure_returns_ok_false_with_stderr(tmp_path, monkeypatch) -> None
 
 
 def test_invalid_python_version_is_rejected(tmp_path) -> None:
+    """非法 python_version（含注入字符）必须被拒绝。"""
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
     req = tmp_path / "requirements.txt"
     req.write_text("ultralytics\n")
@@ -137,6 +145,7 @@ def test_invalid_python_version_is_rejected(tmp_path) -> None:
 
 
 def test_find_links_dirs_are_appended_from_env(tmp_path, monkeypatch) -> None:
+    """从环境变量解析 find-links 目录，仅附加存在的目录并支持回退重试。"""
     import subprocess
 
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
@@ -181,6 +190,7 @@ def test_find_links_dirs_are_appended_from_env(tmp_path, monkeypatch) -> None:
 
 
 def test_pip_resolves_partial_cache_with_target_markers(tmp_path, monkeypatch):
+    """当 pip 结合本地缓存与目标 marker 时能解析出完整依赖闭包。"""
     import os
     import sys
     from zipfile import ZipFile
@@ -214,6 +224,7 @@ def test_pip_resolves_partial_cache_with_target_markers(tmp_path, monkeypatch):
 
 
 def test_missing_requirements_file_is_rejected(tmp_path) -> None:
+    """当 requirements 文件不存在时必须抛出 FileNotFoundError。"""
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))
     with pytest.raises(FileNotFoundError):
         adapter.call(
@@ -364,7 +375,7 @@ def test_streaming_timeout_kills_process_and_reports_timeout(tmp_path, monkeypat
 
 
 def test_callback_runs_inside_caller_sandbox(tmp_path, settings) -> None:
-    """``on_output`` 回调必须在调用方插件沙箱帧内执行。
+    """输出回调 ``on_output`` 必须在调用方插件沙箱帧内执行。
 
     宿主能力经由 ``host_runtime_context()`` 调用，该上下文关闭了
     ``_runtime_guard_active``。若不重新进入调用方上下文，插件回调即可
@@ -543,6 +554,7 @@ def test_cross_platform_build_runs_pip_through_marker_bootstrap(tmp_path, monkey
 
 
 def test_local_arch_build_selects_target_python_markers(tmp_path, monkeypatch) -> None:
+    """本机架构构建按目标 Python 版本选择 marker 引导或直跑 pip。"""
     import subprocess
 
     adapter = _FakeAdapter(permissions={"package.install"}, data_dir=str(tmp_path))

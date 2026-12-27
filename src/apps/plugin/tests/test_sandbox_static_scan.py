@@ -23,10 +23,10 @@ from src.apps.plugin.core.sandbox import (
 
 
 class TestDynamicExecutionStringCollection:
-    """_collect_dynamic_execution_strings 的汇点收集行为。"""
+    """动态执行字符串收集函数 _collect_dynamic_execution_strings 的汇点收集行为。"""
 
     def test_exec_with_literal_is_collected(self):
-        """exec/eval/compile 直接收到的字面量必须被收集。"""
+        """动态执行汇点（exec/eval/compile）直接收到的字面量必须被收集。"""
         assert _collect_dynamic_execution_strings('exec("import socket")') == ["import socket"]
         assert _collect_dynamic_execution_strings('eval("from socket import socket")') == [
             "from socket import socket"
@@ -54,7 +54,7 @@ class TestDynamicExecutionStringCollection:
         assert _collect_dynamic_execution_strings(source) == ["import socket"]
 
     def test_exec_with_keyword_source_argument_is_collected(self):
-        """compile(source=...) 关键字实参形态必须被收集。
+        """以 source=... 关键字实参调用 compile 的形态必须被收集。
 
         内置汇点中只有 compile 接受 source= 关键字（exec/eval 拒绝关键字
         实参），因此只认 source；自定义 ``def compile(string)`` 不误判。
@@ -94,9 +94,10 @@ class TestDynamicExecutionStringCollection:
 
 
 class TestValidatePluginCodeBackstop:
-    """validate_plugin_code 兜底层的集成行为。"""
+    """兜底层 validate_plugin_code 的集成行为。"""
 
     def _make_plugin(self, backend_content: str) -> str:
+        """创建临时插件目录并写入待扫描的 backend/svc.py，返回插件目录路径。"""
         plugin_dir = tempfile.mkdtemp()
         backend_dir = os.path.join(plugin_dir, "backend")
         os.makedirs(backend_dir)
@@ -105,6 +106,7 @@ class TestValidatePluginCodeBackstop:
         return plugin_dir
 
     def _scan(self, backend_content: str) -> list[str]:
+        """对写入的后端代码执行沙箱静态扫描并返回告警列表，扫描后清理临时目录。"""
         plugin_dir = self._make_plugin(backend_content)
         try:
             return PluginSandbox().validate_plugin_code(plugin_dir, permissions=[])
@@ -130,7 +132,7 @@ class TestValidatePluginCodeBackstop:
         assert warnings == []
 
     def test_exec_blocked_module_is_flagged(self):
-        """exec 内执行被禁模块导入必须被抓到（兜底层的核心职责）。"""
+        """在 exec 内执行被禁模块导入必须被抓到（兜底层的核心职责）。"""
         warnings = self._scan('def run():\n    exec("import socket")\n')
         assert any("socket" in w for w in warnings), warnings
 
@@ -159,6 +161,6 @@ class TestValidatePluginCodeBackstop:
 
     @pytest.mark.parametrize("module", ["subprocess", "ctypes", "socket"])
     def test_ast_layer_blocks_typical_modules(self, module: str):
-        """AST 权威层对典型被禁模块保持拦截。"""
+        """权威 AST 层对典型被禁模块保持拦截。"""
         warnings = self._scan(f"import {module}\n")
         assert any(module in w for w in warnings), warnings

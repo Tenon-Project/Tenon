@@ -1,1 +1,1 @@
-"""Tests for the generic plugin capability ports."""
+"""通用插件能力端口的测试包。"""

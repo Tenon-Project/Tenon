@@ -30,6 +30,14 @@ def is_transient_database_conflict(error: OperationalError) -> bool:
 
 
 def plugin_data_error(error: InterfaceError | OperationalError) -> PluginError:
+    """将数据库底层异常映射为插件域错误类型。
+
+    Args:
+        error: 捕获到的数据库接口错误或操作错误。
+
+    Returns:
+        瞬时并发冲突时返回 PluginConflictError，否则返回 PluginUnavailableError。
+    """
     if isinstance(error, OperationalError) and is_transient_database_conflict(error):
         return PluginConflictError("数据操作发生瞬时并发冲突")
     return PluginUnavailableError("插件数据存储暂时不可用")

@@ -9,13 +9,18 @@ import pytest
 
 
 class _MemoryCache:
+    """测试用内存缓存替身，实现 get/set 接口以替代真实缓存后端。"""
+
     def __init__(self) -> None:
+        """初始化空存储字典。"""
         self._values: dict[str, object] = {}
 
     def get(self, key: str):
+        """按键读取缓存值，缺失时返回 None。"""
         return self._values.get(key)
 
     def set(self, key: str, value: object, timeout: int | None = None) -> None:
+        """写入缓存值（忽略 timeout 参数）。"""
         self._values[key] = value
 
 
@@ -32,7 +37,7 @@ def test_node_service_proxy_rejects_unknown_or_offline_node(monkeypatch) -> None
 
 @pytest.mark.django_db
 def test_node_service_proxy_uses_authenticated_peer_only(monkeypatch) -> None:
-    """HTTP 代理目标必须来自当前在线节点的认证 WebSocket 对端。"""
+    """经 HTTP 代理转发的目标必须来自当前在线节点的认证 WebSocket 对端。"""
     from src.apps.plugin.core.port_adapters import NodeServicePortAdapter
     from src.util.cache_keys import CACHE_PREFIX_NODE_SERVICE_ENDPOINT
 

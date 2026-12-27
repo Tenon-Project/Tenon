@@ -1,4 +1,4 @@
-"""Private synchronous bounded bulk plugin API metadata, never a global cap."""
+"""私有同步有界批量插件 API 的声明元数据处理，仅按声明生效而非全局上限。"""
 
 import base64
 import binascii
@@ -14,6 +14,18 @@ _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
 def normalize_bulk_spec(value, *, response=False):
+    """校验并归一化批量 API 声明规格。
+
+    Args:
+        value: 待校验的声明字典。
+        response: 是否为响应侧声明（响应侧允许 allow_empty）。
+
+    Returns:
+        归一化后的规格字典。
+
+    Raises:
+        ValueError: 声明结构或限额非法时抛出。
+    """
     if type(value) is not dict or set(value) - {"allow_empty"} != {
         "callers",
         "body_field",
@@ -57,8 +69,16 @@ def normalize_bulk_spec(value, *, response=False):
 
 
 def is_declared_bulk_api(manifest, api_name):
-    # Decide sensitive handling from trusted registered route metadata before
-    # parsing request payload or evaluating caller permissions.
+    """判断清单中是否声明了指定名称的批量 API。
+
+    Args:
+        manifest: 插件清单映射。
+        api_name: 待查询的 API 名称。
+
+    Returns:
+        存在批量请求或响应声明时返回 True，否则返回 False。
+    """
+    # 在解析请求载荷或评估调用方权限之前，先依据可信的已注册路由元数据决定是否进行敏感处理。
     if not isinstance(manifest, Mapping):
         return False
     return any(
@@ -70,6 +90,18 @@ def is_declared_bulk_api(manifest, api_name):
 
 
 def declared_bulk_api(manifest, api_name):
+    """从清单中提取指定 API 的批量请求与响应声明规格。
+
+    Args:
+        manifest: 插件清单映射。
+        api_name: 待查询的 API 名称。
+
+    Returns:
+        (请求规格, 响应规格) 二元组；未声明时返回 (None, None)。
+
+    Raises:
+        PermissionError: 同名声明存在多条、无法判定时抛出。
+    """
     if not isinstance(manifest, Mapping):
         return None, None
     matches = [
@@ -91,7 +123,19 @@ def declared_bulk_api(manifest, api_name):
 
 
 def validate_bulk_value(data, spec):
-    # Never include argument data or dynamic field values in failure details.
+    """校验批量数据载荷的形状、大小与 Base64 编码合法性。
+
+    Args:
+        data: 待校验的批量数据字典。
+        spec: 归一化后的批量声明规格。
+
+    Returns:
+        解码后原始数据的字节长度。
+
+    Raises:
+        ValueError: 形状、大小、元数据或编码非法时抛出。
+    """
+    # 失败详情中绝不包含参数数据或动态字段值。
     if type(data) is not dict or set(data) != set(spec["fields"]):
         raise ValueError("private bulk shape invalid")
     body = data[spec["body_field"]]
@@ -123,6 +167,17 @@ def validate_bulk_value(data, spec):
 
 
 def assert_bulk_caller(caller, request, response, approval):
+    """断言调用方获得批量 API 的精确授权。
+
+    Args:
+        caller: 当前调用方标识。
+        request: 批量请求声明规格（可为 None）。
+        response: 批量响应声明规格（可为 None）。
+        approval: 审批标志，必须为 True。
+
+    Raises:
+        PermissionError: 调用方不在声明列表内或未获审批时抛出。
+    """
     if not (request or response):
         return
     if (

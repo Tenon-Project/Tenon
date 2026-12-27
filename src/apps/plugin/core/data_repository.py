@@ -1,4 +1,4 @@
-"""API v2 插件声明式数据仓储。
+"""面向 API v2 的插件声明式数据仓储。
 
 该模块是 Django ORM 的唯一使用方。插件侧只会得到 SDK 的冻结 DTO，且所有
 repository、字段、过滤器、排序、关系与作用域均来自已审批的清单编译结果。
@@ -65,9 +65,12 @@ _ORDERING_PREFIX = "-"
 
 @dataclass
 class _ExpansionBudget:
+    """关联展开的行数预算计数器。"""
+
     remaining: int = _MAX_EXPANDED_RELATION_ROWS
 
     def consume(self, amount: int) -> None:
+        """消耗指定行数预算，超出上限时抛出配额错误。"""
         if amount < 0 or amount > self.remaining:
             raise PluginQuotaError("关联展开记录数超过 500 条上限")
         self.remaining -= amount
@@ -93,6 +96,17 @@ def _safe_value(value: Any) -> Any:
 
 
 def _key_value(value: Any) -> str | int:
+    """把主键值归一为 str 或 int；布尔值被拒绝作为主键。
+
+    Args:
+        value: 原始主键值。
+
+    Returns:
+        整数值原样返回，其余转为字符串。
+
+    Raises:
+        PluginValidationError: 值为布尔类型时抛出。
+    """
     if isinstance(value, bool):
         raise PluginValidationError("布尔值不能作为记录主键")
     if isinstance(value, int):
@@ -110,23 +124,46 @@ class PluginDataRepository:
         identity: PluginInvocationIdentity,
         grants: Iterable[PluginModelGrant],
     ):
+        """绑定插件标识、调用身份与已授权的数据仓储集合。
+
+        Args:
+            plugin_id: 插件标识。
+            identity: 可信调用身份。
+            grants: 已授权的数据仓储集合。
+        """
         self._plugin_id = str(plugin_id)
         self._identity = identity
         self._grants = {grant.name: grant for grant in grants}
 
     @property
     def plugin_id(self) -> str:
+        """返回当前绑定的插件标识。"""
         return self._plugin_id
 
     @property
     def identity(self) -> PluginInvocationIdentity:
+        """返回当前可信调用身份。"""
         return self._identity
 
     def dispatch(self, repository: str, operation: str, request: object) -> object:
+        """把仓储操作分派到对应的处理方法，并统一收敛数据库错误。
+
+        Args:
+            repository: 数据仓储名称。
+            operation: 操作名称。
+            request: 操作请求对象。
+
+        Returns:
+            对应操作的返回对象。
+
+        Raises:
+            PluginPermissionError: 操作未在清单声明时抛出。
+            PluginValidationError: 命名查询标识无效时抛出。
+        """
         if operation == "has_restricted_named_query":
             if type(request) is not str or not request or "__" in request or not request.replace("_","a").isalnum():
                 raise PluginValidationError("命名查询标识无效")
-            # This is grant metadata, never a query or enumeration of records.
+            # 这是授权元数据，绝不是对记录的查询或枚举。
             grant = self._grants.get(str(repository))
             if grant is None:
                 return False
@@ -154,12 +191,14 @@ class PluginDataRepository:
             raise plugin_data_error(exc) from exc
 
     def _grant(self, repository: str) -> PluginModelGrant:
+        """按名称返回已授权的数据仓储，未授权时抛出权限错误。"""
         grant = self._grants.get(str(repository))
         if grant is None:
             raise PluginPermissionError("插件未获授权访问该数据仓储")
         return grant
 
     def _model(self, grant: PluginModelGrant):
+        """返回仓储对应的已注册 ORM 模型，未注册时抛出不可用错误。"""
         model = PluginModelRegistry.get(self._plugin_id, grant.name)
         if model is None:
             raise PluginUnavailableError("插件数据模型尚未在启用路径注册")
@@ -167,22 +206,26 @@ class PluginDataRepository:
 
     @staticmethod
     def _require_operation(grant: PluginModelGrant, operation: str) -> None:
+        """断言仓储已声明指定操作，未声明时抛出权限错误。"""
         if operation not in grant.operations:
             raise PluginPermissionError("插件未获授权执行该数据操作")
 
     @staticmethod
     def _field(model, field_name: str):
+        """按名称返回模型的 Django 字段，不存在时抛出校验错误。"""
         try:
             return model._meta.get_field(field_name)
         except FieldDoesNotExist as exc:
             raise PluginValidationError("清单字段与已注册模型不一致") from exc
 
     def _field_value(self, model, row, field_name: str) -> Any:
+        """读取模型行上指定字段的原始值（id 字段直接取主键）。"""
         if field_name == "id":
             return row.pk
         return self._field(model, field_name).value_from_object(row)
 
     def _visible_queryset(self, grant: PluginModelGrant):
+        """返回按数据作用域（用户/项目）过滤后的可见查询集。"""
         model = self._model(grant)
         queryset = model._default_manager.all()
         scope = grant.scope
@@ -197,6 +240,7 @@ class PluginDataRepository:
         return queryset
 
     def _scope_create_values(self, grant: PluginModelGrant, values: dict[str, Any]) -> dict[str, Any]:
+        """为创建写入注入并校验作用域字段，防止伪造用户或未授权项目。"""
         scoped = dict(values)
         scope = grant.scope
         if scope.kind in {"user", "user_project"}:
@@ -221,6 +265,12 @@ class PluginDataRepository:
         *,
         allow_scope_fields: bool,
     ) -> dict[str, Any]:
+        """校验可写字段集合并逐字段清理，返回干净的写入字典。
+
+        Raises:
+            PluginValidationError: 字段为空、类型或取值无效时抛出。
+            PluginPermissionError: 含未声明字段或受保护字段时抛出。
+        """
         if not values:
             raise PluginValidationError("写入字段不能为空")
         unknown = set(values) - grant.writable_fields
@@ -253,6 +303,13 @@ class PluginDataRepository:
         return cleaned
 
     def _check_filter_field(self, grant: PluginModelGrant, filter_item: DataFilter, allowed: dict[str, frozenset[str]]) -> Q:
+        """校验单个过滤条件的字段与操作符合法性并构造 Q 对象。
+
+        Raises:
+            PluginPermissionError: 字段或操作未在清单声明时抛出。
+            PluginValidationError: 过滤值类型或取值无效时抛出。
+            PluginQuotaError: in 过滤值数量超限时抛出。
+        """
         field_name = filter_item.field
         if "__" in field_name or field_name not in grant.readable_fields:
             raise PluginPermissionError("不得使用未授权字段过滤")
@@ -307,6 +364,11 @@ class PluginDataRepository:
         depth: int = 1,
         leaves: list[int] | None = None,
     ) -> Q:
+        """递归构造过滤谓词树对应的 Q 对象，受嵌套深度与叶子数上限约束。
+
+        Raises:
+            PluginQuotaError: 嵌套深度或条件数量超限时抛出。
+        """
         if depth > _MAX_PREDICATE_DEPTH:
             raise PluginQuotaError("过滤谓词嵌套超过上限")
         leaf_counter = leaves if leaves is not None else [0]
@@ -335,6 +397,12 @@ class PluginDataRepository:
         allowed_filters: dict[str, frozenset[str]] | None = None,
         allowed_ordering: frozenset[str] | None = None,
     ):
+        """把分页、过滤、谓词与排序应用到底层查询集上。
+
+        Raises:
+            PluginQuotaError: 请求页大小超过声明上限时抛出。
+            PluginPermissionError: 排序字段未在清单声明时抛出。
+        """
         if query.page_size > grant.max_page_size:
             raise PluginQuotaError("请求页大小超过模型声明上限")
         filter_grants = allowed_filters if allowed_filters is not None else dict(grant.filters)
@@ -366,6 +434,11 @@ class PluginDataRepository:
         created: bool = False,
         select: tuple[str, ...] = (),
     ) -> RecordDTO:
+        """把 ORM 行投影为 SDK 可安全携带的 RecordDTO。
+
+        Raises:
+            PluginPermissionError: 投影字段未在 readable_fields 声明时抛出。
+        """
         model = self._model(grant)
         selected = frozenset(select) if select else grant.readable_fields
         if not selected <= grant.readable_fields:
@@ -428,7 +501,7 @@ class PluginDataRepository:
         grant: PluginModelGrant,
         values: dict[str, Any],
     ) -> dict[str, Any]:
-        """Translate declared forward relation IDs to Django attname kwargs."""
+        """把声明的 forward 关系 ID 翻译为 Django attname 关键字参数。"""
 
         model = self._model(grant)
         probe = model()
@@ -443,6 +516,7 @@ class PluginDataRepository:
         return prepared
 
     def _page(self, queryset, grant: PluginModelGrant, query: DataQuery, *, include: tuple[RelationPath, ...] = ()) -> PageDTO:
+        """对查询集分页并组装 PageDTO，按需展开关联。"""
         total = queryset.count()
         start = (query.page - 1) * query.page_size
         rows = list(queryset[start:start + query.page_size])
@@ -452,6 +526,7 @@ class PluginDataRepository:
         return PageDTO(records=tuple(records), total=total, page=query.page, page_size=query.page_size)
 
     def _relation(self, grant: PluginModelGrant, name: str) -> RelationGrant:
+        """按名称返回已声明且可读的关系，未声明或不可读时抛出权限错误。"""
         for relation in grant.relations:
             if relation.name == name:
                 if "read" not in relation.operations:
@@ -460,6 +535,7 @@ class PluginDataRepository:
         raise PluginPermissionError("关系名称未在清单中声明")
 
     def _target_for_relation(self, relation: RelationGrant) -> PluginModelGrant:
+        """返回关系目标模型的授权，并校验其具备对应的读取操作。"""
         target = self._grants.get(relation.target)
         if target is None:
             raise PluginPermissionError("关系目标模型未获授权")
@@ -468,6 +544,12 @@ class PluginDataRepository:
         return target
 
     def _relation_rows(self, parent_records: list[RecordDTO], source: PluginModelGrant, relation: RelationGrant):
+        """按关系声明批量拉取目标行并按父记录键分组。
+
+        Raises:
+            PluginQuotaError: 展开行数或单条关联记录数超限时抛出。
+            PluginConflictError: 一对一关系返回多条记录时抛出。
+        """
         target = self._target_for_relation(relation)
         source_model = self._model(source)
         target_model = self._model(target)
@@ -511,6 +593,7 @@ class PluginDataRepository:
         paths: tuple[RelationPath, ...],
         budget: _ExpansionBudget,
     ) -> list[RecordDTO]:
+        """按关系路径递归展开记录关联，受总行数预算约束。"""
         grouped_paths: dict[str, list[tuple[str, ...]]] = defaultdict(list)
         for path in paths:
             grouped_paths[path.segments[0]].append(path.segments[1:])
@@ -549,6 +632,7 @@ class PluginDataRepository:
         return decorated
 
     def _get(self, grant: PluginModelGrant, request: object) -> RecordDTO | None:
+        """按主键读取单条记录，可选展开关联；不存在时返回 None。"""
         self._require_operation(grant, "get")
         if not isinstance(request, _RecordOperation) or request.payload is not None:
             raise PluginValidationError("读取记录请求无效")
@@ -559,6 +643,7 @@ class PluginDataRepository:
         return self._expand_relations([record], grant, request.include, _ExpansionBudget())[0] if request.include else record
 
     def _list(self, grant: PluginModelGrant, request: object) -> PageDTO:
+        """按查询条件分页列出记录。"""
         self._require_operation(grant, "list")
         if not isinstance(request, DataQuery):
             raise PluginValidationError("列表查询请求无效")
@@ -566,12 +651,14 @@ class PluginDataRepository:
         return self._page(queryset, grant, request, include=request.include)
 
     def _count(self, grant: PluginModelGrant, request: object) -> int:
+        """按查询条件统计记录总数。"""
         self._require_operation(grant, "count")
         if not isinstance(request, DataQuery):
             raise PluginValidationError("计数查询请求无效")
         return int(self._apply_query(self._visible_queryset(grant), grant, request).count())
 
     def _related(self, grant: PluginModelGrant, request: object) -> PageDTO | RecordDTO | None:
+        """读取某条记录指定关系的关联数据，按基数返回单条或分页。"""
         self._require_operation(grant, "get")
         if not isinstance(request, tuple) or len(request) != 3:
             raise PluginValidationError("关系查询请求无效")
@@ -619,12 +706,14 @@ class PluginDataRepository:
 
     @staticmethod
     def _idempotency_key(value: str) -> str:
+        """校验并归一化幂等键长度。"""
         key = str(value or "").strip()
         if not 1 <= len(key) <= 128:
             raise PluginValidationError("幂等键无效")
         return key
 
     def _has_durable_idempotency_constraint(self, grant: PluginModelGrant) -> bool:
+        """判断幂等字段是否带有持久化的唯一约束。"""
         field_name = grant.concurrency.idempotency_field
         if not field_name:
             return False
@@ -655,6 +744,11 @@ class PluginDataRepository:
         *,
         for_update: bool = False,
     ):
+        """按幂等键查找既有记录，可选加行锁。
+
+        Raises:
+            PluginValidationError: 未声明带唯一约束的幂等字段时抛出。
+        """
         field_name = grant.concurrency.idempotency_field
         if not field_name or not self._has_durable_idempotency_constraint(grant):
             raise PluginValidationError("创建和写入必须声明带唯一约束的幂等字段")
@@ -666,6 +760,7 @@ class PluginDataRepository:
     def _idempotent_result_or_conflict(
         self, grant: PluginModelGrant, row, values: dict[str, Any], *, select: tuple[str, ...] = (),
     ) -> RecordDTO:
+        """比对既有记录字段与本次写入，一致返回回执，否则抛出冲突。"""
         model = self._model(grant)
         for name, value in values.items():
             if self._field_value(model, row, name) != value:
@@ -673,6 +768,7 @@ class PluginDataRepository:
         return self._record(grant, row, select=select)
 
     def _create(self, grant: PluginModelGrant, request: object) -> RecordDTO:
+        """幂等创建一条记录，命中既有幂等记录时返回其回执。"""
         self._require_operation(grant, "create")
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, CreateRecord):
             raise PluginValidationError("创建记录请求无效")
@@ -712,12 +808,14 @@ class PluginDataRepository:
         return self._record(grant, row, created=True, select=request.select)
 
     def _locked_row(self, grant: PluginModelGrant, key: RecordKey):
+        """加行锁读取记录，不存在时抛出未找到错误。"""
         row = self._visible_queryset(grant).select_for_update().filter(pk=key.id).first()
         if row is None:
             raise PluginNotFoundError()
         return row
 
     def _require_expected_version(self, grant: PluginModelGrant, row, expected_version: int | None) -> None:
+        """乐观并发校验：记录当前版本必须等于期望版本。"""
         field_name = grant.concurrency.version_field
         if not field_name:
             return
@@ -732,7 +830,7 @@ class PluginDataRepository:
         row,
         update_fields: Iterable[str],
     ) -> None:
-        """Save an update while preserving Django ``auto_now`` semantics."""
+        """保存更新，同时保留 Django ``auto_now`` 字段的自动刷新语义。"""
 
         model = self._model(grant)
         fields = list(dict.fromkeys(update_fields))
@@ -746,6 +844,7 @@ class PluginDataRepository:
         row.save(update_fields=fields)
 
     def _update(self, grant: PluginModelGrant, request: object) -> RecordDTO:
+        """乐观并发更新一条记录的可写字段并递增版本。"""
         self._require_operation(grant, "update")
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, UpdateRecord):
             raise PluginValidationError("更新记录请求无效")
@@ -768,6 +867,7 @@ class PluginDataRepository:
         return self._record(grant, row, select=request.select)
 
     def _delete(self, grant: PluginModelGrant, request: object) -> None:
+        """删除一条记录，删除前校验期望版本。"""
         self._require_operation(grant, "delete")
         if not isinstance(request, _RecordOperation) or request.payload is not None:
             raise PluginValidationError("删除记录请求无效")
@@ -779,6 +879,7 @@ class PluginDataRepository:
         return None
 
     def _upsert(self, grant: PluginModelGrant, request: object) -> RecordDTO:
+        """按幂等键存在则更新、不存在则创建，返回带 created 标志的回执。"""
         self._require_operation(grant, "upsert")
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, CreateRecord):
             raise PluginValidationError("upsert 请求无效")
@@ -814,6 +915,7 @@ class PluginDataRepository:
 
     @staticmethod
     def _restricted_uuid(value: object) -> UUID:
+        """把字符串解析为规范 UUID，非法或非规范形式时抛出校验错误。"""
         if type(value) is not str or len(value) != 36:
             raise PluginValidationError("restricted count requires canonical UUID arguments")
         try:
@@ -825,8 +927,15 @@ class PluginDataRepository:
         return result
 
     def _restricted_model(self, model_name: str, fields: dict[str, str]):
-        # Names are compiled, same-plugin and bound to the reviewed approval;
-        # the caller supplies no model or field names.
+        """按编译期固定的模型名与字段类型解析受限计数所需的归属模型。
+
+        模型名经编译、同插件且绑定到已评审的审批；调用方不提供模型或字段名。
+
+        Raises:
+            PluginUnavailableError: 模型未注册时抛出。
+            PluginValidationError: 字段类型与声明不符时抛出。
+        """
+        # 模型名经编译、同插件且绑定到已评审的审批；调用方不提供模型或字段名。
         model = PluginModelRegistry.get(self._plugin_id, model_name)
         if model is None:
             raise PluginUnavailableError("restricted count ownership model is not registered")
@@ -841,8 +950,18 @@ class PluginDataRepository:
         return model
 
     def _restricted_actor_authorized(self, permission: str) -> bool:
-        # Real user identity and permission are host-derived, never accepted
-        # from query parameters or plugin-supplied actor context.
+        """基于宿主派生的真实用户身份判断其是否拥有指定权限。
+
+        真实用户身份与权限均由宿主派生，绝不接受来自查询参数或插件提供的
+        actor 上下文。
+
+        Args:
+            permission: 待校验的权限码。
+
+        Returns:
+            最终用户存在且拥有该权限时返回 True。
+        """
+        # 真实用户身份与权限均由宿主派生，绝不接受来自查询参数或插件提供的 actor 上下文。
         actor = self._identity.final_user_id
         if type(actor) is not int or actor <= 0 or not permission.startswith("plugin." + self._plugin_id + "."):
             return False
@@ -853,6 +972,7 @@ class PluginDataRepository:
 
     def _restricted_count_audit(self, grant, definition, *, outcome: str,
                                 resource_id: str = "", scope_id: str = "", owner_id: str = "", count: int | None = None) -> None:
+        """登记受限计数查询的审计记录，并延迟到数据事务结束后落盘。"""
         from src.apps.plugin.core.data_transactions import defer_until_data_transaction_finished
         from src.apps.core.audit.actions import write_registered_audit
         payload = {
@@ -862,10 +982,10 @@ class PluginDataRepository:
         }
         if count is not None:
             payload["count"] = count
-        # A count may be delivered before an enclosing transaction rolls back.
-        # Register audit outside that transaction's commit/rollback outcome.
+        # 计数可能在外层事务回滚之前就已送达。审计要在该事务的提交/回滚结果之外登记。
         key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         def emit(attempt_count=1, truncated=False):
+            """写入一条受限计数审计记录。"""
             write_registered_audit(action_id="plugin.data.restricted_count",
                 actor=self._identity.final_user_id, payload={**payload, "attempt_count":attempt_count, "truncated":truncated})
         if not defer_until_data_transaction_finished(self._plugin_id, self._identity, "restricted-count:" + key, emit):
@@ -875,6 +995,15 @@ class PluginDataRepository:
                   self._identity.invocation_id, outcome)
 
     def _restricted_count(self, grant: PluginModelGrant, definition: NamedQueryGrant, request: NamedQueryRequest) -> ScalarResultDTO:
+        """执行受限计数查询：严格校验归属、权限与作用域后返回标量计数。
+
+        仅当精确绑定描述符的审批 ID 存在时受限计数才会在运行时编译中存活，
+        无需 list 授权。
+
+        Raises:
+            PluginValidationError: 过滤形状或参数不符时抛出。
+            PluginPermissionError: 归属、权限或作用域校验失败时抛出。
+        """
         guard = definition.restricted_count
         assert guard is not None
         resource_id = owner_id = scope_id = ""
@@ -916,8 +1045,8 @@ class PluginDataRepository:
             if not reference._default_manager.filter(pk=resource, **{
                 guard.reference_owner_field:owner, guard.reference_scope_field:scope}).exists():
                 raise PluginPermissionError("restricted count operation not authorized")
-            # Only this signed field may be filter-only. Do not relax the normal
-            # _check_filter_field or expose the hidden UUID through ordinary list.
+            # 只有这个签名过的字段允许仅作过滤使用。不要放宽常规的
+            # _check_filter_field，也不要通过普通 list 暴露这个隐藏 UUID。
             model = self._model(grant)
             if not isinstance(self._field(model, filter_field), UUIDField):
                 raise PluginValidationError("restricted count reference filter must be UUID")
@@ -931,6 +1060,12 @@ class PluginDataRepository:
             raise
 
     def _query_named(self, grant: PluginModelGrant, request: object) -> ScalarResultDTO | PageDTO:
+        """执行清单声明的命名查询，返回标量结果或分页结果。
+
+        Raises:
+            PluginValidationError: 请求或关系筛选无效时抛出。
+            PluginPermissionError: 命名查询名称未声明或参数未授权时抛出。
+        """
         if not isinstance(request, NamedQueryRequest):
             raise PluginValidationError("命名查询请求无效")
         if (not isinstance(request.related_filters, tuple) or len(request.related_filters) > 4
@@ -941,8 +1076,7 @@ class PluginDataRepository:
         if definition is None:
             raise PluginPermissionError("命名查询名称未在清单中声明")
         if definition.restricted_count is not None:
-            # Restricted counts survive runtime compilation only if their exact
-            # descriptor-bound approval ID is present. No list grant needed.
+            # 仅当精确绑定描述符的审批 ID 存在时，受限计数才会在运行时编译中存活。无需 list 授权。
             return self._restricted_count(grant, definition, request)
         self._require_operation(grant, "list")
         if request.parameters:
@@ -982,6 +1116,7 @@ class PluginDataRepository:
         return PageDTO(records=records, total=len(records), page=1, page_size=definition.max_groups)
 
     def _atomic_update(self, grant: PluginModelGrant, request: object) -> RecordDTO:
+        """对单条记录执行清单声明的原子增减或置值更新。"""
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, AtomicUpdate):
             raise PluginValidationError("原子更新请求无效")
         self._require_operation(grant, "update")

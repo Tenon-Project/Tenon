@@ -1,4 +1,4 @@
-"""ProbePortAdapter — 宿主侧对外探测端口实现。
+"""宿主侧对外探测端口实现（ProbePortAdapter）。
 
 插件不能自己建套接字，所有探测经此适配器交给
 ``apps.core.probe.execute_probe`` 执行。适配器负责：
@@ -34,7 +34,7 @@ class _PermissionChecking(Protocol):
 
 
 class ProbePortAdapter:
-    """ProbePort 实现：校验出口声明后交由中立执行器探测。"""
+    """宿主探测端口（ProbePort）实现：校验出口声明后交由中立执行器探测。"""
 
     def __init__(
         self,
@@ -42,6 +42,12 @@ class ProbePortAdapter:
         permissions: "_PermissionChecking | None" = None,
         egress_definition: "object | None" = None,
     ) -> None:
+        """保存权限检查器与网络出口定义，供探测时校验使用。
+
+        Args:
+            permissions: 插件权限检查器（可为 None）。
+            egress_definition: 网络出口定义（可为 None）。
+        """
         self._permissions = permissions
         self._egress_definition = egress_definition
 

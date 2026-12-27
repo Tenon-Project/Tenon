@@ -1,3 +1,4 @@
+"""针对 SCM 提供者注册表与宿主网关的安全契约测试。"""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -6,6 +7,15 @@ import pytest
 
 
 def _gateway(plugin_id, permissions):
+    """构造绑定指定权限的能力网关替身，用于驱动 SCM 提供者注册与调用。
+
+    Args:
+        plugin_id: 插件标识。
+        permissions: 已声明权限集合。
+
+    Returns:
+        PluginCapabilityGateway 实例。
+    """
     from types import SimpleNamespace
 
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
@@ -23,6 +33,7 @@ def _gateway(plugin_id, permissions):
 
 
 def test_registry_injects_trusted_caller_and_dispatches_neutral_operation():
+    """注册表注入可信调用方标识并正确分派中性操作。"""
     from src.apps.plugin.ports.scm import ScmProviderDefinition, ScmProviderRegistry
     from src.plugin_sdk.errors import PluginUnavailableError
 
@@ -50,6 +61,7 @@ def test_registry_injects_trusted_caller_and_dispatches_neutral_operation():
 
 
 def test_registry_rejects_ambiguous_default_provider_and_unknown_operation():
+    """注册表拒绝歧义的默认提供者与未知操作。"""
     from src.apps.plugin.ports.scm import ScmProviderDefinition, ScmProviderRegistry
     from src.plugin_sdk.errors import PluginUnavailableError
 
@@ -75,6 +87,7 @@ def test_registry_rejects_ambiguous_default_provider_and_unknown_operation():
 
 
 def test_registry_rejects_provider_replacement_and_caller_claims():
+    """注册表拒绝重复注册同一提供者，并拒绝调用方伪造 caller_plugin_id。"""
     from src.apps.plugin.ports.scm import ScmProviderDefinition, ScmProviderRegistry
     from src.plugin_sdk.errors import PluginUnavailableError
 
@@ -92,6 +105,7 @@ def test_registry_rejects_provider_replacement_and_caller_claims():
 
 
 def test_host_gateway_registers_provider_for_consumer_and_unloads_cleanly():
+    """宿主网关注册提供者供消费者调用，注销后干净地恢复不可用状态。"""
     from src.apps.plugin.ports.scm import default_scm_provider_registry
     from src.plugin_sdk.errors import PluginUnavailableError
 
@@ -124,6 +138,7 @@ def test_host_gateway_registers_provider_for_consumer_and_unloads_cleanly():
 
 
 def test_host_gateway_runs_provider_callback_in_provider_sdk_context():
+    """宿主网关在提供者自身的 SDK 上下文中运行提供者回调。"""
     from src.apps.plugin.core.sdk_adapter import build_sdk_plugin_class
     from src.apps.plugin.ports.scm import default_scm_provider_registry
     from src.plugin_sdk import PluginService
@@ -131,10 +146,13 @@ def test_host_gateway_runs_provider_callback_in_provider_sdk_context():
     from src.plugin_sdk.runtime import bind_context, get_context, get_plugin
 
     class ProviderService(PluginService):
+        """提供者侧服务替身，用于验证回调运行在提供者的 SDK 上下文中。"""
+
         plugin_id = "provider-a"
 
         @staticmethod
         def create_repository(payload, caller):
+            """返回当前上下文、运行时插件标识及调用方信息以验证上下文绑定。"""
             context = get_context()
             return {
                 "provider_context": context.plugin_id,
@@ -189,6 +207,7 @@ def test_host_gateway_runs_provider_callback_in_provider_sdk_context():
 
 
 def test_host_gateway_rejects_provider_registering_another_identity():
+    """宿主网关拒绝提供者注册与其身份不一致的 provider_id。"""
     gateway = _gateway("provider-a", {"scm.provider.register"})
     with pytest.raises(PermissionError, match="identity"):
         gateway.call(
@@ -198,20 +217,25 @@ def test_host_gateway_rejects_provider_registering_another_identity():
 
 
 def test_public_sdk_context_exposes_neutral_scm_methods():
+    """公开 SDK 上下文向服务暴露中性的 SCM 调用方法。"""
     from src.plugin_sdk.context import PluginContext
     from src.plugin_sdk.service import PluginService
 
     calls = []
 
     class Gateway:
+        """供 PluginContext 依赖的网关替身，记录调用并返回固定结果。"""
+
         # PluginContext 直接读取 gateway.plugin_dir；替身须与真实网关契约一致。
         plugin_dir = "/tmp/plugin-under-test"
         permissions = {"scm.provider.use"}
 
         def has_permission(self, permission):
+            """判断替身是否拥有指定权限。"""
             return permission in self.permissions
 
         def call(self, operation, *args):
+            """记录一次网关调用并返回成功结果。"""
             calls.append((operation, args))
             return {"ok": True}
 

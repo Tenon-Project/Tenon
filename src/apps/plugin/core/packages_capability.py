@@ -183,6 +183,15 @@ def _pip_platform_tag(platform: str, architecture: str) -> str:
 
 
 def _is_inside(parent: Path, child: Path) -> bool:
+    """判断 child 解析后是否位于 parent 解析后目录之内。
+
+    Args:
+        parent: 父目录。
+        child: 待判断的子路径。
+
+    Returns:
+        位于父目录内时返回 True，否则返回 False。
+    """
     try:
         child.resolve().relative_to(parent.resolve())
     except ValueError:
@@ -191,7 +200,7 @@ def _is_inside(parent: Path, child: Path) -> bool:
 
 
 class PackagesBuildWheelhouseHandler:
-    """``packages.build_wheelhouse`` 宿主能力的参数校验与子进程执行。"""
+    """宿主能力 ``packages.build_wheelhouse`` 的参数校验与子进程执行。"""
 
     def __init__(
         self,
@@ -203,6 +212,7 @@ class PackagesBuildWheelhouseHandler:
         managed: bool = False,
         sandbox_permissions: frozenset[str] | set[str] | None = None,
     ) -> None:
+        """保存插件标识、权限集、数据目录与沙箱权限，供能力执行时使用。"""
         self._managed = managed
         self._plugin_id = str(plugin_id)
         self._permissions = frozenset(str(item) for item in (permissions or ()))
@@ -385,6 +395,7 @@ class PackagesBuildWheelhouseHandler:
         plugin_dir = self._plugin_dir
 
         def guarded(stream: str, text: str) -> None:
+            """在调用方插件沙箱帧与运行守卫内转发一次输出回调。"""
             token = enter_plugin_context(plugin_id, permissions, plugin_dir)
             try:
                 with runtime_guard():
@@ -468,6 +479,7 @@ class PackagesBuildWheelhouseHandler:
         }
 
         def emit(stream: str, chunk: bytes, *, final: bool = False) -> None:
+            """解码一块输出，按字符上限缓存并回调给调用方。"""
             if not chunk and not final:
                 return
             text = decoders[stream].decode(chunk, final=final)

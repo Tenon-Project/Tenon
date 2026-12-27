@@ -1,4 +1,4 @@
-"""TelemetryPort — 通用时序数据查询端口。
+"""通用时序数据查询端口（TelemetryPort）。
 
 让插件按 manifest 声明的 allowlist 查询 TDengine 超级表，并通过受控流写入
 自身的高频数值指标。
@@ -46,6 +46,7 @@ class TelemetryFilter:
     value: object  # str / int / float / list / tuple
 
     def __post_init__(self):
+        """校验过滤条件的字段、操作符与取值类型。"""
         if not isinstance(self.field, str) or not self.field.strip():
             raise ValueError("TelemetryFilter.field 不能为空")
         if not isinstance(self.op, str) or self.op not in VALID_FILTER_OPS:
@@ -75,6 +76,7 @@ class TelemetryTimeRange:
     end_ts: int
 
     def __post_init__(self):
+        """校验时间范围为非负整数且 start_ts 不大于 end_ts。"""
         if not isinstance(self.start_ts, int) or isinstance(self.start_ts, bool):
             raise ValueError("TelemetryTimeRange.start_ts 必须是 int")
         if not isinstance(self.end_ts, int) or isinstance(self.end_ts, bool):
@@ -92,6 +94,7 @@ class TelemetryAggregation:
     bucket_seconds: int | None = None
 
     def __post_init__(self):
+        """校验聚合函数与分桶窗口大小。"""
         if not isinstance(self.function, str) or self.function not in VALID_AGGREGATIONS:
             raise ValueError(
                 f"TelemetryAggregation.function 必须是 {sorted(VALID_AGGREGATIONS)} 之一"
@@ -115,6 +118,7 @@ class TelemetryRow:
     from_fallback: bool = False
 
     def __post_init__(self):
+        """校验查询结果快照各字段的类型。"""
         if type(self.from_fallback) is not bool:
             raise ValueError("TelemetryRow.from_fallback 必须是 bool")
         if not isinstance(self.ts, int) or isinstance(self.ts, bool):
@@ -127,11 +131,12 @@ class TelemetryRow:
 
 @dataclass(frozen=True)
 class TelemetryAccessSpec:
-    """manifest 中 ``telemetry_access[*]`` 的规范化形态。"""
+    """插件清单中 ``telemetry_access[*]`` 的规范化形态。"""
     super_table: str
     scope: Literal["own_plugin", "all_nodes", "project_scoped"]
 
     def __post_init__(self):
+        """校验超级表名与访问 scope 的合法性。"""
         if not isinstance(self.super_table, str) or not self.super_table.strip():
             raise ValueError("TelemetryAccessSpec.super_table 不能为空")
         if not isinstance(self.scope, str) or self.scope not in VALID_SCOPES:
@@ -142,11 +147,12 @@ class TelemetryAccessSpec:
 
 @dataclass(frozen=True)
 class TelemetryWriteSpec:
-    """manifest 中 ``telemetry_write[*]`` 的规范化流声明。"""
+    """插件清单中 ``telemetry_write[*]`` 的规范化流声明。"""
 
     stream: str
 
     def __post_init__(self) -> None:
+        """校验写入流名称非空。"""
         if not isinstance(self.stream, str) or not self.stream.strip():
             raise ValueError('TelemetryWriteSpec.stream 不能为空')
 
@@ -164,6 +170,7 @@ class TelemetryMetricSample:
     timestamp_ms: int | None = None
 
     def __post_init__(self) -> None:
+        """校验指标样本各字段的类型与取值范围。"""
         if not isinstance(self.entity_id, str) or not self.entity_id.strip():
             raise ValueError('TelemetryMetricSample.entity_id 不能为空')
         if not isinstance(self.metric_name, str) or not self.metric_name.strip():

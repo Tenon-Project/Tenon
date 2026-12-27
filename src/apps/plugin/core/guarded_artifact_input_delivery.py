@@ -1,4 +1,4 @@
-"""Host-only authorized guarded artifact read and encrypted signed delivery."""
+"""仅宿主可用的受权受保护制品读取与加密签名分发。"""
 from __future__ import annotations
 import base64
 import hashlib
@@ -14,6 +14,21 @@ _CORE_FIELDS=frozenset({'job_id','project_id','exec_handle_id','node_uuid','arti
 
 
 def normalize_guarded_input_spec(value,action_name,direction,needs_signature,permissions):
+    """校验并归一化受保护输入传输声明规格。
+
+    Args:
+        value: 待校验的声明字典（可为 None）。
+        action_name: 当前动作名称。
+        direction: 传输方向。
+        needs_signature: 是否要求签名。
+        permissions: 已声明权限集合。
+
+    Returns:
+        合法时返回声明字典副本，value 为 None 时返回 None。
+
+    Raises:
+        PermissionError: 声明字段、阶段、方向、权限或名称非法时抛出。
+    """
     if value is None:return None
     fields={'phase','source_plugin','descriptor_api','chunk_api'}
     if (type(value) is not dict or set(value)!=fields or value['phase'] not in ('begin','chunk','finish')
@@ -25,6 +40,21 @@ def normalize_guarded_input_spec(value,action_name,direction,needs_signature,per
 
 
 def checked_request(owner,node,action,payload,action_info):
+    """校验签名受保护输入请求的阶段、绑定字段与偏移一致性。
+
+    Args:
+        owner: 插件标识。
+        node: 节点标识。
+        action: 当前动作名称。
+        payload: 请求载荷。
+        action_info: 动作声明信息。
+
+    Returns:
+        (公共绑定字段字典, 阶段名) 二元组。
+
+    Raises:
+        PermissionError: 请求非法、身份不匹配或偏移不合法时抛出。
+    """
     phase=action.removeprefix('stage_input_')
     extra={'offset'} if phase=='chunk' else set()
     if not valid_owner(owner) or action not in REQUEST_PHASES or not action_info.get('needs_signature') or not isinstance(action_info.get('guarded_input'),Mapping) or action_info['guarded_input'].get('phase')!=phase or set(payload)!=BINDING_FIELDS|{'request_id'}|extra:
@@ -39,6 +69,20 @@ def checked_request(owner,node,action,payload,action_info):
 
 
 def proof(owner,common,phase,rpc):
+    """校验节点 RPC 回执是否为合法的受保护输入证明。
+
+    Args:
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        phase: 阶段名（begin/chunk/finish）。
+        rpc: 节点 RPC 回执映射。
+
+    Returns:
+        合法的证明字段字典。
+
+    Raises:
+        PermissionError: 回执缺失、字段不匹配或密钥证明非法时抛出。
+    """
     action=f'plugin:{owner}:stage_input_{phase}'
     if not isinstance(rpc,Mapping) or rpc.get('ok') is not True or rpc.get('plugin_id')!=owner or rpc.get('action')!=action:
         raise PermissionError('guarded input node proof missing')
@@ -56,6 +100,17 @@ def proof(owner,common,phase,rpc):
 
 
 def _authorized_descriptor(registry,owner,common,spec):
+    """经源插件 API 拉取描述符并确认其归属与文件清单匹配。
+
+    Args:
+        registry: 插件调用注册表。
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        spec: 受保护输入声明规格。
+
+    Returns:
+        描述符通过校验时返回 True，否则返回 False。
+    """
     try:
         result=registry.call_plugin_api(owner,spec['source_plugin'],spec['descriptor_api'],
             job_id=common['job_id'],exec_handle_id=common['exec_handle_id'],node_uuid=common['node_uuid'])
@@ -67,8 +122,22 @@ def _authorized_descriptor(registry,owner,common,spec):
 
 
 def _fetch_and_seal(registry,owner,common,offset,key,spec):
-    # Catch within raw-data scope. Outer host exception frames never contain
-    # plaintext, base64, a source exception, or a caller-supplied public key.
+    """拉取一个数据块并校验后加密密封，失败时返回 None。
+
+    在原始数据作用域内捕获异常。宿主外层的异常帧绝不会包含明文、base64、
+    源异常或调用方提供的公钥。
+
+    Args:
+        registry: 插件调用注册表。
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        offset: 数据块起始偏移。
+        key: 用于密封的公钥。
+        spec: 受保护输入声明规格。
+
+    Returns:
+        含元数据与 sealed_chunk 的字典，校验失败时返回 None。
+    """
     try:
         receipt=registry.call_plugin_api(owner,spec['source_plugin'],spec['chunk_api'],
             job_id=common['job_id'],exec_handle_id=common['exec_handle_id'],node_uuid=common['node_uuid'],
@@ -88,12 +157,34 @@ def _fetch_and_seal(registry,owner,common,offset,key,spec):
 
 
 def _proof_key(owner,common):
+    """构造 begin 证明在缓存中的键名。
+
+    Args:
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+
+    Returns:
+        缓存键字符串。
+    """
     return 'guarded-input-proof-v1:'+transfer_id(owner,common)
 
 
 def _proof_signature(owner,common,rid,values,expires):
-    # Standard Django host-keyed HMAC; generic Redis cache is untrusted.
-    # Expiry is signed, and key rotation simply forces a fresh signed begin.
+    """用 Django 宿主密钥对 begin 证明计算 HMAC 签名。
+
+    采用标准 Django 宿主密钥 HMAC；通用 Redis 缓存不可信。过期时间参与签名，
+    密钥轮换只需强制生成一次全新的签名 begin。
+
+    Args:
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        rid: 请求标识。
+        values: 证明字段字典。
+        expires: 过期时间戳（秒）。
+
+    Returns:
+        十六进制签名字符串。
+    """
     from django.utils.crypto import salted_hmac
     material=json.dumps({'owner':owner,'binding':common,'request_id':rid,'proof':values,'expires':expires},
                         sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
@@ -101,17 +192,37 @@ def _proof_signature(owner,common,rid,values,expires):
 
 
 def save_begin_proof(cache,owner,common,rid,rpc):
+    """校验 begin 回执后将带签名的证明写入缓存。
+
+    Args:
+        cache: 缓存后端。
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        rid: 请求标识。
+        rpc: 节点 RPC 回执。
+    """
     try:
         if rpc.get('request_id')!=rid or rid!=request_id(owner,common,'begin'):return
         values=proof(owner,common,'begin',rpc);expires=int(time.time())+300
         cache.set(_proof_key(owner,common),{'proof':values,'expires':expires,
             'signature':_proof_signature(owner,common,rid,values,expires)},timeout=300)
     except Exception:
-        # Delivery can continue by refreshing the authenticated Node RPC.
+        # 可通过刷新经过认证的 Node RPC 继续分发。
         return
 
 
 def _verified_begin_proof(cache,owner,common,rid):
+    """从缓存读取并验签 begin 证明，非法或过期时返回 None。
+
+    Args:
+        cache: 缓存后端。
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        rid: 请求标识。
+
+    Returns:
+        合法的证明字段字典，校验失败时返回 None。
+    """
     try:
         from django.utils.crypto import constant_time_compare
         cached=cache.get(_proof_key(owner,common))
@@ -126,6 +237,24 @@ def _verified_begin_proof(cache,owner,common,rid):
 
 
 def wire_action(adapter,registry,cache,actor,node,action,payload,action_info):
+    """为受保护输入动作接线：校验请求、授权描述符并取回加密数据块。
+
+    Args:
+        adapter: 节点动作适配器。
+        registry: 插件调用注册表。
+        cache: 缓存后端。
+        actor: 发起调用的主体。
+        node: 目标节点。
+        action: 当前动作名称。
+        payload: 请求载荷。
+        action_info: 动作声明信息。
+
+    Returns:
+        供节点执行的载荷字典。
+
+    Raises:
+        PermissionError: 描述符未授权、begin 契约不符或加密字节不可得时抛出。
+    """
     owner=adapter.plugin_id
     common,phase=checked_request(owner,node,action,payload,action_info)
     spec=action_info['guarded_input']
@@ -151,7 +280,19 @@ def wire_action(adapter,registry,cache,actor,node,action,payload,action_info):
 
 
 def safe_result(owner,common,phase,rid,rpc):
-    # Do not retain arbitrary node responses, error details, or echoed payloads.
+    """将节点 RPC 回执收敛为安全结果，不保留任意响应或错误细节。
+
+    Args:
+        owner: 插件标识。
+        common: 公共绑定字段字典。
+        phase: 阶段名（begin/chunk/finish）。
+        rid: 请求标识。
+        rpc: 节点 RPC 回执。
+
+    Returns:
+        含 ok、plugin_id、action、request_id 与 result 或 error 的字典。
+    """
+    # 不保留任意节点响应、错误细节或回显载荷。
     action=f'plugin:{owner}:stage_input_{phase}'
     try:
         if not isinstance(rpc,Mapping) or rpc.get('request_id')!=rid:raise PermissionError('guarded input response identity mismatch')

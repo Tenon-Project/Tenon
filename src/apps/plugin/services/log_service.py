@@ -1,3 +1,4 @@
+"""插件日志读取服务：从分离目录或共享主日志中解析、过滤并脱敏日志条目。"""
 import os
 import re
 from pathlib import Path
@@ -24,6 +25,14 @@ _LOG_LINE_RE = re.compile(
 
 
 def _read_file_tail(path: Path) -> str:
+    """读取日志文件尾部最多 MAX_BYTES_PER_FILE 字节的内容。
+
+    Args:
+        path: 日志文件路径。
+
+    Returns:
+        解码后的日志尾部文本（非 UTF-8 字节以替换字符处理）。
+    """
     with path.open("rb") as log_file:
         log_file.seek(0, os.SEEK_END)
         size = log_file.tell()
@@ -35,6 +44,14 @@ def _read_file_tail(path: Path) -> str:
 
 
 def _parse_log_entries(text: str):
+    """将日志文本逐条解析为字典，多行消息合并到同一条目。
+
+    Args:
+        text: 原始日志文本。
+
+    Yields:
+        包含 timestamp、level、source、message 的日志条目字典。
+    """
     current = None
     for line in text.splitlines():
         match = _LOG_LINE_RE.match(line)
@@ -49,6 +66,15 @@ def _parse_log_entries(text: str):
 
 
 def _entry_belongs_to_plugin(entry: dict, plugin_id: str) -> bool:
+    """判断日志条目是否归属于指定插件。
+
+    Args:
+        entry: 日志条目字典。
+        plugin_id: 插件标识。
+
+    Returns:
+        条目来源或消息中包含该插件标识时返回 True。
+    """
     text = f"{entry.get('source', '')}\n{entry.get('message', '')}"
     markers = (
         f"plugins.{plugin_id}.",
@@ -63,6 +89,14 @@ def _entry_belongs_to_plugin(entry: dict, plugin_id: str) -> bool:
 
 
 def _timestamp_to_iso(timestamp: str) -> str:
+    """将日志时间戳转换为 ISO 8601 格式，无法解析时原样返回。
+
+    Args:
+        timestamp: 原始时间戳字符串。
+
+    Returns:
+        ISO 格式时间戳或原始字符串。
+    """
     parsed = parse_datetime_as_aware(timestamp)
     return parsed.isoformat() if parsed is not None else timestamp
 
@@ -74,6 +108,17 @@ def _read_entries_from_files(
     filter_by_plugin: bool,
     level_filter: str,
 ) -> list[dict]:
+    """从多个日志文件读取条目，按插件归属与日志级别过滤并脱敏。
+
+    Args:
+        log_files: 日志文件路径列表。
+        plugin_id: 目标插件标识。
+        filter_by_plugin: 是否按插件归属过滤。
+        level_filter: 日志级别过滤值（空字符串表示不过滤）。
+
+    Returns:
+        脱敏后的日志条目字典列表。
+    """
     entries = []
     for log_file in log_files:
         try:

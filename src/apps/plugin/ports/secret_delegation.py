@@ -12,6 +12,19 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,160}$")
 
 
 def _name(value: object, field: str, *, max_length: int = 160) -> str:
+    """校验并归一化标识符类字段，非法时抛出 ValueError。
+
+    Args:
+        value: 待校验的原始值。
+        field: 字段名称，用于错误提示。
+        max_length: 允许的最大长度。
+
+    Returns:
+        去除首尾空白后的合法标识符字符串。
+
+    Raises:
+        ValueError: 字段为空、超长或含非法字符时抛出。
+    """
     normalized = str(value or "").strip()
     if (
         not normalized
@@ -24,6 +37,8 @@ def _name(value: object, field: str, *, max_length: int = 160) -> str:
 
 @dataclass(slots=True)
 class SecretDelegationIssueRequest:
+    """插件签发一次性 Secret 委托的请求载体。"""
+
     issuer_plugin_id: str
     target_plugin_id: str
     source_namespace: str
@@ -35,6 +50,7 @@ class SecretDelegationIssueRequest:
     retain_source: bool = False
 
     def __post_init__(self) -> None:
+        """构造后校验并归一化各字段，确保委托请求合法。"""
         self.issuer_plugin_id = _name(self.issuer_plugin_id, "issuer_plugin_id")
         self.target_plugin_id = _name(self.target_plugin_id, "target_plugin_id")
         self.source_namespace = _name(self.source_namespace, "source_namespace")
@@ -52,6 +68,8 @@ class SecretDelegationIssueRequest:
 
 @dataclass(slots=True)
 class SecretDelegationAcceptRequest:
+    """目标插件接受一次性 Secret 委托的请求载体。"""
+
     target_plugin_id: str
     token: str
     expected_target_namespace: str
@@ -59,6 +77,7 @@ class SecretDelegationAcceptRequest:
     expected_purpose: str
 
     def __post_init__(self) -> None:
+        """构造后校验目标插件、token 及期望字段，确保接受请求合法。"""
         self.target_plugin_id = _name(self.target_plugin_id, "target_plugin_id")
         token = str(self.token or "").strip()
         if not token or len(token) > 8192:
@@ -70,6 +89,8 @@ class SecretDelegationAcceptRequest:
 
 
 class SecretDelegationPort(Protocol):
+    """插件间一次性 Secret 委托的宿主能力端口。"""
+
     def issue(self, request: SecretDelegationIssueRequest) -> SecretDelegationLease:
         ...
 

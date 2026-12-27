@@ -22,6 +22,11 @@ _SHORT_OWNER = f"{_SHORT_FAMILY}-*"
 
 
 def _init_repo_with_short_family_plugin(root: Path) -> None:
+    """在指定仓库根目录下创建一个短家族插件目录及其 plugin.yaml。
+
+    Args:
+        root: 临时仓库根目录。
+    """
     plugin_dir = root / "src" / "plugins" / _SHORT_FAMILY / f"{_SHORT_FAMILY}-core"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.yaml").write_text(
@@ -50,7 +55,7 @@ class TestRepositoryFamilyWordBoundaries:
         filename: str,
         content: str,
     ) -> None:
-        """groups / backups / setup / lookups / upsert / cups / startups / dedupSaved 不得误报。"""
+        """英文子串 groups / backups / setup / lookups / upsert / cups / startups / dedupSaved 不得误报。"""
         _init_repo_with_short_family_plugin(tmp_path)
         host_file = tmp_path / "src" / "apps" / "core" / filename
         host_file.parent.mkdir(parents=True, exist_ok=True)
@@ -84,7 +89,7 @@ class TestRepositoryFamilyWordBoundaries:
         content: str,
         expected_line: int,
     ) -> None:
-        """kebab/snake/namespace/CamelCase/UPPER_CASE 真实泄漏必须拦截。"""
+        """各命名形态（kebab/snake/namespace/CamelCase/UPPER_CASE）的真实泄漏必须拦截。"""
         _init_repo_with_short_family_plugin(tmp_path)
         host_file = tmp_path / "src" / "apps" / "core" / filename
         host_file.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +108,7 @@ class TestRepositoryFamilyWordBoundaries:
         self,
         tmp_path: Path,
     ) -> None:
-        """MANIFEST_GROUP_WHITELIST 与前端分组声明上下文豁免，但不放行复合泄漏。"""
+        """清单分组白名单 MANIFEST_GROUP_WHITELIST 与前端分组声明上下文豁免，但不放行复合泄漏。"""
         _init_repo_with_short_family_plugin(tmp_path)
         words = _host_menu_section_words(tmp_path)
         assert set(MENU_SECTION_WHITELIST).issubset(words)
@@ -152,9 +157,11 @@ class TestHostIntegrationContracts:
     """宿主加载器分组白名单与严格沙箱清单字段集合。"""
 
     def test_manifest_group_whitelist_includes_power_group(self) -> None:
+        """验证清单分组白名单包含电源管理分组。"""
         assert "ups" in MANIFEST_GROUP_WHITELIST
 
     def test_strict_manifest_fields_include_neutral_fields(self) -> None:
+        """验证严格沙箱清单字段集合包含各中性字段。"""
         for field in (
             "group",
             "icon",

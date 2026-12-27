@@ -108,7 +108,7 @@ class DelegationConflictError(ValueError):
 
 @dataclass(frozen=True)
 class PluginDelegatedExecutePayload:
-    """``plugin.delegated.execute`` 的冻结 payload。"""
+    """委托执行 ``plugin.delegated.execute`` 的冻结 payload。"""
 
     execution_task_uuid: str
     plugin_id: str
@@ -122,6 +122,7 @@ class PluginDelegatedExecutePayload:
     schema_payload: Mapping[str, object]
 
     def __post_init__(self) -> None:
+        """校验并冻结委托 payload 的各字段，确保委托绑定合法。"""
         for value, field in (
             (self.execution_task_uuid, "execution_task_uuid"),
             (self.plugin_id, "plugin_id"),
@@ -163,6 +164,7 @@ class PluginBusinessApprovalPayload:
     context: Mapping[str, object]
 
     def __post_init__(self) -> None:
+        """校验并冻结业务审批 payload 的各字段，确保审批请求合法。"""
         if type(self.operation) is not str or not 1 <= len(self.operation) <= 128:
             raise ValueError("审批主题非法")
         if type(self.resource_id) is not str or len(self.resource_id) > 255:
@@ -276,7 +278,7 @@ class PluginDelegatedExecuteGuard:
         return ExecuteResult(ok=True, accepted=True, status="accepted", detail=detail)
 
     def invalidation(self, payload: Mapping[str, object]) -> InvalidationVerdict:
-        """payload 结构不一致时失效。"""
+        """当 payload 结构不一致时失效。"""
         try:
             _validated_delegation_payload(payload)
         except (TypeError, ValueError):
@@ -563,7 +565,7 @@ def _ensure_approved_request(
     idempotency_key: str,
     summary: str,
 ) -> GuardRequest:
-    """Guard 策略放行后落一条 approved 行，供后续统一解析。"""
+    """在 Guard 策略放行后落一条 approved 行，供后续统一解析。"""
     existing = GuardRequest.objects.filter(
         kind_id=kind.id,
         idempotency_key=idempotency_key,
