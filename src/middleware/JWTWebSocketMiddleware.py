@@ -20,6 +20,15 @@ from src.util.ticketUtils import WS_TICKET_TTL, consume_ws_ticket
 
 
 def _get_header(scope: dict, name: bytes) -> str:
+    """在 ASGI 连接 scope 中不区分大小写地查找请求头值。
+
+    Args:
+        scope: ASGI 连接 scope 字典。
+        name: 请求头名称字节串。
+
+    Returns:
+        解码后的请求头字符串；不存在时返回空字符串。
+    """
     for key, value in scope.get('headers') or []:
         if key.lower() == name.lower():
             return value.decode(errors='ignore')
@@ -27,7 +36,13 @@ def _get_header(scope: dict, name: bytes) -> str:
 
 
 def _apply_authenticated_scope(scope: dict, payload: TokenPayload, principal: AuthPrincipal) -> None:
-    """将一次已重新验证的身份快照写回 Channels scope。"""
+    """将一次已重新验证的身份快照写回 Channels scope。
+
+    Args:
+        scope: 待更新的 ASGI WebSocket 连接 scope。
+        payload: 已验证的 ``TokenPayload`` 实例。
+        principal: 重建后的 ``AuthPrincipal`` 权限主体快照。
+    """
     scope['jwt_payload'] = payload
     scope['user_id'] = payload.user_id
     scope['username'] = payload.username
@@ -45,14 +60,18 @@ def _apply_authenticated_scope(scope: dict, payload: TokenPayload, principal: Au
 
 
 async def refresh_websocket_authentication(scope: dict) -> str:
-    """在每条入站消息前重验连接身份。
+    """在每条入站消息前重验 WebSocket 连接身份。
 
-    JWT 建连后若只信任初始 scope，禁用用户、撤销登录设备、注销 token、节点
-    删除或节点 token 轮换都无法中断既有 WebSocket。这里始终重新走 token
-    校验；一次性 ws ticket 则至少校验其短时有效期和当前用户状态。
+    建连后若只信任初始 scope，禁用用户、撤销登录设备、注销令牌、节点删除或
+    节点令牌轮换均无法中断既有连接。访问令牌始终重新校验；一次性 ``ws_ticket``
+    则至少校验短时有效期、会话吊销状态与当前用户状态。
 
-    返回 ``ok``、``invalid``、``disabled``、``unavailable`` 或 ``anonymous``，
-    由 consumer 映射为正确的关闭码。
+    Args:
+        scope: 包含认证元数据的 ASGI WebSocket 连接 scope。
+
+    Returns:
+        返回 ``"ok"``、``"invalid"``、``"disabled"``、``"unavailable"`` 或 ``"anonymous"``，
+        由 consumer 映射为对应的 WebSocket 关闭码。
     """
     original_payload = scope.get('jwt_payload')
     if original_payload is None:
@@ -72,7 +91,7 @@ async def refresh_websocket_authentication(scope: dict) -> str:
         if original_payload.exp <= time.time():
             return 'invalid'
         payload = original_payload
-        # 若票据绑定了登录设备 session_id，每次入站消息同样校验设备是否已登出/吊销。
+        # 若票据绑定了登录设备 session_id，每次入站消息同样校验设备是否已登出或吊销。
         if payload.session_id and not payload.is_node:
             try:
                 from src.apps.auth.models import UserLoginDevice
@@ -89,7 +108,7 @@ async def refresh_websocket_authentication(scope: dict) -> str:
             if not session_active:
                 return 'invalid'
     else:
-        # 认证 middleware 未标记来源的 payload 不应被下游 consumer 当成可信身份。
+        # 认证中间件未标记来源的载荷不得被下游 consumer 当作可信身份。
         return 'invalid'
 
     if not payload.is_node:
@@ -100,7 +119,7 @@ async def refresh_websocket_authentication(scope: dict) -> str:
     try:
         principal = await database_sync_to_async(build_principal_from_payload)(payload)
     except Exception as exc:
-        # 权限快照无法重建时不能沿用旧权限。
+        # 权限快照无法重建时不得沿用旧权限。
         from src.util.logger import Log
 
         Log.error(f"WebSocket 身份刷新失败: {type(exc).__name__}")
@@ -110,13 +129,26 @@ async def refresh_websocket_authentication(scope: dict) -> str:
 
 
 class JWTAuthMiddleware:
+    """通过 JWT 或 ``ws_ticket`` 认证 WebSocket 握手的 Channels ASGI 中间件。"""
 
     def __init__(self, inner):
+        """使用下游 ASGI 应用初始化中间件。
+
+        Args:
+            inner: 下游 ASGI 可调用对象或路由器。
+        """
         self.inner = inner
 
     @staticmethod
     def _check_user_disabled(user_id) -> bool:
-        """Return True when a non-node user is missing or disabled."""
+        """检查非节点用户是否不存在或已被禁用。
+
+        Args:
+            user_id: 用户账户主键，或 ``None``。
+
+        Returns:
+            用户不存在、已禁用或检查失败时返回 True，否则返回 False。
+        """
         if user_id is None:
             return False
         try:
@@ -131,6 +163,16 @@ class JWTAuthMiddleware:
             return True
 
     async def __call__(self, scope, receive, send):
+        """认证 WebSocket 握手请求并委托给下游 ASGI 应用。
+
+        Args:
+            scope: ASGI WebSocket 连接 scope。
+            receive: ASGI receive 可调用对象。
+            send: ASGI send 可调用对象。
+
+        Returns:
+            下游 ASGI 应用的 awaited 结果；提前关闭连接时返回 ``None``。
+        """
         query_string = scope.get('query_string', b'').decode()
         query_params = parse_qs(query_string)
         token = query_params.get('token', [None])[0]
@@ -156,8 +198,8 @@ class JWTAuthMiddleware:
             )
             if ticket_payload:
                 issued_at = float(ticket_payload.get("issued_at") or 0.0)
-                # 握手阶段先校验票据兑换窗口（60s）：即使缓存后端未按 TTL 淘汰，
-                # 过期票据也不能用于建连。连接建立后沿用 access_exp 计寿命。
+                # 握手阶段先校验 60s 票据兑换窗口：即使缓存后端尚未按 TTL 淘汰，
+                # 过期票据也不能用于建连。
                 if not math.isfinite(issued_at) or time.time() - issued_at > WS_TICKET_TTL:
                     await send({'type': 'websocket.close', 'code': 4001})
                     return
@@ -231,8 +273,8 @@ class JWTAuthMiddleware:
             scope['ws_ticket_payload'] = ticket_payload
         scope['jwt_payload'] = payload
         if token:
-            # 只保存验证通过后的 token；每次 receive 会重新校验其黑名单、登录
-            # 设备会话、节点存在性和节点凭据版本。
+            # 仅保存校验通过的令牌；每次 receive 会重新校验其黑名单、登录设备会话、
+            # 节点存在性与节点凭据版本。
             scope['_jwt_raw_token'] = token
         refresh_state = await refresh_websocket_authentication(scope)
         if refresh_state == 'unavailable':
@@ -248,7 +290,14 @@ class JWTAuthMiddleware:
         return await self.inner(scope, receive, send)
 
     def _consumer_handles_authentication(self, scope: dict) -> bool:
-        """仅允许显式声明 allowAny 的动态插件路由自行校验票据。"""
+        """仅允许显式声明 ``allowAny`` 的动态插件路由自行校验票据。
+
+        Args:
+            scope: ASGI WebSocket 连接 scope。
+
+        Returns:
+            下游 ``DynamicWSRouter`` 将认证委托给 consumer 时返回 True。
+        """
         from src.apps.plugin.core.dynamic_ws_router import DynamicWSRouter
 
         if not isinstance(self.inner, DynamicWSRouter):

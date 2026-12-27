@@ -19,7 +19,14 @@ class PasswordTransportError(ValueError):
 
 
 def _is_local_development_request(request: HttpRequest) -> bool:
-    """仅接受 DEBUG 环境中来自真实回环对端的旧明文字段。"""
+    """判断请求是否来自 ``DEBUG`` 环境中真实的本机回环地址。
+
+    Args:
+        request: 入站 Django HTTP 请求对象。
+
+    Returns:
+        允许本地明文兼容时返回 ``True``，否则返回 ``False``。
+    """
     if not settings.DEBUG:
         return False
     remote_addr = str(request.META.get("REMOTE_ADDR") or "").strip()
@@ -36,10 +43,22 @@ def read_transport_password(
     plaintext_field: str,
     encrypted_field: str,
 ) -> str:
-    """读取一个密码字段并执行 RSA 解密或严格受限的本地兼容处理。
+    """读取一个密码字段并执行后量子密文解密或受限本地明文兼容处理。
 
     同时携带明文与密文属于歧义输入，直接拒绝，避免调用方或日志意外使用
     未保护的值。
+
+    Args:
+        request: 入站 Django HTTP 请求对象。
+        payload: 请求体字典映射。
+        plaintext_field: 明文密码字段名。
+        encrypted_field: 加密密码信封字段名。
+
+    Returns:
+        解密或验证通过后的明文密码；两个字段均为空时返回 ``""``。
+
+    Raises:
+        PasswordTransportError: 同时提供明密文、解密失败或非本地环境传递明文时抛出。
     """
     plaintext = str(payload.get(plaintext_field) or "")
     encrypted = str(payload.get(encrypted_field) or "")

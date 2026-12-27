@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Django's command-line utility for administrative tasks."""
+"""Django 命令行管理工具入口。"""
 import argparse
 import os
 import subprocess
@@ -10,10 +10,19 @@ from src.util.logger import Log
 
 
 def _install_cgi_compat() -> None:
+    """在 ``cgi`` 模块缺失时安装最小的 ``cgi.parse_header`` 兼容实现。"""
     if 'cgi' in sys.modules:
         return
 
     def parse_header(line: str):
+        """将 HTTP 响应头解析为主值与参数字典。
+
+        Args:
+            line: 原始 HTTP 头字段值，可包含以分号分隔的参数。
+
+        Returns:
+            二元组 ``(main_value, params)``，其中 ``params`` 将小写参数名映射为去引号后的字符串值。
+        """
         parts = []
         buf = []
         in_quotes = False
@@ -56,16 +65,21 @@ def _install_cgi_compat() -> None:
 
 
 def _prepare_runserver_environment() -> None:
+    """设置通过 ``runserver`` 启动时所需的默认环境变量。"""
     os.environ.setdefault('DEBUG', 'True')
 
 
 def main():
-    """Run administrative tasks."""
+    """从命令行执行 Django 管理任务。
+
+    Raises:
+        ImportError: 当 Django 未安装或不在 ``PYTHONPATH`` 中时抛出。
+    """
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'Tenon.settings')
     _install_cgi_compat()
     register_plugin_python_paths()
     
-    # Skip ready() DB access during migrations
+    # 迁移命令期间跳过 AppConfig.ready() 中的数据库访问
     if len(sys.argv) > 1 and sys.argv[1] in ('migrate', 'makemigrations', 'showmigrations'):
         os.environ['SKIP_READY_DB_ACCESS'] = '1'
     
@@ -81,6 +95,14 @@ def main():
 
 
 def _run_manage_command(*args):
+    """在启用自动迁移标记的子进程中执行当前 ``manage.py`` 脚本。
+
+    Args:
+        *args: 转发给 ``manage.py`` 的管理命令名称与命令行参数。
+
+    Raises:
+        subprocess.CalledProcessError: 当子进程以非零退出码结束时抛出。
+    """
     env = os.environ.copy()
     env['DJANGO_AUTO_MIGRATING'] = '1'
     cmd = [sys.executable, os.path.abspath(__file__), *args]
@@ -93,6 +115,11 @@ def _run_manage_command(*args):
 
 
 def _run_startup_migrations(first_run: bool = False):
+    """在启动开发服务器前执行 ``makemigrations`` 与 ``migrate``。
+
+    Args:
+        first_run: 为 True 时省略 ``--noinput``，允许交互式提示。
+    """
     try:
         if first_run:
             _run_manage_command('makemigrations', '--skip-checks')
@@ -105,6 +132,14 @@ def _run_startup_migrations(first_run: bool = False):
 
 
 def _light_admin_command_args(argv):
+    """提取轻量只读 admin CLI 子命令的参数。
+
+    Args:
+        argv: 包含脚本名在内的完整进程参数列表。
+
+    Returns:
+        匹配受支持的轻量管理操作时返回 ``(tokens, json_output)``，否则返回 ``None``。
+    """
     try:
         admin_index = argv.index('admin')
     except ValueError:
@@ -132,6 +167,15 @@ def _light_admin_command_args(argv):
 
 
 def _run_light_admin_command(argv, *, json_output: bool = False):
+    """在不启动完整 Django 栈的情况下执行轻量 admin CLI 命令。
+
+    Args:
+        argv: ``admin`` 之后去除 ``--json`` 的子命令参数列表。
+        json_output: 是否以 JSON 格式输出命令结果。
+
+    Returns:
+        进程退出码（成功返回 ``0``，出现 ``LightAdminCLIError`` 返回 ``1``）。
+    """
     from src.apps.command_tool.light_admin_cli import (
         LightAdminCLIError,
         execute_light_admin_command,
@@ -156,6 +200,14 @@ def _run_light_admin_command(argv, *, json_output: bool = False):
 
 
 def _admin_help_requested(argv):
+    """检查 ``admin`` 子命令是否请求了帮助参数。
+
+    Args:
+        argv: 包含脚本名在内的完整进程参数列表。
+
+    Returns:
+        若 ``admin`` 之后包含 ``-h`` 或 ``--help`` 返回 ``True``，否则返回 ``False``。
+    """
     try:
         admin_index = argv.index('admin')
     except ValueError:
@@ -164,6 +216,14 @@ def _admin_help_requested(argv):
 
 
 def _run_admin_help(argv):
+    """输出 ``admin`` 子命令的 CLI 帮助信息。
+
+    Args:
+        argv: 包含脚本名在内的完整进程参数列表。
+
+    Returns:
+        由 ``argparse`` 产生的进程退出码。
+    """
     from src.apps.command_tool.admin_parser import build_admin_parser
 
     parser = argparse.ArgumentParser(
@@ -195,13 +255,12 @@ if __name__ == '__main__':
         _run_manage_command('check_environment')
         Log.info('Applying database migrations...')
         _run_startup_migrations()
-        # 迁移后续执行一次与生产 entrypoint 同款的系统状态同步（幂等增量）。
-        # daphne 在 INSTALLED_APPS 中先于 apps.workers 注册，管理命令解析
-        # ("get_commands()") 中先注册者最终胜出，故 apps.workers 曾提供的
-        # runserver 覆盖类永远不会接管；dev 启动链路实际经由
-        # Tenon/asgi.py 模块级引导完成。这里 fail-fast（对齐生产
-        # docker-entrypoint.sh 的语义），asgi 模块级同步则继续作为
-        # daphne 直连启动（不经 manage.py 包装）时的进程内双保险。
+        # 迁移后执行一次与生产入口同款的幂等增量系统状态同步。
+        # daphne 在 INSTALLED_APPS 中先于 apps.workers 注册，get_commands()
+        # 中先注册者胜出，因此旧的 apps.workers runserver 覆盖不会生效；
+        # 开发启动链路实际通过 Tenon/asgi.py 模块级引导完成。这里保持
+        # fail-fast（对齐 docker-entrypoint.sh），ASGI 模块级同步则在直接
+        # 启动 daphne 时作为进程内双保险。
         Log.info('Syncing system state...')
         try:
             _run_manage_command(

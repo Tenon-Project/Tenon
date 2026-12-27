@@ -17,7 +17,15 @@ SENSITIVE_LOG_KEYS = {
 
 
 def sanitize_ws_payload(value, depth: int = 0):
-    """递归脱敏 WebSocket 日志载荷，避免密码/Token 落日志。"""
+    """递归脱敏 WebSocket 日志载荷中的敏感字段。
+
+    Args:
+        value: 待脱敏的任意类 JSON 载荷结构。
+        depth: 当前递归深度；超过 6 层时截断返回占位字符串。
+
+    Returns:
+        敏感键已替换为 ``'***'`` 的脱敏副本。
+    """
     if depth > 6:
         return '<depth-limit>'
     if isinstance(value, dict):
@@ -35,36 +43,42 @@ def sanitize_ws_payload(value, depth: int = 0):
 
 
 class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
+    """具备认证刷新、签名校验与动作路由能力的 WebSocket Consumer 抽象基类。"""
     actions = MappingProxyType({})
     verify_incoming_signatures = True
     sign_outgoing_actions = True
 
     @abstractmethod
     async def connect(self):
-        """
-        WebSocket 连接建立时调用的异步方法。
-        """
+        """处理新建 WebSocket 连接握手。"""
         pass
 
     @abstractmethod
     async def disconnect(self, close_code):
-        """
-        WebSocket 连接断开时调用的异步方法。
-        :param close_code: 关闭代码
+        """处理 WebSocket 连接断开后的清理工作。
+
+        Args:
+            close_code: WebSocket 关闭状态码。
         """
         pass
 
     async def receive(self, text_data=None, bytes_data=None):
-        """
-        WebSocket 接收到消息时调用的异步方法。
-        :param text_data: 接收到的文本数据，通常为 JSON 格式
+        """重验连接认证并分发收到的 WebSocket 消息帧。
+
+        Args:
+            text_data: 收到的文本帧载荷，通常为 JSON 字符串。
+            bytes_data: 收到的二进制帧载荷。
         """
         if not await self.refresh_authentication():
             return
         await self._receive_authenticated(text_data=text_data, bytes_data=bytes_data)
 
     async def refresh_authentication(self) -> bool:
-        """重验连接认证，拒绝使用建连时的陈旧身份和权限快照。"""
+        """重新校验连接凭据，拒绝使用陈旧身份或权限快照。
+
+        Returns:
+            连接仍具备授权时返回 ``True``，否则关闭连接并返回 ``False``。
+        """
         from src.middleware.JWTWebSocketMiddleware import refresh_websocket_authentication
 
         state = await refresh_websocket_authentication(self.scope)
@@ -80,7 +94,12 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
         return False
 
     async def _receive_authenticated(self, text_data=None, bytes_data=None):
-        """已完成连接身份刷新后，解析并路由一条 WebSocket 消息。"""
+        """认证刷新通过后解析、验签并路由一条 WebSocket 消息。
+
+        Args:
+            text_data: JSON 编码的入站文本帧。
+            bytes_data: 原始入站二进制帧。
+        """
         if bytes_data:
             return await self.handle_bytes_data(bytes_data)
         if not text_data:
@@ -137,16 +156,26 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
             Log.warning(f"未知 WebSocket action: {action} from {self.scope.get('client')}")
 
     async def _dispatch_plugin_action(self, action: str, payload):
+        """将 ``plugin:*`` 单向上报动作转发给插件管理器。
+
+        Args:
+            action: 带命名空间的插件动作名称。
+            payload: 动作载荷字典或 ``None``。
+        """
         from src.apps.plugin.core.manager import plugin_manager
         try:
-            # node_to_panel 插件 action 是单向上报；handler 返回值仅供宿主内部
-            # 诊断，不能作为缺少 action 的裸 JSON 回写并被节点误当成新消息。
+            # node_to_panel 插件动作属于单向上报；handler 返回值仅供宿主内部诊断，
+            # 不能作为缺少 action 字段的裸 JSON 回写，避免被节点误当成新消息。
             await plugin_manager.handle_plugin_action(action, payload or {})
         except Exception as e:
             Log.warning(f"插件动作 {action} 派发失败（连接继续）: {e}")
 
     def __get_node_token(self) -> str | None:
-        """获取当前连接节点的token（从缓存中获取，缓存未命中时从DB恢复）"""
+        """从缓存获取当前连接节点的 token，缓存未命中时从数据库恢复。
+
+        Returns:
+            可用的节点密钥 token 字符串，不可用时返回 ``None``。
+        """
         try:
             from django.core.cache import cache
             node_uuid = self.scope.get("node_uuid")
@@ -163,7 +192,7 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
                     if token:
                         Log.info(f"节点token从实例恢复成功: {node_uuid}")
                         return token
-                # 缓存未命中，尝试从DB恢复（Redis重启等场景）
+                # 缓存未命中：尝试从数据库恢复（例如 Redis 重启场景）。
                 from src.apps.node_manager.utils.nodeUtil import get_node_by_uuid
                 node = get_node_by_uuid(str(node_uuid))
                 if node:
@@ -176,28 +205,49 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
         return None
 
     def __signature_nonce_scope(self) -> str:
+        """构建当前连接的默认防重放 nonce 隔离域。
+
+        Returns:
+            由 Consumer 类名与节点 UUID 组成的隔离域字符串。
+        """
         node_uuid = self.scope.get("node_uuid") or "unknown-node"
         return f"{self.__class__.__name__}:{node_uuid}"
 
     def _get_signature_secret(self) -> str | None:
-        """返回当前 WebSocket 连接用于校验入站关键动作的签名密钥。
+        """返回用于校验入站关键动作的签名密钥。
 
-        默认使用节点 token。面向浏览器的 consumer 可覆写该方法，改用服务端
-        为本连接签发的短期会话密钥。
+        默认使用节点 token；面向浏览器的 Consumer 可覆写该方法，改用服务端为
+        当前连接签发的短期会话密钥。
+
+        Returns:
+            签名密钥字符串，不可用时返回 ``None``。
         """
         return self.__get_node_token()
 
     def _signature_nonce_scope(self) -> str:
-        """返回入站签名 nonce 的重放隔离域。"""
+        """返回入站签名校验使用的 nonce 重放隔离域。
+
+        Returns:
+            nonce 隔离域标识。
+        """
         return self.__signature_nonce_scope()
 
     async def handle_bytes_data(self, data):
-        """处理二进制数据"""
+        """处理收到的二进制 WebSocket 消息帧。
+
+        Args:
+            data: 原始二进制帧字节串。
+        """
         pass
 
     @Log.catch
     async def send_action(self, action, payload=None):
-        """发送动作数据（自动签名关键动作）"""
+        """通过 WebSocket 发送动作信封，并对关键动作自动签名。
+
+        Args:
+            action: 动作名称字符串。
+            payload: 可选的可 JSON 序列化载荷。
+        """
         data = {
             "action": action,
             "data": deepcopy(payload) if isinstance(payload, (dict, list)) else payload
@@ -213,7 +263,11 @@ class AsyncBaseConsumer(AsyncWebsocketConsumer, ABC):
 
     @Log.catch
     async def send_json(self, data: dict):
-        """发送Json数据（自动签名关键动作）"""
+        """发送 JSON 消息字典，并对关键动作自动签名。
+
+        Args:
+            data: 包含 ``action`` 与可选 ``data`` 字段的出站消息字典。
+        """
         data = deepcopy(data)
         action = data.get('action', '')
         payload = data.get('data', {})

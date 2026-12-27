@@ -8,6 +8,8 @@ from src.util.download_ticket_paths import is_download_ticket_path_allowed, is_r
 
 
 class AuthMiddleware(MiddlewareMixin):
+    """执行 JWT、票据与路由级认证的 Django 中间件。"""
+
     INTERNAL_HMAC_PATHS = {
         "/_internal/runtime/events",
         "/_internal/runtime/hosts/heartbeat",
@@ -57,11 +59,11 @@ class AuthMiddleware(MiddlewareMixin):
         "/api/oauth2/two-factor/state/",
         "/api/oauth2/two-factor/verify",
         "/api/oauth2/two-factor/verify/",
-        # SSE 端点与 ws-ticket / download-ticket 签发端点必须认证后才能访问，不列入公开路径
+        # SSE 端点与 ws-ticket / download-ticket 签发端点必须认证后才能访问，不列入公开路径。
         "/api/nodes/remote-desktop/sessions/verify",
         "/api/install/status",
-        # 前端安装向导读取状态用的是 /api/install/state（status 的别名视图），
-        # 两者必须同时公开，否则首次安装在没有任何账号时就卡在 401。
+        # 前端安装向导通过 /api/install/state（status 的别名视图）读取状态；
+        # 两者必须同时公开，否则首次安装在没有任何账号时会卡在 401。
         "/api/install/state",
         "/api/install/initial-data",
         "/api/install/stream/sse",
@@ -75,41 +77,46 @@ class AuthMiddleware(MiddlewareMixin):
         "/api/install/validate/external-services",
         "/api/install/complete",
         "/api/container-images/registry-auth",
-        # 一次性、短期 Host enrollment token；视图会绑定 CSR、Host instance、
-        # capability challenge 与 Agent digest allowlist，不接受 JWT 身份替代。
+        # 一次性、短期 Host enrollment token；视图绑定 CSR、Host instance、
+        # capability challenge 与 Agent digest allowlist，不接受 JWT 替代。
         "/api/runtime/enroll",
         "/api/plugins/login-methods",
         "/api/plugins/login-methods/",
         # MCP 开放接口：
-        # - token 端点是机器通道（client_secret / authorization_code），无登录
-        #   JWT；安全由凭据校验 + PKCE + 限流承载。
-        # - well-known 元数据是 RFC 9728/8414 只读发现端点，AllowAny。
-        # step-up 的 ticket/check/approve/deny 保持登录态鉴权（视图依赖
-        # request.user_id 判定 subject 身份）。
+        # - token 端点是机器通道（client_secret / authorization_code），无登录 JWT；
+        #   安全由凭据校验、PKCE 与限流保障。
+        # - well-known 元数据是 RFC 9728/8414 只读发现端点（AllowAny）。
+        # step-up 的 ticket/check/approve/deny 保持登录态鉴权（视图依赖 request.user_id）。
         "/api/oauth/token",
         "/api/oauth/token/",
         "/.well-known/oauth-protected-resource",
         "/.well-known/oauth-authorization-server",
     }
-    # 注意：/api/oauth/mcp/stepup/{ticket,check,approve,deny} 刻意不放白名单——
-    # 它们依赖登录态 + subject 身份判定（视图读 request.user_id），由
-    # process_request 的 JWT 解析正常承接。
+    # 注意：/api/oauth/mcp/stepup/{ticket,check,approve,deny} 刻意不放白名单，
+    # 它们依赖 JWT 解析填充的登录态主体身份（视图读取 request.user_id）。
 
     def process_request(self, request):
-        # 请求身份字段是 HTTP/插件边界的固定契约；未认证请求明确为 None。
+        """通过下载票据、特殊路由豁免或 JWT 认证传入请求。
+
+        Args:
+            request: 传入的 Django HTTP 请求。
+
+        Returns:
+            认证或账户状态校验失败时返回错误 JSON 响应；放行时返回 ``None``。
+        """
+        # 请求身份字段是 HTTP/插件边界的固定契约，未认证请求明确为 None。
         request.jwt_payload = None
         if self._authenticate_download_ticket(request):
             return
         # 这些路径不接受 JWT，由目标视图使用控制面 HMAC 严格认证。
         if request.path_info in self.INTERNAL_HMAC_PATHS:
             return
-        # pip 网关内部桥：调用方是 Go 网关（X-Tenon-Gateway-Secret），
-        # 视图自行校验密钥，缺密钥一律 403（fail-closed）。
+        # pip 网关内部桥：调用方为 Go 网关（X-Tenon-Gateway-Secret），
+        # 视图自行校验密钥，缺密钥一律返回 403（fail-closed）。
         if self._is_package_proxy_bridge_route(request.path_info):
             return
-        # LLM 中转：跨进程客户端（workspace 容器）拿的是绑定供应商的一次性
-        # 票据而不是 JWT，由视图自己校验并消费。这里放行不等于免鉴权——
-        # 视图必须拒绝无有效票据的请求。
+        # LLM 中转：跨进程客户端（workspace 容器）携带绑定供应商的一次性票据而非 JWT，
+        # 必须由视图自行校验并消费。
         if self._is_llm_relay_route(request.path_info, request.method):
             return
         if (
@@ -199,6 +206,12 @@ class AuthMiddleware(MiddlewareMixin):
 
     @staticmethod
     def _attach_user_payload(request, payload):
+        """向请求对象挂载已验证的令牌身份、用户包装器、主体与请求上下文。
+
+        Args:
+            request: 待填充的 Django HTTP 请求。
+            payload: 已验证的 ``TokenPayload`` 实例。
+        """
         from src.apps.auth.service import build_principal_from_payload
         from src.apps.core.contracts.context import RequestContext
         request.jwt_payload = payload
@@ -219,10 +232,25 @@ class AuthMiddleware(MiddlewareMixin):
 
     @staticmethod
     def _is_download_ticket_allowed_path(path: str) -> bool:
-        """download_ticket 仅允许用于只读下载/静态资源端点，禁止跨端点认证。"""
+        """限制 ``download_ticket`` 仅可用于只读下载/静态资源端点。
+
+        Args:
+            path: 待检查的请求路径。
+
+        Returns:
+            允许使用下载票据时返回 True，否则返回 False。
+        """
         return is_download_ticket_path_allowed(path)
 
     def _authenticate_download_ticket(self, request) -> bool:
+        """尝试使用一次性下载票据认证只读请求。
+
+        Args:
+            request: 传入的 Django HTTP 请求。
+
+        Returns:
+            有效票据完成认证时返回 True，否则返回 False。
+        """
         if str(request.method or "").upper() not in ("GET", "HEAD"):
             return False
         if not self._is_download_ticket_allowed_path(request.path_info):
@@ -236,15 +264,14 @@ class AuthMiddleware(MiddlewareMixin):
         bound_path = str(ticket_payload.get("path") or "").strip()
         if bound_path and bound_path.rstrip("/") != str(request.path_info or "").rstrip("/"):
             return False
-        # Protected artifacts require an exact one-time path-bound proof; legacy
-        # unbound browser tickets continue to work on their original routes.
+        # 受保护产物要求精确的一次性路径绑定凭证；旧版未绑定浏览器票据仍兼容原路由。
         if is_registered_download_stream_path(request.path_info) and (bound_path != request.path_info or not verify_guarded_stream_download_ticket(ticket,ticket_payload,request.path_info)):
             return False
         try:
             user_id = int(ticket_payload.get("user_id") or 0)
         except (TypeError, ValueError):
             return False
-        # 下载票据换发的 token 同样要确认用户未被禁用
+        # 下载票据认证同样要确认用户未被禁用。
         user_state = self._resolve_user_state(user_id)
         if user_state is None:
             return False
@@ -267,10 +294,13 @@ class AuthMiddleware(MiddlewareMixin):
 
     @staticmethod
     def _resolve_user_state(user_id) -> bool | None:
-        """
-        Return True when the user exists but is disabled.
-        Return False when the user exists and is active.
-        Return None when the user no longer exists or cannot be read.
+        """查询用户账户是否存在及是否被禁用。
+
+        Args:
+            user_id: 用户账户主键。
+
+        Returns:
+            用户存在且已禁用时返回 True，正常启用返回 False，不存在或查询失败返回 ``None``。
         """
         try:
             from src.apps.user_manager.models import User
@@ -280,11 +310,27 @@ class AuthMiddleware(MiddlewareMixin):
 
     @staticmethod
     def _is_node_file_manager_download(path: str) -> bool:
+        """判断 ``path`` 是否指向节点文件管理器下载端点。
+
+        Args:
+            path: 待检查的请求路径。
+
+        Returns:
+            属于节点文件下载路由时返回 True，否则返回 False。
+        """
         return path.startswith("/api/nodes/") and "/files/download/" in path
 
     @staticmethod
     def _is_plugin_stream_ticket_route(path: str, ticket: str) -> bool:
-        """仅放行带票据的插件 SSE 路径，由专用视图完成一次性校验。"""
+        """仅放行带票据的插件 SSE 路径，由专用视图完成一次性校验。
+
+        Args:
+            path: 待检查的请求路径。
+            ticket: ``ws_ticket`` 查询参数值。
+
+        Returns:
+            匹配插件 SSE 流且票据非空时返回 True。
+        """
         prefix = "/api/plugins/"
         marker = "/streams/"
         suffix = "/sse"
@@ -309,7 +355,18 @@ class AuthMiddleware(MiddlewareMixin):
 
     @classmethod
     def _is_builtin_stream_ticket_route(cls, path: str, method: str, ticket: str) -> bool:
-        """仅放行带一次性 ws_ticket 的内置 SSE 流端点，由目标视图严格消费并鉴权。"""
+        """仅放行带一次性 ``ws_ticket`` 的内置 SSE 流端点。
+
+        目标视图负责严格消费票据并鉴权。
+
+        Args:
+            path: 待检查的请求路径。
+            method: HTTP 方法名。
+            ticket: ``ws_ticket`` 查询参数值。
+
+        Returns:
+            匹配内置 SSE 路径且为携带非空票据的 GET 请求时返回 True。
+        """
         if str(method or "").upper() != "GET" or not str(ticket or "").strip():
             return False
         normalized = str(path or "")
@@ -319,19 +376,14 @@ class AuthMiddleware(MiddlewareMixin):
     def _is_package_proxy_bridge_route(path: str) -> bool:
         """判断是否为 pip 中央代理网关内部桥端点。
 
-        调用方为 Go 网关（持 X-Tenon-Gateway-Secret），无 JWT。放行仅
-        代表跳过 JWT 校验；`gateway_bridge` 视图必须校验密钥，缺失或
-        错误一律 403。
+        调用方为 Go 网关（持 ``X-Tenon-Gateway-Secret``），无 JWT。此处放行仅
+        代表跳过 JWT 校验，``gateway_bridge`` 视图必须校验密钥，缺失或错误一律返回 403。
 
-        Parameters
-        ----------
-        path:
-            请求路径。
+        Args:
+            path: 请求路径。
 
-        Returns
-        -------
-        bool
-            命中内部桥三端点时为 True。
+        Returns:
+            命中内部桥三端点之一时返回 True。
         """
         return str(path or "") in {
             "/api/package-proxy/internal/authorize",
@@ -343,21 +395,16 @@ class AuthMiddleware(MiddlewareMixin):
     def _is_llm_relay_route(path: str, method: str = "GET") -> bool:
         """判断是否为 LLM 中转端点。
 
-        中转面向跨进程客户端（workspace 容器里的 code-server），它们持有的是
-        绑定单个供应商的一次性票据，无法出示 JWT。放行只代表跳过 JWT 校验，
-        视图层仍必须用 `consume_relay_ticket` 消费票据，缺失或无效即 401。
+        中转面向跨进程客户端（workspace 容器内的 code-server），其持有的是绑定单个
+        供应商的一次性票据而非 JWT。放行仅代表跳过 JWT 校验，视图层仍须通过
+        ``consume_relay_ticket`` 消费票据，缺失或无效一律返回 401。
 
-        Parameters
-        ----------
-        path:
-            请求路径。
-        method:
-            HTTP 方法；只有 POST 才可能命中。
+        Args:
+            path: 请求路径。
+            method: HTTP 方法；仅 POST 可能命中。
 
-        Returns
-        -------
-        bool
-            命中中转端点时为 True。
+        Returns:
+            命中 LLM 中转 POST 端点时返回 True。
         """
         if str(method or "").upper() != "POST":
             return False
@@ -367,15 +414,29 @@ class AuthMiddleware(MiddlewareMixin):
     def _is_s3_object_ticket_route(path: str) -> bool:
         """判断是否为 S3 本地模式票据代理端点。
 
-        本地文件系统（S3 未配置或降级）无法生成预签名 URL，改由 Panel 签发
-        HMAC 票据给浏览器/节点直连——与预签名 URL 同属"票据即凭证"模型，
-        无法出示 JWT。放行只代表跳过 JWT 校验，视图层仍必须
-        ``verify_ticket`` 校验票据，缺失/无效/过期/篡改即 403。
+        本地文件系统模式（S3 未配置或降级）无法签发预签名 URL，改由 Panel 签发
+        HMAC 票据供浏览器/节点直连，同属“票据即凭证”模型。放行仅代表跳过 JWT 校验，
+        视图仍须通过 ``verify_ticket`` 校验票据，缺失、无效、过期或篡改一律返回 403。
+
+        Args:
+            path: 请求路径。
+
+        Returns:
+            ``path`` 以 S3 对象代理前缀开头时返回 True。
         """
         return str(path or "").startswith("/api/s3/storage/object/")
 
     @staticmethod
     def _is_public_plugin_route(path: str, method: str = "GET") -> bool:
+        """判断插件 HTTP 路由是否声明了公开访问或签名 webhook 鉴权。
+
+        Args:
+            path: 待检查的请求路径。
+            method: HTTP 方法名。
+
+        Returns:
+            匹配的插件路由允许匿名或签名 webhook 访问时返回 True。
+        """
         prefix = "/api/plugins/"
         if not path.startswith(prefix):
             return False
@@ -389,8 +450,8 @@ class AuthMiddleware(MiddlewareMixin):
                 _ensure_plugin_api_routes_registered,
                 _match_plugin_route,
             )
-            # 插件 API 路由与实际分派路径一样按需恢复。否则首次请求会在
-            # 中间件里被当作 JWT 请求拒绝，无法到达自身的能力令牌鉴权。
+            # 插件 API 路由与实际分派路径一样按需恢复；否则首次请求会在中间件里
+            # 被当作 JWT 请求拒绝，无法到达自身的能力令牌鉴权。
             routes = _ensure_plugin_api_routes_registered(plugin_id, route_path)
         except Exception:
             return False

@@ -1,4 +1,4 @@
-"""Fail-closed django-eventstream channel manager.
+"""默认失败关闭的 django-eventstream 频道管理器。
 
 所有业务 SSE 端点（screen、dashboard、messages、node_install、plugin streams 等）
 均通过各自专属视图完成一次性 ``ws_ticket`` 与权限校验后，显式通过 ``view_kwargs``
@@ -12,9 +12,21 @@ from django_eventstream.eventstream import EventPermissionError
 
 
 class TenonChannelManager(DefaultChannelManager):
-    """仅允许经服务端专属视图在 view_kwargs 中显式绑定的频道。"""
+    """仅允许经服务端专属视图在 ``view_kwargs`` 中显式绑定的频道。"""
 
     def get_channels_for_request(self, request, view_kwargs):
+        """从服务端提供的 ``view_kwargs`` 解析已授权的 SSE 频道。
+
+        Args:
+            request: 入站 Django HTTP 请求。
+            view_kwargs: 专属 SSE 视图传入的关键字参数字典。
+
+        Returns:
+            已授权的频道名称集合。
+
+        Raises:
+            EventPermissionError: 当未显式绑定任何授权频道时抛出。
+        """
         if "format-channels" in view_kwargs:
             out = set()
             for format_channel in view_kwargs["format-channels"]:

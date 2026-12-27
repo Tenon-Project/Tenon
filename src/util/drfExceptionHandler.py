@@ -7,6 +7,15 @@ from src.util.messages import MSG_JSON_PARSE_FAILED, MSG_PARAMS_INCOMPLETE, MSG_
 
 
 def exception_handler(exc, context):
+    """统一将 DRF、S3 降级及网关 RPC 异常转换为标准 API JSON 响应。
+
+    Args:
+        exc: 视图或序列化器抛出的异常实例。
+        context: DRF 提供的异常上下文字典（含 ``request``、``view`` 等）。
+
+    Returns:
+        符合平台统一响应信封格式的 DRF ``Response`` 对象。
+    """
     # S3 存储不可用（本地降级模式下的 STS 等能力）：统一以 503 +
     # S3_UNAVAILABLE 错误码呈现，避免裸 500 泄露内部细节、误导客户端重试。
     try:

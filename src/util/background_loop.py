@@ -32,12 +32,17 @@ class _BackgroundLoop:
     """持有独立事件循环的常驻后台线程。"""
 
     def __init__(self) -> None:
+        """初始化后台事件循环、线程引用与启动锁。"""
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
     def _ensure_started(self) -> asyncio.AbstractEventLoop:
-        """惰性启动后台循环；重复调用返回同一实例。"""
+        """惰性启动后台事件循环；重复调用返回同一实例。
+
+        Returns:
+            正在运行的后台 ``asyncio`` 事件循环对象。
+        """
         loop = self._loop
         if loop is not None and loop.is_running():
             return loop
@@ -59,7 +64,11 @@ class _BackgroundLoop:
 
     @staticmethod
     def _run_loop(loop: asyncio.AbstractEventLoop) -> None:
-        """后台线程主体：持续驱动事件循环直到被停止。"""
+        """后台线程主体：持续驱动事件循环直到被停止。
+
+        Args:
+            loop: 由当前线程托管的事件循环对象。
+        """
         asyncio.set_event_loop(loop)
         try:
             loop.run_forever()
@@ -71,11 +80,18 @@ class _BackgroundLoop:
             loop.close()
 
     def run(self, coro: Coroutine[Any, Any, Any], *, timeout: float | None = None) -> Any:
-        """提交协程并等待结果。
+        """向后台事件循环提交协程并阻塞等待结果。
 
-        :param coro: 待执行协程。
-        :param timeout: 等待秒数；``None`` 表示不限。
-        :raises TimeoutError: 超过 ``timeout`` 仍未完成。
+        Args:
+            coro: 待执行协程对象。
+            timeout: 最大等待秒数；``None`` 表示不限时。
+
+        Returns:
+            协程执行完成后的返回值。
+
+        Raises:
+            RuntimeError: 当后台事件循环已关闭时抛出。
+            TimeoutError: 当超过 ``timeout`` 仍未完成时抛出。
         """
         loop = self._ensure_started()
         try:
@@ -114,7 +130,15 @@ def run_in_background_loop(
     *,
     timeout: float | None = None,
 ) -> Any:
-    """在常驻后台事件循环中执行协程并返回结果。"""
+    """在常驻后台事件循环中执行协程并返回结果。
+
+    Args:
+        coro: 待执行的短时有界协程对象。
+        timeout: 最大等待秒数；``None`` 表示不限时。
+
+    Returns:
+        协程执行完成后的返回值。
+    """
     return _BACKGROUND_LOOP.run(coro, timeout=timeout)
 
 

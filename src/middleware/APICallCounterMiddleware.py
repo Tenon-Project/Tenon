@@ -26,7 +26,7 @@ _API_COUNT_MAX_FLUSH_PER_RUN = 512
 # 早于该窗口的分钟桶聚合值必然已过期、永不落盘。超长 TDengine 故障期间持续
 # 的请求会不断给索引键续 TTL，陈旧条目若无该清扫会无限堆积。
 _API_COUNT_PENDING_RETENTION_MINUTES = 72 * 24 * 60
-# 待刷写索引基数上限：故障 / 路径基数膨胀使成员超上限时，丢弃最旧超额部分
+# 待刷写索引基数上限：故障或路径基数膨胀使成员超上限时，丢弃最旧超额部分
 # （其聚合值已过期或即将过期）。仪表盘计数属丢失容忍的中间态，但丢弃须留证。
 _API_COUNT_PENDING_MAX_MEMBERS = 100_000
 # 触顶丢弃日志的补发窗口（秒）：flush 每 30s 一轮，持续超限须节流防日志洪泛。
@@ -41,26 +41,43 @@ _DEGRADED_STATE_MAX_COMPONENTS = 512
 
 
 def _summary_of(exc: BaseException) -> str:
-    """把同行异常压成一行、截断到 200 字符的失败摘要（不落连接串/凭证）。"""
+    """将异常压成单行并截断至 200 字符的失败摘要。
+
+    避免将完整连接串或凭证写入降级日志。
+
+    Args:
+        exc: 待摘要化的异常实例。
+
+    Returns:
+        紧凑的 ``"<类型>: <消息>"`` 摘要字符串。
+    """
     text = " ".join(str(exc).split()) or type(exc).__name__
     return f"{type(exc).__name__}: {text[:200]}"
 
 
 class _DegradedLogState:
-    """降级日志节流状态（组件 → 最近一次 WARNING 时间戳 + 是否曾降级）。
+    """降级日志节流状态（组件到最近一次 WARNING 时间戳及降级标记的映射）。
 
-    组件键有界（LRU 淘汰），防止异常态下键集合无界膨胀；同一组件只保留
+    组件键有界（近似 LRU 淘汰），防止异常态下键集合无界膨胀；同一组件仅保留
     一个时间戳条目，不跨请求累计其他状态。
     """
 
     def __init__(self) -> None:
+        """初始化空的组件告警时间戳与降级集合。"""
         self._rewarn_at: dict[str, float] = {}
         self._degraded: set[str] = set()
 
     def note_failure(self, component: str, summary: str) -> bool:
-        """登记一次降级失败，返回本条是否应当打 WARNING。
+        """登记一次降级失败，并返回本条是否应当输出 WARNING。
 
-        首条、或距上一次 WARNING 超过 5 分钟才打；其余返回 False 静默。
+        仅在首条失败或距上次 WARNING 超过 5 分钟时输出日志。
+
+        Args:
+            component: 降级组件的逻辑名称。
+            summary: 简洁的单行失败摘要。
+
+        Returns:
+            实际输出了 WARNING 日志时返回 True，否则返回 False。
         """
         now = time.time()
         last = self._rewarn_at.get(component)
@@ -84,7 +101,14 @@ class _DegradedLogState:
         return True
 
     def note_recovery(self, component: str) -> bool:
-        """组件恢复正常；若之前处于降级态则打一条恢复 INFO 并返回 True。"""
+        """标记组件恢复正常；若之前处于降级态则输出一条 INFO 恢复日志。
+
+        Args:
+            component: 已恢复组件的逻辑名称。
+
+        Returns:
+            组件此前处于降级态时返回 True，否则返回 False。
+        """
         if component not in self._degraded:
             return False
         self._rewarn_at.pop(component, None)
@@ -93,13 +117,14 @@ class _DegradedLogState:
         return True
 
     def _evict(self) -> None:
+        """状态条目超出上限时淘汰最早的组件记录。"""
         while len(self._rewarn_at) > _DEGRADED_STATE_MAX_COMPONENTS:
             oldest = min(self._rewarn_at, key=self._rewarn_at.get)
             self._rewarn_at.pop(oldest, None)
             self._degraded.discard(oldest)
 
     def reset(self) -> None:
-        """测试间清空状态。"""
+        """在测试间清空全部跟踪状态。"""
         self._rewarn_at.clear()
         self._degraded.clear()
 
@@ -108,12 +133,27 @@ _degraded_log_state = _DegradedLogState()
 
 
 def degraded_note_failure(component: str, exc: BaseException) -> bool:
-    """记录一次热路径降级失败；返回是否实际打了 WARNING（便于测试断言）。"""
+    """记录一次热路径降级失败，并返回是否实际输出了 WARNING。
+
+    Args:
+        component: 降级组件的逻辑名称。
+        exc: 热路径捕获的异常。
+
+    Returns:
+        实际输出了 WARNING 日志时返回 True，否则返回 False。
+    """
     return _degraded_log_state.note_failure(component, _summary_of(exc))
 
 
 def degraded_note_recovery(component: str) -> bool:
-    """记录组件从降级恢复到 healthy；返回之前是否处于降级态。"""
+    """记录组件从降级状态恢复为正常。
+
+    Args:
+        component: 已恢复组件的逻辑名称。
+
+    Returns:
+        组件此前处于降级态时返回 True，否则返回 False。
+    """
     return _degraded_log_state.note_recovery(component)
 
 
@@ -123,7 +163,14 @@ def degraded_reset_state() -> None:
 
 
 def _normalize_api_path(path: str) -> str:
-    """将对象票据请求聚合到固定路径，避免计数存储包含票据。"""
+    """将对象票据请求聚合到固定前缀，避免计数存储包含票据。
+
+    Args:
+        path: 传入的请求路径。
+
+    Returns:
+        截断至 256 字符的规范化 API 路径，缺省为 ``"all"``。
+    """
     from src.apps.s3_storage.tickets import OBJECT_PROXY_PREFIX
 
     if path and path.startswith(OBJECT_PROXY_PREFIX):
@@ -133,30 +180,59 @@ def _normalize_api_path(path: str) -> str:
 
 
 def _api_count_key(path: str, current_minute: int) -> str:
+    """构建保存分钟级 API 调用计数的缓存键。
+
+    Args:
+        path: 规范化后的 API 路径或 ``"all"``。
+        current_minute: Unix 时间戳对应的分钟桶索引。
+
+    Returns:
+        对应分钟计数器的缓存键。
+    """
     if path == "all":
         return f"{CACHE_PREFIX_API_COUNT}{current_minute}"
     return api_count_cache_key(f"{CACHE_PREFIX_API_COUNT}{_normalize_api_path(path)}:{current_minute}")
 
 
 def _pending_marker_key(path: str, current_minute: int) -> str:
+    """构建待刷写 ``(路径, 分钟)`` 桶的逻辑标记键。
+
+    Args:
+        path: 待规范化并做 base64url 编码的请求路径。
+        current_minute: Unix 时间戳对应的分钟桶索引。
+
+    Returns:
+        标识待刷写标记的逻辑缓存键。
+    """
     encoded_path = base64.urlsafe_b64encode(_normalize_api_path(path).encode("utf-8")).decode("ascii").rstrip("=")
     return f"{_API_COUNT_PENDING_PREFIX}{int(current_minute)}:{encoded_path}"
 
 
 def _flush_lock_key(marker_key: str) -> str:
+    """由标记键派生单桶分布式刷写锁键。
+
+    Args:
+        marker_key: 逻辑待刷写标记键。
+
+    Returns:
+        用于串行化该桶刷写操作的缓存键。
+    """
     return api_count_cache_key(f"{_API_COUNT_FLUSH_LOCK_PREFIX}{marker_key[len(_API_COUNT_PENDING_PREFIX):]}")
 
 
 def _pending_redis_client():
-    """返回 Redis 原生客户端，用有序索引枚举待刷新的分钟桶。
+    """返回 Redis 原生客户端，用有序集合枚举待刷新的分钟桶。
 
-    生产缓存后端固定为 Django RedisCache；测试或显式降级后端没有这个能力时
-    返回 None，实时缓存计数仍可正常工作，只是不承诺 TDengine 历史落盘。
+    生产缓存后端固定为 Django RedisCache；测试或显式降级后端不具备该能力时
+    返回 ``None``，实时缓存计数仍正常工作，仅不承诺 TDengine 历史落盘。
+
+    Returns:
+        原生 Redis 客户端实例；不可用时返回 ``None``。
     """
     try:
         return get_redis_client(cache.make_key(_API_COUNT_PENDING_INDEX_KEY), write=True)
     except Exception as exc:
-        # 热路径：Redis 故障期间每个请求都会命中，走共享节流器避免日志洪泛
+        # 热路径：Redis 故障期间每个请求都会命中，走共享节流器避免日志洪泛。
         degraded_note_failure("redis-caching", exc)
         return None
 
@@ -164,10 +240,14 @@ def _pending_redis_client():
 def _record_pending_api_count(path: str, current_minute: int) -> None:
     """原子登记一个待持久化的 ``(路径, 分钟)`` 桶。
 
-    标记使用普通缓存键做 TTL 回收，Redis ZSET 只做可并发枚举的索引；同一
-    分钟内的重复请求仅有第一次会写入索引，因此不会把每个 API 请求转成一次
-    TDengine 写入。索引自身的 72h 陈旧桶清扫与基数上限由 flush 轮（单实例
-    scheduler）维护，见 ``_sweep_stale_pending_index``。
+    标记使用普通缓存键做 TTL 回收，Redis ZSET 仅做可并发枚举的索引；同一分钟内
+    的重复请求仅有首次会写入索引，避免将每个 API 请求转化为 TDengine 写入。
+    索引自身的 72h 陈旧桶清扫与基数上限由 flush 轮（单实例 scheduler）维护，
+    详见 ``_sweep_stale_pending_index``。
+
+    Args:
+        path: 待记录的请求路径。
+        current_minute: Unix 时间戳对应的分钟桶索引。
     """
     marker_key = _pending_marker_key(path, current_minute)
     try:
@@ -188,13 +268,20 @@ def _record_pending_api_count(path: str, current_minute: int) -> None:
         client.zadd(physical_index_key, {physical_marker_key: int(current_minute)})
         client.expire(physical_index_key, CACHE_TTL_API_COUNT)
     except Exception as exc:
-        # 索引写入失败时撤销 marker，下一次请求可重新登记，不能把历史写入
-        # 永久卡在一个无索引的本地标记上。
+        # 索引写入失败时撤销标记，便于后续请求重新登记，避免历史写入永久卡在无索引标记上。
         cache.delete(api_count_cache_key(marker_key))
         degraded_note_failure("redis-caching", exc)
 
 
 def _marker_from_physical_key(physical_marker_key: str) -> str | None:
+    """将带 Django 前缀的物理缓存键还原为逻辑标记键。
+
+    Args:
+        physical_marker_key: 从待刷写 ZSET 取出的物理 Redis 键。
+
+    Returns:
+        逻辑标记键；前缀不匹配或无法构建时返回 ``None``。
+    """
     try:
         physical_prefix = cache.make_key(_API_COUNT_PENDING_PREFIX)
     except Exception:
@@ -205,6 +292,14 @@ def _marker_from_physical_key(physical_marker_key: str) -> str | None:
 
 
 def _parse_pending_marker(marker_key: str) -> tuple[int, str] | None:
+    """将逻辑标记键解析为 ``(分钟, 路径)`` 二元组。
+
+    Args:
+        marker_key: 逻辑待刷写标记键。
+
+    Returns:
+        有效时返回 ``(current_minute, path)``，否则返回 ``None``。
+    """
     if not marker_key.startswith(_API_COUNT_PENDING_PREFIX):
         return None
     try:
@@ -224,6 +319,12 @@ def _parse_pending_marker(marker_key: str) -> tuple[int, str] | None:
 
 
 def _remove_pending_api_count(marker_key: str, physical_marker_key: str) -> None:
+    """从缓存与 Redis ZSET 索引中删除待刷写桶标记。
+
+    Args:
+        marker_key: 待从 Django 缓存删除的逻辑标记键。
+        physical_marker_key: 待从 ZSET 索引移除的物理 Redis 键。
+    """
     try:
         cache.delete(api_count_cache_key(marker_key))
     except Exception:
@@ -238,15 +339,22 @@ def _remove_pending_api_count(marker_key: str, physical_marker_key: str) -> None
 
 
 def _sweep_stale_pending_index(client, current_minute: int) -> int:
-    """清理待刷写索引中永不可落盘 / 超基数的陈旧成员，返回清理条数。
+    """清理待刷写索引中永不可落盘或超基数的陈旧成员。
 
     每轮 flush 前调用（单实例 scheduler 路径）：
-    1) score 早于 ``current_minute - RETENTION`` 的桶——分钟聚合键 TTL 仅 2h，
-       更老的桶聚合值必然已过期，保留在索引里只会把 zset 撑大；
-    2) 索引基数超 ``MAX_MEMBERS`` 时，按最旧分数逐批 ``zpopmin`` 丢弃超额部分。
-       按分数（分钟）丢弃最早过期的桶，最新的数据优先保留；
-    3) 触顶丢弃事件经共享降级节流器打 WARNING（首条 + 5 分钟补发 + 恢复 INFO），
-       避免 30s 一轮的 flush 把超限状态放大成日志洪泛。
+    1) score 早于 ``current_minute - RETENTION`` 的桶：分钟聚合键 TTL 仅 2h，
+       更老的桶聚合值必然已过期，留在索引里只会膨胀 ZSET；
+    2) 索引基数超 ``MAX_MEMBERS`` 时，按最旧分数逐批 ``zpopmin`` 丢弃超额部分，
+       优先保留最新数据；
+    3) 触顶丢弃事件经共享降级节流器输出 WARNING（首条、5 分钟补发与恢复 INFO），
+       避免日志洪泛。
+
+    Args:
+        client: 绑定待刷写索引的原生 Redis 客户端。
+        current_minute: 当前 Unix 分钟桶索引。
+
+    Returns:
+        本轮移除的陈旧或超额索引成员数量。
     """
     global _PENDING_INDEX_CAP_REWARN_AT
     index_key = cache.make_key(_API_COUNT_PENDING_INDEX_KEY)
@@ -288,18 +396,23 @@ def _sweep_stale_pending_index(client, current_minute: int) -> int:
 
 
 def _reset_pending_index_cap_state() -> None:
-    """重置索引触顶丢弃的节流时戳（测试隔离用）。"""
+    """重置索引触顶丢弃的节流时间戳（测试隔离用）。"""
     global _PENDING_INDEX_CAP_REWARN_AT
     _PENDING_INDEX_CAP_REWARN_AT = 0.0
 
 
 def flush_pending_api_call_counts(*, now: float | None = None) -> int:
-    """将已关闭分钟桶异步写入 TDengine，返回本轮成功入队数量。
+    """将已关闭分钟桶异步写入 TDengine。
 
-    该函数仅由单实例 scheduler 调用。每轮先清扫 72h 前的陈旧索引成员并做
-    基数上限裁剪（见 ``_sweep_stale_pending_index``），随后只读取 Redis
-    聚合后的最终分钟值，TDengine 写入仍通过有界单线程执行器完成，避免
-    数据库 I/O 落在 HTTP 路径。
+    仅由单实例 scheduler 调用。每轮先清扫 72h 前的陈旧索引成员并执行基数上限
+    裁剪（见 ``_sweep_stale_pending_index``），再读取 Redis 聚合后的最终分钟值，
+    并通过有界单线程执行器写入 TDengine，避免数据库 I/O 落在 HTTP 路径。
+
+    Args:
+        now: 可选的 Unix 时间戳覆写值，用于计算当前分钟桶。
+
+    Returns:
+        本轮成功入队待持久化的分钟桶数量。
     """
     current_minute = int((time.time() if now is None else now) // 60)
     client = _pending_redis_client()
@@ -355,9 +468,20 @@ def flush_pending_api_call_counts(*, now: float | None = None) -> int:
             marker_key: str = marker_key,
             physical_marker_key: str = physical_marker_key,
         ) -> None:
+            """在分钟桶成功落盘 TDengine 后移除待刷写标记。
+
+            Args:
+                marker_key: 已落盘桶的逻辑标记键。
+                physical_marker_key: 已落盘桶的物理 Redis 键。
+            """
             _remove_pending_api_count(marker_key, physical_marker_key)
 
         def release_lock(lock_key: str = lock_key) -> None:
+            """释放单桶刷写锁并忽略缓存异常。
+
+            Args:
+                lock_key: 待删除刷写锁的缓存键。
+            """
             try:
                 cache.delete(lock_key)
             except Exception:
@@ -377,6 +501,16 @@ def flush_pending_api_call_counts(*, now: float | None = None) -> int:
 
 
 def _async_write_api_count(path: str, count: int, current_minute: int) -> bool:
+    """带熔断保护地将单个分钟桶 API 调用计数写入 TDengine。
+
+    Args:
+        path: 规范化后的 API 路径或 ``"all"``。
+        count: 该分钟的聚合请求次数。
+        current_minute: Unix 时间戳对应的分钟桶索引。
+
+    Returns:
+        TDengine 写入成功返回 True，否则返回 False。
+    """
     global _TDENGINE_API_COUNT_DISABLED_UNTIL
     if time.monotonic() < _TDENGINE_API_COUNT_DISABLED_UNTIL:
         return False
@@ -402,6 +536,15 @@ def _run_scheduled_api_count_write(
     on_success: Callable[[], None] | None = None,
     on_finished: Callable[[], None] | None = None,
 ) -> None:
+    """执行已入队的 TDengine API 计数写入并释放并发信号量槽位。
+
+    Args:
+        path: 规范化后的 API 路径或 ``"all"``。
+        count: 该分钟的聚合请求次数。
+        current_minute: Unix 时间戳对应的分钟桶索引。
+        on_success: 写入成功时执行的可选回调。
+        on_finished: 写入尝试结束后始终执行的可选回调。
+    """
     try:
         if _async_write_api_count(path, count, current_minute) and on_success is not None:
             try:
@@ -428,6 +571,18 @@ def _schedule_tdengine_api_count_write(
     on_success: Callable[[], None] | None = None,
     on_finished: Callable[[], None] | None = None,
 ) -> bool:
+    """向有界后台执行器提交 TDengine API 计数写入任务。
+
+    Args:
+        path: 规范化后的 API 路径或 ``"all"``。
+        count: 该分钟的聚合请求次数。
+        current_minute: Unix 时间戳对应的分钟桶索引。
+        on_success: 持久化成功时调用的可选回调。
+        on_finished: 任务结束时调用的可选回调。
+
+    Returns:
+        成功提交返回 True；处于熔断期、队列饱和或提交失败时返回 False。
+    """
     if time.monotonic() < _TDENGINE_API_COUNT_DISABLED_UNTIL:
         return False
     if not _TDENGINE_API_COUNT_PENDING_WRITES.acquire(blocking=False):
@@ -456,6 +611,18 @@ def _persist_to_tdengine(
     on_success: Callable[[], None] | None = None,
     on_finished: Callable[[], None] | None = None,
 ) -> bool:
+    """安排在当前数据库事务提交后将缓存分钟桶持久化至 TDengine。
+
+    Args:
+        path: 写入 TDengine 的规范化 API 路径。
+        key_path: 读取缓存聚合计数的路径键。
+        current_minute: Unix 时间戳对应的分钟桶索引。
+        on_success: 持久化成功时调用的可选回调。
+        on_finished: 执行结束时调用的可选回调。
+
+    Returns:
+        已立即调度或已登记至事务提交后执行时返回 True，否则返回 False。
+    """
     if time.monotonic() < _TDENGINE_API_COUNT_DISABLED_UNTIL:
         return False
     try:
@@ -468,6 +635,7 @@ def _persist_to_tdengine(
     scheduled: list[bool] = []
 
     def schedule() -> None:
+        """在事务提交后提交延迟的 TDengine 写入任务。"""
         if on_success is None and on_finished is None:
             scheduled.append(_schedule_tdengine_api_count_write(path, count, current_minute))
         else:
@@ -491,10 +659,25 @@ def _persist_to_tdengine(
 
 
 class APICallCounterMiddleware:
+    """在缓存中按分钟统计全局与各路径 API 请求数的中间件。"""
+
     def __init__(self, get_response):
+        """使用下游请求处理器初始化中间件。
+
+        Args:
+            get_response: 下游 Django 中间件或视图可调用对象。
+        """
         self.get_response = get_response
 
     def __call__(self, request):
+        """对 ``/api`` 前缀的请求递增全局与路径级调用计数。
+
+        Args:
+            request: 传入的 Django HTTP 请求。
+
+        Returns:
+            ``get_response`` 返回的 HTTP 响应。
+        """
         if request.path.startswith('/api'):
             self.count_all_api_call()
             self.count_api_path_call(request)
@@ -502,9 +685,14 @@ class APICallCounterMiddleware:
         return response
 
     def count_api_path_call(self, request):
+        """原子递增当前分钟内请求规范化路径的调用计数。
+
+        Args:
+            request: 传入的 Django HTTP 请求。
+        """
         current_minute = int(time.time() // 60)
         path = _normalize_api_path(request.path)
-        # 用 cache.incr 原子递增，先 get 再 set 会在并发请求下丢计数
+        # 用 cache.incr 原子递增；先 get 再 set 会在并发请求下丢计数。
         try:
             key = _api_count_key(path, current_minute)
             if not cache.add(key, 1, timeout=CACHE_TTL_API_COUNT):
@@ -518,9 +706,10 @@ class APICallCounterMiddleware:
             degraded_note_failure("redis-caching", exc)
 
     def count_all_api_call(self):
+        """原子递增当前分钟的全局 API 请求计数。"""
         current_minute = int(time.time() // 60)
         key = _api_count_key("all", current_minute)
-        # 用 cache.incr 原子递增，先 get 再 set 会在并发请求下丢计数
+        # 用 cache.incr 原子递增；先 get 再 set 会在并发请求下丢计数。
         try:
             if not cache.add(key, 1, timeout=CACHE_TTL_API_COUNT):
                 try:

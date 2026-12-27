@@ -30,6 +30,14 @@ CACHE_TTL_API_COUNT = 2 * 60 * 60
 
 
 def api_count_cache_key(key: str) -> str:
+    """将过长或含控制字符的 API 计数缓存键哈希为安全的 Memcache/Redis 键名。
+
+    Args:
+        key: 原始逻辑缓存键名。
+
+    Returns:
+        合法的原键名，或带 ``sha256:`` 前缀的摘要键名。
+    """
     from django.core.cache import cache
     from django.core.cache.backends.base import MEMCACHE_MAX_KEY_LENGTH
 

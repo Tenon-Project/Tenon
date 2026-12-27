@@ -16,31 +16,38 @@ JWT_REFRESH_EXPIRE = 60 * 60 * 24 * 7
 
 
 class TokenExpired(Exception):
+    """JWT 令牌已过期时抛出的异常。"""
     pass
 
 
 class TokenInvalid(Exception):
+    """JWT 令牌格式、签名或生命周期校验无效时抛出的异常。"""
     pass
 
 
 class TokenBlacklisted(Exception):
+    """JWT 令牌已进入撤销黑名单时抛出的异常。"""
     pass
 
 
 class TokenTypeMismatch(Exception):
+    """JWT 令牌类型（access/refresh）与预期不符时抛出的异常。"""
     pass
 
 
 class TokenUserDisabled(Exception):
+    """令牌所属用户已被禁用或不存在时抛出的异常。"""
     pass
 
 
 class TokenBackendUnavailable(Exception):
+    """JWT 撤销或生命周期校验依赖的后端不可用时抛出的异常。"""
     pass
 
 
 @dataclass
 class TokenPayload:
+    """解析后的 JWT 载荷数据对象。"""
     jti: str
     user_id: int
     username: str
@@ -54,6 +61,14 @@ class TokenPayload:
 
     @classmethod
     def from_dict(cls, d: dict) -> 'TokenPayload':
+        """从 JWT 解码字典构造 ``TokenPayload`` 实例。
+
+        Args:
+            d: ``jwt.decode`` 返回的原始载荷字典。
+
+        Returns:
+            构造后的 ``TokenPayload`` 对象。
+        """
         return cls(
             jti=d.get('sub', ''),
             user_id=d.get('user_id', 0),
@@ -69,7 +84,17 @@ class TokenPayload:
 
 
 class SimpleUser:
+    """基于 JWT 载荷构造的轻量级认证用户对象。"""
+
     def __init__(self, user_id: int, username: str, is_node: bool = False, node_uuid: str | None = None):
+        """初始化轻量用户对象属性。
+
+        Args:
+            user_id: 用户或节点主键 ID。
+            username: 用户名或节点标识名。
+            is_node: 是否为节点身份令牌。
+            node_uuid: 节点身份对应的 UUID。
+        """
         self.id = user_id
         self.username = username
         self.is_node = is_node
@@ -80,13 +105,31 @@ class SimpleUser:
         self.is_superuser = False
 
     def __str__(self):
+        """返回用户名，缺失时回退为 ``user_<id>``。
+
+        Returns:
+            用户可读显示字符串。
+        """
         return self.username or f"user_{self.id}"
 
     def __repr__(self):
+        """返回便于调试的对象表示字符串。
+
+        Returns:
+            包含 ID 与用户名的表示字符串。
+        """
         return f'<SimpleUser id={self.id} username={self.username}>'
 
     @classmethod
     def from_payload(cls, payload: TokenPayload) -> 'SimpleUser':
+        """从 ``TokenPayload`` 实例构造 ``SimpleUser`` 对象。
+
+        Args:
+            payload: 已通过校验的令牌载荷。
+
+        Returns:
+            对应的 ``SimpleUser`` 实例。
+        """
         return cls(
             user_id=payload.user_id,
             username=payload.username,
@@ -107,6 +150,22 @@ def _generate_token(
     jti: str | None = None,
     node_token_version: str | None = None,
 ) -> str:
+    """签发指定类型与有效期的 HS512 JWT 令牌。
+
+    Args:
+        user_id: 用户或节点主键 ID。
+        username: 用户名或节点名。
+        token_type: 令牌类型（``access`` 或 ``refresh``）。
+        expire_seconds: 令牌有效期（秒）。
+        is_node: 是否为节点令牌。
+        node_uuid: 节点 UUID。
+        session_id: 登录设备会话 ID。
+        jti: 可选的令牌唯一 ID；缺省随机生成 UUID。
+        node_token_version: 节点凭据版本摘要。
+
+    Returns:
+        已签名的 JWT 字符串。
+    """
     now = time.time()
     payload = {
         'sub': jti or str(uuid.uuid4()),
@@ -135,6 +194,20 @@ def generate_access_token(
     jti: str | None = None,
     node_token_version: str | None = None,
 ) -> str:
+    """签发 JWT access token。
+
+    Args:
+        user_id: 用户或节点主键 ID。
+        username: 用户名或节点名。
+        is_node: 是否为节点令牌。
+        node_uuid: 节点 UUID。
+        session_id: 登录设备会话 ID。
+        jti: 可选的令牌唯一 ID。
+        node_token_version: 节点凭据版本摘要。
+
+    Returns:
+        已签名的 access JWT 字符串。
+    """
     return _generate_token(
         user_id=user_id,
         username=username,
@@ -157,6 +230,20 @@ def generate_refresh_token(
     jti: str | None = None,
     node_token_version: str | None = None,
 ) -> str:
+    """签发 JWT refresh token。
+
+    Args:
+        user_id: 用户或节点主键 ID。
+        username: 用户名或节点名。
+        is_node: 是否为节点令牌。
+        node_uuid: 节点 UUID。
+        session_id: 登录设备会话 ID。
+        jti: 可选的令牌唯一 ID。
+        node_token_version: 节点凭据版本摘要。
+
+    Returns:
+        已签名的 refresh JWT 字符串。
+    """
     return _generate_token(
         user_id=user_id,
         username=username,
@@ -171,7 +258,15 @@ def generate_refresh_token(
 
 
 def node_token_version(node_uuid: str, token_hash: str) -> str:
-    """生成与节点当前凭据绑定、但不泄露凭据本身的 JWT 版本标识。"""
+    """生成与节点当前凭据绑定且不泄露凭据本身的 JWT 版本标识。
+
+    Args:
+        node_uuid: 节点 UUID 字符串。
+        token_hash: 节点当前凭据哈希。
+
+    Returns:
+        SHA-256 十六进制摘要；任一参数为空时返回 ``""``。
+    """
     normalized_uuid = str(node_uuid or "").strip()
     normalized_hash = str(token_hash or "").strip()
     if not normalized_uuid or not normalized_hash:
@@ -182,7 +277,15 @@ def node_token_version(node_uuid: str, token_hash: str) -> str:
 
 
 def _validate_node_token_lifecycle(payload: TokenPayload) -> None:
-    """确保节点 JWT 仍对应一个存在且未轮换凭据的节点。"""
+    """确保节点 JWT 仍对应一个存在且未轮换凭据的节点。
+
+    Args:
+        payload: 待校验的节点令牌载荷。
+
+    Raises:
+        TokenInvalid: 节点不存在、缺少版本标识或凭据已轮换时抛出。
+        TokenBackendUnavailable: 数据库查询异常时抛出。
+    """
     if not payload.node_uuid or not payload.node_token_version:
         raise TokenInvalid("node token version missing")
     try:
@@ -202,10 +305,21 @@ def _validate_node_token_lifecycle(payload: TokenPayload) -> None:
 
 
 def verify_token(token: str, token_type: str = 'access') -> TokenPayload:
-    """
-    验证令牌，返回 TokenPayload。
-    过期抛 TokenExpired，类型不匹配抛 TokenTypeMismatch，
-    黑名单抛 TokenBlacklisted，其他无效抛 TokenInvalid。
+    """校验 JWT 令牌并返回解析后的 ``TokenPayload``。
+
+    Args:
+        token: 原始 JWT 字符串。
+        token_type: 期望的令牌类型（``access`` 或 ``refresh``）。
+
+    Returns:
+        校验通过的 ``TokenPayload`` 对象。
+
+    Raises:
+        TokenExpired: 令牌已过期时抛出。
+        TokenTypeMismatch: 令牌类型与 ``token_type`` 不符时抛出。
+        TokenBlacklisted: 令牌已被加入黑名单或会话已吊销时抛出。
+        TokenBackendUnavailable: 撤销状态缓存或数据库后端不可用时抛出。
+        TokenInvalid: 签名/格式无效或生命周期校验失败时抛出。
     """
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
@@ -247,6 +361,15 @@ def verify_token(token: str, token_type: str = 'access') -> TokenPayload:
 
 
 def blacklist_token(jti: str, expire_seconds: int = JWT_ACCESS_EXPIRE):
+    """将指定 JWT ``jti`` 写入 Redis 撤销黑名单。
+
+    Args:
+        jti: 令牌唯一标识。
+        expire_seconds: 黑名单键过期时间（秒）。
+
+    Raises:
+        TokenBackendUnavailable: 缓存写入失败时抛出。
+    """
     try:
         cache.set(f'{CACHE_PREFIX_JWT_BLACKLIST}{jti}', True, timeout=expire_seconds)
     except Exception as error:
@@ -255,9 +378,20 @@ def blacklist_token(jti: str, expire_seconds: int = JWT_ACCESS_EXPIRE):
 
 
 def refresh_tokens(refresh_token: str) -> tuple[str, str]:
-    """
-    使用刷新令牌获取新的访问/刷新令牌对。
-    refresh_token 过期抛 TokenExpired，无效抛 TokenInvalid。
+    """使用刷新令牌轮换并签发新的访问令牌与刷新令牌对。
+
+    Args:
+        refresh_token: 待核销的 refresh JWT 字符串。
+
+    Returns:
+        新签发的二元组 ``(access_token, refresh_token)``。
+
+    Raises:
+        TokenExpired: ``refresh_token`` 已过期时抛出。
+        TokenInvalid: ``refresh_token`` 无效时抛出。
+        TokenBlacklisted: ``refresh_token`` 已被撤销时抛出。
+        TokenUserDisabled: 对应普通用户不存在或已被禁用时抛出。
+        TokenBackendUnavailable: 后端存储不可用时抛出。
     """
     payload = verify_token(refresh_token, token_type='refresh')
     if payload.session_id and not payload.is_node:

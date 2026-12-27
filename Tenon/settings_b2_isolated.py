@@ -1,8 +1,8 @@
-"""B2 隔离库验证用临时 settings：只把 SQLite 落到隔离文件，其余继承 Tenon.settings。
+"""B2 隔离库验证用临时 settings：只把 SQLite 落到隔离文件，其余继承 ``Tenon.settings``。
 
 用法（从主仓根目录）::
 
-    DJANGO_SETTINGS_MODULE=Tenon.settings_b2_isolated SQLITE_DB_PATH_OVERRIDE=<path> \
+    DJANGO_SETTINGS_MODULE=Tenon.settings_b2_isolated SQLITE_DB_PATH_OVERRIDE=<path> \\
         .venv/bin/python manage.py migrate package_proxy
 
 先导入基 settings 再覆盖（导入顺序颠倒会被 ``import *`` 洗掉）；

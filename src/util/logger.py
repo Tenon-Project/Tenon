@@ -34,20 +34,12 @@ _LEVEL_WARNING_EMITTED = False
 def _log_file_name() -> str:
     """计算 Loguru 文件 sink 的目标日志文件名。
 
-    runserver 进程（``manage.py runserver``，含 DEBUG 自动重载的主/子进程）
-    使用按进程实例独立的文件名 ``logs/{日期}.{pid}.log``：旧 runserver 实例
-    的日志在重启后不再被新实例覆盖或混写，便于按进程实例回溯崩溃现场
-    （见 F-P16-3）。非 runserver 进程（migrate / pytest / worker / scheduler
-    等）保持共享的 ``logs/{日期}.log``，行为不变。
+    runserver 进程使用按进程实例独立的文件名 ``logs/{日期}.{pid}.log``，避免
+    重启后覆盖或混写旧实例日志；其余进程保持共享的 ``logs/{日期}.log``。
+    跨 pid/跨日旧文件由 ``_sweep_expired_logs`` 在进程启动时清理。
 
-    判定依据是 ``sys.argv`` 是否含 ``runserver``：``manage.py`` 入口在调用
-    Django 前已可判断，且 makemigrations/migrate 子进程 argv 不含
-    ``runserver``，不会误判为 runserver。
-
-    已知限制（继承自原共享文件设计，非本切片新引入）：Loguru
-    ``retention`` 锚定传入 sink 的精确路径，故 30 天清理仅对「同 pid 同日」
-    文件生效，跨 pid/跨日的 ``.log`` 文件不会自动清理——由
-    :func:`_sweep_expired_logs` 在每次进程启动时按目录补齐。
+    Returns:
+        目标日志文件绝对路径字符串。
     """
     date_str = time.strftime(LOG_DATE_FORMAT, time.localtime())
     if RUNSERVER_ARGV_MARKER in sys.argv:
@@ -56,12 +48,13 @@ def _log_file_name() -> str:
 
 
 def resolve_log_level() -> str:
-    """解析生效的日志等级（LOG_LEVEL 环境变量，大小写不敏感）。
+    """解析生效的日志等级（读取 ``LOG_LEVEL`` 环境变量，大小写不敏感）。
 
-    非法值回退 :data:`DEFAULT_LOG_LEVEL` 且只告警一次，避免配置拼写错误
-    让日志系统以非预期等级静默运行或整个进程启动失败。
-    :mod:`Tenon.settings` 亦复用本函数让 stdlib root 等级与
-    Loguru sink 保持同口径。
+    非法值回退至 ``DEFAULT_LOG_LEVEL`` 且仅告警一次。``Tenon.settings`` 同样
+    复用此函数以保持标准库与 Loguru 日志等级一致。
+
+    Returns:
+        有效的 Loguru 日志等级名称。
     """
     global _LEVEL_WARNING_EMITTED
     value = os.getenv(LOG_LEVEL_ENV, '').strip().upper()
@@ -79,7 +72,15 @@ def resolve_log_level() -> str:
 
 
 def _resolve_positive_int_env(env_name: str, default: int) -> int:
-    """解析正整数环境变量；未设置或非法值回退默认值。"""
+    """解析正整数环境变量；未设置或非法值回退默认值。
+
+    Args:
+        env_name: 环境变量名称。
+        default: 解析失败或非正数时使用的默认值。
+
+    Returns:
+        有效的正整数配置值。
+    """
     raw = os.getenv(env_name, '').strip()
     if not raw:
         return default
@@ -91,20 +92,44 @@ def _resolve_positive_int_env(env_name: str, default: int) -> int:
 
 
 def resolve_log_max_file_bytes() -> int:
-    """解析单日志文件最大字节数（默认 50 MB）。"""
+    """解析单日志文件最大字节数（默认 50 MB）。
+
+    Returns:
+        单文件轮换阈值（字节）。
+    """
     return _resolve_positive_int_env(LOG_MAX_FILE_BYTES_ENV, DEFAULT_LOG_MAX_FILE_BYTES)
 
 
 def resolve_log_max_total_bytes() -> int:
-    """解析日志目录/轮换归档总容量上限字节数（默认 500 MB）。"""
+    """解析日志目录与轮换归档总容量上限字节数（默认 500 MB）。
+
+    Returns:
+        日志总容量上限（字节）。
+    """
     return _resolve_positive_int_env(LOG_MAX_TOTAL_BYTES_ENV, DEFAULT_LOG_MAX_TOTAL_BYTES)
 
 
 def _make_log_rotation(max_bytes: int):
-    """构建「单文件大小上限 + 午夜跨日」组合轮换判定函数。"""
+    """构建“单文件大小上限 + 午夜跨日”组合轮换判定函数。
+
+    Args:
+        max_bytes: 单个日志文件允许的最大字节数。
+
+    Returns:
+        供 Loguru sink 使用的轮换判定回调函数。
+    """
     state: dict[str, object] = {'last_date': None}
 
     def _should_rotate(message, file) -> bool:
+        """判断写入当前日志消息前是否应触发文件轮换。
+
+        Args:
+            message: Loguru 格式化后的日志消息对象。
+            file: 当前打开的日志文件句柄。
+
+        Returns:
+            跨日或超出大小上限时返回 ``True``，否则返回 ``False``。
+        """
         msg_date = message.record['time'].date()
         last_date = state['last_date']
         if last_date is None:
@@ -125,7 +150,17 @@ def _prune_log_paths(
     max_total_bytes: int,
     preserve_latest: bool = False,
 ) -> list[str]:
-    """按保留天数与总字节数上限裁剪日志文件列表，返回实际删除的路径。"""
+    """按保留天数与总字节数上限裁剪日志文件列表。
+
+    Args:
+        paths: 候选日志文件路径列表。
+        days: 最大保留天数。
+        max_total_bytes: 保留日志的总字节数上限。
+        preserve_latest: 为 True 时始终保留最新的一份日志文件。
+
+    Returns:
+        实际被删除的日志文件路径列表。
+    """
     removed: list[str] = []
     cutoff = time.time() - days * 86400
     remaining: list[tuple[float, int, str]] = []
@@ -164,8 +199,21 @@ def _prune_log_paths(
 
 
 def _make_log_retention(days: int, max_total_bytes: int):
-    """构建「按天 + 按总容量」组合保留策略，防止高频轮换撑爆磁盘。"""
+    """构建“按天 + 按总容量”组合保留策略回调函数。
+
+    Args:
+        days: 最大保留天数。
+        max_total_bytes: 总容量上限（字节）。
+
+    Returns:
+        供 Loguru sink 使用的保留策略回调函数。
+    """
     def _retention(logs: list[str]) -> None:
+        """按配置的天数和容量上限执行日志保留裁剪。
+
+        Args:
+            logs: Loguru 传入的归档日志路径列表。
+        """
         _prune_log_paths(logs, days=days, max_total_bytes=max_total_bytes)
 
     return _retention
@@ -177,11 +225,15 @@ def _sweep_expired_logs(
     log_dir: str = LOG_DIR,
     max_total_bytes: int | None = None,
 ) -> list[str]:
-    """启动时按 mtime 和总容量上限清理日志目录中的 ``.log`` 文件。
+    """启动时按修改时间与总容量上限清理日志目录中的 ``.log`` 文件。
 
-    Loguru 的 retention 只锚定本进程传入的精确 sink 路径：runserver 的
-    ``logs/{日期}.{pid}.log`` 一旦换 pid/跨日，旧文件就永远不会被自动清理。
-    这里按目录补齐同一保留期与总容量上限（默认与 sink 一致），并在目录不存在时安全返回。
+    Args:
+        days: 最大保留天数。
+        log_dir: 目标日志目录路径。
+        max_total_bytes: 可选的总容量上限（字节）；为 ``None`` 时读取环境变量配置。
+
+    Returns:
+        实际被移除的过期或超限日志文件路径列表。
     """
     removed: list[str] = []
     budget = resolve_log_max_total_bytes() if max_total_bytes is None else max_total_bytes
@@ -206,7 +258,11 @@ _RESOLVE_ACTIVE_PLUGIN_ID = None
 
 
 def _plugin_log_patcher(record) -> None:
-    """为处于插件执行上下文或插件模块中的日志自动补齐 extra['plugin_id']。"""
+    """为处于插件执行上下文或插件模块中的日志自动补齐 ``extra['plugin_id']``。
+
+    Args:
+        record: Loguru 日志记录字典。
+    """
     if record["extra"].get("plugin_id"):
         return
     resolver = _RESOLVE_ACTIVE_PLUGIN_ID
@@ -221,14 +277,28 @@ def _plugin_log_patcher(record) -> None:
 
 
 def _main_file_log_filter(record) -> bool:
-    """主日志文件过滤器：插件日志仅保留 ERROR 及以上，INFO/DEBUG/WARNING 彻底分离。"""
+    """主日志文件过滤器：插件日志仅保留 ERROR 及以上级别。
+
+    Args:
+        record: Loguru 日志记录字典。
+
+    Returns:
+        允许写入主日志文件时返回 ``True``，否则返回 ``False``。
+    """
     if record["extra"].get("plugin_id"):
         return record["level"].no >= 40
     return True
 
 
 def _plugin_file_log_filter(record) -> bool:
-    """插件分离日志 sink 过滤器：仅接收携带合法 plugin_id 的日志。"""
+    """插件分离日志 sink 过滤器：仅接收携带合法 ``plugin_id`` 的日志。
+
+    Args:
+        record: Loguru 日志记录字典。
+
+    Returns:
+        属于插件日志时返回 ``True``，否则返回 ``False``。
+    """
     return bool(record["extra"].get("plugin_id"))
 
 

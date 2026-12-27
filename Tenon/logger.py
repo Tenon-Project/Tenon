@@ -4,7 +4,14 @@ from src.util.logger import Log
 
 
 class InterceptHandler(logging.Handler):
+    """将标准库日志记录转发至 Loguru 的处理器。"""
+
     def emit(self, record):
+        """将标准库 ``LogRecord`` 经票据路径脱敏后写入 Loguru。
+
+        Args:
+            record: 标准库日志记录对象。
+        """
         try:
             level = Log.level(record.levelname).name
         except ValueError:

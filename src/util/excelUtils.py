@@ -10,6 +10,7 @@ from src.util.logger import Log
 
 
 class ColumnValidate(object):
+    """Excel 模板列的数据校验规则定义。"""
     # 必填
     null: bool | None
     # 最小值，select有值时不生效
@@ -26,12 +27,15 @@ class ColumnValidate(object):
     def __init__(self, null: bool | None = None, min: int | None = None,
                  max: int | None = None, select: list[str] | None = None,
                  error_title: str | None = None, error_msg: str | None = None):
-        """
-        :param min: 最小值
-        :param max: 最大值
-        :param select: 选项
-        :param error_title: 错误标题
-        :param error_msg: 错误提示信息
+        """初始化列校验规则。
+
+        Args:
+            null: 是否允许为空（为 True 表示必填校验）。
+            min: 最小值或最小长度（``select`` 有值时不生效）。
+            max: 最大值或最大长度（``select`` 有值时不生效）。
+            select: 下拉选项列表。
+            error_title: 校验失败弹窗标题。
+            error_msg: 校验失败提示信息。
         """
         self.null = null
         self.min = min
@@ -41,6 +45,11 @@ class ColumnValidate(object):
         self.error_msg = error_msg
 
     def __str__(self):
+        """返回校验规则的可读字符串表示。
+
+        Returns:
+            格式化后的规则描述字符串。
+        """
         return (f"ColumnValidate(min={self.min}, max={self.max}, "
                 f"select={self.select}, error_title={self.error_title}, "
                 f"error_msg={self.error_msg})")
@@ -61,12 +70,14 @@ class ExcelColumn(object):
 
     def __init__(self, column_name: str, col_type: str = 'str', template_length: int = 20, default: Any = '',
                  validate: ColumnValidate | None = None):
-        """
-        :param column_name: 列名
-        :param col_type: 列数据类型
-        :param template_length: 列模板长度（减去表头）
-        :param default: 列默认值
-        :param validate: 校验规则
+        """初始化表格列定义。
+
+        Args:
+            column_name: 列标题名称。
+            col_type: 列数据类型（``str``/``int``/``float``/``bool``/``select``）。
+            template_length: 导出模板的数据行数（不含表头）。
+            default: 模板单元格默认值。
+            validate: 可选的列数据校验规则。
         """
         self.column_name = column_name
         self.col_type = col_type
@@ -75,6 +86,11 @@ class ExcelColumn(object):
         self.validate = validate
 
     def __str__(self):
+        """返回列定义的可读字符串表示。
+
+        Returns:
+            格式化后的列描述字符串。
+        """
         return (f"ExcelColumn(column_name='{self.column_name}', col_type='{self.col_type}', "
                 f"template_length={self.template_length}, default={self.default}, "
                 f"validate={self.validate})")
@@ -90,11 +106,23 @@ class ExcelRow(object):
     error_message: list[str | None]
 
     def __init__(self, data: list = None, error: list[bool] = None, error_msg: list[str | None] = None):
+        """初始化表格行对象。
+
+        Args:
+            data: 各列单元格值列表。
+            error: 与 ``data`` 对应的校验失败标志列表。
+            error_msg: 与 ``data`` 对应的错误提示信息列表。
+        """
         self.data = data if data is not None else []
         self.error = error if error is not None else []
         self.error_message = error_msg
 
     def __str__(self):
+        """返回表格行数据及错误的可读字符串表示。
+
+        Returns:
+            格式化后的行描述字符串。
+        """
         return f"ExcelRow(\ndata={self.data}, \nerror={self.error}, \nerror_message={self.error_message}\n)"
 
 
@@ -106,16 +134,28 @@ class ExcelTable(object):
     rows: list[ExcelRow]
 
     def __init__(self, cols: list = None, rows: list = None):
+        """初始化表格对象。
+
+        Args:
+            cols: 列定义对象列表。
+            rows: 行数据对象列表。
+        """
         self.cols = cols if cols is not None else []
         self.rows = rows if rows is not None else []
 
     def __str__(self):
+        """返回表格列与行的可读字符串表示。
+
+        Returns:
+            格式化后的表格描述字符串。
+        """
         cols_str = ', \n'.join(str(col) for col in self.cols)
         rows_str = ', \n'.join(str(row) for row in self.rows)
         return f"ExcelTable(\ncols=[{cols_str}], \nrows=[{rows_str}]\n)"
 
 
 class ExcelUtils(object):
+    """用于生成带校验规则的 Excel 模板并读取校验数据的工具类。"""
     tables: dict[str, ExcelTable]
     font = Font(bold=True)
     border = Border(
@@ -126,15 +166,24 @@ class ExcelUtils(object):
     )
 
     def __init__(self, tables=None):
+        """使用工作表名到 ``ExcelTable`` 的映射初始化工具实例。
+
+        Args:
+            tables: 工作表名到表格定义对象的映射字典；为空时初始化为空字典。
+        """
         if tables is None:
             tables = {}
         self.tables = tables
 
     def _create_data_validation(self, data_type: str, rule: ColumnValidate) -> DataValidation:
-        """
-        创建数据校验规则
-        :param data_type: 数据类型
-        :param rule: 数据校验规则
+        """根据列类型与规则构建 openpyxl 数据校验对象。
+
+        Args:
+            data_type: 列数据类型标识。
+            rule: 数据校验规则对象。
+
+        Returns:
+            配置完成的 ``DataValidation`` 实例。
         """
         dv = DataValidation()
 
@@ -190,17 +239,23 @@ class ExcelUtils(object):
         return dv
 
     def createExcelTemplate(self, save_path: str, return_wb_obj: bool = False):
-        """
-        创建Excel模板表格
-        :param save_path: 输出文件路径
+        """生成 Excel 模板工作簿并保存到磁盘或直接返回工作簿对象。
+
+        Args:
+            save_path: 模板文件输出路径。
+            return_wb_obj: 为 True 时不落盘而是直接返回 ``Workbook`` 对象。
+
+        Returns:
+            当 ``return_wb_obj`` 为 True 时返回 ``openpyxl.Workbook``，否则返回 ``None``。
         """
 
         def _handle_table(work_book: openpyxl.Workbook, table_name: str, table_obj: ExcelTable):
-            """
-            处理工作表
-            :param work_book: 工作簿对象
-            :param table_name: 工作表名
-            :param table_obj: 工作表对象
+            """在工作簿中创建单个工作表并写入表头、边框与数据校验规则。
+
+            Args:
+                work_book: 目标 ``openpyxl.Workbook`` 对象。
+                table_name: 工作表名称。
+                table_obj: 工作表列定义对象。
             """
             work_table = work_book.create_sheet(title=table_name)
             for col_num, column in enumerate(table_obj.cols, start=1):
@@ -234,9 +289,10 @@ class ExcelUtils(object):
         return wb
 
     def loadExcel(self, file_path):
-        """
-        读取Excel表格到对象并校验
-        :param file_path: 要读取的文件
+        """读取指定 Excel 文件的数据并按列规则完成逐行校验。
+
+        Args:
+            file_path: 待读取的 Excel 文件路径。
         """
         wb = openpyxl.load_workbook(file_path)
 

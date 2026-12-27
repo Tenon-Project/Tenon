@@ -1,6 +1,4 @@
-"""
-URL configuration for Tenon project.
-"""
+"""Tenon 项目 URL 路由配置。"""
 
 from functools import wraps
 
@@ -16,14 +14,33 @@ from Tenon.health import healthz
 
 
 def debug_only(view):
-    """OpenAPI schema 与 Swagger UI 仅在 DEBUG 环境暴露。
+    """仅在 ``DEBUG`` 环境暴露 OpenAPI schema 与 Swagger UI。
 
-    生产环境对外公开完整接口契约会泄露内部路由、参数与错误码结构，
-    因此非 DEBUG 环境直接按不存在处理。
+    生产环境公开完整接口契约会泄露内部路由、参数结构与错误码，因此在非
+    DEBUG 环境下统一按 404 处理。
+
+    Args:
+        view: 待包装的 Django 视图可调用对象。
+
+    Returns:
+        非 DEBUG 模式下抛出 ``Http404`` 的包装视图。
     """
 
     @wraps(view)
     def wrapper(request, *args, **kwargs):
+        """将视图访问限制在 ``settings.DEBUG`` 启用时。
+
+        Args:
+            request: 入站 Django HTTP 请求。
+            *args: 视图位置参数。
+            **kwargs: 视图关键字参数。
+
+        Returns:
+            被包装视图返回的响应对象。
+
+        Raises:
+            Http404: 当 ``settings.DEBUG`` 为 False 时抛出。
+        """
         if not settings.DEBUG:
             raise Http404
         return view(request, *args, **kwargs)
@@ -32,12 +49,18 @@ def debug_only(view):
 
 
 def eventstream_events(request, **kwargs):
-    """全局 /api/events/ 入口：拒绝 ``es-meta`` 频道声明旁路。
+    """全局 ``/api/events/`` 入口：拒绝 ``es-meta`` 频道声明旁路。
 
     ``django-eventstream`` 在请求带签名 ``es-meta`` 时会绕过 ChannelManager
     直接采用其中声明的频道。本项目不使用 GRIP/es-meta 通道，且频道授权必须
-    由专属视图在 ``view_kwargs`` 中显式声明，因此这里直接拒绝该参数，
-    避免把「只允许服务端绑定频道」的保证寄托在 SECRET_KEY 不泄露上。
+    由专属视图在 ``view_kwargs`` 中显式声明，因此直接拒绝该参数。
+
+    Args:
+        request: 入站 Django HTTP 请求。
+        **kwargs: 透传给 ``django_eventstream`` 的视图关键字参数。
+
+    Returns:
+        含 ``es-meta`` 时返回 SSE 错误响应，否则返回事件流响应。
     """
     from django_eventstream.utils import sse_error_response
 
@@ -87,7 +110,6 @@ urlpatterns = [
     # 注意前缀必须以斜杠结尾（内层 pattern 不带前导斜杠，字面拼接）。
     path('api/oauth/', include('src.apps.core.api_key.oauth_urls')),
     path('.well-known/', include('src.apps.core.api_key.well_known_urls')),
-    # SSE
     # SSE：全局入口只做失败关闭（拒绝 channel 查询参数与 es-meta），
     # 业务流一律走各自专属视图。
     path('api/events/', eventstream_events),

@@ -22,7 +22,11 @@ _ARGON2ID_RE = re.compile(
 
 
 def _argon2id_params() -> tuple[int, int, int]:
-    """读取 Argon2id 参数；允许在测试配置中覆盖以平衡用例吞吐。"""
+    """读取 Argon2id 参数；测试配置可覆盖以平衡用例执行吞吐。
+
+    Returns:
+        三元组 ``(memory_cost, iterations, lanes)``。
+    """
     try:
         from django.conf import settings
 
@@ -37,7 +41,14 @@ def _argon2id_params() -> tuple[int, int, int]:
 
 
 def GeneratePassword(length=12):
-    """随机生成密码（使用密码学安全的随机数生成器）"""
+    """使用密码学安全随机数生成器生成随机密码。
+
+    Args:
+        length: 生成密码的字符长度。
+
+    Returns:
+        随机生成的密码字符串。
+    """
     characters = string.ascii_letters + string.digits + string.punctuation
     password = ''.join(secrets.choice(characters) for _ in range(length))
     return password
@@ -67,15 +78,20 @@ def generate_transcription_safe_password(length: int = 16) -> str:
 
 
 def verifyPasswordRules(password, level=0) -> tuple[Match[str] | None, str] | tuple[bool, str]:
-    """
-    验证密码是否符合规则
-    :param password: str 密码
-    :param level: int
-    :return: tuple[Match[str] | None, str] | tuple[bool, str]
-    1.无限制(仅限制长度 6-16位)
-    2.弱密码(限制数字+英文 6-16位)
-    3.中密码(限制数字+英文大小写 8-20位)
-    4.强密码(限制数字+英文大小写+特殊符号 8-20位)
+    """验证密码是否符合指定强度等级规则。
+
+    等级定义：
+    1. 无限制（仅限制长度 6-16 位）；
+    2. 弱密码（数字+英文 6-16 位）；
+    3. 中密码（数字+英文大小写 8-20 位）；
+    4. 强密码（数字+英文大小写+特殊符号 8-20 位）。
+
+    Args:
+        password: 待校验的明文密码字符串。
+        level: 密码强度等级（1–4）。
+
+    Returns:
+        二元组 ``(match_or_bool, rule_description)``。
     """
     match level:
         case 1:
@@ -90,7 +106,14 @@ def verifyPasswordRules(password, level=0) -> tuple[Match[str] | None, str] | tu
 
 
 def encrypt_password(password: str) -> tuple[str, str]:
-    """使用 Argon2id 生成口令哈希，并返回独立的随机盐列占位值。"""
+    """使用 Argon2id 生成口令哈希，并返回独立的随机盐列占位值。
+
+    Args:
+        password: 明文口令字符串。
+
+    Returns:
+        二元组 ``(encoded_argon2id_hash, random_salt_hex)``。
+    """
     memory_cost, iterations, lanes = _argon2id_params()
     salt_bytes = secrets.token_bytes(16)
     digest = Argon2id(
@@ -110,14 +133,30 @@ def encrypt_password(password: str) -> tuple[str, str]:
 
 
 def _b64url_decode_padded(text: str) -> bytes:
+    """补齐缺失的填充符并解码 URL-safe Base64 字符串。
+
+    Args:
+        text: 未必带 ``=`` 填充符的 URL-safe Base64 字符串。
+
+    Returns:
+        解码后的原始字节串。
+    """
     padding = "=" * (-len(text) % 4)
     return base64.urlsafe_b64decode((text + padding).encode("ascii"))
 
 
 def verify_password(hashed_password, password, salt) -> bool:
-    """验证口令哈希。
+    """验证口令是否与存储的哈希匹配。
 
-    支持新版 Argon2id 编码串，并保留旧版 PBKDF2-HMAC-SHA256 兼容校验（用于登录时透明升级）。
+    支持新版 Argon2id 编码串，并保留旧版 PBKDF2-HMAC-SHA256 兼容校验以支持登录时透明升级。
+
+    Args:
+        hashed_password: 数据库存储的口令哈希字符串。
+        password: 用户提交的明文口令。
+        salt: 旧版 PBKDF2 格式使用的随机盐值。
+
+    Returns:
+        校验通过返回 ``True``，否则返回 ``False``。
     """
     stored = str(hashed_password or "")
     raw_password = str(password or "").encode("utf-8")
@@ -160,7 +199,14 @@ def verify_password(hashed_password, password, salt) -> bool:
 
 
 def needs_password_rehash(hashed_password: str | None) -> bool:
-    """判断现有口令哈希是否需要升级到当前 Argon2id 基线。"""
+    """判断现有口令哈希是否需要升级到当前 Argon2id 基线参数。
+
+    Args:
+        hashed_password: 数据库存储的口令哈希字符串。
+
+    Returns:
+        需要重新哈希升级时返回 ``True``，否则返回 ``False``。
+    """
     stored = str(hashed_password or "")
     matched = _ARGON2ID_RE.fullmatch(stored)
     if not matched:

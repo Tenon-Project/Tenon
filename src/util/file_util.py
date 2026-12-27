@@ -7,6 +7,7 @@ from src.util.logger import Log
 
 
 class SizeType(Enum):
+    """文件大小换算单位枚举（基于 1024 进制）。"""
     B = 1
     KB = 1024
     MB = 1024 ** 2
@@ -15,19 +16,25 @@ class SizeType(Enum):
 
 
 def is_dir(path: str) -> bool:
-    """
-    判断是否为目录
-    :param path: 路径
-    :return: 是否为目录
+    """判断给定路径是否为目录。
+
+    Args:
+        path: 文件系统路径字符串。
+
+    Returns:
+        路径指向目录时返回 ``True``，否则返回 ``False``。
     """
     return os.path.isdir(path)
 
 
 def is_file(path: str) -> bool:
-    """
-    判断是否为文件
-    :param path: 路径
-    :return: 是否为文件
+    """判断给定路径是否为普通文件。
+
+    Args:
+        path: 文件系统路径字符串。
+
+    Returns:
+        路径指向文件时返回 ``True``，为空或非文件时返回 ``False``。
     """
     if not path:
         return False
@@ -35,11 +42,14 @@ def is_file(path: str) -> bool:
 
 
 def file_to_size(file_path: str, size_type: SizeType = SizeType.B) -> int | float:
-    """
-    获取文件大小
-    :param file_path: 文件路径
-    :param size_type: 文件大小单位
-    :return: 文件大小
+    """按指定单位获取文件大小。
+
+    Args:
+        file_path: 目标文件路径。
+        size_type: 返回的大小单位枚举值。
+
+    Returns:
+        换算后的文件大小；路径不存在或为目录时返回 ``-1``。
     """
     if not os.path.exists(file_path):
         return -1
@@ -54,13 +64,16 @@ def read_text_file(file_path: str,
                    encoding: str = 'utf-8',
                    read_lines: int = 0,
                    is_asc: bool = True) -> list[str]:
-    """
-    读取文本文件
-    :param file_path: 文件路径
-    :param encoding: 文件编码
-    :param read_lines: 读取行数
-    :param is_asc: 是否升序
-    :return: 文件内容
+    """按行读取文本文件内容，支持指定行数与正反序读取。
+
+    Args:
+        file_path: 目标文本文件路径。
+        encoding: 文件字符编码名称。
+        read_lines: 最大读取行数；为 ``0`` 表示读取全部行。
+        is_asc: 为 True 时从头正序读取，否则从末尾倒序读取。
+
+    Returns:
+        读取到的行字符串列表；参数非法或读取失败时返回空列表。
     """
     if not isinstance(file_path, str) or not file_path.strip():
         Log.error('file_path无效')
@@ -109,8 +122,13 @@ def read_text_file(file_path: str,
 
 
 def file_encode(file_path: str) -> str:
-    """
-    获取文件编码
+    """通过 ``chardet`` 采样探测文件字符编码。
+
+    Args:
+        file_path: 目标文件路径。
+
+    Returns:
+        探测到的编码名称（默认回退 ``utf-8``）；非文件时返回 ``""``。
     """
     if not is_file(file_path):
         return ''
@@ -122,8 +140,13 @@ def file_encode(file_path: str) -> str:
 
 
 def getFileName(file_path):
-    """
-    获取文件名
+    """提取路径中的文件名部分。
+
+    Args:
+        file_path: 文件路径字符串。
+
+    Returns:
+        文件名字符串；路径为空时返回 ``None``。
     """
     if not file_path: return None
     return os.path.basename(file_path)
@@ -134,11 +157,14 @@ get_file_name = getFileName
 
 
 def file_iterator(file_path: str, chunk_size: int = 8192):
-    """
-    文件迭代器
-    :param file_path: 文件路径
-    :param chunk_size: 读取大小
-    :return: 文件迭代器
+    """按固定块大小流式读取文件内容。
+
+    Args:
+        file_path: 目标文件路径。
+        chunk_size: 每次读取的字节数。
+
+    Yields:
+        二进制文件数据块。
     """
     if not file_path:
         return None

@@ -1,6 +1,11 @@
 def format_bytes(size):
-    """
-    格式化Bytes长度成可读类型
+    """将字节数格式化为带单位的可读字符串（B/KB/MB/GB/TB）。
+
+    Args:
+        size: 原始字节数值。
+
+    Returns:
+        保留两位小数并附带单位的字符串。
     """
     power = 1024
     n = 0

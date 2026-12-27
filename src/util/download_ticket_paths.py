@@ -27,7 +27,16 @@ DOWNLOAD_TICKET_PREFIX_PATHS: tuple[str, ...] = (
 
 
 def _is_node_file_download_path(path: str) -> bool:
-    """节点文件管理器下载：/api/nodes/<node_uuid>/files/download/<file_hash>。"""
+    """判断路径是否匹配节点文件管理器下载路由。
+
+    匹配格式：``/api/nodes/<node_uuid>/files/download/<file_hash>``。
+
+    Args:
+        path: 规范化后的请求路径字符串。
+
+    Returns:
+        匹配成功返回 ``True``，否则返回 ``False``。
+    """
     prefix = "/api/nodes/"
     marker = "/files/download/"
     if not path.startswith(prefix) or marker not in path:
@@ -37,7 +46,16 @@ def _is_node_file_download_path(path: str) -> bool:
 
 
 def _is_plugin_static_path(path: str) -> bool:
-    """插件前端静态资源：/api/plugins/<plugin_id>/static/<path>。"""
+    """判断路径是否匹配插件前端静态资源路由。
+
+    匹配格式：``/api/plugins/<plugin_id>/static/<path>``。
+
+    Args:
+        path: 规范化后的请求路径字符串。
+
+    Returns:
+        匹配成功返回 ``True``，否则返回 ``False``。
+    """
     prefix = "/api/plugins/"
     marker = "/static/"
     if not path.startswith(prefix) or marker not in path:
@@ -47,7 +65,14 @@ def _is_plugin_static_path(path: str) -> bool:
 
 
 def registered_download_stream_route(path: str):
-    """Match only an explicitly granted, active plugin GET download route."""
+    """仅匹配已显式授权且处于启用状态的插件 GET 下载流路由。
+
+    Args:
+        path: 待校验的 HTTP 请求路径。
+
+    Returns:
+        唯一命中时返回 ``(owner, route_dict)``，否则返回 ``None``。
+    """
     value=str(path or "")
     prefix="/api/plugins/"
     if not value.startswith(prefix) or value.endswith("/") or any(x in value for x in ("//","?","#","\\")):
@@ -71,6 +96,14 @@ def registered_download_stream_route(path: str):
 
 
 def is_registered_download_stream_path(path: str) -> bool:
+    """判断路径是否命中已授权的插件下载流路由。
+
+    Args:
+        path: 待校验的 HTTP 请求路径。
+
+    Returns:
+        命中时返回 ``True``，否则返回 ``False``。
+    """
     return registered_download_stream_route(path) is not None
 
 def is_download_ticket_path_allowed(path: str) -> bool:
@@ -80,7 +113,7 @@ def is_download_ticket_path_allowed(path: str) -> bool:
         path: 请求路径（``request.path_info``）。
 
     Returns:
-        命中只读下载/静态资源注册表时返回 True。
+        命中只读下载或静态资源注册表时返回 ``True``，否则返回 ``False``。
     """
     normalized = str(path or "")
     if not normalized:

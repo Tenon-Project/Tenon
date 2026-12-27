@@ -6,11 +6,15 @@ import concurrent.futures
 
 
 def run_async(coro):
-    """
-    在同步函数中运行异步协程。
+    """在同步函数中运行异步协程。
 
-    使用场景：DRF view（同步）中调用 TDengine 异步客户端。
-    注意：优先使用 Django async view + await，此函数仅作为过渡方案。
+    使用场景：在同步 DRF 视图中调用异步客户端（过渡方案，优先使用异步视图）。
+
+    Args:
+        coro: 待执行的异步协程对象。
+
+    Returns:
+        协程执行完成后的返回值。
     """
     try:
         loop = asyncio.get_event_loop()

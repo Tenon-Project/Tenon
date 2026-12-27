@@ -6,7 +6,7 @@ from src.util.logger import Log
 
 
 def preload_urlconf() -> None:
-    """Load URL patterns during process startup, not on the first request."""
+    """在进程启动阶段预热 URL 路由表，而非延迟到首个请求时加载。"""
     try:
         get_resolver().url_patterns
     except Exception as exc:

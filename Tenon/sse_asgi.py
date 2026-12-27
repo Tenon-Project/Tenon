@@ -8,12 +8,27 @@ from src.util.sse_stream import serve_sse_asgi
 
 
 class NativeSSEHttpRouter:
-    """Route ticket-authenticated SSE endpoints to native ASGI streaming."""
+    """将带票据认证的 SSE 端点分流到原生 ASGI 流式处理。"""
 
     def __init__(self, fallback_app):
+        """使用下游 ASGI 兜底应用初始化路由器。
+
+        Args:
+            fallback_app: 处理非匹配或无票据请求的 ASGI 可调用对象。
+        """
         self.fallback_app = fallback_app
 
     async def __call__(self, scope, receive, send):
+        """将持票 SSE 请求分发至原生流式响应，其余请求透传给兜底应用。
+
+        Args:
+            scope: ASGI 连接作用域字典。
+            receive: 接收 ASGI 事件的异步可调用对象。
+            send: 发送 ASGI 事件的异步可调用对象。
+
+        Returns:
+            ``serve_sse_asgi``、``_text_response`` 或 ``fallback_app`` 的 await 结果。
+        """
         if scope.get("type") != "http":
             return await self.fallback_app(scope, receive, send)
 
@@ -27,6 +42,15 @@ class NativeSSEHttpRouter:
         return await serve_sse_asgi(scope, receive, send, channel)
 
     async def _resolve_channel(self, path: str, query_string: bytes) -> str | None:
+        """根据请求路径和查询串解析已授权的 SSE 频道。
+
+        Args:
+            path: HTTP 请求路径。
+            query_string: 原始 UTF-8 查询字符串字节串。
+
+        Returns:
+            已授权的频道名；必需票据无效时返回 ``""``；无需拦截时返回 ``None``。
+        """
         query = parse_qs(query_string.decode("utf-8", errors="ignore"))
         ticket = (query.get("ws_ticket") or [""])[0]
 
@@ -109,6 +133,16 @@ class NativeSSEHttpRouter:
         return None
     @staticmethod
     async def _consume_ticket(ticket: str, *, expected_path: str, expected_purpose: str):
+        """在线程敏感执行器中核销一次性 WebSocket/SSE 票据。
+
+        Args:
+            ticket: 查询参数中的原始票据字符串。
+            expected_path: 票据绑定的预期端点路径。
+            expected_purpose: 票据绑定的预期用途声明。
+
+        Returns:
+            解码后的票据载荷字典；缺失或无效时返回 ``None``。
+        """
         if not ticket:
             return None
         from src.util.ticketUtils import consume_ws_ticket
@@ -121,6 +155,13 @@ class NativeSSEHttpRouter:
 
     @staticmethod
     async def _text_response(send, status: int, body: str) -> None:
+        """直接通过 ASGI 发送 UTF-8 纯文本 HTTP 响应。
+
+        Args:
+            send: ASGI 发送可调用对象。
+            status: HTTP 状态码。
+            body: 纯文本响应体。
+        """
         await send(
             {
                 "type": "http.response.start",

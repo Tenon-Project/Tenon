@@ -9,6 +9,14 @@ SUPPORTED_LOCALES = ("zh-CN", "zh-TW", "en", "ja")
 
 
 def normalize_locale(locale: str | None) -> str:
+    """将语言区域标识规范化为平台支持的语言代码。
+
+    Args:
+        locale: 原始语言标签（如 ``zh_TW``、``en-US`` 或 ``None``）。
+
+    Returns:
+        规范化后的语言代码；不支持或为空时回退至 ``DEFAULT_LOCALE``。
+    """
     if not locale:
         return DEFAULT_LOCALE
     normalized = str(locale).strip().replace("_", "-")
@@ -25,6 +33,14 @@ def normalize_locale(locale: str | None) -> str:
 
 
 def get_request_locale(request) -> str:
+    """从查询参数或 ``Accept-Language`` 请求头解析请求语言。
+
+    Args:
+        request: Django 或 DRF 请求对象。
+
+    Returns:
+        规范化后的目标语言代码。
+    """
     query_locale = None
     if isinstance(request, Request):
         query_locale = request.query_params.get("lang") or request.query_params.get("locale")
@@ -58,6 +74,15 @@ def get_request_locale(request) -> str:
 
 
 def format_i18n_template(template: str, params: dict | None = None) -> str:
+    """安全使用参数字典格式化国际化文案模板。
+
+    Args:
+        template: 待格式化的文案模板字符串。
+        params: 可选的模板占位参数字典。
+
+    Returns:
+        格式化后的文本；模板为空返回 ``""``，参数不匹配时原样返回模板。
+    """
     if not template:
         return ""
     try:
@@ -73,6 +98,18 @@ def translate_from_catalog(
         params: dict | None = None,
         fallback: str = "",
 ) -> str:
+    """从多语言文案目录按键与语言解析并格式化文本。
+
+    Args:
+        catalog: 消息键到 ``{locale: template}`` 的目录字典。
+        key: 目标消息键。
+        locale: 可选的目标语言标签。
+        params: 可选的模板格式化参数。
+        fallback: 未找到对应文案时使用的兜底模板。
+
+    Returns:
+        翻译并格式化后的文案字符串。
+    """
     if not key:
         return fallback
     locale = normalize_locale(locale)
@@ -85,6 +122,15 @@ _SAFE_REQUEST_ID_RE = re.compile(r"[^a-zA-Z0-9_.:-]")
 
 
 def normalize_request_id(request_id: str | None, max_length: int = 64) -> str:
+    """过滤请求 ID 中的非法字符并按最大长度截断。
+
+    Args:
+        request_id: 原始请求 ID 字符串。
+        max_length: 允许的最大字符长度。
+
+    Returns:
+        清理并截断后的安全请求 ID，为空时返回 ``""``。
+    """
     request_id = (request_id or "").strip()
     if not request_id:
         return ""

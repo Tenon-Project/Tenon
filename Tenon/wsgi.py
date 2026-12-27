@@ -1,9 +1,8 @@
-"""
-WSGI config for Tenon project.
+"""Tenon 项目的 WSGI 配置。
 
-It exposes the WSGI callable as a module-level variable named ``application``.
+以模块级变量 ``application`` 暴露 WSGI 可调用对象。
 
-For more information on this file, see
+更多说明参见：
 https://docs.djangoproject.com/en/4.2/howto/deployment/wsgi/
 """
 

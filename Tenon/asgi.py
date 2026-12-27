@@ -1,9 +1,8 @@
-"""
-ASGI config for Tenon project.
+"""Tenon 项目的 ASGI 配置。
 
-It exposes the ASGI callable as a module-level variable named ``application``.
+以模块级变量 ``application`` 暴露 ASGI 可调用对象。
 
-For more information on this file, see
+更多说明参见：
 https://docs.djangoproject.com/en/4.2/howto/deployment/asgi/
 """
 
@@ -45,8 +44,8 @@ load_plugins_once()
 
 # 启动 embedded worker（如配置为 embedded 模式）。
 # Daphne 不经过 runserver 命令，因此 ASGI 启动时显式调用。
-# AGENTS.md 约束：AppConfig.ready() 不启动调度；此处是 ASGI 引导层，
-# 与 load_plugins_once 同阶段，不属于 AppConfig.ready。
+# 按 AGENTS.md 约定，AppConfig.ready() 不启动调度；此处属于 ASGI 引导层，
+# 与 load_plugins_once 同阶段。
 try:
     from src.apps.workers.runtime import start_embedded_worker_if_needed
     start_embedded_worker_if_needed()
@@ -73,9 +72,16 @@ from Tenon.sse_asgi import NativeSSEHttpRouter
 
 
 def _install_exception_hooks() -> None:
-    """安装全局异常钩子，捕获 ASGI/Daphne 层未处理异常。"""
+    """安装全局异常钩子，捕获并记录 ASGI/Daphne 层未处理异常。"""
 
     def _sys_excepthook(exc_type, exc_value, exc_tb):
+        """记录未捕获的同步异常，同时保留 KeyboardInterrupt 默认行为。
+
+        Args:
+            exc_type: 抛出的异常类型。
+            exc_value: 抛出的异常实例。
+            exc_tb: 异常对应的调用栈对象。
+        """
         if issubclass(exc_type, KeyboardInterrupt):
             sys.__excepthook__(exc_type, exc_value, exc_tb)
             return
@@ -85,6 +91,12 @@ def _install_exception_hooks() -> None:
     sys.excepthook = _sys_excepthook
 
     def _asyncio_handler(loop, context):
+        """记录 asyncio 事件循环上报的未处理异常或事件。
+
+        Args:
+            loop: 当前运行的 asyncio 事件循环。
+            context: 事件循环错误上下文字典。
+        """
         exc = context.get("exception")
         msg = context.get("message", "No message")
         if exc is not None:
@@ -108,12 +120,27 @@ _install_exception_hooks()
 
 
 class _ExceptionCatchingASGI:
-    """包装 ASGI application，捕获并记录所有未处理异常。"""
+    """包装 ASGI 应用，捕获并记录所有未处理异常后优雅关闭连接。"""
 
     def __init__(self, app):
+        """使用下游 ASGI 应用初始化包装器。
+
+        Args:
+            app: 被包装的 ASGI 可调用对象。
+        """
         self._app = app
 
     async def __call__(self, scope, receive, send):
+        """转发 ASGI 调用并在重新抛出前记录未处理异常。
+
+        Args:
+            scope: ASGI 连接作用域字典。
+            receive: 接收 ASGI 事件的异步可调用对象。
+            send: 发送 ASGI 事件的异步可调用对象。
+
+        Raises:
+            Exception: 原样重新抛出下游应用抛出的异常。
+        """
         try:
             await self._app(scope, receive, send)
         except Exception as exc:
@@ -133,7 +160,7 @@ class _ExceptionCatchingASGI:
 
 # MCP 入口必须在 Django/DRF 之前分流：/api/mcp 与 /api/mcp/task 走自研
 # Bearer（type=mcp）+ JSON-RPC + 流式 ASGI（NativeSSE 的门票通道认 /api/*
-# 会先截胡），故挂 NativeSSEHttpRouter 之前；其余 http 请求透传 SSE → Django。
+# 会先截胡），故挂在 NativeSSEHttpRouter 之前；其余 HTTP 请求透传 SSE → Django。
 _dynamic_router = get_dynamic_ws_router()
 preload_urlconf()
 _django_http_app = get_asgi_application()

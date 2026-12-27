@@ -8,14 +8,28 @@ from django.utils import timezone
 
 
 def ensure_aware_datetime(value: datetime | None) -> datetime | None:
-    """将无时区 datetime 解释为默认时区，返回可安全写入 Django 的对象。"""
+    """将无时区 datetime 解释为默认时区，返回可安全写入 Django 的对象。
+
+    Args:
+        value: 待处理的 ``datetime`` 对象或 ``None``。
+
+    Returns:
+        带时区信息的 ``datetime`` 对象，或 ``None``。
+    """
     if value is None or timezone.is_aware(value):
         return value
     return timezone.make_aware(value, timezone.get_default_timezone())
 
 
 def parse_datetime_as_aware(value: str | datetime | None) -> datetime | None:
-    """解析 ISO 8601 值；无偏移输入按项目默认时区解释。"""
+    """解析 ISO 8601 时间值；无偏移输入按项目默认时区解释。
+
+    Args:
+        value: ISO 8601 字符串、``datetime`` 对象或 ``None``。
+
+    Returns:
+        带时区信息的 ``datetime`` 对象；为空或解析失败时返回 ``None``。
+    """
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -32,12 +46,29 @@ def parse_datetime_as_aware(value: str | datetime | None) -> datetime | None:
 
 
 def datetime_from_unix_timestamp(value: int | float | str) -> datetime:
-    """将 Unix 秒级时间戳转换为 UTC-aware datetime。"""
+    """将 Unix 秒级时间戳转换为 UTC 时区感知的 ``datetime``。
+
+    Args:
+        value: Unix 秒级时间戳（整数、浮点或数字字符串）。
+
+    Returns:
+        对应的 UTC ``datetime`` 对象。
+    """
     return datetime.fromtimestamp(float(value), tz=datetime_timezone.utc)
 
 
 def datetime_to_unix_milliseconds(value: str | datetime) -> int:
-    """将带偏移或默认时区的时间值转换为 Unix 毫秒。"""
+    """将带偏移或默认时区的时间值转换为 Unix 毫秒时间戳。
+
+    Args:
+        value: ISO 8601 字符串或 ``datetime`` 对象。
+
+    Returns:
+        对应的整数 Unix 毫秒时间戳。
+
+    Raises:
+        ValueError: ``value`` 无法解析为有效时间时抛出。
+    """
     parsed = parse_datetime_as_aware(value)
     if parsed is None:
         raise ValueError(f"无效的 datetime 值: {value!r}")
@@ -45,7 +76,14 @@ def datetime_to_unix_milliseconds(value: str | datetime) -> int:
 
 
 def datetime_to_iso8601(value: str | datetime | None) -> str:
-    """将 datetime 序列化为保留偏移的 ISO 8601 字符串。"""
+    """将时间值序列化为保留时区偏移的 ISO 8601 字符串。
+
+    Args:
+        value: 待序列化的字符串、``datetime`` 对象或 ``None``。
+
+    Returns:
+        ISO 8601 字符串；为空返回 ``""``，无法解析时回退 ``str(value)``。
+    """
     if value is None:
         return ""
     parsed = parse_datetime_as_aware(value)
@@ -53,11 +91,17 @@ def datetime_to_iso8601(value: str | datetime | None) -> str:
 
 
 def safe_datetime_string(value) -> str:
-    """将 datetime 安全转换为可读字符串，处理时区感知对象。
+    """将 ``datetime`` 安全格式化为可读时间字符串。
 
-    - 空值 / None → ''
-    - 时区感知值 → 先转换为本地时区再格式化
-    - 时区朴素值 → 直接格式化
+    - 空值或 ``None`` 返回 ``""``；
+    - 时区感知值先转换为本地时区再格式化；
+    - 无时区值直接格式化。
+
+    Args:
+        value: 待格式化的 ``datetime`` 对象或空值。
+
+    Returns:
+        ``YYYY-MM-DD HH:MM:SS`` 格式的字符串或空字符串。
     """
     if not value:
         return ''

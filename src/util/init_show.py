@@ -1,4 +1,5 @@
 def logo():
+    """打印第一版 ASCII LOGO。"""
     logo = """
                 .-+#%%#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%*+=-.             
          .-*%%@%##%%%%%%%%%%%%%%%%%%%%%%%%%@@@%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%###%%*=.          
@@ -49,6 +50,7 @@ def logo():
 
 
 def logo2():
+    """打印第二版 ASCII LOGO。"""
     print(
         """                                                                              
                                                                  it                                 
@@ -95,6 +97,7 @@ def logo2():
 
 
 def logo3():
+    """打印第三版 ASCII LOGO。"""
     # ASCII art 含大量反斜杠，必须用 raw 字符串（否则 Python 3.12+ 报
     # SyntaxWarning、3.14 起直接 SyntaxError）。
     print(r"""
@@ -110,6 +113,7 @@ def logo3():
 
 
 def logo4():
+    """打印第四版 ASCII LOGO。"""
     print("""
                                                                                                                                               
                                                                                                                                               
@@ -132,9 +136,7 @@ def logo4():
 
 
 def logo5():
-    """
-    第五版 LOGO
-    """
+    """打印第五版 ASCII LOGO。"""
     print("""                                                                                                                                                                                                         
                                                                                                        it                                                                                                                                                               
                                                                                                        LL                                                                                                                                                               
