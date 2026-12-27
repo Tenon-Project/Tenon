@@ -49,6 +49,7 @@ def _patch_setting_values(monkeypatch: pytest.MonkeyPatch, values: dict[str, Any
     import src.apps.core.llm.registry as registry_module
 
     def fake_reader(plugin_id: str, setting_names) -> dict[str, Any]:
+        """伪造连接器设置读取：仅放行本插件 ID，并按需返回值字典。"""
         assert plugin_id == PLUGIN_ID
         return {name: values.get(name, '') for name in setting_names}
 
