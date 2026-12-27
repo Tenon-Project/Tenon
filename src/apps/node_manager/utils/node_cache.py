@@ -43,12 +43,14 @@ def _raw_redis():
 
 
 def _decode_redis_value(raw: Any) -> Any:
+    """把 Redis 返回的 bytes 解码为 str，其余类型原样返回。"""
     if isinstance(raw, bytes):
         return raw.decode("utf-8", errors="replace")
     return raw
 
 
 def _parse_json_dict(raw: Any) -> dict[str, Any] | None:
+    """把 bytes/str/dict 解析为 JSON 字典；非法输入返回 None。"""
     if isinstance(raw, dict):
         return raw
     if isinstance(raw, (bytes, bytearray)):

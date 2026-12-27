@@ -8,20 +8,30 @@ from src.gen.tenon_proto.tenon.node.v1 import docker_pb2
 
 
 class _Frame:
+    """模拟 gRPC 响应帧，仅携带一条 protobuf 消息。"""
+
     def __init__(self, message):
+        """保存帧消息。"""
         self.message = message
 
 
 class _Client:
+    """模拟 gRPC 客户端，按预制帧序列返回服务端流。"""
+
     def __init__(self, frames):
+        """保存预制帧列表。"""
         self._frames = frames
 
     def invoke_server_stream_sync(self, *_args, **_kwargs):
+        """返回包装后的帧列表。"""
         return [_Frame(message) for message in self._frames]
 
 
 class _Rpc:
+    """模拟 RPC 包装对象，向 _container_logs 提供假客户端。"""
+
     def __init__(self, frames):
+        """构造内嵌假客户端。"""
         self._client = _Client(frames)
 
 

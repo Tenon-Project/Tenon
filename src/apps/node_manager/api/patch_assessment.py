@@ -1,3 +1,4 @@
+"""节点补丁基线与补丁评估的 REST 视图。"""
 from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse
@@ -13,6 +14,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _user(request: HttpRequest):
+    """解析当前请求的操作者，未登录时抛出 PatchAssessmentError。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         raise PatchAssessmentError("TOKEN_MISSING", "账户未登录", 403)
@@ -20,6 +22,7 @@ def _user(request: HttpRequest):
 
 
 def baselines(request: HttpRequest) -> HttpResponse:
+    """查询补丁基线列表（GET）或创建补丁基线（POST）。"""
     try:
         user = _user(request)
         if request.method == "GET":
@@ -86,6 +89,7 @@ def posture(request: HttpRequest) -> HttpResponse:
 
 
 def assessments(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """查询节点补丁评估结果（GET）或按基线发起评估（POST）。"""
     try:
         user = _user(request)
         node = Node.objects.filter(uuid=node_uuid).first()

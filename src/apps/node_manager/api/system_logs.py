@@ -1,3 +1,4 @@
+"""节点受限系统日志的 REST 视图：日志查询、导出与跟随会话。"""
 from __future__ import annotations
 import json
 from django.http import HttpRequest, HttpResponse
@@ -11,6 +12,7 @@ from src.util.requestUtils import get_user_id_from_request
 from src.util.response_serializers import api_fail, api_success
 
 def _user(request):
+    """解析当前请求的操作者，未登录时抛出 SystemLogError。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None: raise SystemLogError("TOKEN_MISSING", "账户未登录", 403)
     return user
@@ -21,12 +23,14 @@ def _node(user, node_uuid, permission_code):
     if not is_node_available_for_user(user, node, permission_code=permission_code): raise SystemLogError("PERMISSION_DENIED", "当前无权限访问该节点", 403)
     return node
 def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """发起节点系统日志查询任务。"""
     try:
         user = _user(request); node = _node(user, node_uuid, PERM_VIEW_NODE_LOGS)
         data = request.validated_data; item = NodeSystemLogService.create(SystemLogRequest(str(node.uuid), data["source"], data["since_minutes"], data["limit"], data.get("service_id", ""), data.get("contains", ""), data["idempotency_key"], data.get("severity", "")), actor=user)
         return api_success(data=export_to_dict(item), http_status=202)
     except SystemLogError as exc: return api_fail(message=exc.message, code=exc.code, http_status=exc.http_status)
 def detail(request: HttpRequest, *, node_uuid: str, export_id: str) -> HttpResponse:
+    """查看日志查询任务详情与结果。"""
     try:
         user = _user(request); node = _node(user, node_uuid, PERM_VIEW_NODE_LOGS)
         item = NodeLogExport.objects.filter(export_id=export_id, node=node).first()
@@ -36,6 +40,7 @@ def detail(request: HttpRequest, *, node_uuid: str, export_id: str) -> HttpRespo
 
 
 def download(request: HttpRequest, *, node_uuid: str, export_id: str) -> HttpResponse:
+    """下载成功的日志查询结果（JSON 附件），并写入审计。"""
     try:
         user = _user(request); node = _node(user, node_uuid, PERM_EXPORT_NODE_LOGS)
         item = NodeLogExport.objects.filter(
@@ -69,6 +74,7 @@ def download(request: HttpRequest, *, node_uuid: str, export_id: str) -> HttpRes
 
 
 def start_follow(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """发起日志跟随会话并返回 SSE 订阅路径。"""
     from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService, SystemLogFollowError, SystemLogFollowRequest, follow_to_dict
     try:
         user = _user(request); node = _node(user, node_uuid, PERM_VIEW_NODE_LOGS)
@@ -83,6 +89,7 @@ def start_follow(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def follow_detail(request: HttpRequest, *, node_uuid: str, follow_id: str) -> HttpResponse:
+    """查看本人发起的日志跟随会话状态。"""
     from src.apps.node_manager.models import NodeLogFollowSession
     from src.apps.node_manager.services.system_log_follow import SystemLogFollowError, follow_to_dict
     try:
@@ -96,6 +103,7 @@ def follow_detail(request: HttpRequest, *, node_uuid: str, follow_id: str) -> Ht
 
 
 def stop_follow(request: HttpRequest, *, node_uuid: str, follow_id: str) -> HttpResponse:
+    """停止本人发起的日志跟随会话。"""
     from src.apps.node_manager.models import NodeLogFollowSession
     from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService, SystemLogFollowError, follow_to_dict
     try:

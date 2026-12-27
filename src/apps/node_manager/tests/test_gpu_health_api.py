@@ -277,6 +277,7 @@ class GpuHealthPersistenceTests(BaseTestCase):
     """快照落库：去重、单当前与保留上限。"""
 
     def _node(self):
+        """构造一块用于落库测试的普通节点。"""
         return self.create_node(name=f"gpu-persist-{uuid.uuid4().hex[:6]}")
 
     def test_duplicate_request_id_creates_one_snapshot(self) -> None:
@@ -344,6 +345,7 @@ class GpuAlertStateMachineTests(BaseTestCase):
     """告警状态机：事件创建、去重、升级、恢复与过期清理。"""
 
     def _node(self):
+        """构造协议版本满足 GPU 告警要求的节点。"""
         node = self.create_node(name=f"gpu-alert-{uuid.uuid4().hex[:6]}")
         node.protocol_version = 26
         node.save(update_fields=["protocol_version"])
@@ -639,9 +641,11 @@ class GpuAlertStateMachineTests(BaseTestCase):
         real_update = StateModel.objects.filter
 
         def failing_filter(*args, **kwargs):
+            """替换 filter，使后续 update(event=...) 失败以模拟回写故障。"""
             queryset = real_update(*args, **kwargs)
 
             def failing_update(**fields):
+                """对 event 字段的更新抛出异常，其余字段正常更新。"""
                 if "event" in fields:
                     raise RuntimeError("write blip")
                 return queryset.update(**fields)

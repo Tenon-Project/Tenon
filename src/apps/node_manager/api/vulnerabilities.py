@@ -26,6 +26,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _user(request: HttpRequest):
+    """解析当前请求的操作者，未登录时抛出 VulnerabilityAssessmentError。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         raise VulnerabilityAssessmentError("TOKEN_MISSING", "账户未登录", 403)
@@ -43,6 +44,7 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
 
 
 def sources(request: HttpRequest) -> HttpResponse:
+    """查询漏洞源列表（GET）或创建漏洞源（POST）。"""
     try:
         user = _user(request)
         if request.method == "GET":
@@ -62,6 +64,7 @@ def sources(request: HttpRequest) -> HttpResponse:
 
 
 def source_detail(request: HttpRequest, *, source_id: str) -> HttpResponse:
+    """更新指定漏洞源。"""
     try:
         user = _user(request)
         if not authz.check_user_permission(user, PERM_MANAGE_NODE_VULNERABILITY_SOURCES):
@@ -78,6 +81,7 @@ def source_detail(request: HttpRequest, *, source_id: str) -> HttpResponse:
 
 
 def scans(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """查询节点漏洞扫描列表（GET）或发起扫描（POST）。"""
     try:
         user = _user(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_VULNERABILITIES)
@@ -96,6 +100,7 @@ def scans(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def scan_detail(request: HttpRequest, *, node_uuid: str, scan_id: str) -> HttpResponse:
+    """查看漏洞扫描详情（含发现结果）。"""
     try:
         user = _user(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_VULNERABILITIES)
@@ -108,6 +113,7 @@ def scan_detail(request: HttpRequest, *, node_uuid: str, scan_id: str) -> HttpRe
 
 
 def findings(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """查询节点漏洞发现列表，支持按源、匹配状态与严重级别过滤。"""
     try:
         user = _user(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_VULNERABILITIES)

@@ -65,10 +65,12 @@ def _source_resolve(script: Path, extra_args: list[str], *, env_index: str | Non
 
 
 def _run_script(script: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """直接执行脚本并返回执行结果。"""
     return subprocess.run(["bash", str(script), *args], capture_output=True, text=True)
 
 
 def test_scripts_syntax_check() -> None:
+    """install.sh 与 upgrade.sh 均通过 bash -n 语法检查。"""
     for script in (INSTALL_SH, UPGRADE_SH):
         result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         assert result.returncode == 0, f"{script.name} 语法检查失败: {result.stderr}"
@@ -91,11 +93,13 @@ class TestInstallScriptPipIndex:
         assert _source_resolve(INSTALL_SH, args, env_index=ENV_PIP_INDEX) == ARG_PIP_INDEX
 
     def test_help_lists_pip_index_url(self) -> None:
+        """--help 输出包含 --pip-index-url 选项。"""
         result = _run_script(INSTALL_SH, ["--help"])
         assert result.returncode == 0
         assert "--pip-index-url" in result.stdout
 
     def test_unsupported_arg_still_rejected(self) -> None:
+        """未知参数仍以退出码 2 拒绝并提示 Unsupported argument。"""
         result = _run_script(INSTALL_SH, ["--bogus-flag"])
         assert result.returncode == 2
         assert "Unsupported argument" in result.stderr
@@ -120,6 +124,7 @@ class TestUpgradeScriptPipIndex:
 
     @staticmethod
     def _fake_venv_python(tmp_path: Path) -> None:
+        """在 tmp_path 下伪造 venv 的可执行 python，供脚本参数解析使用。"""
         venv_bin = tmp_path / "node-client" / "venv" / "bin"
         venv_bin.mkdir(parents=True)
         python = venv_bin / "python"
@@ -128,6 +133,7 @@ class TestUpgradeScriptPipIndex:
 
     @staticmethod
     def _upgrade_args(tmp_path: Path) -> list[str]:
+        """构造 upgrade.sh 的完整必选参数列表。"""
         return [
             "--install-dir", str(tmp_path / "node-client"),
             "--request-id", _UPGRADE_REQUEST_ID,
@@ -139,20 +145,24 @@ class TestUpgradeScriptPipIndex:
         ]
 
     def test_default_index_is_domestic_mirror(self, tmp_path: Path) -> None:
+        """无参数无环境变量时取内置国内镜像默认。"""
         self._fake_venv_python(tmp_path)
         assert _source_resolve(UPGRADE_SH, self._upgrade_args(tmp_path), env_index=None) == DEFAULT_PIP_INDEX
 
     def test_arg_wins_over_env(self, tmp_path: Path) -> None:
+        """参数优先级高于环境变量。"""
         self._fake_venv_python(tmp_path)
         args = [*self._upgrade_args(tmp_path), "--pip-index-url", ARG_PIP_INDEX]
         assert _source_resolve(UPGRADE_SH, args, env_index=ENV_PIP_INDEX) == ARG_PIP_INDEX
 
     def test_help_lists_pip_index_url(self) -> None:
+        """--help 输出包含 --pip-index-url 选项。"""
         result = _run_script(UPGRADE_SH, ["--help"])
         assert result.returncode == 0
         assert "--pip-index-url" in result.stdout
 
     def test_pip_and_download_commands_wired_to_retry_helpers(self) -> None:
+        """升级脚本的 pip 与下载命令全部接线到重试助手。"""
         text = UPGRADE_SH.read_text(encoding="utf-8")
         assert 'pip_install_with_retry --index-url "$PIP_INDEX_URL" -r "$req_file"' in text
         assert "--no-index --find-links" in text
@@ -176,6 +186,7 @@ class TestDownloadRetryHelper:
     FAST_PIP_ENV = {"TENON_PIP_MAX_ATTEMPTS": "2", "TENON_PIP_RETRY_BASE_SECONDS": "0"}
 
     def test_download_success_first_attempt(self, tmp_path: Path) -> None:
+        """下载首次尝试成功：内容完整落盘且无重试日志。"""
         src = tmp_path / "payload.txt"
         src.write_text("hello", encoding="utf-8")
         dest = tmp_path / "out.txt"
@@ -189,6 +200,7 @@ class TestDownloadRetryHelper:
         assert "重试" not in result.stderr
 
     def test_download_retries_then_fails(self) -> None:
+        """下载持续失败：按参数重试耗尽后以退出码 1 失败。"""
         result = _bash_source(
             INSTALL_SH,
             _INSTALL_REQUIRED,
@@ -213,6 +225,7 @@ class TestDownloadRetryHelper:
         assert not dest.exists()
 
     def test_pip_install_retries_then_fails(self) -> None:
+        """pip install 失败时按参数重试，最终失败退出。"""
         result = _bash_source(
             INSTALL_SH,
             _INSTALL_REQUIRED,
@@ -224,6 +237,7 @@ class TestDownloadRetryHelper:
         assert "pip install 重试 2 次后仍失败" in result.stderr
 
     def test_retry_params_env_override_and_fallback(self) -> None:
+        """重试参数：环境变量覆盖生效，非法值或 0 回退默认次数。"""
         statements = 'printf "%s %s" "$DOWNLOAD_MAX_ATTEMPTS" "$PIP_MAX_ATTEMPTS"'
         result = _bash_source(
             INSTALL_SH,

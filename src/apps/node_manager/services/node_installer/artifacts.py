@@ -1,3 +1,4 @@
+"""节点安装制品解析：版本目录发现、S3 上传与预签名 URL 生成。"""
 from __future__ import annotations
 
 import hashlib
@@ -12,11 +13,17 @@ from src.util.s3Utils import file_exists_in_s3, get_presigned_url, upload_file_t
 
 
 def _base_artifact_root() -> Path:
+    """返回本地安装制品根目录（data/node_artifacts）。"""
     base_dir = Path(settings.BASE_DIR)
     return base_dir / "data" / "node_artifacts"
 
 
 def resolve_install_artifact_version(explicit_version: str | None = None) -> str:
+    """解析要使用的安装包版本：显式参数/环境变量优先，否则取目录中最新版。
+
+    Raises:
+        FileNotFoundError: 指定版本不存在、制品目录缺失或无可用版本。
+    """
     configured = str(explicit_version or os.getenv("TENON_NODE_INSTALLER_VERSION", "") or "").strip()
     root = _base_artifact_root()
     if configured:
@@ -32,6 +39,7 @@ def resolve_install_artifact_version(explicit_version: str | None = None) -> str
 
 
 def _version_sort_key(raw: str) -> tuple:
+    """把版本号拆成数字/文本混合的排序键，供自然序比较。"""
     text = str(raw or "").strip().lstrip("vV")
     parts: list[tuple[int, int | str]] = []
     token = ""
@@ -82,11 +90,13 @@ def latest_available_agent_version() -> str:
 
 
 def _is_unknown_version(raw: str) -> bool:
+    """判断版本串是否为空或字面量 unknown。"""
     normalized = str(raw or "").strip().lstrip("vV").strip().lower()
     return not normalized or normalized == "unknown"
 
 
 def is_upgrade_available(current_version: str | None, latest_version: str | None = None) -> bool:
+    """判断当前版本是否存在可用升级（最新版更高即为 True）。"""
     current = str(current_version or "").strip()
     latest = str(latest_version if latest_version is not None else latest_available_agent_version()).strip()
     if _is_unknown_version(latest):
@@ -97,6 +107,11 @@ def is_upgrade_available(current_version: str | None, latest_version: str | None
 
 
 def normalize_os(value: str) -> str:
+    """把目标系统名归一化为 windows/linux。
+
+    Raises:
+        ValueError: 不支持的目标系统。
+    """
     text = str(value or "").strip().lower()
     if text.startswith(("win", "mingw", "msys", "cygwin")):
         return "windows"
@@ -106,6 +121,11 @@ def normalize_os(value: str) -> str:
 
 
 def normalize_arch(value: str) -> str:
+    """把目标架构别名归一化为标准架构名。
+
+    Raises:
+        ValueError: 不支持的目标架构。
+    """
     text = str(value or "").strip().lower()
     mapping = {
         "amd64": "x86_64",
@@ -124,14 +144,17 @@ def normalize_arch(value: str) -> str:
 
 
 def artifact_object_name(version: str, os_name: str, arch: str, filename: str) -> str:
+    """构造制品在 S3 中的对象键。"""
     return f"node-client/{version}/{normalize_os(os_name)}/{normalize_arch(arch)}/{filename}"
 
 
 def local_artifact_path(version: str, os_name: str, arch: str, filename: str) -> Path:
+    """构造制品在本地制品目录中的路径。"""
     return _base_artifact_root() / version / normalize_os(os_name) / normalize_arch(arch) / filename
 
 
 def sha256_file(path: Path) -> str:
+    """分块计算文件 SHA-256 摘要。"""
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -140,6 +163,11 @@ def sha256_file(path: Path) -> str:
 
 
 def presign_existing_artifact(object_name: str, *, expires: int = 3600) -> str:
+    """为已存在的 S3 对象生成预签名 URL，必要时补 /s3 前缀并绝对化。
+
+    Raises:
+        RuntimeError: 预签名 URL 生成失败。
+    """
     from src.util.s3Utils import absolute_url
 
     url = get_presigned_url(object_name, expires=expires)
@@ -159,6 +187,12 @@ def presign_existing_artifact(object_name: str, *, expires: int = 3600) -> str:
 
 
 def ensure_artifact_uploaded(local_path: Path, object_name: str, *, content_type: str = "application/octet-stream") -> InstallArtifact:
+    """确保本地制品已上传 S3（缺失时上传），返回带预签名 URL 与摘要的制品。
+
+    Raises:
+        FileNotFoundError: 本地文件不存在。
+        RuntimeError: S3 上传失败。
+    """
     if not local_path.exists():
         raise FileNotFoundError(str(local_path))
     digest = sha256_file(local_path)
@@ -175,6 +209,7 @@ def ensure_artifact_uploaded(local_path: Path, object_name: str, *, content_type
 
 
 def _artifact(version: str, os_name: str, arch: str, filename: str, *, content_type: str = "application/octet-stream") -> InstallArtifact:
+    """解析单个制品文件并确保上传，返回制品对象。"""
     return ensure_artifact_uploaded(
         local_artifact_path(version, os_name, arch, filename),
         artifact_object_name(version, os_name, arch, filename),
@@ -183,6 +218,7 @@ def _artifact(version: str, os_name: str, arch: str, filename: str, *, content_t
 
 
 def resolve_artifacts(os_name: str, arch: str, *, version: str | None = None) -> InstallArtifactBundle:
+    """解析目标系统所需的全部安装制品集合（Linux 含可选 wheelhouse）。"""
     resolved_version = resolve_install_artifact_version(version)
     normalized_os = normalize_os(os_name)
     normalized_arch = normalize_arch(arch)

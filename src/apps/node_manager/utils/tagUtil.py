@@ -1,3 +1,4 @@
+"""节点标签工具：标签的落库补齐、搜索与按节点查询。"""
 import uuid
 
 from src.apps.node_manager.models import Node_Tag, Node

@@ -18,6 +18,7 @@ from src.apps.node_manager.services.maintenance_protection import is_protected, 
 
 
 def _total(rows: object, key: str) -> int:
+    """累加行列表中指定键的非负整数值（排除布尔与非法类型）。"""
     if not isinstance(rows, list):
         return 0
     return sum(
@@ -31,16 +32,19 @@ def _total(rows: object, key: str) -> int:
 
 
 def _nonnegative_int(row: dict[str, object], key: str) -> int:
+    """读取行字典中的非负整数值，非法或缺失时返回 0。"""
     value = row.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
 def _labels(row: dict[str, object]) -> dict[str, str]:
+    """提取行中的 Labels 字典并统一转为字符串键值。"""
     value = row.get("Labels") or row.get("labels")
     return {str(key): str(item) for key, item in value.items()} if isinstance(value, dict) else {}
 
 
 def _resource_id(row: dict[str, object], index: int) -> str:
+    """按常见键名顺序提取资源 id，截断到 256 字符；均缺失时用序号占位。"""
     for key in ("ID", "Id", "id", "Name", "name"):
         value = row.get(key)
         if isinstance(value, str) and value:
@@ -49,6 +53,7 @@ def _resource_id(row: dict[str, object], index: int) -> str:
 
 
 def _explicit_nonnegative_int(row: dict[str, object], key: str) -> int | None:
+    """键存在且值为非负整数时返回该值，否则返回 None。"""
     if key not in row:
         return None
     value = row.get(key)
@@ -96,6 +101,16 @@ def _docker_row_bytes(row_type: str, row: dict[str, object], *, running_containe
 
 
 def normalize_docker_df(data: object, *, node_uuid: str | None = None) -> dict[str, object]:
+    """把 Docker `/system/df` 原始输出归一化为分类汇总与逐条资源明细。
+
+    Args:
+        data: 节点返回的原始 df 数据（dict 或非法值）。
+        node_uuid: 节点 UUID，提供时叠加保护规则与插件 Hook 判定。
+
+    Returns:
+        含 categories（各分类大小与可回收字节）、estimated_reclaimable_bytes
+        与 items（逐条资源明细，含保护标记与可选标记）的字典。
+    """
     payload = data if isinstance(data, dict) else {}
     mapping = (("images", "Images"), ("containers", "Containers"), ("volumes", "Volumes"), ("build_cache", "BuildCache"))
     category_key_by_type = {name.rstrip("s"): name for name, _source in mapping}
@@ -126,7 +141,7 @@ def normalize_docker_df(data: object, *, node_uuid: str | None = None) -> dict[s
             or str(row.get("Status") or "").lower().startswith("up ")
         )
         referenced_image = row_type == "image" and _nonnegative_int(row, "Containers") > 0
-        # Build-cache prune is collection-wide in Docker API, so it has no safe per-item execution path.
+        # Build-cache 清理在 Docker API 中是整类操作，没有安全的单项执行路径。
         protected = (
             row_type in {"volume", "build_cache"}
             or running_container
@@ -167,6 +182,7 @@ def normalize_docker_df(data: object, *, node_uuid: str | None = None) -> dict[s
 
 
 def _pkg_cache_preview_result_to_dict(msg: Any) -> dict[str, Any]:
+    """把包缓存预览结果（dict / JsonFallback / protobuf）统一转为字典。"""
     if msg is None:
         return {}
     if isinstance(msg, dict):
@@ -190,6 +206,7 @@ def _pkg_cache_preview_result_to_dict(msg: Any) -> dict[str, Any]:
 
 
 def _pkg_cache_exec_result_to_dict(msg: Any) -> dict[str, Any]:
+    """把包缓存执行结果（dict / JsonFallback / protobuf）统一转为字典。"""
     if msg is None:
         return {}
     if isinstance(msg, dict):
@@ -205,6 +222,7 @@ def _pkg_cache_exec_result_to_dict(msg: Any) -> dict[str, Any]:
 
 
 def _docker_exec_result_to_dict(msg: Any) -> dict[str, Any]:
+    """把 Docker 维护执行结果（dict / JsonFallback / protobuf）统一转为字典。"""
     if msg is None:
         return {}
     if isinstance(msg, dict):
@@ -228,6 +246,7 @@ def _docker_exec_result_to_dict(msg: Any) -> dict[str, Any]:
 
 
 def snapshot_sha256(snapshot: dict[str, object]) -> str:
+    """对快照字典做稳定排序序列化后计算 SHA-256 摘要。"""
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -235,15 +254,23 @@ class MaintenancePreviewError(ValueError):
     """维护预览在派发新版 Node action 前的可恢复前置条件错误。"""
 
     def __init__(self, code: str, message: str, http_status: int = 409):
+        """记录错误码、消息与建议 HTTP 状态。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 class MaintenancePreviewService:
+    """维护预览服务：预览采集、冻结执行选择、审批流转与执行结果落库。"""
+
     _EXECUTION_PROTOCOLS = {"docker_space": 22, "package_cache": 20}
 
     @staticmethod
     def _require_node_action_support(node_uuid: str, *, minimum_protocol: int, action_label: str) -> Node:
+        """校验节点存在、在线且 Agent 协议版本满足最低要求。
+
+        Raises:
+            MaintenancePreviewError: 节点不存在、离线或协议版本不足。
+        """
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
             raise MaintenancePreviewError("NODE_NOT_FOUND", "节点不存在", 404)
@@ -258,6 +285,11 @@ class MaintenancePreviewService:
 
     @classmethod
     def _require_execution_support(cls, preview: NodeMaintenancePreview) -> None:
+        """校验预览类型合法且节点支持对应执行协议。
+
+        Raises:
+            MaintenancePreviewError: 预览类型非法或节点不满足执行前置条件。
+        """
         minimum_protocol = cls._EXECUTION_PROTOCOLS.get(preview.kind)
         if minimum_protocol is None:
             raise MaintenancePreviewError("PREVIEW_KIND_INVALID", "维护预览类型非法")
@@ -272,6 +304,12 @@ class MaintenancePreviewService:
         *, preview_id: str, snapshot_sha256: str, resource_ids: tuple[str, ...], allow_volume_deletion: bool = False,
         idempotency_key: str = "",
     ) -> NodeMaintenancePreview:
+        """冻结执行资源选择：校验快照、幂等与受保护资源后把预览转入待审批。
+
+        Raises:
+            ValueError: 选择非法、预览过期/哈希不符、含受保护资源或包缓存
+                选择不满足同管理器全集约束。
+        """
         if not resource_ids or len(resource_ids) > 500 or len(set(resource_ids)) != len(resource_ids):
             raise ValueError("维护执行资源选择非法")
         with transaction.atomic():
@@ -332,6 +370,11 @@ class MaintenancePreviewService:
 
     @staticmethod
     def request_execution_approval(preview_id: str, *, actor) -> NodeMaintenancePreview:
+        """为已冻结的预览提交 guard 审批；直接放行时转入执行中。
+
+        Raises:
+            ValueError: 预览不在等待审批状态。
+        """
         preview = NodeMaintenancePreview.objects.select_related("node").filter(
             preview_id=preview_id,
             status=NodeMaintenancePreview.Status.WAITING_APPROVAL,
@@ -415,6 +458,7 @@ class MaintenancePreviewService:
 
     @staticmethod
     def _audit(preview_id: str, actor_id: int | None, phase: str) -> None:
+        """写入维护预览阶段审计记录（幂等键按预览与阶段组合）。"""
         preview = NodeMaintenancePreview.objects.select_related("node").filter(preview_id=preview_id).first()
         if preview is None:
             return
@@ -433,6 +477,11 @@ class MaintenancePreviewService:
 
     @staticmethod
     def resume_approved_execution(preview_id: str, approval_request_id: str) -> bool:
+        """审批通过后恢复执行：校验审批单匹配且未过期，转入执行中并派发。
+
+        Returns:
+            是否成功转入执行中（预览不存在、状态不符或已过期返回 False）。
+        """
         with transaction.atomic():
             preview = NodeMaintenancePreview.objects.select_for_update().filter(preview_id=preview_id).first()
             if preview is None or preview.status != NodeMaintenancePreview.Status.WAITING_APPROVAL:
@@ -467,6 +516,7 @@ class MaintenancePreviewService:
 
     @staticmethod
     def dispatch_approved_execution(preview_id: str) -> None:
+        """向 Node 派发已审批通过的维护执行；能力不满足或无可用资源时标记失败。"""
         preview = NodeMaintenancePreview.objects.prefetch_related("items").filter(
             preview_id=preview_id,
             status=NodeMaintenancePreview.Status.EXECUTING,
@@ -562,6 +612,11 @@ class MaintenancePreviewService:
         )
     @staticmethod
     def request_docker_preview(*, node_uuid: str, actor, idempotency_key: str = "") -> NodeMaintenancePreview:
+        """创建 Docker 空间维护预览并向节点派发采集请求。
+
+        Raises:
+            MaintenancePreviewError: 节点不存在或离线。
+        """
         request_id = uuid.uuid4()
         with transaction.atomic():
             node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
@@ -582,6 +637,7 @@ class MaintenancePreviewService:
             actor_id = getattr(actor, "pk", None)
 
             def _fetch_docker_preview() -> None:
+                """事务提交后向节点派发 Docker df 采集并处理回包。"""
                 res = default_docker_rpc.dispatch_action(
                     node_uuid, "system", "df", {"request_id": str(request_id)}, actor_user_id=actor_id,
                 )
@@ -592,6 +648,11 @@ class MaintenancePreviewService:
 
     @staticmethod
     def request_package_cache_preview(*, node_uuid: str, actor, idempotency_key: str = "") -> NodeMaintenancePreview:
+        """创建包缓存维护预览并向节点派发采集请求。
+
+        Raises:
+            MaintenancePreviewError: 节点不存在、离线或协议版本不足。
+        """
         request_id = uuid.uuid4()
         with transaction.atomic():
             node = Node.objects.select_for_update().filter(uuid=node_uuid).first()
@@ -619,6 +680,7 @@ class MaintenancePreviewService:
             actor_id = getattr(actor, "pk", None)
 
             def _fetch_pkg_cache_preview() -> None:
+                """事务提交后向节点派发包缓存预览采集并处理回包。"""
                 resp = default_system_operation_rpc.preview_package_cache(
                     node_uuid, request_id=str(request_id), actor_user_id=actor_id,
                 )
@@ -638,6 +700,7 @@ class MaintenancePreviewService:
 
     @staticmethod
     def handle_package_cache_preview_result(node_uuid: str, data: dict[str, Any]) -> None:
+        """校验包缓存预览回包结构并把条目落库；非法回包静默忽略。"""
         preview = NodeMaintenancePreview.objects.filter(
             node_id=node_uuid,
             request_id=data.get("request_id"),
@@ -705,6 +768,7 @@ class MaintenancePreviewService:
 
     @staticmethod
     def handle_package_cache_execution_result(node_uuid: str, data: dict[str, Any]) -> None:
+        """校验包缓存执行回包与冻结快照一致后落库执行结果。"""
         with transaction.atomic():
             preview = NodeMaintenancePreview.objects.select_for_update().prefetch_related("items").filter(
                 node_id=node_uuid,
@@ -770,6 +834,7 @@ class MaintenancePreviewService:
 
     @staticmethod
     def handle_docker_result(node_uuid: str, data: dict[str, Any]) -> None:
+        """处理 Docker df 采集回包：成功时归一化落库，失败时标记预览失败。"""
         try:
             request_id = uuid.UUID(str(data.get("request_id") or ""))
         except (TypeError, ValueError, AttributeError):
@@ -811,6 +876,7 @@ class MaintenancePreviewService:
                 return
 
             def fail_invalid_result(message: str) -> None:
+                """把预览标记为失败并记录截断后的错误消息。"""
                 preview.status = NodeMaintenancePreview.Status.FAILED
                 preview.error_message = message[:1024]
                 preview.executed_at = timezone.now()
@@ -869,6 +935,7 @@ class MaintenancePreviewService:
             failed = any(item["status"] == "failed" for item in normalized)
             preview.status = NodeMaintenancePreview.Status.FAILED if failed else NodeMaintenancePreview.Status.EXECUTED
             def disk_summary(value: object) -> dict[str, int]:
+                """提取磁盘摘要中的白名单非负整数字段。"""
                 if not isinstance(value, dict):
                     return {}
                 return {
@@ -891,6 +958,7 @@ class MaintenancePreviewService:
 
     @staticmethod
     def expire_due() -> int:
+        """把已到期且仍在请求/就绪状态的预览批量标记为过期，返回影响行数。"""
         return NodeMaintenancePreview.objects.filter(
             status__in=(NodeMaintenancePreview.Status.REQUESTED, NodeMaintenancePreview.Status.READY),
             expires_at__lte=timezone.now(),

@@ -1,3 +1,4 @@
+"""节点信号接收器：已弃用 WS 终端信号的空操作占位。"""
 from src.util.logger import Log
 
 

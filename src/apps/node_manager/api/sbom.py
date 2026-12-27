@@ -1,3 +1,4 @@
+"""节点 SBOM（软件物料清单）的 REST 视图：生成、查询与下载。"""
 from __future__ import annotations
 
 import json
@@ -14,6 +15,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _user(request: HttpRequest):
+    """解析当前请求的操作者，未登录时抛出 NodeSbomError。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         raise NodeSbomError("TOKEN_MISSING", "账户未登录", 403)
@@ -31,6 +33,7 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
 
 
 def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """按指定格式生成节点当前 SBOM 制品。"""
     try:
         user = _user(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_INVENTORY)
@@ -41,6 +44,7 @@ def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def list_current(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """列出节点当前快照对应的 SBOM 制品。"""
     try:
         user = _user(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_INVENTORY)
@@ -51,6 +55,7 @@ def list_current(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def download(request: HttpRequest, *, node_uuid: str, artifact_id: str) -> HttpResponse:
+    """下载 SBOM 制品（JSON 附件），并写入审计。"""
     try:
         user = _user(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_INVENTORY)

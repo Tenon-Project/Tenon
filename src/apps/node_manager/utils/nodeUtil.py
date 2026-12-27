@@ -1,3 +1,4 @@
+"""节点工具函数：节点 Token 加解密与缓存、节点查询统计、告警设置装配与用户节点权限过滤。"""
 import base64
 import hashlib
 import uuid as _uuid
@@ -41,6 +42,7 @@ def _schedule_local_time_and_weekday(now=None):
 
 
 def _has_global_node_access(user: User) -> bool:
+    """判断用户是否具备查看全量节点的权限（权限查询异常时视为否）。"""
     if not user:
         return False
     try:
@@ -52,6 +54,7 @@ def _has_global_node_access(user: User) -> bool:
 
 
 def _node_token_cipher() -> tuple[SymmetricCipher, bytes]:
+    """构造节点 Token 加密器与遗留 Fernet 密钥材料（用于旧密文兼容解密）。"""
     secret_bytes = settings.SECRET_KEY.encode("utf-8")
     key_material = hashlib.sha256(secret_bytes).digest()
     return (
@@ -61,11 +64,13 @@ def _node_token_cipher() -> tuple[SymmetricCipher, bytes]:
 
 
 def encrypt_node_token_secret(token: str) -> str:
+    """加密节点 Token 明文。"""
     cipher, _ = _node_token_cipher()
     return cipher.encrypt(token.encode("utf-8"))
 
 
 def decrypt_node_token_secret(ciphertext: str) -> str:
+    """解密节点 Token 密文（兼容遗留 Fernet 密文）。"""
     cipher, legacy_key = _node_token_cipher()
     return cipher.decrypt(ciphertext, legacy_fernet_key=legacy_key).decode("utf-8")
 
@@ -90,6 +95,7 @@ def save_node_token_secret(node: Node, token: str):
 
 
 def get_node_token_secret(node: Node) -> str | None:
+    """读取节点 Token：优先 Redis 缓存，未命中时解密落库密文并回填缓存；密文损坏时记日志并返回 None。"""
     if not isinstance(node, Node):
         return None
     token = cache.get(f"node_token_{node.uuid}")
@@ -177,6 +183,7 @@ def get_user_node_warning_count(user: User) -> int:
 
 
 def node_set_group(node_uuid, group_id) -> bool:
+    """把节点加入指定分组并设为主分组；分组或节点不存在时记日志并返回 False。"""
     if not node_group_id_exists(group_id):
         Log.error('Node Group does not exist')
         return False
@@ -193,6 +200,7 @@ def node_set_group(node_uuid, group_id) -> bool:
 
 
 def node_remove_group(node_uuid) -> bool:
+    """把节点从主分组移除并清空旧的分组关联。"""
     if not node_uuid_exists(node_uuid):
         Log.error("节点UUID不存在")
         return False
@@ -218,6 +226,7 @@ def verify_node_token(node: Node, token) -> bool:
 
 
 async def refresh_node_info(node: Node, data):
+    """按上报数据刷新节点基础信息（内存/swap 总量变化时落库），节点不存在返回 False。"""
     memory_data = data.get('memory')
     swap_data = data.get('swap')
     try:
@@ -344,6 +353,7 @@ async def update_disk_partition(node: Node, disk_partition: list):
 
 
 def init_node_alarm_setting(node: Node):
+    """按系统默认配置初始化节点告警设置（含网络、CPU、内存规则）。"""
     node_default_alarm_setting = config().node_default_alarm_setting
     """初始化节点告警设置"""
     a_setting = Node_AlarmSetting.objects.create(
@@ -378,6 +388,7 @@ def init_node_alarm_setting(node: Node):
 
 
 def load_node_alarm_setting(node: Node):
+    """从落库配置装配节点告警设置实体（无配置时返回默认值）。"""
     alarm_setting = Node_AlarmSetting.objects.filter(node=node).first()
     cpu_rule = alarm_setting.general_rules.filter(module="CPU").first() if alarm_setting else None
     memory_rule = alarm_setting.general_rules.filter(module="Memory").first() if alarm_setting else None
@@ -444,6 +455,7 @@ def get_import_node_list_excel_object():
 
 
 async def a_load_node_alarm_setting(node: Node) -> AlarmSetting:
+    """异步版 load_node_alarm_setting：读取落库告警规则并装配设置实体（无配置时返回默认值）。"""
     Log.debug("load node alarm setting")
     alarm_setting = await Node_AlarmSetting.objects.filter(node=node).afirst()
     cpu_rule = await alarm_setting.general_rules.filter(module="CPU").afirst() if alarm_setting else None
@@ -479,6 +491,7 @@ async def a_load_node_alarm_setting(node: Node) -> AlarmSetting:
 def filter_node(
         result: QuerySet[Node], status: list[str] = None, auth_restriction: bool | None = None,
         warning: bool | None = None):
+    """按在线状态、告警与登录限制过滤节点查询集。"""
     q = Q()
 
     if status is not None:

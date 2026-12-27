@@ -1,3 +1,9 @@
+"""节点远程安装服务：任务编排、SSH 凭据管理与 Worker 执行入口。
+
+提供安装/重装/卸载任务的创建、取消、批量提交、sudo 密码交互、凭据保存
+与连通性测试，以及 Worker 侧经 SSH 在目标主机执行安装的主流程。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -92,6 +98,7 @@ _SSH_PROBE_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
 
 
 def _get_ssh_probe_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """惰性创建共享的 SSH 探测线程池（双重检查加锁）。"""
     global _SSH_PROBE_EXECUTOR
     if _SSH_PROBE_EXECUTOR is None:
         with _SSH_PROBE_EXECUTOR_LOCK:
@@ -106,6 +113,7 @@ def _get_ssh_probe_executor() -> concurrent.futures.ThreadPoolExecutor:
 def _run_ssh_probe_bounded(coro_factory, *, total_timeout: float = _SSH_PROBE_TOTAL_TIMEOUT) -> dict[str, Any]:
     """在有界线程池的独立事件循环中执行 SSH 探测，避免在请求线程直接 asyncio.run 或无界阻塞。"""
     def _worker() -> dict[str, Any]:
+        """在独立事件循环中运行探测协程，结束后清理未完成任务并关闭循环。"""
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
@@ -127,6 +135,7 @@ def _run_ssh_probe_bounded(coro_factory, *, total_timeout: float = _SSH_PROBE_TO
 
 
 def _resolve_previous_target_version(worker_task_id: str) -> str:
+    """从上一轮 WorkerTask 的 payload 中取回 target_version，供 sudo 密码重入时沿用。"""
     if not worker_task_id:
         return ""
     try:
@@ -144,6 +153,7 @@ class _StrictSerializer(serializers.Serializer):
     """拒绝未知字段，避免远程安装请求体静默丢弃高危参数。"""
 
     def to_internal_value(self, data):
+        """校验请求体字段，拒绝声明之外的未知字段。"""
         if isinstance(data, dict):
             unknown = sorted(set(data.keys()) - set(self.fields.keys()))
             if unknown:
@@ -152,6 +162,8 @@ class _StrictSerializer(serializers.Serializer):
 
 
 class _WorkerPayloadSerializer(_StrictSerializer):
+    """Worker 安装任务 payload 的严格校验器。"""
+
     task_id = serializers.CharField(required=True, allow_blank=False)
     node_uuid = serializers.CharField(required=True, allow_blank=False)
     initiator_id = serializers.IntegerField(required=False, allow_null=True)
@@ -184,6 +196,7 @@ def _website_url() -> str:
     直接回落到 ``127.0.0.1:8000``——后者会让远程主机安装下载到不可达地址。
     """
     def _read(app_config) -> str:
+        """从应用配置读取 base.website_url 裸值。"""
         entity_reader = getattr(app_config, "get_config_entity", None)
         config = entity_reader() if callable(entity_reader) else app_config.get_config()
         return str(_config_value(config.base.website_url) or "").strip()
@@ -217,6 +230,17 @@ def _website_url() -> str:
 
 
 def _normalize_action(value: int | str | None) -> int:
+    """把安装动作输入归一化为 NodeInstallTask.Action 枚举值。
+
+    Args:
+        value: 原始动作值（枚举、字符串或整数）。
+
+    Returns:
+        对应的动作枚举整数值。
+
+    Raises:
+        ValueError: 动作值不受支持。
+    """
     if value in (None, "", "install", "1", 1, NodeInstallTask.Action.INSTALL):
         return int(NodeInstallTask.Action.INSTALL)
     if value in ("reinstall", "2", 2, NodeInstallTask.Action.REINSTALL):
@@ -227,6 +251,11 @@ def _normalize_action(value: int | str | None) -> int:
 
 
 def _normalize_auth_method(value: int | str | None) -> int:
+    """把 SSH 认证方式输入归一化为 NodeSshCredential.AuthMethod 枚举值。
+
+    Raises:
+        ValueError: 认证方式不受支持。
+    """
     if value in ("password", "1", 1, NodeSshCredential.AuthMethod.PASSWORD):
         return int(NodeSshCredential.AuthMethod.PASSWORD)
     if value in ("private_key", "2", 2, NodeSshCredential.AuthMethod.PRIVATE_KEY):
@@ -235,6 +264,7 @@ def _normalize_auth_method(value: int | str | None) -> int:
 
 
 def _credential_from_mapping(data: dict | None) -> SshCredentialInput | None:
+    """把原始字典转换为 SshCredentialInput；空输入返回 None。"""
     if not data:
         return None
     auth_method = _normalize_auth_method(data.get("auth_method"))
@@ -251,6 +281,11 @@ def _credential_from_mapping(data: dict | None) -> SshCredentialInput | None:
 
 
 def _validate_credential_input(credential: SshCredentialInput | None) -> None:
+    """校验 SSH 凭据输入的完整性与合法性。
+
+    Raises:
+        ValueError: 凭据为空、主机/端口/用户名缺失或对应认证材料缺失。
+    """
     if credential is None:
         raise ValueError("SSH 凭据不能为空")
     if not credential.host:
@@ -266,16 +301,27 @@ def _validate_credential_input(credential: SshCredentialInput | None) -> None:
 
 
 def _get_actor(request) -> User | None:
+    """从请求中解析操作者用户，解析不到返回 None。"""
     uid = get_user_id_from_request(request)
     return User.objects.filter(id=uid).first() if uid else None
 
 
 def _require_edit_permission(user: User | None) -> None:
+    """校验操作者拥有节点编辑权限。
+
+    Raises:
+        PermissionError: 用户缺失或无节点编辑权限。
+    """
     if not user or not authz.check_user_permission(user, PERM_EDIT_NODE):
         raise PermissionError("当前无权限操作节点安装")
 
 
 def _require_node_access(user: User | None, node: Node) -> None:
+    """校验操作者对该节点的操作权限（超管放行，普通用户需节点可见）。
+
+    Raises:
+        PermissionError: 无编辑权限或对目标节点无访问权。
+    """
     _require_edit_permission(user)
     if authz.check_user_permission(user, PERM_VIEW_ALL_NODE):
         return
@@ -284,6 +330,7 @@ def _require_node_access(user: User | None, node: Node) -> None:
 
 
 def _audit(action_id: str, actor: User | int | None, content: str, payload: dict | None = None, request=None) -> None:
+    """写入节点安装审计记录，失败仅告警不影响主流程。"""
     try:
         write_registered_audit(
             action_id=action_id,
@@ -297,6 +344,7 @@ def _audit(action_id: str, actor: User | int | None, content: str, payload: dict
 
 
 def _status_label(status: int) -> str:
+    """返回任务状态的中文标签，未知状态回退为字符串原值。"""
     try:
         return NodeInstallTask.Status(status).label
     except Exception:
@@ -304,6 +352,7 @@ def _status_label(status: int) -> str:
 
 
 def _serialize_log(record: NodeInstallTaskLog) -> dict:
+    """把安装任务日志行序列化为响应字典。"""
     return {
         "sequence": record.sequence,
         "step": record.step,
@@ -316,6 +365,7 @@ def _serialize_log(record: NodeInstallTaskLog) -> dict:
 
 
 def _serialize_task(task: NodeInstallTask, *, include_logs: bool = False) -> dict:
+    """把安装任务序列化为 API/SSE 响应字典，可选携带日志。"""
     logs = list(task.logs.all()) if include_logs else []
     data = {
         "task_id": task.task_id,
@@ -352,6 +402,7 @@ def _serialize_task(task: NodeInstallTask, *, include_logs: bool = False) -> dic
 
 
 def _event_payload(task: NodeInstallTask, *, log: NodeInstallTaskLog | None = None) -> dict:
+    """构造任务状态事件载荷，可附带最新一条日志。"""
     payload = _serialize_task(task, include_logs=False)
     if log is not None:
         payload["log"] = _serialize_log(log)
@@ -359,6 +410,7 @@ def _event_payload(task: NodeInstallTask, *, log: NodeInstallTaskLog | None = No
 
 
 def _publish_task(task: NodeInstallTask, *, log: NodeInstallTaskLog | None = None) -> None:
+    """经 SSE 事件流推送任务状态变更。"""
     schedule_install_task_event(task.task_id, data=_event_payload(task, log=log))
 
 
@@ -389,6 +441,7 @@ def _append_task_log(task: NodeInstallTask, *, step: str, level: str, message: s
 
 @transaction.atomic
 def _mark_task_running(task: NodeInstallTask) -> bool:
+    """原子地把任务置为 RUNNING；状态不符（已被取消或已结束）返回 False。"""
     resumed = task.status == NodeInstallTask.Status.WAITING_SUDO_PASSWORD
     if not NodeInstallTask.objects.filter(
         pk=task.pk,
@@ -436,6 +489,7 @@ def _mark_task_waiting_sudo(task: NodeInstallTask, hint: str = "") -> bool:
 
 
 def _mark_task_waiting_online(task: NodeInstallTask) -> None:
+    """把任务置为等待节点上线状态并推送日志。"""
     task.status = NodeInstallTask.Status.WAITING_ONLINE
     task.save(update_fields=["status", "updated_at"])
     _append_task_log(task, step="waiting_online", level="info", message="安装脚本已执行，等待节点上线", progress_current=5, progress_total=6)
@@ -443,6 +497,7 @@ def _mark_task_waiting_online(task: NodeInstallTask) -> None:
 
 
 def _mark_task_finished(task: NodeInstallTask, *, success: bool, error_message: str = "", success_message: str = "安装完成") -> None:
+    """把任务标记为成功或失败终态，落日志、推送事件并清理临时凭据。"""
     safe_error = redact_remote_log(str(error_message or "安装失败"))
     task.status = NodeInstallTask.Status.SUCCESS if success else NodeInstallTask.Status.FAILED
     task.finished_at = timezone.now()
@@ -463,6 +518,7 @@ def _mark_task_finished(task: NodeInstallTask, *, success: bool, error_message: 
 
 
 def _update_task_error(task: NodeInstallTask, message: str) -> None:
+    """把任务标记为失败终态，必要时回退节点的删除中状态并清理临时凭据。"""
     task.status = NodeInstallTask.Status.FAILED
     task.error_message = redact_remote_log(str(message or "安装失败"))
     task.finished_at = timezone.now()
@@ -477,6 +533,7 @@ def _update_task_error(task: NodeInstallTask, message: str) -> None:
 
 
 def _cancel_task(task: NodeInstallTask, reason: str = "canceled") -> None:
+    """把任务标记为已取消终态并清理临时凭据。"""
     task.status = NodeInstallTask.Status.CANCELED
     task.error_message = reason
     task.finished_at = timezone.now()
@@ -491,6 +548,7 @@ def _cancel_task(task: NodeInstallTask, reason: str = "canceled") -> None:
 
 
 def _update_task_platform(task: NodeInstallTask, os_name: str, arch: str) -> None:
+    """把探测到的目标系统信息写回任务并推送事件。"""
     task.target_os = os_name
     task.target_arch = arch
     task.save(update_fields=["target_os", "target_arch", "updated_at"])
@@ -498,14 +556,17 @@ def _update_task_platform(task: NodeInstallTask, os_name: str, arch: str) -> Non
 
 
 def _update_worker_task_id(task_id: str, worker_task_id: str) -> None:
+    """把 Worker 队列任务 id 记录到安装任务上。"""
     NodeInstallTask.objects.filter(task_id=task_id).update(worker_task_id=worker_task_id, updated_at=timezone.now())
 
 
 def _is_task_canceled(task_id: str) -> bool:
+    """判断安装任务是否已被取消。"""
     return NodeInstallTask.objects.filter(task_id=task_id, status=NodeInstallTask.Status.CANCELED).exists()
 
 
 def _load_task_credential(task: NodeInstallTask) -> PlainSshCredential:
+    """加载任务执行所需的明文 SSH 凭据（临时凭据优先于已保存凭据）。"""
     if not task.use_saved_credential:
         ephemeral = load_ephemeral_ssh_credential(task.task_id)
         if ephemeral is not None:
@@ -524,6 +585,11 @@ def _persist_verified_credential(task: NodeInstallTask, credential: PlainSshCred
 
 
 def _load_node_token(node: Node) -> str:
+    """读取节点 Token；缺失时抛出运行时错误。
+
+    Raises:
+        RuntimeError: 节点 Token 不存在。
+    """
     token = get_node_token_secret(node)
     if not token:
         raise RuntimeError("节点 Token 不存在，无法生成安装配置")
@@ -531,11 +597,17 @@ def _load_node_token(node: Node) -> str:
 
 
 def _load_artifacts(os_name: str, arch: str, version: str | None = None):
+    """解析目标系统与版本对应的安装包集合。"""
     resolved_version = resolve_install_artifact_version(version)
     return resolve_artifacts(os_name, arch, version=resolved_version)
 
 
 def _persist_host_key(task: NodeInstallTask, credential: PlainSshCredential, host_key_sha256: str) -> None:
+    """凭据一致时把主机指纹写入已保存凭据；凭据已变更则抛错。
+
+    Raises:
+        RuntimeError: 已保存凭据与当前执行凭据不一致。
+    """
     if not host_key_sha256:
         return
     with transaction.atomic():
@@ -548,6 +620,11 @@ def _persist_host_key(task: NodeInstallTask, credential: PlainSshCredential, hos
 
 @transaction.atomic
 def _save_verified_key(task: NodeInstallTask, previous: PlainSshCredential, candidate: PlainSshCredential) -> None:
+    """验证通过后用候选凭据替换已保存凭据；任务已停止或凭据变更则抛错。
+
+    Raises:
+        RuntimeError: 任务非 RUNNING、未启用密钥配置或已保存凭据已变更。
+    """
     current = NodeInstallTask.objects.select_for_update().get(pk=task.pk)
     if current.status != NodeInstallTask.Status.RUNNING or not current.provision_ssh_key:
         raise RuntimeError("安装任务已停止")
@@ -558,12 +635,14 @@ def _save_verified_key(task: NodeInstallTask, previous: PlainSshCredential, cand
 
 
 def _is_node_online(node_uuid: str) -> bool:
+    """判断节点是否在线（网关路由或基础信息任一命中）。"""
     if is_node_gateway_online(node_uuid):
         return True
     return Node_BaseInfo.objects.filter(node__uuid=node_uuid, online=True).exists()
 
 
 async def _wait_node_online(node_uuid: str, timeout: int = _WAIT_ONLINE_TIMEOUT) -> bool:
+    """轮询等待节点上线，超时返回 False。"""
     deadline = timezone.now().timestamp() + timeout
     while timezone.now().timestamp() < deadline:
         if await sync_to_async(_is_node_online, thread_sensitive=True)(node_uuid):
@@ -573,24 +652,36 @@ async def _wait_node_online(node_uuid: str, timeout: int = _WAIT_ONLINE_TIMEOUT)
 
 
 async def _call_db(func, *args, **kwargs):
+    """在独立线程中同步执行数据库操作，供异步 Worker 主流程调用。"""
     return await sync_to_async(func, thread_sensitive=True)(*args, **kwargs)
 
 
 class NodeInstallerService:
+    """节点远程安装服务门面：任务生命周期、凭据管理与 Worker 执行。"""
+
     @staticmethod
     def _generate_task_id() -> str:
+        """生成十六进制任务 id。"""
         return uuid.uuid4().hex
 
     @staticmethod
     def task_to_dict(task: NodeInstallTask, *, include_logs: bool = False) -> dict:
+        """把安装任务序列化为响应字典。"""
         return _serialize_task(task, include_logs=include_logs)
 
     @staticmethod
     def credential_to_dict(credential: NodeSshCredential | None) -> dict:
+        """返回脱敏后的凭据快照。"""
         return mask_credential(credential)
 
     @staticmethod
     def require_node_access(node_uuid: str, *, request=None, actor_id: int | None = None) -> Node:
+        """校验操作者对节点的访问权并返回节点实例。
+
+        Raises:
+            ValueError: 节点不存在。
+            PermissionError: 操作者无该节点操作权限。
+        """
         actor = _get_actor(request) if actor_id is None else User.objects.filter(id=actor_id).first()
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
@@ -600,6 +691,11 @@ class NodeInstallerService:
 
     @staticmethod
     def list_tasks(node_uuid: str, *, page: int = 1, page_size: int = 20) -> tuple[list[dict], int, int]:
+        """分页返回节点的安装任务列表。
+
+        Returns:
+            (任务字典列表, 总数, 最大页数)。
+        """
         page = max(int(page or 1), 1)
         page_size = min(max(int(page_size or 20), 1), 100)
         queryset = NodeInstallTask.objects.select_related("node").filter(node__uuid=node_uuid).order_by("-created_at")
@@ -611,6 +707,11 @@ class NodeInstallerService:
 
     @staticmethod
     def get_task(node_uuid: str, task_id: str) -> dict:
+        """返回指定安装任务详情（含日志）。
+
+        Raises:
+            ValueError: 任务不存在。
+        """
         task = NodeInstallTask.objects.select_related("node").prefetch_related("logs").filter(node__uuid=node_uuid, task_id=task_id).first()
         if task is None:
             raise ValueError("安装任务不存在")
@@ -618,6 +719,11 @@ class NodeInstallerService:
 
     @staticmethod
     def get_credential(node_uuid: str) -> dict:
+        """返回节点已保存凭据的脱敏快照。
+
+        Raises:
+            ValueError: 节点不存在。
+        """
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
             raise ValueError("节点不存在")
@@ -625,6 +731,12 @@ class NodeInstallerService:
 
     @staticmethod
     def _start_install_sync(command: StartInstallCommand, *, request=None, actor: User | None = None, otp_verified: bool = False, batch_id: str = "") -> StartInstallResult:
+        """校验权限与前置条件后创建安装任务并在事务提交后入队。
+
+        Raises:
+            PermissionError: OTP 校验失败或无节点操作权限。
+            ValueError: 节点不存在、已有进行中任务、凭据缺失或配置矛盾。
+        """
         if not otp_verified and not verify_otp_for_request(request, command.code):
             raise PermissionError("操作验证失败，请检查您的手机令牌")
 
@@ -711,6 +823,7 @@ class NodeInstallerService:
             initial_sudo_password = str(command.sudo_password or "")
 
             def _enqueue():
+                """事务提交后暂存临时凭据、sudo 密码并入队 Worker 任务。"""
                 try:
                     if ephemeral_ssh is not None:
                         store_ephemeral_ssh_credential(task.task_id, ephemeral_ssh)
@@ -747,11 +860,18 @@ class NodeInstallerService:
 
     @staticmethod
     def start_install(command: StartInstallCommand, *, request=None) -> StartInstallResult:
+        """从请求发起安装/重装/卸载任务。"""
         actor = _get_actor(request)
         return NodeInstallerService._start_install_sync(command, request=request, actor=actor)
 
     @staticmethod
     def cancel_install(node_uuid: str, task_id: str, *, request=None) -> dict:
+        """取消进行中的安装任务；已结束任务直接返回现状。
+
+        Raises:
+            ValueError: 节点或任务不存在。
+            PermissionError: 无节点操作权限。
+        """
         actor = _get_actor(request)
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
@@ -768,6 +888,12 @@ class NodeInstallerService:
 
     @staticmethod
     def delete_saved_credential(node_uuid: str, *, request=None, code: str = "") -> dict:
+        """经 OTP 校验后删除节点已保存的 SSH 凭据。
+
+        Raises:
+            PermissionError: OTP 校验失败或无节点操作权限。
+            ValueError: 节点不存在。
+        """
         actor = _get_actor(request)
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
@@ -795,6 +921,12 @@ class NodeInstallerService:
         verify_before_save: bool = False,
         allow_unknown_host: bool = False,
     ) -> dict:
+        """经 OTP 校验后保存（更新）节点 SSH 凭据，可选先做连通性验证。
+
+        Raises:
+            PermissionError: OTP 校验失败。
+            ValueError: 节点不存在或凭据非法。
+        """
         actor = _get_actor(request)
         _validate_credential_input(ssh)
         if not verify_otp_for_request(request, code):
@@ -836,6 +968,12 @@ class NodeInstallerService:
         allow_unknown_host: bool = False,
         request=None,
     ) -> dict:
+        """对节点执行 SSH 连通性测试，返回探测结果（含主机指纹与延迟）。
+
+        Raises:
+            ValueError: 节点不存在、凭据非法或探测超时。
+            PermissionError: 无节点操作权限。
+        """
         actor = _get_actor(request)
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
@@ -863,6 +1001,7 @@ class NodeInstallerService:
             )
 
         async def _probe() -> dict[str, Any]:
+            """建立 SSH 连接并探测目标系统与主机指纹。"""
             started = timezone.now().timestamp()
             executor = SshExecutor()
             session = None
@@ -925,6 +1064,7 @@ class NodeInstallerService:
             idempotency_key = f"node-install:{task.task_id}:sudo:{secrets.token_hex(8)}"
 
             def _submit_sudo() -> None:
+                """事务提交后暂存 sudo 密码、重新入队任务并推送状态。"""
                 store_sudo_password(task.task_id, password)
                 try:
                     worker_task_id = TaskQueue.enqueue(
@@ -954,6 +1094,11 @@ class NodeInstallerService:
 
     @staticmethod
     def batch_install(command: BatchInstallCommand, *, request=None) -> BatchInstallResult:
+        """批量创建节点并逐个发起安装任务，逐项记录成功或失败。
+
+        Raises:
+            PermissionError: OTP 校验失败或无节点编辑权限。
+        """
         actor = _get_actor(request)
         _require_edit_permission(actor)
         if not verify_otp_for_request(request, command.code):
@@ -1017,12 +1162,18 @@ class NodeInstallerService:
 
     @staticmethod
     def run_worker_task(payload: dict[str, Any]) -> dict[str, Any]:
+        """Worker 侧安装主入口：校验 payload 后经 SSH 在目标主机执行安装/卸载。
+
+        Returns:
+            含 success 标志的执行结果字典，失败时附带脱敏错误信息与修复提示。
+        """
         serializer = _WorkerPayloadSerializer(data=payload)
         if not serializer.is_valid():
             return {"success": False, "error": serializer.errors}
         validated = serializer.validated_data
 
         async def _run() -> dict[str, Any]:
+            """Worker 异步主流程：SSH 连接、平台探测、安装/卸载执行与状态收口。"""
             task = await _call_db(lambda: NodeInstallTask.objects.select_related("node").get(task_id=validated["task_id"]))
             if await _call_db(_is_task_canceled, task.task_id):
                 return {"success": False, "canceled": True, "task_id": task.task_id}
@@ -1034,6 +1185,7 @@ class NodeInstallerService:
                 credential = await _call_db(_load_task_credential, task)
                 node_token = await _call_db(_load_node_token, task.node)
                 async def report(message: str) -> None:
+                    """把执行进度消息写入任务日志。"""
                     await _call_db(_append_task_log, task, step="prepare", level="info", message=message)
 
                 await report("正在连接 SSH 服务")
@@ -1105,6 +1257,7 @@ class NodeInstallerService:
                     )
 
                     async def _emit_uninstall_step(result: InstallStepResult) -> None:
+                        """把卸载步骤结果写入任务日志。"""
                         await _call_db(
                             _append_task_log,
                             task,
@@ -1182,6 +1335,7 @@ class NodeInstallerService:
                 )
 
                 async def _emit_step(result: InstallStepResult) -> None:
+                    """把安装步骤结果写入任务日志并脱敏节点 Token。"""
                     await _call_db(
                         _append_task_log,
                         task,

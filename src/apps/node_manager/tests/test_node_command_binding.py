@@ -21,6 +21,7 @@ class NodeRpcAndWorkerRegistryTests(unittest.TestCase):
     """验证节点 RPC 与 Worker 注册表均为不可变 MappingProxyType 且完备。"""
 
     def test_all_registries_are_frozen_mapping_proxies(self) -> None:
+        """六个注册表均为不可变 MappingProxyType 且非空。"""
         for reg in (
             DOCKER_OPERATIONS,
             FILE_OPERATIONS,
@@ -33,18 +34,22 @@ class NodeRpcAndWorkerRegistryTests(unittest.TestCase):
             self.assertGreater(len(reg), 0)
 
     def test_duplicate_operation_registration_raises(self) -> None:
+        """同一操作重复注册必须抛出 ValueError。"""
         registry = OperationRegistry("test")
 
         @registry.register(("res", "op"), permission="node.write", write=True)
         def _first(_payload):
+            """首次注册的占位 handler。"""
             return {}
 
         with self.assertRaises(ValueError):
             @registry.register(("res", "op"), permission="node.write", write=True)
             def _dup(_payload):
+                """重复注册的占位 handler，用于触发冲突。"""
                 return {}
 
     def test_gateway_event_and_async_handlers_cover_expected_events(self) -> None:
+        """网关事件与异步子类型 handler 覆盖所有预期条目且可调用。"""
         for evt in (
             "node.online",
             "node.offline",

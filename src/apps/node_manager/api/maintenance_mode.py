@@ -1,3 +1,9 @@
+"""节点系统维护模式的 REST 视图。
+
+只做 serializer / permission / service / response；维护窗口状态机在
+``services/maintenance_mode.py``，维护预览与审批在
+``services/maintenance_preview.py``。
+"""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -17,6 +23,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _actor(request: HttpRequest):
+    """解析当前请求的操作者，未登录时抛出 MaintenanceModeError。"""
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
     if user is None:
@@ -35,6 +42,7 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
 
 
 def _data(item: NodeMaintenanceWindow) -> dict[str, object]:
+    """把维护窗口模型序列化为 API 响应数据。"""
     return {"window_id": str(item.window_id), "node_uuid": str(item.node_id), "status": item.status,
             "reason": item.reason, "task_strategy": item.task_strategy, "drain_status": item.drain_status,
             "requested_at": item.requested_at, "started_at": item.started_at, "expires_at": item.expires_at,
@@ -42,6 +50,7 @@ def _data(item: NodeMaintenanceWindow) -> dict[str, object]:
 
 
 def current(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """查询节点当前生效的维护窗口（活跃、已过期或阻塞型失败）。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_SYSTEM_MAINTENANCE)
@@ -55,6 +64,7 @@ def current(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def enter(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """申请进入节点维护模式（携带原因、时长与任务策略）。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_MANAGE_NODE_SYSTEM_MAINTENANCE)
@@ -70,6 +80,7 @@ def enter(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def exit_mode(request: HttpRequest, *, node_uuid: str, window_id: str) -> HttpResponse:
+    """退出指定维护窗口。"""
     try:
         user = _actor(request)
         item = NodeMaintenanceWindow.objects.select_related("node").filter(window_id=window_id, node_id=node_uuid).first()
@@ -83,6 +94,7 @@ def exit_mode(request: HttpRequest, *, node_uuid: str, window_id: str) -> HttpRe
 
 
 def extend(request: HttpRequest, *, node_uuid: str, window_id: str) -> HttpResponse:
+    """延长维护窗口有效期。"""
     try:
         user = _actor(request)
         item = NodeMaintenanceWindow.objects.select_related("node").filter(window_id=window_id, node_id=node_uuid).first()
@@ -99,6 +111,7 @@ def extend(request: HttpRequest, *, node_uuid: str, window_id: str) -> HttpRespo
 
 
 def docker_preview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """发起节点 Docker 空间维护预览。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_MANAGE_NODE_SYSTEM_MAINTENANCE)
@@ -111,6 +124,7 @@ def docker_preview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def package_cache_preview(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """发起节点包缓存维护预览。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_MANAGE_NODE_SYSTEM_MAINTENANCE)
@@ -123,6 +137,7 @@ def package_cache_preview(request: HttpRequest, *, node_uuid: str) -> HttpRespon
 
 
 def package_cache_preview_detail(request: HttpRequest, *, node_uuid: str, preview_id: str) -> HttpResponse:
+    """查看包缓存预览详情与可回收资源明细。"""
     try:
         user = _actor(request)
         preview = NodeMaintenancePreview.objects.filter(preview_id=preview_id, node_id=node_uuid, kind="package_cache").prefetch_related("items").first()
@@ -146,6 +161,7 @@ def package_cache_preview_detail(request: HttpRequest, *, node_uuid: str, previe
 
 
 def package_cache_preview_execute(request: HttpRequest, *, node_uuid: str, preview_id: str) -> HttpResponse:
+    """冻结包缓存清理选择并发起审批执行。"""
     try:
         user = _actor(request)
         preview = NodeMaintenancePreview.objects.select_related("node").filter(preview_id=preview_id, node_id=node_uuid, kind="package_cache").first()
@@ -166,6 +182,7 @@ def package_cache_preview_execute(request: HttpRequest, *, node_uuid: str, previ
 
 
 def cancel_preview(request: HttpRequest, *, node_uuid: str, preview_id: str, kind: str) -> HttpResponse:
+    """按类型取消指定的维护预览。"""
     try:
         user = _actor(request)
         internal_kind = "docker_space" if kind == "docker" else "package_cache" if kind == "package-cache" else ""
@@ -190,6 +207,7 @@ def cancel_preview(request: HttpRequest, *, node_uuid: str, preview_id: str, kin
 
 
 def docker_preview_detail(request: HttpRequest, *, node_uuid: str, preview_id: str) -> HttpResponse:
+    """查看 Docker 空间预览详情与可回收资源明细。"""
     try:
         user = _actor(request)
         preview = NodeMaintenancePreview.objects.filter(
@@ -218,6 +236,7 @@ def docker_preview_detail(request: HttpRequest, *, node_uuid: str, preview_id: s
 
 
 def docker_preview_execute(request: HttpRequest, *, node_uuid: str, preview_id: str) -> HttpResponse:
+    """冻结 Docker 空间清理选择并发起审批执行。"""
     try:
         user = _actor(request)
         preview = NodeMaintenancePreview.objects.select_related("node").filter(

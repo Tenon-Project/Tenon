@@ -24,6 +24,7 @@ def async_payload_handler(field_name: str):
         raise ValueError("async_payload_handler field_name 不能为空")
 
     def _decorator(fn: AsyncPayloadFn) -> AsyncPayloadFn:
+        """把处理函数登记到注册表；字段重复时抛错。"""
         if key in _REGISTRY:
             raise ValueError(f"重复注册 AsyncNodeEvent 处理器: {key}")
         _REGISTRY[key] = fn
@@ -33,10 +34,12 @@ def async_payload_handler(field_name: str):
 
 
 def _str_dict(raw: Any) -> dict[str, Any]:
+    """把任意对象转为普通 dict，非 Mapping 时返回空字典。"""
     return dict(raw) if isinstance(raw, Mapping) else {}
 
 
 def _decode_bytes(raw: Any) -> bytes:
+    """把 bytes / base64 字符串 / 其它字符串统一解码为 bytes。"""
     if isinstance(raw, (bytes, bytearray)):
         return bytes(raw)
     if isinstance(raw, str) and raw:
@@ -48,6 +51,7 @@ def _decode_bytes(raw: Any) -> bytes:
 
 
 def _dispatch_maintenance_event(node_uuid: str, payload: dict[str, Any], *, is_result: bool) -> None:
+    """解析系统维护事件载荷并分发给维护服务的进度/结果处理入口。"""
     from src.apps.node_manager.services.maintenance_schemas import parse_system_maintenance_event
     from src.apps.node_manager.services.system_maintenance import NodeMaintenanceService
 
@@ -60,16 +64,19 @@ def _dispatch_maintenance_event(node_uuid: str, payload: dict[str, Any], *, is_r
 
 @async_payload_handler("system_maintenance_progress")
 def _on_system_maintenance_progress(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理系统维护进度事件。"""
     _dispatch_maintenance_event(node_uuid, payload, is_result=False)
 
 
 @async_payload_handler("system_maintenance_result")
 def _on_system_maintenance_result(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理系统维护结果事件。"""
     _dispatch_maintenance_event(node_uuid, payload, is_result=True)
 
 
 @async_payload_handler("upgrade_status")
 def _on_upgrade_status(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理 Agent 升级状态事件，转发给升级服务。"""
     from src.apps.node_manager.services.agent_upgrade import AgentUpgradeService
 
     phase = str(payload.get("phase") or payload.get("status") or "").strip().lower()
@@ -79,6 +86,7 @@ def _on_upgrade_status(node_uuid: str, payload: dict[str, Any]) -> None:
 
 
 def _handle_deploy_bundle_callback(node_uuid: str, payload: dict[str, Any], *, complete: bool) -> None:
+    """解析文件分发回执并更新任务进度；非法载荷仅告警忽略。"""
     from src.apps.group.file_send.node_protocol import (
         NodeCallbackPayloadError,
         parse_deploy_bundle_complete,
@@ -106,16 +114,19 @@ def _handle_deploy_bundle_callback(node_uuid: str, payload: dict[str, Any], *, c
 
 @async_payload_handler("deploy_bundle_progress")
 def _on_deploy_bundle_progress(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理文件分发下载进度回执。"""
     _handle_deploy_bundle_callback(node_uuid, payload, complete=False)
 
 
 @async_payload_handler("deploy_bundle_complete")
 def _on_deploy_bundle_complete(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理文件分发完成回执并更新任务进度。"""
     _handle_deploy_bundle_callback(node_uuid, payload, complete=True)
 
 
 @async_payload_handler("file_download_result")
 def _on_file_download_result(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理单文件下载结果：更新分发进度、记录失败事件并发布总线事件。"""
     from src.apps.group.file_send.models import File_DistributionTask
     from src.apps.node_manager.models import Node, Node_Event
     from src.apps.plugin.core.event_bus import EventBus
@@ -166,6 +177,7 @@ def _on_file_download_result(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("task_process")
 def _on_task_process(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理集群定时任务进程事件（启动/输出/停止）并刷新大屏状态。"""
     from src.apps.group.group_task.utils.GroupTaskResultUtil import GroupTaskResultUtil
     from src.apps.node_manager.services.maintenance_schemas import parse_task_process_payload
     from src.apps.screen.utils import screenUtil
@@ -203,6 +215,7 @@ def _on_task_process(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("shell_single_output")
 def _on_shell_single_output(node_uuid: str, payload: dict[str, Any]) -> None:
+    """发布单条命令输出块到插件命令端口。"""
     from src.apps.plugin.core.port_adapters import publish_command_output_chunk
 
     request_id = str(payload.get("request_id") or "").strip()
@@ -218,6 +231,7 @@ def _on_shell_single_output(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("shell_single_completed")
 def _on_shell_single_completed(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理单条命令完成回执：更新完成状态并发布哨兵。"""
     from src.apps.plugin.core.port_adapters import (
         publish_command_completion_sentinel,
         update_command_handle_completion,
@@ -248,6 +262,7 @@ def _on_shell_single_completed(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("command_async_output")
 def _on_command_async_output(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理集群命令执行输出事件并回填待处理结果存储。"""
     from src.apps.core.realtime.pending_result import pending_result_store
     from src.apps.group.commandExecution.utils.group_command_manager import GroupCommandManager
 
@@ -274,6 +289,7 @@ def _on_command_async_output(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("artifact_upload_result")
 def _on_artifact_upload_result(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理制品上传结果：校验字段后更新状态，完成时入队校验任务。"""
     from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
     from src.apps.plugin.core.port_adapters import (
         ARTIFACT_UPLOAD_ALLOWED_RESULT_FIELDS,
@@ -321,11 +337,13 @@ def _on_artifact_upload_result(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("plugin_runtime_log")
 def _on_plugin_runtime_log(node_uuid: str, payload: dict[str, Any]) -> None:
+    """记录节点插件运行日志（截断脱敏后写日志）。"""
     Log.info(f"[NodePluginLog] node={node_uuid} plugin={payload.get('plugin_id')} msg={str(payload.get('message') or '')[:512]}")
 
 
 @async_payload_handler("node_message")
 def _on_node_message(node_uuid: str, payload: dict[str, Any]) -> None:
+    """把节点上报消息落为节点事件。"""
     from django.utils import timezone
     from src.apps.node_manager.models import Node, Node_Event
 
@@ -344,6 +362,7 @@ def _on_node_message(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("action_failed")
 def _on_action_failed(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点 action 失败上报：记录告警并把失败回填待处理结果。"""
     from src.apps.core.realtime.pending_result import pending_result_store
 
     request_id = str(payload.get("request_id") or "").strip()
@@ -361,6 +380,7 @@ def _on_action_failed(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("system_operation_result")
 def _on_system_operation_result(node_uuid: str, payload: dict[str, Any]) -> None:
+    """把系统操作结果转发给系统操作服务处理。"""
     from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
     NodeSystemOperationService.handle_node_result(node_uuid, payload)
@@ -368,6 +388,7 @@ def _on_system_operation_result(node_uuid: str, payload: dict[str, Any]) -> None
 
 @async_payload_handler("remote_desktop_status")
 def _on_remote_desktop_status(node_uuid: str, payload: dict[str, Any]) -> None:
+    """把远程桌面会话状态写入缓存（1 小时 TTL）。"""
     sid = str(payload.get("session_id") or "").strip()
     if sid:
         cache.set(f"remote_desktop:node_status:{sid}", payload, timeout=3600)
@@ -375,6 +396,7 @@ def _on_remote_desktop_status(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("plugin_lifecycle")
 def _on_plugin_lifecycle(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点插件生命周期回执（卸载/同步结果）并转发插件管理器。"""
     from src.apps.plugin.core.manager import plugin_manager
 
     op = str(payload.get("operation") or payload.get("event") or "").strip().lower()
@@ -403,6 +425,7 @@ def _on_plugin_lifecycle(node_uuid: str, payload: dict[str, Any]) -> None:
 
 @async_payload_handler("drift_probe_result")
 def _on_drift_probe_result(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理配置漂移探测结果：基线或漂移探测分别交给对应服务。"""
     from src.apps.group.drift.services.baseline_service import BaselineService
     from src.apps.group.drift.services.drift_service import DriftService
     from src.apps.node_manager.models import Node

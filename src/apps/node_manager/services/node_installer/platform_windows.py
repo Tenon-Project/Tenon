@@ -1,3 +1,4 @@
+"""Windows 节点安装/卸载执行器：经 SSH 下发 PowerShell 命令。"""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -8,10 +9,12 @@ from src.apps.node_manager.services.node_installer.ssh_executor import SshSessio
 
 
 def _ps_quote(value: str) -> str:
+    """把值包装为 PowerShell 单引号字符串（内部单引号翻倍转义）。"""
     return "'" + str(value or "").replace("'", "''") + "'"
 
 
 def windows_download_command(url: str, destination: str, ca_path: str = "") -> str:
+    """构造 Windows 下载命令：有 CA 时用 curl 指定证书，否则用 Invoke-WebRequest。"""
     if ca_path:
         return (
             'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
@@ -22,6 +25,7 @@ def windows_download_command(url: str, destination: str, ca_path: str = "") -> s
 
 
 def windows_sha256_command(path: str, expected: str) -> str:
+    """构造 PowerShell SHA-256 校验命令，摘要不匹配时抛出异常。"""
     return (
         'powershell -NoProfile -ExecutionPolicy Bypass -Command '
         f'"$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath {_ps_quote(path)}).Hash.ToLower(); '
@@ -30,6 +34,7 @@ def windows_sha256_command(path: str, expected: str) -> str:
 
 
 async def _emit_or_raise(result: InstallStepResult, emit: Callable[[InstallStepResult], Awaitable[None]]) -> None:
+    """上报步骤结果；步骤失败时抛出 RuntimeError 中断流程。"""
     await emit(result)
     if not result.success:
         raise RuntimeError(result.log or result.step)
@@ -40,9 +45,11 @@ async def install(
     session: SshSession,
     emit: Callable[[InstallStepResult], Awaitable[None]],
 ) -> list[InstallStepResult]:
+    """Windows 安装主流程：停旧服务、下发配置与制品、校验、执行安装脚本并检查服务状态。"""
     results: list[InstallStepResult] = []
 
     async def _emit(result: InstallStepResult) -> None:
+        """收集步骤结果并上报，失败即中断。"""
         results.append(result)
         await _emit_or_raise(result, emit)
 
@@ -82,6 +89,7 @@ async def uninstall(
     results: list[InstallStepResult] = []
 
     async def _emit(result: InstallStepResult) -> None:
+        """收集步骤结果并上报，失败即中断。"""
         results.append(result)
         await _emit_or_raise(result, emit)
 

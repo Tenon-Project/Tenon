@@ -1,1 +1,1 @@
-"""Node remote install support."""
+"""节点远程安装支持包（安装编排、脚本与制品）。"""

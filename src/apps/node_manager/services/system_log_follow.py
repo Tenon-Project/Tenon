@@ -42,13 +42,18 @@ def _public_follow_error(error_code: object, error_message: object) -> tuple[str
 
 
 class SystemLogFollowError(Exception):
+    """日志跟随会话的可恢复错误，携带错误码、文案与建议 HTTP 状态。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """记录错误码、消息与建议 HTTP 状态。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class SystemLogFollowRequest:
+    """系统日志跟随请求的不可变输入。"""
+
     node_uuid: str
     source: str
     service_id: str
@@ -58,6 +63,7 @@ class SystemLogFollowRequest:
 
 
 def follow_to_dict(item: NodeLogFollowSession) -> dict[str, object]:
+    """把日志跟随会话序列化为响应字典，错误信息经白名单脱敏。"""
     error_code, error_message = _public_follow_error(item.error_code, item.error_message)
     return {
         "follow_id": str(item.follow_id), "node_uuid": str(item.node_id), "status": item.status,
@@ -70,8 +76,15 @@ def follow_to_dict(item: NodeLogFollowSession) -> dict[str, object]:
 
 
 class NodeSystemLogFollowService:
+    """节点系统日志实时跟随服务：会话创建、下发、回包处理与过期回收。"""
+
     @classmethod
     def create(cls, request: SystemLogFollowRequest, *, actor) -> NodeLogFollowSession:
+        """校验请求合法性并创建日志跟随会话（幂等键复用已有会话）。
+
+        Raises:
+            SystemLogFollowError: 请求非法、节点不存在、离线、协议不支持或幂等键冲突。
+        """
         if (
             request.source not in {"system", "kernel", "agent", "service"}
             or not 30 <= request.max_seconds <= 600
@@ -112,6 +125,7 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def dispatch_start(cls, follow_id: str) -> None:
+        """把已提交会话的流式下发任务入队；入队失败时标记会话失败。"""
         with transaction.atomic():
             item = NodeLogFollowSession.objects.select_for_update().filter(follow_id=follow_id, status=NodeLogFollowSession.Status.REQUESTED).first()
             if item is None:
@@ -123,6 +137,11 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def stop(cls, *, follow_id: str) -> NodeLogFollowSession:
+        """请求停止日志跟随：转入 STOPPING 并在提交后派发停止。
+
+        Raises:
+            SystemLogFollowError: 会话不存在。
+        """
         with transaction.atomic():
             item = NodeLogFollowSession.objects.select_for_update().filter(follow_id=follow_id).first()
             if item is None:
@@ -137,6 +156,7 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def dispatch_stop(cls, follow_id: str) -> None:
+        """停止派发入口：实际终止由 Worker 消费端按 STOPPING 状态逐帧判定。"""
         item = NodeLogFollowSession.objects.filter(follow_id=follow_id, status=NodeLogFollowSession.Status.STOPPING).first()
         if item is None:
             return
@@ -145,6 +165,7 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def handle_started(cls, node_uuid: str, data: dict) -> None:
+        """处理节点「跟随已开始」回包：置为 RUNNING 并推送状态事件。"""
         request_id = data.get("request_id")
         with transaction.atomic():
             item = NodeLogFollowSession.objects.select_for_update().filter(node_id=node_uuid, request_id=request_id, status=NodeLogFollowSession.Status.REQUESTED).first()
@@ -157,6 +178,7 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def handle_entry(cls, node_uuid: str, data: dict) -> None:
+        """处理单条日志回包：按序号去重计数，超限自动停止并推送条目事件。"""
         request_id, sequence, entry = data.get("request_id"), data.get("sequence"), data.get("entry")
         if not isinstance(sequence, int) or isinstance(sequence, bool) or not isinstance(entry, str) or len(entry) > 4096:
             return
@@ -177,6 +199,7 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def handle_result(cls, node_uuid: str, data: dict) -> None:
+        """处理节点跟随终态回包（stopped/completed/failed），超限会话强制记失败。"""
         request_id, status = data.get("request_id"), data.get("status")
         if status not in {"stopped", "completed", "failed"}:
             return
@@ -193,6 +216,7 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def _complete(cls, follow_id: str, *, status: str, error_code: str = "", error_message: str = "") -> None:
+        """把会话收口到终态并推送状态事件、写审计；已是终态则忽略。"""
         with transaction.atomic():
             item = NodeLogFollowSession.objects.select_for_update().filter(follow_id=follow_id).first()
             if item is None or item.status in {NodeLogFollowSession.Status.STOPPED, NodeLogFollowSession.Status.COMPLETED, NodeLogFollowSession.Status.FAILED, NodeLogFollowSession.Status.EXPIRED}:
@@ -204,6 +228,11 @@ class NodeSystemLogFollowService:
 
     @classmethod
     def expire_due(cls) -> int:
+        """把到期的活动会话批量标记为过期并推送事件。
+
+        Returns:
+            本次过期的会话数量。
+        """
         expired_ids: list[str] = []
         with transaction.atomic():
             rows = list(
@@ -227,11 +256,13 @@ class NodeSystemLogFollowService:
 
     @staticmethod
     def _publish_entry(follow_id: str, sequence: int, entry: str) -> None:
+        """经事件总线推送单条日志条目到会话 SSE。"""
         from src.apps.node_manager.services.system_log_follow_events import publish_follow_event
         publish_follow_event(follow_id, "node.system_log.follow.entry", {"sequence": sequence, "entry": entry})
 
     @staticmethod
     def _publish_status(follow_id: str, phase: str) -> None:
+        """推送会话状态变更事件（错误信息经白名单脱敏）。"""
         item = NodeLogFollowSession.objects.filter(follow_id=follow_id).first()
         if item is None:
             return
@@ -241,6 +272,7 @@ class NodeSystemLogFollowService:
 
     @staticmethod
     def _audit(follow_id: str, phase: str) -> None:
+        """写入日志跟随阶段审计记录（幂等键按会话、阶段与状态组合）。"""
         item = NodeLogFollowSession.objects.select_related("node").filter(follow_id=follow_id).first()
         if item is None:
             return

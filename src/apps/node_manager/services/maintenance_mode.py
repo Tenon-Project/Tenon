@@ -21,13 +21,18 @@ HOOK_FAILURE_BLOCKING_CODES = frozenset({
 
 
 class MaintenanceModeError(Exception):
+    """维护模式的可预期业务错误，携带错误码、文案与建议 HTTP 状态。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误码、文案与 HTTP 状态。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class MaintenanceModeRequest:
+    """进入维护模式的请求参数（节点、原因、幂等键、到期时间与任务策略）。"""
+
     node_uuid: str
     reason: str
     idempotency_key: str
@@ -36,6 +41,8 @@ class MaintenanceModeRequest:
 
 
 class NodeMaintenanceModeService:
+    """节点维护窗口状态机：申请、审批、排空、进入、退出、延长与到期处理。"""
+
     @classmethod
     def enter_from_cluster(cls, command: MaintenanceModeRequest, *, actor, cluster_run_id: str) -> NodeMaintenanceWindow:
         """已通过集群审批后的内部入口；复用预检和排空 Hook，绝不额外修改领域工作负载。"""
@@ -67,6 +74,7 @@ class NodeMaintenanceModeService:
 
     @classmethod
     def enter(cls, command: MaintenanceModeRequest, *, actor) -> NodeMaintenanceWindow:
+        """校验参数后创建维护窗口并提交审批；审批放行时直接进入预检。"""
         if command.task_strategy not in {"block_only", "wait", "drain", "pause"}:
             raise MaintenanceModeError("TASK_STRATEGY_INVALID", "维护任务处理策略非法")
         if command.expires_at <= timezone.now():
@@ -142,6 +150,7 @@ class NodeMaintenanceModeService:
 
     @classmethod
     def resume_approved(cls, window_id: str, approval_request_id: str) -> NodeMaintenanceWindow:
+        """审批通过后恢复等待中的窗口，进入预检阶段。"""
         with transaction.atomic():
             window = NodeMaintenanceWindow.objects.select_for_update().get(window_id=window_id)
             if window.status != NodeMaintenanceWindow.Status.WAITING_APPROVAL:
@@ -192,6 +201,7 @@ class NodeMaintenanceModeService:
 
     @classmethod
     def _entered(cls, window_id: str) -> None:
+        """维护生效回调：执行 entered Hook，失败则把窗口收敛为失败。"""
         outcomes = MaintenanceHookService.execute(window_id=window_id, hook_name="node.maintenance.entered")
         with transaction.atomic():
             window = NodeMaintenanceWindow.objects.select_for_update().get(window_id=window_id)
@@ -246,6 +256,7 @@ class NodeMaintenanceModeService:
 
     @classmethod
     def exit(cls, window_id: str) -> NodeMaintenanceWindow:
+        """申请退出维护窗口（活跃、排空、已过期或可恢复 Hook 失败时允许）。"""
         with transaction.atomic():
             window = NodeMaintenanceWindow.objects.select_for_update().get(window_id=window_id)
             recoverable_hook_failure = (
@@ -261,6 +272,7 @@ class NodeMaintenanceModeService:
 
     @classmethod
     def extend(cls, window_id: str, expires_at: datetime) -> NodeMaintenanceWindow:
+        """延长维护窗口到期时间；已过期窗口恢复为对应运行状态。"""
         if expires_at <= timezone.now():
             raise MaintenanceModeError("MAINTENANCE_EXPIRY_INVALID", "维护结束时间必须在未来")
         with transaction.atomic():
@@ -277,6 +289,7 @@ class NodeMaintenanceModeService:
 
     @classmethod
     def process_exit(cls, window_id: str) -> None:
+        """执行退出 Hook（exiting → exited），完成后收敛窗口为已完成或失败。"""
         exiting = MaintenanceHookService.execute(window_id=window_id, hook_name="node.maintenance.exiting")
         exited = MaintenanceHookService.execute(window_id=window_id, hook_name="node.maintenance.exited") if all(item.ok for item in exiting) else ()
         with transaction.atomic():
@@ -370,6 +383,7 @@ class NodeMaintenanceModeService:
 
     @staticmethod
     def is_node_schedulable(node_uuid: str) -> bool:
+        """判断节点当前是否允许调度新任务（无阻断型维护窗口即为 True）。"""
         return not NodeMaintenanceWindow.objects.filter(
             node_id=node_uuid,
             block_new_tasks=True,
@@ -380,6 +394,7 @@ class NodeMaintenanceModeService:
 
     @staticmethod
     def _audit(window: NodeMaintenanceWindow, phase: str) -> None:
+        """写入维护窗口生命周期阶段的审计记录（按幂等键去重）。"""
         from src.apps.core.audit.publisher import default_audit_publisher
         default_audit_publisher.write(
             action_id="node_manager.maintenance_window",

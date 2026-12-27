@@ -1,3 +1,4 @@
+"""节点 Docker 管理的 REST 视图：动作规范化、权限裁决与节点 RPC 派发。"""
 import uuid
 
 from django.http import HttpRequest, HttpResponse
@@ -74,6 +75,7 @@ def normalize_docker_action(resource: str, operation: str) -> tuple[str | None, 
 
 
 def _load_json(request: HttpRequest) -> dict | None:
+    """读取已校验的 JSON 请求体；解析失败返回 None，空体返回空字典。"""
     try:
         data = request.validated_data
     except Exception as e:
@@ -85,6 +87,7 @@ def _load_json(request: HttpRequest) -> dict | None:
 
 
 def _get_user_node(request: HttpRequest, node_uuid: str) -> tuple[Node | None, HttpResponse | None]:
+    """解析请求对应的节点并校验登录与节点可见权限；失败时返回 (None, 错误响应)。"""
     if not node_uuid or not node_uuid_exists(node_uuid):
         return None, api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"))
     user_id = get_user_id_from_request(request)
@@ -98,11 +101,13 @@ def _get_user_node(request: HttpRequest, node_uuid: str) -> tuple[Node | None, H
 
 
 def _is_node_online(node: Node) -> bool:
+    """判断节点网关是否在线（结合落库在线状态）。"""
     base_info = Node_BaseInfo.objects.filter(node=node).first()
     return is_node_gateway_online(str(node.uuid), persisted_online=bool(base_info and base_info.online))
 
 
 def _parse_bool(value, default: bool = False) -> bool:
+    """把宽松布尔输入归一化为 bool；None 时返回默认值。"""
     if value is None:
         return default
     if isinstance(value, bool):
@@ -111,10 +116,12 @@ def _parse_bool(value, default: bool = False) -> bool:
 
 
 def required_docker_permission(operation: str) -> str:
+    """返回 Docker 操作所需的权限码（读操作 / 写操作二分）。"""
     return DOCKER_MANAGER_PERMISSION if operation in READ_OPERATIONS else DOCKER_WRITE_PERMISSION
 
 
 def user_has_docker_permission(user, operation: str, *, node_uuid=None) -> bool:
+    """判断用户是否具备执行指定 Docker 操作的权限（可限定到具体节点）。"""
     if not user:
         return False
     perm = required_docker_permission(operation)
@@ -125,6 +132,7 @@ def user_has_docker_permission(user, operation: str, *, node_uuid=None) -> bool:
 
 
 def _audit_target(payload: dict) -> str:
+    """从 payload 中挑选最具代表性的资源标识作为审计目标。"""
     for key in (
             "container", "container_id", "container_name", "image", "image_id", "repository",
             "network", "network_id", "volume", "volume_name", "project", "project_name",
@@ -136,6 +144,7 @@ def _audit_target(payload: dict) -> str:
 
 
 def _write_docker_log(request: HttpRequest, node: Node, resource: str, operation: str, payload: dict):
+    """按操作类型写入访问日志或审计记录。"""
     user_id = get_user_id_from_request(request)
     action_label = f"{resource}.{operation}"
     content = f"节点: {node.name}({node.uuid}) 操作: {action_label} 目标: {_audit_target(payload)}"
@@ -193,6 +202,7 @@ def dispatch_docker_action(
         resource: str,
         operation: str,
 ) -> HttpResponse:
+    """规范化并派发 Docker 管理动作：权限裁决、payload 组装、RPC 下发与审计。"""
     node, error = _get_user_node(request, node_uuid)
     if error:
         return error

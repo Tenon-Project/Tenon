@@ -1,3 +1,4 @@
+"""节点 SSH 凭据存储：落库凭据的加解密与 Redis 临时凭据暂存。"""
 from __future__ import annotations
 
 import base64
@@ -23,6 +24,7 @@ EPHEMERAL_SSH_DOMAIN = "node_install_ephemeral_ssh"
 
 
 def _credential_cipher() -> tuple[SymmetricCipher, bytes]:
+    """构造凭据加密器与遗留 Fernet 密钥材料（用于旧密文兼容解密）。"""
     secret_bytes = settings.SECRET_KEY.encode("utf-8")
     key_material = hashlib.sha256(secret_bytes).digest()
     return (
@@ -32,6 +34,7 @@ def _credential_cipher() -> tuple[SymmetricCipher, bytes]:
 
 
 def encrypt_text(value: str | None) -> str:
+    """加密明文字符串；空值返回空串。"""
     if not value:
         return ""
     cipher, _ = _credential_cipher()
@@ -39,6 +42,11 @@ def encrypt_text(value: str | None) -> str:
 
 
 def decrypt_text(ciphertext: str | None) -> str:
+    """解密密文；空值返回空串。
+
+    Raises:
+        ValueError: 密文无法解密。
+    """
     if not ciphertext:
         return ""
     cipher, legacy_key = _credential_cipher()
@@ -49,6 +57,7 @@ def decrypt_text(ciphertext: str | None) -> str:
 
 
 def mask_text(value: str | None) -> str:
+    """对敏感文本做首尾保留式脱敏。"""
     if not value:
         return ""
     text = str(value)
@@ -58,6 +67,11 @@ def mask_text(value: str | None) -> str:
 
 
 def _normalize_auth_method(value: int | str) -> int:
+    """把认证方式输入归一化为枚举值。
+
+    Raises:
+        ValueError: 认证方式不受支持。
+    """
     if value in ("password", "1", 1, NodeSshCredential.AuthMethod.PASSWORD):
         return int(NodeSshCredential.AuthMethod.PASSWORD)
     if value in ("private_key", "2", 2, NodeSshCredential.AuthMethod.PRIVATE_KEY):
@@ -66,6 +80,7 @@ def _normalize_auth_method(value: int | str) -> int:
 
 
 def credential_to_plain(credential: NodeSshCredential) -> PlainSshCredential:
+    """把落库凭据解密还原为明文执行凭据。"""
     secret = decrypt_text(credential.secret_ciphertext)
     passphrase = decrypt_text(credential.passphrase_ciphertext)
     if int(credential.auth_method) == int(NodeSshCredential.AuthMethod.PASSWORD):
@@ -94,6 +109,7 @@ def upsert_credential(
     *,
     host_key_sha256: str = "",
 ) -> NodeSshCredential:
+    """创建或更新节点 SSH 凭据，端点不变时保留既有主机指纹。"""
     auth_method = _normalize_auth_method(credential.auth_method)
     next_host = str(credential.host or "").strip()
     next_port = int(credential.port or 22)
@@ -128,6 +144,7 @@ def upsert_credential(
 
 
 def _ephemeral_ssh_key(task_id: str) -> str:
+    """构造临时 SSH 凭据的 Redis 缓存键。"""
     return f"{CACHE_PREFIX_INSTALL_EPHEMERAL_SSH}{str(task_id or '').strip()}"
 
 
@@ -164,6 +181,7 @@ def store_ephemeral_ssh_credential(
 
 
 def load_ephemeral_ssh_credential(task_id: str) -> PlainSshCredential | None:
+    """读取并解密临时 SSH 凭据；不存在、过期或篡改时删除缓存并返回 None。"""
     normalized_task_id = str(task_id or "").strip()
     if not normalized_task_id:
         return None
@@ -197,21 +215,29 @@ def load_ephemeral_ssh_credential(task_id: str) -> PlainSshCredential | None:
 
 
 def clear_ephemeral_ssh_credential(task_id: str) -> None:
+    """删除任务的临时 SSH 凭据缓存。"""
     normalized_task_id = str(task_id or "").strip()
     if normalized_task_id:
         cache.delete(_ephemeral_ssh_key(normalized_task_id))
 
 
 def delete_credential(node: Node) -> bool:
+    """删除节点已保存的 SSH 凭据，返回是否确有删除。"""
     deleted, _ = NodeSshCredential.objects.filter(node=node).delete()
     return bool(deleted)
 
 
 def load_credential(node: Node) -> NodeSshCredential | None:
+    """读取节点已保存的 SSH 凭据记录。"""
     return NodeSshCredential.objects.filter(node=node).first()
 
 
 def read_plain_credential(node: Node) -> PlainSshCredential:
+    """读取并解密节点已保存的 SSH 凭据。
+
+    Raises:
+        ValueError: 节点没有已保存凭据。
+    """
     credential = load_credential(node)
     if credential is None:
         raise ValueError("SSH 凭据不存在")
@@ -219,6 +245,7 @@ def read_plain_credential(node: Node) -> PlainSshCredential:
 
 
 def mask_credential(credential: NodeSshCredential | None) -> dict:
+    """返回凭据的存在性与脱敏摘要，不含任何秘密材料。"""
     if credential is None:
         return {"exists": False}
     return {
@@ -233,4 +260,5 @@ def mask_credential(credential: NodeSshCredential | None) -> dict:
 
 
 def credential_snapshot(node: Node) -> dict:
+    """返回节点凭据的脱敏快照（不存在时 exists=False）。"""
     return mask_credential(load_credential(node))

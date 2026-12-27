@@ -36,11 +36,13 @@ FALLBACK_CONSUMER_GROUP = "django-telemetry-fallback"
 
 
 def fallback_table_handler(table_name: str):
+    """注册一个遥测降级表的批量入库处理器。"""
     key = str(table_name or "").strip()
     if not key:
         raise ValueError("table_name 不能为空")
 
     def _decorator(fn: FallbackHandlerFn) -> FallbackHandlerFn:
+        """把处理器登记到降级表注册表；表名重复时抛错。"""
         if key in _TABLE_REGISTRY:
             raise ValueError(f"重复注册遥测降级表处理器: {key}")
         _TABLE_REGISTRY[key] = fn
@@ -50,6 +52,7 @@ def fallback_table_handler(table_name: str):
 
 
 def _ival(v: Any, default: int = 0) -> int:
+    """宽松转整数，失败返回默认值。"""
     try:
         return int(v) if v is not None else default
     except (TypeError, ValueError):
@@ -57,6 +60,7 @@ def _ival(v: Any, default: int = 0) -> int:
 
 
 def _opt_ival(v: Any) -> int | None:
+    """转可空整数，失败返回 None。"""
     if v is None:
         return None
     try:
@@ -66,6 +70,7 @@ def _opt_ival(v: Any) -> int | None:
 
 
 def _fval(v: Any, default: float = 0.0) -> float:
+    """宽松转浮点数，失败返回默认值。"""
     try:
         return float(v) if v is not None else default
     except (TypeError, ValueError):
@@ -73,6 +78,7 @@ def _fval(v: Any, default: float = 0.0) -> float:
 
 
 def _opt_fval(v: Any) -> float | None:
+    """转可空浮点数，失败返回 None。"""
     if v is None:
         return None
     try:
@@ -158,6 +164,7 @@ def _payload_rows(payload: Any) -> list[dict[str, Any]]:
 
 @fallback_table_handler("st_node_usage")
 def _insert_node_usage(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_node_usage 降级表，返回写入行数。"""
     objs = [
         TelemetryNodeUsage(
             node_uuid=node_uuid,
@@ -179,6 +186,7 @@ def _insert_node_usage(items: list[tuple[str, dict[str, Any]]]) -> int:
 
 @fallback_table_handler("st_node_cpu_core")
 def _insert_cpu_core(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_node_cpu_core 降级表，返回写入行数。"""
     objs = [
         TelemetryCpuCoreUsage(
             node_uuid=node_uuid,
@@ -194,6 +202,7 @@ def _insert_cpu_core(items: list[tuple[str, dict[str, Any]]]) -> int:
 
 @fallback_table_handler("st_node_network")
 def _insert_network(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_node_network 降级表，返回写入行数。"""
     objs = [
         TelemetryNetworkUsage(
             node_uuid=node_uuid,
@@ -210,6 +219,7 @@ def _insert_network(items: list[tuple[str, dict[str, Any]]]) -> int:
 
 @fallback_table_handler("st_node_accelerator")
 def _insert_accelerator(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_node_accelerator 降级表，返回写入行数。"""
     objs = [
         TelemetryAcceleratorUsage(
             node_uuid=node_uuid,
@@ -234,6 +244,7 @@ def _insert_accelerator(items: list[tuple[str, dict[str, Any]]]) -> int:
 
 @fallback_table_handler("st_node_disk_health")
 def _insert_disk_health(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_node_disk_health 降级表，返回写入行数。"""
     objs = [
         TelemetryNodeDiskHealth(
             node_uuid=node_uuid,
@@ -253,6 +264,7 @@ def _insert_disk_health(items: list[tuple[str, dict[str, Any]]]) -> int:
 
 @fallback_table_handler("st_node_accelerator_process")
 def _insert_accelerator_process(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_node_accelerator_process 降级表，返回写入行数。"""
     objs = [
         TelemetryAcceleratorProcess(
             node_uuid=node_uuid,
@@ -275,6 +287,7 @@ def _insert_accelerator_process(items: list[tuple[str, dict[str, Any]]]) -> int:
 
 @fallback_table_handler("st_plugin_metric")
 def _insert_plugin_metric(items: list[tuple[str, dict[str, Any]]]) -> int:
+    """批量写入 st_plugin_metric 降级表，返回写入行数。"""
     objs = [
         TelemetryPluginMetric(
             plugin_id=str(row.get("plugin_id") or "")[:100],
@@ -298,6 +311,7 @@ FALLBACK_TABLE_HANDLERS: MappingProxyType[str, FallbackHandlerFn] = MappingProxy
 
 
 def _decode_stream_fields(raw_fields: Mapping[Any, Any]) -> dict[str, str]:
+    """把 Redis Stream 原始字段（bytes）解码为字符串字典。"""
     decoded: dict[str, str] = {}
     for k, v in raw_fields.items():
         ks = k.decode("utf-8", errors="replace") if isinstance(k, bytes) else str(k)
@@ -317,6 +331,7 @@ class TelemetryFallbackConsumer:
         consumer_name: str | None = None,
         redis_factory=None,
     ):
+        """初始化 Stream key、消费组名与消费者标识。"""
         self.stream_key = stream_key
         self.group_name = group_name
         self.consumer_name = consumer_name or f"{socket.gethostname()}-{os.getpid()}"
@@ -325,9 +340,11 @@ class TelemetryFallbackConsumer:
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
+        """发出停止信号，消费循环将在本轮结束后退出。"""
         self._stop_event.set()
 
     def _ensure_group(self, client) -> None:
+        """确保消费组已创建（BUSYGROUP 视为已存在）。"""
         if self._group_ready:
             return
         try:
@@ -338,6 +355,11 @@ class TelemetryFallbackConsumer:
         self._group_ready = True
 
     def run_once(self, *, count: int = 200, block_ms: int = 1000) -> int:
+        """读取一批 Stream 消息，归一化后按表批量入库并 ACK。
+
+        Returns:
+            本批实际写入的总行数。
+        """
         client = self._redis_factory()
         self._ensure_group(client)
         batches = client.xreadgroup(
@@ -388,6 +410,7 @@ class TelemetryFallbackConsumer:
         return inserted
 
     def run(self, stop_event: threading.Event | None = None) -> None:
+        """消费主循环：持续读批入库，异常时指数退避重试直到停止。"""
         stop_flag = stop_event or self._stop_event
         backoff = 1.0
         Log.info(f"[TelemetryFallback] Stream 消费者启动 stream={self.stream_key} consumer={self.consumer_name}")
