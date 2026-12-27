@@ -16,7 +16,7 @@ _COMMAND_MODULE_PREFIX = 'backend.management.commands.'
 
 
 def _management_command_plugin(plugin: object) -> object:
-    """Expose an SDK service to plugin code while preserving legacy plugin objects."""
+    """向插件命令代码暴露 SDK 服务，同时兼容遗留插件对象（无 sdk_service 属性）。"""
     try:
         return plugin.sdk_service
     except AttributeError:

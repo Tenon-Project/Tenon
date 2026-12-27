@@ -18,15 +18,20 @@ MAX_INVOCATION_DELEGATION_TTL_SECONDS = 600
 
 
 def _b64encode(value: bytes) -> str:
+    """进行 URL 安全的 Base64 编码（去掉尾部填充符）。"""
     return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
 
 def _b64decode(value: str) -> bytes:
+    """进行 URL 安全的 Base64 解码（自动补齐填充符）。"""
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
 class InvocationDelegationCodec:
+    """调用委托编解码器：签发与校验绑定目标 API 和最终用户的短期 HMAC 签名引用。"""
+
     def __init__(self, signing_key: bytes, *, clock=time.time) -> None:
+        """初始化签名密钥与时钟源；密钥不足 16 字节即拒绝。"""
         if type(signing_key) is not bytes or len(signing_key) < 16:
             raise ValueError("调用委托签名密钥至少需要 16 字节")
         if not callable(clock):
@@ -35,6 +40,12 @@ class InvocationDelegationCodec:
         self._clock = clock
 
     def issue(self, request: InvocationDelegationIssueRequest) -> InvocationDelegationLease:
+        """签发调用委托：把请求载荷与 nonce 签名后编码为短期引用串。
+
+        Raises:
+            TypeError: 请求类型不符。
+            ValueError: 已过期或有效期超过 600 秒上限。
+        """
         if type(request) is not InvocationDelegationIssueRequest:
             raise TypeError("调用委托签发请求类型无效")
         now = int(self._clock())
@@ -71,6 +82,14 @@ class InvocationDelegationCodec:
         api_name: str,
         expected_purpose: str,
     ) -> dict[str, object]:
+        """校验委托引用：验签、时效与调用方/目标/API/用途绑定全部通过才返回委托事实。
+
+        Returns:
+            含签发方、最终用户、项目、用途与 delegation_id 的字典。
+
+        Raises:
+            PermissionError: 引用无效、过期或绑定不匹配。
+        """
         if type(reference) is not str or not reference or len(reference) > 4096:
             raise PermissionError("invocation_delegation_invalid")
         try:
@@ -129,6 +148,7 @@ class InvocationDelegationCodec:
 
 
 def default_invocation_delegation_signing_key() -> bytes:
+    """从 Django SECRET_KEY 派生调用委托的默认签名密钥。"""
     from django.conf import settings
 
     return hashlib.sha256(

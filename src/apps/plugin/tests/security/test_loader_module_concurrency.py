@@ -1,3 +1,5 @@
+"""插件模块加载并发安全回归测试：命名空间注册、迟到相对导入与失败清理。"""
+
 from concurrent.futures import ThreadPoolExecutor
 import importlib
 import importlib.machinery
@@ -12,6 +14,7 @@ from src.apps.plugin.core.loader import PluginLoader, PluginModuleLoadError
 
 @pytest.fixture
 def plugin_source(tmp_path):
+    """构造含 dataclass 与迟到相对导入的样例插件目录，用例结束后清理 sys.modules。"""
     plugin_id = "module-sample-" + uuid4().hex[:12]
     plugin_dir = tmp_path / "family" / plugin_id
     backend = plugin_dir / "backend"
@@ -41,11 +44,13 @@ def plugin_source(tmp_path):
 
 
 def load(source):
+    """通过加载器手动装载样例插件的 backend 模块并返回插件类。"""
     plugin_id, _directory, backend, manifest = source
     return PluginLoader()._find_plugin_class(plugin_id, str(backend), manifest, sandbox_disabled=False, permissions=[])
 
 
 def test_grouped_plugin_registers_parent_namespace_and_supports_late_relative_import(plugin_source):
+    """分组布局插件应注册父命名空间，且 backend 内的迟到相对导入可正常解析。"""
     plugin_id, directory, _backend, _manifest = plugin_source
     assert f"plugins.{plugin_id}" not in sys.modules
     assert load(plugin_source) is not None
@@ -59,12 +64,14 @@ def test_grouped_plugin_registers_parent_namespace_and_supports_late_relative_im
 
 
 def test_concurrent_manual_loads_cannot_remove_each_others_dataclass_module(plugin_source, monkeypatch):
+    """并发手动加载不得互相摘除对方正在执行的模块，dataclass 定义应保持可用。"""
     plugin_id, _directory, _backend, _manifest = plugin_source
     entered, release = threading.Event(), threading.Event()
     original = importlib.machinery.SourceFileLoader.get_code
     calls = []
 
     def compile_entry(loader, fullname):
+        """拦截首次 backend 编译以制造受控的并发窗口。"""
         if fullname == f"plugins.{plugin_id}.backend":
             calls.append(threading.get_ident())
             if len(calls) == 1:
@@ -91,11 +98,13 @@ def test_concurrent_manual_loads_cannot_remove_each_others_dataclass_module(plug
 
 
 def test_normal_import_waits_until_manual_entry_execution_finishes(plugin_source, monkeypatch):
+    """普通 import 应等待手动加载入口执行完成，而不是读到半初始化模块。"""
     plugin_id, _directory, _backend, _manifest = plugin_source
     entered, release = threading.Event(), threading.Event()
     original = importlib.machinery.SourceFileLoader.get_code
 
     def compile_entry(loader, fullname):
+        """拦截首次 backend 编译以阻塞手动加载线程。"""
         if fullname == f"plugins.{plugin_id}.backend":
             entered.set()
             assert release.wait(3)
@@ -116,6 +125,7 @@ def test_normal_import_waits_until_manual_entry_execution_finishes(plugin_source
 
 
 def test_failed_load_cleans_backend_but_keeps_parent_ready_for_retry(plugin_source):
+    """加载失败应清理 backend 模块但保留父命名空间，修复源码后可直接重试。"""
     plugin_id, _directory, backend, _manifest = plugin_source
     source = backend / "__init__.py"
     valid = source.read_text()

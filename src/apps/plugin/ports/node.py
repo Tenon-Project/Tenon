@@ -1,4 +1,4 @@
-"""NodePort — 节点信息访问接口"""
+"""节点信息访问接口（NodePort）。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -7,6 +7,8 @@ from typing import Protocol, List, Optional
 
 @dataclass
 class NodeSummary:
+    """节点摘要信息：供列表展示的最小字段集。"""
+
     uuid: str
     name: str
     ip: str
@@ -19,6 +21,8 @@ class NodeSummary:
 
 @dataclass
 class NodeDetail:
+    """节点详细信息：在摘要基础上补充操作系统与硬件规格。"""
+
     uuid: str
     name: str
     ip: str
@@ -33,6 +37,8 @@ class NodeDetail:
 
 @dataclass
 class NodeUsage:
+    """节点实时使用率快照：CPU、内存、swap、磁盘 IO 与网络统计。"""
+
     cpu_usage: float = 0.0
     memory_used: int = 0
     memory_total: int = 0

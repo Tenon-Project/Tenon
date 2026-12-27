@@ -7,6 +7,8 @@ from .secrets import SecretLookupRequest, SecretWriteRequest
 
 @dataclass(frozen=True)
 class SecretBatchRequest:
+    """密钥批量读/写请求：限定同一所有者与命名空间，键数 1..256 且总量不超 8 MiB。"""
+
     plugin_id: str
     namespace: str
     key: str
@@ -16,6 +18,7 @@ class SecretBatchRequest:
     actor_id: int | None = None
 
     def __post_init__(self):
+        """校验键/值元组合法性并逐项复用单条请求的校验规则。"""
         SecretLookupRequest(self.plugin_id, self.namespace, self.key)
         if type(self.keys) is not tuple or not 1 <= len(self.keys) <= 256:
             raise ValueError('Secret batch requires 1..256 keys')

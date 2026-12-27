@@ -104,7 +104,7 @@ def registry() -> PluginRegistry:
 
 
 class TestRegistryMenuPolicyIntegration:
-    """register_frontend_component 与菜单目录的集成行为。"""
+    """前端组件注册与菜单目录的集成行为。"""
 
     def _register(
         self,
@@ -116,6 +116,7 @@ class TestRegistryMenuPolicyIntegration:
         menu_title_key: str = "plugin.demo.menu.title",
         **extra: object,
     ) -> None:
+        """以 demo 插件身份注册一个前端组件，菜单字段按参数可控覆盖。"""
         registry.register_frontend_component(
             "demo",
             component_name,

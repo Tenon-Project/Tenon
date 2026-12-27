@@ -1,4 +1,4 @@
-"""NotificationPort - reusable host-managed notification delivery for plugins."""
+"""宿主托管的通知投递契约（NotificationPort），供插件复用发送站内通知。"""
 from __future__ import annotations
 
 import json
@@ -21,6 +21,7 @@ def _has_dot_segment(path: str) -> bool:
 
 
 def _freeze_json_value(value: object, *, depth: int = 0) -> object:
+    """把规范 JSON 值递归冻结为不可变结构（Mapping→MappingProxyType、list→tuple），限深 20 层。"""
     if depth > 20:
         raise ValueError("metadata 嵌套过深")
     if value is None or type(value) in {str, int, float, bool}:
@@ -38,6 +39,7 @@ def _freeze_json_value(value: object, *, depth: int = 0) -> object:
 
 
 def _plain_json_value(value: object) -> object:
+    """把冻结结构还原为可变 dict/list 的普通 JSON 值。"""
     if type(value) is MappingProxyType:
         return {key: _plain_json_value(item) for key, item in value.items()}
     if type(value) is tuple:
@@ -46,6 +48,11 @@ def _plain_json_value(value: object) -> object:
 
 
 def _canonical_metadata(value: object) -> Mapping[str, object]:
+    """校验并规范化 metadata/variables：必须是 4096 字节以内的规范 JSON 对象。
+
+    Raises:
+        ValueError: 类型不符、含非规范 JSON 值或超出大小限制。
+    """
     if value is None:
         return MappingProxyType({})
     if type(value) is dict:
@@ -73,6 +80,8 @@ def _canonical_metadata(value: object) -> Mapping[str, object]:
 
 @dataclass(frozen=True, slots=True)
 class _NotificationSendRequestBase:
+    """通知发送请求的冻结字段载体：敏感字段（收件人/标题/内容）不参与 repr。"""
+
     plugin_id: str
     user_ids: Sequence[int] = field(repr=False)
     title: str = field(repr=False)
@@ -90,6 +99,8 @@ class _NotificationSendRequestBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class NotificationSendRequest(_NotificationSendRequestBase):
+    """通知发送请求：构造时完成全部字段校验与规范化，失败即抛 ValueError。"""
+
     def __init__(
         self,
         plugin_id: str,
@@ -174,23 +185,26 @@ class NotificationSendRequest(_NotificationSendRequestBase):
         )
 
     def metadata_payload(self) -> dict[str, object]:
-        """Return a detached JSON object for Host persistence and hashing."""
+        """返回脱离冻结结构的普通 JSON 对象，供宿主持久化与哈希使用。"""
 
         return _plain_json_value(self.metadata)
 
     def variables_payload(self) -> dict[str, object]:
-        """Return a detached plain JSON object for template variables hashing and rendering."""
+        """返回模板变量的普通 JSON 对象，供哈希与渲染使用。"""
 
         return _plain_json_value(self.variables)
 
 
 @dataclass(frozen=True, slots=True)
 class NotificationSendResult:
+    """通知投递结果：成功/跳过计数与是否命中幂等重放。"""
+
     delivered_count: int
     skipped_count: int
     replayed: bool = False
 
     def __post_init__(self):
+        """校验计数字段为非负整数、replayed 为 bool。"""
         if (
             type(self.delivered_count) is not int
             or self.delivered_count < 0
@@ -203,6 +217,8 @@ class NotificationSendResult:
 
 
 class NotificationPort(Protocol):
+    """通知投递端口契约：由宿主 Port 适配器实现，插件只依赖本接口。"""
+
     def send(self, request: NotificationSendRequest) -> NotificationSendResult:
         ...
 

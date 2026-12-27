@@ -87,25 +87,35 @@ STACK_FRAME_RE = re.compile(
 
 
 class PluginDevtoolsError(ValueError):
+    """插件开发者工具链统一异常基类，携带错误码与可重试标记。"""
+
     code = "PLUGIN_DEVTOOLS_ERROR"
     retryable = False
 
 
 class PluginPreferenceValidationError(PluginDevtoolsError):
+    """用户偏好校验失败异常。"""
+
     code = "PLUGIN_PREFERENCE_VALIDATION_ERROR"
 
 
 class PluginPreferenceConflictError(PluginDevtoolsError):
+    """用户偏好乐观锁版本冲突异常，客户端可刷新后重试。"""
+
     code = "PLUGIN_PREFERENCE_VERSION_CONFLICT"
     retryable = True
 
 
 class PluginDevtoolsUnavailableError(PluginDevtoolsError):
+    """开发者工具能力暂不可用异常（如会话数达上限）。"""
+
     code = "PLUGIN_DEVTOOLS_UNAVAILABLE"
     retryable = True
 
 
 class PluginDevtoolsPermissionError(PluginDevtoolsError, PermissionError):
+    """插件权限不足异常，同时映射为 Django 权限拒绝。"""
+
     code = "PLUGIN_PERMISSION_DENIED"
 
 
@@ -120,34 +130,42 @@ class ProbeRequest:
 
     @property
     def _request(self):
+        """返回被代理的原始底层 request 对象。"""
         return self.source._request
 
     @property
     def GET(self):
+        """以校验后的查询参数模拟 GET 属性。"""
         return self.validated_query_params
 
     @property
     def query_params(self):
+        """返回经过 serializer 校验的查询参数。"""
         return self.validated_query_params
 
     @property
     def data(self):
+        """返回经过 serializer 校验的请求体数据。"""
         return self.validated_data
 
     @property
     def context(self):
+        """透传原始 request 的视图上下文。"""
         return self.source.context
 
     @property
     def principal(self):
+        """透传原始 request 的调用主体。"""
         return self.source.principal
 
     @property
     def user(self):
+        """透传原始 request 的当前用户。"""
         return self.source.user
 
 
 def get_plugin(plugin_id: str) -> Plugin:
+    """按插件名加载插件记录，不存在或缺少标识时抛出异常。"""
     plugin_id = str(plugin_id or "").strip()
     if not plugin_id:
         raise PluginDevtoolsError("缺少 plugin_id")
@@ -158,6 +176,7 @@ def get_plugin(plugin_id: str) -> Plugin:
 
 
 def _plugin_permission_names(plugin: Plugin) -> list[str]:
+    """合并 manifest 声明与数据库落库的权限码，去重并保持声明顺序。"""
     names: list[str] = []
     for permission in get_manifest_permission_names(plugin.manifest or {}):
         if permission not in names:
@@ -170,15 +189,18 @@ def _plugin_permission_names(plugin: Plugin) -> list[str]:
 
 
 def require_plugin_declared_permission(plugin: Plugin, permission: str) -> None:
+    """校验插件清单确实声明了指定权限，未声明时拒绝执行。"""
     if not permission_matches(_plugin_permission_names(plugin), permission):
         raise PluginDevtoolsPermissionError(f"插件未声明权限: {permission}")
 
 
 def _json_size(value: Any) -> int:
+    """计算对象规范序列化后的 UTF-8 字节数，用于偏好值大小限制。"""
     return len(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
 
 
 def _contains_sensitive_value(value: Any) -> bool:
+    """递归检测值中是否包含 token、密钥或密码等敏感内容。"""
     if isinstance(value, dict):
         for key, item in value.items():
             if SENSITIVE_KEY_RE.search(str(key)):
@@ -194,6 +216,18 @@ def _contains_sensitive_value(value: Any) -> bool:
 
 
 def validate_preference_identity(namespace: str, key: str) -> tuple[str, str]:
+    """校验偏好 namespace/key 的字符合法性并拒绝疑似敏感字段名。
+
+    Args:
+        namespace: 偏好命名空间，空值回退为 default。
+        key: 偏好键名。
+
+    Returns:
+        规范化后的 (namespace, key) 二元组。
+
+    Raises:
+        PluginPreferenceValidationError: 字符合法性或敏感字段校验失败。
+    """
     namespace = str(namespace or PREFERENCE_NAMESPACE_DEFAULT).strip() or PREFERENCE_NAMESPACE_DEFAULT
     key = str(key or "").strip()
     if not PREFERENCE_NAMESPACE_RE.fullmatch(namespace):
@@ -206,6 +240,11 @@ def validate_preference_identity(namespace: str, key: str) -> tuple[str, str]:
 
 
 def validate_preference_value(value: Any) -> None:
+    """校验偏好值大小上限并拒绝疑似包含凭据的值。
+
+    Raises:
+        PluginPreferenceValidationError: 值超限或疑似包含 token/Secret/密码。
+    """
     size = _json_size(value)
     if size > PREFERENCE_VALUE_MAX_BYTES:
         raise PluginPreferenceValidationError(f"偏好值过大，最大 {PREFERENCE_VALUE_MAX_BYTES} bytes")
@@ -214,6 +253,7 @@ def validate_preference_value(value: Any) -> None:
 
 
 def serialize_preference(pref: PluginUserPreference) -> dict:
+    """把偏好模型序列化为接口返回结构。"""
     return {
         "namespace": pref.namespace,
         "key": pref.key,
@@ -224,6 +264,7 @@ def serialize_preference(pref: PluginUserPreference) -> dict:
 
 
 def list_user_preferences(plugin_id: str, user_id: int, *, namespace: str = "", key: str = "") -> list[dict]:
+    """列出指定用户在某插件下的偏好，可按 namespace/key 过滤。"""
     plugin = get_plugin(plugin_id)
     require_plugin_declared_permission(plugin, "plugin.preference.read")
     qs = PluginUserPreference.objects.filter(plugin=plugin, user_id=user_id).order_by("namespace", "key")
@@ -238,6 +279,20 @@ def list_user_preferences(plugin_id: str, user_id: int, *, namespace: str = "", 
 
 @transaction.atomic
 def upsert_user_preferences(plugin_id: str, user_id: int, items: list[dict]) -> dict:
+    """事务内批量新建或更新用户偏好，带条数上限与乐观锁版本校验。
+
+    Args:
+        plugin_id: 插件名。
+        user_id: 归属用户 id。
+        items: 偏好条目列表，每项含 namespace/key/value/version。
+
+    Returns:
+        含 touched 偏好列表的字典。
+
+    Raises:
+        PluginPreferenceValidationError: 校验失败或超出条数上限。
+        PluginPreferenceConflictError: version 与库中不一致。
+    """
     plugin = get_plugin(plugin_id)
     require_plugin_declared_permission(plugin, "plugin.preference.write")
     existing_count = PluginUserPreference.objects.filter(plugin=plugin, user_id=user_id).count()
@@ -273,6 +328,7 @@ def upsert_user_preferences(plugin_id: str, user_id: int, items: list[dict]) -> 
 
 @transaction.atomic
 def delete_user_preferences(plugin_id: str, user_id: int, items: list[dict]) -> dict:
+    """事务内批量删除用户偏好，逐条返回是否实际删除。"""
     plugin = get_plugin(plugin_id)
     require_plugin_declared_permission(plugin, "plugin.preference.write")
     deleted: list[dict] = []
@@ -289,6 +345,7 @@ def delete_user_preferences(plugin_id: str, user_id: int, items: list[dict]) -> 
 
 
 def serialize_trace_session(session: PluginDevTraceSession) -> dict:
+    """把 trace 会话模型序列化为接口返回结构。"""
     return {
         "session_id": str(session.session_id),
         "plugin_id": session.plugin.name,
@@ -302,10 +359,12 @@ def serialize_trace_session(session: PluginDevTraceSession) -> dict:
 
 
 def _trace_stream_key(plugin_id: str, session_id: str) -> str:
+    """构造 trace 事件缓冲区在缓存中的键。"""
     return f"{CACHE_PREFIX_PLUGIN_DEVTOOLS_TRACE}{plugin_id}:{session_id}"
 
 
 def _trace_ttl_seconds(session: PluginDevTraceSession) -> int:
+    """按会话过期时间计算缓冲区 TTL，并夹在允许的最小/最大值之间。"""
     if not session.expires_at:
         return TRACE_DEFAULT_TTL_SECONDS
     seconds = int((session.expires_at - timezone.now()).total_seconds())
@@ -313,6 +372,7 @@ def _trace_ttl_seconds(session: PluginDevTraceSession) -> int:
 
 
 def _expire_trace_session_if_needed(session: PluginDevTraceSession) -> PluginDevTraceSession:
+    """惰性过期：active 会话一旦超过过期时间即落库为 expired。"""
     if session.status == "active" and session.expires_at and session.expires_at <= timezone.now():
         session.status = "expired"
         session.closed_at = timezone.now()
@@ -321,11 +381,13 @@ def _expire_trace_session_if_needed(session: PluginDevTraceSession) -> PluginDev
 
 
 def _expire_active_trace_sessions(plugin: Plugin) -> None:
+    """批量过期该插件下所有已超时的 active 会话。"""
     for session in PluginDevTraceSession.objects.filter(plugin=plugin, status="active", expires_at__lte=timezone.now()):
         _expire_trace_session_if_needed(session)
 
 
 def _mark_trace_buffer_lost(session: PluginDevTraceSession) -> None:
+    """把写入失败的 active 会话标记为 buffer_lost，提示事件已不可追溯。"""
     if session.status == "active":
         session.status = "buffer_lost"
         session.closed_at = timezone.now()
@@ -333,6 +395,7 @@ def _mark_trace_buffer_lost(session: PluginDevTraceSession) -> None:
 
 
 def _redis_client():
+    """尝试获取底层 Redis 客户端，缓存后端不支持时返回 None。"""
     try:
         return cache._cache.get_client(write=True)
     except Exception:
@@ -340,6 +403,7 @@ def _redis_client():
 
 
 def _redis_stream_supported(client) -> bool:
+    """判断客户端是否具备 Stream 读写所需的方法。"""
     if client is None:
         return False
     try:
@@ -358,6 +422,7 @@ def _normalize_trace_event(
     source: str = "host",
     actor_id: int | None = None,
 ) -> dict:
+    """构造带脱敏的统一 trace 事件结构，非法等级回退为 info。"""
     level = str(level or "info").strip().lower()
     if level not in {"debug", "info", "warning", "error"}:
         level = "info"
@@ -376,6 +441,7 @@ def _normalize_trace_event(
 
 
 def _append_trace_event(session: PluginDevTraceSession, event: dict) -> tuple[dict, dict]:
+    """把事件写入 Redis Stream（优先）或缓存列表，返回事件与缓冲区状态。"""
     key = _trace_stream_key(session.plugin.name, str(session.session_id))
     ttl = _trace_ttl_seconds(session)
     client = _redis_client()
@@ -396,6 +462,7 @@ def _append_trace_event(session: PluginDevTraceSession, event: dict) -> tuple[di
 
 
 def _decode_redis_event(raw_event) -> dict | None:
+    """解码 Redis Stream 原始事件为字典，payload 损坏时保留原文。"""
     raw_id, raw_fields = raw_event
     event_id = raw_id.decode("utf-8") if isinstance(raw_id, bytes) else str(raw_id)
     fields = {}
@@ -416,6 +483,7 @@ def _decode_redis_event(raw_event) -> dict | None:
 
 
 def _read_trace_events(session: PluginDevTraceSession, limit: int) -> tuple[list[dict], dict]:
+    """按时间正序读取最近 limit 条 trace 事件，并返回缓冲区状态。"""
     key = _trace_stream_key(session.plugin.name, str(session.session_id))
     client = _redis_client()
     if _redis_stream_supported(client):
@@ -452,6 +520,7 @@ def record_trace_event(
     level: str = "info",
     source: str = "host",
 ) -> dict:
+    """把一条事件写入该插件所有活跃 trace 会话，单会话失败不影响其余。"""
     plugin = get_plugin(plugin_id)
     sessions = PluginDevTraceSession.objects.filter(
         plugin=plugin,
@@ -493,6 +562,22 @@ def create_trace_session(
     ttl_seconds: int = TRACE_DEFAULT_TTL_SECONDS,
     idempotency_key: str = "",
 ) -> dict:
+    """创建 trace 会话：支持幂等键复用、每用户单活跃会话与插件级上限。
+
+    Args:
+        plugin_id: 插件名。
+        user_id: 发起用户 id。
+        scopes: 会话作用域列表。
+        redaction_level: 脱敏等级，仅接受 standard/strict。
+        ttl_seconds: 存活时长，夹在最小/最大允许值之间。
+        idempotency_key: 幂等键，命中时复用已有会话。
+
+    Returns:
+        含 trace_session 与 reused 标记的字典。
+
+    Raises:
+        PluginDevtoolsUnavailableError: 插件活跃会话数已达上限。
+    """
     plugin = get_plugin(plugin_id)
     ttl_seconds = min(max(int(ttl_seconds or TRACE_DEFAULT_TTL_SECONDS), TRACE_TTL_MIN_SECONDS), TRACE_TTL_MAX_SECONDS)
     redaction_level = redaction_level if redaction_level in {"standard", "strict"} else "strict"
@@ -537,6 +622,7 @@ def create_trace_session(
 
 
 def close_trace_session(plugin_id: str, user_id: int, session_id: str) -> dict:
+    """关闭本人发起的 trace 会话；已过期会话直接返回过期态。"""
     plugin = get_plugin(plugin_id)
     session = PluginDevTraceSession.objects.filter(plugin=plugin, actor_id=user_id, session_id=session_id).first()
     if session is None:
@@ -550,6 +636,7 @@ def close_trace_session(plugin_id: str, user_id: int, session_id: str) -> dict:
 
 
 def list_trace_sessions(plugin_id: str, user_id: int) -> list[dict]:
+    """列出本人最近 50 条 trace 会话，顺带惰性过期活跃会话。"""
     plugin = get_plugin(plugin_id)
     active_sessions = PluginDevTraceSession.objects.filter(plugin=plugin, actor_id=user_id, status="active")
     for session in active_sessions:
@@ -561,6 +648,7 @@ def list_trace_sessions(plugin_id: str, user_id: int) -> list[dict]:
 
 
 def list_trace_events(plugin_id: str, user_id: int, *, session_id: str = "", limit: int = TRACE_EVENT_DEFAULT_LIMIT) -> dict:
+    """读取指定 trace 会话的事件；未指定会话或缓冲区丢失时返回空事件与状态说明。"""
     plugin = get_plugin(plugin_id)
     limit = min(max(int(limit or TRACE_EVENT_DEFAULT_LIMIT), 1), TRACE_EVENT_MAX_LIMIT)
     if session_id:
@@ -591,6 +679,7 @@ def list_trace_events(plugin_id: str, user_id: int, *, session_id: str = "", lim
 
 
 def _manifest_capabilities(manifest: dict) -> dict:
+    """把 manifest 的 capabilities 声明（列表或字典）归一为名称到版本约束的字典。"""
     capabilities = manifest.get("capabilities") if isinstance(manifest, dict) else {}
     if isinstance(capabilities, list):
         return {str(item): ">=1" for item in capabilities}
@@ -600,6 +689,7 @@ def _manifest_capabilities(manifest: dict) -> dict:
 
 
 def devtools_catalog() -> dict:
+    """返回开发者工具链目录：SDK 版本、能力清单、命令、前端 SDK/UI 与权限说明。"""
     return {
         "sdk_version": "2.0.0",
         "package_format": 2,
@@ -763,6 +853,7 @@ def _safe_plugin_dir(plugin: Plugin) -> Path | None:
 
 
 def _effective_manifest(plugin: Plugin) -> dict:
+    """合并磁盘 plugin.yaml 与数据库 manifest，磁盘文件为基底、库内字段优先。"""
     stored = dict(plugin.manifest) if isinstance(plugin.manifest, dict) else {}
     plugin_dir = _safe_plugin_dir(plugin)
     if plugin_dir is None:
@@ -778,6 +869,7 @@ def _effective_manifest(plugin: Plugin) -> dict:
 
 
 def _safe_frontend_dir(plugin: Plugin, manifest: dict) -> Path | None:
+    """解析插件 frontend 目录，拒绝绝对路径与越界路径，目录不存在返回 None。"""
     plugin_dir = _safe_plugin_dir(plugin)
     if plugin_dir is None:
         return None
@@ -798,12 +890,14 @@ def _safe_frontend_dir(plugin: Plugin, manifest: dict) -> Path | None:
 
 
 def _kebab_case(name: str) -> str:
+    """把 PascalCase 组件名转为 kebab-case 别名，用于模板标签匹配。"""
     value = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", str(name or ""))
     value = re.sub(r"([A-Z])([A-Z][a-z])", r"\1-\2", value)
     return value.lower()
 
 
 def _scan_frontend_runtime_usage(plugin: Plugin, manifest: dict, catalog: dict) -> dict:
+    """扫描插件前端源码，检测实际使用的 SDK 组合与 UI 组件（受文件数/字节数预算限制）。"""
     frontend_dir = _safe_frontend_dir(plugin, manifest)
     sdk_names = [str(item) for item in catalog.get("frontend_sdk") or []]
     ui_names = [str(item) for item in catalog.get("frontend_ui") or []]
@@ -865,6 +959,7 @@ def _scan_frontend_runtime_usage(plugin: Plugin, manifest: dict, catalog: dict) 
 
 
 def _literal_ast_value(node: ast.AST) -> Any:
+    """尽力把 AST 节点求值为字面量；Name/Attribute 回退为其标识文本。"""
     try:
         return ast.literal_eval(node)
     except Exception:
@@ -876,6 +971,7 @@ def _literal_ast_value(node: ast.AST) -> Any:
 
 
 def _decorator_name(node: ast.AST) -> str:
+    """提取装饰器节点的可读名称（Name.id 或 Attribute.attr）。"""
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -887,6 +983,7 @@ def _decorator_call_payload(
     decorator: ast.AST,
     bindings: dict[str, Any] | None = None,
 ) -> tuple[str, list[Any], dict[str, Any]]:
+    """解析装饰器调用的名称、位置参数与关键字参数，支持 ``**CONST`` 字典展开。"""
     if isinstance(decorator, ast.Call):
         name = _decorator_name(decorator.func)
         args = [_literal_ast_value(arg) for arg in decorator.args]
@@ -1058,16 +1155,19 @@ def _resolve_decorator_reference(node: ast.AST, bindings: dict[str, Any] | None)
 
 
 def _first_arg_or_kw(args: list[Any], kwargs: dict[str, Any], key: str, default: Any = "") -> Any:
+    """优先取装饰器第一个位置参数，缺失时回退到关键字参数。"""
     if args:
         return args[0]
     return kwargs.get(key, default)
 
 
 def _compact_hook_entry(entry: dict) -> dict:
+    """把 Hook 条目转为可 JSON 序列化并完成敏感字段脱敏的结构。"""
     return mask_sensitive_fields(_safe_jsonable(entry))
 
 
 def _schema_from_callable_signature(node: ast.AST) -> dict:
+    """从函数签名的类型注解推导 JSON Schema，跳过框架注入的惯用参数名。"""
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return {}
     args = node.args
@@ -1118,12 +1218,14 @@ def _schema_from_callable_signature(node: ast.AST) -> dict:
 
 
 def _callable_contract_from_handler(handler: Any, entry_type: str, entry_name: str) -> dict:
+    """保留的运行期合同探测占位：Hook 合同已在装饰阶段写入显式注册表。"""
     _ = handler, entry_type, entry_name
     # Hook 合同已在装饰阶段写入显式注册表，运行期不再探测 callable 属性。
     return {}
 
 
 def _normalize_declared_fields(fields: Any) -> list[dict]:
+    """把模型字段声明字典归一为按名称排序的列表结构。"""
     if not isinstance(fields, dict):
         return []
     result = []
@@ -1134,6 +1236,7 @@ def _normalize_declared_fields(fields: Any) -> list[dict]:
 
 
 def _normalize_model_foreign_keys(foreign_keys: Any) -> list[dict]:
+    """把模型外键声明字典归一为按字段名排序的列表结构。"""
     if not isinstance(foreign_keys, dict):
         return []
     result = []
@@ -1144,6 +1247,12 @@ def _normalize_model_foreign_keys(foreign_keys: Any) -> list[dict]:
 
 
 def _scan_backend_hook_declarations(plugin: Plugin) -> dict:
+    """静态扫描插件 backend 源码，提取 route/Hook/model 等装饰器声明（受扫描预算限制）。
+
+    Returns:
+        含各类声明列表、scanned_files 与 truncated 标记的字典；
+        插件目录或 backend 目录不可用时返回全空结构。
+    """
     empty = {
         "api_routes": [],
         "websocket_routes": [],
@@ -1296,6 +1405,7 @@ def _scan_backend_hook_declarations(plugin: Plugin) -> dict:
 
 
 def _safe_jsonable(value: Any) -> Any:
+    """把任意值降级为可 JSON 序列化的安全结构：可调用对象取 qualname、超长字符串截断。"""
     if callable(value):
         try:
             return value.__qualname__
@@ -1472,11 +1582,13 @@ def _enrich_model_relations(models: list[dict]) -> list[dict]:
 
 
 def _manifest_list(manifest: dict, key: str) -> list:
+    """安全读取 manifest 中的列表字段，类型不符时返回空列表。"""
     value = manifest.get(key) if isinstance(manifest, dict) else []
     return value if isinstance(value, list) else []
 
 
 def _manifest_frontend_components(manifest: dict) -> list:
+    """兼容列表与字典两种形态，读取 manifest 的前端组件声明。"""
     value = manifest.get("frontend") if isinstance(manifest, dict) else []
     if isinstance(value, list):
         return value
@@ -1486,6 +1598,7 @@ def _manifest_frontend_components(manifest: dict) -> list:
 
 
 def _entry_key(entry: dict, keys: tuple[str, ...]) -> str:
+    """按候选键生成条目去重键；全部为空时回退为内容 JSON 串。"""
     for key in keys:
         value = entry.get(key)
         if value not in (None, ""):
@@ -1494,6 +1607,7 @@ def _entry_key(entry: dict, keys: tuple[str, ...]) -> str:
 
 
 def _merge_entries(keys: tuple[str, ...], *groups: list[dict]) -> list[dict]:
+    """按去重键合并多组条目，后组非空字段覆盖前组，实现多来源聚合。"""
     merged: dict[str, dict] = {}
     for group in groups:
         for raw in group or []:
@@ -1509,6 +1623,7 @@ def _merge_entries(keys: tuple[str, ...], *groups: list[dict]) -> list[dict]:
 
 
 def _normalize_api_routes(routes: list[dict]) -> list[dict]:
+    """把各来源的 API 路由声明归一为统一字段结构并脱敏。"""
     normalized = []
     for route in routes or []:
         if not isinstance(route, dict):
@@ -1532,6 +1647,7 @@ def _normalize_api_routes(routes: list[dict]) -> list[dict]:
 
 
 def _normalize_websocket_routes(routes: list[dict]) -> list[dict]:
+    """把各来源的 WebSocket 路由声明归一为统一字段结构并脱敏。"""
     normalized = []
     for route in routes or []:
         if not isinstance(route, dict):
@@ -1545,6 +1661,7 @@ def _normalize_websocket_routes(routes: list[dict]) -> list[dict]:
 
 
 def _db_event_definitions(plugin: Plugin) -> list[dict]:
+    """从数据库读取插件事件定义。"""
     return [
         {
             "name": event.event_name,
@@ -1557,6 +1674,7 @@ def _db_event_definitions(plugin: Plugin) -> list[dict]:
 
 
 def _db_event_handlers(plugin: Plugin) -> list[dict]:
+    """从数据库读取插件事件处理器注册。"""
     return [
         {
             "name": handler.event_name,
@@ -1568,6 +1686,7 @@ def _db_event_handlers(plugin: Plugin) -> list[dict]:
 
 
 def _db_node_actions(plugin: Plugin) -> list[dict]:
+    """从数据库读取插件节点 Action 定义。"""
     return [
         {
             "name": action.action_name,
@@ -1581,6 +1700,7 @@ def _db_node_actions(plugin: Plugin) -> list[dict]:
 
 
 def _db_frontend_components(plugin: Plugin) -> list[dict]:
+    """从数据库读取插件前端组件注册（含菜单信息）。"""
     return [
         {
             "name": component.component_name,
@@ -1597,6 +1717,7 @@ def _db_frontend_components(plugin: Plugin) -> list[dict]:
 
 
 def _db_audit_actions(plugin: Plugin) -> list[dict]:
+    """从数据库读取插件审计动作定义。"""
     return [
         {
             "action": action.action,
@@ -1610,6 +1731,7 @@ def _db_audit_actions(plugin: Plugin) -> list[dict]:
 
 
 def _runtime_plugin_apis(plugin_id: str) -> list[dict]:
+    """从运行期注册表读取插件对外 plugin_api，注册表异常时降级为空。"""
     try:
         apis = plugin_manager.registry.get_all_plugin_apis().get(plugin_id, {})
     except Exception:
@@ -1623,6 +1745,7 @@ def _runtime_plugin_apis(plugin_id: str) -> list[dict]:
 
 
 def _runtime_plugin_hooks(plugin_id: str) -> list[dict]:
+    """从运行期注册表读取插件 Hook 注册，注册表异常时降级为空。"""
     try:
         hooks = plugin_manager.registry.get_all_plugin_hooks().get(plugin_id, {})
     except Exception:
@@ -1636,6 +1759,7 @@ def _runtime_plugin_hooks(plugin_id: str) -> list[dict]:
 
 
 def _runtime_node_actions(plugin_id: str) -> list[dict]:
+    """从运行期注册表读取该插件命名空间下的节点 Action，注册表异常时降级为空。"""
     try:
         actions = plugin_manager.registry.get_all_node_actions()
     except Exception:
@@ -1660,6 +1784,7 @@ def _runtime_node_actions(plugin_id: str) -> list[dict]:
 
 
 def _runtime_frontend_components(plugin_id: str) -> list[dict]:
+    """从运行期注册表读取插件前端组件注册。"""
     try:
         components = plugin_manager.registry.get_all_frontend_components().get(plugin_id, [])
     except Exception:
@@ -1679,6 +1804,7 @@ def _runtime_frontend_components(plugin_id: str) -> list[dict]:
 
 
 def _manifest_events(manifest: dict) -> list[dict]:
+    """读取 manifest 中的事件声明，兼容字典与纯字符串两种条目。"""
     result = []
     for event in _manifest_list(manifest, "events"):
         if isinstance(event, dict):
@@ -1689,6 +1815,7 @@ def _manifest_events(manifest: dict) -> list[dict]:
 
 
 def _manifest_node_actions(manifest: dict) -> list[dict]:
+    """读取 manifest 中的节点 Action 声明，兼容字典与纯字符串两种条目。"""
     result = []
     for action in _manifest_list(manifest, "node_actions"):
         if isinstance(action, dict):
@@ -1699,6 +1826,7 @@ def _manifest_node_actions(manifest: dict) -> list[dict]:
 
 
 def _manifest_database_models(manifest: dict) -> list[dict]:
+    """读取 manifest 中的数据库模型声明并展开字段与外键信息。"""
     result = []
     for model in _manifest_list(manifest, "database_models"):
         if isinstance(model, dict):
@@ -1719,6 +1847,7 @@ def _manifest_database_models(manifest: dict) -> list[dict]:
 
 
 def _manifest_frontend_defs(manifest: dict) -> list[dict]:
+    """读取 manifest 中的前端组件声明并归一为统一结构。"""
     result = []
     for component in _manifest_frontend_components(manifest):
         if not isinstance(component, dict):
@@ -1735,6 +1864,7 @@ def _manifest_frontend_defs(manifest: dict) -> list[dict]:
 
 
 def _manifest_plugin_apis(manifest: dict) -> list[dict]:
+    """读取 manifest 中的 plugin_api 声明。"""
     return [
         {"name": item.get("name") or item.get("api") or "", **item, "source": "manifest"}
         for item in _manifest_list(manifest, "plugin_apis")
@@ -1743,6 +1873,7 @@ def _manifest_plugin_apis(manifest: dict) -> list[dict]:
 
 
 def _manifest_plugin_hooks(manifest: dict) -> list[dict]:
+    """读取 manifest 中的 plugin_hook 声明。"""
     return [
         {"name": item.get("name") or item.get("hook") or "", **item, "source": "manifest"}
         for item in _manifest_list(manifest, "plugin_hooks")
@@ -1751,6 +1882,7 @@ def _manifest_plugin_hooks(manifest: dict) -> list[dict]:
 
 
 def _manifest_audit_actions(manifest: dict) -> list[dict]:
+    """读取 manifest 中的审计动作声明。"""
     return [
         {"action": item.get("action") or item.get("name") or "", **item, "source": "manifest"}
         for item in _manifest_list(manifest, "audit_actions")
@@ -1759,6 +1891,7 @@ def _manifest_audit_actions(manifest: dict) -> list[dict]:
 
 
 def plugin_diagnostics(plugin_id: str) -> dict:
+    """聚合插件全量诊断信息：manifest、注册表、Hook 扫描、前端用量与最新构建/生命周期记录。"""
     plugin = get_plugin(plugin_id)
     manifest = _effective_manifest(plugin)
     catalog = devtools_catalog()
@@ -1931,6 +2064,7 @@ def plugin_diagnostics(plugin_id: str) -> dict:
 
 
 def _json_preview_value(value: Any) -> Any:
+    """把数据库列值转为可展示的预览值（日期/Decimal/UUID/bytes 特殊处理）。"""
     if isinstance(value, (datetime, date)):
         return value.isoformat()
     if isinstance(value, Decimal):
@@ -1943,6 +2077,7 @@ def _json_preview_value(value: Any) -> Any:
 
 
 def _coerce_page_size(value: Any, default: int = 25, max_size: int = 100) -> int:
+    """把分页大小归一为 1 到 max_size 之间的整数，非法输入回退默认值。"""
     try:
         page_size = int(value or default)
     except Exception:
@@ -1951,6 +2086,7 @@ def _coerce_page_size(value: Any, default: int = 25, max_size: int = 100) -> int
 
 
 def _coerce_page(value: Any) -> int:
+    """把页码归一为不小于 1 的整数，非法输入回退为第 1 页。"""
     try:
         page = int(value or 1)
     except Exception:
@@ -1959,6 +2095,7 @@ def _coerce_page(value: Any) -> int:
 
 
 def _model_definition_map(plugin_id: str) -> dict[str, dict]:
+    """构建插件模型名与表名到模型定义的索引，供按名查找。"""
     registry = plugin_diagnostics(plugin_id).get("registry") or {}
     models = registry.get("database_models") or []
     result: dict[str, dict] = {}
@@ -1975,6 +2112,15 @@ def _model_definition_map(plugin_id: str) -> dict[str, dict]:
 
 
 def _resolve_plugin_model_definition(plugin_id: str, model_name: str) -> tuple[Plugin, dict, str]:
+    """按名称解析插件模型定义并归一化其实际表名。
+
+    Returns:
+        (插件记录, 模型定义, 规范化表名) 三元组。
+
+    Raises:
+        PluginDevtoolsError: 缺少模型名称。
+        LookupError: 插件模型不存在。
+    """
     plugin = get_plugin(plugin_id)
     model_name = str(model_name or "").strip()
     if not model_name:
@@ -1989,6 +2135,7 @@ def _resolve_plugin_model_definition(plugin_id: str, model_name: str) -> tuple[P
 
 
 def _declared_field_map(definition: dict) -> dict[str, dict]:
+    """把模型定义的字段声明与关系声明合并为字段名到声明的索引。"""
     result: dict[str, dict] = {}
     for field in definition.get("field_definitions") or []:
         if not isinstance(field, dict):
@@ -2012,10 +2159,12 @@ def _declared_field_map(definition: dict) -> dict[str, dict]:
 
 
 def _declared_fields_with_relations(definition: dict) -> list[dict]:
+    """返回合并了关系信息的声明字段列表。"""
     return list(_declared_field_map(definition).values())
 
 
 def _constraint_metadata_by_column(constraints: dict) -> dict[str, dict]:
+    """把数据库约束 introspection 结果按列聚合为主键/唯一/索引/外键元数据。"""
     by_column: dict[str, dict] = {}
     for constraint_name, constraint in (constraints or {}).items():
         if not isinstance(constraint, dict):
@@ -2111,6 +2260,7 @@ def _merge_model_relations(*groups: list[dict]) -> list[dict]:
 
 
 def _pagination_payload(page: int, page_size: int, total: int) -> dict:
+    """构造统一分页响应结构，页码自动夹在有效范围内。"""
     max_page = max((total + page_size - 1) // page_size, 1)
     current = min(max(page, 1), max_page)
     return {
@@ -2124,6 +2274,10 @@ def _pagination_payload(page: int, page_size: int, total: int) -> dict:
 
 
 def list_model_rows(plugin_id: str, model_name: str, *, page: int = 1, page_size: int = 25) -> dict:
+    """分页浏览插件模型对应的真实数据表行，附列结构与约束元数据。
+
+    表尚未创建或数据库不可访问时返回 available=False 与说明信息。
+    """
     _plugin, definition, table_name = _resolve_plugin_model_definition(plugin_id, model_name)
     page = _coerce_page(page)
     page_size = _coerce_page_size(page_size)
@@ -2191,6 +2345,7 @@ def list_model_rows(plugin_id: str, model_name: str, *, page: int = 1, page_size
 
 
 def list_audit_records(plugin_id: str, *, page: int = 1, page_size: int = 25) -> dict:
+    """分页读取该插件命名空间下的审计记录，并附审计动作定义。"""
     from src.apps.audit.models import Audit
 
     plugin = get_plugin(plugin_id)
@@ -2223,6 +2378,7 @@ def list_audit_records(plugin_id: str, *, page: int = 1, page_size: int = 25) ->
 
 
 def probe_plugin_hook(plugin_id: str, *, hook_name: str, payload: dict | None = None, confirm: bool = False) -> dict:
+    """探测插件 Hook：默认 dry-run 只返回定义，confirm=true 才真正触发。"""
     plugin = get_plugin(plugin_id)
     hook_name = str(hook_name or "").strip()
     if not hook_name:
@@ -2250,6 +2406,11 @@ def probe_plugin_hook(plugin_id: str, *, hook_name: str, payload: dict | None = 
 
 
 def _run_async_sync(awaitable):
+    """在无事件循环的线程中同步执行协程；已有循环时拒绝执行。
+
+    Raises:
+        PluginDevtoolsUnavailableError: 当前线程已有运行中的事件循环。
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -2258,6 +2419,7 @@ def _run_async_sync(awaitable):
 
 
 def probe_node_action(plugin_id: str, *, action_name: str, payload: dict | None = None, confirm: bool = False) -> dict:
+    """探测插件节点 Action：默认 dry-run，confirm=true 才派发到节点执行。"""
     plugin = get_plugin(plugin_id)
     action_name = str(action_name or "").strip()
     if not action_name:
@@ -2296,6 +2458,7 @@ def probe_node_action(plugin_id: str, *, action_name: str, payload: dict | None 
 
 
 def validate_devtools_request(payload: dict) -> dict:
+    """校验插件开发配置：带 plugin_id 时返回诊断与迁移警告，否则返回目录。"""
     plugin_id = str((payload or {}).get("plugin_id") or "").strip()
     if plugin_id:
         diagnostics = plugin_diagnostics(plugin_id)
@@ -2310,6 +2473,7 @@ def validate_devtools_request(payload: dict) -> dict:
 
 
 def test_devtools_request(payload: dict) -> dict:
+    """返回测试目标的可用性与校验结果（当前为轻量回执，重型测试走 worker 任务）。"""
     target = str((payload or {}).get("target") or "all").strip() or "all"
     return {
         "completed": True,
@@ -2320,6 +2484,7 @@ def test_devtools_request(payload: dict) -> dict:
 
 
 def analyze_devtools_request(payload: dict) -> dict:
+    """返回性能预算基线与（可选）插件诊断信息。"""
     plugin_id = str((payload or {}).get("plugin_id") or "").strip()
     data = {"budgets": {"initial_js_gzip_kb": 250, "lazy_chunk_gzip_kb": 150, "active_streams_after_unmount": 0}}
     if plugin_id:
@@ -2328,6 +2493,7 @@ def analyze_devtools_request(payload: dict) -> dict:
 
 
 def profile_devtools_request(payload: dict) -> dict:
+    """返回性能剖析快照模式说明与（可选）插件诊断信息。"""
     plugin_id = str((payload or {}).get("plugin_id") or "").strip()
     return {
         "profile": {
@@ -2339,6 +2505,7 @@ def profile_devtools_request(payload: dict) -> dict:
 
 
 def serialize_devtools_job(job: PluginDevtoolsJob) -> dict:
+    """把 devtools 任务模型序列化为接口返回结构，payload/result 均脱敏。"""
     return {
         "job_id": str(job.id),
         "job_type": job.job_type,
@@ -2358,11 +2525,13 @@ def serialize_devtools_job(job: PluginDevtoolsJob) -> dict:
 
 
 def _devtools_job_dedupe_key(actor_id: int | None, job_type: str, plugin_id: str, idempotency_key: str) -> str:
+    """由操作者、任务类型、插件与幂等键派生去重哈希键。"""
     raw = f"{actor_id or 0}:{job_type}:{plugin_id}:{idempotency_key}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _enqueue_devtools_worker_task(job_id: str) -> None:
+    """把任务投递到 worker 队列并回写任务 id；入队失败即落库为 failed。"""
     try:
         from src.apps.workers.task_queue import TaskQueue
 
@@ -2384,6 +2553,20 @@ def _enqueue_devtools_worker_task(job_id: str) -> None:
 
 @transaction.atomic
 def enqueue_devtools_job(job_type: str, payload: dict, *, actor_id: int | None, idempotency_key: str = "") -> dict:
+    """创建 devtools 任务并入队；带幂等键时命中已有任务直接复用。
+
+    Args:
+        job_type: 任务类型，仅接受 validate/test/analyze/profile。
+        payload: 任务参数。
+        actor_id: 发起用户 id。
+        idempotency_key: 幂等键，用于去重。
+
+    Returns:
+        含 queued/reused/job 的字典。
+
+    Raises:
+        PluginDevtoolsError: 任务类型不受支持。
+    """
     job_type = str(job_type or "").strip()
     if job_type not in {"validate", "test", "analyze", "profile"}:
         raise PluginDevtoolsError(f"不支持的 devtools 任务类型: {job_type}")
@@ -2414,6 +2597,7 @@ def enqueue_devtools_job(job_type: str, payload: dict, *, actor_id: int | None, 
 
 
 def get_devtools_job(job_id: str, *, actor_id: int | None, include_all: bool = False) -> dict:
+    """查询任务状态；默认只允许查本人发起的任务，include_all 供管理端使用。"""
     qs = PluginDevtoolsJob.objects.select_related("plugin", "actor")
     if not include_all:
         qs = qs.filter(actor_id=actor_id)
@@ -2424,6 +2608,11 @@ def get_devtools_job(job_id: str, *, actor_id: int | None, include_all: bool = F
 
 
 def _execute_devtools_job(job_type: str, payload: dict) -> dict:
+    """按任务类型分派到对应的同步执行函数。
+
+    Raises:
+        PluginDevtoolsError: 任务类型不受支持。
+    """
     if job_type == "validate":
         return validate_devtools_request(payload)
     if job_type == "test":
@@ -2436,6 +2625,7 @@ def _execute_devtools_job(job_type: str, payload: dict) -> dict:
 
 
 def run_devtools_job_worker(payload: dict) -> dict:
+    """开发工具任务入口：执行任务并把成功/失败状态落库；已终结任务直接返回。"""
     job_id = str((payload or {}).get("job_id") or "").strip()
     if not job_id:
         raise PluginDevtoolsError("缺少 job_id")
@@ -2469,6 +2659,7 @@ def run_devtools_job_worker(payload: dict) -> dict:
 
 
 def storage_probe(plugin_id: str, *, prefix: str = "") -> dict:
+    """探测插件对象存储：只返回脱敏的对象数量摘要，不返回内容与凭据。"""
     plugin = get_plugin(plugin_id)
     try:
         from src.apps.plugin.core.port_adapters import StoragePortAdapter
@@ -2492,6 +2683,7 @@ def storage_probe(plugin_id: str, *, prefix: str = "") -> dict:
 
 
 def stream_probe(plugin_id: str, *, stream_id: str = "") -> dict:
+    """探测该插件名下的活跃实时流（只返回流 id 与归属，已脱敏）。"""
     plugin = get_plugin(plugin_id)
     from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
 
@@ -2510,6 +2702,7 @@ def stream_probe(plugin_id: str, *, stream_id: str = "") -> dict:
 
 
 def source_map_index(plugin_id: str) -> dict:
+    """返回最新构建的 Source Map 索引；无可用索引时给出引导提示。"""
     plugin = get_plugin(plugin_id)
     latest_build = PluginBuildArtifact.objects.filter(plugin=plugin).order_by("-created_at").first()
     source_map_payload = latest_build.source_map_index if latest_build else {}
@@ -2535,6 +2728,7 @@ def source_map_index(plugin_id: str) -> dict:
 
 
 def _lookup_source_frame(source_map_index_payload: dict, file_path: str, line: int, column: int) -> dict | None:
+    """按产物文件名在 Source Map 索引中查找对应源码帧（粗粒度推断）。"""
     maps = source_map_index_payload.get("maps") if isinstance(source_map_index_payload, dict) else []
     if not isinstance(maps, list):
         return None
@@ -2560,6 +2754,7 @@ def _lookup_source_frame(source_map_index_payload: dict, file_path: str, line: i
 
 
 def symbolicate_stacktrace(plugin_id: str, payload: dict) -> dict:
+    """把前端堆栈文本逐帧反解为源码位置，结果脱敏后返回。"""
     plugin = get_plugin(plugin_id)
     stack = str((payload or {}).get("stack") or "")
     trace_id = str((payload or {}).get("trace_id") or uuid.uuid4())
@@ -2594,6 +2789,7 @@ def symbolicate_stacktrace(plugin_id: str, payload: dict) -> dict:
 
 
 def source_index_for_exception(plugin_id: str, exc: Exception) -> dict:
+    """把宿主侧异常 traceback 转为插件目录相对路径的帧索引，供前端定位源码。"""
     tb = traceback.extract_tb(exc.__traceback__)
     frames = []
     try:

@@ -1,3 +1,9 @@
+"""插件虚拟环境管理器：为每个插件维护独立 venv 与依赖安装生命周期。
+
+venv 固定落在持久化根目录（PLUGIN_VENV_ROOT），与插件源码目录隔离；
+依赖安装前做 requirements 安全校验，安装结果以元数据文件记录用于跳过重复安装。
+"""
+
 import os
 from pathlib import Path
 import re
@@ -24,7 +30,7 @@ _DANGEROUS_PATTERNS = [
     re.compile(r'^\s*--index-url', re.IGNORECASE),
     re.compile(r'^\s*--trusted-host', re.IGNORECASE),
     re.compile(r'^\s*--process-dependency-links', re.IGNORECASE),
-    re.compile(r'\+'),  # VCS URL (git+https://, svn+://, etc.)
+    re.compile(r'\+'),  # VCS 地址（git+https://、svn+:// 等）
     re.compile(r'^\s*file://', re.IGNORECASE),  # 本地文件路径
     re.compile(r'^\s*/'),  # 绝对路径
     re.compile(r'^\s*\.\.?[/\\]'),  # 相对路径
@@ -37,6 +43,8 @@ _SAFE_PACKAGE_RE = re.compile(
 
 
 class PluginVenvManager:
+    """插件虚拟环境管理器（进程内单例）：创建/销毁 venv、安装与校验依赖、维护 sys.path 隔离。"""
+
     _instance = None
     _instance_lock = threading.Lock()
 
@@ -45,6 +53,7 @@ class PluginVenvManager:
     INSTALL_RETRY_DELAY = 30
 
     def __new__(cls):
+        """双重检查锁单例：首次创建时初始化插件路径表与持久化根目录缓存。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -57,6 +66,7 @@ class PluginVenvManager:
 
     @classmethod
     def reset(cls):
+        """重置单例实例（仅供测试使用）。"""
         with cls._instance_lock:
             cls._instance = None
 
@@ -70,6 +80,7 @@ class PluginVenvManager:
         return configured_root or self._configured_root or os.path.join(settings.DATA_DIR, "plugin-venvs")
 
     def get_venv_dir(self, plugin_dir: str) -> str:
+        """计算插件 venv 的目标目录：持久化根下按插件名建目录，拒绝软链与源码目录内路径。"""
         configured_root = self._persistent_root()
         if not os.path.isabs(configured_root):
             raise ValueError('PLUGIN_VENV_ROOT 必须是绝对路径')
@@ -84,7 +95,7 @@ class PluginVenvManager:
 
     @contextmanager
     def dependency_lock(self, plugin_dir: str):
-        """Serialize venv mutation across web/worker/scheduler processes."""
+        """跨 web/worker/scheduler 进程串行化 venv 变更（基于文件锁）。"""
         import fcntl
 
         venv_dir = self.get_venv_dir(plugin_dir)
@@ -98,11 +109,13 @@ class PluginVenvManager:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     def site_packages_dir(self, plugin_dir: str) -> str:
+        """返回插件 venv 中当前 Python 版本对应的 site-packages 目录。"""
         venv_dir = self.get_venv_dir(plugin_dir)
         python_dir = f'python{sys.version_info.major}.{sys.version_info.minor}'
         return os.path.join(venv_dir, 'lib', python_dir, 'site-packages')
 
     def has_venv(self, plugin_dir: str) -> bool:
+        """判断插件 venv 是否已存在（以 bin/python 存在为准）。"""
         venv_dir = self.get_venv_dir(plugin_dir)
         return os.path.isfile(os.path.join(venv_dir, 'bin', 'python'))
 
@@ -129,6 +142,11 @@ class PluginVenvManager:
             return False, f"读取 requirements.txt 失败: {e}"
 
     def create_venv(self, plugin_dir: str) -> Tuple[bool, str]:
+        """创建插件虚拟环境：已存在直接复用，目录损坏则删除重建。
+
+        Returns:
+            (是否成功, venv 路径或错误信息) 二元组。
+        """
         venv_dir = self.get_venv_dir(plugin_dir)
         if self.has_venv(plugin_dir):
             return True, venv_dir
@@ -155,6 +173,11 @@ class PluginVenvManager:
             return False, str(e)
 
     def install_requirements(self, plugin_dir: str) -> Tuple[bool, str]:
+        """安装插件 requirements.txt 依赖：安全校验、幂等跳过、失败退避与受控 pip 执行。
+
+        Returns:
+            (是否成功, 输出或错误信息) 二元组。
+        """
         requirements_path = os.path.join(plugin_dir, self.REQUIREMENTS_FILE)
         if not os.path.isfile(requirements_path):
             return True, "无 requirements.txt"
@@ -232,6 +255,7 @@ class PluginVenvManager:
             return False, str(e)
 
     def _record_install_retry(self, plugin_dir: str, metadata: dict, requirements_hash: str) -> None:
+        """记录安装失败时间戳，用于在退避窗口内拒绝重复触发安装。"""
         try:
             self._write_metadata(plugin_dir, {
                 **metadata,
@@ -241,6 +265,7 @@ class PluginVenvManager:
             Log.warning(f"[PluginVenv] 无法记录依赖安装重试时间: {exc}")
 
     def install_package(self, plugin_dir: str, package_name: str) -> Tuple[bool, str]:
+        """向插件 venv 安装单个包（经 Requirement 解析后走受控 pip 执行）。"""
         if not self.has_venv(plugin_dir):
             ok, msg = self.create_venv(plugin_dir)
             if not ok:
@@ -279,6 +304,7 @@ class PluginVenvManager:
             return False, str(e)
 
     def uninstall_package(self, plugin_dir: str, package_name: str) -> Tuple[bool, str]:
+        """从插件 venv 卸载包并同步更新元数据记录。"""
         if not self.has_venv(plugin_dir):
             return False, "虚拟环境不存在"
 
@@ -303,6 +329,7 @@ class PluginVenvManager:
             return False, str(e)
 
     def list_installed_packages(self, plugin_dir: str) -> List[Dict]:
+        """列出插件 venv 中已安装的包（pip list JSON），失败返回空列表。"""
         if not self.has_venv(plugin_dir):
             return []
 
@@ -322,6 +349,7 @@ class PluginVenvManager:
             return []
 
     def add_to_path(self, plugin_id: str, plugin_dir: str):
+        """把插件 venv 的 site-packages 注入 sys.path 并记录归属，供插件加载使用。"""
         site_pkg = self.site_packages_dir(plugin_dir)
         if os.path.isdir(site_pkg) and site_pkg not in sys.path:
             sys.path.insert(0, site_pkg)
@@ -331,6 +359,7 @@ class PluginVenvManager:
             Log.info(f"[PluginVenv] 插件 {plugin_id} 隔离包路径已添加: {site_pkg}")
 
     def remove_from_path(self, plugin_id: str, plugin_dir: str):
+        """从 sys.path 移除该插件此前注入的隔离包路径。"""
         paths_to_remove = self._plugin_paths.pop(plugin_id, [])
         for path in paths_to_remove:
             if path in sys.path:
@@ -338,6 +367,7 @@ class PluginVenvManager:
         Log.info(f"[PluginVenv] 插件 {plugin_id} 隔离包路径已移除")
 
     def destroy_venv(self, plugin_dir: str):
+        """删除插件虚拟环境目录。"""
         import shutil
         venv_dir = self.get_venv_dir(plugin_dir)
         if os.path.isdir(venv_dir):
@@ -345,6 +375,7 @@ class PluginVenvManager:
             Log.info(f"[PluginVenv] 插件虚拟环境已删除: {venv_dir}")
 
     def _read_metadata(self, plugin_dir: str) -> Dict:
+        """读取依赖元数据文件，缺失或损坏时返回空结构。"""
         metadata_path = self._metadata_path(plugin_dir)
         if os.path.isfile(metadata_path):
             f = None
@@ -359,6 +390,7 @@ class PluginVenvManager:
         return {'installed_packages': []}
 
     def _write_metadata(self, plugin_dir: str, metadata: Dict):
+        """把依赖元数据写入文件（目录权限 0700）。"""
         metadata_path = self._metadata_path(plugin_dir)
         os.makedirs(os.path.dirname(metadata_path), mode=0o700, exist_ok=True)
         with open(metadata_path, 'w', encoding='utf-8') as f:
@@ -366,9 +398,11 @@ class PluginVenvManager:
             f.write('\n')
 
     def _metadata_path(self, plugin_dir: str) -> str:
+        """返回依赖元数据文件路径。"""
         return os.path.join(self.get_venv_dir(plugin_dir), self.METADATA_FILE)
 
     def _requirements_hash(self, requirements_path: str) -> str:
+        """分块计算 requirements.txt 的 SHA-256，用于依赖变更判定。"""
         digest = hashlib.sha256()
         with open(requirements_path, 'rb') as f:
             for chunk in iter(lambda: f.read(1024 * 1024), b''):
@@ -376,6 +410,7 @@ class PluginVenvManager:
         return digest.hexdigest()
 
     def _requirements_satisfied_by_metadata(self, required_packages: List[str], metadata: Dict) -> bool:
+        """按元数据记录的已装包判断依赖是否已满足（包名归一化后比对）。"""
         installed_packages = metadata.get('installed_packages') or []
         installed = {
             self._normalize_requirement_name(package)
@@ -419,9 +454,11 @@ class PluginVenvManager:
         )
 
     def _normalize_requirement_name(self, package: str) -> str:
+        """归一化包名：去 extras、转小写、下划线统一为连字符。"""
         return package.strip().split('[', 1)[0].lower().replace('_', '-')
 
     def _parse_requirements(self, requirements_path: str) -> List[str]:
+        """解析 requirements.txt，提取不含版本约束的包名列表。"""
         packages = []
         f = None
         try:

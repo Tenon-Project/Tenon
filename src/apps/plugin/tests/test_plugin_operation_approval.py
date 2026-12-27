@@ -87,10 +87,12 @@ def _register_sample_plugin(tmp_path, monkeypatch) -> list[dict[str, object]]:
     try:
         @guard_sdk.summary("sample_operation")
         def summarize(payload):
+            """生成审批摘要文案。"""
             return f"示例操作 {payload['resource_id']}"
 
         @guard_sdk.executor("sample_operation")
         def execute(context):
+            """记录执行载荷并返回成功结果。"""
             calls.append(dict(context.payload))
             return guard_sdk.ExecuteResult(
                 ok=True,
@@ -298,6 +300,7 @@ def test_confirmation_status_stays_pending_during_cooldown(tmp_path, monkeypatch
 
 
 def test_confirmation_cancel_receipt_is_bound_to_the_owner(tmp_path, monkeypatch) -> None:
+    """取消回执绑定发起人：非发起人拒绝，发起人取消返回 denied 回执。"""
     monkeypatch.setattr("src.apps.core.guard.services.policy.get_preset", lambda: "personal")
     monkeypatch.setattr("src.apps.core.guard.services.routing.get_preset", lambda: "personal")
     _register_sample_plugin(tmp_path, monkeypatch)

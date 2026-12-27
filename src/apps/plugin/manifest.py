@@ -1,3 +1,9 @@
+"""插件模块清单：声明路由前缀、权限、审计动作与审批 kind 等中性注册项。
+
+由 ``Tenon/urls.py`` 经 ``urlpatterns_from_manifests()`` 聚合；本文件只
+做声明，不含业务逻辑。
+"""
+
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,

@@ -76,10 +76,12 @@ def registered_plugin(monkeypatch, tmp_path):
     try:
         @guard_sdk.summary("power_control")
         def summarize(payload):
+            """生成审批摘要文案。"""
             return f"控制设备 {payload['device_id']}"
 
         @guard_sdk.executor("power_control")
         def execute(context):
+            """执行供电控制并返回成功结果。"""
             return guard_sdk.ExecuteResult(
                 ok=True,
                 status="done",
@@ -88,18 +90,22 @@ def registered_plugin(monkeypatch, tmp_path):
 
         @guard_sdk.on_event("guard.decided")
         def on_decided(event):
+            """响应审批决定事件。"""
             return event["status"]
 
         @guard_sdk.scope_reviewers("site")
         def reviewers(scope):
+            """提供站点作用域的审批人。"""
             return [11, 12]
 
         @guard_sdk.reviewer_source("oncall")
         def oncall(scope, context):
+            """提供值班人来源的候选审批人。"""
             return [13]
 
         @guard_sdk.assessor("power_window")
         def assess(kind_id, payload):
+            """评估负载窗口风险。"""
             return guard_sdk.RiskFinding(risk=3, code="peak", message="peak load")
     finally:
         exit_plugin_context(token)
@@ -112,7 +118,7 @@ def registered_plugin(monkeypatch, tmp_path):
 
 
 def test_register_projects_kind_and_executes_in_plugin_bridge(registered_plugin) -> None:
-    """kind 投影、摘要与执行结果都走插件处理函数。"""
+    """插件自有类型的投影、摘要与执行结果都走插件处理函数。"""
     registry = build_registry([])
     register_plugin_guard(
         "demo",
@@ -179,6 +185,7 @@ def test_register_fails_closed_when_executor_missing(registered_plugin) -> None:
     try:
         @guard_sdk.summary("missing_executor")
         def summarize_missing(payload):
+            """仅提供摘要、故意缺失执行器的处理器。"""
             return "缺失执行器"
     finally:
         exit_plugin_context(token)

@@ -30,6 +30,7 @@ class CapabilityViolation:
     message: str
 
     def to_dict(self) -> dict[str, object]:
+        """转为可序列化的字典结构，供报告输出使用。"""
         return {
             "plugin_id": self.plugin_id,
             "rule": self.rule,
@@ -83,6 +84,7 @@ def _iter_plugin_dirs(plugins_root: Path) -> list[tuple[str, Path]]:
 
 
 def _load_manifest(plugin_dir: Path) -> dict | None:
+    """安全解析插件目录下的 plugin.yaml，失败或结构非字典时返回 None。"""
     manifest_path = plugin_dir / "plugin.yaml"
     try:
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -168,13 +170,14 @@ _MIME_PATTERN_RULE = "presigned-content-type-wildcard"
 
 
 def _literal_string(node: ast.AST) -> str | None:
+    """提取字符串字面量节点的值；非字面量返回 None。"""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     return None
 
 
 def find_presigned_content_type_violations(plugins_root: Path) -> list[CapabilityViolation]:
-    """presigned_put 的 content_type 字面量必须是具体 MIME，不允许通配。
+    """预签名上传的 content_type 字面量必须是具体 MIME，不允许通配。
 
     宿主按 manifest 白名单**精确匹配** content_type；``image/*`` 之类的
     通配值必然被拒，且与浏览器 PUT 实际携带的类型不一致。

@@ -1,4 +1,4 @@
-"""Host-owned approval delegation exposed as one typed plugin system service.
+"""宿主托管的审批委托能力，以单个类型化插件系统服务的形式暴露。
 
 request/decide/bind 全部委托 Guard 的 ``plugin.delegated.execute`` 类型；
 旧审批表已由 P6 数据迁移转入 Guard 并删除，不再读取。
@@ -334,7 +334,7 @@ def bind_execution(
     request: ApprovalExecutionBindRequest,
 ) -> ApprovedExecutionScope:
     """校验 Guard 状态后把批准绑定注入执行上下文。"""
-    # Validate now and again on enter so a decision/expiry race fails closed.
+    # 进入作用域时再校验一次，确保决策/过期竞态下按拒绝（fail closed）处理。
     _approved_binding(identity, request.approval_id)
     return ApprovedExecutionScope(
         lambda: set_current_approved_execution(_approved_binding(identity, request.approval_id)),

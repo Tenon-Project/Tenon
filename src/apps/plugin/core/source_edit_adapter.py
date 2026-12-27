@@ -1,4 +1,4 @@
-"""Isolated Git single-file edit with an exact ref compare-and-swap."""
+"""隔离环境下的 Git 单文件编辑：以精确 ref 比较交换（compare-and-swap）方式提交。"""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ _LFS = b"version https://git-lfs.github.com/spec/v1"
 
 
 def _text(raw: bytes) -> bool:
+    """判断字节内容是否属于可编辑的小型普通 UTF-8 文本（排除超限、二进制与 LFS 指针）。"""
     if len(raw) > MAX_EDIT_BYTES or b"\0" in raw or raw.startswith(_LFS):
         return False
     try:
@@ -58,7 +59,20 @@ def commit_file(
     credential: str,
     egress_definition,
 ) -> str:
-    """Create one child of base and atomically update exactly that old ref."""
+    """在 base_commit 之上创建单个子提交，并以 --force-with-lease 原子更新该旧 ref。
+
+    全程在临时裸仓库中完成，不 checkout、不执行仓库文件；分支在文件打开后
+    发生变动时抛出 PluginConflictError，调用方需重新读取后再试。
+
+    Returns:
+        新提交的 SHA。
+
+    Raises:
+        PluginValidationError: 仓库、ref、路径、提交信息或文件内容不合法。
+        PluginPermissionError: SSH 凭据不符或推送被仓库策略拒绝。
+        PluginConflictError: 分支头已变动或提交父节点校验失败。
+        PluginUnavailableError: 超过编辑时限（可重试）。
+    """
     url = _validate_repository_url(url, allow_loopback=True)
     target = urlsplit(url)
     branch = _validate_ref(branch)
@@ -128,7 +142,7 @@ def commit_file(
                 "git", "-c", "core.hooksPath=/dev/null",
                 "-c", "protocol.file.allow=never", "-c", "submodule.recurse=false", *args,
             ]
-            # Terminate this isolated Git+SSH process group together on deadline.
+            # 到期时整体终止该隔离的 Git+SSH 进程组，避免残留子进程。
             with subprocess.Popen(
                 argv, cwd=repo, env=env, start_new_session=True,
                 stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
@@ -154,7 +168,7 @@ def commit_file(
         head = run("rev-parse", "FETCH_HEAD").stdout.decode().strip()
         if head != base_commit:
             raise PluginConflictError("Branch changed since the file was opened")
-        # Git tree lookup, never check out or execute repository files.
+        # 仅做 Git 树查询，绝不 checkout 或执行仓库内文件。
         entry = run("ls-tree", "-z", base_commit, "--", ":(literal)" + path).stdout
         fields, sep, original_path = entry.partition(b"\t")
         parts = fields.split()
@@ -200,7 +214,7 @@ def commit_file(
         )
         run("update-index", "--cacheinfo", f"{parts[0].decode()},{new_blob},{path}")
         tree = run("write-tree").stdout.decode().strip()
-        # No user-supplied author or repository-config hooks.
+        # 除用户提供的作者身份外，不使用任何仓库配置的钩子。
         env["GIT_AUTHOR_NAME"] = env["GIT_COMMITTER_NAME"] = author
         env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = email
         child = (
@@ -210,8 +224,8 @@ def commit_file(
         )
         if run("rev-parse", child + "^").stdout.decode().strip() != base_commit:
             raise PluginConflictError("Invalid commit parent")
-        # The lease checks the actual advertised old ref during receive-pack.
-        # The new commit is always a direct child, so this cannot rewrite history.
+        # lease 在 receive-pack 期间校验远端实际通告的旧 ref；
+        # 新提交必然是 base 的直接子提交，因此不可能改写历史。
         push = run(
             "push",
             "--porcelain",

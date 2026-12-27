@@ -1,4 +1,4 @@
-"""Add bounded ordinary Git files in one atomic commit, without a checkout."""
+"""在不做 checkout 的前提下，把有界的普通 Git 文件以一次原子提交加入仓库。"""
 from __future__ import annotations
 
 import base64
@@ -25,6 +25,11 @@ _LFS = b"version https://git-lfs.github.com/spec/v1"
 
 
 def parse_files(files):
+    """校验并解析上传文件列表：限制数量/大小、拒绝危险路径与 LFS 指针，返回路径到内容的字典。
+
+    Raises:
+        PluginValidationError: 字段、路径、大小或文件/目录冲突校验失败。
+    """
     if type(files) is not list or not 1 <= len(files) <= MAX_FILES:
         raise PluginValidationError("Invalid number of upload files")
     result = {}
@@ -43,7 +48,7 @@ def parse_files(files):
             raise PluginValidationError("Invalid upload path or size")
         try:
             raw = base64.b64decode(encoded, validate=True)
-            # Strict UTF-8 path; reject surrogates rather than leaking Git argv errors.
+            # 严格校验 UTF-8 路径：拒绝代理对字符，避免泄漏 Git argv 报错细节。
             path.encode("utf-8")
         except (ValueError, UnicodeError, binascii.Error) as exc:
             raise PluginValidationError("Invalid base64 or path") from exc
@@ -54,20 +59,25 @@ def parse_files(files):
     paths = sorted(result)
     if any(right.startswith(left + "/") for left, right in zip(paths, paths[1:])):
         raise PluginValidationError("File and directory paths collide")
-    # Lexical ordering need not place every descendant immediately after a prefix.
+    # 字典序不保证每个后代路径紧跟其前缀，需逐层展开检查所有祖先目录。
     if any("/".join(path.split("/")[:i]) in result for path in paths for i in range(1,len(path.split("/")))):
         raise PluginValidationError("File and directory paths collide")
     return result
 
 
 def files_scope_digest(files):
-    # Scope the credential to the exact bytes and paths, not merely the branch.
+    # 凭据授权范围绑定到确切的字节与路径，而不仅仅是分支名。
     return hashlib.sha256(json.dumps(files, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _run_checked(run, ref, target_ref, base_commit, files, message, env, author, email, new_branch):
-    # Fetch exactly the requested source branch. For a new repository, fail
-    # if any ref exists: do not accidentally initialize an existing repository.
+    """在临时裸仓库中执行完整的校验-暂存-提交-推送流程，任一环节冲突即抛异常。
+
+    Returns:
+        新提交的 SHA。
+    """
+    # 只 fetch 请求的源分支。对空仓库而言，任何已存在的 ref 都视为冲突：
+    # 不得意外向已有仓库执行初始化提交。
     if base_commit:
         found = run("ls-remote", "--heads", "origin", ref).stdout.strip()
         expected = (base_commit + "\t" + ref).encode("ascii")
@@ -99,7 +109,7 @@ def _run_checked(run, ref, target_ref, base_commit, files, message, env, author,
     for path, raw in files.items():
         blob = run("hash-object", "-w", "--stdin", data=raw).stdout.decode().strip()
         run("update-index", "--add", "--cacheinfo", "100644," + blob + "," + path)
-    # Check the final staged tree, including any newly added .gitattributes.
+    # 检查最终暂存树，包括本次新增的 .gitattributes 是否引入 filter/LFS。
     for path in files:
         fields = run("-c", "core.attributesFile=/dev/null", "check-attr", "--cached", "-z", "filter", "--", path).stdout.split(b"\0")
         if len(fields) != 4 or fields[:2] != [path.encode("utf-8"), b"filter"] or fields[3] != b"":
@@ -123,6 +133,19 @@ def _run_checked(run, ref, target_ref, base_commit, files, message, env, author,
 
 def commit_added_files(*, url, branch, target_branch, base_commit, files, message, description,
                        author, email, credential, egress_definition):
+    """把上传文件集合作为 base_commit 的子提交推送到目标分支（--force-with-lease 防覆盖）。
+
+    全程在临时裸仓库中完成，不 checkout 工作区；分支变动、路径冲突或
+    推送被拒时抛出对应的插件异常。
+
+    Returns:
+        新提交的 SHA。
+
+    Raises:
+        PluginValidationError: 仓库地址、ref、编辑参数或文件集不合法。
+        PluginPermissionError: SSH 凭据不符或推送被仓库策略拒绝。
+        PluginConflictError: 分支已变动或目标分支已存在。
+    """
     files = parse_files(files)
     try:
         url = _validate_repository_url(url, allow_loopback=True)
@@ -165,7 +188,7 @@ def commit_added_files(*, url, branch, target_branch, base_commit, files, messag
                 raise PluginPermissionError("Git repository operation rejected")
             return result
         run("init","--bare","--quiet")
-        # Explicit branch-specific ref format, not arbitrary git revision syntax.
+        # 显式校验分支 ref 格式，不接受任意 git revision 语法。
         run("check-ref-format",ref)
         run("check-ref-format",target_ref)
         run("remote","add","origin",url)

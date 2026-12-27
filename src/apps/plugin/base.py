@@ -1,3 +1,9 @@
+"""插件 SDK 基类：定义 BasePlugin 生命周期、事件与宿主能力注册契约，以及 PluginContext 运行上下文。
+
+内置与外置插件均继承 BasePlugin 获取宿主能力；每个能力入口内部先做权限
+校验再委托注册表/Port，插件不得绕过基类直接触达宿主内部对象。
+"""
+
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Optional, List, TYPE_CHECKING
 import os
@@ -15,11 +21,13 @@ if TYPE_CHECKING:
 
 
 def _trusted_internal_imports():
+    """进入可信内部导入上下文，允许在沙箱内临时读取宿主内部模块。"""
     from src.apps.plugin.core.sandbox import trusted_internal_imports
     return trusted_internal_imports()
 
 
 def _is_path_inside(base_path: str, candidate_path: str) -> bool:
+    """判断 candidate_path 是否位于 base_path 之内（按 realpath 解析软链后比较）。"""
     import os
     base_real = os.path.realpath(base_path)
     candidate_real = os.path.realpath(candidate_path)
@@ -30,10 +38,12 @@ def _is_path_inside(base_path: str, candidate_path: str) -> bool:
 
 
 def _is_read_mode(mode: str) -> bool:
+    """判断打开模式是否为只读模式。"""
     return mode in ('r', 'rt', 'rb')
 
 
 def _is_write_mode(mode: str) -> bool:
+    """判断打开模式是否为写入模式。"""
     return mode in ('w', 'wt', 'wb', 'a', 'at', 'ab', 'x', 'xt', 'xb')
 
 
@@ -44,6 +54,7 @@ def _iso_datetime(value) -> str | None:
 
 
 def _context_permissions(context: 'PluginContext') -> list:
+    """返回插件上下文权限列表的副本。"""
     return list(context._permissions)
 
 HOOK_EVENT_MAP = {
@@ -77,6 +88,12 @@ HOOK_EVENT_MAP = {
 
 
 class BasePlugin(ABC):
+    """插件基类：定义生命周期钩子、事件订阅/发布与宿主能力注册契约。
+
+    子类实现 on_load 等生命周期方法；所有宿主能力调用先经
+    ``_require_permission`` 权限校验，再委托 context 中的注册表或 Port。
+    """
+
     plugin_id: str = ''
     plugin_name: str = ''
     version: str = '1.0.0'
@@ -90,10 +107,12 @@ class BasePlugin(ABC):
     event_handlers: dict[str, Callable] = {}
 
     def set_context(self, context: 'PluginContext'):
+        """注入插件运行上下文（由插件加载器调用）。"""
         self._context = context
 
     @property
     def context(self) -> 'PluginContext':
+        """返回当前插件运行上下文。"""
         return self._context
 
     @abstractmethod
@@ -293,16 +312,19 @@ class BasePlugin(ABC):
         return self.context.manifest
 
     def publish_event(self, event_name: str, data: Any = None):
+        """向插件事件总线发布事件（需要 event.publish 权限）。"""
         BasePlugin._require_permission(self, 'event.publish')
         self._publish_internal_event(event_name, data)
 
     def publish_event_strict(self, event_name: str, data: Any = None):
+        """严格模式发布事件：同步等待订阅者完成并汇总异常（需要 event.publish 权限）。"""
         BasePlugin._require_permission(self, 'event.publish')
         self.context.event_bus.publish_sync_strict(
             event_name, data, source_plugin=self.plugin_id
         )
 
     def _publish_internal_event(self, event_name: str, data: Any = None):
+        """内部事件发布入口：不做公开权限校验，仅供宿主能力实现自身调用。"""
         self.context.event_bus.publish_sync(event_name, data, source_plugin=self.plugin_id)
 
     def register_node_action(
@@ -331,6 +353,7 @@ class BasePlugin(ABC):
         )
 
     def unregister_node_action(self, action_name: str):
+        """注销本插件先前注册的节点 action。"""
         self.context.registry.unregister_node_action(self.plugin_id, action_name)
 
     async def send_to_node(self, node_uuid: str, action: str, data: dict = None):
@@ -414,6 +437,7 @@ class BasePlugin(ABC):
         resource_param: str = '',
         download_stream: bool = False,
     ):
+        """注册插件 HTTP API 路由（需要 api.route 权限；signed_webhook 需显式声明 api.route.signed_webhook）。"""
         BasePlugin._require_permission(self, 'api.route')
         if download_stream:
             BasePlugin._require_permission(self,'api.route.download_stream')
@@ -443,6 +467,7 @@ class BasePlugin(ABC):
         self.context.registry.register_plugin_api(self.plugin_id, name, handler, description)
 
     def unregister_plugin_api(self, name: str):
+        """注销本插件先前注册的插件间 API。"""
         self.context.registry.unregister_plugin_api(self.plugin_id, name)
 
     def call_plugin_api(self, plugin_id: str, api_name: str, *args, **kwargs):
@@ -460,6 +485,7 @@ class BasePlugin(ABC):
         *args,
         **kwargs,
     ):
+        """携带委托引用调用依赖插件 API：注册表校验委托关系与预期用途后放行。"""
         if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
             BasePlugin._require_permission(self, 'plugin.api')
         return self.context.registry.call_plugin_api_delegated(
@@ -473,6 +499,7 @@ class BasePlugin(ABC):
         )
 
     async def call_plugin_api_async(self, plugin_id: str, api_name: str, *args, **kwargs):
+        """异步调用依赖插件暴露的 API（需要 plugin.api 权限）。"""
         if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
             BasePlugin._require_permission(self, 'plugin.api')
         return await self.context.registry.call_plugin_api_async(
@@ -489,6 +516,7 @@ class BasePlugin(ABC):
         self.context.registry.register_plugin_hook(self.plugin_id, name, handler, description)
 
     def unregister_plugin_hook(self, name: str):
+        """注销本插件先前注册的插件间 Hook。"""
         self.context.registry.unregister_plugin_hook(self.plugin_id, name)
 
     def trigger_plugin_hook(self, plugin_id: str, hook_name: str, *args, **kwargs):
@@ -497,6 +525,7 @@ class BasePlugin(ABC):
         return self.context.registry.trigger_plugin_hook(self.plugin_id, plugin_id, hook_name, *args, **kwargs)
 
     async def trigger_plugin_hook_async(self, plugin_id: str, hook_name: str, *args, **kwargs):
+        """异步触发依赖插件暴露的 Hook（需要 plugin.hook 权限）。"""
         BasePlugin._require_permission(self, 'plugin.hook')
         return await self.context.registry.trigger_plugin_hook_async(
             self.plugin_id,
@@ -522,6 +551,7 @@ class BasePlugin(ABC):
                                        menu_parent_icon: str = '',
                                        menu_parent_order: int | None = None,
                                        menu_active_route: str = ''):
+        """注册前端组件（页面/部件/仪表盘/菜单项），按组件类型映射所需权限。"""
         permission_map = {
             'page': 'frontend.page',
             'widget': 'frontend.widget',
@@ -963,6 +993,7 @@ class BasePlugin(ABC):
             return self._network_adapter(egress).request(method, url, **kwargs)
 
     def _network_adapter(self, egress: str = ''):
+        """构造受控网络 Port 适配器；指定出口名时必须在 manifest 网络出口中声明。"""
         from src.apps.plugin.core.port_adapters import NetworkPortAdapter
 
         egress = str(egress or '').strip()
@@ -1815,12 +1846,14 @@ class BasePlugin(ABC):
         }
 
     def _require_permission(self, permission: str):
+        """校验插件持有指定权限；上下文未初始化或缺权限时抛 PermissionError。"""
         if not self.context:
             raise PermissionError(f"插件 {self.plugin_id} 上下文未初始化")
         if not self.context.has_permission(permission):
             raise PermissionError(f"插件 {self.plugin_id} 缺少权限: {permission}")
 
     def _require_file_path_permission(self, filepath: str):
+        """校验指定路径的 file.path 权限：优先能力集判定，回退 file.path:<前缀> 声明匹配。"""
         if self.context and self.context.capability_set is not None:
             if self.context.capability_set.allows_file_path(filepath) or self.context.sandbox_disabled:
                 return
@@ -1839,6 +1872,7 @@ class BasePlugin(ABC):
             raise PermissionError(f"插件 {self.plugin_id} 无权访问路径: {filepath}")
 
     async def _default_event_handler(self, event_data: Any):
+        """默认事件处理器：订阅方未提供 handler 时不做任何事。"""
         pass
 
     def _auto_subscribe_hooks(self):
@@ -1850,9 +1884,12 @@ class BasePlugin(ABC):
 
 
 class PluginContext:
+    """插件运行上下文：聚合事件总线、注册表、权限列表、能力集与可选 Port 适配器。"""
+
     def __init__(self, plugin_id: str, event_bus: 'EventBus', registry: 'PluginRegistry',
                  permissions: list, plugin_dir: str, sandbox_disabled: bool = False,
                  capability_set: RuntimeCapabilitySet = None):
+        """初始化运行上下文，记录插件 id、事件总线、注册表与权限集合。"""
         self.plugin_id = plugin_id
         self.event_bus = event_bus
         self.registry = registry
@@ -1875,17 +1912,21 @@ class PluginContext:
 
     @property
     def permissions(self) -> list:
+        """返回插件权限列表的副本。"""
         return list(self._permissions)
 
     @property
     def plugin_dir(self) -> str:
+        """返回插件源码根目录。"""
         return self._plugin_dir
 
     @property
     def sandbox_disabled(self) -> bool:
+        """返回插件沙箱是否被禁用。"""
         return self._sandbox_disabled
 
     def has_permission(self, permission: str) -> bool:
+        """判断插件是否持有指定权限：能力集优先，回退精确/通配/file.path 前缀匹配。"""
         if self._capability_set is not None:
             return self._capability_set.has_permission(permission)
         permissions = self._permissions
@@ -1909,21 +1950,27 @@ class PluginContext:
 
     @property
     def capability_set(self) -> RuntimeCapabilitySet:
+        """返回运行能力集（可能为 None）。"""
         return self._capability_set
 
     def has_network_access(self) -> bool:
+        """判断是否允许出站网络访问（network.access 权限或沙箱禁用）。"""
         return self.has_permission('network.access') or self.sandbox_disabled
 
     def has_package_install(self) -> bool:
+        """判断是否允许安装或管理依赖包。"""
         return self.has_permission('package.install') or self.has_permission('package.manage')
 
     def get_dependencies(self) -> list:
+        """返回本插件声明依赖的插件列表。"""
         return self.registry.get_plugin_dependencies(self.plugin_id)
 
     def depends_on(self, plugin_id: str) -> bool:
+        """判断本插件是否依赖目标插件。"""
         return self.registry.plugin_depends_on(self.plugin_id, plugin_id)
 
     def get_setting_definition(self, key: str):
+        """查询插件设置项的生效定义，查询失败返回 None。"""
         try:
             with _trusted_internal_imports():
                 from src.apps.plugin.models import PluginSettingDefinition
@@ -1936,6 +1983,7 @@ class PluginContext:
             return None
 
     def get_allowed_file_paths(self) -> list:
+        """从权限中的 file.path:<前缀> 声明提取允许访问的路径列表。"""
         paths = []
         for p in self._permissions:
             if p.startswith('file.path:'):
@@ -1943,6 +1991,7 @@ class PluginContext:
         return paths
 
     def get_plugin_data_dir(self) -> str:
+        """返回插件数据目录并确保其存在（权限 0700）。"""
         import os
         data_dir = check_data_dir(self.plugin_id)
         os.makedirs(data_dir, mode=0o700, exist_ok=True)

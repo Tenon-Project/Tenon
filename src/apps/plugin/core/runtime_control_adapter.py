@@ -1,3 +1,9 @@
+"""运行时控制 Port 适配器：把插件类型化请求翻译为中性运行时控制服务调用。
+
+本模块只做参数透传与 Secret 引用解析，编排逻辑归属
+``src/apps/core/runtime_control``；插件侧不得绕过适配器直连控制服务。
+"""
+
 from __future__ import annotations
 
 from urllib.parse import unquote, urlsplit
@@ -15,6 +21,11 @@ from src.apps.plugin.ports.runtime import (
 
 
 def _parse_plugin_secret_ref(secret_ref: str) -> tuple[str, str, str]:
+    """解析 ``plugin-secret://<owner>/<namespace>/<key>`` 引用为三元组。
+
+    Raises:
+        ValueError: scheme、netloc 或路径段数不合法。
+    """
     parsed = urlsplit(secret_ref)
     parts = tuple(unquote(part) for part in parsed.path.split("/") if part)
     if parsed.scheme != "plugin-secret" or not parsed.netloc or len(parts) != 2:
@@ -23,7 +34,10 @@ def _parse_plugin_secret_ref(secret_ref: str) -> tuple[str, str, str]:
 
 
 class RuntimeControlPortAdapter:
+    """运行时控制 Port：生命周期（prepare/start/stop/renew）与 Secret 解析的插件侧入口。"""
+
     def __init__(self, *, control_service=None, secret_port=None) -> None:
+        """注入控制服务与 Secret Port，缺省时装配默认实现。"""
         if secret_port is None:
             from src.apps.plugin.core.port_adapters import SecretPortAdapter
 
@@ -35,6 +49,7 @@ class RuntimeControlPortAdapter:
 
     @staticmethod
     def _default_control_service():
+        """按 settings 装配默认控制服务（网关管理客户端 + 控制密钥）。"""
         from django.conf import settings
 
         from src.apps.core.runtime_control.control_plane import (
@@ -64,6 +79,7 @@ class RuntimeControlPortAdapter:
             request_id=request.request_id, idempotency_key=request.idempotency_key, actor_user_id=request.actor_user_id)
 
     def prepare(self, request: RuntimePrepareRequest):
+        """准备运行时规格：向控制服务申请池化资源并返回句柄字典。"""
         if not isinstance(request, RuntimePrepareRequest):
             raise TypeError("request must be RuntimePrepareRequest")
         return self._control.prepare(
@@ -75,6 +91,7 @@ class RuntimeControlPortAdapter:
         ).to_dict()
 
     def start(self, request: RuntimeStartRequest):
+        """启动运行时实例：Secret 引用仅允许解析归属本插件的条目，越权即拒绝。"""
         if not isinstance(request, RuntimeStartRequest):
             raise TypeError("request must be RuntimeStartRequest")
 
@@ -103,6 +120,7 @@ class RuntimeControlPortAdapter:
         ).to_dict()
 
     def stop(self, request: RuntimeStopRequest):
+        """停止运行时实例，携带租约、fencing epoch 与放置版本防止过期指令生效。"""
         if not isinstance(request, RuntimeStopRequest):
             raise TypeError("request must be RuntimeStopRequest")
         return self._control.stop(
@@ -139,6 +157,7 @@ class RuntimeControlPortAdapter:
         return {"notified": bool(notified)}
 
     def renew(self, request: RuntimeRenewRequest):
+        """续租运行时资源，校验租约与 fencing epoch 后延长持有时间。"""
         if not isinstance(request, RuntimeRenewRequest):
             raise TypeError("request must be RuntimeRenewRequest")
         return self._control.renew(
@@ -151,7 +170,10 @@ class RuntimeControlPortAdapter:
 
 
 class RuntimeVolumeControlPortAdapter:
+    """运行时卷控制 Port：恢复点与卷迁移/删除操作的插件侧入口。"""
+
     def __init__(self, *, control_service=None) -> None:
+        """注入卷控制服务，缺省时使用默认实现。"""
         if control_service is None:
             from src.apps.core.runtime_control.volume_control import (
                 RuntimeVolumeControlService,
@@ -162,6 +184,7 @@ class RuntimeVolumeControlPortAdapter:
 
     @staticmethod
     def _request(request: RuntimeVolumeOperationRequest):
+        """校验请求类型并拆出 (插件 id, 操作参数) 二元组。"""
         if not isinstance(request, RuntimeVolumeOperationRequest):
             raise TypeError(
                 "request must be RuntimeVolumeOperationRequest"
@@ -169,6 +192,7 @@ class RuntimeVolumeControlPortAdapter:
         return request.plugin_id, dict(request.value)
 
     def create_recovery_point(self, request: RuntimeVolumeOperationRequest):
+        """为指定卷创建恢复点。"""
         plugin_id, value = self._request(request)
         return self._control.create_recovery_point(
             owner_plugin_id=plugin_id,
@@ -176,6 +200,7 @@ class RuntimeVolumeControlPortAdapter:
         )
 
     def migrate_volume(self, request: RuntimeVolumeOperationRequest):
+        """迁移卷到新的存储位置。"""
         plugin_id, value = self._request(request)
         return self._control.migrate_volume(
             owner_plugin_id=plugin_id,
@@ -186,6 +211,7 @@ class RuntimeVolumeControlPortAdapter:
         self,
         request: RuntimeVolumeOperationRequest,
     ):
+        """从恢复点回卷数据。"""
         plugin_id, value = self._request(request)
         return self._control.restore_recovery_point(
             owner_plugin_id=plugin_id,
@@ -196,6 +222,7 @@ class RuntimeVolumeControlPortAdapter:
         self,
         request: RuntimeVolumeOperationRequest,
     ):
+        """删除指定恢复点。"""
         plugin_id, value = self._request(request)
         return self._control.delete_recovery_point(
             owner_plugin_id=plugin_id,
@@ -203,6 +230,7 @@ class RuntimeVolumeControlPortAdapter:
         )
 
     def delete_volume(self, request: RuntimeVolumeOperationRequest):
+        """删除卷及其关联恢复点。"""
         plugin_id, value = self._request(request)
         return self._control.delete_volume(owner_plugin_id=plugin_id, value=value)
 
