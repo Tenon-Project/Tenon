@@ -1,3 +1,5 @@
+"""数据大屏 URL 路由：SSE 数据流、数据查询、配置与 Hook 接口。"""
+
 from django.urls import path
 from src.apps.screen import views
 from src.apps.screen.sse import ScreenStreamSSEView

@@ -1,3 +1,5 @@
+"""系统设置权限声明：设置读取、设置管理与环境管理权限项。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "setting"

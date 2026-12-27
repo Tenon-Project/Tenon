@@ -1,3 +1,5 @@
+"""仪表盘常量：网格布局、主题色、展示模式与模块图标白名单。"""
+
 GRID_COLUMNS = 12
 GRID_MAX_ROWS = 96
 MAX_DASHBOARD_CONFIGS = 3

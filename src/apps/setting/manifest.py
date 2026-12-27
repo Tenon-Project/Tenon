@@ -1,3 +1,5 @@
+"""系统设置模块清单：声明路由前缀与权限要求。"""
+
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec
 from src.apps.setting.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 

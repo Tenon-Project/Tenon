@@ -1,3 +1,5 @@
+"""仪表盘 URL 路由：SSE 数据流、配置管理与统计概览接口。"""
+
 from django.urls import path
 from src.apps.dashboard import views
 from src.apps.dashboard.event_stream import DashboardStreamSSEView

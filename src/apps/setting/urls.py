@@ -1,3 +1,5 @@
+"""系统设置 URL 路由：设置读写、Schema、服务器配置与环境检查接口。"""
+
 from django.urls import path
 from src.apps.setting import views
 

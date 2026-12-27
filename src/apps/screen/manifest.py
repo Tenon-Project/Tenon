@@ -1,3 +1,5 @@
+"""数据大屏模块清单：声明路由前缀、权限与 SSE 数据发布调度任务。"""
+
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec, SchedulerJobSpec
 from src.apps.screen.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 

@@ -1,3 +1,5 @@
+"""数据大屏权限声明：大屏读取与大屏管理权限项。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "screen"

@@ -1,3 +1,5 @@
+"""仪表盘模块清单：声明路由前缀、权限与 SSE 持久化调度任务。"""
+
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec, SchedulerJobSpec
 from src.apps.dashboard.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 
