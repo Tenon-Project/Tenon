@@ -1,3 +1,4 @@
+"""Runtime 票据控制服务单元测试：验证票据签发时读取 Django settings 的最新值。"""
 from __future__ import annotations
 
 from unittest.mock import patch

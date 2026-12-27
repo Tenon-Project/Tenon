@@ -88,6 +88,7 @@ from src.apps.user_manager.models import User
 
 
 def _make_node(name: str, *, online: bool = True) -> Node:
+    """创建测试节点并附带基础信息（可控制在线状态）。"""
     node = Node.objects.create(
         name=name,
         token_hash=f"th-{uuid.uuid4().hex}",
@@ -98,6 +99,7 @@ def _make_node(name: str, *, online: bool = True) -> Node:
 
 
 def _assert_v2_json_clean(bundle: PreviewBundle) -> dict[str, object]:
+    """断言 bundle 为 v2 且 JSON 序列化后不泄漏内部字段，返回解析后的字典。"""
     assert isinstance(bundle, PreviewBundle)
     assert bundle.version == 2
     assert bundle.headline is not None
@@ -640,13 +642,18 @@ def test_serialize_request_detail_returns_preview_and_degrades_safely() -> None:
 
     # handler.preview() 抛异常时同样安全降级为 None
     class _BrokenHandlers:
+        """preview 必然抛异常的最小 handler 组合，用于触发降级路径。"""
+
         def summary(self, payload):
+            """返回固定摘要文本。"""
             return "broken"
 
         def preview(self, payload, risk):
+            """总是抛 RuntimeError，模拟 handler 故障。"""
             raise RuntimeError("boom")
 
         def execute(self, ctx):
+            """空执行占位。"""
             return None
 
     broken_kind = GuardKindSpec(

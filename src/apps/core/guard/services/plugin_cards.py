@@ -104,6 +104,7 @@ class _PluginCardHTMLSanitizer(HTMLParser):
     """确定性清洗插件 HTML 卡片，剥离注释、<base> 与任意 http-equiv <meta>。"""
 
     def __init__(self) -> None:
+        """初始化清洗器状态（head/body 分段收集与 head 安全标签跟踪）。"""
         super().__init__(convert_charrefs=False)
         self.head_parts: list[str] = []
         self.body_parts: list[str] = []
@@ -112,6 +113,7 @@ class _PluginCardHTMLSanitizer(HTMLParser):
 
     @staticmethod
     def _format_attrs(attrs: list[tuple[str, str | None]]) -> str:
+        """渲染属性串：仅保留合法属性名，值统一 HTML 转义。"""
         rendered: list[str] = []
         for raw_name, raw_val in attrs:
             name = (raw_name or "").strip()
@@ -125,6 +127,7 @@ class _PluginCardHTMLSanitizer(HTMLParser):
 
     @staticmethod
     def _is_blocked_meta(attrs: list[tuple[str, str | None]]) -> bool:
+        """判断 meta 是否应被剥离（http-equiv / charset / color-scheme）。"""
         for raw_name, raw_val in attrs:
             lowered = (raw_name or "").strip().lower()
             if lowered in {"http-equiv", "charset"}:
@@ -134,17 +137,20 @@ class _PluginCardHTMLSanitizer(HTMLParser):
         return False
 
     def _close_open_head_safe_tag(self) -> None:
+        """闭合尚未关闭的 head 内安全标签（title/style）。"""
         if self._head_safe_tag is not None:
             self.head_parts.append(f"</{self._head_safe_tag}>")
             self._head_safe_tag = None
 
     def _emit(self, text: str) -> None:
+        """按当前解析位置（head 安全标签内或 body）写入对应分段。"""
         if self._in_head and self._head_safe_tag is not None:
             self.head_parts.append(text)
         else:
             self.body_parts.append(text)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """处理开始标签：剥离 html/base，维护 head 上下文，head 内仅放行 title/style。"""
         lower = tag.lower()
         if lower in {"html", "base"}:
             return
@@ -173,6 +179,7 @@ class _PluginCardHTMLSanitizer(HTMLParser):
         self._emit(rendered)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """处理自闭合标签：按与开始标签相同的规则清洗输出。"""
         lower = tag.lower()
         if lower in {"html", "head", "body", "base"}:
             return
@@ -188,6 +195,7 @@ class _PluginCardHTMLSanitizer(HTMLParser):
         self._emit(f"<{tag}{self._format_attrs(attrs)} />")
 
     def handle_endtag(self, tag: str) -> None:
+        """处理结束标签：剥离结构性标签，闭合 head 安全标签后其余原样保留。"""
         lower = tag.lower()
         if lower in {"html", "base", "body"} or lower in _VOID_HTML_TAGS:
             if lower == "body":
@@ -205,6 +213,7 @@ class _PluginCardHTMLSanitizer(HTMLParser):
         self._emit(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
+        """处理文本节点：head 内（非安全标签）的游离文本丢弃，其余保留。"""
         if self._in_head and self._head_safe_tag is None:
             if data.strip():
                 self.body_parts.append(data)
@@ -212,22 +221,32 @@ class _PluginCardHTMLSanitizer(HTMLParser):
         self._emit(data)
 
     def handle_entityref(self, name: str) -> None:
+        """处理命名实体引用，原样输出。"""
         self._emit(f"&{name};")
 
     def handle_charref(self, name: str) -> None:
+        """处理数字字符引用，原样输出。"""
         self._emit(f"&#{name};")
 
     def handle_comment(self, data: str) -> None:
+        """剥离 HTML 注释（回调占位）。"""
         # 彻底剥离所有 HTML 注释，杜绝 <!-- <head> --> 吞掉宿主 CSP
         return
 
     def handle_decl(self, decl: str) -> None:
+        """剥离 DOCTYPE 等声明（由宿主统一重建）。"""
         return
 
     def handle_pi(self, data: str) -> None:
+        """剥离处理指令（由宿主统一重建）。"""
         return
 
     def finish(self) -> tuple[str, str]:
+        """结束解析并返回 (head 保留片段, body 清洗结果)。
+
+        Returns:
+            head 安全标签串与 body 内容串的二元组。
+        """
         self.close()
         self._close_open_head_safe_tag()
         return "".join(self.head_parts), "".join(self.body_parts)

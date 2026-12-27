@@ -271,6 +271,11 @@ class RegisterRuntimePackageSpec:
     manifest_data: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        """构造后逐项校验包注册请求各字段。
+
+        Raises:
+            ValueError: 任一字段非法或 manifest 缺失。
+        """
         validate_slug(self.plugin_id, field_name="plugin_id", pattern=PLUGIN_ID_RE)
         validate_slug(self.name, field_name="name", pattern=PACKAGE_NAME_RE)
         validate_slug(self.version, field_name="version", pattern=PACKAGE_VERSION_RE)
@@ -313,6 +318,11 @@ class StartManagedProcessSpec:
     reset_backoff: bool = True
 
     def __post_init__(self) -> None:
+        """构造后逐项校验托管子进程启动请求各字段。
+
+        Raises:
+            ValueError: 任一字段非法或超出边界。
+        """
         validate_slug(self.plugin_id, field_name="plugin_id", pattern=PLUGIN_ID_RE)
         validate_slug(self.process_name, field_name="process_name", pattern=PROCESS_NAME_RE)
         validate_slug(self.runtime_name, field_name="runtime_name", pattern=PACKAGE_NAME_RE)
@@ -370,6 +380,7 @@ class RuntimePackageSnapshot:
     updated_at: str
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化的快照字典。"""
         return {
             "id": self.id,
             "plugin_id": self.plugin_id,
@@ -417,6 +428,7 @@ class ManagedProcessSnapshot:
     supervisor_active: bool
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化的快照字典。"""
         return {
             "id": self.id,
             "plugin_id": self.plugin_id,
@@ -457,6 +469,7 @@ class ManagedProcessLogsSnapshot:
     truncated: bool
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化的快照字典。"""
         return {
             "plugin_id": self.plugin_id,
             "process_name": self.process_name,
@@ -481,6 +494,11 @@ class HostLoopbackTcpExchangeSpec:
     max_line_bytes: int = 8192
 
     def __post_init__(self) -> None:
+        """构造后逐项校验回环 TCP 交换请求各字段。
+
+        Raises:
+            ValueError: 任一字段非法或超出边界。
+        """
         validate_slug(self.plugin_id, field_name="plugin_id", pattern=PLUGIN_ID_RE)
         validate_bounded_int(
             self.port,
@@ -518,6 +536,7 @@ class HostLoopbackTcpExchangeResult:
     responses: tuple[tuple[str, ...], ...]
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化的结果字典（每条命令的响应行列表）。"""
         return {
             "responses": [list(group) for group in self.responses],
         }
@@ -540,6 +559,11 @@ class HostManagedProcessExecSpec:
     max_output_bytes: int = 262144
 
     def __post_init__(self) -> None:
+        """构造后逐项校验一次性执行请求各字段。
+
+        Raises:
+            ValueError: 任一字段非法或超出边界。
+        """
         validate_slug(self.plugin_id, field_name="plugin_id", pattern=PLUGIN_ID_RE)
         validate_slug(self.runtime_name, field_name="runtime_name", pattern=PACKAGE_NAME_RE)
         validate_slug(self.runtime_version, field_name="runtime_version", pattern=PACKAGE_VERSION_RE)
@@ -573,6 +597,7 @@ class HostManagedProcessExecResult:
     timed_out: bool
 
     def to_dict(self) -> dict[str, object]:
+        """转换为可序列化的结果字典。"""
         return {
             "exit_code": int(self.exit_code),
             "stdout": self.stdout,
@@ -652,6 +677,11 @@ class HostWolSendSpec:
     interface_ip: str = ""
 
     def __post_init__(self) -> None:
+        """构造后逐项校验网络唤醒请求各字段。
+
+        Raises:
+            ValueError: 任一字段非法（端口仅允许 7/9）。
+        """
         validate_slug(self.plugin_id, field_name="plugin_id", pattern=PLUGIN_ID_RE)
         validate_wol_mac_address(self.mac_address)
         validate_ipv4_address(self.broadcast_address, field_name="broadcast_address")
@@ -674,6 +704,11 @@ class HostIpmiPowerSpec:
     allow_private_network: bool = False
 
     def __post_init__(self) -> None:
+        """构造后逐项校验 IPMI 电源操作请求各字段。
+
+        Raises:
+            ValueError: 任一字段非法（action 仅允许 status/on）。
+        """
         validate_slug(self.plugin_id, field_name="plugin_id", pattern=PLUGIN_ID_RE)
         validate_bmc_host(self.bmc_host)
         if type(self.allow_private_network) is not bool:
@@ -697,6 +732,7 @@ class HostIpmiPowerSpec:
         )
 
     def __repr__(self) -> str:
+        """脱敏 repr：密码字段以 ``***`` 呈现，避免凭据进日志。"""
         return (
             f"{type(self).__name__}(plugin_id={self.plugin_id!r}, bmc_host={self.bmc_host!r}, "
             f"username={self.username!r}, password='***', action={self.action!r}, "

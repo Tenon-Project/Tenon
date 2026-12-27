@@ -1,3 +1,4 @@
+"""模块 manifest 注册表：加载各 app 本地声明的 manifest，做聚合校验并汇总路由等规格。"""
 from __future__ import annotations
 
 import re
@@ -24,21 +25,32 @@ from src.apps.core.plugin_services.registry import SystemServiceRegistry
 
 @dataclass(frozen=True)
 class ManifestViolation:
+    """manifest 校验违规项（错误码 + 消息 + 归属模块）。"""
+
     code: str
     message: str
     module_id: str = ""
 
 
 class ModuleManifestRegistry:
+    """模块 manifest 的聚合注册表：收集规格、跨模块查重与引用完整性校验。"""
+
     def __init__(self, manifests: tuple[ModuleManifest, ...] | None = None):
+        """初始化注册表；未显式传入时从模块加载器收集全部 manifest。
+
+        Args:
+            manifests: 可选的 manifest 元组（None 时自动加载）。
+        """
         self._manifests = manifests if manifests is not None else load_module_manifests()
         self._cluster_action_providers: dict[str, ClusterActionProvider] = {}
 
     @property
     def manifests(self) -> tuple[ModuleManifest, ...]:
+        """返回注册表持有的全部模块 manifest。"""
         return self._manifests
 
     def permission_codes(self) -> set[str]:
+        """返回全部模块声明的权限码集合。"""
         return {permission.code for manifest in self._manifests for permission in manifest.permissions}
 
     def scheduler_job_specs(self) -> tuple[SchedulerJobSpec, ...]:
@@ -59,6 +71,15 @@ class ModuleManifestRegistry:
         return tuple(sorted(presets, key=lambda item: (item.order, item.key)))
 
     def validate(self) -> list[ManifestViolation]:
+        """对全部 manifest 做跨模块查重与引用完整性校验。
+
+        检查项包括：module_id/URL 前缀/权限/预设/路由/WS action/仪表盘/
+        调度任务/审计/消息/Guard 各项的重复与归属一致性，权限引用存在性
+        及 i18n key 形态。
+
+        Returns:
+            违规项列表（空列表表示通过）。
+        """
         violations: list[ManifestViolation] = []
         seen_modules: set[str] = set()
         seen_prefixes: set[str] = set()
@@ -281,6 +302,11 @@ class ModuleManifestRegistry:
         return violations
 
     def urlpatterns(self):
+        """按 manifest 声明的 URL 前缀聚合各模块路由。
+
+        Returns:
+            Django URL pattern 列表。
+        """
         patterns = []
         for manifest in self._manifests:
             if manifest.url_prefix and manifest.urls_module:
@@ -335,6 +361,7 @@ class ModuleManifestRegistry:
         return tuple(sorted(items, key=lambda item: (item.order, item.id)))
 
     def get_message_category(self, category_id: str) -> MessageCategorySpec | None:
+        """按分类 ID 查找站内信分类规格。"""
         for m in self._manifests:
             for cat in m.message_categories:
                 if cat.id == category_id:
@@ -346,6 +373,7 @@ class ModuleManifestRegistry:
         return tuple(tpl for m in self._manifests for tpl in m.message_templates)
 
     def get_message_template(self, template_key: str) -> MessageTemplateSpec | None:
+        """按模板 key 查找消息模板规格。"""
         for m in self._manifests:
             for tpl in m.message_templates:
                 if tpl.key == template_key:
@@ -384,6 +412,17 @@ def _validate_requirement(
     module_id: str,
     owner: str,
 ) -> list[ManifestViolation]:
+    """校验权限要求引用的权限码均已声明（public/internal 模式跳过）。
+
+    Args:
+        requirement: 权限要求。
+        declared_permissions: 全部已声明权限码。
+        module_id: 归属模块 ID。
+        owner: 引用方标识（用于错误消息）。
+
+    Returns:
+        引用未声明权限码对应的违规项列表。
+    """
     if requirement.mode in {"public", "internal"}:
         return []
     return [

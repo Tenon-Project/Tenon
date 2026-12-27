@@ -1,9 +1,8 @@
 """
-Domain event subscriber registration for business apps.
+业务 app 的域事件订阅注册占位模块。
 
-Business apps register their own event handlers via the DomainEventBus.
-This module is intentionally kept as a placeholder — subscriber declarations
-live in each app's own modules (e.g. apps/group/events.py,
-apps/message/subscribers.py) to maintain loose coupling.
+业务 app 通过 DomainEventBus 注册各自的事件处理器。
+本模块刻意保持为占位——订阅声明放在各 app 自己的模块中
+（如 apps/group/events.py、apps/message/subscribers.py），以保持松耦合。
 """
 

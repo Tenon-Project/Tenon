@@ -18,6 +18,7 @@ async def test_cumulative_stream_usage_does_not_multiply(repeats,usage_mode):
     requests = []
 
     def respond(request):
+        """Mock 上游响应：按 usage_mode 决定 usage 分布并拼成 SSE 流。"""
         requests.append(json.loads(request.content))
         chunks = []
         for index in range(repeats):
@@ -59,6 +60,7 @@ async def test_tool_rounds_count_each_request_once():
     """调用工具再回答时，全轮计量求和而上下文取最后一次请求。"""
     requests=[]
     def respond(request):
+        """Mock 上游响应：首轮返回工具调用，第二轮返回最终回答。"""
         requests.append(json.loads(request.content))
         first=len(requests)==1
         delta={"tool_calls":[{"index":0,"id":"lookup-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]} if first else {"content":"完成"}

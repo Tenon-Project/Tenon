@@ -69,6 +69,7 @@ def register_node_signing_secret_provider(provider: NodeSigningSecretProvider | 
 
 
 def get_node_signing_secret_provider() -> NodeSigningSecretProvider | None:
+    """获取已注册的默认节点签名密钥提供器（未注册时返回 None）。"""
     with _signing_secret_lock:
         return _default_signing_secret_provider
 
@@ -85,6 +86,15 @@ class GatewayRpcError(RuntimeError):
         full_method: str = "",
         grpc_code: int = 0,
     ):
+        """初始化异常并规范化错误码、节点 UUID 与方法全名等结构化字段。
+
+        Args:
+            code: 面板内部错误码。
+            message: 人类可读的错误描述。
+            node_uuid: 目标节点 UUID（可选）。
+            full_method: 目标 gRPC 方法全名（可选）。
+            grpc_code: 底层 gRPC 状态码（可选）。
+        """
         super().__init__(message)
         self.code = str(code or "GATEWAY_RPC_ERROR")
         self.message = str(message or "")
@@ -120,6 +130,8 @@ class GatewayStreamChunk:
 
 @dataclass(frozen=True)
 class _PooledChannelEntry:
+    """连接池中的单个 HTTP/2 通道条目（含所属事件循环的弱引用）。"""
+
     channel: Channel
     loop_ref: weakref.ref[asyncio.AbstractEventLoop]
     host: str
@@ -130,10 +142,22 @@ class _ChannelPool:
     """按 ``(id(running_loop), host, port)`` 复用的线程安全 HTTP/2 连接池。"""
 
     def __init__(self) -> None:
+        """初始化空连接池与互斥锁。"""
         self._lock = threading.Lock()
         self._entries: dict[tuple[int, str, int], _PooledChannelEntry] = {}
 
     def get(self, host: str, port: int) -> tuple[Channel, tuple[int, str, int]]:
+        """获取（或新建）指向 ``host:port`` 的池化通道。
+
+        先清理已关闭事件循环的陈旧条目；同一事件循环重复调用复用同一通道。
+
+        Args:
+            host: 网关主机名或 IP。
+            port: 网关端口。
+
+        Returns:
+            (通道, 池内键) 二元组。
+        """
         loop = asyncio.get_running_loop()
         key = (id(loop), host, int(port))
         to_close: list[Channel] = []
@@ -167,6 +191,12 @@ class _ChannelPool:
         return channel, key
 
     def evict(self, key: tuple[int, str, int], channel: Channel | None = None) -> None:
+        """从池中剔除指定条目并关闭其通道（传入 channel 时校验对象一致）。
+
+        Args:
+            key: 池内键 ``(id(running_loop), host, port)``。
+            channel: 可选的通道对象，提供时仅剔除与之相同的条目。
+        """
         evicted: _PooledChannelEntry | None = None
         with self._lock:
             current = self._entries.get(key)
@@ -179,6 +209,11 @@ class _ChannelPool:
                 pass
 
     def close_all(self) -> int:
+        """关闭池中全部通道。
+
+        Returns:
+            实际成功关闭的通道数量。
+        """
         with self._lock:
             entries = list(self._entries.values())
             self._entries.clear()
@@ -193,6 +228,7 @@ class _ChannelPool:
 
 
 def _internal_secret() -> str:
+    """读取 Go 网关内部鉴权密钥（环境变量优先，settings 兜底）。"""
     return (
         os.environ.get("TENON_GATEWAY_INTERNAL_SECRET")
         or os.environ.get("GATEWAY_INTERNAL_SECRET")
@@ -202,6 +238,7 @@ def _internal_secret() -> str:
 
 
 def _fallback_gateway_addr() -> str:
+    """读取兜底网关 gRPC 地址（环境变量优先，settings 兜底）。"""
     return (
         os.environ.get("TENON_GATEWAY_INTERNAL_ADDR")
         or os.environ.get("GATEWAY_INTERNAL_GRPC_ADDR")
@@ -211,6 +248,20 @@ def _fallback_gateway_addr() -> str:
 
 
 def _parse_host_port(addr: str) -> tuple[str, int]:
+    """解析网关 gRPC 地址字符串为主机与端口二元组。
+
+    支持 ``host:port``、``[ipv6]:port``、带 ``grpc://`` scheme 的 URL 等形态；
+    端口缺省为 9443。
+
+    Args:
+        addr: 网关地址字符串。
+
+    Returns:
+        (主机, 端口) 二元组。
+
+    Raises:
+        GatewayRpcError: 地址为空或无法解析出主机。
+    """
     raw = str(addr or "").strip()
     if not raw:
         raise GatewayRpcError("GATEWAY_ADDR_INVALID", "网关 gRPC 地址为空")
@@ -240,12 +291,24 @@ def _parse_host_port(addr: str) -> tuple[str, int]:
 
 
 def _decode_redis_scalar(raw: Any) -> Any:
+    """将 Redis 返回的 bytes 标量解码为 str，其余类型原样返回。"""
     if isinstance(raw, bytes):
         return raw.decode("utf-8", errors="replace")
     return raw
 
 
 def _read_gateway_route_from_redis(node_uuid: str) -> dict[str, Any] | None:
+    """从 Redis 读取节点网关路由 Hash（兼容 JSON 字符串形态）。
+
+    依次尝试 Redis Hash ``hgetall``、Redis 字符串 ``get``（JSON）、Django cache，
+    全部失败时返回 None。
+
+    Args:
+        node_uuid: 目标节点 UUID（内部已规范化）。
+
+    Returns:
+        路由字段字典（含 ``internal_grpc_addr`` 等），无路由时返回 None。
+    """
     normalized = str(node_uuid or "").strip().lower()
     if not normalized:
         return None
@@ -291,6 +354,7 @@ def _read_gateway_route_from_redis(node_uuid: str) -> dict[str, Any] | None:
 
 
 def _lookup_method_policy(full_method: str) -> RpcMethodPolicy | None:
+    """按方法全名查询 RPC 方法策略（critical、默认超时等）。"""
     return METHOD_POLICIES.get(str(full_method or "").strip())
 
 
@@ -298,6 +362,15 @@ def _resolve_timeout_ms(
     policy: RpcMethodPolicy | None,
     timeout_ms: int | None,
 ) -> int:
+    """解析生效超时毫秒数：显式超时优先，其次方法策略默认值，最后 15000ms。
+
+    Args:
+        policy: 方法策略（可为 None）。
+        timeout_ms: 调用方显式指定的超时（可为 None）。
+
+    Returns:
+        生效的超时毫秒数。
+    """
     if timeout_ms is not None and int(timeout_ms) > 0:
         return int(timeout_ms)
     if policy is not None and int(policy.default_timeout_ms or 0) > 0:
@@ -306,6 +379,17 @@ def _resolve_timeout_ms(
 
 
 def _encode_request(request: Message | bytes) -> bytes:
+    """将 protobuf 消息或原始字节编码为请求字节串。
+
+    Args:
+        request: protobuf Message 或 bytes/bytearray。
+
+    Returns:
+        确定性序列化的请求字节串。
+
+    Raises:
+        TypeError: 请求载荷类型不受支持。
+    """
     if isinstance(request, (bytes, bytearray)):
         return bytes(request)
     if isinstance(request, Message):
@@ -314,6 +398,7 @@ def _encode_request(request: Message | bytes) -> bytes:
 
 
 def _status_code(status: Any) -> int:
+    """从 gRPC Status 对象（或数值）提取整数状态码。"""
     val = getattr(status, "value", status)
     if isinstance(val, tuple):
         return int(val[0])
@@ -321,6 +406,15 @@ def _status_code(status: Any) -> int:
 
 
 def _map_grpc_status_code(grpc_code: int, error_message: str) -> str:
+    """将 gRPC 状态码映射为面板内部错误码（NODE_OFFLINE 等）。
+
+    Args:
+        grpc_code: gRPC 整数状态码。
+        error_message: 错误描述文本（用于兜底判断节点离线）。
+
+    Returns:
+        面板内部错误码字符串。
+    """
     if grpc_code == _status_code(Status.UNAVAILABLE):
         return "NODE_OFFLINE"
     if grpc_code == _status_code(Status.DEADLINE_EXCEEDED):
@@ -359,6 +453,14 @@ class GatewayGrpcClient:
         backpressure_enforcer: type[BackpressureEnforcer] = BackpressureEnforcer,
         signing_secret_provider: NodeSigningSecretProvider | None = None,
     ):
+        """初始化客户端并创建独立连接池。
+
+        Args:
+            internal_secret: 显式网关鉴权密钥（None 时从环境/配置读取）。
+            fallback_addr: 显式兜底网关地址（None 时从环境/配置读取）。
+            backpressure_enforcer: 节点并发背压执行器类。
+            signing_secret_provider: 显式节点签名密钥提供器（None 时用全局注册值）。
+        """
         self._explicit_secret = internal_secret
         self._explicit_fallback_addr = fallback_addr
         self._backpressure = backpressure_enforcer
@@ -366,26 +468,31 @@ class GatewayGrpcClient:
         self._pool = _ChannelPool()
 
     def _get_secret(self) -> str:
+        """获取生效的网关内部鉴权密钥（显式值优先）。"""
         if self._explicit_secret is not None:
             return self._explicit_secret.strip()
         return _internal_secret()
 
     def _get_fallback_addr(self) -> str:
+        """获取生效的兜底网关地址（显式值优先）。"""
         if self._explicit_fallback_addr is not None:
             return self._explicit_fallback_addr.strip()
         return _fallback_gateway_addr()
 
     def _auth_metadata(self) -> list[tuple[str, str]]:
+        """构建网关注入鉴权 metadata（密钥为空时返回空列表）。"""
         secret = self._get_secret()
         if not secret:
             return []
         return [(HEADER_GATEWAY_SECRET, secret)]
 
     def _acquire_channel(self, addr: str) -> tuple[Channel, tuple[int, str, int]]:
+        """解析网关地址并从连接池获取通道。"""
         host, port = _parse_host_port(addr)
         return self._pool.get(host, port)
 
     def _evict_channel(self, key: tuple[int, str, int], channel: Channel) -> None:
+        """剔除并关闭指定池内通道。"""
         self._pool.evict(key, channel)
 
     async def close_all(self) -> int:
@@ -397,6 +504,17 @@ class GatewayGrpcClient:
         return self._pool.close_all()
 
     def _resolve_signing_secret(self, node_uuid: str) -> str:
+        """通过签名密钥提供器解析节点 node_token。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+
+        Returns:
+            节点签名密钥字符串。
+
+        Raises:
+            GatewayRpcError: 提供器未注册（NODE_SIGNING_PROVIDER_MISSING）或节点密钥缺失（NODE_TOKEN_MISSING）。
+        """
         provider = self._explicit_signing_provider or get_node_signing_secret_provider()
         if provider is None:
             raise GatewayRpcError(
@@ -463,6 +581,19 @@ class GatewayGrpcClient:
         trace_id: str | None,
         extra_metadata: Mapping[str, str] | None,
     ) -> dict[str, str]:
+        """构建转发 metadata：操作者、trace、额外头，critical 方法附节点签名头。
+
+        Args:
+            node_uuid: 目标节点 UUID（规范化后）。
+            full_method: gRPC 方法全名。
+            raw_request_bytes: 已编码的请求字节串（用于签名）。
+            actor_user_id: 发起操作的用户 ID（可选）。
+            trace_id: 链路追踪 ID（可选）。
+            extra_metadata: 调用方附加的转发头（可选）。
+
+        Returns:
+            转发 metadata 字典。
+        """
         forward: dict[str, str] = {}
         if extra_metadata:
             for k, v in extra_metadata.items():
@@ -495,6 +626,26 @@ class GatewayGrpcClient:
         bypass_backpressure: bool = False,
         gateway_addr: str | None = None,
     ) -> GatewayRpcResult:
+        """调用节点 Unary RPC：解析网关路由、占背压名额、签名转发并返回结构化结果。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            full_method: gRPC 方法全名。
+            request: protobuf 请求消息或原始字节。
+            response_cls: 期望的响应类型（提供时解析为 Message）。
+            timeout_ms: 显式超时毫秒数（None 时用方法策略默认值）。
+            actor_user_id: 发起操作的用户 ID（可选）。
+            trace_id: 链路追踪 ID（None 时自动生成）。
+            extra_metadata: 附加转发头（可选）。
+            bypass_backpressure: 是否跳过节点并发背压占位。
+            gateway_addr: 显式网关地址（None 时自动解析路由）。
+
+        Returns:
+            结构化 Unary RPC 结果。
+
+        Raises:
+            GatewayRpcError: 路由失败、背压超限或 gRPC/网络故障。
+        """
         normalized = str(node_uuid or "").strip().lower()
         policy = _lookup_method_policy(full_method)
         effective_timeout_ms = _resolve_timeout_ms(policy, timeout_ms)
@@ -599,6 +750,26 @@ class GatewayGrpcClient:
         bypass_backpressure: bool = False,
         gateway_addr: str | None = None,
     ) -> GatewayRpcResult:
+        """同步包装：在同步上下文中调用 :meth:`invoke_unary`。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            full_method: gRPC 方法全名。
+            request: protobuf 请求消息或原始字节。
+            response_cls: 期望的响应类型。
+            timeout_ms: 显式超时毫秒数。
+            actor_user_id: 发起操作的用户 ID。
+            trace_id: 链路追踪 ID。
+            extra_metadata: 附加转发头。
+            bypass_backpressure: 是否跳过节点并发背压占位。
+            gateway_addr: 显式网关地址。
+
+        Returns:
+            结构化 Unary RPC 结果。
+
+        Raises:
+            GatewayRpcError: 路由失败、背压超限或 gRPC/网络故障。
+        """
         return async_to_sync(self.invoke_unary)(
             node_uuid,
             full_method,
@@ -626,6 +797,26 @@ class GatewayGrpcClient:
         bypass_backpressure: bool = False,
         gateway_addr: str | None = None,
     ) -> AsyncIterator[GatewayStreamChunk]:
+        """调用节点 Server-Stream RPC：逐帧产出流式响应。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            full_method: gRPC 方法全名。
+            request: protobuf 请求消息或原始字节。
+            response_cls: 每帧期望的响应类型（提供时解析为 Message）。
+            timeout_ms: 显式超时毫秒数（None 时用方法策略默认值）。
+            actor_user_id: 发起操作的用户 ID（可选）。
+            trace_id: 链路追踪 ID（None 时自动生成）。
+            extra_metadata: 附加转发头（可选）。
+            bypass_backpressure: 是否跳过节点并发背压占位。
+            gateway_addr: 显式网关地址（None 时自动解析路由）。
+
+        Yields:
+            单帧结构化流式响应。
+
+        Raises:
+            GatewayRpcError: 路由失败、背压超限或 gRPC/网络故障。
+        """
         normalized = str(node_uuid or "").strip().lower()
         policy = _lookup_method_policy(full_method)
         effective_timeout_ms = _resolve_timeout_ms(policy, timeout_ms)
@@ -729,7 +920,30 @@ class GatewayGrpcClient:
         gateway_addr: str | None = None,
         max_frames: int | None = None,
     ) -> list[GatewayStreamChunk]:
+        """同步包装：收集流式 RPC 全部分帧为列表。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            full_method: gRPC 方法全名。
+            request: protobuf 请求消息或原始字节。
+            response_cls: 每帧期望的响应类型。
+            timeout_ms: 显式超时毫秒数。
+            actor_user_id: 发起操作的用户 ID。
+            trace_id: 链路追踪 ID。
+            extra_metadata: 附加转发头。
+            bypass_backpressure: 是否跳过节点并发背压占位。
+            gateway_addr: 显式网关地址。
+            max_frames: 最多收集帧数（None 时收集到流结束）。
+
+        Returns:
+            收集到的帧列表。
+
+        Raises:
+            GatewayRpcError: 路由失败、背压超限或 gRPC/网络故障。
+        """
+
         async def _collect() -> list[GatewayStreamChunk]:
+            """迭代流直到 EOF 或达到 max_frames，返回帧列表。"""
             frames: list[GatewayStreamChunk] = []
             async for chunk in self.invoke_server_stream(
                 node_uuid,
@@ -759,6 +973,19 @@ class GatewayGrpcClient:
         *,
         gateway_addr: str | None = None,
     ) -> bool:
+        """通过网关断开指定节点连接。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            reason: 断开原因描述。
+            gateway_addr: 显式网关地址（None 时自动解析路由）。
+
+        Returns:
+            网关是否确认断开成功。
+
+        Raises:
+            GatewayRpcError: 路由失败或 gRPC/网络故障。
+        """
         normalized = str(node_uuid or "").strip().lower()
         addr = gateway_addr or await self.resolve_gateway_addr(normalized)
         channel, pool_key = self._acquire_channel(addr)
@@ -800,6 +1027,19 @@ class GatewayGrpcClient:
         *,
         gateway_addr: str | None = None,
     ) -> bool:
+        """同步包装：在同步上下文中调用 :meth:`disconnect_node`。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            reason: 断开原因描述。
+            gateway_addr: 显式网关地址。
+
+        Returns:
+            网关是否确认断开成功。
+
+        Raises:
+            GatewayRpcError: 路由失败或 gRPC/网络故障。
+        """
         return async_to_sync(self.disconnect_node)(
             node_uuid,
             reason=reason,
@@ -812,6 +1052,18 @@ class GatewayGrpcClient:
         *,
         gateway_addr: str | None = None,
     ) -> gateway_control_pb2.GetGatewayStatsResponse:
+        """查询网关统计信息（含各节点连接状态）。
+
+        Args:
+            node_uuids: 需要过滤的节点 UUID 列表（空表示全部）。
+            gateway_addr: 目标网关地址（None 时用兜底地址）。
+
+        Returns:
+            网关统计响应。
+
+        Raises:
+            GatewayRpcError: 未指定网关地址或 gRPC/网络故障。
+        """
         addr = str(gateway_addr or self._get_fallback_addr()).strip()
         if not addr:
             raise GatewayRpcError("GATEWAY_ADDR_INVALID", "未指定网关地址")
@@ -850,6 +1102,18 @@ class GatewayGrpcClient:
         *,
         gateway_addr: str | None = None,
     ) -> gateway_control_pb2.GetGatewayStatsResponse:
+        """同步包装：在同步上下文中调用 :meth:`get_gateway_stats`。
+
+        Args:
+            node_uuids: 需要过滤的节点 UUID 列表。
+            gateway_addr: 目标网关地址。
+
+        Returns:
+            网关统计响应。
+
+        Raises:
+            GatewayRpcError: 未指定网关地址或 gRPC/网络故障。
+        """
         return async_to_sync(self.get_gateway_stats)(
             list(node_uuids),
             gateway_addr=gateway_addr,

@@ -68,6 +68,12 @@ class RelayError(RuntimeError):
     """中转过程中的可预期失败。"""
 
     def __init__(self, message: str, *, status: int = 400) -> None:
+        """初始化异常并记录消息与 HTTP 状态码。
+
+        Args:
+            message: 人类可读的失败描述。
+            status: 对应的 HTTP 状态码。
+        """
         super().__init__(message)
         self.message = message
         self.status = status
@@ -77,18 +83,13 @@ class RelayError(RuntimeError):
 class RelayTicket:
     """一张中转票据的载荷。
 
-    Attributes
-    ----------
-    provider_key:
-        允许使用的供应商；票据不能跨供应商复用。
-    user_id:
-        最终用户，用于用量记账。
-    purpose:
-        调用用途（workspace_ai / editor_assist / ...）。
-    session_key:
-        调用方会话标识。一次性票据为空；会话票据必填。
-        它把请求绑定到具体容器，既用于审计溯源，也让"这个容器的票据
-        不该被另一个容器拿去用"这一点可被下游校验。
+    Attributes:
+        provider_key: 允许使用的供应商；票据不能跨供应商复用。
+        user_id: 最终用户，用于用量记账。
+        purpose: 调用用途（workspace_ai / editor_assist / ...）。
+        session_key: 调用方会话标识。一次性票据为空；会话票据必填。
+            它把请求绑定到具体容器，既用于审计溯源，也让"这个容器的票据
+            不该被另一个容器拿去用"这一点可被下游校验。
     """
 
     provider_key: str
@@ -105,18 +106,12 @@ def issue_relay_ticket(
 ) -> str:
     """签发一张中转票据。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识。
-    user_id:
-        最终用户 id。
-    purpose:
-        调用用途，仅用于计量。
+    Args:
+        provider_key: 供应商标识。
+        user_id: 最终用户 id。
+        purpose: 调用用途，仅用于计量。
 
-    Returns
-    -------
-    str
+    Returns:
         一次性票据。
     """
     return issue_ticket(
@@ -133,14 +128,10 @@ def issue_relay_ticket(
 def consume_relay_ticket(ticket: str) -> RelayTicket | None:
     """消费一张票据。
 
-    Parameters
-    ----------
-    ticket:
-        客户端提交的票据。
+    Args:
+        ticket: 客户端提交的票据。
 
-    Returns
-    -------
-    RelayTicket | None
+    Returns:
         票据载荷；无效或已使用时 None（一次性语义由 `consume_ticket` 保证）。
     """
     payload = consume_ticket(RELAY_TICKET_KIND, ticket)
@@ -159,20 +150,14 @@ def consume_relay_ticket(ticket: str) -> RelayTicket | None:
 def relay_format_for_path(path: str) -> Format:
     """按客户端请求路径判断它说的是哪种协议。
 
-    Parameters
-    ----------
-    path:
-        `/api/llm/relay/` 之后的路径部分。
+    Args:
+        path: `/api/llm/relay/` 之后的路径部分。
 
-    Returns
-    -------
-    Format
+    Returns:
         客户端协议。
 
-    Raises
-    ------
-    RelayError
-        路径不受支持时抛出。
+    Raises:
+        RelayError: 路径不受支持时抛出。
     """
     normalized = str(path or "").strip("/")
     fmt = _REQUEST_PATH_FORMATS.get(normalized)
@@ -208,21 +193,14 @@ def issue_session_ticket(
 ) -> str:
     """签发一张长会话中转票据。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识；票据不能跨供应商复用。
-    user_id:
-        最终用户。
-    session_key:
-        调用方会话标识（如 workspace id）；用于把票据绑到具体容器，
-        防止一张票据被另一个容器拿去用。
-    purpose:
-        调用用途。
+    Args:
+        provider_key: 供应商标识；票据不能跨供应商复用。
+        user_id: 最终用户。
+        session_key: 调用方会话标识（如 workspace id）；用于把票据绑到具体
+            容器，防止一张票据被另一个容器拿去用。
+        purpose: 调用用途。
 
-    Returns
-    -------
-    str
+    Returns:
         会话票据。
     """
     return issue_ticket(
@@ -245,14 +223,10 @@ def consume_session_ticket(ticket: str) -> RelayTicket | None:
     容器无法自行续期（它没有签发权限）。安全性靠绑定关系保证——
     票据绑死了 provider_key / user_id / session_key。
 
-    Parameters
-    ----------
-    ticket:
-        客户端提交的票据。
+    Args:
+        ticket: 客户端提交的票据。
 
-    Returns
-    -------
-    RelayTicket | None
+    Returns:
         有效时返回载荷；无效、过期或绑定信息缺失时返回 None。
     """
     from django.core.cache import cache
@@ -293,20 +267,14 @@ def consume_session_ticket(ticket: str) -> RelayTicket | None:
 def _connector_format(connector_id: str) -> Format:
     """把供应商的 connector_id 映射成 wire format。
 
-    Parameters
-    ----------
-    connector_id:
-        供应商配置里的协议标识。
+    Args:
+        connector_id: 供应商配置里的协议标识。
 
-    Returns
-    -------
-    Format
+    Returns:
         对应格式。
 
-    Raises
-    ------
-    RelayError
-        协议不受支持时抛出。
+    Raises:
+        RelayError: 协议不受支持时抛出。
     """
     mapping = {
         "openai-compatible": Format.OPENAI_CHAT,
@@ -333,22 +301,15 @@ def _upstream_url(base_url: str, fmt: Format) -> str:
     与适配器保持一致：OpenAI 系补 `/v1`，Anthropic 保留 `base_url` 原样
     （SDK 自己拼 `/v1/messages`，这里直接拼 `/messages`）。
 
-    Parameters
-    ----------
-    base_url:
-        供应商端点。
-    fmt:
-        目标格式。
+    Args:
+        base_url: 供应商端点。
+        fmt: 目标格式。
 
-    Returns
-    -------
-    str
+    Returns:
         上游 URL。
 
-    Raises
-    ------
-    RelayError
-        端点非法时抛出。
+    Raises:
+        RelayError: 端点非法时抛出。
     """
     url = str(base_url or "").strip().rstrip("/")
     if not url:
@@ -371,16 +332,11 @@ def _upstream_url(base_url: str, fmt: Format) -> str:
 def _auth_header(connector_id: str, api_key: str) -> dict[str, str]:
     """按协议构造鉴权头。
 
-    Parameters
-    ----------
-    connector_id:
-        协议标识。
-    api_key:
-        凭据明文。
+    Args:
+        connector_id: 协议标识。
+        api_key: 凭据明文。
 
-    Returns
-    -------
-    dict[str, str]
+    Returns:
         鉴权头。
     """
     if str(connector_id or "").strip() == "anthropic-compatible":
@@ -395,21 +351,15 @@ def _auth_header(connector_id: str, api_key: str) -> dict[str, str]:
 class PreparedRelay:
     """一次转发所需的全部信息。
 
-    Attributes
-    ----------
-    url:
-        上游完整地址。
-    headers:
-        请求头（含鉴权）。
-    body:
-        已转换的上游请求体。
-    client_format / upstream_format:
-        两侧协议，供响应转换使用。
-    provider_key / model_name:
-        计量所需的标识。
-    user_id / session_key / purpose:
-        调用来源。中转请求的调用方是容器或其它进程，不在宿主 HTTP 请求
-        的认证上下文里，因此必须由票据带过来，否则用量记账拿不到归属。
+    Attributes:
+        url: 上游完整地址。
+        headers: 请求头（含鉴权）。
+        body: 已转换的上游请求体。
+        client_format / upstream_format: 两侧协议，供响应转换使用。
+        provider_key / model_name: 计量所需的标识。
+        user_id / session_key / purpose: 调用来源。中转请求的调用方是容器
+            或其它进程，不在宿主 HTTP 请求的认证上下文里，因此必须由票据
+            带过来，否则用量记账拿不到归属。
     """
 
     url: str
@@ -436,27 +386,19 @@ def prepare_relay(
 ) -> PreparedRelay:
     """解析供应商、转换报文、组装上游请求。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识（来自票据，不信任客户端直接传入）。
-    client_format:
-        客户端协议。
-    request_body:
-        客户端原始请求体。
-    user_id / session_key / purpose:
-        调用来源，来自票据。中转请求不在宿主 HTTP 认证上下文里，用量记账
-        与审计只能靠票据带过来的这几个字段溯源。
+    Args:
+        provider_key: 供应商标识（来自票据，不信任客户端直接传入）。
+        client_format: 客户端协议。
+        request_body: 客户端原始请求体。
+        user_id / session_key / purpose: 调用来源，来自票据。中转请求不在
+            宿主 HTTP 认证上下文里，用量记账与审计只能靠票据带过来的
+            这几个字段溯源。
 
-    Returns
-    -------
-    PreparedRelay
+    Returns:
         转发所需信息。
 
-    Raises
-    ------
-    RelayError
-        供应商不可用、凭据缺失或报文无法转换时抛出。
+    Raises:
+        RelayError: 供应商不可用、凭据缺失或报文无法转换时抛出。
     """
     provider = LLMProviderRepository.get(provider_key)
     if provider is None:
@@ -535,16 +477,11 @@ def _record_relay_usage(
     没有完整 JSON 体（`payload` 为 None），响应侧正文因此缺失——正文两侧
     都有才记 `complete=True`，缺一侧不该伪装成完整。
 
-    Parameters
-    ----------
-    prepared:
-        转发信息，含 provider / model / 调用来源。
-    payload:
-        上游返回的 JSON（非流式）；流式时为 None，token 用量取不到。
-    streamed:
-        是否为流式请求。
-    latency_ms:
-        请求耗时。
+    Args:
+        prepared: 转发信息，含 provider / model / 调用来源。
+        payload: 上游返回的 JSON（非流式）；流式时为 None，token 用量取不到。
+        streamed: 是否为流式请求。
+        latency_ms: 请求耗时。
     """
     input_tokens = 0
     output_tokens = 0
@@ -594,14 +531,10 @@ def _extract_cached_tokens(usage: Mapping[str, Any]) -> int:
     - Anthropic：``usage.cache_read_input_tokens``（流式在 message_delta 里）
     - 自定义网关常直接放平：``usage.cached_tokens`` / ``cache_read_tokens``
 
-    Parameters
-    ----------
-    usage:
-        上游返回的 usage 结构（或流式合并后的 usage）。
+    Args:
+        usage: 上游返回的 usage 结构（或流式合并后的 usage）。
 
-    Returns
-    -------
-    int
+    Returns:
         缓存命中数；取不到时为 0。漏记会让成本统计偏高（缓存单价约为
         正常的 1/10），也让前缀缓存优化的实际收益不可观测。
     """
@@ -625,14 +558,10 @@ def _json_safe(value: object) -> object:
     入库前必须能序列化，否则落块直接失败；这里统一转字符串而不是丢弃，
     免得审计里出现"这个字段去哪了"的疑问。
 
-    Parameters
-    ----------
-    value:
-        任意 JSON 结构。
+    Args:
+        value: 任意 JSON 结构。
 
-    Returns
-    -------
-    object
+    Returns:
         可 JSON 序列化的等价结构。
     """
     if isinstance(value, dict):
@@ -653,14 +582,10 @@ def _extract_reasoning_tokens(usage: Mapping[str, Any]) -> int:
     「上游不提供该字段」在展示上不可区分，因此前端不应把 0 解释为
     "没有思考"。
 
-    Parameters
-    ----------
-    usage:
-        上游返回的 usage 结构。
+    Args:
+        usage: 上游返回的 usage 结构。
 
-    Returns
-    -------
-    int
+    Returns:
         推理 token 数；上游未提供时为 0。
     """
     for key in ("reasoning_tokens", "thinking_tokens"):
@@ -684,20 +609,14 @@ def _extract_reasoning_tokens(usage: Mapping[str, Any]) -> int:
 def forward_non_stream(prepared: PreparedRelay) -> tuple[int, dict[str, Any]]:
     """转发非流式请求并转换响应。
 
-    Parameters
-    ----------
-    prepared:
-        已组装的转发信息。
+    Args:
+        prepared: 已组装的转发信息。
 
-    Returns
-    -------
-    tuple[int, dict[str, Any]]
+    Returns:
         HTTP 状态码与响应体（已转换回客户端协议）。
 
-    Raises
-    ------
-    RelayError
-        上游不可达时抛出。
+    Raises:
+        RelayError: 上游不可达时抛出。
     """
     started = time.monotonic()
     try:
@@ -749,20 +668,14 @@ def forward_non_stream(prepared: PreparedRelay) -> tuple[int, dict[str, Any]]:
 def forward_stream(prepared: PreparedRelay) -> Iterator[str]:
     """转发流式请求，逐帧转换后产出 SSE 文本。
 
-    Parameters
-    ----------
-    prepared:
-        已组装的转发信息。
+    Args:
+        prepared: 已组装的转发信息。
 
-    Yields
-    ------
-    str
+    Yields:
         可直接写入 `StreamingHttpResponse` 的 SSE 文本块。
 
-    Raises
-    ------
-    RelayError
-        上游不可达时抛出。错误发生在开流之前，此时还能返回正常 HTTP 错误。
+    Raises:
+        RelayError: 上游不可达时抛出。错误发生在开流之前，此时还能返回正常 HTTP 错误。
     """
     converter = None
     if prepared.client_format is not prepared.upstream_format:
@@ -832,14 +745,10 @@ def forward_stream(prepared: PreparedRelay) -> Iterator[str]:
 def _collect_usage_frame(line: str) -> Mapping[str, Any] | None:
     """从一行 SSE 里提取 usage 字段。
 
-    Parameters
-    ----------
-    line:
-        SSE 原始行（可能带 `data: ` 前缀）。
+    Args:
+        line: SSE 原始行（可能带 `data: ` 前缀）。
 
-    Returns
-    -------
-    Mapping[str, Any] | None
+    Returns:
         含 usage 的字段映射；没有时返回 None。
     """
     text = line.strip()
@@ -870,14 +779,10 @@ def _merge_usage_frames(frames: list[Mapping[str, Any]]) -> Mapping[str, Any] | 
     `message_start` 给输入、`message_delta` 给输出）。合并时取各字段的
     最大值而不是求和：同一批 token 可能在多帧里重复出现。
 
-    Parameters
-    ----------
-    frames:
-        收集到的含 usage 的帧。
+    Args:
+        frames: 收集到的含 usage 的帧。
 
-    Returns
-    -------
-    Mapping[str, Any] | None
+    Returns:
         形如 ``{"usage": {...}}`` 的合并结果；无数据时 None。
     """
     merged: dict[str, int] = {}
@@ -895,14 +800,10 @@ def _merge_usage_frames(frames: list[Mapping[str, Any]]) -> Mapping[str, Any] | 
 def _render_frame(frame: Any) -> str:
     """把转换后的 Frame 渲染成 SSE 文本。
 
-    Parameters
-    ----------
-    frame:
-        `dialect.Frame` 实例。
+    Args:
+        frame: `dialect.Frame` 实例。
 
-    Returns
-    -------
-    str
+    Returns:
         SSE 文本块。
     """
     parts: list[str] = []

@@ -1,3 +1,4 @@
+"""Runtime 卷操作命令的类型化契约：恢复卷创建/迁移/还原/删除与卷删除的严格解析。"""
 from __future__ import annotations
 
 import re
@@ -8,6 +9,8 @@ from urllib.parse import urlsplit
 
 
 class RuntimeVolumeContractError(ValueError):
+    """卷命令契约校验失败异常。"""
+
     pass
 
 
@@ -51,6 +54,18 @@ _VOLUME_DELETE_FIELDS = frozenset({
 
 
 def _uuid(value: object, field: str) -> str:
+    """校验字段为规范形态的 UUID 字符串并返回。
+
+    Args:
+        value: 待校验的值。
+        field: 字段名（用于错误消息）。
+
+    Returns:
+        规范化的 UUID 字符串。
+
+    Raises:
+        RuntimeVolumeContractError: 非字符串、非法 UUID 或非规范形态。
+    """
     if not isinstance(value, str):
         raise RuntimeVolumeContractError(f"{field} must be a UUID")
     try:
@@ -65,12 +80,36 @@ def _uuid(value: object, field: str) -> str:
 
 
 def _positive(value: object, field: str) -> int:
+    """校验字段为 1-1000000 的正整数并返回。
+
+    Args:
+        value: 待校验的值。
+        field: 字段名（用于错误消息）。
+
+    Returns:
+        校验通过的整数值。
+
+    Raises:
+        RuntimeVolumeContractError: 非整数（含 bool）或越界。
+    """
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1_000_000:
         raise RuntimeVolumeContractError(f"{field} is invalid")
     return value
 
 
 def _volume_ref(value: object, resource_id: str) -> str:
+    """校验 volume_ref 与资源 ID 匹配（resource-volume:// 或 shared-volume:// 形态）。
+
+    Args:
+        value: 待校验的引用值。
+        resource_id: 资源 UUID。
+
+    Returns:
+        校验通过的引用字符串。
+
+    Raises:
+        RuntimeVolumeContractError: 引用与资源不匹配。
+    """
     expected = {
         f"resource-volume://{resource_id}",
         f"shared-volume://{resource_id}",
@@ -83,6 +122,19 @@ def _volume_ref(value: object, resource_id: str) -> str:
 
 
 def _recovery_ref(value: object, resource_id: str) -> str:
+    """校验 recovery_ref 为绑定到资源的合法恢复引用 URI。
+
+    Args:
+        value: 待校验的引用值。
+        resource_id: 资源 UUID。
+
+    Returns:
+        校验通过的引用字符串。
+
+    Raises:
+        RuntimeVolumeContractError: 非法长度、错误 scheme、主机不匹配、
+            含查询/片段或路径含空段/``.``/``..``。
+    """
     if not isinstance(value, str) or len(value) > 500:
         raise RuntimeVolumeContractError("recovery_ref is invalid")
     parsed = urlsplit(value)
@@ -101,6 +153,8 @@ def _recovery_ref(value: object, resource_id: str) -> str:
 
 @dataclass(frozen=True)
 class RuntimeVolumeCommandBase:
+    """卷命令的公共字段集合（schema 版本、请求关联、放置与幂等标识等）。"""
+
     schema_version: int
     request_id: str
     owner_plugin_id: str
@@ -113,11 +167,14 @@ class RuntimeVolumeCommandBase:
     idempotency_key: str
 
     def to_dict(self) -> dict[str, object]:
+        """将命令对象转换为字典。"""
         return asdict(self)
 
 
 @dataclass(frozen=True)
 class RuntimeRecoveryCreateCommand(RuntimeVolumeCommandBase):
+    """恢复卷创建命令：按源镜像/扩展摘要与 schema 版本创建恢复卷。"""
+
     source_image_digest: str
     source_extension_digest: str
     source_config_schema_version: int
@@ -128,6 +185,8 @@ class RuntimeRecoveryCreateCommand(RuntimeVolumeCommandBase):
 
 @dataclass(frozen=True)
 class RuntimeVolumeMigrateCommand(RuntimeVolumeCommandBase):
+    """卷迁移命令：在 schema 版本变化时于恢复引用间迁移卷数据。"""
+
     recovery_ref: str
     source_config_schema_version: int
     source_volume_schema_version: int
@@ -137,17 +196,23 @@ class RuntimeVolumeMigrateCommand(RuntimeVolumeCommandBase):
 
 @dataclass(frozen=True)
 class RuntimeRecoveryRestoreCommand(RuntimeVolumeCommandBase):
+    """恢复卷还原命令：按指定原因从恢复点还原卷。"""
+
     recovery_ref: str
     reason: str
 
 
 @dataclass(frozen=True)
 class RuntimeRecoveryDeleteCommand(RuntimeVolumeCommandBase):
+    """恢复卷删除命令：删除指定恢复引用。"""
+
     recovery_ref: str
 
 
 @dataclass(frozen=True)
 class RuntimeVolumeDeleteCommand:
+    """卷删除命令（不携带模板与恢复引用）。"""
+
     schema_version: int
     request_id: str
     owner_plugin_id: str
@@ -158,6 +223,7 @@ class RuntimeVolumeDeleteCommand:
     idempotency_key: str
 
     def to_dict(self) -> dict[str, object]:
+        """将命令对象转换为字典。"""
         return asdict(self)
 
 
@@ -175,6 +241,22 @@ def parse_runtime_volume_command(
     *,
     operation: str,
 ) -> RuntimeVolumeCommand:
+    """按操作类型严格解析卷命令载荷为类型化命令对象。
+
+    字段集合必须与对应操作完全匹配（未知字段即拒绝），并逐项校验
+    schema 版本、UUID、引用匹配、幂等键与摘要格式。
+
+    Args:
+        value: 原始命令载荷（应为 Mapping）。
+        operation: 操作类型（delete / recovery.create / migrate /
+            recovery.restore / recovery.delete）。
+
+    Returns:
+        与操作对应的命令 dataclass 实例。
+
+    Raises:
+        RuntimeVolumeContractError: 操作不受支持、字段非法或任一校验失败。
+    """
     if operation == "delete":
         if not isinstance(value, Mapping) or set(value) != _VOLUME_DELETE_FIELDS:
             raise RuntimeVolumeContractError("volume delete command fields are invalid")

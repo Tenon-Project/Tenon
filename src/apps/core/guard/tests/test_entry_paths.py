@@ -34,13 +34,16 @@ class _Handlers:
     """最小类型处理函数。"""
 
     def summary(self, payload):
+        """返回带 payload 名称的操作摘要。"""
         return f"操作 {payload.get('name')}"
 
     def execute(self, context):
+        """空执行占位。"""
         return None
 
 
 def _registry() -> tuple[object, GuardKindSpec]:
+    """构建仅含 demo.confirm 类型的注册表及对应 kind spec。"""
     kind = GuardKindSpec(
         id="demo.confirm",
         owner="guard",
@@ -56,6 +59,7 @@ def _registry() -> tuple[object, GuardKindSpec]:
 
 
 def _user() -> User:
+    """创建测试用普通用户。"""
     return User.objects.create(
         userName="guard-entry-user",
         password="x",

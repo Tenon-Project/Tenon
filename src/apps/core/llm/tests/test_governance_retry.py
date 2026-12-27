@@ -110,6 +110,7 @@ class _FlakyModel(OpenAIChatModel):
     _answers_requests_itself: ClassVar[bool] = False
 
     def __init__(self, fail_times: int, error: BaseException | None = None) -> None:
+        """初始化桩模型：记录失败次数、待抛错误与调用计数。"""
         from pydantic_ai.providers.openai import OpenAIProvider
 
         super().__init__(
@@ -121,6 +122,7 @@ class _FlakyModel(OpenAIChatModel):
         self.calls = 0
 
     async def request(self, messages, model_settings, model_request_parameters):
+        """前 fail_times 次抛注入错误，之后返回成功响应。"""
         self.calls += 1
         if self.calls <= self.fail_times:
             raise self.error
@@ -128,6 +130,8 @@ class _FlakyModel(OpenAIChatModel):
 
 
 class _FakeUsage:
+    """最小 usage 桩：提供固定的 token 用量字段。"""
+
     input_tokens = 10
     output_tokens = 5
     cache_read_tokens = 0
@@ -135,6 +139,7 @@ class _FakeUsage:
 
 
 def _fake_response():
+    """构造带固定 usage 的最小成功响应桩。"""
     from types import SimpleNamespace
 
     return SimpleNamespace(usage=_FakeUsage())
@@ -149,6 +154,7 @@ def _record_sleeps(monkeypatch: pytest.MonkeyPatch, sleeps: list[float]) -> None
     real_sleep = asyncio.sleep
 
     async def fake_sleep(seconds: float) -> None:
+        """记录 sleep 时长并立即返回（真实等待压为 0）。"""
         sleeps.append(seconds)
         await real_sleep(0)
 
@@ -231,6 +237,7 @@ class _FlakyStreamModel(OpenAIChatModel):
     _answers_requests_itself: ClassVar[bool] = False
 
     def __init__(self, fail_times: int, error: BaseException | None = None) -> None:
+        """初始化流式桩模型：记录失败次数、待抛错误与调用计数。"""
         from pydantic_ai.providers.openai import OpenAIProvider
 
         super().__init__(
@@ -249,12 +256,14 @@ class _FlakyStreamModel(OpenAIChatModel):
             """开流上下文：进入时计数并按需抛错，成功则交出流对象。"""
 
             async def __aenter__(self):
+                """计数开流次数；未超过失败阈值时抛注入错误，否则交出流。"""
                 model.calls += 1
                 if model.calls <= model.fail_times:
                     raise model.error
                 return object()
 
             async def __aexit__(self, *exc_info) -> None:
+                """退出上下文：直接返回不吞异常。"""
                 return None
 
         return _StreamContext()

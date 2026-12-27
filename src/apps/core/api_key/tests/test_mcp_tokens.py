@@ -18,6 +18,7 @@ pytestmark = pytest.mark.django_db
 
 
 def test_scopes_for_level_is_monotone_prefix_capped_by_ceiling(db_clean_cache):
+    """scope 计算按风险等级单调前缀展开，且被 ceiling 收窄。"""
     assert tokens.scopes_for_level(_RiskMax.READ, _RiskMax.SYSTEM) == "mcp:read"
     assert (
         tokens.scopes_for_level(_RiskMax.DANGER, _RiskMax.SYSTEM)
@@ -29,6 +30,7 @@ def test_scopes_for_level_is_monotone_prefix_capped_by_ceiling(db_clean_cache):
 
 
 def test_issue_and_parse_base_token(db_clean_cache):
+    """base token 签发后可解析出正确身份与 scope，且非 step-up。"""
     subject, creator = make_user("subj"), make_user("creat")
     key, _ = make_key(subject=subject, creator=creator, risk_max=_RiskMax.WRITE)
     tok = tokens.issue_token(
@@ -46,6 +48,7 @@ def test_issue_and_parse_base_token(db_clean_cache):
 
 
 def test_step_up_token_flag_and_ttl(db_clean_cache):
+    """step-up token 携带 is_step_up 标记且 TTL 不超过 step-up 上限。"""
     subject, creator = make_user("subj"), make_user("creat")
     key, _ = make_key(subject=subject, creator=creator, risk_max=_RiskMax.DANGER)
     tok = tokens.issue_token(
@@ -72,6 +75,7 @@ def test_web_session_token_rejected(db_clean_cache):
 
 
 def test_node_token_rejected(db_clean_cache):
+    """节点 JWT（is_node）在 MCP 侧必须被拒绝。"""
     from src.util.jwtUtils import generate_access_token
 
     node_tok = generate_access_token(1, "node", is_node=True, node_uuid="deadbeef")
@@ -80,6 +84,7 @@ def test_node_token_rejected(db_clean_cache):
 
 
 def test_revoked_key_stale_token_immediately_rejected(db_clean_cache):
+    """凭据被吊销后，存量 token 逐请求立即拒绝（key_inactive）。"""
     subject, creator = make_user("subj"), make_user("creat")
     key, _ = make_key(subject=subject, creator=creator, risk_max=_RiskMax.WRITE)
     tok = tokens.issue_token(
@@ -112,6 +117,7 @@ def test_scope_capped_to_current_risk_max(db_clean_cache):
 
 
 def test_jti_blacklist_revokes_single_token(db_clean_cache):
+    """jti 黑名单只精确吊销单张 token，不影响同凭据其它 token。"""
     from django.core.cache import cache
 
     subject, creator = make_user("subj"), make_user("creat")
@@ -131,6 +137,7 @@ def test_jti_blacklist_revokes_single_token(db_clean_cache):
 
 
 def test_expired_token_rejected(db_clean_cache):
+    """过期 token 解析时按 expired 拒绝。"""
     subject, creator = make_user("subj"), make_user("creat")
     key, _ = make_key(subject=subject, creator=creator, risk_max=_RiskMax.WRITE)
     now = timezone.now().timestamp()
@@ -146,6 +153,7 @@ def test_expired_token_rejected(db_clean_cache):
 
 
 def test_malformed_or_missing_rejected(db_clean_cache):
+    """空 token 与畸形 token 分别按 missing / malformed 拒绝。"""
     with pytest.raises(tokens.McpTokenError) as e1:
         tokens.parse_token("")
     assert e1.value.reason == "missing"

@@ -25,6 +25,7 @@ class _AssistConfig:
     """模拟 editor_assist 配置节。"""
 
     def __init__(self, enabled: bool = True) -> None:
+        """初始化 editor_assist 配置桩（可控制开关与默认参数）。"""
         self.enable = enabled
         self.connector = ""
         self.model = ""
@@ -71,6 +72,8 @@ def auth_client(plain_user: Any) -> APIClient:
 def assist_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """让配置读取返回「已启用」的 editor_assist。"""
     class _Config:
+        """仅含已启用 editor_assist 的配置替身。"""
+
         editor_assist = _AssistConfig(enabled=True)
 
     # views 以模块级绑定引用 loadConfig，patch views 的属性即可；
@@ -87,6 +90,8 @@ def assist_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
 def assist_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """让配置读取返回「已关闭」的 editor_assist。"""
     class _Config:
+        """仅含已关闭 editor_assist 的配置替身。"""
+
         editor_assist = _AssistConfig(enabled=False)
 
     monkeypatch.setattr(

@@ -411,10 +411,14 @@ def test_nudge_rate_limited(monkeypatch):
     monkeypatch.setattr(approval_service, "default_guard_registry", _registry)
 
     class FakeCache:
+        """用集合模拟缓存 add 的原子去重行为（键存在即返回 False）。"""
+
         def __init__(self) -> None:
+            """初始化空键集合。"""
             self.keys: set[str] = set()
 
         def add(self, key: str, value: str, timeout: int | None = None) -> bool:
+            """模拟缓存 add：键不存在时写入并返回 True，否则返回 False。"""
             if key in self.keys:
                 return False
             self.keys.add(key)

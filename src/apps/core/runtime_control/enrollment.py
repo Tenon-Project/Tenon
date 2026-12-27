@@ -1,3 +1,4 @@
+"""Runtime Host 注册（enrollment）服务：一次性令牌签发、能力上报校验与 mTLS 证书签发。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -34,10 +35,23 @@ from .models import (
 
 
 def _sha256(value: str) -> str:
+    """计算字符串的 SHA-256 十六进制摘要。"""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _regular_file(path: str | Path, *, maximum: int) -> bytes:
+    """读取受控路径下的普通文件内容（拒绝符号链接并限制大小）。
+
+    Args:
+        path: 文件路径。
+        maximum: 允许的最大字节数。
+
+    Returns:
+        文件字节内容。
+
+    Raises:
+        ValueError: 路径不是普通文件、为符号链接或大小越界。
+    """
     candidate = Path(path)
     if not candidate.is_file() or candidate.is_symlink():
         raise ValueError("Runtime PKI material must be a regular file")
@@ -47,10 +61,13 @@ def _regular_file(path: str | Path, *, maximum: int) -> bytes:
 
 
 def _certificate_pem(certificate: x509.Certificate) -> str:
+    """将 x509 证书对象序列化为 PEM 文本。"""
     return certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
 class RuntimeEnrollmentService:
+    """Runtime Host 注册服务：签发注册令牌、校验能力上报、签发主机证书并同步网关信任状态。"""
+
     def __init__(
         self,
         *,
@@ -64,6 +81,22 @@ class RuntimeEnrollmentService:
         gateway_control_host: str | None = None,
         clock=lambda: dt.datetime.now(dt.UTC),
     ) -> None:
+        """初始化注册服务并严格校验各项构造参数。
+
+        Args:
+            gateway_client: 用于同步证书信任状态的网关客户端。
+            ca_certificate_file: Runtime CA 证书 PEM 文件路径。
+            ca_private_key_file: Runtime CA 私钥 PEM 文件路径。
+            allowed_agent_digests: Runtime Agent 摘要白名单（``sha256:`` 前缀、71 字符）。
+            gateway_server_name: 网关 TLS SNI/主机名。
+            gateway_certificate_sha256: 网关证书 SHA-256 指纹（64 位小写十六进制）。
+            gateway_control_port: 网关控制端口（1-65535）。
+            gateway_control_host: 网关控制主机名（None 时用 server_name）。
+            clock: 时钟函数（用于测试注入）。
+
+        Raises:
+            ValueError: 任一构造参数不合法。
+        """
         if not allowed_agent_digests or any(
             not isinstance(value, str)
             or len(value) != 71
@@ -111,6 +144,20 @@ class RuntimeEnrollmentService:
         actor_user_id: int,
         ttl_seconds: int,
     ) -> dict[str, object]:
+        """为指定 Host 签发一次性注册令牌（同时吊销该 Host 旧令牌）。
+
+        Args:
+            host_id: 目标 Host 主键。
+            actor_user_id: 签发者用户 ID。
+            ttl_seconds: 令牌有效期（60-900 秒）。
+
+        Returns:
+            含 token、challenge 与过期时间的签发结果字典。
+
+        Raises:
+            ValueError: 操作者/TTL 参数非法或 Host 不存在。
+            RuntimeError: Host 处于隔离或撤销状态。
+        """
         if (
             isinstance(actor_user_id, bool)
             or not isinstance(actor_user_id, int)
@@ -173,6 +220,22 @@ class RuntimeEnrollmentService:
         csr_pem: str,
         capability_value: Mapping[str, object],
     ) -> dict[str, object]:
+        """执行注册：校验令牌与能力上报、签发主机证书、置为 VERIFYING 并同步网关信任。
+
+        证书与网关注册失败时回滚为 OFFLINE 并吊销新证书。
+
+        Args:
+            token: 注册令牌明文。
+            csr_pem: 主机 CSR 的 PEM 文本。
+            capability_value: 主机能力上报载荷。
+
+        Returns:
+            含证书 PEM、CA PEM 与网关连接信息的注册结果字典。
+
+        Raises:
+            ValueError: 令牌无效/过期/已消费、能力或 CSR 校验失败。
+            RuntimeError: Host 实例在注册过程中变化。
+        """
         now = self._now()
         token_hash = _sha256(token) if isinstance(token, str) else ""
         token_row = RuntimeEnrollmentToken.objects.select_related("host").filter(
@@ -274,6 +337,22 @@ class RuntimeEnrollmentService:
         actor_user_id: int,
         reason: str,
     ) -> dict[str, object]:
+        """撤销 Host：吊销其活动证书与未消费令牌，置为 REVOKED 并排空。
+
+        已撤销的 Host 幂等返回。
+
+        Args:
+            host_id: 目标 Host 主键。
+            actor_user_id: 操作者用户 ID。
+            reason: 撤销原因（10-120 字符）。
+
+        Returns:
+            含 host_id 与 status 的撤销结果字典。
+
+        Raises:
+            ValueError: 操作者/原因非法或 Host 不存在。
+            RuntimeError: 撤销过程中活动证书发生变化。
+        """
         if (
             isinstance(actor_user_id, bool)
             or not isinstance(actor_user_id, int)
@@ -355,6 +434,20 @@ class RuntimeEnrollmentService:
         return {"host_id": str(host.id), "status": "revoked"}
 
     def _validate_capability(self, host, token_row, value, *, now):
+        """校验能力上报：身份、架构、Agent 摘要、challenge、时效、存储模式与反隧道要求。
+
+        Args:
+            host: 目标 Host 实例。
+            token_row: 对应的注册令牌行。
+            value: 能力上报原始载荷。
+            now: 当前时间。
+
+        Returns:
+            解析后的能力契约对象。
+
+        Raises:
+            ValueError: 载荷格式非法或任一校验项不通过。
+        """
         try:
             capability = parse_runtime_host_capability(value)
         except ContractValidationError as error:
@@ -383,6 +476,7 @@ class RuntimeEnrollmentService:
 
     @staticmethod
     def _requires_hostile_multitenant(host: RuntimeHost) -> bool:
+        """判断 Host 是否落在任一 hostile 多租户 Pool 的放置范围内。"""
         from .registry import OrmRuntimeHostProvider
 
         host_queryset = RuntimeHost.objects.filter(pk=host.pk)
@@ -399,6 +493,18 @@ class RuntimeEnrollmentService:
 
     @staticmethod
     def _validate_csr(host, csr_pem: str) -> x509.CertificateSigningRequest:
+        """校验并解析主机 CSR：签名有效、密钥类型合规、CN 与 SPIFFE URI 匹配。
+
+        Args:
+            host: 目标 Host 实例。
+            csr_pem: CSR 的 PEM 文本。
+
+        Returns:
+            解析后的 x509 证书签名请求对象。
+
+        Raises:
+            ValueError: CSR 非法、签名无效或身份不匹配。
+        """
         if not isinstance(csr_pem, str) or not 1 <= len(csr_pem.encode()) <= 16 * 1024:
             raise ValueError("Runtime Agent CSR is invalid")
         try:
@@ -426,6 +532,19 @@ class RuntimeEnrollmentService:
         return csr
 
     def _sign(self, host, csr, *, now):
+        """用 Runtime CA 为 CSR 签发主机证书（30 天有效期、客户端认证 EKU）。
+
+        Args:
+            host: 目标 Host 实例。
+            csr: 已校验的证书签名请求。
+            now: 当前时间。
+
+        Returns:
+            (主机证书, CA 证书) 二元组。
+
+        Raises:
+            ValueError: CA 材料类型非法、密钥不匹配或 CA 证书不在有效期内。
+        """
         ca_certificate = x509.load_pem_x509_certificate(
             _regular_file(self._ca_certificate_file, maximum=64 * 1024)
         )
@@ -493,6 +612,17 @@ class RuntimeEnrollmentService:
         now,
         actor_user_id,
     ) -> None:
+        """事务内激活新证书：轮换旧证书为 revoked，写入 Host 能力与端点信息。
+
+        Args:
+            host_id: Host 主键。
+            capability: 能力契约对象。
+            certificate: 签发的证书对象。
+            fingerprint: 证书 SHA-256 指纹。
+            serial: 证书序列号。
+            now: 当前时间。
+            actor_user_id: 注册签发者用户 ID。
+        """
         host = RuntimeHost.objects.select_for_update().get(pk=host_id)
         RuntimeHostCertificate.objects.filter(
             host=host, state="active"
@@ -531,6 +661,7 @@ class RuntimeEnrollmentService:
         )
 
     def _fail_enrollment(self, *, host_id, fingerprint, serial) -> None:
+        """注册失败回滚：Host 置为 OFFLINE 并尽力吊销刚签发的证书。"""
         with transaction.atomic():
             RuntimeHost.objects.select_for_update().filter(pk=host_id).update(
                 status=RuntimeHostStatus.OFFLINE
@@ -551,6 +682,7 @@ class RuntimeEnrollmentService:
 
     @staticmethod
     def _trust_payload(host, *, fingerprint, serial, status):
+        """构建发送给网关的证书信任状态载荷。"""
         return {
             "schema_version": 1,
             "host_id": str(host.id),
@@ -561,6 +693,14 @@ class RuntimeEnrollmentService:
         }
 
     def _now(self) -> dt.datetime:
+        """读取时钟并转换为 UTC 带时区时间。
+
+        Returns:
+            当前 UTC 时间。
+
+        Raises:
+            ValueError: 时钟返回非带时区的 datetime。
+        """
         value = self._clock()
         if not isinstance(value, dt.datetime) or value.tzinfo is None:
             raise ValueError("Runtime enrollment clock must be timezone-aware")
@@ -574,6 +714,14 @@ class RuntimeEnrollmentService:
         host_id: str,
         payload: dict[str, object],
     ) -> None:
+        """写入一条 Host 注册相关审计记录。
+
+        Args:
+            action_id: 审计动作标识。
+            actor_user_id: 操作者用户 ID。
+            host_id: 目标 Host ID。
+            payload: 审计载荷。
+        """
         from src.apps.core.audit.publisher import AuditPublisher
 
         AuditPublisher.write(

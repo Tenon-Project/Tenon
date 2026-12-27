@@ -1,3 +1,4 @@
+"""Runtime 控制面 HTTP 入口：插件运行时事件上报与 Runtime Host 心跳的 HMAC 签名校验视图。"""
 from __future__ import annotations
 
 import hashlib
@@ -60,14 +61,28 @@ _PLUGIN_EVENT_FIELDS = _VOLUME_USAGE_FIELDS - {"host_id", "host_instance_id"}
 
 
 class _AuthenticationFailed(ValueError):
+    """控制面请求签名/时间戳/nonce 校验失败。"""
+
     pass
 
 
 class _RequestReplayed(RuntimeError):
+    """控制面请求 nonce 重放（缓存命中）。"""
+
     pass
 
 
 def _traffic_window_is_bound_to_lease(event, lease, now) -> bool:
+    """判断流量事件的时间窗是否落在租约有效期内（含时钟偏移容忍）。
+
+    Args:
+        event: 流量用量事件。
+        lease: 关联租约。
+        now: 当前时间。
+
+    Returns:
+        时间窗绑定合法时返回 True。
+    """
     payload = event.payload
     started = payload.get("window_started_at_ms")
     ended = payload.get("window_ended_at_ms")
@@ -95,6 +110,16 @@ def _traffic_window_is_bound_to_lease(event, lease, now) -> bool:
 
 
 def _traffic_lease_is_eligible(lease, event, now) -> bool:
+    """判断流量事件的租约是否处于可接受状态（含 24 小时尾随保留窗口）。
+
+    Args:
+        lease: 关联租约。
+        event: 流量用量事件。
+        now: 当前时间。
+
+    Returns:
+        租约状态与时间窗均合法时返回 True。
+    """
     if lease.state == RuntimeLeaseState.ACTIVE:
         valid_state = lease.expires_at > now and lease.placement.is_current
     elif lease.state == RuntimeLeaseState.REVOKING:
@@ -119,6 +144,16 @@ def _traffic_lease_is_eligible(lease, event, now) -> bool:
 
 
 def _volume_lease_is_eligible(lease, event, now) -> bool:
+    """判断卷用量事件的租约是否处于可接受状态（按 measured_at 校验时效与状态）。
+
+    Args:
+        lease: 关联租约。
+        event: 卷用量事件。
+        now: 当前时间。
+
+    Returns:
+        租约状态与测量时间均合法时返回 True。
+    """
     measured_at = event.payload.get("measured_at")
     if (
         isinstance(measured_at, bool)
@@ -161,10 +196,23 @@ def _volume_lease_is_eligible(lease, event, now) -> bool:
 
 
 def _failure(error_code: str, status: int) -> JsonResponse:
+    """构造统一失败响应（ok=False + error_code）。"""
     return JsonResponse({"ok": False, "error_code": error_code}, status=status)
 
 
 def _authenticate(request, body: bytes, *, expected_path: str) -> None:
+    """校验控制面请求的 HMAC-SHA256 签名、时间窗、nonce 格式与防重放。
+
+    Args:
+        request: 入站 HTTP 请求。
+        body: 请求原始字节。
+        expected_path: 期望的规范化路径（参与签名）。
+
+    Raises:
+        _AuthenticationFailed: 时间戳/nonce/签名非法或摘要不匹配。
+        _RequestReplayed: nonce 已被消费（重放）。
+        RuntimeError: 控制面密钥或防重放缓存不可用。
+    """
     timestamp_text = request.headers.get("X-SM-Control-Timestamp", "")
     nonce = request.headers.get("X-SM-Control-Nonce", "")
     supplied = request.headers.get("X-SM-Control-Signature", "")
@@ -203,6 +251,14 @@ def _authenticate(request, body: bytes, *, expected_path: str) -> None:
 @csrf_exempt
 @require_POST
 def runtime_event(request):
+    """接收插件运行时事件上报：验签、防重放、校验租约绑定后分发给事件处理器。
+
+    Args:
+        request: 入站 HTTP 请求（POST，JSON 载荷）。
+
+    Returns:
+        统一结构响应；成功时 ok=True 并携带处理器返回数据。
+    """
     if request.path != _EVENT_PATH:
         return _failure("path_invalid", 404)
     if request.content_type != "application/json":
@@ -301,6 +357,14 @@ def runtime_event(request):
 @csrf_exempt
 @require_POST
 def runtime_host_heartbeat(request):
+    """接收 Runtime Host 心跳：验签、防重放后刷新心跳并处理能力上报。
+
+    Args:
+        request: 入站 HTTP 请求（POST，JSON 载荷，上限 16 KiB）。
+
+    Returns:
+        统一结构响应；成功时 ok=True 并携带心跳结果数据。
+    """
     if request.path != _HOST_HEARTBEAT_PATH:
         return _failure("path_invalid", 404)
     if request.content_type != "application/json":
@@ -320,8 +384,8 @@ def runtime_host_heartbeat(request):
         value = json.loads(body)
         data = RuntimeHostHeartbeatService().touch(value)
     except RuntimeHostCapabilityReportStale:
-        # The Gateway may refresh this exact mTLS session with a new challenge.
-        # Other identity, auth and capability failures must not request re-auth.
+        # 网关可能以新 challenge 刷新同一 mTLS 会话，此情形允许重新认证。
+        # 其他身份、认证与能力失败不得请求重新认证。
         return _failure("capability_report_stale", 409)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return _failure("binding_stale", 409)

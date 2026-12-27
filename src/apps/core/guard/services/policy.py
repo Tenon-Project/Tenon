@@ -240,9 +240,9 @@ def policy_from_dict(data: Mapping[str, object]) -> RiskPolicy:
         outcome=str(data.get("outcome") or "pass"),
         confirm_strength=strength,
         step_up_required=bool(data.get("step_up_required", False)),
-        # Older explicit administrator overrides used OTP for any step-up.
-        # Keep them fail-closed unless the administrator explicitly opts into
-        # generic identity reauthentication in the new policy format.
+        # 旧版管理员显式覆盖对任何 step-up 都使用 OTP。
+        # 保持 fail-closed，除非管理员在新策略格式中显式选择
+        # 通用身份重认证。
         mfa_required=data.get("mfa_required", bool(data.get("step_up_required", False)) or strength == ConfirmStrength.STEP_UP),
         cooldown_seconds=max(0, int(data.get("cooldown_seconds") or 0)),
         stages=tuple(stages),

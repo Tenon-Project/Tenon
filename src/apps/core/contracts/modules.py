@@ -1,3 +1,4 @@
+"""模块 manifest 的类型化契约：权限、路由、WS action、仪表盘、调度、审计与消息规格。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -28,6 +29,8 @@ AuditCategory = Literal["operation", "access", "system", "file", "session"]
 
 @dataclass(frozen=True)
 class PermissionCategorySpec:
+    """权限分类规格：模块声明权限树节点（可挂父级与排序）。"""
+
     id: str
     module_id: str
     label_key: str
@@ -37,6 +40,8 @@ class PermissionCategorySpec:
 
 @dataclass(frozen=True)
 class PermissionSpec:
+    """权限项规格：模块声明的单个权限码及其风险、依赖与作用域。"""
+
     code: str
     module_id: str
     label_key: str
@@ -68,29 +73,37 @@ class PermissionPresetSpec:
 
 @dataclass(frozen=True)
 class PermissionRequirement:
+    """接口/路由的权限要求：模式（all/any/public/internal）与权限码集合。"""
+
     mode: PermissionMode
     codes: tuple[str, ...] = ()
     reason: str = ""
 
     @classmethod
     def public(cls, reason: str = "") -> PermissionRequirement:
+        """构造公开访问要求（登录即可）。"""
         return cls(mode="public", reason=reason)
 
     @classmethod
     def internal(cls, reason: str = "") -> PermissionRequirement:
+        """构造内部调用要求（不对普通用户开放）。"""
         return cls(mode="internal", reason=reason)
 
     @classmethod
     def any(cls, *codes: str) -> PermissionRequirement:
+        """构造任一权限码满足即可的要求。"""
         return cls(mode="any", codes=tuple(codes))
 
     @classmethod
     def all(cls, *codes: str) -> PermissionRequirement:
+        """构造全部权限码都需满足的要求。"""
         return cls(mode="all", codes=tuple(codes))
 
 
 @dataclass(frozen=True)
 class RouteSpec:
+    """路由规格：模块声明的 URL 前缀、路径、方法与权限要求。"""
+
     name: str
     path: str
     methods: tuple[str, ...] = ()
@@ -99,6 +112,8 @@ class RouteSpec:
 
 @dataclass(frozen=True)
 class WebSocketActionSpec:
+    """WebSocket action 规格：命名空间、action、方向、权限与关键标记。"""
+
     namespace: str
     action: str
     direction: str
@@ -108,12 +123,16 @@ class WebSocketActionSpec:
 
 @dataclass(frozen=True)
 class DashboardProviderSpec:
+    """仪表盘 provider 规格：key 与访问权限要求。"""
+
     key: str
     permission: PermissionRequirement = field(default_factory=PermissionRequirement.public)
 
 
 @dataclass(frozen=True)
 class SchedulerJobSpec:
+    """调度任务规格：job_id、权限要求、间隔与目标 worker 队列。"""
+
     job_id: str
     permission: PermissionRequirement = field(default_factory=PermissionRequirement.internal)
     interval_seconds: int = 0
@@ -218,6 +237,8 @@ class MessageTemplateSpec:
 
 @dataclass(frozen=True)
 class ModuleManifest:
+    """模块 manifest 聚合契约：一个 app/插件在本地声明的全部注册项。"""
+
     module_id: str
     label: str
     url_prefix: str = ""

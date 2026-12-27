@@ -25,6 +25,7 @@ class _FakeBackend:
     backend_id = "fake"
 
     def __init__(self, *, fail: bool = False) -> None:
+        """初始化失败开关与 open 调用计数。"""
         self.fail = fail
         self.open_calls = 0
 
