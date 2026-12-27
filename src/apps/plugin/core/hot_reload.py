@@ -1,3 +1,4 @@
+"""插件热重载监控：轮询插件文件变更并按需触发单插件热重载。"""
 import os
 import sys
 import threading

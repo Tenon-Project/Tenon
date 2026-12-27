@@ -1,3 +1,4 @@
+"""插件核心管理器：编排插件发现、加载、安装、启用、升级、卸载与运行时状态。"""
 import os
 import re
 import json
@@ -103,6 +104,7 @@ def _serialize_plugin_lifecycle(
         *args: LifecycleParams.args,
         **kwargs: LifecycleParams.kwargs,
     ) -> LifecycleResult:
+        """在插件生命周期锁保护下执行原方法。"""
         with manager._lifecycle_lock:
             return method(manager, *args, **kwargs)
 
@@ -120,6 +122,7 @@ def normalize_plugin_delete_cleanup_options(value: object | None) -> dict[str, b
 
 
 def _put_bounded(cache: OrderedDict, key: str, value, max_entries: int):
+    """向有界 OrderedDict 写入条目，超出上限时淘汰最旧项。"""
     cache[key] = value
     cache.move_to_end(key)
     while len(cache) > max_entries:
@@ -127,6 +130,7 @@ def _put_bounded(cache: OrderedDict, key: str, value, max_entries: int):
 
 
 def _json_safe_manifest(value: Any):
+    """将 manifest 值转换为 JSON 安全结构（可调用对象转为点分名）。"""
     if callable(value):
         module = value.__module__
         qualname = value.__qualname__ or value.__name__
@@ -139,12 +143,17 @@ def _json_safe_manifest(value: Any):
 
 
 class SandboxNotConfirmedError(Exception):
+    """插件禁用沙箱保护时，需用户确认后才能启用。"""
+
     def __init__(self, plugin_id: str):
+        """记录插件标识并构造确认提示。"""
         self.plugin_id = plugin_id
         super().__init__(f"插件 {plugin_id} 禁用了沙箱保护，需要用户确认后才能启用")
 
 
 class PermissionNotApprovedError(Exception):
+    """插件声明的权限未经审批时抛出。"""
+
     def __init__(
         self,
         plugin_id: str,
@@ -152,6 +161,7 @@ class PermissionNotApprovedError(Exception):
         permission_details: list = None,
         permission_approvals: list = None,
     ):
+        """记录插件标识、未审批权限与审批信息。"""
         self.plugin_id = plugin_id
         self.unapproved = unapproved
         self.permission_details = permission_details or []
@@ -160,7 +170,10 @@ class PermissionNotApprovedError(Exception):
 
 
 class PluginAgreementRequiredError(Exception):
+    """插件协议尚未全部同意时抛出。"""
+
     def __init__(self, plugin_id: str, agreements: list, usage_guide=None):
+        """记录插件标识、待同意协议与使用指南。"""
         self.plugin_id = plugin_id
         self.agreements = agreements
         self.usage_guide = usage_guide
@@ -169,7 +182,10 @@ class PluginAgreementRequiredError(Exception):
 
 
 class PluginDependencyError(Exception):
+    """插件依赖缺失或未启用时抛出。"""
+
     def __init__(self, plugin_id: str, missing_or_disabled: list, message: str = ''):
+        """记录插件标识、缺失依赖与可选消息。"""
         self.plugin_id = plugin_id
         self.missing_or_disabled = missing_or_disabled
         self.message = message
@@ -178,7 +194,10 @@ class PluginDependencyError(Exception):
 
 
 class PluginDependencyEnableConfirmationRequiredError(Exception):
+    """启用插件需连带启用已安装依赖时，需用户确认。"""
+
     def __init__(self, plugin_id: str, dependencies: list):
+        """记录插件标识与需连带启用的依赖。"""
         self.plugin_id = plugin_id
         self.dependencies = dependencies
         names = ', '.join(item.get('id', '') for item in dependencies)
@@ -186,6 +205,7 @@ class PluginDependencyEnableConfirmationRequiredError(Exception):
 
 
 def _parse_version(version: str):
+    """从版本字符串提取数字段，组成可比较的整数元组。"""
     parts = []
     for item in re.findall(r'\d+', str(version or '')):
         parts.append(int(item))
@@ -193,6 +213,7 @@ def _parse_version(version: str):
 
 
 def _compare_versions(left: str, right: str) -> int:
+    """比较两个版本号，返回 -1、0 或 1。"""
     left_parts = list(_parse_version(left))
     right_parts = list(_parse_version(right))
     width = max(len(left_parts), len(right_parts))
@@ -206,6 +227,7 @@ def _compare_versions(left: str, right: str) -> int:
 
 
 def _get_first_super_admin_user():
+    """返回首个可用的超级管理员用户，无则返回 None。"""
     from src.apps.user_manager.models import User
 
     return (
@@ -219,6 +241,7 @@ def _get_first_super_admin_user():
 
 
 def _version_satisfies(installed: str, requirement: str) -> bool:
+    """判断已安装版本是否满足版本约束表达式。"""
     requirement = str(requirement or '').strip()
     if not requirement:
         return True
@@ -240,6 +263,7 @@ def _version_satisfies(installed: str, requirement: str) -> bool:
 
 
 def _is_repaired_plugin_schema_error(error_message: str) -> bool:
+    """判断错误是否源于已修复的插件表结构缺列问题。"""
     message = str(error_message or '').lower()
     if not message:
         return False
@@ -253,6 +277,7 @@ def _is_repaired_plugin_schema_error(error_message: str) -> bool:
 
 
 def _sync_manifest_definitions_if_possible(plugin_id: str, manifest: Dict, deactivate_missing: bool = True):
+    """尽力同步 manifest 定义项，失败仅记录错误不中断流程。"""
     try:
         from src.apps.plugin.core.definitions import sync_manifest_definitions
         sync_manifest_definitions(plugin_id, manifest, deactivate_missing=deactivate_missing)
@@ -312,12 +337,15 @@ def _normalize_icon(icon_raw) -> dict:
 
 
 class PluginManager:
+    """插件生命周期管理器（单例）：编排发现、加载、安装、升级、卸载与运行时状态。"""
+
     _instance = None
     _instance_lock = threading.Lock()
     _uninstall_cache_keys: OrderedDict[str, None] = OrderedDict()
     _uninstall_lock = threading.RLock()
 
     def __new__(cls):
+        """创建或返回单例实例，并初始化内部组件。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -337,6 +365,7 @@ class PluginManager:
 
     @classmethod
     def reset(cls):
+        """重置单例与卸载缓存键（主要用于测试隔离）。"""
         with cls._instance_lock:
             cls._instance = None
         with cls._uninstall_lock:
@@ -344,17 +373,21 @@ class PluginManager:
 
     @property
     def event_bus(self) -> EventBus:
+        """返回事件总线。"""
         return self._event_bus
 
     @property
     def registry(self) -> PluginRegistry:
+        """返回插件注册表。"""
         return self._registry
 
     @property
     def sandbox(self) -> PluginSandbox:
+        """返回插件沙箱。"""
         return self._sandbox
 
     def get_plugins_dir(self) -> str:
+        """返回外置插件根目录。"""
         from django.conf import settings
         return settings.PLUGINS_DIR
 
@@ -384,8 +417,11 @@ class PluginManager:
     def resolve_plugin_dir(self, directory_name: str) -> Tuple[str, bool]:
         """按目录名在全部插件根中解析插件目录。
 
-        :param directory_name: 插件磁盘目录名（basename）
-        :return: ``(插件目录绝对路径, 是否内置)``；未找到时路径为空字符串
+        Args:
+            directory_name: 插件磁盘目录名（basename）。
+
+        Returns:
+            ``(插件目录绝对路径, 是否内置)``；未找到时路径为空字符串。
         """
         for plugin_dir, name, is_builtin in self.discover_all_plugin_dirs():
             if name == directory_name:
@@ -400,14 +436,18 @@ class PluginManager:
     def _assert_external_install_target(self, plugin_id: str) -> None:
         """校验外置安装目标不与内置插件冲突。
 
-        :param plugin_id: 待安装插件 id
-        :raises ValueError: 内置插件根下已存在同名插件时抛出
+        Args:
+            plugin_id: 待安装插件 id。
+
+        Raises:
+            ValueError: 内置插件根下已存在同名插件时抛出。
         """
         if self.is_builtin_plugin(plugin_id):
             raise ValueError(f"插件 {plugin_id} 为内置插件，禁止通过安装流程覆盖")
 
 
     def _is_path_inside(self, base_path: str, candidate_path: str) -> bool:
+        """判断候选路径是否位于基准路径之内。"""
         base_real = os.path.realpath(base_path)
         candidate_real = os.path.realpath(candidate_path)
         try:
@@ -488,6 +528,7 @@ class PluginManager:
 
     @_serialize_plugin_lifecycle
     def load_all_plugins(self):
+        """发现并按依赖顺序加载全部已启用插件，构建运行时注册表。"""
         plugins_dir = self.get_plugins_dir()
         if not os.path.isdir(plugins_dir):
             os.makedirs(plugins_dir, exist_ok=True)
@@ -674,6 +715,7 @@ class PluginManager:
 
     @_serialize_plugin_lifecycle
     def load_plugin(self, plugin_id: str, confirm_sandbox_disable: bool = False) -> BasePlugin:
+        """加载单个插件：校验沙箱、依赖、协议与权限后构建运行时并注册。"""
         if plugin_id in self._loading_plugins:
             raise PluginDependencyError(
                 plugin_id,
@@ -868,6 +910,7 @@ class PluginManager:
 
     @_serialize_plugin_lifecycle
     def unload_plugin(self, plugin_id: str, enforce_dependents: bool = True):
+        """卸载插件运行时并置为禁用状态。"""
         if enforce_dependents:
             self._assert_no_enabled_dependents(plugin_id)
         self._unload_runtime_plugin(plugin_id)
@@ -1033,11 +1076,9 @@ class PluginManager:
             self._assert_permissions_approved(plugin_id, manifest or permissions)
 
             if plugin:
-                # YAML discovery intentionally avoids importing plugin code, so
-                # Hook-only settings/permissions/audit actions are absent from
-                # that snapshot.  A reload followed by enable must finish with
-                # the already-loaded effective manifest or those definitions
-                # would be incorrectly deactivated.
+                # YAML 发现阶段刻意不导入插件代码，因此仅含 Hook 的设置/权限/审计
+                # 动作不会出现在该快照中。重载后再启用必须以已加载的有效 manifest
+                # 收尾，否则这些定义会被错误地停用。
                 _sync_manifest_definitions_if_possible(
                     plugin_id,
                     plugin.context.manifest or manifest or {},
@@ -1114,6 +1155,7 @@ class PluginManager:
 
     @_serialize_plugin_lifecycle
     def disable_plugin(self, plugin_id: str):
+        """禁用插件：卸载运行时、停止托管子进程并通知节点。"""
         lifecycle_run = self._record_lifecycle_run(plugin_id, 'pre_disable', 'running')
         try:
             self.unload_plugin(plugin_id)
@@ -1305,6 +1347,7 @@ class PluginManager:
         )
 
     def _send_plugin_uninstall_to_node(self, node_uuid: str, plugin_id: str):
+        """通知节点卸载指定插件的运行时。"""
         try:
             default_plugin_rpc.uninstall_bundle(node_uuid, plugin_id=plugin_id)
         except Exception as e:
@@ -1329,6 +1372,7 @@ class PluginManager:
 
     async def handle_plugin_action(self, action: str, payload: dict, *,
                                    authenticated_node_uuid: str | None = None) -> Optional[dict]:
+        """处理节点回传的插件动作：校验来源、方向与权限后在沙箱中执行。"""
         if not action.startswith('plugin:'):
             return None
 
@@ -1427,6 +1471,7 @@ class PluginManager:
             }
 
     def get_plugin_info(self, plugin_id: str) -> Optional[Dict]:
+        """返回已加载插件的完整信息字典，未加载时返回 None。"""
         loaded = self._loader.get_loaded_plugin(plugin_id)
         if not loaded:
             return None
@@ -1458,6 +1503,7 @@ class PluginManager:
         }
 
     def get_plugin_summary(self, plugin_id: str) -> Optional[Dict]:
+        """返回已加载插件的精简摘要字典，未加载时返回 None。"""
         loaded = self._loader.get_loaded_plugin(plugin_id)
         if not loaded:
             return None
@@ -1476,6 +1522,7 @@ class PluginManager:
         }
 
     def _build_db_plugin_info(self, db_plugin) -> Dict:
+        """从数据库插件记录构建完整信息字典。"""
         manifest = db_plugin.manifest or {}
         return {
             'id': manifest.get('id', db_plugin.name),
@@ -1507,6 +1554,7 @@ class PluginManager:
         }
 
     def _build_db_plugin_summary(self, db_plugin) -> Dict:
+        """从数据库插件记录构建精简摘要字典。"""
         manifest = db_plugin.manifest or {}
         return {
             'id': manifest.get('id', db_plugin.name),
@@ -1524,6 +1572,7 @@ class PluginManager:
         }
 
     def _decorate_runtime_status(self, info: Dict, db_plugin=None, lifecycle_context=None) -> Dict:
+        """为插件信息补充运行时状态、期望状态与错误信息字段。"""
         plugin_id = info.get('id') or db_plugin.name
         # 分组归一：外置插件一律归入 custom 分组，内置插件保留 manifest 声明
         if db_plugin is not None and not db_plugin.is_builtin:
@@ -1565,6 +1614,7 @@ class PluginManager:
         return info
 
     def _decorate_lifecycle_info(self, info: Dict, db_plugin=None, lifecycle_context=None):
+        """为插件信息补充生命周期字段（可否启停、依赖与依赖者）。"""
         plugin_id = info.get('id') or db_plugin.name
         desired_status = info.get('desired_status') or db_plugin.status
         installed_plugins = lifecycle_context.get('installed_plugins') if lifecycle_context else None
@@ -1588,6 +1638,7 @@ class PluginManager:
         }
 
     def _get_dependency_lifecycle_info(self, plugin_id: str, dependencies, installed_plugins=None) -> List[Dict]:
+        """计算各依赖的安装、启用与阻塞状态，返回生命周期依赖信息列表。"""
         try:
             normalized = normalize_plugin_dependencies(plugin_id, dependencies or [])
         except ValueError as e:
@@ -1641,6 +1692,7 @@ class PluginManager:
         return result
 
     def _get_enabled_dependent_info(self, plugin_id: str) -> List[Dict]:
+        """返回依赖当前插件的已启用插件列表。"""
         from src.apps.plugin.models import Plugin as PluginModel
         dependents = []
         for db_plugin in PluginModel.objects.filter(status='enabled').order_by('name'):
@@ -1749,6 +1801,7 @@ class PluginManager:
         return restored_plugin_ids
 
     def _build_lifecycle_context(self, db_plugins) -> Dict:
+        """构建生命周期上下文：已安装插件与按依赖归组的已启用依赖者。"""
         enabled_dependents = {}
         for db_plugin in db_plugins.values():
             if db_plugin.status != 'enabled':
@@ -1777,19 +1830,23 @@ class PluginManager:
         }
 
     def _clear_runtime_error(self, plugin_id: str):
+        """清除指定插件的运行时错误缓存。"""
         self._runtime_errors.pop(plugin_id, None)
 
     def _cache_runtime_capabilities(self, plugin_id: str, capability_set):
+        """缓存插件运行时能力集（有界）。"""
         if plugin_id and capability_set is not None:
             _put_bounded(self._runtime_capabilities, plugin_id, capability_set, MAX_RUNTIME_CACHE_ENTRIES)
 
     def get_runtime_capability_set(self, plugin_id: str):
+        """读取插件运行时能力集缓存，并刷新其访问顺序。"""
         capability_set = self._runtime_capabilities.get(plugin_id)
         if capability_set is not None:
             self._runtime_capabilities.move_to_end(plugin_id)
         return capability_set
 
     def _set_runtime_error(self, plugin_id: str, error_message: str):
+        """记录插件运行时错误（截断后有界缓存）。"""
         if plugin_id:
             _put_bounded(
                 self._runtime_errors,
@@ -1799,6 +1856,7 @@ class PluginManager:
             )
 
     def _clear_plugin_error(self, plugin_id: str):
+        """清除插件的运行时与数据库错误信息。"""
         self._clear_runtime_error(plugin_id)
         try:
             from src.apps.plugin.models import Plugin as PluginModel
@@ -1807,6 +1865,7 @@ class PluginManager:
             Log.warning(f"[PluginManager] 清理插件 {plugin_id} 错误信息失败: {e}")
 
     def refresh_plugin_records(self):
+        """重新扫描插件目录并刷新数据库清单与错误状态。"""
         for plugin_dir, dir_name, is_builtin in self.discover_all_plugin_dirs():
             try:
                 manifest = self._loader.load_manifest(plugin_dir)
@@ -1824,6 +1883,7 @@ class PluginManager:
                 self._mark_plugin_error(dir_name, str(e))
 
     def get_all_plugin_info(self, *, refresh: bool = False, summary: bool = False) -> List[Dict]:
+        """返回全部插件信息列表，合并已加载运行时与数据库记录。"""
         if refresh:
             self.refresh_plugin_records()
         result = []
@@ -1858,6 +1918,7 @@ class PluginManager:
         return result
 
     def get_plugin_detail_info(self, plugin_id: str) -> Optional[Dict]:
+        """返回单个插件的详情信息（带 manifest 刷新节流）。"""
         # 详情页会频繁打开，manifest 扫描按 60 秒节流，避免每次请求都遍历插件目录
         import time as _time
         now = _time.monotonic()
@@ -1883,6 +1944,7 @@ class PluginManager:
         return info
 
     def _sync_plugin_to_db(self, plugin: BasePlugin, sandbox_disabled: bool = False):
+        """将已加载插件的清单与元数据同步到数据库。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             loaded_manifest = self._loader.get_loaded_plugin(plugin.plugin_id)['manifest']
@@ -1918,6 +1980,7 @@ class PluginManager:
         approved_permissions_override: List[str] = None,
         is_builtin: bool = False,
     ):
+        """将插件清单幂等同步到数据库记录（创建或更新）。"""
         from src.apps.plugin.models import Plugin as PluginModel
         plugin_id = manifest['id']
         permissions = get_manifest_permission_names(manifest)
@@ -1992,6 +2055,7 @@ class PluginManager:
         return obj
 
     def _get_manifest_for_plugin(self, plugin_id: str):
+        """按插件 id 在全部插件根中查找并返回 ``(manifest, 目录名, 目录路径)``。"""
         for plugin_dir, dir_name, _is_builtin in self.discover_all_plugin_dirs():
             manifest = self._loader.load_manifest(plugin_dir)
             if manifest.get('id') == plugin_id:
@@ -2005,13 +2069,11 @@ class PluginManager:
         *,
         sandbox_disabled: bool,
     ) -> None:
-        """Fail closed when Python Hook declarations add unapproved v2 grants.
+        """当 Python Hook 声明引入未审批的 v2 授权时，拒绝放行（fail closed）。
 
-        Disabled plugins are discovered from YAML without importing backend code.
-        A user-initiated load may then merge module-local Hook declarations into
-        the effective manifest. Persist that effective declaration for the
-        approval UI, but never leave the runtime loaded until every structured
-        capability has been explicitly approved.
+        已禁用插件从 YAML 发现而不导入后端代码；用户触发的加载可能把模块内
+        的 Hook 声明合并进有效 manifest。此处把该有效声明持久化供审批界面使用，
+        但在每一项结构化能力被显式审批前，绝不保持运行时处于已加载状态。
         """
         try:
             self._assert_effective_manifest_approvals(plugin_id, plugin.context.manifest or {})
@@ -2020,11 +2082,11 @@ class PluginManager:
             raise
 
     def _assert_effective_manifest_approvals(self, plugin_id: str, effective_manifest: dict) -> None:
+        """校验有效 manifest 的结构化能力均已审批，否则持久化并抛出未审批错误。"""
         declared = get_declared_capability_approval_ids(effective_manifest)
         required = {item["permission"] for item in get_permissions_requiring_approval(effective_manifest)}
         approved = set(self._get_approved_permissions(plugin_id))
-        # Optional declared capabilities are still denied by the runtime grant
-        # set unless explicitly approved; they do not disable ordinary use.
+        # 可选的声明能力在未显式审批前仍被运行时授权集拒绝；它们不会禁用普通使用。
         unapproved = [identifier for identifier in declared if identifier in required and identifier not in approved]
         if not unapproved:
             return
@@ -2042,17 +2104,20 @@ class PluginManager:
         )
 
     def _get_approved_permissions(self, plugin_id: str) -> List[str]:
+        """返回插件已审批的权限列表。"""
         from src.apps.plugin.models import Plugin as PluginModel
         db_plugin = PluginModel.objects.filter(name=plugin_id).first()
         return list(db_plugin.approved_permissions if db_plugin else [])
 
     def _get_effective_permissions(self, plugin_id: str, manifest_or_permissions) -> List[str]:
+        """结合已审批权限计算插件的有效权限列表。"""
         return get_effective_permission_names(
             manifest_or_permissions,
             approved_permissions=self._get_approved_permissions(plugin_id),
         )
 
     def sync_runtime_permissions(self, plugin_id: str) -> List[str]:
+        """同步插件运行时上下文的有效权限与能力集。"""
         context = self._registry.get_context(plugin_id)
         if not context:
             return []
@@ -2070,12 +2135,14 @@ class PluginManager:
         return permissions
 
     def _get_unapproved_permissions(self, plugin_id: str, manifest_or_permissions) -> List[str]:
+        """返回插件尚未审批的必要权限列表。"""
         return self._get_unapproved_permissions_for_approved(
             manifest_or_permissions,
             self._get_approved_permissions(plugin_id),
         )
 
     def _get_unapproved_permissions_for_approved(self, manifest_or_permissions, approved_permissions: List[str]) -> List[str]:
+        """基于给定已审批权限，返回仍需审批的必要权限。"""
         approved = set(approved_permissions or [])
         required = get_permissions_requiring_approval(manifest_or_permissions or [])
         return [
@@ -2085,6 +2152,7 @@ class PluginManager:
         ]
 
     def _disable_plugin_for_missing_required_permissions(self, plugin_id: str, unapproved: List[str]):
+        """因缺少必要权限而自动卸载运行时并禁用插件。"""
         permissions = ', '.join(unapproved)
         error_message = f"插件必要权限未审批，已自动禁用: {permissions}"
         try:
@@ -2112,6 +2180,7 @@ class PluginManager:
             Log.warning(f"[PluginManager] 通知节点卸载缺权限插件 {plugin_id} 失败: {e}")
 
     def _get_permission_upgrade_info(self, plugin_id: str, manifest: Dict) -> Dict:
+        """计算插件升级所需的权限审批信息。"""
         current_manifest = self._get_stored_manifest(plugin_id)
         current_required = {
             item['permission']
@@ -2145,6 +2214,7 @@ class PluginManager:
         manifest: Dict,
         approved_permissions: List[str] = None,
     ) -> List[str]:
+        """校验并合并升级后插件的已审批权限，确保无未审批项。"""
         declared = set(get_manifest_approval_ids(manifest))
         existing_approved = self._get_approved_permissions(plugin_id)
         submitted = []
@@ -2173,6 +2243,7 @@ class PluginManager:
         return merged
 
     def _assert_permissions_approved(self, plugin_id: str, manifest_or_permissions):
+        """断言插件必要权限均已审批，否则抛出未审批错误。"""
         unapproved = self._get_unapproved_permissions(plugin_id, manifest_or_permissions)
         if unapproved:
             manifest = (
@@ -2187,6 +2258,7 @@ class PluginManager:
             )
 
     def _get_accepted_agreements(self, plugin_id: str) -> Dict:
+        """返回插件已接受的协议映射，读取失败时返回空字典。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             db_plugin = PluginModel.objects.filter(name=plugin_id).first()
@@ -2197,6 +2269,7 @@ class PluginManager:
         return {}
 
     def _get_unaccepted_agreements(self, plugin_id: str, manifest: Dict) -> List[Dict]:
+        """返回插件尚未接受的必要协议列表。"""
         agreements = normalize_plugin_agreements((manifest or {}).get('agreements', []))
         accepted = self._get_accepted_agreements(plugin_id)
         return [
@@ -2207,6 +2280,7 @@ class PluginManager:
         ]
 
     def _assert_agreements_accepted(self, plugin_id: str, manifest: Dict):
+        """断言插件必要协议均已接受，否则抛出待同意错误。"""
         unaccepted = self._get_unaccepted_agreements(plugin_id, manifest or {})
         if unaccepted:
             raise PluginAgreementRequiredError(
@@ -2216,6 +2290,7 @@ class PluginManager:
             )
 
     def accept_agreements(self, plugin_id: str, agreement_ids: List[str]) -> Dict:
+        """记录插件协议的接受状态并返回结果。"""
         from src.apps.plugin.models import Plugin as PluginModel
 
         db_plugin = PluginModel.objects.filter(name=plugin_id).first()
@@ -2247,6 +2322,7 @@ class PluginManager:
         }
 
     def _get_stored_manifest(self, plugin_id: str, permissions: List[str] = None) -> Dict:
+        """读取数据库已存储的插件清单，失败时按空清单降级。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             db_plugin = PluginModel.objects.filter(name=plugin_id).first()
@@ -2257,6 +2333,7 @@ class PluginManager:
         return {'permissions': permissions or []}
 
     def _get_dependency_enable_plan(self, plugin_id: str, dependencies) -> List[Dict]:
+        """递归计算启用插件所需连带启用的依赖计划。"""
         from src.apps.plugin.models import Plugin as PluginModel
 
         installed_plugins = {
@@ -2268,6 +2345,7 @@ class PluginManager:
         visiting = {plugin_id}
 
         def visit(owner_id: str, owner_dependencies):
+            """递归访问依赖，收集需连带启用的计划并检测循环依赖。"""
             normalized = normalize_plugin_dependencies(owner_id, owner_dependencies or [])
             required = [dep for dep in normalized if not dep.get('optional')]
             if not required:
@@ -2311,6 +2389,7 @@ class PluginManager:
         return planned
 
     def _build_permission_approval_groups(self, plugin_ids: List[str]) -> List[Dict]:
+        """为给定插件构建权限审批分组信息。"""
         from src.apps.plugin.models import Plugin as PluginModel
 
         plugins = {
@@ -2344,6 +2423,7 @@ class PluginManager:
         plugin_id: str,
         dependency_enable_plan: List[Dict],
     ):
+        """断言依赖启用计划中的权限均已审批。"""
         plugin_ids = [item['id'] for item in dependency_enable_plan]
         if plugin_id not in plugin_ids:
             plugin_ids.append(plugin_id)
@@ -2366,6 +2446,7 @@ class PluginManager:
             )
 
     def _assert_dependencies_enabled(self, plugin_id: str, dependencies):
+        """断言插件的必要依赖均已启用且版本满足。"""
         normalized = normalize_plugin_dependencies(plugin_id, dependencies or [])
         required = [
             dep
@@ -2397,6 +2478,7 @@ class PluginManager:
             raise PluginDependencyError(plugin_id, missing_or_disabled)
 
     def _ensure_required_dependencies_loaded(self, plugin_id: str, dependencies):
+        """按需加载必要依赖的运行时。"""
         for dep in normalize_plugin_dependencies(plugin_id, dependencies or []):
             if dep.get('optional'):
                 continue
@@ -2405,6 +2487,7 @@ class PluginManager:
                 self.load_plugin(dep_id, confirm_sandbox_disable=True)
 
     def _assert_no_enabled_dependents(self, plugin_id: str):
+        """断言没有已启用插件依赖当前插件，否则抛出依赖错误。"""
         from src.apps.plugin.models import Plugin as PluginModel
         dependents = []
         for db_plugin in PluginModel.objects.filter(status='enabled'):
@@ -2428,6 +2511,7 @@ class PluginManager:
             )
 
     def _order_plugin_entries_by_dependencies(self, entries: List[Dict]) -> List[Dict]:
+        """按依赖拓扑排序插件条目，检测循环依赖。"""
         by_id = {
             entry['manifest'].get('id', entry['dir_name']): entry
             for entry in entries
@@ -2437,6 +2521,7 @@ class PluginManager:
         permanent = set()
 
         def visit(plugin_id: str):
+            """深度优先访问插件，按依赖顺序收集条目并检测循环依赖。"""
             if plugin_id in permanent:
                 return
             if plugin_id in temporary:
@@ -2456,6 +2541,7 @@ class PluginManager:
         return ordered
 
     def _update_plugin_status(self, plugin_id: str, status: str, error_message: str = ''):
+        """更新插件数据库状态并同步运行时错误缓存。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             PluginModel.objects.filter(name=plugin_id).update(
@@ -2471,6 +2557,7 @@ class PluginManager:
             Log.error(f"[PluginManager] 更新插件 {plugin_id} 状态失败: {e}")
 
     def _mark_plugin_error(self, dir_name: str, error_message: str):
+        """按目录名或 id 标记插件错误状态（必要时创建记录）。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             from django.db.models import Q
@@ -2493,6 +2580,7 @@ class PluginManager:
             Log.error(f"[PluginManager] 标记插件 {dir_name} 错误状态失败: {exc}")
 
     def _mark_plugin_error_by_id(self, plugin_id: str, error_message: str):
+        """按插件 id 标记错误状态。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             PluginModel.objects.filter(name=plugin_id).update(
@@ -2542,6 +2630,7 @@ class PluginManager:
             Log.warning(f"[PluginManager] 发布插件加载失败告警事件失败（忽略）: {exc}")
 
     def _register_dynamic_urls(self):
+        """刷新 Django URL 缓存以应用插件动态路由。"""
         try:
             from django.urls import clear_url_caches
             clear_url_caches()
@@ -2551,6 +2640,7 @@ class PluginManager:
             Log.warning(f"[PluginManager] 刷新插件动态 URL 缓存失败: {exc}")
 
     def _snapshot_runtime_state(self):
+        """快照当前进程内插件运行时状态，供回滚使用。"""
         return {
             'loaded_plugins': dict(self._loader._loaded_plugins),
             'plugins': dict(self._registry._plugins),
@@ -2590,6 +2680,7 @@ class PluginManager:
         }
 
     def _restore_runtime_state(self, snapshot):
+        """从快照恢复进程内插件运行时状态。"""
         from collections import defaultdict
 
         self._loader._loaded_plugins = dict(snapshot['loaded_plugins'])
@@ -2629,6 +2720,7 @@ class PluginManager:
         })
 
     def _plugin_dir_digest(self, plugin_dir: str) -> str:
+        """计算插件目录内容摘要（排除常见非源码目录）。"""
         if not plugin_dir or not os.path.isdir(plugin_dir):
             return ''
         digest = hashlib.sha256()
@@ -2648,6 +2740,7 @@ class PluginManager:
         return digest.hexdigest()
 
     def _frontend_asset_index(self, plugin_dir: str, manifest: Dict) -> Dict:
+        """构建插件前端资源索引（相对路径到 sha256 与大小）。"""
         frontend_root = 'frontend'
         frontend_cfg = (manifest or {}).get('frontend')
         if isinstance(frontend_cfg, dict):
@@ -2676,6 +2769,7 @@ class PluginManager:
 
     @staticmethod
     def _file_sha256(path: str) -> str:
+        """计算单个文件的 SHA-256 摘要。"""
         digest = hashlib.sha256()
         with open(path, 'rb') as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b''):
@@ -2691,6 +2785,7 @@ class PluginManager:
         rollback_path: str = '',
         schema_version: int = 0,
     ):
+        """创建插件安装快照，作为回滚证据。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel, PluginInstallSnapshot
 
@@ -2725,6 +2820,7 @@ class PluginManager:
         build_metadata: Dict | None = None,
         source_map_index: Dict | None = None,
     ):
+        """记录插件构建产物（签名、SBOM、构建元数据）。"""
         if not package_hash:
             return None
         try:
@@ -2759,6 +2855,7 @@ class PluginManager:
         error_message: str = '',
         rollback_result: Dict | None = None,
     ):
+        """记录或更新插件生命周期运行记录（支持幂等键）。"""
         try:
             from django.utils import timezone
             from src.apps.plugin.models import Plugin as PluginModel, PluginLifecycleRun
@@ -2828,6 +2925,7 @@ class PluginManager:
             return None
 
     def _json_safe_payload(self, value):
+        """将值转换为 JSON 安全结构，失败时返回空字典。"""
         try:
             return json.loads(json.dumps(value, ensure_ascii=False, default=str))
         except Exception:
@@ -2845,6 +2943,7 @@ class PluginManager:
         error_message: str = '',
         rollback_result: Dict | None = None,
     ):
+        """归档插件生命周期历史记录。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel, PluginLifecycleHistory
 
@@ -2879,6 +2978,7 @@ class PluginManager:
         error_message: str = '',
         rollback_result: Dict | None = None,
     ):
+        """完成生命周期运行记录并归档历史。"""
         if run is None:
             return None
         try:
@@ -2905,6 +3005,7 @@ class PluginManager:
             return None
 
     def _confirm_sandbox_on_startup(self, plugin_id: str):
+        """启动时自动确认插件的沙箱禁用状态。"""
         try:
             from src.apps.plugin.models import Plugin as PluginModel
             PluginModel.objects.filter(name=plugin_id).update(sandbox_confirmed=True)
@@ -2913,6 +3014,7 @@ class PluginManager:
             Log.warning(f"[PluginManager] 更新插件 {plugin_id} 沙箱确认状态失败: {e}")
 
     def install_package(self, plugin_id: str, package_name: str) -> dict:
+        """为插件虚拟环境安装包（校验权限）。"""
         plugin = self._registry.get_plugin(plugin_id)
         if not plugin:
             raise ValueError(f"插件 {plugin_id} 未加载")
@@ -2924,6 +3026,7 @@ class PluginManager:
         return {'success': ok, 'message': msg, 'package': package_name}
 
     def uninstall_package(self, plugin_id: str, package_name: str) -> dict:
+        """从插件虚拟环境卸载包（校验权限）。"""
         plugin = self._registry.get_plugin(plugin_id)
         if not plugin:
             raise ValueError(f"插件 {plugin_id} 未加载")
@@ -2935,6 +3038,7 @@ class PluginManager:
         return {'success': ok, 'message': msg, 'package': package_name}
 
     def list_packages(self, plugin_id: str) -> list:
+        """列出插件虚拟环境已安装的包。"""
         plugin = self._registry.get_plugin(plugin_id)
         if not plugin:
             raise ValueError(f"插件 {plugin_id} 未加载")
@@ -2943,6 +3047,7 @@ class PluginManager:
         return plugin_venv_manager.list_installed_packages(plugin_dir)
 
     def destroy_venv(self, plugin_id: str):
+        """销毁插件虚拟环境并从路径移除。"""
         plugin = self._registry.get_plugin(plugin_id)
         if not plugin:
             info = self._loader.get_loaded_plugin(plugin_id)
@@ -2957,6 +3062,7 @@ class PluginManager:
         plugin_venv_manager.destroy_venv(plugin_dir)
 
     def _get_git_head(self, repo_dir: str) -> str:
+        """读取 Git 仓库当前 HEAD 提交哈希。"""
         result = subprocess.run(
             ['git', '-C', repo_dir, 'rev-parse', 'HEAD'],
             capture_output=True,
@@ -2968,6 +3074,7 @@ class PluginManager:
         return result.stdout.strip()
 
     def _build_git_install_source(self, git_url: str, branch: str = None, commit: str = '') -> Dict:
+        """构造 Git 安装来源描述字典。"""
         return {
             'type': 'git',
             'url': git_url,
@@ -2980,6 +3087,7 @@ class PluginManager:
         return self._get_git_source(plugin_id)
 
     def _get_git_source(self, plugin_id: str) -> Dict:
+        """读取并校验插件的 Git 安装来源，非 Git 安装时抛出。"""
         from src.apps.plugin.models import Plugin as PluginModel
 
         db_plugin = PluginModel.objects.filter(name=plugin_id).first()
@@ -2991,6 +3099,7 @@ class PluginManager:
         return source
 
     def check_git_update(self, plugin_id: str) -> Dict:
+        """检查插件 Git 来源是否有更新，返回版本与权限审批信息。"""
         source = self._get_git_source(plugin_id)
         tmpdir = tempfile.mkdtemp(prefix='plugin_git_check_')
         try:
@@ -3032,6 +3141,7 @@ class PluginManager:
         confirm_sandbox_disable: bool = False,
         approved_permissions: List[str] = None,
     ) -> Dict:
+        """从插件的 Git 来源升级重装。"""
         source = self._get_git_source(plugin_id)
         return self.install_from_git(
             source['url'],
@@ -3042,6 +3152,7 @@ class PluginManager:
         )
 
     def install_from_upload(self, uploaded_file, confirm_sandbox_disable: bool = False) -> dict:
+        """从上传的压缩包安装插件（安全解压与校验）。"""
         filename = uploaded_file.name
         if not (filename.endswith('.zip') or filename.endswith('.tar.gz') or filename.endswith('.tgz')):
             raise ValueError('只支持 .zip、.tar.gz、.tgz 格式的压缩包')
@@ -3343,7 +3454,7 @@ class PluginManager:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def _git_task_cache_key(self, task_id: str) -> str:
-        """Git 安装/升级任务的进度缓存键。"""
+        """用于 Git 安装/升级任务的进度缓存键。"""
         from src.util.cache_keys import CACHE_PREFIX_PLUGIN_GIT_TASK
 
         return f"{CACHE_PREFIX_PLUGIN_GIT_TASK}{task_id}"
@@ -3859,6 +3970,7 @@ class PluginManager:
             return
 
         def _advance(step: str) -> None:
+            """推进清理进度计数并把当前步骤写回任务记录。"""
             task['steps_done'] = min(int(task['steps_done']) + 1, int(task['steps_total']))
             task['current_step'] = step
             task['progress'] = int(task['steps_done'] / task['steps_total'] * 100)
@@ -4266,6 +4378,7 @@ class PluginManager:
             cache.set(key, task_info, timeout=3600)
 
     def _iter_uninstall_cache_keys(self) -> List[str]:
+        """枚举所有卸载任务缓存键：优先扫描 Redis，失败时回退进程内记录。"""
         from django.core.cache import cache
         try:
             from src.util.redis_client import get_redis_client
@@ -4294,10 +4407,12 @@ class PluginManager:
                 return list(self._uninstall_cache_keys.keys())
 
     def _remember_uninstall_cache_key(self, key: str):
+        """把卸载缓存键登记进进程内有界集合，供 Redis 扫描失败时兜底遍历。"""
         with self._uninstall_lock:
             _put_bounded(self._uninstall_cache_keys, key, None, MAX_UNINSTALL_CACHE_KEYS)
 
     def _maybe_complete_uninstall(self, plugin_id: str, task_info: Dict):
+        """当全部节点均已确认或失败时，收敛卸载任务终态。"""
         if not task_info or task_info.get('status') != 'running':
             return
         total_nodes = set(str(item) for item in task_info.get('total_nodes_uuids', []))
@@ -4327,6 +4442,7 @@ class PluginManager:
                     import asyncio
 
                     async def send_uninstall():
+                        """向刚上线的节点补发一次插件卸载 RPC。"""
                         await sync_to_async(default_plugin_rpc.uninstall_bundle, thread_sensitive=False)(
                             node_uuid,
                             plugin_id=plugin_id,
@@ -4354,6 +4470,7 @@ class PluginManager:
                 Log.warning(f"[PluginManager] 检查节点 {node_uuid} 待卸载插件时出错: {e}")
 
     def _find_plugin_directory(self, extract_dir: str) -> Optional[str]:
+        """在解压目录内定位插件根目录：优先本目录，再下探一层子目录。"""
         manifest_path = os.path.join(extract_dir, 'plugin.yaml')
         if os.path.isfile(manifest_path):
             return extract_dir
@@ -4368,6 +4485,7 @@ class PluginManager:
         return None
 
     def _safe_extract_zip(self, zf: zipfile.ZipFile, extract_dir: str):
+        """安全解压 ZIP：拒绝路径穿越、链接、设备文件，并按实际落盘字节限流防压缩炸弹。"""
         import stat
         max_total_bytes = MAX_PLUGIN_ARCHIVE_TOTAL_BYTES  # 解压总上限，防伪造头 Zip Bomb
         total_written = 0
@@ -4405,6 +4523,7 @@ class PluginManager:
                     dst.write(chunk)
 
     def _safe_extract_tar(self, tf: tarfile.TarFile, extract_dir: str):
+        """安全解压 tar：拒绝设备文件、路径穿越与越界链接，并以 data 过滤器解包。"""
         members = tf.getmembers()
         total_size = sum(member.size for member in members if member.isfile())
         if total_size > MAX_PLUGIN_ARCHIVE_TOTAL_BYTES:

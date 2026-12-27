@@ -43,6 +43,7 @@ def data_dir() -> Path:
 
 
 def runtime_assets_dir() -> Path:
+    """返回 SFTPGo 运行时共享资源目录。"""
     return data_dir() / "share"
 
 

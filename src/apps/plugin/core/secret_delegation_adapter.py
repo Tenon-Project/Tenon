@@ -28,20 +28,40 @@ _METADATA_DIGEST = "secret_delegation_digest"
 
 
 def _b64encode(value: bytes) -> str:
+    """将字节串进行 URL 安全 Base64 编码并去除填充。"""
     return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
 
 def _b64decode(value: str) -> bytes:
+    """解码 URL 安全 Base64 字符串为字节串。"""
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
 class _TokenCodec:
+    """委托 Secret token 的签名编解码器。"""
+
     def __init__(self, key: bytes) -> None:
+        """初始化编解码器并校验签名密钥。
+
+        Args:
+            key: 用于 HMAC 签名的密钥字节。
+
+        Raises:
+            ValueError: 密钥不是字节串或长度不足 16 字节。
+        """
         if not isinstance(key, bytes) or len(key) < 16:
             raise ValueError("Secret 委托签名密钥至少需要 16 字节")
         self._key = key
 
     def encode(self, payload: dict[str, object]) -> str:
+        """将 payload 签名并编码为不透明 token。
+
+        Args:
+            payload: 待编码的委托载荷字典。
+
+        Returns:
+            形如「body.signature」的 token 字符串。
+        """
         body = json.dumps(
             payload,
             sort_keys=True,
@@ -51,6 +71,17 @@ class _TokenCodec:
         return f"{_b64encode(body)}.{_b64encode(signature)}"
 
     def decode(self, token: str) -> dict[str, object]:
+        """校验签名并解码 token 为委托载荷。
+
+        Args:
+            token: 待解码的 token 字符串。
+
+        Returns:
+            解码后的载荷字典。
+
+        Raises:
+            PermissionError: token 无效或签名校验失败。
+        """
         try:
             body_part, signature_part = token.split(".", 1)
             body = _b64decode(body_part)
@@ -73,12 +104,29 @@ class SecretDelegationPortAdapter:
     """在宿主内复制加密 Secret，插件双方只交换短期不透明 token。"""
 
     def __init__(self, *, secret_port, signing_key: bytes, clock) -> None:
+        """初始化委托适配器。
+
+        Args:
+            secret_port: Secret 端口实现。
+            signing_key: token 签名密钥。
+            clock: 返回当前时间戳的时钟函数。
+        """
         self._secrets = secret_port
         self._codec = _TokenCodec(signing_key)
         self._clock = clock
 
     @staticmethod
     def _lookup(plugin_id: str, namespace: str, key: str) -> SecretLookupRequest:
+        """构造 Secret 查询请求。
+
+        Args:
+            plugin_id: 插件标识。
+            namespace: 命名空间。
+            key: Secret 键。
+
+        Returns:
+            对应的 Secret 查询请求。
+        """
         return SecretLookupRequest(
             plugin_id=plugin_id,
             namespace=namespace,
@@ -86,6 +134,18 @@ class SecretDelegationPortAdapter:
         )
 
     def issue(self, request: SecretDelegationIssueRequest) -> SecretDelegationLease:
+        """签发 Secret 委托租约，生成目标绑定的不透明 token。
+
+        Args:
+            request: 委托签发请求。
+
+        Returns:
+            包含 token 与目标信息的委托租约。
+
+        Raises:
+            ValueError: 委托已过期、超过有效期上限或超过源 Secret 有效期。
+            PermissionError: 源 Secret 不可用。
+        """
         if not isinstance(request, SecretDelegationIssueRequest):
             request = SecretDelegationIssueRequest(**dict(request or {}))
         now = int(self._clock())
@@ -130,6 +190,17 @@ class SecretDelegationPortAdapter:
         )
 
     def accept(self, request: SecretDelegationAcceptRequest):
+        """接受 Secret 委托：校验 token 与预期后在目标命名空间落地副本。
+
+        Args:
+            request: 委托接受请求。
+
+        Returns:
+            目标命名空间中认领或新存储的 Secret 引用。
+
+        Raises:
+            PermissionError: token 无效、目标不匹配、预期不符、已过期或源不可用。
+        """
         if not isinstance(request, SecretDelegationAcceptRequest):
             request = SecretDelegationAcceptRequest(**dict(request or {}))
         payload = self._codec.decode(request.token)
@@ -232,6 +303,11 @@ class SecretDelegationPortAdapter:
 
 
 def default_secret_delegation_signing_key() -> bytes:
+    """派生默认的 Secret 委托签名密钥。
+
+    Returns:
+        基于 Django SECRET_KEY 派生的签名字节。
+    """
     from django.conf import settings
 
     return hashlib.sha256(

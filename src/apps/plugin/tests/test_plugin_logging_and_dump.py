@@ -38,9 +38,16 @@ from src.util.logger import _main_file_log_filter
 
 
 class TestPluginSeparatedLogging:
+    """插件独立日志分离：主日志过滤、插件 ID 解析、日志目录归属与路由脱敏轮换。"""
+
     def test_main_log_filter_separates_non_error_plugin_logs(self):
+        """主日志文件过滤器把携带 plugin_id 的非错误级日志排除在主日志文件之外。"""
+
         class _Level:
+            """仅携带等级码的轻量日志记录替身。"""
+
             def __init__(self, no: int):
+                """构造仅携带等级码的轻量日志记录替身。"""
                 self.no = no
 
         assert _main_file_log_filter({"extra": {}, "level": _Level(20)}) is True
@@ -51,6 +58,7 @@ class TestPluginSeparatedLogging:
         assert _main_file_log_filter({"extra": {"plugin_id": "demo"}, "level": _Level(50)}) is True
 
     def test_validate_safe_plugin_id_blocks_traversal(self):
+        """插件 ID 校验放行合法标识，拒绝路径穿越、斜杠、点号与空值。"""
         assert validate_safe_plugin_id("sample_plugin") == "sample_plugin"
         assert validate_safe_plugin_id("sample-plugin-two") == "sample-plugin-two"
         assert validate_safe_plugin_id("../etc") is None
@@ -59,6 +67,7 @@ class TestPluginSeparatedLogging:
         assert validate_safe_plugin_id("") is None
 
     def test_resolve_active_plugin_id_from_module_and_invocation(self):
+        """从模块名或调用上下文解析当前活动插件 ID。"""
         assert resolve_active_plugin_id("plugins.sample_plugin.backend.probe") == "sample_plugin"
         assert resolve_active_plugin_id("src.apps.plugin.views") is None
 
@@ -87,7 +96,7 @@ class TestPluginSeparatedLogging:
             assert not (plugin_code_dir / "logs").exists()
 
     def test_dump_default_log_directory_is_absolute_without_settings(self):
-        """Django 设置未配置时，Dump 默认日志目录不得回退为相对路径。"""
+        """未配置 Django 设置时，Dump 默认日志目录不得回退为相对路径。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             plugin_code_dir = Path(tmpdir) / "plugin-code"
             plugin_code_dir.mkdir()
@@ -121,6 +130,7 @@ class TestPluginSeparatedLogging:
         assert logs[0]["message"] == "ready"
 
     def test_router_separates_redacts_rotates_and_reads_logs(self):
+        """日志路由按插件分目录、脱敏敏感字段、触发单文件轮换并支持分级读取。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             router = PluginLogRouter(
                 logs_dir=tmpdir,
@@ -170,10 +180,14 @@ class TestPluginSeparatedLogging:
 
 
 class TestPluginCrashDumpEngine:
+    """插件出错自动 Dump 引擎：落盘路径、敏感局部变量脱敏、去重节流与权限。"""
+
     def setup_method(self):
+        """每个用例前重置 Dump 全局状态。"""
         reset_crash_dump_state()
 
     def teardown_method(self):
+        """每个用例后重置 Dump 全局状态。"""
         reset_crash_dump_state()
 
     def test_default_dump_path_is_cwd_independent(self):
@@ -200,12 +214,18 @@ class TestPluginCrashDumpEngine:
             assert not (plugin_code_dir / "logs").exists()
 
     def test_capture_redacts_locals_and_sets_0600_permissions(self):
+        """出错 Dump 对敏感局部变量脱敏、写入文件权限为 0600，且不调用危险对象的 __repr__。"""
+
         class _DangerousObject:
+            """危险对象替身：其 __repr__ 故意抛错。"""
+
             def __repr__(self):
+                """故意抛错，验证 Dump 不会触发危险对象的 __repr__。"""
                 raise AssertionError("不得调用危险对象的 __repr__")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             def _boom():
+                """构造含 token、JWT、密码等敏感局部变量并抛错的调用栈。"""
                 api_token = "super-secret-token-999"
                 normal_note = "Authorization: Bearer raw-jwt-token"
                 unsafe_obj = _DangerousObject()
@@ -254,6 +274,7 @@ class TestPluginCrashDumpEngine:
             assert "_DangerousObject" in locals_map["unsafe_obj"]
 
     def test_deduplicates_bubbling_exception_and_throttles_same_fingerprint(self):
+        """对冒泡异常与同指纹重复异常去重，节流窗口内复用同一 dump_id。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             try:
                 raise ValueError("unexpected failure")
@@ -267,6 +288,7 @@ class TestPluginCrashDumpEngine:
 
             # 同一位置再次抛出新异常实例：在节流窗口内复用同一 dump_id，不重复写盘
             def _repeat_error():
+                """在相同代码位置反复抛出新异常实例，用于验证节流。"""
                 raise ValueError("unexpected failure again")
 
             try:
@@ -284,14 +306,17 @@ class TestPluginCrashDumpEngine:
             assert len(dumps) == 2  # root_exc 1 份 + _repeat_error 1 份
 
     def test_skips_expected_4xx_plugin_errors(self):
+        """可预期的插件校验/权限错误不触发 Dump。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             assert capture_plugin_error_dump("demo_plugin", PluginValidationError("bad input"), logs_dir=tmpdir) is None
             assert capture_plugin_error_dump("demo_plugin", PluginPermissionError("denied"), logs_dir=tmpdir) is None
             assert list_plugin_dumps("demo_plugin", logs_dir=tmpdir) == []
 
     def test_sandbox_execute_safe_captures_dump_and_attaches_dump_id(self):
+        """沙箱 execute_safe 捕获异常后自动 Dump 并把 dump_id 附到错误上。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             def _failing_handler():
+                """必然除零失败的处理器，用于触发沙箱异常路径。"""
                 raise ZeroDivisionError("division by zero")
 
             with patch("src.apps.plugin.core.crash_dump._default_logs_dir", return_value=Path(tmpdir)):
@@ -309,7 +334,10 @@ class TestPluginCrashDumpEngine:
 
 @pytest.mark.django_db
 class TestPluginDumpsAPIAndSecurity(BaseTestCase):
+    """插件 Dump 的 API 行为与安全边界：认证、权限、IDOR、路径穿越与删除。"""
+
     def setUp(self):
+        """重置 Dump 状态并创建两个测试插件记录。"""
         super().setUp()
         reset_crash_dump_state()
         self.plugin_a = Plugin.objects.create(
@@ -326,10 +354,12 @@ class TestPluginDumpsAPIAndSecurity(BaseTestCase):
         )
 
     def tearDown(self):
+        """重置 Dump 状态并执行父类清理。"""
         reset_crash_dump_state()
         super().tearDown()
 
     def _create_dump(self, tmpdir: str, plugin_id: str) -> str:
+        """为指定插件生成一条含敏感值的 Dump 记录并返回其 dump_id。"""
         try:
             raise RuntimeError("api dump test secret=hidden-val")
         except RuntimeError as exc:
@@ -343,6 +373,7 @@ class TestPluginDumpsAPIAndSecurity(BaseTestCase):
             return dump_id
 
     def test_dumps_crud_download_and_security_boundaries(self):
+        """覆盖 Dump 列表/详情/下载/删除全流程及未认证、越权、IDOR、路径穿越边界。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             logs_root = Path(tmpdir) / "logs"
             logs_root.mkdir(parents=True, exist_ok=True)
@@ -417,14 +448,20 @@ class TestNonStandardPluginDeveloperCases:
     """专门测试开发者不按标准 SDK 规范编写时的容错、日志归属与自动 Dump 边界。"""
 
     def setup_method(self):
+        """每个用例前重置 Dump 全局状态。"""
         reset_crash_dump_state()
 
     def teardown_method(self):
+        """每个用例后重置 Dump 全局状态。"""
         reset_crash_dump_state()
 
     def test_broken_exception_str_still_produces_valid_dump(self):
+        """异常的 __str__ 抛错时，Dump 仍能产出结构化记录。"""
         class _BrokenStrError(Exception):
+            """字符串化故意抛错的异常类型，用于验证 Dump 容错。"""
+
             def __str__(self):
+                """字符串化时抛错，触发 Dump 的不可打印降级分支。"""
                 raise RuntimeError("broken __str__ inside exception")
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -441,12 +478,18 @@ class TestNonStandardPluginDeveloperCases:
             assert data["traceback"]["formatted"]
 
     def test_cyclic_locals_and_broken_dict_subclass_do_not_break_dump(self):
+        """循环引用局部变量与 items() 抛错的 dict 子类不会让 Dump 崩溃。"""
+
         class _BrokenDict(dict):
+            """故意抛错 items() 的 dict 子类。"""
+
             def items(self):
+                """故意抛错，验证 Dump 读取局部变量时安全降级。"""
                 raise RuntimeError("broken dict items()")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             def _bad_locals_fn():
+                """构造含循环引用与损坏 dict 的局部变量栈并抛错。"""
                 cyclic_list: list = []
                 cyclic_list.append(cyclic_list)
                 cyclic_dict: dict = {}
@@ -473,8 +516,10 @@ class TestNonStandardPluginDeveloperCases:
             assert "cyclic_dict" in locals_map
 
     def test_deep_recursion_error_is_bounded_in_frames_and_size(self):
+        """深递归导致的 RecursionError 在帧数与文件大小上均有上限。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             def _infinite(n=0):
+                """无限自我递归，直到触发 RecursionError。"""
                 return _infinite(n + 1)
 
             try:
@@ -491,6 +536,7 @@ class TestNonStandardPluginDeveloperCases:
             assert len(data["traceback"]["frames"]) <= 20
 
     def test_unwritable_logs_dir_fails_safely_without_raising(self):
+        """日志目录不可写时安全返回 None，不向上抛异常。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             # 用普通文件冒充 logs 目录，强制触发 OSError
             blocking_file = Path(tmpdir) / "not_a_dir"
@@ -502,10 +548,14 @@ class TestNonStandardPluginDeveloperCases:
             assert result is None
 
     def test_sdk_adapter_handles_unprintable_log_message_and_fields_and_braces(self):
+        """适配器安全处理不可打印日志消息、字段与含花括号文本。"""
         from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 
         class _BrokenStr:
+            """字符串化故意抛错的替身对象。"""
+
             def __str__(self):
+                """故意抛错，验证日志文本降级为 <unprintable ...>。"""
                 raise RuntimeError("cannot stringify")
 
         assert PluginCapabilityGateway._safe_log_text(_BrokenStr()) == "<unprintable _BrokenStr>"
@@ -532,6 +582,7 @@ class TestNonStandardPluginDeveloperCases:
             assert "...(truncated)" in logs[0]["message"]
 
     def test_stdlib_logging_inside_invocation_routes_to_plugin_log(self):
+        """调用上下文内的标准库 logging 日志被路由到对应插件日志。"""
         import logging
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -559,6 +610,7 @@ class TestNonStandardPluginDeveloperCases:
             assert "stdlib warning from plugin" in logs[0]["message"]
 
     def test_event_bus_and_sandbox_disabled_worker_auto_dump(self):
+        """事件总线（EventBus）订阅处理器与禁用沙箱的 Worker 处理器抛错时均自动 Dump。"""
         import asyncio
         from types import SimpleNamespace
         from src.apps.plugin.core.event_bus import EventBus
@@ -569,6 +621,7 @@ class TestNonStandardPluginDeveloperCases:
                 # 1. EventBus 订阅处理器抛出未预期异常
                 bus = EventBus()
                 def _bad_subscriber(_event):
+                    """订阅处理器抛 KeyError，验证事件总线异常自动 Dump。"""
                     raise KeyError("missing_event_field")
 
                 bus.subscribe("custom:weird_evt", "evt_plugin", _bad_subscriber)
@@ -596,6 +649,7 @@ class TestNonStandardPluginDeveloperCases:
                 adapter = PluginWorkerPortAdapter(fake_plugin, fake_ctx)
 
                 def _bad_worker(payload):
+                    """禁用沙箱场景下 Worker 处理器抛错，验证同样自动 Dump。"""
                     raise RuntimeError(f"worker crash: {payload}")
 
                 wrapped = adapter._wrap_handler(_bad_worker)

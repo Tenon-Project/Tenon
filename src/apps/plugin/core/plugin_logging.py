@@ -86,6 +86,7 @@ def validate_safe_plugin_id(plugin_id: object) -> str | None:
 
 
 def _resolve_positive_int_env(env_name: str, default: int) -> int:
+    """从环境变量读取正整数配置，缺失或非法时返回默认值。"""
     raw = os.getenv(env_name, "").strip()
     if not raw:
         return default
@@ -97,6 +98,7 @@ def _resolve_positive_int_env(env_name: str, default: int) -> int:
 
 
 def resolve_plugin_log_max_file_bytes() -> int:
+    """解析单文件日志大小上限。"""
     return _resolve_positive_int_env(
         PLUGIN_LOG_MAX_FILE_BYTES_ENV,
         DEFAULT_PLUGIN_LOG_MAX_FILE_BYTES,
@@ -104,6 +106,7 @@ def resolve_plugin_log_max_file_bytes() -> int:
 
 
 def resolve_plugin_log_max_total_bytes() -> int:
+    """解析日志总容量上限。"""
     return _resolve_positive_int_env(
         PLUGIN_LOG_MAX_TOTAL_BYTES_ENV,
         DEFAULT_PLUGIN_LOG_MAX_TOTAL_BYTES,
@@ -156,6 +159,17 @@ def _prune_paths(
     max_total_bytes: int,
     preserve_latest: bool = False,
 ) -> list[str]:
+    """按保留天数与总容量上限清理日志文件，返回被删除的路径列表。
+
+    Args:
+        paths: 待清理的日志文件路径列表。
+        days: 保留天数，超期文件直接删除。
+        max_total_bytes: 总容量上限，超出时从最旧文件开始删除。
+        preserve_latest: 为真时保留最新一个文件不删除。
+
+    Returns:
+        实际被删除的文件路径列表。
+    """
     removed: list[str] = []
     cutoff = time.time() - days * 86400
     remaining: list[tuple[float, int, str]] = []
@@ -192,10 +206,23 @@ def _prune_paths(
 
 
 def get_plugin_logs_root(logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> Path:
+    """返回插件日志根目录。"""
     return (Path(logs_dir) / PLUGIN_LOG_DIRNAME).resolve()
 
 
 def get_plugin_log_dir(plugin_id: str, logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> Path:
+    """返回指定插件的日志目录，并校验路径不越界。
+
+    Args:
+        plugin_id: 插件标识。
+        logs_dir: 日志根目录。
+
+    Returns:
+        插件日志目录的绝对路径。
+
+    Raises:
+        ValueError: plugin_id 无效或解析路径越界。
+    """
     safe_id = validate_safe_plugin_id(plugin_id)
     if not safe_id:
         raise ValueError(f"无效的 plugin_id: {plugin_id!r}")
@@ -210,6 +237,8 @@ def get_plugin_log_dir(plugin_id: str, logs_dir: str | Path = DEFAULT_LOG_DIRECT
 
 @dataclass
 class _OpenLogHandle:
+    """已打开的插件日志文件句柄及其状态。"""
+
     date_str: str
     path: Path
     stream: IO[bytes]
@@ -229,6 +258,7 @@ class PluginLogRouter:
         ring_buffer_size: int = PLUGIN_LOG_RING_BUFFER_SIZE,
         max_open_handles: int = PLUGIN_LOG_MAX_OPEN_HANDLES,
     ) -> None:
+        """初始化插件日志路由器与各项容量、保留策略。"""
         self._logs_dir = Path(logs_dir)
         self._max_file_bytes = (
             max_file_bytes if max_file_bytes is not None else resolve_plugin_log_max_file_bytes()
@@ -246,20 +276,25 @@ class PluginLogRouter:
 
     @property
     def logs_dir(self) -> Path:
+        """返回日志根目录。"""
         return self._logs_dir
 
     def _effective_max_file_bytes(self) -> int:
+        """返回生效的单文件日志大小上限。"""
         return self._max_file_bytes
 
     def _effective_max_total_bytes(self) -> int:
+        """返回生效的日志总容量上限。"""
         return self._max_total_bytes
 
     def _target_log_path(self, plugin_dir: Path, date_str: str) -> Path:
+        """计算目标日志文件路径；runserver 模式按进程区分文件。"""
         if RUNSERVER_ARGV_MARKER in sys.argv:
             return plugin_dir / f"{date_str}.{os.getpid()}.log"
         return plugin_dir / f"{date_str}.log"
 
     def _close_handle_locked(self, plugin_id: str) -> None:
+        """关闭并移除指定插件的日志句柄（需持有锁）。"""
         handle = self._handles.pop(plugin_id, None)
         if handle is not None:
             try:
@@ -269,6 +304,7 @@ class PluginLogRouter:
                 pass
 
     def _evict_if_needed_locked(self) -> None:
+        """在句柄数达到上限时淘汰最旧句柄（需持有锁）。"""
         while len(self._handles) >= self._max_open_handles:
             _oldest_id, handle = self._handles.popitem(last=False)
             try:
@@ -278,6 +314,7 @@ class PluginLogRouter:
                 pass
 
     def _open_handle_locked(self, plugin_id: str, date_str: str) -> _OpenLogHandle:
+        """打开指定插件的日志文件句柄并登记（需持有锁）。"""
         plugin_dir = get_plugin_log_dir(plugin_id, self._logs_dir)
         plugin_dir.mkdir(parents=True, exist_ok=True)
         path = self._target_log_path(plugin_dir, date_str)
@@ -292,6 +329,7 @@ class PluginLogRouter:
         return handle
 
     def _rotate_locked(self, plugin_id: str, handle: _OpenLogHandle, date_str: str) -> _OpenLogHandle:
+        """轮转日志文件并清理超期文件，返回新句柄（需持有锁）。"""
         self._close_handle_locked(plugin_id)
         plugin_dir = handle.path.parent
         if handle.path.exists():
@@ -311,7 +349,7 @@ class PluginLogRouter:
         return self._open_handle_locked(plugin_id, date_str)
 
     def write(self, message) -> None:
-        """Loguru sink 入口：按 extra['plugin_id'] 分离脱敏落盘。"""
+        """作为 Loguru sink 入口：按 extra['plugin_id'] 分离脱敏落盘。"""
         record = message.record
         plugin_id = validate_safe_plugin_id(record["extra"].get("plugin_id"))
         if not plugin_id:
@@ -354,6 +392,7 @@ class PluginLogRouter:
                 self._close_handle_locked(plugin_id)
 
     def get_recent_logs(self, plugin_id: str, limit: int = PLUGIN_LOG_RING_BUFFER_SIZE) -> list[str]:
+        """返回指定插件内存 RingBuffer 中最近的日志行。"""
         safe_id = validate_safe_plugin_id(plugin_id)
         if not safe_id:
             return []
@@ -365,6 +404,7 @@ class PluginLogRouter:
             return list(buf)[-max_items:]
 
     def close_plugin(self, plugin_id: str) -> None:
+        """关闭指定插件的日志句柄。"""
         safe_id = validate_safe_plugin_id(plugin_id)
         if not safe_id:
             return
@@ -372,11 +412,20 @@ class PluginLogRouter:
             self._close_handle_locked(safe_id)
 
     def close_all(self) -> None:
+        """关闭所有已打开的日志句柄。"""
         with self._lock:
             for plugin_id in list(self._handles.keys()):
                 self._close_handle_locked(plugin_id)
 
     def remove_plugin_logs(self, plugin_id: str) -> bool:
+        """删除指定插件的日志目录与内存缓存。
+
+        Args:
+            plugin_id: 插件标识。
+
+        Returns:
+            是否实际删除了日志目录。
+        """
         safe_id = validate_safe_plugin_id(plugin_id)
         if not safe_id:
             return False
@@ -398,6 +447,7 @@ _DEFAULT_ROUTER: PluginLogRouter | None = None
 
 
 def get_plugin_log_router(logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> PluginLogRouter:
+    """获取全局默认插件日志路由器（单例）。"""
     global _DEFAULT_ROUTER
     if _DEFAULT_ROUTER is None:
         with _ROUTER_LOCK:
@@ -407,15 +457,26 @@ def get_plugin_log_router(logs_dir: str | Path = DEFAULT_LOG_DIRECTORY) -> Plugi
 
 
 def get_recent_plugin_logs(plugin_id: str, limit: int = PLUGIN_LOG_RING_BUFFER_SIZE) -> list[str]:
+    """读取指定插件最近的日志行（便捷函数）。"""
     return get_plugin_log_router().get_recent_logs(plugin_id, limit=limit)
 
 
 def close_plugin_logger(plugin_id: str) -> None:
+    """关闭指定插件的日志句柄（便捷函数）。"""
     if _DEFAULT_ROUTER is not None:
         _DEFAULT_ROUTER.close_plugin(plugin_id)
 
 
 def remove_plugin_log_artifacts(plugin_id: str, *, logs_dir: str | Path | None = None) -> bool:
+    """删除指定插件的日志产物（便捷函数）。
+
+    Args:
+        plugin_id: 插件标识。
+        logs_dir: 可选的日志根目录；为空时使用全局路由器。
+
+    Returns:
+        是否实际删除了日志目录。
+    """
     if logs_dir is not None:
         router = PluginLogRouter(logs_dir=logs_dir)
         return router.remove_plugin_logs(plugin_id)

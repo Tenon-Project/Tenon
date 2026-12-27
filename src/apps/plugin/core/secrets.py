@@ -39,6 +39,8 @@ KEY_VERSION_TTL = 7 * 24 * 3600
 
 @dataclass(frozen=True, slots=True)
 class PreparedSecretValue:
+    """预处理后的插件密钥值，含密文、密钥版本、指纹与脱敏值。"""
+
     plugin_instance_id: str
     namespace: str
     key: str
@@ -52,6 +54,7 @@ class SecretService:
     """插件密钥服务"""
     
     def __init__(self):
+        """初始化密钥服务，加密器与主密钥延迟创建。"""
         self._cipher = None
         self._legacy_fernet_key = None
         self._master_key = None
@@ -160,7 +163,7 @@ class SecretService:
         key: str,
         plaintext: str,
     ) -> PreparedSecretValue:
-        """Complete cache access, KDF initialization and encryption before DB work."""
+        """在数据库写入前完成缓存访问、KDF 初始化与加密。"""
 
         encrypted, key_version = self.encrypt(plaintext)
         return PreparedSecretValue(
@@ -187,6 +190,22 @@ class SecretService:
         key: str,
         plaintext: str,
     ) -> PreparedSecretValue:
+        """校验预处理密钥值与请求一致且字段合法。
+
+        Args:
+            prepared: 待校验的预处理密钥值。
+            plugin_instance_id: 插件实例标识。
+            namespace: 命名空间。
+            key: 密钥键。
+            plaintext: 原始明文。
+
+        Returns:
+            校验通过的预处理密钥值。
+
+        Raises:
+            TypeError: 预处理值类型无效。
+            ValueError: 预处理值与请求不匹配。
+        """
         if type(prepared) is not PreparedSecretValue:
             raise TypeError("预处理插件 Secret 无效")
         expected_fingerprint = self.fingerprint(

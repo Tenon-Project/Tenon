@@ -1,3 +1,4 @@
+"""插件网络出口策略（network_policy）单元测试：端口白名单、URL 校验与主机过滤。"""
 import os
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Tenon.settings")
@@ -20,6 +21,7 @@ from src.plugin_sdk.tools.manifest import validate_manifest_file
 
 
 def test_runtime_capability_set_preserves_declared_network_ports():
+    """运行时能力集保留出口声明的端口白名单。"""
     capabilities = build_runtime_capability_set(
         "sample-plugin",
         {
@@ -46,6 +48,7 @@ def test_runtime_capability_set_preserves_declared_network_ports():
 
 
 def test_url_from_egress_uses_declared_port_when_base_url_is_omitted():
+    """省略基址时按出口声明端口拼出目标 URL。"""
     definition = {
         "name": "minio_inventory",
         "schemes": ["http"],
@@ -60,6 +63,7 @@ def test_url_from_egress_uses_declared_port_when_base_url_is_omitted():
 
 
 def test_validate_url_rejects_ports_outside_the_declared_egress(monkeypatch):
+    """校验 URL 时拒绝出口端口白名单之外的端口。"""
     policy = policy_from_egress({
         "name": "minio_inventory",
         "schemes": ["http"],
@@ -86,6 +90,7 @@ def test_validate_url_rejects_ports_outside_the_declared_egress(monkeypatch):
 
 
 def test_loader_rejects_invalid_network_port_values():
+    """加载器拒绝非法的端口值（字符串端口）。"""
     manifest = {
         "id": "sample-plugin",
         "name": "Sample Plugin",
@@ -116,6 +121,7 @@ def test_loader_rejects_invalid_network_port_values():
 
 
 def test_manifest_validator_rejects_invalid_network_port_values(tmp_path):
+    """清单校验器对非法端口值产出 network_ports_invalid 问题。"""
     plugin_dir = tmp_path / "sample-plugin"
     plugin_dir.mkdir()
     manifest_path = plugin_dir / "plugin.yaml"
@@ -154,7 +160,7 @@ def test_manifest_validator_rejects_invalid_network_port_values(tmp_path):
 
 
 def test_empty_hosts_policy_allows_any_private_target(monkeypatch):
-    """``hosts`` 为空时不限制主机，可直连内网/容器地址。
+    """未声明 hosts 时不限制主机，可直连内网/容器地址。
 
     本地与内网部署下服务主机名是容器服务名或私网地址，部署期才知道，
     因此不再要求逐一枚举；scheme 与端口白名单仍然生效。

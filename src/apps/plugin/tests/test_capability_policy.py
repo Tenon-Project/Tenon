@@ -26,6 +26,7 @@ def _make_plugin(
     manifest: str,
     backend_files: dict[str, str],
 ) -> Path:
+    """在临时目录中搭出一个含 plugin.yaml 与后端源码的最小插件目录。"""
     plugin_dir = root / plugin_id
     backend_dir = plugin_dir / "backend"
     backend_dir.mkdir(parents=True)
@@ -96,7 +97,7 @@ def test_declared_storage_is_not_flagged(tmp_path: Path) -> None:
 
 
 def test_wildcard_content_type_is_caught(tmp_path: Path) -> None:
-    """presigned_put 的通配 MIME 字面量 → 必须报。"""
+    """通配 MIME 字面量的 presigned_put 调用 → 必须报。"""
     _make_plugin(
         tmp_path, "wildcard",
         manifest=_STORAGE_MANIFEST.format(plugin_id="wildcard", table="plugin_wildcard_demo"),
@@ -131,7 +132,7 @@ def test_concrete_content_type_is_not_flagged(tmp_path: Path) -> None:
 
 
 def test_dataquery_page_size_over_ceiling_is_caught(tmp_path: Path) -> None:
-    """DataQuery 页大小字面量超过全部声明上限 → 必须报。"""
+    """页大小字面量（DataQuery）超过全部声明上限 → 必须报。"""
     _make_plugin(
         tmp_path, "oversized",
         manifest=_STORAGE_MANIFEST.format(plugin_id="oversized", table="plugin_oversized_demo"),
@@ -169,7 +170,7 @@ def test_system_service_page_size_is_not_flagged(tmp_path: Path) -> None:
 
 
 def test_page_size_within_ceiling_is_not_flagged(tmp_path: Path) -> None:
-    """DataQuery 页大小字面量 ≤ 声明上限 → 不报。"""
+    """页大小字面量（DataQuery）≤ 声明上限 → 不报。"""
     _make_plugin(
         tmp_path, "within",
         manifest=_STORAGE_MANIFEST.format(plugin_id="within", table="plugin_within_demo"),

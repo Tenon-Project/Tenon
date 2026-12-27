@@ -1,4 +1,4 @@
-"""ProbePort — 插件可提交的中性外部探测端口。
+"""探测端口（ProbePort）：插件可提交的中性外部探测能力。
 
 插件沙箱永久屏蔽 ``socket`` / ``subprocess`` / ``threading``，且没有可解锁的
 权限（见 ``apps.plugin.permissions.get_blocked_modules_for_permissions``）。
@@ -52,7 +52,7 @@ MAX_PROBE_BODY_PREVIEW_CHARS = 500
 
 @dataclass(frozen=True)
 class ProbeCertificate:
-    """TLS 证书摘要；只暴露判定到期所需的公开字段。"""
+    """证书摘要（TLS）；只暴露判定到期所需的公开字段。"""
 
     subject: str
     issuer: str
@@ -62,6 +62,7 @@ class ProbeCertificate:
     serial_number: str = ""
 
     def __post_init__(self) -> None:
+        """校验证书摘要字段类型。"""
         for name, value in (
             ("subject", self.subject),
             ("issuer", self.issuer),
@@ -93,6 +94,7 @@ class ProbeTarget:
     scheme: Literal["http", "https"] = "https"
 
     def __post_init__(self) -> None:
+        """校验探测目标字段合法性。"""
         if not isinstance(self.kind, str) or self.kind not in VALID_PROBE_KINDS:
             raise ValueError(f"ProbeTarget.kind 必须是 {sorted(VALID_PROBE_KINDS)} 之一")
         if not isinstance(self.host, str) or not self.host.strip():
@@ -128,6 +130,7 @@ class ProbeOptions:
     dns_record_type: str = "A"
 
     def __post_init__(self) -> None:
+        """校验探测选项字段合法性。"""
         if isinstance(self.timeout_ms, bool) or not isinstance(self.timeout_ms, int):
             raise ValueError("ProbeOptions.timeout_ms 必须是整数")
         if not MIN_PROBE_TIMEOUT_MS <= self.timeout_ms <= MAX_PROBE_TIMEOUT_MS:
@@ -208,6 +211,7 @@ class ProbeResult:
     final_url: str = ""
 
     def __post_init__(self) -> None:
+        """校验探测结果字段合法性。"""
         if not isinstance(self.ok, bool):
             raise ValueError("ProbeResult.ok 必须是布尔值")
         if not isinstance(self.kind, str) or not self.kind.strip():
@@ -251,6 +255,7 @@ class ProbeRequest:
     requests: tuple[tuple[ProbeTarget, ProbeOptions], ...] = field(default=())
 
     def __post_init__(self) -> None:
+        """校验批量探测请求元素类型。"""
         if not isinstance(self.requests, tuple):
             raise ValueError("ProbeRequest.requests 必须是元组")
         for item in self.requests:
@@ -276,12 +281,18 @@ class ProbePort(Protocol):
     ) -> ProbeResult:
         """对单个目标执行一次探测。
 
-        :param plugin_id: 调用插件 ID，由宿主注入用于审计与出口解析。
-        :param target: 探测目标。
-        :param options: 探测选项；``None`` 表示使用宿主默认值。
-        :param egress: 插件 manifest 中声明的网络出口名；空表示不走出口白名单。
-        :raises ProbeAccessDenied: 插件缺少 ``plugin.probe.execute`` 权限，
-            或目标不在所声明出口的允许范围内。
+        Args:
+            plugin_id: 调用插件 ID，由宿主注入用于审计与出口解析。
+            target: 探测目标。
+            options: 探测选项；``None`` 表示使用宿主默认值。
+            egress: 插件 manifest 中声明的网络出口名；空表示不走出口白名单。
+
+        Returns:
+            探测结论。
+
+        Raises:
+            ProbeAccessDenied: 插件缺少 ``plugin.probe.execute`` 权限，
+                或目标不在所声明出口的允许范围内。
         """
         ...
 

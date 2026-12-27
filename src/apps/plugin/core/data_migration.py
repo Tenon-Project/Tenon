@@ -1,3 +1,4 @@
+"""插件旧数据目录迁移：将插件 data 目录安全迁移到受控数据目录。"""
 import errno
 import os
 import shutil
@@ -10,6 +11,17 @@ from src.apps.plugin.core.file_paths import check_data_dir
 
 @contextmanager
 def _migration_lock(directory: Path):
+    """在指定目录上建立迁移独占锁（上下文管理器）。
+
+    Args:
+        directory: 用于存放锁文件的目录。
+
+    Yields:
+        锁持有期间；退出上下文时自动释放锁。
+
+    Raises:
+        PermissionError: 迁移目录或锁文件为链接。
+    """
     if directory.is_symlink():
         raise PermissionError("迁移目录不能是链接")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -28,11 +40,23 @@ def _migration_lock(directory: Path):
 
 
 def _identity(source: Path, destination: Path) -> str:
+    """计算源与目标目录的设备号与 inode 标识对，用于迁移回执比对。"""
     old, new = source.stat(), destination.stat()
     return f"{old.st_dev}:{old.st_ino}:{new.st_dev}:{new.st_ino}"
 
 
 def _validate_tree(source: Path) -> bool:
+    """递归校验目录树不含链接与特殊文件。
+
+    Args:
+        source: 待校验的目录。
+
+    Returns:
+        目录树中是否存在实际文件。
+
+    Raises:
+        PermissionError: 目录树包含链接或特殊文件。
+    """
     found = False
     for entry in source.iterdir():
         if entry.is_symlink():
@@ -47,6 +71,16 @@ def _validate_tree(source: Path) -> bool:
 
 
 def _remove_verified_copy(source: Path, target: Path) -> None:
+    """逐文件比对源与目标内容，确认后删除源数据。
+
+    Args:
+        source: 源目录。
+        target: 已验证的目标目录。
+
+    Raises:
+        PermissionError: 目标或迁移过程中出现链接、目录类型变更或文件缺失。
+        ValueError: 迁移期间文件内容已改变。
+    """
     if target.is_symlink() or not target.is_dir():
         raise PermissionError("迁移目标目录已变更")
     for old in source.iterdir():
@@ -70,6 +104,17 @@ def _remove_verified_copy(source: Path, target: Path) -> None:
 
 
 def _copy_across_mounts(source: Path, target: Path, state: Path) -> None:
+    """跨挂载点复制迁移数据，校验一致性与归属后原子替换目标。
+
+    Args:
+        source: 源目录。
+        target: 目标目录。
+        state: 迁移状态目录，用于存放暂存与回执文件。
+
+    Raises:
+        PermissionError: 工作文件、迁移过程出现链接或归属不一致。
+        FileExistsError: 目标数据目录已存在。
+    """
     staged = state / "pending"
     receipt = state / "receipt"
     if staged.is_symlink() or receipt.is_symlink():
@@ -95,6 +140,21 @@ def _copy_across_mounts(source: Path, target: Path, state: Path) -> None:
 
 
 def migrate_plugin_data(plugin_dir: str, plugin_id: str, *, dry_run: bool = False) -> bool:
+    """将插件旧 data 目录迁移到受控数据目录。
+
+    Args:
+        plugin_dir: 插件安装目录。
+        plugin_id: 插件标识。
+        dry_run: 为真时只做校验与预判，不执行实际迁移。
+
+    Returns:
+        是否发生（或预判会发生）迁移。
+
+    Raises:
+        ValueError: 旧数据目录不合法。
+        PermissionError: 迁移目录或旧数据为链接。
+        FileExistsError: 新旧数据同时存在，拒绝覆盖。
+    """
     if not plugin_dir:
         return False
     root = Path(plugin_dir)

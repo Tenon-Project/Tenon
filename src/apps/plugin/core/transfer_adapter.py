@@ -45,6 +45,7 @@ class TransferError(RuntimeError):
     """
 
     def __init__(self, reason: str) -> None:
+        """初始化传输错误并记录稳定错误代号。"""
         super().__init__(reason)
         self.reason = reason
 
@@ -554,6 +555,7 @@ class _RetryableTransferError(Exception):
     """可重试的传输失败。"""
 
     def __init__(self, reason: str) -> None:
+        """初始化可重试传输错误。"""
         super().__init__(reason)
         self.reason = reason
 
@@ -562,6 +564,7 @@ class _FatalTransferError(Exception):
     """不可重试的传输失败。"""
 
     def __init__(self, reason: str) -> None:
+        """初始化不可重试传输错误。"""
         super().__init__(reason)
         self.reason = reason
 

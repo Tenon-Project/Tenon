@@ -1,3 +1,4 @@
+"""插件运行时剖面选择：依据权限与 manifest 决定插件的隔离运行级别。"""
 from __future__ import annotations
 
 import json
@@ -61,15 +62,27 @@ BACKEND_EXECUTION_FIELDS = frozenset({
 
 @dataclass(frozen=True)
 class RuntimeProfile:
+    """插件运行时剖面：标识插件应运行的隔离级别与判定原因。"""
+
     name: str
     reason: str = ""
 
     @property
     def requires_worker(self) -> bool:
+        """是否需要 worker 隔离运行。"""
         return self.name in {WORKER_ISOLATED, CONTAINER_ISOLATED}
 
 
 def _matches_permission(declared: str, requested: str) -> bool:
+    """判断声明权限是否覆盖请求权限。
+
+    Args:
+        declared: 清单中声明的权限模式。
+        requested: 实际请求的权限。
+
+    Returns:
+        声明权限是否匹配请求权限。
+    """
     if declared == requested:
         return True
     if declared == "*":
@@ -82,6 +95,15 @@ def _matches_permission(declared: str, requested: str) -> bool:
 
 
 def _has_any_permission(permissions: Iterable[str], requested: Iterable[str]) -> str:
+    """在声明权限集合中查找首个覆盖任一请求权限的项。
+
+    Args:
+        permissions: 清单声明的权限集合。
+        requested: 目标权限集合。
+
+    Returns:
+        首个匹配的声明权限；无匹配时返回空字符串。
+    """
     for declared in permissions or []:
         declared = str(declared or "").strip()
         if not declared:
@@ -93,6 +115,16 @@ def _has_any_permission(permissions: Iterable[str], requested: Iterable[str]) ->
 
 
 def select_runtime_profile(plugin_id: str, manifest: dict, permissions: Iterable[str]) -> RuntimeProfile:
+    """根据插件标识、manifest 与权限选择运行时剖面。
+
+    Args:
+        plugin_id: 插件标识。
+        manifest: 插件清单字典。
+        permissions: 插件声明的权限集合。
+
+    Returns:
+        对应的运行时剖面。
+    """
     plugin_id = str(plugin_id or "").strip()
     permission_set = frozenset(str(item or "").strip() for item in permissions or [] if str(item or "").strip())
 

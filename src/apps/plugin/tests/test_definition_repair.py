@@ -1,3 +1,4 @@
+"""插件审计动作定义（audit_actions）缺失自修复与拒绝逻辑单元测试。"""
 import os
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Tenon.settings")
@@ -17,6 +18,7 @@ from src.apps.plugin.models import Plugin, PluginAuditActionDefinition
 
 @pytest.mark.django_db
 def test_write_plugin_audit_repairs_missing_definition_from_loaded_manifest(monkeypatch):
+    """写审计时若定义缺失，从已加载清单自动补建审计动作定义。"""
     from src.apps.plugin.core.loader import PluginLoader
 
     plugin = Plugin.objects.create(
@@ -88,6 +90,7 @@ def test_write_plugin_audit_repairs_missing_definition_from_loaded_manifest(monk
 
 @pytest.mark.django_db
 def test_write_plugin_audit_still_rejects_unknown_action_when_loaded_manifest_cannot_repair(monkeypatch):
+    """已加载清单无法修复时，写审计仍拒绝未知动作。"""
     from src.apps.plugin.core.loader import PluginLoader
 
     Plugin.objects.create(

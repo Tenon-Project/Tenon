@@ -1,3 +1,4 @@
+"""插件默认角色授权（default_role_grants）规范化与落库单元测试。"""
 import os
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Tenon.settings")
@@ -14,6 +15,7 @@ from src.apps.plugin.core.default_role_grants import (
 
 
 def test_normalize_rejects_nodes_outside_plugin_namespace():
+    """规范化拒绝指向其它插件命名空间的权限节点。"""
     with pytest.raises(ValueError, match="自身命名空间"):
         normalize_default_role_grants(
             "sample-plugin",
@@ -22,11 +24,13 @@ def test_normalize_rejects_nodes_outside_plugin_namespace():
 
 
 def test_normalize_rejects_invalid_role_key():
+    """规范化拒绝非法角色 key（大小写不符）。"""
     with pytest.raises(ValueError, match="角色 key"):
         normalize_default_role_grants("sample-plugin", {"User": []})
 
 
 def test_normalize_dedupes_nodes_and_drops_empty_entries():
+    """规范化对权限节点去重并丢弃空白条目。"""
     grants = normalize_default_role_grants(
         "sample-plugin",
         {"user": ["plugin.sample-plugin.job.read", " ", "plugin.sample-plugin.job.read"]},
@@ -37,6 +41,7 @@ def test_normalize_dedupes_nodes_and_drops_empty_entries():
 
 @pytest.mark.django_db
 def test_apply_default_role_grants_only_writes_builtin_groups():
+    """默认角色授权只写入内置权限组，跳过自定义组与不存在的组。"""
     from src.apps.permission_manager.models import GroupPermissionNode, PermissionGroup
 
     builtin = PermissionGroup.objects.create(key="user", name="普通用户", builtin=True)
@@ -65,6 +70,7 @@ def test_apply_default_role_grants_only_writes_builtin_groups():
 
 @pytest.mark.django_db
 def test_manifest_sync_applies_default_role_grants_for_enabled_plugin():
+    """清单同步会为已启用插件应用默认角色授权。"""
     from src.apps.permission_manager.models import GroupPermissionNode, PermissionGroup
     from src.apps.plugin.core.definitions import sync_manifest_definitions
     from src.apps.plugin.models import Plugin
@@ -95,6 +101,7 @@ def test_manifest_sync_applies_default_role_grants_for_enabled_plugin():
 
 @pytest.mark.django_db
 def test_apply_default_role_grants_is_idempotent():
+    """默认角色授权重复应用是幂等的：首次创建、后续返回 0。"""
     from src.apps.permission_manager.models import PermissionGroup
 
     PermissionGroup.objects.create(key="user", name="普通用户", builtin=True)
