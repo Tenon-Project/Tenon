@@ -1,6 +1,4 @@
-"""
-初始化新用户
-"""
+"""初始化新用户账户。"""
 import time
 from django.apps import apps
 from django.core.cache import cache
@@ -20,6 +18,11 @@ config = apps.get_app_config('setting').get_config
 
 
 def _email_configured() -> bool:
+    """检查系统是否已配置邮件发送服务。
+
+    Returns:
+        系统设置中已配置邮件主机时返回 True，否则返回 False。
+    """
     try:
         return bool(config().message.email_host)
     except Exception:
@@ -27,7 +30,14 @@ def _email_configured() -> bool:
 
 
 def sendEmailVerifyCode(request: HttpRequest) -> HttpResponse:
-    """发送邮箱验证码"""
+    """发送新用户账户初始化所需的邮箱验证码。
+
+    Args:
+        request: 包含目标 ``email`` 查询参数的 HTTP 请求对象。
+
+    Returns:
+        包含发送状态及重发冷却间隔的 HTTP 响应对象。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error
@@ -66,7 +76,14 @@ def sendEmailVerifyCode(request: HttpRequest) -> HttpResponse:
 
 
 def initUserInfo(request: HttpRequest) -> HttpResponse:
-    """初始化用户信息"""
+    """完成新用户的初始资料与密码设置。
+
+    Args:
+        request: 包含已校验初始化字段的 HTTP 请求对象。
+
+    Returns:
+        表示初始化成功或提示绑定强制二次验证的 HTTP 响应对象。
+    """
     req_json = request.validated_data
     user, error = resolve_current_user(request)
     if error:
@@ -115,6 +132,14 @@ def initUserInfo(request: HttpRequest) -> HttpResponse:
 
 
 def checkOTP_Code(request: HttpRequest) -> HttpResponse:
+    """校验 OTP 验证码以完成新用户的强制二次验证绑定。
+
+    Args:
+        request: 包含 ``code`` 查询参数的 HTTP 请求对象。
+
+    Returns:
+        表示二次验证绑定是否成功的 HTTP 响应对象。
+    """
     if not config().security.force_otp_bind:
         return api_error(message=i18n_text(MSG_ILLEGAL_ACCESS, fallback="非法访问"))
     code = request.query_params.get('code', None)

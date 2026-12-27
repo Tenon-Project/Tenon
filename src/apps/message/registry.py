@@ -1,9 +1,12 @@
 """消息分类与模板的动态聚合注册表。
 
 聚合来源：
-1. 宿主模块在本地 `manifest.py` 声明的 `MessageCategorySpec` / `MessageTemplateSpec`（经 Core `ModuleManifestRegistry` 校验）；
-2. 已启用插件在 `manifest` 中声明的 `message_categories` / `message_templates`（强制 `<plugin_id>.*` 命名空间隔离）；
-3. 管理员在数据库中保存的模板覆写（`MessageTemplateConfig` / `MessageChannelTemplate`）与自定义模板。
+1. 宿主模块在本地 ``manifest.py`` 声明的 ``MessageCategorySpec`` / ``MessageTemplateSpec``
+   （经 Core ``ModuleManifestRegistry`` 校验）；
+2. 已启用插件在 ``manifest`` 中声明的 ``message_categories`` / ``message_templates``
+   （强制 ``<plugin_id>.*`` 命名空间隔离）；
+3. 管理员在数据库中保存的模板覆写（``MessageTemplateConfig`` / ``MessageChannelTemplate``）
+   与自定义模板。
 """
 from __future__ import annotations
 
@@ -27,6 +30,8 @@ PLUGIN_DEFAULT_CATEGORY_ID = "plugin"
 
 @dataclass(frozen=True)
 class ResolvedMessageCategory:
+    """从宿主模块、插件或内置兜底聚合归一化后的消息分类。"""
+
     id: str
     owner_type: Literal["module", "plugin", "builtin"]
     owner_id: str
@@ -40,6 +45,11 @@ class ResolvedMessageCategory:
     allow_admin_compose: bool = False
 
     def to_dict(self) -> dict[str, Any]:
+        """将当前分类序列化为驼峰命名 API 字典。
+
+        Returns:
+            解析后消息分类的字典表示。
+        """
         return {
             "id": self.id,
             "ownerType": self.owner_type,
@@ -57,6 +67,8 @@ class ResolvedMessageCategory:
 
 @dataclass(frozen=True)
 class ResolvedChannelTemplate:
+    """解析后的按渠道模板配置及可选数据库覆写状态。"""
+
     channel_id: str
     enabled: bool = True
     format: str = "text"
@@ -69,6 +81,11 @@ class ResolvedChannelTemplate:
     overridden: bool = False
 
     def to_dict(self) -> dict[str, Any]:
+        """将当前渠道模板序列化为驼峰命名 API 字典。
+
+        Returns:
+            解析后渠道模板的字典表示。
+        """
         return {
             "channelId": self.channel_id,
             "enabled": self.enabled,
@@ -85,6 +102,8 @@ class ResolvedChannelTemplate:
 
 @dataclass(frozen=True)
 class ResolvedMessageTemplate:
+    """合并了代码/插件声明与数据库覆写后的消息模板。"""
+
     key: str
     owner_type: Literal["module", "plugin", "custom", "builtin"]
     owner_id: str
@@ -105,6 +124,11 @@ class ResolvedMessageTemplate:
     has_override: bool = False
 
     def to_dict(self) -> dict[str, Any]:
+        """将当前消息模板序列化为驼峰命名 API 字典。
+
+        Returns:
+            解析后消息模板的字典表示。
+        """
         return {
             "key": self.key,
             "ownerType": self.owner_type,
@@ -130,6 +154,11 @@ class ResolvedMessageTemplate:
 
 
 def _enabled_plugins():
+    """仅读取清单字段查询所有已启用的插件记录。
+
+    Returns:
+        已启用 ``Plugin`` 实例列表；异常时返回空列表。
+    """
     try:
         from src.apps.plugin.models import Plugin
 
@@ -139,6 +168,15 @@ def _enabled_plugins():
 
 
 def _namespace_plugin_id(plugin_id: str, raw_id: str) -> str | None:
+    """校验并为插件声明的分类或模板标识添加命名空间前缀。
+
+    Args:
+        plugin_id: 所属插件标识。
+        raw_id: 插件清单中声明的原始标识。
+
+    Returns:
+        ``<plugin_id>.`` 前缀下的合法标识；非法或冒用他方命名空间时返回 ``None``。
+    """
     clean = str(raw_id or "").strip().lower()
     if not clean or not _ID_RE.match(clean):
         return None
@@ -146,7 +184,7 @@ def _namespace_plugin_id(plugin_id: str, raw_id: str) -> str | None:
     if clean.startswith(prefix):
         return clean if len(clean) <= 64 else None
     if "." in clean:
-        # 禁止插件冒用其它命名空间前缀
+        # 禁止插件冒用其它命名空间前缀。
         return None
     full = f"{prefix}{clean}"
     return full if len(full) <= 64 and _ID_RE.match(full) else None
@@ -157,6 +195,11 @@ class MessageCategoryRegistry:
 
     @classmethod
     def list_categories(cls) -> list[ResolvedMessageCategory]:
+        """列出全部已注册消息分类并按展示顺序排列。
+
+        Returns:
+            去重并排序后的 ``ResolvedMessageCategory`` 实例列表。
+        """
         result: list[ResolvedMessageCategory] = []
         seen: set[str] = set()
 
@@ -223,6 +266,14 @@ class MessageCategoryRegistry:
 
     @classmethod
     def get_category(cls, category_id: str) -> ResolvedMessageCategory | None:
+        """按标识查找单个已注册消息分类。
+
+        Args:
+            category_id: 消息分类标识。
+
+        Returns:
+            匹配的 ``ResolvedMessageCategory``，不存在时返回 ``None``。
+        """
         target = str(category_id or "").strip()
         if not target:
             return None
@@ -233,7 +284,18 @@ class MessageCategoryRegistry:
 
     @classmethod
     def resolve_plugin_category(cls, plugin_id: str, raw_category: str) -> str:
-        """校验并规范化插件请求发送的分类 ID，防止插件冒充宿主或其它插件分类。"""
+        """校验并规范化插件请求发送的分类 ID，防止插件冒充宿主或其它插件分类。
+
+        Args:
+            plugin_id: 调用插件标识。
+            raw_category: 请求使用的分类 ID 字符串。
+
+        Returns:
+            授权后的带命名空间分类 ID（或 ``PLUGIN_DEFAULT_CATEGORY_ID``）。
+
+        Raises:
+            ValueError: 分类越权或插件未声明该分类时抛出。
+        """
         clean = str(raw_category or "").strip()
         if not clean or clean == PLUGIN_DEFAULT_CATEGORY_ID:
             return PLUGIN_DEFAULT_CATEGORY_ID
@@ -251,6 +313,11 @@ class MessageTemplateRegistry:
 
     @classmethod
     def _load_db_overrides(cls):
+        """从数据库加载模板及按渠道覆写记录。
+
+        Returns:
+            ``(configs_by_key, channel_rows_by_key_and_channel)`` 二元组。
+        """
         try:
             from src.apps.message.models import MessageChannelTemplate, MessageTemplateConfig
 
@@ -270,6 +337,16 @@ class MessageTemplateRegistry:
         defaults: Mapping[str, ResolvedChannelTemplate],
         db_channels: Mapping[str, Any],
     ) -> dict[str, ResolvedChannelTemplate]:
+        """将数据库中的渠道模板覆写叠加到声明默认值上。
+
+        Args:
+            template_key: 所属模板标识。
+            defaults: 渠道 ID 到默认渠道模板的映射。
+            db_channels: 渠道 ID 到数据库覆写记录的映射。
+
+        Returns:
+            合并后的渠道 ID 到 ``ResolvedChannelTemplate`` 映射。
+        """
         merged = dict(defaults)
         for cid, row in db_channels.items():
             merged[cid] = ResolvedChannelTemplate(
@@ -288,10 +365,15 @@ class MessageTemplateRegistry:
 
     @classmethod
     def list_templates(cls) -> list[ResolvedMessageTemplate]:
+        """聚合列出内置、模块、插件与自定义来源的全部消息模板。
+
+        Returns:
+            ``ResolvedMessageTemplate`` 对象列表。
+        """
         configs, channel_rows = cls._load_db_overrides()
         templates: dict[str, ResolvedMessageTemplate] = {}
 
-        # 0. 内置全局默认邮件外观模板（可在可视化邮件编辑器中直接定制）
+        # 0. 内置全局默认邮件外观模板（可在可视化邮件编辑器中直接定制）。
         email_default_db = channel_rows.get(GLOBAL_EMAIL_DEFAULT_TEMPLATE_KEY, {})
         email_row = email_default_db.get("email")
         email_default_channel = ResolvedChannelTemplate(
@@ -332,7 +414,7 @@ class MessageTemplateRegistry:
             has_override=bool(email_row),
         )
 
-        # 1. 宿主模块声明模板
+        # 1. 宿主模块声明模板。
         for spec in default_module_registry.message_templates():
             override = configs.get(spec.key)
             default_channels_map = {
@@ -385,7 +467,7 @@ class MessageTemplateRegistry:
                 has_override=override is not None or bool(channel_rows.get(spec.key)),
             )
 
-        # 2. 已启用插件声明模板
+        # 2. 已启用插件声明模板。
         for plugin in _enabled_plugins():
             manifest = plugin.manifest if isinstance(plugin.manifest, Mapping) else {}
             raw_templates = manifest.get("message_templates")
@@ -440,7 +522,7 @@ class MessageTemplateRegistry:
                     has_override=override is not None or bool(channel_rows.get(full_key)),
                 )
 
-        # 3. 管理员自定义模板
+        # 3. 管理员自定义模板。
         for key, row in configs.items():
             if key in templates or not row.is_custom:
                 continue
@@ -470,6 +552,14 @@ class MessageTemplateRegistry:
 
     @classmethod
     def get_template(cls, template_key: str) -> ResolvedMessageTemplate | None:
+        """按模板标识查找单个已解析消息模板。
+
+        Args:
+            template_key: 唯一消息模板标识。
+
+        Returns:
+            匹配的 ``ResolvedMessageTemplate``，不存在时返回 ``None``。
+        """
         target = str(template_key or "").strip()
         if not target:
             return None
@@ -480,7 +570,18 @@ class MessageTemplateRegistry:
 
     @classmethod
     def resolve_plugin_template(cls, plugin_id: str, raw_key: str) -> ResolvedMessageTemplate:
-        """校验插件只能使用自身声明的模板，禁止冒充宿主或其它插件模板。"""
+        """校验插件只能使用自身声明的模板，禁止冒充宿主或其它插件模板。
+
+        Args:
+            plugin_id: 调用插件标识。
+            raw_key: 插件请求的模板标识。
+
+        Returns:
+            归属于 ``plugin_id`` 的已授权 ``ResolvedMessageTemplate``。
+
+        Raises:
+            ValueError: 模板标识越权或插件未声明该模板时抛出。
+        """
         namespaced = _namespace_plugin_id(plugin_id, raw_key)
         if not namespaced:
             raise ValueError(f"插件 {plugin_id} 无权使用消息模板: {raw_key}")

@@ -3,6 +3,7 @@ from django.db.models import Q
 
 
 class User(models.Model):
+    """存储用户凭据、个人资料与账户状态的持久化模型。"""
     id = models.AutoField(primary_key=True, unique=True)
     userName = models.CharField("用户名", max_length=32, unique=True)
     realName = models.CharField("姓名", max_length=32, null=True, blank=True)
@@ -19,6 +20,7 @@ class User(models.Model):
     maxLoginDevices = models.PositiveSmallIntegerField("同时登录设备上限", default=3)
 
     class Meta:
+        """User 模型的数据表元信息与条件唯一约束。"""
         db_table = "users"
         db_table_comment = "用户"
         constraints = [

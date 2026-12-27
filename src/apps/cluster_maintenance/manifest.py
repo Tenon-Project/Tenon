@@ -6,7 +6,7 @@ MODULE_MANIFEST = ModuleManifest(
     urls_module="src.apps.cluster_maintenance.urls", permissions=PERMISSIONS, permission_categories=PERMISSION_CATEGORIES,
     routes=(RouteSpec("cluster-maintenance-runs", "api/cluster-maintenance-runs/", permission=PermissionRequirement.any("cluster.maintenance.read", "cluster.maintenance.execute")),),
     scheduler_jobs=(
-        # 滚动维护语义运行对账：worker 崩溃后把聚合登记行收敛回真实状态。
+        # 滚动维护语义运行对账：worker 崩溃后将聚合登记行收敛回真实状态。
         SchedulerJobSpec(
             "cluster_maintenance.reconcile_active_runs",
             PermissionRequirement.internal("run_scheduler"),

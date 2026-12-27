@@ -15,6 +15,14 @@ VALID_COMPONENTS = frozenset({
 
 
 def _make_hashable(value: Any):
+    """递归将嵌套容器转换为可哈希形式。
+
+    Args:
+        value: 任意 Python 值（支持字典、列表、元组与集合）。
+
+    Returns:
+        适用于 ``hash()`` 的可哈希表示。
+    """
     if isinstance(value, dict):
         return tuple(
             sorted(
@@ -35,6 +43,8 @@ def _make_hashable(value: Any):
 
 @dataclass
 class ConfigItemUI:
+    """挂载在 ``ConfigItem`` 上的前端渲染元数据。"""
+
     label: Optional[Union[str, I18nText]] = None
     hint: Optional[Union[str, I18nText]] = None
     component: Optional[str] = None
@@ -48,10 +58,24 @@ class ConfigItemUI:
     required: bool = False
 
     def __post_init__(self):
+        """校验声明的 UI 组件类型是否在受支持范围内。
+
+        Raises:
+            ValueError: ``component`` 非空且不在 ``VALID_COMPONENTS`` 中时抛出。
+        """
         if self.component is not None and self.component not in VALID_COMPONENTS:
             raise ValueError(f"Invalid component: {self.component!r}, must be one of {sorted(VALID_COMPONENTS)}")
 
     def to_json_dict(self, section_name: str, field_name: str) -> dict:
+        """将 UI 元数据序列化为 JSON 兼容字典。
+
+        Args:
+            section_name: 所属配置分组名称。
+            field_name: 分组内的字段名称。
+
+        Returns:
+            包含本地化标签、提示、选项及标记位的字典。
+        """
         return {
             "label": self._serialize_text(self.label, section_name, field_name, "label"),
             "hint": self._serialize_text(self.hint, section_name, field_name, "hint"),
@@ -68,7 +92,17 @@ class ConfigItemUI:
 
     @staticmethod
     def _serialize_text(value, section_name: str, field_name: str, suffix: str):
-        """将 label/hint 序列化为 I18nText 字典或纯字符串。"""
+        """将 ``label``/``hint`` 序列化为 ``I18nText`` 字典或原样返回。
+
+        Args:
+            value: 原始字符串、``I18nText`` 实例或 ``None``。
+            section_name: 所属配置分组名称。
+            field_name: 分组内的字段名称。
+            suffix: 元数据键后缀（``label`` 或 ``hint``）。
+
+        Returns:
+            序列化后的 ``I18nText`` 字典，或原始空值/非字符串值。
+        """
         if isinstance(value, I18nText):
             return value.to_dict()
         if isinstance(value, str) and value:
@@ -79,7 +113,11 @@ class ConfigItemUI:
         return value
 
     def _serialize_options(self):
-        """序列化选项列表，包含 disabled_reason。"""
+        """序列化选项列表，转换其中的 ``I18nText`` 字段。
+
+        Returns:
+            包含已序列化 ``title`` 与 ``disabled_reason`` 的选项字典列表。
+        """
         if not self.options:
             return self.options
         result = []
@@ -96,6 +134,8 @@ class ConfigItemUI:
 
 @dataclass
 class ConfigItem:
+    """保存默认值、当前值、校验规则与 UI 元数据的类型化配置项。"""
+
     default_value: Any
     data_type: type = str
     verify: Optional[str] = None
@@ -105,139 +145,411 @@ class ConfigItem:
     ui: ConfigItemUI = field(default_factory=ConfigItemUI)
 
     def __post_init__(self):
+        """当未指定 ``value`` 时深拷贝 ``default_value`` 作为初始值。"""
         if self.value is None:
             self.value = copy.deepcopy(self.default_value)
 
     def set(self, value: Any, touch: bool = True):
+        """更新配置项值并按需刷新最后修改时间。
+
+        Args:
+            value: 要写入的新值。
+            touch: 是否将 ``last_modified_time`` 更新为当前时间。
+
+        Returns:
+            更新后的配置值。
+        """
         self.value = value
         if touch:
             self.last_modified_time = timezone.now()
         return self.value
 
     def reset(self, touch: bool = True):
+        """将 ``value`` 恢复为 ``default_value`` 的深拷贝。
+
+        Args:
+            touch: 是否将 ``last_modified_time`` 更新为当前时间。
+
+        Returns:
+            恢复后的默认值。
+        """
         return self.set(copy.deepcopy(self.default_value), touch=touch)
 
     def unwrap(self):
+        """返回底层原始配置值。
+
+        Returns:
+            当前配置项存储的值。
+        """
         return self.value
 
     def __repr__(self):
+        """返回底层值的 ``repr()`` 字符串。
+
+        Returns:
+            ``self.value`` 的表示字符串。
+        """
         return repr(self.value)
 
     def __str__(self):
+        """返回底层值的 ``str()`` 字符串。
+
+        Returns:
+            ``self.value`` 的字符串形式。
+        """
         return str(self.value)
 
     def __bool__(self):
+        """返回底层值的布尔真值。
+
+        Returns:
+            ``self.value`` 的布尔值。
+        """
         return bool(self.value)
 
     def __len__(self):
+        """返回底层值的长度。
+
+        Returns:
+            ``self.value`` 的长度。
+        """
         return len(self.value)
 
     def __iter__(self):
+        """返回底层值的迭代器。
+
+        Returns:
+            ``iter(self.value)`` 生成的迭代器。
+        """
         return iter(self.value)
 
     def __contains__(self, item):
+        """判断元素是否存在于底层值中。
+
+        Args:
+            item: 要查找的元素。
+
+        Returns:
+            若 ``item`` 位于 ``self.value`` 中则返回 ``True``。
+        """
         return item in self.value
 
     def __getitem__(self, item):
+        """按索引或键读取底层值中的元素。
+
+        Args:
+            item: 索引或键名。
+
+        Returns:
+            ``self.value[item]`` 对应的元素。
+        """
         return self.value[item]
 
     def __getattr__(self, item):
+        """将未知属性访问委托给底层值。
+
+        Args:
+            item: 属性名。
+
+        Returns:
+            ``self.value`` 上的对应属性。
+        """
         return getattr(self.value, item)
 
     def __eq__(self, other):
+        """与另一 ``ConfigItem`` 或原始值比较相等性。
+
+        Args:
+            other: 比较操作数。
+
+        Returns:
+            值相等时返回 ``True``。
+        """
         if isinstance(other, ConfigItem):
             other = other.value
         return self.value == other
 
     def __int__(self):
+        """将底层值转换为整数。
+
+        Returns:
+            ``self.value`` 的整数值。
+        """
         return int(self.value)
 
     def __float__(self):
+        """将底层值转换为浮点数。
+
+        Returns:
+            ``self.value`` 的浮点值。
+        """
         return float(self.value)
 
     def __add__(self, other):
+        """计算底层值与 ``other`` 相加。
+
+        Args:
+            other: 右操作数。
+
+        Returns:
+            ``self.value + other`` 的结果。
+        """
         return self.value + other
 
     def __radd__(self, other):
+        """计算 ``other`` 与底层值相加。
+
+        Args:
+            other: 左操作数。
+
+        Returns:
+            ``other + self.value`` 的结果。
+        """
         return other + self.value
 
     def __sub__(self, other):
+        """计算底层值减去 ``other``。
+
+        Args:
+            other: 右操作数。
+
+        Returns:
+            ``self.value - other`` 的结果。
+        """
         return self.value - other
 
     def __rsub__(self, other):
+        """计算 ``other`` 减去底层值。
+
+        Args:
+            other: 左操作数。
+
+        Returns:
+            ``other - self.value`` 的结果。
+        """
         return other - self.value
 
     def __mul__(self, other):
+        """计算底层值乘以 ``other``。
+
+        Args:
+            other: 右操作数。
+
+        Returns:
+            ``self.value * other`` 的结果。
+        """
         return self.value * other
 
     def __rmul__(self, other):
+        """计算 ``other`` 乘以底层值。
+
+        Args:
+            other: 左操作数。
+
+        Returns:
+            ``other * self.value`` 的结果。
+        """
         return other * self.value
 
     def __truediv__(self, other):
+        """计算底层值除以 ``other``。
+
+        Args:
+            other: 右操作数。
+
+        Returns:
+            ``self.value / other`` 的结果。
+        """
         return self.value / other
 
     def __rtruediv__(self, other):
+        """计算 ``other`` 除以底层值。
+
+        Args:
+            other: 左操作数。
+
+        Returns:
+            ``other / self.value`` 的结果。
+        """
         return other / self.value
 
     def __floordiv__(self, other):
+        """计算底层值整除 ``other``。
+
+        Args:
+            other: 右操作数。
+
+        Returns:
+            ``self.value // other`` 的结果。
+        """
         return self.value // other
 
     def __rfloordiv__(self, other):
+        """计算 ``other`` 整除底层值。
+
+        Args:
+            other: 左操作数。
+
+        Returns:
+            ``other // self.value`` 的结果。
+        """
         return other // self.value
 
     def __mod__(self, other):
+        """计算底层值对 ``other`` 取模。
+
+        Args:
+            other: 右操作数。
+
+        Returns:
+            ``self.value % other`` 的结果。
+        """
         return self.value % other
 
     def __rmod__(self, other):
+        """计算 ``other`` 对底层值取模。
+
+        Args:
+            other: 左操作数。
+
+        Returns:
+            ``other % self.value`` 的结果。
+        """
         return other % self.value
 
     def __pow__(self, other):
+        """计算底层值的 ``other`` 次幂。
+
+        Args:
+            other: 指数操作数。
+
+        Returns:
+            ``self.value ** other`` 的结果。
+        """
         return self.value ** other
 
     def __rpow__(self, other):
+        """计算 ``other`` 的底层值次幂。
+
+        Args:
+            other: 底数操作数。
+
+        Returns:
+            ``other ** self.value`` 的结果。
+        """
         return other ** self.value
 
     def __neg__(self):
+        """返回底层值的相反数。
+
+        Returns:
+            ``-self.value`` 的结果。
+        """
         return -self.value
 
     def __pos__(self):
+        """对底层值应用一元正号。
+
+        Returns:
+            ``+self.value`` 的结果。
+        """
         return +self.value
 
     def __abs__(self):
+        """返回底层值的绝对值。
+
+        Returns:
+            ``abs(self.value)`` 的结果。
+        """
         return abs(self.value)
 
     def __lt__(self, other):
+        """判断底层值是否小于 ``other``。
+
+        Args:
+            other: 比较操作数。
+
+        Returns:
+            若 ``self.value < other`` 则返回 ``True``。
+        """
         if isinstance(other, ConfigItem):
             other = other.value
         return self.value < other
 
     def __le__(self, other):
+        """判断底层值是否小于等于 ``other``。
+
+        Args:
+            other: 比较操作数。
+
+        Returns:
+            若 ``self.value <= other`` 则返回 ``True``。
+        """
         if isinstance(other, ConfigItem):
             other = other.value
         return self.value <= other
 
     def __gt__(self, other):
+        """判断底层值是否大于 ``other``。
+
+        Args:
+            other: 比较操作数。
+
+        Returns:
+            若 ``self.value > other`` 则返回 ``True``。
+        """
         if isinstance(other, ConfigItem):
             other = other.value
         return self.value > other
 
     def __ge__(self, other):
+        """判断底层值是否大于等于 ``other``。
+
+        Args:
+            other: 比较操作数。
+
+        Returns:
+            若 ``self.value >= other`` 则返回 ``True``。
+        """
         if isinstance(other, ConfigItem):
             other = other.value
         return self.value >= other
 
     def __ne__(self, other):
+        """与另一 ``ConfigItem`` 或原始值比较不等性。
+
+        Args:
+            other: 比较操作数。
+
+        Returns:
+            值不相等时返回 ``True``。
+        """
         if isinstance(other, ConfigItem):
             other = other.value
         return self.value != other
 
     def __hash__(self):
+        """通过递归可哈希转换计算底层值的哈希值。
+
+        Returns:
+            整数哈希值。
+        """
         return hash(_make_hashable(self.value))
 
     def value_from_object(self):
+        """返回底层值以兼容 Django 序列化接口。
+
+        Returns:
+            当前配置项存储的值。
+        """
         return self.value
 
     def deconstruct(self):
+        """返回 Django 风格的解构元组用于序列化。
+
+        Returns:
+            ``(import_path, args, kwargs)`` 三元组。
+        """
         return (
             f'src.apps.setting.entity.Config.ConfigItem',
             [],
@@ -247,11 +559,18 @@ class ConfigItem:
 
 @dataclass
 class ConfigVerifyError:
+    """单个配置字段的校验失败描述对象。"""
+
     section: str
     field: str
     message: str
 
     def to_dict(self) -> dict:
+        """将校验错误转换为可 JSON 序列化的字典。
+
+        Returns:
+            包含 ``section``、``field`` 与 ``message`` 的字典。
+        """
         return {
             "section": self.section,
             "field": self.field,
@@ -259,11 +578,19 @@ class ConfigVerifyError:
         }
 
     def __str__(self):
+        """格式化包含分组与字段标识的错误消息。
+
+        Returns:
+            可读的错误字符串。
+        """
         return f"[{self.section}.{self.field}]: {self.message}"
 
 
 class _BaseConfigGroup:
+    """声明式配置分组基类，为每个实例克隆独立的配置项。"""
+
     def __init__(self):
+        """将类级声明的 ``ConfigItem`` 与子分组克隆到实例 ``self``。"""
         for name, attr in vars(type(self)).items():
             if isinstance(attr, ConfigItem):
                 setattr(self, name, copy.deepcopy(attr))
@@ -271,14 +598,32 @@ class _BaseConfigGroup:
                 setattr(self, name, attr.__class__())
 
     def __str__(self):
+        """将配置分组树渲染为带缩进的字符串。
+
+        Returns:
+            格式化的配置字符串表示。
+        """
         return self._to_str()
 
     def iter_items(self):
+        """逐个产出直接声明在当前分组上的 ``(name, ConfigItem)`` 对。
+
+        Yields:
+            ``(字段名, ConfigItem)`` 元组。
+        """
         for name, item in vars(self).items():
             if isinstance(item, ConfigItem):
                 yield name, item
 
     def _to_str(self, indent=0):
+        """带缩进递归格式化配置项与嵌套分组。
+
+        Args:
+            indent: 当前嵌套层级的前导空格数。
+
+        Returns:
+            多行格式化字符串。
+        """
         lines = []
         prefix = " " * indent
         for name, attr in vars(self).items():
@@ -291,6 +636,8 @@ class _BaseConfigGroup:
 
 
 class base(_BaseConfigGroup):
+    """基础站点标识与访问 URL 配置分组。"""
+
     website_url = ConfigItem(
         default_value="",
         data_type=str,
@@ -304,6 +651,8 @@ class base(_BaseConfigGroup):
 
 
 class security(_BaseConfigGroup):
+    """账户保护、密码复杂度、OTP 与锁定策略配置分组。"""
+
     password_level = ConfigItem(
         default_value=1,
         data_type=int,
@@ -440,6 +789,8 @@ class security(_BaseConfigGroup):
 
 
 class two_factor(_BaseConfigGroup):
+    """二次验证核心配置分组。"""
+
     enabled = ConfigItem(
         default_value=True,
         data_type=bool,
@@ -480,6 +831,8 @@ class two_factor(_BaseConfigGroup):
 
 
 class captcha(_BaseConfigGroup):
+    """登录验证码策略与服务商配置分组。"""
+
     enabled = ConfigItem(
         default_value=True,
         data_type=bool,
@@ -534,6 +887,8 @@ class captcha(_BaseConfigGroup):
 
 
 class oauth2(_BaseConfigGroup):
+    """第三方 OAuth2 登录配置分组。"""
+
     enabled = ConfigItem(
         default_value=True,
         data_type=bool,
@@ -610,6 +965,8 @@ class oauth2(_BaseConfigGroup):
 
 
 class node(_BaseConfigGroup):
+    """节点心跳、超时、诊断与时钟偏差配置分组。"""
+
     timeout = ConfigItem(
         default_value=30000,
         data_type=int,
@@ -671,6 +1028,8 @@ class node(_BaseConfigGroup):
 
 
 class node_usage(_BaseConfigGroup):
+    """节点遥测上报间隔与保留时限配置分组。"""
+
     upload_data_interval = ConfigItem(
         default_value=3,
         data_type=int,
@@ -708,6 +1067,8 @@ class node_usage(_BaseConfigGroup):
 
 
 class storage(_BaseConfigGroup):
+    """节点存储配额、保留 TTL、垃圾回收与本地对象存储根目录配置。"""
+
     data_root_default = ConfigItem(
         default_value="data/plugin_runtime",
         data_type=str,
@@ -839,6 +1200,8 @@ class storage(_BaseConfigGroup):
 
 
 class disk_management(_BaseConfigGroup):
+    """磁盘采集、挂载变更、破坏性操作及健康监测配置分组。"""
+
     enable_read = ConfigItem(
         default_value=True,
         data_type=bool,
@@ -907,6 +1270,8 @@ class disk_management(_BaseConfigGroup):
 
 
 class node_default_alarm_setting(_BaseConfigGroup):
+    """应用于新注册节点的默认告警阈值配置分组。"""
+
     enable = ConfigItem(
         default_value=False,
         data_type=bool,
@@ -1112,6 +1477,8 @@ class gpu_alert(_BaseConfigGroup):
 
 
 class message(_BaseConfigGroup):
+    """通知渠道与 SMTP 邮件配置分组。"""
+
     message_send_type = ConfigItem(
         default_value=["site", "email"],
         data_type=list,
@@ -1189,6 +1556,8 @@ class message(_BaseConfigGroup):
 
 
 class terminal_audit(_BaseConfigGroup):
+    """终端命令审计与 AI 安全评估配置分组。"""
+
     enable = ConfigItem(
         default_value=False,
         data_type=bool,
@@ -1316,6 +1685,8 @@ class terminal_audit(_BaseConfigGroup):
 
 
 class approval(_BaseConfigGroup):
+    """审批流程运行模式配置分组。"""
+
     operating_mode = ConfigItem(
         default_value="standard",
         data_type=str,
@@ -1433,6 +1804,8 @@ class guard(_BaseConfigGroup):
 
 
 class plugin(_BaseConfigGroup):
+    """插件热重载与动态数据库迁移配置分组。"""
+
     hot_reload_enabled = ConfigItem(
         default_value=True,
         data_type=bool,
@@ -1741,6 +2114,8 @@ class editor_assist(_BaseConfigGroup):
 
 
 class screen(_BaseConfigGroup):
+    """数据大屏布局配置分组。"""
+
     layout = ConfigItem(
         default_value=DEFAULT_SCREEN_LAYOUT,
         data_type=str,
@@ -1749,6 +2124,8 @@ class screen(_BaseConfigGroup):
 
 
 class Config:
+    """聚合全部宿主配置分组的根容器。"""
+
     base = None
     security = None
     two_factor = None
@@ -1768,6 +2145,7 @@ class Config:
     screen = None
 
     def __init__(self):
+        """实例化全部声明的配置分组。"""
         self.base = base()
         self.security = security()
         self.two_factor = two_factor()
@@ -1788,6 +2166,18 @@ class Config:
         self.screen = screen()
 
     def get_item(self, path: str) -> ConfigItem:
+        """按点分 ``section.field`` 路径获取 ``ConfigItem``。
+
+        Args:
+            path: 恰好包含两段的点分配置路径。
+
+        Returns:
+            匹配的 ``ConfigItem`` 实例。
+
+        Raises:
+            ValueError: ``path`` 不是两段点分格式时抛出。
+            KeyError: 目标分组或配置项不存在时抛出。
+        """
         parts = path.split(".")
         if len(parts) != 2:
             raise ValueError(f"Invalid config path: {path}")
@@ -1800,6 +2190,11 @@ class Config:
         return item
 
     def iter_sections(self):
+        """返回有序的 ``(section_name, group)`` 元组。
+
+        Returns:
+            包含全部分组名称与分组实例的元组。
+        """
         return (
             ("base", self.base),
             ("security", self.security),
@@ -1822,6 +2217,11 @@ class Config:
         )
 
     def to_dict(self):
+        """将全部分组配置导出为纯值的嵌套字典。
+
+        Returns:
+            映射分组名到 ``{字段名: 当前值}`` 的嵌套字典。
+        """
         result = {}
         for section_name in dir(self):
             if section_name.startswith("_"):
@@ -1840,6 +2240,11 @@ class Config:
         return result
 
     def to_full_dict(self):
+        """导出全部分组配置及其类型、校验规则、时间戳和 UI schema。
+
+        Returns:
+            映射分组名到配置项元数据字典的嵌套字典。
+        """
         result = {}
         for section_name in dir(self):
             if section_name.startswith("_"):

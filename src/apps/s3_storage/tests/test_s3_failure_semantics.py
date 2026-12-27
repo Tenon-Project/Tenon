@@ -1,17 +1,12 @@
-"""S3 降级链路的失败语义与状态一致性回归测试。
+"""S3 降级链路失败语义与状态一致性回归测试。
 
-背景（独立审计发现、真机复现过的缺陷）：
+覆盖经审计并在真机复现过的缺陷：
 
-1. ``upload_stream_to_s3`` 在 S3 上传失败后复用**已耗尽**的流写本地兜底，
-   实测「写入 0 字节 + 返回 True」——用空文件覆盖原副本还谎报成功。
-2. ``delete_file_from_s3`` 在 S3 模式删除后不清理本地副本与登记行，导致
-   已删除对象在下一轮回迁时**复活**。
-3. 本地文件缺失一律标 MIGRATED：``S3_LOCAL_ROOT`` 卷丢失时整批积压被
-   静默"回迁成功"（数据丢失伪装成成功）。
-4. ``reconcile_registrations`` 把 migrated/failed 重置回 pending，使
-   ``MAX_ATTEMPTS`` 熔断失效、无限重传。
-5. ``_degrade_and_retry_local`` 无异常分类：任何 S3 错误（含权限拒绝）
-   都把全局状态切成降级。
+1. ``upload_stream_to_s3`` 在 S3 上传失败后复用已耗尽的流写本地兜底。
+2. ``delete_file_from_s3`` 遗留本地副本与登记行，导致已删对象在回迁时复活。
+3. ``S3_LOCAL_ROOT`` 丢失时把本地缺失文件无条件标为 ``MIGRATED``。
+4. ``reconcile_registrations`` 把 ``migrated`` 或 ``failed`` 重置回 ``pending``。
+5. ``_degrade_and_retry_local`` 在 ``AccessDenied`` 等非连接错误下也触发全局降级。
 """
 
 from __future__ import annotations
@@ -31,7 +26,14 @@ BUCKET = 'test-bucket'
 
 
 def _s3_settings(root: str) -> dict:
-    """构造一份"已配置 S3"的 settings.S3。"""
+    """构造一份已配置 S3 端点的 ``settings.S3`` 测试字典。
+
+    Args:
+        root: 本地降级存储根目录路径。
+
+    Returns:
+        dict: 用于测试覆盖的 S3 配置字典。
+    """
     return {
         'ENDPOINT': 's3.example.test:9000',
         'BUCKET': BUCKET,
@@ -43,14 +45,26 @@ def _s3_settings(root: str) -> dict:
 
 
 class _NonSeekableStream:
-    """不可回退的流：模拟 minio 已把流读空后抛错的场景。"""
+    """不可回退的流：模拟 MinIO 抛错前已将流读空的场景。"""
 
     def __init__(self, data: bytes) -> None:
+        """使用原始字节初始化单次可读流。
+
+        Args:
+            data: 首次调用 ``read()`` 返回的字节数据。
+        """
         self._buf = BytesIO(data)
         self._consumed = False
 
     def read(self, size: int = -1) -> bytes:
-        """只允许读一次；后续返回空（与真实 socket 行为一致）。"""
+        """仅允许读取一次，后续调用返回空字节串。
+
+        Args:
+            size: 兼容文件接口的未使用参数。
+
+        Returns:
+            bytes: 首次调用返回完整缓冲内容，后续返回空字节串。
+        """
         if self._consumed:
             return b''
         self._consumed = True
@@ -59,23 +73,17 @@ class _NonSeekableStream:
 
 @pytest.mark.django_db
 class TestUploadStreamNoEmptyOverwrite:
-    """S3 失败后绝不能用已消耗的流写本地（否则写入空对象并报成功）。"""
+    """确保 S3 失败后绝不会用已耗尽的流覆盖本地文件。"""
 
     def test_non_seekable_stream_fails_instead_of_writing_empty(self):
-        """不可回退的流 → 返回 False，且完全不写本地。
-
-        这一层由两道独立防线共同保证（任一道生效都安全）：
-        ① ``_stream_is_replayable`` 判定流不可复位 → 直接拒绝本地兜底；
-        ② ``_read_stream_payload`` 检测到短读 → 抛错，被外层转成 False。
-        两道都存在的意义是：即使某个 SDK 的流声称可 seek 但实际读不满，
-        第二道仍会拦住"写截断对象"。
-        """
+        """验证不可回退流返回 ``False`` 且完全不写入本地。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             stream = _NonSeekableStream(b'A' * 1000)
 
             def _consume_then_fail(*args, **kwargs):
-                stream.read()          # minio 内部读空
+                """模拟 MinIO 读空流后抛出连接异常。"""
+                stream.read()          # 模拟 MinIO 内部读空流。
                 raise RuntimeError('S3 down')
 
             mode = MagicMock(use_local=False, configured=True)
@@ -93,12 +101,13 @@ class TestUploadStreamNoEmptyOverwrite:
         assert put_bytes.called is False, '不得用已消耗的流写本地'
 
     def test_seekable_stream_fallback_writes_full_payload(self):
-        """可回退的流 → 允许本地兜底，且写入完整内容（分块流式）。"""
+        """验证可回退流在本地兜底时写入完整内容。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             stream = BytesIO(b'B' * 1000)
 
             def _consume_then_fail(*args, **kwargs):
+                """读空可回退流后抛出模拟的 S3 异常。"""
                 stream.read()
                 raise RuntimeError('S3 down')
 
@@ -121,13 +130,14 @@ class TestUploadStreamNoEmptyOverwrite:
         assert written == b'B' * 1000
 
     def test_partially_consumed_seekable_stream_rewinds_and_streams_chunks(self):
-        """可回退的流被部分消费后 → 回绕并按分块流式写满（put_stream 路径）。"""
+        """验证部分消费后的可回退流会回绕并分块写入完整内容。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             stream = BytesIO(b'A' * 5000)
 
             def _partial_then_fail(*args, **kwargs):
-                stream.read(3000)      # 只消费一部分（真实 minio 分块读）
+                """模拟 MinIO 分块部分读取后抛出异常。"""
+                stream.read(3000)      # 模拟 MinIO 分块读取部分数据。
                 raise RuntimeError('S3 down')
 
             mode = MagicMock(use_local=False, configured=True)
@@ -149,7 +159,7 @@ class TestUploadStreamNoEmptyOverwrite:
         assert written == b'A' * 5000
 
     def test_local_fallback_streams_without_full_buffering(self):
-        """本地兜底必须分块写入，不能把整个对象读成一个 bytes。"""
+        """验证本地兜底传递块迭代器而非整块缓冲字节。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             stream = BytesIO(b'Z' * (3 * 1024 * 1024))  # 3 MiB
@@ -174,10 +184,10 @@ class TestUploadStreamNoEmptyOverwrite:
 
 @pytest.mark.django_db
 class TestDeletePurgesLocalCopy:
-    """S3 模式删除必须清掉本地副本与登记行，否则对象会"复活"。"""
+    """确保 S3 模式删除会同步清理本地副本和登记行。"""
 
     def test_delete_removes_local_copy_and_registration(self):
-        """删除后本地文件与 pending 登记行都不存在。"""
+        """验证删除键时会同时移除本地文件与 pending 登记行。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             info = local_backend.put_bytes(BUCKET, 'obj/x.bin', b'payload')
@@ -199,7 +209,7 @@ class TestDeletePurgesLocalCopy:
         assert not S3FallbackObject.objects.filter(object_key='obj/x.bin').exists()
 
     def test_prefix_delete_purges_registrations(self):
-        """前缀删除同样要清掉前缀下所有登记行。"""
+        """验证前缀删除也会同步清理匹配的登记行。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             local_backend.put_bytes(BUCKET, 'tmp/a.bin', b'a')
@@ -220,10 +230,10 @@ class TestDeletePurgesLocalCopy:
 
 @pytest.mark.django_db
 class TestReconcileKeepsTerminalStates:
-    """对账进程不得把 migrated/failed 重置回 pending。"""
+    """确保对账不会把 ``migrated`` 或 ``failed`` 状态重置回 ``pending``。"""
 
     def test_failed_and_migrated_rows_keep_status(self):
-        """failed 保留 attempts、migrated 保持终态。"""
+        """验证 ``failed`` 保留重试次数且 ``migrated`` 保持终态。"""
         from src.apps.s3_storage import recovery
 
         root = tempfile.mkdtemp()
@@ -251,10 +261,10 @@ class TestReconcileKeepsTerminalStates:
 
 @pytest.mark.django_db
 class TestDegradeClassification:
-    """只有连接类失败才置全局降级；非连接类仍写本地但不改全局状态。"""
+    """确保仅连接类故障会标记全局降级。"""
 
     def test_permission_error_does_not_mark_global_degraded(self):
-        """AccessDenied 这类错误不应把全系统切到本地。"""
+        """验证 ``AccessDenied`` 仍写本地兜底但不切换全局降级状态。"""
         from minio.error import S3Error
 
         from src.apps.s3_storage import state
@@ -271,7 +281,7 @@ class TestDegradeClassification:
         mark.assert_not_called()
 
     def test_connection_error_marks_global_degraded(self):
-        """连接类错误必须置全局降级。"""
+        """验证连接类错误会触发全局降级标记。"""
         from src.apps.s3_storage import state
 
         state._cache_clear_degraded()
@@ -286,10 +296,10 @@ class TestDegradeClassification:
 
 @pytest.mark.django_db
 class TestRegisterResetsAttempts:
-    """同一 key 重新写入时必须重置 attempts，否则新对象一次失败即熔断。"""
+    """确保重新写入同一键时会把重试次数归零。"""
 
     def test_register_resets_attempts_of_failed_row(self):
-        """对已 failed（attempts=5）的 key 重新写入 → 归零、回 pending。"""
+        """验证重新登记 ``failed`` 行时重试次数归零且状态回到 ``pending``。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             S3FallbackObject.objects.create(
@@ -310,13 +320,10 @@ class TestRegisterResetsAttempts:
 
 
 class TestDeleteFailurePropagatesToBusiness:
-    """业务层必须把"本地副本删不掉"报成失败（Codex 34 轮 33-04/33-06）。
-
-    底层已改为抛 ``LocalStorageError``，但业务层原先捕获后仍返回 True，
-    调用方以为删干净了，历史副本让对象重新可见。
-    """
+    """确保本地副本残留时业务门面如实返回失败。"""
 
     def test_delete_file_returns_false_when_local_copy_remains(self):
+        """验证本地清理失败时 ``delete_file_from_s3`` 返回 ``False``。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             local_backend.put_bytes(BUCKET, 'keep/x.bin', b'payload')
@@ -331,7 +338,7 @@ class TestDeleteFailurePropagatesToBusiness:
         assert ok is False, '本地副本未删干净时必须返回 False'
 
     def test_prefix_delete_continues_after_single_failure(self):
-        """单个键失败不得中断整批，最终整体报 False。"""
+        """验证单个键失败不中断整批清理且整体返回 ``False``。"""
         root = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             for name in ('pfx/a.bin', 'pfx/b.bin', 'pfx/c.bin'):
@@ -339,6 +346,14 @@ class TestDeleteFailurePropagatesToBusiness:
             cleaned: list[str] = []
 
             def fake_delete(name):
+                """模拟 ``b.bin`` 删除失败并记录其余成功删除的键。
+
+                Args:
+                    name: 待删除的对象键。
+
+                Returns:
+                    bool: 非 ``b.bin`` 返回 ``True``，否则返回 ``False``。
+                """
                 if name.endswith('b.bin'):
                     return False
                 cleaned.append(name)
@@ -354,13 +369,13 @@ class TestDeleteFailurePropagatesToBusiness:
         assert len(cleaned) == 2, f'其余键必须仍被处理，实际 {cleaned}'
 
     def test_prefix_delete_covers_historical_root(self):
-        """历史根独有的同前缀对象也必须被前缀删除覆盖。"""
+        """验证前缀删除也会移除仅存在于历史根中的匹配对象。"""
         root = tempfile.mkdtemp()
         hist = tempfile.mkdtemp()
         with override_settings(S3=_s3_settings(root)):
             local_backend.put_bytes(BUCKET, 'hist/only.bin', b'old')
             local_backend.record_previous_root(hist)
-            # 把对象搬到历史根，模拟"切换后当前根没有它"。
+            # 将对象移入历史根，模拟根目录切换后的状态。
             import shutil as _shutil
             source = local_backend.local_root() / BUCKET / 'hist' / 'only.bin'
             target = local_backend.Path(hist) / BUCKET / 'hist' / 'only.bin'

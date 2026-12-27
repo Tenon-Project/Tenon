@@ -1,4 +1,7 @@
-"""Scheduler single-instance lock — Redis advisory lock 防止多实例重复调度。"""
+"""调度器单实例分布式锁。
+
+基于 Redis 的建议锁，防止多实例重复执行调度任务。
+"""
 from __future__ import annotations
 
 import json
@@ -19,13 +22,26 @@ class SchedulerLock:
     """基于 Redis 的调度器单实例锁。"""
 
     def __init__(self, lock_name: str, ttl: int = LOCK_TTL_SECONDS):
+        """初始化名为 ``lock_name``、有效期 ``ttl`` 秒的单实例锁。
+
+        Redis 键为 ``LOCK_PREFIX + lock_name``，并为每个实例生成随机持有者 ID，
+        便于区分自身残留锁与其他进程持有的锁。
+
+        Args:
+            lock_name: 追加在 ``LOCK_PREFIX`` 后的逻辑锁名称。
+            ttl: 锁过期时间（秒）。
+        """
         self.lock_name = lock_name
         self.ttl = ttl
         self._key = f"{LOCK_PREFIX}{lock_name}"
         self._owner = str(uuid.uuid4())
 
     def acquire(self) -> bool:
-        """尝试获取锁，成功返回 True。"""
+        """尝试原子获取单实例锁。
+
+        Returns:
+            bool: 成功获取锁时返回 ``True``，否则返回 ``False``。
+        """
         client = self._redis_client()
         if client is None:
             Log.warning(f"SchedulerLock[{self.lock_name}]: 无法获取锁，Redis 客户端不可用")
@@ -38,17 +54,20 @@ class SchedulerLock:
 
     @property
     def owner(self) -> str:
-        """本实例的持有者标识（每次实例化生成）。"""
+        """返回本锁实例生成的唯一持有者标识。
+
+        Returns:
+            str: UUID 持有者标识字符串。
+        """
         return self._owner
 
     def current_owner(self) -> str:
-        """读取锁当前持有者标识，用于排查「谁占着锁」。
+        """读取 Redis 中当前锁持有者标识以辅助排障。
 
-        抢锁失败时若只知道「另一实例持有」，无法判断是自己上次未释放的残留
-        还是另一个进程。返回 Redis 里实际写入的 owner 让两者可区分。
+        用于区分自身进程遗留的锁与其他调度器实例持有的锁。
 
         Returns:
-            持有者标识；Redis 不可用或锁不存在时返回空串。
+            str: 当前持有者标识；Redis 不可用或锁不存在时返回空字符串。
         """
         client = self._redis_client()
         if client is None:
@@ -63,13 +82,22 @@ class SchedulerLock:
 
     @staticmethod
     def _redis_client():
+        """返回可写的 Redis 客户端；不可用时返回 ``None``。
+
+        Returns:
+            Redis | None: 可写 Redis 客户端实例，异常时返回 ``None``。
+        """
         try:
             return get_redis_client(write=True)
         except Exception:
             return None
 
     def release(self) -> bool:
-        """释放锁（仅当自己持有时）。"""
+        """仅在当前仍由本实例持有时释放锁。
+
+        Returns:
+            bool: 成功删除锁键时返回 ``True``，否则返回 ``False``。
+        """
         client = self._redis_client()
         if client is None:
             Log.warning(f"SchedulerLock[{self.lock_name}]: 无法释放锁，Redis 客户端不可用")
@@ -92,14 +120,17 @@ class SchedulerLock:
             return False
 
     def refresh(self) -> bool:
-        """续期锁 TTL。"""
+        """续期锁 TTL；若锁键意外消失则尝试通过 SET NX 原子夺回。
+
+        Returns:
+            bool: 续期或夺回成功返回 ``True``；已被其他实例持有或不可用时返回 ``False``。
+        """
         client = self._redis_client()
         if client is None:
             Log.warning(f"SchedulerLock[{self.lock_name}]: 无法续期，Redis 客户端不可用")
             return False
 
-        # 返回 1=正常续期；2=键已消失（被清空/过期）且 SET NX 原子重新夺回；0=已被其他实例持有。
-        # 键消失不代表有别的实例接管：NX 夺回保证不会出现双持锁，避免调度器因 Redis 键被误清而自停。
+        # Lua 返回码：1=正常续期，2=键消失后经 SET NX 原子夺回，0=已被其他实例持有。
         script = """
         local current = redis.call("GET", KEYS[1])
         if current == ARGV[1] then
@@ -125,6 +156,11 @@ class SchedulerLock:
             return False
 
     def record_jobs(self, jobs: dict[str, str]) -> None:
+        """向 Redis 发布当前锁持有者活跃任务的触发器快照。
+
+        Args:
+            jobs: 任务 ID 到人类可读触发器描述的映射。
+        """
         client = self._redis_client()
         if client is None:
             return
@@ -137,6 +173,11 @@ class SchedulerLock:
             Log.warning(f"SchedulerLock[{self.lock_name}]: 发布任务清单失败: {exc}")
 
     def current_jobs(self) -> dict[str, str] | None:
+        """读取当前锁持有者发布的任务触发器快照。
+
+        Returns:
+            dict[str, str] | None: 任务 ID 到触发器字符串的映射；不可用时返回 ``None``。
+        """
         owner = self.current_owner()
         client = self._redis_client()
         if not owner or client is None:
@@ -152,7 +193,11 @@ class SchedulerLock:
 
     @contextmanager
     def hold(self) -> Iterator[bool]:
-        """上下文管理器：获取锁 → 执行 → 释放。yield True 表示持锁。"""
+        """获取锁、产出持锁状态并在退出时自动释放的上下文管理器。
+
+        Yields:
+            bool: 成功获取锁时产出 ``True``，否则产出 ``False``。
+        """
         acquired = self.acquire()
         try:
             yield acquired
@@ -162,15 +207,26 @@ class SchedulerLock:
 
 
 class JobLock:
-    """单个 Job 的幂等锁，防止同一 job 被并发执行。"""
+    """防止同一调度任务并发执行的单任务幂等锁。"""
 
     def __init__(self, job_id: str, ttl: int = 300):
+        """初始化针对单个任务 ID 的幂等锁。
+
+        Args:
+            job_id: 调度任务标识。
+            ttl: 锁过期时间（秒）。
+        """
         self.job_id = str(job_id)
         self._key = f"{LOCK_PREFIX}job:{job_id}"
         self._ttl = ttl
         self._owner = str(uuid.uuid4())
 
     def is_locked(self) -> bool:
+        """返回该任务锁当前是否处于持有状态。
+
+        Returns:
+            bool: Redis 或 Django 缓存中存在锁键时返回 ``True``。
+        """
         client = SchedulerLock._redis_client()
         if client is not None:
             try:
@@ -181,6 +237,11 @@ class JobLock:
         return cache.get(self._key) is not None
 
     def acquire(self) -> bool:
+        """尝试原子获取单任务锁。
+
+        Returns:
+            bool: 获取成功时返回 ``True``，否则返回 ``False``。
+        """
         client = SchedulerLock._redis_client()
         if client is not None:
             try:
@@ -191,6 +252,11 @@ class JobLock:
         return cache.add(self._key, self._owner, timeout=self._ttl)
 
     def release(self) -> bool:
+        """仅在仍由本实例持有时释放任务锁。
+
+        Returns:
+            bool: 成功释放时返回 ``True``，否则返回 ``False``。
+        """
         client = SchedulerLock._redis_client()
         if client is not None:
             script = """
@@ -216,7 +282,11 @@ class JobLock:
 
     @contextmanager
     def guard(self) -> Iterator[bool]:
-        """yield True 表示可以执行。"""
+        """守卫单次任务执行的上下文管理器。
+
+        Yields:
+            bool: 允许执行任务时产出 ``True``，否则产出 ``False``。
+        """
         can_run = self.acquire()
         try:
             yield can_run

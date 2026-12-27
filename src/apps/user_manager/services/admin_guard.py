@@ -1,9 +1,9 @@
-"""用户/权限组提权判定（LP 架构 C-1 升级版）。
+"""用户与权限组的防提权判定（LP 架构 C-1 升级版）。
 
-非超管管理员受双重天花板约束：
-1. 权重天花板：不可创建/修改/删除/分配 ``weight >= operator_max_weight`` 的权限组，
-   不可操作 ``target_max_weight >= operator_max_weight`` 的账户；
-2. 有效权限子集天花板：不可授予 ``*`` 或任何展开后超出操作者自身有效权限集合的节点/通配符/组；
+非超管管理员受三重天花板约束：
+1. 权重天花板：不可创建、修改、删除或分配 ``weight >= operator_max_weight`` 的权限组，
+   也不可操作 ``target_max_weight >= operator_max_weight`` 的账户；
+2. 有效权限子集天花板：不可授予 ``*`` 或任何展开后超出操作者自身有效权限集合的节点、通配符或权限组；
 3. 防自我提权：不可修改自身直授节点、自身所属组或自身继承链上的任何权限组。
 """
 from __future__ import annotations
@@ -35,24 +35,50 @@ from src.apps.permission_manager.engine.resolver import (
 )
 from src.apps.permission_manager.engine.types import UserPermissionSnapshot
 
-#: 防提权比对时最多考虑的操作上下文数量（超出时 fail-closed 拒绝）。
+#: 防提权比对时最多评估的操作上下文数量（超限时 fail-closed 拒绝）。
 MAX_GUARD_CONTEXTS = 256
-#: 防提权时间边界采样上限（超出时 fail-closed 拒绝）。
+#: 防提权时间边界采样上限（超限时 fail-closed 拒绝）。
 MAX_GUARD_EXPIRY_POINTS = 32
 
 
 def _is_superuser(user) -> bool:
+    """检查用户是否具备超级管理员身份。
+
+    Args:
+        user: 待检查的用户模型实例。
+
+    Returns:
+        授权服务判定该用户为超级管理员时返回 True。
+    """
     return authz.is_superuser(user)
 
 
 def operator_max_weight(operator) -> int:
+    """返回操作者当前生效权限组中的最高权重。
+
+    Args:
+        operator: 操作者用户实例或 None。
+
+    Returns:
+        最高权限组权重；操作者为空或未落库时返回 0。
+    """
     if operator is None or not getattr(operator, "id", None):
         return 0
     return get_permission_snapshot(operator.id).max_weight
 
 
 def operator_inherits_group(operator, group_id: int | None) -> bool:
-    """检查操作者是否直接属于或通过继承链依赖于指定权限组（含无节点的空祖先组）。"""
+    """检查操作者是否直接属于或通过继承链依赖于指定权限组。
+
+    包含自身无权限节点的空祖先组。
+
+    Args:
+        operator: 操作者用户实例。
+        group_id: 目标权限组 ID 或 None。
+
+    Returns:
+        操作者直接拥有或继承了该权限组时返回 True。
+    """
     if not group_id or operator is None or not getattr(operator, "id", None):
         return False
     snapshot = get_permission_snapshot(operator.id)
@@ -63,7 +89,16 @@ def operator_inherits_group(operator, group_id: int | None) -> bool:
 
 
 def group_effective_permission_codes(group_id: int | None) -> set[str]:
-    """计算权限组（含继承链）在全局上下文下允许的全部目录权限码。"""
+    """计算权限组在全局上下文下允许的全部目录权限码。
+
+    包含通过父组继承得到的权限。
+
+    Args:
+        group_id: 权限组 ID 或 None。
+
+    Returns:
+        允许的权限码集合；超管组返回 ``{"*"}``。
+    """
     if not group_id:
         return set()
     snapshot = compile_group_snapshot(int(group_id))
@@ -78,11 +113,27 @@ def group_effective_permission_codes(group_id: int | None) -> set[str]:
 
 
 def role_permission_codes(role_id: int | None) -> set[str]:
-    """兼容方法名：返回权限组的有效权限码集合。"""
+    """返回角色的有效权限码集合（兼容别名）。
+
+    Args:
+        role_id: 角色对应的权限组 ID 或 None。
+
+    Returns:
+        该权限组在全局上下文下的有效权限码集合。
+    """
     return group_effective_permission_codes(role_id)
 
 
 def group_weight_exceeds_operator(operator, target_weight: int) -> bool:
+    """检查目标权限组权重是否达到或超出操作者上限。
+
+    Args:
+        operator: 操作者用户实例。
+        target_weight: 待评估的权限组权重。
+
+    Returns:
+        操作者非超管且 ``target_weight >= max_weight`` 时返回 True。
+    """
     if _is_superuser(operator):
         return False
     return int(target_weight) >= operator_max_weight(operator)
@@ -96,10 +147,13 @@ def role_exceeds_operator(
 ) -> bool:
     """判断权限组是否超出非超管操作者的权重或上下文权限天花板。
 
-    :param operator: 操作者用户
-    :param role_id: 目标权限组 ID
-    :param assignments: 拟授予成员关系或继承边的上下文与有效期
-    :return: 是否超出操作者天花板
+    Args:
+        operator: 操作者用户实例。
+        role_id: 目标权限组 ID 或 None。
+        assignments: 可选的 ``(context_scope, expires_at)`` 可迭代对象，用于限定拟授予的成员关系或继承边。
+
+    Returns:
+        分配或继承该组会超出操作者权重或有效上下文权限上限时返回 True。
     """
     if _is_superuser(operator) or role_id is None:
         return False
@@ -115,7 +169,14 @@ def role_exceeds_operator(
     limits = tuple(assignments) if assignments is not None else None
 
     def compile_target(at: datetime) -> UserPermissionSnapshot:
-        """按关系的作用域与有效期投影目标组权限。"""
+        """按拟授予关系的作用域与有效期投影目标组权限。
+
+        Args:
+            at: 用于评估规则与过期时间的时间戳。
+
+        Returns:
+            投影后的目标组 ``UserPermissionSnapshot``。
+        """
         snapshot = compile_group_snapshot(group.id, now=at, use_cache=False)
         if limits is None:
             return snapshot
@@ -144,7 +205,17 @@ def role_exceeds_operator(
 
 
 def target_exceeds_operator(operator, target) -> bool:
-    """判断目标账户是否高于或超出当前非超管操作者（含全部上下文权限天花板）。"""
+    """判断目标账户是否高于或超出当前非超管操作者。
+
+    综合评估权限组权重以及全部上下文下的有效权限。
+
+    Args:
+        operator: 操作者用户实例。
+        target: 目标用户实例或 None。
+
+    Returns:
+        目标账户超出操作者权限上限时返回 True。
+    """
     if _is_superuser(operator) or target is None:
         return False
     if target.id == 1 or _is_superuser(target):
@@ -166,13 +237,32 @@ def _collect_guard_scope_sets(
     target_snapshot: UserPermissionSnapshot,
     extra_contexts: Iterable[Mapping[str, str]],
 ) -> tuple[list[list[dict[str, str]]], bool]:
-    """收集单上下文、兼容交集及多值并行作用域组（对齐运行时多上下文裁决）；超限返回 truncated=True。"""
+    """收集用于防提权比对的单上下文、兼容交集及并行多上下文作用域组。
+
+    与运行时多上下文裁决对齐；生成数量达到 ``MAX_GUARD_CONTEXTS`` 时返回 ``truncated=True``。
+
+    Args:
+        operator_snapshot: 操作者编译后的权限快照。
+        target_snapshot: 目标对象编译后的权限快照。
+        extra_contexts: 调用方额外提供的上下文映射集合。
+
+    Returns:
+        ``(scope_sets, truncated)`` 元组。
+    """
     single_tuples: list[tuple[tuple[str, str], ...]] = [()]
     seen_single: set[tuple[tuple[str, str], ...]] = {()}
     scope_sets: list[list[dict[str, str]]] = [[{}]]
     seen_sets: set[tuple[tuple[tuple[str, str], ...], ...]] = {((),)}
 
     def _normalize(raw: Mapping[str, object] | None) -> tuple[tuple[str, str], ...]:
+        """将上下文映射转换为按 key 排序的非空字符串二元组。
+
+        Args:
+            raw: 可选的上下文字典。
+
+        Returns:
+            规范化且排序后的 ``(key, value)`` 元组。
+        """
         return tuple(
             sorted(
                 (str(k), str(v))
@@ -182,6 +272,14 @@ def _collect_guard_scope_sets(
         )
 
     def _add_single(ctx: tuple[tuple[str, str], ...]) -> bool:
+        """在未超限且未出现时追加单上下文作用域。
+
+        Args:
+            ctx: 规范化后的单上下文元组。
+
+        Returns:
+            继续添加将超出 ``MAX_GUARD_CONTEXTS`` 时返回 True。
+        """
         if ctx not in seen_single:
             seen_single.add(ctx)
             single_tuples.append(ctx)
@@ -195,6 +293,14 @@ def _collect_guard_scope_sets(
         return False
 
     def _add_multi(ctxs: list[tuple[tuple[str, str], ...]]) -> bool:
+        """在未超限且未出现时追加并行多上下文作用域组。
+
+        Args:
+            ctxs: 规范化后的上下文元组列表。
+
+        Returns:
+            继续添加将超出 ``MAX_GUARD_CONTEXTS`` 时返回 True。
+        """
         key = tuple(sorted(set(ctxs)))
         if not key or key in seen_sets:
             return False
@@ -225,7 +331,7 @@ def _collect_guard_scope_sets(
         if _add_single(norm):
             return scope_sets, True
 
-    # 兼容交集与并行多作用域组合（例如一个节点同属两个无法合并的 node_group）
+    # 兼容交集与并行多作用域组合（例如一个节点同属两个无法合并的 node_group）。
     seed_tuples = list(single_tuples)
     for t_ctx in seed_tuples:
         for o_ctx in op_nonempty:
@@ -252,7 +358,20 @@ def _push_future_expiries(
     seen: set[float],
     max_exp_ts: float | None = None,
 ) -> bool:
-    """收集快照中严格晚于 ``floor_ts``（且早于可选上界）的规则/成员到期边界；超上限返回 True。"""
+    """将快照中未来的规则与成员到期时间戳压入最小堆。
+
+    仅收集严格晚于 ``floor_ts``（且在提供 ``max_exp_ts`` 时严格早于该值）的时间点。
+
+    Args:
+        snapshot: 待扫描的权限快照。
+        floor_ts: 开区间下界时间戳。
+        heap: 存储待检查时间戳的最小堆。
+        seen: 已入队时间戳集合。
+        max_exp_ts: 可选的开区间上界时间戳。
+
+    Returns:
+        去重后的到期时间点数量超过 ``MAX_GUARD_EXPIRY_POINTS`` 时返回 True。
+    """
     for rule in snapshot.rules:
         if rule.expires_at_ts is None:
             continue
@@ -282,7 +401,20 @@ def snapshot_exceeds_operator(
     compile_target_at: Callable[[datetime], UserPermissionSnapshot | None] | None = None,
     compile_operator_at: Callable[[datetime], UserPermissionSnapshot | None] | None = None,
 ) -> bool:
-    """判断目标权限快照在任一单/多作用域及多段迭代到期节点下是否允许了非超管操作者不具备的权限。"""
+    """判断目标快照是否授予了操作者不具备的任何权限。
+
+    在单/多上下文作用域及多段迭代未来到期时间点上执行校验，遇上限或未知通配符时 fail-closed。
+
+    Args:
+        operator: 操作者用户实例。
+        target_snapshot: 待检查的目标权限快照或 None。
+        extra_contexts: 纳入作用域采样的额外上下文映射。
+        compile_target_at: 可选回调，用于按未来时间编译目标快照。
+        compile_operator_at: 可选回调，用于按未来时间编译操作者快照。
+
+    Returns:
+        在任一被检查状态下目标快照超出操作者权限时返回 True。
+    """
     if target_snapshot is None:
         return False
     if _is_superuser(operator):
@@ -299,6 +431,15 @@ def snapshot_exceeds_operator(
     catalog_codes = [code for code in get_active_permission_codes() if code != "*"]
 
     def _has_unknown_wildcard(snap: UserPermissionSnapshot, ts: float) -> bool:
+        """检测快照中是否存在生效的全局或未展开通配符允许规则。
+
+        Args:
+            snap: 待扫描的权限快照。
+            ts: 用于跳过已过期规则的评估时间戳。
+
+        Returns:
+            存在 ``*`` 或无法匹配任何目录权限码的通配符时返回 True。
+        """
         for rule in snap.rules:
             if not rule.value:
                 continue
@@ -355,7 +496,7 @@ def snapshot_exceeds_operator(
                 if not resolve_permission_in_contexts(op_at, code, scopes, now_ts=check_ts).allowed:
                     return True
 
-        # 正向精确节点（可能不在权限目录内）：按单作用域、兼容交集及并行多作用域对比
+        # 正向精确节点（可能不在权限目录内）：按单作用域、兼容交集及并行多作用域对比。
         op_nonempty_ctxs = list(dict.fromkeys(tuple(r.contexts or ()) for r in op_at.rules if r.contexts))
         for rule in tgt_at.rules:
             if not rule.value or is_wildcard_node(rule.node):
@@ -386,6 +527,14 @@ def snapshot_exceeds_operator(
 
 
 def requested_permission_codes(permissions: dict | list | tuple | set | None) -> set[str]:
+    """从字典或可迭代输入中提取启用的权限码字符串集合。
+
+    Args:
+        permissions: 权限码到布尔标记的映射、权限码可迭代对象或 None。
+
+    Returns:
+        请求授予的权限码字符串集合。
+    """
     if isinstance(permissions, dict):
         return {str(k) for k, v in permissions.items() if v}
     if isinstance(permissions, (list, tuple, set)):
@@ -394,6 +543,15 @@ def requested_permission_codes(permissions: dict | list | tuple | set | None) ->
 
 
 def permission_set_exceeds_operator(operator, codes: set[str]) -> bool:
+    """检查给定权限码集合是否超出操作者自身权限。
+
+    Args:
+        operator: 操作者用户实例。
+        codes: 请求授予的权限码集合。
+
+    Returns:
+        操作者非超管且缺少任一请求权限码，或集合含 ``*``/``all`` 时返回 True。
+    """
     if _is_superuser(operator):
         return False
     if "*" in codes or "all" in codes:
@@ -408,13 +566,21 @@ def nodes_exceed_operator(
     *,
     default_contexts: Mapping[str, str] | None = None,
 ) -> bool:
-    """校验待授予的 LP 节点集合是否超出非超管操作者的有效权限范围。
+    """校验待授予的 LP 权限节点集合是否超出非超管操作者上限。
 
-    规则：
+    校验规则：
     - 非超管严禁授予全局通配符 ``*``；
-    - 对每条 ``value=True`` 的节点（含子树/段级通配符），按当前活跃权限目录展开所有命中权限码，
-      若目录中存在任一命中权限码操作者在对应上下文下不具备，则拒绝；
-    - 对目录中零命中的未知通配符（非超管无法证明其未来安全边界），直接拒绝。
+    - 对每条 ``value=True`` 的节点（含子树与段级通配符），按活跃权限目录展开所有命中权限码，
+      若操作者在对应上下文下缺少任一命中权限码则拒绝；
+    - 对未命中任何目录项的未知通配符（无法证明未来安全边界），直接拒绝。
+
+    Args:
+        operator: 操作者用户实例。
+        nodes: 权限节点字典可迭代对象。
+        default_contexts: 节点缺少 ``contexts`` 字段时的默认上下文映射。
+
+    Returns:
+        任一拟授予节点超出操作者有效权限时返回 True。
     """
     if _is_superuser(operator):
         return False
@@ -433,7 +599,7 @@ def nodes_exceed_operator(
                 item_exp = timezone.make_aware(item_exp, timezone.get_current_timezone())
             item_exp_ts = item_exp.timestamp()
             if item_exp_ts <= now_ts:
-                # 历史已过期节点不再授予任何新权限
+                # 历史已过期节点不再授予任何新权限。
                 continue
 
         node = str(item.get("node") or "").strip()

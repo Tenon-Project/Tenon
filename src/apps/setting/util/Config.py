@@ -9,17 +9,45 @@ from src.apps.core.audit.publisher import default_audit_publisher
 
 
 def loadConfig(config: Config = None) -> Config:
+    """将数据库设置加载到 ``Config`` 实例。
+
+    Args:
+        config: 可选的目标 ``Config`` 实例；省略时新建实例。
+
+    Returns:
+        已填充的 ``Config`` 实例。
+    """
     if config is None:
         config = Config()
     return SettingsModel.load_config(config)
 
 
 def saveConfig(obj: Config) -> Config:
+    """将 ``Config`` 实例持久化到数据库。
+
+    Args:
+        obj: 待保存的 ``Config`` 实例。
+
+    Returns:
+        保存后重新加载的 ``Config`` 实例。
+    """
     return SettingsModel.save_config(obj)
 
 
 def _cast_value(value, expected_type):
-    """类型转换，失败抛 ValueError/TypeError。"""
+    """按期望类型转换设置值，失败时抛出异常。
+
+    Args:
+        value: 原始输入值。
+        expected_type: 配置项声明的目标 Python 类型。
+
+    Returns:
+        转换后的值。
+
+    Raises:
+        ValueError: 转换失败时抛出。
+        TypeError: 无法传递给 ``expected_type`` 时抛出。
+    """
     if expected_type == bool:
         return SettingsModel.cast_to_type(value, bool)
     elif expected_type == list:
@@ -43,7 +71,15 @@ def _cast_value(value, expected_type):
 
 
 def _is_visible_if_met(visible_if: dict, data: dict) -> bool:
-    """判断 ui.visible_if 条件在当前提交数据中是否成立（未提交的依赖段按当前配置兜底）。"""
+    """判断 ``ui.visible_if`` 条件在当前提交数据中是否成立（未提交的依赖段按当前配置兜底）。
+
+    Args:
+        visible_if: 依赖路径 ``section.field`` 到期望值的映射。
+        data: 本次提交的配置更新字典。
+
+    Returns:
+        全部可见性条件满足时返回 ``True``。
+    """
     if not visible_if:
         return True
     fallback_config = None
@@ -72,12 +108,14 @@ def _is_visible_if_met(visible_if: dict, data: dict) -> bool:
 
 
 def dictToConfig(data: dict, strict: bool = False) -> Tuple[Config, List[ConfigVerifyError]]:
-    """
-    将字典数据应用到 Config 实例。
+    """将字典数据应用到 ``Config`` 实例。
 
-    返回 (config, errors)。
-    strict=True 时，有错误则不应用任何值；
-    strict=False 时，跳过校验失败的字段，其余正常应用。
+    Args:
+        data: 分组名到字段值字典的嵌套映射。
+        strict: 预留严格校验模式标记（调用方检查返回的 ``errors``）。
+
+    Returns:
+        ``(config, errors)`` 元组，包含已填充的 ``Config`` 与校验错误列表。
     """
     temp_config = Config()
     errors: List[ConfigVerifyError] = []
@@ -212,4 +250,9 @@ def dictToConfig(data: dict, strict: bool = False) -> Tuple[Config, List[ConfigV
 
 
 def get_config_service() -> ConfigService:
+    """返回 ``ConfigService`` 单例实例。
+
+    Returns:
+        ``ConfigService`` 单例。
+    """
     return ConfigService()

@@ -11,6 +11,12 @@ from src.util.response_serializers import api_success
 
 
 class SchedulerJobSerializer(serializers.Serializer):
+    """描述总览响应中单个调度任务的序列化器。
+
+    标识任务（``job_id``、``owner``、``source``）、触发方式（``kind``、``schedule``）
+    以及运行状态 ``running``；``task_type``、``payload``、``single_instance`` 为可选明细字段。
+    """
+
     job_id = serializers.CharField()
     owner = serializers.CharField()
     source = serializers.CharField()
@@ -24,6 +30,12 @@ class SchedulerJobSerializer(serializers.Serializer):
 
 
 class SchedulerOverviewResponseSerializer(serializers.Serializer):
+    """描述调度器总览载荷的响应序列化器。
+
+    ``runner_active`` 表示调度器是否持锁运行；``total`` 与 ``running`` 统计全部任务，
+    ``builtin_count`` 与 ``plugin_count`` 分别统计内置与插件任务数量，``jobs`` 存放明细列表。
+    """
+
     runner_active = serializers.BooleanField()
     total = serializers.IntegerField()
     running = serializers.IntegerField()
@@ -33,11 +45,19 @@ class SchedulerOverviewResponseSerializer(serializers.Serializer):
 
 
 class SchedulerOverviewAPIView(SerializerAPIView):
-    """调度任务总览：列出内置与插件声明的调度任务及其运行态。"""
+    """调度任务总览接口：列出内置与插件声明的调度任务及其运行态。"""
 
     response_serializer_class = SchedulerOverviewResponseSerializer
 
     @extend_schema(responses=SchedulerOverviewResponseSerializer)
     @api_permission(PERM_MANAGE_PLUGINS)
     def get(self, request):
+        """返回聚合后的调度器总览载荷。
+
+        Args:
+            request: 已认证的 DRF 请求对象。
+
+        Returns:
+            Response: 包含调度器总览字典的成功响应。
+        """
         return api_success(data=get_scheduler_overview())

@@ -51,6 +51,11 @@ REQUIRE_OTP_SETTINGS = {
 
 
 def _get_readonly_settings() -> set:
+    """返回 Config schema 中标记为只读的完整设置键集合。
+
+    Returns:
+        ``ui.readonly=True`` 的 ``section.field`` 点分键集合。
+    """
     config = Config()
     readonly_keys = set()
     for section_name in dir(config):
@@ -69,6 +74,15 @@ def _get_readonly_settings() -> set:
 
 
 def _get_current_config_item(section_key, key):
+    """从当前内存中的 Config 实体查找指定配置项。
+
+    Args:
+        section_key: 配置分组名称。
+        key: 分组内的配置项字段名。
+
+    Returns:
+        匹配的 ``ConfigItem`` 实例；未找到时返回 ``None``。
+    """
     current_config = _get_config_entity()
     section = getattr(current_config, section_key, None)
     if section is None:
@@ -80,6 +94,11 @@ def _get_current_config_item(section_key, key):
 
 
 def _get_config_entity():
+    """获取缓存的 Config 实体，若缺失则从数据库加载。
+
+    Returns:
+        当前生效的 ``Config`` 实体实例。
+    """
     config = app_setting.get_config_entity()
     if config is not None:
         return config
@@ -90,6 +109,16 @@ def _get_config_entity():
 
 
 def _setting_value_changed(section_key, key, incoming_value):
+    """判断传入设置值是否与已存储值或默认值不同。
+
+    Args:
+        section_key: 配置分组名称。
+        key: 分组内的配置项字段名。
+        incoming_value: 提交的新配置值。
+
+    Returns:
+        若与数据库记录或配置默认值不同则返回 ``True``。
+    """
     row = Settings.objects.filter(key=f"{section_key}.{key}").first()
     if row is not None:
         return str(incoming_value) != str(row.value)
@@ -101,6 +130,11 @@ def _setting_value_changed(section_key, key, incoming_value):
 
 
 def _preserve_blocked_settings(config):
+    """将受保护设置项的数据库旧值恢复到 Config 实例上。
+
+    Args:
+        config: 保存前需要保护的 ``Config`` 实例。
+    """
     # 一次取出全部受保护键，避免在循环里逐条查库
     blocked_keys = list(BLOCKED_SETTINGS)
     if not blocked_keys:
@@ -130,7 +164,15 @@ _SENSITIVE_FIELD_KEYWORDS = ('password', 'secret', 'token', 'api_key', 'apikey',
 
 
 def _is_sensitive_field(section_name: str, item_name: str) -> bool:
-    """按配置注册表与字段 UI 定义判断设置项是否需要脱敏。"""
+    """按配置注册表与字段 UI 定义判断设置项是否需要脱敏。
+
+    Args:
+        section_name: 配置分组名称。
+        item_name: 分组内的配置项字段名。
+
+    Returns:
+        若该设置值必须在 API 响应中脱敏则返回 ``True``。
+    """
     full_key = f"{section_name}.{item_name}"
     if is_registered_sensitive_config(full_key):
         return True
@@ -147,6 +189,14 @@ def _is_sensitive_field(section_name: str, item_name: str) -> bool:
 
 @api_permission(PERM_CHANGE_SETTINGS)
 def getSetting(req):
+    """返回当前全部系统与插件设置，敏感值自动脱敏。
+
+    Args:
+        req: 传入的 DRF/Django 请求对象。
+
+    Returns:
+        包含按分组组织的设置值的成功响应。
+    """
     config = _get_config_entity()
     result = {}
     for section_name in dir(config):
@@ -176,7 +226,14 @@ def getSetting(req):
 
 
 def _domain_nav_anchor(section_key: str):
-    """返回领域适配器插件应归并到的宿主导航组及锚点子段；其余返回 None。"""
+    """返回领域适配器插件应归并到的宿主导航组及锚点子段；其余返回 None。
+
+    Args:
+        section_key: 设置段键（如 ``plugin.2fa-totp``）。
+
+    Returns:
+        领域适配器插件对应的 ``(group_key, after_section)`` 元组，否则返回 ``None``。
+    """
     if not section_key.startswith('plugin.'):
         return None
     plugin_id = section_key.removeprefix('plugin.')
@@ -192,7 +249,7 @@ def _domain_nav_anchor(section_key: str):
 
 
 def build_settings_navigation(sections):
-    """依据后端导航契约（SETTING_NAV_GROUPS）构建设置中心导航。
+    """依据后端导航契约（``SETTING_NAV_GROUPS``）构建设置中心导航。
 
     宿主段按契约分组排序，组内仅保留 schema 中实际存在的段；契约未登记的
     宿主段作为独立分组追加在末尾（提示开发者补登记，同时保证不丢失）。
@@ -200,8 +257,11 @@ def build_settings_navigation(sections):
     ``oauth2-*`` / ``message-*``）按领域归并入对应系统分组，其余 ``plugin.*``
     段统一合成"插件配置"导航组，段标题取插件显示名。
 
-    :param sections: 完整设置段 schema（宿主段 + plugin.* 段）
-    :return: 导航分组列表，每项含 key/title/title_key/order/sections
+    Args:
+        sections: 完整设置段 schema（宿主段 + ``plugin.*`` 段）。
+
+    Returns:
+        导航分组列表，每项包含 ``key``、``title``、``title_key``、``order`` 与 ``sections``。
     """
     host_keys = [key for key in sections if not key.startswith('plugin.')]
     host_key_set = set(host_keys)
@@ -290,8 +350,13 @@ def build_settings_navigation(sections):
 def _plugin_section_title(sections, section_key):
     """从插件设置段的字段元数据取插件显示名及其 i18n 键。
 
-    :returns: (中文回退标题, title_key)；title_key 固定为插件语言包的
-      ``plugin.<插件 ID>.name``，由前端按当前语言渲染。
+    Args:
+        sections: 完整设置段 schema 字典。
+        section_key: 插件设置段键（``plugin.<plugin_id>``）。
+
+    Returns:
+        ``(中文回退标题, title_key)`` 元组；``title_key`` 固定为插件语言包的
+        ``plugin.<插件 ID>.name``，由前端按当前语言渲染。
     """
     plugin_id = section_key.removeprefix('plugin.')
     section_fields = sections.get(section_key) or {}
@@ -305,6 +370,14 @@ def _plugin_section_title(sections, section_key):
 
 @api_permission(PERM_CHANGE_SETTINGS)
 def getSettingSchema(req):
+    """返回完整设置项 schema 及后端声明的导航分组契约。
+
+    Args:
+        req: 传入的 DRF/Django 请求对象。
+
+    Returns:
+        包含 ``sections`` 与 ``navigation`` 的成功响应。
+    """
     config = loadConfig()
     app_setting.update_config(config)
     result = {}
@@ -353,6 +426,14 @@ def getSettingSchema(req):
 
 @api_permission(PERM_CHANGE_SETTINGS)
 def editSetting(req):
+    """校验并原子保存核心与插件设置更新。
+
+    Args:
+        req: 包含 ``validated_data`` 的 DRF/Django 请求对象。
+
+    Returns:
+        成功时返回更新后的设置响应；遇到禁止项、缺少 OTP 或校验失败时返回错误响应。
+    """
     req_json = req.validated_data
 
     all_blocked = BLOCKED_SETTINGS | _get_readonly_settings()
@@ -523,6 +604,14 @@ def editSetting(req):
 
 
 def getPageConfig(req):
+    """返回前端启动所需的公开引导配置。
+
+    Args:
+        req: 传入的 DRF/Django 请求对象。
+
+    Returns:
+        包含安装状态、站点名、OTP 与邮件配置标记的成功响应；无法确认安装状态时返回 503。
+    """
     try:
         installed = is_system_installed()
     except InstallationStateUnavailable:
@@ -543,7 +632,14 @@ def getPageConfig(req):
 
 
 def _check_component(name: str) -> dict:
-    """检查单个组件状态"""
+    """检查单个环境组件的健康状态。
+
+    Args:
+        name: 组件名称（``database``、``redis``、``s3`` 或 ``tdengine``）。
+
+    Returns:
+        包含 ``name``、``status`` 与 ``detail`` 的状态字典。
+    """
     result = {"name": name, "status": "ok", "detail": ""}
     try:
         if name == "database":
@@ -593,14 +689,28 @@ def _check_component(name: str) -> dict:
 
 @api_permission(PERM_CHANGE_SETTINGS)
 def checkEnvironment(req):
-    """环境检查（需要系统设置权限）"""
+    """检查必需与可选环境组件的运行状态。
+
+    Args:
+        req: 传入的 DRF/Django 请求对象。
+
+    Returns:
+        包含各组件检查结果列表的成功响应。
+    """
     components = ["database", "redis", "s3", "tdengine"]
     results = [_check_component(c) for c in components]
     return api_success(data=results)
 
 
 def installEnvironment(req):
-    """安装环境组件（当前为存根，仅返回提示信息）"""
+    """处理环境组件安装请求（当前为存根，仅返回提示信息）。
+
+    Args:
+        req: 可选包含 ``validated_data`` 的 DRF/Django 请求对象。
+
+    Returns:
+        提示需手动配置的成功响应；缺少 ``component`` 时返回错误响应。
+    """
     data = getattr(req, 'validated_data', {}) or {}
     component = data.get('component', '')
     if not component:
@@ -614,7 +724,15 @@ def installEnvironment(req):
 
 
 def getEnvironmentInstallStatus(req, task_id):
-    """获取环境安装状态"""
+    """获取环境组件安装任务状态。
+
+    Args:
+        req: 传入的 DRF/Django 请求对象。
+        task_id: ``installEnvironment`` 返回的任务标识。
+
+    Returns:
+        包含存根完成状态的成功响应。
+    """
     return api_success(data={
         "task_id": task_id,
         "status": "completed",

@@ -1,10 +1,17 @@
-"""
-消息模块仪表盘组件注册
-"""
+"""消息模块仪表盘组件注册。"""
 
 
 def message_notifications_provider(request, config, source):
-    """消息通知数据"""
+    """查询仪表盘展示所需的消息汇总统计与近期消息列表。
+
+    Args:
+        request: HTTP 请求对象。
+        config: 组件配置字典（支持 ``limit`` 条数限制）。
+        source: 已注册的仪表盘数据源键名。
+
+    Returns:
+        包含 ``summary`` 汇总统计与序列化 ``items`` 列表的字典。
+    """
     from src.apps.message.models import UserMessage
     from src.util.requestUtils import get_user_id_from_request
 
@@ -48,7 +55,7 @@ def message_notifications_provider(request, config, source):
 
 
 def register_dashboard():
-    """注册消息仪表盘组件"""
+    """注册内置消息通知仪表盘组件。"""
     from src.apps.dashboard.hooks import register_custom_dashboard_module
 
     register_custom_dashboard_module(

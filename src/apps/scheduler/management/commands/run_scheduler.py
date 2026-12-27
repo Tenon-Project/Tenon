@@ -20,14 +20,21 @@ from src.apps.scheduler.runner import SchedulerRunner
 
 
 def _load_enabled_plugins() -> None:
-    """加载已启用插件，使插件 scheduler_jobs 能注册到调度适配器。"""
+    """加载已启用的插件，以便其声明的 scheduler_jobs 注册到调度适配器。"""
     from src.apps.plugin.startup import load_plugins_once
 
     load_plugins_once()
 
 
 def _start_plugin_scheduler_adapter(command) -> bool:
-    """启动插件调度生产器，并准确报告单实例锁竞争结果。"""
+    """启动插件调度生产者并返回是否成功取得单实例锁。
+
+    Args:
+        command: 用于输出状态提示的管理命令实例。
+
+    Returns:
+        bool: 插件调度适配器成功启动时返回 ``True``，否则返回 ``False``。
+    """
     from src.apps.plugin.core.port_adapters import SchedulerPortAdapter
 
     started = bool(SchedulerPortAdapter.default().start())
@@ -41,17 +48,23 @@ def _start_plugin_scheduler_adapter(command) -> bool:
 
 
 def _stop_plugin_scheduler_adapter() -> None:
-    """在独立 Scheduler 退出时释放插件调度锁和后台线程。"""
+    """在独立调度器退出时释放插件调度锁并停止后台线程。"""
     from src.apps.plugin.core.port_adapters import SchedulerPortAdapter
 
     SchedulerPortAdapter.default().stop()
 
 
 def _register_plugin_scheduler_retry(runner: SchedulerRunner, command) -> None:
-    """在宿主调度循环中重试暂时未取得的插件调度锁。"""
+    """在初期未抢到插件调度锁时注册周期性重试任务。
+
+    Args:
+        runner: 当前宿主 ``SchedulerRunner`` 实例。
+        command: 用于输出状态提示的管理命令实例。
+    """
     job_id = "plugin_runtime.scheduler_port_retry"
 
     def retry_start() -> None:
+        """尝试启动 ``SchedulerPortAdapter``，成功后移除该重试任务。"""
         try:
             if _start_plugin_scheduler_adapter(command):
                 runner.remove_job(job_id)
@@ -69,9 +82,16 @@ def _register_plugin_scheduler_retry(runner: SchedulerRunner, command) -> None:
 
 
 class Command(BaseCommand):
+    """运行独立 Tenon 调度器进程的 Django 管理命令。"""
+
     help = "Run Tenon scheduler."
 
     def add_arguments(self, parser):
+        """注册调度器管理命令的命令行参数。
+
+        Args:
+            parser: Django 命令运行器传入的参数解析器。
+        """
         parser.add_argument(
             "--once",
             action="store_true",
@@ -79,9 +99,16 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        # 启动前外部依赖检查：compose 里 scheduler 直跑本命令、不经
-        # docker-entrypoint，必须自带 fail-fast（--once 一次性收敛同样先执行，
-        # 数据库/Redis 不可用时拒绝执行半套收敛逻辑）。
+        """执行启动前依赖检查，并运行一次性收敛或常驻调度循环。
+
+        Args:
+            *args: Django 透传的位置参数。
+            **options: 解析后的命令行选项（支持 ``once``）。
+
+        Raises:
+            PreflightBlockingError: 必需外部依赖未通过启动前检查时抛出。
+        """
+        # Compose 直接调用本命令而不经过 docker-entrypoint，因此在此自带 fail-fast 检查。
         try:
             ensure_preflight_passed()
         except PreflightBlockingError as exc:
@@ -103,8 +130,7 @@ class Command(BaseCommand):
             file_send_recovery = recover_file_distribution_tasks()
             playbook_recovered = recover_stale_playbook_runs()
             cluster_maintenance = reconcile_active_runs()
-            # Agent 收敛任务同样要能在一次性执行里跑：
-            # 排查"前端一直显示生成中"时用 `--once` 立即收敛，比等周期任务快。
+            # 在一次性执行模式下同步运行 Agent 收敛任务，便于快速恢复。
             agent_rollup = agent_maintenance.rollup_hourly()
             agent_reclaimed = agent_maintenance.reclaim_stale_runs()
             agent_install_reclaimed = agent_maintenance.reclaim_stale_extension_installs()
@@ -133,9 +159,8 @@ class Command(BaseCommand):
         runner = SchedulerRunner()
         _load_enabled_plugins()
 
-        # 驱动插件 scheduler_jobs：由 SchedulerPortAdapter 内部 BackgroundScheduler
-        # 调用 _tick，将任务入队到 plugin-scheduler 队列；独立的 run_worker 进程
-        # 消费该队列并调用 host_register_worker_handler 注册的处理器。
+        # 驱动插件 scheduler_jobs：SchedulerPortAdapter 将任务投递到 plugin-scheduler 队列，
+        # 由独立的 run_worker 进程消费。
         plugin_scheduler_started = False
         try:
             plugin_scheduler_started = _start_plugin_scheduler_adapter(self)
@@ -149,7 +174,5 @@ class Command(BaseCommand):
         try:
             runner.run_forever()
         finally:
-            # SchedulerRunner 的 SIGTERM handler 会让 run_forever 返回，但
-            # Plugin Scheduler 使用独立 Redis 锁。这里必须显式释放它，
-            # 否则容器重启会遗留整个 TTL，期间工作区续租不会被驱动。
+            # 退出时显式释放独立的插件调度 Redis 锁，避免重启后工作区续租受阻塞直至 TTL 过期。
             _stop_plugin_scheduler_adapter()

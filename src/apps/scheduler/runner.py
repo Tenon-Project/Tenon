@@ -1,4 +1,4 @@
-"""Scheduler runner — 带 misfire 策略和单实例锁的调度器运行器。"""
+"""带错峰策略与单实例锁的调度器运行器。"""
 from __future__ import annotations
 
 import signal
@@ -20,7 +20,7 @@ from src.util.logger import Log
 
 @dataclass(frozen=True)
 class MisfirePolicy:
-    """调度器 misfire 处理策略。"""
+    """调度器的错峰（misfire）处理策略。"""
     coalesce: bool = True
     max_instances: int = 1
     misfire_grace_time: int = 60
@@ -31,6 +31,12 @@ DEFAULT_MISFIRE = MisfirePolicy()
 
 @dataclass(frozen=True)
 class _RegisteredJob:
+    """记录已添加任务触发配置的内部描述符。
+
+    ``kind`` 为 ``"interval"`` 或 ``"cron"``；间隔任务使用 ``seconds``，
+    cron 任务使用 ``hour``、``minute`` 和 ``day_of_week``。
+    """
+
     kind: str
     job_id: str
     func: Callable
@@ -42,7 +48,7 @@ class _RegisteredJob:
 
 
 class SchedulerRunner:
-    """带单实例锁和 misfire 策略的调度器运行器。"""
+    """带单实例锁和错峰策略的调度器运行器。"""
 
     def __init__(
         self,
@@ -50,6 +56,13 @@ class SchedulerRunner:
         misfire: MisfirePolicy | None = None,
         lock_ttl: int = 120,
     ):
+        """使用可选的注册表和错峰策略初始化调度器运行器。
+
+        Args:
+            registry: 可选任务注册表；省略时新建实例。
+            misfire: 可选错峰策略；默认使用 ``DEFAULT_MISFIRE``。
+            lock_ttl: 单实例 Redis 锁 TTL（秒）。
+        """
         self.registry = registry or SchedulerRegistry()
         self.misfire = misfire or DEFAULT_MISFIRE
         self._lock = SchedulerLock("scheduler_runner", ttl=lock_ttl)
@@ -68,7 +81,14 @@ class SchedulerRunner:
         *,
         owner: str = "scheduler",
     ) -> None:
-        """注册一个 interval 类型的 job。"""
+        """注册按固定间隔触发的任务。
+
+        Args:
+            func: 每次触发时调用的无参可调用对象。
+            job_id: 唯一任务标识。
+            seconds: 触发间隔秒数。
+            owner: 任务归属模块或子系统名。
+        """
         self.registry.register(SchedulerJob(job_id=job_id, owner=owner, queue="default"))
         job = _RegisteredJob(
             kind="interval",
@@ -90,7 +110,16 @@ class SchedulerRunner:
         day_of_week: int | str = "*",
         owner: str = "scheduler",
     ) -> None:
-        """注册一个 cron 类型的 job。"""
+        """注册按 cron 表达式触发的任务。
+
+        Args:
+            func: 匹配 cron 表达式时调用的无参可调用对象。
+            job_id: 唯一任务标识。
+            hour: cron 小时字段。
+            minute: cron 分钟字段。
+            day_of_week: cron 星期字段。
+            owner: 任务归属模块或子系统名。
+        """
         self.registry.register(SchedulerJob(job_id=job_id, owner=owner, queue="default"))
         job = _RegisteredJob(
             kind="cron",
@@ -105,7 +134,14 @@ class SchedulerRunner:
         self._schedule_job(job)
 
     def remove_job(self, job_id: str) -> bool:
-        """移除已注册的 job。返回 True 表示当前 runner 中存在过该 job。"""
+        """从运行器与活动调度器中移除指定任务。
+
+        Args:
+            job_id: 待移除的任务标识。
+
+        Returns:
+            bool: 若当前运行器中曾存在该任务则返回 ``True``，否则返回 ``False``。
+        """
         existed = self._jobs.pop(job_id, None) is not None
         if self._scheduler is not None:
             try:
@@ -116,6 +152,11 @@ class SchedulerRunner:
         return existed
 
     def _schedule_job(self, job: _RegisteredJob) -> None:
+        """将已登记的任务描述符挂载到活动 APScheduler 实例。
+
+        Args:
+            job: 内部已注册任务描述符。
+        """
         if self._scheduler is None:
             return
         if job.kind == "interval":
@@ -137,8 +178,17 @@ class SchedulerRunner:
         )
 
     def _wrap_job(self, job_id: str, func: Callable) -> Callable:
-        """包装 job：加锁 + DB 连接检查。"""
+        """为任务可调用对象包装幂等锁和数据库连接健康检查。
+
+        Args:
+            job_id: 用于加锁和记录日志的唯一任务标识。
+            func: 底层无参任务函数。
+
+        Returns:
+            Callable: 可安全注册到 APScheduler 的包装函数。
+        """
         def wrapper():
+            """持有 ``JobLock`` 执行底层任务。"""
             lock = JobLock(job_id)
             with lock.guard() as can_run:
                 if not can_run:
@@ -157,7 +207,14 @@ class SchedulerRunner:
         return wrapper
 
     def start(self, *, install_signal_handlers: bool = True) -> bool:
-        """尝试获取锁并启动调度器。返回 True 表示成功启动。"""
+        """获取单实例锁并初始化后台调度器。
+
+        Args:
+            install_signal_handlers: 是否将 ``SIGTERM`` 与 ``SIGINT`` 绑定至 ``stop()``。
+
+        Returns:
+            bool: 成功持锁并初始化调度器时返回 ``True``，否则返回 ``False``。
+        """
         if not self._lock.acquire():
             holder = self._lock.current_owner()
             Log.info(
@@ -178,10 +235,16 @@ class SchedulerRunner:
         return True
 
     def start_background(self, *, install_signal_handlers: bool = False) -> bool:
-        """启动非阻塞调度器，并持续续租单实例锁。
+        """非阻塞启动调度器，并在后台线程持续续租单实例锁。
 
-        embedded worker 使用该入口，避免阻塞 ASGI 进程，同时不接管宿主
-        进程的信号处理器。独立 ``run_scheduler`` 命令可显式传入 ``True``。
+        供嵌入式 worker 使用以避免阻塞 ASGI 进程及接管信号处理器；独立
+        ``run_scheduler`` 命令传入 ``True``。
+
+        Args:
+            install_signal_handlers: 是否将 ``SIGTERM`` 与 ``SIGINT`` 绑定至 ``stop()``。
+
+        Returns:
+            bool: 启动成功返回 ``True``，否则返回 ``False``。
         """
         if not self.start(install_signal_handlers=install_signal_handlers):
             return False
@@ -204,7 +267,7 @@ class SchedulerRunner:
         return True
 
     def _refresh_lock_loop(self) -> None:
-        """以固定频率续租调度器单实例锁，失效后安全停止。"""
+        """按固定周期续租单实例锁，续租失败时安全停止调度器。"""
         while not self._refresh_stop_event.wait(30):
             if not self._running:
                 return
@@ -215,12 +278,13 @@ class SchedulerRunner:
             self._record_jobs()
 
     def _record_jobs(self) -> None:
+        """通过锁持有者键将活动 APScheduler 任务触发器发布到 Redis。"""
         scheduler = self._scheduler
         if scheduler is not None:
             self._lock.record_jobs({job.id: str(job.trigger) for job in scheduler.get_jobs()})
 
     def run_forever(self) -> None:
-        """启动调度器并阻塞运行。"""
+        """以后台模式启动调度器并阻塞等待直至停止。"""
         if not self.start_background(install_signal_handlers=True):
             return
         try:
@@ -232,7 +296,7 @@ class SchedulerRunner:
             self.stop()
 
     def stop(self) -> None:
-        """停止调度器并释放锁。"""
+        """停止续租线程、关闭 APScheduler 并释放单实例锁。"""
         self._running = False
         self._refresh_stop_event.set()
         refresh_thread = self._refresh_thread

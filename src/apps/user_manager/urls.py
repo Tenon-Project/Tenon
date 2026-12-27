@@ -22,7 +22,7 @@ urlpatterns = [
     path('me/login-devices', views.CurrentUserLoginDevicesAPIView.as_view(), name='user-login-devices'),
     path('me/login-devices/<uuid:session_id>', views.CurrentUserLoginDeviceDetailAPIView.as_view(), name='user-login-device-detail'),
     path('me/avatar/upload', views.CurrentUserAvatarUploadAPIView.as_view(), name='user-avatar-upload'),
-    # 头像预签名直传：客户端拿预签名 URL 直接上传，不经面板中转
+    # 头像预签名直传：客户端获取预签名 URL 后直接上传，不经面板中转
     path('me/avatar/upload/presign', views.CurrentUserAvatarPresignAPIView.as_view(), name='user-avatar-presign'),
     path('me/avatar/upload/confirm', views.CurrentUserAvatarConfirmAPIView.as_view(), name='user-avatar-confirm'),
     path('me/avatar', views.CurrentUserAvatarAPIView.as_view(), name='user-avatar'),

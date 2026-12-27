@@ -1,9 +1,8 @@
-"""P1-13 身份事件发布链测试：删除用户 / 密码重置补发 identity.user_sessions_revoked。
+"""P1-13 删除用户与密码重置场景的身份事件发布链测试。
 
-此前只有登出与禁用两个流程发布该事件；删除用户、管理员重置密码与自助
-修改密码三个流程撤销了会话却不广播事实，订阅插件（如 identity 同步）无法
-清理该用户的派生授权状态。本文件验证三个流程的事件发布与会话吊销，以及
-扩展后 reason 契约的正反向校验。
+此前仅登出与禁用账户会发送 ``identity.user_sessions_revoked``。本文件验证
+删除用户、管理员重置密码与自助改密同样吊销会话并记录该事件，同时覆盖扩展后
+reason 契约的正反向校验。
 """
 from __future__ import annotations
 
@@ -20,7 +19,15 @@ from src.apps.core.contracts.identity_events import USER_SESSION_REVOCATION_REAS
 
 
 def _make_logged_in_device(user_id: int, device_name: str) -> UserLoginDevice:
-    """构造一个在册登录设备（用于验证密码重置后的全量吊销）。"""
+    """创建一条活跃登录设备记录，用于验证会话吊销。
+
+    Args:
+        user_id: 所属用户 ID。
+        device_name: 用于构造测试令牌标识的设备名称。
+
+    Returns:
+        创建的活跃 ``UserLoginDevice`` 记录。
+    """
     return UserLoginDevice.objects.create(
         user_id=user_id,
         device_name=device_name,
@@ -32,15 +39,17 @@ def _make_logged_in_device(user_id: int, device_name: str) -> UserLoginDevice:
 
 
 class ReasonContractTests(TestCase):
-    """reason 集扩展契约（正向 + 反向）。"""
+    """会话吊销原因集合的正反向契约测试。"""
 
     def test_new_reasons_are_accepted_by_contract(self):
+        """验证契约包含 logout、disable、deleted 与 password_reset。"""
         self.assertEqual(
             USER_SESSION_REVOCATION_REASONS,
             frozenset({"logout", "disable", "deleted", "password_reset"}),
         )
 
     def test_unknown_reason_is_still_rejected(self):
+        """验证未识别的吊销原因仍抛出 ValueError。"""
         from src.apps.auth.services.session_revocation_events import record_user_sessions_revoked
 
         with self.assertRaises(ValueError):
@@ -48,9 +57,10 @@ class ReasonContractTests(TestCase):
 
 
 class DeleteUserEventTests(BaseTestCase):
-    """删除用户广播 reason=deleted 的事实。"""
+    """验证删除用户发出 ``reason=deleted`` 的吊销事件。"""
 
     def test_delete_user_records_deleted_event(self):
+        """验证删除用户会清理活跃设备并记录 deleted 事件。"""
         from src.apps.user_manager.api.user_manager import delUser
         from src.apps.user_manager.models import User
 
@@ -82,14 +92,15 @@ class DeleteUserEventTests(BaseTestCase):
             user_id=target.id, reason=UserSessionRevocationEvent.REASON_DELETED,
         ).first()
         self.assertIsNotNone(event)
-        # 删除流程按 FK 级联清除在册设备会话（等效全量吊销）。
+        # 删除流程按外键级联清除在册设备会话（等效全量吊销）。
         self.assertFalse(UserLoginDevice.objects.filter(id=device.id).exists())
 
 
 class AdminPasswordResetEventTests(BaseTestCase):
-    """管理员重置密码广播 reason=password_reset 并吊销全部会话。"""
+    """验证管理员重置密码发出 ``password_reset`` 并吊销全部会话。"""
 
     def test_admin_password_reset_records_event_and_revokes_devices(self):
+        """验证管理员重置密码记录事件并吊销活跃设备。"""
         from src.apps.user_manager.api.user_manager import setUserInfo
         from src.apps.user_manager.models import User
 
@@ -133,10 +144,10 @@ class AdminPasswordResetEventTests(BaseTestCase):
 
 
 class UnauthorizedUserRejectionTests(BaseTestCase):
-    """三身份反向：无权/普通用户不得删他人或改他人密码，且不产生事件。"""
+    """验证无权用户无法删除他人或重置他人密码。"""
 
     def test_regular_user_cannot_delete_other_user(self):
-        """普通用户删他人：api_permission 拒绝（403），事件不产生。"""
+        """验证普通用户删除他人被 403 拒绝且不产生事件。"""
         from src.apps.user_manager.api.user_manager import delUser
         from src.apps.user_manager.models import User
         from rest_framework.parsers import JSONParser
@@ -169,7 +180,7 @@ class UnauthorizedUserRejectionTests(BaseTestCase):
         )
 
     def test_regular_user_cannot_reset_other_user_password(self):
-        """普通用户改他人密码：api_permission 拒绝（403），事件与吊销不产生。"""
+        """验证普通用户重置他人密码被 403 拒绝且不产生吊销与事件。"""
         from src.apps.user_manager.api.user_manager import setUserInfo
         from src.apps.user_manager.models import User
         from rest_framework.parsers import JSONParser
@@ -208,9 +219,17 @@ class UnauthorizedUserRejectionTests(BaseTestCase):
 
 
 class SelfPasswordChangeEventTests(BaseTestCase):
-    """自助改密广播 reason=password_reset 并吊销全部会话（含当前）。"""
+    """验证自助改密发出 ``password_reset`` 并吊销全部会话。"""
 
     def _request(self, payload: dict) -> object:
+        """构造携带已校验改密载荷的 POST 请求。
+
+        Args:
+            payload: 包含新旧密码与验证码的字典。
+
+        Returns:
+            附加了 ``validated_data`` 的 Django WSGIRequest 对象。
+        """
         request = RequestFactory().post(
             "/api/user/password", data=payload, content_type="application/json",
         )
@@ -218,6 +237,7 @@ class SelfPasswordChangeEventTests(BaseTestCase):
         return request
 
     def test_self_password_change_records_event_and_revokes_devices(self):
+        """验证自助改密记录事件并吊销活跃设备。"""
         from src.apps.user_manager.api.userInfo import setPassword
 
         device = _make_logged_in_device(self.regular_user.id, "device-self-change")

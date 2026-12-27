@@ -1,1 +1,1 @@
-"""Scheduler registry, locks, and management command integration."""
+"""调度器注册表、分布式锁与管理命令集成。"""

@@ -1,2 +1,2 @@
-"""Performance budgets and probes."""
+"""性能预算与探针模块。"""
 

@@ -1,4 +1,4 @@
-"""消息中心事件订阅 —— 监听核心域事件，按集群权限边界通过模板契约派发通知。"""
+"""消息中心事件订阅，监听核心域事件并按集群权限边界通过模板契约派发通知。"""
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +27,11 @@ _DB_WORKER_POOL_MAX_WAIT_SECONDS = 15
 
 
 def _db_worker_pool() -> concurrent.futures.ThreadPoolExecutor:
-    """惰性创建有界工作线程池。"""
+    """惰性创建有界数据库工作线程池。
+
+    Returns:
+        进程级复用的 ``ThreadPoolExecutor`` 实例。
+    """
     global _DB_WORKER_POOL
     if _DB_WORKER_POOL is None:
         _DB_WORKER_POOL = concurrent.futures.ThreadPoolExecutor(
@@ -39,15 +43,24 @@ def _db_worker_pool() -> concurrent.futures.ThreadPoolExecutor:
 def _async_db_safe(fn: Callable[[DomainEvent], None]) -> Callable[[DomainEvent], None]:
     """订阅者入口包装：发布方处于运行中事件循环时，整体切到工作线程执行。
 
-    订阅者注册为同步回调，但发布方可能在异步上下文中（调度器恢复任务的
-    事件循环、WS 消费者）。Django 禁止在带异步标记的线程执行同步 ORM
-    （SynchronousOnlyOperation），该异常会沿事件总线冒泡并被发布方的
-    try/except 吞掉，导致通知静默丢失且无告警（实测 TDengine 恢复通知
-    缺失即此路径：调度器恢复任务在事件循环内 mark_ok）。工作线程无异步
-    标记，同步 ORM 可安全执行；阻塞时长仅为一次数据库往返。
+    订阅者注册为同步回调，但发布方可能在异步上下文中（调度器恢复任务的事件循环、
+    WS 消费者）。Django 禁止在带异步标记的线程执行同步 ORM（``SynchronousOnlyOperation``），
+    该异常会被发布方的 try/except 吞掉并导致通知静默丢失。切换到工作线程可清除异步
+    上下文并安全执行同步 ORM。
+
+    Args:
+        fn: 同步域事件处理器。
+
+    Returns:
+        可在同步与异步线程中安全调用的包装回调函数。
     """
     @functools.wraps(fn)
     def _wrapper(event: DomainEvent) -> None:
+        """在存在运行中事件循环时提交至工作线程池执行 ``fn``，否则直接调用。
+
+        Args:
+            event: 传递给订阅者的域事件对象。
+        """
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -59,6 +72,15 @@ def _async_db_safe(fn: Callable[[DomainEvent], None]) -> Callable[[DomainEvent],
 
 
 def _rate_limit_acquire(event_type: str, entity_id: str) -> bool:
+    """为指定事件类型与实体获取缓存通知限流令牌。
+
+    Args:
+        event_type: 事件类型标识。
+        entity_id: 用于去重限流的目标实体标识。
+
+    Returns:
+        允许派发通知时返回 ``True``，被限流时返回 ``False``。
+    """
     if not entity_id:
         return True
     key = f"{CACHE_PREFIX_NOTIFICATION_RATE_LIMIT}{event_type}:{entity_id}"
@@ -70,6 +92,14 @@ def _rate_limit_acquire(event_type: str, entity_id: str) -> bool:
 
 
 def _operator_user_ids_for_group(group) -> set[int]:
+    """收集节点组的负责人及持有有效访问策略的操作员用户 ID。
+
+    Args:
+        group: ``Node_Group`` 实例或 ``None``。
+
+    Returns:
+        对 ``group`` 具备操作权限的用户 ID 集合。
+    """
     from src.apps.group.manager.repositories.group_access_repository import (
         GroupAccessRepository,
     )
@@ -103,11 +133,28 @@ def _send_to_users(
     template_key: str = "",
     variables: dict | None = None,
 ) -> int:
+    """通过 ``NotificationService`` 向指定用户集合派发通知。
+
+    Args:
+        title: 通知标题。
+        content: 通知正文。
+        user_ids: 目标收件人用户 ID 集合。
+        link_url: 可选站内相对跳转地址。
+        link_label: 可选跳转按钮文案。
+        category: 消息分类标识。
+        level: 消息级别。
+        source: 来源模块标识。
+        template_key: 可选模板标识。
+        variables: 可选模板渲染变量字典。
+
+    Returns:
+        实际投递的用户数；无收件人或失败时返回 ``0``。
+    """
     if not user_ids:
         return 0
     try:
         # 兼容现有测试 mock `NotificationService.send_messages_bulk` 的路径：
-        # 当未覆写模板时沿用直接文本渲染后调用 send_messages_bulk，同时补齐元数据与异步渠道分发。
+        # 带模板标识时走 `send_notification_request`，其余情况直接调用 `send_messages_bulk`。
         if template_key:
             result = NotificationService.send_notification_request(
                 NotificationRequest(
@@ -143,6 +190,11 @@ def _send_to_users(
 
 @_async_db_safe
 def _on_node_offline(event: DomainEvent) -> None:
+    """节点离线时通知所属集群的操作员。
+
+    Args:
+        event: 携带节点 ``uuid`` 与可选 ``name`` 的域事件。
+    """
     payload = event.payload if isinstance(event.payload, dict) else {}
     node_uuid = payload.get("uuid")
     node_name = payload.get("name") or node_uuid or ""
@@ -181,6 +233,11 @@ def _on_node_offline(event: DomainEvent) -> None:
 
 @_async_db_safe
 def _on_cluster_task_run_finished(event: DomainEvent) -> None:
+    """集群任务存在失败节点时通知所属集群操作员。
+
+    Args:
+        event: 携带任务运行结果元数据的域事件。
+    """
     payload = event.payload if isinstance(event.payload, dict) else {}
     task_uuid = payload.get("task_uuid")
     if not task_uuid:
@@ -234,6 +291,11 @@ def _on_cluster_task_run_finished(event: DomainEvent) -> None:
 
 @_async_db_safe
 def _on_node_tags_changed(event: DomainEvent) -> None:
+    """节点标签变更时通知包含动态规则的集群操作员。
+
+    Args:
+        event: 携带节点 ``uuid`` 与可选 ``name`` 的域事件。
+    """
     payload = event.payload if isinstance(event.payload, dict) else {}
     node_uuid = payload.get("uuid")
     node_name = payload.get("name") or payload.get("node_name") or node_uuid or ""
@@ -286,6 +348,11 @@ _SUBSCRIBER_OWNER = "system"
 
 
 def _plugin_bus_node_offline(event) -> None:
+    """将插件事件总线的 ``node.offline`` 事件适配转发给域事件处理器。
+
+    Args:
+        event: 携带 ``data`` 映射的插件事件对象。
+    """
     payload = getattr(event, "data", None)
     if not isinstance(payload, dict):
         return
@@ -293,6 +360,15 @@ def _plugin_bus_node_offline(event) -> None:
 
 
 def _make_domain_event(event_type: str, payload: dict) -> DomainEvent:
+    """根据事件类型与载荷字典构造合成 ``DomainEvent`` 对象。
+
+    Args:
+        event_type: 事件类型字符串。
+        payload: 事件载荷字典。
+
+    Returns:
+        构造出的 ``DomainEvent`` 实例。
+    """
     from datetime import datetime
     import uuid as _uuid
 
@@ -306,6 +382,13 @@ def _make_domain_event(event_type: str, payload: dict) -> DomainEvent:
 
 
 def _subscribe_domain_once(bus, event_name: str, handler) -> None:
+    """避免重复注册，向域事件总线订阅处理器。
+
+    Args:
+        bus: 域事件总线实例。
+        event_name: 待订阅的事件名称。
+        handler: 订阅回调函数。
+    """
     existing = bus._subscribers.get(event_name, ())
     if any(item is handler for item in existing):
         return
@@ -313,6 +396,13 @@ def _subscribe_domain_once(bus, event_name: str, handler) -> None:
 
 
 def _subscribe_plugin_once(bus, event_name: str, handler) -> None:
+    """避免重复注册，向插件事件总线订阅处理器。
+
+    Args:
+        bus: 插件事件总线实例。
+        event_name: 待订阅的事件名称。
+        handler: 订阅回调函数。
+    """
     for subscriber in bus.get_subscribers(event_name):
         if subscriber["handler"] is handler:
             return
@@ -321,6 +411,11 @@ def _subscribe_plugin_once(bus, event_name: str, handler) -> None:
 
 @_async_db_safe
 def _on_tdengine_state_changed(event: DomainEvent) -> None:
+    """TDengine 降级或恢复时通知超级管理员。
+
+    Args:
+        event: TDengine 状态切换域事件。
+    """
     from src.apps.permission_manager.models import UserGroupMembership
 
     event_type = event.event_type
@@ -364,6 +459,11 @@ def _on_tdengine_state_changed(event: DomainEvent) -> None:
 
 @_async_db_safe
 def _on_s3_state_changed(event: DomainEvent) -> None:
+    """S3 对象存储降级或恢复时通知超级管理员。
+
+    Args:
+        event: S3 存储状态切换域事件。
+    """
     from src.apps.permission_manager.models import UserGroupMembership
 
     event_type = event.event_type
@@ -406,6 +506,11 @@ def _on_s3_state_changed(event: DomainEvent) -> None:
 
 @_async_db_safe
 def _on_plugin_load_failed(event: DomainEvent) -> None:
+    """已启用插件加载失败时通知有效的超级管理员。
+
+    Args:
+        event: 插件加载失败域事件。
+    """
     from django.db.models import Q
     from django.utils import timezone
     from src.apps.permission_manager.models import UserGroupMembership
@@ -451,6 +556,7 @@ def _on_plugin_load_failed(event: DomainEvent) -> None:
 
 
 def register_notification_subscribers() -> None:
+    """幂等地在插件总线与域事件总线上注册全部通知订阅者。"""
     from src.apps.plugin.core.event_bus import EventBus
     from src.apps.s3_storage.state import S3_EVENT_DEGRADED, S3_EVENT_RECOVERED
     from src.apps.tdengine.degradation import (

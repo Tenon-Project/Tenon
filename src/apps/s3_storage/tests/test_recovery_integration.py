@@ -1,4 +1,4 @@
-"""对象存储故障、回迁与票据的集成回归。"""
+"""对象存储故障、回迁与票据的集成回归测试。"""
 
 import hashlib
 import os
@@ -20,7 +20,15 @@ from src.util import s3Utils
 
 @pytest.fixture
 def isolated_store(settings, tmp_path):
-    """为每个用例配置独立本地对象目录。"""
+    """为每个测试用例配置独立的本地对象目录。
+
+    Args:
+        settings: pytest-django 提供的 settings fixture。
+        tmp_path: pytest 提供的临时目录。
+
+    Yields:
+        dict: 更新后的 ``settings.S3`` 配置字典。
+    """
     settings.S3 = {**settings.S3, 'LOCAL_ROOT': str(tmp_path / 'objects'), 'BUCKET': 'fallback-integration', 'ENDPOINT': ''}
     state._cache_clear_degraded()
     yield settings.S3
@@ -28,7 +36,11 @@ def isolated_store(settings, tmp_path):
 
 
 def test_local_prefix_and_atomic_compose(isolated_store):
-    """前缀按对象名匹配，缺失分片保留原目标。"""
+    """验证前缀按对象名匹配，且缺失分片时保留原目标对象。
+
+    Args:
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     bucket = isolated_store['BUCKET']
     assert s3Utils.upload_bytes_to_s3(b'one', 'group/a')
     assert s3Utils.upload_bytes_to_s3(b'two', 'group/ab')
@@ -45,6 +57,12 @@ def test_local_prefix_and_atomic_compose(isolated_store):
 
 
 def test_remote_compose_uses_minio_compose_sources(settings, isolated_store):
+    """验证远端合成会向 MinIO 客户端传入 ``ComposeSource`` 实例。
+
+    Args:
+        settings: pytest-django 提供的 settings fixture。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     from minio.commonconfig import ComposeSource
 
     settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
@@ -58,7 +76,12 @@ def test_remote_compose_uses_minio_compose_sources(settings, isolated_store):
 
 
 def test_remote_compose_single_source_uses_server_side_copy(settings, isolated_store):
-    """单源合成在类型一致时走复制，绕开 RustFS 极小单段 compose 的伪磁盘满。"""
+    """验证单源合成在类型一致时优先走服务端复制，绕开 RustFS 极小单段 compose 误报。
+
+    Args:
+        settings: pytest-django 提供的 settings fixture。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     from minio.commonconfig import CopySource
 
     settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
@@ -77,7 +100,12 @@ def test_remote_compose_single_source_uses_server_side_copy(settings, isolated_s
 
 
 def test_remote_compose_single_source_copy_failure_does_not_relay_through_panel(settings, isolated_store):
-    """服务端复制失败时交给 compose，不允许先全量 get+put 经 Panel 中转。"""
+    """验证服务端复制失败时退回 compose，不经 Panel 全量中转。
+
+    Args:
+        settings: pytest-django 提供的 settings fixture。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
     info = SimpleNamespace(content_type='application/octet-stream')
     with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
@@ -91,7 +119,12 @@ def test_remote_compose_single_source_copy_failure_does_not_relay_through_panel(
 
 
 def test_remote_compose_single_source_keeps_requested_content_type(settings, isolated_store):
-    """源类型与目标类型不一致时不能用复制保留旧 Content-Type。"""
+    """验证请求类型与源类型不同时改走 compose 以保留目标 Content-Type。
+
+    Args:
+        settings: pytest-django 提供的 settings fixture。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
     info = SimpleNamespace(content_type='application/zip')
     with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
@@ -106,7 +139,12 @@ def test_remote_compose_single_source_keeps_requested_content_type(settings, iso
 
 
 def test_remote_compose_single_source_missing_object_skips_copy(settings, isolated_store):
-    """源对象不存在时跳过复制，交 compose 处理。"""
+    """验证源对象缺失时跳过服务端复制并交由 compose 处理。
+
+    Args:
+        settings: pytest-django 提供的 settings fixture。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     settings.S3 = {**isolated_store, 'ENDPOINT': 'rustfs:9000'}
     with patch.object(s3Utils, 'get_s3_client') as get_client, patch.object(s3Utils, 'ensure_bucket_exists'), \
             patch.object(s3Utils, 'get_s3_object_info', return_value=None):
@@ -117,14 +155,23 @@ def test_remote_compose_single_source_missing_object_skips_copy(settings, isolat
 
 
 def test_local_single_source_compose_preserves_bytes(isolated_store):
-    """本地模式单源合成仍按流式拼接写入目标。"""
+    """验证本地模式单源合成经流式复制完整保留字节内容。
+
+    Args:
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     assert s3Utils.upload_bytes_to_s3(b'local-bytes', 'local-source')
     assert s3Utils.compose_s3_object('local-target', ['local-source'])
     assert local_backend.read_bytes(isolated_store['BUCKET'], 'local-target') == b'local-bytes'
 
 
 def test_ticket_rejects_other_bucket_and_enforces_upload_size(client, isolated_store):
-    """实际代理路由检查桶和已签名的字节上限。"""
+    """验证票据代理路由校验存储桶绑定与签名大小上限。
+
+    Args:
+        client: Django 测试客户端。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     other_ticket = issue_ticket(op='put', bucket='old-bucket', key='file')
     response = client.put(f'/api/s3/storage/object/{other_ticket}', b'ok', content_type='text/plain')
     assert response.status_code == 403
@@ -137,7 +184,12 @@ def test_ticket_rejects_other_bucket_and_enforces_upload_size(client, isolated_s
 
 
 async def test_asgi_ticket_download_streams_in_bounded_chunks(async_client, isolated_store):
-    """ASGI 端点以异步迭代器分块发送大对象。"""
+    """验证 ASGI 代理端点通过异步迭代器分块发送大对象。
+
+    Args:
+        async_client: Django 异步测试客户端。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     payload = b'a' * (1024 * 1024) + b'tail'
     local_backend.put_bytes(isolated_store['BUCKET'], 'large', payload)
     response = await async_client.get(s3Utils.get_presigned_url('large'))
@@ -152,7 +204,11 @@ async def test_asgi_ticket_download_streams_in_bounded_chunks(async_client, isol
 
 @pytest.mark.django_db
 def test_recovery_keeps_local_when_remote_integrity_check_fails(isolated_store):
-    """上传成功回执不足以删除本地副本，必须读回远端摘要。"""
+    """验证仅凭上传成功不足以删除本地副本，必须通过远端摘要校验。
+
+    Args:
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     isolated_store['ENDPOINT'] = '127.0.0.1:1'
     state.mark_degraded()
     assert s3Utils.upload_bytes_to_s3(b'expected', 'file')
@@ -169,7 +225,11 @@ def test_recovery_keeps_local_when_remote_integrity_check_fails(isolated_store):
 
 
 def test_redirect_keeps_local_write_that_arrives_during_signing(isolated_store):
-    """签名期间出现待迁副本时保留 Django 下载路径。"""
+    """验证签名期间出现待迁本地写入时继续保留 Django 下载路径。
+
+    Args:
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     isolated_store['ENDPOINT'] = '127.0.0.1:1'
     until = int(datetime.now(timezone.utc).timestamp()) + 60
     with patch.object(s3Utils, '_has_current_local', side_effect=[False, True]), patch.object(
@@ -183,7 +243,12 @@ def test_redirect_keeps_local_write_that_arrives_during_signing(isolated_store):
 @pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_real_minio_ticket_survives_outage_and_replay(client, isolated_store):
-    """通过真实 MinIO、数据库和票据 API 验证降级与回迁。"""
+    """通过真实 MinIO 实例、数据库和票据 API 端到端验证降级与回迁。
+
+    Args:
+        client: Django 测试客户端。
+        isolated_store: 隔离的本地 S3 配置 fixture。
+    """
     endpoint = os.getenv('SM_TEST_MINIO_ENDPOINT')
     if not endpoint:
         pytest.skip('需要隔离的 MinIO 测试实例')

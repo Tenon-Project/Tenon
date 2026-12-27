@@ -24,7 +24,14 @@ from src.util.response_serializers import api_fail, api_success, i18n_text
 
 
 def send_email(message: MessageBody):
-    """发送邮件接口（保留向后兼容）。"""
+    """发送邮件接口（保留向后兼容）。
+
+    Args:
+        message: 包含正文和收件人范围的消息封装对象。
+
+    Returns:
+        发送成功返回 ``True``，失败返回 ``False``。
+    """
     try:
         send(message)
         return True
@@ -46,6 +53,14 @@ def send_email(message: MessageBody):
 
 
 def get_meta(request):
+    """返回消息模块元数据及当前用户的消息权限。
+
+    Args:
+        request: DRF HTTP 请求对象。
+
+    Returns:
+        包含分类、级别、渠道及权限标志的 API 响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     can_send = bool(user and authz.check_user_permission(user, "message.send"))
     can_manage_templates = bool(user and authz.check_user_permission(user, "message.template.manage"))
@@ -59,7 +74,14 @@ def get_meta(request):
 
 
 def get_message_list(request):
-    """获取当前用户消息列表（统一委托 NotificationService，支持 keyword/category/level/starred 筛选）。"""
+    """获取当前用户消息列表（统一委托 ``NotificationService``，支持 keyword/category/level/starred 筛选）。
+
+    Args:
+        request: 包含查询参数的 DRF HTTP 请求对象。
+
+    Returns:
+        包含分页消息列表及统计数据的 API 响应。
+    """
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id)
     params = getattr(request, "validated_query_params", None) or request.query_params
@@ -85,6 +107,15 @@ def get_message_list(request):
 
 
 def get_by_id(request, message_id=None):
+    """获取当前用户的单条消息详情并自动标记为已读。
+
+    Args:
+        request: DRF HTTP 请求对象。
+        message_id: 路径参数中的消息 ID；为空时回退读取查询参数 ``id``。
+
+    Returns:
+        包含消息详情的 API 响应，消息不存在时返回失败响应。
+    """
     msg_id = message_id or request.query_params.get('id')
     user = get_user_by_id(get_user_id_from_request(request))
     default_audit_publisher.write_access_log(user, request, "站内信", f"根据message_id获取消息：{msg_id}")
@@ -95,6 +126,15 @@ def get_by_id(request, message_id=None):
 
 
 def update_state_by_id(request, message_id):
+    """更新单条消息的已读或星标状态。
+
+    Args:
+        request: 包含已校验更新字段的 DRF HTTP 请求对象。
+        message_id: 目标消息 ID。
+
+    Returns:
+        包含更新后消息详情的 API 响应，消息不存在时返回失败响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     data = request.validated_data
     detail = NotificationService.update_message_state(
@@ -109,6 +149,14 @@ def update_state_by_id(request, message_id):
 
 
 def batch_operate(request):
+    """对当前用户的多条消息执行批量操作。
+
+    Args:
+        request: 包含已校验消息 ID 列表与操作类型的 DRF HTTP 请求对象。
+
+    Returns:
+        包含受影响条数的 API 响应，参数非法时返回 400 错误响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     data = request.validated_data
     try:
@@ -123,6 +171,14 @@ def batch_operate(request):
 
 
 def get_unread(request):
+    """获取当前用户的未读消息数量。
+
+    Args:
+        request: DRF HTTP 请求对象。
+
+    Returns:
+        包含未读消息数量的 API 响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     default_audit_publisher.write_access_log(user, request, "站内信", "获取未读消息数量")
     return api_success(
@@ -132,6 +188,14 @@ def get_unread(request):
 
 
 def delete_all(request):
+    """删除当前用户的全部已读消息。
+
+    Args:
+        request: DRF HTTP 请求对象。
+
+    Returns:
+        包含已删除数量的 API 响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     count = NotificationService.delete_all_read(user_id=user.id)
     if count > 0:
@@ -143,6 +207,14 @@ def delete_all(request):
 
 
 def read_all(request):
+    """将当前用户的全部未读消息标记为已读。
+
+    Args:
+        request: DRF HTTP 请求对象。
+
+    Returns:
+        包含已更新数量的 API 响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     count = NotificationService.read_all(user_id=user.id)
     if count > 0:
@@ -154,6 +226,15 @@ def read_all(request):
 
 
 def delete_by_id(request, message_id=None):
+    """删除当前用户的单条消息。
+
+    Args:
+        request: DRF HTTP 请求对象。
+        message_id: 路径参数中的消息 ID；为空时回退读取查询参数 ``id``。
+
+    Returns:
+        操作成功的 API 响应。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     msg_id = message_id or request.query_params.get('id')
     NotificationService.delete_by_id(user_id=user.id, message_id=int(msg_id))
@@ -162,6 +243,14 @@ def delete_by_id(request, message_id=None):
 
 @api_permission("message.send")
 def list_recipients(request):
+    """列出管理员发信时可选的收件用户与权限组。
+
+    Args:
+        request: DRF HTTP 请求对象。
+
+    Returns:
+        包含用户与权限组选项的 API 响应。
+    """
     return api_success(
         data=NotificationService.list_recipient_options(),
         message=i18n_text(MSG_SUCCESS, fallback="获取成功"),
@@ -170,6 +259,14 @@ def list_recipients(request):
 
 @api_permission("message.send")
 def send_admin_message(request):
+    """发送管理员编写的站内信或系统公告。
+
+    Args:
+        request: 包含已校验发信参数的 DRF HTTP 请求对象。
+
+    Returns:
+        包含投递数量的 API 响应，失败时返回对应错误响应。
+    """
     user_id = get_user_id_from_request(request)
     data = request.validated_data
     try:
@@ -202,6 +299,14 @@ def send_admin_message(request):
 
 @api_permission("message.template.manage")
 def list_templates(request):
+    """列出所有已注册消息模板（含覆写与自定义模板）。
+
+    Args:
+        request: DRF HTTP 请求对象。
+
+    Returns:
+        包含模板列表的 API 响应。
+    """
     return api_success(
         data={"list": NotificationService.list_templates()},
         message=i18n_text(MSG_SUCCESS, fallback="获取成功"),
@@ -210,6 +315,14 @@ def list_templates(request):
 
 @api_permission("message.template.manage")
 def create_template(request):
+    """创建新的自定义消息模板。
+
+    Args:
+        request: 包含已校验模板参数的 DRF HTTP 请求对象。
+
+    Returns:
+        包含新建模板数据的 API 响应，参数非法时返回 400 错误响应。
+    """
     user_id = get_user_id_from_request(request)
     data = request.validated_data
     key = str(data.get("key") or "").strip()
@@ -227,6 +340,15 @@ def create_template(request):
 
 @api_permission("message.template.manage")
 def get_template_detail(request, template_key):
+    """获取指定消息模板的详情。
+
+    Args:
+        request: DRF HTTP 请求对象。
+        template_key: 消息模板唯一标识。
+
+    Returns:
+        包含模板详情的 API 响应，不存在时返回 404 错误响应。
+    """
     detail = NotificationService.get_template_detail(template_key)
     if detail is None:
         return api_fail(message="模板不存在", http_status=404)
@@ -235,6 +357,15 @@ def get_template_detail(request, template_key):
 
 @api_permission("message.template.manage")
 def update_template(request, template_key):
+    """更新或覆写现有消息模板。
+
+    Args:
+        request: 包含已校验模板参数的 DRF HTTP 请求对象。
+        template_key: 消息模板唯一标识。
+
+    Returns:
+        包含更新后模板数据的 API 响应，参数非法时返回 400 错误响应。
+    """
     user_id = get_user_id_from_request(request)
     data = request.validated_data
     try:
@@ -251,6 +382,15 @@ def update_template(request, template_key):
 
 @api_permission("message.template.manage")
 def delete_or_reset_template(request, template_key):
+    """删除自定义模板或清除覆写以恢复默认模板。
+
+    Args:
+        request: DRF HTTP 请求对象。
+        template_key: 消息模板唯一标识。
+
+    Returns:
+        包含操作结果的 API 响应，模板不存在时返回 404 错误响应。
+    """
     user_id = get_user_id_from_request(request)
     try:
         result = NotificationService.reset_or_delete_template(
@@ -264,6 +404,14 @@ def delete_or_reset_template(request, template_key):
 
 @api_permission("message.template.manage")
 def preview_template(request):
+    """按指定渠道实时渲染消息模板预览。
+
+    Args:
+        request: 包含已校验预览参数的 DRF HTTP 请求对象。
+
+    Returns:
+        包含渲染后标题、正文、HTML 及映射参数的 API 响应。
+    """
     data = request.validated_data
     result = NotificationService.preview_template(
         channel_id=data.get("channelId", "site"),
@@ -280,6 +428,14 @@ def preview_template(request):
 
 @api_permission("message.template.manage")
 def send_test_email(request):
+    """根据指定邮件模板配置将测试邮件投递任务入队。
+
+    Args:
+        request: 包含已校验测试邮件参数的 DRF HTTP 请求对象。
+
+    Returns:
+        包含入队任务信息的 API 响应，失败时返回 400 错误响应。
+    """
     data = request.validated_data
     try:
         result = NotificationService.send_test_email(

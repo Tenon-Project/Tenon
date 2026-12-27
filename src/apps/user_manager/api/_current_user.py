@@ -9,11 +9,13 @@ from src.util.response_serializers import api_error, api_fail, i18n_text
 
 
 def resolve_current_user(req: HttpRequest) -> tuple[object | None, HttpResponse | None]:
-    """
-    Resolve the authenticated user object for user-manager endpoints.
+    """解析用户管理接口当前已认证的用户对象。
+
+    Args:
+        req: 携带已认证用户上下文的 HTTP 请求对象。
 
     Returns:
-        (user, None) on success, or (None, response) when the request should stop.
+        成功时返回 ``(user, None)``；请求应终止时返回 ``(None, response)``。
     """
     user_id = get_user_id_from_request(req)
     if not user_id:

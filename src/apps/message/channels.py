@@ -21,11 +21,13 @@ _CHANNEL_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 
 
 class MessageChannelDeliveryError(RuntimeError):
-    """消息渠道发送失败。"""
+    """消息渠道发送失败异常。"""
 
 
 @dataclass(frozen=True)
 class MessageRecipientSnapshot:
+    """传递给插件投递载荷的收件人联系信息不可变快照。"""
+
     id: int
     username: str
     real_name: str
@@ -36,6 +38,8 @@ class MessageRecipientSnapshot:
 
 @dataclass(frozen=True)
 class MessageChannelDefinition:
+    """描述内置或插件提供的消息投递渠道元数据。"""
+
     id: str
     name: str
     plugin_id: str = ""
@@ -47,6 +51,11 @@ class MessageChannelDefinition:
     requires_phone: bool = False
 
     def to_option(self) -> dict:
+        """将当前渠道定义转换为前端选择器选项字典。
+
+        Returns:
+            适用于系统设置与消息编写页面的选项字典。
+        """
         option = {
             "title": self.name,
             "label": self.name,
@@ -68,9 +77,15 @@ class MessageChannelDefinition:
 
 
 def builtin_message_channels() -> list[MessageChannelDefinition]:
-    """内置渠道。邮件渠道的 configured 必须反映真实可用链路：存在已启用且已配置的
-    邮件渠道插件，或宿主 SMTP 已配置。历史实现固定 configured=True，SMTP 未配置时
-    每条通知都会入队执行失败并积压死信。"""
+    """返回内置消息渠道列表，其中邮件渠道状态反映真实可用性。
+
+    邮件渠道的 ``configured`` 必须反映真实可用链路：存在已启用且已配置的邮件渠道插件，
+    或宿主 SMTP 已配置。历史实现固定 ``configured=True``，SMTP 未配置时每条通知都会入队
+    执行失败并积压死信。
+
+    Returns:
+        内置 ``MessageChannelDefinition`` 对象列表。
+    """
     email_configured = get_enabled_smtp_plugin_id() is not None
     if not email_configured:
         email_configured = bool(apps.get_app_config("setting").get_config().message.email_host)
@@ -94,7 +109,15 @@ def builtin_message_channels() -> list[MessageChannelDefinition]:
 
 
 def normalize_message_channel_ids(raw_value: Any, *, external_only: bool = False) -> list[str]:
-    """兼容旧单选值并归一化为渠道 ID 列表。"""
+    """兼容旧单选值并归一化为渠道 ID 列表。
+
+    Args:
+        raw_value: 原始渠道配置值（字符串、集合或 ``None``）。
+        external_only: 是否排除内置站内信渠道。
+
+    Returns:
+        去重并归一化后的渠道 ID 列表。
+    """
     if raw_value is None:
         values: list[Any] = [SITE_CHANNEL_ID, EMAIL_CHANNEL_ID]
     elif isinstance(raw_value, str):
@@ -127,6 +150,14 @@ def normalize_message_channel_ids(raw_value: Any, *, external_only: bool = False
 
 
 def _is_enabled_plugin(plugin_id: str) -> bool:
+    """检查指定插件是否存在且处于启用状态。
+
+    Args:
+        plugin_id: 待检查的插件标识。
+
+    Returns:
+        在数据库中处于启用状态时返回 ``True``，否则返回 ``False``。
+    """
     try:
         from src.apps.plugin.models import Plugin
 
@@ -136,6 +167,15 @@ def _is_enabled_plugin(plugin_id: str) -> bool:
 
 
 def _normalize_plugin_channel(plugin_id: str, payload: Any) -> MessageChannelDefinition | None:
+    """校验并将插件 Hook 响应转换为消息渠道定义对象。
+
+    Args:
+        plugin_id: 提供该渠道的插件标识。
+        payload: 插件 ``describe`` Hook 返回的原始字典。
+
+    Returns:
+        归一化后的 ``MessageChannelDefinition``，若非法或与内置渠道冲突则返回 ``None``。
+    """
     if not isinstance(payload, dict):
         return None
     channel_id = str(payload.get("id") or "").strip()
@@ -160,6 +200,11 @@ def _normalize_plugin_channel(plugin_id: str, payload: Any) -> MessageChannelDef
 
 
 def _discover_plugin_message_channels() -> list[MessageChannelDefinition]:
+    """发现当前已启用插件所声明的全部消息渠道。
+
+    Returns:
+        来自插件的有效 ``MessageChannelDefinition`` 实例列表。
+    """
     try:
         from src.apps.plugin.core.registry import PluginRegistry
     except Exception:
@@ -190,7 +235,11 @@ def _discover_plugin_message_channels() -> list[MessageChannelDefinition]:
 
 
 def get_enabled_smtp_plugin_id() -> str | None:
-    """检测是否存在已启用且已配置的 SMTP 消息渠道插件（如 message-smtp）。"""
+    """检测是否存在已启用且已配置的 SMTP 消息渠道插件（如 ``message-smtp``）。
+
+    Returns:
+        找到时返回插件 ID 字符串，否则返回 ``None``。
+    """
     try:
         from src.apps.plugin.core.registry import PluginRegistry
     except Exception:
@@ -221,6 +270,14 @@ def get_enabled_smtp_plugin_id() -> str | None:
 
 
 def get_registered_message_channels(*, include_unconfigured: bool = True) -> list[MessageChannelDefinition]:
+    """返回所有已注册的内置与插件消息渠道，并按展示顺序排列。
+
+    Args:
+        include_unconfigured: 是否包含已禁用或未完成配置的渠道。
+
+    Returns:
+        去重并排序后的 ``MessageChannelDefinition`` 对象列表。
+    """
     channels: list[MessageChannelDefinition] = []
     seen: set[str] = set()
     for channel in [*builtin_message_channels(), *_discover_plugin_message_channels()]:
@@ -236,11 +293,20 @@ def get_registered_message_channels(*, include_unconfigured: bool = True) -> lis
 
 
 def get_message_channel_options() -> list[dict]:
+    """返回适用于前端展示的所有已注册渠道选项字典列表。
+
+    Returns:
+        由 ``MessageChannelDefinition.to_option()`` 生成的选项字典列表。
+    """
     return [channel.to_option() for channel in get_registered_message_channels()]
 
 
 def is_phone_binding_enabled() -> bool:
-    """仅当存在已启用且声明需要手机号的外部消息渠道插件（如短信/企业微信）时启用手机号绑定。"""
+    """仅当存在已启用且声明需要手机号的外部消息渠道插件（如短信/企业微信）时启用手机号绑定。
+
+    Returns:
+        至少存在一个需要手机号的已启用插件渠道时返回 ``True``。
+    """
     return any(
         channel.enabled and channel.requires_phone
         for channel in _discover_plugin_message_channels()
@@ -248,6 +314,14 @@ def is_phone_binding_enabled() -> bool:
 
 
 def get_available_message_channel_ids(*, deliverable_only: bool = False) -> set[str]:
+    """返回已注册的消息渠道 ID 集合。
+
+    Args:
+        deliverable_only: 是否仅返回已启用且已完成配置的渠道。
+
+    Returns:
+        可用渠道 ID 字符串集合。
+    """
     return {
         channel.id
         for channel in get_registered_message_channels(include_unconfigured=not deliverable_only)
@@ -256,6 +330,15 @@ def get_available_message_channel_ids(*, deliverable_only: bool = False) -> set[
 
 
 def selected_message_channel_ids(*, external_only: bool = False, deliverable_only: bool = False) -> list[str]:
+    """返回系统配置中已选中且当前可用的消息渠道 ID 列表。
+
+    Args:
+        external_only: 是否排除内置站内信渠道。
+        deliverable_only: 是否仅返回已启用且已完成配置的渠道。
+
+    Returns:
+        当前生效的已选渠道 ID 列表。
+    """
     config = apps.get_app_config("setting").get_config()
     selected = normalize_message_channel_ids(
         config.message.message_send_type,
@@ -266,16 +349,41 @@ def selected_message_channel_ids(*, external_only: bool = False, deliverable_onl
 
 
 def is_message_channel_registered(channel_id: str) -> bool:
+    """判断指定渠道 ID 当前是否已注册。
+
+    Args:
+        channel_id: 待校验的渠道标识。
+
+    Returns:
+        已注册返回 ``True``，否则返回 ``False``。
+    """
     return channel_id in get_available_message_channel_ids()
 
 
 def sanitize_message_channel_ids(raw_value: Any, *, external_only: bool = False) -> list[str]:
+    """归一化原始渠道 ID 并过滤掉未注册的渠道。
+
+    Args:
+        raw_value: 原始渠道配置值或集合。
+        external_only: 是否排除内置站内信渠道。
+
+    Returns:
+        归一化且已注册的渠道 ID 列表。
+    """
     selected = normalize_message_channel_ids(raw_value, external_only=external_only)
     available = get_available_message_channel_ids()
     return [channel_id for channel_id in selected if channel_id in available]
 
 
 def build_recipient_snapshots(users: Iterable) -> list[MessageRecipientSnapshot]:
+    """根据用户模型实例构造不可变的收件人快照列表。
+
+    Args:
+        users: 用户对象可迭代集合。
+
+    Returns:
+        ``MessageRecipientSnapshot`` 记录列表。
+    """
     from src.apps.message.utils.message_util import byUserGetUsername
 
     snapshots: list[MessageRecipientSnapshot] = []
@@ -292,6 +400,15 @@ def build_recipient_snapshots(users: Iterable) -> list[MessageRecipientSnapshot]
 
 
 def _build_action_url(site_url: str, link_url: str) -> str:
+    """根据站点基址与相对或绝对链接生成完整操作 URL。
+
+    Args:
+        site_url: 系统配置的站点基址。
+        link_url: 站内相对路径或绝对 HTTP(S) 地址。
+
+    Returns:
+        解析后的绝对 URL 字符串；无效时返回空字符串。
+    """
     base = str(site_url or "").strip().rstrip("/")
     rel = str(link_url or "").strip()
     if not rel:
@@ -315,7 +432,22 @@ def render_channel_template_context(
     variables: dict | None = None,
     created_at_str: str = "",
 ) -> dict:
-    """为指定外部渠道渲染模板上下文（支持通用/渠道覆写、可视化邮件 HTML、短信模板映射）。"""
+    """为指定外部渠道渲染模板上下文（支持通用/渠道覆写、可视化邮件 HTML、短信模板映射）。
+
+    Args:
+        channel_id: 目标投递渠道标识。
+        message_obj: 消息模型实例或命名空间对象。
+        site_name: 系统配置的站点名称。
+        site_url: 系统配置的站点基址。
+        recipient_count: 当前批次收件人总数。
+        recipient_name: 单收件人展示名称。
+        template_key: 可选显式模板标识覆写。
+        variables: 可选附加模板变量字典。
+        created_at_str: 预格式化的本地时间字符串。
+
+    Returns:
+        渲染后的模板上下文字典，若渠道模板已禁用则返回 ``{"key": ..., "disabled": True}``。
+    """
     from src.apps.message.email_builder import (
         GLOBAL_EMAIL_DEFAULT_TEMPLATE_KEY,
         compile_visual_email_html,
@@ -413,6 +545,18 @@ def build_plugin_delivery_payload(
     template_key: str = "",
     variables: dict | None = None,
 ) -> dict:
+    """构造发送给插件消息渠道 Hook 的投递载荷。
+
+    Args:
+        message_obj: 消息模型实例或命名空间对象。
+        users: 收件人用户对象可迭代集合。
+        channel_id: 可选目标渠道 ID，用于附带渲染后的模板上下文。
+        template_key: 可选显式模板标识。
+        variables: 可选模板渲染变量字典。
+
+    Returns:
+        包含消息、站点信息、收件人快照与可选模板数据的 Hook 载荷字典。
+    """
     config = apps.get_app_config("setting").get_config()
     created_at = timezone.now()
     created_at_iso = created_at.isoformat()
@@ -464,6 +608,18 @@ def deliver_plugin_message_channels(
     template_key: str = "",
     variables: dict | None = None,
 ) -> None:
+    """向一个或多个已配置的插件消息渠道投递消息。
+
+    Args:
+        channel_ids: 目标插件渠道 ID 可迭代集合。
+        message_obj: 消息模型实例或命名空间对象。
+        users: 收件人用户对象可迭代集合。
+        template_key: 可选显式模板标识。
+        variables: 可选模板渲染变量字典。
+
+    Raises:
+        MessageChannelDeliveryError: 插件注册表不可用或任意渠道投递失败时抛出。
+    """
     plugin_channels = {
         channel.id: channel
         for channel in get_registered_message_channels(include_unconfigured=False)

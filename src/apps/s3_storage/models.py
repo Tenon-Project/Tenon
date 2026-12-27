@@ -1,8 +1,7 @@
-"""S3 存储降级的注册表模型。
+"""S3 存储降级层的登记表模型。
 
-``S3FallbackObject`` 仅在"已配置但降级"模式下登记写入本地文件系统的
-对象，供恢复后回迁 S3。纯本地模式（未配置 S3）不登记，避免在 DB 里
-堆积永不会迁走的行。
+``S3FallbackObject`` 仅在“已配置但降级”模式下登记写入本地文件系统的对象，供恢复后
+回迁至 S3。纯本地模式（未配置 S3）不登记，避免在数据库中堆积永不迁走的行。
 """
 
 from __future__ import annotations
@@ -36,6 +35,8 @@ class S3FallbackObject(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True)
 
     class Meta:
+        """降级对象登记表的唯一约束与索引元数据。"""
+
         verbose_name = "S3降级对象"
         verbose_name_plural = "S3降级对象"
         constraints = [

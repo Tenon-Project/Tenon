@@ -1,17 +1,17 @@
-"""S3 降级/本地模式的票据代理（capability URL）。
+"""S3 降级和纯本地模式的能力票据（capability URL）。
 
-本地文件系统无法生成预签名 URL，改用 Panel 签发的 HMAC-SHA256 票据：
-``base64url(payload).base64url(hmac)``，载荷含 ``op``（get/put）、
-``bucket``、``key``、``exp``（到期秒级时间戳）、``max_size``（PUT 上限）。
+由于本地文件系统无法生成预签名 URL，Panel 改签 HMAC-SHA256 票据：
+``base64url(payload).base64url(hmac)``，载荷包含 ``op``（get/put）、``bucket``、
+``key``、``exp``（秒级过期时间戳）与 ``max_size``（PUT 大小上限）。
 
 安全语义与预签名 URL 对齐：
-- 免登录头即可访问（浏览器/节点直连模型），因此票据本身即凭证；
-- 票据绑定 bucket + key，跨对象重用无效；
-- TTL 短（默认 ≤900s），过期即拒；
-- PUT 带大小上限，超限拒绝。
+- 免登录头即可访问（浏览器或节点直连模型），票据本身即凭证；
+- 绑定 ``bucket`` + ``key``，跨对象重用无效；
+- TTL 较短（默认 <= 900s），过期即拒；
+- PUT 票据携带大小上限，超限拒绝。
 
-签名密钥用 Django ``SECRET_KEY``：它与会话/密码等安全材料同源，且
-票据不持久化、重启后旧票据自然失效（SECRET_KEY 轮换即全部作废）。
+签名密钥派生自 Django ``SECRET_KEY``：与会话和密码材料同源，且票据不持久化，
+轮换 ``SECRET_KEY`` 即全部作废。
 """
 
 from __future__ import annotations
@@ -32,23 +32,30 @@ _TICKET_PATH = re.compile(r'(/api/s3/storage/object/)[A-Za-z0-9_.-]+')
 
 
 def redact_ticket_path(message: str) -> str:
-    """隐藏日志消息里的对象票据。"""
+    """隐藏日志消息中的对象代理票据。
+
+    Args:
+        message: 可能包含票据 URL 路径的日志或错误文本。
+
+    Returns:
+        str: 将票据令牌替换为 ``<ticket>`` 后的文本。
+    """
     return _TICKET_PATH.sub(r'\1<ticket>', message)
 
-# 票据默认 TTL（秒）与上限：与预签名 URL 的常规有效期一致。
+# 默认和最大票据 TTL（秒），与预签名 URL 常规有效期保持一致。
 DEFAULT_TICKET_TTL: Final[int] = 900
 MAX_TICKET_TTL: Final[int] = 3600
-# PUT 票据默认大小上限（256 MiB）；0 表示不限制（调用方显式选择）。
+# PUT 票据默认大小上限（256 MiB）；0 表示不限制（需调用方显式指定）。
 DEFAULT_MAX_SIZE: Final[int] = 256 * 1024 * 1024
 
 
 class TicketError(Exception):
-    """票据签发或校验失败。"""
+    """签发或校验对象票据失败时抛出的异常。"""
 
 
 @dataclass(frozen=True)
 class ObjectTicket:
-    """解析后的票据载荷。"""
+    """校验后的对象能力票据载荷。"""
 
     op: str
     bucket: str
@@ -58,16 +65,36 @@ class ObjectTicket:
 
 
 def _signing_key() -> bytes:
-    """票据签名密钥（SECRET_KEY 的域分离派生）。"""
+    """基于 ``SECRET_KEY`` 做域分离派生票据签名密钥。
+
+    Returns:
+        bytes: 用于 HMAC 签名的 32 字节 SHA-256 摘要。
+    """
     secret = str(getattr(settings, 'SECRET_KEY', '') or '')
     return hashlib.sha256(f"s3-object-ticket:v1:{secret}".encode("utf-8")).digest()
 
 
 def _b64encode(raw: bytes) -> str:
+    """将原始字节编码为无填充的 URL 安全 Base64 ASCII 字符串。
+
+    Args:
+        raw: 待编码的原始字节。
+
+    Returns:
+        str: 无填充的 URL 安全 Base64 字符串。
+    """
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def _b64decode(text: str) -> bytes:
+    """将无填充的 URL 安全 Base64 字符串解码回原始字节。
+
+    Args:
+        text: 无填充的 URL 安全 Base64 字符串。
+
+    Returns:
+        bytes: 解码后的原始字节。
+    """
     padding = "=" * (-len(text) % 4)
     return base64.urlsafe_b64decode(text + padding)
 
@@ -80,17 +107,20 @@ def issue_ticket(
     expires: int = DEFAULT_TICKET_TTL,
     max_size: int = DEFAULT_MAX_SIZE,
 ) -> str:
-    """签发对象票据。
+    """签发签名后的对象能力票据。
 
     Args:
-        op: ``get`` 或 ``put``。
-        bucket: 目标 bucket。
+        op: 操作权限，仅支持 ``get`` 或 ``put``。
+        bucket: 目标存储桶名。
         key: 目标对象键。
-        expires: TTL 秒数，不得超过 ``MAX_TICKET_TTL``。
-        max_size: PUT 票据的大小上限（字节）。
+        expires: 票据有效期（秒），必须在 ``1..MAX_TICKET_TTL`` 范围内。
+        max_size: PUT 票据允许的最大上传字节数（0 表示不限制）。
 
     Returns:
-        str: ``payload.signature`` 形式的票据串。
+        str: ``payload.signature`` 格式的签名票据串。
+
+    Raises:
+        TicketError: 当 ``op``、``bucket``、``key``、``expires`` 或 ``max_size`` 非法时抛出。
     """
     if op not in ("get", "put"):
         raise TicketError(f"不支持的票据操作: {op!r}")
@@ -115,10 +145,16 @@ def issue_ticket(
 
 
 def verify_ticket(ticket: str) -> ObjectTicket:
-    """校验票据并返回载荷。
+    """校验对象票据签名与有效期并返回解析载荷。
+
+    Args:
+        ticket: ``payload.signature`` 格式的票据字符串。
+
+    Returns:
+        ObjectTicket: 校验通过后的票据载荷。
 
     Raises:
-        TicketError: 票据格式非法、签名不匹配或已过期。
+        TicketError: 票据格式非法、签名不匹配、载荷字段非法或已过期时抛出。
     """
     if not ticket or ticket.count(".") != 1:
         raise TicketError("票据格式非法")

@@ -1,11 +1,10 @@
-"""用户创建的角色默认值契约。
+"""用户创建的角色默认值契约测试。
 
-创建用户时若调用方不传 ``permission``，早期实现会把角色留空，导致新用户
-解析出的权限集为空——登录后所有业务模块（含训练）全部不可见，与「新建
-普通用户」的预期不符。这里固化「未指定角色 → 内置普通用户角色」的行为。
+创建用户时若调用方省略 ``permission``，早期实现会将角色留空，导致新用户
+解析出的权限集为空、登录后无法看到任何业务模块。本文件固化「未指定角色 →
+内置普通用户角色」的行为。
 
-直接调用视图函数，并用 Mock 去掉密码传输 / 密码强度这两条与角色无关的
-前置校验（它们需要 RSA 密文等 HTTP 层输入）。
+直接调用视图函数，并通过 Mock 屏蔽与角色分配无关的密码传输与密码强度校验。
 """
 from __future__ import annotations
 
@@ -24,7 +23,11 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture
 def default_user_role() -> PermissionGroup:
-    """确保内置『普通用户』权限组存在（安装流程会播种它）。"""
+    """确保内置普通用户权限组存在。
+
+    Returns:
+        ``user`` 对应的 PermissionGroup 实例。
+    """
     group, _ = PermissionGroup.objects.get_or_create(
         key='user',
         defaults={'name': '普通用户(user)', 'weight': 200},
@@ -34,7 +37,11 @@ def default_user_role() -> PermissionGroup:
 
 @pytest.fixture
 def superuser() -> User:
-    """创建一个具备全部权限的超级用户。"""
+    """创建用于角色分配测试的超级管理员用户。
+
+    Returns:
+        创建或已存在的超级管理员 User 实例。
+    """
     user, _ = User.objects.get_or_create(
         userName='role_probe_admin',
         defaults={
@@ -60,10 +67,17 @@ def superuser() -> User:
 
 
 def _drf_request(payload: dict, principal: object) -> DrfRequest:
-    """构造带 validated_data 与 principal 的 DRF 请求。
+    """构造附带 ``validated_data`` 与 ``principal`` 的 DRF 请求。
 
-    ``@api_permission`` 装饰器读 ``request.principal`` 做能力判定，
-    ``addUser`` 读 ``request.validated_data`` 取业务字段。
+    ``@api_permission`` 读取 ``request.principal`` 执行鉴权，``addUser`` 读取
+    ``request.validated_data`` 获取业务字段。
+
+    Args:
+        payload: 请求 JSON 载荷字典。
+        principal: 附加到请求上的已认证主体对象。
+
+    Returns:
+        配置完成的 DRF Request 实例。
     """
     raw = RequestFactory().post('/api/users/', data=payload, content_type='application/json')
     request = DrfRequest(raw, parsers=[JSONParser()])
@@ -75,7 +89,12 @@ def _drf_request(payload: dict, principal: object) -> DrfRequest:
 def test_created_user_without_permission_gets_default_user_role(
     default_user_role: PermissionGroup, superuser: User
 ) -> None:
-    """不传 permission 时，新用户必须被分配到内置「普通用户」角色。"""
+    """验证未显式指定权限的新用户自动获得内置普通用户角色。
+
+    Args:
+        default_user_role: 确保内置 ``user`` 组存在的 fixture。
+        superuser: 提供操作者超管账户的 fixture。
+    """
     from src.apps.user_manager.api import user_manager as api
 
     from src.apps.core.contracts.auth import AuthPrincipal
@@ -120,11 +139,14 @@ def test_created_user_without_permission_gets_default_user_role(
 def test_admin_password_reset_clears_new_user_flag(
     default_user_role: PermissionGroup, superuser: User
 ) -> None:
-    """管理员代为设置密码后，用户不应再被强制走首次初始化向导。
+    """验证管理员重置密码后清除首次初始化标记。
 
-    ``isNewUser=True`` 会让前端落到 ``/init_user``，那里要求重新设置密码。
-    用户刚用管理员给的密码登录成功，却被要求「再设一次密码」，只能理解成
-    系统出错。管理员设密码即视为初始化完成。
+    若保留 ``isNewUser=True``，用户用管理员设置的密码登录后会被路由到
+    ``/init_user`` 并被要求再次重设密码。
+
+    Args:
+        default_user_role: 确保内置 ``user`` 组存在的 fixture。
+        superuser: 提供操作者超管账户的 fixture。
     """
     from src.apps.core.contracts.auth import AuthPrincipal
     from src.apps.user_manager.api import user_manager as api

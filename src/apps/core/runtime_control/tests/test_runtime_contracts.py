@@ -1,3 +1,5 @@
+"""Runtime 控制面契约解析、模型约束与放置/租约服务的测试。"""
+
 from __future__ import annotations
 
 import copy
@@ -25,6 +27,7 @@ AGENT_DIGEST = "sha256:" + "b" * 64
 
 
 def runtime_spec_payload(**overrides: object) -> dict:
+    """构造合法的 Runtime 规格（spec）载荷，支持按字段覆盖默认值。"""
     payload = {
         "schema_version": 2,
         "resource_id": RESOURCE_ID,
@@ -84,6 +87,7 @@ def runtime_spec_payload(**overrides: object) -> dict:
 
 
 def capability_payload() -> dict:
+    """构造合法的主机能力上报载荷。"""
     return {
         "schema_version": 1,
         "contract": "runtime.v1",
@@ -108,6 +112,7 @@ def capability_payload() -> dict:
 
 
 def placement_payload() -> dict:
+    """构造合法的资源放置（placement）载荷。"""
     return {
         "placement_id": PLACEMENT_ID,
         "resource_id": RESOURCE_ID,
@@ -128,6 +133,7 @@ def placement_payload() -> dict:
 
 
 def lease_payload() -> dict:
+    """构造合法的运行时租约（lease）载荷。"""
     return {
         "lease_id": LEASE_ID,
         "resource_id": RESOURCE_ID,
@@ -146,6 +152,7 @@ def lease_payload() -> dict:
 
 
 def test_runtime_spec_parser_returns_deeply_frozen_typed_contract():
+    """验证 Runtime 规格解析结果各层均为深度冻结的类型化契约。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     spec = parse_runtime_spec(runtime_spec_payload())
@@ -167,6 +174,7 @@ def test_runtime_spec_parser_returns_deeply_frozen_typed_contract():
 
 
 def test_runtime_spec_rejects_the_retired_v1_hard_limit_contract():
+    """验证已废弃的 v1 硬限额规格被解析器拒绝。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_spec,
@@ -180,6 +188,7 @@ def test_runtime_spec_rejects_the_retired_v1_hard_limit_contract():
 
 
 def test_runtime_spec_accepts_explicit_allowlisted_panel_https_port():
+    """验证显式声明且在网络允许清单内的 Panel HTTPS 端口可以解析。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     payload = runtime_spec_payload()
@@ -193,6 +202,7 @@ def test_runtime_spec_accepts_explicit_allowlisted_panel_https_port():
 
 
 def test_runtime_spec_accepts_local_panel_http_without_explicit_port():
+    """验证本机 Panel HTTP 地址在不显式声明端口时也能解析。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     payload = runtime_spec_payload()
@@ -206,6 +216,7 @@ def test_runtime_spec_accepts_local_panel_http_without_explicit_port():
 
 
 def test_runtime_spec_accepts_panel_https_origin_without_trailing_slash():
+    """验证不带尾斜杠的 Panel HTTPS 源可以解析并保持原样。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     payload = runtime_spec_payload()
@@ -222,6 +233,7 @@ def test_runtime_spec_accepts_panel_https_origin_without_trailing_slash():
 
 
 def test_runtime_spec_rejects_removed_credential_broker_environment():
+    """验证已移除的凭据代理（credential broker）环境变量被拒绝。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_spec,
@@ -237,6 +249,7 @@ def test_runtime_spec_rejects_removed_credential_broker_environment():
 
 
 def test_runtime_spec_rejects_explicit_panel_port_outside_network_allowlist():
+    """验证 Panel URL 端口不在网络允许清单内时被拒绝。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_spec,
@@ -250,6 +263,7 @@ def test_runtime_spec_rejects_explicit_panel_port_outside_network_allowlist():
 
 
 def test_runtime_spec_preserves_bounded_opaque_plugin_environment():
+    """验证有界的不透明插件环境变量在解析与序列化后原样保留。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     payload = runtime_spec_payload(
@@ -266,7 +280,7 @@ def test_runtime_spec_preserves_bounded_opaque_plugin_environment():
 
 
 def test_runtime_spec_accepts_sixteen_opaque_plugin_environment_entries():
-    """Core owns only a generic bounded envelope, never plugin-specific keys."""
+    """验证恰好 16 条插件环境变量条目可以解析；Core 只持有通用有界信封，不感知插件专属键。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     plugin_environment = {
@@ -281,6 +295,7 @@ def test_runtime_spec_accepts_sixteen_opaque_plugin_environment_entries():
 
 
 def test_runtime_spec_rejects_more_than_sixteen_plugin_environment_entries():
+    """验证插件环境变量条目超过 16 条时被拒绝。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_spec,
@@ -295,6 +310,7 @@ def test_runtime_spec_rejects_more_than_sixteen_plugin_environment_entries():
 
 
 def test_runtime_spec_accepts_bounded_large_opaque_plugin_environment_value():
+    """验证达到单值上限的大体积插件环境变量值可以解析。"""
     from src.apps.core.runtime_control.contracts import (
         MAX_PLUGIN_ENVIRONMENT_VALUE_BYTES,
         parse_runtime_spec,
@@ -310,6 +326,7 @@ def test_runtime_spec_accepts_bounded_large_opaque_plugin_environment_value():
 
 
 def test_runtime_spec_rejects_plugin_environment_value_or_total_over_budget():
+    """验证插件环境变量单值或总字节数超预算时被拒绝。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         MAX_PLUGIN_ENVIRONMENT_TOTAL_BYTES,
@@ -343,6 +360,7 @@ def test_runtime_spec_rejects_plugin_environment_value_or_total_over_budget():
     ],
 )
 def test_runtime_spec_rejects_unknown_fields_at_every_level(path, field):
+    """验证规格每一层出现未知字段（含特权字段）时均被拒绝。"""
     from src.apps.core.runtime_control.contracts import ContractValidationError, parse_runtime_spec
 
     payload = runtime_spec_payload()
@@ -365,6 +383,7 @@ def test_runtime_spec_rejects_unknown_fields_at_every_level(path, field):
     ],
 )
 def test_runtime_spec_environment_is_fixed_and_cannot_carry_secrets(name, value):
+    """验证 environment 为固定白名单，禁止注入危险库预加载、明文密钥等条目。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_spec,
@@ -394,6 +413,7 @@ def test_runtime_spec_environment_is_fixed_and_cannot_carry_secrets(name, value)
     ],
 )
 def test_runtime_spec_rejects_unsafe_or_inconsistent_values(mutate):
+    """验证各种不安全或自相矛盾的规格取值被解析器拒绝。"""
     from src.apps.core.runtime_control.contracts import ContractValidationError, parse_runtime_spec
 
     payload = runtime_spec_payload()
@@ -404,6 +424,7 @@ def test_runtime_spec_rejects_unsafe_or_inconsistent_values(mutate):
 
 
 def test_runtime_spec_round_trip_is_canonical_and_secret_value_free():
+    """验证规格往返序列化结果规范化，且不含任何明文密钥值。"""
     from src.apps.core.runtime_control.contracts import parse_runtime_spec
 
     spec = parse_runtime_spec(runtime_spec_payload())
@@ -417,6 +438,7 @@ def test_runtime_spec_round_trip_is_canonical_and_secret_value_free():
 
 
 def test_host_capability_report_requires_verified_hostile_multitenant_controls():
+    """验证只有全部对抗性多租户控制项齐备时能力报告才标记为支持。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_host_capability,
@@ -449,6 +471,7 @@ def test_host_capability_report_requires_verified_hostile_multitenant_controls()
 
 
 def test_storage_backend_probe_metadata_is_additive_and_strict():
+    """验证存储后端探测元数据是增量兼容且组合校验严格的。"""
     from src.apps.core.runtime_control.contracts import ContractValidationError, parse_runtime_host_capability
 
     legacy = capability_payload()
@@ -475,6 +498,7 @@ def test_storage_backend_probe_metadata_is_additive_and_strict():
 
 
 def test_placement_and_lease_parsers_reject_physical_endpoint_and_timeline_drift():
+    """验证放置与租约解析拒绝物理端点引用和时间线漂移。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_resource_placement,
@@ -498,11 +522,13 @@ def test_placement_and_lease_parsers_reject_physical_endpoint_and_timeline_drift
 
 
 def _spec_sha256(payload: dict) -> str:
+    """按规范化 JSON 序列化计算规格载荷的 SHA-256 摘要。"""
     canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
 
 def test_start_and_stop_commands_bind_lease_epoch_placement_and_idempotency():
+    """验证启动/停止命令绑定租约纪元、放置版本与幂等键，且规格摘要篡改可被发现。"""
     from src.apps.core.runtime_control.contracts import (
         ContractValidationError,
         parse_runtime_start_command,
@@ -585,6 +611,7 @@ def test_stop_notice_command_accepts_bounds_and_rejects_invalid_policy():
 
 @pytest.mark.django_db(transaction=True)
 def test_runtime_pool_target_kind_references_are_mutually_exclusive():
+    """验证 RuntimePool 的 target_kind 与节点组引用互斥校验生效。"""
     from django.core.exceptions import ValidationError
 
     from src.apps.core.runtime_control.models import RuntimePool
@@ -620,6 +647,7 @@ def test_runtime_pool_target_kind_references_are_mutually_exclusive():
 
 @pytest.mark.django_db(transaction=True)
 def test_runtime_pool_selector_and_architectures_are_strictly_typed():
+    """验证 RuntimePool 的标签选择器与架构列表为严格类型校验。"""
     from django.core.exceptions import ValidationError
 
     from src.apps.core.runtime_control.models import RuntimePool
@@ -651,6 +679,7 @@ def test_runtime_pool_selector_and_architectures_are_strictly_typed():
 
 @pytest.mark.django_db(transaction=True)
 def test_runtime_host_identity_and_endpoint_are_fail_closed():
+    """验证 RuntimeHost 身份唯一性、节点类型必须挂节点、端点引用不得暴露物理地址（fail-closed）。"""
     from django.core.exceptions import ValidationError
     from django.db import IntegrityError, transaction
     from django.utils import timezone
@@ -701,6 +730,7 @@ def test_runtime_host_identity_and_endpoint_are_fail_closed():
 
 
 def _create_runtime_pool_and_host():
+    """创建一个合格的专用主机 RuntimePool 与 RuntimeHost 组合。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimeHost, RuntimePool
@@ -730,6 +760,7 @@ def _create_runtime_pool_and_host():
 
 
 def _create_placement(*, resource_id=RESOURCE_ID, version=1, is_current=True):
+    """基于新建的池与主机创建一条资源放置记录。"""
     from src.apps.core.runtime_control.models import RuntimePlacement
 
     pool, host = _create_runtime_pool_and_host()
@@ -753,6 +784,7 @@ def _create_placement(*, resource_id=RESOURCE_ID, version=1, is_current=True):
 
 @pytest.mark.django_db(transaction=True)
 def test_placement_history_has_one_current_version_per_resource():
+    """验证每个资源的放置历史只允许一条当前版本记录。"""
     from django.db import IntegrityError, transaction
 
     from src.apps.core.runtime_control.models import RuntimePlacement
@@ -790,6 +822,7 @@ def test_placement_history_has_one_current_version_per_resource():
 
 
 def _create_lease(*, placement, state="active", epoch=1, idempotency_key=None):
+    """为指定放置创建一条运行时租约记录。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimeLease
@@ -814,6 +847,7 @@ def _create_lease(*, placement, state="active", epoch=1, idempotency_key=None):
 
 @pytest.mark.django_db(transaction=True)
 def test_lease_enforces_one_active_holder_idempotency_and_epoch_history():
+    """验证租约同一放置只允许一个活跃持有者、幂等键跨放置唯一且纪元单调不回退。"""
     from django.db import IntegrityError, transaction
 
     placement = _create_placement()
@@ -847,6 +881,7 @@ def test_lease_enforces_one_active_holder_idempotency_and_epoch_history():
 
 @pytest.mark.django_db(transaction=True)
 def test_epoch_counter_is_persistent_even_when_lease_history_is_removed():
+    """验证租约历史被删除后纪元计数器仍持久保存。"""
     from src.apps.core.runtime_control.models import RuntimeEpochCounter
 
     counter = RuntimeEpochCounter.objects.create(
@@ -858,6 +893,7 @@ def test_epoch_counter_is_persistent_even_when_lease_history_is_removed():
 
 
 def _lease_policy():
+    """构造用于测试的租约时序策略。"""
     from src.apps.core.runtime_control.services import LeaseTimingPolicy
 
     return LeaseTimingPolicy(
@@ -869,6 +905,7 @@ def _lease_policy():
 
 
 def test_lease_timing_policy_rejects_unsafe_relationships():
+    """验证租约时序策略拒绝 TTL 不足五个续期周期或配置版本非正的取值。"""
     from src.apps.core.runtime_control.services import LeaseTimingPolicy
 
     assert _lease_policy().ttl_seconds == 180
@@ -890,6 +927,7 @@ def test_lease_timing_policy_rejects_unsafe_relationships():
 
 @pytest.mark.django_db(transaction=True)
 def test_lease_service_is_idempotent_and_never_reuses_epoch_after_history_delete():
+    """验证租约服务获取幂等、冲突可检测，且删除历史后不复用纪元。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimeEpochCounter, RuntimeLease
@@ -958,6 +996,7 @@ def test_lease_service_is_idempotent_and_never_reuses_epoch_after_history_delete
 
 @pytest.mark.django_db(transaction=True)
 def test_lease_service_state_machine_and_stale_command_rejection():
+    """验证租约状态机流转（acquire/activate/renew/revoke/release）与过期命令拒绝。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimeLease
@@ -1058,6 +1097,7 @@ def test_lease_service_state_machine_and_stale_command_rejection():
 
 @pytest.mark.django_db(transaction=True)
 def test_current_placement_change_fences_old_lease_commands():
+    """验证当前放置变更后旧租约命令被纪元隔离（fencing）拦截。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.services import StaleRuntimeCommand, RuntimeLeaseService
@@ -1087,6 +1127,7 @@ def test_current_placement_change_fences_old_lease_commands():
 
 @pytest.mark.django_db(transaction=True)
 def test_concurrent_acquire_creates_exactly_one_active_lease():
+    """验证并发获取租约时数据库只产生一个活跃租约。"""
     from django.db import close_old_connections
 
     from src.apps.core.runtime_control.models import RuntimeLease
@@ -1096,6 +1137,7 @@ def test_concurrent_acquire_creates_exactly_one_active_lease():
     barrier = Barrier(2)
 
     def acquire(index: int) -> str:
+        """单个并发获取线程：等待栅栏对齐后调用租约服务并按结果归类。"""
         close_old_connections()
         barrier.wait(timeout=5)
         try:
@@ -1124,6 +1166,7 @@ def test_concurrent_acquire_creates_exactly_one_active_lease():
 
 
 def _placement_requirement(**overrides):
+    """构造资源放置需求对象，支持按字段覆盖。"""
     from src.apps.core.runtime_control.registry import RuntimePlacementRequirement
 
     values = {
@@ -1140,6 +1183,7 @@ def _placement_requirement(**overrides):
 
 
 def _verified_capability(*, host_id, host_instance_id, architecture="x86_64", hostile=True):
+    """构造已验证的主机能力载荷；hostile=False 时移除硬限额相关控制项。"""
     payload = capability_payload()
     payload.update({
         "host_id": str(host_id),
@@ -1169,6 +1213,7 @@ def _create_inventory_host(
     allocated_memory_bytes=0,
     allocated_disk_bytes=0,
 ):
+    """创建一个可入库的 RuntimeHost 库存记录并返回。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimeHost
@@ -1216,6 +1261,7 @@ def _create_inventory_host(
 
 
 def _create_pool(*, target_kind="dedicated_hosts", node_group=None, fixed_node=None, security_mode="hostile_multi_tenant", **overrides):
+    """创建一个通过完整校验的 RuntimePool 并返回。"""
     from src.apps.core.runtime_control.models import RuntimePool
 
     values = {
@@ -1242,6 +1288,7 @@ def _create_pool(*, target_kind="dedicated_hosts", node_group=None, fixed_node=N
 
 
 def _create_managed_node(*, group=None, online=True, architecture="x86_64"):
+    """创建一个受管 Node 及其基础信息记录。"""
     from src.apps.node_manager.models import Node, Node_BaseInfo
 
     suffix = uuid.uuid4().hex
@@ -1263,6 +1310,7 @@ def _create_managed_node(*, group=None, online=True, architecture="x86_64"):
 
 @pytest.mark.django_db(transaction=True)
 def test_dedicated_inventory_filters_security_probe_labels_image_and_capacity():
+    """验证专用主机库存按安全能力、探测有效期、标签、镜像与容量过滤候选。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
@@ -1303,6 +1351,7 @@ def test_dedicated_inventory_filters_security_probe_labels_image_and_capacity():
 
 @pytest.mark.django_db(transaction=True)
 def test_placement_rotates_only_the_image_on_the_same_host_after_lease_release():
+    """验证租约释放后放置轮换只更换镜像，主机与池保持不变。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import (
@@ -1374,6 +1423,7 @@ def test_placement_rotates_only_the_image_on_the_same_host_after_lease_release()
 
 @pytest.mark.django_db(transaction=True)
 def test_trusted_single_tenant_still_requires_container_non_root_and_proxy():
+    """验证可信单租户模式仍要求容器、非 root 与反向代理控制项齐备。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
@@ -1401,6 +1451,7 @@ def test_trusted_single_tenant_still_requires_container_non_root_and_proxy():
 
 @pytest.mark.django_db(transaction=True)
 def test_panel_local_fixed_node_and_static_group_use_server_owned_target_resolution():
+    """验证 panel_local、固定节点与静态节点组的目标解析由服务端控制。"""
     from django.utils import timezone
 
     from src.apps.group.manager.models import NodeGroupMembership, Node_Group
@@ -1434,7 +1485,7 @@ def test_panel_local_fixed_node_and_static_group_use_server_owned_target_resolut
         pool_id=str(static_pool.id),
         requirement=_placement_requirement(),
         now=timezone.now(),
-    ) == ()  # legacy Node.group is intentionally ignored
+    ) == ()  # 有意忽略旧版 Node.group 字段
 
     NodeGroupMembership.objects.create(group=group, node=node, primary=True)
     assert service.select_host(
@@ -1446,6 +1497,7 @@ def test_panel_local_fixed_node_and_static_group_use_server_owned_target_resolut
 
 @pytest.mark.django_db(transaction=True)
 def test_dynamic_group_uses_materialized_resolution_and_requires_online_node():
+    """验证动态节点组使用物化解析结果且只选择在线节点。"""
     from django.utils import timezone
 
     from src.apps.group.manager.models import NodeGroupResolution, NodeGroupRule, Node_Group
@@ -1472,6 +1524,7 @@ def test_dynamic_group_uses_materialized_resolution_and_requires_online_node():
 
 @pytest.mark.django_db(transaction=True)
 def test_pool_hard_capacity_counts_allocations_on_offline_target_hosts():
+    """验证池硬容量统计包含离线目标主机上的已分配资源。"""
     from django.utils import timezone
 
     from src.apps.group.manager.models import NodeGroupMembership, Node_Group
@@ -1504,6 +1557,7 @@ def test_pool_hard_capacity_counts_allocations_on_offline_target_hosts():
 
 @pytest.mark.django_db(transaction=True)
 def test_host_allocation_counters_cannot_exceed_database_capacity():
+    """验证主机已分配资源计数器不得超过数据库容量约束。"""
     from django.db import IntegrityError, transaction
 
     host = _create_inventory_host(labels={"resource": "enabled"})
@@ -1516,6 +1570,7 @@ def test_host_allocation_counters_cannot_exceed_database_capacity():
 
 @pytest.mark.django_db(transaction=True)
 def test_lease_reservation_moves_starting_to_running_and_releases_atomically():
+    """验证租约资源预留随状态流转在 starting/running 间迁移并在释放时原子归还。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import (
@@ -1599,6 +1654,7 @@ def test_lease_reservation_moves_starting_to_running_and_releases_atomically():
 
 @pytest.mark.django_db(transaction=True)
 def test_lease_reservation_rejects_pool_capacity_without_leaking_host_counters():
+    """验证池容量不足时预留被拒绝且不泄漏主机计数器。"""
     from src.apps.core.runtime_control.models import (
         RuntimePlacement,
         RuntimePoolHostMembership,
@@ -1649,6 +1705,7 @@ def test_lease_reservation_rejects_pool_capacity_without_leaking_host_counters()
 
 @pytest.mark.django_db(transaction=True)
 def test_candidate_sort_is_stable_and_prefers_lower_starting_then_running_load():
+    """验证候选主机排序稳定且优先启动中负载低、其次运行中负载低的主机。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
@@ -1687,6 +1744,7 @@ def test_candidate_sort_is_stable_and_prefers_lower_starting_then_running_load()
 
 @pytest.mark.django_db(transaction=True)
 def test_placement_service_freezes_server_selected_host_and_reuses_current_binding():
+    """验证放置服务冻结服务端选定的主机并复用当前绑定，拒绝他人 owner 抢占。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
@@ -1736,6 +1794,7 @@ def test_placement_service_freezes_server_selected_host_and_reuses_current_bindi
 
 @pytest.mark.django_db(transaction=True)
 def test_placement_service_rejects_plugin_requested_pool_change_for_current_binding():
+    """验证插件对当前绑定请求更换池时被拒绝。"""
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
     from src.apps.core.runtime_control.registry import (
         RuntimePoolUnavailable,
@@ -1770,10 +1829,14 @@ def test_placement_service_rejects_plugin_requested_pool_change_for_current_bind
 
 
 def test_inventory_provider_registry_is_explicit_and_rejects_duplicate_or_late_mutation():
+    """验证库存 provider 注册表为显式注册，拒绝重复注册与冻结后追加。"""
     from src.apps.core.runtime_control.registry import RuntimeHostProviderRegistry
 
     class Provider:
+        """测试用的空库存 provider。"""
+
         def eligible_hosts(self, **kwargs):
+            """返回空候选列表。"""
             return ()
 
     registry = RuntimeHostProviderRegistry()
@@ -1788,6 +1851,7 @@ def test_inventory_provider_registry_is_explicit_and_rejects_duplicate_or_late_m
 
 
 def test_runtime_inventory_is_declared_in_host_security_matrix():
+    """验证 Runtime 库存与租约围栏已登记进宿主安全矩阵。"""
     from scripts.generate_security_matrix import security_matrix
 
     entry = next(
@@ -1804,6 +1868,7 @@ def test_runtime_inventory_is_declared_in_host_security_matrix():
 
 
 def test_node_managed_code_execution_is_declared_in_host_security_matrix():
+    """验证节点托管代码执行已登记进宿主安全矩阵。"""
     from scripts.generate_security_matrix import security_matrix
 
     entry = next(
@@ -1820,6 +1885,7 @@ def test_node_managed_code_execution_is_declared_in_host_security_matrix():
 
 
 def test_runtime_absence_contract_is_strict_and_canonical():
+    """验证运行时缺席（ensure_absent）契约严格校验且序列化规范化。"""
     from src.apps.core.runtime_control.reconcile_contracts import (
         parse_runtime_ensure_absent_command,
     )

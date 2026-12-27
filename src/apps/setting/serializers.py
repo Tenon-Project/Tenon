@@ -4,7 +4,20 @@ from src.util.response_serializers import PassthroughRepresentationMixin, respon
 
 
 class SettingsUpdateSerializer(serializers.Serializer):
+    """接收任意设置更新对象的请求序列化器。"""
+
     def to_internal_value(self, data):
+        """将空输入归一化为空字典并校验对象形态。
+
+        Args:
+            data: 原始反序列化请求负载。
+
+        Returns:
+            ``data`` 的浅拷贝字典。
+
+        Raises:
+            serializers.ValidationError: ``data`` 非空且不是字典时抛出。
+        """
         if data in (None, ""):
             return {}
         if not isinstance(data, dict):
@@ -13,11 +26,15 @@ class SettingsUpdateSerializer(serializers.Serializer):
 
 
 class SettingsBaseDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``base`` 设置分组的响应序列化器。"""
+
     website_url = serializers.CharField(required=False, allow_blank=True, help_text="站点访问地址")
     website_name = serializers.CharField(required=False, allow_blank=True, help_text="站点名称")
 
 
 class SettingsSecurityDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``security`` 设置分组的响应序列化器。"""
+
     password_level = serializers.IntegerField(required=False, allow_null=True, help_text="用户密码强度等级")
     force_otp_bind = serializers.BooleanField(required=False, help_text="是否强制绑定 OTP")
     auth_code_resend_interval = serializers.IntegerField(required=False, allow_null=True, help_text="邮箱验证码重发间隔")
@@ -36,17 +53,23 @@ class SettingsSecurityDataSerializer(PassthroughRepresentationMixin, serializers
 
 
 class SettingsTwoFactorDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``two_factor`` 设置分组的响应序列化器。"""
+
     enabled = serializers.BooleanField(required=False, help_text="是否启用系统二次验证核心")
     preferred_provider = serializers.CharField(required=False, allow_blank=True, help_text="默认二次验证服务商 ID")
 
 
 class SettingsCaptchaDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``captcha`` 设置分组的响应序列化器。"""
+
     enabled = serializers.BooleanField(required=False, help_text="是否启用登录验证码")
     provider = serializers.CharField(required=False, allow_blank=True, help_text="登录验证码服务商 ID")
     trigger_after_failures = serializers.IntegerField(required=False, allow_null=True, help_text="触发验证码的失败次数")
 
 
 class SettingsOAuth2DataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``oauth2`` 设置分组的响应序列化器。"""
+
     enabled = serializers.BooleanField(required=False, help_text="是否启用 OAuth2 登录")
     auto_create_user = serializers.BooleanField(required=False, help_text="是否自动创建 OAuth2 用户")
     default_permission_group = serializers.CharField(required=False, allow_blank=True, help_text="自动创建用户默认权限组")
@@ -56,6 +79,8 @@ class SettingsOAuth2DataSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class SettingsNodeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``node`` 设置分组的响应序列化器。"""
+
     timeout = serializers.IntegerField(required=False, allow_null=True, help_text="节点请求超时时间")
     heartbeat_time = serializers.IntegerField(required=False, allow_null=True, help_text="节点心跳间隔")
     diagnostic_retention_days = serializers.IntegerField(required=False, allow_null=True, help_text="节点诊断包保留天数")
@@ -64,12 +89,16 @@ class SettingsNodeDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class SettingsNodeUsageDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``node_usage`` 设置分组的响应序列化器。"""
+
     upload_data_interval = serializers.IntegerField(required=False, allow_null=True, help_text="节点监控数据上报间隔")
     data_save_interval = serializers.IntegerField(required=False, allow_null=True, help_text="节点监控数据保存间隔")
     data_storage_time = serializers.IntegerField(required=False, allow_null=True, help_text="节点监控数据保留时长")
 
 
 class SettingsNodeDefaultAlarmDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``node_default_alarm_setting`` 分组的响应序列化器。"""
+
     enable = serializers.BooleanField(required=False, help_text="是否启用节点默认告警")
     delay_seconds = serializers.IntegerField(required=False, allow_null=True, help_text="默认告警延迟触发秒数")
     interval = serializers.IntegerField(required=False, allow_null=True, help_text="默认告警检测间隔")
@@ -83,6 +112,8 @@ class SettingsNodeDefaultAlarmDataSerializer(PassthroughRepresentationMixin, ser
 
 
 class SettingsMessageDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``message`` 设置分组的响应序列化器。"""
+
     message_send_type = serializers.ListField(
         child=serializers.CharField(allow_blank=False),
         required=False,
@@ -99,6 +130,8 @@ class SettingsMessageDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class SettingsTerminalAuditDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``terminal_audit`` 设置分组的响应序列化器。"""
+
     enable = serializers.BooleanField(required=False, help_text="是否启用终端审计")
     disable_tab_key = serializers.BooleanField(required=False, help_text="终端是否禁用 Tab 键")
     warn_command_list = serializers.CharField(required=False, allow_blank=True, help_text="终端告警命令列表")
@@ -114,10 +147,14 @@ class SettingsTerminalAuditDataSerializer(PassthroughRepresentationMixin, serial
 
 
 class SettingsApprovalDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``approval`` 设置分组的响应序列化器。"""
+
     operating_mode = serializers.CharField(required=False, allow_blank=True, help_text="审批运行模式")
 
 
 class SettingsGuardDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``guard`` 设置分组的响应序列化器。"""
+
     preset = serializers.CharField(required=False, allow_blank=True, help_text="审批预设")
     receipt_ttl_seconds = serializers.IntegerField(required=False, help_text="回执有效期秒数")
     challenge_ttl_seconds = serializers.IntegerField(required=False, help_text="确认挑战有效期秒数")
@@ -134,10 +171,14 @@ class SettingsGuardDataSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class SettingsScreenDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``screen`` 设置分组的响应序列化器。"""
+
     layout = serializers.CharField(required=False, allow_blank=True, help_text="大屏布局配置")
 
 
 class SettingsPluginDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """``plugin`` 设置分组的响应序列化器。"""
+
     hot_reload_enabled = serializers.BooleanField(required=False, help_text="是否启用插件自动热重载")
     hot_reload_poll_interval_seconds = serializers.IntegerField(required=False, help_text="插件热重载扫描间隔秒数")
     hot_reload_debounce_seconds = serializers.IntegerField(required=False, help_text="插件热重载防抖秒数")
@@ -146,6 +187,8 @@ class SettingsPluginDataSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class SettingsResponseDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """汇总全部宿主设置分组的响应序列化器。"""
+
     base = SettingsBaseDataSerializer(required=False, help_text="基础系统设置")
     security = SettingsSecurityDataSerializer(required=False, help_text="安全策略设置")
     two_factor = SettingsTwoFactorDataSerializer(required=False, help_text="二次验证核心设置")
@@ -163,11 +206,15 @@ class SettingsResponseDataSerializer(PassthroughRepresentationMixin, serializers
 
 
 class SettingsSchemaUIOptionSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """设置项 UI 元数据中单个可选项的序列化器。"""
+
     label = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="配置项选项显示名称")
     value = JSONPrimitiveField(required=False, help_text="配置项选项值")
 
 
 class SettingsSchemaUISerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """描述设置项前端渲染元数据的序列化器。"""
+
     label = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="配置项显示名称")
     hint = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="配置项提示说明")
     component = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="配置项前端组件类型")
@@ -192,6 +239,8 @@ class SettingsSchemaUISerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class SettingsSchemaItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """单个设置项的值、类型、校验规则及 UI schema 序列化器。"""
+
     value = JSONPrimitiveField(required=False, help_text="配置项当前值")
     default_value = JSONPrimitiveField(required=False, help_text="配置项默认值")
     data_type = serializers.CharField(required=False, allow_blank=True, help_text="配置项数据类型")
@@ -203,6 +252,8 @@ class SettingsSchemaItemSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class SettingsServerConfigDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """返回给前端的公开启动配置序列化器。"""
+
     installed = serializers.BooleanField(required=False, help_text="系统是否已完成安装")
     webSite_name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="站点名称")
     forceOTP_Bind = serializers.BooleanField(required=False, help_text="是否强制绑定 OTP")

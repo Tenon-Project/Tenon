@@ -44,7 +44,14 @@ class MessageDeliveryTests(TestCase):
                     failed = False
 
                     def send_to(address: str) -> None:
-                        """让第二个收件人仅在首次发送时失败。"""
+                        """让第二个收件人仅在首次发送时失败。
+
+                        Args:
+                            address: 收件人邮箱地址。
+
+                        Raises:
+                            RuntimeError: 模拟第二个收件人的首次临时失败。
+                        """
                         nonlocal failed
                         if address == 'b@example.com' and not failed:
                             failed = True
@@ -52,7 +59,17 @@ class MessageDeliveryTests(TestCase):
                         delivered.append(address)
 
                     def plugin_send(_actor: str, _plugin: str, _hook: str, payload: dict) -> dict:
-                        """模拟单收件人插件投递。"""
+                        """模拟单收件人插件投递。
+
+                        Args:
+                            _actor: 触发者标识。
+                            _plugin: 插件标识。
+                            _hook: Hook 名称。
+                            payload: 插件投递载荷字典。
+
+                        Returns:
+                            表示投递结果的字典。
+                        """
                         try:
                             send_to(payload['recipients'][0]['email'])
                         except RuntimeError:
@@ -68,7 +85,16 @@ class MessageDeliveryTests(TestCase):
                     ))
 
                     def build_payload(_message: object, users: list, **_kwargs: object) -> dict:
-                        """保留真实函数使用的模板和收件人结构。"""
+                        """保留真实函数使用的模板和收件人结构。
+
+                        Args:
+                            _message: 消息对象。
+                            users: 收件人用户列表。
+                            **_kwargs: 忽略的附加关键字参数。
+
+                        Returns:
+                            模拟的插件投递载荷字典。
+                        """
                         return {'template': {'rendered_html': '<p>通知</p>'},
                                 'recipients': [{'email': user.email} for user in users]}
 
@@ -157,7 +183,11 @@ class MessageDeliveryConcurrencyTests(TransactionTestCase):
         barrier = Barrier(2)
 
         def claim() -> object:
-            """在独立数据库连接上同时尝试认领。"""
+            """在独立数据库连接上同时尝试认领。
+
+            Returns:
+                认领成功返回 UUID 令牌，发生竞争冲突或数据库锁错误时返回 ``None``。
+            """
             close_old_connections()
             try:
                 barrier.wait(timeout=5)

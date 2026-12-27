@@ -1,4 +1,4 @@
-"""集群维护的短时恢复任务，供统一 Scheduler 调用。"""
+"""由统一调度器调用的集群维护短时恢复任务。"""
 from __future__ import annotations
 
 from django.db import transaction
@@ -9,10 +9,16 @@ from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanc
 
 
 def reconcile_active_runs(*, limit: int = 100) -> dict[str, int]:
-    """从持久化状态恢复滚动维护，并在截止后安全暂停。
+    """从持久化状态恢复滚动维护推进，并在超过截止时间后安全暂停。
 
-    该函数只读取既有单节点任务的终态并推进状态机；不会直接操作训练任务、
-    节点命令或维护窗口。每次运行限制处理的 run 数量，避免调度器长时间占用。
+    仅读取既有单节点任务的终态并推进状态机，不直接操作训练任务、节点命令或
+    维护窗口。每次调用限制处理的维护任务数量，避免长时间占用调度器。
+
+    Args:
+        limit: 本轮最多检查的活跃维护任务数量。
+
+    Returns:
+        包含 ``paused_overdue``、``reconciled`` 与 ``health_checked`` 计数的字典。
     """
     now = timezone.now()
     expired = 0

@@ -7,6 +7,8 @@ from src.util.logger import Log
 
 
 class Settings(models.Model):
+    """支撑宿主与插件系统设置的键值持久化模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     key = models.CharField("设置项名", max_length=120, unique=True, db_column="Settings")
     value = models.CharField("值", max_length=4096)
@@ -21,11 +23,25 @@ class Settings(models.Model):
     )
 
     class Meta:
+        """``setting`` 数据表的 Django 模型元数据。"""
+
         db_table = 'setting'
         db_table_comment = "设置"
 
     @classmethod
     def cast_to_type(cls, value: str, target_type: type):
+        """将序列化的设置值字符串转换为目标 Python 类型。
+
+        Args:
+            value: 待转换的原始设置值。
+            target_type: 目标类型（``bool``、``int``、``float``、``dict``、``list``、``tuple`` 或 ``str``）。
+
+        Returns:
+            转换后的值。
+
+        Raises:
+            ValueError: 目标类型不支持或数值解析失败时抛出。
+        """
         value = str(value)
         if target_type == bool:
             return value.lower() in ("true", "1", "yes", "on")
@@ -55,6 +71,12 @@ class Settings(models.Model):
         ``["['site', 'email']"]``）：设置页因此显示为空，必填校验又拒绝保存，
         最终导致初始安装后无法保存任何系统设置。这里先按字面量解析，解析失败
         时保留原始字符串，继续兼容旧版单值（``email``/``sms``）写法。
+
+        Args:
+            value: 从数据库读取的原始值。
+
+        Returns:
+            解析成功时返回 ``list``、``tuple`` 或 ``set``，否则返回原始字符串。
         """
         text = str(value)
         try:
@@ -65,6 +87,14 @@ class Settings(models.Model):
 
     @classmethod
     def load_config(cls, config_entity) -> object:
+        """从持久化的 ``Settings`` 行加载值并填充 ``Config`` 实体。
+
+        Args:
+            config_entity: 待填充的目标 ``Config`` 实例。
+
+        Returns:
+            填充完成后的 ``config_entity``。
+        """
         from src.apps.setting.entity.Config import ConfigItem
         unknown_sections: dict = {}
         for row in cls.objects.all():
@@ -115,14 +145,10 @@ class Settings(models.Model):
     def _filter_plugin_owned_sections(unknown_sections: dict) -> dict:
         """从未知 section 中剔除属于已安装插件的 section。
 
-        Parameters
-        ----------
-        unknown_sections:
-            section 名到命中行数的映射。
+        Args:
+            unknown_sections: section 名到命中行数的映射。
 
-        Returns
-        -------
-        dict
+        Returns:
             去除插件自有 section 后仍然无主的 section 计数。
         """
         if not unknown_sections:
@@ -144,6 +170,14 @@ class Settings(models.Model):
 
     @classmethod
     def save_config(cls, config_entity) -> object:
+        """原子持久化 ``config_entity`` 中的全部 ``ConfigItem`` 值。
+
+        Args:
+            config_entity: 待保存的源 ``Config`` 实例。
+
+        Returns:
+            保存后重新加载的 ``config_entity``。
+        """
         from src.apps.setting.entity.Config import ConfigItem, _BaseConfigGroup
         with transaction.atomic():
             for section_name in dir(config_entity):
@@ -192,6 +226,7 @@ class Settings(models.Model):
 
     @classmethod
     def update_database_schema(cls):
+        """确保 ``Config`` 中声明的每个配置项都以最新元数据存在于数据库。"""
         from src.apps.setting.entity.Config import ConfigItem, _BaseConfigGroup, Config
         config = Config()
         for section_name in dir(config):

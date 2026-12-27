@@ -1,8 +1,8 @@
 """可视化邮件模板编译器与白名单 HTML 消毒器。
 
-将结构化积木块设计（design_schema）编译为兼容主流邮箱客户端（Gmail / Outlook /
+将结构化积木块设计（``design_schema``）编译为兼容主流邮箱客户端（Gmail / Outlook /
 Apple Mail / QQ / 网易）的 Table-based 内联 CSS 响应式 HTML，并在源码模式下提供
-基于 HTMLParser 的严格白名单消毒（防御无引号属性、实体编码协议、斜杠分隔属性等绕过）。
+基于 ``HTMLParser`` 的严格白名单消毒（防御无引号属性、实体编码协议、斜杠分隔属性等绕过）。
 """
 from __future__ import annotations
 
@@ -43,10 +43,19 @@ _PLACEHOLDER_ONLY_RE = re.compile(r"^\{\{\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\}\}$|^\{[a
 
 
 def _sanitize_url_attr(value: str, *, allow_placeholders: bool = False) -> str:
+    """校验并消毒 HTML URL 属性值。
+
+    Args:
+        value: HTML 标签中的原始属性值。
+        allow_placeholders: 是否允许仅由模板占位符构成的取值。
+
+    Returns:
+        安全的 URL 字符串（或占位符）；不符合白名单时返回 ``"#"``。
+    """
     decoded = html_lib.unescape(str(value or "")).strip()
     if allow_placeholders and _PLACEHOLDER_ONLY_RE.fullmatch(decoded):
         return decoded
-    # 移除控制字符和空白再判定协议，防止 java\tscript: 绕过
+    # 移除控制字符和空白再判定协议，防止 java\tscript: 绕过。
     compact = re.sub(r"[\x00-\x20]+", "", decoded).lower()
     if compact.startswith(("http://", "https://", "mailto:")):
         return decoded
@@ -54,6 +63,14 @@ def _sanitize_url_attr(value: str, *, allow_placeholders: bool = False) -> str:
 
 
 def _sanitize_style_attr(value: str) -> str:
+    """移除内联 ``style`` 属性中的危险 CSS 构造。
+
+    Args:
+        value: 原始内联 CSS 属性值。
+
+    Returns:
+        安全时返回解码后的 CSS 字符串，否则返回空字符串。
+    """
     decoded = html_lib.unescape(str(value or ""))
     if _UNSAFE_STYLE_RE.search(decoded):
         return ""
@@ -61,13 +78,26 @@ def _sanitize_style_attr(value: str) -> str:
 
 
 class _WhitelistEmailHTMLSanitizer(HTMLParser):
+    """基于 ``HTMLParser`` 的自定义邮件 HTML 白名单消毒器。"""
+
     def __init__(self, *, allow_placeholders: bool = False) -> None:
+        """初始化 HTML 消毒器状态。
+
+        Args:
+            allow_placeholders: 是否允许在 URL 属性中保留裸模板占位符。
+        """
         super().__init__(convert_charrefs=False)
         self._parts: list[str] = []
         self._skip_depth = 0
         self._allow_placeholders = allow_placeholders
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """输出白名单起始标签及消毒后的属性。
+
+        Args:
+            tag: HTML 标签名。
+            attrs: ``(name, value)`` 属性元组列表。
+        """
         lower = tag.lower()
         if lower in _STRIP_CONTENT_TAGS:
             self._skip_depth += 1
@@ -90,12 +120,23 @@ class _WhitelistEmailHTMLSanitizer(HTMLParser):
         self._parts.append(f"<{lower}{''.join(safe_attrs)}>")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """委托 ``handle_starttag`` 输出白名单自闭合标签。
+
+        Args:
+            tag: HTML 标签名。
+            attrs: ``(name, value)`` 属性元组列表。
+        """
         lower = tag.lower()
         if lower in _STRIP_CONTENT_TAGS or self._skip_depth > 0 or lower not in _ALLOWED_HTML_TAGS:
             return
         self.handle_starttag(lower, attrs)
 
     def handle_endtag(self, tag: str) -> None:
+        """输出白名单非空闭合标签并维护需剥离的子树深度。
+
+        Args:
+            tag: HTML 闭合标签名。
+        """
         lower = tag.lower()
         if lower in _STRIP_CONTENT_TAGS:
             if self._skip_depth > 0:
@@ -106,23 +147,47 @@ class _WhitelistEmailHTMLSanitizer(HTMLParser):
         self._parts.append(f"</{lower}>")
 
     def handle_data(self, data: str) -> None:
+        """转义并追加非剥离标签范围内的文本节点。
+
+        Args:
+            data: 原始文本内容。
+        """
         if self._skip_depth == 0:
             self._parts.append(html_lib.escape(data, quote=False))
 
     def handle_entityref(self, name: str) -> None:
+        """保留非剥离标签范围内的命名 HTML 实体引用。
+
+        Args:
+            name: 不含 ``&`` 和 ``;`` 的实体名称。
+        """
         if self._skip_depth == 0:
             self._parts.append(f"&{name};")
 
     def handle_charref(self, name: str) -> None:
+        """保留非剥离标签范围内的数字 HTML 字符引用。
+
+        Args:
+            name: 不含 ``&#`` 和 ``;`` 的字符引用主体。
+        """
         if self._skip_depth == 0:
             self._parts.append(f"&#{name};")
 
     def result(self) -> str:
+        """返回消毒后的完整 HTML 字符串。
+
+        Returns:
+            拼接后的安全 HTML 输出。
+        """
         return "".join(self._parts)
 
 
 def default_email_design_schema() -> dict[str, Any]:
-    """返回开箱即用的现代默认可视化邮件设计 Schema。"""
+    """返回开箱即用的现代默认可视化邮件设计 Schema。
+
+    Returns:
+        包含版本号、主题设置与默认积木块列表的字典。
+    """
     return {
         "version": 1,
         "theme": {
@@ -172,6 +237,15 @@ def default_email_design_schema() -> dict[str, Any]:
 
 
 def _safe_color(value: object, fallback: str) -> str:
+    """校验 6 位十六进制颜色值，不合法时返回回退色。
+
+    Args:
+        value: 候选颜色值。
+        fallback: 回退的十六进制颜色字符串。
+
+    Returns:
+        合法的 ``#RRGGBB`` 颜色字符串。
+    """
     if not isinstance(value, str):
         return fallback
     candidate = value.strip()
@@ -179,6 +253,14 @@ def _safe_color(value: object, fallback: str) -> str:
 
 
 def _safe_http_url(value: object) -> str:
+    """校验是否为带网络主机名的合法 HTTP(S) URL。
+
+    Args:
+        value: 候选 URL 值。
+
+    Returns:
+        去除首尾空白后的 HTTP(S) URL，不合法时返回空字符串。
+    """
     if not isinstance(value, str):
         return ""
     raw = value.strip()
@@ -191,19 +273,50 @@ def _safe_http_url(value: object) -> str:
 
 
 def _safe_align(value: object) -> str:
+    """将文本对齐方式规范化为 ``left``、``center`` 或 ``right``。
+
+    Args:
+        value: 候选对齐方式字符串。
+
+    Returns:
+        合法对齐方式，默认 ``"left"``。
+    """
     return value if isinstance(value, str) and value in {"left", "center", "right"} else "left"
 
 
 def _safe_heading_level(value: object) -> str:
+    """将标题级别规范化为 ``h1``、``h2`` 或 ``h3``。
+
+    Args:
+        value: 候选标题级别字符串。
+
+    Returns:
+        合法标题级别，默认 ``"h2"``。
+    """
     return value if isinstance(value, str) and value in {"h1", "h2", "h3"} else "h2"
 
 
 def _safe_tone(value: object) -> str:
+    """将提示框色调规范化为受支持的预设值或 ``auto``。
+
+    Args:
+        value: 候选色调字符串。
+
+    Returns:
+        合法色调字符串，默认 ``"auto"``。
+    """
     return value if isinstance(value, str) and value in {"auto", "info", "success", "warning", "error"} else "auto"
 
 
 def normalize_email_design_schema(raw: Any) -> dict[str, Any]:
-    """校验并规范化可视化邮件设计 JSON，安全容错非法标量/嵌套类型。"""
+    """校验并规范化可视化邮件设计 JSON，安全容错非法标量或嵌套类型。
+
+    Args:
+        raw: 未经校验的设计 Schema 映射。
+
+    Returns:
+        规范化后的设计 Schema 字典。
+    """
     default_schema = default_email_design_schema()
     if not isinstance(raw, Mapping):
         return default_schema
@@ -299,7 +412,15 @@ def normalize_email_design_schema(raw: Any) -> dict[str, Any]:
 
 
 def sanitize_email_html(raw_html: str, *, allow_placeholders: bool = False) -> str:
-    """基于 HTMLParser 的严格白名单消毒，防御无引号/实体编码/斜杠分隔属性绕过。"""
+    """基于 ``HTMLParser`` 的严格白名单消毒，防御无引号/实体编码/斜杠分隔属性绕过。
+
+    Args:
+        raw_html: 待消毒的原始 HTML 字符串。
+        allow_placeholders: 是否允许在 URL 属性中保留裸模板占位符。
+
+    Returns:
+        消毒后的安全 HTML 字符串。
+    """
     sanitizer = _WhitelistEmailHTMLSanitizer(allow_placeholders=allow_placeholders)
     sanitizer.feed(str(raw_html or ""))
     sanitizer.close()
@@ -307,6 +428,14 @@ def sanitize_email_html(raw_html: str, *, allow_placeholders: bool = False) -> s
 
 
 def _format_multiline_html(text: str) -> str:
+    """对纯文本进行 HTML 转义并将换行符替换为 ``<br>``。
+
+    Args:
+        text: 纯文本内容。
+
+    Returns:
+        转义后包含 ``<br>`` 换行的 HTML 片段。
+    """
     escaped = html_lib.escape(str(text or ""), quote=True)
     return escaped.replace("\r\n", "\n").replace("\r", "").replace("\n", "<br>")
 
@@ -320,7 +449,16 @@ def compile_visual_email_html(
 ) -> str:
     """将可视化设计 JSON 编译为邮件客户端友好的内联 CSS Table HTML。
 
-    当 ``preserve_placeholders=True`` 时保留原始 `{var}` 占位符，用于“从可视化导出 HTML 源码”。
+    当 ``preserve_placeholders=True`` 时保留原始 ``{var}`` 占位符，用于“从可视化导出 HTML 源码”。
+
+    Args:
+        design_schema: 结构化的可视化邮件设计映射。
+        variables: 用于占位符替换的模板变量字典。
+        level: 决定 ``auto`` 提示框配色的通知级别。
+        preserve_placeholders: 是否保留未渲染的模板占位符。
+
+    Returns:
+        适用于邮件发送的完整 HTML 文档字符串。
     """
     schema = normalize_email_design_schema(design_schema)
     theme = schema["theme"]
@@ -331,6 +469,14 @@ def compile_visual_email_html(
     radius = theme["cardRadius"]
 
     def _r(tpl: str) -> str:
+        """在未启用占位符保留模式时渲染模板片段。
+
+        Args:
+            tpl: 原始模板字符串。
+
+        Returns:
+            渲染后的字符串或原始模板字符串。
+        """
         return tpl if preserve_placeholders else render_safe_template(tpl, vars_map)
 
     rendered_blocks: list[str] = []
@@ -472,7 +618,15 @@ def compile_visual_email_html(
 
 
 def render_custom_email_html(raw_html: str, variables: Mapping[str, Any] | None = None) -> str:
-    """渲染自定义 HTML 源码模板（变量先 HTML 转义，结果再经白名单 HTMLParser 消毒）。"""
+    """渲染自定义 HTML 源码模板（变量先 HTML 转义，结果再经白名单 ``HTMLParser`` 消毒）。
+
+    Args:
+        raw_html: 自定义 HTML 源码模板。
+        variables: 用于安全替换的模板变量字典。
+
+    Returns:
+        渲染并消毒后的 HTML 字符串。
+    """
     rendered = render_safe_template(raw_html, variables, html_escape=True)
     return sanitize_email_html(rendered)
 

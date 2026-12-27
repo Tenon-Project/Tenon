@@ -27,6 +27,17 @@ from src.plugin_sdk.system.users import (
 
 
 def _actor(identity: PluginInvocationIdentity):
+    """解析插件调用对应的活跃最终用户。
+
+    Args:
+        identity: 插件调用身份上下文。
+
+    Returns:
+        与 ``identity.final_user_id`` 匹配的活跃 User 记录。
+
+    Raises:
+        PluginPermissionError: 缺少最终用户 ID、用户不存在或已禁用时抛出。
+    """
     if identity.final_user_id is None:
         raise PluginPermissionError("系统服务调用缺少最终用户身份")
     from src.apps.user_manager.models import User
@@ -38,6 +49,14 @@ def _actor(identity: PluginInvocationIdentity):
 
 
 def _can_manage_users(user) -> bool:
+    """检查用户是否具备管理其他用户账户的权限。
+
+    Args:
+        user: 待检查的用户模型实例。
+
+    Returns:
+        用户为超管或持有 ``user.manage`` 权限时返回 True。
+    """
     from src.apps.core.authz.service import default_authorization_service
 
     return bool(
@@ -47,6 +66,14 @@ def _can_manage_users(user) -> bool:
 
 
 def _summary(user) -> UserSummary:
+    """将 User 模型实例转换为面向插件的最小身份摘要 DTO。
+
+    Args:
+        user: 待转换的用户模型实例。
+
+    Returns:
+        仅包含非敏感身份字段的 ``UserSummary`` 对象。
+    """
     return UserSummary(
         user_id=int(user.id),
         username=str(user.userName or ""),
@@ -60,7 +87,19 @@ def read_current_user_profile(
     identity: PluginInvocationIdentity,
     request: CurrentUserProfileRequest,
 ) -> CurrentUserProfile:
-    """仅返回最终用户自己的资料；插件不能指定或枚举目标用户。"""
+    """仅返回最终用户自己的资料，禁止插件指定或枚举目标用户。
+
+    Args:
+        identity: 插件调用身份上下文。
+        request: 类型化的当前用户资料请求载荷。
+
+    Returns:
+        描述当前已认证最终用户的 ``CurrentUserProfile``。
+
+    Raises:
+        ValueError: ``request`` 不是 ``CurrentUserProfileRequest`` 实例时抛出。
+        PluginPermissionError: 最终用户身份缺失或不可用时抛出。
+    """
     if not isinstance(request, CurrentUserProfileRequest):
         raise ValueError("当前用户资料请求无效")
     user = _actor(identity)
@@ -83,7 +122,20 @@ def read_user_summaries(
     identity: PluginInvocationIdentity,
     request: UserSummariesRequest,
 ) -> UserSummariesResponse:
-    """仅返回最终用户可见的最小身份摘要，不泄露跨用户资料。"""
+    """返回最终用户可见的最小身份摘要。
+
+    非管理员仅能查询自身摘要，避免泄露跨用户资料。
+
+    Args:
+        identity: 插件调用身份上下文。
+        request: 包含目标用户 ID 列表的请求对象。
+
+    Returns:
+        按去重后请求 ID 顺序排列的 ``UserSummariesResponse``。
+
+    Raises:
+        PluginPermissionError: 最终用户身份缺失或不可用时抛出。
+    """
     actor = _actor(identity)
     requested_ids = tuple(dict.fromkeys(int(user_id) for user_id in request.user_ids))
     if not requested_ids:
@@ -104,7 +156,18 @@ def read_user_account_status(
     identity: PluginInvocationIdentity,
     request: UserAccountStatusRequest,
 ) -> UserAccountStatusResponse:
-    """返回已授权插件校验会话所需的最小账户状态。"""
+    """返回已授权插件校验会话所需的最小账户状态。
+
+    Args:
+        identity: 插件调用身份上下文（允许匿名）。
+        request: 指定 ``user_id`` 的类型化账户状态请求。
+
+    Returns:
+        报告账户活跃态及活跃状态下邮箱的 ``UserAccountStatusResponse``。
+
+    Raises:
+        ValueError: 请求类型无效或 ``user_id`` 非正整数时抛出。
+    """
     if not isinstance(request, UserAccountStatusRequest):
         raise ValueError("用户账户状态请求无效")
     user_id = int(request.user_id)
@@ -126,6 +189,19 @@ def read_user_display_names(
     identity: PluginInvocationIdentity,
     request: UserDisplayNamesRequest,
 ) -> UserDisplayNamesResponse:
+    """批量查询最多 500 个活跃用户的显示名。
+
+    Args:
+        identity: 插件调用身份上下文。
+        request: 携带正整数用户 ID 元组的类型化请求。
+
+    Returns:
+        包含匹配活跃用户显示名的 ``UserDisplayNamesResponse``。
+
+    Raises:
+        ValueError: 请求格式错误、数量超过 500 或包含非法 ID 时抛出。
+        PluginPermissionError: 最终用户身份缺失或不可用时抛出。
+    """
     _actor(identity)
     if (
         not isinstance(request, UserDisplayNamesRequest)
@@ -146,6 +222,21 @@ def list_visible_users(
     identity: PluginInvocationIdentity,
     request: VisibleUsersRequest,
 ) -> VisibleUsersResponse:
+    """分页列出调用最终用户可见的活跃用户。
+
+    非管理员仅能看到自身记录。
+
+    Args:
+        identity: 插件调用身份上下文。
+        request: 包含 ``page`` 与 ``page_size`` 的分页请求对象。
+
+    Returns:
+        包含当前页摘要与总数的 ``VisibleUsersResponse``。
+
+    Raises:
+        ValueError: ``page`` 小于 1 或 ``page_size`` 超出 ``[1, 500]`` 时抛出。
+        PluginPermissionError: 最终用户身份缺失或不可用时抛出。
+    """
     actor = _actor(identity)
     page, page_size = int(request.page), int(request.page_size)
     if page < 1 or not 1 <= page_size <= 500:
@@ -165,6 +256,20 @@ def check_user_permission(
     identity: PluginInvocationIdentity,
     request: UserPermissionCheckRequest,
 ) -> UserPermissionCheckResponse:
+    """检查目标用户是否同时拥有所请求的全部权限。
+
+    非管理员仅能查询自身权限，查询他人时直接返回 ``allowed=False``。
+
+    Args:
+        identity: 插件调用身份上下文。
+        request: 包含 ``user_id`` 与 ``permissions`` 的权限校验请求。
+
+    Returns:
+        表示是否全部授权通过的 ``UserPermissionCheckResponse``。
+
+    Raises:
+        PluginPermissionError: 最终用户身份缺失或不可用时抛出。
+    """
     actor = _actor(identity)
     target_user_id = int(request.user_id)
     if target_user_id != actor.id and not _can_manage_users(actor):

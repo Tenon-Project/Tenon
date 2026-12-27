@@ -11,17 +11,22 @@ from src.apps.setting.util.Config import loadConfig
 
 
 class SettingTests(BaseTestCase):
+    """系统设置 API 端点与 schema 契约集成测试。"""
+
     def setUp(self):
+        """在每个测试前准备基础站点与 OTP 设置。"""
         super().setUp()
         self.create_setting('base.website_name', '测试站点')
         self.create_setting('security.force_otp_bind', 'False')
 
     def test_get_all_settings(self):
+        """验证已认证请求 GET /api/settings/ 返回 200。"""
         self.auth_client()
         resp = self.client.get('/api/settings/')
         self.assertEqual(resp.status_code, 200)
 
     def test_edit_setting(self):
+        """验证 PUT /api/settings/ 可持久化更新非敏感设置。"""
         self.auth_client()
         resp = self.client.put('/api/settings/', {
             'base': {
@@ -65,6 +70,7 @@ class SettingTests(BaseTestCase):
 
     @patch('src.apps.auth.utils.otpUtils.verify_otp_for_request', return_value=True)
     def test_edit_setting_security_requires_otp(self, mock_otp):
+        """验证修改安全设置会触发 OTP 校验。"""
         self.auth_client()
         resp = self.client.put('/api/settings/', {
             'security': {
@@ -76,6 +82,7 @@ class SettingTests(BaseTestCase):
 
     @patch('src.apps.auth.utils.otpUtils.verify_otp_for_request', return_value=False)
     def test_edit_setting_security_rejects_missing_otp(self, mock_otp):
+        """验证缺少 OTP 时拒绝修改敏感设置并返回 403。"""
         self.auth_client()
         resp = self.client.put('/api/settings/', {
             'security': {
@@ -88,6 +95,7 @@ class SettingTests(BaseTestCase):
 
     @patch('src.apps.auth.utils.otpUtils.verify_otp_for_request', return_value=False)
     def test_edit_setting_security_rejects_wrong_otp(self, mock_otp):
+        """验证 OTP 错误时拒绝修改敏感设置并返回 403。"""
         self.auth_client()
         resp = self.client.put('/api/settings/', {
             'security': {
@@ -143,6 +151,7 @@ class SettingTests(BaseTestCase):
         self.assertIsInstance(data['data'], dict)
 
     def test_get_setting_schema_masks_email_password(self):
+        """验证 schema 响应会脱敏 SMTP 邮箱密码。"""
         self.create_setting('message.email_password', 'smtp-secret')
         self.auth_client()
         resp = self.client.get('/api/settings/schema')
@@ -152,6 +161,7 @@ class SettingTests(BaseTestCase):
         self.assertNotIn('smtp-secret', json.dumps(data, ensure_ascii=False))
 
     def test_get_setting_schema_does_not_mask_password_level(self):
+        """验证包含 password 的非敏感字段不会在 schema 响应中被误脱敏。"""
         self.create_setting('security.password_level', '3')
         self.auth_client()
         resp = self.client.get('/api/settings/schema')
@@ -264,6 +274,7 @@ class SettingTests(BaseTestCase):
         self.assertEqual(orders, sorted(orders))
 
     def test_get_setting_schema_plugin_group_uses_plugin_display_name(self):
+        """验证扩展插件设置段使用插件显示名而非原始段键。"""
         self.auth_client()
         resp = self.client.get('/api/settings/schema')
         self.assertEqual(resp.status_code, 200)
@@ -329,6 +340,7 @@ class SettingTests(BaseTestCase):
             self.assertIn(unit_hint, str(field_ui['hint']))
 
     def test_get_setting_does_not_mask_password_level(self):
+        """验证 GET /api/settings/ 不会脱敏 ``security.password_level``。"""
         self.create_setting('security.password_level', '4')
         apps.get_app_config("setting").update_config(loadConfig())
         self.auth_client()
@@ -338,6 +350,7 @@ class SettingTests(BaseTestCase):
         self.assertEqual(data['data']['security']['password_level'], 4)
 
     def test_get_server_config(self):
+        """验证公开 server-config 端点返回预期的引导键。"""
         resp = self.client.get('/api/settings/server-config')
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
@@ -346,6 +359,7 @@ class SettingTests(BaseTestCase):
         self.assertIn('forceOTP_Bind', data['data'])
 
     def test_get_server_config_detects_initialized_system_without_marker(self):
+        """验证缺少 ``system.installed`` 标记时仍能识别已初始化系统。"""
         Settings.objects.filter(key='system.installed').delete()
         Settings.objects.update_or_create(key='base.website_name', defaults={'value': '已安装站点'})
         Settings.objects.update_or_create(key='security.force_otp_bind', defaults={'value': 'True'})
@@ -361,6 +375,7 @@ class SettingTests(BaseTestCase):
 
     @patch('src.apps.setting.models.Log.warning')
     def test_load_config_skips_internal_markers(self, mock_warning):
+        """验证内部 ``system.*`` 与 ``authz.*`` 标记不会产生告警。"""
         Settings.objects.update_or_create(key='system.installed', defaults={'value': 'true'})
         Settings.objects.update_or_create(
             key='authz.legacy_group_policies_migrated_v1',
@@ -374,96 +389,122 @@ class SettingTests(BaseTestCase):
         self.assertFalse(any('Config entity section not found: authz' in msg for msg in warning_messages))
 
     def test_settings_model_uses_key_field(self):
+        """验证 ``Settings`` 模型使用 ``key`` 字段而非历史 ``Settings`` 属性。"""
         row = Settings.objects.create(key='custom.test_key', value='https://panel.example.com')
         self.assertEqual(row.key, 'custom.test_key')
         self.assertFalse(hasattr(row, 'Settings'))
 
 
 class CastToTypeTests(BaseTestCase):
+    """``Settings.cast_to_type`` 类型转换与异常测试。"""
+
     def test_bool_true_variants(self):
+        """验证各类真值字符串均转换为 ``True``。"""
         for val in ("true", "True", "1", "yes", "Yes", "on", "On", "ON"):
             self.assertTrue(Settings.cast_to_type(val, bool), f"'{val}' should be True")
 
     def test_bool_false_variants(self):
+        """验证各类假值或无法识别的字符串均转换为 ``False``。"""
         for val in ("false", "False", "0", "no", "off", "anything", ""):
             self.assertFalse(Settings.cast_to_type(val, bool), f"'{val}' should be False")
 
     def test_int_valid(self):
+        """验证合法整数字符串转换为 ``int``。"""
         self.assertEqual(Settings.cast_to_type("42", int), 42)
         self.assertEqual(Settings.cast_to_type("-7", int), -7)
         self.assertEqual(Settings.cast_to_type("0", int), 0)
 
     def test_int_invalid(self):
+        """验证非法整数字符串抛出 ``ValueError``。"""
         with self.assertRaises(ValueError):
             Settings.cast_to_type("abc", int)
 
     def test_float_valid(self):
+        """验证合法数值字符串转换为 ``float``。"""
         self.assertAlmostEqual(Settings.cast_to_type("3.14", float), 3.14)
         self.assertEqual(Settings.cast_to_type("0", float), 0.0)
 
     def test_float_invalid(self):
+        """验证非法浮点数字符串抛出 ``ValueError``。"""
         with self.assertRaises(ValueError):
             Settings.cast_to_type("xyz", float)
 
     def test_str_passthrough(self):
+        """验证转换为 ``str`` 时保留字符串表示。"""
         self.assertEqual(Settings.cast_to_type("hello", str), "hello")
         self.assertEqual(Settings.cast_to_type(123, str), "123")
 
     def test_dict_literal(self):
+        """验证合法字典字面量解析为字典。"""
         self.assertEqual(Settings.cast_to_type("{'a': 1}", dict), {'a': 1})
 
     def test_dict_invalid_returns_empty(self):
+        """验证非法字典字面量回退为空字典。"""
         self.assertEqual(Settings.cast_to_type("not a dict", dict), {})
 
     def test_list_literal(self):
+        """验证合法列表字面量解析为列表。"""
         self.assertEqual(Settings.cast_to_type("[1, 2]", list), [1, 2])
 
     def test_list_invalid_returns_empty(self):
+        """验证非法列表字面量回退为空列表。"""
         self.assertEqual(Settings.cast_to_type("not a list", list), [])
 
     def test_tuple_literal(self):
+        """验证合法元组字面量解析为元组。"""
         self.assertEqual(Settings.cast_to_type("(1, 2)", tuple), (1, 2))
 
     def test_tuple_invalid_returns_empty(self):
+        """验证非法元组字面量回退为空列表。"""
         self.assertEqual(Settings.cast_to_type("bad", tuple), [])
 
     def test_unsupported_type_raises(self):
+        """验证不支持的目标类型抛出 ``ValueError``。"""
         with self.assertRaises(ValueError):
             Settings.cast_to_type("v", set)
 
 
 class ConfigItemTests(BaseTestCase):
+    """``ConfigItem`` 默认值、修改、运算符与哈希单元测试。"""
+
     def test_default_value_used_when_none(self):
+        """验证未传 ``value`` 时使用 ``default_value``。"""
         item = ConfigItem(default_value="hello", data_type=str)
         self.assertEqual(item.value, "hello")
 
     def test_value_not_overwritten_if_set(self):
+        """验证显式传入 ``value`` 时不被默认值覆盖。"""
         item = ConfigItem(default_value="default", data_type=str, value="custom")
         self.assertEqual(item.value, "custom")
 
     def test_set_updates_value(self):
+        """验证 ``set()`` 会更新当前值。"""
         item = ConfigItem(default_value=0, data_type=int)
         item.set(42)
         self.assertEqual(item.value, 42)
 
     def test_reset_restores_default(self):
+        """验证 ``reset()`` 恢复默认值。"""
         item = ConfigItem(default_value=10, data_type=int)
         item.set(99)
         item.reset()
         self.assertEqual(item.value, 10)
 
     def test_bool_operator(self):
+        """验证布尔求值委托给底层值。"""
         item = ConfigItem(default_value=True, data_type=bool)
         self.assertTrue(bool(item))
         item2 = ConfigItem(default_value=False, data_type=bool)
         self.assertFalse(bool(item2))
 
     def test_equality(self):
+        """验证支持与原始值比较相等性。"""
         item = ConfigItem(default_value=5, data_type=int)
         self.assertEqual(item, 5)
         self.assertNotEqual(item, 10)
 
     def test_arithmetic(self):
+        """验证算术运算符委托给底层值。"""
         item = ConfigItem(default_value=10, data_type=int)
         self.assertEqual(item + 5, 15)
         self.assertEqual(item - 3, 7)
@@ -471,24 +512,31 @@ class ConfigItemTests(BaseTestCase):
         self.assertEqual(item / 2, 5.0)
 
     def test_contains(self):
+        """验证成员检查委托给底层容器。"""
         item = ConfigItem(default_value=[1, 2, 3], data_type=list)
         self.assertIn(2, item)
 
     def test_getitem(self):
+        """验证下标读取委托给底层映射。"""
         item = ConfigItem(default_value={'a': 1}, data_type=dict)
         self.assertEqual(item['a'], 1)
 
     def test_hash_supports_list_value(self):
+        """验证列表型 ``ConfigItem`` 可计算哈希。"""
         item = ConfigItem(default_value=[1, 2, 3], data_type=list)
         self.assertIsInstance(hash(item), int)
 
     def test_hash_supports_dict_value(self):
+        """验证字典型 ``ConfigItem`` 的哈希值与键顺序无关。"""
         item = ConfigItem(default_value={'b': [2], 'a': {'nested': 1}}, data_type=dict)
         self.assertEqual(hash(item), hash(ConfigItem(default_value={'a': {'nested': 1}, 'b': [2]}, data_type=dict)))
 
 
 class ConfigTests(BaseTestCase):
+    """根 ``Config`` 实体与序列化辅助方法单元测试。"""
+
     def test_config_has_all_sections(self):
+        """验证 ``Config`` 初始化了全部核心配置分组。"""
         config = Config()
         self.assertIsNotNone(config.base)
         self.assertIsNotNone(config.security)
@@ -499,27 +547,32 @@ class ConfigTests(BaseTestCase):
         self.assertIsNotNone(config.screen)
 
     def test_get_item_valid(self):
+        """验证 ``get_item()`` 能解析合法点分路径。"""
         config = Config()
         item = config.get_item("base.website_name")
         self.assertIsInstance(item, ConfigItem)
         self.assertEqual(item.value, "Tenon")
 
     def test_get_item_invalid_format(self):
+        """验证无点号路径调用 ``get_item()`` 时抛出 ``ValueError``。"""
         config = Config()
         with self.assertRaises(ValueError):
             config.get_item("no_dots")
 
     def test_get_item_missing_section(self):
+        """验证分组不存在时 ``get_item()`` 抛出 ``KeyError``。"""
         config = Config()
         with self.assertRaises(KeyError):
             config.get_item("nonexistent.key")
 
     def test_get_item_missing_key(self):
+        """验证字段不存在时 ``get_item()`` 抛出 ``KeyError``。"""
         config = Config()
         with self.assertRaises(KeyError):
             config.get_item("base.nonexistent_key")
 
     def test_to_dict_returns_flat_values(self):
+        """验证 ``to_dict()`` 返回纯值映射字典。"""
         config = Config()
         d = config.to_dict()
         self.assertIn('base', d)
@@ -527,6 +580,7 @@ class ConfigTests(BaseTestCase):
         self.assertEqual(d['base']['website_name'], "Tenon")
 
     def test_to_full_dict_has_metadata(self):
+        """验证 ``to_full_dict()`` 包含值、数据类型和 UI 元数据。"""
         config = Config()
         d = config.to_full_dict()
         self.assertIn('base', d)
@@ -537,6 +591,7 @@ class ConfigTests(BaseTestCase):
         self.assertIn('ui', item_dict)
 
     def test_default_screen_layout_is_valid_json(self):
+        """验证默认大屏布局是合法 JSON 且不含已退役的 ``web_status`` 面板。"""
         from src.apps.setting.entity.Config import DEFAULT_SCREEN_LAYOUT
 
         layout = json.loads(DEFAULT_SCREEN_LAYOUT)
@@ -547,7 +602,10 @@ class ConfigTests(BaseTestCase):
 
 
 class DictToConfigTests(BaseTestCase):
+    """``dictToConfig`` 类型转换、归一化与错误处理单元测试。"""
+
     def test_basic_conversion(self):
+        """验证基础字符串值能正确写入返回的 ``Config``。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {
             'base': {
@@ -558,69 +616,79 @@ class DictToConfigTests(BaseTestCase):
         self.assertEqual(config.base.website_name.value, 'MySite')
 
     def test_int_coercion(self):
+        """验证整数字符串会转换为 ``int``。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'security': {'login_expiry': '30'}}
         config, errors = dictToConfig(data)
         self.assertEqual(config.security.login_expiry.value, 30)
 
     def test_bool_coercion_from_string(self):
+        """验证布尔字符串会转换为 ``bool``。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'security': {'force_otp_bind': 'true'}}
         config, errors = dictToConfig(data)
         self.assertTrue(config.security.force_otp_bind.value)
 
     def test_bool_coercion_from_bool(self):
+        """验证布尔字面量保持为 ``bool``。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'security': {'force_otp_bind': True}}
         config, errors = dictToConfig(data)
         self.assertTrue(config.security.force_otp_bind.value)
 
     def test_bool_coercion_matches_settings_cast_for_numeric_values(self):
+        """验证 ``_cast_value`` 对数值布尔的转换与 ``Settings.cast_to_type`` 一致。"""
         from src.apps.setting.util.Config import _cast_value
 
         for value in (1, 0, True, False):
             self.assertEqual(_cast_value(value, bool), Settings.cast_to_type(value, bool))
 
     def test_list_coercion_from_string(self):
+        """验证消息分组下的空字符串字段可正常转换。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'message': {'email_host': ''}}
         config, errors = dictToConfig(data)
         self.assertEqual(config.message.email_host.value, '')
 
     def test_message_send_type_accepts_legacy_email_string(self):
+        """验证旧版单值 ``email`` 会归一化为 ``['site', 'email']``。"""
         from src.apps.setting.util.Config import dictToConfig
         config, errors = dictToConfig({'message': {'message_send_type': 'email'}})
         self.assertEqual(errors, [])
         self.assertEqual(config.message.message_send_type.value, ['site', 'email'])
 
     def test_unknown_section_skipped(self):
+        """验证未知顶层分组会被跳过。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'nonexistent': {'key': 'val'}}
         config, errors = dictToConfig(data)
         self.assertFalse(hasattr(config, 'nonexistent'))
 
     def test_unknown_key_skipped(self):
+        """验证有效分组内的未知字段会被跳过。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'base': {'nonexistent_key': 'val'}}
         config, errors = dictToConfig(data)
         self.assertFalse(hasattr(config.base, 'nonexistent_key'))
 
     def test_non_dict_section_value_skipped(self):
+        """验证非字典分组负载会被跳过且不改动默认值。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'base': 'not_a_dict'}
         config, errors = dictToConfig(data)
         self.assertEqual(config.base.website_name.value, 'Tenon')
 
     def test_validation_failure_skips_value(self):
+        """验证 ``dictToConfig`` 能正常处理合法字段转换。"""
         from src.apps.setting.util.Config import dictToConfig
-        # dictToConfig creates its own Config() internally.
-        # Validation is better tested via ConfigService.validate_config.
-        # Here we test that unknown keys are properly skipped.
+        # dictToConfig 内部会创建独立的 Config() 实例；
+        # 校验逻辑更适合通过 ConfigService.validate_config 测试，此处仅验证合法字段正常应用。
         data = {'base': {'website_name': 'ValidName'}}
         config, errors = dictToConfig(data)
         self.assertEqual(config.base.website_name.value, 'ValidName')
 
     def test_int_coercion_error(self):
+        """验证非法整数字符串保留默认值。"""
         from src.apps.setting.util.Config import dictToConfig
         data = {'security': {'login_expiry': 'not_a_number'}}
         config, errors = dictToConfig(data)
@@ -628,7 +696,10 @@ class DictToConfigTests(BaseTestCase):
 
 
 class ValidateConfigTests(BaseTestCase):
+    """``ConfigService.validate_config`` 单元测试。"""
+
     def test_no_errors_on_valid_config(self):
+        """验证默认配置不产生校验错误。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         service = ConfigService()
@@ -636,6 +707,7 @@ class ValidateConfigTests(BaseTestCase):
         self.assertEqual(errors, [])
 
     def test_validation_error_on_mismatch(self):
+        """验证正则不匹配时返回 ``ConfigVerifyError``。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         config.base.website_name.verify = r"^\d+$"
@@ -648,6 +720,7 @@ class ValidateConfigTests(BaseTestCase):
         self.assertIn('website_name', errors[0].field)
 
     def test_no_verify_skips_validation(self):
+        """验证 ``use_verify=False`` 时跳过正则校验。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         config.base.website_name.use_verify = False
@@ -657,6 +730,7 @@ class ValidateConfigTests(BaseTestCase):
         self.assertEqual(errors, [])
 
     def test_verify_regex_passes(self):
+        """验证匹配正则的值可通过校验。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         config.base.website_name.verify = r"^[\w\s]+$"
@@ -668,7 +742,10 @@ class ValidateConfigTests(BaseTestCase):
 
 
 class FindDiffItemsTests(BaseTestCase):
+    """``ConfigService._find_diff_items`` 单元测试。"""
+
     def test_no_diff_identical_configs(self):
+        """验证相同配置产生的差异映射为空。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -676,6 +753,7 @@ class FindDiffItemsTests(BaseTestCase):
         self.assertEqual(diffs, {})
 
     def test_detects_value_change(self):
+        """验证整数值变化记录为 ``(old, new)``。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -686,6 +764,7 @@ class FindDiffItemsTests(BaseTestCase):
         self.assertEqual(diffs['security.login_expiry'], (1, 30))
 
     def test_detects_bool_change(self):
+        """验证布尔值变化可被检测。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -695,6 +774,7 @@ class FindDiffItemsTests(BaseTestCase):
         self.assertIn('security.force_otp_bind', diffs)
 
     def test_detects_list_change(self):
+        """验证 ``base`` 分组字段变化可被检测。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -704,6 +784,7 @@ class FindDiffItemsTests(BaseTestCase):
         self.assertIn('base.website_name', diffs)
 
     def test_multiple_diffs(self):
+        """验证同时存在多项变更时全部被收集。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -715,6 +796,7 @@ class FindDiffItemsTests(BaseTestCase):
         self.assertEqual(len(diffs), 2)
 
     def test_string_change(self):
+        """验证字符串 URL 变化可被检测。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -725,7 +807,10 @@ class FindDiffItemsTests(BaseTestCase):
 
 
 class FindDiffItemsExtendedTests(BaseTestCase):
+    """``ConfigService._find_diff_items`` 扩展单元测试。"""
+
     def test_no_diff_empty_config(self):
+        """验证默认配置自比对无差异。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -733,6 +818,7 @@ class FindDiffItemsExtendedTests(BaseTestCase):
         self.assertEqual(diffs, {})
 
     def test_list_order_ignored(self):
+        """验证字段值相同时不产生差异项。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -742,6 +828,7 @@ class FindDiffItemsExtendedTests(BaseTestCase):
         self.assertNotIn('base.website_name', diffs)
 
     def test_multiple_section_diffs(self):
+        """验证跨多个分组的变更都会被记录。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -753,6 +840,7 @@ class FindDiffItemsExtendedTests(BaseTestCase):
         self.assertGreaterEqual(len(diffs), 2)
 
     def test_int_value_diff(self):
+        """验证整数差异保留精确的新旧值。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -763,6 +851,7 @@ class FindDiffItemsExtendedTests(BaseTestCase):
         self.assertEqual(diffs['security.login_expiry'], (1, 999))
 
     def test_bool_value_diff(self):
+        """验证布尔差异可被准确检测。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -772,6 +861,7 @@ class FindDiffItemsExtendedTests(BaseTestCase):
         self.assertIn('security.force_otp_bind', diffs)
 
     def test_float_value_diff(self):
+        """验证数值型过期时间差异可被检测。"""
         from src.apps.setting.util.ConfigService import ConfigService
         c1 = Config()
         c2 = Config()
@@ -782,7 +872,10 @@ class FindDiffItemsExtendedTests(BaseTestCase):
 
 
 class ValidateConfigExtendedTests(BaseTestCase):
+    """``ConfigService.validate_config`` 边界场景扩展测试。"""
+
     def test_multiple_validation_errors(self):
+        """验证多个校验失败字段会被全部报告。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         config.base.website_name.verify = r"^\d+$"
@@ -796,14 +889,16 @@ class ValidateConfigExtendedTests(BaseTestCase):
         self.assertGreaterEqual(len(errors), 2)
 
     def test_private_attributes_skipped(self):
+        """验证私有属性不会导致配置校验异常。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         service = ConfigService()
         errors = service.validate_config(config)
-        # Should not crash on private attrs
+        # 遇到私有属性不应崩溃
         self.assertIsInstance(errors, list)
 
     def test_non_config_group_skipped(self):
+        """验证非配置分组属性会被安全跳过。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         service = ConfigService()
@@ -811,6 +906,7 @@ class ValidateConfigExtendedTests(BaseTestCase):
         self.assertIsInstance(errors, list)
 
     def test_regex_with_special_chars(self):
+        """验证包含转义特殊字符的正则表达式可正常校验。"""
         from src.apps.setting.util.ConfigService import ConfigService
         config = Config()
         config.base.website_name.verify = r"^[\w\.\-\s]+$"
@@ -822,7 +918,10 @@ class ValidateConfigExtendedTests(BaseTestCase):
 
 
 class ConfigLoaderTests(BaseTestCase):
+    """``ConfigLoader`` 持久化与重置行为单元测试。"""
+
     def test_load_returns_config(self):
+        """验证 ``load()`` 返回已初始化的 ``Config`` 实例。"""
         from src.apps.setting.util.ConfigService import ConfigLoader
         loader = ConfigLoader()
         config = loader.load()
@@ -830,6 +929,7 @@ class ConfigLoaderTests(BaseTestCase):
         self.assertIsNotNone(config.base)
 
     def test_save_and_reload(self):
+        """验证保存后的配置可通过 ``load()`` 正确读回。"""
         from src.apps.setting.util.ConfigService import ConfigLoader
         loader = ConfigLoader()
         config = loader.load()
@@ -839,6 +939,7 @@ class ConfigLoaderTests(BaseTestCase):
         self.assertEqual(reloaded.base.website_name.value, "TestSave")
 
     def test_reset_restores_defaults(self):
+        """验证 ``reset()`` 会清除覆盖并恢复默认值。"""
         from src.apps.setting.util.ConfigService import ConfigLoader
         loader = ConfigLoader()
         config = loader.load()
@@ -850,19 +951,22 @@ class ConfigLoaderTests(BaseTestCase):
         self.assertEqual(reloaded.base.website_name.value, original_name)
 
     def test_last_save_returns_copy(self):
+        """验证 ``last_save`` 返回与原对象不同的浅拷贝。"""
         from src.apps.setting.util.ConfigService import ConfigLoader
         loader = ConfigLoader()
         config = loader.load()
         loader.save(config)
         last = loader.last_save
         self.assertIsNotNone(last)
-        # last_save uses shallow copy (copy, not deepcopy)
-        # so nested ConfigItems are shared references
+        # last_save 使用浅拷贝（copy 而非 deepcopy），嵌套 ConfigItem 共享引用
         self.assertIsNot(last, config)
 
 
 class ConfigServiceListenerTests(BaseTestCase):
+    """监听器注册、移除与事件分发单元测试。"""
+
     def test_add_listener(self):
+        """验证添加监听器会将其登记到指定键下。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         callback = MagicMock()
@@ -870,6 +974,7 @@ class ConfigServiceListenerTests(BaseTestCase):
         self.assertIn("base.website_name", service._listeners)
 
     def test_add_multiple_listeners(self):
+        """验证同一键可注册多个监听器。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         cb1 = MagicMock()
@@ -880,6 +985,7 @@ class ConfigServiceListenerTests(BaseTestCase):
         self.assertIn(cb2, service._listeners["multi_key"])
 
     def test_remove_listener(self):
+        """验证移除监听器会解除其订阅。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         callback = MagicMock()
@@ -888,12 +994,14 @@ class ConfigServiceListenerTests(BaseTestCase):
         self.assertEqual(len(service._listeners.get("test_key", [])), 0)
 
     def test_remove_nonexistent_listener(self):
+        """验证移除不存在的监听器为空操作且不抛异常。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
-        # Should not raise
+        # 不应抛出异常
         service.remove_listener("nonexistent", MagicMock())
 
     def test_dispatch_global_listener(self):
+        """验证全局通配符 ``*`` 监听器可收到配置变更事件。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         callback = MagicMock()
@@ -902,6 +1010,7 @@ class ConfigServiceListenerTests(BaseTestCase):
         callback.assert_called_once_with("base.website_name", "old", "new")
 
     def test_dispatch_section_listener(self):
+        """验证分组级监听器可收到子键变更事件。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         callback = MagicMock()
@@ -910,6 +1019,7 @@ class ConfigServiceListenerTests(BaseTestCase):
         callback.assert_called_once_with("base.website_name", "old", "new")
 
     def test_dispatch_key_listener(self):
+        """验证精确键监听器可收到匹配的变更事件。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         callback = MagicMock()
@@ -918,22 +1028,27 @@ class ConfigServiceListenerTests(BaseTestCase):
         callback.assert_called_once_with("base.website_name", "old", "new")
 
     def test_dispatch_listener_exception_logged(self):
+        """验证监听器异常会被捕获记录而不中断分发。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         callback = MagicMock(side_effect=Exception("boom"))
         service.add_listener("key", callback)
-        # Should not raise, just log
+        # 不应抛出异常，仅记录日志
         service._dispatch_event("key", "old", "new")
 
 
 class ConfigServiceGetConfigTests(BaseTestCase):
+    """``ConfigService`` 配置获取与委托访问单元测试。"""
+
     def test_get_config_returns_proxy(self):
+        """验证 ``get_config()`` 返回 ``_ConfigValueGroupProxy``。"""
         from src.apps.setting.util.ConfigService import ConfigService, _ConfigValueGroupProxy
         service = ConfigService()
         config = service.get_config()
         self.assertIsInstance(config, _ConfigValueGroupProxy)
 
     def test_get_config_entity_returns_config(self):
+        """验证 ``get_config_entity()`` 返回原始 ``Config`` 实例。"""
         from src.apps.setting.util.ConfigService import ConfigService
         from src.apps.setting.entity.Config import Config
         service = ConfigService()
@@ -941,18 +1056,21 @@ class ConfigServiceGetConfigTests(BaseTestCase):
         self.assertIsInstance(config, Config)
 
     def test_callable_returns_config(self):
+        """验证直接调用服务实例会返回值代理。"""
         from src.apps.setting.util.ConfigService import ConfigService, _ConfigValueGroupProxy
         service = ConfigService()
         config = service()
         self.assertIsInstance(config, _ConfigValueGroupProxy)
 
     def test_getattr_delegates_to_config(self):
+        """验证属性访问委托到当前配置分组。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         base = service.base
         self.assertIsNotNone(base)
 
     def test_getattr_invalid_raises(self):
+        """验证访问不存在的属性会抛出 ``AttributeError``。"""
         from src.apps.setting.util.ConfigService import ConfigService
         service = ConfigService()
         with self.assertRaises(AttributeError):
@@ -960,7 +1078,10 @@ class ConfigServiceGetConfigTests(BaseTestCase):
 
 
 class ConfigValueGroupProxyTests(BaseTestCase):
+    """``_ConfigValueGroupProxy`` 属性读写与自省单元测试。"""
+
     def test_proxy_getattr_returns_value(self):
+        """验证读取配置项属性会解包并返回其值。"""
         from src.apps.setting.util.ConfigService import _ConfigValueGroupProxy
         from src.apps.setting.entity.Config import Config
         config = Config()
@@ -968,6 +1089,7 @@ class ConfigValueGroupProxyTests(BaseTestCase):
         self.assertEqual(proxy.website_name, "Tenon")
 
     def test_proxy_setattr_updates_value(self):
+        """验证写入配置项属性会更新底层 ``ConfigItem``。"""
         from src.apps.setting.util.ConfigService import _ConfigValueGroupProxy
         from src.apps.setting.entity.Config import Config
         config = Config()
@@ -976,6 +1098,7 @@ class ConfigValueGroupProxyTests(BaseTestCase):
         self.assertEqual(config.base.website_name.value, "ProxySite")
 
     def test_proxy_setattr_group_raises(self):
+        """验证直接替换嵌套分组会抛出 ``AttributeError``。"""
         from src.apps.setting.util.ConfigService import _ConfigValueGroupProxy
         from src.apps.setting.entity.Config import Config
         config = Config()
@@ -984,6 +1107,7 @@ class ConfigValueGroupProxyTests(BaseTestCase):
             proxy.base = "replacement"
 
     def test_proxy_dir(self):
+        """验证 ``dir(proxy)`` 会暴露被包装分组的属性。"""
         from src.apps.setting.util.ConfigService import _ConfigValueGroupProxy
         from src.apps.setting.entity.Config import Config
         config = Config()
@@ -992,6 +1116,7 @@ class ConfigValueGroupProxyTests(BaseTestCase):
         self.assertIn('website_name', d)
 
     def test_proxy_repr(self):
+        """验证 ``repr(proxy)`` 返回字符串表示。"""
         from src.apps.setting.util.ConfigService import _ConfigValueGroupProxy
         from src.apps.setting.entity.Config import Config
         config = Config()
@@ -1001,7 +1126,10 @@ class ConfigValueGroupProxyTests(BaseTestCase):
 
 
 class SettingsLoadConfigTests(BaseTestCase):
+    """``Settings.load_config`` 加载与兜底行为单元测试。"""
+
     def test_load_config_applies_values(self):
+        """验证数据库配置值会填充到目标 ``Config``。"""
         from src.apps.setting.entity.Config import Config
         self.create_setting('base.website_name', 'LoadedSite')
         config = Config()
@@ -1009,6 +1137,7 @@ class SettingsLoadConfigTests(BaseTestCase):
         self.assertEqual(result.base.website_name.value, 'LoadedSite')
 
     def test_load_config_skips_invalid_key_format(self):
+        """验证不含点号的非法键会被安全跳过。"""
         from src.apps.setting.entity.Config import Config
         Settings.objects.create(key='invalid_key_no_dot', value='val')
         config = Config()
@@ -1016,6 +1145,7 @@ class SettingsLoadConfigTests(BaseTestCase):
         self.assertIsNotNone(result)
 
     def test_load_config_skips_missing_section(self):
+        """验证指向未知分组的记录会被安全跳过。"""
         from src.apps.setting.entity.Config import Config
         Settings.objects.create(key='nonexistent.key', value='val')
         config = Config()
@@ -1023,6 +1153,7 @@ class SettingsLoadConfigTests(BaseTestCase):
         self.assertIsNotNone(result)
 
     def test_load_config_handles_cast_error(self):
+        """验证类型转换错误会安全回退而不崩溃。"""
         from src.apps.setting.entity.Config import Config
         self.create_setting('security.login_expiry', 'not_a_number')
         config = Config()
@@ -1030,6 +1161,7 @@ class SettingsLoadConfigTests(BaseTestCase):
         self.assertIsNotNone(result)
 
     def test_load_config_migrates_legacy_email_message_channel(self):
+        """验证旧版单值 ``email`` 渠道会归一化为 ``['site', 'email']``。"""
         from src.apps.setting.entity.Config import Config
         self.create_setting('message.message_send_type', 'email')
         config = Config()
@@ -1050,6 +1182,7 @@ class SettingsLoadConfigTests(BaseTestCase):
         self.assertEqual(result.message.message_send_type.value, ['site', 'email'])
 
     def test_load_config_sets_last_modified_time(self):
+        """验证数据库修改时间会写入 ``ConfigItem.last_modified_time``。"""
         from src.apps.setting.entity.Config import Config
         from django.utils import timezone
         s = self.create_setting('base.website_name', 'TimeTest')
@@ -1061,7 +1194,10 @@ class SettingsLoadConfigTests(BaseTestCase):
 
 
 class SettingsSaveConfigTests(BaseTestCase):
+    """``Settings.save_config`` 创建、更新与元数据写入单元测试。"""
+
     def test_save_config_creates_new_rows(self):
+        """验证保存 ``Config`` 时会创建缺失的数据库行。"""
         from src.apps.setting.entity.Config import Config
         config = Config()
         config.base.website_name.value = 'SavedSite'
@@ -1070,6 +1206,7 @@ class SettingsSaveConfigTests(BaseTestCase):
         self.assertEqual(row.value, 'SavedSite')
 
     def test_save_config_updates_existing_rows(self):
+        """验证已有记录会被更新为新值。"""
         from src.apps.setting.entity.Config import Config
         self.create_setting('base.website_name', 'OldSite')
         config = Config()
@@ -1079,6 +1216,7 @@ class SettingsSaveConfigTests(BaseTestCase):
         self.assertEqual(row.value, 'NewSite')
 
     def test_save_config_list_deduplication(self):
+        """验证完整 ``Config`` 保存可成功写入列表配置。"""
         from src.apps.setting.entity.Config import Config
         config = Config()
         if hasattr(config, 'message') and hasattr(config.message, 'email_host'):
@@ -1087,6 +1225,7 @@ class SettingsSaveConfigTests(BaseTestCase):
         self.assertTrue(Settings.objects.count() > 0)
 
     def test_save_config_metadata_change(self):
+        """验证 ``verify`` 与 ``use_verify`` 元数据变更会被持久化。"""
         from src.apps.setting.entity.Config import Config
         self.create_setting('base.website_name', 'Test')
         config = Config()
@@ -1097,6 +1236,7 @@ class SettingsSaveConfigTests(BaseTestCase):
         self.assertTrue(row.use_verify)
 
     def test_save_and_reload_roundtrip(self):
+        """验证保存并重新加载后值保持一致。"""
         from src.apps.setting.entity.Config import Config
         config = Config()
         config.base.website_name.value = 'RoundTrip'
@@ -1107,12 +1247,16 @@ class SettingsSaveConfigTests(BaseTestCase):
 
 
 class SettingsUpdateSchemaTests(BaseTestCase):
+    """``Settings.update_database_schema`` 单元测试。"""
+
     def test_update_schema_creates_missing_keys(self):
+        """验证 schema 同步会插入缺失的配置键行。"""
         initial_count = Settings.objects.count()
         Settings.update_database_schema()
         self.assertGreater(Settings.objects.count(), initial_count)
 
     def test_update_schema_idempotent(self):
+        """验证重复同步 schema 不会产生重复记录。"""
         Settings.update_database_schema()
         count1 = Settings.objects.count()
         Settings.update_database_schema()
@@ -1120,38 +1264,48 @@ class SettingsUpdateSchemaTests(BaseTestCase):
         self.assertEqual(count1, count2)
 
     def test_update_schema_updates_metadata(self):
+        """验证 schema 同步会填充校验元数据字段。"""
         Settings.update_database_schema()
         row = Settings.objects.filter(key='base.website_name').first()
         self.assertIsNotNone(row)
-        # Schema update creates/updates metadata based on Config defaults
+        # Schema 同步会按 Config 默认值创建或更新元数据
         self.assertIsNotNone(row.verify)
         self.assertIsNotNone(row.use_verify)
 
 
 class CastToTypeExtendedTests(BaseTestCase):
+    """``Settings.cast_to_type`` 边界场景扩展测试。"""
+
     def test_bool_integer_string(self):
+        """验证数字型布尔字符串可转换为 ``True``/``False``。"""
         self.assertTrue(Settings.cast_to_type("1", bool))
         self.assertFalse(Settings.cast_to_type("0", bool))
 
     def test_int_from_float_string(self):
+        """验证浮点格式字符串转 ``int`` 会抛出 ``ValueError``。"""
         with self.assertRaises(ValueError):
             Settings.cast_to_type("3.0", int)
 
     def test_float_negative(self):
+        """验证负浮点数字符串可准确解析。"""
         self.assertAlmostEqual(Settings.cast_to_type("-3.14", float), -3.14)
 
     def test_dict_nested(self):
+        """验证嵌套字典字面量可递归解析。"""
         result = Settings.cast_to_type("{'a': {'b': 1}}", dict)
         self.assertEqual(result['a']['b'], 1)
 
     def test_list_nested(self):
+        """验证嵌套列表字面量可递归解析。"""
         result = Settings.cast_to_type("[[1, 2], [3, 4]]", list)
         self.assertEqual(result[0], [1, 2])
 
     def test_str_from_none(self):
+        """验证 ``None`` 转换为字符串 ``'None'``。"""
         self.assertEqual(Settings.cast_to_type(None, str), 'None')
 
     def test_tuple_empty(self):
+        """验证空元组字面量解析为 ``()``。"""
         result = Settings.cast_to_type("()", tuple)
         self.assertEqual(result, ())
 
@@ -1161,7 +1315,11 @@ class LegacySettingCleanupMigrationTests(BaseTestCase):
 
     @staticmethod
     def _migration_module():
-        """返回待验证的设置清理迁移模块。"""
+        """返回待验证的设置清理迁移模块。
+
+        Returns:
+            导入的迁移模块对象。
+        """
         from importlib import import_module
 
         return import_module("src.apps.setting.migrations.0016_remove_legacy_web_status_settings")
@@ -1289,7 +1447,11 @@ class EditorAssistMsToSecondsMigrationTests(BaseTestCase):
 
     @staticmethod
     def _migration_module():
-        """返回待验证的迁移模块。"""
+        """返回待验证的迁移模块。
+
+        Returns:
+            导入的迁移模块对象。
+        """
         from importlib import import_module
 
         return import_module("src.apps.setting.migrations.0017_convert_editor_assist_ms_to_seconds")

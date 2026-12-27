@@ -17,14 +17,39 @@ CLUSTER_MAINTENANCE_RUN_STREAM_PURPOSE = "cluster_maintenance_run"
 
 
 def stream_path(run_id: str) -> str:
+    """返回滚动维护任务对应的 SSE 流 URL 路径。
+
+    Args:
+        run_id: 滚动维护任务标识。
+
+    Returns:
+        该任务对应的 SSE 流 URL 路径。
+    """
     return f"/api/cluster-maintenance-runs/{run_id}/stream/sse"
 
 
 def stream_channel(run_id: str) -> str:
+    """返回推送滚动维护任务状态更新的 SSE 频道名称。
+
+    Args:
+        run_id: 滚动维护任务标识。
+
+    Returns:
+        该任务对应的 SSE 频道名称。
+    """
     return f"cluster-maintenance-run-{run_id}"
 
 
 def publish_run_changed(run: ClusterMaintenanceRun, phase: str) -> None:
+    """为滚动维护任务发布 ``cluster.maintenance.run.changed`` SSE 事件。
+
+    事件载荷包含任务 ID、当前状态以及指定阶段，通过 ``publish_compatible_sse_event``
+    投递至对应频道。
+
+    Args:
+        run: 状态发生变化的滚动维护任务实例。
+        phase: 事件载荷中报告的生命周期阶段名称。
+    """
     publish_compatible_sse_event(
         stream_channel(str(run.run_id)),
         CLUSTER_MAINTENANCE_RUN_STREAM_EVENT,
@@ -33,7 +58,18 @@ def publish_run_changed(run: ClusterMaintenanceRun, phase: str) -> None:
 
 
 class ClusterMaintenanceRunStreamSSEView(View):
+    """推送滚动维护任务状态变更的 SSE 视图。"""
+
     def get(self, request: HttpRequest, run_id) -> HttpResponse:
+        """校验 SSE 票据与访问权限后建立任务变更事件流。
+
+        Args:
+            request: 携带 ``ws_ticket`` 查询参数的 HTTP 请求。
+            run_id: 目标滚动维护任务 UUID。
+
+        Returns:
+            SSE 流式响应；鉴权失败、任务不存在或 SSE 不可用时返回 403/404 响应。
+        """
         path = stream_path(str(run_id))
         ticket = consume_ws_ticket(
             request.GET.get("ws_ticket", ""),

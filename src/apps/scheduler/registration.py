@@ -42,7 +42,7 @@ from src.middleware.APICallCounterMiddleware import flush_pending_api_call_count
 
 
 class SchedulerJobRegistrar(Protocol):
-    """供主系统内置任务注册使用的最小调度器接口。"""
+    """用于注册主系统内置任务的最小调度器接口协议。"""
 
     def add_interval_job(
         self,
@@ -52,7 +52,14 @@ class SchedulerJobRegistrar(Protocol):
         *,
         owner: str = "scheduler",
     ) -> None:
-        """注册固定间隔执行的任务。"""
+        """注册固定间隔执行的任务。
+
+        Args:
+            func: 每次触发时执行的无参可调用对象。
+            job_id: 唯一调度任务标识。
+            seconds: 执行间隔秒数。
+            owner: 任务归属模块或子系统名。
+        """
         ...
 
     def add_cron_job(
@@ -65,17 +72,29 @@ class SchedulerJobRegistrar(Protocol):
         day_of_week: int | str = "*",
         owner: str = "scheduler",
     ) -> None:
-        """注册 cron 表达式驱动的任务。"""
+        """注册由 cron 表达式驱动的任务。
+
+        Args:
+            func: 匹配 cron 表达式时执行的无参可调用对象。
+            job_id: 唯一调度任务标识。
+            hour: cron 小时字段。
+            minute: cron 分钟字段。
+            day_of_week: cron 星期字段。
+            owner: 任务归属模块或子系统名。
+        """
         ...
 
 
 def register_builtin_scheduler_jobs(
     runner: SchedulerJobRegistrar,
 ) -> None:
-    """将全部主系统内置任务注册到指定调度器。
+    """将全部主系统内置调度任务注册到指定运行器。
 
-    独立 ``run_scheduler`` 进程和本地 embedded worker 必须共同调用本函数，
-    以保证节点在线清扫、审批过期等主系统任务不会因运行模式不同而缺失。
+    独立 ``run_scheduler`` 进程与本地嵌入式 worker 共用本函数，确保不同运行模式下
+    核心维护任务保持一致。
+
+    Args:
+        runner: 提供间隔与 cron 任务注册接口的调度器实现。
     """
     from functools import partial
     from src.apps.core.modules.loader import load_module_manifests
@@ -233,19 +252,16 @@ def register_builtin_scheduler_jobs(
         30,
         owner="cluster_maintenance",
     )
-    # 集群命令执行半死态恢复：排队孤儿补投、金丝雀/运行卡死收敛为 failed。
-    # worker 崩溃后记录会停在非终态永久"执行中"；恢复进程只写 DB 并发
-    # 事件（与 worker 进程无共享幂等字段），跨进程并发安全靠 handler 的
-    # claim 守卫 + 行锁非终态守卫。
+    # 恢复卡住的集群命令执行：补投排队孤儿，并将超时的金丝雀/运行态收敛为 failed；
+    # 跨进程并发安全依赖处理器认领守卫和行锁非终态守卫。
     runner.add_interval_job(
         recover_stale_command_executions,
         "command_execution.recover_stale",
         60,
         owner="commandExecution",
     )
-    # 节点自定时任务在 Node Agent 独立进程执行，完成信号只能靠批次聚合
-    # 补全：全部节点审计到终态后 finalize 并发事件，否则 DAG 下游、
-    # 失败通知与 has_active_batch 重叠判定对 cron 任务恒失效。
+    # 节点自定时任务在 Node Agent 独立执行，批次到达终态后需在此收敛并发事件，
+    # 以便触发 DAG 下游、失败通知和重叠执行判定。
     runner.add_interval_job(
         sweep_group_task_batches,
         "group_task.sweep_batches",
@@ -348,39 +364,35 @@ def register_builtin_scheduler_jobs(
         30,
         owner="dashboard",
     )
-    # TDengine 恢复探测与降级表回迁：降级期写入主库的 6 族遥测在 TDengine
-    # 恢复后按原时间戳重放（幂等），成功行即删。未配置 TDengine 时直接返回。
+    # TDengine 恢复探测与降级表回迁：按原时间戳幂等重放 6 族遥测；未配置时直接跳过。
     runner.add_interval_job(
         run_recovery_job,
         "tdengine.recovery_migrate",
         60,
         owner="tdengine",
     )
-    # 未配置 TDengine（主库常驻）时按 KEEP_DAYS 清理降级表，对齐 TDengine
-    # 的 KEEP 语义；配置了 TDengine 时跳过（回迁成功即删）。
+    # 未配置 TDengine 时按 KEEP_DAYS 清理降级表；已启用时跳过。
     runner.add_interval_job(
         run_retention_job,
         "tdengine.retention",
         24 * 3600,
         owner="tdengine",
     )
-    # S3 存储恢复探测与本地对象回迁：降级期写入本地文件系统的对象在 S3
-    # 恢复后迁回并删除本地文件；未配置 S3（纯本地模式）直接返回。
+    # S3 恢复探测与本地对象回迁；纯本地模式下直接跳过。
     runner.add_interval_job(
         run_s3_recovery_job,
         "s3.recovery_migrate",
         60,
         owner="s3_storage",
     )
-    # 降级登记自愈：扫描本地文件系统补登登记失败的对象、清理本地已缺失的
-    # 登记行。低频即可（仅收敛 DB 与文件系统的不一致）。
+    # 降级登记自愈：补登漏登记本地对象并对账缺失文件。
     runner.add_interval_job(
         run_s3_reconcile_job,
         "s3.reconcile_registrations",
         15 * 60,
         owner="s3_storage",
     )
-    # 登记行保留清理：migrated 7 天、failed 30 天，避免随对象键无界增长。
+    # 降级登记保留清理：migrated 保留 7 天、failed 保留 30 天。
     runner.add_interval_job(
         run_s3_retention_job,
         "s3.retention_cleanup",
@@ -393,50 +405,44 @@ def register_builtin_scheduler_jobs(
         30,
         owner="runtime",
     )
-    # Agent 运行时：折叠用量、收敛卡住的运行与过期审批、清理审计正文与过期产物。
-    #
-    # 折叠每小时重折最近 25 小时（覆盖跨小时边界到达的迟到明细），
-    # 用 `update_or_create` 覆盖而非累加，重跑幂等。
+    # Agent 运行时维护：用量折叠、卡住运行/安装回收与产物清理。
+    # 每轮通过 update_or_create 幂等重折最近 25 小时以覆盖迟到明细。
     runner.add_interval_job(
         agent_maintenance.rollup_hourly,
         "agent.rollup_usage_hourly",
         600,
         owner="agent",
     )
-    # 卡住的运行必须收敛：流式任务由 consumer 的 asyncio 任务持有，进程
-    # 重启后运行会永远停在 running，前端一直显示"生成中"。
+    # 回收因进程重启而滞留在 running 态的流式运行。
     runner.add_interval_job(
         agent_maintenance.reclaim_stale_runs,
         "agent.reclaim_stale_runs",
         120,
         owner="agent",
     )
-    # 卡死的个人扩展安装任务同样收敛：worker 在下载期崩溃会让 AgentJob
-    # 永远停在 queued/running，且幂等键唯一使同一用户再也装不上该扩展。
-    # 只收敛为 failed（安装非幂等，不自动重派），用户可重新提交。
+    # 回收因 worker 崩溃滞留在 queued/running 态的个人扩展安装任务。
+    # 仅标记为 failed（安装非幂等），由用户手动重新提交。
     runner.add_interval_job(
         agent_maintenance.reclaim_stale_extension_installs,
         "agent.reclaim_stale_extension_installs",
         120,
         owner="agent",
     )
-    # MCP 沙箱孤儿容器清扫：执行进程被 kill -9 时 finally 的 docker kill
-    # 不会执行，容器由 daemon 保留成孤儿；周期按前缀强扫。
+    # 清扫进程被 SIGKILL 终止后遗留的 MCP 沙箱孤儿容器。
     runner.add_interval_job(
         sweep_orphan_mcp_containers,
         "agent.sweep_orphan_mcp_containers",
         300,
         owner="agent",
     )
-    # 大屏 SSE 数据发布：聚合 view_data 推送到 screen 频道；订阅端连接后
-    # 靠这条周期推送获得实时更新。
+    # 定期将聚合后的大屏数据推送至 screen SSE 频道。
     runner.add_interval_job(
         push_screen_data,
         "screen.push_data",
         20,
         owner="screen",
     )
-    # 审计正文清理按保留期与存储预算双口径：保留期合规，预算防止磁盘打满。
+    # 按保留期与存储预算双重上限清理审计正文。
     runner.add_interval_job(
         agent_maintenance.purge_audit_bodies,
         "agent.purge_audit_bodies",

@@ -1,3 +1,5 @@
+"""Runtime 控制面数据模型：Host、Pool、Placement、Lease 及注册/恢复/证书相关表。"""
+
 from __future__ import annotations
 
 import uuid
@@ -26,6 +28,8 @@ runtime_owner_plugin_id_validator = RegexValidator(
 
 
 class RuntimePoolTargetKind(models.TextChoices):
+    """资源池目标类型枚举：决定 Pool 如何选取宿主。"""
+
     PANEL_LOCAL = "panel_local", "Panel 本机"
     DEDICATED_HOSTS = "dedicated_hosts", "专用主机"
     NODE_GROUP = "node_group", "节点组"
@@ -33,28 +37,38 @@ class RuntimePoolTargetKind(models.TextChoices):
 
 
 class RuntimeSecurityMode(models.TextChoices):
+    """运行时安全模式枚举：受信单租户与恶意多租户。"""
+
     TRUSTED_SINGLE_TENANT = "trusted_single_tenant", "受信单租户"
     HOSTILE_MULTI_TENANT = "hostile_multi_tenant", "恶意多租户"
 
 
 class RuntimeStorageMode(models.TextChoices):
+    """运行时存储模式枚举：节点本地与共享存储。"""
+
     NODE_LOCAL = "node_local", "节点本地"
     SHARED = "shared", "共享存储"
 
 
 class RuntimePoolHealth(models.TextChoices):
+    """资源池健康状态枚举。"""
+
     HEALTHY = "healthy", "健康"
     DEGRADED = "degraded", "降级"
     UNAVAILABLE = "unavailable", "不可用"
 
 
 class RuntimeHostKind(models.TextChoices):
+    """宿主类型枚举：Panel 本机、专用主机与受管节点。"""
+
     PANEL_LOCAL = "panel_local", "Panel 本机"
     DEDICATED = "dedicated", "专用主机"
     NODE = "node", "受管节点"
 
 
 class RuntimeHostStatus(models.TextChoices):
+    """宿主生命周期状态枚举：从待注册到撤销。"""
+
     PENDING_ENROLLMENT = "pending_enrollment", "待注册"
     VERIFYING = "verifying", "验证中"
     READY = "ready", "就绪"
@@ -65,6 +79,8 @@ class RuntimeHostStatus(models.TextChoices):
 
 
 class RuntimeLeaseState(models.TextChoices):
+    """租约状态枚举：从获取中到过期/失败。"""
+
     ACQUIRING = "acquiring", "获取中"
     ACTIVE = "active", "活动"
     REVOKING = "revoking", "撤销中"
@@ -81,6 +97,17 @@ ACTIVE_LEASE_STATES = (
 
 
 def _validate_reference(value: str, *, field: str, schemes: tuple[str, ...]) -> None:
+    """校验宿主托管的 opaque reference 字符串（scheme 白名单 + 无路径穿越 + 无非法字符）。
+
+    Args:
+        value: 待校验的 reference 字符串；为空时直接放行。
+        field: 报错时使用的字段名。
+        schemes: 允许的 scheme 元组。
+
+    Raises:
+        ValidationError: 值非字符串、含首尾空白、缺 scheme 分隔符、scheme 不在白名单、
+            路径片段含空串或 ``.``/``..``、或包含 ``?``/``#``/回车/换行/空格时。
+    """
     if not value:
         return
     if not isinstance(value, str) or value != value.strip() or "://" not in value:
@@ -95,6 +122,16 @@ def _validate_reference(value: str, *, field: str, schemes: tuple[str, ...]) -> 
 
 
 def _validate_string_list(value: object, *, field: str, allowed: set[str] | None = None) -> None:
+    """校验非空字符串数组字段：类型、去重与可选白名单。
+
+    Args:
+        value: 待校验的值，必须是字符串列表。
+        field: 报错时使用的字段名。
+        allowed: 可选的允许值集合；提供时列表元素必须全部在其中。
+
+    Raises:
+        ValidationError: 值不是字符串列表、元素为空串、含重复值或不在白名单内时。
+    """
     if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
         raise ValidationError({field: "必须是非空字符串数组"})
     if len(set(value)) != len(value):
@@ -104,6 +141,8 @@ def _validate_string_list(value: object, *, field: str, allowed: set[str] | None
 
 
 class RuntimePool(models.Model):
+    """资源池：定义一批宿主的目标类型、容量、安全模式与调度策略。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=100, unique=True)
     enabled = models.BooleanField(default=True, db_index=True)
@@ -172,6 +211,13 @@ class RuntimePool(models.Model):
         ]
 
     def clean(self) -> None:
+        """校验资源池字段一致性：目标类型、架构白名单、镜像摘要、selector 与回退配置。
+
+        Raises:
+            ValidationError: target_kind 与 node_group/fixed_node 绑定不匹配、架构不在支持集合、
+                镜像摘要非固定 digest、label_selector/network_policy 非 object、selector
+                key/value 超长、fallback 开关与 fallback_pool 不一致或回退到自身时。
+        """
         super().clean()
         if self.target_kind == RuntimePoolTargetKind.NODE_GROUP:
             if self.node_group_id is None or self.fixed_node_id is not None:
@@ -204,7 +250,7 @@ class RuntimePool(models.Model):
 
 
 class RuntimeManagedImageAdmission(models.Model):
-    """Host-verified builder output; authorization is scoped to owner, repo and arch."""
+    """宿主核验的构建产物；授权范围限定在 owner、仓库与架构。"""
 
     owner_plugin_id = models.CharField(max_length=100, validators=[runtime_owner_plugin_id_validator])
     architecture = models.CharField(max_length=32)
@@ -232,6 +278,8 @@ class RuntimeManagedImageAdmission(models.Model):
 
 
 class RuntimeHost(models.Model):
+    """运行时宿主：Panel 本机、专用主机或受管节点，承载容量、状态与端点信息。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     display_name = models.CharField(max_length=100)
     host_kind = models.CharField(max_length=16, choices=RuntimeHostKind.choices)
@@ -314,6 +362,13 @@ class RuntimeHost(models.Model):
         ]
 
     def clean(self) -> None:
+        """校验宿主字段：host_kind 与 Node 绑定、endpoint reference 合法性、labels、storage_modes 与 capabilities 一致性。
+
+        Raises:
+            ValidationError: node host 未绑定 Node、非 node host 绑定了 Node、endpoint
+                reference 非法、labels 非 object、storage_modes 非法、或 capabilities
+                解析失败及其 host_id/host_instance_id/architecture 与宿主不一致时。
+        """
         super().clean()
         if self.host_kind == RuntimeHostKind.NODE and self.node_id is None:
             raise ValidationError({"node": "node host 必须绑定 Node"})
@@ -338,6 +393,8 @@ class RuntimeHost(models.Model):
 
 
 class RuntimePoolHostMembership(models.Model):
+    """资源池与专用宿主的显式绑定关系（含启用开关与调度权重）。"""
+
     pool = models.ForeignKey(RuntimePool, on_delete=models.CASCADE, related_name="host_memberships")
     host = models.ForeignKey(RuntimeHost, on_delete=models.CASCADE, related_name="pool_memberships")
     enabled = models.BooleanField(default=True)
@@ -352,6 +409,11 @@ class RuntimePoolHostMembership(models.Model):
         ]
 
     def clean(self) -> None:
+        """校验绑定双方类型：仅 dedicated_hosts Pool 可绑定 dedicated Host。
+
+        Raises:
+            ValidationError: Pool 非 dedicated_hosts 类型或 Host 非 dedicated 类型时。
+        """
         super().clean()
         if self.pool_id and self.pool.target_kind != RuntimePoolTargetKind.DEDICATED_HOSTS:
             raise ValidationError({"pool": "只有 dedicated_hosts Pool 可显式绑定 Host"})
@@ -360,6 +422,8 @@ class RuntimePoolHostMembership(models.Model):
 
 
 class RuntimePlacement(models.Model):
+    """资源放置记录：某资源被分配到某宿主上的当前/历史版本快照。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     resource_id = models.UUIDField(db_index=True)
     owner_plugin_id = models.CharField(
@@ -408,6 +472,13 @@ class RuntimePlacement(models.Model):
         ]
 
     def clean(self) -> None:
+        """校验放置记录与 Pool/Host 的一致性，并校验 storage/proxy reference 合法性。
+
+        Raises:
+            ValidationError: target_kind 与 Pool 不一致、host_instance_id 漂移、architecture
+                与 Host 不一致、storage_mode 与 Pool 不一致、节点绑定关系错误、或
+                storage_location_ref/proxy_endpoint_ref 非法时。
+        """
         super().clean()
         if self.target_kind != self.pool.target_kind:
             raise ValidationError({"target_kind": "Placement target_kind 与 Pool 不一致"})
@@ -448,6 +519,8 @@ class RuntimeStartFence(models.Model):
 
 
 class RuntimeEpochCounter(models.Model):
+    """资源 fencing epoch 计数器：单调递增，用于隔离过期租约的写入。"""
+
     resource_id = models.UUIDField(primary_key=True)
     last_epoch = models.PositiveBigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
@@ -461,6 +534,8 @@ class RuntimeEpochCounter(models.Model):
 
 
 class RuntimeLease(models.Model):
+    """租约：绑定资源与 Placement/Host 的持有凭证，含 fencing epoch、容量配额与时间线。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     resource_id = models.UUIDField(db_index=True)
     placement = models.ForeignKey(RuntimePlacement, on_delete=models.PROTECT, related_name="leases")
@@ -506,6 +581,12 @@ class RuntimeLease(models.Model):
         ]
 
     def clean(self) -> None:
+        """校验租约与 Placement 的一致性及时间线合法性。
+
+        Raises:
+            ValidationError: resource_id/placement_version/host 与 Placement 不一致、
+                issued/renewed/expires 时间线非法、或活动 Lease 绑定了非 current Placement 时。
+        """
         super().clean()
         if self.resource_id != self.placement.resource_id:
             raise ValidationError({"resource_id": "Lease resource 与 Placement 不一致"})
@@ -520,6 +601,8 @@ class RuntimeLease(models.Model):
 
 
 class RuntimeHostRecoveryOperation(models.Model):
+    """宿主恢复操作：记录一次强制释放宿主上租约的请求、审批与执行状态。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     host = models.ForeignKey(
         RuntimeHost,
@@ -550,6 +633,8 @@ class RuntimeHostRecoveryOperation(models.Model):
 
 
 class RuntimeEnrollmentToken(models.Model):
+    """宿主注册令牌：一次性凭证（含哈希与前缀），用于宿主注册时验证身份。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     host = models.ForeignKey(
         RuntimeHost,
@@ -582,6 +667,8 @@ class RuntimeEnrollmentToken(models.Model):
 
 
 class RuntimeHostCertificate(models.Model):
+    """宿主客户端证书：记录指纹、序列号、有效状态与签发/撤销时间线。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     host = models.ForeignKey(
         RuntimeHost,

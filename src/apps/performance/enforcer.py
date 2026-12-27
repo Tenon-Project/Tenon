@@ -1,9 +1,9 @@
 """性能背压执行层 — 将常量约束转化为运行时检查。
 
 提供：
-- BackpressureEnforcer：节点命令背压检查（per-node pending limit）
-- check_node_pending：检查节点待处理命令数是否超限
-- HttpTimingMiddleware：HTTP 请求耗时记录与预算检查
+- BackpressureEnforcer：节点命令背压检查（per-node pending limit）。
+- check_node_pending：检查节点待处理命令数是否超限。
+- HttpTimingMiddleware：HTTP 请求耗时记录与预算检查。
 """
 from __future__ import annotations
 
@@ -20,14 +20,30 @@ from src.util.logger import Log
 from src.util.redis_client import get_redis_client
 
 _PENDING_PREFIX = "sm:pending_cmd:"
-_PENDING_TTL = 300  # 5 分钟自动过期（防止泄漏）
+_PENDING_TTL = 300  # 5 分钟自动过期，防止键泄漏。
 
 
 def _pending_key(node_uuid: str) -> str:
+    """构建保存节点待处理命令计数的 Redis 键。
+
+    Args:
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        格式化后的待处理命令计数键。
+    """
     return f"{_PENDING_PREFIX}{node_uuid}"
 
 
 def _is_static_asset_request(path: str) -> bool:
+    """判断 HTTP 请求路径是否指向静态资源或媒体文件。
+
+    Args:
+        path: 请求 URL 路径。
+
+    Returns:
+        命中 ``/static/``、``/media/`` 或插件静态资源路径时返回 True。
+    """
     clean_path = str(path or "")
     if clean_path.startswith(("/static/", "/media/")):
         return True
@@ -44,11 +60,11 @@ def _is_static_asset_request(path: str) -> bool:
 class BackpressureEnforcer:
     """节点命令背压执行器。
 
-    在发送命令前检查目标节点的待处理命令数，
-    超过 PER_NODE_PENDING_LIMIT 时拒绝发送以防止节点过载。
+    在发送命令前检查目标节点的待处理命令数，超过 ``PER_NODE_PENDING_LIMIT`` 时
+    拒绝发送以防止节点过载。
     """
 
-    # 用 Lua 脚本把 check 与 increment 合并成一次原子操作，避免并发下的 TOCTOU 超发
+    # 用 Lua 脚本把 check 与 increment 合并成原子操作，避免并发下的 TOCTOU 超发。
     _TRY_ACQUIRE_LUA = """
 local current = tonumber(redis.call('GET', KEYS[1]) or '0')
 if current >= tonumber(ARGV[1]) then
@@ -63,7 +79,13 @@ return current + 1
     def check_node_pending(node_uuid: str) -> bool:
         """只读检查节点是否仍可接受新命令（不递增计数）。
 
-        注：仅用于监控/日志；发送前请使用 try_acquire() 进行原子检查+递增。
+        注：仅用于监控与日志；发送前请使用 ``try_acquire()`` 执行原子检查并递增。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+
+        Returns:
+            低于待处理上限（或检查异常降级）时返回 True，否则返回 False。
         """
         try:
             key = _pending_key(node_uuid)
@@ -83,13 +105,16 @@ return current + 1
 
     @staticmethod
     def try_acquire(node_uuid: str) -> bool:
-        """原子地检查并递增待处理计数，超限则不递增。
+        """原子地检查并递增待处理命令计数，超限时拒绝递增。
 
-        使用 Redis Lua 脚本保证 GET + 比较 + INCR 在同一原子操作中完成，
+        使用 Redis Lua 脚本保证 GET、比较与 INCR 在同一原子操作内完成，
         消除 check-then-act TOCTOU 竞态。
 
+        Args:
+            node_uuid: 目标节点 UUID。
+
         Returns:
-            True 表示已获取许可（计数已递增），False 表示已达上限
+            已获取许可（计数已递增）或 Redis 异常降级放行时返回 True；达到上限时返回 False。
         """
         try:
             key = _pending_key(node_uuid)
@@ -108,11 +133,15 @@ return current + 1
             return True
         except Exception as e:
             Log.warning(f"[Backpressure] try_acquire 失败，降级放行: {e}")
-            return True  # Redis 异常时降级放行
+            return True  # Redis 异常时降级放行。
 
     @staticmethod
     def increment_pending(node_uuid: str) -> None:
-        """发送命令后递增节点的待处理计数。"""
+        """发送命令后递增节点的待处理命令计数。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+        """
         try:
             key = _pending_key(node_uuid)
             redis = get_redis_client(key=key, write=True)
@@ -125,7 +154,11 @@ return current + 1
 
     @staticmethod
     def decrement_pending(node_uuid: str) -> None:
-        """收到响应后递减节点的待处理计数。"""
+        """收到响应后递减节点的待处理命令计数。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+        """
         try:
             key = _pending_key(node_uuid)
             redis = get_redis_client(key=key, write=True)
@@ -137,7 +170,14 @@ return current + 1
 
     @staticmethod
     def get_pending_count(node_uuid: str) -> int:
-        """获取节点当前待处理命令数。"""
+        """返回节点当前的待处理命令数。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+
+        Returns:
+            当前待处理计数；未设置或读取失败时返回 0。
+        """
         try:
             key = _pending_key(node_uuid)
             val = cache.get(key, 0)
@@ -147,15 +187,28 @@ return current + 1
 
 
 class HttpTimingMiddleware:
-    """记录 HTTP 请求耗时并检查预算。
+    """记录 HTTP 请求耗时并检查单请求预算。
 
-    不阻断请求，仅在超预算时输出警告日志，用于后续性能分析。
+    不阻断请求，仅在 GET 请求超出耗时预算时输出告警日志，用于后续性能分析。
     """
 
     def __init__(self, get_response):
+        """使用下游请求处理器初始化中间件。
+
+        Args:
+            get_response: 下游 Django 中间件或视图可调用对象。
+        """
         self.get_response = get_response
 
     def __call__(self, request):
+        """统计请求耗时，并在 GET 请求超预算时输出告警日志。
+
+        Args:
+            request: 传入的 Django HTTP 请求。
+
+        Returns:
+            ``get_response`` 返回的 HTTP 响应。
+        """
         start = time.monotonic()
         response = self.get_response(request)
         elapsed_ms = (time.monotonic() - start) * 1000
