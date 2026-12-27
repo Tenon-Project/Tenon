@@ -127,6 +127,8 @@ class RuntimeVolumeOperationRequest:
 
 
 class RuntimeControlPort(Protocol):
+    """Runtime 生命周期控制端口：准备、启动、续租、停止与启动取消。"""
+
     def cancel_start(self, request: RuntimeCancelStartRequest) -> Mapping[str, object]:
         """取消指定原请求，不以资源的最新租约代替。"""
         ...

@@ -213,6 +213,8 @@ class ExternalArchiveResultVerification:
 
 
 class ExternalArchiveImportPort(Protocol):
+    """外部归档安全导入的目标插件侧端口：租约签发、归档导入与结果校验。"""
+
     def issue_lease(self, request: ExternalArchiveLeaseRequest) -> ExternalArchiveLease:
         ...
 

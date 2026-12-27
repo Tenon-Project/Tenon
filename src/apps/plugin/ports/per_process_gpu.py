@@ -127,6 +127,8 @@ class PerProcessGpuSample:
 
 
 class PerProcessGpuPort(Protocol):
+    """按进程 GPU 采样的启用、停用与节点配置能力端口。"""
+
     def enable(self, actor_context: ActorContext, spec: PerProcessGpuEnableSpec) -> None: ...
     def disable(
         self,

@@ -185,6 +185,8 @@ class _SecretWriteRequestBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class SecretWriteRequest(_SecretWriteRequestBase):
+    """经全字段校验后构造的密钥写入请求。"""
+
     def __init__(
         self,
         plugin_id: str,
@@ -231,6 +233,8 @@ class _SecretClaimRequestBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class SecretClaimRequest(_SecretClaimRequestBase):
+    """经全字段校验后构造的密钥认领请求。"""
+
     def __init__(
         self,
         plugin_id: str,
@@ -461,6 +465,8 @@ class SecretResolveResult:
 
 
 class SecretPort(Protocol):
+    """宿主提供的密钥存储、认领、解析与删除能力端口。"""
+
     def store(self, request: SecretWriteRequest) -> SecretReference:
         ...
 

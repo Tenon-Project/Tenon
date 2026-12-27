@@ -2022,6 +2022,7 @@ class PluginConfigTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_frontend_components_by_type')
     def test_get_frontend_components_for_page_catalog(self, mock_components):
+        """placement=page 应返回插件页面组件目录及路由信息。"""
         mock_components.return_value = [{
             'plugin_id': 'sample-plugin',
             'component_name': 'SamplePrivatePage',
@@ -2039,6 +2040,7 @@ class PluginConfigTests(BaseTestCase):
     @patch('src.apps.plugin.api.plugin_api._user_has_permission')
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_config_entries_for_enabled_plugins')
     def test_get_config_entries_filters_by_user_permission(self, mock_entries, mock_has_permission):
+        """配置入口列表应按用户权限过滤不可见的入口。"""
         mock_entries.return_value = [
             {
                 'plugin_id': 'visible-plugin',
@@ -2064,6 +2066,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertEqual(data[0]['plugin_id'], 'visible-plugin')
 
     def test_get_permissions_info(self):
+        """插件权限信息接口应返回权限清单。"""
         self.auth_client()
         resp = self.client.get('/api/plugins/permissions')
         self.assertEqual(resp.status_code, 200)
@@ -2071,6 +2074,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertEqual(data['status'], 1)
 
     def test_get_permission_risks(self):
+        """插件权限风险等级接口应返回风险清单。"""
         self.auth_client()
         resp = self.client.get('/api/plugins/permission-risks')
         self.assertEqual(resp.status_code, 200)
@@ -2080,6 +2084,7 @@ class PluginConfigTests(BaseTestCase):
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_frontend_components')
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_plugin_info')
     def test_get_plugin_frontend(self, mock_info, mock_components):
+        """插件前端接口应返回组件入口、依赖、样式与脚本清单。"""
         mock_info.return_value = {'id': 'test-plugin', 'name': 'Test'}
         mock_components.return_value = {
             'test-plugin': [
@@ -2107,6 +2112,7 @@ class PluginConfigTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_plugin_info')
     def test_get_plugin_frontend_requires_enabled_db_plugin(self, mock_info):
+        """数据库中不存在或未启用的插件不得返回前端资源。"""
         mock_info.return_value = {'id': 'missing-db-plugin', 'name': 'Missing'}
         self.auth_client()
         resp = self.client.get('/api/plugins/missing-db-plugin/frontend')
@@ -2116,6 +2122,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertEqual(self._get_message_text(data), '插件不可用')
 
     def test_plugin_settings_appear_in_setting_schema_and_values(self):
+        """启用插件的设置应出现在系统设置 schema 与值中，并合成插件配置导航组。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(
             name='schema-plugin',
@@ -2159,6 +2166,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertTrue(values['plugin.schema-plugin']['enabled'])
 
     def test_plugin_setting_schema_resolves_dynamic_options_source(self):
+        """设置 schema 应通过插件 API 解析动态选项并标记不可用项。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(
             name='options-plugin',
@@ -2211,6 +2219,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertTrue(provider_schema['ui']['options'][1]['disabled'])
 
     def test_sync_manifest_to_db_updates_plugin_setting_schema(self):
+        """manifest 变更后重新同步应更新插件设置的 UI 声明。"""
         from src.apps.plugin.core.manager import PluginManager
 
         manager = PluginManager()
@@ -2258,6 +2267,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertEqual(setting_def.ui['options'][0]['value'], 'traditional')
 
     def test_disabled_plugin_settings_are_hidden_and_not_editable(self):
+        """禁用插件的设置不得出现在 schema/值中，提交修改也不得生效。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(name='disabled-schema-plugin', status='disabled')
         PluginSettingDefinition.objects.create(
@@ -2291,6 +2301,7 @@ class PluginConfigTests(BaseTestCase):
         )
 
     def test_edit_plugin_setting_updates_namespaced_value(self):
+        """按命名空间提交插件设置应更新对应 Settings 值。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(name='edit-plugin', status='enabled')
         PluginSettingDefinition.objects.create(
@@ -2313,6 +2324,7 @@ class PluginConfigTests(BaseTestCase):
         )
 
     def test_plugin_setting_validation_source_rejects_before_persisting(self):
+        """validation_source 校验不通过时不得落库，通过后才写入。"""
         from src.apps.setting.models import Settings
 
         plugin = self.create_plugin(
@@ -2352,6 +2364,7 @@ class PluginConfigTests(BaseTestCase):
         calls = []
 
         def validate(payload):
+            """插件侧校验桩：阈值超过 10 时拒绝，并记录每次调用载荷。"""
             calls.append(payload)
             if payload['values']['threshold'] > 10:
                 raise ValueError('threshold is too large')
@@ -2383,6 +2396,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertEqual([call['values']['threshold'] for call in calls], [11, 9])
 
     def test_get_plugin_config_returns_entry_schema_and_values(self):
+        """插件配置接口应返回自定义页入口、设置 schema 与当前值。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(name='config-plugin', status='enabled')
         PluginSettingDefinition.objects.create(
@@ -2412,6 +2426,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertIn('enabled', data['schema'])
 
     def test_get_plugin_config_without_custom_entry_returns_schema_and_values(self):
+        """无自定义配置页时接口应返回 schema 与值，password 字段值必须脱敏。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(name='settings-only-plugin', status='enabled')
         PluginSettingDefinition.objects.create(
@@ -2437,6 +2452,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertIn('****', data['values']['webhook_url'])
 
     def test_get_plugin_config_masks_mentioned_mobile_list_password_field(self):
+        """password 组件字段（如提及手机号列表）的值不得明文回传。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(name='wecom-config-plugin', status='enabled')
         PluginSettingDefinition.objects.create(
@@ -2463,6 +2479,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertIn('****', data['values']['mentioned_mobile_list'])
 
     def test_update_plugin_config_updates_only_plugin_namespace(self):
+        """插件配置更新只允许修改本插件命名空间，未声明路径应被忽略。"""
         from src.apps.setting.models import Settings
         plugin = self.create_plugin(name='config-edit-plugin', status='enabled')
         PluginSettingDefinition.objects.create(
@@ -2488,6 +2505,7 @@ class PluginConfigTests(BaseTestCase):
         self.assertEqual(Settings.objects.get(key='plugin.config-edit-plugin.enabled').value, 'false')
 
     def test_update_plugin_config_rejects_invalid_type(self):
+        """与声明类型不符的配置值应被 400 拒绝。"""
         plugin = self.create_plugin(name='config-invalid-plugin', status='enabled')
         PluginSettingDefinition.objects.create(
             plugin=plugin,
@@ -2508,12 +2526,16 @@ class PluginConfigTests(BaseTestCase):
 
 
 class PluginPackageTests(BaseTestCase):
+    """插件依赖包管理接口测试：列表、安装与卸载。"""
+
     def setUp(self):
+        """准备一个启用状态的测试插件。"""
         super().setUp()
         self.plugin = self.create_plugin(name='pkg-plugin', status='enabled')
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.list_packages')
     def test_list_packages(self, mock_list):
+        """依赖包列表接口应返回已安装包清单。"""
         mock_list.return_value = ['requests', 'urllib3']
         self.auth_client()
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/packages')
@@ -2523,6 +2545,7 @@ class PluginPackageTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.install_package')
     def test_install_package(self, mock_install):
+        """依赖包安装接口应成功调用安装流程。"""
         mock_install.return_value = {'success': True, 'message': 'ok'}
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/packages/install', {
@@ -2534,6 +2557,7 @@ class PluginPackageTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.uninstall_package')
     def test_uninstall_package(self, mock_uninstall):
+        """依赖包卸载接口应成功调用卸载流程。"""
         mock_uninstall.return_value = {'success': True, 'message': 'ok'}
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/packages/uninstall', {
@@ -2545,7 +2569,10 @@ class PluginPackageTests(BaseTestCase):
 
 
 class PluginPermissionTests(BaseTestCase):
+    """插件权限审批接口测试：审批落库、审计边界、行锁与声明校验。"""
+
     def setUp(self):
+        """准备带必选与可选权限声明的测试插件。"""
         super().setUp()
         self.plugin = self.create_plugin(
             name='perm-plugin',
@@ -2562,6 +2589,7 @@ class PluginPermissionTests(BaseTestCase):
         )
 
     def test_approve_permissions(self):
+        """审批通过的权限应持久化到插件记录。"""
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/permissions/approve', {
             'approved_permissions': ['network.access'],
@@ -2573,6 +2601,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertEqual(self.plugin.approved_permissions, ['network.access'])
 
     def test_approve_many_permissions_writes_bounded_audit(self):
+        """批量审批 240 项权限时审计内容必须保持有界并含摘要信息。"""
         from src.apps.audit.models import Audit
 
         permissions = [f'data:AuditModel{index:03d}:update' for index in range(240)]
@@ -2598,6 +2627,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertIn('最终集合SHA256:', audit.content)
 
     def test_approve_permissions_locks_row_inside_transaction(self):
+        """权限审批应在事务内对插件行加锁，防止并发审批竞争。"""
         from django.db import transaction
 
         self.auth_client()
@@ -2612,6 +2642,7 @@ class PluginPermissionTests(BaseTestCase):
         mock_lock.assert_called_once()
 
     def test_approve_permissions_rejects_undeclared_permissions(self):
+        """审批未声明的权限应被 400 拒绝且不落库。"""
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/permissions/approve', {
             'approved_permissions': ['command.execute', 'node.info'],
@@ -2621,6 +2652,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertEqual(self.plugin.approved_permissions, [])
 
     def test_approve_permissions_requires_required_permissions_in_enable_flow(self):
+        """require_required 流程下必选权限缺失应被拒绝。"""
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/permissions/approve', {
             'approved_permissions': ['node.info'],
@@ -2635,6 +2667,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertEqual(self.plugin.approved_permissions, [])
 
     def test_approve_permissions_keeps_required_permissions_for_enabled_plugin(self):
+        """已启用插件不得通过审批流程移除必选权限。"""
         self.plugin.status = 'enabled'
         self.plugin.approved_permissions = ['network.access', 'node.info']
         self.plugin.save(update_fields=['status', 'approved_permissions'])
@@ -2650,6 +2683,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertEqual(self.plugin.approved_permissions, ['network.access', 'node.info'])
 
     def test_approve_permissions_accepts_declared_scoped_plugin_wildcard(self):
+        """已声明的 scoped 插件调用通配权限应允许审批。"""
         self.plugin.manifest = {
             'id': self.plugin.name,
             'name': 'Permission Plugin',
@@ -2670,6 +2704,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertEqual(self.plugin.approved_permissions, ['plugin.api', 'plugin.api:provider-registry.*'])
 
     def test_approve_permissions_rejects_undeclared_scoped_plugin_exact_permission(self):
+        """未声明的 scoped 精确权限不得借通配声明蒙混审批。"""
         self.plugin.manifest = {
             'id': self.plugin.name,
             'name': 'Permission Plugin',
@@ -2689,6 +2724,7 @@ class PluginPermissionTests(BaseTestCase):
         self.assertEqual(self.plugin.approved_permissions, [])
 
     def test_plugin_secret_actor_fields_are_user_foreign_keys(self):
+        """PluginSecret 的操作者字段必须是指向 User 的外键。"""
         from src.apps.plugin.models import PluginSecret
         from src.apps.user_manager.models import User
 
@@ -2702,17 +2738,22 @@ class PluginPermissionTests(BaseTestCase):
 
 
 class PluginProxyTests(BaseTestCase):
+    """插件节点/分组/命令/分发代理接口测试：转发、权限与参数校验。"""
+
     def setUp(self):
+        """准备一个启用状态的代理测试插件。"""
         super().setUp()
         self.plugin = self.create_plugin(name='proxy-plugin', status='enabled')
 
     def _mock_plugin(self, method_name, return_value):
+        """构造指定方法返回固定值的 mock 插件对象（测试辅助）。"""
         mock_plugin = MagicMock()
         getattr(mock_plugin, method_name).return_value = return_value
         return mock_plugin
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_node_usage(self, mock_get):
+        """节点使用率代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_node_usage.return_value = {'cpu': 50, 'memory': 60}
         mock_get.return_value = mock_plugin
@@ -2726,6 +2767,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_node_events(self, mock_get):
+        """节点事件列表代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_node_events.return_value = []
         mock_get.return_value = mock_plugin
@@ -2739,6 +2781,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_create_event(self, mock_get):
+        """创建节点事件代理接口应转发到插件实例并返回事件。"""
         mock_plugin = MagicMock()
         mock_event = MagicMock()
         mock_event.event_id = 'event-123'
@@ -2756,6 +2799,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_node_alarm(self, mock_get):
+        """节点告警配置查询代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_node_alarm.return_value = {'threshold': 90}
         mock_get.return_value = mock_plugin
@@ -2769,6 +2813,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_set_alarm(self, mock_get):
+        """设置节点告警代理接口应把完整告警配置转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.set_node_alarm.return_value = None
         mock_get.return_value = mock_plugin
@@ -2795,6 +2840,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_node_performance(self, mock_get):
+        """节点性能历史代理接口应携带时间范围转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_node_performance.return_value = {'data': []}
         mock_get.return_value = mock_plugin
@@ -2810,6 +2856,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_node_processes(self, mock_get):
+        """节点进程列表代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_node_processes.return_value = []
         mock_get.return_value = mock_plugin
@@ -2823,6 +2870,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_kill_process(self, mock_get):
+        """终止节点进程代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.kill_node_process.return_value = None
         mock_get.return_value = mock_plugin
@@ -2837,6 +2885,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_kill_process_requires_user_permission(self, mock_get):
+        """普通用户终止进程应被 403 拒绝且不得触达插件。"""
         mock_plugin = MagicMock()
         mock_get.return_value = mock_plugin
         self.auth_client(self.regular_token)
@@ -2849,6 +2898,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_list_groups(self, mock_get):
+        """分组列表代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_groups.return_value = []
         mock_get.return_value = mock_plugin
@@ -2860,6 +2910,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_list_groups_rejects_invalid_pagination(self, mock_get):
+        """非法分页参数应被 400 拒绝且不触达插件。"""
         mock_plugin = MagicMock()
         mock_get.return_value = mock_plugin
         self.auth_client()
@@ -2875,6 +2926,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_group_detail(self, mock_get):
+        """分组详情代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_group = MagicMock()
         mock_group.id = 1
@@ -2893,6 +2945,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_group_nodes(self, mock_get):
+        """分组成员列表代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_group_nodes.return_value = []
         mock_get.return_value = mock_plugin
@@ -2906,6 +2959,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_create_group(self, mock_get):
+        """创建分组代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_group = MagicMock()
         mock_group.id = 1
@@ -2921,6 +2975,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_update_group(self, mock_get):
+        """更新分组代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_group = MagicMock()
         mock_group.id = 1
@@ -2937,6 +2992,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_delete_group(self, mock_get):
+        """删除分组代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.delete_group.return_value = None
         mock_get.return_value = mock_plugin
@@ -2950,6 +3006,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_execute_command(self, mock_get):
+        """执行命令代理接口应携带当前用户身份转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.execute_command.return_value = 'task-uuid-123'
         mock_get.return_value = mock_plugin
@@ -2966,6 +3023,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_execute_command_requires_user_permission(self, mock_get):
+        """普通用户执行集群命令应被 403 拒绝且不得触达插件。"""
         mock_plugin = MagicMock()
         mock_get.return_value = mock_plugin
         self.auth_client(self.regular_token)
@@ -2978,6 +3036,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_command_info(self, mock_get):
+        """命令详情代理接口应携带操作者上下文转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_command_info.return_value = {'shell': 'echo hello'}
         mock_get.return_value = mock_plugin
@@ -2994,6 +3053,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_command_results(self, mock_get):
+        """命令节点结果代理接口应携带操作者上下文转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_command_node_results.return_value = []
         mock_get.return_value = mock_plugin
@@ -3010,6 +3070,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_command_output(self, mock_get):
+        """命令输出代理接口应携带操作者上下文转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_command_result.return_value = {'lines': []}
         mock_get.return_value = mock_plugin
@@ -3026,6 +3087,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_command_output_rejects_invalid_max_lines(self, mock_get):
+        """非法 max_lines 参数应被 400 拒绝且不触达插件。"""
         mock_plugin = MagicMock()
         mock_get.return_value = mock_plugin
         self.auth_client()
@@ -3041,6 +3103,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_command_info_api_allows_regular_user_for_authorized_group(self, mock_get):
+        """有分组访问授权与读权限的普通用户应能查看命令详情。"""
         from django.core.cache import cache
         from src.apps.plugin.base import BasePlugin, PluginContext
         from src.apps.plugin.core.event_bus import EventBus
@@ -3051,7 +3114,9 @@ class PluginProxyTests(BaseTestCase):
         from src.apps.permission_manager.models import ResourceGrant, UserGroupMembership
 
         class RuntimePlugin(BasePlugin):
+            """最小运行时插件桩：作为注册表 get_plugin 的返回值。"""
             def on_load(self):
+                """加载时无需初始化动作。"""
                 pass
 
         role = self.create_permission_group(
@@ -3102,6 +3167,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_command_info_api_hides_cross_group_task(self, mock_get):
+        """跨分组的命令任务对普通用户不可见，响应不得携带任务数据。"""
         from django.core.cache import cache
         from src.apps.plugin.base import BasePlugin, PluginContext
         from src.apps.plugin.core.event_bus import EventBus
@@ -3112,7 +3178,9 @@ class PluginProxyTests(BaseTestCase):
         from src.apps.permission_manager.models import ResourceGrant, UserGroupMembership
 
         class RuntimePlugin(BasePlugin):
+            """最小运行时插件桩：作为注册表 get_plugin 的返回值。"""
             def on_load(self):
+                """加载时无需初始化动作。"""
                 pass
 
         role = self.create_permission_group(
@@ -3164,6 +3232,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_create_distribution(self, mock_get):
+        """创建文件分发任务代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.create_distribution_task.return_value = 'dist-uuid-123'
         mock_get.return_value = mock_plugin
@@ -3179,6 +3248,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_list_distribution(self, mock_get):
+        """分发任务列表代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_distribution_tasks.return_value = []
         mock_get.return_value = mock_plugin
@@ -3190,6 +3260,7 @@ class PluginProxyTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_proxy_distribution_detail(self, mock_get):
+        """分发任务详情代理接口应转发到插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.get_distribution_task.return_value = {'uuid': 'dist-uuid-123'}
         mock_get.return_value = mock_plugin
@@ -3203,7 +3274,10 @@ class PluginProxyTests(BaseTestCase):
 
 
 class PluginRouteTests(BaseTestCase):
+    """插件动态 API 路由测试：处理器执行、错误响应、SDK 上下文与签名路由。"""
+
     def setUp(self):
+        """准备启用插件并向注册表登记 mock 运行时实例。"""
         super().setUp()
         self.plugin = self.create_plugin(name='route-plugin', status='enabled')
         _reset_singletons()
@@ -3212,6 +3286,7 @@ class PluginRouteTests(BaseTestCase):
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_api_routes')
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_plugin')
     def test_custom_route_handler(self, mock_get_plugin, mock_routes):
+        """未注册处理器的自定义路由应返回 200 或 404 而非崩溃。"""
         mock_get_plugin.return_value = MagicMock()
         mock_routes.return_value = {}
         self.auth_client()
@@ -3221,7 +3296,10 @@ class PluginRouteTests(BaseTestCase):
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_context')
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_api_routes')
     def test_custom_route_error_returns_detail(self, mock_routes, mock_context):
+        """路由处理器异常应返回 500 与结构化错误详情。"""
+
         def boom(req):
+            """抛异常的桩处理器，用于验证错误响应结构。"""
             raise RuntimeError('route exploded')
 
         mock_routes.return_value = {
@@ -3256,6 +3334,7 @@ class PluginRouteTests(BaseTestCase):
         from src.util.response_serializers import api_success
 
         def route_handler(req):
+            """路由处理桩：返回 SDK 上下文是否已绑定。"""
             return api_success(data={'sdk_context_bound': get_context() is not None})
 
         mock_routes.return_value = {
@@ -3336,6 +3415,7 @@ class PluginRouteTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_api_routes')
     def test_signed_webhook_route_rejects_oversized_body_before_handler(self, mock_routes):
+        """超过 max_body_bytes 的签名路由请求应在验证器与处理器之前被 413 拒绝。"""
         handler = MagicMock()
         verifier = MagicMock(return_value=True)
         mock_routes.return_value = {
@@ -3361,6 +3441,7 @@ class PluginRouteTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_api_routes')
     def test_signed_webhook_route_rejects_missing_or_failed_verifier(self, mock_routes):
+        """缺少签名校验器或校验失败时，请求应被 403 拒绝且不触达处理器。"""
         handler = MagicMock()
         mock_routes.return_value = {
             self.plugin.name: [{
@@ -3391,6 +3472,7 @@ class PluginRouteTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_api_routes')
     def test_authenticated_route_requires_user_but_no_business_permission(self, mock_routes):
+        """required_permission 为 authenticated 的路由只要求登录态，不校验业务权限。"""
         from src.util.response_serializers import api_success
 
         handler = MagicMock(return_value=api_success(data={'authenticated': True}))
@@ -3423,6 +3505,7 @@ class PluginRouteTests(BaseTestCase):
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_context')
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_all_api_routes')
     def test_custom_route_allows_framework_reflection_but_blocks_plugin_reflection(self, mock_routes, mock_context):
+        """路由处理器内的框架反射应放行，插件代码访问危险属性应被沙箱拦截为 403。"""
         plugin_context = MagicMock(
             permissions=[],
             plugin_dir='/tmp/route-plugin',
@@ -3431,6 +3514,7 @@ class PluginRouteTests(BaseTestCase):
         mock_context.return_value = plugin_context
 
         def platform_helper(func):
+            """框架侧反射助手：读取回调签名供路由处理器使用。"""
             import inspect
             return str(inspect.signature(func))
 
@@ -3497,9 +3581,11 @@ class PluginRouteTests(BaseTestCase):
         )
 
         def denied_raw(req):
+            """直接抛出 StreamAccessDenied 的桩处理器。"""
             raise StreamAccessDenied('用户 99 无权订阅流 plugin/x/jobs/1/stdout')
 
         def denied_wrapped(req):
+            """将 StreamAccessDenied 包装为 PluginExecutionError 的桩处理器。"""
             try:
                 raise StreamAccessDenied('用户 99 无权订阅流 plugin/x/jobs/1/stdout')
             except StreamAccessDenied as error:
@@ -3533,6 +3619,7 @@ class PluginRouteTests(BaseTestCase):
             self.assertIn('无权订阅流', data['message']['fallback'])
 
     def test_plugin_route_template_rejects_redos_prone_patterns(self):
+        """路由模板应拒绝超长模式、多个 path 参数与重复参数名等易引发 ReDoS 的写法。"""
         from src.apps.plugin.api.plugin_api import _compile_plugin_route, _match_plugin_route
 
         with self.assertRaises(ValueError):
@@ -3544,17 +3631,20 @@ class PluginRouteTests(BaseTestCase):
         self.assertIsNone(_match_plugin_route('files/<path:rest>/tail', 'files/a/b/tail'))
 
     def test_get_plugin_static(self):
+        """静态资源接口应可访问插件前端文件，缺失资源返回 404。"""
         self.auth_client()
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/static/nonexistent.js')
         self.assertIn(resp.status_code, [200, 404])
 
     def test_get_plugin_static_requires_enabled_db_plugin(self):
+        """未启用插件的静态资源应返回 404。"""
         disabled = self.create_plugin(name='disabled-static-plugin', status='disabled')
         self.auth_client()
         resp = self.client.get(f'/api/plugins/{disabled.name}/static/app.js')
         self.assertEqual(resp.status_code, 404)
 
     def test_get_plugin_static_accepts_download_ticket_for_frontend_assets(self):
+        """前端静态资源可通过一次性下载票据匿名访问。"""
         from src.apps.plugin.api import plugin_api
 
         plugin = self.create_plugin(name='asset-token-plugin', status='enabled')
@@ -3579,6 +3669,7 @@ class PluginRouteTests(BaseTestCase):
         self.assertIn(b'plugin-asset', b''.join(resp.streaming_content))
 
     def test_get_plugin_static_serves_vue_frontend_component(self):
+        """静态接口应实时返回磁盘上的 Vue 组件内容并禁用缓存。"""
         from src.apps.plugin.api import plugin_api
 
         plugin = self.create_plugin(name='vue-static-plugin', status='enabled')
@@ -3613,6 +3704,7 @@ class PluginRouteTests(BaseTestCase):
         self.assertEqual(updated.headers.get('Cache-Control'), 'no-cache')
 
     def test_get_plugin_static_serves_typescript_frontend_helper(self):
+        """静态接口应能返回 TypeScript 前端辅助文件。"""
         from src.apps.plugin.api import plugin_api
 
         plugin = self.create_plugin(name='ts-static-plugin', status='enabled')
@@ -3652,17 +3744,20 @@ class PluginLifecycleCleanupTests(BaseTestCase):
 
     @staticmethod
     def _make_plugin():
+        """构造最小探针插件实例。"""
         from src.plugin_sdk.service import PluginService
 
         class _ProbePlugin(PluginService):
             """最小插件：只暴露生命周期与清理登记。"""
 
             def __init__(self):
+                """初始化基类状态，无额外动作。"""
                 super().__init__()
 
         return _ProbePlugin()
 
     def test_on_disable_runs_registered_resource_cleanup(self):
+        """插件禁用时应执行已登记的资源清理回调。"""
         plugin = self._make_plugin()
         cleanup = MagicMock()
         plugin.add_cleanup(cleanup)
@@ -3672,6 +3767,7 @@ class PluginLifecycleCleanupTests(BaseTestCase):
         cleanup.assert_called_once_with()
 
     def test_on_unload_runs_registered_resource_cleanup(self):
+        """插件卸载时应执行已登记的资源清理回调。"""
         plugin = self._make_plugin()
         cleanup = MagicMock()
         plugin.add_cleanup(cleanup)
@@ -3693,7 +3789,10 @@ class PluginLifecycleCleanupTests(BaseTestCase):
 
 
 class PluginDynamicDatabaseFieldTests(BaseTestCase):
+    """插件动态数据库字段定义测试。"""
+
     def test_datetime_field_supports_auto_now(self):
+        """datetime 字段应支持 auto_now 属性。"""
         from src.apps.plugin.core.database import _field_from_definition
         from django.db import models
 
@@ -3707,7 +3806,10 @@ class PluginDynamicDatabaseFieldTests(BaseTestCase):
 
 
 class PluginManagerTests(BaseTestCase):
+    """PluginManager 行为测试：单例、属性、清单同步、运行时对账与缓存边界。"""
+
     def setUp(self):
+        """重置单例并构造独立的 PluginManager 实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.manager import PluginManager
@@ -3715,10 +3817,12 @@ class PluginManagerTests(BaseTestCase):
         self.enterContext(patch("src.apps.plugin.core.manager.plugin_manager", self.manager))
 
     def tearDown(self):
+        """测试后重置单例，避免污染其他用例。"""
         super().tearDown()
         _reset_singletons()
 
     def _make_plugin_instance(self, plugin_id='test-plugin', perms=None):
+        """构造带 mock 上下文与权限的运行时插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.plugin_id = plugin_id
         mock_plugin.version = '1.0.0'
@@ -3733,6 +3837,7 @@ class PluginManagerTests(BaseTestCase):
         return mock_plugin
 
     def test_singleton(self):
+        """重复构造应返回同一单例实例。"""
         from src.apps.plugin.core.manager import PluginManager
         m2 = PluginManager()
         self.assertIs(self.manager, m2)
@@ -3780,6 +3885,7 @@ class PluginManagerTests(BaseTestCase):
         release = threading.Event()
 
         def long_task():
+            """占住并发槽位的长任务桩。"""
             started.set()
             release.wait(10)
             return 'done'
@@ -3810,12 +3916,14 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(areas['after_finish'], areas['idle'])
 
     def test_reset_creates_new_instance(self):
+        """reset() 之后应构造全新实例。"""
         from src.apps.plugin.core.manager import PluginManager
         PluginManager.reset()
         m2 = PluginManager()
         self.assertIsNot(self.manager, m2)
 
     def test_properties(self):
+        """管理器应暴露 event_bus、registry 与 sandbox 属性。"""
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
         from src.apps.plugin.core.sandbox import PluginSandbox
@@ -3824,6 +3932,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertIsInstance(self.manager.sandbox, PluginSandbox)
 
     def test_sync_plugin_manifests_does_not_load_plugin_runtime(self):
+        """清单同步只写库与同步记录，不得加载插件运行时。"""
         manifest = {
             'id': 'manifest-only-plugin',
             'name': 'Manifest Only',
@@ -3852,10 +3961,12 @@ class PluginManagerTests(BaseTestCase):
         self.manager._loader.load_plugin.assert_not_called()
 
     def test_get_plugin_info_not_loaded(self):
+        """未加载的插件应返回 None。"""
         self.manager._loader.get_loaded_plugin = MagicMock(return_value=None)
         self.assertIsNone(self.manager.get_plugin_info('nonexistent'))
 
     def test_get_plugin_info_loaded(self):
+        """已加载插件信息应包含 manifest 字段与配置入口。"""
         manifest = {
             'id': 'p1', 'name': 'P1', 'version': '1.0', 'author': 'a',
             'description': 'd', 'permissions': [], 'events': [],
@@ -3871,6 +3982,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(info['config_entry'], {'entry': 'Config.vue'})
 
     def test_get_all_plugin_info_empty(self):
+        """无已加载插件时应返回空列表且不触发刷新。"""
         self.manager.refresh_plugin_records = MagicMock()
         self.manager._loader.get_all_loaded_plugins = MagicMock(return_value={})
         result = self.manager.get_all_plugin_info()
@@ -3878,6 +3990,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager.refresh_plugin_records.assert_not_called()
 
     def test_get_all_plugin_info_refreshes_only_when_requested(self):
+        """仅在显式传入 refresh=True 时才刷新插件记录。"""
         self.manager.refresh_plugin_records = MagicMock()
         self.manager._loader.get_all_loaded_plugins = MagicMock(return_value={})
 
@@ -3887,6 +4000,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager.refresh_plugin_records.assert_called_once_with()
 
     def test_plugin_detail_refreshes_manifest_once_per_window(self):
+        """详情窗口内清单刷新只执行一次。"""
         self.manager.refresh_plugin_records = MagicMock()
         self.manager.get_plugin_info = MagicMock(return_value={'id': 'detail-plugin'})
         self.manager._decorate_runtime_status = MagicMock(side_effect=lambda info, db_plugin=None: info)
@@ -3899,6 +4013,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager.refresh_plugin_records.assert_called_once_with()
 
     def test_get_all_plugin_info_multiple(self):
+        """存在多个已加载插件时应全部返回。"""
         self.manager.refresh_plugin_records = MagicMock()
         manifest = {
             'id': 'p1', 'name': 'P1', 'version': '1.0', 'author': '',
@@ -3913,6 +4028,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(len(result), 1)
 
     def test_enabled_plugin_not_loaded_reports_runtime_error_without_db_status_error(self):
+        """已启用但运行时缺失的插件应报告运行时错误，且不改写数据库状态。"""
         self.create_plugin(
             name='missing-runtime',
             status='enabled',
@@ -4128,6 +4244,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertTrue(enabled.is_set())
 
     def test_disabled_plugin_keeps_last_error_as_history_only(self):
+        """禁用插件的历史错误只保留在 last_error_message。"""
         self.create_plugin(
             name='disabled-history',
             status='disabled',
@@ -4154,6 +4271,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin['last_error_message'], 'old failure')
 
     def test_runtime_and_uninstall_caches_are_bounded(self):
+        """运行时错误与卸载缓存应有界并逐出最旧条目。"""
         from src.apps.plugin.core.manager import MAX_RUNTIME_CACHE_ENTRIES, MAX_UNINSTALL_CACHE_KEYS
 
         for index in range(MAX_RUNTIME_CACHE_ENTRIES + 5):
@@ -4169,6 +4287,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertNotIn('plugin_uninstall_plugin-0', self.manager._uninstall_cache_keys)
 
     def test_singletons_are_thread_safe(self):
+        """并发构造下各单例工厂仍返回唯一实例。"""
         from concurrent.futures import ThreadPoolExecutor
         from src.apps.plugin.core.manager import PluginManager
         from src.apps.plugin.core.sandbox import PluginSandbox
@@ -4176,6 +4295,7 @@ class PluginManagerTests(BaseTestCase):
         from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
 
         def assert_single_instance(factory, reset):
+            """断言工厂在并发调用下返回同一实例。"""
             reset()
             with ThreadPoolExecutor(max_workers=16) as executor:
                 instance_ids = set(executor.map(lambda _: id(factory()), range(64)))
@@ -4187,6 +4307,7 @@ class PluginManagerTests(BaseTestCase):
         assert_single_instance(RealtimeStreamPortAdapter, RealtimeStreamPortAdapter.reset)
 
     def test_sync_runtime_permissions_refreshes_loaded_context_after_approval(self):
+        """权限审批通过后，已加载插件的运行时上下文应同步刷新。"""
         from src.apps.plugin.core.registry import PluginRegistry
         from src.apps.plugin.base import PluginContext
         from src.apps.plugin.core.event_bus import EventBus
@@ -4222,6 +4343,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertTrue(context.has_permission('plugin.hook:captcha-traditional.verify'))
 
     def test_sync_manifest_to_db_disables_enabled_plugin_when_required_permission_missing(self):
+        """清单漂移出未审批权限时，已启用插件应被禁用并通知节点卸载。"""
         old_manifest = {
             'id': 'permission-drift',
             'name': 'Permission Drift',
@@ -4266,6 +4388,7 @@ class PluginManagerTests(BaseTestCase):
     @patch('src.apps.plugin.core.manager.PluginManager._register_dynamic_urls')
     @patch('src.apps.plugin.core.manager.PluginManager._sync_plugin_to_db')
     def test_enable_plugin_already_loaded(self, mock_sync, mock_urls, mock_restore):
+        """已加载插件再次启用应仅调用 on_enable 并恢复依赖。"""
         mock_plugin = self._make_plugin_instance('p1')
         mock_plugin.context.permissions = ['node.info']
         mock_plugin.on_enable.return_value = None
@@ -4349,6 +4472,7 @@ class PluginManagerTests(BaseTestCase):
     @patch('src.apps.plugin.core.manager.PluginManager._register_dynamic_urls')
     @patch('src.apps.plugin.core.manager.PluginManager._sync_plugin_to_db')
     def test_enable_plugin_sandbox_disabled(self, mock_sync, mock_urls):
+        """声明禁用沙箱且已确认的插件，启用时应正常加载。"""
         mock_plugin = self._make_plugin_instance('p1')
         mock_plugin.context.sandbox_disabled = True
         mock_plugin.context.permissions = ['node.info']
@@ -4371,6 +4495,7 @@ class PluginManagerTests(BaseTestCase):
         mock_plugin.on_enable.assert_called_once()
 
     def test_disable_plugin(self):
+        """禁用插件应更新状态并通知节点卸载。"""
         mock_plugin = self._make_plugin_instance('p1')
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
         self.manager._loader.get_loaded_plugin = MagicMock(return_value={'manifest': {}})
@@ -4381,6 +4506,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._notify_nodes_plugin_uninstall.assert_called_once_with('p1')
 
     def test_disable_plugin_sandbox_disabled(self):
+        """禁用沙箱插件时应调用 on_disable 并通知节点。"""
         mock_plugin = self._make_plugin_instance('p1')
         mock_plugin.context.sandbox_disabled = True
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
@@ -4394,6 +4520,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._notify_nodes_plugin_uninstall.assert_called_once_with('p1')
 
     def test_disable_plugin_not_loaded(self):
+        """未加载插件禁用时只更新状态并通知节点。"""
         self.manager._registry.get_plugin = MagicMock(return_value=None)
         self.manager._loader.get_loaded_plugin = MagicMock(return_value=None)
         self.manager._notify_nodes_plugin_uninstall = MagicMock()
@@ -4404,6 +4531,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.default_plugin_rpc.uninstall_bundle')
     def test_disable_plugin_notifies_nodes_to_uninstall_runtime(self, mock_uninstall):
+        """禁用含节点 bundle 的插件应通知全部在线节点卸载。"""
         self.create_plugin(
             name='p1',
             status='disabled',
@@ -4424,6 +4552,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.default_plugin_rpc.uninstall_bundle')
     def test_disable_panel_only_plugin_does_not_contact_nodes(self, mock_uninstall):
+        """仅面板插件禁用时不得联系节点。"""
         self.create_plugin(name='panel-only', status='disabled', manifest={})
         self.manager._get_online_nodes = MagicMock(return_value=['node-1'])
 
@@ -4433,6 +4562,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager._send_plugin_uninstall_to_node')
     def test_sync_disabled_plugins_for_node_unloads_non_enabled_runtime(self, mock_send):
+        """节点同步应只卸载非启用状态的插件运行时。"""
         Plugin.objects.create(
             name='disabled-plugin',
             version='1.0.0',
@@ -4479,6 +4609,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.Log.warning')
     def test_reconciliation_uninstall_ack_without_request_is_silent(self, mock_warning):
+        """无请求 ID 的卸载回执应静默处理不告警。"""
         self.manager.handle_uninstall_result(
             'disabled-plugin',
             'node-1',
@@ -4490,6 +4621,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.util.redis_client.get_redis_client')
     def test_iter_uninstall_cache_keys_uses_raw_redis_scan(self, mock_get_redis_client):
+        """卸载缓存键遍历应走原生 Redis scan。"""
         from django.core.cache import cache
 
         logical_key = f'{CACHE_KEY_PLUGIN_UNINSTALL}_plugin-a'
@@ -4513,6 +4645,7 @@ class PluginManagerTests(BaseTestCase):
         mock_sync_enabled,
         mock_sync_disabled,
     ):
+        """节点上线后应从异步上下文安全执行同步 ORM 调用。"""
         from src.apps.node_manager.models import Node
         from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_online
 
@@ -4535,6 +4668,7 @@ class PluginManagerTests(BaseTestCase):
         mock_sync_enabled,
         mock_sync_disabled,
     ):
+        """未开启插件运行时的节点应跳过同步。"""
         from src.apps.node_manager.workers.gateway_presence_handlers import handle_node_online
 
         with self.captureOnCommitCallbacks(execute=True):
@@ -4544,6 +4678,7 @@ class PluginManagerTests(BaseTestCase):
         mock_sync_disabled.assert_not_called()
 
     def test_unload_plugin(self):
+        """卸载插件应校验依赖、清理注册表并更新状态。"""
         mock_plugin = self._make_plugin_instance('p1')
         self.manager._loader.get_loaded_plugin = MagicMock(return_value={'manifest': {}})
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
@@ -4558,6 +4693,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._update_plugin_status.assert_called_once_with('p1', 'disabled')
 
     def test_unload_plugin_sandbox_disabled(self):
+        """卸载沙箱禁用插件时应调用 on_disable。"""
         self.manager._loader.get_loaded_plugin = MagicMock(
             return_value={'manifest': {'disable_sandbox': True}}
         )
@@ -4573,6 +4709,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._assert_no_enabled_dependents.assert_called_once_with('p1')
 
     def test_reload_plugin(self):
+        """重载插件应先卸载运行时再加载。"""
         self.manager._unload_runtime_plugin = MagicMock()
         self.manager.load_plugin = MagicMock(return_value=MagicMock())
         self.manager._loader.get_loaded_plugin = MagicMock(return_value={'manifest': {}})
@@ -4581,6 +4718,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._unload_runtime_plugin.assert_called_once_with('p1')
 
     def test_hot_reload_preserves_enabled_database_intent(self):
+        """热重载不得把数据库中的启用状态改写为禁用。"""
         db_plugin = self.create_plugin(
             name='p1',
             status='enabled',
@@ -4641,6 +4779,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager._sync_manifest_definitions_if_possible')
     def test_enable_loaded_plugin_resyncs_hook_effective_definitions(self, sync_definitions):
+        """启用已加载插件时应按生效 manifest 重新同步定义。"""
         raw_manifest = {
             'id': 'p1', 'name': 'P1', 'version': '1.0.0', 'permissions': [],
         }
@@ -4674,11 +4813,13 @@ class PluginManagerTests(BaseTestCase):
         sync_definitions.assert_called_once_with('p1', effective_manifest)
 
     def test_install_package_plugin_not_loaded(self):
+        """插件未加载时安装包应报 ValueError。"""
         self.manager._registry.get_plugin = MagicMock(return_value=None)
         with self.assertRaises(ValueError):
             self.manager.install_package('p1', 'requests')
 
     def test_install_package_no_permission(self):
+        """无安装权限时安装包应抛 PermissionError。"""
         mock_plugin = self._make_plugin_instance('p1')
         mock_plugin.context.has_permission.return_value = False
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
@@ -4687,6 +4828,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.plugin_venv_manager')
     def test_install_package_success(self, mock_venv):
+        """有权限时安装包应成功。"""
         mock_venv.install_package.return_value = (True, 'ok')
         mock_plugin = self._make_plugin_instance('p1', perms=['package.install'])
         mock_plugin.context.has_permission.return_value = True
@@ -4695,6 +4837,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertTrue(result['success'])
 
     def test_uninstall_package_no_permission(self):
+        """无权限时卸载包应抛 PermissionError。"""
         mock_plugin = self._make_plugin_instance('p1')
         mock_plugin.context.has_permission.return_value = False
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
@@ -4702,12 +4845,14 @@ class PluginManagerTests(BaseTestCase):
             self.manager.uninstall_package('p1', 'requests')
 
     def test_list_packages_not_loaded(self):
+        """插件未加载时列包应报 ValueError。"""
         self.manager._registry.get_plugin = MagicMock(return_value=None)
         with self.assertRaises(ValueError):
             self.manager.list_packages('p1')
 
     @patch('src.apps.plugin.core.manager.plugin_venv_manager')
     def test_list_packages(self, mock_venv):
+        """列包应返回插件虚拟环境中的已安装包。"""
         mock_venv.list_installed_packages.return_value = [{'name': 'requests'}]
         mock_plugin = self._make_plugin_instance('p1')
         self.manager._registry.get_plugin = MagicMock(return_value=mock_plugin)
@@ -4715,12 +4860,14 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(len(result), 1)
 
     def test_delete_plugin_not_found(self):
+        """删除不存在的插件应报 ValueError。"""
         with patch('src.apps.plugin.models.Plugin') as MockModel:
             MockModel.objects.filter.return_value.first.return_value = None
             with self.assertRaises(ValueError):
                 self.manager.delete_plugin('p1')
 
     def test_delete_plugin_already_uninstalling(self):
+        """重复删除卸载中的插件应报 ValueError。"""
         with patch('src.apps.plugin.models.Plugin') as MockModel:
             mock_db = MagicMock()
             mock_db.status = 'uninstalling'
@@ -4729,6 +4876,7 @@ class PluginManagerTests(BaseTestCase):
                 self.manager.delete_plugin('p1')
 
     def test_delete_plugin_starts_uninstall(self):
+        """删除插件应启动后台卸载任务并返回卸载中状态。"""
         with patch('src.apps.plugin.models.Plugin') as MockModel:
             mock_db = MagicMock()
             mock_db.status = 'enabled'
@@ -4849,6 +4997,7 @@ class PluginManagerTests(BaseTestCase):
             shutil.rmtree(external_root, ignore_errors=True)
 
     def test_collect_plugin_database_tables_stays_in_plugin_scope(self):
+        """收集插件数据表时只允许插件命名空间内的表，拒绝宿主表名。"""
         from src.apps.plugin.core.database import PluginModelRegistry, normalize_plugin_table_name
 
         unsafe_model = type('UnsafeRuntimeModel', (), {
@@ -4876,6 +5025,7 @@ class PluginManagerTests(BaseTestCase):
             PluginModelRegistry.unregister_plugin('p1')
 
     def test_preserve_plugin_data_dir_moves_local_data(self):
+        """卸载保留数据时应把插件本地数据目录迁移到保留目录。"""
         import shutil
         from django.test import override_settings
 
@@ -4898,16 +5048,21 @@ class PluginManagerTests(BaseTestCase):
             shutil.rmtree(plugin_dir, ignore_errors=True)
 
     def test_find_plugin_directory_root(self):
+        """解压根目录含 plugin.yaml 时直接返回该目录。"""
         with patch('os.path.isfile', return_value=True):
             result = self.manager._find_plugin_directory('/tmp/extract')
             self.assertEqual(result, '/tmp/extract')
 
     def test_find_plugin_directory_subdir(self):
+        """plugin.yaml 位于子目录时应返回该子目录路径。"""
         def fake_isfile(path):
+            """桩：仅插件子目录下的 plugin.yaml 视为存在。"""
             return path.endswith('myplugin/plugin.yaml')
         def fake_isdir(path):
+            """桩：仅解压根与插件子目录视为目录。"""
             return path == '/tmp/extract' or path == '/tmp/extract/myplugin'
         def fake_listdir(path):
+            """桩：解压根下只有 myplugin 一个条目。"""
             return ['myplugin'] if path == '/tmp/extract' else []
         with patch('os.path.isfile', side_effect=fake_isfile), \
              patch('os.path.isdir', side_effect=fake_isdir), \
@@ -4916,6 +5071,7 @@ class PluginManagerTests(BaseTestCase):
             self.assertEqual(result, '/tmp/extract/myplugin')
 
     def test_find_plugin_directory_not_found(self):
+        """找不到 plugin.yaml 时应返回 None。"""
         with patch('os.path.isfile', return_value=False), \
              patch('os.path.isdir', return_value=True), \
              patch('os.listdir', return_value=['subdir']), \
@@ -4924,26 +5080,31 @@ class PluginManagerTests(BaseTestCase):
             self.assertIsNone(result)
 
     def test_get_uninstall_progress(self):
+        """卸载进度应从缓存读取。"""
         from django.core.cache import cache
         cache.set(f'{CACHE_KEY_PLUGIN_UNINSTALL}_p1', {'status': 'running'})
         result = self.manager.get_uninstall_progress('p1')
         self.assertEqual(result['status'], 'running')
 
     def test_get_uninstall_progress_none(self):
+        """无卸载记录时应返回 None。"""
         result = self.manager.get_uninstall_progress('nonexistent')
         self.assertIsNone(result)
 
     def test_update_plugin_status(self):
+        """更新插件状态应写库。"""
         with patch('src.apps.plugin.models.Plugin') as MockModel:
             self.manager._update_plugin_status('p1', 'enabled')
             MockModel.objects.filter.assert_called_once()
 
     def test_mark_plugin_error(self):
+        """标记插件错误应写库。"""
         with patch('src.apps.plugin.models.Plugin') as MockModel:
             self.manager._mark_plugin_error('dir1', 'some error')
             MockModel.objects.filter.assert_called_once()
 
     def test_mark_plugin_error_creates_disabled_record_when_manifest_failed_before_sync(self):
+        """manifest 同步前失败应创建禁用记录。"""
         self.manager._mark_plugin_error('broken-dir', 'bad manifest')
 
         plugin = Plugin.objects.get(name='broken-dir')
@@ -4951,6 +5112,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin.error_message, 'bad manifest')
 
     def test_sync_manifest_to_db_preserves_non_schema_error_until_load_succeeds(self):
+        """非 schema 错误在加载成功前应保留。"""
         plugin = self.create_plugin(
             name='error-plugin',
             status='enabled',
@@ -4970,6 +5132,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin.error_message, 'old failure')
 
     def test_sync_manifest_to_db_clears_repaired_schema_error(self):
+        """schema 错误修复后应清除错误信息。"""
         plugin = self.create_plugin(
             name='error-plugin',
             status='enabled',
@@ -4989,6 +5152,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin.error_message, '')
 
     def test_assert_agreements_accepted_blocks_required_unaccepted_agreement(self):
+        """未接受的必要协议应阻止加载。"""
         from src.apps.plugin.core.manager import PluginAgreementRequiredError
 
         manifest = {
@@ -5008,6 +5172,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(ctx.exception.agreements[0]['id'], 'privacy')
 
     def test_assert_agreements_accepted_allows_matching_accepted_version(self):
+        """版本匹配的已接受协议应放行。"""
         manifest = {
             'id': 'contract-plugin',
             'agreements': [{
@@ -5026,6 +5191,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._assert_agreements_accepted('contract-plugin', manifest)
 
     def test_load_plugin_blocks_unaccepted_required_agreement(self):
+        """加载插件应阻止未接受的必要协议。"""
         from src.apps.plugin.core.manager import PluginAgreementRequiredError
 
         manifest = {
@@ -5057,6 +5223,7 @@ class PluginManagerTests(BaseTestCase):
         self.manager._loader.load_plugin.assert_not_called()
 
     def test_install_plugin_registers_manifest_without_loading_runtime(self):
+        """安装插件只登记 manifest 不加载运行时。"""
         manifest = {
             'id': 'contract-plugin',
             'name': 'Contract',
@@ -5080,6 +5247,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir')
     def test_install_upload_registers_manifest_without_loading_runtime(self, mock_plugins_dir):
+        """上传安装只登记 manifest 不加载运行时。"""
         import io
         import shutil
         import tempfile
@@ -5113,6 +5281,7 @@ class PluginManagerTests(BaseTestCase):
             shutil.rmtree(plugins_dir, ignore_errors=True)
 
     def test_validate_manifest_rejects_invalid_agreement(self):
+        """缺少 content 的协议声明应被校验拒绝。"""
         from src.apps.plugin.core.loader import PluginLoader
 
         loader = PluginLoader()
@@ -5131,11 +5300,13 @@ class PluginManagerTests(BaseTestCase):
     @patch('os.path.isdir', return_value=False)
     @patch('os.makedirs')
     def test_load_all_plugins_creates_dir(self, mock_makedirs, mock_isdir, mock_dir):
+        """加载全部插件时应确保插件目录存在。"""
         self.manager.load_all_plugins()
         mock_makedirs.assert_called_once()
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir', return_value='/tmp/plugins')
     def test_load_all_plugins_empty(self, mock_dir):
+        """无插件时加载应正常结束并激活沙箱。"""
         self.manager._loader.discover_plugin_dirs = MagicMock(return_value=[])
         # 沙箱是进程级单例：直接给实例属性赋 MagicMock 会把污染带到后续用例，
         # 使真正的 activate 变成空操作。用 patch.object 保证退出即还原。
@@ -5146,16 +5317,19 @@ class PluginManagerTests(BaseTestCase):
             mock_deactivate.assert_called_once()
 
     def test_assert_dependencies_enabled_blocks_disabled_dependency(self):
+        """依赖未启用时应阻止启用。"""
         self.create_plugin(name='plugin-a', status='disabled', version='1.0.0')
         from src.apps.plugin.core.manager import PluginDependencyError
         with self.assertRaises(PluginDependencyError):
             self.manager._assert_dependencies_enabled('plugin-b', [{'id': 'plugin-a'}])
 
     def test_assert_dependencies_enabled_allows_enabled_dependency_version(self):
+        """依赖已启用且版本满足时应放行。"""
         self.create_plugin(name='plugin-a', status='enabled', version='1.2.0')
         self.manager._assert_dependencies_enabled('plugin-b', [{'id': 'plugin-a', 'version': '>=1.0.0'}])
 
     def test_dependency_enable_plan_collects_installed_disabled_dependencies(self):
+        """启用计划应收集已安装但禁用的依赖。"""
         self.create_plugin(
             name='network-helper',
             status='disabled',
@@ -5178,6 +5352,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertFalse(plan[0]['hard_blocking'])
 
     def test_dependency_enable_plan_prefetches_dependency_graph(self):
+        """启用计划应一次查询预取依赖图。"""
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
@@ -5217,6 +5392,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual([item['id'] for item in plan], ['dep-b', 'dep-a'])
 
     def test_dependency_enable_plan_keeps_missing_dependency_as_hard_error(self):
+        """依赖缺失时应报硬错误。"""
         from src.apps.plugin.core.manager import PluginDependencyError
 
         with self.assertRaises(PluginDependencyError):
@@ -5226,6 +5402,7 @@ class PluginManagerTests(BaseTestCase):
             )
 
     def test_enable_plugin_requires_dependency_confirmation_before_auto_enable(self):
+        """自动启用依赖前需要确认。"""
         self.create_plugin(
             name='test-helper-plugin',
             status='disabled',
@@ -5258,6 +5435,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(Plugin.objects.get(name='test-agent-core').status, 'disabled')
 
     def test_enable_plugin_preflights_combined_permissions_before_auto_enable(self):
+        """自动启用前应预检合并权限。"""
         self.create_plugin(
             name='test-helper-plugin',
             status='disabled',
@@ -5297,12 +5475,14 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(Plugin.objects.get(name='test-agent-core').status, 'disabled')
 
     def test_assert_dependencies_enabled_blocks_version_mismatch(self):
+        """依赖版本不满足时应阻止。"""
         self.create_plugin(name='plugin-a', status='enabled', version='0.9.0')
         from src.apps.plugin.core.manager import PluginDependencyError
         with self.assertRaises(PluginDependencyError):
             self.manager._assert_dependencies_enabled('plugin-b', [{'id': 'plugin-a', 'version': '>=1.0.0'}])
 
     def test_order_plugin_entries_by_dependencies(self):
+        """插件条目应按依赖拓扑排序。"""
         entries = [
             {'dir_name': 'b', 'manifest': {'id': 'plugin-b', 'dependencies': ['plugin-a']}},
             {'dir_name': 'a', 'manifest': {'id': 'plugin-a'}},
@@ -5311,12 +5491,14 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual([item['manifest']['id'] for item in ordered], ['plugin-a', 'plugin-b'])
 
     def test_load_plugin_blocks_reentrant_dependency_cycle(self):
+        """重入加载应被依赖环检测阻止。"""
         self.manager._loading_plugins.add('plugin-a')
         from src.apps.plugin.core.manager import PluginDependencyError
         with self.assertRaises(PluginDependencyError):
             self.manager.load_plugin('plugin-a')
 
     def test_disable_plugin_blocks_enabled_dependents(self):
+        """存在已启用依赖者时禁用应被阻止。"""
         self.create_plugin(name='plugin-a', status='enabled')
         self.create_plugin(
             name='plugin-b',
@@ -5328,6 +5510,7 @@ class PluginManagerTests(BaseTestCase):
             self.manager.disable_plugin('plugin-a')
 
     def test_dependency_lifecycle_info_reports_enable_blocker(self):
+        """依赖生命周期信息应报告启用阻塞项。"""
         self.create_plugin(name='plugin-a', status='disabled', version='0.9.0')
 
         dependencies = self.manager._get_dependency_lifecycle_info(
@@ -5343,6 +5526,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertTrue(dependencies[0]['blocking'])
 
     def test_decorate_lifecycle_info_reports_enabled_dependents(self):
+        """生命周期信息应报告已启用依赖者。"""
         plugin = self.create_plugin(name='plugin-a', status='enabled')
         self.create_plugin(
             name='plugin-b',
@@ -5381,19 +5565,23 @@ class PluginManagerTests(BaseTestCase):
         )
 
     def test_handle_plugin_action_not_plugin(self):
+        """非插件 action 应原样返回 None 不做处理。"""
         result = asyncio.run(self.manager.handle_plugin_action('not_plugin_action', {}))
         self.assertIsNone(result)
 
     def test_handle_plugin_action_no_handler(self):
+        """插件 action 未注册处理器时应返回 None。"""
         self.manager._registry.get_node_action = MagicMock(return_value=None)
         result = asyncio.run(self.manager.handle_plugin_action('plugin:p1:action', {}))
         self.assertIsNone(result)
 
     @patch('src.apps.plugin.models.Plugin.objects.filter')
     def test_handle_plugin_action_error_returns_detail(self, mock_filter):
+        """节点 action 处理异常应返回带详情的错误结构。"""
         mock_filter.return_value.exists.return_value = True
 
         def bad_handler(payload):
+            """抛异常的节点 action 桩处理器。"""
             raise RuntimeError('node action exploded')
 
         self.manager._registry.get_node_action = MagicMock(return_value={
@@ -5415,6 +5603,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(result['error_detail']['message'], 'node action exploded')
 
     def test_assert_permissions_approved_blocks_unapproved_required_permission(self):
+        """未审批的必要权限应阻止启用。"""
         self.create_plugin(
             name='risky-plugin',
             permissions=['command.execute'],
@@ -5431,6 +5620,7 @@ class PluginManagerTests(BaseTestCase):
             self.manager._assert_permissions_approved('risky-plugin', manifest)
 
     def test_sync_manifest_preserves_approval_history_without_granting_undeclared_permissions(self):
+        """同步 manifest 应保留审批历史但不放行未声明权限。"""
         plugin = self.create_plugin(
             name='approval-cleanup',
             permissions=['network.access'],
@@ -5464,6 +5654,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin.approved_permissions, [])
 
     def test_sync_manifest_to_db_preserves_hook_declared_data_approvals(self):
+        """同步 manifest 应保留 Hook 声明的数据审批。"""
         plugin = self.create_plugin(
             name='hook-data-approval',
             permissions=['database.read'],
@@ -5493,6 +5684,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin.manifest['database_models'][0]['name'], 'Project')
 
     def test_effective_hook_manifest_requires_structured_approval_before_runtime_stays_loaded(self):
+        """生效 manifest 的结构化数据审批缺失时应卸载运行时。"""
         plugin_row = self.create_plugin(
             name='hook-data-preflight',
             permissions=['database.read'],
@@ -5542,6 +5734,7 @@ class PluginManagerTests(BaseTestCase):
         self.assertEqual(plugin_row.manifest['database_models'][0]['name'], 'Project')
 
     def test_sync_manifest_definitions_registers_plugin_settings(self):
+        """同步 manifest 定义应注册插件设置项。"""
         manifest = {
             'id': 'settings-plugin',
             'name': 'Settings Plugin',
@@ -5572,6 +5765,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir')
     def test_install_upload_sandbox_confirmation_does_not_move_plugin(self, mock_plugins_dir):
+        """沙箱未确认的上传安装不得落盘插件目录。"""
         import io
         import tempfile
         import zipfile
@@ -5607,6 +5801,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir')
     def test_install_upload_rejects_zip_path_traversal(self, mock_plugins_dir):
+        """上传 zip 含路径穿越条目应被拒绝。"""
         import tempfile
         import zipfile
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -5629,6 +5824,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir')
     def test_install_upload_rejects_zip_symlink(self, mock_plugins_dir):
+        """上传 zip 含符号链接条目应被拒绝。"""
         import tempfile
         import zipfile
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -5653,6 +5849,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir')
     def test_install_upload_rejects_zip_high_compression_ratio(self, mock_plugins_dir):
+        """上传 zip 压缩比异常应被拒绝（压缩炸弹防护）。"""
         import tempfile
         import zipfile
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -5674,6 +5871,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.PluginManager.get_plugins_dir')
     def test_install_upload_rejects_hidden_runtime_code_download(self, mock_plugins_dir):
+        """运行时代码含隐式外部下载应被拒绝。"""
         import tempfile
         import zipfile
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -5695,6 +5893,7 @@ class PluginManagerTests(BaseTestCase):
 
     @patch('src.apps.plugin.core.manager.subprocess.run')
     def test_check_git_update_reports_unapproved_new_required_permissions(self, mock_run):
+        """Git 更新检查应报告未审批的新增必要权限。"""
         old_manifest = {
             'id': 'git-permission-plugin',
             'name': 'Git Permission Plugin',
@@ -5718,6 +5917,7 @@ class PluginManagerTests(BaseTestCase):
         )
 
         def fake_git(cmd, capture_output, text, timeout):
+            """桩：模拟 git clone 写入新版 manifest 与 rev-parse 输出。"""
             result = MagicMock()
             result.returncode = 0
             result.stderr = ''
@@ -5759,6 +5959,7 @@ class PluginManagerTests(BaseTestCase):
     def test_upgrade_git_blocks_before_replacing_files_when_new_permission_unapproved(
         self, mock_plugins_dir, mock_run, _mock_resolve_outbound
     ):
+        """新权限未审批时 Git 升级应在替换文件前阻断。"""
         import tempfile
         import shutil
         from src.apps.plugin.core.manager import PermissionNotApprovedError
@@ -5794,6 +5995,7 @@ class PluginManagerTests(BaseTestCase):
         mock_plugins_dir.return_value = plugins_dir
 
         def fake_git(cmd, capture_output, text, timeout):
+            """桩：模拟 git clone 写入新版 manifest 与 rev-parse 输出。"""
             result = MagicMock()
             result.returncode = 0
             result.stderr = ''
@@ -5842,6 +6044,7 @@ class PluginManagerTests(BaseTestCase):
     def test_install_git_sandbox_confirmation_does_not_replace_existing_plugin(
         self, mock_plugins_dir, mock_run, _mock_resolve_outbound
     ):
+        """沙箱未确认的 Git 安装不得替换已有插件。"""
         import tempfile
         import shutil
 
@@ -5854,6 +6057,7 @@ class PluginManagerTests(BaseTestCase):
         mock_plugins_dir.return_value = plugins_dir
 
         def fake_clone(cmd, capture_output, text, timeout):
+            """桩：模拟 git clone 产出禁用沙箱的插件目录。"""
             clone_dir = cmd[-1]
             os.makedirs(os.path.join(clone_dir, 'backend'), exist_ok=True)
             with open(os.path.join(clone_dir, 'plugin.yaml'), 'w') as f:
@@ -5890,6 +6094,7 @@ class PluginManagerTests(BaseTestCase):
     def test_install_git_existing_directory_without_db_record_does_not_load_backend(
         self, mock_plugins_dir, mock_run, _mock_resolve_outbound
     ):
+        """目录已存在且无数据库记录时 Git 安装不得加载 backend。"""
         import tempfile
         import shutil
 
@@ -5902,6 +6107,7 @@ class PluginManagerTests(BaseTestCase):
         mock_plugins_dir.return_value = plugins_dir
 
         def fake_clone(cmd, capture_output, text, timeout):
+            """桩：模拟 git clone 产出 backend 导入即抛错的插件目录。"""
             clone_dir = cmd[-1]
             os.makedirs(os.path.join(clone_dir, 'backend'), exist_ok=True)
             with open(os.path.join(clone_dir, 'plugin.yaml'), 'w') as f:
@@ -5935,22 +6141,28 @@ class PluginManagerTests(BaseTestCase):
 
 
 class EventBusTests(BaseTestCase):
+    """EventBus 行为测试：订阅、发布、超时预算与事件名管理。"""
+
     def setUp(self):
+        """重置单例并构造独立 EventBus 实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.event_bus import EventBus
         self.bus = EventBus()
 
     def tearDown(self):
+        """测试后重置单例，避免污染其他用例。"""
         super().tearDown()
         _reset_singletons()
 
     def test_singleton(self):
+        """重复构造应返回同一单例实例。"""
         from src.apps.plugin.core.event_bus import EventBus
         b2 = EventBus()
         self.assertIs(self.bus, b2)
 
     def test_subscribe_and_get_subscribers(self):
+        """订阅后应能查到对应插件的订阅者。"""
         handler = MagicMock()
         self.bus.subscribe('test.event', 'plugin1', handler)
         subs = self.bus.get_subscribers('test.event')
@@ -5958,6 +6170,7 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(subs[0]['plugin_id'], 'plugin1')
 
     def test_unsubscribe(self):
+        """取消订阅应只移除指定插件的订阅。"""
         handler = MagicMock()
         self.bus.subscribe('test.event', 'plugin1', handler)
         self.bus.subscribe('test.event', 'plugin2', handler)
@@ -5967,6 +6180,7 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(subs[0]['plugin_id'], 'plugin2')
 
     def test_unsubscribe_all(self):
+        """按插件取消订阅应清除该插件全部事件订阅。"""
         handler = MagicMock()
         self.bus.subscribe('evt1', 'plugin1', handler)
         self.bus.subscribe('evt2', 'plugin1', handler)
@@ -5975,12 +6189,14 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(len(self.bus.get_subscribers('evt2')), 0)
 
     def test_unsubscribe_all_cleans_empty_keys(self):
+        """取消全部订阅后应清理空订阅键。"""
         handler = MagicMock()
         self.bus.subscribe('evt1', 'plugin1', handler)
         self.bus.unsubscribe_all('plugin1')
         self.assertNotIn('evt1', self.bus._subscribers)
 
     def test_publish_sync_calls_handler(self):
+        """同步发布应调用订阅处理器并携带事件对象。"""
         handler = MagicMock()
         self.bus.subscribe('test.event', 'plugin1', handler)
         self.bus.publish_sync('test.event', {'key': 'value'})
@@ -5990,9 +6206,11 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(event.data, {'key': 'value'})
 
     def test_publish_async_handler(self):
+        """异步处理器应被事件总线正确等待执行。"""
         results = []
 
         async def handler(event):
+            """记录事件数据到结果列表。"""
             results.append(event.data)
 
         self.bus.subscribe('test.event', 'plugin1', handler)
@@ -6017,6 +6235,7 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(results, ['wrapped_async_data'])
 
     def test_publish_no_subscribers(self):
+        """无订阅者时发布应为无操作。"""
         asyncio.run(self.bus.publish('nonexistent.event', 'data'))
 
     def test_publish_honors_subscriber_timeout_beyond_default(self) -> None:
@@ -6024,6 +6243,7 @@ class EventBusTests(BaseTestCase):
         import time as time_module
 
         def slow_handler(event) -> None:
+            """慢处理器桩：睡眠超过被压低的默认预算。"""
             time_module.sleep(0.12)
 
         self.bus.subscribe('test.event', 'plugin-slow', slow_handler, timeout_seconds=2.0)
@@ -6031,6 +6251,7 @@ class EventBusTests(BaseTestCase):
             asyncio.run(self.bus.publish('test.event', 'ok', raise_on_error=True))
 
     def test_publish_rejects_timeout_above_execution_budget(self) -> None:
+        """订阅超时不得超过执行预算或为非法值。"""
         with self.assertRaises(ValueError):
             self.bus.subscribe('test.event', 'plugin1', lambda _event: None, timeout_seconds=3601)
         with self.assertRaises(ValueError):
@@ -6042,6 +6263,7 @@ class EventBusTests(BaseTestCase):
         import time as time_module
 
         def slow_handler(_event) -> None:
+            """慢处理器桩：睡眠超过被压低的默认预算。"""
             time_module.sleep(0.12)
 
         self.bus.subscribe('test.event', 'plugin-default', slow_handler)
@@ -6051,17 +6273,21 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(raised.exception.failed_plugins, ('plugin-default',))
 
     def test_publish_handler_exception(self):
+        """处理器异常不应中断其他订阅者的投递。"""
         def bad_handler(event):
+            """抛异常的桩处理器。"""
             raise RuntimeError('boom')
         self.bus.subscribe('test.event', 'plugin1', bad_handler)
         asyncio.run(self.bus.publish('test.event', 'data'))
 
     def test_publish_sync_strict_raises_after_delivering_other_handlers(self):
+        """严格同步发布应先投递其他处理器再抛出交付错误。"""
         from src.apps.plugin.core.event_bus import EventDeliveryError
 
         received = []
 
         def bad_handler(event):
+            """抛异常的桩处理器。"""
             raise RuntimeError('boom')
 
         self.bus.subscribe('test.event', 'plugin1', bad_handler)
@@ -6074,12 +6300,15 @@ class EventBusTests(BaseTestCase):
         self.assertEqual(received, ['data'])
 
     def test_publish_sync_strict_raises_inside_running_event_loop(self):
+        """运行中的事件循环内严格同步发布也应抛出交付错误。"""
         from src.apps.plugin.core.event_bus import EventDeliveryError
 
         def bad_handler(event):
+            """抛异常的桩处理器。"""
             raise RuntimeError('boom')
 
         async def publish_from_running_loop():
+            """在运行中的事件循环内触发严格同步发布。"""
             self.bus.subscribe('test.event', 'plugin1', bad_handler)
             self.bus.publish_sync_strict('test.event', 'data')
 
@@ -6087,23 +6316,29 @@ class EventBusTests(BaseTestCase):
             asyncio.run(publish_from_running_loop())
 
     def test_is_valid_event_name_builtin(self):
+        """内置事件名应通过校验。"""
         self.assertTrue(self.bus.is_valid_event_name('node.online'))
 
     def test_is_valid_event_name_custom(self):
+        """插件命名空间的自定义事件名应通过校验。"""
         self.assertTrue(self.bus.is_valid_event_name('myplugin:data_ready'))
 
     def test_is_valid_event_name_invalid(self):
+        """不符合命名规范的事件名应被拒绝。"""
         self.assertFalse(self.bus.is_valid_event_name('invalid'))
 
     def test_register_custom_event(self):
+        """注册自定义事件后应出现在事件列表中。"""
         self.bus.register_custom_event('myplugin:custom')
         self.assertIn('myplugin:custom', self.bus._builtin_events)
 
     def test_register_custom_event_invalid(self):
+        """非法自定义事件名注册应抛 ValueError。"""
         with self.assertRaises(ValueError):
             self.bus.register_custom_event('invalid')
 
     def test_get_all_events(self):
+        """事件列表应包含内置事件。"""
         events = self.bus.get_all_events()
         self.assertIsInstance(events, list)
         self.assertIn('node.online', events)
@@ -6122,6 +6357,7 @@ class EventBusTests(BaseTestCase):
         mock_publish.assert_awaited_once_with('test.event', 'data', 'system')
 
     def test_event_object(self):
+        """Event 对象应携带名称、数据、来源与时间戳。"""
         from src.apps.plugin.core.event_bus import Event
         e = Event('test', {'k': 'v'}, 'plugin1')
         self.assertEqual(e.name, 'test')
@@ -6131,22 +6367,28 @@ class EventBusTests(BaseTestCase):
 
 
 class PluginRegistryTests(BaseTestCase):
+    """PluginRegistry 行为测试：插件注册、节点 action、路由与跨插件调用。"""
+
     def setUp(self):
+        """重置单例并构造独立 PluginRegistry 实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.registry import PluginRegistry
         self.registry = PluginRegistry()
 
     def tearDown(self):
+        """测试后重置单例，避免污染其他用例。"""
         super().tearDown()
         _reset_singletons()
 
     def _make_plugin(self, plugin_id='test-plugin'):
+        """构造带 plugin_id 的 mock 插件实例。"""
         mock_plugin = MagicMock()
         mock_plugin.plugin_id = plugin_id
         return mock_plugin
 
     def _make_context(self, plugin_id, permissions, sandbox_disabled=True):
+        """构造指定权限与沙箱状态的插件上下文。"""
         from src.apps.plugin.base import PluginContext
         from src.apps.plugin.core.event_bus import EventBus
         return PluginContext(
@@ -6159,6 +6401,7 @@ class PluginRegistryTests(BaseTestCase):
         )
 
     def _load_backend_class(self, plugin_dir, class_name):
+        """从外置插件目录动态加载 backend 模块并返回指定类。"""
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
         backend_path = os.path.join(root_dir, 'plugins', plugin_dir, 'backend', '__init__.py')
         module_name = f"_test_{plugin_dir.replace('-', '_')}_backend"
@@ -6168,11 +6411,13 @@ class PluginRegistryTests(BaseTestCase):
         return getattr(module, class_name)
 
     def test_singleton(self):
+        """重复构造应返回同一单例实例。"""
         from src.apps.plugin.core.registry import PluginRegistry
         r2 = PluginRegistry()
         self.assertIs(self.registry, r2)
 
     def test_register_and_get_plugin(self):
+        """注册后应能取回插件实例与上下文。"""
         plugin = self._make_plugin('p1')
         ctx = MagicMock()
         self.registry.register_plugin(plugin, ctx)
@@ -6180,19 +6425,23 @@ class PluginRegistryTests(BaseTestCase):
         self.assertIs(self.registry.get_context('p1'), ctx)
 
     def test_get_plugin_not_found(self):
+        """未注册插件应返回 None。"""
         self.assertIsNone(self.registry.get_plugin('nonexistent'))
 
     def test_unregister_plugin(self):
+        """注销插件后应查不到该插件。"""
         plugin = self._make_plugin('p1')
         self.registry.register_plugin(plugin, MagicMock())
         self.registry.unregister_plugin('p1')
         self.assertIsNone(self.registry.get_plugin('p1'))
 
     def test_unregister_plugin_removes_dynamic_ws_routes(self):
+        """注销插件应同时移除其动态 WebSocket 路由。"""
         from channels.generic.websocket import AsyncJsonWebsocketConsumer
         from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
 
         class DummyConsumer(AsyncJsonWebsocketConsumer):
+            """占位 consumer：仅用于验证路由清理。"""
             pass
 
         router = get_dynamic_ws_router()
@@ -6231,6 +6480,7 @@ class PluginRegistryTests(BaseTestCase):
                 sys.modules.pop(module_name, None)
 
     def test_unregister_cleans_all_data(self):
+        """注销插件应清理全部注册数据。"""
         plugin = self._make_plugin('p1')
         self.registry.register_plugin(plugin, MagicMock())
         self.registry.register_node_action('p1', 'act1', MagicMock())
@@ -6249,6 +6499,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(self.registry.get_all_plugin_hooks(), {})
 
     def test_get_all_plugins(self):
+        """应返回全部已注册插件。"""
         p1 = self._make_plugin('p1')
         p2 = self._make_plugin('p2')
         self.registry.register_plugin(p1, MagicMock())
@@ -6257,6 +6508,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(len(all_p), 2)
 
     def test_register_node_action(self):
+        """注册节点 action 后应能按全名取回。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'act1', handler, needs_signature=True)
         action = self.registry.get_node_action('plugin:p1:act1')
@@ -6265,32 +6517,38 @@ class PluginRegistryTests(BaseTestCase):
         self.assertTrue(action['needs_signature'])
 
     def test_plugin_action_needs_signature(self):
+        """签名标记应如实反映 action 注册声明。"""
         self.registry.register_node_action('p1', 'act1', MagicMock(), needs_signature=True)
         self.assertTrue(self.registry.plugin_action_needs_signature('plugin:p1:act1'))
         self.assertFalse(self.registry.plugin_action_needs_signature('plugin:p1:missing'))
 
     def test_sign_util_uses_plugin_action_signature_flag(self):
+        """signUtil 应复用注册表的 action 签名标记。"""
         self.registry.register_node_action('p1', 'act1', MagicMock(), needs_signature=True)
         from src.util.signUtil import needs_signature
         self.assertTrue(needs_signature('plugin:p1:act1'))
         self.assertFalse(needs_signature('plugin:p1:missing'))
 
     def test_unregister_node_action(self):
+        """注销节点 action 后应查不到。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'act1', handler)
         self.registry.unregister_node_action('p1', 'act1')
         self.assertIsNone(self.registry.get_node_action('plugin:p1:act1'))
 
     def test_unregister_node_action_cleans_empty_plugin(self):
+        """注销最后一个 action 后应清理空的插件条目。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'act1', handler)
         self.registry.unregister_node_action('p1', 'act1')
         self.assertNotIn('p1', self.registry._node_actions)
 
     def test_get_node_action_not_found(self):
+        """未注册的节点 action 应返回 None。"""
         self.assertIsNone(self.registry.get_node_action('plugin:p1:nonexistent'))
 
     def test_get_all_node_actions(self):
+        """应返回全部已注册节点 action。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'act1', handler)
         self.registry.register_node_action('p1', 'act2', handler)
@@ -6298,6 +6556,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(len(actions), 2)
 
     def test_register_api_route(self):
+        """注册 API 路由后应能查询到路径与方法。"""
         handler = MagicMock()
         self.registry.register_api_route('p1', '/test', handler, ['GET'])
         routes = self.registry.get_all_api_routes()
@@ -6307,18 +6566,21 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(routes['p1'][0]['methods'], ['GET'])
 
     def test_register_api_route_default_methods(self):
+        """未声明方法时路由默认允许 GET 与 POST。"""
         handler = MagicMock()
         self.registry.register_api_route('p1', '/test', handler)
         routes = self.registry.get_all_api_routes()
         self.assertEqual(routes['p1'][0]['methods'], ['GET', 'POST'])
 
     def test_register_multiple_routes(self):
+        """同一插件可注册多条 API 路由。"""
         self.registry.register_api_route('p1', '/a', MagicMock())
         self.registry.register_api_route('p1', '/b', MagicMock())
         routes = self.registry.get_all_api_routes()
         self.assertEqual(len(routes['p1']), 2)
 
     def test_register_frontend_component(self):
+        """注册前端组件应保留菜单与 props 元数据。"""
         self.registry.register_frontend_component(
             'p1', 'comp1', 'widget', 'entry.js',
             route_path='/comp', menu_title='Comp', menu_icon='icon',
@@ -6331,6 +6593,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(comps['p1'][0]['props'], {'key': 'val'})
 
     def test_get_all_frontend_components_empty(self):
+        """无组件注册时应返回空字典。"""
         self.assertEqual(self.registry.get_all_frontend_components(), {})
 
     def test_get_all_frontend_components_injects_plugin_version(self):
@@ -6352,6 +6615,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(components[1]['frontend_version'], 'manual-v2')
 
     def test_register_config_entry(self):
+        """注册配置入口应保留组件名、入口文件与 props。"""
         self.registry.register_config_entry(
             'p1',
             'ConfigPage',
@@ -6368,10 +6632,12 @@ class PluginRegistryTests(BaseTestCase):
         self.assertEqual(entry['props'], {'tab': 'general'})
 
     def test_register_config_entry_rejects_path_traversal(self):
+        """配置入口路径穿越应被拒绝。"""
         with self.assertRaises(ValueError):
             self.registry.register_config_entry('p1', 'ConfigPage', '../ConfigPage.vue')
 
     def test_call_plugin_api_requires_declared_dependency_and_scoped_approval(self):
+        """跨插件 API 调用需声明依赖并获得作用域审批。"""
         caller = self._make_plugin('caller')
         target = self._make_plugin('target')
         caller_ctx = self._make_context('caller', ['plugin.api', 'plugin.api:target.get_status'])
@@ -6389,6 +6655,7 @@ class PluginRegistryTests(BaseTestCase):
         )
 
     def test_call_plugin_api_allows_scoped_wildcard_approval(self):
+        """作用域通配审批应放行对应插件的全部 API。"""
         caller = self._make_plugin('caller')
         target = self._make_plugin('target')
         caller_ctx = self._make_context('caller', ['plugin.api', 'plugin.api:target.*'])
@@ -6406,6 +6673,7 @@ class PluginRegistryTests(BaseTestCase):
         )
 
     def test_call_plugin_api_allows_reverse_dependency_with_scoped_approval(self):
+        """反向依赖与作用域审批同时满足时应放行跨插件 API。"""
         caller = self._make_plugin('provider-core')
         target = self._make_plugin('dependent-scheduler')
         caller_ctx = self._make_context(
@@ -6429,6 +6697,7 @@ class PluginRegistryTests(BaseTestCase):
         )
 
     def test_call_plugin_api_blocks_base_permission_without_scoped_approval(self):
+        """仅有基础 plugin.api 权限而无作用域审批时应阻止调用。"""
         caller = self._make_plugin('caller')
         target = self._make_plugin('target')
         caller_ctx = self._make_context('caller', ['plugin.api'])
@@ -6444,6 +6713,7 @@ class PluginRegistryTests(BaseTestCase):
             self.registry.call_plugin_api('caller', 'target', 'get_status')
 
     def test_call_plugin_api_blocks_undeclared_dependency(self):
+        """未声明依赖关系时应阻止跨插件 API 调用。"""
         caller = self._make_plugin('caller')
         target = self._make_plugin('target')
         caller_ctx = self._make_context('caller', ['plugin.api', 'plugin.api:target.get_status'])
@@ -6457,6 +6727,7 @@ class PluginRegistryTests(BaseTestCase):
             self.registry.call_plugin_api('caller', 'target', 'get_status')
 
     def test_register_and_trigger_plugin_hook(self):
+        """注册 Hook 后触发应返回处理器结果。"""
         caller = self._make_plugin('caller')
         target = self._make_plugin('target')
         caller_ctx = self._make_context('caller', ['plugin.hook', 'plugin.hook:target.before_sync'])
@@ -6478,10 +6749,12 @@ class PluginRegistryTests(BaseTestCase):
         self.skipTest('已在 PluginRegistryTransactionalTests 中以事务型用例覆盖')
 
     def test_invoke_plugin_callable_async_allows_platform_reflection(self):
+        """插件可调用对象的异步执行应允许平台反射。"""
         target = self._make_plugin('target')
         target_ctx = self._make_context('target', ['plugin.hook'], sandbox_disabled=False)
 
         def platform_helper(func):
+            """框架侧反射助手：读取回调签名。"""
             import inspect
             return str(inspect.signature(func))
 
@@ -6508,6 +6781,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertIn('value', result)
 
     def test_trigger_plugin_hook_allows_reverse_scoped_approval(self):
+        """反向依赖获作用域审批后应可触发对方 Hook。"""
         caller = self._make_plugin('captcha-gateway')
         target = self._make_plugin('captcha-turnstile')
         caller_ctx = self._make_context('captcha-gateway', ['plugin.hook'])
@@ -6537,6 +6811,7 @@ class PluginRegistryTests(BaseTestCase):
         hook.assert_called_once_with({'token': 'abc'})
 
     def test_trigger_plugin_hook_allows_direct_scoped_approval_with_reverse_dependency(self):
+        """直接作用域审批加反向依赖应可触发 Hook。"""
         caller = self._make_plugin('captcha-gateway')
         target = self._make_plugin('captcha-traditional')
         caller_ctx = self._make_context(
@@ -6566,6 +6841,7 @@ class PluginRegistryTests(BaseTestCase):
         hook.assert_called_once_with({'answer': 'abc'})
 
     def test_captcha_registry_uses_provider_plugin_id_for_verify_hook(self):
+        """验证码注册表应使用 provider 插件 id 触发 verify Hook。"""
         from src.apps.core.captcha.registry import captcha_registry
         from src.apps.plugin.core.manager import plugin_manager
 
@@ -6589,6 +6865,7 @@ class PluginRegistryTests(BaseTestCase):
         verify.assert_called_once_with({'provider': 'turnstile', 'token': 'abc'}, {'ip': '127.0.0.1'})
 
     def test_captcha_registry_reports_provider_error_for_disabled_adapter(self):
+        """适配器未启用时验证码注册表应报告 provider 错误。"""
         from src.apps.core.captcha.registry import captcha_registry
         from src.apps.plugin.core.manager import plugin_manager
 
@@ -6612,6 +6889,7 @@ class PluginRegistryTests(BaseTestCase):
         self.assertIn('未启用', result['msg'])
 
     def test_captcha_registry_delegates_traditional_challenge_to_adapter_hook(self):
+        """传统验证码 challenge 应委托适配器 Hook 生成。"""
         from src.apps.core.captcha.registry import captcha_registry
         from src.apps.plugin.core.manager import plugin_manager
 
@@ -6648,11 +6926,13 @@ class PluginRegistryTests(BaseTestCase):
         challenge.assert_called_once()
 
     def test_store_plugin_module(self):
+        """存储插件模块引用后应可按插件 id 查询。"""
         self.registry.store_plugin_module('p1', 'plugins.p1.backend')
         self.assertEqual(self.registry._plugin_modules['p1'], 'plugins.p1.backend')
 
     @patch('src.apps.plugin.models.Plugin')
     def test_get_frontend_components_for_menu(self, MockModel):
+        """菜单组件目录应只包含启用插件的合规组件。"""
         MockModel.objects.filter.return_value.values_list.return_value = ['active_plugin']
         self.registry.register_frontend_component(
             'active_plugin', 'comp1', 'widget', 'entry.js',
@@ -6693,6 +6973,7 @@ class PluginRegistryTests(BaseTestCase):
 
     @patch('src.apps.plugin.models.Plugin')
     def test_get_frontend_components_by_type(self, MockModel):
+        """按类型取组件应只返回启用插件的对应类型组件。"""
         MockModel.objects.filter.return_value.values_list.return_value = ['active_plugin']
         self.registry.register_frontend_component(
             'active_plugin', 'AgentButton', 'app_bar', 'AgentButton.vue',
@@ -6711,6 +6992,7 @@ class PluginRegistryTests(BaseTestCase):
 
     @patch('src.apps.plugin.models.Plugin')
     def test_get_global_frontend_components_by_type(self, MockModel):
+        """全局类型组件应按 menu_order 返回。"""
         MockModel.objects.filter.return_value.values_list.return_value = ['active_plugin']
         self.registry.register_frontend_component(
             'active_plugin', 'GlobalDock', 'global', 'GlobalDock.vue',
@@ -6722,7 +7004,10 @@ class PluginRegistryTests(BaseTestCase):
 
 
 class PluginSandboxTests(BaseTestCase):
+    """PluginSandbox 行为测试：执行隔离、超时、文件与导入防护。"""
+
     def setUp(self):
+        """重置单例并构造独立 PluginSandbox 实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.sandbox import PluginSandbox, PluginExecutionError
@@ -6730,15 +7015,18 @@ class PluginSandboxTests(BaseTestCase):
         self.PluginExecutionError = PluginExecutionError
 
     def tearDown(self):
+        """测试后重置单例，避免污染其他用例。"""
         super().tearDown()
         _reset_singletons()
 
     def test_singleton(self):
+        """重复构造应返回同一单例实例。"""
         from src.apps.plugin.core.sandbox import PluginSandbox
         s2 = PluginSandbox()
         self.assertIs(self.sandbox, s2)
 
     def test_activate_deactivate(self):
+        """激活应插入导入过滤器，停用应移除。"""
         self.sandbox.activate()
         from src.apps.plugin.core.sandbox import _PluginImportFinder
         found = any(isinstance(f, _PluginImportFinder) for f in sys.meta_path)
@@ -6748,16 +7036,19 @@ class PluginSandboxTests(BaseTestCase):
         self.assertFalse(found)
 
     def test_execute_safe_success(self):
+        """正常执行应返回结果。"""
         func = MagicMock(return_value='result')
         result = self.sandbox.execute_safe('p1', func)
         self.assertEqual(result, 'result')
 
     def test_execute_safe_sync_timeout_is_bounded_and_recovers_slot_after_worker_exits(self):
+        """同步超时应有界并在 worker 退出后恢复槽位。"""
         started = threading.Event()
         release = threading.Event()
         finished = threading.Event()
 
         def blocked_func():
+            """阻塞桩：等待释放信号后返回。"""
             started.set()
             release.wait(timeout=1)
             finished.set()
@@ -6775,34 +7066,42 @@ class PluginSandboxTests(BaseTestCase):
         self.assertEqual(self.sandbox.execute_safe('p1', lambda: 'recovered'), 'recovered')
 
     def test_execute_safe_import_error(self):
+        """ImportError 应包装为 PluginExecutionError。"""
         def bad_func():
+            """抛 ImportError 的桩函数。"""
             raise ImportError('no module')
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', bad_func)
 
     def test_execute_safe_general_error(self):
+        """一般异常应包装为 PluginExecutionError。"""
         def bad_func():
+            """抛 RuntimeError 的桩函数。"""
             raise RuntimeError('something broke')
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', bad_func)
 
     def test_execute_safe_with_permissions(self):
+        """携带权限执行应正常返回。"""
         func = MagicMock(return_value=42)
         result = self.sandbox.execute_safe('p1', func, permissions=['node.info'])
         self.assertEqual(result, 42)
 
     def test_execute_safe_blocks_legacy_pluginsdk_import(self):
+        """旧版 pluginsdk 导入应被阻止。"""
         for module_name in list(sys.modules):
             if module_name == 'pluginsdk' or module_name.startswith('pluginsdk.'):
                 sys.modules.pop(module_name, None)
 
         def import_legacy_sdk():
+            """导入旧版 SDK 的桩函数。"""
             from pluginsdk.response import api_success  # noqa: F401
 
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', import_legacy_sdk, permissions=[])
 
     def test_validate_plugin_code_blocks_legacy_pluginsdk_import(self):
+        """代码校验应报告旧版 pluginsdk 导入。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         plugin_dir = os.path.join(tmpdir, 'plugin')
@@ -6820,10 +7119,12 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_blocks_direct_open_without_file_permission(self):
+        """无文件权限时直接 open 写文件应被阻止。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         try:
             def write_outside():
+                """向数据目录外写文件的桩函数。"""
                 with open(os.path.join(tmpdir, 'x.txt'), 'w') as f:
                     f.write('x')
 
@@ -6839,6 +7140,7 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_allows_direct_open_in_data_dir_with_permission(self):
+        """有文件权限时数据目录内 open 应放行。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         plugin_dir = os.path.join(tmpdir, 'plugin')
@@ -6847,6 +7149,7 @@ class PluginSandboxTests(BaseTestCase):
         os.makedirs(data_dir)
         try:
             def write_data():
+                """在数据目录内写读文件的桩函数。"""
                 with open(os.path.join(data_dir, 'x.txt'), 'w') as f:
                     f.write('x')
                 with open(os.path.join(data_dir, 'x.txt'), 'r') as f:
@@ -6864,6 +7167,7 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_allows_makedirs_in_data_dir(self):
+        """数据目录内 makedirs 应放行。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         self.enterContext(self.settings(DATA_DIR=tmpdir))
@@ -6873,6 +7177,7 @@ class PluginSandboxTests(BaseTestCase):
             os.makedirs(plugin_dir)
 
             def create_data_subdir():
+                """在数据目录内创建子目录的桩函数。"""
                 target = os.path.join(tmpdir, 'plugin-data', 'p1', 'images')
                 os.makedirs(target, exist_ok=True)
                 return os.path.isdir(target)
@@ -6889,6 +7194,7 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_blocks_write_in_plugin_install_dir(self):
+        """插件安装目录内写入应被阻止。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         plugin_dir = os.path.join(tmpdir, 'plugin')
@@ -6896,6 +7202,7 @@ class PluginSandboxTests(BaseTestCase):
             os.makedirs(plugin_dir)
 
             def write_manifest_dir():
+                """向插件安装目录写文件的桩函数。"""
                 with open(os.path.join(plugin_dir, 'owned.txt'), 'w') as f:
                     f.write('owned')
 
@@ -6912,11 +7219,13 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_blocks_pathlib_write_without_file_permission(self):
+        """无文件权限时 pathlib 写文件应被阻止。"""
         import tempfile
         from pathlib import Path
         tmpdir = tempfile.mkdtemp()
         try:
             def write_outside():
+                """用 pathlib 向目录外写文件的桩函数。"""
                 Path(tmpdir, 'x.txt').write_text('x')
 
             with self.assertRaises(self.PluginExecutionError):
@@ -6931,6 +7240,7 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_allows_pathlib_data_dir_with_permission(self):
+        """有文件权限时 pathlib 数据目录写读应放行。"""
         import tempfile
         from pathlib import Path
         tmpdir = tempfile.mkdtemp()
@@ -6940,6 +7250,7 @@ class PluginSandboxTests(BaseTestCase):
         os.makedirs(data_dir)
         try:
             def write_data():
+                """用 pathlib 在数据目录内写读文件的桩函数。"""
                 path = Path(data_dir, 'x.txt')
                 path.write_text('x')
                 return path.read_text()
@@ -6956,13 +7267,16 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_blocks_importing_already_loaded_dangerous_module(self):
+        """导入已加载的危险模块应被阻止。"""
         def import_loaded_subprocess():
+            """导入 subprocess 的桩函数。"""
             __import__('subprocess')
 
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', import_loaded_subprocess, permissions=[])
 
     def test_execute_safe_blocks_plugin_core_internal_import_escape(self):
+        """插件导入宿主 core 内部模块应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_plugin_sandbox():\n'
@@ -6976,6 +7290,7 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', import_plugin_sandbox, permissions=[])
 
     def test_execute_safe_blocks_private_base_import_escape(self):
+        """插件导入 base 私有符号应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_private_base_symbol():\n'
@@ -6989,6 +7304,7 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', import_private_base_symbol, permissions=['file.read'])
 
     def test_execute_safe_blocks_base_module_import_escape(self):
+        """插件导入 base 模块应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_base_module():\n'
@@ -7002,6 +7318,7 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', import_base_module, permissions=[])
 
     def test_execute_safe_blocks_from_plugin_import_base_escape(self):
+        """插件经包导入 base 模块应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_base_from_package():\n'
@@ -7015,13 +7332,16 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', import_base_from_package, permissions=[])
 
     def test_execute_safe_blocks_defaults_reflection_escape(self):
+        """__defaults__ 反射逃逸应被阻止。"""
         def reflect_defaults():
+            """读取自身 __defaults__ 的桩函数。"""
             return getattr(reflect_defaults, '__defaults__')
 
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', reflect_defaults, permissions=[])
 
     def test_runtime_guard_allows_platform_internal_exec_in_trusted_scope(self):
+        """可信作用域内平台内部 exec 应放行。"""
         from src.apps.plugin.core.sandbox import runtime_guard, trusted_internal_imports
 
         namespace = {}
@@ -7031,6 +7351,7 @@ class PluginSandboxTests(BaseTestCase):
         self.assertEqual(namespace['value'], 7)
 
     def test_runtime_guard_does_not_leak_to_other_thread(self):
+        """运行时守卫不得泄漏到其他线程。"""
         from src.apps.plugin.core.sandbox import runtime_guard
         import threading
 
@@ -7040,6 +7361,7 @@ class PluginSandboxTests(BaseTestCase):
         errors = []
 
         def sandboxed_worker():
+            """在守卫内等待释放信号的工作线程桩。"""
             with runtime_guard():
                 started.set()
                 release.wait(timeout=5)
@@ -7060,12 +7382,15 @@ class PluginSandboxTests(BaseTestCase):
         self.assertEqual(result.get('value'), 2)
 
     def test_runtime_guard_propagates_context_to_spawned_threads(self):
+        """运行时守卫应传播到派生线程。"""
         import threading
 
         errors = []
 
         def spawn_thread_eval():
+            """派生线程执行 eval 的桩函数。"""
             def worker():
+                """子线程工作函数：eval 应被拒绝。"""
                 try:
                     eval('1 + 1')
                 except Exception as exc:
@@ -7086,6 +7411,7 @@ class PluginSandboxTests(BaseTestCase):
         from src.apps.plugin.core.sandbox import _third_party_caller
 
         def dependency_import() -> int:
+            """模拟已授权依赖导入栈内的 eval 调用。"""
             token = _third_party_caller.set(True)
             try:
                 return eval('1 + 1')
@@ -7105,6 +7431,7 @@ class PluginSandboxTests(BaseTestCase):
         from src.apps.plugin.core.sandbox import _third_party_caller
 
         def dependency_import() -> int:
+            """模拟未授权依赖导入栈内的 eval 调用。"""
             token = _third_party_caller.set(True)
             try:
                 return eval('1 + 1')
@@ -7119,6 +7446,7 @@ class PluginSandboxTests(BaseTestCase):
         from src.apps.plugin.core.sandbox import _third_party_caller
 
         def dependency_import() -> tuple[bool, bool]:
+            """模拟已授权依赖导入栈内的反射调用。"""
             token = _third_party_caller.set(True)
             try:
                 namespace = globals()
@@ -7156,9 +7484,11 @@ class PluginSandboxTests(BaseTestCase):
         self.assertTrue(result)
 
     def test_execute_safe_allows_trusted_internal_reflection(self):
+        """可信作用域内平台反射应放行。"""
         from src.apps.plugin.core.sandbox import trusted_internal_imports
 
         def platform_helper():
+            """平台反射助手：读取 globals 与 dir。"""
             with trusted_internal_imports():
                 return {
                     'globals': getattr(platform_helper, '__globals__'),
@@ -7170,6 +7500,7 @@ class PluginSandboxTests(BaseTestCase):
         self.assertIn('__call__', result['dir'])
 
     def test_execute_safe_blocks_plugin_reflection_inside_trusted_scope(self):
+        """可信作用域内插件代码反射仍应被阻止。"""
         from src.apps.plugin.core.sandbox import trusted_internal_imports
         namespace = {'__name__': 'plugins.p1.backend', 'trusted_internal_imports': trusted_internal_imports}
         exec(
@@ -7180,6 +7511,7 @@ class PluginSandboxTests(BaseTestCase):
         plugin_callback = namespace['plugin_callback']
 
         def platform_helper():
+            """平台助手：在可信作用域内调用插件回调。"""
             with trusted_internal_imports():
                 return plugin_callback()
 
@@ -7187,6 +7519,7 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', platform_helper, permissions=[])
 
     def test_execute_safe_blocks_plugin_private_attr_inside_trusted_scope(self):
+        """可信作用域内插件访问私有属性应被阻止。"""
         from src.apps.plugin.core.sandbox import trusted_internal_imports
         namespace = {'__name__': 'plugins.p1.backend', 'trusted_internal_imports': trusted_internal_imports}
         exec(
@@ -7197,6 +7530,7 @@ class PluginSandboxTests(BaseTestCase):
         plugin_callback = namespace['plugin_callback']
 
         def platform_helper():
+            """平台助手：在可信作用域内调用插件回调。"""
             with trusted_internal_imports():
                 return plugin_callback()
 
@@ -7204,6 +7538,7 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', platform_helper, permissions=[])
 
     def test_execute_safe_blocks_indirect_sensitive_import_without_trusted_scope(self):
+        """无 trusted 作用域时间接敏感导入应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def indirect_sensitive_import():\n'
@@ -7261,6 +7596,7 @@ class PluginSandboxTests(BaseTestCase):
         self.assertEqual(captcha_registry.get_provider('sdk-captcha')['id'], 'sdk-captcha')
 
     def test_execute_safe_blocks_plugin_models_even_with_definition_permissions(self):
+        """即使有定义权限，插件导入 plugin models 也应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_plugin_models():\n'
@@ -7278,6 +7614,7 @@ class PluginSandboxTests(BaseTestCase):
             )
 
     def test_execute_safe_blocks_setting_models_with_cache_permission(self):
+        """有缓存权限时导入 setting models 应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_setting_models():\n'
@@ -7291,6 +7628,7 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', import_setting_models, permissions=['cache.read', 'cache.write'])
 
     def test_execute_safe_blocks_core_orm_imports_even_with_database_permission(self):
+        """有数据库权限时导入核心 ORM 应被阻止。"""
         namespace = {'__name__': 'plugins.p1.backend'}
         exec(
             'def import_core_orm():\n'
@@ -7304,10 +7642,12 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', import_core_orm, permissions=['database.read', 'database.write'])
 
     def test_execute_safe_blocks_directory_enumeration_outside_allowed_paths(self):
+        """允许路径外的目录枚举应被阻止。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         try:
             def list_outside():
+                """枚举目录外的桩函数。"""
                 return os.listdir(tmpdir)
 
             with self.assertRaises(self.PluginExecutionError):
@@ -7322,6 +7662,7 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_blocks_stat_outside_allowed_paths(self):
+        """允许路径外的 stat 应被阻止。"""
         import tempfile
         tmpdir = tempfile.mkdtemp()
         outside = os.path.join(tmpdir, 'outside.txt')
@@ -7329,6 +7670,7 @@ class PluginSandboxTests(BaseTestCase):
             f.write('x')
         try:
             def stat_outside():
+                """stat 目录外文件的桩函数。"""
                 return os.stat(outside)
 
             with self.assertRaises(self.PluginExecutionError):
@@ -7343,14 +7685,18 @@ class PluginSandboxTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_execute_safe_blocks_environment_access(self):
+        """环境变量访问应被阻止。"""
         def read_env():
+            """读取环境变量的桩函数。"""
             return os.getenv('SECRET_KEY')
 
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', read_env, permissions=[])
 
     def test_execute_safe_blocks_dynamic_getattr_reflection_escape(self):
+        """动态拼接属性名的反射逃逸应被阻止。"""
         def reflect_globals():
+            """拼接属性名反射的桩函数。"""
             attr = '__' + 'globals__'
             return getattr(reflect_globals, attr)
 
@@ -7358,38 +7704,49 @@ class PluginSandboxTests(BaseTestCase):
             self.sandbox.execute_safe('p1', reflect_globals, permissions=[])
 
     def test_execute_safe_blocks_globals_builtin(self):
+        """globals() 内建函数应被阻止。"""
         def read_globals():
+            """读取 globals 的桩函数。"""
             return globals()
 
         with self.assertRaises(self.PluginExecutionError):
             self.sandbox.execute_safe('p1', read_globals, permissions=[])
 
     def test_execute_safe_async_sync_func(self):
+        """异步执行同步函数应返回结果。"""
         func = MagicMock(return_value='sync_result')
         result = asyncio.run(self.sandbox.execute_safe_async('p1', func))
         self.assertEqual(result, 'sync_result')
 
     def test_execute_safe_async_async_func(self):
+        """异步执行协程应返回结果。"""
         async def async_func():
+            """返回异步结果的桩协程。"""
             return 'async_result'
         result = asyncio.run(self.sandbox.execute_safe_async('p1', async_func))
         self.assertEqual(result, 'async_result')
 
     def test_execute_safe_async_timeout(self):
+        """异步超时应抛 PluginExecutionError。"""
         async def slow_func():
+            """长时间睡眠的桩协程。"""
             await asyncio.sleep(100)
         self.sandbox.set_timeout('p1', 0.01)
         with self.assertRaises(self.PluginExecutionError):
             asyncio.run(self.sandbox.execute_safe_async('p1', slow_func))
 
     def test_execute_safe_async_import_error(self):
+        """异步 ImportError 应包装抛出。"""
         async def bad_func():
+            """抛 ImportError 的桩协程。"""
             raise ImportError('blocked')
         with self.assertRaises(self.PluginExecutionError):
             asyncio.run(self.sandbox.execute_safe_async('p1', bad_func))
 
     def test_execute_safe_async_blocks_background_task_creation(self):
+        """异步执行中创建后台任务应被阻止。"""
         async def spawn_task():
+            """创建后台任务的桩协程。"""
             coro = asyncio.sleep(0)
             try:
                 return asyncio.create_task(coro)
@@ -7400,21 +7757,25 @@ class PluginSandboxTests(BaseTestCase):
             asyncio.run(self.sandbox.execute_safe_async('p1', spawn_task))
 
     def test_set_timeout(self):
+        """设置超时应记录到插件超时表。"""
         self.sandbox.set_timeout('p1', 60)
         self.assertEqual(self.sandbox._execution_timeouts['p1'], 60)
 
     def test_validate_plugin_code_no_backend(self):
+        """无 backend 目录时校验应返回空。"""
         with patch('os.path.isdir', return_value=False):
             warnings = self.sandbox.validate_plugin_code('/tmp/plugin')
             self.assertEqual(warnings, [])
 
     def test_validate_plugin_code_clean(self):
+        """干净代码校验应无警告。"""
         with patch('os.path.isdir', return_value=True), \
              patch('os.walk', return_value=[('/tmp/backend', [], ['clean.py'])]), \
              patch('builtins.open', mock_open(read_data='x = 1')):
             self.assertEqual(self.sandbox.validate_plugin_code('/tmp/plugin'), [])
 
     def test_validate_plugin_code_with_warnings(self):
+        """禁止模块导入应产生警告。"""
         with patch('os.path.isdir', return_value=True), \
              patch('os.walk', return_value=[('/tmp/backend', [], ['bad.py'])]), \
              patch('builtins.open', mock_open(read_data='import socket')):
@@ -7422,11 +7783,13 @@ class PluginSandboxTests(BaseTestCase):
             self.assertEqual(warnings, ['/tmp/backend/bad.py: 导入被禁止的模块: socket'])
 
     def test_compile_restricted_code_fallback(self):
+        """受限编译不可用时应回退普通编译。"""
         with patch('src.apps.plugin.core.sandbox.RESTRICTED_PYTHON_AVAILABLE', False):
             code = self.sandbox.compile_restricted_code('x = 1')
             self.assertIsNotNone(code)
 
     def test_plugin_execution_error(self):
+        """PluginExecutionError 应携带插件、消息与类型并可序列化。"""
         err = self.PluginExecutionError('p1', 'test error', 'RuntimeError')
         self.assertEqual(err.plugin_id, 'p1')
         self.assertEqual(err.message, 'test error')
@@ -7436,37 +7799,46 @@ class PluginSandboxTests(BaseTestCase):
 
 
 class ASTValidatorTests(BaseTestCase):
+    """ASTValidator 静态校验测试：禁止模块、危险函数与反射属性。"""
+
     def test_validate_clean_code(self):
+        """干净代码应无警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('x = 1\nprint(x)')
         self.assertEqual(warnings, [])
 
     def test_validate_blocked_import(self):
+        """禁止模块导入应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('import subprocess', 'test.py')
         self.assertTrue(any('subprocess' in w for w in warnings))
 
     def test_validate_blocked_from_import(self):
+        """禁止模块 from 导入应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('from socket import connect', 'test.py')
         self.assertTrue(any('socket' in w for w in warnings))
 
     def test_validate_blocked_os_function(self):
+        """os.system 等危险函数应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('os.system("rm -rf /")', 'test.py')
         self.assertTrue(any('system' in w for w in warnings))
 
     def test_validate_blocked_os_function_through_alias(self):
+        """经别名导入的 os 危险函数应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('import os as operating_system\noperating_system.wait()', 'test.py')
         self.assertTrue(any('wait' in w for w in warnings))
 
     def test_validate_blocked_os_function_from_import(self):
+        """from 导入别名的 os 危险函数应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('from os import wait as wait_for_child\nwait_for_child()', 'test.py')
         self.assertTrue(any('wait_for_child' in w for w in warnings))
 
     def test_validate_allows_non_os_wait_calls(self):
+        """非 os 的 wait 调用应放行。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate(
             'event.wait()\n'
@@ -7477,33 +7849,41 @@ class ASTValidatorTests(BaseTestCase):
         self.assertEqual(warnings, [])
 
     def test_validate_blocked_reflection_attribute(self):
+        """反射属性访问应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('x.__class__.__mro__', 'test.py')
         self.assertTrue(any('__class__' in w or '__mro__' in w for w in warnings))
 
     def test_validate_blocked_reflection_function(self):
+        """反射函数调用应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('getattr(obj, "__globals__")', 'test.py')
         self.assertTrue(any('getattr' in w for w in warnings))
 
     def test_validate_allows_normal_getattr(self):
+        """普通 getattr 调用应放行。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('user_id = getattr(request, "user_id", None)', 'test.py')
         self.assertEqual(warnings, [])
 
     def test_validate_syntax_error(self):
+        """语法错误应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('def foo(:', 'test.py')
         self.assertTrue(any('语法错误' in w for w in warnings))
 
     def test_validate_custom_blocked_modules(self):
+        """自定义禁止模块应产生警告。"""
         from src.apps.plugin.core.sandbox import ASTValidator
         warnings = ASTValidator.validate('import mymodule', 'test.py', blocked_modules={'mymodule'})
         self.assertTrue(any('mymodule' in w for w in warnings))
 
 
 class ImportGuardTests(BaseTestCase):
+    """导入守卫测试：插件上下文、导入过滤器与第三方导入策略。"""
+
     def test_enter_exit_context(self):
+        """进入/退出插件上下文应正确设置与清理。"""
         from src.apps.plugin.core.sandbox import enter_plugin_context, exit_plugin_context, _plugin_context
         enter_plugin_context('p1', ['node.info'])
         ctx = _plugin_context.get()
@@ -7512,6 +7892,7 @@ class ImportGuardTests(BaseTestCase):
         self.assertIsNone(_plugin_context.get())
 
     def test_import_finder_no_context(self):
+        """无插件上下文时导入过滤器应放行。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, _plugin_context
         _plugin_context.set(None)
         finder = _PluginImportFinder()
@@ -7519,6 +7900,7 @@ class ImportGuardTests(BaseTestCase):
         self.assertIsNone(result)
 
     def test_import_finder_blocks_module(self):
+        """无权限时禁止模块导入应抛 ImportError。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', [])
         try:
@@ -7529,6 +7911,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_allows_safe_module(self):
+        """安全模块导入应放行。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', ['network.access'])
         try:
@@ -7539,6 +7922,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_blocks_restricted_internal(self):
+        """受限内部模块导入应被阻止。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', [])
         try:
@@ -7549,6 +7933,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_blocks_database_without_permission(self):
+        """无权限时数据库模型导入应被阻止。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', [])
         try:
@@ -7559,6 +7944,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_blocks_database_even_with_permission(self):
+        """有数据库权限时核心模型导入仍应被阻止。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', ['database.read'])
         try:
@@ -7569,6 +7955,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_direct_plugin_import_policy_blocks_sensitive_internal_modules(self):
+        """直接导入策略应阻止敏感内部模块。"""
         from src.apps.plugin.core.sandbox import _assert_module_import_allowed
         for module_name in (
             'django.db',
@@ -7587,6 +7974,7 @@ class ImportGuardTests(BaseTestCase):
                 )
 
     def test_import_finder_allows_platform_internal_sensitive_imports(self):
+        """平台可信作用域内敏感导入应放行。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', ['database.read', 'database.write'])
         try:
@@ -7603,6 +7991,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_blocks_plugin_core_import(self):
+        """插件导入自身 core 模块应被阻止。"""
         from src.apps.plugin.core.sandbox import _PluginImportFinder, enter_plugin_context, exit_plugin_context
         enter_plugin_context('p1', [])
         try:
@@ -7613,6 +8002,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_allows_third_party_blocked_module(self):
+        """已授权第三方导入栈内禁止模块应放行。"""
         from src.apps.plugin.core.sandbox import (
             _PluginImportFinder, _third_party_caller,
             enter_plugin_context, exit_plugin_context,
@@ -7630,6 +8020,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_always_blocks_critical_modules(self):
+        """关键模块即使第三方导入栈也应被阻止。"""
         from src.apps.plugin.core.sandbox import (
             _PluginImportFinder, _third_party_caller,
             enter_plugin_context, exit_plugin_context,
@@ -7651,6 +8042,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_plugin_code_still_blocked(self):
+        """插件代码导入禁止模块仍应被阻止。"""
         from src.apps.plugin.core.sandbox import (
             _PluginImportFinder, enter_plugin_context, exit_plugin_context,
         )
@@ -7663,6 +8055,7 @@ class ImportGuardTests(BaseTestCase):
             exit_plugin_context()
 
     def test_import_finder_third_party_without_permission_still_blocked(self):
+        """无权限时第三方导入禁止模块仍应被阻止。"""
         from src.apps.plugin.core.sandbox import (
             _PluginImportFinder, _third_party_caller,
             enter_plugin_context, exit_plugin_context,
@@ -7681,13 +8074,17 @@ class ImportGuardTests(BaseTestCase):
 
 
 class PluginLoaderTests(BaseTestCase):
+    """PluginLoader 行为测试：manifest 校验、发现、缓存与注册。"""
+
     def setUp(self):
+        """重置单例并构造独立 PluginLoader 实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.loader import PluginLoader
         self.loader = PluginLoader()
 
     def _validate_v2_manifest(self, manifest):
+        """补齐 v2 必填字段后校验 manifest。"""
         manifest = dict(manifest)
         manifest.setdefault('api_version', 2)
         manifest.setdefault('sdk_version', '^3.0')
@@ -7739,15 +8136,18 @@ class PluginLoaderTests(BaseTestCase):
             shutil.rmtree(root, ignore_errors=True)
 
     def tearDown(self):
+        """测试后重置单例，避免污染其他用例。"""
         super().tearDown()
         _reset_singletons()
 
     def test_singleton(self):
+        """重复构造应返回同一单例实例。"""
         from src.apps.plugin.core.loader import PluginLoader
         l2 = PluginLoader()
         self.assertIs(self.loader, l2)
 
     def test_setup_plugin_venv_rejects_dependency_install_failure(self):
+        """依赖安装失败应拒绝加载。"""
         from src.apps.plugin.core.loader import plugin_venv_manager
 
         with patch.object(plugin_venv_manager, 'dependency_lock') as lock, \
@@ -7766,6 +8166,7 @@ class PluginLoaderTests(BaseTestCase):
                 self.loader._setup_plugin_venv('p1', '/tmp/p1')
 
     def test_setup_plugin_venv_rejects_venv_creation_failure(self):
+        """虚拟环境创建失败应拒绝加载。"""
         from src.apps.plugin.core.loader import plugin_venv_manager
 
         with patch.object(plugin_venv_manager, 'dependency_lock') as lock, \
@@ -7784,6 +8185,7 @@ class PluginLoaderTests(BaseTestCase):
                 self.loader._setup_plugin_venv('p1', '/tmp/p1')
 
     def test_find_plugin_class_removes_only_its_stale_backend_submodules(self):
+        """重加载只清理自身过期 backend 子模块，不动无关模块。"""
         from types import ModuleType
         from src.plugin_sdk.hooks import (
             _DECLARED_HOOKS,
@@ -7832,6 +8234,7 @@ class PluginLoaderTests(BaseTestCase):
                 _DECLARED_HOOKS.pop(stale_child_name, None)
 
     def test_discover_plugins(self):
+        """发现插件目录应跳过非目录条目。"""
         with patch('os.path.isdir', return_value=True), \
              patch('os.listdir', return_value=['plugin1', 'plugin2', 'file.txt']), \
              patch('os.path.isfile', return_value=True):
@@ -7841,6 +8244,7 @@ class PluginLoaderTests(BaseTestCase):
             self.assertIn('plugin2', result)
 
     def test_discover_plugins_uses_directory_cache(self):
+        """目录发现应使用缓存减少扫描。"""
         with tempfile.TemporaryDirectory() as root:
             plugin_dir = os.path.join(root, 'plugin1')
             os.makedirs(plugin_dir)
@@ -7859,11 +8263,13 @@ class PluginLoaderTests(BaseTestCase):
         self.assertEqual(len(root_calls), 3)
 
     def test_discover_plugins_dir_not_exists(self):
+        """目录不存在时应返回空列表。"""
         with patch('os.path.isdir', return_value=False):
             result = self.loader.discover_plugins('/tmp/nonexistent')
             self.assertEqual(result, [])
 
     def test_discover_plugins_no_manifest(self):
+        """无 manifest 的目录应被跳过。"""
         with patch('os.path.isdir', return_value=True), \
              patch('os.listdir', return_value=['plugin1']), \
              patch('os.path.isfile', return_value=False):
@@ -7871,6 +8277,7 @@ class PluginLoaderTests(BaseTestCase):
             self.assertEqual(result, [])
 
     def test_load_manifest_success(self):
+        """manifest 加载应解析出 id。"""
         manifest_content = (
             'id: test-plugin\nname: Test Plugin\nversion: 1.0.0\n'
             'api_version: 2\nsdk_version: ^3.0\n'
@@ -7881,6 +8288,7 @@ class PluginLoaderTests(BaseTestCase):
             self.assertEqual(manifest['id'], 'test-plugin')
 
     def test_load_manifest_uses_file_cache_and_returns_copy(self):
+        """manifest 缓存应返回副本避免污染。"""
         with tempfile.TemporaryDirectory() as root:
             plugin_dir = os.path.join(root, 'plugin1')
             os.makedirs(plugin_dir)
@@ -7900,6 +8308,7 @@ class PluginLoaderTests(BaseTestCase):
         mock_open.assert_called_once_with(manifest_path, 'r', encoding='utf-8')
 
     def test_loader_caches_are_bounded(self):
+        """发现与 manifest 缓存应有界并逐出旧条目。"""
         from src.apps.plugin.core.loader import MAX_DISCOVERY_CACHE_ENTRIES, MAX_MANIFEST_CACHE_ENTRIES
 
         for index in range(MAX_DISCOVERY_CACHE_ENTRIES + 5):
@@ -7923,17 +8332,20 @@ class PluginLoaderTests(BaseTestCase):
         self.assertNotIn('/tmp/plugins-0/plugin.yaml', self.loader._manifest_cache)
 
     def test_load_manifest_missing_file(self):
+        """manifest 文件缺失应抛 ValueError。"""
         with patch('os.path.isfile', return_value=False):
             with self.assertRaises(ValueError):
                 self.loader.load_manifest('/tmp/plugin')
 
     def test_load_manifest_missing_required_field(self):
+        """缺少必填字段应抛 ValueError。"""
         with patch('os.path.isfile', return_value=True), \
              patch('builtins.open', mock_open(read_data='id: test-plugin')):
             with self.assertRaises(ValueError):
                 self.loader.load_manifest('/tmp/plugin')
 
     def test_validate_manifest_valid(self):
+        """合法 manifest 应通过校验。"""
         manifest = {
             'id': 'test-plugin',
             'name': 'Test',
@@ -7997,12 +8409,14 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_valid_permissions_comes_from_plugin_permission_registry(self):
+        """合法权限集合应来自插件权限注册表。"""
         from src.apps.plugin.core.loader import VALID_PERMISSIONS
         from src.apps.plugin.permissions import PLUGIN_PERMISSIONS
 
         self.assertEqual(VALID_PERMISSIONS, set(PLUGIN_PERMISSIONS.keys()))
 
     def test_validate_manifest_requires_permission_purpose_and_effect(self):
+        """权限缺少用途与影响声明应被拒绝。"""
         manifest = {
             'id': 'test',
             'name': 'T',
@@ -8014,6 +8428,7 @@ class PluginLoaderTests(BaseTestCase):
         self.assertIn('插件权限缺少用途或影响声明', str(ctx.exception))
 
     def test_validate_manifest_allows_string_permissions_with_requirement_details(self):
+        """字符串权限配合 requirement 声明应放行。"""
         manifest = {
             'id': 'test',
             'name': 'T',
@@ -8029,6 +8444,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_auth_core_capabilities_are_not_plugin_manifests(self):
+        """认证核心能力不得以插件 manifest 形式存在。"""
         for plugin_id in ('2fa-core', 'captcha-core', 'oauth2-core'):
             with self.assertRaises(FileNotFoundError):
                 self._builtin_plugin_dir(plugin_id)
@@ -8061,11 +8477,13 @@ class PluginLoaderTests(BaseTestCase):
         self.assertTrue(challenge_namespace.get('sensitive'))
 
     def test_validate_manifest_invalid_id(self):
+        """非法 id 应被拒绝。"""
         manifest = {'id': 'test plugin!', 'name': 'T', 'version': '1'}
         with self.assertRaises(ValueError):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_invalid_permission(self):
+        """非法权限应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': ['invalid_perm']
@@ -8074,6 +8492,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_wildcard_permission(self):
+        """通配权限声明应放行。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('node.*')
@@ -8081,6 +8500,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_file_path_permission_prefix(self):
+        """file.path 前缀权限应放行。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('file.path:/tmp')
@@ -8088,6 +8508,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_api_routes_require_permission(self):
+        """API 路由缺少权限声明应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'api_routes': [{'path': 'x', 'handler': 'h'}],
@@ -8096,6 +8517,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_signed_webhook_requires_exact_permission(self):
+        """签名 webhook 路由需要精确权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('api.route'),
@@ -8112,6 +8534,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_signed_webhook_rejects_non_post_method(self):
+        """签名 webhook 路由仅允许 POST。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('api.route', 'api.route.signed_webhook'),
@@ -8128,6 +8551,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_signed_webhook_requires_bounded_body(self):
+        """签名 webhook 路由必须声明有界 body。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('api.route', 'api.route.signed_webhook'),
@@ -8143,6 +8567,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_signed_webhook_requires_verifier(self):
+        """签名 webhook 路由必须声明校验器。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('api.route', 'api.route.signed_webhook'),
@@ -8159,6 +8584,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_accepts_authenticated_route_policy(self):
+        """authenticated 路由策略应放行。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('api.route'),
@@ -8173,6 +8599,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_node_actions_require_permission(self):
+        """节点 action 缺少权限声明应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'node_actions': [{'name': 'act1', 'handler': 'handle'}],
@@ -8181,6 +8608,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_frontend_requires_matching_permission(self):
+        """前端组件需要匹配的权限声明。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('frontend.component'),
@@ -8202,6 +8630,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_menu_item_uses_frontend_page_without_entry(self):
+        """menu_item 类型无需 entry 应放行。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('frontend.page'),
@@ -8210,6 +8639,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_menu_item_requires_route(self):
+        """menu_item 缺少 route 应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('frontend.page'),
@@ -8219,14 +8649,18 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_register_from_manifest_registers_websocket_routes(self):
+        """manifest 注册应登记 WebSocket 路由。"""
         from channels.generic.websocket import AsyncJsonWebsocketConsumer
         from src.apps.plugin.core.dynamic_ws_router import get_dynamic_ws_router
 
         class DummyPlugin(BasePlugin):
+            """最小插件桩：作为注册载体。"""
             def on_load(self):
+                """加载时无需初始化动作。"""
                 pass
 
         class DummyConsumer(AsyncJsonWebsocketConsumer):
+            """占位 consumer：仅用于验证路由登记。"""
             pass
 
         registry = PluginRegistry()
@@ -8258,15 +8692,19 @@ class PluginLoaderTests(BaseTestCase):
         self.assertIs(routes['ws-plugin']['chat']['consumer_class'], DummyConsumer)
 
     def test_dynamic_ws_router_uses_routes_registered_after_app_creation(self):
+        """App 创建后注册的路由应生效。"""
         from channels.generic.websocket import AsyncJsonWebsocketConsumer
         from channels.testing import WebsocketCommunicator
         from src.apps.plugin.core.dynamic_ws_router import DynamicWSRouter
 
         class AcceptConsumer(AsyncJsonWebsocketConsumer):
+            """直接接受连接的占位 Consumer。"""
             async def connect(self):
+                """接受连接。"""
                 await self.accept()
 
         async def probe():
+            """连接桩：注册路由后发起 WebSocket 连接。"""
             router = DynamicWSRouter([])
             app = router
             router.get_url_router()
@@ -8285,16 +8723,20 @@ class PluginLoaderTests(BaseTestCase):
         self.assertTrue(asyncio.run(probe()))
 
     def test_plugin_websocket_without_auth_closes_with_4001(self):
+        """无认证 WebSocket 连接应以 4001 关闭。"""
         from channels.generic.websocket import AsyncJsonWebsocketConsumer
         from channels.testing import WebsocketCommunicator
         from src.apps.plugin.core.dynamic_ws_router import DynamicWSRouter
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
 
         class AcceptConsumer(AsyncJsonWebsocketConsumer):
+            """直接接受连接的占位 Consumer。"""
             async def connect(self):
+                """接受连接。"""
                 await self.accept()
 
         async def probe():
+            """连接桩：不带认证发起 WebSocket 连接。"""
             router = DynamicWSRouter([])
             router.register_route('secure-plugin', 'chat/<str:session_id>', AcceptConsumer)
             communicator = WebsocketCommunicator(
@@ -8326,6 +8768,7 @@ class PluginLoaderTests(BaseTestCase):
                 await self.accept()
 
         async def probe():
+            """连接桩：注册 allowAny 路由并携带票据连接。"""
             router = DynamicWSRouter([])
             router.register_route(
                 'ticket-plugin',
@@ -8344,6 +8787,7 @@ class PluginLoaderTests(BaseTestCase):
         self.assertTrue(asyncio.run(probe()))
 
     def test_plugin_websocket_accepts_valid_jwt_after_late_route_registration(self):
+        """后注册路由应仍能接受合法 JWT。"""
         from channels.generic.websocket import AsyncJsonWebsocketConsumer
         from channels.testing import WebsocketCommunicator
         from src.apps.plugin.core.dynamic_ws_router import DynamicWSRouter
@@ -8351,10 +8795,13 @@ class PluginLoaderTests(BaseTestCase):
         from src.util.jwtUtils import generate_access_token
 
         class AcceptConsumer(AsyncJsonWebsocketConsumer):
+            """直接接受连接的占位 Consumer。"""
             async def connect(self):
+                """接受连接。"""
                 await self.accept()
 
         async def probe():
+            """连接桩：携带合法 JWT 连接后注册的路由。"""
             router = DynamicWSRouter([])
             app = JWTAuthMiddleware(router)
             router.get_url_router()
@@ -8380,6 +8827,7 @@ class PluginLoaderTests(BaseTestCase):
         self.assertTrue(asyncio.run(probe()))
 
     def test_dynamic_ws_route_rejects_redos_prone_path_converter(self):
+        """WebSocket 路由应拒绝易引发 ReDoS 的路径转换器。"""
         from src.apps.plugin.core.dynamic_ws_router import _route_path_to_regex
 
         with self.assertRaises(ValueError):
@@ -8388,6 +8836,7 @@ class PluginLoaderTests(BaseTestCase):
             _route_path_to_regex('api/plugins/p/ws/<str:item>/<int:item>')
 
     def test_validate_manifest_frontend_rejects_path_traversal(self):
+        """前端 entry 路径穿越应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('frontend.page'),
@@ -8422,6 +8871,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_config_entry_requires_frontend_component_permission(self):
+        """配置入口需要前端组件权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': [],
@@ -8431,6 +8881,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_config_entry_rejects_path_traversal(self):
+        """配置入口路径穿越应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('frontend.component'),
@@ -8440,6 +8891,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_sandbox_disable_requires_permission(self):
+        """关闭沙箱必须声明对应权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'disable_sandbox': True,
@@ -8449,6 +8901,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_invalid_event(self):
+        """非法事件名应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'events': ['invalid']
@@ -8457,6 +8910,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_event_dict(self):
+        """事件字典声明应通过校验。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('event.subscribe'),
@@ -8465,6 +8919,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_settings_require_permission(self):
+        """settings 声明需要 setting.define 权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'settings': [{'key': 'enabled', 'label': 'Enabled'}],
@@ -8473,6 +8928,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_permission_items_require_permission(self):
+        """permission_items 声明需要 permission.define 权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permission_items': [{'permission': 'view', 'translate': '查看插件'}],
@@ -8522,6 +8978,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_audit_actions_require_permission(self):
+        """audit_actions 声明需要 audit.define 权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'audit_actions': [{'action': '同步数据'}],
@@ -8530,6 +8987,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_definition_namespaces(self):
+        """定义键必须使用插件命名空间前缀。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('setting.define', 'permission.define', 'audit.define'),
@@ -8539,6 +8997,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_plugin_definitions_valid(self):
+        """合法的插件定义声明应通过校验。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('setting.define', 'permission.define', 'audit.define'),
@@ -8549,6 +9008,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_dependencies_valid(self):
+        """依赖声明（字符串与字典形式）应通过校验。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'dependencies': [
@@ -8559,6 +9019,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_rejects_self_dependency(self):
+        """自依赖应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'dependencies': ['test'],
@@ -8567,6 +9028,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_plugin_apis_require_permission(self):
+        """plugin_apis 声明需要 plugin.api 权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'plugin_apis': [{'name': 'get_status', 'handler': 'get_status'}],
@@ -8575,6 +9037,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_plugin_hooks_require_permission(self):
+        """plugin_hooks 声明需要 plugin.hook 权限。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'plugin_hooks': [{'name': 'before_sync', 'handler': 'before_sync'}],
@@ -8583,6 +9046,7 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_plugin_apis_and_hooks_valid(self):
+        """同时声明 plugin_apis 与 plugin_hooks 应通过校验。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'permissions': perm_decls('plugin.api', 'plugin.hook'),
@@ -8592,6 +9056,7 @@ class PluginLoaderTests(BaseTestCase):
         self._validate_v2_manifest(manifest)
 
     def test_validate_manifest_empty_node_action(self):
+        """空的 node_action 名称应被拒绝。"""
         manifest = {
             'id': 'test', 'name': 'T', 'version': '1',
             'node_actions': [{'name': '', 'handler': 'h'}]
@@ -8600,33 +9065,43 @@ class PluginLoaderTests(BaseTestCase):
             self._validate_v2_manifest(manifest)
 
     def test_register_from_manifest_uses_base_methods_not_plugin_overrides(self):
+        """manifest 注册应走基类方法，不触发插件覆写的注册方法。"""
         from src.apps.plugin.base import BasePlugin, PluginContext
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
 
         class OverridePlugin(BasePlugin):
+            """覆写各注册方法的测试插件：覆写版本一旦被调用即抛错。"""
             def on_load(self):
+                """加载时无需初始化动作。"""
                 pass
 
             def subscribe_event(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
             def register_node_action(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
             def register_frontend_component(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
             def register_config_entry(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
             def register_api_route(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
             def register_plugin_api(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
             def register_plugin_hook(self, *args, **kwargs):
+                """不应被 manifest 注册流程调用。"""
                 raise AssertionError('override must not be called')
 
         plugin = OverridePlugin()
@@ -8739,6 +9214,7 @@ class PluginLoaderTests(BaseTestCase):
         )
 
     def test_load_plugin_binds_declared_object_storage_port(self):
+        """加载时应把声明的对象存储 Port 绑定到插件上下文。"""
         from src.apps.plugin.core.port_adapters import StoragePortAdapter
         from src.apps.plugin.core.sandbox import PluginSandbox
 
@@ -8759,7 +9235,9 @@ class PluginLoaderTests(BaseTestCase):
         }
 
         class StorageContextPlugin(BasePlugin):
+            """声明存储配额的测试插件。"""
             def on_load(self) -> None:
+                """测试插件无需额外加载逻辑。"""
                 pass
 
         with patch.object(self.loader, 'load_manifest', return_value=manifest), \
@@ -8774,19 +9252,23 @@ class PluginLoaderTests(BaseTestCase):
         self.assertEqual(plugin.context.storage._quota().max_object_bytes, 1024)
 
     def test_get_loaded_plugin(self):
+        """已加载插件可按 id 获取。"""
         self.loader._loaded_plugins['p1'] = {'manifest': {}, 'dir': '/tmp'}
         self.assertIsNotNone(self.loader.get_loaded_plugin('p1'))
 
     def test_get_loaded_plugin_not_found(self):
+        """未加载的插件应返回 None。"""
         self.assertIsNone(self.loader.get_loaded_plugin('nonexistent'))
 
     def test_get_all_loaded_plugins(self):
+        """应返回全部已加载插件。"""
         self.loader._loaded_plugins['p1'] = {'manifest': {}}
         self.loader._loaded_plugins['p2'] = {'manifest': {}}
         result = self.loader.get_all_loaded_plugins()
         self.assertEqual(len(result), 2)
 
     def test_unload_plugin(self):
+        """卸载插件应清理注册项并停止本地与节点服务 Port。"""
         mock_plugin = MagicMock()
         local_service_port = MagicMock()
         node_service_port = MagicMock()
@@ -8811,6 +9293,7 @@ class PluginLoaderTests(BaseTestCase):
         node_service_port.stop_all_tcp_relays.assert_called_once_with('p1')
 
     def test_unload_plugin_clears_declared_backend_hooks(self):
+        """卸载插件应清除其声明的后端 Hook。"""
         from src.plugin_sdk.hooks import (
             _DECLARED_HOOKS,
             declared_hooks_for_module,
@@ -8843,9 +9326,11 @@ class PluginLoaderTests(BaseTestCase):
             _DECLARED_HOOKS.pop(f'{module_name}.hooks', None)
 
     def test_unload_plugin_not_loaded(self):
+        """卸载未加载的插件不应报错。"""
         self.loader.unload_plugin('nonexistent')
 
     def test_owned_runtime_resource_finalizer_unregisters_provider_ports(self):
+        """卸载时应注销插件占用的运行时资源（worker、调度、SCM 等）。"""
         scheduler_port = MagicMock()
         with patch(
             'src.apps.workers.task_queue.unregister_handlers_by_owner'
@@ -8862,16 +9347,19 @@ class PluginLoaderTests(BaseTestCase):
         unregister_scm.assert_called_once_with('p1')
 
     def test_reload_plugin_not_loaded(self):
+        """重载未加载的插件应抛出 ValueError。"""
         with self.assertRaises(ValueError):
             self.loader.reload_plugin('nonexistent')
 
     def test_resolve_handler_rejects_legacy_attribute_lookup(self):
+        """已废弃的属性名查找应返回 None。"""
         mock_plugin = MagicMock()
         mock_plugin.test_handler = MagicMock()
         handler = self.loader._resolve_handler(mock_plugin, 'test_handler')
         self.assertIsNone(handler)
 
     def test_resolve_handler_rejects_legacy_dotted_lookup(self):
+        """已废弃的点号路径查找应返回 None。"""
         mock_plugin = MagicMock()
         mock_plugin.nested = MagicMock()
         mock_plugin.nested.handler = MagicMock()
@@ -8879,28 +9367,33 @@ class PluginLoaderTests(BaseTestCase):
         self.assertIsNone(handler)
 
     def test_resolve_handler_empty(self):
+        """空处理器名应返回 None。"""
         handler = self.loader._resolve_handler(MagicMock(), '')
         self.assertIsNone(handler)
 
     def test_resolve_handler_not_found(self):
+        """处理器不存在时应返回 None。"""
         mock_plugin = MagicMock()
         mock_plugin.plugin_id = 'missing-plugin'
         handler = self.loader._resolve_handler(mock_plugin, 'missing')
         self.assertIsNone(handler)
 
     def test_resolve_handler_dotted_not_found(self):
+        """点号路径处理器不存在时应返回 None。"""
         mock_plugin = MagicMock()
         mock_plugin.plugin_id = 'missing-plugin'
         handler = self.loader._resolve_handler(mock_plugin, 'missing.handler')
         self.assertIsNone(handler)
 
     def test_bind_plugin_handler_exposes_current_plugin_only_during_call(self):
+        """包装后的处理器仅在调用期间暴露当前插件。"""
         from src.plugin_sdk.runtime import get_plugin
 
         plugin = MagicMock()
         plugin.plugin_id = 'p1'
 
         def handler():
+            """返回当前绑定的插件。"""
             return get_plugin('p1')
 
         wrapped = self.loader._bind_plugin_handler(plugin, handler)
@@ -8910,12 +9403,14 @@ class PluginLoaderTests(BaseTestCase):
             get_plugin()
 
     def test_bind_plugin_handler_supports_async_handler(self):
+        """异步处理器同样应绑定插件上下文。"""
         from src.plugin_sdk.runtime import get_plugin
 
         plugin = MagicMock()
         plugin.plugin_id = 'p1'
 
         async def handler():
+            """返回当前绑定的插件。"""
             return get_plugin('p1')
 
         wrapped = self.loader._bind_plugin_handler(plugin, handler)
@@ -8925,12 +9420,14 @@ class PluginLoaderTests(BaseTestCase):
             get_plugin()
 
     def test_bind_plugin_handler_rebinds_target_sdk_context(self):
+        """调用处理器时应重绑到目标插件的 SDK 上下文。"""
         from src.plugin_sdk.runtime import bind_context, get_context
 
         target_context = object()
         publisher_context = object()
 
         class HandlerPlugin:
+            """携带目标 SDK 上下文的插件桩。"""
             plugin_id = 'target-plugin'
             context = target_context
 
@@ -8942,16 +9439,19 @@ class PluginLoaderTests(BaseTestCase):
             self.assertIs(get_context(), publisher_context)
 
     def test_bind_plugin_handler_rebinds_target_sdk_context_for_async_handler(self):
+        """异步处理器同样应重绑到目标插件的 SDK 上下文。"""
         from src.plugin_sdk.runtime import bind_context, get_context
 
         target_context = object()
         publisher_context = object()
 
         class HandlerPlugin:
+            """携带目标 SDK 上下文的插件桩。"""
             plugin_id = 'target-plugin'
             context = target_context
 
         async def handler():
+            """返回当前 SDK 上下文。"""
             return get_context()
 
         wrapped = self.loader._bind_plugin_handler(HandlerPlugin(), handler)
@@ -8961,6 +9461,7 @@ class PluginLoaderTests(BaseTestCase):
             self.assertIs(get_context(), publisher_context)
 
     def test_bind_plugin_handler_preserves_matching_runtime_call_context(self):
+        """运行时上下文与目标插件一致时应原样保留。"""
         from types import SimpleNamespace
         from src.plugin_sdk.runtime import bind_context, get_context
 
@@ -8971,6 +9472,7 @@ class PluginLoaderTests(BaseTestCase):
         )
 
         class HandlerPlugin:
+            """携带目标 SDK 上下文的插件桩。"""
             plugin_id = 'target-plugin'
             context = target_context
 
@@ -8981,6 +9483,7 @@ class PluginLoaderTests(BaseTestCase):
             self.assertIs(get_context(), runtime_context)
 
     def test_find_plugin_class_blocks_top_level_file_write(self):
+        """模块顶层越权写文件应被拦截。"""
         import tempfile
         import shutil
         from src.apps.plugin.core.loader import PluginModuleLoadError
@@ -9008,6 +9511,7 @@ class PluginLoaderTests(BaseTestCase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_load_plugin_allows_normal_getattr_and_trusted_registration(self):
+        """正常 getattr 与可信注册流程应不受沙箱限制影响。"""
         import tempfile
         import shutil
         from src.apps.setting.models import Settings
@@ -9089,7 +9593,9 @@ class PluginLoaderTests(BaseTestCase):
 
 
 class PluginContextTests(BaseTestCase):
+    """PluginContext 权限判定测试：精确、通配、作用域与文件路径授权。"""
     def setUp(self):
+        """构造带常用权限的插件上下文。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.base import PluginContext
@@ -9104,16 +9610,20 @@ class PluginContextTests(BaseTestCase):
         )
 
     def tearDown(self):
+        """清理单例状态。"""
         super().tearDown()
         _reset_singletons()
 
     def test_has_permission_exact(self):
+        """精确权限命中应返回 True。"""
         self.assertTrue(self.ctx.has_permission('node.info'))
 
     def test_has_permission_denied(self):
+        """未声明的权限应返回 False。"""
         self.assertFalse(self.ctx.has_permission('node.command'))
 
     def test_has_permission_wildcard(self):
+        """node.* 通配权限应匹配所有 node 权限。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['node.*'], plugin_dir='/tmp/p2',
@@ -9122,6 +9632,7 @@ class PluginContextTests(BaseTestCase):
         self.assertTrue(ctx.has_permission('node.command'))
 
     def test_has_permission_star_all(self):
+        """* 通配匹配普通权限，但跨插件 API 仍需精确授权。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['*'], plugin_dir='/tmp/p2',
@@ -9130,6 +9641,7 @@ class PluginContextTests(BaseTestCase):
         self.assertFalse(ctx.has_permission('plugin.api:provider-registry.register_provider'))
 
     def test_has_permission_scoped_plugin_wildcard(self):
+        """作用域插件通配只匹配指定插件的 API。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['plugin.api', 'plugin.api:provider-registry.*'], plugin_dir='/tmp/p2',
@@ -9139,6 +9651,7 @@ class PluginContextTests(BaseTestCase):
         self.assertFalse(ctx.has_permission('plugin.api:oauth-provider.register_provider'))
 
     def test_has_permission_file_path_exact(self):
+        """文件路径权限按前缀匹配且不误匹配兄弟路径。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['file.path:/data'], plugin_dir='/tmp/p2',
@@ -9148,6 +9661,7 @@ class PluginContextTests(BaseTestCase):
         self.assertFalse(ctx.has_permission('file.path:/other'))
 
     def test_has_permission_file_path_wildcard(self):
+        """file.path 通配应放行任意路径。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['file.path'], plugin_dir='/tmp/p2',
@@ -9155,6 +9669,7 @@ class PluginContextTests(BaseTestCase):
         self.assertTrue(ctx.has_permission('file.path:/any/path'))
 
     def test_has_network_access(self):
+        """声明 network.access 应允许网络访问。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['network.access'], plugin_dir='/tmp/p2',
@@ -9162,6 +9677,7 @@ class PluginContextTests(BaseTestCase):
         self.assertTrue(ctx.has_network_access())
 
     def test_has_network_access_sandbox_disabled(self):
+        """沙箱关闭时无需声明即允许网络访问。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=[], plugin_dir='/tmp/p2', sandbox_disabled=True,
@@ -9169,6 +9685,7 @@ class PluginContextTests(BaseTestCase):
         self.assertTrue(ctx.has_network_access())
 
     def test_has_package_install(self):
+        """声明 package.install 应允许安装包。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['package.install'], plugin_dir='/tmp/p2',
@@ -9176,6 +9693,7 @@ class PluginContextTests(BaseTestCase):
         self.assertTrue(ctx.has_package_install())
 
     def test_has_package_manage(self):
+        """package.manage 应同时允许安装。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['package.manage'], plugin_dir='/tmp/p2',
@@ -9183,10 +9701,12 @@ class PluginContextTests(BaseTestCase):
         self.assertTrue(ctx.has_package_install())
 
     def test_get_allowed_file_paths(self):
+        """应返回 file.path 授权的路径列表。"""
         paths = self.ctx.get_allowed_file_paths()
         self.assertEqual(paths, ['/tmp'])
 
     def test_get_allowed_file_paths_empty(self):
+        """未授权文件路径时应返回空列表。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.bus, registry=self.registry,
             permissions=['node.info'], plugin_dir='/tmp/p2',
@@ -9194,6 +9714,7 @@ class PluginContextTests(BaseTestCase):
         self.assertEqual(ctx.get_allowed_file_paths(), [])
 
     def test_get_plugin_data_dir(self):
+        """插件数据目录应位于 DATA_DIR/plugin-data/<plugin_id>。"""
         with patch('os.makedirs'):
             data_dir = self.ctx.get_plugin_data_dir()
             from django.conf import settings
@@ -9201,7 +9722,9 @@ class PluginContextTests(BaseTestCase):
 
 
 class BasePluginTests(BaseTestCase):
+    """BasePlugin 通用能力测试：权限、事件订阅、注册与命令执行委托。"""
     def setUp(self):
+        """构造带全量常用权限的插件实例与数据库记录。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.base import BasePlugin, PluginContext
@@ -9209,7 +9732,9 @@ class BasePluginTests(BaseTestCase):
         from src.apps.plugin.core.registry import PluginRegistry
 
         class ConcretePlugin(BasePlugin):
+            """最小可实例化插件：仅提供 on_load。"""
             def on_load(self):
+                """加载时无需初始化动作。"""
                 pass
 
         self.plugin_class = ConcretePlugin
@@ -9234,10 +9759,12 @@ class BasePluginTests(BaseTestCase):
         self.db_plugin = self.create_plugin(name='p1', status='enabled')
 
     def tearDown(self):
+        """清理单例状态。"""
         super().tearDown()
         _reset_singletons()
 
     def test_set_context(self):
+        """set_context 应绑定插件上下文。"""
         self.assertIs(self.plugin.context, self.ctx)
 
     def test_initialize_setting_if_empty_preserves_the_first_committed_value(self):
@@ -9272,6 +9799,7 @@ class BasePluginTests(BaseTestCase):
         )
 
     def test_subscribe_event(self):
+        """订阅事件应注册处理器。"""
         self.ctx.manifest = {'events': {'subscribe': ['test.event']}}
         handler = MagicMock()
         self.plugin.subscribe_event('test.event', handler)
@@ -9279,6 +9807,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(len(subs), 1)
 
     def test_subscribed_event_rebinds_invocation_to_target_plugin(self):
+        """事件触发时应把调用上下文重绑到目标插件。"""
         from src.apps.plugin.core.invocation import (
             InvocationContextManager,
             create_invocation_context,
@@ -9290,6 +9819,7 @@ class BasePluginTests(BaseTestCase):
         observed = []
 
         def handler(event):
+            """记录当前调用上下文信息。"""
             invocation = get_current_invocation()
             observed.append((
                 invocation.caller_plugin_id,
@@ -9314,12 +9844,14 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(observed, [('publisher', 'p1', 'test.event')])
 
     def test_subscribe_event_default_handler(self):
+        """不传处理器时应订阅自身默认处理器。"""
         self.ctx.manifest = {'events': {'subscribe': ['test.event']}}
         self.plugin.subscribe_event('test.event')
         subs = self.ctx.event_bus.get_subscribers('test.event')
         self.assertEqual(len(subs), 1)
 
     def test_subscribe_event_requires_manifest_declaration(self):
+        """manifest 未声明事件订阅时应抛出 PermissionError。"""
         with self.assertRaises(PermissionError):
             self.plugin.subscribe_event('test.event')
 
@@ -9334,12 +9866,15 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(subs[0]['timeout_seconds'], 3600.0)
 
     def test_overriding_require_permission_cannot_bypass_base_api(self):
+        """覆写 _require_permission 不能绕过基类权限校验。"""
         from src.apps.plugin.base import PluginContext
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
 
         class BypassPlugin(self.plugin_class):
+            """覆写权限校验的测试插件。"""
             def _require_permission(self, permission):
+                """故意放行的权限桩。"""
                 return None
 
         plugin = BypassPlugin()
@@ -9356,39 +9891,46 @@ class BasePluginTests(BaseTestCase):
             plugin.register_setting('enabled', default=True, label='启用')
 
     def test_context_permissions_are_immutable_from_plugin_code(self):
+        """插件代码不能篡改上下文权限。"""
         self.ctx.permissions.append('command.execute')
         self.assertFalse(self.ctx.has_permission('command.execute'))
         with self.assertRaises(AttributeError):
             self.ctx.permissions = ['*']
 
     def test_context_sandbox_flags_are_immutable_from_plugin_code(self):
+        """沙箱标志与插件目录不可从插件代码修改。"""
         with self.assertRaises(AttributeError):
             self.ctx.sandbox_disabled = True
         with self.assertRaises(AttributeError):
             self.ctx.plugin_dir = '/tmp/other'
 
     def test_publish_event(self):
+        """发布事件不应报错。"""
         self.plugin.publish_event('test.event', {'key': 'value'})
 
     def test_register_node_action(self):
+        """注册节点 action 应可在注册表查询。"""
         handler = MagicMock()
         self.plugin.register_node_action('act1', handler)
         action = self.ctx.registry.get_node_action('plugin:p1:act1')
         self.assertIsNotNone(action)
 
     def test_unregister_node_action(self):
+        """注销节点 action 应从注册表移除。"""
         handler = MagicMock()
         self.plugin.register_node_action('act1', handler)
         self.plugin.unregister_node_action('act1')
         self.assertIsNone(self.ctx.registry.get_node_action('plugin:p1:act1'))
 
     def test_register_api_route(self):
+        """注册 API 路由应出现在注册表中。"""
         handler = MagicMock()
         self.plugin.register_api_route('/test', handler, ['GET'])
         routes = self.ctx.registry.get_all_api_routes()
         self.assertIn('p1', routes)
 
     def test_register_api_route_requires_permission(self):
+        """无 api.route 权限时注册路由应抛 PermissionError。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry, permissions=[],
@@ -9401,6 +9943,7 @@ class BasePluginTests(BaseTestCase):
             plugin.register_api_route('/test', MagicMock(), ['GET'])
 
     def test_register_signed_webhook_route_requires_exact_permission(self):
+        """签名 webhook 路由需要 api.route.signed_webhook 精确权限。"""
         with self.assertRaisesRegex(PermissionError, 'api.route.signed_webhook'):
             self.plugin.register_api_route(
                 '/webhooks/repository',
@@ -9411,11 +9954,14 @@ class BasePluginTests(BaseTestCase):
             )
 
     def test_register_api_route_rejects_reserved_prefix(self):
+        """保留前缀路由应被拒绝。"""
         with self.assertRaises(ValueError):
             self.plugin.register_api_route('/config', MagicMock(), ['GET'])
 
     def test_register_and_call_plugin_api(self):
+        """注册并跨插件调用 plugin API 应成功。"""
         class TargetPlugin(self.plugin_class):
+            """被测插件 API 的提供方桩。"""
             pass
 
         target_ctx = PluginContext(
@@ -9436,6 +9982,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(self.plugin.call_plugin_api('target', 'get_status'), {'ok': True})
 
     def test_call_plugin_api_requires_permission(self):
+        """无 plugin.api 权限时调用插件 API 应抛 PermissionError。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry, permissions=[],
@@ -9448,7 +9995,9 @@ class BasePluginTests(BaseTestCase):
             plugin.call_plugin_api('target', 'get_status')
 
     def test_register_and_trigger_plugin_hook(self):
+        """注册并触发插件 Hook 应返回处理器结果。"""
         class TargetPlugin(self.plugin_class):
+            """被测插件 Hook 的提供方桩。"""
             pass
 
         target_ctx = PluginContext(
@@ -9472,6 +10021,7 @@ class BasePluginTests(BaseTestCase):
         handler.assert_called_once_with({'task': 'sync'})
 
     def test_register_frontend_component(self):
+        """注册前端组件应出现在组件注册表。"""
         self.plugin.register_frontend_component(
             'comp1', 'widget', 'entry.js', route_path='/comp',
             menu_title='Test', menu_icon='icon', menu_order=1
@@ -9480,12 +10030,14 @@ class BasePluginTests(BaseTestCase):
         self.assertIn('p1', comps)
 
     def test_register_config_entry(self):
+        """注册配置入口应可在注册表查询。"""
         self.plugin.register_config_entry('ConfigPage', 'ConfigPage.vue', title='配置')
         entry = self.ctx.registry.get_config_entry('p1')
         self.assertEqual(entry['component_name'], 'ConfigPage')
         self.assertEqual(entry['entry_file'], 'ConfigPage.vue')
 
     def test_register_setting_creates_namespaced_setting(self):
+        """register_setting 应创建带插件命名空间的设置。"""
         from src.apps.setting.models import Settings
         self.plugin.register_setting('enabled', default=True, data_type='bool', label='启用插件')
         self.assertTrue(
@@ -9498,20 +10050,24 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(Settings.objects.get(key='plugin.p1.enabled').value, 'true')
 
     def test_register_setting_rejects_other_namespace(self):
+        """注册其他命名空间的设置应被拒绝。"""
         with self.assertRaises(ValueError):
             self.plugin.register_setting('plugin.other.enabled', default=True, label='坏设置')
 
     def test_set_and_get_plugin_setting(self):
+        """set_setting/get_setting 应正确读写设置值。"""
         self.plugin.register_setting('threshold', default=3, data_type='int', label='阈值')
         self.plugin.set_setting('threshold', 7)
         self.assertEqual(self.plugin.get_setting('threshold'), 7)
 
     def test_get_setting_ignores_unregistered_plugin_namespace_row(self):
+        """未注册的插件命名空间设置行应被忽略。"""
         from src.apps.setting.models import Settings
         Settings.objects.create(key='plugin.p1.legacy', value='secret')
         self.assertEqual(self.plugin.get_setting('legacy', default='fallback'), 'fallback')
 
     def test_register_setting_uses_type_default_when_default_omitted(self):
+        """未提供默认值时应使用类型默认值。"""
         from src.apps.setting.models import Settings
         self.plugin.register_setting('threshold', data_type='int', label='阈值')
         self.assertEqual(
@@ -9520,6 +10076,7 @@ class BasePluginTests(BaseTestCase):
         )
 
     def test_register_permission_creates_user_permission_item(self):
+        """register_permission 应创建权限定义与权限码。"""
         from src.apps.permission_manager.models import PermissionCode
         self.plugin.register_permission('view', '查看P1插件', '允许查看P1插件')
         self.assertTrue(
@@ -9533,6 +10090,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(item.label_key, '查看P1插件')
 
     def test_register_permission_rejects_core_permission_collision(self):
+        """与核心权限冲突的权限注册应被拒绝。"""
         from src.apps.permission_manager.models import PermissionCode
         PermissionCode.objects.get_or_create(
             code='audit.read',
@@ -9542,6 +10100,7 @@ class BasePluginTests(BaseTestCase):
             self.plugin.register_permission('plugin.other.viewAudit', '查看审计')
 
     def test_delete_plugin_definitions_removes_permission_group_mapping(self):
+        """删除插件定义应同步清理权限组映射。"""
         from src.apps.plugin.core.definitions import delete_plugin_definitions
         from src.apps.permission_manager.models import GroupPermissionNode, PermissionCode, PermissionGroup
 
@@ -9567,10 +10126,12 @@ class BasePluginTests(BaseTestCase):
         self.assertFalse(GroupPermissionNode.objects.filter(group=group, node='plugin.p1.view').exists())
 
     def test_write_audit_requires_registered_action(self):
+        """写审计前必须先注册 action。"""
         with self.assertRaises(ValueError):
             self.plugin.write_audit(self.admin_user, '同步数据', '任务', '未注册')
 
     def test_register_audit_action_and_write_audit(self):
+        """注册 action 后写审计应正确落库。"""
         from src.apps.audit.models import Audit
         self.plugin.register_audit_action('同步数据', '任务', '同步插件数据')
         self.plugin.write_audit(self.admin_user, '同步数据', '任务', '完成')
@@ -9579,6 +10140,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(audit.content, '完成')
 
     def test_get_command_info_includes_phase(self):
+        """get_command_info 应返回任务阶段等信息。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         group = self.create_group('plugin-command-info')
@@ -9601,6 +10163,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(info['base_path'], '/tmp')
 
     def test_get_command_info_without_actor_scope_returns_none(self):
+        """无操作者上下文时 get_command_info 应返回 None。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         group = self.create_group('plugin-command-info-noscope')
@@ -9615,6 +10178,7 @@ class BasePluginTests(BaseTestCase):
         self.assertIsNone(self.plugin.get_command_info(str(task.uuid)))
 
     def test_get_command_read_methods_filter_actor_groups(self):
+        """命令读取接口应按操作者所属节点组过滤。"""
         from django.core.cache import cache
         from src.apps.group.commandExecution.models import ClusterExecute, ClusterExecuteResult
 
@@ -9655,6 +10219,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(self.plugin.get_command_result(str(denied_task.uuid), actor_context=actor_context)['lines'], [])
 
     def test_execute_command_delegates_to_execute_service(self):
+        """execute_command 应委托 ExecuteService 并携带 guard 异步标记。"""
         from types import SimpleNamespace
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
@@ -9693,6 +10258,7 @@ class BasePluginTests(BaseTestCase):
         execute_group.assert_not_called()
 
     def test_execute_command_propagates_approval_denial(self):
+        """审批拒绝应向上抛出 PermissionError。"""
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
         from src.apps.plugin.base import PluginContext
@@ -9715,6 +10281,7 @@ class BasePluginTests(BaseTestCase):
                 plugin.execute_command('12', 'echo ok', '/tmp', user_id=self.admin_user.id)
 
     def test_list_command_history_filters_actor_groups(self):
+        """命令历史应按操作者所属节点组过滤。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         group_allowed = self.create_group('plugin-history-allowed')
@@ -9749,6 +10316,7 @@ class BasePluginTests(BaseTestCase):
         self.assertRegex(result['tasks'][0]['timestamp'], r'T.*(?:Z|[+-]\d{2}:\d{2})$')
 
     def test_list_command_history_without_actor_scope_returns_empty(self):
+        """无操作者上下文时命令历史应返回空。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         group = self.create_group('plugin-history-noscope')
@@ -9770,6 +10338,7 @@ class BasePluginTests(BaseTestCase):
         self.assertEqual(result, {'tasks': [], 'total': 0})
 
     def test_register_screen_hook_permission_denied(self):
+        """无权限时注册 screen hook 应抛 PermissionError。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry, permissions=[],
@@ -9782,17 +10351,23 @@ class BasePluginTests(BaseTestCase):
             plugin.register_screen_hook('transform_data', {})
 
     def test_require_permission_passes(self):
+        """已声明权限应通过校验。"""
         self.plugin._require_permission('node.info')
 
     def test_require_permission_fails(self):
+        """未声明权限应抛出 PermissionError。"""
         with self.assertRaises(PermissionError):
             self.plugin._require_permission('node.command')
 
     def test_auto_subscribe_hooks(self):
+        """_auto_subscribe_hooks 应按 manifest 自动订阅事件。"""
         class MyPlugin(self.plugin_class):
+            """声明事件处理器的测试插件。"""
             def on_node_online(self, event):
+                """节点上线事件桩。"""
                 pass
             def on_user_login(self, event):
+                """用户登录事件桩。"""
                 pass
         p = MyPlugin()
         p.plugin_id = 'p1'
@@ -9814,6 +10389,7 @@ class BasePluginTests(BaseTestCase):
         self.assertTrue(len(subs_login) > 0)
 
     def test_require_file_path_permission_allowed(self):
+        """授权路径内的文件应通过校验。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry,
@@ -9826,6 +10402,7 @@ class BasePluginTests(BaseTestCase):
         plugin._require_file_path_permission('/tmp/test.txt')
 
     def test_require_file_path_permission_commonpath_boundary(self):
+        """前缀相似但不在授权目录内的路径应被拒绝。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry,
@@ -9839,6 +10416,7 @@ class BasePluginTests(BaseTestCase):
             plugin._require_file_path_permission('/tmp2/test.txt')
 
     def test_require_file_path_permission_denied(self):
+        """未授权文件路径应抛出 PermissionError。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry,
@@ -9852,6 +10430,7 @@ class BasePluginTests(BaseTestCase):
             plugin._require_file_path_permission('/etc/passwd')
 
     def test_require_file_path_permission_sandbox_disabled(self):
+        """沙箱关闭时文件路径校验应放行。"""
         ctx = PluginContext(
             plugin_id='p2', event_bus=self.ctx.event_bus,
             registry=self.ctx.registry,
@@ -9865,7 +10444,9 @@ class BasePluginTests(BaseTestCase):
 
 
 class PluginServiceHostOpsTests(BaseTestCase):
+    """SDK PluginService 宿主操作测试：上下文重绑、能力网关与 worker 生命周期。"""
     def setUp(self):
+        """构造 sdk-host-ops 插件上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -9879,6 +10460,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         )
 
     def tearDown(self):
+        """清理缓存键与单例状态。"""
         from django.core.cache import cache
 
         cache.delete('plugin_node_operation:req-1')
@@ -9888,18 +10470,22 @@ class PluginServiceHostOpsTests(BaseTestCase):
         _reset_singletons()
 
     def test_plugin_service_handler_rebinds_its_sdk_context(self):
+        """SDK 处理器调用时应重绑到插件自身的 SDK 上下文。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
         from src.plugin_sdk.runtime import bind_context, get_context
 
         class ContextAwareService(PluginService):
+            """读取当前 SDK 上下文的服务桩。"""
             def current_context(self):
+                """返回当前绑定的 SDK 上下文。"""
                 return get_context()
 
         service = ContextAwareService('sdk-host-ops')
         service.event_handlers = {'current_context': service.current_context}
 
         class ContextAwareAdapter(PluginServiceAdapter):
+            """上下文感知适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -9927,6 +10513,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class HostBoundaryPluginServiceAdapter(PluginServiceAdapter):
+            """宿主边界适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -9955,6 +10542,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(unknown['reason'], 'host unsupported')
 
     def test_plugin_capability_handler_runs_outside_plugin_import_sandbox(self):
+        """能力处理器应在插件导入沙箱之外执行。"""
         from src.apps.plugin.core.sandbox import PluginSandbox
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
@@ -9962,6 +10550,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class HostHandlerPluginServiceAdapter(PluginServiceAdapter):
+            """宿主处理器适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -9976,11 +10565,14 @@ class PluginServiceHostOpsTests(BaseTestCase):
         adapter.set_context(context)
 
         class RuntimeEventPort:
+            """运行时事件 Port 桩：直接返回处理器。"""
             @staticmethod
             def register(handler):
+                """注册桩：原样返回处理器。"""
                 return handler
 
         def runtime_event_port():
+            """Port 工厂桩：绕过导入守卫返回桩对象。"""
             import src.apps.plugin.core.runtime_event_port  # noqa: F401
 
             return RuntimeEventPort()
@@ -10005,19 +10597,23 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertIs(result, handler)
 
     def test_plugin_service_handler_preserves_matching_runtime_call_context(self):
+        """运行时上下文与插件匹配时应原样保留。"""
         from types import SimpleNamespace
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
         from src.plugin_sdk.runtime import bind_context, get_context
 
         class ContextAwareService(PluginService):
+            """读取当前 SDK 上下文的服务桩。"""
             def current_context(self):
+                """返回当前绑定的 SDK 上下文。"""
                 return get_context()
 
         service = ContextAwareService('sdk-host-ops')
         service.event_handlers = {'current_context': service.current_context}
 
         class ContextAwareAdapter(PluginServiceAdapter):
+            """上下文感知适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10032,19 +10628,23 @@ class PluginServiceHostOpsTests(BaseTestCase):
             self.assertIs(get_context(), runtime_context)
 
     def test_api_v2_handler_replaces_matching_legacy_context_with_data_context(self):
+        """api_version 2 处理器应把匹配的旧上下文替换为数据上下文。"""
         from types import SimpleNamespace
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
         from src.plugin_sdk.runtime import bind_context, get_context
 
         class ContextAwareService(PluginService):
+            """读取当前 SDK 上下文的服务桩。"""
             def current_context(self):
+                """返回当前绑定的 SDK 上下文。"""
                 return get_context()
 
         service = ContextAwareService('sdk-host-ops')
         service.event_handlers = {'current_context': service.current_context}
 
         class ContextAwareAdapter(PluginServiceAdapter):
+            """api_version 2 适配器桩。"""
             sdk_service = service
             sdk_manifest = {'api_version': 2}
 
@@ -10059,12 +10659,14 @@ class PluginServiceHostOpsTests(BaseTestCase):
             self.assertIs(get_context(), legacy_context)
 
     def test_plugin_service_worker_handler_keeps_host_port_lifecycle(self):
+        """worker 处理器注册应保持宿主 Port 生命周期。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
 
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10100,6 +10702,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         )
 
     def test_plugin_service_worker_handler_rebinds_sdk_context_on_execution(self):
+        """worker 处理器执行时应重绑 SDK 上下文。"""
         from src.apps.plugin.core.invocation import get_current_invocation
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_handler
@@ -10109,6 +10712,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10125,6 +10729,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         observed_invocations = []
 
         def handler(payload):
+            """worker 处理器桩：记录上下文并回传负载。"""
             observed_contexts.append(get_context())
             observed_invocations.append(get_current_invocation())
             return {'payload': payload}
@@ -10141,6 +10746,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(observed_invocations[0].capability, 'plugin.worker')
 
     def test_plugin_service_terminal_failure_handler_uses_worker_context(self):
+        """终态失败处理器应使用 worker 上下文执行。"""
         from src.apps.plugin.core.invocation import get_current_invocation
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_terminal_failure_handler
@@ -10150,6 +10756,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10165,9 +10772,11 @@ class PluginServiceHostOpsTests(BaseTestCase):
         observed = []
 
         def handler(payload):
+            """worker 处理器桩：原样返回负载。"""
             return payload
 
         def terminal_handler(payload, failure):
+            """终态失败桩：记录参数、上下文与调用信息。"""
             observed.append((payload, failure, get_context(), get_current_invocation()))
             return {'recorded': True}
 
@@ -10195,6 +10804,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(observed[0][3].capability, 'plugin.worker')
 
     def test_plugin_service_worker_handler_executes_through_sandbox(self):
+        """worker 处理器应经沙箱执行。"""
         from src.apps.plugin.core.sandbox import PluginSandbox
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_handler
@@ -10203,6 +10813,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10221,6 +10832,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         registered_handler = get_handler('sdk_host_ops.sandbox_tick')
 
         def execute(sandbox, plugin_id, func, *args, **kwargs):
+            """沙箱桩：直接调用原函数。"""
             return func(*args)
 
         with patch.object(PluginSandbox, 'execute_safe', autospec=True, side_effect=execute) as execute_safe:
@@ -10230,6 +10842,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(execute_safe.call_args.args[1], 'sdk-host-ops')
 
     def test_plugin_service_worker_enqueue_runs_inside_trusted_host_boundary(self):
+        """worker 入队应在可信宿主边界内执行。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_handler
         from src.plugin_sdk import PluginService
@@ -10237,6 +10850,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10269,6 +10883,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         redis_factory.return_value.expire.assert_called_once()
 
     def test_plugin_service_worker_enqueue_maps_queue_outage_to_sdk_error(self):
+        """队列不可用应映射为 SDK 的 PluginUnavailableError。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import WorkerQueueUnavailable
         from src.plugin_sdk import PluginService
@@ -10277,6 +10892,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10304,6 +10920,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
                 )
 
     def test_plugin_service_worker_event_publish_does_not_leak_publisher_sandbox(self):
+        """worker 内发布事件不应泄漏发布方沙箱。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_handler
         from src.plugin_sdk import PluginService
@@ -10311,6 +10928,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10341,6 +10959,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(observed, [{'state': 'completed'}])
 
     def test_plugin_service_notifications_use_public_gateway(self):
+        """通知发送应走公共网关。"""
         from src.apps.plugin.core.port_adapters import NotificationPortAdapter
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
@@ -10348,6 +10967,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class NotificationPluginServiceAdapter(PluginServiceAdapter):
+            """通知适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10390,6 +11010,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class NotificationPluginServiceAdapter(PluginServiceAdapter):
+            """通知适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10427,6 +11048,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class NotificationPluginServiceAdapter(PluginServiceAdapter):
+            """通知适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10448,6 +11070,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
             })
 
     def test_plugin_service_worker_node_query_fails_closed_without_user_identity(self):
+        """无最终用户身份时 worker 节点查询应失败关闭。"""
         from src.apps.plugin.core.capabilities import build_runtime_capability_set
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_handler
@@ -10457,6 +11080,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """声明节点目录能力的适配器桩。"""
             sdk_service = service
             sdk_manifest = {
                 'api_version': 2,
@@ -10495,6 +11119,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
             registered_handler({})
 
     def test_plugin_service_worker_ops_port_runs_inside_trusted_host_boundary(self):
+        """worker 内宿主操作 Port 应在可信宿主边界内执行。"""
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.apps.workers.task_queue import get_handler
@@ -10503,6 +11128,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         service = PluginService('sdk-host-ops')
 
         class WorkerPluginServiceAdapter(PluginServiceAdapter):
+            """worker 适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10529,6 +11155,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         registered_handler = get_handler('sdk_host_ops.command_tick')
 
         def host_dispatch(_port, actor, node_uuid, resource, operation, payload):
+            """宿主派发桩：返回可预期的请求结果。"""
             return {
                 'request_id': str(eval('40 + 2')),
                 'node_uuid': node_uuid,
@@ -10541,12 +11168,14 @@ class PluginServiceHostOpsTests(BaseTestCase):
             self.assertEqual(registered_handler({'container': 'c1'})['request_id'], '42')
 
     def test_plugin_service_adapter_context_delegates_docker_ops(self):
+        """适配器上下文应委托 Docker 操作到 HostOps Port。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
 
         service = PluginService('sdk-host-ops')
         class HostOpsPluginServiceAdapter(PluginServiceAdapter):
+            """宿主操作适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10574,12 +11203,14 @@ class PluginServiceHostOpsTests(BaseTestCase):
         )
 
     def test_plugin_service_adapter_context_delegates_node_action(self):
+        """适配器上下文应委托节点 action 到 HostOps Port。"""
         from src.apps.plugin.core.sdk_adapter import PluginServiceAdapter
         from src.plugin_sdk import PluginService
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
 
         service = PluginService('sdk-host-ops')
         class HostOpsPluginServiceAdapter(PluginServiceAdapter):
+            """宿主操作适配器桩。"""
             sdk_service = service
             sdk_manifest = {}
 
@@ -10606,6 +11237,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         )
 
     def test_host_ops_result_prefers_response_cache_index(self):
+        """节点操作结果应优先读取响应缓存索引。"""
         from django.core.cache import cache
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
 
@@ -10625,6 +11257,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(result['result']['payload'], {'done': True})
 
     def test_host_ops_result_preserves_cached_running_status(self):
+        """缓存中的 running 状态应原样保留。"""
         from django.core.cache import cache
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
 
@@ -10644,6 +11277,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(result['result']['state'], 'preparing')
 
     def test_host_ops_file_action_uses_registered_node_event_type(self):
+        """文件操作应使用已注册的节点事件类型。"""
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
 
         adapter = HostOpsPortAdapter('sdk-host-ops')
@@ -10664,6 +11298,7 @@ class PluginServiceHostOpsTests(BaseTestCase):
         self.assertEqual(file_rpc.dispatch_file_action.call_args.args[1], 'mkdir')
 
     def test_host_ops_dispatch_node_action_uses_send_message_event(self):
+        """节点 action 派发应使用 send_message 事件。"""
         from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
         from src.apps.plugin.core.registry import PluginRegistry
 
@@ -10694,48 +11329,60 @@ class PluginServiceHostOpsTests(BaseTestCase):
 
 
 class PluginPermissionsTests(BaseTestCase):
+    """插件权限元数据测试：风险分级、告警文案与审批清单。"""
     def test_get_permission_risk_low(self):
+        """node.info 应为低风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('node.info'), 'low')
 
     def test_get_permission_risk_medium(self):
+        """database.write 应为中风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('database.write'), 'medium')
 
     def test_get_permission_risk_high(self):
+        """network.access 应为高风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('network.access'), 'high')
 
     def test_get_permission_risk_file_path_prefix_high(self):
+        """file.path 前缀权限应为高风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('file.path:/tmp'), 'high')
 
     def test_get_permission_risk_critical(self):
+        """sandbox.disable 应为极高风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('sandbox.disable'), 'critical')
 
     def test_get_permission_risk_wildcard(self):
+        """node.* 通配应为高风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('node.*'), 'high')
 
     def test_get_permission_risk_star_is_critical(self):
+        """* 通配应为极高风险。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('*'), 'critical')
 
     def test_get_permission_risk_unknown(self):
+        """未知权限默认按低风险处理。"""
         from src.apps.plugin.permissions import get_permission_risk
         self.assertEqual(get_permission_risk('unknown.perm'), 'low')
 
     def test_get_permission_warning_known(self):
+        """已知高风险权限应有告警文案。"""
         from src.apps.plugin.permissions import get_permission_warning
         warning = get_permission_warning('network.access')
         self.assertTrue(len(warning) > 0)
 
     def test_get_permission_warning_unknown(self):
+        """无告警权限应返回空文案。"""
         from src.apps.plugin.permissions import get_permission_warning
         self.assertEqual(get_permission_warning('node.info'), '')
 
     def test_scoped_plugin_permission_exact_and_wildcard_matching(self):
+        """作用域插件权限的精确与通配匹配应正确。"""
         from src.apps.plugin.permissions import permission_matches
         requested = 'plugin.api:captcha-traditional.register_provider'
         self.assertTrue(permission_matches(['plugin.api:captcha-traditional.register_provider'], requested))
@@ -10743,6 +11390,7 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertTrue(permission_matches(['plugin.api:captcha-*.register_*'], requested))
 
     def test_broad_plugin_permissions_do_not_match_scoped_cross_plugin_access(self):
+        """宽泛权限不得匹配作用域化的跨插件访问。"""
         from src.apps.plugin.permissions import permission_matches
         requested = 'plugin.api:captcha-traditional.register_provider'
         self.assertFalse(permission_matches(['plugin.api'], requested))
@@ -10750,6 +11398,7 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertFalse(permission_matches(['*'], requested))
 
     def test_scoped_plugin_permission_risk_and_warning(self):
+        """作用域插件权限应有对应风险与告警。"""
         from src.apps.plugin.permissions import get_permission_risk, get_permission_warning
         permission = 'plugin.hook:captcha-*.verify'
         self.assertEqual(get_permission_risk(permission), 'medium')
@@ -10758,16 +11407,19 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertIn('Hook', warning)
 
     def test_is_path_permission(self):
+        """is_path_permission 应识别文件路径权限。"""
         from src.apps.plugin.permissions import is_path_permission
         self.assertTrue(is_path_permission('file.path:/tmp'))
         self.assertFalse(is_path_permission('node.info'))
 
     def test_parse_path_permission(self):
+        """parse_path_permission 应解析路径前缀。"""
         from src.apps.plugin.permissions import parse_path_permission
         self.assertEqual(parse_path_permission('file.path:/tmp/data'), '/tmp/data')
         self.assertEqual(parse_path_permission('node.info'), '')
 
     def test_get_permissions_requiring_approval(self):
+        """需审批清单应包含声明的高风险权限。"""
         from src.apps.plugin.permissions import get_permissions_requiring_approval
         perms = ['node.info', 'network.access', 'sandbox.disable']
         result = get_permissions_requiring_approval(perms)
@@ -10778,12 +11430,14 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertIn('sandbox.disable', perm_names)
 
     def test_get_permissions_requiring_approval_includes_file_path_prefix(self):
+        """审批清单应包含文件路径权限。"""
         from src.apps.plugin.permissions import get_permissions_requiring_approval
         result = get_permissions_requiring_approval([perm_decl('file.path:/tmp/data')])
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['permission'], 'file.path:/tmp/data')
 
     def test_get_permissions_requiring_approval_includes_wildcards(self):
+        """审批清单应包含通配权限。"""
         from src.apps.plugin.permissions import get_permissions_requiring_approval
         result = get_permissions_requiring_approval(perm_decls('node.*', '*'))
         perm_names = [r['permission'] for r in result]
@@ -10791,6 +11445,7 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertIn('*', perm_names)
 
     def test_get_permissions_requiring_approval_skips_optional_permissions(self):
+        """可选权限不应进入审批清单。"""
         from src.apps.plugin.permissions import get_permissions_requiring_approval
         result = get_permissions_requiring_approval({
             'permissions': [
@@ -10801,6 +11456,7 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertEqual(result, [])
 
     def test_get_blocked_modules_for_permissions_no_network(self):
+        """无网络权限时应屏蔽 socket/subprocess 等模块。"""
         from src.apps.plugin.permissions import get_blocked_modules_for_permissions
         blocked = get_blocked_modules_for_permissions([])
         self.assertIn('socket', blocked)
@@ -10809,12 +11465,14 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertIn('asyncio', blocked)
 
     def test_get_blocked_modules_for_permissions_with_network(self):
+        """有网络权限时仍应屏蔽 subprocess 等模块。"""
         from src.apps.plugin.permissions import get_blocked_modules_for_permissions
         blocked = get_blocked_modules_for_permissions(['network.access'])
         self.assertIn('socket', blocked)
         self.assertIn('subprocess', blocked)
 
     def test_plugin_permissions_dict(self):
+        """PLUGIN_PERMISSIONS 应包含关键权限定义。"""
         from src.apps.plugin.permissions import PLUGIN_PERMISSIONS
         self.assertIn('node.info', PLUGIN_PERMISSIONS)
         self.assertIn('sandbox.disable', PLUGIN_PERMISSIONS)
@@ -10825,12 +11483,14 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertIn('配置入口', PLUGIN_PERMISSIONS['frontend.component'])
 
     def test_permission_define_requires_approval(self):
+        """permission.define 需要审批。"""
         from src.apps.plugin.permissions import get_permissions_requiring_approval
         result = get_permissions_requiring_approval([perm_decl('permission.define')])
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['permission'], 'permission.define')
 
     def test_setting_define_medium_required_needs_approval(self):
+        """setting.define 为中风险且必选时需审批。"""
         from src.apps.plugin.permissions import get_permissions_requiring_approval, get_permission_risk
         self.assertEqual(get_permission_risk('setting.define'), 'medium')
         result = get_permissions_requiring_approval([perm_decl('setting.define')])
@@ -10838,38 +11498,46 @@ class PluginPermissionsTests(BaseTestCase):
         self.assertEqual(result[0]['permission'], 'setting.define')
 
     def test_permission_risks_dict(self):
+        """PERMISSION_RISKS 应包含风险等级。"""
         from src.apps.plugin.permissions import PERMISSION_RISKS
         self.assertIn('low', PERMISSION_RISKS)
         self.assertIn('critical', PERMISSION_RISKS)
 
     def test_risk_labels(self):
+        """RISK_LABELS 应提供中文风险标签。"""
         from src.apps.plugin.permissions import RISK_LABELS
         self.assertEqual(RISK_LABELS['low'], '低风险')
         self.assertEqual(RISK_LABELS['critical'], '极高风险')
 
 
 class PluginVenvManagerTests(BaseTestCase):
+    """插件虚拟环境管理器测试：目录、元数据与创建流程。"""
     def setUp(self):
+        """构造单例管理器实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.venv_manager import PluginVenvManager
         self.mgr = PluginVenvManager()
 
     def tearDown(self):
+        """清理单例状态。"""
         super().tearDown()
         _reset_singletons()
 
     def test_singleton(self):
+        """管理器应为单例。"""
         from src.apps.plugin.core.venv_manager import PluginVenvManager
         m2 = PluginVenvManager()
         self.assertIs(self.mgr, m2)
 
     def test_get_venv_dir(self):
+        """默认 venv 目录应位于 DATA_DIR/plugin-venvs/<plugin>。"""
         result = self.mgr.get_venv_dir('/tmp/plugin')
         from django.conf import settings
         self.assertEqual(result, os.path.join(settings.DATA_DIR, 'plugin-venvs', 'plugin'))
 
     def test_get_venv_dir_uses_persistent_root(self):
+        """PLUGIN_VENV_ROOT 环境变量应生效。"""
         with patch.dict(os.environ, {'PLUGIN_VENV_ROOT': '/var/lib/plugin-venvs'}):
             result = self.mgr.get_venv_dir('/tmp/plugin')
         self.assertEqual(
@@ -10878,11 +11546,13 @@ class PluginVenvManagerTests(BaseTestCase):
         )
 
     def test_get_venv_dir_rejects_relative_persistent_root(self):
+        """相对路径的持久化根应被拒绝。"""
         with patch.dict(os.environ, {'PLUGIN_VENV_ROOT': 'relative'}):
             with self.assertRaisesRegex(ValueError, '绝对路径'):
                 self.mgr.get_venv_dir('/tmp/plugin')
 
     def test_metadata_is_persisted_with_external_venv(self):
+        """外部 venv 根下元数据应持久化且以换行结尾。"""
         with tempfile.TemporaryDirectory() as root, \
              tempfile.TemporaryDirectory() as plugin_root, \
              patch.dict(os.environ, {'PLUGIN_VENV_ROOT': root}):
@@ -10906,16 +11576,19 @@ class PluginVenvManagerTests(BaseTestCase):
                 self.assertTrue(metadata_file.read().endswith('\n'))
 
     def test_has_venv_true(self):
+        """venv 存在时应返回 True。"""
         with patch('os.path.isfile', return_value=True):
             self.assertTrue(self.mgr.has_venv('/tmp/plugin'))
 
     def test_has_venv_false(self):
+        """venv 不存在时应返回 False。"""
         with patch('os.path.isfile', return_value=False):
             self.assertFalse(self.mgr.has_venv('/tmp/plugin'))
 
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=False)
     def test_create_venv_success(self, mock_isfile, mock_run):
+        """创建 venv 成功应返回 True。"""
         mock_run.return_value = MagicMock(returncode=0, stdout='', stderr='')
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertTrue(ok)
@@ -10925,6 +11598,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('os.path.isdir', return_value=True)
     @patch('os.path.isfile', return_value=False)
     def test_create_venv_recreates_broken_directory(self, mock_isfile, mock_isdir, mock_run, mock_rmtree):
+        """venv 目录已存在但损坏时应先删除再重建。"""
         mock_run.return_value = MagicMock(returncode=0, stdout='', stderr='')
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertTrue(ok)
@@ -10933,18 +11607,21 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=False)
     def test_create_venv_failure(self, mock_isfile, mock_run):
+        """venv 创建失败应返回 False。"""
         mock_run.return_value = MagicMock(returncode=1, stdout='', stderr='error')
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertFalse(ok)
 
     @patch('os.path.isfile', return_value=True)
     def test_create_venv_already_exists(self, mock_isfile):
+        """venv 已存在时应直接成功。"""
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertTrue(ok)
 
     @patch('subprocess.run', side_effect=subprocess.TimeoutExpired(cmd='venv', timeout=120))
     @patch('os.path.isfile', return_value=False)
     def test_create_venv_timeout(self, mock_isfile, mock_run):
+        """venv 创建超时应失败并提示超时。"""
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertFalse(ok)
         self.assertIn('超时', msg)
@@ -10952,17 +11629,20 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run', side_effect=Exception('unexpected'))
     @patch('os.path.isfile', return_value=False)
     def test_create_venv_exception(self, mock_isfile, mock_run):
+        """venv 创建异常应返回 False。"""
         ok, msg = self.mgr.create_venv('/tmp/plugin')
         self.assertFalse(ok)
 
     @patch('os.path.isfile', return_value=False)
     def test_install_requirements_no_file(self, mock_isfile):
+        """无 requirements 文件时应直接成功。"""
         ok, msg = self.mgr.install_requirements('/tmp/plugin')
         self.assertTrue(ok)
 
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_success(self, mock_isfile, mock_run):
+        """安装依赖成功应写入元数据。"""
         mock_run.return_value = MagicMock(returncode=0, stdout='ok', stderr='')
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
@@ -10980,6 +11660,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_skips_when_hash_matches(self, mock_isfile, mock_run):
+        """哈希一致且 venv 已满足时应跳过安装。"""
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
              patch.object(self.mgr, '_requirements_hash', return_value='abc123'), \
@@ -11025,6 +11706,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_records_hash_when_metadata_satisfies(self, mock_isfile, mock_run):
+        """元数据满足但缺哈希时应补记哈希。"""
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
              patch.object(self.mgr, '_requirements_hash', return_value='abc123'), \
@@ -11045,6 +11727,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_skips_empty_requirements(self, mock_isfile, mock_run):
+        """空依赖列表应跳过安装并记录空清单。"""
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
              patch.object(self.mgr, '_requirements_hash', return_value='abc123'), \
@@ -11064,6 +11747,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_failure(self, mock_isfile, mock_run):
+        """依赖安装失败应返回 False。"""
         mock_run.return_value = MagicMock(returncode=1, stdout='', stderr='error')
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
@@ -11077,6 +11761,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_timeout(self, mock_isfile, mock_run):
+        """依赖安装超时应失败并提示超时。"""
         mock_run.side_effect = subprocess.TimeoutExpired(cmd='pip', timeout=600)
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
@@ -11092,6 +11777,7 @@ class PluginVenvManagerTests(BaseTestCase):
     @patch('subprocess.run')
     @patch('os.path.isfile', return_value=True)
     def test_install_requirements_respects_recent_failure_for_same_hash(self, mock_isfile, mock_run, mock_time):
+        """同一哈希刚失败过时应遵守退避不重试。"""
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, 'validate_requirements', return_value=(True, 'ok')), \
              patch.object(self.mgr, '_requirements_hash', return_value='same-hash'), \
@@ -11107,6 +11793,7 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run')
     def test_install_package_success(self, mock_run):
+        """安装单个包成功应返回 True。"""
         mock_run.return_value = MagicMock(returncode=0, stdout='ok', stderr='')
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, '_read_metadata', return_value={}), \
@@ -11116,6 +11803,7 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run')
     def test_install_package_failure(self, mock_run):
+        """安装单个包失败应返回 False。"""
         mock_run.return_value = MagicMock(returncode=1, stdout='', stderr='error')
         with patch.object(self.mgr, 'has_venv', return_value=True):
             ok, msg = self.mgr.install_package('/tmp/plugin', 'requests')
@@ -11123,6 +11811,7 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run')
     def test_install_package_timeout(self, mock_run):
+        """安装单个包超时应返回 False。"""
         mock_run.side_effect = subprocess.TimeoutExpired(cmd='pip', timeout=300)
         with patch.object(self.mgr, 'has_venv', return_value=True):
             ok, msg = self.mgr.install_package('/tmp/plugin', 'requests')
@@ -11130,6 +11819,7 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run')
     def test_install_package_creates_venv_if_needed(self, mock_run):
+        """venv 不存在时应先创建再安装。"""
         mock_run.return_value = MagicMock(returncode=0, stdout='ok', stderr='')
         with patch.object(self.mgr, 'has_venv', side_effect=[False, True]), \
              patch.object(self.mgr, 'create_venv', return_value=(True, '')), \
@@ -11139,12 +11829,14 @@ class PluginVenvManagerTests(BaseTestCase):
             self.assertTrue(ok)
 
     def test_uninstall_package_no_venv(self):
+        """venv 不存在时卸载应返回 False。"""
         with patch.object(self.mgr, 'has_venv', return_value=False):
             ok, msg = self.mgr.uninstall_package('/tmp/plugin', 'requests')
             self.assertFalse(ok)
 
     @patch('subprocess.run')
     def test_uninstall_package_success(self, mock_run):
+        """卸载包成功应返回 True。"""
         mock_run.return_value = MagicMock(returncode=0, stdout='', stderr='')
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, '_read_metadata', return_value={'installed_packages': ['requests']}), \
@@ -11154,18 +11846,21 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run', side_effect=Exception('fail'))
     def test_uninstall_package_exception(self, mock_run):
+        """卸载异常应返回 False。"""
         with patch.object(self.mgr, 'has_venv', return_value=True), \
              patch.object(self.mgr, '_read_metadata', return_value={}):
             ok, msg = self.mgr.uninstall_package('/tmp/plugin', 'requests')
             self.assertFalse(ok)
 
     def test_list_installed_packages_no_venv(self):
+        """venv 不存在时应返回空列表。"""
         with patch.object(self.mgr, 'has_venv', return_value=False):
             result = self.mgr.list_installed_packages('/tmp/plugin')
             self.assertEqual(result, [])
 
     @patch('subprocess.run')
     def test_list_installed_packages_success(self, mock_run):
+        """应正确解析已安装包列表。"""
         mock_run.return_value = MagicMock(
             returncode=0,
             stdout=json.dumps([{'name': 'requests', 'version': '2.28.0'}]),
@@ -11178,6 +11873,7 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run')
     def test_list_installed_packages_failure(self, mock_run):
+        """查询失败应返回空列表。"""
         mock_run.return_value = MagicMock(returncode=1, stdout='', stderr='error')
         with patch.object(self.mgr, 'has_venv', return_value=True):
             result = self.mgr.list_installed_packages('/tmp/plugin')
@@ -11185,11 +11881,13 @@ class PluginVenvManagerTests(BaseTestCase):
 
     @patch('subprocess.run', side_effect=Exception('fail'))
     def test_list_installed_packages_exception(self, mock_run):
+        """查询异常应返回空列表。"""
         with patch.object(self.mgr, 'has_venv', return_value=True):
             result = self.mgr.list_installed_packages('/tmp/plugin')
             self.assertEqual(result, [])
 
     def test_add_to_path(self):
+        """add_to_path 应把插件 site-packages 加入 sys.path。"""
         site_pkg = self.mgr.site_packages_dir('/tmp/plugin')
         with patch('os.path.isdir', return_value=True):
             self.mgr.add_to_path('p1', '/tmp/plugin')
@@ -11197,27 +11895,32 @@ class PluginVenvManagerTests(BaseTestCase):
             self.mgr.remove_from_path('p1', '/tmp/plugin')
 
     def test_remove_from_path(self):
+        """remove_from_path 应移除插件路径记录。"""
         with patch('os.path.isdir', return_value=True):
             self.mgr.add_to_path('p1', '/tmp/plugin')
             self.mgr.remove_from_path('p1', '/tmp/plugin')
             self.assertNotIn('p1', self.mgr._plugin_paths)
 
     def test_destroy_venv(self):
+        """destroy_venv 应删除 venv 目录。"""
         with patch('os.path.isdir', return_value=True), \
              patch('shutil.rmtree') as mock_rmtree:
             self.mgr.destroy_venv('/tmp/plugin')
             mock_rmtree.assert_called_once()
 
     def test_destroy_venv_not_exists(self):
+        """venv 不存在时销毁不应报错。"""
         with patch('os.path.isdir', return_value=False):
             self.mgr.destroy_venv('/tmp/plugin')
 
     def test_read_metadata_no_file(self):
+        """无元数据文件时应返回默认结构。"""
         with patch('os.path.isfile', return_value=False):
             result = self.mgr._read_metadata('/tmp/plugin')
             self.assertEqual(result, {'installed_packages': []})
 
     def test_read_metadata_with_file(self):
+        """应正确读取元数据文件。"""
         from io import StringIO
 
         metadata = {'installed_packages': ['requests']}
@@ -11228,12 +11931,14 @@ class PluginVenvManagerTests(BaseTestCase):
             self.assertEqual(result['installed_packages'], ['requests'])
 
     def test_read_metadata_corrupted(self):
+        """元数据损坏时应返回默认结构。"""
         with patch('os.path.isfile', return_value=True), \
              patch('builtins.open', MagicMock(side_effect=Exception('corrupt'))):
             result = self.mgr._read_metadata('/tmp/plugin')
             self.assertEqual(result, {'installed_packages': []})
 
     def test_parse_requirements(self):
+        """_parse_requirements 应解析包名并忽略注释与空行。"""
         from io import StringIO
 
         content = "requests>=2.0\nurllib3==1.26\n# comment\n\nflask~=2.0"
@@ -11242,6 +11947,7 @@ class PluginVenvManagerTests(BaseTestCase):
             self.assertEqual(result, ['requests', 'urllib3', 'flask'])
 
     def test_parse_requirements_empty(self):
+        """文件不存在时应返回空列表。"""
         with patch('builtins.open', MagicMock(side_effect=Exception('no file'))):
             result = self.mgr._parse_requirements('/tmp/requirements.txt')
             self.assertEqual(result, [])
@@ -11253,78 +11959,103 @@ class ConcretePlugin(BasePlugin):
     plugin_name = 'Test Concrete Plugin'
 
     def __init__(self):
+        """初始化 Hook 调用记录。"""
         self.hook_calls = []
 
     def on_load(self):
+        """加载 Hook：记录调用。"""
         self.hook_calls.append('on_load')
 
     def on_unload(self):
+        """卸载 Hook：记录调用。"""
         self.hook_calls.append('on_unload')
 
     def on_enable(self):
+        """启用 Hook：记录调用。"""
         self.hook_calls.append('on_enable')
 
     def on_disable(self):
+        """禁用 Hook：记录调用。"""
         self.hook_calls.append('on_disable')
 
     def on_node_online(self, event):
+        """节点上线 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_node_online', event.data))
 
     def on_node_offline(self, event):
+        """节点下线 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_node_offline', event.data))
 
     def on_node_alarm(self, event):
+        """节点告警 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_node_alarm', event.data))
 
     def on_node_alarm_resolved(self, event):
+        """节点告警恢复 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_node_alarm_resolved', event.data))
 
     def on_node_info_updated(self, event):
+        """节点信息更新 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_node_info_updated', event.data))
 
     def on_node_usage_updated(self, event):
+        """节点用量更新 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_node_usage_updated', event.data))
 
     def on_user_login(self, event):
+        """用户登录 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_user_login', event.data))
 
     def on_user_logout(self, event):
+        """用户登出 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_user_logout', event.data))
 
     def on_setting_changed(self, event):
+        """设置变更 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_setting_changed', event.data))
 
     def on_plugin_loaded(self, event):
+        """插件加载 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_plugin_loaded', event.data))
 
     def on_plugin_unloaded(self, event):
+        """插件卸载 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_plugin_unloaded', event.data))
 
     def on_group_created(self, event):
+        """集群创建 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_group_created', event.data))
 
     def on_group_updated(self, event):
+        """集群更新 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_group_updated', event.data))
 
     def on_group_deleted(self, event):
+        """集群删除 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_group_deleted', event.data))
 
     def on_command_start(self, event):
+        """命令开始 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_command_start', event.data))
 
     def on_command_output(self, event):
+        """命令输出 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_command_output', event.data))
 
     def on_command_complete(self, event):
+        """命令完成 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_command_complete', event.data))
 
     def on_file_distribution_created(self, event):
+        """文件分发创建 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_file_distribution_created', event.data))
 
     def on_file_download_success(self, event):
+        """文件下载成功 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_file_download_success', event.data))
 
     def on_file_download_failure(self, event):
+        """文件下载失败 Hook：记录调用与事件数据。"""
         self.hook_calls.append(('on_file_download_failure', event.data))
 
 
@@ -11334,6 +12065,7 @@ class PluginWithoutHooks(BasePlugin):
     plugin_name = 'No Hooks Plugin'
 
     def on_load(self):
+        """基类默认加载行为：无需额外动作。"""
         pass
 
 
@@ -11341,6 +12073,7 @@ class PluginHookLifecycleTests(BaseTestCase):
     """测试生命周期 Hook: on_load, on_unload, on_enable, on_disable"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11356,22 +12089,27 @@ class PluginHookLifecycleTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_load_called(self):
+        """on_load 应记录调用。"""
         self.plugin.on_load()
         self.assertIn('on_load', self.plugin.hook_calls)
 
     def test_on_unload_called(self):
+        """on_unload 应记录调用。"""
         self.plugin.on_unload()
         self.assertIn('on_unload', self.plugin.hook_calls)
 
     def test_on_enable_called(self):
+        """on_enable 应记录调用。"""
         self.plugin.on_enable()
         self.assertIn('on_enable', self.plugin.hook_calls)
 
     def test_on_disable_called(self):
+        """on_disable 应记录调用。"""
         self.plugin.on_disable()
         self.assertIn('on_disable', self.plugin.hook_calls)
 
     def test_lifecycle_order(self):
+        """生命周期 Hook 应按加载、启用、禁用、卸载顺序记录。"""
         self.plugin.on_load()
         self.plugin.on_enable()
         self.plugin.on_disable()
@@ -11383,6 +12121,7 @@ class PluginHookNodeEventTests(BaseTestCase):
     """测试节点事件 Hook: on_node_online, on_node_offline, on_node_alarm 等"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11398,36 +12137,43 @@ class PluginHookNodeEventTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_node_online(self):
+        """节点上线事件应正确记录。"""
         data = {'uuid': 'node-1', 'name': 'test-node'}
         self.plugin.on_node_online(Event('node.online', data))
         self.assertEqual(self.plugin.hook_calls, [('on_node_online', data)])
 
     def test_on_node_offline(self):
+        """节点下线事件应正确记录。"""
         data = {'uuid': 'node-1', 'name': 'test-node'}
         self.plugin.on_node_offline(Event('node.offline', data))
         self.assertEqual(self.plugin.hook_calls, [('on_node_offline', data)])
 
     def test_on_node_alarm(self):
+        """节点告警事件应正确记录。"""
         data = {'uuid': 'node-1', 'module': 'CPU', 'threshold': 90, 'current': 95}
         self.plugin.on_node_alarm(Event('node.alarm', data))
         self.assertEqual(self.plugin.hook_calls, [('on_node_alarm', data)])
 
     def test_on_node_alarm_resolved(self):
+        """节点告警恢复事件应正确记录。"""
         data = {'uuid': 'node-1', 'module': 'CPU'}
         self.plugin.on_node_alarm_resolved(Event('node.alarm_resolved', data))
         self.assertEqual(self.plugin.hook_calls, [('on_node_alarm_resolved', data)])
 
     def test_on_node_info_updated(self):
+        """节点信息更新事件应正确记录。"""
         data = {'uuid': 'node-1', 'hostname': 'new-hostname'}
         self.plugin.on_node_info_updated(Event('node.info_updated', data))
         self.assertEqual(self.plugin.hook_calls, [('on_node_info_updated', data)])
 
     def test_on_node_usage_updated(self):
+        """节点用量更新事件应正确记录。"""
         data = {'uuid': 'node-1', 'cpu': 50, 'memory': 60}
         self.plugin.on_node_usage_updated(Event('node.usage_updated', data))
         self.assertEqual(self.plugin.hook_calls, [('on_node_usage_updated', data)])
 
     def test_multiple_node_events(self):
+        """多个节点事件应依次记录。"""
         self.plugin.on_node_online(Event('node.online', {'uuid': '1'}))
         self.plugin.on_node_alarm(Event('node.alarm', {'uuid': '1'}))
         self.plugin.on_node_alarm_resolved(Event('node.alarm_resolved', {'uuid': '1'}))
@@ -11439,6 +12185,7 @@ class PluginHookUserEventTests(BaseTestCase):
     """测试用户事件 Hook: on_user_login, on_user_logout"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11454,11 +12201,13 @@ class PluginHookUserEventTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_user_login(self):
+        """用户登录事件应正确记录。"""
         data = {'user_id': 1, 'username': 'admin', 'ip': '127.0.0.1'}
         self.plugin.on_user_login(Event('user.login', data))
         self.assertEqual(self.plugin.hook_calls, [('on_user_login', data)])
 
     def test_on_user_logout(self):
+        """用户登出事件应正确记录。"""
         data = {'user_id': 1, 'username': 'admin'}
         self.plugin.on_user_logout(Event('user.logout', data))
         self.assertEqual(self.plugin.hook_calls, [('on_user_logout', data)])
@@ -11468,6 +12217,7 @@ class PluginHookSystemEventTests(BaseTestCase):
     """测试系统事件 Hook: on_setting_changed, on_plugin_loaded/unloaded"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11483,16 +12233,19 @@ class PluginHookSystemEventTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_setting_changed(self):
+        """设置变更事件应正确记录。"""
         data = {'key': 'base.website_name', 'old': 'old', 'new': 'new'}
         self.plugin.on_setting_changed(Event('system.setting_changed', data))
         self.assertEqual(self.plugin.hook_calls, [('on_setting_changed', data)])
 
     def test_on_plugin_loaded(self):
+        """插件加载事件应正确记录。"""
         data = {'plugin_id': 'other-plugin', 'version': '1.0.0'}
         self.plugin.on_plugin_loaded(Event('system.plugin_loaded', data))
         self.assertEqual(self.plugin.hook_calls, [('on_plugin_loaded', data)])
 
     def test_on_plugin_unloaded(self):
+        """插件卸载事件应正确记录。"""
         data = {'plugin_id': 'other-plugin'}
         self.plugin.on_plugin_unloaded(Event('system.plugin_unloaded', data))
         self.assertEqual(self.plugin.hook_calls, [('on_plugin_unloaded', data)])
@@ -11502,6 +12255,7 @@ class PluginHookGroupEventTests(BaseTestCase):
     """测试集群事件 Hook: on_group_created, on_group_updated, on_group_deleted"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11517,16 +12271,19 @@ class PluginHookGroupEventTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_group_created(self):
+        """集群创建事件应正确记录。"""
         data = {'group_id': 1, 'name': 'prod', 'leader': 1, 'nodes': ['n1', 'n2']}
         self.plugin.on_group_created(Event('group.created', data))
         self.assertEqual(self.plugin.hook_calls, [('on_group_created', data)])
 
     def test_on_group_updated(self):
+        """集群更新事件应正确记录。"""
         data = {'group_id': 1, 'changes': {'name': 'staging'}}
         self.plugin.on_group_updated(Event('group.updated', data))
         self.assertEqual(self.plugin.hook_calls, [('on_group_updated', data)])
 
     def test_on_group_deleted(self):
+        """集群删除事件应正确记录。"""
         data = {'group_id': 1, 'name': 'old-group'}
         self.plugin.on_group_deleted(Event('group.deleted', data))
         self.assertEqual(self.plugin.hook_calls, [('group_deleted', data)] if False else [('on_group_deleted', data)])
@@ -11536,6 +12293,7 @@ class PluginHookCommandEventTests(BaseTestCase):
     """测试命令事件 Hook: on_command_start, on_command_output, on_command_complete"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11551,16 +12309,19 @@ class PluginHookCommandEventTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_command_start(self):
+        """命令开始事件应正确记录。"""
         data = {'task_uuid': 't1', 'group_id': 1, 'shell': 'ls -la', 'user': 1}
         self.plugin.on_command_start(Event('command.executed', data))
         self.assertEqual(self.plugin.hook_calls, [('on_command_start', data)])
 
     def test_on_command_output(self):
+        """命令输出事件应正确记录。"""
         data = {'task_uuid': 't1', 'node_uuid': 'n1', 'line': 'file.txt'}
         self.plugin.on_command_output(Event('command.output', data))
         self.assertEqual(self.plugin.hook_calls, [('on_command_output', data)])
 
     def test_on_command_complete(self):
+        """命令完成事件应正确记录。"""
         data = {'task_uuid': 't1', 'node_uuid': 'n1', 'code': 0, 'error': ''}
         # 命令完成结果事件宿主发布名是 command.completed（经域事件桥接）。
         # 历史名 command.complete 已废弃：无宿主发布方、不在内置契约内。
@@ -11572,6 +12333,7 @@ class PluginHookFileEventTests(BaseTestCase):
     """测试文件分发事件 Hook: on_file_distribution_created, on_file_download_success/failure"""
 
     def setUp(self):
+        """构造 test-concrete 插件实例与上下文。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -11587,16 +12349,19 @@ class PluginHookFileEventTests(BaseTestCase):
         self.plugin.set_context(self.ctx)
 
     def test_on_file_distribution_created(self):
+        """文件分发创建事件应正确记录。"""
         data = {'task_uuid': 't1', 'group_id': 1, 'files': ['f1.txt']}
         self.plugin.on_file_distribution_created(Event('file_distribution.created', data))
         self.assertEqual(self.plugin.hook_calls, [('on_file_distribution_created', data)])
 
     def test_on_file_download_success(self):
+        """文件下载成功事件应正确记录。"""
         data = {'task_uuid': 't1', 'node_uuid': 'n1', 'file': 'f1.txt'}
         self.plugin.on_file_download_success(Event('file.download_success', data))
         self.assertEqual(self.plugin.hook_calls, [('on_file_download_success', data)])
 
     def test_on_file_download_failure(self):
+        """文件下载失败事件应正确记录。"""
         data = {'task_uuid': 't1', 'node_uuid': 'n1', 'file': 'f1.txt', 'error': 'timeout'}
         self.plugin.on_file_download_failure(Event('file.download_failure', data))
         self.assertEqual(self.plugin.hook_calls, [('on_file_download_failure', data)])
@@ -11606,56 +12371,67 @@ class EventBusHookSubscriptionTests(BaseTestCase):
     """测试 EventBus 对所有 Hook 事件的订阅和发布"""
 
     def setUp(self):
+        """构造事件总线与接收记录。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
         self.received = []
 
     def _handler(self, event):
+        """记录事件名与数据的订阅处理器。"""
         self.received.append((event.name, event.data))
 
     def test_subscribe_and_publish_node_online(self):
+        """订阅后发布节点上线事件应被收到。"""
         self.bus.subscribe('node.online', 'p1', self._handler)
         self.bus.publish_sync('node.online', {'uuid': 'n1'})
         self.assertEqual(len(self.received), 1)
         self.assertEqual(self.received[0][0], 'node.online')
 
     def test_subscribe_and_publish_node_offline(self):
+        """订阅后发布节点下线事件应被收到。"""
         self.bus.subscribe('node.offline', 'p1', self._handler)
         self.bus.publish_sync('node.offline', {'uuid': 'n1'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_node_alarm(self):
+        """订阅后发布节点告警事件应被收到。"""
         self.bus.subscribe('node.alarm', 'p1', self._handler)
         self.bus.publish_sync('node.alarm', {'uuid': 'n1', 'module': 'CPU'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_group_created(self):
+        """订阅后发布集群创建事件应被收到。"""
         self.bus.subscribe('group.created', 'p1', self._handler)
         self.bus.publish_sync('group.created', {'group_id': 1, 'name': 'prod'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_group_updated(self):
+        """订阅后发布集群更新事件应被收到。"""
         self.bus.subscribe('group.updated', 'p1', self._handler)
         self.bus.publish_sync('group.updated', {'group_id': 1, 'changes': {}})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_group_deleted(self):
+        """订阅后发布集群删除事件应被收到。"""
         self.bus.subscribe('group.deleted', 'p1', self._handler)
         self.bus.publish_sync('group.deleted', {'group_id': 1})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_command_start(self):
+        """订阅后发布命令执行事件应被收到。"""
         self.bus.subscribe('command.executed', 'p1', self._handler)
         self.bus.publish_sync('command.executed', {'task_uuid': 't1', 'shell': 'ls'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_command_output(self):
+        """订阅后发布命令输出事件应被收到。"""
         self.bus.subscribe('command.output', 'p1', self._handler)
         self.bus.publish_sync('command.output', {'task_uuid': 't1', 'line': 'data'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_command_complete(self):
+        """订阅后发布命令完成事件应被收到。"""
         # 用宿主要发布的命令完成事件名（command.completed），不用已废弃的
         # 历史别名 command.complete（已移出内置事件契约）。
         self.bus.subscribe('command.completed', 'p1', self._handler)
@@ -11663,52 +12439,62 @@ class EventBusHookSubscriptionTests(BaseTestCase):
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_file_distribution_created(self):
+        """订阅后发布文件分发创建事件应被收到。"""
         self.bus.subscribe('file_distribution.created', 'p1', self._handler)
         self.bus.publish_sync('file_distribution.created', {'task_uuid': 't1'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_file_download_success(self):
+        """订阅后发布文件下载成功事件应被收到。"""
         self.bus.subscribe('file.download_success', 'p1', self._handler)
         self.bus.publish_sync('file.download_success', {'task_uuid': 't1', 'node_uuid': 'n1'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_file_download_failure(self):
+        """订阅后发布文件下载失败事件应被收到。"""
         self.bus.subscribe('file.download_failure', 'p1', self._handler)
         self.bus.publish_sync('file.download_failure', {'task_uuid': 't1', 'error': 'timeout'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_user_login(self):
+        """订阅后发布用户登录事件应被收到。"""
         self.bus.subscribe('user.login', 'p1', self._handler)
         self.bus.publish_sync('user.login', {'user_id': 1})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_user_logout(self):
+        """订阅后发布用户登出事件应被收到。"""
         self.bus.subscribe('user.logout', 'p1', self._handler)
         self.bus.publish_sync('user.logout', {'user_id': 1})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_setting_changed(self):
+        """订阅后发布设置变更事件应被收到。"""
         self.bus.subscribe('system.setting_changed', 'p1', self._handler)
         self.bus.publish_sync('system.setting_changed', {'key': 'base.website_name'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_plugin_loaded(self):
+        """订阅后发布插件加载事件应被收到。"""
         self.bus.subscribe('system.plugin_loaded', 'p1', self._handler)
         self.bus.publish_sync('system.plugin_loaded', {'plugin_id': 'p2'})
         self.assertEqual(len(self.received), 1)
 
     def test_subscribe_and_publish_plugin_unloaded(self):
+        """订阅后发布插件卸载事件应被收到。"""
         self.bus.subscribe('system.plugin_unloaded', 'p1', self._handler)
         self.bus.publish_sync('system.plugin_unloaded', {'plugin_id': 'p2'})
         self.assertEqual(len(self.received), 1)
 
     def test_unsubscribe_removes_handler(self):
+        """退订后处理器不应再被调用。"""
         self.bus.subscribe('node.online', 'p1', self._handler)
         self.bus.unsubscribe('node.online', 'p1')
         self.bus.publish_sync('node.online', {'uuid': 'n1'})
         self.assertEqual(len(self.received), 0)
 
     def test_unsubscribe_all_removes_all_handlers(self):
+        """批量退订应移除插件全部处理器。"""
         self.bus.subscribe('node.online', 'p1', self._handler)
         self.bus.subscribe('node.offline', 'p1', self._handler)
         self.bus.subscribe('group.created', 'p1', self._handler)
@@ -11719,6 +12505,7 @@ class EventBusHookSubscriptionTests(BaseTestCase):
         self.assertEqual(len(self.received), 0)
 
     def test_multiple_plugins_same_event(self):
+        """多个插件订阅同一事件应各自收到。"""
         received2 = []
         self.bus.subscribe('node.online', 'p1', self._handler)
         self.bus.subscribe('node.online', 'p2', lambda e: received2.append(e.data))
@@ -11727,7 +12514,9 @@ class EventBusHookSubscriptionTests(BaseTestCase):
         self.assertEqual(len(received2), 1)
 
     def test_handler_exception_does_not_break_others(self):
+        """单个处理器异常不应影响其他处理器。"""
         def bad_handler(event):
+            """异常桩：直接抛出运行时错误。"""
             raise RuntimeError('boom')
 
         self.bus.subscribe('node.online', 'p1', bad_handler)
@@ -11736,10 +12525,12 @@ class EventBusHookSubscriptionTests(BaseTestCase):
         self.assertEqual(len(self.received), 1)
 
     def test_publish_no_subscribers(self):
+        """无订阅者时发布不应报错。"""
         self.bus.publish_sync('nonexistent.event', {'data': 1})
         self.assertEqual(len(self.received), 0)
 
     def test_event_object_has_timestamp(self):
+        """事件对象应携带时间戳。"""
         received_events = []
         self.bus.subscribe('node.online', 'p1', lambda e: received_events.append(e))
         self.bus.publish_sync('node.online', {'uuid': 'n1'})
@@ -11747,12 +12538,14 @@ class EventBusHookSubscriptionTests(BaseTestCase):
         self.assertGreater(received_events[0].timestamp, 0)
 
     def test_event_object_has_source_plugin(self):
+        """事件对象应携带来源插件。"""
         received_events = []
         self.bus.subscribe('node.online', 'p1', lambda e: received_events.append(e))
         self.bus.publish_sync('node.online', {'uuid': 'n1'}, source_plugin='my-plugin')
         self.assertEqual(received_events[0].source_plugin, 'my-plugin')
 
     def test_is_valid_event_name_builtin(self):
+        """内置事件名应全部合法。"""
         self.assertTrue(self.bus.is_valid_event_name('node.online'))
         self.assertTrue(self.bus.is_valid_event_name('group.created'))
         self.assertTrue(self.bus.is_valid_event_name('command.executed'))
@@ -11760,33 +12553,40 @@ class EventBusHookSubscriptionTests(BaseTestCase):
         self.assertTrue(self.bus.is_valid_event_name('file.download_failure'))
 
     def test_is_valid_event_name_custom(self):
+        """自定义事件名应合法。"""
         self.assertTrue(self.bus.is_valid_event_name('myplugin:custom_event'))
         self.assertTrue(self.bus.is_valid_event_name('my.plugin.event'))
 
     def test_is_valid_event_name_invalid(self):
+        """非法事件名应被拒绝。"""
         self.assertFalse(self.bus.is_valid_event_name('invalid'))
         self.assertFalse(self.bus.is_valid_event_name(''))
         self.assertFalse(self.bus.is_valid_event_name('no_separator'))
 
     def test_register_custom_event(self):
+        """注册自定义事件后应出现在事件清单中。"""
         self.bus.register_custom_event('myplugin:custom')
         self.assertIn('myplugin:custom', self.bus.get_all_events())
 
     def test_register_custom_event_invalid_raises(self):
+        """注册非法自定义事件应抛出 ValueError。"""
         with self.assertRaises(ValueError):
             self.bus.register_custom_event('invalid')
 
     def test_get_all_events_returns_sorted(self):
+        """事件清单应按字典序返回。"""
         events = self.bus.get_all_events()
         self.assertEqual(events, sorted(events))
 
     def test_get_subscribers(self):
+        """应能查询事件的订阅者。"""
         self.bus.subscribe('node.online', 'p1', self._handler)
         subs = self.bus.get_subscribers('node.online')
         self.assertEqual(len(subs), 1)
         self.assertEqual(subs[0]['plugin_id'], 'p1')
 
     def test_get_subscribers_empty(self):
+        """无订阅者时应返回空列表。"""
         subs = self.bus.get_subscribers('nonexistent')
         self.assertEqual(subs, [])
 
@@ -11795,11 +12595,13 @@ class RegistryNodeActionTests(BaseTestCase):
     """测试 PluginRegistry 节点动作注册"""
 
     def setUp(self):
+        """构造注册表实例。"""
         super().setUp()
         _reset_singletons()
         self.registry = PluginRegistry()
 
     def test_register_node_action(self):
+        """注册节点 action 应可按完整名称查询。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'my_action', handler)
         action = self.registry.get_node_action('plugin:p1:my_action')
@@ -11808,6 +12610,7 @@ class RegistryNodeActionTests(BaseTestCase):
         self.assertEqual(action['original_name'], 'my_action')
 
     def test_register_node_action_with_signature(self):
+        """声明签名的 action 应记录 needs_signature。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'secure_action', handler, needs_signature=True)
         action = self.registry.get_node_action('plugin:p1:secure_action')
@@ -11828,12 +12631,14 @@ class RegistryNodeActionTests(BaseTestCase):
         self.assertTrue(self.registry.plugin_action_needs_signature('plugin:p1:prepare'))
 
     def test_register_node_action_without_signature(self):
+        """未声明签名的 action 默认不要求签名。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'normal_action', handler)
         action = self.registry.get_node_action('plugin:p1:normal_action')
         self.assertFalse(action['needs_signature'])
 
     def test_unregister_node_action(self):
+        """注销节点 action 后应查询不到。"""
         handler = MagicMock()
         self.registry.register_node_action('p1', 'my_action', handler)
         self.registry.unregister_node_action('p1', 'my_action')
@@ -11841,6 +12646,7 @@ class RegistryNodeActionTests(BaseTestCase):
         self.assertIsNone(action)
 
     def test_get_all_node_actions(self):
+        """应返回全部已注册节点 action。"""
         self.registry.register_node_action('p1', 'a1', MagicMock())
         self.registry.register_node_action('p1', 'a2', MagicMock())
         self.registry.register_node_action('p2', 'a3', MagicMock())
@@ -11848,10 +12654,12 @@ class RegistryNodeActionTests(BaseTestCase):
         self.assertEqual(len(all_actions), 3)
 
     def test_get_node_action_not_found(self):
+        """查询不存在的 action 应返回 None。"""
         action = self.registry.get_node_action('nonexistent')
         self.assertIsNone(action)
 
     def test_multiple_plugins_same_action_name(self):
+        """不同插件的同名 action 应相互独立。"""
         self.registry.register_node_action('p1', 'my_action', MagicMock())
         self.registry.register_node_action('p2', 'my_action', MagicMock())
         a1 = self.registry.get_node_action('plugin:p1:my_action')
@@ -11865,11 +12673,13 @@ class RegistryApiRouteTests(BaseTestCase):
     """测试 PluginRegistry API 路由注册"""
 
     def setUp(self):
+        """构造注册表实例。"""
         super().setUp()
         _reset_singletons()
         self.registry = PluginRegistry()
 
     def test_register_api_route(self):
+        """注册 API 路由应可按插件查询。"""
         handler = MagicMock()
         self.registry.register_api_route('p1', '/my-endpoint', handler)
         routes = self.registry.get_all_api_routes()
@@ -11878,18 +12688,21 @@ class RegistryApiRouteTests(BaseTestCase):
         self.assertEqual(routes['p1'][0]['path'], 'my-endpoint')
 
     def test_register_api_route_with_methods(self):
+        """显式 methods 应原样记录。"""
         handler = MagicMock()
         self.registry.register_api_route('p1', '/my-endpoint', handler, methods=['GET'])
         routes = self.registry.get_all_api_routes()
         self.assertEqual(routes['p1'][0]['methods'], ['GET'])
 
     def test_register_api_route_default_methods(self):
+        """未指定 methods 时默认 GET 与 POST。"""
         handler = MagicMock()
         self.registry.register_api_route('p1', '/my-endpoint', handler)
         routes = self.registry.get_all_api_routes()
         self.assertEqual(routes['p1'][0]['methods'], ['GET', 'POST'])
 
     def test_register_multiple_routes(self):
+        """多插件多路由应分别登记。"""
         self.registry.register_api_route('p1', '/a', MagicMock())
         self.registry.register_api_route('p1', '/b', MagicMock())
         self.registry.register_api_route('p2', '/c', MagicMock())
@@ -11909,6 +12722,7 @@ class RegistryApiRouteTests(BaseTestCase):
             self.registry.register_api_route('p1', '/frontend/assets', MagicMock())
 
     def test_get_all_api_routes_empty(self):
+        """无路由时应返回空字典。"""
         routes = self.registry.get_all_api_routes()
         self.assertEqual(routes, {})
 
@@ -11917,11 +12731,13 @@ class RegistryFrontendComponentTests(BaseTestCase):
     """测试 PluginRegistry 前端组件注册"""
 
     def setUp(self):
+        """构造注册表实例。"""
         super().setUp()
         _reset_singletons()
         self.registry = PluginRegistry()
 
     def test_register_frontend_component(self):
+        """注册前端组件应完整记录菜单元数据。"""
         self.registry.register_frontend_component(
             'p1', 'MyPage', 'page', 'index.js',
             route_path='/my-page', menu_title='My Page', menu_icon='icon',
@@ -11948,6 +12764,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(components['p1'][0]['menu_parent_order'], 70)
 
     def test_register_frontend_component_with_assets(self):
+        """组件应记录前端依赖与样式。"""
         self.registry.register_frontend_component(
             'p1', 'MyPage', 'page', 'index.vue',
             frontend_dependencies=['viewerjs'],
@@ -11967,6 +12784,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
             )
 
     def test_register_menu_item_without_entry(self):
+        """menu_item 组件无需 entry 文件。"""
         self.registry.register_frontend_component(
             'p1', 'Menu', 'menu_item', '',
             route_path='/my-page', menu_title='My Page', menu_icon='icon'
@@ -11977,12 +12795,14 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(components['p1'][0]['route_path'], '/my-page')
 
     def test_register_multiple_components(self):
+        """同一插件可注册多个组件。"""
         self.registry.register_frontend_component('p1', 'Page1', 'page', 'p1.js')
         self.registry.register_frontend_component('p1', 'Widget1', 'widget', 'w1.js')
         components = self.registry.get_all_frontend_components()
         self.assertEqual(len(components['p1']), 2)
 
     def test_unregister_plugin_removes_all(self):
+        """卸载插件应清除全部前端、配置、action 与路由注册。"""
         self.registry.register_frontend_component('p1', 'Page1', 'page', 'p1.js')
         self.registry.register_config_entry('p1', 'Config', 'Config.vue')
         self.registry.register_node_action('p1', 'a1', MagicMock())
@@ -11994,6 +12814,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(self.registry.get_all_api_routes(), {})
 
     def test_get_frontend_components_for_menu(self):
+        """菜单应按 menu_order 升序且仅含声明标题的组件。"""
         self.registry.register_frontend_component(
             'p1', 'Page1', 'page', 'p1.js', menu_title='Page 1', menu_order=2,
             menu_section='system',
@@ -12018,6 +12839,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(menu[1]['menu_section'], 'system')
 
     def test_get_frontend_components_for_menu_skips_missing_db_plugin(self):
+        """数据库中不存在的插件应被跳过。"""
         self.registry.register_frontend_component(
             'p1', 'Page1', 'page', 'p1.js', menu_title='Page 1'
         )
@@ -12027,6 +12849,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(menu, [])
 
     def test_get_config_entries_for_enabled_plugins(self):
+        """配置入口应仅返回启用插件的条目。"""
         self.registry.register_config_entry('p1', 'Config', 'Config.vue', title='Config')
         self.registry.register_config_entry('p2', 'Config', 'Config.vue', title='Hidden')
         with patch('src.apps.plugin.models.Plugin') as MockPlugin:
@@ -12036,6 +12859,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(entries[0]['plugin_id'], 'p1')
 
     def test_register_dashboard_component(self):
+        """仪表盘组件应记录尺寸约束。"""
         self.registry.register_frontend_component(
             'p1',
             'Dashboard',
@@ -12056,6 +12880,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(components[0]['dashboard']['allowed_sizes'], ['small', 'large'])
 
     def test_register_dashboard_module_success(self):
+        """仪表盘模块注册应生成布局约束。"""
         self.create_plugin(name='p1', status='enabled')
         self.registry.register_dashboard_module(
             'p1',
@@ -12082,6 +12907,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(modules[0]['layoutConstraints']['defaultW'], 4)
 
     def test_register_dashboard_module_duplicate_module_type_fails(self):
+        """重复 moduleType 应被拒绝。"""
         self.registry.register_dashboard_module(
             'p1',
             'plugin.shared.module',
@@ -12098,6 +12924,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
             )
 
     def test_register_dashboard_module_invalid_metadata_fails(self):
+        """非法颜色与显示模式应被拒绝。"""
         with self.assertRaises(ValueError):
             self.registry.register_dashboard_module(
                 'p1',
@@ -12117,6 +12944,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
             )
 
     def test_register_dashboard_module_accepts_safe_mdi_plugin_icons(self):
+        """安全的 mdi 图标应被接受。"""
         self.create_plugin(name='p1', status='enabled')
         self.registry.register_frontend_component(
             'p1',
@@ -12145,6 +12973,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         )
 
     def test_register_dashboard_module_rejects_unsafe_icon_value(self):
+        """含脚本的图标值应被拒绝。"""
         with self.assertRaises(ValueError):
             self.registry.register_dashboard_module(
                 'p1',
@@ -12155,6 +12984,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
             )
 
     def test_dashboard_frontend_component_is_registered_as_module(self):
+        """仪表盘前端组件应自动注册为模块。"""
         self.create_plugin(name='p1', status='enabled')
         self.registry.register_frontend_component(
             'p1',
@@ -12172,6 +13002,7 @@ class RegistryFrontendComponentTests(BaseTestCase):
         self.assertEqual(modules[0]['layoutConstraints']['defaultW'], 5)
 
     def test_get_dashboard_modules_for_enabled_plugins_skips_disabled_plugins(self):
+        """禁用插件的仪表盘模块应被跳过。"""
         self.create_plugin(name='p1', status='enabled', manifest={'name': 'Enabled Plugin'})
         self.create_plugin(name='p2', status='disabled', manifest={'name': 'Disabled Plugin'})
         self.registry.register_frontend_component(
@@ -12190,12 +13021,14 @@ class RegistryScreenHookTests(BaseTestCase):
     """测试 PluginRegistry 大屏 Hook 注册"""
 
     def setUp(self):
+        """构造注册表实例。"""
         super().setUp()
         _reset_singletons()
         self.registry = PluginRegistry()
 
     @patch('src.apps.screen.hooks.registry.ScreenHookRegistry')
     def test_register_screen_hook(self, MockRegistry):
+        """注册大屏 Hook 应委托给 ScreenHookRegistry。"""
         mock_instance = MagicMock()
         MockRegistry.return_value = mock_instance
         self.registry.register_screen_hook('p1', 'transform_data', {'priority': 1})
@@ -12203,6 +13036,7 @@ class RegistryScreenHookTests(BaseTestCase):
 
     @patch('src.apps.screen.hooks.registry.ScreenHookRegistry')
     def test_unregister_screen_hooks(self, MockRegistry):
+        """卸载插件应注销其大屏 Hook。"""
         mock_instance = MagicMock()
         MockRegistry.return_value = mock_instance
         self.registry.unregister_plugin_screen_hooks('p1')
@@ -12213,12 +13047,14 @@ class PluginContextPermissionTests(BaseTestCase):
     """测试 PluginContext.has_permission 各种场景"""
 
     def setUp(self):
+        """构造事件总线与注册表。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
         self.registry = PluginRegistry()
 
     def _ctx(self, permissions, sandbox_disabled=False, plugin_dir='/tmp/test'):
+        """构造指定权限的插件上下文。"""
         return PluginContext(
             plugin_id='test', event_bus=self.bus, registry=self.registry,
             permissions=permissions, plugin_dir=plugin_dir,
@@ -12226,6 +13062,7 @@ class PluginContextPermissionTests(BaseTestCase):
         )
 
     def test_wildcard_permission(self):
+        """* 通配应放行普通权限但拒绝作用域插件权限。"""
         ctx = self._ctx(['*'])
         self.assertTrue(ctx.has_permission('anything'))
         self.assertTrue(ctx.has_permission('node.info'))
@@ -12233,72 +13070,87 @@ class PluginContextPermissionTests(BaseTestCase):
         self.assertFalse(ctx.has_permission('plugin.hook:provider-registry.verify'))
 
     def test_exact_permission(self):
+        """精确权限应命中且不越界。"""
         ctx = self._ctx(['node.info', 'node.command'])
         self.assertTrue(ctx.has_permission('node.info'))
         self.assertTrue(ctx.has_permission('node.command'))
         self.assertFalse(ctx.has_permission('file.read'))
 
     def test_prefix_wildcard_permission(self):
+        """node.* 前缀通配应命中 node 权限。"""
         ctx = self._ctx(['node.*'])
         self.assertTrue(ctx.has_permission('node.info'))
         self.assertTrue(ctx.has_permission('node.command'))
         self.assertFalse(ctx.has_permission('file.read'))
 
     def test_scoped_plugin_wildcard_permission(self):
+        """作用域通配应只匹配指定插件。"""
         ctx = self._ctx(['plugin.hook', 'plugin.hook:captcha-*.verify'])
         self.assertTrue(ctx.has_permission('plugin.hook:captcha-traditional.verify'))
         self.assertTrue(ctx.has_permission('plugin.hook:captcha-turnstile.verify'))
         self.assertFalse(ctx.has_permission('plugin.hook:oauth2-github.verify'))
 
     def test_file_path_permission_exact(self):
+        """文件路径前缀权限应精确匹配。"""
         ctx = self._ctx(['file.path:/data/plugins/myplugin'])
         self.assertTrue(ctx.has_permission('file.path:/data/plugins/myplugin/config.json'))
         self.assertFalse(ctx.has_permission('file.path:/etc/passwd'))
 
     def test_file_path_permission_wildcard(self):
+        """file.path 通配应放行任意路径。"""
         ctx = self._ctx(['file.path'])
         self.assertTrue(ctx.has_permission('file.path:/any/path'))
 
     def test_no_permissions(self):
+        """无权限时全部拒绝。"""
         ctx = self._ctx([])
         self.assertFalse(ctx.has_permission('node.info'))
         self.assertFalse(ctx.has_permission('anything'))
 
     def test_has_network_access(self):
+        """声明 network.access 应允许网络访问。"""
         ctx = self._ctx(['network.access'])
         self.assertTrue(ctx.has_network_access())
 
     def test_has_network_access_sandbox_disabled(self):
+        """沙箱关闭时无需声明即允许网络访问。"""
         ctx = self._ctx([], sandbox_disabled=True)
         self.assertTrue(ctx.has_network_access())
 
     def test_no_network_access(self):
+        """未声明时不应允许网络访问。"""
         ctx = self._ctx([])
         self.assertFalse(ctx.has_network_access())
 
     def test_has_package_install(self):
+        """声明 package.install 应允许安装。"""
         ctx = self._ctx(['package.install'])
         self.assertTrue(ctx.has_package_install())
 
     def test_has_package_manage(self):
+        """package.manage 应同时允许安装。"""
         ctx = self._ctx(['package.manage'])
         self.assertTrue(ctx.has_package_install())
 
     def test_no_package_install(self):
+        """未声明时不应允许安装。"""
         ctx = self._ctx([])
         self.assertFalse(ctx.has_package_install())
 
     def test_get_allowed_file_paths(self):
+        """应返回去重后的授权路径。"""
         ctx = self._ctx(['file.path:/data/a', 'file.path:/data/b', 'node.info'])
         paths = ctx.get_allowed_file_paths()
         self.assertEqual(set(paths), {'/data/a', '/data/b'})
 
     def test_get_allowed_file_paths_empty(self):
+        """未授权文件路径时应返回空列表。"""
         ctx = self._ctx(['node.info'])
         paths = ctx.get_allowed_file_paths()
         self.assertEqual(paths, [])
 
     def test_get_plugin_data_dir(self):
+        """插件数据目录应自动创建。"""
         import tempfile
         with tempfile.TemporaryDirectory() as tmpdir:
             ctx = self._ctx([], plugin_dir=tmpdir)
@@ -12312,12 +13164,14 @@ class BasePluginPermissionTests(BaseTestCase):
     """测试 BasePlugin 便利方法的权限检查"""
 
     def setUp(self):
+        """构造事件总线与注册表。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
         self.registry = PluginRegistry()
 
     def _make_plugin(self, permissions, capability_set=None):
+        """构造指定权限的插件实例。"""
         ctx = PluginContext(
             plugin_id='test', event_bus=self.bus, registry=self.registry,
             permissions=permissions, plugin_dir='/tmp/test',
@@ -12329,11 +13183,13 @@ class BasePluginPermissionTests(BaseTestCase):
         return plugin
 
     def test_get_nodes_requires_node_info(self):
+        """无 node.info 权限时 get_nodes 应抛 PermissionError。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.get_nodes()
 
     def test_get_nodes_with_permission(self):
+        """有 node.info 权限时 get_nodes 应正常返回。"""
         plugin = self._make_plugin(['node.info'])
         with patch('src.apps.node_manager.models.Node') as MockNode:
             MockNode.objects.all.return_value.select_related.return_value = []
@@ -12341,51 +13197,61 @@ class BasePluginPermissionTests(BaseTestCase):
             self.assertEqual(result, [])
 
     def test_get_node_requires_node_info(self):
+        """无 node.info 权限时 get_node 应抛 PermissionError。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.get_node('uuid')
 
     def test_get_setting_requires_setting_read(self):
+        """无 setting.read 权限时读取设置应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.get_setting('enabled')
 
     def test_set_setting_requires_setting_write(self):
+        """无 setting.write 权限时写入设置应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.set_setting('enabled', True)
 
     def test_register_setting_requires_setting_define(self):
+        """无 setting.define 权限时注册设置应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.register_setting('enabled', default=True, label='启用')
 
     def test_register_permission_requires_permission_define(self):
+        """无 permission.define 权限时注册权限应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.register_permission('view', '查看插件')
 
     def test_register_audit_action_requires_audit_define(self):
+        """无 audit.define 权限时注册审计 action 应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.register_audit_action('同步数据')
 
     def test_write_audit_requires_audit_write(self):
+        """无 audit.write 权限时写审计应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.write_audit(self.admin_user, '同步数据')
 
     def test_http_get_requires_network_access(self):
+        """无 network.access 权限时 http_get 应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.http_get('http://example.com')
 
     def test_http_post_requires_network_access(self):
+        """无 network.access 权限时 http_post 应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.http_post('http://example.com')
 
     def test_http_get_uses_declared_network_egress(self):
+        """http_get 应使用声明的出口策略。"""
         from src.apps.plugin.core.capabilities import NetworkEgressGrant, RuntimeCapabilitySet
 
         capability_set = RuntimeCapabilitySet(
@@ -12411,6 +13277,7 @@ class BasePluginPermissionTests(BaseTestCase):
         self.assertEqual(egress_definition.name, 'webhook')
 
     def test_http_get_rejects_unknown_network_egress(self):
+        """未知出口策略应被拒绝。"""
         from src.apps.plugin.core.capabilities import RuntimeCapabilitySet
 
         capability_set = RuntimeCapabilitySet(
@@ -12424,67 +13291,80 @@ class BasePluginPermissionTests(BaseTestCase):
             plugin.http_get('https://example.com/hook', egress='missing')
 
     def test_read_file_requires_file_read(self):
+        """无 file.read 权限时读文件应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.read_file('test.txt')
 
     def test_read_file_rejects_write_mode(self):
+        """读权限不允许写模式。"""
         plugin = self._make_plugin(['file.read'])
         with self.assertRaises(PermissionError):
             plugin.read_file('test.txt', mode='w')
 
     def test_write_file_requires_file_write(self):
+        """无 file.write 权限时写文件应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.write_file('test.txt', 'content')
 
     def test_write_file_rejects_read_mode(self):
+        """写权限不允许读模式。"""
         plugin = self._make_plugin(['file.write'])
         with self.assertRaises(PermissionError):
             plugin.write_file('test.txt', 'content', mode='r')
 
     def test_execute_command_requires_command_execute(self):
+        """无 command.execute 权限时执行命令应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.execute_command(1, 'ls')
 
     def test_user_has_two_factor_requires_auth_two_factor(self):
+        """无 auth.two_factor 权限时查询 2FA 状态应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.user_has_two_factor(self.admin_user.id)
 
     def test_verify_user_two_factor_requires_auth_two_factor(self):
+        """无 auth.two_factor 权限时验证 2FA 应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.verify_user_two_factor(self.admin_user.id, '123456')
 
     def test_create_group_requires_group_manage(self):
+        """无 group.manage 权限时创建集群应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.create_group('test-group')
 
     def test_create_distribution_task_requires_file_distribute(self):
+        """无 file.distribute 权限时创建分发任务应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.create_distribution_task(1, [], '/tmp')
 
     def test_register_screen_hook_requires_screen_hook(self):
+        """无 screen.hook 权限时注册大屏 Hook 应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.register_screen_hook('transform_data', {})
 
     def test_kill_node_process_requires_node_command(self):
+        """无 node.command 权限时终止节点进程应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.kill_node_process('uuid', 1234)
 
     def test_send_to_node_sync_requires_node_command(self):
+        """无 node.command 权限时同步下发节点命令应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.send_to_node_sync('uuid', 'reboot')
 
     @patch('src.apps.plugin.base.default_plugin_rpc.invoke')
     def test_send_to_node_sync_uses_node_command_bus(self, mock_invoke):
+        """同步下发应经插件 RPC 通道派发签名 action。"""
         plugin = self._make_plugin(['node.command'])
 
         plugin.send_to_node_sync('uuid', 'reboot', {'force': True})
@@ -12497,6 +13377,7 @@ class BasePluginPermissionTests(BaseTestCase):
         )
 
     def test_set_node_alarm_requires_node_command(self):
+        """无 node.command 权限时设置节点告警应被拒绝。"""
         plugin = self._make_plugin([])
         with self.assertRaises(PermissionError):
             plugin.set_node_alarm('uuid', {})
@@ -12506,6 +13387,7 @@ class AutoSubscribeHookTests(BaseTestCase):
     """测试 _auto_subscribe_hooks 自动订阅被重写的 Hook"""
 
     def setUp(self):
+        """构造事件总线与注册表。"""
         super().setUp()
         _reset_singletons()
         self.bus = EventBus()
@@ -12541,6 +13423,7 @@ class AutoSubscribeHookTests(BaseTestCase):
         self.assertGreater(len(self.bus.get_subscribers('command.executed')), 0)
 
     def test_non_overridden_hooks_not_subscribed(self):
+        """未重写 Hook 的插件不应自动订阅。"""
         ctx = PluginContext(
             plugin_id='no-hooks', event_bus=self.bus, registry=self.registry,
             permissions=['*'], plugin_dir='/tmp/test',
@@ -12556,6 +13439,7 @@ class HookEventMapTests(BaseTestCase):
     """测试 HOOK_EVENT_MAP 包含所有必要的映射"""
 
     def test_all_node_hooks_mapped(self):
+        """节点 Hook 应全部有事件映射。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         self.assertIn('on_node_online', HOOK_EVENT_MAP)
         self.assertIn('on_node_offline', HOOK_EVENT_MAP)
@@ -12565,35 +13449,41 @@ class HookEventMapTests(BaseTestCase):
         self.assertIn('on_node_usage_updated', HOOK_EVENT_MAP)
 
     def test_all_user_hooks_mapped(self):
+        """用户 Hook 应全部有事件映射。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         self.assertIn('on_user_login', HOOK_EVENT_MAP)
         self.assertIn('on_user_logout', HOOK_EVENT_MAP)
 
     def test_all_system_hooks_mapped(self):
+        """系统 Hook 应全部有事件映射。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         self.assertIn('on_setting_changed', HOOK_EVENT_MAP)
         self.assertIn('on_plugin_loaded', HOOK_EVENT_MAP)
         self.assertIn('on_plugin_unloaded', HOOK_EVENT_MAP)
 
     def test_all_group_hooks_mapped(self):
+        """集群 Hook 应全部有事件映射。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         self.assertIn('on_group_created', HOOK_EVENT_MAP)
         self.assertIn('on_group_updated', HOOK_EVENT_MAP)
         self.assertIn('on_group_deleted', HOOK_EVENT_MAP)
 
     def test_all_command_hooks_mapped(self):
+        """命令 Hook 应全部有事件映射。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         self.assertIn('on_command_start', HOOK_EVENT_MAP)
         self.assertIn('on_command_output', HOOK_EVENT_MAP)
         self.assertIn('on_command_complete', HOOK_EVENT_MAP)
 
     def test_all_file_hooks_mapped(self):
+        """文件 Hook 应全部有事件映射。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         self.assertIn('on_file_distribution_created', HOOK_EVENT_MAP)
         self.assertIn('on_file_download_success', HOOK_EVENT_MAP)
         self.assertIn('on_file_download_failure', HOOK_EVENT_MAP)
 
     def test_hook_event_names_are_valid(self):
+        """映射的事件名应全部合法。"""
         from src.apps.plugin.base import HOOK_EVENT_MAP
         bus = EventBus()
         for hook_name, event_name in HOOK_EVENT_MAP.items():
@@ -12604,7 +13494,9 @@ class HookEventMapTests(BaseTestCase):
 
 
 class PluginUninstallAckTests(BaseTestCase):
+    """插件卸载确认（ACK）流程测试。"""
     def setUp(self):
+        """重置并获取插件管理器单例。"""
         super().setUp()
         from src.apps.plugin.core.manager import PluginManager
         PluginManager.reset()
@@ -12613,6 +13505,7 @@ class PluginUninstallAckTests(BaseTestCase):
         self.addCleanup(PluginManager.reset)
 
     def test_success_ack_completes_and_deletes_after_all_nodes_confirm(self):
+        """全部节点确认后应完成并删除插件。"""
         from django.core.cache import cache
         from src.apps.plugin.models import Plugin
 
@@ -12630,6 +13523,7 @@ class PluginUninstallAckTests(BaseTestCase):
         self.assertFalse(Plugin.objects.filter(name='ack-plugin').exists())
 
     def test_failed_ack_rolls_back_status_and_keeps_plugin_record(self):
+        """确认失败应回滚状态并保留插件记录。"""
         from django.core.cache import cache
         from src.apps.plugin.models import Plugin
 
@@ -12657,6 +13551,7 @@ class PluginUninstallAckTests(BaseTestCase):
         self.assertTrue(Plugin.objects.filter(name='failed-ack-plugin').exists())
 
     def test_duplicate_ack_is_idempotent(self):
+        """重复确认应幂等。"""
         from django.core.cache import cache
 
         self.create_plugin(name='duplicate-ack-plugin', status='disabled')
@@ -12670,6 +13565,7 @@ class PluginUninstallAckTests(BaseTestCase):
         self.assertEqual(progress['processed_nodes'].count('node-a'), 1)
 
     def test_offline_node_is_rescheduled_without_marking_processed(self):
+        """离线节点应重新排队且不标记已处理。"""
         from django.core.cache import cache
 
         self.create_plugin(name='offline-plugin', status='uninstalling')
@@ -12688,7 +13584,9 @@ class PluginUninstallAckTests(BaseTestCase):
 
 
 class PluginV1SchemaModelTests(BaseTestCase):
+    """插件 V1 manifest 与 schema 版本模型测试。"""
     def test_plugin_v1_manifest_fields_have_defaults(self):
+        """V1 manifest 字段应有默认值。"""
         plugin = self.create_plugin(name='schema-default-plugin')
 
         self.assertEqual(plugin.manifest_version, 1)
@@ -12697,6 +13595,7 @@ class PluginV1SchemaModelTests(BaseTestCase):
         self.assertEqual(plugin.validation_errors, [])
 
     def test_plugin_schema_version_unique_per_plugin_schema_and_version(self):
+        """插件 schema 版本应按插件、名称与版本唯一。"""
         plugin = self.create_plugin(name='schema-version-plugin')
         PluginSchemaVersion.objects.create(
             plugin=plugin,
@@ -12784,6 +13683,7 @@ class PluginRegistryTransactionalTests(TransactionBaseTestCase):
     """
 
     def setUp(self):
+        """构造注册表实例。"""
         super().setUp()
         _reset_singletons()
         from src.apps.plugin.core.registry import PluginRegistry
@@ -12791,15 +13691,18 @@ class PluginRegistryTransactionalTests(TransactionBaseTestCase):
         self.registry = PluginRegistry()
 
     def tearDown(self):
+        """清理单例状态。"""
         _reset_singletons()
         super().tearDown()
 
     def _make_plugin(self, plugin_id='test-plugin'):
+        """构造插件桩。"""
         mock_plugin = MagicMock()
         mock_plugin.plugin_id = plugin_id
         return mock_plugin
 
     def _make_context(self, plugin_id, permissions, sandbox_disabled=True):
+        """构造插件上下文。"""
         from src.apps.plugin.base import PluginContext
         from src.apps.plugin.core.event_bus import EventBus
 
