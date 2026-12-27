@@ -1,3 +1,5 @@
+"""通知契约：宿主模块向消息中心发送通知的请求、结果与发布器协议。"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -34,13 +36,18 @@ class NotificationRequest:
 
 @dataclass(frozen=True)
 class NotificationDeliveryResult:
+    """一次通知投递的结果统计。"""
+
     delivered_count: int
     skipped_count: int
     message_id: int | None = None
 
 
 class HostNotificationPublisher(Protocol):
+    """宿主通知发布器协议：接收通知请求并返回投递结果。"""
+
     def send(self, request: NotificationRequest) -> NotificationDeliveryResult:
+        """发送一条通知请求。"""
         ...
 
 

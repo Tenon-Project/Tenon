@@ -20,17 +20,21 @@ class _FakeProvider(AIProvider):
     """固定返回预设结果的提供者。"""
 
     def __init__(self, result: AIResult) -> None:
+        """保存预设的评估结果。"""
         self.result = result
 
     @property
     def name(self) -> str:
+        """返回提供者标识名称。"""
         return "fake:test"
 
     def assess(self, command: str, timeout_s: float = 10.0) -> AIResult:
+        """直接返回预设结果，不发起真实调用。"""
         return self.result
 
 
 def _kind() -> GuardKindSpec:
+    """构造带 shell.command 评估器的测试 kind 声明。"""
     return GuardKindSpec(
         id="test.shell",
         owner="test",
@@ -95,7 +99,10 @@ def test_assessor_caches_successful_result() -> None:
     calls = {"count": 0}
 
     class _CountingProvider(_FakeProvider):
+        """累加调用计数的提供者，用于验证缓存命中。"""
+
         def assess(self, command: str, timeout_s: float = 10.0) -> AIResult:
+            """累加调用计数后返回预设结果。"""
             calls["count"] += 1
             return self.result
 

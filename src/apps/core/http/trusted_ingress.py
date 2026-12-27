@@ -1,4 +1,4 @@
-"""Generic verification for reverse-proxy-only request metadata."""
+"""仅反向代理可达的请求元信息的通用校验：受信入口密钥读取与令牌比对。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ TRUSTED_INGRESS_SECRET_FILE_ENVIRONMENT = "TRUSTED_INGRESS_SECRET_FILE"
 
 
 def read_trusted_ingress_secret(path: str) -> str:
+    """读取并校验受信入口密钥文件：常规文件、大小受限、字符集与长度达标。"""
     candidate = Path(path)
     if not candidate.is_file() or candidate.is_symlink():
         raise ValueError("trusted ingress secret file must be a regular file")
@@ -29,6 +30,7 @@ def read_trusted_ingress_secret(path: str) -> str:
 
 
 def verify_trusted_ingress_token(expected_secret: str, actual_token: object) -> bool:
+    """以恒定时间比较实际令牌与期望密钥，密钥为空时恒为 False。"""
     actual = str(actual_token or "")
     return bool(expected_secret) and hmac.compare_digest(actual, expected_secret)
 

@@ -26,6 +26,7 @@ class ConnectorRegistry:
     _instance: "ConnectorRegistry | None" = None
 
     def __new__(cls) -> "ConnectorRegistry":
+        """单例构造：首次创建时初始化连接器字典。"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._connectors = {}
@@ -33,6 +34,7 @@ class ConnectorRegistry:
 
     @property
     def connectors(self) -> dict[str, dict]:
+        """返回内部连接器定义字典（未拷贝）。"""
         return self._connectors
 
     def register(self, payload: dict) -> dict:
@@ -249,6 +251,7 @@ class ConnectorRegistry:
         return registered
 
     def _normalize_connector(self, payload: dict) -> dict:
+        """校验并归一化连接器定义：补全默认 Hook、别名、排序与配置状态字段。"""
         if not isinstance(payload, dict):
             raise ValueError("LLM 连接器定义必须是对象")
 
@@ -289,6 +292,7 @@ class ConnectorRegistry:
         return normalized
 
     def _public_connector(self, connector: dict) -> dict:
+        """构造对外公开的连接器字段子集（不含内部 Hook 与必填设置）。"""
         return {
             "id": connector["id"],
             "connector_id": connector["id"],
@@ -305,12 +309,14 @@ class ConnectorRegistry:
         }
 
     def _sorted_connectors(self) -> list[dict]:
+        """按 order、名称、id 排序返回连接器定义副本列表。"""
         return sorted(
             (dict(connector) for connector in self._connectors.values()),
             key=lambda item: (item.get("order", 100), item.get("name", ""), item.get("id", "")),
         )
 
     def _find_connector_id(self, connector_id: str) -> str:
+        """按 id 或别名查找连接器规范 id，未找到返回空串。"""
         if connector_id in self._connectors:
             return connector_id
         for candidate_id, connector in self._connectors.items():
@@ -319,10 +325,12 @@ class ConnectorRegistry:
         return ""
 
     def _connector_by_id(self, connector_id: str) -> dict | None:
+        """按 id 或别名获取连接器定义，未找到返回 None。"""
         found_id = self._find_connector_id(connector_id)
         return self._connectors.get(found_id) if found_id else None
 
     def _select_connector(self, connector_id: str) -> dict | None:
+        """选择生效连接器：指定 id/别名优先，否则唯一启用项或默认偏好项。"""
         enabled = [connector for connector in self._sorted_connectors() if connector.get("enabled", True)]
         if connector_id:
             for connector in enabled:
@@ -339,6 +347,7 @@ class ConnectorRegistry:
         return enabled[0] if enabled else None
 
     def _connector_error(self, connector_id: str) -> RuntimeError:
+        """构造连接器不可用的错误信息，附带可用连接器列表。"""
         connectors = self.list_all(include_disabled=False)
         if not connectors:
             return RuntimeError("未发现已注册的 LLM 连接器，请启用并配置一个 LLM 连接器插件。")
@@ -434,6 +443,7 @@ def _plugin_setting_values(plugin_id: str, specs: list[dict], defaults: dict[str
 
 
 def _setting_has_value(value: Any) -> bool:
+    """判断设置值是否非空（去空白后非空串即视为已配置）。"""
     return bool(str(value or "").strip())
 
 
@@ -462,6 +472,7 @@ def _read_connector_setting_values(plugin_id: str, setting_names: Iterable[str])
 
 
 def _bool_value(value: Any, *, default: bool = False) -> bool:
+    """把多种真值写法（bool/字符串 1/true/yes/on 等）解析为布尔值。"""
     if value is None:
         return default
     if isinstance(value, bool):
@@ -478,6 +489,7 @@ connector_registry = ConnectorRegistry()
 
 
 def _connector_id_from_payload(payload: Any) -> str:
+    """从请求载荷的多个兼容键中提取连接器 id。"""
     if isinstance(payload, dict):
         return _clean(
             payload.get("id")
@@ -490,6 +502,7 @@ def _connector_id_from_payload(payload: Any) -> str:
 
 
 def _model_name_from_payload(payload: dict) -> str:
+    """从请求载荷的多个兼容键中提取模型名称。"""
     return _clean(
         payload.get("model_name")
         or payload.get("model")
@@ -500,6 +513,7 @@ def _model_name_from_payload(payload: dict) -> str:
 
 
 def _connector_option(connector: dict) -> dict:
+    """把连接器定义转换为下拉选项形态（标题附禁用/未配置状态后缀）。"""
     connector_id = _clean(connector.get("id") or connector.get("connector_id"))
     name = _clean(connector.get("name")) or connector_id
     status_parts = []
@@ -521,6 +535,7 @@ def _connector_option(connector: dict) -> dict:
 
 
 def _aliases(values, connector_id: str) -> list[str]:
+    """整理别名列表：去空去重，并把连接器 id 置于首位。"""
     aliases: list[str] = []
     for value in values or []:
         alias = _clean(value)
@@ -532,14 +547,17 @@ def _aliases(values, connector_id: str) -> list[str]:
 
 
 def _purpose(payload: dict) -> str:
+    """从载荷解析用途标记：yolo 或默认 chat。"""
     return "yolo" if _clean((payload or {}).get("purpose")).lower() == "yolo" else "chat"
 
 
 def _clean(value: Any) -> str:
+    """把任意值安全转为去空白字符串。"""
     return str(value or "").strip()
 
 
 def _int(value: Any, default: int) -> int:
+    """尽力转整数，失败时返回默认值。"""
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -547,4 +565,5 @@ def _int(value: Any, default: int) -> int:
 
 
 def _failure(code: str, message: str) -> dict:
+    """构造模型列表查询失败的统一响应结构。"""
     return {"ok": False, "code": code, "message": message, "models": []}

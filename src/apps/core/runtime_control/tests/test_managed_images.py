@@ -1,3 +1,5 @@
+"""受管镜像准入测试：构建结果核验、所有者/架构/资源池绑定与撤销语义。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -28,10 +30,12 @@ DIGEST = "sha256:" + hashlib.sha256(MANIFEST.encode()).hexdigest()
 
 
 def _request(**overrides):
+    """构造镜像准入请求字典，可用 overrides 覆盖字段。"""
     return {"job_id": JOB, "arch": ARCH, "image_digest": DIGEST, "recipe_hash": RECIPE, **overrides}
 
 
 def _receipt(**overrides):
+    """构造构建器成功回执字典，可用 overrides 覆盖字段以模拟异常结果。"""
     return {"job_id": JOB, "arch": ARCH, "recipe_hash": RECIPE, "digest": DIGEST,
             "state": "succeeded", "scan": "clean", "finished_at": datetime.now(timezone.utc).isoformat(), "registry_repository": REPOSITORY,
             "image_ref": REPOSITORY + "@" + DIGEST, "manifest": MANIFEST,
@@ -40,6 +44,7 @@ def _receipt(**overrides):
 
 
 def _configure(settings, tmp_path, pool_id, *, owner=OWNER, **overrides):
+    """写入受管镜像策略文件并指向 settings，返回路径与策略内容。"""
     path = tmp_path / "policies.json"
     value = {"builder_origin": ORIGIN, "repository": REPOSITORY,
              "token_file": str(tmp_path / "token"), "ca_file": None,
@@ -57,6 +62,7 @@ def _configure(settings, tmp_path, pool_id, *, owner=OWNER, **overrides):
     {"manifest": MANIFEST + " "}, {"scan_ref": ""}, {"lock_ref": ""},
 ])
 def test_admission_rejects_unverified_source_result(settings, tmp_path, monkeypatch, changed):
+    """构建回执状态、扫描、作业、架构、仓库或清单不匹配时准入被拒绝。"""
     from src.apps.core.runtime_control.models import RuntimeManagedImageAdmission
     _configure(settings, tmp_path, uuid.uuid4())
     monkeypatch.setattr(managed_images, "_fetch_builder_result", lambda *_: _receipt(**changed))
@@ -71,8 +77,10 @@ def test_admission_rejects_unverified_source_result(settings, tmp_path, monkeypa
     {"arch": "arm64"}, {"job_id": "../../outside"}, {"recipe_hash": "wrong"},
 ])
 def test_admission_rejects_untyped_authority_injection(settings, tmp_path, monkeypatch, invalid):
+    """请求中注入非法所有者、URL、仓库等字段时在触达构建器前被拒绝。"""
     _configure(settings, tmp_path, uuid.uuid4())
     def fail(*args):
+        """占位回调：非法请求不应触达构建器，触达即判定失败。"""
         pytest.fail("invalid request must not reach builder")
     monkeypatch.setattr(managed_images, "_fetch_builder_result", fail)
     with pytest.raises(ValueError):
@@ -81,6 +89,7 @@ def test_admission_rejects_untyped_authority_injection(settings, tmp_path, monke
 
 @pytest.mark.django_db
 def test_admitted_digest_is_bound_to_owner_arch_pool_and_retirement(settings, tmp_path, monkeypatch):
+    """准入摘要绑定所有者/架构/资源池，策略移除与撤销后均 fail-closed。"""
     from src.apps.core.runtime_control.models import RuntimeManagedImageAdmission, RuntimePoolHostMembership
     from src.apps.core.runtime_control.registry import NoEligibleRuntimeHost, RuntimePlacementService, RuntimePoolUnavailable
 
@@ -119,7 +128,7 @@ def test_admitted_digest_is_bound_to_owner_arch_pool_and_retirement(settings, tm
     assert not service.eligible_hosts(pool_id=pool.id, requirement=_placement_requirement(image_digest=DIGEST, architecture="arm64", owner_plugin_id=OWNER))
     assert not service.eligible_hosts(pool_id=pool.id, requirement=_placement_requirement(image_digest=DIGEST, owner_plugin_id="other-plugin"))
     assert not service.eligible_hosts(pool_id=pool.id, requirement=_placement_requirement(image_digest=DIGEST))
-    assert service.eligible_hosts(pool_id=pool.id, requirement=_placement_requirement())  # legacy policy unchanged
+    assert service.eligible_hosts(pool_id=pool.id, requirement=_placement_requirement())  # 旧策略保持不变
     from src.apps.plugin.tests.ports.test_runtime_control_port import _gateway
     choices = {"pool_id": str(pool.id), "storage_mode": "node_local", "cpu_millicores": 1000,
                "memory_bytes": 2 * 1024**3, "disk_bytes": 10 * 1024**3,
@@ -134,8 +143,8 @@ def test_admitted_digest_is_bound_to_owner_arch_pool_and_retirement(settings, tm
     managed_row = next(row for row in pool_rows if row["id"] == str(managed_pool.id))
     assert managed_row["architectures"] == [ARCH] and managed_row["available"] is True
     path.write_text(json.dumps({OWNER: policy}))
-    # Both legacy architectures are operator allowlisted, but the preferred
-    # ARM64 host is full; target selection must try the eligible x86_64 host.
+    # 两种旧架构都在运维 allowlist 中，但首选的 ARM64 宿主已满；
+    # 目标选择必须尝试符合条件的 x86_64 宿主。
     from src.apps.core.runtime_control.models import RuntimeHost
     RuntimeHost.objects.filter(pool_memberships__pool=pool, architecture="arm64").update(starting_count=2)
     legacy_choices = {**choices, "candidates": [{"architecture": "arm64", "image_digest": IMAGE_DIGEST},
@@ -158,7 +167,7 @@ def test_admitted_digest_is_bound_to_owner_arch_pool_and_retirement(settings, tm
     assert placement.placement.owner_plugin_id == OWNER
     with pytest.raises(PermissionError, match="retained"):
         managed_images.revoke_managed_image(owner=OWNER, value={"architecture": ARCH, "image_digest": DIGEST})
-    # Historical placement retained, but no current lease/placement exists.
+    # 保留历史放置记录，但不再存在当前租约/放置。
     placement.placement.is_current = False
     placement.placement.save(update_fields=["is_current"])
     assert managed_images.revoke_managed_image(owner="other-plugin", value={"architecture": ARCH, "image_digest": DIGEST})["revoked"]
@@ -167,13 +176,13 @@ def test_admitted_digest_is_bound_to_owner_arch_pool_and_retirement(settings, tm
     assert not service.eligible_hosts(pool_id=pool.id, requirement=requirements)
     with pytest.raises(PermissionError, match="revoked"):
         managed_images.admit_managed_image(owner=OWNER, value=_request())
-    # A distinct but old successful build cannot bypass a retirement.
+    # 另一个不同的旧成功构建不能绕过已撤销状态。
     monkeypatch.setattr(managed_images, "_fetch_builder_result", lambda *_: _receipt(
         job_id=JOB.replace(":1", ":2"), finished_at=(datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(),
     ))
     with pytest.raises(PermissionError, match="revoked"):
         managed_images.admit_managed_image(owner=OWNER, value=_request(job_id=JOB.replace(":1", ":2")))
-    # Policy removal and ambiguous source mapping both remain fail-closed.
+    # 策略移除与来源映射歧义均保持 fail-closed。
     path.write_text(json.dumps({OWNER: policy, "other-plugin": policy}))
     assert not service.eligible_hosts(pool_id=pool.id, requirement=requirements)
     with pytest.raises(managed_images.ManagedImageUnavailable):
@@ -185,6 +194,7 @@ def test_admitted_digest_is_bound_to_owner_arch_pool_and_retirement(settings, tm
 
 @pytest.mark.django_db
 def test_permission_and_owner_bound_placement_capability(settings, tmp_path, monkeypatch):
+    """镜像准入与放置解析按调用方权限、所有者绑定与宿主状态严格过滤。"""
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
     from src.apps.core.runtime_control.registry import RuntimePlacementService
     from src.apps.plugin.tests.ports.test_runtime_control_port import _gateway
@@ -213,6 +223,7 @@ def test_permission_and_owner_bound_placement_capability(settings, tmp_path, mon
     regular = User.objects.create(userName="managed-admission-regular", password="test", passwordSalt=uuid.uuid4().hex)
     monkeypatch.setattr(auth_service, "is_super_admin_user", lambda user_id: user_id == admin.id)
     def invoke(caller, capability, name, user):
+        """构造指定调用方、能力与用户的调用上下文管理器。"""
         return InvocationContextManager(create_invocation_context(caller_plugin_id=caller, target_plugin_id=OWNER,
             capability=capability, callable_name=name, actor_user_id=user))
     with invoke("guard", "plugin.guard", "execute", admin.id):
@@ -259,7 +270,7 @@ def test_permission_and_owner_bound_placement_capability(settings, tmp_path, mon
 
 @pytest.mark.django_db
 def test_tls_builder_roundtrip_and_redirect_rejected(settings, tmp_path):
-    """Actual HTTPS transport: certificate, auth, exact path, digest and denied redirect."""
+    """真实 HTTPS 传输：证书、鉴权、精确路径、摘要校验与拒绝重定向。"""
     import ipaddress
     import ssl
     from datetime import datetime, timedelta, UTC
@@ -289,10 +300,14 @@ def test_tls_builder_roundtrip_and_redirect_rejected(settings, tmp_path):
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
+        """测试用 TLS HTTP 处理器：校验 Bearer 令牌与精确路径，其余返回错误。"""
+
         def log_message(self, *_args):
+            """静默请求日志，避免测试输出噪音。"""
             pass
 
         def do_GET(self):
+            """处理 GET 请求：按路径返回回执、401、404 或 302 重定向。"""
             seen.append((self.path, self.headers.get("Authorization")))
             if self.headers.get("Authorization") != "Bearer " + token:
                 self.send_error(401)
@@ -337,11 +352,11 @@ def test_tls_builder_roundtrip_and_redirect_rejected(settings, tmp_path):
             managed_images.admit_managed_image(owner=OWNER, value=_request(job_id=JOB.replace(":1", ":2")))
         assert [path for path, _ in seen] == ["/v1/jobs/" + JOB + "/verify", "/v1/jobs/" + JOB, "/v1/jobs/" + JOB.replace(":1", ":2"), "/v1/jobs/" + JOB.replace(":1", ":2") + "/verify"]
         assert all(auth == "Bearer " + token for _, auth in seen)
-        # Builder returns not-found for a missing pinned image.
+        # 构建器对缺失的固定镜像返回 not-found。
         with pytest.raises(managed_images.ManagedImageUnavailable):
             managed_images.admit_managed_image(owner=OWNER, value=_request(job_id=JOB.replace(":1", ":3")))
         assert seen[-1][0].endswith(":3/verify")
-        # Missing configured TLS trust must fail, not downgrade to insecure HTTP.
+        # 缺失已配置的 TLS 信任必须失败，不得降级为不安全 HTTP。
         _configure(settings, tmp_path, uuid.uuid4(), builder_origin=origin, token_file=str(token_file), ca_file=None)
         with pytest.raises(managed_images.ManagedImageUnavailable):
             managed_images.admit_managed_image(owner=OWNER, value=_request())
@@ -353,11 +368,11 @@ def test_tls_builder_roundtrip_and_redirect_rejected(settings, tmp_path):
 
 @pytest.mark.django_db
 def test_optional_real_isolated_builder_to_host_placement(settings, tmp_path, monkeypatch):
-    """Opt-in manual smoke: real isolated builder/registry, real host SDK and DB.
+    """可选手动冒烟：真实隔离构建器/仓库、真实宿主 SDK 与数据库。
 
-    The ordinary suite uses its own TLS test server and never needs an external
-    service or a secret. This manual smoke must target a disposable local
-    builder and uses pytest's isolated database, never the deployment DB.
+    常规测试套件使用自带的 TLS 测试服务器，从不依赖外部服务或密钥。
+    本手动冒烟必须指向一次性的本地构建器，并使用 pytest 的隔离数据库，
+    绝不使用部署数据库。
     """
     import os
     from urllib.parse import urlsplit

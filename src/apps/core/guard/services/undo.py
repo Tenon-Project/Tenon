@@ -44,6 +44,7 @@ class UndoPayload:
     revision: int = 0
 
     def __post_init__(self) -> None:
+        """校验 undo_of 为合法 UUID。"""
         try:
             _uuid.UUID(str(self.undo_of or "").strip())
         except (TypeError, ValueError, AttributeError) as exc:
@@ -65,6 +66,7 @@ def load_original(undo_of: str):
 
 
 def _original_scope(row) -> ScopeRef | None:
+    """从原记录提取资源范围引用，范围字段不全时返回 None。"""
     if not row.scope_kind or not row.scope_id:
         return None
     return ScopeRef(kind=row.scope_kind, id=row.scope_id)
@@ -74,6 +76,7 @@ class DerivedUndoHandlers:
     """把撤销执行委托给原类型的 handlers。"""
 
     def __init__(self, base_kind: GuardKindSpec, base_handlers: UndoCapableHandlers) -> None:
+        """保存原类型声明与其处理函数，供撤销执行委托。"""
         self._base_kind = base_kind
         self._base_handlers = base_handlers
 

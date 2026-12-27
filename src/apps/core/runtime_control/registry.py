@@ -1,3 +1,5 @@
+"""Runtime 资源放置注册表：宿主能力筛选、放置决策与容量诊断。"""
+
 from __future__ import annotations
 
 import re
@@ -32,10 +34,12 @@ from .models import (
 
 
 class RuntimePoolUnavailable(RuntimeError):
+    """运行时资源池不可用（不存在、未启用、排空或健康异常）。"""
     pass
 
 
 class NoEligibleRuntimeHost(RuntimeError):
+    """运行时资源池中没有符合要求的宿主。"""
     pass
 
 
@@ -53,6 +57,7 @@ _SQLITE_PLACEMENT_LOCK = Lock()
 
 
 def _uuid_string(value: object, field: str) -> str:
+    """校验并返回规范化的小写 UUID 字符串。"""
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a UUID string")
     try:
@@ -65,18 +70,21 @@ def _uuid_string(value: object, field: str) -> str:
 
 
 def _positive(value: object, field: str) -> int:
+    """校验值为正整数（排除 bool）并原样返回。"""
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{field} must be a positive integer")
     return value
 
 
 def _owner_plugin_id(value: object) -> str:
+    """校验插件 ID 符合命名规则并原样返回。"""
     if not isinstance(value, str) or not _OWNER_PLUGIN_ID.fullmatch(value):
         raise ValueError("owner_plugin_id is invalid")
     return value
 
 
 def _canonical_architecture(value: object) -> str:
+    """将 CPU 架构别名归一化为规范名称（如 amd64 -> x86_64）。"""
     text = str(value or "").strip().lower()
     normalized = _ARCHITECTURE_ALIASES.get(text)
     if normalized is None:
@@ -86,6 +94,8 @@ def _canonical_architecture(value: object) -> str:
 
 @dataclass(slots=True)
 class RuntimePlacementRequirement:
+    """一次运行时放置请求的资源与资源需求描述。"""
+
     resource_id: str
     image_digest: str
     architecture: str
@@ -96,6 +106,7 @@ class RuntimePlacementRequirement:
     owner_plugin_id: str | None = None
 
     def __post_init__(self) -> None:
+        """校验并归一化字段：UUID、插件 ID、镜像摘要、架构与存储模式。"""
         self.resource_id = _uuid_string(self.resource_id, "resource_id")
         if self.owner_plugin_id is not None:
             self.owner_plugin_id = _owner_plugin_id(self.owner_plugin_id)
@@ -111,6 +122,8 @@ class RuntimePlacementRequirement:
 
 @dataclass(frozen=True)
 class RuntimeHostCandidate:
+    """通过能力与容量筛选的候选宿主快照。"""
+
     host_id: str
     node_uuid: str | None
     host_instance_id: str
@@ -128,11 +141,15 @@ class RuntimeHostCandidate:
 
 @dataclass(frozen=True)
 class RuntimePlacementResult:
+    """放置决策结果：当前放置记录及本次是否新建。"""
+
     placement: RuntimePlacement
     created: bool
 
 
 class RuntimeHostProvider(Protocol):
+    """运行时宿主候选提供者协议。"""
+
     def eligible_hosts(
         self,
         *,
@@ -140,15 +157,20 @@ class RuntimeHostProvider(Protocol):
         requirement: RuntimePlacementRequirement,
         now: datetime,
     ) -> tuple[RuntimeHostCandidate, ...]:
+        """返回指定资源池下满足放置需求的候选宿主列表。"""
         ...
 
 
 class RuntimeHostProviderRegistry:
+    """运行时宿主提供者注册表，支持冻结防止运行期替换。"""
+
     def __init__(self) -> None:
+        """初始化空注册表与未冻结状态。"""
         self._providers: dict[str, RuntimeHostProvider] = {}
         self._frozen = False
 
     def register(self, name: str, provider: RuntimeHostProvider) -> None:
+        """注册指定名称的宿主提供者，注册表冻结后拒绝。"""
         normalized = str(name or "").strip()
         if self._frozen:
             raise RuntimeError("resource runtime host provider registry is frozen")
@@ -157,16 +179,20 @@ class RuntimeHostProviderRegistry:
         self._providers[normalized] = provider
 
     def get(self, name: str) -> RuntimeHostProvider:
+        """按名称获取宿主提供者，不存在时抛出 KeyError。"""
         try:
             return self._providers[str(name)]
         except KeyError as exc:
             raise KeyError(f"resource runtime host provider is unavailable: {name}") from exc
 
     def freeze(self) -> None:
+        """冻结注册表，之后禁止再注册新提供者。"""
         self._frozen = True
 
 
 class OrmRuntimeHostProvider:
+    """基于 ORM 查询的运行时宿主候选提供者实现。"""
+
     def eligible_hosts(
         self,
         *,
@@ -174,6 +200,7 @@ class OrmRuntimeHostProvider:
         requirement: RuntimePlacementRequirement,
         now: datetime,
     ) -> tuple[RuntimeHostCandidate, ...]:
+        """筛选满足镜像、架构、存储与容量约束的候选宿主并排序返回。"""
         if requirement.image_digest not in pool.allowed_image_digests and not managed_image_allowed(
             owner=requirement.owner_plugin_id, pool_id=pool.id,
             architecture=requirement.architecture, image_digest=requirement.image_digest,
@@ -201,6 +228,7 @@ class OrmRuntimeHostProvider:
 
     @staticmethod
     def _filter_target(queryset: QuerySet, pool: RuntimePool) -> QuerySet:
+        """按资源池目标类型过滤目标宿主查询集。"""
         if pool.target_kind == RuntimePoolTargetKind.PANEL_LOCAL:
             return queryset.filter(host_kind=RuntimeHostKind.PANEL_LOCAL, node__isnull=True)
         if pool.target_kind == RuntimePoolTargetKind.DEDICATED_HOSTS:
@@ -226,6 +254,7 @@ class OrmRuntimeHostProvider:
 
     @staticmethod
     def _resolved_group_node_ids(pool: RuntimePool):
+        """解析节点组规则对应的节点 ID 集合（动态组用解析结果，静态组用成员）。"""
         from src.apps.group.manager.models import NodeGroupMembership, NodeGroupResolution, NodeGroupRule
 
         if pool.node_group_id is None:
@@ -248,6 +277,7 @@ class OrmRuntimeHostProvider:
         requirement: RuntimePlacementRequirement,
         ignore_capacity: bool = False,
     ) -> RuntimeHostCandidate | None:
+        """校验单个宿主是否满足放置需求，满足则返回候选快照。"""
         try:
             host_architecture = _canonical_architecture(host.architecture)
             pool_architectures = {_canonical_architecture(item) for item in pool.architectures}
@@ -311,6 +341,7 @@ class OrmRuntimeHostProvider:
         candidates: list[RuntimeHostCandidate],
         requirement: RuntimePlacementRequirement,
     ) -> bool:
+        """基于目标宿主分配事实校验资源池硬上限是否仍有余量。"""
         if not candidates or min(
             pool.cpu_capacity_millicores,
             pool.memory_capacity_bytes,
@@ -319,7 +350,7 @@ class OrmRuntimeHostProvider:
             pool.max_starting,
         ) <= 0:
             return False
-        # Pool hard limits are checked against target-host allocation facts, not against free capacity sums.
+        # 资源池硬上限基于目标宿主的分配事实校验，而非空闲容量求和。
         allocations = list(target_hosts.values_list(
             "allocated_cpu_millicores",
             "allocated_memory_bytes",
@@ -342,6 +373,7 @@ class OrmRuntimeHostProvider:
 
     @staticmethod
     def _sort_key(candidate: RuntimeHostCandidate) -> tuple[float, float, int, str]:
+        """候选宿主排序键：启动占比、运行占比、可用内存与宿主 ID。"""
         return (
             candidate.starting_count / candidate.max_starting,
             candidate.running_count / candidate.max_running,
@@ -351,6 +383,7 @@ class OrmRuntimeHostProvider:
 
 
 def _default_registry() -> RuntimeHostProviderRegistry:
+    """构建默认注册表：注册 ORM 提供者并冻结。"""
     registry = RuntimeHostProviderRegistry()
     registry.register("orm", OrmRuntimeHostProvider())
     registry.freeze()
@@ -361,7 +394,7 @@ default_runtime_host_registry = _default_registry()
 
 
 def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacementRequirement, ...]) -> dict[str, object]:
-    """Return a bounded advisory capacity snapshot without exposing host or tenant identities."""
+    """返回受限的容量诊断快照，不暴露宿主与租户身份信息。"""
     if not requirements:
         raise ValueError('runtime capacity requirements are empty')
     first = requirements[0]
@@ -369,6 +402,7 @@ def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacem
     if any((item.cpu_millicores, item.memory_bytes, item.disk_bytes) != tuple(requested.values()) for item in requirements):
         raise ValueError('runtime capacity requirements differ')
     def failure(code, *, available=None, scope=None, dimensions=()):
+        """组装容量不足的诊断结果字典。"""
         details = {'requested': requested}
         if available is not None and all(0 <= item <= 2**53 - 1 for item in available.values()):
             details.update(available=available, scope=scope, dimensions=list(dimensions))
@@ -383,7 +417,7 @@ def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacem
             return failure('runtime_pool_down')
         provider = OrmRuntimeHostProvider()
         targets = provider._filter_target(RuntimeHost.objects.all(), pool)
-        # Same lock order as LeaseService._reserve_capacity: pool then target hosts by id.
+        # 加锁顺序与 LeaseService._reserve_capacity 一致：先锁资源池，再按 id 锁目标宿主。
         hosts = list(targets.select_for_update().order_by('id'))
         allocation_fields = ('allocated_cpu_millicores', 'allocated_memory_bytes', 'allocated_disk_bytes')
         capacity_fields = ('cpu_capacity_millicores', 'memory_capacity_bytes', 'disk_capacity_bytes')
@@ -394,7 +428,7 @@ def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacem
                               starting_slots=max(0, pool.max_starting - sum(host.starting_count for host in hosts)))
         required = (*requested.values(), 1, 1)
         shortage = tuple(dim for dim, free, need in zip(dimensions, available_pool.values(), required) if free < need)
-        # Do not expose pool counters for disallowed images/architecture/target scope.
+        # 不允许的镜像/架构/目标范围不暴露资源池计数。
         ready = targets.filter(status=RuntimeHostStatus.READY, draining=False, probe_expires_at__gt=timezone.now(),
             capability_verified_at__isnull=False)
         if pool.target_kind in {RuntimePoolTargetKind.NODE_GROUP, RuntimePoolTargetKind.FIXED_NODE}:
@@ -422,7 +456,7 @@ def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacem
                         starting_slots=max(0, host.max_starting - host.starting_count))
             host_free.append(free)
         if any(all(free >= need for free, need in zip(row.values(), required)) for row in host_free):
-            # Capacity changed after the failed selection, or a different placement condition failed.
+            # 失败选择之后容量发生变化，或是其他放置条件不满足。
             return failure('runtime_pool_placement_unavailable')
         aggregate = {key: min(available_pool[key], sum(row[key] for row in host_free)) for key in available_pool}
         shortage = tuple(dim for dim, free, need in zip(dimensions, aggregate.values(), required) if free < need)
@@ -432,12 +466,15 @@ def diagnose_runtime_capacity(*, pool_id: str, requirements: tuple[RuntimePlacem
 
 
 class RuntimePlacementService:
+    """运行时放置服务：候选宿主筛选、宿主选择与放置记录建立。"""
+
     def __init__(
         self,
         *,
         registry: RuntimeHostProviderRegistry | None = None,
         provider_name: str = "orm",
     ):
+        """初始化放置服务，指定宿主提供者注册表与提供者名称。"""
         self._registry = registry or default_runtime_host_registry
         self._provider_name = provider_name
 
@@ -448,6 +485,7 @@ class RuntimePlacementService:
         requirement: RuntimePlacementRequirement,
         now: datetime | None = None,
     ) -> tuple[RuntimeHostCandidate, ...]:
+        """返回指定资源池中满足放置需求的候选宿主列表。"""
         if not isinstance(requirement, RuntimePlacementRequirement):
             raise TypeError("requirement must be RuntimePlacementRequirement")
         try:
@@ -475,6 +513,7 @@ class RuntimePlacementService:
         requirement: RuntimePlacementRequirement,
         now: datetime | None = None,
     ) -> RuntimeHostCandidate:
+        """选择排序最前的候选宿主，无候选时抛出异常。"""
         candidates = self.eligible_hosts(pool_id=pool_id, requirement=requirement, now=now)
         if not candidates:
             raise NoEligibleRuntimeHost("runtime pool has no eligible host")
@@ -489,14 +528,15 @@ class RuntimePlacementService:
         storage_location_ref: str,
         now: datetime | None = None,
     ) -> RuntimePlacementResult:
+        """确保资源存在当前放置记录：已有则校验一致，否则在事务内建立新放置。"""
         if not isinstance(requirement, RuntimePlacementRequirement):
             raise TypeError("requirement must be RuntimePlacementRequirement")
         normalized_pool_id = _uuid_string(str(pool_id), "pool_id")
         normalized_owner = _owner_plugin_id(owner_plugin_id)
         if requirement.owner_plugin_id not in (None, normalized_owner):
             raise RuntimePoolUnavailable("runtime image admission owner differs from runtime request")
-        # The owner originates at the trusted host SDK adapter. Never use an
-        # untrusted request's asserted owner to authorize an image.
+        # 所有者来自受信宿主 SDK 适配器。绝不能使用不可信请求
+        # 声称的所有者来授权镜像。
         requirement = replace(requirement, owner_plugin_id=normalized_owner)
         if not isinstance(storage_location_ref, str) or storage_location_ref not in {
             f"resource-volume://{requirement.resource_id}",
@@ -615,6 +655,7 @@ class RuntimePlacementService:
         requirement: RuntimePlacementRequirement,
         storage_location_ref: str,
     ) -> bool:
+        """判断当前放置与新需求之间是否仅镜像摘要不同（即镜像轮换）。"""
         return (
             placement.owner_plugin_id == owner_plugin_id
             and str(placement.pool_id) == pool_id
@@ -638,6 +679,7 @@ class RuntimePlacementService:
         storage_location_ref: str,
         now: datetime | None,
     ) -> RuntimePlacementResult:
+        """执行镜像轮换：作废旧放置并在同一宿主上建立新镜像的放置记录。"""
         guard = _SQLITE_PLACEMENT_LOCK if connection.vendor == "sqlite" else nullcontext()
         with guard, transaction.atomic():
             RuntimeEpochCounter.objects.get_or_create(
@@ -734,6 +776,7 @@ class RuntimePlacementService:
         storage_location_ref: str,
         now: datetime | None,
     ) -> None:
+        """校验当前放置与运行时请求一致，且所在宿主仍可用。"""
         if placement.owner_plugin_id != owner_plugin_id:
             raise RuntimePoolUnavailable("current placement owner differs from runtime request")
         if (

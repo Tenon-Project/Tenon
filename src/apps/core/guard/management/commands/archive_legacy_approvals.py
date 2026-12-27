@@ -17,9 +17,11 @@ class Command(BaseCommand):
     help = "把旧审批与 Agent 审批记录归档到 guard_archive_legacy"
 
     def add_arguments(self, parser) -> None:
+        """注册 --dry-run 参数（只统计不写入）。"""
         parser.add_argument("--dry-run", action="store_true", help="只统计不写入")
 
     def handle(self, *args, **options) -> None:
+        """依次归档旧审批与 Agent 审批，输出归档统计。"""
         dry_run = bool(options.get("dry_run"))
         archived = 0
         source_counts: dict[str, int] = {}

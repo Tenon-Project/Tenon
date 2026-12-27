@@ -1,4 +1,4 @@
-"""ConstraintSpec validation — 唯一约束和业务约束校验。"""
+"""ConstraintSpec 校验——唯一约束和业务约束校验。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +9,8 @@ from django.apps import apps
 
 @dataclass(frozen=True)
 class ConstraintSpec:
+    """单条约束声明：名称、目标模型、字段组合与违反原因说明。"""
+
     name: str
     model: str
     fields: tuple[str, ...]
@@ -18,6 +20,7 @@ class ConstraintSpec:
 class ConstraintViolation(Exception):
     """约束违反异常。"""
     def __init__(self, spec: ConstraintSpec, actual_values: dict):
+        """记录被违反的约束声明与实际字段值，并拼装错误消息。"""
         self.spec = spec
         self.actual_values = actual_values
         super().__init__(

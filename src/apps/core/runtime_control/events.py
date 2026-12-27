@@ -1,3 +1,5 @@
+"""运行时事件契约：事件解析、处理器注册表与分发。"""
+
 from __future__ import annotations
 
 import inspect
@@ -10,14 +12,17 @@ from threading import RLock
 
 
 class RuntimeEventError(ValueError):
+    """运行时事件字段或结构校验失败。"""
     pass
 
 
 class RuntimeEventHandlerUnavailable(RuntimeError):
+    """事件所有者未注册处理器。"""
     pass
 
 
 class RuntimeEventDispatchError(RuntimeError):
+    """事件处理器执行或返回值校验失败。"""
     pass
 
 
@@ -37,6 +42,7 @@ _EVENT_FIELDS = frozenset(
 
 
 def _uuid(value: object, field: str) -> str:
+    """校验并返回规范化的小写 UUID 字符串。"""
     if not isinstance(value, str):
         raise RuntimeEventError(f"{field} must be a UUID")
     try:
@@ -49,6 +55,7 @@ def _uuid(value: object, field: str) -> str:
 
 
 def _positive_integer(value: object, field: str) -> int:
+    """校验值为正整数（排除 bool）并原样返回。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise RuntimeEventError(f"{field} must be positive")
     return value
@@ -56,6 +63,8 @@ def _positive_integer(value: object, field: str) -> int:
 
 @dataclass(frozen=True)
 class RuntimeEvent:
+    """解析后的运行时事件，绑定所有者插件与租约上下文。"""
+
     owner_plugin_id: str
     resource_id: str
     lease_id: str
@@ -67,6 +76,7 @@ class RuntimeEvent:
     payload: Mapping[str, object]
 
     def to_dict(self) -> dict[str, object]:
+        """导出为不含所有者字段的对外字典。"""
         return {
             "resource_id": self.resource_id,
             "lease_id": self.lease_id,
@@ -84,6 +94,7 @@ def parse_runtime_event(
     *,
     owner_plugin_id: str,
 ) -> RuntimeEvent:
+    """严格校验事件字段集合与取值，构造 RuntimeEvent。"""
     if not isinstance(value, Mapping) or set(value) != _EVENT_FIELDS:
         raise RuntimeEventError("runtime event fields are invalid")
     if not isinstance(owner_plugin_id, str) or not _OWNER_PLUGIN_ID.fullmatch(
@@ -112,7 +123,10 @@ def parse_runtime_event(
 
 
 class RuntimeEventHandlerRegistry:
+    """运行时事件处理器注册表，按所有者插件 ID 注册同步处理器。"""
+
     def __init__(self) -> None:
+        """初始化空处理器映射与可重入锁。"""
         self._handlers: dict[str, Callable[[RuntimeEvent], object]] = {}
         self._lock = RLock()
 
@@ -121,6 +135,7 @@ class RuntimeEventHandlerRegistry:
         owner_plugin_id: str,
         handler: Callable[[RuntimeEvent], object],
     ) -> None:
+        """注册所有者的同步事件处理器，重复注册不同处理器时拒绝。"""
         if not isinstance(owner_plugin_id, str) or not _OWNER_PLUGIN_ID.fullmatch(
             owner_plugin_id
         ):
@@ -139,6 +154,7 @@ class RuntimeEventHandlerRegistry:
         *,
         expected_handler: Callable[[RuntimeEvent], object] | None = None,
     ) -> bool:
+        """注销所有者处理器；指定期望处理器时须为同一对象才注销。"""
         with self._lock:
             current = self._handlers.get(owner_plugin_id)
             if current is None or (
@@ -149,6 +165,7 @@ class RuntimeEventHandlerRegistry:
             return True
 
     def dispatch(self, event: RuntimeEvent) -> dict[str, object]:
+        """分发事件到所有者处理器，校验返回值为可序列化且不超过 64 KiB 的映射。"""
         if not isinstance(event, RuntimeEvent):
             raise TypeError("event must be RuntimeEvent")
         with self._lock:

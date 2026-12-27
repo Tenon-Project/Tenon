@@ -57,21 +57,29 @@ from src.plugin_sdk import guard as guard_sdk
 
 @dataclass(frozen=True)
 class _CardPayload:
+    """测试用最小载荷 schema：仅含 name 字段。"""
+
     name: str
 
 
 class _PlainHandlers:
+    """测试用纯文本 handler 集合（无插件卡片 UI）。"""
+
     def summary(self, payload):
+        """返回操作摘要文本。"""
         return f"op:{payload.get('name')}"
 
     def preview(self, payload, risk):
+        """返回仅含 Summary 块的预览包。"""
         return HostPreviewBundle(blocks=(HostSummary(text="plain"),))
 
     def execute(self, ctx):
+        """空执行器，不产生副作用。"""
         return None
 
 
 def _auth_client(user: User) -> APIClient:
+    """构造携带指定用户 JWT 的测试客户端。"""
     from src.util.jwtUtils import generate_access_token
 
     client = APIClient()
@@ -90,6 +98,7 @@ def _register_card_plugin(
     ui_component: str = "frontend/card.html",
     file_content: bytes = b"<html><head><title>x</title></head><body>ok</body></html>",
 ):
+    """在临时目录搭建带自定义确认卡片的插件并注册到 Guard 注册表。"""
     plugin_dir = tmp_path / plugin_id
     contracts_dir = plugin_dir / "contracts"
     contracts_dir.mkdir(parents=True)
@@ -126,10 +135,12 @@ def _register_card_plugin(
     try:
         @guard_sdk.summary(kind_short_id)
         def summarize(payload):
+            """SDK summary 处理器：返回卡片摘要文本。"""
             return f"card:{payload['name']}"
 
         @guard_sdk.preview(kind_short_id)
         def preview(payload, risk):
+            """SDK preview 处理器：返回带标题与摘要块的预览包字典。"""
             return guard_sdk.PreviewBundle(
                 headline=guard_sdk.Headline(
                     action="custom_action",
@@ -142,6 +153,7 @@ def _register_card_plugin(
 
         @guard_sdk.executor(kind_short_id)
         def execute(ctx):
+            """SDK executor 处理器：直接返回成功结果。"""
             return guard_sdk.ExecuteResult(ok=True)
     finally:
         exit_plugin_context(token)

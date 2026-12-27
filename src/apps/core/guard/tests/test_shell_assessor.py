@@ -108,6 +108,7 @@ def test_custom_patterns_returns_empty_on_settings_failure(monkeypatch) -> None:
     """读取设置失败时退回内置规则。"""
 
     def _raise(keys):
+        """模拟设置读取服务故障。"""
         raise RuntimeError("settings down")
 
     monkeypatch.setattr(shell_assessor, "get_settings_values", _raise)
@@ -121,9 +122,11 @@ class _FakeAssessor:
     threshold = 0.6
 
     def __init__(self, result: AIResult) -> None:
+        """保存预设的评估结果。"""
         self.result = result
 
     def assess(self, command: str) -> AIResult:
+        """直接返回预设结果，不发起真实调用。"""
         return self.result
 
 
@@ -167,7 +170,10 @@ def test_assess_ai_swallows_provider_errors(monkeypatch) -> None:
     assert shell_assessor._assess_ai("echo hello") == (Risk.NONE, [], "")
 
     class _Raising(_FakeAssessor):
+        """评估时抛异常的提供者，用于验证故障吞没。"""
+
         def assess(self, command: str) -> AIResult:
+            """抛出异常，模拟提供者故障。"""
             raise RuntimeError("llm down")
 
     monkeypatch.setattr(

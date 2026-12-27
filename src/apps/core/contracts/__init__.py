@@ -1,3 +1,5 @@
+"""Core 契约包：聚合导出鉴权、模块清单、事件、路由等跨模块中性契约类型。"""
+
 from src.apps.core.contracts.auth import AuthPrincipal
 from src.apps.core.contracts.cluster_actions import (
     ActionEvent,

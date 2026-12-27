@@ -59,6 +59,7 @@ def is_grant_active(grant: CompiledGrant, *, now: datetime | None = None) -> boo
 
 
 def _best_pattern_match(patterns: Iterable[str], code: str, *, bonus_offset: int = 0) -> tuple[int, str] | None:
+    """在权限码模式集合中找出与目标码特异度最高的匹配，返回 (特异度, 模式)。"""
     best_spec: int | None = None
     best_pattern = ""
     for raw in patterns:

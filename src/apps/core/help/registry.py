@@ -84,6 +84,7 @@ class HelpRegistry:
     """按所有者原子注册文档，并执行权限感知的轻量检索。"""
 
     def __init__(self) -> None:
+        """初始化可重入锁与空的分组/文档存储。"""
         self._lock = threading.RLock()
         self._groups: dict[str, HelpGroupSpec] = {}
         self._documents: dict[str, HelpDocumentSpec] = {}

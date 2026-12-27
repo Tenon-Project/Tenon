@@ -1,3 +1,5 @@
+"""LLM 模块权限声明：供应商读取与管理权限项。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "llm"

@@ -512,6 +512,7 @@ def build_governed_model(
         """
 
         def __init__(self, inner: Any) -> None:
+            """包装适配器构建的真实模型。"""
             super().__init__(inner)
 
         async def _wait_for_slot(self) -> None:
@@ -539,6 +540,7 @@ def build_governed_model(
                     )
 
         async def request(self, messages, model_settings, model_request_parameters):  # noqa: D102 - 覆写基类
+            """非流式请求：限流排队后转发，可重试错误按退避重试并计量。"""
             await self._wait_for_slot()
             started = time.monotonic()
             attempt = 0

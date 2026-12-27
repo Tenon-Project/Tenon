@@ -1,3 +1,5 @@
+"""统一鉴权服务：基于 LP 权限解析引擎的主体/用户权限判定门面。"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -11,7 +13,10 @@ from src.apps.permission_manager.engine.types import PermissionDecision
 
 
 class AuthorizationDenied(PermissionError):
+    """鉴权被拒绝时抛出的异常，携带拒绝原因与判定详情。"""
+
     def __init__(self, reason: str = "missing_permission", decision: PermissionDecision | None = None):
+        """记录拒绝原因与权限判定详情。"""
         super().__init__(reason)
         self.reason = reason
         self.decision = decision
@@ -19,6 +24,8 @@ class AuthorizationDenied(PermissionError):
 
 @dataclass(frozen=True)
 class AuthorizationDecision:
+    """一次鉴权判定的不可变结果。"""
+
     allowed: bool
     reason: str = ""
     detail: PermissionDecision | None = None
@@ -35,6 +42,7 @@ class AuthorizationService:
         mode: Literal["any", "all"] = "any",
         context: PermissionContextInput = None,
     ) -> AuthorizationDecision:
+        """按权限需求模式（public/internal/any/all）对主体做权限判定。"""
         if principal.is_disabled:
             return AuthorizationDecision(False, "principal_disabled")
         if requirement is None:
@@ -71,6 +79,7 @@ class AuthorizationService:
         *,
         perm_context: PermissionContextInput = None,
     ) -> AuthorizationDecision:
+        """以请求上下文中的主体执行权限判定。"""
         return self.check_principal(context.principal, requirement, context=perm_context)
 
     def require(
@@ -80,6 +89,7 @@ class AuthorizationService:
         *,
         perm_context: PermissionContextInput = None,
     ) -> None:
+        """校验请求上下文的权限需求，不满足时抛出 AuthorizationDenied。"""
         decision = self.check(context, requirement, perm_context=perm_context)
         if not decision.allowed:
             raise AuthorizationDenied(decision.reason, decision=decision.detail)
@@ -115,6 +125,7 @@ class AuthorizationService:
         *,
         context: PermissionContextInput = None,
     ) -> PermissionDecision:
+        """为指定用户解析单个权限码的判定结果。"""
         principal = self._principal_from_user(user)
         return principal.resolve_permission(permission_code, context=context)
 
@@ -126,6 +137,7 @@ class AuthorizationService:
         mode: Literal["any", "all"] = "any",
         context: PermissionContextInput = None,
     ) -> bool:
+        """检查用户是否满足权限需求，返回布尔结果。"""
         if permission_code is None:
             return True
         principal = self._principal_from_user(user)
@@ -139,6 +151,7 @@ class AuthorizationService:
         mode: Literal["any", "all"] = "any",
         context: PermissionContextInput = None,
     ) -> None:
+        """校验用户权限需求，不满足时抛出 AuthorizationDenied。"""
         if permission_code is None:
             return
         principal = self._principal_from_user(user)
@@ -147,11 +160,13 @@ class AuthorizationService:
             raise AuthorizationDenied(decision.reason or "missing_permission", decision=decision.detail)
 
     def is_superuser(self, user) -> bool:
+        """判断用户是否为未禁用的超级管理员。"""
         principal = self._principal_from_user(user)
         return not principal.is_disabled and principal.is_superuser
 
     @staticmethod
     def get_group_name(group_id: int | None) -> str | None:
+        """按 id 查询权限组名称，组不存在或查询失败时返回 None。"""
         if not group_id:
             return None
         try:

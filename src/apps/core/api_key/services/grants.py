@@ -37,6 +37,7 @@ class GrantError(Exception):
     """
 
     def __init__(self, code: str) -> None:
+        """记录 grant 失败错误码。"""
         self.code = code
         super().__init__(f"grant invalid: {code}")
 

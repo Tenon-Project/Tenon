@@ -1,3 +1,5 @@
+"""运行时网关票据：基于活跃租约签发短期 ML-DSA-87 签名票据。"""
+
 from __future__ import annotations
 
 import secrets
@@ -16,6 +18,7 @@ from .models import RuntimeLeaseState, RuntimeLease
 
 
 class RuntimeTicketError(RuntimeError):
+    """运行时票据签发前置条件不满足。"""
     pass
 
 
@@ -24,6 +27,7 @@ _ROUTE_NAMESPACE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
 def load_ticket_private_key(path: str | Path):
+    """加载并校验票据私钥：常规文件、大小受限且必须为 ML-DSA-87 私钥。"""
     candidate = Path(path)
     if not candidate.is_file() or candidate.is_symlink():
         raise ValueError("Runtime ticket private key must be a regular file")
@@ -41,12 +45,15 @@ def load_ticket_private_key(path: str | Path):
 
 
 class RuntimeTicketService:
+    """运行时票据服务：校验租约有效性并签发网关访问票据。"""
+
     def __init__(
         self,
         *,
         issuer: GatewayTicketIssuer,
         clock: Callable[[], datetime] = timezone.now,
     ) -> None:
+        """初始化票据签发器与可注入时钟。"""
         self._issuer = issuer
         self._clock = clock
 
@@ -59,6 +66,7 @@ class RuntimeTicketService:
         scopes: tuple[str, ...] = ("ide.connect",),
         route_namespace: str | None = None,
     ) -> dict[str, object]:
+        """为活跃租约对应的资源签发短期网关票据。"""
         if (
             not isinstance(owner_plugin_id, str)
             or not _OWNER_PLUGIN_ID.fullmatch(owner_plugin_id)
@@ -121,6 +129,7 @@ class RuntimeTicketService:
 
     @staticmethod
     def _uuid(value: object) -> str:
+        """校验并返回规范小写 UUID 字符串。"""
         try:
             normalized = str(uuid.UUID(str(value)))
         except (AttributeError, TypeError, ValueError) as error:
@@ -131,6 +140,7 @@ class RuntimeTicketService:
 
 
 def default_runtime_ticket_service() -> RuntimeTicketService:
+    """按系统设置构建默认运行时票据服务。"""
     key_id = str(settings.RUNTIME_TICKET_KEY_ID)
     private_key_file = str(settings.RUNTIME_TICKET_PRIVATE_KEY_FILE)
     return RuntimeTicketService(

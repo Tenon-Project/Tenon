@@ -1,3 +1,5 @@
+"""运行时宿主心跳契约测试：活性刷新、身份绑定校验与能力探测时效。"""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -10,6 +12,7 @@ NOW = dt.datetime(2026, 7, 14, 12, 0, tzinfo=dt.UTC)
 
 
 def _ready_host():
+    """构造一台 READY 状态、带活跃证书与能力校验时间的宿主夹具。"""
     from src.apps.core.runtime_control.models import (
         RuntimeHostStatus,
         RuntimeHost,
@@ -51,6 +54,7 @@ def _ready_host():
 
 
 def _payload(host, **overrides):
+    """构造心跳请求载荷，可用 overrides 覆盖字段以模拟异常上报。"""
     value = {
         "schema_version": 1,
         "host_id": str(host.id),
@@ -67,6 +71,7 @@ def _payload(host, **overrides):
 
 @pytest.mark.django_db(transaction=True)
 def test_authenticated_host_heartbeat_refreshes_liveness_without_changing_identity():
+    """已认证宿主心跳只刷新活性时间，不改变身份绑定字段。"""
     from src.apps.core.runtime_control.heartbeat import (
         RuntimeHostHeartbeatService,
     )
@@ -95,6 +100,7 @@ def test_authenticated_host_heartbeat_refreshes_liveness_without_changing_identi
     ),
 )
 def test_host_heartbeat_rejects_stale_or_mismatched_identity(override):
+    """实例 ID、证书序列号/指纹、agent 摘要或观测时间过期时心跳被拒绝。"""
     from src.apps.core.runtime_control.heartbeat import (
         RuntimeHostHeartbeatService,
     )
@@ -108,6 +114,7 @@ def test_host_heartbeat_rejects_stale_or_mismatched_identity(override):
 
 @pytest.mark.django_db(transaction=True)
 def test_fresh_authenticated_zfs_probe_updates_capability_not_replayed_probe_time():
+    """新鲜的能力探测更新 capabilities 但不重复刷新能力校验时间，重放探测被拒绝。"""
     from src.apps.core.runtime_control.heartbeat import RuntimeHostHeartbeatService
 
     host = _ready_host()
@@ -155,6 +162,7 @@ def test_fresh_authenticated_zfs_probe_updates_capability_not_replayed_probe_tim
 
 
 def _freshness_report(host,now,challenge):
+    """构造指定挑战值的完整能力探测报告字典。"""
     return {
         'schema_version': 1, 'contract': 'runtime.v1', 'host_id': str(host.id),
         'host_instance_id': str(host.host_instance_id), 'agent_version': host.agent_version,
@@ -168,6 +176,7 @@ def _freshness_report(host,now,challenge):
 
 @pytest.mark.django_db(transaction=True)
 def test_slow_panel_does_not_accept_stale_proof_but_new_challenge_recovers(monkeypatch):
+    """面板响应缓慢导致探测过期时拒绝陈旧证明，换新挑战后恢复正常接收。"""
     import hashlib, hmac, json
     from types import SimpleNamespace
     from django.test import RequestFactory
@@ -179,6 +188,7 @@ def test_slow_panel_does_not_accept_stale_proof_but_new_challenge_recovers(monke
     path='/_internal/runtime/hosts/heartbeat'
     monkeypatch.setattr(VIEWS,'load_control_secret',lambda _file:secret)
     def send(now,capability,*,valid=True,**identity):
+        """以指定时间发送一次带 HMAC 签名的签名心跳请求，返回状态码与响应体。"""
         timestamp=int(now.timestamp());nonce=uuid.uuid4().hex
         payload=json.dumps(_payload(host,observed_at=timestamp,capability=capability,**identity),sort_keys=True,separators=(',',':')).encode()
         signature=hmac.new(secret,f'v1\nPOST\n{path}\n{timestamp}\n{nonce}\n{hashlib.sha256(payload).hexdigest()}'.encode(),hashlib.sha256).hexdigest()

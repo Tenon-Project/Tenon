@@ -60,6 +60,7 @@ class OAuthError(Exception):
     401=invalid client，403=insufficient/forbidden。"""
 
     def __init__(self, code: str, description: str, http_status: int = 400) -> None:
+        """记录错误码、描述与对应 HTTP 状态码。"""
         self.code = code
         self.description = description
         self.http_status = http_status
@@ -67,10 +68,12 @@ class OAuthError(Exception):
 
 
 def _invalid_grant(detail: str = "") -> OAuthError:
+    """构造 invalid_grant 错误，可附带脱敏细节。"""
     return OAuthError("invalid_grant", f"authorization_code 无效或已过期（{detail}）" if detail else "authorization_code 无效或已过期")
 
 
 def _invalid_client() -> OAuthError:
+    """构造 invalid_client 错误（401）。"""
     return OAuthError("invalid_client", "客户端凭据无效", http_status=401)
 
 

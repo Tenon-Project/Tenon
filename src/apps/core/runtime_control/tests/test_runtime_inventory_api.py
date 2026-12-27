@@ -1,3 +1,5 @@
+"""运行时清单 API 测试：宿主/资源池管理权限、注册令牌与放置目标。"""
+
 from __future__ import annotations
 
 import uuid
@@ -10,6 +12,7 @@ IMAGE_DIGEST = "sha256:" + "a" * 64
 
 
 def _host_payload(**overrides):
+    """构造宿主创建请求载荷，可用 overrides 覆盖字段。"""
     value = {
         "display_name": "resource-host-01",
         "host_kind": "dedicated",
@@ -28,6 +31,7 @@ def _host_payload(**overrides):
 
 
 def _pool_payload(**overrides):
+    """构造资源池创建请求载荷，可用 overrides 覆盖字段。"""
     value = {
         "name": "dedicated-pool",
         "enabled": True,
@@ -56,7 +60,10 @@ def _pool_payload(**overrides):
 
 
 class RuntimeInventoryApiTests(BaseTestCase):
+    """运行时宿主与资源池管理接口的权限与行为测试。"""
+
     def test_regular_user_cannot_list_or_create_physical_runtime_inventory(self):
+        """普通用户无法列出或创建物理运行时清单。"""
         self.auth_client(self.regular_token)
 
         list_response = self.client.get("/api/runtime/hosts")
@@ -70,6 +77,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         self.assertEqual(create_response.status_code, 403)
 
     def test_admin_creates_host_and_dedicated_pool_then_drains_host(self):
+        """管理员创建宿主与专属资源池后可将宿主置为排空状态。"""
         self.auth_client()
         host_response = self.client.post(
             "/api/runtime/hosts/create",
@@ -106,6 +114,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         )
 
     def test_pool_targets_require_real_group_or_node_and_reject_unknown_fields(self):
+        """资源池目标必须引用真实节点组或节点，且拒绝未知字段与类型不匹配。"""
         self.auth_client()
         group = self.create_group("resource-group")
         node = self.create_node("resource-node")
@@ -151,6 +160,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         self.assertEqual(mismatched_response.status_code, 400)
 
     def test_pool_update_is_versionless_but_transactionally_replaces_memberships(self):
+        """资源池更新无需版本号，但在事务内整体替换宿主成员。"""
         self.auth_client()
         first = self.client.post(
             "/api/runtime/hosts/create",
@@ -184,6 +194,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         )
 
     def test_admin_issues_one_time_enrollment_and_public_exchange_is_strict(self):
+        """管理员签发一次性注册令牌，公开兑换接口严格校验且拒绝多余字段。"""
         import src.apps.core.runtime_control.admin_views as admin_views
 
         patchers = (
@@ -262,6 +273,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         self.assertEqual(unknown.status_code, 400)
 
     def test_admin_updates_pending_host_without_changing_runtime_identity(self):
+        """管理员可更新待注册宿主的可调字段，但不改变运行时身份标识。"""
         self.auth_client()
         with patch("src.apps.core.audit.publisher.AuditPublisher.write") as audit:
             host = self.client.post(
@@ -294,6 +306,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         self.assertEqual(data["status"], "pending_enrollment")
 
     def test_admin_lists_sanitized_node_and_group_placement_targets(self):
+        """管理员可列出已脱敏的节点与节点组放置目标，不泄漏敏感字段。"""
         self.auth_client()
         group = self.create_group("runtime-target-group")
         node = self.create_node("runtime-target-node")
@@ -313,6 +326,7 @@ class RuntimeInventoryApiTests(BaseTestCase):
         self.assertNotIn("token_hash", str(data))
 
     def test_admin_lists_only_ready_image_choices_for_runtime_pools(self):
+        """管理员仅能列出就绪镜像作为运行时资源池候选。"""
         self.auth_client()
         with patch(
             "src.apps.container_image.services.catalog.list_ready_container_images"

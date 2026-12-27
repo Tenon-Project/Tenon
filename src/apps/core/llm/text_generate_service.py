@@ -58,7 +58,7 @@ def _generate_text(
                 return GenerateTextResult(ok=False, error="模型使用授权不可用")
             resolved = resolve_provider()
             ensure_model_allowed(identity.final_user_id, resolved.provider_key, resolved.model_name)
-            # Pin the authorized selection; never switch to another provider after the check.
+            # 固定已通过授权检查的供应商与模型；检查后绝不切换到其他供应商。
             built = build_model(resolved.provider_key, resolved.model_name, purpose="plugin_text_generate")
         else:
             built = build_model(purpose="plugin_text_generate")
@@ -69,6 +69,7 @@ def _generate_text(
     timeout_s = max(1.0, min(float(request.timeout_seconds or 20), 60.0))
 
     async def _run() -> str:
+        """在独立事件循环中执行一次 Agent 调用并返回原始输出文本。"""
         from pydantic_ai import Agent as PydanticAgent
 
         agent = PydanticAgent(

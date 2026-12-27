@@ -1,1 +1,1 @@
-"""Tests for the framework-owned generic Runtime control app."""
+"""框架自有的通用 Runtime 控制应用的测试包。"""

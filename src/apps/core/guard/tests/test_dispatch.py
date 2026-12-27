@@ -332,6 +332,8 @@ def test_report_result_during_execute_is_not_overwritten(monkeypatch) -> None:
     from src.apps.core.guard.services.entry import GuardEntry
 
     class QuickResultHandlers:
+        """执行器内先行回报终态的处理函数。"""
+
         def execute(self, ctx):
             """先回报终态，再返回 accepted。"""
             GuardEntry().report_result(ctx.guard_id, ok=True, detail={"finished": True})
@@ -377,6 +379,8 @@ def test_confirmation_report_result_during_execute_is_not_overwritten(monkeypatc
     from src.apps.core.guard.services.entry import GuardEntry
 
     class QuickResultHandlers:
+        """执行器内先行回报终态的处理函数。"""
+
         def execute(self, ctx):
             """先回报终态，再返回 accepted。"""
             GuardEntry().report_result(ctx.guard_id, ok=True, detail={"finished": True})
@@ -429,6 +433,8 @@ def test_dispatch_skips_request_invalidated_before_claim(monkeypatch) -> None:
     executions: list[str] = []
 
     class CountingHandlers:
+        """记录执行调用的处理函数。"""
+
         def execute(self, ctx):
             """记录执行调用。"""
             executions.append(ctx.guard_id)
@@ -545,6 +551,8 @@ def test_invalidation_does_not_overwrite_completed_request(monkeypatch) -> None:
     from src.apps.core.guard.tasks import run_invalidation_sweep
 
     class RacingHandlers:
+        """在失效检查期间把请求推进到已完成状态的竞态处理函数。"""
+
         def summary(self, payload):
             """摘要。"""
             return "racing"
@@ -610,6 +618,8 @@ def test_invalidation_sweep_advances_cursor_across_pages(monkeypatch) -> None:
     from src.apps.core.guard.tasks import run_invalidation_sweep
 
     class InvalidatingHandlers:
+        """将所有请求判为失效的处理函数。"""
+
         def summary(self, payload):
             """摘要。"""
             return "stale"
@@ -806,7 +816,10 @@ def test_confirm_execute_failure_marks_confirmation_failed(monkeypatch) -> None:
     """执行器返回失败时确认记录进入 failed。"""
 
     class FailingExecute(SuccessHandlers):
+        """执行器返回失败结果的处理函数。"""
+
         def execute(self, ctx):
+            """返回失败结果，模拟执行器失败。"""
             return ExecuteResult(ok=False, status="failed")
 
     confirmation = _confirmation("confirmed")
@@ -851,7 +864,10 @@ def test_call_on_terminal_swallows_business_errors() -> None:
     """业务终态异常与未注册类型都不得中断派发。"""
 
     class BrokenHandlers(SuccessHandlers):
+        """终态收敛抛异常的处理函数。"""
+
         def on_terminal(self, ctx):
+            """抛出异常，模拟业务终态收敛失败。"""
             raise RuntimeError("terminal boom")
 
     dispatch._call_on_terminal(
