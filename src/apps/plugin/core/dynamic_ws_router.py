@@ -36,6 +36,17 @@ PATH_CONVERTER_REGEX = {
 
 
 def _route_path_to_regex(route_path: str) -> str:
+    """把路由路径编译为 Django re_path 正则。
+
+    Args:
+        route_path: 以斜杠分隔的路由路径，允许字面量段与 Django path converter 段。
+
+    Returns:
+        可用于 ``re_path`` 的正则表达式字符串。
+
+    Raises:
+        ValueError: 路径为空、含穿越段、converter 非法/重名/不在末段或字面量段不合法。
+    """
     if not route_path:
         raise ValueError("Route path cannot be empty")
 
@@ -249,15 +260,22 @@ class DynamicWSRouter:
     ):
         """构造宿主侧鉴权闭包（connect 时与连接存续期重查共用）。
 
-        Returns
-        -------
-        typing.Optional[typing.Callable[[], typing.Awaitable[bool]]]
-            路由未声明权限/资源作用域时返回 ``None``（该路由由 Consumer 自负认证）。
+        Args:
+            scope: ASGI WebSocket scope。
+            actor_user_id: 已验证的最终用户 ID。
+            req_perm: 路由声明的所需权限。
+            resource_scope: 宿主前置资源作用域（"" | "node" | "node_group"）。
+            resource_param: 可选的资源参数名。
+
+        Returns:
+            异步鉴权检查闭包；路由未声明权限/资源作用域时返回 ``None``
+            （该路由由 Consumer 自负认证）。
         """
         if resource_scope not in ("node", "node_group") and not req_perm:
             return None
 
         async def _check() -> bool:
+            """同步执行数据库鉴权查询并返回布尔结论。"""
             from urllib.parse import parse_qs
             from asgiref.sync import sync_to_async
             from src.apps.core.authz.service import default_authorization_service
@@ -265,6 +283,7 @@ class DynamicWSRouter:
             from src.apps.user_manager.models import User
 
             def _check_ws_authz() -> bool:
+                """在数据库侧校验用户权限或节点/分组资源访问权。"""
                 user = User.objects.filter(id=actor_user_id, disable=False).first()
                 if user is None:
                     return False
@@ -309,6 +328,7 @@ class DynamicWSRouter:
         resource_param = str(info.get("resource_param") or "").strip()
 
         async def application(scope, receive, send):
+            """插件 WS 连接入口：身份校验、鉴权前置并托管插件上下文运行 Consumer。"""
             actor_user_id = self._scope_user_id(scope)
             if actor_user_id is None:
                 await send({"type": "websocket.close", "code": 4001})
@@ -433,10 +453,10 @@ class DynamicWSRouter:
         return self._url_router
 
     async def __call__(self, scope, receive, send):
-        """Delegate each connection to the current route table.
+        """把每条连接委托给当前路由表。
 
-        Plugin WS routes can be registered after the ASGI application has been
-        constructed, so the application must not hold a stale URLRouter.
+        插件 WS 路由可能在 ASGI 应用构造之后才注册，应用不得持有过期的
+        URLRouter 引用。
         """
         return await self.get_url_router()(scope, receive, send)
 

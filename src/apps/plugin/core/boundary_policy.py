@@ -1102,6 +1102,14 @@ def find_plugin_guard_contract_violations(
 
 
 def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBoundaryViolation]:
+    """检查插件目录内经 ``Path(__file__)`` 或 web 相对导入越出插件根的引用。
+
+    Args:
+        repository_root: 仓库根目录。
+
+    Yields:
+        逐条越界引用发现（插件名、相对路径、行号与命中文本）。
+    """
     python_path = re.compile(
         r'Path\(__file__\)(?:\.resolve\(\))?'
         r'(?:\.parents\[(?P<index>\d+)\]|(?P<chain>(?:\.parent)+(?![A-Za-z0-9_])))'
@@ -1121,8 +1129,8 @@ def find_plugin_path_violations(repository_root: Path) -> Iterable[HostPluginBou
                 for line, value in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
                     for match in pattern.finditer(value):
                         if path.suffix == '.py':
-                            # Path(__file__).parents[0] is the file directory; the
-                            # number of parent steps must not exceed file depth.
+                            # Path(__file__).parents[0] 即文件所在目录；
+                            # 上跳步数不得超过文件相对插件根的目录深度。
                             depth = len(path.relative_to(plugin_resolved).parts)
                             index = match.group('index')
                             steps = int(index) + 1 if index is not None else match.group('chain').count('.parent')

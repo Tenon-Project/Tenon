@@ -1,3 +1,4 @@
+"""插件启用异步任务服务：后台执行启用动作并在缓存中保存结果。"""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from threading import BoundedSemaphore
@@ -15,15 +16,27 @@ _slots = BoundedSemaphore(2)
 
 
 def _key(user_id, plugin_id, task_id):
+    """构造启用任务结果的缓存键（用户与插件做哈希折叠）。"""
     scope = sha256(f"{user_id}:{plugin_id}".encode()).hexdigest()
     return f"{CACHE_PREFIX_PLUGIN_ENABLE}{scope}:{task_id}"
 
 
 def _pending(task_id):
+    """构造 202 任务进行中响应。"""
     return api_success(data={"task_id": str(task_id), "pending": True}, http_status=202)
 
 
 def result(user_id, plugin_id, task_id):
+    """查询启用任务结果：不存在返回 404，进行中返回 202，否则回放响应。
+
+    Args:
+        user_id: 提交任务的用户 ID。
+        plugin_id: 目标插件 ID。
+        task_id: 任务 ID。
+
+    Returns:
+        任务结果的 DRF Response。
+    """
     record = cache.get(_key(user_id, plugin_id, task_id))
     if not record or not user_id:
         return api_error("任务不存在或已过期，请刷新插件状态", http_status=404)
@@ -33,6 +46,7 @@ def result(user_id, plugin_id, task_id):
 
 
 def _run(key, lock, task_id, action, args):
+    """后台线程内执行启用动作：写结果缓存、释放并发槽与去重锁。"""
     try:
         try:
             response = action(*args)
@@ -47,6 +61,18 @@ def _run(key, lock, task_id, action, args):
 
 
 def submit(user_id, plugin_id, sandbox, dependencies, action):
+    """提交插件启用异步任务：去重、限并发并立即返回 202。
+
+    Args:
+        user_id: 提交任务的用户 ID，为空时拒绝。
+        plugin_id: 目标插件 ID。
+        sandbox: 是否启用沙箱模式。
+        dependencies: 是否安装依赖。
+        action: 实际执行启用的可调用对象。
+
+    Returns:
+        202 进行中响应，或 401/409/429/503 拒绝响应。
+    """
     if not user_id:
         return api_error("需要登录", http_status=401)
     lock = _key(user_id, plugin_id, f"active:{int(sandbox)}:{int(dependencies)}")

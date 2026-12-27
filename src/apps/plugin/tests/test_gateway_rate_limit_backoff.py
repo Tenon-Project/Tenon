@@ -9,6 +9,7 @@ import pytest
 
 
 def _adapter():
+    """构造仅带速率窗口状态的最小网关替身。"""
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 
     adapter = PluginCapabilityGateway.__new__(PluginCapabilityGateway)
@@ -49,6 +50,7 @@ def test_sandbox_wraps_rate_limit_as_retryable_execution_error():
 
 
 def test_check_rate_within_window_returns_none():
+    """验证窗口内未超限的调用放行，且默认调用上限为 60。"""
     adapter = _adapter()
     assert adapter._check_rate("contract.ok", max_calls=5, window_seconds=30.0) is None
     signature = inspect.signature(adapter._check_rate)

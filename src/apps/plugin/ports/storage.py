@@ -9,10 +9,23 @@ PLUGIN_NAMESPACE_PREFIX = "plugin/"
 
 
 class StorageQuotaExceededError(PermissionError):
+    """插件存储配额超限时抛出。"""
+
     pass
 
 
 def build_plugin_namespace(plugin_id: str) -> str:
+    """构造插件对象存储命名空间前缀。
+
+    Args:
+        plugin_id: 插件 ID，允许带首尾空白与斜杠。
+
+    Returns:
+        形如 ``plugin/<plugin_id>/`` 的命名空间前缀。
+
+    Raises:
+        ValueError: plugin_id 去除空白与斜杠后为空。
+    """
     plugin_id = str(plugin_id or "").strip().strip("/")
     if not plugin_id:
         raise ValueError("plugin_id 不能为空")
@@ -21,12 +34,15 @@ def build_plugin_namespace(plugin_id: str) -> str:
 
 @dataclass(frozen=True)
 class StorageQuotaConfig:
+    """插件存储配额与内容约束配置。"""
+
     bucket_quota_bytes: int
     max_object_bytes: int
     allowed_content_types: Tuple[str, ...]
     retention_days: int
 
     def __post_init__(self):
+        """校验配额各字段为正数且相互不冲突。"""
         if self.bucket_quota_bytes <= 0:
             raise ValueError("bucket_quota_bytes 必须为正数")
         if self.max_object_bytes <= 0:
@@ -41,10 +57,13 @@ class StorageQuotaConfig:
 
 @dataclass(frozen=True)
 class ComposeSourceSpec:
+    """分片合并上传的单个源分片描述。"""
+
     key: str
     size_bytes: int
 
     def __post_init__(self):
+        """校验源分片 key 非空且大小非负。"""
         if not str(self.key or "").strip():
             raise ValueError("ComposeSourceSpec.key 不能为空")
         if self.size_bytes < 0:
@@ -53,11 +72,14 @@ class ComposeSourceSpec:
 
 @dataclass(frozen=True)
 class PresignedPutSpec:
+    """预签名 PUT 上传的单个对象规格。"""
+
     key: str
     content_type: str
     max_size_bytes: int
 
     def __post_init__(self):
+        """校验 key、content_type 类型正确且大小上限为正整数。"""
         if type(self.key) is not str or not self.key or type(self.content_type) is not str:
             raise ValueError('上传对象参数无效')
         if type(self.max_size_bytes) is not int or self.max_size_bytes <= 0:
@@ -66,6 +88,8 @@ class PresignedPutSpec:
 
 @dataclass(frozen=True)
 class PresignedPutResult:
+    """预签名 PUT 上传的签发结果。"""
+
     url: str
     headers: Tuple[Tuple[str, str], ...]
     fields: Tuple[Tuple[str, str], ...]
@@ -75,6 +99,7 @@ class PresignedPutResult:
     content_type: str
 
     def __post_init__(self):
+        """校验 object_key 位于 plugin/ 命名空间且大小上限为正数。"""
         if not str(self.object_key or "").startswith(PLUGIN_NAMESPACE_PREFIX):
             raise ValueError("object_key 必须位于 plugin/ 命名空间")
         if self.max_size_bytes <= 0:
@@ -83,6 +108,8 @@ class PresignedPutResult:
 
 @dataclass(frozen=True)
 class TemporaryCredentialsResult:
+    """插件临时对象存储凭据（STS 风格）签发结果。"""
+
     endpoint: str
     bucket: str
     prefix: str
@@ -94,6 +121,7 @@ class TemporaryCredentialsResult:
     actions: Tuple[str, ...]
 
     def __post_init__(self):
+        """校验 prefix 位于 plugin/ 命名空间且临时凭据三元组完整。"""
         if not str(self.prefix or "").startswith(PLUGIN_NAMESPACE_PREFIX):
             raise ValueError("prefix 必须位于 plugin/ 命名空间")
         if not self.access_key or not self.secret_key or not self.session_token:
@@ -102,6 +130,8 @@ class TemporaryCredentialsResult:
 
 @dataclass(frozen=True)
 class ObjectMetadata:
+    """存储对象的元数据快照。"""
+
     key: str
     size_bytes: int
     content_type: str

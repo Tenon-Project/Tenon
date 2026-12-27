@@ -43,11 +43,32 @@ class PolicyStreamingDownloader:
     """按命名出口逐跳校验 URL/DNS，并返回受控流式响应。"""
 
     def __init__(self, *, egress_resolver, setting_reader=None, session_factory=None):
+        """保存出口解析器、设置读取器与会话工厂依赖。
+
+        Args:
+            egress_resolver: 按名称解析出口策略定义的回调。
+            setting_reader: 可选的系统设置读取器。
+            session_factory: 可选的 requests 会话工厂。
+        """
         self._egress_resolver = egress_resolver
         self._setting_reader = setting_reader
         self._session_factory = session_factory
 
     def get(self, url: str, *, egress: str, authorization_header: str = ""):
+        """按出口策略逐跳校验并下载 URL，返回受控流式响应。
+
+        Args:
+            url: 待下载的归档 URL。
+            egress: 出口策略名称，必须已声明。
+            authorization_header: 可选的 Authorization 请求头。
+
+        Returns:
+            携带响应流与响应体上限的 DownloadedArchive。
+
+        Raises:
+            PermissionError: 出口未声明。
+            ExternalArchiveImportError: 重定向非法/跨源携带凭据、HTTP 状态异常或重定向超限。
+        """
         import requests
         from src.apps.plugin.core.network_policy import (
             MAX_REDIRECTS,
@@ -98,6 +119,17 @@ class PolicyStreamingDownloader:
 
     @staticmethod
     def _origin(url: str) -> tuple[str, str, int]:
+        """解析 URL 的协议、主机与端口（含默认端口补全）。
+
+        Args:
+            url: 待解析的 URL 字符串。
+
+        Returns:
+            (协议, 主机名, 端口) 三元组。
+
+        Raises:
+            ExternalArchiveImportError: URL 端口非法。
+        """
         parsed = urlsplit(str(url or ""))
         default_port = 443 if parsed.scheme.lower() == "https" else 80
         try:
@@ -108,14 +140,27 @@ class PolicyStreamingDownloader:
 
 
 def _b64encode(value: bytes) -> str:
+    """Base64 urlsafe 编码并去除末尾填充。"""
     return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
 
 
 def _b64decode(value: str) -> bytes:
+    """Base64 urlsafe 解码并自动补齐填充位。"""
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
 def _safe_member_path(raw_path: str) -> str:
+    """校验归档成员路径安全，拒绝绝对路径与穿越。
+
+    Args:
+        raw_path: 归档内成员的原始路径字符串。
+
+    Returns:
+        规范化后的 POSIX 风格相对路径。
+
+    Raises:
+        ExternalArchiveImportError: 路径为空、绝对路径、包含 ``..`` 或空路径段。
+    """
     normalized = str(raw_path or "").replace("\\", "/")
     path = PurePosixPath(normalized)
     if (
@@ -130,17 +175,39 @@ def _safe_member_path(raw_path: str) -> str:
 
 
 class _LeaseCodec:
+    """基于 HMAC-SHA256 的租约令牌编解码器。"""
+
     def __init__(self, signing_key: bytes):
+        """校验并保存签名密钥。
+
+        Args:
+            signing_key: 至少 8 字节的 HMAC 签名密钥。
+
+        Raises:
+            ValueError: 密钥不是 bytes 或长度不足 8 字节。
+        """
         if not isinstance(signing_key, bytes) or len(signing_key) < 8:
             raise ValueError("signing_key 至少需要 8 字节")
         self._key = signing_key
 
     def encode(self, payload: dict[str, object]) -> str:
+        """把载荷编码为「base64 载荷.base64 签名」格式令牌。"""
         body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         signature = hmac.new(self._key, body, hashlib.sha256).digest()
         return f"{_b64encode(body)}.{_b64encode(signature)}"
 
     def decode(self, token: str) -> dict[str, object]:
+        """解码并验签令牌，返回载荷字典。
+
+        Args:
+            token: 由 encode 生成的令牌字符串。
+
+        Returns:
+            验签通过的载荷字典。
+
+        Raises:
+            PermissionError: 令牌格式非法、签名不匹配或载荷不是字典。
+        """
         try:
             body_part, signature_part = token.split(".", 1)
             body = _b64decode(body_part)
@@ -160,6 +227,8 @@ class _LeaseCodec:
 
 
 class ExternalArchiveImportPortAdapter:
+    """外部归档导入 Port 适配器：租约签发、受控下载、CAS 写入与回执。"""
+
     def __init__(
         self,
         *,
@@ -170,6 +239,16 @@ class ExternalArchiveImportPortAdapter:
         secret_port=None,
         temp_root: str | os.PathLike[str] | None = None,
     ):
+        """组装下载器、对象存储、签名密钥、时钟与 Secret 端口依赖。
+
+        Args:
+            downloader: 受策略约束的归档下载器。
+            storage: 对象存储写入端口。
+            signing_key: 租约与回执签名的根密钥。
+            clock: 返回当前 Unix 时间戳的时钟。
+            secret_port: 可选的 Secret 解析端口，用于下载凭据。
+            temp_root: 可选的临时文件目录。
+        """
         self._downloader = downloader
         self._storage = storage
         self._secret_port = secret_port
@@ -180,6 +259,17 @@ class ExternalArchiveImportPortAdapter:
         self._consumed_lease_ids: set[str] = set()
 
     def verify_result(self, request: ExternalArchiveResultVerification) -> bool:
+        """验签导入回执并核对载荷字段与本次验证请求一致。
+
+        Args:
+            request: 携带回执与期望字段的验证请求。
+
+        Returns:
+            验签与核对全部通过时返回 True。
+
+        Raises:
+            PermissionError: 回执字段集合不匹配或过期时间非法。
+        """
         proof = self._result_codec.decode(request.receipt)
         expected = {'purpose': 'external-archive-result-v1', 'target_plugin_id': request.target_plugin_id,
             'caller_plugin_id': request.caller_plugin_id, 'project_id': request.project_id,
@@ -196,6 +286,18 @@ class ExternalArchiveImportPortAdapter:
         request: ExternalArchiveImportRequest,
         lease: dict[str, object],
     ) -> Path:
+        """按租约限额流式下载归档到临时文件。
+
+        Args:
+            request: 携带下载地址与 Secret 引用的导入请求。
+            lease: 已验签的租约载荷字典。
+
+        Returns:
+            临时归档文件路径。
+
+        Raises:
+            ExternalArchiveImportError: 下载失败、体积超限、空文件或响应流非法。
+        """
         try:
             downloaded = self._downloader.get(
                 request.download_url,
@@ -253,6 +355,19 @@ class ExternalArchiveImportPortAdapter:
         request: ExternalArchiveImportRequest,
         lease: dict[str, object],
     ) -> str:
+        """按 Secret 引用解析下载凭据并构造 Authorization 头。
+
+        Args:
+            request: 携带 Secret 引用与认证方案的导入请求。
+            lease: 已验签的租约载荷字典。
+
+        Returns:
+            形如「scheme 值」的认证头；无 Secret 引用时返回空串。
+
+        Raises:
+            PermissionError: Secret 属主或项目命名空间不匹配、解析结果不一致。
+            ExternalArchiveImportError: Secret 端口不可用。
+        """
         if not request.secret_ref:
             return ""
         parsed = urlsplit(request.secret_ref)
@@ -284,6 +399,17 @@ class ExternalArchiveImportPortAdapter:
         return f"{request.authorization_scheme} {resolved.value}"
 
     def issue_lease(self, request: ExternalArchiveLeaseRequest) -> ExternalArchiveLease:
+        """签发一次性的归档导入租约令牌。
+
+        Args:
+            request: 租约签发请求，声明调用方、目标、限额与过期时间。
+
+        Returns:
+            携带令牌与租约标识的 ExternalArchiveLease。
+
+        Raises:
+            ValueError: 过期时间不晚于当前时间。
+        """
         if not isinstance(request, ExternalArchiveLeaseRequest):
             request = ExternalArchiveLeaseRequest(**dict(request or {}))
         if request.expires_at <= int(self._clock()):
@@ -314,9 +440,21 @@ class ExternalArchiveImportPortAdapter:
         )
 
     def discard_lease(self, lease: ExternalArchiveLease) -> None:
+        """作废租约：记录 lease_id 使其后续不可再用。"""
         self._consumed_lease_ids.add(str(lease.lease_id))
 
     def _verify_lease(self, request: ExternalArchiveImportRequest) -> dict[str, object]:
+        """验签并校验导入请求中的租约令牌。
+
+        Args:
+            request: 携带租约令牌的导入请求。
+
+        Returns:
+            验签通过的租约载荷字典。
+
+        Raises:
+            PermissionError: 租约已消费、调用方不匹配或已过期。
+        """
         payload = self._codec.decode(request.lease_token)
         lease_id = str(payload.get("lease_id") or "")
         if not lease_id or lease_id in self._consumed_lease_ids:
@@ -329,12 +467,36 @@ class ExternalArchiveImportPortAdapter:
 
     @staticmethod
     def _read_member(handle, max_bytes: int) -> bytes:
+        """读取归档成员内容，超出单文件上限即拒绝。
+
+        Args:
+            handle: 已打开的成员文件句柄。
+            max_bytes: 单文件允许的最大字节数。
+
+        Returns:
+            成员内容字节串。
+
+        Raises:
+            ExternalArchiveImportError: 内容超过单文件上限。
+        """
         data = handle.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ExternalArchiveImportError("archive_member_too_large")
         return data
 
     def _zip_entries(self, archive_path: Path, lease: dict[str, object]):
+        """逐项校验并产出 ZIP 归档成员的路径与内容。
+
+        Args:
+            archive_path: 本地 ZIP 归档路径。
+            lease: 已验签的租约载荷字典。
+
+        Yields:
+            (成员相对路径, 成员内容字节串) 二元组。
+
+        Raises:
+            ExternalArchiveImportError: 路径不安全、重复、链接成员、超限或压缩比过高。
+        """
         with zipfile.ZipFile(archive_path) as archive:
             infos = [item for item in archive.infolist() if not item.is_dir()]
             if len(infos) > int(lease["max_files"]):
@@ -357,6 +519,18 @@ class ExternalArchiveImportPortAdapter:
                     yield path, self._read_member(handle, int(lease["max_single_file_bytes"]))
 
     def _tar_entries(self, archive_path: Path, lease: dict[str, object]):
+        """逐项校验并产出 tar 归档成员的路径与内容。
+
+        Args:
+            archive_path: 本地 tar 归档路径。
+            lease: 已验签的租约载荷字典。
+
+        Yields:
+            (成员相对路径, 成员内容字节串) 二元组。
+
+        Raises:
+            ExternalArchiveImportError: 路径不安全、重复、链接/硬链接成员、超限或不可读。
+        """
         with tarfile.open(archive_path, mode="r:*") as archive:
             members = [item for item in archive.getmembers() if not item.isdir()]
             if len(members) > int(lease["max_files"]):
@@ -378,6 +552,18 @@ class ExternalArchiveImportPortAdapter:
                     yield path, self._read_member(handle, int(lease["max_single_file_bytes"]))
 
     def _entries(self, archive_path: Path, lease: dict[str, object]):
+        """按归档格式分派成员枚举，产出路径与内容。
+
+        Args:
+            archive_path: 本地归档文件路径。
+            lease: 已验签的租约载荷字典。
+
+        Yields:
+            (成员相对路径, 成员内容字节串) 二元组。
+
+        Raises:
+            ExternalArchiveImportError: 归档格式不是 ZIP 或 tar。
+        """
         if zipfile.is_zipfile(archive_path):
             yield from self._zip_entries(archive_path, lease)
             return
@@ -387,6 +573,18 @@ class ExternalArchiveImportPortAdapter:
         raise ExternalArchiveImportError("unsupported_archive_format")
 
     def import_archive(self, request: ExternalArchiveImportRequest) -> ExternalArchiveImportResult:
+        """执行完整导入：验租约、受控下载、写 CAS 并生成回执。
+
+        Args:
+            request: 携带下载地址、租约令牌与 Secret 引用的导入请求。
+
+        Returns:
+            包含条目清单、内容哈希与验签回执的导入结果。
+
+        Raises:
+            PermissionError: 租约非法、已消费或已过期。
+            ExternalArchiveImportError: 下载失败、体积/数量超限、空归档或存储写入失败。
+        """
         if not isinstance(request, ExternalArchiveImportRequest):
             request = ExternalArchiveImportRequest(**dict(request or {}))
         lease = self._verify_lease(request)
@@ -441,6 +639,7 @@ class ExternalArchiveImportPortAdapter:
                 content_digest.update(b"\n")
             entries_payload = [[item.path, item.sha256, item.size_bytes, item.object_key] for item in imported]
             def digest(value):
+                """对 JSON 序列化后的载荷计算 SHA-256 摘要。"""
                 return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
             receipt = self._result_codec.encode({'purpose': 'external-archive-result-v1',
                 'lease_id': lease_id, 'caller_plugin_id': lease['caller_plugin_id'],
@@ -461,6 +660,7 @@ class ExternalArchiveImportPortAdapter:
 
 
 def default_external_archive_signing_key() -> bytes:
+    """派生外部归档租约签名密钥（环境变量优先，回落 Django SECRET_KEY）。"""
     import os
     from django.conf import settings
 

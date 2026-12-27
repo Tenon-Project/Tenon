@@ -86,6 +86,14 @@ class NodePluginBundleSigner:
 
     @staticmethod
     def _load_from_install_config() -> str:
+        """从安装配置读取节点插件发布签名私钥。
+
+        Returns:
+            配置中的私钥字符串；未配置时为空串。
+
+        Raises:
+            RuntimeError: 安装配置读取失败。
+        """
         from src.apps.install.api.config_manager import read_config
         try:
             return str(read_config().security.bundle_signing_private_key or "").strip()

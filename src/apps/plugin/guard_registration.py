@@ -131,6 +131,13 @@ class PluginGuardHandlers:
         kind_id: str,
         handlers: Mapping[str, Callable],
     ) -> None:
+        """绑定插件运行时、完整 kind ID 与处理函数表。
+
+        Args:
+            runtime: 插件 Guard 运行时上下文。
+            kind_id: 带插件前缀的完整 kind ID。
+            handlers: SDK 注册的处理函数映射。
+        """
         self._runtime = runtime
         self._kind_id = kind_id
         self._handlers = dict(handlers)
@@ -277,6 +284,13 @@ class PluginApprovalBackend:
         backend_id: str,
         factory: Callable,
     ) -> None:
+        """绑定运行时、后端 ID 与插件后端工厂。
+
+        Args:
+            runtime: 插件 Guard 运行时上下文。
+            backend_id: 带插件前缀的后端 ID。
+            factory: 解析插件后端对象的工厂函数。
+        """
         self.backend_id = backend_id
         self._runtime = runtime
         self._factory = factory
@@ -444,6 +458,7 @@ def _resolver_from_contract(
     label = f"{field}:{reference}"
 
     def resolver(*args: object) -> object:
+        """转换 ScopeRef 参数后在插件运行时内执行 resolver。"""
         converted = tuple(
             _scope_payload(argument) if isinstance(argument, ScopeRef) else argument
             for argument in args
@@ -457,6 +472,7 @@ def _sdk_scope_callable(runtime: PluginGuardRuntime, name: str, func: Callable) 
     """把 SDK 范围解析函数包装为宿主调用形式。"""
 
     def resolver(scope: ScopeRef) -> frozenset[int]:
+        """转换范围载荷执行 SDK 函数并归一化用户 ID 集合。"""
         result = runtime.invoke(name, func, _scope_payload(scope))
         return _user_ids(result)
 
@@ -526,6 +542,7 @@ def _reviewer_source(
     func = runtime.extensions.get("reviewer_source", {}).get(declaration.id)
     if func is not None:
         def resolver(scope, context=None):
+            """执行 SDK 审批人来源函数并归一化返回的用户 ID 集合。"""
             result = runtime.invoke(
                 f"reviewer_source:{declaration.id}",
                 func,
@@ -572,6 +589,7 @@ def _risk_assessor(
         )
 
     def assessor(kind: GuardKindSpec, payload: Mapping[str, object]) -> RiskFinding | None:
+        """执行插件评估函数并归一化风险评估结果。"""
         result = runtime.invoke(
             f"assessor:{declaration.id}",
             func,
@@ -771,6 +789,7 @@ def _register_event_subscriptions(
         func = handlers[event_name]
 
         def subscriber(event, *, name=event_name, handler=func) -> None:
+            """把宿主事件载荷转为字典后经沙箱调用插件订阅处理函数。"""
             data = _guard_event_dict(event.payload)
             if not data:
                 return

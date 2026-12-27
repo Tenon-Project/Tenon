@@ -1,3 +1,4 @@
+"""热重载监视范围测试：仅精确排除测试目录，前端资产不触发卸载。"""
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -7,6 +8,7 @@ from src.apps.plugin.core.hot_reload import PluginHotReloadMonitor
 
 
 def test_only_exact_test_directory_is_excluded(tmp_path: Path) -> None:
+    """验证仅精确的 tests 目录被忽略，同名前缀目录仍参与签名。"""
     monitor = PluginHotReloadMonitor(MagicMock())
     backend = tmp_path / 'backend'
     backend.mkdir()
@@ -22,6 +24,7 @@ def test_only_exact_test_directory_is_excluded(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize('suffix', ['.vue', '.ts', '.tsx', '.js', '.jsx', '.css', '.scss', '.html', '.json'])
 def test_frontend_assets_do_not_unload_runtime(tmp_path: Path, suffix: str) -> None:
+    """验证前端资产文件变化不触发插件重载或运行时卸载。"""
     manager = MagicMock()
     manager.reconcile_runtime_state.return_value = {'loaded': [], 'unloaded': []}
     monitor = PluginHotReloadMonitor(manager)
@@ -43,6 +46,7 @@ def test_frontend_assets_do_not_unload_runtime(tmp_path: Path, suffix: str) -> N
 
 @pytest.mark.parametrize('path', ['frontend/plugin.py', 'frontend/schema.yaml', 'backend/frontend/Page.vue', 'backend/config.json', 'frontend_helpers/Page.vue', 'plugin.yaml'])
 def test_runtime_files_remain_watched(tmp_path: Path, path: str) -> None:
+    """验证运行时相关路径（含特殊命名前端文件）仍纳入监视签名。"""
     monitor = PluginHotReloadMonitor(MagicMock())
     asset = tmp_path / path
     asset.parent.mkdir(parents=True, exist_ok=True)

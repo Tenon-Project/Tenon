@@ -1,3 +1,4 @@
+"""插件事件总线：进程内事件订阅、分发与同步投递。"""
 import asyncio
 import inspect
 import threading
@@ -19,6 +20,7 @@ _SYNC_PUBLISH_EXECUTOR: ThreadPoolExecutor | None = None
 
 
 def _get_sync_publish_executor() -> ThreadPoolExecutor:
+    """惰性创建并返回同步发布复用的有界线程池。"""
     global _SYNC_PUBLISH_EXECUTOR
     if _SYNC_PUBLISH_EXECUTOR is None:
         with _SYNC_PUBLISH_EXECUTOR_LOCK:
@@ -71,9 +73,18 @@ BUILTIN_PLUGIN_EVENTS = frozenset({
 
 
 class Event:
+    """一次事件分发携带的不可变消息载荷。"""
+
     __slots__ = ('name', 'data', 'source_plugin', 'timestamp')
 
     def __init__(self, name: str, data: Any = None, source_plugin: str = ''):
+        """构造事件对象并记录当前时间戳。
+
+        Args:
+            name: 事件名称。
+            data: 事件数据载荷。
+            source_plugin: 发布方插件 ID，缺省为空串。
+        """
         import time
         self.name = name
         self.data = data
@@ -82,9 +93,15 @@ class Event:
 
 
 class EventDeliveryError(RuntimeError):
-    """Raised when strict in-process delivery cannot reach every subscriber."""
+    """严格进程内投递无法送达全部订阅者时抛出。"""
 
     def __init__(self, event_name: str, failed_plugins: tuple[str, ...]):
+        """记录失败事件名与插件清单并构造异常消息。
+
+        Args:
+            event_name: 投递失败的事件名称。
+            failed_plugins: 处理失败的插件 ID 元组。
+        """
         self.event_name = event_name
         self.failed_plugins = failed_plugins
         super().__init__(
@@ -93,10 +110,13 @@ class EventDeliveryError(RuntimeError):
 
 
 class EventBus:
+    """进程内插件事件总线单例：管理订阅、超时隔离与同步桥接发布。"""
+
     _instance = None
     _instance_lock = threading.Lock()
 
     def __new__(cls):
+        """双重检查加锁创建总线单例，并初始化订阅表与内置事件副本。"""
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:
@@ -110,6 +130,7 @@ class EventBus:
 
     @classmethod
     def reset(cls):
+        """清除单例实例，供测试或重启场景重新构造总线。"""
         cls._instance = None
 
     def subscribe(
@@ -153,12 +174,14 @@ class EventBus:
         return float(_EVENT_HANDLER_TIMEOUT_SECONDS)
 
     def unsubscribe(self, event_name: str, plugin_id: str):
+        """移除指定插件对某事件的订阅。"""
         self._subscribers[event_name] = [
             s for s in self._subscribers[event_name]
             if s['plugin_id'] != plugin_id
         ]
 
     def unsubscribe_all(self, plugin_id: str):
+        """移除指定插件的全部事件订阅，并清理空事件表。"""
         for event_name in list(self._subscribers.keys()):
             self._subscribers[event_name] = [
                 s for s in self._subscribers[event_name]
@@ -188,6 +211,17 @@ class EventBus:
         event_name: str,
         source_plugin: str,
     ) -> str | None:
+        """带超时地调用单个订阅者处理器，失败时落转储并记日志。
+
+        Args:
+            sub: 订阅者记录，含 plugin_id、handler 与超时声明。
+            event: 待分发的事件对象。
+            event_name: 事件名称，用于日志与转储上下文。
+            source_plugin: 发布方插件 ID。
+
+        Returns:
+            处理失败时返回插件 ID，成功返回 None。
+        """
         plugin_id = str(sub['plugin_id'])
         timeout_seconds = self._subscriber_timeout_seconds(sub)
         try:
@@ -240,6 +274,17 @@ class EventBus:
         source_plugin: str = 'system',
         raise_on_error: bool = False,
     ):
+        """异步发布事件：单订阅者直调，多订阅者并发分发。
+
+        Args:
+            event_name: 事件名称。
+            data: 事件数据载荷。
+            source_plugin: 发布方插件 ID。
+            raise_on_error: 为 True 时存在失败订阅者则抛出 EventDeliveryError。
+
+        Raises:
+            EventDeliveryError: raise_on_error 为 True 且有订阅者处理失败。
+        """
         event = Event(event_name, data, source_plugin)
         subscribers = list(self._subscribers.get(event_name, ()))
         if not subscribers:
@@ -268,10 +313,19 @@ class EventBus:
         source_plugin: str = 'system',
         raise_on_error: bool = False,
     ):
+        """同步发布事件：无运行中循环时直接运行，否则桥接到线程池等待。
+
+        Args:
+            event_name: 事件名称。
+            data: 事件数据载荷。
+            source_plugin: 发布方插件 ID。
+            raise_on_error: 为 True 时存在失败订阅者则抛出异常。
+        """
         if not self._subscribers.get(event_name):
             return
 
         def publish_coro():
+            """按 raise_on_error 开关构造发布协程。"""
             if raise_on_error:
                 return self.publish(event_name, data, source_plugin, True)
             return self.publish(event_name, data, source_plugin)
@@ -283,6 +337,7 @@ class EventBus:
             return
 
         def _runner():
+            """在共享线程池内运行发布协程，失败时记日志并上抛。"""
             try:
                 asyncio.run(publish_coro())
             except BaseException as exc:  # pragma: no cover - defensive
@@ -295,12 +350,15 @@ class EventBus:
     def publish_sync_strict(
         self, event_name: str, data: Any = None, source_plugin: str = 'system'
     ):
+        """以严格模式同步发布：任一订阅者失败即抛异常。"""
         return self.publish_sync(event_name, data, source_plugin, raise_on_error=True)
 
     def get_subscribers(self, event_name: str) -> List[Dict]:
+        """返回指定事件的订阅者记录列表。"""
         return self._subscribers.get(event_name, [])
 
     def is_valid_event_name(self, event_name: str) -> bool:
+        """判断事件名是否为内置事件或合法的「命名空间:名称」格式。"""
         if event_name in self._builtin_events:
             return True
         if ':' in event_name or '.' in event_name:
@@ -310,10 +368,19 @@ class EventBus:
         return False
 
     def register_custom_event(self, event_name: str):
+        """注册插件自定义事件名到实例级事件表。
+
+        Args:
+            event_name: 事件名称，须为内置事件或「命名空间:名称」格式。
+
+        Raises:
+            ValueError: 事件名不符合合法格式。
+        """
         if not self.is_valid_event_name(event_name):
             raise ValueError(f"无效的事件名: {event_name}，格式应为 'namespace:name'")
         if event_name not in self._builtin_events:
             self._builtin_events.add(event_name)
 
     def get_all_events(self) -> List[str]:
+        """返回全部事件名（内置 + 已注册自定义）的排序列表。"""
         return sorted(self._builtin_events)

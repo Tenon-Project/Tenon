@@ -1,3 +1,4 @@
+"""Runtime 目录类插件能力（池目录、租约摘要、缺席判定）的契约测试。"""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from src.apps.plugin.core.capabilities import build_runtime_capability_set
 
 
 def _gateway(permissions=()):
+    """构造绑定指定权限集的插件能力网关测试替身。"""
     permission_set = set(permissions)
     context = SimpleNamespace(
         permissions=permission_set,
@@ -24,6 +26,7 @@ def _gateway(permissions=()):
 
 @pytest.mark.django_db(transaction=True)
 def test_expiry_is_not_confirmed_runtime_absence(monkeypatch):
+    """验证租约过期不等于运行时缺席：取消启动后才报告缺席。"""
     from datetime import timedelta
     import uuid
     from django.utils import timezone
@@ -50,6 +53,7 @@ def test_expiry_is_not_confirmed_runtime_absence(monkeypatch):
 
 
 def test_runtime_absence_requires_explicit_lease_permission():
+    """验证运行时缺席查询必须显式持有租约读取权限。"""
     import uuid
 
     with pytest.raises(PermissionError):
@@ -58,6 +62,7 @@ def test_runtime_absence_requires_explicit_lease_permission():
 
 @pytest.mark.django_db
 def test_runtime_pool_catalog_is_enabled_and_sanitized():
+    """验证池目录仅返回启用池且序列化不含宿主私有字段。"""
     from src.apps.core.runtime_control.models import RuntimePool
 
     visible = RuntimePool.objects.create(
@@ -107,6 +112,7 @@ def test_runtime_pool_catalog_is_enabled_and_sanitized():
 
 
 def test_runtime_pool_catalog_requires_explicit_permission():
+    """验证池目录查询必须显式持有 runtime.read 权限。"""
     with pytest.raises(PermissionError, match="runtime.read"):
         _gateway().call(
             "runtime.pools.list",
@@ -115,19 +121,24 @@ def test_runtime_pool_catalog_requires_explicit_permission():
 
 
 def test_public_sdk_context_routes_resource_pool_catalog_without_private_gateway_api():
+    """验证公开 SDK 上下文路由池目录时不透传网关私有参数。"""
     from src.plugin_sdk.context import PluginContext
 
     calls = []
 
     class Gateway:
+        """网关测试替身：记录调用并返回空池目录。"""
+
         # PluginContext 直接读取 gateway.plugin_dir；替身须与真实网关契约一致。
         plugin_dir = "/tmp/plugin-under-test"
         permissions = {"runtime.read"}
 
         def has_permission(self, permission):
+            """判断指定权限是否在替身权限集内。"""
             return permission in self.permissions
 
         def call(self, operation, *args):
+            """记录调用参数并返回空元组。"""
             calls.append((operation, args))
             return ()
 
@@ -140,6 +151,7 @@ def test_public_sdk_context_routes_resource_pool_catalog_without_private_gateway
 
 @pytest.mark.django_db(transaction=True)
 def test_runtime_lease_summary_exposes_epoch_without_physical_placement():
+    """验证租约摘要暴露 fencing epoch 但不泄漏物理放置信息。"""
     import uuid
     from datetime import timedelta
 
@@ -222,6 +234,7 @@ def test_runtime_lease_summary_exposes_epoch_without_physical_placement():
 
 @pytest.mark.django_db(transaction=True)
 def test_runtime_lease_summary_hides_other_plugin_lease():
+    """验证租约摘要对非属主插件隐藏他人租约信息。"""
     import uuid
     from datetime import timedelta
 
@@ -297,6 +310,7 @@ def test_runtime_lease_summary_hides_other_plugin_lease():
 
 
 def test_runtime_lease_summary_requires_explicit_permission():
+    """验证租约摘要查询必须显式持有 runtime.lease.read 权限。"""
     import uuid
 
     with pytest.raises(PermissionError, match="runtime.lease.read"):

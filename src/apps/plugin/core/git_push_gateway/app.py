@@ -65,6 +65,13 @@ class _BodyStream:
         gzip_encoded: bool,
         max_total_bytes: int,
     ) -> None:
+        """绑定 receive 回调并初始化解压与限额状态。
+
+        Args:
+            receive: ASGI receive 回调。
+            gzip_encoded: 请求体是否为 gzip 编码。
+            max_total_bytes: 允许累积的最大字节数。
+        """
         self._receive = receive
         self._gzip = gzip_encoded
         self._max_total = int(max_total_bytes)
@@ -78,6 +85,14 @@ class _BodyStream:
         self._total = 0
 
     async def _receive_raw(self) -> bytes:
+        """等待下一条 ASGI 请求消息并返回原始 body。
+
+        Returns:
+            消息中的 body 字节串。
+
+        Raises:
+            ClientDisconnected: 收到断开或非请求类型消息。
+        """
         message = await self._receive()
         if message.get("type") == "http.disconnect":
             raise ClientDisconnected()
@@ -89,6 +104,14 @@ class _BodyStream:
         return bytes(body)
 
     def _append(self, data: bytes) -> None:
+        """累积解码后的字节并强制总量上限。
+
+        Args:
+            data: 待追加的字节串。
+
+        Raises:
+            PayloadTooLarge: 累计字节超过上限。
+        """
         if not data:
             return
         self._total += len(data)
@@ -165,6 +188,14 @@ class GitPushApplication:
         writer_factory: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        """组装网关设置、Grant 解析器、写入器工厂与时钟依赖。
+
+        Args:
+            settings_obj: 网关配置对象，缺省读全局配置。
+            grant_resolver: 按 token 解析推送 Grant 的回调。
+            writer_factory: bundle 写入器工厂，缺省用 S3 multipart。
+            clock: 返回当前时间的时钟。
+        """
         self._settings = settings_obj or gateway_settings()
         self._grant_resolver = grant_resolver or grants.resolve_token
         self._writer_factory = writer_factory or self._default_writer
@@ -192,6 +223,13 @@ class GitPushApplication:
             await self._safe_send(send, 500, b"internal error\n", "text/plain; charset=utf-8")
 
     async def _handle(self, scope: dict, receive, send) -> None:
+        """路由请求：健康检查、路径匹配、Host 校验、Grant 解析与分发。
+
+        Args:
+            scope: ASGI HTTP scope。
+            receive: ASGI receive 回调。
+            send: ASGI send 回调。
+        """
         path = str(scope.get("path") or "")
         method = str(scope.get("method") or "GET").upper()
         if path == "/healthz" and method == "GET":
@@ -231,6 +269,13 @@ class GitPushApplication:
         await self._handle_receive_pack(scope, receive, send, grant, method)
 
     async def _handle_info_refs(self, scope: dict, send, method: str) -> None:
+        """处理 info/refs 请求：仅允许 GET 且服务为 git-receive-pack。
+
+        Args:
+            scope: ASGI HTTP scope。
+            send: ASGI send 回调。
+            method: 请求方法。
+        """
         if method != "GET":
             await self._send(
                 send, 405, b"method not allowed\n", "text/plain; charset=utf-8",
@@ -254,6 +299,15 @@ class GitPushApplication:
         )
 
     async def _handle_receive_pack(self, scope: dict, receive, send, grant, method: str) -> None:
+        """处理 receive-pack 推送：校验头与限额、取锁、流式写 bundle 并落回执。
+
+        Args:
+            scope: ASGI HTTP scope。
+            receive: ASGI receive 回调。
+            send: ASGI send 回调。
+            grant: 已解析的推送 Grant。
+            method: 请求方法。
+        """
         if method != "POST":
             await self._send(
                 send, 405, b"method not allowed\n", "text/plain; charset=utf-8",
@@ -422,6 +476,15 @@ class GitPushApplication:
         *,
         extra_headers: list[tuple[bytes, bytes]] | None = None,
     ) -> None:
+        """发送完整的 HTTP 响应（含固定安全头与附加头）。
+
+        Args:
+            send: ASGI send 回调。
+            status: HTTP 状态码。
+            body: 响应体字节串。
+            content_type: 响应 Content-Type。
+            extra_headers: 追加的 (名称, 值) 头列表。
+        """
         headers = [
             (b"content-type", content_type.encode("ascii")),
             (b"content-length", str(len(body)).encode("ascii")),

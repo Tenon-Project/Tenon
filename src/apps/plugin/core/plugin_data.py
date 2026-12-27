@@ -23,6 +23,8 @@ from src.plugin_sdk.errors import PluginValidationError
 
 
 class PluginDataGateway:
+    """SDK 数据客户端网关：分发仓储操作并桥接声明式数据事务。"""
+
     def __init__(
         self,
         *,
@@ -30,6 +32,13 @@ class PluginDataGateway:
         identity: PluginInvocationIdentity,
         grants: Iterable[PluginModelGrant],
     ):
+        """构造数据仓储并注入调用身份与模型授权。
+
+        Args:
+            plugin_id: 数据访问归属的插件 ID。
+            identity: 当前调用的可信身份契约。
+            grants: 已审批的模型授权集合。
+        """
         self._repository = PluginDataRepository(
             plugin_id=plugin_id,
             identity=identity,
@@ -37,6 +46,21 @@ class PluginDataGateway:
         )
 
     def call(self, repository: str, operation: str, request: object) -> object:
+        """分发一次数据请求：事务控制信号或仓储操作。
+
+        Args:
+            repository: 目标仓储名；``_transaction`` 表示事务控制信号。
+            operation: 操作名；事务信号仅支持 begin/commit/rollback。
+            request: 仓储操作请求对象；事务信号必须为 None。
+
+        Returns:
+            仓储操作的结果对象；事务信号返回 None。
+
+        Raises:
+            PluginValidationError: 事务请求非 None、操作名非法。
+            PluginConflictError: 事务调用身份不匹配，或数据库瞬时并发冲突。
+            PluginUnavailableError: 插件数据存储暂时不可用。
+        """
         if repository == "_transaction":
             if request is not None:
                 raise PluginValidationError("数据事务请求无效")
