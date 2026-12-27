@@ -40,6 +40,7 @@ def event_handler(event_type: str):
         raise ValueError("event_type 不能为空")
 
     def _decorator(fn: EventHandlerFn) -> EventHandlerFn:
+        """将处理函数登记到事件表；键为空或重复注册时抛 ValueError。"""
         if key in _EVENT_REGISTRY:
             raise ValueError(f"重复注册网关事件处理器: {key}")
         _EVENT_REGISTRY[key] = fn
@@ -50,41 +51,49 @@ def event_handler(event_type: str):
 
 @event_handler("node.online")
 def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点上线事件，委托给 presence 处理器。"""
     _handlers.handle_node_online(node_uuid, payload)
 
 
 @event_handler("node.offline")
 def handle_node_offline(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点离线事件，委托给 presence 处理器。"""
     _handlers.handle_node_offline(node_uuid, payload)
 
 
 @event_handler("node.inventory_reported")
 def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点资产上报事件，委托给 presence 处理器。"""
     _handlers.handle_node_inventory_reported(node_uuid, payload)
 
 
 @event_handler("node.alarm.transition")
 def handle_node_alarm_transition(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点告警状态迁移事件，委托给 presence 处理器。"""
     _handlers.handle_node_alarm_transition(node_uuid, payload)
 
 
 @event_handler("terminal.session_created")
 def handle_terminal_session_created(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理终端会话创建事件，委托给 presence 处理器。"""
     _handlers.handle_terminal_session_created(node_uuid, payload)
 
 
 @event_handler("terminal.session_closed")
 def handle_terminal_session_closed(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理终端会话关闭事件，委托给 presence 处理器。"""
     _handlers.handle_terminal_session_closed(node_uuid, payload)
 
 
 @event_handler("terminal.command_blocked")
 def handle_terminal_command_blocked(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理终端命令拦截事件，委托给 presence 处理器。"""
     _handlers.handle_terminal_command_blocked(node_uuid, payload)
 
 
 @event_handler("node.async_event")
 def handle_node_async_event(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点异步事件：插件动作校验外层节点身份后派发，其余按解析 UUID 派发。"""
     outer_uuid = str(node_uuid or "").strip()
     if payload.get("payload_kind") == "plugin_node_action" or "plugin_node_action" in payload:
         if not outer_uuid or (payload.get("node_uuid") and str(payload.get("node_uuid")).casefold() != outer_uuid.casefold()):
@@ -100,6 +109,7 @@ GATEWAY_EVENT_HANDLERS: MappingProxyType[str, EventHandlerFn] = MappingProxyType
 
 
 def _decode_stream_fields(raw_fields: Mapping[Any, Any]) -> dict[str, str]:
+    """将 Redis Stream 原始字段解码为 UTF-8 字符串字典。"""
     decoded: dict[str, str] = {}
     for k, v in raw_fields.items():
         ks = k.decode("utf-8", errors="replace") if isinstance(k, bytes) else str(k)
@@ -119,6 +129,7 @@ class GatewayEventsConsumer:
         consumer_name: str | None = None,
         redis_factory=None,
     ):
+        """初始化 Stream 键、Consumer Group 名、消费者名与 Redis 工厂。"""
         self.stream_key = stream_key
         self.group_name = group_name
         self.consumer_name = consumer_name or f"{socket.gethostname()}-{os.getpid()}"
@@ -127,9 +138,11 @@ class GatewayEventsConsumer:
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
+        """置停止标志，通知消费循环退出。"""
         self._stop_event.set()
 
     def _ensure_group(self, client) -> None:
+        """确保 Consumer Group 已创建（幂等，BUSYGROUP 视为已存在）。"""
         if self._group_ready:
             return
         try:
@@ -210,6 +223,7 @@ class GatewayEventsConsumer:
         return processed
 
     def run_once(self, *, count: int = 100, block_ms: int = 1000) -> int:
+        """认领遗留 pending 消息并读取一批新事件处理，返回本轮处理数。"""
         client = self._redis_factory()
         self._ensure_group(client)
         processed = self._reclaim_stale(client, count=count)
@@ -232,6 +246,7 @@ class GatewayEventsConsumer:
         return processed
 
     def run(self, stop_event: threading.Event | None = None) -> None:
+        """循环消费直到停止标志置位，异常时按退避重试。"""
         stop_flag = stop_event or self._stop_event
         backoff = 1.0
         Log.info(f"[GatewayEvents] Stream 消费者启动 stream={self.stream_key} consumer={self.consumer_name}")

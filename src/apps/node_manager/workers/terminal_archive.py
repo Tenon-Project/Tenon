@@ -14,6 +14,19 @@ from src.util import s3Utils
 
 @task_handler("node_manager.terminal_record.archive")
 def archive_terminal_record(payload: dict) -> dict[str, str]:
+    """将单个终端录像文件安全上传到 S3 对象存储。
+
+    Args:
+        payload: 含 node_uuid 与 session_id 的任务载荷。
+
+    Returns:
+        含 object_key 的上传结果字典。
+
+    Raises:
+        ValueError: 载荷无效、UUID 非法或录像路径不是普通文件。
+        RuntimeError: 当前平台不支持安全打开文件（缺 O_NOFOLLOW）。
+        RetryableTaskError: 目录/文件暂不可用或上传失败，按 retry_after 重试。
+    """
     if not isinstance(payload, dict) or set(payload) != {"node_uuid", "session_id"}:
         raise ValueError("终端录像归档任务载荷无效")
 

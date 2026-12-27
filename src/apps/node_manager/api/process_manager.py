@@ -69,6 +69,7 @@ def _authorize_process_node(
     node_uuid: str,
     permission_code: str,
 ) -> tuple[object | None, Node | None, HttpResponse | None]:
+    """解析操作用户与目标节点并按权限码裁决；返回 (用户, 节点, 错误响应)。"""
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
     if user is None:

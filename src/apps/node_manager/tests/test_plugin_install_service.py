@@ -20,6 +20,7 @@ from src.plugin_sdk.errors import PluginPermissionError, PluginValidationError
     ),
 )
 def test_plugin_repair_command_policy_allows_only_declared_repair_commands(command):
+    """验证修复命令策略只放行已声明的修复命令。"""
     validate_repair_command(command)
 
 
@@ -34,11 +35,13 @@ def test_plugin_repair_command_policy_allows_only_declared_repair_commands(comma
     ),
 )
 def test_plugin_repair_command_policy_rejects_injection_and_undeclared_commands(command):
+    """验证修复命令策略拒绝注入与未声明的命令。"""
     with pytest.raises((PluginPermissionError, PluginValidationError)):
         validate_repair_command(command)
 
 
 def test_plugin_repair_execution_requires_host_approved_delegation():
+    """验证插件修复执行需要宿主已审批的委托，否则抛权限错误。"""
     identity = PluginInvocationIdentity(
         caller_plugin_id="install-repair-agent",
         final_user_id=1,

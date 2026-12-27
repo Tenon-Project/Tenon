@@ -1,3 +1,4 @@
+"""节点系统操作 API 测试：覆盖重启/关机操作、插件预留、幂等、恢复、审计与越权回归。"""
 import json
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
@@ -13,7 +14,10 @@ from src.tests.base import BaseTestCase
     CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
 )
 class NodeSystemOperationApiTests(BaseTestCase):
+    """节点系统操作 API 测试：验证电源操作全生命周期及其门控、预留、恢复与审计。"""
+
     def create_node(self, name=None, **kwargs):
+        """创建一台启用系统操作能力与安全开关的节点。"""
         node = super().create_node(name=name, **kwargs)
         node.capabilities = ["node:system_operation"]
         node.safe_flags = {"system_operation": True}
@@ -21,6 +25,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         return node
 
     def test_agent_system_service_creates_an_auditable_controlled_reboot(self):
+        """验证插件服务入口能创建受控且可审计的 Agent 来源重启操作。"""
         from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.plugin_services import start_node_system_operation
@@ -49,6 +54,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(result.status, "sent")
 
     def test_reboot_creates_a_persisted_operation_and_dispatches_only_the_allowlisted_action(self):
+        """验证重启创建持久化操作，且只派发白名单内的动作。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
         self.auth_client()
@@ -80,6 +86,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(sent["request_id"], str(operation.operation_id))
 
     def test_system_operation_rejects_offline_node_and_does_not_create_record(self):
+        """验证离线节点被拒绝（409/NODE_OFFLINE）且不创建操作记录。"""
         from src.apps.node_manager.models import NodeSystemOperation
 
         self.auth_client()
@@ -95,6 +102,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertFalse(NodeSystemOperation.objects.filter(node=node).exists())
 
     def test_system_operation_rejects_nodes_without_the_declared_capability_and_safe_flag(self):
+        """验证缺少声明能力与安全开关的节点被拒绝。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
         self.auth_client()
@@ -115,6 +123,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertFalse(NodeSystemOperation.objects.filter(node=node).exists())
 
     def test_system_operation_rejects_a_missing_node(self):
+        """验证节点不存在时返回 404/NODE_NOT_FOUND。"""
         self.auth_client()
         response = self.client.post(
             "/api/nodes/00000000-0000-0000-0000-000000000000/system-operations",
@@ -126,6 +135,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(response.json()["code"], "NODE_NOT_FOUND")
 
     def test_system_operation_rejects_node_with_running_task_without_dispatching(self):
+        """验证有运行中集群任务的节点被拒绝且不派发操作。"""
         from src.apps.group.group_task.models import GroupTask, Group_Task_Audit
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
@@ -156,6 +166,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         dispatch.assert_not_called()
 
     def test_system_operation_rejects_plugin_managed_running_workloads_without_dispatching(self):
+        """验证插件托管的运行中工作负载被拒绝，操作记为 failed 且不派发。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
         self.auth_client()
@@ -181,6 +192,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         dispatch.assert_not_called()
 
     def test_system_operation_fails_closed_when_plugin_workload_precheck_fails(self):
+        """验证插件工作负载预检失败时 fail-closed 并记录失败操作。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
 
@@ -205,6 +217,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.error_code, "NODE_WORKLOAD_PRECHECK_FAILED")
 
     def test_system_operation_fails_closed_before_reservation_when_plugin_precheck_fails(self):
+        """验证插件预检失败时在预留前 fail-closed，且不执行预留。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
 
@@ -228,6 +241,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         reserve.assert_not_called()
 
     def test_partial_plugin_reservation_releases_only_plugins_that_reserved_successfully(self):
+        """验证部分插件预留失败时只释放已成功预留的插件。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
 
@@ -236,6 +250,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         Node_BaseInfo.objects.create(node=node, online=True)
 
         def partially_reserve(*, on_reserved, **_kwargs):
+            """模拟部分插件预留：plugin-a 成功，plugin-b 抛错。"""
             on_reserved("plugin-a")
             raise SystemOperationHookError("plugin-b unavailable")
 
@@ -257,6 +272,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(release.call_args.kwargs["participant_ids"], ("plugin-a",))
 
     def test_recovery_reuses_persisted_reservation_plan_when_hooks_change(self):
+        """验证 Hook 集合变化时恢复复用持久化的预留计划。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
@@ -294,6 +310,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.reservation_participants, ["plugin-a"])
 
     def test_recovery_backfills_legacy_participants_as_the_reservation_plan(self):
+        """验证恢复时把遗留 participants 回填为预留计划。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
@@ -327,6 +344,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.reservation_plan, ["plugin-a"])
 
     def test_reservation_release_retry_skips_participants_already_released(self):
+        """验证预留释放重试跳过已释放的参与者，只重试未释放者。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
@@ -362,6 +380,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertFalse(operation.reservation_release_pending)
 
     def test_active_release_claim_prevents_a_second_caller_from_releasing_the_same_plugin(self):
+        """验证活动释放认领阻止第二个调用方释放同一插件。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -383,6 +402,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         release.assert_not_called()
 
     def test_online_node_releases_all_pending_successful_shutdown_reservations(self):
+        """验证节点上线时释放所有待释放的成功关机预留。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -405,6 +425,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(release.call_count, 2)
 
     def test_idempotent_retry_returns_existing_operation_without_repeating_plugin_reservation(self):
+        """验证幂等重试返回已有操作，不重复插件预留。"""
         from src.apps.node_manager.models import Node_BaseInfo
 
         self.auth_client()
@@ -428,6 +449,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         reserve.assert_called_once()
 
     def test_idempotent_retry_of_rejected_plugin_workload_returns_the_original_failure(self):
+        """验证被拒插件工作负载的幂等重试返回原始失败结果。"""
         from src.apps.node_manager.models import Node_BaseInfo
 
         self.auth_client()
@@ -451,6 +473,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         reserve.assert_called_once()
 
     def test_recovery_retries_reservation_before_dispatch_for_unready_pending_operation(self):
+        """验证恢复对未就绪的 pending 操作先重试预留再派发。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -476,6 +499,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         dispatch.assert_called_once()
 
     def test_failed_reservation_release_is_persisted_and_retried(self):
+        """验证预留释放失败被持久化记录并在后续重试成功。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operation_hooks import SystemOperationHookError
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
@@ -509,6 +533,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         release.assert_called_once()
 
     def test_successful_shutdown_does_not_release_reservation_until_node_returns_online(self):
+        """验证成功关机在节点重新上线前不释放预留。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -533,6 +558,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertFalse(operation.reservation_release_pending)
 
     def test_conflicting_second_system_operation_is_rejected(self):
+        """验证冲突的第二个系统操作被拒绝（SYSTEM_OPERATION_CONFLICT）。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
         self.auth_client()
@@ -556,6 +582,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(NodeSystemOperation.objects.filter(node=node).count(), 1)
 
     def test_same_idempotency_key_returns_the_original_operation_without_second_dispatch(self):
+        """验证相同幂等键返回原操作，不产生第二次派发。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
         self.auth_client()
@@ -577,6 +604,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(dispatch.call_count, 1)
 
     def test_agent_failure_transitions_operation_to_failed_and_preserves_error(self):
+        """验证 Agent 失败回执把操作转为 failed 并保留错误码与信息。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -602,6 +630,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.error_message, "sudoers denied")
 
     def test_reboot_only_succeeds_after_ack_offline_and_reconnect(self):
+        """验证重启在确认、离线与重连后才转为 succeeded。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -630,6 +659,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.status, NodeSystemOperation.Status.SUCCEEDED)
 
     def test_shutdown_succeeds_only_after_agent_acceptance_and_expected_disconnect(self):
+        """验证关机在 Agent 接受与预期断连后才转为 succeeded。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -661,6 +691,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         )
 
     def test_expired_operation_is_recovered_as_timeout(self):
+        """验证过期操作被恢复为 timeout 并记录超时错误码。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -680,6 +711,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.error_code, "SYSTEM_OPERATION_TIMEOUT")
 
     def test_acknowledged_operation_does_not_succeed_when_the_node_disconnects_before_execution(self):
+        """验证已确认但执行前断连的操作保持 accepted，不误判为成功。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -701,6 +733,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertIsNone(operation.offline_observed_at)
 
     def test_expire_overdue_does_not_overwrite_a_terminal_operation(self):
+        """验证过期扫描不覆盖已达终态的操作。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -720,6 +753,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(operation.status, NodeSystemOperation.Status.SUCCEEDED)
 
     def test_pending_operation_is_redispatched_after_server_restart_without_replaying_sent_operations(self):
+        """验证服务重启后 pending 操作被重新派发，sent 操作不被重放。"""
         from src.apps.node_manager.models import NodeSystemOperation
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
 
@@ -754,6 +788,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertEqual(dispatch.call_args.kwargs["request_id"], str(pending.operation_id))
 
     def test_stale_online_sweep_confirms_accepted_shutdown_disconnect(self):
+        """验证过期在线清扫确认已接受关机的断连并转为 succeeded。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
         from src.apps.node_manager.tasks import tasks
 
@@ -776,6 +811,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertIsNotNone(operation.offline_observed_at)
 
     def test_submit_audit_captures_node_snapshot_and_high_risk_operation_context(self):
+        """验证提交审计捕获节点快照与高风险操作上下文（来源、强制、原因）。"""
         from src.apps.audit.models import Audit
         from src.apps.node_manager.models import Node_BaseInfo
 
@@ -802,6 +838,7 @@ class NodeSystemOperationApiTests(BaseTestCase):
         self.assertIn("计划维护", audit.content)
 
     def test_regular_user_cannot_submit_operation_for_another_users_node(self):
+        """验证普通用户不能为他人节点提交操作（IDOR 越权回归）。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemOperation
 
         node = self.create_node(name="idor-system-operation-node")

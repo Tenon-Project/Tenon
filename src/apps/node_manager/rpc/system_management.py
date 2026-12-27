@@ -21,6 +21,7 @@ _USER_MUTATION_REGISTRY = OperationRegistry("node_system_user_mutations")
 
 @_USER_MUTATION_REGISTRY.register("create", permission="node.system_user.manage", write=True)
 def _apply_user_create(req: system_management_pb2.ManageSystemUserRequest, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """按变更规格向请求填充用户创建 spec。"""
     req.create.CopyFrom(system_management_pb2.UserCreateSpec(
         username=str(spec.get("username") or ""),
         shell=str(spec.get("shell") or ""),
@@ -34,6 +35,7 @@ def _apply_user_create(req: system_management_pb2.ManageSystemUserRequest, spec:
 
 @_USER_MUTATION_REGISTRY.register("update", permission="node.system_user.manage", write=True)
 def _apply_user_update(req: system_management_pb2.ManageSystemUserRequest, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """按变更规格向请求填充用户更新 spec（仅写入显式出现的字段）。"""
     req.update.CopyFrom(system_management_pb2.UserUpdateSpec(
         username=str(spec.get("username") or ""),
         shell=str(spec.get("shell") or ""),
@@ -50,6 +52,7 @@ def _apply_user_update(req: system_management_pb2.ManageSystemUserRequest, spec:
 
 @_USER_MUTATION_REGISTRY.register("delete", permission="node.system_user.manage", write=True)
 def _apply_user_delete(req: system_management_pb2.ManageSystemUserRequest, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """按变更规格向请求填充用户删除 spec。"""
     req.delete.CopyFrom(system_management_pb2.UserDeleteSpec(
         username=str(spec.get("username") or ""),
         remove_home=bool(spec.get("remove_home", False)),
@@ -59,6 +62,7 @@ def _apply_user_delete(req: system_management_pb2.ManageSystemUserRequest, spec:
 
 @_USER_MUTATION_REGISTRY.register("cleanup", permission="node.system_user.manage", write=True)
 def _apply_user_cleanup(req: system_management_pb2.ManageSystemUserRequest, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """按变更规格向请求填充用户批量清理 spec。"""
     req.cleanup.CopyFrom(system_management_pb2.UserCleanupSpec(
         usernames=str_list(spec.get("usernames")),
         force=bool(spec.get("force", False)),
@@ -75,6 +79,15 @@ class SystemManagementRpcClient(DomainRpcBase):
     SVC = SVC
 
     def probe_capabilities(self, node_uuid: str, *, refresh: bool = True) -> dict[str, Any]:
+        """探测节点的系统管理能力并以 dict 返回。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            refresh: 是否强制刷新能力探测结果。
+
+        Returns:
+            能力探测响应的 dict 形式。
+        """
         req = system_management_pb2.ProbeCapabilitiesRequest(refresh=bool(refresh))
         resp: system_management_pb2.ProbeCapabilitiesResponse = self._unary_sync(
             node_uuid, f"{SVC}/ProbeCapabilities", req,
@@ -89,6 +102,16 @@ class SystemManagementRpcClient(DomainRpcBase):
         *,
         actor_user_id: int | str | None = None,
     ) -> dict[str, Any]:
+        """向节点下发系统管理操作（服务、防火墙等）并返回结果 dict。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            payload: 操作载荷（含 domain、operation、rule 等字段）。
+            actor_user_id: 审计归属的用户主键。
+
+        Returns:
+            包含操作结果、变更前后状态与回滚信息的 dict。
+        """
         rule_raw = payload.get("rule")
         rule_msg = None
         if isinstance(rule_raw, Mapping) and rule_raw:
@@ -150,6 +173,16 @@ class SystemManagementRpcClient(DomainRpcBase):
         *,
         actor_user_id: int | str | None = None,
     ) -> dict[str, Any]:
+        """查询节点受管系统用户并返回分页结果 dict。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            payload: 查询载荷（含 source、tags、statuses、分页等字段）。
+            actor_user_id: 审计归属的用户主键。
+
+        Returns:
+            包含用户列表、分页信息与配额的 dict。
+        """
         req = system_management_pb2.QuerySystemUsersRequest(
             request_id=str(payload.get("request_id") or ""),
             source=str(payload.get("source") or ""),
@@ -184,6 +217,20 @@ class SystemManagementRpcClient(DomainRpcBase):
         *,
         actor_user_id: int | str | None = None,
     ) -> dict[str, Any]:
+        """对节点受管系统用户执行变更操作（创建/更新/删除/清理）。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            payload: 变更载荷（含 operation 及对应操作字段）。
+            actor_user_id: 审计归属的用户主键。
+
+        Returns:
+            包含操作结果、目标与明细的 dict。
+
+        Raises:
+            GatewayRpcError: operation 不在冻结注册表中时抛出
+                （错误码 ``SYSTEM_USER_OP_UNSUPPORTED``）。
+        """
         op = str(payload.get("operation") or "").strip().lower()
         mutator_spec = USER_MUTATION_OPERATIONS.get(op)
         if mutator_spec is None:

@@ -1,3 +1,4 @@
+"""节点管理的 HTTP API 处理函数：节点增删改查、批量导入导出与列表遥测汇总。"""
 import math
 import secrets
 import os
@@ -63,6 +64,7 @@ def __advanced_search(search: str):
 
 
 def _numeric(value) -> float:
+    """将值转为 float；非数值（含 None）返回 0.0。"""
     return float(value) if isinstance(value, (int, float)) else 0.0
 
 
@@ -74,6 +76,7 @@ def _is_number_value(value) -> bool:
 
 
 def _percent(numerator, denominator) -> float:
+    """计算百分比（分母 <= 0 时返回 0.0），结果保留一位小数。"""
     denominator_value = _numeric(denominator)
     if denominator_value <= 0:
         return 0.0
@@ -81,6 +84,7 @@ def _percent(numerator, denominator) -> float:
 
 
 def _usage_storage_percent(usage: dict) -> float:
+    """从磁盘分区遥测汇总已用与总容量，计算存储使用百分比。"""
     partitions = usage.get("disk_space") if isinstance(usage, dict) else None
     if not isinstance(partitions, list):
         return 0.0
@@ -114,6 +118,7 @@ def _usage_accelerators(usage: dict) -> tuple[int, float | None]:
 
 
 def _network_totals(usage: dict) -> tuple[int, int]:
+    """汇总网络遥测的接收与发送字节数（兼容按网卡分组与历史聚合结构）。"""
     network = usage.get("network_io") if isinstance(usage, dict) else None
     if not isinstance(network, dict):
         return 0, 0
@@ -127,6 +132,7 @@ def _network_totals(usage: dict) -> tuple[int, int]:
 
 
 def _node_list_summary(result) -> dict:
+    """聚合节点查询结果，统计总数、在线、离线、未初始化与告警数量。"""
     aggregates = result.aggregate(
         total=Count("uuid", distinct=True),
         online=Count("uuid", filter=Q(node_baseinfo__online=True), distinct=True),
@@ -720,6 +726,7 @@ def edit_node(req, node_uuid=None):
     return api_success(message=i18n_text(MSG_NODE_UPDATED, fallback="节点信息保存成功"))
 @api_permission(PERM_EDIT_NODE)
 def download_node_table_template(req):
+    """生成节点导入 Excel 模板并返回文件下载响应。"""
     from tempfile import NamedTemporaryFile
     import os
     eutils: ExcelUtils = get_import_node_list_excel_object()
@@ -736,6 +743,7 @@ def download_node_table_template(req):
             os.unlink(tmp_path)
         raise
 def _cleanup_temp_file(path):
+    """删除临时文件；路径无效或删除失败时静默跳过。"""
     import os
     if path and os.path.exists(path):
         try:

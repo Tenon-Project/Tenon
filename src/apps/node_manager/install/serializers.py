@@ -1,3 +1,4 @@
+"""节点远程安装接口的序列化器：严格校验请求参数并定义安装任务与凭据的响应结构。"""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -11,6 +12,7 @@ class StrictSerializer(serializers.Serializer):
     """节点远程安装接口拒绝未知字段，避免高危参数被静默忽略。"""
 
     def to_internal_value(self, data):
+        """校验输入数据：存在未知字段时抛出校验错误，否则执行父类转换。"""
         if isinstance(data, Mapping):
             unknown = sorted(set(data.keys()) - set(self.fields.keys()))
             if unknown:
@@ -19,6 +21,8 @@ class StrictSerializer(serializers.Serializer):
 
 
 class NodeInstallSshSerializer(StrictSerializer):
+    """节点安装的 SSH 凭据序列化器。"""
+
     host = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="SSH 主机")
     port = serializers.IntegerField(required=False, default=22, min_value=1, max_value=65535, help_text="SSH 端口")
     username = serializers.CharField(required=False, allow_blank=False, default="root", max_length=128, help_text="SSH 用户名")
@@ -29,6 +33,7 @@ class NodeInstallSshSerializer(StrictSerializer):
     host_key_sha256 = serializers.CharField(required=False, allow_blank=True, default="", help_text="已固定的主机公钥指纹")
 
     def validate_auth_method(self, value):
+        """校验 SSH 认证方式属于受支持集合，否则抛出校验错误。"""
         text = str(value or "").strip()
         if text not in {"password", "private_key", "1", "2"}:
             raise serializers.ValidationError("不支持的 SSH 认证方式")
@@ -36,6 +41,8 @@ class NodeInstallSshSerializer(StrictSerializer):
 
 
 class NodeInstallStartSerializer(StrictSerializer):
+    """节点安装启动请求序列化器。"""
+
     action = serializers.CharField(required=False, allow_blank=True, default="install", help_text="安装动作")
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
     ssh = NodeInstallSshSerializer(required=False, allow_null=True, help_text="SSH 凭据")
@@ -50,36 +57,48 @@ class NodeInstallStartSerializer(StrictSerializer):
     sudo_password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, default="", max_length=512, write_only=True, help_text="可选 sudo 提权密码（非 root 用户需要密码提权时使用，仅短时效加密暂存）")
 
     def validate_action(self, value):
+        """校验安装动作属于受支持集合，否则抛出校验错误。"""
         text = str(value or "install").strip()
         if text not in {"install", "reinstall", "uninstall", "1", "2", "3"}:
             raise serializers.ValidationError("不支持的安装动作")
         return text
 
     def validate(self, attrs):
+        """校验未使用已保存凭据时必须提供 SSH 凭据。"""
         if not attrs.get("use_saved_credential") and not attrs.get("ssh"):
             raise serializers.ValidationError({"ssh": "SSH 凭据不能为空"})
         return attrs
 
 
 class NodeInstallCancelSerializer(StrictSerializer):
+    """节点安装取消请求序列化器。"""
+
     task_id = serializers.CharField(required=True, allow_blank=False, help_text="安装任务 ID")
 
 
 class NodeInstallSudoPasswordSerializer(StrictSerializer):
+    """安装 sudo 密码提交请求序列化器。"""
+
     password = serializers.CharField(trim_whitespace=False, required=True, allow_blank=False, max_length=512, write_only=True, help_text="sudo 密码")
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
 
 
 class NodeInstallTaskListQuerySerializer(StrictSerializer):
+    """节点安装任务列表查询序列化器。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100, help_text="每页数量")
 
 
 class NodeInstallCredentialDeleteSerializer(StrictSerializer):
+    """节点安装凭据删除请求序列化器。"""
+
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
 
 
 class NodeInstallCredentialSaveSerializer(StrictSerializer):
+    """节点安装凭据保存请求序列化器。"""
+
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
     ssh = NodeInstallSshSerializer(required=True, help_text="SSH 凭据")
     verify_before_save = serializers.BooleanField(required=False, default=False, help_text="保存前是否先验证 SSH 连通性")
@@ -87,17 +106,22 @@ class NodeInstallCredentialSaveSerializer(StrictSerializer):
 
 
 class NodeInstallCredentialTestSerializer(StrictSerializer):
+    """节点安装凭据测试请求序列化器。"""
+
     use_saved_credential = serializers.BooleanField(required=False, default=True, help_text="是否测试已保存 SSH 凭据")
     ssh = NodeInstallSshSerializer(required=False, allow_null=True, help_text="临时 SSH 凭据")
     allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
 
     def validate(self, attrs):
+        """校验未使用已保存凭据时必须提供 SSH 凭据。"""
         if not attrs.get("use_saved_credential") and not attrs.get("ssh"):
             raise serializers.ValidationError({"ssh": "SSH 凭据不能为空"})
         return attrs
 
 
 class NodeBatchInstallNodeSerializer(StrictSerializer):
+    """批量安装中单个节点的请求序列化器。"""
+
     node_name = serializers.CharField(required=True, allow_blank=False, max_length=100, help_text="节点名称")
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述")
     node_tags = serializers.ListField(child=serializers.CharField(), required=False, allow_empty=True, default=list, help_text="节点标签")
@@ -111,12 +135,16 @@ class NodeBatchInstallNodeSerializer(StrictSerializer):
 
 
 class NodeBatchInstallSerializer(StrictSerializer):
+    """节点批量安装请求序列化器。"""
+
     code = serializers.CharField(required=False, allow_blank=True, default="", help_text="OTP 验证码；未绑定二次验证的账户可留空")
     nodes = NodeBatchInstallNodeSerializer(many=True, allow_empty=False, help_text="批量安装节点")
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
 
 
 class NodeInstallTaskLogDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点安装任务单条日志的响应数据结构。"""
+
     sequence = serializers.IntegerField(required=False)
     step = serializers.CharField(required=False, allow_blank=True)
     level = serializers.CharField(required=False, allow_blank=True)
@@ -127,6 +155,8 @@ class NodeInstallTaskLogDataSerializer(PassthroughRepresentationMixin, serialize
 
 
 class NodeInstallTaskDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点安装任务的响应数据结构。"""
+
     task_id = serializers.CharField(required=False, allow_blank=True)
     node_uuid = serializers.CharField(required=False, allow_blank=True)
     node_name = serializers.CharField(required=False, allow_blank=True)
@@ -155,16 +185,22 @@ class NodeInstallTaskDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class NodeInstallTaskListDataSerializer(PaginationDataSerializer):
+    """节点安装任务列表的响应数据结构。"""
+
     list = NodeInstallTaskDataSerializer(many=True, help_text="节点安装任务列表")
 
 
 class NodeInstallStartDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点安装启动的响应数据结构。"""
+
     task_id = serializers.CharField(required=False, allow_blank=True)
     sse_path = serializers.CharField(required=False, allow_blank=True)
     sse_purpose = serializers.CharField(required=False, allow_blank=True)
 
 
 class NodeInstallCredentialDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点安装凭据的响应数据结构。"""
+
     exists = serializers.BooleanField(required=False)
     host = serializers.CharField(required=False, allow_blank=True)
     port = serializers.IntegerField(required=False)
@@ -175,6 +211,8 @@ class NodeInstallCredentialDataSerializer(PassthroughRepresentationMixin, serial
 
 
 class NodeBatchInstallResultSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """批量安装中单个节点结果的响应数据结构。"""
+
     node_name = serializers.CharField(required=False, allow_blank=True)
     node_uuid = serializers.CharField(required=False, allow_blank=True)
     task_id = serializers.CharField(required=False, allow_blank=True)
@@ -183,6 +221,8 @@ class NodeBatchInstallResultSerializer(PassthroughRepresentationMixin, serialize
 
 
 class NodeBatchInstallDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点批量安装的响应数据结构。"""
+
     batch_id = serializers.CharField(required=False, allow_blank=True)
     tasks = NodeBatchInstallResultSerializer(many=True, required=False)
 

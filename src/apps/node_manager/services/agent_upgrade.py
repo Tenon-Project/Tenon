@@ -24,13 +24,18 @@ _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 class AgentUpgradeError(Exception):
+    """Agent 升级失败时抛出，携带错误码、消息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误码、消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class AgentUpgradeRequest:
+    """Agent 升级的不可变请求参数。"""
+
     target_version: str
     source_url: str
     source_sha256: str
@@ -82,6 +87,7 @@ def _allowed_local_http_netlocs() -> set[str]:
 
 
 def _upgrade_url(value: str, field: str, *, allow_http: bool = False) -> str:
+    """校验升级制品 URL 的协议与主机；非法或外部 HTTP 地址抛 AgentUpgradeError。"""
     parsed = urlparse(value)
     allowed_schemes = {"https", "http"} if allow_http else {"https"}
     if parsed.scheme not in allowed_schemes or not parsed.netloc or parsed.username or parsed.password or len(value) > 2048:
@@ -98,6 +104,7 @@ def _upgrade_url(value: str, field: str, *, allow_http: bool = False) -> str:
 
 
 def _payload(command: AgentUpgradeRequest, request_id: str, *, allow_http: bool = False) -> dict[str, str]:
+    """构造并校验下发给节点的升级 payload；幂等键、版本或哈希非法时抛 AgentUpgradeError。"""
     if not _IDEMPOTENCY_RE.fullmatch(command.idempotency_key):
         raise AgentUpgradeError("IDEMPOTENCY_KEY_INVALID", "幂等键非法")
     if not isinstance(command.target_version, str) or len(command.target_version) > 64:
@@ -119,12 +126,29 @@ def _payload(command: AgentUpgradeRequest, request_id: str, *, allow_http: bool 
 
 
 def operation_to_dict(item: NodeAgentUpgradeOperation) -> dict[str, object]:
+    """将 Agent 升级操作模型转换为响应 dict。"""
     return {"operation_id": str(item.operation_id), "node_uuid": str(item.node_id), "request_id": str(item.request_id), "target_version": item.target_version, "status": item.status, "result": item.result, "error_code": item.error_code, "error_message": item.error_message, "deadline_at": item.deadline_at, "sent_at": item.sent_at, "started_at": item.started_at, "completed_at": item.completed_at}
 
 
 class AgentUpgradeService:
+    """Agent 自升级的持久化与签名节点动作编排服务。"""
+
     @classmethod
     def create(cls, *, node_uuid: str, command: AgentUpgradeRequest, actor, allow_http: bool = False) -> NodeAgentUpgradeOperation:
+        """创建 Agent 升级操作，按幂等键去重，事务提交后派发并审计。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            command: 升级请求参数。
+            actor: 操作者用户。
+            allow_http: 是否允许同源内部 HTTP 制品地址。
+
+        Returns:
+            创建或复用的 NodeAgentUpgradeOperation 实例。
+
+        Raises:
+            AgentUpgradeError: 节点不存在、离线、未启用升级、payload 非法或幂等冲突时抛出。
+        """
         request_id = str(uuid.uuid4())
         payload = _payload(command, request_id, allow_http=allow_http)
         with transaction.atomic():
@@ -256,6 +280,7 @@ class AgentUpgradeService:
 
     @staticmethod
     def _emit_status_event(operation_id: str, phase: str) -> None:
+        """按阶段发布 Agent 升级状态事件，操作不存在或发布失败则静默跳过。"""
         item = NodeAgentUpgradeOperation.objects.filter(operation_id=operation_id).first()
         if item is None:
             return
@@ -266,6 +291,7 @@ class AgentUpgradeService:
 
     @staticmethod
     def dispatch(operation_id: str) -> None:
+        """下发 Agent 升级动作到节点，gRPC 同步返回失败时立即落 FAILED。"""
         with transaction.atomic():
             operation = NodeAgentUpgradeOperation.objects.select_for_update().filter(operation_id=operation_id, status=NodeAgentUpgradeOperation.Status.PENDING).first()
             if operation is None:
@@ -304,6 +330,7 @@ class AgentUpgradeService:
 
     @staticmethod
     def handle_node_event(node_uuid: str, data: dict[str, object], phase: str) -> None:
+        """处理节点上报的升级进度事件，更新操作状态并发布事件。"""
         request_id = str(data.get("request_id") or "")
         try:
             uuid.UUID(request_id)
@@ -375,6 +402,7 @@ class AgentUpgradeService:
 
     @staticmethod
     def _audit(operation_id: str, phase: str) -> None:
+        """写入 Agent 升级操作的审计记录（事务提交后调用）。"""
         item = NodeAgentUpgradeOperation.objects.select_related("node").filter(operation_id=operation_id).first()
         if item is None:
             return

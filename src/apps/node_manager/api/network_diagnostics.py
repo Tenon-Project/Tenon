@@ -1,3 +1,4 @@
+"""节点网络诊断的 HTTP API：诊断任务列表、创建与详情查询。"""
 from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse
@@ -17,6 +18,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _actor(request: HttpRequest):
+    """从请求解析操作用户；未登录时抛 NetworkDiagnosticError。"""
     user_id = get_user_id_from_request(request)
     user = get_user_by_id(user_id) if user_id else None
     if user is None:
@@ -35,6 +37,7 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
 
 
 def list_runs(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """列出指定节点最近的网络诊断任务（按查看权限裁决）。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_DIAGNOSTICS)
@@ -45,6 +48,7 @@ def list_runs(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """为指定节点创建网络诊断任务（按执行权限裁决），成功返回 202。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_EXECUTE_NODE_DIAGNOSTICS)
@@ -59,6 +63,7 @@ def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def detail(request: HttpRequest, *, node_uuid: str, run_id: str) -> HttpResponse:
+    """查询指定网络诊断任务的详情（按查看权限裁决）。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_DIAGNOSTICS)

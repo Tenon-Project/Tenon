@@ -114,6 +114,17 @@ class ProcessRpcClient(DomainRpcBase):
         tree_mode: bool = False,
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """终止节点上的指定进程并返回确认。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            pid: 要终止的进程 PID。
+            tree_mode: 是否连同进程树一并终止。
+            actor_user_id: 审计归属的用户主键。
+
+        Returns:
+            节点返回的确认消息。
+        """
         req = process_pb2.KillProcessRequest(pid=int(pid), tree_mode=bool(tree_mode))
         return self._unary_sync(
             node_uuid, f"{SVC}/KillProcess", req, common_pb2.Ack,
@@ -131,6 +142,20 @@ class ProcessRpcClient(DomainRpcBase):
         max_samples_per_batch: int,
         actor_user_id: int | str | None = None,
     ) -> process_pb2.ConfigurePerProcGpuResponse:
+        """配置节点的按进程 GPU 采样模式与参数。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            mode: 采样模式（enable/disable/configure，未识别时回落 configure）。
+            enabled: 是否启用按进程采样。
+            sample_interval_seconds: 采样间隔秒数。
+            batch_seconds: 批处理窗口秒数。
+            max_samples_per_batch: 单批最大采样数。
+            actor_user_id: 审计归属的用户主键。
+
+        Returns:
+            节点返回的配置响应消息。
+        """
         mode_enum = _PER_PROC_MODE_MAP.get(
             str(mode or "").strip().lower(),
             process_pb2.PER_PROC_GPU_MODE_CONFIGURE,

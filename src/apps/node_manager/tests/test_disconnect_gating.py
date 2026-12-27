@@ -26,11 +26,13 @@ class GatewayDisconnectGatingTests(BaseTestCase):
     """handle_node_offline 必须按 conn_epoch 防止误杀新连接。"""
 
     def _create_online_node(self, name: str):
+        """创建一台在线节点。"""
         node = self.create_node(name=name)
         Node_BaseInfo.objects.update_or_create(node=node, defaults={"online": True})
         return node
 
     def test_active_route_missing_epoch_skips_cleanup(self) -> None:
+        """验证路由存在但缺少 conn_epoch 时跳过清理（防误杀活跃连接）。"""
         node = self._create_online_node("gate-missing-epoch")
         route = {"internal_grpc_addr": "10.0.0.5:9091", "conn_epoch": "epoch-2"}
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=route), \
@@ -41,6 +43,7 @@ class GatewayDisconnectGatingTests(BaseTestCase):
         pub.assert_not_called()
 
     def test_stale_epoch_with_newer_route_skips_cleanup(self) -> None:
+        """验证事件代次旧于路由代次（已被新连接接管）时跳过清理。"""
         node = self._create_online_node("gate-stale-epoch")
         route = {"internal_grpc_addr": "10.0.0.5:9091", "conn_epoch": "epoch-2"}
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=route), \
@@ -51,6 +54,7 @@ class GatewayDisconnectGatingTests(BaseTestCase):
         pub.assert_not_called()
 
     def test_no_route_runs_offline_cleanup(self) -> None:
+        """验证无活跃路由时执行离线清理并发布 node.offline。"""
         node = self._create_online_node("gate-no-route")
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=None), \
                 patch("src.apps.node_manager.utils.node_cache.delete_node_usage"), \
@@ -63,6 +67,7 @@ class GatewayDisconnectGatingTests(BaseTestCase):
         self.assertEqual(pub.call_args.args[0], "node.offline")
 
     def test_matching_epoch_runs_offline_cleanup(self) -> None:
+        """验证路由代次匹配事件代次时执行离线清理。"""
         node = self._create_online_node("gate-matching-epoch")
         route = {"internal_grpc_addr": "10.0.0.5:9091", "conn_epoch": "epoch-2"}
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=route), \

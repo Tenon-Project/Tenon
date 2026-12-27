@@ -18,13 +18,18 @@ MAX_BASELINE_PACKAGES = 2_000
 
 
 class PatchAssessmentError(Exception):
+    """补丁评估校验失败时抛出，携带错误码、消息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误码、消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class PatchBaselineRequest:
+    """创建补丁基线的请求数据。"""
+
     name: str
     description: str
     platform: str
@@ -41,6 +46,7 @@ class PatchBaselineRequest:
 
 
 def _normalized_rules(value: object, *, required: bool = True, require_version: bool = False) -> list[dict[str, str]]:
+    """归一并校验软件包规则；非法、超限或重复时抛 PatchAssessmentError。"""
     if not isinstance(value, (list, tuple)) or len(value) > MAX_BASELINE_PACKAGES or (required and not value):
         raise PatchAssessmentError("PATCH_BASELINE_RULES_INVALID", "补丁基线必须包含受限的软件包规则")
     rules: list[dict[str, str]] = []
@@ -62,6 +68,7 @@ def _normalized_rules(value: object, *, required: bool = True, require_version: 
 
 
 def _normalized_group_ids(value: object) -> list[int]:
+    """归一并校验分组 ID 列表；非法或超限时抛 PatchAssessmentError。"""
     if not isinstance(value, (tuple, list)) or len(value) > 200:
         raise PatchAssessmentError("PATCH_BASELINE_SCOPE_INVALID", "补丁基线分组作用域非法")
     if not all(isinstance(item, int) and not isinstance(item, bool) and item > 0 for item in value):
@@ -70,6 +77,7 @@ def _normalized_group_ids(value: object) -> list[int]:
 
 
 def _normalized_tags(value: object) -> list[str]:
+    """归一并校验标签列表；非法或超限时抛 PatchAssessmentError。"""
     if not isinstance(value, (tuple, list)) or len(value) > 100:
         raise PatchAssessmentError("PATCH_BASELINE_SCOPE_INVALID", "补丁基线标签作用域非法")
     if not all(isinstance(item, str) and item.strip() and len(item.strip()) <= 64 for item in value):
@@ -85,6 +93,7 @@ def _compare_versions(actual: str, expected: str) -> int | None:
     if not isinstance(actual, str) or not isinstance(expected, str) or not actual or not expected:
         return None
     def parts(value: str) -> tuple[tuple[int, int | str], ...] | None:
+        """将版本串拆为可比对的 token 序列；含空白或过长时返回 None。"""
         if len(value) > 256 or any(char.isspace() for char in value):
             return None
         tokens = _VERSION_PART_RE.findall(value.removeprefix("v").split(":", 1)[-1])
@@ -106,6 +115,7 @@ def _compare_versions(actual: str, expected: str) -> int | None:
 
 
 def baseline_to_dict(item: PatchBaseline) -> dict[str, object]:
+    """将补丁基线模型转换为响应 dict。"""
     return {
         "baseline_id": str(item.baseline_id), "name": item.name, "description": item.description,
         "platform": item.platform, "package_manager": item.package_manager,
@@ -118,6 +128,7 @@ def baseline_to_dict(item: PatchBaseline) -> dict[str, object]:
 
 
 def assessment_to_dict(item: NodePatchAssessment) -> dict[str, object]:
+    """将补丁评估模型转换为响应 dict。"""
     return {
         "assessment_id": str(item.assessment_id), "node_uuid": str(item.node_id),
         "baseline_id": str(item.baseline_id), "package_snapshot_id": str(item.package_snapshot_id),
@@ -127,8 +138,22 @@ def assessment_to_dict(item: NodePatchAssessment) -> dict[str, object]:
 
 
 class PatchAssessmentService:
+    """补丁基线与软件包快照的评估服务。"""
+
     @classmethod
     def create_baseline(cls, request: PatchBaselineRequest, *, actor) -> PatchBaseline:
+        """校验并创建补丁基线，事务提交后写入审计。
+
+        Args:
+            request: 补丁基线创建请求。
+            actor: 操作者用户。
+
+        Returns:
+            创建的 PatchBaseline 实例。
+
+        Raises:
+            PatchAssessmentError: 字段非法、名称重复或分组不存在时抛出。
+        """
         if not request.name.strip() or len(request.name) > 128 or len(request.description) > 512:
             raise PatchAssessmentError("PATCH_BASELINE_INVALID", "补丁基线名称或说明非法")
         if not all(isinstance(item, str) and len(item) <= 32 for item in (request.platform, request.package_manager)):
@@ -160,6 +185,19 @@ class PatchAssessmentService:
 
     @classmethod
     def assess_current(cls, *, node_uuid: str, baseline_id: str, actor) -> NodePatchAssessment:
+        """以基线对比节点当前软件包快照，生成或复用补丁评估记录。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            baseline_id: 补丁基线 ID。
+            actor: 操作者用户。
+
+        Returns:
+            NodePatchAssessment 实例（内容不变时复用已有记录）。
+
+        Raises:
+            PatchAssessmentError: 基线不存在、无快照、平台/包管理器/作用域不匹配时抛出。
+        """
         with transaction.atomic():
             baseline = PatchBaseline.objects.select_for_update().filter(baseline_id=baseline_id, enabled=True).first()
             if baseline is None:
@@ -249,6 +287,7 @@ class PatchAssessmentService:
 
     @staticmethod
     def _audit_baseline(baseline_id: str, actor_id: int, phase: str) -> None:
+        """写入补丁基线变更的审计记录（事务提交后调用）。"""
         baseline = PatchBaseline.objects.filter(baseline_id=baseline_id).first()
         if baseline is None:
             return
@@ -257,6 +296,7 @@ class PatchAssessmentService:
 
     @staticmethod
     def _audit_assessment(assessment_id: str, actor_id: int) -> None:
+        """写入补丁评估的审计记录（事务提交后调用）。"""
         assessment = NodePatchAssessment.objects.select_related("node").filter(assessment_id=assessment_id).first()
         if assessment is None:
             return

@@ -1,3 +1,4 @@
+"""节点登录密钥的配置与撤回：经 SSH 写入 Ed25519 公钥并验证、失败时回滚。"""
 from __future__ import annotations
 
 import shlex
@@ -54,6 +55,7 @@ finally:
 
 
 def key_command(entry: str, *, remove: bool = False) -> str:
+    """构造在目标机添加或删除 authorized_keys 条目的远程命令。"""
     return shlex.join(['python3', '-c', _UPDATE_KEYS, 'remove' if remove else 'add', entry])
 
 
@@ -64,6 +66,21 @@ async def provision_login_key(
     node_id: str,
     save: Callable[[PlainSshCredential], Awaitable[None]],
 ) -> None:
+    """在既有 SSH 密码连接上生成 Ed25519 密钥对、写入公钥并用新凭据验证。
+
+    任一环节失败都会撤回本次写入的公钥并保留原凭据。
+
+    Args:
+        session: 已建立的 SSH 会话。
+        executor: SSH 执行器（用于以新凭据探测连通性）。
+        credential: 当前明文 SSH 凭据（密码方式）。
+        node_id: 节点 ID（用于生成公钥注释）。
+        save: 验证成功后保存新凭据的回调。
+
+    Raises:
+        ValueError: 缺少已验证的主机指纹或认证方式非密码时抛出。
+        RuntimeError: 公钥写入、验证或撤回失败时抛出。
+    """
     fingerprint = session.host_fingerprint()
     if not fingerprint or credential.auth_method != 1:
         raise ValueError("配置登录密钥需要已验证的 SSH 密码连接和主机指纹")

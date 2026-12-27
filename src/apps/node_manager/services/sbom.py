@@ -17,7 +17,10 @@ _MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 
 
 class NodeSbomError(Exception):
+    """SBOM 生成失败时抛出，携带错误码、消息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误码、消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code = code
         self.message = message
@@ -25,6 +28,7 @@ class NodeSbomError(Exception):
 
 
 def _normalized_packages(snapshot: NodePackageSnapshot) -> list[dict[str, str]]:
+    """校验并排序软件包快照条目；格式非法时抛 NodeSbomError。"""
     packages = snapshot.packages
     if not isinstance(packages, list) or len(packages) > _MAX_PACKAGES:
         raise NodeSbomError("PACKAGE_SNAPSHOT_INVALID", "软件包快照格式非法", 409)
@@ -41,11 +45,13 @@ def _normalized_packages(snapshot: NodePackageSnapshot) -> list[dict[str, str]]:
 
 
 def _package_ref(item: dict[str, str]) -> str:
+    """由软件包名称、版本与来源生成确定性 SPDX 引用短哈希。"""
     value = "\x00".join((item["name"], item["version"], item["source"])).encode("utf-8")
     return hashlib.sha256(value).hexdigest()[:24]
 
 
 def _purl(item: dict[str, str]) -> str:
+    """生成 pkg:generic 格式的软件包 purl 定位符。"""
     name = quote(item["name"], safe=".-_")
     version = quote(item["version"], safe=".-_")
     source = quote(item["source"], safe=".-_")
@@ -53,11 +59,13 @@ def _purl(item: dict[str, str]) -> str:
 
 
 def _timestamp(value: object) -> str:
+    """将时间对象转为 ISO 8601 字符串（UTC 以 Z 结尾）；无 isoformat 时返回空串。"""
     iso_value = value.isoformat() if hasattr(value, "isoformat") else ""
     return iso_value.replace("+00:00", "Z")
 
 
 def _spdx(snapshot: NodePackageSnapshot, packages: list[dict[str, str]]) -> dict[str, object]:
+    """构建 SPDX 2.3 格式的 SBOM 文档。"""
     namespace = f"https://tenon.invalid/sbom/{snapshot.content_sha256}/spdx-2.3"
     return {
         "spdxVersion": "SPDX-2.3",
@@ -78,6 +86,7 @@ def _spdx(snapshot: NodePackageSnapshot, packages: list[dict[str, str]]) -> dict
 
 
 def _cyclonedx(snapshot: NodePackageSnapshot, packages: list[dict[str, str]]) -> dict[str, object]:
+    """构建 CycloneDX 1.5 格式的 SBOM 文档。"""
     serial = uuid.uuid5(uuid.NAMESPACE_URL, f"tenon-sbom:{snapshot.content_sha256}:cyclonedx-1.5")
     return {
         "bomFormat": "CycloneDX",
@@ -99,6 +108,7 @@ def _cyclonedx(snapshot: NodePackageSnapshot, packages: list[dict[str, str]]) ->
 
 
 def _document(snapshot: NodePackageSnapshot, format_name: str) -> dict[str, object]:
+    """按指定格式生成 SBOM 文档；格式不支持时抛 NodeSbomError。"""
     packages = _normalized_packages(snapshot)
     if format_name == NodeSbomArtifact.Format.SPDX_JSON:
         return _spdx(snapshot, packages)
@@ -108,6 +118,7 @@ def _document(snapshot: NodePackageSnapshot, format_name: str) -> dict[str, obje
 
 
 def serialize_artifact(artifact: NodeSbomArtifact, *, include_document: bool = False) -> dict[str, object]:
+    """将 SBOM 制品模型转换为响应 dict（可选包含完整文档）。"""
     value: dict[str, object] = {
         "artifact_id": str(artifact.artifact_id),
         "node_uuid": str(artifact.node_id),
@@ -122,8 +133,23 @@ def serialize_artifact(artifact: NodeSbomArtifact, *, include_document: bool = F
 
 
 class NodeSbomService:
+    """节点 OS SBOM 的生成服务。"""
+
     @classmethod
     def create_current(cls, *, node_uuid: str, format_name: str, actor) -> NodeSbomArtifact:
+        """基于当前软件包快照生成 SBOM 制品，内容相同则复用。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            format_name: SBOM 格式（SPDX_JSON 或 CYCLONEDX_JSON）。
+            actor: 操作者用户。
+
+        Returns:
+            生成的 NodeSbomArtifact 实例。
+
+        Raises:
+            NodeSbomError: 格式不支持、无快照、内容过大时抛出。
+        """
         if format_name not in _FORMATS:
             raise NodeSbomError("SBOM_FORMAT_INVALID", "不支持的 SBOM 格式")
         with transaction.atomic():
@@ -146,6 +172,7 @@ class NodeSbomService:
 
     @staticmethod
     def _audit(artifact_id: str) -> None:
+        """写入 SBOM 生成的审计记录（事务提交后调用）。"""
         artifact = NodeSbomArtifact.objects.select_related("node").filter(artifact_id=artifact_id).first()
         if artifact is None:
             return

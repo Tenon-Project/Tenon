@@ -1,4 +1,4 @@
-"""Authenticated confidential transport for bounded guarded artifact chunks."""
+"""为有界的受保护制品分块提供经认证的机密传输（信封式加密封装与解封）。"""
 from __future__ import annotations
 
 import base64
@@ -24,14 +24,17 @@ MAX_PLAINTEXT = 720000
 
 
 class ArtifactEnvelopeError(ValueError):
+    """受保护制品信封校验、加密或解密失败时抛出。"""
     pass
 
 
 def _canonical(value):
+    """序列化为规范化 JSON 字节（键排序、紧凑分隔符、ASCII）。"""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
 def _uuid(value):
+    """校验并返回规范 UUID 字符串，非法时抛信封错误。"""
     try:
         if type(value) is not str or str(UUID(value)) != value:
             raise ValueError()
@@ -41,6 +44,7 @@ def _uuid(value):
 
 
 def _handle(value):
+    """从请求中提取并校验执行句柄（handle_id/attempt_id），非法或歧义时抛错。"""
     handle = value.get("handle_id") or value.get("attempt_id")
     if type(handle) is not str or not _HANDLE.fullmatch(handle):
         raise ArtifactEnvelopeError("invalid guarded artifact execution")
@@ -50,6 +54,7 @@ def _handle(value):
 
 
 def _scope(node_uuid, action, request):
+    """构造经校验的请求作用域绑定（节点、动作、分块范围与可选代际/容器）。"""
     if type(action) is not str or not _ACTION.fullmatch(action):
         raise ArtifactEnvelopeError("invalid guarded artifact action")
     transfer, request_id = request.get("transfer_id"), request.get("request_id")
@@ -78,20 +83,24 @@ def _scope(node_uuid, action, request):
 
 
 def _pub(key):
+    """返回公钥的原始字节。"""
     return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
 def _key_id(key):
+    """由域前缀与公钥计算 key id（SHA-256 十六进制）。"""
     return hashlib.sha256(_DOMAIN+b"/kid/"+_pub(key)).hexdigest()
 
 
 def _public(value):
+    """将十六进制公钥字符串解析为 X25519PublicKey，非法时抛信封错误。"""
     if type(value) is not str or not _HEX.fullmatch(value):
         raise ArtifactEnvelopeError("invalid guarded artifact public key")
     return X25519PublicKey.from_public_bytes(bytes.fromhex(value))
 
 
 def _private(secret, scope):
+    """由宿主秘密经 HKDF 派生按作用域隔离的 X25519 私钥，秘密过短时抛错。"""
     if type(secret) is not str or len(secret) < 32:
         raise ArtifactEnvelopeError("guarded artifact host key unavailable")
     seed = HKDF(algorithm=hashes.SHA256(), length=32, salt=hashlib.sha256(_DOMAIN+b"/host").digest(),
@@ -100,15 +109,18 @@ def _private(secret, scope):
 
 
 def _aead(shared, metadata):
+    """由共享秘密与元数据派生 AESGCM 实例。"""
     return AESGCM(HKDF(algorithm=hashes.SHA256(), length=32, salt=hashlib.sha256(_DOMAIN+b"/shared").digest(),
                        info=_DOMAIN+b"/aead/"+hashlib.sha256(metadata).digest()).derive(shared))
 
 
 def host_public_key(node_uuid, action, request, *, secret):
+    """计算宿主在给定作用域下的公钥（十六进制），用于接收方绑定。"""
     return _pub(_private(secret, _scope(node_uuid, action, request)).public_key()).hex()
 
 
 def _validate_result(scope, result):
+    """校验节点返回的分块结果与 scope 绑定，且长度与摘要一致，不符则抛错。"""
     if type(result) is not dict or result.get("protocol") != "guarded_chunk_v1":
         raise ArtifactEnvelopeError("invalid guarded artifact result")
     for key in ("job_id", "artifact_attempt_id", "transfer_id", "index", "offset"):
@@ -131,6 +143,21 @@ def _validate_result(scope, result):
 
 
 def seal_chunk(node_uuid, action, request, result, public_key):
+    """用临时 X25519 密钥将分块结果加密为经认证的信封。
+
+    Args:
+        node_uuid: 目标节点 UUID。
+        action: 受保护采集动作标识。
+        request: 分块请求（用于构造作用域绑定）。
+        result: 节点返回的分块结果。
+        public_key: 接收方（节点）公钥（十六进制）。
+
+    Returns:
+        含 key_id、临时公钥、nonce 与密文的信封 dict。
+
+    Raises:
+        ArtifactEnvelopeError: 作用域、结果校验或加密失败时抛出。
+    """
     scope = _scope(node_uuid, action, request)
     _validate_result(scope, result)
     recipient = _public(public_key)
@@ -150,6 +177,21 @@ def seal_chunk(node_uuid, action, request, result, public_key):
 
 
 def open_chunk(node_uuid, action, request, envelope, *, secrets):
+    """解密并认证信封，返回分块结果；依次尝试各宿主秘密。
+
+    Args:
+        node_uuid: 目标节点 UUID。
+        action: 受保护采集动作标识。
+        request: 分块请求（用于构造作用域绑定）。
+        envelope: 待解封的信封 dict。
+        secrets: 候选宿主秘密序列（1 至 5 个）。
+
+    Returns:
+        经校验的分块结果 dict。
+
+    Raises:
+        ArtifactEnvelopeError: 信封非法、认证失败或无可用密钥版本时抛出。
+    """
     scope = _scope(node_uuid, action, request)
     keys = {"version","key_id","ephemeral_public","nonce","chunk_sha256","ciphertext_b64"}
     if (type(envelope) is not dict or set(envelope) != keys or type(envelope["version"]) is not int or envelope["version"] != 1

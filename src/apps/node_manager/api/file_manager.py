@@ -1,3 +1,4 @@
+"""节点文件管理器的 HTTP API：S3 预签名直传、哈希校验与节点限时下载授权。"""
 import re
 from urllib.parse import quote
 from django.core.cache import cache
@@ -31,14 +32,18 @@ SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
 OBJECT_PREFIX = "node-file-manager/"
 TEMP_OBJECT_PREFIX = f"{OBJECT_PREFIX}tmp/"
 def _validate_sha256(file_hash: str) -> bool:
+    """校验字符串是否为合法的 64 位十六进制 SHA-256 哈希。"""
     return bool(file_hash and SHA256_RE.match(file_hash))
 def _object_name(file_hash: str) -> str:
+    """返回文件哈希对应的节点文件管理正式对象名。"""
     return f"{OBJECT_PREFIX}{file_hash}"
 def _temp_object_name(file_hash: str) -> str:
+    """返回文件哈希对应的节点文件管理临时对象名。"""
     return f"{TEMP_OBJECT_PREFIX}{file_hash}"
 
 
 def _download_auth_cache_key(node_uuid: str, file_hash: str) -> str:
+    """构造节点文件下载授权的缓存键（节点与哈希均小写归一）。"""
     return f"{CACHE_PREFIX_NODE_FILE_DOWNLOAD_AUTH}{str(node_uuid).lower()}:{str(file_hash).lower()}"
 
 
@@ -55,6 +60,7 @@ def is_node_file_download_authorized(node_uuid: str, file_hash: str) -> bool:
         Log.error(f"节点文件下载授权校验失败: node={node_uuid} error={exc}")
         return False
 def _load_json(request: HttpRequest) -> dict | None:
+    """读取请求的已校验数据；解析失败时记日志并返回 None。"""
     try:
         return request.validated_data
     except Exception as e:

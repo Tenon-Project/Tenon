@@ -1,3 +1,4 @@
+"""节点系统日志查询的落库、RPC 派发、回执处理与过期回收。"""
 from __future__ import annotations
 
 import re
@@ -18,22 +19,42 @@ SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,128}$")
 
 
 class SystemLogError(Exception):
+    """系统日志查询失败时抛出，携带错误码、消息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误码、消息与 HTTP 状态码。"""
         super().__init__(message); self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class SystemLogRequest:
+    """一次系统日志查询的冻结请求参数。"""
+
     node_uuid: str; source: str; since_minutes: int; limit: int; service_id: str; contains: str; idempotency_key: str; severity: str = ""
 
 
 def export_to_dict(item: NodeLogExport) -> dict[str, object]:
+    """将日志导出记录模型转换为响应 dict。"""
     return {"export_id": str(item.export_id), "node_uuid": str(item.node_id), "status": item.status, "source": item.source, "service_id": item.service_id, "contains": item.contains, "severity": item.severity, "since_minutes": item.since_minutes, "limit": item.limit, "result": item.result, "error_code": item.error_code, "error_message": item.error_message, "expires_at": item.expires_at, "completed_at": item.completed_at}
 
 
 class NodeSystemLogService:
+    """节点系统日志查询的编排服务。"""
+
     @classmethod
     def create(cls, request: SystemLogRequest, *, actor) -> NodeLogExport:
+        """校验并创建日志查询记录，按幂等键去重，事务提交后派发。
+
+        Args:
+            request: 日志查询请求参数。
+            actor: 操作者用户。
+
+        Returns:
+            创建或复用的 NodeLogExport 实例。
+
+        Raises:
+            SystemLogError: 请求非法、节点不存在、离线或协议不支持时抛出。
+        """
         if request.source not in {"system", "kernel", "agent", "service"} or request.severity not in {"", "debug", "info", "warning", "error", "critical"} or not 1 <= request.since_minutes <= 1440 or not 1 <= request.limit <= 1000 or not IDEMPOTENCY_RE.fullmatch(request.idempotency_key) or len(request.contains) > 128 or (request.source == "service" and not SERVICE_RE.fullmatch(request.service_id)):
             raise SystemLogError("SYSTEM_LOG_REQUEST_INVALID", "日志查询请求非法")
         with transaction.atomic():
@@ -64,6 +85,7 @@ class NodeSystemLogService:
 
     @staticmethod
     def _audit(export_id: str, phase: str) -> None:
+        """写入日志查询的审计记录（事务提交后调用）。"""
         item = NodeLogExport.objects.select_related("node").filter(export_id=export_id).first()
         if item is None: return
         from src.apps.core.audit.publisher import default_audit_publisher
@@ -71,6 +93,7 @@ class NodeSystemLogService:
 
     @classmethod
     def dispatch(cls, export_id: str) -> None:
+        """派发日志查询到节点；下发失败时置 failed 而不是留在 running。"""
         with transaction.atomic():
             item = NodeLogExport.objects.select_for_update().filter(export_id=export_id, status="pending").first()
             if item is None: return
@@ -93,6 +116,7 @@ class NodeSystemLogService:
 
     @classmethod
     def handle_result(cls, node_uuid: str, data: dict) -> None:
+        """接收节点回执并校验结果格式，推进日志导出状态机。"""
         with transaction.atomic():
             item = NodeLogExport.objects.select_for_update().filter(node_id=node_uuid, request_id=data.get("request_id"), status="running").first()
             if item is None: return

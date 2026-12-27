@@ -1,3 +1,4 @@
+"""节点管理模块的周期任务定义：告警趋势、在线状态对账与各类操作的过期清理。"""
 import time
 
 from django.core.cache import cache
@@ -16,6 +17,7 @@ from src.util.logger import Log
 
 
 def _current_minute() -> int:
+    """返回当前分钟级时间戳，用于锁与缓存键的分桶。"""
     return int(time.time() // 60)
 
 
@@ -106,10 +108,14 @@ def enqueue_docker_builder_prune() -> str | None:
 
 
 class tasks:
+    """节点管理周期任务集合：由 APScheduler 注册并驱动。"""
+
     def __init__(self, scheduler: BackgroundScheduler | None = None):
+        """记录待使用的调度器实例（可缺省，后续惰性创建）。"""
         self.__scheduler = scheduler
 
     def start(self):
+        """注册周期任务并启动调度器。"""
         scheduler = self.__get_scheduler()
         scheduler.add_job(
             self.__handle_alarm_trends,
@@ -131,11 +137,13 @@ class tasks:
         Log.success("Node Manager: Scheduler ready")
 
     def __get_scheduler(self) -> BackgroundScheduler:
+        """获取调度器实例，缺省时惰性创建 BackgroundScheduler。"""
         if self.__scheduler is None:
             self.__scheduler = BackgroundScheduler()
         return self.__scheduler
 
     def handle_alarm_trends(self):
+        """对外可调用入口：处理告警趋势。"""
         return self.__handle_alarm_trends()
 
     def __handle_alarm_trends(self):
@@ -261,51 +269,63 @@ class tasks:
         return transitioned
 
     def expire_system_operations(self) -> int:
+        """过期回收超时的系统操作，返回处理条数。"""
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
         return NodeSystemOperationService.expire_overdue()
 
     def expire_system_management_operations(self) -> int:
+        """过期回收超时的系统管理操作，返回处理条数。"""
         from src.apps.node_manager.services.system_management import NodeSystemManagementService
         return NodeSystemManagementService.expire_overdue()
 
     def recover_pending_system_operations(self) -> int:
+        """恢复待处理的系统操作，返回处理条数。"""
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
         return NodeSystemOperationService.recover_pending()
 
     def retry_system_operation_reservation_releases(self) -> int:
+        """重试系统操作的预留释放，返回处理条数。"""
         from src.apps.node_manager.services.system_operations import NodeSystemOperationService
         return NodeSystemOperationService.retry_reservation_releases()
 
     def expire_agent_upgrades(self) -> int:
+        """过期回收超时的 Agent 升级，返回处理条数。"""
         from src.apps.node_manager.services.agent_upgrade import AgentUpgradeService
         return AgentUpgradeService.expire_overdue()
 
     def expire_diagnostic_artifacts(self) -> int:
+        """过期清理诊断制品，返回处理条数。"""
         from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
         return NodeDiagnosticService.expire_due()
 
     def expire_stalled_network_diagnostics(self) -> int:
+        """过期回收停滞的网络诊断，返回处理条数。"""
         from src.apps.node_manager.services.network_diagnostics import NodeNetworkDiagnosticService
         return NodeNetworkDiagnosticService.expire_stalled()
 
     def expire_system_log_exports(self) -> int:
+        """过期清理系统日志导出，返回处理条数。"""
         from src.apps.node_manager.services.system_logs import NodeSystemLogService
         return NodeSystemLogService.expire_due()
 
     def expire_system_log_follows(self) -> int:
+        """过期清理系统日志跟踪，返回处理条数。"""
         from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService
         return NodeSystemLogFollowService.expire_due()
 
     def expire_maintenance_windows(self) -> int:
+        """过期清理维护窗口并清理已禁用插件的租约，返回处理条数。"""
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
         from src.apps.node_manager.services.plugin_maintenance import cleanup_disabled_plugin_leases
         return NodeMaintenanceModeService.expire_due() + cleanup_disabled_plugin_leases()
 
     def advance_maintenance_drains(self) -> int:
+        """推进维护模式 draining 状态，返回处理条数。"""
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
         return NodeMaintenanceModeService.advance_draining()
 
     def expire_maintenance_previews(self) -> int:
+        """过期清理维护预览，返回处理条数。"""
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
         return MaintenancePreviewService.expire_due()
 

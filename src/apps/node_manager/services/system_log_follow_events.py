@@ -1,3 +1,4 @@
+"""节点系统日志跟踪的 SSE 事件发布与流式视图。"""
 from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, HttpResponseNotFound
@@ -13,19 +14,25 @@ NODE_LOG_FOLLOW_STREAM_PURPOSE = "node_system_log_follow"
 
 
 def stream_path(follow_id: str) -> str:
+    """返回指定跟踪 ID 的 SSE 流路径。"""
     return f"/api/nodes/system-logs/follows/{follow_id}/sse"
 
 
 def stream_channel(follow_id: str) -> str:
+    """返回指定跟踪 ID 的 Channels 通道名。"""
     return f"node-log-follow-{follow_id}"
 
 
 def publish_follow_event(follow_id: str, event: str, data: dict[str, object]) -> None:
+    """向对应 SSE 通道发布一条日志跟踪事件。"""
     publish_compatible_sse_event(stream_channel(follow_id), NODE_LOG_FOLLOW_STREAM_EVENT, {"follow_id": follow_id, "event": event, **data})
 
 
 class NodeLogFollowStreamSSEView(View):
+    """节点系统日志跟踪的 SSE 流式视图。"""
+
     def get(self, request: HttpRequest, follow_id) -> HttpResponse:
+        """校验 ws_ticket 与归属后，以 SSE 推送日志跟踪事件。"""
         path = stream_path(str(follow_id))
         ticket_payload = consume_ws_ticket(request.GET.get("ws_ticket", ""), expected_path=path, expected_purpose=NODE_LOG_FOLLOW_STREAM_PURPOSE)
         if not ticket_payload or str(ticket_payload.get("session_id") or "") != str(follow_id):

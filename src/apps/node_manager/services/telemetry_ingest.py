@@ -105,6 +105,7 @@ def _publish_node_info_updated_on_commit(node: Node, payload: NodeRefreshInfoPay
     node_uuid = str(node.uuid)
 
     def _announce() -> None:
+        """按节点节流广播 node.info_updated；失败仅记日志、不阻断主流程。"""
         try:
             key = CACHE_PREFIX_NODE_INFO_EVENT + node_uuid
             if not cache.add(key, True, timeout=CACHE_TTL_NODE_INFO_EVENT):
@@ -142,6 +143,7 @@ class TelemetryIngestService:
     """节点遥测与基础信息上报的唯一服务入口。"""
 
     def __init__(self, consumer: object, node_uuid: str):
+        """记录 consumer 实例与节点 UUID。"""
         self._consumer = consumer
         self._node_uuid = node_uuid
 

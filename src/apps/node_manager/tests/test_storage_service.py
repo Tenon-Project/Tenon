@@ -39,6 +39,7 @@ class _StorageTestBase(BaseTestCase):
     """构造一台在线且启用全部存储能力的节点。"""
 
     def setUp(self) -> None:
+        """准备测试用户与一台启用全部存储能力的在线节点。"""
         super().setUp()
         self.user = self.create_user("storage-actor")
         self.node = self.create_node(name="storage-node")
@@ -53,6 +54,7 @@ class _StorageTestBase(BaseTestCase):
         self.node.save(update_fields=["protocol_version", "safe_flags"])
 
     def _inventory_payload(self, request_id: str) -> dict:
+        """构造一份包含设备、挂载与健康样本的存储清单上报载荷。"""
         return {
             "request_id": request_id,
             "ok": True,
@@ -91,12 +93,16 @@ class _StorageTestBase(BaseTestCase):
 
 
 class OperationTierTests(TestCase):
+    """验证存储操作到风险分级的映射与未知操作的拒绝。"""
+
     def test_known_operations_map_to_expected_tiers(self) -> None:
+        """验证已知存储操作映射到预期的风险分级。"""
         self.assertEqual(operation_tier("inventory"), "a_read")
         self.assertEqual(operation_tier("mount_device"), "b_reversible")
         self.assertEqual(operation_tier("format_device"), "c_destructive")
 
     def test_unknown_operation_rejected(self) -> None:
+        """验证未知操作被拒绝并返回 INVALID_OPERATION 错误码。"""
         with self.assertRaises(StorageError) as ctx:
             operation_tier("rm_rf")
         self.assertEqual(ctx.exception.code, "INVALID_OPERATION")
@@ -106,6 +112,7 @@ class SamePathTests(TestCase):
     """路径等价判定：别名写法必须落到同一个标识。"""
 
     def test_repeated_separators_and_dot_segments_are_equivalent(self) -> None:
+        """重复分隔符与 ``.`` 段应归一为同一路径。"""
         self.assertTrue(svc._same_path("/mnt//data", "/mnt/data"))  # noqa: SLF001
         self.assertTrue(svc._same_path("/mnt/data/", "/mnt/data"))  # noqa: SLF001
         self.assertTrue(svc._same_path("/mnt/./data", "/mnt/data"))  # noqa: SLF001
@@ -116,10 +123,12 @@ class SamePathTests(TestCase):
         self.assertFalse(svc._same_path("/mnt/a\\b", "/mnt/a/b"))  # noqa: SLF001
 
     def test_distinct_paths_stay_distinct(self) -> None:
+        """语义不同的路径不得被误判为同一路径。"""
         self.assertFalse(svc._same_path("/mnt/data", "/mnt/data2"))  # noqa: SLF001
         self.assertFalse(svc._same_path("/mnt/data", "/opt/data"))  # noqa: SLF001
 
     def test_root_aliases(self) -> None:
+        """根路径的多种写法应等价，但根与普通路径不同。"""
         self.assertTrue(svc._same_path("/", "///"))  # noqa: SLF001
         self.assertFalse(svc._same_path("/", "/mnt"))  # noqa: SLF001
 
@@ -163,7 +172,10 @@ class SamePathTests(TestCase):
 
 
 class InventoryIngestionTests(_StorageTestBase):
+    """验证存储清单上报的持久化、幂等、校验与快照切换。"""
+
     def test_inventory_persisted_with_devices_and_health(self) -> None:
+        """验证清单落库后设备与健康样本可读取且标记为当前。"""
         request_id = str(uuid.uuid4())
         handle_storage_inventory_result(str(self.node.uuid), self._inventory_payload(request_id))
         snapshot = NodeStorageInventory.objects.filter(node=self.node).first()
@@ -175,12 +187,14 @@ class InventoryIngestionTests(_StorageTestBase):
         self.assertEqual(samples[0]["temperature_c"], 35)
 
     def test_same_request_id_is_idempotent(self) -> None:
+        """验证相同 request_id 重复上报只产生一条快照（幂等）。"""
         request_id = str(uuid.uuid4())
         handle_storage_inventory_result(str(self.node.uuid), self._inventory_payload(request_id))
         handle_storage_inventory_result(str(self.node.uuid), self._inventory_payload(request_id))
         self.assertEqual(NodeStorageInventory.objects.filter(node=self.node).count(), 1)
 
     def test_malformed_device_dropped_but_report_kept(self) -> None:
+        """验证缺少 fingerprint 的畸形设备被丢弃，但整份报告仍被保留。"""
         request_id = str(uuid.uuid4())
         payload = self._inventory_payload(request_id)
         payload["data"]["devices"].append({"device_path": "/dev/sdc"})  # 缺 fingerprint
@@ -189,6 +203,7 @@ class InventoryIngestionTests(_StorageTestBase):
         self.assertEqual(len(snapshot.devices), 1)
 
     def test_non_object_result_rejected(self) -> None:
+        """验证 devices 非列表等畸形结构被拒绝，不落库。"""
         request_id = str(uuid.uuid4())
         handle_storage_inventory_result(
             str(self.node.uuid),
@@ -197,6 +212,7 @@ class InventoryIngestionTests(_StorageTestBase):
         self.assertFalse(NodeStorageInventory.objects.filter(node=self.node).exists())
 
     def test_failed_report_ignored(self) -> None:
+        """验证 ok=False 的失败上报被忽略，不落库。"""
         handle_storage_inventory_result(
             str(self.node.uuid),
             {"request_id": str(uuid.uuid4()), "ok": False, "message": "boom"},
@@ -204,6 +220,7 @@ class InventoryIngestionTests(_StorageTestBase):
         self.assertFalse(NodeStorageInventory.objects.filter(node=self.node).exists())
 
     def test_new_snapshot_marks_previous_not_current(self) -> None:
+        """验证新快照落库后旧快照不再标记为当前。"""
         first = str(uuid.uuid4())
         second = str(uuid.uuid4())
         handle_storage_inventory_result(str(self.node.uuid), self._inventory_payload(first))
@@ -215,11 +232,15 @@ class InventoryIngestionTests(_StorageTestBase):
         self.assertEqual(current.first().devices[0]["model"], "CHANGED")
 
     def test_latest_inventory_returns_none_when_absent(self) -> None:
+        """验证无清单时 latest_inventory 返回 None。"""
         self.assertIsNone(latest_inventory(self.node))
 
 
 class OperationGatingTests(_StorageTestBase):
+    """验证存储操作的门控、预览与危险操作的阻塞逻辑。"""
+
     def _spec(self, operation: str, **overrides) -> StorageOperationRequest:
+        """构造一个存储操作请求规格，可用 overrides 覆盖默认字段。"""
         data = {
             "operation": operation,
             "target_fingerprint": "a" * 32,
@@ -231,12 +252,14 @@ class OperationGatingTests(_StorageTestBase):
         return StorageOperationRequest(**data)
 
     def test_offline_node_rejected(self) -> None:
+        """验证离线节点被拒绝并返回 NODE_OFFLINE 错误码。"""
         Node_BaseInfo.objects.filter(node=self.node).update(online=False)
         with self.assertRaises(StorageError) as ctx:
             svc._online_node(self.node)
         self.assertEqual(ctx.exception.code, "NODE_OFFLINE")
 
     def test_old_protocol_rejected(self) -> None:
+        """验证过低协议版本的节点被拒绝并返回 NODE_PROTOCOL_UNSUPPORTED。"""
         Node.objects.filter(uuid=self.node.uuid).update(protocol_version=26)
         self.node.refresh_from_db()
         with self.assertRaises(StorageError) as ctx:
@@ -244,6 +267,7 @@ class OperationGatingTests(_StorageTestBase):
         self.assertEqual(ctx.exception.code, "NODE_PROTOCOL_UNSUPPORTED")
 
     def test_manage_disabled_rejects_reversible_operation(self) -> None:
+        """验证关闭 storage_manage 开关后可逆操作被拒绝。"""
         Node.objects.filter(uuid=self.node.uuid).update(safe_flags={"storage_inventory": True})
         self.node.refresh_from_db()
         with self.assertRaises(StorageError) as ctx:
@@ -251,6 +275,7 @@ class OperationGatingTests(_StorageTestBase):
         self.assertEqual(ctx.exception.code, "STORAGE_MANAGE_DISABLED")
 
     def test_destructive_disabled_rejects_destructive_operation(self) -> None:
+        """验证关闭 storage_destructive 开关后破坏性操作被拒绝。"""
         Node.objects.filter(uuid=self.node.uuid).update(
             safe_flags={"storage_inventory": True, "storage_manage": True, "storage_destructive": False}
         )
@@ -260,12 +285,14 @@ class OperationGatingTests(_StorageTestBase):
         self.assertEqual(ctx.exception.code, "STORAGE_DESTRUCTIVE_DISABLED")
 
     def test_preview_reports_missing_device_explicitly(self) -> None:
+        """验证目标设备缺失时预览显式报告 device_found=False 且无需确认。"""
         spec = self._spec("mount_device")
         preview = build_preview(self.node, spec)
         self.assertFalse(preview["device_found"])
         self.assertTrue(preview["confirmation_required"] is False)
 
     def test_preview_reports_data_at_risk(self) -> None:
+        """验证格式化预览报告设备存在、需确认并给出受威胁数据量。"""
         request_id = str(uuid.uuid4())
         handle_storage_inventory_result(str(self.node.uuid), self._inventory_payload(request_id))
         spec = self._spec("format_device")
@@ -293,6 +320,7 @@ class OperationGatingTests(_StorageTestBase):
         self.assertEqual([raid["kind"] for raid in preview["existing_raids"]], ["mdadm"])
 
     def test_destroy_zpool_preview_ignores_same_name_md_array(self) -> None:
+        """销毁 zfs 池的预览只圈 zfs 成员，忽略同名 mdadm 阵列。"""
         self._raid_inventory()
         spec = self._spec("destroy_zpool", payload={"name": "data", "confirmation": "aaaaaa"})
         preview = build_preview(self.node, spec)
@@ -300,6 +328,7 @@ class OperationGatingTests(_StorageTestBase):
         self.assertEqual([raid["kind"] for raid in preview["existing_raids"]], ["zfs"])
 
     def test_destroy_raid_preview_blocks_when_name_not_found(self) -> None:
+        """验证阵列名找不到时预览阻塞并返回 target_not_found。"""
         self._raid_inventory()
         spec = self._spec("destroy_raid", payload={"name": "missing", "confirmation": "aaaaaa"})
         preview = build_preview(self.node, spec)
@@ -422,7 +451,10 @@ class OperationGatingTests(_StorageTestBase):
 
 
 class OperationResultTests(_StorageTestBase):
+    """验证存储操作回执处理、终态保护与取消逻辑。"""
+
     def _create_operation(self) -> NodeStorageOperation:
+        """构造一条已派发的存储操作记录。"""
         return NodeStorageOperation.objects.create(
             node=self.node,
             requested_by=self.user,
@@ -435,6 +467,7 @@ class OperationResultTests(_StorageTestBase):
         )
 
     def test_success_marks_succeeded(self) -> None:
+        """验证成功回执把操作标记为 succeeded 并记录完成时间。"""
         item = self._create_operation()
         handle_storage_operation_result(str(self.node.uuid), {
             "request_id": str(item.operation_id),
@@ -446,6 +479,7 @@ class OperationResultTests(_StorageTestBase):
         self.assertIsNotNone(item.completed_at)
 
     def test_failure_records_error(self) -> None:
+        """验证失败回执把操作标记为 failed 并记录错误码。"""
         item = self._create_operation()
         handle_storage_operation_result(str(self.node.uuid), {
             "request_id": str(item.operation_id),
@@ -458,6 +492,7 @@ class OperationResultTests(_StorageTestBase):
         self.assertEqual(item.error_code, "mount_failed")
 
     def test_terminal_state_is_not_overwritten(self) -> None:
+        """验证已达终态的操作不被迟到的失败回执覆盖。"""
         item = self._create_operation()
         NodeStorageOperation.objects.filter(operation_id=item.operation_id).update(
             status=NodeStorageOperation.Status.SUCCEEDED,
@@ -471,12 +506,14 @@ class OperationResultTests(_StorageTestBase):
         self.assertEqual(item.status, NodeStorageOperation.Status.SUCCEEDED)
 
     def test_unknown_operation_ignored(self) -> None:
+        """验证未知 operation_id 的回执被忽略，不新建记录。"""
         handle_storage_operation_result(str(self.node.uuid), {
             "request_id": str(uuid.uuid4()), "ok": True,
         })
         self.assertEqual(NodeStorageOperation.objects.count(), 1 if NodeStorageOperation.objects.exists() else 0)
 
     def test_cancel_only_allows_pending(self) -> None:
+        """验证已派发（sent）的操作不可取消并返回 OPERATION_NOT_CANCELLABLE。"""
         item = NodeStorageOperation.objects.create(
             node=self.node,
             requested_by=self.user,
@@ -490,6 +527,7 @@ class OperationResultTests(_StorageTestBase):
         self.assertEqual(ctx.exception.code, "OPERATION_NOT_CANCELLABLE")
 
     def test_cancel_pending_succeeds(self) -> None:
+        """验证 pending 状态的操作可被成功取消。"""
         item = NodeStorageOperation.objects.create(
             node=self.node,
             requested_by=self.user,
@@ -505,7 +543,10 @@ class OperationResultTests(_StorageTestBase):
 
 
 class ReservationTests(_StorageTestBase):
+    """验证存储预留的创建、释放、冲突与审计。"""
+
     def test_create_and_release(self) -> None:
+        """验证预留可创建为 active 并可被释放。"""
         row = create_reservation(
             node=self.node,
             actor=self.user,
@@ -588,7 +629,10 @@ class ReservationTests(_StorageTestBase):
         captured: dict = {}
 
         class _FakePublisher:
+            """捕获审计发布器写入关键字参数的假发布器。"""
+
             def write(self, **kwargs):
+                """记录审计写入的关键字参数供断言。"""
                 captured.update(kwargs)
 
         with patch(
@@ -618,6 +662,7 @@ class ReservationTests(_StorageTestBase):
         )
 
     def test_duplicate_active_reservation_rejected(self) -> None:
+        """验证同槽同 owner_ref 的重复 active 预留被拒绝。"""
         create_reservation(
             node=self.node, actor=self.user, mount_point="/mnt/data",
             owner_plugin="example-plugin", owner_ref="p1", reserved_bytes=1024,
@@ -630,6 +675,7 @@ class ReservationTests(_StorageTestBase):
         self.assertEqual(ctx.exception.code, "RESERVATION_CONFLICT")
 
     def test_invalid_mount_point_rejected(self) -> None:
+        """验证相对路径等非绝对挂载点被拒绝。"""
         with self.assertRaises(StorageError) as ctx:
             create_reservation(
                 node=self.node, actor=self.user, mount_point="relative/path",
@@ -638,6 +684,7 @@ class ReservationTests(_StorageTestBase):
         self.assertEqual(ctx.exception.code, "INVALID_MOUNT_POINT")
 
     def test_zero_reservation_rejected(self) -> None:
+        """验证预留字节数为 0 时被拒绝。"""
         with self.assertRaises(StorageError) as ctx:
             create_reservation(
                 node=self.node, actor=self.user, mount_point="/mnt/data",
@@ -647,7 +694,10 @@ class ReservationTests(_StorageTestBase):
 
 
 class OverviewTests(_StorageTestBase):
+    """验证存储总览的设备、不健康设备与预留量统计。"""
+
     def test_overview_counts_devices_and_unhealthy(self) -> None:
+        """验证总览正确统计节点数、设备数、不健康设备数与预留字节。"""
         request_id = str(uuid.uuid4())
         payload = self._inventory_payload(request_id)
         payload["data"]["health_samples"][0]["status"] = "warning"
@@ -665,7 +715,10 @@ class OverviewTests(_StorageTestBase):
 
 
 class DispatchCollectionTests(_StorageTestBase):
+    """验证存储清单采集只派发给启用清单能力的节点。"""
+
     def test_dispatches_only_to_inventory_enabled_nodes(self) -> None:
+        """验证只有启用 storage_inventory 的节点被派发采集。"""
         from unittest.mock import patch
 
         disabled = self.create_node(name="no-inventory")
@@ -694,6 +747,7 @@ class NodePlatformFallbackTests(_StorageTestBase):
     """
 
     def test_platform_from_system_name(self) -> None:
+        """验证平台标识能从节点系统名正确推断。"""
         cases = {
             "Windows": "windows",
             "windows": "windows",
@@ -719,6 +773,7 @@ class NodePlatformFallbackTests(_StorageTestBase):
         self.assertEqual(svc._node_platform(self.node), "linux")  # noqa: SLF001
 
     def test_platform_falls_back_without_inventory(self) -> None:
+        """验证无清单时平台回退到系统名推断。"""
         Node_BaseInfo.objects.filter(node=self.node).update(system="Windows")
         self.assertFalse(  # noqa: SLF001
             NodeStorageInventory.objects.filter(node=self.node, is_current=True).exists(),
@@ -782,6 +837,7 @@ class OutOfOrderReceiptTests(_StorageTestBase):
     """
 
     def _receipt(self, change: NodeStorageDataRootChange, root: str) -> dict:
+        """构造一条数据根变更的成功回执。"""
         return {
             "request_id": str(change.change_id),
             "ok": True,
@@ -789,6 +845,7 @@ class OutOfOrderReceiptTests(_StorageTestBase):
         }
 
     def _change(self, key: str, target: str, *, minutes_ago: int) -> NodeStorageDataRootChange:
+        """构造一条指定提交时间的数据根变更，用于表达提交先后。"""
         # 单节点只允许一个活动变更：先把**已有**活动行推进终态，才能造出
         # "更早提交的那一条"。被测回执的目标行本身仍保持 active。
         NodeStorageDataRootChange.objects.filter(
@@ -871,9 +928,11 @@ class ReconcileOutOfOrderTests(_StorageTestBase):
     """
 
     def _receipt(self, change: NodeStorageDataRootChange, root: str) -> dict:
+        """构造一条数据根变更的成功回执（对账路径）。"""
         return {"request_id": str(change.change_id), "ok": True, "root": root}
 
     def test_reconcile_does_not_roll_back_newer_applied_root(self) -> None:
+        """验证对账收到较旧回执时不回退已生效的较新数据根。"""
         NodeStorageConfig.objects.update_or_create(
             node=self.node, defaults={"data_root": "/mnt/b", "applied_root": "/mnt/b"},
         )
@@ -904,6 +963,7 @@ class ReconcileOutOfOrderTests(_StorageTestBase):
         self.assertEqual(config.applied_root, "/mnt/b", "对账把根回退了")
 
     def test_reconcile_advances_when_receipt_is_newer(self) -> None:
+        """验证对账收到较新回执时正常推进数据根。"""
         NodeStorageConfig.objects.update_or_create(
             node=self.node, defaults={"data_root": "/mnt/a", "applied_root": "/mnt/a"},
         )
@@ -932,6 +992,7 @@ class DispatchTerminalStateTests(_StorageTestBase):
     """
 
     def test_sent_update_does_not_overwrite_succeeded(self) -> None:
+        """验证派发回调晚到时不覆盖已先到达的 succeeded 终态。"""
         operation = NodeStorageOperation.objects.create(
             node=self.node,
             requested_by=self.user,
@@ -966,9 +1027,11 @@ class ReconcileStaleLeavesConfigUntouchedTests(_StorageTestBase):
     """
 
     def _receipt(self, change: NodeStorageDataRootChange, *, ok: bool = True) -> dict:
+        """构造一条指向旧根的数据根变更回执，可指定成功或失败。"""
         return {"request_id": str(change.change_id), "ok": ok, "root": "/mnt/old"}
 
     def _stale_change(self) -> NodeStorageDataRootChange:
+        """构造一条已超时且提交较早的旧变更行。"""
         change = NodeStorageDataRootChange.objects.create(
             node=self.node, requested_by=self.user, idempotency_key="stale-old",
             target_root="/mnt/old", migrate_existing=False,
@@ -981,6 +1044,7 @@ class ReconcileStaleLeavesConfigUntouchedTests(_StorageTestBase):
         return change
 
     def _config(self) -> NodeStorageConfig:
+        """构造一份已生效为 /mnt/b 且代际指向较新变更的存储配置。"""
         NodeStorageConfig.objects.update_or_create(
             node=self.node,
             defaults={
@@ -996,6 +1060,7 @@ class ReconcileStaleLeavesConfigUntouchedTests(_StorageTestBase):
         return NodeStorageConfig.objects.get(node=self.node)
 
     def test_stale_success_receipt_leaves_last_result_alone(self) -> None:
+        """验证乱序旧成功回执不改写 last_result 与 migration_state。"""
         config = self._config()
         change = self._stale_change()
         svc.reconcile_data_root_receipts(str(self.node.uuid), [self._receipt(change)])
@@ -1005,6 +1070,7 @@ class ReconcileStaleLeavesConfigUntouchedTests(_StorageTestBase):
         self.assertEqual(config.migration_state, NodeStorageConfig.MigrationState.SWITCHED)
 
     def test_stale_failure_receipt_does_not_mark_failed(self) -> None:
+        """验证乱序旧失败回执不把配置标记为 failed。"""
         config = self._config()
         change = self._stale_change()
         svc.reconcile_data_root_receipts(
@@ -1037,9 +1103,11 @@ class UpgradeBackfillTests(_StorageTestBase):
     """
 
     def _receipt(self, change: NodeStorageDataRootChange, root: str) -> dict:
+        """构造一条数据根变更的成功回执（升级回填路径）。"""
         return {"request_id": str(change.change_id), "ok": True, "root": root}
 
     def test_upgrade_config_backfills_watermark_and_blocks_older_receipt(self) -> None:
+        """验证升级配置据当前生效根回填代际下界并挡住更旧回执。"""
         # 模拟升级：生效根已是 B，但没有代际字段。
         NodeStorageConfig.objects.update_or_create(
             node=self.node,
@@ -1104,6 +1172,7 @@ class ReservationOverLimitTests(_StorageTestBase):
     """
 
     def _inventory(self, *, total: int, used: int) -> None:
+        """落一份指定总量与已用量的当前存储清单。"""
         NodeStorageInventory.objects.create(
             node=self.node,
             request_id=uuid.uuid4(),
@@ -1123,6 +1192,7 @@ class ReservationOverLimitTests(_StorageTestBase):
         )
 
     def test_two_reservations_over_capacity_become_violated(self) -> None:
+        """验证两条预留超过容量时都被标记为 violated。"""
         self._inventory(total=100, used=100)
         for ref in ("p1", "p2"):
             create_reservation(
@@ -1171,6 +1241,7 @@ class ReservationRecoveryTests(_StorageTestBase):
     """
 
     def _inventory(self, *, total: int, used: int) -> None:
+        """落一份指定总量与已用量的当前存储清单（恢复路径）。"""
         NodeStorageInventory.objects.filter(node=self.node, is_current=True).update(
             is_current=False,
         )
@@ -1191,6 +1262,7 @@ class ReservationRecoveryTests(_StorageTestBase):
         )
 
     def test_violated_reservation_recovers_when_capacity_grows(self) -> None:
+        """验证容量回升后 violated 预留恢复为 active。"""
         # 先制造超限：100 字节满盘 + 两条各 75。
         self._inventory(total=100, used=100)
         for ref in ("r1", "r2"):
@@ -1225,6 +1297,7 @@ class ReservationReleaseAndSlotTests(_StorageTestBase):
     """超限预留必须可释放；同槽超限后重建不得撞唯一约束（子代理 #7 BLOCKING）。"""
 
     def _inventory(self, *, total: int, used: int) -> None:
+        """落一份指定总量与已用量的当前存储清单（释放与槽位路径）。"""
         NodeStorageInventory.objects.filter(node=self.node, is_current=True).update(
             is_current=False,
         )
@@ -1241,6 +1314,7 @@ class ReservationReleaseAndSlotTests(_StorageTestBase):
         )
 
     def test_violated_reservation_can_be_released(self) -> None:
+        """验证超限（violated）的预留仍可被释放。"""
         self._inventory(total=100, used=100)
         row = create_reservation(
             node=self.node, actor=self.user, mount_point="/mnt/slot",
@@ -1283,6 +1357,7 @@ class RequestStorageInventoryRpcTests(_StorageTestBase):
     """验证同步采集接口不吞 ok=False 错误，且同步持久化最新快照。"""
 
     def test_rpc_ok_false_raises_storage_error_and_api_fails(self) -> None:
+        """验证采集 RPC 返回 ok=False 时 API 失败且不落库。"""
         from unittest.mock import patch
 
         self.auth_client(self.admin_token)
@@ -1305,9 +1380,11 @@ class RequestStorageInventoryRpcTests(_StorageTestBase):
         self.assertFalse(NodeStorageInventory.objects.filter(node=self.node).exists())
 
     def test_rpc_flat_response_persists_synchronously_for_immediate_read(self) -> None:
+        """验证扁平 RPC 响应同步持久化，采集后可立即读到清单。"""
         from unittest.mock import patch
 
         def _fake_collect(node_uuid: str, *, request_id: str, actor_user_id=None):
+            """返回一份扁平结构的成功采集响应。"""
             return {
                 "request_id": request_id,
                 "ok": True,

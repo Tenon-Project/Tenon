@@ -67,6 +67,7 @@ _MODE_RE = re.compile(r"^[0-7]{3,4}$")
 
 
 def _validate_safe_path(raw: object, field_name: str = "path", *, required: bool = True) -> tuple[str, str | None]:
+    """校验路径字符串的必填性、控制字符与 ``..`` 穿越；返回 (规范化路径, 错误信息)。"""
     if raw is None:
         if required:
             return "", f"缺少必填字段 {field_name}"
@@ -84,6 +85,7 @@ def _validate_safe_path(raw: object, field_name: str = "path", *, required: bool
 
 
 def _validate_action_payload(action: str, raw: dict) -> tuple[dict | None, str | None]:
+    """按动作类型校验文件操作载荷的字段闭集与取值；返回 (载荷, 错误信息)。"""
     allowed = ACTION_ALLOWED_FIELDS[action]
     unknown = sorted(set(raw.keys()) - allowed)
     if unknown:
@@ -182,6 +184,7 @@ def _validate_action_payload(action: str, raw: dict) -> tuple[dict | None, str |
 
 
 def _write_file_audit(request: HttpRequest, user_id: int, node: Node, action: str, payload: dict) -> None:
+    """按动作类型写文件操作审计：读操作走访问日志，写操作走审计记录。"""
     target = payload.get("path") or payload.get("target_dir") or "-"
     if action == "rename":
         target = f"{target} -> {payload.get('target_path', '-')}"
@@ -193,7 +196,7 @@ def _write_file_audit(request: HttpRequest, user_id: int, node: Node, action: st
 
 
 def execute_file_action(request: HttpRequest, *, node_uuid: str, action: str) -> HttpResponse:
-    """POST /api/nodes/<node_uuid>/files/actions/<action>"""
+    """执行节点文件管理同步操作（``POST /api/nodes/<node_uuid>/files/actions/<action>``）。"""
     normalized_action = str(action or "").strip().lower()
     if normalized_action not in SUPPORTED_FILE_ACTIONS:
         return api_fail(message=f"不支持的文件管理操作: {action}", code="UNSUPPORTED_ACTION", http_status=400)

@@ -1,8 +1,12 @@
+"""节点管理模块的权限定义：声明权限分类与具体权限项，供模块 manifest 聚合到全局权限注册表。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "node_manager"
 
+# 权限可绑定的作用域：全局、节点组、单节点。
 _NODE_SCOPES = ("global", "node_group", "node")
+# 仅允许全局作用域的权限（如跨节点查看、创建节点）。
 _GLOBAL_ONLY = ("global",)
 
 PERMISSION_CATEGORIES = (
