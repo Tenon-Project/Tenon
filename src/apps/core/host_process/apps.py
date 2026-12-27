@@ -1,4 +1,4 @@
-"""host_process Django AppConfig。
+"""宿主侧托管子进程运行时的 Django 应用配置。
 
 严禁在 ``ready()`` 中启动后台线程、调度器或子进程。
 """
