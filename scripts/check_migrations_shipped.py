@@ -126,7 +126,15 @@ def _is_migration_path(relative: str) -> bool:
 
 
 def _relative(root: Path, path: Path) -> str:
-    """把绝对路径转换为相对仓库根目录的 POSIX 路径。"""
+    """把绝对路径转换为相对仓库根目录的 POSIX 路径。
+
+    Args:
+        root: 仓库根目录路径。
+        path: 待转换的绝对路径。
+
+    Returns:
+        相对 ``root`` 的 POSIX 路径；不在 ``root`` 下时返回 ``path.as_posix()``。
+    """
     try:
         return path.relative_to(root).as_posix()
     except ValueError:

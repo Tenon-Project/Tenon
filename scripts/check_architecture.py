@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Lightweight architecture check CLI.
+"""轻量级架构检查 CLI。
 
-The detailed scanners were split out during the refactor; this entrypoint is
-kept as the stable command used by tests and development docs.
+细粒度扫描逻辑已在重构中拆分；此处保留为测试与开发文档共用的稳定入口。
 """
 from __future__ import annotations
 
@@ -25,6 +24,8 @@ from src.apps.plugin.core.boundary_policy import (
 
 @dataclass(frozen=True)
 class CheckResult:
+    """单项架构检查的结果记录。"""
+
     name: str
     status: str
     findings: list[str]
@@ -93,7 +94,14 @@ _SANDBOX_GETATTR_INTERCEPTOR_PATHS = frozenset({
 
 
 def _is_plugin_host_test_source(relative_path: Path) -> bool:
-    """插件宿主测试允许构造违规样例，不能混入生产发布门禁。"""
+    """判断路径是否属于插件宿主测试源码（允许构造违规样例，不混入生产门禁）。
+
+    Args:
+        relative_path: 相对仓库根目录的文件路径。
+
+    Returns:
+        属于测试源码时返回 ``True``，否则返回 ``False``。
+    """
     return (
         relative_path.name == "tests.py"
         or relative_path.name.startswith("test_")
@@ -102,7 +110,14 @@ def _is_plugin_host_test_source(relative_path: Path) -> bool:
 
 
 class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
+    """检查声明式数据边界代码中动态属性访问与魔术钩子的 AST 访问器。"""
+
     def __init__(self, relative_path: Path):
+        """初始化访问器状态与别名跟踪表。
+
+        Args:
+            relative_path: 当前扫描文件相对仓库根目录的路径。
+        """
         self._relative_path = relative_path
         self.findings: list[str] = []
         self._builtins_aliases = {"builtins"}
@@ -112,6 +127,14 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
         self._function_stack: list[str] = []
 
     def _is_allowed_sandbox_getattr_delegation(self, func: ast.AST) -> bool:
+        """判断是否属于沙箱拦截器自身合法的 ``ORIGINAL_GETATTR`` 委托调用。
+
+        Args:
+            func: 调用节点的函数表达式 AST。
+
+        Returns:
+            属于放行委托时返回 ``True``，否则返回 ``False``。
+        """
         return (
             self._relative_path in _SANDBOX_GETATTR_INTERCEPTOR_PATHS
             and self._function_stack == ["_guarded_getattr"]
@@ -120,6 +143,14 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
         )
 
     def _dynamic_attribute_name(self, node: ast.AST) -> str | None:
+        """识别表达式是否指向被禁用的动态属性访问函数。
+
+        Args:
+            node: 待检测的表达式 AST 节点。
+
+        Returns:
+            匹配的动态属性访问函数名，未命中时返回 ``None``。
+        """
         if isinstance(node, ast.Name):
             return self._dynamic_attribute_aliases.get(node.id)
         if (
@@ -136,6 +167,12 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
         targets: list[ast.expr],
         value: ast.AST,
     ) -> None:
+        """将动态属性访问函数的别名赋值登记到跟踪字典。
+
+        Args:
+            targets: 赋值目标表达式列表。
+            value: 赋值右侧表达式 AST 节点。
+        """
         dynamic_name = self._dynamic_attribute_name(value)
         if dynamic_name is None:
             return
@@ -144,11 +181,22 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
                 self._dynamic_attribute_aliases[target.id] = dynamic_name
 
     def _add_finding(self, node: ast.AST, name: str) -> None:
+        """记录一条动态属性访问违规发现。
+
+        Args:
+            node: 违规所在的 AST 节点。
+            name: 触发违规的函数或钩子名称。
+        """
         self.findings.append(
             f"{self._relative_path}:{node.lineno} 禁止动态属性访问: {name}"
         )
 
     def visit_Call(self, node: ast.Call) -> None:
+        """检测直接调用或经属性调用的动态属性访问函数。
+
+        Args:
+            node: ``ast.Call`` 节点。
+        """
         dynamic_name = self._dynamic_attribute_name(node.func)
         if dynamic_name is not None:
             if not self._is_allowed_sandbox_getattr_delegation(node.func):
@@ -158,21 +206,41 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
+        """跟踪普通赋值语句中创建的动态属性访问别名。
+
+        Args:
+            node: ``ast.Assign`` 节点。
+        """
         self._register_dynamic_attribute_aliases(node.targets, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        """跟踪带类型注解赋值语句中创建的动态属性访问别名。
+
+        Args:
+            node: ``ast.AnnAssign`` 节点。
+        """
         if node.value is not None:
             self._register_dynamic_attribute_aliases([node.target], node.value)
         self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
+        """记录 ``builtins`` 模块的导入别名。
+
+        Args:
+            node: ``ast.Import`` 节点。
+        """
         for alias in node.names:
             if alias.name == "builtins":
                 self._builtins_aliases.add(alias.asname or alias.name)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        """记录从 ``builtins`` 导入的动态属性访问函数别名。
+
+        Args:
+            node: ``ast.ImportFrom`` 节点。
+        """
         if node.module == "builtins":
             for alias in node.names:
                 if alias.name in _DYNAMIC_ATTRIBUTE_CALLS:
@@ -180,11 +248,21 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
+        """检测对被禁用动态属性魔术钩子的引用。
+
+        Args:
+            node: ``ast.Attribute`` 节点。
+        """
         if node.attr in _DYNAMIC_ATTRIBUTE_HOOKS:
             self._add_finding(node, node.attr)
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        """检测被禁用的动态属性钩子定义并维护函数调用栈。
+
+        Args:
+            node: ``ast.FunctionDef`` 节点。
+        """
         if node.name in _DYNAMIC_ATTRIBUTE_HOOKS:
             self._add_finding(node, node.name)
         self._function_stack.append(node.name)
@@ -197,12 +275,29 @@ class _DeclaredDataDynamicAttributeVisitor(ast.NodeVisitor):
 
 
 def _with_source_root(repository_root: Path, relative_path: Path) -> Path:
+    """在存在 ``src/`` 目录时为相对路径补上 ``src/`` 前缀。
+
+    Args:
+        repository_root: 仓库根目录路径。
+        relative_path: 待解析的相对路径。
+
+    Returns:
+        加上 ``src/`` 前缀后的路径，或原相对路径。
+    """
     if (repository_root / "src").is_dir():
         return Path("src") / relative_path
     return relative_path
 
 
 def _iter_declared_data_boundary_paths(repository_root: Path):
+    """按声明顺序去重枚举所有需要扫描的数据边界 Python 文件相对路径。
+
+    Args:
+        repository_root: 仓库根目录路径。
+
+    Yields:
+        相对 ``repository_root`` 的 Python 文件路径。
+    """
     seen: set[Path] = set()
     for raw_path in (*_DECLARED_DATA_BOUNDARY_PATHS, *_DECLARED_DATA_BOUNDARY_FILES):
         relative_path = _with_source_root(repository_root, raw_path)
@@ -242,7 +337,14 @@ def _iter_declared_data_boundary_paths(repository_root: Path):
 
 
 def find_declared_data_dynamic_attribute_violations(repository_root: Path) -> list[str]:
-    """查找 SDK 和声明式宿主数据边界中的反射属性访问。"""
+    """查找 SDK 和声明式宿主数据边界中的反射属性访问违规。
+
+    Args:
+        repository_root: 仓库根目录路径。
+
+    Returns:
+        发现的违规描述列表。
+    """
     findings: list[str] = []
     for relative_path in _iter_declared_data_boundary_paths(repository_root):
         source_path = repository_root / relative_path
@@ -260,6 +362,11 @@ def find_declared_data_dynamic_attribute_violations(repository_root: Path) -> li
 
 
 def run_validation_check() -> CheckResult:
+    """执行声明式数据边界动态属性访问检查。
+
+    Returns:
+        ``validation`` 检查结果对象。
+    """
     findings = find_declared_data_dynamic_attribute_violations(REPOSITORY_ROOT)
     return CheckResult(
         name="validation",
@@ -269,13 +376,25 @@ def run_validation_check() -> CheckResult:
 
 
 def run_transactions_check() -> CheckResult:
+    """返回事务边界检查占位结果。
+
+    Returns:
+        状态为 ``ok`` 的 ``transactions`` 检查结果对象。
+    """
     return CheckResult(name="transactions", status="ok", findings=[])
 
 
 def run_plugin_boundary_check(
     companion_roots: tuple[Path, ...] = (),
 ) -> CheckResult:
-    """检查宿主生产代码不反向依赖任一具体插件领域。"""
+    """检查宿主生产代码及伴生仓库不反向依赖具体插件领域。
+
+    Args:
+        companion_roots: 需一并扫描的伴生仓库根目录元组。
+
+    Returns:
+        ``plugin-boundary`` 检查结果对象。
+    """
     violations = (
         *find_plugin_boundary_violations(REPOSITORY_ROOT),
         *find_companion_plugin_boundary_violations(
@@ -298,6 +417,9 @@ def run_plugin_capabilities_check() -> CheckResult:
     """检查插件能力声明与代码使用的一致性（storage Port / MIME / 页大小）。
 
     这三类缺陷在 FakeHost 单测中不可见，只有真实宿主运行时才会失败。
+
+    Returns:
+        ``plugin-capabilities`` 检查结果对象。
     """
     from src.apps.plugin.core.capability_policy import find_capability_violations
 
@@ -338,6 +460,14 @@ _RPC_WORKER_MAX_STR_IF_ELIF = 4
 
 
 def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
+    """提取 AST 中所有导入语句的行号与模块名。
+
+    Args:
+        tree: 待扫描的 Python AST。
+
+    Returns:
+        ``(lineno, module_name)`` 元组列表。
+    """
     imports: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -349,6 +479,14 @@ def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
 
 
 def _is_string_literal_compare(test: ast.AST) -> bool:
+    """判断条件表达式是否为与字符串字面量的等值或成员比较。
+
+    Args:
+        test: ``if`` 语句的条件表达式 AST 节点。
+
+    Returns:
+        匹配字符串字面量比较时返回 ``True``，否则返回 ``False``。
+    """
     if not isinstance(test, ast.Compare) or len(test.comparators) != 1:
         return False
     op = test.ops[0]
@@ -362,6 +500,14 @@ def _is_string_literal_compare(test: ast.AST) -> bool:
 
 
 def _max_str_elif_chain(node: ast.If) -> int:
+    """统计从给定 ``if`` 节点开始的字符串比较 ``if/elif`` 分支数量。
+
+    Args:
+        node: 起始 ``ast.If`` 节点。
+
+    Returns:
+        连续字符串字面量比较分支的总数。
+    """
     chain = 1 if _is_string_literal_compare(node.test) else 0
     cur = node
     while len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
@@ -372,7 +518,11 @@ def _max_str_elif_chain(node: ast.If) -> int:
 
 
 def run_node_gateway_architecture_check() -> CheckResult:
-    """反回归检查：core/realtime 中性边界、旧 WS 清理与 RPC/Worker 模块化约束。"""
+    """反回归检查：core/realtime 中性边界、旧 WS 清理与 RPC/Worker 模块化约束。
+
+    Returns:
+        ``node-gateway`` 检查结果对象。
+    """
     findings: list[str] = []
 
     realtime_dir = REPOSITORY_ROOT / "src" / "apps" / "core" / "realtime"
@@ -442,6 +592,11 @@ def run_node_gateway_architecture_check() -> CheckResult:
 
 
 def main() -> int:
+    """解析命令行参数，运行选定的架构检查并输出 JSON 报告。
+
+    Returns:
+        检查全部通过或指定 ``--report-only`` 时返回 ``0``，否则返回 ``1``。
+    """
     parser = argparse.ArgumentParser(description="Run Tenon architecture checks")
     parser.add_argument(
         "command",

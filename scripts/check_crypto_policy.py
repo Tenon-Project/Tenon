@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Tenon 后量子与强密码学静态策略门禁。
 
-扫描 `src/`、`Tenon/`、`node/`、`web_develop/src/`、`deploy/`：
-- 禁止未豁免的 Fernet、RSA 密钥生成、Ed25519 非 SSH 部署密钥用法、spark-md5、
-  JWT HS256、TLSv1.2 配置、openssl `rsa:2048`，以及未声明 `usedforsecurity=False` 的 MD5/SHA1。
-- 所有历史兼容性回读路径与外部协议（SSH deploy key、S3 Content-MD5、阿里云 SMS、SNMP）
-  必须在 `EXEMPTIONS` 中显式登记并附说明。
+扫描 ``src/``、``Tenon/``、``node/``、``web_develop/src/``、``deploy/``：
+- 禁止未豁免的 Fernet、RSA 密钥生成、非 SSH Ed25519 密钥用法、spark-md5、
+  JWT HS256、TLSv1.2 配置、openssl ``rsa:2048``，以及未显式声明
+  ``usedforsecurity=False`` 的 MD5/SHA1 调用。
+- 所有历史兼容回读路径与外部协议豁免（SSH deploy key、S3 Content-MD5、
+  阿里云 SMS、SNMP）必须在 ``EXEMPTIONS`` 中显式登记并附理由。
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ SCAN_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".mjs", ".vue", ".sh", ".conf", ".
 
 @dataclass(frozen=True)
 class PolicyRule:
+    """单条静态密码学策略正则规则。"""
     rule_id: str
     pattern: re.Pattern[str]
     message: str
@@ -90,7 +92,7 @@ RULES: tuple[PolicyRule, ...] = (
     ),
 )
 
-# (relative_path, rule_id) -> justification
+# (相对路径, rule_id) -> 豁免理由
 EXEMPTIONS: dict[tuple[str, str], str] = {
     ("src/apps/core/crypto/symmetric.py", "no_fernet"): "受 TENON_ALLOW_LEGACY_FERNET_READ 开关控制的旧版 Fernet 仅读兼容回退",
     ("Tenon/settings.py", "no_fernet"): "install_config 旧版 __server_manager_install_encrypted__ Fernet 密文兼容回读",
@@ -110,6 +112,14 @@ EXEMPT_SUFFIXES: dict[tuple[str, str], str] = {
 
 
 def should_skip(path: Path) -> bool:
+    """判断路径是否应排除在密码学策略扫描之外。
+
+    Args:
+        path: 相对于仓库根目录的文件路径。
+
+    Returns:
+        需要跳过时返回 ``True``，否则返回 ``False``。
+    """
     if any(part in SKIP_DIRS for part in path.parts):
         return True
     posix = path.as_posix()
@@ -117,6 +127,14 @@ def should_skip(path: Path) -> bool:
 
 
 def scan_repository(root: Path = REPOSITORY_ROOT) -> list[dict[str, object]]:
+    """扫描已配置的源码根目录，收集密码学策略违规项。
+
+    Args:
+        root: 待扫描的仓库根目录。
+
+    Returns:
+        包含文件、行号、规则、提示消息与代码片段的违规记录列表。
+    """
     violations: list[dict[str, object]] = []
     for base in SCAN_ROOTS:
         base_dir = root / base
@@ -130,7 +148,7 @@ def scan_repository(root: Path = REPOSITORY_ROOT) -> list[dict[str, object]]:
             rel = file_path.relative_to(root).as_posix()
             if should_skip(file_path.relative_to(root)):
                 continue
-            # Also skip single-file test helpers such as test_*.py outside tests/
+            # 同时跳过 tests/ 目录之外的单文件测试辅助脚本（如 test_*.py）
             if file_path.name.startswith("test_") and file_path.suffix == ".py":
                 continue
             try:
@@ -161,6 +179,11 @@ def scan_repository(root: Path = REPOSITORY_ROOT) -> list[dict[str, object]]:
 
 
 def main() -> int:
+    """执行密码学策略 CLI 检查并输出 JSON 或文本结果。
+
+    Returns:
+        未发现违规时返回 ``0``，否则返回 ``1``。
+    """
     parser = argparse.ArgumentParser(description="检查 Tenon 仓库后量子与强密码学合规策略")
     parser.add_argument("--json", action="store_true", help="输出 JSON 格式结果")
     args = parser.parse_args()

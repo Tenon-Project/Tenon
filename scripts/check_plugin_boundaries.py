@@ -18,7 +18,11 @@ from src.apps.plugin.core.boundary_policy import (
 
 
 def main() -> int:
-    """执行边界审计并返回适合 CI 使用的退出码。"""
+    """执行插件边界审计并返回适合 CI 的退出码。
+
+    Returns:
+        无边界违规时返回 ``0``，否则返回 ``1``。
+    """
     parser = argparse.ArgumentParser(description='检查插件与宿主的双向依赖边界')
     parser.add_argument('--repository-root', default=REPOSITORY_ROOT)
     parser.add_argument(

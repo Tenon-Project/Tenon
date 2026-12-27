@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stable security-check CLI used by tests and release scripts."""
+"""供测试与发布脚本使用的稳定安全检查 CLI。"""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +22,7 @@ from scripts.generate_security_matrix import security_matrix
 
 @dataclass(frozen=True)
 class SecurityCheck:
+    """单条安全矩阵检查的结果记录。"""
     name: str
     status: str
     findings: list[str]
@@ -29,7 +30,11 @@ class SecurityCheck:
 
 
 def _security_case_paths() -> tuple[Path, ...]:
-    """返回宿主与各插件声明的安全案例文件（支持任意嵌套的 tests/ 目录）。"""
+    """返回宿主、各插件与伴生仓声明的安全案例 YAML 文件路径。
+
+    Returns:
+        候选 ``security_cases.yml`` 路径元组。
+    """
     builtin_root = ROOT / 'src/plugins'
     external_root = ROOT / 'plugins'
     plugin_paths = tuple(sorted(
@@ -44,6 +49,14 @@ def _security_case_paths() -> tuple[Path, ...]:
 
 
 def _display_case_path(path: Path) -> str:
+    """尽量将安全案例路径格式化为相对仓库根目录的展示路径。
+
+    Args:
+        path: 安全案例文件的绝对或相对路径。
+
+    Returns:
+        相对 ``ROOT`` 的路径字符串；超出根目录时返回 ``str(path)``。
+    """
     try:
         return str(path.relative_to(ROOT))
     except ValueError:
@@ -51,7 +64,17 @@ def _display_case_path(path: Path) -> str:
 
 
 def _security_case_mappings(paths: tuple[Path, ...]) -> list[dict[str, object]]:
-    """读取并合并所有安全案例映射。"""
+    """读取并合并全部已存在安全案例文件中的 ``mappings`` 列表。
+
+    Args:
+        paths: 待加载的候选 YAML 文件路径元组。
+
+    Returns:
+        合并后的映射条目字典列表。
+
+    Raises:
+        ValueError: 当 YAML 根节点不是对象或 ``mappings`` 不是列表时抛出。
+    """
     mappings: list[dict[str, object]] = []
     for path in paths:
         if not path.is_file():
@@ -67,6 +90,11 @@ def _security_case_mappings(paths: tuple[Path, ...]) -> list[dict[str, object]]:
 
 
 def generate_matrix() -> SecurityCheck:
+    """校验 ``security_matrix()`` 编号与 ``security_cases.yml`` 的覆盖关系。
+
+    Returns:
+        汇总缺失与未知矩阵引用的 ``SecurityCheck`` 对象。
+    """
     required_refs = {str(item["id"]) for item in security_matrix()}
     case_paths = _security_case_paths()
     mappings = _security_case_mappings(case_paths)
@@ -94,6 +122,11 @@ def generate_matrix() -> SecurityCheck:
 
 
 def main() -> int:
+    """执行安全检查 CLI 并输出 JSON 报告。
+
+    Returns:
+        通过或指定 ``--report-only`` 时返回 ``0``，否则返回 ``1``。
+    """
     parser = argparse.ArgumentParser(description="Run Tenon security checks")
     parser.add_argument("command", choices=("generate-matrix",))
     parser.add_argument("--report-only", action="store_true", help="print report and always return success")

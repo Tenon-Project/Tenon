@@ -33,6 +33,14 @@ JOB_ID = "1a15d6c735ab4f3fb1396d2469da1940"
 
 
 def _table_of(sql: str) -> str:
+    """从 SQL 语句中提取操作类型与目标表名摘要。
+
+    Args:
+        sql: 原始 SQL 语句字符串。
+
+    Returns:
+        形如 ``"select table_name"`` 的简短标签，无法识别时返回前 60 字符。
+    """
     lowered = sql.lower().strip()
     for token in ("insert into ", "update ", "delete from ", "select "):
         index = lowered.find(token)
@@ -47,11 +55,25 @@ class Profile:
     """跨线程聚合的 SQL 抓包记录器。"""
 
     def __init__(self) -> None:
+        """初始化线程锁、查询记录列表与锁冲突计数。"""
         self._lock = threading.Lock()
         self.queries: list[tuple[float, str, str]] = []
         self.locked = 0
 
     def wrapper(self, execute, sql, *rest):
+        """作为 Django ``execute_wrapper`` 钩子记录 SQL 耗时与锁冲突。
+
+        Args:
+            execute: 底层 SQL 执行回调函数。
+            sql: SQL 语句文本。
+            *rest: 透传给 ``execute`` 的其余参数。
+
+        Returns:
+            底层 ``execute`` 的返回值。
+
+        Raises:
+            Exception: 记录耗时及锁冲突计数后原样重新抛出异常。
+        """
         started = time.perf_counter()
         try:
             result = execute(sql, *rest)
@@ -65,13 +87,29 @@ class Profile:
         return result
 
     def _record(self, elapsed: float, sql: str) -> None:
+        """在锁保护下记录单条查询耗时、表标签与线程名。
+
+        Args:
+            elapsed: 查询耗时（秒）。
+            sql: 原始 SQL 语句文本。
+        """
         with self._lock:
             self.queries.append((elapsed, _table_of(sql), threading.current_thread().name))
 
     def total_time(self) -> float:
+        """返回已记录查询的累计执行耗时（秒）。
+
+        Returns:
+            所有记录的耗时之和（秒）。
+        """
         return sum(item[0] for item in self.queries)
 
     def report(self, title: str) -> None:
+        """打印按 SQL 标签聚合的耗时 Top 8 摘要报告。
+
+        Args:
+            title: 报告分节标题。
+        """
         by_label: Counter = Counter()
         by_label_time: dict[str, float] = {}
         for elapsed, label, _thread in self.queries:
@@ -85,12 +123,18 @@ class Profile:
 
 
 class Profiler:
-    """按线程安装 execute_wrapper 并聚合的抓包器。"""
+    """按线程安装 ``execute_wrapper`` 并聚合统计结果的抓包器。"""
 
     def __init__(self) -> None:
+        """初始化聚合用的 ``Profile`` 实例。"""
         self.profile = Profile()
 
     def run_with_profiling(self, load_and_run) -> None:
+        """在当前线程安装 SQL 包装器并执行目标可调用对象。
+
+        Args:
+            load_and_run: 无参任务执行回调。
+        """
         with connections["default"].execute_wrapper(self.profile.wrapper):
             try:
                 load_and_run()
@@ -102,6 +146,18 @@ def _load_plugin_and_handler(
     plugin_id: str, handler_module: str, handler_name: str,
     payload: object = None, pass_plugin: bool = False,
 ):
+    """加载指定插件及其任务处理函数，返回带调用上下文的执行闭包。
+
+    Args:
+        plugin_id: 插件唯一标识。
+        handler_module: 处理函数所在模块路径。
+        handler_name: 模块内处理函数名称。
+        payload: 传给处理函数的可选载荷。
+        pass_plugin: 为 True 时首个位置参数传入插件实例。
+
+    Returns:
+        可在绑定插件上下文中调用处理函数的无参闭包。
+    """
     from src.apps.plugin.core.manager import plugin_manager
 
     plugin = plugin_manager.load_plugin(plugin_id)
@@ -121,6 +177,11 @@ def _load_plugin_and_handler(
     handler = getattr(module, handler_name)
 
     def run() -> object:
+        """在插件调用上下文内执行目标处理函数。
+
+        Returns:
+            处理函数的返回值。
+        """
         with InvocationContextManager(invocation), bind_plugin(plugin), bind_context(sdk_context):
             if pass_plugin:
                 return handler(plugin, payload if payload is not None else {})
@@ -130,6 +191,7 @@ def _load_plugin_and_handler(
 
 
 def main() -> None:
+    """依次执行串行基线、并发线程池与 WAL 模式三轮 SQLite 压测报告。"""
     profiler = Profiler()
     # 驱动目标由 ``SQL_PROFILE_HANDLERS`` 环境变量注入，形如
     # ``插件ID:模块路径:函数名,...``；缺省为空集（只做连接级空转对比），
@@ -138,9 +200,15 @@ def main() -> None:
     tasks = [_load_plugin_and_handler(*spec.split(":", 2)) for spec in specs]
 
     def run_one(load_and_run) -> None:
+        """在 SQL 统计包装下执行单个任务闭包。
+
+        Args:
+            load_and_run: 待执行的无参任务闭包。
+        """
         profiler.run_with_profiling(load_and_run)
 
     def run_concurrent() -> None:
+        """为所有任务创建独立线程并发执行并等待完成。"""
         threads = [
             threading.Thread(target=run_one, args=(task,), name=f"worker-{index}")
             for index, task in enumerate(tasks)

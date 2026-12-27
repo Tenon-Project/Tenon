@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """对所有真实插件执行与加载器一致的沙箱静态扫描。
 
-沙箱违规只在插件加载 / 启用时暴露，测试与发布链路没有独立闸门时，
-「测试全绿、生产启用即失败」的问题无法在交付前拦截（2026-11-21
-Docker Runner 插件因内嵌容器脚本被兜底扫描误判的事故）。本脚本把
-同一扫描前移到 CI / 发布边界，作为插件边界检查的补充发布阻断项。
+沙箱违规只在插件加载或启用时暴露，缺少独立闸门时会出现“测试全绿、生产启用
+即失败”的事故（如 2026-11-21 Docker Runner 插件因内嵌容器脚本被兜底扫描误判）。
+本脚本把同一扫描前移到 CI / 发布边界，作为插件边界检查的发布阻断项。
 
 用法::
 
-    python3 scripts/check_plugin_sandbox.py                     # 默认扫描内置根 src/plugins 与外置根 plugins 并合并
-    python3 scripts/check_plugin_sandbox.py --plugins-root p1   # 显式指定单一插件根（只扫该根）
-    python3 scripts/check_plugin_sandbox.py --json              # JSON 输出
+    python3 scripts/check_plugin_sandbox.py                     # 扫描内置根 src/plugins 与外置根 plugins
+    python3 scripts/check_plugin_sandbox.py --plugins-root p1   # 显式仅扫描单一插件根
+    python3 scripts/check_plugin_sandbox.py --json              # 输出 JSON 结果
 
-退出码：0 = 全部通过；1 = 存在会被加载器拒绝的告警；2 = 插件目录缺失。
+退出码：0 = 全部通过；1 = 存在会被加载器拒绝的违规告警；2 = 插件目录缺失。
 """
 from __future__ import annotations
 
@@ -33,10 +32,15 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Tenon.settings")
 def _iter_plugin_dirs(plugins_root: Path) -> list[Path]:
     """嵌套感知地枚举单个插件根下的全部插件目录。
 
-    与加载器 ``PluginLoader.discover_plugin_dirs`` 同语义：同时支持根下
-    平铺插件（``根/<plugin-id>/plugin.yaml``）与一层分组目录内的插件
-    （``根/<group>/<plugin-id>/plugin.yaml``）；判定依据是目录直接含
-    ``plugin.yaml``，带点号的隐藏 / 缓存目录一律跳过。
+    与加载器 ``PluginLoader.discover_plugin_dirs`` 同语义：同时支持平铺插件
+    （``<root>/<plugin-id>/plugin.yaml``）与一层分组目录内的插件
+    （``<root>/<group>/<plugin-id>/plugin.yaml``），跳过名称含点号的目录。
+
+    Args:
+        plugins_root: 包含插件或插件分组文件夹的根目录。
+
+    Returns:
+        按路径排序的已发现插件目录列表。
     """
     if not plugins_root.is_dir():
         return []
@@ -47,7 +51,7 @@ def _iter_plugin_dirs(plugins_root: Path) -> list[Path]:
         if (child / "plugin.yaml").is_file():
             plugin_dirs.append(child)
             continue
-        # 一层分组目录：组内再扫一层
+        # 一层分组目录：组内再扫一层。
         for sub_child in sorted(child.iterdir()):
             if (
                 sub_child.is_dir()
@@ -59,14 +63,17 @@ def _iter_plugin_dirs(plugins_root: Path) -> list[Path]:
 
 
 def _scan_plugins(plugins_root: Path) -> dict[str, Any]:
-    """用与加载器相同的路径扫描单个插件根下的全部插件，返回结构化结果。
+    """用与加载器相同的沙箱路径扫描单个插件根下的全部插件。
 
-    扫描权限集取 manifest 声明值（即 ``load_plugin`` 在
-    ``permissions_override=None`` 时的默认取法）。生产 ``PluginManager``
-    总显式传 ``permissions_override``，并在沙箱扫描之前先由
-    ``_assert_permissions_approved`` 拦截未审批插件，因此未审批权限不会
-    走到扫描；这里不重复那层判定，也不改用「剔除未审批」的严格集复核——
-    那会把已审批并合法使用 ``runtime.async``/``asyncio`` 的插件误判为违规。
+    使用 manifest 声明权限（对应 ``load_plugin`` 的 ``permissions_override=None``）。
+    生产 ``PluginManager`` 会先通过 ``_assert_permissions_approved`` 拦截未审批插件；
+    此处不剔除未审批权限，以免误判合法使用 ``runtime.async``/``asyncio`` 的插件。
+
+    Args:
+        plugins_root: 待扫描的插件根目录。
+
+    Returns:
+        结构化的扫描汇总字典。
     """
     import django
 
@@ -87,12 +94,11 @@ def _scan_plugins(plugins_root: Path) -> dict[str, Any]:
     for plugin_dir in plugin_dirs:
         manifest = yaml.safe_load((plugin_dir / "plugin.yaml").read_text(encoding="utf-8")) or {}
         if manifest_disables_sandbox(manifest):
-            # 与加载器语义一致：声明禁用沙箱的插件不做静态扫描。
+            # 与加载器语义一致：manifest 声明禁用沙箱时跳过静态扫描。
             skipped.append(plugin_dir.name)
             continue
 
-        # 扫描用 manifest 声明权限（与加载器收到的集合同源）；未审批权限
-        # 只作提示，不参与扫描判定，避免对合法使用 runtime.async 的插件误报。
+        # 按 manifest 声明权限扫描（与加载器同源），避免误报合法使用 runtime.async 的插件。
         permissions = get_manifest_permission_names(manifest)
         warnings = sandbox.validate_plugin_code(str(plugin_dir), permissions)
         if warnings:
@@ -117,7 +123,15 @@ def _merge_scan_results(
     scan_roots: list[Path],
     results: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """合并多插件根的扫描结果，输出结构与单根扫描保持一致。"""
+    """合并多个插件根的扫描结果，输出结构与单根扫描保持一致。
+
+    Args:
+        scan_roots: 参与扫描的插件根目录列表。
+        results: ``_scan_plugins`` 返回的各根目录结果字典列表。
+
+    Returns:
+        与单根结果结构一致的汇总字典。
+    """
     violations = [item for result in results for item in result["violations"]]
     return {
         "plugins_root": ", ".join(str(root) for root in scan_roots),
@@ -131,7 +145,11 @@ def _merge_scan_results(
 
 
 def main() -> int:
-    """执行沙箱静态扫描并返回适合 CI 使用的退出码。"""
+    """运行插件沙箱静态扫描 CLI 并返回适合 CI 的退出码。
+
+    Returns:
+        通过返回 ``0``，存在违规返回 ``1``，目标根目录缺失返回 ``2``。
+    """
     parser = argparse.ArgumentParser(description="扫描全部真实插件的沙箱违规代码")
     parser.add_argument(
         "--plugins-root",
@@ -146,14 +164,13 @@ def main() -> int:
     arguments = parser.parse_args()
 
     if arguments.plugins_root is not None:
-        # 显式指定：保持旧行为，只扫描该根。
+        # 显式指定根目录：保持旧行为，仅扫描该目录。
         if not arguments.plugins_root.is_dir():
             print(f"插件目录不存在: {arguments.plugins_root}", file=sys.stderr)
             return 2
         scan_roots = [arguments.plugins_root]
     else:
-        # 默认双根：内置根优先；外置根尚未创建（无外置插件）时自动跳过，
-        # 两个根都不存在才按目录缺失处理。
+        # 默认双根：内置根优先，外置根不存在时自动跳过；两者均缺失才报错。
         scan_roots = [root for root in _DEFAULT_PLUGINS_ROOTS if root.is_dir()]
         if not scan_roots:
             print(

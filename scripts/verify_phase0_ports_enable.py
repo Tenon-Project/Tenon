@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Verify plugin port permissions are accepted, classified, and gated correctly.
+"""验证插件端口权限均被正确识别、分级并受门控保护。
 
-Exercises the 11 new PLUGIN_PERMISSIONS:
+覆盖 11 个新增的 ``PLUGIN_PERMISSIONS``：
   plugin.scheduler.register, plugin.scheduler.manage,
   plugin.telemetry.read,
   plugin.storage.read, plugin.storage.write, plugin.storage.delete,
@@ -10,15 +10,14 @@ Exercises the 11 new PLUGIN_PERMISSIONS:
   plugin.gpu_process.enable, plugin.gpu_process.read,
   plugin.realtime.publish
 
-For each permission the script asserts:
-  1. is_known_plugin_permission() == True  (manifest validation accepts it)
-  2. get_permission_risk() returns a valid risk level matching expected table
-  3. A plugin WITH the permission passes has_permission()
-  4. A plugin WITHOUT the permission is denied by _require_permission()
+对每项权限依次断言：
+  1. ``is_known_plugin_permission()`` 返回 ``True``（manifest 校验接受）；
+  2. ``get_permission_risk()`` 返回与预期表一致的风险级别；
+  3. 拥有权限的插件通过 ``has_permission()``；
+  4. 缺少权限的插件被 ``_require_permission()`` 拒绝。
 
-The script creates a synthetic plugin, enables it via the real lifecycle,
-exercises the checks, disables it, and verifies zero leftover state.
-Exit 0 = all checks pass, 1 = any failure.
+脚本会创建合成插件，经真实生命周期启用、校验、停用并验证无残留状态。
+退出码 0 表示全部通过，1 表示存在失败。
 """
 
 from __future__ import annotations
@@ -54,6 +53,7 @@ PHASE0_PERMISSIONS: dict[str, str] = {
 
 
 def _setup_django():
+    """将仓库根目录加入 ``sys.path`` 并初始化 Django 环境。"""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     import django
@@ -61,6 +61,7 @@ def _setup_django():
 
 
 def _reset_plugin_runtime():
+    """重置所有插件运行时单例与动态模型注册表缓存。"""
     from src.apps.plugin.core.event_bus import EventBus
     from src.apps.plugin.core.database import PluginModelRegistry
     from src.apps.plugin.core.loader import PluginLoader
@@ -77,12 +78,22 @@ def _reset_plugin_runtime():
 
 
 def _plugin_catalog_models():
+    """按外键依赖顺序返回插件目录相关的 Django 模型列表。
+
+    Returns:
+        将 ``Plugin`` 排在首位的模型类列表。
+    """
     from django.apps import apps
     models = list(apps.get_app_config("plugin").get_models())
     return sorted(models, key=lambda m: 0 if m.__name__ == "Plugin" else 1)
 
 
 def _snapshot_plugin_catalog() -> dict[str, list[dict[str, Any]]]:
+    """备份当前数据库中所有插件目录模型的行数据。
+
+    Returns:
+        模型标签到行字典列表的映射。
+    """
     return {
         model._meta.label: list(model.objects.all().values())
         for model in _plugin_catalog_models()
@@ -90,6 +101,11 @@ def _snapshot_plugin_catalog() -> dict[str, list[dict[str, Any]]]:
 
 
 def _restore_plugin_catalog(snapshot: dict[str, list[dict[str, Any]]]):
+    """在事务内恢复先前备份的插件目录数据库快照。
+
+    Args:
+        snapshot: 由 ``_snapshot_plugin_catalog`` 生成的数据快照字典。
+    """
     from django.db import transaction
     models = _plugin_catalog_models()
     with transaction.atomic():
@@ -182,7 +198,14 @@ BACKEND_INIT = textwrap.dedent("""\
 
 
 def _create_synthetic_plugin(tmpdir: str) -> str:
-    """Write plugin.yaml and backend/__init__.py into tmpdir, return path."""
+    """在 ``tmpdir`` 下写入 ``plugin.yaml`` 与 ``backend/__init__.py``。
+
+    Args:
+        tmpdir: 用于放置合成插件的根目录路径。
+
+    Returns:
+        创建的合成插件目录路径。
+    """
     plugin_dir = os.path.join(tmpdir, PLUGIN_ID)
     os.makedirs(os.path.join(plugin_dir, "backend"), exist_ok=True)
     with open(os.path.join(plugin_dir, "plugin.yaml"), "w") as f:
@@ -193,7 +216,11 @@ def _create_synthetic_plugin(tmpdir: str) -> str:
 
 
 def _check_known_permissions(results: dict):
-    """Assert is_known_plugin_permission for each port permission."""
+    """断言每个端口权限均被 ``is_known_plugin_permission`` 识别。
+
+    Args:
+        results: 收集检查结果的字典。
+    """
     from src.apps.plugin.permissions import is_known_plugin_permission
 
     for perm in PHASE0_PERMISSIONS:
@@ -204,7 +231,11 @@ def _check_known_permissions(results: dict):
 
 
 def _check_risk_classification(results: dict):
-    """Assert get_permission_risk returns expected level for each permission."""
+    """断言 ``get_permission_risk`` 对每个权限返回预期风险分级。
+
+    Args:
+        results: 收集检查结果的字典。
+    """
     from src.apps.plugin.permissions import get_permission_risk, RISK_LABELS
 
     for perm, expected_risk in PHASE0_PERMISSIONS.items():
@@ -220,10 +251,16 @@ def _check_risk_classification(results: dict):
 
 
 def _check_permission_gate(results: dict):
-    """Enable the synthetic plugin and verify permission gate behaviour.
+    """启用合成插件并校验权限门控行为。
 
-    - Plugin WITH all 11 permissions: has_permission returns True for each.
-    - Plugin WITHOUT a specific permission: _require_permission raises.
+    - 拥有全部 11 项权限的插件：每项 ``has_permission`` 返回 ``True``；
+    - 缺少特定权限的插件：``_require_permission`` 抛出异常。
+
+    Args:
+        results: 收集检查结果的字典。
+
+    Raises:
+        RuntimeError: 插件启用后未出现在运行时注册表时抛出。
     """
     from src.apps.plugin.core.loader import PluginLoader
     from src.apps.plugin.core.manager import PluginManager
@@ -246,6 +283,14 @@ def _check_permission_gate(results: dict):
         permissions = get_manifest_permission_names(manifest)
 
         def _accepted_agreements(m):
+            """构建 manifest 中全部必选协议的默认同意映射。
+
+            Args:
+                m: 已加载的插件 manifest 字典。
+
+            Returns:
+                协议 ID 到版本号的映射字典。
+            """
             from src.apps.plugin.core.loader import normalize_plugin_agreements
             return {
                 a["id"]: a.get("version", "1")
@@ -308,7 +353,11 @@ def _check_permission_gate(results: dict):
 
 
 def _check_cleanup(results: dict):
-    """After full lifecycle, verify no stale runtime singletons."""
+    """在完整生命周期结束后校验运行时单例中无残留插件。
+
+    Args:
+        results: 收集检查结果的字典。
+    """
     from src.apps.plugin.core.registry import PluginRegistry
     from src.apps.plugin.core.manager import PluginManager
 
@@ -321,6 +370,11 @@ def _check_cleanup(results: dict):
 
 
 def run_checks() -> dict[str, Any]:
+    """顺序执行全部端口权限烟测检查并返回详细结果字典。
+
+    Returns:
+        包含识别、分级、启用、门控、停用与清理结果的字典。
+    """
     results: dict[str, Any] = {
         "known_ok": [],
         "known_fail": [],
@@ -344,6 +398,11 @@ def run_checks() -> dict[str, Any]:
 
 
 def main() -> int:
+    """解析命令行参数，运行端口权限校验并输出 JSON 报告。
+
+    Returns:
+        全部通过返回 ``0``，存在失败或异常返回 ``1``。
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     args = parser.parse_args()

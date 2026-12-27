@@ -1,7 +1,7 @@
 """Guard 注册表一致性检查。
 
-在 CI 中验证：manifest 声明的每个受控操作类型都能构建 registry，且绑定
-的处理函数满足必需方法。用法：``python3 scripts/check_guard_registry.py``。
+在 CI 中验证 manifest 声明的每个受控操作类型都能构建 registry，且绑定的处理
+函数满足必需方法。用法：``python3 scripts/check_guard_registry.py``。
 """
 from __future__ import annotations
 
@@ -16,7 +16,11 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 
 def main() -> int:
-    """执行检查并输出 JSON 结果。"""
+    """执行 Guard 注册表校验并输出 JSON 摘要。
+
+    Returns:
+        校验通过返回 ``0``，存在注册表错误返回 ``1``。
+    """
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Tenon.settings")
     os.environ.setdefault("SKIP_READY_DB_ACCESS", "1")
     import django

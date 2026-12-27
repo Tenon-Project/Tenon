@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""2,000-node mTLS gRPC + WebSocket scale benchmark driver for Tenon Go Gateway.
+"""Tenon Go 网关 2,000 节点 mTLS gRPC + WebSocket 规模压测驱动器。
 
-Drives real concurrent virtual nodes against `node_gateway` and Panel APIs:
-1. PKI bootstrap / mTLS certificate enrollment via `GET /api/auth/node/ca` and
-   `POST /api/auth/node/enroll` (ECDSA P-256 + PKCS#10 CSR, cached under `--pki-dir`).
-2. Dual TLS 1.3 / mTLS HTTP/2 tunnels per virtual node:
-   - Uplink (`grpclib.client.Channel`): `Handshake`, `Heartbeat`, and 2s `PushTelemetry`
-     batches covering all 7 TDengine supertables (16 CPU cores, 2 NICs, 4 GPUs,
-     4 GPU processes, 2 disk health devices, disk partitions, plugin metric).
-   - Reverse Downlink (`TENON-REV-H2\\n{conn_epoch}\\n` + `grpclib.server.Server`):
-     serves reverse `NodeLifecycleControlService`, `FileService/List`, and
-     `TerminalService/OpenSession` echo probes.
-3. Reverse control unary RPC latency measurement (P50/P95/P99) via
-   `GatewayInternalService/InvokeNodeUnary` (when `--gateway-internal-addrs` and
-   `--gateway-secret` are provided) and uplink `Heartbeat` unary latency.
-4. Concurrent M-way browser `/ws/node/terminal/<uuid>/?ticket=<ticket>` sessions
-   via `POST /api/nodes/<uuid>/ws-ticket` measuring keystroke echo P50/P95/P99.
-5. Steady-state PostgreSQL `pg_stat_database` transaction delta (verifying ~0 TPS
-   steady-state telemetry DB writes) and `docker stats` gateway memory footprint.
+针对 ``node_gateway`` 与 Panel API 驱动真实并发虚拟节点：
+1. PKI 引导 / mTLS 证书签发：经 ``GET /api/auth/node/ca`` 与
+   ``POST /api/auth/node/enroll`` 完成（ECDSA P-256 + PKCS#10 CSR，缓存于 ``--pki-dir``）。
+2. 每个虚拟节点建立双向 TLS 1.3 / mTLS HTTP/2 隧道：
+   - 上行通道（``grpclib.client.Channel``）：发送 ``Handshake``、``Heartbeat`` 与
+     覆盖全部 7 张 TDengine 超级表的 2s ``PushTelemetry`` 批次。
+   - 反向通道（``TENON-REV-H2\\n{conn_epoch}\\n`` + ``grpclib.server.Server``）：
+     承载反向 ``NodeLifecycleControlService``、``FileService/List`` 与
+     ``TerminalService/OpenSession`` 回显探测。
+3. 测量反向控制一元 RPC（经 ``GatewayInternalService/InvokeNodeUnary``）与
+   上行 ``Heartbeat`` 一元 RPC 延迟（P50/P95/P99）。
+4. 通过 ``POST /api/nodes/<uuid>/ws-ticket`` 并发建立浏览器终端会话，
+   测量按键回显 P50/P95/P99。
+5. 采集稳态 PostgreSQL ``pg_stat_database`` 事务增量（验证遥测稳态写库 TPS 接近 0）
+   及 ``docker stats`` 网关内存占用。
 """
 from __future__ import annotations
 
@@ -85,6 +83,7 @@ PROTOCOL_VERSION = 30
 
 @dataclass
 class VirtualNodeSpec:
+    """单个虚拟压测节点的身份、凭据与网关端点规格。"""
     node_uuid: str
     node_name: str
     bootstrap_token: str = ""
@@ -97,6 +96,7 @@ class VirtualNodeSpec:
 
 @dataclass
 class BenchmarkMetrics:
+    """规模压测期间累计的连接、遥测、延迟与资源指标。"""
     started_at: str = ""
     finished_at: str = ""
     nodes_requested: int = 0
@@ -121,6 +121,15 @@ class BenchmarkMetrics:
 
 
 def percentile(values: list[float], pct: float) -> float | None:
+    """按线性插值计算给定样本列表的百分位数。
+
+    Args:
+        values: 数值样本列表。
+        pct: 目标百分位（0–100）。
+
+    Returns:
+        保留三位小数的百分位值；样本为空时返回 ``None``。
+    """
     if not values:
         return None
     ordered = sorted(values)
@@ -135,6 +144,14 @@ def percentile(values: list[float], pct: float) -> float | None:
 
 
 def summarize_latencies(values: list[float]) -> dict[str, Any]:
+    """汇总延迟样本的数量、最小值、P50/P95/P99 与最大值。
+
+    Args:
+        values: 延迟样本列表（毫秒）。
+
+    Returns:
+        延迟统计摘要字典。
+    """
     return {
         "count": len(values),
         "min_ms": round(min(values), 3) if values else None,
@@ -146,6 +163,15 @@ def summarize_latencies(values: list[float]) -> dict[str, Any]:
 
 
 def parse_host_port(addr: str, default_port: int) -> tuple[str, int]:
+    """解析 IPv4/IPv6 或域名形式的 ``host:port`` 地址字符串。
+
+    Args:
+        addr: 待解析的端点地址字符串。
+        default_port: 地址未显式指定端口时使用的默认端口。
+
+    Returns:
+        二元组 ``(host, port)``。
+    """
     raw = addr.strip()
     if raw.startswith("[") and "]:" in raw:
         host, port_str = raw[1:].split("]:", 1)
@@ -157,6 +183,15 @@ def parse_host_port(addr: str, default_port: int) -> tuple[str, int]:
 
 
 def generate_ecdsa_csr(node_uuid: str, node_name: str) -> tuple[bytes, str]:
+    """为虚拟节点生成 ECDSA P-256 私钥与 PKCS#10 CSR。
+
+    Args:
+        node_uuid: 节点唯一 UUID。
+        node_name: 节点显示名称（可选填入 OU 与 SAN）。
+
+    Returns:
+        二元组 ``(private_key_pem_bytes, csr_pem_str)``。
+    """
     private_key = ec.generate_private_key(ec.SECP256R1())
     attrs = [x509.NameAttribute(NameOID.COMMON_NAME, node_uuid)]
     if node_name:
@@ -177,28 +212,56 @@ def generate_ecdsa_csr(node_uuid: str, node_name: str) -> tuple[bytes, str]:
 
 
 class _TrackedH2Protocol(asyncio.Protocol):
-    """Wraps grpclib HTTP/2 server protocol to track reverse stream closure."""
+    """包装 grpclib HTTP/2 服务端协议以跟踪反向隧道关闭事件。"""
 
     def __init__(self, inner: asyncio.Protocol, closed_event: asyncio.Event) -> None:
+        """初始化协议包装器。
+
+        Args:
+            inner: 被包装的 grpclib HTTP/2 协议实例。
+            closed_event: 连接关闭时置位的异步事件。
+        """
         self._inner = inner
         self._closed_event = closed_event
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """转发连接建立回调。
+
+        Args:
+            transport: 底层异步传输对象。
+        """
         self._inner.connection_made(transport)
 
     def data_received(self, data: bytes) -> None:
+        """转发收到的数据字节。
+
+        Args:
+            data: 入站原始字节数据。
+        """
         self._inner.data_received(data)
 
     def eof_received(self) -> bool | None:
+        """转发对端半关闭（EOF）通知。
+
+        Returns:
+            底层协议返回的 EOF 处理标志。
+        """
         return self._inner.eof_received()
 
     def pause_writing(self) -> None:
+        """转发暂停写入背压信号。"""
         self._inner.pause_writing()
 
     def resume_writing(self) -> None:
+        """转发恢复写入信号。"""
         self._inner.resume_writing()
 
     def connection_lost(self, exc: Exception | None) -> None:
+        """转发连接断开通知并确保置位关闭事件。
+
+        Args:
+            exc: 导致断开的异常对象，正常关闭时为 ``None``。
+        """
         try:
             self._inner.connection_lost(exc)
         finally:
@@ -206,11 +269,23 @@ class _TrackedH2Protocol(asyncio.Protocol):
 
 
 class BenchLifecycleControlHandler(node_control_grpc.NodeLifecycleControlServiceBase):
+    """用于压测反向通道的节点生命周期控制 gRPC 桩实现。"""
+
     async def PushInitConfig(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """接收初始化配置请求并返回成功应答。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         await stream.recv_message()
         await stream.send_message(common_pb2.Ack(ok=True, code="OK", message="benchmark ok"))
 
     async def TriggerAgentUpgrade(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回模拟的 Agent 升级启动响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(
             node_control_pb2.TriggerAgentUpgradeResponse(
@@ -221,10 +296,20 @@ class BenchLifecycleControlHandler(node_control_grpc.NodeLifecycleControlService
         )
 
     async def DisconnectNode(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回节点断开确认应答。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         await stream.recv_message()
         await stream.send_message(common_pb2.Ack(ok=True, code="OK", message="closed"))
 
     async def PrepareRemoteDesktop(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回模拟的远程桌面准备就绪响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(
             node_control_pb2.PrepareRemoteDesktopResponse(
@@ -235,12 +320,24 @@ class BenchLifecycleControlHandler(node_control_grpc.NodeLifecycleControlService
         )
 
     async def CloseRemoteDesktop(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回远程桌面关闭确认应答。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         await stream.recv_message()
         await stream.send_message(common_pb2.Ack(ok=True, code="OK", message="closed"))
 
 
 class BenchFileHandler(files_grpc.FileServiceBase):
+    """用于压测反向通道的文件服务 gRPC 桩实现。"""
+
     async def List(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回空目录列表成功响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(
             files_pb2.FileListResponse(
@@ -251,50 +348,105 @@ class BenchFileHandler(files_grpc.FileServiceBase):
         )
 
     async def Read(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的文件读取占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileReadResponse(request_id=req.request_id if req else "", ok=True))
 
     async def Write(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的文件写入占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileOperationResponse(request_id=req.request_id if req else "", ok=True))
 
     async def Mkdir(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的目录创建占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileOperationResponse(request_id=req.request_id if req else "", ok=True))
 
     async def Delete(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的文件删除占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileOperationResponse(request_id=req.request_id if req else "", ok=True))
 
     async def Rename(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的文件重命名占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileOperationResponse(request_id=req.request_id if req else "", ok=True))
 
     async def Chmod(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的权限修改占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileOperationResponse(request_id=req.request_id if req else "", ok=True))
 
     async def UploadFile(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回成功的文件上传占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(files_pb2.FileOperationResponse(request_id=req.request_id if req else "", ok=True))
 
     async def DownloadClusterFile(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回集群文件下载任务成功应答。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         req = await stream.recv_message()
         await stream.send_message(common_pb2.Ack(ok=True, code=req.task_id if req else "", message="ok"))
 
     async def DistributeBundle(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回 Bundle 分发成功应答。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         await stream.recv_message()
         await stream.send_message(common_pb2.Ack(ok=True, code="OK", message="ok"))
 
     async def UploadArtifact(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """返回制品上传成功占位响应。
+
+        Args:
+            stream: gRPC 服务端流对象。
+        """
         await stream.recv_message()
         await stream.send_message(files_pb2.UploadArtifactResponse(ok=True, message="ok"))
 
 
 class BenchTerminalHandler(terminal_grpc.TerminalServiceBase):
-    """Echoes terminal input frames immediately for deterministic RTT latency probing."""
+    """立即回显终端输入帧的压测服务，用于确定性往返延迟测量。"""
 
     async def OpenSession(self, stream: grpclib.server.Stream[Any, Any]) -> None:
+        """处理终端双向流，按需创建会话、回显输入或关闭会话。
+
+        Args:
+            stream: gRPC 双向流对象。
+        """
         session_uuid = str(uuid.uuid4())
         async for frame in stream:
             kind = frame.WhichOneof("frame")
@@ -332,7 +484,15 @@ class BenchTerminalHandler(terminal_grpc.TerminalServiceBase):
 
 
 def build_telemetry_batch(node_uuid: str, seq: int) -> telemetry_pb2.TelemetryBatch:
-    """Build a TelemetryBatch covering all 7 TDengine supertables."""
+    """构建覆盖全部 7 张 TDengine 超级表的合成遥测批次。
+
+    Args:
+        node_uuid: 虚拟节点 UUID。
+        seq: 递增的批次序号。
+
+    Returns:
+        已填充示例数据的 ``TelemetryBatch`` 消息。
+    """
     now_ms = int(time.time() * 1000)
     usage = telemetry_pb2.NodeUsageSample(
         ts_ms=now_ms,
@@ -473,6 +633,20 @@ async def authenticate_panel(
     username: str,
     password: str,
 ) -> str:
+    """登录 Panel API 并返回 JWT access token（优先使用公钥加密密码）。
+
+    Args:
+        session: 异步 HTTP 客户端会话。
+        panel_url: Panel HTTP 基础地址。
+        username: 管理员用户名。
+        password: 管理员明文密码。
+
+    Returns:
+        JWT access token 字符串。
+
+    Raises:
+        RuntimeError: 登录接口返回错误或缺失 ``access`` 令牌时抛出。
+    """
     base = panel_url.rstrip("/")
     async with session.get(f"{base}/api/auth/public-key") as resp:
         pk_payload = await resp.json()
@@ -507,6 +681,18 @@ async def authenticate_panel(
 
 
 async def fetch_panel_ca(session: aiohttp.ClientSession, panel_url: str) -> str:
+    """从 Panel 拉取节点 mTLS 根 CA 证书 PEM 文本。
+
+    Args:
+        session: 异步 HTTP 客户端会话。
+        panel_url: Panel HTTP 基础地址。
+
+    Returns:
+        CA 证书 PEM 字符串。
+
+    Raises:
+        RuntimeError: 请求失败或响应缺少 ``ca_pem`` 时抛出。
+    """
     base = panel_url.rstrip("/")
     async with session.get(f"{base}/api/auth/node/ca") as resp:
         body = await resp.json()
@@ -521,6 +707,20 @@ async def ensure_virtual_node(
     headers: dict[str, str],
     idx: int,
 ) -> VirtualNodeSpec:
+    """在 Panel 创建压测虚拟节点并签发一次性 bootstrap token。
+
+    Args:
+        session: 异步 HTTP 客户端会话。
+        panel_url: Panel HTTP 基础地址。
+        headers: 包含管理员 Bearer JWT 的请求头字典。
+        idx: 虚拟节点序号。
+
+    Returns:
+        填充了 UUID、引导令牌与网关端点的 ``VirtualNodeSpec``。
+
+    Raises:
+        RuntimeError: 创建节点或签发 bootstrap token 失败时抛出。
+    """
     base = panel_url.rstrip("/")
     node_name = f"bench-node-{idx:04d}"
     async with session.post(
@@ -562,6 +762,18 @@ async def enroll_virtual_node(
     default_ca_pem: str,
     pki_dir: Path,
 ) -> None:
+    """为虚拟节点签发或复用缓存的 mTLS 客户端证书并落盘到 ``pki_dir``。
+
+    Args:
+        session: 异步 HTTP 客户端会话。
+        panel_url: Panel HTTP 基础地址。
+        spec: 待签发证书的虚拟节点规格（就地回填 PEM 字段）。
+        default_ca_pem: 默认 CA 证书 PEM 文本。
+        pki_dir: 证书缓存目录。
+
+    Raises:
+        RuntimeError: 节点缺少签发凭据或 ``enroll`` 接口返回失败时抛出。
+    """
     cert_file = pki_dir / f"{spec.node_uuid}.crt"
     key_file = pki_dir / f"{spec.node_uuid}.key"
     ca_file = pki_dir / "ca.crt"
@@ -626,6 +838,18 @@ def build_mtls_ssl_context(
     check_hostname: bool,
     insecure_skip_verify: bool,
 ) -> ssl.SSLContext:
+    """构建启用 HTTP/2 ALPN 的客户端 mTLS ``SSLContext``。
+
+    Args:
+        ca_file: CA 证书文件路径。
+        cert_file: 客户端证书文件路径。
+        key_file: 客户端私钥文件路径。
+        check_hostname: 是否校验服务端证书主机名。
+        insecure_skip_verify: 是否在本地自签测试中跳过服务端证书校验。
+
+    Returns:
+        配置完成的 ``ssl.SSLContext`` 实例。
+    """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     if insecure_skip_verify:
@@ -653,6 +877,23 @@ async def run_virtual_node(
     insecure_skip_verify: bool,
     server_hostname: str,
 ) -> None:
+    """运行单个虚拟节点的上行与反向 HTTP/2 mTLS 隧道直至停止或断开。
+
+    Args:
+        spec: 虚拟节点身份与证书规格。
+        gateway_addr: 默认 Go 网关 ``host:port`` 地址。
+        pki_dir: 证书目录路径。
+        telemetry_interval: 遥测批次发送间隔（秒）。
+        stop_event: 通知压测结束的共享停止事件。
+        ready_event: 节点完成建连或失败时置位的就绪事件。
+        metrics: 共享压测指标聚合对象。
+        check_hostname: 是否校验网关证书主机名。
+        insecure_skip_verify: 是否跳过服务端证书校验。
+        server_hostname: 可选的 TLS SNI / 主机名覆盖值。
+
+    Raises:
+        RuntimeError: 握手失败时在内部捕获并计入 ``metrics.nodes_failed``。
+    """
     host, port = parse_host_port(spec.gateway_endpoint or gateway_addr, 8443)
     try:
         ipaddress.ip_address(host)
@@ -730,6 +971,7 @@ async def run_virtual_node(
         ready_event.set()
 
         async def _telemetry_pump() -> None:
+            """按固定间隔通过流式 RPC 持续上报合成遥测批次。"""
             seq = 1
             async with telemetry_stub.PushTelemetry.open() as t_stream:
                 while not stop_event.is_set() and not downlink_closed.is_set():
@@ -754,6 +996,7 @@ async def run_virtual_node(
                 await t_stream.recv_message()
 
         async def _heartbeat_pump() -> None:
+            """每 10 秒发送一次上行心跳并记录一元 RPC 往返延迟。"""
             seq = 1
             while not stop_event.is_set() and not downlink_closed.is_set():
                 t0 = time.perf_counter()
@@ -809,6 +1052,15 @@ async def probe_reverse_unary_rpcs(
     sample_count: int,
     metrics: BenchmarkMetrics,
 ) -> None:
+    """并发采样网关内部 ``InvokeNodeUnary`` 反向控制调用延迟。
+
+    Args:
+        internal_addrs: ``GatewayInternalService`` 地址列表。
+        gateway_secret: 内部鉴权共享密钥请求头值。
+        node_uuids: 目标节点 UUID 列表。
+        sample_count: 采样的 RPC 调用总次数。
+        metrics: 共享压测指标聚合对象。
+    """
     if not internal_addrs or not gateway_secret or not node_uuids or sample_count <= 0:
         return
     channels: list[grpclib.client.Channel] = []
@@ -827,6 +1079,11 @@ async def probe_reverse_unary_rpcs(
         sem = asyncio.Semaphore(32)
 
         async def _one(i: int) -> None:
+            """在信号量限制下执行一次反向一元 RPC 探测并记录延迟。
+
+            Args:
+                i: 采样请求序号。
+            """
             async with sem:
                 stub = stubs[i % len(stubs)]
                 target_uuid = random.choice(node_uuids)
@@ -869,6 +1126,17 @@ async def probe_terminal_ws_session(
     echo_count: int,
     metrics: BenchmarkMetrics,
 ) -> None:
+    """申请终端票据并建立 WebSocket 会话，测量按键回显往返延迟。
+
+    Args:
+        http_session: 异步 HTTP 客户端会话。
+        panel_url: Panel HTTP 基础地址。
+        headers: 包含管理员 Bearer JWT 的请求头字典。
+        ws_base_override: 可选的 WebSocket 基址覆盖值。
+        node_uuid: 目标节点 UUID。
+        echo_count: 单会话执行的回显探测次数。
+        metrics: 共享压测指标聚合对象。
+    """
     base = panel_url.rstrip("/")
     try:
         async with http_session.post(
@@ -936,6 +1204,14 @@ async def probe_terminal_ws_session(
 
 
 def query_pg_xact_total(pg_dsn: str) -> int | None:
+    """查询 PostgreSQL ``pg_stat_database`` 的累计提交与回滚事务总数。
+
+    Args:
+        pg_dsn: PostgreSQL 连接串；为空时跳过查询。
+
+    Returns:
+        累计事务总数，未提供 DSN 时返回 ``None``。
+    """
     if not pg_dsn:
         return None
     conn = psycopg2.connect(pg_dsn)
@@ -949,6 +1225,14 @@ def query_pg_xact_total(pg_dsn: str) -> int | None:
 
 
 def collect_docker_stats(containers_csv: str) -> list[dict[str, Any]]:
+    """通过 ``docker stats --no-stream`` 采集网关容器内存、CPU 与网络指标。
+
+    Args:
+        containers_csv: 逗号分隔的容器名列表；为空时自动匹配 ``node_gateway``。
+
+    Returns:
+        容器指标字典列表；采集失败或无容器时返回空列表。
+    """
     names = [c.strip() for c in containers_csv.split(",") if c.strip()]
     try:
         if not names:
@@ -992,6 +1276,17 @@ def collect_docker_stats(containers_csv: str) -> list[dict[str, Any]]:
 
 
 async def async_main(args: argparse.Namespace) -> int:
+    """编排节点准备、证书签发、连接建链、稳态采样及报告输出流程。
+
+    Args:
+        args: 解析后的命令行参数命名空间。
+
+    Returns:
+        全部节点与终端会话无失败时返回 ``0``，否则返回 ``1``。
+
+    Raises:
+        RuntimeError: 未提供节点清单且缺少认证凭据时抛出。
+    """
     metrics = BenchmarkMetrics(
         started_at=datetime.now(timezone.utc).isoformat(),
         nodes_requested=args.nodes,
@@ -1051,6 +1346,14 @@ async def async_main(args: argparse.Namespace) -> int:
                 prov_sem = asyncio.Semaphore(args.concurrency)
 
                 async def _provision(idx: int) -> VirtualNodeSpec:
+                    """在并发信号量控制下创建并初始化单个虚拟节点。
+
+                    Args:
+                        idx: 虚拟节点序号。
+
+                    Returns:
+                        创建好的虚拟节点规格。
+                    """
                     async with prov_sem:
                         return await ensure_virtual_node(http_session, args.panel_url, auth_headers, idx)
 
@@ -1059,6 +1362,11 @@ async def async_main(args: argparse.Namespace) -> int:
             enroll_sem = asyncio.Semaphore(args.concurrency)
 
             async def _enroll(spec: VirtualNodeSpec) -> None:
+                """在并发信号量控制下为单个虚拟节点签发 mTLS 证书。
+
+                Args:
+                    spec: 目标虚拟节点规格。
+                """
                 async with enroll_sem:
                     await enroll_virtual_node(
                         http_session, args.panel_url, spec, default_ca_pem, pki_dir
@@ -1073,6 +1381,13 @@ async def async_main(args: argparse.Namespace) -> int:
             ramp_sem = asyncio.Semaphore(args.concurrency)
 
             async def _launch_node(idx: int, spec: VirtualNodeSpec, ev: asyncio.Event) -> None:
+                """在并发限流下启动单个虚拟节点的长期压测协程。
+
+                Args:
+                    idx: 虚拟节点索引，用于轮询网关端点。
+                    spec: 虚拟节点规格。
+                    ev: 建连完成或失败后置位的就绪事件。
+                """
                 async with ramp_sem:
                     gw_addr = gateway_addrs[idx % len(gateway_addrs)]
                     await run_virtual_node(
@@ -1095,7 +1410,7 @@ async def async_main(args: argparse.Namespace) -> int:
 
             await asyncio.gather(*(asyncio.wait_for(ev.wait(), timeout=60.0) for ev in ready_events))
 
-            # Sample steady-state PostgreSQL transactions after connections & initial sync settle.
+            # 连接与初始同步稳定后采样 PostgreSQL 稳态事务数。
             await asyncio.sleep(min(2.0, max(0.2, args.duration / 10.0)))
             pg_start_ts = time.monotonic()
             metrics.pg_xact_before = query_pg_xact_total(args.pg_dsn)
@@ -1189,6 +1504,11 @@ async def async_main(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构建规模压测驱动器的命令行参数解析器。
+
+    Returns:
+        配置完成的 ``ArgumentParser`` 实例。
+    """
     parser = argparse.ArgumentParser(
         description="2,000-node mTLS gRPC + WebSocket scale benchmark driver for Tenon Go Gateway",
     )
@@ -1219,6 +1539,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    """解析命令行参数并运行异步压测主流程。
+
+    Returns:
+        进程退出码（``KeyboardInterrupt`` 时返回 ``130``）。
+    """
     parser = build_parser()
     args = parser.parse_args()
     try:

@@ -20,6 +20,14 @@ findings: list[tuple[str, str, str]] = []
 
 
 def read(path: Path) -> str:
+    """读取指定文本文件内容，读取失败时返回空字符串。
+
+    Args:
+        path: 目标文件路径。
+
+    Returns:
+        UTF-8 文件内容；发生 ``OSError`` 时返回 ``""``。
+    """
     try:
         return path.read_text(encoding="utf-8")
     except OSError:
@@ -27,6 +35,13 @@ def read(path: Path) -> str:
 
 
 def add(code: str, where: str, detail: str) -> None:
+    """向全局自查发现列表追加一条问题记录。
+
+    Args:
+        code: 检查规则编号（如 ``C1``–``C7``）。
+        where: 问题所在的文件与位置说明。
+        detail: 问题具体描述。
+    """
     findings.append((code, where, detail))
 
 
@@ -134,7 +149,14 @@ def check_mutex_both_sides() -> None:
     }
 
     def _called_write_actions(func_node: ast.AST) -> list[str]:
-        """收集函数体内所有落盘动作调用名。"""
+        """收集函数体内所有落盘动作调用名。
+
+        Args:
+            func_node: 待扫描的函数 AST 节点。
+
+        Returns:
+            命中的落盘调用名列表。
+        """
         found: list[str] = []
         for node in ast.walk(func_node):
             if not isinstance(node, ast.Call):
@@ -150,7 +172,14 @@ def check_mutex_both_sides() -> None:
         return found
 
     def _method_source(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-        """函数源码文本（用于确认 guard 调用存在）。"""
+        """提取函数源码文本，用于确认 guard 调用存在。
+
+        Args:
+            func_node: 目标函数 AST 节点。
+
+        Returns:
+            函数对应的源码片段；无法切片时返回空字符串。
+        """
         try:
             lines = port.splitlines()
             start = func_node.lineno - 1

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Proto 契约一致性与安全策略门禁校验器。
 
-解析 proto/.build/descriptor.pb（FileDescriptorSet）：
-1. 验证每个 RPC 方法均显式声明了 (tenon.options.v1.security) 扩展（field 51001）；
-2. 验证 permission_code 与 audit_category 非空；
-3. 验证生成的三端冻结策略表（Go / Panel / Node）与 descriptor.pb 完全一致；
-4. 当 --node-repo 下的 node_agent.rpc.bootstrap 存在时，校验双向 100% 匹配
-   （未提供或尚未实现时可通过 --contract-only / 默认探测模式安全运行）。
+解析 ``proto/.build/descriptor.pb``（``FileDescriptorSet``）：
+1. 验证每个 RPC 方法均显式声明了 ``(tenon.options.v1.security)`` 扩展（field 51001）；
+2. 验证 ``permission_code`` 与 ``audit_category`` 非空；
+3. 验证生成的三端冻结策略表（Go / Panel / Node）与 descriptor 一致；
+4. 当 ``--node-repo`` 下存在 ``node_agent.rpc.bootstrap`` 时校验双向方法完全匹配
+   （可通过 ``--contract-only`` 跳过）。
 """
 from __future__ import annotations
 
@@ -33,6 +33,14 @@ DEFAULT_NODE_POLICY = REPO_ROOT / "node" / "node_agent" / "gen" / "tenon_proto" 
 
 
 def _resolve_node_repo(explicit: str | None) -> Path:
+    """按 CLI 参数、环境变量与默认路径的优先级解析伴生 Node 仓库目录。
+
+    Args:
+        explicit: 通过 ``--node-repo`` 显式传入的路径。
+
+    Returns:
+        解析后的 Node 仓库绝对路径。
+    """
     if explicit:
         return Path(explicit).resolve()
     env_path = os.environ.get("TENON_NODE_REPO")
@@ -42,6 +50,16 @@ def _resolve_node_repo(explicit: str | None) -> Path:
 
 
 def _check_python_policy(policy_path: Path, expected: dict[str, ExtractedMethodPolicy], label: str) -> list[str]:
+    """比对生成的 Python 方法策略表与 proto 预期结果。
+
+    Args:
+        policy_path: 生成的 ``method_policy.py`` 文件路径。
+        expected: 完整 RPC 方法名到已提取 proto 策略的映射。
+        label: 目标端标识（``panel`` 或 ``node``）。
+
+    Returns:
+        缺失文件或字段不匹配的错误列表。
+    """
     if not policy_path.exists():
         return [f"missing generated {label} policy file: {policy_path}"]
     text = policy_path.read_text(encoding="utf-8")
@@ -70,6 +88,15 @@ def _check_python_policy(policy_path: Path, expected: dict[str, ExtractedMethodP
 
 
 def _check_go_policy(go_path: Path, expected: dict[str, ExtractedMethodPolicy]) -> list[str]:
+    """比对生成的 Go 网关方法策略文件与 proto 预期结果。
+
+    Args:
+        go_path: ``method_policy.gen.go`` 文件路径。
+        expected: 完整 RPC 方法名到已提取 proto 策略的映射。
+
+    Returns:
+        缺失文件或字段不匹配的错误列表。
+    """
     if not go_path.exists():
         return [f"missing generated go policy file: {go_path}"]
     text = go_path.read_text(encoding="utf-8")
@@ -137,6 +164,14 @@ def _check_go_policy(go_path: Path, expected: dict[str, ExtractedMethodPolicy]) 
 
 
 def _load_node_bootstrap_methods(node_repo: Path) -> tuple[bool, set[str], list[str]]:
+    """从伴生 Node 仓库的引导模块加载已注册的 gRPC 方法名集合。
+
+    Args:
+        node_repo: 伴生 Node 仓库根目录路径。
+
+    Returns:
+        三元组 ``(bootstrap_present, method_names, errors)``。
+    """
     bootstrap_py = node_repo / "node_agent" / "rpc" / "bootstrap.py"
     bootstrap_pkg = node_repo / "node_agent" / "rpc" / "bootstrap" / "__init__.py"
     if not bootstrap_py.exists() and not bootstrap_pkg.exists():
@@ -167,6 +202,19 @@ def _load_node_bootstrap_methods(node_repo: Path) -> tuple[bool, set[str], list[
 
 
 def run_check(*, descriptor: Path, node_repo: Path, contract_only: bool) -> dict[str, Any]:
+    """执行完整的 proto 契约与三端策略一致性检查。
+
+    Args:
+        descriptor: 编译生成的 ``FileDescriptorSet`` 二进制文件路径。
+        node_repo: 伴生 Node 仓库根目录路径。
+        contract_only: 为 True 时跳过 ``node_agent.rpc.bootstrap`` 校验。
+
+    Returns:
+        结构化的校验报告字典。
+
+    Raises:
+        FileNotFoundError: 显式传入的非默认 ``descriptor`` 路径不存在时抛出。
+    """
     if not descriptor.exists() and descriptor != DEFAULT_DESCRIPTOR:
         raise FileNotFoundError(f"descriptor file not found: {descriptor}")
 
@@ -232,6 +280,11 @@ def run_check(*, descriptor: Path, node_repo: Path, contract_only: bool) -> dict
 
 
 def main() -> int:
+    """解析命令行参数、执行 proto 校验并输出文本或 JSON 报告。
+
+    Returns:
+        通过返回 ``0``，校验失败返回 ``1``，descriptor 缺失返回 ``2``。
+    """
     parser = argparse.ArgumentParser(description="Verify Tenon Protobuf contract & security options.")
     parser.add_argument("--descriptor", type=Path, default=DEFAULT_DESCRIPTOR)
     parser.add_argument("--node-repo", type=str, default=None)

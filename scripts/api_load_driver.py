@@ -1,6 +1,6 @@
 """API 负载驱动器：以真实 HTTP 请求持续打 Panel，不抓包（抓包在 Panel 进程内）。
 
-与 scripts/capture_runserver.py 配套：Panel 进程负责记录 SQL，本进程只制造
+与 ``scripts/capture_runserver.py`` 配套：Panel 进程负责记录 SQL，本进程只制造
 真实中间件栈负载（认证、权限、serializer、分页计数）。覆盖节点列表/详情/
 仪表盘、Agent 会话列表、审计、设置等读路径。
 
@@ -35,7 +35,11 @@ _NODE_UUID = "ef357db2-a7fd-4ead-9663-7d35b5405767"  # lsm-load-node-1
 
 
 def _login_token() -> str:
-    """为验收账号签发 access token。"""
+    """为验收管理员账号签发 access token。
+
+    Returns:
+        已签名的 JWT access token 字符串。
+    """
     from src.apps.user_manager.models import User
     from src.util.jwtUtils import generate_access_token
 
@@ -44,7 +48,11 @@ def _login_token() -> str:
 
 
 def _paths() -> list[str]:
-    """负载请求路径（节点 + 插件 + 审计 + 设置）。"""
+    """返回负载驱动器轮询请求的 HTTP 路径列表。
+
+    Returns:
+        覆盖节点、审计、设置与 Agent 的 API 请求路径列表。
+    """
     return [
         "/api/nodes/?page=1&pageSize=20",
         "/api/nodes/base-list",
@@ -57,7 +65,13 @@ def _paths() -> list[str]:
 
 
 def _driver(stop_event: threading.Event, token: str, index: int) -> None:
-    """单个驱动线程：轮询路径列表。"""
+    """运行单个负载驱动线程，循环请求目标 API 路径。
+
+    Args:
+        stop_event: 通知线程退出的共享停止事件。
+        token: 随每个请求附带的 Bearer access token。
+        index: 用于错开起始路径偏移量的工作线程编号。
+    """
     from django.test import Client
 
     client = Client()
@@ -75,6 +89,7 @@ def _driver(stop_event: threading.Event, token: str, index: int) -> None:
 
 
 def main() -> None:
+    """启动负载驱动线程持续压测 ``LOAD_SECONDS`` 秒，结束后等待全部线程退出。"""
     token = _login_token()
     stop_event = threading.Event()
     threads = [

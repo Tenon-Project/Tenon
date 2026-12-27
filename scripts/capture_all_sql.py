@@ -1,7 +1,7 @@
-"""全路径 SQL 抓包：类级 monkey-patch CursorWrapper，覆盖所有线程与连接。
+"""全路径 SQL 抓包：通过类级 monkey-patch ``CursorWrapper`` 覆盖所有线程与连接。
 
 在单个 Django 进程内拦截全部 SQL（ORM / 原生 / 插件数据网关），驱动周期
-任务与真实 API 请求持续采集，结果写入 jsonl 供逐条分析。
+任务与真实 API 请求持续采集，结果写入 JSONL 供逐条分析。
 """
 
 from __future__ import annotations
@@ -31,15 +31,27 @@ CAPTURE_SECONDS = float(os.environ.get("SQL_CAPTURE_SECONDS", "30"))
 
 
 class SqlCapture:
-    """类级 monkey-patch 全量 SQL 抓包器（线程安全）。"""
+    """线程安全的 JSONL SQL 抓包记录器。"""
 
     def __init__(self, path: str) -> None:
+        """打开待写入的抓包输出文件。
+
+        Args:
+            path: 目标 JSONL 文件路径。
+        """
         self._path = path
         self._lock = threading.Lock()
         self._file = open(path, "w", encoding="utf-8")
         self.count = 0
 
     def record(self, sql: str, elapsed_ms: float, error: str = "") -> None:
+        """向 JSONL 日志追加一条捕获的 SQL 执行记录。
+
+        Args:
+            sql: SQL 语句文本（截断至 600 字符）。
+            elapsed_ms: 查询执行耗时（毫秒）。
+            error: 执行失败时的格式化异常信息。
+        """
         with self._lock:
             self.count += 1
             self._file.write(json.dumps({
@@ -51,6 +63,7 @@ class SqlCapture:
             }, ensure_ascii=False) + "\n")
 
     def close(self) -> None:
+        """关闭底层 JSONL 输出文件。"""
         self._file.close()
 
 
@@ -60,6 +73,19 @@ _original_executemany = None
 
 
 def _captured_execute(cursor_self, sql, params=None):
+    """包装 ``CursorWrapper.execute`` 以记录 SQL 耗时与错误。
+
+    Args:
+        cursor_self: Django ``CursorWrapper`` 实例。
+        sql: SQL 语句字符串。
+        params: 可选的查询参数序列或字典。
+
+    Returns:
+        原始 ``execute`` 调用的返回值。
+
+    Raises:
+        Exception: 记录错误信息后原样重新抛出数据库异常。
+    """
     started = time.perf_counter()
     error = ""
     try:
@@ -74,6 +100,19 @@ def _captured_execute(cursor_self, sql, params=None):
 
 
 def _captured_executemany(cursor_self, sql, params_list):
+    """包装 ``CursorWrapper.executemany`` 以记录批量 SQL 耗时与错误。
+
+    Args:
+        cursor_self: Django ``CursorWrapper`` 实例。
+        sql: SQL 语句字符串。
+        params_list: 参数序列或字典的可迭代对象。
+
+    Returns:
+        原始 ``executemany`` 调用的返回值。
+
+    Raises:
+        Exception: 记录错误信息后原样重新抛出数据库异常。
+    """
     started = time.perf_counter()
     error = ""
     try:
@@ -88,6 +127,7 @@ def _captured_executemany(cursor_self, sql, params_list):
 
 
 def _start_capture() -> None:
+    """安装类级 ``CursorWrapper`` 钩子并打开 JSONL 记录器。"""
     global _capture, _original_execute, _original_executemany
     _capture = SqlCapture(CAPTURE_PATH)
     from django.db.backends.utils import CursorWrapper
@@ -99,6 +139,7 @@ def _start_capture() -> None:
 
 
 def _stop_capture() -> None:
+    """恢复原始 ``CursorWrapper`` 方法并关闭 JSONL 记录器。"""
     global _capture
     from django.db.backends.utils import CursorWrapper
 
@@ -110,7 +151,11 @@ def _stop_capture() -> None:
 
 
 def _login_token() -> str:
-    """为验收账号签发 access token。"""
+    """为验收管理员账号签发 access token。
+
+    Returns:
+        已签名的 JWT access token 字符串。
+    """
     from src.apps.user_manager.models import User
     from src.util.jwtUtils import generate_access_token
 
@@ -119,11 +164,13 @@ def _login_token() -> str:
 
 
 def _periodic_task_worker(stop_event: threading.Event) -> None:
-    """驱动周期任务 handler（对账 / 归档 / 扫描 / 回收等）。
+    """驱动由 ``SQL_CAPTURE_HANDLERS`` 配置的周期插件任务处理器。
 
-    驱动目标由 ``SQL_CAPTURE_HANDLERS`` 环境变量注入，形如
-    ``插件ID:模块路径:函数名,插件ID:模块路径:函数名``；缺省不驱动任何
-    插件 handler（纯 API 抓包），避免本运维脚本点名具体插件领域。
+    目标规格以逗号分隔，格式为 ``plugin_id:module_path:func_name``。未设置时
+    不调用任何插件处理器（仅做 API 抓包），保持运维脚本与具体插件领域解耦。
+
+    Args:
+        stop_event: 通知工作线程退出的共享停止事件。
     """
     from src.apps.plugin.core.dynamic_ws_router import DynamicWSRouter
     from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
@@ -160,7 +207,12 @@ def _periodic_task_worker(stop_event: threading.Event) -> None:
 
 
 def _api_request_worker(stop_event: threading.Event, token: str) -> None:
-    """驱动真实 REST API 请求（走完整中间件栈）。"""
+    """经完整 Django 中间件栈驱动真实 REST API 请求。
+
+    Args:
+        stop_event: 通知工作线程退出的共享停止事件。
+        token: 随每个请求附带的 Bearer access token。
+    """
     from django.test import Client
 
     client = Client()
@@ -184,6 +236,7 @@ def _api_request_worker(stop_event: threading.Event, token: str) -> None:
 
 
 def main() -> None:
+    """在后台周期任务与 API 驱动线程上执行 SQL 抓包。"""
     stop_event = threading.Event()
     _start_capture()
 
