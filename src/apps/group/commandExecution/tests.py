@@ -1,3 +1,4 @@
+"""集群命令执行接口的 API 测试。"""
 import os
 import asyncio
 import uuid
@@ -6,7 +7,10 @@ from src.tests.base import BaseTestCase
 
 
 class CommandExecTests(BaseTestCase):
+    """集群命令执行 API 测试。"""
+
     def setUp(self):
+        """准备测试集群。"""
         super().setUp()
         self.group = self.create_group('test-exec-group')
 
@@ -31,6 +35,7 @@ class CommandExecTests(BaseTestCase):
         )
 
     def test_list_results(self):
+        """命令执行结果列表应返回分页结构。"""
         self.auth_client()
         resp = self.client.get('/api/execute/')
         self.assertEqual(resp.status_code, 200)
@@ -41,6 +46,7 @@ class CommandExecTests(BaseTestCase):
         self.assertIn('currentPage', data['data'])
 
     def test_list_results_pagination(self):
+        """结果列表分页参数应生效。"""
         self.auth_client()
         resp = self.client.get('/api/execute/', {'page': 1, 'pageSize': 5})
         self.assertEqual(resp.status_code, 200)
@@ -50,6 +56,7 @@ class CommandExecTests(BaseTestCase):
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_create_task(self, mock_enqueue):
+        """创建命令任务应落库并入队 command_dispatch。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         self.auth_client()
@@ -74,6 +81,7 @@ class CommandExecTests(BaseTestCase):
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_create_task_missing_fields(self, mock_enqueue):
+        """参数不完整时创建任务应失败且不入队。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             resp = self.client.post('/api/execute/', {
@@ -87,6 +95,7 @@ class CommandExecTests(BaseTestCase):
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_get_task_info(self, mock_enqueue):
+        """创建后应能查询任务详情。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             create_resp = self._post_command({
@@ -106,6 +115,7 @@ class CommandExecTests(BaseTestCase):
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     @patch('src.apps.group.commandExecution.api.execute.verify_otp_for_request', return_value=True)
     def test_delete_task_requires_otp(self, mock_otp, mock_enqueue):
+        """删除任务在 OTP 校验通过时应成功。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             self._post_command({
@@ -123,6 +133,7 @@ class CommandExecTests(BaseTestCase):
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_get_node_results(self, mock_enqueue):
+        """应能查询节点执行结果列表。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             self._post_command({
@@ -140,6 +151,7 @@ class CommandExecTests(BaseTestCase):
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_get_result_output(self, mock_enqueue):
+        """应能访问单条结果输出。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             self._post_command({
@@ -155,6 +167,7 @@ class CommandExecTests(BaseTestCase):
 
     @patch('src.apps.group.commandExecution.api.execute.TaskQueue.enqueue')
     def test_download_result(self, mock_enqueue):
+        """结果下载接口应可访问。"""
         self.auth_client()
         with self.captureOnCommitCallbacks(execute=True):
             self._post_command({
@@ -169,6 +182,7 @@ class CommandExecTests(BaseTestCase):
             self.assertIn(resp.status_code, [200, 400])
 
     def test_get_node_results_marks_interrupted_as_failure(self):
+        """中断结果（status_code=-1）应标记为失败。"""
         from src.apps.group.commandExecution.models import ClusterExecute, ClusterExecuteResult
         from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
 
@@ -186,6 +200,7 @@ class CommandExecTests(BaseTestCase):
         self.assertEqual(data['data'][0]['status_code'], -1)
 
     def test_get_result_requires_database_result_record(self):
+        """仅有磁盘结果文件而库中无记录时应返回不存在。"""
         result_uuid = uuid.uuid4()
         save_dir = __import__('django.apps').apps.apps.get_app_config('node_manager').group_command_result_save_dir
         path = os.path.join(save_dir, str(result_uuid))
@@ -201,11 +216,13 @@ class CommandExecTests(BaseTestCase):
         self.assertIn('不存在', self._get_message_text(data))
 
     def test_get_result_rejects_path_like_uuid(self):
+        """路径形态的 UUID 不应导致服务端错误。"""
         self.auth_client()
         resp = self.client.get('/api/execute/../../settings.py/result')
         self.assertNotEqual(resp.status_code, 500)
 
     def test_stream_and_retry_require_command_capabilities_before_object_access(self):
+        """无命令权限的用户访问流式与重试接口应被拒绝。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.manager.models import GroupAccessPolicy
         from src.util.jwtUtils import generate_access_token
@@ -230,6 +247,7 @@ class CommandExecTests(BaseTestCase):
         self.assertEqual(retry.status_code, 403)
 
     def test_stream_rejects_task_with_missing_group_boundary(self):
+        """任务所属集群不可见时流式接口应返回 404。"""
         from types import SimpleNamespace
 
         task_id = uuid.uuid4()
@@ -243,12 +261,14 @@ class CommandExecTests(BaseTestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_runtime_publishes_output_event_via_async_helper(self):
+        """上报输出应经异步助手发布命令输出事件。"""
         from src.apps.group.commandExecution.utils import group_command_manager as manager_module
         from src.apps.group.commandExecution.utils.group_command_manager import GroupCommandManager
         from src.apps.group.group_task.utils import group_task_util
         from src.apps.group.events import ClusterEventTypes
 
         async def fake_check(self, data):
+            """替身实现：始终通过命令校验。"""
             return True
 
         manager = GroupCommandManager("node-async-1")
@@ -275,12 +295,14 @@ class CommandExecTests(BaseTestCase):
         )
 
     def test_stop_publishes_canonical_completed_event_via_async_helper(self):
+        """停止收尾应发布规范化的命令完成事件。"""
         from src.apps.group.commandExecution.utils import group_command_manager as manager_module
         from src.apps.group.commandExecution.utils.group_command_manager import GroupCommandManager
         from src.apps.group.group_task.utils import group_task_util
         from src.apps.group.events import ClusterEventTypes
 
         async def fake_check(self, data):
+            """替身实现：始终通过命令校验。"""
             return True
 
         manager = GroupCommandManager("node-async-2")

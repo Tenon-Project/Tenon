@@ -1,3 +1,4 @@
+"""集群文件分发的上传接口：预签名授权与完成确认。"""
 from django.http import HttpRequest, HttpResponse
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.permission_manager.util.api_permission import api_permission
@@ -14,10 +15,13 @@ UPLOAD_URL_EXPIRES = 15 * 60
 MAX_FILE_NAME_LENGTH = 255
 TEMP_OBJECT_PREFIX = "tmp/uploads/"
 def _temp_object_name(file_hash: str) -> str:
+    """生成临时上传对象的存储键名。"""
     return f"{TEMP_OBJECT_PREFIX}{file_hash}"
 def _validate_sha256(file_hash: str) -> bool:
+    """校验字符串是否为合法的 SHA-256 十六进制哈希。"""
     return is_valid_sha256_hex(file_hash)
 def _load_upload_json(req: HttpRequest):
+    """读取请求体中已通过序列化器校验的数据；失败返回 None。"""
     try:
         return req.validated_data
     except Exception as e:
@@ -25,9 +29,7 @@ def _load_upload_json(req: HttpRequest):
         return None
 @api_permission(PERM_CLUSTER_FILE_SEND)
 def presign_upload(req: HttpRequest) -> HttpResponse:
-    """
-    为浏览器直传S3存储签发短时上传URL。
-    """
+    """为浏览器直传S3存储签发短时上传URL。"""
     req_json = _load_upload_json(req)
     if req_json is None:
         return api_fail(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -62,9 +64,7 @@ def presign_upload(req: HttpRequest) -> HttpResponse:
     })
 @api_permission(PERM_CLUSTER_FILE_SEND)
 def complete_upload(req: HttpRequest) -> HttpResponse:
-    """
-    确认浏览器直传结果，只把S3存储中真实存在的对象纳入文件分发。
-    """
+    """确认浏览器直传结果，只把S3存储中真实存在的对象纳入文件分发。"""
     req_json = _load_upload_json(req)
     if req_json is None:
         return api_fail(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))

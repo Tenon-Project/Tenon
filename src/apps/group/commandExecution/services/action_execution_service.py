@@ -22,6 +22,8 @@ class ClusterActionIdempotencyConflict(ValueError):
 
 @dataclass(frozen=True)
 class ClusterActionRequestBinding:
+    """集群动作的规范化请求绑定，用于幂等键与请求指纹计算。"""
+
     actor_id: int
     action_id: str
     group_id: int
@@ -40,6 +42,21 @@ class ClusterActionRequestBinding:
         node_uuids: list[str],
         params: dict,
     ) -> "ClusterActionRequestBinding":
+        """从原始请求参数构造规范化绑定。
+
+        Args:
+            actor_id: 发起用户 ID。
+            action_id: 动作标识。
+            group_id: 目标集群 ID。
+            node_uuids: 目标节点 UUID 列表。
+            params: 命令参数（shell、base_path、strategy）。
+
+        Returns:
+            节点已排序、策略已归一的绑定实例。
+
+        Raises:
+            ValueError: 目标节点 UUID 非法。
+        """
         from src.apps.group.commandExecution.services.execute_service import validate_strategy
 
         normalized_nodes: set[str] = set()
@@ -77,6 +94,7 @@ class ClusterActionRequestBinding:
         )
 
     def fingerprint(self) -> str:
+        """计算规范化请求内容的 SHA-256 指纹。"""
         canonical = json.dumps(
             {
                 "actor_id": self.actor_id,
@@ -96,6 +114,8 @@ class ClusterActionRequestBinding:
 
 @dataclass(frozen=True)
 class ClusterActionSubmission:
+    """集群动作提交结果：任务记录、动作标识与提交状态。"""
+
     task: ClusterExecute
     action_id: str
     idempotency_key: str
@@ -104,11 +124,24 @@ class ClusterActionSubmission:
 
 @dataclass(frozen=True)
 class ClusterActionWorkerPayload:
+    """集群动作执行队列任务（cluster_action.execute）的负载契约。"""
+
     action_id: str
     task_uuid: str
 
     @classmethod
     def parse(cls, payload: dict) -> "ClusterActionWorkerPayload":
+        """严格解析 worker 负载。
+
+        Args:
+            payload: 队列消息原始负载。
+
+        Returns:
+            类型化负载实例。
+
+        Raises:
+            ValueError: 负载非对象、含未知字段或关键字段非法。
+        """
         if not isinstance(payload, dict):
             raise ValueError("cluster_action.execute payload 必须是对象")
         unknown_fields = set(payload) - {"action_id", "task_uuid"}
@@ -143,6 +176,26 @@ class ClusterActionExecutionService:
         guard_receipt: str = "",
         guard_async: bool = False,
     ) -> ClusterActionSubmission:
+        """提交集群动作：幂等创建任务、经 Guard 门控后入队执行。
+
+        Args:
+            action_id: 动作标识，当前仅支持 ``shell.run``。
+            group_id: 目标集群 ID。
+            node_uuids: 目标节点 UUID 列表。
+            params: 命令参数。
+            user: 发起用户。
+            idempotency_key: 幂等键；同一键复用同一任务记录。
+            guard_receipt: 上层核销前获得的 Guard 回执令牌。
+            guard_async: 是否走异步 Guard 提交（确认/审批挂起）。
+
+        Returns:
+            动作提交结果；等待 Guard 确认/审批时状态为 ``awaiting_guard``。
+
+        Raises:
+            ValueError: 幂等键为空、动作不支持持久执行或参数非法。
+            GuardRequired: 交互式预检要求确认，调用方应返回 428。
+            ClusterActionIdempotencyConflict: 幂等键已绑定到不同请求。
+        """
         normalized_key = str(idempotency_key or "").strip()
         if not normalized_key:
             raise ValueError("动作提交幂等键不能为空")
@@ -253,6 +306,7 @@ class ClusterActionExecutionService:
 
     @staticmethod
     def _load_existing(execution_uuid: uuid.UUID) -> ClusterExecute | None:
+        """按执行 UUID 加载既有任务记录，不存在返回 None。"""
         return ClusterExecute.objects.filter(uuid=execution_uuid).first()
 
     @staticmethod
@@ -260,6 +314,11 @@ class ClusterActionExecutionService:
         task: ClusterExecute,
         request_fingerprint: str,
     ) -> None:
+        """校验既有任务绑定的请求指纹与当前请求一致。
+
+        Raises:
+            ClusterActionIdempotencyConflict: 指纹缺失或不一致。
+        """
         stored_fingerprint = str(task.action_request_fingerprint or "")
         if not stored_fingerprint or not hmac.compare_digest(
             stored_fingerprint,
@@ -271,6 +330,7 @@ class ClusterActionExecutionService:
 
     @staticmethod
     def _enqueue_action(*, action_id: str, task_uuid: str) -> str:
+        """将动作执行任务投递到 cluster_actions 队列；排队失败时把任务收敛为 failed。"""
         try:
             return TaskQueue.enqueue(
                 queue="cluster_actions",
@@ -294,6 +354,14 @@ class ClusterActionExecutionService:
 
     @staticmethod
     def run_worker(payload: ClusterActionWorkerPayload) -> dict[str, object]:
+        """执行集群动作 worker 任务。
+
+        Args:
+            payload: 已解析的 worker 负载。
+
+        Returns:
+            执行结果字典；任务已不处于 pending 阶段时返回 skipped。
+        """
         if payload.action_id != "shell.run":
             return {
                 "success": False,

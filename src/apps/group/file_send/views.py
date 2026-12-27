@@ -1,3 +1,4 @@
+"""集群文件分发的 HTTP 视图：上传、任务管理、下载与进度推送。"""
 import hashlib
 import json
 
@@ -55,6 +56,7 @@ def _can_access_group(user, group) -> bool:
 
 
 def _create_bundle_from_uploaded_files(*, files: list[dict], bundle_name: str, creator):
+    """由已上传文件清单创建文件包及其条目。"""
     entries = [
         {
             "rel_path": item["rel_path"],
@@ -87,24 +89,32 @@ def _create_bundle_from_uploaded_files(*, files: list[dict], bundle_name: str, c
 
 
 class FileUploadPresignAPIView(SerializerAPIView):
+    """上传预签名授权视图。"""
+
     request_serializer_classes = {"post": FileUploadPresignSerializer}
     response_serializer_classes = {"post": FileUploadPresignResponseSerializer}
 
     @extend_schema(request=FileUploadPresignSerializer, responses=FileUploadPresignResponseSerializer)
     def post(self, request):
+        """签发直传 S3 存储的短时上传地址。"""
         return upload.presign_upload(request)
 
 
 class FileUploadCompleteAPIView(SerializerAPIView):
+    """上传完成确认视图。"""
+
     request_serializer_classes = {"post": FileUploadPresignSerializer}
     response_serializer_classes = {"post": FileUploadCompleteResponseSerializer}
 
     @extend_schema(request=FileUploadPresignSerializer, responses=FileUploadCompleteResponseSerializer)
     def post(self, request):
+        """确认直传结果并纳入文件分发。"""
         return upload.complete_upload(request)
 
 
 class FileTasksAPIView(SerializerAPIView):
+    """分发任务列表与创建视图（V1）。"""
+
     query_serializer_classes = {"get": DistributionTaskListQuerySerializer}
     request_serializer_classes = {"post": DistributionTaskCreateSerializer}
     response_serializer_classes = {
@@ -114,26 +124,32 @@ class FileTasksAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[DistributionTaskListQuerySerializer], responses=DistributionTaskListResponseSerializer)
     def get(self, request):
+        """获取分发任务分页列表。"""
         return manager.get_distribution_tasks(request)
 
     @extend_schema(request=DistributionTaskCreateSerializer, responses=FileSendMessageResponseSerializer)
     def post(self, request):
+        """创建分发任务。"""
         return manager.create_distribution_task(request)
 
 
 class FileTaskDetailAPIView(SerializerAPIView):
+    """分发任务详情视图（V1）。"""
+
     response_serializer_class = DistributionTaskDetailResponseSerializer
 
     @extend_schema(responses=DistributionTaskDetailResponseSerializer)
     def get(self, request, task_id):
+        """获取分发任务详情。"""
         return manager.get_distribution_task_info(request, task_id=task_id)
 
 
 class FileTaskRetryFailedAPIView(APIView):
-    """V1 文件分发失败节点重试入口。"""
+    """文件分发失败节点重试入口（V1）。"""
 
     @api_permission(PERM_CLUSTER_FILE_SEND)
     def post(self, request, task_id):
+        """将失败/离线节点重置为进行中并重新派发文件下载。"""
         try:
             task = File_DistributionTask.objects.select_related("group").get(uuid=task_id)
         except File_DistributionTask.DoesNotExist:
@@ -175,6 +191,7 @@ class FileTaskRetryFailedAPIView(APIView):
             receive_directory = locked_task.receive_directory
 
             def dispatch_retry():
+                """事务提交后向重试节点派发下载 RPC。"""
                 for node in retried_nodes:
                     try:
                         default_file_rpc.download_tasks(
@@ -192,10 +209,11 @@ class FileTaskRetryFailedAPIView(APIView):
 
 
 class FileTaskRetryFailedV2APIView(APIView):
-    """V2 文件分发失败节点重试入口。"""
+    """文件分发失败节点重试入口（V2）。"""
 
     @api_permission(PERM_CLUSTER_FILE_SEND)
     def post(self, request, task_id):
+        """经 V2 服务重试失败节点。"""
         try:
             task = DistributionTaskV2.objects.select_related("group").get(uuid=task_id)
         except DistributionTaskV2.DoesNotExist:
@@ -237,15 +255,18 @@ class FileTaskRetryFailedV2APIView(APIView):
 
 
 class FileDownloadAPIView(SerializerAPIView):
+    """分发文件下载视图。"""
+
     query_serializer_classes = {"get": DistributionDownloadQuerySerializer}
 
     @extend_schema(parameters=[DistributionDownloadQuerySerializer], responses=OpenApiTypes.BINARY)
     def get(self, request):
+        """签发分发文件预签名下载地址。"""
         return manager.download_file(request)
 
 
 class FileTasksV2APIView(APIView):
-    """V2 文件分发任务列表与创建"""
+    """文件分发任务列表与创建（V2）。"""
 
     @api_permission(PERM_CLUSTER_FILE_SEND)
     def get(self, request):
@@ -383,7 +404,7 @@ class FileTasksV2APIView(APIView):
 
 
 class FileTaskDetailV2APIView(APIView):
-    """V2 文件分发任务详情"""
+    """文件分发任务详情（V2）。"""
 
     @api_permission(PERM_CLUSTER_FILE_SEND)
     def get(self, request, task_id):
@@ -444,11 +465,11 @@ class FileTaskDetailV2APIView(APIView):
 
 
 class FileTaskProgressSSEView(APIView):
-    """V1 分发任务进度 SSE 推送"""
+    """分发任务进度 SSE 推送（V1）。"""
 
     @api_permission(PERM_CLUSTER_FILE_SEND)
     def get(self, request, task_id):
-        """V1 SSE 流式推送任务进度变化"""
+        """流式推送任务进度变化（V1）。"""
         try:
             task = File_DistributionTask.objects.select_related("group").get(uuid=task_id)
         except File_DistributionTask.DoesNotExist:
@@ -504,11 +525,11 @@ class FileTaskProgressSSEView(APIView):
 
 
 class FileTaskProgressV2SSEView(APIView):
-    """V2 分发任务进度 SSE 推送"""
+    """分发任务进度 SSE 推送（V2）。"""
 
     @api_permission(PERM_CLUSTER_FILE_SEND)
     def get(self, request, task_id):
-        """SSE 流式推送任务进度变化（IDOR 组访问校验）"""
+        """流式推送任务进度变化（IDOR 组访问校验）。"""
         try:
             task = DistributionTaskV2.objects.select_related("group").get(uuid=task_id)
         except DistributionTaskV2.DoesNotExist:

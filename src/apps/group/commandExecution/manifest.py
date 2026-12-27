@@ -1,3 +1,4 @@
+"""集群命令模块的清单声明：路由、权限、审计、调度与 Guard 契约。"""
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,

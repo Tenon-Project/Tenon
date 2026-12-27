@@ -31,6 +31,7 @@ class TempUploadCleanupResult:
 
 
 def _normalize_limit(limit: int) -> int:
+    """校验单轮清理数量上限，非法取值抛出 ValueError。"""
     if type(limit) is not int or not 1 <= limit <= MAX_TEMP_UPLOAD_CLEANUP_LIMIT:
         raise ValueError(
             "limit 必须是 1 到 "
@@ -40,6 +41,7 @@ def _normalize_limit(limit: int) -> int:
 
 
 def _normalize_timestamp(value: object) -> datetime | None:
+    """将时间对象归一为 UTC 时区；非时间对象返回 None。"""
     if not isinstance(value, datetime):
         return None
     if value.tzinfo is None:

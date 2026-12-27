@@ -1,3 +1,4 @@
+"""集群命令执行核心服务：任务创建、Guard 门控、重试与状态机收敛。"""
 from __future__ import annotations
 
 import uuid as _uuid
@@ -121,6 +122,14 @@ _TERMINAL_EXECUTION_PHASES = frozenset({"completed", "failed", "aborted"})
 
 
 def validate_strategy(raw: dict) -> dict:
+    """按冻结 schema 校验并钳制执行策略参数。
+
+    Args:
+        raw: 原始策略字典；非字典时视为空策略。
+
+    Returns:
+        仅含合法键、数值已钳制到允许区间的新字典。
+    """
     if not isinstance(raw, dict):
         return {}
     validated = {}
@@ -163,6 +172,7 @@ def validate_strategy(raw: dict) -> dict:
 
 
 class ExecuteService:
+    """集群命令执行服务：统一的创建、查询、中止与重试入口。"""
 
     # 供集群动作等调用方在业务事务之外执行 Guard 预检，避免确认挑战被回滚。
     preflight_command = staticmethod(preflight_command)
@@ -390,10 +400,12 @@ class ExecuteService:
 
     @staticmethod
     def get_command_info(task_uuid: str) -> ClusterExecute | None:
+        """按 UUID 查询命令任务记录。"""
         return ClusterExecute.objects.filter(uuid=task_uuid).first()
 
     @staticmethod
     def get_node_result_list(task_uuid: str, user) -> list[dict]:
+        """查询任务在各目标节点上的执行结果；任务不存在返回 None。"""
         cluster_execute = ClusterExecute.objects.filter(uuid=task_uuid).first()
         if not cluster_execute:
             return None
@@ -423,6 +435,7 @@ class ExecuteService:
 
     @staticmethod
     def delete_command_task(task_uuid: str, actor_id: int) -> None:
+        """删除命令任务记录并写入审计。"""
         ClusterExecute.objects.filter(uuid=task_uuid).delete()
         write_registered_audit(
             action_id="command_execution.executor.delete",
@@ -478,6 +491,7 @@ class ExecuteService:
 
     @staticmethod
     def get_task_progress(task_uuid: str) -> ClusterExecute | None:
+        """按 UUID 查询任务记录（供进度流读取集群归属）。"""
         return ClusterExecute.objects.filter(uuid=task_uuid).first()
 
     @staticmethod

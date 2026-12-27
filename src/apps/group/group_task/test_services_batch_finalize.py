@@ -1,4 +1,4 @@
-"""P1-1 节点自定时任务批次聚合闭环测试。
+"""节点自定时任务批次聚合闭环测试（P1-1）。
 
 背景：cron/cycle/interval 任务由 Node Agent 独立进程执行，完成信号只能靠
 批次聚合补全。本测试覆盖：
@@ -29,7 +29,10 @@ from src.tests.base import BaseTestCase
 
 
 class GroupTaskBatchFinalizeTests(BaseTestCase):
+    """节点自定时任务批次聚合闭环测试。"""
+
     def _make_task(self, name: str = "cron-task") -> GroupTask:
+        """创建用于批次测试的周期型集群任务。"""
         group = self.create_group(name=f"group-{name}")
         return GroupTask.objects.create(
             name=name,
@@ -40,6 +43,7 @@ class GroupTaskBatchFinalizeTests(BaseTestCase):
         )
 
     def _make_audit(self, task: GroupTask, node, batch, returncode: int | None = 0, finished: bool = True):
+        """构造一条任务执行审计记录；finished=False 模拟未结束运行。"""
         end_time = timezone.now() if finished else None
         return Group_Task_Audit.objects.create(
             group_task=task,
@@ -110,6 +114,7 @@ class GroupTaskBatchFinalizeTests(BaseTestCase):
         received: list[str] = []
 
         def _capture(event):
+            """收集事件类型到接收列表。"""
             received.append(event.event_type)
 
         event_types = (
@@ -175,7 +180,7 @@ class GroupTaskBatchFinalizeTests(BaseTestCase):
         self.assertEqual(batch.fail_count, 1)
 
     def test_sweep_ignores_non_cron_batches(self):
-        """worker/DAG 路径批次（trigger_source=dag）不被补全器触碰——其事件链自带。"""
+        """非 cron 触发路径的批次（trigger_source=dag）不被补全器触碰——其事件链自带。"""
         task = self._make_task()
         node = self.create_node(name="batch-dag-node")
         batch = GroupTaskRunBatch.objects.create(group_task=task, trigger_source="dag")

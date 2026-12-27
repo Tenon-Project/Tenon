@@ -1,3 +1,4 @@
+"""集群文件分发接口的 API 测试。"""
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 from src.tests.base import BaseTestCase
@@ -10,22 +11,28 @@ HASH_D = 'd' * 64
 
 
 class FileSendTests(BaseTestCase):
+    """集群文件分发 V1 接口测试。"""
+
     def setUp(self):
+        """准备测试集群。"""
         super().setUp()
         self.group = self.create_group('test-file-group')
 
     def test_legacy_upload_route_removed(self):
+        """旧版上传路由应已移除并返回 404。"""
         self.auth_client()
         resp = self.client.post('/api/files/upload')
         self.assertEqual(resp.status_code, 404)
 
     def test_legacy_merge_route_removed(self):
+        """旧版分片合并路由应已移除并返回 404。"""
         self.auth_client()
         resp = self.client.post('/api/files/upload/merge')
         self.assertEqual(resp.status_code, 404)
 
     @patch('src.apps.group.file_send.api.upload.file_exists_in_s3', return_value=True)
     def test_presign_upload_existing_object(self, mock_exists):
+        """对象已存在时预签名上传应直接返回存在标记且不签发上传地址。"""
         self.auth_client()
         resp = self.client.post('/api/files/upload/presign', {
             'file_name': 'test.txt',
@@ -40,6 +47,7 @@ class FileSendTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.upload.get_s3_object_info')
     def test_complete_upload_existing_object(self, mock_info):
+        """完成上传时已存在对象应直接确认并返回原哈希。"""
         mock_info.return_value = SimpleNamespace(size=12)
         self.auth_client()
         resp = self.client.post('/api/files/upload/complete', {
@@ -52,6 +60,7 @@ class FileSendTests(BaseTestCase):
         self.assertEqual(data['data']['hash'], HASH_A)
 
     def test_list_distribution_tasks(self):
+        """分发任务列表应返回分页结构。"""
         self.auth_client()
         resp = self.client.get('/api/files/tasks')
         self.assertEqual(resp.status_code, 200)
@@ -62,6 +71,7 @@ class FileSendTests(BaseTestCase):
         self.assertIn('currentPage', data['data'])
 
     def test_list_tasks_pagination(self):
+        """分发任务列表分页参数应生效。"""
         self.auth_client()
         resp = self.client.get('/api/files/tasks', {'page': 1, 'pageSize': 5})
         self.assertEqual(resp.status_code, 200)
@@ -71,6 +81,7 @@ class FileSendTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_create_distribution_task(self, mock_group_util):
+        """创建分发任务应成功。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -86,6 +97,7 @@ class FileSendTests(BaseTestCase):
         self.assertEqual(data['status'], 1)
 
     def test_create_task_missing_fields(self):
+        """集群不存在时创建任务应返回失败提示。"""
         self.auth_client()
         resp = self.client.post('/api/files/tasks', {
             'group_id': 999999,
@@ -99,6 +111,7 @@ class FileSendTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_get_task_detail(self, mock_group_util):
+        """创建后应能查询任务详情。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -120,6 +133,7 @@ class FileSendTests(BaseTestCase):
             self.assertEqual(resp_data['status'], 1)
 
     def test_download_file(self):
+        """节点应能通过预签名地址下载分发文件。"""
         from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
         from src.util.jwtUtils import generate_access_token
 
@@ -173,6 +187,7 @@ class FileSendTests(BaseTestCase):
         self.assertEqual(data['data']['file_name'], HASH_A)
 
     def test_get_task_file_name_missing_returns_none(self):
+        """文件不在任务清单中时取文件名应返回 None。"""
         from src.apps.group.file_send.models import File_DistributionTask
         from src.apps.group.file_send.utils.taskUtils import get_task_file_name
 
@@ -185,6 +200,7 @@ class FileSendTests(BaseTestCase):
         self.assertIsNone(get_task_file_name(task, HASH_A))
 
     def test_get_task_detail_handles_missing_task_file_name(self):
+        """任务详情在文件名缺失时应回退为哈希。"""
         from src.apps.group.file_send.models import File_DistributionTask, FileDistribution_FileList
 
         node = self.create_node(name='missing-file-name-node')
@@ -218,6 +234,7 @@ class FileSendTests(BaseTestCase):
         )
 
     def test_v1_progress_sse_closes_db_connections_between_events(self):
+        """进度 SSE 应在事件之间关闭旧数据库连接（V1）。"""
         from src.apps.group.file_send.models import File_DistributionTask
 
         node = self.create_node(name='sse-v1-node')
@@ -245,6 +262,7 @@ class FileSendTests(BaseTestCase):
         self.assertGreaterEqual(mock_close.call_count, 2)
 
     def test_v2_progress_sse_closes_db_connections_between_events(self):
+        """进度 SSE 应在事件之间关闭旧数据库连接（V2）。"""
         from src.apps.group.file_send.models import (
             DistributionNodeProgress,
             DistributionTaskV2,
@@ -284,6 +302,7 @@ class FileSendTests(BaseTestCase):
     @patch('src.apps.group.file_send.services.file_send_service_v2.transaction.on_commit', side_effect=lambda func: func())
     @patch('src.apps.group.file_send.services.file_send_service_v2.TaskQueue.enqueue')
     def test_v2_create_task_accepts_uploaded_files_and_creates_bundle(self, mock_enqueue, mock_on_commit, mock_s3_exists):
+        """创建任务应接受已上传文件并自动建包入队（V2）。"""
         from src.apps.group.file_send.models import DistributionTaskV2, FileBundle, FileBundleEntry
         from src.apps.group.manager.repositories.group_access_repository import GroupAccessRepository
 
@@ -321,6 +340,7 @@ class FileSendTests(BaseTestCase):
         mock_enqueue.assert_called_once()
 
     def test_v2_create_task_rejects_other_users_bundle(self):
+        """普通用户不应能使用他人创建的文件包（V2）。"""
         from src.apps.group.file_send.models import FileBundle
         from src.apps.group.manager.models import GroupAccessPolicy
         from src.util.jwtUtils import generate_access_token
@@ -342,11 +362,15 @@ class FileSendTests(BaseTestCase):
 
 
 class FileDistributionExtendedTests(BaseTestCase):
+    """集群文件分发的边界与异常路径测试。"""
+
     def setUp(self):
+        """准备测试集群。"""
         super().setUp()
         self.group = self.create_group('ext-file-group')
 
     def test_get_distribution_task_info_not_found(self):
+        """查询不存在的任务应返回失败提示。"""
         self.auth_client()
         resp = self.client.get('/api/files/tasks/00000000-0000-0000-0000-000000000000')
         data = resp.json()
@@ -356,6 +380,7 @@ class FileDistributionExtendedTests(BaseTestCase):
     @patch('src.apps.group.file_send.api.manager.file_exists_in_s3', return_value=True)
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_create_task_with_files(self, mock_group_util, mock_s3_exists):
+        """携带已上传文件创建任务应成功。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -372,6 +397,7 @@ class FileDistributionExtendedTests(BaseTestCase):
     @patch('src.apps.group.file_send.api.manager.file_exists_in_s3', return_value=False)
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_create_task_file_not_on_server(self, mock_group_util, mock_s3_exists):
+        """文件不在 S3 存储时创建任务应失败。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -388,6 +414,7 @@ class FileDistributionExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_get_task_detail_after_create(self, mock_group_util):
+        """创建后任务详情应可查询且 UUID 一致。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -411,6 +438,7 @@ class FileDistributionExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_list_tasks_with_data(self, mock_group_util):
+        """多条任务时分页列表应正确截断。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -428,6 +456,7 @@ class FileDistributionExtendedTests(BaseTestCase):
         self.assertLessEqual(len(data['data']['list']), 2)
 
     def test_create_task_invalid_json(self):
+        """非法 JSON 请求体应返回解析失败。"""
         self.auth_client()
         resp = self.client.post('/api/files/tasks',
             data='not json',
@@ -438,6 +467,7 @@ class FileDistributionExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_create_task_with_nodes_online_and_offline(self, mock_group_util):
+        """节点在线状态混合时创建任务应成功。"""
         from src.apps.node_manager.models import Node_BaseInfo
         mock_instance = MagicMock()
         online_node = self.create_node(name='online-distro-node')
@@ -458,6 +488,7 @@ class FileDistributionExtendedTests(BaseTestCase):
         self.assertEqual(data['status'], 1)
 
     def test_get_distribution_task_info_missing_param(self):
+        """任务标识缺失时查询详情应返回失败提示。"""
         self.auth_client()
         resp = self.client.get('/api/files/tasks/00000000-0000-0000-0000-000000000000')
         data = resp.json()
@@ -466,6 +497,7 @@ class FileDistributionExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_list_tasks_progress_counts(self, mock_group_util):
+        """任务列表应携带各状态进度计数。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -490,6 +522,7 @@ class FileDistributionExtendedTests(BaseTestCase):
     @patch('src.apps.group.file_send.api.manager.file_exists_in_s3', return_value=True)
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_create_task_with_multiple_files(self, mock_group_util, mock_s3_exists):
+        """多文件创建任务应成功。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -509,6 +542,7 @@ class FileDistributionExtendedTests(BaseTestCase):
     @patch('src.apps.group.file_send.api.manager.file_exists_in_s3', return_value=True)
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_get_task_detail_file_list(self, mock_group_util, mock_s3_exists):
+        """任务详情文件列表应包含对应哈希。"""
         mock_instance = MagicMock()
         mock_instance.get_node_list.return_value = []
         mock_instance.send_event_to_all_nodes.return_value = None
@@ -532,6 +566,7 @@ class FileDistributionExtendedTests(BaseTestCase):
 
     @patch('src.apps.group.file_send.api.manager.GroupUtil')
     def test_create_task_group_with_leader(self, mock_group_util):
+        """含主节点的集群创建任务应成功并回显集群信息。"""
         mock_instance = MagicMock()
         node = self.create_node(name='leader-node')
         mock_instance.get_node_list.return_value = [node]
