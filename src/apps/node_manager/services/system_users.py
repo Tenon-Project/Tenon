@@ -41,6 +41,7 @@ class SystemUserError(Exception):
     """可安全返回给前端的受管用户错误。"""
 
     def __init__(self, code: str, message: str, http_status: int = 400) -> None:
+        """保存机器可读错误码、提示消息与 HTTP 状态码。"""
         super().__init__(message)
         self.code = code
         self.message = message
