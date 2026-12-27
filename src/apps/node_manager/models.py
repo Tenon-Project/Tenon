@@ -1,3 +1,5 @@
+"""节点管理应用的数据模型：节点台账、受控操作、维护编排、资产快照、存储与 mTLS 证书等。"""
+
 import hashlib
 import json
 import uuid
@@ -10,6 +12,11 @@ from src.apps.user_manager.models import User
 
 
 def generate_install_task_id() -> str:
+    """生成节点安装任务的唯一 ID。
+
+    Returns:
+        32 位 UUID4 十六进制字符串。
+    """
     return uuid.uuid4().hex
 
 
@@ -17,6 +24,8 @@ class Node(models.Model):
     """节点列表"""
 
     class DeleteState(models.TextChoices):
+        """节点删除编排状态。"""
+
         NONE = "none", "正常"
         UNINSTALLING = "uninstalling", "卸载删除中"
         UNINSTALL_FAILED = "uninstall_failed", "卸载失败"
@@ -93,10 +102,14 @@ class NodeSystemOperation(models.Model):
     """
 
     class Operation(models.TextChoices):
+        """受控系统操作类型。"""
+
         REBOOT = "reboot", "重启操作系统"
         SHUTDOWN = "shutdown", "关闭操作系统"
 
     class Status(models.TextChoices):
+        """受控系统操作状态。"""
+
         PENDING = "pending", "等待下发"
         SENT = "sent", "已下发"
         ACCEPTED = "accepted", "节点已接受"
@@ -153,6 +166,8 @@ class NodeSystemOperation(models.Model):
 class NodeAgentUpgradeOperation(models.Model):
     """受控 Agent 自升级的持久化记录，不依赖易失缓存判断结果。"""
     class Status(models.TextChoices):
+        """Agent 自升级操作状态。"""
+
         PENDING = "pending", "等待下发"
         SENT = "sent", "已下发"
         RUNNING = "running", "升级中"
@@ -226,6 +241,8 @@ class NodeMaintenanceOperation(models.Model):
     """受控系统更新与软件包维护任务，不保存原始命令。"""
 
     class Status(models.TextChoices):
+        """维护操作状态。"""
+
         PENDING = "pending", "等待下发"
         PRECHECKING = "prechecking", "正在预检"
         WAITING_CONFIRMATION = "waiting_confirmation", "等待确认"
@@ -282,6 +299,8 @@ class NodeMaintenanceOperation(models.Model):
 
 
 class NodeMaintenanceLog(models.Model):
+    """节点维护操作的日志条目，按 ``sequence`` 有序存储。"""
+
     operation = models.ForeignKey(NodeMaintenanceOperation, on_delete=models.CASCADE, related_name="logs")
     sequence = models.PositiveIntegerField()
     stream = models.CharField(max_length=16)
@@ -297,6 +316,8 @@ class NodeMaintenanceWindow(models.Model):
     """节点维护模式的持久化状态机，不将维护节点伪装为离线节点。"""
 
     class Status(models.TextChoices):
+        """维护窗口状态。"""
+
         REQUESTED = "requested", "已请求"
         PRECHECKING = "prechecking", "正在预检"
         WAITING_APPROVAL = "waiting_approval", "等待审批"
@@ -352,6 +373,8 @@ class MaintenanceHookRun(models.Model):
     """维护生命周期 Hook 的独立审计事实，不保存插件内部状态。"""
 
     class Status(models.TextChoices):
+        """维护 Hook 运行状态。"""
+
         RUNNING = "running", "运行中"
         SUCCEEDED = "succeeded", "成功"
         FAILED = "failed", "失败"
@@ -383,6 +406,8 @@ class NodeMaintenancePreview(models.Model):
     """维护执行前的不可变资源快照，不能复用短期 Docker 响应缓存。"""
 
     class Status(models.TextChoices):
+        """维护预览状态。"""
+
         REQUESTED = "requested", "正在采集"
         READY = "ready", "可执行"
         WAITING_APPROVAL = "waiting_approval", "等待审批"
@@ -459,7 +484,11 @@ class MaintenanceProtectionRule(models.Model):
 
 
 class NetworkDiagnosticRun(models.Model):
+    """节点网络诊断运行记录。"""
+
     class Status(models.TextChoices):
+        """网络诊断运行状态。"""
+
         PENDING = "pending", "等待下发"
         SENT = "sent", "已下发"
         SUCCEEDED = "succeeded", "成功"
@@ -495,7 +524,11 @@ class NetworkDiagnosticRun(models.Model):
 
 
 class NodeDiagnosticJob(models.Model):
+    """节点诊断信息采集任务。"""
+
     class Status(models.TextChoices):
+        """诊断采集任务状态。"""
+
         PENDING = "pending", "等待采集"
         COLLECTING = "collecting", "正在采集"
         UPLOADING = "uploading", "正在上传"
@@ -532,6 +565,8 @@ class NodeDiagnosticJob(models.Model):
 
 
 class DiagnosticArtifact(models.Model):
+    """诊断任务的日志压缩包制品：对象存储键、大小与校验和。"""
+
     artifact_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     job = models.OneToOneField(NodeDiagnosticJob, on_delete=models.CASCADE, related_name="artifact")
     object_key = models.CharField(max_length=512, unique=True)
@@ -546,7 +581,11 @@ class DiagnosticArtifact(models.Model):
 
 
 class NodeLogExport(models.Model):
+    """节点日志导出任务。"""
+
     class Status(models.TextChoices):
+        """日志导出任务状态。"""
+
         PENDING = "pending", "等待下发"
         RUNNING = "running", "正在查询"
         SUCCEEDED = "succeeded", "成功"
@@ -581,6 +620,8 @@ class NodeLogFollowSession(models.Model):
     """短生命周期的系统日志跟随会话；日志正文只经会话 SSE 转发。"""
 
     class Status(models.TextChoices):
+        """日志跟随会话状态。"""
+
         REQUESTED = "requested", "等待下发"
         RUNNING = "running", "跟随中"
         STOPPING = "stopping", "停止中"
@@ -616,6 +657,8 @@ class NodeLogFollowSession(models.Model):
 
 
 class NodeInventorySnapshot(models.Model):
+    """节点资产清单快照；``is_current`` 标记当前生效的一份。"""
+
     snapshot_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     node = models.ForeignKey(Node, on_delete=models.CASCADE, related_name="inventory_snapshots")
     request_id = models.UUIDField(unique=True)
@@ -629,6 +672,8 @@ class NodeInventorySnapshot(models.Model):
 
 
 class NodeInventoryChange(models.Model):
+    """资产清单快照之间的字段差异记录。"""
+
     change_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     node = models.ForeignKey(Node, on_delete=models.CASCADE, related_name="inventory_changes")
     snapshot = models.ForeignKey(NodeInventorySnapshot, on_delete=models.CASCADE, related_name="changes")
@@ -708,6 +753,8 @@ class NodeGpuAlertState(models.Model):
     """
 
     class Level(models.TextChoices):
+        """GPU 告警级别。"""
+
         OK = "ok", "正常"
         WARNING = "warning", "警告"
         CRITICAL = "critical", "严重"
@@ -763,6 +810,8 @@ class NodePackageChange(models.Model):
     """软件包快照的确定性差异事件，避免仅保存不可解释的全量 JSON。"""
 
     class ChangeKind(models.TextChoices):
+        """软件包差异类型。"""
+
         ADDED = "added", "新增"
         REMOVED = "removed", "移除"
         VERSION_CHANGED = "version_changed", "版本变化"
@@ -811,7 +860,11 @@ class PatchBaseline(models.Model):
 
 
 class NodePatchAssessment(models.Model):
+    """节点软件包清单对补丁基线的符合性评估。"""
+
     class Status(models.TextChoices):
+        """基线符合性评估状态。"""
+
         COMPLIANT = "compliant", "符合"
         NONCOMPLIANT = "noncompliant", "不符合"
         UNKNOWN = "unknown", "覆盖率不足"
@@ -837,6 +890,8 @@ class NodeSbomArtifact(models.Model):
     """由受限 OS 包清单派生的确定性 SBOM，不复用诊断制品存储。"""
 
     class Format(models.TextChoices):
+        """SBOM 文档格式。"""
+
         SPDX_JSON = "spdx-json", "SPDX 2.3 JSON"
         CYCLONEDX_JSON = "cyclonedx-json", "CycloneDX 1.5 JSON"
 
@@ -873,7 +928,11 @@ class VulnerabilitySource(models.Model):
 
 
 class VulnerabilityScan(models.Model):
+    """基于 SBOM 与漏洞数据源的漏洞扫描任务。"""
+
     class Status(models.TextChoices):
+        """漏洞扫描状态。"""
+
         QUEUED = "queued", "已排队"
         RUNNING = "running", "扫描中"
         SUCCEEDED = "succeeded", "已完成"
@@ -905,7 +964,19 @@ class VulnerabilityScan(models.Model):
 
 
 class VulnerabilityFindingQuerySet(models.QuerySet):
+    """漏洞发现查询集：批量创建前统一计算身份哈希。"""
+
     def bulk_create(self, objs, *args, **kwargs):
+        """批量创建漏洞发现，写入前为每条记录计算身份哈希。
+
+        Args:
+            objs: 待创建的漏洞发现对象集合。
+            *args: 透传给父类的位置参数。
+            **kwargs: 透传给父类的关键字参数。
+
+        Returns:
+            Django ``bulk_create`` 的创建结果列表。
+        """
         objs = list(objs)
         for obj in objs:
             obj.identity_hash = obj.build_identity_hash()
@@ -913,6 +984,8 @@ class VulnerabilityFindingQuerySet(models.QuerySet):
 
 
 class VulnerabilityFinding(models.Model):
+    """单条漏洞发现：SBOM 包条目与漏洞数据的匹配结果。"""
+
     finding_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     node = models.ForeignKey(Node, on_delete=models.CASCADE, related_name="vulnerability_findings")
     sbom = models.ForeignKey(NodeSbomArtifact, on_delete=models.CASCADE, related_name="vulnerability_findings")
@@ -937,6 +1010,11 @@ class VulnerabilityFinding(models.Model):
     objects = VulnerabilityFindingQuerySet.as_manager()
 
     def build_identity_hash(self) -> str:
+        """计算漏洞发现的身份哈希，用于扫描内去重。
+
+        Returns:
+            由漏洞 ID、包名、包版本与包来源序列化后的 SHA-256 十六进制串。
+        """
         identity = [
             self.vulnerability_id,
             self.package_name,
@@ -947,6 +1025,7 @@ class VulnerabilityFinding(models.Model):
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def save(self, *args, **kwargs):
+        """保存前重算身份哈希，保证唯一约束基于最新字段值。"""
         self.identity_hash = self.build_identity_hash()
         return super().save(*args, **kwargs)
 
@@ -960,6 +1039,8 @@ class ClusterMaintenanceRun(models.Model):
     """滚动维护编排的聚合根，只保存已冻结的节点与操作快照。"""
 
     class Status(models.TextChoices):
+        """集群维护运行状态。"""
+
         DRAFT = "draft", "草稿"
         PRECHECKING = "prechecking", "全局预检"
         WAITING_APPROVAL = "waiting_approval", "等待审批"
@@ -1003,7 +1084,11 @@ class ClusterMaintenanceRun(models.Model):
 
 
 class ClusterMaintenanceBatch(models.Model):
+    """集群滚动维护的单个执行批次。"""
+
     class Status(models.TextChoices):
+        """维护批次状态。"""
+
         PENDING = "pending", "待执行"
         DRAINING = "draining", "排空"
         EXECUTING = "executing", "执行中"
@@ -1032,7 +1117,11 @@ class ClusterMaintenanceBatch(models.Model):
 
 
 class ClusterMaintenanceNodeRun(models.Model):
+    """集群维护中单节点的执行记录。"""
+
     class Status(models.TextChoices):
+        """单节点维护执行状态。"""
+
         PENDING = "pending", "待执行"
         ENTERING_MAINTENANCE = "entering_maintenance", "进入维护"
         DRAINING = "draining", "排空"
@@ -1069,7 +1158,11 @@ class ClusterMaintenanceNodeRun(models.Model):
 
 
 class HealthGateResult(models.Model):
+    """维护健康闸门的单项检查结果。"""
+
     class Status(models.TextChoices):
+        """健康检查状态。"""
+
         PENDING = "pending", "待检查"
         PASSED = "passed", "通过"
         FAILED = "failed", "失败"
@@ -1120,6 +1213,8 @@ class NodeSystemManagementOperation(models.Model):
     """服务、防火墙的异步受控操作，不保存可执行命令。"""
 
     class Status(models.TextChoices):
+        """服务与防火墙操作状态。"""
+
         PENDING = "pending", "等待下发"
         WAITING_APPROVAL = "waiting_approval", "等待审批"
         SENT = "sent", "已下发"
@@ -1193,6 +1288,8 @@ class NodeStorageHealth(models.Model):
     """磁盘健康采样；保留策略独立于资产快照，避免高频采样挤占清单历史。"""
 
     class Status(models.TextChoices):
+        """磁盘健康状态。"""
+
         PASSED = "passed", "正常"
         WARNING = "warning", "警告"
         FAILED = "failed", "故障"
@@ -1223,11 +1320,15 @@ class NodeStorageOperation(models.Model):
     """
 
     class Tier(models.TextChoices):
+        """存储操作风险层级。"""
+
         READ = "a_read", "只读"
         REVERSIBLE = "b_reversible", "可逆"
         DESTRUCTIVE = "c_destructive", "破坏性"
 
     class Status(models.TextChoices):
+        """存储操作状态。"""
+
         PENDING = "pending", "等待下发"
         WAITING_APPROVAL = "waiting_approval", "等待审批"
         SENT = "sent", "已下发"
@@ -1283,6 +1384,8 @@ class NodeStorageReservation(models.Model):
     """在指定挂载点上为某个所有者预留的容量。"""
 
     class State(models.TextChoices):
+        """存储预留状态。"""
+
         ACTIVE = "active", "生效中"
         RELEASED = "released", "已释放"
         VIOLATED = "violated", "已超限"
@@ -1327,6 +1430,8 @@ class NodeStorageConfig(models.Model):
     """节点存储根目录的期望值与节点回执的实际生效值。"""
 
     class MigrationState(models.TextChoices):
+        """存储根目录迁移状态。"""
+
         IDLE = "idle", "未迁移"
         PENDING = "pending", "等待节点确认"
         COPYING = "copying", "复制中"
@@ -1363,11 +1468,15 @@ class NodeStorageCredential(models.Model):
     """
 
     class Kind(models.TextChoices):
+        """网络存储凭据类型。"""
+
         SMB = "smb", "SMB"
         NFS = "nfs", "NFS"
         ISCSI = "iscsi", "iSCSI"
 
     class Status(models.TextChoices):
+        """凭据写入状态。"""
+
         PENDING = "pending", "等待节点确认"
         STORED = "stored", "已存入节点"
         FAILED = "failed", "写入失败"
@@ -1405,6 +1514,8 @@ class NodeStorageDataRootChange(models.Model):
     """节点数据根目录变更记录；旧目录清理需人工确认，避免静默丢数据。"""
 
     class Status(models.TextChoices):
+        """数据根目录变更状态。"""
+
         PENDING = "pending", "等待下发"
         RUNNING = "running", "执行中"
         SUCCEEDED = "succeeded", "执行成功"
@@ -1481,6 +1592,8 @@ class Node_DiskPartition(models.Model):
 
 
 class Node_Event(models.Model):
+    """节点事件记录：类型、级别、起止时间与所属阶段。"""
+
     SEVERITY_CHOICES = [
         ('Info', 'Info'),
         ('Warning', 'Warning'),
@@ -1512,6 +1625,8 @@ class Node_Event(models.Model):
 
 
 class Node_AlarmSetting(models.Model):
+    """节点阈值告警设置：启停、延迟、间隔与关联规则。"""
+
     node = models.ForeignKey(Node, on_delete=models.CASCADE)
     enable = models.BooleanField(default=False)
     delay_seconds = models.IntegerField("告警延迟时间(秒)", null=False, default=1)
@@ -1523,6 +1638,8 @@ class Node_AlarmSetting(models.Model):
     network_rule = models.ForeignKey('NetworkAlarmRule', on_delete=models.CASCADE)
 
     class Base_AlarmRule(models.Model):
+        """告警规则基类：监控模块与启停开关。"""
+
         MODULE_CHOICES = [
             ('CPU', 'CPU'),  # 百分比
             ('Memory', 'Memory'),  # 百分比
@@ -1535,13 +1652,19 @@ class Node_AlarmSetting(models.Model):
         updated_at = models.DateTimeField(auto_now=True)
 
     class GeneralAlarmRule(Base_AlarmRule):
+        """通用告警规则（百分比阈值）。"""
+
         threshold = models.BigIntegerField("阈值")
 
     class DiskUsedAlarmRule(Base_AlarmRule):
+        """磁盘使用率告警规则。"""
+
         device = models.ForeignKey('Node_DiskPartition', on_delete=models.CASCADE)
         threshold = models.IntegerField("磁盘空间百分比")
 
     class NetworkAlarmRule(Base_AlarmRule):
+        """网络速率告警规则。"""
+
         send_threshold = models.BigIntegerField("发送阈值数值")
         send_threshold_unit = models.CharField(
             "发送阈值单位",
@@ -1559,6 +1682,8 @@ class Node_AlarmSetting(models.Model):
 
 
 class Node_TerminalRecord(models.Model):
+    """节点终端会话记录：用户、来源 IP、会话与关闭事件派发状态。"""
+
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     user_ip_address = models.GenericIPAddressField(null=False, default='127.0.0.1')
     node = models.ForeignKey(Node, on_delete=models.CASCADE)
@@ -1577,6 +1702,8 @@ class NodeSshCredential(models.Model):
     """节点远程安装 SSH 凭据。敏感字段只保存加密密文。"""
 
     class AuthMethod(models.IntegerChoices):
+        """SSH 认证方式。"""
+
         PASSWORD = 1, "password"
         PRIVATE_KEY = 2, "private_key"
 
@@ -1606,11 +1733,15 @@ class NodeInstallTask(models.Model):
     """节点远程安装任务。"""
 
     class Action(models.IntegerChoices):
+        """安装任务动作类型。"""
+
         INSTALL = 1, "install"
         REINSTALL = 2, "reinstall"
         UNINSTALL = 3, "uninstall"
 
     class Status(models.IntegerChoices):
+        """安装任务状态。"""
+
         PENDING = 1, "pending"
         RUNNING = 2, "running"
         SUCCESS = 3, "success"
@@ -1686,6 +1817,8 @@ class NodeRepairCommand(models.Model):
     """
 
     class Status(models.TextChoices):
+        """修复命令执行状态。"""
+
         QUEUED = "queued", "queued"
         RUNNING = "running", "running"
         SUCCEEDED = "succeeded", "succeeded"
@@ -1723,6 +1856,8 @@ class NodeSystemUserOperation(models.Model):
     """
 
     class Status(models.TextChoices):
+        """系统用户操作状态。"""
+
         PENDING = "pending", "等待下发"
         SENT = "sent", "已下发"
         SUCCEEDED = "succeeded", "执行成功"
@@ -1766,6 +1901,8 @@ class NodeCertificateAuthority(models.Model):
     """节点 mTLS PKI 证书颁发机构（内置自签 CA 或外部挂载 CA）。"""
 
     class Source(models.TextChoices):
+        """CA 来源类型。"""
+
         BUILTIN = "builtin", "内置 CA"
         EXTERNAL = "external", "外部 CA"
 

@@ -17,22 +17,27 @@ from src.gen.tenon_proto.tenon.node.v1 import docker_pb2
 
 
 def _container_id(data: dict[str, Any]) -> str:
+    """从请求字典中按多个候选键提取容器标识。"""
     return str(data.get("container") or data.get("container_id") or data.get("id") or data.get("name") or "")
 
 
 def _network_id(data: dict[str, Any]) -> str:
+    """从请求字典中按多个候选键提取网络标识。"""
     return str(data.get("network") or data.get("network_id") or data.get("id") or data.get("name") or "")
 
 
 def _volume_id(data: dict[str, Any]) -> str:
+    """从请求字典中按多个候选键提取卷标识。"""
     return str(data.get("volume") or data.get("volume_name") or data.get("name") or data.get("id") or "")
 
 
 def _project_name(data: dict[str, Any]) -> str:
+    """从请求字典中按多个候选键提取 Compose 项目名。"""
     return str(data.get("project") or data.get("project_name") or data.get("name") or "")
 
 
 def _fb(data: dict[str, Any], key: str) -> common_pb2.JsonFallback:
+    """把字典中指定键的值转为 JsonFallback；缺失时返回空消息。"""
     return json_fallback_from_obj(data.get(key)) if data.get(key) is not None else common_pb2.JsonFallback()
 
 
@@ -47,7 +52,10 @@ def register_container_and_compose_ops(registry: OperationRegistry, invoke_unary
         permission: str = "node.docker.manage",
         write: bool = True,
     ) -> None:
+        """注册一个一元 Docker 操作：构造请求并经 invoke_unary 派发到节点。"""
+
         def _handler(rpc, node_uuid: str, request_id: str, data: dict[str, Any], *, actor_user_id: Any, timeout_ms: int | None) -> dict[str, Any]:
+            """实际注册的处理函数：由 builder 构造请求后转发调用。"""
             return invoke_unary(
                 rpc, node_uuid, key[0], key[1], method,
                 builder(request_id, data),
@@ -85,6 +93,7 @@ def register_container_and_compose_ops(registry: OperationRegistry, invoke_unary
 
     @registry.register(("container", "create"), permission="node.docker.manage", write=True)
     def _container_create(rpc, node_uuid: str, request_id: str, data: dict[str, Any], *, actor_user_id: Any, timeout_ms: int | None) -> dict[str, Any]:
+        """把创建容器请求映射为 DockerContainerCreateRequest 并派发。"""
         from src.apps.node_manager.rpc.registry import registry_auth_from_dict
 
         cmd_val = data.get("command")
@@ -157,6 +166,7 @@ def register_container_and_compose_ops(registry: OperationRegistry, invoke_unary
 
     @registry.register(("container", "exec"), permission="node.docker.manage", write=True)
     def _container_exec(rpc, node_uuid: str, request_id: str, data: dict[str, Any], *, actor_user_id: Any, timeout_ms: int | None) -> dict[str, Any]:
+        """把容器内执行命令请求映射为 DockerContainerExecRequest 并派发。"""
         cmd_val = data.get("command")
         req = docker_pb2.DockerContainerExecRequest(
             request_id=request_id,

@@ -14,12 +14,15 @@ _PERFORMANCE_QUERY_FIELDS = frozenset({"start_time", "end_time", "device"})
 
 @dataclass(frozen=True)
 class PerformanceRecordQuery:
+    """解析后的节点性能历史查询参数。"""
+
     device: str
     start_time: str | None
     end_time: str | None
 
 
 def _utc_iso8601(value: object) -> str | None:
+    """把时间字符串解析为带时区的 UTC ISO8601；无法解析时返回 None。"""
     if not isinstance(value, str):
         return None
     parsed = parse_datetime_as_aware(value)

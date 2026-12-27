@@ -33,6 +33,7 @@ def _write_crl_entries_to_redis(
     now_ts: float,
     notify_payload: dict | None = None,
 ) -> None:
+    """把吊销条目写入 Redis ZSet CRL，清理过期项并按需广播通知。"""
     try:
         client = get_redis_client(key=CACHE_KEY_PKI_CRL, write=True)
         client.zremrangebyscore(CACHE_KEY_PKI_CRL, "-inf", now_ts)
@@ -82,6 +83,7 @@ def _on_revocation_committed(
     notify_gateway: bool,
     actor_id: int | None,
 ) -> None:
+    """吊销提交后的副作用：写 CRL、通知网关踢下线并写审计。"""
     now_ts = time.time()
     notify_payload = {
         "node_uuid": node_uuid,

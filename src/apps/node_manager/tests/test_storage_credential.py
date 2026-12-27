@@ -15,7 +15,10 @@ from src.tests.base import BaseTestCase
 
 
 class CredentialSubmissionTests(BaseTestCase):
+    """凭据提交链路端到端测试：记录创建、幂等、参数校验与下发失败。"""
+
     def setUp(self) -> None:
+        """初始化测试用户、在线节点与存储安全开关。"""
         super().setUp()
         self.user = self.create_user("cred-user")
         self.node = self.create_node(name="cred-node")
@@ -27,6 +30,7 @@ class CredentialSubmissionTests(BaseTestCase):
         self.node.refresh_from_db()
 
     def _submit(self, key: str = "cred-key-0001", **overrides):
+        """以替身替换 RPC 与审计后提交凭据，返回提交结果记录。"""
         payload = {
             "node": self.node,
             "actor": self.user,
@@ -45,35 +49,41 @@ class CredentialSubmissionTests(BaseTestCase):
             return svc.submit_credential(**payload)
 
     def test_submission_creates_pending_record(self) -> None:
+        """验证提交凭据创建 PENDING 记录且字段正确。"""
         record = self._submit()
         self.assertEqual(record.status, NodeStorageCredential.Status.PENDING)
         self.assertEqual(record.kind, "smb")
         self.assertEqual(record.username, "alice")
 
     def test_password_never_persisted(self) -> None:
+        """验证密码明文绝不落库。"""
         self._submit()
         row = NodeStorageCredential.objects.get()
         serialized = f"{row.kind}{row.username}{row.domain}{row.credential_ref}{row.error_message}"
         self.assertNotIn("s3cret-value", serialized)
 
     def test_same_idempotency_key_returns_same_record(self) -> None:
+        """验证相同幂等键返回同一条记录且不重复创建。"""
         first = self._submit("cred-key-0002")
         second = self._submit("cred-key-0002")
         self.assertEqual(first.credential_id, second.credential_id)
         self.assertEqual(NodeStorageCredential.objects.count(), 1)
 
     def test_unknown_kind_rejected(self) -> None:
+        """验证未知凭据类型被拒绝且不创建记录。"""
         with self.assertRaises(StorageError) as ctx:
             self._submit("cred-key-0003", kind="ftp")
         self.assertEqual(ctx.exception.code, "INVALID_KIND")
         self.assertEqual(NodeStorageCredential.objects.count(), 0)
 
     def test_empty_password_rejected(self) -> None:
+        """验证空密码被拒绝。"""
         with self.assertRaises(StorageError) as ctx:
             self._submit("cred-key-0004", password="")
         self.assertEqual(ctx.exception.code, "INVALID_PASSWORD")
 
     def test_dispatch_failure_marks_record_failed(self) -> None:
+        """验证 RPC 下发失败时记录标记为 FAILED 并写错误码。"""
         with patch.object(
             svc.default_storage_rpc,
             "put_credential",
@@ -91,12 +101,16 @@ class CredentialSubmissionTests(BaseTestCase):
 
 
 class CredentialResultTests(BaseTestCase):
+    """凭据回执处理端到端测试：成功/失败回执与 request_id 精确配对。"""
+
     def setUp(self) -> None:
+        """初始化测试用户与目标节点。"""
         super().setUp()
         self.user = self.create_user("cred-result-user")
         self.node = self.create_node(name="cred-result-node")
 
     def _pending(self, request_id: str = "req-pending-1") -> NodeStorageCredential:
+        """创建指定 request_id 的 PENDING 凭据记录。"""
         return NodeStorageCredential.objects.create(
             node=self.node,
             requested_by=self.user,
@@ -108,6 +122,7 @@ class CredentialResultTests(BaseTestCase):
         )
 
     def test_success_stores_reference(self) -> None:
+        """验证成功回执写入凭据引用并置为 STORED。"""
         record = self._pending()
         svc.handle_storage_credential_result(str(self.node.uuid), {
             "request_id": "req-pending-1", "ok": True, "credential_ref": "ref-abcdef",
@@ -118,6 +133,7 @@ class CredentialResultTests(BaseTestCase):
         self.assertIsNotNone(record.completed_at)
 
     def test_failure_records_error(self) -> None:
+        """验证失败回执置为 FAILED 并记录错误码。"""
         record = self._pending()
         svc.handle_storage_credential_result(str(self.node.uuid), {
             "request_id": "req-pending-1", "ok": False, "error_code": "credential_unavailable",
@@ -128,6 +144,7 @@ class CredentialResultTests(BaseTestCase):
         self.assertEqual(record.error_code, "credential_unavailable")
 
     def test_other_node_pending_untouched(self) -> None:
+        """验证回执不影响其他节点的 PENDING 记录。"""
         other = self.create_node(name="cred-other")
         other_record = NodeStorageCredential.objects.create(
             node=other, requested_by=self.user, idempotency_key="cred-result-0002",
@@ -143,6 +160,7 @@ class CredentialResultTests(BaseTestCase):
         self.assertEqual(other_record.status, NodeStorageCredential.Status.PENDING)
 
     def test_mismatched_request_id_does_not_touch_other_record(self) -> None:
+        """验证 request_id 不匹配时不改动任何记录。"""
         record = self._pending("req-actual")
         svc.handle_storage_credential_result(str(self.node.uuid), {
             "request_id": "req-other", "ok": True, "credential_ref": "ref-wrong",
@@ -152,6 +170,7 @@ class CredentialResultTests(BaseTestCase):
         self.assertEqual(record.credential_ref, "")
 
     def test_missing_request_id_is_ignored(self) -> None:
+        """验证缺少 request_id 的回执被忽略。"""
         record = self._pending("req-actual")
         svc.handle_storage_credential_result(str(self.node.uuid), {
             "ok": True, "credential_ref": "ref-noid",

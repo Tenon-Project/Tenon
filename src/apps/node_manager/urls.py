@@ -1,3 +1,4 @@
+"""节点管理模块的 URL 路由表：节点、安装、维护、诊断、存储等 API 端点。"""
 from django.urls import path
 from src.apps.node_manager import views
 from src.apps.node_manager.install.event_stream import NodeInstallTaskStreamSSEView

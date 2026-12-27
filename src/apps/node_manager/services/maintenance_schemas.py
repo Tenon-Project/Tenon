@@ -33,6 +33,7 @@ _SYSTEM_PROFILE_ARRAY_FIELDS = frozenset({"id_like", "capabilities"})
 
 
 def _canonical_uuid(value: object, label: str) -> tuple[str | None, list[str]]:
+    """校验并归一化 UUID 字符串，要求输入即为规范形式。"""
     if not isinstance(value, str):
         return None, [f"{label} 必须是 UUID 字符串"]
     try:
@@ -45,6 +46,7 @@ def _canonical_uuid(value: object, label: str) -> tuple[str | None, list[str]]:
 
 
 def _unix_timestamp_seconds(value: object, label: str) -> tuple[float | None, list[str]]:
+    """校验数值是否落在可表示的 Unix 时间戳范围内。"""
     if not _is_number(value):
         return None, [f"{label} 必须是有限数字"]
     timestamp = float(value)
@@ -58,6 +60,7 @@ def _unix_timestamp_seconds(value: object, label: str) -> tuple[float | None, li
 
 
 def _validate_maintenance_profile(value: object, field: str) -> list[str]:
+    """校验维护回传中的系统画像对象，返回错误列表。"""
     if value is None:
         return []
     if not isinstance(value, dict):
@@ -78,6 +81,7 @@ def _validate_maintenance_profile(value: object, field: str) -> list[str]:
 
 
 def _validate_maintenance_preflight(value: object, field: str) -> list[str]:
+    """校验维护预检对象（ok、blockers、磁盘空间等），返回错误列表。"""
     if value is None:
         return []
     if not isinstance(value, dict):
@@ -107,6 +111,7 @@ def _validate_maintenance_preflight(value: object, field: str) -> list[str]:
 
 
 def _validate_maintenance_result(value: object, field: str) -> list[str]:
+    """校验维护结果对象（状态、更新、软件包等），返回错误列表。"""
     if value is None:
         return []
     if not isinstance(value, dict):
@@ -240,6 +245,7 @@ class TaskProcessPayload:
     interrupted: bool = False
 
     def to_data(self) -> dict[str, object]:
+        """转换为节点任务进程事件字典，仅包含已设置的可选字段。"""
         data: dict[str, object] = {
             "uuid": self.task_uuid,
             "mark": self.process_mark,

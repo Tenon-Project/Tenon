@@ -1,3 +1,4 @@
+"""节点信息的 HTTP API 视图：磁盘分区列表与告警设置的读取、保存。"""
 from django.db import transaction
 from django.http import HttpRequest
 
@@ -26,6 +27,7 @@ from src.util.requestUtils import get_user_id_from_request
 
 
 def _resolve_accessible_node(req: HttpRequest, node_uuid: str):
+    """解析节点并校验当前用户访问权限，返回 (节点, 错误响应)。"""
     if not node_uuid_exists(node_uuid):
         return None, api_fail(message=i18n_text(MSG_NODE_NOT_FOUND, fallback="节点不存在"), http_status=404)
     node = get_node_by_uuid(node_uuid)
@@ -183,6 +185,7 @@ def save_alarm_setting(req: HttpRequest, node_uuid=None):
                     disk_rules.exclude(device__in=devices).delete()
         a_setting.save()
     def _post_save():
+        """事务提交后写审计并同步节点告警规则缓存。"""
         default_audit_publisher.write_audit(get_user_id_from_request(req), "编辑节点告警设置", "节点信息", f"设置数据：{setting}")
         sync_node_alarm_rule_cache(str(node_uuid))
     transaction.on_commit(_post_save)

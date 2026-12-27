@@ -1,3 +1,4 @@
+"""节点管理模块清单：声明路由、权限、调度任务、审计、消息、Guard 与插件服务。"""
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,

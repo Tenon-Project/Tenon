@@ -1,3 +1,4 @@
+"""节点标签的 HTTP API 视图：按可见节点范围搜索标签。"""
 from src.apps.core.authz.resource import default_resource_authz_service
 from src.apps.core.authz.service import default_authorization_service as authz
 from src.apps.node_manager.models import Node_Tag

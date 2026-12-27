@@ -12,20 +12,26 @@ RELEASE_HOOK_NAME = "node.system_operation.release"
 
 @dataclass(frozen=True)
 class SystemOperationPrecheckPayload:
+    """节点系统操作工作负载预检 Hook 载荷。"""
+
     node_uuid: str
     operation: str
 
     def to_data(self) -> dict[str, str]:
+        """转换为 Hook 调用参数字典。"""
         return {"node_uuid": self.node_uuid, "operation": self.operation}
 
 
 @dataclass(frozen=True)
 class SystemOperationReservationPayload:
+    """节点系统操作工作负载保留/释放 Hook 载荷。"""
+
     operation_id: str
     node_uuid: str
     operation: str
 
     def to_data(self) -> dict[str, str]:
+        """转换为 Hook 调用参数字典。"""
         return {
             "operation_id": self.operation_id,
             "node_uuid": self.node_uuid,
@@ -34,6 +40,8 @@ class SystemOperationReservationPayload:
 
 
 class SystemOperationHookError(RuntimeError):
+    """插件工作负载保护 Hook 调用失败异常。"""
+
     pass
 
 
@@ -42,6 +50,7 @@ class SystemOperationHookService:
 
     @staticmethod
     def _targets(hook_name: str) -> tuple[str, ...]:
+        """查询声明了指定 Hook 的插件 ID 排序列表。"""
         from src.apps.plugin.core.registry import PluginRegistry
 
         registry = PluginRegistry()
@@ -53,6 +62,18 @@ class SystemOperationHookService:
 
     @classmethod
     def active_workloads(cls, *, node_uuid: str, operation: str) -> int:
+        """经预检 Hook 汇总节点上的活动工作负载数量。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            operation: 操作类型（如 reboot）。
+
+        Returns:
+            各插件上报的活动工作负载总数。
+
+        Raises:
+            SystemOperationHookError: 插件抛异常、拒绝操作或返回非法数量。
+        """
         from src.apps.plugin.core.registry import PluginRegistry
 
         registry = PluginRegistry()
@@ -73,6 +94,14 @@ class SystemOperationHookService:
 
     @classmethod
     def reservation_participants(cls) -> tuple[str, ...]:
+        """返回完整声明预检/保留/释放三类 Hook 的插件排序集合。
+
+        Returns:
+            排序后的插件 ID。
+
+        Raises:
+            SystemOperationHookError: 三类 Hook 的声明插件集合不一致。
+        """
         precheck_targets = set(cls._targets(PRECHECK_HOOK_NAME))
         reserve_targets = set(cls._targets(RESERVE_HOOK_NAME))
         release_targets = set(cls._targets(RELEASE_HOOK_NAME))
@@ -88,6 +117,20 @@ class SystemOperationHookService:
         operation: str,
         participant_ids: tuple[str, ...],
     ) -> int:
+        """对指定参与者插件执行工作负载预检。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            operation: 操作类型。
+            participant_ids: 参与者插件 ID；须与当前 Hook 声明一致。
+
+        Returns:
+            各插件上报的活动工作负载总数。
+
+        Raises:
+            SystemOperationHookError: 参与者集合发生变化、插件抛异常、拒绝
+                操作或返回非法数量。
+        """
         from src.apps.plugin.core.registry import PluginRegistry
 
         if tuple(participant_ids) != cls.reservation_participants():
@@ -118,6 +161,24 @@ class SystemOperationHookService:
         participant_ids: tuple[str, ...],
         on_reserved: Callable[[str], None],
     ) -> int:
+        """对参与者插件执行工作负载保留。
+
+        每个插件保留成功后调用 ``on_reserved`` 记录参与者。
+
+        Args:
+            operation_id: 系统操作 ID。
+            node_uuid: 目标节点 UUID。
+            operation: 操作类型。
+            participant_ids: 参与者插件 ID；须与当前 Hook 声明一致。
+            on_reserved: 记录保留成功参与者的回调。
+
+        Returns:
+            各插件上报的活动工作负载总数。
+
+        Raises:
+            SystemOperationHookError: 参与者集合发生变化、插件抛异常、拒绝
+                操作或返回非法数量。
+        """
         from src.apps.plugin.core.registry import PluginRegistry
 
         registry = PluginRegistry()
@@ -148,6 +209,20 @@ class SystemOperationHookService:
         operation: str,
         participant_ids: tuple[str, ...],
     ) -> None:
+        """释放指定参与者插件的工作负载保留。
+
+        每个插件须返回 ``ok`` 且以 ``idempotent`` 显式确认幂等。
+
+        Args:
+            operation_id: 系统操作 ID。
+            node_uuid: 目标节点 UUID。
+            operation: 操作类型。
+            participant_ids: 待释放的插件 ID。
+
+        Raises:
+            SystemOperationHookError: 插件未声明释放 Hook、抛异常或未确认
+                幂等释放。
+        """
         from src.apps.plugin.core.registry import PluginRegistry
 
         registry = PluginRegistry()

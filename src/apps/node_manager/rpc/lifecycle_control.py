@@ -18,6 +18,7 @@ class LifecycleControlRpcClient(DomainRpcBase):
     SVC = SVC
 
     def push_init_config(self, node_uuid: str, init_config: Mapping[str, Any]) -> common_pb2.Ack:
+        """向节点下发初始化配置（心跳、上报间隔、定时任务与命令策略）。"""
         policy_raw = init_config.get("command_policy") or {}
         tasks = [
             common_pb2.ScheduledTaskSpec(
@@ -55,6 +56,7 @@ class LifecycleControlRpcClient(DomainRpcBase):
         *,
         actor_user_id: int | str | None = None,
     ) -> dict[str, Any]:
+        """触发节点 Agent 升级；离线升级按需签发 pip 会话令牌。"""
         req = node_control_pb2.TriggerAgentUpgradeRequest(
             request_id=str(payload.get("request_id") or ""),
             version=str(payload.get("version") or ""),
@@ -94,6 +96,7 @@ class LifecycleControlRpcClient(DomainRpcBase):
         return msg_to_dict(resp)
 
     def disconnect_node(self, node_uuid: str, *, reason: str = "panel_disconnect") -> common_pb2.Ack:
+        """请求节点主动断开与面板的控制连接。"""
         req = node_control_pb2.DisconnectNodeControlRequest(reason=str(reason or "panel_disconnect"))
         return self._unary_sync(
             node_uuid, f"{SVC}/DisconnectNode", req, common_pb2.Ack,
@@ -114,6 +117,7 @@ class LifecycleControlRpcClient(DomainRpcBase):
         ttl: int,
         actor_user_id: int | str | None = None,
     ) -> dict[str, Any]:
+        """通知节点为远程桌面会话准备转发与校验。"""
         req = node_control_pb2.PrepareRemoteDesktopRequest(
             session_id=str(session_id),
             token=str(token),
@@ -137,6 +141,7 @@ class LifecycleControlRpcClient(DomainRpcBase):
         session_id: str,
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """通知节点关闭指定远程桌面会话。"""
         req = node_control_pb2.CloseRemoteDesktopRequest(session_id=str(session_id))
         return self._unary_sync(
             node_uuid, f"{SVC}/CloseRemoteDesktop", req, common_pb2.Ack,

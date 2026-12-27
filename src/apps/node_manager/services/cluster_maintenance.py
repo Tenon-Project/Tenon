@@ -39,7 +39,10 @@ CLUSTER_FIREWALL_OPERATIONS = frozenset({"create"})
 
 
 class ClusterMaintenanceError(Exception):
+    """集群滚动维护编排错误：携带错误码、错误信息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """以错误码、错误信息与 HTTP 状态码初始化。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
@@ -160,6 +163,8 @@ def validate_action_snapshot(action_type: str, snapshot: object) -> dict[str, ob
 
 @dataclass(frozen=True)
 class ClusterMaintenanceRequest:
+    """集群滚动维护创建命令：目标节点、操作快照、批次与可用性策略。"""
+
     node_uuids: tuple[str, ...]
     action_type: str
     action_snapshot: dict[str, object]
@@ -210,6 +215,14 @@ def validate_health_policy(value: object) -> dict[str, object]:
 
 
 def run_to_dict(run: ClusterMaintenanceRun) -> dict[str, object]:
+    """把集群维护运行记录转换为 API 响应 dict。
+
+    Args:
+        run: 集群维护运行记录。
+
+    Returns:
+        含运行 ID、状态、操作快照与批次策略的 dict。
+    """
     return {
         "run_id": str(run.run_id), "status": run.status, "action_type": run.action_type,
         "action_snapshot": run.action_snapshot, "target_snapshot": run.target_snapshot,
@@ -219,8 +232,23 @@ def run_to_dict(run: ClusterMaintenanceRun) -> dict[str, object]:
 
 
 class ClusterMaintenanceService:
+    """集群滚动维护编排服务：草稿、审批、批次推进、健康闸门与恢复。"""
+
     @classmethod
     def create(cls, command: ClusterMaintenanceRequest, *, actor) -> ClusterMaintenanceRun:
+        """校验操作快照、批次与可用性策略后创建草稿态运行并冻结批次。
+
+        Args:
+            command: 创建命令。
+            actor: 发起人。
+
+        Returns:
+            新建或幂等复用的集群维护运行。
+
+        Raises:
+            ClusterMaintenanceError: 操作不支持、快照非法、幂等键冲突、目标节点
+                不存在或离线、批次/可用性策略非法、截止时间在过去。
+        """
         if command.action_type not in SUPPORTED_ACTIONS:
             raise ClusterMaintenanceError("CLUSTER_ACTION_INVALID", "不支持的集群维护操作")
         action_snapshot = validate_action_snapshot(command.action_type, command.action_snapshot)
@@ -374,6 +402,13 @@ class ClusterMaintenanceService:
 
     @classmethod
     def request_approval(cls, run_id: str) -> None:
+        """为预检通过的运行向 Guard 请求一次集群审批。
+
+        直接通过时进入维护；需审批时置为等待审批；审批创建失败时标记运行失败。
+
+        Args:
+            run_id: 集群维护运行 ID。
+        """
         run = ClusterMaintenanceRun.objects.filter(run_id=run_id, status=ClusterMaintenanceRun.Status.PRECHECKING).first()
         if run is None:
             return
@@ -425,6 +460,18 @@ class ClusterMaintenanceService:
 
     @classmethod
     def resume_approved(cls, run_id: str, approval_request_id: str) -> bool:
+        """审批通过后恢复等待审批的运行并推进批次。
+
+        Args:
+            run_id: 集群维护运行 ID。
+            approval_request_id: 审批请求 UUID。
+
+        Returns:
+            是否成功恢复。
+
+        Raises:
+            ClusterMaintenanceError: 审批请求与运行记录不匹配。
+        """
         with transaction.atomic():
             run = ClusterMaintenanceRun.objects.select_for_update().filter(run_id=run_id).first()
             if run is None or run.status != ClusterMaintenanceRun.Status.WAITING_APPROVAL:
@@ -465,6 +512,12 @@ class ClusterMaintenanceService:
 
     @classmethod
     def _enter_batch(cls, run_id: str, batch_id: str) -> None:
+        """让批次内各节点进入维护模式；有失败时暂停批次并走恢复流程。
+
+        Args:
+            run_id: 集群维护运行 ID。
+            batch_id: 批次 ID。
+        """
         from src.apps.node_manager.services.maintenance_mode import MaintenanceModeRequest, NodeMaintenanceModeService
         batch = ClusterMaintenanceBatch.objects.select_related("run", "run__requested_by").filter(batch_id=batch_id, run_id=run_id).first()
         if batch is None or batch.status != ClusterMaintenanceBatch.Status.DRAINING:
@@ -766,6 +819,14 @@ class ClusterMaintenanceService:
 
     @classmethod
     def _exit_and_advance(cls, run_id: str, batch_id: str) -> None:
+        """批次健康闸门通过后退出各节点维护模式并推进下一批。
+
+        任一节点退出失败时暂停运行等待人工处理。
+
+        Args:
+            run_id: 集群维护运行 ID。
+            batch_id: 已通过闸门的批次 ID。
+        """
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
         for window_id in ClusterMaintenanceNodeRun.objects.filter(batch_id=batch_id).exclude(maintenance_window_id__isnull=True).values_list("maintenance_window_id", flat=True):
             try:
@@ -821,6 +882,13 @@ class ClusterMaintenanceService:
 
     @classmethod
     def _execute_batch_recovery(cls, run_id: str, batch_id: str, node_run_ids: tuple[str, ...]) -> None:
+        """对暂停批次中待恢复的节点执行维护模式退出并落终态。
+
+        Args:
+            run_id: 集群维护运行 ID。
+            batch_id: 批次 ID。
+            node_run_ids: 待恢复的节点执行记录 ID。
+        """
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
         for node_run in ClusterMaintenanceNodeRun.objects.filter(
@@ -861,6 +929,19 @@ class ClusterMaintenanceService:
 
     @classmethod
     def manual_release(cls, batch_id: str, *, actor, reason: str) -> ClusterMaintenanceBatch:
+        """人工放行健康闸门失败或超时的批次，随后退出维护并推进。
+
+        Args:
+            batch_id: 批次 ID。
+            actor: 放行人。
+            reason: 放行原因；不得为空。
+
+        Returns:
+            放行的批次记录。
+
+        Raises:
+            ClusterMaintenanceError: 原因为空、批次不存在或批次当前不允许放行。
+        """
         if not reason.strip():
             raise ClusterMaintenanceError("MANUAL_RELEASE_REASON_REQUIRED", "人工放行必须说明原因")
         with transaction.atomic():
@@ -900,6 +981,18 @@ class ClusterMaintenanceService:
 
     @classmethod
     def cancel(cls, run_id: str) -> ClusterMaintenanceRun:
+        """取消集群维护运行：终止未派发批次，安全收尾已派发操作与维护窗口。
+
+        Args:
+            run_id: 集群维护运行 ID。
+
+        Returns:
+            取消后的运行记录。
+
+        Raises:
+            ClusterMaintenanceError: 运行不存在、已到终态，或存在不可撤销的
+                已派发节点操作。
+        """
         with transaction.atomic():
             run = ClusterMaintenanceRun.objects.select_for_update().prefetch_related("node_runs").filter(run_id=run_id).first()
             if run is None:
@@ -1004,6 +1097,12 @@ class ClusterMaintenanceService:
 
     @staticmethod
     def _audit(run_id: str, phase: str) -> None:
+        """按阶段写集群维护审计并发布运行变更事件。
+
+        Args:
+            run_id: 集群维护运行 ID；记录不存在时跳过。
+            phase: 审计阶段（如 created/waiting_approval/completed）。
+        """
         run = ClusterMaintenanceRun.objects.select_related("requested_by").filter(run_id=run_id).first()
         if run is None:
             return

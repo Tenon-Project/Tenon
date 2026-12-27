@@ -1,3 +1,5 @@
+"""节点远程桌面 API：签发与校验短期远程桌面会话票据；RDP/VNC 流量由外部网关转发。"""
+
 import hashlib
 
 import hmac
@@ -28,8 +30,17 @@ SUPPORTED_PROTOCOLS = {"rdp": 3389, "vnc": 5900}
 SESSION_CACHE_PREFIX = CACHE_PREFIX_REMOTE_DESKTOP_SESSION
 TOKEN_CACHE_PREFIX = CACHE_PREFIX_REMOTE_DESKTOP_TOKEN
 def _remote_desktop_config() -> dict:
+    """读取远程桌面配置节（``settings.REMOTE_DESKTOP``）。"""
     return settings.REMOTE_DESKTOP
 def _session_ttl(requested_ttl=None) -> int:
+    """计算会话 TTL：非法值回退默认，并夹在 [60, 配置上限] 区间。
+
+    Args:
+        requested_ttl: 客户端请求的 TTL（秒）；None 或非法时取默认值。
+
+    Returns:
+        会话 TTL 秒数，范围 [60, ``SESSION_MAX_TTL``]。
+    """
     config = _remote_desktop_config()
     default_ttl = int(config.get("SESSION_TTL") or 600)
     max_ttl = int(config.get("SESSION_MAX_TTL") or 3600)
@@ -39,12 +50,26 @@ def _session_ttl(requested_ttl=None) -> int:
         ttl = default_ttl
     return max(60, min(ttl, max_ttl))
 def _token_hash(token: str) -> str:
+    """计算远程桌面票据的 SHA-256 哈希；缓存只存哈希不存明文。"""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 def _session_key(session_id: str) -> str:
+    """构造会话缓存键。"""
     return f"{SESSION_CACHE_PREFIX}:{session_id}"
 def _token_key(token: str) -> str:
+    """构造票据缓存键（按键值为票据哈希）。"""
     return f"{TOKEN_CACHE_PREFIX}:{_token_hash(token)}"
 def _build_gateway_url(gateway_url: str, session_id: str, protocol: str, token: str) -> str | None:
+    """拼接客户端网关连接 URL 的会话查询参数。
+
+    Args:
+        gateway_url: 网关基址；为空时返回 None。
+        session_id: 会话 ID。
+        protocol: 远程桌面协议（rdp/vnc）。
+        token: 客户端票据。
+
+    Returns:
+        携带查询参数的网关 URL；网关地址为空时返回 None。
+    """
     if not gateway_url:
         return None
     parsed = urlparse(gateway_url)
@@ -56,6 +81,16 @@ def _build_gateway_url(gateway_url: str, session_id: str, protocol: str, token: 
     })
     return urlunparse(parsed._replace(query=urlencode(query)))
 def _build_url(base_url: str, path: str, params: dict | None = None) -> str | None:
+    """基于基址拼接路径与查询参数生成完整 URL。
+
+    Args:
+        base_url: 基址；为空时返回 None。
+        path: 追加的路径。
+        params: 需要合并的额外查询参数。
+
+    Returns:
+        拼接后的 URL；基址为空时返回 None。
+    """
     if not base_url:
         return None
     parsed = urlparse(base_url)
@@ -66,9 +101,11 @@ def _build_url(base_url: str, path: str, params: dict | None = None) -> str | No
         query.update(params)
     return urlunparse(parsed._replace(path=f"{base_path}{next_path}", query=urlencode(query)))
 def _is_absolute_url(url: str) -> bool:
+    """判断 URL 是否为带 scheme 与主机的绝对地址。"""
     parsed = urlparse(url or "")
     return bool(parsed.scheme and parsed.netloc)
 def _http_to_ws_url(url: str) -> str:
+    """把 http/https URL 转换为对应的 ws/wss URL。"""
     parsed = urlparse(url)
     if parsed.scheme == "https":
         return urlunparse(parsed._replace(scheme="wss"))
@@ -76,6 +113,15 @@ def _http_to_ws_url(url: str) -> str:
         return urlunparse(parsed._replace(scheme="ws"))
     return url
 def _config_url(name: str, fallback: str = "") -> str:
+    """读取配置的 URL；缺省时按 ``GATEWAY_URL`` 派生对应路径的 URL。
+
+    Args:
+        name: 配置项名称。
+        fallback: 配置项缺省时的回退值。
+
+    Returns:
+        URL 字符串；配置与网关地址均不可用时返回空串。
+    """
     config = _remote_desktop_config()
     value = config.get(name) or fallback
     if value:
@@ -93,6 +139,15 @@ def _config_url(name: str, fallback: str = "") -> str:
         case _:
             return gateway_url
 def _node_relay_url(request: HttpRequest | None = None, public_base: str = "") -> str:
+    """解析节点中继 WebSocket 地址。
+
+    Args:
+        request: 当前请求；用于构造绝对 URI。
+        public_base: Panel 对外基址；无请求时使用。
+
+    Returns:
+        节点中继地址；请求与基址均不可用时为相对路径。
+    """
     configured = _config_url("NODE_RELAY_URL")
     if configured and _is_absolute_url(configured):
         return configured
@@ -105,6 +160,14 @@ def _node_relay_url(request: HttpRequest | None = None, public_base: str = "") -
         return _http_to_ws_url(f"{public_base.rstrip('/')}{path}")
     return path
 def _load_json(request: HttpRequest) -> dict | None:
+    """解析请求体 JSON。
+
+    Args:
+        request: 当前请求。
+
+    Returns:
+        解析出的 dict；空请求体返回空 dict，解析失败或非 dict 返回 None。
+    """
     try:
         data = request.validated_data
     except Exception as e:
@@ -114,6 +177,18 @@ def _load_json(request: HttpRequest) -> dict | None:
         return {}
     return data if isinstance(data, dict) else None
 def _get_request_token(request: HttpRequest, data: dict) -> str:
+    """从请求中提取远程桌面票据。
+
+    提取顺序：``RemoteDesktop`` 认证头、``Bearer`` 认证头（仅非 API 上下文）、
+    请求体 ``token``、查询参数 ``token``。
+
+    Args:
+        request: 当前请求。
+        data: 请求体数据。
+
+    Returns:
+        票据字符串；未找到时为空串。
+    """
     auth_header = request.META.get("HTTP_AUTHORIZATION", "")
     if auth_header.startswith("RemoteDesktop "):
         return auth_header.split(" ", 1)[1].strip()
@@ -121,6 +196,15 @@ def _get_request_token(request: HttpRequest, data: dict) -> str:
         return auth_header.split(" ", 1)[1].strip()
     return (data.get("token") or request.query_params.get("token") or "").strip()
 def _check_gateway_secret(request: HttpRequest, data: dict) -> bool:
+    """校验外部网关共享密钥（常量时间比较）。
+
+    Args:
+        request: 当前请求；密钥取自 ``X-Remote-Desktop-Secret`` 头。
+        data: 请求体数据；头缺失时取 ``gateway_secret`` 字段。
+
+    Returns:
+        校验是否通过；密钥未配置时记错误日志并返回 False。
+    """
     expected = _remote_desktop_config().get("GATEWAY_VERIFY_SECRET")
     if not expected:
         Log.error("远程桌面网关认证密钥未配置，拒绝网关校验请求")
@@ -128,6 +212,15 @@ def _check_gateway_secret(request: HttpRequest, data: dict) -> bool:
     actual = request.META.get("HTTP_X_REMOTE_DESKTOP_SECRET") or data.get("gateway_secret") or ""
     return hmac.compare_digest(str(expected), str(actual))
 def _validate_target_info(protocol: str, data: dict) -> tuple[str | None, int | None, str | None]:
+    """校验远程桌面协议、目标地址与端口。
+
+    Args:
+        protocol: 协议名（rdp/vnc）。
+        data: 请求体数据；取 ``host``/``target_host`` 与 ``port``/``target_port``。
+
+    Returns:
+        ``(host, port, 错误消息)`` 三元组；错误消息非空表示校验失败。
+    """
     protocol = (protocol or "").lower()
     if protocol not in SUPPORTED_PROTOCOLS:
         return None, None, "远程桌面协议仅支持RDP或VNC"
@@ -143,6 +236,15 @@ def _validate_target_info(protocol: str, data: dict) -> tuple[str | None, int | 
         return None, None, "远程桌面端口范围不正确"
     return host, port, None
 def _validate_target(protocol: str, data: dict) -> tuple[str | None, int | None, HttpResponse | None]:
+    """校验目标地址与端口，失败时返回 i18n 错误响应。
+
+    Args:
+        protocol: 协议名（rdp/vnc）。
+        data: 请求体数据。
+
+    Returns:
+        ``(host, port, 错误响应)`` 三元组；成功时错误响应为 None。
+    """
     host, port, msg = _validate_target_info(protocol, data)
     if msg:
         key_by_msg = {
@@ -166,18 +268,30 @@ def _get_user_node(request: HttpRequest, node_uuid: str) -> tuple[Node | None, H
         return None, api_fail(message=i18n_text(MSG_REMOTE_DESKTOP_PERM_DENIED, fallback="当前无远程桌面权限"), code="PERMISSION_DENIED", http_status=403)
     return node, None
 def _get_request_user(request: HttpRequest):
+    """获取当前登录用户；未登录或用户不存在时返回 None。"""
     user_id = get_user_id_from_request(request)
     return get_user_by_id(user_id) if user_id else None
 def _is_node_online(node: Node) -> bool:
+    """判断节点是否在线（网关在线缓存与持久化在线状态联合判定）。"""
     base_info = Node_BaseInfo.objects.filter(node=node).first()
     return is_node_gateway_online(str(node.uuid), persisted_online=bool(base_info and base_info.online))
 def _remaining_timeout(session: dict) -> int:
+    """计算会话剩余有效秒数（至少 1 秒）。"""
     return max(1, int(session.get("expires_at", 0) - time.time()))
 def _cache_session(session: dict, client_token: str, node_token: str, ttl: int):
+    """把会话与客户端/节点票据映射写入缓存。
+
+    Args:
+        session: 会话数据。
+        client_token: 客户端票据明文。
+        node_token: 节点票据明文。
+        ttl: 缓存 TTL（秒）。
+    """
     cache.set(_session_key(session["session_id"]), session, timeout=ttl)
     cache.set(_token_key(client_token), {"session_id": session["session_id"], "role": "client"}, timeout=ttl)
     cache.set(_token_key(node_token), {"session_id": session["session_id"], "role": "node"}, timeout=ttl)
 def _delete_session(session: dict):
+    """删除会话缓存及客户端/节点票据缓存条目。"""
     cache.delete(_session_key(session["session_id"]))
     client_hash = session.get("client_token_hash")
     node_hash = session.get("node_token_hash")
@@ -186,6 +300,15 @@ def _delete_session(session: dict):
     if node_hash:
         cache.delete(f"{TOKEN_CACHE_PREFIX}:{node_hash}")
 def _public_session(session: dict, role: str | None = None) -> dict:
+    """构造会话的对外可见视图（不含票据哈希等敏感字段）。
+
+    Args:
+        session: 会话数据。
+        role: 附加的角色（client/node）；None 时不附加。
+
+    Returns:
+        仅含公开字段的 dict。
+    """
     data = {
         "session_id": session.get("session_id"),
         "protocol": session.get("protocol"),
@@ -400,6 +523,16 @@ def create_connect_ticket(request: HttpRequest, node_uuid: str, session_id: str)
         message=i18n_text(MSG_REMOTE_DESKTOP_TICKET_CREATED, fallback="远程桌面连接票据创建成功")
     )
 def close_session(request: HttpRequest, node_uuid: str, session_id: str) -> HttpResponse:
+    """关闭远程桌面会话：删除会话缓存、通知节点停止中继并写审计。
+
+    Args:
+        request: 当前请求。
+        node_uuid: 目标节点 UUID。
+        session_id: 待关闭的会话 ID。
+
+    Returns:
+        统一 API 响应。
+    """
     node, error = _get_user_node(request, node_uuid)
     if error:
         return error

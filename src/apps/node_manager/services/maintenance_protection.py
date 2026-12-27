@@ -11,6 +11,8 @@ from src.apps.node_manager.models import MaintenanceProtectionRule
 
 @dataclass(frozen=True)
 class ProtectionDecision:
+    """本地保护规则的裁决结果。"""
+
     protected: bool
     reason: str = ""
     rule_id: int | None = None
@@ -18,11 +20,14 @@ class ProtectionDecision:
 
 @dataclass(frozen=True)
 class PluginProtectionDecision:
+    """插件保护 Hook 对单个候选资源的裁决结果。"""
+
     protected: bool
     reason: str = ""
 
 
 def is_protected(node_uuid: str, resource_type: str, resource_id: str, labels: dict[str, str]) -> ProtectionDecision:
+    """按启用的维护保护规则判断资源是否受保护。"""
     rules = MaintenanceProtectionRule.objects.filter(
         enabled=True, resource_type=resource_type,
     ).filter(Q(scope="global") | Q(scope="node", node_id=node_uuid))

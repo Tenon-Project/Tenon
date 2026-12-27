@@ -90,6 +90,7 @@ def handle_system_log_follow_stream_task(payload: dict) -> dict[str, object]:
     )
 
     async def _run() -> None:
+        """消费实时日志流并按帧类型回调会话服务的开始、条目与结果处理。"""
         started = False
         async for chunk in default_diagnostics_rpc.follow_system_logs_stream(
             node_uuid,

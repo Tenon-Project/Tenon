@@ -38,6 +38,7 @@ class S3NodeUrlContractTestCase(BaseTestCase):
     """基类：用例级进入纯本地模式（快照 S3、清降级键，防并发 dev server 串扰）。"""
 
     def setUp(self):
+        """快照 S3 设置并进入纯本地模式。"""
         super().setUp()
         self._s3_snapshot = dict(settings.S3)
         from src.apps.s3_storage import state
@@ -47,6 +48,7 @@ class S3NodeUrlContractTestCase(BaseTestCase):
         settings.S3.update(LOCAL_S3_SETTINGS)
 
     def tearDown(self):
+        """恢复 S3 设置快照并清理降级缓存。"""
         from src.apps.s3_storage import state
 
         settings.S3.clear()
@@ -55,6 +57,7 @@ class S3NodeUrlContractTestCase(BaseTestCase):
         super().tearDown()
 
     def _assert_local_mode(self):
+        """断言当前处于纯本地模式。"""
         from src.apps.s3_storage import state
 
         self.assertTrue(
@@ -99,6 +102,7 @@ class S3NodeUrlContractTestCase(BaseTestCase):
     # -- 门面对照：absolute_url / 票据 TTL 钳制自身契约 --
 
     def test_absolute_url_helper_contract(self):
+        """验证 absolute_url 契约：相对路径绝对化、绝对 URL 原样、None 返回 None。"""
         from src.util.s3Utils import absolute_url
 
         self.assertEqual(
@@ -139,6 +143,7 @@ class S3NodeUrlContractTestCase(BaseTestCase):
     # -- 构建：Build Context 下载地址（构建客户端 / 节点下载） --
 
     def test_build_context_url_is_absolute_in_local_mode(self):
+        """验证构建上下文下载地址在本地模式下绝对化。"""
         from src.apps.container_image.models import ContainerImageBuildContext, ContainerImageBuildContextVersion
         from src.apps.container_image.services.build_context_service import (
             BUILD_CONTEXT_ARCHIVE_EXPIRES,
@@ -200,6 +205,7 @@ class S3NodeUrlContractTestCase(BaseTestCase):
         calls: dict = {}
 
         def _fake_dispatch(actor_context, node_uuid, operation, payload):
+            """替身派发：记录 payload 并返回假请求 ID。"""
             calls.update(payload)
             return {"request_id": "demo-req"}
 
@@ -232,6 +238,7 @@ class S3Unavailability503Tests(BaseTestCase):
     """本地模式下不可用 S3 能力 → 503 + S3_UNAVAILABLE（不是裸 500）。"""
 
     def setUp(self):
+        """快照 S3 设置并进入纯本地模式。"""
         super().setUp()
         self._s3_snapshot = dict(settings.S3)
         from src.apps.s3_storage import state
@@ -241,6 +248,7 @@ class S3Unavailability503Tests(BaseTestCase):
         settings.S3.update(LOCAL_S3_SETTINGS)
 
     def tearDown(self):
+        """恢复 S3 设置快照并清理降级缓存。"""
         from src.apps.s3_storage import state
 
         settings.S3.clear()
@@ -249,6 +257,7 @@ class S3Unavailability503Tests(BaseTestCase):
         super().tearDown()
 
     def test_local_mode_sts_raises_type_error(self):
+        """验证本地模式下 get_s3_sts_credentials 抛 ``S3StorageUnavailable``。"""
         from src.apps.s3_storage import state
         from src.util.s3Utils import S3StorageUnavailable, get_s3_sts_credentials
 
@@ -257,6 +266,7 @@ class S3Unavailability503Tests(BaseTestCase):
             get_s3_sts_credentials("{}")
 
     def test_exception_handler_maps_s3_unavailable_to_503(self):
+        """验证异常处理器把 ``S3StorageUnavailable`` 映射为 503 + ``S3_UNAVAILABLE``。"""
         from src.util.drfExceptionHandler import exception_handler
         from src.util.s3Utils import S3StorageUnavailable
 
@@ -272,12 +282,14 @@ class StorageStsPortSdkTests(BaseTestCase):
     """插件存储 STS：本地模式 port 真实抛类型错误，SDK 层收敛为 PluginUnavailableError。"""
 
     def setUp(self):
+        """清理 S3 降级缓存（模式由 override_settings 固定为本地）。"""
         super().setUp()
         from src.apps.s3_storage import state
 
         state._cache_clear_degraded()
 
     def tearDown(self):
+        """清理 S3 降级缓存。"""
         from src.apps.s3_storage import state
 
         state._cache_clear_degraded()
@@ -336,14 +348,18 @@ class StorageStsPortSdkTests(BaseTestCase):
         )
 
         class _StubPlugin:
+            """替身插件：仅提供存储 Port 上下文。"""
+
             plugin_id = "my-plugin"
 
             def __init__(self):
+                """把存储 Port 适配器绑定到插件上下文。"""
                 self.context = SimpleNamespace(storage=adapter)
 
         gateway = sdk_adapter.PluginCapabilityGateway(_StubPlugin(), {})
 
         def _fake_require_permission(target, permission):
+            """替身权限校验：直接放行。"""
             return None
 
         with (

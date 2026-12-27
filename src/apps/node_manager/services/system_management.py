@@ -21,7 +21,10 @@ TIMEOUT_SECONDS = 10 * 60
 
 
 class SystemManagementError(Exception):
+    """服务/防火墙受控操作失败错误：携带错误码、错误信息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """以错误码与 HTTP 状态码初始化错误。"""
         super().__init__(message)
         self.code = code
         self.message = message
@@ -30,6 +33,8 @@ class SystemManagementError(Exception):
 
 @dataclass(frozen=True)
 class ManagementRequest:
+    """单节点服务/防火墙受控操作请求。"""
+
     domain: str
     operation: str
     resource_id: str
@@ -40,6 +45,12 @@ class ManagementRequest:
 
     @property
     def connection_risk(self) -> bool:
+        """判断操作是否涉及连接风险（需进入高风险审批）。
+
+        Returns:
+            服务域 stop/restart/disable、防火墙 delete/set_default_policy/rollback，
+            或覆盖 22 端口与未指定端口的入站 deny/reject 规则时为 True。
+        """
         if self.domain == "service":
             # 未能证明不是 Agent/控制面依赖的服务时，保守进入既有高风险审批。
             return self.operation in {"stop", "restart", "disable"}
@@ -65,6 +76,14 @@ def _safe_result(data: dict[str, object]) -> dict[str, object]:
 
 
 def operation_to_dict(item: NodeSystemManagementOperation) -> dict[str, object]:
+    """把系统管理操作记录转换为 API 响应 dict。
+
+    Args:
+        item: 系统管理操作记录。
+
+    Returns:
+        含操作 ID、状态、风险标记与时间的 dict。
+    """
     return {
         "operation_id": str(item.operation_id), "node_uuid": str(item.node_id), "domain": item.domain,
         "operation": item.operation, "resource_id": item.resource_id, "status": item.status,
@@ -75,8 +94,11 @@ def operation_to_dict(item: NodeSystemManagementOperation) -> dict[str, object]:
 
 
 class NodeSystemManagementService:
+    """节点服务与防火墙受控操作的编排服务：审批、下发、回执与审计。"""
+
     @staticmethod
     def _notify(operation_id: str) -> None:
+        """操作状态变化后记录调试日志。"""
         item = NodeSystemManagementOperation.objects.select_related("node").filter(operation_id=operation_id).first()
         if item is None:
             return
@@ -84,6 +106,15 @@ class NodeSystemManagementService:
 
     @staticmethod
     def _payload(item: NodeSystemManagementOperation, *, approved: bool = False) -> dict[str, object]:
+        """构造下发给节点的操作载荷（附请求 ID 与审批通过标记）。
+
+        Args:
+            item: 系统管理操作记录。
+            approved: 高风险操作是否已获批。
+
+        Returns:
+            下发载荷 dict。
+        """
         payload = dict(item.request_payload)
         payload["request_id"] = str(item.operation_id)
         payload["risk_approved"] = approved and item.risk_connection
@@ -196,6 +227,14 @@ class NodeSystemManagementService:
 
     @classmethod
     def dispatch(cls, operation_id: str, *, approved: bool) -> None:
+        """把处于可下发状态的操作经 RPC 发送到节点并处理即时回执。
+
+        下发异常时把操作标记为失败并向 Guard 回写失败结果。
+
+        Args:
+            operation_id: 操作 ID。
+            approved: 是否已获批；获批时 WAITING_APPROVAL 状态也允许下发。
+        """
         with transaction.atomic():
             item = NodeSystemManagementOperation.objects.select_for_update().select_related("node").filter(operation_id=operation_id).first()
             if item is None:
@@ -228,6 +267,14 @@ class NodeSystemManagementService:
 
     @classmethod
     def on_approval_granted(cls, request_uuid: str) -> bool:
+        """审批通过后下发对应的等待审批操作。
+
+        Args:
+            request_uuid: Guard 审批请求 UUID。
+
+        Returns:
+            是否找到并下发了对应操作。
+        """
         item = NodeSystemManagementOperation.objects.filter(approval_request_id=request_uuid, status=NodeSystemManagementOperation.Status.WAITING_APPROVAL).first()
         if item is None:
             return False
@@ -259,6 +306,12 @@ class NodeSystemManagementService:
 
     @staticmethod
     def handle_capabilities(node_uuid: str, data: dict[str, object]) -> None:
+        """把节点上报的服务/防火墙能力快照写入能力档案。
+
+        Args:
+            node_uuid: 节点 UUID；节点不存在时忽略。
+            data: 能力探测数据。
+        """
         node = Node.objects.filter(uuid=node_uuid).first()
         if node is None:
             return
@@ -268,6 +321,12 @@ class NodeSystemManagementService:
 
     @classmethod
     def handle_result(cls, node_uuid: str, data: dict[str, object]) -> None:
+        """处理节点回执：更新操作终态、回滚恢复与回滚确认结果。
+
+        Args:
+            node_uuid: 节点 UUID。
+            data: 回执数据；request_id 缺失或非法时忽略。
+        """
         if not isinstance(data, dict):
             return
         request_id = str(data.get("request_id") or "").strip()
@@ -330,6 +389,11 @@ class NodeSystemManagementService:
 
     @staticmethod
     def expire_overdue() -> int:
+        """把超过截止时间的活动操作标记为超时并写审计。
+
+        Returns:
+            被标记超时的操作数量。
+        """
         now = timezone.now()
         operation_ids: list[str] = []
         with transaction.atomic():
@@ -352,11 +416,25 @@ class NodeSystemManagementService:
 
     @staticmethod
     def refresh_capabilities(node: Node) -> None:
+        """向节点发起能力探测并更新能力档案。
+
+        Args:
+            node: 目标节点。
+        """
         res = default_system_management_rpc.probe_capabilities(str(node.uuid), refresh=True)
         NodeSystemManagementService.handle_capabilities(str(node.uuid), res)
 
     @classmethod
     def confirm_rollback(cls, *, item: NodeSystemManagementOperation, token: str) -> None:
+        """校验回滚确认令牌并向节点下发 firewall confirm 操作。
+
+        Args:
+            item: 已成功的高风险防火墙操作记录。
+            token: 回滚确认令牌。
+
+        Raises:
+            SystemManagementError: 当前操作不需要回滚确认，或令牌无效。
+        """
         if item.domain != "firewall" or not item.risk_connection or item.status != NodeSystemManagementOperation.Status.SUCCEEDED:
             raise SystemManagementError("conflict_detected", "当前操作不需要回滚确认", 409)
         expected = item.result.get("changes", {}).get("rollback_confirmation_token", "") if isinstance(item.result, dict) else ""
@@ -374,6 +452,12 @@ class NodeSystemManagementService:
 
     @staticmethod
     def _audit(operation_id, phase: str) -> None:
+        """按阶段写系统管理操作审计日志。
+
+        Args:
+            operation_id: 操作 ID；记录不存在时跳过。
+            phase: 审计阶段（如 submitted/dispatched/completed）。
+        """
         item = NodeSystemManagementOperation.objects.select_related("node", "requested_by").filter(operation_id=operation_id).first()
         if item is None:
             return

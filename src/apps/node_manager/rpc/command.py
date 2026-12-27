@@ -35,6 +35,7 @@ class CommandRpcClient(DomainRpcBase):
         actor_user_id: int | str | None = None,
         timeout_ms: int | None = None,
     ) -> AsyncIterator[GatewayStreamChunk]:
+        """以流式方式在节点上执行 Shell 命令，逐帧产出输出。"""
         req = command_pb2.RunShellRequest(
             task_uuid=str(task_uuid),
             shell=str(shell),
@@ -62,6 +63,7 @@ class CommandRpcClient(DomainRpcBase):
         actor_user_id: int | str | None = None,
         timeout_ms: int | None = None,
     ) -> list[GatewayStreamChunk]:
+        """同步在节点上执行 Shell 命令，返回全部输出帧。"""
         req = command_pb2.RunShellRequest(
             task_uuid=str(task_uuid),
             shell=str(shell),
@@ -85,6 +87,7 @@ class CommandRpcClient(DomainRpcBase):
         request_id: str = "",
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """异步中止节点上正在执行的 Shell 任务。"""
         req = command_pb2.AbortShellRequest(task_uuid=str(task_uuid), request_id=str(request_id or ""))
         return await self._unary(
             node_uuid, f"{SVC}/AbortShell", req, common_pb2.Ack,
@@ -99,6 +102,7 @@ class CommandRpcClient(DomainRpcBase):
         request_id: str = "",
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """同步中止节点上正在执行的 Shell 任务。"""
         req = command_pb2.AbortShellRequest(task_uuid=str(task_uuid), request_id=str(request_id or ""))
         return self._unary_sync(
             node_uuid, f"{SVC}/AbortShell", req, common_pb2.Ack,
@@ -117,6 +121,7 @@ class CommandRpcClient(DomainRpcBase):
         max_output_lines: int = 10_000,
         actor_user_id: int | str | None = None,
     ) -> AsyncIterator[GatewayStreamChunk]:
+        """异步执行单次 Shell 命令，按帧流式产出输出。"""
         req = command_pb2.ExecShellSingleRequest(
             request_id=str(request_id),
             shell=str(shell),
@@ -147,6 +152,7 @@ class CommandRpcClient(DomainRpcBase):
         max_output_lines: int = 10_000,
         actor_user_id: int | str | None = None,
     ) -> list[GatewayStreamChunk]:
+        """同步执行单次 Shell 命令，返回全部输出帧。"""
         req = command_pb2.ExecShellSingleRequest(
             request_id=str(request_id),
             shell=str(shell),
@@ -242,6 +248,7 @@ class CommandRpcClient(DomainRpcBase):
         task_uuid: str = "",
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """新增、移除或重载节点的定时任务。"""
         action_enum = _TASK_ACTION_MAP.get(
             str(action or "").strip().lower(),
             command_pb2.SCHEDULED_TASK_ACTION_UNSPECIFIED,

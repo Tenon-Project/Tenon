@@ -1,3 +1,4 @@
+"""节点 Agent（客户端）升级的 HTTP API 视图：版本列表、单节点升级与批量升级。"""
 import uuid
 from django.http import HttpRequest, HttpResponse
 
@@ -21,6 +22,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def list_releases(request: HttpRequest) -> HttpResponse:
+    """返回可用的 Agent 版本与发布列表。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         return api_fail(message="账户未登录", code="TOKEN_MISSING", http_status=403)
@@ -32,6 +34,7 @@ def list_releases(request: HttpRequest) -> HttpResponse:
 
 
 def operations(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """GET 返回节点 Agent 升级记录；POST 触发智能或手动升级。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         return api_fail(message="账户未登录", code="TOKEN_MISSING", http_status=403)
@@ -87,6 +90,7 @@ def operations(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def smart_upgrade(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """对单个节点触发智能升级（需 OTP 校验）。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         return api_fail(message="账户未登录", code="TOKEN_MISSING", http_status=403)
@@ -118,6 +122,7 @@ def smart_upgrade(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def batch_upgrade(request: HttpRequest) -> HttpResponse:
+    """对多个节点批量触发智能升级（需 OTP 校验），逐节点返回结果。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         return api_fail(message="账户未登录", code="TOKEN_MISSING", http_status=403)

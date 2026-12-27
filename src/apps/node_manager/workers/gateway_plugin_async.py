@@ -1,4 +1,4 @@
-"""Validation and dispatch of the plugin node async event."""
+"""插件节点异步事件的校验与派发。"""
 from __future__ import annotations
 
 import json
@@ -11,6 +11,7 @@ from src.util.logger import Log
 
 
 def _on_plugin_node_action(node_uuid: str, payload: dict[str, Any]) -> None:
+    """校验插件节点 action 载荷并派发到插件管理器处理。"""
     action = str(payload.get("action") or "").strip()
     raw_json = payload.get("payload_json")
     if not action.startswith("plugin:") or len(action) > 200 or not isinstance(raw_json, str):

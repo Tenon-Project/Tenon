@@ -36,6 +36,14 @@ class NodePkiError(RuntimeError):
 
 
 def _ca_cipher() -> SymmetricCipher:
+    """构造 CA 私钥加解密器（以 SECRET_KEY 派生，绑定固定域）。
+
+    Returns:
+        对称加解密器实例。
+
+    Raises:
+        NodePkiError: SECRET_KEY 未配置。
+    """
     secret = str(getattr(settings, "SECRET_KEY", "") or "")
     if not secret:
         raise NodePkiError("SECRET_KEY 未配置，无法加解密 CA 私钥")
@@ -43,10 +51,31 @@ def _ca_cipher() -> SymmetricCipher:
 
 
 def _encrypt_ca_private_key(private_key_pem: bytes, fingerprint: str) -> str:
+    """以 CA 证书指纹为附加认证数据（AAD）加密 CA 私钥 PEM。
+
+    Args:
+        private_key_pem: 私钥 PEM 字节。
+        fingerprint: CA 证书 SHA-256 指纹（作为 AAD）。
+
+    Returns:
+        密文字符串。
+    """
     return _ca_cipher().encrypt(private_key_pem, aad=fingerprint.encode("ascii"))
 
 
 def _decrypt_ca_private_key(ciphertext: str, fingerprint: str) -> bytes:
+    """解密 CA 私钥密文并以指纹校验附加认证数据。
+
+    Args:
+        ciphertext: 私钥密文。
+        fingerprint: CA 证书 SHA-256 指纹（作为 AAD）。
+
+    Returns:
+        私钥 PEM 字节。
+
+    Raises:
+        NodePkiError: 密文为空或解密失败。
+    """
     if not ciphertext:
         raise NodePkiError("CA 私钥密文为空")
     try:
@@ -65,6 +94,11 @@ def get_shared_ca_path() -> Path:
 
 
 def _write_shared_ca_file(cert_pem: str) -> None:
+    """原子写入共享 CA 公钥 PEM 文件（临时文件 + rename）。
+
+    Args:
+        cert_pem: CA 公钥 PEM 文本。
+    """
     target = get_shared_ca_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".ca-", suffix=".tmp", dir=str(target.parent))
@@ -83,6 +117,11 @@ def _write_shared_ca_file(cert_pem: str) -> None:
 
 
 def _write_redis_active_ca(cert_pem: str) -> None:
+    """把活跃 CA 公钥 PEM 写入 Redis；写入失败时记警告不阻断。
+
+    Args:
+        cert_pem: CA 公钥 PEM 文本。
+    """
     try:
         client = get_redis_client(key=CACHE_KEY_PKI_ACTIVE_CA_PEM, write=True)
         client.set(CACHE_KEY_PKI_ACTIVE_CA_PEM, cert_pem)
@@ -105,6 +144,7 @@ def publish_active_ca_artifacts(cert_pem: str) -> None:
 
 
 def _public_keys_equal(left: object, right: object) -> bool:
+    """比较两个公钥对象的 DER 编码是否一致。"""
     if not hasattr(left, "public_bytes") or not hasattr(right, "public_bytes"):
         return False
     try:
@@ -122,6 +162,17 @@ def _public_keys_equal(left: object, right: object) -> bool:
 
 
 def _signing_algorithm_for_ca_key(private_key: object) -> hashes.HashAlgorithm:
+    """按 CA 私钥类型选择签名哈希算法。
+
+    Args:
+        private_key: CA 私钥对象。
+
+    Returns:
+        对应的哈希算法实例。
+
+    Raises:
+        NodePkiError: ECDSA 曲线弱于 P-256、RSA 短于 2048 位或私钥类型不支持。
+    """
     if isinstance(private_key, ec.EllipticCurvePrivateKey):
         if isinstance(private_key.curve, ec.SECP256R1):
             return hashes.SHA256()
@@ -141,6 +192,19 @@ def _validate_ca_material(
     cert_pem_bytes: bytes,
     key_pem_bytes: bytes,
 ) -> tuple[x509.Certificate, object, str]:
+    """校验 CA 证书与私钥材料并返回证书、私钥与指纹。
+
+    Args:
+        cert_pem_bytes: CA 证书 PEM 字节。
+        key_pem_bytes: CA 私钥 PEM 字节。
+
+    Returns:
+        ``(cert, private_key, fingerprint)``。
+
+    Raises:
+        NodePkiError: PEM 无法解析、缺少 BasicConstraints.ca、不在有效期、
+            私钥强度不足或证书与私钥不匹配。
+    """
     try:
         cert = x509.load_pem_x509_certificate(cert_pem_bytes)
     except Exception as exc:
@@ -171,6 +235,11 @@ def _validate_ca_material(
 
 
 def _generate_builtin_ca_material() -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey, str, bytes, str]:
+    """生成内置 ECDSA P-256 自签 CA 材料。
+
+    Returns:
+        ``(cert, private_key, cert_pem, key_pem_bytes, fingerprint)``。
+    """
     private_key = ec.generate_private_key(ec.SECP256R1())
     now = dt.datetime.now(dt.UTC)
     subject = issuer = x509.Name(
@@ -219,6 +288,14 @@ def _generate_builtin_ca_material() -> tuple[x509.Certificate, ec.EllipticCurveP
 
 
 def _read_external_ca_paths() -> tuple[Path, Path] | None:
+    """读取外部 CA 证书与私钥路径配置。
+
+    Returns:
+        两个文件路径；两项环境变量均未配置时返回 None。
+
+    Raises:
+        NodePkiError: 只配置了其中一项、文件不存在或大小超限。
+    """
     cert_path_raw = str(os.getenv("TENON_EXTERNAL_CA_CERT_PATH") or "").strip()
     key_path_raw = str(os.getenv("TENON_EXTERNAL_CA_KEY_PATH") or "").strip()
     if not cert_path_raw and not key_path_raw:
@@ -382,10 +459,14 @@ def sign_leaf_certificate(
 ) -> tuple[x509.Certificate, str, str, str]:
     """使用活跃 CA 签发节点 mTLS 叶证书，强制写入 CN=<node_uuid> 与 SPIFFE SAN URI。
 
-    Returns
-    -------
-    tuple
-        ``(certificate, cert_pem, serial_hex, fingerprint_sha256)``
+    Args:
+        ca: 用于签发的活跃 CA 记录。
+        csr: 节点提交的 CSR。
+        node_uuid: 节点 UUID；写入证书 CN 与 SPIFFE SAN URI。
+        validity_days: 叶证书有效期天数；不超过 CA 剩余有效期。
+
+    Returns:
+        ``(certificate, cert_pem, serial_hex, fingerprint_sha256)``。
     """
     ca_cert, ca_key = load_ca_signing_material(ca)
     now = dt.datetime.now(dt.UTC)
@@ -450,6 +531,14 @@ def sign_leaf_certificate(
 
 
 def _gateway_server_names(extra_names: Iterable[str] | None = None) -> tuple[str, ...]:
+    """汇总网关服务端证书 SAN 名称（内置名 + 环境变量 + 调用方追加）。
+
+    Args:
+        extra_names: 调用方追加的额外名称。
+
+    Returns:
+        去重后的名称元组。
+    """
     raw = str(
         os.getenv("TENON_GATEWAY_SERVER_NAME")
         or os.getenv("GATEWAY_TLS_SERVER_NAME")
@@ -474,6 +563,13 @@ def _align_gateway_runtime_owner(path: Path, *, mode: int) -> None:
 
 
 def _write_private_file_atomic(path: Path, data: bytes, *, mode: int) -> None:
+    """原子写入文件并设置权限；失败时清理临时文件。
+
+    Args:
+        path: 目标文件路径。
+        data: 写入内容。
+        mode: 文件权限（如 0o600）。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)

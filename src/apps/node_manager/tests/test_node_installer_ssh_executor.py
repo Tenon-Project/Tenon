@@ -44,20 +44,24 @@ class _FakeProcessStdin:
     """
 
     def __init__(self, process: "_FakeProcess") -> None:
+        """初始化假 stdin 并记录所属假进程。"""
         self._process = process
         self.written: list[str] = []
         self.eof_sent = False
         self.closed = False
 
     def write(self, data: object) -> None:
+        """同步写入文本；写入 bytes 时抛与真实文本模式一致的 ``TypeError``。"""
         if isinstance(data, bytes):
             raise TypeError("utf_8_encode() argument 1 must be str, not bytes")
         self.written.append(data)  # type: ignore[arg-type]
 
     def write_eof(self) -> None:
+        """标记已发送 EOF（仅半关闭发送侧）。"""
         self.eof_sent = True
 
     def close(self) -> None:
+        """关闭整个通道并标记所属进程被提前关闭。"""
         self.closed = True
         self._process.channel_closed_early = True
 
@@ -66,11 +70,13 @@ class _FakeProcessStdout:
     """模拟 asyncssh 文本模式 stdout：首次 read 返回数据，之后返回空串。"""
 
     def __init__(self, data: str | bytes, process: "_FakeProcess") -> None:
+        """以数据与所属假进程初始化假 stdout。"""
         self._data = data
         self._process = process
         self._drained = False
 
     async def read(self, size: int | None = None) -> str | bytes:
+        """首次读取返回数据；通道被提前关闭或已读完时返回空串。"""
         if self._process.channel_closed_early:
             return b"" if isinstance(self._data, bytes) else ""
         if self._drained:
@@ -80,7 +86,10 @@ class _FakeProcessStdout:
 
 
 class _FakeProcess:
+    """模拟 asyncssh 进程契约的假进程（stdin/stdout/wait 语义）。"""
+
     def __init__(self, stdout: str | bytes, exit_status: int) -> None:
+        """以给定的 stdout 数据与退出码初始化假进程。"""
         self.channel_closed_early = False
         self.stdin = _FakeProcessStdin(self)
         self.stdout = _FakeProcessStdout(stdout, self)
@@ -88,6 +97,7 @@ class _FakeProcess:
         self.waited = False
 
     async def wait(self) -> SimpleNamespace:
+        """返回假等待结果；通道被提前关闭时退出码为 None。"""
         self.waited = True
         # 真实 asyncssh：客户端先关整个通道时收不到远端 exit-status
         exit_status = None if self.channel_closed_early else self._exit_status
@@ -95,13 +105,18 @@ class _FakeProcess:
 
 
 class _FakeProcessContext:
+    """包装假进程的异步上下文管理器。"""
+
     def __init__(self, process: _FakeProcess) -> None:
+        """持有待进入的假进程。"""
         self._process = process
 
     async def __aenter__(self) -> _FakeProcess:
+        """进入时返回假进程。"""
         return self._process
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        """退出时不吞异常。"""
         return False
 
 
@@ -112,12 +127,14 @@ class _FakeAsyncsshConn:
     """按命令分发的假 asyncssh 连接，记录 create_process 的命令与参数。"""
 
     def __init__(self, dispatch: Dispatch | None = None) -> None:
+        """以命令分发函数初始化假连接；缺省分发返回空输出与退出码 0。"""
         self.dispatch: Dispatch = dispatch or (lambda command: ("", 0))
         self.commands: list[str] = []
         self.create_kwargs: list[dict[str, Any]] = []
         self.processes: list[_FakeProcess] = []
 
     def create_process(self, command: str, **kwargs: Any) -> _FakeProcessContext:
+        """记录命令与参数，按分发结果创建假进程并返回其上下文。"""
         self.commands.append(command)
         self.create_kwargs.append(dict(kwargs))
         stdout, exit_status = self.dispatch(command)
@@ -136,6 +153,7 @@ class _FakeAsyncsshConn:
 
 @pytest.mark.asyncio
 async def test_run_stdin_writes_text_to_stdin_and_returns_str_output() -> None:
+    """验证 run_stdin 以文本写密码入 stdin、返回 str 输出且日志不泄漏密码。"""
     conn = _FakeAsyncsshConn(lambda command: ("ok\n", 0))
     session = SshSession(conn)
 
@@ -157,6 +175,7 @@ async def test_run_stdin_writes_text_to_stdin_and_returns_str_output() -> None:
 
 @pytest.mark.asyncio
 async def test_run_stdin_decodes_bytes_stdout_when_transport_returns_bytes() -> None:
+    """验证传输层返回 bytes 输出时被解码为文本。"""
     conn = _FakeAsyncsshConn(lambda command: (b"ok\r\n", 0))
     session = SshSession(conn)
 
@@ -168,6 +187,7 @@ async def test_run_stdin_decodes_bytes_stdout_when_transport_returns_bytes() -> 
 
 @pytest.mark.asyncio
 async def test_run_stdin_check_raises_and_redacts_secrets_on_failure() -> None:
+    """验证 check=True 失败时抛异常，且异常与日志均对敏感信息脱敏。"""
     conn = _FakeAsyncsshConn(lambda command: ("denied\npassword = hunter2", 1))
     session = SshSession(conn)
 
@@ -187,7 +207,10 @@ async def test_run_stdin_check_raises_and_redacts_secrets_on_failure() -> None:
 
 @pytest.mark.asyncio
 async def test_ensure_root_elevation_feeds_sudo_password_only_through_stdin() -> None:
+    """验证 sudo 提权仅经 stdin 传递密码，命令行不出现密码。"""
+
     def dispatch(command: str) -> tuple[str | bytes, int]:
+        """假分发：非 root、``sudo -n true`` 失败、其余命令成功。"""
         if command == "id -u":
             return ("1000\n", 0)
         if command == "sudo -n true":
@@ -209,7 +232,10 @@ async def test_ensure_root_elevation_feeds_sudo_password_only_through_stdin() ->
 
 @pytest.mark.asyncio
 async def test_ensure_root_elevation_raises_when_sudo_password_rejected() -> None:
+    """验证 sudo 密码被拒绝时抛 ``SudoPasswordRequiredError``。"""
+
     def dispatch(command: str) -> tuple[str | bytes, int]:
+        """假分发：非 root 且其余命令一律失败。"""
         if command == "id -u":
             return ("1000\n", 0)
         return ("", 1)
@@ -222,6 +248,7 @@ async def test_ensure_root_elevation_raises_when_sudo_password_rejected() -> Non
 
 @pytest.mark.asyncio
 async def test_ensure_root_elevation_without_password_does_not_probe_sudo_s() -> None:
+    """验证未提供 sudo 密码时不探测 ``sudo -S`` 并抛 ``SudoPasswordRequiredError``。"""
     conn = _FakeAsyncsshConn(
         lambda command: (("1000\n", 0) if command == "id -u" else ("", 1))
     )
@@ -236,6 +263,7 @@ async def test_ensure_root_elevation_without_password_does_not_probe_sudo_s() ->
 
 @pytest.mark.asyncio
 async def test_ensure_root_elevation_returns_immediately_for_root() -> None:
+    """验证已是 root 时立即返回，不做 sudo 探测。"""
     conn = _FakeAsyncsshConn(lambda command: ("0\n", 0))
     session = SshSession(conn)
 
@@ -248,6 +276,7 @@ async def test_ensure_root_elevation_returns_immediately_for_root() -> None:
 
 @pytest.mark.asyncio
 async def test_run_routes_elevated_sudo_password_commands_through_stdin() -> None:
+    """验证提权状态下 run 以 ``sudo -S`` 包裹命令并经 stdin 传密码。"""
     conn = _FakeAsyncsshConn(lambda command: ("done\n", 0))
     session = SshSession(conn)
     session.elevated = True
@@ -291,6 +320,7 @@ async def test_run_wraps_compound_shell_commands_for_sudo_execution() -> None:
 
 @pytest.mark.asyncio
 async def test_run_without_elevation_uses_plain_connection_run() -> None:
+    """验证未提权时 run 直接走 ``conn.run``，不做 sudo 包裹。"""
     conn = _FakePlainRunConn(("plain", 0))
     session = SshSession(conn)
 
@@ -305,10 +335,12 @@ class _FakePlainRunConn:
     """非提权路径直接走 conn.run 的假连接。"""
 
     def __init__(self, result: tuple[str, int]) -> None:
+        """以固定返回结果初始化。"""
         self._result = result
         self.commands: list[str] = []
 
     async def run(self, command: str, *, check: bool = False, timeout: int | None = None) -> SimpleNamespace:
+        """模拟 ``conn.run`` 并记录执行的命令。"""
         self.commands.append(command)
         output, status = self._result
         return SimpleNamespace(stdout=output, stderr="", exit_status=status)
@@ -316,6 +348,7 @@ class _FakePlainRunConn:
 
 @pytest.mark.asyncio
 async def test_stream_script_writes_text_stdin_and_hides_private_key_block() -> None:
+    """验证流式安装脚本经 stdin 写 sudo 密码，且输出隐藏私钥块与敏感行。"""
     script_output = (
         "line one\n"
         "password = topsecret\n"
@@ -331,6 +364,7 @@ async def test_stream_script_writes_text_stdin_and_hides_private_key_block() -> 
     emitted: list[str] = []
 
     async def collect(result: InstallStepResult) -> None:
+        """收集每次输出的日志文本。"""
         emitted.append(result.log)
 
     session.on_output = collect
@@ -350,11 +384,13 @@ async def test_stream_script_writes_text_stdin_and_hides_private_key_block() -> 
 
 @pytest.mark.asyncio
 async def test_stream_script_without_sudo_password_opens_no_stdin_pipe() -> None:
+    """验证无 sudo 密码时流式脚本不打开 stdin 管道。"""
     conn = _FakeAsyncsshConn(lambda command: ("ok\n", 0))
     session = SshSession(conn)
     emitted: list[InstallStepResult] = []
 
     async def collect(result: InstallStepResult) -> None:
+        """收集每次输出的完整结果对象。"""
         emitted.append(result)
 
     session.on_output = collect
@@ -367,11 +403,13 @@ async def test_stream_script_without_sudo_password_opens_no_stdin_pipe() -> None
 
 @pytest.mark.asyncio
 async def test_stream_script_reports_non_zero_exit() -> None:
+    """验证流式脚本在非零退出码时报告失败并包含退出码。"""
     conn = _FakeAsyncsshConn(lambda command: ("boom\n", 7))
     session = SshSession(conn)
     emitted: list[InstallStepResult] = []
 
     async def collect(result: InstallStepResult) -> None:
+        """收集每次输出的完整结果对象。"""
         emitted.append(result)
 
     session.on_output = collect
@@ -383,21 +421,33 @@ async def test_stream_script_reports_non_zero_exit() -> None:
 
 @pytest.mark.asyncio
 async def test_run_stdin_timeout_is_enforced() -> None:
+    """验证 run_stdin 超时后抛 ``asyncio.TimeoutError``。"""
+
     class _SlowStdout(_FakeProcessStdout):
+        """慢速 stdout：读取前先等待 0.5 秒。"""
+
         def __init__(self, data: str | bytes, process: _FakeProcess) -> None:
+            """以父类逻辑初始化慢速 stdout。"""
             super().__init__(data, process)
 
         async def read(self, size: int | None = None) -> str | bytes:
+            """先等待 0.5 秒再返回父类读取结果。"""
             await asyncio.sleep(0.5)
             return await super().read(size)
 
     class _SlowProcess(_FakeProcess):
+        """慢速进程：使用慢速 stdout。"""
+
         def __init__(self, stdout: str | bytes, exit_status: int) -> None:
+            """初始化慢速进程并替换为慢速 stdout。"""
             super().__init__(stdout, exit_status)
             self.stdout = _SlowStdout(stdout, self)
 
     class _SlowConn(_FakeAsyncsshConn):
+        """慢速连接：create_process 恒返回慢速进程。"""
+
         def create_process(self, command: str, **kwargs: Any) -> _FakeProcessContext:
+            """记录命令与参数并返回慢速进程上下文。"""
             self.commands.append(command)
             self.create_kwargs.append(dict(kwargs))
             return _FakeProcessContext(_SlowProcess("ok\n", 0))

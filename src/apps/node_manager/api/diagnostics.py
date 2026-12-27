@@ -1,3 +1,4 @@
+"""节点诊断任务的 HTTP API 视图：列表、创建、详情与诊断包下载。"""
 from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse
@@ -13,6 +14,7 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _actor(request: HttpRequest):
+    """从请求中解析当前登录用户。"""
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         raise DiagnosticError("TOKEN_MISSING", "账户未登录", 403)
@@ -30,6 +32,7 @@ def _node(user, node_uuid: str, permission_code: str) -> Node:
 
 
 def list_jobs(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """列出指定节点最近的诊断任务（最多 30 条）。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_DIAGNOSTICS)
@@ -44,6 +47,7 @@ def list_jobs(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """在指定节点上创建诊断任务。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_EXECUTE_NODE_DIAGNOSTICS)
@@ -55,6 +59,7 @@ def create(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def detail(request: HttpRequest, *, node_uuid: str, job_id: str) -> HttpResponse:
+    """返回指定诊断任务的详情。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_VIEW_NODE_DIAGNOSTICS)
@@ -66,6 +71,7 @@ def detail(request: HttpRequest, *, node_uuid: str, job_id: str) -> HttpResponse
 
 
 def download(request: HttpRequest, *, node_uuid: str, job_id: str) -> HttpResponse:
+    """为已成功的诊断任务签发诊断包预签名下载 URL 并记录审计。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid, PERM_DOWNLOAD_NODE_DIAGNOSTICS)

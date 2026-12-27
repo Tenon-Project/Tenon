@@ -47,6 +47,7 @@ class NodePkiEnrollmentError(RuntimeError):
     """节点证书注册/续期基础异常。"""
 
     def __init__(self, message: str, *, code: str = "PKI_ENROLLMENT_ERROR", http_status: int = 400):
+        """以错误码与 HTTP 状态码初始化注册异常。"""
         super().__init__(message)
         self.message = message
         self.code = code
@@ -54,22 +55,34 @@ class NodePkiEnrollmentError(RuntimeError):
 
 
 class EnrollmentValidationError(NodePkiEnrollmentError):
+    """CSR 校验失败异常（HTTP 400）。"""
+
     def __init__(self, message: str, *, code: str = "INVALID_CSR"):
+        """以默认 ``INVALID_CSR`` 错误码初始化。"""
         super().__init__(message, code=code, http_status=400)
 
 
 class EnrollmentAuthError(NodePkiEnrollmentError):
+    """节点注册认证失败异常（HTTP 401）。"""
+
     def __init__(self, message: str, *, code: str = "NODE_ENROLL_UNAUTHORIZED"):
+        """以默认 ``NODE_ENROLL_UNAUTHORIZED`` 错误码初始化。"""
         super().__init__(message, code=code, http_status=401)
 
 
 class EnrollmentNotFoundError(NodePkiEnrollmentError):
+    """节点不存在异常（HTTP 404）。"""
+
     def __init__(self, message: str, *, code: str = "NODE_NOT_FOUND"):
+        """以默认 ``NODE_NOT_FOUND`` 错误码初始化。"""
         super().__init__(message, code=code, http_status=404)
 
 
 class EnrollmentRateLimitedError(NodePkiEnrollmentError):
+    """注册限流异常（HTTP 429）。"""
+
     def __init__(self, message: str = "请求过于频繁，请稍后重试"):
+        """以默认限流提示初始化。"""
         super().__init__(message, code="RATE_LIMITED", http_status=429)
 
 
@@ -83,6 +96,7 @@ def resolve_gateway_grpc_endpoint() -> str:
 
 
 def _is_supported_ed25519_public_key(public_key: object) -> bool:
+    """判断公钥是否为受支持的 Ed25519 公钥（32 字节原始编码）。"""
     if not type(public_key).__module__.endswith(".ed25519"):
         return False
     try:
@@ -127,10 +141,22 @@ def validate_csr(csr_pem: str) -> x509.CertificateSigningRequest:
 
 
 def _hash_bootstrap_token(raw_token: str) -> str:
+    """计算 Bootstrap Token 明文的 SHA-256 哈希。"""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 def _enroll_canonical_message(node_uuid: str, timestamp: str, nonce: str, csr_pem: str) -> bytes:
+    """构造注册证明签名用的规范化消息（``节点UUID:时间戳:nonce:CSR-SHA512``）。
+
+    Args:
+        node_uuid: 节点 UUID。
+        timestamp: 请求时间戳。
+        nonce: 随机 nonce。
+        csr_pem: CSR PEM 文本。
+
+    Returns:
+        UTF-8 编码的规范化消息字节。
+    """
     csr_sha512 = hashlib.sha512(csr_pem.encode("utf-8")).hexdigest()
     return f"{node_uuid}:{timestamp}:{nonce}:{csr_sha512}".encode("utf-8")
 
@@ -156,6 +182,15 @@ def sign_node_enroll_proof(
 
 
 def _claim_enroll_nonce(node_uuid: str, nonce: str) -> bool:
+    """以 NX 方式在时间窗内认领 nonce，防止注册证明重放。
+
+    Args:
+        node_uuid: 节点 UUID。
+        nonce: 待认领的 nonce。
+
+    Returns:
+        认领是否成功；nonce 已使用或缓存不可用时返回 False。
+    """
     nonce_hash = hashlib.sha256(nonce.encode("utf-8")).hexdigest()[:32]
     key = f"{CACHE_KEY_NODE_AUTH_NONCE}:enroll:{node_uuid}:{nonce_hash}"
     ttl = _ALLOWED_ENROLL_TIME_DRIFT + 30
@@ -205,6 +240,15 @@ def verify_node_enroll_proof(
 
 
 def _increment_rate_counter(key: str, ttl: int) -> int:
+    """递增限流计数器并设置 TTL。
+
+    Args:
+        key: 计数器缓存键。
+        ttl: 计数器 TTL（秒）。
+
+    Returns:
+        递增后的计数值。
+    """
     try:
         client = get_redis_client(key=key, write=True)
         pipe = client.pipeline()
@@ -285,6 +329,7 @@ def issue_bootstrap_token(
         _token_id = str(row.token_id)
 
         def _audit():
+            """事务提交后写签发审计；无操作者时回落系统日志。"""
             try:
                 from src.apps.core.audit.publisher import default_audit_publisher
 
@@ -405,6 +450,7 @@ def enroll_node(
         _serial = serial_hex
 
         def _audit():
+            """事务提交后写节点证书注册系统日志。"""
             try:
                 from src.apps.core.audit.publisher import default_audit_publisher
 
@@ -505,6 +551,7 @@ def renew_node_certificate(
         _serial = serial_hex
 
         def _audit():
+            """事务提交后写节点证书续期系统日志。"""
             try:
                 from src.apps.core.audit.publisher import default_audit_publisher
 

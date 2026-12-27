@@ -16,9 +16,12 @@ class TerminalCredentialError(RuntimeError):
 
 @dataclass(frozen=True)
 class TerminalCredentialService:
+    """终端 SSH 密码解封与节点短期重加密服务。"""
+
     ttl_seconds: int
 
     def password_from_payload(self, payload: Any) -> str:
+        """从请求载荷解密终端 SSH 密码，拒绝明文 password 字段。"""
         data = payload if isinstance(payload, dict) else {}
         encrypted_password = data.get("encrypted_password")
         if encrypted_password:
@@ -32,6 +35,7 @@ class TerminalCredentialService:
         return ""
 
     def encrypt_for_node(self, node, password: str | None) -> str:
+        """用节点密钥把密码重加密为短期令牌，供节点侧使用。"""
         if password in (None, ""):
             return ""
         node_token = get_node_token_secret(node)

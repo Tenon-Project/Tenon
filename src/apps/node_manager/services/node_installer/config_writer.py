@@ -1,3 +1,4 @@
+"""渲染节点客户端 config.toml：服务器连接、安全开关与插件运行时限额。"""
 from __future__ import annotations
 
 from urllib.parse import urlsplit
@@ -5,10 +6,12 @@ from uuid import UUID
 
 
 def _quote_toml(value: str) -> str:
+    """把字符串转义为 TOML 双引号字面量。"""
     return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _split_website_url(website_url: str) -> tuple[str, int, bool]:
+    """解析面板地址，返回主机、端口与是否启用 SSL。"""
     value = str(website_url or "").strip()
     if "://" not in value:
         value = f"http://{value or '127.0.0.1'}"
@@ -72,6 +75,7 @@ def render_config_toml(
     gateway_endpoint: str = "",
     panel_ca_file: str = "",
 ) -> str:
+    """生成完整的节点 config.toml 文本内容。"""
     host, port, enable_ssl = _split_website_url(website_url)
     safe_lines = list(_SAFE_DEFAULT_LINES)
     if enable_docker:

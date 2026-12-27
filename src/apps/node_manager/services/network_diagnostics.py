@@ -1,3 +1,5 @@
+"""节点网络诊断服务：诊断请求校验、RPC 下发、结果结构化校验与时钟偏差事件维护。"""
+
 from __future__ import annotations
 
 import json
@@ -26,13 +28,18 @@ RESULT_ALLOWED_KEYS = {
 
 
 class NetworkDiagnosticError(Exception):
+    """网络诊断错误：携带错误码、错误信息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """以错误码、错误信息与 HTTP 状态码初始化。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 @dataclass(frozen=True)
 class NetworkDiagnosticRequest:
+    """节点网络诊断请求命令。"""
+
     node_uuid: str
     kind: str
     target: str
@@ -42,6 +49,14 @@ class NetworkDiagnosticRequest:
 
 
 def run_to_dict(run: NetworkDiagnosticRun) -> dict[str, object]:
+    """把网络诊断运行记录转换为 API 响应 dict。
+
+    Args:
+        run: 网络诊断运行记录。
+
+    Returns:
+        含诊断类型、目标、状态与结果的 dict。
+    """
     return {
         "run_id": str(run.run_id), "node_uuid": str(run.node_id), "request_id": str(run.request_id),
         "kind": run.kind, "target": run.target, "port": run.port, "timeout_seconds": run.timeout_seconds,
@@ -52,6 +67,18 @@ def run_to_dict(run: NetworkDiagnosticRun) -> dict[str, object]:
 
 
 def _safe_result(value: object, run: NetworkDiagnosticRun) -> dict[str, object]:
+    """校验节点回传的网络诊断结果结构与取值范围。
+
+    Args:
+        value: 节点回传的结果对象。
+        run: 对应的诊断运行记录；用于比对类型、目标、端口与耗时。
+
+    Returns:
+        校验通过的结果 dict。
+
+    Raises:
+        ValueError: 含未知键、与请求不匹配、字段越界或耗时非法。
+    """
     if not isinstance(value, dict) or set(value) - RESULT_ALLOWED_KEYS:
         raise ValueError("网络诊断结果格式非法")
     encoded = json.dumps(value, ensure_ascii=True, separators=(",", ":"))
@@ -92,6 +119,17 @@ def _safe_result(value: object, run: NetworkDiagnosticRun) -> dict[str, object]:
 
 
 def _safe_time_result(value: object) -> dict[str, object]:
+    """校验时间诊断（与 Panel 时钟对比）结果的结构与取值范围。
+
+    Args:
+        value: 节点回传的结果对象。
+
+    Returns:
+        校验通过的结果 dict。
+
+    Raises:
+        ValueError: 字段缺失或多余、时间戳/偏差/时区超界、同步状态非法。
+    """
     required = {
         "kind", "target", "panel_time_unix_ms", "node_time_unix_ms", "clock_offset_ms",
         "timezone", "utc_offset_seconds", "time_synchronization_state", "duration_ms",
@@ -117,6 +155,11 @@ def _safe_time_result(value: object) -> dict[str, object]:
 
 
 def _update_clock_offset_event(run: NetworkDiagnosticRun) -> None:
+    """按诊断结果开启、更新或关闭节点时钟偏差告警事件。
+
+    Args:
+        run: 诊断运行记录；非 time/ntp 类型或未成功时跳过。
+    """
     if run.kind not in {"time", "ntp"} or run.status != NetworkDiagnosticRun.Status.SUCCEEDED:
         return
     offset_ms = run.result.get("clock_offset_ms" if run.kind == "time" else "ntp_offset_ms")
@@ -138,8 +181,23 @@ def _update_clock_offset_event(run: NetworkDiagnosticRun) -> None:
 
 
 class NodeNetworkDiagnosticService:
+    """节点网络诊断编排服务：创建、下发、审计与超时扫描。"""
+
     @classmethod
     def create(cls, command: NetworkDiagnosticRequest, *, actor) -> NetworkDiagnosticRun:
+        """校验诊断参数后创建运行记录，并在事务提交后下发到节点。
+
+        Args:
+            command: 诊断请求命令。
+            actor: 发起人。
+
+        Returns:
+            新建或幂等复用的诊断运行记录。
+
+        Raises:
+            NetworkDiagnosticError: 类型/目标/端口/超时/幂等键非法、节点不存在
+                或离线、协议版本过低、幂等键被用于不同请求。
+        """
         if command.kind not in {"dns", "tcp", "tls", "http", "https", "route", "mtu", "ntp", "time"}:
             raise NetworkDiagnosticError("NETWORK_DIAGNOSE_KIND_INVALID", "不支持的网络诊断类型")
         if not command.target or len(command.target) > 253:
@@ -187,6 +245,13 @@ class NodeNetworkDiagnosticService:
 
     @classmethod
     def dispatch(cls, run_id: str) -> None:
+        """把 PENDING 运行经 RPC 下发到节点并即时处理回执。
+
+        下发异常时把运行标记为失败。
+
+        Args:
+            run_id: 诊断运行 ID。
+        """
         with transaction.atomic():
             run = NetworkDiagnosticRun.objects.select_for_update().filter(run_id=run_id).first()
             if run is None or run.status != NetworkDiagnosticRun.Status.PENDING:
@@ -223,6 +288,12 @@ class NodeNetworkDiagnosticService:
 
     @staticmethod
     def _audit(run_id: str, phase: str) -> None:
+        """按阶段写网络诊断审计日志。
+
+        Args:
+            run_id: 诊断运行 ID；记录不存在时跳过。
+            phase: 审计阶段（如 submitted/dispatched/completed/timed_out）。
+        """
         run = NetworkDiagnosticRun.objects.select_related("node").filter(run_id=run_id).first()
         if run is None:
             return
@@ -266,6 +337,12 @@ class NodeNetworkDiagnosticService:
 
 
 def handle_result(node_uuid: str, data: dict) -> None:
+    """处理节点回传的诊断结果：落终态、写审计并维护时钟偏差事件。
+
+    Args:
+        node_uuid: 节点 UUID。
+        data: 回执数据；request_id 非法或 ok 非布尔时忽略。
+    """
     try:
         request_id = uuid.UUID(str(data.get("request_id") or ""))
     except (TypeError, ValueError, AttributeError):

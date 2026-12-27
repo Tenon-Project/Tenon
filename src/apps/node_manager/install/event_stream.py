@@ -1,3 +1,4 @@
+"""节点安装任务的 SSE 事件流发布与订阅端点。"""
 from __future__ import annotations
 
 from typing import Any
@@ -20,10 +21,12 @@ NODE_INSTALL_TASK_STREAM_PURPOSE = "node_install_tasks"
 
 
 def install_channel(node_uuid: str) -> str:
+    """构造节点安装任务 SSE 的事件频道名。"""
     return f"{NODE_INSTALL_TASK_STREAM_CHANNEL}-{UUID(node_uuid).hex}"
 
 
 def authorized_install_channel(payload: dict | None, node_uuid: str) -> str:
+    """校验调用者对节点的访问权限后返回 SSE 频道名，无权限时返回空串。"""
     from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
 
     if not payload or not node_uuid:
@@ -37,6 +40,7 @@ def authorized_install_channel(payload: dict | None, node_uuid: str) -> str:
 
 
 def _redact_mapping(value: Any) -> Any:
+    """对字典值做敏感字段脱敏，非字典值原样返回。"""
     if isinstance(value, dict):
         return mask_sensitive_fields(value)
     return value
@@ -55,7 +59,7 @@ def publish_install_task_event(
     error_message: str = "",
     data: dict | None = None,
 ) -> None:
-    """Publish a node install task change event to SSE subscribers."""
+    """向 SSE 订阅者发布节点安装任务变更事件。"""
     payload: dict[str, Any] = {"task_id": str(task_id)}
     if node_uuid:
         payload["node_uuid"] = str(node_uuid)
@@ -84,14 +88,15 @@ def publish_install_task_event(
 
 
 def schedule_install_task_event(task_id: str, **kwargs) -> None:
-    """Publish the node install task event after the current DB transaction commits."""
+    """在当前数据库事务提交后再发布节点安装任务事件。"""
     transaction.on_commit(lambda: publish_install_task_event(task_id, **kwargs))
 
 
 class NodeInstallTaskStreamSSEView(View):
-    """Node install task SSE subscription endpoint."""
+    """节点安装任务 SSE 订阅端点。"""
 
     def get(self, request: HttpRequest) -> HttpResponse:
+        """校验 ws_ticket 与节点访问权限后返回 SSE 事件流响应。"""
         ticket = request.GET.get("ws_ticket", "")
         if not ticket:
             return HttpResponseForbidden("ws_ticket required")

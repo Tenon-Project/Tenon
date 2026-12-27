@@ -26,7 +26,16 @@ RESERVATION_RELEASE_CLAIM_SECONDS = 60
 
 
 class NodeSystemOperationError(Exception):
+    """节点系统操作失败错误：携带错误码、错误信息与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """初始化错误。
+
+        Args:
+            code: 业务错误码。
+            message: 错误信息。
+            http_status: 返回给调用方的 HTTP 状态码。
+        """
         super().__init__(message)
         self.code = code
         self.message = message
@@ -35,6 +44,8 @@ class NodeSystemOperationError(Exception):
 
 @dataclass(frozen=True)
 class SubmitSystemOperation:
+    """节点系统操作提交命令。"""
+
     node_uuid: str
     operation: str
     idempotency_key: str
@@ -43,6 +54,14 @@ class SubmitSystemOperation:
 
 
 def operation_to_dict(operation: NodeSystemOperation) -> dict[str, object]:
+    """把系统操作记录转换为 API 响应 dict。
+
+    Args:
+        operation: 系统操作记录。
+
+    Returns:
+        含操作 ID、状态、时间与错误信息的 dict。
+    """
     return {
         "operation_id": str(operation.operation_id),
         "node_uuid": str(operation.node_id),
@@ -63,8 +82,21 @@ def operation_to_dict(operation: NodeSystemOperation) -> dict[str, object]:
 
 
 class NodeSystemOperationService:
+    """节点受控系统操作（重启/关机）的状态机与下发服务。"""
+
     @staticmethod
     def plugin_active_workloads(*, node_uuid: str) -> int:
+        """查询节点上插件管理的活动工作负载数量（重启预检）。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+
+        Returns:
+            活动工作负载数量。
+
+        Raises:
+            NodeSystemOperationError: 工作负载预检 Hook 调用失败。
+        """
         try:
             return SystemOperationHookService.active_workloads(node_uuid=node_uuid, operation="reboot")
         except SystemOperationHookError as exc:
@@ -72,6 +104,21 @@ class NodeSystemOperationService:
 
     @staticmethod
     def submit(command: SubmitSystemOperation, *, actor) -> NodeSystemOperation:
+        """提交节点系统操作：幂等检查、在线/能力/安全开关与运行任务校验。
+
+        创建成功后执行插件工作负载保留并经 RPC 下发。
+
+        Args:
+            command: 提交命令（节点、操作、幂等键、原因、来源）。
+            actor: 发起操作的用户。
+
+        Returns:
+            新建或复用的系统操作记录。
+
+        Raises:
+            NodeSystemOperationError: 来源或操作类型无效、幂等键冲突、节点不存在
+                或离线、能力或安全开关未启用、已有活动操作、节点存在运行中任务。
+        """
         now = timezone.now()
         if command.source not in {"api", "agent"}:
             raise NodeSystemOperationError("SYSTEM_OPERATION_SOURCE_INVALID", "节点系统操作来源无效")
@@ -189,6 +236,14 @@ class NodeSystemOperationService:
 
     @staticmethod
     def _release_plugin_reservation(operation: NodeSystemOperation) -> bool:
+        """按认领顺序逐个释放操作的插件工作负载保留。
+
+        Args:
+            operation: 待释放的系统操作。
+
+        Returns:
+            是否已释放完成；仍被插件认领或释放失败时返回 False。
+        """
         now = timezone.now()
         with transaction.atomic():
             operation = NodeSystemOperation.objects.select_for_update().filter(operation_id=operation.operation_id).first()
@@ -273,6 +328,15 @@ class NodeSystemOperationService:
 
     @staticmethod
     def _record_reservation_participant(operation_id: str, plugin_id: str) -> None:
+        """把已完成工作负载保留的插件记入参与者列表。
+
+        Args:
+            operation_id: 系统操作 ID。
+            plugin_id: 完成保留的插件 ID。
+
+        Raises:
+            SystemOperationHookError: 操作已不再接受插件工作负载保留。
+        """
         with transaction.atomic():
             operation = NodeSystemOperation.objects.select_for_update().filter(
                 operation_id=operation_id,
@@ -296,6 +360,14 @@ class NodeSystemOperationService:
         *,
         affected_task_count: int = 0,
     ) -> None:
+        """把 PENDING 操作标记为失败并通知、写审计。
+
+        Args:
+            operation_id: 系统操作 ID。
+            code: 错误码。
+            message: 错误信息。
+            affected_task_count: 受影响的运行任务数。
+        """
         with transaction.atomic():
             operation = NodeSystemOperation.objects.select_for_update().filter(
                 operation_id=operation_id,
@@ -316,6 +388,15 @@ class NodeSystemOperationService:
 
     @classmethod
     def _reserve_and_dispatch(cls, operation_id: str) -> None:
+        """对 PENDING 操作执行插件工作负载预检、保留并下发。
+
+        Args:
+            operation_id: 系统操作 ID。
+
+        Raises:
+            NodeSystemOperationError: 保留参与者 Hook 不完整、预检失败或节点存在
+                插件管理的运行中任务。
+        """
         operation = NodeSystemOperation.objects.select_related("node").filter(
             operation_id=operation_id,
             status=NodeSystemOperation.Status.PENDING,
@@ -409,6 +490,7 @@ class NodeSystemOperationService:
 
     @staticmethod
     def _notify(operation_id: str) -> None:
+        """操作状态变化后记录调试日志。"""
         operation = NodeSystemOperation.objects.select_related("node").filter(operation_id=operation_id).first()
         if operation is None:
             return
@@ -416,6 +498,11 @@ class NodeSystemOperationService:
 
     @staticmethod
     def _audit_terminal_result(operation_id: str) -> None:
+        """为处于终态（成功/失败/超时/取消）的操作写审计日志。
+
+        Args:
+            operation_id: 系统操作 ID；不在终态时跳过。
+        """
         operation = NodeSystemOperation.objects.select_related("node", "requested_by").filter(
             operation_id=operation_id,
             status__in=(
@@ -444,6 +531,13 @@ class NodeSystemOperationService:
 
     @staticmethod
     def dispatch(operation_id: str) -> None:
+        """把已就绪的操作经 RPC 下发到节点并标记为已下发。
+
+        下发失败时把操作标记为失败并释放插件工作负载保留。
+
+        Args:
+            operation_id: 系统操作 ID。
+        """
         with transaction.atomic():
             operation = NodeSystemOperation.objects.select_for_update().select_related("node").get(operation_id=operation_id)
             if operation.status != NodeSystemOperation.Status.PENDING or not operation.dispatch_ready:
@@ -481,6 +575,12 @@ class NodeSystemOperationService:
 
     @staticmethod
     def handle_node_result(node_uuid: str, data: dict[str, object]) -> None:
+        """处理节点上报的 accepted/executing/failed 状态并推进操作状态机。
+
+        Args:
+            node_uuid: 上报节点 UUID。
+            data: 上报数据；须含 ``request_id`` 与 ``status``。
+        """
         request_id = str(data.get("request_id") or "")
         status = str(data.get("status") or "")
         if not request_id or status not in {"accepted", "executing", "failed"}:
@@ -523,6 +623,13 @@ class NodeSystemOperationService:
 
     @staticmethod
     def mark_node_offline(node_uuid: str) -> None:
+        """节点离线时确认执行中的操作离线；关机操作离线即视为成功。
+
+        重启操作保留离线确认时间，待节点重新上线后再判定结果。
+
+        Args:
+            node_uuid: 离线的节点 UUID。
+        """
         changed_operation_ids: list[str] = []
         with transaction.atomic():
             operations = NodeSystemOperation.objects.select_for_update().filter(
@@ -544,6 +651,11 @@ class NodeSystemOperationService:
 
     @staticmethod
     def mark_node_online(node_uuid: str) -> None:
+        """节点上线时把离线期间完成的重启操作判定为成功，并释放关机保留。
+
+        Args:
+            node_uuid: 上线的节点 UUID。
+        """
         changed_operation_id = ""
         release_operations: list[NodeSystemOperation] = []
         with transaction.atomic():
@@ -574,6 +686,11 @@ class NodeSystemOperationService:
 
     @staticmethod
     def expire_overdue() -> int:
+        """把超过截止时间的活动操作标记为超时并释放插件保留。
+
+        Returns:
+            被标记超时的操作数量。
+        """
         now = timezone.now()
         with transaction.atomic():
             operations = list(NodeSystemOperation.objects.select_for_update().filter(
@@ -619,6 +736,13 @@ class NodeSystemOperationService:
 
     @staticmethod
     def retry_reservation_releases() -> int:
+        """重试终态操作中待释放的插件工作负载保留。
+
+        已成功且操作类型为关机的记录跳过（节点已关机）。
+
+        Returns:
+            本轮重试释放的操作数量。
+        """
         operations = list(NodeSystemOperation.objects.select_related("node").filter(
             reservation_release_pending=True,
             status__in=(

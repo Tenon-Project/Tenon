@@ -38,6 +38,17 @@ _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$")
 
 
 def _actor(identity: PluginInvocationIdentity):
+    """解析插件调用上下文中的最终用户。
+
+    Args:
+        identity: 插件调用身份；必须携带最终用户 ID。
+
+    Returns:
+        未禁用的 User 实例。
+
+    Raises:
+        PluginPermissionError: 缺少最终用户身份或用户不可用。
+    """
     if identity.final_user_id is None:
         raise PluginPermissionError("修复操作缺少最终用户身份")
     from src.apps.user_manager.models import User
@@ -49,6 +60,19 @@ def _actor(identity: PluginInvocationIdentity):
 
 
 def _get_visible_task(identity: PluginInvocationIdentity, task_id: str):
+    """校验最终用户对安装任务的可见性与修复权限。
+
+    Args:
+        identity: 插件调用身份。
+        task_id: 安装任务 ID。
+
+    Returns:
+        (最终用户, 安装任务) 二元组。
+
+    Raises:
+        PluginPermissionError: 最终用户不可用或没有节点修复权限。
+        PluginNotFoundError: 任务不存在、不在用户范围内或用户被禁用。
+    """
     from src.apps.core.authz.service import default_authorization_service
     from src.apps.node_manager.models import NodeInstallTask
     from src.apps.node_manager.utils.nodeUtil import is_node_available_for_user
@@ -77,6 +101,18 @@ def _require_approved_delegation(identity: PluginInvocationIdentity) -> None:
 
 
 def _delegation_hook_payload(request: RepairCommandRequest | RepairSessionRequest, operation_id: str) -> dict[str, object]:
+    """构造用于计算委托 payload 摘要的规范化参数字典。
+
+    Args:
+        request: 修复命令或修复会话请求。
+        operation_id: 委托绑定的系统操作 ID。
+
+    Returns:
+        含 operation_id 与 args 的参数字典。
+
+    Raises:
+        PluginValidationError: 请求类型不是已支持的修复请求。
+    """
     if isinstance(request, RepairCommandRequest):
         args = {
             "task_id": request.task_id,
@@ -143,6 +179,14 @@ def _lock_approved_delegation(
 
 
 def _result(command) -> RepairCommandResult:
+    """把 NodeRepairCommand 记录映射为插件侧冻结结果 DTO。
+
+    Args:
+        command: NodeRepairCommand 实例。
+
+    Returns:
+        含状态、摘要、退出码、脱敏日志与耗时的结果 DTO。
+    """
     return RepairCommandResult(
         request_id=str(command.request_id),
         state=str(command.status),
@@ -157,6 +201,20 @@ def read_repair_context(
     identity: PluginInvocationIdentity,
     request: RepairContextRequest,
 ) -> RepairContext:
+    """读取失败安装任务的修复上下文与允许命令白名单。
+
+    Args:
+        identity: 插件调用身份。
+        request: 含 task_id 的上下文请求。
+
+    Returns:
+        含节点信息、允许命令、审批要求与任务版本的修复上下文。
+
+    Raises:
+        PluginNotFoundError: 任务不存在或不在用户范围内。
+        PluginPermissionError: 最终用户不可用或没有节点修复权限。
+        PluginConflictError: 任务状态不是失败，不允许进入修复流程。
+    """
     _, task = _get_visible_task(identity, request.task_id)
     from src.apps.node_manager.models import NodeInstallTask
 
@@ -248,6 +306,22 @@ def attach_repair_session(
     identity: PluginInvocationIdentity,
     request: RepairSessionRequest,
 ) -> RepairSession:
+    """为失败的安装任务关联修复会话，幂等并校验宿主委托。
+
+    Args:
+        identity: 插件调用身份。
+        request: 含 task_id、request_id、expected_task_version 与
+            idempotency_key 的会话请求。
+
+    Returns:
+        状态为 attached 的修复会话 DTO。
+
+    Raises:
+        PluginValidationError: 幂等键或请求 ID 非法。
+        PluginConflictError: 任务状态不允许关联、修复版本已变化、已关联其他
+            会话或缺少审批消费记录。
+        PluginPermissionError: 最终用户不可用、缺少节点修复权限或委托无效。
+    """
     if not _IDEMPOTENCY_KEY.fullmatch(str(request.idempotency_key or "")):
         raise PluginValidationError("修复会话幂等键无效")
     if not str(request.request_id or "").strip() or len(str(request.request_id)) > 64:
@@ -292,6 +366,20 @@ def attach_repair_session(
 
 
 def _run_awaitable_sync(awaitable):
+    """在同步上下文中运行异步可等待对象，必要时借助独立线程与事件循环。
+
+    无运行中的事件循环时直接用 ``asyncio.run``；否则在守护线程中新建事件
+    循环执行并同步等待，避免在已有循环内重入。
+
+    Args:
+        awaitable: 待执行的异步可等待对象。
+
+    Returns:
+        异步对象的执行结果。
+
+    Raises:
+        Exception: 异步对象在执行中抛出的原始异常。
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -300,6 +388,7 @@ def _run_awaitable_sync(awaitable):
     result: dict[str, object] = {}
 
     def _runner() -> None:
+        """在新事件循环中运行 awaitable 并捕获异常供主线程重新抛出。"""
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
@@ -318,6 +407,19 @@ def _run_awaitable_sync(awaitable):
 
 
 async def _execute_remote(command_id: int) -> tuple[bool, int, str, int]:
+    """连接节点执行修复命令并返回脱敏结果。
+
+    仅使用安装时记录的主机指纹连接；pip 类命令经受限索引与净化环境执行。
+
+    Args:
+        command_id: NodeRepairCommand 主键。
+
+    Returns:
+        (是否成功, 退出码, 截断脱敏日志, 耗时毫秒) 四元组。
+
+    Raises:
+        PluginPermissionError: 节点未记录 SSH 主机指纹，拒绝修复连接。
+    """
     from src.apps.node_manager.models import NodeRepairCommand
     from src.apps.node_manager.services.node_installer.credential_store import read_plain_credential
     from src.apps.node_manager.services.node_installer.ssh_executor import SshExecutor, redact_remote_log

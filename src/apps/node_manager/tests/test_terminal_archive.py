@@ -1,3 +1,4 @@
+"""终端录制归档 Worker 的单元测试：上传共享记录文件与输入校验。"""
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -7,6 +8,7 @@ from src.apps.node_manager.workers.terminal_archive import archive_terminal_reco
 
 
 def test_terminal_archive_uploads_the_shared_record_file(tmp_path) -> None:
+    """验证归档 Worker 把节点录制文件上传到约定的对象键。"""
     node_uuid = "11111111-1111-1111-1111-111111111111"
     session_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     node_dir = tmp_path / node_uuid
@@ -17,6 +19,7 @@ def test_terminal_archive_uploads_the_shared_record_file(tmp_path) -> None:
     uploaded: list[bytes] = []
 
     def upload(stream, _object_key, **_kwargs):
+        """模拟 S3 上传：记录流内容并返回成功。"""
         uploaded.append(stream.read())
         return True
 
@@ -34,11 +37,13 @@ def test_terminal_archive_uploads_the_shared_record_file(tmp_path) -> None:
 
 
 def test_terminal_archive_rejects_extra_task_fields() -> None:
+    """验证归档 Worker 拒绝包含多余字段的非法载荷。"""
     with pytest.raises(ValueError, match="载荷无效"):
         archive_terminal_record({"node_uuid": "a", "session_id": "b", "path": "/tmp/forged"})
 
 
 def test_terminal_archive_rejects_symlinked_node_directory(tmp_path) -> None:
+    """验证节点目录为符号链接时归档被拒绝以防路径穿越。"""
     node_uuid = "11111111-1111-1111-1111-111111111111"
     session_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     outside = tmp_path.parent / f"terminal-record-{session_id}"
