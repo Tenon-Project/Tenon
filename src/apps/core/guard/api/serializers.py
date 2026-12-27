@@ -1,4 +1,4 @@
-"""Guard API serializer。"""
+"""Guard 审批操作的 API 序列化器。"""
 from __future__ import annotations
 
 from collections.abc import Mapping

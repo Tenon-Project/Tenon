@@ -11,6 +11,7 @@ def test_value_error_detail_is_redacted() -> None:
 
     @guard_api
     def view(request):
+        """伪造抛 ValueError 的视图，验证错误脱敏。"""
         raise ValueError("secret=abc")
 
     response = view(APIRequestFactory().get("/api/guard/test"))
@@ -24,6 +25,7 @@ def test_type_error_detail_is_redacted() -> None:
 
     @guard_api
     def view(request):
+        """伪造抛 TypeError 的视图，验证错误脱敏。"""
         raise TypeError("bad value 123")
 
     response = view(APIRequestFactory().get("/api/guard/test"))

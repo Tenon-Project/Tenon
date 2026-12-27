@@ -44,6 +44,8 @@ def test_is_rate_limited_by_status_code() -> None:
     """带显式 status_code=429 的异常（非 pydantic_ai 来源）也判定为限流。"""
 
     class _StatusError(RuntimeError):
+        """携带显式 HTTP 状态码的伪造异常。"""
+
         status_code = 429
 
     assert _is_rate_limited(_StatusError()) is True

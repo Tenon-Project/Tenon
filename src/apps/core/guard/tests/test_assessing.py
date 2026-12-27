@@ -101,6 +101,7 @@ def test_async_assessor_defers_then_routes_to_approval() -> None:
     """自动化提交先落 assessing，异步评估后建阶段并发布待办。"""
 
     async def async_assessor(kind, payload):
+        """伪造异步评估器：恒定返回极高风险发现。"""
         return RiskFinding(
             assessor_id="ai",
             risk=Risk.CRITICAL,

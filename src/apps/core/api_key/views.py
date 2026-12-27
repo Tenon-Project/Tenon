@@ -211,7 +211,7 @@ class ApiKeyGrantAPIView(SerializerAPIView):
 
 
 class OAuthTokenAPIView(SerializerAPIView):
-    """``POST /api/oauth/token``：client_credentials / authorization_code。
+    """签发 OAuth 访问令牌（``POST /api/oauth/token``，client_credentials / authorization_code）。
 
     MCP 资源专用授权服务器端点（全局静态路由 /api/oauth/*）。
 
@@ -367,7 +367,7 @@ def _base_url(request: HttpRequest) -> str:
 
 
 class ProtectedResourceMetadataView(SerializerAPIView):
-    """``/.well-known/oauth-protected-resource``（RFC 9728）。"""
+    """返回受保护资源元数据文档（``/.well-known/oauth-protected-resource``，RFC 9728）。"""
 
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -392,7 +392,7 @@ class ProtectedResourceMetadataView(SerializerAPIView):
 
 
 class AuthorizationServerMetadataView(SerializerAPIView):
-    """``/.well-known/oauth-authorization-server``（RFC 8414）。
+    """返回授权服务器元数据文档（``/.well-known/oauth-authorization-server``，RFC 8414）。
 
     **无 ``registration_endpoint``**：客户端凭据（API Key）由面板管理面
     签发，不提供 RFC 7591 动态注册。不支持 refresh_token：step-up 短效

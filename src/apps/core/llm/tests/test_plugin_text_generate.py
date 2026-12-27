@@ -1,4 +1,4 @@
-"""Final-user model authorization for the plugin text gateway."""
+"""插件文本生成网关的最终用户模型授权测试。"""
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,19 +16,27 @@ from src.tests.security.fixtures import grant_user_codes
 
 
 def identity(source, user_id):
-    return PluginInvocationIdentity("training-core", user_id, (), "commit-test", source)
+    """构造插件调用身份：固定客户端标识与提交标识，来源与用户可控。"""
+    return PluginInvocationIdentity("text-client-fixture", user_id, (), "commit-test", source)
 
 
 @pytest.fixture
 def model(monkeypatch):
+    """伪造模型构建与 Agent：记录调用并断言工具参数不泄漏。"""
     calls = []
     def build(*args, **kwargs):
+        """记录模型构建调用并返回占位模型对象。"""
         calls.append(("build", args, kwargs))
         return SimpleNamespace(model=object())
     class Agent:
+        """伪造 pydantic_ai Agent：断言不携带工具并返回固定文本。"""
+
         def __init__(self, _model, **kwargs):
+            """构造时校验 kwargs 中不含 tools。"""
             assert "tools" not in kwargs
+
         async def run(self, prompt, **kwargs):
+            """记录运行调用并返回固定输出文本。"""
             calls.append(("run", prompt, kwargs))
             return SimpleNamespace(output="Accurate title")
     monkeypatch.setattr(service, "resolve_provider", lambda: SimpleNamespace(provider_key="example", model_name="default"))
@@ -39,6 +47,7 @@ def model(monkeypatch):
 
 @pytest.mark.django_db
 def test_final_user_model_grant_exact_and_revoked(model):
+    """最终用户模型授权须精确匹配模型名，改名或吊销后立即拒绝。"""
     allowed = User.objects.create(userName="allowed", password="x", passwordSalt="allowed")
     other = User.objects.create(userName="denied", password="x", passwordSalt="denied")
     grant_user_codes(allowed, "useAgent", group_key="editor_grant")
@@ -61,6 +70,7 @@ def test_final_user_model_grant_exact_and_revoked(model):
 
 @pytest.mark.django_db
 def test_final_user_missing_or_disabled_is_denied(model):
+    """用户缺失或已禁用时最终用户路径必须拒绝，不得回退系统默认。"""
     user = User.objects.create(userName="disabled", password="x", passwordSalt="disabled", disable=True)
     req = GenerateTextRequest(prompt="synthetic diff")
     assert not service._generate_text(identity("http", user.id), req).ok
@@ -69,6 +79,7 @@ def test_final_user_missing_or_disabled_is_denied(model):
 
 
 def test_worker_still_uses_system_default_without_final_user(model):
+    """worker 来源（无最终用户）仍使用系统默认模型与凭证。"""
     req = GenerateTextRequest(prompt="synthetic task name")
     assert service._generate_text(identity("worker", None), req).ok
     assert model == [("build", (), {"purpose": "plugin_text_generate"}), ("run", req.prompt, {})]
@@ -76,7 +87,7 @@ def test_worker_still_uses_system_default_without_final_user(model):
 
 @pytest.mark.django_db
 def test_real_gateway_sends_one_bounded_no_tool_http_request():
-    """Use the actual adapter/governance/LLM client against a local protocol fixture."""
+    """用真实适配器/治理/LLM 客户端对本地协议夹具发起一次有界无工具 HTTP 请求。"""
     captured = []
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):

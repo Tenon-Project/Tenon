@@ -202,7 +202,7 @@ async def _wait_stream_event(request_id: str, timeout: float = DEFAULT_WAIT_TIME
                 block=block_ms,
             )
             if result:
-                # result: [(stream_key, [(msg_id, {data: ...})])]
+                # 结构：[(stream_key, [(msg_id, {data: ...})])]
                 _, messages = result[0]
                 message_id, fields = messages[0]
                 last_stream_id = message_id
