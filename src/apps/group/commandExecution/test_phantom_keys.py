@@ -1,4 +1,4 @@
-"""P1-7 幻键对账测试：node_usage_ 读取方改读真实键 + command_result_ 补写入方。
+"""幻键对账测试（P1-7）：node_usage_ 读取方改读真实键 + command_result_ 补写入方。
 
 此前两条链各自断链：
 - ``NodePortAdapter.get_usage`` 读 ``node_usage_{uuid}`` —— 一个从无生产写入方的
@@ -45,9 +45,10 @@ def _real_usage_frame() -> dict:
 
 
 class NodeUsagePortReconciliationTests(BaseTestCase):
-    """SDK 节点用量读数面改读真实键、解析真实帧。"""
+    """节点用量读数面（SDK）改读真实键、解析真实帧。"""
 
     def setUp(self):
+        """创建用于用量读取测试的节点。"""
         super().setUp()
         self.node = self.create_node("p17-node-usage")
 
@@ -105,6 +106,7 @@ class _ResultFileWriter:
     """按 ClusterExecuteResult 语义把节点 stdout 写入权威结果文件。"""
 
     def __init__(self, save_dir: str, result_uuid, lines: list[str]):
+        """按结果 UUID 在指定目录写入节点输出文件。"""
         self.result_uuid = result_uuid
         import os
 
@@ -115,7 +117,7 @@ class _ResultFileWriter:
 
 
 def _same_thread_sync_to_async(func, **kwargs):
-    """（保留备查）不再使用：writer 测试改用 TransactionTestCase。
+    """保留备查：不再使用，writer 测试改用 TransactionTestCase。
 
     ``sync_to_async`` 跨线程读 django TestCase 的未提交事务数据不可见，
     多线程 DB 测试须用 TransactionTestCase（既有口径：
@@ -123,6 +125,7 @@ def _same_thread_sync_to_async(func, **kwargs):
     """
 
     async def wrapper(*args, **wkwargs):
+        """直接同步调用原函数（不做跨线程切换）。"""
         return func(*args, **wkwargs)
 
     return wrapper
@@ -138,6 +141,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
     """
 
     def setUp(self):
+        """准备管理员账户、结果落盘目录与文件清理列表。"""
         super().setUp()
         from django.apps import apps as django_apps
 
@@ -147,6 +151,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         self._created_files: list[str] = []
 
     def tearDown(self):
+        """删除本用例创建的节点结果文件。"""
         for path in self._created_files:
             try:
                 os.remove(path)
@@ -155,7 +160,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         super().tearDown()
 
     def _bootstrap_admin(self):
-        """TransactionTestCase 无 BaseTestCase 的测试用户夹具，自建 admin。"""
+        """无测试用户夹具可用，自建管理员账户。"""
         from src.apps.user_manager.models import User
 
         from src.apps.permission_manager.models import (
@@ -192,6 +197,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         return user
 
     def _create_node(self, name: str):
+        """创建测试节点。"""
         from src.apps.node_manager.models import Node
 
         node_uuid = str(uuid.uuid4())
@@ -203,6 +209,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         )
 
     def _create_group(self, name: str):
+        """创建测试集群。"""
         from src.apps.group.manager.models import Node_Group
 
         return Node_Group.objects.create(
@@ -210,6 +217,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         )
 
     def _make_task_and_result(self, task, node, hostname: str, lines: list[str]) -> str:
+        """为节点创建执行结果行并把输出写入结果文件。"""
         from src.apps.node_manager.models import Node_BaseInfo
 
         Node_BaseInfo.objects.update_or_create(
@@ -226,6 +234,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         return str(result_uuid)
 
     def _path(self, result_uuid) -> str:
+        """返回结果文件的完整路径。"""
         import os
 
         return os.path.join(self.save_dir, str(result_uuid))
@@ -335,7 +344,7 @@ class CommandResultWriterReconciliationTests(TransactionTestCase):
         self.assertIn("===== [node host-e2e] =====", reader_lines)
 
     def test_read_recent_lines_missing_file_returns_empty(self):
-        """_read_recent_lines 对不存在的文件返回空列表（不抛错）。"""
+        """尾部行读取函数对不存在的文件返回空列表（不抛错）。"""
         self.assertEqual(_read_recent_lines(self._path(uuid.uuid4()), 100), [])
 
 
@@ -347,13 +356,17 @@ class CommandResultReaderGuardTests(BaseTestCase):
     """
 
     def setUp(self):
+        """构造带 command.read 权限的测试插件实例。"""
         super().setUp()
         from src.apps.plugin.base import BasePlugin, PluginContext
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
 
         class ConcretePlugin(BasePlugin):
+            """测试用最小插件实现。"""
+
             def on_load(self):
+                """插件加载钩子（测试桩，无实际逻辑）。"""
                 pass
 
         ctx = PluginContext(
@@ -371,6 +384,7 @@ class CommandResultReaderGuardTests(BaseTestCase):
         self._created_files: list[str] = []
 
     def tearDown(self):
+        """删除本用例创建的节点结果文件。"""
         for path in self._created_files:
             try:
                 os.remove(path)
@@ -379,6 +393,7 @@ class CommandResultReaderGuardTests(BaseTestCase):
         super().tearDown()
 
     def _actor(self, user, groups):
+        """构造 actor 权限上下文（用户 + 可访问集群列表）。"""
         return {"user_id": user.id, "is_superuser": False, "allowed_node_groups": groups}
 
     def test_get_command_result_denotes_cross_group(self):

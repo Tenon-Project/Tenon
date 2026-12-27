@@ -22,13 +22,24 @@ class GroupTaskResultUtil:
     __map: dict
 
     def __init__(self, node_uuid):
+        """绑定节点 UUID 并初始化进程运行时映射表。"""
         self.__node_uuid = node_uuid
         self.__map = {}
 
     def __cache_key(self, task_uuid: str, process_id: str) -> str:
+        """构造任务执行开始时间的缓存键（任务 + 节点 + 进程标记）。"""
         return f'group_task_executing_{task_uuid}_{self.__node_uuid}_{process_id}'
 
     async def handle_task_start(self, data: dict):
+        """处理节点上报的任务开始事件。
+
+        校验事件数据后创建输出目录、审计记录与执行批次，并登记进程运行时；
+        执行次数耗尽时静默跳过，任务不存在或时间戳非法时抛 ValueError。
+
+        Args:
+            data: 节点上报的事件数据，需包含 uuid（任务）、timestamp（开始时间）
+                与 mark（进程标记）。
+        """
         task_uuid = data.get('uuid')
         start_timestamp = data.get('timestamp')
         process_id = data.get('mark')

@@ -17,6 +17,7 @@ COMMAND_DISPATCH_NODE_PERMISSION = PERM_NODE_TERMINAL_CONNECT
 
 
 def getClusterExecute_by_uuid(uuid) -> ClusterExecute:
+    """按 UUID 查询集群命令执行任务；不存在时返回 None。"""
     return ClusterExecute.objects.filter(uuid=uuid).first()
 
 

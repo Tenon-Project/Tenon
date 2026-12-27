@@ -1,4 +1,4 @@
-"""CommandDispatcher — 集群命令批量/并发/熔断分发引擎。
+"""集群命令批量/并发/熔断分发引擎 CommandDispatcher。
 
 负责将集群命令按策略分发到各节点，支持：
 - 分批执行（batch_size 控制并发数）
@@ -108,6 +108,7 @@ async def write_task_command_result_cache(task_uuid: str) -> int:
     ——缓存不是权威源，不应阻断任务收尾。
     """
     def _do_build() -> list[str]:
+        """从数据库收集各节点结果文件并拼装带分隔行的聚合行。"""
         from django.apps import apps as django_apps
         from src.apps.group.commandExecution.models import ClusterExecuteResult
 
@@ -153,6 +154,7 @@ def _resolve_shell_variables(shell: str, node: Node, task: ClusterExecute) -> st
     替换后若仍有未识别的 ${...} 模式，打印警告但不阻断（可能是 shell 原生语法）。
     """
     def _replacer(match: re.Match) -> str:
+        """单个变量占位符的替换回调；未注册或解析异常时按规则回退。"""
         # 带点号的变量: ${node.xxx}, ${group.xxx}, ${task.xxx}
         if match.group(1):
             full_key = f"${{{match.group(1)}.{match.group(2)}}}"
@@ -225,6 +227,7 @@ class CommandDispatcher:
     """
 
     def __init__(self, task: ClusterExecute, selection):
+        """绑定任务与节点选择，初始化分发策略、中止状态与结果收集器。"""
         self._task = task
         self._selection = selection
         self._task_uuid = str(task.uuid)
@@ -386,6 +389,7 @@ class CommandDispatcher:
                 await manager.start({"uuid": self._task_uuid, "request_id": request_id})
 
                 async def _consume_stream() -> _NodeResult:
+                    """消费 RPC 输出流，汇总返回码与错误为单节点执行结果。"""
                     final_code: int | None = None
                     final_error = ""
                     stream_error = ""
@@ -649,6 +653,7 @@ class CommandDispatcher:
     async def _save_task(self, **kwargs) -> int:
         """同步 ORM 更新包装为异步，且不能覆盖已终态的任务。"""
         def _do_save():
+            """仅更新非终态任务的指定字段，返回受影响行数。"""
             return ClusterExecute.objects.filter(
                 uuid=self._task_uuid,
                 phase__in=NONTERMINAL_EXECUTION_PHASES,
@@ -691,10 +696,13 @@ class CommandDispatcher:
         return False
 
     async def _is_persistently_aborted(self) -> bool:
+        """从数据库确认任务是否已处于 aborted 终态。"""
         return await self._current_phase() == "aborted"
 
     async def _current_phase(self) -> str | None:
+        """读取任务当前阶段；任务不存在时返回 None。"""
         def _load_phase() -> str | None:
+            """查询任务当前的 phase 字段；任务不存在时返回 None。"""
             return (
                 ClusterExecute.objects.filter(uuid=self._task_uuid)
                 .values_list("phase", flat=True)

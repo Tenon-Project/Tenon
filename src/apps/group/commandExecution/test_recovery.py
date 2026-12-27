@@ -1,4 +1,4 @@
-"""P1-2 集群命令执行（command.execute）半死态恢复测试。
+"""集群命令执行（command.execute）半死态恢复测试（P1-2）。
 
 覆盖场景（AGENTS 验收规则映射）：
 - pending 孤儿：超过 10min 未派发 → 补投重派（幂等键含小时桶）；未超龄不补投
@@ -37,6 +37,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
     """恢复调度任务行为。"""
 
     def setUp(self):
+        """准备测试集群与管理员用户，并订阅命令失败事件用于断言。"""
         super().setUp()
         from src.apps.core.events.bus import default_event_bus
 
@@ -52,6 +53,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
             default_event_bus.subscribe(event_type, self._capture_ref)
 
     def tearDown(self):
+        """退订命令失败事件，恢复事件总线默认状态。"""
         from src.apps.core.events.bus import default_event_bus
 
         for event_type in self._event_types:
@@ -62,9 +64,11 @@ class CommandExecutionRecoveryTests(BaseTestCase):
         super().tearDown()
 
     def _capture_event(self, event):
+        """记录捕获到的事件类型。"""
         self._captured_events.append(event.event_type)
 
     def _make_task(self, phase: str, **extra) -> ClusterExecute:
+        """创建指定阶段的集群命令执行任务。"""
         kw = dict(
             group=self.group,
             user=self.user,
@@ -77,6 +81,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
     # --- pending 补投 ---
 
     def test_stale_pending_is_requeued_with_hourly_bucket_key(self):
+        """超过 10 分钟未派发的 pending 任务按「每任务 + 小时桶」幂等键补投。"""
         from unittest.mock import patch
 
         task = _backdate(
@@ -102,6 +107,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
         self.assertEqual(task.phase, "pending")
 
     def test_fresh_pending_is_not_touched(self):
+        """未超龄的 pending 任务不被补投。"""
         from unittest.mock import patch
 
         task = self._make_task("pending")
@@ -117,6 +123,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
     # --- canary / running 收敛 ---
 
     def test_stale_canary_converges_to_failed_and_publishes(self):
+        """超龄 canary 任务收敛为 failed 并发布命令失败事件。"""
         task = _backdate(
             self._make_task("canary", started_at=None, total_nodes=2),
             started_at=timezone.now() - timedelta(hours=2),
@@ -132,6 +139,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
         self.assertEqual(self._captured_events, [ClusterEventTypes.CLUSTER_COMMAND_FAILED])
 
     def test_stale_running_converges_to_failed(self):
+        """超龄 running 任务收敛为 failed，成功计数保留原值。"""
         task = self._make_task("running", total_nodes=3, succeeded=1)
         _backdate(task, started_at=timezone.now() - timedelta(hours=7))
         result = recover_stale_command_executions()
@@ -145,6 +153,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
         self.assertIn(ClusterEventTypes.CLUSTER_COMMAND_FAILED, self._captured_events)
 
     def test_fresh_running_is_not_touched(self):
+        """未超龄的 running 任务不被收敛。"""
         task = self._make_task("running")
         _backdate(task, started_at=timezone.now() - timedelta(minutes=5))
         result = recover_stale_command_executions()
@@ -179,6 +188,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
         self.assertEqual(task.phase, "failed")
 
     def test_terminal_phases_are_untouched(self):
+        """终态（aborted/completed）任务不被恢复流程触碰、不补投。"""
         from unittest.mock import patch
 
         aborted = self._make_task("aborted", abort_reason="用户中止")
@@ -196,7 +206,7 @@ class CommandExecutionRecoveryTests(BaseTestCase):
         self.assertEqual(self._captured_events, [])
 
     def test_paused_task_is_not_converged(self):
-        """paused 是用户显式暂停（审批 pending 恢复链路），回收不得代终态。"""
+        """用户显式暂停（paused，审批 pending 恢复链路）的任务不得被回收代终态。"""
         task = self._make_task("paused")
         _backdate(task, started_at=timezone.now() - timedelta(days=1))
         result = recover_stale_command_executions()
@@ -229,9 +239,10 @@ class CommandExecutionRecoveryTests(BaseTestCase):
 
 
 class CommandExecuteHandlerGuardTests(BaseTestCase):
-    """worker 侧 handler 的 claim 守卫（防重复派发/防命令双跑）。"""
+    """命令执行 handler 的 claim 守卫（worker 侧，防重复派发/防命令双跑）。"""
 
     def setUp(self):
+        """准备测试集群并拦截实际命令分发入口。"""
         super().setUp()
         from unittest.mock import patch, MagicMock
 
@@ -244,20 +255,24 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         self.mock_sync.return_value = MagicMock()
 
     def tearDown(self):
+        """停止命令分发入口拦截。"""
         self._patch_sync.stop()
         super().tearDown()
 
     def _call_handler(self, task_uuid: str) -> dict:
+        """以指定任务 UUID 调用 worker 侧命令执行 handler。"""
         from src.apps.workers.handlers import handle_command_execute
 
         return handle_command_execute({"task_uuid": task_uuid})
 
     def _make(self, phase: str, **extra) -> ClusterExecute:
+        """创建指定阶段的 ClusterExecute 任务。"""
         return ClusterExecute.objects.create(
             group=self.group, user=self.admin_user, shell="echo x", phase=phase, **extra,
         )
 
     def test_pending_without_claim_dispatches_and_writes_claim(self):
+        """无 claim 的 pending 任务正常分发，并在分发前写入 started_at。"""
         task = self._make("pending")
         result = self._call_handler(str(task.uuid))
 
@@ -267,6 +282,7 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         self.assertIsNotNone(task.started_at, "分发前必须写 claim，供双 worker 竞争")
 
     def test_pending_with_recent_claim_skips_second_dispatch(self):
+        """近期已有 claim 的 pending 任务跳过二次分发。"""
         task = self._make("pending")
         _backdate(task, started_at=timezone.now() - timedelta(minutes=1))
         result = self._call_handler(str(task.uuid))
@@ -276,7 +292,7 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         self.mock_sync.assert_not_called()
 
     def test_pending_with_stale_startup_claim_redispatches(self):
-        """dispatcher 在写 started_at 后、派发到节点前崩溃 → 超龄重 claim。"""
+        """分发器写入 started_at 后、派发到节点前崩溃 → 超龄重 claim。"""
         task = self._make("pending")
         _backdate(task, started_at=timezone.now() - timedelta(minutes=20))
         result = self._call_handler(str(task.uuid))
@@ -292,6 +308,7 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         )
 
     def test_running_phase_never_redispatches(self):
+        """运行中（running）任务一律拒绝重派（防命令双跑）。"""
         task = self._make("running")
         _backdate(task, started_at=timezone.now() - timedelta(days=2))
         result = self._call_handler(str(task.uuid))
@@ -303,6 +320,7 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         self.assertEqual(task.phase, "running")
 
     def test_paused_phase_is_not_dispatched(self):
+        """暂停（paused）状态的任务不执行分发。"""
         task = self._make("paused")
         result = self._call_handler(str(task.uuid))
 
@@ -310,6 +328,7 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         self.mock_sync.assert_not_called()
 
     def test_terminal_phases_are_idempotent_noops(self):
+        """终态任务重复调用 handler 均为幂等跳过，不触碰分发。"""
         for phase in ("completed", "failed", "aborted"):
             task = self._make(phase, **self._terminal_kwargs(phase))
             result = self._call_handler(str(task.uuid))
@@ -318,6 +337,7 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         self.mock_sync.assert_not_called()
 
     def _terminal_kwargs(self, phase: str) -> dict:
+        """构造终态阶段所需的附加字段（完成时间或中止原因）。"""
         extra = {}
         if phase in ("completed", "failed"):
             extra["completed_at"] = timezone.now()
@@ -326,10 +346,12 @@ class CommandExecuteHandlerGuardTests(BaseTestCase):
         return extra
 
     def test_missing_task_returns_error_not_crash(self):
+        """任务不存在时 handler 返回错误结果而非崩溃。"""
         result = self._call_handler(str(uuid.uuid4()))
         self.assertFalse(result["success"])
 
     def test_missing_uuid_returns_error(self):
+        """缺少 task_uuid 参数时 handler 返回错误结果。"""
         from src.apps.workers.handlers import handle_command_execute
 
         result = handle_command_execute({})

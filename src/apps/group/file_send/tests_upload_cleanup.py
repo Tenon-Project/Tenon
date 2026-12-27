@@ -19,7 +19,10 @@ from src.apps.group.file_send.upload_cleanup import (
 
 
 class FileSendTempUploadCleanupTests(SimpleTestCase):
+    """临时上传对象清理任务的行为测试。"""
+
     def test_cleanup_deletes_only_expired_core_temp_objects(self):
+        """仅删除核心前缀下的过期临时对象；未过期与非核心对象保留。"""
         now = timezone.now()
         old_name = f"{TEMP_UPLOAD_OBJECT_PREFIX}{'a' * 64}"
         recent_name = f"{TEMP_UPLOAD_OBJECT_PREFIX}{'b' * 64}"
@@ -58,6 +61,7 @@ class FileSendTempUploadCleanupTests(SimpleTestCase):
         )
 
     def test_cleanup_keeps_object_when_timestamp_is_unavailable(self):
+        """对象时间戳不可用时保留对象并计入跳过计数。"""
         now = timezone.now()
         client = MagicMock()
         client.list_objects.return_value = (
@@ -79,6 +83,7 @@ class FileSendTempUploadCleanupTests(SimpleTestCase):
         client.remove_object.assert_not_called()
 
     def test_worker_payload_rejects_unknown_and_reports_cleanup_result(self):
+        """处理器载荷拒绝未知/非法字段，并回报清理统计。"""
         with self.assertRaises(ValueError):
             CleanupTempUploadsPayload.parse({"limit": 10, "unexpected": True})
         with self.assertRaises(ValueError):

@@ -9,6 +9,8 @@ from src.apps.node_manager.models import Node
 
 
 class GroupTask(models.Model):
+    """集群定时任务主记录：定义任务的执行方式、周期、命令与执行配额。"""
+
     uuid = models.UUIDField("uuid", primary_key=True, unique=True, default=uuid.uuid4, editable=False)
     name = models.CharField("任务名称", max_length=64, unique=True)
     node_group = models.ForeignKey(to=Node_Group, on_delete=models.CASCADE, related_name='group_tasks')
@@ -53,6 +55,8 @@ class GroupTask(models.Model):
 
 
 class GroupTask_Cycle(models.Model):
+    """任务周期配置：每周哪些天、在什么时刻执行。"""
+
     group_task = models.ForeignKey(to="GroupTask", on_delete=models.CASCADE, related_name='group_task_cycles')
     time = models.TimeField("执行时间")
     sunday = models.BooleanField("周日", default=False, null=False)
@@ -69,6 +73,8 @@ class GroupTask_Cycle(models.Model):
 
 
 class Group_Task_Audit(models.Model):
+    """任务单次执行审计：按节点记录状态、起止时间、返回码与输出摘要。"""
+
     uuid = models.UUIDField("uuid", primary_key=True, default=uuid.uuid4, editable=False)
     group_task = models.ForeignKey(to="GroupTask", on_delete=models.CASCADE, related_name='group_task_audits')
     node = models.ForeignKey(to=Node, on_delete=models.CASCADE, related_name='group_task_audits')
@@ -139,5 +145,6 @@ class GroupTaskDependency(models.Model):
         ]
 
     def clean(self):
+        """校验依赖边合法性：任务不能依赖自身。"""
         if self.downstream_id == self.upstream_id:
             raise ValidationError("任务不能依赖自己")

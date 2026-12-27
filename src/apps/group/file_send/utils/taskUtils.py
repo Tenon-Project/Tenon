@@ -3,9 +3,11 @@ from src.apps.node_manager.models import Node
 
 
 def exists_task_by_uuid(uuid):
+    """判断分发任务是否存在。"""
     return File_DistributionTask.objects.filter(uuid=uuid).exists()
 
 async def aexists_task_by_uuid(uuid):
+    """异步判断分发任务是否存在。"""
     return File_DistributionTask.objects.filter(uuid=uuid).aexists()
 
 
@@ -47,4 +49,5 @@ def get_task_file_name(task: File_DistributionTask, file_hash: str) -> str | Non
     )
 
 def exists_node_in_task(task: File_DistributionTask, node: Node):
+    """判断节点是否在任务的分发进度列表中。"""
     return task.progress.filter(node=node).exists()

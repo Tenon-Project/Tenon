@@ -1,4 +1,4 @@
-"""V2 集群文件分发服务 — 基于 FileBundle + NodeCommandBus 的新分发流程。"""
+"""集群文件分发服务 V2 —— 基于 FileBundle + NodeCommandBus 的新分发流程。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -77,7 +77,7 @@ class RetryFailedNodesResult:
 
 
 class FileSendServiceV2:
-    """V2 文件分发服务 — 单文件/目录/压缩包分发，支持进度上报与回滚。"""
+    """文件分发服务（V2）—— 单文件/目录/压缩包分发，支持进度上报与回滚。"""
 
     # Node DeployBundleService 的公开协议上限为 5000，Panel 不得
     # 创建一个 Node 必然拒绝的任务。
@@ -98,6 +98,7 @@ class FileSendServiceV2:
 
     @staticmethod
     def dispatch_idempotency_key(task_uuid: str, generation: int) -> str:
+        """构造派发任务的幂等键（任务 UUID + 派发代次）。"""
         return f"file-send:{task_uuid}:{int(generation)}"
 
     @staticmethod
@@ -125,6 +126,7 @@ class FileSendServiceV2:
 
     @staticmethod
     def enqueue_dispatch_on_commit(task_uuid: str, generation: int) -> None:
+        """在事务提交后入队派发任务，避免事务内触发 worker 副作用。"""
         normalized_task_uuid = str(task_uuid)
         normalized_generation = int(generation)
         transaction.on_commit(
@@ -311,7 +313,7 @@ class FileSendServiceV2:
 
     @staticmethod
     def dispatch_task(task_uuid: str, generation: int) -> bool:
-        """Worker 方法：向任务关联的所有节点发送 V2 分发命令。
+        """供 worker 调用的分发方法：向任务关联的所有节点发送 V2 分发命令。
 
         幂等保护 — 仅 pending 状态的任务可被分发，
         并发 worker 竞态通过 select_for_update 行锁防止重复下发。

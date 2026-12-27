@@ -23,11 +23,13 @@ from src.util.requestUtils import get_user_id_from_request, get_node_uuid_from_r
 DOWNLOAD_URL_EXPIRES = 15 * 60
 MAX_FILE_NAME_LENGTH = 255
 def _can_access_group(user, group) -> bool:
+    """判断用户是否有权访问指定集群（对象级授权校验）。"""
     from src.apps.group.manager.repositories.group_access_repository import (
         GroupAccessRepository,
     )
     return bool(user and GroupAccessRepository.can_access_group(user, group))
 def _validate_file_hash(file_hash: str) -> bool:
+    """校验文件哈希是否为合法的 SHA-256 十六进制串。"""
     return is_valid_sha256_hex(file_hash)
 @api_permission(PERM_CLUSTER_FILE_SEND)
 def get_distribution_tasks(request: HttpRequest) -> HttpResponse:
@@ -233,6 +235,7 @@ def get_distribution_task_info(request: HttpRequest, task_id: str = None) -> Htt
         }
     })
 def download_file(request: HttpRequest) -> HttpResponse:
+    """节点换取文件下载预签名 URL 的授权接口（仅节点可调用）。"""
     task_id = request.query_params.get('task')
     file_id = request.query_params.get('file')
     node_uuid = get_node_uuid_from_request(request)

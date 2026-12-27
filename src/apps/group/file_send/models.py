@@ -8,6 +8,8 @@ from src.apps.user_manager.models import User
 
 
 class File_DistributionTask(models.Model):
+    """文件分发任务（旧版 V1）：集群维度的分发记录与各节点进度。"""
+
     uuid = models.UUIDField("节点UUID", primary_key=True, unique=True, default=uuid.uuid4, editable=False)
     group = models.ForeignKey(Node_Group, on_delete=models.CASCADE)  # 分发集群
     files = models.ManyToManyField("FileDistribution_FileList", related_name='files')
@@ -21,6 +23,8 @@ class File_DistributionTask(models.Model):
         db_table_comment = '文件分发任务'
 
     class Progress(models.Model):
+        """任务在单个节点上的分发进度与成败文件明细。"""
+
         PROGRESS_CHOICES = [
             ('Activity', 'Activity'),
             ('Success', 'Success'),
@@ -38,6 +42,8 @@ class File_DistributionTask(models.Model):
 
 
 class FileDistribution_FileList(models.Model):
+    """分发文件清单：按哈希去重的文件记录及其在各任务下的文件名映射。"""
+
     file_name = models.ManyToManyField('FileName')
     file_hash = models.CharField("文件哈希", max_length=255, unique=True)
     upload_time = models.DateTimeField("文件上传时间", auto_now_add=True)
@@ -48,6 +54,8 @@ class FileDistribution_FileList(models.Model):
         db_table_comment = "文件分发任务 - 文件列表"
 
     class FileName(models.Model):
+        """文件在某个分发任务下的文件名记录。"""
+
         task = models.ForeignKey(File_DistributionTask, null=False, on_delete=models.CASCADE)
         name = models.CharField(max_length=255)
 
@@ -76,7 +84,10 @@ class FileBundle(models.Model):
 
 
 class FileBundleEntryQuerySet(models.QuerySet):
+    """文件包条目查询集：创建前自动补算相对路径哈希。"""
+
     def bulk_create(self, objs, *args, **kwargs):
+        """批量创建条目前，为每个条目计算 rel_path_hash。"""
         objs = list(objs)
         for obj in objs:
             obj.rel_path_hash = hashlib.sha256(obj.rel_path.encode("utf-8")).hexdigest()
@@ -95,6 +106,7 @@ class FileBundleEntry(models.Model):
     objects = FileBundleEntryQuerySet.as_manager()
 
     def save(self, *args, **kwargs):
+        """保存前重算相对路径哈希，保证唯一约束输入为最新值。"""
         self.rel_path_hash = hashlib.sha256(self.rel_path.encode("utf-8")).hexdigest()
         return super().save(*args, **kwargs)
 
@@ -104,7 +116,7 @@ class FileBundleEntry(models.Model):
 
 
 class DistributionTaskV2(models.Model):
-    """V2 文件分发任务"""
+    """文件分发任务（V2 版）：基于文件包的新一代分发记录与派发租约字段。"""
     STATUS_CHOICES = [
         ("pending", "待执行"),
         ("waiting_guard", "等待确认/审批"),
@@ -142,7 +154,7 @@ class DistributionTaskV2(models.Model):
 
 
 class DistributionNodeProgress(models.Model):
-    """V2 分发任务中单个节点的进度"""
+    """分发任务（V2）中单个节点的进度与错误记录。"""
     STATUS_CHOICES = [
         ("pending", "待分发"),
         ("downloading", "下载中"),
