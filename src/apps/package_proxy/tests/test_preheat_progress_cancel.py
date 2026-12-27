@@ -26,7 +26,10 @@ from src.apps.package_proxy.services.resolver import run_owned_pip
 
 
 class PreheatProgressCancelTests(TransactionTestCase):
+    """预热进度、取消与管理投影回归。"""
+
     def setUp(self):
+        """预置源组与处于解析阶段的预热任务。"""
         self.group = SourceGroup.objects.create(group_id="progress", name="Progress test", index_hosts=[], file_hosts=[])
         self.job = PreheatJob.objects.create(requested_by="42", requirements_text="demo==1.0\n", group=self.group,
             idempotency_key="progress", target={"platform": "linux", "architecture": "x86_64", "python_version": "3.12"})
@@ -42,6 +45,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         self.assertEqual(PreheatJob.objects.get(pk=job_id).progress_json, {})
 
     def test_cancelled_worker_restart_recovers_new_protocol_only(self):
+        """已取消任务重启恢复仅处理新协议，旧 cancel_requested 不动。"""
         from src.apps.package_proxy.tasks import handle_enqueue_recovery
         preheats.update_progress(self.job, stage="resolver")
         self.assertTrue(preheats.request_cancel(self.job))
@@ -55,6 +59,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         self.assertEqual(legacy.status, "cancel_requested")
 
     def test_actual_child_exit_and_duplicate_does_not_ack_early(self):
+        """真实子进程退出与重复取消请求不提前确认。"""
         with TemporaryDirectory() as temp, ThreadPoolExecutor(max_workers=1) as pool:
             marker = Path(temp) / "pid"
             def child():
@@ -83,6 +88,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
             self.assertEqual(self.job.status, "cancelled")
 
     def test_cancel_waiting_shared_does_not_modify_existing_download(self):
+        """取消等待共享下载不修改既有下载事实。"""
         snapshot = catalog.ensure_snapshot(self.group, "demo")
         artifact = catalog.ensure_artifact(snapshot, kind=Artifact.KIND_WHEEL, original_filename="demo-1.0-py3-none-any.whl", source_url="https://source.example/file.whl")
         claim = catalog.claim_download(artifact, holder="online")
@@ -107,6 +113,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         self.assertEqual(artifact.status, Artifact.STATUS_FETCHING)
 
     def test_new_preheat_download_uses_shared_worker_and_retains_ready_artifact(self):
+        """新预热下载走共享 Worker 并保留已就绪 artifact。"""
         from src.apps.package_proxy.tasks import handle_stream
         snapshot = catalog.ensure_snapshot(self.group, "demo")
         artifact = catalog.ensure_artifact(snapshot, kind=Artifact.KIND_WHEEL, original_filename="demo-1.0-py3-none-any.whl", source_url="https://source.example/file.whl")
@@ -127,6 +134,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         self.assertEqual(ready.status, Artifact.STATUS_READY)
 
     def test_failure_context_is_safe_and_stale_attempt_cannot_overwrite_retry(self):
+        """失败上下文安全脱敏，过期尝试不覆盖重试。"""
         mirror = Mirror.objects.create(group=self.group, index_url="https://source.example/simple/")
         with patch("src.apps.package_proxy.services.index_refresh.health.fetch_one", side_effect=httpx.ReadTimeout("do-not-show-token")):
             with self.assertRaisesRegex(preheats.PreheatError, "ReadTimeout"):
@@ -151,6 +159,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         self.assertEqual(new.failure_reason, "")
 
     def test_live_network_observation_is_not_readable_cursor_and_stale_rate_is_hidden(self):
+        """实时网络观测非可读游标，过期速率被隐藏。"""
         now = timezone.now()
         preheats.update_progress(self.job, stage="fetch_file", package="demo", filename="demo.whl",
                                  downloaded_bytes=1024, total_bytes=8192, shared=True,
@@ -171,6 +180,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
         self.assertNotIn("received_bytes", row["progress"])
 
     def test_shared_attempt_sample_is_projected_while_worker_waits(self):
+        """共享尝试采样在 Worker 等待期间被投影。"""
         from src.apps.package_proxy.services.transfer_progress import TransferProgress
         snapshot = catalog.ensure_snapshot(self.group, "demo")
         artifact = catalog.ensure_artifact(snapshot, kind=Artifact.KIND_WHEEL,
@@ -209,6 +219,7 @@ class PreheatProgressCancelTests(TransactionTestCase):
                     future.result(timeout=5)
 
     def test_real_pip_missing_distribution_and_conflict_are_credential_free(self):
+        """真实 pip 缺包与依赖冲突诊断不含凭证。"""
         from src.apps.package_proxy.services.preheat_diagnostics import resolver_diagnostic
         with TemporaryDirectory() as directory:
             def pip(*requirements):

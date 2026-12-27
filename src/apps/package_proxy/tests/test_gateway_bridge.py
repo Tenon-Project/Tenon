@@ -228,6 +228,7 @@ class GatewayBridgeTests(BaseTestCase):
         )
 
     def test_evicted_file_reuses_existing_index_link(self):
+        """已逐出文件复用既有索引链接重新解析。"""
         import hashlib
         from src.apps.package_proxy.models import Artifact
         from src.apps.package_proxy.services import catalog, maintenance
@@ -261,6 +262,7 @@ class GatewayBridgeTests(BaseTestCase):
             self.assertEqual(enqueue.call_args.args[:2], ("package_download", "package_proxy:stream"))
 
     def test_gateway_reads_internal_objects_even_when_public_tls_is_untrusted(self):
+        """公网 TLS 不受信时网关仍读内部对象（直连内部端点）。"""
         import hashlib
         from src.apps.package_proxy.services import catalog, streams
 

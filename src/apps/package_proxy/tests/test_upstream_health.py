@@ -52,6 +52,7 @@ class FetchProjectPageTests(TestCase):
     """受控客户端语义。"""
 
     def setUp(self):
+        """注入受控 DNS 解析，隔离真实网络。"""
         def resolve(url, **kwargs):
             scheme, host, port = outbound.origin(url)
             address = "192.168.1.10" if host == "private.example" else "8.8.8.8"
@@ -139,6 +140,7 @@ class FetchProjectPageTests(TestCase):
         self.assertEqual(result.entries[0].url, "https://files.pythonhosted.org/packages/pkg.whl")
 
     def test_private_redirect_and_file_candidate_rejected(self):
+        """私网重定向与私网/非安全文件候选被拒绝。"""
         group = _group("g2")
         mirror = _mirror(group)
         seen = []
@@ -160,6 +162,7 @@ class FetchProjectPageTests(TestCase):
         self.assertEqual([entry.filename for entry in result.entries], ["torch.whl"])
 
     def test_explicit_private_mirror_same_origin_allowed(self):
+        """显式配置的私网镜像同源允许。"""
         mirror = _mirror(_group(), "https://private.example/simple")
         def handler(request):
             return httpx.Response(200, text='<a href="/packages/pkg.whl">pkg.whl</a>',

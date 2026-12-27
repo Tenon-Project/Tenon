@@ -1,3 +1,5 @@
+"""流式下载、镜像排序与故障切换行为。"""
+
 import hashlib
 from datetime import timedelta
 from unittest.mock import Mock, patch
@@ -12,7 +14,10 @@ from src.apps.package_proxy.services.leases import ATTEMPT_LEASE_SECONDS
 
 
 class StreamTests(TestCase):
+    """流式下载与镜像选择行为。"""
+
     def setUp(self):
+        """预置源组、产物与下载声明。"""
         self.group = SourceGroup.objects.create(group_id="stream", name="stream")
         self.data = b"x" * streams.PART_SIZE + b"end"
         self.artifact = catalog.ensure_artifact(
@@ -23,6 +28,7 @@ class StreamTests(TestCase):
         self.claim = catalog.claim_download(self.artifact, holder="worker")
 
     def test_private_file_redirect_scopes_auth_to_original_mirror(self):
+        """私网文件重定向把鉴权限定在原始镜像。"""
         import httpx
         from src.apps.package_proxy.utils.crypto import encrypt_mirror_credentials
 
@@ -55,6 +61,7 @@ class StreamTests(TestCase):
             upstream._assert_host_allowed("http://example.org/file.whl", {"example.org"}, kind="文件")
 
     def test_discovered_public_cdn_download_and_redirect_rechecks_dns(self):
+        """发现的公网 CDN 下载与重定向重新校验 DNS。"""
         import httpx
         self.artifact.source_mirror = Mirror.objects.create(
             group=self.group, index_url="https://pypi.org/simple",
@@ -92,6 +99,7 @@ class StreamTests(TestCase):
         self.assertEqual(visited, ["files.pythonhosted.org", "cdn.example"])
 
     def test_ranking_and_retry_after(self):
+        """镜像排序与 Retry-After 处理。"""
         slow = Mirror.objects.create(group=self.group, index_url="https://a.example/simple",
                                      health_status="healthy", latency_ms=30)
         fast = Mirror.objects.create(group=self.group, index_url="https://b.example/simple",
@@ -108,6 +116,7 @@ class StreamTests(TestCase):
         self.assertIsNone(health.select_mirror(self.group))
 
     def test_old_link_and_verified_file_failover(self):
+        """旧链接与已验证文件的故障切换。"""
         from types import SimpleNamespace
         first = Mirror.objects.create(group=self.group, index_url="https://example.org/simple/")
         other = Mirror.objects.create(group=self.group, index_url="https://other.example/simple/")
@@ -134,6 +143,7 @@ class StreamTests(TestCase):
         self.assertNotIn(other, seen)
 
     def test_rotation_fences_old_probe_and_resets_cooldown(self):
+        """轮转围栏旧探测并重置冷却。"""
         from src.apps.package_proxy.services.mirrors import save_mirror
         mirror = Mirror.objects.create(group=self.group, index_url="https://example.org/simple/",
                                        health_status="down", retry_at=timezone.now() + timedelta(hours=1))
@@ -147,6 +157,7 @@ class StreamTests(TestCase):
         self.assertEqual(mirror.latency_ms, 123)
 
     def test_join_and_publish(self):
+        """合并分块并发布产物。"""
         attempt = self.claim.attempt
         def chunks(*args, **kwargs):
             yield len(self.data)
@@ -171,6 +182,7 @@ class StreamTests(TestCase):
         self.assertEqual(self.artifact.size_bytes, len(self.data))
 
     def test_crash_releases_capacity_and_delays_cleanup(self):
+        """崩溃释放容量并延迟清理。"""
         attempt = self.claim.attempt
         attempt.reserved_bytes = 123
         attempt.heartbeat = timezone.now() - timedelta(seconds=ATTEMPT_LEASE_SECONDS + 1)
@@ -191,6 +203,7 @@ class StreamTests(TestCase):
         self.assertIsNotNone(attempt.cleaned_at)
 
     def test_failover_stays_in_group(self):
+        """故障切换保持在源组内。"""
         first = Mirror.objects.create(group=self.group, index_url="https://first.example/simple")
         second = Mirror.objects.create(group=self.group, index_url="https://second.example/simple")
         with patch.object(upstream, "fetch_project_page", side_effect=[upstream.UpstreamError("timeout"), "page"]) as get:

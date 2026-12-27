@@ -1,4 +1,4 @@
-"""Compatibility checks for pip preheat targets."""
+"""检查 pip 预热目标的兼容性。"""
 from contextlib import nullcontext
 import json
 import os
@@ -26,7 +26,10 @@ _TARGET = {"platform": "linux", "architecture": "x86_64", "python_version": "3.1
 
 
 class LinuxPreheatTargetTests(TestCase):
+    """校验 Linux 预热目标平台与 Python marker 解析。"""
+
     def test_real_pip_resolves_target_platform_and_python_markers(self):
+        """真实 pip 解析目标平台与 Python 版本 marker。"""
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source"
@@ -85,6 +88,7 @@ class LinuxPreheatTargetTests(TestCase):
             self.assertEqual(diagnostic, {"kind": "resolver_failed", "terms": ["TypeError"], "exit_code": 2})
 
     def _resolve(self, target):
+        """以模拟 pip 解析指定目标的可下载文件集合。"""
         def emulate_pip(_job, cmd, **kwargs):
             platforms = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--platform"]
             supported = {str(tag) for tag in get_supported(version="311", platforms=platforms)}
@@ -111,15 +115,18 @@ class LinuxPreheatTargetTests(TestCase):
         return outcome
 
     def test_modern_linux_target_accepts_actual_cuda_wheel_tag(self):
+        """现代 Linux 目标接受实际 CUDA wheel 标签。"""
         result = self._resolve({**_TARGET, "glibc_version": "2.35"})
         self.assertEqual(result.files[0].filename, _CU128)
 
     def test_legacy_target_does_not_accept_newer_wheel(self):
+        """旧目标不接受更新的 wheel。"""
         for target in (_TARGET, {**_TARGET, "glibc_version": "2.27"}):
             with self.subTest(target=target), self.assertRaises(PreheatError):
                 self._resolve(target)
 
     def test_api_validates_glibc_target(self):
+        """校验 API 的 glibc 目标字段。"""
         payload = {"requirements_text": "torch==2.7.1+cu128", "idempotency_key": "target"}
         target = {**_TARGET, "glibc_version": "2.35"}
         self.assertEqual(parse_preheat_input({**payload, "target": target})["target"], target)

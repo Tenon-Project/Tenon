@@ -1,3 +1,5 @@
+"""节点凭证与会话隔离测试：修复命令的会话签发/撤销、netrc 隔离与旧节点升级拒绝。"""
+
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -10,7 +12,10 @@ from src.apps.package_proxy.services import sessions
 
 
 class NodeCredentialTests(SimpleTestCase):
+    """节点凭证与受控 pip 会话行为。"""
+
     async def test_repair_isolated_index_and_revocation_on_error(self):
+        """修复命令异常时：会话按 node_id 签发、出错即撤销，netrc 仅用户可读且不含令牌明文。"""
         from src.apps.node_manager.models import NodeRepairCommand
 
         task = SimpleNamespace(node_id=uuid4(), node=object())
@@ -47,6 +52,7 @@ class NodeCredentialTests(SimpleTestCase):
         ssh.close.assert_awaited_once()
 
     def test_legacy_node_never_receives_online_upgrade(self):
+        """旧节点（无 capabilities）不接收在线升级。"""
         client = MagicMock()
         with patch("src.apps.node_manager.models.Node.objects.only") as query:
             query.return_value.get.return_value.capabilities = []

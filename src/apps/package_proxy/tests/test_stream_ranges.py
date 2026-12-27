@@ -1,4 +1,4 @@
-"""Exercise the shared download with actual HTTP Range responses and storage."""
+"""用真实 HTTP Range 响应与存储演练共享下载。"""
 
 import hashlib
 import os
@@ -23,15 +23,20 @@ from src.apps.package_proxy.services.transfer_progress import read_sample
 
 @contextmanager
 def origin(data, *, mode="range", delay=False, slow_bytes=0):
+    """构造本地回环 HTTP 源替身，按 mode 控制 Range 行为并记录状态。"""
     state = {"active": 0, "peak": 0, "ranges": [], "completed": [], "full": 0}
     lock = threading.Lock()
     later_finished = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
+        """回环源请求处理器，按 mode 返回 Range 或整文件响应。"""
+
         def log_message(self, *args):
+            """抑制请求日志输出。"""
             return
 
         def do_GET(self):
+            """处理 GET：按 Range 头返回分块或整文件，并记录状态。"""
             match = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
             start, end = map(int, match.groups()) if match else (0, len(data) - 1)
             probe = match and start == end == 0
@@ -91,13 +96,16 @@ def origin(data, *, mode="range", delay=False, slow_bytes=0):
         url = f"http://127.0.0.1:{server.server_port}/torch.whl"
 
         class Client(httpx.Client):
+            """改写 stream 目标地址的 httpx 客户端。"""
+
             @contextmanager
             def stream(self, method, _url, **kwargs):
+                """将请求重定向到本地回环源地址。"""
                 with super().stream(method, url, **kwargs) as response:
                     yield response
 
-        # Only the outbound seam redirects the authorized synthetic host to
-        # this real loopback HTTP fixture. Production pinning is separately tested.
+        # 仅出站接缝把已授权合成主机重定向到这个真实回环 HTTP 夹具。
+        # 生产固定地址另行测试。
         with patch.object(outbound, "resolve_target", return_value=object()), patch.object(
                 outbound, "client_for", side_effect=lambda target, **kwargs: Client(trust_env=False, **kwargs)):
             try:
@@ -108,7 +116,10 @@ def origin(data, *, mode="range", delay=False, slow_bytes=0):
 
 
 class RangeStreamTests(TransactionTestCase):
+    """基于 Range 的分块下载与存储行为。"""
+
     def setUp(self):
+        """预置源组、产物与允许源。"""
         self.group = SourceGroup.objects.create(group_id="range", name="range")
         self.data = b"".join(bytes([number]) * streams.PART_SIZE for number in range(5)) + b"tail"
         self.digest = hashlib.sha256(self.data).hexdigest()
@@ -120,6 +131,7 @@ class RangeStreamTests(TransactionTestCase):
         self.group.allowed_origins.create(url=self.artifact.source_url, sha256=self.digest)
 
     def test_range_out_of_order_uses_bounded_threads_and_reconstructs(self):
+        """乱序 Range 使用有界线程并重组数据。"""
         with origin(self.data, delay=True) as state:
             chunks = list(streams._read_file(self.artifact))
         self.assertEqual(chunks[0], len(self.data))
@@ -131,6 +143,7 @@ class RangeStreamTests(TransactionTestCase):
         self.assertEqual(len([pair for pair in state["ranges"] if pair != (0, 0)]), 6)
 
     def test_ignored_range_and_bad_probe_fall_back_to_serial(self):
+        """忽略 Range 与坏探测回退串行。"""
         for mode in ("ignore", "bad_probe"):
             with self.subTest(mode=mode), origin(self.data, mode=mode) as state:
                 chunks = list(streams._read_file(self.artifact))
@@ -139,6 +152,7 @@ class RangeStreamTests(TransactionTestCase):
                 self.assertEqual(state["peak"], 0)
 
     def test_tiny_range_supported_but_full_range_not_supported_falls_back(self):
+        """小 Range 支持但整文件 Range 不支持时回退。"""
         with origin(self.data, mode="large_ignore") as state:
             chunks = list(streams._read_file(self.artifact))
         self.assertEqual(b"".join(chunks[1:]), self.data)
@@ -146,6 +160,7 @@ class RangeStreamTests(TransactionTestCase):
         self.assertGreater(len(state["ranges"]), 1)
 
     def test_missing_digest_does_not_parallelize(self):
+        """缺摘要时不并行。"""
         self.group.allowed_origins.update(sha256="")
         self.artifact.sha256 = ""
         with origin(self.data) as state:
@@ -154,6 +169,7 @@ class RangeStreamTests(TransactionTestCase):
         self.assertEqual(state["ranges"], [])
 
     def test_legacy_host_and_prior_digest_do_not_parallelize(self):
+        """旧主机与历史摘要不并行。"""
         self.group.allowed_origins.all().delete()
         self.group.file_hosts = ["fixture.example"]
         self.group.save(update_fields=["file_hosts"])
@@ -163,6 +179,7 @@ class RangeStreamTests(TransactionTestCase):
         self.assertEqual(state["ranges"], [])
 
     def test_middle_range_rejects_changed_etag_and_wrong_lengths(self):
+        """中段 Range 拒绝变化的 ETag 与错误长度。"""
         for mode in ("etag", "short", "content_range"):
             with self.subTest(mode=mode), origin(self.data, mode=mode):
                 chunks = streams._read_file(self.artifact)
@@ -175,6 +192,7 @@ class RangeStreamTests(TransactionTestCase):
                     chunks.close()
 
     def test_truncated_206_body_fails_without_combining_other_ranges(self):
+        """截断的 206 响应体失败且不合并其他 Range。"""
         with origin(self.data, mode="truncated"):
             chunks = streams._read_file(self.artifact)
             try:
@@ -186,6 +204,7 @@ class RangeStreamTests(TransactionTestCase):
                 chunks.close()
 
     def test_range_cancellation_stops_producers(self):
+        """取消 Range 时停止生产者。"""
         stopped = threading.Event()
         with origin(self.data, slow_bytes=128 * 1024) as state:
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -199,6 +218,7 @@ class RangeStreamTests(TransactionTestCase):
                     result.result(timeout=5)
 
     def _storage(self):
+        """构造隔离真实 S3 测试端点（未配置则跳过）。"""
         endpoint = os.getenv("TENON_RANGE_TEST_S3")
         if not endpoint:
             self.skipTest("isolated real S3 test endpoint not configured")
@@ -208,6 +228,7 @@ class RangeStreamTests(TransactionTestCase):
         return client, bucket
 
     def test_real_s3_cursor_speed_and_digest(self):
+        """真实 S3 游标速度与摘要。"""
         client, bucket = self._storage()
         self.group.allowed_origins.all().delete()
         self.artifact.source_mirror = Mirror.objects.create(group=self.group, index_url="https://mirror.example/simple/")
@@ -267,6 +288,7 @@ class RangeStreamTests(TransactionTestCase):
         self.assertEqual(digest, self.digest)
 
     def test_real_s3_no_ready_object_on_corruption(self):
+        """损坏时真实 S3 不产生就绪对象。"""
         client, bucket = self._storage()
         claim = catalog.claim_download(self.artifact, holder="worker")
         with origin(self.data, mode="corrupt"), patch.object(

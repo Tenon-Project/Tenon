@@ -60,6 +60,7 @@ class PackageProxyAPITests(BaseTestCase):
     # ---- 管理员读写全链 ----
 
     def test_rule_preview_and_cache_lock(self):
+        """规则匹配预览与 artifact 加锁/解锁全链。"""
         from src.apps.package_proxy.services import catalog
 
         self._auth_admin()
@@ -111,6 +112,7 @@ class PackageProxyAPITests(BaseTestCase):
         self.assertFalse(SourceGroup.objects.filter(group_id="api-g1").exists())
 
     def test_rotate_mirror_credentials(self):
+        """镜像凭证轮转：权限、参数校验、加密落库与响应不回显。"""
         from src.apps.package_proxy.utils.crypto import decrypt_mirror_credentials
 
         group = SourceGroup.objects.create(group_id="rotation", name="rotation")
@@ -137,6 +139,7 @@ class PackageProxyAPITests(BaseTestCase):
             self.assertNotIn(data["username"], str(response.json()))
 
     def test_cleanup_guard_receipt_and_result_scope(self):
+        """清理守卫回执核销、载荷绑定与结果查询作用域隔离。"""
         from unittest.mock import patch
         from django.core import signing
         from src.apps.core.guard.contracts import ActorKind, GuardActor, GuardIntent
@@ -165,6 +168,7 @@ class PackageProxyAPITests(BaseTestCase):
             self.assertEqual(self.client.get(path, {"ticket": ticket}).json()["data"]["freed_bytes"], 512)
 
     def test_cleanup_worker_reports_after_execution(self):
+        """清理 Worker 执行后经 guard 上报结果，含失败与部分成功路径。"""
         from unittest.mock import patch
         from types import SimpleNamespace
         from src.apps.package_proxy.services import cleanup, maintenance
@@ -256,6 +260,7 @@ class PackageProxyAPITests(BaseTestCase):
         self.assertNotIn("uploader", str(group))
 
     def test_source_group_only_requires_index_urls_and_preserves_legacy_authorization(self) -> None:
+        """仅用 index_urls 建组，普通更新不覆盖既有授权与镜像凭证。"""
         self._auth_admin()
         urls = ["https://pypi.org/simple/", "https://download.pytorch.org/whl/cu126"]
         result = self.client.post(f"{BASE}/groups", {
@@ -266,7 +271,7 @@ class PackageProxyAPITests(BaseTestCase):
         self.assertEqual(group.index_hosts, [])
         self.assertEqual(group.file_hosts, [])
         self.assertCountEqual(group.mirrors.values_list("index_url", flat=True), urls)
-        # Existing extra authorizations and mirror credentials are not overwritten by ordinary updates.
+        # 既有的额外授权与镜像凭证不会被普通更新覆盖。
         group.index_hosts = ["https://legacy-index.example"]
         group.file_hosts = ["https://legacy-files.example"]
         group.save()
@@ -293,6 +298,7 @@ class PackageProxyAPITests(BaseTestCase):
         self.assertNotIn("opaque-test-credentials", str(summary))
 
     def test_new_index_url_rejects_non_https_credentials_and_query(self) -> None:
+        """非 https、带凭证或带 query 的 index_url 拒绝建组。"""
         self._auth_admin()
         for invalid in ["http://pypi.org/simple", "https://u:p@pypi.org/simple", "https://pypi.org/simple?token=secret", "https://pypi.org:bad/simple"]:
             result = self.client.post(f"{BASE}/groups", {

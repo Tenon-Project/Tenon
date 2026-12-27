@@ -107,6 +107,7 @@ class IndexRefreshMergeTests(BaseTestCase):
         self.assertEqual(self.group.mirrors.filter(health_status="healthy").count(), 2)
 
     def test_all_mirrors_unavailable_is_offline_not_missing(self) -> None:
+        """全部镜像不可用时判 offline 而非 missing。"""
         def fake_fetch(mirror, canonical_name, *, client=None):
             if mirror.pk == self.pypi.pk:
                 raise upstream.PackageNotFound("missing")
@@ -121,6 +122,7 @@ class IndexRefreshMergeTests(BaseTestCase):
         self.assertEqual(self.cuda.health_status, "down")
 
     def test_primary_failure_still_yields_secondary_files_and_source(self) -> None:
+        """主镜像失效时仍产出备用镜像文件与来源。"""
         filename = "torch-2.11.0+cu128-cp311-cp311-manylinux_2_28_x86_64.whl"
 
         def fake_fetch(mirror, canonical_name, *, client=None):

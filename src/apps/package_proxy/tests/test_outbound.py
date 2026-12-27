@@ -1,3 +1,5 @@
+"""受控出站解析测试：未配置 DNS 地址拒绝、精确私网源组、不安全 URL 预拒绝与 TLS 固定连接。"""
+
 from __future__ import annotations
 
 import shutil
@@ -19,6 +21,7 @@ from src.apps.package_proxy.services import outbound
     "::ffff:127.0.0.1", "fc00::1", "fd00:ec2::254", "fe80::1",
 ])
 def test_unconfigured_dns_addresses_rejected(monkeypatch, address):
+    """未配置的 DNS 解析地址（回环/链路本地/元数据等）一律拒绝。"""
     monkeypatch.setattr(outbound, "resolve_outbound_url", lambda url, **kw:
                         ResolvedOutboundUrl("cdn.example", address, 443, url, "https"))
     with pytest.raises(SSRFBlockedError):
@@ -26,6 +29,7 @@ def test_unconfigured_dns_addresses_rejected(monkeypatch, address):
 
 
 def test_exact_configured_private_origin_only(monkeypatch):
+    """仅精确匹配的私网源组 origin 放行，其余拒绝。"""
     def resolve(url, **kwargs):
         scheme, host, port = outbound.origin(url)
         return ResolvedOutboundUrl(host, "192.168.1.20", port, url, scheme)
@@ -45,6 +49,7 @@ def test_exact_configured_private_origin_only(monkeypatch):
     "https://a.localhost/simple", "https://index.example:65536/package",
 ])
 def test_insecure_urls_reject_before_dns(monkeypatch, url):
+    """不安全 URL（http/凭证/localhost/非法端口）在 DNS 前拒绝。"""
     monkeypatch.setattr(outbound, "resolve_outbound_url",
                         lambda *a, **k: pytest.fail("invalid URL reached DNS"))
     with pytest.raises(SSRFBlockedError):
@@ -52,7 +57,7 @@ def test_insecure_urls_reject_before_dns(monkeypatch, url):
 
 
 def test_pinned_tls_connection_preserves_original_host_and_sni(tmp_path):
-    """Exercise a real TLS handshake to the pinned address with a local certificate."""
+    """用本地证书对固定地址执行真实 TLS 握手，校验 Host 与 SNI 保留原始主机名。"""
     openssl = shutil.which("openssl")
     if not openssl:
         pytest.skip("openssl is required for the isolated TLS test")
@@ -66,7 +71,10 @@ def test_pinned_tls_connection_preserves_original_host_and_sni(tmp_path):
     observed = {}
 
     class Handler(BaseHTTPRequestHandler):
+        """本地 TLS 测试服务器请求处理器。"""
+
         def do_GET(self):
+            """记录 Host/路径并返回固定响应体。"""
             observed["host"] = self.headers["Host"]
             observed["path"] = self.path
             self.send_response(200)
@@ -85,8 +93,8 @@ def test_pinned_tls_connection_preserves_original_host_and_sni(tmp_path):
     url = f"https://{name}:{port}/package.whl"
     target = ResolvedOutboundUrl(name, "127.0.0.1", port, url, "https")
     try:
-        # The synthetic transport test intentionally supplies a disposable local
-        # address; the public resolver tests above reject this in production.
+        # 合成传输测试故意提供一次性本地地址；
+        # 上面的公共解析器测试在生产中会拒绝这种地址。
         trust = ssl.create_default_context(cafile=str(cert))
         transport = outbound.PinnedTransport(target, inner=httpx.HTTPTransport(verify=trust, trust_env=False))
         with httpx.Client(transport=transport, trust_env=False) as client:

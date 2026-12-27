@@ -1,4 +1,4 @@
-"""Preheat and online indexes share the same group candidate universe."""
+"""预热索引与在线索引共享同一源组候选集。"""
 from hashlib import sha256
 from html.parser import HTMLParser
 from unittest.mock import Mock, patch
@@ -13,18 +13,25 @@ from src.apps.package_proxy.services.preheat_index import local_index
 
 
 class _Links(HTMLParser):
+    """从 HTML 文本提取超链接 href 的解析器。"""
+
     def __init__(self, text):
+        """用给定 HTML 文本初始化并立即解析。"""
         super().__init__()
         self.links = []
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
+        """收集 a 标签的 href。"""
         if tag == "a":
             self.links.append(dict(attrs)["href"])
 
 
 class MixedPreheatIndexTests(TransactionTestCase):
+    """混合源组预热索引聚合行为。"""
+
     def test_http_preheat_merges_cuda_and_public_dependencies_without_cross_group(self):
+        """通过 HTTP 预热合并 CUDA 与公共依赖，且不跨源组。"""
         group = SourceGroup.objects.create(group_id="mixed-preheat", name="mixed")
         pypi = Mirror.objects.create(group=group, index_url="https://pypi.example/simple",
                                      enabled=True, health_status="healthy", latency_ms=5)
@@ -51,8 +58,7 @@ class MixedPreheatIndexTests(TransactionTestCase):
             if name == "torch" and mirror.pk == pypi.pk:
                 entries = [(cpu_name, cpu_hash)]
             elif name == "torch":
-                # Same filename but different digest must not replace the
-                # first ranked identity; the distinct CUDA variant survives.
+                # 同名但摘要不同不得替换首个排名身份；独立的 CUDA 变体保留。
                 entries = [(cpu_name, "f" * 64), (cuda_name, cuda_hash)]
             else:
                 entries = [(numpy_name, numpy_hash)]
@@ -85,8 +91,7 @@ class MixedPreheatIndexTests(TransactionTestCase):
                 with urlopen(index + "torch/", timeout=5) as reply:
                     links = _Links(reply.read().decode()).links
                 self.assertEqual(len(links), 2)
-                # urllib encodes the '+', and the digest identifies the route
-                # without relying on that representation.
+                # urllib 会编码 '+'，摘要用于标识路由，不依赖该表示。
                 cpu_link = next(link for link in links if cpu_hash in link)
                 cuda_link = next(link for link in links if cuda_hash in link)
                 self.assertIn(cpu_name, cpu_link)
