@@ -154,6 +154,7 @@ def parse_mirror_input(payload: dict, *, partial: bool = False) -> dict:
 
 
 def parse_rotation(payload: dict) -> dict:
+    """校验镜像凭证轮转载荷（凭证必填并携带乐观版本）。"""
     reject_unknown(payload, {"index_url", "username", "secret", "expected_revision"})
     revision = payload.get("expected_revision")
     if type(revision) is not int or not 1 <= revision < 2**31:

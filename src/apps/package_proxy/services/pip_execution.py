@@ -146,6 +146,14 @@ def run_pip(
 
 @contextmanager
 def managed_environment(index_url, task_id, actor_id, group_id, project_id=None, *, node_id=None):
+    """签发任务会话并构造受控 pip 环境（含租约续租线程）。
+
+    会话凭证写入任务专用临时 HOME 的 netrc；续租线程按租约周期
+    维持会话，退出（含异常）时撤销会话、停止线程并关闭数据库连接。
+
+    Yields:
+        受控环境变量字典（NETRC 指向任务专用 netrc）。
+    """
     import threading
     from django.db import connections
     from . import sessions as sessions_svc
@@ -157,6 +165,7 @@ def managed_environment(index_url, task_id, actor_id, group_id, project_id=None,
     stop = threading.Event()
 
     def renew():
+        """维持会话租约直至停止信号；退出时关闭全部数据库连接。"""
         try:
             while not stop.wait(max(0.2, issued.lease_seconds / 3)):
                 if not sessions_svc.renew_session(issued.token):
@@ -297,6 +306,17 @@ def install_requirements_controlled(
 
 @contextmanager
 def prepared_requirements(path):
+    """把 requirements 清单改写为受控直链形态（写入临时文件）。
+
+    直链须已在唯一源组登记；校验源组一致性后把直链替换为中央
+    代理网关地址（附 sha256 片段），供会话化执行消费。
+
+    Yields:
+        （临时清单路径, 源组标识）二元组。
+
+    Raises:
+        PipExecutionError: 源组缺失/冲突、直链未授权或文件名无效。
+    """
     import hashlib
     from urllib.parse import unquote, urlsplit, quote
     from ..models import AllowedFileOrigin, Artifact

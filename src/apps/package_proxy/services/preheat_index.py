@@ -1,4 +1,4 @@
-"""Task-local Simple API for pip's resolver inside a preheat worker."""
+"""预热 worker 内的任务本地 Simple 索引服务（供 pip 解析器使用）。"""
 
 import hashlib
 import html
@@ -24,12 +24,14 @@ def fetch_or_join(artifact, job, stopped, deadline):
     from src.apps.workers.task_queue import TaskQueue
 
     def cancelled():
+        """判断预热是否已取消、超时或尝试已失效。"""
         return stopped.is_set() or time.monotonic() >= deadline or not attempt_active(job)
 
     attempt = None
     last_received: dict = {}
 
     def record_transfer(current):
+        """把共享下载进度写入任务进度（代次变化时丢弃旧样本）。"""
         from .transfer_progress import read_sample
         key = (current.pk, current.generation)
         if last_received.get("key") != key:
@@ -86,6 +88,17 @@ def fetch_or_join(artifact, job, stopped, deadline):
 
 @contextmanager
 def local_index(job, mirror, direct=()):
+    """在回环地址起任务本地 Simple 索引服务，供 pip 解析与下载。
+
+    直链条目须在当前源组授权且为 wheel 文件；服务绑定随机端口与
+    随机路径前缀，退出时停止服务、汇总并抛出首个阶段错误。
+
+    Yields:
+        （索引页基址, 直链地址到本地路由的映射）二元组。
+
+    Raises:
+        PreheatError: 直链未授权、服务清理超时或下载阶段失败。
+    """
     prefix = "/" + secrets.token_hex(24)
     files = {}
     links_by_url = {}
@@ -108,12 +121,16 @@ def local_index(job, mirror, direct=()):
     deadline = time.monotonic() + 3600
 
     class Handler(BaseHTTPRequestHandler):
+        """任务本地索引服务请求处理器（静默访问日志）。"""
+
         timeout = 30
 
         def log_message(self, format, *args):
+            """禁用默认访问日志，避免请求细节外泄。"""
             return
 
         def do_GET(self):
+            """处理索引页与文件下载请求，并同步任务进度与错误。"""
             close_old_connections()
             path = urlsplit(self.path).path
             name = filename = ""
@@ -198,6 +215,7 @@ def local_index(job, mirror, direct=()):
         server.timeout = 0.1
 
         def serve():
+            """循环处理请求直至停止信号置位。"""
             while not stopped.is_set():
                 server.handle_request()
 

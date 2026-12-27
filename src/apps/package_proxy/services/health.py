@@ -84,6 +84,17 @@ def probe_group(group: SourceGroup) -> list[ProbeOutcome]:
 
 
 def ranked_mirrors(group: SourceGroup):
+    """按健康结论与吞吐排序组内可用镜像。
+
+    冷却期内的不可用镜像与待重试镜像被排除；排序键依次为健康
+    状态、吞吐降序、延迟升序、地址字典序。
+
+    Args:
+        group: 目标源组。
+
+    Returns:
+        候选镜像列表（可能为空）。
+    """
     now = timezone.now()
     candidates = []
     for mirror in group.mirrors.filter(enabled=True):
@@ -101,6 +112,7 @@ def ranked_mirrors(group: SourceGroup):
 
 
 def select_mirror(group: SourceGroup) -> Mirror | None:
+    """选取组内排序最优的可用镜像（无候选时返回 None）。"""
     return next(iter(ranked_mirrors(group)), None)
 
 
@@ -119,6 +131,7 @@ def _apply(mirror: Mirror, status: str, *, note: str, elapsed=None, retry=None) 
 
 
 def fetch_available(mirror: Mirror, canonical_name: str):
+    """获取项目页解析结果（组内镜像可切换，丢弃来源镜像只留结果）。"""
     return fetch_with_source(mirror, canonical_name)[1]
 
 
@@ -147,6 +160,7 @@ def fetch_with_source(mirror: Mirror, canonical_name: str):
     from . import upstream
 
     def candidates():
+        """产出候选镜像：当前镜像置顶，其余按健康排序，仅启用者。"""
         ranked = ranked_mirrors(mirror.group)
         for other in sorted(ranked, key=lambda m: m.pk != mirror.pk):
             if other.enabled:

@@ -1,4 +1,4 @@
-"""Extract a small, credential-free pip resolver diagnostic."""
+"""提取无凭证的 pip 依赖解析诊断（仅保留稳定类别与少量条目）。"""
 from __future__ import annotations
 
 import re
@@ -11,6 +11,7 @@ _VERSION = r"[A-Za-z0-9][A-Za-z0-9._+!-]{0,100}"
 
 
 def _requirement(value: str) -> str:
+    """把依赖描述归一为脱敏的「名[extras]约束」形态；不合规返回空串。"""
     value = value.strip()
     if len(value) > 180 or not value or any(c in value for c in ('/', ':', '@', '\\', '#')):
         return ""
@@ -25,7 +26,16 @@ def _requirement(value: str) -> str:
 
 
 def resolver_diagnostic(stderr: str, exit_code: int) -> dict:
-    """Keep only pip's known missing/conflicting dependency structures, not stderr or URLs."""
+    """从 stderr 提取 pip 已知的缺包/冲突依赖结构，不保留原文与 URL。
+
+    Args:
+        stderr: pip 进程标准错误全文（仅取尾部 32000 字符）。
+        exit_code: 进程退出码。
+
+    Returns:
+        诊断字典：kind（缺包/冲突/解析失败）、terms（至多 6 条）
+        与 exit_code。
+    """
     text = stderr[-32000:]
     missing = []
     conflicts = []

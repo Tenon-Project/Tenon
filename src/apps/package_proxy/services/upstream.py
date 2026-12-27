@@ -1,4 +1,4 @@
-"""Fetch a registered Simple index and discover its package URLs safely."""
+"""安全拉取已登记 Simple 索引并发现其包下载地址。"""
 
 from __future__ import annotations
 
@@ -161,7 +161,7 @@ def _assert_host_allowed(url: str, hosts: set[str], *, kind: str) -> None:
 
 
 def _safe_file_entries(page: ParsedProjectPage, mirror_origin: tuple[str, str, int]) -> ParsedProjectPage:
-    """Publish only safe HTTPS entries returned by the actual index."""
+    """只保留实际索引返回的安全 HTTPS 条目（逐 origin 去重校验）。"""
     checked = {}
     safe = []
     for entry in page.files:

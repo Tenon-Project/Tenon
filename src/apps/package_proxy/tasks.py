@@ -89,6 +89,7 @@ def handle_maintenance_cleanup(payload: dict) -> dict:
 
 
 def cleanup_failed(payload, failure):
+    """清理任务终态失败回调：向 guard 回报失败事实。"""
     from .models import CleanupExecution
 
     guard_id = payload.get("guard_id")
@@ -135,6 +136,17 @@ def handle_enqueue_recovery(payload: dict) -> dict:
 
 @task_handler("package_proxy:stream")
 def handle_stream(payload: dict) -> dict:
+    """执行共享文件下载任务（申领 holder 后由 worker 接管传输）。
+
+    Args:
+        payload: 队列载荷（只含 attempt_id）。
+
+    Returns:
+        是否成功申领（{"claimed": bool}；未申领到则为 False）。
+
+    Raises:
+        ValueError: 载荷字段缺失或类型非法。
+    """
     from uuid import UUID
     from .models import DownloadAttempt
     from .services import catalog, streams
@@ -151,6 +163,17 @@ def handle_stream(payload: dict) -> dict:
 
 @task_handler("package_proxy:index")
 def handle_index(payload: dict) -> dict:
+    """执行项目页索引刷新任务（委托 index_refresh.refresh）。
+
+    Args:
+        payload: 队列载荷（snapshot_id 与 revision）。
+
+    Returns:
+        刷新结论（文件数或 stale/offline/missing 占位）。
+
+    Raises:
+        ValueError: 载荷字段缺失或类型非法。
+    """
     from uuid import UUID
     from .services.index_refresh import refresh
 

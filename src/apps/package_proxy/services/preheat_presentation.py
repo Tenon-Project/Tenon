@@ -57,6 +57,7 @@ def summary_query() -> QuerySet:
 
 
 def _requirements(job: PreheatJob) -> tuple[list[dict], list[str]]:
+    """提取任务依赖的脱敏展示行（包名/版本约束/直链标志）与来源 host。"""
     try:
         parsed = parse_requirements_text(job.requirements_text)
     except ValueError:
@@ -77,6 +78,7 @@ def _requirements(job: PreheatJob) -> tuple[list[dict], list[str]]:
 
 
 def _progress(job: PreheatJob) -> dict:
+    """把任务进度投影为脱敏字典（阶段/包名/文件名/字节数/错误码）。"""
     raw = job.progress_json if isinstance(job.progress_json, dict) else {}
     stage = raw.get("stage", "")
     package = str(raw.get("package", ""))

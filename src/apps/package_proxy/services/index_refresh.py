@@ -12,13 +12,15 @@ from . import health, simple_index, upstream
 
 @dataclass(frozen=True)
 class GroupEntries:
+    """组内项目页聚合结果：条目并集（保留来源镜像）、成功标志与最近失败。"""
+
     entries: tuple
     any_success: bool
     failure: Exception | None
 
 
 def collect_group_entries(group, canonical_name) -> GroupEntries:
-    """Collect all currently available index pages without losing file provenance."""
+    """收集组内当前全部可用镜像的项目页，不丢失文件来源信息。"""
     merged = []
     candidates = health.ranked_mirrors(group)
     success = False
@@ -37,7 +39,7 @@ def collect_group_entries(group, canonical_name) -> GroupEntries:
 
 
 def select_group_entries(entries):
-    """Keep the first ranked identity for each filename, never merge its digest."""
+    """每个文件名只保留排序最前的一条，绝不合并不同来源的摘要。"""
     rows = {}
     for entry, source in entries:
         if not entry.filename or len(entry.filename) > 400 or len(entry.url) > 1000:
@@ -47,16 +49,29 @@ def select_group_entries(entries):
 
 
 def key(snapshot, revision):
+    """构造快照索引缓存键（按快照与配置版本隔离）。"""
     return f"pip_index:{snapshot.pk}:{revision}"
 
 
 def lookup(snapshot, revision):
+    """查快照项目页缓存；未命中时经 on_commit 投递刷新任务。
+
+    以 pending 标记防止重复投递；刷新完成前返回待处理占位结果。
+
+    Args:
+        snapshot: 项目快照对象。
+        revision: 期望的配置版本。
+
+    Returns:
+        缓存结果；未就绪时返回 {"pending": True} 占位。
+    """
     name = key(snapshot, revision)
     value = cache.get(name)
     if value is not None:
         return value
     if cache.add(name + ":pending", True, timeout=90):
         def enqueue():
+            """投递索引刷新任务；入队失败时清除 pending 标记。"""
             try:
                 TaskQueue.enqueue("package_index", "package_proxy:index", {
                     "snapshot_id": str(snapshot.pk), "revision": revision,
@@ -69,6 +84,15 @@ def lookup(snapshot, revision):
 
 
 def refresh(snapshot_id, revision):
+    """刷新快照的项目页缓存（聚合组内全部可用镜像取文件并集）。
+
+    Args:
+        snapshot_id: 项目快照主键。
+        revision: 期望的配置版本（不匹配视为过期）。
+
+    Returns:
+        刷新结论：文件数，或 stale/offline/missing 占位。
+    """
     snapshot = ProjectSnapshot.objects.select_related("group").filter(
         pk=snapshot_id, group__enabled=True, group__policy_revision=revision,
     ).first()
@@ -97,6 +121,14 @@ def refresh(snapshot_id, revision):
 
 @transaction.atomic
 def _store(snapshot, entries, revision):
+    """事务内把条目并集增量合并进快照与缓存文件表。
+
+    已就绪文件遇到摘要冲突不覆盖；仅回填缺失文件的来源与摘要，
+    并刷新快照的版本与时间戳。
+
+    Returns:
+        项目页文件列表（供网关渲染索引页）。
+    """
     rows = select_group_entries(entries)
     Artifact.objects.bulk_create([
         Artifact(

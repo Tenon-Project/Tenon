@@ -1,4 +1,4 @@
-"""Shared, generation-fenced file transfers for pip and preheat jobs."""
+"""共享文件传输：pip 与预热任务按下载代次条件发布，分片落 S3。"""
 
 import hashlib
 import io
@@ -34,14 +34,17 @@ STORAGE_ERRORS = (MinioException, HTTPError, OSError)
 
 
 def channel(attempt):
+    """构造下载进度通知的 Redis 频道名（按下载尝试隔离）。"""
     return f"pip_stream:{attempt.pk}"
 
 
 def part_key(attempt, number):
+    """构造分片临时对象的对象键（按尝试与分片号隔离）。"""
     return f"pip-cache/.parts/{attempt.pk}/{number:06d}"
 
 
 def notify(attempt):
+    """发布代次变更通知（Redis 失败仅告警，不影响下载本体）。"""
     try:
         get_redis_client(write=True).publish(channel(attempt), str(attempt.generation))
     except RedisError as exc:
@@ -49,6 +52,12 @@ def notify(attempt):
 
 
 def _reserve(attempt, total):
+    """事务内登记下载预留容量（超容量上限即拒绝）。
+
+    Raises:
+        maintenance.CapacityError: 缓存空间不足。
+        catalog.CatalogError: 下载已被其他代次接管。
+    """
     with transaction.atomic():
         policy = CachePolicy.objects.select_for_update().get(pk=1)
         active = DownloadAttempt.objects.filter(result=DownloadAttempt.RESULT_PENDING)
@@ -60,6 +69,14 @@ def _reserve(attempt, total):
 
 
 def _chunks(artifact, *, cancelled=None, progress=None, reserve=None):
+    """产出安装包字节流：首个元素为总长度，其后为分片。
+
+    直链走登记授权读取；镜像回源时换源前必须摘要匹配，已发布
+    分片后的失败不再切换镜像。
+
+    Yields:
+        首个元素为文件总字节数，其后为分片字节。
+    """
     if artifact.group.allowed_origins.filter(url=artifact.source_url).exists():
         yield from _read_file(artifact, cancelled=cancelled, progress=progress)
         return
@@ -115,17 +132,26 @@ def _chunks(artifact, *, cancelled=None, progress=None, reserve=None):
 
 
 class RangeUnavailable(upstream.UpstreamError):
-    """The server did not honor one exact byte range."""
+    """上游未按要求返回精确的单个字节范围分片。"""
 
 
 def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *, progress=None):
+    """抓取单个精确字节范围分片（校验 206、Content-Range 与 ETag）。
+
+    Returns:
+        分片字节内容。
+
+    Raises:
+        RangeUnavailable: 上游未按范围响应或长度不一致。
+        catalog.CatalogError: 下载取消或超时。
+    """
     headers = {"Accept-Encoding": "identity", "Range": f"bytes={start}-{end}"}
     if etag:
         headers["If-Range"] = etag
     expected = end - start + 1
     if stopped() or time.monotonic() >= deadline:
         raise catalog.CatalogError("下载取消或超时")
-    # Every connection remains pinned to the same validated final URL/IP.
+    # 每个连接仍固定到同一已校验的最终 URL/IP。
     with outbound.client_for(target, timeout=httpx.Timeout(15, connect=10),
                              headers=headers) as client, client.stream(
                                  "GET", url, auth=auth, follow_redirects=False,
@@ -153,13 +179,15 @@ def _range_part(target, url, auth, total, start, end, etag, deadline, stopped, *
 
 
 def _range_chunks(target, url, auth, total, etag, deadline, *, cancelled=None, progress=None):
-    """Fetch at most RANGE_WORKERS parts ahead; release in file offset order."""
+    """并发预取至多 RANGE_WORKERS 个分片，按文件偏移顺序释放。"""
     abort = threading.Event()
 
     def stopped():
+        """合并内部中止信号与外部取消判断。"""
         return abort.is_set() or bool(cancelled and cancelled())
 
     def part(number):
+        """抓取第 number 个分片（结尾由总长度截断）。"""
         start = number * PART_SIZE
         return _range_part(target, url, auth, total, start,
                            min(total, start + PART_SIZE) - 1, etag, deadline,
@@ -184,6 +212,18 @@ def _range_chunks(target, url, auth, total, etag, deadline, *, cancelled=None, p
 
 
 def _read_file(artifact, *, cancelled=None, progress=None):
+    """流式读取安装包文件：首个元素为总长度，其后为分片。
+
+    重定向逐次校验；直链保持显式授权，镜像源可跟随公共 CDN。
+    满足条件时先做范围能力探测，再切换并发分片下载。
+
+    Yields:
+        首个元素为文件总字节数，其后为分片字节。
+
+    Raises:
+        upstream.UpstreamError: 授权失效、响应无效或重定向超限。
+        catalog.CatalogError: 下载取消或超时。
+    """
     hosts = upstream._host_set(artifact.group.index_hosts) | upstream._host_set(artifact.group.file_hosts)
     url = artifact.source_url
     origin = artifact.group.allowed_origins.filter(url=url).first()
@@ -201,8 +241,8 @@ def _read_file(artifact, *, cancelled=None, progress=None):
         for _ in range(upstream.MAX_REDIRECTS + 1):
             if urlsplit(url).scheme != urlsplit(artifact.source_url).scheme:
                 raise upstream.UpstreamError("禁止文件下载协议变更")
-            # Direct legacy URLs keep their explicit authorization; a file
-            # discovered by a registered mirror may follow public CDN URLs.
+            # 登记直链保持其显式授权；经登记镜像发现的
+            # 文件可跟随公共 CDN 地址。
             if origin or not mirror:
                 upstream._assert_host_allowed(url, hosts, kind="文件")
             target = outbound.resolve_target(url, private_origins=private_origins)
@@ -231,8 +271,8 @@ def _read_file(artifact, *, cancelled=None, progress=None):
                 yield total
                 buf = bytearray()
                 deadline = time.monotonic() + 3600
-                # A complete registered digest is required even when the
-                # server advertises a strong ETag. Never combine mirrors.
+                # 即使服务端给出强 ETag，也要求完整的登记摘要；
+                # 绝不跨镜像拼接文件。
                 digest = artifact.sha256 or ""
                 etag = response.headers.get("etag", "")
                 etag = etag if etag.startswith('"') and etag.endswith('"') else None
@@ -244,8 +284,8 @@ def _read_file(artifact, *, cancelled=None, progress=None):
                         _range_part(target, url, auth, total, 0, 0, etag, deadline,
                                     lambda: bool(cancelled and cancelled()))
                     except (RangeUnavailable, httpx.HTTPError):
-                        # The original full response is still open. A failed
-                        # capability probe has not released any file bytes.
+                        # 原始完整响应仍打开；能力探测失败
+                        # 尚未释放任何文件字节。
                         pass
                     else:
                         ranged = _range_chunks(target, url, auth, total, etag, deadline,
@@ -254,8 +294,8 @@ def _read_file(artifact, *, cancelled=None, progress=None):
                             try:
                                 first = next(ranged)
                             except (RangeUnavailable, httpx.HTTPError):
-                                # Some origins accept tiny probes but reject
-                                # full ranges. No part has been published yet.
+                                # 部分源接受小探测却拒绝完整范围；
+                                # 此时尚未发布任何分片。
                                 if progress:
                                     progress.reset()
                             else:
@@ -290,6 +330,7 @@ def _read_file(artifact, *, cancelled=None, progress=None):
 
 
 def _heartbeat(attempt_id, stop):
+    """周期续租下载尝试心跳（尝试被接管时停止续租）。"""
     from .leases import ATTEMPT_LEASE_SECONDS
 
     try:
@@ -305,6 +346,7 @@ def _heartbeat(attempt_id, stop):
 
 
 def download(claim, *, cancelled=None):
+    """执行一次下载：启心跳线程后传输，结束（含异常）即停心跳。"""
     stop = threading.Event()
     heartbeat = threading.Thread(target=_heartbeat, args=(claim.attempt.pk, stop), daemon=True)
     heartbeat.start()
@@ -316,6 +358,7 @@ def download(claim, *, cancelled=None):
 
 
 def _write_object(operation, *, cancelled=None):
+    """带退避重试的对象存储写入（至多 3 次；取消即停止）。"""
     for retry in range(3):
         try:
             return operation()
@@ -327,7 +370,7 @@ def _write_object(operation, *, cancelled=None):
 
 
 def _transfer(claim, *, cancelled=None):
-    """Publish only complete independent objects. Readers switch to the final key at EOF."""
+    """只发布完整的独立对象；读取方在文件结束时切换到最终键。"""
     artifact, attempt = claim.artifact, claim.attempt
     final_key = f"pip-cache/{artifact.group_id}/{artifact.pk}/{attempt.pk}"
     digest = hashlib.sha256()
@@ -340,6 +383,7 @@ def _transfer(claim, *, cancelled=None):
     reserved_total = None
 
     def reserve(total):
+        """校验总长上限并登记容量预留（同一总长只登记一次）。"""
         nonlocal reserved_total
         if not 0 <= total <= MAX_BYTES:
             raise catalog.CatalogError("文件超过 8 GiB 上限")
@@ -369,7 +413,7 @@ def _transfer(claim, *, cancelled=None):
                 cancelled=cancelled,
             )
             sources.append(ComposeSource(bucket, key, match_etag=result.etag))
-            # Keep the tail private until the full digest and final object are confirmed.
+            # 完整摘要与最终对象确认前，末尾分片保持不可见。
             available = size if total and size < total else size - len(data)
             if not artifact.sha256:
                 available = 0
@@ -411,7 +455,7 @@ def _transfer(claim, *, cancelled=None):
 
 
 def cleanup_parts(limit=32, *, storage_available=True):
-    """Retain immutable chunks long enough for outstanding signed reads."""
+    """清理过期分片与失败尝试对象（保留可读窗口内的分片）。"""
     from .leases import ATTEMPT_LEASE_SECONDS
     cutoff = timezone.now() - timedelta(seconds=ATTEMPT_LEASE_SECONDS)
     stale = DownloadAttempt.objects.filter(result="pending").filter(

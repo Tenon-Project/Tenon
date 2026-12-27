@@ -74,6 +74,12 @@ class SourceGroup(models.Model):
 
 
 class CleanupExecution(models.Model):
+    """一次缓存清理审批的执行记录（幂等锚点）。
+
+    以审批 guard_id 为主键：同一审批只允许执行一次，执行结果写入
+    ``result`` 供 guard 回报与重复触发时的幂等返回。
+    """
+
     guard_id = models.CharField(max_length=128, primary_key=True)
     requested_by = models.CharField(max_length=64)
     target_free_bytes = models.PositiveBigIntegerField()
