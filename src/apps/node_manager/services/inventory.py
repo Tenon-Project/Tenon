@@ -1,3 +1,4 @@
+"""节点资产清单采集与落库：硬件/系统清单与软件包清单的校验、去重与变更检测。"""
 from __future__ import annotations
 from datetime import timedelta
 import hashlib, json, re, uuid
@@ -39,13 +40,16 @@ GPU_INVENTORY_FIELDS = frozenset({"name", "memory_mib", "driver_version"}) | fro
 
 
 class InventoryCollectionError(Exception):
+    """清单采集流程中的业务错误，携带错误码与 HTTP 状态码。"""
+
     def __init__(self, code: str, message: str, http_status: int = 400):
+        """保存错误码、错误信息与 HTTP 状态码。"""
         super().__init__(message)
         self.code, self.message, self.http_status = code, message, http_status
 
 
 def _maintenance_context(node_uuid: str) -> dict[str, str]:
-    """Attach only stable maintenance identifiers so ordinary maintenance changes are explainable."""
+    """只附带稳定的维护标识，使普通维护引起的清单变化可被解释。"""
     cutoff = timezone.now() - timedelta(seconds=INVENTORY_CONTEXT_WINDOW_SECONDS)
     window = (
         NodeMaintenanceWindow.objects.select_related("cluster_run")
@@ -67,14 +71,24 @@ def _maintenance_context(node_uuid: str) -> dict[str, str]:
 
 
 def _bounded_text(value: object, maximum: int) -> str | None:
+    """值是不超过长度上限的字符串时原样返回，否则返回 None。"""
     return value if isinstance(value, str) and len(value) <= maximum else None
 
 
 def _bounded_int(value: object, maximum: int) -> int | None:
+    """值是 [0, maximum] 范围内整数（排除 bool）时原样返回，否则返回 None。"""
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= maximum else None
 
 
 def _normalize_inventory(result: object) -> dict[str, object] | None:
+    """校验并归一化硬件/系统清单结果，拒绝未知字段与越界值。
+
+    Args:
+        result: 节点回传的清单结果对象。
+
+    Returns:
+        归一化后的清单字典；形状或取值非法时返回 None。
+    """
     if not isinstance(result, dict) or set(result) - INVENTORY_FIELDS:
         return None
     normalized: dict[str, object] = {}
@@ -206,6 +220,22 @@ def _normalize_inventory(result: object) -> dict[str, object] | None:
     return normalized
 
 def _request_collection(*, node, actor, request, action: str, collection_kind: str, idempotency_key: str) -> str:
+    """校验节点状态后下发清单采集请求并写入审计。
+
+    Args:
+        node: 目标节点对象。
+        actor: 发起操作的用户。
+        request: 当前 HTTP 请求（用于审计关联）。
+        action: 节点动作标识。
+        collection_kind: 采集类别名称（硬件与系统 / 软件包）。
+        idempotency_key: 幂等键。
+
+    Returns:
+        本次采集的请求标识（由节点、用户、类别与幂等键确定性派生）。
+
+    Raises:
+        InventoryCollectionError: 幂等键非法、节点不存在/离线或协议版本不足时抛出。
+    """
     if not IDEMPOTENCY_RE.fullmatch(idempotency_key):
         raise InventoryCollectionError("INVENTORY_IDEMPOTENCY_KEY_INVALID", "节点清单采集幂等键非法")
     required_protocol = 16 if action == "node:inventory_collect" else 17
@@ -251,13 +281,20 @@ def _request_collection(*, node, actor, request, action: str, collection_kind: s
 
 
 def request_inventory(*, node, actor, request, idempotency_key: str) -> str:
+    """下发硬件与系统清单采集请求，返回请求标识。"""
     return _request_collection(node=node, actor=actor, request=request, action="node:inventory_collect", collection_kind="硬件与系统", idempotency_key=idempotency_key)
 
 
 def request_package_inventory(*, node, actor, request, idempotency_key: str) -> str:
+    """下发软件包清单采集请求，返回请求标识。"""
     return _request_collection(node=node, actor=actor, request=request, action="node:package_inventory_collect", collection_kind="软件包", idempotency_key=idempotency_key)
 
 def handle_inventory_result(node_uuid: str, data: dict) -> None:
+    """处理节点回传的硬件/系统清单结果：校验、去重、落快照并记录字段变更。
+
+    相同请求标识或相同内容哈希的结果被忽略；与当前快照不同的字段写入
+    ``NodeInventoryChange`` 并附带维护上下文。
+    """
     if not data.get("ok"):
         return
     try:
@@ -301,6 +338,14 @@ def handle_inventory_result(node_uuid: str, data: dict) -> None:
 
 
 def _normalize_package_result(result: object) -> dict[str, object] | None:
+    """校验并归一化软件包清单结果，拒绝未知字段与越界值并按名称排序。
+
+    Args:
+        result: 节点回传的软件包清单结果对象。
+
+    Returns:
+        归一化后的结果字典；形状或取值非法时返回 None。
+    """
     if not isinstance(result, dict) or set(result) - {
         "platform", "package_manager", "agent_version", "reboot_required", "truncated", "packages",
     }:
@@ -342,6 +387,11 @@ def _normalize_package_result(result: object) -> dict[str, object] | None:
 
 
 def handle_package_inventory_result(node_uuid: str, data: dict) -> None:
+    """处理节点回传的软件包清单结果：校验、去重、落快照并记录包变更。
+
+    相同请求标识或相同内容哈希的结果被忽略；与当前快照的差异按新增、
+    移除、版本变更分类写入 ``NodePackageChange`` 并附带维护上下文。
+    """
     if not data.get("ok"):
         return
     try:

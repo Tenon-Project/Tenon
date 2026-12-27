@@ -1,3 +1,4 @@
+"""节点运行时状态恢复：标记全部节点离线、清理运行时缓存并关闭进行中事件。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,13 +14,22 @@ from src.util.redis_client import get_redis_client
 
 @dataclass(frozen=True)
 class NodeRuntimeRecoveryResult:
+    """节点运行时状态恢复的统计结果。"""
+
     nodes_marked_offline: int
     cache_keys_deleted: int
     events_closed: int
 
 
 def recover_node_runtime_state() -> NodeRuntimeRecoveryResult:
-    """Reset volatile node runtime state after an explicit operator command."""
+    """在显式操作命令后重置节点易变运行时状态。
+
+    将全部节点标记离线、删除用量缓存与网关路由缓存，并关闭所有进行中的
+    ``Node_Event``。
+
+    Returns:
+        本次恢复的统计结果 ``NodeRuntimeRecoveryResult``。
+    """
     base_info_model = apps.get_model("node_manager", "Node_BaseInfo")
     event_model = apps.get_model("node_manager", "Node_Event")
 

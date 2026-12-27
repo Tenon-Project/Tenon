@@ -21,9 +21,11 @@ from src.tests.base import BaseTestCase
 
 @contextmanager
 def _patch_sys_user_rpc(*, side_effect=None):
+    """打桩系统用户 RPC 的上下文管理器，记录调用并可注入异常。"""
     calls: list[dict] = []
 
     def _record(node_uuid, payload, *, actor_user_id=None, **kwargs):
+        """记录一次 RPC 调用参数，按需抛出注入的异常。"""
         calls.append({"node_uuid": node_uuid, "payload": dict(payload), "actor_user_id": actor_user_id})
         if side_effect is not None:
             raise side_effect
@@ -146,6 +148,7 @@ class SystemUserApiTests(BaseTestCase):
         assert response.json()["data"]["error_code"] == "node_backpressure"
 
     def test_offline_node_fails_before_bus_dispatch(self) -> None:
+        """离线节点在下发前即判失败，不触发 RPC。"""
         self.auth_client()
         node = self._node(online=False)
         with _patch_sys_user_rpc() as calls:
@@ -171,6 +174,7 @@ class SystemUserApiTests(BaseTestCase):
         assert len(calls) == 1
 
     def test_manage_idempotency_key_rejects_changed_target_and_payload(self) -> None:
+        """同一幂等键下更换目标用户名或载荷必须 409 冲突。"""
         self.auth_client()
         node = self._node()
         url = f"/api/nodes/{node.uuid}/system-users/operations"
@@ -183,6 +187,7 @@ class SystemUserApiTests(BaseTestCase):
         assert NodeSystemUserOperation.objects.filter(node=node).count() == 1
 
     def test_query_idempotency_key_rejects_changed_filters_and_operation(self) -> None:
+        """同一幂等键下更换过滤条件或操作类型必须 409 冲突。"""
         self.auth_client()
         node = self._node()
         url = f"/api/nodes/{node.uuid}/system-users"

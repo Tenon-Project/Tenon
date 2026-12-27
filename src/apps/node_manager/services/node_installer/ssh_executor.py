@@ -1,3 +1,9 @@
+"""节点 SSH 安装执行器：连接管理、远程命令执行、提权探测与日志脱敏。
+
+基于 asyncssh（缺失时回退 paramiko）向目标节点执行安装命令，支持密码/私钥
+认证、主机指纹固定、sudo 提权探测与密码经 stdin 传递，并对远端输出统一脱敏。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +24,7 @@ try:
     import asyncssh  # type: ignore
 except ImportError:
     def _missing(*args, **kwargs):
+        """asyncssh 未安装时的占位实现，调用任何接口都抛出 RuntimeError。"""
         raise RuntimeError("asyncssh 未安装")
 
     asyncssh = SimpleNamespace(connect=_missing, import_private_key=_missing)
@@ -41,6 +48,17 @@ class SudoPasswordRequiredError(RuntimeError):
 
 
 def redact_remote_log(text: str) -> str:
+    """对远端命令输出做敏感信息脱敏。
+
+    掩码 client_token、password/passphrase 赋值、S3 预签名 URL 查询参数等
+    敏感内容，避免凭据落入任务日志。
+
+    Args:
+        text: 原始远端输出文本。
+
+    Returns:
+        脱敏后的文本。
+    """
     redacted = TOKEN_LINE_RE.sub(r"\1***\2", str(text or ""))
     redacted = SECRET_LINE_RE.sub(r"\1***\2", redacted)
     redacted = SECRET_KV_RE.sub(r"\1***", redacted)
@@ -48,6 +66,15 @@ def redact_remote_log(text: str) -> str:
 
 
 def _matches_host_key(expected: str, public_data: bytes) -> bool:
+    """判断远端主机公钥是否与期望指纹匹配。
+
+    Args:
+        expected: 期望的指纹，支持 SHA256:base64 与裸十六进制两种形式。
+        public_data: 远端主机公钥原始字节。
+
+    Returns:
+        指纹一致返回 True，否则 False。
+    """
     digest = hashlib.sha256(public_data).digest()
     fingerprint = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
     return hmac.compare_digest(expected.encode(), fingerprint.encode()) or hmac.compare_digest(
@@ -56,6 +83,17 @@ def _matches_host_key(expected: str, public_data: bytes) -> bool:
 
 
 def build_connect_kwargs(credential: PlainSshCredential, *, allow_unknown_host: bool = False, login_timeout: int = 20) -> dict:
+    """根据 SSH 凭据构建 asyncssh 连接参数字典。
+
+    Args:
+        credential: 明文凭据（主机、端口、用户名、密码或私钥）。
+        allow_unknown_host: 为 True 时不校验已知主机；配置了主机指纹固定时忽略。
+        login_timeout: 登录超时秒数。
+
+    Returns:
+        可直接展开传给 ``asyncssh.connect`` 的参数字典；配置主机指纹时附带
+        指纹校验客户端工厂。
+    """
     target = {
         "host": credential.host,
         "port": int(credential.port or 22),
@@ -70,7 +108,10 @@ def build_connect_kwargs(credential: PlainSshCredential, *, allow_unknown_host: 
         target["client_keys"] = [asyncssh.import_private_key(credential.private_key, passphrase=credential.passphrase or None)]
     if credential.host_key_sha256:
         class PinnedClient(asyncssh.SSHClient):
+            """按固定主机指纹校验远端公钥的 SSH 客户端。"""
+
             def validate_host_public_key(self, host, addr, port, key):
+                """校验远端主机公钥指纹是否与凭据固定值一致。"""
                 return _matches_host_key(credential.host_key_sha256, key.public_data)
 
         target["known_hosts"] = ((), (), ())
@@ -79,6 +120,17 @@ def build_connect_kwargs(credential: PlainSshCredential, *, allow_unknown_host: 
 
 
 def normalize_remote_os(value: str) -> str:
+    """把远端系统标识归一化为 windows / linux。
+
+    Args:
+        value: 远端 ``uname -s`` 或等价输出。
+
+    Returns:
+        归一化后的系统名。
+
+    Raises:
+        ValueError: 系统标识无法识别时抛出。
+    """
     text = str(value or "").strip().lower()
     if text.startswith(("win", "mingw", "msys", "cygwin")):
         return "windows"
@@ -88,6 +140,17 @@ def normalize_remote_os(value: str) -> str:
 
 
 def normalize_remote_arch(value: str) -> str:
+    """把远端 CPU 架构标识归一化为 x86_64 / aarch64 / loongarch64。
+
+    Args:
+        value: 远端 ``uname -m`` 或 ``PROCESSOR_ARCHITECTURE`` 输出。
+
+    Returns:
+        归一化后的架构名。
+
+    Raises:
+        ValueError: 架构标识无法识别时抛出。
+    """
     text = str(value or "").strip().lower()
     mapping = {
         "amd64": "x86_64",
@@ -106,6 +169,7 @@ def normalize_remote_arch(value: str) -> str:
 
 
 def _first_non_empty_line(text: str) -> str:
+    """返回文本中第一个非空行的去空白内容，全空时返回空字符串。"""
     for line in str(text or "").splitlines():
         stripped = line.strip()
         if stripped:
@@ -114,6 +178,17 @@ def _first_non_empty_line(text: str) -> str:
 
 
 async def detect_target_platform(session: "SshSession") -> TargetPlatform:
+    """探测远端目标平台（系统与架构），先试 Linux 再试 Windows。
+
+    Args:
+        session: 已建立的 SSH 会话。
+
+    Returns:
+        归一化后的目标平台描述。
+
+    Raises:
+        RuntimeError: 两种探测方式均失败、无法识别目标系统时抛出。
+    """
     linux_probe = await session.run("detect_os", "uname -s", timeout=10)
     if linux_probe.success:
         arch_probe = await session.run("detect_arch", "uname -m", timeout=10)
@@ -179,6 +254,8 @@ async def ensure_root_elevation(session: "SshSession", platform: TargetPlatform,
 
 @dataclass
 class SshSession:
+    """一次 SSH 连接的会话封装：远程命令执行、提权包装与流式输出。"""
+
     conn: object
     # 提权模式：探测 sudo 权限通过后置位，后续远程命令统一加 sudo 前缀
     elevated: bool = False
@@ -187,14 +264,17 @@ class SshSession:
     on_output: Callable[[InstallStepResult], Awaitable[None]] | None = None
 
     def _sudo_prefix(self) -> str:
+        """返回当前提权模式下远程命令应加的 sudo 前缀，未提权时为空串。"""
         if not self.elevated:
             return ""
         return SUDO_PASSWORD_PREFIX if self.sudo_password else SUDO_ELEVATE_PREFIX
 
     def _needs_sudo_stdin(self) -> bool:
+        """判断执行远程命令时是否需要经 stdin 写入 sudo 密码。"""
         return bool(self.elevated and self.sudo_password)
 
     def _wrap_command(self, command: str) -> str:
+        """按提权状态包装远程命令：加 sudo 前缀并用 sh -c 包裹保证语义一致。"""
         if not self.elevated:
             return command
         # 使用 sh -c 包裹提权命令，保证 if/then/fi、&&、管道、重定向与变量赋值都在同一 root shell 中执行；
@@ -203,6 +283,23 @@ class SshSession:
         return f"{self._sudo_prefix()}sh -c {shlex.quote(body)}"
 
     async def run(self, step: str, command: str, *, timeout: int | None = None, check: bool = False) -> InstallStepResult:
+        """执行一条远程命令并返回脱敏后的步骤结果。
+
+        安装脚本步骤在具备输出回调且非 paramiko 连接时走流式输出；需要
+        sudo 密码时改走 ``run_stdin`` 经 stdin 传递。
+
+        Args:
+            step: 步骤标识（定长 token，写入任务日志 step 列）。
+            command: 待执行的远程命令。
+            timeout: 超时秒数，None 表示不限制。
+            check: 为 True 时命令非零退出抛出 RuntimeError。
+
+        Returns:
+            包含成功标记、脱敏日志与耗时的 ``InstallStepResult``。
+
+        Raises:
+            RuntimeError: ``check`` 为 True 且命令执行失败时抛出。
+        """
         actual_command = self._wrap_command(command)
         stdin_text = self.sudo_password if self._needs_sudo_stdin() else None
         start = time.monotonic()
@@ -239,6 +336,7 @@ class SshSession:
             )
 
         async def _run_asyncssh() -> tuple[str, int]:
+            """经 asyncssh 通道执行命令并从 stdin 写入密码，返回输出与退出码。"""
             async with self.conn.create_process(command, stderr=asyncssh.STDOUT, errors="replace", stdin=asyncssh.PIPE) as process:
                 # asyncssh 的 SSHWriter.write 是同步方法（返回 None），不可 await；
                 # 写 stdin 收尾必须用 write_eof()（只半关闭发送侧），close() 会关闭整个通道，
@@ -262,6 +360,16 @@ class SshSession:
         )
 
     async def _stream_script(self, command: str, emit: Callable[[InstallStepResult], Awaitable[None]], *, stdin_text: str | None = None) -> InstallStepResult:
+        """流式执行安装脚本，按批回传脱敏进度输出并隐藏私钥块。
+
+        Args:
+            command: 已包装的安装脚本命令。
+            emit: 每批输出的异步回调。
+            stdin_text: 可选的经 stdin 写入内容（sudo 密码）。
+
+        Returns:
+            脚本整体执行结果；输出超限时在消息中标注已截断。
+        """
         started = time.monotonic()
         last = started - 1
         pending = ""
@@ -309,6 +417,7 @@ class SshSession:
         return InstallStepResult("run_install_script", ok, message, int((time.monotonic() - started) * 1000))
 
     def host_fingerprint(self) -> str:
+        """返回当前连接远端主机密钥的 SHA-256 指纹（十六进制）。"""
         if isinstance(self.conn, _ParamikoConn):
             key = self.conn.client.get_transport().get_remote_server_key()
             return hashlib.sha256(key.asbytes()).hexdigest()
@@ -316,6 +425,7 @@ class SshSession:
         return key.get_fingerprint("sha256") if key else ""
 
     async def close(self) -> None:
+        """关闭底层 SSH 连接并等待通道关闭完成。"""
         if isinstance(self.conn, _ParamikoConn):
             await asyncio.to_thread(self.conn.client.close)
         else:
@@ -350,13 +460,41 @@ class SshSession:
 
 
 class SshExecutor:
+    """SSH 执行器：按凭据建立 asyncssh 或 paramiko 连接并返回会话。"""
+
     async def connect(self, credential: PlainSshCredential, *, allow_unknown_host: bool = False) -> SshSession:
+        """建立到目标节点的 SSH 连接。
+
+        asyncssh 可用时走异步连接；否则在线程中回退 paramiko 同步连接。
+
+        Args:
+            credential: 明文凭据。
+            allow_unknown_host: 为 True 时允许未知主机（无指纹固定时生效）。
+
+        Returns:
+            已连接的 ``SshSession``。
+        """
         if isinstance(asyncssh, SimpleNamespace):
             return await asyncio.to_thread(self._connect_paramiko, credential, allow_unknown_host)
         conn = await asyncssh.connect(**build_connect_kwargs(credential, allow_unknown_host=allow_unknown_host))
         return SshSession(conn)
 
     def _connect_paramiko(self, credential: PlainSshCredential, allow_unknown_host: bool) -> SshSession:
+        """使用 paramiko 同步建立 SSH 连接（asyncssh 不可用时的回退路径）。
+
+        禁用弱算法（SHA-1 KEX、ssh-dss/ssh-rsa、CBC 等），按凭据配置主机
+        密钥策略与私钥解析。
+
+        Args:
+            credential: 明文凭据。
+            allow_unknown_host: 为 True 且无指纹固定时自动接受未知主机密钥。
+
+        Returns:
+            包装 paramiko 客户端的 ``SshSession``。
+
+        Raises:
+            Exception: 私钥无法解析时抛出最后一个解析错误。
+        """
         import paramiko
 
         disabled_algorithms = {
@@ -373,7 +511,10 @@ class SshExecutor:
         client = paramiko.SSHClient()
         if credential.host_key_sha256:
             class PinnedPolicy(paramiko.MissingHostKeyPolicy):
+                """按固定主机指纹校验的 paramiko 主机密钥策略。"""
+
                 def missing_host_key(self, client, hostname, key):
+                    """指纹不匹配时拒绝连接，匹配时静默接受。"""
                     if not _matches_host_key(credential.host_key_sha256, key.asbytes()):
                         raise paramiko.SSHException("SSH 主机指纹不匹配")
 
@@ -417,18 +558,39 @@ class SshExecutor:
 
 
 class _ParamikoResult:
+    """paramiko 命令执行结果的统一载体。"""
+
     def __init__(self, stdout: str, stderr: str, exit_status: int):
+        """保存标准输出、标准错误与退出码。"""
         self.stdout = stdout
         self.stderr = stderr
         self.exit_status = exit_status
 
 
 class _ParamikoConn:
+    """把同步 paramiko 客户端适配为与 asyncssh 连接一致的异步接口。"""
+
     def __init__(self, client):
+        """保存 paramiko SSH 客户端实例。"""
         self.client = client
 
     async def run(self, command: str, *, check: bool = False, timeout: int | None = None, stdin_text: str | None = None):
+        """在线程中执行远程命令并返回 ``_ParamikoResult``。
+
+        Args:
+            command: 待执行的远程命令。
+            check: 为 True 且退出码非零时抛出 RuntimeError。
+            timeout: 命令超时秒数。
+            stdin_text: 可选的经 stdin 写入内容（sudo 密码）。
+
+        Returns:
+            包含输出与退出码的 ``_ParamikoResult``。
+
+        Raises:
+            RuntimeError: ``check`` 为 True 且命令失败时抛出。
+        """
         def _run():
+            """同步执行命令、写入 stdin 并收集输出与退出码。"""
             stdin, stdout, stderr = self.client.exec_command(command, timeout=timeout)
             if stdin_text is not None:
                 stdin.write(stdin_text + "\n")
@@ -444,43 +606,57 @@ class _ParamikoConn:
         return await asyncio.to_thread(_run)
 
     def start_sftp_client(self):
+        """返回包装 paramiko SFTP 的异步客户端上下文。"""
         return _ParamikoSftp(self.client)
 
 
 class _ParamikoSftp:
+    """paramiko SFTP 客户端的异步上下文包装。"""
+
     def __init__(self, client):
+        """保存 paramiko SSH 客户端，进入上下文时打开 SFTP 通道。"""
         self.client = client
         self.sftp = None
 
     async def __aenter__(self):
+        """在线程中打开 SFTP 通道并返回自身。"""
         self.sftp = await asyncio.to_thread(self.client.open_sftp)
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        """退出上下文时关闭 SFTP 通道。"""
         if self.sftp:
             await asyncio.to_thread(self.sftp.close)
 
     def open(self, remote_path: str, mode: str):
+        """打开远程文件并返回异步文件句柄包装。"""
         return _ParamikoFile(self.sftp, remote_path, mode)
 
     async def chmod(self, remote_path: str, mode: int):
+        """在线程中修改远程文件权限位。"""
         await asyncio.to_thread(self.sftp.chmod, remote_path, mode)
 
 
 class _ParamikoFile:
+    """paramiko 远程文件句柄的异步上下文包装。"""
+
     def __init__(self, sftp, remote_path: str, mode: str):
+        """保存 SFTP 客户端、远程路径与打开模式，进入上下文时打开文件。"""
         self.sftp = sftp
         self.remote_path = remote_path
         self.mode = mode
         self.handle = None
 
     async def __aenter__(self):
+        """在线程中打开远程文件并返回自身。"""
         self.handle = await asyncio.to_thread(self.sftp.open, self.remote_path, self.mode)
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        """退出上下文时关闭远程文件句柄。"""
         if self.handle:
             await asyncio.to_thread(self.handle.close)
 
     async def write(self, content: str):
+        """在线程中向远程文件写入文本内容。"""
         await asyncio.to_thread(self.handle.write, content)

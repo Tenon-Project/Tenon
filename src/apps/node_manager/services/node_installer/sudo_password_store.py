@@ -31,10 +31,12 @@ MAX_SUDO_PASSWORD_LENGTH = 512
 
 
 def _redis_key(task_id: str) -> str:
+    """构造 sudo 密码票据的 Redis 键。"""
     return f"{CACHE_PREFIX_INSTALL_SUDO_PASSWORD}{task_id}"
 
 
 def _master_secret() -> bytes:
+    """返回票据加密用的主密钥（Django SECRET_KEY 的 UTF-8 字节）。"""
     return settings.SECRET_KEY.encode("utf-8")
 
 

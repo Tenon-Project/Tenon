@@ -19,14 +19,25 @@ MAX_UNIX_TIMESTAMP_SECONDS = 253402300799
 
 
 def _is_number(value: object) -> bool:
+    """判断值是否为有限数字（排除 bool 与非有限浮点）。"""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _is_non_negative_integer(value: object) -> bool:
+    """判断值是否为不超过 BIGINT 上限的非负整数（排除 bool）。"""
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_BYTES
 
 
 def _validate_bigint(value: object, label: str) -> list[str]:
+    """校验值为 BIGINT 范围内的非负整数。
+
+    Args:
+        value: 待校验的值。
+        label: 错误信息中使用的字段标签。
+
+    Returns:
+        错误信息列表，全部合法时为空列表。
+    """
     if not isinstance(value, int) or isinstance(value, bool):
         return [f"{label} 必须是整数"]
     if value < 0:
@@ -37,14 +48,17 @@ def _validate_bigint(value: object, label: str) -> list[str]:
 
 
 def _unknown_field_errors(label: str, data: Mapping[str, object], allowed: frozenset[str]) -> list[str]:
+    """返回数据中超出允许字段集合的未知字段错误列表。"""
     return [f"{label} 包含未知字段: {field}" for field in sorted(set(data) - allowed)]
 
 
 def _required_field_errors(label: str, data: Mapping[str, object], required: frozenset[str]) -> list[str]:
+    """返回数据中缺失的必填字段错误列表。"""
     return [f"{label}.{field} 缺失" for field in sorted(required - set(data))]
 
 
 def _validate_string(value: object, label: str, maximum: int = MAX_NODE_STRING_LENGTH) -> list[str]:
+    """校验值为字符串且长度不超过上限，返回错误信息列表。"""
     if not isinstance(value, str):
         return [f"{label} 必须是字符串"]
     if len(value) > maximum:
@@ -54,10 +68,17 @@ def _validate_string(value: object, label: str, maximum: int = MAX_NODE_STRING_L
 
 @dataclass
 class CpuData:
+    """CPU 遥测数据：总体使用率与每核使用率。"""
+
     usage: float = 0.0
     core_usage: List[float] = field(default_factory=list)
 
     def validate(self) -> List[str]:
+        """校验 CPU 数据，返回错误信息列表。
+
+        Returns:
+            使用率越界、类型错误或核数超限等错误信息；合法时为空列表。
+        """
         errors = []
         if not _is_number(self.usage):
             errors.append("cpu.usage 必须是数字")
@@ -78,37 +99,49 @@ class CpuData:
 
 @dataclass
 class MemoryData:
+    """内存遥测数据：总量与已用量（字节）。"""
+
     total: int = 0
     used: int = 0
 
     def validate(self) -> List[str]:
+        """校验内存字段为 BIGINT 范围内的非负整数，返回错误列表。"""
         return _validate_bigint(self.total, "memory.total") + _validate_bigint(self.used, "memory.used")
 
 
 @dataclass
 class SwapData:
+    """Swap 遥测数据：总量与已用量（字节）。"""
+
     total: int = 0
     used: int = 0
 
     def validate(self) -> List[str]:
+        """校验 Swap 字段为 BIGINT 范围内的非负整数，返回错误列表。"""
         return _validate_bigint(self.total, "swap.total") + _validate_bigint(self.used, "swap.used")
 
 
 @dataclass
 class IoData:
+    """磁盘 IO 遥测数据：累计读写字节数。"""
+
     read_bytes: int = 0
     write_bytes: int = 0
 
     def validate(self) -> List[str]:
+        """校验磁盘 IO 字段为 BIGINT 范围内的非负整数，返回错误列表。"""
         return _validate_bigint(self.read_bytes, "disk.io.read_bytes") + _validate_bigint(self.write_bytes, "disk.io.write_bytes")
 
 
 @dataclass
 class DiskData:
+    """磁盘遥测数据：分区列表与 IO 统计。"""
+
     partition_list: List[dict] = field(default_factory=list)
     io: Optional[IoData] = None
 
     def validate(self) -> List[str]:
+        """校验分区列表与 IO 数据，返回错误信息列表。"""
         errors = []
         if not isinstance(self.partition_list, list):
             errors.append("disk.partition_list 必须是数组")
@@ -124,11 +157,14 @@ class DiskData:
 
 @dataclass
 class NetworkInterface:
+    """单个网卡的网络计数：名称、发送与接收字节数。"""
+
     name: str = ""
     bytes_sent: int = 0
     bytes_recv: int = 0
 
     def validate(self) -> List[str]:
+        """校验网卡名非空且计数字段合法，返回错误信息列表。"""
         errors = []
         if not isinstance(self.name, str) or not self.name:
             errors.append("network 接口名必须是非空字符串")
@@ -139,9 +175,12 @@ class NetworkInterface:
 
 @dataclass
 class NetworkData:
+    """网络遥测数据：网卡计数列表。"""
+
     io: List[NetworkInterface] = field(default_factory=list)
 
     def validate(self) -> List[str]:
+        """校验网卡列表数量与各条目字段，返回错误信息列表。"""
         errors = []
         if not isinstance(self.io, list):
             errors.append("network.io 必须是数组")
@@ -163,11 +202,14 @@ class NetworkData:
 
 @dataclass
 class LoadavgData:
+    """系统负载遥测数据：1/5/15 分钟负载均值。"""
+
     load1: float = 0.0
     load5: float = 0.0
     load15: float = 0.0
 
     def validate(self) -> List[str]:
+        """校验三个负载值均为非负数字，返回错误信息列表。"""
         errors = []
         if not _is_number(self.load1) or self.load1 < 0:
             errors.append("loadavg.load1 必须是数字")
@@ -190,6 +232,7 @@ class TelemetryPayload:
     loadavg: Optional[LoadavgData] = None
 
     def validate(self) -> List[str]:
+        """校验六族遥测数据均存在且合法，返回错误信息列表。"""
         errors = []
         if self.cpu is None:
             errors.append("cpu 缺失")
@@ -232,6 +275,15 @@ _ACCELERATOR_MEMORY_FIELDS = frozenset({"total", "used", "usage"})
 
 
 def _validate_disk_partitions(partitions: object, label: str = "disk.partition_list") -> list[str]:
+    """校验磁盘分区列表：数量上限、字段类型与挂载点去重。
+
+    Args:
+        partitions: 待校验的分区数据。
+        label: 错误信息中使用的字段标签。
+
+    Returns:
+        错误信息列表，全部合法时为空列表。
+    """
     if not isinstance(partitions, list):
         return [f"{label} 必须是数组"]
     errors: list[str] = []
@@ -263,6 +315,14 @@ def _validate_disk_partitions(partitions: object, label: str = "disk.partition_l
 
 
 def _validate_accelerators(accelerators: object) -> list[str]:
+    """校验加速器列表：数量上限、字段类型与取值范围（None 视为无加速器）。
+
+    Args:
+        accelerators: 待校验的加速器数据。
+
+    Returns:
+        错误信息列表，全部合法时为空列表。
+    """
     if accelerators is None:
         return []
     if not isinstance(accelerators, list):
@@ -404,6 +464,8 @@ _SYSTEM_PROFILE_FIELDS = frozenset({"os_family", "product_name", "version", "bui
 
 @dataclass(frozen=True)
 class NodeRefreshInfoPayload:
+    """节点基础信息上报的解析结果（不可变）。"""
+
     system: str
     system_release: str
     system_build_version: str

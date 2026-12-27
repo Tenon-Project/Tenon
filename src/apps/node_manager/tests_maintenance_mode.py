@@ -1,3 +1,10 @@
+"""节点维护模式与集群滚动维护相关的系统测试。
+
+覆盖维护窗口状态机、集群维护批次调度与健康门控、Agent 升级、系统日志、
+诊断采集、SBOM、补丁评估、漏洞扫描、Docker 空间与维护预览、插件保护规则等
+场景的持久化行为与 API 安全边界。
+"""
+
 from datetime import timedelta
 import asyncio
 import json
@@ -11,7 +18,10 @@ from src.tests.base import BaseTestCase
 
 
 class NodeMaintenanceModeTests(BaseTestCase):
+    """节点维护模式、集群滚动维护及周边能力的测试集。"""
+
     def setUp(self):
+        """准备测试环境并固定离线确认票据的签发结果。"""
         super().setUp()
         ticket_patcher = patch(
             "src.apps.core.guard.confirm.offline.issue_ticket",
@@ -21,6 +31,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.addCleanup(ticket_patcher.stop)
 
     def test_cluster_maintenance_timeline_returns_only_run_bound_audits(self):
+        """验证集群维护时间线只返回绑定到该运行记录的审计事件。"""
         from src.apps.audit.models import Audit, AuditExtension
         from src.apps.node_manager.models import ClusterMaintenanceRun
 
@@ -52,6 +63,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertTrue(timeline[0]["time"])
 
     def test_agent_upgrade_persists_signed_request_and_node_lifecycle(self):
+        """验证 Agent 升级请求落库、签名下发、幂等重放与节点生命周期事件驱动状态流转。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.agent_upgrade import AgentUpgradeRequest, AgentUpgradeService
 
@@ -78,6 +90,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(operation.status, "succeeded")
 
     def test_agent_upgrade_rejects_non_https_artifact_urls(self):
+        """验证 Agent 升级拒绝非 HTTPS 的制品下载地址。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.agent_upgrade import AgentUpgradeError, AgentUpgradeRequest, AgentUpgradeService
 
@@ -89,6 +102,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(context.exception.code, "AGENT_UPGRADE_PAYLOAD_INVALID")
 
     def test_agent_upgrade_timeout_releases_the_active_operation_slot(self):
+        """验证超时的 Agent 升级操作被标记为 TIMEOUT 并释放活跃操作占位。"""
         from src.apps.node_manager.models import NodeAgentUpgradeOperation
         from src.apps.node_manager.services.agent_upgrade import AgentUpgradeService
 
@@ -109,12 +123,14 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.agent_upgrade.AgentUpgradeService.expire_overdue", return_value=2)
     def test_agent_upgrade_expiry_task_delegates_to_persistent_service(self, expire_overdue):
+        """验证 Agent 升级过期周期任务委托给持久化服务处理。"""
         from src.apps.node_manager.tasks import tasks
 
         self.assertEqual(tasks().expire_agent_upgrades(), 2)
         expire_overdue.assert_called_once_with()
 
     def test_inventory_change_records_recent_maintenance_context_without_task_details(self):
+        """验证资产变更记录关联近期维护窗口上下文且不携带任务详情。"""
         from src.apps.node_manager.models import NodeInventoryChange, NodeMaintenanceWindow
         from src.apps.node_manager.services.inventory import handle_inventory_result
 
@@ -141,6 +157,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         } for change in changes))
 
     def test_cluster_maintenance_api_rejects_unknown_snapshot_fields_and_allows_global_update(self):
+        """验证集群维护 API 拒绝快照未知字段与危险覆盖项，允许合法的全局更新操作。"""
         from src.apps.node_manager.models import ClusterMaintenanceRun, Node_BaseInfo
 
         node = self.create_node(name="cluster-maintenance-api-node")
@@ -195,6 +212,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.action_snapshot["operation"], "upgrade_all_packages")
 
     def test_cluster_maintenance_rejects_direct_package_cache_cleanup_without_frozen_preview(self):
+        """验证未提供冻结预览时集群维护拒绝直接执行包缓存清理。"""
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceError, validate_action_snapshot
 
         with self.assertRaises(ClusterMaintenanceError) as context:
@@ -202,6 +220,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(context.exception.code, "CLUSTER_ACTION_ADAPTER_MISSING")
 
     def test_cluster_manual_release_allows_timed_out_health_gate(self):
+        """验证人工放行可将超时的健康门控转为手动放行并推进批次。"""
         from src.apps.node_manager.models import (
             ClusterMaintenanceBatch,
             ClusterMaintenanceNodeRun,
@@ -256,6 +275,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.WAITING_HEALTH_GATE)
 
     def test_cluster_health_gate_enforces_frozen_agent_and_time_policy(self):
+        """验证健康门控按冻结策略校验 Agent 最低版本与时间同步状态，失败时暂停批次。"""
         from src.apps.node_manager.models import (
             ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun,
             HealthGateResult, NodeInventorySnapshot, NodePackageSnapshot, Node_BaseInfo,
@@ -286,6 +306,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(len(gate.result["failures"]), 2)
 
     def test_cluster_health_gate_retries_then_times_out_without_advancing(self):
+        """验证健康门控先重试、超时后失败且不推进批次，最终转入等待人工放行。"""
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, HealthGateResult, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
 
@@ -318,6 +339,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.WAITING_MANUAL_RELEASE)
 
     def test_cluster_health_gate_timeout_requires_manual_release(self):
+        """验证健康门控超时后批次暂停并需要人工放行。"""
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceRun, HealthGateResult
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
 
@@ -339,6 +361,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.WAITING_MANUAL_RELEASE)
 
     def test_cluster_health_gate_persists_batch_deadline_from_frozen_policy(self):
+        """验证协调器按冻结策略把健康门控截止时间持久化到批次。"""
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, HealthGateResult, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
 
@@ -362,6 +385,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertLessEqual(batch.health_deadline_at, timezone.now() + timedelta(seconds=31))
 
     def test_cluster_failure_recovers_maintenance_window_only_after_node_operation_is_terminal(self):
+        """验证失败批次恢复时仅在节点操作到达终态后才退出维护窗口。"""
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, NodeMaintenanceWindow
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
 
@@ -397,6 +421,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(node_run.recovery_action["status"], "succeeded")
 
     def test_cluster_maintenance_recovery_pauses_only_overdue_runs(self):
+        """验证集群维护恢复任务只暂停超过截止时间的运行记录。"""
         from src.apps.cluster_maintenance.tasks import reconcile_active_runs
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceRun
 
@@ -427,6 +452,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(batch.status, ClusterMaintenanceBatch.Status.PAUSED)
 
     def test_cluster_maintenance_freezes_targets_and_separates_shared_group_nodes(self):
+        """验证集群维护冻结目标快照并把共享节点组的节点分批隔离。"""
         from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
         from src.apps.node_manager.models import ClusterMaintenanceNodeRun, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceRequest, ClusterMaintenanceService
@@ -456,6 +482,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
                 self.assertFalse(left.intersection(right))
 
     def test_cluster_maintenance_uses_frozen_percentage_batch_policy(self):
+        """验证集群维护按冻结的百分比批次策略计算生效批次大小并切分批次。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceRequest, ClusterMaintenanceService
 
@@ -474,6 +501,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual([len(batch.target_snapshot) for batch in run.batches.order_by("ordinal")], [2, 1])
 
     def test_cluster_maintenance_rejects_idempotency_key_reused_with_different_target_or_policy(self):
+        """验证幂等键被用于不同目标或批次策略时返回冲突错误。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import (
             ClusterMaintenanceError,
@@ -519,6 +547,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(policy_conflict.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
 
     def test_cluster_maintenance_caps_effective_batch_by_frozen_max_concurrency(self):
+        """验证生效批次大小被冻结的最大并发数封顶。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceRequest, ClusterMaintenanceService
 
@@ -537,6 +566,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual([len(batch.target_snapshot) for batch in run.batches.order_by("ordinal")], [1, 1, 1])
 
     def test_cluster_maintenance_dispatches_agent_upgrade_through_persistent_operation(self):
+        """验证集群维护批次通过持久化操作记录派发 Agent 升级。"""
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService, validate_action_snapshot
 
@@ -555,6 +585,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertIsNotNone(node_run.operation_request_id)
 
     def test_cluster_maintenance_cancel_stops_package_operation_after_commit_and_exits_window(self):
+        """验证取消集群维护在事务提交后停止包操作并退出维护窗口。"""
         import uuid
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, NodeMaintenanceWindow
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
@@ -592,6 +623,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         exit_window.assert_called_once_with(str(window.window_id))
 
     def test_cluster_maintenance_cancel_rejects_dispatched_power_operation(self):
+        """验证已派发的电源操作（如重启）不允许取消集群维护。"""
         import uuid
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceError, ClusterMaintenanceService
@@ -616,6 +648,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.EXECUTING)
 
     def test_cluster_maintenance_cancel_rejects_dispatched_agent_upgrade(self):
+        """验证已派发的 Agent 升级不允许取消集群维护。"""
         import uuid
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceError, ClusterMaintenanceService
@@ -644,6 +677,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.status, ClusterMaintenanceRun.Status.EXECUTING)
 
     def test_cluster_system_management_snapshot_rejects_unknown_fields_and_allows_typed_service_restart(self):
+        """验证系统管理快照拒绝未知字段，并允许类型化的服务重启操作通过校验。"""
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceError, validate_action_snapshot
 
         with self.assertRaises(ClusterMaintenanceError) as raised:
@@ -669,6 +703,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(raised.exception.code, "CLUSTER_ACTION_ADAPTER_MISSING")
 
     def test_parent_approved_system_update_dispatches_without_a_second_approval(self):
+        """验证父级审批通过的系统更新直接派发，不再二次审批，且幂等键冲突被拒绝。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceOperation, NodeSystemProfile
         from src.apps.node_manager.services.system_maintenance import MaintenanceRequest, NodeMaintenanceService
 
@@ -705,6 +740,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(context.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
 
     def test_system_update_without_parent_approval_waits_for_guard(self):
+        """验证无父级审批时系统更新进入等待审批状态，确认后经 Guard outbox 派发。"""
         from datetime import timedelta
 
         from src.apps.core.guard.models import GuardConfirmation, GuardOutbox
@@ -763,6 +799,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         dispatch.assert_called_once_with(str(operation.operation_id))
 
     def test_parent_approved_package_removal_uses_cluster_approval_as_confirmation(self):
+        """验证父级审批通过的包移除以集群审批作为确认，不再单独确认。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceOperation, NodeSystemProfile
         from src.apps.node_manager.services.system_maintenance import MaintenanceRequest, NodeMaintenanceService
 
@@ -787,6 +824,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         dispatch.assert_called_once_with(str(operation.operation_id))
 
     def test_cluster_docker_maintenance_freezes_one_preview_per_target_node(self):
+        """验证集群 Docker 维护为每个目标节点冻结一份维护预览并进入等待审批。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceRequest, ClusterMaintenanceService
@@ -817,6 +855,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(node_run.operation_snapshot["execution_request_id"], str(preview.execution_request_id))
 
     def test_cluster_package_cache_maintenance_freezes_cache_preview_per_target_node(self):
+        """验证集群包缓存维护为每个目标节点冻结缓存预览，且卷删除选项被拒绝。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceRequest, ClusterMaintenanceService
@@ -854,6 +893,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             validate_action_snapshot("package_cache_preview", invalid)
 
     def test_cluster_docker_dispatch_uses_parent_approved_preview_recovery(self):
+        """验证集群 Docker 批次派发经父级审批恢复预览执行并记录执行请求。"""
         import uuid
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
@@ -880,6 +920,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(node_run.operation_request_id, execution_request_id)
 
     def test_cluster_package_cache_dispatch_uses_frozen_preview_recovery(self):
+        """验证集群包缓存批次派发经冻结预览恢复执行并记录执行请求。"""
         import uuid
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, Node_BaseInfo
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
@@ -915,6 +956,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(node_run.operation_request_id, execution_request_id)
 
     def test_cluster_dispatch_reuses_global_approval_for_typed_firewall_operation(self):
+        """验证集群派发类型化防火墙操作时复用全局审批并携带父级审批标记。"""
         import uuid
         from src.apps.node_manager.models import ClusterMaintenanceBatch, ClusterMaintenanceNodeRun, ClusterMaintenanceRun, Node_BaseInfo, NodeSystemManagementProfile
         from src.apps.node_manager.services.cluster_maintenance import ClusterMaintenanceService
@@ -950,6 +992,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(node_run.operation_request_id, operation_id)
 
     def test_parent_approved_firewall_operation_dispatches_without_a_second_approval(self):
+        """验证父级审批通过的防火墙操作直接派发，幂等键冲突时返回冲突错误。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemManagementOperation, NodeSystemManagementProfile
         from src.apps.node_manager.services.system_management import ManagementRequest, NodeSystemManagementService, SystemManagementError
 
@@ -983,6 +1026,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(raised.exception.code, "conflict_detected")
 
     def test_parent_approved_firewall_operation_marks_node_command_as_risk_approved(self):
+        """验证父级审批通过的防火墙操作在节点命令载荷中标记风险已审批。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeSystemManagementOperation, NodeSystemManagementProfile
         from src.apps.node_manager.services.system_management import ManagementRequest, NodeSystemManagementService
 
@@ -1007,6 +1051,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertTrue(payload["risk_approved"])
 
     def test_package_cache_preview_detail_preserves_protection_and_execution_evidence(self):
+        """验证包缓存预览详情接口保留保护标记与执行结果证据。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview
 
@@ -1029,6 +1074,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(data["items"][0]["protection_reason"], "policy_retention")
         self.assertEqual(data["execution_result"]["actual_freed_bytes"], 96)
     def test_inventory_result_deduplicates_equal_snapshots_and_records_changes(self):
+        """验证资产采集结果对相同内容去重、记录字段变更且不持久化未知字段。"""
         import uuid
         from src.apps.node_manager.models import NodeInventoryChange, NodeInventorySnapshot
         from src.apps.node_manager.services.inventory import handle_inventory_result
@@ -1052,6 +1098,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(NodeInventorySnapshot.objects.filter(node=node).count(), 2)
 
     def test_inventory_history_returns_snapshot_summaries_with_change_counts(self):
+        """验证资产历史接口返回快照摘要与变更计数，详情接口返回完整资产内容。"""
         from src.apps.node_manager.services.inventory import handle_inventory_result
 
         node = self.create_node(name="inventory-history-node")
@@ -1072,6 +1119,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(detail.json()["data"]["inventory"], {"kernel": "6.1"})
 
     def test_package_inventory_result_is_deduplicated_and_rejects_unknown_package_fields(self):
+        """验证软件包盘点结果去重、拒绝未知包字段与非法请求标识。"""
         import uuid
         from src.apps.node_manager.models import NodePackageSnapshot
         from src.apps.node_manager.services.inventory import handle_package_inventory_result
@@ -1111,6 +1159,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(NodePackageSnapshot.objects.filter(node=node, is_current=True).count(), 1)
 
     def test_package_inventory_history_persists_diff_events_and_maintenance_context(self):
+        """验证软件包盘点历史持久化差异事件并关联维护窗口上下文。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow, NodePackageChange, NodePackageSnapshot
         from src.apps.node_manager.services.inventory import handle_package_inventory_result
 
@@ -1162,6 +1211,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(detail.json()["data"]["changes"][0]["package_name"], "bash")
 
     def test_package_inventory_history_does_not_disclose_other_nodes(self):
+        """验证普通用户无权访问节点软件包盘点历史接口。"""
         from src.apps.node_manager.models import NodePackageSnapshot
 
         node = self.create_node(name="package-history-scope-node")
@@ -1178,6 +1228,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
     @patch("src.apps.node_manager.services.inventory.default_audit_publisher.write")
     @patch("src.apps.node_manager.services.inventory.default_diagnostics_rpc")
     def test_inventory_collection_requests_are_audited_after_dispatch(self, diag_rpc, write_audit):
+        """验证资产采集请求派发后写入审计且硬件与软件包分别记录采集类别。"""
         diag_rpc.collect_inventory.return_value = {}
         diag_rpc.collect_package_inventory.return_value = {}
         from src.apps.node_manager.models import Node_BaseInfo
@@ -1201,6 +1252,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.inventory.default_diagnostics_rpc")
     def test_inventory_collection_reuses_the_same_request_id_for_an_idempotent_retry(self, diag_rpc):
+        """验证幂等重试的资产采集复用同一请求标识。"""
         diag_rpc.collect_inventory.return_value = {}
         diag_rpc.collect_package_inventory.return_value = {}
         from src.apps.node_manager.models import Node_BaseInfo
@@ -1224,6 +1276,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         )
 
     def test_inventory_collection_rejects_offline_and_legacy_agents_before_dispatch(self):
+        """验证资产采集在派发前拒绝离线节点与低协议版本 Agent。"""
         from src.apps.node_manager.models import Node_BaseInfo
 
         node = self.create_node(name="inventory-protocol-node")
@@ -1246,6 +1299,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_protection_rules.default_audit_publisher.write")
     def test_maintenance_protection_rule_api_scopes_node_rules_and_audits_mutations(self, write_audit):
+        """验证维护保护规则 API 按节点隔离规则并对增删改写入审计。"""
         node = self.create_node(name="maintenance-protection-api-node")
         other = self.create_node(name="maintenance-protection-other-node")
         self.auth_client()
@@ -1279,6 +1333,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual([call.kwargs["payload"]["phase"] for call in write_audit.call_args_list], ["created", "updated", "deleted"])
 
     def test_maintenance_protection_rule_api_rejects_unknown_and_empty_selectors(self):
+        """验证维护保护规则 API 拒绝未知字段与空选择器。"""
         node = self.create_node(name="maintenance-protection-invalid-node")
         self.auth_client()
         response = self.client.post(
@@ -1289,6 +1344,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
     @patch("src.apps.node_manager.services.system_logs.default_diagnostics_rpc.query_system_logs", return_value={})
     def test_system_log_query_is_idempotent_and_persists_bounded_result(self, send_message):
+        """验证系统日志查询幂等、持久化受限结果且幂等键冲突被拒绝。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.system_logs import NodeSystemLogService, SystemLogRequest
 
@@ -1318,6 +1374,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="follow-task-1")
     def test_system_log_follow_is_idempotent_and_finishes_from_node_result(self, enqueue_mock):
+        """验证系统日志跟随幂等创建，并由节点结果完成会话与计数。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService, SystemLogFollowRequest
 
@@ -1346,6 +1403,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.entry_count, 1)
 
     def test_system_log_follow_output_limit_dispatches_stop_then_preserves_failure(self):
+        """验证日志跟随超出输出上限时先派发停止，节点确认后保留失败状态。"""
         import uuid
         from src.apps.node_manager.models import NodeLogFollowSession
         from src.apps.node_manager.services.system_log_follow import NodeSystemLogFollowService
@@ -1367,6 +1425,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.error_code, "OUTPUT_LIMIT_EXCEEDED")
 
     def test_node_sbom_is_deterministic_and_scoped_to_the_current_package_snapshot(self):
+        """验证节点 SBOM 生成确定性且绑定当前软件包快照，支持 SPDX 与 CycloneDX 格式。"""
         import uuid
         from src.apps.node_manager.models import NodePackageSnapshot
         from src.apps.node_manager.services.sbom import NodeSbomService
@@ -1410,6 +1469,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(json.loads(downloaded.content)["specVersion"], "1.5")
 
     def test_patch_assessment_separates_missing_versions_and_truncated_coverage(self):
+        """验证补丁评估区分缺失软件包、版本不符与快照截断导致的未知状态。"""
         import uuid
         from src.apps.node_manager.models import NodePackageSnapshot
         from src.apps.node_manager.services.patch_assessment import PatchAssessmentService, PatchBaselineRequest
@@ -1426,6 +1486,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(partial.status, "unknown")
 
     def test_patch_assessment_enforces_scope_minimum_versions_and_os_support_expiry(self):
+        """验证补丁评估执行作用域最低版本、内核/Agent 版本与操作系统支持到期检查。"""
         from datetime import timedelta
         from src.apps.node_manager.models import NodeInventorySnapshot, NodePackageSnapshot
         from src.apps.node_manager.services.patch_assessment import PatchAssessmentService, PatchBaselineRequest
@@ -1465,6 +1526,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(context.exception.code, "PATCH_BASELINE_SCOPE_INVALID")
 
     def test_patch_assessment_rejects_prohibited_versions_and_exposes_authorized_posture(self):
+        """验证补丁评估标记禁用版本，并向有权限用户暴露补丁态势汇总。"""
         from src.apps.node_manager.models import NodePackageSnapshot
         from src.apps.node_manager.services.patch_assessment import PatchAssessmentService, PatchBaselineRequest
 
@@ -1501,6 +1563,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(posture["finding_status_distribution"], [{"status": "prohibited_version", "count": 1}])
 
     def test_patch_posture_requires_patch_view_permission(self):
+        """验证补丁态势接口要求补丁查看权限，无权限用户被拒绝。"""
         from src.apps.user_manager.models import User
         from src.util.jwtUtils import generate_access_token
 
@@ -1511,6 +1574,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(response.json()["code"], "PERMISSION_DENIED")
 
     def test_vulnerability_scan_freezes_source_configuration_and_separates_match_status(self):
+        """验证漏洞扫描冻结源配置、区分确认与疑似匹配并幂等处理扫描请求。"""
         import uuid
         from src.apps.node_manager.models import NodePackageSnapshot, VulnerabilityFinding
         from src.apps.node_manager.services.vulnerability_assessment import (
@@ -1524,14 +1588,18 @@ class NodeMaintenanceModeTests(BaseTestCase):
         )
 
         class TestProvider:
+            """测试用漏洞情报提供器，按通道配置校验并返回固定匹配结果。"""
+
             provider_id = "test-advisory"
 
             def validate_configuration(self, configuration):
+                """校验通道配置只接受 stable / next 两个取值。"""
                 if set(configuration) != {"channel"} or configuration["channel"] not in {"stable", "next"}:
                     raise ValueError("invalid config")
                 return {"channel": configuration["channel"]}
 
             def lookup(self, candidate, configuration):
+                """仅对 openssl 返回确认与疑似两条漏洞匹配，其余包无结果。"""
                 if candidate.package_name != "openssl":
                     return ()
                 return (
@@ -1605,18 +1673,23 @@ class NodeMaintenanceModeTests(BaseTestCase):
             default_vulnerability_provider_registry.unregister("test-advisory")
 
     def test_vulnerability_api_rejects_unknown_fields_and_cross_node_scan_access(self):
+        """验证漏洞 API 拒绝未知字段与非法查询参数。"""
         import uuid
         from src.apps.node_manager.models import NodePackageSnapshot
         from src.apps.node_manager.services.vulnerability_assessment import VulnerabilityAssessmentService, VulnerabilitySourceRequest
         from src.apps.node_manager.services.vulnerability_providers import default_vulnerability_provider_registry
 
         class TestProvider:
+            """测试用空漏洞情报提供器，不返回任何匹配结果。"""
+
             provider_id = "test-api-advisory"
 
             def validate_configuration(self, configuration):
+                """原样返回配置字典。"""
                 return dict(configuration)
 
             def lookup(self, candidate, configuration):
+                """始终返回空匹配元组。"""
                 return ()
 
         default_vulnerability_provider_registry.unregister("test-api-advisory")
@@ -1643,6 +1716,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             default_vulnerability_provider_registry.unregister("test-api-advisory")
 
     def test_system_log_result_rejects_a_source_different_from_the_authorized_query(self):
+        """验证节点回传日志来源与授权查询不一致时导出被标记失败。"""
         import uuid
         from src.apps.node_manager.models import NodeLogExport
         from src.apps.node_manager.services.system_logs import NodeSystemLogService
@@ -1653,6 +1727,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.status, "failed")
 
     def test_system_log_result_rejects_extra_or_non_string_entries(self):
+        """验证日志结果含多余字段或非字符串条目时按非法节点结果处理。"""
         import uuid
         from src.apps.node_manager.models import NodeLogExport
         from src.apps.node_manager.services.system_logs import NodeSystemLogService
@@ -1677,6 +1752,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(item.error_code, "INVALID_NODE_RESULT")
 
     def test_system_log_api_rejects_unknown_fields(self):
+        """验证系统日志查询 API 拒绝未知字段与非法严重级别且不创建导出。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeLogExport
         node = self.create_node(name="system-log-api-node")
         Node_BaseInfo.objects.create(node=node, online=True)
@@ -1693,6 +1769,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertFalse(NodeLogExport.objects.filter(node=node).exists())
 
     def test_system_log_follow_api_rejects_unknown_fields(self):
+        """验证日志跟随 API 拒绝未知字段且不创建跟随会话。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeLogFollowSession
         node = self.create_node(name="system-log-follow-api-node")
         Node_BaseInfo.objects.create(node=node, online=True)
@@ -1706,6 +1783,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertFalse(NodeLogFollowSession.objects.filter(node=node).exists())
 
     def test_expired_system_log_result_is_removed(self):
+        """验证到期的系统日志导出被标记过期并清空结果内容。"""
         import uuid
         from src.apps.node_manager.models import NodeLogExport
         from src.apps.node_manager.services.system_logs import NodeSystemLogService
@@ -1729,6 +1807,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
     @patch("src.apps.node_manager.services.system_logs.default_diagnostics_rpc.query_system_logs", return_value={})
     @patch("src.apps.node_manager.services.system_logs.system_log_retention_hours", return_value=2)
     def test_system_log_export_uses_configured_retention(self, _retention, _send_message):
+        """验证系统日志导出过期时间按配置的保留时长计算。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.system_logs import NodeSystemLogService, SystemLogRequest
 
@@ -1746,6 +1825,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.diagnostics.diagnostic_retention_days", return_value=2)
     def test_diagnostic_job_uses_configured_retention(self, _retention):
+        """验证诊断任务过期时间按配置的保留天数计算。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticJobRequest, NodeDiagnosticService
 
@@ -1763,6 +1843,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={})
     def test_diagnostic_job_is_idempotent_and_uses_fixed_collect_action(self, send_message):
+        """验证诊断任务幂等创建、低协议版本被拒绝且使用固定采集动作。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticError, DiagnosticJobRequest, NodeDiagnosticService
 
@@ -1786,6 +1867,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
     @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={})
     @patch("src.apps.node_manager.services.diagnostics.get_presigned_put_url", return_value="https://storage.example/upload")
     def test_diagnostic_collection_result_transitions_to_verified_artifact(self, _presign, _collect_rpc, upload_rpc):
+        """验证诊断采集结果经上传、校验后落为已验证制品并驱动状态流转。"""
         from types import SimpleNamespace
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticJobRequest, NodeDiagnosticService
@@ -1849,6 +1931,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertIn("/verified/", job.artifact.object_key)
 
     def test_diagnostic_upload_checksum_is_server_verified_before_completion(self):
+        """验证诊断上传完成前由服务端校验校验和，不一致则任务失败并清理制品。"""
         from types import SimpleNamespace
         from src.apps.node_manager.models import DiagnosticArtifact, NodeDiagnosticJob
         from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
@@ -1901,6 +1984,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
     @patch("src.apps.node_manager.services.diagnostics.default_diagnostics_rpc.collect_diagnostic", return_value={})
     @patch("src.apps.node_manager.services.diagnostics.get_presigned_put_url", return_value="https://storage.example/upload")
     def test_diagnostic_upload_authorization_is_deferred_until_transaction_commit(self, presign, _collect_rpc, _upload_rpc):
+        """验证诊断上传授权延迟到事务提交后才签发预签名地址。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.diagnostics import DiagnosticJobRequest, NodeDiagnosticService
 
@@ -1926,6 +2010,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         presign.assert_called_once()
 
     def test_diagnostic_api_rejects_unknown_fields_without_creating_job(self):
+        """验证诊断 API 拒绝未知字段且不创建诊断任务。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeDiagnosticJob
         node = self.create_node(name="diagnostic-api-node")
         Node_BaseInfo.objects.create(node=node, online=True)
@@ -1936,6 +2021,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.diagnostics.delete_file_from_s3", return_value=True)
     def test_expired_diagnostic_artifact_is_deleted_before_status_changes(self, delete_object):
+        """验证到期诊断任务先删除对象存储制品再变更状态。"""
         from src.apps.node_manager.models import DiagnosticArtifact, NodeDiagnosticJob
         from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
         import uuid
@@ -1948,6 +2034,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         delete_object.assert_called_once_with("node-diagnostics/test/expired.tar.gz")
 
     def test_stalled_diagnostic_job_is_recovered_after_agent_callback_is_lost(self):
+        """验证 Agent 回调丢失后停滞的诊断任务按超时恢复为失败。"""
         from src.apps.node_manager.models import NodeDiagnosticJob
         from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
 
@@ -1968,6 +2055,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.diagnostics.delete_file_from_s3", return_value=True)
     def test_stalled_upload_cleans_artifact_after_success_callback_is_lost(self, delete_object):
+        """验证上传成功回调丢失后停滞的任务清理制品并按超时标记失败。"""
         from src.apps.node_manager.models import DiagnosticArtifact, NodeDiagnosticJob
         from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
 
@@ -1990,6 +2078,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.diagnostics.delete_file_from_s3", side_effect=(False, True))
     def test_stalled_upload_retries_artifact_cleanup_before_marking_timeout(self, delete_object):
+        """验证制品清理失败时停滞上传保持待清理状态并在下轮重试后再标记超时。"""
         from src.apps.node_manager.models import DiagnosticArtifact, NodeDiagnosticJob
         from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
 
@@ -2015,6 +2104,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.diagnostics.delete_file_from_s3", return_value=True)
     def test_late_upload_after_timeout_is_rejected_and_tombstone_deletes_it_again(self, delete_object):
+        """验证超时后迟到的上传回调被拒绝，墓碑机制在宽限期后再次删除对象。"""
         from pathlib import Path
         import re
         from src.apps.node_manager.models import DiagnosticArtifact, NodeDiagnosticJob
@@ -2068,6 +2158,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.network_diagnostics.default_diagnostics_rpc.network_diagnose", return_value={})
     def test_network_diagnostic_is_idempotent_and_uses_fixed_node_payload(self, send_message):
+        """验证网络诊断幂等创建且节点载荷字段固定完整。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.network_diagnostics import (
             NetworkDiagnosticRequest,
@@ -2101,6 +2192,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         })
 
     def test_network_diagnostic_rejects_agent_before_the_action_protocol_version(self):
+        """验证低协议版本 Agent 发起网络诊断时被拒绝。"""
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.network_diagnostics import (
             NetworkDiagnosticError,
@@ -2120,6 +2212,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(raised.exception.code, "NODE_PROTOCOL_UNSUPPORTED")
 
     def test_network_diagnostic_result_requires_matching_sent_run_and_is_bounded(self):
+        """验证网络诊断结果必须匹配已派发的运行记录，无关结果被忽略。"""
         import uuid
         from src.apps.node_manager.models import NetworkDiagnosticRun
         from src.apps.node_manager.services.network_diagnostics import handle_result
@@ -2142,6 +2235,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(run.status, NetworkDiagnosticRun.Status.SUCCEEDED)
 
     def test_stalled_network_diagnostic_is_recovered_after_panel_restart(self):
+        """验证面板重启后停滞的网络诊断按超时恢复为失败。"""
         from src.apps.node_manager.models import NetworkDiagnosticRun
         from src.apps.node_manager.services.network_diagnostics import NodeNetworkDiagnosticService
 
@@ -2160,6 +2254,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(NodeNetworkDiagnosticService.expire_stalled(), 0)
 
     def test_http_network_diagnostic_requires_frozen_target_port_and_bounded_summary(self):
+        """验证 HTTP 诊断结果必须与冻结的目标端口一致，不一致时标记失败。"""
         import uuid
         from src.apps.node_manager.models import NetworkDiagnosticRun
         from src.apps.node_manager.services.network_diagnostics import handle_result
@@ -2198,6 +2293,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(mismatched.error_code, "INVALID_NODE_RESULT")
 
     def test_extended_network_diagnostic_results_are_typed_and_bounded(self):
+        """验证路由、MTU、NTP 等扩展诊断结果的类型校验与边界约束。"""
         import uuid
         from src.apps.node_manager.models import NetworkDiagnosticRun
         from src.apps.node_manager.services.network_diagnostics import handle_result
@@ -2235,6 +2331,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(invalid_mtu.error_code, "INVALID_NODE_RESULT")
 
     def test_ntp_clock_offset_reuses_the_clock_warning_event_lifecycle(self):
+        """验证 NTP 时钟偏移复用时钟告警事件的创建与恢复闭环。"""
         import uuid
         from src.apps.node_manager.models import NetworkDiagnosticRun, Node_Event
         from src.apps.node_manager.services.network_diagnostics import handle_result
@@ -2266,6 +2363,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.network_diagnostics.default_diagnostics_rpc.network_diagnose", return_value={})
     def test_time_diagnostic_uses_panel_clock_and_rejects_result_shape_drift(self, send_message):
+        """验证时间诊断使用面板时钟下发，并拒绝结果形状漂移。"""
         import uuid
         from src.apps.node_manager.models import NetworkDiagnosticRun, Node_BaseInfo, Node_Event
         from src.apps.node_manager.services.network_diagnostics import NetworkDiagnosticRequest, NodeNetworkDiagnosticService, handle_result
@@ -2309,6 +2407,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(invalid.status, NetworkDiagnosticRun.Status.FAILED)
 
     def test_network_diagnostic_api_rejects_unknown_fields_before_dispatch_and_enforces_node_scope(self):
+        """验证网络诊断 API 在派发前拒绝未知字段、非法目标与端口，并强制节点作用域。"""
         from src.apps.node_manager.models import NetworkDiagnosticRun, Node_BaseInfo
 
         node = self.create_node(name="network-diagnostic-api-node")
@@ -2351,6 +2450,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(denied.status_code, 403)
 
     def test_docker_preview_snapshot_normalizes_agent_df_and_is_immutable(self):
+        """验证 Docker 预览快照归一化 Agent df 数据且不可变。"""
         from src.apps.node_manager.services.maintenance_preview import normalize_docker_df
 
         snapshot = normalize_docker_df({
@@ -2364,6 +2464,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(snapshot["categories"]["images"]["reclaimable_bytes"], 4)
 
     def test_docker_preview_derives_reclaimable_bytes_from_native_engine_df_payload(self):
+        """验证 Docker 预览从原生引擎 df 载荷推导可回收字节数。"""
         from src.apps.node_manager.services.maintenance_preview import normalize_docker_df
 
         snapshot = normalize_docker_df({
@@ -2397,6 +2498,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(snapshot["estimated_reclaimable_bytes"], 400 + 250 + 120 + 400)
 
     def test_docker_preview_result_is_persisted_only_for_matching_pending_request(self):
+        """验证 Docker 预览结果只持久化到匹配的待处理请求。"""
         from django.utils import timezone
         from src.apps.node_manager.models import NodeMaintenancePreview
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2419,6 +2521,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(len(preview.snapshot_sha256), 64)
 
     def test_docker_preview_ignores_non_preview_request_ids(self):
+        """验证 Docker 预览忽略非预览请求标识的回传结果。"""
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
 
         node = self.create_node(name="maintenance-preview-unrelated-docker-result")
@@ -2430,6 +2533,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         })
 
     def test_docker_preview_persists_immutable_resource_items_and_protects_volumes(self):
+        """验证 Docker 预览持久化不可变资源条目并默认保护卷。"""
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
         import uuid
@@ -2449,6 +2553,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertFalse(items["volume"].selectable)
 
     def test_default_protected_volume_requires_explicit_selection_and_escalates_approval(self):
+        """验证默认保护的卷需显式允许删除才能冻结，且审批升级携带卷删除标记。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2484,6 +2589,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(frozen.status, NodeMaintenancePreview.Status.WAITING_APPROVAL)
 
     def test_docker_preview_protects_running_or_referenced_resources_and_keeps_volume_name(self):
+        """验证 Docker 预览保护运行中或被引用的资源并保留卷名标识。"""
         from src.apps.node_manager.services.maintenance_preview import normalize_docker_df
 
         snapshot = normalize_docker_df({
@@ -2500,6 +2606,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertTrue(all(item["protected"] and not item["selectable"] for item in items.values()))
 
     def test_expired_docker_preview_is_not_left_executable(self):
+        """验证到期的 Docker 预览被标记过期，不可继续执行。"""
         import uuid
         from src.apps.node_manager.models import NodeMaintenancePreview
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2517,6 +2624,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(preview.status, NodeMaintenancePreview.Status.EXPIRED)
 
     def test_docker_execution_freeze_rejects_hash_or_outside_resource(self):
+        """验证执行冻结拒绝快照哈希不符或预览外的资源标识。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2536,6 +2644,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
     def test_docker_execution_dispatches_only_the_frozen_preview_targets(self, op_rpc):
+        """验证执行派发只携带冻结预览中选定的目标资源。"""
         import uuid
         op_rpc.preview_maintenance_execute.return_value = SimpleNamespace(
             request_id=str(uuid.uuid4()), preview_id="", snapshot_sha256="", ok=False, result=None, error_code="", error="",
@@ -2585,6 +2694,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         }])
 
     def test_docker_execution_result_requires_exact_frozen_targets_and_bounds_disk_summary(self):
+        """验证执行结果要求精确匹配冻结目标并约束磁盘摘要字段。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2633,6 +2743,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
     def test_package_cache_preview_is_requested_and_persists_hash_bound_sources(self, op_rpc):
+        """验证包缓存预览请求派发并持久化哈希绑定的来源条目。"""
         op_rpc.preview_package_cache.return_value = SimpleNamespace(
             request_id=str(uuid.uuid4()), ok=False, result=None, error_code="", error="",
         )
@@ -2666,6 +2777,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
     def test_package_cache_preview_rejects_offline_or_legacy_agent(self, op_rpc):
+        """验证包缓存预览拒绝离线节点与低协议版本 Agent。"""
         op_rpc.preview_package_cache.return_value = SimpleNamespace(
             request_id=str(uuid.uuid4()), ok=False, result=None, error_code="", error="",
         )
@@ -2686,6 +2798,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
     def test_execution_dispatch_fails_closed_when_agent_capability_changes(self, op_rpc):
+        """验证 Agent 能力变化时执行派发失败关闭，不向节点下发指令。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2714,6 +2827,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_preview.default_system_operation_rpc")
     def test_maintenance_preview_creation_reuses_the_same_idempotency_key(self, op_rpc):
+        """验证维护预览创建复用同一幂等键时不重复派发。"""
         op_rpc.preview_package_cache.return_value = SimpleNamespace(
             request_id=str(uuid.uuid4()), ok=False, result=None, error_code="", error="",
         )
@@ -2738,6 +2852,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         op_rpc.preview_package_cache.assert_called_once()
 
     def test_maintenance_preview_execution_reuses_frozen_approval_request(self):
+        """验证预览执行冻结复用同一幂等键与审批请求，不重复创建确认。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2776,6 +2891,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         )
 
     def test_package_cache_execution_rejects_partial_manager_selection(self):
+        """验证包缓存执行拒绝只选部分包管理器类别的选择。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview, Node_BaseInfo
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2791,6 +2907,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             MaintenancePreviewService.freeze_execution_selection(preview_id=str(preview.preview_id), snapshot_sha256="e" * 64, resource_ids=("apt-get:download",))
 
     def test_package_cache_execution_result_must_match_the_frozen_snapshot(self):
+        """验证包缓存执行结果必须与冻结快照一致，否则标记失败。"""
         import uuid
         from src.apps.node_manager.models import MaintenancePreviewItem, NodeMaintenancePreview
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2870,6 +2987,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(invalid.status, NodeMaintenancePreview.Status.FAILED)
 
     def test_docker_preview_detail_enforces_node_scope(self):
+        """验证 Docker 预览详情接口强制节点作用域，普通用户被拒绝。"""
         from src.apps.node_manager.models import NodeMaintenancePreview
         import uuid
 
@@ -2886,6 +3004,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(denied.status_code, 403)
 
     def test_docker_preview_endpoint_does_not_expose_package_cache_previews(self):
+        """验证 Docker 预览端点不暴露包缓存类型的预览。"""
         import uuid
         from src.apps.node_manager.models import NodeMaintenancePreview
 
@@ -2903,6 +3022,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_docker_preview_api_requires_and_reuses_idempotency_key(self):
+        """验证 Docker 预览 API 要求幂等键并复用同一键的重复请求。"""
         from src.apps.node_manager.models import NodeMaintenancePreview, Node_BaseInfo
 
         node = self.create_node(name="maintenance-preview-api-idempotency-node")
@@ -2920,6 +3040,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(NodeMaintenancePreview.objects.filter(node=node, kind="docker_space").count(), 1)
 
     def test_maintenance_preview_can_only_cancel_before_execution_dispatch(self):
+        """验证维护预览只能在执行派发前取消。"""
         import uuid
         from src.apps.node_manager.models import NodeMaintenancePreview
         from src.apps.node_manager.services.maintenance_preview import MaintenancePreviewService
@@ -2940,6 +3061,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             MaintenancePreviewService.cancel(preview_id=str(cancelled.preview_id), actor=self.admin_user)
 
     def test_protection_rule_matches_resource_labels_without_name_heuristics(self):
+        """验证保护规则按资源标签匹配，不使用名称启发式。"""
         from src.apps.node_manager.models import MaintenanceProtectionRule
         from src.apps.node_manager.services.maintenance_protection import is_protected
 
@@ -2955,6 +3077,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.plugin.core.registry.PluginRegistry")
     def test_docker_preview_applies_declared_plugin_protection_resources_hook(self, registry_type):
+        """验证 Docker 预览应用插件声明的保护资源 Hook 并标记保护原因。"""
         from src.apps.node_manager.services.maintenance_preview import normalize_docker_df
 
         node = self.create_node(name="maintenance-plugin-protection-node")
@@ -2982,6 +3105,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
             },
         )
     def test_enter_is_idempotent_and_blocks_scheduling_before_approval(self):
+        """验证进入维护模式幂等，审批前阻止调度且幂等键冲突被拒绝。"""
         from src.apps.core.guard.models import GuardConfirmation
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import (
@@ -3023,6 +3147,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(raised.exception.code, "IDEMPOTENCY_KEY_CONFLICT")
 
     def test_maintenance_mode_replay_compares_requested_duration_not_absolute_expiry(self):
+        """验证维护模式重放比较请求时长而非绝对过期时间。"""
         from src.apps.core.guard.models import GuardConfirmation
         from src.apps.node_manager.models import Node_BaseInfo
         from src.apps.node_manager.services.maintenance_mode import MaintenanceModeRequest, NodeMaintenanceModeService
@@ -3046,6 +3171,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         )
 
     def test_approved_window_becomes_active_and_can_exit(self):
+        """验证审批通过的维护窗口激活后可正常退出并恢复调度。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import (
             MaintenanceModeRequest,
@@ -3073,6 +3199,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertTrue(NodeMaintenanceModeService.is_node_schedulable(str(node.uuid)))
 
     def test_enter_auto_approves_with_standing_grant(self):
+        """验证存在常设预授权时进入维护模式自动审批通过。"""
         from src.apps.core.guard.contracts import Risk, ScopeRef
         from src.apps.core.guard.services.grants import issue_grant
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
@@ -3107,6 +3234,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertIsNone(window.approval_request_id)
 
     def test_entered_hook_partial_failure_remains_blocked_until_exit_compensates(self):
+        """验证 entered Hook 部分失败时窗口保持阻塞，直到退出流程补偿完成。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_hooks import MaintenanceHookOutcome
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
@@ -3139,6 +3267,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         )
 
     def test_drain_hook_failures_remain_blocked_across_restart_until_exit_compensates(self):
+        """验证排空 Hook 失败后窗口跨重启保持阻塞，直到退出流程补偿。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
@@ -3161,6 +3290,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.plugin.core.registry.PluginRegistry")
     def test_maintenance_hook_runs_are_bound_to_declared_plugin_hook(self, registry_type):
+        """验证维护 Hook 运行绑定到插件声明的 Hook 并记录成功状态。"""
         from src.apps.node_manager.models import MaintenanceHookRun, NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_hooks import MaintenanceHookService
 
@@ -3187,6 +3317,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(MaintenanceHookRun.objects.get(window=window).status, MaintenanceHookRun.Status.SUCCEEDED)
 
     def test_cluster_dispatcher_skips_node_in_maintenance_mode(self):
+        """验证集群命令派发器跳过处于维护模式的节点。"""
         from src.apps.group.commandExecution.services.dispatcher import CommandDispatcher
 
         dispatcher = CommandDispatcher.__new__(CommandDispatcher)
@@ -3205,6 +3336,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertIn("维护模式", result.error)
 
     def test_expired_maintenance_remains_unschedulable_without_running_exit_hooks(self):
+        """验证到期的维护窗口保持不可调度，且不运行退出 Hook 只留档。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
@@ -3228,6 +3360,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertIn("关联任务、排空和健康检查结果已留档", window.error_message)
 
     def test_maintenance_drain_status_advances_only_when_all_adapters_report_drained(self):
+        """验证排空状态仅在全部适配器报告排空完成后才推进窗口。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_hooks import MaintenanceHookOutcome
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
@@ -3254,6 +3387,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_mode.NodeMaintenanceModeService.advance_draining", return_value=2)
     def test_maintenance_drain_task_delegates_to_state_machine(self, advance_draining):
+        """验证排空推进周期任务委托给维护状态机。"""
         from src.apps.node_manager.tasks import tasks
 
         self.assertEqual(tasks().advance_maintenance_drains(), 2)
@@ -3261,6 +3395,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.maintenance_mode.NodeMaintenanceModeService.expire_due", return_value=3)
     def test_maintenance_expiry_task_delegates_to_state_machine(self, expire_due):
+        """验证维护过期周期任务委托给维护状态机。"""
         from src.apps.node_manager.tasks import tasks
 
         self.assertEqual(tasks().expire_maintenance_windows(), 3)
@@ -3268,12 +3403,14 @@ class NodeMaintenanceModeTests(BaseTestCase):
 
     @patch("src.apps.node_manager.services.network_diagnostics.NodeNetworkDiagnosticService.expire_stalled", return_value=4)
     def test_network_diagnostic_timeout_task_delegates_to_persistent_service(self, expire_stalled):
+        """验证网络诊断超时周期任务委托给持久化服务。"""
         from src.apps.node_manager.tasks import tasks
 
         self.assertEqual(tasks().expire_stalled_network_diagnostics(), 4)
         expire_stalled.assert_called_once_with()
 
     def test_expired_maintenance_can_be_extended_without_implicitly_exiting(self):
+        """验证到期的维护窗口可延长恢复激活，不隐式退出。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
         from src.apps.node_manager.services.maintenance_mode import NodeMaintenanceModeService
 
@@ -3291,6 +3428,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertFalse(NodeMaintenanceModeService.is_node_schedulable(str(node.uuid)))
 
     def test_current_maintenance_api_exposes_expired_window_for_manual_recovery(self):
+        """验证当前维护接口暴露到期窗口供人工恢复处理。"""
         from src.apps.node_manager.models import NodeMaintenanceWindow
 
         node = self.create_node(name="expired-maintenance-api-node")
@@ -3313,6 +3451,7 @@ class NodeMaintenanceModeTests(BaseTestCase):
         self.assertEqual(current.json()["data"]["status"], NodeMaintenanceWindow.Status.EXPIRED)
 
     def test_enter_maintenance_mode_api_creates_approval_bound_window(self):
+        """验证进入维护模式 API 创建绑定审批的维护窗口。"""
         from src.apps.node_manager.models import Node_BaseInfo, NodeMaintenanceWindow
 
         self.auth_client()

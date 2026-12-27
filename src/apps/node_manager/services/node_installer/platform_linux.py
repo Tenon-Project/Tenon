@@ -1,3 +1,4 @@
+"""Linux 节点安装/卸载执行计划：制品下载校验、配置部署与服务管理。"""
 from __future__ import annotations
 
 import os
@@ -11,23 +12,32 @@ from src.apps.node_manager.services.node_installer.ssh_executor import SshSessio
 
 
 def _resolve_managed_pip_index() -> str:
+    """读取受控 pip 中央代理索引入口环境变量，未配置时返回空串。"""
     return os.getenv("TENON_PIP_PROXY_INDEX_URL", "").strip()
 
 
 def _remote_quote(value: str) -> str:
+    """对值做 POSIX shell 安全引用，防止远程命令注入。"""
     return shlex.quote(str(value or ""))
 
 
 def _remote_sha256_command(path: str, expected: str) -> str:
+    """构造校验远程文件 SHA-256 的 shell 命令。"""
     return f"printf '%s  %s\\n' {_remote_quote(expected)} {_remote_quote(path)} | sha256sum -c -"
 
 
 def _remote_download_command(url: str, destination: str, ca_path: str = "") -> str:
+    """构造 curl 下载命令；提供 CA 路径时强制 HTTPS 并指定证书。"""
     trust = f" --cacert {_remote_quote(ca_path)} --proto '=https'" if ca_path else ""
     return f"curl -fsSL{trust} {_remote_quote(url)} -o {_remote_quote(destination)}"
 
 
 async def _emit_or_raise(result: InstallStepResult, emit: Callable[[InstallStepResult], Awaitable[None]]) -> None:
+    """回传步骤结果；步骤失败时抛出 RuntimeError 中断安装。
+
+    Raises:
+        RuntimeError: 步骤结果 success 为 False 时抛出。
+    """
     await emit(result)
     if not result.success:
         raise RuntimeError(result.log or result.step)
@@ -63,6 +73,17 @@ async def _deploy_text_file(
 
 
 async def _check_quota_mount(session: SshSession, service_name: str) -> InstallStepResult:
+    """检查节点服务进程是否具备挂载磁盘配额卷所需的 CAP_SYS_ADMIN。
+
+    无法确认时返回带提示的告警结果而不阻断安装。
+
+    Args:
+        session: 已建立的 SSH 会话。
+        service_name: 节点客户端服务名。
+
+    Returns:
+        权限确认或告警性质的 ``InstallStepResult``。
+    """
     command = (
         f"pid=$(systemctl show --property=MainPID --value {_remote_quote(service_name)}) && "
         "case $pid in ''|0|*[!0-9]*) exit 1;; esac && "
@@ -85,9 +106,24 @@ async def install(
     session: SshSession,
     emit: Callable[[InstallStepResult], Awaitable[None]],
 ) -> list[InstallStepResult]:
+    """执行 Linux 节点安装全流程：停旧服务、部署配置与 CA、下载校验制品、
+    运行安装脚本并确认服务状态。
+
+    Args:
+        plan: 安装计划（目录、制品地址与哈希、服务名等）。
+        session: 已建立的 SSH 会话。
+        emit: 步骤结果异步回调。
+
+    Returns:
+        按执行顺序累积的步骤结果列表。
+
+    Raises:
+        RuntimeError: 安装制品不完整或任一步骤失败时抛出。
+    """
     results: list[InstallStepResult] = []
 
     async def _emit(result: InstallStepResult) -> None:
+        """累积步骤结果并回传，失败时中断流程。"""
         results.append(result)
         await _emit_or_raise(result, emit)
 
@@ -192,6 +228,7 @@ async def uninstall(
     results: list[InstallStepResult] = []
 
     async def _emit(result: InstallStepResult) -> None:
+        """累积步骤结果并回传，失败时中断流程。"""
         results.append(result)
         await _emit_or_raise(result, emit)
 

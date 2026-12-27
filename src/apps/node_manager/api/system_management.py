@@ -1,3 +1,4 @@
+"""节点系统管理 API：服务与防火墙能力的查询、刷新与操作下发。"""
 from __future__ import annotations
 
 from django.http import HttpRequest, HttpResponse
@@ -12,6 +13,11 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def _actor(request: HttpRequest):
+    """从请求解析操作用户，未登录时拒绝。
+
+    Raises:
+        SystemManagementError: 账户未登录时抛出（permission_denied）。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     if user is None:
         raise SystemManagementError("permission_denied", "账户未登录", 403)
@@ -19,6 +25,11 @@ def _actor(request: HttpRequest):
 
 
 def _node(user, node_uuid: str) -> Node:
+    """按 UUID 解析目标节点并校验用户可访问性。
+
+    Raises:
+        SystemManagementError: 节点不存在（node_offline）或用户无权限时抛出。
+    """
     node = Node.objects.filter(uuid=node_uuid).first()
     if node is None:
         raise SystemManagementError("node_offline", "节点不存在", 404)
@@ -51,6 +62,7 @@ def _require_any(user, node: Node, requirements: tuple[tuple[str, bool], ...]) -
 
 
 def capabilities(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """返回节点上报的系统管理能力，并按节点安全开关裁剪可见范围。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid)
@@ -75,6 +87,7 @@ def capabilities(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def refresh(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """触发节点系统管理能力刷新（异步排队），返回 202 确认。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid)
@@ -86,6 +99,7 @@ def refresh(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def operations(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
+    """GET 列出节点系统管理操作；POST 按域与动作权限创建新操作。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid)
@@ -103,6 +117,7 @@ def operations(request: HttpRequest, *, node_uuid: str) -> HttpResponse:
 
 
 def operation_detail(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpResponse:
+    """返回单个系统管理操作的详情，操作必须归属该节点。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid)
@@ -116,6 +131,7 @@ def operation_detail(request: HttpRequest, *, node_uuid: str, operation_id: str)
 
 
 def confirm_rollback(request: HttpRequest, *, node_uuid: str, operation_id: str) -> HttpResponse:
+    """凭确认令牌确认防火墙操作回滚。"""
     try:
         user = _actor(request)
         node = _node(user, node_uuid)

@@ -22,6 +22,7 @@ class StorageSecurityTests(BaseTestCase):
     """覆盖未授权、越权、伪造 tier、跨节点与状态机绕过。"""
 
     def setUp(self) -> None:
+        """准备在线节点、安全开关与普通用户凭据。"""
         super().setUp()
         self.node = self.create_node(name="sec-node")
         Node_BaseInfo.objects.update_or_create(node=self.node, defaults={"online": True})
@@ -39,20 +40,24 @@ class StorageSecurityTests(BaseTestCase):
         self.normal_token = generate_access_token(self.normal_user.id, self.normal_user.userName)
 
     def test_anonymous_cannot_read_inventory(self) -> None:
+        """验证匿名请求读取存储清单被拒绝。"""
         response = self.client.get(f"{_BASE}/{self.node.uuid}/storage/inventory")
         self.assertIn(response.status_code, (401, 403))
 
     def test_normal_user_cannot_read_other_node_inventory(self) -> None:
+        """验证普通用户无权读取非本人所属节点的存储清单。"""
         self.auth_client(self.normal_token)
         response = self.client.get(f"{_BASE}/{self.node.uuid}/storage/inventory")
         self.assertIn(response.status_code, (403, 404))
 
     def test_missing_node_returns_404_for_admin(self) -> None:
+        """验证管理员访问不存在的节点返回 404。"""
         self.auth_client(self.admin_token)
         response = self.client.get(f"{_BASE}/{uuid.uuid4()}/storage/inventory")
         self.assertEqual(response.status_code, 404)
 
     def test_collect_requires_idempotency_key(self) -> None:
+        """验证清单采集请求缺少幂等键时被拒绝。"""
         self.auth_client(self.admin_token)
         response = self.client.post(
             f"{_BASE}/{self.node.uuid}/storage/inventory/collect", {}, format="json",
@@ -60,6 +65,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_collect_rejects_unknown_fields(self) -> None:
+        """验证清单采集请求携带未知字段时被拒绝。"""
         self.auth_client(self.admin_token)
         response = self.client.post(
             f"{_BASE}/{self.node.uuid}/storage/inventory/collect",
@@ -69,6 +75,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_destructive_operation_blocked_when_node_flag_off(self) -> None:
+        """验证节点未启用破坏性能力时格式化设备请求被拒绝且不落库。"""
         self.auth_client(self.admin_token)
         response = self.client.post(
             f"{_BASE}/{self.node.uuid}/storage/operations",
@@ -85,6 +92,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertFalse(NodeStorageOperation.objects.filter(node=self.node).exists())
 
     def test_reversible_operation_blocked_when_manage_off(self) -> None:
+        """验证节点未启用管理开关时挂载设备请求被拒绝。"""
         self.auth_client(self.admin_token)
         response = self.client.post(
             f"{_BASE}/{self.node.uuid}/storage/operations",
@@ -99,6 +107,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_config_change_blocked_when_flag_off(self) -> None:
+        """验证节点未启用配置开关时存储配置修改被拒绝。"""
         self.auth_client(self.admin_token)
         response = self.client.put(
             f"{_BASE}/{self.node.uuid}/storage/config",
@@ -108,6 +117,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_config_rejects_relative_path(self) -> None:
+        """验证存储配置拒绝相对路径作为数据根目录。"""
         self.auth_client(self.admin_token)
         response = self.client.put(
             f"{_BASE}/{self.node.uuid}/storage/config",
@@ -117,6 +127,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_reservation_rejects_relative_mount_point(self) -> None:
+        """验证存储预留拒绝相对挂载点路径。"""
         self.auth_client(self.admin_token)
         response = self.client.post(
             f"{_BASE}/{self.node.uuid}/storage/reservations",
@@ -126,6 +137,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_reservation_rejects_zero_bytes(self) -> None:
+        """验证存储预留拒绝零字节预留量。"""
         self.auth_client(self.admin_token)
         response = self.client.post(
             f"{_BASE}/{self.node.uuid}/storage/reservations",
@@ -135,6 +147,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_operation_detail_of_other_node_returns_404(self) -> None:
+        """验证通过本节点路径访问其他节点的操作详情返回 404。"""
         other = self.create_node(name="other-node")
         item = NodeStorageOperation.objects.create(
             node=other,
@@ -150,6 +163,7 @@ class StorageSecurityTests(BaseTestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_normal_user_cannot_submit_operation(self) -> None:
+        """验证普通用户即使节点开启管理开关也不能提交存储操作。"""
         Node.objects.filter(uuid=self.node.uuid).update(
             safe_flags={"storage_inventory": True, "storage_manage": True},
         )
@@ -171,6 +185,7 @@ class StorageServiceHardeningTests(BaseTestCase):
     """直接对服务层做门控与幂等断言，不依赖 HTTP。"""
 
     def setUp(self) -> None:
+        """准备服务层用例所需的用户与开启管理能力的节点。"""
         super().setUp()
         self.user = self.create_user("storage-service-user")
         self.node = self.create_node(name="svc-node")
@@ -211,6 +226,7 @@ class StorageServiceHardeningTests(BaseTestCase):
         })
 
     def test_destructive_without_approval_rejected(self) -> None:
+        """验证破坏性操作未携带审批时被拒绝（APPROVAL_REQUIRED）。"""
         Node.objects.filter(uuid=self.node.uuid).update(
             safe_flags={"storage_inventory": True, "storage_manage": True, "storage_destructive": True},
         )
@@ -240,6 +256,7 @@ class StorageServiceHardeningTests(BaseTestCase):
         self.assertEqual(ctx.exception.code, "STORAGE_DESTRUCTIVE_DISABLED")
 
     def test_wrong_confirmation_rejected(self) -> None:
+        """验证确认码与要求不匹配的破坏性操作被拒绝。"""
         spec = StorageOperationRequest(
             operation="format_device",
             target_fingerprint="b" * 32,
@@ -255,6 +272,7 @@ class StorageServiceHardeningTests(BaseTestCase):
         self.assertIn(ctx.exception.code, ("STORAGE_DESTRUCTIVE_DISABLED", "CONFIRMATION_MISMATCH"))
 
     def test_invalid_idempotency_key_rejected(self) -> None:
+        """验证含空格的非法幂等键被拒绝。"""
         spec = StorageOperationRequest(
             operation="mount_device",
             target_fingerprint="c" * 32,
@@ -266,6 +284,7 @@ class StorageServiceHardeningTests(BaseTestCase):
         self.assertEqual(ctx.exception.code, "IDEMPOTENCY_KEY_INVALID")
 
     def test_same_idempotency_key_returns_same_operation(self) -> None:
+        """验证相同幂等键重复提交返回同一操作记录。"""
         self._publish_device("c" * 32)
         spec = StorageOperationRequest(
             operation="mount_device",
@@ -278,6 +297,7 @@ class StorageServiceHardeningTests(BaseTestCase):
         self.assertEqual(first.operation_id, second.operation_id)
 
     def test_second_active_operation_conflicts(self) -> None:
+        """验证同一设备存在活跃操作时再次提交返回冲突错误。"""
         self._publish_device("c" * 32)
         first_spec = StorageOperationRequest(
             operation="mount_device",
@@ -297,6 +317,7 @@ class StorageServiceHardeningTests(BaseTestCase):
         self.assertEqual(ctx.exception.code, "OPERATION_CONFLICT")
 
     def test_reservation_scoped_to_node(self) -> None:
+        """验证存储预留按节点隔离，跨节点释放返回未找到。"""
         other = self.create_node(name="resv-other")
         row = NodeStorageReservation.objects.create(
             node=other,

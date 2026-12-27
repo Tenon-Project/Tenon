@@ -68,13 +68,16 @@ if asyncssh is not None:
         """按 exec 命令应答的服务器会话；记录收到的命令与 stdin 文本。"""
 
         def __init__(self, record: dict[str, object]) -> None:
+            """保存命令记录容器并初始化通道占位。"""
             self._record = record
             self._chan: object | None = None
 
         def connection_made(self, chan: object) -> None:
+            """保存服务器通道引用，供后续写输出与退出。"""
             self._chan = chan
 
         def exec_requested(self, command: str) -> bool:
+            """记录收到的 exec 命令并异步启动应答任务。"""
             self._command = command
             self._stdin_parts: list[str] = []
             self._eof = asyncio.Event()
@@ -82,6 +85,7 @@ if asyncssh is not None:
             return True
 
         async def _run(self) -> None:
+            """按命令分派应答：需要 stdin 的命令等待 EOF 后回传输出与退出码。"""
             assert self._chan is not None
             if self._command in _NEEDS_STDIN:
                 await self._eof.wait()
@@ -94,11 +98,13 @@ if asyncssh is not None:
             self._chan.exit(status)
 
         def data_received(self, data: object, datatype: object) -> None:
+            """收集客户端经 stdin 发送的文本片段。"""
             if isinstance(data, bytes):
                 data = data.decode("utf-8", "replace")
             self._stdin_parts.append(data)  # type: ignore[arg-type]
 
         def eof_received(self) -> bool:
+            """stdin 半关闭时置位事件，唤醒等待 EOF 的应答任务。"""
             self._eof.set()
             return True
 
@@ -106,18 +112,23 @@ if asyncssh is not None:
         """只接受固定口令的密码认证，会话按 ``_FakeSshSession`` 应答。"""
 
         def __init__(self, record: dict[str, object]) -> None:
+            """保存命令记录容器，供会话共享。"""
             self._record = record
 
         def begin_auth(self, username: str) -> bool:
+            """始终启用认证流程。"""
             return True
 
         def password_auth_supported(self) -> bool:
+            """声明支持密码认证。"""
             return True
 
         def validate_password(self, username: str, password: str) -> bool:
+            """仅当用户名与口令匹配夹具值时通过认证。"""
             return (username, password) == (_USERNAME, _LOGIN_PASSWORD)
 
         def session_requested(self) -> _FakeSshSession:
+            """为每个会话请求创建假服务器会话。"""
             return _FakeSshSession(self._record)
 else:  # 无 asyncssh 环境占位，保证模块可导入（测试整体 skip）
     _FakeSshServer = None  # type: ignore[assignment]
@@ -127,10 +138,16 @@ class _RealSshStack:
     """进程内真实 asyncssh SSH 服务器（127.0.0.1 随机端口）。"""
 
     def __init__(self) -> None:
+        """初始化命令记录容器与监听器占位。"""
         self.record: dict[str, object] = {"commands": []}
         self._acceptor: asyncssh.SSHAcceptor | None = None
 
     async def start(self) -> int:
+        """生成主机密钥并在本机随机端口启动 SSH 服务器。
+
+        Returns:
+            实际监听的端口号。
+        """
         key = asyncssh.generate_private_key("ssh-ed25519")
         self._acceptor = await asyncssh.listen(
             "127.0.0.1",
@@ -142,6 +159,7 @@ class _RealSshStack:
         return self._acceptor.get_port()
 
     async def stop(self) -> None:
+        """关闭监听器并短暂等待资源释放。"""
         if self._acceptor is not None:
             self._acceptor.close()
             self._acceptor = None
@@ -149,6 +167,14 @@ class _RealSshStack:
 
 
 def _credential(port: int) -> PlainSshCredential:
+    """构造指向本机测试服务器的密码认证凭据。
+
+    Args:
+        port: 测试服务器监听端口。
+
+    Returns:
+        含固定夹具用户名与口令的明文凭据。
+    """
     return PlainSshCredential(
         host="127.0.0.1",
         port=port,

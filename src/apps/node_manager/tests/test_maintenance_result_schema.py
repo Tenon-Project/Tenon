@@ -12,6 +12,7 @@ pytestmark = pytest.mark.unit
 
 
 def _valid_result(**overrides) -> dict:
+    """构造一份合法的节点维护结果载荷，可按字段覆盖。"""
     payload = {
         "request_id": "3f1c2a9e-6b2d-4a1b-9c8e-5d7f0a1b2c3d",
         "status": "succeeded",

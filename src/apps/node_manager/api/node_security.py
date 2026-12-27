@@ -1,3 +1,4 @@
+"""节点安全 REST 端点：一次性领取 WebSocket 签名密钥。"""
 from django.http import HttpRequest
 
 from src.util.cache_keys import CACHE_PREFIX_WS_SIGNING_KEY

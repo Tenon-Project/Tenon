@@ -23,12 +23,14 @@ class NodeOfflineCleanupTests(BaseTestCase):
     """断连清理的行为契约。"""
 
     def _make_node(self, name: str) -> Node:
+        """构造一个在线且带有进行中事件的节点。"""
         node = self.create_node(name=name)
         Node_BaseInfo.objects.update_or_create(node=node, defaults={"online": True})
         Node_Event.objects.create(node=node, type="CPU", level="Info", description="进行中事件")
         return node
 
     def test_offline_event_is_published_and_events_closed(self) -> None:
+        """验证离线后节点被标记离线、进行中事件被关闭且广播 node.offline 插件事件。"""
         node = self._make_node("cleanup-node-a")
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=None), \
                 patch("src.apps.node_manager.utils.node_cache.delete_node_usage"), \
@@ -42,6 +44,7 @@ class NodeOfflineCleanupTests(BaseTestCase):
         self.assertEqual(Node_Event.objects.filter(node=node, end_time__isnull=True).count(), 0)
 
     def test_single_step_failure_does_not_skip_remaining_cleanup(self) -> None:
+        """验证单个后置清理步骤异常不影响其余清理与事件广播。"""
         node = self._make_node("cleanup-node-b")
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=None), \
                 patch("src.apps.node_manager.utils.node_cache.delete_node_usage"), \
@@ -56,6 +59,7 @@ class NodeOfflineCleanupTests(BaseTestCase):
         self.assertEqual(Node_Event.objects.filter(node=node, end_time__isnull=True).count(), 0)
 
     def test_publish_failure_does_not_skip_remaining_cleanup(self) -> None:
+        """验证事件总线发布失败不影响离线标记与事件关闭。"""
         node = self._make_node("cleanup-node-c")
         with patch("src.apps.node_manager.utils.node_cache.get_node_gateway_route", return_value=None), \
                 patch("src.apps.node_manager.utils.node_cache.delete_node_usage"), \

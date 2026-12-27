@@ -24,6 +24,17 @@ class SystemOperationRpcClient(DomainRpcBase):
         operation: str,
         actor_user_id: int | str | None = None,
     ) -> system_operation_pb2.PowerOperationResponse:
+        """向节点下发电源操作。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            request_id: 本次请求标识。
+            operation: 电源操作名。
+            actor_user_id: 发起操作的用户标识。
+
+        Returns:
+            节点返回的电源操作响应。
+        """
         req = system_operation_pb2.PowerOperationRequest(
             request_id=str(request_id),
             operation=str(operation),
@@ -47,6 +58,22 @@ class SystemOperationRpcClient(DomainRpcBase):
         timeout_seconds: int = 14400,
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """向节点下发系统维护操作（如软件包更新）。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            request_id: 本次请求标识。
+            operation: 维护操作名。
+            packages: 可选的目标软件包列表。
+            update_ids: 可选的更新标识列表。
+            query: 可选的软件包查询串。
+            package_kind: 可选的软件包类型过滤。
+            timeout_seconds: 节点侧维护超时秒数，默认 14400。
+            actor_user_id: 发起操作的用户标识。
+
+        Returns:
+            节点返回的确认 ``Ack``。
+        """
         req = system_operation_pb2.ExecuteMaintenanceRequest(
             request_id=str(request_id),
             operation=str(operation),
@@ -68,6 +95,16 @@ class SystemOperationRpcClient(DomainRpcBase):
         request_id: str,
         actor_user_id: int | str | None = None,
     ) -> common_pb2.Ack:
+        """取消节点上正在执行的系统维护操作（绕过背压）。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            request_id: 本次请求标识。
+            actor_user_id: 发起操作的用户标识。
+
+        Returns:
+            节点返回的确认 ``Ack``。
+        """
         req = system_operation_pb2.CancelMaintenanceRequest(request_id=str(request_id))
         return self._unary_sync(
             node_uuid, f"{SVC}/CancelMaintenance", req, common_pb2.Ack,
@@ -84,6 +121,19 @@ class SystemOperationRpcClient(DomainRpcBase):
         targets: Sequence[Mapping[str, Any]],
         actor_user_id: int | str | None = None,
     ) -> system_operation_pb2.PreviewMaintenanceExecuteResponse:
+        """请求节点预览系统维护执行效果。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            request_id: 本次请求标识。
+            preview_id: 预览标识。
+            snapshot_sha256: 快照哈希。
+            targets: 预览目标列表（resource_type、resource_id、labels）。
+            actor_user_id: 发起操作的用户标识。
+
+        Returns:
+            节点返回的维护执行预览响应。
+        """
         proto_targets = [
             system_operation_pb2.MaintenancePreviewTarget(
                 resource_type=str(t.get("resource_type") or ""),
@@ -111,6 +161,16 @@ class SystemOperationRpcClient(DomainRpcBase):
         request_id: str,
         actor_user_id: int | str | None = None,
     ) -> system_operation_pb2.PreviewPackageCacheResponse:
+        """请求节点预览软件包缓存占用。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            request_id: 本次请求标识。
+            actor_user_id: 发起操作的用户标识。
+
+        Returns:
+            节点返回的软件包缓存预览响应。
+        """
         req = system_operation_pb2.PreviewPackageCacheRequest(request_id=str(request_id))
         return self._unary_sync(
             node_uuid, f"{SVC}/PreviewPackageCache", req,
@@ -128,6 +188,19 @@ class SystemOperationRpcClient(DomainRpcBase):
         package_manager: str,
         actor_user_id: int | str | None = None,
     ) -> system_operation_pb2.ExecutePackageCacheResponse:
+        """请求节点执行软件包缓存清理。
+
+        Args:
+            node_uuid: 目标节点 UUID。
+            request_id: 本次请求标识。
+            preview_id: 预览标识。
+            snapshot_sha256: 快照哈希。
+            package_manager: 包管理器名。
+            actor_user_id: 发起操作的用户标识。
+
+        Returns:
+            节点返回的缓存清理执行响应。
+        """
         req = system_operation_pb2.ExecutePackageCacheRequest(
             request_id=str(request_id),
             preview_id=str(preview_id),

@@ -1,3 +1,4 @@
+"""节点管理仪表盘数据 provider 与组件注册。"""
 import secrets
 
 from django.core.cache import cache
@@ -19,6 +20,7 @@ def _run_async(coro):
 
 
 def _today_start():
+    """返回当前本地时区今天的零点时刻。"""
     now = timezone.now()
     if timezone.is_aware(now):
         now = timezone.localtime(now)
@@ -26,11 +28,13 @@ def _today_start():
 
 
 def _request_user(request):
+    """从请求中解析当前用户并返回用户对象，解析失败返回 None。"""
     user_id = get_user_id_from_request(request)
     return get_user_by_id(user_id)
 
 
 def _visible_nodes(user):
+    """返回当前用户可见的节点集合：有全节点权限时全部，否则按可用范围过滤。"""
     from src.apps.node_manager.models import Node
     from src.apps.node_manager.utils.nodeUtil import filter_user_available_nodes
 
@@ -40,6 +44,7 @@ def _visible_nodes(user):
 
 
 def _dashboard_readable_nodes(request) -> QuerySet | None:
+    """返回仪表盘可读的节点查询集；用户缺失或无可见节点时返回 None。"""
     user = _request_user(request)
     if not user:
         return None
@@ -50,6 +55,16 @@ def _dashboard_readable_nodes(request) -> QuerySet | None:
 
 
 def _dashboard_source_limit(config: dict, source: dict, default: int) -> int:
+    """解析数据源的条目数上限，收敛到 [1, 50] 区间。
+
+    Args:
+        config: 组件配置（可含 limit）。
+        source: 数据源声明（可含 defaultLimit）。
+        default: 兜底默认值。
+
+    Returns:
+        合法的条目数上限；取值非法时返回默认值。
+    """
     value = config.get('limit') or source.get('defaultLimit') or default
     try:
         return max(1, min(50, int(value)))
@@ -58,6 +73,16 @@ def _dashboard_source_limit(config: dict, source: dict, default: int) -> int:
 
 
 def node_recent_events_provider(request, config: dict, source: dict) -> dict[str, object]:
+    """提供可见节点的最近事件列表。
+
+    Args:
+        request: 当前 HTTP 请求。
+        config: 组件配置。
+        source: 数据源声明。
+
+    Returns:
+        含事件条目的字典；用户不可读任何节点时返回 unavailable 标记。
+    """
     from src.apps.node_manager.models import Node_Event
 
     nodes = _dashboard_readable_nodes(request)
@@ -75,6 +100,16 @@ def node_recent_events_provider(request, config: dict, source: dict) -> dict[str
 
 
 def node_arch_distribution_provider(request, config: dict, source: dict) -> dict[str, object]:
+    """提供可见节点按 CPU 架构的分布统计。
+
+    Args:
+        request: 当前 HTTP 请求。
+        config: 组件配置。
+        source: 数据源声明。
+
+    Returns:
+        含架构分布条目与总数的字典；用户不可读任何节点时返回 unavailable 标记。
+    """
     from src.apps.node_manager.models import Node_BaseInfo
 
     nodes = _dashboard_readable_nodes(request)
@@ -179,6 +214,7 @@ def node_performance_provider(request, config, source):
 
 
 def _active_alarm_count(nodes):
+    """统计给定节点范围内未结束的活动告警数量。"""
     from src.apps.node_manager.models import Node_Event
 
     return Node_Event.objects.filter(
@@ -189,6 +225,7 @@ def _active_alarm_count(nodes):
 
 
 def _today_node_session_count(nodes, today_start):
+    """统计给定节点自今天零点以来的节点会话数量。"""
     from src.apps.audit.models import Node_Session_Log
 
     return Node_Session_Log.objects.filter(
@@ -198,6 +235,7 @@ def _today_node_session_count(nodes, today_start):
 
 
 def _recent_alarms(nodes, limit=5):
+    """返回给定节点范围内最近的未结束告警摘要列表。"""
     from src.apps.node_manager.models import Node_Event
 
     events = Node_Event.objects.select_related('node').filter(
@@ -220,6 +258,7 @@ def _recent_alarms(nodes, limit=5):
 
 
 def _source_summary(source_key, request, config=None):
+    """读取指定仪表盘数据源的 summary，注册表异常时返回空字典。"""
     try:
         from src.apps.dashboard.modules.registry import get_dashboard_registry
 

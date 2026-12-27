@@ -21,10 +21,12 @@ _SHELL_METACHARS = re.compile(r"[;&|`$<>\n\r]|\\\n|\$\(|\$\{|\beval\b|\bbase64\b
 
 
 def _matches_prefix(token: str, prefixes: tuple[str, ...]) -> bool:
+    """判断 token 是否以任一前缀开头。"""
     return any(token.startswith(prefix) for prefix in prefixes)
 
 
 def _is_safe_path_token(token: str) -> bool:
+    """判断路径 token 是否落在允许的节点目录与服务文件白名单内且不含 ``..``。"""
     if ".." in token:
         return False
     return _matches_prefix(
@@ -43,14 +45,17 @@ def _is_safe_path_token(token: str) -> bool:
 
 
 def _is_safe_pip_token(token: str) -> bool:
+    """判断 pip token 是否在允许的重装参数与包名白名单内。"""
     return token in {"--force-reinstall", "--no-deps", "tenon-node", "node-client"}
 
 
 def _is_safe_service_name(token: str) -> bool:
+    """判断服务名是否属于允许的节点服务名白名单。"""
     return token in {"node-client", "sm-agent", "tenon-node"}
 
 
 def _is_safe_cleanup_path(token: str) -> bool:
+    """判断清理路径是否位于节点根目录下的 logs/cache 子目录且不含 ``..``。"""
     return (
         token.startswith(tuple(f"{root}/{sub}/" for root in _NODE_ROOTS for sub in ("logs", "cache")))
         and ".." not in token

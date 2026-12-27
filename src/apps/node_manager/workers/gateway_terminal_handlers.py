@@ -12,6 +12,7 @@ from src.util.logger import Log
 
 
 def _extract_ip(raw_addr: str) -> str:
+    """从带端口或 IPv6 方括号的地址串中提取纯 IP；空串返回空串。"""
     text = str(raw_addr or "").strip()
     if not text:
         return ""
@@ -23,6 +24,7 @@ def _extract_ip(raw_addr: str) -> str:
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
+    """把值安全转为整数；None、空串或转换失败时返回默认值。"""
     try:
         return int(value) if value not in (None, "") else default
     except (TypeError, ValueError):
@@ -35,6 +37,13 @@ def _publish_plugin_event(
     *,
     raise_on_error: bool = False,
 ) -> None:
+    """向事件总线发布插件事件；默认失败只告警不抛出。
+
+    Args:
+        event_name: 事件名。
+        payload: 事件载荷。
+        raise_on_error: 为 True 时发布失败向上抛出异常。
+    """
     try:
         from src.apps.plugin.core.event_bus import EventBus
         EventBus().publish_sync(event_name, payload, raise_on_error=raise_on_error)
@@ -45,6 +54,12 @@ def _publish_plugin_event(
 
 
 def handle_terminal_session_created(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理终端会话创建事件：确保终端记录存在并发布插件事件。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 创建事件载荷（session_id、user_id、client_ip）。
+    """
     from src.apps.node_manager.models import Node, Node_TerminalRecord
 
     resolved_uuid = str(node_uuid or payload.get("node_uuid") or "").strip()
@@ -70,6 +85,15 @@ def handle_terminal_session_created(node_uuid: str, payload: dict[str, Any]) -> 
 
 
 def handle_terminal_session_closed(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理终端会话关闭事件：落审计、发布关闭事件，并以派发租约保证只派发一次。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 关闭事件载荷（session_id、user_id、cast_path、duration_seconds、reason 等）。
+
+    Raises:
+        RuntimeError: 关闭事件派发租约被未过期的在途处理占用时抛出，等待租约到期后重试。
+    """
     from src.apps.core.audit.publisher import default_audit_publisher
     from src.apps.node_manager.models import Node, Node_TerminalRecord
 
@@ -169,6 +193,12 @@ def handle_terminal_session_closed(node_uuid: str, payload: dict[str, Any]) -> N
 
 
 def handle_terminal_command_blocked(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理高危终端命令拦截事件：落节点告警事件与审计日志。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 拦截事件载荷（session_id、user_id、pattern、username）。
+    """
     from src.apps.core.audit.publisher import default_audit_publisher
     from src.apps.node_manager.models import Node, Node_Event
 

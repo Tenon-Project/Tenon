@@ -29,6 +29,12 @@ from src.util.logger import Log
 
 
 def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点上线事件：更新节点协议版本、能力与安全开关，落在线事件并在提交后联动缓存与通知。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 网关上报的上线载荷（remote_addr、protocol_version、capabilities、safe_flags 等）。
+    """
     from src.apps.core.audit.publisher import default_audit_publisher
     from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
     from src.apps.node_manager.services.system_operations import NodeSystemOperationService
@@ -87,6 +93,7 @@ def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
         Node_Event.objects.create(node=node, type="节点已连接", level="Info", description="", end_time=timezone.now())
 
         def _after_commit() -> None:
+            """事务提交后的副作用：写缓存、审计日志、标记在线并通知大屏与插件。"""
             if isinstance(safe_flags, Mapping):
                 cache.set(
                     f"{CACHE_PREFIX_NODE_SAFE_FLAGS}{resolved_uuid}",
@@ -130,6 +137,12 @@ def handle_node_online(node_uuid: str, payload: dict[str, Any]) -> None:
 
 
 def handle_node_offline(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理节点离线事件：比对路由 epoch 防止旧事件覆盖新连接，置离线并在提交后清理联动状态。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 网关上报的离线载荷（conn_epoch、reason、remote_addr 等）。
+    """
     from src.apps.core.audit.publisher import default_audit_publisher
     from src.apps.group.file_send.services.file_send_service_v2 import FileSendServiceV2
     from src.apps.node_manager.models import Node, Node_BaseInfo, Node_Event
@@ -167,6 +180,7 @@ def handle_node_offline(node_uuid: str, payload: dict[str, Any]) -> None:
         node_name = node.name
 
         def _after_commit() -> None:
+            """事务提交后的清理：删用量缓存、写离线审计、补偿文件分发并通知大屏与插件。"""
             delete_node_usage(resolved_uuid)
             cache.delete(f"{CACHE_PREFIX_NODE_SERVICE_ENDPOINT}{resolved_uuid}")
             try:
@@ -198,6 +212,12 @@ def handle_node_offline(node_uuid: str, payload: dict[str, Any]) -> None:
 
 
 def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理资产上报事件：持久化 refresh_info 基础信息、磁盘分区与系统档案，并入队 MIG 加速器清单任务。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 资产上报载荷（refresh_info、mig_inventory）。
+    """
     from src.apps.node_manager.models import Node, Node_BaseInfo, Node_DiskPartition, NodeSystemProfile
     from src.apps.node_manager.services.mig_inventory import (
         ACCELERATOR_INVENTORY_TASK_TYPE,
@@ -252,6 +272,7 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
             profile = refresh_info.get("system_profile")
             if isinstance(profile, Mapping):
                 def profile_text(key: str) -> str:
+                    """按模型字段最大长度裁剪并清洗系统档案文本字段。"""
                     limit = NodeSystemProfile._meta.get_field(key).max_length
                     return str(profile.get(key) or "").replace("\x00", "")[:limit]
 
@@ -302,6 +323,12 @@ def handle_node_inventory_reported(node_uuid: str, payload: dict[str, Any]) -> N
 
 
 def handle_node_alarm_transition(node_uuid: str, payload: dict[str, Any]) -> None:
+    """处理边沿告警事件：首次触发创建事件、持续触发追加阶段、恢复时结束事件，并在提交后联动邮件与大屏。
+
+    Args:
+        node_uuid: 节点 UUID，为空时从 payload 的 node_uuid 字段解析。
+        payload: 告警载荷（channel、active、value、threshold）。
+    """
     from src.apps.group.manager.models import NodeGroupMembership
     from src.apps.message.api.message import send_email
     from src.apps.message.models import MessageBody
@@ -353,6 +380,7 @@ def handle_node_alarm_transition(node_uuid: str, payload: dict[str, Any]) -> Non
         open_event_id = open_event.id
 
         def _after_commit() -> None:
+            """事务提交后的联动：发布插件事件、清理大屏告警状态并发送告警邮件。"""
             _publish_plugin_event(
                 "node.alarm" if active else "node.alarm_resolved",
                 {

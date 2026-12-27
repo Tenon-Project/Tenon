@@ -1,3 +1,4 @@
+"""节点仪表盘数据源与组件目录注册：最近节点事件与 CPU 架构分布。"""
 from src.apps.dashboard.hooks import (
     register_dashboard_module,
     register_dashboard_source,
@@ -6,6 +7,7 @@ from src.apps.node_manager.dashboard import node_arch_distribution_provider, nod
 
 
 def register_node_insights() -> None:
+    """注册最近节点事件与架构分布的数据源和仪表盘组件。"""
     register_dashboard_source({
         'sourceKey': 'dashboard.recent_events',
         'title': '最近节点事件',

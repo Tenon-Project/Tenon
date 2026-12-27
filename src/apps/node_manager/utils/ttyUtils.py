@@ -1,3 +1,4 @@
+"""终端键盘事件映射表：控制键、光标键与功能键对应的转义序列。"""
 control_keys = {
     'c': '\x03',  # Ctrl+C
     'd': '\x04',  # Ctrl+D
@@ -29,16 +30,16 @@ control_keys = {
 }
 
 cursor_keys = {
-    'ArrowUp': '\x1b[A',  # Up arrow
-    'ArrowDown': '\x1b[B',  # Down arrow
-    'ArrowRight': '\x1b[C',  # Right arrow
-    'ArrowLeft': '\x1b[D',  # Left arrow
-    'Home': '\x1bOH',  # Home key
-    'End': '\x1bOF',  # End key
-    'PageUp': '\x1b[5~',  # Page Up key
-    'PageDown': '\x1b[6~',  # Page Down key
-    'Insert': '\x1b[2~',  # Insert key
-    'Delete': '\x1b[3~',  # Delete key
+    'ArrowUp': '\x1b[A',  # 上方向键
+    'ArrowDown': '\x1b[B',  # 下方向键
+    'ArrowRight': '\x1b[C',  # 右方向键
+    'ArrowLeft': '\x1b[D',  # 左方向键
+    'Home': '\x1bOH',  # Home 键
+    'End': '\x1bOF',  # End 键
+    'PageUp': '\x1b[5~',  # Page Up 键
+    'PageDown': '\x1b[6~',  # Page Down 键
+    'Insert': '\x1b[2~',  # Insert 键
+    'Delete': '\x1b[3~',  # Delete 键
 }
 
 function_keys = {
@@ -57,6 +58,12 @@ function_keys = {
 }
 
 def handle_key_event(event, terminal):
+    """把前端键盘事件派发到终端：Ctrl 组合键发送控制序列，功能键发送对应转义序列，其余按键原样写入。
+
+    Args:
+        event: 键盘事件，含 key 与 modifiers。
+        terminal: 终端对象，提供 send 与 write。
+    """
     if 'Ctrl' in event['modifiers'] and event['key'] in control_keys:
         terminal.send(control_keys[event['key']])
     elif 'Alt' in event['modifiers']:

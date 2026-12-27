@@ -34,6 +34,11 @@ class NodeRpcClient:
     """``node_manager`` 面向各子域的统一强类型 gRPC 门面。"""
 
     def __init__(self, gateway_client: GatewayGrpcClient | None = None):
+        """绑定网关客户端并构造各子域 RPC 客户端。
+
+        Args:
+            gateway_client: 网关 gRPC 客户端，为 None 时使用默认实例。
+        """
         self.gateway = gateway_client or default_gateway_client
         self.docker = DockerRpcClient(self.gateway)
         self.files = FileRpcClient(self.gateway)

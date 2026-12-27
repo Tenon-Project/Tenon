@@ -42,6 +42,14 @@ def stop_gateway_stream_consumers(
     join: bool = False,
     timeout: float | None = None,
 ) -> None:
+    """停止全部网关 Stream 消费者，可选等待消费线程退出。
+
+    Args:
+        consumers: 待停止的消费者列表。
+        threads: 消费者线程列表。
+        join: 是否等待线程退出。
+        timeout: 每个线程的最长等待秒数，None 表示无限等待。
+    """
     for consumer in consumers:
         try:
             consumer.stop()
