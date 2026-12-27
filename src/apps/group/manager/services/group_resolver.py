@@ -44,6 +44,15 @@ class NodeSelection:
         excluded_count: int = 0,
         denied_count: int = 0,
     ):
+        """初始化节点选择结果。
+
+        Args:
+            nodes: 最终允许操作的节点元组。
+            source: 节点选择来源类型。
+            source_ref: 来源标识字符串。
+            excluded_count: 被显式排除的节点数量。
+            denied_count: 因权限不足被剔除的节点数量。
+        """
         self.nodes = nodes
         self.source = source
         self.source_ref = source_ref
@@ -51,6 +60,11 @@ class NodeSelection:
         self.denied_count = denied_count
 
     def __repr__(self) -> str:
+        """返回便于调试的选择结果字符串表示。
+
+        Returns:
+            节点数量与来源统计摘要。
+        """
         return (
             f"NodeSelection(nodes={len(self.nodes)}, source={self.source.value}, "
             f"source_ref={self.source_ref!r}, excluded={self.excluded_count}, denied={self.denied_count})"
@@ -64,7 +78,20 @@ def _intersect_nodes_with_permission(
     required_node_permission: str = "node.view",
     strict_all_targets: bool = False,
 ) -> tuple[tuple[Node, ...], int]:
-    """按用户单节点权限求交集，实现方案 A。"""
+    """按用户单节点权限求交集，实现方案 A。
+
+    Args:
+        nodes: 候选节点序列。
+        user: 待鉴权用户实例。
+        required_node_permission: 所需单节点权限码。
+        strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+    Returns:
+        由有权节点元组与被拒节点数量组成的二元组。
+
+    Raises:
+        PermissionError: 严格模式下存在无权节点，或全部节点均无权时抛出。
+    """
     node_list = list(nodes)
     if not node_list:
         return (), 0
@@ -96,6 +123,23 @@ class GroupResolver:
         required_node_permission: str = "node.view",
         strict_all_targets: bool = False,
     ) -> NodeSelection:
+        """从静态节点组成员关系解析有权目标节点。
+
+        Args:
+            group: 目标节点组实例。
+            user: 待鉴权用户实例。
+            exclude: 需排除的节点序列。
+            required_cluster_permission: 所需集群权限码。
+            required_node_permission: 所需单节点权限码。
+            strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+        Returns:
+            节点选择结果对象。
+
+        Raises:
+            ValueError: 未传入 ``user`` 时抛出。
+            PermissionError: 用户缺少集群权限或节点权限校验失败时抛出。
+        """
         if user is None:
             raise ValueError("from_group 必须传入 user 参数，拒绝无鉴权上下文调用")
 
@@ -128,6 +172,22 @@ class GroupResolver:
         required_node_permission: str = "node.view",
         strict_all_targets: bool = False,
     ) -> NodeSelection:
+        """从显式节点 UUID 列表解析有权目标节点。
+
+        Args:
+            node_uuids: 目标节点 UUID 列表。
+            user: 待鉴权用户实例。
+            exclude: 需排除的节点序列。
+            required_node_permission: 所需单节点权限码。
+            strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+        Returns:
+            节点选择结果对象。
+
+        Raises:
+            ValueError: 未传入 ``user`` 时抛出。
+            PermissionError: 严格模式下存在无权节点时抛出。
+        """
         if user is None:
             raise ValueError("from_node_list 必须传入 user 参数，拒绝无鉴权上下文调用")
 
@@ -175,6 +235,20 @@ class GroupResolver:
         required_node_permission: str = "node.view",
         strict_all_targets: bool = False,
     ) -> NodeSelection:
+        """优先按节点组解析目标节点，否则按显式节点 UUID 列表解析。
+
+        Args:
+            group: 可选的目标节点组实例。
+            node_uuids: 可选的目标节点 UUID 列表。
+            exclude: 需排除的节点序列。
+            user: 待鉴权用户实例。
+            required_cluster_permission: 所需集群权限码。
+            required_node_permission: 所需单节点权限码。
+            strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+        Returns:
+            节点选择结果对象；组和列表均为空时返回空结果。
+        """
         if group:
             return GroupResolver.from_group(
                 group,
@@ -204,6 +278,23 @@ class GroupResolver:
         required_node_permission: str = "node.view",
         strict_all_targets: bool = False,
     ) -> NodeSelection:
+        """从动态规则物化结果中解析有权目标节点。
+
+        Args:
+            group: 目标节点组实例。
+            user: 待鉴权用户实例。
+            exclude: 需排除的节点序列。
+            required_cluster_permission: 所需集群权限码。
+            required_node_permission: 所需单节点权限码。
+            strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+        Returns:
+            节点选择结果对象。
+
+        Raises:
+            ValueError: 未传入 ``user`` 时抛出。
+            PermissionError: 用户缺少集群权限或节点权限校验失败时抛出。
+        """
         if user is None:
             raise ValueError("from_dynamic_rule 必须传入 user 参数，拒绝无鉴权上下文调用")
 
@@ -243,6 +334,20 @@ class GroupResolver:
         required_node_permission: str = "node.view",
         strict_all_targets: bool = False,
     ) -> NodeSelection:
+        """按节点组类型（静态或动态）统一解析目标节点，并可选收窄至指定 UUID。
+
+        Args:
+            group: 目标节点组实例。
+            user: 待鉴权用户实例。
+            exclude: 需排除的节点序列。
+            requested_node_uuids: 可选的显式节点 UUID 子集过滤条件。
+            required_cluster_permission: 所需集群权限码。
+            required_node_permission: 所需单节点权限码。
+            strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+        Returns:
+            节点选择结果对象。
+        """
         from src.apps.group.manager.models import NodeGroupRule
 
         try:
@@ -299,7 +404,26 @@ class GroupResolver:
         required_node_permission: str = "node.view",
         strict_all_targets: bool = True,
     ) -> list[tuple[Node_Group, NodeSelection]]:
-        """联邦编排默认采用 strict_all_targets=True（强一致性，缺一即整批拒绝）。"""
+        """按联邦成员顺序解析各组节点，并去重跨组重复节点。
+
+        联邦编排默认采用 ``strict_all_targets=True``（强一致性，缺一即整批拒绝）。
+
+        Args:
+            federation: 集群联邦实例。
+            user: 待鉴权用户实例。
+            roles: 可选的成员角色过滤列表。
+            exclude: 初始需排除的节点序列。
+            required_cluster_permission: 所需集群权限码。
+            required_node_permission: 所需单节点权限码。
+            strict_all_targets: 为 ``True`` 时任意节点无权即整体拒绝。
+
+        Returns:
+            按执行顺序排列的 ``(节点组, 选择结果)`` 列表。
+
+        Raises:
+            ValueError: 未传入 ``user`` 时抛出。
+            PermissionError: 任一成员组或目标节点无权限时抛出。
+        """
         if user is None:
             raise ValueError("from_federation 必须传入 user 参数，拒绝无鉴权上下文调用")
 
@@ -336,6 +460,15 @@ class GroupResolver:
 
 
 def _user_can_access_group(user, group: Node_Group) -> bool:
+    """检查用户是否有权访问指定节点组。
+
+    Args:
+        user: 待鉴权用户实例。
+        group: 目标节点组实例。
+
+    Returns:
+        是否允许访问。
+    """
     from src.apps.group.manager.repositories.group_access_repository import (
         GroupAccessRepository,
     )
@@ -349,7 +482,17 @@ def resolve_group_preview_targets(
     limit: int = 50,
     user=None,
 ) -> tuple[str, tuple[TargetRef, ...], int]:
-    """仅从 DB 只读解析属于目标集群的节点摘要（绝不发节点 RPC，防跨组泄露）。"""
+    """仅从 DB 只读解析属于目标集群的节点摘要（绝不发节点 RPC，防跨组泄露）。
+
+    Args:
+        group_id: 目标节点组 ID。
+        node_uuids: 可选的节点 UUID 子集过滤集合。
+        limit: 最多返回的节点摘要数量。
+        user: 可选的待鉴权用户实例。
+
+    Returns:
+        由 ``(节点组名称, 节点目标引用元组, 总匹配数)`` 组成的三元组。
+    """
     try:
         gid = int(group_id)  # type: ignore[arg-type]
     except (TypeError, ValueError):

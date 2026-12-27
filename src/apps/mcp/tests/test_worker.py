@@ -1,6 +1,6 @@
 """worker 复核（checks）与 worker 任务（tasks.handle_mcp_call_tool）单测。
 
-复核链 fail-closed 矩阵：凭据吊销/未找到/过期、subject 禁用/缺、
+复核链失败关闭矩阵：凭据吊销/未找到/过期、subject 禁用/缺、
 payload 缺字段、scopes 空/非法/超档（scope_downgraded）。
 worker 执行链：复查 → 并发槽 → asyncio.run(execute_call) → scoped 终态
 set_result + 哨兵返回（runner 不再二次包裹）。
@@ -34,16 +34,42 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 @pytest.fixture(autouse=True)
 def _guarded(mcp_tool_guard, mcp_cache):
+    """自动启用注册表快照保护与缓存隔离。
+
+    Args:
+        mcp_tool_guard: 工具注册表快照保护 fixture。
+        mcp_cache: 缓存隔离 fixture。
+
+    Returns:
+        二元组 ``(mcp_tool_guard, mcp_cache)``。
+    """
     return (mcp_tool_guard, mcp_cache)
 
 
 def _subject(name: str) -> User:
+    """创建具备 ``agent.use`` 权限的测试主体用户。
+
+    Args:
+        name: 用户名标识符。
+
+    Returns:
+        新创建的 ``User`` 实例。
+    """
     user = tc._new_subject(name)
     tc._grant_use_agent(user)
     return user
 
 
 def _key(subject: User, risk_max: str = "system") -> tuple[ApiKey, str]:
+    """为测试主体创建 API Key 凭据。
+
+    Args:
+        subject: 执行主体用户。
+        risk_max: 凭据允许的最高风险档位。
+
+    Returns:
+        二元组 ``(key, plain)``。
+    """
     return tc._make_api_key(subject, subject, risk_max=risk_max, name=f"wkr-{subject.userName}")
 
 
@@ -56,6 +82,19 @@ def _payload(
     scopes: list[str] | None = None,
     risk_max: str | None = None,
 ) -> dict:
+    """构造 ``mcp.call_tool`` worker 测试任务载荷。
+
+    Args:
+        key: 关联的 ``ApiKey`` 实例。
+        subject: 执行主体用户。
+        tool_name: 目标工具名称。
+        request_id: 任务请求 UUID 字符串。
+        scopes: 可选的令牌 scope 列表，默认包含全部四档。
+        risk_max: 可选的载荷记录风险上限，默认取 ``key.risk_max``。
+
+    Returns:
+        worker 任务载荷字典。
+    """
     if scopes is None:
         scopes = ["mcp:read", "mcp:write", "mcp:danger", "mcp:system"]
     return {
@@ -71,24 +110,32 @@ def _payload(
 
 
 def _qid() -> str:
+    """生成随机 UUID 字符串作为请求 ID。
+
+    Returns:
+        UUID4 字符串。
+    """
     return str(uuid.uuid4())
 
 
 class TestVerifyWorkerPayload:
-    """复核矩阵（全 fail-closed + code 精确）。"""
+    """复核矩阵（全部失败关闭并校验精确错误码）。"""
 
     def test_happy_path_returns_current_facts(self) -> None:
+        """验证有效载荷复核通过并返回当前风险上限与主体 ID。"""
         subject = _subject("chk-ok")
         key, _plain = _key(subject, risk_max="system")
         facts = checks.verify_worker_payload(_payload(key, subject, tool_name="w_read", request_id=_qid()))
         assert facts == {"risk_max": "system", "subject_user_id": int(subject.pk)}
 
     def test_missing_client_id_is_bad_payload(self) -> None:
+        """验证缺失 ``client_id`` 时抛出 ``bad_payload``。"""
         with pytest.raises(checks.CheckFailure) as exc:
             checks.verify_worker_payload({"request_id": _qid(), "subject_user_id": 1})
         assert exc.value.code == "bad_payload"
 
     def test_unknown_client_is_inert(self) -> None:
+        """验证不存在的 ``client_id`` 时抛出 ``credential_inactive``。"""
         subject = _subject("chk-nokey")
         payload = _payload(_key(subject)[0], subject, tool_name="w_read", request_id=_qid())
         payload["client_id"] = "mcpk_nobody123456"
@@ -97,6 +144,7 @@ class TestVerifyWorkerPayload:
         assert exc.value.code == "credential_inactive"
 
     def test_revoked_credential_is_inert(self) -> None:
+        """验证已吊销凭据时抛出 ``credential_inactive``。"""
         subject = _subject("chk-rev")
         key, _plain = _key(subject)
         key.is_active = False
@@ -107,6 +155,7 @@ class TestVerifyWorkerPayload:
         assert exc.value.code == "credential_inactive"
 
     def test_subject_disabled(self) -> None:
+        """验证执行主体已禁用时抛出 ``subject_invalid``。"""
         subject = _subject("chk-subj")
         key, _plain = _key(subject)
         subject.disable = True
@@ -116,6 +165,7 @@ class TestVerifyWorkerPayload:
         assert exc.value.code == "subject_invalid"
 
     def test_scopes_empty_is_bad_payload(self) -> None:
+        """验证 ``token_scopes`` 为空时抛出 ``bad_payload``。"""
         subject = _subject("chk-scope")
         key, _plain = _key(subject)
         payload = _payload(key, subject, tool_name="w_read", request_id=_qid(), scopes=[])
@@ -124,17 +174,19 @@ class TestVerifyWorkerPayload:
         assert exc.value.code == "bad_payload"
 
     def test_scopes_upper_level_than_ceiling_is_downgraded(self) -> None:
+        """验证回放 scope 档位高于当前凭据上限时抛出 ``scope_downgraded``。"""
         subject = _subject("chk-down")
         key, _plain = _key(subject, risk_max="write")
-        # 回放时凭据降到 write，但 payload 中仍是 system 级 scope
+        # 回放时凭据已降至 write，但载荷中仍携带 system 级 scope
         payload = _payload(key, subject, tool_name="w_read", request_id=_qid())
-        payload["risk_max"] = "system"  # unknowing replay facts
+        payload["risk_max"] = "system"  # 模拟过期的回放风险上限字段
         # 复核按**当前**凭据核对：token 档(system) > risk_max(write) → scope_downgraded
         with pytest.raises(checks.CheckFailure) as exc:
             checks.verify_worker_payload(payload)
         assert exc.value.code == "scope_downgraded"
 
     def test_fetch_rows_empty_for_missing_token_scopes(self) -> None:
+        """验证缺失 ``token_scopes`` 时重算目录返回空元组。"""
         subject = _subject("chk-rows")
         key, _plain = _key(subject)
         payload = _payload(key, subject, tool_name="w_read", request_id=_qid(), scopes=[])
@@ -167,6 +219,15 @@ class TestWorkerTaskHandler:
     """handle_mcp_call_tool 全链（复查→槽→执行→scoped 落盘）。"""
 
     def _register(self, name: str, risk: RiskLevel = RiskLevel.READ):
+        """按风险等级注册对应的测试桩工具。
+
+        Args:
+            name: 工具名称。
+            risk: 工具风险等级枚举值。
+
+        Returns:
+            已注册的 ``ToolSpec`` 实例。
+        """
         handler = {
             "read": tc._read_handler,
             "write": tc._write_handler,
@@ -177,6 +238,7 @@ class TestWorkerTaskHandler:
         return spec
 
     def test_happy_read_terminates_ok_with_scope(self) -> None:
+        """验证 worker 正常执行 READ 工具并写入带 ``scope`` 的成功终态与哨兵。"""
         subject = _subject("wkr-ok")
         key, _plain = _key(subject)
         self._register("w_read")
@@ -220,6 +282,7 @@ class TestWorkerTaskHandler:
         assert grant.consumed_at is None
 
     def test_bad_request_id_raises_for_runner_dlq(self) -> None:
+        """验证非法 UUID 格式的 ``request_id`` 抛出异常以交由 runner 处理。"""
         subject = _subject("wkr-uuid")
         key, _plain = _key(subject)
         self._register("w_read")
@@ -263,6 +326,7 @@ class TestWorkerTaskHandler:
         assert TaskQueue.get_result(payload["request_id"]) is None
 
     def test_result_scope_helper_fields(self) -> None:
+        """验证 ``build_result_scope`` 输出完整的 IDOR 与 TTL 字段。"""
         subject = _subject("wkr-scope")
         key, _plain = _key(subject)
         payload = _payload(key, subject, tool_name="w_read", request_id=_qid())
@@ -272,7 +336,7 @@ class TestWorkerTaskHandler:
         assert scope[SCOPED_RESULT_TTL_FIELD] == ASYNC_RESULT_TTL
 
     def test_worker_identity_not_trust_param(self) -> None:
-        """payload 内伪造 subject → fail-closed（复核按服务端 DB 事实重建）。"""
+        """验证载荷内伪造主体会被失败关闭（复核按服务端数据库事实重建）。"""
         subject = _subject("wkr-imp")
         key, _plain = _key(subject)
         self._register("w_read")

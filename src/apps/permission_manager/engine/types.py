@@ -9,6 +9,8 @@ SourceType = Literal["user", "group", "super_admin", "default_deny", "disabled"]
 
 @dataclass(frozen=True)
 class CompiledMembership:
+    """用户所属权限组的编译快照条目。"""
+
     group_id: int
     group_key: str
     group_name: str
@@ -19,6 +21,11 @@ class CompiledMembership:
     expires_at_ts: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """将成员关系快照条目序列化为 JSON 兼容字典。
+
+        Returns:
+            编译后成员关系的字典表示。
+        """
         return {
             "group_id": self.group_id,
             "group_key": self.group_key,
@@ -32,6 +39,14 @@ class CompiledMembership:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CompiledMembership:
+        """从字典反序列化 ``CompiledMembership`` 实例。
+
+        Args:
+            data: 序列化后的成员关系数据字典。
+
+        Returns:
+            还原后的 ``CompiledMembership`` 实例。
+        """
         ctx = data.get("contexts") or {}
         return cls(
             group_id=int(data["group_id"]),
@@ -47,6 +62,8 @@ class CompiledMembership:
 
 @dataclass(frozen=True)
 class CompiledRule:
+    """归属于用户或继承权限组的编译后权限节点规则。"""
+
     node: str
     value: bool
     source_type: Literal["user", "group"]
@@ -60,6 +77,11 @@ class CompiledRule:
     expires_at_ts: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """将该规则序列化为 JSON 兼容字典。
+
+        Returns:
+            编译后规则的字典表示。
+        """
         return {
             "node": self.node,
             "value": self.value,
@@ -76,6 +98,14 @@ class CompiledRule:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CompiledRule:
+        """从字典反序列化 ``CompiledRule`` 实例。
+
+        Args:
+            data: 序列化后的规则数据字典。
+
+        Returns:
+            还原后的 ``CompiledRule`` 实例。
+        """
         ctx = data.get("contexts") or {}
         return cls(
             node=str(data["node"]),
@@ -94,6 +124,8 @@ class CompiledRule:
 
 @dataclass(frozen=True)
 class UserPermissionSnapshot:
+    """用户或权限组的不可变编译权限快照。"""
+
     user_id: int
     is_superuser: bool = False
     max_weight: int = 0
@@ -104,13 +136,28 @@ class UserPermissionSnapshot:
 
     @property
     def group_ids(self) -> tuple[int, ...]:
+        """返回快照中排序去重后的直属权限组 ID 元组。
+
+        Returns:
+            排序后的直属权限组 ID 元组。
+        """
         return tuple(sorted({m.group_id for m in self.memberships}))
 
     @property
     def group_keys(self) -> tuple[str, ...]:
+        """返回快照中排序去重后的直属权限组键元组。
+
+        Returns:
+            排序后的直属权限组键元组。
+        """
         return tuple(sorted({m.group_key for m in self.memberships}))
 
     def to_dict(self) -> dict[str, Any]:
+        """将该快照序列化为 JSON 兼容字典。
+
+        Returns:
+            权限快照的字典表示。
+        """
         return {
             "user_id": self.user_id,
             "is_superuser": self.is_superuser,
@@ -123,6 +170,14 @@ class UserPermissionSnapshot:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UserPermissionSnapshot:
+        """从字典反序列化 ``UserPermissionSnapshot`` 实例。
+
+        Args:
+            data: 序列化后的快照数据字典。
+
+        Returns:
+            还原后的 ``UserPermissionSnapshot`` 实例。
+        """
         memberships = tuple(CompiledMembership.from_dict(m) for m in (data.get("memberships") or ()))
         raw_inherited = data.get("inherited_group_ids")
         if raw_inherited is None:
@@ -142,6 +197,8 @@ class UserPermissionSnapshot:
 
 @dataclass(frozen=True)
 class MatchedRuleTrace:
+    """单条命中待查权限规则的溯源元数据。"""
+
     node: str
     value: bool
     source_type: Literal["user", "group"]
@@ -156,6 +213,11 @@ class MatchedRuleTrace:
     expires_at_ts: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """将该命中规则溯源序列化为面向接口的驼峰字典。
+
+        Returns:
+            描述命中规则及其特异度指标的字典。
+        """
         return {
             "node": self.node,
             "value": self.value,
@@ -174,6 +236,8 @@ class MatchedRuleTrace:
 
 @dataclass(frozen=True)
 class PermissionDecision:
+    """包含胜出规则与被覆盖规则溯源信息的最终权限裁决结果。"""
+
     allowed: bool
     code: str
     value: bool | None
@@ -183,6 +247,11 @@ class PermissionDecision:
     query_contexts: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
+        """将该权限裁决序列化为面向接口的驼峰字典。
+
+        Returns:
+            包含裁决结果与规则溯源链的字典。
+        """
         return {
             "allowed": self.allowed,
             "code": self.code,

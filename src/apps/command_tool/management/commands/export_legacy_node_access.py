@@ -8,12 +8,25 @@ from src.apps.user_manager.models import User
 
 
 class Command(BaseCommand):
+    """将旧版节点、节点组及用户访问映射导出为 JSON。"""
+
     help = "导出旧节点组访问数据到 JSON"
 
     def add_arguments(self, parser):
+        """注册必填的 ``--output`` 输出文件路径参数。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--output", required=True, help="输出 JSON 文件路径")
 
     def handle(self, *args, **options):
+        """收集旧节点组访问记录并写入 JSON 文件。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``output`` 的已解析命令选项。
+        """
         data = {"nodes": [], "groups": [], "user_access": []}
 
         for node in Node.objects.all().order_by("uuid"):

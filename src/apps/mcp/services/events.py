@@ -76,8 +76,12 @@ def publish_tool_call_event(
 ) -> None:
     """发布工具调用终态事件（幂等、非关键路径：失败仅告警不抛出）。
 
-    调用方须在 DB 提交后（或事务外）调用，避免回滚事务后发出「已完成」
+    调用方须在数据库提交后（或事务外）调用，避免回滚事务后发出「已完成」
     广播。
+
+    Args:
+        event: 已脱敏的工具调用终态事件载荷。
+        occurred_at: 可选的事件发生时间；缺省取当前时间。
     """
     from src.apps.core.contracts.events import DomainEvent
     from src.apps.core.events.bus import default_event_bus
@@ -107,13 +111,15 @@ def publish_tool_call_event(
 
 
 def _on_mcp_tool_call(event: "DomainEvent") -> None:
-    """``mcp.tool_call`` 订阅：向执行主体送达终态站内信（尽力而为）。
+    """``mcp.tool_call`` 订阅处理器：向执行主体送达终态站内信（尽力而为）。
 
-    只通知高危/异常路径不值得每次打扰？——设计取舍：外部凭据经
-    DANGER/SYSTEM 工具**异步**执行（提交即返回 task_id），主体本人不在
-    MCP 会话里，终态（成功/拒绝/失败/超时）必须送达才能闭环；失败与
-    被拒更是必须可见的安全事件。READ/WRITE 同步路径不经 worker，不发
-    本事件，不会刷屏。
+    设计取舍：外部凭据经 DANGER/SYSTEM 工具**异步**执行（提交即返回
+    ``task_id``），主体本人不在 MCP 会话里，终态（成功/拒绝/失败/超时）
+    必须送达才能闭环；失败与被拒更是必须可见的安全事件。READ/WRITE 同步
+    路径不经 worker，不发本事件，不会刷屏。
+
+    Args:
+        event: ``mcp.tool_call`` 域事件对象。
     """
     payload = dict(event.payload) if isinstance(event.payload, dict) else {}
     subject_id = int(payload.get("subject_user_id") or 0)
@@ -138,6 +144,7 @@ def _on_mcp_tool_call(event: "DomainEvent") -> None:
         content += f" 摘要：{summary}"
 
     def _run() -> None:
+        """向执行主体投递终态站内信，异常仅记录告警。"""
         try:
             from src.apps.message.services.notification_service import NotificationService
 
@@ -156,7 +163,11 @@ def _on_mcp_tool_call(event: "DomainEvent") -> None:
 
 
 def _invalidate_all_after_commit(**_kwargs) -> None:
-    """提交后统一全量清档（对模块级幂等）。"""
+    """提交后统一全量清理工具目录缓存（对模块级幂等）。
+
+    Args:
+        **_kwargs: 信号回调透传的额外参数（忽略）。
+    """
     try:
         invalidate_all_catalog_cache()
     except Exception as exc:  # noqa: BLE001 - 清档失败不影响主表写入
@@ -164,15 +175,30 @@ def _invalidate_all_after_commit(**_kwargs) -> None:
 
 
 def _on_plugin_change(sender, instance, **_kwargs) -> None:
+    """处理插件模型变更信号，在事务提交后清理目录缓存。
+
+    Args:
+        sender: 触发信号的模型类。
+        instance: 变更的插件实例。
+        **_kwargs: Django 信号透传参数。
+    """
     # 插件创建 / 启停 / 状态刷新 / 卸载都会改动目录形状，统一提交后清档。
     transaction.on_commit(_invalidate_all_after_commit)
 
 
 def _on_permission_change(sender, instance, **_kwargs) -> None:
+    """处理权限模型变更信号，在事务提交后清理目录缓存。
+
+    Args:
+        sender: 触发信号的模型类。
+        instance: 变更的权限模型实例。
+        **_kwargs: Django 信号透传参数。
+    """
     transaction.on_commit(_invalidate_all_after_commit)
 
 
 def _register_model_signals() -> None:
+    """显式连接插件与权限相关模型的 ``post_save``/``post_delete`` 信号。"""
     from django.db.models.signals import post_delete, post_save
 
     from src.apps.permission_manager.models import (
@@ -201,7 +227,11 @@ def _register_model_signals() -> None:
 
 
 def _on_api_key_revoke(event: "DomainEvent") -> None:
-    """凭据吊销广播：按主体失效其目录分片（尽力而为）。"""
+    """处理凭据吊销广播：按主体失效其目录分片（尽力而为）。
+
+    Args:
+        event: ``api_key.revoke`` 域事件对象。
+    """
     payload = dict(event.payload) if isinstance(event.payload, dict) else {}
     client_id = str(payload.get("client_id") or "")
     if not client_id:
@@ -211,6 +241,7 @@ def _on_api_key_revoke(event: "DomainEvent") -> None:
         from django.db import transaction as _tx
 
         def _run() -> None:
+            """查询被吊销凭据关联的主体并清理其目录缓存分片。"""
             key = ApiKey.objects.filter(client_id=client_id).values_list(
                 "subject_user_id", flat=True
             ).first()
@@ -223,7 +254,11 @@ def _on_api_key_revoke(event: "DomainEvent") -> None:
 
 
 def register_subscribers(bus: "DomainEventBus") -> None:
-    """按模块对称装配订阅（鉴实副作用约定保留显式调用点）。"""
+    """按模块对称装配域事件订阅（保留显式调用点便于核查副作用）。
+
+    Args:
+        bus: 目标域事件总线实例。
+    """
     from src.apps.core.api_key.services.events import ApiKeyEventType
 
     bus.subscribe(ApiKeyEventType.REVOKE, _on_api_key_revoke)

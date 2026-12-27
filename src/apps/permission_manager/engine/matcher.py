@@ -9,11 +9,23 @@ MAX_NODE_LENGTH = 180
 
 
 class InvalidPermissionNodeError(ValueError):
-    """权限节点表达式格式非法。"""
+    """权限节点表达式格式非法时抛出的异常。"""
 
 
 def parse_signed_node(expr: str) -> tuple[str, bool]:
-    """解析带可选 ``-`` 前缀的节点表达式，如 ``-node.power.reboot`` → ``('node.power.reboot', False)``。"""
+    """解析带可选 ``-`` 前缀的节点表达式。
+
+    例如 ``-node.power.reboot`` 解析为 ``('node.power.reboot', False)``。
+
+    Args:
+        expr: 带或不带否定前缀的权限节点表达式。
+
+    Returns:
+        ``(校验后的节点模式, 是否允许)`` 二元组。
+
+    Raises:
+        InvalidPermissionNodeError: 表达式为空或格式非法时抛出。
+    """
     raw = str(expr or "").strip()
     if not raw:
         raise InvalidPermissionNodeError("权限节点不能为空")
@@ -23,7 +35,19 @@ def parse_signed_node(expr: str) -> tuple[str, bool]:
 
 
 def validate_node_pattern(node: str) -> str:
-    """校验 LP 权限节点表达式（支持精确码、子树通配符 ``a.b.*``、段级通配符 ``a.*.read`` 与全局 ``*``）。"""
+    """校验 LP 权限节点表达式。
+
+    支持精确码、子树通配符（``a.b.*``）、段级通配符（``a.*.read``）与全局 ``*``。
+
+    Args:
+        node: 原始权限节点表达式。
+
+    Returns:
+        去除首尾空白并校验通过的节点表达式。
+
+    Raises:
+        InvalidPermissionNodeError: 节点违反长度、通配符或片段规范时抛出。
+    """
     cleaned = str(node or "").strip()
     if not cleaned:
         raise InvalidPermissionNodeError("权限节点不能为空")
@@ -49,19 +73,34 @@ def validate_node_pattern(node: str) -> str:
 
 
 def is_wildcard_node(node: str) -> bool:
+    """判断权限节点表达式是否包含通配符段。
+
+    Args:
+        node: 权限节点表达式。
+
+    Returns:
+        当 ``node`` 为 ``*`` 或包含 ``*`` 段时返回 True。
+    """
     return node == "*" or "*" in node.split(".")
 
 
 def match_node_specificity(pattern: str, target: str) -> int | None:
-    """计算 ``pattern`` 对 ``target`` 的匹配特异度；不匹配返回 ``None``。
+    """计算 ``pattern`` 对 ``target`` 的匹配特异度。
 
     特异度分级：
     - 精确匹配（``node.file.delete``）：1000
     - 段级通配符（``node.*.read``、``plugin.example.*.read``，段数相同且含至少一段精确匹配）：
-      500 + exact_segments * 10
+      ``500 + exact_segments * 10``
     - 子树前缀通配符（``node.file.*`` 匹配 ``node.file.read`` 及更深层级）：
-      100 + prefix_segments * 10
+      ``100 + prefix_segments * 10``
     - 全局通配符（``*``）：1
+
+    Args:
+        pattern: 规则权限节点表达式。
+        target: 待匹配的具体权限码。
+
+    Returns:
+        正整数特异度分值；不匹配时返回 None。
     """
     if not pattern or not target:
         return None
@@ -105,7 +144,15 @@ def context_matches(
     rule_contexts: tuple[tuple[str, str], ...],
     query_context: Mapping[str, str],
 ) -> bool:
-    """判断规则上下文是否是查询上下文的子集（全局空上下文恒匹配）。"""
+    """判断规则上下文是否是查询上下文的子集（全局空上下文恒匹配）。
+
+    Args:
+        rule_contexts: 规则上按键排序的上下文键值对元组。
+        query_context: 当前权限查询的活动上下文映射。
+
+    Returns:
+        规则中的所有键值对均匹配查询上下文时返回 True。
+    """
     if not rule_contexts:
         return True
     if not query_context:
@@ -120,7 +167,15 @@ def merge_contexts(
     base: tuple[tuple[str, str], ...],
     extra: tuple[tuple[str, str], ...],
 ) -> tuple[tuple[str, str], ...] | None:
-    """合并两段上下文（如成员关系上下文 + 继承边上下文）；同键不同值返回 ``None`` 表示不可满足。"""
+    """合并两段上下文（如成员关系上下文与继承边上下文）。
+
+    Args:
+        base: 原有按键排序的上下文元组。
+        extra: 待合并的额外上下文元组。
+
+    Returns:
+        合并后的有序上下文元组；同键不同值（不可满足）时返回 None。
+    """
     if not base:
         return extra
     if not extra:
@@ -135,7 +190,15 @@ def merge_contexts(
 
 
 def expand_node_against_catalog(pattern: str, catalog_codes: Iterable[str]) -> set[str]:
-    """将权限节点表达式按目录展开为所有命中的具体权限码集合。"""
+    """将权限节点表达式按目录展开为所有命中的具体权限码集合。
+
+    Args:
+        pattern: 权限节点表达式。
+        catalog_codes: 权限目录中的具体权限码可迭代对象。
+
+    Returns:
+        被 ``pattern`` 命中的权限码集合。
+    """
     matched: set[str] = set()
     for code in catalog_codes:
         if match_node_specificity(pattern, code) is not None:

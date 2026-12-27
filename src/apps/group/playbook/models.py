@@ -38,11 +38,18 @@ class CommandTemplate(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """CommandTemplate 模型元数据。"""
+
         db_table = "command_template"
         db_table_comment = "命令模板"
         ordering = ["-updated_at"]
 
     def __str__(self):
+        """返回模板名称字符串。
+
+        Returns:
+            模板名称。
+        """
         return self.name
 
 
@@ -69,11 +76,18 @@ class Playbook(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """Playbook 模型元数据。"""
+
         db_table = "playbook"
         db_table_comment = "Playbook"
         ordering = ["-updated_at"]
 
     def __str__(self):
+        """返回 Playbook 名称字符串。
+
+        Returns:
+            Playbook 名称。
+        """
         return self.name
 
 
@@ -126,6 +140,8 @@ class PlaybookStep(models.Model):
     )
 
     class Meta:
+        """PlaybookStep 模型元数据。"""
+
         db_table = "playbook_step"
         db_table_comment = "Playbook步骤"
         ordering = ["order"]
@@ -134,6 +150,11 @@ class PlaybookStep(models.Model):
         ]
 
     def __str__(self):
+        """返回步骤可读标识。
+
+        Returns:
+            包含 Playbook 名称、步骤顺序与名称的字符串。
+        """
         return f"{self.playbook.name} - Step {self.order}: {self.name}"
 
 
@@ -165,11 +186,18 @@ class PlaybookRun(models.Model):
     )
 
     class Meta:
+        """PlaybookRun 模型元数据。"""
+
         db_table = "playbook_run"
         db_table_comment = "Playbook运行记录"
         ordering = ["-started_at"]
 
     def __str__(self):
+        """返回运行记录可读标识。
+
+        Returns:
+            包含 Playbook 名称与运行 UUID 的字符串。
+        """
         return f"{self.playbook.name} - {self.uuid}"
 
 
@@ -201,9 +229,16 @@ class PlaybookRunStep(models.Model):
     completed_at = models.DateTimeField("完成时间", null=True, blank=True)
 
     class Meta:
+        """PlaybookRunStep 模型元数据。"""
+
         db_table = "playbook_run_step"
         db_table_comment = "Playbook运行步骤记录"
         ordering = ["step__order"]
 
     def __str__(self):
+        """返回步骤运行记录可读标识。
+
+        Returns:
+            包含运行 UUID、步骤顺序与状态的字符串。
+        """
         return f"Run {self.run.uuid} - Step {self.step.order}: {self.status}"

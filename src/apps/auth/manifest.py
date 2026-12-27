@@ -24,8 +24,8 @@ MODULE_MANIFEST = ModuleManifest(
         RouteSpec("node-method-policies", "api/auth/node/method-policies", methods=("GET",), permission=PermissionRequirement.internal("Go 网关内部密钥校验")),
     ),
     scheduler_jobs=(
-        # 会话撤销事件补投：identity 事件总线重推 pending 的
-        # user_sessions_revoked 事件（幂等键 24h 保留成功记录）。
+        # 会话撤销事件补投：通过 identity 事件总线重推 pending 的
+        # user_sessions_revoked 事件（幂等键保留成功记录 24h）。
         SchedulerJobSpec(
             "auth.dispatch_user_session_revocations",
             PermissionRequirement.internal("run_scheduler"),

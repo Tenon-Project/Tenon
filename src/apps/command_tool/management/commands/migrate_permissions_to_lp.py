@@ -7,9 +7,16 @@ from src.apps.permission_manager.services.permission_seed_service import Permiss
 
 
 class Command(BaseCommand):
+    """将旧版扁平角色表幂等迁移到 LuckPerms 架构权限表。"""
+
     help = "将旧版扁平角色权限表幂等迁移到 LuckPerms 架构权限表。"
 
     def add_arguments(self, parser):
+        """注册 ``--dry-run`` 与 ``--drop-legacy`` 命令选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             "--dry-run",
             action="store_true",
@@ -22,6 +29,12 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """调用旧版到 LP 权限迁移服务并同步权限表。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``dry_run`` 和 ``drop_legacy`` 的已解析选项。
+        """
         dry_run = bool(options.get("dry_run"))
         drop_legacy = bool(options.get("drop_legacy"))
         result = migrate_legacy_permissions_to_lp(dry_run=dry_run, drop_legacy=drop_legacy)

@@ -27,7 +27,14 @@ _PARAM_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 
 
 def _parse_bool(v: Any) -> bool:
-    """解析布尔值，支持字符串和原生类型。"""
+    """解析布尔值，支持字符串和原生类型。
+
+    Args:
+        v: 待解析的原始值。
+
+    Returns:
+        对应的布尔值。
+    """
     if isinstance(v, bool):
         return v
     if isinstance(v, str):
@@ -36,7 +43,14 @@ def _parse_bool(v: Any) -> bool:
 
 
 def _get_param_type(param_def: dict) -> str:
-    """从参数定义中获取类型，默认 string。"""
+    """从参数定义中获取类型，默认 string。
+
+    Args:
+        param_def: 单项参数 schema 字典。
+
+    Returns:
+        参数类型字符串。
+    """
     return param_def.get("type", "string")
 
 
@@ -71,6 +85,17 @@ def render_template(
             schema_map[pname] = param_def
 
     def _replace_param(match: re.Match) -> str:
+        """替换单个占位符为经类型校验与安全转义的值。
+
+        Args:
+            match: 占位符正则匹配对象。
+
+        Returns:
+            安全转义后的参数字符串。
+
+        Raises:
+            ValueError: 参数缺失、不在允许值范围内或类型转换失败时抛出。
+        """
         name = match.group(1)
         if name not in context:
             raise ValueError(f"参数 '{name}' 未提供")
@@ -155,7 +180,17 @@ def validate_params(template: CommandTemplate, params: dict[str, Any]) -> list[s
 
 
 def validate_params_schema(params_schema: list[dict] | None) -> list[dict]:
-    """校验并规范化模板参数 schema，拒绝未知结构和重复参数。"""
+    """校验并规范化模板参数 schema，拒绝未知结构和重复参数。
+
+    Args:
+        params_schema: 原始参数 schema 列表或 None。
+
+    Returns:
+        规范化后的参数 schema 列表。
+
+    Raises:
+        ValueError: schema 类型错误、包含未知字段、参数名非法/重复或类型不合法时抛出。
+    """
     if params_schema in (None, ""):
         return []
     if not isinstance(params_schema, list):
@@ -206,6 +241,16 @@ def validate_template_params(
     params: dict[str, Any],
     runtime_context: dict[str, Any] | None = None,
 ) -> None:
+    """结合运行时上下文校验模板参数，失败时抛出异常。
+
+    Args:
+        template: 命令模板实例。
+        params: 显式传入的参数字典。
+        runtime_context: 可选的运行时变量上下文。
+
+    Raises:
+        ValueError: 存在参数校验错误时抛出，内容为错误消息拼接字符串。
+    """
     candidate = dict(params or {})
     if runtime_context:
         used_params = set(_PARAM_RE.findall(template.body))

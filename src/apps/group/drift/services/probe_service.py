@@ -20,10 +20,21 @@ class ProbeService:
         severity: str = "warning",
         comparator: str = "strict",
     ) -> DriftProbe:
-        """创建探针，含配置校验。
+        """创建探针并校验类型、严重程度、比较器及自定义命令配置。
+
+        Args:
+            profile: 所属漂移检测配置
+            name: 探针名称
+            probe_type: 探针类型
+            config: 探针配置字典
+            severity: 严重程度，默认为 ``warning``
+            comparator: 比较器类型，默认为 ``strict``
+
+        Returns:
+            创建的 ``DriftProbe`` 对象
 
         Raises:
-            ValueError: 探针类型或配置不合法
+            ValueError: 探针类型、严重程度、比较器或配置不合法
         """
         valid_types = {c[0] for c in DriftProbe.ProbeType.choices}
         if probe_type not in valid_types:
@@ -54,7 +65,18 @@ class ProbeService:
     @transaction.atomic
     def update_probe(probe: DriftProbe, *, name: str | None = None, config: dict | None = None,
                      severity: str | None = None, comparator: str | None = None) -> DriftProbe:
-        """更新探针配置。"""
+        """更新探针配置。
+
+        Args:
+            probe: 目标探针对象
+            name: 新的探针名称（可选）
+            config: 新的探针配置字典（可选）
+            severity: 新的严重程度（可选）
+            comparator: 新的比较器类型（可选）
+
+        Returns:
+            更新后的 ``DriftProbe`` 对象
+        """
         if name is not None:
             probe.name = name
         if config is not None:
@@ -71,5 +93,9 @@ class ProbeService:
     @staticmethod
     @transaction.atomic
     def delete_probe(probe: DriftProbe) -> None:
-        """删除探针（级联删除基线和发现记录）。"""
+        """删除探针（级联删除基线和发现记录）。
+
+        Args:
+            probe: 待删除的探针对象
+        """
         probe.delete()

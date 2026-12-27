@@ -24,7 +24,7 @@ from src.apps.core.guard.contracts import (
 
 @dataclass(frozen=True)
 class DriftRunPayload:
-    """漂移检测运行 payload。"""
+    """漂移检测运行载荷。"""
 
     run_uuid: str
     profile_uuid: str
@@ -36,14 +36,29 @@ class DriftRunGuard:
     """配置漂移检测受控操作。"""
 
     def resolve_scope(self, payload: Mapping[str, object]) -> ScopeRef | None:
-        """按集群解析范围。"""
+        """按集群解析作用域。
+
+        Args:
+            payload: 操作载荷映射
+
+        Returns:
+            解析得到的集群作用域引用；缺少 ``group_id`` 时返回 ``None``
+        """
         group_id = payload.get("group_id")
         if group_id is None:
             return None
         return ScopeRef(kind="group", id=str(group_id))
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示待修复/检测的目标节点、配置漂移前后对比与影响。"""
+        """展示待修复或检测的目标节点、配置漂移前后对比与影响。
+
+        Args:
+            payload: 操作载荷映射
+            risk: 评估得到的风险等级
+
+        Returns:
+            经过脱敏与校验的预览数据包
+        """
         from src.apps.core.guard.preview_schema import sanitize_preview_bundle
         from src.apps.group.drift.models import DriftFinding, DriftProfile
         from src.apps.group.manager.models import NodeGroupRule
@@ -160,11 +175,25 @@ class DriftRunGuard:
         return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
-        """生成纯文本摘要。"""
+        """生成纯文本摘要。
+
+        Args:
+            payload: 操作载荷映射
+
+        Returns:
+            长度不超过 160 个字符的摘要文本
+        """
         return f"配置漂移检测：{payload.get('profile_uuid')}"[:160]
 
     def execute(self, ctx: ExecuteContext) -> ExecuteResult:
-        """审批通过后恢复漂移检测派发。"""
+        """审批通过后恢复漂移检测派发。
+
+        Args:
+            ctx: 受控操作执行上下文
+
+        Returns:
+            执行结果对象，标明是否已成功入队或已处于终态
+        """
         from src.apps.group.drift.models import DriftRun
         from src.apps.workers.task_queue import TaskQueue
 
@@ -189,7 +218,14 @@ class DriftRunGuard:
         return ExecuteResult(ok=True, accepted=True, status="queued")
 
     def invalidation(self, payload: Mapping[str, object]) -> InvalidationVerdict:
-        """运行已结束时失效。"""
+        """判断运行是否已结束而导致待审批记录失效。
+
+        Args:
+            payload: 操作载荷映射
+
+        Returns:
+            失效判定结果对象
+        """
         from src.apps.group.drift.models import DriftRun
 
         run = DriftRun.objects.filter(uuid=str(payload.get("run_uuid") or "")).first()
@@ -203,7 +239,11 @@ class DriftRunGuard:
         return InvalidationVerdict(valid=True)
 
     def on_terminal(self, ctx: TerminalContext) -> None:
-        """拒绝或取消时把等待中的漂移运行收敛为中止。"""
+        """拒绝或取消时将等待中的漂移运行收敛为中止状态。
+
+        Args:
+            ctx: 受控操作终态回调上下文
+        """
         from django.utils import timezone
 
         from src.apps.group.drift.models import DriftRun
@@ -214,16 +254,35 @@ class DriftRunGuard:
         ).update(status=DriftRun.Status.ABORTED, completed_at=timezone.now())
 
     def revise(self, old_payload: Mapping[str, object], new_payload: Mapping[str, object]) -> None:
-        """漂移检测不可修订。"""
+        """漂移检测不支持修订，调用时直接抛出异常。
+
+        Args:
+            old_payload: 原操作载荷映射
+            new_payload: 新操作载荷映射
+
+        Raises:
+            ValueError: 始终抛出，表明漂移检测运行不支持修订
+        """
         raise ValueError("漂移检测运行不支持修订")
 
     def undo(self, ctx) -> None:
-        """漂移检测不可撤销。"""
+        """漂移检测不支持撤销，调用时直接抛出异常。
+
+        Args:
+            ctx: 受控操作撤销上下文
+
+        Raises:
+            ValueError: 始终抛出，表明漂移检测运行不支持撤销
+        """
         raise ValueError("漂移检测运行不支持撤销")
 
 
 def build_drift_run_kind() -> GuardKindSpec:
-    """返回配置漂移检测运行的受控操作类型声明。"""
+    """返回配置漂移检测运行的受控操作类型声明。
+
+    Returns:
+        配置漂移检测运行的 ``GuardKindSpec`` 声明对象
+    """
     return GuardKindSpec(
         id="cluster.drift.remediate",
         owner="drift",

@@ -98,6 +98,13 @@ from src.apps.command_tool.output_format import format_command_result
 
 
 def _write_cli_system_log(module: str, content: str, *, level: int = 1) -> None:
+    """发布一条来源标记为管理 CLI 的系统审计日志。
+
+    Args:
+        module: 审计日志记录的模块名称。
+        content: 描述操作的日志内容。
+        level: 传递给审计发布器的日志级别。
+    """
     default_audit_publisher.write_system_log(
         level,
         module,
@@ -113,6 +120,9 @@ def _clear_new_user_flag(user: Any) -> None:
     ``isNewUser=True`` 会让前端把用户重定向到 /init_user 要求重新设置密码。
     管理员已经给出密码，用户刚用它登录成功却被要求「再设一次密码」，只能
     理解成系统出错。CLI 与 Web 后台必须行为一致。
+
+    Args:
+        user: 若 ``isNewUser`` 为 True 则更新的用户模型实例。
     """
     if user.isNewUser:
         user.isNewUser = False
@@ -120,7 +130,18 @@ def _clear_new_user_flag(user: Any) -> None:
 
 
 def _lock_cli_role(role_id: int, *, mutable: bool = True) -> PermissionGroup:
-    """在权限图锁内取得 CLI 写入的权限组行锁。"""
+    """在权限图锁内取得 CLI 写入的权限组行锁。
+
+    Args:
+        role_id: 待加锁权限组的主键 ID。
+        mutable: 是否拒绝不可修改的内置角色。
+
+    Returns:
+        已加锁的 PermissionGroup 实例。
+
+    Raises:
+        AdminCLIError: 当角色不存在，或 ``mutable`` 为 True 且角色不可修改时抛出。
+    """
     _acquire_inheritance_graph_lock()
     role = PermissionGroup.objects.select_for_update().filter(id=role_id).first()
     if role is None:
@@ -131,7 +152,17 @@ def _lock_cli_role(role_id: int, *, mutable: bool = True) -> PermissionGroup:
 
 
 def _lock_cli_user(user_id: int) -> User:
-    """在权限图锁内取得 CLI 写入的用户行锁。"""
+    """在权限图锁内取得 CLI 写入的用户行锁。
+
+    Args:
+        user_id: 待加锁用户的主键 ID。
+
+    Returns:
+        已加锁的 User 实例。
+
+    Raises:
+        AdminCLIError: 当用户不存在时抛出。
+    """
     _acquire_inheritance_graph_lock()
     user = User.objects.select_for_update().filter(id=user_id).first()
     if user is None:
@@ -140,22 +171,52 @@ def _lock_cli_user(user_id: int) -> User:
 
 
 class AdminCLI:
+    """实现 Tenon 管理 CLI 各项操作的服务类。"""
+
     def __init__(self, *, dry_run: bool = False, yes: bool = False):
+        """初始化管理 CLI 执行器。
+
+        Args:
+            dry_run: 为 True 时仅校验并预览变更，不写入数据库。
+            yes: 为 True 时确认执行删除或重置 Token 等危险操作。
+        """
         self.dry_run = dry_run
         self.yes = yes
 
     def settings_get(self) -> dict[str, Any]:
+        """返回当前核心配置与插件设置的值。
+
+        Returns:
+            ``data`` 映射为合并后设置值的结果载荷。
+        """
         config = load_setting_config()
         data = _core_config_values(config)
         data.update(_plugin_settings_values())
         return {"data": data}
 
     def settings_schema(self) -> dict[str, Any]:
+        """返回核心配置与插件设置的合并 schema 定义。
+
+        Returns:
+            ``data`` 映射为设置 schema 元数据的结果载荷。
+        """
         data = _core_config_schema()
         data.update(_plugin_settings_schema())
         return {"data": data}
 
     def settings_set(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """校验并应用核心配置与插件设置的更新。
+
+        Args:
+            payload: 分组键到字段更新字典的映射。
+
+        Returns:
+            包含 ``coreChanges`` 与 ``pluginChanges`` 的结果载荷；启用
+            ``dry_run`` 时额外包含预览内容。
+
+        Raises:
+            AdminCLIError: 当校验失败、尝试修改只读配置或插件设置更新失败时抛出。
+        """
         core_payload, plugin_payload = _validate_settings_payload(payload)
         with transaction.atomic():
             current_config = load_setting_config()
@@ -219,6 +280,11 @@ class AdminCLI:
             }
 
     def permissions_validate(self) -> dict[str, Any]:
+        """校验模块清单中的权限与注册表冲突。
+
+        Returns:
+            包含 ``valid`` 标志与 ``violations`` 列表的结果载荷。
+        """
         registry = ModuleManifestRegistry()
         violations = registry.validate()
         return {
@@ -232,6 +298,14 @@ class AdminCLI:
         }
 
     def permissions_sync(self) -> dict[str, Any]:
+        """将 manifest 权限与默认权限组同步到数据库。
+
+        Returns:
+            包含权限数与角色数的结果载荷；启用 ``dry_run`` 时额外包含校验信息。
+
+        Raises:
+            AdminCLIError: 当执行写入时模块清单校验存在冲突。
+        """
         registry = ModuleManifestRegistry()
         violations = registry.validate()
         if self.dry_run:
@@ -262,10 +336,26 @@ class AdminCLI:
         }
 
     def permissions_list(self, search: str = "") -> dict[str, Any]:
+        """列出合并了模块清单与数据库记录的权限目录。
+
+        Args:
+            search: 可选的忽略大小写搜索关键字。
+
+        Returns:
+            包含 ``count`` 和 ``items`` 的结果载荷。
+        """
         items = list_permission_catalog(search=search)
         return {"data": {"count": len(items), "items": items}}
 
     def roles_list(self, search: str = "") -> dict[str, Any]:
+        """列出权限组，可选按名称子串过滤。
+
+        Args:
+            search: 可选的忽略大小写名称过滤关键字。
+
+        Returns:
+            包含 ``count`` 和序列化 ``items`` 的结果载荷。
+        """
         qs = PermissionGroup.objects.all().order_by("id")
         if search:
             qs = qs.filter(name__icontains=search)
@@ -273,12 +363,35 @@ class AdminCLI:
         return {"data": {"count": len(items), "items": items}}
 
     def roles_get(self, *, role_ref: Any) -> dict[str, Any]:
+        """按 ID 或 key 获取单个角色。
+
+        Args:
+            role_ref: 角色 ID 或 key。
+
+        Returns:
+            包含序列化角色 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当角色不存在时抛出。
+        """
         role = _resolve_role(role_ref)
         if role is None:
             raise AdminCLIError("角色不存在")
         return {"data": {"item": _serialize_role(role)}}
 
     def roles_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建新权限组并可选初始化授权。
+
+        Args:
+            payload: 角色字段，包含 ``name`` 及可选的 ``key``、``nameKey``、
+                ``disable`` 和 ``permissions``。
+
+        Returns:
+            包含已创建或预览角色 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当必填字段缺失、名称/键冲突或存在未知权限编码时抛出。
+        """
         name = str(payload.get("name") or "").strip()
         if not name:
             raise AdminCLIError("name 不能为空")
@@ -343,6 +456,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_role(role)}}
 
     def roles_update(self, *, role_ref: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新角色属性，并可选整体替换其权限列表。
+
+        Args:
+            role_ref: 目标角色 ID 或 key。
+            payload: 待更新的部分角色字段。
+
+        Returns:
+            包含更新后或预览角色 ``item`` 及 ``changedFields`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当角色不存在、不可修改、名称冲突或存在未知权限编码时抛出。
+        """
         role = _resolve_role(role_ref)
         if role is None:
             raise AdminCLIError("角色不存在")
@@ -416,6 +541,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_role(role), "changedFields": changed}}
 
     def roles_delete(self, *, role_ref: Any, force: bool = False) -> dict[str, Any]:
+        """删除权限组，可选级联移除用户成员关系。
+
+        Args:
+            role_ref: 目标角色 ID 或 key。
+            force: 为 True 时在删除前移除关联的用户角色分配。
+
+        Returns:
+            描述已删除或预览角色的结果载荷。
+
+        Raises:
+            AdminCLIError: 当角色不存在、不可修改、未确认或仍被引用且未指定 ``force`` 时抛出。
+        """
         role = _resolve_role(role_ref)
         if role is None:
             raise AdminCLIError("角色不存在")
@@ -444,6 +581,18 @@ class AdminCLI:
         return {"data": {"deleted": True, "roleId": role_id, "roleName": role_name}}
 
     def roles_grant(self, *, role_ref: Any, permissions: Iterable[str]) -> dict[str, Any]:
+        """向可变角色授予一个或多个权限。
+
+        Args:
+            role_ref: 目标角色 ID 或 key。
+            permissions: 待授予的权限编码可迭代对象。
+
+        Returns:
+            包含更新后或预览角色 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当角色不存在、不可修改或存在未知权限编码时抛出。
+        """
         role = _resolve_role(role_ref)
         if role is None:
             raise AdminCLIError("角色不存在")
@@ -479,6 +628,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_role(role)}}
 
     def roles_revoke(self, *, role_ref: Any, permissions: Iterable[str]) -> dict[str, Any]:
+        """从可变角色撤销一个或多个权限。
+
+        Args:
+            role_ref: 目标角色 ID 或 key。
+            permissions: 待撤销的权限编码可迭代对象。
+
+        Returns:
+            包含更新后或预览角色 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当角色不存在或不可修改时抛出。
+        """
         role = _resolve_role(role_ref)
         if role is None:
             raise AdminCLIError("角色不存在")
@@ -500,6 +661,14 @@ class AdminCLI:
         return {"data": {"item": _serialize_role(role)}}
 
     def users_list(self, search: str = "") -> dict[str, Any]:
+        """列出用户，可选按用户名子串过滤。
+
+        Args:
+            search: 可选的忽略大小写用户名过滤关键字。
+
+        Returns:
+            包含 ``count`` 和序列化 ``items`` 的结果载荷。
+        """
         qs = User.objects.all().order_by("id")
         if search:
             qs = qs.filter(userName__icontains=search)
@@ -507,12 +676,35 @@ class AdminCLI:
         return {"data": {"count": len(items), "items": items}}
 
     def users_get(self, *, user_ref: Any) -> dict[str, Any]:
+        """按 ID 或用户名获取单个用户。
+
+        Args:
+            user_ref: 用户 ID 或用户名。
+
+        Returns:
+            包含序列化用户 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当用户不存在时抛出。
+        """
         user = _resolve_user(user_ref)
         if user is None:
             raise AdminCLIError("用户不存在")
         return {"data": {"item": _serialize_user(user)}}
 
     def users_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建用户账户并可选分配初始角色。
+
+        Args:
+            payload: 用户属性字典，包含 ``userName``、``password`` 以及可选的
+                资料字段和角色引用。
+
+        Returns:
+            包含已创建或预览用户 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当校验失败、唯一字段冲突或角色不存在时抛出。
+        """
         user_name = str(payload.get("userName") or payload.get("user_name") or "").strip()
         real_name = payload.get("realName", payload.get("real_name"))
         email = payload.get("email")
@@ -596,6 +788,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_user(user)}}
 
     def users_update(self, *, user_ref: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新用户资料字段、密码、启用状态或角色成员关系。
+
+        Args:
+            user_ref: 目标用户 ID 或用户名。
+            payload: 待更新的部分用户字段。
+
+        Returns:
+            包含更新后或预览用户 ``item`` 及 ``changedFields`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当用户或角色不存在、校验失败或尝试禁用 ID 为 1 的账户时抛出。
+        """
         user = _resolve_user(user_ref)
         if user is None:
             raise AdminCLIError("用户不存在")
@@ -714,6 +918,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_user(user), "changedFields": changed}}
 
     def users_set_password(self, *, user_ref: Any, password: str) -> dict[str, Any]:
+        """重置用户密码并清除首次登录标记。
+
+        Args:
+            user_ref: 目标用户 ID 或用户名。
+            password: 需通过安全策略校验的新明文密码。
+
+        Returns:
+            包含更新后或预览用户 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当用户不存在或密码不符合安全策略时抛出。
+        """
         user = _resolve_user(user_ref)
         if user is None:
             raise AdminCLIError("用户不存在")
@@ -735,6 +951,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_user(user)}}
 
     def users_assign_role(self, *, user_ref: Any, role_ref: Any) -> dict[str, Any]:
+        """将用户的权限组成员关系替换为指定角色。
+
+        Args:
+            user_ref: 目标用户 ID 或用户名。
+            role_ref: 目标角色 ID 或 key。
+
+        Returns:
+            包含更新后或预览用户 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当用户或角色不存在时抛出。
+        """
         user = _resolve_user(user_ref)
         if user is None:
             raise AdminCLIError("用户不存在")
@@ -758,6 +986,18 @@ class AdminCLI:
         return {"data": {"item": _serialize_user(user)}}
 
     def users_revoke_role(self, *, user_ref: Any, role_ref: Any) -> dict[str, Any]:
+        """移除用户的指定角色成员关系。
+
+        Args:
+            user_ref: 目标用户 ID 或用户名。
+            role_ref: 待撤销的角色 ID 或 key。
+
+        Returns:
+            包含更新后或预览用户 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当用户或角色不存在时抛出。
+        """
         user = _resolve_user(user_ref)
         if user is None:
             raise AdminCLIError("用户不存在")
@@ -780,6 +1020,17 @@ class AdminCLI:
         return {"data": {"item": _serialize_user(user)}}
 
     def users_delete(self, *, user_ref: Any) -> dict[str, Any]:
+        """删除非受保护的用户账户。
+
+        Args:
+            user_ref: 目标用户 ID 或用户名。
+
+        Returns:
+            描述已删除或预览用户的结果载荷。
+
+        Raises:
+            AdminCLIError: 当用户不存在、未确认、ID 为 1 或拥有 ``super_admin`` 角色时抛出。
+        """
         user = _resolve_user(user_ref)
         if user is None:
             raise AdminCLIError("用户不存在")
@@ -805,6 +1056,14 @@ class AdminCLI:
         return {"data": {"deleted": True, "userId": user_id, "userName": user_name}}
 
     def nodes_list(self, search: str = "") -> dict[str, Any]:
+        """列出已注册节点，可选按名称子串过滤。
+
+        Args:
+            search: 可选的忽略大小写节点名过滤关键字。
+
+        Returns:
+            包含 ``count`` 和序列化 ``items`` 的结果载荷。
+        """
         qs = Node.objects.all().select_related("group", "creator").prefetch_related("tags").order_by("name")
         if search:
             qs = qs.filter(name__icontains=search)
@@ -812,12 +1071,36 @@ class AdminCLI:
         return {"data": {"count": len(items), "items": items}}
 
     def nodes_get(self, *, node_ref: Any) -> dict[str, Any]:
+        """按 UUID 获取单个节点。
+
+        Args:
+            node_ref: 节点 UUID。
+
+        Returns:
+            包含序列化节点 ``item`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当节点不存在时抛出。
+        """
         node = _resolve_node(node_ref)
         if node is None:
             raise AdminCLIError("节点不存在")
         return {"data": {"item": _serialize_node(node)}}
 
     def nodes_create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """创建节点记录并生成凭证，可选关联组与标签。
+
+        Args:
+            payload: 节点字段，包含 ``name`` 以及可选的 ``description``、
+                ``groupId``、``tags`` 和认证限制字段。
+
+        Returns:
+            包含已创建节点、生成 Token 及 ``serverHost`` 的结果载荷；启用
+            ``dry_run`` 时返回预览数据。
+
+        Raises:
+            AdminCLIError: 当校验失败、名称已存在或节点组不存在时抛出。
+        """
         name = str(payload.get("name") or payload.get("node_name") or "").strip()
         description = payload.get("description", payload.get("node_description", ""))
         group_id = payload.get("groupId", payload.get("group_id", payload.get("node_group")))
@@ -891,6 +1174,18 @@ class AdminCLI:
         }
 
     def nodes_update(self, *, node_ref: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        """更新节点基本信息、所属组、标签或认证限制。
+
+        Args:
+            node_ref: 目标节点 UUID。
+            payload: 待更新的部分节点字段。
+
+        Returns:
+            包含更新后或预览节点 ``item`` 及 ``changedFields`` 的结果载荷。
+
+        Raises:
+            AdminCLIError: 当节点或组不存在，或字段校验失败时抛出。
+        """
         node = _resolve_node(node_ref)
         if node is None:
             raise AdminCLIError("节点不存在")
@@ -980,6 +1275,17 @@ class AdminCLI:
         return {"data": {"item": _serialize_node(node), "changedFields": changed}}
 
     def nodes_reset_token(self, *, node_ref: Any) -> dict[str, Any]:
+        """为节点重新生成并持久化新的认证 Token。
+
+        Args:
+            node_ref: 目标节点 UUID。
+
+        Returns:
+            包含节点 UUID 与新明文 Token 的结果载荷，或预览数据。
+
+        Raises:
+            AdminCLIError: 当节点不存在或未传 ``yes`` 确认时抛出。
+        """
         node = _resolve_node(node_ref)
         if node is None:
             raise AdminCLIError("节点不存在")
@@ -1000,6 +1306,17 @@ class AdminCLI:
         return {"data": {"uuid": str(node.uuid), "token": token}}
 
     def nodes_delete(self, *, node_ref: Any) -> dict[str, Any]:
+        """删除节点并在事务提交后清理其运行时缓存状态。
+
+        Args:
+            node_ref: 目标节点 UUID。
+
+        Returns:
+            描述已删除或预览节点的结果载荷。
+
+        Raises:
+            AdminCLIError: 当节点不存在或未传 ``yes`` 确认时抛出。
+        """
         node = _resolve_node(node_ref)
         if node is None:
             raise AdminCLIError("节点不存在")
@@ -1023,6 +1340,19 @@ class AdminCLI:
 
 
 def execute_admin_command(*, resource: str, action: str, options: dict[str, Any]) -> dict[str, Any]:
+    """将解析后的管理 CLI 命令分发到对应的 AdminCLI 方法。
+
+    Args:
+        resource: 资源分组名（``settings``、``permissions``、``roles``、``users`` 或 ``nodes``）。
+        action: 资源下的子命令操作名。
+        options: 已解析的 CLI 选项字典。
+
+    Returns:
+        所调用 AdminCLI 方法返回的结果字典。
+
+    Raises:
+        AdminCLIError: 当资源或操作不受支持，或命令执行失败时抛出。
+    """
     cli = AdminCLI(dry_run=bool(options.get("dry_run")), yes=bool(options.get("yes")))
 
     if resource == "settings":
@@ -1109,4 +1439,13 @@ def execute_admin_command(*, resource: str, action: str, options: dict[str, Any]
 
 
 def format_admin_command_result(result: dict[str, Any], *, json_output: bool = False) -> str:
+    """将管理 CLI 结果载荷格式化为 JSON 或文本。
+
+    Args:
+        result: 命令结果字典。
+        json_output: 是否序列化为带缩进的 JSON。
+
+    Returns:
+        格式化后的输出字符串。
+    """
     return format_command_result(result, json_output=json_output)

@@ -15,7 +15,17 @@ _MAX_CERT_HEADER_CHARS = 32 * 1024
 
 
 def normalize_certificate_sha256(value: object) -> str:
-    """规范化 SHA-256 证书指纹。"""
+    """将 SHA-256 证书指纹规范化为小写十六进制字符串。
+
+    Args:
+        value: 原始指纹字符串（允许冒号与首尾空白）。
+
+    Returns:
+        规范化后的 64 位小写十六进制字符串；为空时返回 ``""``。
+
+    Raises:
+        ValueError: 非空值不是合法的 64 位十六进制 SHA-256 指纹时抛出。
+    """
     fingerprint = str(value or "").replace(":", "").strip().lower()
     if not fingerprint:
         return ""
@@ -25,7 +35,15 @@ def normalize_certificate_sha256(value: object) -> str:
 
 
 def _trusted_proxy(remote_addr: str, configured_cidrs: str) -> bool:
-    """仅允许显式 CIDR 内的反向代理提供证书验证头。"""
+    """判断远端 IP 是否位于显式配置的可信反向代理 CIDR 内。
+
+    Args:
+        remote_addr: 请求元数据中的客户端 IP 地址。
+        configured_cidrs: 环境变量配置的逗号分隔 CIDR 列表。
+
+    Returns:
+        ``remote_addr`` 匹配至少一个合法 CIDR 时返回 ``True``，否则返回 ``False``。
+    """
     try:
         address = ipaddress.ip_address(str(remote_addr or "").strip())
     except ValueError:
@@ -43,7 +61,14 @@ def _trusted_proxy(remote_addr: str, configured_cidrs: str) -> bool:
 
 
 def _certificate_fingerprint_from_proxy(request: object) -> tuple[str, str]:
-    """从可信 Nginx 头解析已完成链验证的客户端证书。"""
+    """从可信 Nginx 头解析已完成链验证的客户端证书并计算指纹。
+
+    Args:
+        request: 提供 ``META`` 映射的传入请求对象。
+
+    Returns:
+        ``(fingerprint_hex, error_message)`` 二元组；成功时错误为空，失败时指纹为空。
+    """
     meta = request.META
     if not isinstance(meta, dict):
         return "", "请求元数据非法"
@@ -70,7 +95,15 @@ def _certificate_fingerprint_from_proxy(request: object) -> tuple[str, str]:
 
 
 def verify_node_mtls_identity(request: object, node: object) -> tuple[bool, str]:
-    """按 disabled/optional/required 策略校验节点证书绑定。"""
+    """按 ``disabled``/``optional``/``required`` 策略校验节点证书绑定。
+
+    Args:
+        request: 传入的 HTTP/DRF 请求对象。
+        node: 暴露 ``tls_client_cert_sha256`` 的节点对象。
+
+    Returns:
+        ``(is_valid, error_message)`` 二元组，描述校验结果。
+    """
     mode = str(os.environ.get("NODE_MTLS_MODE") or "disabled").strip().lower()
     if mode not in _VALID_MODES:
         return False, "NODE_MTLS_MODE 配置非法"

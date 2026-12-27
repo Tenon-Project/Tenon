@@ -30,6 +30,8 @@ from src.apps.plugin.models import PluginSecret
 
 @dataclass
 class _CategoryStats:
+    """汇总单个类别密文迁移结果的计数器。"""
+
     name: str
     already_v2: int = 0
     migrated: int = 0
@@ -37,9 +39,16 @@ class _CategoryStats:
 
 
 class Command(BaseCommand):
+    """将数据库与配置文件中的旧版 Fernet 密文批量重加密为 enc:v2。"""
+
     help = "将数据库与 data/config.json 中的旧版 Fernet 密文批量重加密为 enc:v2 (AES-256-GCM)"
 
     def add_arguments(self, parser):
+        """注册 ``--dry-run`` 与 ``--verify`` 命令选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             "--dry-run",
             action="store_true",
@@ -52,6 +61,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """遍历全部密钥存储执行密文迁移并输出分类统计。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``dry_run`` 和 ``verify`` 的已解析选项。
+
+        Raises:
+            CommandError: 当任意密钥项解密或重加密失败时抛出。
+        """
         dry_run = bool(options.get("dry_run"))
         verify = bool(options.get("verify"))
 
@@ -86,6 +104,15 @@ class Command(BaseCommand):
             )
 
     def _migrate_nodes(self, *, dry_run: bool, verify: bool) -> _CategoryStats:
+        """将旧版 ``Node.token_ciphertext`` 迁移为 enc:v2。
+
+        Args:
+            dry_run: 为 True 时仅统计待迁移行而不落库。
+            verify: 为 True 时解密校验已迁移或既有的 v2 密文。
+
+        Returns:
+            节点 Token 密文的迁移统计结果。
+        """
         stat = _CategoryStats("Node.token_ciphertext")
         for node_pk in Node.objects.exclude(token_ciphertext="").values_list("pk", flat=True):
             with transaction.atomic():
@@ -112,6 +139,15 @@ class Command(BaseCommand):
         return stat
 
     def _migrate_ssh_credentials(self, *, dry_run: bool, verify: bool) -> _CategoryStats:
+        """将旧版 ``NodeSshCredential`` 的密钥与口令密文字段迁移为 enc:v2。
+
+        Args:
+            dry_run: 为 True 时仅统计待迁移行而不落库。
+            verify: 为 True 时解密校验已迁移或既有的 v2 密文。
+
+        Returns:
+            SSH 凭证的迁移统计结果。
+        """
         stat = _CategoryStats("NodeSshCredential")
         for cred_pk in NodeSshCredential.objects.values_list("pk", flat=True):
             with transaction.atomic():
@@ -148,6 +184,15 @@ class Command(BaseCommand):
         return stat
 
     def _migrate_registry_accounts(self, *, dry_run: bool, verify: bool) -> _CategoryStats:
+        """将旧版 ``DockerRegistryAccount.encrypted_password`` 迁移为 enc:v2。
+
+        Args:
+            dry_run: 为 True 时仅统计待迁移行而不落库。
+            verify: 为 True 时解密校验已迁移或既有的 v2 密文。
+
+        Returns:
+            镜像仓库账户密码的迁移统计结果。
+        """
         stat = _CategoryStats("DockerRegistryAccount.encrypted_password")
         for acc_id in DockerRegistryAccount.objects.exclude(encrypted_password="").values_list("id", flat=True):
             with transaction.atomic():
@@ -174,6 +219,15 @@ class Command(BaseCommand):
         return stat
 
     def _migrate_plugin_secrets(self, *, dry_run: bool, verify: bool) -> _CategoryStats:
+        """将旧版 ``PluginSecret.encrypted_value`` 迁移为 enc:v2。
+
+        Args:
+            dry_run: 为 True 时仅统计待迁移行而不落库。
+            verify: 为 True 时解密校验已迁移或既有的 v2 密文。
+
+        Returns:
+            插件密钥的迁移统计结果。
+        """
         stat = _CategoryStats("PluginSecret.encrypted_value")
         service = get_secret_service()
         for row_id in PluginSecret.objects.exclude(encrypted_value="").values_list("id", flat=True):
@@ -201,6 +255,15 @@ class Command(BaseCommand):
         return stat
 
     def _migrate_llm_secrets(self, *, dry_run: bool, verify: bool) -> _CategoryStats:
+        """将旧版 ``LLMProviderSecret.encrypted_value`` 迁移为 enc:v2。
+
+        Args:
+            dry_run: 为 True 时仅统计待迁移行而不落库。
+            verify: 为 True 时解密校验已迁移或既有的 v2 密文。
+
+        Returns:
+            LLM 提供商密钥的迁移统计结果。
+        """
         stat = _CategoryStats("LLMProviderSecret.encrypted_value")
         service = get_secret_service()
         for row_id in LLMProviderSecret.objects.exclude(encrypted_value="").values_list("id", flat=True):
@@ -228,6 +291,15 @@ class Command(BaseCommand):
         return stat
 
     def _migrate_install_config(self, *, dry_run: bool, verify: bool) -> _CategoryStats:
+        """将 ``data/config.json`` 中的旧版敏感字段迁移为 enc:v2。
+
+        Args:
+            dry_run: 为 True 时仅统计待迁移字段而不重写文件。
+            verify: 为 True 时校验既有 v2 字段可正常解密。
+
+        Returns:
+            ``data/config.json`` 的迁移统计结果。
+        """
         stat = _CategoryStats("data/config.json")
         if not config_manager.CONFIG_FILE.exists():
             return stat

@@ -16,7 +16,16 @@ class GroupService:
 
     @staticmethod
     def get_group_list(*, search: str = '', page: int = 1, page_size: int = 20):
-        """获取节点组列表（分页）"""
+        """分页获取节点组列表。
+
+        Args:
+            search: 节点组名称搜索关键词。
+            page: 目标页码。
+            page_size: 每页条数。
+
+        Returns:
+            包含 ``maxPage``、``currentPage`` 与 ``list`` 的字典。
+        """
         from src.apps.group.manager.models import Node_Group
         from src.apps.user_manager.util.userUtils import get_user_by_id
         from src.util.pageUtils import get_max_page, get_page_content
@@ -42,7 +51,22 @@ class GroupService:
     @staticmethod
     @transaction.atomic
     def create_group(*, name: str, description: str, leader_id: int, node_ids: list, rules: list, actor_id: int):
-        """创建节点组"""
+        """创建节点组并同步成员节点与排班授权。
+
+        Args:
+            name: 节点组名称。
+            description: 节点组描述。
+            leader_id: 负责人用户 ID。
+            node_ids: 初始节点 UUID 或含 ``uuid`` 的字典列表。
+            rules: 排班与通知规则列表。
+            actor_id: 操作用户 ID。
+
+        Returns:
+            新建的 ``Node_Group`` 实例。
+
+        Raises:
+            ValueError: 参数不完整、名称重复或负责人不存在时抛出。
+        """
         from src.apps.group.manager.models import Node_Group
         from src.apps.group.manager.utils.groupUtil import create_node_group_user_permission_rules
         from src.apps.group.manager.services.group_schedule_grants import sync_group_schedule_grants
@@ -72,7 +96,18 @@ class GroupService:
     @staticmethod
     @transaction.atomic
     def delete_group(*, group_id: int, actor_id: int):
-        """删除节点组，解除节点关联并清理权限规则"""
+        """删除节点组，解除节点关联并清理权限规则与授权。
+
+        Args:
+            group_id: 节点组 ID。
+            actor_id: 操作用户 ID。
+
+        Returns:
+            删除成功返回 ``True``。
+
+        Raises:
+            ValueError: 节点组不存在时抛出。
+        """
         from src.apps.group.manager.models import Node_Group
         from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
         from src.apps.node_manager.models import Node
@@ -94,7 +129,23 @@ class GroupService:
     @staticmethod
     @transaction.atomic
     def update_group(*, group_id: int, name: str, description: str, leader_id: int, node_ids: list, rules: list, actor_id: int):
-        """编辑节点组"""
+        """编辑节点组信息、成员节点及排班规则。
+
+        Args:
+            group_id: 节点组 ID。
+            name: 新名称。
+            description: 新描述。
+            leader_id: 新负责人用户 ID。
+            node_ids: 节点 UUID 或含 ``uuid`` 的字典列表。
+            rules: 排班与通知规则列表。
+            actor_id: 操作用户 ID。
+
+        Returns:
+            更新后的 ``Node_Group`` 实例。
+
+        Raises:
+            ValueError: 集群不存在、参数不完整、负责人不存在或节点列表为空时抛出。
+        """
         from src.apps.group.manager.models import Node_Group
         from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
         from src.apps.group.manager.services.group_schedule_grants import sync_group_schedule_grants
@@ -129,7 +180,18 @@ class GroupService:
 
     @staticmethod
     def get_group_detail(*, group_id: int, actor_id: int):
-        """获取节点组详情（含节点列表和通知规则）"""
+        """获取节点组详情（含节点列表和通知规则）。
+
+        Args:
+            group_id: 节点组 ID。
+            actor_id: 操作用户 ID。
+
+        Returns:
+            节点组详情字典。
+
+        Raises:
+            ValueError: 节点组不存在时抛出。
+        """
         from src.apps.group.manager.models import Node_Group
         from src.apps.group.manager.utils.groupUtil import get_group_nodes
 
@@ -138,6 +200,14 @@ class GroupService:
             raise ValueError("节点组不存在")
 
         def week_list(item):
+            """将规则的星期布尔字段转为显示字典列表。
+
+            Args:
+                item: 节点组用户权限规则实例。
+
+            Returns:
+                含 ``title`` 与 ``value`` 的星期字典列表。
+            """
             values = (
                 {"title": "星期一", "value": "monday"} if item.monday else None,
                 {"title": "星期二", "value": "tuesday"} if item.tuesday else None,
@@ -286,9 +356,15 @@ class GroupService:
 
     @staticmethod
     def _get_tags_for_nodes_bulk(node_uuids: list) -> dict[str, dict[str, str]]:
-        """批量加载节点标签，返回 {node_uuid_str: {"key": "value", ...}}。
+        """批量加载节点标签映射。
 
-        对于 key="" 的旧式标签，使用 tag_name 作为 key。
+        对于 ``key=""`` 的旧式标签，使用 ``tag_name`` 作为键。
+
+        Args:
+            node_uuids: 节点 UUID 列表。
+
+        Returns:
+            形如 ``{node_uuid_str: {"key": "value", ...}}`` 的标签字典。
         """
         from src.apps.node_manager.models import Node, Node_Tag
 

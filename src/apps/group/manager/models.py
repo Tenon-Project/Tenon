@@ -4,13 +4,12 @@ from django.db import models
 from django.db.models import Q
 
 
-# DEPRECATED: Use NodeGroupMembership/GroupAccessPolicy instead.
+# 已废弃：请改用 NodeGroupMembership/GroupAccessPolicy。
 class Node_Group(models.Model):
-    """节点组
+    """节点组模型。
 
-    .. deprecated::
-        此模型已废弃，保留仅为数据库迁移兼容。
-        新代码应使用 :class:`NodeGroupMembership` 和 :class:`GroupAccessPolicy`。
+    已废弃：保留仅为数据库迁移兼容。
+    新代码应使用 ``NodeGroupMembership`` 和 ``GroupAccessPolicy``。
     """
     id = models.AutoField("组ID", primary_key=True)
     name = models.CharField("组名", max_length=100, unique=True, null=False)
@@ -22,17 +21,17 @@ class Node_Group(models.Model):
     )
 
     class Meta:
+        """``Node_Group`` 模型元数据。"""
         db_table = 'node_groups'
         db_table_comment = '节点组列表'
 
 
-# DEPRECATED: Use NodeGroupMembership/GroupAccessPolicy instead.
+# 已废弃：请改用 NodeGroupMembership/GroupAccessPolicy。
 class Group_User_Permission(models.Model):
-    """用户权限
+    """用户权限模型。
 
-    .. deprecated::
-        此模型已废弃，保留仅为数据库迁移兼容。
-        新代码应使用 :class:`GroupAccessPolicy`。
+    已废弃：保留仅为数据库迁移兼容。
+    新代码应使用 ``GroupAccessPolicy``。
     """
     id = models.AutoField("ID", primary_key=True)
     monday = models.BooleanField("星期一", null=False)
@@ -47,6 +46,7 @@ class Group_User_Permission(models.Model):
     user_list = models.ManyToManyField("user_manager.User", related_name='group_user_permission_mapping')
 
     class Meta:
+        """``Group_User_Permission`` 模型元数据。"""
         db_table = 'node_group_user_permission'
         db_table_comment = "集群用户权限"
 
@@ -59,6 +59,7 @@ class NodeGroupMembership(models.Model):
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:
+        """``NodeGroupMembership`` 模型元数据。"""
         db_table = "node_group_membership"
         db_table_comment = "v1节点组成员关系"
         constraints = [
@@ -90,6 +91,7 @@ class GroupAccessPolicy(models.Model):
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:
+        """``GroupAccessPolicy`` 模型元数据。"""
         db_table = "group_access_policy"
         db_table_comment = "v1节点组访问策略"
         constraints = [
@@ -107,6 +109,7 @@ class NodeGroupRule(models.Model):
     last_resolved_count = models.IntegerField("上次解析节点数", default=0)
 
     class Meta:
+        """``NodeGroupRule`` 模型元数据。"""
         db_table = "node_group_rule"
         db_table_comment = "节点组动态规则"
 
@@ -120,6 +123,7 @@ class NodeGroupResolution(models.Model):
     source = models.CharField("来源", max_length=16, default="rule", choices=SOURCE_CHOICES)
 
     class Meta:
+        """``NodeGroupResolution`` 模型元数据。"""
         db_table = "node_group_resolution"
         db_table_comment = "节点组动态解析结果"
         constraints = [
@@ -140,6 +144,7 @@ class ClusterFederation(models.Model):
     )
 
     class Meta:
+        """``ClusterFederation`` 模型元数据。"""
         db_table = "cluster_federation"
         db_table_comment = "集群联邦"
 
@@ -156,6 +161,7 @@ class FederationMember(models.Model):
     order = models.IntegerField("执行顺序", default=0)
 
     class Meta:
+        """``FederationMember`` 模型元数据。"""
         db_table = "federation_member"
         db_table_comment = "联邦成员"
         constraints = [

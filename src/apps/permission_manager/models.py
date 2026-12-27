@@ -1,3 +1,4 @@
+"""LP 权限系统与资源作用域授权的数据模型定义。"""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +12,14 @@ from django.db.models.functions import Lower
 
 
 def canonicalize_contexts(contexts: Mapping[str, object] | None) -> dict[str, str]:
-    """将上下文映射归一化为按键排序的 ``dict[str, str]``。"""
+    """将上下文映射归一化为按键排序的 ``dict[str, str]``。
+
+    Args:
+        contexts: 原始上下文映射，或 None。
+
+    Returns:
+        仅含非空去除首尾空白字符串键值对的有序字典。
+    """
     if not contexts:
         return {}
     normalized: dict[str, str] = {}
@@ -24,7 +32,14 @@ def canonicalize_contexts(contexts: Mapping[str, object] | None) -> dict[str, st
 
 
 def compute_context_hash(contexts: Mapping[str, object] | None) -> str:
-    """计算规范化上下文的稳定 SHA-256 哈希，用于数据库唯一约束。"""
+    """计算规范化上下文的稳定 SHA-256 哈希，用于数据库唯一约束。
+
+    Args:
+        contexts: 原始上下文映射，或 None。
+
+    Returns:
+        空上下文返回 ``"global"``，否则返回 SHA-256 摘要前 40 位十六进制字符。
+    """
     normalized = canonicalize_contexts(contexts)
     if not normalized:
         return "global"
@@ -50,6 +65,8 @@ class PermissionCode(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``PermissionCode`` 模型元数据配置。"""
+
         db_table = "permission_code"
         db_table_comment = "LP权限目录节点"
         constraints = [
@@ -62,6 +79,11 @@ class PermissionCode(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回权限编码字符串。
+
+        Returns:
+            唯一权限编码。
+        """
         return self.code
 
 
@@ -88,6 +110,8 @@ class PermissionGroup(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``PermissionGroup`` 模型元数据配置。"""
+
         db_table = "perm_group"
         db_table_comment = "LP权限组"
         constraints = [
@@ -100,6 +124,11 @@ class PermissionGroup(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回包含组键与权重的可读摘要。
+
+        Returns:
+            形如 ``"<key> (w=<weight>)"`` 的字符串。
+        """
         return f"{self.key} (w={self.weight})"
 
 
@@ -129,6 +158,8 @@ class GroupInheritance(models.Model):
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:
+        """``GroupInheritance`` 模型元数据配置。"""
+
         db_table = "perm_group_inheritance"
         db_table_comment = "LP权限组继承关系"
         constraints = [
@@ -139,6 +170,12 @@ class GroupInheritance(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        """保存前归一化上下文并重新计算 ``context_hash``。
+
+        Args:
+            *args: 转发给 ``Model.save`` 的位置参数。
+            **kwargs: 转发给 ``Model.save`` 的关键字参数。
+        """
         self.contexts = canonicalize_contexts(self.contexts)
         self.context_hash = compute_context_hash(self.contexts)
         super().save(*args, **kwargs)
@@ -169,6 +206,8 @@ class GroupPermissionNode(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``GroupPermissionNode`` 模型元数据配置。"""
+
         db_table = "perm_group_node"
         db_table_comment = "LP权限组节点"
         constraints = [
@@ -182,6 +221,12 @@ class GroupPermissionNode(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        """保存前清理节点空白、归一化上下文并重新计算 ``context_hash``。
+
+        Args:
+            *args: 转发给 ``Model.save`` 的位置参数。
+            **kwargs: 转发给 ``Model.save`` 的关键字参数。
+        """
         self.node = str(self.node or "").strip()
         self.contexts = canonicalize_contexts(self.contexts)
         self.context_hash = compute_context_hash(self.contexts)
@@ -214,6 +259,8 @@ class UserGroupMembership(models.Model):
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:
+        """``UserGroupMembership`` 模型元数据配置。"""
+
         db_table = "perm_user_group"
         db_table_comment = "LP用户权限组成员关系"
         constraints = [
@@ -227,6 +274,12 @@ class UserGroupMembership(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        """保存前归一化上下文并重新计算 ``context_hash``。
+
+        Args:
+            *args: 转发给 ``Model.save`` 的位置参数。
+            **kwargs: 转发给 ``Model.save`` 的关键字参数。
+        """
         self.contexts = canonicalize_contexts(self.contexts)
         self.context_hash = compute_context_hash(self.contexts)
         super().save(*args, **kwargs)
@@ -257,6 +310,8 @@ class UserPermissionNode(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``UserPermissionNode`` 模型元数据配置。"""
+
         db_table = "perm_user_node"
         db_table_comment = "LP用户直授权限节点"
         constraints = [
@@ -270,6 +325,12 @@ class UserPermissionNode(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        """保存前清理节点空白、归一化上下文并重新计算 ``context_hash``。
+
+        Args:
+            *args: 转发给 ``Model.save`` 的位置参数。
+            **kwargs: 转发给 ``Model.save`` 的关键字参数。
+        """
         self.node = str(self.node or "").strip()
         self.contexts = canonicalize_contexts(self.contexts)
         self.context_hash = compute_context_hash(self.contexts)
@@ -295,6 +356,8 @@ class PermissionTrack(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``PermissionTrack`` 模型元数据配置。"""
+
         db_table = "perm_track"
         db_table_comment = "LP晋升轨道"
         constraints = [
@@ -303,6 +366,11 @@ class PermissionTrack(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回唯一轨道键。
+
+        Returns:
+            轨道键字符串。
+        """
         return self.key
 
 
@@ -322,6 +390,8 @@ class PermissionTrackStep(models.Model):
     order = models.PositiveIntegerField("顺序")
 
     class Meta:
+        """``PermissionTrackStep`` 模型元数据配置。"""
+
         db_table = "perm_track_step"
         db_table_comment = "LP晋升轨道步骤"
         ordering = ["order", "id"]
@@ -365,6 +435,8 @@ class ResourceRoleTemplate(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``ResourceRoleTemplate`` 模型元数据配置。"""
+
         db_table = "perm_resource_role_template"
         db_table_comment = "资源作用域角色模板"
         constraints = [
@@ -375,6 +447,11 @@ class ResourceRoleTemplate(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回包含模板键与适用范围类型的可读摘要。
+
+        Returns:
+            形如 ``"<key> (<scope_kind>)"`` 的字符串。
+        """
         return f"{self.key} ({self.scope_kind})"
 
 
@@ -428,6 +505,8 @@ class ResourceGrant(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``ResourceGrant`` 模型元数据配置。"""
+
         db_table = "perm_resource_grant"
         db_table_comment = "资源作用域授权表"
         indexes = [
@@ -446,6 +525,11 @@ class ResourceGrant(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回主体、目标作用域与授权效果的可读摘要。
+
+        Returns:
+            格式化的授权描述字符串。
+        """
         return f"{self.principal_type}:{self.principal_id} -> {self.scope_type}:{self.scope_id} ({self.effect})"
 
     @staticmethod
@@ -466,13 +550,44 @@ class ResourceGrant(models.Model):
     ) -> str:
         """根据授权身份字段生成稳定去重键（不含 note，仅用于并发插入的唯一性约束）。
 
-        :return: SHA-256 十六进制摘要
+        Args:
+            principal_type: 授权主体类型（``user`` 或 ``permission_group``）。
+            principal_id: 主体主键 ID。
+            scope_type: 资源作用域类型（``node``、``node_group`` 或 ``node_tag``）。
+            scope_id: 规范化后的作用域资源 ID。
+            effect: 授权效果（``allow`` 或 ``deny``）。
+            role_template_key: 角色模板键或空串。
+            permission_codes: 授权包含的细粒度权限码列表。
+            schedule_enabled: 是否启用星期/时间窗限制。
+            weekdays: 7 位星期位掩码。
+            start_time: 可选的本地开始时间。
+            end_time: 可选的本地结束时间。
+            expires_at: 可选的绝对过期时间。
+
+        Returns:
+            SHA-256 十六进制摘要字符串。
         """
 
         def _norm_time(value: dt_time | None) -> str:
+            """将可选时间对象格式化为 ``HH:MM:SS``。
+
+            Args:
+                value: 可选的时间对象。
+
+            Returns:
+                格式化后的时间字符串，为空时返回空串。
+            """
             return value.strftime("%H:%M:%S") if value is not None else ""
 
         def _norm_dt(value: datetime | None) -> str:
+            """将可选时间对象格式化为精确到秒的 UTC ISO-8601 字符串。
+
+            Args:
+                value: 可选的日期时间对象。
+
+            Returns:
+                UTC ISO-8601 字符串，为空时返回空串。
+            """
             if value is None:
                 return ""
             if value.tzinfo is None:
@@ -507,10 +622,17 @@ class PermissionCacheState(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``PermissionCacheState`` 模型元数据配置。"""
+
         db_table = "perm_cache_state"
         db_table_comment = "权限缓存降级状态表"
 
     def __str__(self) -> str:
+        """返回包含状态键、版本与脏标记的简明摘要。
+
+        Returns:
+            形如 ``"<key>:v<version>:dirty=<dirty>"`` 的字符串。
+        """
         return f"{self.key}:v{self.version}:dirty={self.dirty}"
 
 
@@ -527,10 +649,17 @@ class UserPermissionRevision(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``UserPermissionRevision`` 模型元数据配置。"""
+
         db_table = "perm_user_revision"
         db_table_comment = "LP用户权限修订号表"
 
     def __str__(self) -> str:
+        """返回用户 ID 与当前修订号的摘要。
+
+        Returns:
+            形如 ``"user=<user_id>:rev=<revision>"`` 的字符串。
+        """
         return f"user={self.user_id}:rev={self.revision}"
 
 
@@ -543,8 +672,15 @@ class PermissionMigrationState(models.Model):
     completed_at = models.DateTimeField("完成时间", auto_now_add=True)
 
     class Meta:
+        """``PermissionMigrationState`` 模型元数据配置。"""
+
         db_table = "perm_migration_state"
         db_table_comment = "权限迁移状态表"
 
     def __str__(self) -> str:
+        """返回迁移键与完成时间戳。
+
+        Returns:
+            形如 ``"<key>@<timestamp>"`` 的字符串。
+        """
         return f"{self.key}@{self.completed_at:%Y-%m-%d %H:%M:%S}"

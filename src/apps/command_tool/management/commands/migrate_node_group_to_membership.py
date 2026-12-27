@@ -14,9 +14,16 @@ from src.apps.node_manager.models import Node
 
 
 class Command(BaseCommand):
+    """根据遗留的 ``Node.group`` 外键回填 ``NodeGroupMembership`` 记录。"""
+
     help = "将 Node.group 外键数据迁移到 NodeGroupMembership 表"
 
     def add_arguments(self, parser):
+        """注册 ``--dry-run`` 与 ``--batch-size`` 命令选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             "--dry-run", action="store_true", help="仅预览，不写入数据库"
         )
@@ -25,6 +32,12 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """在事务内批量补齐缺失的主组 ``NodeGroupMembership`` 记录。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``dry_run`` 和 ``batch_size`` 的已解析选项。
+        """
         dry_run = options["dry_run"]
         batch_size = options["batch_size"]
 

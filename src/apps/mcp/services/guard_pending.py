@@ -22,7 +22,14 @@ from src.util.logger import Log
 
 
 def compute_mcp_args_digest(arguments) -> str:
-    """按 MCP 编排层统一口径计算调用参数摘要。"""
+    """按 MCP 编排层统一口径计算调用参数 SHA-256 摘要。
+
+    Args:
+        arguments: 工具调用参数映射。
+
+    Returns:
+        归一化 JSON 序列化后的十六进制 SHA-256 摘要。
+    """
     return hashlib.sha256(
         json.dumps(
             dict(arguments or {}),
@@ -34,14 +41,25 @@ def compute_mcp_args_digest(arguments) -> str:
 
 
 def _key(guard_id: str) -> str:
+    """生成挂起审批恢复上下文的缓存键。
+
+    Args:
+        guard_id: Guard 审批单 ID。
+
+    Returns:
+        带模块前缀的缓存键。
+    """
     return f"{CACHE_PREFIX_MCP_GUARD_PENDING}{guard_id}"
 
 
 def store_pending_call(record: dict[str, object]) -> None:
-    """保存待审批调用的恢复上下文（按 guard_id 绑定）。
+    """保存待审批调用的恢复上下文（按 ``guard_id`` 绑定）。
 
     同时把 MCP task 结果种为 ``guard_pending``：同步路径的客户端只会拿到
     ``task_id``，审批通过后由恢复执行覆盖为终态。
+
+    Args:
+        record: 待保存的恢复上下文字典。
     """
     guard_id = str(record.get("guard_id") or "")
     if not guard_id:
@@ -69,18 +87,34 @@ def store_pending_call(record: dict[str, object]) -> None:
 
 
 def load_pending_call(guard_id: str) -> dict[str, object] | None:
-    """读取待审批调用上下文；缺失/过期返回 None。"""
+    """读取待审批调用上下文；缺失或过期返回 ``None``。
+
+    Args:
+        guard_id: Guard 审批单 ID。
+
+    Returns:
+        恢复上下文字典的副本；不存在时返回 ``None``。
+    """
     value = cache.get(_key(guard_id))
     return dict(value) if isinstance(value, dict) else None
 
 
 def discard_pending_call(guard_id: str) -> None:
-    """删除恢复上下文（成功或终态后调用）。"""
+    """删除恢复上下文（成功或进入终态后调用）。
+
+    Args:
+        guard_id: Guard 审批单 ID。
+    """
     cache.delete(_key(guard_id))
 
 
 def _persist_result(record: dict[str, object], body: dict[str, object]) -> None:
-    """把恢复执行终态写入 MCP task 结果（客户端轮询面）。"""
+    """将恢复执行终态写入 MCP task 结果（供客户端轮询）。
+
+    Args:
+        record: 挂起调用的恢复上下文字典。
+        body: 待写入的终态结果字典。
+    """
     from src.apps.mcp.services import tasks as mcp_tasks
     from src.apps.workers.task_queue import TaskQueue
 
@@ -101,7 +135,13 @@ def _persist_result(record: dict[str, object], body: dict[str, object]) -> None:
 
 
 def fail_pending_call(guard_id: str, status: str, error: str) -> None:
-    """审批被拒/取消/过期时把挂起调用收敛为终态并清理上下文。"""
+    """审批被拒、取消或过期时将挂起调用收敛为终态并清理上下文。
+
+    Args:
+        guard_id: Guard 审批单 ID。
+        status: 目标终态名称。
+        error: 错误摘要文本。
+    """
     record = load_pending_call(guard_id)
     if record is None:
         return
@@ -113,7 +153,14 @@ def fail_pending_call(guard_id: str, status: str, error: str) -> None:
 
 
 def _approval_resumable(approval_id: int) -> bool:
-    """确认挂起审批仍处于可恢复状态，不推进状态机。"""
+    """确认挂起审批仍处于可恢复状态，不推进状态机。
+
+    Args:
+        approval_id: ``AgentApproval`` 主键 ID。
+
+    Returns:
+        审批记录处于 ``PENDING`` 或 ``APPROVED`` 时返回 ``True``。
+    """
     from src.apps.agent.models import AgentApproval, ApprovalStatus
 
     return AgentApproval.objects.filter(
@@ -123,7 +170,14 @@ def _approval_resumable(approval_id: int) -> bool:
 
 
 def _approve_record(approval_id: int) -> bool:
-    """把挂起的 AgentApproval 推进为 APPROVED（幂等）。"""
+    """将挂起的 ``AgentApproval`` 推进为 ``APPROVED``（幂等）。
+
+    Args:
+        approval_id: ``AgentApproval`` 主键 ID。
+
+    Returns:
+        推进成功或已处于 ``APPROVED`` 时返回 ``True``，否则返回 ``False``。
+    """
     from src.apps.agent.models import AgentApproval, ApprovalStatus
 
     row = AgentApproval.objects.filter(pk=approval_id).first()
@@ -140,11 +194,12 @@ def _approve_record(approval_id: int) -> bool:
 def resume_pending_call(guard_id: str) -> dict[str, object]:
     """审批通过后恢复执行挂起的 MCP 工具调用。
 
-    Returns
-    -------
-    dict
-        ``ok`` 表示工具是否成功执行；``status`` 为终态语义，供 Guard 执行器
-        结果与 MCP task 结果共同使用。
+    Args:
+        guard_id: Guard 审批单 ID。
+
+    Returns:
+        字典结果，其中 ``ok`` 表示工具是否成功执行，``status`` 为终态语义，
+        供 Guard 执行器结果与 MCP task 结果共同使用。
     """
     record = load_pending_call(guard_id)
     if record is None:
@@ -237,14 +292,30 @@ def resume_pending_call(guard_id: str) -> dict[str, object]:
 
 
 def _fail(record: dict[str, object], guard_id: str, error: str) -> dict[str, object]:
-    """收敛为失败终态并清理恢复上下文。"""
+    """将挂起调用收敛为失败终态并清理恢复上下文。
+
+    Args:
+        record: 挂起调用的恢复上下文字典。
+        guard_id: Guard 审批单 ID。
+        error: 失败错误码或摘要文本。
+
+    Returns:
+        供 Guard 执行器消费的失败结果字典。
+    """
     _persist_result(record, {"status": "failed", "error": str(error)[:200]})
     discard_pending_call(guard_id)
     return {"ok": False, "status": "failed", "error": str(error)}
 
 
 def failure_status(status: str) -> str:
-    """把工具终态映射为 Guard 执行器状态。"""
+    """将工具终态映射为 Guard 执行器状态。
+
+    Args:
+        status: 工具执行终态名称。
+
+    Returns:
+        ``denied``/``timeout`` 原样返回，其余映射为 ``failed``。
+    """
     return "failed" if status not in {"denied", "timeout"} else status
 
 

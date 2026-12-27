@@ -17,12 +17,19 @@ MIGRATION_KEY = "use-tz-true-v1"
 
 
 class Command(BaseCommand):
+    """预览或将遗留的 naive datetime 列转换为 UTC。"""
+
     help = (
         "预览或转换 USE_TZ=False 遗留的 naive datetime；默认仅预览，"
         "使用 --apply 后才写入。"
     )
 
     def add_arguments(self, parser):
+        """注册时区转换 CLI 选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             "--apply",
             action="store_true",
@@ -51,6 +58,16 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """发现 datetime 列并执行时区迁移预览或写入。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``apply``、``database``、``source_time_zone``、
+                ``batch_size`` 与 ``migration_key`` 的已解析选项。
+
+        Raises:
+            CommandError: 当时区名称无效或迁移执行器失败时抛出。
+        """
         source_name = str(options["source_time_zone"]).strip()
         try:
             source_timezone = ZoneInfo(source_name)

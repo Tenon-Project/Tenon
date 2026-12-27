@@ -6,15 +6,28 @@ from src.apps.plugin.core.manager import plugin_manager
 
 
 class Command(BaseCommand):
+    """校验已安装插件的 v1 manifest 或严格沙箱规则。"""
+
     help = "验证已安装插件的 v1 manifest；可用 --strict-sandbox 输出 0 信任沙箱迁移清单"
 
     def add_arguments(self, parser):
+        """注册报告输出路径、插件目录与严格沙箱选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--output", default=None, help="输出 JSON 报告路径")
         parser.add_argument("--plugins-dir", default=None, help="插件目录，默认使用系统 PLUGINS_DIR")
         parser.add_argument("--strict-sandbox", action="store_true", help="执行 0 信任严格沙箱静态校验")
         parser.add_argument("--fail-on-issues", action="store_true", help="strict-sandbox 发现 error 时返回非 0")
 
     def handle(self, *args, **options):
+        """验证已安装插件的 v1 manifest，或分发执行严格沙箱静态校验。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 控制输出路径与校验模式的已解析选项。
+        """
         if options["strict_sandbox"]:
             return self._handle_strict_sandbox(options)
 
@@ -63,6 +76,14 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS("所有插件符合 v1 规范"))
 
     def _handle_strict_sandbox(self, options):
+        """对插件目录执行零信任严格沙箱静态校验。
+
+        Args:
+            options: 包含 ``plugins_dir``、``output`` 与 ``fail_on_issues`` 的已解析选项。
+
+        Raises:
+            SystemExit: 当发现错误且设置了 ``--fail-on-issues`` 时以退出码 1 退出。
+        """
         from src.apps.plugin.core.strict_sandbox import build_strict_sandbox_summary, validate_plugins_directory
 
         plugins_dir = options["plugins_dir"] or plugin_manager.get_plugins_dir()

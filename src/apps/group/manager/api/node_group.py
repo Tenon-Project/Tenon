@@ -33,7 +33,14 @@ from django.http.request import HttpRequest
 
 @api_permission([PERM_CLUSTER_GROUP_READ, PERM_EDIT_NODE_GROUP])
 def get_workspace_overview(req: HttpRequest):
-    """返回当前用户可见集群的健康、资源和待关注项。"""
+    """返回当前用户可见集群的健康、资源和待关注项。
+
+    Args:
+        req: HTTP 请求对象。
+
+    Returns:
+        包含集群工作区总览数据的 API 响应。
+    """
     from src.apps.group.manager.services.workspace_overview import ClusterWorkspaceOverviewService
 
     actor = get_user_by_id(get_user_id_from_request(req))
@@ -48,6 +55,14 @@ def get_workspace_overview(req: HttpRequest):
 
 
 def _requested_rule_user_ids(rules: list[dict]) -> set[int]:
+    """提取值班规则中引用的全部用户 ID 集合。
+
+    Args:
+        rules: 规则字典列表。
+
+    Returns:
+        去重后的用户 ID 集合。
+    """
     return {
         int(user_id)
         for rule in rules
@@ -56,6 +71,14 @@ def _requested_rule_user_ids(rules: list[dict]) -> set[int]:
 
 
 def _missing_node_uuids(node_uuids: list[str]) -> list[str]:
+    """找出请求节点列表中在数据库里不存在的 UUID。
+
+    Args:
+        node_uuids: 待校验的节点 UUID 列表。
+
+    Returns:
+        不存在的节点 UUID 列表。
+    """
     existing = {
         str(node_uuid)
         for node_uuid in get_group_nodes_for_uuid_validation(node_uuids)
@@ -64,12 +87,27 @@ def _missing_node_uuids(node_uuids: list[str]) -> list[str]:
 
 
 def get_group_nodes_for_uuid_validation(node_uuids: list[str]):
+    """查询给定 UUID 中实际存在的节点 UUID 列表。
+
+    Args:
+        node_uuids: 待校验的节点 UUID 列表。
+
+    Returns:
+        已存在节点 UUID 的扁平 ``ValuesListQuerySet``。
+    """
     from src.apps.node_manager.models import Node
 
     return Node.objects.filter(uuid__in=node_uuids).values_list("uuid", flat=True)
 
 
 def _publish_group_event(event_type: str, group_id, payload: dict) -> None:
+    """发布节点组领域事件，失败时仅记录告警日志。
+
+    Args:
+        event_type: 事件类型标识。
+        group_id: 节点组 ID。
+        payload: 事件负载字典。
+    """
     try:
         import uuid as _uuid
         from datetime import datetime as _dt
@@ -91,6 +129,14 @@ def _publish_group_event(event_type: str, group_id, payload: dict) -> None:
 
 @api_permission([PERM_CLUSTER_GROUP_READ, PERM_EDIT_NODE_GROUP])
 def get_group_list(req: HttpRequest):
+    """分页获取当前用户可见的节点组列表。
+
+    Args:
+        req: HTTP 请求对象。
+
+    Returns:
+        包含分页信息与节点组摘要列表的 API 响应。
+    """
     items: list = []
     params = RequestLoadQuery(req)
     page = parse_positive_int(params.get("page"), 1)
@@ -129,7 +175,14 @@ def get_group_list(req: HttpRequest):
 
 @api_permission(PERM_EDIT_NODE_GROUP)
 def create_group(req: HttpRequest):
-    """创建组"""
+    """创建节点组并同步成员节点与排班授权。
+
+    Args:
+        req: HTTP 请求对象，需包含 ``validated_data``。
+
+    Returns:
+        创建结果对应的 API 响应。
+    """
     req_json = req.validated_data
     group_name: str = req_json.get('group_name', '')
     group_desc: str = req_json.get('group_desc', '')
@@ -210,7 +263,17 @@ def create_group(req: HttpRequest):
 
 
 def del_group(req: HttpRequest, group_id=None):
-    """删除组（由 ResourceAuthzService 统一裁决 cluster.group.edit，修复 R12）"""
+    """删除节点组并清理成员关系、规则与授权。
+
+    由 ``ResourceAuthzService`` 统一裁决 ``cluster.group.edit``（修复 R12）。
+
+    Args:
+        req: HTTP 请求对象。
+        group_id: 可选的路径参数节点组 ID。
+
+    Returns:
+        删除结果对应的 API 响应。
+    """
     req_json = req.validated_data
     group_id = group_id or req_json.get('group_id')
     code = req_json.get('code') or req.query_params.get('code')
@@ -258,10 +321,25 @@ def del_group(req: HttpRequest, group_id=None):
 
 @api_permission([PERM_CLUSTER_GROUP_READ, PERM_EDIT_NODE_GROUP])
 def get_group_by_id(req: HttpRequest, group_id=None):
-    """获取组详细"""
+    """获取节点组详情、可见节点与值班规则。
+
+    Args:
+        req: HTTP 请求对象。
+        group_id: 节点组 ID。
+
+    Returns:
+        包含节点组详情的 API 响应。
+    """
 
     def _get_week_list(item: Group_User_Permission):
-        """根据布尔值返回对应的星期列表"""
+        """根据星期布尔字段返回对应的星期显示列表。
+
+        Args:
+            item: 节点组用户权限规则实例。
+
+        Returns:
+            含 ``title`` 与 ``value`` 的星期字典列表。
+        """
         week_list = []
         if item.monday:
             week_list.append({"title": "星期一", "value": "monday"})
@@ -340,7 +418,17 @@ def get_group_by_id(req: HttpRequest, group_id=None):
 
 
 def edit_node_group(req: HttpRequest, group_id=None):
-    """编辑组（由 ResourceAuthzService 统一裁决 cluster.group.edit，修复 R02 & R12）"""
+    """编辑节点组信息、成员节点及排班规则。
+
+    由 ``ResourceAuthzService`` 统一裁决 ``cluster.group.edit``（修复 R02 与 R12）。
+
+    Args:
+        req: HTTP 请求对象。
+        group_id: 可选的路径参数节点组 ID。
+
+    Returns:
+        更新结果对应的 API 响应。
+    """
     req_json = req.validated_data
     group_id = group_id or req_json.get('group_id')
     group_name: str = req_json['group_name']

@@ -30,6 +30,17 @@ class PlaybookWorkerPayload:
 
     @classmethod
     def parse(cls, raw: object) -> "PlaybookWorkerPayload":
+        """解析并严格校验原始任务载荷。
+
+        Args:
+            raw: 原始任务载荷对象。
+
+        Returns:
+            校验后的 PlaybookWorkerPayload 实例。
+
+        Raises:
+            ValueError: 载荷非字典、含未知字段、UUID 非法或 recovery_token 过长时抛出。
+        """
         if not isinstance(raw, dict):
             raise ValueError("Playbook worker payload 必须是对象")
         unknown = set(raw) - {"run_uuid", "approval_request_uuid", "recovery_token"}
@@ -53,6 +64,11 @@ class PlaybookWorkerPayload:
         )
 
     def to_dict(self) -> dict[str, str]:
+        """导出为可入队的精简字典。
+
+        Returns:
+            仅包含已设置字段的字符串字典。
+        """
         payload = {"run_uuid": self.run_uuid}
         if self.approval_request_uuid:
             payload["approval_request_uuid"] = self.approval_request_uuid
@@ -67,7 +83,16 @@ def enqueue_playbook_run(
     approval_request_uuid: object = "",
     recovery_token: str = "",
 ) -> str:
-    """将已持久化的运行记录送入独立 Worker。"""
+    """将已持久化的运行记录送入独立 Worker。
+
+    Args:
+        run_uuid: Playbook 运行记录 UUID。
+        approval_request_uuid: 可选的 Guard 审批请求 UUID。
+        recovery_token: 可选的异常恢复时间桶令牌。
+
+    Returns:
+        入队生成的任务 ID。
+    """
     payload = PlaybookWorkerPayload.parse({
         "run_uuid": str(run_uuid),
         "approval_request_uuid": str(approval_request_uuid or ""),
@@ -87,7 +112,14 @@ def enqueue_playbook_run(
 
 
 def execute_playbook_worker(raw_payload: object) -> dict[str, object]:
-    """Worker 侧执行；队列幂等锁负责排除重复任务，运行状态支持进程内重试。"""
+    """Worker 侧执行；队列幂等锁负责排除重复任务，运行状态支持进程内重试。
+
+    Args:
+        raw_payload: Worker 队列传入的原始任务载荷。
+
+    Returns:
+        包含 success 及运行状态信息的执行结果字典。
+    """
     payload = PlaybookWorkerPayload.parse(raw_payload)
     with transaction.atomic():
         run = (
@@ -139,6 +171,9 @@ def _publish_playbook_complete(run: PlaybookRun) -> None:
 
     worker 是 Playbook 执行的唯一出口，此处按真实终态发布一次；载荷不含
     步骤命令文本，发布失败仅记日志。
+
+    Args:
+        run: 已到达终态的 PlaybookRun 实例。
     """
     try:
         from src.apps.core.events.host_publish import host_publish_plugin_event
@@ -158,6 +193,13 @@ def recover_stale_playbook_runs(*, now=None, limit: int = 100) -> int:
 
     普通重复投递沿用稳定幂等键；只有超过六小时的 ``running`` 记录才使用
     时间桶恢复键，避免把仍在正常等待节点结果的运行并发执行两次。
+
+    Args:
+        now: 可选的当前时间戳，缺省使用 timezone.now()。
+        limit: 单次恢复最大扫描记录数（限制在 1~500）。
+
+    Returns:
+        本次成功补投的任务数量。
     """
     current = now or timezone.now()
     pending_cutoff = current - timedelta(seconds=30)
@@ -235,6 +277,18 @@ def recover_stale_playbook_runs(*, now=None, limit: int = 100) -> int:
 
 
 def _validated_uuid(value: object, field: str) -> str:
+    """校验并返回规范化 UUID 字符串。
+
+    Args:
+        value: 待校验的 UUID 值。
+        field: 用于错误提示的字段名。
+
+    Returns:
+        规范化的 UUID 字符串。
+
+    Raises:
+        ValueError: 值不是合法 UUID 时抛出。
+    """
     try:
         return str(uuid.UUID(str(value or "")))
     except (TypeError, ValueError, AttributeError) as exc:

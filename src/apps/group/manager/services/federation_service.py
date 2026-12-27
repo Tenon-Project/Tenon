@@ -14,6 +14,14 @@ from src.util.logger import Log
 
 
 def _write_federation_audit(action_id: str, actor, content: str, payload: dict) -> None:
+    """写入集群联邦审计记录，失败时仅记录告警。
+
+    Args:
+        action_id: 已注册的审计动作标识。
+        actor: 操作用户实例。
+        content: 审计描述文本。
+        payload: 审计附带字段字典。
+    """
     try:
         from src.apps.core.audit.actions import write_registered_audit
 
@@ -28,15 +36,18 @@ def _write_federation_audit(action_id: str, actor, content: str, payload: dict) 
 
 
 class FederationNotFoundError(LookupError):
+    """集群联邦不存在时抛出的异常。"""
     pass
 
 
 class FederationConflictError(ValueError):
+    """集群联邦存在命名或状态冲突时抛出的异常。"""
     pass
 
 
 @dataclass(frozen=True)
 class FederationMemberSpec:
+    """联邦成员定义的值对象。"""
     group_id: int
     role: str
     order: int
@@ -44,6 +55,7 @@ class FederationMemberSpec:
 
 @dataclass(frozen=True)
 class FederationMutationSpec:
+    """联邦创建或更新参数的值对象。"""
     name: str
     description: str
     abort_policy: str
@@ -51,6 +63,14 @@ class FederationMutationSpec:
 
     @classmethod
     def from_validated(cls, payload: Mapping[str, object]) -> "FederationMutationSpec":
+        """从已校验请求负载构建联邦变更规格。
+
+        Args:
+            payload: 经过序列化器校验的参数映射。
+
+        Returns:
+            不可变的 ``FederationMutationSpec`` 实例。
+        """
         member_rows = payload.get("members") or []
         members = tuple(
             FederationMemberSpec(
@@ -69,8 +89,21 @@ class FederationMutationSpec:
 
 
 class FederationService:
+    """集群联邦管理领域服务。"""
+
     @staticmethod
     def _parse_uuid(federation_uuid: str) -> UUID:
+        """解析联邦 UUID 字符串。
+
+        Args:
+            federation_uuid: 联邦 UUID 字符串。
+
+        Returns:
+            解析后的 ``UUID`` 对象。
+
+        Raises:
+            FederationNotFoundError: 字符串不是合法 UUID 时抛出。
+        """
         try:
             return UUID(str(federation_uuid))
         except (TypeError, ValueError, AttributeError) as exc:
@@ -78,6 +111,15 @@ class FederationService:
 
     @staticmethod
     def _require_permission(actor, permission: str) -> None:
+        """校验操作用户是否具备指定联邦权限。
+
+        Args:
+            actor: 操作用户实例。
+            permission: 权限码。
+
+        Raises:
+            PermissionError: 用户为空或缺少指定权限时抛出。
+        """
         if not actor or (
             not authz.is_superuser(actor)
             and not authz.check_user_permission(actor, permission)
@@ -86,6 +128,11 @@ class FederationService:
 
     @staticmethod
     def _queryset():
+        """返回预加载创建者与成员节点组的联邦查询集。
+
+        Returns:
+            预加载关联数据的 ``QuerySet``。
+        """
         return (
             ClusterFederation.objects
             .select_related("creator")
@@ -94,6 +141,15 @@ class FederationService:
 
     @staticmethod
     def _can_access_federation(actor, federation: ClusterFederation) -> bool:
+        """判断用户是否有权访问指定联邦。
+
+        Args:
+            actor: 操作用户实例。
+            federation: 集群联邦实例。
+
+        Returns:
+            是否允许访问。
+        """
         if authz.is_superuser(actor) or authz.check_user_permission(actor, "cluster.group.edit"):
             return True
         members = list(federation.members.all())
@@ -104,6 +160,14 @@ class FederationService:
 
     @classmethod
     def list_for_user(cls, actor) -> list[ClusterFederation]:
+        """列出用户有权访问的全部集群联邦。
+
+        Args:
+            actor: 操作用户实例。
+
+        Returns:
+            按创建时间倒序排列的联邦实例列表。
+        """
         cls._require_permission(actor, "cluster.federation.read")
         return [
             federation
@@ -113,6 +177,20 @@ class FederationService:
 
     @classmethod
     def get_for_user(cls, actor, federation_uuid: str, permission: str = "cluster.federation.read") -> ClusterFederation:
+        """按权限与对象范围获取单个集群联邦。
+
+        Args:
+            actor: 操作用户实例。
+            federation_uuid: 联邦 UUID 字符串。
+            permission: 需要校验的联邦权限码。
+
+        Returns:
+            匹配的 ``ClusterFederation`` 实例。
+
+        Raises:
+            FederationNotFoundError: 联邦不存在时抛出。
+            PermissionError: 用户无权限访问该联邦时抛出。
+        """
         cls._require_permission(actor, permission)
         federation = cls._queryset().filter(uuid=cls._parse_uuid(federation_uuid)).first()
         if federation is None:
@@ -123,6 +201,19 @@ class FederationService:
 
     @staticmethod
     def _resolve_member_groups(actor, members: Iterable[FederationMemberSpec]) -> dict[int, Node_Group]:
+        """校验并解析联邦成员对应的节点组映射。
+
+        Args:
+            actor: 操作用户实例。
+            members: 联邦成员规格集合。
+
+        Returns:
+            以节点组 ID 为键的 ``Node_Group`` 映射。
+
+        Raises:
+            ValueError: 成员组重复或节点组不存在时抛出。
+            PermissionError: 用户无权访问任一成员组时抛出。
+        """
         members = tuple(members)
         group_ids = [member.group_id for member in members]
         if len(set(group_ids)) != len(group_ids):
@@ -138,6 +229,19 @@ class FederationService:
 
     @classmethod
     def create(cls, actor, spec: FederationMutationSpec) -> ClusterFederation:
+        """创建集群联邦及其成员关系。
+
+        Args:
+            actor: 操作用户实例。
+            spec: 联邦创建规格。
+
+        Returns:
+            新建并重新加载关联后的 ``ClusterFederation`` 实例。
+
+        Raises:
+            ValueError: 联邦名称为空或成员校验失败时抛出。
+            FederationConflictError: 联邦名称已存在时抛出。
+        """
         cls._require_permission(actor, "cluster.federation.write")
         if not spec.name:
             raise ValueError("联邦名称不能为空")
@@ -171,6 +275,22 @@ class FederationService:
 
     @classmethod
     def update(cls, actor, federation_uuid: str, spec: FederationMutationSpec) -> ClusterFederation:
+        """更新集群联邦配置与成员列表。
+
+        Args:
+            actor: 操作用户实例。
+            federation_uuid: 联邦 UUID 字符串。
+            spec: 联邦更新规格。
+
+        Returns:
+            更新后的 ``ClusterFederation`` 实例。
+
+        Raises:
+            ValueError: 联邦名称为空或成员校验失败时抛出。
+            FederationNotFoundError: 联邦不存在时抛出。
+            PermissionError: 用户无权修改该联邦时抛出。
+            FederationConflictError: 联邦名称与其他联邦冲突时抛出。
+        """
         cls._require_permission(actor, "cluster.federation.write")
         if not spec.name:
             raise ValueError("联邦名称不能为空")
@@ -214,6 +334,19 @@ class FederationService:
 
     @classmethod
     def delete(cls, actor, federation_uuid: str) -> str:
+        """删除指定集群联邦。
+
+        Args:
+            actor: 操作用户实例。
+            federation_uuid: 联邦 UUID 字符串。
+
+        Returns:
+            被删除联邦的名称。
+
+        Raises:
+            FederationNotFoundError: 联邦不存在时抛出。
+            PermissionError: 用户无权删除该联邦时抛出。
+        """
         cls._require_permission(actor, "cluster.federation.write")
         with transaction.atomic():
             federation = (
@@ -239,6 +372,14 @@ class FederationService:
 
     @staticmethod
     def serialize(federation: ClusterFederation) -> dict:
+        """将联邦模型及成员序列化为响应字典。
+
+        Args:
+            federation: 集群联邦实例。
+
+        Returns:
+            包含联邦信息与有序成员列表的字典。
+        """
         members = sorted(federation.members.all(), key=lambda member: member.order)
         return {
             "uuid": str(federation.uuid),

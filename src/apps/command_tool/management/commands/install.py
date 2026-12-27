@@ -2,8 +2,8 @@
 命令行安装命令 — 与 Web 安装流程共用同一安装管线，支持 JSON 配置导入。
 
 用法：
-  python manage.py install                          # 交互式安装
-  python manage.py install --config install.json    # 从 JSON 文件导入
+  python manage.py install                                # 交互式安装
+  python manage.py install --config install.json          # 从 JSON 文件导入
   python manage.py install --config install.json --force  # 强制重新安装
 """
 import json
@@ -50,9 +50,16 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class Command(BaseCommand):
+    """通过 JSON 配置或交互式问答初始化安装 Tenon。"""
+
     help = '初始化安装 Tenon（与 Web 安装流程一致）'
 
     def add_arguments(self, parser):
+        """注册 ``--config``、``--force`` 与 ``--export-example`` 选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             '--config',
             type=str,
@@ -70,6 +77,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """执行示例导出、交互式安装或配置文件驱动的安装。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``config``、``force`` 与 ``export_example`` 的已解析选项。
+
+        Raises:
+            SystemExit: 当安装失败时以退出码 1 退出。
+        """
         if options.get('export_example'):
             self._export_example(options['export_example'])
             return
@@ -110,8 +126,9 @@ class Command(BaseCommand):
         否则 ``execute_installation`` 的第一步就会以「系统已安装」拒绝。
         站点名与配置由本次安装重新写入。
 
-        :return: ``{settings_key: value}`` 形式的被清除设置备份，供安装失败
-            时恢复；``data/config.json`` 的 installed 标志单独以
+        Returns:
+            ``{settings_key: value}`` 形式的被清除设置备份，供安装失败时恢复；
+            ``data/config.json`` 的 installed 标志单独以
             ``_RESTORE_CONFIG_INSTALLED`` 哨兵键标记需要恢复。
         """
         backup: dict[str, str] = {}
@@ -137,24 +154,26 @@ class Command(BaseCommand):
     _RESTORE_CONFIG_INSTALLED = '__restore_config_installed__'
 
     def _restore_installed_state(self, backup: dict[str, str]) -> None:
-        """把 :meth:`_clear_installed_state` 清除的安装痕迹写回。
+        """把 ``_clear_installed_state`` 清除的安装痕迹写回。
 
         仅在强制重装失败时调用，保证系统不会停留在「未安装」中间态。
+
+        Args:
+            backup: ``_clear_installed_state`` 返回的备份映射。
         """
         try:
             for key, value in backup.items():
                 if key == self._RESTORE_CONFIG_INSTALLED:
                     self._restore_config_installed_flag()
                     continue
-                # 仅恢复 value：这两个 key 均由安装管线自身创建，不携带
-                # verify / use_verify 等附加规则，其余字段以默认值为准。
+                # 仅恢复 value：这两个 key 均由安装管线自身创建，不携带附加规则。
                 Settings.objects.update_or_create(key=key, defaults={'value': value})
         except Exception as exc:
             # 恢复失败只告警：系统数据未损坏，管理员可重跑 --force 恢复。
             Log.error(f"恢复安装状态失败，请重跑 install --force: {exc}")
 
     def _restore_config_installed_flag(self) -> None:
-        """把 data/config.json 的 installed 标志恢复为 true。"""
+        """在 ``data/config.json`` 存在时将其 ``installed`` 标志恢复为 true。"""
         if not CONFIG_FILE.exists():
             return
         try:
@@ -168,7 +187,11 @@ class Command(BaseCommand):
         )
 
     def _export_example(self, path: str):
-        """导出示例配置文件"""
+        """导出隐藏了默认密码的示例安装 JSON 配置。
+
+        Args:
+            path: 示例配置文件的目标路径。
+        """
         example = DEFAULT_CONFIG.copy()
         example['admin']['password'] = 'CHANGE_ME'
         with open(path, 'w', encoding='utf-8') as f:
@@ -176,7 +199,17 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f'示例配置已导出到: {path}'))
 
     def _load_config_file(self, path: str) -> dict:
-        """从 JSON 文件加载配置"""
+        """从 JSON 文件加载安装配置，并与默认配置按节浅合并。
+
+        Args:
+            path: JSON 配置文件路径。
+
+        Returns:
+            合并后的配置字典。
+
+        Raises:
+            SystemExit: 当文件不存在或 JSON 解析失败时以退出码 1 退出。
+        """
         config_path = Path(path)
         if not config_path.exists():
             self.stdout.write(self.style.ERROR(f'配置文件不存在: {path}'))
@@ -199,7 +232,11 @@ class Command(BaseCommand):
         return merged
 
     def _interactive_config(self) -> dict:
-        """交互式配置"""
+        """通过交互式问答收集安装配置。
+
+        Returns:
+            完整的安装配置字典。
+        """
         self.stdout.write(self.style.MIGRATE_HEADING('\n=== Tenon 安装向导 ===\n'))
 
         config = DEFAULT_CONFIG.copy()
@@ -238,6 +275,19 @@ class Command(BaseCommand):
         return config
 
     def _prompt_choice(self, prompt: str, default: str, choices: set[str]) -> str:
+        """提示用户从允许的小写选项集合中进行选择。
+
+        Args:
+            prompt: 展示给用户的提示文本。
+            default: 输入为空时使用的默认值。
+            choices: 合法的小写选项字符串集合。
+
+        Returns:
+            校验通过的小写选项值。
+
+        Raises:
+            SystemExit: 当输入选项无效时以退出码 1 退出。
+        """
         value = (input(prompt).strip() or default).lower()
         if value not in choices:
             self.stdout.write(self.style.ERROR(f"无效选项: {value}，可选值: {', '.join(sorted(choices))}"))
@@ -245,6 +295,18 @@ class Command(BaseCommand):
         return value
 
     def _prompt_port(self, prompt: str, default: int) -> int:
+        """提示用户输入 1..65535 范围内的 TCP 端口号。
+
+        Args:
+            prompt: 展示给用户的提示文本。
+            default: 输入为空时返回的默认端口。
+
+        Returns:
+            校验通过的整数端口号。
+
+        Raises:
+            SystemExit: 当输入不是整数或超出端口范围时以退出码 1 退出。
+        """
         raw = input(prompt).strip()
         value = str(default) if raw == "" else raw
         try:
@@ -258,6 +320,18 @@ class Command(BaseCommand):
         return port
 
     def _prompt_required(self, prompt: str, message: str) -> str:
+        """提示用户输入去除首尾空白后的非空字符串。
+
+        Args:
+            prompt: 展示给用户的提示文本。
+            message: 输入为空时打印的错误提示。
+
+        Returns:
+            非空输入字符串。
+
+        Raises:
+            SystemExit: 当输入为空时以退出码 1 退出。
+        """
         value = input(prompt).strip()
         if not value:
             self.stdout.write(self.style.ERROR(message))
@@ -265,6 +339,19 @@ class Command(BaseCommand):
         return value
 
     def _prompt_required_with_default(self, prompt: str, default: str, message: str) -> str:
+        """提示用户输入非空字符串，输入为空时回退默认值。
+
+        Args:
+            prompt: 展示给用户的提示文本。
+            default: 输入为空时使用的默认值。
+            message: 输入与默认值均为空时打印的错误提示。
+
+        Returns:
+            非空输入字符串或默认值。
+
+        Raises:
+            SystemExit: 当解析结果为空时以退出码 1 退出。
+        """
         value = input(prompt).strip() or default
         if not value:
             self.stdout.write(self.style.ERROR(message))
@@ -272,6 +359,17 @@ class Command(BaseCommand):
         return value
 
     def _prompt_email(self, prompt: str) -> str:
+        """提示用户输入可选的邮箱地址并在非空时校验格式。
+
+        Args:
+            prompt: 展示给用户的提示文本。
+
+        Returns:
+            去除首尾空白的邮箱字符串或空字符串。
+
+        Raises:
+            SystemExit: 当非空输入未通过邮箱正则校验时以退出码 1 退出。
+        """
         value = input(prompt).strip()
         if value and not EMAIL_RE.match(value):
             self.stdout.write(self.style.ERROR(f"邮箱格式不正确: {value}"))

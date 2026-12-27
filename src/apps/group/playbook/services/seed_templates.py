@@ -178,7 +178,11 @@ DEFAULT_TEMPLATES = [
 
 
 def _get_system_user() -> User | None:
-    """获取模板属主用户：优先库中首个用户，其次 id=1。"""
+    """获取模板属主用户：优先库中首个用户，其次 id=1。
+
+    Returns:
+        选中的 User 实例，库中无用户时返回 None。
+    """
     user = User.objects.order_by("id").first()
     if user:
         return user
@@ -186,10 +190,13 @@ def _get_system_user() -> User | None:
 
 
 def seed_default_templates() -> tuple[int, int]:
-    """填充默认命令模板，返回 (新建数, 跳过数)。
+    """填充默认命令模板。
 
     按 ``name`` 做 ``get_or_create``，幂等可重复执行；已存在的模板
     （含管理员手工修改过的模板）不会被覆盖。
+
+    Returns:
+        二元组 (新建数, 跳过数)。
     """
     owner = _get_system_user()
     if not owner:

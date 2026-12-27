@@ -1,4 +1,4 @@
-"""Import file-backed S3 credentials into a plugin-owned SecretRef."""
+"""将基于文件的 S3 凭证导入插件持有的 SecretRef。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,19 @@ _INVENTORY_PERMISSION = "plugin.s3.inventory.read"
 
 
 def _read_secret_file(path_value: object, *, label: str) -> str:
+    """从绝对路径常规文件安全读取小型 UTF-8 密钥内容。
+
+    Args:
+        path_value: 密钥文件的绝对路径。
+        label: 用于错误提示的字段标签。
+
+    Returns:
+        去除单个末尾换行符后的密钥文本。
+
+    Raises:
+        CommandError: 当路径缺失或非绝对路径、无法打开、不是常规文件、内容为空、
+            超出大小限制、UTF-8 解码失败或含控制字符/首尾空白时抛出。
+    """
     if type(path_value) is not str or not path_value:
         raise CommandError(f"{label} file path is required")
     path = Path(path_value)
@@ -59,9 +72,16 @@ def _read_secret_file(path_value: object, *, label: str) -> str:
 
 
 class Command(BaseCommand):
+    """将文件承载的 S3 凭证导入 SecretRef 存储的管理命令。"""
+
     help = "Import file-backed S3 credentials into a plugin-owned SecretRef"
 
     def add_arguments(self, parser):
+        """注册插件 ID、密钥坐标与凭证文件路径参数。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--plugin-id", required=True)
         parser.add_argument("--namespace", required=True)
         parser.add_argument("--key", required=True)
@@ -69,6 +89,15 @@ class Command(BaseCommand):
         parser.add_argument("--secret-key-file", required=True)
 
     def handle(self, *args, **options):
+        """校验插件权限与凭证文件后，写入或复用对应的 SecretRef。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含插件与凭证文件路径的已解析选项。
+
+        Raises:
+            CommandError: 当插件、权限或凭证文件非法时抛出。
+        """
         from src.apps.plugin.core.port_adapters import SecretPortAdapter
         from src.apps.plugin.models import Plugin, PluginSecret
         from src.apps.plugin.ports.secrets import SecretLookupRequest, SecretWriteRequest

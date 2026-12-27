@@ -7,6 +7,8 @@ from src.apps.user_manager.models import User
 
 
 class UserLoginDevice(models.Model):
+    """用户活跃或已撤销登录设备会话的持久记录。"""
+
     REVOKED_BY_LIMIT = "limit"
     REVOKED_BY_USER = "user"
     REVOKED_BY_LOGOUT = "logout"
@@ -36,6 +38,8 @@ class UserLoginDevice(models.Model):
     revoked_reason = models.CharField("踢出原因", max_length=16, choices=REVOKED_REASON_CHOICES, blank=True, default="")
 
     class Meta:
+        """``UserLoginDevice`` 的 Django 元数据。"""
+
         db_table = "user_login_devices"
         db_table_comment = "用户登录设备"
         indexes = [
@@ -61,7 +65,7 @@ class UserSessionRevocationEvent(models.Model):
     STATUS_PENDING = "pending"
     STATUS_DELIVERING = "delivering"
     STATUS_DELIVERED = "delivered"
-    # 长期无人订阅（例如唯一消费插件已停用）时人工收敛的终态，调度器不再追赶
+    # 长期无人订阅（例如唯一消费插件已停用）时人工收敛的终态，调度器不再追赶。
     STATUS_DISCARDED = "discarded"
     STATUS_CHOICES = (
         (STATUS_PENDING, "等待投递"),
@@ -91,6 +95,8 @@ class UserSessionRevocationEvent(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``UserSessionRevocationEvent`` 的 Django 元数据。"""
+
         db_table = "auth_user_session_revocation_event"
         db_table_comment = "用户会话撤销持久事件"
         indexes = [
@@ -102,7 +108,7 @@ class UserSessionRevocationEvent(models.Model):
 
 
 class PasswordResetRequest(models.Model):
-    """密码重置请求 — 用户忘记密码后提交申请，管理员审批后发送邮箱验证码完成重置"""
+    """密码重置请求：用户忘记密码后提交申请，管理员审批后发送邮箱验证码完成重置。"""
 
     STATUS_PENDING = "pending"
     STATUS_APPROVED = "approved"
@@ -147,6 +153,8 @@ class PasswordResetRequest(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """``PasswordResetRequest`` 的 Django 元数据。"""
+
         db_table = "auth_password_reset_request"
         db_table_comment = "密码重置请求"
         ordering = ["-created_at"]
@@ -156,11 +164,16 @@ class PasswordResetRequest(models.Model):
         ]
 
     def is_expired(self) -> bool:
+        """判断该密码重置请求是否已过期。
+
+        Returns:
+            当前时间达到或超过 ``expires_at`` 时返回 ``True``。
+        """
         return timezone.now() >= self.expires_at
 
 
 class TwoFactorRecoveryCode(models.Model):
-    """二次验证恢复码 — 绑定2FA时生成，用于主验证方式不可用时恢复访问"""
+    """二次验证恢复码：主验证方式不可用时用于一次性恢复访问。"""
 
     CODE_COUNT = 10
     CODE_LENGTH = 24
@@ -176,6 +189,8 @@ class TwoFactorRecoveryCode(models.Model):
     created_at = models.DateTimeField("创建时间", default=timezone.now)
 
     class Meta:
+        """``TwoFactorRecoveryCode`` 的 Django 元数据。"""
+
         db_table = "two_factor_recovery_codes"
         db_table_comment = "二次验证恢复码"
         indexes = [
@@ -184,7 +199,14 @@ class TwoFactorRecoveryCode(models.Model):
 
     @staticmethod
     def generate_codes_for_user(user: User) -> list[str]:
-        """为用户生成恢复码，返回明文码（仅此一次可见）"""
+        """为用户生成新的恢复码集合，并仅此一次返回明文码。
+
+        Args:
+            user: 目标用户实例。
+
+        Returns:
+            新生成的明文恢复码列表（仅此一次可见）。
+        """
         import hashlib
         import secrets
         import string
@@ -204,7 +226,15 @@ class TwoFactorRecoveryCode(models.Model):
 
     @staticmethod
     def verify_and_consume(user: User, code: str) -> bool:
-        """验证并消耗恢复码（一次性使用）"""
+        """验证并消耗恢复码（一次性使用）。
+
+        Args:
+            user: 目标用户实例。
+            code: 待校验的明文恢复码。
+
+        Returns:
+            找到匹配且未消耗的恢复码并成功标记时返回 ``True``，否则返回 ``False``。
+        """
         import hashlib
 
         code_hash = hashlib.sha256(code.encode()).hexdigest()
@@ -221,10 +251,24 @@ class TwoFactorRecoveryCode(models.Model):
 
     @staticmethod
     def delete_all_for_user(user: User) -> int:
-        """删除用户所有恢复码（管理员重置2FA时调用）"""
+        """删除用户所有恢复码（管理员重置 2FA 时调用）。
+
+        Args:
+            user: 目标用户实例。
+
+        Returns:
+            删除的恢复码记录数量。
+        """
         return TwoFactorRecoveryCode.objects.filter(user=user).delete()[0]
 
     @staticmethod
     def remaining_count(user: User) -> int:
-        """返回用户剩余可用恢复码数量"""
+        """返回用户剩余可用恢复码数量。
+
+        Args:
+            user: 目标用户实例。
+
+        Returns:
+            未消耗的恢复码数量。
+        """
         return TwoFactorRecoveryCode.objects.filter(user=user, consumed_at__isnull=True).count()

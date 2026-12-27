@@ -1,4 +1,4 @@
-"""Import a file-backed Bearer token into a plugin-owned SecretRef."""
+"""将基于文件的 Bearer 令牌导入插件持有的 SecretRef。"""
 
 from __future__ import annotations
 
@@ -20,6 +20,19 @@ _MIN_TOKEN_BYTES = 16
 
 
 def _validate_secret_name(value: str, *, label: str, max_length: int) -> str:
+    """校验密钥命名空间或键名的允许字符与长度上限。
+
+    Args:
+        value: 原始命名空间或键名字符串。
+        label: 用于错误提示的字段标签。
+        max_length: 允许的最大字符长度。
+
+    Returns:
+        校验通过的密钥名称字符串。
+
+    Raises:
+        CommandError: 当名称为空、首尾含空白、超长或包含非法字符时抛出。
+    """
     if (
         not value
         or value != value.strip()
@@ -34,6 +47,14 @@ def _validate_secret_name(value: str, *, label: str, max_length: int) -> str:
 
 
 def _has_minimum_token_material(token: str) -> bool:
+    """校验 Bearer 令牌为规范的十六进制或 URL 安全 Base64，且至少包含 128 位。
+
+    Args:
+        token: 待校验的 Bearer 令牌字符串。
+
+    Returns:
+        若令牌可规范解码为至少 ``_MIN_TOKEN_BYTES`` 字节，则返回 True。
+    """
     if len(token) % 2 == 0 and _HEX_TOKEN_RE.fullmatch(token):
         try:
             if len(bytes.fromhex(token)) >= _MIN_TOKEN_BYTES:
@@ -62,15 +83,31 @@ def _has_minimum_token_material(token: str) -> bool:
 
 
 class Command(BaseCommand):
+    """将文件承载的 Bearer 令牌导入 SecretRef 存储的管理命令。"""
+
     help = "Import a file-backed Bearer token into a plugin-owned SecretRef"
 
     def add_arguments(self, parser):
+        """注册插件 ID、密钥坐标与令牌文件路径参数。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--plugin-id", required=True)
         parser.add_argument("--namespace", required=True)
         parser.add_argument("--key", required=True)
         parser.add_argument("--token-file", required=True)
 
     def handle(self, *args, **options):
+        """校验目标插件与令牌文件后，写入或复用对应的 SecretRef。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含插件与令牌文件参数的已解析选项。
+
+        Raises:
+            CommandError: 当插件、权限、密钥坐标或令牌内容非法时抛出。
+        """
         from src.apps.plugin.core.port_adapters import SecretPortAdapter
         from src.apps.plugin.models import Plugin, PluginSecret
         from src.apps.plugin.ports.secrets import SecretLookupRequest, SecretWriteRequest

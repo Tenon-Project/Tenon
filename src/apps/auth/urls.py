@@ -31,7 +31,7 @@ urlpatterns = [
     path('2fa/unbind', views.TwoFactorUnbindAPIView.as_view(), name='two-factor-unbind'),
     path('2fa/verify', views.TwoFactorVerifyAPIView.as_view(), name='two-factor-verify'),
     path('2fa/challenge', views.TwoFactorChallengeAPIView.as_view(), name='two-factor-challenge'),
-    # 邮箱绑定解绑的 2fa/ 前缀别名，前端统一使用 2fa 命名空间
+    # 邮箱绑定解绑的 2fa/ 前缀别名，前端统一使用 2fa 命名空间。
     path('2fa/bind/send-email', views.OtpBindSendEmailAPIView.as_view(), name='2fa-bind-send-email'),
     path('2fa/bind/verify-email', views.OtpBindVerifyEmailAPIView.as_view(), name='2fa-bind-verify-email'),
     path('2fa/unbind/send-email', views.OtpUnbindSendEmailAPIView.as_view(), name='2fa-unbind-send-email'),

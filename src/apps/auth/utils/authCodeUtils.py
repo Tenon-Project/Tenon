@@ -18,18 +18,39 @@ config = apps.get_app_config('setting').get_config
 
 
 def user_otp_is_binding(user: User):
+    """判断用户是否已绑定任一二次验证方式。
+
+    Args:
+        user: 目标用户实例。
+
+    Returns:
+        已绑定二次验证时返回 ``True``，否则返回 ``False``。
+    """
     return user_has_two_factor(user)
 
 
 def generate_verification_code(length=8):
+    """生成密码学安全的纯数字随机验证码。
+
+    Args:
+        length: 期望生成的十进制数字位数。
+
+    Returns:
+        指定长度的数字验证码字符串。
+    """
     digits = "0123456789"
     verification_code = "".join(secrets.choice(digits) for _ in range(length))
     return verification_code
 
 
 def send_bind_otp_email(user: User):
-    """
-    发送绑定OTP令牌邮件
+    """发送绑定 OTP 令牌的验证邮件。
+
+    Args:
+        user: 接收邮件的目标用户实例。
+
+    Returns:
+        发送成功时返回邮件发送结果（真值），失败时返回 ``False``。
     """
     code = generate_verification_code(config().security.auth_code_length)
     currentTime = time.time()
@@ -52,8 +73,13 @@ def send_bind_otp_email(user: User):
 
 
 def send_unbind_otp_email(user: User):
-    """
-    发送解绑OTP令牌邮件
+    """发送解绑 OTP 令牌的验证邮件。
+
+    Args:
+        user: 接收邮件的目标用户实例。
+
+    Returns:
+        发送成功时返回邮件发送结果（真值），失败时返回 ``False``。
     """
     code = generate_verification_code(config().security.auth_code_length)
     currentTime = time.time()
@@ -76,6 +102,15 @@ def send_unbind_otp_email(user: User):
 
 
 def _check_code(code, cache_key):
+    """将用户提交的验证码与缓存记录进行比对。
+
+    Args:
+        code: 用户提供的验证码。
+        cache_key: 存放预期验证码载荷的缓存键。
+
+    Returns:
+        缓存存在且验证码匹配时返回 ``True``，否则返回 ``False``。
+    """
     cache_code = cache.get(cache_key)
     if cache_code is None:
         return False
@@ -85,18 +120,26 @@ def _check_code(code, cache_key):
 
 
 def check_bind_otp_email_code(user: User, code):
-    """
-    验证绑定OPT令牌验证码
-    :param user: 用户实例
-    :param code: 验证码
+    """校验绑定 OTP 令牌的邮箱验证码。
+
+    Args:
+        user: 正在绑定的用户实例。
+        code: 提交的验证码。
+
+    Returns:
+        与缓存值匹配时返回 ``True``，否则返回 ``False``。
     """
     return _check_code(code, f"{CACHE_KEY_BIND_OTP_EMAIL}_{user.id}")
 
 
 def check_unbind_otp_email_code(user: User, code):
-    """
-    验证解绑OTP令牌验证码
-    :param user: 用户实例
-    :param code: 验证码
+    """校验解绑 OTP 令牌的邮箱验证码。
+
+    Args:
+        user: 正在解绑的用户实例。
+        code: 提交的验证码。
+
+    Returns:
+        与缓存值匹配时返回 ``True``，否则返回 ``False``。
     """
     return _check_code(code, f"{CACHE_KEY_UNBIND_OTP_EMAIL}_{user.id}")

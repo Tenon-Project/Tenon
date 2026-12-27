@@ -41,7 +41,11 @@ class LegacyMigrationResult:
 
 
 def has_legacy_permission_tables() -> bool:
-    """判断当前数据库是否仍存在旧版 ``role`` 表。"""
+    """判断当前数据库是否仍存在旧版 ``role`` 表。
+
+    Returns:
+        存在旧版 ``role`` 表时返回 True。
+    """
     existing = set(connection.introspection.table_names())
     return "role" in existing
 
@@ -51,7 +55,16 @@ def _source_digest(
     legacy_role_perms: list[tuple[Any, ...]],
     legacy_user_roles: list[tuple[Any, ...]],
 ) -> str:
-    """计算旧权限源数据摘要（用于审计与重复迁移诊断）。"""
+    """计算旧权限源数据摘要（用于审计与重复迁移诊断）。
+
+    Args:
+        legacy_roles: 从旧版 ``role`` 表读取的行。
+        legacy_role_perms: 从旧版 ``role_permission_assignment`` 表读取的行。
+        legacy_user_roles: 从旧版 ``user_role_assignment`` 表读取的行。
+
+    Returns:
+        SHA-256 十六进制摘要字符串。
+    """
     payload = json.dumps(
         {
             "roles": [list(row) for row in legacy_roles],
@@ -75,10 +88,13 @@ def migrate_legacy_permissions_to_lp(
     迁移状态记录在 ``PermissionMigrationState``：一旦成功完成过迁移，后续调用（包括每次启动触发的
     系统同步）不再回放旧表数据，避免旧数据被打回后重新授予已撤销的权限。
 
-    :param dry_run: 仅汇总将要迁移的数量，不写入任何数据
-    :param drop_legacy: 迁移成功后删除旧表
-    :param force: 忽略已完成状态强制重放（仅供运维手工修复使用）
-    :return: 迁移结果
+    Args:
+        dry_run: 仅汇总将要迁移的数量，不写入任何数据。
+        drop_legacy: 迁移成功后删除旧表。
+        force: 忽略已完成状态强制重放（仅供运维手工修复使用）。
+
+    Returns:
+        包含迁移计数与跳过原因（如有）的 ``LegacyMigrationResult``。
     """
     existing_tables = set(connection.introspection.table_names())
     if "role" not in existing_tables:

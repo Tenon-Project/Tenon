@@ -52,7 +52,14 @@ _ASYNC_HINT = "工具已转入后台执行，请用 GET /api/mcp/task?task_id= �
 
 
 def _result_text(result: ExecutionResult) -> str:
-    """ExecutionResult.payload → 客户端可读 JSON 文本（脱敏 + 截断）。"""
+    """将 ``ExecutionResult.payload`` 转为客户端可读 JSON 文本（含截断）。
+
+    Args:
+        result: 工具门禁返回的执行结果对象。
+
+    Returns:
+        序列化并按上限截断后的 JSON 字符串。
+    """
     payload: Mapping[str, object] = dict(result.payload or {})
     try:
         text = json.dumps(payload, ensure_ascii=False, default=str)
@@ -64,6 +71,14 @@ def _result_text(result: ExecutionResult) -> str:
 
 
 def _ok_result(result: ExecutionResult) -> types.CallToolResult:
+    """构造成功态 ``CallToolResult``。
+
+    Args:
+        result: 工具门禁返回的成功执行结果。
+
+    Returns:
+        ``is_error=False`` 的 MCP 工具调用结果。
+    """
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=_result_text(result))],
         is_error=False,
@@ -71,11 +86,18 @@ def _ok_result(result: ExecutionResult) -> types.CallToolResult:
 
 
 def _error_result(message: str, *, code: str) -> types.CallToolResult:
-    """协议层错误（JSON-RPC 200 + is_error 结果体）。
+    """构造协议层错误结果（JSON-RPC 200 配合 ``is_error=True``）。
 
-    与 router 层 HTTP 403 双轨：router 层是 MCP 规范章首渠（WWW-Authenticate），
+    与 router 层 HTTP 403 双轨：router 层是 MCP 规范主渠道（``WWW-Authenticate``），
     本层是同一请求在协议内到达时的兜底（例如 grant 恰好在两检查间过期）。
-    content 里带结构化 JSON，客户端/LLM 能读 code 决策重授权。
+    content 中携带结构化 JSON，客户端或 LLM 可据此读取 ``code`` 决策重授权。
+
+    Args:
+        message: 错误详情文本。
+        code: 机器可读错误码。
+
+    Returns:
+        ``is_error=True`` 的 MCP 工具调用结果。
     """
     body = json.dumps(
         {"error": code, "message": str(message)[: _MAX_ERROR_TEXT]},
@@ -88,7 +110,14 @@ def _error_result(message: str, *, code: str) -> types.CallToolResult:
 
 
 def _guard_pending_result(pending: McpGuardPending) -> types.CallToolResult:
-    """团队审批待处理：返回结构化 guard_pending，而不是 403。"""
+    """构造团队审批待处理的结构化 ``guard_pending`` 结果（不返回 403）。
+
+    Args:
+        pending: 携带审批单 ID 与轮询任务 ID 的挂起异常。
+
+    Returns:
+        ``is_error=False`` 的 MCP 工具调用结果。
+    """
     payload: dict[str, object] = {
         "status": "guard_pending",
         "guard_id": pending.guard_id,
@@ -106,6 +135,14 @@ def _guard_pending_result(pending: McpGuardPending) -> types.CallToolResult:
 
 
 def _async_result(task_id: str) -> types.CallToolResult:
+    """构造异步任务已入队的 MCP 工具调用结果。
+
+    Args:
+        task_id: 入队后的任务查询 ID。
+
+    Returns:
+        包含 ``async_task`` 与轮询提示的结果对象。
+    """
     body = json.dumps(
         {"type": "async_task", "task_id": task_id, "hint": _ASYNC_HINT},
         ensure_ascii=False,
@@ -117,13 +154,26 @@ def _async_result(task_id: str) -> types.CallToolResult:
 
 
 async def _on_list_tools(context: object, params: object) -> types.ListToolsResult:
-    """tools/list：按当前 token 档过滤（防枚举由目录档分片保证）。"""
+    """处理 ``tools/list`` 回调，按当前令牌档位过滤目录（防枚举）。
+
+    Args:
+        context: SDK 传入的请求上下文。
+        params: SDK 传入的列表请求参数。
+
+    Returns:
+        当前身份可见的工具列表结果；无身份时返回空列表。
+    """
     identity = get_current_identity()
     if identity is None:
         # router 已 401；这里是防御性空目录（协议层绝不阻塞在身份上）。
         return types.ListToolsResult(tools=[])
 
     def _rows():
+        """在工作线程内读取当前身份对应的缓存目录。
+
+        Returns:
+            可见的 ``McpTool`` 投影元组。
+        """
         return catalog_service.cached_list_tools(
             subject_user_id=identity.subject_user_id,
             token_level=identity.risk_level,
@@ -148,8 +198,22 @@ async def _run_sync_branch(
     name: str,
     args: Mapping[str, object],
 ) -> types.CallToolResult:
-    """READ/WRITE 秒级同步执行（gate 内统一 schema 校验/超时/审计）。"""
+    """执行 READ/WRITE 秒级同步分支（gate 内统一 schema 校验/超时/审计）。
+
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        name: 工具名称。
+        args: 工具调用参数字典。
+
+    Returns:
+        归一后的 MCP ``CallToolResult``。
+    """
     def _rows():
+        """在工作线程内读取当前身份对应的缓存目录。
+
+        Returns:
+            可见的 ``McpTool`` 投影元组。
+        """
         return catalog_service.cached_list_tools(
             subject_user_id=identity.subject_user_id,
             token_level=identity.risk_level,
@@ -190,7 +254,18 @@ async def _enqueue_async_branch(
     name: str,
     args: Mapping[str, object],
 ) -> types.CallToolResult:
-    """DANGER/SYSTEM 或长超时 → TaskQueue 异步（worker 复查后 grant 消费+执行）。"""
+    """将 DANGER/SYSTEM 或长超时工具投递至 ``TaskQueue`` 异步执行。
+
+    worker 侧在执行前复核凭据与主体状态，再原子消费 grant 并调用工具。
+
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        name: 工具名称。
+        args: 工具调用参数字典。
+
+    Returns:
+        包含 ``async_task`` 与 ``task_id`` 的 MCP 调用结果。
+    """
     import uuid as _uuid
 
     from src.apps.mcp.services import tasks as mcp_tasks
@@ -220,6 +295,11 @@ async def _enqueue_async_branch(
     scope_seed = mcp_tasks.build_result_scope(payload)
 
     def _enqueue():
+        """写入带 scope 种子的排队状态并投递异步任务。
+
+        Returns:
+            入队返回的任务 ID。
+        """
         TaskQueue.set_result(
             request_id,
             {"status": "queued", "scope": scope_seed},
@@ -238,7 +318,15 @@ async def _enqueue_async_branch(
 
 
 async def _on_call_tool(context: object, params: object) -> types.CallToolResult:
-    """tools/call：身份 → 分路（sync/async）→ 结果归一。"""
+    """处理 ``tools/call`` 回调：校验身份后按同步/异步分路并归一结果。
+
+    Args:
+        context: SDK 传入的请求上下文。
+        params: SDK 传入的工具调用参数对象。
+
+    Returns:
+        归一后的 MCP ``CallToolResult``。
+    """
     identity = get_current_identity()
     if identity is None:
         return _error_result("未认证", code="unauthenticated")
@@ -269,7 +357,11 @@ async def _on_call_tool(context: object, params: object) -> types.CallToolResult
 
 
 def build_server() -> "object":
-    """构造低层 MCP Server（stateless 由 manager 配置；instructions 说明 step-up 语义）。"""
+    """构造低层 MCP Server 实例（无状态模式由 manager 配置）。
+
+    Returns:
+        已绑定 ``tools/list`` 与 ``tools/call`` 回调的低层 ``Server`` 实例。
+    """
     from mcp.server.lowlevel import Server
 
     return Server(

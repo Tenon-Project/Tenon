@@ -13,6 +13,14 @@ from src.tests.base import BaseTestCase, TransactionBaseTestCase, encrypt_transp
 
 
 def run_async(coro):
+    """在新建的事件循环中同步运行协程。
+
+    Args:
+        coro: 待执行的协程对象。
+
+    Returns:
+        协程执行结果。
+    """
     import asyncio
     loop = asyncio.new_event_loop()
     try:
@@ -35,7 +43,10 @@ def run_async(coro):
     },
 )
 class AuthPublicTests(BaseTestCase):
+    """公开认证接口测试。"""
+
     def test_public_key_returns_mlkem_bundle(self):
+        """验证公钥接口返回 ML-KEM-1024 公钥包。"""
         resp = self.client.get('/api/auth/public-key')
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.content)
@@ -63,7 +74,10 @@ class AuthPublicTests(BaseTestCase):
     },
 )
 class AuthLoginTests(BaseTestCase):
+    """用户登录流程与设备会话上限测试。"""
+
     def setUp(self):
+        """创建登录测试所需的启用与禁用用户。"""
         super().setUp()
         from src.apps.user_manager.models import User
         from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
@@ -97,6 +111,7 @@ class AuthLoginTests(BaseTestCase):
         )
 
     def test_login_success(self):
+        """验证有效凭据返回 JWT 令牌对与用户信息。"""
         resp = self.client.post('/api/auth/login', {
             'username': 'logintest',
             'encrypted_password': encrypt_transport_password('LoginTest@123'),
@@ -111,6 +126,7 @@ class AuthLoginTests(BaseTestCase):
         self.assertEqual(data['data']['user']['userName'], 'logintest')
 
     def test_login_wrong_password(self):
+        """验证密码错误返回 401 INVALID_CREDENTIALS。"""
         resp = self.client.post('/api/auth/login', {
             'username': 'logintest',
             'encrypted_password': encrypt_transport_password('WrongPassword@123'),
@@ -121,6 +137,7 @@ class AuthLoginTests(BaseTestCase):
         self.assertEqual(data['code'], 'INVALID_CREDENTIALS')
 
     def test_login_empty_fields(self):
+        """验证登录字段缺失或为空返回 400 MISSING_FIELDS。"""
         resp = self.client.post('/api/auth/login', {
             'username': '',
             'password': '',
@@ -139,6 +156,7 @@ class AuthLoginTests(BaseTestCase):
         self.assertEqual(data['code'], 'MISSING_FIELDS')
 
     def test_login_disabled_user(self):
+        """验证禁用用户登录返回 403 ACCOUNT_DISABLED。"""
         resp = self.client.post('/api/auth/login', {
             'username': 'disableduser',
             'encrypted_password': encrypt_transport_password('Disabled@123'),
@@ -149,6 +167,7 @@ class AuthLoginTests(BaseTestCase):
         self.assertEqual(data['code'], 'ACCOUNT_DISABLED')
 
     def test_login_over_device_limit_revokes_oldest_device(self):
+        """验证超出 ``maxLoginDevices`` 时撤销最早的设备会话。"""
         from src.apps.auth.models import UserLoginDevice
 
         self.login_user.maxLoginDevices = 1
@@ -279,7 +298,10 @@ class AuthLoginTests(BaseTestCase):
 
 
 class AuthCaptchaHookTests(BaseTestCase):
+    """登录与 Challenge 接口的验证码错误处理测试。"""
+
     def test_enforce_login_captcha_reports_provider_error_as_server_error(self):
+        """验证登录验证码服务商错误返回 500。"""
         from django.test import RequestFactory
         from src.apps.core.captcha.auth_hooks import enforce_login_captcha
 
@@ -332,7 +354,10 @@ class AuthCaptchaHookTests(BaseTestCase):
     },
 )
 class AuthLogoutTests(BaseTestCase):
+    """退出登录、令牌吊销与幂等性测试。"""
+
     def setUp(self):
+        """创建属于退出登录测试组的测试用户。"""
         super().setUp()
         from src.apps.user_manager.models import User
         from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
@@ -354,6 +379,7 @@ class AuthLogoutTests(BaseTestCase):
         )
 
     def test_logout_success(self):
+        """验证已认证用户退出登录返回成功。"""
         self.auth_client()
         resp = self.client.post('/api/auth/logout')
         self.assertEqual(resp.status_code, 200)
@@ -362,6 +388,7 @@ class AuthLogoutTests(BaseTestCase):
         self.assertEqual(self._get_message_text(data), '登出成功')
 
     def test_logout_blacklists_token(self):
+        """验证退出登录后原访问令牌被拒绝。"""
         self.auth_client()
         resp = self.client.post('/api/auth/logout')
         self.assertEqual(resp.status_code, 200)
@@ -373,11 +400,13 @@ class AuthLogoutTests(BaseTestCase):
         self.assertEqual(data['code'], 'NOT_AUTHENTICATED')
 
     def test_logout_without_token(self):
+        """验证未携带 Authorization 头时退出登录仍安全成功。"""
         self.client.credentials()
         resp = self.client.post('/api/auth/logout')
         self.assertEqual(resp.status_code, 200)
 
     def test_logout_repeat_is_idempotent(self):
+        """验证重复退出登录仅记录一条会话撤销事件。"""
         from src.apps.auth.models import UserSessionRevocationEvent
 
         self.auth_client()
@@ -395,6 +424,7 @@ class AuthLogoutTests(BaseTestCase):
         )
 
     def test_logout_revokes_device_refresh_token(self):
+        """验证退出登录撤销设备会话并拒绝其刷新令牌。"""
         from src.apps.auth.models import UserSessionRevocationEvent
 
         resp = self.client.post('/api/auth/login', {
@@ -432,7 +462,10 @@ class AuthLogoutTests(BaseTestCase):
     },
 )
 class AuthStatusTests(BaseTestCase):
+    """认证状态接口与下载票据测试。"""
+
     def test_status_authenticated(self):
+        """验证有效令牌查询状态时返回已认证。"""
         self.auth_client()
         resp = self.client.get('/api/auth/status')
         self.assertEqual(resp.status_code, 200)
@@ -443,6 +476,7 @@ class AuthStatusTests(BaseTestCase):
         self.assertEqual(data['data']['user_id'], self.admin_user.id)
 
     def test_status_unauthenticated(self):
+        """验证未提供凭据时状态接口返回 401。"""
         self.client.credentials()
         resp = self.client.get('/api/auth/status')
         self.assertEqual(resp.status_code, 401)
@@ -451,6 +485,7 @@ class AuthStatusTests(BaseTestCase):
         self.assertEqual(data['code'], 'NOT_AUTHENTICATED')
 
     def test_http_query_token_is_not_accepted(self):
+        """验证 HTTP 接口不接受查询参数传递的 JWT 令牌。"""
         self.client.credentials()
         resp = self.client.get('/api/users/me', {'token': self.admin_token})
         self.assertEqual(resp.status_code, 401)
@@ -458,6 +493,7 @@ class AuthStatusTests(BaseTestCase):
         self.assertEqual(data['code'], 'TOKEN_MISSING')
 
     def test_download_ticket_allows_short_lived_url_download(self):
+        """验证下载票据允许通过 URL 短期下载头像。"""
         self.auth_client()
         ticket_resp = self.client.post('/api/auth/download-ticket')
         self.assertEqual(ticket_resp.status_code, 200)
@@ -469,6 +505,7 @@ class AuthStatusTests(BaseTestCase):
         self.assertEqual(resp.status_code, 200)
 
     def test_download_ticket_is_one_time(self):
+        """验证下载票据在第二次使用时被拒绝。"""
         self.auth_client()
         ticket = self.client.post('/api/auth/download-ticket').json()['data']['ticket']
         self.client.credentials()
@@ -493,7 +530,10 @@ class AuthStatusTests(BaseTestCase):
     },
 )
 class DeletedUserAuthTests(BaseTestCase):
+    """已删除用户旧令牌失效测试。"""
+
     def test_deleted_user_is_forced_back_to_login(self):
+        """验证已删除用户的 JWT 请求返回 401。"""
         from src.apps.user_manager.models import User
         from src.util.passwordUtils import encrypt_password
 
@@ -531,7 +571,10 @@ class DeletedUserAuthTests(BaseTestCase):
     },
 )
 class AuthRefreshTests(BaseTestCase):
+    """刷新令牌轮换与拒绝场景测试。"""
+
     def test_refresh_success(self):
+        """验证有效刷新令牌返回新访问/刷新令牌对。"""
         refresh = generate_refresh_token(self.admin_user.id, self.admin_user.userName)
         resp = self.client.post('/api/auth/refresh', {'refresh': refresh}, format='json')
         self.assertEqual(resp.status_code, 200)
@@ -542,6 +585,7 @@ class AuthRefreshTests(BaseTestCase):
         self.assertIn('refresh', data['data'])
 
     def test_refresh_rejects_disabled_user(self):
+        """验证禁用用户刷新令牌返回 403。"""
         refresh = generate_refresh_token(self.admin_user.id, self.admin_user.userName)
         self.admin_user.disable = True
         self.admin_user.save(update_fields=['disable'])
@@ -552,6 +596,7 @@ class AuthRefreshTests(BaseTestCase):
         self.assertEqual(resp.json()['code'], 'ACCOUNT_DISABLED')
 
     def test_refresh_expired_token(self):
+        """验证过期刷新令牌返回 401 REFRESH_TOKEN_EXPIRED。"""
         expired_refresh = generate_refresh_token(self.admin_user.id, self.admin_user.userName)
         from src.util.jwtUtils import JWT_SECRET, JWT_ALGORITHM
         import jwt
@@ -567,6 +612,7 @@ class AuthRefreshTests(BaseTestCase):
         self.assertEqual(data['code'], 'REFRESH_TOKEN_EXPIRED')
 
     def test_refresh_empty_token(self):
+        """验证空或缺失的刷新令牌载荷返回 400。"""
         resp = self.client.post('/api/auth/refresh', {'refresh': ''}, format='json')
         self.assertEqual(resp.status_code, 400)
         data = json.loads(resp.content)
@@ -579,6 +625,7 @@ class AuthRefreshTests(BaseTestCase):
         self.assertEqual(data['status'], 0)
 
     def test_refresh_invalid_token(self):
+        """验证畸形刷新令牌返回 401 REFRESH_TOKEN_INVALID。"""
         resp = self.client.post('/api/auth/refresh', {'refresh': 'invalid.token.here'}, format='json')
         self.assertEqual(resp.status_code, 401)
         data = json.loads(resp.content)
@@ -586,6 +633,7 @@ class AuthRefreshTests(BaseTestCase):
         self.assertEqual(data['code'], 'REFRESH_TOKEN_INVALID')
 
     def test_refresh_access_token_as_refresh(self):
+        """验证使用访问令牌冒充刷新令牌返回 TOKEN_TYPE_MISMATCH。"""
         access = generate_access_token(self.admin_user.id, self.admin_user.userName)
         resp = self.client.post('/api/auth/refresh', {'refresh': access}, format='json')
         self.assertEqual(resp.status_code, 401)
@@ -607,7 +655,10 @@ class AuthRefreshTests(BaseTestCase):
     },
 )
 class NodeAuthTests(BaseTestCase):
+    """节点 HMAC 认证接口测试。"""
+
     def setUp(self):
+        """创建带存储密钥的测试节点。"""
         super().setUp()
         from src.apps.node_manager.models import Node
         token_hash, token_salt = encrypt_password('correct_node_token')
@@ -623,6 +674,7 @@ class NodeAuthTests(BaseTestCase):
         save_node_token_secret(self.test_node, 'correct_node_token')
 
     def test_node_login_success(self):
+        """验证有效 HMAC-SHA512 节点认证签发 JWT 且不泄露密钥。"""
         timestamp = str(time.time())
         nonce = str(uuid.uuid4())
         signature = hmac.new(
@@ -647,6 +699,7 @@ class NodeAuthTests(BaseTestCase):
         self.assertNotIn('node_token', data['data'])
 
     def test_node_login_wrong_token(self):
+        """验证明文错误节点 token 请求返回 400。"""
         resp = self.client.post('/api/auth/node-login', {
             'node_name': 'test-node-auth',
             'node_token': 'wrong_token',
@@ -657,6 +710,7 @@ class NodeAuthTests(BaseTestCase):
         self.assertNotIn('access', data.get('data') or {})
 
     def test_node_login_plaintext_token_is_rejected_even_if_correct(self):
+        """验证即便明文节点 token 正确，缺少 HMAC 证明也会被拒绝。"""
         resp = self.client.post('/api/auth/node-login', {
             'node_name': 'test-node-auth',
             'node_token': 'correct_node_token',
@@ -667,6 +721,7 @@ class NodeAuthTests(BaseTestCase):
         self.assertNotIn('access', data.get('data') or {})
 
     def test_node_login_nonexistent_node(self):
+        """验证认证不存在的节点返回 404。"""
         resp = self.client.post('/api/auth/node-login', {
             'node_name': 'nonexistent-node',
             'timestamp': str(time.time()),
@@ -679,6 +734,7 @@ class NodeAuthTests(BaseTestCase):
         self.assertEqual(self._get_message_text(data), '节点不存在')
 
     def test_node_login_missing_fields(self):
+        """验证缺少节点认证必填字段返回 400。"""
         resp = self.client.post('/api/auth/node-login', {
             'node_name': '',
             'node_token': '',
@@ -701,7 +757,10 @@ class NodeAuthTests(BaseTestCase):
     },
 )
 class OTPTests(BaseTestCase):
+    """OTP 校验 API 接口测试。"""
+
     def test_otp_verify_invalid(self):
+        """验证无效 OTP 码返回 status 0。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp.verify_2fa', return_value=False):
             resp = self.client.get('/api/auth/otp/verify', {'code': '000000'})
@@ -710,6 +769,7 @@ class OTPTests(BaseTestCase):
         self.assertEqual(data['status'], 0)
 
     def test_otp_verify_missing_code(self):
+        """验证缺少 OTP 码查询参数返回 400。"""
         self.auth_client()
         resp = self.client.get('/api/auth/otp/verify')
         self.assertEqual(resp.status_code, 400)
@@ -717,6 +777,7 @@ class OTPTests(BaseTestCase):
         self.assertEqual(data['status'], -1)
 
     def test_otp_verify_unauthenticated(self):
+        """验证未认证的 OTP 校验请求被拒绝。"""
         self.client.credentials()
         resp = self.client.get('/api/auth/otp/verify', {'code': '123456'})
         self.assertIn(resp.status_code, [401, 403, 500])
@@ -735,41 +796,51 @@ class OTPTests(BaseTestCase):
     },
 )
 class OTPUtilsTests(BaseTestCase):
+    """委派至 2FA 服务的旧版 OTP 工具包装测试。"""
+
     def test_hasOTPBound_true(self):
+        """验证 2FA 服务报告已绑定时 ``hasOTPBound`` 返回 True。"""
         from src.apps.auth.utils.otpUtils import hasOTPBound
         with patch('src.apps.auth.utils.otpUtils.user_has_two_factor', return_value=True):
             self.assertTrue(hasOTPBound(self.admin_user))
 
     def test_hasOTPBound_false_no_record(self):
+        """验证无绑定记录时 ``hasOTPBound`` 返回 False。"""
         from src.apps.auth.utils.otpUtils import hasOTPBound
         self.assertFalse(hasOTPBound(self.admin_user))
 
     def test_hasOTPBound_false_when_service_reports_unbound(self):
+        """验证服务报告未绑定时 ``hasOTPBound`` 返回 False。"""
         from src.apps.auth.utils.otpUtils import hasOTPBound
         with patch('src.apps.auth.utils.otpUtils.user_has_two_factor', return_value=False):
             self.assertFalse(hasOTPBound(self.admin_user))
 
     def test_verify_otp_valid_code(self):
+        """验证有效验证码时 ``verify_otp`` 返回 True。"""
         from src.apps.auth.utils.otpUtils import verify_otp
         with patch('src.apps.auth.utils.otpUtils.verify_two_factor', return_value=True):
             self.assertTrue(verify_otp(self.admin_user, '123456'))
 
     def test_verify_otp_invalid_code(self):
+        """验证无效验证码时 ``verify_otp`` 返回 False。"""
         from src.apps.auth.utils.otpUtils import verify_otp
         with patch('src.apps.auth.utils.otpUtils.verify_two_factor', return_value=False):
             self.assertFalse(verify_otp(self.admin_user, '000000'))
 
     def test_verify_otp_returns_service_result_true(self):
+        """验证 ``verify_otp`` 透传 ``verify_two_factor`` 的 True 结果。"""
         from src.apps.auth.utils.otpUtils import verify_otp
         with patch('src.apps.auth.utils.otpUtils.verify_two_factor', return_value=True):
             self.assertTrue(verify_otp(self.admin_user, '123456'))
 
     def test_verify_otp_returns_service_result_false(self):
+        """验证 ``verify_otp`` 透传 ``verify_two_factor`` 的 False 结果。"""
         from src.apps.auth.utils.otpUtils import verify_otp
         with patch('src.apps.auth.utils.otpUtils.verify_two_factor', return_value=False):
             self.assertFalse(verify_otp(self.admin_user, '123456'))
 
     def test_verify_otp_for_request(self):
+        """验证 ``verify_otp_for_request`` 委派给 ``verify_two_factor_for_request``。"""
         from src.apps.auth.utils.otpUtils import verify_otp_for_request
         from django.test import RequestFactory
         factory = RequestFactory()
@@ -779,6 +850,7 @@ class OTPUtilsTests(BaseTestCase):
             self.assertTrue(verify_otp_for_request(request, '123456'))
 
     def test_get_user_otp_token_does_not_expose_adapter_secret(self):
+        """验证 ``getUserOTP_Token`` 抛出 RuntimeError 而非暴露密钥。"""
         from src.apps.auth.utils.otpUtils import getUserOTP_Token
 
         with self.assertRaises(RuntimeError):
@@ -798,13 +870,17 @@ class OTPUtilsTests(BaseTestCase):
     },
 )
 class AuthCodeUtilsTests(BaseTestCase):
+    """验证码生成与邮箱缓存辅助函数测试。"""
+
     def test_generate_verification_code_default_length(self):
+        """验证默认验证码为 8 位纯数字。"""
         from src.apps.auth.utils.authCodeUtils import generate_verification_code
         code = generate_verification_code()
         self.assertEqual(len(code), 8)
         self.assertTrue(code.isdigit())
 
     def test_generate_verification_code_custom_length(self):
+        """验证自定义长度生成对应位数的纯数字验证码。"""
         from src.apps.auth.utils.authCodeUtils import generate_verification_code
         for length in [4, 6, 10, 12]:
             code = generate_verification_code(length)
@@ -812,30 +888,36 @@ class AuthCodeUtilsTests(BaseTestCase):
             self.assertTrue(code.isdigit())
 
     def test_generate_verification_code_length_zero(self):
+        """验证长度为 0 时返回空字符串。"""
         from src.apps.auth.utils.authCodeUtils import generate_verification_code
         code = generate_verification_code(0)
         self.assertEqual(code, '')
 
     def test_generate_verification_code_randomness(self):
+        """验证重复调用生成不同的随机验证码。"""
         from src.apps.auth.utils.authCodeUtils import generate_verification_code
         codes = {generate_verification_code() for _ in range(20)}
         self.assertGreater(len(codes), 1)
 
     def test_user_otp_is_binding_true(self):
+        """验证已绑定 2FA 时 ``user_otp_is_binding`` 返回 True。"""
         from src.apps.auth.utils.authCodeUtils import user_otp_is_binding
         with patch('src.apps.auth.utils.authCodeUtils.user_has_two_factor', return_value=True):
             self.assertTrue(user_otp_is_binding(self.admin_user))
 
     def test_user_otp_is_binding_false_no_record(self):
+        """验证无绑定记录时 ``user_otp_is_binding`` 返回 False。"""
         from src.apps.auth.utils.authCodeUtils import user_otp_is_binding
         self.assertFalse(user_otp_is_binding(self.admin_user))
 
     def test_user_otp_is_binding_false_when_service_reports_unbound(self):
+        """验证服务报告未绑定时 ``user_otp_is_binding`` 返回 False。"""
         from src.apps.auth.utils.authCodeUtils import user_otp_is_binding
         with patch('src.apps.auth.utils.authCodeUtils.user_has_two_factor', return_value=False):
             self.assertFalse(user_otp_is_binding(self.admin_user))
 
     def test_check_bind_otp_email_code_valid(self):
+        """验证匹配的绑定邮箱缓存验证码通过校验。"""
         from src.apps.auth.utils.authCodeUtils import check_bind_otp_email_code
         from django.core.cache import cache
         cache.set(f"{CACHE_KEY_BIND_OTP_EMAIL}_{self.admin_user.id}", {
@@ -846,6 +928,7 @@ class AuthCodeUtilsTests(BaseTestCase):
         self.assertTrue(check_bind_otp_email_code(self.admin_user, '123456'))
 
     def test_check_bind_otp_email_code_invalid(self):
+        """验证不匹配的绑定邮箱缓存验证码校验失败。"""
         from src.apps.auth.utils.authCodeUtils import check_bind_otp_email_code
         from django.core.cache import cache
         cache.set(f"{CACHE_KEY_BIND_OTP_EMAIL}_{self.admin_user.id}", {
@@ -856,10 +939,12 @@ class AuthCodeUtilsTests(BaseTestCase):
         self.assertFalse(check_bind_otp_email_code(self.admin_user, '000000'))
 
     def test_check_bind_otp_email_code_no_cache(self):
+        """验证缺失缓存时绑定邮箱验证码校验失败。"""
         from src.apps.auth.utils.authCodeUtils import check_bind_otp_email_code
         self.assertFalse(check_bind_otp_email_code(self.admin_user, '123456'))
 
     def test_check_unbind_otp_email_code_valid(self):
+        """验证匹配的解绑邮箱缓存验证码通过校验。"""
         from src.apps.auth.utils.authCodeUtils import check_unbind_otp_email_code
         from django.core.cache import cache
         cache.set(f"{CACHE_KEY_UNBIND_OTP_EMAIL}_{self.admin_user.id}", {
@@ -870,6 +955,7 @@ class AuthCodeUtilsTests(BaseTestCase):
         self.assertTrue(check_unbind_otp_email_code(self.admin_user, '654321'))
 
     def test_check_unbind_otp_email_code_invalid(self):
+        """验证不匹配的解绑邮箱缓存验证码校验失败。"""
         from src.apps.auth.utils.authCodeUtils import check_unbind_otp_email_code
         from django.core.cache import cache
         cache.set(f"{CACHE_KEY_UNBIND_OTP_EMAIL}_{self.admin_user.id}", {
@@ -893,9 +979,12 @@ class AuthCodeUtilsTests(BaseTestCase):
     },
 )
 class OTPBindTests(BaseTestCase):
+    """OTP 绑定邮箱发送、校验与确认接口测试。"""
+
     @patch('src.apps.auth.api.otp.otp_bind.send_bind_otp_email', return_value=True)
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_send_email_code_success(self, mock_is_binding, mock_send):
+        """验证发送绑定邮箱验证码成功返回 status 1。"""
         from django.core.cache import cache
         cache.delete(f"{CACHE_KEY_BIND_OTP_EMAIL}_{self.admin_user.id}")
         self.auth_client()
@@ -906,6 +995,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=True)
     def test_send_email_code_already_bound(self, mock_is_binding):
+        """验证已绑定 OTP 时发送绑定邮箱验证码失败。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/bind/send-email')
         data = resp.json()
@@ -914,6 +1004,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_send_email_code_cooldown(self, mock_is_binding):
+        """验证冷却期内发送绑定邮箱验证码失败。"""
         from django.core.cache import cache
         import time
         cache.set(f"{CACHE_KEY_BIND_OTP_EMAIL}_{self.admin_user.id}", {
@@ -930,6 +1021,7 @@ class OTPBindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_bind.send_bind_otp_email', return_value=False)
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_send_email_code_send_failure(self, mock_is_binding, mock_send):
+        """验证邮件发送失败返回 status -1。"""
         from django.core.cache import cache
         cache.delete(f"{CACHE_KEY_BIND_OTP_EMAIL}_{self.admin_user.id}")
         self.auth_client()
@@ -940,6 +1032,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=True)
     def test_check_email_code_already_bound(self, mock_is_binding):
+        """验证已绑定时校验绑定邮箱验证码失败。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/bind/verify-email', {
             'code': '123456'
@@ -951,6 +1044,7 @@ class OTPBindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_bind.check_bind_otp_email_code', return_value=False)
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_check_email_code_invalid(self, mock_is_binding, mock_check):
+        """验证无效绑定邮箱验证码返回 status 0。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/bind/verify-email', {
             'code': 'wrong'
@@ -962,6 +1056,7 @@ class OTPBindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_bind.check_bind_otp_email_code', return_value=True)
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_check_email_code_starts_two_factor_bind(self, mock_is_binding, mock_check):
+        """验证有效绑定邮箱验证码启动 2FA 绑定并返回二维码数据。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp_bind.start_two_factor_bind', return_value={
             'success': True,
@@ -980,6 +1075,7 @@ class OTPBindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_bind.check_bind_otp_email_code', return_value=True)
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_check_email_code_reports_bind_state_error(self, mock_is_binding, mock_check):
+        """验证启动绑定时的状态错误以 status 0 返回。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp_bind.start_two_factor_bind', return_value={
             'success': False,
@@ -996,6 +1092,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=True)
     def test_bind_otp_check_already_bound(self, mock_is_binding):
+        """验证已绑定时确认 OTP 绑定失败。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/bind', {
             'code': '123456'
@@ -1006,6 +1103,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_bind_otp_check_missing_code(self, mock_is_binding):
+        """验证确认 OTP 绑定缺少验证码返回 status -1。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/bind', {}, format='json')
         data = resp.json()
@@ -1013,6 +1111,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_bind_otp_check_no_otp_record(self, mock_is_binding):
+        """验证缺少 2FA 服务商时返回不可用提示。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/bind', {
             'code': '123456'
@@ -1023,6 +1122,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_bind_otp_check_bind_state_invalid(self, mock_is_binding):
+        """验证绑定确认状态无效时返回 status 0。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp_bind.confirm_two_factor_bind', return_value={
             'success': False,
@@ -1039,6 +1139,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_bind_otp_check_invalid_code(self, mock_is_binding):
+        """验证无效确认 OTP 码返回 status 0。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp_bind.confirm_two_factor_bind', return_value={
             'success': False,
@@ -1055,6 +1156,7 @@ class OTPBindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_bind.user_otp_is_binding', return_value=False)
     def test_bind_otp_check_success(self, mock_is_binding):
+        """验证有效确认 OTP 码完成绑定并返回 status 1。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp_bind.confirm_two_factor_bind', return_value={'success': True}) as mock_confirm:
             resp = self.client.post('/api/auth/otp/bind', {
@@ -1079,8 +1181,11 @@ class OTPBindTests(BaseTestCase):
     },
 )
 class OTPUnbindTests(BaseTestCase):
+    """OTP 解绑邮箱发送与确认解绑接口测试。"""
+
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=False)
     def test_unbind_send_code_not_bound(self, mock_is_binding):
+        """验证未绑定时发送解绑邮箱验证码返回 status 0。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/unbind/send-email')
         data = resp.json()
@@ -1089,6 +1194,7 @@ class OTPUnbindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=True)
     def test_unbind_send_code_cooldown(self, mock_is_binding):
+        """验证冷却期内发送解绑邮箱验证码返回 status 0。"""
         from django.core.cache import cache
         import time
         cache.set(f"{CACHE_KEY_UNBIND_OTP_EMAIL}_{self.admin_user.id}", {
@@ -1105,6 +1211,7 @@ class OTPUnbindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_unbind.send_unbind_otp_email', return_value=True)
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=True)
     def test_unbind_send_code_success(self, mock_is_binding, mock_send):
+        """验证发送解绑邮箱验证码成功返回 status 1。"""
         from django.core.cache import cache
         cache.delete(f"{CACHE_KEY_UNBIND_OTP_EMAIL}_{self.admin_user.id}")
         self.auth_client()
@@ -1116,6 +1223,7 @@ class OTPUnbindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_unbind.send_unbind_otp_email', return_value=False)
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=True)
     def test_unbind_send_code_failure(self, mock_is_binding, mock_send):
+        """验证解绑邮箱验证码发送失败返回 status -1。"""
         from django.core.cache import cache
         cache.delete(f"{CACHE_KEY_UNBIND_OTP_EMAIL}_{self.admin_user.id}")
         self.auth_client()
@@ -1126,6 +1234,7 @@ class OTPUnbindTests(BaseTestCase):
 
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=False)
     def test_unbind_otp_not_bound(self, mock_is_binding):
+        """验证未绑定时执行解绑返回 status 0。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/unbind', {
             'code': '123456'
@@ -1137,6 +1246,7 @@ class OTPUnbindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_unbind.check_unbind_otp_email_code', return_value=False)
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=True)
     def test_unbind_otp_invalid_code(self, mock_is_binding, mock_check):
+        """验证解绑邮箱验证码错误返回 status 0。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/unbind', {
             'code': 'wrong'
@@ -1148,6 +1258,7 @@ class OTPUnbindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_unbind.check_unbind_otp_email_code', return_value=True)
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=True)
     def test_unbind_otp_success(self, mock_is_binding, mock_check):
+        """验证有效解绑邮箱验证码成功解绑并返回 status 1。"""
         self.auth_client()
         with patch('src.apps.auth.api.otp.otp_unbind.unbind_two_factor', return_value={'success': True}) as mock_unbind:
             resp = self.client.post('/api/auth/otp/unbind', {
@@ -1161,20 +1272,24 @@ class OTPUnbindTests(BaseTestCase):
     @patch('src.apps.auth.api.otp.otp_unbind.check_unbind_otp_email_code', return_value=True)
     @patch('src.apps.auth.api.otp.otp_unbind.user_otp_is_binding', return_value=True)
     def test_unbind_otp_missing_code(self, mock_is_binding, mock_check):
+        """验证解绑请求缺少验证码时返回 status -1。"""
         self.auth_client()
         resp = self.client.post('/api/auth/otp/unbind', {}, format='json')
         data = resp.json()
         self.assertEqual(data['status'], -1)
-        # Missing code raises KeyError, caught by exception handler as server error
+        # 缺少 code 会触发 KeyError，由全局异常处理捕获为服务器内部错误。
         self.assertIn('服务器内部错误', self._get_message_text(data))
 
 
 class AuthMiddlewarePluginRouteTests(BaseTestCase):
+    """认证中间件对插件动态路由的放行与拦截测试。"""
+
     @patch('src.middleware.AuthMiddleware.verify_token')
     def test_protected_route_returns_503_when_token_revocation_backend_is_down(
         self,
         verify_token_mock,
     ):
+        """验证撤销状态后端不可用时受保护路由返回 503。"""
         from src.middleware.AuthMiddleware import AuthMiddleware
         from src.util.jwtUtils import TokenBackendUnavailable
 
@@ -1190,6 +1305,7 @@ class AuthMiddlewarePluginRouteTests(BaseTestCase):
         self.assertEqual(response.data['code'], 'AUTH_BACKEND_UNAVAILABLE')
 
     def test_allow_any_dynamic_plugin_route_skips_jwt_auth(self):
+        """验证标记 allowAny 的插件动态路由跳过 JWT 认证。"""
         from src.middleware.AuthMiddleware import AuthMiddleware
         from src.apps.plugin.core.registry import PluginRegistry
 
@@ -1258,7 +1374,10 @@ class AuthMiddlewarePluginRouteTests(BaseTestCase):
 
 
 class WsTicketPathTests(BaseTestCase):
+    """WebSocket/SSE 票据路径白名单与权限测试。"""
+
     def test_ws_ticket_allows_registered_realtime_paths(self):
+        """验证已注册的实时通道路径均可签发票据。"""
         self.auth_client()
         allowed_paths = [
             "/ws/node/terminal/node-1/",
@@ -1278,6 +1397,7 @@ class WsTicketPathTests(BaseTestCase):
             self.assertTrue(data["data"]["ticket"], ticket_path)
 
     def test_ws_ticket_rejects_unknown_http_path(self):
+        """验证未注册的 HTTP 路径申请票据返回 400 INVALID_PATH。"""
         self.auth_client()
 
         resp = self.client.post("/api/auth/ws-ticket", {"path": "/api/audit/operations"}, format="json")
@@ -1317,15 +1437,30 @@ class WsTicketPathTests(BaseTestCase):
 
 
 class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
+    """WebSocket JWT 认证中间件测试。"""
+
     def test_missing_websocket_auth_closes_connection(self):
+        """验证缺少 WebSocket 认证参数时以 4001 关闭连接。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
 
         sent = []
 
         async def inner(scope, receive, send):
+            """记录内层应用被调用的占位协程。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             sent.append({'type': 'inner'})
 
         async def send(message):
+            """收集中间件发送的 ASGI 消息。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             sent.append(message)
 
         middleware = JWTAuthMiddleware(inner)
@@ -1339,14 +1474,27 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         self.assertEqual(sent, [{'type': 'websocket.close', 'code': 4001}])
 
     def test_ws_ticket_parameter_does_not_authenticate(self):
+        """验证旧版 ticket 查询参数不能用于 WebSocket 认证。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
 
         sent = []
 
         async def inner(scope, receive, send):
+            """记录内层应用被调用的占位协程。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             sent.append({'type': 'inner'})
 
         async def send(message):
+            """收集中间件发送的 ASGI 消息。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             sent.append(message)
 
         middleware = JWTAuthMiddleware(inner)
@@ -1360,6 +1508,7 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         self.assertEqual(sent, [{'type': 'websocket.close', 'code': 4001}])
 
     def test_ws_jwt_query_token_authenticates(self):
+        """验证查询参数中的有效 JWT 可通过 WebSocket 认证。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         from src.util.jwtUtils import generate_access_token
 
@@ -1367,9 +1516,21 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         scopes = []
 
         async def inner(scope, receive, send):
+            """记录认证通过后传入内层应用的 ASGI 作用域。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             scopes.append(scope)
 
         async def send(message):
+            """忽略出站 ASGI 消息的占位回调。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             return None
 
         middleware = JWTAuthMiddleware(inner)
@@ -1384,6 +1545,7 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         self.assertEqual(scopes[0]['user_id'], self.admin_user.id)
 
     def test_ws_jwt_authorization_header_can_be_reused(self):
+        """验证 Authorization 请求头中的 JWT 可在多次连接中复用。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         from src.util.jwtUtils import generate_access_token
 
@@ -1391,9 +1553,21 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         scopes = []
 
         async def inner(scope, receive, send):
+            """记录认证通过后传入内层应用的 ASGI 作用域。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             scopes.append(scope)
 
         async def send(message):
+            """忽略出站 ASGI 消息的占位回调。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             return None
 
         middleware = JWTAuthMiddleware(inner)
@@ -1413,14 +1587,27 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         self.assertEqual(scopes[0]['user_id'], self.admin_user.id)
 
     def test_ws_jwt_invalid_token_closes_connection(self):
+        """验证无效 JWT 以 4001 关闭 WebSocket 连接。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
 
         sent = []
 
         async def inner(scope, receive, send):
+            """记录内层应用被调用的占位协程。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             sent.append({'type': 'inner'})
 
         async def send(message):
+            """收集中间件发送的 ASGI 消息。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             sent.append(message)
 
         middleware = JWTAuthMiddleware(inner)
@@ -1434,6 +1621,7 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         self.assertEqual(sent, [{'type': 'websocket.close', 'code': 4001}])
 
     def test_ws_jwt_expired_token_closes_connection(self):
+        """验证过期 JWT 以 4001 关闭 WebSocket 连接。"""
         import time
         import uuid
         import jwt
@@ -1444,9 +1632,21 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
         sent = []
 
         async def inner(scope, receive, send):
+            """记录内层应用被调用的占位协程。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             sent.append({'type': 'inner'})
 
         async def send(message):
+            """收集中间件发送的 ASGI 消息。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             sent.append(message)
 
         expired_token = jwt.encode({
@@ -1483,7 +1683,10 @@ class WebSocketAuthMiddlewareTests(TransactionBaseTestCase):
     },
 )
 class WebSocketAuthMiddlewareThreadedTests(TransactionTestCase):
+    """WebSocket 认证中间件异步 ORM 线程安全测试。"""
+
     def test_ws_jwt_session_token_authenticates_without_async_orm_warning(self):
+        """验证带会话 ID 的 WebSocket JWT 鉴权不触发异步 ORM 告警。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         from src.util.jwtUtils import generate_access_token
 
@@ -1499,14 +1702,31 @@ class WebSocketAuthMiddlewareThreadedTests(TransactionTestCase):
         scopes = []
 
         async def inner(scope, receive, send):
+            """记录认证通过后传入内层应用的 ASGI 作用域。
+
+            Args:
+                scope: ASGI 连接作用域。
+                receive: ASGI 接收回调。
+                send: ASGI 发送回调。
+            """
             scopes.append(scope)
 
         async def send(message):
+            """忽略出站 ASGI 消息的占位回调。
+
+            Args:
+                message: ASGI 出站消息字典。
+            """
             return None
 
         middleware = JWTAuthMiddleware(inner)
 
         def validate_token_session_side_effect(payload):
+            """模拟在会话校验路径内执行同步 ORM 查询。
+
+            Args:
+                payload: 已验证的 JWT 令牌载荷。
+            """
             from src.apps.user_manager.models import User
             User.objects.count()
 

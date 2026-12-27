@@ -10,9 +10,17 @@ from src.apps.group.playbook.services.seed_templates import seed_default_templat
 
 
 class Command(BaseCommand):
+    """填充默认 Playbook 命令模板的管理命令。"""
+
     help = "填充默认 Playbook 命令模板"
 
     def handle(self, *args, **options):
+        """执行命令模板播种并输出统计结果。
+
+        Args:
+            *args: 位置参数（未使用）。
+            **options: 命令选项（未使用）。
+        """
         self.stdout.write("开始填充默认命令模板...")
         created, skipped = seed_default_templates()
         self.stdout.write(

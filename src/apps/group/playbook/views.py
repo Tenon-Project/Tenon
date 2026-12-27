@@ -39,7 +39,14 @@ from src.apps.user_manager.util.userUtils import get_user_by_id
 
 
 def _serialize_template(template):
-    """序列化模板为字典。"""
+    """序列化命令模板为字典。
+
+    Args:
+        template: CommandTemplate 实例。
+
+    Returns:
+        模板字段字典。
+    """
     owner_name = None
     if template.owner:
         owner_name = template.owner.userName
@@ -58,7 +65,14 @@ def _serialize_template(template):
 
 
 def _serialize_playbook(playbook):
-    """序列化Playbook为字典。"""
+    """序列化 Playbook 及其步骤为字典。
+
+    Args:
+        playbook: Playbook 实例。
+
+    Returns:
+        包含步骤列表的 Playbook 字段字典。
+    """
     owner_name = None
     if playbook.owner:
         owner_name = playbook.owner.userName
@@ -90,7 +104,14 @@ def _serialize_playbook(playbook):
 
 
 def _serialize_run(run):
-    """序列化PlaybookRun为字典。"""
+    """序列化 PlaybookRun 及其步骤运行记录为字典。
+
+    Args:
+        run: PlaybookRun 实例。
+
+    Returns:
+        包含步骤运行记录的 PlaybookRun 字段字典。
+    """
     owner_name = None
     if run.started_by:
         owner_name = run.started_by.userName
@@ -123,7 +144,14 @@ def _serialize_run(run):
 
 
 def _visible_run_queryset(request):
-    """运行记录始终按当前最终用户的集群对象范围过滤。"""
+    """按当前最终用户的集群对象范围过滤运行记录查询集。
+
+    Args:
+        request: 当前 DRF 请求对象。
+
+    Returns:
+        限定在可见集群范围内的 PlaybookRun QuerySet。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     visible_group_ids = GroupAccessRepository.visible_group_ids_for_user(user)
     return PlaybookRun.objects.select_related(
@@ -132,6 +160,8 @@ def _visible_run_queryset(request):
 
 
 class TemplateListCreateAPIView(SerializerAPIView):
+    """命令模板列表查询与创建接口。"""
+
     query_serializer_classes = {"get": TemplateListQuerySerializer}
     request_serializer_classes = {"post": TemplateCreateSerializer}
     response_serializer_classes = {
@@ -142,6 +172,14 @@ class TemplateListCreateAPIView(SerializerAPIView):
     @extend_schema(parameters=[TemplateListQuerySerializer], responses=TemplateListResponseSerializer)
     @api_permission(PERM_PLAYBOOK_READ)
     def get(self, request):
+        """分页查询命令模板列表。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+
+        Returns:
+            包含分页信息与模板列表的 API 响应。
+        """
         params = request.validated_query_params or request.query_params
         page = int(params.get("page", 1))
         page_size = int(params.get("pageSize", 20))
@@ -157,6 +195,14 @@ class TemplateListCreateAPIView(SerializerAPIView):
     @extend_schema(request=TemplateCreateSerializer, responses=PlaybookMessageResponseSerializer)
     @api_permission(PERM_PLAYBOOK_EDIT)
     def post(self, request):
+        """创建新的命令模板。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+
+        Returns:
+            包含新建模板 UUID 或参数校验错误的 API 响应。
+        """
         req = request.validated_data
         name = req.get("name", "").strip()
         body = req.get("body", "").strip()
@@ -175,6 +221,8 @@ class TemplateListCreateAPIView(SerializerAPIView):
 
 
 class TemplateDetailAPIView(SerializerAPIView):
+    """命令模板详情查询、更新与删除接口。"""
+
     request_serializer_classes = {"put": TemplateUpdateSerializer}
     response_serializer_classes = {
         "get": TemplateDetailResponseSerializer,
@@ -185,6 +233,15 @@ class TemplateDetailAPIView(SerializerAPIView):
     @extend_schema(responses=TemplateDetailResponseSerializer)
     @api_permission(PERM_PLAYBOOK_READ)
     def get(self, request, template_uuid):
+        """获取指定命令模板详情。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            template_uuid: 模板 UUID 字符串。
+
+        Returns:
+            模板详情或不存在错误的 API 响应。
+        """
         template = TemplateService.get_template(template_uuid=template_uuid)
         if not template:
             return api_fail(message=i18n_text(MSG_REQUEST_INVALID, fallback="模板不存在"))
@@ -193,6 +250,15 @@ class TemplateDetailAPIView(SerializerAPIView):
     @extend_schema(request=TemplateUpdateSerializer, responses=PlaybookMessageResponseSerializer)
     @api_permission(PERM_PLAYBOOK_EDIT)
     def put(self, request, template_uuid):
+        """更新指定命令模板。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            template_uuid: 模板 UUID 字符串。
+
+        Returns:
+            更新后的模板数据或不存在错误的 API 响应。
+        """
         req = request.validated_data
         updated = TemplateService.update_template(template_uuid=template_uuid, **req)
         if not updated:
@@ -202,6 +268,15 @@ class TemplateDetailAPIView(SerializerAPIView):
     @extend_schema(responses=PlaybookMessageResponseSerializer)
     @api_permission(PERM_PLAYBOOK_EDIT)
     def delete(self, request, template_uuid):
+        """删除指定命令模板。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            template_uuid: 模板 UUID 字符串。
+
+        Returns:
+            删除成功或不存在错误的 API 响应。
+        """
         deleted = TemplateService.delete_template(template_uuid=template_uuid)
         if not deleted:
             return api_fail(message=i18n_text(MSG_REQUEST_INVALID, fallback="模板不存在"))
@@ -209,6 +284,8 @@ class TemplateDetailAPIView(SerializerAPIView):
 
 
 class PlaybookListCreateAPIView(SerializerAPIView):
+    """Playbook 列表查询与创建接口。"""
+
     query_serializer_classes = {"get": PlaybookListQuerySerializer}
     request_serializer_classes = {"post": PlaybookCreateSerializer}
     response_serializer_classes = {
@@ -219,6 +296,14 @@ class PlaybookListCreateAPIView(SerializerAPIView):
     @extend_schema(parameters=[PlaybookListQuerySerializer], responses=PlaybookListResponseSerializer)
     @api_permission(PERM_PLAYBOOK_READ)
     def get(self, request):
+        """分页查询 Playbook 列表。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+
+        Returns:
+            包含分页信息与 Playbook 列表的 API 响应。
+        """
         params = request.validated_query_params or request.query_params
         page = int(params.get("page", 1))
         page_size = int(params.get("pageSize", 20))
@@ -234,6 +319,14 @@ class PlaybookListCreateAPIView(SerializerAPIView):
     @extend_schema(request=PlaybookCreateSerializer, responses=PlaybookMessageResponseSerializer)
     @api_permission(PERM_PLAYBOOK_EDIT)
     def post(self, request):
+        """创建新的 Playbook。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+
+        Returns:
+            包含新建 Playbook UUID 或校验错误的 API 响应。
+        """
         req = request.validated_data
         name = req.get("name", "").strip()
         if not name:
@@ -252,6 +345,8 @@ class PlaybookListCreateAPIView(SerializerAPIView):
 
 
 class PlaybookDetailAPIView(SerializerAPIView):
+    """Playbook 详情查询、更新与删除接口。"""
+
     request_serializer_classes = {"put": PlaybookUpdateSerializer}
     response_serializer_classes = {
         "get": PlaybookDetailResponseSerializer,
@@ -262,6 +357,15 @@ class PlaybookDetailAPIView(SerializerAPIView):
     @extend_schema(responses=PlaybookDetailResponseSerializer)
     @api_permission(PERM_PLAYBOOK_READ)
     def get(self, request, playbook_uuid):
+        """获取指定 Playbook 详情。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            playbook_uuid: Playbook UUID 字符串。
+
+        Returns:
+            Playbook 详情或不存在错误的 API 响应。
+        """
         playbook = PlaybookService.get_playbook(playbook_uuid=playbook_uuid)
         if not playbook:
             return api_fail(message=i18n_text(MSG_REQUEST_INVALID, fallback="Playbook不存在"))
@@ -270,6 +374,15 @@ class PlaybookDetailAPIView(SerializerAPIView):
     @extend_schema(request=PlaybookUpdateSerializer, responses=PlaybookMessageResponseSerializer)
     @api_permission(PERM_PLAYBOOK_EDIT)
     def put(self, request, playbook_uuid):
+        """更新指定 Playbook。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            playbook_uuid: Playbook UUID 字符串。
+
+        Returns:
+            更新后的 Playbook 数据或不存在错误的 API 响应。
+        """
         req = request.validated_data
         updated = PlaybookService.update_playbook(playbook_uuid=playbook_uuid, **req)
         if not updated:
@@ -279,6 +392,15 @@ class PlaybookDetailAPIView(SerializerAPIView):
     @extend_schema(responses=PlaybookMessageResponseSerializer)
     @api_permission(PERM_PLAYBOOK_EDIT)
     def delete(self, request, playbook_uuid):
+        """删除指定 Playbook。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            playbook_uuid: Playbook UUID 字符串。
+
+        Returns:
+            删除成功或不存在错误的 API 响应。
+        """
         deleted = PlaybookService.delete_playbook(playbook_uuid=playbook_uuid)
         if not deleted:
             return api_fail(message=i18n_text(MSG_REQUEST_INVALID, fallback="Playbook不存在"))
@@ -286,6 +408,8 @@ class PlaybookDetailAPIView(SerializerAPIView):
 
 
 class PlaybookRunAPIView(SerializerAPIView):
+    """Playbook 执行与只读预演接口。"""
+
     request_serializer_classes = {"post": PlaybookRunRequestSerializer}
     response_serializer_classes = {
         "post": PlaybookRunActionResponseSerializer,
@@ -294,6 +418,15 @@ class PlaybookRunAPIView(SerializerAPIView):
     @extend_schema(request=PlaybookRunRequestSerializer, responses=PlaybookRunActionResponseSerializer)
     @api_permission(PERM_PLAYBOOK_RUN)
     def post(self, request, playbook_uuid):
+        """触发 Playbook 执行或返回只读预演结果。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            playbook_uuid: Playbook UUID 字符串。
+
+        Returns:
+            预演结果、运行记录 UUID 或对应错误响应。
+        """
         req = request.validated_data
         target_group_id = req.get("target_group")
         variables = req.get("variables", {})
@@ -384,6 +517,8 @@ class PlaybookRunAPIView(SerializerAPIView):
 
 
 class PlaybookRunDetailAPIView(SerializerAPIView):
+    """Playbook 单次运行记录详情接口。"""
+
     response_serializer_classes = {
         "get": PlaybookRunResponseSerializer,
     }
@@ -391,6 +526,15 @@ class PlaybookRunDetailAPIView(SerializerAPIView):
     @extend_schema(responses=PlaybookRunResponseSerializer)
     @api_permission(PERM_PLAYBOOK_READ)
     def get(self, request, run_uuid):
+        """获取当前用户可见的 Playbook 运行记录详情。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+            run_uuid: 运行记录 UUID 字符串。
+
+        Returns:
+            运行记录详情或不存在错误的 API 响应。
+        """
         run = _visible_run_queryset(request).filter(uuid=run_uuid).first()
         if not run:
             return api_fail(
@@ -414,6 +558,14 @@ class PlaybookRunListAPIView(SerializerAPIView):
     )
     @api_permission(PERM_PLAYBOOK_READ)
     def get(self, request):
+        """分页查询当前用户可见的 Playbook 运行历史。
+
+        Args:
+            request: 当前 HTTP 请求对象。
+
+        Returns:
+            包含分页信息、总数与运行记录列表的 API 响应。
+        """
         params = request.validated_query_params
         page = params["page"]
         page_size = params["pageSize"]

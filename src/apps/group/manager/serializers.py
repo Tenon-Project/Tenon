@@ -6,17 +6,20 @@ from src.util.drf_serializers import RejectUnknownFieldsMixin
 
 
 class GroupListQuerySerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """集群列表查询参数序列化器。"""
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="集群列表页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=DEFAULT_MAX_PAGE_SIZE, help_text="每页集群数量")
     search = serializers.CharField(required=False, allow_blank=True, default="", help_text="集群搜索关键词")
 
 
 class GroupRuleWeekSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """集群值班规则星期项序列化器。"""
     title = serializers.CharField(required=False, allow_blank=True, help_text="值班规则星期显示名称")
     value = serializers.CharField(required=False, allow_blank=True, help_text="值班规则星期值")
 
 
 class GroupRuleUserSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """集群值班规则用户项序列化器。"""
     id = serializers.IntegerField(required=False, help_text="值班规则用户 ID")
     userName = serializers.CharField(required=False, allow_blank=True, help_text="值班规则用户名")
 
@@ -35,7 +38,20 @@ class GroupRuleUserSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     }
 )
 class GroupNodeInputField(serializers.Field):
+    """接受 UUID 字符串或 ``{"uuid": ...}`` 对象的节点输入字段。"""
+
     def to_internal_value(self, data):
+        """校验并归一化节点 UUID 输入。
+
+        Args:
+            data: UUID 字符串或仅含 ``uuid`` 键的字典。
+
+        Returns:
+            标准化后的 UUID 字符串。
+
+        Raises:
+            serializers.ValidationError: 包含未知字段、缺失或 UUID 格式不合法时抛出。
+        """
         if isinstance(data, dict):
             unknown_fields = sorted(set(data.keys()) - {"uuid"})
             if unknown_fields:
@@ -54,10 +70,19 @@ class GroupNodeInputField(serializers.Field):
             raise serializers.ValidationError("节点UUID格式不合法") from exc
 
     def to_representation(self, value):
+        """原样返回节点 UUID 表示值。
+
+        Args:
+            value: 待序列化的节点值。
+
+        Returns:
+            原始表示值。
+        """
         return value
 
 
 class GroupRuleSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """集群值班规则输入序列化器。"""
     week = serializers.ListField(
         child=serializers.ChoiceField(
             choices=("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),
@@ -80,6 +105,7 @@ class GroupRuleSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
 
 
 class GroupCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """创建集群请求序列化器。"""
     group_name = serializers.CharField(required=True, allow_blank=False, help_text="待创建集群名称")
     group_desc = serializers.CharField(
         required=False,
@@ -105,11 +131,23 @@ class GroupCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     )
 
     def validate_group_nodes(self, value):
+        """校验节点 UUID 列表不包含重复项。
+
+        Args:
+            value: 已归一化的节点 UUID 列表。
+
+        Returns:
+            通过校验的节点 UUID 列表。
+
+        Raises:
+            serializers.ValidationError: 存在重复节点 UUID 时抛出。
+        """
         if len(value) != len(set(value)):
             raise serializers.ValidationError("节点列表不能包含重复 UUID")
         return value
 
 class GroupUpdateSerializer(GroupCreateSerializer):
+    """更新集群请求序列化器。"""
     group_id = serializers.IntegerField(required=False, help_text="待更新集群 ID")
     group_nodes = serializers.ListField(
         child=GroupNodeInputField(),
@@ -121,11 +159,13 @@ class GroupUpdateSerializer(GroupCreateSerializer):
 
 
 class GroupDeleteSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """删除集群请求序列化器。"""
     group_id = serializers.IntegerField(required=False, help_text="待删除集群 ID")
     code = serializers.CharField(required=False, allow_blank=False, help_text="删除集群 OTP 验证码")
 
 
 class GroupListItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群列表项响应序列化器。"""
     group_id = serializers.IntegerField(help_text="集群 ID")
     group_name = serializers.CharField(allow_blank=True, allow_null=True, help_text="集群名称")
     group_leader = serializers.CharField(allow_blank=True, allow_null=True, help_text="集群负责人名称")
@@ -133,31 +173,37 @@ class GroupListItemSerializer(PassthroughRepresentationMixin, serializers.Serial
 
 
 class GroupListDataSerializer(PaginationDataSerializer):
+    """集群分页列表响应数据序列化器。"""
     list = GroupListItemSerializer(many=True, help_text="集群列表内容")
 
 
 class GroupLeaderDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群负责人信息响应序列化器。"""
     id = serializers.IntegerField(help_text="集群负责人用户 ID")
     userName = serializers.CharField(allow_blank=True, allow_null=True, help_text="集群负责人用户名")
 
 
 class GroupNodeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群成员节点摘要响应序列化器。"""
     uuid = serializers.CharField(help_text="集群节点 UUID")
     name = serializers.CharField(allow_blank=True, allow_null=True, help_text="集群节点名称")
     online = serializers.BooleanField(help_text="节点当前是否在线")
 
 
 class GroupWeekDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """值班星期响应序列化器。"""
     title = serializers.CharField(help_text="值班星期显示名称")
     value = serializers.CharField(help_text="值班星期值")
 
 
 class GroupRuleUserDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """值班用户响应序列化器。"""
     id = serializers.IntegerField(help_text="值班用户 ID")
     userName = serializers.CharField(allow_blank=True, allow_null=True, help_text="值班用户名")
 
 
 class GroupRuleDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群值班规则响应序列化器。"""
     week = GroupWeekDataSerializer(many=True, help_text="集群值班星期列表")
     start_time = serializers.CharField(help_text="集群值班开始时间")
     end_time = serializers.CharField(help_text="集群值班结束时间")
@@ -165,6 +211,7 @@ class GroupRuleDataSerializer(PassthroughRepresentationMixin, serializers.Serial
 
 
 class GroupDetailDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群详情响应数据序列化器。"""
     group_id = serializers.IntegerField(help_text="集群 ID")
     group_name = serializers.CharField(allow_blank=True, allow_null=True, help_text="集群名称")
     group_leader = GroupLeaderDataSerializer(help_text="集群负责人")
@@ -174,6 +221,7 @@ class GroupDetailDataSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class ClusterWorkspaceOverviewSummarySerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群工作区总览汇总响应序列化器。"""
     group_count = serializers.IntegerField(help_text="可见集群总数")
     healthy_group_count = serializers.IntegerField(help_text="健康集群数量")
     warning_group_count = serializers.IntegerField(help_text="告警集群数量")
@@ -186,6 +234,7 @@ class ClusterWorkspaceOverviewSummarySerializer(PassthroughRepresentationMixin, 
 
 
 class ClusterWorkspaceOverviewClusterSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群工作区单个集群状态响应序列化器。"""
     group_id = serializers.IntegerField(help_text="集群 ID")
     group_name = serializers.CharField(help_text="集群名称")
     group_desc = serializers.CharField(allow_blank=True, help_text="集群描述")
@@ -205,6 +254,7 @@ class ClusterWorkspaceOverviewClusterSerializer(PassthroughRepresentationMixin, 
 
 
 class ClusterWorkspaceAttentionSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群工作区待关注项响应序列化器。"""
     kind = serializers.ChoiceField(choices=("offline", "alarm", "maintenance", "task"), help_text="关注项类型")
     level = serializers.ChoiceField(choices=("critical", "warning", "info"), help_text="关注等级")
     group_id = serializers.IntegerField(help_text="所属集群 ID")
@@ -214,6 +264,7 @@ class ClusterWorkspaceAttentionSerializer(PassthroughRepresentationMixin, serial
 
 
 class ClusterWorkspaceOverviewDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """集群工作区总览响应数据序列化器。"""
     summary = ClusterWorkspaceOverviewSummarySerializer(help_text="集群工作区汇总")
     clusters = ClusterWorkspaceOverviewClusterSerializer(many=True, help_text="集群资源与健康对比")
     attention = ClusterWorkspaceAttentionSerializer(many=True, help_text="需要优先处理的事项")
@@ -245,6 +296,7 @@ GroupMessageResponseSerializer = response_serializer(
 
 
 class GroupTagItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点组标签项响应序列化器。"""
     id = serializers.IntegerField(help_text="标签 ID")
     tag_name = serializers.CharField(allow_blank=True, allow_null=True, help_text="标签名")
     key = serializers.CharField(help_text="标签键")
@@ -253,6 +305,7 @@ class GroupTagItemSerializer(PassthroughRepresentationMixin, serializers.Seriali
 
 
 class GroupTagListDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点组标签列表响应数据序列化器。"""
     tags = GroupTagItemSerializer(many=True, help_text="节点组标签列表")
 
 
@@ -265,27 +318,32 @@ GroupTagListResponseSerializer = response_serializer(
 
 
 class GroupRuleConditionSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """动态规则叶子条件输入序列化器。"""
     key = serializers.CharField(help_text="条件键（标签键或属性键）")
     op = serializers.CharField(help_text="操作符（=, !=, in, not_in, contains, starts_with, ends_with）")
     value = serializers.JSONField(help_text="条件值")
 
 
 class GroupRuleExpressionSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """动态规则组合表达式输入序列化器。"""
     all = GroupRuleConditionSerializer(many=True, required=False, help_text="所有条件均满足")
     any = GroupRuleConditionSerializer(many=True, required=False, help_text="任一条件满足")
     not_expression = GroupRuleConditionSerializer(required=False, help_text="取反条件", source="not")
 
 
 class GroupRuleRequestSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """节点组动态规则创建或更新请求序列化器。"""
     kind = serializers.ChoiceField(choices=["static", "dynamic"], help_text="规则类型")
     expression = serializers.JSONField(required=False, default=dict, help_text="规则表达式")
 
 
 class GroupRulePreviewRequestSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """节点组动态规则预览请求序列化器。"""
     expression = serializers.JSONField(required=True, help_text="待预览的动态规则表达式")
 
 
 class GroupRuleDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点组动态规则响应数据序列化器。"""
     id = serializers.IntegerField(help_text="规则 ID")
     group_id = serializers.IntegerField(help_text="所属组 ID")
     kind = serializers.CharField(help_text="规则类型")
@@ -303,6 +361,7 @@ GroupRuleResponseSerializer = response_serializer(
 
 
 class ResolvedNodeItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """动态规则解析节点项响应序列化器。"""
     uuid = serializers.CharField(help_text="节点 UUID")
     name = serializers.CharField(allow_blank=True, allow_null=True, help_text="节点名称")
     resolved_at = serializers.DateTimeField(help_text="解析时间")
@@ -310,6 +369,7 @@ class ResolvedNodeItemSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class ResolvedNodesDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点组已解析节点列表响应数据序列化器。"""
     nodes = ResolvedNodeItemSerializer(many=True, help_text="已解析节点列表")
     total = serializers.IntegerField(help_text="节点总数")
     last_resolved_at = serializers.DateTimeField(allow_null=True, help_text="上次解析时间")

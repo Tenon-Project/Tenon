@@ -8,13 +8,26 @@ from src.apps.user_manager.models import User
 
 
 class Command(BaseCommand):
+    """将导出的节点组成员关系与访问策略导入 v1 数据表。"""
+
     help = "从 JSON 导入节点组访问数据到 v1 模型"
 
     def add_arguments(self, parser):
+        """注册 ``--input`` 与 ``--dry-run`` 命令选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--input", required=True, help="输入 JSON 文件路径")
         parser.add_argument("--dry-run", action="store_true", help="只预览不写入")
 
     def handle(self, *args, **options):
+        """加载导出的 JSON 数据并补齐缺失的 v1 成员关系与策略记录。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``input`` 和 ``dry_run`` 的已解析命令选项。
+        """
         with open(options["input"], encoding="utf-8") as f:
             data = json.load(f)
 

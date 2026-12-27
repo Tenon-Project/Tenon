@@ -21,10 +21,15 @@ DEFAULT_CLEANUP_BATCH_SIZE = 500
 
 
 def cleanup_expired_permissions(*, batch_size: int = DEFAULT_CLEANUP_BATCH_SIZE) -> dict[str, int]:
-    """按有界批次删除已过期的临时授权记录；无过期项时零写入，并合并触发单次缓存失效。
+    """按有界批次删除已过期的临时授权记录。
 
-    :param batch_size: 每张表每轮最多清理的记录条数
-    :return: 各类别清理计数与是否仍有剩余（``hasMore``）
+    无过期项时零写入，并合并触发单次缓存失效。
+
+    Args:
+        batch_size: 每张表每轮最多清理的记录条数。
+
+    Returns:
+        包含各类别清理计数与是否仍有剩余（``hasMore``）的字典。
     """
     from src.apps.auth.service import (
         bump_global_permission_version_in_tx,
@@ -41,6 +46,15 @@ def cleanup_expired_permissions(*, batch_size: int = DEFAULT_CLEANUP_BATCH_SIZE)
     has_more = False
 
     def _delete_expired_locked(model, owner_field: str) -> tuple[int, set[int], bool]:
+        """锁定并删除指定模型中最多 ``limit`` 条已过期记录。
+
+        Args:
+            model: 含有 ``expires_at`` 字段的 Django 模型类。
+            owner_field: 标识所属权限组或用户的外键列名。
+
+        Returns:
+            ``(删除条数, 受影响归属者 ID 集合, 是否仍有更多待清理记录)`` 三元组。
+        """
         cand_ids = list(
             model.objects.filter(expires_at__isnull=False, expires_at__lte=now)
             .order_by("id")
@@ -106,6 +120,7 @@ def cleanup_expired_permissions(*, batch_size: int = DEFAULT_CLEANUP_BATCH_SIZE)
             uid_snapshot = sorted(affected_user_ids)
 
             def _invalidate_affected_users() -> None:
+                """失效全部受影响用户的权限快照缓存。"""
                 for uid in uid_snapshot:
                     invalidate(uid)
 

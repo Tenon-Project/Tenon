@@ -25,10 +25,27 @@ ALERT_LEVELS = ("Warning", "Error", "Critical")
 
 
 def _number(value: object) -> float:
+    """将数值对象转为浮点数，非数值时返回 ``0.0``。
+
+    Args:
+        value: 待转换对象。
+
+    Returns:
+        转换后的浮点数。
+    """
     return float(value) if isinstance(value, (int, float)) else 0.0
 
 
 def _percent(numerator: object, denominator: object) -> float:
+    """计算保留一位小数的百分比数值。
+
+    Args:
+        numerator: 分子。
+        denominator: 分母。
+
+    Returns:
+        百分比数值；分母非正时返回 ``0.0``。
+    """
     denominator_value = _number(denominator)
     if denominator_value <= 0:
         return 0.0
@@ -36,10 +53,26 @@ def _percent(numerator: object, denominator: object) -> float:
 
 
 def _average(values: list[float]) -> float:
+    """计算浮点数列表的平均值（保留一位小数）。
+
+    Args:
+        values: 数值列表。
+
+    Returns:
+        平均值；空列表返回 ``0.0``。
+    """
     return round(sum(values) / len(values), 1) if values else 0.0
 
 
 def _disk_usage(usage: dict[str, Any]) -> float:
+    """从节点遥测字典汇总磁盘使用率百分比。
+
+    Args:
+        usage: 节点遥测数据字典。
+
+    Returns:
+        汇总后的磁盘使用率百分比。
+    """
     partitions = usage.get("disk_space")
     if not isinstance(partitions, list):
         return 0.0
@@ -53,6 +86,14 @@ def _disk_usage(usage: dict[str, Any]) -> float:
 
 
 def _accelerator_summary(usage: dict[str, Any]) -> tuple[int, int]:
+    """统计节点遥测中的加速器总数与忙数量。
+
+    Args:
+        usage: 节点遥测数据字典。
+
+    Returns:
+        由 ``(总数, 使用中数量)`` 组成的二元组。
+    """
     accelerators = usage.get("accelerators")
     if not isinstance(accelerators, list):
         return 0, 0
@@ -68,6 +109,16 @@ def _accelerator_summary(usage: dict[str, Any]) -> tuple[int, int]:
 
 
 def _health(*, member_count: int, online_count: int, warning_count: int) -> str:
+    """根据成员在线数与告警数推导集群健康状态。
+
+    Args:
+        member_count: 集群成员节点总数。
+        online_count: 在线节点数量。
+        warning_count: 未恢复告警数量。
+
+    Returns:
+        健康状态枚举值（``healthy``、``warning`` 或 ``critical``）。
+    """
     if member_count == 0 or online_count == 0:
         return "critical"
     if online_count < member_count or warning_count:
@@ -76,6 +127,14 @@ def _health(*, member_count: int, online_count: int, warning_count: int) -> str:
 
 
 def _is_online(node) -> bool:
+    """判断节点当前是否在线。
+
+    Args:
+        node: 节点实例。
+
+    Returns:
+        在线返回 ``True``，离线或缺失基础信息返回 ``False``。
+    """
     try:
         return bool(node.node_baseinfo.online)
     except Node_BaseInfo.DoesNotExist:
@@ -87,6 +146,14 @@ class ClusterWorkspaceOverviewService:
 
     @staticmethod
     def read(actor) -> dict[str, Any]:
+        """聚合当前用户可见集群的态势总览数据。
+
+        Args:
+            actor: 当前操作用户实例。
+
+        Returns:
+            包含 ``summary``、``clusters`` 与 ``attention`` 的总览字典。
+        """
         visible_group_ids = GroupAccessRepository.visible_group_ids_for_user(actor)
         groups = list(
             Node_Group.objects.filter(id__in=visible_group_ids)

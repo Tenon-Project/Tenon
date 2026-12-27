@@ -40,7 +40,11 @@ from src.util.messages import (
 
 
 def _track_queryset():
-    """构造带有序步骤预取的轨道查询集（单次查询加载全部步骤与权限组）。"""
+    """构造带有序步骤预取的轨道查询集（单次查询加载全部步骤与权限组）。
+
+    Returns:
+        以常数级查询加载轨道及其有序步骤的 Django 查询集。
+    """
     return PermissionTrack.objects.prefetch_related(
         Prefetch(
             "steps",
@@ -51,12 +55,26 @@ def _track_queryset():
 
 
 def _load_track(track_id: int) -> PermissionTrack | None:
-    """按 ID 加载已预取步骤的轨道。"""
+    """按 ID 加载已预取步骤的轨道。
+
+    Args:
+        track_id: 晋升轨道 ID。
+
+    Returns:
+        带有 ``ordered_steps`` 的 ``PermissionTrack`` 实例，不存在时返回 None。
+    """
     return _track_queryset().filter(id=track_id).first()
 
 
 def serialize_track(track: PermissionTrack) -> dict[str, Any]:
-    """序列化已预取 ``ordered_steps`` 的轨道（不产生额外查询）。"""
+    """序列化已预取 ``ordered_steps`` 的轨道（不产生额外查询）。
+
+    Args:
+        track: 带有 ``ordered_steps`` 属性的 ``PermissionTrack`` 实例。
+
+    Returns:
+        含轨道信息及有序步骤描述的字典。
+    """
     steps = track.ordered_steps
     return {
         "id": track.id,
@@ -83,7 +101,11 @@ def serialize_track(track: PermissionTrack) -> dict[str, Any]:
 
 
 def list_tracks() -> list[dict[str, Any]]:
-    """列出全部晋升轨道（常数级查询：轨道 1 条 + 步骤 1 条，与轨道数量无关）。"""
+    """列出全部晋升轨道（常数级查询：轨道 1 条 + 步骤 1 条，与轨道数量无关）。
+
+    Returns:
+        序列化后的晋升轨道字典列表。
+    """
     tracks = _track_queryset().order_by("-builtin", "id")
     return [serialize_track(t) for t in tracks]
 
@@ -96,6 +118,21 @@ def create_track(
     description: str = "",
     group_ids: Sequence[int] = (),
 ) -> dict[str, Any]:
+    """创建自定义晋升轨道及其有序权限组步骤。
+
+    Args:
+        operator: 执行创建的操作者用户。
+        name: 轨道唯一显示名称。
+        key: 可选显式唯一键，留空时由 ``name`` 推导。
+        description: 可选轨道描述。
+        group_ids: 构成轨道的有序权限组 ID 序列。
+
+    Returns:
+        新建轨道的序列化字典。
+
+    Raises:
+        PermissionServiceError: 名称/键为空、已存在或引用了不存在的权限组时抛出。
+    """
     from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
 
     clean_name = str(name or "").strip()
@@ -133,6 +170,21 @@ def update_track(
     description: str | None = None,
     group_ids: Sequence[int] | None = None,
 ) -> dict[str, Any]:
+    """更新现有晋升轨道的元数据和/或有序权限组步骤。
+
+    Args:
+        operator: 执行更新的操作者用户。
+        track_id: 目标晋升轨道 ID。
+        name: 可选新轨道唯一名称。
+        description: 可选新描述。
+        group_ids: 可选替换后的权限组 ID 序列。
+
+    Returns:
+        更新后轨道的序列化字典。
+
+    Raises:
+        PermissionServiceError: 轨道不存在、名称冲突或引用了不存在的权限组时抛出。
+    """
     from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
 
     with transaction.atomic():
@@ -165,6 +217,15 @@ def update_track(
 
 
 def delete_track(operator, track_id: int) -> None:
+    """删除非内置晋升轨道。
+
+    Args:
+        operator: 执行删除的操作者用户。
+        track_id: 目标晋升轨道 ID。
+
+    Raises:
+        PermissionServiceError: 轨道不存在或为内置轨道时抛出。
+    """
     from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
 
     with transaction.atomic():
@@ -182,12 +243,15 @@ def delete_track(operator, track_id: int) -> None:
 
 
 def _permanent_super_admin_memberships(target) -> list[UserGroupMembership]:
-    """读取内置超管账户（``id=1``）的永久全局 super_admin 成员关系。
+    """读取内置超管账户（``id=1``）的永久全局 ``super_admin`` 成员关系。
 
     其他账户返回空列表。
 
-    :param target: 目标用户
-    :return: 需在轨道变更后保持的成员关系列表
+    Args:
+        target: 目标用户实例。
+
+    Returns:
+        需在轨道变更后保留的成员关系列表。
     """
     if target.id != 1:
         return []
@@ -202,7 +266,12 @@ def _permanent_super_admin_memberships(target) -> list[UserGroupMembership]:
 
 
 def _restore_memberships(target, memberships: Sequence[UserGroupMembership]) -> None:
-    """恢复被轨道步骤覆盖的永久成员关系。"""
+    """恢复被轨道步骤覆盖的永久成员关系。
+
+    Args:
+        target: 目标用户实例。
+        memberships: 事先记录的待恢复永久成员关系列表。
+    """
     for item in memberships:
         UserGroupMembership.objects.get_or_create(
             user=target,
@@ -227,13 +296,19 @@ def move_user_on_track(
 ) -> dict[str, Any]:
     """在升/降级轨道上移动用户（读取、校验与写入均在同一事务内加行锁完成）。
 
-    :param operator: 操作者用户
-    :param track_id: 轨道 ID
-    :param user_id: 目标用户 ID
-    :param direction: ``promote`` 或 ``demote``
-    :param contexts: 变更使用的权限上下文
-    :param expected_revision: 可选乐观锁修订号
-    :return: 变更结果
+    Args:
+        operator: 执行变更的操作者用户。
+        track_id: 轨道 ID。
+        user_id: 目标用户 ID。
+        direction: 移动方向（``"promote"`` 或 ``"demote"``）。
+        contexts: 可选的成员关系权限上下文映射。
+        expected_revision: 可选的用户权限乐观锁修订号。
+
+    Returns:
+        轨道变更结果摘要字典。
+
+    Raises:
+        PermissionServiceError: 校验失败、已达边界、锁冲突或越权时抛出。
     """
     from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
     from src.apps.permission_manager.services.user_permission_service import (
@@ -345,6 +420,17 @@ def move_user_on_track(
 
 
 def _validate_track_group_ids(group_ids: Sequence[int]) -> list[int]:
+    """保序去重权限组 ID 并校验其全部存在。
+
+    Args:
+        group_ids: 原始权限组 ID 序列。
+
+    Returns:
+        保序去重且均存在的权限组 ID 列表。
+
+    Raises:
+        PermissionServiceError: 存在未找到的权限组时抛出。
+    """
     deduped: list[int] = []
     seen: set[int] = set()
     for raw in group_ids:

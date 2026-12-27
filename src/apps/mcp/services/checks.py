@@ -6,7 +6,7 @@ worker 主循环是普通线程、无事件循环；:func:`verify_worker_payload
 :class:`CheckFailure`，handler 据此落 ``{"status":"error"}`` 终态且**不
 重试**（授权已在 grant 层原子消费，重试不得重新消费）。
 
-复核链条（全部 fail-closed）：
+复核链条（全部失败关闭）：
 1. 凭据仍可用（未吊销 / 未过期）；
 2. subject 未被禁用 / 未被删除；
 3. payload 自带 ``token_scopes`` 非空且档位 ≤ 凭据当前 risk_max（收窄后
@@ -22,14 +22,27 @@ from src.util.logger import Log
 
 
 class CheckFailure(Exception):
-    """复核不通过；``code`` 落审计/结果体。"""
+    """复核不通过异常；``code`` 落入审计与结果体。"""
 
     def __init__(self, code: str) -> None:
+        """初始化复核失败异常。
+
+        Args:
+            code: 机器可读的失败原因码。
+        """
         self.code = code
         super().__init__(f"mcp call_tool re-check failed: {code}")
 
 
 def _token_scopes(payload: dict) -> tuple[str, ...]:
+    """从任务载荷规范化提取 ``token_scopes`` 元组。
+
+    Args:
+        payload: worker 任务载荷字典。
+
+    Returns:
+        非空 scope 字符串元组。
+    """
     raw = payload.get("token_scopes")
     if isinstance(raw, str):
         return tuple(s for s in raw.split(" ") if s)
@@ -39,13 +52,17 @@ def _token_scopes(payload: dict) -> tuple[str, ...]:
 
 
 def verify_worker_payload(payload: dict) -> dict:
-    """凭据 + subject + scope 档位一致性复核。
+    """复核凭据、执行主体与 scope 档位一致性。
 
-    Returns
-    -------
-    dict
-        ``{"risk_max": str, "subject_user_id": int}``：执行侧重建 identity
-        与 rows 所需的当前事实。
+    Args:
+        payload: worker 任务载荷字典。
+
+    Returns:
+        包含 ``risk_max`` 与 ``subject_user_id`` 的字典，供执行侧重建身份
+        与目录投影。
+
+    Raises:
+        CheckFailure: 载荷非法、凭据失效、主体不可用或 scope 越界降档时抛出。
     """
     from src.apps.core.api_key.services import mcp_tokens as tokens
 
@@ -71,7 +88,7 @@ def verify_worker_payload(payload: dict) -> dict:
     token_level = tokens._token_level(scopes)
     if token_level < 0:
         raise CheckFailure("bad_payload")
-    # 回放 scope 档不得超过凭据当前上限（收窄后立即 fail-closed）。
+    # 回放 scope 档不得超过凭据当前上限（收窄后立即失败关闭）。
     if token_level > risk_max_level:
         raise CheckFailure("scope_downgraded")
 
@@ -80,10 +97,16 @@ def verify_worker_payload(payload: dict) -> dict:
 
 
 def fetch_rows_for_execution(payload: dict) -> tuple:
-    """按**当前** token 档与凭据上限重算目录行（防枚举在目录层收口）。
+    """按**当前**令牌档与凭据上限重算目录行（防枚举在目录层收口）。
 
-    插件在指令下发后被停用 / 工具被降档时，该工具会从这里消失，执行侧
-    ``find_tool_row`` 据此回 ``tool_not_found``（与低档不可见同形）。
+    插件在指令下发后被停用或工具被降档时，该工具会从这里消失，执行侧
+    ``find_tool_row`` 据此返回 ``tool_not_found``（与低档不可见同形）。
+
+    Args:
+        payload: worker 任务载荷字典。
+
+    Returns:
+        当前可见的工具投影行元组；参数无效时返回空元组。
     """
     from src.apps.core.api_key.services import mcp_tokens as tokens
 

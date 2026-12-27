@@ -34,10 +34,26 @@ from src.apps.group.manager.services.federation_service import (
 
 
 def _request_actor(request):
+    """从请求中解析当前操作用户实例。
+
+    Args:
+        request: DRF 请求对象。
+
+    Returns:
+        当前认证用户实例。
+    """
     return get_user_by_id(get_user_id_from_request(request))
 
 
 def _service_error_response(exc: Exception) -> Response:
+    """将联邦领域异常映射为对应的 HTTP 错误响应。
+
+    Args:
+        exc: 服务层抛出的异常实例。
+
+    Returns:
+        携带对应状态码与消息的 DRF 响应。
+    """
     if isinstance(exc, FederationNotFoundError):
         return Response({"code": 404, "message": str(exc)}, status=404)
     if isinstance(exc, FederationConflictError):
@@ -49,6 +65,7 @@ def _service_error_response(exc: Exception) -> Response:
 
 @dataclass(frozen=True)
 class FederationExecutionBinding:
+    """绑定联邦执行请求参数与操作者身份的不可变值对象。"""
     actor_id: int
     federation_uuid: str
     shell: str
@@ -65,6 +82,17 @@ class FederationExecutionBinding:
         validated_data: dict,
         strategy: dict,
     ) -> "FederationExecutionBinding":
+        """根据已校验请求参数构建联邦执行绑定对象。
+
+        Args:
+            actor: 操作用户实例。
+            federation: 集群联邦实例。
+            validated_data: 经过序列化器校验的请求数据。
+            strategy: 经过校验的执行策略字典。
+
+        Returns:
+            不可变的 ``FederationExecutionBinding`` 实例。
+        """
         return cls(
             actor_id=int(actor.id),
             federation_uuid=str(federation.uuid),
@@ -80,6 +108,11 @@ class FederationExecutionBinding:
         )
 
     def fingerprint(self) -> str:
+        """计算规范化执行参数的 SHA-256 指纹。
+
+        Returns:
+            十六进制 SHA-256 指纹字符串。
+        """
         canonical = json.dumps(
             {
                 "actor_id": self.actor_id,
@@ -97,6 +130,16 @@ class FederationExecutionBinding:
 
 
 def _execution_scope(federation, actor, request_fingerprint: str) -> dict:
+    """构建写入 Worker 结果占位符的联邦作用域元数据。
+
+    Args:
+        federation: 集群联邦实例。
+        actor: 操作用户实例。
+        request_fingerprint: 请求参数规范化指纹。
+
+    Returns:
+        包含作用域类型、联邦 UUID、操作者与 TTL 的字典。
+    """
     from src.apps.workers.task_queue import SCOPED_RESULT_TTL_FIELD
 
     return {
@@ -109,6 +152,16 @@ def _execution_scope(federation, actor, request_fingerprint: str) -> dict:
 
 
 def _execution_scope_matches(worker_result: dict, federation, actor) -> bool:
+    """校验 Worker 任务结果是否属于指定联邦及当前用户范围。
+
+    Args:
+        worker_result: Worker 结果字典。
+        federation: 目标集群联邦实例。
+        actor: 当前请求用户实例。
+
+    Returns:
+        作用域匹配或用户为超级管理员时返回 ``True``。
+    """
     from src.apps.core.authz.service import default_authorization_service as authz
 
     scope = worker_result.get("scope")
@@ -129,6 +182,15 @@ def _execution_request_matches(
     worker_result: dict,
     request_fingerprint: str,
 ) -> bool:
+    """使用常量时间比较校验幂等重放请求的指纹是否一致。
+
+    Args:
+        worker_result: 已存在的 Worker 结果字典。
+        request_fingerprint: 当前请求参数指纹。
+
+    Returns:
+        指纹一致时返回 ``True``。
+    """
     scope = worker_result.get("scope")
     if not isinstance(scope, dict):
         return False
@@ -151,6 +213,14 @@ class FederationListCreateAPIView(SerializerAPIView):
 
     @extend_schema(responses=FederationListResponseSerializer)
     def get(self, request):
+        """获取当前用户可见的集群联邦列表。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含联邦列表与总数的响应。
+        """
         try:
             federations = FederationService.list_for_user(_request_actor(request))
         except (PermissionError, ValueError) as exc:
@@ -160,6 +230,14 @@ class FederationListCreateAPIView(SerializerAPIView):
 
     @extend_schema(request=FederationCreateSerializer, responses=FederationMessageResponseSerializer)
     def post(self, request):
+        """创建新的集群联邦。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            创建结果及新建联邦 UUID 响应。
+        """
         spec = FederationMutationSpec.from_validated(request.validated_data)
         try:
             federation = FederationService.create(_request_actor(request), spec)
@@ -185,6 +263,15 @@ class FederationDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=FederationDetailResponseSerializer)
     def get(self, request, federation_uuid: str):
+        """获取指定集群联邦详情。
+
+        Args:
+            request: DRF 请求对象。
+            federation_uuid: 联邦 UUID 字符串。
+
+        Returns:
+            联邦详情响应。
+        """
         try:
             federation = FederationService.get_for_user(_request_actor(request), federation_uuid)
         except (FederationNotFoundError, PermissionError, ValueError) as exc:
@@ -193,6 +280,15 @@ class FederationDetailAPIView(SerializerAPIView):
 
     @extend_schema(request=FederationCreateSerializer, responses=FederationMessageResponseSerializer)
     def put(self, request, federation_uuid: str):
+        """更新指定集群联邦配置与成员列表。
+
+        Args:
+            request: DRF 请求对象。
+            federation_uuid: 联邦 UUID 字符串。
+
+        Returns:
+            更新结果响应。
+        """
         spec = FederationMutationSpec.from_validated(request.validated_data)
         try:
             federation = FederationService.update(_request_actor(request), federation_uuid, spec)
@@ -205,6 +301,15 @@ class FederationDetailAPIView(SerializerAPIView):
         })
 
     def delete(self, request, federation_uuid: str):
+        """删除指定集群联邦。
+
+        Args:
+            request: DRF 请求对象。
+            federation_uuid: 联邦 UUID 字符串。
+
+        Returns:
+            删除结果响应。
+        """
         try:
             name = FederationService.delete(_request_actor(request), federation_uuid)
         except (FederationNotFoundError, PermissionError, ValueError) as exc:
@@ -221,6 +326,15 @@ class FederationExecuteAPIView(SerializerAPIView):
 
     @extend_schema(request=FederationExecuteRequestSerializer, responses=FederationExecuteResponseSerializer)
     def post(self, request, federation_uuid: str):
+        """经 Guard 校验与幂等占位后异步提交联邦执行任务。
+
+        Args:
+            request: DRF 请求对象。
+            federation_uuid: 联邦 UUID 字符串。
+
+        Returns:
+            排队状态、待审批状态或幂等冲突响应。
+        """
         from src.apps.group.commandExecution.services.execute_service import validate_strategy
         from src.apps.workers.task_queue import TaskQueue
 
@@ -403,6 +517,16 @@ class FederationExecutionStatusAPIView(SerializerAPIView):
 
     @extend_schema(responses=FederationExecuteResponseSerializer)
     def get(self, request, federation_uuid: str, task_id):
+        """查询与联邦及操作者范围绑定的异步执行结果。
+
+        Args:
+            request: DRF 请求对象。
+            federation_uuid: 联邦 UUID 字符串。
+            task_id: 异步任务 UUID。
+
+        Returns:
+            执行状态或 404/403 错误响应。
+        """
         from src.apps.workers.task_queue import TaskQueue
 
         actor = _request_actor(request)
@@ -428,6 +552,15 @@ class FederationExecutionStatusAPIView(SerializerAPIView):
 
 
 def _queued_execution_payload(federation, task_id: str) -> dict:
+    """构造排队中联邦执行的默认响应负载。
+
+    Args:
+        federation: 集群联邦实例。
+        task_id: 异步任务 ID。
+
+    Returns:
+        排队状态的响应负载字典。
+    """
     return {
         "task_id": task_id,
         "status": "queued",
@@ -443,6 +576,16 @@ def _queued_execution_payload(federation, task_id: str) -> dict:
 
 
 def _execution_payload_from_result(federation, task_id: str, worker_result: dict) -> dict | None:
+    """将 Worker 结果字典转换为联邦执行状态响应负载。
+
+    Args:
+        federation: 集群联邦实例。
+        task_id: 异步任务 ID。
+        worker_result: Worker 存储的执行结果字典。
+
+    Returns:
+        标准化响应负载字典；状态未知或数据非法时返回 ``None``。
+    """
     status = str(worker_result.get("status") or "")
     if status == "queued":
         return _queued_execution_payload(federation, task_id)

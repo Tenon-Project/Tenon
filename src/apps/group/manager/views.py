@@ -28,20 +28,50 @@ from src.apps.group.manager.api import node_group
 
 
 def _get_group_or_404(group_id: int):
+    """按 ID 查询节点组，不存在时返回 ``None``。
+
+    Args:
+        group_id: 节点组 ID。
+
+    Returns:
+        匹配的 ``Node_Group`` 实例或 ``None``。
+    """
     from src.apps.group.manager.models import Node_Group
 
     return Node_Group.objects.filter(id=group_id).first()
 
 
 def _group_not_found_response():
+    """构造节点组不存在的 404 响应。
+
+    Returns:
+        状态码为 404 的 DRF 响应对象。
+    """
     return Response({"code": 404, "message": "节点组不存在"}, status=404)
 
 
 def _group_forbidden_response(message: str = "当前无权限访问该节点组"):
+    """构造无权限访问节点组的 403 响应。
+
+    Args:
+        message: 响应错误提示文本。
+
+    Returns:
+        状态码为 403 的 DRF 响应对象。
+    """
     return Response({"code": 403, "message": message}, status=403)
 
 
 def _require_group_read_access(request, group):
+    """校验当前用户是否具备目标节点组的读取权限。
+
+    Args:
+        request: DRF 请求对象。
+        group: 目标节点组实例。
+
+    Returns:
+        允许访问时返回 ``None``，拒绝时返回 403 响应对象。
+    """
     try:
         group_resolver.from_group(group, user=request.user)
     except PermissionError:
@@ -50,12 +80,26 @@ def _require_group_read_access(request, group):
 
 
 def _require_group_rule_edit_access(request, group):
+    """校验当前用户是否具备目标节点组动态规则的编辑权限。
+
+    Args:
+        request: DRF 请求对象。
+        group: 目标节点组实例。
+
+    Returns:
+        允许编辑时返回 ``None``，拒绝时返回 403 响应对象。
+    """
     if not authz.check_user_permission(request.user, "cluster.group.rule.edit"):
         return _group_forbidden_response("当前无权限编辑动态规则")
     return _require_group_read_access(request, group)
 
 
 def _enqueue_group_resolution(group_id: int) -> None:
+    """将节点组动态规则解析任务投递到工作队列。
+
+    Args:
+        group_id: 节点组 ID。
+    """
     from src.apps.workers.task_queue import TaskQueue
 
     try:
@@ -70,6 +114,7 @@ def _enqueue_group_resolution(group_id: int) -> None:
 
 
 class GroupListCreateAPIView(SerializerAPIView):
+    """节点组列表查询与创建接口视图。"""
     query_serializer_classes = {"get": GroupListQuerySerializer}
     request_serializer_classes = {"post": GroupCreateSerializer}
     response_serializer_classes = {
@@ -79,10 +124,26 @@ class GroupListCreateAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[GroupListQuerySerializer], responses=GroupListResponseSerializer)
     def get(self, request):
+        """分页获取当前用户可见的节点组列表。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            节点组分页列表响应。
+        """
         return node_group.get_group_list(request)
 
     @extend_schema(request=GroupCreateSerializer, responses=GroupMessageResponseSerializer)
     def post(self, request):
+        """创建新的节点组。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            创建结果响应。
+        """
         return node_group.create_group(request)
 
 
@@ -93,10 +154,19 @@ class GroupWorkspaceOverviewAPIView(SerializerAPIView):
 
     @extend_schema(responses=ClusterWorkspaceOverviewResponseSerializer)
     def get(self, request):
+        """获取当前用户可见集群的工作区态势总览。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            工作区总览响应。
+        """
         return node_group.get_workspace_overview(request)
 
 
 class GroupDetailAPIView(SerializerAPIView):
+    """节点组详情、更新与删除接口视图。"""
     request_serializer_classes = {
         "put": GroupUpdateSerializer,
         "delete": GroupDeleteSerializer,
@@ -109,14 +179,41 @@ class GroupDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=GroupDetailResponseSerializer)
     def get(self, request, group_id):
+        """获取指定节点组的详细信息。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            节点组详情响应。
+        """
         return node_group.get_group_by_id(request, group_id=group_id)
 
     @extend_schema(request=GroupUpdateSerializer, responses=GroupMessageResponseSerializer)
     def put(self, request, group_id):
+        """更新指定节点组信息、成员与规则。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            更新结果响应。
+        """
         return node_group.edit_node_group(request, group_id=group_id)
 
     @extend_schema(request=GroupDeleteSerializer, responses=GroupMessageResponseSerializer)
     def delete(self, request, group_id):
+        """删除指定节点组。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            删除结果响应。
+        """
         return node_group.del_group(request, group_id=group_id)
 
 
@@ -129,6 +226,15 @@ class GroupTagAPIView(SerializerAPIView):
 
     @extend_schema(responses=GroupTagListResponseSerializer)
     def get(self, request, group_id: int):
+        """获取指定节点组内节点关联的组作用域标签列表。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            节点组标签列表响应。
+        """
         from src.apps.node_manager.models import Node_Tag
 
         group = _get_group_or_404(group_id)
@@ -170,6 +276,15 @@ class GroupRuleAPIView(SerializerAPIView):
 
     @extend_schema(responses=GroupRuleResponseSerializer)
     def get(self, request, group_id: int):
+        """获取指定节点组的动态规则配置。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            动态规则详情响应。
+        """
         from src.apps.group.manager.models import NodeGroupRule
 
         group = _get_group_or_404(group_id)
@@ -207,7 +322,15 @@ class GroupRuleAPIView(SerializerAPIView):
 
     @extend_schema(request=GroupRuleRequestSerializer, responses=GroupRuleResponseSerializer)
     def post(self, request, group_id: int):
-        """创建动态规则"""
+        """创建或覆盖节点组动态规则并触发异步解析。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            规则保存结果响应。
+        """
         from src.apps.group.manager.models import NodeGroupRule
         from src.apps.group.manager.services.rule_evaluator import validate_expression
 
@@ -248,7 +371,15 @@ class GroupRuleAPIView(SerializerAPIView):
 
     @extend_schema(request=GroupRuleRequestSerializer, responses=GroupRuleResponseSerializer)
     def put(self, request, group_id: int):
-        """更新动态规则"""
+        """更新节点组动态规则。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            规则更新结果响应。
+        """
         return self.post(request, group_id)
 
 
@@ -264,6 +395,15 @@ class GroupRuleResolveAPIView(SerializerAPIView):
 
     @extend_schema(request=EmptySerializer, responses=GroupMessageResponseSerializer)
     def post(self, request, group_id: int):
+        """提交指定节点组的动态规则异步解析任务。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            任务提交结果响应。
+        """
         group = _get_group_or_404(group_id)
         if not group:
             return _group_not_found_response()
@@ -285,6 +425,15 @@ class GroupRulePreviewAPIView(SerializerAPIView):
 
     @extend_schema(request=GroupRulePreviewRequestSerializer, responses=GroupResolvedNodesResponseSerializer)
     def post(self, request, group_id: int):
+        """预览动态规则匹配的节点列表。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            包含匹配总数、节点列表与截断标记的响应。
+        """
         from src.apps.group.manager.services.rule_evaluator import evaluate_condition, evaluate_rule, validate_expression
         from src.apps.node_manager.models import Node
 
@@ -303,6 +452,16 @@ class GroupRulePreviewAPIView(SerializerAPIView):
             return Response({"code": 400, "message": f"规则表达式不合法: {err}"}, status=400)
 
         def collect_matched_conditions(node, expr, tags):
+            """递归收集节点命中的叶子条件列表。
+
+            Args:
+                node: 节点实例。
+                expr: 规则表达式字典。
+                tags: 节点标签键值字典。
+
+            Returns:
+                命中的条件字典列表。
+            """
             if not isinstance(expr, dict):
                 return []
             if "all" in expr:
@@ -363,6 +522,15 @@ class GroupResolvedNodesAPIView(SerializerAPIView):
 
     @extend_schema(responses=GroupResolvedNodesResponseSerializer)
     def get(self, request, group_id: int):
+        """获取指定节点组当前已物化的解析节点列表。
+
+        Args:
+            request: DRF 请求对象。
+            group_id: 节点组 ID。
+
+        Returns:
+            已解析节点列表及规则元数据响应。
+        """
         from src.apps.group.manager.models import Node_Group, NodeGroupResolution, NodeGroupRule
 
         group = _get_group_or_404(group_id)

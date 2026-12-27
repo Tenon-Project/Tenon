@@ -66,10 +66,29 @@ NODE_TOKEN_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
 def _json_dump(data: Any) -> str:
+    """将数据序列化为带缩进的 UTF-8 JSON 字符串。
+
+    Args:
+        data: 使用 DjangoJSONEncoder 序列化的值。
+
+    Returns:
+        格式化后的 JSON 字符串。
+    """
     return json.dumps(data, ensure_ascii=False, indent=2, cls=DjangoJSONEncoder)
 
 
 def _load_json_file(path: str) -> dict[str, Any]:
+    """从文件路径、标准输入或内联 JSON 字符串加载 JSON 对象。
+
+    Args:
+        path: 文件路径、表示标准输入的 ``'-'``，或内联 JSON 文本。
+
+    Returns:
+        解析后的 JSON 对象字典。
+
+    Raises:
+        AdminCLIError: 当输入缺失、JSON 无效或根节点不是对象时抛出。
+    """
     if path in (None, ""):
         raise AdminCLIError("需要通过 --input 或 --data 提供 JSON")
     if isinstance(path, str):
@@ -99,6 +118,17 @@ def _load_json_file(path: str) -> dict[str, Any]:
 
 
 def _json_source_from_options(options: dict[str, Any]) -> str:
+    """从解析后的 CLI 选项中提取 JSON 输入源。
+
+    Args:
+        options: 已解析的命令选项映射。
+
+    Returns:
+        ``input_path`` 或 ``data`` 中的文件路径或内联 JSON 字符串。
+
+    Raises:
+        AdminCLIError: 当未提供 ``input_path`` 与 ``data`` 时抛出。
+    """
     source = options.get("input_path")
     if source not in (None, ""):
         return str(source)
@@ -109,16 +139,39 @@ def _json_source_from_options(options: dict[str, Any]) -> str:
 
 
 def _option_is_provided(options: dict[str, Any], *names: str) -> bool:
+    """检查指定选项中是否有任意一个的值不为 None。
+
+    Args:
+        options: 已解析的命令选项映射。
+        *names: 待检查的选项键名。
+
+    Returns:
+        若至少有一个选项键存在且值不为 None，则返回 True。
+    """
     return any(options.get(name) is not None for name in names)
 
 
 def _apply_user_role_override(payload: dict[str, Any], role_ref: Any) -> None:
+    """将用户载荷中的角色标识键统一替换为 ``roleKey``。
+
+    Args:
+        payload: 可变的用户载荷字典。
+        role_ref: 用于覆盖的角色 ID 或 key；为 None 时清空角色。
+    """
     for key in ("roleId", "role_id", "roleKey", "role_key"):
         payload.pop(key, None)
     payload["roleKey"] = "" if role_ref is None else str(role_ref).strip()
 
 
 def _build_user_create_payload(options: dict[str, Any]) -> dict[str, Any]:
+    """根据 JSON 输入与 CLI 参数构造用户创建载荷。
+
+    Args:
+        options: 用户创建命令的已解析 CLI 选项。
+
+    Returns:
+        合并后的用户创建载荷字典。
+    """
     payload: dict[str, Any] = {}
     if _option_is_provided(options, "input_path", "data"):
         payload.update(_load_json_file(_json_source_from_options(options)))
@@ -141,6 +194,14 @@ def _build_user_create_payload(options: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_user_update_payload(options: dict[str, Any]) -> dict[str, Any]:
+    """根据 JSON 输入与 CLI 参数构造用户更新载荷。
+
+    Args:
+        options: 用户更新命令的已解析 CLI 选项。
+
+    Returns:
+        合并后的用户更新载荷字典。
+    """
     payload: dict[str, Any] = {}
     if _option_is_provided(options, "input_path", "data"):
         payload.update(_load_json_file(_json_source_from_options(options)))
@@ -163,6 +224,14 @@ def _build_user_update_payload(options: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_role_create_payload(options: dict[str, Any]) -> dict[str, Any]:
+    """根据 JSON 输入与 CLI 参数构造角色创建载荷。
+
+    Args:
+        options: 角色创建命令的已解析 CLI 选项。
+
+    Returns:
+        合并后的角色创建载荷字典。
+    """
     payload: dict[str, Any] = {}
     if _option_is_provided(options, "input_path", "data"):
         payload.update(_load_json_file(_json_source_from_options(options)))
@@ -184,6 +253,14 @@ def _build_role_create_payload(options: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_role_update_payload(options: dict[str, Any]) -> dict[str, Any]:
+    """根据 JSON 输入与 CLI 参数构造角色更新载荷。
+
+    Args:
+        options: 角色更新命令的已解析 CLI 选项。
+
+    Returns:
+        合并后的角色更新载荷字典。
+    """
     payload: dict[str, Any] = {}
     if _option_is_provided(options, "input_path", "data"):
         payload.update(_load_json_file(_json_source_from_options(options)))
@@ -200,6 +277,14 @@ def _build_role_update_payload(options: dict[str, Any]) -> dict[str, Any]:
 
 
 def _format_validation_error(exc: DjangoValidationError) -> str:
+    """将 Django ValidationError 格式化为可读的单行错误字符串。
+
+    Args:
+        exc: 模型校验抛出的验证异常。
+
+    Returns:
+        以分号分隔的错误信息字符串。
+    """
     if exc.message_dict:
         parts: list[str] = []
         for field, messages in exc.message_dict.items():
@@ -214,6 +299,14 @@ def _format_validation_error(exc: DjangoValidationError) -> str:
 
 
 def _validate_user_instance(user: User) -> None:
+    """校验 User 模型实例（排除仅在登录时写入的字段）。
+
+    Args:
+        user: 待校验的用户实例。
+
+    Raises:
+        AdminCLIError: 当模型校验失败时抛出。
+    """
     try:
         user.full_clean(exclude=["lastLoginIP", "avatar"])
     except DjangoValidationError as exc:
@@ -221,14 +314,35 @@ def _validate_user_instance(user: User) -> None:
 
 
 def _iter_config_sections(config: Config):
+    """遍历核心 Config 实例中的配置分组。
+
+    Args:
+        config: 核心配置对象。
+
+    Yields:
+        ``(section_name, section_group)`` 元组。
+    """
     yield from config.iter_sections()
 
 
 def _iter_config_items(section: _BaseConfigGroup):
+    """遍历配置分组中的配置项。
+
+    Args:
+        section: 配置分组实例。
+
+    Yields:
+        ``(item_name, config_item)`` 元组。
+    """
     yield from section.iter_items()
 
 
 def _collect_core_readonly_keys() -> set[str]:
+    """收集所有标记为只读的核心配置项点分键名。
+
+    Returns:
+        UI 元数据中标记为只读的 ``"section.item"`` 键集合。
+    """
     readonly: set[str] = set()
     config = Config()
     for section_name, section in _iter_config_sections(config):
@@ -239,6 +353,11 @@ def _collect_core_readonly_keys() -> set[str]:
 
 
 def _core_config_schema() -> dict[str, dict[str, Any]]:
+    """构造所有核心配置分组的 schema 字典。
+
+    Returns:
+        按分组名组织的嵌套字典，包含配置项元数据与 UI 描述。
+    """
     config = Config()
     result: dict[str, dict[str, Any]] = {}
     for section_name, section in _iter_config_sections(config):
@@ -266,6 +385,14 @@ def _core_config_schema() -> dict[str, dict[str, Any]]:
 
 
 def _core_config_values(config: Config) -> dict[str, dict[str, Any]]:
+    """提取所有核心配置分组的当前值。
+
+    Args:
+        config: 待读取的核心配置对象。
+
+    Returns:
+        按分组名映射配置项当前值的嵌套字典。
+    """
     result: dict[str, dict[str, Any]] = {}
     for section_name, section in _iter_config_sections(config):
         section_data: dict[str, Any] = {}
@@ -279,14 +406,32 @@ def _core_config_values(config: Config) -> dict[str, dict[str, Any]]:
 
 
 def _plugin_settings_schema() -> dict[str, dict[str, Any]]:
+    """返回所有已注册插件的设置 schema。
+
+    Returns:
+        插件设置分组键到字段元数据的嵌套映射。
+    """
     return get_plugin_settings_schema()
 
 
 def _plugin_settings_values() -> dict[str, dict[str, Any]]:
+    """返回所有已注册插件的当前设置值。
+
+    Returns:
+        插件设置分组键到字段当前值的嵌套映射。
+    """
     return get_plugin_settings_values()
 
 
 def _resolve_role(role_ref: Any) -> PermissionGroup | None:
+    """按数字 ID 或 key 解析权限组。
+
+    Args:
+        role_ref: 角色 ID（整数或数字字符串）或角色 key 字符串。
+
+    Returns:
+        匹配的 PermissionGroup 实例；未找到或为空时返回 None。
+    """
     if role_ref is None or role_ref == "":
         return None
     if isinstance(role_ref, int):
@@ -302,6 +447,14 @@ def _resolve_role(role_ref: Any) -> PermissionGroup | None:
 
 
 def _resolve_user(user_ref: Any) -> User | None:
+    """按数字 ID 或用户名解析用户。
+
+    Args:
+        user_ref: 用户 ID（整数或数字字符串）或用户名字符串。
+
+    Returns:
+        匹配的 User 实例；未找到或为空时返回 None。
+    """
     if user_ref is None or user_ref == "":
         return None
     if isinstance(user_ref, int):
@@ -317,26 +470,63 @@ def _resolve_user(user_ref: Any) -> User | None:
 
 
 def _resolve_node(node_ref: Any) -> Node | None:
+    """按 UUID 解析节点。
+
+    Args:
+        node_ref: 节点 UUID 字符串或 UUID 对象。
+
+    Returns:
+        匹配的 Node 实例；未找到或为空时返回 None。
+    """
     if node_ref is None or node_ref == "":
         return None
     return Node.objects.filter(uuid=node_ref).first()
 
 
 def _resolve_default_actor() -> User | None:
+    """返回 CLI 创建记录时使用的默认操作人。
+
+    Returns:
+        存在 ``admin`` 用户时返回该用户，否则返回 ID 最小的用户，均不存在时返回 None。
+    """
     return User.objects.filter(userName="admin").first() or User.objects.order_by("id").first()
 
 
 def _derive_role_key(name: str) -> str:
+    """从角色显示名推导角色 key。
+
+    Args:
+        name: 角色显示名，可包含末尾括号形式 ``(role_key)``。
+
+    Returns:
+        提取或规范化后的角色 key 字符串。
+    """
     if "(" in name and name.endswith(")"):
         return name[name.index("(") + 1 : -1]
     return name.lower().replace(" ", "_")
 
 
 def _is_immutable_role(role: PermissionGroup) -> bool:
+    """判断角色是否禁止通过管理 CLI 修改。
+
+    Args:
+        role: 待检查的 PermissionGroup 实例。
+
+    Returns:
+        若角色为 ``super_admin`` 则返回 True。
+    """
     return role.key == "super_admin"
 
 
 def _expand_permission_codes(codes: list[str]) -> list[str]:
+    """将通配值 ``all`` 展开为全部已注册权限编码。
+
+    Args:
+        codes: 请求的权限编码列表。
+
+    Returns:
+        包含 ``"all"`` 时返回排序后的全部权限编码列表，否则原样返回 ``codes``。
+    """
     if "all" in codes:
         return list(PermissionCode.objects.values_list("code", flat=True).order_by("code"))
     return codes
@@ -354,6 +544,19 @@ def _ensure_permissions_synced() -> None:
 
 
 def _normalize_str_list(value: Any, field_name: str, *, allow_empty: bool = True) -> list[str]:
+    """从序列、JSON 数组或逗号分隔字符串解析并去重字符串列表。
+
+    Args:
+        value: 待规范化的原始值。
+        field_name: 校验错误中使用的字段名。
+        allow_empty: 为 True 时忽略空白元素，为 False 时拒绝空白元素。
+
+    Returns:
+        保持原顺序且去重后的非空字符串列表。
+
+    Raises:
+        AdminCLIError: 当值不是合法列表/字符串或包含不允许的空值时抛出。
+    """
     if value is None:
         return []
     if isinstance(value, str):
@@ -391,6 +594,20 @@ def _parse_positive_int(
     allow_zero: bool = False,
     max_value: int | None = None,
 ) -> int | None:
+    """解析并校验整数选项的取值范围。
+
+    Args:
+        value: 待解析的原始值。
+        field_name: 校验错误中使用的字段名。
+        allow_zero: 是否允许取值 0。
+        max_value: 可选的闭区间上限。
+
+    Returns:
+        解析后的整数；当 ``value`` 为 None 或空字符串时返回 None。
+
+    Raises:
+        AdminCLIError: 当值不是整数或超出允许范围时抛出。
+    """
     if value in (None, ""):
         return None
     try:
@@ -409,6 +626,18 @@ def _parse_positive_int(
 
 
 def _parse_bool(value: Any, field_name: str) -> bool:
+    """从布尔值、整数或常见字符串解析布尔值。
+
+    Args:
+        value: 待解析的原始值。
+        field_name: 校验错误中使用的字段名。
+
+    Returns:
+        解析后的布尔值。
+
+    Raises:
+        AdminCLIError: 当值无法解释为布尔值时抛出。
+    """
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -423,6 +652,17 @@ def _parse_bool(value: Any, field_name: str) -> bool:
 
 
 def _normalize_auth_method(value: Any) -> int:
+    """将节点认证限制方式规范化为对应的整数编码。
+
+    Args:
+        value: 方式编码、数字字符串或别名。
+
+    Returns:
+        ``NODE_AUTH_METHODS`` 中对应的整数编码。
+
+    Raises:
+        AdminCLIError: 当值为空或不在支持的方式范围内时抛出。
+    """
     if value in (None, ""):
         raise AdminCLIError("auth.method 不能为空")
     if isinstance(value, int):
@@ -439,6 +679,18 @@ def _normalize_auth_method(value: Any) -> int:
 
 
 def _extract_node_auth(payload: dict[str, Any], *, allow_missing: bool = True) -> tuple[bool | None, int | None, str | None]:
+    """从节点载荷中提取并校验认证限制配置。
+
+    Args:
+        payload: 节点创建或更新载荷字典。
+        allow_missing: 为 True 且缺少认证字段时返回 ``(None, None, None)``。
+
+    Returns:
+        ``(enable, method, value)`` 三元组。
+
+    Raises:
+        AdminCLIError: 当认证限制结构或字段值非法时抛出。
+    """
     auth_keys = ("auth_restrictions", "node_auth_restrictions", "auth")
     raw_auth = None
     for key in auth_keys:
@@ -474,6 +726,14 @@ def _extract_node_auth(payload: dict[str, Any], *, allow_missing: bool = True) -
 
 
 def _serialize_user(user: User) -> dict[str, Any]:
+    """序列化 User 实例及其最高优先级的启用角色。
+
+    Args:
+        user: 待序列化的用户实例。
+
+    Returns:
+        用于 CLI 输出的用户字典。
+    """
     membership = (
         UserGroupMembership.objects.filter(user=user, group__disable=False)
         .select_related("group")
@@ -498,6 +758,14 @@ def _serialize_user(user: User) -> dict[str, Any]:
 
 
 def _serialize_role(role: PermissionGroup) -> dict[str, Any]:
+    """序列化 PermissionGroup 实例及其已授予的权限编码。
+
+    Args:
+        role: 待序列化的权限组实例。
+
+    Returns:
+        用于 CLI 输出的角色字典。
+    """
     permissions = list(
         role.permission_nodes.filter(value=True)
         .order_by("node")
@@ -521,6 +789,14 @@ def _serialize_role(role: PermissionGroup) -> dict[str, Any]:
 
 
 def _serialize_permission(permission: PermissionCode) -> dict[str, Any]:
+    """序列化 PermissionCode 实例供 CLI 输出。
+
+    Args:
+        permission: 待序列化的权限码实例。
+
+    Returns:
+        权限记录的字典表示。
+    """
     return {
         "code": permission.code,
         "moduleId": permission.module_id,
@@ -535,6 +811,14 @@ def _serialize_permission(permission: PermissionCode) -> dict[str, Any]:
 
 
 def _serialize_node(node: Node) -> dict[str, Any]:
+    """序列化 Node 实例（含所属组、标签与认证限制）。
+
+    Args:
+        node: 待序列化的节点实例。
+
+    Returns:
+        用于 CLI 输出的节点字典。
+    """
     group = node.group
     return {
         "uuid": str(node.uuid),
@@ -556,10 +840,30 @@ def _serialize_node(node: Node) -> dict[str, Any]:
 
 
 def _settings_unknown_field_error(section_key: str, field: str) -> AdminCLIError:
+    """为未知配置项构造 AdminCLIError。
+
+    Args:
+        section_key: 配置分组名称。
+        field: 分组下未识别的字段名。
+
+    Returns:
+        构造好的 AdminCLIError 实例。
+    """
     return AdminCLIError(f"未知配置项: {section_key}.{field}")
 
 
 def _validate_settings_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """将设置更新载荷拆分并校验为核心配置与插件配置。
+
+    Args:
+        payload: 分组键到字段字典的原始设置载荷。
+
+    Returns:
+        ``(core_payload, plugin_payload)`` 二元组。
+
+    Raises:
+        AdminCLIError: 当载荷结构、分组或字段非法时抛出。
+    """
     if not isinstance(payload, dict):
         raise AdminCLIError("设置内容必须是对象")
 
@@ -594,6 +898,15 @@ def _validate_settings_payload(payload: dict[str, Any]) -> tuple[dict[str, Any],
 
 
 def _settings_diff(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    """计算两个嵌套设置字典之间的字段级差异。
+
+    Args:
+        before: 更新前的设置值。
+        after: 更新后的设置值。
+
+    Returns:
+        包含 ``key``、``before`` 与 ``after`` 的变更列表。
+    """
     changes: list[dict[str, Any]] = []
     for section_key, section_data in after.items():
         before_section = before.get(section_key, {})
@@ -608,6 +921,17 @@ def _settings_diff(before: dict[str, Any], after: dict[str, Any]) -> list[dict[s
 
 
 def _normalize_plugin_update_preview(plugin_payload: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """校验、转换并比较插件设置更新以生成预览或待写入值。
+
+    Args:
+        plugin_payload: 插件设置分组键到字段更新的映射。
+
+    Returns:
+        ``(normalized_values, changes)`` 二元组。
+
+    Raises:
+        AdminCLIError: 当分组、字段、值类型或正则校验失败时抛出。
+    """
     schema = _plugin_settings_schema()
     current_values = _plugin_settings_values()
     normalized: dict[str, Any] = {}

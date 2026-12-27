@@ -47,10 +47,16 @@ _DONE = object()
 
 
 def build_result_scope(payload: dict) -> dict:
-    """构造结果体的 scope 段（task 查询端点按 ``scope.client_id`` 判 IDOR）。
+    """构造结果体的 ``scope`` 段（task 查询端点按 ``scope.client_id`` 判 IDOR）。
 
-    入队时种一次（保证 runner 立刻能标 running + scoped TTL 生效），
-    worker 终态 set_result 时再带一次（幂同内容）。
+    入队时种一次（保证 runner 立刻能标 running 且 scoped TTL 生效），
+    worker 终态 ``set_result`` 时再带一次（幂等同内容）。
+
+    Args:
+        payload: worker 任务载荷字典。
+
+    Returns:
+        包含 ``client_id``、``subject_user_id`` 与 scoped TTL 的字典。
     """
     return {
         "client_id": str(payload.get("client_id") or ""),
@@ -60,10 +66,19 @@ def build_result_scope(payload: dict) -> dict:
 
 
 def _identity_from_payload(payload: dict):
-    """worker 场景的 identity 重建（不经 token：凭据状态重新派生）。
+    """在 worker 场景下重建 MCP 身份（不经令牌，按当前凭据状态重新派生）。
 
-    scopes 仅作为回放事实参与复核（``checks.verify_worker_payload``）；
-    执行权限基准是当前凭据 risk_max + subject 实时状态。
+    ``scopes`` 仅作为回放事实参与复核（``checks.verify_worker_payload``）；
+    执行权限基准是当前凭据 ``risk_max`` 与主体实时状态。
+
+    Args:
+        payload: worker 任务载荷字典。
+
+    Returns:
+        重建后的 ``McpAuthIdentity`` 对象。
+
+    Raises:
+        ValueError: ``client_id`` 对应的凭据不存在时抛出。
     """
     from src.apps.core.api_key.models import ApiKey
 
@@ -93,10 +108,21 @@ def _identity_from_payload(payload: dict):
 
 
 class _WorkerToken:
-    """worker 场景的 McpToken 鸭子替身（scope 集合 + 主体 + has_scope）。"""
+    """worker 场景的 ``McpToken`` 替身（持有 scope 集合、主体信息与校验方法）。"""
 
     def __init__(self, *, jti: str, client_id: str, subject_user_id: int,
                  username: str, scopes: tuple, is_step_up: bool, expires_in: int) -> None:
+        """初始化 worker 令牌替身。
+
+        Args:
+            jti: 原令牌 JTI 标识。
+            client_id: 关联凭据的 ``client_id``。
+            subject_user_id: 执行主体用户 ID。
+            username: 执行主体用户名。
+            scopes: 令牌回放携带的 scope 元组。
+            is_step_up: 是否为 step-up 令牌。
+            expires_in: 剩余有效期秒数。
+        """
         self.jti = jti
         self.client_id = client_id
         self.subject_user_id = subject_user_id
@@ -106,14 +132,28 @@ class _WorkerToken:
         self.expires_in = expires_in
 
     def has_scope(self, scope: str) -> bool:
+        """判断当前替身令牌是否包含指定 scope。
+
+        Args:
+            scope: 目标 scope 字符串。
+
+        Returns:
+            包含时返回 ``True``，否则返回 ``False``。
+        """
         return scope in self.scopes
 
 
 def _ok_result_summary(result: object) -> str:
-    """成功终态的结果摘要（已从 gate 脱敏；≤200 字符）。
+    """提取成功终态的结果摘要（已由 gate 脱敏，不超过 200 字符）。
 
-    委托 core 单源助手：调用记录侧（api_key 调用记录抽屉）与 ``mcp.tool_call``
-    事件共用同一套提取规则，保证两处展示的文本一致。
+    委托 core 单源助手：调用记录侧（API Key 调用记录抽屉）与
+    ``mcp.tool_call`` 事件共用同一套提取规则，保证两处展示文本一致。
+
+    Args:
+        result: 工具成功返回的结果对象。
+
+    Returns:
+        截断后的结果摘要字符串。
     """
     from src.apps.core.api_key.services.result_summary import extract_result_summary
 
@@ -130,10 +170,19 @@ def _emit_tool_call_event(
     error_code: str,
     result_summary: str,
 ) -> None:
-    """发布 ``mcp.tool_call`` 终态事件（尽力而为；订阅面=主体站内信通知）。
+    """发布 ``mcp.tool_call`` 终态事件（尽力而为，订阅面为主体站内信通知）。
 
-    仅 worker 异步路径发布（READ/WRITE 同步不经队列，终态直接回客户端，
-    不重复打扰）。payload 各字段均为已脱敏的终态事实。
+    仅 worker 异步路径发布（READ/WRITE 同步路径不经队列，终态直接返回客户端，
+    不重复打扰）。载荷各字段均为已脱敏的终态事实。
+
+    Args:
+        request_id: 异步任务请求 ID。
+        payload: 原始任务载荷字典。
+        client_id: 发起凭据的 ``client_id``。
+        tool_name: 工具名称。
+        status: 任务终态字符串。
+        error_code: 失败或拒绝时的错误码。
+        result_summary: 已脱敏的结果摘要。
     """
     try:
         from src.apps.mcp.services.events import McpToolCallEvent, publish_tool_call_event
@@ -154,16 +203,22 @@ def _emit_tool_call_event(
 
 
 def _result_already_completed(request_id: str) -> bool:
-    """同一 ``request_id`` 是否已有成功终态（幂等门控）。
+    """判断同一 ``request_id`` 是否已有成功终态（幂等门控）。
 
-    DLQ 恢复 / 重启重放等同幂等键的重复投递：本模块自己写下的 scoped
-    结果里 ``status=ok`` 即已完成——直接返回哨兵复用既有结果，**不二次
-    执行工具副作用**（高危档另有 grant 单次消费双重兜底）。结果已过期
-    （TTL 自然消失）时按"重新调用产生新 request_id"口径不命中。
+    DLQ 恢复或重启重放等同幂等键重复投递时，本模块写下的 scoped 结果中若
+    ``status=ok`` 即视为已完成——直接返回哨兵复用既有结果，**不二次执行工具
+    副作用**（高危档另有 grant 单次消费双重兜底）。结果因 TTL 过期而消失时
+    视为未命中。
+
+    Args:
+        request_id: 异步任务请求 ID。
+
+    Returns:
+        已存在成功终态时返回 ``True``，否则返回 ``False``。
     """
     try:
         existing = TaskQueue.get_result(request_id)
-    except Exception:  # noqa: BLE001 - Redis 故障 fail-open 到执行路径（复核链兜底）
+    except Exception:  # noqa: BLE001 - Redis 故障时放行至执行路径（复核链兜底）
         return False
     if not isinstance(existing, dict):
         return False
@@ -172,15 +227,24 @@ def _result_already_completed(request_id: str) -> bool:
 
 @task_handler(MCP_TASK_TYPE)
 def handle_mcp_call_tool(payload: dict):
-    """worker 入口：复查 → 执行 → 结果落 scoped TTL。
+    """worker 入口：执行复核、并发槽控制、工具调用与 scoped 结果落盘。
 
     异常语义（worker 内部）：
-    - 全部复核失败 / 执行终态：``TaskQueue.set_result`` 落终态 + ``return``
-      哨兵（任务成功结束——不重试、不 DLQ，终态对幂等重复投递稳定）；
-    - 未预期异常：``raise`` 让 runner 走 retry → DLQ + 断路器 + 幂等锁
-      释放，失败结果由 runner ``persist_result``（带 scope merge）写入；
-    - 并发槽满（``RateLimited``）：同样经 retry 指数退避等待，重试耗尽
-      落终态 error；槽位在 finally 释放，重试期间不执行、不消费 grant。
+    - 全部复核失败或执行终态：通过 ``TaskQueue.set_result`` 落盘终态并
+      返回哨兵（任务正常结束，不重试、不进 DLQ）；
+    - 未预期异常：向上抛出以触发 runner 重试、DLQ、断路器与幂等锁释放；
+    - 并发槽满（``RateLimited``）：同样经重试指数退避等待，重试耗尽后落终态
+      ``error``，等待期间不执行工具且不消费 grant。
+
+    Args:
+        payload: worker 任务载荷字典。
+
+    Returns:
+        非字典哨兵 ``_DONE``，通知 runner 不要二次包裹结果。
+
+    Raises:
+        ValueError: 载荷缺少必要字段或 ``request_id`` 不是合法 UUID 时抛出。
+        RateLimited: 并发槽已满且需由 runner 退避重试时抛出。
     """
     from src.apps.mcp.services import checks
 
@@ -207,6 +271,14 @@ def handle_mcp_call_tool(payload: dict):
     scope_meta = build_result_scope(payload)
 
     def persist_final(body: dict) -> object:
+        """持久化带 ``scope`` 元数据的终态结果并发布终态域事件。
+
+        Args:
+            body: 终态结果体字典。
+
+        Returns:
+            非字典哨兵 ``_DONE``。
+        """
         TaskQueue.set_result(request_id, {**body, "scope": dict(scope_meta)}, ttl=ASYNC_RESULT_TTL)
         # 终态事件（订阅=主体站内信通知）：仅成功/拒绝路径发——复核失败
         # （凭据消失/主体禁用）与 failed 分支同样送达，失败是必须可见的
@@ -261,6 +333,7 @@ def handle_mcp_call_tool(payload: dict):
     cc_acquired = False
 
     def _acquire_slot() -> None:
+        """为当前异步执行占用凭据并发槽；槽满时抛出 ``RateLimited``。"""
         nonlocal cc_acquired
         ok, _current, _wait = _key_service.acquire_concurrent(_cred, client_id)
         if not ok:

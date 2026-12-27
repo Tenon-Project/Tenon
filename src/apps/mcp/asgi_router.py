@@ -66,6 +66,14 @@ _MAX_BODY = 1024 * 1024  # 1MiB
 
 
 def _header_bytes(value: str) -> bytes:
+    """将 HTTP 响应头字符串编码为 ASGI 字节串。
+
+    Args:
+        value: 待编码的响应头键值文本。
+
+    Returns:
+        采用 ``utf-8`` 与 ``surrogateescape`` 编码后的字节串。
+    """
     return value.encode("utf-8", errors="surrogateescape")
 
 
@@ -76,6 +84,14 @@ async def _send_json(
     *,
     headers: Mapping[str, str] | None = None,
 ) -> None:
+    """向 ASGI ``send`` 通道发送 JSON 或原始字节 HTTP 响应。
+
+    Args:
+        send: ASGI 发送回调。
+        status: HTTP 状态码。
+        body: 响应体字典（序列化为 JSON）或原始字节。
+        headers: 附加响应头映射。
+    """
     payload = body if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False).encode("utf-8")
     extra = [(_header_bytes(k), _header_bytes(v)) for k, v in (headers or {}).items()]
     if isinstance(body, (bytes, bytearray)):
@@ -97,6 +113,14 @@ async def _send_json(
 
 
 def _request_host(scope) -> str:
+    """从 ASGI ``scope`` 提取去除端口与用户信息的请求 Host。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        归一化后的 Host 字符串；缺失时返回空串。
+    """
     for k, v in scope.get("headers", []):
         if k == b"host":
             host = v.decode("latin-1", errors="ignore").strip()
@@ -112,6 +136,14 @@ def _request_host(scope) -> str:
 
 
 def _request_scheme(scope) -> str:
+    """解析请求协议（优先读取 ``x-forwarded-proto``）。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        ``"http"`` 或 ``"https"``（非法头值回退 ``scope["scheme"]``）。
+    """
     for k, v in scope.get("headers", []):
         if k == b"x-forwarded-proto":
             value = v.decode("latin-1", errors="ignore").split(",")[0].strip().lower()
@@ -120,10 +152,26 @@ def _request_scheme(scope) -> str:
 
 
 def _resource_metadata_url(scope) -> str:
+    """构造 RFC 9728 受保护资源元数据发现端点 URL。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        ``/.well-known/oauth-protected-resource`` 完整 URL。
+    """
     return f"{'https' if scope.get('scheme') == 'https' else _request_scheme(scope)}://{_request_host(scope)}/.well-known/oauth-protected-resource"
 
 
 def _host_allowed(host: str) -> bool:
+    """按 ``ALLOWED_HOSTS`` 校验请求 Host 是否合法（DEBUG 下恒放行）。
+
+    Args:
+        host: 去除端口后的请求 Host。
+
+    Returns:
+        允许访问时返回 ``True``，否则返回 ``False``。
+    """
     if bool(settings.DEBUG):
         return True
     host = (host or "").lower().strip(".")
@@ -152,16 +200,19 @@ async def _read_body(scope, receive) -> tuple[bytes | None, "ReplayReceive"]:
     """读取并缓冲请求体（1MiB 上限），并生成**可重放**的 receive。
 
     ASGI ``receive`` 只能消费一次：门禁层要先读 body（413 / JSON-RPC 解析 /
-    scope 预检 / 限流档位判定），协议层（SDK stateless transport）随后还要
+    scope 预检 / 限流档位判定），协议层（SDK 无状态传输层）随后还要
     **再读一次** body 完成握手——因此与 SDK 自带 ``RequestBodyLimitMiddleware``
     同形，这里把 body 缓冲下来、receive 重写为回放闭包（先回放已消费消息、
     再放行后续消息直穿原 receive）。
 
-    Returns
-    -------
-    (body, replay)
-        ``body`` 为 None 表示超 1MiB 上限：调用方直接 413 且不进协议层；
-        ``replay`` 在超限情形为 None（连接由响应收尾自然收束，无需抽干余量）。
+    Args:
+        scope: ASGI 请求作用域字典。
+        receive: 原始 ASGI 接收回调。
+
+    Returns:
+        二元组 ``(body, replay)``。``body`` 为 ``None`` 表示超过 1MiB 上限，
+        调用方直接返回 413 且不进入协议层；超限情形下 ``replay`` 也为 ``None``
+        （连接由响应收尾自然收束，无需抽干余量）。
     """
     from collections import deque
 
@@ -197,7 +248,22 @@ async def _read_body(scope, receive) -> tuple[bytes | None, "ReplayReceive"]:
         replay_messages.append(trailing)
 
     def _make_replay(source_receive=receive, messages=replay_messages) -> "ReplayReceive":
+        """构造先回放缓冲消息、再透传源回调的 ASGI receive 闭包。
+
+        Args:
+            source_receive: 原始 ASGI 接收回调。
+            messages: 已缓冲待回放的消息队列。
+
+        Returns:
+            可重放的异步接收函数。
+        """
+
         async def replay() -> dict:
+            """返回队首缓冲消息，队列耗尽后透传源 ``receive``。
+
+            Returns:
+                ASGI 消息字典。
+            """
             if messages:
                 return messages.popleft()
             return await source_receive()
@@ -210,15 +276,18 @@ async def _read_body(scope, receive) -> tuple[bytes | None, "ReplayReceive"]:
 
 
 def manager_for_request():
-    """构造处理**这一个请求**用的全新会话管理器（stateless）。
+    """构造处理**这一个请求**用的全新会话管理器（无状态模式）。
 
     ``manager.run()`` 是**一次性** lifespan（同一实例只能进入一次），且
     ``handle_request`` 只在它进入期间可用。逐请求创建 + ``run()`` 上下文
     包住该请求的协议处理（与仓库既有验收样板
     ``apps/agent/tests/test_mcp_protocol.py`` 同形）：请求吐完即退出上下文、
     manager 丢弃。无状态模式没有跨请求会话状态，逐请求 lifespan 开销
-    （lowlevel Server 实例 + 空任务组）可忽略；换来启动栅栏/跨循环销毁/
+    （低层 Server 实例 + 空任务组）可忽略；换来启动栅栏/跨循环销毁/
     常驻保活任务的三类竞态全部消解。
+
+    Returns:
+        新建的无状态 ``StreamableHTTPSessionManager`` 实例。
     """
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
@@ -230,15 +299,23 @@ def manager_for_request():
 
 
 def shutdown_mcp_runtime() -> None:
-    """停机钩子（尽力而为）。
+    """停机钩子（尽力而为，当前为空操作）。
 
     逐请求 manager 的生命周期随请求循环自行收束，无跨请求常驻句柄需要
-    释放——保留此入口与历史 asgi 引导的停机接线兼容（no-op）。
+    释放——保留此入口与历史 ASGI 引导的停机接线兼容。
     """
     return None
 
 
 def _bearer_from_scope(scope) -> str:
+    """从 ASGI 请求头提取 Bearer 凭据原文。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        Bearer token 字符串；缺失或非 Bearer 方案时返回空串。
+    """
     for k, v in scope.get("headers", []):
         if k == b"authorization":
             value = v.decode("latin-1", errors="ignore").strip()
@@ -249,7 +326,15 @@ def _bearer_from_scope(scope) -> str:
 
 
 async def _resolve_identity(scope) -> tuple[McpAuthIdentity | None, int | None, dict | None, dict[str, str] | None]:
-    """Bearer → identity + (status, payload, headers) 错误三元组。"""
+    """将请求中的 Bearer 凭据解析为 MCP 身份或错误响应元组。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        四元组 ``(identity, status, payload, headers)``。成功时后三项为
+        ``None``；失败时 ``identity`` 为 ``None`` 并附带 401 状态与响应头。
+    """
     raw = _bearer_from_scope(scope)
     if not raw:
         return (
@@ -292,6 +377,14 @@ async def _resolve_identity(scope) -> tuple[McpAuthIdentity | None, int | None, 
 
 
 def _jsonrpc_methods(body: bytes) -> list[dict]:
+    """从 JSON-RPC 请求体（单条或批处理）中提取包含方法名的对象列表。
+
+    Args:
+        body: 原始 HTTP 请求体字节。
+
+    Returns:
+        合法 JSON-RPC 请求字典列表；解析失败返回空列表。
+    """
     try:
         data = json.loads(body.decode("utf-8", errors="replace"))
     except (ValueError, UnicodeDecodeError):
@@ -304,6 +397,14 @@ _SCOPE_ORDER = {"mcp:read": 0, "mcp:write": 1, "mcp:danger": 2, "mcp:system": 3}
 
 
 def _required_scope_of_tool(tool_name: str) -> str | None:
+    """查询工具执行所需的最低 MCP scope。
+
+    Args:
+        tool_name: 工具名称。
+
+    Returns:
+        所需 scope 字符串；工具未注册或无实现时返回 ``None``。
+    """
     from src.apps.agent.tools import registry
 
     found = registry.find_tool(str(tool_name or "").strip())
@@ -314,7 +415,17 @@ def _required_scope_of_tool(tool_name: str) -> str | None:
 
 
 async def _scope_precheck(body: bytes, identity, scope) -> dict | None:
-    """body 里有需高档 scope 的 tools/call 时返回 403 元组，否则 None。"""
+    """预检请求体中的 ``tools/call`` 是否超出当前 token scope。
+
+    Args:
+        body: 原始 HTTP 请求体字节。
+        identity: 当前请求的 MCP 认证身份。
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        存在权限不足调用时返回包含 ``status``/``payload``/``headers`` 的
+        403 响应字典，否则返回 ``None``。
+    """
     required = ""
     for item in _jsonrpc_methods(body):
         if item.get("method") != "tools/call":
@@ -350,11 +461,17 @@ async def _scope_precheck(body: bytes, identity, scope) -> dict | None:
 
 
 def _asgi_request_locale(scope) -> str:
-    """从 ASGI scope 读请求 locale（``?lang`` 优先，回退 Accept-Language）。
+    """从 ASGI scope 读取请求语言（``?lang`` 优先，回退 ``Accept-Language``）。
 
     Django 的 ``get_request_locale`` 吃的是 DRF/HttpRequest，这里只有原始
     ASGI scope；协议字段机器化、受众是面板管理员/开发者，所以取不到就
-    按 normalize_locale 的默认（英文）兜底，不抛。
+    按 ``normalize_locale`` 的默认（英文）兜底，不抛出异常。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+
+    Returns:
+        归一化后的语言代码。
     """
     try:
         from urllib.parse import parse_qs
@@ -381,14 +498,28 @@ def _asgi_request_locale(scope) -> str:
 
 
 def _qtr(text: str) -> str:
+    """对响应头引号值做最小双引号转义。
+
+    Args:
+        text: 原始文本。
+
+    Returns:
+        双引号已替换为 ``%22`` 的字符串。
+    """
     return str(text or "").replace('"', "%22")
 
 
 def _body_has_async_call(body: bytes) -> bool:
-    """body 里是否含必须走 worker 的 tools/call（由 executor 单一来源判定）。
+    """判断请求体是否含必须走 worker 的 ``tools/call``（由 executor 单源判定）。
 
     边缘层据此决定**本人**是否持并发槽：异步调用执行期在 worker，槽由
     worker 持（生命周期 = 执行时长）；边缘层只对同步/目录/初始化请求持槽。
+
+    Args:
+        body: 原始 HTTP 请求体字节。
+
+    Returns:
+        包含异步工具调用时返回 ``True``，否则返回 ``False``。
     """
     from src.apps.mcp.services.executor import needs_async_execution
 
@@ -403,7 +534,14 @@ def _body_has_async_call(body: bytes) -> bool:
 
 
 def _credential_snapshot(key):
-    """凭据行 → 限流用 Credential 快照。"""
+    """将 API Key 模型实例转换为限流用 ``Credential`` 快照。
+
+    Args:
+        key: ``ApiKey`` 模型实例。
+
+    Returns:
+        用于速率窗口与并发槽判定的 ``Credential`` 对象。
+    """
     return key_service.Credential(
         credential_id=key.pk,
         client_id=key.client_id,
@@ -427,7 +565,14 @@ class _CredSnapshot:
 
 
 def _read_throttle_snapshot(client_id: str) -> _CredSnapshot:
-    """凭据行 → Credential 快照（FK 访问只发生在工作线程内）。"""
+    """按 ``client_id`` 读取限流凭据快照（外键访问仅发生在工作线程内）。
+
+    Args:
+        client_id: API Key 的 ``client_id``。
+
+    Returns:
+        包含凭据快照及缺失标志的 ``_CredSnapshot`` 实例。
+    """
     key = key_service.get_by_client_id(client_id)
     if key is None:
         return _CredSnapshot(credential=None, missing=True)
@@ -437,17 +582,21 @@ def _read_throttle_snapshot(client_id: str) -> _CredSnapshot:
 async def _check_throttle(
     identity, body: bytes
 ) -> tuple[int | None, dict[str, str] | None, bool]:
-    """速率窗口 + （同步请求）并发槽取得。
+    """校验速率窗口并在同步请求场景下获取并发槽。
 
-    Returns
-    -------
-    (status, headers, hold_cc)
-        status 非 None → 拒绝（429）；``hold_cc=True`` 表示边缘层已持并发
-        槽，调用方**必须**在协议吐完/异常时调 ``_release_concurrent``。
-        含异步调用或纯目录/初始化的请求不占槽（异步由 worker 持槽）。
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        body: 原始 HTTP 请求体字节。
+
+    Returns:
+        三元组 ``(status, headers, hold_cc)``。``status`` 非 ``None`` 表示
+        被限流拒绝（429）；``hold_cc=True`` 表示边缘层已持并发槽，调用方
+        **必须**在协议吐完或异常时调用 ``_release_concurrent``。含异步调用或
+        纯目录/初始化的请求不占槽（异步由 worker 持槽）。
     """
 
     def _rate_probe() -> None:
+        """在工作线程内探测凭据固定速率窗口。"""
         snapshot = _read_throttle_snapshot(identity.client_id)
         if snapshot.missing or snapshot.credential is None:
             return
@@ -466,6 +615,11 @@ async def _check_throttle(
         return 429, {"Retry-After": "1"}, False
 
     def acquire() -> bool:
+        """在工作线程内尝试占用一个并发槽。
+
+        Returns:
+            成功获取槽位返回 ``True``，否则返回 ``False``。
+        """
         ok, _cc, _wait = key_service.acquire_concurrent(snapshot.credential, identity.client_id)
         return ok
 
@@ -475,6 +629,11 @@ async def _check_throttle(
 
 
 def _release_concurrent(client_id: str) -> None:
+    """释放指定凭据占用的边缘并发槽（异常时仅告警并依赖 TTL 自愈）。
+
+    Args:
+        client_id: API Key 的 ``client_id``。
+    """
     try:
         key_service.release_concurrent(client_id)
     except Exception as exc:  # noqa: BLE001 - TTL 自愈兜底
@@ -482,7 +641,12 @@ def _release_concurrent(client_id: str) -> None:
 
 
 async def _handle_task_query(scope, send) -> None:
-    """/api/mcp/task?task_id= —— 仅发起凭据可查（IDOR 收口在 client_id 比对）。"""
+    """处理 ``/api/mcp/task?task_id=`` 查询，仅允许发起凭据读取（IDOR 收口）。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+        send: ASGI 发送回调。
+    """
     query: dict[str, list[str]] = {}
     raw_query = scope.get("query_string", b"")
     for pair in raw_query.split(b"&"):
@@ -527,7 +691,14 @@ async def _handle_task_query(scope, send) -> None:
 
 
 async def _handle(scope: dict, receive, send, *, task_query: bool = False) -> None:
-    """单请求入口：门禁 → 协议/查询。"""
+    """单请求入口：依次执行门禁校验并委托协议处理或任务查询。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+        receive: ASGI 接收回调。
+        send: ASGI 发送回调。
+        task_query: 是否按 ``/api/mcp/task`` 查询端点处理。
+    """
     path: str = scope.get("path") or ""
     method: str = str(scope.get("method") or "POST").upper()
 
@@ -543,7 +714,7 @@ async def _handle(scope: dict, receive, send, *, task_query: bool = False) -> No
         await _send_json(send, 405, {"error": "method_not_allowed"})
         return
 
-    # Host 头：unsupported host 403（dev DEBUG 放行所有 host——与 commonmiddleware 一致）。
+    # Host 头：不支持的 Host 返回 403（DEBUG 下放行所有 Host，与 CommonMiddleware 一致）。
     host = _request_host(scope)
     if not _host_allowed(host):
         await _send_json(send, 403, {"error": "host_not_allowed"})
@@ -581,9 +752,9 @@ async def _handle(scope: dict, receive, send, *, task_query: bool = False) -> No
     set_current_identity(identity)
     try:
         async with manager.run():
-            # 协议层拿**重放** receive：body 已被门禁消费过一次，SDK stateless
-            # transport 需要**再读一遍** body 完成 handshake（ASGI receive 只
-            # 单消费——不重放则 transport 读到 http.disconnect 即挂死）。
+            # 协议层拿**重放** receive：body 已被门禁消费过一次，SDK 无状态传输层
+            # 需要**再读一遍** body 完成握手（ASGI receive 仅支持单次消费——
+            # 不重放则传输层读到 http.disconnect 即挂死）。
             await manager.handle_request(scope, replay, send)
     finally:
         # 边缘层持槽的同步/目录请求：协议吐完（含 tools/call 同步执行）即释放。
@@ -601,9 +772,21 @@ class McpHttpRouter:
     PREFIX = "/api/mcp"
 
     def __init__(self, fallback_app):
+        """初始化 MCP HTTP 路由器。
+
+        Args:
+            fallback_app: 未命中 ``/api/mcp*`` 时透传的目标 ASGI 应用。
+        """
         self.fallback_app = fallback_app
 
     async def __call__(self, scope: dict, receive, send) -> None:
+        """分派 MCP HTTP 请求，其余请求透传给回退应用。
+
+        Args:
+            scope: ASGI 请求作用域字典。
+            receive: ASGI 接收回调。
+            send: ASGI 发送回调。
+        """
         if scope.get("type") != "http":
             await self.fallback_app(scope, receive, send)
             return

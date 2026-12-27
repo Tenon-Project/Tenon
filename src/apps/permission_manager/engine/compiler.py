@@ -30,6 +30,15 @@ MAX_INHERITANCE_DEPTH = 16
 
 
 def _min_expiry(current: float | None, candidate: float | None) -> float | None:
+    """返回两个可选过期时间戳中的较早值。
+
+    Args:
+        current: 当前最早过期时间戳，或 None。
+        candidate: 候选过期时间戳，或 None。
+
+    Returns:
+        较小的非空时间戳；两者均为 None 时返回 None。
+    """
     if candidate is None:
         return current
     if current is None:
@@ -38,11 +47,26 @@ def _min_expiry(current: float | None, candidate: float | None) -> float | None:
 
 
 def _active_expiry_q(now: datetime) -> Q:
+    """构造筛选在 ``now`` 时刻仍未过期记录的 Django ``Q`` 条件。
+
+    Args:
+        now: 参考时间点。
+
+    Returns:
+        匹配 ``expires_at`` 为空或晚于 ``now`` 的 ``Q`` 对象。
+    """
     return Q(expires_at__isnull=True) | Q(expires_at__gt=now)
 
 
 def _graph_cache_key(generation: str | None = None) -> str:
-    """构造组拓扑图缓存 key（按全局代次分代）。"""
+    """构造组拓扑图缓存 key（按全局代次分代）。
+
+    Args:
+        generation: 可选的固定权限代次；缺省读取当前代次。
+
+    Returns:
+        带代次版本号的缓存键字符串。
+    """
     from src.apps.auth.service import current_permission_generation
 
     gen = generation if generation is not None else current_permission_generation()
@@ -50,7 +74,11 @@ def _graph_cache_key(generation: str | None = None) -> str:
 
 
 def _cache_bridge():
-    """惰性导入鉴权服务的降级安全缓存读写与降级判定（避开 ``engine`` ↔ ``auth.service`` 循环导入）。"""
+    """惰性导入鉴权服务的降级安全缓存读写与降级判定（避开 ``engine`` ↔ ``auth.service`` 循环导入）。
+
+    Returns:
+        ``(permission_cache_is_degraded, safe_cache_get, safe_cache_set)`` 三元组。
+    """
     from src.apps.auth.service import (
         permission_cache_is_degraded,
         safe_cache_get,
@@ -61,6 +89,15 @@ def _cache_bridge():
 
 
 def _compute_graph_ttl(earliest_expiry_ts: float | None, now_ts: float) -> int:
+    """计算不超过最早过期规则时间的有界缓存 TTL。
+
+    Args:
+        earliest_expiry_ts: 拓扑图中最早过期规则的 UNIX 时间戳，或 None。
+        now_ts: 当前 UNIX 时间戳。
+
+    Returns:
+        限制在 ``[1, CACHE_TTL_PERM_CACHE]`` 范围内的缓存秒数。
+    """
     if earliest_expiry_ts is None:
         return CACHE_TTL_PERM_CACHE
     remaining = earliest_expiry_ts - now_ts
@@ -77,10 +114,13 @@ def get_group_graph_snapshot(
 ) -> dict[str, Any]:
     """获取全量启用权限组的拓扑与节点快照（跨用户共享缓存，消除并发回源热点）。
 
-    :param now: 指定时间点（指定时不读写共享缓存，保证时间语义确定）
-    :param use_cache: 是否允许读写共享缓存
-    :param generation: 读取开始时固定的全局代次；缺省读取当前代次
-    :return: 含 ``groups`` / ``parents_by_child`` / ``nodes_by_group`` 的拓扑图
+    Args:
+        now: 指定时间点（指定时不读写共享缓存，保证时间语义确定）。
+        use_cache: 是否允许读写共享缓存。
+        generation: 读取开始时固定的全局代次；缺省读取当前代次。
+
+    Returns:
+        含 ``groups``、``parents_by_child``、``nodes_by_group`` 与 ``earliest_expiry_ts`` 的拓扑图字典。
     """
     permission_cache_is_degraded, safe_cache_get, safe_cache_set = _cache_bridge()
 
@@ -170,7 +210,16 @@ def _expand_group_dag_from_graph(
     *,
     now_ts: float,
 ) -> tuple[list[tuple[dict[str, Any], int, tuple[str, ...], tuple[tuple[str, str], ...], float | None]], float | None]:
-    """基于缓存的组拓扑图 BFS 展开所有可达父组（0 SQL，带环防护与上下文合并）。"""
+    """基于缓存的组拓扑图 BFS 展开所有可达父组（0 SQL，带环防护与上下文合并）。
+
+    Args:
+        seed_entries: 起始 ``(group_id, contexts, expiry_ts)`` 元组列表。
+        graph: 预加载的组拓扑图字典。
+        now_ts: 用于过滤过期继承边的当前 UNIX 时间戳。
+
+    Returns:
+        ``(展开后的权限组条目列表, 最早过期时间戳)`` 二元组。
+    """
     if not seed_entries:
         return [], None
 
@@ -227,10 +276,13 @@ def compile_user_snapshot(
 ) -> UserPermissionSnapshot:
     """编译用户的完整 LP 权限快照（命中组拓扑缓存时仅需 2 条单用户索引 SQL）。
 
-    :param user_id: 用户 ID
-    :param now: 指定时间点（指定时不使用共享缓存）
-    :param use_cache: 是否允许使用组拓扑共享缓存；事务内后置校验必须传 ``False``
-    :return: 用户权限快照
+    Args:
+        user_id: 用户 ID。
+        now: 指定时间点（指定时不使用共享缓存）。
+        use_cache: 是否允许使用组拓扑共享缓存；事务内后置校验必须传 ``False``。
+
+    Returns:
+        编译后的 ``UserPermissionSnapshot``。
     """
     current_time = now or timezone.now()
     now_ts = current_time.timestamp()
@@ -364,10 +416,13 @@ def compile_group_snapshot(
 ) -> UserPermissionSnapshot:
     """编译单个权限组（含其全部继承父组）的有效权限快照（命中组拓扑缓存时 0 SQL）。
 
-    :param group_id: 权限组 ID
-    :param now: 指定时间点（指定时不使用共享缓存）
-    :param use_cache: 是否允许使用组拓扑共享缓存；事务内后置校验必须传 ``False``
-    :return: 权限组权限快照
+    Args:
+        group_id: 权限组 ID。
+        now: 指定时间点（指定时不使用共享缓存）。
+        use_cache: 是否允许使用组拓扑共享缓存；事务内后置校验必须传 ``False``。
+
+    Returns:
+        表示该权限组有效权限的 ``UserPermissionSnapshot``。
     """
     current_time = now or timezone.now()
     now_ts = current_time.timestamp()

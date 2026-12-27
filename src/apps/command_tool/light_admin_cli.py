@@ -20,10 +20,20 @@ class LightAdminCLIError(ValueError):
 
 
 def format_light_admin_command_result(result: dict[str, Any], *, json_output: bool = False) -> str:
+    """将轻量管理 CLI 结果格式化为 JSON 或文本。
+
+    Args:
+        result: 命令结果字典。
+        json_output: 是否输出 JSON 格式。
+
+    Returns:
+        格式化后的输出字符串。
+    """
     return format_command_result(result, json_output=json_output)
 
 
 def _bootstrap_django() -> None:
+    """在 Django 尚未就绪时使用轻量查询配置完成初始化。"""
     if apps.ready:
         return
 
@@ -42,6 +52,11 @@ def _bootstrap_django() -> None:
 
 @lru_cache(maxsize=1)
 def _models() -> dict[str, Any]:
+    """初始化 Django 并返回只读查询所需的缓存模型类。
+
+    Returns:
+        模型名称到 Django 模型类的映射字典。
+    """
     _bootstrap_django()
     return {
         "User": apps.get_model("user_manager", "User"),
@@ -52,6 +67,14 @@ def _models() -> dict[str, Any]:
 
 
 def _resolve_user(user_ref: Any):
+    """按数字 ID 或用户名解析用户。
+
+    Args:
+        user_ref: 用户 ID（整数或数字字符串）或用户名字符串。
+
+    Returns:
+        匹配的 User 实例；未找到或为空时返回 None。
+    """
     if user_ref is None or user_ref == "":
         return None
     User = _models()["User"]
@@ -68,6 +91,14 @@ def _resolve_user(user_ref: Any):
 
 
 def _resolve_role(role_ref: Any):
+    """按数字 ID 或 key 解析权限组。
+
+    Args:
+        role_ref: 角色 ID（整数或数字字符串）或角色 key 字符串。
+
+    Returns:
+        匹配的 PermissionGroup 实例；未找到或为空时返回 None。
+    """
     if role_ref is None or role_ref == "":
         return None
     PermissionGroup = _models()["PermissionGroup"]
@@ -84,6 +115,14 @@ def _resolve_role(role_ref: Any):
 
 
 def _serialize_user(user) -> dict[str, Any]:
+    """序列化 User 实例及其生效的角色成员关系。
+
+    Args:
+        user: User 模型实例。
+
+    Returns:
+        用于 CLI 输出的用户字典。
+    """
     UserGroupMembership = _models()["UserGroupMembership"]
     membership = (
         UserGroupMembership.objects.filter(user=user, group__disable=False)
@@ -109,6 +148,14 @@ def _serialize_user(user) -> dict[str, Any]:
 
 
 def _serialize_role(role) -> dict[str, Any]:
+    """序列化 PermissionGroup 实例及其已授予的权限编码。
+
+    Args:
+        role: PermissionGroup 模型实例。
+
+    Returns:
+        用于 CLI 输出的角色字典。
+    """
     permissions = list(
         role.permission_nodes.filter(value=True)
         .order_by("node")
@@ -132,6 +179,14 @@ def _serialize_role(role) -> dict[str, Any]:
 
 
 def _serialize_permission(permission) -> dict[str, Any]:
+    """序列化 PermissionCode 实例供 CLI 输出。
+
+    Args:
+        permission: PermissionCode 模型实例。
+
+    Returns:
+        权限记录的字典表示。
+    """
     return {
         "code": permission.code,
         "moduleId": permission.module_id,
@@ -146,6 +201,14 @@ def _serialize_permission(permission) -> dict[str, Any]:
 
 
 def _translate_db_error(exc: Exception) -> LightAdminCLIError:
+    """将数据库表结构异常转换为可操作的 CLI 错误。
+
+    Args:
+        exc: 查询执行期间捕获的数据库异常。
+
+    Returns:
+        包含原始信息或迁移提示的 LightAdminCLIError。
+    """
     message = str(exc)
     if "no such column" in message or "no such table" in message:
         return LightAdminCLIError("数据库结构未同步，请先执行 python manage.py migrate")
@@ -153,6 +216,14 @@ def _translate_db_error(exc: Exception) -> LightAdminCLIError:
 
 
 def _users_list(search: str = "") -> dict[str, Any]:
+    """列出用户，可选按用户名子串过滤。
+
+    Args:
+        search: 忽略大小写的用户名过滤关键字。
+
+    Returns:
+        包含 ``count`` 和序列化 ``items`` 的结果载荷。
+    """
     User = _models()["User"]
     qs = User.objects.all().order_by("id")
     if search:
@@ -162,6 +233,17 @@ def _users_list(search: str = "") -> dict[str, Any]:
 
 
 def _users_get(user_ref: Any) -> dict[str, Any]:
+    """按 ID 或用户名获取单个序列化用户。
+
+    Args:
+        user_ref: 用户 ID 或用户名。
+
+    Returns:
+        包含序列化用户 ``item`` 的结果载荷。
+
+    Raises:
+        LightAdminCLIError: 当匹配用户不存在时抛出。
+    """
     user = _resolve_user(user_ref)
     if user is None:
         raise LightAdminCLIError("用户不存在")
@@ -169,6 +251,14 @@ def _users_get(user_ref: Any) -> dict[str, Any]:
 
 
 def _roles_list(search: str = "") -> dict[str, Any]:
+    """列出角色，可选按名称子串过滤。
+
+    Args:
+        search: 忽略大小写的角色名过滤关键字。
+
+    Returns:
+        包含 ``count`` 和序列化 ``items`` 的结果载荷。
+    """
     PermissionGroup = _models()["PermissionGroup"]
     qs = PermissionGroup.objects.select_related("creator").all().order_by("id")
     if search:
@@ -178,6 +268,17 @@ def _roles_list(search: str = "") -> dict[str, Any]:
 
 
 def _roles_get(role_ref: Any) -> dict[str, Any]:
+    """按 ID 或 key 获取单个序列化角色。
+
+    Args:
+        role_ref: 角色 ID 或 key。
+
+    Returns:
+        包含序列化角色 ``item`` 的结果载荷。
+
+    Raises:
+        LightAdminCLIError: 当匹配角色不存在时抛出。
+    """
     role = _resolve_role(role_ref)
     if role is None:
         raise LightAdminCLIError("角色不存在")
@@ -185,12 +286,31 @@ def _roles_get(role_ref: Any) -> dict[str, Any]:
 
 
 def _permissions_list(search: str = "") -> dict[str, Any]:
+    """列出合并了模块清单与数据库记录的权限目录。
+
+    Args:
+        search: 可选的忽略大小写搜索关键字。
+
+    Returns:
+        包含 ``count`` 和目录 ``items`` 的结果载荷。
+    """
     _models()
     items = list_permission_catalog(search=search)
     return {"data": {"count": len(items), "items": items}}
 
 
 def _parse_args(argv: list[str]) -> tuple[str, str, dict[str, Any]]:
+    """在不启动完整 Django 环境的情况下解析轻量管理 CLI 参数。
+
+    Args:
+        argv: 跟在 ``admin`` 之后的命令参数列表。
+
+    Returns:
+        ``(resource, action, options)`` 三元组。
+
+    Raises:
+        LightAdminCLIError: 当参数缺失、未知或缺少取值时抛出。
+    """
     if len(argv) < 2:
         raise LightAdminCLIError("用法: admin <resource> <action>")
 
@@ -217,6 +337,17 @@ def _parse_args(argv: list[str]) -> tuple[str, str, dict[str, Any]]:
 
 
 def execute_light_admin_command(argv: list[str]) -> dict[str, Any]:
+    """执行只读轻量管理 CLI 命令。
+
+    Args:
+        argv: 跟在 ``admin`` 之后的命令参数列表。
+
+    Returns:
+        包含 ``data`` 的命令结果字典。
+
+    Raises:
+        LightAdminCLIError: 当资源、操作、参数无效或数据库查询失败时抛出。
+    """
     try:
         resource, action, options = _parse_args(argv)
         if resource == "users":

@@ -100,7 +100,14 @@ def normalize_schedule_time(value: Any) -> time | None:
 
 
 def _coerce_user_id(raw: Any) -> int | None:
-    """从用户 ID 或用户字典中提取用户主键。"""
+    """从用户 ID 或用户字典中提取用户主键。
+
+    Args:
+        raw: 整数/字符串用户 ID，或包含 ``id`` 键的映射。
+
+    Returns:
+        正整数用户 ID；无法解析或非正数时返回 ``None``。
+    """
     value = raw.get("id") if isinstance(raw, Mapping) else raw
     try:
         user_id = int(value)
@@ -110,7 +117,14 @@ def _coerce_user_id(raw: Any) -> int | None:
 
 
 def _desired_grants(rules: Sequence[Mapping[str, Any]]) -> dict[GrantKey, tuple[int, bool]]:
-    """把规则列表展开为 ``{(用户, 星期, 开始, 结束): (用户ID, 是否启用时间窗)}``。"""
+    """把规则列表展开为期望授权映射。
+
+    Args:
+        rules: 规则映射序列。
+
+    Returns:
+        键为 ``(用户, 星期, 开始, 结束)``、值为 ``(用户ID, 是否启用时间窗)`` 的字典。
+    """
     desired: dict[GrantKey, tuple[int, bool]] = {}
     for rule in rules or ():
         weekdays = weekday_bitmask_from_week(rule.get("week"))
@@ -134,7 +148,14 @@ def _desired_grants(rules: Sequence[Mapping[str, Any]]) -> dict[GrantKey, tuple[
 
 
 def _grant_key(grant: Any) -> GrantKey:
-    """计算已有授权对应的规则键。"""
+    """计算已有授权对应的规则键。
+
+    Args:
+        grant: ``ResourceGrant`` 实例。
+
+    Returns:
+        用于比对的规则键四元组。
+    """
     return (int(grant.principal_id), int(grant.weekdays), grant.start_time, grant.end_time)
 
 
@@ -215,7 +236,14 @@ def sync_group_schedule_grants(
 
 
 def _desired_legacy_keys(group_ids: Sequence[int] | None) -> tuple[set[tuple], set[tuple]]:
-    """收集历史规则与历史访问策略当前仍存在的授权键。"""
+    """收集历史规则与历史访问策略当前仍存在的授权键。
+
+    Args:
+        group_ids: 限定收集范围的集群 ID 序列；为 ``None`` 时扫描全部集群。
+
+    Returns:
+        由历史规则键集合与历史访问策略键集合组成的二元组。
+    """
     from src.apps.group.manager.models import GroupAccessPolicy, Node_Group
 
     legacy_rule_keys: set[tuple] = set()

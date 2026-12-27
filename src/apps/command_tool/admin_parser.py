@@ -4,6 +4,12 @@ import argparse
 
 
 def _add_json_output_argument(parser: argparse.ArgumentParser, *, preserve_existing: bool = False) -> None:
+    """在参数解析器上注册 ``--json`` 输出标志。
+
+    Args:
+        parser: 目标参数解析器。
+        preserve_existing: 为 True 时默认设为 ``argparse.SUPPRESS``，避免子解析器覆盖父级 ``--json`` 值。
+    """
     kwargs = {"action": "store_true", "help": "以 JSON 格式输出结果"}
     if preserve_existing:
         kwargs["default"] = argparse.SUPPRESS
@@ -11,35 +17,72 @@ def _add_json_output_argument(parser: argparse.ArgumentParser, *, preserve_exist
 
 
 def _add_json_input_arguments(parser: argparse.ArgumentParser) -> None:
+    """在解析器上注册 ``--input`` 与 ``--data`` JSON 输入参数。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     parser.add_argument("--input", dest="input_path", help="JSON 文件路径，'-' 表示从标准输入读取")
     parser.add_argument("--data", dest="data", help="直接传入 JSON 字符串")
 
 
 def _add_search_argument(parser: argparse.ArgumentParser) -> None:
+    """在解析器上注册 ``--search`` 关键字过滤参数。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     parser.add_argument("--search", default="", help="搜索关键字")
 
 
 def _add_yes_argument(parser: argparse.ArgumentParser) -> None:
+    """在解析器上注册 ``--yes`` 确认标志。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     parser.add_argument("--yes", action="store_true", help="确认执行删除或重置操作")
 
 
 def _add_optional_bool_argument(parser: argparse.ArgumentParser, *names: str, help: str) -> None:
+    """注册可选布尔参数，仅传标志名时默认取值为 ``'true'``。
+
+    Args:
+        parser: 目标参数解析器。
+        *names: 参数标志名列表。
+        help: 参数帮助说明文本。
+    """
     parser.add_argument(*names, nargs="?", const="true", default=None, help=help)
 
 
 def _add_role_ref_arguments(parser: argparse.ArgumentParser) -> None:
+    """注册互斥的 ``--id`` 与 ``--key`` 角色定位参数。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--id", type=int, help="对象 ID")
     group.add_argument("--key", help="对象键")
 
 
 def _add_user_ref_arguments(parser: argparse.ArgumentParser) -> None:
+    """注册互斥的 ``--id`` 与 ``--username`` 用户定位参数。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--id", type=int, help="用户 ID")
     group.add_argument("--username", help="用户名")
 
 
 def _add_role_create_arguments(parser: argparse.ArgumentParser) -> None:
+    """注册 ``roles create`` 子命令参数。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     parser.add_argument("name", nargs="?", help="角色名")
     parser.add_argument("--name", dest="name_flag", help="角色名")
     parser.add_argument("--key", help="角色键，不传则自动从角色名推导")
@@ -49,6 +92,11 @@ def _add_role_create_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_role_update_arguments(parser: argparse.ArgumentParser) -> None:
+    """注册 ``roles update`` 子命令参数。
+
+    Args:
+        parser: 目标参数解析器。
+    """
     parser.add_argument("--name", dest="name", help="更新后的角色名")
     parser.add_argument("--name-key", dest="name_key", help="更新后的角色名 i18n 键")
     _add_optional_bool_argument(parser, "--disable", help="是否禁用，支持 true/false")
@@ -56,6 +104,11 @@ def _add_role_update_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def build_admin_parser(parser: argparse.ArgumentParser) -> None:
+    """向参数解析器注册管理 CLI 的全部资源子命令。
+
+    Args:
+        parser: ``admin`` 管理命令的根参数解析器。
+    """
     _add_json_output_argument(parser)
     parser.add_argument("--dry-run", action="store_true", dest="dry_run", help="仅校验并预览，不写入数据库")
     parser.add_argument("--yes", action="store_true", help="确认执行删除或重置操作")

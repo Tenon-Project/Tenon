@@ -2,6 +2,7 @@
 
 
 class ClusterEventTypes:
+    """集群管理模块域事件类型常量命名空间。"""
     CLUSTER_COMMAND_SUBMITTED = "cluster.command.submitted"
     CLUSTER_COMMAND_START = "cluster.command.start"
     CLUSTER_COMMAND_OUTPUT = "cluster.command.output"

@@ -37,8 +37,14 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def _subject(name: str) -> User:
-    """新建带 useAgent 的执行主体（测试进程 autocommit，行会提交后由
-    TransactionTestCase 层在用例间隙 flush）。"""
+    """新建具备 ``agent.use`` 权限的执行主体（autocommit 下即时提交）。
+
+    Args:
+        name: 用户名标识符片段。
+
+    Returns:
+        新创建的 ``User`` 实例。
+    """
     from src.apps.mcp.tests.conftest import _grant_use_agent
 
     suffix = uuid.uuid4().hex[:6]
@@ -53,7 +59,10 @@ def _subject(name: str) -> User:
 
 
 class TestRealSignalInvalidation:
+    """真实模型信号触发目录缓存失效的接线测试。"""
+
     def test_plugin_save_clears_catalog_cache(self) -> None:
+        """验证真实 ``Plugin`` 写入信号触发目录缓存清理或代次递增。"""
         from src.apps.agent.tools import registry
         from src.apps.agent.tools.base import RiskLevel
         from src.apps.mcp.tests import conftest as tc
@@ -102,7 +111,10 @@ class TestRealSignalInvalidation:
 
 
 class TestRevokeEventPublished:
+    """凭据吊销域事件发布测试。"""
+
     def test_revoke_publishes_domain_event(self) -> None:
+        """验证 ``management.revoke`` 发布完整的 ``api_key.revoke`` 域事件。"""
         from src.apps.core.api_key.services import events as key_events
         from src.apps.core.api_key.services import management
 
@@ -122,6 +134,11 @@ class TestRevokeEventPublished:
         captured: list = []
 
         def _capture(event: object) -> None:
+            """捕获订阅回调收到的域事件对象。
+
+            Args:
+                event: 事件总线派发的域事件。
+            """
             captured.append(event)
 
         # management.create 需要 manageOpenApi + 2FA；本条只锁 **revoke**
@@ -150,10 +167,10 @@ class TestRevokeEventPublished:
 
 
 class TestMcpToolCallSubscribe:
+    """``mcp.tool_call`` 域事件到站内信订阅者的接线测试。"""
+
     def test_publish_reaches_ready_wired_subscriber(self) -> None:
-        """发布真实 ``mcp.tool_call`` 事件：``ready()`` 装配的**实际订阅者**
-        （``_on_mcp_tool_call``）收到载荷并走向通知分支（桩最末端
-        ``NotificationService.send_message`` 捕获）——事件不是孤岛。"""
+        """验证发布失败态 ``mcp.tool_call`` 事件可送达 ``ready()`` 装配的订阅者。"""
         import src.apps.message.services.notification_service as ns
         import src.apps.mcp.services.events as ev
 
@@ -161,12 +178,21 @@ class TestMcpToolCallSubscribe:
         captured: list = []
 
         class _NS:
-            """仅桩通知末端的**模块属性引用**：订阅者函数内延迟 import
-            ``from ...notification_service import NotificationService``，
-            读到的正是被替换的模块属性。"""
+            """仅桩通知末端的模块属性引用，供订阅者延迟导入时捕获发送参数。"""
 
             @staticmethod
             def send_message(*, title: str, content: str, recipient_id: int, **_kw: object) -> int:
+                """捕获站内信通知载荷并返回模拟消息 ID。
+
+                Args:
+                    title: 通知标题。
+                    content: 通知正文。
+                    recipient_id: 接收人用户 ID。
+                    **_kw: 其他透传参数。
+
+                Returns:
+                    固定模拟消息 ID ``1``。
+                """
                 captured.append({"title": title, "recipient_id": recipient_id, "content": content})
                 return 1
 
@@ -191,6 +217,7 @@ class TestMcpToolCallSubscribe:
         assert "node_cluster_stop" in captured[0]["content"]
 
     def test_publish_ok_status_notifies_success(self) -> None:
+        """验证发布成功态 ``mcp.tool_call`` 事件向主体发送成功通知。"""
         import src.apps.message.services.notification_service as ns
         import src.apps.mcp.services.events as ev
 
@@ -198,8 +225,21 @@ class TestMcpToolCallSubscribe:
         captured: list = []
 
         class _NS:
+            """通知服务模拟替身，用于记录成功通知发送参数。"""
+
             @staticmethod
             def send_message(*, title: str, content: str, recipient_id: int, **_kw: object) -> int:
+                """捕获成功通知的标题与接收人 ID。
+
+                Args:
+                    title: 通知标题。
+                    content: 通知正文（忽略）。
+                    recipient_id: 接收人用户 ID。
+                    **_kw: 其他透传参数。
+
+                Returns:
+                    固定模拟消息 ID ``1``。
+                """
                 captured.append({"title": title, "recipient_id": recipient_id})
                 return 1
 

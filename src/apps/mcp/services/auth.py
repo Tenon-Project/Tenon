@@ -49,6 +49,12 @@ class McpAuthIdentity:
     __slots__ = ("token", "client_id", "subject_user_id", "username", "risk_max")
 
     def __init__(self, token: McpToken, risk_max: str) -> None:
+        """初始化单次 MCP 请求的认证身份对象。
+
+        Args:
+            token: 已解析校验的 MCP 访问令牌。
+            risk_max: 关联 API Key 允许的最高风险档。
+        """
         self.token = token
         self.client_id = token.client_id
         self.subject_user_id = token.subject_user_id
@@ -74,6 +80,14 @@ class McpAuthIdentity:
         return _RiskMax.level(_RISK_BY_SCOPE.get(self.max_scope, "read"))
 
     def has_scope(self, scope: str) -> bool:
+        """判断当前令牌是否包含指定 scope。
+
+        Args:
+            scope: 待校验的目标 scope 字符串。
+
+        Returns:
+            满足时返回 ``True``，否则返回 ``False``。
+        """
         return self.token.has_scope(scope)
 
 
@@ -83,12 +97,20 @@ _current_identity: contextvars.ContextVar[McpAuthIdentity | None] = contextvars.
 
 
 def set_current_identity(identity: McpAuthIdentity | None) -> None:
-    """把本次请求的身份放入当前调控上下文（父任务）。"""
+    """将本次请求的身份写入当前异步上下文（父任务）。
+
+    Args:
+        identity: 认证身份对象；传 ``None`` 表示清理上下文。
+    """
     _current_identity.set(identity)
 
 
 def get_current_identity() -> McpAuthIdentity | None:
-    """读取当前调控上下文的身份；未认证为 ``None``（失败关闭）。"""
+    """读取当前异步上下文的身份；未认证返回 ``None``（失败关闭）。
+
+    Returns:
+        当前上下文绑定的 ``McpAuthIdentity`` 或 ``None``。
+    """
     return _current_identity.get()
 
 
@@ -96,6 +118,13 @@ class McpGuardPending(Exception):
     """MCP 工具调用转入 Guard 团队审批，需要客户端等待并轮询状态。"""
 
     def __init__(self, guard_id: str, confirm_url: str, request_id: str = "") -> None:
+        """初始化审批挂起异常。
+
+        Args:
+            guard_id: Guard 审批单 ID。
+            confirm_url: 审批中心确认页面路径。
+            request_id: 可选的异步任务查询 ID。
+        """
         self.guard_id = str(guard_id)
         self.confirm_url = str(confirm_url)
         self.request_id = str(request_id)
@@ -105,17 +134,20 @@ class McpGuardPending(Exception):
 class McpAuthError(Exception):
     """MCP 请求处于未认证/被拒状态。
 
-    Attributes
-    ----------
-    status_code:
-        401 = 身份问题，403 = scope 不足。
-    required_scope:
-        403 时本次工具执行所需的 scope；401 为空。
-    description:
-        客户端可读说明（``error_description``）。
+    Attributes:
+        status_code: HTTP 语义状态码（401 表示身份问题，403 表示 scope 不足）。
+        required_scope: 403 时本次工具执行所需的 scope；401 时为空。
+        description: 客户端可读说明（``error_description``）。
     """
 
     def __init__(self, status_code: int, required_scope: str = "", description: str = "") -> None:
+        """初始化 MCP 鉴权错误。
+
+        Args:
+            status_code: HTTP 语义状态码（401 或 403）。
+            required_scope: 403 时所需的目标 scope。
+            description: 客户端可读错误说明。
+        """
         self.status_code = status_code
         self.required_scope = required_scope
         self.description = description
@@ -137,9 +169,16 @@ def localized_insufficient_scope_description(required_scope: str, locale: str | 
     """按请求 locale 渲染 403 ``error_description``。
 
     未知 locale 一律回退英文（对外 Agent 客户端的机器字段是 WWW-Authenticate
-    头，这里的 text 只服务人类读者，缺省语言不影响协议语义）。
-    调用方负责取 locale（``util.api_i18n.get_request_locale`` 或 ASGI scope
-    里的 Accept-Language；取不到就传 None）。
+    头，这里的文本只服务人类读者，缺省语言不影响协议语义）。调用方负责获取
+    locale（``util.api_i18n.get_request_locale`` 或 ASGI scope 中的
+    ``Accept-Language``；取不到则传 ``None``）。
+
+    Args:
+        required_scope: 本次工具执行所需的 scope。
+        locale: 请求语言代码；为 ``None`` 时使用默认语言。
+
+    Returns:
+        已本地化的错误说明字符串。
     """
     from src.util.api_i18n import normalize_locale
 
@@ -150,12 +189,27 @@ def localized_insufficient_scope_description(required_scope: str, locale: str | 
 
 
 def _resource_metadata_url(request: HttpRequest):
-    """受资源端点（RFC 9728）对外 URL。"""
+    """构造受保护资源元数据发现端点（RFC 9728）对外 URL。
+
+    Args:
+        request: Django HTTP 请求对象。
+
+    Returns:
+        ``/.well-known/oauth-protected-resource`` 完整 URL。
+    """
     return request.build_absolute_uri("/.well-known/oauth-protected-resource")
 
 
 def auth_failed_response(request: HttpRequest, *, description: str) -> tuple[int, dict[str, str]]:
-    """401：WWW-Authenticate 指向 protected-resource 发现端点。"""
+    """构造 401 未认证响应及发现端点响应头。
+
+    Args:
+        request: Django HTTP 请求对象。
+        description: 面向客户端的英文错误描述。
+
+    Returns:
+        二元组 ``(401, body)``，其中 ``body`` 包含 ``www_authenticate`` 字段。
+    """
     meta = _resource_metadata_url(request)
     header = f'Bearer resource_metadata="{meta}"'
     return 401, {"error": "invalid_token", "error_description": description, "www_authenticate": header}
@@ -167,15 +221,23 @@ def build_insufficient_scope_header(
     required_scope: str,
     resource_metadata_url: str,
 ) -> str:
-    """统一构造 ``403 insufficient_scope`` 的 WWW-Authenticate 头。
+    """统一构造 ``403 insufficient_scope`` 的 ``WWW-Authenticate`` 响应头。
 
-    边缘 precheck（asgi_router）与回调层（insufficient_scope_response）必须
-    共用此函数：参数间逗号完备，严格解析器可逐字段还原
+    边缘 precheck（``asgi_router``）与回调层（``insufficient_scope_response``）
+    必须共用此函数：参数间逗号完备，严格解析器可逐字段还原
     ``error / error_description / scope / resource_metadata`` 四键（MCP 规范
-    2025-11-25 Step-Up 客户端依赖 resource_metadata 做发现）。
+    2025-11-25 Step-Up 客户端依赖 ``resource_metadata`` 做发现）。
 
-    scope 声明 = 调用方当前持有的全部 scope + 本次所需的 scope
+    scope 声明为调用方当前持有的全部 scope 加上本次所需的 scope
     （``scope="<existing> <required>"``，已含则不重复）。
+
+    Args:
+        existing_scopes: 当前令牌已携带的 scope 列表。
+        required_scope: 本次操作所需的目标 scope。
+        resource_metadata_url: 受保护资源元数据发现端点 URL。
+
+    Returns:
+        完整的 ``WWW-Authenticate`` Bearer 响应头值。
     """
     existing = " ".join(existing_scopes or ())
     needed = existing if required_scope in existing else f"{existing} {required_scope}".strip()
@@ -189,10 +251,18 @@ def build_insufficient_scope_header(
 
 
 def insufficient_scope_response(request: HttpRequest, identity: McpAuthIdentity, required_scope: str) -> tuple[int, dict[str, object]]:
-    """403：缺 scope，WWW-Authenticate 给出重授权所需 scope 与发现端点。
+    """构造 403 权限不足响应，``WWW-Authenticate`` 给出重授权 scope 与发现端点。
 
-    body 的 ``error_description`` 按请求 locale 本地化（面向人）；头内
-    机器字段恒英文（协议解析器按固定键读）。
+    响应体中的 ``error_description`` 按请求 locale 本地化（面向人）；响应头内
+    机器字段恒为英文（供协议解析器按固定键读取）。
+
+    Args:
+        request: Django HTTP 请求对象。
+        identity: 当前请求的 MCP 认证身份。
+        required_scope: 本次操作所需的目标 scope。
+
+    Returns:
+        二元组 ``(403, body)``，包含本地化说明与 ``www_authenticate`` 字段。
     """
     meta = _resource_metadata_url(request)
     header = build_insufficient_scope_header(
@@ -216,18 +286,27 @@ def insufficient_scope_response(request: HttpRequest, identity: McpAuthIdentity,
 
 
 def _qtr(text: str) -> str:
-    """最小引号内转义（防双引号破坏 WWW-Authenticate 头结构）。"""
+    """对引号内参数值做最小转义，防止双引号或逗号破坏 ``WWW-Authenticate`` 结构。
+
+    Args:
+        text: 原始参数文本。
+
+    Returns:
+        双引号与逗号已转义为百分比编码的字符串。
+    """
     return str(text or "").replace('"', "%22").replace(",", "%2C")
 
 
 async def resolve_identity(request: HttpRequest) -> tuple[McpAuthIdentity | None, int | None, dict[str, object] | None]:
-    """从 Bearer 头解析 MCP 身份。
+    """从 Bearer 请求头解析 MCP 身份。
 
-    Returns
-    -------
-    (identity, error_status, error_body)
-        成功时后两者为 (None, None)；失败时 identity 为 None 且携带应返回
-        的状态码与响应体（含 ``www_authenticate``）。
+    Args:
+        request: Django HTTP 请求对象。
+
+    Returns:
+        三元组 ``(identity, error_status, error_body)``。成功时后两者为
+        ``(None, None)``；失败时 ``identity`` 为 ``None`` 且携带应返回的状态码
+        与响应体（含 ``www_authenticate``）。
     """
     header = (request.META.get("HTTP_AUTHORIZATION") or "").strip()
     if not header.startswith("Bearer "):
@@ -267,10 +346,26 @@ async def resolve_identity(request: HttpRequest) -> tuple[McpAuthIdentity | None
 
 
 async def _parse_async(raw: str) -> McpToken:
+    """在工作线程内解析并校验原始 MCP 访问令牌。
+
+    Args:
+        raw: 去除 ``Bearer `` 前缀后的令牌原文。
+
+    Returns:
+        解析后的 ``McpToken`` 对象。
+    """
     return await sync_to_async(mcp_tokens.parse_token, thread_sensitive=False)(raw)
 
 
 async def _load_key_async(client_id: str):
+    """在工作线程内按 ``client_id`` 查询 API Key 记录。
+
+    Args:
+        client_id: API Key 的 ``client_id``。
+
+    Returns:
+        匹配的 ``ApiKey`` 实例；不存在时返回 ``None``。
+    """
     from src.apps.core.api_key.models import ApiKey
 
     return await sync_to_async(
@@ -280,14 +375,21 @@ async def _load_key_async(client_id: str):
 
 
 def required_scope_for(risk_level_name: str, requires_approval: bool) -> str:
-    """工具风险档 → 执行所需 scope。
+    """将工具风险档映射为执行所需 MCP scope。
 
     与 ``apps/agent/tools/modes.py`` 的人工门禁语义对齐（parity 单测锁住
-    交叉）：凡 modes 层"任何档位都需人工确认"的工具（SYSTEM / DANGER /
+    交叉）：凡 modes 层“任何档位都需人工确认”的工具（SYSTEM / DANGER /
     声明 ``requires_approval`` 的写操作），scope 一律落到 ``mcp:danger``
-    及以上——step-up consent 的 2FA 验证承接口中人工验证，不改变档位
+    及以上——step-up consent 的 2FA 验证承接口径中人工验证，不改变档位
     单调性（read ⊂ write ⊂ danger ⊂ system）。READ 且声明审批的工具
-    同升 ``mcp:danger``：只读不代表该操作不需要人工兜底。
+    同样升至 ``mcp:danger``：只读不代表该操作不需要人工兜底。
+
+    Args:
+        risk_level_name: 工具风险级别名称。
+        requires_approval: 工具是否显式声明需要人工审批。
+
+    Returns:
+        所需 scope 字符串。
     """
     level = str(risk_level_name or "read").strip().lower()
     if level == "system":
@@ -304,5 +406,13 @@ def required_scope_for(risk_level_name: str, requires_approval: bool) -> str:
 
 
 def scope_not_met(identity: McpAuthIdentity, required_scope: str) -> bool:
-    """token scope 是否不盖得住所需 scope（单调 scope 集合判定）。"""
+    """判断令牌 scope 是否不足以覆盖目标 scope（单调集合判定）。
+
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        required_scope: 目标工具所需的 scope。
+
+    Returns:
+        权限不足时返回 ``True``，否则返回 ``False``。
+    """
     return not identity.has_scope(required_scope)

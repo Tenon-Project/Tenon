@@ -16,7 +16,16 @@ GENERIC_FORGOT_PASSWORD_MSG = "如果该账户存在且已绑定邮箱，重置�
 
 
 def forgot_password_submit(request: HttpRequest) -> HttpResponse:
-    """POST /api/auth/password-reset/request — 提交忘记密码申请，永远返回通用成功消息"""
+    """处理 ``POST /api/auth/password-reset/request``，始终返回通用成功消息。
+
+    先执行验证码与 IP 配额校验，再提交重置申请，避免泄露账户是否存在或邮箱是否匹配。
+
+    Args:
+        request: 携带已校验 ``realName`` 与 ``email`` 的 HTTP 请求对象。
+
+    Returns:
+        通用成功响应、验证码质询响应，或限流时的 429 响应。
+    """
     req_data = request.validated_data
     real_name = req_data.get("realName", "")
     email = req_data.get("email", "")
@@ -45,11 +54,17 @@ def forgot_password_submit(request: HttpRequest) -> HttpResponse:
 
 
 def captcha_challenge(request: HttpRequest) -> HttpResponse:
-    """GET /api/auth/captcha/challenge — 获取匿名安全入口的人机验证 Challenge
+    """处理 ``GET /api/auth/captcha/challenge``，获取匿名安全入口的人机验证 Challenge。
 
-    验证码当前不需要作答（整体关闭、或服务商判定无需作答）时返回
-    ``requireCaptcha: false`` 的成功响应；只有服务商异常才返回错误，避免把
+    验证码当前无需作答（整体关闭或服务商判定无需作答）时返回
+    ``requireCaptcha: false`` 的成功响应；仅服务商异常时返回错误，避免把
     「无需验证码」误报成服务不可用。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        包含 Challenge 数据、``requireCaptcha: false`` 或服务商错误（500/503）的响应。
     """
     challenge = get_required_captcha_challenge(request)
     if challenge is None:
@@ -81,7 +96,14 @@ def captcha_challenge(request: HttpRequest) -> HttpResponse:
 
 
 def forgot_password_reset(request: HttpRequest) -> HttpResponse:
-    """POST /api/auth/forgot-password/reset — 用邮箱验证码重置密码"""
+    """处理 ``POST /api/auth/forgot-password/reset``，使用邮箱验证码重置密码。
+
+    Args:
+        request: 携带已校验 ``username``、``code`` 与 ``new_password`` 的 HTTP 请求对象。
+
+    Returns:
+        成功时返回成功响应，失败时返回 ``status=0`` 并附带错误码与消息。
+    """
     req_data = request.validated_data
     username = req_data.get("username", "")
     code = req_data.get("code", "")

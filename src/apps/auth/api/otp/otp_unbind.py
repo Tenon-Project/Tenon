@@ -16,8 +16,13 @@ config = apps.get_app_config('setting').get_config
 
 
 def send_email_code(request: HttpRequest) -> HttpResponse:
-    """
-    解绑:发送邮箱验证码
+    """解绑场景：发送邮箱验证码。
+
+    Args:
+        request: 已认证的传入 HTTP 请求对象。
+
+    Returns:
+        成功时返回验证码长度；未绑定、冷却中或发送失败时返回错误响应。
     """
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
@@ -39,7 +44,14 @@ def send_email_code(request: HttpRequest) -> HttpResponse:
 
 
 def unbind_otp(request: HttpRequest) -> HttpResponse:
-    """解绑二次验证方式"""
+    """校验解绑邮箱验证码并移除用户的 TOTP 绑定。
+
+    Args:
+        request: 携带已校验 ``code`` 的已认证 HTTP 请求对象。
+
+    Returns:
+        解绑成功返回成功响应；未绑定、验证码无效或解绑失败时返回失败响应。
+    """
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
     if not user_otp_is_binding(user):

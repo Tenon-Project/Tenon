@@ -28,16 +28,42 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 @pytest.fixture(autouse=True)
 def _guarded(mcp_tool_guard, mcp_cache):
+    """在每条用例前后清空当前 MCP 身份上下文。
+
+    Args:
+        mcp_tool_guard: 工具注册表快照保护 fixture。
+        mcp_cache: 缓存隔离 fixture。
+
+    Yields:
+        ``None``，负责上下文复位。
+    """
     mcp_auth.set_current_identity(None)
     yield
     mcp_auth.set_current_identity(None)
 
 
 def _params(name: str, arguments: dict | None = None) -> types.CallToolRequestParams:
+    """构造 ``CallToolRequestParams`` 测试参数。
+
+    Args:
+        name: 工具名称。
+        arguments: 可选工具参数字典。
+
+    Returns:
+        构造好的 MCP 调用请求参数对象。
+    """
     return types.CallToolRequestParams(name=name, arguments=arguments or {"value": "cb"})
 
 
 def _topic(result: types.CallToolResult) -> dict:
+    """从 ``CallToolResult`` 首条文本内容反序列化 JSON 对象。
+
+    Args:
+        result: MCP 工具调用结果对象。
+
+    Returns:
+        解析后的字典；内容为空时返回空字典。
+    """
     return json.loads(result.content[0].text) if result.content else {}
 
 
@@ -45,18 +71,21 @@ class TestFailClosedWithoutIdentity:
     """contextvar 无身份 → 失败关闭（router 已 401；此层绝不阻塞在身份上）。"""
 
     def test_call_tool_unauthenticated_error_result(self) -> None:
+        """验证无身份时调用工具返回 ``unauthenticated`` 错误结果。"""
         mcp_auth.set_current_identity(None)
         result = asyncio.run(cb._on_call_tool(None, _params("cb_read")))
         assert result.is_error is True
         assert _topic(result)["error"] == "unauthenticated"
 
     def test_list_tools_returns_empty_no_identity(self) -> None:
+        """验证无身份时列举工具返回空目录。"""
         mcp_auth.set_current_identity(None)
         result = asyncio.run(cb._on_list_tools(None, None))
         assert isinstance(result, types.ListToolsResult)
         assert result.tools == []
 
     def test_call_tool_invalid_params_shape(self) -> None:
+        """验证参数形态非法时返回 ``invalid_params`` 错误结果。"""
         subject = tc._new_subject("cb-params")
         tc._grant_use_agent(subject)
         key, _plain = tc._make_api_key(subject, subject, name="cb-params-key")
@@ -72,6 +101,7 @@ class TestInvalidSchemaBehavior:
     """handler 未注册 → sync 分支 tool_not_found（防枚举）。"""
 
     def test_stale_row_call_returns_tool_not_found(self) -> None:
+        """验证调用未注册工具时返回 ``tool_not_found``。"""
         subject = tc._new_subject("cb-stale")
         tc._grant_use_agent(subject)
         key, _plain = tc._make_api_key(subject, subject, name="cb-stale-key")
@@ -86,6 +116,7 @@ class TestAsyncBranchEnqueueBridge:
     """危险档 → TaskQueue 入队（worker 侧的最后一道闸；此层负责桥）。"""
 
     def test_danger_tool_enqueues_with_scope_seed(self) -> None:
+        """验证高危工具调用立即入队并预先写入 ``scope`` 种子。"""
         subject = tc._new_subject("cb-async")
         tc._grant_use_agent(subject)
         key, _plain = tc._make_api_key(subject, subject, name="cb-async-key")
@@ -182,6 +213,7 @@ class TestGuardPendingResult:
     """团队审批挂起时返回结构化结果与可轮询 task_id。"""
 
     def test_guard_pending_includes_task_id(self) -> None:
+        """验证含 ``request_id`` 的挂起异常输出 ``async_task`` 与 ``task_id``。"""
         pending = mcp_auth.McpGuardPending(
             guard_id="guard-1",
             confirm_url="/guard?request=guard-1",
@@ -197,6 +229,7 @@ class TestGuardPendingResult:
         assert body["task_id"] == "req-1"
 
     def test_guard_pending_without_task_id_stays_protocol_result(self) -> None:
+        """验证无 ``request_id`` 的挂起异常不附带 ``task_id`` 字段。"""
         pending = mcp_auth.McpGuardPending(
             guard_id="guard-2",
             confirm_url="/guard?request=guard-2",
@@ -210,12 +243,14 @@ class TestBuildServer:
     """build_server 结构：低层 Server + 指令（step-up / async_task 语义）。"""
 
     def test_server_name_and_instructions(self) -> None:
+        """验证服务名与接入说明包含 step-up 和异步任务语义。"""
         server = cb.build_server()
         assert server.name == "tenon-mcp"
         assert "step-up" in str(server.instructions)
         assert "async_task" in str(server.instructions)
 
     def test_on_list_tools_bound(self) -> None:
+        """验证低层 ``Server`` 已装配请求处理器分派表。"""
         server = cb.build_server()
         # 低层 Server 已将回调挂到请求分派表（handler 非 None）
         handlers = getattr(server, "_request_handlers", None)

@@ -1,10 +1,10 @@
 """生成模拟旧 schema 的测试数据，用于验证迁移流程。
 
 生成内容：
-- 3 个权限组（super_admin, admin, user）
+- 3 个权限组（super_admin、admin、user）及 1 个禁用组
 - 权限项（从 manifest 同步）
 - 5 个测试用户（分别属于不同权限组）
-- 2 个节点组
+- 3 个节点组（含空组）
 - 6 个测试节点（分配到不同组）
 - 组用户访问策略
 """
@@ -24,12 +24,25 @@ from src.util.passwordUtils import encrypt_password
 
 
 class Command(BaseCommand):
+    """生成模拟旧权限表与节点组访问数据的测试夹具。"""
+
     help = "生成模拟旧 schema 的测试数据"
 
     def add_arguments(self, parser):
+        """注册可选的 ``--clean`` 标志。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--clean", action="store_true", help="先清空再生成")
 
     def handle(self, *args, **options):
+        """创建旧 schema 表并写入迁移测试夹具数据。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``clean`` 的已解析命令选项。
+        """
         create_legacy_permission_schema()
 
         if options["clean"]:

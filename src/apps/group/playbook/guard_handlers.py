@@ -41,14 +41,29 @@ class PlaybookRunGuard:
     """Playbook 运行受控操作。"""
 
     def resolve_scope(self, payload: Mapping[str, object]) -> ScopeRef | None:
-        """按目标集群解析范围。"""
+        """按目标集群解析范围。
+
+        Args:
+            payload: Guard 操作载荷。
+
+        Returns:
+            目标集群对应的 ScopeRef，未指定 target_group_id 时返回 None。
+        """
         group_id = payload.get("target_group_id")
         if group_id is None:
             return None
         return ScopeRef(kind="group", id=str(group_id))
 
     def preview(self, payload: Mapping[str, object], risk: Risk) -> PreviewBundle:
-        """展示 Playbook 步骤、目标节点、主脚本与影响说明。"""
+        """展示 Playbook 步骤、目标节点、主脚本与影响说明。
+
+        Args:
+            payload: Guard 操作载荷。
+            risk: 当前评估的风险等级。
+
+        Returns:
+            经脱敏处理的预览数据包 PreviewBundle。
+        """
         from src.apps.core.guard.preview_schema import sanitize_preview_bundle
         from src.apps.core.guard.shell.assessor import find_danger_spans
         from src.apps.group.manager.services.group_resolver import (
@@ -181,11 +196,25 @@ class PlaybookRunGuard:
         return sanitized if sanitized is not None else bundle
 
     def summary(self, payload: Mapping[str, object]) -> str:
-        """生成纯文本摘要。"""
+        """生成纯文本摘要。
+
+        Args:
+            payload: Guard 操作载荷。
+
+        Returns:
+            不超过 160 字符的摘要字符串。
+        """
         return f"Playbook 步骤 {payload.get('step_order')}：{payload.get('operation')}"[:160]
 
     def execute(self, ctx: ExecuteContext) -> ExecuteResult:
-        """审批通过后重新入队 Playbook 运行。"""
+        """审批通过后重新入队 Playbook 运行。
+
+        Args:
+            ctx: Guard 执行上下文。
+
+        Returns:
+            表示入队成功或缺少 run_uuid 失败的 ExecuteResult。
+        """
         from src.apps.group.playbook.tasks import enqueue_playbook_run
 
         run_uuid = str(ctx.payload.get("run_uuid") or "")
@@ -195,7 +224,14 @@ class PlaybookRunGuard:
         return ExecuteResult(ok=True, accepted=True, status="queued")
 
     def invalidation(self, payload: Mapping[str, object]) -> InvalidationVerdict:
-        """运行已结束时失效。"""
+        """运行已结束时失效。
+
+        Args:
+            payload: Guard 操作载荷。
+
+        Returns:
+            标识当前审批是否仍然有效的 InvalidationVerdict。
+        """
         from src.apps.group.playbook.models import PlaybookRun
 
         run = PlaybookRun.objects.filter(uuid=str(payload.get("run_uuid") or "")).first()
@@ -206,7 +242,11 @@ class PlaybookRunGuard:
         return InvalidationVerdict(valid=True)
 
     def on_terminal(self, ctx: TerminalContext) -> None:
-        """拒绝或取消时把等待审批的运行收敛为失败。"""
+        """拒绝或取消时把等待审批的运行收敛为失败。
+
+        Args:
+            ctx: Guard 终态回调上下文。
+        """
         from django.utils import timezone
 
         from src.apps.group.playbook.models import PlaybookRun
@@ -217,16 +257,35 @@ class PlaybookRunGuard:
         ).update(status="failed", completed_at=timezone.now())
 
     def revise(self, old_payload: Mapping[str, object], new_payload: Mapping[str, object]) -> None:
-        """Playbook 步骤不可修订。"""
+        """Playbook 步骤不可修订。
+
+        Args:
+            old_payload: 原操作载荷。
+            new_payload: 新操作载荷。
+
+        Raises:
+            ValueError: 始终抛出，表明不支持修订。
+        """
         raise ValueError("Playbook 运行不支持修订")
 
     def undo(self, ctx) -> None:
-        """Playbook 运行不支持撤销。"""
+        """Playbook 运行不支持撤销。
+
+        Args:
+            ctx: Guard 撤销上下文。
+
+        Raises:
+            ValueError: 始终抛出，表明不支持撤销。
+        """
         raise ValueError("Playbook 运行不支持撤销")
 
 
 def build_playbook_run_kind() -> GuardKindSpec:
-    """返回 Playbook 运行的受控操作类型声明。"""
+    """返回 Playbook 运行的受控操作类型声明。
+
+    Returns:
+        cluster.playbook.run 的 GuardKindSpec 声明对象。
+    """
     return GuardKindSpec(
         id="cluster.playbook.run",
         owner="playbook",

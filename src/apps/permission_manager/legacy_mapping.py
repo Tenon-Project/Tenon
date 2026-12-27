@@ -75,7 +75,7 @@ LEGACY_TO_LP_NODES: dict[str, tuple[str, ...]] = {
     "playbook.run": ("playbook.run",),
     "drift.read": ("drift.read",),
     "drift.write": ("drift.write",),
-    # Agent
+    # Agent 相关
     "useAgent": ("agent.use",),
     "manageAgent": ("agent.manage", "agent.provider.manage", "agent.audit.read"),
     "executeAgentOperation": ("agent.operation.execute",),
@@ -90,7 +90,16 @@ LEGACY_TO_LP_NODES: dict[str, tuple[str, ...]] = {
 
 
 def map_legacy_permission_code(code: str) -> tuple[str, ...]:
-    """将旧版权限码转换为新版 LP 权限节点元组；插件权限与已是点分码原样保留。"""
+    """将旧版权限码转换为新版 LP 权限节点元组。
+
+    插件权限与已是点分码的权限原样保留。
+
+    Args:
+        code: 旧版或点分格式的权限码。
+
+    Returns:
+        映射后的 LP 权限节点表达式元组。
+    """
     raw = str(code or "").strip()
     if not raw:
         return ()

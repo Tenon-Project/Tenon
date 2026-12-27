@@ -18,13 +18,21 @@ config = apps.get_app_config('setting').get_config
 
 
 class NodeAuthViewSet(GenericViewSet):
-    """节点认证 ViewSet"""
+    """负责节点认证与 JWT 签发的 ViewSet。"""
+
     permission_classes = [AllowAny]
     serializer_class = NodeAuthSerializer
 
     @action(detail=False, methods=['post'])
     def auth(self, request):
-        """节点认证"""
+        """通过 mTLS 绑定、HMAC 签名与 IP 限制校验节点身份并签发令牌。
+
+        Args:
+            request: 携带已校验节点认证字段的 DRF 请求对象。
+
+        Returns:
+            成功时返回包含访问/刷新 JWT 与服务端名称的响应，失败时返回错误响应。
+        """
         serializer = NodeAuthSerializer(data=request.validated_data)
         if not serializer.is_valid():
             errors = serializer.errors

@@ -9,6 +9,8 @@ SUPER_ADMIN_GROUP_KEY = "super_admin"
 
 @dataclass(frozen=True)
 class GroupBlueprint:
+    """定义内置权限组及其初始节点的蓝图。"""
+
     key: str
     name: str
     label_key: str
@@ -21,6 +23,8 @@ class GroupBlueprint:
 
 @dataclass(frozen=True)
 class TrackBlueprint:
+    """定义内置晋升轨道的蓝图。"""
+
     key: str
     name: str
     label_key: str
@@ -30,11 +34,13 @@ class TrackBlueprint:
 
 @dataclass(frozen=True)
 class ResourceRoleTemplateBlueprint:
+    """定义内置节点或集群资源角色模板的蓝图。"""
+
     key: str
     name: str
     name_key: str
     description: str
-    scope_kind: str  # "node" | "node_group"
+    scope_kind: str  # 取值："node" | "node_group"
     permission_codes: tuple[str, ...]
     implied_node_role_key: str = ""
 

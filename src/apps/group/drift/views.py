@@ -91,6 +91,15 @@ def _run_visible_counts(run_ids: list[str], visible_node_qs) -> dict[str, dict[s
 
 
 def _visible_group_ids(request, perm: str = "drift.read") -> set[int]:
+    """返回当前请求用户拥有指定权限的集群 ID 集合。
+
+    Args:
+        request: DRF 请求对象
+        perm: 权限编码，默认为 ``drift.read``
+
+    Returns:
+        用户可见且具备指定权限的集群 ID 集合
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     if not user:
         return set()
@@ -98,6 +107,16 @@ def _visible_group_ids(request, perm: str = "drift.read") -> set[int]:
 
 
 def _can_access_profile(request, profile: DriftProfile, perm: str = "drift.read") -> bool:
+    """判断当前请求用户是否可访问指定漂移检测配置。
+
+    Args:
+        request: DRF 请求对象
+        profile: 目标漂移检测配置
+        perm: 权限编码，默认为 ``drift.read``
+
+    Returns:
+        允许访问时返回 ``True``，否则返回 ``False``
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     if not user:
         return False
@@ -107,6 +126,8 @@ def _can_access_profile(request, profile: DriftProfile, perm: str = "drift.read"
 
 
 class ProfileListCreateAPIView(SerializerAPIView):
+    """漂移检测配置列表查询与创建接口视图。"""
+
     query_serializer_classes = {"get": ProfileListQuerySerializer}
     request_serializer_classes = {"post": ProfileCreateSerializer}
     response_serializer_classes = {
@@ -116,7 +137,14 @@ class ProfileListCreateAPIView(SerializerAPIView):
 
     @extend_schema(parameters=[ProfileListQuerySerializer], responses=DriftProfileListResponseSerializer)
     def get(self, request):
-        """获取漂移检测配置列表"""
+        """获取漂移检测配置列表。
+
+        Args:
+            request: DRF 请求对象，支持分页与 ``group_id`` 筛选
+
+        Returns:
+            包含分页配置列表的统一响应对象
+        """
         params = request.validated_query_params or request.query_params
         page = int(params.get("page", 1))
         page_size = min(int(params.get("pageSize", 20)), DEFAULT_MAX_PAGE_SIZE)
@@ -146,7 +174,14 @@ class ProfileListCreateAPIView(SerializerAPIView):
 
     @extend_schema(request=ProfileCreateSerializer, responses=DriftProfileResponseSerializer)
     def post(self, request):
-        """创建漂移检测配置"""
+        """创建漂移检测配置。
+
+        Args:
+            request: DRF 请求对象
+
+        Returns:
+            包含新创建配置详情的统一响应对象
+        """
         data = request.validated_data
         name = data.get("name")
         group_id = data.get("group_id")
@@ -178,12 +213,22 @@ class ProfileListCreateAPIView(SerializerAPIView):
 
 
 class OrphanedProfileListView(SerializerAPIView):
+    """孤儿漂移检测配置（创建者缺失或已禁用）列表接口视图。"""
+
     query_serializer_classes = {"get": ProfileListQuerySerializer}
     response_serializer_classes = {"get": DriftProfileListResponseSerializer}
 
     @extend_schema(parameters=[ProfileListQuerySerializer], responses=DriftProfileListResponseSerializer)
     @api_permission(f"{MODULE_ID}.read")
     def get(self, request):
+        """分页获取创建者已删除或已禁用的漂移检测配置列表。
+
+        Args:
+            request: DRF 请求对象
+
+        Returns:
+            包含分页配置列表的统一响应对象
+        """
         params = request.validated_query_params or request.query_params
         page = int(params.get("page", 1))
         page_size = min(int(params.get("pageSize", 20)), DEFAULT_MAX_PAGE_SIZE)
@@ -204,6 +249,8 @@ class OrphanedProfileListView(SerializerAPIView):
 
 
 class ProfileDetailAPIView(SerializerAPIView):
+    """漂移检测配置详情、更新与删除接口视图。"""
+
     request_serializer_classes = {"put": ProfileUpdateSerializer, "post": ProfileUpdateSerializer}
     response_serializer_classes = {
         "get": DriftProfileResponseSerializer,
@@ -214,7 +261,15 @@ class ProfileDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=DriftProfileResponseSerializer)
     def get(self, request, profile_uuid):
-        """获取配置详情"""
+        """获取漂移检测配置详情。
+
+        Args:
+            request: DRF 请求对象
+            profile_uuid: 配置 UUID
+
+        Returns:
+            包含配置及探针详情的统一响应对象
+        """
         try:
             profile = DriftProfile.objects.select_related("group", "created_by").prefetch_related(
                 "probes__baseline"
@@ -228,7 +283,15 @@ class ProfileDetailAPIView(SerializerAPIView):
 
     @extend_schema(request=ProfileUpdateSerializer, responses=DriftProfileResponseSerializer)
     def post(self, request, profile_uuid):
-        """更新配置"""
+        """更新漂移检测配置。
+
+        Args:
+            request: DRF 请求对象
+            profile_uuid: 配置 UUID
+
+        Returns:
+            包含更新后配置信息的统一响应对象
+        """
         try:
             profile = DriftProfile.objects.get(uuid=profile_uuid)
         except DriftProfile.DoesNotExist:
@@ -250,7 +313,15 @@ class ProfileDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=DriftMessageResponseSerializer)
     def delete(self, request, profile_uuid):
-        """删除配置"""
+        """删除漂移检测配置。
+
+        Args:
+            request: DRF 请求对象
+            profile_uuid: 配置 UUID
+
+        Returns:
+            操作结果统一响应对象
+        """
         try:
             profile = DriftProfile.objects.get(uuid=profile_uuid)
         except DriftProfile.DoesNotExist:
@@ -264,6 +335,8 @@ class ProfileDetailAPIView(SerializerAPIView):
 
 
 class ProbeListCreateAPIView(SerializerAPIView):
+    """漂移检测配置下的探针列表查询与创建接口视图。"""
+
     request_serializer_classes = {"post": ProbeCreateSerializer}
     response_serializer_classes = {
         "get": DriftProbeListResponseSerializer,
@@ -272,7 +345,15 @@ class ProbeListCreateAPIView(SerializerAPIView):
 
     @extend_schema(responses=DriftProbeListResponseSerializer)
     def get(self, request, profile_uuid):
-        """获取配置下的探针列表"""
+        """获取配置下的探针列表。
+
+        Args:
+            request: DRF 请求对象
+            profile_uuid: 配置 UUID
+
+        Returns:
+            包含探针列表的统一响应对象
+        """
         try:
             profile = DriftProfile.objects.prefetch_related("probes__baseline").get(uuid=profile_uuid)
         except DriftProfile.DoesNotExist:
@@ -289,7 +370,15 @@ class ProbeListCreateAPIView(SerializerAPIView):
 
     @extend_schema(request=ProbeCreateSerializer, responses=DriftMessageResponseSerializer)
     def post(self, request, profile_uuid):
-        """创建探针"""
+        """在指定配置下创建探针。
+
+        Args:
+            request: DRF 请求对象
+            profile_uuid: 配置 UUID
+
+        Returns:
+            包含新建探针 UUID 的统一响应对象
+        """
         try:
             profile = DriftProfile.objects.get(uuid=profile_uuid)
         except DriftProfile.DoesNotExist:
@@ -315,6 +404,8 @@ class ProbeListCreateAPIView(SerializerAPIView):
 
 
 class ProbeDetailAPIView(SerializerAPIView):
+    """漂移探针更新与删除接口视图。"""
+
     request_serializer_classes = {"put": ProbeUpdateSerializer, "post": ProbeUpdateSerializer}
     response_serializer_classes = {
         "put": DriftMessageResponseSerializer,
@@ -324,7 +415,15 @@ class ProbeDetailAPIView(SerializerAPIView):
 
     @extend_schema(request=ProbeUpdateSerializer, responses=DriftMessageResponseSerializer)
     def post(self, request, probe_uuid):
-        """更新探针"""
+        """更新探针配置。
+
+        Args:
+            request: DRF 请求对象
+            probe_uuid: 探针 UUID
+
+        Returns:
+            操作结果统一响应对象
+        """
         try:
             probe = DriftProbe.objects.select_related("profile").get(uuid=probe_uuid)
         except DriftProbe.DoesNotExist:
@@ -349,7 +448,15 @@ class ProbeDetailAPIView(SerializerAPIView):
 
     @extend_schema(responses=DriftMessageResponseSerializer)
     def delete(self, request, probe_uuid):
-        """删除探针"""
+        """删除探针。
+
+        Args:
+            request: DRF 请求对象
+            probe_uuid: 探针 UUID
+
+        Returns:
+            操作结果统一响应对象
+        """
         try:
             probe = DriftProbe.objects.select_related("profile").get(uuid=probe_uuid)
         except DriftProbe.DoesNotExist:
@@ -363,12 +470,21 @@ class ProbeDetailAPIView(SerializerAPIView):
 
 
 class BaselineRequestAPIView(SerializerAPIView):
+    """基线采集请求创建接口视图。"""
+
     request_serializer_classes = {"post": BaselineRequestSerializer}
     response_serializer_classes = {"post": DriftMessageResponseSerializer}
 
     @extend_schema(request=BaselineRequestSerializer, responses=DriftMessageResponseSerializer)
     def post(self, request):
-        """发起基线采集请求"""
+        """发起基线采集请求。
+
+        Args:
+            request: DRF 请求对象
+
+        Returns:
+            包含新建基线请求 UUID 的统一响应对象
+        """
         data = request.data
         probe_uuid = data.get("probe_uuid")
         node_uuid = data.get("node_uuid")
@@ -398,12 +514,21 @@ class BaselineRequestAPIView(SerializerAPIView):
 
 
 class RunListAPIView(SerializerAPIView):
+    """漂移检测运行记录列表接口视图。"""
+
     query_serializer_classes = {"get": RunListQuerySerializer}
     response_serializer_classes = {"get": DriftRunListResponseSerializer}
 
     @extend_schema(parameters=[RunListQuerySerializer], responses=DriftRunListResponseSerializer)
     def get(self, request):
-        """获取运行列表"""
+        """获取漂移检测运行记录列表。
+
+        Args:
+            request: DRF 请求对象，支持分页与 ``profile_uuid`` 筛选
+
+        Returns:
+            包含分页运行记录列表的统一响应对象
+        """
         params = request.validated_query_params or request.query_params
         page = int(params.get("page", 1))
         page_size = min(int(params.get("pageSize", 20)), DEFAULT_MAX_PAGE_SIZE)
@@ -436,12 +561,21 @@ class RunListAPIView(SerializerAPIView):
 
 
 class RunTriggerAPIView(SerializerAPIView):
+    """漂移检测运行手动触发接口视图。"""
+
     request_serializer_classes = {"post": RunTriggerSerializer}
     response_serializer_classes = {"post": DriftRunResponseSerializer}
 
     @extend_schema(request=RunTriggerSerializer, responses=DriftRunResponseSerializer)
     def post(self, request):
-        """触发漂移检测运行"""
+        """触发漂移检测运行。
+
+        Args:
+            request: DRF 请求对象
+
+        Returns:
+            包含新建运行记录摘要的统一响应对象
+        """
         data = request.data
         profile_uuid = data.get("profile_uuid")
 
@@ -465,11 +599,21 @@ class RunTriggerAPIView(SerializerAPIView):
 
 
 class RunDetailAPIView(SerializerAPIView):
+    """漂移检测运行详情接口视图。"""
+
     response_serializer_classes = {"get": DriftRunDetailResponseSerializer}
 
     @extend_schema(responses=DriftRunDetailResponseSerializer)
     def get(self, request, run_uuid):
-        """获取运行详情（含节点状态和发现）"""
+        """获取运行详情（含节点状态和漂移发现）。
+
+        Args:
+            request: DRF 请求对象
+            run_uuid: 运行 UUID
+
+        Returns:
+            包含运行详情、可见节点状态与发现列表的统一响应对象
+        """
         try:
             run = DriftRun.objects.select_related("profile", "triggered_by").get(uuid=run_uuid)
         except DriftRun.DoesNotExist:
@@ -516,12 +660,21 @@ class RunDetailAPIView(SerializerAPIView):
 
 
 class FindingListAPIView(SerializerAPIView):
+    """漂移发现列表查询接口视图。"""
+
     query_serializer_classes = {"get": FindingListQuerySerializer}
     response_serializer_classes = {"get": DriftFindingListResponseSerializer}
 
     @extend_schema(parameters=[FindingListQuerySerializer], responses=DriftFindingListResponseSerializer)
     def get(self, request):
-        """获取漂移发现列表"""
+        """获取漂移发现列表。
+
+        Args:
+            request: DRF 请求对象，支持分页与严重程度筛选
+
+        Returns:
+            包含分页发现列表的统一响应对象
+        """
         params = request.validated_query_params or request.query_params
         run_uuid = params.get("run_uuid")
         severity = params.get("severity")
@@ -575,6 +728,12 @@ _LEGACY_PROBE_TYPE_MAP = {
 
 
 def _create_legacy_probes(profile: DriftProfile, probe_names: list[str]) -> None:
+    """根据旧版前端传入的探针名称列表批量创建默认探针。
+
+    Args:
+        profile: 所属漂移检测配置
+        probe_names: 旧版探针类型名称列表
+    """
     for raw_name in probe_names:
         probe_type = _LEGACY_PROBE_TYPE_MAP.get(str(raw_name), str(raw_name))
         if not probe_type:
@@ -589,7 +748,15 @@ def _create_legacy_probes(profile: DriftProfile, probe_names: list[str]) -> None
         )
 
 def _serialize_profile(profile: DriftProfile, include_probes: bool = False) -> dict:
-    """序列化配置。"""
+    """序列化漂移检测配置。
+
+    Args:
+        profile: 漂移检测配置对象
+        include_probes: 是否包含探针明细列表
+
+    Returns:
+        序列化后的配置字典
+    """
     creator = profile.created_by
     data = {
         "uuid": str(profile.uuid),
@@ -604,7 +771,7 @@ def _serialize_profile(profile: DriftProfile, include_probes: bool = False) -> d
             "real_name": creator.realName,
             "is_disabled": bool(creator.disable),
         } if creator else None,
-        # 用 len(all()) 复用预取结果，避免额外发一次 COUNT
+        # 用 len(all()) 复用预取结果，避免额外执行计数查询
         "probe_count": len(profile.probes.all()),
     }
     if include_probes:
@@ -614,6 +781,14 @@ def _serialize_profile(profile: DriftProfile, include_probes: bool = False) -> d
 
 
 def _serialize_probe(probe: DriftProbe) -> dict:
+    """序列化漂移探针。
+
+    Args:
+        probe: 漂移探针对象
+
+    Returns:
+        序列化后的探针字典（含是否已设置基线标记）
+    """
     probe_data = {
         "uuid": str(probe.uuid),
         "name": probe.name,
@@ -623,7 +798,7 @@ def _serialize_probe(probe: DriftProbe) -> dict:
         "comparator": probe.comparator,
         "has_baseline": False,
     }
-    # 优先读预取缓存，避免对每条探针再查一次 baseline
+    # 优先读取预取缓存，避免对每条探针再查询一次基线
     prefetched = getattr(probe, "_prefetched_objects_cache", {})
     if 'baseline' in prefetched:
         baseline_list = prefetched['baseline']
@@ -643,6 +818,9 @@ def _serialize_run(run: DriftRun, counts: dict[str, int] | None = None) -> dict:
     Args:
         run: 运行记录
         counts: 可见范围统计覆盖值；为空时回落数据库中的全量计数
+
+    Returns:
+        序列化后的运行记录字典
     """
     return {
         "uuid": str(run.uuid),

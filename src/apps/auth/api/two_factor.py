@@ -28,7 +28,14 @@ from src.util.response_serializers import api_success, api_fail, api_error, i18n
 
 
 def state(request: HttpRequest) -> HttpResponse:
-    """当前用户的二次验证状态；附带信任窗剩余时间供前端展示。"""
+    """返回当前用户的二次验证状态，并附带信任窗剩余秒数。
+
+    Args:
+        request: 已认证的传入 HTTP 请求对象。
+
+    Returns:
+        包含 2FA 状态与 ``trust_remaining`` 的响应；用户解析失败时返回错误响应。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error
@@ -38,6 +45,14 @@ def state(request: HttpRequest) -> HttpResponse:
 
 
 def providers(request: HttpRequest) -> HttpResponse:
+    """列出已注册的二次验证服务商。
+
+    Args:
+        request: 携带可选 ``include_disabled`` 查询参数的 HTTP 请求对象。
+
+    Returns:
+        包含服务商列表的成功响应。
+    """
     query = RequestLoadQuery(request)
     include_disabled = str(query.get("include_disabled") or "").lower() in ("1", "true", "yes")
     return api_success(data={
@@ -46,6 +61,14 @@ def providers(request: HttpRequest) -> HttpResponse:
 
 
 def bind_start(request: HttpRequest) -> HttpResponse:
+    """为当前用户启动二次验证方式绑定。
+
+    Args:
+        request: 携带可选 ``method`` 参数的已认证 HTTP 请求对象。
+
+    Returns:
+        包含绑定材料（二维码、密钥、challenge）的响应，失败时返回错误响应。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error
@@ -63,6 +86,14 @@ def bind_start(request: HttpRequest) -> HttpResponse:
 
 
 def bind_confirm(request: HttpRequest) -> HttpResponse:
+    """使用验证码确认二次验证方式绑定。
+
+    Args:
+        request: 携带已校验 ``method`` 与 ``code`` 的已认证 HTTP 请求对象。
+
+    Returns:
+        确认绑定成功的响应，失败时返回错误响应。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error
@@ -78,11 +109,17 @@ def bind_confirm(request: HttpRequest) -> HttpResponse:
 
 
 def verify(request: HttpRequest) -> HttpResponse:
-    """校验二次验证码，并按请求登记信任窗。
+    """校验二次验证码，并按请求登记 step-up 信任窗。
 
-    `trust_seconds` 由前端让用户显式选择（10 分钟 / 1 小时 / 4 小时）：
-    校验成功后在该时长内继续 step-up 操作不再要求输码。传 0 表示"仅本次"，
-    不登记窗口；不传则用默认窗口（1 小时），上限受安全设置约束。
+    ``trust_seconds`` 由前端让用户显式选择（10 分钟 / 1 小时 / 4 小时）：
+    校验成功后在该时长内继续 step-up 操作不再要求输码。传 ``0`` 表示「仅本次」，
+    不登记窗口；不传则使用默认窗口（1 小时），上限受安全设置约束。
+
+    Args:
+        request: 已认证的传入 HTTP 请求对象（GET 或 POST）。
+
+    Returns:
+        成功时返回包含 ``trust_remaining`` 的响应；参数缺失或验证失败时返回错误响应。
     """
     user, error = resolve_current_user(request)
     if error:
@@ -108,6 +145,14 @@ def verify(request: HttpRequest) -> HttpResponse:
 
 
 def unbind(request: HttpRequest) -> HttpResponse:
+    """校验二次验证码、解绑对应方式并吊销信任窗。
+
+    Args:
+        request: 携带已校验 ``method`` 与 ``code`` 的已认证 HTTP 请求对象。
+
+    Returns:
+        返回解绑结果的响应，参数缺失或验证失败时返回错误响应。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error
@@ -121,7 +166,7 @@ def unbind(request: HttpRequest) -> HttpResponse:
     result = unbind_two_factor(user, request=request, method=method)
     if not result.get("success"):
         return api_fail(message=result.get("msg") or i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败"))
-    # 解绑后信任窗必须失效：窗口是"第二因子已验证"的凭据，因子已不存在，
+    # 解绑后信任窗必须失效：窗口是「第二因子已验证」的凭据，因子已不存在，
     # 留着它等于给已解绑状态留了一段免验证期。
     revoke_trust(int(user.id or 0))
     return api_success(data={"status": 1, "method": result.get("method", method)})
@@ -131,10 +176,16 @@ def recovery_codes_generate(request: HttpRequest) -> HttpResponse:
     """生成新的 2FA 恢复码（需要 step-up 验证：密码 + OTP/恢复码）。
 
     安全流程：
-    1. 校验当前密码
-    2. 校验 OTP 验证码或恢复码
-    3. 校验通过后生成新恢复码
-    4. 记录审计日志
+        1. 校验当前密码。
+        2. 校验 OTP 验证码或已有恢复码。
+        3. 校验通过后生成新恢复码。
+        4. 记录日志。
+
+    Args:
+        request: 携带已校验 step-up 字段的已认证 HTTP 请求对象。
+
+    Returns:
+        包含明文恢复码与数量的响应；step-up 验证失败时返回 403。
     """
     user, error = resolve_current_user(request)
     if error:
@@ -172,7 +223,14 @@ def recovery_codes_generate(request: HttpRequest) -> HttpResponse:
 
 
 def recovery_codes_list(request: HttpRequest) -> HttpResponse:
-    """列出剩余可用的 2FA 恢复码数量。"""
+    """列出当前用户剩余可用与总计的 2FA 恢复码数量。
+
+    Args:
+        request: 已认证的传入 HTTP 请求对象。
+
+    Returns:
+        包含 ``remaining`` 与 ``total`` 计数的成功响应。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error
@@ -182,6 +240,14 @@ def recovery_codes_list(request: HttpRequest) -> HttpResponse:
 
 
 def challenge(request: HttpRequest) -> HttpResponse:
+    """触发下发二次验证 challenge（如邮件或短信验证码）。
+
+    Args:
+        request: 携带可选 ``method`` 与 ``purpose`` 的已认证 HTTP 请求对象。
+
+    Returns:
+        包含方式与 ``challenge_required`` 标志的响应，失败时返回错误响应。
+    """
     user, error = resolve_current_user(request)
     if error:
         return error

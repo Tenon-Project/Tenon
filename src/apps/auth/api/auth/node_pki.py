@@ -26,7 +26,14 @@ _POLICY_SNAPSHOT_LOCK = Lock()
 
 
 def get_active_node_ca(request: HttpRequest):
-    """公开只读端点：返回当前活跃节点 CA 公钥 PEM 与指纹。"""
+    """公开只读端点：返回当前活跃节点 CA 公钥 PEM 与指纹。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        包含 CA PEM、SHA-256 指纹、来源与有效期的响应，不可用时返回 503。
+    """
     try:
         ca = get_active_ca(auto_init=True)
         if ca is None:
@@ -47,7 +54,14 @@ def get_active_node_ca(request: HttpRequest):
 
 
 def enroll_node_certificate(request: HttpRequest):
-    """节点免登录注册端点：使用 bootstrap_token 或存量 node_token HMAC 证明换取 mTLS 证书。"""
+    """节点免登录注册端点：使用 bootstrap_token 或存量 node_token HMAC 证明换取 mTLS 证书。
+
+    Args:
+        request: 携带已校验注册载荷的 HTTP 请求对象。
+
+    Returns:
+        成功时返回签发的证书材料响应，失败时返回错误响应。
+    """
     data = dict(getattr(request, "validated_data", None) or {})
     client_ip = getClientIp(request) or ""
 
@@ -71,7 +85,14 @@ def enroll_node_certificate(request: HttpRequest):
 
 
 def renew_node_certificate_internal(request: HttpRequest):
-    """网关内部调用端点：校验 X-Tenon-Gateway-Secret 后为节点续期 mTLS 证书。"""
+    """网关内部调用端点：校验 X-Tenon-Gateway-Secret 后为节点续期 mTLS 证书。
+
+    Args:
+        request: 携带 ``X-Tenon-Gateway-Secret`` 请求头与续期载荷的 HTTP 请求。
+
+    Returns:
+        成功时返回续期后的证书材料响应，鉴权或 PKI 失败时返回错误响应。
+    """
     expected_secret = str(os.getenv(_GATEWAY_INTERNAL_SECRET_ENV) or "")
     if not expected_secret:
         return api_fail(
@@ -105,7 +126,11 @@ def renew_node_certificate_internal(request: HttpRequest):
 
 @cache
 def _node_method_policy_snapshot() -> tuple[bytes, str]:
-    """Serialize the immutable generated policy set once per process."""
+    """在每个进程内仅序列化一次不可变的生成策略集合。
+
+    Returns:
+        ``(json_body_bytes, etag_header_value)`` 二元组。
+    """
     from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
     policies = [
@@ -129,7 +154,14 @@ def _node_method_policy_snapshot() -> tuple[bytes, str]:
 
 
 def get_node_method_policies(request: HttpRequest):
-    """向已认证的网关提供当前由 proto 生成的节点 RPC 策略。"""
+    """向已认证的网关提供当前由 proto 生成的节点 RPC 策略。
+
+    Args:
+        request: 携带 ``X-Tenon-Gateway-Secret`` 与可选条件 ETag 头的 HTTP 请求。
+
+    Returns:
+        带 ETag 与 Vary 头的 JSON 响应（或 304）；网关鉴权失败时返回 403。
+    """
     expected_secret = str(os.getenv(_GATEWAY_INTERNAL_SECRET_ENV) or "")
     actual_secret = str(request.META.get(_GATEWAY_SECRET_HEADER) or "")
     if not expected_secret or not actual_secret or not hmac.compare_digest(actual_secret, expected_secret):

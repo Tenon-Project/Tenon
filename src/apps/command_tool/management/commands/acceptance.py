@@ -15,14 +15,30 @@ from src.acceptance.cli import main
 
 
 class Command(BaseCommand):
+    """将 ``manage.py acceptance`` 参数转发给 ``src.acceptance.cli.main``。"""
+
     help = ('验收框架（测试点级浏览器验收 + 统一参数/依赖/历史）：'
             'env/discover/suites/stack/node/run/report/history')
 
     def add_arguments(self, parser) -> None:
+        """注册用于透传的 ``REMAINDER`` 参数列表。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument('args', nargs=argparse.REMAINDER,
                             help='子命令与参数（原样转发，语法同 -m src.acceptance）')
 
     def handle(self, *argv, **options) -> None:
+        """将剩余位置参数原样转发给 ``src.acceptance.cli.main``。
+
+        Args:
+            *argv: Django ``run_from_argv`` 传入的子命令与参数。
+            **options: 未使用的已解析命令选项。
+
+        Raises:
+            CommandError: 当缺少子命令或 ``main`` 返回非零退出码时抛出。
+        """
         # Django run_from_argv 把 REMAINDER 列表作为位置参数传入
         # （execute(*args, **cmd_options)），不在 options 里。
         argv = [str(item) for item in argv]

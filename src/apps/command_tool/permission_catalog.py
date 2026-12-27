@@ -13,14 +13,29 @@ if TYPE_CHECKING:
 
 @lru_cache(maxsize=1)
 def _registry() -> ModuleManifestRegistry:
+    """返回缓存的 ModuleManifestRegistry 实例。
+
+    Returns:
+        用于读取 manifest 权限声明的单例注册表。
+    """
     return ModuleManifestRegistry()
 
 
 def _permission_model():
+    """返回 PermissionCode Django 模型类。
+
+    Returns:
+        ``permission_manager.PermissionCode`` 模型类。
+    """
     return apps.get_model("permission_manager", "PermissionCode")
 
 
 def _collect_manifest_permissions() -> tuple[list[dict[str, Any]], set[str]]:
+    """收集模块 manifest 中声明的去重权限条目。
+
+    Returns:
+        ``(manifest_rows, seen_codes)`` 二元组。
+    """
     rows: list[dict[str, Any]] = []
     seen_codes: set[str] = set()
     for manifest in _registry().manifests:
@@ -47,6 +62,15 @@ def _collect_manifest_permissions() -> tuple[list[dict[str, Any]], set[str]]:
 
 
 def _merge_db_permission(row: dict[str, Any], permission: PermissionCode) -> dict[str, Any]:
+    """将数据库持久化元数据合并到 manifest 权限行中。
+
+    Args:
+        row: 来自 manifest 或先前查找的基础权限字典。
+        permission: 数据库中的 PermissionCode 实例。
+
+    Returns:
+        包含合并后权限属性的新字典。
+    """
     merged = dict(row)
     merged.update(
         {
@@ -66,6 +90,14 @@ def _merge_db_permission(row: dict[str, Any], permission: PermissionCode) -> dic
 
 
 def _permission_searchable_text(row: dict[str, Any]) -> str:
+    """将可搜索的权限字段拼接并转为小写折叠文本。
+
+    Args:
+        row: 权限目录条目字典。
+
+    Returns:
+        以空格分隔的 casefold 搜索文本。
+    """
     parts = [
         row.get("code"),
         row.get("moduleId"),
@@ -79,6 +111,14 @@ def _permission_searchable_text(row: dict[str, Any]) -> str:
 
 
 def list_permission_catalog(search: str = "") -> list[dict[str, Any]]:
+    """列出合并了模块 manifest 与数据库记录的权限目录。
+
+    Args:
+        search: 可选的忽略大小写过滤关键字，匹配全部权限元数据。
+
+    Returns:
+        有序的权限目录字典列表。
+    """
     manifest_rows, seen_codes = _collect_manifest_permissions()
     PermissionCode = _permission_model()
     db_permissions = PermissionCode.objects.in_bulk(field_name="code")

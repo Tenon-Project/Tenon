@@ -41,7 +41,11 @@ _CMD_PREFIX = r"(?:^|(?<=[;&|])|(?<=\bsudo\s)|(?<=\bsudo\s\s))\s*"
 
 
 def _build_patterns() -> list[tuple[str, str, re.Pattern[str]]]:
-    """构建模式列表：(pattern_id, pattern_name, compiled_regex)。"""
+    """构建危险命令正则模式列表。
+
+    Returns:
+        由 (pattern_id, pattern_name, compiled_regex) 组成的列表。
+    """
     patterns: list[tuple[str, str, re.Pattern[str]]] = []
 
     # rm -rf / —— 递归强制根删除
@@ -125,10 +129,16 @@ _PATTERNS: list[tuple[str, str, re.Pattern[str]]] = _build_patterns()
 
 
 def _strip_comment(line: str) -> str:
-    """剥离行内注释（仅当 # 出现在词边界且不在引号内的简单情形）。
+    """剥离整行注释。
 
     注释规则：行首是 # 的行整行剔除（返回空串）。
     其他情形保持原样以避免误剥离 URL（http://...）等。
+
+    Args:
+        line: 单行脚本文本。
+
+    Returns:
+        若为注释行则返回空串，否则返回原行。
     """
     stripped = line.lstrip()
     if stripped.startswith("#"):
@@ -144,7 +154,15 @@ _SAFE_WRAPPERS = re.compile(
 
 
 def _line_in_safe_wrapper(line: str, match_start: int) -> bool:
-    """检查匹配位置是否处于安全包装器（如 systemctl reboot）的命令链中。"""
+    """检查匹配位置是否处于安全包装器（如 systemctl reboot）的命令链中。
+
+    Args:
+        line: 命令行文本。
+        match_start: 匹配子串在行内的起始索引。
+
+    Returns:
+        命中安全包装器前缀时返回 True，否则返回 False。
+    """
     prefix = line[:match_start]
     return bool(_SAFE_WRAPPERS.search(prefix))
 

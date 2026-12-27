@@ -18,7 +18,7 @@ from src.util.logger import Log
 
 DELIVERY_LEASE_SECONDS = 60
 MAX_RETRY_DELAY_SECONDS = 300
-# 人工收敛终态的错误码，区分"从未投递"与"投递成功后清理"
+# 人工收敛终态的错误码，区分「从未投递」与「投递成功后清理」。
 DISCARD_ERROR_CODE = "manual_discard"
 
 
@@ -28,7 +28,19 @@ def record_user_sessions_revoked(
     reason: str,
     idempotency_key: str | None = None,
 ) -> UserSessionsRevokedPayload:
-    """在当前事务中持久化会话撤销事实，并仅在提交后尝试投递。"""
+    """在当前事务中持久化会话撤销事实，并仅在提交后尝试入队投递。
+
+    Args:
+        user_id: 受影响用户的正整数 ID。
+        reason: 来自 ``USER_SESSION_REVOCATION_REASONS`` 的合法撤销原因。
+        idempotency_key: 可选的调用方幂等键。
+
+    Returns:
+        表示已持久化事实的 ``UserSessionsRevokedPayload`` 对象。
+
+    Raises:
+        ValueError: ``user_id``、``reason``、``idempotency_key`` 非法或与已有记录冲突时抛出。
+    """
     normalized_user_id = _positive_user_id(user_id)
     normalized_reason = str(reason or "").strip()
     if normalized_reason not in USER_SESSION_REVOCATION_REASONS:
@@ -61,7 +73,14 @@ def record_user_sessions_revoked(
 
 
 def enqueue_user_session_revocation(event_id: str) -> dict[str, object]:
-    """提交后只唤醒独立 worker；Redis 故障时 pending 事实仍由 scheduler 追赶。"""
+    """提交后仅唤醒独立 worker 队列；Redis 故障时 pending 事实仍由调度器追赶。
+
+    Args:
+        event_id: 已持久化撤销事件的 UUID 字符串。
+
+    Returns:
+        包含 ``"queued"`` 或 ``"deferred"`` 的状态字典。
+    """
     normalized_event_id = _event_id(event_id)
     from src.apps.workers.task_queue import TaskQueue
 
@@ -83,7 +102,17 @@ def enqueue_user_session_revocation(event_id: str) -> dict[str, object]:
 
 
 def enqueue_pending_user_session_revocations(limit: int = 50) -> dict[str, int]:
-    """调度器只扫描并入队，不在调度进程内同步调用插件订阅者。"""
+    """仅扫描到期撤销事件并入队，不在调度进程内同步调用插件订阅者。
+
+    Args:
+        limit: 单轮最大入队事件数（1 到 500 之间）。
+
+    Returns:
+        包含 ``queued`` 与 ``deferred`` 计数的字典。
+
+    Raises:
+        ValueError: ``limit`` 不是 1 到 500 之间的整数时抛出。
+    """
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("limit must be between 1 and 500")
     now = timezone.now()
@@ -112,7 +141,14 @@ def enqueue_pending_user_session_revocations(limit: int = 50) -> dict[str, int]:
 
 
 def dispatch_user_session_revocation(event_id: str) -> dict[str, object]:
-    """声明式租约投递单个事实；失败时保持 pending 供调度器重放。"""
+    """按租约领取并投递单个撤销事件；失败时保持 pending 供调度器重放。
+
+    Args:
+        event_id: 待投递撤销事件的 UUID 字符串。
+
+    Returns:
+        投递状态字典（``idle``、``delivered``、``deferred`` 或 ``failed``）。
+    """
     try:
         claimed = _claim_event(event_id=str(event_id))
     except Exception as exc:
@@ -124,7 +160,17 @@ def dispatch_user_session_revocation(event_id: str) -> dict[str, object]:
 
 
 def dispatch_pending_user_session_revocations(limit: int = 50) -> dict[str, int]:
-    """重放待投递或租约过期事实，单轮有界，供独立 scheduler 调用。"""
+    """有界重放待投递或租约过期的撤销事实，供独立调度器调用。
+
+    Args:
+        limit: 单轮最大处理事件数（1 到 500 之间）。
+
+    Returns:
+        包含 ``delivered``、``deferred`` 与 ``failed`` 计数的字典。
+
+    Raises:
+        ValueError: ``limit`` 不是 1 到 500 之间的整数时抛出。
+    """
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("limit must be between 1 and 500")
     delivered = 0
@@ -152,7 +198,17 @@ def dispatch_pending_user_session_revocations(limit: int = 50) -> dict[str, int]
 def stale_pending_user_session_revocations(
     older_than_days: int,
 ) -> QuerySet[UserSessionRevocationEvent]:
-    """长期无人订阅且已超龄、可人工收敛的 pending 事实集合（共享谓词）。"""
+    """返回长期无人订阅且已超龄、可人工收敛的 pending 事实查询集（共享谓词）。
+
+    Args:
+        older_than_days: 非负的天数阈值。
+
+    Returns:
+        匹配的 pending ``UserSessionRevocationEvent`` 查询集。
+
+    Raises:
+        ValueError: ``older_than_days`` 不是非负整数时抛出。
+    """
     if type(older_than_days) is not int or older_than_days < 0:
         raise ValueError("older_than_days must be a non-negative integer")
     return UserSessionRevocationEvent.objects.filter(
@@ -165,10 +221,16 @@ def discard_stale_user_session_revocations(
     *,
     older_than_days: int,
 ) -> dict[str, int]:
-    """把长期无人订阅的 pending 事实人工收敛为 discarded 终态。
+    """将长期无人订阅的 pending 事实人工收敛为 ``discarded`` 终态。
 
-    用于唯一消费插件长期停用时的积压清理：调度器只追赶 pending/delivering，
-    discarded 不再入队，历史事实仍保留在库中可查。
+    用于唯一消费插件长期停用时的积压清理：调度器仅追赶 ``pending``/``delivering``，
+    ``discarded`` 不再入队，同时保留历史事实供审计查询。
+
+    Args:
+        older_than_days: 非负的天数阈值。
+
+    Returns:
+        包含 ``discarded`` 更新行数的字典。
     """
     event_ids = tuple(
         str(value)
@@ -192,6 +254,17 @@ def discard_stale_user_session_revocations(
 
 
 def _claim_event(event_id: str | None = None) -> UserSessionRevocationEvent | None:
+    """原子领取到期撤销事件并赋予投递租约。
+
+    Args:
+        event_id: 可选的 UUID 字符串，用于指定领取某个事件。
+
+    Returns:
+        已领取的 ``UserSessionRevocationEvent``；若无匹配到期事件则返回 ``None``。
+
+    Raises:
+        ValueError: 传入的 ``event_id`` 不是合法 UUID 时抛出。
+    """
     now = timezone.now()
     due = Q(
         status=UserSessionRevocationEvent.STATUS_PENDING,
@@ -221,6 +294,14 @@ def _claim_event(event_id: str | None = None) -> UserSessionRevocationEvent | No
 
 
 def _deliver_claimed(record: UserSessionRevocationEvent) -> dict[str, object]:
+    """向插件订阅者同步投递已领取租约的撤销事件。
+
+    Args:
+        record: 当前持有租约的 ``UserSessionRevocationEvent`` 实例。
+
+    Returns:
+        描述 ``delivered``、``deferred`` 或 ``failed`` 的状态字典。
+    """
     from src.apps.plugin.core.event_bus import EventBus
 
     bus = EventBus()
@@ -256,6 +337,13 @@ def _deliver_claimed(record: UserSessionRevocationEvent) -> dict[str, object]:
 
 
 def _defer(event_id: object, error_code: str, attempt_count: int) -> None:
+    """按指数退避延迟将已领取事件退回 ``pending`` 状态。
+
+    Args:
+        event_id: 已领取事件标识。
+        error_code: 简短的机器可读延期原因码。
+        attempt_count: 截至当前的累计投递次数。
+    """
     exponent = min(max(int(attempt_count) - 1, 0), 6)
     delay_seconds = min(MAX_RETRY_DELAY_SECONDS, 5 * (2**exponent))
     now = timezone.now()
@@ -272,6 +360,14 @@ def _defer(event_id: object, error_code: str, attempt_count: int) -> None:
 
 
 def _payload_from_record(record: UserSessionRevocationEvent) -> UserSessionsRevokedPayload:
+    """从数据库记录构造类型化事件载荷 DTO。
+
+    Args:
+        record: 源 ``UserSessionRevocationEvent`` 模型实例。
+
+    Returns:
+        冻结的 ``UserSessionsRevokedPayload`` 实例。
+    """
     return UserSessionsRevokedPayload(
         event_id=str(record.event_id),
         user_id=int(record.user_id),
@@ -281,12 +377,34 @@ def _payload_from_record(record: UserSessionRevocationEvent) -> UserSessionsRevo
 
 
 def _positive_user_id(value: object) -> int:
+    """校验用户 ID 为严格正整数。
+
+    Args:
+        value: 待校验的用户 ID 值。
+
+    Returns:
+        校验通过的正整数用户 ID。
+
+    Raises:
+        ValueError: ``value`` 不是正 ``int`` 时抛出。
+    """
     if type(value) is not int or value <= 0:
         raise ValueError("user_id must be a positive integer")
     return value
 
 
 def _idempotency_key(value: object) -> str:
+    """校验并去除事件幂等键的首尾空白。
+
+    Args:
+        value: 待校验的幂等键。
+
+    Returns:
+        规范化后的幂等键字符串。
+
+    Raises:
+        ValueError: 幂等键为空、超过 160 字符或包含控制字符时抛出。
+    """
     normalized = str(value or "").strip()
     if not normalized or len(normalized) > 160 or any(ord(char) < 32 for char in normalized):
         raise ValueError("idempotency_key is invalid")
@@ -294,6 +412,17 @@ def _idempotency_key(value: object) -> str:
 
 
 def _event_id(value: object) -> str:
+    """校验并规范化事件 UUID 字符串。
+
+    Args:
+        value: 待校验的 UUID 字符串或对象。
+
+    Returns:
+        规范化的小写 UUID 字符串。
+
+    Raises:
+        ValueError: ``value`` 无法解析为合法 UUID 时抛出。
+    """
     try:
         parsed = uuid.UUID(str(value))
     except (TypeError, ValueError, AttributeError) as exc:

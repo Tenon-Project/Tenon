@@ -15,11 +15,26 @@ config = apps.get_app_config('setting').get_config
 
 
 def _config_value(value):
+    """解包配置项对象以获取其底层值。
+
+    Args:
+        value: 暴露 ``unwrap()`` 方法的配置项包装对象。
+
+    Returns:
+        解包后的配置值。
+    """
     return value.unwrap()
 
 
 def send_email_code(request: HttpRequest) -> HttpResponse:
-    """绑定:发送邮箱验证码"""
+    """绑定场景：发送邮箱验证码。
+
+    Args:
+        request: 已认证的传入 HTTP 请求对象。
+
+    Returns:
+        成功时返回验证码长度与重发间隔；已绑定、冷却中或发送失败时返回错误响应。
+    """
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
     if user_otp_is_binding(user):
@@ -43,7 +58,14 @@ def send_email_code(request: HttpRequest) -> HttpResponse:
 
 
 def check_email_code(request: HttpRequest) -> HttpResponse:
-    """绑定:检查邮箱验证码并获取二次验证绑定材料"""
+    """绑定场景：校验邮箱验证码并获取二次验证绑定材料。
+
+    Args:
+        request: 携带已校验 ``code`` 的已认证 HTTP 请求对象。
+
+    Returns:
+        成功时返回二维码、方式与密钥；已绑定、验证码无效或启动失败时返回失败响应。
+    """
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
     req_json = request.validated_data
@@ -63,7 +85,14 @@ def check_email_code(request: HttpRequest) -> HttpResponse:
 
 
 def bind_otp_check(request: HttpRequest) -> HttpResponse:
-    """绑定:检查二次验证凭证"""
+    """绑定场景：校验二次验证凭证以确认绑定。
+
+    Args:
+        request: 携带已校验 ``code`` 的已认证 HTTP 请求对象。
+
+    Returns:
+        绑定成功返回成功响应；状态异常、参数缺失或校验失败返回错误响应。
+    """
     req_json = request.validated_data
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)

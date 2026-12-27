@@ -34,6 +34,7 @@ class ManagementCommandTests(InstallConfigFileIsolationMixin, TestCase):
     """
 
     def test_install_interactive_validation_rejects_invalid_values(self):
+        """验证交互式输入校验会拒绝非法选项、端口和邮箱。"""
         from src.apps.command_tool.management.commands.install import Command as InstallCommand
 
         command = InstallCommand()
@@ -200,6 +201,7 @@ class ManagementCommandTests(InstallConfigFileIsolationMixin, TestCase):
         self.assertIn('示例配置已导出', command.stdout.getvalue())
 
     def test_resetAdmin(self):
+        """验证 ``resetAdmin`` 确保 admin 用户存在并打印生成的密码。"""
         out = io.StringIO()
         call_command('resetAdmin', stdout=out)
         self.assertTrue(User.objects.filter(userName='admin').exists())
@@ -227,6 +229,8 @@ class ManagementCommandTests(InstallConfigFileIsolationMixin, TestCase):
 
 
 class MigrationCommandRollbackTests(TestCase):
+    """权限与节点组迁移命令的回滚和 dry-run 测试。"""
+
     _LEGACY_DDL = (
         """
         CREATE TABLE IF NOT EXISTS role (
@@ -265,6 +269,7 @@ class MigrationCommandRollbackTests(TestCase):
         self.addCleanup(self._drop_legacy_tables)
 
     def _drop_legacy_tables(self) -> None:
+        """删除测试期间创建的临时旧版权限表。"""
         from django.db import connection
 
         with connection.cursor() as cursor:
@@ -272,7 +277,12 @@ class MigrationCommandRollbackTests(TestCase):
                 cursor.execute(f'DROP TABLE IF EXISTS {table}')
 
     def _seed_legacy_role(self, role_key: str, permission_code: str) -> None:
-        """写入一条旧版角色 + 角色授权，供迁移命令读取。"""
+        """写入一条旧版角色及角色授权，供迁移命令读取。
+
+        Args:
+            role_key: 待插入的旧版角色 key。
+            permission_code: 授予旧版角色的权限编码。
+        """
         from django.db import connection
 
         code, _ = PermissionCode.objects.get_or_create(
@@ -322,6 +332,7 @@ class MigrationCommandRollbackTests(TestCase):
         self.assertFalse(PermissionMigrationState.objects.filter(key=MIGRATION_STATE_KEY).exists())
 
     def test_migrate_node_group_to_membership_rolls_back_failed_batch(self):
+        """验证批次写入失败时会回滚所有已插入的节点组成员记录。"""
         group = Node_Group.objects.create(name='rollback-group')
         for index in range(3):
             Node.objects.create(
@@ -335,6 +346,19 @@ class MigrationCommandRollbackTests(TestCase):
         calls = {'count': 0}
 
         def failing_bulk_create(objs, *args, **kwargs):
+            """透传调用 bulk_create，并在第二批次时抛出异常。
+
+            Args:
+                objs: 传递给 ``bulk_create`` 的成员对象列表。
+                *args: 透传给 ``bulk_create`` 的位置参数。
+                **kwargs: 透传给 ``bulk_create`` 的关键字参数。
+
+            Returns:
+                真实 ``bulk_create`` 返回的已创建对象列表。
+
+            Raises:
+                RuntimeError: 在第二次调用时抛出以模拟批次失败。
+            """
             calls['count'] += 1
             created = real_bulk_create(objs, *args, **kwargs)
             if calls['count'] == 2:
@@ -350,8 +374,11 @@ class MigrationCommandRollbackTests(TestCase):
 
 
 class AdminCLITests(TestCase):
+    """AdminCLI 与 ``admin`` 管理命令的集成与并发测试。"""
+
     @classmethod
     def setUpTestData(cls):
+        """播种权限及 CLI 测试共用的默认 admin 账户。"""
         from src.apps.install.services.seed import seed_admin_user
 
         # admin_cli 只依赖权限播种 + admin 账户；首装设置写入由安装管线负责。
@@ -446,7 +473,18 @@ class AdminCLITests(TestCase):
         calls = 0
 
         def fail_second_node(*args: object, **kwargs: object) -> tuple[GroupPermissionNode, bool]:
-            """在第二条节点写入时模拟持久化失败。"""
+            """在第二条节点写入时模拟持久化失败。
+
+            Args:
+                *args: 透传给 ``update_or_create`` 的位置参数。
+                **kwargs: 透传给 ``update_or_create`` 的关键字参数。
+
+            Returns:
+                首次调用时原样返回 ``update_or_create`` 的结果。
+
+            Raises:
+                RuntimeError: 在第二次调用时抛出。
+            """
             nonlocal calls
             calls += 1
             if calls == 2:
@@ -480,6 +518,14 @@ class AdminCLITests(TestCase):
         self.assertFalse(PermissionGroup.objects.filter(id=role_id).exists())
 
     def _write_json(self, payload: dict) -> str:
+        """将载荷写入临时 JSON 文件并注册清理回调。
+
+        Args:
+            payload: 待序列化为 JSON 的字典。
+
+        Returns:
+            创建的临时文件路径。
+        """
         tmp = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8')
         with tmp:
             json.dump(payload, tmp, ensure_ascii=False)
@@ -487,16 +533,33 @@ class AdminCLITests(TestCase):
         return tmp.name
 
     def _run_admin(self, *args) -> dict:
+        """带 ``--json`` 参数调用 ``admin`` 管理命令并解析标准输出。
+
+        Args:
+            *args: 传递给 ``admin`` 命令的 CLI 参数。
+
+        Returns:
+            解析后的 JSON 结果字典。
+        """
         stdout = io.StringIO()
         call_command('admin', *args, '--json', stdout=stdout)
         return json.loads(stdout.getvalue())
 
     def _run_admin_text(self, *args) -> str:
+        """以文本模式调用 ``admin`` 管理命令并返回标准输出。
+
+        Args:
+            *args: 传递给 ``admin`` 命令的 CLI 参数。
+
+        Returns:
+            捕获到的文本输出。
+        """
         stdout = io.StringIO()
         call_command('admin', *args, stdout=stdout)
         return stdout.getvalue()
 
     def test_admin_settings_set_dry_run_and_validation(self):
+        """验证 ``settings set --dry-run`` 只报告变更而不修改数据库。"""
         Settings.objects.update_or_create(
             key='base.website_name', defaults={'value': 'Before Site'},
         )
@@ -511,6 +574,7 @@ class AdminCLITests(TestCase):
         self.assertEqual(Settings.objects.get(key='base.website_name').value, before)
 
     def test_admin_settings_set_rejects_unknown_field(self):
+        """验证 ``settings set`` 对未识别字段抛出 CommandError。"""
         payload_path = self._write_json({
             'base': {'website_name': 'CLI Test', 'unknown': 'x'},
         })
@@ -518,11 +582,13 @@ class AdminCLITests(TestCase):
             self._run_admin('settings', 'set', '--input', payload_path)
 
     def test_admin_permissions_validate(self):
+        """验证 ``permissions validate`` 报告模块清单校验通过。"""
         result = self._run_admin('permissions', 'validate')
         self.assertTrue(result['data']['valid'])
         self.assertEqual(result['resource'], 'permissions')
 
     def test_admin_defaults_to_text_output(self):
+        """验证 ``admin`` 命令默认输出表格文本格式。"""
         output = self._run_admin_text('users', 'list')
         self.assertTrue(output.strip())
         self.assertIn('userName', output)
@@ -531,6 +597,7 @@ class AdminCLITests(TestCase):
         self.assertIn('action: list', output)
 
     def test_admin_help_does_not_boot_full_apps(self):
+        """验证 ``manage.py admin --help`` 无需启动完整应用即可成功输出。"""
         repo_root = Path(__file__).resolve().parents[3]
         result = subprocess.run(
             [sys.executable, 'manage.py', 'admin', '--help'],
@@ -545,6 +612,7 @@ class AdminCLITests(TestCase):
         self.assertNotIn('Initializing start', combined)
 
     def test_admin_roles_create_help_shows_parameters(self):
+        """验证 ``admin roles create --help`` 展示支持的角色创建参数。"""
         repo_root = Path(__file__).resolve().parents[3]
         result = subprocess.run(
             [sys.executable, 'manage.py', 'admin', 'roles', 'create', '--help'],
@@ -561,6 +629,7 @@ class AdminCLITests(TestCase):
         self.assertIn('--permissions', result.stdout)
 
     def test_admin_role_crud_and_grant_revoke(self):
+        """验证通过 JSON 输入完成角色的创建、查询、更新、授权、撤权和删除。"""
         permission = PermissionCode.objects.order_by('code').first()
         self.assertIsNotNone(permission)
 
@@ -592,6 +661,7 @@ class AdminCLITests(TestCase):
         self.assertFalse(PermissionGroup.objects.filter(id=role_id).exists())
 
     def test_admin_role_crud_with_short_flags(self):
+        """验证通过位置参数和标志参数完成角色的创建、更新和删除。"""
         permission = PermissionCode.objects.order_by('code').first()
         self.assertIsNotNone(permission)
 
@@ -634,6 +704,7 @@ class AdminCLITests(TestCase):
         self.assertFalse(PermissionGroup.objects.filter(id=role_id).exists())
 
     def test_admin_role_create_with_name_flag(self):
+        """验证 ``roles create`` 支持以 ``--name`` 替代位置参数。"""
         permission = PermissionCode.objects.order_by('code').first()
         self.assertIsNotNone(permission)
 
@@ -655,6 +726,7 @@ class AdminCLITests(TestCase):
         self.assertFalse(PermissionGroup.objects.filter(id=role_id).exists())
 
     def test_admin_role_create_rejects_existing_key_without_granting(self):
+        """验证 ``roles create`` 拒绝重复 key 且不会修改已有角色的授权。"""
         permission = PermissionCode.objects.order_by('code').first()
         self.assertIsNotNone(permission)
 
@@ -686,6 +758,7 @@ class AdminCLITests(TestCase):
         self._run_admin('roles', 'delete', '--id', str(role_id), '--yes')
 
     def test_admin_cli_system_log_marks_cli_source(self):
+        """验证 ``_write_cli_system_log`` 为审计日志打上 ``admin_cli`` 来源标记。"""
         from src.apps.command_tool import admin_cli
 
         with patch.object(admin_cli.default_audit_publisher, 'write_system_log') as write:
@@ -697,6 +770,7 @@ class AdminCLITests(TestCase):
         self.assertEqual(kwargs['content_params']['source'], 'admin_cli')
 
     def test_admin_user_crud(self):
+        """验证通过 JSON 输入完成用户的创建、查询、更新、重置密码和删除。"""
         create_path = self._write_json({
             'userName': 'cli_user',
             'realName': 'CLI User',
@@ -732,6 +806,7 @@ class AdminCLITests(TestCase):
         self.assertFalse(User.objects.filter(id=user_id).exists())
 
     def test_admin_user_crud_with_short_flags(self):
+        """验证通过 CLI 标志参数完成用户的创建、更新和删除。"""
         created = self._run_admin(
             'users',
             'create',
@@ -781,6 +856,7 @@ class AdminCLITests(TestCase):
         self.assertFalse(User.objects.filter(id=user_id).exists())
 
     def test_light_admin_query_commands(self):
+        """验证轻量只读 CLI 对用户、角色和权限的查询功能。"""
         password, salt = encrypt_password('Abc12345')
         role = PermissionGroup.objects.create(
             key='light_role',
@@ -817,6 +893,7 @@ class AdminCLITests(TestCase):
         self.assertGreaterEqual(permissions_result['data']['count'], 1)
 
     def test_light_admin_permissions_list_includes_manifest_permissions(self):
+        """验证轻量权限列表包含尚未同步到数据库的 manifest 权限。"""
         PermissionCode.objects.filter(code='node.view_all').delete()
 
         permissions_result = execute_light_admin_command(['permissions', 'list'])
@@ -828,6 +905,7 @@ class AdminCLITests(TestCase):
         self.assertGreaterEqual(permissions_result['data']['count'], len(ModuleManifestRegistry().permission_codes()))
 
     def test_admin_node_crud(self):
+        """验证通过 JSON 输入完成节点的创建、查询、更新、重置 Token 和删除。"""
         create_path = self._write_json({
             'name': 'cli-node',
             'description': 'node desc',
@@ -909,16 +987,19 @@ class ResetAdminCommandTests(TestCase):
     """P1-16 resetAdmin 密码重置链路：公共写入助手 + 会话吊销 + 事件广播。"""
 
     def setUp(self):
+        """每个测试执行前清理 Django 缓存。"""
         from django.core.cache import cache
 
         cache.clear()
 
     def tearDown(self):
+        """每个测试执行后清理 Django 缓存。"""
         from django.core.cache import cache
 
         cache.clear()
 
     def test_reset_writes_password_and_publishes_event(self):
+        """验证 ``resetAdmin`` 写入密码并记录会话吊销事件。"""
         from src.apps.auth.models import UserLoginDevice, UserSessionRevocationEvent
 
         out = io.StringIO()
@@ -934,6 +1015,7 @@ class ResetAdminCommandTests(TestCase):
         self.assertIsNotNone(event)
 
     def test_reset_revokes_existing_login_devices(self):
+        """验证 ``resetAdmin`` 提交后吊销所有现有登录设备。"""
         from src.apps.auth.models import UserLoginDevice, UserSessionRevocationEvent
 
         admin = User.objects.create(
@@ -968,6 +1050,7 @@ class ResetAdminCommandTests(TestCase):
         )
 
     def test_reset_is_idempotent_across_runs(self):
+        """验证重复执行 ``resetAdmin`` 均能成功并分别记录事件。"""
         from src.apps.auth.models import UserSessionRevocationEvent
 
         call_command("resetAdmin", stdout=io.StringIO())
@@ -990,6 +1073,7 @@ class AcceptanceCommandShimTests(TestCase):
     """
 
     def test_shim_forwards_argv_verbatim(self):
+        """验证剩余 CLI 参数原样转发给 ``acceptance.main``。"""
         with patch(
             'src.apps.command_tool.management.commands.acceptance.main'
         ) as main_stub:
@@ -998,10 +1082,12 @@ class AcceptanceCommandShimTests(TestCase):
             main_stub.assert_called_once_with(['env', '--param', 'run_name=sm1'])
 
     def test_shim_missing_subcommand_raises(self):
+        """验证未传子命令调用 ``acceptance`` 时抛出 CommandError。"""
         with self.assertRaises(CommandError):
             call_command('acceptance')
 
     def test_shim_nonzero_exit_raises_command_error(self):
+        """验证 ``acceptance.main`` 返回非零退出码时抛出 CommandError。"""
         with patch(
             'src.apps.command_tool.management.commands.acceptance.main'
         ) as main_stub:

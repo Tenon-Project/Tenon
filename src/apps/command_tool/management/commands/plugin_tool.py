@@ -1,4 +1,4 @@
-"""Tenon plugin developer toolchain."""
+"""Tenon 插件开发者工具链。"""
 
 from __future__ import annotations
 
@@ -13,9 +13,16 @@ from src.plugin_sdk.tools.scaffold import scaffold_plugin
 
 
 class Command(BaseCommand):
+    """用于创建脚手架、校验和打包插件的 SDK 工具链命令。"""
+
     help = "插件 SDK 工具链：创建、校验、打包插件"
 
     def add_arguments(self, parser):
+        """注册 ``new``、``validate``、``package`` 和 ``permissions`` 子命令。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
         new_parser = subparsers.add_parser("new", help="创建 SDK 插件脚手架")
@@ -43,6 +50,15 @@ class Command(BaseCommand):
         subparsers.add_parser("permissions", help="列出 SDK 工具已知插件权限")
 
     def handle(self, *args, **options):
+        """分发请求的插件 SDK 子命令并输出 JSON 结果。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 已解析的子命令选项。
+
+        Raises:
+            CommandError: 当子命令未知或校验/打包失败时抛出。
+        """
         subcommand = options["subcommand"]
         if subcommand == "new":
             payload = self._new(options)
@@ -58,6 +74,14 @@ class Command(BaseCommand):
         self.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2))
 
     def _new(self, options):
+        """基于 SDK 模板创建新插件目录脚手架。
+
+        Args:
+            options: ``new`` 子命令的已解析 CLI 选项。
+
+        Returns:
+            序列化后的脚手架创建结果字典。
+        """
         result = scaffold_plugin(
             options["plugin_id"],
             options["target_dir"],
@@ -71,6 +95,17 @@ class Command(BaseCommand):
         return result.to_dict()
 
     def _validate(self, options):
+        """校验插件目录清单及 SDK 边界规范。
+
+        Args:
+            options: ``validate`` 子命令的已解析 CLI 选项。
+
+        Returns:
+            序列化后的校验报告字典。
+
+        Raises:
+            CommandError: 当校验失败，或启用 ``--fail-on-warnings`` 且存在告警时抛出。
+        """
         report = validate_plugin_directory(
             options["plugin_dir"],
             check_source=not options["no_source"],
@@ -82,6 +117,17 @@ class Command(BaseCommand):
         return payload
 
     def _package(self, options):
+        """校验并将插件目录打包为 zip 压缩包。
+
+        Args:
+            options: ``package`` 子命令的已解析 CLI 选项。
+
+        Returns:
+            序列化后的打包结果字典。
+
+        Raises:
+            CommandError: 当打包过程失败时抛出。
+        """
         try:
             result = package_plugin(
                 options["plugin_dir"],

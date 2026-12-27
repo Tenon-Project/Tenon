@@ -28,12 +28,30 @@ from src.apps.permission_manager.engine.types import (
 
 
 def compile_user_snapshot(*args, **kwargs):
+    """惰性导入并调用编译模块的 ``compile_user_snapshot``。
+
+    Args:
+        *args: 转发给 ``compile_user_snapshot`` 的位置参数。
+        **kwargs: 转发给 ``compile_user_snapshot`` 的关键字参数。
+
+    Returns:
+        编译后的用户权限快照 ``UserPermissionSnapshot``。
+    """
     from src.apps.permission_manager.engine.compiler import compile_user_snapshot as _fn
 
     return _fn(*args, **kwargs)
 
 
 def compile_group_snapshot(*args, **kwargs):
+    """惰性导入并调用编译模块的 ``compile_group_snapshot``。
+
+    Args:
+        *args: 转发给 ``compile_group_snapshot`` 的位置参数。
+        **kwargs: 转发给 ``compile_group_snapshot`` 的关键字参数。
+
+    Returns:
+        编译后的权限组权限快照 ``UserPermissionSnapshot``。
+    """
     from src.apps.permission_manager.engine.compiler import compile_group_snapshot as _fn
 
     return _fn(*args, **kwargs)

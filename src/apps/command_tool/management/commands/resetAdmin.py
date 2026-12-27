@@ -9,13 +9,18 @@ from src.util.passwordUtils import generate_transcription_safe_password
 
 
 class Command(BaseCommand):
+    """重置内置 ``admin`` 账户密码并吊销其现有登录会话。"""
+
     help = 'Reset admin user'
 
     def add_arguments(self, parser):
-        """注册可选密码参数。
+        """注册可选密码与随机密码长度参数。
 
-        默认密码是随机生成的，自动化与运维脚本需要可预期密码时用该参数显式
-        指定，避免从 stdout 里抓取随机串（该串常含转义敏感字符，转述时易丢）。
+        默认密码是随机生成的，自动化与运维脚本需要可预期密码时用 ``--password``
+        显式指定，避免从 stdout 里抓取随机串。
+
+        Args:
+            parser: Django 管理命令参数解析器。
         """
         parser.add_argument(
             '--password',
@@ -32,6 +37,12 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """创建或重置 ``admin`` 用户、吊销会话并广播身份事件。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含可选 ``password`` 与 ``length`` 的已解析选项。
+        """
         explicit_password = str(options.get('password') or '').strip()
         if explicit_password:
             defaultPassword = explicit_password
@@ -53,13 +64,11 @@ class Command(BaseCommand):
                 "isNewUser": False,
             },
         )
-        # 密码统一走公共写入助手（P1-16）：提交后自动吊销 admin 全部登录
-        # 会话，避免重置密码后旧凭据继续可用。
+        # 密码统一走公共写入助手（P1-16）：提交后自动吊销 admin 全部登录会话。
         write_user_new_password_to_database(user, defaultPassword)
         seed_service.assign_user_group(user, 'super_admin')
         seed_service.invalidate_all_permission_cache()
-        # 广播身份事件（P1-13 扩展的 password_reset 语义）：订阅插件据此
-        # 清理 admin 的派生授权状态。
+        # 广播 password_reset 身份事件，便于订阅插件清理派生授权状态。
         record_user_sessions_revoked(
             user_id=user.id,
             reason=UserSessionRevocationEvent.REASON_PASSWORD_RESET,

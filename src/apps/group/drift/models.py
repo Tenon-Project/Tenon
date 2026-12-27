@@ -20,11 +20,14 @@ class DriftProfile(models.Model):
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="+", verbose_name="创建者")
 
     class Meta:
+        """漂移检测配置模型元数据。"""
+
         db_table = 'drift_profile'
         db_table_comment = '漂移检测配置文件'
         ordering = ['-created_at']
 
     def __str__(self):
+        """返回漂移检测配置的字符串表示。"""
         return f"DriftProfile({self.name})"
 
 
@@ -32,6 +35,8 @@ class DriftProbe(models.Model):
     """漂移探针 — 定义单项检测内容。"""
 
     class ProbeType(models.TextChoices):
+        """探针类型枚举。"""
+
         SERVICE_STATUS = "service_status", "服务状态"
         FILE_HASH = "file_hash", "文件哈希"
         PACKAGE_VERSION = "package_version", "软件包版本"
@@ -39,11 +44,15 @@ class DriftProbe(models.Model):
         CUSTOM_COMMAND = "custom_command", "自定义命令"
 
     class Comparator(models.TextChoices):
+        """基线比较器类型枚举。"""
+
         STRICT = "strict", "严格匹配"
         NORMALIZE = "normalize", "归一化比较"
         VERSION = "version", "版本号比较"
 
     class Severity(models.TextChoices):
+        """漂移发现严重程度枚举。"""
+
         INFO = "info", "提示"
         WARNING = "warning", "警告"
         CRITICAL = "critical", "严重"
@@ -57,10 +66,13 @@ class DriftProbe(models.Model):
     comparator = models.CharField("比较器", max_length=16, choices=Comparator.choices, default=Comparator.STRICT)
 
     class Meta:
+        """漂移探针模型元数据。"""
+
         db_table = 'drift_probe'
         db_table_comment = '漂移探针'
 
     def __str__(self):
+        """返回漂移探针的字符串表示。"""
         return f"DriftProbe({self.name}, {self.probe_type})"
 
 
@@ -119,6 +131,8 @@ class DriftBaseline(models.Model):
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:
+        """漂移基线模型元数据。"""
+
         db_table = 'drift_baseline'
         db_table_comment = '漂移基线'
         constraints = [
@@ -126,6 +140,7 @@ class DriftBaseline(models.Model):
         ]
 
     def __str__(self):
+        """返回漂移基线的字符串表示。"""
         return f"Baseline({self.probe_id})"
 
 
@@ -133,6 +148,8 @@ class BaselineRequest(models.Model):
     """基线采集请求 — 从节点采集探针值作为基线。"""
 
     class Status(models.TextChoices):
+        """基线采集请求状态枚举。"""
+
         PENDING = "pending", "等待中"
         DISPATCHED = "dispatched", "已下发"
         COMPLETED = "completed", "已完成"
@@ -147,6 +164,8 @@ class BaselineRequest(models.Model):
     completed_at = models.DateTimeField("完成时间", null=True, blank=True)
 
     class Meta:
+        """基线采集请求模型元数据。"""
+
         db_table = 'drift_baseline_request'
         db_table_comment = '基线采集请求'
         ordering = ['-created_at']
@@ -156,6 +175,8 @@ class DriftRun(models.Model):
     """漂移检测执行记录。"""
 
     class Status(models.TextChoices):
+        """漂移检测运行状态枚举。"""
+
         PENDING = "pending", "等待中"
         WAITING_GUARD = "waiting_guard", "等待确认/审批"
         DISPATCHED = "dispatched", "已下发"
@@ -176,11 +197,14 @@ class DriftRun(models.Model):
     triggered_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="+", verbose_name="发起者")
 
     class Meta:
+        """漂移检测执行记录模型元数据。"""
+
         db_table = 'drift_run'
         db_table_comment = '漂移检测执行记录'
         ordering = ['-started_at']
 
     def __str__(self):
+        """返回漂移检测执行记录的字符串表示。"""
         return f"DriftRun({self.uuid}, {self.status})"
 
 
@@ -188,6 +212,8 @@ class DriftRunNodeStatus(models.Model):
     """漂移检测 — 单节点运行状态追踪。"""
 
     class NodeStatus(models.TextChoices):
+        """单节点运行状态枚举。"""
+
         PENDING = "pending", "等待中"
         SUCCESS = "success", "已完成"
         FAILED = "failed", "失败"
@@ -201,6 +227,8 @@ class DriftRunNodeStatus(models.Model):
     expected_at = models.DateTimeField("预期时间", null=True, blank=True)
 
     class Meta:
+        """漂移检测节点状态模型元数据。"""
+
         db_table = 'drift_run_node_status'
         db_table_comment = '漂移检测节点状态'
         constraints = [
@@ -208,6 +236,7 @@ class DriftRunNodeStatus(models.Model):
         ]
 
     def __str__(self):
+        """返回漂移检测节点状态的字符串表示。"""
         return f"NodeStatus({self.run_id}, {self.node_id}, {self.status})"
 
 
@@ -223,6 +252,8 @@ class DriftFinding(models.Model):
     detected_at = models.DateTimeField("检测时间", auto_now_add=True)
 
     class Meta:
+        """漂移发现模型元数据。"""
+
         db_table = 'drift_finding'
         db_table_comment = '漂移发现'
         ordering = ['-detected_at']
@@ -235,4 +266,5 @@ class DriftFinding(models.Model):
         ]
 
     def __str__(self):
+        """返回漂移发现的字符串表示。"""
         return f"Finding({self.node_id}, {self.probe_id}, {self.severity})"

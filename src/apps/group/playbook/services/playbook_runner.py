@@ -41,6 +41,10 @@ def _publish_playbook_plugin_event(event_name: str, payload: dict) -> None:
     playbook.before_run / playbook.step_complete 走此入口；事件名在冻结契约内
     校验，载荷不含命令文本（避免渲染后的敏感参数随广播外泄），发布失败仅记日志。
     playbook.complete 由 worker 出口统一发布（见 tasks.execute_playbook_worker）。
+
+    Args:
+        event_name: 契约允许的事件名称。
+        payload: 不含敏感命令文本的事件载荷字典。
     """
     try:
         from src.apps.core.events.host_publish import host_publish_plugin_event
@@ -51,7 +55,15 @@ def _publish_playbook_plugin_event(event_name: str, payload: dict) -> None:
 
 
 def _compute_effective_audit_level(stored_level: str, risks: list[MatchResult]) -> str:
-    """计算实际生效的审计级别。命中危险命令 → 自动升级为 'high'。"""
+    """计算实际生效的审计级别。命中危险命令时自动升级为 'high'。
+
+    Args:
+        stored_level: Playbook 配置的审计级别。
+        risks: 检测到的危险命令匹配结果列表。
+
+    Returns:
+        实际生效的审计级别（'low'、'medium' 或 'high'）。
+    """
     if risks:
         return "high"
     if stored_level in ("low", "medium", "high"):
@@ -63,6 +75,11 @@ class PlaybookApprovalPending(RuntimeError):
     """渲染后的命令尚未取得与当前目标绑定的审批。"""
 
     def __init__(self, request_uuid: str = ""):
+        """初始化审批待定异常。
+
+        Args:
+            request_uuid: 关联的 Guard 审批或确认请求 UUID。
+        """
         self.request_uuid = request_uuid
         super().__init__("Playbook 命令等待审批")
 
@@ -74,13 +91,23 @@ class PlaybookRunner:
     MAX_VARIABLE_KEY_LENGTH = 64  # 变量名最大长度
 
     def __init__(self, run: PlaybookRun, *, approval_request_uuid: str = ""):
+        """初始化 Playbook 运行器。
+
+        Args:
+            run: 待执行的 PlaybookRun 记录。
+            approval_request_uuid: 关联的已批准 Guard 请求 UUID。
+        """
         self._run = run
         self._effective_audit_level = "low"
         self._approval_request_uuid = str(approval_request_uuid or "")
         self._approval_consumed = False
 
     def _report_guard_result(self, ok: bool) -> None:
-        """把 Playbook 最终结果回写到 Guard（兼容同步与异步调用方）。"""
+        """把 Playbook 最终结果回写到 Guard（兼容同步与异步调用方）。
+
+        Args:
+            ok: 本次 Playbook 运行是否成功完成。
+        """
         import asyncio
 
         try:
@@ -94,7 +121,11 @@ class PlaybookRunner:
             pool.submit(self._report_guard_result_sync, ok).result()
 
     def _report_guard_result_sync(self, ok: bool) -> None:
-        """在不处于事件循环的线程中执行 Guard 回写。"""
+        """在不处于事件循环的线程中执行 Guard 回写。
+
+        Args:
+            ok: 本次 Playbook 运行是否成功完成。
+        """
         if not self._approval_request_uuid:
             return
         try:
@@ -112,7 +143,11 @@ class PlaybookRunner:
             Log.warning(f"回写 Guard Playbook 结果失败 {self._run.uuid}: {exc}")
 
     async def execute(self) -> PlaybookRun:
-        """异步执行Playbook的所有步骤。"""
+        """异步执行 Playbook 的所有步骤。
+
+        Returns:
+            更新状态后的 PlaybookRun 实例。
+        """
         run = self._run
         run.status = "running"
         run.completed_at = None
@@ -246,7 +281,17 @@ class PlaybookRunner:
         step_run: PlaybookRunStep,
         variables: dict[str, Any],
     ) -> None:
-        """执行单个步骤。"""
+        """执行单个步骤。
+
+        Args:
+            step: Playbook 步骤定义。
+            step_run: 对应的步骤运行记录。
+            variables: 运行时变量上下文（可原地注册新变量）。
+
+        Raises:
+            PlaybookApprovalPending: 步骤命令需要等待 Guard 审批时抛出。
+            RuntimeError: 节点执行存在失败或被中止时抛出。
+        """
         template = await sync_to_async(lambda: step.template)()
 
         params = dict(step.params_override or {})
@@ -344,7 +389,16 @@ class PlaybookRunner:
         failed_step_run: PlaybookRunStep,
         variables: dict[str, Any],
     ) -> None:
-        """执行回滚操作。"""
+        """执行回滚操作。
+
+        Args:
+            failed_step: 执行失败的步骤定义。
+            failed_step_run: 失败步骤对应的运行记录。
+            variables: 运行时变量上下文。
+
+        Raises:
+            PlaybookApprovalPending: 回滚命令需要等待 Guard 审批时抛出。
+        """
         rollback_template = await sync_to_async(lambda: failed_step.rollback_template)()
         if not rollback_template:
             Log.warning(f"步骤 {failed_step.order} 未配置回滚模板，跳过回滚")
@@ -392,9 +446,21 @@ class PlaybookRunner:
             Log.error(f"回滚执行失败: step={failed_step.order}, error={e}")
 
     async def _get_or_create_step_run(self, step: PlaybookStep) -> PlaybookRunStep:
-        """恢复 Worker 时复用步骤状态；纯 mock 单测仍走显式 create。"""
+        """恢复 Worker 时复用步骤状态；纯 mock 单测仍走显式 create。
+
+        Args:
+            step: Playbook 步骤定义。
+
+        Returns:
+            已存在或新建的 PlaybookRunStep 记录。
+        """
         if isinstance(self._run, PlaybookRun):
             def load_or_create() -> PlaybookRunStep:
+                """查询已有步骤运行记录，不存在则新建为 pending 状态。
+
+                Returns:
+                    对应步骤的 PlaybookRunStep 记录。
+                """
                 existing = PlaybookRunStep.objects.filter(run=self._run, step=step).first()
                 if existing is not None:
                     return existing
@@ -420,7 +486,18 @@ class PlaybookRunner:
         operation: str,
         rendered_risks: list[MatchResult],
     ) -> tuple[bool, str]:
-        """在创建 ClusterExecute 前完成审批，并校验批准内容没有漂移。"""
+        """在创建 ClusterExecute 前完成审批，并校验批准内容没有漂移。
+
+        Args:
+            shell_command: 渲染后的待执行 Shell 命令。
+            step: 当前 Playbook 步骤定义。
+            selection: 解析后的目标节点选择结果。
+            operation: 操作类型（如 'execute' 或 'rollback'）。
+            rendered_risks: 对渲染后命令检测到的危险命令列表。
+
+        Returns:
+            二元组 (是否允许执行, 关联的 Guard 请求 UUID 或空串)。
+        """
         node_uuids = tuple(sorted(str(node.uuid) for node in selection.nodes))
         binding = {
             "run_uuid": str(self._run.uuid),
@@ -486,7 +563,15 @@ class PlaybookRunner:
         return False, guard_result.guard_id
 
     def _approval_matches(self, *, shell_command: str, binding: dict[str, object]) -> bool:
-        """批准只对完全相同的渲染命令、步骤、集群和节点集合生效。"""
+        """批准只对完全相同的渲染命令、步骤、集群和节点集合生效。
+
+        Args:
+            shell_command: 渲染后的 Shell 命令。
+            binding: 绑定目标与步骤信息的字典。
+
+        Returns:
+            存在已放行且载荷完全一致的审批或确认记录时返回 True。
+        """
         from src.apps.core.guard.models import GuardConfirmation, GuardRequest
 
         guard_request = GuardRequest.objects.filter(
@@ -522,7 +607,16 @@ class PlaybookRunner:
         shell_command: str,
         binding: dict[str, object],
     ) -> bool:
-        """校验 Guard payload 与当前渲染命令/目标完全一致。"""
+        """校验 Guard payload 与当前渲染命令和目标完全一致。
+
+        Args:
+            payload: Guard 记录中保存的载荷。
+            shell_command: 当前渲染后的 Shell 命令。
+            binding: 当前步骤与目标绑定字段字典。
+
+        Returns:
+            载荷与命令及绑定字段完全匹配时返回 True。
+        """
         if not isinstance(payload, dict):
             return False
         if payload.get("shell") != shell_command:
@@ -541,6 +635,14 @@ class PlaybookRunner:
 
     @staticmethod
     def _variables_too_large(variables: dict[str, Any]) -> bool:
+        """检查序列化后的变量上下文是否超过大小上限。
+
+        Args:
+            variables: 运行时变量字典。
+
+        Returns:
+            超过 MAX_VARIABLES_SIZE 或无法序列化时返回 True。
+        """
         try:
             import json
             size = len(json.dumps(variables, ensure_ascii=False).encode("utf-8"))
@@ -550,7 +652,14 @@ class PlaybookRunner:
 
     @staticmethod
     def _collect_playbook_risks(playbook: Playbook) -> list[MatchResult]:
-        """扫描 Playbook 所有步骤模板，收集危险命令命中。用于 dry-run 等场景。"""
+        """扫描 Playbook 所有步骤模板，收集危险命令命中。用于 dry-run 等场景。
+
+        Args:
+            playbook: 待扫描的 Playbook 实例。
+
+        Returns:
+            所有步骤命中的 MatchResult 汇总列表。
+        """
         try:
             steps = list(
                 PlaybookStep.objects.filter(playbook=playbook)
@@ -572,7 +681,12 @@ class PlaybookRunner:
 
     @staticmethod
     def _write_medium_audit_note(run: PlaybookRun, risks: list[MatchResult]) -> None:
-        """medium 审计级别记录审计备注。"""
+        """medium 审计级别记录审计备注。
+
+        Args:
+            run: 当前 PlaybookRun 实例。
+            risks: 预扫描命中的危险命令列表。
+        """
         try:
             user_id = run.started_by_id or 0
             content = f"Playbook 中等审计执行：run={run.uuid}"

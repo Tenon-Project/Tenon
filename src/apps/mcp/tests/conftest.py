@@ -42,7 +42,14 @@ _GUARD_MODULE = "__mcp_test__"
 
 
 def _new_subject(username: str) -> User:
-    """新建执行主体用户（独立命名避免 uk 冲突）。"""
+    """新建执行主体用户（独立命名避免唯一键冲突）。
+
+    Args:
+        username: 期望的用户名；为空时自动生成随机名称。
+
+    Returns:
+        新创建的 ``User`` 实例。
+    """
     return User.objects.create(
         userName=username or f"mcp_subj_{uuid.uuid4().hex[:8]}",
         password="x",
@@ -52,7 +59,11 @@ def _new_subject(username: str) -> User:
 
 
 def _grant_use_agent(user: User) -> None:
-    """给 subject 挂 agent.use（catalog.available_tools 的前置）。"""
+    """为执行主体授予 ``agent.use`` 权限（目录查询的前置条件）。
+
+    Args:
+        user: 目标 ``User`` 实例。
+    """
     PermissionCode.objects.get_or_create(
         code="agent.use", defaults={"module_id": "agent", "active": True}
     )
@@ -78,7 +89,11 @@ def _grant_use_agent(user: User) -> None:
 
 
 def _super_admin(user: User) -> None:
-    """把 subject 设为超管（绕过 agent.use 与 required_permission 过滤）。"""
+    """将执行主体设为超级管理员（绕过 ``agent.use`` 与权限过滤）。
+
+    Args:
+        user: 目标 ``User`` 实例。
+    """
     group, _ = PermissionGroup.objects.get_or_create(
         key="super_admin", defaults={"name": "超级管理员", "weight": 1000, "builtin": True}
     )
@@ -110,7 +125,20 @@ def _make_api_key(
     active: bool = True,
     name: str = "mcp-test-key",
 ) -> tuple[ApiKey, str]:
-    """经 keys.create_key 落一条凭据（默认 risk_max=system，测试面最宽）。"""
+    """经 ``keys.create_key`` 创建测试凭据（默认 ``risk_max=system``）。
+
+    Args:
+        subject: 凭据绑定的执行主体用户。
+        creator: 创建凭据的用户。
+        risk_max: 凭据允许的最高风险档位。
+        rate_limit: 速率窗口内允许的最大请求数。
+        max_concurrent: 最大并发槽位。
+        active: 是否保持启用状态。
+        name: 凭据名称。
+
+    Returns:
+        二元组 ``(key, plain)``，分别为凭据实例与明文密钥。
+    """
     key, plain = key_service.create_key(
         creator_user=creator,
         subject_user=subject,
@@ -133,7 +161,16 @@ def _issue_identity(
     *,
     level: str = _RiskMax.SYSTEM,
 ) -> mcp_auth.McpAuthIdentity:
-    """签发真实 MCP token（HS256）+ 解析 → identity（scope ≤ min(level, key.risk_max)）。"""
+    """签发并解析真实 MCP HS256 令牌以构造测试身份。
+
+    Args:
+        key: 关联的 ``ApiKey`` 实例。
+        subject: 执行主体用户。
+        level: 请求签发的最高风险档位（受 ``key.risk_max`` 限制）。
+
+    Returns:
+        解析后的 ``McpAuthIdentity`` 对象。
+    """
     from src.apps.core.api_key.services import mcp_tokens
 
     scope = mcp_tokens.scopes_for_level(level, str(key.risk_max))
@@ -158,7 +195,19 @@ def _call_spec(
     requires_approval: bool = False,
     required_permission: str = "",
 ) -> ToolSpec:
-    """构造 MCP 测试面注册用的宿主工具声明（JSON Schema 单一字符串参数）。"""
+    """构造 MCP 测试注册用的宿主工具声明（单一字符串参数 schema）。
+
+    Args:
+        name: 工具名称。
+        risk: 工具风险等级。
+        handler: 工具执行回调；传 ``None`` 可模拟无实现工具。
+        timeout: 工具超时时间（秒）。
+        requires_approval: 是否显式声明需要人工审批。
+        required_permission: 所需宿主权限码。
+
+    Returns:
+        构造好的 ``ToolSpec`` 实例。
+    """
     schema: dict[str, object] = (
         {
             "type": "object",
@@ -183,22 +232,58 @@ def _call_spec(
 
 
 def _read_handler(_args, _context) -> dict:
-    """READ 记录 handler：手记 context 身份（身份伪造断言的数据基础）。"""
+    """READ 桩 handler：记录上下文身份供防伪造断言使用。
+
+    Args:
+        _args: 工具调用参数（忽略）。
+        _context: 服务端派生的工具执行上下文。
+
+    Returns:
+        含回显标志与主体身份字段的字典。
+    """
     return {"echo": "ok", "user_id": int(_context.user_id), "username": str(_context.username)}
 
 
 def _write_handler(_args, _context) -> dict:
-    """WRITE 记录 handler。"""
+    """WRITE 桩 handler。
+
+    Args:
+        _args: 工具调用参数（忽略）。
+        _context: 服务端派生的工具执行上下文。
+
+    Returns:
+        含写入回显与主体 ID 的字典。
+    """
     return {"echo": "written", "user_id": int(_context.user_id)}
 
 
 def _danger_handler(_args, _context) -> dict:
-    """DANGER 记录 handler。"""
+    """DANGER 桩 handler。
+
+    Args:
+        _args: 工具调用参数（忽略）。
+        _context: 服务端派生的工具执行上下文。
+
+    Returns:
+        含高危回显与主体 ID 的字典。
+    """
     return {"echo": "dangered", "user_id": int(_context.user_id)}
 
 
 def _system_handler(_args: dict, _context) -> dict:
-    """SYSTEM 记录 handler（带 outcome 可被参数控制做 timeout/denied 分支桩）。"""
+    """SYSTEM 桩 handler，可根据参数模拟失败、拒绝或超时分支。
+
+    Args:
+        _args: 工具调用参数字典，``value`` 可取 ``raise``/``deny``/``timeout``。
+        _context: 服务端派生的工具执行上下文。
+
+    Returns:
+        含系统档回显与主体 ID 的字典。
+
+    Raises:
+        RuntimeError: 当 ``value == "raise"`` 时抛出。
+        PermissionError: 当 ``value == "deny"`` 时抛出。
+    """
     requested = str(_args.get("value") or "")
     if requested == "raise":
         raise RuntimeError("工具模拟失败")
@@ -213,7 +298,14 @@ def _system_handler(_args: dict, _context) -> dict:
 
 @pytest.fixture
 def mcp_cache(db):
-    """用例前后清空 Django cache（限流/目录/凭据快照/step-up 不跨用例泄漏）。"""
+    """在用例前后清空 Django 缓存，避免限流、目录与快照跨用例泄漏。
+
+    Args:
+        db: pytest-django 数据库 fixture。
+
+    Yields:
+        已清空的 Django 默认缓存对象。
+    """
     cache.clear()
     yield cache
     cache.clear()
@@ -221,7 +313,11 @@ def mcp_cache(db):
 
 @pytest.fixture
 def mcp_tool_guard():
-    """保存工具注册表快照并还原（全局字典，测试间不得串号）。"""
+    """保存并还原全局工具注册表快照，避免测试间互相污染。
+
+    Yields:
+        ``None``，仅负责进入与退出时的快照保护。
+    """
     saved: dict[str, RegisteredTool] = dict(registered_tools())
     yield
     restore_registry(saved)
@@ -229,7 +325,14 @@ def mcp_tool_guard():
 
 @pytest.fixture
 def mcp_subject(mcp_cache):
-    """带 useAgent 的普通 subject（非超管）。"""
+    """创建具备 ``agent.use`` 权限的普通执行主体。
+
+    Args:
+        mcp_cache: 缓存隔离 fixture。
+
+    Returns:
+        普通执行主体 ``User`` 实例。
+    """
     user = _new_subject("mcp_subj")
     _grant_use_agent(user)
     return user
@@ -237,7 +340,14 @@ def mcp_subject(mcp_cache):
 
 @pytest.fixture
 def mcp_subject_superuser(mcp_cache):
-    """超管 subject。"""
+    """创建超级管理员执行主体。
+
+    Args:
+        mcp_cache: 缓存隔离 fixture。
+
+    Returns:
+        超级管理员 ``User`` 实例。
+    """
     user = _new_subject("mcp_super")
     _super_admin(user)
     return user
@@ -245,7 +355,15 @@ def mcp_subject_superuser(mcp_cache):
 
 @pytest.fixture
 def mcp_key(mcp_subject, mcp_cache):
-    """subject 本人创建、risk_max=system 的默认测试凭据（(key, plain)）。"""
+    """创建由测试主体拥有、``risk_max=system`` 的默认测试凭据。
+
+    Args:
+        mcp_subject: 普通执行主体 fixture。
+        mcp_cache: 缓存隔离 fixture。
+
+    Returns:
+        二元组 ``(key, plain)``。
+    """
     key, plain = _make_api_key(mcp_subject, mcp_subject)
     return key, plain
 

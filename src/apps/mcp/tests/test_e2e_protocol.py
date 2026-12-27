@@ -32,9 +32,19 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def _fallback_app(scope, receive, send):
-    """MCP router 分派外路径的兜底（直接 404 JSON，断言不崩溃）。"""
+    """MCP 路由器分派外路径的兜底 ASGI 应用（直接返回 404 JSON）。
+
+    Args:
+        scope: ASGI 请求作用域字典。
+        receive: ASGI 接收回调。
+        send: ASGI 发送回调。
+
+    Returns:
+        发送 404 响应的协程对象。
+    """
 
     async def _run() -> None:
+        """发送固定 404 JSON 响应。"""
         await send(
             {
                 "type": "http.response.start",
@@ -48,7 +58,16 @@ def _fallback_app(scope, receive, send):
 
 
 def _issue_token_for(key: ApiKey, subject: User, level: str) -> str:
-    """签发该凭据指定档位的真实 MCP token。"""
+    """签发指定凭据与风险档位的真实 MCP 令牌。
+
+    Args:
+        key: 关联的 ``ApiKey`` 实例。
+        subject: 执行主体用户。
+        level: 目标风险档位名称。
+
+    Returns:
+        签发后的 HS256 JWT 字符串。
+    """
     return mcp_tokens.issue_token(
         client_id=key.client_id,
         subject_user_id=int(subject.pk),
@@ -60,12 +79,26 @@ def _issue_token_for(key: ApiKey, subject: User, level: str) -> str:
 
 
 def _authorize(tool_token: str) -> dict:
-    """客户端连接时注入 Bearer 头（MCP 客户端无原生鉴权头通道，
-    经 ASGI transport 的 request 构造注入）。"""
+    """构造带 Bearer 认证头的请求参数字典。
+
+    Args:
+        tool_token: MCP 访问令牌原文。
+
+    Returns:
+        包含 ``headers`` 的字典。
+    """
     return {"headers": {"Authorization": f"Bearer {tool_token}"}}
 
 
 def _auth_client(tool_token: str) -> "httpx2.AsyncClient":
+    """创建通过 ASGI 内存传输直连 MCP 路由器的异步客户端。
+
+    Args:
+        tool_token: MCP 访问令牌原文。
+
+    Returns:
+        预置 Bearer 请求头的 ``httpx2.AsyncClient`` 实例。
+    """
     return httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=_ROUTER_GLOBAL),
         headers={"Authorization": f"Bearer {tool_token}"},
@@ -80,6 +113,15 @@ class TestEndToEndMcpProtocol:
 
     @pytest.fixture(autouse=True)
     def _setup(self, mcp_tool_guard, mcp_cache):
+        """初始化并清理模块级测试 MCP 路由器。
+
+        Args:
+            mcp_tool_guard: 工具注册表快照保护 fixture。
+            mcp_cache: 缓存隔离 fixture。
+
+        Yields:
+            ``None``，负责路由器生命周期收尾。
+        """
         global _ROUTER_GLOBAL
         _ROUTER_GLOBAL = McpHttpRouter(_fallback_app)
         yield
@@ -97,6 +139,11 @@ class TestEndToEndMcpProtocol:
         )
 
         async def drive() -> dict:
+            """驱动真实 MCP 客户端完成初始化、列举与调用。
+
+            Returns:
+                工具返回体解析后的字典。
+            """
             async with _auth_client(token) as client:
                 async with streamable_http_client(
                     "http://mcp-test-panel.local/api/mcp", http_client=client
@@ -123,6 +170,7 @@ class TestEndToEndMcpProtocol:
         ).exists()
 
     def test_write_tool_end_to_end_execute(self) -> None:
+        """验证 WRITE 工具经完整 MCP 协议链路执行成功。"""
         subject = tc._new_subject("e2e-write")
         tc._grant_use_agent(subject)
         key, _plain = tc._make_api_key(subject, subject, risk_max="system", name="e2e-write-key")
@@ -133,6 +181,11 @@ class TestEndToEndMcpProtocol:
         )
 
         async def drive():
+            """驱动客户端调用 WRITE 测试工具。
+
+            Returns:
+                工具返回体解析后的字典。
+            """
             async with _auth_client(token) as client:
                 async with streamable_http_client(
                     "http://mcp-test-panel.local/api/mcp", http_client=client
@@ -161,6 +214,11 @@ class TestEndToEndMcpProtocol:
         )
 
         async def drive():
+            """驱动客户端获取当前身份可见的工具名集合。
+
+            Returns:
+                可见工具名称集合。
+            """
             async with _auth_client(token) as client:
                 async with streamable_http_client(
                     "http://mcp-test-panel.local/api/mcp", http_client=client
@@ -185,6 +243,11 @@ class TestEndToEndMcpProtocol:
         )
 
         async def drive():
+            """驱动客户端调用不存在的工具并解析错误响应体。
+
+            Returns:
+                错误响应 JSON 字典。
+            """
             async with _auth_client(token) as client:
                 async with streamable_http_client(
                     "http://mcp-test-panel.local/api/mcp", http_client=client
@@ -208,16 +271,39 @@ def _asgi_post(
     method: str = "POST",
     host: str = "mcp-test-panel.local",
 ) -> tuple[int, bytes, list[tuple[bytes, bytes]]]:
-    """直发一条 ASGI 请求 → (status, body, headers)。"""
+    """直发一条 ASGI 请求并返回响应三元组。
+
+    Args:
+        router: 目标 MCP ASGI 路由器。
+        token: 可选的 Bearer 令牌。
+        path: 请求路径。
+        body: 请求体字节。
+        method: HTTP 方法名。
+        host: HTTP ``Host`` 头值。
+
+    Returns:
+        三元组 ``(status, body, headers)``。
+    """
     events: list[dict] = []
 
     async def receive() -> dict:
+        """返回预设的单帧 HTTP 请求体消息。
+
+        Returns:
+            ASGI ``http.request`` 消息字典。
+        """
         return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message: dict) -> None:
+        """收集路由器发出的 ASGI 响应事件。
+
+        Args:
+            message: ASGI 响应消息字典。
+        """
         events.append(message)
 
     async def drive() -> None:
+        """构造 ASGI scope 并触发路由器处理。"""
         headers = [(b"host", host.encode())]
         if token:
             headers.append((b"authorization", f"Bearer {token}".encode()))
@@ -238,6 +324,15 @@ def _asgi_post(
 
 
 def _header(headers: list[tuple[bytes, bytes]], name: str) -> str:
+    """按大小写不敏感名称从响应头列表读取值。
+
+    Args:
+        headers: ASGI 响应头二元组列表。
+        name: 目标响应头名称。
+
+    Returns:
+        解码后的响应头值；未命中时返回空串。
+    """
     for k, v in headers:
         if k.lower() == name.lower().encode():
             return v.decode("latin-1")
@@ -249,13 +344,31 @@ class TestRouterGateSemantics:
 
     @pytest.fixture()
     def router(self, mcp_cache):
+        """构造绑定兜底应用的 MCP HTTP 路由器。
+
+        Args:
+            mcp_cache: 缓存隔离 fixture。
+
+        Returns:
+            ``McpHttpRouter`` 实例。
+        """
         return McpHttpRouter(_fallback_app)
 
     def test_non_post_is_405(self, router) -> None:
+        """验证 ``/api/mcp`` 非 POST 方法返回 405。
+
+        Args:
+            router: MCP 路由器 fixture。
+        """
         status, _body, _hdr = _asgi_post(router, method="GET")
         assert status == 405
 
     def test_missing_bearer_is_401_with_resource_metadata(self, router) -> None:
+        """验证缺失 Bearer 头返回 401 并携带发现端点元数据。
+
+        Args:
+            router: MCP 路由器 fixture。
+        """
         status, body, hdr = _asgi_post(router, method="POST")
         assert status == 401
         assert b"invalid_token" in body
@@ -264,6 +377,11 @@ class TestRouterGateSemantics:
         assert "oauth-protected-resource" in www
 
     def test_web_jwt_is_401(self, router) -> None:
+        """验证 Web JWT 访问 MCP 入口返回 401。
+
+        Args:
+            router: MCP 路由器 fixture。
+        """
         import jwt as pyjwt
 
         from src.util.jwtUtils import JWT_SECRET
@@ -304,10 +422,20 @@ class TestRouterGateSemantics:
         assert _header(h2, "retry-after").isdigit()
 
     def test_task_query_require_get(self, router) -> None:
+        """验证 ``/api/mcp/task`` 非 GET 方法返回 405。
+
+        Args:
+            router: MCP 路由器 fixture。
+        """
         status, _body, _hdr = _asgi_post(router, path="/api/mcp/task", method="POST")
         assert status == 405
 
     def test_task_query_missing_task_id_is_400(self, router) -> None:
+        """验证缺少 ``task_id`` 查询参数时返回 400。
+
+        Args:
+            router: MCP 路由器 fixture。
+        """
         subject = tc._new_subject("gate-task")
         tc._grant_use_agent(subject)
         key, _plain = tc._make_api_key(subject, subject, name="gate-task-key")
@@ -317,7 +445,11 @@ class TestRouterGateSemantics:
         assert b"task_id" in body
 
     def test_task_query_via_querystring_ok_and_idor(self, router) -> None:
-        """task 查询：公开（发起凭据 200）/ 他人 404 / 不存在 404。"""
+        """验证任务查询对发起凭据返回 200，对他人或无效凭据返回 404/401。
+
+        Args:
+            router: MCP 路由器 fixture。
+        """
         import uuid
 
         from src.apps.workers.task_queue import TaskQueue
@@ -338,15 +470,34 @@ class TestRouterGateSemantics:
         )
 
         def query_post(token: str) -> tuple[int, bytes]:
+            """使用指定令牌发起任务查询 GET 请求。
+
+            Args:
+                token: Bearer 令牌原文。
+
+            Returns:
+                二元组 ``(status, body)``。
+            """
             events: list[dict] = []
 
             async def receive() -> dict:
+                """返回空请求体的 ASGI 消息。
+
+                Returns:
+                    ASGI ``http.request`` 消息字典。
+                """
                 return {"type": "http.request", "body": b"", "more_body": False}
 
             async def send(message: dict) -> None:
+                """收集路由器发出的 ASGI 响应事件。
+
+                Args:
+                    message: ASGI 响应消息字典。
+                """
                 events.append(message)
 
             async def drive() -> None:
+                """构造带查询串的 ASGI scope 并触发路由器处理。"""
                 router_mod = router
                 scope = {
                     "type": "http",

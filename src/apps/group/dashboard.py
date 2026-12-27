@@ -8,7 +8,16 @@ from src.util.permissions import PERM_CLUSTER_TASK
 
 
 def cluster_task_status_provider(request, config, source):
-    """集群任务状态数据（按当前用户可见集群过滤，防止跨集群信息泄露）"""
+    """获取集群任务状态仪表盘数据（按当前用户可见集群过滤，防止跨集群信息泄露）。
+
+    Args:
+        request: 入站 Django/DRF 请求对象。
+        config: 仪表盘模块配置字典。
+        source: 数据源声明对象。
+
+    Returns:
+        包含任务统计摘要与最近执行条目列表的字典。
+    """
     from src.apps.core.authz.resource import default_resource_authz_service
     from src.apps.group.group_task.models import GroupTask, Group_Task_Audit
     from src.apps.user_manager.util.userUtils import get_user_by_id
@@ -72,7 +81,16 @@ def cluster_task_status_provider(request, config, source):
 
 
 def cluster_task_trend_provider(request, config, source):
-    """集群任务执行趋势数据（近7天每日成功/失败统计，严格按用户可见集群过滤防 IDOR）"""
+    """获取集群任务执行趋势数据（近 7 天每日成功/失败统计，按可见集群过滤防 IDOR）。
+
+    Args:
+        request: 入站 Django/DRF 请求对象。
+        config: 仪表盘模块配置字典（可选含 ``task_uuid``、``days``）。
+        source: 数据源声明对象。
+
+    Returns:
+        包含 ``trend`` 明细列表与 ``summary`` 汇总统计的字典。
+    """
     from src.apps.core.authz.resource import default_resource_authz_service
     from src.apps.group.group_task.models import GroupTask, Group_Task_Audit
     from src.apps.group.group_task.services.aggregation_service import get_trend
@@ -146,7 +164,14 @@ def cluster_task_trend_provider(request, config, source):
 
 
 def _run_async(coro):
-    """在同步上下文中运行异步协程"""
+    """在同步上下文中运行异步协程。
+
+    Args:
+        coro: 待执行的异步协程对象。
+
+    Returns:
+        协程执行完成后的返回值。
+    """
     try:
         loop = asyncio.get_event_loop()
         if loop.is_running():
@@ -160,7 +185,14 @@ def _run_async(coro):
 
 
 def _request_user(request):
-    """从请求中获取用户对象"""
+    """从请求中解析当前登录用户对象。
+
+    Args:
+        request: 入站 Django/DRF 请求对象。
+
+    Returns:
+        对应的用户模型实例，未解析到时返回 ``None``。
+    """
     from src.apps.user_manager.util.userUtils import get_user_by_id
     from src.util.requestUtils import get_user_id_from_request
     user_id = get_user_id_from_request(request)
@@ -168,7 +200,14 @@ def _request_user(request):
 
 
 def _visible_groups(user):
-    """获取用户可见的所有节点组"""
+    """获取指定用户可见的所有节点组查询集。
+
+    Args:
+        user: 目标用户模型实例。
+
+    Returns:
+        过滤后的 ``Node_Group`` 查询集。
+    """
     from src.apps.group.manager.models import Node_Group
     from src.apps.group.manager.repositories.group_access_repository import GroupAccessRepository
 
@@ -178,7 +217,14 @@ def _visible_groups(user):
 
 
 def _node_disk_usage_percent(node) -> float | None:
-    """计算节点磁盘使用率百分比，无数据返回 None"""
+    """计算节点磁盘整体使用率百分比。
+
+    Args:
+        node: 目标节点模型实例。
+
+    Returns:
+        保留两位小数的使用率百分比；无有效分区数据时返回 ``None``。
+    """
     try:
         partitions = node.node_baseinfo.disk_list.all()
     except Exception:
@@ -195,7 +241,16 @@ def _node_disk_usage_percent(node) -> float | None:
 
 
 def cluster_health_overview_provider(request, config, source):
-    """集群健康概览：每个组的节点数、在线数、平均 CPU/内存、健康评分"""
+    """获取集群健康概览数据（节点数、在线数、平均 CPU/内存与健康评分）。
+
+    Args:
+        request: 入站 Django/DRF 请求对象。
+        config: 仪表盘模块配置字典。
+        source: 数据源声明对象。
+
+    Returns:
+        包含整体健康摘要与各集群明细列表的字典。
+    """
     from src.apps.group.manager.services.group_resolver import GroupResolver
     from src.apps.node_manager.utils.node_cache import get_node_usage
 
@@ -303,7 +358,16 @@ def cluster_health_overview_provider(request, config, source):
 
 
 def cluster_consistency_provider(request, config, source):
-    """集群一致性：检查每个组内操作系统、内核、架构的变体，识别异常节点"""
+    """检查各集群内操作系统、内核与架构变体并识别异常节点。
+
+    Args:
+        request: 入站 Django/DRF 请求对象。
+        config: 仪表盘模块配置字典。
+        source: 数据源声明对象。
+
+    Returns:
+        包含异常集群统计与各集群一致性明细的字典。
+    """
     from src.apps.group.manager.services.group_resolver import GroupResolver
 
     user = _request_user(request)
@@ -346,6 +410,14 @@ def cluster_consistency_provider(request, config, source):
 
         # 识别异常：少数派（数量最少的变体）
         def _find_outliers(mapping: dict[str, list]) -> list[str]:
+            """识别变体映射中属于少数派的节点名称列表。
+
+            Args:
+                mapping: 属性取值到节点名称列表的映射字典。
+
+            Returns:
+                被判定为异常少数派的节点名称列表。
+            """
             if len(mapping) <= 1:
                 return []
             sorted_items = sorted(mapping.items(), key=lambda x: len(x[1]))
@@ -379,7 +451,16 @@ def cluster_consistency_provider(request, config, source):
 
 
 def cluster_availability_provider(request, config, source):
-    """集群可用性：每个组的在线/离线节点数和可用性百分比"""
+    """获取各集群的在线/离线节点数与可用性百分比。
+
+    Args:
+        request: 入站 Django/DRF 请求对象。
+        config: 仪表盘模块配置字典。
+        source: 数据源声明对象。
+
+    Returns:
+        包含整体可用性摘要与各集群明细的字典。
+    """
     from src.apps.group.manager.services.group_resolver import GroupResolver
 
     user = _request_user(request)
@@ -433,7 +514,7 @@ def cluster_availability_provider(request, config, source):
 
 
 def register_dashboard():
-    """注册集群管理仪表盘组件"""
+    """向仪表盘钩子注册表注册全部集群管理内置组件。"""
     from src.apps.dashboard.hooks import register_custom_dashboard_module
 
     register_custom_dashboard_module(

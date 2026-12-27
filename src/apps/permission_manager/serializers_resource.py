@@ -12,6 +12,14 @@ from src.apps.permission_manager.models import ResourceGrant, ResourceRoleTempla
 
 
 def _is_valid_node(expr: str) -> bool:
+    """判断 ``expr`` 是否为语法合法的 LP 权限节点表达式。
+
+    Args:
+        expr: 待校验的权限节点表达式。
+
+    Returns:
+        合法返回 True，否则返回 False。
+    """
     try:
         validate_node_pattern(expr)
         return True
@@ -24,10 +32,15 @@ def validate_scope_id(scope_type: str, scope_id: str) -> str:
 
     ``node`` 作用域必须为合法 UUID，``node_group`` / ``node_tag`` 必须为正整数。
 
-    :param scope_type: 作用域类型（node / node_group / node_tag）
-    :param scope_id: 待校验的作用域 ID
-    :return: 规范化后的作用域 ID
-    :raises serializers.ValidationError: 类型或取值不合法
+    Args:
+        scope_type: 作用域类型（``node``、``node_group`` 或 ``node_tag``）。
+        scope_id: 待校验的原始作用域 ID。
+
+    Returns:
+        规范化后的作用域 ID 字符串。
+
+    Raises:
+        serializers.ValidationError: 作用域 ID 为空或格式不合法时抛出。
     """
     raw = str(scope_id or "").strip()
     if not raw:
@@ -43,9 +56,20 @@ def validate_scope_id(scope_type: str, scope_id: str) -> str:
 
 
 class StrictModelMixin:
-    """拒绝未知字段，遵守 AGENTS.md 输入边界约束。"""
+    """拒绝未知字段的混入类，遵守输入边界约束。"""
 
     def to_internal_value(self, data):
+        """在委托 DRF 序列化器前拒绝未声明的未知键。
+
+        Args:
+            data: 原始请求载荷。
+
+        Returns:
+            反序列化后的内部值字典。
+
+        Raises:
+            serializers.ValidationError: 输入包含未声明键时抛出。
+        """
         if isinstance(data, dict):
             unknown = set(data.keys()) - set(self.fields.keys())
             if unknown:
@@ -56,6 +80,8 @@ class StrictModelMixin:
 
 
 class ResourceRoleTemplateInputSerializer(StrictModelMixin, serializers.Serializer):
+    """创建资源角色模板的输入序列化器。"""
+
     key = serializers.RegexField(regex=r"^[a-z][a-z0-9_.-]{1,79}$", required=True)
     name = serializers.CharField(max_length=120, required=True)
     description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
@@ -70,6 +96,17 @@ class ResourceRoleTemplateInputSerializer(StrictModelMixin, serializers.Serializ
     includePluginRoleHooks = serializers.BooleanField(required=False, default=True)
 
     def validate_permissionCodes(self, value: list[str]) -> list[str]:
+        """校验并去重权限节点表达式列表。
+
+        Args:
+            value: 原始权限节点表达式列表。
+
+        Returns:
+            校验并去重后的权限节点字符串列表。
+
+        Raises:
+            serializers.ValidationError: 任一条目为空或格式非法时抛出。
+        """
         cleaned: list[str] = []
         for raw in value:
             code = str(raw or "").strip()
@@ -80,6 +117,17 @@ class ResourceRoleTemplateInputSerializer(StrictModelMixin, serializers.Serializ
         return cleaned
 
     def validate(self, attrs):
+        """校验 ``scopeKind`` 与 ``impliedNodeRoleKey`` 的一致性。
+
+        Args:
+            attrs: 字段级校验后的属性字典。
+
+        Returns:
+            校验通过的属性字典。
+
+        Raises:
+            serializers.ValidationError: 节点角色设置了隐含成员角色或引用的模板不存在时抛出。
+        """
         if attrs["scopeKind"] == "node" and attrs.get("impliedNodeRoleKey"):
             raise serializers.ValidationError({"impliedNodeRoleKey": "节点角色模板不支持隐含成员节点角色"})
         if attrs.get("impliedNodeRoleKey"):
@@ -89,6 +137,8 @@ class ResourceRoleTemplateInputSerializer(StrictModelMixin, serializers.Serializ
 
 
 class ResourceRoleTemplatePatchSerializer(StrictModelMixin, serializers.Serializer):
+    """部分更新资源角色模板的输入序列化器。"""
+
     name = serializers.CharField(max_length=120, required=False)
     description = serializers.CharField(max_length=500, required=False, allow_blank=True)
     permissionCodes = serializers.ListField(
@@ -100,6 +150,17 @@ class ResourceRoleTemplatePatchSerializer(StrictModelMixin, serializers.Serializ
     includePluginRoleHooks = serializers.BooleanField(required=False)
 
     def validate_permissionCodes(self, value: list[str]) -> list[str]:
+        """校验并去重权限节点表达式列表。
+
+        Args:
+            value: 原始权限节点表达式列表。
+
+        Returns:
+            校验并去重后的权限节点字符串列表。
+
+        Raises:
+            serializers.ValidationError: 任一条目为空或格式非法时抛出。
+        """
         cleaned: list[str] = []
         for raw in value:
             code = str(raw or "").strip()
@@ -110,6 +171,17 @@ class ResourceRoleTemplatePatchSerializer(StrictModelMixin, serializers.Serializ
         return cleaned
 
     def validate(self, attrs):
+        """结合上下文中的模板作用域类型校验 ``impliedNodeRoleKey``。
+
+        Args:
+            attrs: 字段级校验后的属性字典。
+
+        Returns:
+            校验通过的属性字典。
+
+        Raises:
+            serializers.ValidationError: 节点模板设置了隐含角色或引用的模板不存在时抛出。
+        """
         if "impliedNodeRoleKey" in attrs:
             role_key = str(attrs["impliedNodeRoleKey"] or "").strip()
             attrs["impliedNodeRoleKey"] = role_key
@@ -122,6 +194,8 @@ class ResourceRoleTemplatePatchSerializer(StrictModelMixin, serializers.Serializ
 
 
 class ResourceGrantCreateSerializer(StrictModelMixin, serializers.Serializer):
+    """创建资源作用域授权的输入序列化器。"""
+
     principalType = serializers.ChoiceField(choices=["user", "permission_group"], required=True)
     principalId = serializers.IntegerField(min_value=1, required=True)
     scopeType = serializers.ChoiceField(choices=["node", "node_group", "node_tag"], required=True)
@@ -142,6 +216,17 @@ class ResourceGrantCreateSerializer(StrictModelMixin, serializers.Serializer):
     note = serializers.CharField(max_length=256, required=False, allow_blank=True, default="")
 
     def validate_permissionCodes(self, value: list[str]) -> list[str]:
+        """校验并去重权限节点表达式列表。
+
+        Args:
+            value: 原始权限节点表达式列表。
+
+        Returns:
+            校验并去重后的权限节点字符串列表。
+
+        Raises:
+            serializers.ValidationError: 任一条目为空或格式非法时抛出。
+        """
         cleaned: list[str] = []
         for raw in value:
             code = str(raw or "").strip()
@@ -152,6 +237,17 @@ class ResourceGrantCreateSerializer(StrictModelMixin, serializers.Serializer):
         return cleaned
 
     def validate(self, attrs):
+        """校验作用域 ID 格式、角色/权限组合、时间窗与过期时间。
+
+        Args:
+            attrs: 字段级校验后的属性字典。
+
+        Returns:
+            校验并规范化后的属性字典。
+
+        Raises:
+            serializers.ValidationError: 授权组合约束不合法时抛出。
+        """
         scope_type = attrs["scopeType"]
         attrs["scopeId"] = validate_scope_id(scope_type, str(attrs["scopeId"] or ""))
 
@@ -176,6 +272,8 @@ class ResourceGrantCreateSerializer(StrictModelMixin, serializers.Serializer):
 
 
 class ResourceGrantPatchSerializer(StrictModelMixin, serializers.Serializer):
+    """部分更新资源作用域授权的输入序列化器。"""
+
     effect = serializers.ChoiceField(choices=["allow", "deny"], required=False)
     roleTemplateKey = serializers.CharField(max_length=80, required=False, allow_blank=True, allow_null=True)
     permissionCodes = serializers.ListField(
@@ -191,6 +289,17 @@ class ResourceGrantPatchSerializer(StrictModelMixin, serializers.Serializer):
     note = serializers.CharField(max_length=256, required=False, allow_blank=True)
 
     def validate_permissionCodes(self, value: list[str]) -> list[str]:
+        """校验并去重权限节点表达式列表。
+
+        Args:
+            value: 原始权限节点表达式列表。
+
+        Returns:
+            校验并去重后的权限节点字符串列表。
+
+        Raises:
+            serializers.ValidationError: 任一条目为空或格式非法时抛出。
+        """
         cleaned: list[str] = []
         for raw in value:
             code = str(raw or "").strip()
@@ -202,6 +311,8 @@ class ResourceGrantPatchSerializer(StrictModelMixin, serializers.Serializer):
 
 
 class ResourceGrantQuerySerializer(StrictModelMixin, serializers.Serializer):
+    """查询资源作用域授权列表的查询参数序列化器。"""
+
     scopeType = serializers.ChoiceField(choices=["node", "node_group", "node_tag"], required=False)
     scopeId = serializers.CharField(max_length=64, required=False, allow_blank=False)
     principalType = serializers.ChoiceField(choices=["user", "permission_group"], required=False)
@@ -209,6 +320,17 @@ class ResourceGrantQuerySerializer(StrictModelMixin, serializers.Serializer):
     includeInherited = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
+        """确保 ``scopeType`` 与 ``scopeId`` 成对提供并规范化 ``scopeId``。
+
+        Args:
+            attrs: 字段级校验后的属性字典。
+
+        Returns:
+            校验并规范化后的查询参数字典。
+
+        Raises:
+            serializers.ValidationError: 仅提供了 ``scopeType`` 或 ``scopeId`` 其中之一时抛出。
+        """
         scope_type = attrs.get("scopeType")
         scope_id = attrs.get("scopeId")
         if bool(scope_type) != bool(scope_id):
@@ -219,17 +341,35 @@ class ResourceGrantQuerySerializer(StrictModelMixin, serializers.Serializer):
 
 
 class ResourceGrantSimulateSerializer(StrictModelMixin, serializers.Serializer):
+    """模拟用户资源作用域权限裁决的输入序列化器。"""
+
     userId = serializers.IntegerField(min_value=1, required=True)
     scopeType = serializers.ChoiceField(choices=["node", "node_group"], required=True)
     scopeId = serializers.CharField(max_length=64, required=True)
     permissionCode = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
+        """根据 ``scopeType`` 校验并规范化 ``scopeId``。
+
+        Args:
+            attrs: 字段级校验后的属性字典。
+
+        Returns:
+            包含规范化 ``scopeId`` 的属性字典。
+        """
         attrs["scopeId"] = validate_scope_id(attrs["scopeType"], attrs["scopeId"])
         return attrs
 
 
 def serialize_role_template(tpl: ResourceRoleTemplate) -> dict:
+    """将 ``ResourceRoleTemplate`` 实例序列化为 API 响应字典。
+
+    Args:
+        tpl: 资源角色模板模型实例。
+
+    Returns:
+        驼峰命名的角色模板字典。
+    """
     return {
         "id": tpl.id,
         "key": tpl.key,
@@ -247,6 +387,16 @@ def serialize_role_template(tpl: ResourceRoleTemplate) -> dict:
 
 
 def serialize_resource_grant(grant: ResourceGrant, *, principal_name: str = "", scope_name: str = "") -> dict:
+    """将 ``ResourceGrant`` 实例序列化为 API 响应字典。
+
+    Args:
+        grant: 资源授权模型实例。
+        principal_name: 已解析的主体显示名称。
+        scope_name: 已解析的目标资源作用域显示名称。
+
+    Returns:
+        驼峰命名的资源授权字典。
+    """
     return {
         "id": str(grant.id),
         "principalType": grant.principal_type,

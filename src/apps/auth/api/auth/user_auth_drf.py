@@ -49,7 +49,17 @@ from src.apps.core.captcha.auth_hooks import (
 
 
 class _NoAuth(BaseAuthentication):
+    """为公开端点禁用默认认证的 DRF 认证占位类。"""
+
     def authenticate(self, request):
+        """跳过认证且不返回已认证用户。
+
+        Args:
+            request: 传入的 DRF 请求对象。
+
+        Returns:
+            始终返回 ``None``。
+        """
         return None
 
 
@@ -63,6 +73,14 @@ WS_TICKET_ALLOWED_EXACT_PATHS = {
 
 
 def is_allowed_ws_ticket_path(path: str) -> bool:
+    """校验目标路径是否允许绑定到 WebSocket/SSE 票据。
+
+    Args:
+        path: 签发票据时提交的可选请求路径。
+
+    Returns:
+        路径为空或匹配允许的实时通道模式时返回 ``True``，否则返回 ``False``。
+    """
     if not path:
         return True
     if not path.startswith("/") or "\x00" in path or ".." in path:
@@ -90,14 +108,23 @@ _WS_TICKET_PATH_PERMISSIONS = {
 
 
 def get_config():
+    """惰性获取当前生效的系统配置对象。
+
+    Returns:
+        来自 ``setting`` 应用的配置对象。
+    """
     return apps.get_app_config('setting').get_config()
 
 
 def _publish_user_event(event_name: str, payload: dict) -> None:
     """向插件总线广播用户生命周期事件（非阻断）。
 
-    user.login / user.logout 走此入口：事件名在冻结契约内校验，
-    载荷不含凭据/令牌，发布失败仅记日志不影响登录与登出主流程。
+    ``user.login`` 与 ``user.logout`` 走此入口：事件名在冻结契约内校验，
+    载荷不含凭据或令牌，发布失败仅记日志不影响登录与登出主流程。
+
+    Args:
+        event_name: 待广播的冻结事件名称。
+        payload: 不含敏感信息的事件载荷字典。
     """
     try:
         from src.apps.core.events.host_publish import host_publish_plugin_event
@@ -108,12 +135,22 @@ def _publish_user_event(event_name: str, payload: dict) -> None:
 
 
 class AuthViewSet(GenericViewSet):
+    """实现用户登录、登出、令牌刷新、票据签发与状态查询的 ViewSet。"""
+
     permission_classes = [AllowAny]
     authentication_classes = [_NoAuth]
     serializer_class = LoginSerializer
 
     @action(detail=False, methods=['get'])
     def public_key(self, request):
+        """返回用于密码加密传输的活跃 ML-KEM-1024 公钥包。
+
+        Args:
+            request: 传入的 DRF 请求对象。
+
+        Returns:
+            包含活跃公钥包的成功响应。
+        """
         return api_success(
             data=get_active_public_key_bundle(),
             message=i18n_text(MSG_SUCCESS, fallback="success"),
@@ -121,6 +158,14 @@ class AuthViewSet(GenericViewSet):
 
     @action(detail=False, methods=['post'])
     def login(self, request):
+        """校验密码、验证码与可选 2FA 并签发 JWT 令牌对。
+
+        Args:
+            request: 携带已校验登录字段的 DRF 请求对象。
+
+        Returns:
+            成功时返回令牌对与用户信息；凭据错误、限流、验证码、禁用或 2FA 失败时返回错误响应。
+        """
         req_data = request.validated_data
         username = req_data.get("username", "")
         password = ""
@@ -178,7 +223,7 @@ class AuthViewSet(GenericViewSet):
         user_obj = get_user_by_username(username)
         if user_obj is None or not verify_username_and_password(user_obj, password):
             expiry = config.security.login_expiry if config.security.login_expiry else 1
-            # IP 维度与用户维度计数均原子自增，避免并发送冲击穿登录/2FA 限速。
+            # IP 维度与用户维度计数均原子自增，避免并发冲击穿登录/2FA 限速。
             record_login_ip_failure(ip, expiry * 60)
             failed_count = record_login_failure(ip, username, expiry * 60)
             captcha_payload = get_login_captcha_challenge(request, username, failed_count) or {}
@@ -294,6 +339,14 @@ class AuthViewSet(GenericViewSet):
 
     @action(detail=False, methods=['post'])
     def logout(self, request):
+        """在退出登录时撤销当前会话或拉黑旧版访问令牌。
+
+        Args:
+            request: 携带可选 Bearer 访问令牌的 DRF 请求对象。
+
+        Returns:
+            成功响应；撤销状态后端不可用时返回 503。
+        """
         auth_header = request.META.get('HTTP_AUTHORIZATION', '')
         if auth_header.startswith('Bearer '):
             token = auth_header.split(' ', 1)[1].strip()
@@ -333,6 +386,14 @@ class AuthViewSet(GenericViewSet):
 
     @action(detail=False, methods=['post'])
     def refresh(self, request):
+        """使用有效刷新令牌轮换签发新的访问令牌与刷新令牌。
+
+        Args:
+            request: 携带已校验刷新令牌的 DRF 请求对象。
+
+        Returns:
+            成功时返回新令牌对，失败时返回说明拒绝原因的错误响应。
+        """
         serializer = RefreshTokenSerializer(data=request.validated_data)
         if not serializer.is_valid():
             return api_error(
@@ -387,6 +448,14 @@ class AuthViewSet(GenericViewSet):
 
     @action(detail=False, methods=['post'])
     def ws_ticket(self, request):
+        """签发用于 WebSocket 或 SSE 通道的短期一次性票据。
+
+        Args:
+            request: 已认证的 DRF 请求对象，支持可选的 ``purpose``、``path``、``session_id``。
+
+        Returns:
+            包含票据与有效期的响应；未认证、非法或越权请求返回错误响应。
+        """
         payload = request.jwt_payload
         if not payload or payload.is_node or payload.token_type != "access":
             return api_fail(
@@ -421,7 +490,7 @@ class AuthViewSet(GenericViewSet):
                 http_status=400,
             )
 
-        # 按路径附加权限要求：数据大屏 SSE 仅允许拥有 viewDataScreen 的用户取票。
+        # 按 _WS_TICKET_PATH_PERMISSIONS 中的配置校验路径附加权限。
         path_permission = _WS_TICKET_PATH_PERMISSIONS.get(path)
         if path_permission:
             from src.apps.auth.service import build_principal_from_payload, check_permission
@@ -455,6 +524,14 @@ class AuthViewSet(GenericViewSet):
 
     @action(detail=False, methods=['post'])
     def download_ticket(self, request):
+        """签发可选绑定路径的短期一次性下载票据。
+
+        Args:
+            request: 已认证的 DRF 请求对象，支持可选的 ``path`` 字段。
+
+        Returns:
+            包含下载票据与有效期的响应，非法或未认证请求返回错误响应。
+        """
         payload = request.jwt_payload
         if not payload or payload.is_node or payload.token_type != "access":
             return api_fail(
@@ -488,6 +565,14 @@ class AuthViewSet(GenericViewSet):
 
     @action(detail=False, methods=['get'])
     def status(self, request):
+        """检查当前请求上的 Bearer 访问令牌是否有效。
+
+        Args:
+            request: 携带可选 Authorization 头的 DRF 请求对象。
+
+        Returns:
+            已认证时返回状态与 ``user_id``；未认证返回 401；后端故障返回 503。
+        """
         auth_header = request.META.get('HTTP_AUTHORIZATION', '')
         token = ''
         if auth_header.startswith('Bearer '):

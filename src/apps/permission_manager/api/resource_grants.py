@@ -39,12 +39,32 @@ from src.util.response_serializers import api_fail, api_success
 
 
 def api_response(*, status: int = 200, msg: str = "", data=None):
+    """根据 HTTP 状态码返回标准成功或失败响应。
+
+    Args:
+        status: HTTP 状态码。
+        msg: 可选响应消息。
+        data: 可选响应载荷。
+
+    Returns:
+        经 ``api_success`` 或 ``api_fail`` 封装的 DRF 响应。
+    """
     if status >= 400:
         return api_fail(message=msg or "操作失败", data=data, http_status=status)
     return api_success(data=data, message=msg, http_status=status)
 
 
 def _can_manage_scope(user, scope_type: str, scope_id: str) -> bool:
+    """判断 ``user`` 是否有权管理指定资源作用域的访问控制授权。
+
+    Args:
+        user: 操作者用户实例。
+        scope_type: 资源作用域类型（``node``、``node_group`` 或 ``node_tag``）。
+        scope_id: 规范化后的作用域 ID。
+
+    Returns:
+        具备管理权限时返回 True。
+    """
     if authz.is_superuser(user) or authz.check_user_permission(user, PERM_PERMISSION_MANAGE):
         return True
     if scope_type == "node":
@@ -56,6 +76,16 @@ def _can_manage_scope(user, scope_type: str, scope_id: str) -> bool:
 
 
 def _can_view_scope(user, scope_type: str, scope_id: str) -> bool:
+    """判断 ``user`` 是否有权查看指定资源作用域的访问控制授权。
+
+    Args:
+        user: 操作者用户实例。
+        scope_type: 资源作用域类型（``node``、``node_group`` 或 ``node_tag``）。
+        scope_id: 规范化后的作用域 ID。
+
+    Returns:
+        具备查看权限时返回 True。
+    """
     if _can_manage_scope(user, scope_type, scope_id):
         return True
     if authz.check_user_permission(user, PERM_PERMISSION_READ):
@@ -68,6 +98,14 @@ def _can_view_scope(user, scope_type: str, scope_id: str) -> bool:
 
 
 def _enrich_grants(grants: list[ResourceGrant]) -> list[dict]:
+    """批量补全主体与作用域显示名称后序列化资源授权列表。
+
+    Args:
+        grants: 待序列化的 ``ResourceGrant`` 实例列表。
+
+    Returns:
+        补全名称后的授权字典列表。
+    """
     from src.apps.group.manager.models import Node_Group
     from src.apps.node_manager.models import Node, Node_Tag
 
@@ -97,7 +135,15 @@ def _enrich_grants(grants: list[ResourceGrant]) -> list[dict]:
 
 
 def _grant_identity_filter(data: dict, tpl) -> dict:
-    """构建用于幂等去重的授权身份字段过滤条件（不含 permissionCodes / note）。"""
+    """构建用于幂等去重的授权身份字段过滤条件（不含 permissionCodes / note）。
+
+    Args:
+        data: 校验后的创建授权请求数据。
+        tpl: 解析出的 ``ResourceRoleTemplate`` 实例，或 None。
+
+    Returns:
+        ORM 过滤关键字参数字典。
+    """
     return {
         "principal_type": data["principalType"],
         "principal_id": int(data["principalId"]),
@@ -114,7 +160,15 @@ def _grant_identity_filter(data: dict, tpl) -> dict:
 
 
 def _build_grant_dedupe_key(data: dict, tpl) -> str:
-    """根据校验后的请求字段生成数据库级幂等去重键。"""
+    """根据校验后的请求字段生成数据库级幂等去重键。
+
+    Args:
+        data: 校验后的创建授权请求数据。
+        tpl: 解析出的 ``ResourceRoleTemplate`` 实例，或 None。
+
+    Returns:
+        SHA-256 去重摘要字符串。
+    """
     return ResourceGrant.build_dedupe_key(
         principal_type=data["principalType"],
         principal_id=int(data["principalId"]),
@@ -132,9 +186,17 @@ def _build_grant_dedupe_key(data: dict, tpl) -> str:
 
 
 class ResourceGrantListCreateAPIView(APIView):
-    """GET/POST /api/permissions/resource-grants"""
+    """资源授权列表查询与创建接口（``GET/POST /api/permissions/resource-grants``）。"""
 
     def get(self, request):
+        """按作用域、主体或全局管理员视图列出资源授权记录。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含直接授权及可选继承授权的 API 响应。
+        """
         user = request.user
         qser = ResourceGrantQuerySerializer(data=request.query_params.dict())
         if not qser.is_valid():
@@ -187,6 +249,14 @@ class ResourceGrantListCreateAPIView(APIView):
         return api_response(data={"grants": _enrich_grants(list(qs[:500]))})
 
     def post(self, request):
+        """幂等创建新的资源作用域授权记录。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含新建或已匹配授权记录的 API 响应。
+        """
         ser = ResourceGrantCreateSerializer(data=request.data)
         if not ser.is_valid():
             return api_response(status=status.HTTP_400_BAD_REQUEST, msg="参数校验失败", data=ser.errors)
@@ -259,14 +329,29 @@ class ResourceGrantListCreateAPIView(APIView):
 
 
 class ResourceGrantDetailAPIView(APIView):
-    """GET/PATCH/DELETE /api/permissions/resource-grants/<uuid:grant_id>"""
+    """单条资源授权详情、更新与删除接口（``GET/PATCH/DELETE /api/permissions/resource-grants/<uuid:grant_id>``）。"""
 
     def _get_grant(self, grant_id):
+        """按主键查询授权记录并预加载角色模板。
+
+        Args:
+            grant_id: 目标授权 UUID。
+
+        Returns:
+            匹配的 ``ResourceGrant`` 实例，不存在时返回 None。
+        """
         return ResourceGrant.objects.select_related("role_template").filter(id=grant_id).first()
 
     @staticmethod
     def _role_template_key(grant: ResourceGrant) -> str:
-        """读取授权记录关联角色模板键（避免对可空外键做 FOR UPDATE 连接加锁）。"""
+        """读取授权记录关联角色模板键（避免对可空外键做 FOR UPDATE 连接加锁）。
+
+        Args:
+            grant: 已锁定的 ``ResourceGrant`` 实例。
+
+        Returns:
+            角色模板键字符串，未关联时返回空串。
+        """
         if grant.role_template_id is None:
             return ""
         return (
@@ -274,6 +359,15 @@ class ResourceGrantDetailAPIView(APIView):
         )
 
     def get(self, request, grant_id):
+        """获取单条资源授权记录详情。
+
+        Args:
+            request: DRF 请求对象。
+            grant_id: 目标授权 UUID。
+
+        Returns:
+            包含授权详情或错误信息的 API 响应。
+        """
         grant = self._get_grant(grant_id)
         if grant is None:
             return api_response(status=status.HTTP_404_NOT_FOUND, msg="授权记录不存在")
@@ -282,6 +376,15 @@ class ResourceGrantDetailAPIView(APIView):
         return api_response(data={"grant": _enrich_grants([grant])[0]})
 
     def patch(self, request, grant_id):
+        """在行锁保护下部分更新资源授权记录。
+
+        Args:
+            request: DRF 请求对象。
+            grant_id: 目标授权 UUID。
+
+        Returns:
+            包含更新后授权记录或错误信息的 API 响应。
+        """
         ser = ResourceGrantPatchSerializer(data=request.data)
         if not ser.is_valid():
             return api_response(status=status.HTTP_400_BAD_REQUEST, msg="参数校验失败", data=ser.errors)
@@ -353,7 +456,15 @@ class ResourceGrantDetailAPIView(APIView):
 
     @staticmethod
     def _recompute_dedupe_key(grant: ResourceGrant, tpl) -> str | None:
-        """按合并后的记录状态重算去重键；与已存在记录冲突时释放本行去重键。"""
+        """按合并后的记录状态重算去重键；与已存在记录冲突时释放本行去重键。
+
+        Args:
+            grant: 持有合并后字段值的授权实例。
+            tpl: 关联的 ``ResourceRoleTemplate`` 实例，或 None。
+
+        Returns:
+            去重 SHA-256 十六进制摘要；若已被其他行占用则返回 None。
+        """
         key = ResourceGrant.build_dedupe_key(
             principal_type=grant.principal_type,
             principal_id=int(grant.principal_id),
@@ -373,6 +484,15 @@ class ResourceGrantDetailAPIView(APIView):
         return key
 
     def delete(self, request, grant_id):
+        """删除资源授权记录并在事务提交后失效资源鉴权缓存。
+
+        Args:
+            request: DRF 请求对象。
+            grant_id: 目标授权 UUID。
+
+        Returns:
+            删除结果或错误信息的 API 响应。
+        """
         actor_id = int(request.user.id)
         with transaction.atomic():
             grant = ResourceGrant.objects.select_for_update().filter(id=grant_id).first()
@@ -390,9 +510,17 @@ class ResourceGrantDetailAPIView(APIView):
 
 
 class ResourceRoleTemplateListCreateAPIView(APIView):
-    """GET/POST /api/permissions/resource-role-templates"""
+    """资源角色模板列表查询与创建接口（``GET/POST /api/permissions/resource-role-templates``）。"""
 
     def get(self, request):
+        """列出资源角色模板，支持按 ``scopeKind`` 筛选。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含序列化角色模板列表的 API 响应。
+        """
         scope_kind = str(request.query_params.get("scopeKind") or "").strip()
         qs = ResourceRoleTemplate.objects.all().order_by("-builtin", "scope_kind", "key")
         if scope_kind in ("node", "node_group"):
@@ -400,6 +528,14 @@ class ResourceRoleTemplateListCreateAPIView(APIView):
         return api_response(data={"templates": [serialize_role_template(t) for t in qs]})
 
     def post(self, request):
+        """创建自定义资源角色模板。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含新建模板或错误信息的 API 响应。
+        """
         if not (authz.is_superuser(request.user) or authz.check_user_permission(request.user, PERM_PERMISSION_MANAGE)):
             return api_response(status=status.HTTP_403_FORBIDDEN, msg="需要 permission.manage 权限")
         ser = ResourceRoleTemplateInputSerializer(data=request.data)
@@ -431,9 +567,18 @@ class ResourceRoleTemplateListCreateAPIView(APIView):
 
 
 class ResourceRoleTemplateDetailAPIView(APIView):
-    """PATCH/DELETE /api/permissions/resource-role-templates/<str:key>"""
+    """资源角色模板更新与删除接口（``PATCH/DELETE /api/permissions/resource-role-templates/<str:key>``）。"""
 
     def patch(self, request, key: str):
+        """部分更新现有资源角色模板。
+
+        Args:
+            request: DRF 请求对象。
+            key: 待更新模板的唯一键。
+
+        Returns:
+            包含更新后模板或错误信息的 API 响应。
+        """
         if not (authz.is_superuser(request.user) or authz.check_user_permission(request.user, PERM_PERMISSION_MANAGE)):
             return api_response(status=status.HTTP_403_FORBIDDEN, msg="需要 permission.manage 权限")
         actor_id = int(request.user.id)
@@ -475,6 +620,15 @@ class ResourceRoleTemplateDetailAPIView(APIView):
         return api_response(data={"template": serialize_role_template(tpl)})
 
     def delete(self, request, key: str):
+        """删除未被授权记录引用的自定义资源角色模板。
+
+        Args:
+            request: DRF 请求对象。
+            key: 待删除模板的唯一键。
+
+        Returns:
+            删除结果或错误信息的 API 响应。
+        """
         if not (authz.is_superuser(request.user) or authz.check_user_permission(request.user, PERM_PERMISSION_MANAGE)):
             return api_response(status=status.HTTP_403_FORBIDDEN, msg="需要 permission.manage 权限")
         actor_id = int(request.user.id)
@@ -495,9 +649,17 @@ class ResourceRoleTemplateDetailAPIView(APIView):
 
 
 class ResourceScopeCatalogAPIView(APIView):
-    """GET /api/permissions/resource-scopes/catalog — 返回支持 node / node_group 作用域的权限目录（含插件权限）。"""
+    """返回支持 ``node`` / ``node_group`` 作用域权限目录的 API 视图。"""
 
     def get(self, request):
+        """列出支持节点或节点组作用域的启用中权限目录（含插件权限）。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含匹配作用域权限条目列表的 API 响应。
+        """
         scope = str(request.query_params.get("scope") or "").strip()
         rows = PermissionCode.objects.filter(active=True).order_by("category_id", "code")
         items = []
@@ -528,9 +690,17 @@ class ResourceScopeCatalogAPIView(APIView):
 
 
 class ResourceGrantSimulateAPIView(APIView):
-    """POST /api/permissions/resource-grants/simulate — 模拟裁决并输出命中溯源链。"""
+    """模拟资源权限裁决并输出命中溯源链的 API 视图。"""
 
     def post(self, request):
+        """模拟用户在指定作用域上的单个权限裁决或计算全部生效权限。
+
+        Args:
+            request: DRF 请求对象。
+
+        Returns:
+            包含模拟裁决或生效权限集合的 API 响应。
+        """
         ser = ResourceGrantSimulateSerializer(data=request.data)
         if not ser.is_valid():
             return api_response(status=status.HTTP_400_BAD_REQUEST, msg="参数校验失败", data=ser.errors)

@@ -30,7 +30,12 @@ from src.util.logger import Log
 
 
 def _report_guard_terminal(run_uuid: str, run_status: str) -> None:
-    """漂移运行终态回报 Guard；仅对实际发起的审批/确认记录生效。"""
+    """向受控操作模块回报漂移运行终态；仅对实际发起的审批或确认记录生效。
+
+    Args:
+        run_uuid: 漂移运行 UUID
+        run_status: 运行终态字符串
+    """
     try:
         from src.apps.core.guard.models import GuardConfirmation, GuardRequest
         from src.apps.core.guard.services.entry import GuardEntry
@@ -57,8 +62,12 @@ def _report_guard_terminal(run_uuid: str, run_status: str) -> None:
 def _publish_drift_event(event_name: str, payload: dict) -> None:
     """向插件总线广播漂移检测生命周期事件（非阻断）。
 
-    drift.before_run / drift.finding / drift.complete 走此入口：载荷仅
-    run/探针/severity 等引用字段，不含节点采集内容，发布失败仅记日志。
+    ``drift.before_run``、``drift.finding`` 与 ``drift.complete`` 经此入口发送：
+    载荷仅含运行、探针与严重程度等引用字段，不含节点采集内容，发布失败仅记录日志。
+
+    Args:
+        event_name: 插件事件名称
+        payload: 事件引用载荷字典
     """
     try:
         from src.apps.core.events.host_publish import host_publish_plugin_event
@@ -195,7 +204,7 @@ class DriftService:
 
     @staticmethod
     def dispatch_run(run_uuid: str, actor_id: int) -> None:
-        """Worker 方法：创建节点状态记录并向各节点下发采集命令。
+        """后台任务方法：创建节点状态记录并向各节点下发采集命令。
 
         Args:
             run_uuid: DriftRun UUID
@@ -405,7 +414,7 @@ class DriftService:
 
             drifted = is_drifted(baseline.baseline_value, actual_value, probe.comparator)
             if drifted:
-                # get_or_create 保证幂等（同一 run+node+probe 只有一条 finding）
+                # get_or_create 保证幂等（同一运行、节点与探针组合仅有一条发现记录）
                 DriftFinding.objects.get_or_create(
                     run=run,
                     node_id=node_uuid,
@@ -444,13 +453,26 @@ class DriftService:
     @staticmethod
     @transaction.atomic
     def set_baseline_from_node(*, probe: DriftProbe, node: Node, actor: User):
-        """创建基线采集请求。委托给 BaselineService。"""
+        """创建基线采集请求，委托给 ``BaselineService``。
+
+        Args:
+            probe: 目标探针
+            node: 参考节点
+            actor: 操作者
+
+        Returns:
+            创建的 ``BaselineRequest`` 对象
+        """
         from src.apps.group.drift.services.baseline_service import BaselineService
         return BaselineService.set_baseline_from_node(probe=probe, node=node, actor=actor)
 
     @staticmethod
     def dispatch_baseline_request(request_uuid: str) -> None:
-        """下发基线采集请求。委托给 BaselineService。"""
+        """下发基线采集请求，委托给 ``BaselineService``。
+
+        Args:
+            request_uuid: 基线请求 UUID
+        """
         from src.apps.group.drift.services.baseline_service import BaselineService
         BaselineService.dispatch_baseline_request(request_uuid)
 
@@ -463,7 +485,17 @@ class DriftService:
         value: str,
         verified_node: Node | None = None,
     ):
-        """处理基线采集结果。委托给 BaselineService。"""
+        """处理基线采集结果，委托给 ``BaselineService``。
+
+        Args:
+            request_id: 基线请求 UUID
+            node_uuid: 返回结果的节点 UUID
+            value: 采集到的值
+            verified_node: 已验证的节点对象（可选，用于二次校验）
+
+        Returns:
+            创建或更新的 ``DriftBaseline`` 对象，失败时返回 ``None``
+        """
         from src.apps.group.drift.services.baseline_service import BaselineService
         return BaselineService.process_baseline_result(
             request_id=request_id,
@@ -476,7 +508,10 @@ class DriftService:
 def _update_run_counters(run: DriftRun) -> None:
     """更新运行统计计数器。
 
-    检查所有节点状态，判断是否全部完成。
+    检查所有节点状态，判断是否全部完成；全部结束时更新为完成态并安排提交后回调。
+
+    Args:
+        run: 目标漂移检测运行对象
     """
     expected_uuids = set(run.expected_nodes_snapshot or [])
     total_expected = len(expected_uuids)

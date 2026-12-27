@@ -1,15 +1,15 @@
-"""MCP 工具目录投影（tools/list 数据源）。
+"""MCP 工具目录投影（``tools/list`` 数据源）。
 
 口径：
 - 目录 = ``available_tools(subject, "full_access")``（宿主内置 + 已加载插件
   贡献工具，按 subject 实际权限过滤）；
 - **防枚举**：风险档高于 token scope 档的工具对低档 token **不出现**
-  （list 与 call 前同一函数拦—— appara 不到 = 404，够不到 = 403）；
+  （list 与 call 前同一函数拦截——看不到返回 404 语义，够不到返回 403 语义）；
 - 声明 ``requires_approval`` 的 WRITE 工具投影档升为 danger（人工确认档）；
 - 300s 缓存，键 = ``subject_user_id + token 档 + key 风险上限``；插件
   启停 / 权限变更经事件订阅清缓存（``services.events``）。
 
-返回 :class:`McpTool`（frozen dataclass）：MCP ``tools/list`` 与执行门禁
+返回 :class:`McpTool`（冻结 dataclass）：MCP ``tools/list`` 与执行门禁
 共用的投影行，避免两处口径漂移。
 """
 from __future__ import annotations
@@ -30,11 +30,14 @@ from src.util.logger import Log
 
 
 def _catalog_epoch() -> int:
-    """工具目录缓存代次（全量失效降级路径的键空间开关）。
+    """获取工具目录缓存代次（全量失效降级路径的键空间开关）。
 
     正常路径全量失效 = Redis SCAN 精确清前缀；SCAN 客户端不可用时（恰是
     故障时刻）递增代次**换键空间**，旧代分片靠 300s TTL 自然过期——不做
     ``cache.clear()``，避免惊扰共享默认缓存中其它模块的键。
+
+    Returns:
+        当前目录缓存代次整数；缓存不可用时回退为 0。
     """
     try:
         return int(cache.get(CACHE_KEY_MCP_CATALOG_EPOCH) or 0)
@@ -83,10 +86,16 @@ class McpTool:
 
 
 def _project_spec(spec: ToolSpec) -> McpTool:
-    """把宿主 ToolSpec 投影成 MCP 行（风险档 → 所需 scope）。
+    """将宿主 ``ToolSpec`` 投影为 MCP 目录行（风险档映射至所需 scope）。
 
-    description：原始能力说明 + 确定性风险标注（英文——MCP 描述面向外部
-    Agent/LLM；UI 侧的 i18n 展示归 consent 页与凭据管理页）。
+    ``description`` 为原始能力说明附加确定性风险标注（面向外部 Agent/LLM
+    保持英文；UI 侧的 i18n 展示归 consent 页与凭据管理页）。
+
+    Args:
+        spec: 宿主或插件注册的 ``ToolSpec`` 声明。
+
+    Returns:
+        投影后的 ``McpTool`` 实例。
     """
     from src.apps.mcp.services.auth import required_scope_for
 
@@ -119,6 +128,16 @@ def _project_spec(spec: ToolSpec) -> McpTool:
 
 
 def _cache_key(subject_user_id: int, token_level: int, risk_max_level: int) -> str:
+    """生成工具目录分片缓存键。
+
+    Args:
+        subject_user_id: 执行主体用户 ID。
+        token_level: 令牌当前最高风险档序号。
+        risk_max_level: 凭据允许的最高风险档序号。
+
+    Returns:
+        含代次、主体与有效档位上限的缓存键。
+    """
     # 缓存按 (代次, 主体, token 档, 凭据上限) 分片：一份缓存只供同一档位
     # token 读，防枚举判定在「投影」阶段即切成不同结果集；代次随全量失效
     # 降级路径轮换（旧代键 300s 自然过期）。
@@ -131,10 +150,18 @@ def list_tools(
     token_level: int,
     risk_max_level: int,
 ) -> tuple[McpTool, ...]:
-    """返回该 token 档可见的工具目录（同步，service 层内在线程池调用）。
+    """返回该令牌档可见的工具目录（同步，service 层在线程池调用）。
 
-    ``token_level`` 取 token 实际最高档；与 ``risk_max_level``（凭据上限）
-    的 min 作为投影过滤线：低档 token 看不到高档工具（防枚举）。
+    ``token_level`` 取令牌实际最高档；与 ``risk_max_level``（凭据上限）
+    的最小值作为投影过滤线：低档令牌看不到高档工具（防枚举）。
+
+    Args:
+        subject_user_id: 执行主体用户 ID。
+        token_level: 令牌当前最高风险档序号。
+        risk_max_level: 凭据允许的最高风险档序号。
+
+    Returns:
+        可见工具投影元组。
     """
     from src.apps.agent.services.tool_catalog import available_tools
     from src.apps.user_manager.models import User
@@ -169,7 +196,16 @@ def cached_list_tools(
     token_level: int,
     risk_max_level: int,
 ) -> tuple[McpTool, ...]:
-    """带 300s 缓存的目录读取；缓存持有的是**序列化行**。"""
+    """带 300s 缓存读取工具目录；缓存内容为**序列化行**。
+
+    Args:
+        subject_user_id: 执行主体用户 ID。
+        token_level: 令牌当前最高风险档序号。
+        risk_max_level: 凭据允许的最高风险档序号。
+
+    Returns:
+        可见工具投影元组。
+    """
     key = _cache_key(subject_user_id, token_level, risk_max_level)
     raw = cache.get(key)
     if isinstance(raw, list):
@@ -204,7 +240,15 @@ def find_tool_row(
     rows: tuple[McpTool, ...],
     tool_name: str,
 ) -> McpTool | None:
-    """按名取投影行（O(n)，目录规模 < 数百，无需索引）。"""
+    """按工具名线性查找投影行（目录规模通常低于数百条，无需索引）。
+
+    Args:
+        rows: 工具投影元组。
+        tool_name: 目标工具名称。
+
+    Returns:
+        匹配的 ``McpTool`` 行；未找到返回 ``None``。
+    """
     for row in rows:
         if row.name == tool_name:
             return row
@@ -212,7 +256,11 @@ def find_tool_row(
 
 
 def invalidate_catalog_cache(subject_user_id: int) -> None:
-    """失效某主体的全部档位分片缓存（插件启停/权限变更时由事件订阅调用）。"""
+    """失效某主体的全部档位分片缓存（插件启停或权限变更时由事件订阅调用）。
+
+    Args:
+        subject_user_id: 目标执行主体用户 ID。
+    """
     for level in range(_RiskMax.level(_RiskMax.SYSTEM) + 1):
         cache.delete(_cache_key(subject_user_id, level, _RiskMax.level(_RiskMax.SYSTEM)))
 

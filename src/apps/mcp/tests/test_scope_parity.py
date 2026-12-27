@@ -70,7 +70,13 @@ class TestScopeParity:
     def test_expected_mapping_table(
         self, risk: str, requires_approval: bool, expected: str
     ) -> None:
-        """精确映射表与计划意图一致（本表同时是 _EXPECTED 的真相源）。"""
+        """验证精确映射表与计划意图一致（本表同时是 ``_EXPECTED`` 的真相源）。
+
+        Args:
+            risk: 工具风险级别名称。
+            requires_approval: 是否显式声明需要人工审批。
+            expected: 期望的 scope 字符串。
+        """
         assert _EXPECTED[(risk, requires_approval)] == expected
         assert required_scope_for(risk, requires_approval) == expected
 
@@ -82,7 +88,12 @@ class TestScopeParity:
     def test_safety_invariant_matrix(
         self, level: RiskLevel, requires_approval: bool
     ) -> None:
-        """单向安全不变量：modes 要求人审 ⇒ MCP 要求人工档（≥ danger）。"""
+        """验证单向安全不变量：modes 要求人审时 MCP 必然要求人工档（≥ danger）。
+
+        Args:
+            level: 工具风险等级枚举值。
+            requires_approval: 是否显式声明需要人工审批。
+        """
         spec = ToolSpec(
             name=f"parity_fixture_{level.value}_{int(requires_approval)}",
             description="parity fixture",
@@ -111,7 +122,11 @@ class TestScopeParity:
 
 
 def _assert_safety_invariant(spec: ToolSpec) -> None:
-    """对单个 ToolSpec 交叉两侧裁决（无 DB 依赖，可跑全注册表）。"""
+    """对单个 ``ToolSpec`` 交叉校验两侧裁决（无 DB 依赖，可扫描全注册表）。
+
+    Args:
+        spec: 待校验的工具声明对象。
+    """
     level = spec.risk_level
     mcp_scope = required_scope_for(level.value, bool(spec.requires_approval))
 
@@ -120,7 +135,7 @@ def _assert_safety_invariant(spec: ToolSpec) -> None:
             spec, mode=PermissionMode.FULL_ACCESS, has_two_factor=True
         )
     except PermissionError:
-        # modes 层 fail-closed（2FA 未绑即拒绝），MCP 侧这类工具必然
+        # modes 层失败关闭（2FA 未绑定即拒绝），MCP 侧此类工具必然
         # 落在人工档（consent 页做 TOTP 验证，无 TOTP 无法签发 step-up）。
         assert SCOPES.index(mcp_scope) >= SCOPES.index("mcp:danger"), (
             f"{spec.name}: modes 2FA fail-closed 但 MCP scope={mcp_scope} 未达人工档"

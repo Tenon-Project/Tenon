@@ -23,7 +23,14 @@ ACTIVE_RUN_STATUSES = (
 def run_due_drift_profiles(*, now=None, limit: int = 100) -> int:
     """触发已到期的漂移检测配置。
 
-    调度器只负责挑选到期 profile 并调用 DriftService；实际检测仍走 worker 队列。
+    调度器只负责挑选到期配置并调用 ``DriftService``；实际检测仍通过后台任务队列执行。
+
+    Args:
+        now: 判定到期所用的当前时间，为空时取系统当前时间
+        limit: 单轮扫描的最大配置数量，最小按 1 处理
+
+    Returns:
+        本轮成功触发的漂移检测配置数量
     """
     now = now or timezone.now()
     triggered = 0
@@ -97,13 +104,16 @@ def run_due_drift_profiles(*, now=None, limit: int = 100) -> int:
 
 
 def sweep_stale_drift_runs(*, now=None) -> int:
-    """扫描超时的漂移检测节点状态并标记为 TIMEOUT。
+    """扫描超时的漂移检测节点状态并标记为超时。
 
-    查找所有 status=PENDING 且 expected_at < now 的 DriftRunNodeStatus，
-    将其标记为 TIMEOUT，并触发所属 DriftRun 的计数器更新。
+    查找所有处于等待中且预计完成时间早于当前时间的 ``DriftRunNodeStatus`` 记录，
+    将其标记为 ``TIMEOUT``，并触发所属 ``DriftRun`` 的计数器更新。
+
+    Args:
+        now: 判定超时所用的当前时间，为空时取系统当前时间
 
     Returns:
-        标记为超时的节点数
+        标记为超时的节点数量
     """
     now = now or timezone.now()
     stale_statuses = (

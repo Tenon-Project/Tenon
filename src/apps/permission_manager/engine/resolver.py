@@ -13,14 +13,21 @@ from src.apps.permission_manager.engine.types import (
 
 
 def _rank_key(trace: MatchedRuleTrace) -> tuple[int, int, int, int, int, int]:
-    """裁决排序键（值越大越优先）：
+    """计算命中规则的裁决排序键（值越大越优先）。
 
-    1. 来源层级：用户直授 (2) > 组节点 (1)
-    2. 组权重：weight 越大越优先（用户节点统一视作 0，因为 source_tier 已占优）
-    3. 上下文特异度：匹配的上下文键数量越多越优先
-    4. 节点特异度：精确 (1000) > 段级通配 (500+) > 子树通配 (100+) > 全局 * (1)
-    5. 同级冲突拒绝优先：False (1) > True (0)
-    6. 继承跳数：depth 越短越优先（取负值）
+    排序规则：
+    1. 来源层级：用户直授 (2) > 组节点 (1)。
+    2. 组权重：weight 越大越优先（用户节点统一视作 0，因为 source_tier 已占优）。
+    3. 上下文特异度：匹配的上下文键数量越多越优先。
+    4. 节点特异度：精确 (1000) > 段级通配 (500+) > 子树通配 (100+) > 全局 * (1)。
+    5. 同级冲突拒绝优先：False (1) > True (0)。
+    6. 继承跳数：depth 越短越优先（取负值）。
+
+    Args:
+        trace: 待评分的命中规则溯源。
+
+    Returns:
+        六元组比较键，数值越大优先级越高。
     """
     source_tier = 2 if trace.source_type == "user" else 1
     effective_weight = 0 if source_tier == 2 else trace.weight
@@ -42,7 +49,17 @@ def resolve_permission(
     *,
     now_ts: float | None = None,
 ) -> PermissionDecision:
-    """在指定上下文中解析单个权限码并返回完整裁决与溯源信息。"""
+    """在指定上下文中解析单个权限码并返回完整裁决与溯源信息。
+
+    Args:
+        snapshot: 编译后的用户或权限组权限快照。
+        code: 待评估的权限码。
+        context: 可选的查询上下文映射。
+        now_ts: 可选的规则过期判定 UNIX 时间戳。
+
+    Returns:
+        包含结果以及胜出/被覆盖规则溯源的 ``PermissionDecision``。
+    """
     clean_code = str(code or "").strip()
     query_ctx = {str(k): str(v) for k, v in (context or {}).items() if k and v is not None and str(v) != ""}
     query_ctx_tuple = tuple(sorted(query_ctx.items()))
@@ -117,6 +134,15 @@ def resolve_permission_in_contexts(
 
     从所有候选上下文收集全部命中规则后统一按 LP 优先级排序，确保更高权重或更具体的
     显式拒绝在跨组上下文场景下依然生效（不会因另一个组允许而绕过拒绝）。
+
+    Args:
+        snapshot: 编译后的用户或权限组权限快照。
+        code: 待评估的权限码。
+        contexts: 单个上下文映射、候选映射序列或 None。
+        now_ts: 可选的规则过期判定 UNIX 时间戳。
+
+    Returns:
+        合并全部候选上下文后的 ``PermissionDecision``。
     """
     if contexts is None:
         return resolve_permission(snapshot, code, None, now_ts=now_ts)
@@ -174,7 +200,17 @@ def resolve_effective_codes(
     *,
     now_ts: float | None = None,
 ) -> dict[str, PermissionDecision]:
-    """批量解析目录中所有权限码在指定上下文下的有效裁决。"""
+    """批量解析目录中所有权限码在指定上下文下的有效裁决。
+
+    Args:
+        snapshot: 编译后的用户或权限组权限快照。
+        catalog_codes: 具体权限码可迭代对象。
+        context: 可选的查询上下文映射。
+        now_ts: 可选的规则过期判定 UNIX 时间戳。
+
+    Returns:
+        权限码到对应 ``PermissionDecision`` 的映射字典。
+    """
     ts = now_ts if now_ts is not None else time.time()
     return {
         code: resolve_permission(snapshot, code, context, now_ts=ts)

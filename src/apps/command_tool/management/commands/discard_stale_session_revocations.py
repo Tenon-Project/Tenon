@@ -14,9 +14,16 @@ from src.apps.auth.services.session_revocation_events import (
 
 
 class Command(BaseCommand):
+    """将超龄的 pending 用户会话撤销事件标记为 discarded。"""
+
     help = "把长期无人订阅的用户会话撤销 pending 事实标记为 discarded，停止调度器重推"
 
     def add_arguments(self, parser):
+        """注册 ``--days`` 与 ``--dry-run`` 命令选项。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             "--days",
             type=int,
@@ -30,6 +37,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """预览或将过期的 pending 会话撤销记录标记为 discarded。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``days`` 和 ``dry_run`` 的已解析选项。
+
+        Raises:
+            CommandError: 当 ``--days`` 为负数时抛出。
+        """
         days = options["days"]
         if days < 0:
             raise CommandError("--days 不能为负数")

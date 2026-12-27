@@ -8,12 +8,28 @@ from src.apps.user_manager.models import User
 
 
 class Command(BaseCommand):
+    """对比旧数据导出的节点可见性与 v1 访问仓储结果。"""
+
     help = "验证节点组访问迁移正确性"
 
     def add_arguments(self, parser):
+        """注册必填的 ``--legacy`` 旧数据导出 JSON 路径参数。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument("--legacy", required=True, help="旧数据导出 JSON 路径")
 
     def handle(self, *args, **options):
+        """检查每个用户在迁移后是否仍保留原有的全部节点可见性。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 包含 ``legacy`` 的已解析选项。
+
+        Raises:
+            SystemExit: 当存在用户缺失或节点可见性丢失时以退出码 1 退出。
+        """
         with open(options["legacy"], encoding="utf-8") as f:
             legacy = json.load(f)
 

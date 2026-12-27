@@ -9,18 +9,24 @@ MAX_PLAYBOOK_STEPS = 64
 
 
 class TemplateListQuerySerializer(serializers.Serializer):
+    """命令模板列表查询参数序列化器。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="模板列表页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=DEFAULT_MAX_PAGE_SIZE, help_text="每页模板数量")
     search = serializers.CharField(required=False, allow_blank=True, default="", help_text="模板搜索关键词")
 
 
 class PlaybookListQuerySerializer(serializers.Serializer):
+    """Playbook 列表查询参数序列化器。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="Playbook列表页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=DEFAULT_MAX_PAGE_SIZE, help_text="每页Playbook数量")
     search = serializers.CharField(required=False, allow_blank=True, default="", help_text="Playbook搜索关键词")
 
 
 class PlaybookRunListQuerySerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """Playbook 运行历史列表查询参数序列化器。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="运行历史页码")
     pageSize = serializers.IntegerField(
         required=False,
@@ -38,6 +44,8 @@ class PlaybookRunListQuerySerializer(RejectUnknownFieldsMixin, serializers.Seria
 
 
 class ParamSchemaItemSerializer(serializers.Serializer):
+    """命令模板单项参数定义序列化器。"""
+
     name = serializers.CharField(help_text="参数名称")
     type = serializers.ChoiceField(
         choices=["string", "int", "path", "bool", "choice"],
@@ -55,12 +63,25 @@ class ParamSchemaItemSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs):
+        """校验 choice 类型参数是否声明允许值列表。
+
+        Args:
+            attrs: 待校验的参数字典。
+
+        Returns:
+            校验通过的参数字典。
+
+        Raises:
+            serializers.ValidationError: choice 类型缺少 choices 时抛出。
+        """
         if attrs.get("type") == "choice" and not attrs.get("choices"):
             raise serializers.ValidationError("choice 类型参数必须提供 choices")
         return attrs
 
 
 class TemplateCreateSerializer(serializers.Serializer):
+    """创建命令模板请求序列化器。"""
+
     name = serializers.CharField(max_length=128, help_text="模板名称")
     body = serializers.CharField(help_text="模板内容，支持 ${param} 占位符")
     description = serializers.CharField(required=False, allow_blank=True, default="", help_text="模板描述")
@@ -78,6 +99,8 @@ class TemplateCreateSerializer(serializers.Serializer):
 
 
 class TemplateUpdateSerializer(serializers.Serializer):
+    """更新命令模板请求序列化器。"""
+
     name = serializers.CharField(max_length=128, required=False, help_text="模板名称")
     body = serializers.CharField(required=False, help_text="模板内容")
     description = serializers.CharField(required=False, allow_blank=True, help_text="模板描述")
@@ -94,6 +117,8 @@ class TemplateUpdateSerializer(serializers.Serializer):
 
 
 class PlaybookStepCreateSerializer(serializers.Serializer):
+    """创建 Playbook 步骤请求序列化器。"""
+
     order = serializers.IntegerField(min_value=0, help_text="步骤顺序")
     name = serializers.CharField(max_length=128, required=False, allow_blank=True, default="", help_text="步骤名称")
     template_uuid = serializers.UUIDField(help_text="关联模板UUID")
@@ -109,6 +134,8 @@ class PlaybookStepCreateSerializer(serializers.Serializer):
 
 
 class PlaybookCreateSerializer(serializers.Serializer):
+    """创建 Playbook 请求序列化器。"""
+
     name = serializers.CharField(max_length=128, help_text="Playbook名称")
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000, help_text="Playbook描述")
     steps = serializers.ListField(
@@ -120,6 +147,17 @@ class PlaybookCreateSerializer(serializers.Serializer):
     )
 
     def validate_steps(self, value):
+        """校验步骤数量不超过上限。
+
+        Args:
+            value: 步骤列表。
+
+        Returns:
+            校验通过的步骤列表。
+
+        Raises:
+            serializers.ValidationError: 步骤数量超过 MAX_PLAYBOOK_STEPS 时抛出。
+        """
         if len(value) > MAX_PLAYBOOK_STEPS:
             raise serializers.ValidationError(
                 f"Playbook 步骤数量不能超过 {MAX_PLAYBOOK_STEPS}，当前为 {len(value)}"
@@ -128,6 +166,8 @@ class PlaybookCreateSerializer(serializers.Serializer):
 
 
 class PlaybookUpdateSerializer(serializers.Serializer):
+    """更新 Playbook 请求序列化器。"""
+
     name = serializers.CharField(max_length=128, required=False, help_text="Playbook名称")
     description = serializers.CharField(required=False, allow_blank=True, max_length=2000, help_text="Playbook描述")
     steps = serializers.ListField(
@@ -138,6 +178,17 @@ class PlaybookUpdateSerializer(serializers.Serializer):
     )
 
     def validate_steps(self, value):
+        """校验更新传入的步骤数量不超过上限。
+
+        Args:
+            value: 步骤列表或 None。
+
+        Returns:
+            校验通过的步骤列表或 None。
+
+        Raises:
+            serializers.ValidationError: 步骤数量超过 MAX_PLAYBOOK_STEPS 时抛出。
+        """
         if value is not None and len(value) > MAX_PLAYBOOK_STEPS:
             raise serializers.ValidationError(
                 f"Playbook 步骤数量不能超过 {MAX_PLAYBOOK_STEPS}，当前为 {len(value)}"
@@ -146,6 +197,8 @@ class PlaybookUpdateSerializer(serializers.Serializer):
 
 
 class PlaybookRunRequestSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """执行或预演 Playbook 请求序列化器。"""
+
     target_group = serializers.IntegerField(help_text="目标集群ID")
     variables = serializers.DictField(required=False, default=dict, help_text="运行时变量")
     audit_level = serializers.ChoiceField(
@@ -157,6 +210,8 @@ class PlaybookRunRequestSerializer(RejectUnknownFieldsMixin, serializers.Seriali
 
 
 class TemplateDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """命令模板响应数据序列化器。"""
+
     uuid = serializers.UUIDField(help_text="模板UUID")
     name = serializers.CharField(help_text="模板名称")
     description = serializers.CharField(help_text="模板描述")
@@ -170,10 +225,14 @@ class TemplateDataSerializer(PassthroughRepresentationMixin, serializers.Seriali
 
 
 class TemplateListDataSerializer(PaginationDataSerializer):
+    """命令模板分页列表响应数据序列化器。"""
+
     list = TemplateDataSerializer(many=True, help_text="模板列表内容")
 
 
 class PlaybookStepDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 步骤响应数据序列化器。"""
+
     uuid = serializers.UUIDField(help_text="步骤UUID")
     order = serializers.IntegerField(help_text="步骤顺序")
     name = serializers.CharField(help_text="步骤名称")
@@ -188,6 +247,8 @@ class PlaybookStepDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class PlaybookDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 响应数据序列化器。"""
+
     uuid = serializers.UUIDField(help_text="PlaybookUUID")
     name = serializers.CharField(help_text="Playbook名称")
     description = serializers.CharField(help_text="描述")
@@ -198,10 +259,14 @@ class PlaybookDataSerializer(PassthroughRepresentationMixin, serializers.Seriali
 
 
 class PlaybookListDataSerializer(PaginationDataSerializer):
+    """Playbook 分页列表响应数据序列化器。"""
+
     list = PlaybookDataSerializer(many=True, help_text="Playbook列表内容")
 
 
 class PlaybookRunStepDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 运行步骤响应数据序列化器。"""
+
     uuid = serializers.UUIDField(help_text="步骤运行UUID")
     step_order = serializers.IntegerField(help_text="步骤顺序")
     step_name = serializers.CharField(help_text="步骤名称")
@@ -212,6 +277,8 @@ class PlaybookRunStepDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class PlaybookRunDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 运行记录响应数据序列化器。"""
+
     uuid = serializers.UUIDField(help_text="运行UUID")
     playbook_uuid = serializers.UUIDField(help_text="PlaybookUUID")
     playbook_name = serializers.CharField(help_text="Playbook名称")
@@ -227,11 +294,15 @@ class PlaybookRunDataSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class PlaybookRunListDataSerializer(PaginationDataSerializer):
+    """Playbook 运行历史分页响应数据序列化器。"""
+
     total = serializers.IntegerField(help_text="可见运行记录总数")
     list = PlaybookRunDataSerializer(many=True, help_text="Playbook运行历史")
 
 
 class PlaybookPreviewRiskSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 预演风险项响应序列化器。"""
+
     pattern_id = serializers.CharField(help_text="风险模式ID")
     pattern_name = serializers.CharField(help_text="风险名称")
     matched_line = serializers.CharField(help_text="命中行")
@@ -239,11 +310,15 @@ class PlaybookPreviewRiskSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class PlaybookPreviewNodeSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 预演目标节点响应序列化器。"""
+
     uuid = serializers.UUIDField(help_text="节点UUID")
     name = serializers.CharField(help_text="节点名称")
 
 
 class PlaybookPreviewStepSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 预演步骤响应序列化器。"""
+
     order = serializers.IntegerField(help_text="步骤顺序")
     name = serializers.CharField(help_text="步骤名称")
     rendered_command = serializers.CharField(help_text="渲染后的命令")
@@ -251,6 +326,8 @@ class PlaybookPreviewStepSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class PlaybookPreviewTargetSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 预演目标集群响应序列化器。"""
+
     group_id = serializers.IntegerField(help_text="目标集群ID")
     group_name = serializers.CharField(help_text="目标集群名称")
     node_count = serializers.IntegerField(help_text="目标节点数")
@@ -258,17 +335,23 @@ class PlaybookPreviewTargetSerializer(PassthroughRepresentationMixin, serializer
 
 
 class PlaybookPreviewIdentitySerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 预演身份信息响应序列化器。"""
+
     uuid = serializers.UUIDField(help_text="Playbook UUID")
     name = serializers.CharField(help_text="Playbook名称")
 
 
 class PlaybookPreviewRiskSummarySerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 预演风险摘要响应序列化器。"""
+
     total = serializers.IntegerField(help_text="风险总数")
     stored_audit_level = serializers.CharField(help_text="配置的审计等级")
     effective_audit_level = serializers.CharField(help_text="实际审计等级")
 
 
 class PlaybookRunActionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Playbook 执行或预演操作响应数据序列化器。"""
+
     run_uuid = serializers.UUIDField(required=False, help_text="实际执行记录UUID")
     mode = serializers.ChoiceField(required=False, choices=["dry_run"], help_text="预演模式")
     playbook = PlaybookPreviewIdentitySerializer(required=False, help_text="Playbook信息")

@@ -8,6 +8,14 @@ from django.core.serializers.json import DjangoJSONEncoder
 
 
 def _format_scalar(value: Any) -> str:
+    """将标量值格式化为适合人类阅读的 CLI 字符串。
+
+    Args:
+        value: 待渲染的标量值。
+
+    Returns:
+        使用 JSON 风格布尔值与 ``null`` 的字符串表示。
+    """
     if value is True:
         return "true"
     if value is False:
@@ -18,6 +26,14 @@ def _format_scalar(value: Any) -> str:
 
 
 def _compact_value(value: Any) -> str:
+    """将列表、字典或标量格式化为紧凑的单行文本。
+
+    Args:
+        value: 待渲染的值。
+
+    Returns:
+        适合表格单元格和行内字段的紧凑字符串。
+    """
     if isinstance(value, list):
         if not value:
             return "[]"
@@ -32,6 +48,14 @@ def _compact_value(value: Any) -> str:
 
 
 def _collect_columns(items: list[dict[str, Any]]) -> list[str]:
+    """收集对象字典列表中按出现顺序去重的列名。
+
+    Args:
+        items: 字典行序列。
+
+    Returns:
+        有序的列名列表。
+    """
     columns: list[str] = []
     for item in items:
         for key in item.keys():
@@ -41,6 +65,15 @@ def _collect_columns(items: list[dict[str, Any]]) -> list[str]:
 
 
 def _render_table(items: list[dict[str, Any]], indent: int) -> list[str]:
+    """将字典列表渲染为对齐的 ASCII 表格。
+
+    Args:
+        items: 待渲染为表格行的字典列表。
+        indent: 以两个空格为单位的缩进层级。
+
+    Returns:
+        格式化后的输出行列表。
+    """
     prefix = "  " * indent
     if not items:
         return [f"{prefix}items: []"]
@@ -55,6 +88,14 @@ def _render_table(items: list[dict[str, Any]], indent: int) -> list[str]:
             widths[idx] = max(widths[idx], len(cell))
 
     def _format_row(values: Iterable[str]) -> str:
+        """按计算出的列宽填充并格式化单行表格数据。
+
+        Args:
+            values: 与 ``columns`` 顺序对应的单元格字符串。
+
+        Returns:
+            带缩进且以竖线分隔的行字符串。
+        """
         cells = [str(value).ljust(widths[idx]) for idx, value in enumerate(values)]
         return f"{prefix}  " + " | ".join(cells)
 
@@ -67,6 +108,15 @@ def _render_table(items: list[dict[str, Any]], indent: int) -> list[str]:
 
 
 def _render_mapping(mapping: dict[str, Any], indent: int) -> list[str]:
+    """递归将映射字典渲染为缩进文本行与表格。
+
+    Args:
+        mapping: 待渲染的字典。
+        indent: 以两个空格为单位的缩进层级。
+
+    Returns:
+        格式化后的输出行列表。
+    """
     prefix = "  " * indent
     lines: list[str] = []
     for key, value in mapping.items():
@@ -89,6 +139,15 @@ def _render_mapping(mapping: dict[str, Any], indent: int) -> list[str]:
 
 
 def format_command_result(result: dict[str, Any], *, json_output: bool = False) -> str:
+    """将结构化 CLI 结果格式化为 JSON 或可读文本。
+
+    Args:
+        result: 命令结果字典。
+        json_output: 为 True 时输出带缩进的 JSON，否则输出文本。
+
+    Returns:
+        格式化后的输出字符串。
+    """
     if json_output:
         return json.dumps(result, ensure_ascii=False, indent=2, cls=DjangoJSONEncoder)
 

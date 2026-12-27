@@ -9,7 +9,14 @@ from src.util.messages import MSG_OTP_VERIFY_FAILED, MSG_PARAMS_INCOMPLETE, MSG_
 
 
 def check_otp_input(request: HttpRequest) -> HttpResponse:
-    """检查用户输入的二次验证凭证"""
+    """检查用户通过 GET 查询参数提交的二次验证凭证。
+
+    Args:
+        request: 包含 ``code`` 查询参数的 HTTP 请求对象。
+
+    Returns:
+        校验通过返回成功响应；方法非法、参数缺失或验证失败返回错误响应。
+    """
     uid = get_user_id_from_request(request)
     user = get_user_by_id(uid)
     if not request.method == 'GET':

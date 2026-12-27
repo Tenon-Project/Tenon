@@ -36,7 +36,10 @@ _SIGNAL_LOCAL = threading.local()
 
 @contextmanager
 def suppress_permission_invalidation_signals():
-    """在批量事务清理期间抑制逐行 post_save/post_delete 缓存失效，由调用方统一合并提交一次失效。"""
+    """在批量事务清理期间抑制逐行 post_save/post_delete 缓存失效。
+
+    由调用方在批量操作结束后统一合并触发一次失效。
+    """
     depth = int(getattr(_SIGNAL_LOCAL, "suppress_depth", 0) or 0)
     _SIGNAL_LOCAL.suppress_depth = depth + 1
     try:
@@ -46,11 +49,20 @@ def suppress_permission_invalidation_signals():
 
 
 def _is_invalidation_suppressed() -> bool:
+    """判断当前线程是否处于权限缓存失效信号抑制状态。
+
+    Returns:
+        抑制深度大于 0 时返回 True。
+    """
     return bool(getattr(_SIGNAL_LOCAL, "suppress_depth", 0))
 
 
 def _invalidate_all_after_commit(**kwargs) -> None:
-    """同事务内立即推进主库权威全局代次，提交后再通知共享缓存与资源鉴权失效。"""
+    """同事务内立即推进主库权威全局代次，提交后再通知共享缓存与资源鉴权失效。
+
+    Args:
+        **kwargs: 信号附加关键字参数（本处理器忽略）。
+    """
     if _is_invalidation_suppressed():
         return
     bump_global_permission_version_in_tx()
@@ -59,7 +71,13 @@ def _invalidate_all_after_commit(**kwargs) -> None:
 
 
 def _invalidate_single_user_after_commit(instance, origin=None, **kwargs) -> None:
-    """同事务内立即推进单用户权威修订号，提交后再失效该用户缓存。"""
+    """同事务内立即推进单用户权威修订号，提交后再失效该用户缓存。
+
+    Args:
+        instance: 发生变更的用户权限模型实例。
+        origin: 信号来源对象或查询集（用于识别级联删除用户）。
+        **kwargs: 其他信号关键字参数。
+    """
     if _is_invalidation_suppressed():
         return
     user_id = getattr(instance, "user_id", None)
@@ -78,13 +96,19 @@ def _invalidate_single_user_after_commit(instance, origin=None, **kwargs) -> Non
 
 
 def _refresh_guard_inbox_after_commit(instance, **kwargs) -> None:
-    """成员/个人权限变化后触发 Guard 待办索引重算。"""
+    """成员/个人权限变化后触发 Guard 待办索引重算。
+
+    Args:
+        instance: 发生变更的用户权限模型实例。
+        **kwargs: 其他信号关键字参数。
+    """
     if _is_invalidation_suppressed():
         return
     if not getattr(instance, "user_id", None):
         return
 
     def _enqueue() -> None:
+        """将 Guard 待办索引对账任务入队。"""
         try:
             from src.apps.core.guard.tasks import enqueue_inbox_reconcile
 

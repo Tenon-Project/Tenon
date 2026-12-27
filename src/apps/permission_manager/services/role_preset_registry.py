@@ -21,11 +21,15 @@ _PRESET_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 class PresetNodeEntry(TypedDict):
+    """权限预设中单条带符号节点条目的类型字典。"""
+
     node: str
     value: bool
 
 
 class PermissionPresetPayload(TypedDict):
+    """核心或插件权限预设的序列化 API 载荷。"""
+
     key: str
     moduleId: str
     title: LocalizedText
@@ -38,11 +42,18 @@ class PermissionPresetPayload(TypedDict):
 
 
 class _PermissionSnapshot(TypedDict):
+    """启用中权限目录编码与风险等级的内存快照。"""
+
     active_codes: set[str]
     risk_by_code: dict[str, str]
 
 
 def list_permission_presets() -> list[PermissionPresetPayload]:
+    """聚合并排序全部非空的核心与已启用插件权限预设。
+
+    Returns:
+        按顺序与键排序的 ``PermissionPresetPayload`` 列表。
+    """
     snapshot = _load_permission_snapshot()
     presets = [_payload_from_spec(spec, snapshot) for spec in default_module_registry.permission_presets()]
     presets.extend(_payload_from_plugin_manifests(snapshot))
@@ -53,6 +64,11 @@ def list_permission_presets() -> list[PermissionPresetPayload]:
 
 
 def _load_permission_snapshot() -> _PermissionSnapshot:
+    """从数据库加载全部非通配启用权限编码及其风险等级。
+
+    Returns:
+        含 ``active_codes`` 与 ``risk_by_code`` 的 ``_PermissionSnapshot`` 字典。
+    """
     active_codes: set[str] = set()
     risk_by_code: dict[str, str] = {}
     for code, risk_level in PermissionCode.objects.filter(active=True).values_list("code", "risk_level"):
@@ -65,6 +81,15 @@ def _load_permission_snapshot() -> _PermissionSnapshot:
 
 
 def _parse_preset_nodes(raw_nodes: Sequence[str], *, allowed_prefix: str = "") -> list[PresetNodeEntry]:
+    """解析原始带符号节点表达式，跳过非法或越界条目。
+
+    Args:
+        raw_nodes: 原始带符号节点表达式序列。
+        allowed_prefix: 可选的命名空间前缀约束（用于限制插件预设作用域）。
+
+    Returns:
+        解析后的 ``PresetNodeEntry`` 列表。
+    """
     result: list[PresetNodeEntry] = []
     for raw in raw_nodes:
         try:
@@ -78,6 +103,15 @@ def _parse_preset_nodes(raw_nodes: Sequence[str], *, allowed_prefix: str = "") -
 
 
 def _expand_nodes(snapshot: _PermissionSnapshot, nodes: Sequence[PresetNodeEntry]) -> set[str]:
+    """将带符号预设节点按启用目录展开为最终权限码集合。
+
+    Args:
+        snapshot: 启用权限目录快照。
+        nodes: 已解析的预设节点条目。
+
+    Returns:
+        被允许节点命中且未被拒绝节点排除的权限码集合。
+    """
     allowed: set[str] = set()
     denied: set[str] = set()
     for entry in nodes:
@@ -90,6 +124,15 @@ def _expand_nodes(snapshot: _PermissionSnapshot, nodes: Sequence[PresetNodeEntry
 
 
 def _payload_from_spec(spec: PermissionPresetSpec, snapshot: _PermissionSnapshot) -> PermissionPresetPayload:
+    """将核心模块 ``PermissionPresetSpec`` 转换为 API 载荷。
+
+    Args:
+        spec: 来自模块清单的核心预设规范。
+        snapshot: 启用权限目录快照。
+
+    Returns:
+        归一化后的 ``PermissionPresetPayload``。
+    """
     nodes = _parse_preset_nodes(spec.nodes)
     codes = _resolve_codes(
         snapshot,
@@ -121,6 +164,18 @@ def _resolve_codes(
     risk_levels: Sequence[str],
     nodes: Sequence[PresetNodeEntry] = (),
 ) -> list[str]:
+    """解析预设定义匹配到的具体启用权限码列表。
+
+    Args:
+        snapshot: 启用权限目录快照。
+        permission_codes: 显式权限码白名单。
+        permission_prefixes: 权限码前缀筛选条件。
+        risk_levels: 风险等级筛选条件。
+        nodes: 可选的带符号 LP 节点表达式，非空时优先按节点展开。
+
+    Returns:
+        排序后的匹配权限码列表。
+    """
     active_codes = snapshot["active_codes"]
     risk_by_code = snapshot["risk_by_code"]
     if nodes:
@@ -135,6 +190,14 @@ def _resolve_codes(
 
 
 def _payload_from_plugin_manifests(snapshot: _PermissionSnapshot) -> list[PermissionPresetPayload]:
+    """收集已启用且校验有效插件清单中声明的权限预设载荷。
+
+    Args:
+        snapshot: 启用权限目录快照。
+
+    Returns:
+        插件来源的 ``PermissionPresetPayload`` 列表。
+    """
     payloads: list[PermissionPresetPayload] = []
     plugins = Plugin.objects.filter(status="enabled", validation_status="valid").only("name", "manifest")
     for plugin in plugins:
@@ -154,6 +217,16 @@ def _payload_from_plugin_preset(
     raw_preset: object,
     snapshot: _PermissionSnapshot,
 ) -> PermissionPresetPayload | None:
+    """校验并转换单条原始插件预设清单条目。
+
+    Args:
+        plugin_id: 所属插件标识。
+        raw_preset: 原始清单条目对象。
+        snapshot: 启用权限目录快照。
+
+    Returns:
+        归一化后的 ``PermissionPresetPayload``，格式非法或为空时返回 None。
+    """
     if not isinstance(raw_preset, Mapping):
         return None
     raw_key = _string_value(raw_preset.get("key") or raw_preset.get("id"))
@@ -210,6 +283,15 @@ def _payload_from_plugin_preset(
 
 
 def _normalize_plugin_preset_nodes(plugin_id: str, raw_nodes: Sequence[str]) -> tuple[str, ...]:
+    """将带符号预设节点表达式限制在插件自身权限命名空间内。
+
+    Args:
+        plugin_id: 所属插件标识。
+        raw_nodes: 插件清单中的原始带符号节点表达式。
+
+    Returns:
+        归一化后的插件命名空间节点表达式元组。
+    """
     prefix = f"plugin.{plugin_id}."
     normalized: list[str] = []
     for item in raw_nodes:
@@ -228,6 +310,15 @@ def _normalize_plugin_preset_nodes(plugin_id: str, raw_nodes: Sequence[str]) -> 
 
 
 def _normalize_plugin_preset_key(plugin_id: str, key: str) -> str:
+    """在插件命名空间内归一化并校验预设键。
+
+    Args:
+        plugin_id: 所属插件标识。
+        key: 原始预设键字符串。
+
+    Returns:
+        带命名空间前缀的预设键，非法或越界时返回空串。
+    """
     normalized = key.strip()
     if not normalized:
         return ""
@@ -242,6 +333,15 @@ def _normalize_plugin_preset_key(plugin_id: str, key: str) -> str:
 
 
 def _normalize_plugin_permission_codes(plugin_id: str, permissions: Sequence[str]) -> tuple[str, ...]:
+    """归一化插件权限名称，丢弃非法条目。
+
+    Args:
+        plugin_id: 所属插件标识。
+        permissions: 预设中声明的原始权限名称序列。
+
+    Returns:
+        归一化后的完整权限码元组。
+    """
     normalized: list[str] = []
     for permission in permissions:
         try:
@@ -252,6 +352,15 @@ def _normalize_plugin_permission_codes(plugin_id: str, permissions: Sequence[str
 
 
 def _normalize_plugin_permission_prefixes(plugin_id: str, prefixes: Sequence[str]) -> tuple[str, ...]:
+    """在插件命名空间内归一化权限前缀。
+
+    Args:
+        plugin_id: 所属插件标识。
+        prefixes: 预设中的原始前缀字符串序列。
+
+    Returns:
+        归一化后的插件命名空间前缀元组。
+    """
     normalized: list[str] = []
     namespace = f"plugin.{plugin_id}."
     for prefix in prefixes:
@@ -267,6 +376,15 @@ def _normalize_plugin_permission_prefixes(plugin_id: str, prefixes: Sequence[str
 
 
 def _localized_text(value: object, fallback: str) -> LocalizedText:
+    """从清单字段提取非空字符串或多语言字典。
+
+    Args:
+        value: 原始字符串或映射值。
+        fallback: 当 ``value`` 无可用文本时返回的回退字符串。
+
+    Returns:
+        去除首尾空白的字符串、非空多语言字典或 ``fallback``。
+    """
     if isinstance(value, str) and value.strip():
         return value.strip()
     if isinstance(value, Mapping):
@@ -280,6 +398,14 @@ def _localized_text(value: object, fallback: str) -> LocalizedText:
 
 
 def _string_sequence(value: object) -> tuple[str, ...]:
+    """将字符串或序列规整为去空白后的非空字符串元组。
+
+    Args:
+        value: 原始清单字段值。
+
+    Returns:
+        非空字符串元组。
+    """
     if isinstance(value, str):
         return (value.strip(),) if value.strip() else ()
     if not isinstance(value, Sequence):
@@ -288,10 +414,27 @@ def _string_sequence(value: object) -> tuple[str, ...]:
 
 
 def _string_value(value: object) -> str:
+    """当 ``value`` 为非空字符串时返回去除首尾空白的结果。
+
+    Args:
+        value: 待检查的原始值。
+
+    Returns:
+        去空白字符串，否则返回空串。
+    """
     return value.strip() if isinstance(value, str) and value.strip() else ""
 
 
 def _int_value(value: object, default: int) -> int:
+    """解析整数字段并拒绝布尔值。
+
+    Args:
+        value: 原始清单字段值。
+        default: 解析失败时返回的默认整数。
+
+    Returns:
+        解析后的整数或 ``default``。
+    """
     if isinstance(value, bool):
         return default
     if isinstance(value, int):

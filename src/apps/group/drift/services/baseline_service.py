@@ -49,7 +49,7 @@ class BaselineService:
             status=BaselineRequest.Status.PENDING,
         )
 
-        # 入队任务，由 worker 下发采集命令
+        # 入队任务，由后台任务进程下发采集命令
         TaskQueue.enqueue(
             queue="drift",
             task_type="drift:dispatch_baseline",
@@ -61,7 +61,7 @@ class BaselineService:
 
     @staticmethod
     def dispatch_baseline_request(request_uuid: str) -> None:
-        """Worker 方法：向节点发送探针采集命令。
+        """后台任务方法：向节点发送探针采集命令。
 
         Args:
             request_uuid: 基线请求 UUID
@@ -193,7 +193,14 @@ class BaselineService:
 
 
 def _build_probe_payload(probe: DriftProbe) -> dict:
-    """构造下发到节点的探针配置。"""
+    """构造下发到节点的探针配置载荷。
+
+    Args:
+        probe: 漂移探针对象
+
+    Returns:
+        下发给节点采集接口的探针配置字典
+    """
     return {
         "probe_uuid": str(probe.uuid),
         "probe_type": probe.probe_type,

@@ -20,11 +20,24 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture(autouse=True)
 def _guard(mcp_tool_guard, mcp_cache):
+    """自动启用注册表快照保护与缓存隔离。
+
+    Args:
+        mcp_tool_guard: 工具注册表快照保护 fixture。
+        mcp_cache: 缓存隔离 fixture。
+
+    Returns:
+        二元组 ``(mcp_tool_guard, mcp_cache)``。
+    """
     return (mcp_tool_guard, mcp_cache)
 
 
 def _register(names_risks: dict[str, RiskLevel]) -> None:
-    """注册一批测试工具（handler 全有；requires_approval 默认 False）。"""
+    """批量注册测试工具（均带 handler，``requires_approval`` 默认 False）。
+
+    Args:
+        names_risks: 工具名到风险等级的映射。
+    """
     specs = [
         tc._call_spec(name, risk, handler=tc._read_handler)
         for name, risk in names_risks.items()
@@ -33,7 +46,14 @@ def _register(names_risks: dict[str, RiskLevel]) -> None:
 
 
 def _plain_subject(name: str) -> User:
-    """带 useAgent 的普通主体（非超管）。"""
+    """创建具备 ``agent.use`` 权限的普通执行主体（非超管）。
+
+    Args:
+        name: 用户名标识符片段。
+
+    Returns:
+        新创建的 ``User`` 实例。
+    """
     user = User.objects.create(
         userName=f"cat_{name}_{User.objects.count()}",
         password="x",
@@ -48,6 +68,7 @@ class TestListToolsEnumeration:
     """防枚举：catalog 按 min(token 档, 凭据上限) 分片裁。"""
 
     def test_public_read_and_write_visible_to_write_token(self) -> None:
+        """验证 write 档令牌可同时看到 READ 与 WRITE 工具。"""
         subject = _plain_subject("a")
         _register({"cat_read": RiskLevel.READ, "cat_write": RiskLevel.WRITE})
         rows = cat.list_tools(subject_user_id=int(subject.pk), token_level=_RiskMax.level("write"), risk_max_level=_RiskMax.level("system"))
@@ -55,6 +76,7 @@ class TestListToolsEnumeration:
         assert "cat_read" in names and "cat_write" in names
 
     def test_read_token_cannot_see_write_tool(self) -> None:
+        """验证 read 档令牌看不到 WRITE 工具。"""
         subject = _plain_subject("b")
         _register({"cat_read": RiskLevel.READ, "cat_write": RiskLevel.WRITE})
         rows = cat.list_tools(subject_user_id=int(subject.pk), token_level=_RiskMax.level("read"), risk_max_level=_RiskMax.level("system"))
@@ -63,6 +85,7 @@ class TestListToolsEnumeration:
         assert "cat_write" not in names
 
     def test_danger_tool_hidden_from_write_token_even_at_ceiling(self) -> None:
+        """验证即使凭据上限为 system，write 档令牌仍看不到 DANGER 工具。"""
         subject = _plain_subject("c")
         _register({"cat_danger": RiskLevel.DANGER, "cat_write": RiskLevel.WRITE})
         rows = cat.list_tools(subject_user_id=int(subject.pk), token_level=_RiskMax.level("write"), risk_max_level=_RiskMax.level("system"))
@@ -75,6 +98,7 @@ class TestListToolsEnumeration:
         assert "cat_danger" in hi_names and "cat_write" in hi_names
 
     def test_requires_approval_write_projects_as_danger(self) -> None:
+        """验证声明 ``requires_approval`` 的 WRITE 工具按 danger 档投影。"""
         subject = _plain_subject("d")
         spec = tc._call_spec("cat_approved_write", RiskLevel.WRITE, handler=tc._write_handler, requires_approval=True)
         registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
@@ -88,7 +112,8 @@ class TestListToolsEnumeration:
         assert "risk=" in row.description and "mcp:danger" in row.description
 
     def test_missing_use_agent_subject_returns_empty(self) -> None:
-        # 无 useAgent 且非超管：available_tools PyErr —— 目录结果绝对不能泄漏工具名
+        """验证缺少 ``agent.use`` 权限的主体返回空目录。"""
+        # 无 agent.use 且非超管：available_tools 抛权限异常，目录结果绝不能泄漏工具名
         subject = User.objects.create(
             userName=f"cat_noperm_{User.objects.count()}", password="x",
             passwordSalt=f"cat-np-{User.objects.count()}", disable=False,
@@ -98,6 +123,7 @@ class TestListToolsEnumeration:
         assert rows == ()
 
     def test_disabled_subject_returns_empty(self) -> None:
+        """验证被禁用的执行主体返回空目录。"""
         subject = _plain_subject("e")
         _register({"cat_read": RiskLevel.READ})
         subject.disable = True
@@ -106,10 +132,12 @@ class TestListToolsEnumeration:
         assert rows == ()
 
     def test_unknown_subject_returns_empty(self) -> None:
+        """验证不存在的执行主体返回空目录。"""
         rows = cat.list_tools(subject_user_id=999999, token_level=_RiskMax.level("system"), risk_max_level=_RiskMax.level("system"))
         assert rows == ()
 
     def test_tool_without_handler_no_projected(self) -> None:
+        """验证未提供 handler 的工具不会出现在目录投影中。"""
         subject = _plain_subject("f")
         spec = tc._call_spec("cat_no_handler", RiskLevel.READ, handler=None)
         registry.register_tool_specs(tc._GUARD_MODULE, (spec,))
@@ -117,6 +145,7 @@ class TestListToolsEnumeration:
         assert cat.find_tool_row(rows, "cat_no_handler") is None
 
     def test_danger_description_marks_stepup(self) -> None:
+        """验证高危工具投影描述附加风险与 step-up 标注。"""
         subject = _plain_subject("g")
         _register({"cat_danger": RiskLevel.DANGER})
         rows = cat.list_tools(subject_user_id=int(subject.pk), token_level=_RiskMax.level("system"), risk_max_level=_RiskMax.level("system"))
@@ -133,6 +162,11 @@ class TestCatalogCache:
     """300s 分片缓存 + 失效。"""
 
     def test_cached_list_tools_roundtrip_and_second_read_hitts_cache(self, mcp_cache) -> None:
+        """验证目录读取写入分片缓存且二次读取结果一致。
+
+        Args:
+            mcp_cache: 缓存隔离 fixture。
+        """
         subject = _plain_subject("cache-1")
         _register({"cat_read": RiskLevel.READ})
         key_level = _RiskMax.level("system")
@@ -146,6 +180,11 @@ class TestCatalogCache:
         assert [r.name for r in rows1] == [r.name for r in rows2]
 
     def test_invalidate_catalog_cache_drops_all_shards(self, mcp_cache) -> None:
+        """验证按主体失效目录缓存时清除其全部档位分片。
+
+        Args:
+            mcp_cache: 缓存隔离 fixture。
+        """
         from django.core.cache import cache
 
         subject = _plain_subject("cache-2")
@@ -159,6 +198,11 @@ class TestCatalogCache:
             assert cache_get_tool_catalog(int(subject.pk), level) is None
 
     def test_invalidate_all_catalog_cache_scans_sweep(self, mcp_cache) -> None:
+        """验证全量失效在 Redis SCAN 精清与代次轮换降级两条路径下均正确。
+
+        Args:
+            mcp_cache: 缓存隔离 fixture。
+        """
         from django.core.cache import cache
 
         s1 = _plain_subject("sweep-1")
@@ -188,7 +232,11 @@ class TestCatalogCache:
             assert cache.get(sentinel) is not None, "降级不得惊扰非本模块缓存键"
 
     def test_cache_sharding_by_level_isolated(self, mcp_cache) -> None:
-        """分片键不同（token 档 vs 凭据档）：互不污染。"""
+        """验证不同档位的缓存分片互不污染。
+
+        Args:
+            mcp_cache: 缓存隔离 fixture。
+        """
         subject = _plain_subject("shard")
         _register({"cat_read": RiskLevel.READ, "cat_danger": RiskLevel.DANGER})
         low = cat.cached_list_tools(subject_user_id=int(subject.pk), token_level=_RiskMax.level("read"), risk_max_level=_RiskMax.level("system"))
@@ -200,7 +248,11 @@ class TestCatalogCache:
 
 
 def _redis_scan_available() -> bool:
-    """本环境能否走 Redis SCAN 精清路径（无 Redis/locmem 时为代次降级）。"""
+    """探测当前环境是否支持 Redis SCAN 精清路径（否则走代次降级）。
+
+    Returns:
+        可用时返回 ``True``，否则返回 ``False``。
+    """
     try:
         from src.util.redis_client import get_redis_client
 
@@ -213,7 +265,15 @@ def _redis_scan_available() -> bool:
 
 
 def cache_get_tool_catalog(subject_user_id: int, level: int) -> object:
-    """读目录缓存分片（缓存键格式与 _cache_key 一致：代次 + 主体 + 档位）。"""
+    """读取指定主体与档位的目录缓存分片（与 ``_cache_key`` 口径一致）。
+
+    Args:
+        subject_user_id: 执行主体用户 ID。
+        level: 目标风险档位序号。
+
+    Returns:
+        缓存中存储的目录列表；未命中时返回 ``None``。
+    """
     from django.core.cache import cache
 
     epoch = cat._catalog_epoch()

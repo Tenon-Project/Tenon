@@ -5,10 +5,21 @@ from django.core.management.base import BaseCommand
 
 
 class Command(BaseCommand):
+    """在面板启动前执行环境检查、数据库迁移和系统状态同步。"""
+
     help = "检查面板运行环境、迁移数据库并同步系统状态"
     requires_system_checks = []
 
     def handle(self, *args, **options):
+        """依次执行前置检查、数据库迁移和系统状态同步。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 未使用的已解析选项。
+
+        Raises:
+            SystemExit: 当系统状态同步未返回结果时以退出码 75 退出。
+        """
         call_command("check_environment")
         call_command("migrate", interactive=False, skip_checks=False)
 

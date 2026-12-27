@@ -13,9 +13,20 @@ from src.apps.core.runtime_control.panel_local import (
 
 
 class Command(BaseCommand):
+    """同步显式启用的 Panel-local Runtime Host、证书和默认 Pool。"""
+
     help = "同步显式启用的 Panel-local Runtime Host、证书和默认 Pool"
 
     def handle(self, *args, **options):
+        """从 settings 构造 Panel-local 运行时引导配置并执行同步。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 未使用的已解析选项。
+
+        Raises:
+            CommandError: 当读取文件或校验/同步配置失败时抛出。
+        """
         try:
             config = PanelLocalRuntimeBootstrapConfig(
                 ca_certificate_file=Path(

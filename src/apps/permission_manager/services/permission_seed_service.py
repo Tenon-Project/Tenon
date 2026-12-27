@@ -32,6 +32,11 @@ class PermissionSeedService:
     """从各模块 manifest 同步 LP 权限目录，并初始化内置权限组与轨道。"""
 
     def __init__(self, registry: ModuleManifestRegistry | None = None):
+        """初始化播种服务。
+
+        Args:
+            registry: 可选的模块清单注册表；缺省创建新的 ``ModuleManifestRegistry``。
+        """
         self._registry = registry or ModuleManifestRegistry()
 
     def invalidate_all_permission_cache(self) -> None:
@@ -42,6 +47,11 @@ class PermissionSeedService:
 
     @staticmethod
     def _ensure_wildcard_permission(permission_by_code: dict[str, PermissionCode]) -> None:
+        """确保全局 ``*`` 权限目录行存在且处于启用状态。
+
+        Args:
+            permission_by_code: 权限码到 ``PermissionCode`` 行的可变映射缓存。
+        """
         if "*" in permission_by_code:
             return
         current = PermissionCode.objects.select_for_update().filter(code="*").first()
@@ -68,9 +78,10 @@ class PermissionSeedService:
     def sync_tables(self, *, apply_default_groups: bool = True) -> None:
         """同步 manifest 声明的权限目录与内置权限组、继承关系和默认轨道。
 
-        :param apply_default_groups: 是否按内置蓝图重置内置组属性、继承边、节点与轨道。
-            首装安装管线与 ``admin permissions sync --reset-defaults`` 需为 True；
-            日常启动增量同步（``sync_system_state``）必须为 False，避免覆盖管理员手工调整。
+        Args:
+            apply_default_groups: 是否按内置蓝图重置内置组属性、继承边、节点与轨道。
+                首装安装管线与 ``admin permissions sync --reset-defaults`` 需为 True；
+                日常启动增量同步（``sync_system_state``）必须为 False，避免覆盖管理员手工调整。
         """
         from src.apps.permission_manager.services.group_service import _acquire_inheritance_graph_lock
 
@@ -79,6 +90,11 @@ class PermissionSeedService:
             self._sync_tables_locked(apply_default_groups=apply_default_groups)
 
     def _sync_tables_locked(self, *, apply_default_groups: bool = True) -> None:
+        """在持有继承图锁的前提下执行权限目录与内置蓝图同步。
+
+        Args:
+            apply_default_groups: 是否按内置蓝图重置内置默认配置。
+        """
         permission_by_code = PermissionCode.objects.select_for_update().in_bulk(
             [spec.code for manifest in self._registry.manifests for spec in manifest.permissions],
             field_name="code",
@@ -209,7 +225,7 @@ class PermissionSeedService:
         if retired_legacy_rows:
             Log.info(f"已停用旧版权限目录行 {retired_legacy_rows} 条")
 
-        # 同步内置 6 套资源角色模板（增量模式仅补建或同步 builtin 模板定义）
+        # 同步内置 6 套资源角色模板（增量模式仅补建缺失项）
         for rtpl in DEFAULT_RESOURCE_ROLE_TEMPLATES:
             if apply_default_groups:
                 ResourceRoleTemplate.objects.update_or_create(
@@ -241,6 +257,17 @@ class PermissionSeedService:
                 )
 
     def get_group(self, group_key: str) -> PermissionGroup:
+        """按唯一键查询权限组。
+
+        Args:
+            group_key: 权限组键。
+
+        Returns:
+            匹配的 ``PermissionGroup`` 实例。
+
+        Raises:
+            ValueError: ``group_key`` 为空或对应权限组不存在时抛出。
+        """
         normalized_key = str(group_key or "").strip()
         if not normalized_key:
             raise ValueError("权限组 key 不能为空")
@@ -257,6 +284,20 @@ class PermissionSeedService:
         contexts: Mapping[str, object] | None = None,
         expires_at: datetime | None = None,
     ) -> PermissionGroup:
+        """为用户分配或更新指定权限组成员关系。
+
+        Args:
+            user: 目标用户实例。
+            group_key: 待分配的权限组键。
+            contexts: 可选的上下文限定映射。
+            expires_at: 可选的成员关系过期时间。
+
+        Returns:
+            已分配的 ``PermissionGroup`` 实例。
+
+        Raises:
+            ValueError: 用户缺失/未保存或权限组键不存在时抛出。
+        """
         if user is None or not user.pk:
             raise ValueError("用户不存在，无法分配权限组")
         group = self.get_group(group_key)

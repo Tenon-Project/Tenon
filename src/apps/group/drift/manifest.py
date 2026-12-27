@@ -1,4 +1,4 @@
-"""配置漂移检测模块 Manifest。"""
+"""配置漂移检测模块清单定义。"""
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,
@@ -53,12 +53,12 @@ MODULE_MANIFEST = ModuleManifest(
         ),
     ),
     scheduler_jobs=(
-        # 到期检测档派发：按 profile cron/interval 到期触发漂移检测运行。
+        # 到期检测配置派发：按配置的 cron 或间隔到期触发漂移检测运行。
         SchedulerJobSpec(
             "drift.run_due_profiles",
             PermissionRequirement.internal("run_scheduler"),
         ),
-        # 半死态收敛：卡死的漂移运行按阈值收敛 failed。
+        # 半死态收敛：卡死的漂移运行按阈值收敛为失败状态。
         SchedulerJobSpec(
             "drift.sweep_stale_runs",
             PermissionRequirement.internal("run_scheduler"),

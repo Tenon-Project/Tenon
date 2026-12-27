@@ -16,6 +16,17 @@ MAX_PLAYBOOK_DESCRIPTION_LENGTH = 2000
 
 
 def _validate_playbook_description(description: str | None) -> str:
+    """校验 Playbook 描述长度并返回规范化字符串。
+
+    Args:
+        description: 待校验的描述文本。
+
+    Returns:
+        非空的规范化描述字符串。
+
+    Raises:
+        ValueError: 描述长度超过 MAX_PLAYBOOK_DESCRIPTION_LENGTH 时抛出。
+    """
     value = description or ""
     if len(value) > MAX_PLAYBOOK_DESCRIPTION_LENGTH:
         raise ValueError(f"Playbook 描述长度不能超过 {MAX_PLAYBOOK_DESCRIPTION_LENGTH} 字符")
@@ -27,7 +38,16 @@ class TemplateService:
 
     @staticmethod
     def list_templates(*, page: int = 1, page_size: int = 20, search: str = ""):
-        """获取模板列表（分页）。"""
+        """获取模板列表（分页）。
+
+        Args:
+            page: 页码，从 1 开始。
+            page_size: 每页记录数。
+            search: 按名称模糊匹配的关键词。
+
+        Returns:
+            包含 total、page、page_size 与 items 的分页字典。
+        """
         qs = CommandTemplate.objects.all()
         if search:
             qs = qs.filter(name__icontains=search)
@@ -43,7 +63,14 @@ class TemplateService:
 
     @staticmethod
     def get_template(*, template_uuid: str) -> CommandTemplate | None:
-        """根据UUID获取模板。"""
+        """根据 UUID 获取模板。
+
+        Args:
+            template_uuid: 模板 UUID 字符串。
+
+        Returns:
+            命中的 CommandTemplate 实例，不存在时返回 None。
+        """
         return CommandTemplate.objects.filter(uuid=template_uuid).first()
 
     @staticmethod
@@ -52,7 +79,19 @@ class TemplateService:
                         params_schema: list | None = None,
                         audit_level: str = "command",
                         owner_id: int | None = None) -> CommandTemplate:
-        """创建命令模板。"""
+        """创建命令模板。
+
+        Args:
+            name: 模板名称。
+            body: Shell 命令正文。
+            description: 模板描述。
+            params_schema: 参数定义列表。
+            audit_level: 审计级别。
+            owner_id: 创建者用户 ID。
+
+        Returns:
+            新创建的 CommandTemplate 实例。
+        """
         from src.apps.user_manager.util.userUtils import get_user_by_id
         owner = get_user_by_id(owner_id) if owner_id else None
         return CommandTemplate.objects.create(
@@ -67,7 +106,15 @@ class TemplateService:
     @staticmethod
     @transaction.atomic
     def update_template(*, template_uuid: str, **kwargs) -> CommandTemplate | None:
-        """更新命令模板。"""
+        """更新命令模板并递增版本号。
+
+        Args:
+            template_uuid: 模板 UUID 字符串。
+            **kwargs: 可选更新字段（name、body、description、params_schema、audit_level）。
+
+        Returns:
+            更新后的 CommandTemplate 实例，不存在时返回 None。
+        """
         template = CommandTemplate.objects.filter(uuid=template_uuid).first()
         if not template:
             return None
@@ -88,7 +135,14 @@ class TemplateService:
     @staticmethod
     @transaction.atomic
     def delete_template(*, template_uuid: str) -> bool:
-        """删除命令模板。"""
+        """删除命令模板。
+
+        Args:
+            template_uuid: 模板 UUID 字符串。
+
+        Returns:
+            成功删除返回 True，未找到记录返回 False。
+        """
         deleted, _ = CommandTemplate.objects.filter(uuid=template_uuid).delete()
         return deleted > 0
 
@@ -98,6 +152,15 @@ class PlaybookService:
 
     @staticmethod
     def _create_steps(playbook: Playbook, steps: list[dict]) -> None:
+        """校验模板及参数并批量创建 Playbook 步骤。
+
+        Args:
+            playbook: 所属 Playbook 实例。
+            steps: 步骤配置字典列表。
+
+        Raises:
+            ValueError: 引用的主模板或回滚模板不存在，或参数校验失败时抛出。
+        """
         for i, step_data in enumerate(steps):
             template_uuid = step_data.get("template_uuid")
             template = CommandTemplate.objects.filter(uuid=template_uuid).first()
@@ -125,7 +188,16 @@ class PlaybookService:
 
     @staticmethod
     def list_playbooks(*, page: int = 1, page_size: int = 20, search: str = ""):
-        """获取Playbook列表（分页）。"""
+        """获取 Playbook 列表（分页）。
+
+        Args:
+            page: 页码，从 1 开始。
+            page_size: 每页记录数。
+            search: 按名称模糊匹配的关键词。
+
+        Returns:
+            包含 total、page、page_size 与 items 的分页字典。
+        """
         qs = Playbook.objects.all()
         if search:
             qs = qs.filter(name__icontains=search)
@@ -141,7 +213,14 @@ class PlaybookService:
 
     @staticmethod
     def get_playbook(*, playbook_uuid: str) -> Playbook | None:
-        """根据UUID获取Playbook。"""
+        """根据 UUID 获取 Playbook。
+
+        Args:
+            playbook_uuid: Playbook UUID 字符串。
+
+        Returns:
+            预加载步骤与模板关联的 Playbook 实例，不存在时返回 None。
+        """
         return Playbook.objects.filter(uuid=playbook_uuid).prefetch_related(
             "steps__template",
             "steps__rollback_template",
@@ -152,7 +231,17 @@ class PlaybookService:
     def create_playbook(*, name: str, description: str = "",
                         steps: list[dict] | None = None,
                         owner_id: int | None = None) -> Playbook:
-        """创建Playbook。"""
+        """创建 Playbook 及其步骤。
+
+        Args:
+            name: Playbook 名称。
+            description: 描述文本。
+            steps: 可选的初始步骤列表。
+            owner_id: 创建者用户 ID。
+
+        Returns:
+            新创建的 Playbook 实例。
+        """
         from src.apps.user_manager.util.userUtils import get_user_by_id
         owner = get_user_by_id(owner_id) if owner_id else None
         playbook = Playbook.objects.create(
@@ -167,7 +256,15 @@ class PlaybookService:
     @staticmethod
     @transaction.atomic
     def update_playbook(*, playbook_uuid: str, **kwargs) -> Playbook | None:
-        """更新Playbook基础信息。"""
+        """更新 Playbook 基础信息及可选步骤列表。
+
+        Args:
+            playbook_uuid: Playbook UUID 字符串。
+            **kwargs: 可选更新字段（name、description、steps）。
+
+        Returns:
+            更新后的 Playbook 实例，不存在时返回 None。
+        """
         playbook = Playbook.objects.filter(uuid=playbook_uuid).first()
         if not playbook:
             return None
@@ -184,13 +281,27 @@ class PlaybookService:
     @staticmethod
     @transaction.atomic
     def delete_playbook(*, playbook_uuid: str) -> bool:
-        """删除Playbook。"""
+        """删除 Playbook。
+
+        Args:
+            playbook_uuid: Playbook UUID 字符串。
+
+        Returns:
+            成功删除返回 True，未找到记录返回 False。
+        """
         deleted, _ = Playbook.objects.filter(uuid=playbook_uuid).delete()
         return deleted > 0
 
     @staticmethod
     def get_run(*, run_uuid: str) -> PlaybookRun | None:
-        """根据UUID获取Playbook运行记录。"""
+        """根据 UUID 获取 Playbook 运行记录。
+
+        Args:
+            run_uuid: 运行记录 UUID 字符串。
+
+        Returns:
+            预加载关联对象的 PlaybookRun 实例，不存在时返回 None。
+        """
         return PlaybookRun.objects.filter(uuid=run_uuid).select_related(
             "playbook", "target_group", "started_by",
         ).prefetch_related("step_runs__step__template", "step_runs__execute").first()

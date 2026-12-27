@@ -55,6 +55,12 @@ class ToolExecutionError(Exception):
     """编排层错误（工具级错误经 gate 结果路径返回，不走异常）。"""
 
     def __init__(self, code: str, message: str) -> None:
+        """初始化编排层错误。
+
+        Args:
+            code: 机器可读错误码。
+            message: 面向调用方的中文错误说明。
+        """
         self.code = code
         self.message = message
         super().__init__(message)
@@ -90,11 +96,13 @@ _ENUMERATION_NODE_GROUP = "node_group"
 def _key_binding_of(spec: ToolSpec, args: Mapping[str, object]) -> str:
     """判断一次调用能否被资源范围收口。
 
-    Returns
-    -------
-    str
-        ``"node_uuids"``（批量目标）/ ``"target"``（单目标参数）/ 工具声明的
-        枚举类型；``""`` 表示既无目标也无法枚举结果，受限调用必须拒绝。
+    Args:
+        spec: 目标工具声明。
+        args: 工具调用参数字典。
+
+    Returns:
+        ``"node_uuids"``（批量目标）、``"target"``（单目标参数）或工具声明的
+        枚举类型；返回 ``""`` 表示既无目标也无法枚举结果，受限调用必须拒绝。
     """
     batch = args.get("node_uuids")
     if isinstance(batch, (list, tuple)) and batch:
@@ -114,10 +122,17 @@ def _key_binding_of(spec: ToolSpec, args: Mapping[str, object]) -> str:
 
 
 def _scope_allowed_node_uuids(user, key_scope: KeyResourceScope) -> tuple[str, ...] | None:
-    """把资源范围展开成允许的节点 UUID。
+    """将资源范围展开为允许访问的节点 UUID 元组。
 
-    未声明限制时返回 ``None``（未收口）；声明了限制但无命中时返回空 tuple，
+    未声明限制时返回 ``None``（未收口）；声明了限制但无命中时返回空元组，
     下游查询因此得到空集，而不是退回全量。
+
+    Args:
+        user: 执行主体用户实例。
+        key_scope: 解析后的 API Key 资源范围约束。
+
+    Returns:
+        排序后的允许节点 UUID 元组；未受限时返回 ``None``。
     """
     if not key_scope.restricted:
         return None
@@ -159,10 +174,17 @@ def _scope_allowed_group_ids(
     key_scope: KeyResourceScope,
     allowed_node_uuids: tuple[str, ...] | None,
 ) -> tuple[str, ...] | None:
-    """把资源范围展开成允许的集群 ID。
+    """将资源范围展开为允许访问的集群 ID 元组。
 
     未声明限制时返回 ``None``；声明了限制时至少包含显式声明且含允许节点的
     集群，避免 ``group_list`` 退回全量清单。
+
+    Args:
+        key_scope: 解析后的 API Key 资源范围约束。
+        allowed_node_uuids: 已展开的允许节点 UUID 元组（未受限时为 ``None``）。
+
+    Returns:
+        排序后的允许集群 ID 元组；未受限时返回 ``None``。
     """
     if not key_scope.restricted:
         return None
@@ -193,15 +215,21 @@ def _enforce_result_scope(
     allowed_node_uuids: tuple[str, ...] | None,
     allowed_group_ids: tuple[str, ...] | None,
 ) -> Mapping[str, object]:
-    """结果层收口：越界的行被丢弃，顶层单资源越界即拒绝。
+    """在结果层执行二次收口：丢弃越界行，顶层单资源越界即拒绝。
 
     构造性收口已在工具内部（``scope_node_uuids`` / ``scope_group_ids``）生效，
-    这里是双保险：防止某条工具路径绕过上下文直接读全量数据。
+    这里是双保险：防止某条工具路径绕过上下文直接读取全量数据。
 
-    Raises
-    ------
-    McpAuthError
-        结果的顶层目标不在资源范围内（403）。
+    Args:
+        payload: 工具返回的载荷映射。
+        allowed_node_uuids: 允许的节点 UUID 元组；未受限时为 ``None``。
+        allowed_group_ids: 允许的集群 ID 元组；未受限时为 ``None``。
+
+    Returns:
+        经过范围过滤后的载荷映射。
+
+    Raises:
+        McpAuthError: 结果的顶层目标不在资源范围内（403）时抛出。
     """
     if not isinstance(payload, Mapping):
         return payload
@@ -237,11 +265,19 @@ def _find_pending_step_up_grant(
     subject_user_id: int,
     required_level: str,
 ) -> ToolGrant | None:
-    """取该 (client, subject) 最新一条未消费 step-up grant（档级由 validate 核）。
+    """获取指定 ``(client, subject)`` 最新一条未消费的 step-up grant。
 
-    consent 一次签一条；若存在多条候选（理论上不会——exchange 只发一条），
-    取最新一条。候选之外的到期/消费判定交给 ``validate_and_consume`` 原子
-    化处理，这里只做**存在性**预判（决定 403 与错误语义）。
+    consent 一次签发一条；若存在多条候选则取最新一条。到期与消费判定交给
+    ``validate_and_consume`` 原子化处理，这里只做**存在性**预判（决定 403 与
+    错误语义）。
+
+    Args:
+        client_id: API Key 的 ``client_id``。
+        subject_user_id: 执行主体用户 ID。
+        required_level: 目标工具所需的最低风险档位（由 ``validate_and_consume`` 复核）。
+
+    Returns:
+        最新一条未消费的 ``ToolGrant``；不存在时返回 ``None``。
     """
     return (
         ToolGrant.objects.filter(
@@ -256,6 +292,14 @@ def _find_pending_step_up_grant(
 
 
 async def _find_registered_spec(name: str):
+    """在工作线程内按工具名查找当前注册的 ``ToolSpec``。
+
+    Args:
+        name: 工具名称。
+
+    Returns:
+        匹配的 ``ToolSpec``；未找到时返回 ``None``。
+    """
     from src.apps.agent.tools import registry
 
     found = await sync_to_async(registry.find_tool, thread_sensitive=False)(name)
@@ -265,6 +309,14 @@ async def _find_registered_spec(name: str):
 
 
 async def _load_subject(user_id: int) -> User | None:
+    """在工作线程内加载未禁用的执行主体用户。
+
+    Args:
+        user_id: 主体用户 ID。
+
+    Returns:
+        有效的 ``User`` 实例；不存在或已禁用时返回 ``None``。
+    """
     return await sync_to_async(
         lambda: User.objects.filter(pk=user_id, disable=False).first(),
         thread_sensitive=False,
@@ -272,11 +324,17 @@ async def _load_subject(user_id: int) -> User | None:
 
 
 def needs_async_execution(tool_name: str) -> bool:
-    """同步边缘层与 MCP 回调共用：该工具是否需要走 worker 异步路径。
+    """判断指定工具是否必须走 worker 异步执行路径（边缘层与回调共用）。
 
-    DANGER/SYSTEM 无条件异步；READ/ WRITE 按 ``spec.timeout_seconds`` 超
-    同步上限（:data:`SYNC_INLINE_SECONDS`）判。未知工具返回 ``False``
-    （让同步分支回 ``tool_not_found``，语义统一）。
+    DANGER/SYSTEM 无条件异步；READ/WRITE 按 ``spec.timeout_seconds`` 是否超过
+    同步上限（:data:`SYNC_INLINE_SECONDS`）判定。未知工具返回 ``False``（让
+    同步分支统一返回 ``tool_not_found``）。
+
+    Args:
+        tool_name: 目标工具名称。
+
+    Returns:
+        需要异步执行时返回 ``True``，否则返回 ``False``。
     """
     from src.apps.agent.tools import registry
 
@@ -299,14 +357,23 @@ async def prepare_sync_execution(
     resume_approval_id: int | None = None,
     request_id: str | None = None,
 ) -> PreparedCall:
-    """门禁 + 参数规范化 + grant 原子消费。
+    """执行门禁校验、参数规范化与 step-up grant 原子消费。
 
-    Raises
-    ------
-    McpAuthError
-        403 语义：scope 不足 / step-up grant 缺失或校验失败。
-    ToolExecutionError
-        工具不可见（防枚举的 404 语义）/ 主体无效 / 参数非 object。
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        rows: 当前身份可见的工具目录投影元组。
+        name: 目标工具名称。
+        args: 工具调用参数字典。
+        resume_approval_id: 团队审批通过后恢复执行时的审批记录 ID。
+        request_id: 可选的显式请求 ID；缺省生成 UUID。
+
+    Returns:
+        完成门禁校验与授权消费后的 ``PreparedCall`` 实例。
+
+    Raises:
+        McpAuthError: 403 语义——scope 不足、资源范围拒绝或 step-up grant
+            缺失/校验失败时抛出。
+        ToolExecutionError: 工具不可见（防枚举 404 语义）、无实现或主体无效时抛出。
     """
     tool_name = str(name or "").strip()
     tool_args = dict(args or {})
@@ -331,6 +398,11 @@ async def prepare_sync_execution(
 
     # 三层交集收口：主体用户 ResourceAuthzService 权限 ∩ ApiKey.scope_restrictions
     def _check_mcp_resource_scope():
+        """在工作线程内校验主体权限与 API Key 资源范围交集。
+
+        Returns:
+            三元组 ``(allowed, reason, key_scope)``。
+        """
         from src.apps.agent.tools.modes import check_tool_resource_permission
         from src.apps.core.api_key.models import ApiKey
 
@@ -377,7 +449,7 @@ async def prepare_sync_execution(
             raise McpAuthError(
                 403, required_scope=required_scope, description="step-up grant 缺失或已消费"
             )
-        # 原子消费（过期/已消费/档不足/kind 不符/主体不符全在这里 fail-closed）。
+        # 原子消费（过期/已消费/档不足/kind 不符/主体不符均在此处失败关闭）。
         try:
             await sync_to_async(
                 grant_service.validate_and_consume, thread_sensitive=False
@@ -413,7 +485,18 @@ async def prepare_sync_execution(
 
 
 def _build_context(identity, call: PreparedCall) -> ToolContext:
-    """构建服务端派生的 ToolContext（身份不信参数）。"""
+    """构建服务端派生的 ``ToolContext``（不信任调用参数中的身份字段）。
+
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        call: 已通过门禁校验的编排调用事实。
+
+    Returns:
+        绑定执行主体与资源范围的 ``ToolContext``。
+
+    Raises:
+        ToolExecutionError: 执行主体不存在或已禁用时抛出。
+    """
     from src.apps.agent.tools.node_data import visible_node_uuids
     from src.apps.auth.service import is_super_admin_user
     from src.apps.auth.services import two_factor as _twofactor
@@ -449,10 +532,17 @@ def _pre_create_tool_call(
     context: ToolContext,
     call: PreparedCall,
 ) -> int:
-    """prepare 阶段落 ``planned`` 审计投影行；幂等键 = request_id。
+    """在 prepare 阶段写入 ``planned`` 审计投影行（幂等键为 ``request_id``）。
 
-    gate 收尾（成功/失败/拒绝/超时）都会把同一行推到终态；失败路径同样
-    落审计行（"被挡住的尝试"也进审计）。
+    gate 收尾（成功/失败/拒绝/超时）都会把同一行推进至终态；失败路径同样
+    落审计行（被拦截的尝试也进入审计）。
+
+    Args:
+        context: 服务端派生的工具执行上下文。
+        call: 已通过门禁校验的编排调用事实。
+
+    Returns:
+        新创建或已存在的 ``AgentToolCall`` 主键 ID。
     """
     from src.apps.agent import repositories as repo
 
@@ -483,11 +573,23 @@ def _submit_mcp_guard(
     call: PreparedCall,
     context: ToolContext,
 ) -> tuple[str, str]:
-    """把 MCP 预批准登记到 Guard，返回 ``(outcome, guard_id)``。
+    """将 MCP 预批准登记到 Guard，返回 ``(outcome, guard_id)``。
 
-    团队审批（APPROVAL）分支会先把恢复上下文与 task 结果落盘再抛
+    团队审批（APPROVAL）分支会先把恢复上下文与 task 结果落盘再抛出
     :class:`McpGuardPending`；调用方的授权事务已在此前提交，记录不会随
     异常回滚。
+
+    Args:
+        approval: 预创建的 ``AgentApproval`` 记录。
+        call: 已通过门禁校验的编排调用事实。
+        context: 服务端派生的工具执行上下文。
+
+    Returns:
+        二元组 ``(outcome, guard_id)``。
+
+    Raises:
+        McpGuardPending: 需要团队审批挂起等待时抛出。
+        McpAuthError: Guard 判定结果不允许通过且非团队审批时抛出。
     """
     from src.apps.core.guard.contracts import (
         ActorKind,
@@ -575,7 +677,16 @@ def _ensure_pending_approval(
     call: PreparedCall,
     tool_call_id: int,
 ) -> AgentApproval:
-    """创建或复用 MCP 预批准行（PENDING），审批状态由 Guard 决定。"""
+    """创建或复用 MCP 预批准行（PENDING），审批状态由 Guard 决定。
+
+    Args:
+        context: 服务端派生的工具执行上下文。
+        call: 已通过门禁校验的编排调用事实。
+        tool_call_id: 关联的 ``AgentToolCall`` 主键 ID。
+
+    Returns:
+        新建或复用的 ``AgentApproval`` 记录。
+    """
     record = AgentApproval.objects.filter(
         idempotency_key=f"mcp-appr:{call.request_id}"
     ).first()
@@ -594,7 +705,12 @@ def _ensure_pending_approval(
 
 
 def _mark_approval_approved(record: AgentApproval, guard_id: str) -> None:
-    """把 MCP 审批行推进为 APPROVED（幂等）。"""
+    """将 MCP 审批行推进为 ``APPROVED``（幂等）。
+
+    Args:
+        record: 目标 ``AgentApproval`` 记录。
+        guard_id: 关联的 Guard 审批单 ID。
+    """
     record.status = ApprovalStatus.APPROVED
     record.otp_verified = True
     record.metadata = {**(record.metadata or {}), "guard_id": guard_id}
@@ -610,18 +726,27 @@ async def execute_call(
     resume_approval_id: int | None = None,
     request_id: str | None = None,
 ) -> ExecutionResult:
-    """执行一次 MCP 工具调用（sync 路径主体，普通 async 函数）。
+    """执行一次 MCP 工具调用（同步路径主体，普通异步函数）。
 
     事件循环契约：MCP ``on_call_tool`` 回调内直接 ``await``（回调在 SDK 事件
-    循环上）；worker 线程内 ``asyncio.run(...)``。``gate.execute_tool`` 全
-    程 ``sync_to_async(thread_sensitive=False)``，与其所在循环解耦。
+    循环上）；worker 线程内 ``asyncio.run(...)``。``gate.execute_tool`` 全程
+    使用 ``sync_to_async(thread_sensitive=False)``，与外层事件循环解耦。
 
-    Raises
-    ------
-    McpAuthError
-        403（scope 不足 / step-up grant 缺失或消费失败）。
-    ToolExecutionError
-        404 语义（工具不可见 / 无实现 / 主体无效）。
+    Args:
+        identity: 当前请求的 MCP 认证身份。
+        rows: 当前身份可见的工具目录投影元组。
+        name: 目标工具名称。
+        args: 工具调用参数字典。
+        resume_approval_id: 团队审批通过后恢复执行时的审批记录 ID。
+        request_id: 可选的显式请求 ID。
+
+    Returns:
+        经资源范围二次过滤后的 ``ExecutionResult``。
+
+    Raises:
+        McpAuthError: 403 语义（scope 不足 / step-up grant 缺失或消费失败 /
+            结果越界）。
+        ToolExecutionError: 404 语义（工具不可见 / 无实现 / 主体无效 / 审批失效）。
     """
     from src.apps.agent.tools.gate import execute_tool
 
@@ -694,8 +819,8 @@ async def execute_call(
             tool_call_id=result.tool_call_id,
         )
     except Exception:
-        # gate 自身是 fail-safe（超时/权限/参数/异常都转 ExecutionResult，不外抛）；
-        # 能走到这里意味着 gate 外路径崩溃——兜底把审计行推到 failed，防永远
+        # gate 自身故障安全（超时/权限/参数/异常均转为 ExecutionResult，不外抛）；
+        # 能走到这里意味着 gate 外路径崩溃——兜底把审计行推到 failed，防止永远
         # 停在 planned，然后让异常继续冒（worker/MCP 外层各自处理）。
         # 注意：兜底写入也必须在 sync_to_async 线程里做（本函数运行在事件
         # 循环线程，直接 ORM 会命中 SynchronousOnlyOperation）。

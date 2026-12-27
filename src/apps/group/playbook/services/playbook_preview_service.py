@@ -13,6 +13,8 @@ from src.apps.user_manager.models import User
 
 @dataclass(frozen=True)
 class PreviewRisk:
+    """预演命中的单项危险命令风险。"""
+
     pattern_id: str
     pattern_name: str
     matched_line: str
@@ -20,6 +22,14 @@ class PreviewRisk:
 
     @classmethod
     def from_match(cls, match: MatchResult) -> "PreviewRisk":
+        """从危险命令匹配结果构建风险对象。
+
+        Args:
+            match: 危险命令检测器返回的 MatchResult。
+
+        Returns:
+            对应的 PreviewRisk 实例。
+        """
         return cls(
             pattern_id=match.pattern_id,
             pattern_name=match.pattern_name,
@@ -28,6 +38,11 @@ class PreviewRisk:
         )
 
     def to_dict(self) -> dict:
+        """序列化风险对象为字典。
+
+        Returns:
+            包含模式标识、名称与命中详情的字典。
+        """
         return {
             "pattern_id": self.pattern_id,
             "pattern_name": self.pattern_name,
@@ -38,21 +53,35 @@ class PreviewRisk:
 
 @dataclass(frozen=True)
 class PreviewNode:
+    """预演目标节点摘要。"""
+
     uuid: str
     name: str
 
     def to_dict(self) -> dict:
+        """序列化节点摘要为字典。
+
+        Returns:
+            包含节点 UUID 与名称的字典。
+        """
         return {"uuid": self.uuid, "name": self.name}
 
 
 @dataclass(frozen=True)
 class PreviewStep:
+    """预演步骤渲染结果及风险列表。"""
+
     order: int
     name: str
     rendered_command: str
     risks: tuple[PreviewRisk, ...]
 
     def to_dict(self) -> dict:
+        """序列化预演步骤为字典。
+
+        Returns:
+            包含步骤顺序、名称、渲染命令和风险列表的字典。
+        """
         return {
             "order": self.order,
             "name": self.name,
@@ -63,6 +92,8 @@ class PreviewStep:
 
 @dataclass(frozen=True)
 class PlaybookPreview:
+    """Playbook 只读预演整体结果。"""
+
     playbook_uuid: str
     playbook_name: str
     group_id: int
@@ -73,6 +104,11 @@ class PlaybookPreview:
     effective_audit_level: str
 
     def to_dict(self) -> dict:
+        """序列化预演结果为响应字典。
+
+        Returns:
+            包含预演模式、Playbook 信息、目标、步骤与风险摘要的字典。
+        """
         return {
             "mode": "dry_run",
             "playbook": {
@@ -105,6 +141,17 @@ class PlaybookPreviewService:
         actor: User,
         variables: dict,
     ) -> PlaybookPreview:
+        """解析目标集群节点、渲染各步骤命令并检测潜在风险。
+
+        Args:
+            playbook: 待预演的 Playbook 实例。
+            target_group: 目标节点组。
+            actor: 发起预演的用户。
+            variables: 运行时变量字典。
+
+        Returns:
+            包含目标节点、渲染步骤与风险评估的 PlaybookPreview 对象。
+        """
         selection = group_resolver.resolve(target_group, user=actor)
         preview_steps: list[PreviewStep] = []
         all_risks: list[PreviewRisk] = []
