@@ -78,6 +78,7 @@ class AgentChatConsumer(AsyncBaseConsumer):
     sign_outgoing_actions = False
 
     def __init__(self, *args, **kwargs) -> None:
+        """初始化连接级身份与广播组字段。"""
         super().__init__(*args, **kwargs)
         self.user_id: int = 0
         self.username: str = ""
@@ -281,6 +282,11 @@ class AgentChatConsumer(AsyncBaseConsumer):
         """会话是否属于当前连接用户。"""
 
         def check() -> bool:
+            """校验会话存在且属于当前用户。
+
+            Returns:
+                bool: 归属成立返回 True；用户不存在或会话不可见返回 False。
+            """
             from src.apps.user_manager.models import User
 
             user = User.objects.filter(pk=self.user_id).first()

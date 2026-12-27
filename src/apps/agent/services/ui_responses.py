@@ -33,6 +33,17 @@ class UiResponseSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     time_zone = serializers.CharField(max_length=100, default="UTC")
 
     def validate_time_zone(self, value: str) -> str:
+        """校验时区名确实存在。
+
+        Args:
+            value: 客户端提交的 IANA 时区名。
+
+        Returns:
+            str: 校验通过的原值。
+
+        Raises:
+            serializers.ValidationError: 时区名无法解析时抛出。
+        """
         try:
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError) as error:

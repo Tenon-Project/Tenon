@@ -203,6 +203,7 @@ def _sync_mcp_bridge_after_commit() -> None:
     from django.db import transaction as _transaction
 
     def _sync() -> None:
+        """同步 MCP 工具桥接；失败只告警，不影响声明写入结果。"""
         try:
             from src.apps.agent.tools.mcp_bridge import sync_mcp_tools
 

@@ -91,7 +91,7 @@ def test_schema_violation_is_rejected_by_gate():
 
 @pytest.mark.django_db
 def test_handler_forwards_via_fastmcp(monkeypatch):
-    """handler 经 fastmcp 客户端转发调用并回传文本结果。"""
+    """工具处理器经 fastmcp 客户端转发调用并回传文本结果。"""
     make_server()
     mcp_bridge.sync_mcp_tools()
     spec = find_tool(mcp_bridge.tool_name("docs", "search_docs")).spec
@@ -99,25 +99,35 @@ def test_handler_forwards_via_fastmcp(monkeypatch):
     captured: dict[str, object] = {}
 
     class _FakeBlock:
+        """文本内容块替身。"""
+
         type = "text"
         text = "找到 3 篇文档"
 
     class _FakeResult:
+        """MCP 客户端调用结果替身：单块文本、非错误、无结构化内容。"""
+
         content = [_FakeBlock()]
         is_error = False
         structured_content = None
 
     class _FakeClient:
+        """MCP 客户端替身，记录转发用的地址、工具名与参数。"""
+
         def __init__(self, transport: object, timeout: object = None) -> None:
+            """记录传输层地址。"""
             captured["url"] = transport.url
 
         async def __aenter__(self):
+            """进入异步上下文，返回自身。"""
             return self
 
         async def __aexit__(self, *args: object) -> None:
+            """退出异步上下文，不做清理。"""
             return None
 
         async def call_tool_mcp(self, tool: str, arguments: dict) -> _FakeResult:
+            """记录转发的工具名与参数，返回固定文本结果。"""
             captured["tool"] = tool
             captured["arguments"] = arguments
             return _FakeResult()
@@ -141,7 +151,10 @@ def test_handler_reports_connection_failure(monkeypatch):
     spec = find_tool(mcp_bridge.tool_name("docs", "search_docs")).spec
 
     class _BrokenClient:
+        """构造即抛异常的客户端替身，模拟连接被拒。"""
+
         def __init__(self, url: str, timeout: object = None) -> None:
+            """构造时直接抛连接异常。"""
             raise OSError("connection refused")
 
     monkeypatch.setattr("fastmcp.Client", _BrokenClient)

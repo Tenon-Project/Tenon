@@ -347,6 +347,21 @@ def _node_matches_api_key_restrictions(
     allowed_groups: set[str],
     allowed_tags: set[str],
 ) -> bool:
+    """判断节点是否落在 API Key 声明的资源范围内。
+
+    三个维度任一命中即放行：节点直接命中、静态或动态归属命中集群、命中标签。
+    集群维度同时查静态成员表与动态解析表——只查静态表会让规则集群下的节点
+    被误判为越权。
+
+    Args:
+        node_uuid: 待判定的节点标识。
+        allowed_nodes: 允许的节点标识集合。
+        allowed_groups: 允许的节点组标识集合。
+        allowed_tags: 允许的节点标签标识集合。
+
+    Returns:
+        bool: 命中任一维度返回 True；全部未命中返回 False。
+    """
     if node_uuid in allowed_nodes:
         return True
     if allowed_groups:

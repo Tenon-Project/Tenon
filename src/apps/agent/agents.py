@@ -329,6 +329,11 @@ async def _record_denial(
     from asgiref.sync import sync_to_async
 
     def _write() -> int | None:
+        """补写一条被拒绝调用的审计投影行。
+
+        Returns:
+            int | None: 投影行主键；写入失败时为 None。
+        """
         try:
             from src.apps.agent import repositories as repo
             from src.apps.agent.models import ToolCallStatus

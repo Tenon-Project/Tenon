@@ -28,13 +28,16 @@ def in_memory_objects(monkeypatch):
     store: dict[str, bytes] = {}
 
     def fake_upload(object_key: str, payload: bytes) -> bool:
+        """把正文写进内存字典。"""
         store[object_key] = payload
         return True
 
     def fake_download(object_key: str):
+        """按对象键读回正文；不存在时返回 None。"""
         return store.get(object_key)
 
     def fake_delete(object_key: str) -> bool:
+        """从内存字典删除对象。"""
         store.pop(object_key, None)
         return True
 
@@ -294,7 +297,7 @@ def test_purge_by_budget_evicts_only_unreferenced_blocks(in_memory_objects, user
 
 @pytest.mark.django_db
 def test_purge_by_budget_evicts_orphaned_block(in_memory_objects):
-    """refcount == 1 的块（无有效记录引用）可以被预算清理掉。"""
+    """引用计数为 1 的块（无有效记录引用）可以被预算清理掉。"""
     result = audit_store.store_block({"orphan": "no record points here"})
     digest = result.block.sha256
     assert AgentAuditBlock.objects.get(sha256=digest).refcount == 1
@@ -380,6 +383,7 @@ def test_storage_failure_keeps_placeholder_for_retry(in_memory_objects, user, mo
     )
 
     def _boom(_object_key: str, _payload: bytes) -> bool:
+        """模拟对象存储不可用。"""
         raise RuntimeError("对象存储不可用")
 
     monkeypatch.setattr(audit_store, "_upload", _boom)

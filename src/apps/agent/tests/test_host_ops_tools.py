@@ -130,7 +130,10 @@ def test_execute_command_runs_and_respects_disabled_list(db, monkeypatch, superu
     # 校验内部每次实例化 Config 读取禁用列表；替换工厂模拟管理员已配置
     # 禁用规则的状态（与系统设置页同一数据源）。
     class _FakeConfig:
+        """模拟管理员已配置禁用命令列表的系统配置。"""
+
         def __init__(self) -> None:
+            """提供一份带禁用命令列表的配置快照。"""
             self.terminal_audit = SimpleNamespace(disable_command_list="rm -rf")
 
     monkeypatch.setattr("src.apps.setting.entity.Config.config", _FakeConfig)

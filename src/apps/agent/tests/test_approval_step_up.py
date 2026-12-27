@@ -119,6 +119,7 @@ def test_correct_otp_passes_and_grants_window(owner: User, monkeypatch) -> None:
     calls: list[dict] = []
 
     def _fake_verify(user, code, **kwargs):
+        """记录验证入参并固定返回通过。"""
         calls.append({"user": user, "code": code, **kwargs})
         return True
 
@@ -138,6 +139,7 @@ def test_wrong_otp_does_not_grant_window(owner: User, monkeypatch) -> None:
     import src.apps.auth.services.two_factor as two_factor_service
 
     def _fake_verify(user, code, **kwargs):
+        """模拟二次验证失败。"""
         # 被真实实现调用时，只有验证失败才会走到这里；这里模拟失败。
         return False
 
@@ -176,7 +178,7 @@ def _session_grants(session_id: int | None):
 
 @pytest.mark.django_db
 def test_remember_approval_records_session_grant(owner: User) -> None:
-    """`remember` 登记会话级预授权，供后续同工具同参数免审批。"""
+    """勾选记忆后登记会话级预授权，供后续同工具同参数免审批。"""
     approval = _make_approval(
         owner, requires_step_up=False, risk_level="write",
         args={"node_uuid": "n-1"},

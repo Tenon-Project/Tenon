@@ -190,6 +190,14 @@ def perform_action(user:User,session_id:str,data:dict)->AgentSession:
 def _share_text(text:str)->str:
     """分享不携带原消息中的临时下载签名或认证查询参数。"""
     def clean(match:re.Match)->str:
+        """隐藏链接中的凭据与临时签名，保留可读路径。
+
+        Args:
+            match: 命中的链接文本匹配对象。
+
+        Returns:
+            str: 原链接，或替换为「临时链接已隐藏」「无效链接」占位。
+        """
         url=match.group(0)
         try:
             parsed=urlsplit(url)

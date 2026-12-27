@@ -89,6 +89,8 @@ def test_start_creates_projection(user, session, node_and_group, monkeypatch):
         created.update(kwargs)
 
         class _Task:
+            """只带 uuid 的最小任务替身。"""
+
             uuid = "22222222-2222-2222-2222-222222222222"
 
         return _Task()
@@ -208,6 +210,8 @@ def test_stop_uses_host_state_machine(user, session, node_and_group, monkeypatch
         aborted_with.update({"task_uuid": task_uuid, "reason": reason, "actor_id": actor_id})
 
         class _Task:
+            """只带 uuid 的最小任务替身。"""
+
             uuid = task_uuid
 
         return _Task()

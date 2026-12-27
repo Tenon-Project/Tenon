@@ -76,6 +76,7 @@ def test_query_metric_reports_tdengine_unavailable(node, superuser, monkeypatch)
     from src.apps.tdengine.query import TDengineQuery
 
     def boom(*args, **kwargs):
+        """模拟时序库查询失败。"""
         raise RuntimeError("tdengine down")
 
     monkeypatch.setattr(TDengineQuery, "query_node_usage", staticmethod(boom))
@@ -220,13 +221,10 @@ async def test_metrics_tool_missing_uuid_is_rejected(node, superuser):
 async def _resolved(value):
     """把同步返回值包成协程结果（供 monkeypatch 假的 async 查询用）。
 
-    Parameters
-    ----------
-    value:
-        要返回的值。
+    Args:
+        value: 要返回的值。
 
-    Returns
-    -------
+    Returns:
         协程对象。
     """
     return value

@@ -177,6 +177,7 @@ class AgentSession(models.Model):
         ]
 
     def __str__(self) -> str:
+        """会话的显示名。"""
         return f"session:{self.pk}:{self.title[:30]}"
 
 
@@ -255,6 +256,7 @@ class AgentRun(models.Model):
         ]
 
     def __str__(self) -> str:
+        """运行的显示名。"""
         return f"run:{self.pk}:{self.status}"
 
 
@@ -313,6 +315,7 @@ class AgentMessage(models.Model):
         ]
 
     def __str__(self) -> str:
+        """消息的显示名。"""
         return f"message:{self.pk}:{self.role}"
 
 
@@ -392,6 +395,7 @@ class AgentToolCall(models.Model):
         ]
 
     def __str__(self) -> str:
+        """工具调用的显示名。"""
         return f"tool_call:{self.pk}:{self.tool_name}"
 
 
@@ -455,6 +459,7 @@ class AgentApproval(models.Model):
         ]
 
     def __str__(self) -> str:
+        """审批的显示名。"""
         return f"approval:{self.pk}:{self.status}"
 
 
@@ -492,6 +497,7 @@ class AgentJob(models.Model):
         ]
 
     def __str__(self) -> str:
+        """后台任务的显示名。"""
         return f"job:{self.pk}:{self.status}"
 
 
@@ -535,6 +541,7 @@ class AgentRolePermission(models.Model):
         ordering = ["id"]
 
     def __str__(self) -> str:
+        """角色权限规则的显示名。"""
         return f"role_permission:{self.role_id}"
 
 
@@ -576,6 +583,7 @@ class AgentSkill(models.Model):
         ]
 
     def __str__(self) -> str:
+        """技能的显示名。"""
         return f"skill:{self.skill_key}"
 
 
@@ -647,6 +655,7 @@ class AgentMemory(models.Model):
         ]
 
     def __str__(self) -> str:
+        """记忆条目的显示名。"""
         return f"memory:{self.user_id}:{self.name}"
 
 
@@ -682,6 +691,7 @@ class AgentMcpServer(models.Model):
         ]
 
     def __str__(self) -> str:
+        """MCP 连接的显示名。"""
         return f"mcp:{self.server_key}"
 
 
@@ -708,6 +718,7 @@ class AgentMcpCredential(models.Model):
         db_table_comment = "Agent MCP 连接凭据"
 
     def __str__(self) -> str:
+        """MCP 凭据的显示名。"""
         return f"mcp-credential:{self.server_id}"
 
 
@@ -743,6 +754,7 @@ class AgentOperationModule(models.Model):
         ]
 
     def __str__(self) -> str:
+        """操作模块的显示名。"""
         return f"op_module:{self.module_id}"
 
 
@@ -817,6 +829,7 @@ class AgentArtifact(models.Model):
         ]
 
     def __str__(self) -> str:
+        """会话产物的显示名。"""
         return f"artifact:{self.artifact_uuid}"
 
 
@@ -891,6 +904,7 @@ class AgentActivity(models.Model):
         ]
 
     def __str__(self) -> str:
+        """用量活动行的显示名。"""
         return f"activity:{self.pk}:{self.provider_key}/{self.model_name}"
 
 
@@ -924,6 +938,7 @@ class AgentAuditBlock(models.Model):
         ]
 
     def __str__(self) -> str:
+        """正文块的显示名。"""
         return f"block:{self.sha256[:12]}:{self.compressed_bytes}B"
 
 
@@ -980,6 +995,7 @@ class AgentAuditRecord(models.Model):
         ]
 
     def __str__(self) -> str:
+        """审计记录的显示名。"""
         return f"audit_record:{self.pk}"
 
 
@@ -1018,6 +1034,7 @@ class AgentUsageRollup(models.Model):
         ]
 
     def __str__(self) -> str:
+        """用量聚合行的显示名。"""
         return f"rollup:{self.bucket_start:%Y%m%d%H}:{self.model_name}"
 
 
@@ -1051,6 +1068,7 @@ class AgentModelPricing(models.Model):
         ordering = ["model_name"]
 
     def __str__(self) -> str:
+        """定价条目的显示名。"""
         return f"pricing:{self.model_name}"
 
 
@@ -1176,6 +1194,7 @@ class AgentGoal(models.Model):
         ]
 
     def __str__(self) -> str:
+        """持久目标的显示名。"""
         return f"goal:{self.pk}:{self.status}"
 
     def budget_exhausted(self) -> str:
@@ -1298,6 +1317,7 @@ class AgentUserPreference(models.Model):
         verbose_name_plural="Agent 个性化设置"
 
     def __str__(self) -> str:
+        """个性化设置的显示名。"""
         return f"preference:{self.pk}:{self.user_id}"
 
 
@@ -1366,6 +1386,7 @@ class AgentSubagent(models.Model):
         ]
 
     def __str__(self) -> str:
+        """子代理的显示名。"""
         return f"subagent:{self.pk}:{self.role_key}:{self.status}"
 
 
@@ -1424,6 +1445,7 @@ class AgentQuestion(models.Model):
         ]
 
     def __str__(self) -> str:
+        """提问的显示名。"""
         return f"question:{self.pk}:{self.status}"
 
 
@@ -1483,6 +1505,7 @@ class AgentBackgroundTask(models.Model):
         ]
 
     def __str__(self) -> str:
+        """后台执行任务的显示名。"""
         return f"bgtask:{self.pk}:{self.status}"
 
 
@@ -1539,6 +1562,7 @@ class AgentInbox(models.Model):
         ]
 
     def __str__(self) -> str:
+        """跨会话消息的显示名。"""
         return f"inbox:{self.pk}:{self.delivered}"
 
 

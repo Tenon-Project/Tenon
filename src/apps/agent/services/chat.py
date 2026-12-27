@@ -85,6 +85,7 @@ class _TextSegmentTracker:
     tool_offsets: list[int]
 
     def __init__(self) -> None:
+        """初始化正文游标与工具偏移列表。"""
         self.tool_offsets = []
 
     def note_tool_start(self) -> None:
@@ -383,6 +384,12 @@ def _build_profile(owner, session_id, run_id, model=None, event_sink=None) -> "A
     # 正文偏移再广播）。只有这条顶层 run 画像携带 sink；子代理画像不带
     # （轨迹落自己子会话，不能漏进父会话时间线）。
     async def _emit_session_event(event_type: str, payload: Mapping[str, object]) -> None:
+        """把工具实时事件交给本次运行的事件出口。
+
+        Args:
+            event_type: 事件类型。
+            payload: 事件载荷；必须已脱敏。
+        """
         sink = event_sink or (lambda t, p: _broadcast_session_event(str(session_id), t, p))
         await sink(event_type, payload)
 
@@ -521,6 +528,11 @@ async def _load_owner(_consumer) -> Any:
     """
 
     def load():
+        """按连接身份读取用户行。
+
+        Returns:
+            User | None: 用户实例；不存在时 None。
+        """
         from src.apps.user_manager.models import User
 
         return User.objects.filter(pk=_consumer.user_id).first()

@@ -207,6 +207,7 @@ def test_tool_execution_forwards_to_plugin_hook(monkeypatch):
     captured: dict[str, object] = {}
 
     def fake_trigger(_self, caller, target, hook_name, payload):
+        """记录 Hook 调用参数与当次 invocation 的最终用户身份。"""
         invocation = get_current_invocation()
         captured.update({
             "caller": caller,
@@ -248,6 +249,7 @@ def test_tool_execution_converts_plugin_failure_to_failed_outcome(monkeypatch):
     from src.apps.plugin.core.registry import PluginRegistry
 
     def boom(*_args, **_kwargs):
+        """模拟插件 Hook 崩溃。"""
         raise RuntimeError("插件崩溃")
 
     monkeypatch.setattr(PluginRegistry, "trigger_plugin_hook", boom)
@@ -291,7 +293,7 @@ def test_plugin_soft_failure_is_normalized_to_failed_outcome(monkeypatch):
 
 @pytest.mark.django_db
 def test_plugin_pending_approval_is_not_marked_failed(monkeypatch):
-    """`pending_approval` 不是失败——操作已提交、等待域内审批。
+    """待审批不是失败——操作已提交、等待域内审批。
 
     插件用 `success: False` + `status: pending_approval` 表达"已受理待决定"，
     随后会被回调重放。记成失败会让用户以为操作没发生。

@@ -146,7 +146,7 @@ def test_preferences_rejects_invalid_payloads(actors: dict[str, User]) -> None:
 
 @pytest.mark.django_db
 def test_preferences_are_isolated_per_user(actors: dict[str, User]) -> None:
-    """A 的保存不影响 B 的读取，也不存在跨用户写入口。"""
+    """甲的保存不影响乙的读取，也不存在跨用户写入口。"""
     member_client = client_for(actors["member"])
     admin_client = client_for(actors["admin"])
     with patch("src.apps.agent.services.user_preferences._audit"):
@@ -213,6 +213,7 @@ def test_get_for_user_survives_concurrent_create_race(actors: dict[str, User], m
     AgentUserPreference.objects.create(user=user)
 
     def racing_get_or_create(*args: object, **kwargs: object) -> tuple[AgentUserPreference, bool]:
+        """模拟唯一约束冲突，触发兜底重取路径。"""
         # 真实竞态里败方的 create 在唯一约束上失败；库里此时已有对方建的行。
         raise IntegrityError("duplicate key value violates unique constraint")
 

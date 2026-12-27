@@ -29,6 +29,7 @@ def _spec(name: str = "echo") -> ToolSpec:
     """一个只读、无审批、无权限要求的桩工具。"""
 
     def handler(args: Mapping[str, object], context) -> Mapping[str, object]:
+        """原样回显入参的桩 handler。"""
         return {"echo": dict(args)}
 
     return ToolSpec(
@@ -68,6 +69,7 @@ def _recording_sink() -> list[tuple[str, Mapping[str, object]]]:
     recorded: list[tuple[str, Mapping[str, object]]] = []
 
     async def sink(event_type: str, payload: Mapping[str, object]) -> None:
+        """把事件追加进记录列表。"""
         recorded.append((event_type, payload))
 
     return recorded, sink
@@ -193,6 +195,7 @@ async def test_invoke_without_sink_still_records(actor: User) -> None:
 async def test_invoke_failure_emits_failed_status(actor: User) -> None:
     """工具执行失败：结束事件带 failed 状态与错误，不吞异常。"""
     def boom(args: Mapping[str, object], context) -> Mapping[str, object]:
+        """抛出底层失败，模拟工具执行异常。"""
         raise RuntimeError("底层失败")
 
     recorded, sink = _recording_sink()
@@ -218,6 +221,7 @@ async def test_invoke_failure_emits_failed_status(actor: User) -> None:
 async def test_invoke_sink_failure_does_not_break_execution(actor: User) -> None:
     """事件出口本身故障时工具执行不受影响（体验增强不能反噬主链路）。"""
     async def broken_sink(event_type: str, payload: Mapping[str, object]) -> None:
+        """模拟事件出口自身故障。"""
         raise RuntimeError("channel layer 不可用")
 
     profile = _profile(actor, event_sink=broken_sink)
@@ -244,6 +248,7 @@ async def test_invoke_uncaught_exception_emits_failed_and_reraises(
     from src.apps.agent import agents as agents_module
 
     async def broken_execute(*args: object, **kwargs: object) -> None:
+        """模拟执行委托崩溃，验证终态事件兜底。"""
         raise RuntimeError("执行委托崩溃")
 
     monkeypatch.setattr(agents_module, "execute_tool", broken_execute)
@@ -265,7 +270,11 @@ async def test_invoke_uncaught_exception_emits_failed_and_reraises(
 
 @pytest.mark.django_db(transaction=True)
 def test_profile_with_render_inputs_preserves_event_sink(monkeypatch: pytest.MonkeyPatch, actor: User) -> None:
-    """`build_agent` 重建画像时必须保留事件出口，否则实时事件静默丢失。"""
+    """重建画像时必须保留事件出口，否则实时事件静默丢失。
+
+    `build_agent` 会按工具数重建画像，事件出口若没带过去，工具调用就只剩
+    落库记录，前端收不到实时卡片。
+    """
     from src.apps.agent import agents
 
     recorded, sink = _recording_sink()

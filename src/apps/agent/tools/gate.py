@@ -257,6 +257,14 @@ async def execute_tool(
         # 统一资源级权限门禁（覆盖直接执行、审批后恢复执行与子 Agent）：
         # 在实际执行 handler 之前由宿主 ResourceAuthzService 校验目标节点/集群权限。
         def _check_resource_gate() -> tuple[bool, str]:
+            """校验执行主体对目标资源的访问权。
+
+            必须在 handler 执行前完成：权限拒绝要落审计投影，而投影在
+            `_finalize` 里写，届时已经拿不到拒绝原因的分类。
+
+            Returns:
+                tuple[bool, str]: 是否放行与拒绝原因。
+            """
             from src.apps.agent.tools.modes import check_tool_resource_permission
             from src.apps.user_manager.models import User
 
@@ -466,6 +474,11 @@ async def _settle_audit(
     from asgiref.sync import sync_to_async as _sync_to_async
 
     def _write() -> int | None:
+        """写入或更新审计投影行。
+
+        Returns:
+            int | None: 投影行主键；写入失败时为 None。
+        """
         try:
             from src.apps.agent import repositories as repo
             from src.apps.agent.security.sanitizer import sanitize_payload

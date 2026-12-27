@@ -13,6 +13,7 @@ from src.apps.agent.tools.gate import execute_tool
 
 @pytest.fixture(autouse=True)
 def _use_locmem_cache(settings):
+    """把缓存切到本地内存实现并清空，避免用例依赖 Redis。"""
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     cache.clear()
 
@@ -50,6 +51,7 @@ def dispatched(monkeypatch):
     from src.apps.node_manager.rpc import default_command_rpc, default_file_rpc
 
     def fake_file_action(node_uuid, operation, payload=None, *, actor_user_id=None, request_id=None):
+        """记录文件 RPC 的派发消息并返回固定成功结果。"""
         req_id = request_id or (payload or {}).get("request_id") or "file-req-1"
         sent.append({
             "kind": "file",
@@ -74,6 +76,7 @@ def dispatched(monkeypatch):
         max_output_lines=10_000,
         actor_user_id=None,
     ):
+        """记录 shell 命令的派发消息并返回固定成功结果。"""
         sent.append({
             "kind": "shell",
             "node_uuid": node_uuid,
@@ -223,7 +226,7 @@ def test_fetch_result_failure_carries_error(node, superuser, dispatched):
 
 
 def test_fetch_shell_command_running_then_completed(node, superuser, dispatched):
-    """shell 命令走命令句柄：completed 带 stdout/exit_code。"""
+    """命令行走命令句柄：完成态带标准输出与退出码。"""
     from src.apps.plugin.core.port_adapters import _command_handle_cache_key
 
     dev_data.dispatch_node_command(
