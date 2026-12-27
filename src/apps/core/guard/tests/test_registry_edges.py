@@ -30,12 +30,15 @@ class _Handlers:
     """完整处理器。"""
 
     def summary(self, payload):
+        """返回确认摘要文本。"""
         return "demo"
 
     def preview(self, payload, risk):
+        """返回预览信息块。"""
         return PreviewBundle(blocks=(Summary(text="demo"),))
 
     def execute(self, context):
+        """执行确认操作（测试中为空实现）。"""
         return None
 
 
@@ -67,12 +70,16 @@ def test_build_registry_rejects_invalid_kinds() -> None:
         build_registry([_kind(handlers=object)])
 
     class _NoSummary:
+        """缺少 summary 的处理器桩。"""
+
         execute = _Handlers.execute
 
     with pytest.raises(GuardRegistryError):
         build_registry([_kind(handlers=_NoSummary)])
 
     class _BadSummary:
+        """summary 非可调用对象的处理器桩。"""
+
         summary = 1
         execute = _Handlers.execute
 
@@ -86,6 +93,8 @@ def test_build_registry_validates_execution_modes_and_hooks() -> None:
         build_registry([_kind(interactive_capable=False, async_capable=False)])
 
     class _NoExecute:
+        """缺少 execute 的处理器桩。"""
+
         summary = _Handlers.summary
 
     with pytest.raises(GuardRegistryError):

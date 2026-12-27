@@ -21,6 +21,7 @@ def build_request_context(request, principal: AuthPrincipal | None = None) -> Re
 
 
 def _get_client_ip(request) -> str:
+    """提取客户端 IP：优先取 X-Forwarded-For 首段，否则回退 REMOTE_ADDR。"""
     x_forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
     if x_forwarded:
         return x_forwarded.split(",")[0].strip()

@@ -41,6 +41,7 @@ class HasChangeSettingsPermission(BasePermission):
     """限制 LLM 连接器管理接口只能由 LLM 管理员或系统设置管理员访问。"""
 
     def has_permission(self, request, view) -> bool:
+        """请求用户具备任一 LLM 管理权限码时放行。"""
         user = request.user
         if user is None:
             return False
@@ -56,6 +57,7 @@ class HasLlmCatalogPermission(BasePermission):
     """
 
     def has_permission(self, request, view) -> bool:
+        """请求用户具备任一 LLM 目录权限码时放行。"""
         user = request.user
         if user is None:
             return False
@@ -196,6 +198,7 @@ def _connector_option_public(connector: dict) -> dict:
 
 
 def _as_bool(value, *, default: bool = False) -> bool:
+    """把查询参数值解释为布尔：None 取默认值，其余按常见真值字面量判断。"""
     if value is None:
         return default
     if isinstance(value, bool):
@@ -302,10 +305,8 @@ def _authorize_relay(request: HttpRequest):
     - 跨进程客户端：`X-LLM-Relay-Ticket` 提供票据（一次性票据或长会话票据）
     - 浏览器/同源调用：JWT（已由中间件写入 request.user）
 
-    Returns
-    -------
-    tuple[RelayTicket, None] | tuple[None, Response]
-        成功时返回票据，失败时返回错误响应。
+    Returns:
+        成功时返回票据（错误响应为 None），失败时返回错误响应（票据为 None）。
     """
     from src.apps.core.llm.relay import (
         RelayError,

@@ -1,3 +1,4 @@
+"""认证相关验证码 Hook：登录失败计数与阈值控制、登录/找回密码入口的验证码强制校验。"""
 from __future__ import annotations
 
 from typing import Any
@@ -48,6 +49,15 @@ def _atomic_increment(key: str, ttl_seconds: int) -> int:
 
 
 def get_login_failure_count(ip: str, username: str = "") -> int:
+    """读取累计登录失败次数。
+
+    Args:
+        ip: 客户端 IP。
+        username: 用户名，为空时仅按 IP 维度计数。
+
+    Returns:
+        累计失败次数；无记录时返回 0。
+    """
     return int(cache.get(_failure_key(ip, username)) or 0)
 
 
@@ -62,10 +72,27 @@ def record_login_ip_failure(ip: str, ttl_seconds: int = 300) -> int:
 
 
 def clear_login_failure(ip: str, username: str = "") -> None:
+    """清除登录失败计数记录。
+
+    Args:
+        ip: 客户端 IP。
+        username: 用户名，为空时仅清除 IP 维度记录。
+    """
     cache.delete(_failure_key(ip, username))
 
 
 def enforce_login_captcha(request, username: str, failed_count: int):
+    """登录入口按失败次数阈值强制执行验证码校验。
+
+    Args:
+        request: 登录请求对象。
+        username: 登录用户名。
+        failed_count: 当前累计失败次数。
+
+    Returns:
+        无需验证码或已验证通过时返回 None（放行）；否则返回带验证码
+        challenge 的失败响应。
+    """
     result = _run_login_captcha_check(request, username, failed_count, include_request_data=True)
     if not isinstance(result, dict) or not result.get("required"):
         return None
@@ -181,6 +208,16 @@ def get_required_captcha_challenge(request) -> dict[str, Any] | None:
 
 
 def get_login_captcha_challenge(request, username: str, failed_count: int) -> dict[str, Any] | None:
+    """获取登录页所需的验证码 challenge。
+
+    Args:
+        request: 登录请求对象。
+        username: 登录用户名。
+        failed_count: 当前累计失败次数。
+
+    Returns:
+        无需验证码或已验证时返回 None；否则返回含 requireCaptcha 与 captcha 的字典。
+    """
     result = _run_login_captcha_check(request, username, failed_count, include_request_data=False)
     if not isinstance(result, dict) or not result.get("required") or result.get("verified"):
         return None
@@ -193,6 +230,17 @@ def _run_login_captcha_check(
     failed_count: int,
     include_request_data: bool = True,
 ) -> dict[str, Any] | None:
+    """组装上下文并调用验证码注册表的登录前校验 Hook。
+
+    Args:
+        request: 请求对象。
+        username: 用户名。
+        failed_count: 累计失败次数。
+        include_request_data: 是否携带请求体数据到上下文。
+
+    Returns:
+        Hook 结果字典；注册表异常时返回 None（按未启用处理）。
+    """
     payload = {
         "stage": "before_password_verify",
         "username": username,
@@ -209,6 +257,15 @@ def _run_login_captcha_check(
 
 
 def _failure_key(ip: str, username: str = "") -> str:
+    """构造登录失败计数的缓存键（IP 维度，可选叠加用户名）。
+
+    Args:
+        ip: 客户端 IP。
+        username: 用户名，为空时键仅含 IP。
+
+    Returns:
+        缓存键字符串。
+    """
     normalized_ip = str(ip or "unknown").strip() or "unknown"
     normalized_username = str(username or "").strip().lower()
     if normalized_username:
@@ -217,10 +274,19 @@ def _failure_key(ip: str, username: str = "") -> str:
 
 
 def _is_provider_error_code(code) -> bool:
+    """判断错误码是否属于验证码服务商错误（CAPTCHA_PROVIDER_ 前缀）。"""
     return str(code or "").startswith("CAPTCHA_PROVIDER_")
 
 
 def _public_headers(request) -> dict[str, str]:
+    """提取白名单内的公开请求头，供验证码插件上下文使用。
+
+    Args:
+        request: 请求对象。
+
+    Returns:
+        非空的白名单请求头字典。
+    """
     names = (
         "HTTP_USER_AGENT",
         "HTTP_ACCEPT_LANGUAGE",

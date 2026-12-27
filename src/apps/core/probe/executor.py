@@ -211,11 +211,13 @@ class _PinnedProbeSession:
     """
 
     def __init__(self, *, address: str, host: str, port: int):
+        """保存固定连接的地址与原始主机名、端口。"""
         self._address = address
         self._host = host
         self._port = port
 
     def __enter__(self):
+        """构造并返回把连接固定到已校验地址的 requests 会话。"""
         import requests
         from requests.adapters import HTTPAdapter
         from urllib3 import PoolManager
@@ -225,23 +227,36 @@ class _PinnedProbeSession:
         address = self._address
 
         class _PinnedConnection(HTTPConnection):
+            """把连接目标固定为已校验地址的 HTTP 连接。"""
+
             def _new_conn(self):
+                """以固定地址替代主机名建立连接。"""
                 self._dns_host = address
                 return super()._new_conn()
 
         class _PinnedHttpsConnection(HTTPSConnection):
+            """把连接目标固定为已校验地址的 HTTPS 连接。"""
+
             def _new_conn(self):
+                """以固定地址替代主机名建立 TLS 连接。"""
                 self._dns_host = address
                 return super()._new_conn()
 
         class _PinnedPool(HTTPConnectionPool):
+            """使用固定地址连接类的 HTTP 连接池。"""
+
             ConnectionCls = _PinnedConnection
 
         class _PinnedHttpsPool(HTTPSConnectionPool):
+            """使用固定地址连接类的 HTTPS 连接池。"""
+
             ConnectionCls = _PinnedHttpsConnection
 
         class _PinnedAdapter(HTTPAdapter):
+            """把固定地址连接池挂载到会话的适配器。"""
+
             def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+                """构造 PoolManager 并替换为固定地址连接池。"""
                 # ``pool_classes_by_scheme`` 只能在 PoolManager 构造后替换：
                 # 作为关键字参数透传会进入 urllib3 的 pool key 归一化，
                 # 触发 ``PoolKey.__new__() unexpected keyword argument``。
@@ -264,6 +279,7 @@ class _PinnedProbeSession:
         return session
 
     def __exit__(self, exc_type, exc, tb):
+        """关闭会话并保留异常传播。"""
         self._session.close()
         return False
 
@@ -709,10 +725,16 @@ def execute_probe(
 ) -> ProbeResult:
     """执行单次探测并返回结构化结论。
 
-    :param target: 探测目标。
-    :param options: 探测选项；``None`` 表示使用默认值。
-    :param allow_private_network: 出口声明值，不参与宿主探测的 IP 归属判断。
-    :return: 探测结论；任何内部异常都转换为 ``internal_error`` 结果。
+    Args:
+        target: 探测目标。
+        options: 探测选项；``None`` 表示使用默认值。
+        allow_private_network: 出口声明值，不参与宿主探测的 IP 归属判断。
+
+    Returns:
+        探测结论；任何内部异常都转换为 ``internal_error`` 结果。
+
+    Raises:
+        TypeError: target 不是 ProbeTarget 或 options 不是 ProbeOptions/None。
     """
     if not isinstance(target, ProbeTarget):
         raise TypeError("target 必须是 ProbeTarget")
@@ -746,7 +768,14 @@ def validate_target_for_egress(
     先校验初始目标的主机和端口白名单，再检查目标能否解析。
     ``allow_private_network`` 不限制宿主探测的地址范围。
 
-    :raises SSRFBlockedError: 目标不在出口允许范围内。
+    Args:
+        target: 探测目标。
+        allow_private_network: 出口声明值，不参与宿主探测的 IP 归属判断。
+        hosts: 允许的出口主机白名单（支持通配）；空表示不限制。
+        ports: 允许的出口端口白名单；空表示不限制。
+
+    Raises:
+        SSRFBlockedError: 目标不在出口允许范围内。
     """
     host = target.host.strip().lower().rstrip(".")
     if hosts and not _host_allowed(host, hosts):

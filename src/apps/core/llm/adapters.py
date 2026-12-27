@@ -24,6 +24,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """拒绝所有 HTTP 重定向，防止合法端点被劫持到内网地址。"""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102 - urllib 协议方法
+        """恒返回 None，拒绝 urllib 跟随任何重定向。"""
         return None
 
 
@@ -35,18 +36,12 @@ class AdapterError(RuntimeError):
 class AdapterRequest:
     """一次模型构建请求。
 
-    Attributes
-    ----------
-    connector_id:
-        协议标识（openai-compatible / openai-responses / anthropic-compatible）。
-    base_url:
-        供应商端点地址。
-    api_key:
-        已解密的凭据明文；只在本对象生命周期内存在。
-    model_name:
-        模型标识。
-    options:
-        协议特定参数，例如 ``thinking_mode``。
+    Attributes:
+        connector_id: 协议标识（openai-compatible / openai-responses / anthropic-compatible）。
+        base_url: 供应商端点地址。
+        api_key: 已解密的凭据明文；只在本对象生命周期内存在。
+        model_name: 模型标识。
+        options: 协议特定参数，例如 ``thinking_mode``。
     """
 
     connector_id: str
@@ -58,10 +53,8 @@ class AdapterRequest:
     def require(self) -> None:
         """校验构建模型的最小必要条件。
 
-        Raises
-        ------
-        AdapterError
-            端点、凭据或模型名缺失时抛出，并指明缺哪一项。
+        Raises:
+            AdapterError: 端点、凭据或模型名缺失时抛出，并指明缺哪一项。
         """
         missing = [
             label for label, value in (
@@ -98,14 +91,10 @@ class ProtocolAdapter(Protocol):
 def _api_base_url(base_url: str) -> str:
     """把端点补成以 /v1 结尾的 API 根。
 
-    Parameters
-    ----------
-    base_url:
-        管理员填写的端点，可能带或不带 ``/v1``。
+    Args:
+        base_url: 管理员填写的端点，可能带或不带 ``/v1``。
 
-    Returns
-    -------
-    str
+    Returns:
         以 ``/v1`` 结尾的地址。
     """
     url = str(base_url or "").strip().rstrip("/")
@@ -122,14 +111,10 @@ def _provider_base_url(base_url: str) -> str:
     Anthropic SDK 会自己拼 ``/v1/messages``，若端点已带 ``/v1`` 会变成
     ``/v1/v1/messages``，因此这里剥掉。
 
-    Parameters
-    ----------
-    base_url:
-        管理员填写的端点。
+    Args:
+        base_url: 管理员填写的端点。
 
-    Returns
-    -------
-    str
+    Returns:
         不含末尾 ``/v1`` 的地址；为空时返回空串（由 SDK 用默认值）。
     """
     url = str(base_url or "").strip().rstrip("/")
@@ -141,14 +126,10 @@ def _provider_base_url(base_url: str) -> str:
 def _thinking_mode(options: Mapping[str, object]) -> str:
     """读取思考档位参数。
 
-    Parameters
-    ----------
-    options:
-        协议特定参数。
+    Args:
+        options: 协议特定参数。
 
-    Returns
-    -------
-    str
+    Returns:
         ``auto`` / ``off`` / ``low`` / ``medium`` / ``high`` / ``max`` / ``xhigh``。
     """
     value = str(options.get("thinking_mode") or "auto").strip().lower()
@@ -163,16 +144,11 @@ def _model_settings_for_reasoning(model_name: str, thinking_mode: str) -> dict[s
     不同模型族的参数名不一致，这里按模型名特征分流；识别不了的模型返回
     ``None``，让厂商用自己的默认值（最安全）。
 
-    Parameters
-    ----------
-    model_name:
-        模型标识。
-    thinking_mode:
-        思考档位。
+    Args:
+        model_name: 模型标识。
+        thinking_mode: 思考档位。
 
-    Returns
-    -------
-    dict[str, object] | None
+    Returns:
         可直接作为 ``extra_body`` 的参数；``auto`` 或无法识别时返回 None。
     """
     if thinking_mode == "auto":
@@ -209,14 +185,10 @@ def _shared_model_settings(options: Mapping[str, object]) -> dict[str, object]:
     只透传白名单键：未知键被忽略比让 pydantic_ai 报错更合适（网关可能带
     业务侧的自定义字段），但白名单要覆盖真正影响请求行为的项。
 
-    Parameters
-    ----------
-    options:
-        网关传入的额外参数。
+    Args:
+        options: 网关传入的额外参数。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         可直接并入 `settings=` 的字典；无有效项时为空。
     """
     if not isinstance(options, Mapping):
@@ -248,14 +220,10 @@ class OpenAICompatibleAdapter:
     def build_model(self, request: AdapterRequest) -> Any:
         """构建 OpenAI Chat 模型。
 
-        Parameters
-        ----------
-        request:
-            构建请求。
+        Args:
+            request: 构建请求。
 
-        Returns
-        -------
-        Any
+        Returns:
             pydantic_ai 的 OpenAI Chat 模型实例。
         """
         request.require()
@@ -363,18 +331,12 @@ def _fetch_models(
 ) -> dict[str, object]:
     """向厂商端点拉取模型清单。
 
-    Parameters
-    ----------
-    base_url:
-        以 ``/v1`` 结尾的 API 根。
-    api_key:
-        凭据明文，用于错误脱敏时避免回显。
-    headers:
-        厂商鉴权头。
+    Args:
+        base_url: 以 ``/v1`` 结尾的 API 根。
+        api_key: 凭据明文，用于错误脱敏时避免回显。
+        headers: 厂商鉴权头。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         ``{"ok": bool, "models": [{name, display_name}], "message": str}``。
     """
     import json
@@ -456,20 +418,14 @@ ADAPTERS: dict[str, ProtocolAdapter] = {
 def get_adapter(connector_id: str) -> ProtocolAdapter:
     """按协议标识取适配器。
 
-    Parameters
-    ----------
-    connector_id:
-        协议标识。
+    Args:
+        connector_id: 协议标识。
 
-    Returns
-    -------
-    ProtocolAdapter
+    Returns:
         对应适配器。
 
-    Raises
-    ------
-    AdapterError
-        协议未注册时抛出，并列出可用协议。
+    Raises:
+        AdapterError: 协议未注册时抛出，并列出可用协议。
     """
     key = str(connector_id or "").strip()
     adapter = ADAPTERS.get(key)
@@ -483,9 +439,7 @@ def get_adapter(connector_id: str) -> ProtocolAdapter:
 def list_adapters() -> list[dict[str, str]]:
     """列出所有内置协议，供供应商表单的下拉选项使用。
 
-    Returns
-    -------
-    list[dict[str, str]]
+    Returns:
         ``[{"connector_id": ..., "display_name": ...}]``。
     """
     return [

@@ -29,12 +29,15 @@ class _Handlers:
     """占位处理器。"""
 
     def summary(self, payload):
+        """返回摘要占位文本。"""
         return "demo"
 
     def preview(self, payload, risk):
+        """返回预览占位块。"""
         return PreviewBundle(blocks=(Summary(text="demo"),))
 
     def execute(self, context):
+        """占位执行器，不做任何事。"""
         return None
 
 
@@ -155,6 +158,7 @@ def test_async_supports_sync_and_coroutine_assessors() -> None:
     kind = _kind(assessors=("plain", "coro"))
 
     async def _coro(kind, payload):
+        """协程评估器：返回 HIGH 风险发现。"""
         return RiskFinding(assessor_id="coro", risk=Risk.HIGH, explanation="high")
 
     registry = build_registry(
@@ -185,9 +189,11 @@ def test_async_assessor_failure_and_timeout(monkeypatch) -> None:
     kind = _kind(assessors=("boom", "slow"))
 
     async def _boom(kind, payload):
+        """协程评估器：直接抛出异常。"""
         raise RuntimeError("boom")
 
     async def _slow(kind, payload):
+        """协程评估器：休眠超过超时窗口后返回 CRITICAL 发现。"""
         await asyncio.sleep(0.3)
         return RiskFinding(assessor_id="slow", risk=Risk.CRITICAL, explanation="slow")
 

@@ -36,6 +36,7 @@ class PendingResultStore:
     CLEANUP_INTERVAL = 60  # 秒
 
     def __init__(self):
+        """初始化进程内 Future 登记表与清理时间戳。"""
         self._futures: dict[str, tuple[asyncio.Future, float]] = {}
         self._last_cleanup: float = time.monotonic()
 

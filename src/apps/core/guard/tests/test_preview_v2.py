@@ -335,17 +335,24 @@ def test_parse_plugin_preview_valid_and_rejects_unknown_type_or_fields() -> None
 
 @dataclass(frozen=True)
 class _PhrasePayload:
+    """测试用 payload：仅含名称字段。"""
+
     name: str
 
 
 class _PhraseHandlers:
+    """占位处理器：按 payload 名称生成摘要与预览。"""
+
     def summary(self, payload):
+        """返回带名称的摘要占位文本。"""
         return f"op:{payload.get('name')}"
 
     def preview(self, payload, risk):
+        """返回以名称为文本的预览块。"""
         return PreviewBundle(blocks=(Summary(text=str(payload.get("name") or "")),))
 
     def execute(self, ctx):
+        """占位执行器，不做任何事。"""
         return None
 
 

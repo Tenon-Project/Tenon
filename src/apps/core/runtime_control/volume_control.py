@@ -1,3 +1,5 @@
+"""资源卷（volume）生命周期控制：恢复点创建、卷迁移、恢复与删除。"""
+
 from __future__ import annotations
 
 import re
@@ -14,6 +16,8 @@ from .models import (
 
 
 class RuntimeVolumeControlError(RuntimeError):
+    """资源卷控制操作失败时抛出的错误。"""
+
     pass
 
 
@@ -114,6 +118,18 @@ _EXPECTED_STATUS = {
 
 
 def _uuid(value: object, field: str) -> str:
+    """校验字段为规范形式的 UUID 字符串并原样返回。
+
+    Args:
+        value: 待校验的字段值。
+        field: 字段名，用于错误信息。
+
+    Returns:
+        规范化后的 UUID 字符串。
+
+    Raises:
+        ValueError: 值不是字符串、无法解析为 UUID 或非规范形式。
+    """
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a UUID")
     try:
@@ -126,12 +142,40 @@ def _uuid(value: object, field: str) -> str:
 
 
 def _positive(value: object, field: str) -> int:
+    """校验字段为 1 到 1_000_000 之间的正整数并返回。
+
+    Args:
+        value: 待校验的字段值。
+        field: 字段名，用于错误信息。
+
+    Returns:
+        校验通过的正整数。
+
+    Raises:
+        ValueError: 值为布尔、非整数或超出允许范围。
+    """
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1_000_000:
         raise ValueError(f"{field} is invalid")
     return value
 
 
 def _reference(value: object, field: str, schemes: set[str]) -> str:
+    """校验字段为安全受控的引用 URL 并返回。
+
+    要求：scheme 在允许集合内、有 netloc、不含凭据/查询/片段，
+    路径段不得出现空段或 `.`/`..`。
+
+    Args:
+        value: 待校验的字段值。
+        field: 字段名，用于错误信息。
+        schemes: 允许的 URL scheme 集合。
+
+    Returns:
+        校验通过的引用字符串。
+
+    Raises:
+        ValueError: 值非字符串、为空、超长或不符合引用格式。
+    """
     if not isinstance(value, str) or not value or len(value) > 500:
         raise ValueError(f"{field} is invalid")
     parsed = urlsplit(value)
@@ -149,11 +193,19 @@ def _reference(value: object, field: str, schemes: set[str]) -> str:
 
 
 class RuntimeVolumeControlService:
+    """资源卷控制服务：校验卷操作命令并转发至 Runtime 网关执行。"""
+
     def __init__(self, *, gateway_client) -> None:
+        """保存用于执行卷操作的网关客户端。"""
         self._gateway = gateway_client
 
     @classmethod
     def default(cls) -> "RuntimeVolumeControlService":
+        """按全局配置构造默认服务实例。
+
+        Returns:
+            使用默认网关地址与共享密钥构建的服务实例。
+        """
         from .gateway_client import GatewayManagementClient, load_control_secret
         from .config import (
             RUNTIME_CONTROL_SECRET_FILE,
@@ -175,6 +227,19 @@ class RuntimeVolumeControlService:
         owner_plugin_id: str,
         value: object,
     ) -> dict[str, object]:
+        """为资源卷创建恢复点。
+
+        Args:
+            owner_plugin_id: 卷当前绑定的 owner 插件 ID。
+            value: 原始卷操作命令载荷。
+
+        Returns:
+            网关返回的恢复点创建结果（不含 status 字段）。
+
+        Raises:
+            ValueError: 命令字段校验失败。
+            RuntimeVolumeControlError: owner、放置、主机状态或网关响应校验失败。
+        """
         command = self._parse(value, "recovery.create")
         return self._execute(owner_plugin_id, command, "recovery.create")
 
@@ -184,6 +249,19 @@ class RuntimeVolumeControlService:
         owner_plugin_id: str,
         value: object,
     ) -> dict[str, object]:
+        """对资源卷执行配置/卷 schema 版本迁移。
+
+        Args:
+            owner_plugin_id: 卷当前绑定的 owner 插件 ID。
+            value: 原始卷操作命令载荷。
+
+        Returns:
+            网关返回的迁移结果（不含 status 字段）。
+
+        Raises:
+            ValueError: 命令字段校验失败。
+            RuntimeVolumeControlError: owner、放置、主机状态或网关响应校验失败。
+        """
         command = self._parse(value, "migrate")
         return self._execute(owner_plugin_id, command, "migrate")
 
@@ -193,6 +271,19 @@ class RuntimeVolumeControlService:
         owner_plugin_id: str,
         value: object,
     ) -> dict[str, object]:
+        """从恢复点恢复资源卷。
+
+        Args:
+            owner_plugin_id: 卷当前绑定的 owner 插件 ID。
+            value: 原始卷操作命令载荷。
+
+        Returns:
+            网关返回的恢复结果（不含 status 字段）。
+
+        Raises:
+            ValueError: 命令字段校验失败。
+            RuntimeVolumeControlError: owner、放置、主机状态或网关响应校验失败。
+        """
         command = self._parse(value, "recovery.restore")
         return self._execute(owner_plugin_id, command, "recovery.restore")
 
@@ -202,15 +293,54 @@ class RuntimeVolumeControlService:
         owner_plugin_id: str,
         value: object,
     ) -> dict[str, object]:
+        """删除指定的资源卷恢复点。
+
+        Args:
+            owner_plugin_id: 卷当前绑定的 owner 插件 ID。
+            value: 原始卷操作命令载荷。
+
+        Returns:
+            网关返回的删除结果（不含 status 字段）。
+
+        Raises:
+            ValueError: 命令字段校验失败。
+            RuntimeVolumeControlError: owner、放置、主机状态或网关响应校验失败。
+        """
         command = self._parse(value, "recovery.delete")
         return self._execute(owner_plugin_id, command, "recovery.delete")
 
     def delete_volume(self, *, owner_plugin_id: str, value: object) -> dict[str, object]:
+        """删除资源卷。
+
+        Args:
+            owner_plugin_id: 卷当前绑定的 owner 插件 ID。
+            value: 原始卷操作命令载荷。
+
+        Returns:
+            网关返回的删除结果（不含 status 字段）；若资源已无任何放置记录则直接返回删除成功。
+
+        Raises:
+            ValueError: 命令字段校验失败。
+            RuntimeVolumeControlError: owner、放置、主机状态或网关响应校验失败。
+        """
         command = self._parse(value, "delete")
         return self._execute(owner_plugin_id, command, "delete")
 
     @staticmethod
     def _parse(value: object, operation: str) -> dict[str, object]:
+        """按操作类型严格校验并规范化卷操作命令载荷。
+
+        Args:
+            value: 原始命令载荷（Mapping）。
+            operation: 操作类型（recovery.create/migrate/recovery.restore/recovery.delete/delete）。
+
+        Returns:
+            规范化后的命令字典。
+
+        Raises:
+            ValueError: 字段集合不匹配、schema 版本错误、UUID/引用/幂等键/摘要/
+                schema 版本取值或恢复原因非法。
+        """
         fields = {
             "recovery.create": _RECOVERY_FIELDS,
             "migrate": _MIGRATION_FIELDS,
@@ -281,6 +411,20 @@ class RuntimeVolumeControlService:
         command: dict[str, object],
         operation: str,
     ) -> dict[str, object]:
+        """校验 owner、放置与主机前置条件后向网关下发卷操作命令并核验响应。
+
+        Args:
+            owner_plugin_id: 调用方声明的 owner 插件 ID。
+            command: 已解析规范化的命令字典。
+            operation: 操作类型。
+
+        Returns:
+            网关响应中除 status 外的约定字段子集。
+
+        Raises:
+            RuntimeVolumeControlError: owner 非法、当前放置缺失或 owner/卷引用不匹配、
+                主机不可用、存在活跃租约、响应字段/状态/引用不一致或删除未确认。
+        """
         owner = str(owner_plugin_id or "")
         if not _OWNER.fullmatch(owner):
             raise RuntimeVolumeControlError(

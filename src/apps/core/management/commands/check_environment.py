@@ -18,6 +18,8 @@ from src.apps.core.preflight import PreflightBlockingError, ensure_preflight_pas
 
 
 class Command(BaseCommand):
+    """执行启动前外部环境检查的管理命令。"""
+
     help = "启动前外部环境检查：核验数据库/Redis/TDengine/对象存储并报告"
 
     # 纯依赖探测命令自身不需要数据库/缓存可用，禁掉默认 system checks，
@@ -26,6 +28,7 @@ class Command(BaseCommand):
     allows_migrations = True
 
     def handle(self, *args, **options) -> None:
+        """执行环境检查：通过时打印报告，必需依赖失败时以非零码退出。"""
         try:
             report = ensure_preflight_passed()
         except PreflightBlockingError as exc:

@@ -1,3 +1,4 @@
+"""Panel 本地 Runtime 引导：校验证书/信任文档/镜像目录文件并持久化 Host、Pool 与证书状态。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -40,6 +41,8 @@ _PANEL_LOCAL_POOL_NAMESPACE = uuid.UUID("cebc00b5-3bf0-4e52-a4b1-2df546a29870")
 
 @dataclass(slots=True)
 class PanelLocalRuntimeBootstrapConfig:
+    """Panel 本地 Runtime 引导配置：证书文件、信任文档、镜像目录与容量声明。"""
+
     ca_certificate_file: Path
     agent_certificate_file: Path
     trusted_hosts_file: Path
@@ -59,6 +62,11 @@ class PanelLocalRuntimeBootstrapConfig:
     max_starting: int
 
     def __post_init__(self) -> None:
+        """校验引导配置各字段并归一化路径类型。
+
+        Raises:
+            ValueError: 任一字段校验失败（路径非绝对、UUID 非法、架构不支持、容量非正整数等）。
+        """
         for field, value in (
             ("ca_certificate_file", self.ca_certificate_file),
             ("agent_certificate_file", self.agent_certificate_file),
@@ -117,6 +125,8 @@ class PanelLocalRuntimeBootstrapConfig:
 
 @dataclass(frozen=True)
 class _ValidatedPanelLocalIdentity:
+    """校验通过的 Panel 本地身份信息：证书指纹、序列号、有效期、镜像摘要与能力声明。"""
+
     fingerprint_sha256: str
     certificate_serial: str
     certificate_issued_at: dt.datetime
@@ -126,10 +136,25 @@ class _ValidatedPanelLocalIdentity:
 
 
 class PanelLocalRuntimeBootstrapService:
+    """Panel 本地 Runtime 引导服务：校验静态身份材料并持久化 Host、Pool 与证书记录。"""
+
     def __init__(self, *, clock=lambda: dt.datetime.now(dt.UTC)) -> None:
+        """初始化服务并注入时钟工厂（默认返回当前 UTC 时间）。"""
         self._clock = clock
 
     def sync(self, config: PanelLocalRuntimeBootstrapConfig) -> dict[str, object]:
+        """校验引导配置并持久化 Panel 本地 Runtime 身份。
+
+        Args:
+            config: 引导配置。
+
+        Returns:
+            持久化结果摘要（host_id、pool_id 与各项创建/轮换标记）。
+
+        Raises:
+            TypeError: config 不是 PanelLocalRuntimeBootstrapConfig 类型。
+            ValueError: 文件、证书、信任文档或数据库身份校验失败。
+        """
         if not isinstance(config, PanelLocalRuntimeBootstrapConfig):
             raise TypeError("Panel-local Runtime bootstrap config is invalid")
         now = self._now()
@@ -142,6 +167,18 @@ class PanelLocalRuntimeBootstrapService:
         *,
         now: dt.datetime,
     ) -> _ValidatedPanelLocalIdentity:
+        """校验证书、信任文档与镜像目录文件，提取校验后的身份信息。
+
+        Args:
+            config: 引导配置。
+            now: 当前时间（时感知）。
+
+        Returns:
+            校验通过的身份信息。
+
+        Raises:
+            ValueError: 文件不合法，或证书链、SPIFFE 身份、指纹、序列号与信任文档不一致。
+        """
         ca_bytes = self._read_regular(config.ca_certificate_file, maximum=64 * 1024)
         agent_bytes = self._read_regular(config.agent_certificate_file, maximum=64 * 1024)
         trust = self._read_json(config.trusted_hosts_file, maximum=64 * 1024)
@@ -254,6 +291,19 @@ class PanelLocalRuntimeBootstrapService:
         identity: _ValidatedPanelLocalIdentity,
         now: dt.datetime,
     ) -> dict[str, object]:
+        """在事务内持久化 Host、证书与 Pool 并写入审计记录。
+
+        Args:
+            config: 引导配置。
+            identity: 校验通过的身份信息。
+            now: 当前时间（时感知）。
+
+        Returns:
+            持久化结果摘要字典。
+
+        Raises:
+            ValueError: 数据库身份冲突、资源活跃时轮换 Agent、证书已被使用等。
+        """
         existing_panel_host = RuntimeHost.objects.select_for_update().filter(
             host_kind=RuntimeHostKind.PANEL_LOCAL
         ).first()
@@ -311,12 +361,10 @@ class PanelLocalRuntimeBootstrapService:
             .first()
             if not created_host else None
         )
-        # Bootstrap validates the static identity, not the runtime's current
-        # liveness or storage backend. After a cold Panel outage the already
-        # authenticated Gateway session may still be alive with the exact same
-        # challenge-bound report. Keep that report *and its expired liveness*
-        # so the next real heartbeat can confirm the unchanged report. A new
-        # or changed report still has to satisfy heartbeat freshness checks.
+        # 引导只校验静态身份，不校验 Runtime 当前的存活状态或存储后端。
+        # Panel 冷故障恢复后，已认证的 Gateway 会话可能仍存活且 challenge 绑定的
+        # 报告完全一致；此时保留该报告及其已过期的存活标记，让下一次真实心跳
+        # 确认未变化的报告。新增或变化的报告仍须满足心跳新鲜度检查。
         preserved_probe = self._preserve_attestation(
             config, host=host, identity=identity, active_certificate=active_certificate, now=now,
         )
@@ -490,6 +538,18 @@ class PanelLocalRuntimeBootstrapService:
         active_certificate: RuntimeHostCertificate | None,
         now: dt.datetime,
     ) -> bool:
+        """判断是否保留既有的能力证明（心跳报告）而跳过重新认证。
+
+        Args:
+            config: 引导配置。
+            host: 当前 Host 记录。
+            identity: 校验通过的身份信息。
+            active_certificate: 当前生效证书，可为 None。
+            now: 当前时间（时感知）。
+
+        Returns:
+            既有证明与当前配置完全一致且仍在有效期内时返回 True，否则 False。
+        """
         if (
             active_certificate is None
             or str(active_certificate.host_instance_id) != config.host_instance_id
@@ -528,6 +588,17 @@ class PanelLocalRuntimeBootstrapService:
 
     @staticmethod
     def _parse_catalog(value: object) -> tuple[str, ...]:
+        """解析并校验镜像目录文档，返回镜像摘要列表。
+
+        Args:
+            value: 解析后的目录 JSON 对象。
+
+        Returns:
+            镜像 digest 元组。
+
+        Raises:
+            ValueError: 文档结构非法、reference 未以 digest 固定或存在重复 digest。
+        """
         if (
             not isinstance(value, dict)
             or set(value) != {"schema_version", "images"}
@@ -556,6 +627,18 @@ class PanelLocalRuntimeBootstrapService:
 
     @staticmethod
     def _read_regular(path: Path, *, maximum: int) -> bytes:
+        """读取普通文件，拒绝符号链接与超限文件。
+
+        Args:
+            path: 文件路径。
+            maximum: 允许的最大字节数。
+
+        Returns:
+            文件字节内容。
+
+        Raises:
+            ValueError: 不是普通文件、为符号链接或大小不在 1 至 maximum 之间。
+        """
         if not path.is_file() or path.is_symlink():
             raise ValueError("Panel-local Runtime bootstrap file is invalid")
         size = path.stat().st_size
@@ -565,6 +648,18 @@ class PanelLocalRuntimeBootstrapService:
 
     @classmethod
     def _read_json(cls, path: Path, *, maximum: int) -> object:
+        """读取并解析 JSON 文件。
+
+        Args:
+            path: 文件路径。
+            maximum: 允许的最大字节数。
+
+        Returns:
+            解析后的 JSON 对象。
+
+        Raises:
+            ValueError: 文件不合法或 JSON 解析失败。
+        """
         try:
             return json.loads(cls._read_regular(path, maximum=maximum))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -572,6 +667,14 @@ class PanelLocalRuntimeBootstrapService:
 
     @staticmethod
     def _save_validated(instance) -> None:
+        """对模型实例执行完整校验后保存。
+
+        Args:
+            instance: 待保存的模型实例。
+
+        Raises:
+            ValueError: 模型校验不通过。
+        """
         try:
             instance.full_clean()
             instance.save()
@@ -579,6 +682,14 @@ class PanelLocalRuntimeBootstrapService:
             raise ValueError("Panel-local Runtime database record is invalid") from error
 
     def _now(self) -> dt.datetime:
+        """返回当前时间，要求时钟产出时感知 datetime 并转为 UTC。
+
+        Returns:
+            时感知的当前时间（UTC）。
+
+        Raises:
+            ValueError: 时钟返回非 datetime 或 naive datetime。
+        """
         value = self._clock()
         if not isinstance(value, dt.datetime) or value.tzinfo is None:
             raise ValueError("Panel-local Runtime bootstrap clock must be aware")

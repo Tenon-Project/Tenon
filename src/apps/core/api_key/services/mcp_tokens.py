@@ -54,6 +54,7 @@ class McpTokenError(Exception):
     """
 
     def __init__(self, reason: str) -> None:
+        """保存失败原因并构造错误消息。"""
         self.reason = reason
         super().__init__(f"mcp token invalid: {reason}")
 
@@ -71,6 +72,7 @@ class McpToken:
     expires_in: int
 
     def has_scope(self, scope: str) -> bool:
+        """判断 token 是否携带指定 scope。"""
         return scope in self.scopes
 
     @property
@@ -103,6 +105,7 @@ def scopes_for_level(level: str, ceiling: str) -> str:
 
 
 def _token_state_key(client_id: str) -> str:
+    """构造凭据状态缓存键。"""
     return f"{CACHE_PREFIX_APIKEY_TOKEN_STATE}{client_id}"
 
 
@@ -226,6 +229,7 @@ def parse_token(token: str) -> McpToken:
 
 
 def _token_level(scopes: tuple[str, ...]) -> int:
+    """返回 scope 集合对应的最高风险档级序号；无有效 scope 时为 -1。"""
     levels = [_RiskMax.level(_SCOPE_BY_LEVEL_INV[s]) for s in scopes if s in _SCOPE_BY_LEVEL_INV]
     return max(levels) if levels else -1
 

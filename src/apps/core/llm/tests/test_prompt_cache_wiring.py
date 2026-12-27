@@ -65,7 +65,10 @@ def test_anthropic_adapter_passes_cache_setting(monkeypatch):
     captured: dict = {}
 
     class _FakeAnthropicModel:
+        """捕获构造参数的 AnthropicModel 桩。"""
+
         def __init__(self, *, model_name, provider, settings=None):
+            """记录模型名与设置。"""
             captured["model_name"] = model_name
             captured["settings"] = settings
 
@@ -97,7 +100,10 @@ def test_openai_responses_adapter_passes_cache_setting(monkeypatch):
     captured: dict = {}
 
     class _FakeResponsesModel:
+        """捕获构造参数的 OpenAIResponsesModel 桩。"""
+
         def __init__(self, *, model_name, provider, settings=None):
+            """记录传入的设置。"""
             captured["settings"] = settings
 
     import pydantic_ai.models.openai as openai_module
@@ -130,7 +136,10 @@ def test_openai_chat_adapter_keeps_reasoning_and_cache(monkeypatch):
     captured: dict = {}
 
     class _FakeChatModel:
+        """捕获构造参数的 CompatibleChatModel 桩。"""
+
         def __init__(self, *, model_name, provider, settings=None):
+            """记录传入的设置。"""
             captured["settings"] = settings
 
     from src.apps.core.llm import chat_model
@@ -157,16 +166,11 @@ def test_openai_chat_adapter_keeps_reasoning_and_cache(monkeypatch):
 def _stub_provider(monkeypatch, *, prompt_cache: str | None = None):
     """stub 供应商解析与查询，返回收到的 model_settings。
 
-    Parameters
-    ----------
-    monkeypatch:
-        pytest fixture。
-    prompt_cache:
-        供应商 limits 里的 prompt_cache 配置；None 表示不配置（默认 on）。
+    Args:
+        monkeypatch: pytest fixture。
+        prompt_cache: 供应商 limits 里的 prompt_cache 配置；None 表示不配置（默认 on）。
 
-    Returns
-    -------
-    dict
+    Returns:
         收集调用参数的容器，键 `settings`。
     """
     from src.apps.agent import llm as agent_llm
@@ -179,17 +183,23 @@ def _stub_provider(monkeypatch, *, prompt_cache: str | None = None):
         seen["settings"] = dict(model_settings or {})
 
         class _Built:
+            """携带桩模型对象的构建结果。"""
+
             model = object()
 
         return _Built()
 
     class _Resolved:
+        """供应商解析结果的桩对象。"""
+
         provider_key = "p"
         model_name = "m"
         context_window = 1000
         model_entry: dict = {}
 
     class _ProviderRow:
+        """供应商配置行的桩对象，limits 按参数构造。"""
+
         limits = {} if prompt_cache is None else {"prompt_cache": prompt_cache}
 
     monkeypatch.setattr(gateway, "build_model", fake_build_model)

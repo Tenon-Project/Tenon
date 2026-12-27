@@ -24,12 +24,15 @@ class _Handlers:
     """占位处理器。"""
 
     def summary(self, payload):
+        """返回摘要占位文本。"""
         return "demo"
 
     def preview(self, payload, risk):
+        """返回预览占位块。"""
         return PreviewBundle(blocks=(Summary(text="demo"),))
 
     def execute(self, context):
+        """占位执行器，不做任何事。"""
         return None
 
 

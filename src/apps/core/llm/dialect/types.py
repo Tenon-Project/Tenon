@@ -99,6 +99,7 @@ class ConversionError(Exception):
     """请求无法用目标格式表达。"""
 
     def __init__(self, code: str, message: str) -> None:
+        """记录错误码与消息并拼接异常文本。"""
         self.code = code
         self.message = message
         super().__init__(f"{code}: {message}" if code else message)

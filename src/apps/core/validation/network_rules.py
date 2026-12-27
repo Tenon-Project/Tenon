@@ -119,8 +119,15 @@ def resolve_outbound_host(host: str, port: int | None = None) -> ResolvedOutboun
     （防 DNS rebinding）。调用方不得再传原始域名给 socket / requests / SMTP
     等连接库，应使用本方法返回的固定地址。
 
-    :param host: 主机名或 IP 字面量
-    :raises SSRFBlockedError: 目标为空、格式无效或 DNS 解析失败时抛出
+    Args:
+        host: 主机名或 IP 字面量。
+        port: 可选端口号，仅做范围校验。
+
+    Returns:
+        固定后的出站目标。
+
+    Raises:
+        SSRFBlockedError: 目标为空、格式无效或 DNS 解析失败时抛出。
     """
     if port is not None:
         try:
@@ -186,8 +193,12 @@ def resolve_outbound_url(
 
 def _pinned_connection_type(base_type, address: str):
     """创建只向已验证 IP 建 TCP 连接、仍以原 Host 做 TLS/SNI 的连接类。"""
+
     class PinnedConnection(base_type):
+        """把连接目标固定为已验证 IP 的连接类。"""
+
         def _new_conn(self):
+            """以固定地址替代原主机名建立连接。"""
             self._dns_host = address
             return super()._new_conn()
 
@@ -195,6 +206,7 @@ def _pinned_connection_type(base_type, address: str):
 
 
 def _pinned_pool_type(base_pool_type, base_connection_type, address: str):
+    """动态构造使用固定地址连接类的连接池类型。"""
     return type(
         f"Pinned{base_pool_type.__name__}",
         (base_pool_type,),
@@ -225,10 +237,12 @@ class _PinnedHTTPAdapter(HTTPAdapter):
     """Requests adapter: hostname 保留给 Host/SNI，TCP 强制连到已解析 IP。"""
 
     def __init__(self, target: ResolvedOutboundUrl):
+        """保存固定出站目标供建连与请求校验使用。"""
         self._target = target
         super().__init__()
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        """构造 PoolManager 并替换为固定地址连接池。"""
         # urllib3 2.8 起 PoolManager 只接受 num_pools/headers/**connection_pool_kw，
         # pool_classes_by_scheme 必须构造后赋值，否则会触发 PoolKey 参数错误。
         self.poolmanager = PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
@@ -238,6 +252,11 @@ class _PinnedHTTPAdapter(HTTPAdapter):
         }
 
     def send(self, request, **kwargs):
+        """拒绝与固定目标不一致的请求，其余交给父类发送。
+
+        Raises:
+            SSRFBlockedError: 请求的 scheme/host/port 与固定目标不一致或端口无效。
+        """
         parsed = urlparse(request.url)
         try:
             request_port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -265,10 +284,13 @@ def validate_outbound_url(url: str, *, allow_schemes: tuple[str, ...] = ("http",
 
     兼容旧 ``validate_public_endpoint`` 签名，返回 ValidationIssue 列表而非抛异常。
 
-    :param url: 待校验的 URL
-    :param allow_schemes: 允许的 scheme
-    :param field: 字段名（用于错误信息）
-    :return: 校验问题列表，空列表表示通过
+    Args:
+        url: 待校验的 URL。
+        allow_schemes: 允许的 scheme。
+        field: 字段名（用于错误信息）。
+
+    Returns:
+        校验问题列表，空列表表示通过。
     """
     parsed = urlparse(str(url or ""))
     if parsed.scheme.lower() not in allow_schemes:
@@ -288,10 +310,15 @@ def validate_outbound_url(url: str, *, allow_schemes: tuple[str, ...] = ("http",
 def assert_outbound_url(url: str, *, allow_schemes: tuple[str, ...] = ("http", "https")) -> str:
     """校验出站 URL 并在失败时抛出 SSRFBlockedError。
 
-    :param url: 待校验的 URL
-    :param allow_schemes: 允许的 scheme
-    :return: 通过校验的原始 URL
-    :raises SSRFBlockedError: 校验失败时抛出
+    Args:
+        url: 待校验的 URL。
+        allow_schemes: 允许的 scheme。
+
+    Returns:
+        通过校验的原始 URL。
+
+    Raises:
+        SSRFBlockedError: 校验失败时抛出。
     """
     resolve_outbound_url(url, allow_schemes=allow_schemes)
     return url
@@ -300,10 +327,15 @@ def assert_outbound_url(url: str, *, allow_schemes: tuple[str, ...] = ("http", "
 def assert_outbound_host(host: str, port: int | None = None) -> str:
     """校验出站主机名（非 URL，用于数据库/Redis/SMTP 等连接）。
 
-    :param host: 主机名或 IP
-    :param port: 端口号（仅做范围校验）
-    :return: 通过校验的主机名
-    :raises SSRFBlockedError: 校验失败时抛出
+    Args:
+        host: 主机名或 IP。
+        port: 端口号（仅做范围校验）。
+
+    Returns:
+        通过校验的主机名。
+
+    Raises:
+        SSRFBlockedError: 校验失败时抛出。
     """
     host = (host or "").strip()
     if not host:

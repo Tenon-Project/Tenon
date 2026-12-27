@@ -25,18 +25,23 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 class _Handlers:
+    """测试用 Guard 类型处理器。"""
+
     executed: list[str] = []
 
     def summary(self, payload):
+        """返回确认摘要文本。"""
         return "确认测试"
 
     def execute(self, context):
+        """记录执行的 guard id 并返回成功结果。"""
         self.executed.append(context.guard_id)
         return ExecuteResult(ok=True, status="done")
 
 
 @pytest.fixture
 def entry(monkeypatch):
+    """构造只注册 demo.wakeup 类型的 GuardEntry。"""
     _Handlers.executed.clear()
     registry = build_registry([
         GuardKindSpec(
@@ -57,6 +62,7 @@ def entry(monkeypatch):
 
 @pytest.fixture
 def owner():
+    """创建确认属主测试用户。"""
     return User.objects.create(
         userName="guard-outbox-wakeup",
         password="x",
@@ -66,6 +72,7 @@ def owner():
 
 
 def _challenge(owner, *, cooldown=0):
+    """创建一条异步模式的待确认挑战记录。"""
     return GuardConfirmation.objects.create(
         kind_id="demo.wakeup",
         actor_kind="user",
@@ -84,16 +91,19 @@ def _challenge(owner, *, cooldown=0):
 
 
 def _outbox(confirmation):
+    """取出确认对应的 confirm_execute outbox 记录。"""
     return GuardOutbox.objects.get(
         guard_id=confirmation.id, action="confirm_execute", revision=confirmation.revision,
     )
 
 
 def _wake_key(outbox):
+    """构造 outbox 唤醒任务的幂等键。"""
     return f"guard:outbox:wake:{outbox.id}"
 
 
 def test_wakeup_only_after_commit_and_not_on_rollback_or_replay(entry, owner, monkeypatch):
+    """验证唤醒仅在事务提交后入队，回滚不入队、重复确认不重复入队。"""
     queued = []
     monkeypatch.setattr(TaskQueue, "enqueue", staticmethod(lambda **kw: queued.append(kw)))
 
@@ -129,6 +139,7 @@ def test_wakeup_only_after_commit_and_not_on_rollback_or_replay(entry, owner, mo
 
 
 def test_wakeup_respects_cooldown(entry, owner, monkeypatch):
+    """验证冷静期内的 outbox 不被立即派发执行。"""
     queued = []
     monkeypatch.setattr(TaskQueue, "enqueue", staticmethod(lambda **kw: queued.append(kw)))
     confirmation = _challenge(owner, cooldown=60)
@@ -142,7 +153,9 @@ def test_wakeup_respects_cooldown(entry, owner, monkeypatch):
 
 
 def test_wakeup_queue_failure_preserves_receipt_and_periodic_recovery(entry, owner, monkeypatch):
+    """验证唤醒入队失败时回执保留，周期清扫仍能完成执行。"""
     def unavailable(**kwargs):
+        """模拟任务队列不可用。"""
         raise WorkerQueueUnavailable("test queue unavailable")
 
     monkeypatch.setattr(TaskQueue, "enqueue", staticmethod(unavailable))
@@ -168,6 +181,7 @@ def test_wakeup_queue_failure_preserves_receipt_and_periodic_recovery(entry, own
 
 @pytest.mark.integration
 def test_actual_queue_two_confirmations_in_same_window_and_replay(entry, owner, monkeypatch):
+    """验证真实队列下同窗口两笔确认各自执行且重放不再执行。"""
     try:
         redis = task_queue._redis()
         redis.ping()

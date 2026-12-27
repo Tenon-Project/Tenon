@@ -1,3 +1,4 @@
+"""OAuth2 核心模块清单：声明路由前缀与公共路由的权限要求。"""
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec
 
 

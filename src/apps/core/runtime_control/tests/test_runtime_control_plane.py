@@ -1,3 +1,5 @@
+"""Runtime 控制面服务（启动/续期/停止/停机预告）与网关交互的测试。"""
+
 from __future__ import annotations
 
 import uuid
@@ -15,7 +17,10 @@ from .test_runtime_contracts import (
 
 
 class FakeGateway:
+    """记录调用并按脚本返回/抛错的假网关客户端。"""
+
     def __init__(self):
+        """初始化各操作的调用记录与故障开关。"""
         self.starts = []
         self.stops = []
         self.renewals = []
@@ -27,12 +32,14 @@ class FakeGateway:
         self.start_error = None
 
     def start(self, payload):
+        """记录启动载荷；预设 start_error 时抛出该异常。"""
         self.starts.append(payload)
         if self.start_error is not None:
             raise self.start_error
         return {"status": "running"}
 
     def stop(self, payload):
+        """记录停止载荷并返回停止结果（含强制停止标记）。"""
         self.stops.append(payload)
         return {
             "status": "stopped",
@@ -40,12 +47,14 @@ class FakeGateway:
         }
 
     def renew(self, payload):
+        """记录续期载荷；fail_renew 开启时抛出 RuntimeError。"""
         self.renewals.append(payload)
         if self.fail_renew:
             raise RuntimeError("renew failed")
         return {"status": "renewed"}
 
     def stop_notice(self, payload):
+        """记录停机预告载荷；fail_stop_notice 开启时抛出 RuntimeError。"""
         self.stop_notices.append(payload)
         if self.fail_stop_notice:
             raise RuntimeError("stop notice gateway failed")
@@ -60,6 +69,7 @@ class FakeGateway:
 
 
 def _runtime_inventory():
+    """创建带成员关系的池与合格主机，返回二者组合。"""
     from src.apps.core.runtime_control.models import RuntimePoolHostMembership
 
     pool = _create_pool()
@@ -70,6 +80,7 @@ def _runtime_inventory():
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_start_is_idempotent_and_returns_no_physical_host_details():
+    """验证启动幂等、返回绑定不含物理主机细节且主机计数随启动增加。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLease
 
@@ -125,6 +136,7 @@ def test_control_plane_start_is_idempotent_and_returns_no_physical_host_details(
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_rejects_cross_plugin_runtime_control():
+    """验证其他插件以相同幂等键启动/续期/停止他人绑定时被 owner 校验拒绝。"""
     from src.apps.core.runtime_control.control_plane import (
         RuntimeControlError,
         RuntimeControlService,
@@ -179,6 +191,7 @@ def test_control_plane_rejects_cross_plugin_runtime_control():
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_prepare_reserves_once_and_start_commits_same_lease():
+    """验证 prepare 只预留一次容量，start 提交同一租约且计数迁移正确。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLease
 
@@ -240,6 +253,7 @@ def test_control_plane_prepare_reserves_once_and_start_commits_same_lease():
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_prepare_never_changes_fencing_epoch_for_same_start_key():
+    """验证同一启动幂等键重放 prepare 时不改变 fencing 纪元。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
@@ -276,6 +290,7 @@ def test_control_plane_prepare_never_changes_fencing_epoch_for_same_start_key():
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_resolves_secret_only_in_memory_and_stop_releases_capacity():
+    """验证密钥仅在内存中一次性解析下发、不落库，停止后释放容量且幂等。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLease
 
@@ -353,6 +368,7 @@ def test_control_plane_resolves_secret_only_in_memory_and_stop_releases_capacity
 
 @pytest.mark.django_db(transaction=True)
 def test_secret_resolution_failure_releases_starting_capacity_without_gateway_call():
+    """验证密钥解析失败时不调用网关并释放已预留的启动容量。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLease
 
@@ -404,6 +420,7 @@ def test_dispatched_gateway_failure_keeps_capacity_until_expiry_absence_confirma
     expected_state,
     expected_reason,
 ):
+    """验证已派发的网关启动失败按错误码决定保留或释放容量，直至缺席确认。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.gateway_client import GatewayControlError
     from src.apps.core.runtime_control.models import RuntimeLease
@@ -443,6 +460,7 @@ def test_dispatched_gateway_failure_keeps_capacity_until_expiry_absence_confirma
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_renew_advances_active_lease_and_sends_only_logical_binding():
+    """验证续期推进活跃租约期限，且下发给网关的仅是逻辑绑定信息。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
@@ -492,6 +510,7 @@ def test_control_plane_renew_advances_active_lease_and_sends_only_logical_bindin
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_renew_rejects_stale_binding_before_gateway_call():
+    """验证过期绑定（纪元不匹配）的续期在调用网关前即被拒绝。"""
     from src.apps.core.runtime_control.control_plane import (
         RuntimeControlError,
         RuntimeControlService,
@@ -523,6 +542,7 @@ def test_control_plane_renew_rejects_stale_binding_before_gateway_call():
 
 @pytest.mark.django_db(transaction=True)
 def test_control_plane_renew_retry_advances_after_uncertain_gateway_failure():
+    """验证续期在网关结果不确定失败后重试，数据库期限不被提前推进。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
@@ -751,6 +771,7 @@ def test_control_plane_notify_stop_imminent_rejects_owner_mismatch_and_stale_bin
 
 @pytest.mark.django_db(transaction=True)
 def test_save_blocked_stop_restores_only_live_lease_and_allows_renew_and_retry():
+    """验证保存受阻的停止仅恢复活跃租约状态，且允许续期与再次停止。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.gateway_client import GatewayControlError
     from src.apps.core.runtime_control.models import RuntimeLease
@@ -763,6 +784,7 @@ def test_save_blocked_stop_restores_only_live_lease_and_allows_renew_and_retry()
         spec_value=runtime_spec_payload(secret_files=[]), resolve_secret=lambda _: b"")
     before = RuntimeLease.objects.get(pk=binding.lease_id)
     def refuse(payload):
+        """模拟网关以保存受阻错误拒绝停止。"""
         assert RuntimeLease.objects.get(pk=binding.lease_id).state == "revoking"
         raise GatewayControlError("blocked", status=409, code="runtime_stop_save_blocked")
     original_stop = gateway.stop
@@ -798,6 +820,7 @@ def test_save_blocked_stop_restores_only_live_lease_and_allows_renew_and_retry()
     (409, "runtime_stop_save_blocked", "security_update"),
 ])
 def test_stop_only_exact_voluntary_save_block_reactivates_lease(gateway_status, gateway_code, reason):
+    """验证只有精确的自愿保存受阻错误才回活租约，其他停止失败保持 revoking。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.gateway_client import GatewayControlError
     from src.apps.core.runtime_control.models import RuntimeLease
@@ -809,6 +832,7 @@ def test_stop_only_exact_voluntary_save_block_reactivates_lease(gateway_status, 
         request_id=str(uuid.uuid4()), idempotency_key="control-save-other-start-0001",
         spec_value=runtime_spec_payload(secret_files=[]), resolve_secret=lambda _: b"")
     def refuse(_payload):
+        """按参数化状态码与错误码抛出网关停止失败。"""
         raise GatewayControlError("failure", status=gateway_status, code=gateway_code)
     gateway.stop = refuse
     with pytest.raises(GatewayControlError):
@@ -822,6 +846,7 @@ def test_stop_only_exact_voluntary_save_block_reactivates_lease(gateway_status, 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("change", ["expired", "released"])
 def test_save_blocked_reply_does_not_resurrect_expired_or_released_lease(change):
+    """验证保存受阻回复不会复活已过期或已释放的租约。"""
     from django.utils import timezone
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.gateway_client import GatewayControlError
@@ -836,6 +861,7 @@ def test_save_blocked_reply_does_not_resurrect_expired_or_released_lease(change)
         request_id=str(uuid.uuid4()), idempotency_key="control-save-stale-start-0001",
         spec_value=runtime_spec_payload(secret_files=[]), resolve_secret=lambda _: b"")
     def refuse(_payload):
+        """先将租约置为过期或已释放，再抛出保存受阻错误。"""
         if change == "expired":
             current_time[0] = RuntimeLease.objects.get(pk=binding.lease_id).expires_at + timedelta(seconds=1)
         else:

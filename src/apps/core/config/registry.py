@@ -1,4 +1,4 @@
-"""Config registry — 注册 Settings 模型中的实际配置字段。"""
+"""配置注册表——注册 Settings 模型中的实际配置字段。"""
 from __future__ import annotations
 
 from src.apps.core.config.schema import ConfigFieldSpec
@@ -67,8 +67,24 @@ CONFIG_FIELD_MAP: dict[str, ConfigFieldSpec] = {f.key: f for f in CONFIG_FIELDS}
 
 
 def get_field_spec(key: str) -> ConfigFieldSpec | None:
+    """按配置键查找字段规格。
+
+    Args:
+        key: 配置键。
+
+    Returns:
+        对应的 ConfigFieldSpec；未登记时返回 None。
+    """
     return CONFIG_FIELD_MAP.get(key)
 
 
 def is_sensitive(key: str) -> bool:
+    """判断配置键是否标记为敏感（读取/展示需脱敏）。
+
+    Args:
+        key: 配置键。
+
+    Returns:
+        是否敏感。
+    """
     return key in SENSITIVE_KEYS

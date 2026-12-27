@@ -1,3 +1,5 @@
+"""Runtime 模块清单：权限、审计动作、路由、调度任务与 guard kind 声明。"""
+
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,

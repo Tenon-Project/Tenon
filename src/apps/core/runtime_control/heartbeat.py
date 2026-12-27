@@ -1,3 +1,5 @@
+"""Runtime Host 心跳服务：校验并吸收主机心跳，刷新存活窗口与能力报告。"""
+
 from __future__ import annotations
 
 import datetime as dt
@@ -32,16 +34,27 @@ _FIELDS = frozenset(
 
 
 class RuntimeHostCapabilityReportStale(ValueError):
-    """An authenticated, previously unaccepted report exceeded its freshness window."""
+    """已认证但此前未被接受的能力报告超出了新鲜度窗口。"""
 
 
 class RuntimeHostHeartbeatService:
+    """Runtime Host 心跳处理服务。"""
+
     def __init__(
         self,
         *,
         clock=lambda: dt.datetime.now(dt.UTC),
         liveness_seconds: int = 90,
     ) -> None:
+        """保存时钟与存活窗口；存活窗口必须为 30-300 秒的整数。
+
+        Args:
+            clock: 返回当前时间的可调用对象。
+            liveness_seconds: 心跳存活窗口秒数。
+
+        Raises:
+            ValueError: 存活窗口不是 30-300 范围内的整数。
+        """
         if (
             isinstance(liveness_seconds, bool)
             or not isinstance(liveness_seconds, int)
@@ -53,6 +66,19 @@ class RuntimeHostHeartbeatService:
 
     @transaction.atomic
     def touch(self, value: Mapping[str, object]) -> dict[str, object]:
+        """处理一次主机心跳：校验身份与证书后刷新存活时间，可选吸收能力报告。
+
+        Args:
+            value: 心跳载荷映射。
+
+        Returns:
+            接受确认字典（accepted 为 True）。
+
+        Raises:
+            ValueError: 时间戳过期、身份未知/不匹配、状态拒绝心跳、证书非活跃、
+                能力身份或对抗性多租户能力不足、能力报告过期/来自未来/被取代。
+            RuntimeHostCapabilityReportStale: 能力报告超出新鲜度窗口。
+        """
         payload = self._parse(value)
         now = self._now()
         if abs(payload["observed_at"] - int(now.timestamp())) > 30:
@@ -107,9 +133,8 @@ class RuntimeHostHeartbeatService:
                     and not capability.supports_hostile_multitenant):
                 raise ValueError("Runtime Host heartbeat capability is insufficient for hostile pool")
             if capability.to_dict() != host.capabilities:
-                # The TLS Gateway authenticated the exact one-use challenge and
-                # forwarded it in its authenticated heartbeat. Cache only a fresh
-                # report, never turn a repeated heartbeat into a fresh probe.
+                # TLS Gateway 已认证该一次性 challenge 并在其已认证心跳中转发；
+                # 只缓存新鲜报告，绝不把重复心跳变成一次新的探测。
                 report_age = int(now.timestamp()) - capability.reported_at
                 if report_age > 90:
                     raise RuntimeHostCapabilityReportStale("Runtime Host heartbeat capability report is stale")
@@ -135,6 +160,18 @@ class RuntimeHostHeartbeatService:
 
     @staticmethod
     def _parse(value: Mapping[str, object]) -> dict[str, object]:
+        """严格校验心跳载荷的字段集合、schema 版本与各身份字段格式。
+
+        Args:
+            value: 原始心跳载荷。
+
+        Returns:
+            校验通过的载荷字典。
+
+        Raises:
+            ValueError: 字段集合不合法、schema 版本错误、UUID/版本号/摘要/
+                证书指纹/序列号/observed_at 格式非法。
+        """
         if not isinstance(value, Mapping) or set(value) not in (_FIELDS, _FIELDS | {"capability"}):
             raise ValueError("Runtime Host heartbeat fields are invalid")
         payload = dict(value)
@@ -170,6 +207,14 @@ class RuntimeHostHeartbeatService:
         return payload
 
     def _now(self) -> dt.datetime:
+        """读取时钟并返回带时区的 UTC 当前时间。
+
+        Returns:
+            转换为 UTC 的当前时间。
+
+        Raises:
+            ValueError: 时钟返回值不是带时区的 datetime。
+        """
         value = self._clock()
         if not isinstance(value, dt.datetime) or value.tzinfo is None:
             raise ValueError("Runtime Host heartbeat clock must be aware")

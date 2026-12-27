@@ -1,3 +1,5 @@
+"""IPMI 电源操作运行时：在隔离子进程中执行 BMC 电源状态查询与开机。"""
+
 from __future__ import annotations
 
 import contextlib
@@ -11,6 +13,18 @@ import sys
 
 
 def run_ipmi(spec) -> dict:
+    """以独立 Python 子进程执行一次 IPMI 操作并返回结构化结果。
+
+    Args:
+        spec: IPMI 操作规格（BMC 主机、凭据、端口、动作、超时与内网放行标记）。
+
+    Returns:
+        含 ok/available/error_code/power_state 等键的结果字典；超时或输出
+        非法时返回带错误码的失败结果。
+
+    Raises:
+        ValueError: 序列化后的请求载荷超过 16 KiB 上限时。
+    """
     payload = json.dumps({"host": spec.bmc_host, "username": spec.username, "password": spec.password, "port": spec.port, "action": spec.action, "allow_private": spec.allow_private_network}, ensure_ascii=True)
     if len(payload.encode()) > 16384:
         raise ValueError("IPMI 请求超过上限")
@@ -28,6 +42,7 @@ def run_ipmi(spec) -> dict:
 
 
 def main() -> None:
+    """子进程入口：从 stdin 读取请求、执行 IPMI 操作并把 JSON 结果写回 stdout。"""
     result = {"ok": False, "available": True, "error_code": "ipmi_error", "power_state": "unknown"}
     output = sys.stdout
     with open(os.devnull, "w") as discard, contextlib.redirect_stdout(discard), contextlib.redirect_stderr(discard):

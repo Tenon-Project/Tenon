@@ -1,3 +1,4 @@
+"""模块清单加载器：聚合各 app 导出的模块清单对象，提供按路径查找与全量加载。"""
 from __future__ import annotations
 
 from src.apps.agent.manifest import MODULE_MANIFEST as AGENT_MANIFEST
@@ -107,6 +108,18 @@ _MANIFESTS_BY_PATH = dict(zip(
 
 
 def load_manifest(path: str) -> ModuleManifest:
+    """按清单路径查找并加载模块清单。
+
+    Args:
+        path: 清单路径，须为 MODULE_MANIFEST_PATHS 中登记的路径。
+
+    Returns:
+        对应的 ModuleManifest 对象。
+
+    Raises:
+        KeyError: 路径未登记。
+        TypeError: 路径导出的对象不是 ModuleManifest 类型。
+    """
     try:
         manifest = _MANIFESTS_BY_PATH[path]
     except KeyError as error:
@@ -117,4 +130,9 @@ def load_manifest(path: str) -> ModuleManifest:
 
 
 def load_module_manifests() -> tuple[ModuleManifest, ...]:
+    """加载全部已登记的模块清单。
+
+    Returns:
+        所有 ModuleManifest 对象的元组。
+    """
     return tuple(_MANIFESTS_BY_PATH.values())

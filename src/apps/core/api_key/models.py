@@ -146,6 +146,7 @@ class ApiKey(models.Model):
         ]
 
     def __str__(self) -> str:
+        """凭据的字符串表示（client_id 与展示前缀）。"""
         return f"api_key:{self.client_id}:{self.key_prefix}"
 
     @property
@@ -221,10 +222,12 @@ class ToolGrant(models.Model):
         ]
 
     def __str__(self) -> str:
+        """授权凭据的字符串表示（jti、签发方式与工具名/scope）。"""
         return f"grant:{self.jti}:{self.kind}:{self.tool_name or 'scope'}"
 
     @property
     def is_consumed(self) -> bool:
+        """是否已被消费（消费即单次用途失效）。"""
         return self.consumed_at is not None
 
     def is_expired_at(self, now: datetime | None = None) -> bool:

@@ -36,21 +36,25 @@ class ChannelsNodeAdapter:
         return layer
 
     async def send_to_channel(self, channel_name: str, event: dict) -> None:
+        """向指定 Channels 单通道发送事件；channel layer 缺失时静默跳过。"""
         layer = self._layer()
         if layer is None:
             return
         await layer.send(channel_name, event)
 
     async def send_to_group(self, group_name: str, event: dict) -> None:
+        """向指定 Channels 组发送事件；channel layer 缺失时静默跳过。"""
         layer = self._layer()
         if layer is None:
             return
         await layer.group_send(group_name, event)
 
     def send_to_channel_sync(self, channel_name: str, event: dict) -> None:
+        """同步版本：向指定 Channels 单通道发送事件。"""
         async_to_sync(self.send_to_channel)(channel_name, event)
 
     def send_to_group_sync(self, group_name: str, event: dict) -> None:
+        """同步版本：向指定 Channels 组发送事件。"""
         async_to_sync(self.send_to_group)(group_name, event)
 
 

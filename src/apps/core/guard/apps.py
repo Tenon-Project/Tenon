@@ -1,3 +1,4 @@
+"""Guard 审批与确认内核 app 配置。"""
 from django.apps import AppConfig
 
 

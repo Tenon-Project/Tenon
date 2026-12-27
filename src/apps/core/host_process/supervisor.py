@@ -40,6 +40,7 @@ class _BoundedLogWriter:
     """将子进程管道输出按字节上限滚动落盘，防止磁盘被刷爆。"""
 
     def __init__(self, path: Path, max_bytes: int = MAX_LOG_FILE_BYTES) -> None:
+        """初始化日志写入器，记录目标路径、字节上限与当前文件大小。"""
         self._path = path
         self._backup_path = path.with_name(f"{path.name}.1")
         self._max_bytes = max(4096, int(max_bytes))
@@ -47,6 +48,7 @@ class _BoundedLogWriter:
         self._current_bytes = path.stat().st_size if path.is_file() else 0
 
     def write(self, chunk: bytes) -> None:
+        """写入一块数据；超过字节上限时先把当前文件滚动为 .1 备份。"""
         if not chunk:
             return
         with self._lock:
@@ -65,6 +67,7 @@ class _BoundedLogWriter:
 
 
 def _pump_stream(pipe: BinaryIO | None, writer: _BoundedLogWriter) -> None:
+    """持续读取子进程管道并写入日志写入器，结束后关闭管道（IO 错误吞掉）。"""
     if pipe is None:
         return
     try:
@@ -116,6 +119,18 @@ class HostProcessSupervisor:
         clock: Callable[[], float] | None = None,
         require_env_flag: bool = True,
     ) -> None:
+        """初始化监管器，注入运行时根目录、leader 锁、进程工厂与各类间隔。
+
+        Args:
+            runtime_root: 宿主运行时根目录，缺省取系统默认位置。
+            leader_lock: 分布式 leader 锁，缺省按宿主进程锁名创建。
+            popen_factory: 子进程创建工厂，缺省 subprocess.Popen。
+            reconcile_interval: 协调循环最小间隔（秒）。
+            lock_refresh_interval: leader 锁续期间隔（秒）。
+            leader_retry_interval: 未取得/续期失败 leader 锁后的重试间隔（秒）。
+            clock: 单调时钟工厂，缺省 time.monotonic。
+            require_env_flag: 是否要求 TENON_HOST_DEVICE_AGENT 环境开关。
+        """
         self._runtime_root = (runtime_root or default_host_runtime_root()).resolve()
         self._lock = leader_lock or SchedulerLock(
             HOST_PROCESS_LEADER_LOCK_NAME,
@@ -137,6 +152,7 @@ class HostProcessSupervisor:
 
     @property
     def is_leader(self) -> bool:
+        """当前实例是否持有 leader 锁。"""
         return self._leader_acquired
 
     def start(self) -> bool:
@@ -170,6 +186,11 @@ class HostProcessSupervisor:
             Log.info("[host_process] HostProcessSupervisor 已停止")
 
     def _finish_leadership(self, *, release: bool) -> None:
+        """清理领导权状态：终止全部受管进程组，并按需释放 leader 锁。
+
+        Args:
+            release: 是否释放 leader 锁。
+        """
         with self._state_lock:
             owned = self._leader_acquired
             self._leader_acquired = False
@@ -339,6 +360,15 @@ class HostProcessSupervisor:
 
     @staticmethod
     def _should_restart(proc: HostManagedProcess, exit_code: int | None) -> bool:
+        """按重启策略与退出码判断进程是否应重启。
+
+        Args:
+            proc: 受管进程定义。
+            exit_code: 子进程退出码，None 表示未知。
+
+        Returns:
+            ALWAYS 恒重启；ON_FAILURE 非零退出（含未知）重启；其余不重启。
+        """
         if proc.restart_policy == RestartPolicy.ALWAYS:
             return True
         if proc.restart_policy == RestartPolicy.ON_FAILURE:
@@ -557,6 +587,13 @@ class HostProcessSupervisor:
         now_wall: float,
         supervisor_active: bool = True,
     ) -> None:
+        """把运行时观察状态写入 live 状态存储。
+
+        Args:
+            runtime: supervisor 持有的运行时状态。
+            now_wall: 当前墙钟时间（秒）。
+            supervisor_active: supervisor 是否活跃，与 leader 锁状态合并后写入。
+        """
         pid = int(runtime.process.pid) if runtime.process is not None and runtime.process.poll() is None else None
         payload = {
             "observed_state": runtime.observed_state,

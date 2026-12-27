@@ -52,6 +52,7 @@ class RateLimited(Exception):
     """
 
     def __init__(self, retry_after: int, reason: str) -> None:
+        """初始化限流异常：记录重试等待秒数与触发原因。"""
         self.retry_after = max(1, int(retry_after))
         self.reason = reason
         super().__init__(f"{reason} limited, retry after {self.retry_after}s")
@@ -94,6 +95,7 @@ def _new_plain_key() -> tuple[str, str]:
 
 
 def _cred_cache_key(digest: str) -> str:
+    """构造凭据快照缓存键（以 SHA-256 摘要为 key）。"""
     return f"{CACHE_PREFIX_APIKEY_CRED}{digest}"
 
 
@@ -113,6 +115,7 @@ def _snapshot_fields(key: ApiKey) -> dict[str, object]:
 
 
 def _credential_from(key: ApiKey, snap: dict[str, object]) -> Credential:
+    """从凭据行与快照构造请求级 Credential 快照。"""
     return Credential(
         credential_id=key.pk,
         client_id=str(snap["client_id"]),
@@ -239,6 +242,7 @@ def get_by_client_id(client_id: str) -> ApiKey | None:
 
 
 def _resnapshot(key: ApiKey) -> None:
+    """按当前行重建凭据快照缓存。"""
     cache.set(
         _cred_cache_key(key.key_hash),
         _snapshot_fields(key),
@@ -247,6 +251,7 @@ def _resnapshot(key: ApiKey) -> None:
 
 
 def _constant_time(a: str, b: str) -> bool:
+    """常量时间比较两个摘要字符串。"""
     return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
 
 

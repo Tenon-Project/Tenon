@@ -13,6 +13,7 @@ class FakeRedis:
     """最小 Redis 客户端替身。"""
 
     def __init__(self) -> None:
+        """初始化内存存储。"""
         self.store: dict[str, tuple[str, int | None]] = {}
 
     def set(self, key: str, value: str, ex: int | None = None) -> None:
@@ -82,6 +83,7 @@ def test_ticket_degrades_when_cache_has_no_redis_client(monkeypatch):
     from django.core.exceptions import ImproperlyConfigured
 
     def _unavailable(**_kwargs):
+        """模拟缓存后端不暴露 Redis 客户端。"""
         raise ImproperlyConfigured("no redis client")
 
     monkeypatch.setattr(offline, "get_redis_client", _unavailable)

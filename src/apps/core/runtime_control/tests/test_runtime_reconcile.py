@@ -1,3 +1,4 @@
+"""Runtime 租约对账测试：调度入队、worker 处理与过期租经 Gateway 确认缺席后的容量释放。"""
 from __future__ import annotations
 
 import uuid
@@ -14,11 +15,15 @@ from src.apps.core.runtime_control.tests.support import runtime_spec_payload
 
 
 class AbsenceGateway:
+    """返回缺席确认的假 Gateway，可配置为模拟不可用。"""
+
     def __init__(self, *, fail: bool = False) -> None:
+        """初始化假 Gateway，记录调用载荷并按 fail 标志决定成败。"""
         self.fail = fail
         self.calls = []
 
     def ensure_runtime_absent(self, payload):
+        """记录请求载荷并返回缺席确认；fail 为真时抛异常。"""
         self.calls.append(payload)
         if self.fail:
             raise RuntimeError("Gateway unavailable")
@@ -32,6 +37,7 @@ class AbsenceGateway:
 
 
 def test_scheduler_only_enqueues_bounded_runtime_reconcile_work():
+    """验证调度器仅入队一条带幂等键的有界对账任务。"""
     from src.apps.core.runtime_control.reconcile import (
         enqueue_runtime_reconcile,
     )
@@ -51,6 +57,7 @@ def test_scheduler_only_enqueues_bounded_runtime_reconcile_work():
 
 
 def test_runtime_reconcile_worker_rejects_payload_and_returns_report():
+    """验证对账 worker 拒绝意外载荷并以固定 limit 执行、返回报告字典。"""
     from src.apps.workers.handlers import handle_runtime_reconcile
 
     report = MagicMock()
@@ -77,6 +84,7 @@ def test_runtime_reconcile_worker_rejects_payload_and_returns_report():
 
 @pytest.mark.django_db
 def test_default_reconcile_without_candidates_does_not_load_control_secret(settings, tmp_path):
+    """验证无候选租约时默认对账不读取控制密钥，直接返回空报告。"""
     from src.apps.core.runtime_control.reconcile import RuntimeReconcileService
 
     settings.RUNTIME_CONTROL_SECRET_FILE = str(tmp_path / "missing-secret")
@@ -91,6 +99,7 @@ def test_default_reconcile_without_candidates_does_not_load_control_secret(setti
 
 @pytest.mark.django_db(transaction=True)
 def test_default_reconcile_with_candidate_still_requires_control_secret(settings, tmp_path):
+    """验证存在过期候选租约时默认对账必须能加载控制密钥，否则报错。"""
     from src.apps.core.runtime_control.reconcile import RuntimeReconcileService
 
     _expired_runtime()
@@ -101,6 +110,7 @@ def test_default_reconcile_with_candidate_still_requires_control_secret(settings
 
 
 def _expired_runtime():
+    """构造一条已过期（expires_at 在过去）的运行时租约，返回绑定、主机与当前时间。"""
     from django.utils import timezone
 
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
@@ -125,6 +135,7 @@ def _expired_runtime():
 
 @pytest.mark.django_db(transaction=True)
 def test_expired_lease_reconcile_releases_capacity_only_after_agent_confirms_absent():
+    """验证过期租约仅在 Gateway 确认运行时已缺席后才释放容量并释放租约。"""
     from src.apps.core.runtime_control.models import RuntimeLeaseState, RuntimeLease
     from src.apps.core.runtime_control.reconcile import RuntimeReconcileService
 
@@ -169,6 +180,7 @@ def test_expired_lease_reconcile_releases_capacity_only_after_agent_confirms_abs
 
 @pytest.mark.django_db(transaction=True)
 def test_expired_lease_reconcile_keeps_capacity_until_retry_confirms_absence():
+    """验证 Gateway 不可用时保留容量并标记待确认，恢复后重试才释放。"""
     from src.apps.core.runtime_control.models import RuntimeLeaseState, RuntimeLease
     from src.apps.core.runtime_control.reconcile import RuntimeReconcileService
 
@@ -199,6 +211,7 @@ def test_expired_lease_reconcile_keeps_capacity_until_retry_confirms_absence():
 
 @pytest.mark.django_db(transaction=True)
 def test_one_newest_absence_proof_releases_all_expired_epochs_for_resource():
+    """验证同一资源最新一次缺席确认可释放其全部过期纪元的租约。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLeaseState, RuntimeLease
     from src.apps.core.runtime_control.reconcile import RuntimeReconcileService
@@ -254,6 +267,7 @@ def test_one_newest_absence_proof_releases_all_expired_epochs_for_resource():
 
 @pytest.mark.django_db(transaction=True)
 def test_newer_runtime_activation_releases_superseded_expired_capacity():
+    """验证新运行时激活时以 superseded_by_new_lease 释放被取代的过期容量。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLeaseState, RuntimeLease
     from src.apps.core.runtime_control.services import RuntimeLeaseService

@@ -1,3 +1,5 @@
+"""API Key 模块权限声明：OpenAPI 凭据的读取与管理权限。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "api_key"

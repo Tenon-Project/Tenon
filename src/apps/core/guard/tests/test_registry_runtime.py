@@ -33,19 +33,24 @@ class _Handlers:
     """满足全部可选处理函数的最小实现。"""
 
     def summary(self, payload):
+        """返回演示摘要。"""
         return "demo"
 
     def execute(self, context):
+        """空执行实现。"""
         return None
 
     def revise(self, old_payload, new_payload):
+        """空修订实现。"""
         return None
 
     def undo(self, ctx):
+        """空撤销实现。"""
         return None
 
 
 def _kind(kind_id: str = "demo.kind", owner: str = "guard") -> GuardKindSpec:
+    """构造演示用 GuardKindSpec。"""
     return GuardKindSpec(
         id=kind_id,
         owner=owner,

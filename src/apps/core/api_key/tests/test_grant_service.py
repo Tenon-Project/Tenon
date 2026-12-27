@@ -53,7 +53,10 @@ def _read_tool_name() -> str:
 
 
 class TestIssueGrant:
+    """2FA grant 签发：自授权、fail-closed、目录门槛与产物形状。"""
+
     def test_self_authorize_happy_path_and_grant_shape(self, db_clean_cache, stub_2fa):
+        """验证自授权正向流程与 grant 产物形状（kind/args_hash/TTL）。"""
         subject = make_user("g-subj")
         assign_user_permission(subject, "agent.use")
         stub_2fa.bind(subject)
@@ -74,6 +77,7 @@ class TestIssueGrant:
         assert grant.args_hash
 
     def test_unbound_subject_fail_closed_403(self, db_clean_cache, stub_2fa):
+        """验证未绑定 2FA 的主体 fail-closed 返回 403。"""
         subject = make_user("g-nobind")
         assign_user_permission(subject, "agent.use")
         # **不**绑 2FA：strict=True 下必须拒绝，且错误码与"码错"不可区分。
@@ -86,6 +90,7 @@ class TestIssueGrant:
         assert e.value.http_status == 403
 
     def test_wrong_code_403_not_leaking_distinction(self, db_clean_cache, stub_2fa):
+        """验证错误 OTP 返回 403 且不产生 grant、不与未绑定场景区分。"""
         subject = make_user("g-wrong")
         assign_user_permission(subject, "agent.use")
         stub_2fa.bind(subject)
@@ -115,6 +120,7 @@ class TestIssueGrant:
         assert e.value.http_status == 403
 
     def test_subject_without_use_agent_rejected(self, db_clean_cache, stub_2fa):
+        """验证无 agent.use 权限的主体被拒为 TOOL_UNAVAILABLE。"""
         subject = make_user("g-noua")
         stub_2fa.bind(subject)
         stub_2fa.allow_verify(subject, "999900")
@@ -128,6 +134,7 @@ class TestIssueGrant:
         assert e.value.code == "TOOL_UNAVAILABLE"
 
     def test_anonymous_unauthenticated(self, db_clean_cache, stub_2fa):
+        """验证匿名（无登录主体）请求返回 UNAUTHENTICATED 401。"""
         with pytest.raises(management.ManagementError) as e:
             management.issue_grant(
                 _subject_request(-1),

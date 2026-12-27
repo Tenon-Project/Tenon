@@ -19,6 +19,7 @@ pytestmark = pytest.mark.django_db
 
 
 def _cred(key) -> key_service.Credential:
+    """从凭据行构造测试用 Credential 快照。"""
     return key_service.Credential(
         credential_id=key.pk, client_id=key.client_id, key_prefix=key.key_prefix,
         subject_user_id=key.subject_user_id,
@@ -30,7 +31,10 @@ def _cred(key) -> key_service.Credential:
 
 
 class TestKeyLifecycle:
+    """凭据生命周期：创建、轮换、吊销、过期与异常输入。"""
+
     def test_create_returns_plain_once_and_never_stored(self, db_clean_cache):
+        """验证创建只返回一次明文，且 DB 任何列都不存明文。"""
         subject = make_user("subj")
         creator = make_user("creat")
         key, plain = key_service.create_key(
@@ -46,6 +50,7 @@ class TestKeyLifecycle:
             assert plain not in getattr(row, field)
 
     def test_rotate_invalidates_old_plain_and_bumps_version(self, db_clean_cache):
+        """验证轮换后旧明文立即失效、version 递增且新明文可认证。"""
         subject, creator = make_user("subj"), make_user("creat")
         key, plain_old = make_key(subject=subject, creator=creator)
         old_version = key.version
@@ -58,6 +63,7 @@ class TestKeyLifecycle:
         assert cred is not None and cred.client_id == key.client_id
 
     def test_revoke_stops_authentication_and_invalidates_token_state(self, db_clean_cache):
+        """验证吊销（行级禁用 + version 递增）后认证与旧 token 均失效。"""
         from src.apps.core.api_key.services import mcp_tokens as tokens
 
         subject, creator = make_user("subj"), make_user("creat")
@@ -79,6 +85,7 @@ class TestKeyLifecycle:
         assert key_service.authenticate(plain) is None
 
     def test_expired_key_not_authenticable(self, db_clean_cache):
+        """验证过期凭据不可认证。"""
         subject, creator = make_user("subj"), make_user("creat")
         key, plain = make_key(subject=subject, creator=creator)
         key.expires_at = timezone.now() - timedelta(minutes=1)
@@ -87,12 +94,16 @@ class TestKeyLifecycle:
         assert key_service.authenticate(plain) is None
 
     def test_authenticate_unknown_or_malformed_returns_none(self, db_clean_cache):
+        """验证未知或畸形 key 一律返回 None（不泄漏原因）。"""
         for junk in ("", "not-a-key", "sk_sm_" + "b" * 40, "mcpk_xxx"):
             assert key_service.authenticate(junk) is None
 
 
 class TestRateAndConcurrency:
+    """速率窗口与并发槽：超限、释放与上限行为。"""
+
     def test_rate_window_exceeded(self, db_clean_cache):
+        """验证超出速率窗口上限后抛 RateLimited。"""
         subject, creator = make_user("subj"), make_user("creat")
         key, plain = make_key(subject=subject, creator=creator, rate_limit=4, rate_window=60)
         for _ in range(4):
@@ -102,6 +113,7 @@ class TestRateAndConcurrency:
         assert e.value.reason == "rate" and e.value.retry_after >= 1
 
     def test_rate_window_only_helper_skips_concurrent(self, db_clean_cache):
+        """验证 check_rate_window 只检查速率窗口、不占并发槽。"""
         subject, creator = make_user("subj"), make_user("creat")
         key, plain = make_key(subject=subject, creator=creator, rate_limit=2, rate_window=60)
         assert key_service.authenticate(plain) is not None  # 消耗速率窗口 1
@@ -111,6 +123,7 @@ class TestRateAndConcurrency:
         assert e.value.reason == "rate"
 
     def test_concurrent_slot_acquired_released_and_capped(self, db_clean_cache):
+        """验证并发槽取得、释放与上限：取满被拒，释放后可再取得。"""
         subject, creator = make_user("subj"), make_user("creat")
         key, _ = make_key(subject=subject, creator=creator, max_concurrent=2)
         cred = _cred(key)
@@ -141,6 +154,7 @@ class TestRateAndConcurrency:
         key_service.release_concurrent(key.client_id)
 
     def test_release_concurrent_never_negative(self, db_clean_cache):
+        """验证释放不存在的计数不会使计数变负，后续取得仍成功。"""
         subject, creator = make_user("subj"), make_user("creat")
         key, _ = make_key(subject=subject, creator=creator, max_concurrent=4)
         key_service.release_concurrent(key.client_id)  # 释放不存在的计数

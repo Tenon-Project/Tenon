@@ -1,10 +1,25 @@
+"""Runtime 管理 API 的请求序列化器：严格拒绝未知字段并校验各写操作载荷。"""
+
 from collections.abc import Mapping
 
 from rest_framework import serializers
 
 
 class StrictSerializer(serializers.Serializer):
+    """严格序列化器基类：请求体中出现未知字段时直接拒绝。"""
+
     def to_internal_value(self, data):
+        """校验输入并拒绝未知字段。
+
+        Args:
+            data: 原始请求数据（Mapping 时检查未知键）。
+
+        Returns:
+            父类校验后的内部值。
+
+        Raises:
+            serializers.ValidationError: 输入为 Mapping 且包含字段之外的未知键时。
+        """
         if isinstance(data, Mapping):
             unknown = sorted(set(data.keys()) - set(self.fields.keys()))
             if unknown:
@@ -15,6 +30,8 @@ class StrictSerializer(serializers.Serializer):
 
 
 class HostIsolationEvidenceSerializer(StrictSerializer):
+    """宿主隔离证据：强制释放前需确认网络隔离、存储围栏、电源状态与证书撤销。"""
+
     network_isolated = serializers.BooleanField()
     storage_fenced = serializers.BooleanField()
     power_state_verified = serializers.BooleanField()
@@ -23,6 +40,8 @@ class HostIsolationEvidenceSerializer(StrictSerializer):
 
 
 class HostForceReleaseRequestSerializer(StrictSerializer):
+    """强制释放请求：幂等键、原因与隔离证据。"""
+
     idempotency_key = serializers.RegexField(
         r"^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$"
     )
@@ -31,10 +50,14 @@ class HostForceReleaseRequestSerializer(StrictSerializer):
 
 
 class HostForceReleaseExecuteSerializer(StrictSerializer):
+    """强制释放执行请求：无字段载荷，仅走严格校验。"""
+
     pass
 
 
 class RuntimeHostWriteSerializer(StrictSerializer):
+    """宿主写操作载荷：创建/更新宿主时的字段校验。"""
+
     display_name = serializers.CharField(min_length=1, max_length=100)
     host_kind = serializers.ChoiceField(
         choices=("panel_local", "dedicated", "node")
@@ -60,6 +83,18 @@ class RuntimeHostWriteSerializer(StrictSerializer):
     max_starting = serializers.IntegerField(min_value=1, max_value=1000)
 
     def validate(self, attrs):
+        """跨字段校验：host_kind 与 node_id 绑定关系、storage_modes 去重。
+
+        Args:
+            attrs: 已通过单字段校验的属性字典。
+
+        Returns:
+            校验通过的属性字典。
+
+        Raises:
+            serializers.ValidationError: 受管节点 Host 未绑定节点、非受管节点 Host
+                绑定了节点、或 storage_modes 含重复值时。
+        """
         attrs = super().validate(attrs)
         node_id = attrs.get("node_id")
         if attrs["host_kind"] == "node" and node_id is None:
@@ -72,6 +107,8 @@ class RuntimeHostWriteSerializer(StrictSerializer):
 
 
 class RuntimePoolWriteSerializer(StrictSerializer):
+    """资源池写操作载荷：创建/更新池时的字段与跨字段校验。"""
+
     name = serializers.CharField(min_length=1, max_length=100)
     enabled = serializers.BooleanField()
     priority = serializers.IntegerField(min_value=-100000, max_value=100000)
@@ -118,6 +155,20 @@ class RuntimePoolWriteSerializer(StrictSerializer):
     )
 
     def validate(self, attrs):
+        """跨字段校验：目标类型与节点引用匹配、专用主机绑定、fallback 一致性与列表去重。
+
+        Args:
+            attrs: 已通过单字段校验的属性字典。
+
+        Returns:
+            校验通过的属性字典。
+
+        Raises:
+            serializers.ValidationError: target_kind 与 node_group/fixed_node 引用不匹配、
+                非专用主机池绑定了 Host、dedicated_host_ids/architectures/
+                allowed_image_digests 含重复值、或 allow_fallback 与 fallback_pool_id
+                不一致时。
+        """
         attrs = super().validate(attrs)
         target_kind = attrs["target_kind"]
         node_group_id = attrs.get("node_group_id")
@@ -155,10 +206,23 @@ class RuntimePoolWriteSerializer(StrictSerializer):
 
 
 class RuntimeDrainSerializer(StrictSerializer):
+    """排空请求载荷：draining 开关与可选原因。"""
+
     draining = serializers.BooleanField()
     reason = serializers.CharField(required=False, allow_blank=True, max_length=255)
 
     def validate(self, attrs):
+        """校验排空原因：开启排空时原因至少 10 个字符并去除首尾空白。
+
+        Args:
+            attrs: 已通过单字段校验的属性字典。
+
+        Returns:
+            校验通过的属性字典（reason 已 strip）。
+
+        Raises:
+            serializers.ValidationError: draining 为真且原因长度不足 10 字符时。
+        """
         attrs = super().validate(attrs)
         reason = str(attrs.get("reason", "")).strip()
         if attrs["draining"] and len(reason) < 10:
@@ -170,6 +234,8 @@ class RuntimeDrainSerializer(StrictSerializer):
 
 
 class RuntimeEnrollmentTokenSerializer(StrictSerializer):
+    """注册令牌签发载荷：令牌有效期（秒）。"""
+
     ttl_seconds = serializers.IntegerField(
         required=False,
         default=600,
@@ -179,6 +245,8 @@ class RuntimeEnrollmentTokenSerializer(StrictSerializer):
 
 
 class RuntimeEnrollSerializer(StrictSerializer):
+    """宿主注册载荷：注册令牌、CSR PEM 与能力声明。"""
+
     token = serializers.RegexField(
         r"^wrte_[A-Za-z0-9_-]{32,128}$",
         min_length=37,
@@ -189,6 +257,8 @@ class RuntimeEnrollSerializer(StrictSerializer):
 
 
 class RuntimeHostRevokeSerializer(StrictSerializer):
+    """宿主撤销载荷：撤销原因。"""
+
     reason = serializers.CharField(min_length=10, max_length=120)
 
 

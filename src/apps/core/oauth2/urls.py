@@ -1,3 +1,5 @@
+"""OAuth2 管理器 URL 路由：登录方式、提供方、授权、回调与 2FA。"""
+
 from django.urls import path
 
 from src.apps.core.oauth2 import views

@@ -1,3 +1,5 @@
+"""运行时发布证明校验：ML-DSA 签名验签、字段白名单与漏洞报告门槛。"""
+
 from __future__ import annotations
 
 import base64
@@ -53,6 +55,17 @@ _KEY_ENTRY_FIELDS = frozenset({"key_id", "public_key_base64"})
 
 
 def _canonical(value: Mapping[str, object]) -> bytes:
+    """把证明对象序列化为规范化 JSON 字节（键排序、无多余空白、禁用 NaN）。
+
+    Args:
+        value: 待规范化的映射对象。
+
+    Returns:
+        UTF-8 编码的规范化 JSON 字节。
+
+    Raises:
+        ValueError: 值无法序列化为 JSON 时。
+    """
     try:
         return json.dumps(
             value,
@@ -66,6 +79,19 @@ def _canonical(value: Mapping[str, object]) -> bytes:
 
 
 def _integer(value: object, field: str, *, minimum: int = 0) -> int:
+    """校验整数字段（拒绝 bool）并检查下界。
+
+    Args:
+        value: 待校验的值。
+        field: 报错时使用的字段名。
+        minimum: 允许的最小值（含）。
+
+    Returns:
+        通过校验的整数值。
+
+    Raises:
+        ValueError: 值不是整数、为 bool 或小于 minimum 时。
+    """
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ValueError(f"release attestation {field} is invalid")
     return value
@@ -74,6 +100,18 @@ def _integer(value: object, field: str, *, minimum: int = 0) -> int:
 def load_runtime_release_public_keys(
     path: str | Path,
 ) -> dict[str, MLDSA87PublicKey]:
+    """从 JSON 文件加载运行时发布公钥环。
+
+    Args:
+        path: 公钥文件路径。
+
+    Returns:
+        key_id 到 ML-DSA-87 公钥对象的映射。
+
+    Raises:
+        ValueError: 文件不可读、字段集合不符、schema 版本非法、无密钥条目、
+            key_id 非法或重复、或公钥 Base64 编码无法解析时。
+    """
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -105,6 +143,14 @@ def load_runtime_release_public_keys(
 
 
 def default_runtime_release_verifier() -> "RuntimeReleaseVerifier":
+    """按生产配置构造默认的发布证明校验器。
+
+    Returns:
+        使用配置的公钥文件与最大时效的校验器实例。
+
+    Raises:
+        ValueError: 未配置发布公钥文件或公钥文件非法时。
+    """
     from .config import (
         RUNTIME_RELEASE_ATTESTATION_MAX_AGE_SECONDS,
         RUNTIME_RELEASE_PUBLIC_KEYS_FILE,
@@ -120,6 +166,8 @@ def default_runtime_release_verifier() -> "RuntimeReleaseVerifier":
 
 
 class RuntimeReleaseVerifier:
+    """发布证明校验器：验签发布证明信封并校验全部字段与时效窗口。"""
+
     def __init__(
         self,
         public_keys: Mapping[str, MLDSA87PublicKey],
@@ -127,6 +175,16 @@ class RuntimeReleaseVerifier:
         now: Callable[[], datetime] | None = None,
         max_age_seconds: int = 7 * 24 * 3600,
     ) -> None:
+        """初始化校验器并复制公钥环。
+
+        Args:
+            public_keys: key_id 到 ML-DSA-87 公钥的映射，不能为空。
+            now: 获取当前时间的可调用对象，缺省为 UTC 当前时间。
+            max_age_seconds: 证明最大时效（300 秒至 30 天）。
+
+        Raises:
+            ValueError: 公钥环为空、条目非法、或 max_age_seconds 越界时。
+        """
         if not isinstance(public_keys, Mapping) or not public_keys:
             raise ValueError("release public key ring is empty")
         copied: dict[str, MLDSA87PublicKey] = {}
@@ -147,6 +205,20 @@ class RuntimeReleaseVerifier:
         self._max_age_seconds = max_age_seconds
 
     def verify(self, value: object) -> dict[str, object]:
+        """校验发布证明信封：验签、字段白名单、时效窗口与漏洞报告门槛。
+
+        Args:
+            value: 待校验的证明信封（attestation + signature）。
+
+        Returns:
+            校验通过后的归一化证明字典（含签名引用与哈希）。
+
+        Raises:
+            ValueError: 信封/证明字段非法、签名密钥未知、签名无效、schema 版本
+                非法、时钟非时区感知、时间戳越界、name/digest/架构/版本字段非法、
+                SBOM 引用非法、漏洞报告字段非法、扫描时间越界、或存在 critical/high
+                漏洞时。
+        """
         if not isinstance(value, Mapping) or set(value) != _ENVELOPE_FIELDS:
             raise ValueError("release envelope fields are invalid")
         attestation = value["attestation"]

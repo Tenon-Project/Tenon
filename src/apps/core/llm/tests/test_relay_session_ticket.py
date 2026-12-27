@@ -278,6 +278,7 @@ def test_relay_usage_records_cached_tokens(monkeypatch):
     seen: dict = {}
 
     def fake_record(**kwargs):
+        """拦截 record_usage 调用并记录关键字参数。"""
         seen.update(kwargs)
 
     monkeypatch.setattr(

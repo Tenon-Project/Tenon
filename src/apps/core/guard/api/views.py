@@ -85,6 +85,7 @@ def guard_api(view):
 
     @wraps(view)
     def wrapper(request, *args, **kwargs):
+        """执行视图并把 Guard 领域异常映射为统一错误响应。"""
         try:
             return view(request, *args, **kwargs)
         except GuardUnresolvable as exc:

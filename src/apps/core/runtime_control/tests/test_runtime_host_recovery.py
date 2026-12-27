@@ -1,3 +1,4 @@
+"""Runtime Host 强制释放恢复测试：隔离与双人审批流程、Guard 确认路径、离线证据不足拒绝。"""
 from __future__ import annotations
 
 import uuid
@@ -15,6 +16,7 @@ from src.apps.core.runtime_control.tests.support import runtime_spec_payload
 
 @pytest.mark.django_db(transaction=True)
 def test_permanently_offline_host_requires_quarantine_and_two_person_approval_before_release():
+    """验证永久离线 Host 须先隔离并经双人审批通过后才能释放租约与容量。"""
     from src.apps.core.runtime_control.control_plane import (
         RuntimeControlService,
     )
@@ -47,6 +49,7 @@ def test_permanently_offline_host_requires_quarantine_and_two_person_approval_be
     gateway_calls = []
 
     def create_approval(value):
+        """假审批创建回调：记录审批条目并返回 pending 状态。"""
         approval_id = str(uuid.uuid4())
         approvals[approval_id] = {
             "status": "pending",
@@ -206,6 +209,7 @@ def test_default_guard_confirmation_releases_host(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_force_release_rejects_recent_or_unproven_host_isolation():
+    """验证离线时长不足或隔离证据不完整时拒绝强制释放请求。"""
     from src.apps.core.runtime_control.host_recovery import (
         RuntimeHostRecoveryService,
     )

@@ -66,6 +66,8 @@ def test_canonical_normalizes_dataclass() -> None:
 
     @dataclasses.dataclass
     class Sample:
+        """携带整型字段的规范化样例。"""
+
         value: int
 
     assert normalized_payload({"item": Sample(3)}) == {"item": {"value": 3}}

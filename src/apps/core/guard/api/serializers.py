@@ -10,6 +10,17 @@ class StrictSerializer(serializers.Serializer):
     """拒绝未知字段的基类。"""
 
     def to_internal_value(self, data):
+        """校验输入并拒绝未知字段。
+
+        Args:
+            data: 原始请求数据（Mapping 时检查未知键）。
+
+        Returns:
+            父类校验后的内部值。
+
+        Raises:
+            serializers.ValidationError: 输入为 Mapping 且包含字段之外的未知键时。
+        """
         if isinstance(data, Mapping):
             unknown = set(data) - set(self.fields)
             if unknown:

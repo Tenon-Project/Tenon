@@ -1,4 +1,4 @@
-"""Challenge-bound identity reauthentication, not a substitute for required MFA."""
+"""与确认挑战绑定的身份再验证（step-up），不能替代策略强制要求的 MFA。"""
 from __future__ import annotations
 
 import json
@@ -26,7 +26,7 @@ _RATE_SECONDS = 300
 
 
 def _force_required() -> bool:
-    """Guard's credential downgrade boundary deliberately fails closed."""
+    """Guard 的凭据降级边界有意 fail-closed：读取失败或类型异常时强制要求 MFA。"""
     from django.apps import apps
     try:
         value = apps.get_app_config("setting").get_config().security.force_otp_bind
@@ -37,31 +37,40 @@ def _force_required() -> bool:
 
 
 def personal_approval_password_available() -> bool:
+    """判断个人审批是否允许使用密码作为 step-up 验证方式。
+
+    Returns:
+        未强制要求 MFA 且系统设置允许密码降级时为 True。
+    """
     from src.apps.core.guard.config import personal_approval_password_allowed
 
     return not _force_required() and personal_approval_password_allowed()
 
 
 class StepUpDenied(GuardDenied):
+    """step-up 验证失败时抛出的拒绝异常，携带机器可读错误码。"""
+
     def __init__(self, code: str, message: str):
+        """保存错误码与提示消息。"""
         super().__init__(message)
         self.code = code
 
 
 def _requires_step_up(row: GuardConfirmation) -> bool:
+    """判断确认行是否要求 step-up 身份再验证。"""
     return bool(row.step_up_required or row.strength == ConfirmStrength.STEP_UP.value)
 
 
 def _mfa_required(row: GuardConfirmation) -> bool:
+    """判断确认行是否强制要求多因素验证（而非密码降级）。"""
     if _force_required() or row.mfa_required is True:
         return True
     if row.personal_approval_password_fallback:
         return row.mfa_required is not False or not personal_approval_password_available()
     if row.mfa_required is False:
         return False
-    # Already-issued rows lack a policy field. Never relax a degraded or
-    # ambiguous legacy challenge. For the old personal preset's exact generic
-    # challenge, the current matching policy can authorize reauthentication.
+    # 已签发的旧行没有策略字段。绝不放宽降级或语义含糊的旧挑战。
+    # 仅当旧 personal 预设的精确通用挑战与当前匹配策略一致时，才允许再验证放行。
     if row.actor_kind != "user" or row.degraded_from_request_id or row.strength == ConfirmStrength.STEP_UP.value:
         return True
     if GuardDecisionLog.objects.filter(kind_id=row.kind_id, actor_user_id=row.actor_user_id,
@@ -78,11 +87,17 @@ def _mfa_required(row: GuardConfirmation) -> bool:
 
 
 def _session(request) -> str:
+    """提取请求所属会话标识（session_id 或 jti），用于绑定 step-up 票据。"""
     payload = getattr(request, "jwt_payload", None)
     return str(getattr(payload, "session_id", None) or getattr(payload, "jti", None) or "")[:191]
 
 
 def _user(request):
+    """重新加载请求对应的用户，用户不存在或被禁用时拒绝。
+
+    Raises:
+        GuardDenied: 当前用户不可用。
+    """
     user = get_user_by_id(int(request.user.id))
     if user is None or user.disable:
         raise GuardDenied("当前用户不可用")
@@ -90,6 +105,11 @@ def _user(request):
 
 
 def _methods(row: GuardConfirmation, request) -> tuple[list[str], bool]:
+    """计算该确认行可用的 step-up 验证方式列表及是否要求先绑定。
+
+    Returns:
+        (可用方式列表, 是否需要先绑定 MFA) 二元组；方式含 "password" 表示允许密码降级。
+    """
     if not _requires_step_up(row):
         return [], False
     user = _user(request)
@@ -107,11 +127,13 @@ def _methods(row: GuardConfirmation, request) -> tuple[list[str], bool]:
 
 
 def _token_data(row: GuardConfirmation, request) -> dict:
+    """构造绑定挑战的身份令牌字段（挑战 ID、修订、属主、会话、载荷哈希）。"""
     return {"challenge_id": str(row.id), "revision": row.revision, "owner": int(request.user.id),
             "session": _session(request), "payload_hash": row.payload_hash}
 
 
 def step_up_info(row: GuardConfirmation, request) -> dict[str, object]:
+    """返回确认页所需的 step-up 信息：可用方式、是否需先绑定、密码令牌。"""
     methods, enrollment = _methods(row, request)
     active = row.status == ConfirmationStatus.CHALLENGED.value and not row.receipt_consumed_at and (
         row.challenge_expires_at is None or row.challenge_expires_at > timezone.now())
@@ -122,6 +144,11 @@ def step_up_info(row: GuardConfirmation, request) -> dict[str, object]:
 
 
 def _rate_limit(row: GuardConfirmation, user_id: int) -> None:
+    """对密码 step-up 验证按用户与挑战两级限流。
+
+    Raises:
+        StepUpDenied: 超过限流阈值或限流存储不可用。
+    """
     try:
         for key, limit in ((f"guard:password-step-up:user:{user_id}", 10),
                            (f"guard:password-step-up:challenge:{row.id}:{row.revision}", 5)):
@@ -134,6 +161,11 @@ def _rate_limit(row: GuardConfirmation, user_id: int) -> None:
 
 
 def _password(row: GuardConfirmation, request, envelope: str) -> None:
+    """校验加密密码信封：解密、核对签名令牌绑定关系并验证账户密码。
+
+    Raises:
+        StepUpDenied: 令牌无效/过期、密码错误或触发限流。
+    """
     user = _user(request)
     _rate_limit(row, int(user.id))
     try:
@@ -154,8 +186,24 @@ def _password(row: GuardConfirmation, request, envelope: str) -> None:
 
 
 def confirm_for_request(request, challenge_id: str, data: Mapping, *, confirmed_via: str, ticket_revision: int | None = None):
-    """Validate only this owner, revision and challenge under the same row lock
-    as receipt issuance; password success is never reusable across challenges.
+    """在签发回执的同一行锁下校验属主、修订与挑战，完成确认后签发回执。
+
+    密码验证成功绝不跨挑战复用。
+
+    Args:
+        request: 当前 HTTP 请求（携带已认证用户）。
+        challenge_id: 确认挑战 ID。
+        data: 确认请求数据（step_up_method、step_up_code、phrase 等）。
+        confirmed_via: 确认渠道标识。
+        ticket_revision: 可选的票据修订号，用于校验修订一致性。
+
+    Returns:
+        签发的确认回执。
+
+    Raises:
+        GuardDenied: 挑战不存在/不属于当前用户、已失效或已使用、验证方式不合法、
+            二次验证失败。
+        StepUpDenied: 需要 step-up 但验证方式不可用、需先绑定 MFA 或密码验证失败。
     """
     row = None
     password_attempt = data.get("step_up_method") == "password" or bool(data.get("step_up_encrypted_password"))

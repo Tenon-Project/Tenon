@@ -1,3 +1,5 @@
+"""身份域事件契约：用户会话吊销事件的载荷与常量。"""
+
 from __future__ import annotations
 
 import uuid
@@ -15,6 +17,8 @@ USER_SESSION_REVOCATION_REASONS = frozenset({"logout", "disable", "deleted", "pa
 
 @dataclass(frozen=True)
 class UserSessionsRevokedPayload:
+    """用户会话吊销事件载荷：发布给订阅方清理派生状态。"""
+
     event_id: str
     user_id: int
     reason: str
@@ -22,6 +26,12 @@ class UserSessionsRevokedPayload:
     schema_version: int = USER_SESSIONS_REVOKED_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        """构造时校验字段：UUID 规范、正整数 user_id、合法 reason 与时区感知时间。
+
+        Raises:
+            ValueError: event_id 非规范 UUID、user_id 非正整数、reason 不在
+                允许集合、schema_version 不匹配或 occurred_at 非时区感知时。
+        """
         try:
             parsed_event_id = uuid.UUID(str(self.event_id))
         except (TypeError, ValueError, AttributeError) as exc:
@@ -38,6 +48,7 @@ class UserSessionsRevokedPayload:
             raise ValueError("occurred_at must be timezone-aware")
 
     def to_dict(self) -> dict[str, object]:
+        """序列化为事件字典（occurred_at 转 UTC 并输出 Z 后缀）。"""
         occurred_at = self.occurred_at.astimezone(timezone.utc)
         return {
             "schema_version": self.schema_version,

@@ -1,3 +1,5 @@
+"""验证码核心模块清单：声明模块 ID、路由前缀与公共入口路由。"""
+
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec
 
 

@@ -1,0 +1,1 @@
+"""认证中性能力：从 User 对象或 JWT payload 构建 AuthPrincipal。"""

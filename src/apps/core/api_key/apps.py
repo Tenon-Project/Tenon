@@ -3,6 +3,8 @@ from django.apps import AppConfig
 
 
 class CoreApiKeyConfig(AppConfig):
+    """外部 API 凭据 Django app 配置。"""
+
     default_auto_field = "django.db.models.BigAutoField"
     name = "src.apps.core.api_key"
     label = "core_api_key"

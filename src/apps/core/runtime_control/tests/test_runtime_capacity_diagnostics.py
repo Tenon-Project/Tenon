@@ -1,3 +1,5 @@
+"""Runtime 容量诊断测试：池/宿主容量不足的失败码、维度与脱敏行为。"""
+
 from __future__ import annotations
 
 import uuid
@@ -15,12 +17,14 @@ GIB = 1024**3
 
 
 def _choice(pool, **changes):
+    """构造放置选择请求载荷（可覆盖默认字段）。"""
     return {"pool_id": str(pool.id), "storage_mode": "node_local", "cpu_millicores": 1000,
             "memory_bytes": 4*GIB, "disk_bytes": 20*GIB, "candidates": [{"architecture": "x86_64", "image_digest": IMAGE_DIGEST}], **changes}
 
 
 @pytest.mark.django_db(transaction=True)
 def test_real_pool_capacity_failure_stays_healthy_and_recovers_after_exact_lease_release():
+    """验证池容量不足时保持 healthy，精确释放租约后恢复可调度，且诊断不泄漏内部 ID。"""
     pool = _create_pool(cpu_capacity_millicores=4000, memory_capacity_bytes=4*GIB, disk_capacity_bytes=50*GIB)
     host = _create_inventory_host(labels={"resource": "enabled"})
     RuntimePoolHostMembership.objects.create(pool=pool, host=host)
@@ -29,6 +33,7 @@ def test_real_pool_capacity_failure_stays_healthy_and_recovers_after_exact_lease
         storage_mode=pool.storage_mode, storage_location_ref=f"resource-volume://{RESOURCE_ID}", image_digest=IMAGE_DIGEST,
         security_profile_version=pool.security_profile_version, proxy_endpoint_ref=f"runtime-endpoint://{host.id}/{RESOURCE_ID}", version=1, is_current=True)
     def occupy():
+        """占满池容量：获取并激活一份租约。"""
         close_old_connections()
         try:
             leases = RuntimeLeaseService()
@@ -77,6 +82,7 @@ def test_real_pool_capacity_failure_stays_healthy_and_recovers_after_exact_lease
 @pytest.mark.django_db
 @pytest.mark.parametrize(('field','amount','dimension'), [('cpu_millicores',9000,'cpu'),('memory_bytes',20*GIB,'memory'),('disk_bytes',110*GIB,'disk')])
 def test_host_capacity_diagnostic_uses_eligible_aggregate(field, amount, dimension):
+    """验证宿主容量诊断按合格宿主聚合报告不足维度。"""
     pool = _create_pool()
     host = _create_inventory_host(labels={'resource':'enabled'})
     RuntimePoolHostMembership.objects.create(pool=pool,host=host)
@@ -89,6 +95,7 @@ def test_host_capacity_diagnostic_uses_eligible_aggregate(field, amount, dimensi
 @pytest.mark.django_db
 @pytest.mark.parametrize(('updates','expected'), [({'enabled':False},'runtime_pool_missing'),({'draining':True},'runtime_pool_draining'),({'health':'unavailable'},'runtime_pool_down')])
 def test_pool_status_errors_do_not_leak_capacity(updates,expected):
+    """验证池状态异常（禁用/排空/不可用）时不泄漏容量明细。"""
     pool = _create_pool()
     for k,v in updates.items(): setattr(pool,k,v)
     pool.save(update_fields=list(updates))
@@ -98,6 +105,7 @@ def test_pool_status_errors_do_not_leak_capacity(updates,expected):
 
 @pytest.mark.django_db
 def test_incompatible_image_and_slot_exhaustion_are_separate():
+    """验证镜像不兼容与槽位耗尽是两种不同的失败码。"""
     pool = _create_pool(max_running=1,max_starting=1)
     host = _create_inventory_host(labels={'resource':'enabled'},running_count=0,starting_count=1)
     RuntimePoolHostMembership.objects.create(pool=pool,host=host)
@@ -111,6 +119,7 @@ def test_incompatible_image_and_slot_exhaustion_are_separate():
 
 @pytest.mark.django_db
 def test_fragmented_hosts_do_not_claim_aggregate_as_schedulable():
+    """验证碎片化宿主不得把聚合容量当作可调度容量。"""
     pool = _create_pool()
     a = _create_inventory_host(labels={'resource':'enabled'}, allocated_cpu_millicores=7500)
     b = _create_inventory_host(labels={'resource':'enabled'}, allocated_memory_bytes=14*GIB)
@@ -121,6 +130,7 @@ def test_fragmented_hosts_do_not_claim_aggregate_as_schedulable():
 
 @pytest.mark.django_db(transaction=True)
 def test_opt_in_prepare_returns_typed_atomic_capacity_failure_without_new_reservation(monkeypatch):
+    """验证 opt-in prepare 返回类型化原子容量失败且不产生新预留。"""
     from src.apps.core.runtime_control.control_plane import RuntimeControlService
     from src.apps.core.runtime_control.models import RuntimeLease, RuntimeStartFence
     from src.apps.core.runtime_control.tests.test_runtime_contracts import runtime_spec_payload
@@ -128,7 +138,7 @@ def test_opt_in_prepare_returns_typed_atomic_capacity_failure_without_new_reserv
     pool=_create_pool(max_running=1,max_starting=4)
     host=_create_inventory_host(labels={'resource':'enabled'},starting_count=1)
     RuntimePoolHostMembership.objects.create(pool=pool,host=host)
-    # The old advisory probe checks starting and running separately; atomic reservation must still enforce combined slots.
+    # 旧的 advisory 探测分别检查 starting 与 running；原子预留仍必须强制执行合并槽位。
     gateway=_gateway({'runtime.control'})
     assert gateway.call('runtime.placement.choose', {**_choice(pool),'diagnose':True})['architecture']=='x86_64'
     control=RuntimeControlService(gateway_client=object())

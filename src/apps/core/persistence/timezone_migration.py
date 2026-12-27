@@ -27,6 +27,8 @@ class TimezoneMigrationError(RuntimeError):
 
 @dataclass(frozen=True)
 class DateTimeColumnSpec:
+    """时区迁移的目标列规格：表名、主键列与 datetime 列名。"""
+
     table_name: str
     primary_key_column: str
     column_name: str
@@ -34,6 +36,8 @@ class DateTimeColumnSpec:
 
 @dataclass(frozen=True)
 class TimezoneMigrationReport:
+    """时区迁移执行报告：扫描/转换行数、处理表数与各类结果标记。"""
+
     rows_scanned: int = 0
     rows_converted: int = 0
     tables_processed: int = 0
@@ -70,6 +74,7 @@ def discover_datetime_columns(using: str = "default") -> tuple[DateTimeColumnSpe
     table_columns: dict[str, set[str]] = {}
 
     def columns_for(table_name: str) -> set[str]:
+        """查询并缓存指定表的列名集合。"""
         if table_name not in table_columns:
             with connection.cursor() as cursor:
                 table_columns[table_name] = {
@@ -156,6 +161,7 @@ class TimezoneDataMigrationRunner:
         migration_key: str,
         batch_size: int = 500,
     ):
+        """初始化迁移执行器，记录目标库、源时区、迁移键与批大小。"""
         self.using = using
         self.connection = connections[using]
         self.source_timezone = source_timezone
@@ -164,15 +170,19 @@ class TimezoneDataMigrationRunner:
 
     @property
     def state_table_name(self) -> str:
+        """迁移状态表名。"""
         return TIMEZONE_MIGRATION_STATE_TABLE
 
     def _quote(self, identifier: str) -> str:
+        """按当前数据库后端方言引用 SQL 标识符。"""
         return self.connection.ops.quote_name(identifier)
 
     def _state_table_exists(self) -> bool:
+        """判断迁移状态表是否已存在。"""
         return self.state_table_name in self.connection.introspection.table_names()
 
     def _ensure_state_table(self) -> None:
+        """状态表不存在时创建之。"""
         table = self._quote(self.state_table_name)
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -185,6 +195,7 @@ class TimezoneDataMigrationRunner:
             )
 
     def _state_status(self) -> str | None:
+        """读取当前迁移键的状态；状态表不存在或无记录时返回 None。"""
         if not self._state_table_exists():
             return None
         table = self._quote(self.state_table_name)
@@ -197,6 +208,7 @@ class TimezoneDataMigrationRunner:
         return str(row[0]) if row else None
 
     def _reserve_migration(self) -> None:
+        """插入 running 状态记录，保留本次迁移执行权（防并发重复执行）。"""
         table = self._quote(self.state_table_name)
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -206,6 +218,7 @@ class TimezoneDataMigrationRunner:
             )
 
     def _mark_completed(self) -> None:
+        """将本次迁移标记为 completed 并记录完成时间。"""
         table = self._quote(self.state_table_name)
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -224,6 +237,18 @@ class TimezoneDataMigrationRunner:
         *,
         apply: bool,
     ) -> TimezoneMigrationReport:
+        """分批扫描并转换 datetime 列，按 apply 决定是否写回转换值。
+
+        Args:
+            columns: 待处理的列规格。
+            apply: 是否将转换后的值写回数据库。
+
+        Returns:
+            执行报告（含扫描/转换行数与处理表数）。
+
+        Raises:
+            TimezoneMigrationError: 存在无法无歧义转换的值。
+        """
         rows_scanned = 0
         rows_converted = 0
         tables_processed = 0

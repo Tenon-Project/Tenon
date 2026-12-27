@@ -1,3 +1,4 @@
+"""Runtime 控制面管理端 URL 路由：主机注册、状态管理与资源池管理端点。"""
 from django.urls import path
 
 from .admin_views import (

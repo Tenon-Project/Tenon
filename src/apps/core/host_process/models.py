@@ -46,6 +46,7 @@ class HostRuntimePackage(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回插件、名称、版本与架构组合的标识串。"""
         return f"{self.plugin_id}:{self.name}/{self.version}/{self.arch}"
 
 
@@ -95,4 +96,5 @@ class HostManagedProcess(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回托管进程名与期望状态组合的标识串。"""
         return f"{self.plugin_id}/{self.process_name} ({self.desired_state})"

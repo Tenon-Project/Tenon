@@ -114,7 +114,10 @@ def test_setting_unavailable_falls_back_to_default_not_zero(monkeypatch) -> None
     import django.apps as django_apps
 
     class _Boom:
+        """模拟 apps 注册表抛错的应用配置容器。"""
+
         def get_app_config(self, _name):
+            """总是抛出 RuntimeError，模拟 setting app 未就绪。"""
             raise RuntimeError("setting app 未就绪")
 
     monkeypatch.setattr(django_apps, "apps", _Boom())

@@ -1,3 +1,5 @@
+"""GatewayManagementClient 单元测试：HMAC 签名、内部端点路由与错误传播。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -8,31 +10,42 @@ import pytest
 
 
 class FakeResponse:
+    """假 HTTP 响应：固定状态码与 JSON 载荷。"""
+
     def __init__(self, status: int, payload: object):
+        """初始化响应状态码并把载荷序列化为 JSON 字节。"""
         self.status = status
         self._body = json.dumps(payload, separators=(",", ":")).encode()
 
     def read(self, amount: int = -1) -> bytes:
+        """读取响应体；amount 为负时返回全部字节。"""
         return self._body if amount < 0 else self._body[:amount]
 
 
 class FakeConnection:
+    """假 HTTP 连接：记录请求并在调用后返回预设响应。"""
+
     def __init__(self, response: FakeResponse):
+        """初始化连接，绑定预设响应并准备请求记录列表。"""
         self.response = response
         self.requests = []
         self.closed = False
 
     def request(self, method, path, *, body, headers):
+        """记录一次请求的方法、路径、请求体与头部。"""
         self.requests.append((method, path, body, headers))
 
     def getresponse(self):
+        """返回预设的假响应。"""
         return self.response
 
     def close(self):
+        """标记连接已关闭。"""
         self.closed = True
 
 
 def test_gateway_management_client_signs_exact_body_and_accepts_only_expected_result():
+    """验证客户端对精确请求体做 HMAC 签名，并只接受预期结果。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     secret = b"c" * 32
@@ -66,6 +79,7 @@ def test_gateway_management_client_signs_exact_body_and_accepts_only_expected_re
 
 
 def test_gateway_management_client_renews_only_through_signed_internal_endpoint():
+    """验证续租仅通过签名的内部端点 /_internal/runtime/renew 进行。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     secret = b"c" * 32
@@ -101,6 +115,7 @@ def test_gateway_management_client_renews_only_through_signed_internal_endpoint(
 
 
 def test_gateway_management_client_preserves_forced_stop_risk_status():
+    """验证客户端保留强制停止时的未保存风险状态字段。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     connection = FakeConnection(FakeResponse(200, {
@@ -121,6 +136,7 @@ def test_gateway_management_client_preserves_forced_stop_risk_status():
 
 
 def test_gateway_management_client_uses_signed_volume_operation_endpoints():
+    """验证卷操作（恢复点创建/迁移/恢复/删除）走各自签名的内部端点。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     resource_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -196,6 +212,7 @@ def test_gateway_management_client_uses_signed_volume_operation_endpoints():
 
 
 def test_gateway_management_client_uses_signed_runtime_absence_endpoint():
+    """验证运行时缺席确认走签名的 /_internal/runtime/reconcile/absence 端点。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     resource_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -234,6 +251,7 @@ def test_gateway_management_client_uses_signed_runtime_absence_endpoint():
 
 
 def test_gateway_management_client_uses_signed_host_quarantine_endpoint():
+    """验证宿主隔离走签名的 /_internal/runtime/hosts/quarantine 端点。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     response = {
@@ -265,6 +283,7 @@ def test_gateway_management_client_uses_signed_host_quarantine_endpoint():
 
 
 def test_gateway_management_client_uses_signed_host_trust_lifecycle_endpoints():
+    """验证宿主证书信任/撤销走各自签名的内部端点。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     host_id = "123e4567-e89b-12d3-a456-426614174010"
@@ -313,6 +332,7 @@ def test_gateway_management_client_uses_signed_host_trust_lifecycle_endpoints():
 
 
 def test_gateway_management_client_routes_signed_stop_notice_and_validates_response():
+    """验证停止通知走签名的 /_internal/runtime/stop-notice 端点并校验响应体。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     resource_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -355,6 +375,7 @@ def test_gateway_management_client_routes_signed_stop_notice_and_validates_respo
 
 
 def test_gateway_management_client_rejects_invalid_stop_notice_and_propagates_errors():
+    """验证客户端拒绝非法停止通知响应，并把网关错误状态向上传播。"""
     from src.apps.core.runtime_control.gateway_client import (
         GatewayControlError,
         GatewayManagementClient,
@@ -411,6 +432,7 @@ def test_gateway_management_client_rejects_invalid_stop_notice_and_propagates_er
 
 
 def test_gateway_management_client_rejects_untrusted_url_and_error_response():
+    """验证客户端拒绝带凭据的不可信 base URL，并向上传播网关错误响应。"""
     from src.apps.core.runtime_control.gateway_client import (
         GatewayControlError,
         GatewayManagementClient,
@@ -434,6 +456,7 @@ def test_gateway_management_client_rejects_untrusted_url_and_error_response():
 
 
 def test_gateway_management_client_propagates_only_bounded_gateway_validation_metadata():
+    """验证客户端只传播有界的网关校验元数据（状态码、错误码与原因）。"""
     from src.apps.core.runtime_control.gateway_client import (
         GatewayControlError,
         GatewayManagementClient,
@@ -466,6 +489,7 @@ def test_gateway_management_client_propagates_only_bounded_gateway_validation_me
 
 
 def test_gateway_management_client_allows_runtime_start_health_window():
+    """验证客户端允许配置较长的运行时启动健康窗口超时。"""
     from src.apps.core.runtime_control.gateway_client import GatewayManagementClient
 
     client = GatewayManagementClient(
@@ -478,6 +502,7 @@ def test_gateway_management_client_allows_runtime_start_health_window():
 
 
 def test_gateway_management_secret_loader_rejects_symlink_and_whitespace(tmp_path):
+    """验证密钥加载器拒绝符号链接与含空白字符的密钥文件。"""
     from src.apps.core.runtime_control.gateway_client import load_control_secret
 
     valid = tmp_path / "control-hmac"

@@ -30,6 +30,17 @@ if TYPE_CHECKING:
 
 
 def _resolve_user(user: int | "User" | None) -> "User | None":
+    """把操作者参数（用户 ID 或 User 实例）解析为 User 对象。
+
+    Args:
+        user: 用户 ID、User 实例或 None。
+
+    Returns:
+        解析后的 User；ID 不存在或传入 None 时返回 None。
+
+    Raises:
+        TypeError: 传入了不支持的操作者类型。
+    """
     if user is None:
         return None
     from src.apps.user_manager.models import User
@@ -57,6 +68,7 @@ def _optional_request_id(request) -> str:
 
 
 def _request_context(request: HttpRequest | DRFRequest | None = None) -> dict:
+    """提取请求上下文（IP、User-Agent、request_id）；request 为 None 时回退到日志上下文。"""
     if request is None:
         context = get_request_context()
         request_id = "" if context.get("request_id") == "-" else context.get("request_id", "")
@@ -77,6 +89,7 @@ def _request_context(request: HttpRequest | DRFRequest | None = None) -> dict:
 
 
 def _snapshot(value, builder, explicit: dict | None = None) -> dict:
+    """按优先级选择快照来源：显式字典 > 由 builder 从对象生成 > 空字典。"""
     if explicit is not None:
         return explicit
     if value is None:
@@ -265,6 +278,7 @@ class AuditPublisher:
         content_params: dict | None = None,
         actor_snapshot: dict | None = None,
     ) -> None:
+        """写一条访问审计（委托 auditTools 实现）。"""
         from src.apps.audit.util.auditTools import _impl_write_access_log as _impl
         _impl(
             user, ip, module, content,
@@ -285,6 +299,7 @@ class AuditPublisher:
         content_key: str = "",
         content_params: dict | None = None,
     ) -> None:
+        """写一条系统审计（委托 auditTools 实现）。"""
         from src.apps.audit.util.auditTools import _impl_write_system_log as _impl
         _impl(
             level, module, content,
@@ -304,6 +319,7 @@ class AuditPublisher:
         action_params: dict | None = None,
         actor_snapshot: dict | None = None,
     ) -> None:
+        """写一条文件变更审计（委托 auditTools 实现）。"""
         from src.apps.audit.util.auditTools import _impl_write_file_change_log as _impl
         _impl(
             user, action, filepath,
@@ -354,6 +370,7 @@ class AuditPublisher:
         action: int,
         ip: str | HttpRequest | DRFRequest,
     ) -> None:
+        """写一条用户会话审计（委托 auditTools 实现）。"""
         from src.apps.audit.util.auditTools import _impl_write_user_session_log as _impl
         _impl(user_id, action, ip)
 
@@ -363,6 +380,7 @@ class AuditPublisher:
         action: int,
         ip: str | HttpRequest | DRFRequest,
     ) -> None:
+        """写一条节点会话审计（委托 auditTools 实现）。"""
         from src.apps.audit.util.auditTools import _impl_write_node_session_log as _impl
         _impl(node_uuid, action, ip)
 

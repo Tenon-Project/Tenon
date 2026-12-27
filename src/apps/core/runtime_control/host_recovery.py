@@ -1,3 +1,4 @@
+"""Runtime Host 强制释放恢复：对离线 Host 发起隔离与审批，审批通过后释放租约与容量。"""
 from __future__ import annotations
 
 import re
@@ -30,6 +31,8 @@ _EVIDENCE_FIELDS = {
 
 
 class RuntimeHostRecoveryService:
+    """Runtime Host 强制释放恢复服务：离线 Host 的隔离、审批与租约/容量释放。"""
+
     def __init__(
         self,
         *,
@@ -39,6 +42,18 @@ class RuntimeHostRecoveryService:
         clock: Callable[[], datetime] = timezone.now,
         minimum_offline_seconds: int = 600,
     ) -> None:
+        """初始化恢复服务，注入 Gateway 客户端、审批回调、时钟与最小离线时长。
+
+        Args:
+            gateway_client: Gateway 管理客户端，用于隔离 Host 实例。
+            create_approval: 审批请求创建回调，缺省走 Guard 提交。
+            resolve_approval: 审批结果解析回调，缺省读 Guard 记录。
+            clock: 当前时间工厂，默认 timezone.now。
+            minimum_offline_seconds: 强制释放要求的最小离线秒数（180-86400）。
+
+        Raises:
+            ValueError: minimum_offline_seconds 不在合法区间。
+        """
         if (
             isinstance(minimum_offline_seconds, bool)
             or not isinstance(minimum_offline_seconds, int)
@@ -60,6 +75,22 @@ class RuntimeHostRecoveryService:
         reason: str,
         evidence: object,
     ) -> RuntimeHostRecoveryOperation:
+        """请求强制释放离线 Host：校验证据、创建恢复操作并发起隔离与审批。
+
+        Args:
+            host_id: 目标 Host UUID。
+            actor_user_id: 发起人用户 ID。
+            idempotency_key: 幂等键；同键同输入的重复请求返回既有操作。
+            reason: 强制释放原因（10-500 字符）。
+            evidence: Host 隔离证据，字段须恰为要求集且布尔项全为真。
+
+        Returns:
+            恢复操作记录；提交审批后处于 pending_approval 状态。
+
+        Raises:
+            ValueError: 入参校验失败、Host 不满足离线条件或幂等键被不同输入复用。
+            RuntimeError: 审批请求创建失败或 Gateway 隔离失败。
+        """
         host_uuid = self._uuid(host_id, "host_id")
         actor = self._positive(actor_user_id, "actor_user_id")
         key = str(idempotency_key or "")
@@ -156,6 +187,19 @@ class RuntimeHostRecoveryService:
         operation_id: str,
         actor_user_id: int,
     ) -> RuntimeHostRecoveryOperation:
+        """执行已通过审批的强制释放：释放全部租约与容量并完成恢复操作。
+
+        Args:
+            operation_id: 恢复操作 UUID。
+            actor_user_id: 执行人用户 ID。
+
+        Returns:
+            恢复操作记录；已 completed 时原样返回（幂等）。
+
+        Raises:
+            ValueError: 操作不存在或入参校验失败。
+            RuntimeError: 操作不在 pending_approval 状态、审批未通过、隔离已失效或容量未收敛。
+        """
         operation_uuid = self._uuid(operation_id, "operation_id")
         actor = self._positive(actor_user_id, "actor_user_id")
         now = self._clock()
@@ -238,6 +282,15 @@ class RuntimeHostRecoveryService:
         return operation
 
     def _assert_host_offline(self, host, now: datetime) -> None:
+        """断言 Host 处于离线状态且离线时长满足最小要求。
+
+        Args:
+            host: Host 记录，可为 None。
+            now: 当前时间。
+
+        Raises:
+            ValueError: Host 不存在、状态不是 OFFLINE/QUARANTINED 或离线时长不足。
+        """
         if host is None or host.status not in {
             RuntimeHostStatus.OFFLINE,
             RuntimeHostStatus.QUARANTINED,
@@ -251,6 +304,17 @@ class RuntimeHostRecoveryService:
 
     @staticmethod
     def _evidence(value: object) -> dict[str, object]:
+        """校验并归一化 Host 隔离证据结构。
+
+        Args:
+            value: 原始证据对象。
+
+        Returns:
+            含全部要求字段的证据字典。
+
+        Raises:
+            ValueError: 字段集合不符、布尔证据项非全真或 evidence_reference 不合法。
+        """
         if not isinstance(value, Mapping) or set(value) != _EVIDENCE_FIELDS:
             raise ValueError("Host isolation evidence fields are invalid")
         result = dict(value)
@@ -269,6 +333,18 @@ class RuntimeHostRecoveryService:
 
     @staticmethod
     def _uuid(value: object, field: str) -> uuid.UUID:
+        """将值解析为 UUID。
+
+        Args:
+            value: 待解析的值。
+            field: 字段名（用于错误信息）。
+
+        Returns:
+            UUID 对象。
+
+        Raises:
+            ValueError: 值不是合法 UUID。
+        """
         try:
             return uuid.UUID(str(value))
         except (ValueError, TypeError, AttributeError) as error:
@@ -276,12 +352,32 @@ class RuntimeHostRecoveryService:
 
     @staticmethod
     def _positive(value: object, field: str) -> int:
+        """校验值为正整数（布尔不算）。
+
+        Args:
+            value: 待校验的值。
+            field: 字段名（用于错误信息）。
+
+        Returns:
+            正整数本身。
+
+        Raises:
+            ValueError: 不是正整数。
+        """
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{field} is invalid")
         return value
 
     @staticmethod
     def _is_valid_force_release_approval(approval: Mapping[str, object]) -> bool:
+        """判断审批结果是否满足强制释放的审核人要求。
+
+        Args:
+            approval: 审批结果映射。
+
+        Returns:
+            双审核人，或单审核人且允许自审并强制 step-up 时返回 True。
+        """
         if approval.get("required_reviewers") == 2:
             return True
         return (
@@ -363,6 +459,13 @@ class RuntimeHostRecoveryService:
 
     @staticmethod
     def _audit(action_id: str, actor: int, operation) -> None:
+        """写入恢复操作审计记录；审计写入失败时静默忽略，不影响主流程。
+
+        Args:
+            action_id: 审计动作 ID。
+            actor: 操作人用户 ID。
+            operation: 恢复操作记录。
+        """
         try:
             from src.apps.core.audit.publisher import AuditPublisher
 

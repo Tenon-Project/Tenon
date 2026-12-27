@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 def _business_guard_handler_files() -> list[Path]:
+    """扫描 src/apps 下的业务 guard_handlers.py（排除 tests 目录与 guard 核心文件）。"""
     root = Path("src/apps")
     excluded_parts = {"tests"}
     excluded_files = {
@@ -24,6 +25,7 @@ def _business_guard_handler_files() -> list[Path]:
 
 
 def _collect_string_literals(node: ast.AST) -> list[str]:
+    """递归收集 AST 节点中的全部字符串字面量值。"""
     literals: list[str] = []
     for child in ast.walk(node):
         if isinstance(child, ast.Constant) and isinstance(child.value, str):

@@ -170,7 +170,7 @@ class GuardConfirmation(models.Model):
     risk = models.IntegerField(default=0)
     strength = models.CharField(max_length=16, default="click")
     step_up_required = models.BooleanField(default=False)
-    # NULL marks an already-issued legacy challenge; determine conservatively.
+    # NULL 表示已签发的旧版 challenge；按保守方式判定。
     mfa_required = models.BooleanField(null=True, default=None)
     personal_approval_password_fallback = models.BooleanField(default=False, db_default=False)
     cooldown_seconds = models.IntegerField(default=0)

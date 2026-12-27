@@ -1,3 +1,5 @@
+"""运行时租约对账：确认过期租约对应的运行时已缺席后释放租约。"""
+
 from __future__ import annotations
 
 import uuid
@@ -20,12 +22,15 @@ from .services import RuntimeLeaseService
 
 @dataclass(frozen=True)
 class RuntimeReconcileReport:
+    """一次对账运行的结果报告：检查数、释放数与待确认数。"""
+
     examined: int
     released: int
     pending_confirmation: int
     released_resource_ids: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
+        """把对账报告序列化为字典。"""
         return {
             "examined": self.examined,
             "released": self.released,
@@ -35,6 +40,8 @@ class RuntimeReconcileReport:
 
 
 class RuntimeReconcileService:
+    """租约对账服务：扫描过期/到期租约，向网关确认运行时已缺席后批量释放。"""
+
     def __init__(
         self,
         *,
@@ -43,6 +50,17 @@ class RuntimeReconcileService:
         lease_service: RuntimeLeaseService | None = None,
         clock: Callable[[], datetime] = timezone.now,
     ) -> None:
+        """初始化对账服务。
+
+        Args:
+            gateway_client: 已构造的网关客户端；与 gateway_factory 二选一。
+            gateway_factory: 网关客户端工厂；与 gateway_client 二选一。
+            lease_service: 租约服务；缺省时按 clock 构造默认服务。
+            clock: 获取当前时间的可调用对象，缺省为 timezone.now。
+
+        Raises:
+            ValueError: 两个网关参数都未提供或同时提供时。
+        """
         if gateway_client is None and gateway_factory is None:
             raise ValueError("gateway_client or gateway_factory is required")
         if gateway_client is not None and gateway_factory is not None:
@@ -54,6 +72,7 @@ class RuntimeReconcileService:
 
     @classmethod
     def default(cls) -> "RuntimeReconcileService":
+        """构造使用生产网关配置（延迟构造客户端）的默认对账服务。"""
         from .gateway_client import GatewayManagementClient, load_control_secret
         from .config import (
             RUNTIME_CONTROL_SECRET_FILE,
@@ -62,6 +81,7 @@ class RuntimeReconcileService:
         )
 
         def build_gateway() -> GatewayManagementClient:
+            """按生产配置构造网关管理客户端。"""
             return GatewayManagementClient(
                 base_url=RUNTIME_GATEWAY_CONTROL_URL,
                 secret=load_control_secret(RUNTIME_CONTROL_SECRET_FILE),
@@ -71,6 +91,17 @@ class RuntimeReconcileService:
         return cls(gateway_factory=build_gateway)
 
     def run(self, *, limit: int = 100) -> RuntimeReconcileReport:
+        """执行一轮对账：处理过期/到期租约并向网关确认缺席后释放。
+
+        Args:
+            limit: 本轮最多处理的候选租约数（1-1000）。
+
+        Returns:
+            本轮对账的结果报告。
+
+        Raises:
+            ValueError: limit 不是 1-1000 的整数时。
+        """
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         now = self._clock()
@@ -80,14 +111,13 @@ class RuntimeReconcileService:
                 Q(state=RuntimeLeaseState.EXPIRED)
                 | Q(state__in=ACTIVE_LEASE_STATES, expires_at__lte=now)
             )
-            # A confirmation through fencing epoch N also proves all earlier
-            # epochs for the same resource absent.  Process the newest epoch
-            # first; an Agent must reject a later request that asks it to
-            # remove only an older epoch after local state already reached N.
+            # 对 fencing epoch N 的确认也证明同一资源所有更早的 epoch 均已缺席。
+            # 优先处理最新的 epoch；当本地状态已到达 N 后，Agent 必须拒绝
+            # 要求只移除更旧 epoch 的后续请求。
             .order_by("resource_id", "-fencing_epoch", "id")[:limit]
         )
-        # Empty queues do not need gateway credentials. Configuration failures must
-        # still surface when there is an actual expired runtime to reconcile.
+        # 空队列不需要网关凭据。只有在确实存在待对账的过期运行时，
+        # 配置失败才必须暴露出来。
         if candidates:
             self._gateway_client()
         released_resource_ids: list[str] = []
@@ -170,8 +200,18 @@ class RuntimeReconcileService:
         resource_id: str,
         maximum_fencing_epoch: int,
     ) -> tuple[str, ...]:
-        """Release every expired allocation covered by one absence proof."""
+        """释放被一次缺席证明覆盖的所有过期分配。
 
+        Args:
+            resource_id: 目标资源 ID。
+            maximum_fencing_epoch: 缺席证明覆盖的最大 fencing epoch。
+
+        Returns:
+            已释放租约 ID 的元组。
+
+        Raises:
+            ValueError: 本次确认没有释放任何租约时。
+        """
         released_ids: list[str] = []
         with transaction.atomic():
             leases = tuple(
@@ -200,6 +240,11 @@ class RuntimeReconcileService:
         return tuple(released_ids)
 
     def _gateway_client(self):
+        """惰性获取网关客户端：优先用已注入实例，否则通过工厂构造。
+
+        Raises:
+            RuntimeError: 既无网关客户端也无工厂时。
+        """
         if self._gateway is None:
             if self._gateway_factory is None:
                 raise RuntimeError("Runtime gateway is unavailable")
@@ -211,6 +256,16 @@ class RuntimeReconcileService:
         result: object,
         command: Mapping[str, object],
     ) -> None:
+        """校验网关返回的缺席确认结果与请求命令一致。
+
+        Args:
+            result: 网关返回的缺席确认结果。
+            command: 发起确认时使用的命令载荷。
+
+        Raises:
+            ValueError: 结果字段集合、status、resource_id、maximum_fencing_epoch
+                或 absent 与命令不符时。
+        """
         if (
             not isinstance(result, Mapping)
             or set(result)
@@ -230,6 +285,11 @@ class RuntimeReconcileService:
 
 
 def enqueue_runtime_reconcile() -> str:
+    """把运行时对账任务入队（按 30 秒时间桶幂等去重）。
+
+    Returns:
+        入队任务的 ID。
+    """
     import time
 
     from src.apps.workers.task_queue import TaskQueue

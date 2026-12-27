@@ -60,6 +60,7 @@ class LLMProvider(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回供应商的可读字符串（显示名或标识 + 协议连接器）。"""
         return f"{self.display_name or self.provider_key} ({self.connector_id})"
 
     @property
@@ -138,6 +139,7 @@ class LLMProviderSecret(models.Model):
         ordering = ["id"]
 
     def __str__(self) -> str:
+        """返回凭据的可读字符串（不泄露内容）。"""
         return f"secret:{self.provider_key}"
 
 
@@ -181,4 +183,5 @@ class LLMModelGrant(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回授权的可读字符串（角色 + 供应商 + 模型）。"""
         return f"grant:{self.role_id}:{self.provider_key}:{self.model_name or '*'}"

@@ -104,6 +104,7 @@ class MatchedGrantTrace:
     match_specificity: int
 
     def to_dict(self) -> dict[str, Any]:
+        """序列化为审计日志与前端权限模拟器使用的字典。"""
         return {
             "grantId": self.grant_id,
             "source": self.source,
@@ -134,6 +135,7 @@ class ResourceDecision:
     overridden_traces: tuple[MatchedGrantTrace, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
+        """序列化为 API 响应使用的字典（含命中与被覆盖的溯源条目）。"""
         return {
             "allowed": self.allowed,
             "permissionCode": self.permission_code,
@@ -156,11 +158,13 @@ class EffectiveResourcePermissions:
     denied_codes: tuple[str, ...] = ()
 
     def has(self, code: str) -> bool:
+        """判断是否拥有指定权限码（超管恒真）。"""
         if self.is_superuser:
             return True
         return code in self.allowed_codes
 
     def to_dict(self) -> dict[str, Any]:
+        """序列化为前端按需下发的权限字典。"""
         return {
             "scopeType": self.scope_type,
             "scopeId": self.scope_id,

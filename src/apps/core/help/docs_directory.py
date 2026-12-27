@@ -378,6 +378,7 @@ def _rewrite_markdown_links(
     asset_paths: list[str] = []
 
     def replace(match: re.Match[str]) -> str:
+        """改写单个 Markdown 链接：相对路径转受控 URL，非法目标抛错。"""
         image_marker, label, raw_destination = match.groups()
         destination = raw_destination.strip()
         if not destination:

@@ -36,6 +36,7 @@ def _invoke_assessor_with_budget(
     result: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
 
     def _run() -> None:
+        """在后台线程执行评估器并把结果或异常放入队列。"""
         try:
             result.put((True, assessor(kind, payload)))
         except Exception as exc:  # noqa: BLE001 - 评估器失败只降级
@@ -129,12 +130,14 @@ def assess_risk_async(
         return Risk.NONE, ()
 
     async def _run_one(spec) -> RiskFinding | None:
+        """执行单个异步评估器：协程则 await，同步值直接返回。"""
         value = spec.assessor(kind, payload)
         if asyncio.iscoroutine(value):
             return await value
         return value
 
     async def _run_all() -> list[RiskFinding]:
+        """并发运行全部评估器，按最大超时等待并取消超时任务。"""
         tasks = {
             asyncio.create_task(_run_one(spec)): spec
             for spec in specs

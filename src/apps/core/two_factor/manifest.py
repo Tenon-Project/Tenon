@@ -1,3 +1,5 @@
+"""二次验证核心模块清单声明。"""
+
 from src.apps.core.contracts.modules import ModuleManifest
 
 

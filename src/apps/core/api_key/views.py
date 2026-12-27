@@ -71,6 +71,7 @@ class ApiKeyListCreateAPIView(SerializerAPIView):
 
     @api_permission(MANAGE_OPEN_API)
     def get(self, request):
+        """分页获取凭据列表，支持搜索与状态筛选。"""
         params = getattr(request, "validated_query_params", {}) or {}
         try:
             data = management.list_keys(
@@ -86,6 +87,7 @@ class ApiKeyListCreateAPIView(SerializerAPIView):
 
     @api_permission(MANAGE_OPEN_API)
     def post(self, request):
+        """创建新凭据，请求须携带 2FA 验证码。"""
         payload = request.validated_data
         try:
             data = management.create(
@@ -115,6 +117,7 @@ class ApiKeyDetailAPIView(SerializerAPIView):
 
     @api_permission(MANAGE_OPEN_API)
     def get(self, request, key_id: str):
+        """按 ID 获取凭据详情（只读目录信息）。"""
         try:
             data = management.detail(request, key_id)
         except management.ManagementError as exc:
@@ -131,6 +134,7 @@ class ApiKeyCallsAPIView(SerializerAPIView):
 
     @api_permission(MANAGE_OPEN_API)
     def get(self, request, key_id: str):
+        """获取凭据最近的工具调用记录，供排障与审计复核。"""
         params = getattr(request, "validated_query_params", {}) or {}
         try:
             rows = management.call_history(request, key_id, limit=int(params.get("limit") or 50))
@@ -148,6 +152,7 @@ class ApiKeyRotateAPIView(SerializerAPIView):
 
     @api_permission(MANAGE_OPEN_API)
     def post(self, request, key_id: str):
+        """轮换凭据明文，需 2FA 验证码；旧明文当场失效。"""
         payload = request.validated_data
         try:
             data = management.rotate(request, key_id, str(payload.get("code") or ""))
@@ -164,6 +169,7 @@ class ApiKeyRevokeAPIView(SerializerAPIView):
 
     @api_permission(MANAGE_OPEN_API)
     def post(self, request, key_id: str):
+        """吊销凭据（幂等操作）。"""
         try:
             revoked = management.revoke(request, key_id)
         except management.ManagementError as exc:
@@ -184,6 +190,7 @@ class ApiKeyGrantAPIView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        """签发非 MCP 通道的 2FA grant（自授权），要求登录用户身份。"""
         # 登录身份硬前置：拒绝 download_ticket / node / anonymous（service 内再校验一次 fail-closed）。
         principal = getattr(request, "principal", None)
         user_id = int(getattr(request, "user_id") or 0)
@@ -222,6 +229,7 @@ class OAuthTokenAPIView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        """按 grant_type 换取访问令牌：client_credentials 或 authorization_code。"""
         payload = request.validated_data
         grant_type = str(payload.get("grant_type") or "")
         try:
@@ -262,6 +270,7 @@ class StepUpTicketAPIView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        """为凭据 subject 预取 consent 会话票据，返回 ticket 与 consent_url。"""
         payload = request.validated_data
         principal = getattr(request, "principal", None)
         if not int(getattr(request, "user_id") or 0) or (
@@ -294,6 +303,7 @@ class StepUpCheckAPIView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        """按票据获取 consent 页载荷（不消费票据）。"""
         params = getattr(request, "validated_query_params", {}) or {}
         try:
             data = oauth_service.check_stepup_session(str(params.get("ticket") or ""), request)
@@ -314,6 +324,7 @@ class StepUpApproveAPIView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        """校验 TOTP 并批准 step-up 会话，返回回跳地址。"""
         body = request.data if isinstance(request.data, dict) else {}
         ticket = str(body.get("ticket") or "").strip()[:128]
         code = str(body.get("code") or "").strip()[:16]
@@ -339,6 +350,7 @@ class StepUpDenyAPIView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        """拒绝 step-up 授权并消费作废票据。"""
         from src.util.ticketUtils import consume_ticket
 
         body = request.data if isinstance(request.data, dict) else {}
@@ -361,6 +373,7 @@ class ProtectedResourceMetadataView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        """返回受保护资源元数据（RFC 9728）。"""
         base = _base_url(request)
         return JsonResponse(
             {
@@ -390,6 +403,7 @@ class AuthorizationServerMetadataView(SerializerAPIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        """返回授权服务器元数据（RFC 8414）。"""
         base = _base_url(request)
         return JsonResponse(
             {

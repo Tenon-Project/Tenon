@@ -54,10 +54,23 @@ class PasswordKemError(ValueError):
 
 
 def _b64url_encode(raw: bytes) -> str:
+    """将字节编码为无填充 base64url 字符串。"""
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
 
 def _b64url_decode(encoded: str, *, label: str) -> bytes:
+    """解码 base64url 字符串并校验规范格式。
+
+    Args:
+        encoded: 待解码的 base64url 字符串。
+        label: 错误信息中标识字段名的标签。
+
+    Returns:
+        解码后的字节。
+
+    Raises:
+        PasswordKemError: 字符串为空、非法 base64url 或非规范编码时。
+    """
     if not isinstance(encoded, str) or not encoded:
         raise PasswordKemError(f"{label} 为空")
     padding = "=" * (-len(encoded) % 4)
@@ -71,6 +84,11 @@ def _b64url_decode(encoded: str, *, label: str) -> bytes:
 
 
 def _seed_cipher() -> SymmetricCipher:
+    """构造用于加密 ML-KEM 私钥种子的对称加密器（派生自 SECRET_KEY）。
+
+    Raises:
+        PasswordKemError: SECRET_KEY 未配置时。
+    """
     secret = str(settings.SECRET_KEY or "")
     if not secret:
         raise PasswordKemError("SECRET_KEY 未配置")
@@ -78,6 +96,7 @@ def _seed_cipher() -> SymmetricCipher:
 
 
 def _prune_local_records(now: float) -> None:
+    """清理进程内已过宽限期的密钥记录。"""
     expired = [
         kid
         for kid, rec in _LOCAL_KEY_RECORDS.items()
@@ -88,6 +107,7 @@ def _prune_local_records(now: float) -> None:
 
 
 def _store_key_record(key_id: str, record: dict[str, Any]) -> None:
+    """写入密钥记录到进程内窗口与 Redis 缓存（缓存失败时回退进程内）。"""
     global _LOCAL_ACTIVE_KEY_ID, _LOCAL_ACTIVE_EXPIRES_AT
     _prune_local_records(time.time())
     _LOCAL_KEY_RECORDS[key_id] = record
@@ -101,6 +121,7 @@ def _store_key_record(key_id: str, record: dict[str, Any]) -> None:
 
 
 def _load_active_key_id() -> str | None:
+    """读取当前活跃密钥 ID：优先 Redis，缓存故障时回退进程内窗口。"""
     try:
         active = cache.get(CACHE_KEY_PWD_KEM_ACTIVE)
         if isinstance(active, str) and _KEY_ID_RE.fullmatch(active):
@@ -115,6 +136,7 @@ def _load_active_key_id() -> str | None:
 
 
 def _load_key_record(key_id: str) -> dict[str, Any] | None:
+    """按 ID 读取密钥记录：优先 Redis，缓存故障时回退进程内窗口。"""
     try:
         record = cache.get(f"{CACHE_PREFIX_PWD_KEM_KEY}{key_id}")
         if isinstance(record, dict):
@@ -131,6 +153,7 @@ def _load_key_record(key_id: str) -> dict[str, Any] | None:
 
 
 def _generate_and_store_key_record() -> dict[str, Any]:
+    """生成新的 ML-KEM-1024 密钥对，加密种子后落缓存并返回记录。"""
     now = int(time.time())
     key_id = f"kem_{now}_{secrets.token_hex(6)}"
     private_key = MLKEM1024PrivateKey.generate()
@@ -166,6 +189,7 @@ def get_active_public_key_bundle() -> dict[str, object]:
 
 
 def _derive_aead_key(shared_secret: bytes, key_id: str) -> bytes:
+    """从 KEM 共享秘密派生 32 字节 AEAD 密钥（HKDF-SHA384）。"""
     return HKDF(
         algorithm=hashes.SHA384(),
         length=32,

@@ -16,10 +16,14 @@ from src.apps.core.guard.services.risk import assess_risk
 
 
 class _Handlers:
+    """测试用 Guard 类型处理器。"""
+
     def summary(self, payload):
+        """返回确认摘要文本。"""
         return "demo"
 
     def execute(self, context):
+        """执行确认操作（测试中为空实现）。"""
         return None
 
 

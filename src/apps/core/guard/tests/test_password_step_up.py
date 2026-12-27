@@ -1,4 +1,4 @@
-"""Generic step-up must require a real one-time challenge-bound identity proof."""
+"""通用 step-up 必须要求真实的、一次性且与 challenge 绑定的身份证明。"""
 from __future__ import annotations
 
 import json
@@ -23,6 +23,7 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture
 def challenge(monkeypatch):
+    """构造带密码用户的挑战夹具：返回请求、明文密码与确认记录工厂。"""
     monkeypatch.setattr(step_up, "cache", LocMemCache(f"guard-step-up-test-{uuid4()}", {}))
     registry, kind = _registry()
     monkeypatch.setattr(step_up, "default_guard_registry", lambda: registry)
@@ -39,6 +40,7 @@ def challenge(monkeypatch):
     entry = GuardEntry(registry)
 
     def create(name="demo-name"):
+        """预检一次并返回对应确认记录。"""
         preflight = entry.preflight(GuardIntent(kind_id=kind.id, payload={"name": name}),
                                     GuardActor(kind=ActorKind.USER, user_id=user.id))
         return GuardConfirmation.objects.get(pk=preflight.challenge_id)
@@ -47,18 +49,21 @@ def challenge(monkeypatch):
 
 
 def _data(token, password, phrase="demo-name"):
+    """构造密码 step-up 确认请求载荷（加密信封携带 token 与密码）。"""
     return {"phrase": phrase, "step_up_method": "password", "step_up_encrypted_password":
             encrypt_password_envelope(json.dumps({"token":token,"password":password}))}
 
 
 def _confirm(request, row, data):
+    """通过离线链路提交确认。"""
     return step_up.confirm_for_request(request, str(row.id), data, confirmed_via="offline_link", ticket_revision=row.revision)
 
 
 def test_legacy_generic_challenge_wrong_password_phrase_replay_and_cooldown(challenge):
+    """验证旧版通用挑战：错误密码/确认词被拒、确认后进入冷却且不可重放。"""
     request, password, create = challenge
     row = create()
-    row.mfa_required = None  # existing pending production challenge
+    row.mfa_required = None  # 已存在的待处理生产挑战
     row.save(update_fields=["mfa_required"])
     info = step_up.step_up_info(row, request)
     assert info["step_up_methods"] == ["password"] and not info["step_up_enrollment_required"]
@@ -80,6 +85,7 @@ def test_legacy_generic_challenge_wrong_password_phrase_replay_and_cooldown(chal
 
 
 def test_wrong_challenge_session_and_fake_otp_never_satisfy_generic_step_up(challenge):
+    """验证跨挑战/跨会话确认与伪造 OTP 均无法满足通用 step-up。"""
     request, password, create = challenge
     row, other = create(), create("other")
     token = step_up.step_up_info(row, request)["step_up_password_token"]
@@ -95,6 +101,7 @@ def test_wrong_challenge_session_and_fake_otp_never_satisfy_generic_step_up(chal
 
 
 def test_enrolled_and_explicit_mfa_refuse_password_fallback(challenge, monkeypatch):
+    """验证已绑定 MFA 或显式要求 MFA 时拒绝密码回退。"""
     request, password, create = challenge
     row = create()
     token = step_up.step_up_info(row, request)["step_up_password_token"]
@@ -119,6 +126,7 @@ def test_enrolled_and_explicit_mfa_refuse_password_fallback(challenge, monkeypat
 
 
 def test_unknown_provider_and_password_rate_limit_fail_closed(challenge, monkeypatch):
+    """验证提供方未知时失败关闭，密码错误触发限流。"""
     request,password,create=challenge
     row=create()
     monkeypatch.setattr(step_up,"get_two_factor_state",lambda *_a,**_k:{"enabled":True,"bound":False,"required":False,
@@ -138,6 +146,7 @@ def test_unknown_provider_and_password_rate_limit_fail_closed(challenge, monkeyp
 
 @pytest.mark.parametrize("personal_approval", [False, True])
 def test_actual_offline_api_password_roundtrip_and_owner_scope(challenge, monkeypatch, personal_approval):
+    """验证真实离线 API 的密码确认往返与收件人作用域校验。"""
     from rest_framework.test import APIClient
     from src.util.jwtUtils import generate_access_token
 
@@ -163,6 +172,7 @@ def test_actual_offline_api_password_roundtrip_and_owner_scope(challenge, monkey
 
 
 def _personal_approval_policy(*, explicit_mfa=False):
+    """写入个人审批的策略覆盖（高风险、可选显式 MFA）。"""
     from src.apps.core.guard.contracts import Risk, RiskPolicy
     from src.apps.core.guard.models import GuardPolicyOverride
     from src.apps.core.guard.services.policy import policy_to_dict
@@ -176,11 +186,13 @@ def _personal_approval_policy(*, explicit_mfa=False):
 
 
 def _setting(key, value, user):
+    """写入或更新系统设置项。"""
     from src.apps.setting.models import Settings
     Settings.objects.update_or_create(key=key, defaults={"value": value, "lastModifiedUser_id": user.id})
 
 
 def test_personal_approval_password_defaults_off_and_requires_phrase_and_challenge(challenge, monkeypatch):
+    """验证个人审批默认开启密码回退，且仍需确认词与正确密码。"""
     request, password, create = challenge
     _personal_approval_policy()
     row = create()
@@ -204,6 +216,7 @@ def test_personal_approval_password_defaults_off_and_requires_phrase_and_challen
 
 @pytest.mark.parametrize("setting", ["switch", "force", "force_database", "explicit", "team", "unknown", "legacy"])
 def test_personal_approval_never_relaxes_stronger_or_ambiguous_requirements(challenge, monkeypatch, setting):
+    """验证个人审批不会放宽更强的 MFA 要求或歧义配置。"""
     request, password, create = challenge
     _personal_approval_policy(explicit_mfa=setting == "explicit")
     if setting == "switch":
@@ -230,6 +243,7 @@ def test_personal_approval_never_relaxes_stronger_or_ambiguous_requirements(chal
 
 
 def test_personal_approval_bound_mfa_and_config_tightening_never_accept_password(challenge, monkeypatch):
+    """验证已绑定 MFA 或配置收紧后个人审批不再接受密码。"""
     request, password, create = challenge
     _personal_approval_policy()
     row = create()
@@ -257,6 +271,7 @@ def test_personal_approval_bound_mfa_and_config_tightening_never_accept_password
 
 
 def test_old_image_insert_uses_database_default_for_personal_approval_flag(challenge):
+    """验证旧镜像插入走数据库默认值（个人审批标志为 False）。"""
     from django.db import connection
 
     request, _password, create = challenge

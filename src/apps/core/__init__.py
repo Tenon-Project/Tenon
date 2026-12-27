@@ -1,2 +1,2 @@
-"""Core contracts and framework seams for Tenon."""
+"""Tenon 核心契约与框架接缝。"""
 

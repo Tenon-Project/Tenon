@@ -178,6 +178,7 @@ def test_delivery_failure_is_swallowed(monkeypatch) -> None:
     from src.apps.message.services.notification_service import NotificationService
 
     def _raise(request: NotificationRequest) -> None:
+        """假发送函数：恒抛异常，模拟消息中心故障。"""
         raise RuntimeError("message center down")
 
     monkeypatch.setattr(

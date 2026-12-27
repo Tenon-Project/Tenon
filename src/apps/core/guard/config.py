@@ -57,6 +57,7 @@ def _read_raw() -> dict[str, str]:
 
 
 def _parse_bool(value: str, default: bool) -> bool:
+    """把原始字符串解析为布尔；无法识别时返回默认值。"""
     text = str(value or "").strip().lower()
     if text in {"true", "1", "yes", "on"}:
         return True
@@ -66,6 +67,7 @@ def _parse_bool(value: str, default: bool) -> bool:
 
 
 def _parse_int(value: str, default: int, minimum: int, maximum: int) -> int:
+    """把原始字符串解析为整数并夹逼到 [minimum, maximum]；解析失败返回默认值。"""
     try:
         parsed = int(str(value).strip())
     except (TypeError, ValueError):
@@ -74,6 +76,7 @@ def _parse_int(value: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def _parse_float(value: str, default: float, minimum: float, maximum: float) -> float:
+    """把原始字符串解析为浮点数并夹逼到 [minimum, maximum]；解析失败返回默认值。"""
     try:
         parsed = float(str(value).strip())
     except (TypeError, ValueError):
@@ -82,6 +85,7 @@ def _parse_float(value: str, default: float, minimum: float, maximum: float) -> 
 
 
 def _parse_json_map(value: str, default: Mapping[str, object]) -> dict[str, object]:
+    """把原始字符串解析为字典（先按 JSON，失败再按 Python 字面量）；失败或非字典时返回默认值副本。"""
     text = str(value or "").strip()
     parsed: object = None
     try:
@@ -137,7 +141,11 @@ def get_preset() -> str:
 
 
 def personal_approval_password_allowed() -> bool:
-    """Fail closed unless stored settings permit personal approval password step-up."""
+    """仅当存储设置允许个人审批密码 step-up 时才放行，否则 fail-closed。
+
+    Returns:
+        预设个人模式且未强制 MFA/OTP 绑定时为 True；读取失败一律 False。
+    """
     try:
         raw = get_settings_values((
             "guard.preset", "approval.operating_mode", "guard.personal_approval_force_mfa",

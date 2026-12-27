@@ -1,4 +1,4 @@
-"""Lock acquisition — 基于 Redis 的分布式锁实现。"""
+"""锁获取——基于 Redis 的分布式锁实现。"""
 from __future__ import annotations
 
 import time
@@ -12,6 +12,8 @@ from django.core.cache import cache
 
 @dataclass(frozen=True)
 class LockSpec:
+    """锁规格：键名、TTL 与持有者标识。"""
+
     key: str
     ttl_seconds: int
     owner: str
@@ -25,6 +27,7 @@ class RedisLock:
     """基于 Redis 的分布式锁，支持 TTL 和 owner 标识。"""
 
     def __init__(self, spec: LockSpec):
+        """按锁规格初始化锁实例与 Redis 键。"""
         self.spec = spec
         self._key = f"sm:lock:{spec.key}"
         self._owner = spec.owner
@@ -63,10 +66,12 @@ class RedisLock:
         return False
 
     def is_held(self) -> bool:
+        """判断锁当前是否被任意持有者持有。"""
         return cache.get(self._key) is not None
 
     @property
     def is_mine(self) -> bool:
+        """判断锁当前是否由本实例持有。"""
         return cache.get(self._key) == self._owner
 
 
@@ -80,7 +85,7 @@ def distributed_lock(
 ) -> Iterator[RedisLock]:
     """上下文管理器：自动获取和释放分布式锁。
 
-    Usage:
+    用法：
         with distributed_lock("node:command:abc123") as lock:
             ...
     """
