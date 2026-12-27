@@ -1,4 +1,4 @@
-"""Host-side re-export of the public S3 inventory Port contract."""
+"""宿主侧对公共 S3 清单（inventory）Port 契约的再导出。"""
 
 from src.plugin_sdk.s3_inventory import (
     MAX_INVENTORY_ITEMS,

@@ -19,6 +19,7 @@ class GitSourceArchiveRequest:
     credential_key: str = ''
 
     def __post_init__(self) -> None:
+        """校验必填字段，凭据命名空间与 key 必须成对提供。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
             raise ValueError('plugin_id 必填')
         if not isinstance(self.object_prefix, str) or not self.object_prefix.strip():
@@ -46,6 +47,7 @@ class SourceArchiveResult:
     committed_at: str = ''
 
     def __post_init__(self) -> None:
+        """校验归档元数据：哈希、大小、提交摘要与控制字符、时区。"""
         if not isinstance(self.object_key, str) or not self.object_key.strip():
             raise ValueError('object_key 必填')
         if not isinstance(self.commit_sha, str) or not self.commit_sha.strip():

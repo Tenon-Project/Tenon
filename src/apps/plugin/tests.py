@@ -1,3 +1,5 @@
+"""插件系统综合测试：动态数据库、迁移生成、热重载、生命周期、注册表与路由等契约。"""
+
 import asyncio
 import importlib.util
 import io
@@ -25,6 +27,7 @@ from src.apps.plugin.core.manager import plugin_manager
 
 
 def perm_decl(permission, purpose=None, effect=None, required=True):
+    """构造单条插件权限声明字典（测试辅助）。"""
     return {
         'permission': permission,
         'required': required,
@@ -40,10 +43,12 @@ def perm_decl(permission, purpose=None, effect=None, required=True):
 
 
 def perm_decls(*permissions):
+    """批量构造插件权限声明列表（测试辅助）。"""
     return [perm_decl(permission) for permission in permissions]
 
 
 def _reset_singletons():
+    """重置插件系统全部单例状态，保证用例之间互不污染。"""
     from src.apps.plugin.core.manager import PluginManager
     from src.apps.plugin.core.loader import PluginLoader
     from src.apps.plugin.core.registry import PluginRegistry
@@ -61,6 +66,8 @@ def _reset_singletons():
 
 
 class PluginDynamicDatabaseTests(TransactionTestCase):
+    """插件动态数据库建表与补列行为测试。"""
+
     def test_ensure_model_table_adds_json_field_with_structured_default(self) -> None:
         """SQLite 补 JSON 字段时应使用结构化默认值并保留已有数据。"""
         from django.db import models
@@ -148,7 +155,10 @@ class PluginDynamicDatabaseTests(TransactionTestCase):
 
 
 class PluginMigrationGenerationTests(TransactionTestCase):
+    """插件动态模型迁移生成与历史表结构演进测试。"""
+
     def test_dynamic_model_db_column_alias_preserves_existing_rows(self):
+        """字段 db_column 别名指向既有列时不得新建列，且必须保留已有行数据。"""
         from django.db import models
 
         from src.apps.plugin.core import database as plugin_database
@@ -208,6 +218,7 @@ class PluginMigrationGenerationTests(TransactionTestCase):
                     schema_editor.delete_model(model)
 
     def test_dynamic_model_rejects_unsafe_or_duplicate_db_columns(self):
+        """危险的 db_column 声明与同表重复列名必须被拒绝。"""
         from src.apps.plugin.core import database as plugin_database
 
         with self.assertRaises(plugin_database.PluginDatabaseError):
@@ -1031,6 +1042,7 @@ class PluginMigrationGenerationTests(TransactionTestCase):
         from src.apps.plugin.core import database as plugin_database
 
         def build(indexes, constraints):
+            """按给定索引与约束列表构造单模型声明。"""
             return plugin_database.normalize_database_models([{
                 'name': 'FingerprintDelta',
                 'fields': {'id': {'type': 'uuid', 'primary_key': True},
@@ -1073,6 +1085,7 @@ class PluginMigrationGenerationTests(TransactionTestCase):
         )
 
     def test_generate_plugin_model_migration_creates_incremental_files(self):
+        """模型变更应生成递增序号的迁移文件，声明未变时不生成。"""
         from src.apps.plugin.core.migrations import generate_plugin_model_migration
 
         plugin_dir = tempfile.mkdtemp()
@@ -1203,6 +1216,7 @@ class PluginMigrationGenerationTests(TransactionTestCase):
         from src.apps.plugin.core.migrations import build_model_migration_operations
 
         def model(name: str, *, renamed: bool = False, extra: bool = False) -> dict:
+            """构造单个模型状态字典（测试辅助）。"""
             fields = {'title': {'type': 'str', 'max_length': 100}}
             if extra:
                 fields['note'] = {'type': 'str', 'max_length': 200}
@@ -1240,7 +1254,10 @@ class PluginMigrationGenerationTests(TransactionTestCase):
 
 
 class PluginHotReloadMonitorTests(BaseTestCase):
+    """插件热重载监控的扫描范围与触发行为测试。"""
+
     def test_test_artifacts_do_not_reload_but_runtime_sources_do(self) -> None:
+        """测试产物不触发热重载，运行源码与 manifest 变化才触发。"""
         from pathlib import Path
         from src.apps.plugin.core.hot_reload import PluginHotReloadMonitor
 
@@ -1308,6 +1325,7 @@ class PluginHotReloadMonitorTests(BaseTestCase):
         self.assertEqual(before, after)
 
     def test_scan_once_reloads_changed_enabled_plugin(self):
+        """启用插件的源码签名变化后，单次扫描应触发一次重载。"""
         from src.apps.plugin.core.hot_reload import PluginHotReloadMonitor
 
         manager = MagicMock()
@@ -1323,6 +1341,7 @@ class PluginHotReloadMonitorTests(BaseTestCase):
         manager.reload_plugin.assert_called_once_with("p1", confirm_sandbox_disable=True, operation="hot_reload")
 
     def test_django_autoreload_disables_monitor_start(self):
+        """Django runserver 自动重载生效时监控器不得启动自身线程。"""
         from src.apps.plugin.core.hot_reload import PluginHotReloadMonitor
 
         manager = MagicMock()
@@ -1332,7 +1351,10 @@ class PluginHotReloadMonitorTests(BaseTestCase):
 
 
 class PluginLifecycleTests(BaseTestCase):
+    """插件生命周期 API 测试：列表、详情、启用、禁用、重载与卸载。"""
+
     def setUp(self):
+        """准备一个禁用状态的测试插件供生命周期用例使用。"""
         super().setUp()
         self.plugin = self.create_plugin(
             name='test-plugin',
@@ -1343,6 +1365,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_all_plugin_info')
     def test_list_plugins(self, mock_get_all):
+        """插件列表接口应返回摘要列表且不触发刷新。"""
         mock_get_all.return_value = [{
             'id': 'test-plugin',
             'name': 'Test Plugin',
@@ -1359,6 +1382,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_all_plugin_info')
     def test_list_plugins_refreshes_records_when_requested(self, mock_get_all):
+        """带 refresh=1 时列表接口应刷新插件记录。"""
         mock_get_all.return_value = [{
             'id': 'test-plugin',
             'name': 'Test Plugin',
@@ -1374,6 +1398,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_all_plugin_info')
     def test_list_plugins_returns_summary_not_detail_manifest_fields(self, mock_get_all):
+        """列表接口只返回摘要字段，不得泄漏 settings/hooks 等详情 manifest 字段。"""
         mock_get_all.return_value = [{
             'id': 'test-plugin',
             'name': 'Test Plugin',
@@ -1403,6 +1428,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_plugin_detail_info')
     def test_get_plugin_detail(self, mock_get_detail):
+        """插件详情接口应返回单个插件的完整信息。"""
         mock_get_detail.return_value = {
             'id': 'test-plugin',
             'name': 'Test Plugin',
@@ -1417,6 +1443,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.read_plugin_logs')
     def test_get_plugin_logs(self, mock_read_logs):
+        """插件日志接口应返回日志条目并把 limit 透传给读取函数。"""
         mock_read_logs.return_value = [{
             'timestamp': '2026-06-01 12:00:00.000',
             'level': 'ERROR',
@@ -1433,6 +1460,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.read_plugin_logs')
     def test_get_plugin_logs_requires_manage_plugins_permission(self, mock_read_logs):
+        """普通用户读取插件日志应被 403 拒绝。"""
         self.auth_client(self.regular_token)
 
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/logs')
@@ -1443,6 +1471,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.read_plugin_logs')
     def test_get_plugin_logs_requires_authentication(self, mock_read_logs):
+        """未认证请求读取插件日志应返回 401。"""
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/logs')
 
         self.assertEqual(resp.status_code, 401)
@@ -1451,6 +1480,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.read_plugin_logs')
     def test_get_plugin_logs_returns_not_found_for_unknown_plugin(self, mock_read_logs):
+        """不存在的插件读取日志应返回 404 且不触发读取。"""
         self.auth_client()
 
         resp = self.client.get('/api/plugins/missing-plugin/logs')
@@ -1459,6 +1489,7 @@ class PluginLifecycleTests(BaseTestCase):
         mock_read_logs.assert_not_called()
 
     def test_get_plugin_logs_rejects_unknown_query_params(self):
+        """日志接口遇到未知查询参数应返回 400。"""
         self.auth_client()
 
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/logs?offset=1')
@@ -1467,6 +1498,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.refresh_plugin_records')
     def test_get_disabled_plugin_detail_from_database(self, mock_refresh):
+        """禁用插件的详情应从数据库读取并给出依赖阻塞信息。"""
         self.plugin.manifest = {
             'id': self.plugin.name,
             'name': '测试插件',
@@ -1493,6 +1525,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin(self, mock_enable):
+        """启用插件接口应成功调用启用流程。"""
         mock_enable.return_value = None
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/enable', {}, format='json')
@@ -1502,6 +1535,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin_sandbox_confirmation_returns_stable_code(self, mock_enable):
+        """沙箱未确认时启用接口应返回稳定的沙箱确认错误码。"""
         from src.apps.plugin.core.manager import SandboxNotConfirmedError
 
         mock_enable.side_effect = SandboxNotConfirmedError(self.plugin.name)
@@ -1577,6 +1611,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin_dependency_error_returns_specific_details(self, mock_enable):
+        """依赖缺失时启用接口应返回 409 与具体缺失依赖列表。"""
         from src.apps.plugin.core.manager import PluginDependencyError
 
         mock_enable.side_effect = PluginDependencyError('oauth2-microsoft', ['oauth-provider'])
@@ -1596,6 +1631,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin_dependency_confirmation_returns_enable_plan(self, mock_enable):
+        """需要连带启用依赖时启用接口应返回依赖启用计划供确认。"""
         from src.apps.plugin.core.manager import PluginDependencyEnableConfirmationRequiredError
 
         mock_enable.side_effect = PluginDependencyEnableConfirmationRequiredError(
@@ -1628,6 +1664,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin_forwards_dependency_enable_confirmation(self, mock_enable):
+        """enable_dependencies 确认参数应透传给启用流程。"""
         mock_enable.return_value = None
 
         self.auth_client()
@@ -1644,6 +1681,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin_agreement_required_returns_specific_details(self, mock_enable):
+        """需要接受协议时启用接口应返回协议明细与使用指引。"""
         from src.apps.plugin.core.manager import PluginAgreementRequiredError
 
         mock_enable.side_effect = PluginAgreementRequiredError('contract-plugin', [{
@@ -1671,6 +1709,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.enable_plugin')
     def test_enable_plugin_permission_response_includes_dependency_approval_groups(self, mock_enable):
+        """权限未审批时启用响应应按插件分组返回待审批权限。"""
         from src.apps.plugin.core.manager import PermissionNotApprovedError
 
         approvals = [{
@@ -1710,6 +1749,7 @@ class PluginLifecycleTests(BaseTestCase):
         )
 
     def test_accept_agreements_records_declared_versions(self):
+        """接受协议应记录 manifest 中声明的协议版本号。"""
         self.plugin.manifest = {
             'id': self.plugin.name,
             'name': '测试插件',
@@ -1738,6 +1778,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.disable_plugin')
     def test_disable_plugin(self, mock_disable):
+        """禁用插件接口应成功调用禁用流程。"""
         mock_disable.return_value = None
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/disable')
@@ -1747,6 +1788,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.reload_plugin')
     def test_reload_plugin(self, mock_reload):
+        """重载插件接口应成功调用重载流程。"""
         mock_reload.return_value = None
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/reload', {}, format='json')
@@ -1775,6 +1817,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.unload_plugin')
     def test_unload_plugin(self, mock_unload):
+        """卸载插件接口应成功调用卸载流程。"""
         mock_unload.return_value = None
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/unload')
@@ -1784,6 +1827,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.delete_plugin')
     def test_delete_plugin(self, mock_delete):
+        """带确认与清理选项的删除接口应把选项透传给删除流程。"""
         mock_delete.return_value = {'total_nodes': 0}
         self.auth_client()
         resp = self.client.post(
@@ -1813,6 +1857,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.delete_plugin')
     def test_delete_plugin_requires_confirmation(self, mock_delete):
+        """缺少确认的删除请求应返回 409 且不执行删除。"""
         self.auth_client()
         resp = self.client.post(f'/api/plugins/{self.plugin.name}/delete', {}, format='json')
         self.assertEqual(resp.status_code, 409)
@@ -1823,6 +1868,7 @@ class PluginLifecycleTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.get_uninstall_progress')
     def test_get_uninstall_progress(self, mock_progress):
+        """卸载进度接口应返回任务状态与进度百分比。"""
         mock_progress.return_value = {'status': 'completed', 'progress': 100}
         self.auth_client()
         resp = self.client.get(f'/api/plugins/{self.plugin.name}/uninstall-progress')
@@ -1832,7 +1878,10 @@ class PluginLifecycleTests(BaseTestCase):
 
 
 class PluginRefactorRegressionTests(BaseTestCase):
+    """插件重构回归测试：唯一约束、路由命名与请求级缓存等历史缺陷防线。"""
+
     def test_setting_definition_key_is_unique_per_plugin_not_global(self):
+        """设置 key 仅要求插件内唯一，同插件重复 key 必须被拒绝。"""
         from django.db import IntegrityError, transaction
 
         plugin_a = self.create_plugin(name='setting-key-a')
@@ -1845,11 +1894,13 @@ class PluginRefactorRegressionTests(BaseTestCase):
                 PluginSettingDefinition.objects.create(plugin=plugin_a, key='shared.key', label='Duplicate')
 
     def test_plugin_app_config_does_not_override_ready_with_noop(self):
+        """PluginConfig 不得覆盖 ready 钩子（AppConfig.ready 禁止副作用）。"""
         from src.apps.plugin.apps import PluginConfig
 
         self.assertNotIn('ready', PluginConfig.__dict__)
 
     def test_plugin_url_patterns_do_not_keep_duplicate_slash_names(self):
+        """路由 name 不得重复，且不得保留历史斜杠变体名。"""
         from src.apps.plugin.urls import urlpatterns
 
         names = [pattern.name for pattern in urlpatterns if pattern.name]
@@ -1860,6 +1911,7 @@ class PluginRefactorRegressionTests(BaseTestCase):
         self.assertNotIn('plugin-agreements-accept-slash', names)
 
     def test_plugin_optional_slash_routes_remain_compatible(self):
+        """带尾斜杠的可选斜杠路由仍应解析到同一路由名。"""
         from django.urls import resolve
 
         self.assertEqual(
@@ -1868,6 +1920,7 @@ class PluginRefactorRegressionTests(BaseTestCase):
         )
 
     def test_reject_unknown_fields_mixin_is_reused_by_query_serializers(self):
+        """查询序列化器应复用拒绝未知字段的 mixin。"""
         from src.apps.plugin.serializers import PluginLogsQuerySerializer
 
         logs = PluginLogsQuerySerializer(data={'limit': 10, 'offset': 1})
@@ -1876,6 +1929,7 @@ class PluginRefactorRegressionTests(BaseTestCase):
         self.assertIn('未知查询参数', str(logs.errors))
 
     def test_user_permission_checks_are_cached_per_request(self):
+        """同一请求内用户与权限检查应只执行一次（请求级缓存）。"""
         from src.apps.plugin.api import plugin_api
 
         request = type('Request', (), {})()
@@ -1889,6 +1943,7 @@ class PluginRefactorRegressionTests(BaseTestCase):
         check_permission.assert_called_once_with(self.admin_user, 'managePlugins')
 
     def test_plugin_response_helper_preserves_structured_operation_error(self):
+        """operation_error 响应助手应保留结构化的操作错误信息。"""
         from src.apps.plugin.api import responses
 
         response = responses.operation_error(
@@ -1907,8 +1962,11 @@ class PluginRefactorRegressionTests(BaseTestCase):
 
 
 class PluginConfigTests(BaseTestCase):
+    """插件事件、前端组件、配置入口与设置 schema 接口测试。"""
+
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.event_bus.get_all_events')
     def test_get_available_events(self, mock_events):
+        """事件列表接口应返回事件总线的可用事件。"""
         mock_events.return_value = {'event1': '描述1'}
         self.auth_client()
         resp = self.client.get('/api/plugins/events')
@@ -1918,6 +1976,7 @@ class PluginConfigTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_frontend_components_for_menu')
     def test_get_frontend_components(self, mock_components):
+        """前端组件列表接口应返回组件清单。"""
         mock_components.return_value = []
         self.auth_client()
         resp = self.client.get('/api/plugins/components')
@@ -1927,6 +1986,7 @@ class PluginConfigTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_frontend_components_by_type')
     def test_get_frontend_components_for_app_bar(self, mock_components):
+        """placement=app_bar 应按类型查询顶栏组件。"""
         mock_components.return_value = [{'plugin_id': 'agent-core', 'component_type': 'app_bar'}]
         self.auth_client()
         resp = self.client.get('/api/plugins/components?placement=app_bar')
@@ -1938,6 +1998,7 @@ class PluginConfigTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_frontend_components_by_type')
     def test_get_frontend_components_for_global(self, mock_components):
+        """placement=global 应按类型查询全局组件。"""
         mock_components.return_value = [{'plugin_id': 'agent-core', 'component_type': 'global'}]
         self.auth_client()
         resp = self.client.get('/api/plugins/components?placement=global')
@@ -1949,6 +2010,7 @@ class PluginConfigTests(BaseTestCase):
 
     @patch('src.apps.plugin.api.plugin_api.plugin_manager.registry.get_frontend_components_by_type')
     def test_get_frontend_components_for_audit_tab(self, mock_components):
+        """placement=audit_tab 应按类型查询审计页签组件。"""
         mock_components.return_value = [{'plugin_id': 'agent-core', 'component_type': 'audit_tab'}]
         self.auth_client()
         resp = self.client.get('/api/plugins/components?placement=audit_tab')
@@ -11948,9 +12010,9 @@ class RegistryFrontendComponentTests(BaseTestCase):
         with patch('src.apps.plugin.models.Plugin') as MockPlugin:
             MockPlugin.objects.filter.return_value.values_list.return_value = ['p1']
             menu = self.registry.get_frontend_components_for_menu()
-        # Widget has no menu_title, so only 2 items
+        # Widget 未声明 menu_title，因此菜单只有 2 项
         self.assertEqual(len(menu), 2)
-        # Sorted by menu_order
+        # 按 menu_order 升序排列
         self.assertEqual(menu[0]['menu_title'], 'Page 2')
         self.assertEqual(menu[1]['menu_title'], 'Page 1')
         self.assertEqual(menu[1]['menu_section'], 'system')

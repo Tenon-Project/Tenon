@@ -1,3 +1,5 @@
+"""SFTP Gateway 供给契约测试：运行时资产解包、下载截止与配置生成。"""
+
 from __future__ import annotations
 
 import io
@@ -11,6 +13,7 @@ from src.apps.plugin.core.sftp_gateway.supervisor import build_config
 
 
 def _write_archive(path, members: list[tuple[str, bytes | None]]) -> None:
+    """按成员清单写出 tar.xz 测试归档；content 为 None 表示目录条目。"""
     with tarfile.open(path, "w:xz") as archive:
         for name, content in members:
             member = tarfile.TarInfo(name)
@@ -23,6 +26,7 @@ def _write_archive(path, members: list[tuple[str, bytes | None]]) -> None:
 
 
 def test_extract_assets_installs_required_sftpgo_runtime_files(tmp_path) -> None:
+    """验证解包安装模板、静态与 OpenAPI 资产，且可执行文件不被解出。"""
     archive = tmp_path / "release.tar.xz"
     destination = tmp_path / "share"
     _write_archive(
@@ -45,6 +49,7 @@ def test_extract_assets_installs_required_sftpgo_runtime_files(tmp_path) -> None
 
 
 def test_extract_assets_rejects_traversal_without_replacing_existing_assets(tmp_path) -> None:
+    """验证路径穿越成员被拒绝，且已有资产不被覆盖、穿越目标未被写出。"""
     archive = tmp_path / "release.tar.xz"
     destination = tmp_path / "share"
     destination.mkdir()
@@ -66,6 +71,7 @@ def test_extract_assets_rejects_traversal_without_replacing_existing_assets(tmp_
 
 
 def test_archive_download_deadline_removes_partial_file(tmp_path, monkeypatch) -> None:
+    """验证下载超过截止时间时抛出不可用错误并清理未完成的临时文件。"""
     from io import BytesIO
     from src.apps.plugin.core.sftp_gateway import provisioning
 
@@ -80,6 +86,7 @@ def test_archive_download_deadline_removes_partial_file(tmp_path, monkeypatch) -
 
 
 def test_build_config_points_to_installed_runtime_assets(tmp_path) -> None:
+    """验证生成的 SFTPGo 配置指向已安装的运行时资产目录。"""
     settings = {
         "DATA_DIR": str(tmp_path / "sftpgo"),
         "HOOK_SECRET": "a" * 48,

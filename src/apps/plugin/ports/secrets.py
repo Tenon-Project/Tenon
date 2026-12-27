@@ -1,4 +1,4 @@
-"""SecretPort - host-managed encrypted secrets for plugins."""
+"""SecretPort — 宿主托管的插件加密密钥管理接口与请求/结果类型。"""
 
 from __future__ import annotations
 
@@ -16,6 +16,19 @@ MAX_SECRET_VALUE_BYTES = 64 * 1024
 
 
 def _validate_name(value: str, field_name: str, *, max_len: int = 160) -> str:
+    """校验标识符字段匹配 [A-Za-z0-9_.-] 且长度合规。
+
+    Args:
+        value: 待校验的字符串。
+        field_name: 出错信息中显示的字段名。
+        max_len: 允许的最大长度。
+
+    Returns:
+        原样返回的 value。
+
+    Raises:
+        ValueError: 类型、首尾空白、长度或字符集不合规。
+    """
     if (
         type(value) is not str
         or value != value.strip()
@@ -28,6 +41,17 @@ def _validate_name(value: str, field_name: str, *, max_len: int = 160) -> str:
 
 
 def _normalize_metadata(value: object) -> Mapping[str, object]:
+    """把元数据规范化为键排序的规范 JSON 只读映射。
+
+    Args:
+        value: 原始元数据（dict 或 MappingProxyType）。
+
+    Returns:
+        规范化的只读映射。
+
+    Raises:
+        ValueError: 类型不是对象、含非规范 JSON 值或超过 4096 字节。
+    """
     if type(value) is dict:
         source = value
     elif type(value) is MappingProxyType:
@@ -51,12 +75,22 @@ def _normalize_metadata(value: object) -> Mapping[str, object]:
 
 
 def _validate_actor_id(value: object) -> int | None:
+    """校验操作者 ID 为正整数或 None。
+
+    Raises:
+        ValueError: 既不是 None 也不是正整数。
+    """
     if value is not None and (type(value) is not int or value <= 0):
         raise ValueError("actor_id must be a positive integer")
     return value
 
 
 def _validate_claim_generation(value: object, *, allow_zero: bool = False) -> int:
+    """校验认领代次为有效整数（默认最小 1，allow_zero 时最小 0）。
+
+    Raises:
+        ValueError: 类型或取值范围非法。
+    """
     minimum = 0 if allow_zero else 1
     if type(value) is not int or not minimum <= value <= 2**63 - 1:
         raise ValueError("claim_generation is invalid")
@@ -64,6 +98,11 @@ def _validate_claim_generation(value: object, *, allow_zero: bool = False) -> in
 
 
 def _validate_claim_id(value: object) -> str:
+    """校验认领 ID 为规范形式的 UUID 字符串。
+
+    Raises:
+        ValueError: 不是合法或非规范形式的 UUID。
+    """
     if type(value) is not str or value != value.strip():
         raise ValueError("claim_id is invalid")
     try:
@@ -76,18 +115,33 @@ def _validate_claim_id(value: object) -> str:
 
 
 def _validate_expires_at(value: object) -> datetime | None:
+    """校验过期时间为 datetime 或 None。
+
+    Raises:
+        TypeError: 类型不合规。
+    """
     if value is not None and type(value) is not datetime:
         raise TypeError("expires_at must be a datetime or None")
     return value
 
 
 def _validate_key_version(value: object) -> int:
+    """校验密钥版本为 0 到 2^31-1 之间的整数。
+
+    Raises:
+        ValueError: 类型或取值范围非法。
+    """
     if type(value) is not int or not 0 <= value <= 2**31 - 1:
         raise ValueError("key_version is invalid")
     return value
 
 
 def _validate_secret_value(value: object) -> str:
+    """校验密钥值为非空且不超过 64 KiB 的 UTF-8 字符串。
+
+    Raises:
+        ValueError: 为空、超长或含非法 UTF-8 字符。
+    """
     if type(value) is not str or value == "":
         raise ValueError("value must be a non-empty string")
     if len(value) > MAX_SECRET_VALUE_BYTES:
@@ -102,6 +156,11 @@ def _validate_secret_value(value: object) -> str:
 
 
 def _validate_secret_ref(plugin_id: str, namespace: str, key: str, value: object) -> str:
+    """校验 secret_ref 与插件/命名空间/密钥身份一致。
+
+    Raises:
+        ValueError: 引用与身份不匹配。
+    """
     expected = f"plugin-secret://{plugin_id}/{namespace}/{key}"
     if type(value) is not str or value != expected:
         raise ValueError("secret_ref does not match the secret identity")
@@ -113,6 +172,8 @@ _UNSET = object()
 
 @dataclass(frozen=True, slots=True)
 class _SecretWriteRequestBase:
+    """密钥写入请求的字段基类（不含校验逻辑）。"""
+
     plugin_id: str
     namespace: str
     key: str
@@ -134,6 +195,12 @@ class SecretWriteRequest(_SecretWriteRequestBase):
         expires_at: datetime | None = None,
         actor_id: int | None = None,
     ):
+        """校验全部字段后构造密钥写入请求。
+
+        Raises:
+            ValueError: 标识、密钥值、元数据或操作者 ID 不合规。
+            TypeError: 过期时间类型不合规。
+        """
         raw_metadata = {} if metadata is _UNSET else metadata
         _SecretWriteRequestBase.__init__(
             self,
@@ -149,6 +216,8 @@ class SecretWriteRequest(_SecretWriteRequestBase):
 
 @dataclass(frozen=True, slots=True)
 class _SecretClaimRequestBase:
+    """密钥认领请求的字段基类（不含校验逻辑）。"""
+
     plugin_id: str
     namespace: str
     key: str
@@ -174,6 +243,12 @@ class SecretClaimRequest(_SecretClaimRequestBase):
         actor_id: int | None = None,
         allow_reclaim: bool = True,
     ):
+        """校验全部字段后构造密钥认领请求。
+
+        Raises:
+            ValueError: 标识、认领令牌、密钥值、元数据或代次不合规。
+            TypeError: 过期时间类型或 allow_reclaim 类型不合规。
+        """
         raw_metadata = {} if metadata is _UNSET else metadata
         validated_plugin_id = _validate_name(plugin_id, "plugin_id")
         validated_namespace = _validate_name(namespace, "namespace", max_len=120)
@@ -201,11 +276,14 @@ class SecretClaimRequest(_SecretClaimRequestBase):
 
 @dataclass(frozen=True, slots=True)
 class SecretLookupRequest:
+    """密钥查询请求：按插件、命名空间与 key 定位一条密钥。"""
+
     plugin_id: str
     namespace: str
     key: str
 
     def __post_init__(self):
+        """构造时校验插件、命名空间与 key 字段。"""
         _validate_name(self.plugin_id, "plugin_id")
         _validate_name(self.namespace, "namespace", max_len=120)
         _validate_name(self.key, "key")
@@ -213,21 +291,27 @@ class SecretLookupRequest:
 
 @dataclass(frozen=True, slots=True)
 class SecretDeleteRequest(SecretLookupRequest):
+    """密钥删除请求：在查询请求基础上附带操作者 ID。"""
+
     actor_id: int | None = None
 
     def __post_init__(self):
+        """校验继承字段并检查操作者 ID。"""
         SecretLookupRequest.__post_init__(self)
         _validate_actor_id(self.actor_id)
 
 
 @dataclass(frozen=True, slots=True)
 class SecretCompareDeleteRequest(SecretLookupRequest):
+    """带认领信息的条件删除请求（compare-delete），按代次防并发误删。"""
+
     claim_token: str = field(default="", repr=False)
     claim_id: str = field(default="", repr=False)
     claim_generation: int = field(default=0, repr=False)
     actor_id: int | None = None
 
     def __post_init__(self):
+        """校验继承字段与认领令牌、认领 ID、代次及操作者。"""
         SecretLookupRequest.__post_init__(self)
         _validate_name(self.claim_token, "claim_token", max_len=128)
         _validate_claim_id(self.claim_id)
@@ -237,6 +321,8 @@ class SecretCompareDeleteRequest(SecretLookupRequest):
 
 @dataclass(frozen=True, slots=True)
 class _SecretReferenceBase:
+    """密钥引用结果的字段基类（不含校验逻辑）。"""
+
     plugin_id: str
     namespace: str
     key: str
@@ -250,6 +336,8 @@ class _SecretReferenceBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class SecretReference(_SecretReferenceBase):
+    """密钥引用：对外展示的脱敏结果，含 secret_ref、掩码值与版本。"""
+
     def __init__(
         self,
         plugin_id: str,
@@ -262,6 +350,12 @@ class SecretReference(_SecretReferenceBase):
         expires_at: datetime | None = None,
         revoked: bool = False,
     ):
+        """校验全部字段后构造密钥引用；secret_ref 必须与密钥身份一致。
+
+        Raises:
+            ValueError: 标识、secret_ref、密钥版本、掩码值、元数据或代次不合规。
+            TypeError: 过期时间类型或 revoked 类型不合规。
+        """
         validated_plugin_id = _validate_name(plugin_id, "plugin_id")
         validated_namespace = _validate_name(namespace, "namespace", max_len=120)
         validated_key = _validate_name(key, "key")
@@ -295,6 +389,8 @@ class SecretReference(_SecretReferenceBase):
 
 @dataclass(frozen=True, slots=True)
 class SecretClaimReference:
+    """密钥认领结果：密钥引用加认领令牌、认领 ID 与代次。"""
+
     reference: SecretReference
     claim_token: str = field(repr=False)
     claim_id: str = field(repr=False)
@@ -302,6 +398,7 @@ class SecretClaimReference:
     created: bool
 
     def __post_init__(self):
+        """校验引用类型与认领字段合法性。"""
         if type(self.reference) is not SecretReference:
             raise TypeError("reference must be SecretReference")
         _validate_name(self.claim_token, "claim_token", max_len=128)
@@ -313,11 +410,14 @@ class SecretClaimReference:
 
 @dataclass(frozen=True, slots=True)
 class SecretCompareDeleteResult:
+    """条件删除结果：deleted/replayed/stale 三个标志恰有一个为真。"""
+
     deleted: bool
     replayed: bool
     stale: bool
 
     def __post_init__(self):
+        """校验三个标志均为布尔值且恰有一个结果生效。"""
         if any(type(value) is not bool for value in (self.deleted, self.replayed, self.stale)):
             raise TypeError("secret compare-delete flags must be bool")
         if sum((self.deleted, self.replayed, self.stale)) != 1:
@@ -326,6 +426,8 @@ class SecretCompareDeleteResult:
 
 @dataclass(frozen=True, slots=True)
 class SecretResolveResult:
+    """密钥解析结果：含明文值、版本与认领信息。"""
+
     plugin_id: str
     namespace: str
     key: str
@@ -337,6 +439,7 @@ class SecretResolveResult:
     claim_generation: int = field(default=0, repr=False)
 
     def __post_init__(self):
+        """校验字段合法性；未认领的密钥代次必须为零。"""
         plugin_id = _validate_name(self.plugin_id, "plugin_id")
         namespace = _validate_name(self.namespace, "namespace", max_len=120)
         key = _validate_name(self.key, "key")

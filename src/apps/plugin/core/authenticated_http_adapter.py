@@ -8,6 +8,11 @@ from src.apps.plugin.ports.secrets import SecretLookupRequest
 
 
 def _parse_secret_ref(secret_ref: str) -> tuple[str, str, str]:
+    """解析 plugin-secret 引用为（属主插件，命名空间，key）三元组。
+
+    Raises:
+        ValueError: 引用 scheme、属主或路径段数不合规。
+    """
     parsed = urlsplit(secret_ref)
     parts = tuple(unquote(part) for part in parsed.path.split("/") if part)
     if parsed.scheme != "plugin-secret" or not parsed.netloc or len(parts) != 2:
@@ -16,7 +21,14 @@ def _parse_secret_ref(secret_ref: str) -> tuple[str, str, str]:
 
 
 class AuthenticatedHttpPortAdapter:
+    """认证 HTTP Port 的宿主适配器：按 Secret 引用注入 Authorization 头后发起请求。"""
+
     def __init__(self, *, secret_port=None, session=None):
+        """绑定 Secret Port 与已绑定命名出口的网络会话。
+
+        Raises:
+            ValueError: 未提供 session。
+        """
         if secret_port is None:
             from src.apps.plugin.core.port_adapters import SecretPortAdapter
 
@@ -27,6 +39,12 @@ class AuthenticatedHttpPortAdapter:
         self._session = session
 
     def request(self, request: AuthenticatedHttpRequest):
+        """执行认证 HTTP 请求：校验 Secret 归属后注入 Authorization 头并转发。
+
+        Raises:
+            PermissionError: Secret 属主与请求插件不一致。
+            ValueError: Secret 引用格式非法。
+        """
         if not isinstance(request, AuthenticatedHttpRequest):
             request = AuthenticatedHttpRequest(**dict(request or {}))
         headers = dict(request.headers)

@@ -18,6 +18,7 @@ class IntervalSchedule:
     seconds: int
 
     def __post_init__(self):
+        """校验间隔秒数为不小于 1 的整数。"""
         if not isinstance(self.seconds, int) or isinstance(self.seconds, bool):
             raise ValueError("IntervalSchedule.seconds 必须是 int")
         if self.seconds < 1:
@@ -32,6 +33,7 @@ class CronSchedule:
     day_of_week: str = "*"
 
     def __post_init__(self):
+        """校验 cron 各字段均为非空字符串。"""
         for field_name, value in (
             ("hour", self.hour),
             ("minute", self.minute),
@@ -61,6 +63,7 @@ class SchedulerJobSpec:
     single_instance: bool = True
 
     def __post_init__(self):
+        """校验任务声明的必填字段与类型。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
             raise ValueError("SchedulerJobSpec.plugin_id 必填")
         if not isinstance(self.job_id, str) or not self.job_id.strip():

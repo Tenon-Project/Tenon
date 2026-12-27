@@ -5,6 +5,11 @@ from dataclasses import dataclass
 
 
 def _identifier(value: object, field_name: str, maximum: int = 128) -> str:
+    """校验标识符为非空、无空白与控制字符的有界字符串。
+
+    Raises:
+        ValueError: 类型、长度、空白或不安全字符不合规。
+    """
     if type(value) is not str or not value or value != value.strip() or len(value) > maximum:
         raise ValueError(f"{field_name} 无效")
     if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value):
@@ -14,6 +19,8 @@ def _identifier(value: object, field_name: str, maximum: int = 128) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _InvocationDelegationIssueRequestBase:
+    """调用委托签发请求的字段基类（不含校验逻辑）。"""
+
     issuer_plugin_id: str
     caller_plugin_id: str
     target_plugin_id: str
@@ -26,6 +33,8 @@ class _InvocationDelegationIssueRequestBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class InvocationDelegationIssueRequest(_InvocationDelegationIssueRequestBase):
+    """后台最终用户调用委托的签发请求：声明签发方、调用方、目标与最终用户。"""
+
     def __init__(
         self,
         issuer_plugin_id: str,
@@ -37,6 +46,12 @@ class InvocationDelegationIssueRequest(_InvocationDelegationIssueRequestBase):
         purpose: str,
         expires_at: int,
     ) -> None:
+        """校验全部字段后构造签发请求。
+
+        Raises:
+            ValueError: 标识符、最终用户、项目列表或过期时间不合规。
+            TypeError: project_ids 不是有界 tuple。
+        """
         validated_issuer = _identifier(issuer_plugin_id, "issuer_plugin_id")
         validated_caller = _identifier(caller_plugin_id, "caller_plugin_id")
         validated_target = _identifier(target_plugin_id, "target_plugin_id")
@@ -68,10 +83,13 @@ class InvocationDelegationIssueRequest(_InvocationDelegationIssueRequestBase):
 
 @dataclass(frozen=True, slots=True)
 class InvocationDelegationLease:
+    """已签发的调用委托租约：含引用字符串与过期时间。"""
+
     reference: str
     expires_at: int
 
     def __post_init__(self) -> None:
+        """校验引用为有界字符串、过期时间为正整数。"""
         if type(self.reference) is not str or not self.reference or len(self.reference) > 4096:
             raise ValueError("delegation reference 无效")
         if type(self.expires_at) is not int or self.expires_at <= 0:

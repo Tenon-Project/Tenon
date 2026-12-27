@@ -1,13 +1,12 @@
-"""PerProcessGpuPort — per-process GPU attribution control & query.
+"""PerProcessGpuPort — 按进程 GPU 归属的控制与查询接口。
 
-Allows plugins to enable/disable/configure per-process GPU sampling on a node
-and query results through TelemetryPort. The host port owns the panel→node
-dispatch, the cache of desired config, and the IDOR/audit/permission checks.
-Query path reuses TelemetryPort with ``super_table='st_node_accelerator_process'``.
+允许插件在节点上开启/关闭/配置按进程 GPU 采样，并通过 TelemetryPort 查询结果。
+宿主端口负责 panel→node 派发、期望配置缓存以及 IDOR/审计/权限检查。
+查询路径复用 TelemetryPort，使用 ``super_table='st_node_accelerator_process'``。
 
-Tag composite ``(node_uuid, accelerator_id, pid, container_id, process_start_time_ns)``
-prevents PID-reuse aliasing. All samples received without
-``process_start_time_ns`` MUST be rejected at ingest.
+标签复合键 ``(node_uuid, accelerator_id, pid, container_id, process_start_time_ns)``
+用于防止 PID 复用造成的别名混淆。所有未携带 ``process_start_time_ns``
+的采样 MUST 在入站阶段拒绝。
 """
 from __future__ import annotations
 
@@ -18,17 +17,20 @@ from src.apps.plugin.ports.command import ActorContext
 
 
 class PerProcessGpuAccessDenied(PermissionError):
-    """Plugin lacks node access or attempted IDOR on a node it does not own."""
+    """插件缺少节点访问权限，或尝试对不属于自己的节点发起 IDOR 访问。"""
 
 
 @dataclass(frozen=True)
 class PerProcessGpuEnableSpec:
+    """开启按进程 GPU 采样的规格：节点、采样间隔、批周期与单批上限。"""
+
     node_uuid: str
     sample_interval_seconds: int = 5
     batch_seconds: int = 30
     max_samples_per_batch: int = 60
 
     def __post_init__(self):
+        """校验节点 UUID 非空且采样参数在硬上限范围内。"""
         if not isinstance(self.node_uuid, str) or not self.node_uuid.strip():
             raise ValueError("PerProcessGpuEnableSpec.node_uuid required")
         if not isinstance(self.sample_interval_seconds, int) or isinstance(self.sample_interval_seconds, bool):
@@ -47,6 +49,8 @@ class PerProcessGpuEnableSpec:
 
 @dataclass(frozen=True)
 class PerProcessGpuConfig:
+    """按进程 GPU 采样的期望配置：开关、采样参数与归属信息。"""
+
     enabled: bool
     sample_interval_seconds: int
     batch_seconds: int
@@ -55,6 +59,7 @@ class PerProcessGpuConfig:
     owner_plugin_id: str = ""
 
     def __post_init__(self):
+        """校验字段类型与取值范围，上限与开启规格保持一致。"""
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be bool")
         if not isinstance(self.sample_interval_seconds, int) or isinstance(self.sample_interval_seconds, bool):
@@ -79,6 +84,8 @@ class PerProcessGpuConfig:
 
 @dataclass(frozen=True)
 class PerProcessGpuSample:
+    """单条按进程 GPU 采样：时间戳、进程身份与利用率指标。"""
+
     ts: int
     node_uuid: str
     accelerator_id: str
@@ -92,6 +99,7 @@ class PerProcessGpuSample:
     job_id_hint: str = ""
 
     def __post_init__(self):
+        """校验采样字段类型与取值；process_start_time_ns 必须为正以防 PID 复用。"""
         if not isinstance(self.ts, int) or isinstance(self.ts, bool):
             raise ValueError("PerProcessGpuSample.ts must be int")
         if not isinstance(self.pid, int) or isinstance(self.pid, bool):

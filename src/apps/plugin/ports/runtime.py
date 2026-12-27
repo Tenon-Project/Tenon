@@ -34,6 +34,8 @@ class RuntimeCancelStartRequest:
 
 @dataclass(frozen=True)
 class RuntimePrepareRequest:
+    """Runtime 资源预启动请求：声明插件、资源池与冻结的 Spec。"""
+
     plugin_id: str
     pool_id: str
     request_id: str
@@ -41,6 +43,7 @@ class RuntimePrepareRequest:
     spec: Mapping[str, object]
 
     def __post_init__(self) -> None:
+        """校验 plugin_id 为非空字符串、spec 为对象。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id:
             raise ValueError("plugin_id is invalid")
         if not isinstance(self.spec, Mapping):
@@ -54,6 +57,8 @@ class RuntimeStartRequest(RuntimePrepareRequest):
 
 @dataclass(frozen=True)
 class RuntimeRenewRequest:
+    """Runtime 租约续期请求：按 fencing 纪元与放置版本续租。"""
+
     plugin_id: str
     resource_id: str
     lease_id: str
@@ -61,12 +66,15 @@ class RuntimeRenewRequest:
     placement_version: int
 
     def __post_init__(self) -> None:
+        """校验 plugin_id 为非空字符串。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id:
             raise ValueError("plugin_id is invalid")
 
 
 @dataclass(frozen=True)
 class RuntimeStopRequest:
+    """Runtime 资源停止请求：按租约与放置版本终止资源。"""
+
     plugin_id: str
     request_id: str
     idempotency_key: str
@@ -78,6 +86,7 @@ class RuntimeStopRequest:
     reason: str
 
     def __post_init__(self) -> None:
+        """校验 plugin_id 为非空字符串。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id:
             raise ValueError("plugin_id is invalid")
 
@@ -97,16 +106,20 @@ class RuntimeStopNoticeRequest:
     countdown_seconds: int = 120
 
     def __post_init__(self) -> None:
+        """校验 plugin_id 为非空字符串。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id:
             raise ValueError("plugin_id is invalid")
 
 
 @dataclass(frozen=True)
 class RuntimeVolumeOperationRequest:
+    """Runtime 卷操作请求：携带插件身份与卷操作参数对象。"""
+
     plugin_id: str
     value: Mapping[str, object]
 
     def __post_init__(self) -> None:
+        """校验 plugin_id 为非空字符串、value 为对象。"""
         if not isinstance(self.plugin_id, str) or not self.plugin_id:
             raise ValueError("plugin_id is invalid")
         if not isinstance(self.value, Mapping):

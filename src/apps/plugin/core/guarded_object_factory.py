@@ -1,4 +1,4 @@
-"""Fixed server-only guarded storage configuration. Never exposes credentials."""
+"""固定服务端专用的受控对象存储配置；绝不暴露凭据。"""
 
 from __future__ import annotations
 import json
@@ -11,6 +11,17 @@ from .guarded_object_admission import DurableGuardedAdmission
 
 
 def guarded_storage_for_owner(owner):
+    """为指定属主构建受控对象存储实例：校验专属凭据与配额后装配 S3 客户端。
+
+    Args:
+        owner: 受控存储属主标识，须在 OWNER_QUOTAS_JSON 中有显式配额。
+
+    Returns:
+        装配完成的 GuardedObjectStorage 实例。
+
+    Raises:
+        GuardedStorageUnavailable: 受控存储未启用、缺少专属身份或属主配额非法。
+    """
     config = getattr(settings, "GUARDED_OBJECT_STORAGE", {})
     generic = getattr(settings, "S3", {})
     if type(config) is not dict or config.get("ENABLED") is not True:
@@ -79,6 +90,11 @@ def guarded_storage_for_owner(owner):
 
 
 def validate_guarded_storage_startup():
+    """启动期校验受控存储配置：启用时每个属主配额都必须可构建并通过自检。
+
+    Raises:
+        GuardedStorageUnavailable: 已启用但缺少属主配额，或某属主存储自检失败。
+    """
     config = getattr(settings, "GUARDED_OBJECT_STORAGE", {})
     if config.get("ENABLED") is not True:
         return

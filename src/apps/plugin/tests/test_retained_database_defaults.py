@@ -1,4 +1,4 @@
-"""Retained literal defaults support safe rollback to older plugin writers."""
+"""保留字面量数据库默认值支持安全回滚到旧版插件写入方。"""
 import os
 import uuid
 
@@ -24,6 +24,7 @@ from src.apps.plugin.core.database import (
     {"type": "datetime", "retain_db_default": True},
 ])
 def test_retained_default_rejects_nonliteral_or_unsafe_fields(definition):
+    """验证非字面量默认值或不安全字段（如 unique）声明保留默认值时被拒绝。"""
     with pytest.raises(PluginDatabaseError):
         _field_from_definition("flag", definition)
 
@@ -31,6 +32,7 @@ def test_retained_default_rejects_nonliteral_or_unsafe_fields(definition):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("preexisting", [(), ("flag",), ("flag", "label", "payload")])
 def test_old_writer_can_omit_new_retained_default_fields(preexisting):
+    """验证旧版写入方省略新增保留默认值字段时，数据库默认值仍正确落库。"""
     plugin_id = f"dbdefault-{uuid.uuid4().hex[:8]}"
     fields = {
         "name": {"type": "str", "max_length": 32},

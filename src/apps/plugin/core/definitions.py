@@ -1,3 +1,5 @@
+"""插件定义注册与配置管理：manifest 声明的设置、权限、审计项的规范化、注册、同步与读写。"""
+
 import copy
 import json
 import re
@@ -25,6 +27,7 @@ _MISSING = object()
 
 
 class PluginDefinitionError(ValueError):
+    """插件定义注册或配置校验失败时抛出的异常。"""
     pass
 
 
@@ -47,6 +50,7 @@ def _manifest_sync_fingerprint(manifest: Dict[str, Any]) -> str:
     """
 
     def _stable(value: Any) -> Any:
+        """递归折叠不可稳定序列化的值（如函数对象）为占位符。"""
         if callable(value):
             return '<callable>'
         if isinstance(value, dict):
@@ -72,15 +76,40 @@ def invalidate_manifest_sync_cache(plugin_id: str) -> None:
 
 
 def _has_permission(permissions: Iterable[str], permission: str) -> bool:
+    """判断权限集合中是否包含指定权限（支持通配符匹配）。"""
     return permission_matches(list(permissions or []), permission)
 
 
 def _ensure_definition_permission(permissions: Iterable[str], permission: str):
+    """校验声明定义项所需的权限，缺失时抛出异常。
+
+    Args:
+        permissions: 调用方当前持有的权限集合。
+        permission: 定义注册所需权限码（如 ``setting.define``）。
+
+    Raises:
+        PluginDefinitionError: 缺少所需权限。
+    """
     if not _has_permission(permissions, permission):
         raise PluginDefinitionError(f"声明该插件定义需要 {permission} 权限")
 
 
 def _resolve_call_permissions(plugin_id: str, permissions: Iterable[str] = None) -> List[str]:
+    """解析本次调用实际生效的权限集合。
+
+    处于插件沙箱上下文时强制使用上下文权限并校验插件归属，防止插件替
+    其他插件注册或修改定义项；否则使用显式传入的权限。
+
+    Args:
+        plugin_id: 目标插件 ID。
+        permissions: 沙箱上下文之外显式传入的权限集合。
+
+    Returns:
+        本次调用生效的权限列表。
+
+    Raises:
+        PluginDefinitionError: 在插件沙箱上下文中操作了其他插件的定义。
+    """
     try:
         from src.apps.plugin.core.sandbox import _plugin_context
         ctx = _plugin_context.get()
@@ -95,16 +124,38 @@ def _resolve_call_permissions(plugin_id: str, permissions: Iterable[str] = None)
 
 
 def _validate_plugin_id(plugin_id: str):
+    """校验插件 ID 是否为合法标识符。
+
+    Raises:
+        PluginDefinitionError: plugin_id 为空或包含非法字符。
+    """
     if not plugin_id or not _IDENTIFIER_RE.match(plugin_id):
         raise PluginDefinitionError(f"无效的插件ID: {plugin_id}")
 
 
 def _namespace_prefix(plugin_id: str) -> str:
+    """返回插件设置项命名空间前缀 ``plugin.<plugin_id>.``。
+
+    Raises:
+        PluginDefinitionError: plugin_id 非法。
+    """
     _validate_plugin_id(plugin_id)
     return f"{PLUGIN_SETTING_PREFIX}{plugin_id}."
 
 
 def normalize_setting_key(plugin_id: str, key: str) -> str:
+    """规范化插件设置项 key 为 ``plugin.<plugin_id>.<name>`` 形式。
+
+    Args:
+        plugin_id: 插件 ID。
+        key: 设置项 key，可省略命名空间前缀。
+
+    Returns:
+        完整命名空间后的设置项 key。
+
+    Raises:
+        PluginDefinitionError: plugin_id 非法、key 为空、命名空间不符或 key 名非法。
+    """
     _validate_plugin_id(plugin_id)
     if not isinstance(key, str) or not key.strip():
         raise PluginDefinitionError("设置项 key 不能为空")
@@ -125,6 +176,18 @@ def normalize_setting_key(plugin_id: str, key: str) -> str:
 
 
 def normalize_permission_name(plugin_id: str, permission: str) -> str:
+    """规范化插件权限名为 ``plugin.<plugin_id>.<action>`` 形式。
+
+    Args:
+        plugin_id: 插件 ID。
+        permission: 权限名，可省略命名空间前缀。
+
+    Returns:
+        完整命名空间后的权限名。
+
+    Raises:
+        PluginDefinitionError: plugin_id 非法、权限名为空、命名空间不符或片段非法。
+    """
     _validate_plugin_id(plugin_id)
     if not isinstance(permission, str) or not permission.strip():
         raise PluginDefinitionError("权限名不能为空")
@@ -146,6 +209,18 @@ def normalize_permission_name(plugin_id: str, permission: str) -> str:
 
 
 def normalize_audit_module(plugin_id: str, module: str = '') -> str:
+    """规范化插件审计模块名到 ``插件:<plugin_id>`` 命名空间下。
+
+    Args:
+        plugin_id: 插件 ID。
+        module: 审计子模块名，为空时使用默认模块。
+
+    Returns:
+        规范化后的审计模块名。
+
+    Raises:
+        PluginDefinitionError: module 位于其他插件的命名空间。
+    """
     _validate_plugin_id(plugin_id)
     default_module = f"{PLUGIN_AUDIT_MODULE_PREFIX}{plugin_id}"
     if not module:
@@ -161,6 +236,11 @@ def normalize_audit_module(plugin_id: str, module: str = '') -> str:
 
 
 def _json_clone(value: Any) -> Any:
+    """通过 JSON 往返深拷贝值，并校验其 JSON 可序列化。
+
+    Raises:
+        PluginDefinitionError: 值无法 JSON 序列化。
+    """
     try:
         return json.loads(json.dumps(value, ensure_ascii=False))
     except (TypeError, ValueError):
@@ -168,6 +248,18 @@ def _json_clone(value: Any) -> Any:
 
 
 def _coerce_value(value: Any, data_type: str) -> Any:
+    """按设置数据类型把原始值强制转换为对应 Python 类型。
+
+    Args:
+        value: 原始值。
+        data_type: 设置数据类型（str/int/float/bool/list/dict/secret）。
+
+    Returns:
+        转换后的值。
+
+    Raises:
+        PluginDefinitionError: list/dict 类型的值无法解析为对应结构。
+    """
     if data_type == 'secret':
         return str(value or '')
     if data_type == 'bool':
@@ -200,6 +292,7 @@ def _coerce_value(value: Any, data_type: str) -> Any:
 
 
 def default_for_setting_type(data_type: str) -> Any:
+    """返回指定设置数据类型的零值默认值。"""
     if data_type == 'bool':
         return False
     if data_type == 'int':
@@ -214,6 +307,7 @@ def default_for_setting_type(data_type: str) -> Any:
 
 
 def serialize_setting_value(value: Any, data_type: str) -> str:
+    """把设置值序列化为数据库存储用的字符串形式。"""
     value = _coerce_value(value, data_type)
     if data_type in ('list', 'dict'):
         return json.dumps(value, ensure_ascii=False)
@@ -223,6 +317,7 @@ def serialize_setting_value(value: Any, data_type: str) -> str:
 
 
 def deserialize_setting_value(value: str, data_type: str) -> Any:
+    """把数据库存储的字符串反序列化为设置值，解析失败回落零值。"""
     if data_type == 'bool':
         return str(value).lower() in ('true', '1', 'yes', 'on')
     if data_type == 'int':
@@ -243,6 +338,18 @@ def deserialize_setting_value(value: str, data_type: str) -> Any:
 
 
 def _normalize_options_source(plugin_id: str, source: Any) -> Dict[str, Any] | None:
+    """规范化设置项动态选项来源声明，仅支持 plugin_api 类型。
+
+    Args:
+        plugin_id: 当前插件 ID，作为默认目标插件。
+        source: options_source 原始声明，None 或空串表示无动态来源。
+
+    Returns:
+        规范化后的 options_source 字典；无来源时返回 None。
+
+    Raises:
+        PluginDefinitionError: 来源类型不支持、字段非法或 plugin_id 非法。
+    """
     if source in (None, ''):
         return None
     if not isinstance(source, dict):
@@ -279,6 +386,11 @@ def _normalize_options_source(plugin_id: str, source: Any) -> Dict[str, Any] | N
 
 
 def _validate_ui(ui: Dict[str, Any], plugin_id: str = '') -> Dict[str, Any]:
+    """校验并规范化设置项 UI 元数据（组件类型、选项列表与选项来源）。
+
+    Raises:
+        PluginDefinitionError: 组件或选项格式不支持。
+    """
     ui = _json_clone(ui or {})
     component = ui.get('component')
     if component and component not in SETTING_COMPONENTS:
@@ -293,6 +405,18 @@ def _validate_ui(ui: Dict[str, Any], plugin_id: str = '') -> Dict[str, Any]:
 
 
 def normalize_setting_definition(plugin_id: str, definition: Dict[str, Any]) -> Dict[str, Any]:
+    """校验并规范化单条设置定义，补全默认值、label 与 UI 元数据。
+
+    Args:
+        plugin_id: 插件 ID。
+        definition: manifest 中的原始设置定义。
+
+    Returns:
+        可直接入库的规范化设置定义字典。
+
+    Raises:
+        PluginDefinitionError: 定义非法、类型不支持、secret 约束不满足或验证规则无效。
+    """
     if not isinstance(definition, dict):
         raise PluginDefinitionError(f"无效的设置定义: {definition}")
     key = normalize_setting_key(plugin_id, definition.get('key', ''))
@@ -344,6 +468,7 @@ _ALLOWED_PLUGIN_PERM_RISKS = {"read", "write", "admin", "danger"}
 
 
 def _infer_plugin_permission_risk(permission: str) -> str:
+    """根据权限名末段推断插件权限的默认风险等级。"""
     tail = permission.rsplit(".", 1)[-1].lower()
     if tail in {"read", "view", "observe", "list", "get"}:
         return "read"
@@ -357,6 +482,13 @@ def _infer_plugin_permission_risk(permission: str) -> str:
 
 
 def _normalize_i18n_field(value: Any, fallback: str) -> tuple[str, dict[str, str]]:
+    """规范化多语言字段为（主文案，语言映射）二元组。
+
+    字典形式按 zh-CN、en 优先取主文案；字符串形式仅含中文映射。
+
+    Returns:
+        主文案文本与语言代码到文案的映射。
+    """
     if isinstance(value, dict):
         i18n_map = {str(k).strip(): str(v).strip() for k, v in value.items() if str(k).strip() and str(v or "").strip()}
         primary = i18n_map.get("zh-CN") or i18n_map.get("en") or next(iter(i18n_map.values()), fallback)
@@ -366,6 +498,18 @@ def _normalize_i18n_field(value: Any, fallback: str) -> tuple[str, dict[str, str
 
 
 def normalize_permission_definition(plugin_id: str, definition: Dict[str, Any]) -> Dict[str, Any]:
+    """校验并规范化单条权限定义，推断风险等级与作用域。
+
+    Args:
+        plugin_id: 插件 ID。
+        definition: manifest 中的原始权限定义。
+
+    Returns:
+        可直接入库的规范化权限定义字典。
+
+    Raises:
+        PluginDefinitionError: 定义非法、含通配符或缺少 label/description。
+    """
     if not isinstance(definition, dict):
         raise PluginDefinitionError(f"无效的权限定义: {definition}")
     raw_perm = definition.get('node') or definition.get('permission') or definition.get('name') or ''
@@ -412,6 +556,11 @@ def normalize_permission_definition(plugin_id: str, definition: Dict[str, Any]) 
 
 
 def normalize_audit_action_definition(plugin_id: str, definition: Dict[str, Any]) -> Dict[str, str]:
+    """校验并规范化单条审计动作定义。
+
+    Raises:
+        PluginDefinitionError: 定义非法或 action 为空。
+    """
     if not isinstance(definition, dict):
         raise PluginDefinitionError(f"无效的审计项定义: {definition}")
     action = (definition.get('action') or definition.get('name') or '').strip()
@@ -426,6 +575,16 @@ def normalize_audit_action_definition(plugin_id: str, definition: Dict[str, Any]
 
 
 def validate_manifest_definitions(plugin_id: str, permissions: List[str], manifest: Dict[str, Any]) -> None:
+    """校验 manifest 中的设置/权限/审计定义声明是否合法且权限充分。
+
+    Args:
+        plugin_id: 插件 ID。
+        permissions: 插件声明的权限集合。
+        manifest: manifest 字典。
+
+    Raises:
+        PluginDefinitionError: 缺少定义权限或任一定义项非法。
+    """
     if manifest.get('settings'):
         _ensure_definition_permission(permissions, 'setting.define')
         for item in manifest.get('settings') or []:
@@ -447,6 +606,11 @@ def validate_manifest_definitions(plugin_id: str, permissions: List[str], manife
 
 
 def _ensure_plugin_model(plugin_id: str):
+    """确认插件已在数据库登记，返回 Plugin 实例。
+
+    Raises:
+        PluginDefinitionError: 插件未登记，无法注册定义项。
+    """
     from src.apps.plugin.models import Plugin
     plugin = Plugin.objects.only('name').filter(name=plugin_id).first()
     if not plugin:
@@ -455,6 +619,11 @@ def _ensure_plugin_model(plugin_id: str):
 
 
 def _assert_global_permission_available(plugin, permission: str, translate: str):
+    """校验权限码未被其他模块占用，防止插件覆盖全局权限。
+
+    Raises:
+        PluginDefinitionError: 权限已存在且不属于本插件命名空间。
+    """
     from src.apps.permission_manager.models import PermissionCode
 
     existing = PermissionCode.objects.filter(code=permission).first()
@@ -466,6 +635,11 @@ def _assert_global_permission_available(plugin, permission: str, translate: str)
 
 
 def _assert_setting_available(plugin, definition: Dict[str, Any]):
+    """校验设置项未被其他插件或系统设置占用。
+
+    Raises:
+        PluginDefinitionError: 设置项已存在且不可覆盖。
+    """
     from src.apps.setting.models import Settings
     from src.apps.plugin.models import PluginSettingDefinition
     key = definition['key']
@@ -502,6 +676,19 @@ def _write_if_changed(instance, fields: Dict[str, Any]) -> bool:
 
 
 def register_plugin_setting(plugin_id: str, definition: Dict[str, Any], permissions: Iterable[str] = None):
+    """注册单条插件设置定义并落库（含默认值写入 Settings）。
+
+    Args:
+        plugin_id: 插件 ID。
+        definition: 原始设置定义。
+        permissions: 调用方权限集合；处于插件沙箱上下文时自动忽略。
+
+    Returns:
+        落库后的 PluginSettingDefinition 实例。
+
+    Raises:
+        PluginDefinitionError: 权限不足、插件未登记或定义非法。
+    """
     permissions = _resolve_call_permissions(plugin_id, permissions)
     _ensure_definition_permission(permissions, 'setting.define')
     plugin = _ensure_plugin_model(plugin_id)
@@ -511,6 +698,7 @@ def register_plugin_setting(plugin_id: str, definition: Dict[str, Any], permissi
 
 @transaction.atomic
 def _store_setting(plugin, item):
+    """事务内写入设置定义与对应 Settings 行；secret 类型触发敏感值迁移。"""
     _assert_setting_available(plugin, item)
 
     from src.apps.plugin.models import PluginSettingDefinition
@@ -565,6 +753,11 @@ def _migrate_plaintext_secret_setting(plugin, definition, setting_row) -> None:
 
 
 def _clear_secret_setting(plugin, setting_key: str, secret_ref: str, user=None) -> None:
+    """校验 Secret 引用归属后删除对应密钥。
+
+    Raises:
+        PluginDefinitionError: Secret 引用的 scheme、插件或字段不匹配。
+    """
     parsed = urlsplit(str(secret_ref or ''))
     pieces = tuple(piece for piece in parsed.path.split('/') if piece)
     expected_field = setting_key.rsplit('.', 1)[-1]
@@ -589,6 +782,11 @@ def _clear_secret_setting(plugin, setting_key: str, secret_ref: str, user=None) 
 
 @transaction.atomic
 def register_plugin_permission(plugin_id: str, definition: Dict[str, Any], permissions: Iterable[str] = None):
+    """注册单条插件权限定义并同步 PermissionCode。
+
+    Raises:
+        PluginDefinitionError: 权限不足、插件未登记、定义非法或权限码被占用。
+    """
     permissions = _resolve_call_permissions(plugin_id, permissions)
     _ensure_definition_permission(permissions, 'permission.define')
     plugin = _ensure_plugin_model(plugin_id)
@@ -597,6 +795,7 @@ def register_plugin_permission(plugin_id: str, definition: Dict[str, Any], permi
 
 
 def _store_permission(plugin, item):
+    """事务内写入权限定义与全局权限码。"""
     _assert_global_permission_available(plugin, item['permission'], item['translate'])
 
     from src.apps.permission_manager.models import PermissionCode
@@ -617,6 +816,7 @@ def _store_permission(plugin, item):
 
 
 def _permission_code_fields(plugin, item):
+    """由插件与权限定义构造 PermissionCode 的字段字典。"""
     category_id = f"plugin.{plugin.name}.{item['category']}" if item['category'] else f"plugin.{plugin.name}"
     return {
         'module_id': plugin.name,
@@ -634,6 +834,11 @@ def _permission_code_fields(plugin, item):
 
 @transaction.atomic
 def register_plugin_audit_action(plugin_id: str, definition: Dict[str, Any], permissions: Iterable[str] = None):
+    """注册单条插件审计动作定义。
+
+    Raises:
+        PluginDefinitionError: 权限不足、插件未登记或定义非法。
+    """
     permissions = _resolve_call_permissions(plugin_id, permissions)
     _ensure_definition_permission(permissions, 'audit.define')
     plugin = _ensure_plugin_model(plugin_id)
@@ -642,6 +847,7 @@ def register_plugin_audit_action(plugin_id: str, definition: Dict[str, Any], per
 
 
 def _store_audit_action(plugin, item):
+    """事务内写入或更新插件审计动作定义。"""
 
     from src.apps.plugin.models import PluginAuditActionDefinition
 
@@ -657,6 +863,7 @@ def _store_audit_action(plugin, item):
 
 
 def _manifest_permission_items(manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """汇总 manifest 中三种字段名下的权限定义项。"""
     return (
         list(manifest.get('permission_nodes') or [])
         + list(manifest.get('permission_items') or [])
@@ -665,6 +872,11 @@ def _manifest_permission_items(manifest: Dict[str, Any]) -> List[Dict[str, Any]]
 
 
 def _sync_settings(plugin, items, permissions):
+    """把 manifest 声明的设置定义增量同步到数据库，返回已同步的 key 集合。
+
+    Raises:
+        PluginDefinitionError: 设置项被其他插件占用或缺少定义权限。
+    """
     from src.apps.plugin.models import PluginSettingDefinition
     from src.apps.setting.models import Settings
 
@@ -694,6 +906,11 @@ def _sync_settings(plugin, items, permissions):
 
 
 def _sync_permissions(plugin, items, permissions):
+    """把 manifest 声明的权限定义增量同步到数据库，返回权限名集合。
+
+    Raises:
+        PluginDefinitionError: 缺少权限定义权限或权限码被占用。
+    """
     from src.apps.permission_manager.models import PermissionCode
 
     normalized = [normalize_permission_definition(plugin.name, item) for item in items]
@@ -724,6 +941,11 @@ def _sync_permissions(plugin, items, permissions):
 
 
 def _sync_audits(plugin, items, permissions, deactivate_missing):
+    """同步审计动作定义；deactivate_missing 为真时停用清单中缺失的旧定义。
+
+    Raises:
+        PluginDefinitionError: 缺少审计定义权限。
+    """
     if items:
         _ensure_definition_permission(_resolve_call_permissions(plugin.name, permissions), 'audit.define')
     existing = {(row.action, row.module): row for row in plugin.audit_action_definitions.all()}
@@ -817,6 +1039,7 @@ def cleanup_inactive_permission_items(plugin_id: str) -> None:
 
 
 def _format_option_label(template: str, item: Dict[str, Any]) -> str:
+    """用选项数据渲染标签模板，渲染失败返回空串。"""
     try:
         return template.format(**item)
     except Exception:
@@ -824,6 +1047,7 @@ def _format_option_label(template: str, item: Dict[str, Any]) -> str:
 
 
 def _option_from_mapping(item: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any] | None:
+    """从字典形式的选项数据构造前端选项；缺少取值字段时返回 None。"""
     value_field = source.get('value_field') or 'id'
     title_field = source.get('title_field') or 'name'
     value = item.get(value_field)
@@ -849,6 +1073,7 @@ def _option_from_mapping(item: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
 
 
 def _normalize_option(item: Any, source: Dict[str, Any]) -> Dict[str, Any] | None:
+    """把任意形式的选项条目规范化为前端选项字典。"""
     if isinstance(item, dict):
         return _option_from_mapping(item, source)
     if item is None:
@@ -858,6 +1083,7 @@ def _normalize_option(item: Any, source: Dict[str, Any]) -> Dict[str, Any] | Non
 
 
 def _extract_options_payload(payload: Any) -> List[Any]:
+    """从插件 API 返回值中提取选项列表，兼容多种包装结构。"""
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
@@ -875,6 +1101,7 @@ def _extract_options_payload(payload: Any) -> List[Any]:
 
 
 def resolve_setting_options_source(definition) -> List[Dict[str, Any]]:
+    """调用声明的插件 API 解析设置项动态选项，失败时告警并返回空列表。"""
     source = (definition.ui or {}).get('options_source')
     if not source:
         return []
@@ -909,6 +1136,7 @@ def resolve_setting_options_source(definition) -> List[Dict[str, Any]]:
 
 @transaction.atomic
 def delete_plugin_definitions(plugin_id: str):
+    """删除插件的全部定义项及其关联的设置、权限码与授权节点。"""
     from src.apps.auth.service import invalidate_all as invalidate_all_permission_cache
     from src.apps.setting.models import Settings
     from src.apps.permission_manager.models import (
@@ -941,6 +1169,11 @@ def delete_plugin_definitions(plugin_id: str):
 
 
 def get_plugin_settings_schema() -> Dict[str, Dict[str, Any]]:
+    """汇总所有启用插件的设置定义 schema，供前端设置页渲染。
+
+    Returns:
+        以命名空间为段、字段为键的设置 schema 字典；secret 值不回传明文。
+    """
     from src.apps.plugin.models import PluginSettingDefinition
     from src.apps.setting.models import Settings
 
@@ -985,6 +1218,7 @@ def get_plugin_settings_schema() -> Dict[str, Dict[str, Any]]:
 
 
 def get_plugin_settings_values() -> Dict[str, Dict[str, Any]]:
+    """返回所有启用插件设置的当前值（secret 为空串）。"""
     schema = get_plugin_settings_schema()
     return {
         section: {
@@ -996,6 +1230,11 @@ def get_plugin_settings_values() -> Dict[str, Dict[str, Any]]:
 
 
 def _validate_setting_update(key: str, value: Any, definition) -> str:
+    """序列化设置新值并执行验证规则。
+
+    Raises:
+        PluginDefinitionError: 新值不符合验证规则。
+    """
     value_str = serialize_setting_value(value, definition.data_type)
     if definition.use_verify and definition.verify and not re.match(definition.verify, value_str):
         raise PluginDefinitionError(f"配置项 {key} 不符合验证规则")
@@ -1003,6 +1242,7 @@ def _validate_setting_update(key: str, value: Any, definition) -> str:
 
 
 def _definition_is_available(definition) -> bool:
+    """判断设置定义所属插件是否处于可用状态（已启用或已禁用）。"""
     plugin = definition.plugin
     if plugin is None:
         return False
@@ -1015,6 +1255,14 @@ def _validate_plugin_setting_sources(
     user=None,
     require_enabled: bool,
 ) -> None:
+    """对带 validation_source 的设置区段调用插件 API 做跨插件校验。
+
+    以当前配置与提交值合并出的候选值调用声明的校验 API，
+    响应非 ``{"valid": True}`` 时拒绝保存。
+
+    Raises:
+        PluginDefinitionError: validation_source 非法、校验 API 调用失败或校验不通过。
+    """
     from src.apps.plugin.models import PluginSettingDefinition
     from src.apps.setting.models import Settings
     from src.apps.plugin.core.registry import PluginRegistry
@@ -1110,6 +1358,11 @@ def update_plugin_settings(
     user=None,
     require_enabled: bool = True,
 ) -> List[str]:
+    """校验并更新插件设置，返回实际变更的 key 列表。
+
+    Raises:
+        PluginDefinitionError: 校验不通过或配置项所属插件不可用。
+    """
     validate_plugin_setting_updates(
         data,
         user=user,
@@ -1128,6 +1381,7 @@ def validate_plugin_setting_updates(
     user=None,
     require_enabled: bool = True,
 ) -> None:
+    """仅执行插件设置更新的跨插件校验，不落库。"""
     _validate_plugin_setting_sources(
         data,
         user=user,
@@ -1141,6 +1395,14 @@ def _update_plugin_settings_atomic(
     user=None,
     require_enabled: bool = True,
 ) -> List[str]:
+    """事务内逐项写入插件设置；secret 类型封存为引用，值为 None 表示清除。
+
+    Returns:
+        实际发生变更的设置 key 列表。
+
+    Raises:
+        PluginDefinitionError: 配置项所属插件不可用。
+    """
     from src.apps.plugin.models import PluginSettingDefinition
     from src.apps.setting.models import Settings
 
@@ -1200,6 +1462,11 @@ def _update_plugin_settings_atomic(
 
 
 def read_plugin_setting(plugin_id: str, key: str, default=None, permissions: Iterable[str] = None):
+    """读取单个插件设置值；未注册或不可用时返回默认值。
+
+    Raises:
+        PluginDefinitionError: 缺少 setting.read 权限。
+    """
     permissions = _resolve_call_permissions(plugin_id, permissions)
     _ensure_definition_permission(permissions, 'setting.read')
     from src.apps.setting.models import Settings
@@ -1220,6 +1487,14 @@ def read_plugin_setting(plugin_id: str, key: str, default=None, permissions: Ite
 
 
 def set_plugin_setting(plugin_id: str, key: str, value: Any, permissions: Iterable[str] = None) -> bool:
+    """写入单个插件设置值。
+
+    Returns:
+        是否实际发生了变更。
+
+    Raises:
+        PluginDefinitionError: 权限不足、设置项未注册或不可用。
+    """
     permissions = _resolve_call_permissions(plugin_id, permissions)
     _ensure_definition_permission(permissions, 'setting.write')
     normalized_key = normalize_setting_key(plugin_id, key)
@@ -1304,6 +1579,7 @@ def initialize_plugin_setting_if_empty(
 
 
 def is_registered_audit_action(plugin_id: str, action: str, module: str) -> bool:
+    """判断插件是否已注册指定审计动作。"""
     from src.apps.plugin.models import PluginAuditActionDefinition
 
     normalized_module = normalize_audit_module(plugin_id, module)
@@ -1317,6 +1593,11 @@ def is_registered_audit_action(plugin_id: str, action: str, module: str) -> bool
 
 
 def _repair_loaded_plugin_audit_action(plugin_id: str, action: str, module: str) -> bool:
+    """定义缺失时强制重新同步已加载插件的 manifest，自修复审计注册。
+
+    Returns:
+        修复后审计项是否已注册。
+    """
     from src.apps.plugin.core.loader import PluginLoader
 
     loaded = PluginLoader().get_loaded_plugin(plugin_id)
@@ -1338,6 +1619,11 @@ def _repair_loaded_plugin_audit_action(plugin_id: str, action: str, module: str)
 
 def write_plugin_audit(plugin_id: str, user, action: str, module: str = '', content: str = '',
                        permissions: Iterable[str] = None):
+    """写入插件审计日志；未注册的审计项先尝试自修复，仍缺失则拒绝写入。
+
+    Raises:
+        PluginDefinitionError: 缺少 audit.write 权限或审计项未注册。
+    """
     permissions = _resolve_call_permissions(plugin_id, permissions)
     _ensure_definition_permission(permissions, 'audit.write')
     from src.apps.core.audit.publisher import default_audit_publisher
@@ -1352,6 +1638,11 @@ def write_plugin_audit(plugin_id: str, user, action: str, module: str = '', cont
 
 
 def ensure_manifest_definitions_registered(plugin_id: str, manifest: Dict[str, Any]):
+    """同步 manifest 定义项到数据库，失败时记录日志并向上抛出。
+
+    Raises:
+        Exception: 定义同步失败时的原始异常。
+    """
     try:
         sync_manifest_definitions(plugin_id, manifest)
     except Exception as e:

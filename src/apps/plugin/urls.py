@@ -1,3 +1,5 @@
+"""插件模块 URL 路由表：插件生命周期、开发工具、节点代理与插件自定义路由入口。"""
+
 from django.urls import path, re_path
 from src.apps.plugin import views
 from src.apps.plugin.realtime_stream import PluginStreamSSEView

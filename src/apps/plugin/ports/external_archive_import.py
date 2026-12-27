@@ -13,6 +13,11 @@ _AUTH_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,31}$")
 
 
 def _name(value: object, field_name: str) -> str:
+    """校验标识符字段格式合法并返回去空白后的值。
+
+    Raises:
+        ValueError: 值不匹配 [A-Za-z0-9_.-] 字符集。
+    """
     normalized = str(value or "").strip()
     if not _NAME_RE.fullmatch(normalized):
         raise ValueError(f"{field_name} 格式非法")
@@ -20,12 +25,22 @@ def _name(value: object, field_name: str) -> str:
 
 
 def _positive_int(value: object, field_name: str) -> int:
+    """校验字段为正整数。
+
+    Raises:
+        ValueError: 值为布尔、非整数或非正数。
+    """
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{field_name} 必须是正整数")
     return value
 
 
 def _prefix(value: object) -> str:
+    """校验并规范化目标前缀为安全的相对 POSIX 路径。
+
+    Raises:
+        ValueError: 前缀为空、绝对路径或包含 ``..`` 穿越。
+    """
     normalized = str(value or "").strip().strip("/")
     path = PurePosixPath(normalized)
     if not normalized or path.is_absolute() or ".." in path.parts:
@@ -34,6 +49,11 @@ def _prefix(value: object) -> str:
 
 
 def _download_url(value: object) -> str:
+    """校验归档下载地址为不带凭据与片段的 http/https URL。
+
+    Raises:
+        ValueError: 协议、主机、凭据或片段不合规。
+    """
     normalized = str(value or "").strip()
     parsed = urlsplit(normalized)
     if (
@@ -49,6 +69,8 @@ def _download_url(value: object) -> str:
 
 @dataclass(slots=True)
 class ExternalArchiveLeaseRequest:
+    """外部归档导入租约申请：声明签发方、目标插件与导入限额。"""
+
     issuer_plugin_id: str
     caller_plugin_id: str
     target_plugin_id: str
@@ -64,6 +86,7 @@ class ExternalArchiveLeaseRequest:
     lease_id: str = ""
 
     def __post_init__(self) -> None:
+        """构造时校验各身份字段、限额与租约 ID，签发方必须等于目标插件。"""
         self.issuer_plugin_id = _name(self.issuer_plugin_id, "issuer_plugin_id")
         self.caller_plugin_id = _name(self.caller_plugin_id, "caller_plugin_id")
         self.target_plugin_id = _name(self.target_plugin_id, "target_plugin_id")
@@ -92,6 +115,8 @@ class ExternalArchiveLeaseRequest:
 
 @dataclass(slots=True)
 class ExternalArchiveLease:
+    """已签发的归档导入租约：含访问令牌与过期时间。"""
+
     token: str
     lease_id: str
     caller_plugin_id: str
@@ -102,6 +127,8 @@ class ExternalArchiveLease:
 
 @dataclass(slots=True)
 class ExternalArchiveImportRequest:
+    """归档导入请求：凭租约令牌从下载地址拉取归档导入目标插件。"""
+
     caller_plugin_id: str
     lease_token: str
     download_url: str
@@ -109,6 +136,7 @@ class ExternalArchiveImportRequest:
     authorization_scheme: str = ""
 
     def __post_init__(self) -> None:
+        """构造时校验租约令牌、下载地址与 secret_ref/authorization_scheme 配对。"""
         self.caller_plugin_id = _name(self.caller_plugin_id, "caller_plugin_id")
         token = str(self.lease_token or "").strip()
         if not token:
@@ -141,6 +169,8 @@ class ExternalArchiveImportRequest:
 
 @dataclass(slots=True)
 class ImportedTreeEntry:
+    """导入结果中的单个文件条目：路径、哈希、大小与对象键。"""
+
     path: str
     sha256: str
     size_bytes: int
@@ -149,6 +179,8 @@ class ImportedTreeEntry:
 
 @dataclass(slots=True)
 class ExternalArchiveImportResult:
+    """归档导入结果：租约、内容哈希、文件条目与回执。"""
+
     lease_id: str
     content_hash: str
     total_size_bytes: int
@@ -159,6 +191,8 @@ class ExternalArchiveImportResult:
 
 @dataclass(frozen=True, slots=True)
 class ExternalArchiveResultVerification:
+    """导入结果核验请求：按身份、回执与摘要复核导入结果归属。"""
+
     target_plugin_id: str
     caller_plugin_id: str
     project_id: str
@@ -168,6 +202,7 @@ class ExternalArchiveResultVerification:
     created_hashes_digest: str
 
     def __post_init__(self):
+        """构造时校验身份字段、回执长度与 64 位十六进制摘要格式。"""
         for value in (self.target_plugin_id, self.caller_plugin_id, self.project_id, self.lease_id):
             _name(value, 'result identity')
         if not isinstance(self.receipt, str) or not 1 <= len(self.receipt) <= 8192:

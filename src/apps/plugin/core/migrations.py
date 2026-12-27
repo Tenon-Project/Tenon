@@ -1,3 +1,5 @@
+"""插件动态模型迁移生成：比对前后模型状态快照，按需生成插件迁移文件。"""
+
 import ast
 import os
 import re
