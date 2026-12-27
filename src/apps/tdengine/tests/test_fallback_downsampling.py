@@ -22,8 +22,11 @@ NODE_UUID = "cccc1111-2222-3333-4444-555555555555"
     TDENGINE={"URL": "", "USER": "root", "PASSWORD": "x", "DATABASE": "tenon", "KEEP_DAYS": 180},
 )
 class FallbackDownsamplingTests(TransactionTestCase):
+    """验证降级表查询的桶降采样聚合与存在性探针行为。"""
+
     def test_fallback_bucket_downsampling_averages_per_bucket_across_all_families(self) -> None:
-        base = 1_700_000_100_000  # aligned to 300_000 (5m)? Let's align explicitly:
+        """验证全部遥测族在 5 分钟时间桶内按均值降采样。"""
+        base = 1_700_000_100_000  # 显式对齐到 300_000ms（5 分钟）桶边界
         bucket_ms = 300_000
         b0 = (base // bucket_ms) * bucket_ms
         b1 = b0 + bucket_ms

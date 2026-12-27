@@ -16,9 +16,16 @@ from src.util.logger import Log
 
 
 class Command(BaseCommand):
+    """手工将 TDengine 降级表中的遥测数据回迁到 TDengine 的管理命令。"""
+
     help = '将 TDengine 降级表（主库）中的遥测数据回迁到 TDengine'
 
     def add_arguments(self, parser):
+        """注册命令行参数。
+
+        Args:
+            parser: argparse 参数解析器。
+        """
         parser.add_argument(
             '--batch-size',
             type=int,
@@ -32,6 +39,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """执行降级表回迁或 dry-run 统计。
+
+        Args:
+            *args: 位置参数。
+            **options: 命令选项字典。
+
+        Raises:
+            CommandError: 回迁锁被占用、回迁超时或 TDengine 不可用。
+        """
         if not degradation.is_tdengine_enabled():
             self.stdout.write(self.style.WARNING(
                 '未配置 TDengine（TDENGINE_URL 为空），遥测固定写主库，无需回迁'
@@ -47,7 +63,17 @@ class Command(BaseCommand):
         self._report(results, dry_run=options['dry_run'])
 
     def _migrate(self, batch_size: int) -> list[recovery.FamilyMigrationResult]:
-        """获取与调度任务相同的任务锁后执行回迁。"""
+        """获取与调度任务相同的任务锁后执行回迁。
+
+        Args:
+            batch_size: 每族每轮回迁的行数上限。
+
+        Returns:
+            各遥测族的回迁结果列表。
+
+        Raises:
+            CommandError: 本轮回迁超时或 TDengine 当前不可用。
+        """
         try:
             results = asyncio.run(recovery.recover_batch(batch_size))
         except TimeoutError as exc:
@@ -57,7 +83,15 @@ class Command(BaseCommand):
         return results
 
     def _report(self, results: list[recovery.FamilyMigrationResult], *, dry_run: bool) -> None:
-        """输出本批行数与迁移结果。"""
+        """输出本批行数与迁移结果。
+
+        Args:
+            results: 各遥测族的回迁结果列表。
+            dry_run: 是否仅为演练统计模式。
+
+        Raises:
+            SystemExit: 存在回迁失败的行时以退出码 1 结束。
+        """
         if not results:
             self.stdout.write(self.style.SUCCESS('没有待回迁的降级数据'))
             return

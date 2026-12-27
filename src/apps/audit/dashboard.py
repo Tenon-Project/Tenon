@@ -1,10 +1,17 @@
-"""
-审计模块仪表盘组件注册
-"""
+"""审计模块仪表盘组件注册。"""
 
 
 def audit_log_stream_provider(request, config, source):
-    """审计日志流数据"""
+    """提供审计日志流组件的汇总统计与最近记录。
+
+    Args:
+        request: 当前 HTTP 请求对象。
+        config: 仪表盘模块配置字典。
+        source: 仪表盘框架传入的数据源描述符。
+
+    Returns:
+        包含 ``summary`` 汇总统计和 ``items`` 最近记录列表的字典。
+    """
     from src.apps.audit.models import Audit
     from django.utils import timezone
     from datetime import timedelta
@@ -40,7 +47,7 @@ def audit_log_stream_provider(request, config, source):
 
 
 def register_dashboard():
-    """注册审计仪表盘组件"""
+    """注册内置的审计日志流仪表盘组件。"""
     from src.apps.dashboard.hooks import register_custom_dashboard_module
 
     register_custom_dashboard_module(

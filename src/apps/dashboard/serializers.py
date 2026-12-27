@@ -5,6 +5,8 @@ from src.util.response_serializers import PassthroughRepresentationMixin, respon
 
 
 class DashboardOverviewDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """仪表盘节点总览汇总计数的序列化器。"""
+
     node_count = serializers.IntegerField(help_text="节点总数")
     node_online_count = serializers.IntegerField(help_text="在线节点数量")
     node_offline_count = serializers.IntegerField(help_text="离线节点数量")
@@ -12,6 +14,8 @@ class DashboardOverviewDataSerializer(PassthroughRepresentationMixin, serializer
 
 
 class DashboardNodeItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """仪表盘节点列表中单个节点条目的序列化器。"""
+
     uuid = serializers.CharField(help_text="节点 UUID")
     name = serializers.CharField(allow_blank=True, allow_null=True, help_text="节点名称")
     auth_ip = serializers.CharField(allow_blank=True, allow_null=True, help_text="节点认证 IP")
@@ -20,11 +24,15 @@ class DashboardNodeItemSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class DashboardStatisticsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """API 调用速率与告警趋势统计数据的序列化器。"""
+
     API_Speed = structured_map_field({"type": "integer"}, example_key="0", help_text="API 调用速度统计")
     alarm_trend = structured_map_field({"type": "integer"}, example_key="0", help_text="告警趋势统计")
 
 
 class DashboardRecentAlarmSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """仪表盘最近活动告警条目的序列化器。"""
+
     id = serializers.IntegerField(help_text="告警事件 ID")
     node_uuid = serializers.CharField(allow_blank=True, help_text="节点 UUID")
     node_name = serializers.CharField(allow_blank=True, allow_null=True, help_text="节点名称")
@@ -35,6 +43,8 @@ class DashboardRecentAlarmSerializer(PassthroughRepresentationMixin, serializers
 
 
 class DashboardQuickStatsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """仪表盘扩展态势统计数据的序列化器。"""
+
     unread_messages = serializers.IntegerField(help_text="当前用户未读消息数量")
     active_alarms = serializers.IntegerField(help_text="可见节点活动告警数量")
     today_node_sessions = serializers.IntegerField(help_text="今日节点连接会话数量")
@@ -45,11 +55,15 @@ class DashboardQuickStatsDataSerializer(PassthroughRepresentationMixin, serializ
 
 
 class DashboardTasksQuerySerializer(serializers.Serializer):
+    """最近任务接口查询参数的序列化器。"""
+
     limit = serializers.IntegerField(required=False, default=20, min_value=1, max_value=50, help_text="最近任务返回数量")
     source = serializers.CharField(required=False, allow_blank=True, default="", help_text="任务来源过滤")
 
 
 class DashboardTaskItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """标准化最近任务条目的序列化器。"""
+
     id = serializers.CharField(required=False, allow_blank=True, help_text="任务 ID")
     source = serializers.CharField(required=False, allow_blank=True, help_text="任务来源")
     source_label = serializers.CharField(required=False, allow_blank=True, help_text="任务来源显示名称")
@@ -66,15 +80,21 @@ class DashboardTaskItemSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class DashboardConfigCreateSerializer(serializers.Serializer):
+    """创建仪表盘配置请求的序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, max_length=64, help_text="仪表盘名称")
 
 
 class DashboardConfigUpdateSerializer(serializers.Serializer):
+    """更新仪表盘配置请求的序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, max_length=64, help_text="仪表盘名称")
     layout = serializers.JSONField(required=False, help_text="仪表盘布局结构")
 
 
 class DashboardConfigDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已保存仪表盘配置记录的序列化器。"""
+
     id = serializers.IntegerField(required=False, help_text="仪表盘配置 ID")
     name = serializers.CharField(required=False, allow_blank=True, help_text="仪表盘名称")
     layout = serializers.JSONField(required=False, help_text="仪表盘布局")
@@ -85,6 +105,8 @@ class DashboardConfigDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class DashboardModuleDefinitionSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已注册仪表盘模块定义的序列化器。"""
+
     moduleType = serializers.CharField(required=False, allow_blank=True, help_text="模块类型")
     source = serializers.CharField(required=False, allow_blank=True, help_text="模块来源")
     presentation = serializers.JSONField(required=False, help_text="展示元数据")
@@ -99,6 +121,8 @@ class DashboardModuleDefinitionSerializer(PassthroughRepresentationMixin, serial
 
 
 class DashboardDataSourceDefinitionSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已注册仪表盘数据源定义的序列化器。"""
+
     sourceKey = serializers.CharField(required=False, allow_blank=True, help_text="数据源键")
     title = serializers.CharField(required=False, allow_blank=True, help_text="数据源标题")
     icon = serializers.CharField(required=False, allow_blank=True, help_text="图标")
@@ -114,6 +138,8 @@ class DashboardDataSourceDefinitionSerializer(PassthroughRepresentationMixin, se
 
 
 class DashboardCustomDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """自定义仪表盘配置、模块与数据源集合的序列化器。"""
+
     configs = DashboardConfigDataSerializer(many=True, required=False, help_text="当前用户仪表盘配置")
     activeConfig = DashboardConfigDataSerializer(required=False, help_text="当前启用仪表盘配置")
     modules = DashboardModuleDefinitionSerializer(many=True, required=False, help_text="可用模块定义")
@@ -122,6 +148,8 @@ class DashboardCustomDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class DashboardModuleDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已渲染仪表盘模块数据负载的序列化器。"""
+
     configId = serializers.IntegerField(required=False, help_text="仪表盘配置 ID")
     modules = serializers.JSONField(required=False, help_text="模块数据")
 

@@ -14,17 +14,30 @@ from src.apps.dashboard.modules.validation import (
 
 
 class DashboardModuleRegistry:
+    """仪表盘数据源与模块定义的线程安全注册表。"""
+
     def __init__(self):
+        """初始化空的模块与数据源注册表。"""
         self._modules: dict[str, dict] = {}
         self._data_sources: dict[str, dict] = {}
         self._lock = threading.RLock()
 
     def clear(self):
+        """清空所有已注册的模块与数据源。"""
         with self._lock:
             self._modules.clear()
             self._data_sources.clear()
 
     def register_data_source(self, definition: dict, provider: Callable | None = None):
+        """校验并注册仪表盘数据源定义。
+
+        Args:
+            definition: 包含 ``sourceKey`` 的数据源元数据字典。
+            provider: 可选的数据提供可调用对象。
+
+        Raises:
+            DashboardValidationError: 定义非法、缺少 ``sourceKey`` 或数据源重复注册时抛出。
+        """
         with self._lock:
             if not isinstance(definition, dict):
                 raise DashboardValidationError("数据源定义必须是对象")
@@ -68,6 +81,14 @@ class DashboardModuleRegistry:
             }
 
     def register_module(self, definition: dict):
+        """校验并注册仪表盘模块定义。
+
+        Args:
+            definition: 包含 ``moduleType`` 的模块元数据字典。
+
+        Raises:
+            DashboardValidationError: 定义非法、缺少 ``moduleType``、模块重复或引用未知数据源时抛出。
+        """
         with self._lock:
             if not isinstance(definition, dict):
                 raise DashboardValidationError("模块定义必须是对象")
@@ -109,10 +130,20 @@ class DashboardModuleRegistry:
             }
 
     def list_modules(self):
+        """返回所有已注册模块定义的深拷贝列表。
+
+        Returns:
+            模块定义字典列表。
+        """
         with self._lock:
             return [deepcopy(item) for item in self._modules.values()]
 
     def list_data_sources(self):
+        """返回所有已注册数据源的公开深拷贝列表。
+
+        Returns:
+            移除 ``provider`` 字段后的数据源定义字典列表。
+        """
         with self._lock:
             result = []
             for item in self._data_sources.values():
@@ -122,16 +153,42 @@ class DashboardModuleRegistry:
             return result
 
     def get_module(self, module_type):
+        """按模块类型查询已注册模块定义。
+
+        Args:
+            module_type: 模块类型标识。
+
+        Returns:
+            模块定义的深拷贝，未注册时返回 None。
+        """
         with self._lock:
             item = self._modules.get(module_type)
             return deepcopy(item) if item else None
 
     def get_data_source(self, source_key):
+        """按数据源标识查询已注册数据源定义。
+
+        Args:
+            source_key: 数据源标识。
+
+        Returns:
+            数据源定义的深拷贝，未注册时返回 None。
+        """
         with self._lock:
             source = self._data_sources.get(source_key)
             return deepcopy(source) if source else None
 
     def read_source(self, source_key, request, data_config=None):
+        """调用指定数据源对应的提供函数读取数据。
+
+        Args:
+            source_key: 数据源标识。
+            request: 传递给提供函数的请求对象。
+            data_config: 可选的单组件数据配置字典。
+
+        Returns:
+            提供函数返回的数据负载字典；数据源或提供函数缺失时返回空兜底负载。
+        """
         with self._lock:
             source = deepcopy(self._data_sources.get(source_key))
         if not source:
@@ -148,15 +205,22 @@ _registry_init_lock = threading.RLock()
 
 
 def get_dashboard_registry():
+    """在确保内置项已加载后返回全局仪表盘注册表。
+
+    Returns:
+        全局 ``DashboardModuleRegistry`` 实例。
+    """
     initialize_dashboard_registry()
     return _registry
 
 
 def initialize_dashboard_registry():
+    """确保内置仪表盘数据源与模块已完成注册。"""
     register_builtin_dashboard_modules()
 
 
 def reset_dashboard_registry_for_tests():
+    """清空全局注册表并重置内置初始化标记（供测试使用）。"""
     global _builtins_registered
     with _registry_init_lock:
         _registry.clear()
@@ -164,6 +228,17 @@ def reset_dashboard_registry_for_tests():
 
 
 def _source(source_key, title, icon, color, fields, provider, **extra):
+    """使用公共默认参数注册内置仪表盘数据源。
+
+    Args:
+        source_key: 数据源唯一标识。
+        title: 显示标题。
+        icon: MDI 图标名称。
+        color: 主题颜色名称。
+        fields: 字段元数据定义列表。
+        provider: 返回数据源数据的可调用对象。
+        **extra: 传递给注册表的额外元数据字段。
+    """
     _registry.register_data_source({
         "sourceKey": source_key,
         "title": title,
@@ -175,6 +250,18 @@ def _source(source_key, title, icon, color, fields, provider, **extra):
 
 
 def _module(module_type, title, icon, color, category, data_source_key, display_modes, constraints):
+    """注册内置元数据驱动的仪表盘模块。
+
+    Args:
+        module_type: 模块类型唯一标识。
+        title: 显示标题。
+        icon: MDI 图标名称。
+        color: 主题颜色名称。
+        category: 模块分类名称。
+        data_source_key: 关联的数据源标识。
+        display_modes: 支持的显示模式定义列表。
+        constraints: 栅格布局约束字典。
+    """
     _registry.register_module({
         "moduleType": module_type,
         "source": "builtin",
@@ -193,6 +280,7 @@ def _module(module_type, title, icon, color, category, data_source_key, display_
 
 
 def register_builtin_dashboard_modules():
+    """幂等注册平台级内置仪表盘数据源与模块。"""
     global _builtins_registered
     with _registry_init_lock:
         if _builtins_registered:

@@ -3,6 +3,8 @@ import django.db.models.deletion
 
 
 class AuditI18nMixin(models.Model):
+    """提供 i18n 元数据与请求追踪字段的抽象混入类。"""
+
     module_key = models.CharField("模块i18n键", max_length=256, blank=True, default="")
     module_params = models.JSONField("模块i18n参数", default=dict, blank=True)
     content_key = models.CharField("内容i18n键", max_length=256, blank=True, default="")
@@ -10,19 +12,27 @@ class AuditI18nMixin(models.Model):
     request_id = models.CharField("请求ID", max_length=64, blank=True, default="")
 
     class Meta:
+        """``AuditI18nMixin`` 的 Django 模型元选项。"""
+
         abstract = True
 
 
 class ActorAuditI18nMixin(AuditI18nMixin):
+    """扩展操作者请求元数据的审计记录抽象混入类。"""
+
     ip = models.GenericIPAddressField("IP地址", null=True, blank=True)
     user_agent = models.CharField("User-Agent", max_length=512, blank=True, default="")
     actor_snapshot = models.JSONField("操作者快照", default=dict, blank=True)
 
     class Meta:
+        """``ActorAuditI18nMixin`` 的 Django 模型元选项。"""
+
         abstract = True
 
 
 class Audit(ActorAuditI18nMixin):
+    """操作审计日志模型，记录动作、快照与元数据。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     user = models.ForeignKey(
         "user_manager.User",
@@ -45,6 +55,8 @@ class Audit(ActorAuditI18nMixin):
     plugin_snapshot = models.JSONField("插件快照", default=dict, blank=True)
 
     class Meta:
+        """``Audit`` 的 Django 模型元选项。"""
+
         db_table = "audit"
         db_table_comment = "审计"
         indexes = [
@@ -59,6 +71,8 @@ class Audit(ActorAuditI18nMixin):
 
 
 class AuditExtension(models.Model):
+    """与 ``Audit`` 一对一关联的结构化扩展载荷模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     audit = models.OneToOneField(Audit, on_delete=models.CASCADE, related_name="extension")
     schema_id = models.CharField("载荷Schema ID", max_length=128, db_index=True)
@@ -70,6 +84,8 @@ class AuditExtension(models.Model):
     related_user_id = models.IntegerField("关联用户ID", null=True, blank=True, db_index=True)
 
     class Meta:
+        """``AuditExtension`` 的 Django 模型元选项。"""
+
         db_table = "audit_extension"
         db_table_comment = "审计扩展载荷"
         indexes = [
@@ -79,6 +95,8 @@ class AuditExtension(models.Model):
 
 
 class System_Log(AuditI18nMixin):
+    """无交互式操作者的系统级日志模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     time = models.DateTimeField("发生时间", auto_now_add=True)
     level = models.IntegerField("日志等级")
@@ -86,6 +104,8 @@ class System_Log(AuditI18nMixin):
     content = models.CharField("日志内容", max_length=1024)
 
     class Meta:
+        """``System_Log`` 的 Django 模型元选项。"""
+
         db_table = "system_log"
         db_table_comment = "系统日志"
         indexes = [
@@ -97,6 +117,8 @@ class System_Log(AuditI18nMixin):
 
 
 class Access_Log(ActorAuditI18nMixin):
+    """记录用户访问系统模块的访问日志模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     user = models.ForeignKey(
         "user_manager.User",
@@ -109,6 +131,8 @@ class Access_Log(ActorAuditI18nMixin):
     content = models.CharField("数据", max_length=4096, default="")
 
     class Meta:
+        """``Access_Log`` 的 Django 模型元选项。"""
+
         db_table = "access_log"
         db_table_comment = "访问日志"
         indexes = [
@@ -120,6 +144,8 @@ class Access_Log(ActorAuditI18nMixin):
 
 
 class FileChange_Log(ActorAuditI18nMixin):
+    """记录文件修改动作与目标路径的审计日志模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     user = models.ForeignKey(
         "user_manager.User",
@@ -135,6 +161,8 @@ class FileChange_Log(ActorAuditI18nMixin):
     filepath = models.CharField("目标文件", max_length=4096)
 
     class Meta:
+        """``FileChange_Log`` 的 Django 模型元选项。"""
+
         db_table = "file_change_log"
         db_table_comment = "文件修改记录"
         indexes = [
@@ -145,12 +173,16 @@ class FileChange_Log(ActorAuditI18nMixin):
 
 
 class User_Session_Log(ActorAuditI18nMixin):
+    """记录用户登录与登出会话事件的审计日志模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     user = models.ForeignKey("user_manager.User", db_column="user", on_delete=models.CASCADE)
     action = models.IntegerField("动作")
     time = models.DateTimeField("操作时间", auto_now_add=True)
 
     class Meta:
+        """``User_Session_Log`` 的 Django 模型元选项。"""
+
         db_table = "user_session_log"
         db_table_comment = "用户会话记录"
         indexes = [
@@ -162,6 +194,8 @@ class User_Session_Log(ActorAuditI18nMixin):
 
 
 class Node_Session_Log(ActorAuditI18nMixin):
+    """记录节点上线与下线会话事件的审计日志模型。"""
+
     id = models.AutoField(primary_key=True, unique=True)
     node = models.ForeignKey("node_manager.Node", db_column="node", on_delete=models.CASCADE)
     node_snapshot = models.JSONField("节点快照", default=dict, blank=True)
@@ -169,6 +203,8 @@ class Node_Session_Log(ActorAuditI18nMixin):
     time = models.DateTimeField("操作时间", auto_now_add=True)
 
     class Meta:
+        """``Node_Session_Log`` 的 Django 模型元选项。"""
+
         db_table = "node_session_log"
         db_table_comment = "节点会话记录"
         indexes = [

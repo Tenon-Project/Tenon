@@ -21,14 +21,27 @@ from src.apps.tdengine.query import TDengineQuery
 
 
 def _metric(project: str, name: str, ts: int) -> dict[str, object]:
-    """构造同实体、同毫秒的插件样本。"""
+    """构造同实体、同毫秒的插件样本。
+
+    Args:
+        project: 项目 ID。
+        name: 指标名称。
+        ts: 采样毫秒时间戳。
+
+    Returns:
+        插件指标写入参数字典。
+    """
     return dict(plugin_id='sample-plugin', project_id=project, stream='metrics', entity_id='run',
                 metric_name=name, sequence=1, numeric_value=0.5, source='worker', partition=0, timestamp_ms=ts)
 
 
 @pytest.mark.django_db
 def test_project_filter_applies_to_main_database(monkeypatch) -> None:
-    """已授权项目和全部请求条件共同限制降级查询。"""
+    """已授权项目和全部请求条件共同限制降级查询。
+
+    Args:
+        monkeypatch: pytest monkeypatch fixture。
+    """
     monkeypatch.setattr(degradation, 'current_mode', lambda: degradation.TdengineMode(False, False))
     ts = 1_799_000_000_000
     for project, name in [('p1', 'loss'), ('p1', 'accuracy'), ('p2', 'loss')]:
@@ -52,12 +65,23 @@ def test_project_filter_applies_to_main_database(monkeypatch) -> None:
 
 @pytest.mark.django_db(transaction=True)
 def test_replay_keeps_newer_version_written_during_remote_io(monkeypatch) -> None:
-    """回放期间写入同一行的新样本，远端回执不能删除新版本。"""
+    """回放期间写入同一行的新样本，远端回执不能删除新版本。
+
+    Args:
+        monkeypatch: pytest monkeypatch fixture。
+    """
     monkeypatch.setattr(degradation, 'is_tdengine_enabled', lambda: True)
     sample = TelemetryNodeUsage.objects.create(node_uuid=str(uuid.uuid4()), ts=1_799_000_000_000, cpu_usage=10)
 
     async def replay(**kwargs) -> bool:
-        """模拟回放时同键样本被刷新。"""
+        """模拟回放时同键样本被刷新。
+
+        Args:
+            **kwargs: 写入关键字参数。
+
+        Returns:
+            恒为 True。
+        """
         await sync_to_async(TelemetryNodeUsage.objects.filter(pk=sample.pk).update)(cpu_usage=29)
         return True
 
@@ -71,7 +95,12 @@ def test_replay_keeps_newer_version_written_during_remote_io(monkeypatch) -> Non
 @pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_real_tdengine_merges_and_replays_same_millisecond_metrics(settings, monkeypatch) -> None:
-    """真实 TDengine REST 断连后保留同毫秒指标并完成回迁。"""
+    """真实 TDengine REST 断连后保留同毫秒指标并完成回迁。
+
+    Args:
+        settings: pytest-django settings fixture。
+        monkeypatch: pytest monkeypatch fixture。
+    """
     endpoint = os.getenv('SM_TEST_TDENGINE_URL')
     if not endpoint:
         pytest.skip('需要隔离的 TDengine 测试实例')
@@ -88,7 +117,11 @@ def test_real_tdengine_merges_and_replays_same_millisecond_metrics(settings, mon
     adapter = TelemetryPortAdapter(manifest_lookup=lambda _: (TelemetryAccessSpec('st_plugin_metric', 'own_plugin'),))
 
     def read_metrics() -> set[str]:
-        """通过插件宿主入口读取真实指标。"""
+        """通过插件宿主入口读取真实指标。
+
+        Returns:
+            查询到的指标名称集合。
+        """
         rows = adapter.query('sample-plugin', ActorContext(user_id=11), 'st_plugin_metric',
                              (TelemetryFilter('project_id', 'eq', 'p1'),), window)
         return {dict(row.values)['metric_name'] for row in rows}

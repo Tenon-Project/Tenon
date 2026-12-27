@@ -14,7 +14,14 @@ INSTALL_PROGRESS_STREAM_PATH = "/api/install/stream/sse"
 
 
 def publish_install_progress_event(payload: dict) -> dict:
-    """Publish a redacted install progress event for the pre-auth install wizard."""
+    """为安装前向导发布脱敏后的安装进度事件。
+
+    Args:
+        payload: 待广播的脱敏进度事件载荷。
+
+    Returns:
+        事件发布结果字典。
+    """
 
     return publish_compatible_sse_event(
         INSTALL_PROGRESS_STREAM_CHANNEL,
@@ -26,13 +33,21 @@ def publish_install_progress_event(payload: dict) -> dict:
 
 
 class InstallProgressStreamSSEView(View):
-    """Pre-auth system install progress SSE endpoint.
+    """安装前系统安装进度的 SSE 端点。
 
     仅在未安装状态下可达：安装完成后该流不再承载任何事件，直接拒绝
     以收紧匿名暴露面。
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
+        """在系统未安装时通过 SSE 推送安装进度事件。
+
+        Args:
+            request: 传入的 HTTP 请求对象。
+
+        Returns:
+            未安装时返回流式 SSE 响应，否则返回 403 或 404 响应。
+        """
         try:
             if is_system_installed():
                 return HttpResponseForbidden("system already installed")

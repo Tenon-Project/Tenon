@@ -14,7 +14,11 @@ from src.apps.core.crypto.symmetric import CryptoSymmetricError, SymmetricCipher
 
 
 def _registry_cipher() -> tuple[SymmetricCipher, bytes]:
-    """根据 Django SECRET_KEY 构造容器仓库密码加解密器及旧版 Fernet 密钥。"""
+    """根据 Django SECRET_KEY 构造容器仓库密码加解密器及旧版 Fernet 密钥。
+
+    Returns:
+        由 ``SymmetricCipher`` 实例和兼容旧版 Fernet 的密钥字节串组成的二元组。
+    """
     secret_bytes = settings.SECRET_KEY.encode("utf-8")
     key_material = hashlib.sha256(secret_bytes).digest()
     return (
@@ -24,7 +28,14 @@ def _registry_cipher() -> tuple[SymmetricCipher, bytes]:
 
 
 def encrypt_registry_password(plaintext: str) -> str:
-    """加密仓库账户密码，返回 ``enc:v2:`` 密文（UTF-8 字符串）。"""
+    """加密仓库账户密码，返回 ``enc:v2:`` 密文（UTF-8 字符串）。
+
+    Args:
+        plaintext: 明文密码字符串。
+
+    Returns:
+        加密后的密文字符串；空输入返回空字符串。
+    """
     if not plaintext:
         return ""
     cipher, _ = _registry_cipher()
@@ -32,7 +43,17 @@ def encrypt_registry_password(plaintext: str) -> str:
 
 
 def decrypt_registry_password(ciphertext: str) -> str:
-    """解密仓库账户密码，返回明文；兼容旧版 Fernet 密文。"""
+    """解密仓库账户密码，返回明文；兼容旧版 Fernet 密文。
+
+    Args:
+        ciphertext: 待解密的密文字符串。
+
+    Returns:
+        解密后的明文密码；空输入返回空字符串。
+
+    Raises:
+        ValueError: 密文无法解密时抛出。
+    """
     if not ciphertext:
         return ""
     cipher, legacy_key = _registry_cipher()

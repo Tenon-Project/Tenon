@@ -20,6 +20,8 @@ SALT = "audit.events.page"
 
 
 class EventQuery(serializers.Serializer):
+    """统一审计事件流的查询参数序列化器。"""
+
     pageSize = serializers.IntegerField(min_value=1, max_value=100, default=20)
     cursor = serializers.CharField(required=False, max_length=512)
     search = serializers.CharField(required=False, max_length=256)
@@ -32,11 +34,33 @@ class EventQuery(serializers.Serializer):
     end = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
+        """拒绝序列化器未声明的未知查询参数。
+
+        Args:
+            attrs: DRF 校验后的字段字典。
+
+        Returns:
+            校验通过后的 ``attrs`` 字典。
+
+        Raises:
+            serializers.ValidationError: 存在未声明的查询参数键时抛出。
+        """
         if set(self.initial_data) - self.fields.keys():
             raise serializers.ValidationError("未知查询参数")
         return attrs
 
     def validate_cursor(self, value):
+        """校验并解码签名后的分页游标字符串。
+
+        Args:
+            value: 查询字符串传入的签名游标令牌。
+
+        Returns:
+            三元组 ``(timestamp, source_name, primary_key)``。
+
+        Raises:
+            serializers.ValidationError: 游标签名或载荷无效时抛出。
+        """
         try:
             stamp, source, pk = signing.loads(value, salt=SALT)
             return datetime.fromisoformat(stamp), source, pk
@@ -45,6 +69,16 @@ class EventQuery(serializers.Serializer):
 
 
 def _render(source, obj, locale):
+    """将历史审计模型实例转换为统一事件结构。
+
+    Args:
+        source: ``SOURCES`` 中定义的源表键名。
+        obj: 从对应审计表加载的模型实例。
+        locale: 目标响应语言标识。
+
+    Returns:
+        规范化后的审计事件字典。
+    """
     _, serialize, _, category = SOURCES[source]
     row = serialize(obj, locale)
     actor = row.get("userId") or row.get("nodeUuid")
@@ -66,6 +100,15 @@ def _render(source, obj, locale):
 
 
 def detail(event_id, locale):
+    """根据复合事件 ID 查询并渲染单条统一审计事件。
+
+    Args:
+        event_id: 形如 ``"<source>-<pk>"`` 的事件标识符。
+        locale: 目标响应语言标识。
+
+    Returns:
+        规范化后的审计事件字典；ID 非法或记录不存在时返回 ``None``。
+    """
     source, _, key = event_id.partition("-")
     if source not in SOURCES or not key.isascii() or not key.isdigit() or len(key) > 10:
         return None
@@ -75,6 +118,15 @@ def detail(event_id, locale):
 
 
 def page(query, locale):
+    """返回合并所有审计日志源后的游标分页结果。
+
+    Args:
+        query: 经 ``EventQuery`` 校验后的查询参数字典。
+        locale: 目标响应语言标识。
+
+    Returns:
+        包含 ``list``、``nextCursor`` 和 ``hasMore`` 的字典。
+    """
     size = query["pageSize"]
     rows = []
     for source, (model, _, related, category) in SOURCES.items():

@@ -1,20 +1,35 @@
 import re
 
-# SQL 安全: 数据库名白名单正则，仅允许字母、数字、下划线
+# SQL 安全：数据库名白名单正则，仅允许字母、数字、下划线。
 _DB_NAME_RE = re.compile(r'^[a-zA-Z0-9_]+$')
 
 
 def _safe_db_name(name: str) -> str:
-    """校验并返回安全的数据库名，不合法时抛出 ValueError。"""
+    """校验并返回安全的数据库名。
+
+    Args:
+        name: 待校验的数据库名称。
+
+    Returns:
+        校验通过的数据库名称。
+
+    Raises:
+        ValueError: 数据库名为空或包含非法字符时抛出。
+    """
     if not name or not _DB_NAME_RE.match(name):
         raise ValueError(f"数据库名不合法: 仅允许字母、数字和下划线")
     return name
 
 
 def check_db_content(db_type: str, config: dict) -> dict:
-    """
-    检查数据库是否有已有内容
-    返回: {exists: bool, tables: list[str], has_content: bool}
+    """检查目标数据库是否存在以及是否已有表。
+
+    Args:
+        db_type: 数据库后端类型（mysql、oceanbase、postgresql、sqlite）。
+        config: 数据库连接配置字典。
+
+    Returns:
+        包含 ``exists``、``tables``、``has_content`` 的字典；出错时附带 ``error``。
     """
     try:
         if db_type in {'mysql', 'oceanbase'}:
@@ -27,7 +42,15 @@ def check_db_content(db_type: str, config: dict) -> dict:
 
 
 def create_database(db_type: str, config: dict) -> tuple[bool, str]:
-    """自动创建数据库"""
+    """在目标数据库不存在时自动创建数据库。
+
+    Args:
+        db_type: 数据库后端类型（mysql、oceanbase、postgresql）。
+        config: 数据库连接配置字典。
+
+    Returns:
+        二元组 ``(是否成功, 消息)``。
+    """
     try:
         if db_type in {'mysql', 'oceanbase'}:
             return _create_mysql(config)
@@ -39,6 +62,14 @@ def create_database(db_type: str, config: dict) -> tuple[bool, str]:
 
 
 def _check_mysql(config: dict) -> dict:
+    """检查 MySQL 或 OceanBase 数据库是否存在并列出其数据表。
+
+    Args:
+        config: 数据库连接配置字典。
+
+    Returns:
+        包含 ``exists``、``tables``、``has_content`` 的字典。
+    """
     import pymysql
     conn = pymysql.connect(
         host=config.get('host', 'localhost'),
@@ -69,6 +100,14 @@ def _check_mysql(config: dict) -> dict:
 
 
 def _check_postgresql(config: dict) -> dict:
+    """检查 PostgreSQL 数据库是否存在并列出 public schema 下的表。
+
+    Args:
+        config: 数据库连接配置字典。
+
+    Returns:
+        包含 ``exists``、``tables``、``has_content`` 的字典。
+    """
     import psycopg2
     conn = psycopg2.connect(
         host=config.get('host', 'localhost'),
@@ -109,6 +148,14 @@ def _check_postgresql(config: dict) -> dict:
 
 
 def _create_mysql(config: dict) -> tuple[bool, str]:
+    """使用 utf8mb4 字符集创建 MySQL 或 OceanBase 数据库。
+
+    Args:
+        config: 数据库连接配置字典。
+
+    Returns:
+        二元组 ``(是否成功, 消息)``。
+    """
     import pymysql
     db_name = config.get('name', '')
     try:
@@ -132,6 +179,14 @@ def _create_mysql(config: dict) -> tuple[bool, str]:
 
 
 def _create_postgresql(config: dict) -> tuple[bool, str]:
+    """在 PostgreSQL 数据库不存在时创建该数据库。
+
+    Args:
+        config: 数据库连接配置字典。
+
+    Returns:
+        二元组 ``(是否成功, 消息)``。
+    """
     import psycopg2
     db_name = config.get('name', '')
     try:

@@ -13,7 +13,11 @@ INSTALL_LOG_HANDLER_NAME = "tenon.install.rotating"
 
 
 def get_install_logger() -> logging.Logger:
-    """Return the install logger with a bounded rotating file handler."""
+    """获取挂载了有界轮转文件 handler 的安装日志器。
+
+    Returns:
+        已配置的 ``install`` 日志器实例。
+    """
 
     logger = logging.getLogger(INSTALL_LOGGER_NAME)
     for handler in logger.handlers:

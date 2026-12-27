@@ -31,7 +31,12 @@ TDENGINE_EVENT_RECOVERED = "tdengine.recovered"
 
 
 def _publish_state_event(event_type: str, payload: dict) -> None:
-    """发布状态变化域事件；发布失败不影响降级/恢复主流程。"""
+    """发布状态变化域事件；发布失败不影响降级/恢复主流程。
+
+    Args:
+        event_type: 域事件类型标识。
+        payload: 域事件负载字典。
+    """
     try:
         from src.apps.core.contracts.events import DomainEvent
         from src.apps.core.events.bus import default_event_bus
@@ -50,6 +55,11 @@ def _publish_state_event(event_type: str, payload: dict) -> None:
 
 
 def _utc_now():
+    """返回当前 UTC 时间。
+
+    Returns:
+        带 UTC 时区信息的 ``datetime`` 对象。
+    """
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc)
@@ -112,7 +122,11 @@ def current_mode() -> TdengineMode:
 
 
 def mark_degraded(reason: str = "") -> None:
-    """标记 TDengine 降级；首次降级记 WARNING 并发事件，重复标记静默。"""
+    """标记 TDengine 降级；首次降级记 WARNING 并发事件，重复标记静默。
+
+    Args:
+        reason: 触发降级的原因说明。
+    """
     already = _cache_get_degraded()
     if not already:
         Log.warning(f"TDengine 不可用，遥测降级写入主库：{reason or '未知原因'}")

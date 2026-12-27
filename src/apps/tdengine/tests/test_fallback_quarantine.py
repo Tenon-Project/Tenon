@@ -21,6 +21,7 @@ class TestFallbackQuarantine(TransactionTestCase):
     """不可回迁行必须移入隔离表，不能阻塞合法行。"""
 
     def setUp(self) -> None:
+        """清空网络降级表与隔离表，确保用例相互独立。"""
         TelemetryNetworkUsage.objects.all().delete()
         TelemetryFallbackQuarantine.objects.all().delete()
 
@@ -37,6 +38,14 @@ class TestFallbackQuarantine(TransactionTestCase):
         )
 
         async def fake_write(**kwargs):
+            """模拟 TDengine 写入成功。
+
+            Args:
+                **kwargs: 写入关键字参数。
+
+            Returns:
+                恒为 True。
+            """
             return True
 
         with patch(

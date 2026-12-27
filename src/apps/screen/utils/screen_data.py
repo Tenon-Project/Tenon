@@ -10,7 +10,15 @@ from src.util.logger import Log
 
 
 def _get_top_online_node_uuids(limit: int = 5, allowed_node_uuids: set[str] | None = None) -> list:
-    """获取在线节点 UUID 列表（按名称排序取前N个）"""
+    """获取在线节点 UUID 列表（按名称排序取前 N 个）。
+
+    Args:
+        limit: 最多返回的节点数量，默认为 5。
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示不限制。
+
+    Returns:
+        按节点名称升序排列的 UUID 字符串列表。
+    """
     try:
         from src.apps.node_manager.models import Node_BaseInfo
         qs = Node_BaseInfo.objects.filter(online=True).select_related('node')
@@ -25,7 +33,14 @@ def _get_top_online_node_uuids(limit: int = 5, allowed_node_uuids: set[str] | No
 
 
 def _ts_to_label(ts_val) -> str:
-    """将 TDengine 时间戳转为 ISO-8601 瞬间，交由浏览器格式化标签。"""
+    """将 TDengine 时间戳转为 ISO-8601 瞬间，交由浏览器格式化标签。
+
+    Args:
+        ts_val: 秒/毫秒时间戳或时间字符串。
+
+    Returns:
+        UTC ISO-8601 时间字符串；无法解析时返回原始短串或空字符串。
+    """
     try:
         if isinstance(ts_val, (int, float)) and not isinstance(ts_val, bool):
             if ts_val > 1e12:
@@ -40,6 +55,11 @@ def _ts_to_label(ts_val) -> str:
 
 
 def _current_time():
+    """获取当前时间，带时区信息时转换为本地时间。
+
+    Returns:
+        当前的 ``datetime`` 对象。
+    """
     now = timezone.now()
     return timezone.localtime(now) if timezone.is_aware(now) else now
 
@@ -51,8 +71,11 @@ def get_trend_data(allowed_node_uuids: set[str] | None = None) -> dict:
     主库降级表，TDengine 已配置但不可达时门面会在连接异常上标记降级并
     立即改读主库——大屏因此不会因时序库故障而整体空图。
 
-    返回:
-        dict: ``{cpu_trend, memory_trend, load_trend, disk_io_trend, network_trend}``，
+    Args:
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示不限制。
+
+    Returns:
+        ``{cpu_trend, memory_trend, load_trend, disk_io_trend, network_trend}`` 字典，
         每项为 ``{'labels': [...], 'series': [...]}`` 的中性多序列结构。
     """
     now = _current_time()
@@ -88,7 +111,14 @@ def get_trend_data(allowed_node_uuids: set[str] | None = None) -> dict:
 
 
 def _get_node_name_map(uuids: list) -> dict:
-    """UUID -> 名称映射"""
+    """查询节点 UUID 到显示名称的映射。
+
+    Args:
+        uuids: 节点 UUID 字符串列表。
+
+    Returns:
+        ``{uuid: name}`` 映射字典；查询失败时回退为 UUID 前 8 位。
+    """
     try:
         from src.apps.node_manager.models import Node
         nodes = Node.objects.filter(uuid__in=uuids)
@@ -98,7 +128,17 @@ def _get_node_name_map(uuids: list) -> dict:
 
 
 def _aggregate_trend(rows: list, field: str, uuids: list, name_map: dict) -> dict:
-    """聚合通用趋势数据为中性多序列趋势格式"""
+    """聚合通用趋势数据为中性多序列趋势格式。
+
+    Args:
+        rows: 遥测数据行列表。
+        field: 待提取的指标字段名。
+        uuids: 目标节点 UUID 列表。
+        name_map: 节点 UUID 到名称的映射。
+
+    Returns:
+        包含 ``labels`` 与 ``series`` 的趋势图字典。
+    """
     if not rows:
         return {'labels': [], 'series': []}
 
@@ -146,7 +186,16 @@ def _aggregate_trend(rows: list, field: str, uuids: list, name_map: dict) -> dic
 
 
 def _aggregate_load_trend(rows: list, uuids: list, name_map: dict) -> dict:
-    """聚合负载趋势（1m/5m/15m 三线，取第一个节点）"""
+    """聚合负载趋势（1m/5m/15m 三线，取第一个节点）。
+
+    Args:
+        rows: 遥测数据行列表。
+        uuids: 目标节点 UUID 列表。
+        name_map: 节点 UUID 到名称的映射。
+
+    Returns:
+        包含 ``labels`` 与三条负载序列的趋势图字典。
+    """
     if not rows:
         return {'labels': [], 'series': []}
 
@@ -190,7 +239,16 @@ def _aggregate_load_trend(rows: list, uuids: list, name_map: dict) -> dict:
 
 
 def _aggregate_io_trend(rows: list, uuids: list, name_map: dict) -> dict:
-    """聚合磁盘IO趋势（读/写双线，取第一个节点）"""
+    """聚合磁盘 IO 趋势（读/写双线，取第一个节点）。
+
+    Args:
+        rows: 遥测数据行列表。
+        uuids: 目标节点 UUID 列表。
+        name_map: 节点 UUID 到名称的映射。
+
+    Returns:
+        包含 ``labels`` 与读写两条序列（单位 MB）的趋势图字典。
+    """
     if not rows:
         return {'labels': [], 'series': []}
 
@@ -227,7 +285,16 @@ def _aggregate_io_trend(rows: list, uuids: list, name_map: dict) -> dict:
 
 
 def _aggregate_net_trend(rows: list, uuids: list, name_map: dict) -> dict:
-    """聚合网络流量趋势（发送/接收双线，按节点汇总）"""
+    """聚合网络流量趋势（发送/接收双线，按时间点汇总）。
+
+    Args:
+        rows: 网络遥测数据行列表。
+        uuids: 目标节点 UUID 列表。
+        name_map: 节点 UUID 到名称的映射。
+
+    Returns:
+        包含 ``labels`` 与发送/接收两条序列（单位 MB）的趋势图字典。
+    """
     if not rows:
         return {'labels': [], 'series': []}
 
@@ -264,6 +331,11 @@ def _aggregate_net_trend(rows: list, uuids: list, name_map: dict) -> dict:
 
 
 def _empty_trend() -> dict:
+    """返回空的五项趋势图结构。
+
+    Returns:
+        包含五个空趋势图字典的映射。
+    """
     empty = {'labels': [], 'series': []}
     return {
         'cpu_trend': empty,
@@ -275,7 +347,14 @@ def _empty_trend() -> dict:
 
 
 def get_recent_events(allowed_node_uuids: set[str] | None = None) -> list:
-    """获取最近节点事件"""
+    """获取最近节点事件。
+
+    Args:
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示不限制。
+
+    Returns:
+        最多 20 条最近节点事件字典列表；异常时返回空列表。
+    """
     try:
         from src.apps.node_manager.models import Node_Event
         qs = Node_Event.objects.select_related('node')
@@ -339,7 +418,14 @@ def get_recent_audit_logs() -> list:
 
 
 def get_audit_heatmap(days: int = 7) -> dict:
-    """获取审计操作热力图数据（按小时×星期）"""
+    """获取审计操作热力图数据（按小时×星期）。
+
+    Args:
+        days: 统计回溯天数，最小为 1，默认 7 天。
+
+    Returns:
+        包含星期标签、小时标签、计数矩阵及起止时间的字典。
+    """
     try:
         from src.apps.audit.models import Audit
         from django.db.models.functions import ExtractWeekDay, ExtractHour
@@ -355,7 +441,7 @@ def get_audit_heatmap(days: int = 7) -> dict:
 
         matrix = [[0] * 24 for _ in range(7)]
         for item in qs:
-            day = (item['weekday'] - 2) % 7  # Django: 1=Sun, 转为 0=Mon
+            day = (item['weekday'] - 2) % 7  # Django: 1=周日，转为 0=周一
             hour = item['hour']
             matrix[day][hour] = item['count']
 
@@ -378,7 +464,15 @@ def get_cluster_distribution(
     allowed_groups_qs=None,
     allowed_node_uuids: set[str] | None = None,
 ) -> list:
-    """获取集群节点分布"""
+    """获取集群节点分布。
+
+    Args:
+        allowed_groups_qs: 可见节点组查询集；``None`` 表示全部集群。
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示不限制。
+
+    Returns:
+        按节点数量降序排列的前 10 个集群分布项列表。
+    """
     try:
         from src.apps.group.manager.models import Node_Group
         from src.apps.group.manager.repositories.node_membership_repository import node_membership_repo
@@ -414,7 +508,14 @@ def get_cluster_distribution(
 
 
 def get_node_arch_distribution(allowed_node_uuids: set[str] | None = None) -> list:
-    """获取节点架构分布"""
+    """获取节点架构分布。
+
+    Args:
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示不限制。
+
+    Returns:
+        按节点数量降序排列的架构统计列表。
+    """
     try:
         from src.apps.node_manager.models import Node_BaseInfo
         qs = Node_BaseInfo.objects.all()
@@ -436,6 +537,13 @@ def get_enhanced_top_data(allowed_groups_qs=None, can_audit: bool = True) -> dic
 
     站点观测等业务指标不再由宿主直接读取业务表：插件通过
     ``inject_stat`` Hook 向大屏注入自有统计项，宿主保持业务无关。
+
+    Args:
+        allowed_groups_qs: 可见节点组查询集；``None`` 表示全部集群。
+        can_audit: 查看者是否具备审计读取权限。
+
+    Returns:
+        包含集群数量和今日审计数量的字典。
     """
     base = {}
 

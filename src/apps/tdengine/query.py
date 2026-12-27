@@ -31,7 +31,17 @@ _PLUGIN_IDENTIFIER_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
 
 def _validate_node_uuid(node_uuid: str) -> str:
-    """校验并返回安全的 node_uuid，防止 SQL 注入。"""
+    """校验并返回安全的 node_uuid，防止 SQL 注入。
+
+    Args:
+        node_uuid: 待校验的节点 UUID。
+
+    Returns:
+        去除首尾空白后的合法 UUID 字符串。
+
+    Raises:
+        ValueError: UUID 格式非法。
+    """
     uuid_str = str(node_uuid or '').strip()
     if not _UUID_RE.match(uuid_str):
         raise ValueError(f"无效的 node_uuid 格式: {uuid_str}")
@@ -39,7 +49,17 @@ def _validate_node_uuid(node_uuid: str) -> str:
 
 
 def _validate_port_name(port_name: str) -> str:
-    """校验网卡名，仅允许字母数字下划线点连字符。"""
+    """校验网卡名，仅允许字母数字下划线点连字符。
+
+    Args:
+        port_name: 待校验的网卡名。
+
+    Returns:
+        去除首尾空白后的合法网卡名。
+
+    Raises:
+        ValueError: 网卡名包含非法字符或长度越界。
+    """
     name = str(port_name or '').strip()
     if not _PORT_NAME_RE.match(name):
         raise ValueError(f"无效的网卡名: {name}")
@@ -47,7 +67,19 @@ def _validate_port_name(port_name: str) -> str:
 
 
 def _validate_plugin_metric_text(value: str, field_name: str, max_length: int) -> str:
-    """校验通用插件指标文本字段，拒绝控制字符和超长值。"""
+    """校验通用插件指标文本字段，拒绝控制字符和超长值。
+
+    Args:
+        value: 待校验的文本值。
+        field_name: 字段名，用于错误提示。
+        max_length: 允许的最大字符长度。
+
+    Returns:
+        去除首尾空白后的合法文本。
+
+    Raises:
+        ValueError: 文本为空、超长或含控制字符。
+    """
     normalized = str(value or '').strip()
     if len(normalized) > max_length or not _PLUGIN_METRIC_TEXT_RE.fullmatch(normalized):
         raise ValueError(f'{field_name} 格式非法')
@@ -55,7 +87,19 @@ def _validate_plugin_metric_text(value: str, field_name: str, max_length: int) -
 
 
 def _validate_plugin_identifier(value: str, field_name: str, max_length: int) -> str:
-    """校验插件归属、流和实体等有限标识符，防止标签注入。"""
+    """校验插件归属、流和实体等有限标识符，防止标签注入。
+
+    Args:
+        value: 待校验的标识符。
+        field_name: 字段名，用于错误提示。
+        max_length: 允许的最大字符长度。
+
+    Returns:
+        去除首尾空白后的合法标识符。
+
+    Raises:
+        ValueError: 标识符格式非法或超长。
+    """
     normalized = str(value or '').strip()
     if len(normalized) > max_length or not _PLUGIN_IDENTIFIER_RE.fullmatch(normalized):
         raise ValueError(f'{field_name} 格式非法')
@@ -63,7 +107,14 @@ def _validate_plugin_identifier(value: str, field_name: str, max_length: int) ->
 
 
 def _escape_tdengine_string(value: str) -> str:
-    """转义 TDengine TAG 字符串中的单引号（使用 SQL 标准双引号转义）。"""
+    """转义 TDengine TAG 字符串中的单引号（使用 SQL 标准双引号转义）。
+
+    Args:
+        value: 待转义的字符串。
+
+    Returns:
+        单引号双写转义后的安全字符串。
+    """
     return str(value).replace("'", "''")
 
 
@@ -109,13 +160,27 @@ def _resolve_write_timestamp(timestamp: datetime | None) -> datetime:
 
 
 def _api_call_count_path(path: str) -> str:
-    """规范化 API 指标标签；该值来自请求路径，不参与任何业务授权。"""
+    """规范化 API 指标标签；该值来自请求路径，不参与任何业务授权。
+
+    Args:
+        path: 原始请求路径。
+
+    Returns:
+        截断至 256 字符的路径标签，为空时回退为 ``"all"``。
+    """
     value = str(path or "all")[:256]
     return value or "all"
 
 
 def api_call_count_subtable_name(path: str) -> str:
-    """为 API 路径生成确定、SQL 安全且长度有界的 TDengine 子表名。"""
+    """为 API 路径生成确定、SQL 安全且长度有界的 TDengine 子表名。
+
+    Args:
+        path: 原始请求路径。
+
+    Returns:
+        带 SHA-256 短摘要的子表名。
+    """
     normalized = _api_call_count_path(path)
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
     return f"d_api_call_count_{digest}"
@@ -188,6 +253,12 @@ async def _write_to_tdengine_only(tdengine_write):
     仍按运行期模式分流，降级态下"回放"会写回主库降级表，随后按
     ``written == read`` 删除原行——数据既不在 TDengine 也不在主库。
     因此回放路径必须绕过 ``degradation.current_mode()`` 分流。
+
+    Args:
+        tdengine_write: 无参异步写入协程。
+
+    Returns:
+        写入成功时返回 True，否则返回 False。
     """
     return bool(await tdengine_write())
 
@@ -223,7 +294,21 @@ async def _read_with_fallback(
     series_fields: tuple[str, ...] | None = (),
     fallback_exists=None,
 ) -> list[dict]:
-    """读取 TDengine；仅当降级或主库存在未回迁行时才读取并合并主库数据。"""
+    """读取 TDengine；仅当降级或主库存在未回迁行时才读取并合并主库数据。
+
+    Args:
+        tdengine_read: 无参异步读取协程，返回行列表。
+        fallback_read: 无参同步读取可调用对象，返回降级表行列表。
+        reason: 失败日志与降级原因描述。
+        series_fields: 合并去重时与 ``ts`` 组成键的序列字段；为 None 时直接拼接。
+        fallback_exists: 可选轻量存在性探针，避免无未回迁行时全表扫描降级表。
+
+    Returns:
+        合并并按 ``ts`` 升序排列的行字典列表；两条路径均失败时返回空列表。
+
+    Raises:
+        ValueError: 调用方参数校验错误。
+    """
     from asgiref.sync import sync_to_async
 
     try:
@@ -373,6 +458,8 @@ def _fallback_has_usage_rows(node_uuid: str) -> list[dict]:
 
 
 class TDengineQuery:
+    """TDengine 遥测写入与查询门面，透明处理降级分流与读自愈合并。"""
+
     @staticmethod
     def check_connection() -> bool:
         """检查 TDengine 连接是否正常（探针）。
@@ -392,6 +479,16 @@ class TDengineQuery:
 
     @staticmethod
     def write_api_call_count(path: str, count: int, current_minute: int) -> bool:
+        """写入指定分钟窗口的 API 调用计数。
+
+        Args:
+            path: 请求路径标签。
+            count: 该分钟内累计调用次数。
+            current_minute: Unix 时间戳分钟序号。
+
+        Returns:
+            写入成功返回 True，客户端未就绪或异常返回 False。
+        """
         normalized_path = _api_call_count_path(path)
         path_value = _escape_tdengine_string(normalized_path)
         subtable = api_call_count_subtable_name(normalized_path)
@@ -427,9 +524,22 @@ class TDengineQuery:
         """写入单条节点使用率。
 
         Args:
+            node_uuid: 节点 UUID。
+            cpu_usage: CPU 总体使用率。
+            memory_used: 已用内存字节数。
+            swap_used: 已用 Swap 字节数。
+            disk_io_read: 磁盘读取字节数。
+            disk_io_write: 磁盘写入字节数。
+            loadavg_1m: 1 分钟系统负载。
+            loadavg_5m: 5 分钟系统负载。
+            loadavg_15m: 15 分钟系统负载。
+            timestamp: 可选采样时间；缺省取当前 UTC 时刻。
             allow_fallback: 是否允许 TDengine 不可用时降级写主库。回迁
                 重放（``recovery``）传 ``False``：此时必须真正写入
                 TDengine，否则"回放写回降级表 + 删原行"会丢数据。
+
+        Returns:
+            任一目标路径写入成功返回 True，否则返回 False。
         """
         node_uuid = _validate_node_uuid(node_uuid)
         timestamp = _resolve_write_timestamp(timestamp)
@@ -463,6 +573,11 @@ class TDengineQuery:
         )
 
         async def _write() -> bool:
+            """建好节点子表后向 TDengine 写入单条使用率记录。
+
+            Returns:
+                TDengine 写入是否成功。
+            """
             # 子表 DDL 必须放在降级包装内：冷启动/容器重启后子表缓存为空，
             # 第一条写入必经 DDL；TDengine 不可达时 DDL 先失败，若放在包装
             # 外会直接抛 TDengineSchemaError，永远走不到降级补写。
@@ -470,6 +585,7 @@ class TDengineQuery:
             return await tdengine_client.ainsert(sql)
 
         def _fallback() -> None:
+            """将当前节点使用率补写到主库降级表。"""
             fallback.write_node_usage_batch(
                 node_uuid=node_uuid,
                 cpu_usage=cpu_usage,
@@ -501,7 +617,18 @@ class TDengineQuery:
         *,
         allow_fallback: bool = True,
     ) -> bool:
-        """写入单条每核 CPU 使用率（``allow_fallback`` 语义同 ``write_node_usage``）。"""
+        """写入单条每核 CPU 使用率（``allow_fallback`` 语义同 ``write_node_usage``）。
+
+        Args:
+            node_uuid: 节点 UUID。
+            core_index: CPU 核心序号。
+            usage: 核心使用率百分比。
+            timestamp: 可选采样时间；缺省取当前 UTC 时刻。
+            allow_fallback: 是否允许 TDengine 不可用时降级写主库。
+
+        Returns:
+            任一目标路径写入成功返回 True，否则返回 False。
+        """
         node_uuid = _validate_node_uuid(node_uuid)
         timestamp = _resolve_write_timestamp(timestamp)
         if allow_fallback and degradation.current_mode().use_fallback:
@@ -530,11 +657,17 @@ class TDengineQuery:
         sql = f"INSERT INTO {subtable} VALUES ({ts}, {usage})"
 
         async def _write() -> bool:
+            """建好 CPU 核心子表后向 TDengine 写入单条记录。
+
+            Returns:
+                TDengine 写入是否成功。
+            """
             # DDL 在降级包装内：不可达时 ensure 先失败也要能降级（见 write_node_usage 注释）。
             await ensure_cpu_core_subtable(node_uuid, core_index)
             return await tdengine_client.ainsert(sql)
 
         def _fallback() -> None:
+            """将当前 CPU 核心采样补写到主库降级表。"""
             fallback.write_node_usage_batch(
                 node_uuid=node_uuid,
                 cpu_usage=0,
@@ -569,7 +702,19 @@ class TDengineQuery:
         *,
         allow_fallback: bool = True,
     ) -> bool:
-        """写入单条网卡收发字节（``allow_fallback`` 语义同 ``write_node_usage``）。"""
+        """写入单条网卡收发字节（``allow_fallback`` 语义同 ``write_node_usage``）。
+
+        Args:
+            node_uuid: 节点 UUID。
+            port_name: 网卡名称。
+            bytes_sent: 发送字节数。
+            bytes_recv: 接收字节数。
+            timestamp: 可选采样时间；缺省取当前 UTC 时刻。
+            allow_fallback: 是否允许 TDengine 不可用时降级写主库。
+
+        Returns:
+            任一目标路径写入成功返回 True，否则返回 False。
+        """
         node_uuid = _validate_node_uuid(node_uuid)
         port_name = _validate_port_name(port_name)
         if allow_fallback and degradation.current_mode().use_fallback:
@@ -598,11 +743,17 @@ class TDengineQuery:
         sql = f"INSERT INTO {subtable} VALUES ({ts}, {bytes_sent}, {bytes_recv})"
 
         async def _write() -> bool:
+            """建好网卡子表后向 TDengine 写入单条流量记录。
+
+            Returns:
+                TDengine 写入是否成功。
+            """
             # DDL 在降级包装内：不可达时 ensure 先失败也要能降级。
             await ensure_network_subtable(node_uuid, port_name)
             return await tdengine_client.ainsert(sql)
 
         def _fallback() -> None:
+            """将当前网卡流量采样补写到主库降级表。"""
             fallback.write_node_usage_batch(
                 node_uuid=node_uuid,
                 cpu_usage=0,
@@ -644,6 +795,25 @@ class TDengineQuery:
         """写入一条调用插件所属的高频原始指标。
 
         ``allow_fallback`` 语义同 ``write_node_usage``：回迁重放传 False。
+
+        Args:
+            plugin_id: 插件 ID。
+            project_id: 项目 ID。
+            stream: 数据流标识。
+            entity_id: 实体 ID。
+            metric_name: 指标名称。
+            sequence: 指标序号（非负）。
+            numeric_value: 有限浮点指标值。
+            source: 指标来源标识。
+            partition: 分区号（非负）。
+            timestamp_ms: 可选正整数毫秒时间戳；缺省取当前 UTC 时刻。
+            allow_fallback: 是否允许 TDengine 不可用时降级写主库。
+
+        Returns:
+            任一目标路径写入成功返回 True，否则返回 False。
+
+        Raises:
+            ValueError: 标识符格式、数值范围或时间戳非法。
         """
         safe_plugin_id = _validate_plugin_identifier(plugin_id, 'plugin_id', 100)
         safe_project_id = _validate_plugin_identifier(project_id, 'project_id', 128)
@@ -696,6 +866,11 @@ class TDengineQuery:
         )
 
         async def _write() -> bool:
+            """建好插件指标子表后向 TDengine 写入单条记录。
+
+            Returns:
+                TDengine 写入是否成功。
+            """
             # DDL 在降级包装内：不可达时 ensure 先失败也要能降级。
             await ensure_plugin_metric_subtable(
                 safe_plugin_id,
@@ -706,6 +881,7 @@ class TDengineQuery:
             return await tdengine_client.ainsert(sql)
 
         def _fallback_write() -> None:
+            """将当前插件指标补写到主库降级表。"""
             fallback.write_plugin_metric(
                 plugin_id=safe_plugin_id,
                 project_id=safe_project_id,
@@ -730,6 +906,16 @@ class TDengineQuery:
         """批量写入同一插件 Worker 任务中的通用原始指标。
 
         ``allow_fallback`` 语义同 ``write_node_usage``：回迁重放传 False。
+
+        Args:
+            records: 插件指标记录映射列表。
+            allow_fallback: 是否允许 TDengine 不可用时降级写主库。
+
+        Returns:
+            成功写入的指标条数。
+
+        Raises:
+            ValueError: 记录元素不是映射对象或字段校验失败。
         """
         written = 0
         for record in records:
@@ -758,6 +944,12 @@ class TDengineQuery:
         走宿主常驻后台事件循环，而不是 ``async_to_sync``：后者依赖 asgiref
         的全局线程池，在插件沙箱线程池或池关闭阶段会抛
         ``cannot schedule new futures after interpreter shutdown``。
+
+        Args:
+            records: 插件指标记录映射列表。
+
+        Returns:
+            成功写入的指标条数。
         """
         from src.util.background_loop import run_in_background_loop
 
@@ -790,10 +982,27 @@ class TDengineQuery:
         """批量写入一批节点遥测（``allow_fallback`` 语义同 ``write_node_usage``）。
 
         Args:
+            node_uuid: 节点 UUID。
+            cpu_usage: CPU 总体使用率。
+            memory_used: 已用内存字节数。
+            swap_used: 已用 Swap 字节数。
+            disk_io_read: 磁盘读取字节数。
+            disk_io_write: 磁盘写入字节数。
+            loadavg_1m: 1 分钟系统负载。
+            loadavg_5m: 5 分钟系统负载。
+            loadavg_15m: 15 分钟系统负载。
+            cpu_cores: 每核 CPU 使用率列表。
+            network_io: 按网卡名映射的收发字节字典。
+            accelerators: 可选加速器遥测样本列表。
+            timestamp: 可选采样时间；缺省取当前 UTC 时刻。
+            allow_fallback: 是否允许 TDengine 不可用时降级写主库。
             write_usage_row: 是否写 ``st_node_usage`` 主行。仅回迁某单族的
                 （如 accelerator）行时必须传 False：TDengine 同 ts INSERT 会
                 覆盖整行，用零值 usage 回放会把该时刻的真实 CPU/内存/负载
                 数据写成 0。
+
+        Returns:
+            任一目标路径写入成功返回 True，否则返回 False。
         """
         node_uuid = _validate_node_uuid(node_uuid)
         # 时间戳在此处 **只解析一次**，TDengine 与降级表共用同一个值。
@@ -823,6 +1032,11 @@ class TDengineQuery:
             return True
 
         async def _tdengine_write() -> bool:
+            """调用底层批量写入方法向 TDengine 写入本批节点遥测。
+
+            Returns:
+                全部子批次均写入成功时返回 True。
+            """
             return await TDengineQuery._insert_node_usage_batch_tdengine(
                 node_uuid=node_uuid,
                 cpu_usage=cpu_usage,
@@ -841,6 +1055,11 @@ class TDengineQuery:
             )
 
         async def _fallback_write() -> bool:
+            """将本批节点遥测异步桥接写入主库降级表。
+
+            Returns:
+                降级写入完成时返回 True。
+            """
             from asgiref.sync import sync_to_async
 
             await sync_to_async(fallback.write_node_usage_batch)(
@@ -889,9 +1108,25 @@ class TDengineQuery:
         """向 TDengine 写入一批节点遥测（原 INSERT 实现）。
 
         Args:
+            node_uuid: 节点 UUID。
+            cpu_usage: CPU 总体使用率。
+            memory_used: 已用内存字节数。
+            swap_used: 已用 Swap 字节数。
+            disk_io_read: 磁盘读取字节数。
+            disk_io_write: 磁盘写入字节数。
+            loadavg_1m: 1 分钟系统负载。
+            loadavg_5m: 5 分钟系统负载。
+            loadavg_15m: 15 分钟系统负载。
+            cpu_cores: 每核 CPU 使用率列表。
+            network_io: 按网卡名映射的收发字节字典。
+            accelerators: 可选加速器遥测样本列表。
+            timestamp: 可选采样时间；缺省取当前 UTC 时刻。
             write_usage_row: 是否写 ``st_node_usage`` 主行；False 时只写
                 cpu_core / network / accelerator 三族（供单族回迁使用，
                 避免零值覆盖真实 usage 行）。
+
+        Returns:
+            全部子表写入成功时返回 True。
         """
         ts = _timestamp_ms_or_now(timestamp)
         uuid_safe = str(node_uuid).replace('-', '_')
@@ -976,6 +1211,18 @@ class TDengineQuery:
         interval: str | None = None,
         bucket_ms: int | None = None,
     ) -> list[dict]:
+        """查询单节点在时间窗口内的使用率时序。
+
+        Args:
+            node_uuid: 节点 UUID。
+            start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+            end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+            interval: 可选 TDengine 降采样窗口表达式（如 ``"5m"``）。
+            bucket_ms: 可选降级表降采样桶宽（毫秒）。
+
+        Returns:
+            按 ``ts`` 升序排列并附带 ``timestamp`` 字符串的行字典列表。
+        """
         from src.apps.tdengine.models import TelemetryNodeUsage
 
         node_uuid = _validate_node_uuid(node_uuid)
@@ -1017,6 +1264,11 @@ class TDengineQuery:
             )
 
         async def _read() -> list[dict]:
+            """执行节点使用率查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         rows = await _read_with_fallback(
@@ -1045,6 +1297,18 @@ class TDengineQuery:
         interval: str | None = None,
         bucket_ms: int | None = None,
     ) -> list[dict]:
+        """查询单节点每核 CPU 使用率时序。
+
+        Args:
+            node_uuid: 节点 UUID。
+            start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+            end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+            interval: 可选 TDengine 降采样窗口表达式。
+            bucket_ms: 可选降级表降采样桶宽（毫秒）。
+
+        Returns:
+            按时间戳与核心序号升序排列的行字典列表。
+        """
         from src.apps.tdengine.models import TelemetryCpuCoreUsage
 
         node_uuid = _validate_node_uuid(node_uuid)
@@ -1075,6 +1339,11 @@ class TDengineQuery:
             )
 
         async def _read() -> list[dict]:
+            """执行每核 CPU 使用率查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         rows = await _read_with_fallback(
@@ -1099,6 +1368,18 @@ class TDengineQuery:
         interval: str | None = None,
         bucket_ms: int | None = None,
     ) -> list[dict]:
+        """查询单节点各网卡收发字节时序。
+
+        Args:
+            node_uuid: 节点 UUID。
+            start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+            end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+            interval: 可选 TDengine 降采样窗口表达式。
+            bucket_ms: 可选降级表降采样桶宽（毫秒）。
+
+        Returns:
+            按时间戳与网卡名升序排列的行字典列表。
+        """
         from src.apps.tdengine.models import TelemetryNetworkUsage
 
         node_uuid = _validate_node_uuid(node_uuid)
@@ -1130,6 +1411,11 @@ class TDengineQuery:
             )
 
         async def _read() -> list[dict]:
+            """执行网卡流量查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         rows = await _read_with_fallback(
@@ -1160,6 +1446,18 @@ class TDengineQuery:
         interval: str | None = None,
         bucket_ms: int | None = None,
     ) -> list[dict]:
+        """查询单节点加速器指标时序。
+
+        Args:
+            node_uuid: 节点 UUID。
+            start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+            end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+            interval: 可选 TDengine 降采样窗口表达式。
+            bucket_ms: 可选降级表降采样桶宽（毫秒）。
+
+        Returns:
+            按时间戳与加速器 ID 升序排列的行字典列表。
+        """
         from src.apps.tdengine.models import TelemetryAcceleratorUsage
 
         node_uuid = _validate_node_uuid(node_uuid)
@@ -1195,6 +1493,11 @@ class TDengineQuery:
             )
 
         async def _read() -> list[dict]:
+            """执行加速器时序查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         rows = await _read_with_fallback(
@@ -1282,6 +1585,11 @@ class TDengineQuery:
         sql = "INSERT INTO " + " ".join(inserts)
 
         async def _write() -> int:
+            """确保子表就绪后批量写入按进程加速器采样。
+
+            Returns:
+                成功写入的样本条数；TDengine 软失败时返回 0。
+            """
             # DDL 在降级包装内：不可达时 ensure 先失败也要能降级。
             for accelerator_id, container_id, pid, uuid_text, start_ns in pending_subtables:
                 await ensure_accelerator_process_subtable(
@@ -1333,6 +1641,13 @@ class TDengineQuery:
 
         与 ``insert_plugin_metrics`` 一样走宿主常驻后台事件循环，避免在
         插件沙箱线程池或解释器关闭阶段使用一次性 ``asyncio.run``。
+
+        Args:
+            node_uuid: 节点 UUID。
+            samples: 按进程加速器样本字典列表。
+
+        Returns:
+            成功写入的样本条数。
         """
         from src.util.background_loop import run_in_background_loop
 
@@ -1364,6 +1679,11 @@ class TDengineQuery:
         sql = f"SELECT LAST_ROW(*) FROM {subtable}"
 
         async def _read() -> list[dict]:
+            """查询节点最近一行并去除 ``last_row(...)`` 列名前缀。
+
+            Returns:
+                列名规约后的行字典列表。
+            """
             rows = await tdengine_client.aquery(sql)
             return [{key.removeprefix('last_row(').removesuffix(')'): value for key, value in row.items()} for row in rows]
 
@@ -1425,6 +1745,11 @@ class TDengineQuery:
         )
 
         async def _read() -> list[dict]:
+            """执行多节点最新使用率分组查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         from src.apps.tdengine.models import TelemetryNodeUsage
@@ -1461,6 +1786,9 @@ class TDengineQuery:
             samples: 每项须含 ``device_fingerprint``；其余字段可缺失。
             timestamp: 采样时间；缺省取当前时间。
             allow_fallback: 是否允许降级写主库；回迁重放必须传 False。
+
+        Returns:
+            任一目标路径写入成功或无有效样本时返回 True，否则返回 False。
         """
         node_uuid = _validate_node_uuid(node_uuid)
         timestamp = _resolve_write_timestamp(timestamp)
@@ -1498,12 +1826,18 @@ class TDengineQuery:
             return True
 
         async def _write() -> bool:
+            """逐条向 TDengine 写入磁盘健康采样语句。
+
+            Returns:
+                全部语句均写入成功返回 True，任一软失败返回 False。
+            """
             for statement in statements:
                 if not await tdengine_client.ainsert(statement):
                     return False
             return True
 
         def _fallback() -> None:
+            """将本批磁盘健康采样补写到主库降级表。"""
             fallback.write_disk_health_batch(
                 node_uuid=node_uuid, samples=prepared, timestamp=timestamp,
             )
@@ -1536,6 +1870,11 @@ class TDengineQuery:
         sql = f"SELECT COUNT(*) FROM {subtable} LIMIT 1"
 
         async def _read() -> list[dict]:
+            """执行节点遥测行存在性计数查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         rows = await _read_with_fallback(
@@ -1592,6 +1931,11 @@ class TDengineQuery:
         )
 
         async def _read() -> list[dict]:
+            """执行多节点遥测趋势查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         from src.apps.tdengine.models import TelemetryNodeUsage
@@ -1645,6 +1989,11 @@ class TDengineQuery:
         )
 
         async def _read() -> list[dict]:
+            """执行多节点网卡流量趋势查询 SQL。
+
+            Returns:
+                TDengine 返回的行字典列表。
+            """
             return await tdengine_client.aquery(sql)
 
         from src.apps.tdengine.models import TelemetryNetworkUsage
@@ -1668,6 +2017,20 @@ class TDengineQuery:
         processor_count: int = 0,
         memory_total: int = 0,
     ) -> list[dict]:
+        """聚合查询节点性能监控记录，按窗口跨度自动降采样。
+
+        Args:
+            node_uuid: 节点 UUID。
+            start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+            end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+            device: 监控维度（``"_all"``、``"cpu"``、``"memory"``、``"disk_io"``、
+                ``"network"``、``"loadavg"`` 或 ``"accelerator"``）。
+            processor_count: 节点逻辑处理器数量。
+            memory_total: 节点总内存字节数。
+
+        Returns:
+            按时间升序排列的性能记录字典列表。
+        """
         node_uuid = _validate_node_uuid(node_uuid)
         start_ts = _parse_to_ms(start_time)
         end_ts = _parse_to_ms(end_time)
@@ -1681,6 +2044,11 @@ class TDengineQuery:
             from asgiref.sync import sync_to_async
 
             def _query_fallback_all() -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+                """在降级模式下按需查询主库中的全部性能子族数据。
+
+                Returns:
+                    依次为 usage、cpu_core、network、accelerator 行列表的四元组。
+                """
                 u_rows = fallback.query_node_usage(node_uuid, start_ts, end_ts, bucket_ms=bucket_ms)
                 if not u_rows:
                     return [], [], [], []
@@ -1703,6 +2071,11 @@ class TDengineQuery:
             )()
         else:
             async def _empty() -> list[dict]:
+                """返回空结果列表的异步占位协程。
+
+                Returns:
+                    空列表。
+                """
                 return []
 
             usage_rows, cpu_core_rows, net_rows, accelerator_rows = await asyncio.gather(
@@ -1808,7 +2181,15 @@ _HOUR_MS = 3_600_000
 
 
 def _select_downsample_interval(start_ms: int, end_ms: int) -> tuple[str | None, int | None]:
-    """按查询跨度选择降采样时间桶，目标每序列 ~200–400 点。"""
+    """按查询跨度选择降采样时间桶，目标每序列 ~200–400 点。
+
+    Args:
+        start_ms: 窗口起始毫秒时间戳。
+        end_ms: 窗口结束毫秒时间戳。
+
+    Returns:
+        ``(TDengine INTERVAL 字符串, 降级表桶宽毫秒)``；短跨度返回 ``(None, None)``。
+    """
     span_ms = max(0, int(end_ms) - int(start_ms))
     if span_ms <= 2 * _HOUR_MS:
         return None, None
@@ -1826,6 +2207,15 @@ def _parse_to_ms(time_str: str | int | float) -> int:
 
     接受毫秒整数（调用方已换算好的窗口边界）与可解析的 ISO 字符串两种
     形态；ISO 字符串优先走 C 级 ``datetime.fromisoformat`` 快速路径。
+
+    Args:
+        time_str: 毫秒数值、数字字符串或 ISO 时间字符串。
+
+    Returns:
+        正整数 Unix 毫秒时间戳。
+
+    Raises:
+        ValueError: 参数为空、布尔、非有限数、非正数或格式非法。
     """
     if isinstance(time_str, bool):
         raise ValueError(f"无效的 TDengine 时间格式: {time_str}")
@@ -1865,6 +2255,14 @@ def _parse_to_ms(time_str: str | int | float) -> int:
 
 
 def _ms_to_datetime(ms) -> str:
+    """将毫秒时间戳或 ISO 时间字符串规约为 UTC ISO 8601 字符串。
+
+    Args:
+        ms: 毫秒时间戳或可解析的时间字符串。
+
+    Returns:
+        UTC ISO 8601 字符串；为空或转换失败时返回空串。
+    """
     if not ms:
         return ''
     try:
@@ -1878,6 +2276,14 @@ def _ms_to_datetime(ms) -> str:
 
 
 def _accelerator_id(item: dict) -> str:
+    """从加速器上报字典提取或合成稳定标识。
+
+    Args:
+        item: 加速器样本字典。
+
+    Returns:
+        加速器唯一标识字符串。
+    """
     for key in ('uuid', 'id'):
         value = item.get(key)
         if value:
@@ -1893,6 +2299,12 @@ def _disk_subtable_suffix(fingerprint: str) -> str:
 
     指纹是 32 位十六进制，但允许调用方传入任意字符串，因此统一做字符白名单
     与哈希兜底，避免把非法字符拼进 SQL 标识符。
+
+    Args:
+        fingerprint: 磁盘设备指纹字符串。
+
+    Returns:
+        安全且带 SHA-1 短摘要的子表后缀。
     """
     safe = re.sub(r"[^A-Za-z0-9_]", "_", str(fingerprint or ""))[:48]
     if not safe:
@@ -1906,6 +2318,13 @@ def _sql_number(value, number_type: str = 'DOUBLE') -> str:
 
     TDengine 不接受 ``nan`` / ``inf`` 字面量，一条坏样本会让整批 INSERT
     失败；这里统一降级为 NULL，避免单点噪声连累整批数据。
+
+    Args:
+        value: 待格式化的数值。
+        number_type: 目标 SQL 数值类型（``INT``、``BIGINT`` 或 ``DOUBLE``）。
+
+    Returns:
+        数值 SQL 字面量字符串或 ``"NULL"``。
     """
     if value is None:
         return "NULL"

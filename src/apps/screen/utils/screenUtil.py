@@ -13,12 +13,21 @@ keys = ScreenCacheKey()
 
 
 def _current_time():
+    """获取当前时间，带时区信息时转换为本地时间。
+
+    Returns:
+        当前的 ``datetime`` 对象。
+    """
     now = timezone.now()
     return timezone.localtime(now) if timezone.is_aware(now) else now
 
 
 def node_go_online(node_info: dict):
-    """一个节点上线"""
+    """记录一个节点上线并写入在线缓存。
+
+    Args:
+        node_info: 包含 ``uuid`` 等字段的节点信息字典。
+    """
     node_online_info: dict = cache.get(keys.on_line_count) or {}
     if node_online_info.get(node_info.get('uuid')) is not None:
         return
@@ -27,7 +36,11 @@ def node_go_online(node_info: dict):
 
 
 def node_go_offline(node_uuid):
-    """一个节点下线"""
+    """记录一个节点下线并从在线缓存移除。
+
+    Args:
+        node_uuid: 节点 UUID。
+    """
     node_online_info: dict = cache.get(keys.on_line_count) or {}
     node_online_info.pop(str(node_uuid), None)
     node_online_info.pop(node_uuid, None)
@@ -61,7 +74,12 @@ def remove_node():
 
 
 def new_alarming(node_uuid: str, alarming_status: dict):
-    """进来一个新的告警事件"""
+    """根据节点最新告警状态更新告警缓存列表。
+
+    Args:
+        node_uuid: 节点 UUID 字符串。
+        alarming_status: 节点各维度告警状态字典。
+    """
     node_is_alarming = _is_alarm_of(alarming_status)
     alarming_list: list[str] = cache.get(keys.alarm_count) or []
 
@@ -76,7 +94,11 @@ def new_alarming(node_uuid: str, alarming_status: dict):
 
 
 def remove_alarming(node_uuid: str):
-    """移除一个告警事件"""
+    """从告警缓存列表中移除指定节点。
+
+    Args:
+        node_uuid: 节点 UUID 字符串。
+    """
     alarming_list: list[str] = cache.get(keys.alarm_count)
     if not alarming_list:
         return
@@ -87,14 +109,23 @@ def remove_alarming(node_uuid: str):
 
 
 def task_runtime(node_uuid: str, timestamp):
-    """节点正在运行任务"""
+    """记录节点正在运行任务及其时间戳。
+
+    Args:
+        node_uuid: 节点 UUID 字符串。
+        timestamp: 任务最近活跃时间戳（秒）。
+    """
     runtime_list: dict = cache.get(keys.tasking_count) or {}
     runtime_list[node_uuid] = timestamp
     cache.set(keys.tasking_count, runtime_list)
 
 
 def task_stop(node_uuid: str):
-    """节点停止运行任务"""
+    """记录节点停止运行任务并从任务缓存移除。
+
+    Args:
+        node_uuid: 节点 UUID 字符串。
+    """
     runtime_list: dict = cache.get(keys.tasking_count)
     if not runtime_list:
         return
@@ -132,20 +163,49 @@ def reset_cache():
 
 
 def _is_alarm_of(alarming_status: dict) -> bool:
-    """判断是否是告警事件"""
+    """判断节点状态中是否存在任意告警项。
+
+    Args:
+        alarming_status: 节点 CPU、内存、磁盘、网络告警状态字典。
+
+    Returns:
+        任一维度处于告警态返回 True，否则返回 False。
+    """
     key = 'alerted'
 
     def _alerted(status: dict | None) -> bool:
+        """判断单个状态字典是否标记为告警。
+
+        Args:
+            status: 待检查的状态字典。
+
+        Returns:
+            包含真值 ``alerted`` 标志返回 True，否则返回 False。
+        """
         return isinstance(status, dict) and bool(status.get(key))
 
     def __network_is_alarm_of(network: dict | None) -> bool:
-        """判断网络是否是告警事件"""
+        """判断网络发送或接收是否处于告警状态。
+
+        Args:
+            network: 网络告警状态字典。
+
+        Returns:
+            发送或接收任一告警返回 True，否则返回 False。
+        """
         if not isinstance(network, dict):
             return False
         return _alerted(network.get('send')) or _alerted(network.get('recv'))
 
     def __disk_is_alarm_of(disk_status: dict | None) -> bool:
-        """判断硬盘是否是告警事件"""
+        """判断任意磁盘设备是否处于告警状态。
+
+        Args:
+            disk_status: 各磁盘设备的告警状态映射。
+
+        Returns:
+            任一磁盘设备告警返回 True，否则返回 False。
+        """
         if not isinstance(disk_status, dict):
             return False
         for status in disk_status.values():
@@ -165,8 +225,13 @@ def _is_alarm_of(alarming_status: dict) -> bool:
 
 
 def _remove_timeout_task(tasking: dict) -> dict:
-    """
-    移除超时的任务
+    """移除超过 60 秒未更新的超时任务记录。
+
+    Args:
+        tasking: 节点 UUID 到最近任务时间戳的映射。
+
+    Returns:
+        移除超时条目后的原字典对象。
     """
     current_time = time.time()
     keys_to_remove = []
@@ -181,6 +246,14 @@ def _remove_timeout_task(tasking: dict) -> dict:
 
 
 def pack_node_data(allowed_node_uuids: set[str] | None = None):
+    """聚合在线节点的资源排行、主机状态和告警趋势数据。
+
+    Args:
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示不限制。
+
+    Returns:
+        包含主机状态与各维度排行数据的主体面板字典。
+    """
     raw_online_info: dict = cache.get(keys.on_line_count) or {}
     if allowed_node_uuids is not None:
         node_online_info = {
@@ -297,8 +370,15 @@ def _handle_host_status(
     allowed_node_uuids: set[str] | None = None,
     alarm_count: int | None = None,
 ) -> list:
-    """
-    处理主机状态
+    """汇总主机状态分布。
+
+    Args:
+        node_online_info: 过滤后的在线节点映射。
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示使用全局节点数。
+        alarm_count: 已过滤的告警节点数；``None`` 表示读取全局告警缓存长度。
+
+    Returns:
+        ``[正常节点数, 告警节点数, 离线节点数]`` 列表。
     """
     node_count: int = (
         len(allowed_node_uuids)
@@ -316,14 +396,30 @@ def _handle_host_status(
 
 
 def _handle_top(data: list, top: int = 10, lm=lambda x: x['data'], reverse: bool = True) -> list:
-    """
-    处理排序数据
+    """对排行数据按指定键函数排序并截取前 N 项。
+
+    Args:
+        data: 待排序的数据列表。
+        top: 保留的条目数量，默认为 10。
+        lm: 排序键提取函数，默认取 ``x['data']``。
+        reverse: 是否降序排列，默认为 True。
+
+    Returns:
+        排序并截断后的列表。
     """
     new_list = sorted(data, key=lm, reverse=reverse)
     return new_list[0:top]
 
 
 def get_top_data(allowed_node_uuids: set[str] | None = None):
+    """汇总大屏顶部基础统计计数。
+
+    Args:
+        allowed_node_uuids: 可见节点 UUID 白名单；``None`` 表示使用全局缓存统计。
+
+    Returns:
+        包含总数、在线、离线、告警、任务中及用户数的统计字典。
+    """
     tasking: dict = cache.get(keys.tasking_count) or {}
     tasking: dict = _remove_timeout_task(tasking)
     raw_online: dict = cache.get(keys.on_line_count) or {}

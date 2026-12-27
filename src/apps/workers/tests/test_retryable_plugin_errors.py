@@ -8,10 +8,19 @@ from src.plugin_sdk.errors import PluginQuotaError, PluginUnavailableError
 
 
 def test_retryable_plugin_error_honors_retry_after():
+    """验证 ``with_retry`` 会遵守可重试插件异常指定的 ``retry_after`` 延迟。"""
     attempts = 0
     policy = RetryPolicy(max_attempts=3, base_delay_ms=1, jitter=False)
 
     def operation():
+        """前两次抛出 ``PluginUnavailableError``，第三次返回 ``"ok"``。
+
+        Returns:
+            第三次尝试时返回 ``"ok"``。
+
+        Raises:
+            PluginUnavailableError: 前两次尝试时抛出。
+        """
         nonlocal attempts
         attempts += 1
         if attempts < 3:
@@ -34,9 +43,15 @@ def test_retryable_plugin_error_honors_retry_after():
 
 
 def test_non_retryable_plugin_error_is_not_retried():
+    """验证不可重试的插件异常会立即抛出且不发生休眠等待。"""
     attempts = 0
 
     def operation():
+        """无条件抛出 ``PluginQuotaError`` 以模拟不可重试异常。
+
+        Raises:
+            PluginQuotaError: 始终抛出。
+        """
         nonlocal attempts
         attempts += 1
         raise PluginQuotaError("quota exceeded")
@@ -52,6 +67,7 @@ def test_non_retryable_plugin_error_is_not_retried():
 
 
 def test_worker_defers_retryable_plugin_failure_instead_of_terminalizing():
+    """验证可重试的插件失败会被延后重新入队。"""
     from unittest.mock import Mock
 
     persist_result = Mock()
@@ -87,6 +103,7 @@ def test_worker_defers_retryable_plugin_failure_instead_of_terminalizing():
 
 
 def test_worker_defers_retryable_sandbox_wrapped_plugin_failure():
+    """验证沙箱包装后的可重试插件错误会按 ``retry_after`` 延后重派。"""
     from src.apps.plugin.core.sandbox import PluginExecutionError
     from unittest.mock import Mock
 
@@ -117,6 +134,7 @@ def test_worker_defers_retryable_sandbox_wrapped_plugin_failure():
 
 
 def test_worker_defers_retryable_host_task_failure():
+    """验证宿主任务抛出的可重试 ``RetryableTaskError`` 会被延后重新入队。"""
     from unittest.mock import Mock
 
     from src.apps.workers.errors import RetryableTaskError

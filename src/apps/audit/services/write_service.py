@@ -8,7 +8,14 @@ from src.apps.core.modules.registry import default_module_registry
 
 
 def handle_audit_write(event: DomainEvent):
-    """处理 core AuditPublisher 发布的 audit.write 事件。"""
+    """处理 ``AuditPublisher`` 发布的 ``audit.write`` 领域事件。
+
+    Args:
+        event: 载荷预期为 ``AuditRecord`` 的领域事件。
+
+    Returns:
+        操作类审计记录创建后的 ``Audit`` 实例；载荷非法或属于非操作分类时返回 ``None``。
+    """
     record = event.payload
     if not isinstance(record, AuditRecord):
         return None

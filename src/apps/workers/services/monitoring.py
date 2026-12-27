@@ -22,7 +22,11 @@ DEFAULT_MONITORED_QUEUES = (
 
 
 def get_worker_stats() -> dict:
-    """返回有界的 Worker 运行态计数，供管理 API 展示。"""
+    """返回有界的 Worker 运行态计数与快照，供管理 API 展示。
+
+    Returns:
+        包含队列积压、处理器列表、死信概况、运行模式、重试策略与降级状态的字典。
+    """
     recent_dlq = DeadLetterQueue.list_recent(5)
     queues = _known_queues(recent_dlq)
     handlers = sorted(get_all_handlers())
@@ -47,6 +51,14 @@ def get_worker_stats() -> dict:
 
 
 def _known_queues(recent_dlq: list[dict]) -> tuple[str, ...]:
+    """合并默认监控队列与最近死信记录中出现过的队列名称。
+
+    Args:
+        recent_dlq: 最近的死信记录字典列表。
+
+    Returns:
+        保序去重后的队列名称元组。
+    """
     names = [*DEFAULT_MONITORED_QUEUES]
     for record in recent_dlq:
         queue = record.get("queue")

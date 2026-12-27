@@ -672,7 +672,7 @@ AUDIT_I18N_CATALOG = {
         "en": "Delete all read messages",
         "ja": "既読メッセージをすべて削除",
     },
-    # === Runtime 审计（runtime_control manifest 的 action label + message） ===
+    # === Runtime 审计（runtime_control manifest 的动作标签与消息模板） ===
     "audit.module.runtimeRecovery": {
         "zh-CN": "Runtime 恢复",
         "zh-TW": "Runtime 恢復",
@@ -859,7 +859,7 @@ AUDIT_I18N_CATALOG = {
         "en": "Completed force release (operation {operation_id}, host {host_id})",
         "ja": "強制解放を完了しました（操作 {operation_id}、ホスト {host_id}）",
     },
-    # === 缺失的审计正文模板（manifest message_key 指向但目录无条目 → 渲染为空） ===
+    # === 缺失的审计正文模板（manifest message_key 指向的目录条目） ===
     "audit.content.audit.exportUnredacted": {
         "zh-CN": "导出未脱敏审计记录（{count} 条）",
         "zh-TW": "匯出未脫敏審計記錄（{count} 筆）",
@@ -884,7 +884,7 @@ AUDIT_I18N_CATALOG = {
         "en": "Rejected approval request {request_id}",
         "ja": "承認リクエスト {request_id} を却下しました",
     },
-    # === 权限 label（runtime_control / approval manifest） ===
+    # === 权限标签（runtime_control / approval manifest） ===
     "permission.runtime.manage": {
         "zh-CN": "管理 Runtime 主机与资源池",
         "zh-TW": "管理 Runtime 主機與資源池",
@@ -1091,6 +1091,15 @@ LEGACY_ACTION_KEYS = {
 
 
 def infer_i18n_key(value: str | None, field: str) -> str:
+    """根据已存储的展示文本推断历史 i18n 目录键。
+
+    Args:
+        value: 字段原始存储字符串。
+        field: 字段类型（``"module"`` 或 ``"action"``）。
+
+    Returns:
+        匹配的目录键；无历史映射时返回空字符串。
+    """
     value = (value or "").strip()
     if not value:
         return ""
@@ -1104,6 +1113,18 @@ def infer_i18n_key(value: str | None, field: str) -> str:
 
 
 def localize_value(value: str | None, key: str | None, params: dict | None, locale: str, field: str) -> tuple[str, dict]:
+    """翻译审计字段值并构建其 i18n 元数据载荷。
+
+    Args:
+        value: 无翻译时用作回退的原始存储文本。
+        key: 已持久化的显式 i18n 目录键（如有）。
+        params: 可选的翻译模板格式化参数。
+        locale: 目标语言区域标识。
+        field: 当 ``key`` 为空时用于推断历史键的字段类型。
+
+    Returns:
+        二元组 ``(translated_text, i18n_metadata)``。
+    """
     raw = value or ""
     resolved_key = key or infer_i18n_key(raw, field)
     text = translate_from_catalog(AUDIT_I18N_CATALOG, resolved_key, locale, params, fallback=raw)
@@ -1116,6 +1137,16 @@ def localize_value(value: str | None, key: str | None, params: dict | None, loca
 
 
 def localize_session_action(action: int, locale: str, node: bool = False) -> tuple[str, dict]:
+    """翻译数字形式的用户或节点会话动作码。
+
+    Args:
+        action: 数字会话事件码（``0`` 表示登录/上线，``1`` 表示登出/下线）。
+        locale: 目标语言区域标识。
+        node: 是否为节点会话动作而非用户会话动作。
+
+    Returns:
+        二元组 ``(translated_text, i18n_metadata)``。
+    """
     key_map = {
         (False, 0): "audit.session.userLogin",
         (False, 1): "audit.session.userLogout",

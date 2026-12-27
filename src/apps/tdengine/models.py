@@ -28,6 +28,8 @@ class TelemetryNodeUsage(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """节点使用率降级表元数据配置。"""
+
         verbose_name = "遥测降级-节点使用率"
         verbose_name_plural = "遥测降级-节点使用率"
         constraints = [models.UniqueConstraint(fields=['node_uuid', 'ts'], name='td_fb_usage_sample_unique')]
@@ -48,6 +50,8 @@ class TelemetryCpuCoreUsage(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """每核 CPU 使用率降级表元数据配置。"""
+
         verbose_name = "遥测降级-CPU核心"
         verbose_name_plural = "遥测降级-CPU核心"
         constraints = [models.UniqueConstraint(fields=['node_uuid', 'core_index', 'ts'], name='td_fb_core_sample_unique')]
@@ -69,6 +73,8 @@ class TelemetryNetworkUsage(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """网卡流量降级表元数据配置。"""
+
         verbose_name = "遥测降级-网络"
         verbose_name_plural = "遥测降级-网络"
         constraints = [models.UniqueConstraint(fields=['node_uuid', 'port_name', 'ts'], name='td_fb_net_sample_unique')]
@@ -98,6 +104,8 @@ class TelemetryAcceleratorUsage(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """加速器指标降级表元数据配置。"""
+
         verbose_name = "遥测降级-加速器"
         verbose_name_plural = "遥测降级-加速器"
         constraints = [models.UniqueConstraint(fields=['node_uuid', 'accelerator_id', 'ts'], name='td_fb_acc_sample_unique')]
@@ -122,6 +130,8 @@ class TelemetryNodeDiskHealth(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """磁盘健康降级表元数据配置。"""
+
         verbose_name = "遥测降级-磁盘健康"
         verbose_name_plural = "遥测降级-磁盘健康"
         constraints = [
@@ -158,6 +168,8 @@ class TelemetryAcceleratorProcess(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """按进程加速器采样降级表元数据配置。"""
+
         verbose_name = "遥测降级-加速器进程"
         verbose_name_plural = "遥测降级-加速器进程"
         constraints = [models.UniqueConstraint(
@@ -187,6 +199,8 @@ class TelemetryPluginMetric(models.Model):
     migrated_at = models.DateTimeField("回迁时间", null=True, blank=True, db_index=True)
 
     class Meta:
+        """插件指标降级表元数据配置。"""
+
         verbose_name = "遥测降级-插件指标"
         verbose_name_plural = "遥测降级-插件指标"
         constraints = [models.UniqueConstraint(
@@ -215,6 +229,8 @@ class TelemetryFallbackQuarantine(models.Model):
     quarantined_at = models.DateTimeField("隔离时间", auto_now_add=True, db_index=True)
 
     class Meta:
+        """不可回迁降级行隔离表元数据配置。"""
+
         verbose_name = "遥测降级-隔离行"
         verbose_name_plural = "遥测降级-隔离行"
         constraints = [

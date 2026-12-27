@@ -91,13 +91,11 @@ class SystemSyncOutcome:
 def _purge_retired_setting_rows() -> int:
     """删除已退役配置项遗留的设置行。
 
-    迁移目录按仓库约定不入库（``**/migrations/0*`` 被 gitignore），因此
+    历史布局下迁移目录可能被 gitignore（``**/migrations/0*``），因此
     ``RunPython`` 型数据清理迁移无法随代码交付到既有部署。退役配置项的
     存量行改为在此清理：与本函数其他步骤一样，每次启动执行且幂等。
 
-    Returns
-    -------
-    int
+    Returns:
         实际删除的设置行数。
     """
     from src.apps.setting.models import Settings
@@ -113,7 +111,11 @@ def _purge_retired_setting_rows() -> int:
 
 
 def _run_sync_steps() -> SystemSyncResult:
-    """执行同步的各幂等步骤（调用方负责持锁与重试）。"""
+    """执行同步的各幂等步骤（调用方负责持锁与重试）。
+
+    Returns:
+        汇总本次执行结果的 ``SystemSyncResult``。
+    """
     from src.apps.plugin.core.manager import plugin_manager
 
     # 惰性导入插件 / playbook / 容器镜像模块，与既有管理命令保持一致，
@@ -178,7 +180,8 @@ def sync_system_state() -> SystemSyncResult:
     仅告警。本函数自身在锁被其他进程持有时返回全零统计而不抛错；其余步骤
     失败（含重试后仍失败）向上抛出。
 
-    :return: 同步结果统计（各步骤均为幂等，重复执行计数为 0）。
+    Returns:
+        同步结果统计（跳过或重复执行时计数为 0）。
     """
     outcome = sync_system_state_with_outcome()
     return outcome.result or SystemSyncResult(
@@ -195,6 +198,9 @@ def sync_system_state_with_outcome() -> SystemSyncOutcome:
     与 :func:`sync_system_state` 的差别仅在返回值：跳过时
     ``result`` 为 ``None`` 且 ``skipped_reason`` 说明原因，调用方不会把
     「他处正在同步」误读为「本次已同步 0 项」。
+
+    Returns:
+        包含结果或跳过原因的 ``SystemSyncOutcome``。
     """
     # 单实例锁：同一时刻只允许一个进程执行同步。未拿到锁说明已有进程在
     # 同步（daphne 主进程与各 worker / 容器同时启动的典型形态），直接跳过
@@ -225,7 +231,14 @@ def sync_system_state_with_outcome() -> SystemSyncOutcome:
 
 
 def _sync_with_db_retry() -> SystemSyncResult:
-    """带 SQLite 写锁有界重试的同步执行。"""
+    """带 SQLite 写锁有界重试的同步执行。
+
+    Returns:
+        成功执行返回的 ``SystemSyncResult``。
+
+    Raises:
+        OperationalError: 达到 ``_MAX_DB_RETRIES`` 次重试后仍因数据库锁失败时抛出。
+    """
     for attempt in range(1, _MAX_DB_RETRIES + 1):
         try:
             return _run_sync_steps()
@@ -241,7 +254,11 @@ def _sync_with_db_retry() -> SystemSyncResult:
 
 
 def _release_lock(lock_value: str) -> None:
-    """释放同步锁（仅当仍由本进程持有时）。"""
+    """释放同步锁（仅当仍由本进程持有时）。
+
+    Args:
+        lock_value: 获取锁时写入的随机令牌。
+    """
     try:
         if cache.get(CACHE_KEY_SYSTEM_SYNC_LOCK) == lock_value:
             cache.delete(CACHE_KEY_SYSTEM_SYNC_LOCK)

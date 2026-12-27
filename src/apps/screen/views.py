@@ -23,37 +23,77 @@ VIEW_DATA_SCREEN = "screen.read"
 
 
 class ScreenDataAPIView(SerializerAPIView):
+    """数据大屏聚合数据快照接口视图。"""
+
     permission_classes = [IsAuthenticated, HasCapability(VIEW_DATA_SCREEN)]
     response_serializer_class = ScreenDataResponseSerializer
 
     @extend_schema(responses=ScreenDataResponseSerializer)
     def get(self, request):
+        """获取按当前用户可见范围过滤的大屏聚合数据。
+
+        Args:
+            request: 已认证的 GET 请求。
+
+        Returns:
+            包含大屏聚合数据的 API 响应。
+        """
         return screen.view_data(request)
 
 
 class ScreenConfigAPIView(SerializerAPIView):
+    """数据大屏布局配置读取接口视图。"""
+
     permission_classes = [IsAuthenticated, HasCapability(VIEW_DATA_SCREEN)]
     response_serializer_class = ScreenConfigResponseSerializer
 
     @extend_schema(responses=ScreenConfigResponseSerializer)
     def get(self, request):
+        """获取当前大屏布局配置与面板定义。
+
+        Args:
+            request: 已认证的 GET 请求。
+
+        Returns:
+            包含布局配置与定义的 API 响应。
+        """
         return screen.get_screen_config(request)
 
 
 class ScreenConfigSaveAPIView(SerializerAPIView):
+    """数据大屏布局配置保存接口视图。"""
+
     permission_classes = [IsAuthenticated, HasCapability("screen.manage")]
     request_serializer_classes = {"put": ScreenLayoutSerializer}
     response_serializer_classes = {"put": ScreenSaveResponseSerializer}
 
     @extend_schema(request=ScreenLayoutSerializer, responses=ScreenSaveResponseSerializer)
     def put(self, request):
+        """保存大屏布局配置。
+
+        Args:
+            request: 携带布局载荷的已认证 PUT 请求。
+
+        Returns:
+            表示保存结果的 API 响应。
+        """
         return screen.save_screen_config(request)
 
 
 class ScreenHooksAPIView(SerializerAPIView):
+    """数据大屏插件 Hook 配置读取接口视图。"""
+
     permission_classes = [IsAuthenticated, HasCapability(VIEW_DATA_SCREEN)]
     response_serializer_class = ScreenHooksResponseSerializer
 
     @extend_schema(responses=ScreenHooksResponseSerializer)
     def get(self, request):
+        """获取插件注入的大屏面板与统计卡片 Hook 配置。
+
+        Args:
+            request: 已认证的 GET 请求。
+
+        Returns:
+            包含 Hook 配置数据的 API 响应。
+        """
         return get_screen_hooks(request)

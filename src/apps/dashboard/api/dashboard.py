@@ -18,34 +18,92 @@ from django.http.request import HttpRequest
 
 
 def _run_async(coro):
-    """向后兼容别名，实际实现位于 util/async_utils.run_async"""
+    """向后兼容别名，委托给 util/async_utils.run_async 执行。
+
+    Args:
+        coro: 待执行的协程对象。
+
+    Returns:
+        协程执行返回的结果。
+    """
     return run_async(coro)
 
 
 def _read_source(source_key: str, req: HttpRequest, config: dict | None = None):
+    """从注册表中读取指定仪表盘数据源。
+
+    Args:
+        source_key: 已注册的数据源标识。
+        req: 当前 HTTP 请求。
+        config: 可选的数据源配置覆盖项。
+
+    Returns:
+        已注册数据源提供者返回的数据字典。
+    """
     return get_dashboard_registry().read_source(source_key, req, config or {})
 
 
 def _source_summary(source_key: str, req: HttpRequest, config: dict | None = None):
+    """获取仪表盘数据源中的 summary 映射。
+
+    Args:
+        source_key: 已注册的数据源标识。
+        req: 当前 HTTP 请求。
+        config: 可选的数据源配置覆盖项。
+
+    Returns:
+        摘要字典，不存在时返回空字典。
+    """
     return _read_source(source_key, req, config).get("summary", {})
 
 
 def _source_items(source_key: str, req: HttpRequest, config: dict | None = None):
+    """获取仪表盘数据源中的 items 列表。
+
+    Args:
+        source_key: 已注册的数据源标识。
+        req: 当前 HTTP 请求。
+        config: 可选的数据源配置覆盖项。
+
+    Returns:
+        数据项列表，不存在时返回空列表。
+    """
     return _read_source(source_key, req, config).get("items", [])
 
 
 def get_overview(req: HttpRequest):
-    """获取总览信息"""
+    """返回仪表盘节点总览统计信息。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        包含总览统计数据的 DRF 成功响应。
+    """
     return api_success(data=_source_summary("dashboard.node_overview", req))
 
 
 def get_node_list(req: HttpRequest):
-    """获取仪表盘用节点列表"""
+    """返回仪表盘使用的精简节点列表。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        最多包含 5 条节点数据的 DRF 成功响应。
+    """
     return api_success(data=_source_items("dashboard.node_list", req, {"limit": 5}))
 
 
 def get_statistics(req: HttpRequest):
-    """获取统计信息"""
+    """返回 API 调用速率与告警趋势统计信息。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        包含统计字典数据的 DRF 成功响应。
+    """
     return api_success(data={
         'API_Speed': get_hourly_api_call_count(),
         "alarm_trend": get_alarm_trend()
@@ -53,15 +111,39 @@ def get_statistics(req: HttpRequest):
 
 
 def get_quick_stats(req: HttpRequest):
-    """获取仪表盘扩展态势数据"""
+    """返回仪表盘扩展态势统计数据。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        包含扩展态势摘要数据的 DRF 成功响应。
+    """
     return api_success(data=_source_summary("dashboard.quick_stats", req))
 
 
 def _request_user(req: HttpRequest):
+    """解析当前请求关联的用户对象。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        与请求身份对应的用户实例，不可用时返回 False 或 None。
+    """
     return get_user_by_id(get_user_id_from_request(req))
 
 
 def _has_permission(user, permission):
+    """检查用户是否拥有指定权限或全局通配权限。
+
+    Args:
+        user: 待校验的用户实例。
+        permission: 待校验的权限标识。
+
+    Returns:
+        有权限返回 True，否则返回 False。
+    """
     if not user:
         return False
     return (
@@ -72,11 +154,26 @@ def _has_permission(user, permission):
 
 
 def _query_params(req: HttpRequest):
-    """兼容 DRF 已校验请求与仪表盘注册表传入的普通请求。"""
+    """兼容返回 DRF 已校验查询参数或普通 Django GET 参数。
+
+    Args:
+        req: 带已校验查询参数的 DRF 请求或普通 Django HttpRequest。
+
+    Returns:
+        查询参数映射对象。
+    """
     return getattr(req, "validated_query_params", None) or req.GET
 
 
 def _task_limit(req: HttpRequest):
+    """解析并限制最近任务查询的数量上限参数。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        限制在 1 到 50 之间的整数上限（默认 20）。
+    """
     params = _query_params(req)
     try:
         return max(1, min(50, int(params.get("limit") or 20)))
@@ -85,12 +182,28 @@ def _task_limit(req: HttpRequest):
 
 
 def _task_source_filter(req: HttpRequest):
+    """解析可选的任务来源过滤参数。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        去除首尾空白后的来源标识字符串，未指定时返回 None。
+    """
     params = _query_params(req)
     source = str(params.get("source") or "").strip()
     return source or None
 
 
 def _visible_group_ids(user):
+    """返回指定用户可见的节点组 ID 列表。
+
+    Args:
+        user: 待评估的用户实例。
+
+    Returns:
+        可访问的节点组 ID 列表，用户为空时返回空列表。
+    """
     if not user:
         return []
     from src.apps.group.manager.repositories.group_access_repository import GroupAccessRepository
@@ -99,6 +212,14 @@ def _visible_group_ids(user):
 
 
 def _visible_node_uuids(user):
+    """返回指定用户可见的节点 UUID 列表，拥有全部可见权限时返回 None。
+
+    Args:
+        user: 待评估的用户实例。
+
+    Returns:
+        可访问的节点 UUID 列表，未认证时返回空列表，无限制时返回 None。
+    """
     if not user:
         return []
     from src.apps.node_manager.utils.nodeUtil import filter_user_available_nodes
@@ -109,6 +230,14 @@ def _visible_node_uuids(user):
 
 
 def _status_label(status):
+    """将内部任务状态码映射为显示文案。
+
+    Args:
+        status: 原始状态值。
+
+    Returns:
+        本地化状态文案，未映射时返回状态的字符串形式。
+    """
     labels = {
         "pending": "待执行",
         "queued": "排队中",
@@ -144,6 +273,26 @@ def _task_item(
     actor="",
     detail_url="",
 ):
+    """构建仪表盘任务流所需的统一任务字典。
+
+    Args:
+        source: 内部任务来源标识。
+        source_label: 任务来源显示名称。
+        task_id: 任务唯一标识。
+        name: 可读的任务名称。
+        status: 内部状态值。
+        sort_time: 用于倒序排序的时间对象。
+        created_at: 可选的任务创建时间。
+        started_at: 可选的任务开始时间。
+        finished_at: 可选的任务完成时间。
+        target: 可选的目标资源摘要字典。
+        progress: 可选的执行进度摘要字典。
+        actor: 可选的任务发起人用户名。
+        detail_url: 可选的任务详情前端路由。
+
+    Returns:
+        包含内部 ``_sort_time`` 键的标准化任务字典。
+    """
     return {
         "id": str(task_id),
         "source": source,
@@ -163,10 +312,27 @@ def _task_item(
 
 
 def _matches_source(source_filter, source):
+    """判断任务来源是否匹配当前过滤条件。
+
+    Args:
+        source_filter: 可选的来源过滤标识。
+        source: 候选任务来源标识。
+
+    Returns:
+        未设置过滤条件或来源匹配时返回 True。
+    """
     return not source_filter or source_filter == source
 
 
 def _task_sort_key(item):
+    """计算任务项用于排序的数值时间戳。
+
+    Args:
+        item: 标准化任务字典。
+
+    Returns:
+        ``_sort_time`` 对应的 Unix 时间戳浮点值，缺失或非法时返回 0。
+    """
     value = item.get("_sort_time")
     if not value:
         return 0
@@ -177,6 +343,16 @@ def _task_sort_key(item):
 
 
 def _group_task_items(user, limit, source_filter):
+    """加载当前用户可见的最近集群任务批次。
+
+    Args:
+        user: 请求任务的用户实例。
+        limit: 最多加载的记录数量。
+        source_filter: 可选的来源过滤标识。
+
+    Returns:
+        标准化的集群任务字典列表。
+    """
     source = "group_task"
     if not _matches_source(source_filter, source) or not _has_permission(user, PERM_CLUSTER_TASK):
         return []
@@ -218,6 +394,16 @@ def _group_task_items(user, limit, source_filter):
 
 
 def _cluster_command_items(user, limit, source_filter):
+    """加载当前用户可见的最近集群命令执行记录。
+
+    Args:
+        user: 请求任务的用户实例。
+        limit: 最多加载的记录数量。
+        source_filter: 可选的来源过滤标识。
+
+    Returns:
+        标准化的集群命令字典列表。
+    """
     source = "cluster_command"
     if not _matches_source(source_filter, source) or not _has_permission(user, PERM_COMMAND_READ):
         return []
@@ -257,6 +443,16 @@ def _cluster_command_items(user, limit, source_filter):
 
 
 def _file_distribution_items(user, limit, source_filter):
+    """加载当前用户可见的最近文件分发任务。
+
+    Args:
+        user: 请求任务的用户实例。
+        limit: 最多加载的记录数量。
+        source_filter: 可选的来源过滤标识。
+
+    Returns:
+        标准化的文件分发任务字典列表。
+    """
     source = "file_distribution"
     if not _matches_source(source_filter, source) or not _has_permission(user, PERM_CLUSTER_FILE_SEND):
         return []
@@ -292,6 +488,16 @@ def _file_distribution_items(user, limit, source_filter):
 
 
 def _container_image_items(user, limit, source_filter):
+    """在用户具备权限时加载最近的容器镜像导入与构建任务。
+
+    Args:
+        user: 请求任务的用户实例。
+        limit: 每类任务最多加载的记录数量。
+        source_filter: 可选的来源过滤标识。
+
+    Returns:
+        标准化的容器镜像任务字典列表。
+    """
     if not _has_permission(user, PERM_MANAGE_CONTAINER_IMAGE):
         return []
 
@@ -339,6 +545,16 @@ def _container_image_items(user, limit, source_filter):
 
 
 def _node_install_items(user, limit, source_filter):
+    """加载当前用户可见的最近节点安装任务。
+
+    Args:
+        user: 请求任务的用户实例。
+        limit: 最多加载的记录数量。
+        source_filter: 可选的来源过滤标识。
+
+    Returns:
+        标准化的节点安装任务字典列表。
+    """
     source = "node_install"
     if not _matches_source(source_filter, source) or not _has_permission(user, PERM_EDIT_NODE):
         return []
@@ -371,7 +587,16 @@ def _node_install_items(user, limit, source_filter):
 
 
 def collect_recent_tasks(req: HttpRequest, limit: int | None = None, source_filter: str | None = None):
-    """聚合当前用户可见的最近任务。"""
+    """聚合当前用户可见的各来源最近任务。
+
+    Args:
+        req: 当前 HTTP 请求。
+        limit: 可选的返回数量上限（限制在 1..50）。
+        source_filter: 可选的任务来源过滤标识。
+
+    Returns:
+        按时间从新到旧排序的标准化任务字典列表。
+    """
     user = _request_user(req)
     limit = max(1, min(50, int(limit or _task_limit(req))))
     source_filter = str(source_filter or _task_source_filter(req) or "").strip() or None
@@ -395,6 +620,13 @@ def collect_recent_tasks(req: HttpRequest, limit: int | None = None, source_filt
 
 
 def get_tasks(req: HttpRequest):
-    """获取仪表盘最近任务流。"""
+    """返回仪表盘最近任务流。
+
+    Args:
+        req: 当前 HTTP 请求。
+
+    Returns:
+        包含聚合后最近任务列表的 DRF 成功响应。
+    """
     result = collect_recent_tasks(req)
     return api_success(data=result)

@@ -1,2 +1,2 @@
-"""Bounded worker queue app skeleton."""
+"""有界 Worker 任务队列应用骨架。"""
 

@@ -126,7 +126,14 @@ def _sync_all_online_nodes() -> None:
 
 
 def _normalize_registry_url(url: str) -> str:
-    """标准化仓库地址：去除协议前缀，统一 Docker Hub 地址为 docker.io。"""
+    """标准化仓库地址：去除协议前缀，统一 Docker Hub 地址为 docker.io。
+
+    Args:
+        url: 原始仓库地址。
+
+    Returns:
+        标准化后的仓库主机地址。
+    """
     url = (url or "").strip()
     if url.startswith("https://"):
         url = url[len("https://"):]
@@ -144,6 +151,13 @@ def _server_address_for_docker(registry_url: str, protocol: str) -> str:
     Docker Engine 期望的格式：
     - Docker Hub: https://index.docker.io/v1/
     - 其他仓库: {protocol}://{host}
+
+    Args:
+        registry_url: 仓库地址。
+        protocol: 协议名称（``http`` 或 ``https``）。
+
+    Returns:
+        Docker AuthConfig 格式的服务地址。
     """
     normalized = _normalize_registry_url(registry_url)
     if normalized in DOCKER_HUB_ALIASES or normalized == "docker.io":
@@ -152,7 +166,17 @@ def _server_address_for_docker(registry_url: str, protocol: str) -> str:
 
 
 def _validate_registry_url(registry_url: str) -> str:
-    """校验仓库地址格式并返回标准化后的地址。"""
+    """校验仓库地址格式并返回标准化后的地址。
+
+    Args:
+        registry_url: 待校验的仓库地址。
+
+    Returns:
+        标准化后的仓库地址。
+
+    Raises:
+        ValueError: 仓库地址为空或格式不合法。
+    """
     normalized = _normalize_registry_url(registry_url)
     if not normalized or not REGISTRY_URL_RE.match(normalized):
         raise ValueError("仓库地址格式不正确")
@@ -160,7 +184,14 @@ def _validate_registry_url(registry_url: str) -> str:
 
 
 def _check_ssrf(registry_url: str) -> None:
-    """检查仓库地址是否存在 SSRF 风险。"""
+    """检查仓库地址是否存在 SSRF 风险。
+
+    Args:
+        registry_url: 待校验的仓库地址。
+
+    Raises:
+        ValueError: 目标主机被出站安全规则拦截。
+    """
     host = _normalize_registry_url(registry_url).split(":")[0]
     try:
         assert_outbound_host(host)
@@ -347,7 +378,14 @@ def _verify_bearer_auth(
 
 
 def _parse_www_authenticate(header: str) -> dict:
-    """解析 WWW-Authenticate 头。"""
+    """解析 WWW-Authenticate 头。
+
+    Args:
+        header: HTTP ``WWW-Authenticate`` 响应头文本。
+
+    Returns:
+        包含认证方案和键值对参数的字典。
+    """
     if not header:
         return {}
     scheme, _, params = header.partition(" ")
@@ -373,7 +411,15 @@ def _parse_www_authenticate(header: str) -> dict:
 
 
 def _require_permission(user, permission_code: str = "container_image.registry.manage") -> None:
-    """检查用户是否拥有指定权限。"""
+    """检查用户是否拥有指定权限。
+
+    Args:
+        user: 当前用户对象。
+        permission_code: 待校验的权限编码。
+
+    Raises:
+        PermissionError: 用户未登录或缺少所需权限。
+    """
     if not user:
         raise PermissionError("账户未登录")
     if not authz.check_user_permission(user, permission_code):
@@ -407,7 +453,14 @@ def list_registry_accounts(request, *, node_uuid: str | None = None) -> dict:
 
 
 def models_Q_scope_global_or_node(node_uuid: str):
-    """构建全局或指定节点的 Q 查询。"""
+    """构建全局或指定节点的 Q 查询。
+
+    Args:
+        node_uuid: 目标节点 UUID。
+
+    Returns:
+        匹配全局账户或该节点专属账户的 Django ``Q`` 对象。
+    """
     from django.db.models import Q
     node = get_node_by_uuid(node_uuid)
     node_id = node.id if node else -1

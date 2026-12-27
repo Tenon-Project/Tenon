@@ -26,7 +26,11 @@ TS_MAX = 1_799_001_000_000
 
 
 def _seed_fallback_rows(ts: int = TS_MIN):
-    """造降级表样本：1 节点 usage/cpu_core/network + 1 条按进程加速器。"""
+    """造降级表样本：1 节点 usage/cpu_core/network + 1 条按进程加速器。
+
+    Args:
+        ts: 样本毫秒时间戳。
+    """
     TelemetryNodeUsage.objects.create(
         node_uuid=NODE_UUID, ts=ts, cpu_usage=37, memory_used=2048,
         swap_used=0, disk_io_read=1024, disk_io_write=2048,
@@ -49,6 +53,7 @@ class FallbackReadAlignmentTests(TransactionTestCase):
     """未配置模式下 6 族降级读取 + 大屏/插件读面对齐。"""
 
     def setUp(self):
+        """清空降级表样本并删除降级状态缓存键。"""
         for model in (
             TelemetryNodeUsage, TelemetryCpuCoreUsage, TelemetryNetworkUsage,
             TelemetryAcceleratorProcess,
@@ -60,6 +65,7 @@ class FallbackReadAlignmentTests(TransactionTestCase):
         cache.delete(node_base_info_cache_key)
 
     def tearDown(self):
+        """清理降级状态缓存键。"""
         from django.core.cache import cache
 
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
@@ -114,7 +120,14 @@ class FallbackReadAlignmentTests(TransactionTestCase):
 
 
 class _PatchUnconfigured:
+    """将 TDengine 临时切换为未配置降级模式的上下文管理器。"""
+
     def __enter__(self):
+        """进入上下文并屏蔽 TDengine 启用状态及降级键。
+
+        Returns:
+            上下文管理器实例本身。
+        """
         self._patcher = pytest.MonkeyPatch()
         self._patcher.setattr(
             degradation, 'is_tdengine_enabled', lambda: False, raising=False)
@@ -124,11 +137,24 @@ class _PatchUnconfigured:
         return self
 
     def __exit__(self, *exc):
+        """退出上下文并撤销 MonkeyPatch 补丁。
+
+        Args:
+            *exc: 异常三元组。
+
+        Returns:
+            恒为 False，不吞掉异常。
+        """
         self._patcher.undo()
         return False
 
 
 def patch_degradation_unconfigured():
+    """创建模拟 TDengine 未配置的上下文管理器。
+
+    Returns:
+        ``_PatchUnconfigured`` 实例。
+    """
     return _PatchUnconfigured()
 
 
@@ -144,6 +170,11 @@ class TestPluginTelemetryFallbackRead:
     """插件遥测查询面 6 族降级读取（此前仅 st_plugin_metric/st_node_accelerator）。"""
 
     def _adapter(self):
+        """构造声明了全部 6 族超级表读取权限的适配器。
+
+        Returns:
+            ``TelemetryPortAdapter`` 测试实例。
+        """
         from src.apps.plugin.core.port_adapters import TelemetryPortAdapter
         from src.apps.plugin.ports.telemetry import TelemetryAccessSpec
 
@@ -164,18 +195,32 @@ class TestPluginTelemetryFallbackRead:
         )
 
     def _actor(self):
+        """构造超级管理员调用主体上下文。
+
+        Returns:
+            ``ActorContext`` 测试实例。
+        """
         from src.apps.plugin.ports.command import ActorContext
 
         return ActorContext(user_id=1, is_superuser=True)
 
     def _range(self):
+        """构造覆盖测试样本的时间范围。
+
+        Returns:
+            ``TelemetryTimeRange`` 实例。
+        """
         from src.apps.plugin.ports.telemetry import TelemetryTimeRange
 
         return TelemetryTimeRange(
             start_ts=TS_MIN // 1000, end_ts=TS_MAX // 1000)
 
     def test_usage_cpu_core_network_fallback_read(self, t_cfg):
-        """落表的 usage/cpu_core/network 三族降级读取返回数据行。"""
+        """落表的 usage/cpu_core/network 三族降级读取返回数据行。
+
+        Args:
+            t_cfg: TDengine 未配置上下文 fixture。
+        """
         _seed_fallback_rows()
         from src.apps.plugin.ports.telemetry import TelemetryFilter
 
@@ -212,7 +257,11 @@ class TestPluginTelemetryFallbackRead:
             TelemetryPortAdapter.reset()
 
     def test_accelerator_process_fallback_read(self, t_cfg):
-        """st_node_accelerator_process 降级读取（此前无降级读函数）。"""
+        """st_node_accelerator_process 降级读取（此前无降级读函数）。
+
+        Args:
+            t_cfg: TDengine 未配置上下文 fixture。
+        """
         _seed_fallback_rows()
         from src.apps.plugin.ports.telemetry import TelemetryFilter
 
@@ -238,7 +287,11 @@ class TestPluginTelemetryFallbackRead:
             TelemetryPortAdapter.reset()
 
     def test_fallback_rejects_aggregation_and_unknown_op(self, t_cfg):
-        """主库无等价形态：聚合 / 比较过滤明确抛错而非读 TDengine 或假数据。"""
+        """主库无等价形态：聚合 / 比较过滤明确抛错而非读 TDengine 或假数据。
+
+        Args:
+            t_cfg: TDengine 未配置上下文 fixture。
+        """
         _seed_fallback_rows()
         from src.apps.plugin.ports.telemetry import (
             TelemetryAggregation,

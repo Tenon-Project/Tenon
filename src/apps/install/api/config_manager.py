@@ -38,6 +38,8 @@ SENSITIVE_CONFIG_FIELDS = MappingProxyType({
 
 @dataclass(frozen=True)
 class DatabaseConfig:
+    """不可变的数据库连接配置。"""
+
     type: str = 'sqlite'
     host: str = ''
     port: int = 3306
@@ -49,6 +51,14 @@ class DatabaseConfig:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'DatabaseConfig':
+        """从原始映射构建 DatabaseConfig。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 DatabaseConfig 实例。
+        """
         data = payload or {}
         db_type = _str_value(data.get('type'), 'sqlite')
         default_port = 2881 if db_type == 'oceanbase' else 3306 if db_type == 'mysql' else 5432 if db_type == 'postgresql' else 3306
@@ -66,6 +76,8 @@ class DatabaseConfig:
 
 @dataclass(frozen=True)
 class RedisConfig:
+    """不可变的 Redis 连接配置。"""
+
     host: str = 'localhost'
     port: int = 6379
     password: str = ''
@@ -74,6 +86,14 @@ class RedisConfig:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'RedisConfig':
+        """从原始映射构建 RedisConfig。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 RedisConfig 实例。
+        """
         data = payload or {}
         return cls(
             host=_str_value(data.get('host'), 'localhost'),
@@ -86,6 +106,8 @@ class RedisConfig:
 
 @dataclass(frozen=True)
 class S3Config:
+    """不可变的 S3 兼容对象存储配置。"""
+
     # 空 endpoint 即本地文件系统模式（apps.s3_storage 降级层）。
     endpoint: str = ''
     public_endpoint: str = ''
@@ -97,6 +119,14 @@ class S3Config:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'S3Config':
+        """从原始映射构建 S3Config。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 S3Config 实例。
+        """
         data = payload or {}
         return cls(
             endpoint=_str_value(data.get('endpoint'), ''),
@@ -111,6 +141,8 @@ class S3Config:
 
 @dataclass(frozen=True)
 class TDengineConfig:
+    """不可变的 TDengine 时序数据库配置。"""
+
     # 空 URL 即主库模式（遥测写降级表，不做 TDengine 回迁）。
     url: str = ''
     user: str = 'root'
@@ -120,6 +152,14 @@ class TDengineConfig:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'TDengineConfig':
+        """从原始映射构建 TDengineConfig。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 TDengineConfig 实例。
+        """
         data = payload or {}
         return cls(
             url=_str_value(data.get('url'), ''),
@@ -132,6 +172,8 @@ class TDengineConfig:
 
 @dataclass(frozen=True)
 class ContainerRegistryConfig:
+    """不可变的容器镜像仓库配置。"""
+
     host: str = 'localhost:5000'
     scheme: str = 'http'
     service_url: str = 'http://registry:5000'
@@ -141,6 +183,14 @@ class ContainerRegistryConfig:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'ContainerRegistryConfig':
+        """从原始映射构建 ContainerRegistryConfig。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 ContainerRegistryConfig 实例。
+        """
         data = payload or {}
         return cls(
             host=_str_value(data.get('host'), 'localhost:5000'),
@@ -154,12 +204,22 @@ class ContainerRegistryConfig:
 
 @dataclass(frozen=True)
 class SecurityConfig:
+    """不可变的安全密钥配置。"""
+
     django_secret_key: str = ''
     jwt_secret: str = ''
     bundle_signing_private_key: str = ''
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'SecurityConfig':
+        """从原始映射构建 SecurityConfig。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 SecurityConfig 实例。
+        """
         data = payload or {}
         return cls(
             django_secret_key=_str_value(data.get('django_secret_key'), ''),
@@ -170,6 +230,8 @@ class SecurityConfig:
 
 @dataclass(frozen=True)
 class InstallConfig:
+    """顶层不可变的安装配置容器。"""
+
     database: DatabaseConfig = DatabaseConfig()
     redis: RedisConfig = RedisConfig()
     s3: S3Config = S3Config()
@@ -180,6 +242,14 @@ class InstallConfig:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> 'InstallConfig':
+        """从原始映射构建 InstallConfig。
+
+        Args:
+            payload: 原始配置映射；为 None 时使用默认值。
+
+        Returns:
+            解析后的 InstallConfig 实例。
+        """
         data = payload or {}
         return cls(
             database=DatabaseConfig.from_mapping(_mapping_value(data.get('database'))),
@@ -193,9 +263,22 @@ class InstallConfig:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        """将当前配置转换为嵌套普通字典。
+
+        Returns:
+            包含全部配置节的字典表示。
+        """
         return asdict(self)
 
     def with_updates(self, updates: 'InstallConfig | Mapping[str, Any]') -> 'InstallConfig':
+        """返回应用了指定配置节更新后的副本。
+
+        Args:
+            updates: 替换用的 InstallConfig 实例，或包含部分配置节的映射。
+
+        Returns:
+            更新后的 InstallConfig 实例。
+        """
         if isinstance(updates, InstallConfig):
             return updates
         data = updates or {}
@@ -223,12 +306,23 @@ DEFAULT_CONFIG = InstallConfig()
 
 @dataclass(frozen=True)
 class InstallConfigDocument:
-    """配置文件读取结果。对业务层只暴露 typed config 和文件中显式出现的字段集合。"""
+    """配置文件读取结果。
+
+    对业务层只暴露类型化配置和文件中显式出现的字段集合。
+    """
 
     config: InstallConfig
     section_keys: Mapping[str, frozenset[str]]
 
     def keys_for(self, section: str) -> frozenset[str]:
+        """返回指定配置节在配置文件中显式存在的键集合。
+
+        Args:
+            section: 配置节名称。
+
+        Returns:
+            文件中该配置节包含的键的冻结集合。
+        """
         if section == 's3' and not self.section_keys.get('s3'):
             # 旧段名 `minio` 兼容：历史 config.json 的存储字段挂在 minio 节
             return self.section_keys.get('minio', frozenset())
@@ -236,20 +330,47 @@ class InstallConfigDocument:
 
 
 def _ensure_data_dir():
+    """确保配置文件所在的父目录存在。"""
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 def _mapping_value(value: Any) -> Mapping[str, Any]:
+    """当输入为映射时原样返回，否则返回空字典。
+
+    Args:
+        value: 待检查的对象。
+
+    Returns:
+        原映射对象或空字典。
+    """
     return value if isinstance(value, Mapping) else {}
 
 
 def _str_value(value: Any, default: str) -> str:
+    """将值转换为字符串；为 None 时返回默认值。
+
+    Args:
+        value: 原始值。
+        default: 当值为 None 时的回退字符串。
+
+    Returns:
+        转换后的字符串或默认值。
+    """
     if value is None:
         return default
     return str(value)
 
 
 def _int_value(value: Any, default: int) -> int:
+    """将值转换为整数；为空或解析失败时返回默认值。
+
+    Args:
+        value: 原始值。
+        default: 为空或无法解析时的回退整数。
+
+    Returns:
+        解析后的整数或默认值。
+    """
     if value in (None, ''):
         return default
     try:
@@ -259,6 +380,11 @@ def _int_value(value: Any, default: int) -> int:
 
 
 def _read_config_payload() -> dict[str, Any]:
+    """从配置文件读取原始 JSON 字典。
+
+    Returns:
+        磁盘上的配置字典；文件不存在或读取失败时返回空字典。
+    """
     _ensure_data_dir()
     if CONFIG_FILE.exists():
         try:
@@ -278,8 +404,12 @@ def _install_config_cipher(bootstrap_key: bytes | None = None) -> tuple[Symmetri
     ``django_secret_key`` 的生成，因此不会在重装/轮换后失效；早期部署没有该
     字段时仍可解密旧配置。
 
-    :param bootstrap_key: 调用方已解析出的根密钥材料（32 字节原始密钥或其
-        urlsafe-base64 编码）；写入新配置时必须显式传入。
+    Args:
+        bootstrap_key: 调用方已解析出的根密钥材料（32 字节原始密钥或其
+            urlsafe-base64 编码）；写入新配置时必须显式传入。
+
+    Returns:
+        二元组 ``(SymmetricCipher, legacy_fernet_key_bytes)``。
     """
     if bootstrap_key:
         raw = bootstrap_key
@@ -305,7 +435,14 @@ def _install_config_cipher(bootstrap_key: bytes | None = None) -> tuple[Symmetri
 
 
 def _bootstrap_key_material(encoded_key: str | None = None) -> bytes:
-    """读取配置自举根密钥材料；缺失或非法时返回空字节。"""
+    """读取并校验配置自举根密钥材料。
+
+    Args:
+        encoded_key: 可选的 base64url 编码密钥文本；省略时从磁盘读取。
+
+    Returns:
+        base64url 编码的 32 字节密钥；缺失或非法时返回空字节。
+    """
     if encoded_key is None:
         raw_value = _read_config_payload().get("security") or {}
         encoded_key = raw_value.get(BOOTSTRAP_KEY_FIELD) if isinstance(raw_value, Mapping) else None
@@ -319,7 +456,11 @@ def _bootstrap_key_material(encoded_key: str | None = None) -> bytes:
 
 
 def generate_config_encryption_key() -> str:
-    """生成配置自举根密钥（32 字节，base64url 文本）。"""
+    """生成配置自举根密钥（32 字节，base64url 文本）。
+
+    Returns:
+        base64url 编码的 32 字节随机密钥字符串。
+    """
     return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
 
 
@@ -330,12 +471,23 @@ def generate_bundle_signing_private_key() -> str:
     ``apps.plugin.core.node_bundle_signing.NodePluginBundleSigner._load_private_key``
     的 base64 分支格式一致，安装流程写入 ``data/config.json`` 的 security 节后
     由签名器在运行时读取。
+
+    Returns:
+        base64 编码的 32 字节随机种子字符串。
     """
     seed = secrets.token_bytes(32)
     return base64.b64encode(seed).decode("ascii")
 
 
 def _is_encrypted_value(value: Any) -> bool:
+    """判断配置字段值是否为加密信封结构。
+
+    Args:
+        value: 待检查的配置字段值。
+
+    Returns:
+        值包含受支持的加密标记及版本时返回 True。
+    """
     if not isinstance(value, Mapping):
         return False
     return any(
@@ -345,6 +497,15 @@ def _is_encrypted_value(value: Any) -> bool:
 
 
 def encrypt_config_secret(value: Any, bootstrap_key: bytes | None = None) -> Any:
+    """对尚未加密的单个配置敏感字段值进行加密。
+
+    Args:
+        value: 明文值或已有的加密信封。
+        bootstrap_key: 可选的显式自举根密钥字节。
+
+    Returns:
+        加密后的信封字典；若值为空或已加密则原样返回。
+    """
     if value in (None, "") or _is_encrypted_value(value):
         return value
     cipher, _ = _install_config_cipher(bootstrap_key)
@@ -356,6 +517,14 @@ def encrypt_config_secret(value: Any, bootstrap_key: bytes | None = None) -> Any
 
 
 def decrypt_config_secret(value: Any) -> Any:
+    """解密单个加密的配置敏感字段信封。
+
+    Args:
+        value: 加密信封或明文值。
+
+    Returns:
+        解密后的字符串；未加密时原样返回，解密失败时返回空字符串。
+    """
     if not _is_encrypted_value(value):
         return value
     cipher, legacy_key = _install_config_cipher()
@@ -372,6 +541,15 @@ def _encrypt_sensitive_payload(
     payload: Mapping[str, Any],
     bootstrap_key: bytes | None = None,
 ) -> dict[str, Any]:
+    """返回加密全部已声明敏感字段后的载荷副本。
+
+    Args:
+        payload: 原始配置字典。
+        bootstrap_key: 可选的显式自举根密钥字节。
+
+    Returns:
+        敏感字段已加密的新字典。
+    """
     encrypted_payload = dict(payload or {})
     for section, fields in SENSITIVE_CONFIG_FIELDS.items():
         section_payload = encrypted_payload.get(section)
@@ -386,6 +564,14 @@ def _encrypt_sensitive_payload(
 
 
 def _decrypt_sensitive_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """返回解密全部已声明敏感字段后的载荷副本。
+
+    Args:
+        payload: 从磁盘读取的原始配置字典。
+
+    Returns:
+        敏感字段已解密的新字典。
+    """
     decrypted_payload = dict(payload or {})
     for section, fields in SENSITIVE_CONFIG_FIELDS.items():
         section_payload = decrypted_payload.get(section)
@@ -400,6 +586,11 @@ def _decrypt_sensitive_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _load_config_document() -> InstallConfigDocument:
+    """加载并解密配置文件，封装为 InstallConfigDocument。
+
+    Returns:
+        包含类型化配置与各配置节显式键集合的文档对象。
+    """
     raw_payload = _read_config_payload()
     payload = _decrypt_sensitive_payload(raw_payload)
     section_keys = {
@@ -413,6 +604,11 @@ def _load_config_document() -> InstallConfigDocument:
 
 
 def read_config() -> InstallConfig:
+    """读取并返回已解密的安装配置。
+
+    Returns:
+        从磁盘加载的类型化 InstallConfig 实例。
+    """
     return _load_config_document().config
 
 
@@ -422,6 +618,9 @@ def write_config(config: InstallConfig | Mapping[str, Any]):
     自举根密钥必须先落盘，否则首次安装时加密器读不到它、会回落到当前进程的
     ``SECRET_KEY``；等下次启动改用新的 ``django_secret_key`` 后，全部密文都
     不可读。这里固定为"先确保根密钥存在，再加密业务字段"的顺序。
+
+    Args:
+        config: 待持久化的完整 InstallConfig 或部分配置节更新映射。
     """
     _ensure_data_dir()
     existing = read_config()
@@ -439,6 +638,12 @@ def _ensure_bootstrap_key(payload: dict[str, Any]) -> dict[str, Any]:
 
     重装会带来全新的 ``django_secret_key``；若此时也换掉根密钥，此前用旧根
     密钥加密的业务密文将全部不可读。因此根密钥一旦存在就必须原样保留。
+
+    Args:
+        payload: 待更新的配置载荷字典。
+
+    Returns:
+        已确保包含 ``security.config_encryption_key`` 的配置载荷字典。
     """
     existing_security = _read_config_payload().get('security') or {}
     existing_key = (
@@ -464,7 +669,14 @@ def _chmod_config_file() -> None:
 
 
 def parse_database_url(url: str) -> DatabaseConfig | None:
-    """解析 DATABASE_URL 为 typed config。"""
+    """解析 ``DATABASE_URL`` 为类型化 DatabaseConfig。
+
+    Args:
+        url: 数据库连接 URL 字符串。
+
+    Returns:
+        解析后的 DatabaseConfig；为空、类型不支持或格式非法时返回 None。
+    """
     if not url:
         return None
     try:
@@ -493,7 +705,14 @@ def parse_database_url(url: str) -> DatabaseConfig | None:
 
 
 def parse_redis_url(url: str) -> RedisConfig | None:
-    """解析 REDIS_URL 为 typed config。"""
+    """解析 ``REDIS_URL`` 为类型化 RedisConfig。
+
+    Args:
+        url: Redis 连接 URL 字符串。
+
+    Returns:
+        解析后的 RedisConfig；为空或格式非法时返回 None。
+    """
     if not url:
         return None
     try:
@@ -510,6 +729,15 @@ def parse_redis_url(url: str) -> RedisConfig | None:
 
 
 def parse_bool(value, default=False) -> bool:
+    """将类布尔值解析为 bool。
+
+    Args:
+        value: 输入值（bool、字符串、整数或 None）。
+        default: 输入为 None 时返回的默认值。
+
+    Returns:
+        解析后的布尔值。
+    """
     if value is None:
         return default
     if isinstance(value, bool):
@@ -518,7 +746,15 @@ def parse_bool(value, default=False) -> bool:
 
 
 def build_database_url(db_type: str, config: DatabaseConfig | Mapping[str, Any]) -> str:
-    """构建 DATABASE_URL。"""
+    """构建数据库连接 URL 字符串。
+
+    Args:
+        db_type: 数据库后端类型（sqlite、mysql、oceanbase、postgresql）。
+        config: DatabaseConfig 实例或连接参数映射。
+
+    Returns:
+        格式化的数据库 URL；SQLite 或不支持的类型返回空字符串。
+    """
     db_config = config if isinstance(config, DatabaseConfig) else DatabaseConfig.from_mapping(config)
     if db_type == 'sqlite':
         return ''
@@ -537,7 +773,14 @@ def build_database_url(db_type: str, config: DatabaseConfig | Mapping[str, Any])
 
 
 def build_redis_url(config: RedisConfig | Mapping[str, Any]) -> str:
-    """构建 REDIS_URL。"""
+    """构建 Redis 连接 URL 字符串。
+
+    Args:
+        config: RedisConfig 实例或连接参数映射。
+
+    Returns:
+        格式化的 ``redis://`` URL 字符串。
+    """
     redis_config = config if isinstance(config, RedisConfig) else RedisConfig.from_mapping(config)
     host = redis_config.host or 'localhost'
     port = redis_config.port or 6379
@@ -549,7 +792,11 @@ def build_redis_url(config: RedisConfig | Mapping[str, Any]) -> str:
 
 
 def get_env_defaults() -> InstallConfig:
-    """从环境变量获取默认值。"""
+    """从环境变量构建默认安装配置。
+
+    Returns:
+        填充了环境变量与默认值的 InstallConfig 实例。
+    """
     defaults = DEFAULT_CONFIG
 
     db_url = os.getenv('OCEANBASE_URL', '') or os.getenv('DATABASE_URL', '')
@@ -613,6 +860,16 @@ def get_env_defaults() -> InstallConfig:
 
 
 def _merge_section(env_section, file_section, stored_keys: frozenset[str] | set[str]) -> dict[str, Any]:
+    """合并环境变量默认值与配置文件中显式保存的非空字段。
+
+    Args:
+        env_section: 来自环境变量的默认配置节 dataclass。
+        file_section: 从磁盘读取的配置节 dataclass。
+        stored_keys: 配置文件中该节显式出现的键集合。
+
+    Returns:
+        以文件值为优先的合并配置节字典。
+    """
     env_payload = asdict(env_section)
     file_payload = asdict(file_section)
     return {
@@ -622,7 +879,14 @@ def _merge_section(env_section, file_section, stored_keys: frozenset[str] | set[
 
 
 def _redact_initial_form_secrets(payload: dict[str, Any]) -> dict[str, Any]:
-    """清理安装初始表单中的敏感值，避免未认证页面泄露环境变量或配置文件 secret。"""
+    """清理安装初始表单中的敏感值，避免未认证页面泄露环境变量或配置文件 secret。
+
+    Args:
+        payload: 按配置节组织的合并初始表单字典。
+
+    Returns:
+        敏感字段已置为空字符串的载荷副本。
+    """
     redacted = {
         section: dict(values) if isinstance(values, Mapping) else values
         for section, values in payload.items()
@@ -638,7 +902,11 @@ def _redact_initial_form_secrets(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_initial_form_data() -> dict:
-    """获取表单初始数据（配置文件优先，环境变量兜底）。"""
+    """获取表单初始数据（配置文件优先，环境变量兜底）。
+
+    Returns:
+        各安装配置节的脱敏初始值字典。
+    """
     env_defaults = get_env_defaults()
     document = _load_config_document()
     config = document.config

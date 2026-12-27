@@ -1,4 +1,4 @@
-"""Embedded low-load worker mode."""
+"""嵌入式低负载 Worker 运行模式。"""
 from __future__ import annotations
 
 import threading
@@ -12,10 +12,9 @@ from src.apps.workers.task_queue import get_all_handlers
 
 
 class EmbeddedWorker:
-    """Run a bounded set of worker queues inside the Django process.
+    """在 Django 进程内运行有界数量的 Worker 队列。
 
-    This is intended for local DEBUG + SQLite development only. Production
-    should use standalone worker processes.
+    仅用于本地 DEBUG + SQLite 开发环境；生产环境应使用独立 Worker 进程。
     """
 
     def __init__(
@@ -26,6 +25,14 @@ class EmbeddedWorker:
         poll_interval: float = 1,
         poll_timeout: int = 1,
     ):
+        """按有界队列配置初始化嵌入式 Worker。
+
+        Args:
+            queues: 要消费的队列名称序列。
+            max_concurrent: 允许并发消费的最大队列数。
+            poll_interval: 空闲轮询间隔秒数。
+            poll_timeout: 队列认领超时秒数。
+        """
         self.queues = tuple(dict.fromkeys(str(q).strip() for q in queues if str(q).strip()))
         self.max_concurrent = max(1, int(max_concurrent or 1))
         self.poll_interval = float(poll_interval or 1)
@@ -37,6 +44,11 @@ class EmbeddedWorker:
         self.started = False
 
     def start(self):
+        """启动选定队列的守护线程以及网关流消费者。
+
+        Returns:
+            当前 ``EmbeddedWorker`` 实例。
+        """
         if self.started:
             return self
         handlers = get_all_handlers()
@@ -58,6 +70,12 @@ class EmbeddedWorker:
         return self
 
     def stop(self, *, join: bool = False, timeout: float | None = None):
+        """通知所有嵌入式运行器和流消费者停止。
+
+        Args:
+            join: 是否等待 Worker 线程结束。
+            timeout: 等待每个线程退出时的可选超时秒数。
+        """
         if not self.started:
             return
         for runner in self.runners:

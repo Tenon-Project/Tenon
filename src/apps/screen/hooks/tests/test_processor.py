@@ -3,7 +3,10 @@ from src.apps.screen.hooks.types import PanelAction, StatAction, PanelHookConfig
 
 
 class TestProcessScreenData:
+    """测试 ``process_screen_data`` 的数据转换链与字段保留行为。"""
+
     def test_transform_data_chain(self):
+        """验证多个 ``transform_data`` Hook 按顺序链式生效。"""
         from src.apps.screen.hooks.registry import ScreenHookRegistry
         registry = ScreenHookRegistry()
         registry.register_hook('plugin-a', 'transform_data', lambda d: {**d, 'top': {**d.get('top', {}), 'extra': 1}})
@@ -15,6 +18,7 @@ class TestProcessScreenData:
         assert result['body']['extra'] == 2
 
     def test_transform_data_preserves_structure(self):
+        """验证数据转换后保留基础结构与插件布局键。"""
         from src.apps.screen.hooks.registry import ScreenHookRegistry
         registry = ScreenHookRegistry()
         registry.register_hook('plugin-a', 'transform_data', lambda d: d)
@@ -28,6 +32,7 @@ class TestProcessScreenData:
         assert 'plugin_stats' in result
 
     def test_process_screen_data_preserves_extra_data_sections(self):
+        """验证处理过程不会丢弃趋势、站点状态和事件等扩展数据段。"""
         raw = {
             'top': {'node_count': 1},
             'body': {'cpu': []},
@@ -45,7 +50,10 @@ class TestProcessScreenData:
 
 
 class TestResolvePanelLayout:
+    """测试 ``resolve_panel_layout`` 的动作解析与冲突解决规则。"""
+
     def test_hide_panel(self):
+        """验证隐藏面板操作将目标加入 ``hidden`` 列表。"""
         hooks = [{
             'plugin_id': 'plugin-a',
             'config': PanelHookConfig(action=PanelAction.HIDE, target='network'),
@@ -55,6 +63,7 @@ class TestResolvePanelLayout:
         assert 'network' in result.hidden
 
     def test_replace_panel(self):
+        """验证替换面板操作记录目标面板的替换配置。"""
         hooks = [{
             'plugin_id': 'plugin-a',
             'config': PanelHookConfig(action=PanelAction.REPLACE, target='cpu', id='gpu-panel', title='GPU'),
@@ -65,6 +74,7 @@ class TestResolvePanelLayout:
         assert result.replaced['cpu']['id'] == 'gpu-panel'
 
     def test_add_panel(self):
+        """验证新增面板操作将配置加入 ``added`` 列表。"""
         hooks = [{
             'plugin_id': 'plugin-a',
             'config': PanelHookConfig(action=PanelAction.ADD, id='gpu-panel', title='GPU', entry_file='Gpu.vue'),
@@ -75,6 +85,7 @@ class TestResolvePanelLayout:
         assert result.added[0]['id'] == 'gpu-panel'
 
     def test_priority_conflict(self):
+        """验证同一面板冲突时高优先级 Hook 获胜。"""
         hooks = [
             {
                 'plugin_id': 'plugin-a',
@@ -92,6 +103,7 @@ class TestResolvePanelLayout:
         assert result.replaced['cpu']['id'] == 'gpu-b'
 
     def test_same_priority_first_wins(self):
+        """验证优先级相同时先启用的 Hook 获胜。"""
         hooks = [
             {
                 'plugin_id': 'plugin-a',
@@ -109,6 +121,7 @@ class TestResolvePanelLayout:
         assert result.replaced['cpu']['id'] == 'gpu-a'
 
     def test_hidden_panel_not_replaceable(self):
+        """验证已被隐藏的面板不会被更低优先级的替换操作覆盖。"""
         hooks = [
             {
                 'plugin_id': 'plugin-a',
@@ -127,7 +140,10 @@ class TestResolvePanelLayout:
 
 
 class TestResolveStatLayout:
+    """测试 ``resolve_stat_layout`` 的隐藏与排序行为。"""
+
     def test_hide_stat(self):
+        """验证隐藏统计卡片操作将目标加入 ``hidden`` 列表。"""
         hooks = [{
             'plugin_id': 'plugin-a',
             'config': StatHookConfig(action=StatAction.HIDE, target='account_count'),
@@ -137,6 +153,7 @@ class TestResolveStatLayout:
         assert 'account_count' in result.hidden
 
     def test_add_stat_sorted_by_order(self):
+        """验证新增统计卡片按 ``order`` 字段升序排列。"""
         hooks = [
             {
                 'plugin_id': 'plugin-a',

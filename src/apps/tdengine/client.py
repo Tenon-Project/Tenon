@@ -13,7 +13,10 @@ from src.util.logger import Log
 
 
 class TDengineClient:
+    """TDengine REST API 异步与同步客户端封装。"""
+
     def __init__(self):
+        """初始化客户端配置、会话与跨循环协调状态。"""
         self._config = get_tdengine_config()
         self._async_session: Optional[aiohttp.ClientSession] = None
         self._async_session_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -31,7 +34,11 @@ class TDengineClient:
         self._active_requests = 0
 
     def _get_async_lock(self) -> asyncio.Lock:
-        """惰性创建 asyncio.Lock，避免在模块加载时绑定事件循环。"""
+        """惰性创建 asyncio.Lock，避免在模块加载时绑定事件循环。
+
+        Returns:
+            绑定到当前运行事件循环的异步锁。
+        """
         loop = asyncio.get_running_loop()
         if self._async_lock is None or self._async_lock_loop is not loop:
             self._async_lock = asyncio.Lock()
@@ -39,6 +46,7 @@ class TDengineClient:
         return self._async_lock
 
     async def areconfigure(self):
+        """异步重新加载 TDengine 配置并关闭旧会话。"""
         async with self._get_async_lock():
             session = self._async_session
             self._async_session = None
@@ -53,6 +61,7 @@ class TDengineClient:
             await session.close()
 
     def reconfigure(self):
+        """同步重新加载 TDengine 配置并安排关闭旧会话。"""
         session = self._async_session
         self._async_session = None
         self._async_session_loop = None
@@ -72,28 +81,58 @@ class TDengineClient:
 
     @property
     def url(self) -> str:
+        """返回去除末尾斜杠的 TDengine REST 服务地址。
+
+        Returns:
+            规范化后的服务 URL 字符串。
+        """
         return self._config['url'].rstrip('/')
 
     @property
     def database(self) -> str:
+        """返回当前配置的 TDengine 数据库名称。
+
+        Returns:
+            数据库名称字符串。
+        """
         return self._config['database']
 
     def _auth_header(self) -> dict:
+        """构造 Basic 认证请求头。
+
+        Returns:
+            包含 ``Authorization`` 键的请求头字典。
+        """
         token = base64.b64encode(
             f"{self._config['user']}:{self._config['password']}".encode()
         ).decode()
         return {'Authorization': f'Basic {token}'}
 
     def _headers(self) -> dict:
+        """构造 REST SQL 请求所需的完整 HTTP 头。
+
+        Returns:
+            包含认证头与 ``Content-Type`` 的字典。
+        """
         return {
             **self._auth_header(),
             'Content-Type': 'application/json',
         }
 
     def _rest_url(self) -> str:
+        """返回不带数据库后缀的 REST SQL 端点 URL。
+
+        Returns:
+            ``/rest/sql`` 完整 URL。
+        """
         return f"{self.url}/rest/sql"
 
     def _rest_url_with_db(self) -> str:
+        """返回绑定当前数据库的 REST SQL 端点 URL。
+
+        Returns:
+            ``/rest/sql/<database>`` 完整 URL。
+        """
         return f"{self.url}/rest/sql/{self._config['database']}"
 
     # TDengine REST 把"后端 taosd 不可达"也返回 HTTP 200，靠响应体 code 区分。
@@ -153,7 +192,14 @@ class TDengineClient:
 
     @staticmethod
     def _parse_rows(body: dict) -> list[dict]:
-        """将 TDengine 响应体解析为 dict 列表。"""
+        """将 TDengine 响应体解析为字典列表。
+
+        Args:
+            body: 已解析的 REST 响应 JSON。
+
+        Returns:
+            按列名映射的行字典列表；响应码非零时返回空列表。
+        """
         if body.get('code', -1) != 0:
             return []
         columns = [col[0] for col in body.get('column_meta', [])]
@@ -162,11 +208,30 @@ class TDengineClient:
 
     @staticmethod
     def _is_insert_success(body: dict) -> bool:
-        """判断 INSERT 是否成功。"""
+        """判断 INSERT 是否成功。
+
+        Args:
+            body: 已解析的 REST 响应 JSON。
+
+        Returns:
+            响应码为 0 时返回 True，否则返回 False。
+        """
         return body.get('code', -1) == 0
 
     async def _raw_aexecute(self, sql: str, db: Optional[str] = None) -> dict:
-        """Low-level async execute without initialization check (avoids recursion)."""
+        """执行底层异步 SQL 请求，不做初始化检查以避免递归。
+
+        Args:
+            sql: 待执行的 SQL 语句。
+            db: 可选目标数据库名称；为空时请求根 SQL 端点。
+
+        Returns:
+            已解析的 TDengine REST 响应 JSON。
+
+        Raises:
+            TDengineConnectionError: 后端不可达。
+            TDengineQueryError: SQL 或数据错误。
+        """
         url = f"{self.url}/rest/sql/{db}" if db else f"{self.url}/rest/sql"
         Log.debug(f"TDengine Request SQL: {sql[:200]}")
         # 会话创建走同一把锁，避免并发请求各自建出多个 aiohttp 会话
@@ -223,6 +288,7 @@ class TDengineClient:
                     self._active_requests -= 1
 
     async def ensure_database(self):
+        """确保目标数据库已创建并切换到该数据库。"""
         db = self._config['database']
         keep = self._config['keep_days']
         await self._raw_aexecute(f"CREATE DATABASE IF NOT EXISTS {db} KEEP {keep}d BUFFER 96")
@@ -267,6 +333,18 @@ class TDengineClient:
                     self._init_task = None
 
     async def aexecute(self, sql: str) -> dict:
+        """确保初始化完成后执行异步 SQL 语句。
+
+        Args:
+            sql: 待执行的 SQL 语句。
+
+        Returns:
+            已解析的 TDengine REST 响应 JSON。
+
+        Raises:
+            TDengineConnectionError: 未配置地址、连接失败或请求超时。
+            TDengineQueryError: SQL 执行错误或未分类执行异常。
+        """
         if not str(self._config.get('url') or '').strip():
             # 未配置 TDengine：给出可读的业务语义，而不是 aiohttp 的
             # InvalidUrlClientError('/rest/sql')（url 为空时的原始形态）。
@@ -337,11 +415,22 @@ class TDengineClient:
         )
 
     async def aquery(self, sql: str) -> list[dict]:
+        """异步执行查询语句并将结果解析为字典列表。
+
+        Args:
+            sql: 待执行的查询 SQL。
+
+        Returns:
+            查询结果行字典列表。
+        """
         body = await self.aexecute(sql)
         return self._parse_rows(body)
 
     async def ainsert(self, sql: str) -> bool:
         """执行写入语句。
+
+        Args:
+            sql: 待执行的 INSERT SQL。
 
         Returns:
             bool: 写入成功为 True；仅 **纯 SQL 错误**（语法/约束）返回 False。
@@ -376,6 +465,14 @@ class TDengineClient:
             await session.close()
 
     async def _run_and_close_session(self, coro):
+        """运行协程并在结束前关闭当前临时事件循环绑定的会话。
+
+        Args:
+            coro: 待执行的协程对象。
+
+        Returns:
+            协程的返回值。
+        """
         try:
             return await coro
         finally:
@@ -383,18 +480,44 @@ class TDengineClient:
 
     # 同步方法全部委托给异步实现，避免 urllib 与 aiohttp 两套代码各自维护
     def execute(self, sql: str) -> dict:
-        """同步 execute：委托至 aexecute，并在临时事件循环退出前清理会话。"""
+        """同步执行 SQL：委托至 aexecute，并在临时事件循环退出前清理会话。
+
+        Args:
+            sql: 待执行的 SQL 语句。
+
+        Returns:
+            已解析的 TDengine REST 响应 JSON。
+        """
         return async_to_sync(self._run_and_close_session)(self.aexecute(sql))
 
     def query(self, sql: str) -> list[dict]:
-        """同步 query：委托至 aquery，并在临时事件循环退出前清理会话。"""
+        """同步执行查询：委托至 aquery，并在临时事件循环退出前清理会话。
+
+        Args:
+            sql: 待执行的查询 SQL。
+
+        Returns:
+            查询结果行字典列表。
+        """
         return async_to_sync(self._run_and_close_session)(self.aquery(sql))
 
     def insert(self, sql: str) -> bool:
-        """同步 insert：委托至 ainsert，并在临时事件循环退出前清理会话。"""
+        """同步执行写入：委托至 ainsert，并在临时事件循环退出前清理会话。
+
+        Args:
+            sql: 待执行的 INSERT SQL。
+
+        Returns:
+            写入成功返回 True；纯 SQL 错误返回 False。
+        """
         return async_to_sync(self._run_and_close_session)(self.ainsert(sql))
 
     async def health_check(self) -> bool:
+        """探测 TDengine 服务端是否可用。
+
+        Returns:
+            能正常返回服务版本时为 True，否则为 False。
+        """
         try:
             result = await self.aquery("SELECT SERVER_VERSION()")
             return len(result) > 0
@@ -402,6 +525,7 @@ class TDengineClient:
             return False
 
     async def close(self):
+        """加锁关闭当前持有的异步 HTTP 会话。"""
         # 关闭会话同样加锁，避免正在进行的请求拿到已关闭的会话
         async with self._get_async_lock():
             session = self._async_session

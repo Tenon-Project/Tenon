@@ -1,6 +1,6 @@
 """审计 ORM 写入仓储。
 
-业务层和 core publisher 不直接 import 审计模型，统一经由该仓储落库。
+业务层与核心发布器不直接导入审计模型，统一经由该仓储落库。
 """
 from __future__ import annotations
 
@@ -9,11 +9,18 @@ from src.apps.core.contracts.audit import AuditRecord
 
 
 class AuditRepository:
-    """封装操作审计表写入。"""
+    """封装操作审计表及扩展表的持久化写入。"""
 
     @staticmethod
     def create_operation(record: AuditRecord) -> Audit:
-        """根据 AuditRecord 写入操作审计表。"""
+        """持久化一条操作审计记录及其可选扩展行。
+
+        Args:
+            record: 描述操作事件的类型化 ``AuditRecord`` 对象。
+
+        Returns:
+            新建的 ``Audit`` 模型实例。
+        """
         audit = Audit.objects.create(
             user_id=record.actor_id,
             category=record.category,

@@ -55,15 +55,32 @@ from src.util.messages import MSG_INSTALL_ADMIN_INVALID, MSG_INSTALL_ALREADY_INS
 
 
 class _NoAuth(BaseAuthentication):
+    """用于安装前接口的 DRF 认证桩，禁用认证检查。"""
+
     def authenticate(self, request):
+        """跳过认证并返回 None。
+
+        Args:
+            request: 传入的 DRF 请求对象。
+        """
         return None
 
 
 def _is_installed() -> bool:
+    """返回系统是否已完成安装。
+
+    Returns:
+        已安装返回 True，否则返回 False。
+    """
     return is_system_installed()
 
 
 def _is_installing() -> bool:
+    """检查数据库中是否存在进行中的安装锁标记。
+
+    Returns:
+        存在 ``INSTALLING_MARKER`` 时返回 True；不存在或查询异常时返回 False。
+    """
     try:
         return Settings.objects.filter(key=INSTALLING_MARKER).exists()
     except Exception:
@@ -71,6 +88,11 @@ def _is_installing() -> bool:
 
 
 def _install_progress_payload() -> dict:
+    """返回当前安装进度快照，失败时回退到空结构。
+
+    Returns:
+        系统安装会话的进度快照字典。
+    """
     try:
         return get_install_progress()
     except Exception:
@@ -83,6 +105,12 @@ def _install_progress_payload() -> dict:
 
 
 def _install_status_payload() -> dict:
+    """组装描述安装状态及基础站点配置的响应载荷。
+
+    Returns:
+        包含 ``installed``、``webSite_name``、``forceOTP_Bind``、``installing``
+        与 ``progress`` 键的字典。
+    """
     installed = _is_installed()
     from django.apps import apps
     from src.apps.setting.entity.Config import Config
@@ -109,6 +137,11 @@ def _install_status_payload() -> dict:
 
 
 def _check_not_installed():
+    """在系统已安装或安装状态不可判定时返回错误响应。
+
+    Returns:
+        被拦截时返回 403 或 503 API 响应，否则返回 None。
+    """
     try:
         installed = _is_installed()
     except InstallationStateUnavailable:
@@ -119,25 +152,55 @@ def _check_not_installed():
 
 
 def _require_method(request, method):
+    """校验请求是否使用了预期的 HTTP 方法。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+        method: 要求的大写 HTTP 方法名。
+
+    Returns:
+        方法不匹配时返回 ``HttpResponseNotAllowed``，否则返回 None。
+    """
     if request.method != method:
         return HttpResponseNotAllowed([method])
     return None
 
 
 def _install_token_cache_key(request) -> str:
-    """返回当前安装来源 IP 对应的一次性安装会话 token 缓存 key。"""
+    """返回当前安装来源 IP 对应的一次性安装会话 token 缓存 key。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        带来源 IP 作用域的 Redis 缓存键名。
+    """
     return f"{CACHE_KEY_INSTALL_SESSION_TOKEN}:{getClientIp(request) or 'unknown'}"
 
 
 def issue_install_token(request) -> str:
-    """签发安装向导诊断接口使用的一次性会话 token。"""
+    """签发并缓存安装向导诊断接口使用的一次性会话 token。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        新生成的 URL 安全随机 token 字符串。
+    """
     token = secrets.token_urlsafe(32)
     cache.set(_install_token_cache_key(request), token, timeout=CACHE_TTL_INSTALL_TOKEN)
     return token
 
 
 def validate_install_token(request):
-    """校验安装诊断接口的一次性会话 token，失败时返回 API 错误响应。"""
+    """校验安装诊断接口的一次性会话 token。
+
+    Args:
+        request: 携带 ``X-Install-Token`` 请求头的 HTTP 请求对象。
+
+    Returns:
+        校验失败时返回 403 API 错误响应，否则返回 None。
+    """
     provided = str(request.META.get('HTTP_X_INSTALL_TOKEN') or '').strip()
     expected = str(cache.get(_install_token_cache_key(request)) or '').strip()
     if not provided or not expected or not secrets.compare_digest(provided, expected):
@@ -160,6 +223,12 @@ def _is_loopback_client(request) -> bool:
     该标志成立时，请求来源等价于「与 Panel 同机部署的可信入口」，与
     本机调试（loopback 直连）同批豁免私网目标校验。标志由中间件常量
     写入，非客户端可伪造头（中间件会先剥掉客户端自带的同名头）。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        直接回环客户端或通过可信入口校验的请求返回 True。
     """
     try:
         if ipaddress.ip_address(getClientIp(request) or '').is_loopback:
@@ -173,7 +242,15 @@ def _is_loopback_client(request) -> bool:
 
 
 def _parse_host_port(endpoint: str, *, default_port: int | None = None) -> tuple[str, int | None]:
-    """从 URL 或 host:port 文本提取 host 与端口。"""
+    """从 URL 或 ``host:port`` 文本提取主机名与端口。
+
+    Args:
+        endpoint: 端点 URL 或 ``host:port`` 文本。
+        default_port: ``endpoint`` 未指定端口时的回退端口。
+
+    Returns:
+        二元组 ``(主机名, 端口)``。
+    """
     target = str(endpoint or '').strip()
     if not target:
         return '', None
@@ -182,6 +259,14 @@ def _parse_host_port(endpoint: str, *, default_port: int | None = None) -> tuple
 
 
 def _unsafe_install_target_response(exc: SSRFBlockedError):
+    """为被 SSRF 策略拦截的安装目标构造 400 错误响应。
+
+    Args:
+        exc: 描述拦截原因的 ``SSRFBlockedError`` 异常。
+
+    Returns:
+        错误码为 ``INSTALL_NETWORK_TARGET_UNSAFE`` 的 DRF 失败响应。
+    """
     return api_fail(
         message=i18n_text(MSG_INSTALL_NETWORK_TARGET_UNSAFE, fallback=f"安装连接测试目标不安全：{exc}", detail=str(exc)),
         code="INSTALL_NETWORK_TARGET_UNSAFE",
@@ -190,6 +275,17 @@ def _unsafe_install_target_response(exc: SSRFBlockedError):
 
 
 def _resolve_s3_endpoint(config: dict) -> ResolvedOutboundUrl:
+    """校验并解析 S3 端点为固定 IP 的出站目标。
+
+    Args:
+        config: 规范化后的 S3 配置字典。
+
+    Returns:
+        解析并固定地址的出站 URL 对象。
+
+    Raises:
+        SSRFBlockedError: 端点为空、端口非法或目标被策略拦截时抛出。
+    """
     endpoint = str(config.get('endpoint') or '').strip()
     try:
         host, port = _parse_host_port(endpoint, default_port=9000)
@@ -209,6 +305,15 @@ def _resolve_s3_endpoint(config: dict) -> ResolvedOutboundUrl:
 
 
 def _pinned_host_copy(config: dict, target: ResolvedOutboundHost) -> dict:
+    """返回将连接主机固定为已解析 IP 地址的配置副本。
+
+    Args:
+        config: 原始连接配置字典。
+        target: 已解析的出站主机结果。
+
+    Returns:
+        ``host`` 与 ``_pinned_host`` 均设置为 ``target.address`` 的浅拷贝字典。
+    """
     copied = dict(config)
     copied['host'] = target.address
     copied['_pinned_host'] = target.address
@@ -225,8 +330,17 @@ def _prepare_install_network_targets(
 ):
     """校验并固定安装诊断中每个真实连接的 DNS 结果。
 
-    返回 ``(错误响应, database, redis, s3, tdengine)``。本机安装保留
-    私网连通性，但远端安装绝不把用户提供的主机名直接交给连接库二次解析。
+    本机安装保留私网连通性，但远端安装绝不把用户提供的主机名直接交给连接库二次解析。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+        database_data: 规范化后的数据库配置。
+        redis_data: 规范化后的 Redis 配置。
+        s3_data: 提取后的 S3 配置。
+        tdengine_data: 提取后的 TDengine 配置。
+
+    Returns:
+        五元组 ``(错误响应, database, redis, s3, tdengine)``；全部目标合法时错误响应为 None。
     """
     database_probe = dict(database_data)
     redis_probe = dict(redis_data)
@@ -258,7 +372,15 @@ def _prepare_install_network_targets(
 
 
 def _prepare_install_email_target(request, data: dict):
-    """为 SMTP/SMTPS 测试固定 DNS 结果，并保留原始域名供 TLS SNI 使用。"""
+    """为 SMTP/SMTPS 测试固定 DNS 结果，并保留原始域名供 TLS SNI 使用。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+        data: 邮件测试配置字典。
+
+    Returns:
+        二元组 ``(错误响应, 邮件探测配置)``。
+    """
     probe = dict(data)
     if _is_loopback_client(request):
         return None, probe
@@ -273,6 +395,14 @@ def _prepare_install_email_target(request, data: dict):
 
 
 def status(request):
+    """处理返回当前安装状态与进度的 GET 请求。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        包含状态载荷的 API 响应；状态不可判定时返回 503。
+    """
     check = _require_method(request, 'GET')
     if check:
         return check
@@ -284,7 +414,14 @@ def status(request):
 
 
 def initial_data(request):
-    """获取表单初始数据（环境变量 + 配置文件）"""
+    """获取表单初始数据（环境变量 + 配置文件）。
+
+    Args:
+        request: 传入的 HTTP 请求对象。
+
+    Returns:
+        包含脱敏表单默认值及新签发安装令牌的 API 响应。
+    """
     check = _require_method(request, 'GET')
     if check:
         return check
@@ -299,6 +436,14 @@ def initial_data(request):
 
 
 def check_env(request):
+    """校验并探测数据库、Redis、S3 与 TDengine 配置的连通性。
+
+    Args:
+        request: 携带已校验环境载荷的 DRF 请求对象。
+
+    Returns:
+        包含各项服务连通性检测结果的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -355,6 +500,14 @@ def check_env(request):
 
 
 def validate_admin(request):
+    """校验安装向导提交的管理员账户数据。
+
+    Args:
+        request: 携带已校验管理员字段的 DRF 请求对象。
+
+    Returns:
+        指示校验通过或失败的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -376,6 +529,14 @@ def validate_admin(request):
 
 
 def validate_basic_config(request):
+    """校验安装向导提交的基础站点配置。
+
+    Args:
+        request: 携带已校验站点字段的 DRF 请求对象。
+
+    Returns:
+        指示校验通过或失败的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -397,6 +558,14 @@ def validate_basic_config(request):
 
 
 def validate_database(request):
+    """校验安装向导提交的数据库配置。
+
+    Args:
+        request: 携带已校验数据库字段的 DRF 请求对象。
+
+    Returns:
+        指示校验通过或失败的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -418,6 +587,14 @@ def validate_database(request):
 
 
 def validate_redis(request):
+    """校验安装向导提交的 Redis 配置。
+
+    Args:
+        request: 携带已校验 Redis 字段的 DRF 请求对象。
+
+    Returns:
+        指示校验通过或失败的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -439,6 +616,14 @@ def validate_redis(request):
 
 
 def validate_security(request):
+    """校验安装向导提交的安全策略配置。
+
+    Args:
+        request: 携带已校验安全字段的 DRF 请求对象。
+
+    Returns:
+        指示校验通过或失败的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -460,6 +645,14 @@ def validate_security(request):
 
 
 def test_email(request):
+    """使用固定 DNS 解析后的地址发送测试邮件以验证 SMTP 配置。
+
+    Args:
+        request: 携带已校验邮件字段的 DRF 请求对象。
+
+    Returns:
+        指示测试邮件是否发送成功的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -485,6 +678,14 @@ def test_email(request):
 
 
 def validate_external_services(request):
+    """校验邮件、S3 与 TDengine 等外部服务配置。
+
+    Args:
+        request: 携带已校验外部服务字段的 DRF 请求对象。
+
+    Returns:
+        指示校验通过或失败的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check
@@ -506,6 +707,14 @@ def validate_external_services(request):
 
 
 def complete(request):
+    """执行限流、参数校验、数据库检查并完成系统首次安装。
+
+    Args:
+        request: 携带完整安装载荷的 DRF 请求对象。
+
+    Returns:
+        指示安装成功或具体阻断原因的 API 响应。
+    """
     check = _require_method(request, 'POST')
     if check:
         return check

@@ -11,7 +11,14 @@ from src.util.passwordUtils import verifyPasswordRules
 
 
 def validate_database_config(data: dict) -> tuple[bool, str]:
-    """校验数据库配置"""
+    """校验数据库配置。
+
+    Args:
+        data: 数据库配置字典。
+
+    Returns:
+        二元组 ``(是否合法, 错误消息)``。
+    """
     if not data:
         return False, "请求数据不能为空"
 
@@ -46,7 +53,14 @@ def validate_database_config(data: dict) -> tuple[bool, str]:
 
 
 def validate_redis_config(data: dict) -> tuple[bool, str]:
-    """校验 Redis 配置"""
+    """校验 Redis 配置。
+
+    Args:
+        data: Redis 配置字典。
+
+    Returns:
+        二元组 ``(是否合法, 错误消息)``。
+    """
     if not data:
         return True, ""
 
@@ -62,6 +76,14 @@ def validate_redis_config(data: dict) -> tuple[bool, str]:
 
 
 def validate_admin_data(data: dict) -> tuple[bool, str]:
+    """校验初始管理员账户数据。
+
+    Args:
+        data: 管理员账户字段字典。
+
+    Returns:
+        二元组 ``(是否合法, 错误消息)``。
+    """
     if not data:
         return False, "请求数据不能为空"
 
@@ -103,6 +125,14 @@ def validate_admin_data(data: dict) -> tuple[bool, str]:
 
 
 def validate_basic_config(data: dict) -> tuple[bool, str]:
+    """校验基础站点配置字段。
+
+    Args:
+        data: 包含站点名称和可选 URL 的配置字典。
+
+    Returns:
+        二元组 ``(是否合法, 错误消息)``。
+    """
     if not data:
         return False, "请求数据不能为空"
 
@@ -127,6 +157,14 @@ def validate_basic_config(data: dict) -> tuple[bool, str]:
 
 
 def validate_security_config(data: dict) -> tuple[bool, str]:
+    """校验安全策略阈值与超时配置。
+
+    Args:
+        data: 安全配置字典。
+
+    Returns:
+        二元组 ``(是否合法, 错误消息)``。
+    """
     if not data:
         return False, "请求数据不能为空"
 
@@ -159,6 +197,14 @@ def validate_security_config(data: dict) -> tuple[bool, str]:
 
 
 def validate_external_services(data: dict) -> tuple[bool, str]:
+    """校验邮件、S3 与 TDengine 等外部服务配置。
+
+    Args:
+        data: 嵌套或扁平结构的外部服务配置字典。
+
+    Returns:
+        二元组 ``(是否合法, 错误消息)``。
+    """
     if not data:
         return True, ""
 
@@ -226,6 +272,14 @@ def validate_external_services(data: dict) -> tuple[bool, str]:
 
 
 def check_email_connection(params: dict) -> tuple[bool, str]:
+    """通过发送测试邮件验证 SMTP/SMTPS 连通性。
+
+    Args:
+        params: SMTP 连接参数及测试收件人邮箱字典。
+
+    Returns:
+        二元组 ``(是否成功, 消息)``。
+    """
     email_host = params.get('email_host', '').strip()
     pinned_address = str(params.get('_pinned_host') or '').strip()
     email_port = params.get('email_port')

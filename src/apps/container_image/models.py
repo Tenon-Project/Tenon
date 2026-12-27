@@ -52,6 +52,7 @@ class DockerRegistryAccount(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """定义数据库表名、排序和唯一约束元数据。"""
         db_table = "docker_registry_account"
         db_table_comment = "Docker 镜像仓库账户"
         ordering = ["-is_default", "name"]
@@ -69,11 +70,18 @@ class DockerRegistryAccount(models.Model):
         ]
 
     def __str__(self) -> str:
+        """返回包含名称、仓库地址和作用域的可读表示。
+
+        Returns:
+            仓库账户可读字符串。
+        """
         scope_label = "全局" if self.scope == "global" else f"节点({self.node_id})"
         return f"{self.name} ({self.registry_url}, {scope_label})"
 
 
 class ContainerImage(models.Model):
+    """容器镜像元数据记录。"""
+
     STATUS_CHOICES = [
         ('draft', '待上传'),
         ('ready', '可分发'),
@@ -133,6 +141,7 @@ class ContainerImage(models.Model):
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='container_images')
 
     class Meta:
+        """定义容器镜像表名、唯一性及默认排序。"""
         db_table = 'container_image'
         db_table_comment = '容器镜像'
         unique_together = [('repository', 'tag', 'architecture')]
@@ -140,6 +149,8 @@ class ContainerImage(models.Model):
 
 
 class ContainerImageArtifact(models.Model):
+    """容器镜像关联的制品对象记录。"""
+
     TYPE_CHOICES = [
         ('manifest', 'Manifest'),
         ('config', 'Config'),
@@ -161,6 +172,7 @@ class ContainerImageArtifact(models.Model):
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
     class Meta:
+        """定义镜像制品表名、唯一性及默认排序。"""
         db_table = 'container_image_artifact'
         db_table_comment = '容器镜像制品'
         unique_together = [('image', 'file_name')]
@@ -168,6 +180,8 @@ class ContainerImageArtifact(models.Model):
 
 
 class ContainerImageImportTask(models.Model):
+    """从公网镜像仓库拉取导入容器镜像的任务记录。"""
+
     STATUS_CHOICES = [
         ('pending', '等待中'),
         ('running', '拉取中'),
@@ -195,12 +209,15 @@ class ContainerImageImportTask(models.Model):
     finished_at = models.DateTimeField("完成时间", null=True, blank=True)
 
     class Meta:
+        """定义公网拉取任务表名及默认排序。"""
         db_table = 'container_image_import_task'
         db_table_comment = '容器镜像公网拉取任务'
         ordering = ['-created_at']
 
 
 class ContainerImagePushSession(models.Model):
+    """Docker Registry 临时 Push/Pull 认证会话记录。"""
+
     STATUS_CHOICES = [
         ('active', '有效'),
         ('revoked', '已撤销'),
@@ -226,12 +243,15 @@ class ContainerImagePushSession(models.Model):
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='container_image_push_sessions')
 
     class Meta:
+        """定义 Push/Pull 临时会话表名及默认排序。"""
         db_table = 'container_image_push_session'
         db_table_comment = '容器镜像Push临时会话'
         ordering = ['-created_at']
 
 
 class ContainerImageBuildTask(models.Model):
+    """容器镜像 Docker Build 构建任务记录。"""
+
     STATUS_CHOICES = [
         ('pending', '等待中'),
         ('running', '构建中'),
@@ -275,12 +295,15 @@ class ContainerImageBuildTask(models.Model):
     )
 
     class Meta:
+        """定义构建任务表名及默认排序。"""
         db_table = 'container_image_build_task'
         db_table_comment = '容器镜像Docker Build任务'
         ordering = ['-created_at']
 
 
 class ContainerImageBuildContext(models.Model):
+    """容器镜像 Docker Build Context 仓库元信息。"""
+
     SOURCE_TYPE_CHOICES = [
         ('directory', '目录上传'),
         ('editor', '在线编辑'),
@@ -308,6 +331,7 @@ class ContainerImageBuildContext(models.Model):
     )
 
     class Meta:
+        """定义 Build Context 表名、排序及唯一约束。"""
         db_table = 'container_image_build_context'
         db_table_comment = '容器镜像Docker Build Context'
         ordering = ['name']
@@ -317,6 +341,8 @@ class ContainerImageBuildContext(models.Model):
 
 
 class ContainerImageBuildContextVersion(models.Model):
+    """容器镜像 Docker Build Context 的不可变版本快照记录。"""
+
     SOURCE_TYPE_CHOICES = [
         ('directory', '目录上传'),
         ('editor', '在线编辑'),
@@ -349,6 +375,7 @@ class ContainerImageBuildContextVersion(models.Model):
     creator = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='container_image_build_context_versions')
 
     class Meta:
+        """定义 Build Context 版本表名、排序及唯一约束。"""
         db_table = 'container_image_build_context_version'
         db_table_comment = '容器镜像Docker Build Context版本'
         ordering = ['-created_at']

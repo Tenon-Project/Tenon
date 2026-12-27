@@ -14,6 +14,11 @@ from src.util.s3Utils import (
 
 
 def get_registry_config() -> dict:
+    """读取并规范化容器镜像仓库运行时配置。
+
+    Returns:
+        包含主机、协议、服务地址、存储前缀及认证信息的配置字典。
+    """
     config = settings.CONTAINER_REGISTRY
     storage_prefix = (config.get("STORAGE_PREFIX") or "").strip("/")
     if storage_prefix.endswith("/docker/registry/v2"):
@@ -31,12 +36,28 @@ def get_registry_config() -> dict:
 
 
 def _storage_path(*parts: str) -> str:
+    """拼接 Docker Registry v2 在对象存储中的逻辑路径。
+
+    Args:
+        *parts: 相对 ``docker/registry/v2`` 的路径分段。
+
+    Returns:
+        完整对象存储路径。
+    """
     config = get_registry_config()
     prefix_parts = [config["storage_prefix"]] if config["storage_prefix"] else []
     return posixpath.join(*prefix_parts, "docker", "registry", "v2", *parts)
 
 
 def _normalize_registry_host(value: str) -> tuple[str, str]:
+    """拆分仓库地址中的协议与主机端口。
+
+    Args:
+        value: 原始主机地址或带协议 URL。
+
+    Returns:
+        ``(scheme, host)`` 二元组。
+    """
     value = (value or "").strip()
     if value.startswith("http://") or value.startswith("https://"):
         parsed = urlsplit(value)
@@ -45,18 +66,40 @@ def _normalize_registry_host(value: str) -> tuple[str, str]:
 
 
 def get_registry_base_url() -> str:
+    """返回对外访问镜像仓库的基础 URL。
+
+    Returns:
+        形如 ``scheme://host`` 的仓库基础地址。
+    """
     config = get_registry_config()
     scheme, host = _normalize_registry_host(config["host"])
     return urlunsplit((scheme, host, "", "", ""))
 
 
 def get_registry_push_reference(repository: str, tag: str) -> str:
+    """构造用于 ``docker push`` 或 ``docker pull`` 的完整镜像引用。
+
+    Args:
+        repository: 目标仓库名。
+        tag: 镜像标签。
+
+    Returns:
+        ``host/repository:tag`` 格式的镜像引用字符串。
+    """
     config = get_registry_config()
     _, host = _normalize_registry_host(config["host"])
     return f"{host}/{repository}:{tag}"
 
 
 def registry_blob_object(digest: str) -> str:
+    """计算摘要对应 Blob 在 Registry v2 对象存储中的键名。
+
+    Args:
+        digest: 形如 ``sha256:<hex>`` 的摘要。
+
+    Returns:
+        Blob ``data`` 对象路径。
+    """
     algorithm, hex_digest = digest.split(":", 1)
     return _storage_path(
         "blobs",
@@ -68,6 +111,15 @@ def registry_blob_object(digest: str) -> str:
 
 
 def repository_manifest_revision_link(repository: str, digest: str) -> str:
+    """计算仓库 Manifest revision link 文件的对象路径。
+
+    Args:
+        repository: 仓库名。
+        digest: Manifest 摘要。
+
+    Returns:
+        revision ``link`` 对象路径。
+    """
     algorithm, hex_digest = digest.split(":", 1)
     return _storage_path(
         "repositories",
@@ -81,6 +133,15 @@ def repository_manifest_revision_link(repository: str, digest: str) -> str:
 
 
 def repository_manifest_tag_current_link(repository: str, tag: str) -> str:
+    """计算仓库标签当前指向 Manifest 的 link 文件路径。
+
+    Args:
+        repository: 仓库名。
+        tag: 镜像标签。
+
+    Returns:
+        ``current/link`` 对象路径。
+    """
     return _storage_path(
         "repositories",
         repository,
@@ -93,6 +154,16 @@ def repository_manifest_tag_current_link(repository: str, tag: str) -> str:
 
 
 def repository_manifest_tag_index_link(repository: str, tag: str, digest: str) -> str:
+    """计算仓库标签索引目录中指定摘要的 link 文件路径。
+
+    Args:
+        repository: 仓库名。
+        tag: 镜像标签。
+        digest: Manifest 摘要。
+
+    Returns:
+        标签索引 ``link`` 对象路径。
+    """
     algorithm, hex_digest = digest.split(":", 1)
     return _storage_path(
         "repositories",
@@ -108,6 +179,15 @@ def repository_manifest_tag_index_link(repository: str, tag: str, digest: str) -
 
 
 def repository_layer_link(repository: str, digest: str) -> str:
+    """计算仓库引用 Blob layer 的 link 文件路径。
+
+    Args:
+        repository: 仓库名。
+        digest: Blob 摘要。
+
+    Returns:
+        layer ``link`` 对象路径。
+    """
     algorithm, hex_digest = digest.split(":", 1)
     return _storage_path(
         "repositories",
@@ -120,14 +200,45 @@ def repository_layer_link(repository: str, digest: str) -> str:
 
 
 def digest_for_bytes(data: bytes) -> str:
+    """计算字节数据的 SHA-256 摘要字符串。
+
+    Args:
+        data: 原始字节内容。
+
+    Returns:
+        ``sha256:<hex>`` 格式摘要。
+    """
     return f"sha256:{hashlib.sha256(data).hexdigest()}"
 
 
 def store_registry_link(object_name: str, digest: str) -> bool:
+    """将摘要文本写入 Registry 索引 link 对象。
+
+    Args:
+        object_name: 目标对象路径。
+        digest: 待写入的摘要字符串。
+
+    Returns:
+        写入是否成功。
+    """
     return upload_bytes_to_s3(digest.encode("utf-8"), object_name, "text/plain")
 
 
 def store_manifest(repository: str, tag: str, manifest_bytes: bytes, media_type: str) -> tuple[str, int]:
+    """写入 Manifest Blob 及其 revision、tag、index 索引文件。
+
+    Args:
+        repository: 目标仓库名。
+        tag: 目标镜像标签。
+        manifest_bytes: Manifest 原始字节内容。
+        media_type: Manifest 媒体类型。
+
+    Returns:
+        ``(digest, size)`` 二元组。
+
+    Raises:
+        RuntimeError: 写入 Manifest Blob 或索引文件失败。
+    """
     digest = digest_for_bytes(manifest_bytes)
     blob_object = registry_blob_object(digest)
     if not file_exists_in_s3(blob_object):
@@ -145,10 +256,27 @@ def store_manifest(repository: str, tag: str, manifest_bytes: bytes, media_type:
 
 
 def store_blob_link(repository: str, digest: str) -> bool:
+    """在指定仓库下写入 Blob layer 的索引 link 文件。
+
+    Args:
+        repository: 目标仓库名。
+        digest: Blob 摘要。
+
+    Returns:
+        写入是否成功。
+    """
     return store_registry_link(repository_layer_link(repository, digest), digest)
 
 
 def manifest_platforms(manifest_data: dict) -> list[dict]:
+    """从多架构 Manifest 列表中提取平台描述条目。
+
+    Args:
+        manifest_data: 解析后的 Manifest 字典。
+
+    Returns:
+        平台信息字典列表。
+    """
     platforms = []
     for item in manifest_data.get("manifests") or []:
         platform = item.get("platform") or {}
@@ -163,6 +291,15 @@ def manifest_platforms(manifest_data: dict) -> list[dict]:
 
 
 def normalize_architecture_from_manifest(manifest_data: dict, fallback: str = "multi") -> str:
+    """根据 Manifest 内容归一化镜像架构名称。
+
+    Args:
+        manifest_data: 解析后的 Manifest 字典。
+        fallback: 无法识别时的回退架构值。
+
+    Returns:
+        规范化后的架构名称。
+    """
     if manifest_data.get("manifests"):
         return "multi"
     architecture = (manifest_data.get("architecture") or "").lower()
@@ -176,10 +313,26 @@ def normalize_architecture_from_manifest(manifest_data: dict, fallback: str = "m
 
 
 def object_name_for_display(digest: str) -> str:
+    """返回用于展示的 Blob 对象路径。
+
+    Args:
+        digest: Blob 摘要。
+
+    Returns:
+        对象存储路径。
+    """
     return registry_blob_object(digest)
 
 
 def manifest_json(data: bytes) -> dict:
+    """安全解析 Manifest JSON 字节内容。
+
+    Args:
+        data: Manifest 原始字节数据。
+
+    Returns:
+        解析后的字典；解析失败时返回空字典。
+    """
     try:
         return json.loads(data.decode("utf-8"))
     except Exception:
@@ -187,6 +340,15 @@ def manifest_json(data: bytes) -> dict:
 
 
 def _manifest_declared_size(manifest_data: dict, visited: set[str]) -> int:
+    """递归汇总 Manifest 中声明的配置、层或子 Manifest 大小。
+
+    Args:
+        manifest_data: 解析后的 Manifest 字典。
+        visited: 已访问摘要集合，避免循环引用。
+
+    Returns:
+        镜像声明总字节数。
+    """
     config = manifest_data.get("config") if isinstance(manifest_data, dict) else {}
     layers = manifest_data.get("layers") if isinstance(manifest_data, dict) else []
     if isinstance(config, dict) or isinstance(layers, list):
@@ -216,7 +378,16 @@ def calculate_registry_image_size(
     fallback_object: str = "",
     visited: set[str] | None = None,
 ) -> int:
-    """根据 registry manifest 内容计算镜像大小，缺失 manifest 时回退到对象大小。"""
+    """根据 registry manifest 内容计算镜像大小，缺失 manifest 时回退到对象大小。
+
+    Args:
+        digest: 镜像 Manifest 摘要。
+        fallback_object: 摘要对象缺失时的备用对象路径。
+        visited: 已访问摘要集合，用于防止循环递归。
+
+    Returns:
+        计算得到的镜像总字节数。
+    """
 
     visited = visited or set()
     digest = str(digest or "").strip().lower()

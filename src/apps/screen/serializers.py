@@ -5,6 +5,8 @@ from src.util.response_serializers import PassthroughRepresentationMixin, respon
 
 
 class ScreenLayoutModuleSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏布局单个模块配置序列化器。"""
+
     id = serializers.CharField(required=False, allow_blank=True, help_text="大屏布局模块 ID")
     type = serializers.CharField(required=False, allow_blank=True, help_text="大屏布局模块类型")
     key = serializers.CharField(required=False, allow_blank=True, help_text="大屏布局模块数据键")
@@ -15,6 +17,8 @@ class ScreenLayoutModuleSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class ScreenLayoutDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏布局数据序列化器。"""
+
     version = serializers.IntegerField(required=False, help_text="大屏布局版本")
     columns = serializers.IntegerField(required=False, help_text="大屏布局列数")
     rows = serializers.IntegerField(required=False, help_text="大屏布局行数")
@@ -34,9 +38,22 @@ class ScreenLayoutDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class ScreenLayoutSerializer(serializers.Serializer):
+    """保存大屏布局请求序列化器。"""
+
     layout = ScreenLayoutDataSerializer(required=True, help_text="待保存的大屏布局配置")
 
     def validate_layout(self, value):
+        """校验布局配置必须包含旧版双列表或新版模块列表。
+
+        Args:
+            value: 待校验的布局配置字典。
+
+        Returns:
+            校验通过后的布局配置字典。
+
+        Raises:
+            serializers.ValidationError: 布局不是字典或缺少必要字段。
+        """
         if not isinstance(value, dict):
             raise serializers.ValidationError("参数错误")
         has_legacy_layout = "stat_cards" in value and "panels" in value
@@ -47,6 +64,8 @@ class ScreenLayoutSerializer(serializers.Serializer):
 
 
 class ScreenTopDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏顶部统计指标序列化器。"""
+
     total_count = serializers.IntegerField(required=False, help_text="大屏节点总数")
     on_line_count = serializers.IntegerField(required=False, help_text="大屏在线节点数量")
     off_line_count = serializers.IntegerField(required=False, help_text="大屏离线节点数量")
@@ -60,38 +79,52 @@ class ScreenTopDataSerializer(PassthroughRepresentationMixin, serializers.Serial
 
 
 class ScreenRankValueSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏通用排行项序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, help_text="大屏排行项名称")
     data = serializers.FloatField(required=False, allow_null=True, help_text="大屏排行项数值")
 
 
 class ScreenNetworkValueSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏网络流量排行数值序列化器。"""
+
     ip = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="大屏网络排行节点 IP")
     send = serializers.IntegerField(required=False, allow_null=True, help_text="大屏网络发送字节数")
     recv = serializers.IntegerField(required=False, allow_null=True, help_text="大屏网络接收字节数")
 
 
 class ScreenNetworkRankItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏网络流量排行项序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, help_text="大屏网络排行节点名称")
     data = ScreenNetworkValueSerializer(required=False, help_text="大屏网络排行数据")
 
 
 class ScreenDiskValueSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏磁盘使用排行数值序列化器。"""
+
     total = serializers.FloatField(required=False, allow_null=True, help_text="大屏磁盘总容量")
     used = serializers.FloatField(required=False, allow_null=True, help_text="大屏磁盘已用容量")
     free = serializers.FloatField(required=False, allow_null=True, help_text="大屏磁盘可用容量")
 
 
 class ScreenDiskRankItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏磁盘状态排行项序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, help_text="大屏磁盘排行节点名称")
     data = ScreenDiskValueSerializer(required=False, help_text="大屏磁盘排行数据")
 
 
 class ScreenAlarmTrendSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏告警趋势数据序列化器。"""
+
     time = serializers.CharField(required=False, allow_blank=True, help_text="大屏告警趋势时间")
     data = serializers.IntegerField(required=False, help_text="大屏告警趋势数量")
 
 
 class ScreenBodyDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏主体面板数据序列化器。"""
+
     host_status = serializers.ListField(
         child=serializers.IntegerField(help_text="大屏主机状态数量"),
         required=False,
@@ -122,6 +155,8 @@ class ScreenTrendSeriesSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class ScreenTrendChartSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏单张趋势图数据序列化器。"""
+
     labels = serializers.ListField(
         child=serializers.CharField(allow_blank=True, help_text="大屏趋势图横轴标签"),
         required=False,
@@ -132,6 +167,8 @@ class ScreenTrendChartSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class ScreenTrendsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏趋势图集合序列化器。"""
+
     cpu_trend = ScreenTrendChartSerializer(required=False, help_text="大屏 CPU 趋势")
     memory_trend = ScreenTrendChartSerializer(required=False, help_text="大屏内存趋势")
     load_trend = ScreenTrendChartSerializer(required=False, help_text="大屏负载趋势")
@@ -140,6 +177,8 @@ class ScreenTrendsDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class ScreenRecentEventSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏最近节点事件条目序列化器。"""
+
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="大屏最近节点事件节点名称")
     type = serializers.CharField(required=False, allow_blank=True, help_text="大屏最近节点事件类型")
     description = serializers.CharField(required=False, allow_blank=True, help_text="大屏最近节点事件描述")
@@ -148,6 +187,8 @@ class ScreenRecentEventSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class ScreenRecentAuditSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏最近审计日志条目序列化器。"""
+
     user = serializers.CharField(required=False, allow_blank=True, help_text="大屏最近审计用户")
     action = serializers.CharField(required=False, allow_blank=True, help_text="大屏最近审计动作")
     module = serializers.CharField(required=False, allow_blank=True, help_text="大屏最近审计模块")
@@ -155,6 +196,8 @@ class ScreenRecentAuditSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class ScreenAuditHeatmapDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏审计操作热力图数据序列化器。"""
+
     days = serializers.ListField(
         child=serializers.CharField(help_text="大屏审计热力图日期标签"),
         required=False,
@@ -179,16 +222,22 @@ class ScreenAuditHeatmapDataSerializer(PassthroughRepresentationMixin, serialize
 
 
 class ScreenDistributionItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏分布统计项序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="大屏分布项名称")
     count = serializers.IntegerField(required=False, help_text="大屏分布项数量")
 
 
 class ScreenGridPositionSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏插件面板网格坐标序列化器。"""
+
     column = serializers.IntegerField(required=False, help_text="大屏插件面板网格列位置")
     row = serializers.IntegerField(required=False, help_text="大屏插件面板网格行位置")
 
 
 class ScreenPluginPanelSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏插件面板配置序列化器。"""
+
     plugin_id = serializers.CharField(required=False, allow_blank=True, help_text="大屏插件面板所属插件 ID")
     id = serializers.CharField(required=False, allow_blank=True, help_text="大屏插件面板 ID")
     title = serializers.CharField(required=False, allow_blank=True, help_text="大屏插件面板标题")
@@ -200,6 +249,8 @@ class ScreenPluginPanelSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class ScreenPluginPanelsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏插件面板布局结果序列化器。"""
+
     hidden = serializers.ListField(
         child=serializers.CharField(help_text="大屏隐藏面板键"),
         required=False,
@@ -217,6 +268,8 @@ class ScreenPluginPanelsDataSerializer(PassthroughRepresentationMixin, serialize
 
 
 class ScreenPluginStatSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏插件统计卡片配置序列化器。"""
+
     id = serializers.CharField(required=False, allow_blank=True, help_text="大屏插件统计项 ID")
     label = serializers.CharField(required=False, allow_blank=True, help_text="大屏插件统计项显示名称")
     icon = serializers.CharField(required=False, allow_blank=True, help_text="大屏插件统计项图标")
@@ -225,6 +278,8 @@ class ScreenPluginStatSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class ScreenPluginStatsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏插件统计卡片布局结果序列化器。"""
+
     hidden = serializers.ListField(
         child=serializers.CharField(help_text="大屏隐藏统计项键"),
         required=False,
@@ -235,6 +290,8 @@ class ScreenPluginStatsDataSerializer(PassthroughRepresentationMixin, serializer
 
 
 class ScreenDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏聚合数据响应载荷序列化器。"""
+
     top = ScreenTopDataSerializer(required=False, help_text="大屏顶部统计数据")
     body = ScreenBodyDataSerializer(required=False, help_text="大屏主体面板数据")
     time = serializers.CharField(required=False, allow_blank=True, help_text="大屏数据生成时间")
@@ -249,6 +306,8 @@ class ScreenDataSerializer(PassthroughRepresentationMixin, serializers.Serialize
 
 
 class ScreenConfigDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏布局与模块定义配置序列化器。"""
+
     layout = ScreenLayoutDataSerializer(required=False, help_text="大屏当前布局配置")
     definitions = structured_dict_field(
         structured_dict_field(
@@ -268,6 +327,8 @@ class ScreenConfigDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class ScreenHookPanelDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏 Hook 面板配置序列化器。"""
+
     hidden = serializers.ListField(
         child=serializers.CharField(help_text="大屏 Hook 隐藏面板键"),
         required=False,
@@ -284,6 +345,8 @@ class ScreenHookPanelDataSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class ScreenHookStatDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏 Hook 统计项配置序列化器。"""
+
     hidden = serializers.ListField(
         child=serializers.CharField(help_text="大屏 Hook 隐藏统计项键"),
         required=False,
@@ -293,6 +356,8 @@ class ScreenHookStatDataSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class ScreenHooksDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏 Hook 完整响应载荷序列化器。"""
+
     panels = ScreenHookPanelDataSerializer(required=False, help_text="大屏 Hook 面板配置")
     stats = ScreenHookStatDataSerializer(required=False, help_text="大屏 Hook 统计项配置")
 

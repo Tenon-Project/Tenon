@@ -4,12 +4,16 @@ from enum import Enum
 
 
 class PanelAction(str, Enum):
+    """面板 Hook 操作类型枚举。"""
+
     ADD = 'add'
     HIDE = 'hide'
     REPLACE = 'replace'
 
 
 class StatAction(str, Enum):
+    """统计卡片 Hook 操作类型枚举。"""
+
     ADD = 'add'
     HIDE = 'hide'
 
@@ -37,11 +41,16 @@ class PanelHookConfig:
     title: str = ''
     entry_file: str = ''
     span: int = 3                         # 占用列数 (md)
-    position: str = 'end'                 # 'after:X' / 'before:X' / 'end' / 'start'
+    position: str = 'end'                 # 位置取值：'after:X' / 'before:X' / 'end' / 'start'
     grid_pos: Optional[GridPosition] = None
     priority: int = 0                     # 冲突优先级，默认 0
 
     def __post_init__(self):
+        """校验面板 Hook 必填字段并转换网格坐标字典。
+
+        Raises:
+            ValueError: 缺少对应操作要求的 ``id`` 或 ``target``。
+        """
         if self.action == PanelAction.ADD and not self.id:
             raise ValueError("add 操作必须指定 id")
         if self.action in (PanelAction.HIDE, PanelAction.REPLACE) and not self.target:
@@ -63,6 +72,11 @@ class StatHookConfig:
     priority: int = 0
 
     def __post_init__(self):
+        """校验隐藏统计卡片操作的必填目标字段。
+
+        Raises:
+            ValueError: ``hide`` 操作未指定 ``target``。
+        """
         if self.action == StatAction.HIDE and not self.target:
             raise ValueError("hide 操作必须指定 target")
 

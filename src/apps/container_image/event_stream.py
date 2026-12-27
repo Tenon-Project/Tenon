@@ -26,7 +26,17 @@ def publish_container_image_task_event(
     error_message: str = "",
     data: dict | None = None,
 ) -> None:
-    """通知容器镜像任务状态有变化。"""
+    """通知容器镜像任务状态有变化。
+
+    Args:
+        task_type: 任务类型标识。
+        task_id: 任务 ID。
+        status: 任务当前状态。
+        progress: 任务进度字典。
+        image_id: 关联镜像 ID。
+        error_message: 失败错误信息。
+        data: 附加到事件负载中的额外字段。
+    """
 
     payload = {
         "task_type": task_type,
@@ -61,7 +71,17 @@ def schedule_container_image_task_event(
     error_message: str = "",
     data: dict | None = None,
 ) -> None:
-    """在事务提交后推送容器镜像任务 SSE 事件。"""
+    """在事务提交后推送容器镜像任务 SSE 事件。
+
+    Args:
+        task_type: 任务类型标识。
+        task_id: 任务 ID。
+        status: 任务当前状态。
+        progress: 任务进度字典。
+        image_id: 关联镜像 ID。
+        error_message: 失败错误信息。
+        data: 附加到事件负载中的额外字段。
+    """
     transaction.on_commit(
         lambda: publish_container_image_task_event(
             task_type,
@@ -79,6 +99,14 @@ class ContainerImageTaskStreamSSEView(View):
     """容器镜像任务 SSE 订阅端点。"""
 
     def get(self, request: HttpRequest) -> HttpResponse:
+        """校验一次性票据及权限后建立任务状态 SSE 事件流。
+
+        Args:
+            request: HTTP GET 请求对象。
+
+        Returns:
+            SSE 流响应，或票据/权限校验失败时的错误响应。
+        """
         ticket = request.GET.get("ws_ticket", "")
         if not ticket:
             return HttpResponseForbidden("ws_ticket required")

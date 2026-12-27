@@ -49,8 +49,7 @@ def process_screen_data(raw_data: dict) -> dict:
 
 
 def resolve_panel_layout(hooks: list[dict]) -> PanelLayoutResult:
-    """
-    解析面板布局，处理冲突
+    """解析面板布局，处理冲突。
 
     冲突解决规则：
     1. 按 priority 降序（高优先级优先）
@@ -58,6 +57,12 @@ def resolve_panel_layout(hooks: list[dict]) -> PanelLayoutResult:
     3. 处理顺序：hide → replace → add
     4. 被 hide 的面板不可被 replace（除非更高优先级）
     5. 同一面板的多个 replace，高优先级获胜
+
+    Args:
+        hooks: 面板 Hook 记录列表。
+
+    Returns:
+        合并冲突后的面板布局结果。
     """
     sorted_hooks = sorted(hooks, key=lambda h: (
         -h['config'].priority,
@@ -107,7 +112,14 @@ def resolve_panel_layout(hooks: list[dict]) -> PanelLayoutResult:
 
 
 def resolve_stat_layout(hooks: list[dict]) -> StatLayoutResult:
-    """解析统计卡片布局"""
+    """解析统计卡片布局。
+
+    Args:
+        hooks: 统计卡片 Hook 记录列表。
+
+    Returns:
+        按排序与优先级合并后的统计卡片布局结果。
+    """
     sorted_hooks = sorted(hooks, key=lambda h: (
         -h['config'].priority,
         h['enabled_at']

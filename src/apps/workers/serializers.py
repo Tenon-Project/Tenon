@@ -4,11 +4,15 @@ from src.util.response_serializers import PassthroughRepresentationMixin, respon
 
 
 class WorkerDLQListQuerySerializer(serializers.Serializer):
+    """死信队列分页列表查询参数序列化器。"""
+
     page = serializers.IntegerField(required=False, min_value=1, help_text="页码")
     pageSize = serializers.IntegerField(required=False, min_value=1, max_value=200, help_text="每页数量")
 
 
 class WorkerDLQRecordSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """单条死信队列任务记录序列化器。"""
+
     task_id = serializers.CharField(help_text="任务 ID")
     queue = serializers.CharField(help_text="队列名称")
     task_type = serializers.CharField(help_text="任务类型")
@@ -22,22 +26,30 @@ class WorkerDLQRecordSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class WorkerDLQListDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """死信队列分页列表响应数据序列化器。"""
+
     list = WorkerDLQRecordSerializer(many=True, help_text="死信任务列表")
     maxPage = serializers.IntegerField(help_text="最大页码")
     currentPage = serializers.IntegerField(help_text="当前页码")
 
 
 class WorkerQueueStatsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """单个 Worker 队列待消费任务数统计序列化器。"""
+
     name = serializers.CharField(help_text="队列名称")
     pending = serializers.IntegerField(help_text="待消费任务数量")
 
 
 class WorkerDLQStatsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """死信队列总数与最近记录概况序列化器。"""
+
     count = serializers.IntegerField(help_text="死信任务总数")
     recent = WorkerDLQRecordSerializer(many=True, help_text="最近死信任务")
 
 
 class WorkerRuntimeStatsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """当前 Worker 运行模式配置快照序列化器。"""
+
     mode = serializers.CharField(help_text="Worker 运行模式")
     embedded_queues = serializers.ListField(child=serializers.CharField(), help_text="嵌入式 worker 队列")
     embedded_max_concurrent = serializers.IntegerField(help_text="嵌入式 worker 最大并发队列数")
@@ -46,6 +58,8 @@ class WorkerRuntimeStatsSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class WorkerRetryPolicySerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """单个重试策略参数序列化器。"""
+
     max_attempts = serializers.IntegerField(help_text="最大尝试次数")
     base_delay_ms = serializers.IntegerField(help_text="基础延迟毫秒")
     max_delay_ms = serializers.IntegerField(help_text="最大延迟毫秒")
@@ -54,17 +68,23 @@ class WorkerRetryPolicySerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class WorkerRetryPoliciesSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """聚合全部内置 Worker 重试策略的序列化器。"""
+
     default = WorkerRetryPolicySerializer(help_text="默认重试策略")
     fast = WorkerRetryPolicySerializer(help_text="快速重试策略")
     aggressive = WorkerRetryPolicySerializer(help_text="激进重试策略")
 
 
 class WorkerDegradationPolicySerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Worker 降级策略阈值序列化器。"""
+
     queue_full_threshold = serializers.IntegerField(help_text="队列满载阈值")
     dependency_check_interval = serializers.IntegerField(help_text="依赖检查间隔秒数")
 
 
 class WorkerCircuitBreakerSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """单个断路器只读状态序列化器。"""
+
     name = serializers.CharField(help_text="断路器名称")
     state = serializers.CharField(help_text="断路器状态")
     available = serializers.BooleanField(help_text="依赖是否可用")
@@ -75,11 +95,15 @@ class WorkerCircuitBreakerSerializer(PassthroughRepresentationMixin, serializers
 
 
 class WorkerDegradationStatsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """聚合降级策略配置与断路器状态的序列化器。"""
+
     policy = WorkerDegradationPolicySerializer(help_text="降级策略")
     circuit_breakers = WorkerCircuitBreakerSerializer(many=True, help_text="断路器状态")
 
 
 class WorkerStatsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """完整 Worker 运行态统计载荷序列化器。"""
+
     queues = WorkerQueueStatsSerializer(many=True, help_text="队列积压统计")
     handler_count = serializers.IntegerField(help_text="已注册任务处理器数量")
     handlers = serializers.ListField(child=serializers.CharField(), help_text="已注册任务处理器")

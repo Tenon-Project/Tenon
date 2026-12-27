@@ -37,16 +37,36 @@ MAX_REPO_BYTES = 1024 * 1024 * 1024
 
 
 class BuildContextError(Exception):
+    """Build Context 校验、Git 操作或物化失败异常。"""
     pass
 
 
 def _repo_root() -> Path:
+    """获取并确保 Build Context 裸 Git 仓库根目录存在。
+
+    Returns:
+        本地裸仓库根目录 ``Path`` 对象。
+    """
     root = Path(settings.BASE_DIR) / "data" / "container-image-build-contexts" / "repos"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
 
 def _run_git(args: list[str], *, cwd: Path | None = None, input_text: str | None = None, timeout: int = 60) -> str:
+    """执行 Git 子命令并返回标准输出文本。
+
+    Args:
+        args: 传给 ``git`` 的参数列表。
+        cwd: 可选工作目录。
+        input_text: 可选标准输入内容。
+        timeout: 子进程超时秒数。
+
+    Returns:
+        去除首尾空白的标准输出字符串。
+
+    Raises:
+        BuildContextError: Git 命令返回非零退出码。
+    """
     result = subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd else None,
@@ -63,6 +83,17 @@ def _run_git(args: list[str], *, cwd: Path | None = None, input_text: str | None
 
 
 def normalize_build_context_name(name: str) -> str:
+    """清洗并校验 Build Context 名称。
+
+    Args:
+        name: 原始名称字符串。
+
+    Returns:
+        去除首尾空白后的合法名称。
+
+    Raises:
+        BuildContextError: 名称为空或超过 128 字符。
+    """
     value = str(name or "").strip()
     if not value or len(value) > 128:
         raise BuildContextError("Build Context 名称不能为空或超过128字符")
@@ -70,6 +101,17 @@ def normalize_build_context_name(name: str) -> str:
 
 
 def normalize_branch(branch: str | None) -> str:
+    """清洗并校验 Git 分支名称。
+
+    Args:
+        branch: 原始分支名，为空时默认 ``main``。
+
+    Returns:
+        合法分支名字符串。
+
+    Raises:
+        BuildContextError: 分支名长度超限或包含非法字符。
+    """
     value = str(branch or "main").strip() or "main"
     if len(value) > 128 or value.startswith("-") or ".." in value or value.endswith(".lock"):
         raise BuildContextError("分支名称不合法")
@@ -79,6 +121,17 @@ def normalize_branch(branch: str | None) -> str:
 
 
 def normalize_version(version: str | None) -> str:
+    """清洗并校验版本号，为空时生成随机版本号。
+
+    Args:
+        version: 原始版本号字符串。
+
+    Returns:
+        合法版本号字符串。
+
+    Raises:
+        BuildContextError: 版本号过长或包含非法路径分隔符。
+    """
     value = str(version or "").strip()
     if not value:
         value = f"v-{uuid.uuid4().hex[:12]}"
@@ -88,6 +141,17 @@ def normalize_version(version: str | None) -> str:
 
 
 def normalize_repo_path(path: str) -> str:
+    """规范化并校验仓库内相对文件路径。
+
+    Args:
+        path: 原始相对路径。
+
+    Returns:
+        使用 ``/`` 分隔的安全相对路径。
+
+    Raises:
+        BuildContextError: 路径为空、为绝对路径或包含 ``.``、``..``、空字节。
+    """
     raw = str(path or "").strip().replace("\\", "/")
     if not raw or raw.startswith("/") or "\x00" in raw:
         raise BuildContextError("文件路径不合法")
@@ -98,6 +162,14 @@ def normalize_repo_path(path: str) -> str:
 
 
 def ensure_git_repo(context: ContainerImageBuildContext) -> Path:
+    """确保 Build Context 对应的本地裸 Git 仓库已初始化。
+
+    Args:
+        context: 目标 Build Context 模型实例。
+
+    Returns:
+        裸 Git 仓库路径。
+    """
     if not context.repo_path:
         context.repo_path = str(_repo_root() / f"{context.id}.git")
         context.save(update_fields=["repo_path", "updated_at"])
@@ -109,6 +181,21 @@ def ensure_git_repo(context: ContainerImageBuildContext) -> Path:
 
 
 def create_context(*, name: str, description: str = "", default_branch: str = "main", default_dockerfile: str = "Dockerfile", creator=None) -> ContainerImageBuildContext:
+    """创建新的 Build Context 记录并分配本地仓库路径。
+
+    Args:
+        name: Context 名称。
+        description: 描述文本。
+        default_branch: 默认分支名。
+        default_dockerfile: 默认 Dockerfile 相对路径。
+        creator: 创建者用户实例。
+
+    Returns:
+        新创建的 ``ContainerImageBuildContext`` 实例。
+
+    Raises:
+        BuildContextError: 参数非法或同名 Context 已存在。
+    """
     name = normalize_build_context_name(name)
     branch = normalize_branch(default_branch)
     dockerfile = normalize_repo_path(default_dockerfile)
@@ -129,6 +216,21 @@ def create_context(*, name: str, description: str = "", default_branch: str = "m
 
 
 def update_context(context: ContainerImageBuildContext, *, name: str | None = None, description: str | None = None, default_branch: str | None = None, default_dockerfile: str | None = None) -> ContainerImageBuildContext:
+    """更新 Build Context 的基础配置字段。
+
+    Args:
+        context: 待更新的 Context 模型实例。
+        name: 可选新名称。
+        description: 可选新描述。
+        default_branch: 可选默认分支。
+        default_dockerfile: 可选默认 Dockerfile 路径。
+
+    Returns:
+        更新后的 ``ContainerImageBuildContext`` 实例。
+
+    Raises:
+        BuildContextError: 参数非法或名称冲突。
+    """
     if name is not None:
         context.name = normalize_build_context_name(name)
     if description is not None:
@@ -145,6 +247,11 @@ def update_context(context: ContainerImageBuildContext, *, name: str | None = No
 
 
 def delete_context(context: ContainerImageBuildContext) -> None:
+    """在事务中删除 Build Context，并在提交后清理本地裸仓库。
+
+    Args:
+        context: 待删除的 Context 模型实例。
+    """
     repo_path = Path(context.repo_path) if context.repo_path else None
     with transaction.atomic():
         context.delete()
@@ -153,6 +260,14 @@ def delete_context(context: ContainerImageBuildContext) -> None:
 
 
 def _context_to_dict(context: ContainerImageBuildContext) -> dict:
+    """将 Build Context 模型序列化为响应字典。
+
+    Args:
+        context: 目标 Context 模型实例。
+
+    Returns:
+        包含基础信息与最新版本的字典。
+    """
     latest = context.latest_version
     return {
         "id": str(context.id),
@@ -175,6 +290,15 @@ def _context_to_dict(context: ContainerImageBuildContext) -> dict:
 
 
 def _version_to_dict(version: ContainerImageBuildContextVersion | None, *, include_url: bool = False) -> dict | None:
+    """将 Build Context 版本模型序列化为响应字典。
+
+    Args:
+        version: 目标版本模型实例，可为 ``None``。
+        include_url: 是否为就绪版本附加预签名下载地址。
+
+    Returns:
+        版本信息字典，输入为空时返回 ``None``。
+    """
     if not version:
         return None
     data = {
@@ -207,10 +331,27 @@ def _version_to_dict(version: ContainerImageBuildContextVersion | None, *, inclu
 
 
 def context_to_dict(context: ContainerImageBuildContext) -> dict:
+    """对外暴露的 Build Context 字典序列化函数。
+
+    Args:
+        context: 目标 Context 模型实例。
+
+    Returns:
+        序列化后的 Context 字典。
+    """
     return _context_to_dict(context)
 
 
 def version_to_dict(version: ContainerImageBuildContextVersion, *, include_url: bool = False) -> dict:
+    """对外暴露的 Build Context 版本字典序列化函数。
+
+    Args:
+        version: 目标版本模型实例。
+        include_url: 是否附加归档下载地址。
+
+    Returns:
+        序列化后的版本字典。
+    """
     return _version_to_dict(version, include_url=include_url) or {}
 
 
@@ -223,6 +364,22 @@ def prepare_directory_upload(
     commit_message: str = "",
     creator=None,
 ) -> dict:
+    """创建待上传目录版本并签发预签名 PUT 上传地址。
+
+    Args:
+        context: 所属 Build Context 实例。
+        version: 版本号。
+        branch: 目标分支名。
+        dockerfile: Dockerfile 相对路径。
+        commit_message: 提交说明。
+        creator: 操作用户实例。
+
+    Returns:
+        包含版本信息、上传地址、对象名与有效期的字典。
+
+    Raises:
+        BuildContextError: 版本重名或生成上传地址失败。
+    """
     version_name = normalize_version(version)
     branch_name = normalize_branch(branch or context.default_branch)
     dockerfile_path = normalize_repo_path(dockerfile or context.default_dockerfile)
@@ -263,6 +420,23 @@ def create_editor_version(
     commit_message: str = "",
     creator=None,
 ) -> ContainerImageBuildContextVersion:
+    """通过在线编辑 Dockerfile 创建新版本并投递物化任务。
+
+    Args:
+        context: 所属 Build Context 实例。
+        version: 版本号。
+        branch: 目标分支名。
+        dockerfile: Dockerfile 相对路径。
+        dockerfile_content: Dockerfile 文本内容。
+        commit_message: 提交说明。
+        creator: 操作用户实例。
+
+    Returns:
+        新建的 ``ContainerImageBuildContextVersion`` 实例。
+
+    Raises:
+        BuildContextError: 内容过大、路径非法或版本重名。
+    """
     content = str(dockerfile_content or "")
     if len(content.encode("utf-8")) > MAX_DOCKERFILE_BYTES:
         raise BuildContextError("Dockerfile 内容过大")
@@ -296,6 +470,24 @@ def create_file_version(
     commit_message: str = "",
     creator=None,
 ) -> ContainerImageBuildContextVersion:
+    """基于多文件增改删操作创建新版本并投递物化任务。
+
+    Args:
+        context: 所属 Build Context 实例。
+        version: 版本号。
+        branch: 目标分支名。
+        dockerfile: Dockerfile 相对路径。
+        files: 待新增或更新的文件字典列表。
+        deletions: 待删除的相对路径列表。
+        commit_message: 提交说明。
+        creator: 操作用户实例。
+
+    Returns:
+        新建的 ``ContainerImageBuildContextVersion`` 实例。
+
+    Raises:
+        BuildContextError: 涉及 ``.git``、文件过大、无变更或版本重名。
+    """
     dockerfile_path = normalize_repo_path(dockerfile or context.default_dockerfile)
     normalized_files: list[dict] = []
     total = 0
@@ -339,6 +531,17 @@ def create_file_version(
 
 
 def commit_directory_upload(version_obj: ContainerImageBuildContextVersion) -> ContainerImageBuildContextVersion:
+    """确认目录归档已上传至 S3 并触发异步物化。
+
+    Args:
+        version_obj: 待提交的 Build Context 版本实例。
+
+    Returns:
+        更新大小后的版本实例。
+
+    Raises:
+        BuildContextError: 版本状态非法或上传归档不存在。
+    """
     if version_obj.status != "pending" or not version_obj.source_object_name:
         raise BuildContextError("版本状态不允许提交上传")
     info = get_s3_object_info(version_obj.source_object_name)
@@ -351,6 +554,15 @@ def commit_directory_upload(version_obj: ContainerImageBuildContextVersion) -> C
 
 
 def enqueue_context_version_task(version_obj: ContainerImageBuildContextVersion, *, idempotency_key: str | None = None) -> bool:
+    """将 Build Context 版本物化任务投递到 worker 队列。
+
+    Args:
+        version_obj: 目标版本实例。
+        idempotency_key: 可选幂等键。
+
+    Returns:
+        入队成功返回 ``True``，失败并标记为 failed 后返回 ``False``。
+    """
     try:
         from src.apps.workers.task_queue import TaskQueue
         TaskQueue.enqueue(
@@ -368,6 +580,18 @@ def enqueue_context_version_task(version_obj: ContainerImageBuildContextVersion,
 
 
 def _safe_extract_tar(archive: tarfile.TarFile, dest: Path) -> list[dict]:
+    """安全解压 tar 归档并校验路径、文件数与总大小上限。
+
+    Args:
+        archive: 打开的 ``TarFile`` 对象。
+        dest: 解压目标目录。
+
+    Returns:
+        解压后的文件清单列表。
+
+    Raises:
+        BuildContextError: 超出限制、路径非法或归档为空。
+    """
     manifest: list[dict] = []
     total = 0
     for member in archive.getmembers():
@@ -393,6 +617,11 @@ def _safe_extract_tar(archive: tarfile.TarFile, dest: Path) -> list[dict]:
 
 
 def _clear_worktree_content(worktree: Path) -> None:
+    """清空工作树中除 ``.git`` 外的全部文件与目录。
+
+    Args:
+        worktree: Git 工作树路径。
+    """
     for item in worktree.iterdir():
         if item.name == ".git":
             continue
@@ -403,6 +632,13 @@ def _clear_worktree_content(worktree: Path) -> None:
 
 
 def _copy_repo_to_worktree(repo: Path, branch: str, worktree: Path) -> None:
+    """从裸仓库检出指定分支到临时工作树，空仓库时初始化新分支。
+
+    Args:
+        repo: 裸 Git 仓库路径。
+        branch: 目标分支名。
+        worktree: 临时工作树目录。
+    """
     if any(repo.iterdir()):
         try:
             _run_git(["clone", str(repo), str(worktree)], timeout=120)
@@ -420,6 +656,16 @@ def _copy_repo_to_worktree(repo: Path, branch: str, worktree: Path) -> None:
 
 
 def _export_repo_ref(repo: Path, ref: str, worktree: Path) -> bool:
+    """将裸仓库中的指定引用检出到临时工作树。
+
+    Args:
+        repo: 裸 Git 仓库路径。
+        ref: 分支、标签或提交引用。
+        worktree: 临时工作树目录。
+
+    Returns:
+        检出是否成功。
+    """
     ref_value = str(ref or "").strip()
     if not ref_value:
         return False
@@ -433,6 +679,16 @@ def _export_repo_ref(repo: Path, ref: str, worktree: Path) -> bool:
 
 
 def _commit_worktree(worktree: Path, branch: str, message: str) -> str:
+    """提交工作树变更并推送至本地裸仓库的目标分支。
+
+    Args:
+        worktree: Git 工作树目录。
+        branch: 推送目标分支名。
+        message: Git 提交说明。
+
+    Returns:
+        提交后的 ``HEAD`` SHA 字符串。
+    """
     _run_git(["config", "user.email", "container-image@tenon.local"], cwd=worktree)
     _run_git(["config", "user.name", "Tenon Container Image"], cwd=worktree)
     _run_git(["add", "-A"], cwd=worktree, timeout=120)
@@ -445,6 +701,18 @@ def _commit_worktree(worktree: Path, branch: str, message: str) -> str:
 
 
 def _archive_worktree(worktree: Path, object_name: str) -> tuple[int, str]:
+    """将工作树（排除 ``.git``）打包为 tar 并上传至对象存储。
+
+    Args:
+        worktree: Git 工作树目录。
+        object_name: S3 目标对象键名。
+
+    Returns:
+        ``(archive_size, sha256_hex)`` 二元组。
+
+    Raises:
+        BuildContextError: 上传归档失败。
+    """
     with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as tmp:
         tmp_path = Path(tmp.name)
     try:
@@ -468,6 +736,15 @@ def _archive_worktree(worktree: Path, object_name: str) -> tuple[int, str]:
 
 
 def _read_dockerfile(worktree: Path, dockerfile: str) -> str:
+    """安全读取工作树中不超过大小上限的 UTF-8 Dockerfile 文本。
+
+    Args:
+        worktree: Git 工作树目录。
+        dockerfile: Dockerfile 相对路径。
+
+    Returns:
+        Dockerfile 文本；不存在、过大或非 UTF-8 时返回空字符串。
+    """
     try:
         data = (worktree / dockerfile).read_bytes()
     except FileNotFoundError:
@@ -481,6 +758,15 @@ def _read_dockerfile(worktree: Path, dockerfile: str) -> str:
 
 
 def _collect_text_cache(worktree: Path, manifest: list[dict]) -> dict:
+    """收集小体积 UTF-8 文本文件内容缓存以支持在线查看编辑。
+
+    Args:
+        worktree: Git 工作树目录。
+        manifest: 文件清单列表。
+
+    Returns:
+        以相对路径为键、文本内容为值的字典。
+    """
     cache: dict[str, str] = {}
     total = 0
     for item in manifest:
@@ -508,6 +794,14 @@ def _collect_text_cache(worktree: Path, manifest: list[dict]) -> dict:
 
 
 def materialize_context_version(version_id: str) -> dict:
+    """将待处理的 Build Context 版本提交至 Git 仓库并生成归档快照。
+
+    Args:
+        version_id: 目标版本 ID。
+
+    Returns:
+        包含 ``success`` 标记、``version_id`` 以及提交 SHA 或错误信息的字典。
+    """
     version_obj = ContainerImageBuildContextVersion.objects.select_related("context").filter(id=version_id).first()
     if not version_obj:
         return {"success": False, "error": "version not found"}
@@ -601,6 +895,15 @@ def get_build_context_url(version_obj: ContainerImageBuildContextVersion) -> str
 
     降级模式的票据代理 URL 是站内相对路径，浏览器展示可解析，但构建
     客户端是本地/节点进程无法解析面，须绝对化后再下发。
+
+    Args:
+        version_obj: 已就绪的 Build Context 版本实例。
+
+    Returns:
+        绝对化后的归档下载地址。
+
+    Raises:
+        BuildContextError: 版本未就绪或生成下载地址失败。
     """
     if version_obj.status != "ready" or not version_obj.object_name:
         raise BuildContextError("Build Context 版本尚不可用")
@@ -611,6 +914,15 @@ def get_build_context_url(version_obj: ContainerImageBuildContextVersion) -> str
 
 
 def list_context_files(context: ContainerImageBuildContext, *, ref: str | None = None) -> dict:
+    """列出指定引用对应的 Build Context 文件清单。
+
+    Args:
+        context: 目标 Build Context 实例。
+        ref: 可选版本号、分支、提交 SHA 或版本 ID。
+
+    Returns:
+        包含实际引用名与有序文件列表的字典。
+    """
     ref_value = str(ref or "").strip()
     version_obj = _resolve_context_version_for_ref(context, ref_value)
     if not version_obj:
@@ -631,6 +943,19 @@ def list_context_files(context: ContainerImageBuildContext, *, ref: str | None =
 
 
 def read_context_file(context: ContainerImageBuildContext, *, path: str, ref: str | None = None) -> dict:
+    """读取指定引用下缓存的 UTF-8 文本文件内容。
+
+    Args:
+        context: 目标 Build Context 实例。
+        path: 仓库内文件相对路径。
+        ref: 可选版本引用。
+
+    Returns:
+        包含 ``ref``、``path`` 与 ``content`` 的字典。
+
+    Raises:
+        BuildContextError: 引用不存在或文件不可在线读取。
+    """
     ref_value = str(ref or "").strip()
     safe_path = normalize_repo_path(path)
     version_obj = _resolve_context_version_for_ref(context, ref_value)
@@ -645,6 +970,15 @@ def read_context_file(context: ContainerImageBuildContext, *, path: str, ref: st
 
 
 def _resolve_context_version_for_ref(context: ContainerImageBuildContext, ref: str | None) -> ContainerImageBuildContextVersion | None:
+    """根据引用解析对应的就绪版本，未匹配时回退最新版本。
+
+    Args:
+        context: 目标 Build Context 实例。
+        ref: 可选版本引用字符串。
+
+    Returns:
+        匹配的就绪版本实例，不存在时返回 ``None``。
+    """
     value = str(ref or "").strip()
     queryset = context.versions.filter(status="ready").order_by("-created_at")
     if value:
@@ -655,6 +989,14 @@ def _resolve_context_version_for_ref(context: ContainerImageBuildContext, ref: s
 
 
 def Q_version_ref(value: str):
+    """构造用于按版本号、分支、提交 SHA 或 ID 检索版本的 Django ``Q`` 对象。
+
+    Args:
+        value: 待匹配的引用字符串。
+
+    Returns:
+        Django ``Q`` 查询表达式。
+    """
     from django.db.models import Q
     query = Q(version=value) | Q(branch=value) | Q(commit_sha=value)
     if len(value) >= 7:

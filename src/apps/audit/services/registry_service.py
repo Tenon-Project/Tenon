@@ -6,10 +6,15 @@ from src.apps.core.modules.registry import default_module_registry
 
 
 class AuditRegistryService:
-    """读取 ModuleManifest 中声明的审计分类、模块和动作。"""
+    """从模块清单读取审计分类、模块、动作与 Schema 定义。"""
 
     @staticmethod
     def get_registry() -> dict:
+        """聚合已注册的内置与插件审计元数据。
+
+        Returns:
+            包含 ``categories``、``modules``、``actions`` 与 ``schemas`` 列表的字典，可直接用于 API 序列化。
+        """
         categories = [
             {
                 "id": item.id,
@@ -88,9 +93,12 @@ class AuditRegistryService:
 
     @staticmethod
     def _plugin_registry_items() -> tuple[list[dict], list[dict]]:
-        """读取插件已声明的审计模块和动作。
+        """读取已安装插件声明的审计模块和动作。
 
-        插件审计项仍由 PluginAuditActionDefinition 持久化，审计 registry 只做聚合展示。
+        插件审计定义仍由 ``PluginAuditActionDefinition`` 持久化，本服务仅做聚合展示。
+
+        Returns:
+            由启用/禁用状态插件的活跃审计定义生成的 ``(modules, actions)`` 二元组。
         """
         try:
             from src.apps.plugin.models import PluginAuditActionDefinition

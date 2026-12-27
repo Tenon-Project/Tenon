@@ -162,7 +162,10 @@ _STABLE_DEFINITIONS[PLUGIN_METRIC_SAMPLES_TABLE] = {
 
 
 async def ensure_stables(*, client: TDengineClient | None = None) -> None:
-    """建好 6 张超级表并补齐新增列（幂等）。
+    """建好超级表并补齐新增列（幂等）。
+
+    Args:
+        client: 可选的 TDengine 客户端实例；缺省使用全局 ``tdengine_client``。
 
     Raises:
         TDengineConnectionError: TDengine 不可达——原样上抛，让上层降级。
@@ -209,10 +212,30 @@ def invalidate_subtable_cache() -> None:
 
 
 def _subtable_key(stable: str, subtable_name: str) -> str:
+    """生成子表创建缓存的唯一键。
+
+    Args:
+        stable: 超级表名称。
+        subtable_name: 子表名称。
+
+    Returns:
+        形如 ``"<stable>:<subtable_name>"`` 的缓存键。
+    """
     return f"{stable}:{subtable_name}"
 
 
 async def ensure_subtable(stable: str, subtable_name: str, tags_sql: str):
+    """确保指定超级表下的子表已存在，并写入进程级缓存。
+
+    Args:
+        stable: 超级表名称。
+        subtable_name: 子表名称。
+        tags_sql: 已转义的 ``TAGS (...)`` SQL 片段。
+
+    Raises:
+        TDengineConnectionError: TDengine 连接不可用。
+        TDengineSchemaError: 超级表未定义或创建子表失败。
+    """
     key = _subtable_key(stable, subtable_name)
     if key in _SUBTABLE_CREATED:
         return
@@ -234,6 +257,11 @@ async def ensure_subtable(stable: str, subtable_name: str, tags_sql: str):
 
 
 async def ensure_node_subtables(node_uuid: str):
+    """确保节点使用率子表已存在。
+
+    Args:
+        node_uuid: 节点 UUID。
+    """
     uuid_safe = str(node_uuid).replace('-', '_')
     subtable_name = f"{TD_SUBTABLE_NODE_USAGE}_{uuid_safe}"
     await ensure_subtable(
@@ -244,6 +272,12 @@ async def ensure_node_subtables(node_uuid: str):
 
 
 async def ensure_cpu_core_subtable(node_uuid: str, core_index: int):
+    """确保节点指定 CPU 核心的子表已存在。
+
+    Args:
+        node_uuid: 节点 UUID。
+        core_index: CPU 核心序号。
+    """
     uuid_safe = str(node_uuid).replace('-', '_')
     subtable_name = f"{TD_SUBTABLE_NODE_CPU_CORE}_{uuid_safe}_{core_index}"
     await ensure_subtable(
@@ -254,18 +288,40 @@ async def ensure_cpu_core_subtable(node_uuid: str, core_index: int):
 
 
 def _network_port_identifier(port_name: str) -> str:
+    """将网卡名称规范化为安全的 SQL 标识符片段。
+
+    Args:
+        port_name: 原始网卡名。
+
+    Returns:
+        仅含字母、数字和下划线的网卡标识符；为空时回退为 ``'unknown'``。
+    """
     port_safe = str(port_name).replace('.', '_').replace('-', '_').replace(' ', '_')[:40]
     return ''.join(ch if ch.isalnum() or ch == '_' else '_' for ch in port_safe).strip('_') or 'unknown'
 
 
 def network_subtable_name(node_uuid: str, port_name: str) -> str:
-    """以原始网卡名区分规范化后同名的网卡。"""
+    """以原始网卡名区分规范化后同名的网卡。
+
+    Args:
+        node_uuid: 节点 UUID。
+        port_name: 原始网卡名。
+
+    Returns:
+        带 SHA-256 短摘要的确定性子表名。
+    """
     uuid_safe = str(node_uuid).replace('-', '_')
     digest = hashlib.sha256(port_name.encode()).hexdigest()[:16]
     return f"{TD_SUBTABLE_NODE_NETWORK}_{uuid_safe}_{_network_port_identifier(port_name)}_{digest}"
 
 
 async def ensure_network_subtable(node_uuid: str, port_name: str):
+    """确保节点指定网卡的流量子表已存在。
+
+    Args:
+        node_uuid: 节点 UUID。
+        port_name: 原始网卡名。
+    """
     subtable_name = network_subtable_name(node_uuid, port_name)
     await ensure_subtable(
         'st_node_network',
@@ -275,17 +331,42 @@ async def ensure_network_subtable(node_uuid: str, port_name: str):
 
 
 def _safe_identifier(value: str, max_length: int = 60) -> str:
+    """将任意文本清洗为安全且长度有界的 SQL 标识符片段。
+
+    Args:
+        value: 原始标识文本。
+        max_length: 返回字符串的最大长度。
+
+    Returns:
+        仅含字母、数字与下划线的截断标识符；为空时回退为 ``'unknown'``。
+    """
     safe = ''.join(ch if ch.isalnum() else '_' for ch in str(value))
     safe = safe.strip('_') or 'unknown'
     return safe[:max_length]
 
 
 def _escape_tag(value: str) -> str:
+    """转义 TDengine 标签字符串中的单引号。
+
+    Args:
+        value: 原始标签值。
+
+    Returns:
+        单引号按 SQL 标准双写转义后的字符串。
+    """
     return str(value).replace("'", "''")
 
 
 def accelerator_subtable_name(node_uuid: str, accelerator_id: str) -> str:
-    """以原始加速器标识派生稳定的遥测子表名。"""
+    """以原始加速器标识派生稳定的遥测子表名。
+
+    Args:
+        node_uuid: 节点 UUID。
+        accelerator_id: 加速器唯一标识。
+
+    Returns:
+        带 SHA-256 短摘要的确定性子表名。
+    """
     uuid_safe = str(node_uuid).replace('-', '_')
     digest = hashlib.sha256(accelerator_id.encode()).hexdigest()[:16]
     return f'{TD_SUBTABLE_NODE_ACCELERATOR}_{uuid_safe}_{_safe_identifier(accelerator_id, 60)}_{digest}'
@@ -298,6 +379,15 @@ async def ensure_accelerator_subtable(
         vendor: str = '',
         name: str = '',
 ):
+    """确保节点指定加速器的遥测子表已存在。
+
+    Args:
+        node_uuid: 节点 UUID。
+        accelerator_id: 加速器唯一标识。
+        accelerator_type: 加速器类型标签。
+        vendor: 厂商标签。
+        name: 设备名称标签。
+    """
     subtable_name = accelerator_subtable_name(node_uuid, accelerator_id)
     await ensure_subtable(
         'st_node_accelerator',
@@ -318,6 +408,17 @@ def per_process_gpu_subtable_name(
         pid: int,
         process_start_time_ns: int,
 ) -> str:
+    """派生按进程加速器采样的确定性子表名。
+
+    Args:
+        node_uuid: 节点 UUID。
+        accelerator_id: 加速器唯一标识。
+        pid: 进程 ID。
+        process_start_time_ns: 进程启动时间戳（纳秒），用于区分 PID 复用。
+
+    Returns:
+        带 SHA-1 短摘要的子表名。
+    """
     uuid_safe = _safe_identifier(str(node_uuid).replace('-', '_'), 48)
     accelerator_safe = _safe_identifier(accelerator_id, 40)
     raw = f"{node_uuid}:{accelerator_id}:{int(pid)}:{int(process_start_time_ns)}"
@@ -335,6 +436,15 @@ async def ensure_accelerator_process_subtable(
         container_id: str = '',
         process_start_time_ns: int = 0,
 ):
+    """确保按进程加速器采样子表已存在。
+
+    Args:
+        node_uuid: 节点 UUID。
+        accelerator_id: 加速器唯一标识。
+        pid: 进程 ID。
+        container_id: 容器 ID 标签。
+        process_start_time_ns: 进程启动时间戳（纳秒）。
+    """
     subtable_name = per_process_gpu_subtable_name(
         node_uuid=node_uuid,
         accelerator_id=accelerator_id,
@@ -360,7 +470,17 @@ def plugin_metric_subtable_name(
     stream: str,
     entity_id: str,
 ) -> str:
-    """返回由通用插件指标标签派生的稳定子表名。"""
+    """返回由通用插件指标标签派生的稳定子表名。
+
+    Args:
+        plugin_id: 插件 ID。
+        project_id: 项目 ID。
+        stream: 数据流标识。
+        entity_id: 实体 ID。
+
+    Returns:
+        带 SHA-1 短摘要的插件指标子表名。
+    """
     plugin_safe = _safe_identifier(plugin_id, 32)
     raw = f'{plugin_id}:{project_id}:{stream}:{entity_id}'
     digest = hashlib.sha1(raw.encode('utf-8'), usedforsecurity=False).hexdigest()[:16]
@@ -373,7 +493,14 @@ async def ensure_plugin_metric_subtable(
     stream: str,
     entity_id: str,
 ) -> None:
-    """确保调用插件的通用指标子表存在。"""
+    """确保调用插件的通用指标子表存在。
+
+    Args:
+        plugin_id: 插件 ID。
+        project_id: 项目 ID。
+        stream: 数据流标识。
+        entity_id: 实体 ID。
+    """
     subtable_name = plugin_metric_subtable_name(plugin_id, project_id, stream, entity_id)
     await ensure_subtable(
         PLUGIN_METRIC_SAMPLES_TABLE,
@@ -388,8 +515,21 @@ async def ensure_plugin_metric_subtable(
 
 
 def get_stable_definition(stable: str) -> dict | None:
+    """获取指定超级表的定义字典。
+
+    Args:
+        stable: 超级表名称。
+
+    Returns:
+        包含 SQL 与标签模板的定义字典；未知超级表返回 None。
+    """
     return _STABLE_DEFINITIONS.get(stable)
 
 
 def get_known_super_tables() -> tuple[str, ...]:
+    """返回所有已注册超级表的排序元组。
+
+    Returns:
+        按名称升序排列的超级表名元组。
+    """
     return tuple(sorted(_STABLE_DEFINITIONS.keys()))

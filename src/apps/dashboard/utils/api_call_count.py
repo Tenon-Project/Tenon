@@ -7,7 +7,11 @@ from src.util.cache_keys import CACHE_PREFIX_ALARM_TREND, api_count_cache_key
 
 
 def get_hourly_api_call_count():
-    """获取一个小时内每分钟所有API的调用次数"""
+    """获取最近一小时内每分钟的全部 API 调用次数。
+
+    Returns:
+        反向分钟索引字符串到整数调用次数的映射字典。
+    """
     current_minute = int(time.time() // 60)
     counts = {}
 
@@ -19,6 +23,11 @@ def get_hourly_api_call_count():
     return counts
 
 def get_alarm_trend():
+    """获取最近一小时内每分钟的告警计数。
+
+    Returns:
+        反向分钟索引字符串到整数告警次数的映射字典。
+    """
     current_minute = int(time.time() // 60)
     counts = {}
 
@@ -31,7 +40,14 @@ def get_alarm_trend():
 
 
 def get_hourly_api_path_call_count(api_path):
-    """按API路径获取在一个小时内每分钟调用次数"""
+    """按 API 路径获取最近一小时内每分钟的调用次数。
+
+    Args:
+        api_path: 用于构造缓存键的 API 路径字符串。
+
+    Returns:
+        分钟桶时间戳字符串到整数调用次数的映射字典。
+    """
     current_minute = int(time.time() // 60)
     counts = {}
 

@@ -39,6 +39,13 @@ def iter_batched(iterable: Iterable, size: int) -> Iterator[tuple]:
     ``itertools.batched`` 直到 3.12 才引入；直接导入会让 worker /
     scheduler 在 3.11 容器内 ImportError 无法启动。语义与标准库一致：
     最后一批允许短于 ``size``。本模块与 ``recovery`` 共用。
+
+    Args:
+        iterable: 待分批迭代的对象。
+        size: 每批最大元素数量。
+
+    Yields:
+        长度不超过 ``size`` 的元素元组。
     """
     batch: list = []
     for item in iterable:
@@ -71,7 +78,20 @@ TELEMETRY_SERIES_FIELDS = {
 def query_telemetry(
     super_table: str, filters: tuple[tuple[str, str, object], ...], start_ms: int, end_ms: int,
 ) -> list[dict]:
-    """查询指定节点或插件作用域内的降级行，逐项应用筛选。"""
+    """查询指定节点或插件作用域内的降级行，逐项应用筛选。
+
+    Args:
+        super_table: 目标超级表名。
+        filters: ``(字段名, 操作符, 取值)`` 三元组序列，仅支持 ``eq`` 与 ``in``。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts``、``id`` 升序排列的行字典列表。
+
+    Raises:
+        RuntimeError: 超级表不支持、过滤操作符/字段非法或缺少作用域限定。
+    """
     model = _TELEMETRY_MODELS.get(super_table)
     if model is None:
         raise RuntimeError(f'TDengine 降级期间不支持 {super_table} 查询')
@@ -99,7 +119,14 @@ def query_telemetry(
 
 
 def _ms_or_now(timestamp: datetime | None) -> int:
-    """把调用方时间归一为毫秒时间戳；缺省用当前时间。"""
+    """把调用方时间归一为毫秒时间戳；缺省用当前时间。
+
+    Args:
+        timestamp: 采样时间；为 None 时取当前 UTC 时刻。
+
+    Returns:
+        Unix 毫秒时间戳。
+    """
     if timestamp is None:
         return int(datetime.now(datetime_timezone.utc).timestamp() * 1000)
     if isinstance(timestamp, datetime):
@@ -108,7 +135,14 @@ def _ms_or_now(timestamp: datetime | None) -> int:
 
 
 def _ms_to_iso(ms) -> str:
-    """毫秒时间戳转 ISO 字符串，与 ``TDengineQuery._ms_to_datetime`` 一致。"""
+    """毫秒时间戳转 ISO 字符串，与 ``TDengineQuery._ms_to_datetime`` 一致。
+
+    Args:
+        ms: Unix 毫秒时间戳。
+
+    Returns:
+        UTC ISO 8601 字符串；转换失败返回空串。
+    """
     try:
         return datetime.fromtimestamp(int(ms) / 1000, tz=datetime_timezone.utc).isoformat()
     except (TypeError, ValueError, OSError):
@@ -136,10 +170,22 @@ def write_node_usage_batch(
     """批量写入一批节点遥测（usage / cpu_core / network / accelerator）。
 
     Args:
+        node_uuid: 节点 UUID。
+        cpu_usage: CPU 总体使用率。
+        memory_used: 已用内存字节数。
+        swap_used: 已用 Swap 字节数。
+        disk_io_read: 磁盘读取字节数。
+        disk_io_write: 磁盘写入字节数。
+        loadavg_1m: 1 分钟系统负载。
+        loadavg_5m: 5 分钟系统负载。
+        loadavg_15m: 15 分钟系统负载。
+        cpu_cores: 每核 CPU 使用率列表。
+        network_io: 按网卡名映射的收发字节字典。
+        accelerators: 加速器遥测样本列表。
+        timestamp: 采样时间；缺省取当前时间。
         write_usage_row: 是否写 ``TelemetryNodeUsage`` 主行。仅 cpu_core 或
             only network 的单族降级写入必须传 False——否则会在同一 ts 造出
             一条全零 usage 行，回迁后按同 ts 覆盖 TDengine 的真实 usage 数据。
-        timestamp: 采样时间；缺省取当前时间。
 
     Returns:
         bool: 恒为 True（失败会抛异常由调用方处理）。
@@ -219,6 +265,13 @@ def write_accelerator_process_batch(node_uuid: str, samples: list[dict]) -> int:
     同一 ``(node_uuid, accelerator_id, pid, process_start_time_ns, ts)``
     重复到达时覆盖而非新增（重试/回放幂等）。整批在一个事务内，中途失败
     不留半批数据。
+
+    Args:
+        node_uuid: 节点 UUID。
+        samples: 按进程加速器采样字典列表。
+
+    Returns:
+        成功写入或覆盖的采样条数。
     """
     written = 0
     with transaction.atomic():
@@ -266,7 +319,23 @@ def write_plugin_metric(
     partition: int,
     timestamp_ms: int | None = None,
 ) -> bool:
-    """写入单条插件指标。"""
+    """写入单条插件指标。
+
+    Args:
+        plugin_id: 插件 ID。
+        project_id: 项目 ID。
+        stream: 数据流标识。
+        entity_id: 实体 ID。
+        metric_name: 指标名称。
+        sequence: 指标序号。
+        numeric_value: 指标数值。
+        source: 指标来源标识。
+        partition: 分区号。
+        timestamp_ms: 可选毫秒时间戳；缺省取当前 UTC 时刻。
+
+    Returns:
+        恒为 True（失败时抛异常由调用方处理）。
+    """
     ts = int(timestamp_ms) if timestamp_ms else _ms_or_now(None)
     TelemetryPluginMetric.objects.update_or_create(
         plugin_id=plugin_id,
@@ -286,7 +355,14 @@ def write_plugin_metric(
 
 
 def write_plugin_metrics(records: Iterable[dict]) -> int:
-    """批量写入插件指标；返回成功条数。整批一个事务，中途失败不留半批。"""
+    """批量写入插件指标；返回成功条数。整批一个事务，中途失败不留半批。
+
+    Args:
+        records: 插件指标记录字典可迭代对象。
+
+    Returns:
+        成功写入的记录条数。
+    """
     written = 0
     with transaction.atomic():
         for record in records or []:
@@ -313,10 +389,26 @@ def write_plugin_metrics(records: Iterable[dict]) -> int:
 
 
 def _optional_int(value) -> int | None:
+    """将数值转为整数，非数值或空值返回 None。
+
+    Args:
+        value: 待转换的原始值。
+
+    Returns:
+        整数值或 None。
+    """
     return int(value) if isinstance(value, (int, float)) and value is not None else None
 
 
 def _optional_float(value) -> float | None:
+    """将数值转为浮点数，非数值或空值返回 None。
+
+    Args:
+        value: 待转换的原始值。
+
+    Returns:
+        浮点数值或 None。
+    """
     return float(value) if isinstance(value, (int, float)) and value is not None else None
 
 
@@ -328,7 +420,18 @@ def has_fallback_rows(
     start_ms: int | None = None,
     end_ms: int | None = None,
 ) -> bool:
-    """轻量检查降级表在指定范围内是否存在行（单次索引 EXISTS）。"""
+    """轻量检查降级表在指定范围内是否存在行（单次索引 EXISTS）。
+
+    Args:
+        model: 目标降级 ORM 模型类。
+        node_uuid: 可选单个节点 UUID 过滤条件。
+        node_uuids: 可选节点 UUID 列表过滤条件。
+        start_ms: 可选起始毫秒时间戳（含）。
+        end_ms: 可选结束毫秒时间戳（含）。
+
+    Returns:
+        存在至少一条匹配行时返回 True，否则返回 False。
+    """
     qs = model.objects.all()
     if node_uuid is not None:
         qs = qs.filter(node_uuid=str(node_uuid))
@@ -347,6 +450,15 @@ def has_fallback_rows(
 
 
 def _bucket_ts(ts: int, bucket_ms: int) -> int:
+    """将毫秒时间戳向下对齐到指定时间桶起点。
+
+    Args:
+        ts: 原始毫秒时间戳。
+        bucket_ms: 桶宽（毫秒）。
+
+    Returns:
+        对齐后的桶起始毫秒时间戳。
+    """
     return (int(ts) // bucket_ms) * bucket_ms
 
 
@@ -357,7 +469,17 @@ def query_node_usage(
     *,
     bucket_ms: int | None = None,
 ) -> list[dict]:
-    """查询节点使用率，行形状与 TDengine 一致（附 timestamp ISO 字符串）。"""
+    """查询节点使用率，行形状与 TDengine 一致（附 timestamp ISO 字符串）。
+
+    Args:
+        node_uuid: 节点 UUID。
+        start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+        end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+        bucket_ms: 可选降采样桶宽（毫秒）。
+
+    Returns:
+        按时间戳升序排列的使用率行字典列表。
+    """
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
     rows = (
@@ -429,7 +551,17 @@ def query_cpu_core_usage(
     *,
     bucket_ms: int | None = None,
 ) -> list[dict]:
-    """查询每核 CPU 使用率。"""
+    """查询每核 CPU 使用率。
+
+    Args:
+        node_uuid: 节点 UUID。
+        start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+        end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+        bucket_ms: 可选降采样桶宽（毫秒）。
+
+    Returns:
+        按时间戳和核心序号升序排列的行字典列表。
+    """
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
     rows = (
@@ -463,7 +595,17 @@ def query_network_usage(
     *,
     bucket_ms: int | None = None,
 ) -> list[dict]:
-    """查询每网卡收发字节。"""
+    """查询每网卡收发字节。
+
+    Args:
+        node_uuid: 节点 UUID。
+        start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+        end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+        bucket_ms: 可选降采样桶宽（毫秒）。
+
+    Returns:
+        按时间戳和网卡名升序排列的行字典列表。
+    """
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
     rows = (
@@ -503,7 +645,17 @@ def query_accelerator_usage(
     *,
     bucket_ms: int | None = None,
 ) -> list[dict]:
-    """查询加速器时序。"""
+    """查询加速器时序。
+
+    Args:
+        node_uuid: 节点 UUID。
+        start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+        end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+        bucket_ms: 可选降采样桶宽（毫秒）。
+
+    Returns:
+        按时间戳和加速器 ID 升序排列的行字典列表。
+    """
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
     rows = (
@@ -566,7 +718,15 @@ def query_accelerator_usage(
 
 
 def _multi_uuid_filter(node_uuids, queryset):
-    """按节点集合过滤；``None`` 表示不限节点（all_nodes 作用域场景）。"""
+    """按节点集合过滤；``None`` 表示不限节点（all_nodes 作用域场景）。
+
+    Args:
+        node_uuids: 节点 UUID 序列，或 None 表示不过滤节点。
+        queryset: 待过滤的 Django QuerySet。
+
+    Returns:
+        应用节点过滤条件后的 QuerySet。
+    """
     if node_uuids is None:
         return queryset
     if len(node_uuids) == 1:
@@ -578,6 +738,14 @@ def query_node_usage_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]
     """多节点窗口查询 usage 主行（与 TDengine 查询行同键，含 ``node_uuid``）。
 
     ``node_uuids`` 为 None 时查询全部节点（插件 all_nodes 作用域的降级场景）。
+
+    Args:
+        node_uuids: 节点 UUID 序列，或 None 表示查询全部节点。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts``、``node_uuid`` 升序排列的行字典列表。
     """
     rows = (
         TelemetryNodeUsage.objects.filter(ts__gte=int(start_ms), ts__lte=int(end_ms))
@@ -593,7 +761,16 @@ def query_node_usage_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]
 
 
 def query_cpu_core_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
-    """多节点窗口查询每核 CPU（含 ``node_uuid`` / ``core_index``，行形与 TDengine 对齐）。"""
+    """多节点窗口查询每核 CPU（含 ``node_uuid`` / ``core_index``，行形与 TDengine 对齐）。
+
+    Args:
+        node_uuids: 节点 UUID 序列，或 None 表示查询全部节点。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts``、``node_uuid``、``core_index`` 升序排列的行字典列表。
+    """
     ordered = _multi_uuid_filter(
         node_uuids,
         TelemetryCpuCoreUsage.objects.filter(ts__gte=int(start_ms), ts__lte=int(end_ms)).order_by(
@@ -603,7 +780,16 @@ def query_cpu_core_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
 
 
 def query_network_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
-    """多节点窗口查询每网卡收发（含 ``node_uuid`` / ``port_name``）。"""
+    """多节点窗口查询每网卡收发（含 ``node_uuid`` / ``port_name``）。
+
+    Args:
+        node_uuids: 节点 UUID 序列，或 None 表示查询全部节点。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts``、``node_uuid``、``port_name`` 升序排列的行字典列表。
+    """
     ordered = _multi_uuid_filter(
         node_uuids,
         TelemetryNetworkUsage.objects.filter(ts__gte=int(start_ms), ts__lte=int(end_ms)).order_by(
@@ -613,7 +799,16 @@ def query_network_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
 
 
 def query_accelerator_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict]:
-    """多节点窗口查询加速器时序（行形与 ``query_accelerator_usage`` 对齐 + ``node_uuid``）。"""
+    """多节点窗口查询加速器时序（行形与 ``query_accelerator_usage`` 对齐 + ``node_uuid``）。
+
+    Args:
+        node_uuids: 节点 UUID 序列，或 None 表示查询全部节点。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts``、``node_uuid``、``accelerator_id`` 升序排列的行字典列表。
+    """
     ordered = _multi_uuid_filter(
         node_uuids,
         TelemetryAcceleratorUsage.objects.filter(
@@ -630,7 +825,16 @@ def query_accelerator_multi(node_uuids, start_ms: int, end_ms: int) -> list[dict
 
 
 def query_accelerator_process(node_uuid: str, start_ms: int, end_ms: int) -> list[dict]:
-    """单节点窗口查询按进程加速器采样（行形与写入侧字段对齐）。"""
+    """单节点窗口查询按进程加速器采样（行形与写入侧字段对齐）。
+
+    Args:
+        node_uuid: 节点 UUID。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts``、``accelerator_id``、``pid`` 升序排列的行字典列表。
+    """
     return list(
         TelemetryAcceleratorProcess.objects.filter(
             node_uuid=str(node_uuid), ts__gte=int(start_ms), ts__lte=int(end_ms),
@@ -656,6 +860,16 @@ def query_plugin_metrics(
 
     ``entity_id`` 为空串时不做实体过滤（查询该插件该流全部实体）；
     ``start_time``/``end_time`` 接受毫秒 int 或 ISO 字符串。
+
+    Args:
+        plugin_id: 插件 ID。
+        stream: 数据流标识。
+        entity_id: 实体 ID；为空串时不按实体过滤。
+        start_time: 窗口起点，毫秒数或 ISO 时间字符串。
+        end_time: 窗口终点，毫秒数或 ISO 时间字符串。
+
+    Returns:
+        按 ``ts``、``sequence`` 升序排列的插件指标行字典列表。
     """
     start_ms = _parse_ms(start_time)
     end_ms = _parse_ms(end_time)
@@ -781,7 +995,15 @@ def _parse_ms(time_str: str | int | float) -> int:
 
 
 def pending_batch(model: type[django_models.Model], limit: int) -> QuerySet:
-    """取待回迁批次（未标记迁移的行，按时间升序）。"""
+    """取待回迁批次（未标记迁移的行，按时间升序）。
+
+    Args:
+        model: 降级 ORM 模型类。
+        limit: 本批返回的最大行数（至少为 1）。
+
+    Returns:
+        按 ``ts``、``id`` 升序切片后的 QuerySet。
+    """
     return model.objects.filter(migrated_at__isnull=True).order_by("ts", "id")[: max(1, int(limit))]
 
 
@@ -795,6 +1017,14 @@ def write_disk_health_batch(
 
     ``samples`` 每项必须带 ``device_fingerprint``，其余字段缺失写 NULL
     而不是 0——读不到温度与写入 0 度是完全不同的运维含义。
+
+    Args:
+        node_uuid: 节点 UUID。
+        samples: 磁盘健康采样字典列表。
+        timestamp: 采样时间；缺省取当前 UTC 时刻。
+
+    Returns:
+        恒为 True。
     """
     ts = _ms_or_now(timestamp)
     for sample in samples or []:
@@ -819,7 +1049,16 @@ def write_disk_health_batch(
 
 
 def query_disk_health(node_uuid: str, start_ms: int, end_ms: int) -> list[dict]:
-    """按时间范围查询磁盘健康降级行。"""
+    """按时间范围查询磁盘健康降级行。
+
+    Args:
+        node_uuid: 节点 UUID。
+        start_ms: 起始毫秒时间戳（含）。
+        end_ms: 结束毫秒时间戳（含）。
+
+    Returns:
+        按 ``ts`` 升序排列的磁盘健康行字典列表。
+    """
     rows = TelemetryNodeDiskHealth.objects.filter(
         node_uuid=node_uuid, ts__gte=int(start_ms), ts__lte=int(end_ms),
     ).order_by("ts")
@@ -838,7 +1077,14 @@ def query_disk_health(node_uuid: str, start_ms: int, end_ms: int) -> list[dict]:
 
 
 def _nullable_int(value: object) -> int | None:
-    """把上报值规约为整数；非数字返回 None 而不是 0。"""
+    """把上报值规约为整数；非数字返回 None 而不是 0。
+
+    Args:
+        value: 待规约的原始上报值。
+
+    Returns:
+        规约后的整数；为空、布尔或无法解析时返回 None。
+    """
     if value is None or isinstance(value, bool):
         return None
     try:
@@ -848,7 +1094,15 @@ def _nullable_int(value: object) -> int | None:
 
 
 def delete_migrated(model: type[django_models.Model], rows: list[django_models.Model]) -> int:
-    """只删除成功回放且内容仍与回放快照一致的行。"""
+    """只删除成功回放且内容仍与回放快照一致的行。
+
+    Args:
+        model: 降级 ORM 模型类。
+        rows: 成功回放时的行对象快照列表。
+
+    Returns:
+        实际删除的行数。
+    """
     deleted = 0
     for batch in iter_batched(rows, 32):
         snapshots = Q()
@@ -904,7 +1158,15 @@ def quarantine_rows(
 
 
 def purge_older_than(model: type[django_models.Model], days: int) -> int:
-    """按保留期清理未配置模式下的降级行（对齐 TDengine KEEP 语义）。"""
+    """按保留期清理未配置模式下的降级行（对齐 TDengine KEEP 语义）。
+
+    Args:
+        model: 降级 ORM 模型类。
+        days: 数据保留天数。
+
+    Returns:
+        删除的过期行数。
+    """
     cutoff = datetime.now(datetime_timezone.utc) - timedelta(days=days)
     deleted, _ = model.objects.filter(ts__lt=int(cutoff.timestamp() * 1000)).delete()
     return deleted

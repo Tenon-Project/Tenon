@@ -6,6 +6,11 @@ from src.apps.workers.degradation import CircuitBreaker, CircuitState
 
 
 def test_rejected_calls_do_not_postpone_the_recovery_probe(monkeypatch):
+    """验证 OPEN 状态期间记录的失败不会推迟恢复探测时间。
+
+    Args:
+        monkeypatch: 用于替换 ``time.time`` 的 pytest fixture。
+    """
     now = [100.0]
     monkeypatch.setattr('time.time', lambda: now[0])
     breaker = CircuitBreaker('isolated-handler', failure_threshold=1, recovery_timeout=30)
@@ -22,7 +27,11 @@ def test_rejected_calls_do_not_postpone_the_recovery_probe(monkeypatch):
 
 
 def test_open_breaker_reports_remaining_recovery_seconds(monkeypatch):
-    """OPEN 状态必须报告距恢复探测的剩余秒数，供被拒任务按真实等待时长延后重派。"""
+    """验证 OPEN 状态断路器会报告距恢复探测的剩余秒数。
+
+    Args:
+        monkeypatch: 用于替换 ``time.time`` 的 pytest fixture。
+    """
     now = [100.0]
     monkeypatch.setattr('time.time', lambda: now[0])
     breaker = CircuitBreaker('isolated-remaining', failure_threshold=1, recovery_timeout=30)
@@ -34,8 +43,11 @@ def test_open_breaker_reports_remaining_recovery_seconds(monkeypatch):
 
 
 def test_open_breaker_defers_task_by_remaining_recovery_not_dlq():
-    """熔断拒绝是瞬时依赖保护：任务必须按剩余恢复时长延后重派，
-    而不是进 with_retry 原地重试耗尽后打挂断路器、积压死信（实测 43 条积压）。"""
+    """验证 OPEN 断路器按剩余恢复时长延后重派任务而非落入死信队列。
+
+    熔断拒绝是瞬时依赖保护：任务必须按剩余恢复时长重新入队，而不是进入
+    ``with_retry`` 原地重试耗尽后积压到死信队列（实测 43 条积压）。
+    """
     from src.apps.workers.runner import WorkerRunner
     from src.apps.workers.task_queue import register_handler, unregister_handler
 

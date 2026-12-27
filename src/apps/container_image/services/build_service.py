@@ -61,10 +61,12 @@ VALID_BUILD_TRANSITIONS: dict[str, set[str]] = {
 
 
 class ContainerImageBuildError(Exception):
+    """容器镜像构建参数、状态流转或执行失败异常。"""
     pass
 
 
 class ContainerImageBuildCancelled(Exception):
+    """容器镜像构建任务被请求取消时抛出的内部中断异常。"""
     pass
 
 
@@ -74,6 +76,18 @@ class DockerDaemonConnectionError(ContainerImageBuildError):
 
 
 def _numeric_setting(raw: object, name: str, default: int, minimum: int, maximum: int) -> int:
+    """读取整型配置项并限制在指定闭区间内。
+
+    Args:
+        raw: settings 中读取的原始配置值。
+        name: 回退环境变量名称。
+        default: 解析失败时使用的默认值。
+        minimum: 允许的最小值。
+        maximum: 允许的最大值。
+
+    Returns:
+        钳制后的整数值。
+    """
     if raw in (None, ""):
         raw = os.getenv(name, "")
     try:
@@ -84,6 +98,11 @@ def _numeric_setting(raw: object, name: str, default: int, minimum: int, maximum
 
 
 def _build_result_wait_seconds() -> int:
+    """返回等待远程构建结果的最大秒数。
+
+    Returns:
+        钳制后的等待秒数。
+    """
     return _numeric_setting(
         settings.CONTAINER_IMAGE_BUILD_RESULT_WAIT_SECONDS,
         "CONTAINER_IMAGE_BUILD_RESULT_WAIT_SECONDS",
@@ -94,6 +113,11 @@ def _build_result_wait_seconds() -> int:
 
 
 def _build_result_poll_seconds() -> int:
+    """返回构建结果轮询间隔秒数。
+
+    Returns:
+        钳制后的轮询秒数。
+    """
     return _numeric_setting(
         settings.CONTAINER_IMAGE_BUILD_RESULT_POLL_SECONDS,
         "CONTAINER_IMAGE_BUILD_RESULT_POLL_SECONDS",
@@ -104,6 +128,11 @@ def _build_result_poll_seconds() -> int:
 
 
 def _docker_daemon_check_seconds() -> int:
+    """返回检测 Docker daemon 连通性的超时秒数。
+
+    Returns:
+        钳制后的超时秒数。
+    """
     return _numeric_setting(
         settings.CONTAINER_IMAGE_DOCKER_DAEMON_CHECK_SECONDS,
         "CONTAINER_IMAGE_DOCKER_DAEMON_CHECK_SECONDS",
@@ -119,6 +148,9 @@ def _allow_plaintext_node_registry_password() -> bool:
     优先 settings，其次环境变量。settings 缺失时退回环境变量而不是抛
     AttributeError——这个开关是安全默认关闭项，读不到即按关闭处理即可，
     不该让构建功能整体崩掉。
+
+    Returns:
+        是否允许明文传输仓库密码。
     """
     raw = getattr(settings, "CONTAINER_IMAGE_ALLOW_PLAINTEXT_NODE_REGISTRY_PASSWORD", None)
     if raw is None:
@@ -127,7 +159,15 @@ def _allow_plaintext_node_registry_password() -> bool:
 
 
 def _validate_status_transition(current: str, target: str) -> None:
-    """校验状态转换合法性，非法转换抛出 ContainerImageBuildError。"""
+    """校验状态转换合法性，非法转换抛出 ContainerImageBuildError。
+
+    Args:
+        current: 当前任务状态。
+        target: 目标任务状态。
+
+    Raises:
+        ContainerImageBuildError: 目标状态不在允许流转集合中。
+    """
     allowed = VALID_BUILD_TRANSITIONS.get(current, set())
     if target not in allowed:
         raise ContainerImageBuildError(
@@ -142,8 +182,14 @@ def verify_image_digest(digest: str) -> str:
     如果 digest 不包含 sha256: 前缀，会自动补全。
     校验失败抛出 ContainerImageBuildError。
 
+    Args:
+        digest: 待校验的镜像摘要字符串。
+
     Returns:
-        标准化后的 digest 字符串
+        标准化后的 digest 字符串。
+
+    Raises:
+        ContainerImageBuildError: 摘要为空或格式不合法。
     """
     digest = (digest or "").strip().lower()
     if not digest:
@@ -164,8 +210,14 @@ def validate_image_tag(tag: str) -> str:
     - 后续字符为字母、数字、点、连字符或下划线
     - 拒绝空字符串、纯空格或包含非法字符的 tag
 
+    Args:
+        tag: 待校验的镜像标签。
+
     Returns:
-        标准化后的 tag 字符串
+        标准化后的 tag 字符串。
+
+    Raises:
+        ContainerImageBuildError: 标签为空、超长或包含非法字符。
     """
     value = (tag or "").strip()
     if not value:
@@ -182,9 +234,14 @@ def validate_image_tag(tag: str) -> str:
 def validate_context_url(context_url: str) -> str:
     """校验 Docker Build context URL 的合法性与安全性（SSRF 防护）。
 
-    :param context_url: 待校验的构建上下文 URL
-    :return: 通过校验的 URL
-    :raises ContainerImageBuildError: URL 格式不合法或目标地址不安全时抛出
+    Args:
+        context_url: 待校验的构建上下文 URL。
+
+    Returns:
+        通过校验的 URL。
+
+    Raises:
+        ContainerImageBuildError: URL 格式不合法或目标地址不安全时抛出。
     """
     value = str(context_url or "").strip()
     parsed = urlparse(value)
@@ -198,6 +255,17 @@ def validate_context_url(context_url: str) -> str:
 
 
 def validate_dockerfile_path(dockerfile: str | None) -> str:
+    """规范化并校验 Dockerfile 相对路径。
+
+    Args:
+        dockerfile: 原始 Dockerfile 路径。
+
+    Returns:
+        使用 ``/`` 分隔的安全相对路径。
+
+    Raises:
+        ContainerImageBuildError: 路径为绝对路径或包含非法段。
+    """
     value = str(dockerfile or "Dockerfile").strip() or "Dockerfile"
     normalized = value.replace("\\", "/")
     parts = [part for part in normalized.split("/") if part]
@@ -220,6 +288,25 @@ def sync_built_image_metadata(
     description: str = "",
     creator=None,
 ) -> ContainerImage:
+    """将构建完成的镜像元数据同步到数据库并在提交后触发扫描。
+
+    Args:
+        repository: 目标仓库名。
+        tag: 镜像标签。
+        architecture: 镜像架构。
+        digest: 构建产出的镜像摘要。
+        media_type: Manifest 媒体类型。
+        source_reference: 来源引用描述。
+        source_type: 镜像来源类型。
+        description: 镜像描述文本。
+        creator: 创建者用户实例。
+
+    Returns:
+        新建或更新后的 ``ContainerImage`` 实例。
+
+    Raises:
+        ContainerImageBuildError: 标签非法或目标镜像已设为不可变。
+    """
     digest = (digest or "").strip().lower()
     if digest and not digest.startswith("sha256:"):
         digest = f"sha256:{digest}"
@@ -296,6 +383,12 @@ def sync_built_image_metadata(
 
 
 def _set_task_progress(task: ContainerImageBuildTask, **kwargs) -> None:
+    """更新构建任务进度并调度任务事件推送。
+
+    Args:
+        task: 目标构建任务实例。
+        **kwargs: 要合并进 ``progress`` JSON 的字段。
+    """
     progress = task.progress or {}
     progress.update(kwargs)
     task.progress = progress
@@ -311,16 +404,42 @@ def _set_task_progress(task: ContainerImageBuildTask, **kwargs) -> None:
 
 
 def _refresh_task(task: ContainerImageBuildTask) -> ContainerImageBuildTask:
+    """重新从数据库加载构建任务及其创建者关联。
+
+    Args:
+        task: 原构建任务实例。
+
+    Returns:
+        最新状态的 ``ContainerImageBuildTask`` 实例。
+    """
     return ContainerImageBuildTask.objects.select_related("creator").get(id=task.id)
 
 
 def _raise_if_cancelled(task: ContainerImageBuildTask) -> None:
+    """检查任务是否已被取消，若是则抛出中断异常。
+
+    Args:
+        task: 目标构建任务实例。
+
+    Raises:
+        ContainerImageBuildCancelled: 任务已取消或已收到取消请求。
+    """
     task.refresh_from_db(fields=["status", "cancel_requested"])
     if task.status == "canceled" or task.cancel_requested:
         raise ContainerImageBuildCancelled("Docker Build任务已取消")
 
 
 def _fail_task(task: ContainerImageBuildTask, message: str, *, error_key: str = "api.containerImage.buildFailed") -> dict:
+    """将运行中的构建任务标记为失败并推送状态事件。
+
+    Args:
+        task: 目标构建任务实例。
+        message: 错误详情信息。
+        error_key: 国际化错误键。
+
+    Returns:
+        失败结果字典。
+    """
     # 按 VALID_BUILD_TRANSITIONS 校验：只有 running 能转入 failed，终态任务不再改写
     try:
         _validate_status_transition(task.status, "failed")
@@ -350,6 +469,15 @@ def _fail_task(task: ContainerImageBuildTask, message: str, *, error_key: str = 
 
 
 def _cancel_task(task: ContainerImageBuildTask, message: str = "Docker Build任务已取消") -> dict:
+    """将可取消的构建任务标记为已取消并推送状态事件。
+
+    Args:
+        task: 目标构建任务实例。
+        message: 取消说明信息。
+
+    Returns:
+        取消结果字典。
+    """
     task.refresh_from_db()
     # 按 VALID_BUILD_TRANSITIONS 校验：pending/running/failed 都可取消，终态任务不再改写
     try:
@@ -386,6 +514,21 @@ def _run_command(
     input_text: str | None = None,
     task: ContainerImageBuildTask | None = None,
 ) -> subprocess.CompletedProcess:
+    """执行外部命令并支持按构建任务取消信号中断子进程。
+
+    Args:
+        command: 命令参数列表。
+        timeout_seconds: 命令超时秒数。
+        input_text: 可选标准输入文本。
+        task: 可选关联构建任务，提供时定期检测取消标记。
+
+    Returns:
+        ``subprocess.CompletedProcess`` 执行结果。
+
+    Raises:
+        subprocess.TimeoutExpired: 命令执行超时。
+        ContainerImageBuildCancelled: 关联任务被取消。
+    """
     if task is None:
         return subprocess.run(
             command,
@@ -430,12 +573,30 @@ def _run_command(
 
 
 def _hash_push_password(password: str, salt: str) -> str:
+    """使用 HMAC-SHA512 计算临时 Push 会话密码哈希。
+
+    Args:
+        password: 明文密码。
+        salt: 随机盐字符串。
+
+    Returns:
+        十六进制哈希摘要。
+    """
     import hmac
 
     return hmac.new(salt.encode('utf-8'), password.encode('utf-8'), hashlib.sha512).hexdigest()
 
 
 def _issue_build_push_session(task: ContainerImageBuildTask, timeout_seconds: int) -> tuple[ContainerImagePushSession, str]:
+    """为构建任务签发临时 Push 认证会话。
+
+    Args:
+        task: 目标构建任务实例。
+        timeout_seconds: 构建超时秒数，用于计算会话有效期。
+
+    Returns:
+        ``(session, plaintext_password)`` 二元组。
+    """
     expires = max(600, min(timeout_seconds + 900, 6 * 60 * 60))
     username = f"build_{secrets.token_urlsafe(18).replace('-', '').replace('_', '')[:24]}"
     password = secrets.token_urlsafe(36)
@@ -455,6 +616,11 @@ def _issue_build_push_session(task: ContainerImageBuildTask, timeout_seconds: in
 
 
 def _revoke_push_session(session: ContainerImagePushSession | None) -> None:
+    """撤销构建完成后不再需要的临时 Push 会话。
+
+    Args:
+        session: 目标会话实例，为空时直接跳过。
+    """
     if not session:
         return
     try:
@@ -465,7 +631,14 @@ def _revoke_push_session(session: ContainerImagePushSession | None) -> None:
 
 
 def _check_docker_daemon(timeout_seconds: int | None = None) -> None:
-    """检测 Docker daemon 是否可达，不可达时抛出 DockerDaemonConnectionError。"""
+    """检测 Docker daemon 是否可达，不可达时抛出 DockerDaemonConnectionError。
+
+    Args:
+        timeout_seconds: 可选检测超时秒数。
+
+    Raises:
+        DockerDaemonConnectionError: Docker 未安装、超时或不可连接。
+    """
     timeout = min(timeout_seconds or _docker_daemon_check_seconds(), _docker_daemon_check_seconds())
     try:
         result = subprocess.run(
@@ -489,6 +662,16 @@ def _check_docker_daemon(timeout_seconds: int | None = None) -> None:
 
 
 def _docker_login(username: str, password: str, timeout_seconds: int) -> None:
+    """通过标准输入向本地目标 Registry 执行 ``docker login``。
+
+    Args:
+        username: 临时会话用户名。
+        password: 临时会话明文密码。
+        timeout_seconds: 登录命令超时上限秒数。
+
+    Raises:
+        ContainerImageBuildError: 登录命令返回非零退出码。
+    """
     config = get_registry_config()
     result = _run_command(
         ["docker", "login", config["host"], "-u", username, "--password-stdin"],
@@ -500,6 +683,14 @@ def _docker_login(username: str, password: str, timeout_seconds: int) -> None:
 
 
 def _parse_repo_digest(output: str) -> str:
+    """从 Docker 命令输出中提取 ``sha256:`` 摘要。
+
+    Args:
+        output: Docker 输出文本。
+
+    Returns:
+        解析到的摘要字符串，未找到时返回空字符串。
+    """
     for item in str(output or "").splitlines():
         if "@sha256:" in item:
             return item.rsplit("@", 1)[-1].strip()
@@ -507,7 +698,11 @@ def _parse_repo_digest(output: str) -> str:
 
 
 def _cleanup_docker_resources(push_reference: str) -> None:
-    """构建超时或失败后清理 Docker 容器与临时镜像。"""
+    """构建超时或失败后清理 Docker 容器与临时镜像。
+
+    Args:
+        push_reference: 临时构建目标镜像引用。
+    """
     try:
         subprocess.run(
             ["docker", "container", "prune", "-f", "--filter", f"label=build_ref={push_reference}"],
@@ -525,6 +720,19 @@ def _cleanup_docker_resources(push_reference: str) -> None:
 
 
 def _panel_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
+    """在面板本机通过 Docker CLI 执行镜像构建与推送。
+
+    Args:
+        task: 目标构建任务实例。
+        timeout_seconds: 构建与推送超时秒数。
+
+    Returns:
+        包含产出 ``digest`` 和截断日志的字典。
+
+    Raises:
+        DockerDaemonConnectionError: Docker daemon 不可用。
+        ContainerImageBuildError: 构建或推送失败/超时。
+    """
     push_reference = get_registry_push_reference(task.target_repository, task.target_tag)
     session = None
     # 构建前先确认 Docker daemon 可连，避免把连接失败当成构建失败记进任务
@@ -577,6 +785,14 @@ def _panel_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
 
 
 def _node_is_online(node: Node) -> bool:
+    """检查指定节点当前是否在线。
+
+    Args:
+        node: 目标节点实例。
+
+    Returns:
+        节点在线返回 ``True``，否则返回 ``False``。
+    """
     return Node_BaseInfo.objects.filter(node=node, online=True).exists()
 
 
@@ -630,6 +846,18 @@ def _resolve_node_for_task(task: ContainerImageBuildTask) -> Node:
 
 
 def _node_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
+    """通过节点 RPC 在远程节点或集群上执行镜像构建与推送。
+
+    Args:
+        task: 目标构建任务实例。
+        timeout_seconds: 构建超时秒数。
+
+    Returns:
+        包含摘要、日志、节点 UUID 与请求 ID 的字典。
+
+    Raises:
+        ContainerImageBuildError: 凭据策略禁止、节点不可用或 RPC 构建失败。
+    """
     _raise_if_cancelled(task)
     if not _allow_plaintext_node_registry_password():
         raise ContainerImageBuildError("远程 Docker Build 暂不支持安全 registry 凭据传输，请使用 panel runner 或升级节点协议")
@@ -692,6 +920,11 @@ def _node_build(task: ContainerImageBuildTask, timeout_seconds: int) -> dict:
 
 
 def _build_timeout_seconds() -> int:
+    """从系统设置读取 Docker Build 超时秒数。
+
+    Returns:
+        限定范围内的超时秒数，异常时回退 3600 秒。
+    """
     try:
         from src.apps.setting.models import Settings
         minutes_row = Settings.objects.filter(key="container_image.build_timeout_minutes").first()
@@ -710,6 +943,12 @@ def _claim_build_task(task_id: str) -> dict:
 
     返回 ``{"claimed": True, ...}`` 表示抢占成功并已发出状态事件；
     返回其它结果表示无需/无法抢占（不存在、已取消、已是其它状态、抢输）。
+
+    Args:
+        task_id: 目标构建任务 ID。
+
+    Returns:
+        抢占结果字典。
     """
     with transaction.atomic():
         task = ContainerImageBuildTask.objects.select_for_update().select_related(
@@ -757,6 +996,14 @@ def _claim_build_task(task_id: str) -> dict:
 
 
 def run_build_task(task_id: str) -> dict:
+    """抢占并执行指定容器镜像构建任务，同步产出的镜像元数据。
+
+    Args:
+        task_id: 目标构建任务 ID。
+
+    Returns:
+        执行结果字典，包含 ``success``、``task_id`` 及镜像或状态信息。
+    """
     timeout_seconds = _build_timeout_seconds()
     # SQLite 在 transaction_mode=IMMEDIATE 下，并发 BEGIN IMMEDIATE 会直接抛
     # ``database table is locked``（错误发生在 transaction.atomic().__enter__，

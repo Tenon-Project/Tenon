@@ -22,7 +22,10 @@ from src.apps.screen.sse import (
 
 
 class PushScreenDataTests(SimpleTestCase):
+    """验证大屏 SSE 推送发布中性刷新信号及调度注册契约。"""
+
     def test_publishes_neutral_refresh_marker(self):
+        """验证推送事件仅包含刷新标记与时间戳而不泄露业务数据。"""
         with patch("src.apps.screen.sse.publish_compatible_sse_event") as mock_publish:
             pushed = push_screen_data()
 
@@ -37,6 +40,7 @@ class PushScreenDataTests(SimpleTestCase):
             self.assertNotIn(leaked_key, payload)
 
     def test_publish_failure_is_swallowed(self):
+        """验证发布异常被捕获并返回 0。"""
         with patch(
             "src.apps.screen.sse.publish_compatible_sse_event",
             side_effect=RuntimeError("redis down"),
@@ -56,6 +60,14 @@ class PushScreenDataTests(SimpleTestCase):
             """捕获内置注册函数调用的最小 duck-type 注册器。"""
 
             def add_interval_job(self, func: object, job_id: str, seconds: int, *, owner: str = "scheduler") -> None:
+                """记录间隔调度任务的注册参数。
+
+                Args:
+                    func: 调度回调函数。
+                    job_id: 任务唯一标识。
+                    seconds: 执行间隔秒数。
+                    owner: 任务归属模块名称。
+                """
                 registered.append({"job_id": job_id, "seconds": seconds, "owner": owner})
 
             def add_cron_job(
@@ -67,6 +79,15 @@ class PushScreenDataTests(SimpleTestCase):
                 minute: int | str,
                 owner: str = "scheduler",
             ) -> None:
+                """忽略 cron 任务注册（本用例仅校验间隔任务）。
+
+                Args:
+                    func: 调度回调函数。
+                    job_id: 任务唯一标识。
+                    hour: cron 小时表达式。
+                    minute: cron 分钟表达式。
+                    owner: 任务归属模块名称。
+                """
                 return None
 
         register_builtin_scheduler_jobs(_FakeRegistrar())

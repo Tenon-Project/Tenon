@@ -1,4 +1,4 @@
-"""Dead-letter queue — 失败任务持久化存储，支持状态追踪。"""
+"""死信队列 — 失败任务持久化存储，支持状态追踪。"""
 from __future__ import annotations
 
 import json
@@ -17,27 +17,39 @@ DLQ_TTL = 86400 * 7  # 7 天保留
 
 
 def _redis():
-    """返回底层 Redis 客户端，兼容 Django 4.2 原生 RedisCache 与旧版 django-redis。
+    """返回底层 Redis 客户端，兼容 Django 原生 RedisCache 与旧版 django-redis。
 
     旧实现直接调用 ``cache.client.get_client()``，但 Django 4.2 原生
-    ``RedisCache`` 没有 ``client`` 属性（底层走 ``cache._cache.get_client()``），
-    导致 ``'RedisCache' object has no attribute 'client'`` 异常被 catch 后回退到
-    fallback 索引——索引与实际任务记录因此不一致。
+    ``RedisCache`` 没有 ``client`` 属性（底层暴露 ``cache._cache.get_client()``），
+    导致 ``AttributeError`` 被捕获后回退到 fallback 索引，造成索引与实际任务记录不一致。
+
+    Returns:
+        可写的 Redis 客户端实例。
     """
     return get_redis_client(write=True)
 
 
 def _fallback_index() -> list[tuple[float, str]]:
+    """读取缓存降级死信索引，返回 ``(时间戳, task_id)`` 列表。
+
+    Returns:
+        保存在降级缓存键中的 ``(score, task_id)`` 元组列表。
+    """
     index = cache.get(worker_dlq_fallback_key()) or []
     return [(float(score), str(task_id)) for score, task_id in index]
 
 
 def _set_fallback_index(index: list[tuple[float, str]]) -> None:
+    """按标准 TTL 持久化缓存降级死信索引。
+
+    Args:
+        index: 要写入的 ``(score, task_id)`` 元组列表。
+    """
     cache.set(worker_dlq_fallback_key(), index, timeout=DLQ_TTL)
 
 
 class DeadLetterQueue:
-    """基于 Redis 的死信队列，记录失败任务。"""
+    """基于 Redis 的死信队列，用于记录失败的 Worker 任务。"""
 
     @staticmethod
     def push(
@@ -49,7 +61,16 @@ class DeadLetterQueue:
         *,
         attempts: int = 0,
     ) -> None:
-        """将失败任务写入死信队列。"""
+        """将失败任务记录写入死信队列。
+
+        Args:
+            task_id: 失败任务 ID。
+            queue: 来源队列名称。
+            task_type: 已注册的任务类型标识。
+            payload: 任务载荷字典快照。
+            error: 描述失败原因的错误信息。
+            attempts: 失败前已执行的尝试次数。
+        """
         record = json.dumps({
             "task_id": task_id,
             "queue": queue,
@@ -76,7 +97,14 @@ class DeadLetterQueue:
 
     @staticmethod
     def get(task_id: str) -> dict | None:
-        """获取单条死信记录。"""
+        """按任务 ID 获取单条死信记录。
+
+        Args:
+            task_id: 死信任务 ID。
+
+        Returns:
+            存在时返回解码后的记录字典，否则返回 ``None``。
+        """
         data = cache.get(worker_dlq_key(task_id))
         if data is None:
             return None
@@ -84,12 +112,27 @@ class DeadLetterQueue:
 
     @staticmethod
     def list_recent(limit: int = 50) -> list[dict]:
-        """列出最近的死信记录。"""
+        """列出最近的死信记录。
+
+        Args:
+            limit: 返回的最大记录数。
+
+        Returns:
+            按失败时间倒序排列的死信记录字典列表。
+        """
         return DeadLetterQueue.list_page(page=1, page_size=limit)
 
     @staticmethod
     def list_page(page: int = 1, page_size: int = 50) -> list[dict]:
-        """按最近失败时间分页列出死信记录。"""
+        """按最近失败时间分页列出死信记录。
+
+        Args:
+            page: 从 1 开始的页码。
+            page_size: 每页最大记录数。
+
+        Returns:
+            当前页对应的死信记录字典列表。
+        """
         start = max(page - 1, 0) * page_size
         end = start + page_size - 1
         try:
@@ -110,7 +153,16 @@ class DeadLetterQueue:
 
     @staticmethod
     def retry(task_id: str) -> dict | None:
-        """把死信任务以新任务 ID 重新入队，并保留原记录等待成功确认。"""
+        """将死信任务以新任务 ID 重新入队，并保留原记录等待成功确认。
+
+        原记录会保留至重放任务执行完成并确认移除。
+
+        Args:
+            task_id: 要重放的死信任务 ID。
+
+        Returns:
+            更新后的死信记录字典；记录不存在时返回 ``None``。
+        """
         record = DeadLetterQueue.get(task_id)
         if record is None:
             return None
@@ -133,7 +185,14 @@ class DeadLetterQueue:
 
     @staticmethod
     def ack(task_id: str) -> bool:
-        """确认任务已处理，从死信索引移除。"""
+        """确认死信任务已处理，并从索引与存储中移除。
+
+        Args:
+            task_id: 要确认的死信任务 ID。
+
+        Returns:
+            成功删除已存储记录时返回 ``True``，否则返回 ``False``。
+        """
         try:
             _redis().zrem(worker_dlq_index_key(), task_id)
         except Exception:
@@ -143,7 +202,11 @@ class DeadLetterQueue:
 
     @staticmethod
     def count() -> int:
-        """返回死信队列中的任务数。"""
+        """返回死信队列中的任务总数。
+
+        Returns:
+            已索引的死信记录数量。
+        """
         try:
             return int(_redis().zcard(worker_dlq_index_key()))
         except Exception:

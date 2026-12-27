@@ -1,4 +1,4 @@
-"""Read-only container image catalog used by authorized host capabilities."""
+"""供已授权宿主能力使用的只读容器镜像目录服务。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,16 @@ def list_ready_container_images(
     architecture: str = "",
     limit: int = 100,
 ) -> tuple[ContainerImageSummary, ...]:
-    """Return only published images with a bounded, read-only projection."""
+    """返回已发布的只读容器镜像摘要列表。
+
+    Args:
+        search: 按名称、仓库或标签模糊匹配的关键字。
+        architecture: 镜像架构过滤条件。
+        limit: 返回结果的最大数量。
+
+    Returns:
+        已发布镜像摘要元组。
+    """
 
     queryset = ContainerImage.objects.filter(status="ready")
     normalized_search = str(search or "").strip()

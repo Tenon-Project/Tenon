@@ -2,6 +2,15 @@ from django.http import HttpRequest
 
 
 def _limit(config, default=6):
+    """解析并限制模块数据配置中的 ``limit`` 选项。
+
+    Args:
+        config: 模块数据配置字典。
+        default: 缺失或非法时使用的默认值。
+
+    Returns:
+        限制在 1 到 50 之间的整数上限。
+    """
     try:
         return max(1, min(50, int((config or {}).get("limit") or default)))
     except Exception:
@@ -9,12 +18,32 @@ def _limit(config, default=6):
 
 
 def node_overview(request, config, source):
+    """委托 ``node_manager`` 获取节点总览数据。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        节点总览数据负载字典。
+    """
     from src.apps.node_manager.dashboard import node_overview_provider
 
     return node_overview_provider(request, config, source)
 
 
 def quick_stats(request, config, source):
+    """返回筛选后的扩展态势摘要字段与最近告警列表。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        包含筛选后 ``summary`` 字段及 ``items`` 列表的字典。
+    """
     from src.apps.node_manager.dashboard import quick_stats_provider
 
     data = quick_stats_provider(request, config, source).get("summary", {})
@@ -26,6 +55,16 @@ def quick_stats(request, config, source):
 
 
 def node_list(request, config, source):
+    """返回按上限裁剪后的请求用户可见节点列表。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        包含切片后 ``items`` 与 ``summary`` 计数的字典。
+    """
     from src.apps.node_manager.dashboard import node_list_provider
 
     result = node_list_provider(request, config, source)
@@ -34,6 +73,16 @@ def node_list(request, config, source):
 
 
 def statistics(request, config, source):
+    """返回平台 API 调用速率与告警趋势统计数据。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        包含 ``summary`` 统计数据及空 ``items`` 列表的字典。
+    """
     from src.apps.dashboard.api import dashboard
 
     response = dashboard.get_statistics(request)
@@ -42,12 +91,32 @@ def statistics(request, config, source):
 
 
 def messages(request, config, source):
+    """委托 ``message`` 应用获取消息通知数据。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        消息通知数据负载字典。
+    """
     from src.apps.message.dashboard import message_notifications_provider
 
     return message_notifications_provider(request, config, source)
 
 
 def tasks(request, config, source):
+    """聚合请求用户可见的最近任务并计算汇总计数。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        包含任务 ``items`` 与总数/运行中/失败 ``summary`` 计数的字典。
+    """
     from src.apps.dashboard.api.dashboard import collect_recent_tasks
 
     source_filter = str((config or {}).get("source") or "").strip() or None
@@ -70,12 +139,32 @@ def tasks(request, config, source):
 
 
 def audit_heatmap(request, config, source):
+    """返回审计操作热力图摘要负载。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        包含热力图 ``summary`` 数据及空 ``items`` 列表的字典。
+    """
     from src.apps.screen.utils.screen_data import get_audit_heatmap
 
     return {"summary": get_audit_heatmap(), "items": []}
 
 
 def quick_shortcuts(request, config, source):
+    """为前端渲染的快捷入口模块返回空负载。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config: 模块数据配置字典。
+        source: 已注册的数据源定义。
+
+    Returns:
+        包含空 ``summary`` 与空 ``items`` 的负载字典。
+    """
     return {"summary": {}, "items": []}
 
 

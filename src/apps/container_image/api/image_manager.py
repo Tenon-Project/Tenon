@@ -72,6 +72,17 @@ IMPORT_STATUS_VALUES = {item[0] for item in ContainerImageImportTask.STATUS_CHOI
 
 
 def _write_container_audit(action_id: str, user, content: str, **payload):
+    """写入容器镜像模块已注册的审计事件。
+
+    Args:
+        action_id: 审计动作 ID。
+        user: 操作用户实例。
+        content: 审计摘要文本。
+        **payload: 结构化审计附加字段。
+
+    Returns:
+        审计发布结果。
+    """
     return write_registered_audit(
         action_id=action_id,
         actor=user,
@@ -81,12 +92,28 @@ def _write_container_audit(action_id: str, user, content: str, **payload):
 
 
 def _load_json(req: HttpRequest):
+    """读取经序列化器校验后的请求体数据。
+
+    Args:
+        req: HTTP/DRF 请求对象。
+
+    Returns:
+        校验后的请求字典；解析失败时返回 ``None``。
+    """
     try:
         return req.validated_data
     except Exception as e:
         Log.warning(f"请求体 JSON 解析失败: {e}")
         return None
 def _normalize_digest(digest: str | None) -> str:
+    """规范化镜像摘要格式并统一小写与 ``sha256:`` 前缀。
+
+    Args:
+        digest: 原始摘要字符串。
+
+    Returns:
+        规范化后的摘要字符串；为空时返回空串。
+    """
     digest = (digest or '').strip()
     if not digest:
         return ''
@@ -94,27 +121,86 @@ def _normalize_digest(digest: str | None) -> str:
         return digest.lower()
     return f"sha256:{digest.lower()}"
 def _validate_digest(digest: str | None) -> bool:
+    """校验镜像摘要是否符合 ``sha256`` 64 位十六进制格式。
+
+    Args:
+        digest: 待校验摘要字符串。
+
+    Returns:
+        空值或格式合法返回 ``True``，否则返回 ``False``。
+    """
     if not digest:
         return True
     return bool(DIGEST_RE.match(digest))
 def _safe_file_name(name: str) -> bool:
+    """校验制品文件名不包含路径分隔符或特殊目录项。
+
+    Args:
+        name: 待校验文件名。
+
+    Returns:
+        文件名安全返回 ``True``，否则返回 ``False``。
+    """
     return bool(name and len(name) <= 255 and '/' not in name and '\\' not in name and name not in ('.', '..'))
 def _safe_repository(repository: str) -> bool:
+    """校验仓库地址格式不包含协议或路径穿越片段。
+
+    Args:
+        repository: 待校验仓库地址。
+
+    Returns:
+        仓库地址合法返回 ``True``，否则返回 ``False``。
+    """
     if not repository or not NAME_RE.match(repository) or '://' in repository:
         return False
     parts = repository.split('/')
     return all(part and part not in ('.', '..') for part in parts)
 def _safe_source_reference(source_reference: str) -> bool:
+    """通过引用解析器校验公网源镜像引用合法性。
+
+    Args:
+        source_reference: 待校验公网镜像引用。
+
+    Returns:
+        引用合法返回 ``True``，否则返回 ``False``。
+    """
     try:
         parse_image_reference(source_reference)
         return True
     except RegistryImportError:
         return False
 def _image_object_prefix(image_id: str) -> str:
+    """生成容器镜像在 S3 对象存储中的前缀路径。
+
+    Args:
+        image_id: 镜像 ID 字符串。
+
+    Returns:
+        对象前缀路径。
+    """
     return f"{IMAGE_OBJECT_ROOT}/{image_id}/"
 def _artifact_object_name(image: ContainerImage, artifact_type: str, file_name: str) -> str:
+    """拼接镜像制品在 S3 中的对象键名。
+
+    Args:
+        image: 所属容器镜像实例。
+        artifact_type: 制品类型目录名。
+        file_name: 制品文件名。
+
+    Returns:
+        完整对象键名。
+    """
     return posixpath.join(image.object_prefix.rstrip('/'), artifact_type, file_name)
 def _image_to_dict(image: ContainerImage, include_artifacts: bool = False) -> dict:
+    """将容器镜像模型序列化为接口响应字典。
+
+    Args:
+        image: 目标容器镜像实例。
+        include_artifacts: 是否一并包含关联制品列表。
+
+    Returns:
+        镜像信息字典。
+    """
     description_key = ""
     description_params = {}
     if not image.description and image.source_type == "public_pull":
@@ -164,6 +250,14 @@ def _image_to_dict(image: ContainerImage, include_artifacts: bool = False) -> di
         data["artifacts"] = [_artifact_to_dict(item) for item in image.artifacts.all()]
     return data
 def _import_task_to_dict(task: ContainerImageImportTask) -> dict:
+    """将公网导入任务模型序列化为接口响应字典。
+
+    Args:
+        task: 目标导入任务实例。
+
+    Returns:
+        导入任务信息字典。
+    """
     progress = task.progress or {}
     return {
         "id": str(task.id),
@@ -190,6 +284,14 @@ def _import_task_to_dict(task: ContainerImageImportTask) -> dict:
 
 
 def _build_task_to_dict(task: ContainerImageBuildTask) -> dict:
+    """将构建任务模型序列化为接口响应字典。
+
+    Args:
+        task: 目标构建任务实例。
+
+    Returns:
+        构建任务信息字典。
+    """
     progress = task.progress or {}
     build_context_version = task.build_context_version
     build_context = build_context_version.context if build_context_version else None
@@ -224,6 +326,15 @@ def _build_task_to_dict(task: ContainerImageBuildTask) -> dict:
 
 
 def _push_session_to_dict(session: ContainerImagePushSession, password: str | None = None) -> dict:
+    """将 Push 临时会话序列化为响应字典，仅在显式传入时包含明文密码。
+
+    Args:
+        session: 目标会话实例。
+        password: 新签发时返回给调用方的明文密码，可为空。
+
+    Returns:
+        Push 会话信息字典。
+    """
     registry_config = get_registry_config()
     push_reference = get_registry_push_reference(session.repository, session.tag)
     login_command = f"docker login {registry_config['host']} -u {session.username} --password-stdin"
@@ -251,6 +362,15 @@ def _push_session_to_dict(session: ContainerImagePushSession, password: str | No
         data["password"] = password
     return data
 def _pull_session_to_dict(session: ContainerImagePushSession, password: str) -> dict:
+    """将 Pull 临时会话及其明文密码序列化为响应字典。
+
+    Args:
+        session: 目标会话实例。
+        password: 本次签发的明文密码。
+
+    Returns:
+        Pull 会话信息字典。
+    """
     registry_config = get_registry_config()
     image_reference = get_registry_push_reference(session.repository, session.tag)
     return {
@@ -268,6 +388,14 @@ def _pull_session_to_dict(session: ContainerImagePushSession, password: str) -> 
         "expires_at": session.expires_at,
     }
 def _artifact_to_dict(artifact: ContainerImageArtifact) -> dict:
+    """将镜像制品模型序列化为接口响应字典。
+
+    Args:
+        artifact: 目标制品实例。
+
+    Returns:
+        制品信息字典。
+    """
     return {
         "id": str(artifact.id),
         "image_id": str(artifact.image_id),
@@ -282,6 +410,14 @@ def _artifact_to_dict(artifact: ContainerImageArtifact) -> dict:
         "updated_at": artifact.updated_at,
     }
 def _get_image_or_response(image_id: str):
+    """按 UUID 查询容器镜像，失败时返回对应错误响应。
+
+    Args:
+        image_id: 镜像 ID 字符串。
+
+    Returns:
+        ``(image, None)`` 或 ``(None, error_response)`` 二元组。
+    """
     try:
         UUID(str(image_id))
     except (TypeError, ValueError):
@@ -291,6 +427,16 @@ def _get_image_or_response(image_id: str):
         return None, api_fail(message=i18n_text(MSG_CONTAINER_NOT_FOUND, fallback="镜像不存在"), http_status=404)
     return image, None
 def _parse_positive_int(value, default: int, maximum: int | None = None) -> int:
+    """将输入解析为正整数，非法或非正值时回退默认值并应用上限。
+
+    Args:
+        value: 待解析原始值。
+        default: 解析失败或非正值时的默认值。
+        maximum: 可选最大值上限。
+
+    Returns:
+        规范化后的正整数。
+    """
     try:
         number = int(value)
     except (TypeError, ValueError):
@@ -301,6 +447,15 @@ def _parse_positive_int(value, default: int, maximum: int | None = None) -> int:
         number = maximum
     return number
 def _hash_push_password(password: str, salt: str) -> str:
+    """使用 HMAC-SHA512 计算临时仓库会话密码哈希。
+
+    Args:
+        password: 明文密码。
+        salt: 随机盐字符串。
+
+    Returns:
+        十六进制哈希值。
+    """
     import hashlib
     import hmac
 
@@ -314,6 +469,17 @@ def issue_pull_session_for_image(
     creator=None,
     purpose: str = "pull",
 ) -> tuple[ContainerImagePushSession, str]:
+    """为指定镜像签发短期拉取会话并返回明文密码。
+
+    Args:
+        image: 目标容器镜像实例。
+        expires: 会话有效期秒数。
+        creator: 发起签发的用户实例。
+        purpose: 会话用途，默认 ``pull``。
+
+    Returns:
+        ``(session, plaintext_password)`` 二元组。
+    """
     username = f"pull_{secrets.token_urlsafe(18).replace('-', '').replace('_', '')[:24]}"
     password = secrets.token_urlsafe(36)
     salt = secrets.token_hex(16)
@@ -333,6 +499,14 @@ def issue_pull_session_for_image(
 
 
 def _decode_basic_auth(auth_header: str) -> tuple[str, str] | tuple[None, None]:
+    """解析 HTTP ``Basic`` 认证头中的用户名和密码。
+
+    Args:
+        auth_header: ``Authorization`` 请求头值。
+
+    Returns:
+        ``(username, password)`` 二元组；格式无效时返回 ``(None, None)``。
+    """
     if not auth_header or not auth_header.startswith("Basic "):
         return None, None
     try:
@@ -344,11 +518,27 @@ def _decode_basic_auth(auth_header: str) -> tuple[str, str] | tuple[None, None]:
         return None, None
     return username, password
 def _registry_repository_from_request(request: HttpRequest) -> str:
+    """从反向代理透传的 Registry 请求 URI 中提取仓库路径。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        提取到的仓库名；未匹配时返回空字符串。
+    """
     uri = request.META.get("HTTP_X_ORIGINAL_URI") or request.META.get("REQUEST_URI") or ""
     match = re.match(r"^/v2/(.+?)/(?:blobs|manifests|tags|referrers)(?:/|$)", uri)
     return match.group(1) if match else ""
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_images(request: HttpRequest) -> HttpResponse:
+    """分页查询容器镜像列表并记录访问日志。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        包含分页镜像列表的 API 响应。
+    """
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 20, 100)
     search = (request.query_params.get("search") or "").strip()
@@ -389,6 +579,14 @@ def list_images(request: HttpRequest) -> HttpResponse:
     })
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_image(request: HttpRequest) -> HttpResponse:
+    """校验参数并创建容器镜像元数据记录。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        新建容器镜像详情或校验错误响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -415,9 +613,8 @@ def create_image(request: HttpRequest) -> HttpResponse:
     if source_type not in SOURCE_VALUES:
         return api_fail(message=i18n_text(MSG_CONTAINER_SOURCE_UNSUPPORTED, fallback="镜像来源不支持"))
     user = get_user_by_id(get_user_id_from_request(request))
-    # `id` is optional in ContainerImageCreateSerializer.  Use a generated
-    # UUID when callers create a new catalog entry without supplying one;
-    # indexing the mapping here turns an otherwise valid request into a 500.
+    # `id` 在 ContainerImageCreateSerializer 中是可选字段；调用方未提供时生成新 UUID，
+    # 若直接下标读取会把合法请求误变为 500 错误。
     image_id = req_json.get("id")
     try:
         image_uuid = UUID(str(image_id)) if image_id else uuid.uuid4()
@@ -444,6 +641,15 @@ def create_image(request: HttpRequest) -> HttpResponse:
     return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_CREATED, fallback="镜像已创建"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_image_detail(request: HttpRequest, image_id: str) -> HttpResponse:
+    """获取容器镜像详情及其全部制品记录。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        镜像详情 API 响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -451,6 +657,15 @@ def get_image_detail(request: HttpRequest, image_id: str) -> HttpResponse:
     return api_success(data=_image_to_dict(image, include_artifacts=True))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def update_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    """校验并更新容器镜像的元数据字段。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        更新后的镜像详情或错误响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -499,7 +714,15 @@ def update_image(request: HttpRequest, image_id: str) -> HttpResponse:
     return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_UPDATED, fallback="镜像已更新"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def delete_image(request: HttpRequest, image_id: str) -> HttpResponse:
-    """删除镜像用 transaction.atomic 保护，外部副作用放 on_commit。"""
+    """删除镜像用 transaction.atomic 保护，外部副作用放 on_commit。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        删除结果 API 响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -516,12 +739,30 @@ def delete_image(request: HttpRequest, image_id: str) -> HttpResponse:
     return api_success(message=i18n_text(MSG_CONTAINER_DELETED, fallback="镜像已删除"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_artifacts(request: HttpRequest, image_id: str) -> HttpResponse:
+    """列出指定容器镜像关联的全部制品。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        制品列表 API 响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
     return api_success(data=[_artifact_to_dict(item) for item in image.artifacts.all()])
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_artifact(request: HttpRequest, image_id: str) -> HttpResponse:
+    """登记镜像制品并返回 S3 预签名上传地址。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        制品信息与预签名上传地址响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -571,6 +812,16 @@ def create_artifact(request: HttpRequest, image_id: str) -> HttpResponse:
     })
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def complete_artifact_upload(request: HttpRequest, image_id: str, artifact_id: str) -> HttpResponse:
+    """确认制品已上传到 S3 并原子更新镜像汇总大小与关键对象引用。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+        artifact_id: 目标制品 ID。
+
+    Returns:
+        确认后的制品详情或错误响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -603,6 +854,15 @@ def complete_artifact_upload(request: HttpRequest, image_id: str, artifact_id: s
     return api_success(data=_artifact_to_dict(artifact), message=i18n_text(MSG_CONTAINER_ARTIFACT_CONFIRMED, fallback="制品已确认"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def publish_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    """校验已上传制品并将镜像状态置为 ``ready``。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        发布后的镜像详情或错误响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -615,6 +875,15 @@ def publish_image(request: HttpRequest, image_id: str) -> HttpResponse:
     return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_PUBLISHED, fallback="镜像已发布"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def disable_image(request: HttpRequest, image_id: str) -> HttpResponse:
+    """将指定容器镜像状态置为 ``disabled``。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        禁用后的镜像详情响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -624,8 +893,13 @@ def disable_image(request: HttpRequest, image_id: str) -> HttpResponse:
     return api_success(data=_image_to_dict(image), message=i18n_text(MSG_CONTAINER_DISABLED, fallback="镜像已禁用"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def issue_s3_credentials(request: HttpRequest) -> HttpResponse:
-    """
-    为大流量上传/下载签发限制在镜像对象前缀内的S3存储临时凭证。
+    """为大流量上传/下载签发限制在镜像对象前缀内的S3存储临时凭证。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        包含临时凭证与授权前缀信息的 API 响应。
     """
     req_json = _load_json(request)
     if req_json is None:
@@ -692,6 +966,14 @@ def issue_s3_credentials(request: HttpRequest) -> HttpResponse:
     })
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_registry_info(request: HttpRequest) -> HttpResponse:
+    """返回内置镜像仓库连接地址、存储前缀及示例推送命令。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        仓库配置信息 API 响应。
+    """
     registry_config = get_registry_config()
     try:
         ensure_bucket_exists(get_s3_client())
@@ -725,6 +1007,14 @@ def get_registry_info(request: HttpRequest) -> HttpResponse:
     return api_success(data=data)
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_push_session(request: HttpRequest) -> HttpResponse:
+    """签发限定仓库和有效期的 Docker Push 临时认证会话。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        新签发 Push 会话详情（含一次性明文密码）响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -763,6 +1053,14 @@ def create_push_session(request: HttpRequest) -> HttpResponse:
     )
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_pull_session(request: HttpRequest) -> HttpResponse:
+    """为已发布镜像签发短期 Docker Pull 临时认证会话。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        新签发 Pull 会话详情响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -810,6 +1108,14 @@ def create_pull_session(request: HttpRequest) -> HttpResponse:
     )
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_push_sessions(request: HttpRequest) -> HttpResponse:
+    """分页查询 Docker Push/Pull 临时会话列表。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        临时会话分页列表响应。
+    """
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     queryset = ContainerImagePushSession.objects.select_related('creator').all().order_by("-created_at")
@@ -823,6 +1129,15 @@ def list_push_sessions(request: HttpRequest) -> HttpResponse:
     })
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def revoke_push_session(request: HttpRequest, session_id: str) -> HttpResponse:
+    """撤销指定的 Docker 临时会话。
+
+    Args:
+        request: HTTP 请求对象。
+        session_id: 目标会话 ID。
+
+    Returns:
+        已撤销会话响应。
+    """
     try:
         UUID(str(session_id))
     except (TypeError, ValueError):
@@ -835,6 +1150,14 @@ def revoke_push_session(request: HttpRequest, session_id: str) -> HttpResponse:
     default_audit_publisher.write_audit(get_user_by_id(get_user_id_from_request(request)), "撤销Docker Push临时会话", "容器镜像管理", f"{session.repository}:{session.tag}")
     return api_success(data=_push_session_to_dict(session), message=i18n_text(MSG_CONTAINER_PUSH_SESSION_REVOKED, fallback="Push临时会话已撤销"))
 def registry_auth_request(request: HttpRequest) -> HttpResponse:
+    """校验反向代理发起的 Docker Registry auth_request 请求。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        校验通过返回 204，否则返回 401 或 403 响应。
+    """
     username, password = _decode_basic_auth(request.META.get("HTTP_AUTHORIZATION", ""))
     if not username or not password:
         response = HttpResponse(status=401)
@@ -864,6 +1187,14 @@ def registry_auth_request(request: HttpRequest) -> HttpResponse:
     return response
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_import_task(request: HttpRequest) -> HttpResponse:
+    """创建公网镜像拉取导入任务并在后台启动执行。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        新建导入任务详情响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -908,6 +1239,14 @@ def create_import_task(request: HttpRequest) -> HttpResponse:
     return api_success(data=_import_task_to_dict(task), message=i18n_text(MSG_CONTAINER_IMPORT_TASK_CREATED, fallback="公网拉取任务已创建"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_import_tasks(request: HttpRequest) -> HttpResponse:
+    """分页查询公网镜像导入任务列表。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        导入任务分页列表响应。
+    """
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     status = (request.query_params.get("status") or "").strip()
@@ -925,6 +1264,15 @@ def list_import_tasks(request: HttpRequest) -> HttpResponse:
     })
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_import_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    """获取指定公网镜像导入任务详情。
+
+    Args:
+        request: HTTP 请求对象。
+        task_id: 导入任务 ID。
+
+    Returns:
+        导入任务详情响应。
+    """
     try:
         UUID(str(task_id))
     except (TypeError, ValueError):
@@ -935,6 +1283,15 @@ def get_import_task(request: HttpRequest, task_id: str) -> HttpResponse:
     return api_success(data=_import_task_to_dict(task))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def retry_import_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    """在事务内重置失败的导入任务并在提交后重新拉取。
+
+    Args:
+        request: HTTP 请求对象。
+        task_id: 导入任务 ID。
+
+    Returns:
+        重置后的任务详情或冲突响应。
+    """
     try:
         UUID(str(task_id))
     except (TypeError, ValueError):
@@ -965,6 +1322,14 @@ def retry_import_task(request: HttpRequest, task_id: str) -> HttpResponse:
     return api_success(data=_import_task_to_dict(task), message=i18n_text(MSG_CONTAINER_IMPORT_TASK_RETRIED, fallback="公网拉取任务已重新开始"))
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def sync_pushed_image(request: HttpRequest) -> HttpResponse:
+    """根据 Registry S3 对象内容同步已推送镜像的元数据与制品记录。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        同步后的镜像详情响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -1047,6 +1412,14 @@ def sync_pushed_image(request: HttpRequest) -> HttpResponse:
 
 
 def _user_is_admin(user) -> bool:
+    """判断用户是否属于未禁用的管理员或超级管理员权限组。
+
+    Args:
+        user: 用户模型实例。
+
+    Returns:
+        属于管理员组返回 ``True``，否则返回 ``False``。
+    """
     if not user:
         return False
     try:
@@ -1062,6 +1435,15 @@ def _user_is_admin(user) -> bool:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def toggle_image_immutable(request: HttpRequest, image_id: str) -> HttpResponse:
+    """由管理员设置或切换镜像标签的不可变保护标记。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        更新后的镜像详情或权限错误响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -1094,6 +1476,14 @@ def toggle_image_immutable(request: HttpRequest, image_id: str) -> HttpResponse:
 
 
 def _get_build_task_or_response(task_id: str):
+    """按 UUID 查询构建任务，失败时返回对应错误响应。
+
+    Args:
+        task_id: 构建任务 ID 字符串。
+
+    Returns:
+        ``(task, None)`` 或 ``(None, error_response)`` 二元组。
+    """
     try:
         UUID(str(task_id))
     except (TypeError, ValueError):
@@ -1116,6 +1506,14 @@ def _get_build_task_or_response(task_id: str):
 
 
 def _get_build_context_or_response(context_id: str):
+    """按 UUID 查询 Build Context，失败时返回对应错误响应。
+
+    Args:
+        context_id: Build Context ID 字符串。
+
+    Returns:
+        ``(context, None)`` 或 ``(None, error_response)`` 二元组。
+    """
     try:
         UUID(str(context_id))
     except (TypeError, ValueError):
@@ -1127,6 +1525,15 @@ def _get_build_context_or_response(context_id: str):
 
 
 def _get_build_context_version_or_response(context_id: str, version_id: str):
+    """查询属于指定 Build Context 的版本记录，失败时返回错误响应。
+
+    Args:
+        context_id: Build Context ID 字符串。
+        version_id: 版本 ID 字符串。
+
+    Returns:
+        ``(version, None)`` 或 ``(None, error_response)`` 二元组。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return None, response
@@ -1145,6 +1552,14 @@ def _get_build_context_version_or_response(context_id: str, version_id: str):
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_build_tasks(request: HttpRequest) -> HttpResponse:
+    """分页查询 Docker Build 构建任务列表。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        构建任务分页列表响应。
+    """
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     status = (request.query_params.get("status") or "").strip()
@@ -1170,6 +1585,14 @@ def list_build_tasks(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_build_task(request: HttpRequest) -> HttpResponse:
+    """校验参数并创建 Docker Build 任务，提交后异步投递执行。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        新建构建任务详情或错误响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -1264,6 +1687,11 @@ def create_build_task(request: HttpRequest) -> HttpResponse:
 
 
 def _start_build_task_async(task_id: str) -> None:
+    """优先将构建任务入队 worker，失败时回退到本地守护线程执行。
+
+    Args:
+        task_id: 构建任务 ID。
+    """
     task_id_str = str(task_id)
     try:
         from src.apps.workers.task_queue import TaskQueue
@@ -1288,6 +1716,15 @@ def _start_build_task_async(task_id: str) -> None:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    """获取指定 Docker Build 构建任务详情。
+
+    Args:
+        request: HTTP 请求对象。
+        task_id: 构建任务 ID。
+
+    Returns:
+        构建任务详情响应。
+    """
     task, response = _get_build_task_or_response(task_id)
     if response:
         return response
@@ -1296,6 +1733,15 @@ def get_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def retry_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    """重置失败或已取消的构建任务并在事务提交后重新入队。
+
+    Args:
+        request: HTTP 请求对象。
+        task_id: 构建任务 ID。
+
+    Returns:
+        重置后的构建任务详情响应。
+    """
     try:
         UUID(str(task_id))
     except (TypeError, ValueError):
@@ -1330,6 +1776,15 @@ def retry_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def cancel_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
+    """请求取消尚未结束的 Docker Build 任务。
+
+    Args:
+        request: HTTP 请求对象。
+        task_id: 构建任务 ID。
+
+    Returns:
+        更新后的构建任务详情响应。
+    """
     try:
         UUID(str(task_id))
     except (TypeError, ValueError):
@@ -1363,6 +1818,14 @@ def cancel_build_task(request: HttpRequest, task_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_build_target_nodes(request: HttpRequest) -> HttpResponse:
+    """列出当前在线且可选作构建目标的节点列表。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        在线节点列表响应。
+    """
     from src.apps.node_manager.models import Node, Node_BaseInfo
     online_uuids = set(
         Node_BaseInfo.objects.filter(online=True).values_list("node__uuid", flat=True)
@@ -1383,6 +1846,14 @@ def list_build_target_nodes(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_build_target_groups(request: HttpRequest) -> HttpResponse:
+    """列出可选作集群构建目标的节点组列表。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        节点组列表响应。
+    """
     from src.apps.group.manager.models import Node_Group
     groups = Node_Group.objects.all().only("id", "name", "description")
     data = [
@@ -1399,6 +1870,14 @@ def list_build_target_groups(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_build_contexts(request: HttpRequest) -> HttpResponse:
+    """分页查询 Build Context 列表。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        Build Context 分页列表响应。
+    """
     page = _parse_positive_int(request.query_params.get("page"), 1)
     page_size = _parse_positive_int(request.query_params.get("pageSize"), 10, 50)
     search = (request.query_params.get("search") or "").strip()
@@ -1419,6 +1898,14 @@ def list_build_contexts(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def create_build_context(request: HttpRequest) -> HttpResponse:
+    """创建新的 Build Context 及其元数据。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        新建 Build Context 详情响应。
+    """
     req_json = _load_json(request)
     if req_json is None:
         return api_error(message=i18n_text(MSG_JSON_PARSE_FAILED, fallback="JSON解析失败"))
@@ -1445,6 +1932,15 @@ def create_build_context(request: HttpRequest) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
+    """获取指定 Build Context 详情。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        Build Context 详情响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1453,6 +1949,15 @@ def get_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def update_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
+    """更新指定 Build Context 的配置字段。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        更新后的 Build Context 详情响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1482,6 +1987,15 @@ def update_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def delete_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
+    """删除指定 Build Context 记录及本地裸 Git 仓库。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        删除结果响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1500,6 +2014,15 @@ def delete_build_context(request: HttpRequest, context_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_build_context_versions(request: HttpRequest, context_id: str) -> HttpResponse:
+    """分页查询指定 Build Context 的版本历史。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        版本分页列表响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1521,6 +2044,16 @@ def list_build_context_versions(request: HttpRequest, context_id: str) -> HttpRe
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_build_context_version(request: HttpRequest, context_id: str, version_id: str) -> HttpResponse:
+    """获取指定 Build Context 版本详情，可选包含下载地址。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+        version_id: 版本 ID。
+
+    Returns:
+        版本详情响应。
+    """
     version, response = _get_build_context_version_or_response(context_id, version_id)
     if response:
         return response
@@ -1530,6 +2063,15 @@ def get_build_context_version(request: HttpRequest, context_id: str, version_id:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def prepare_build_context_directory_upload(request: HttpRequest, context_id: str) -> HttpResponse:
+    """创建待上传目录归档版本并签发预签名上传地址。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        包含上传地址与版本信息的响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1560,6 +2102,15 @@ def prepare_build_context_directory_upload(request: HttpRequest, context_id: str
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def commit_build_context_directory_upload(request: HttpRequest, context_id: str) -> HttpResponse:
+    """确认目录归档已上传并启动版本物化任务。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        已提交版本详情响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1590,6 +2141,15 @@ def commit_build_context_directory_upload(request: HttpRequest, context_id: str)
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def commit_build_context_editor(request: HttpRequest, context_id: str) -> HttpResponse:
+    """提交在线编辑的 Dockerfile 内容生成新版本。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        新建版本详情响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1622,6 +2182,15 @@ def commit_build_context_editor(request: HttpRequest, context_id: str) -> HttpRe
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def list_build_context_files(request: HttpRequest, context_id: str) -> HttpResponse:
+    """列出 Build Context 指定引用中的文件清单。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        文件列表响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1635,6 +2204,15 @@ def list_build_context_files(request: HttpRequest, context_id: str) -> HttpRespo
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def read_build_context_file(request: HttpRequest, context_id: str) -> HttpResponse:
+    """读取 Build Context 指定引用下的文本文件内容。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        文件内容响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1651,6 +2229,15 @@ def read_build_context_file(request: HttpRequest, context_id: str) -> HttpRespon
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def commit_build_context_files(request: HttpRequest, context_id: str) -> HttpResponse:
+    """提交多文件增改删变更生成 Build Context 新版本。
+
+    Args:
+        request: HTTP 请求对象。
+        context_id: Build Context ID。
+
+    Returns:
+        新建版本详情响应。
+    """
     context, response = _get_build_context_or_response(context_id)
     if response:
         return response
@@ -1684,6 +2271,15 @@ def commit_build_context_files(request: HttpRequest, context_id: str) -> HttpRes
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def trigger_scan(request: HttpRequest, image_id: str) -> HttpResponse:
+    """触发指定容器镜像的异步漏洞扫描任务。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        包含镜像 ID 与当前扫描状态的响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response
@@ -1706,6 +2302,15 @@ def trigger_scan(request: HttpRequest, image_id: str) -> HttpResponse:
 
 @api_permission(PERM_MANAGE_CONTAINER_IMAGE)
 def get_scan_results(request: HttpRequest, image_id: str) -> HttpResponse:
+    """获取指定容器镜像的漏洞扫描汇总结果。
+
+    Args:
+        request: HTTP 请求对象。
+        image_id: 目标镜像 ID。
+
+    Returns:
+        漏洞扫描汇总数据响应。
+    """
     image, response = _get_image_or_response(image_id)
     if response:
         return response

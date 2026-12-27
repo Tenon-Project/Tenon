@@ -79,6 +79,11 @@ SCREEN_VIEW_PERMISSION = 'screen.read'
 
 
 def _current_time():
+    """获取当前时间，带时区信息时转换为本地时间。
+
+    Returns:
+        当前的 ``datetime`` 对象。
+    """
     now = timezone.now()
     return timezone.localtime(now) if timezone.is_aware(now) else now
 
@@ -201,7 +206,14 @@ def view_data(request: HttpRequest):
     snapshot = aggregate_screen_data(get_user_id_from_request(request))
     return api_success(data=process_screen_data(snapshot.data))
 def get_screen_config(request: HttpRequest):
-    """获取大屏布局配置"""
+    """获取大屏布局配置。
+
+    Args:
+        request: HTTP 请求对象。
+
+    Returns:
+        包含当前布局与模块定义的统一响应。
+    """
     try:
         from src.apps.setting.models import Settings
         obj = Settings.objects.filter(key='screen.layout').first()
@@ -216,7 +228,14 @@ def get_screen_config(request: HttpRequest):
         'definitions': PANEL_DEFINITIONS,
     })
 def save_screen_config(request: HttpRequest):
-    """保存大屏布局配置"""
+    """保存大屏布局配置。
+
+    Args:
+        request: HTTP PUT 请求对象。
+
+    Returns:
+        表示保存结果的统一响应。
+    """
     import json as _json
     if request.method != 'PUT':
         return api_error(message=i18n_text(MSG_REQUEST_METHOD_INVALID, fallback="请求方法错误"), http_status=405)

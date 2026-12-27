@@ -74,6 +74,11 @@ def build_screen_stream_producer(user_id: int) -> Callable[[], list[tuple[str, A
     """
 
     def produce() -> list[tuple[str, Any]]:
+        """生成当前连接用户本轮可见的大屏 SSE 事件列表。
+
+        Returns:
+            ``(event, data)`` 二元组列表；无权限时返回空列表。
+        """
         from src.apps.screen.api.screen import aggregate_screen_data
         from src.apps.screen.hooks.processor import process_screen_data
 
@@ -116,6 +121,14 @@ class ScreenStreamSSEView(View):
     """
 
     def get(self, request: HttpRequest) -> HttpResponse:
+        """校验一次性票据并建立数据大屏 SSE 订阅响应。
+
+        Args:
+            request: 携带 ``ws_ticket`` 查询参数的 GET 请求。
+
+        Returns:
+            SSE 流式响应；票据无效、权限不足或 SSE 不可用时返回对应错误响应。
+        """
         ticket = request.GET.get("ws_ticket", "")
         if not ticket:
             return HttpResponseForbidden("ws_ticket required")

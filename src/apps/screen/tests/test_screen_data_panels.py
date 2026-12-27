@@ -42,6 +42,7 @@ class TestAuditActorName(TransactionTestCase):
     """``_audit_actor_name`` 的三态解析。"""
 
     def setUp(self):
+        """创建测试用审计操作者用户。"""
         from src.apps.user_manager.models import User
 
         User.objects.filter(userName='screen-audit-actor').delete()
@@ -52,6 +53,7 @@ class TestAuditActorName(TransactionTestCase):
         )
 
     def tearDown(self):
+        """清理测试产生的审计记录与用户。"""
         from src.apps.audit.models import Audit
         from src.apps.user_manager.models import User
 
@@ -60,7 +62,14 @@ class TestAuditActorName(TransactionTestCase):
         super().tearDown()
 
     def _audit(self, **kwargs):
-        """造一条审计行。"""
+        """构造并保存一条审计测试记录。
+
+        Args:
+            **kwargs: 覆盖审计模型默认字段的关键字参数。
+
+        Returns:
+            新建的 ``Audit`` 实例。
+        """
         from src.apps.audit.models import Audit
 
         return Audit.objects.create(
@@ -122,6 +131,7 @@ class TestTrendDataFacadeRouting(TransactionTestCase):
     """``get_trend_data`` 必须走门面并在降级态读降级表。"""
 
     def setUp(self):
+        """清理降级标记并准备节点及遥测降级表测试数据。"""
         from src.apps.node_manager.models import Node, Node_BaseInfo
 
         _clear_degraded_key()
@@ -148,6 +158,7 @@ class TestTrendDataFacadeRouting(TransactionTestCase):
         )
 
     def tearDown(self):
+        """清理降级标记、遥测记录及测试节点。"""
         from src.apps.node_manager.models import Node
 
         _clear_degraded_key()

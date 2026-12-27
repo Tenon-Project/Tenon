@@ -1,4 +1,4 @@
-"""Worker runner — 消费任务队列并分发到 handler。"""
+"""Worker 运行器 — 消费任务队列并分发到已注册处理器。"""
 from __future__ import annotations
 
 import signal
@@ -10,23 +10,30 @@ from src.util.logger import Log
 
 
 class WorkerRunner:
-    """单队列 worker 运行器"""
+    """负责认领、执行、重试并确认任务的单队列 Worker 运行器。"""
 
     def __init__(self, queue: str, handler_registry: dict[str, Callable], *, poll_timeout: int = 5):
+        """初始化单队列 Worker 运行器。
+
+        Args:
+            queue: 要消费的队列名称。
+            handler_registry: 任务类型到处理函数的兜底映射字典。
+            poll_timeout: 单次认领调用的最大等待秒数。
+        """
         self.queue = queue
         self.handlers = handler_registry
         self.poll_timeout = poll_timeout
         self._running = True
-        # 每个 handler 类型各有一个断路器，某类依赖不可用时不影响其他任务
+        # 每个处理器类型各自维护一个断路器，某类依赖不可用时不影响其他任务。
         from src.apps.workers.degradation import DegradationManager
         self._degradation = DegradationManager()
 
     def stop(self) -> None:
-        """请求 worker 主循环停止。"""
+        """请求 Worker 主循环在当前轮次结束后停止。"""
         self._running = False
 
     def run(self) -> None:
-        """主循环：阻塞等待任务，分发到 handler"""
+        """运行主循环，阻塞等待任务并分发到对应处理器。"""
         from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
 
         Log.info(f"Worker started on queue: {self.queue}")
@@ -56,11 +63,17 @@ class WorkerRunner:
         Log.info(f"Worker stopped on queue: {self.queue}")
 
     def _process_delivery(self, delivery) -> None:
+        """处理单条已认领投递，并在心跳线程中持续续期租约。
+
+        Args:
+            delivery: 待执行并确认的 ``TaskDelivery`` 实例。
+        """
         from src.apps.workers.task_queue import CLAIM_LEASE_SECONDS, TaskQueue
 
         done = threading.Event()
 
         def renew_claim():
+            """在任务处理完成前定期续期投递租约。"""
             while not done.wait(CLAIM_LEASE_SECONDS / 3):
                 try:
                     if not TaskQueue.renew(delivery):
@@ -77,7 +90,11 @@ class WorkerRunner:
             done.set()
 
     def _process(self, task: dict) -> None:
-        """处理单个任务并写入执行结果。"""
+        """处理单个任务字典并写入执行结果。
+
+        Args:
+            task: 从队列取出的已解码任务信封字典。
+        """
         from src.apps.workers.task_queue import TaskQueue
         from src.apps.workers.contracts import TaskEnvelope
         from src.apps.workers.retry import with_retry, RetryExhausted
@@ -90,7 +107,14 @@ class WorkerRunner:
         handler = self._resolve_handler(task_type)
 
         def scoped_result(result: dict) -> dict:
-            """保留提交端写入的最小资源作用域，不复制原始任务 payload。"""
+            """保留提交端写入的最小资源作用域，不复制原始任务载荷。
+
+            Args:
+                result: 即将持久化的结果字典。
+
+            Returns:
+                存在既有 ``scope`` 时已合并该字段的结果字典。
+            """
             existing = TaskQueue.get_result(task_id)
             scope = existing.get("scope") if isinstance(existing, dict) else None
             if not isinstance(scope, dict):
@@ -98,7 +122,11 @@ class WorkerRunner:
             return {**result, "scope": dict(scope)}
 
         def persist_result(result: dict) -> None:
-            """写入结果，并仅为声明了有界作用域 TTL 的任务延长保留期。"""
+            """持久化任务结果，仅对声明了有界作用域 TTL 的任务延长保留期。
+
+            Args:
+                result: 待持久化的结果字典。
+            """
             result_with_scope = scoped_result(result)
             scoped_ttl = TaskQueue.scoped_result_ttl(result_with_scope)
             if scoped_ttl is None:
@@ -196,11 +224,11 @@ class WorkerRunner:
                 Log.warning(f"Worker: no handler for task_type={task_type} (task_id={task_id})")
                 return
 
-        # 走到这里的任务都会实际执行（禁用插件/延后/DLQ/无 handler 已提前终结），
-        # 在此打接收日志：被提前终结的任务不产生每轮轮询的接收日志噪音。
+        # 走到这里的任务都会实际执行（禁用插件、延后、死信与无处理器已提前结束），
+        # 在此记录接收日志以避免每轮轮询产生噪音。
         Log.info(f"Worker: received task {task_id} ({task_type}) on queue {self.queue}")
 
-        # handler 一律接收 TaskEnvelope，避免各处再从裸 dict 里各自取键
+        # 统一封装为 TaskEnvelope，避免下游各自从裸字典取值。
         envelope = TaskEnvelope(
             task_id=task_id,
             queue=task.get("queue", self.queue),
@@ -210,18 +238,18 @@ class WorkerRunner:
             schema_version=task.get("schema_version", 1),
         )
 
-        # 幂等键已被占用说明同一任务处理过，本轮直接跳过
+        # 幂等键已被占用说明同一任务已处理或正在处理，直接跳过。
         idempotency_key = envelope.idempotency_key
         if idempotency_key and not self._acquire_idempotency_lock(idempotency_key, task_id):
             Log.info(f"Worker: task {task_id} ({task_type}) skipped — idempotency key {idempotency_key} already processed")
-            # 稳定 task_id 的重复投递不得覆盖首次执行的终态结果。首次仍在
-            # 运行且尚无结果时可写入短暂 skipped，原执行完成后会覆盖它。
+            # 稳定 task_id 的重复投递不得覆盖首次执行的终态结果。仅在尚无结果时
+            # 写入短暂 skipped，原执行完成后会覆盖它。
             if TaskQueue.get_result(task_id) is None:
                 TaskQueue.set_result(task_id, {"status": "skipped", "reason": "idempotent_duplicate"})
             self._ack_source_dlq(source_dlq_task_id)
             return
 
-        # 熔断拒绝是对依赖的瞬时保护而非 handler 失败：不进 with_retry 原地重试、
+        # 熔断拒绝是对依赖的瞬时保护而非处理器失败：不进入 with_retry 原地重试、
         # 不增加断路器失败计数，按断路器剩余恢复时长直接延后重派。
         from src.apps.workers.degradation import get_circuit_breaker
 
@@ -245,7 +273,15 @@ class WorkerRunner:
                 return
 
         def _invoke():
-            # 依赖处于熔断状态时直接失败，不再向下打请求；按剩余恢复时长延后重派
+            """在遵守断路器状态的前提下调用任务处理器。
+
+            Returns:
+                任务处理器的返回值。
+
+            Raises:
+                RetryableTaskError: 依赖断路器处于 OPEN 状态时抛出。
+            """
+            # 依赖处于熔断状态时直接快速失败，按剩余恢复时长延后重派而不再打请求。
             breaker_name = f"handler:{task_type}"
             if not self._degradation.check_dependency(breaker_name):
                 from src.apps.workers.errors import RetryableTaskError
@@ -261,6 +297,14 @@ class WorkerRunner:
             return result
 
         def _is_retryable(error: Exception) -> bool:
+            """判断 ``error`` 是否允许重试。
+
+            Args:
+                error: 调用任务处理器时抛出的异常。
+
+            Returns:
+                可重试时返回 ``True``，否则返回 ``False``。
+            """
             from src.plugin_sdk.errors import PluginError
             from src.apps.plugin.core.sandbox import PluginExecutionError
             from src.apps.workers.errors import RetryableTaskError
@@ -274,6 +318,14 @@ class WorkerRunner:
             return True
 
         def _retry_delay_for_error(error: Exception) -> float | None:
+            """从 ``error`` 中提取显式指定的重试等待秒数。
+
+            Args:
+                error: 调用任务处理器时抛出的异常。
+
+            Returns:
+                指定等待秒数；未提供覆盖值时返回 ``None``。
+            """
             from src.plugin_sdk.errors import PluginError
             from src.apps.plugin.core.sandbox import PluginExecutionError
             from src.apps.workers.errors import RetryableTaskError
@@ -289,6 +341,15 @@ class WorkerRunner:
             return float(retry_after) if retry_after is not None else None
 
         def record_terminal_failure(attempts: int, error: Exception) -> bool:
+            """若已注册终态失败回调，则调用该回调记录失败。
+
+            Args:
+                attempts: 已执行的尝试次数。
+                error: 导致终态失败的最终异常。
+
+            Returns:
+                回调成功执行且未抛出异常时返回 ``True``，否则返回 ``False``。
+            """
             failure_handler = self._resolve_terminal_failure_handler(task_type)
             if failure_handler is None:
                 return False
@@ -353,7 +414,7 @@ class WorkerRunner:
                 error_result["terminal_failure_recorded"] = True
             persist_result(error_result)
             self._release_idempotency_lock(idempotency_key, task_id)
-            # 失败记入断路器，连续失败后由断路器拦住后续同类任务
+            # 失败记入断路器，连续失败后拦截后续同类任务。
             from src.apps.workers.degradation import get_circuit_breaker
             get_circuit_breaker(f"handler:{task_type}").record_failure()
             DeadLetterQueue.push(
@@ -375,7 +436,7 @@ class WorkerRunner:
                 error_result["terminal_failure_recorded"] = True
             persist_result(error_result)
             self._release_idempotency_lock(idempotency_key, task_id)
-            # 失败记入断路器，连续失败后由断路器拦住后续同类任务
+            # 失败记入断路器，连续失败后拦截后续同类任务。
             from src.apps.workers.degradation import get_circuit_breaker
             get_circuit_breaker(f"handler:{task_type}").record_failure()
             DeadLetterQueue.push(
@@ -389,6 +450,14 @@ class WorkerRunner:
 
     @staticmethod
     def _coalesce_retry_kwargs(task: dict) -> dict:
+        """构造重试时保留合并任务预留令牌的入队关键字参数。
+
+        Args:
+            task: 待重新入队的原始任务字典。
+
+        Returns:
+            合并相关的关键字参数字典；非合并任务返回空字典。
+        """
         if task.get("coalesce_key") and task.get("coalesce_token"):
             return {"coalesce_key": task["coalesce_key"], "coalesce_from_token": task["coalesce_token"]}
         return {}
@@ -405,7 +474,21 @@ class WorkerRunner:
         error: Exception,
         persist_result: Callable[[dict], None],
     ) -> bool:
-        """将可重试的任务错误重新入队。"""
+        """将可重试的任务失败重新入队延后执行。
+
+        Args:
+            task: 原始任务字典。
+            task_id: 任务 ID。
+            task_type: 任务类型标识。
+            payload: 任务载荷对象。
+            idempotency_key: 关联的幂等键。
+            source_dlq_task_id: 重放任务时的来源死信 ID。
+            error: 导致本次尝试失败的异常。
+            persist_result: 用于持久化延后状态的回调函数。
+
+        Returns:
+            成功延后并重新入队返回 ``True``，否则返回 ``False``。
+        """
         from src.apps.workers.task_queue import MAX_RETRYABLE_ERROR_ATTEMPTS, TaskQueue
         from src.apps.plugin.core.sandbox import PluginExecutionError
         from src.plugin_sdk.errors import PluginError
@@ -468,7 +551,15 @@ class WorkerRunner:
 
     @staticmethod
     def _plugin_task_unavailable_reason(task_type: str) -> str | None:
-        """识别已禁用或未加载插件的遗留任务，避免其重复制造未知处理器告警。"""
+        """识别已禁用或未加载插件的遗留任务，避免重复制造未知处理器告警。
+
+        Args:
+            task_type: 前缀对应插件 ID 的任务类型标识。
+
+        Returns:
+            原因字符串（``plugin_disabled:<id>`` 或 ``plugin_runtime_unavailable:<id>``）；
+            插件已加载或无关联插件时返回 ``None``。
+        """
         task_prefix = str(task_type or '').split('.', 1)[0].strip()
         if not task_prefix:
             return None
@@ -492,6 +583,14 @@ class WorkerRunner:
 
     @staticmethod
     def _resolve_terminal_failure_handler(task_type: str) -> Callable | None:
+        """查找 ``task_type`` 的终态失败回调，查询异常时记录告警日志。
+
+        Args:
+            task_type: 任务类型标识。
+
+        Returns:
+            已注册的终态失败回调函数；缺失或查询失败时返回 ``None``。
+        """
         try:
             from src.apps.workers.task_queue import get_terminal_failure_handler
 
@@ -505,7 +604,14 @@ class WorkerRunner:
 
     @staticmethod
     def _recover_plugin_runtime(task_type: str) -> bool:
-        """在启用插件的 handler 暂时缺失时，对账并恢复当前 Worker 进程运行时。"""
+        """在启用插件的处理器暂时缺失时，对账并恢复当前 Worker 进程插件运行时。
+
+        Args:
+            task_type: 需对账所属插件运行时的任务类型标识。
+
+        Returns:
+            对账后插件已注册返回 ``True``，否则返回 ``False``。
+        """
         unavailable_reason = WorkerRunner._plugin_task_unavailable_reason(task_type)
         if unavailable_reason is None or not unavailable_reason.startswith("plugin_runtime_unavailable:"):
             return False
@@ -521,7 +627,15 @@ class WorkerRunner:
 
     @staticmethod
     def _acquire_idempotency_lock(idempotency_key: str, task_id: str) -> bool:
-        """原子获取幂等锁，返回 True 表示首次处理，False 表示重复。"""
+        """原子获取任务幂等锁。
+
+        Args:
+            idempotency_key: 保护任务执行的幂等键。
+            task_id: 当前任务尝试 ID。
+
+        Returns:
+            首次处理返回 ``True``，重复投递返回 ``False``。
+        """
         try:
             from django.core.cache import cache
             from src.apps.workers.keys import worker_idempotency_key
@@ -541,9 +655,14 @@ class WorkerRunner:
 
     @staticmethod
     def _release_idempotency_lock(idempotency_key: str, task_id: str):
-        """任务失败后释放幂等锁，允许重试。成功后保留锁防止重复。"""
-        # 仅在失败场景调用 — 成功时锁保留 24h 防止重复
-        # 失败时释放锁以允许 DLQ 重试
+        """任务失败后释放幂等锁以允许重试；成功时保留锁以防重复。
+
+        Args:
+            idempotency_key: 保护任务执行的幂等键。
+            task_id: 当前持有该锁的任务 ID。
+        """
+        # 仅在失败场景调用 — 成功时保留锁 24 小时防止重复，
+        # 失败时释放锁以允许死信重放或延后重试执行。
         try:
             from django.core.cache import cache
             from src.apps.workers.keys import worker_idempotency_key
@@ -556,7 +675,14 @@ class WorkerRunner:
             Log.warning(f"Worker: idempotency lock release failed for {idempotency_key}: {e}")
 
     def _resolve_handler(self, task_type: str) -> Callable | None:
-        """实时解析任务处理器，支持插件在 worker 启动后注册 handler。"""
+        """实时解析任务处理器，使启动后加载的插件处理器可生效。
+
+        Args:
+            task_type: 任务类型标识。
+
+        Returns:
+            来自实时注册表或兜底字典的处理函数；不存在时返回 ``None``。
+        """
         try:
             from src.apps.workers.task_queue import get_handler
             handler = get_handler(task_type)
@@ -568,7 +694,11 @@ class WorkerRunner:
 
     @staticmethod
     def _ack_source_dlq(source_dlq_task_id: str) -> None:
-        """重放任务成功或判定幂等重复后确认原死信。"""
+        """重放任务完成或判定幂等重复后确认原死信记录。
+
+        Args:
+            source_dlq_task_id: 来源死信记录 ID（如有）。
+        """
         if not source_dlq_task_id:
             return
         try:

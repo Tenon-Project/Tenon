@@ -1,4 +1,4 @@
-"""run_worker — 启动只消费任务队列的独立 worker 进程。
+"""run_worker — 启动只消费任务队列的独立 Worker 进程。
 
 用法:
     python manage.py run_worker                          # 默认消费全部主系统与插件基础队列
@@ -20,14 +20,18 @@ from src.apps.workers.task_queue import get_all_handlers
 
 
 def _load_enabled_plugins() -> None:
-    """加载已启用插件，使插件 worker handler 在独立 worker 进程可用。"""
+    """加载已启用插件，使插件 Worker 处理器在独立进程中可用。"""
     from src.apps.plugin.startup import load_plugins_once
 
     load_plugins_once()
 
 
 def _start_host_process_supervisor():
-    """开启设备代理后保留后台监管器，等待取得 leader 锁。"""
+    """启用设备代理时启动后台监管器并等待取得 leader 锁。
+
+    Returns:
+        已启动的 ``HostProcessSupervisor`` 实例；未启用或启动失败时返回 ``None``。
+    """
     from src.apps.core.host_process.config import is_host_device_agent_enabled
     from src.apps.core.host_process.supervisor import HostProcessSupervisor
 
@@ -40,9 +44,16 @@ def _start_host_process_supervisor():
 
 
 class Command(BaseCommand):
+    """运行独立 Tenon Worker 队列的 Django 管理命令。"""
+
     help = "Run Tenon worker queues"
 
     def add_arguments(self, parser):
+        """注册队列选择与轮询超时的命令行参数。
+
+        Args:
+            parser: Django 管理命令参数解析器。
+        """
         parser.add_argument(
             "--queue",
             default=",".join(DEFAULT_STANDALONE_QUEUES),
@@ -56,6 +67,15 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """执行启动前检查、加载插件并启动 Worker 与流消费者线程。
+
+        Args:
+            *args: 未使用的位置参数。
+            **options: 已解析的命令选项（含 ``queue`` 与 ``poll_timeout``）。
+
+        Raises:
+            PreflightBlockingError: 必需外部依赖检查失败时抛出。
+        """
         # 启动前外部依赖检查：compose 里 worker 直跑本命令、不经 docker-entrypoint，
         # 必须自带 fail-fast（必需依赖不可用即退出，容器重启策略会接管重试）。
         try:
@@ -93,6 +113,7 @@ class Command(BaseCommand):
         threads.extend(stream_threads)
 
         def shutdown(*_):
+            """停止全部 Worker 运行器、网关流消费者与后台监管器。"""
             self.stdout.write("收到停止信号，正在关闭...")
             for r in runners:
                 r.stop()

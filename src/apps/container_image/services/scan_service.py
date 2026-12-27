@@ -34,6 +34,11 @@ _IMAGE_REF_SAFE_RE = re.compile(r"^[a-zA-Z0-9._:/@\-]+$")
 
 
 def _scan_timeout() -> int:
+    """获取并限制 Trivy 扫描超时时间（秒）。
+
+    Returns:
+        介于 30 秒到 24 小时之间的超时秒数。
+    """
     configured = settings.TRIVY_SCAN_TIMEOUT
     try:
         value = int(configured)
@@ -43,13 +48,27 @@ def _scan_timeout() -> int:
 
 
 def _trivy_binary() -> str | None:
-    """返回 trivy 二进制绝对路径；不存在时返回 None。"""
+    """返回 trivy 二进制绝对路径；不存在时返回 None。
+
+    Returns:
+        可执行文件绝对路径，未安装时返回 ``None``。
+    """
     binary = settings.TRIVY_BINARY
     return shutil.which(binary)
 
 
 def _build_image_ref(image: ContainerImage) -> str:
-    """构造扫描使用的镜像引用，避免 shell 元字符注入。"""
+    """构造扫描使用的镜像引用，避免 shell 元字符注入。
+
+    Args:
+        image: 容器镜像模型实例。
+
+    Returns:
+        校验通过的 ``repository:tag`` 镜像引用字符串。
+
+    Raises:
+        ValueError: 仓库地址为空或引用包含非法字符。
+    """
     repository = (image.repository or "").strip()
     tag = (image.tag or "").strip() or "latest"
     if not repository:
@@ -61,7 +80,14 @@ def _build_image_ref(image: ContainerImage) -> str:
 
 
 def _summarize_vulnerabilities(payload: dict | list) -> dict[str, int]:
-    """从 Trivy JSON 输出汇总各严重等级漏洞计数。"""
+    """从 Trivy JSON 输出汇总各严重等级漏洞计数。
+
+    Args:
+        payload: 解析后的 Trivy JSON 字典或结果列表。
+
+    Returns:
+        包含漏洞总数及各严重等级计数的字典。
+    """
     counts = {
         SEVERITY_CRITICAL: 0,
         SEVERITY_HIGH: 0,
@@ -100,7 +126,12 @@ def _summarize_vulnerabilities(payload: dict | list) -> dict[str, int]:
 
 
 def _persist_scan(image_id: str, **fields: Any) -> None:
-    """将扫描结果原子写入数据库（仅更新扫描相关字段）。"""
+    """将扫描结果原子写入数据库（仅更新扫描相关字段）。
+
+    Args:
+        image_id: 目标容器镜像 ID。
+        **fields: 待更新的扫描状态、时间戳或漏洞计数字段。
+    """
     update_fields = list(fields.keys()) + ["updated_at"]
     with transaction.atomic():
         image = ContainerImage.objects.select_for_update().filter(id=image_id).first()
@@ -124,6 +155,14 @@ def _persist_scan(image_id: str, **fields: Any) -> None:
 
 
 def _mark_running(image_id: str) -> ContainerImage | None:
+    """原子地将镜像扫描状态标记为 running 并返回镜像实例。
+
+    Args:
+        image_id: 目标容器镜像 ID。
+
+    Returns:
+        找到的 ``ContainerImage`` 实例，不存在时返回 ``None``。
+    """
     with transaction.atomic():
         image = ContainerImage.objects.select_for_update().filter(id=image_id).first()
         if not image:
@@ -134,7 +173,16 @@ def _mark_running(image_id: str) -> ContainerImage | None:
 
 
 def _execute_trivy(binary: str, image_ref: str, timeout: int) -> subprocess.CompletedProcess:
-    """以参数列表形式执行 trivy（绝不使用 shell=True）。"""
+    """以参数列表形式执行 trivy（绝不使用 shell=True）。
+
+    Args:
+        binary: Trivy 可执行文件路径。
+        image_ref: 校验后的镜像引用。
+        timeout: 子进程超时秒数。
+
+    Returns:
+        ``subprocess.CompletedProcess`` 执行结果对象。
+    """
     command = [binary, "image", "--format=json", "--quiet", image_ref]
     return subprocess.run(  # noqa: S603 - 参数列表，无 shell 注入风险
         command,
@@ -150,6 +198,12 @@ def scan(image_id: str) -> dict[str, Any]:
 
     返回包含 ``scan_status`` 与漏洞计数的结果字典。任何异常都会被吞掉并写入
     ``scan_status='failed'``，不会抛出。
+
+    Args:
+        image_id: 目标容器镜像 ID。
+
+    Returns:
+        包含 ``scan_status`` 以及漏洞计数或错误信息的字典。
     """
     binary = _trivy_binary()
     if not binary:

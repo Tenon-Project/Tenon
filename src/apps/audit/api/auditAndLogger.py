@@ -26,6 +26,16 @@ from src.util.Request import RequestLoadQuery
 
 
 def _query_value(req, *keys, default=None):
+    """返回给定键列表中首个非空的查询参数值。
+
+    Args:
+        req: 包含查询参数的 HTTP 请求对象。
+        *keys: 按优先级顺序检查的候选查询参数名。
+        default: 所有键均无非空值时返回的默认值。
+
+    Returns:
+        首个非空的查询参数值，若均不存在则返回 ``default``。
+    """
     source = RequestLoadQuery(req)
     for key in keys:
         value = source.get(key)
@@ -35,6 +45,15 @@ def _query_value(req, *keys, default=None):
 
 
 def _to_int(value, default=1) -> int:
+    """将值转换为整数，转换失败时返回默认值。
+
+    Args:
+        value: 待解析为整数的原始值。
+        default: 转换失败时返回的默认值。
+
+    Returns:
+        解析后的整数值，失败时返回 ``default``。
+    """
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -42,6 +61,14 @@ def _to_int(value, default=1) -> int:
 
 
 def _parse_int_list(value) -> list[int] | None:
+    """将逗号分隔字符串、可迭代对象或标量解析为整数列表。
+
+    Args:
+        value: 表示一个或多个整数的原始查询参数值。
+
+    Returns:
+        成功解析的整数列表；为空或无有效整数时返回 ``None``。
+    """
     if value in (None, ""):
         return None
     if isinstance(value, str):
@@ -61,6 +88,14 @@ def _parse_int_list(value) -> list[int] | None:
 
 
 def _parse_date_range(req):
+    """从请求查询参数中提取开始和结束日期字符串。
+
+    Args:
+        req: 包含查询参数的 HTTP 请求对象。
+
+    Returns:
+        任一边界存在时返回含 ``start`` 和 ``end`` 键的字典，否则返回 ``None``。
+    """
     start = _query_value(req, "date_range[start]", "date[start]")
     end = _query_value(req, "date_range[end]", "date[end]")
     if start or end:
@@ -69,6 +104,15 @@ def _parse_date_range(req):
 
 
 def _apply_date_range(result: QuerySet, date_range: dict | None):
+    """按可选的起止时间范围过滤查询集。
+
+    Args:
+        result: 待基于 ``time`` 字段过滤的基础查询集。
+        date_range: 可选的字典，包含 ``start`` 和/或 ``end`` 时间字符串。
+
+    Returns:
+        按解析后的时区感知时间边界过滤后的查询集。
+    """
     if not date_range:
         return result
 
@@ -85,6 +129,16 @@ def _apply_date_range(result: QuerySet, date_range: dict | None):
 
 
 def _apply_search_filter(result: QuerySet, model, search: str | None):
+    """按模型类型应用不区分大小写的关键词搜索过滤。
+
+    Args:
+        result: 待过滤的基础查询集。
+        model: ``result`` 对应的审计日志模型类。
+        search: 可选的搜索关键词字符串。
+
+    Returns:
+        在对应模型搜索字段上匹配关键词后的查询集。
+    """
     if not search:
         return result
     if model is Audit:
@@ -133,6 +187,16 @@ def _apply_search_filter(result: QuerySet, model, search: str | None):
 
 
 def _apply_user_filter(result: QuerySet, model, user: str | None):
+    """按数字用户 ID 或用户名子串过滤查询集。
+
+    Args:
+        result: 待过滤的基础查询集。
+        model: ``result`` 对应的审计日志模型类。
+        user: 可选的用户 ID 字符串或用户名搜索词。
+
+    Returns:
+        应用用户匹配条件后的查询集（若模型支持）。
+    """
     user_value = str(user).strip() if user not in (None, "") else ""
     if not user_value:
         return result
@@ -151,6 +215,18 @@ def _apply_audit_registry_filters(
         category: str | None,
         severity: str | None,
 ):
+    """对操作审计查询集应用精确的注册表元数据过滤条件。
+
+    Args:
+        result: 待过滤的基础查询集。
+        model: ``result`` 对应的审计日志模型类。
+        module_id: 可选的已注册审计模块 ID。
+        category: 可选的审计分类标识。
+        severity: 可选的审计严重级别。
+
+    Returns:
+        当 ``model`` 为 ``Audit`` 时返回过滤后的查询集，否则原样返回 ``result``。
+    """
     if model is not Audit:
         return result
     module_id_value = str(module_id).strip() if module_id not in (None, "") else ""
@@ -166,6 +242,16 @@ def _apply_audit_registry_filters(
 
 
 def _apply_node_filter(result: QuerySet, model, node: str | None):
+    """按节点 UUID 或节点名称子串过滤查询集。
+
+    Args:
+        result: 待过滤的基础查询集。
+        model: ``result`` 对应的审计日志模型类。
+        node: 可选的节点 UUID 或名称片段。
+
+    Returns:
+        对支持节点过滤的模型返回过滤后的查询集，否则返回 ``result``。
+    """
     node_value = str(node).strip() if node not in (None, "") else ""
     if not node_value:
         return result
@@ -185,6 +271,16 @@ def _apply_node_filter(result: QuerySet, model, node: str | None):
 
 
 def _apply_action_filter(result: QuerySet, model, action: int | str | None):
+    """按动作子串或精确的数字动作码过滤查询集。
+
+    Args:
+        result: 待过滤的基础查询集。
+        model: ``result`` 对应的审计日志模型类。
+        action: 可选的动作名称子串或会话动作整数码。
+
+    Returns:
+        对支持动作过滤的模型返回过滤后的查询集。
+    """
     if action is None:
         return result
     if model in (Audit, FileChange_Log):
@@ -212,6 +308,29 @@ def _filter_result(
         resource_type: str | None = None,
         target_id: str | None = None,
 ):
+    """对审计日志查询集应用所有受支持的查询过滤条件。
+
+    Args:
+        result: 待过滤的基础查询集。
+        model: ``result`` 对应的审计日志模型类。
+        date_range: 可选的起止时间字典，含 ``start`` 和/或 ``end`` 键。
+        search: 可选的全文搜索关键词。
+        user: 可选的用户 ID 或用户名过滤条件。
+        module: 可选的模块名子串过滤条件。
+        module_id: 可选的已注册审计模块 ID 精确过滤条件。
+        category: 可选的审计分类精确过滤条件。
+        severity: 可选的审计严重级别精确过滤条件。
+        node: 可选的节点 UUID 或名称过滤条件。
+        level: 可选的系统日志数字等级列表。
+        action: 可选的动作子串或会话动作整数码。
+        action_id: 可选的已注册审计动作 ID 精确过滤条件。
+        node_id: 可选的匹配 ``node_snapshot`` 的节点 UUID 子串。
+        resource_type: 可选的资源类型/模块子串过滤条件。
+        target_id: 可选的目标 ID，匹配扩展表或历史 ``content`` 字段。
+
+    Returns:
+        应用全部适用谓词后的查询集。
+    """
     result = _apply_date_range(result, date_range)
     result = _apply_search_filter(result, model, search)
     result = _apply_user_filter(result, model, user)
@@ -254,12 +373,30 @@ def _filter_result(
 
 
 def _page_params(req) -> tuple[int, int]:
+    """从请求中解析正整数分页参数。
+
+    Args:
+        req: 包含 ``page`` 和 ``pageSize`` 参数的 HTTP 请求对象。
+
+    Returns:
+        二元组 ``(page, page_size)``，两者均不小于 1。
+    """
     page = max(_to_int(_query_value(req, "page", default=1), 1), 1)
     page_size = max(_to_int(_query_value(req, "pageSize", default=20), 20), 1)
     return page, page_size
 
 
 def _paginate(queryset: QuerySet, page: int, page_size: int) -> tuple[list, int, int]:
+    """对查询集切片并计算分页元数据。
+
+    Args:
+        queryset: 已排序的待分页查询集。
+        page: 请求的从 1 开始的页码。
+        page_size: 每页最大记录数。
+
+    Returns:
+        三元组 ``(items, max_page, current_page)``。
+    """
     count = queryset.count()
     max_page = get_max_page(count, page_size)
     current_page = min(page, max_page) if max_page else 1
@@ -269,11 +406,33 @@ def _paginate(queryset: QuerySet, page: int, page_size: int) -> tuple[list, int,
 
 
 def _i18n(value, key, params, locale, field):
+    """使用 i18n 键和回退文本对审计字段值进行本地化。
+
+    Args:
+        value: 用作回退的原始存储文本。
+        key: 已持久化的 i18n 目录键（如有）。
+        params: 可选的翻译模板插值参数。
+        locale: 目标响应语言标识。
+        field: 用于推断历史键的字段类型（如 ``module`` 或 ``action``）。
+
+    Returns:
+        二元组 ``(localized_text, i18n_metadata)``。
+    """
     text, payload = localize_value(value, key, params, locale, field)
     return text, payload
 
 
 def _serialize_audit(item: Audit, locale: str, *, redact_content: bool = True):
+    """序列化操作审计记录，执行本地化与敏感信息脱敏。
+
+    Args:
+        item: 操作审计模型 ``Audit`` 实例。
+        locale: 目标响应语言标识。
+        redact_content: 是否对内容中的敏感子串执行脱敏。
+
+    Returns:
+        可序列化为 JSON 的操作审计记录字典。
+    """
     action, action_i18n = _i18n(item.action, item.action_key, item.action_params, locale, "action")
     module, module_i18n = _i18n(item.module, item.module_key, item.module_params, locale, "module")
     content, content_i18n = _i18n(item.content, item.content_key, item.content_params, locale, "content")
@@ -324,6 +483,16 @@ def _serialize_audit(item: Audit, locale: str, *, redact_content: bool = True):
 
 
 def _serialize_access(item: Access_Log, locale: str, *, redact_content: bool = True):
+    """序列化访问日志记录，执行本地化与敏感信息脱敏。
+
+    Args:
+        item: 访问日志模型 ``Access_Log`` 实例。
+        locale: 目标响应语言标识。
+        redact_content: 是否对内容中的敏感子串执行脱敏。
+
+    Returns:
+        可序列化为 JSON 的访问日志记录字典。
+    """
     module, module_i18n = _i18n(item.module, item.module_key, item.module_params, locale, "module")
     content, content_i18n = _i18n(item.content, item.content_key, item.content_params, locale, "content")
     if redact_content:
@@ -347,6 +516,15 @@ def _serialize_access(item: Access_Log, locale: str, *, redact_content: bool = T
 
 
 def _serialize_file_change(item: FileChange_Log, locale: str):
+    """序列化文件变更日志记录并附加本地化动作元数据。
+
+    Args:
+        item: 文件变更日志模型 ``FileChange_Log`` 实例。
+        locale: 目标响应语言标识。
+
+    Returns:
+        可序列化为 JSON 的文件变更记录字典。
+    """
     action, action_i18n = _i18n(item.action, item.action_key, item.action_params, locale, "action")
     username = item.user.userName if item.user_id and item.user else None
     return {
@@ -366,6 +544,16 @@ def _serialize_file_change(item: FileChange_Log, locale: str):
 
 
 def _serialize_system(item: System_Log, locale: str, *, redact_content: bool = True):
+    """序列化系统日志记录，执行本地化与敏感信息脱敏。
+
+    Args:
+        item: 系统日志模型 ``System_Log`` 实例。
+        locale: 目标响应语言标识。
+        redact_content: 是否对内容中的敏感子串执行脱敏。
+
+    Returns:
+        可序列化为 JSON 的系统日志记录字典。
+    """
     module, module_i18n = _i18n(item.module, item.module_key, item.module_params, locale, "module")
     content, content_i18n = _i18n(item.content, item.content_key, item.content_params, locale, "content")
     if redact_content:
@@ -384,6 +572,15 @@ def _serialize_system(item: System_Log, locale: str, *, redact_content: bool = T
 
 
 def _serialize_user_session(item: User_Session_Log, locale: str):
+    """序列化用户会话日志记录并附加本地化动作文本。
+
+    Args:
+        item: 用户会话日志模型 ``User_Session_Log`` 实例。
+        locale: 目标响应语言标识。
+
+    Returns:
+        可序列化为 JSON 的用户会话记录字典。
+    """
     username = item.user.userName if item.user_id and item.user else None
     action_text, action_i18n = localize_session_action(item.action, locale, node=False)
     return {
@@ -402,6 +599,15 @@ def _serialize_user_session(item: User_Session_Log, locale: str):
 
 
 def _serialize_node_session(item: Node_Session_Log, locale: str):
+    """序列化节点会话日志记录并附加本地化动作文本。
+
+    Args:
+        item: 节点会话日志模型 ``Node_Session_Log`` 实例。
+        locale: 目标响应语言标识。
+
+    Returns:
+        可序列化为 JSON 的节点会话记录字典。
+    """
     action_text, action_i18n = localize_session_action(item.action, locale, node=True)
     node_name = item.node.name if item.node_id and item.node else None
     return {
@@ -422,6 +628,29 @@ def _serialize_node_session(item: Node_Session_Log, locale: str):
 def _page_response(req, queryset, model, serializer, *, level=None, action=None,
                    user=None, module=None, module_id=None, category=None, severity=None,
                    node=None, node_id=None, resource_type=None, target_id=None, action_id=None):
+    """过滤、分页、序列化并封装审计日志查询集响应。
+
+    Args:
+        req: 包含查询参数与语言头的 HTTP 请求对象。
+        queryset: 待查询与分页的基础查询集。
+        model: ``queryset`` 对应的审计日志模型类。
+        serializer: 将 ``(item, locale)`` 转为响应字典的序列化函数。
+        level: 可选的系统日志数字等级列表。
+        action: 可选的动作子串或会话动作整数码。
+        user: 可选的用户 ID 或用户名过滤条件。
+        module: 可选的模块名子串过滤条件。
+        module_id: 可选的已注册审计模块 ID 精确过滤条件。
+        category: 可选的审计分类精确过滤条件。
+        severity: 可选的审计严重级别精确过滤条件。
+        node: 可选的节点 UUID 或名称过滤条件。
+        node_id: 可选的匹配 ``node_snapshot`` 的节点 UUID 子串。
+        resource_type: 可选的资源类型/模块子串过滤条件。
+        target_id: 可选的目标 ID 过滤条件。
+        action_id: 可选的已注册审计动作 ID 精确过滤条件。
+
+    Returns:
+        包含分页审计记录的标准 API 成功响应。
+    """
     page, page_size = _page_params(req)
     locale = get_request_locale(req)
     result = _filter_result(
@@ -452,6 +681,14 @@ def _page_response(req, queryset, model, serializer, *, level=None, action=None,
 
 @api_permission(PERM_VIEW_AUDIT)
 def getAudit(req):
+    """返回分页后的操作审计记录列表。
+
+    Args:
+        req: 包含过滤与分页参数的已认证 HTTP 请求。
+
+    Returns:
+        含序列化操作审计记录的 API 响应。
+    """
     return _page_response(
         req,
         Audit.objects.select_related("user").select_related("extension"),
@@ -473,6 +710,14 @@ def getAudit(req):
 
 @api_permission(PERM_VIEW_AUDIT)
 def getAccessLog(req):
+    """返回分页后的访问日志记录列表。
+
+    Args:
+        req: 包含过滤与分页参数的已认证 HTTP 请求。
+
+    Returns:
+        含序列化访问日志记录的 API 响应。
+    """
     return _page_response(
         req,
         Access_Log.objects.select_related("user"),
@@ -485,6 +730,14 @@ def getAccessLog(req):
 
 @api_permission(PERM_VIEW_AUDIT)
 def getFileChangeLog(req):
+    """返回分页后的文件变更日志记录列表。
+
+    Args:
+        req: 包含过滤与分页参数的已认证 HTTP 请求。
+
+    Returns:
+        含序列化文件变更日志记录的 API 响应。
+    """
     return _page_response(
         req,
         FileChange_Log.objects.select_related("user"),
@@ -497,6 +750,14 @@ def getFileChangeLog(req):
 
 @api_permission(PERM_VIEW_AUDIT)
 def getSystemLog(req):
+    """返回分页后的系统日志记录列表。
+
+    Args:
+        req: 包含过滤与分页参数的已认证 HTTP 请求。
+
+    Returns:
+        含序列化系统日志记录的 API 响应。
+    """
     return _page_response(
         req,
         System_Log.objects.all(),
@@ -509,6 +770,14 @@ def getSystemLog(req):
 
 @api_permission(PERM_VIEW_AUDIT)
 def get_user_session_log(req):
+    """返回分页后的用户会话日志记录列表。
+
+    Args:
+        req: 包含过滤与分页参数的已认证 HTTP 请求。
+
+    Returns:
+        含序列化用户会话日志记录的 API 响应。
+    """
     action = _query_value(req, "action")
     return _page_response(
         req,
@@ -522,6 +791,14 @@ def get_user_session_log(req):
 
 @api_permission(PERM_VIEW_AUDIT)
 def get_node_session_log(req):
+    """返回分页后的节点会话日志记录列表。
+
+    Args:
+        req: 包含过滤与分页参数的已认证 HTTP 请求。
+
+    Returns:
+        含序列化节点会话日志记录的 API 响应。
+    """
     action = _query_value(req, "action")
     return _page_response(
         req,
@@ -542,12 +819,28 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
 def _csv_escape(value: str) -> str:
+    """对可能触发电子表格公式注入的文本前缀添加制表符转义。
+
+    Args:
+        value: 待导出为 CSV 单元格的文本。
+
+    Returns:
+        转义后的 CSV 单元格字符串。
+    """
     if value and value[0] in _FORMULA_PREFIXES:
         return "\t" + value
     return value
 
 
 def _is_admin_user(req) -> bool:
+    """判断当前请求用户是否具备超级管理员权限。
+
+    Args:
+        req: HTTP 请求对象。
+
+    Returns:
+        若调用方为超级管理员则返回 ``True``，否则返回 ``False``。
+    """
     user_id = _request_user_id(req)
     if not user_id:
         return False
@@ -558,6 +851,14 @@ def _is_admin_user(req) -> bool:
 
 
 def _request_user_id(req) -> int | None:
+    """从请求中提取已认证用户的整数 ID。
+
+    Args:
+        req: 带有 ``user_id`` 或 ``jwt_payload`` 属性的 HTTP 请求对象。
+
+    Returns:
+        若可用且有效则返回整数用户 ID，否则返回 ``None``。
+    """
     user_id = req.user_id
     if user_id is None:
         auth = req.jwt_payload
@@ -572,6 +873,14 @@ def _request_user_id(req) -> int | None:
 
 
 def _request_rate_identity(req) -> str:
+    """构建用于导出限流缓存键的调用方身份标识。
+
+    Args:
+        req: HTTP 请求对象。
+
+    Returns:
+        已认证时返回 ``user:<id>``，否则返回 ``ip:<addr>``。
+    """
     user_id = _request_user_id(req)
     if user_id is not None:
         return f"user:{user_id}"
@@ -581,6 +890,14 @@ def _request_rate_identity(req) -> str:
 
 
 def _audit_export_rate_limited(req) -> bool:
+    """递增并检查按调用方计算的审计 CSV 导出限流计数。
+
+    Args:
+        req: HTTP 请求对象。
+
+    Returns:
+        若超过 ``AUDIT_EXPORT_RATE_LIMIT`` 则返回 ``True``。
+    """
     key = f"{CACHE_PREFIX_AUDIT_EXPORT_RATE_LIMIT}{_request_rate_identity(req)}"
     if cache.add(key, 1, timeout=CACHE_TTL_AUDIT_EXPORT_RATE_LIMIT):
         return False
@@ -593,6 +910,12 @@ def _audit_export_rate_limited(req) -> bool:
 
 
 def _write_unredacted_export_audit(req, *, row_count: int) -> None:
+    """当管理员导出未脱敏 CSV 时记录严重级别安全审计。
+
+    Args:
+        req: 本次导出操作对应的 HTTP 请求对象。
+        row_count: 未脱敏导出的审计记录行数。
+    """
     user_id = _request_user_id(req)
     if user_id is None:
         return
@@ -615,6 +938,14 @@ def _write_unredacted_export_audit(req, *, row_count: int) -> None:
 
 
 def _build_export_queryset(req):
+    """构建用于 CSV 导出的有序操作审计查询集。
+
+    Args:
+        req: 包含过滤查询参数的 HTTP 请求对象。
+
+    Returns:
+        按时间倒序排列的已过滤 ``Audit`` 查询集。
+    """
     result = _filter_result(
         Audit.objects.select_related("user").select_related("extension").order_by("-time"),
         Audit,
@@ -636,6 +967,15 @@ def _build_export_queryset(req):
 
 
 def _csv_row_from_audit(item: Audit, *, redact_content: bool = True) -> list[str]:
+    """将 ``Audit`` 模型实例转换为已转义的 CSV 行数据。
+
+    Args:
+        item: 待导出的 ``Audit`` 模型实例。
+        redact_content: 是否对 ``content`` 中的敏感子串执行脱敏。
+
+    Returns:
+        与 ``CSV_HEADERS`` 列顺序对应的转义字符串列表。
+    """
     content = item.content
     if redact_content:
         content = redact(content)
@@ -663,6 +1003,15 @@ def _csv_row_from_audit(item: Audit, *, redact_content: bool = True) -> list[str
 
 
 def _csv_stream(queryset, *, redact_content: bool = True):
+    """以带 UTF-8 BOM 的字节流方式输出审计查询集 CSV 数据。
+
+    Args:
+        queryset: 待遍历的已过滤 ``Audit`` 查询集。
+        redact_content: 是否对行内容中的敏感子串执行脱敏。
+
+    Yields:
+        编码后的 CSV 表头与数据行字节块。
+    """
     buf = io.StringIO()
     writer = csv.writer(buf, quoting=csv.QUOTE_ALL)
     writer.writerow(CSV_HEADERS)
@@ -680,6 +1029,14 @@ def _csv_stream(queryset, *, redact_content: bool = True):
 
 @api_permission(PERM_VIEW_AUDIT)
 def export_audit_csv(req):
+    """将过滤后的操作审计日志流式导出为可下载的 CSV 文件。
+
+    Args:
+        req: 包含导出格式与过滤参数的已认证 HTTP 请求。
+
+    Returns:
+        成功时返回包含 CSV 附件的 ``StreamingHttpResponse``，格式、限流或行数校验失败时返回 API 错误响应。
+    """
     fmt = _query_value(req, "export_format", default="csv")
     if fmt != "csv":
         return api_error("不支持的导出格式", http_status=400)

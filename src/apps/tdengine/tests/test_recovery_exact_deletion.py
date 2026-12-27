@@ -6,7 +6,7 @@
 
 .. code-block:: python
 
-    ids = [row.id for row in rows[:written]]   # BUG
+    ids = [row.id for row in rows[:written]]   # 缺陷示例
 
 ``written`` 是**成功条数**而不是成功行的 id 集合。只要批次里出现「成功 -
 失败 - 成功」这种交错，前缀就会错位：失败的 pending 行被删掉（数据永久
@@ -44,7 +44,14 @@ TS_BASE = 1_799_000_000_000
 
 
 def _seed_usage(count: int) -> list[int]:
-    """造 count 行降级 usage，返回其 id 列表（按 ts 升序）。"""
+    """造 count 行降级 usage，返回其 id 列表（按 ts 升序）。
+
+    Args:
+        count: 待创建的降级行数量。
+
+    Returns:
+        按时间戳升序排列的降级行 ID 列表。
+    """
     TelemetryNodeUsage.objects.all().delete()
     for index in range(count):
         TelemetryNodeUsage.objects.create(
@@ -68,6 +75,15 @@ class TestReplayReturnsIds:
         sequence = iter([True, False, True])
 
         async def fake_write(*args, **kwargs):
+            """按预置序列模拟交错写入结果。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Returns:
+                序列中的下一个布尔结果。
+            """
             return next(sequence)
 
         rows = list(fallback.pending_batch(TelemetryNodeUsage, 10))
@@ -95,6 +111,15 @@ class TestReplayReturnsIds:
         rows = list(fallback.pending_batch(TelemetryCpuCoreUsage, 10))
 
         async def fake_write(*args, **kwargs):
+            """模拟每核 CPU 写入成功。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Returns:
+                恒为 True。
+            """
             return True
 
         with patch(
@@ -117,6 +142,15 @@ class TestReplayReturnsIds:
         expected = [rows[0].id]
 
         async def fake_write(*args, **kwargs):
+            """模拟网卡流量写入成功。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Returns:
+                恒为 True。
+            """
             return True
 
         with patch(
@@ -133,6 +167,7 @@ class TestMigratePendingExactDeletion(TransactionTestCase):
     """``migrate_pending`` 必须按 id 精确删除成功行。"""
 
     def tearDown(self):
+        """清理节点使用率降级表。"""
         TelemetryNodeUsage.objects.all().delete()
         super().tearDown()
 
@@ -147,6 +182,15 @@ class TestMigratePendingExactDeletion(TransactionTestCase):
         sequence = iter([True, False, True])
 
         async def fake_write(*args, **kwargs):
+            """按预置序列模拟交错写入成败。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Returns:
+                序列中的下一个布尔结果。
+            """
             return next(sequence)
 
         with patch(
@@ -175,6 +219,15 @@ class TestMigratePendingExactDeletion(TransactionTestCase):
         ids = _seed_usage(3)
 
         async def fake_write(*args, **kwargs):
+            """模拟节点使用率写入全部成功。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Returns:
+                恒为 True。
+            """
             return True
 
         with patch(
@@ -193,6 +246,15 @@ class TestMigratePendingExactDeletion(TransactionTestCase):
         ids = _seed_usage(3)
 
         async def fake_write(*args, **kwargs):
+            """模拟节点使用率写入全部失败。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Returns:
+                恒为 False。
+            """
             return False
 
         with patch(
@@ -217,6 +279,15 @@ class TestMigratePendingExactDeletion(TransactionTestCase):
         ids = _seed_usage(2)
 
         async def boom(*args, **kwargs):
+            """模拟 TDengine 再次断开连接。
+
+            Args:
+                *args: 位置参数。
+                **kwargs: 关键字参数。
+
+            Raises:
+                TDengineConnectionError: 始终抛出连接中断异常。
+            """
             raise TDengineConnectionError('down again')
 
         with patch(
@@ -253,6 +324,7 @@ class TestBatchFailureRowIsolation(TransactionTestCase):
     """整批失败时必须逐行重放，单条坏数据不得阻塞同批合法行。"""
 
     def tearDown(self):
+        """清理节点使用率降级表。"""
         TelemetryNodeUsage.objects.all().delete()
         super().tearDown()
 
@@ -273,6 +345,19 @@ class TestBatchFailureRowIsolation(TransactionTestCase):
         )
 
         async def batch_write(rows, *args, **kwargs):
+            """模拟批内出现非法 UUID 时整批抛错的回放器。
+
+            Args:
+                rows: 待回放的降级行批次。
+                *args: 额外位置参数。
+                **kwargs: 额外关键字参数。
+
+            Returns:
+                成功回放的行 ID 列表。
+
+            Raises:
+                ValueError: 批次中包含非法 ``node_uuid``。
+            """
             # 模拟真实回放器：批内只要有非法 node_uuid 就整批抛错。
             for row in rows:
                 if not isinstance(row.node_uuid, str) or len(row.node_uuid) < 32:

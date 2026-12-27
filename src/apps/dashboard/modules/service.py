@@ -16,6 +16,14 @@ from src.util.requestUtils import get_user_id_from_request
 
 
 def _request_user(request):
+    """解析传入请求关联的用户记录。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+
+    Returns:
+        找到的用户实例，缺失或查询返回 False 时返回 None。
+    """
     user = get_user_by_id(get_user_id_from_request(request))
     if user is False:
         return None
@@ -23,11 +31,27 @@ def _request_user(request):
 
 
 def _permission_lookup(user: object | None) -> Callable[[str | None], bool]:
-    """为单次仪表盘请求缓存权限判断，避免按模块重复查询相同权限。"""
+    """为单次仪表盘请求缓存权限判断结果。
+
+    避免按模块重复执行相同的鉴权查询。
+
+    Args:
+        user: 待鉴权的用户实例，未认证时为 None。
+
+    Returns:
+        将权限标识（或空值）映射为布尔值的可调用对象。
+    """
     permission_cache: dict[str, bool] = {}
 
     def _allowed(permission: str | None) -> bool:
-        """判断当前用户是否拥有指定权限。"""
+        """判断当前用户是否拥有指定权限。
+
+        Args:
+            permission: 待评估的权限标识，公开项可为 None 或空字符串。
+
+        Returns:
+            有权限返回 True，否则返回 False。
+        """
         if not permission:
             return True
         if not user:
@@ -45,6 +69,14 @@ def _permission_lookup(user: object | None) -> Callable[[str | None], bool]:
 
 
 def _available_definitions(request):
+    """返回当前请求者可见的仪表盘模块与数据源定义。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+
+    Returns:
+        按用户权限过滤后的 ``(modules, data_sources)`` 元组。
+    """
     user = _request_user(request)
     has_permission = _permission_lookup(user)
     registry = get_dashboard_registry()
@@ -64,6 +96,11 @@ def _available_definitions(request):
 
 
 def _sync_plugin_dashboard_modules(registry):
+    """将尚未登记的插件仪表盘模块同步注册到注册表中。
+
+    Args:
+        registry: 目标 ``DashboardModuleRegistry`` 实例。
+    """
     try:
         from src.apps.plugin.core.manager import plugin_manager
     except Exception:
@@ -96,6 +133,16 @@ def _sync_plugin_dashboard_modules(registry):
 
 
 def _default_module_item(definition, index, spec):
+    """构建单个仪表盘模块的默认栅格布局项。
+
+    Args:
+        definition: 已注册的模块定义字典。
+        index: 用于拼接条目 ID 的顺序编号。
+        spec: 位置、尺寸及可选显示模式配置。
+
+    Returns:
+        已按模块约束裁剪尺寸的布局项字典。
+    """
     presentation = definition.get("presentation") or {}
     constraints = definition.get("layoutConstraints") or {}
     display_mode = spec.get("displayMode") or presentation.get("defaultDisplayMode")
@@ -121,7 +168,15 @@ def _default_layout_from_definitions(
     modules: list[dict[str, object]],
     data_sources: list[dict[str, object]],
 ) -> dict[str, object]:
-    """根据用户可见模块定义构建紧凑、层次分明的默认仪表盘布局。"""
+    """根据用户可见模块定义构建紧凑、层次分明的默认仪表盘布局。
+
+    Args:
+        modules: 当前用户可见的模块定义列表。
+        data_sources: 当前用户可见的数据源定义列表。
+
+    Returns:
+        经校验净化的默认仪表盘布局字典。
+    """
     placed = []
     row_pairs = [
         (
@@ -192,11 +247,27 @@ def _default_layout_from_definitions(
 
 
 def _default_layout(request):
+    """为当前请求用户生成默认仪表盘布局。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+
+    Returns:
+        经校验净化的默认仪表盘布局字典。
+    """
     modules, data_sources = _available_definitions(request)
     return _default_layout_from_definitions(modules, data_sources)
 
 
 def _serialize_config(config):
+    """将 ``DashboardConfig`` 模型实例序列化为接口字典。
+
+    Args:
+        config: ``DashboardConfig`` 模型实例。
+
+    Returns:
+        使用驼峰字段命名的配置字典。
+    """
     return {
         "id": config.id,
         "name": config.name,
@@ -209,6 +280,17 @@ def _serialize_config(config):
 
 
 def ensure_default_config(request):
+    """确保请求用户至少拥有一套处于启用状态的仪表盘配置。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+
+    Returns:
+        属于该用户的当前启用 ``DashboardConfig`` 实例。
+
+    Raises:
+        DashboardValidationError: 请求用户不存在时抛出。
+    """
     user = _request_user(request)
     if not user:
         raise DashboardValidationError("用户不存在")
@@ -231,6 +313,14 @@ def ensure_default_config(request):
 
 
 def get_dashboard_payload(request):
+    """组装请求用户的仪表盘配置、定义与默认布局负载。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+
+    Returns:
+        包含配置列表、当前启用配置、默认布局、可用模块、数据源及最大配置数的字典。
+    """
     active = ensure_default_config(request)
     modules, data_sources = _available_definitions(request)
     configs = DashboardConfig.objects.filter(user=active.user).order_by("sort_order", "created_at", "id")
@@ -246,6 +336,18 @@ def get_dashboard_payload(request):
 
 @transaction.atomic
 def create_config(request, name=None):
+    """为请求用户创建一套新的未启用仪表盘配置。
+
+    Args:
+        request: 当前 HTTP 请求。
+        name: 可选的新配置显示名称。
+
+    Returns:
+        新创建的 ``DashboardConfig`` 实例。
+
+    Raises:
+        DashboardValidationError: 用户不存在、数量已达上限或名称重复时抛出。
+    """
     user = _request_user(request)
     if not user:
         raise DashboardValidationError("用户不存在")
@@ -267,6 +369,18 @@ def create_config(request, name=None):
 
 @transaction.atomic
 def activate_config(request, config_id):
+    """将请求用户的指定仪表盘配置切换为启用状态。
+
+    Args:
+        request: 当前 HTTP 请求。
+        config_id: 待启用的配置 ID。
+
+    Returns:
+        已启用的 ``DashboardConfig`` 实例。
+
+    Raises:
+        DashboardValidationError: 目标配置不存在或不属于当前用户时抛出。
+    """
     user = _request_user(request)
     config = DashboardConfig.objects.filter(id=config_id, user=user).first()
     if not config:
@@ -279,6 +393,19 @@ def activate_config(request, config_id):
 
 @transaction.atomic
 def update_config(request, config_id, payload):
+    """更新指定仪表盘配置的名称及经过严格校验的布局。
+
+    Args:
+        request: 当前 HTTP 请求。
+        config_id: 待更新的配置 ID。
+        payload: 包含可选 ``name`` 和 ``layout`` 字段的字典。
+
+    Returns:
+        更新后的 ``DashboardConfig`` 实例。
+
+    Raises:
+        DashboardValidationError: 配置不存在、名称为空或重复、或布局未通过严格校验时抛出。
+    """
     user = _request_user(request)
     config = DashboardConfig.objects.filter(id=config_id, user=user).first()
     if not config:
@@ -300,6 +427,15 @@ def update_config(request, config_id, payload):
 
 @transaction.atomic
 def delete_config(request, config_id):
+    """删除指定仪表盘配置，并在删除当前启用项时自动启用其他配置。
+
+    Args:
+        request: 当前 HTTP 请求。
+        config_id: 待删除的配置 ID。
+
+    Raises:
+        DashboardValidationError: 配置不存在或为当前用户最后一套配置时抛出。
+    """
     user = _request_user(request)
     config = DashboardConfig.objects.filter(id=config_id, user=user).first()
     if not config:
@@ -316,6 +452,18 @@ def delete_config(request, config_id):
 
 
 def get_config_data(request, config_id=None):
+    """获取用户仪表盘配置中各可见模块的数据负载。
+
+    Args:
+        request: 当前 HTTP 请求或合成请求。
+        config_id: 可选的目标配置 ID，未提供时使用当前启用配置。
+
+    Returns:
+        包含 ``configId`` 及按模块 ID 映射的 ``modules`` 数据的字典。
+
+    Raises:
+        DashboardValidationError: 显式传入的 ``config_id`` 不存在或不属于当前用户时抛出。
+    """
     config = None
     user = _request_user(request)
     if config_id is not None:

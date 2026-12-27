@@ -27,14 +27,38 @@ PUBLIC_REGISTRY_CLIENT_TYPE = PublicRegistryClient
 
 
 def _registry_error(message: str, msg_key: str, **msg_params):
+    """构造携带国际化消息键的仓库导入异常。
+
+    Args:
+        message: 错误详情消息。
+        msg_key: 国际化消息键。
+        **msg_params: 国际化模板参数。
+
+    Returns:
+        ``RegistryImportError`` 实例。
+    """
     return RegistryImportError(message, msg_key, msg_params)
 
 
 def _image_object_prefix(image_id: str) -> str:
+    """生成容器镜像在对象存储中的根前缀。
+
+    Args:
+        image_id: 容器镜像 ID。
+
+    Returns:
+        对象存储前缀路径。
+    """
     return f"container-images/{image_id}/"
 
 
 def _set_task_progress(task: ContainerImageImportTask, **kwargs):
+    """合并并持久化导入任务进度字段。
+
+    Args:
+        task: 目标导入任务实例。
+        **kwargs: 要写入 ``progress`` JSON 的键值对。
+    """
     progress = task.progress or {}
     progress.update(kwargs)
     task.progress = progress
@@ -42,6 +66,14 @@ def _set_task_progress(task: ContainerImageImportTask, **kwargs):
 
 
 def _collect_referenced_blobs(manifest_data: dict) -> list[dict]:
+    """提取 Manifest 引用的 config、layer 及子 Manifest 描述项。
+
+    Args:
+        manifest_data: 解析后的 Manifest 字典。
+
+    Returns:
+        引用对象描述字典列表。
+    """
     blobs = []
     config = manifest_data.get("config")
     if isinstance(config, dict) and config.get("digest"):
@@ -71,6 +103,18 @@ def _collect_referenced_blobs(manifest_data: dict) -> list[dict]:
 
 
 def _build_import_plan(client: PublicRegistryClient, manifest_bytes: bytes) -> list[dict]:
+    """递归展开 Manifest 树并生成去重后的导入计划。
+
+    Args:
+        client: 公网镜像仓库客户端。
+        manifest_bytes: 根 Manifest 原始字节内容。
+
+    Returns:
+        按需导入的 Blob 与子 Manifest 条目列表。
+
+    Raises:
+        RegistryImportError: Manifest 解析失败或子 Manifest 摘要校验失败。
+    """
     manifest_data = manifest_json(manifest_bytes)
     if not manifest_data:
         raise _registry_error("Manifest解析失败", "api.containerImage.manifestParseFailed")
@@ -80,6 +124,14 @@ def _build_import_plan(client: PublicRegistryClient, manifest_bytes: bytes) -> l
     seen_blobs = set()
 
     def add_manifest_tree(current_manifest_bytes: bytes):
+        """递归遍历单个 Manifest 并将其引用项加入导入计划。
+
+        Args:
+            current_manifest_bytes: 当前待展开的 Manifest 字节内容。
+
+        Raises:
+            RegistryImportError: Manifest 解析失败或子 Manifest 摘要不匹配。
+        """
         current_manifest_data = manifest_json(current_manifest_bytes)
         if not current_manifest_data:
             raise _registry_error("Manifest解析失败", "api.containerImage.manifestParseFailed")
@@ -125,6 +177,19 @@ def _build_import_plan(client: PublicRegistryClient, manifest_bytes: bytes) -> l
 
 
 def _copy_import_plan_item(client: PublicRegistryClient, repository: str, item: dict) -> tuple[dict, int]:
+    """将单个导入计划条目写入对象存储与仓库索引。
+
+    Args:
+        client: 公网镜像仓库客户端。
+        repository: 目标仓库名。
+        item: 导入计划条目字典。
+
+    Returns:
+        ``(copied_item_dict, item_size)`` 二元组。
+
+    Raises:
+        RegistryImportError: 子 Manifest 摘要不匹配或 Blob 索引写入失败。
+    """
     digest = item["digest"]
     if item["type"] == "manifest":
         manifest_bytes = item["manifest_bytes"]
@@ -164,7 +229,14 @@ def _copy_import_plan_item(client: PublicRegistryClient, repository: str, item: 
 
 
 def _import_copy_workers(total_items: int) -> int:
-    """解析 blob 并发拷贝数；配置缺失或非法时回退默认值。"""
+    """解析 blob 并发拷贝数；配置缺失或非法时回退默认值。
+
+    Args:
+        total_items: 待拷贝条目总数。
+
+    Returns:
+        限制在 ``[1, total_items]`` 范围内的并发线程数。
+    """
     configured = getattr(settings, "CONTAINER_IMAGE_IMPORT_COPY_WORKERS", None)
     try:
         workers = int(configured)
@@ -174,12 +246,31 @@ def _import_copy_workers(total_items: int) -> int:
 
 
 def _copy_client_for_worker(client: PublicRegistryClient):
+    """为并发导入线程克隆独立会话的仓库客户端。
+
+    Args:
+        client: 原始公网镜像仓库客户端。
+
+    Returns:
+        克隆后的客户端实例或原测试替身对象。
+    """
     if isinstance(client, PUBLIC_REGISTRY_CLIENT_TYPE):
         return client.clone()
     return client
 
 
 def _copy_import_plan(client: PublicRegistryClient, repository: str, plan: list[dict], progress_callback=None) -> tuple[list[dict], int]:
+    """按并发上限执行导入计划中的全部条目拷贝。
+
+    Args:
+        client: 公网镜像仓库客户端。
+        repository: 目标仓库名。
+        plan: 待执行的导入计划列表。
+        progress_callback: 可选进度回调函数，接收 ``(completed, total, item)``。
+
+    Returns:
+        ``(copied_blobs, total_size)`` 二元组。
+    """
     copied_blobs = []
     total_size = 0
     total_items = len(plan)
@@ -218,11 +309,31 @@ def _copy_import_plan(client: PublicRegistryClient, repository: str, plan: list[
 
 
 def _import_manifest_tree(client: PublicRegistryClient, repository: str, manifest_bytes: bytes, media_type: str) -> tuple[list[dict], int]:
+    """构建导入计划并拷贝整个 Manifest 树关联的对象。
+
+    Args:
+        client: 公网镜像仓库客户端。
+        repository: 目标仓库名。
+        manifest_bytes: 根 Manifest 字节内容。
+        media_type: 根 Manifest 媒体类型。
+
+    Returns:
+        ``(copied_blobs, total_size)`` 二元组。
+    """
     plan = _build_import_plan(client, manifest_bytes)
     return _copy_import_plan(client, repository, plan)
 
 
 def _upsert_artifact(image: ContainerImage, artifact_type: str, digest: str, media_type: str, size: int):
+    """新增或更新镜像关联的制品元数据记录。
+
+    Args:
+        image: 目标容器镜像实例。
+        artifact_type: 制品类型。
+        digest: 制品摘要。
+        media_type: 制品媒体类型。
+        size: 制品字节大小。
+    """
     file_name = digest.replace(":", "_")
     object_name = registry_blob_object(digest)
     ContainerImageArtifact.objects.update_or_create(
@@ -240,6 +351,11 @@ def _upsert_artifact(image: ContainerImage, artifact_type: str, digest: str, med
 
 
 def import_public_image(task_id: str):
+    """执行公网镜像拉取导入任务并持久化镜像及制品元数据。
+
+    Args:
+        task_id: ``ContainerImageImportTask`` 主键 ID。
+    """
     task = ContainerImageImportTask.objects.filter(id=task_id).first()
     if not task:
         return
@@ -280,6 +396,13 @@ def import_public_image(task_id: str):
         )
 
         def update_pull_progress(current: int, total: int, copied_blob: dict):
+            """在拷贝 Blob 过程中刷新任务拉取进度。
+
+            Args:
+                current: 已完成条目数。
+                total: 导入计划总条目数。
+                copied_blob: 当前完成拷贝的条目描述字典。
+            """
             _set_task_progress(
                 task,
                 stage="pullBlob",
@@ -381,5 +504,10 @@ def import_public_image(task_id: str):
 
 
 def start_import_task(task: ContainerImageImportTask):
+    """在后台守护线程中启动公网镜像拉取任务。
+
+    Args:
+        task: 待执行的导入任务实例。
+    """
     thread = threading.Thread(target=import_public_image, args=(str(task.id),), daemon=True)
     thread.start()

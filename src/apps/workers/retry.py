@@ -1,4 +1,4 @@
-"""Retry policy — 指数退避重试策略。"""
+"""重试策略 — 指数退避重试工具。"""
 from __future__ import annotations
 
 import random
@@ -11,7 +11,8 @@ from src.util.logger import Log
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """重试策略参数。"""
+    """指数退避重试策略参数配置。"""
+
     max_attempts: int = 3
     base_delay_ms: int = 500
     max_delay_ms: int = 30000
@@ -19,7 +20,14 @@ class RetryPolicy:
     jitter: bool = True
 
     def delay_for_attempt(self, attempt: int) -> float:
-        """计算第 N 次重试的等待时间（秒）。"""
+        """计算指定重试序号的等待时间（秒）。
+
+        Args:
+            attempt: 从 0 开始的重试次数索引。
+
+        Returns:
+            等待时长（秒）。
+        """
         delay = self.base_delay_ms * (self.backoff_factor ** attempt)
         delay = min(delay, self.max_delay_ms)
         if self.jitter:
@@ -33,8 +41,20 @@ AGGRESSIVE_POLICY = RetryPolicy(max_attempts=5, base_delay_ms=1000, max_delay_ms
 
 
 def retry_policy_snapshot() -> dict:
-    """返回内置重试策略配置，供管理页面只读展示。"""
+    """返回内置重试策略配置，供管理页面只读展示。
+
+    Returns:
+        策略名称到序列化参数的映射字典。
+    """
     def serialize(policy: RetryPolicy) -> dict:
+        """将 ``RetryPolicy`` 数据类序列化为普通字典。
+
+        Args:
+            policy: 待序列化的重试策略实例。
+
+        Returns:
+            包含策略字段的字典。
+        """
         return {
             "max_attempts": policy.max_attempts,
             "base_delay_ms": policy.base_delay_ms,
@@ -51,8 +71,15 @@ def retry_policy_snapshot() -> dict:
 
 
 class RetryExhausted(Exception):
-    """所有重试已耗尽。"""
+    """操作的所有重试次数均已耗尽时抛出的异常。"""
+
     def __init__(self, last_error: Exception, attempts: int):
+        """使用最后一次失败异常与总尝试次数初始化异常。
+
+        Args:
+            last_error: 被重试函数最后一次抛出的异常。
+            attempts: 实际执行的尝试总次数。
+        """
         self.last_error = last_error
         self.attempts = attempts
         super().__init__(f"Retry exhausted after {attempts} attempts: {last_error}")
@@ -66,13 +93,21 @@ def with_retry(
     is_retryable: Callable[[Exception], bool] | None = None,
     retry_delay_for_error: Callable[[Exception], float | None] | None = None,
 ):
-    """带重试策略的执行包装器。
+    """使用指数退避策略执行 ``func``。
 
     Args:
-        func: 要执行的函数
-        policy: 重试策略，默认 DEFAULT_POLICY
-        on_retry: 每次重试前的回调 (attempt, error)
-        is_retryable: 判断异常是否可重试，默认全部可重试
+        func: 要执行的无参可调用对象。
+        policy: 重试策略配置；默认使用 ``DEFAULT_POLICY``。
+        on_retry: 每次重试前的可选回调 ``on_retry(attempt, error)``。
+        is_retryable: 判断异常是否可重试的可选谓词；默认全部可重试。
+        retry_delay_for_error: 为特定异常返回自定义等待秒数的可选函数。
+
+    Returns:
+        ``func`` 执行成功时的返回值。
+
+    Raises:
+        Exception: 遇到不可重试异常时立即原样抛出。
+        RetryExhausted: 所有重试均以可重试异常失败时抛出。
     """
     p = policy or DEFAULT_POLICY
     last_error: Exception | None = None

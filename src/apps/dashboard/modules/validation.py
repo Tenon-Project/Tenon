@@ -15,6 +15,8 @@ from src.apps.dashboard.modules.constants import (
 
 
 class DashboardValidationError(ValueError):
+    """当仪表盘定义、配置或布局不合法时抛出的校验异常。"""
+
     pass
 
 
@@ -22,6 +24,15 @@ _MDI_ICON_PATTERN = re.compile(r"^mdi-[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 def _to_int(value, default=0):
+    """尽力将输入值转换为整数。
+
+    Args:
+        value: 待解析的输入值。
+        default: 转换失败时返回的默认整数。
+
+    Returns:
+        解析后的整数或 ``default``。
+    """
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -29,6 +40,18 @@ def _to_int(value, default=0):
 
 
 def _strict_int(value, message):
+    """严格解析精确整数值，拒绝布尔值与浮点数。
+
+    Args:
+        value: 待校验的输入值。
+        message: ``DashboardValidationError`` 使用的错误信息。
+
+    Returns:
+        解析后的整数值。
+
+    Raises:
+        DashboardValidationError: 输入为布尔值或非精确整数表示时抛出。
+    """
     if isinstance(value, bool):
         raise DashboardValidationError(message)
     try:
@@ -41,6 +64,18 @@ def _strict_int(value, message):
 
 
 def normalize_color(color, default="primary"):
+    """校验并规范化仪表盘主题色名称。
+
+    Args:
+        color: 候选主题色字符串。
+        default: ``color`` 为空时使用的默认主题色。
+
+    Returns:
+        规范化后且位于白名单中的主题色字符串。
+
+    Raises:
+        DashboardValidationError: 主题色不在 ``ALLOWED_THEME_COLORS`` 中时抛出。
+    """
     color = str(color or default).strip()
     if color not in ALLOWED_THEME_COLORS:
         raise DashboardValidationError(f"不支持的主题色: {color}")
@@ -48,6 +83,18 @@ def normalize_color(color, default="primary"):
 
 
 def normalize_icon(icon, default="mdi-view-dashboard-outline"):
+    """校验并规范化 MDI 图标名称。
+
+    Args:
+        icon: 候选图标名称。
+        default: ``icon`` 为空时使用的默认图标名称。
+
+    Returns:
+        规范化后的图标名称字符串。
+
+    Raises:
+        DashboardValidationError: 图标既不在白名单中也不符合 MDI 命名规则时抛出。
+    """
     icon = str(icon or default).strip()
     if icon not in ALLOWED_MODULE_ICONS and not _MDI_ICON_PATTERN.fullmatch(icon):
         raise DashboardValidationError(f"不支持的图标: {icon}")
@@ -55,6 +102,17 @@ def normalize_icon(icon, default="mdi-view-dashboard-outline"):
 
 
 def normalize_display_modes(display_modes):
+    """校验并规范化模块显示模式定义列表。
+
+    Args:
+        display_modes: 显示模式字典的可迭代对象。
+
+    Returns:
+        非空的规范化显示模式字典列表。
+
+    Raises:
+        DashboardValidationError: 任一模式名称不在 ``DISPLAY_MODES`` 中时抛出。
+    """
     modes = []
     for item in display_modes or []:
         if not isinstance(item, dict):
@@ -75,6 +133,14 @@ def normalize_display_modes(display_modes):
 
 
 def normalize_layout_constraints(raw):
+    """裁剪并规范化模块栅格布局约束边界。
+
+    Args:
+        raw: 原始约束映射字典。
+
+    Returns:
+        包含 ``minW``、``minH``、``maxW``、``maxH``、``defaultW`` 与 ``defaultH`` 的字典。
+    """
     raw = raw if isinstance(raw, dict) else {}
     min_w = max(1, min(GRID_COLUMNS, _to_int(raw.get("minW"), 3)))
     min_h = max(1, min(GRID_MAX_ROWS, _to_int(raw.get("minH"), 2)))
@@ -93,6 +159,17 @@ def normalize_layout_constraints(raw):
 
 
 def normalize_field_metadata(fields):
+    """校验并去重数据源字段元数据定义。
+
+    Args:
+        fields: 原始字段元数据字典的可迭代对象。
+
+    Returns:
+        规范化后的字段元数据字典列表。
+
+    Raises:
+        DashboardValidationError: 颜色、对齐方式或列宽值非法时抛出。
+    """
     normalized = []
     seen = set()
     for item in fields or []:
@@ -127,6 +204,14 @@ def normalize_field_metadata(fields):
 
 
 def normalize_filter_options(filters):
+    """规范化仪表盘数据源的过滤选项定义。
+
+    Args:
+        filters: 原始过滤定义字典的可迭代对象。
+
+    Returns:
+        规范化后的过滤字典列表。
+    """
     normalized = []
     for item in filters or []:
         if not isinstance(item, dict):
@@ -144,14 +229,43 @@ def normalize_filter_options(filters):
 
 
 def _allowed_field_keys(data_source):
+    """收集数据源上允许的字段键集合。
+
+    Args:
+        data_source: 数据源定义字典或 None。
+
+    Returns:
+        允许的字段键字符串集合。
+    """
     return {item["key"] for item in (data_source or {}).get("fields", [])}
 
 
 def _allowed_sort_keys(data_source):
+    """收集数据源上允许的排序选项键集合。
+
+    Args:
+        data_source: 数据源定义字典或 None。
+
+    Returns:
+        允许的排序键集合。
+    """
     return {item.get("key") for item in (data_source or {}).get("sortOptions", []) if isinstance(item, dict)}
 
 
 def sanitize_display_config(raw_config, module_definition, data_source):
+    """校验并规范化单个模块的显示配置。
+
+    Args:
+        raw_config: 布局输入中的原始 ``displayConfig`` 字典。
+        module_definition: 已注册的模块定义字典。
+        data_source: 关联的数据源定义字典或 None。
+
+    Returns:
+        净化后的 ``displayConfig`` 字典。
+
+    Raises:
+        DashboardValidationError: 颜色、显示密度、对齐方式或列宽值不被允许时抛出。
+    """
     raw_config = raw_config if isinstance(raw_config, dict) else {}
     presentation = module_definition.get("presentation") or {}
     result = {}
@@ -202,6 +316,15 @@ def sanitize_display_config(raw_config, module_definition, data_source):
 
 
 def rects_overlap(a, b):
+    """判断两个栅格矩形是否重叠。
+
+    Args:
+        a: 包含 ``x``、``y``、``w``、``h`` 的第一个矩形字典。
+        b: 包含 ``x``、``y``、``w``、``h`` 的第二个矩形字典。
+
+    Returns:
+        两个矩形存在正面积交集时返回 True。
+    """
     return (
         a["x"] < b["x"] + b["w"]
         and a["x"] + a["w"] > b["x"]
@@ -211,6 +334,14 @@ def rects_overlap(a, b):
 
 
 def has_overlap(items):
+    """判断布局项列表中是否存在任意重叠模块。
+
+    Args:
+        items: 矩形字典序列。
+
+    Returns:
+        至少存在一对重叠项时返回 True，否则返回 False。
+    """
     for index, item in enumerate(items):
         for other in items[index + 1:]:
             if rects_overlap(item, other):
@@ -219,6 +350,14 @@ def has_overlap(items):
 
 
 def validate_no_overlap(items):
+    """校验所有仪表盘布局项之间互不重叠。
+
+    Args:
+        items: 矩形字典序列。
+
+    Raises:
+        DashboardValidationError: 任意两个布局项重叠时抛出。
+    """
     for index, item in enumerate(items):
         for other in items[index + 1:]:
             if rects_overlap(item, other):
@@ -226,14 +365,44 @@ def validate_no_overlap(items):
 
 
 def _module_map(definitions):
+    """按 ``moduleType`` 为模块定义建立索引。
+
+    Args:
+        definitions: 模块定义字典的可迭代对象。
+
+    Returns:
+        ``moduleType`` 到模块定义的映射字典。
+    """
     return {item["moduleType"]: item for item in definitions}
 
 
 def _field_map(data_source):
+    """按 ``key`` 为数据源字段定义建立索引。
+
+    Args:
+        data_source: 数据源定义字典或 None。
+
+    Returns:
+        字段键到字段定义字典的映射。
+    """
     return {item["key"]: item for item in (data_source or {}).get("fields", [])}
 
 
 def _sanitize_data_config(raw_config, module_definition, data_source, *, strict=False):
+    """校验并规范化单个模块的数据查询配置。
+
+    Args:
+        raw_config: 布局输入中的原始 ``dataConfig`` 字典。
+        module_definition: 已注册的模块定义字典。
+        data_source: 关联的数据源定义字典或 None。
+        strict: 为 True 时拒绝未知字段名与过滤条件键。
+
+    Returns:
+        净化后的 ``dataConfig`` 字典；无关联数据源时返回空字典。
+
+    Raises:
+        DashboardValidationError: 排序字段非法，或严格模式下出现未知字段/过滤条件时抛出。
+    """
     raw_config = raw_config if isinstance(raw_config, dict) else {}
     if not data_source:
         return {}
@@ -279,6 +448,21 @@ def _sanitize_data_config(raw_config, module_definition, data_source, *, strict=
 
 
 def sanitize_layout(raw_layout, module_definitions, data_sources, *, allow_missing=True, strict=False):
+    """校验并规范化完整的仪表盘栅格布局负载。
+
+    Args:
+        raw_layout: 包含 ``modules`` 列表的原始布局字典。
+        module_definitions: 可用模块定义字典列表。
+        data_sources: 可用数据源定义字典列表。
+        allow_missing: 是否保留未知模块并标记为不可用。
+        strict: 是否拒绝重复 ID、越界坐标/尺寸、非法显示模式及未知配置键。
+
+    Returns:
+        包含 ``grid`` 与 ``modules`` 的规范化带版本布局字典。
+
+    Raises:
+        DashboardValidationError: 违反布局规则、边界或重叠约束时抛出。
+    """
     raw_layout = raw_layout if isinstance(raw_layout, dict) else {}
     definitions_by_type = _module_map(module_definitions)
     sources_by_key = {item["sourceKey"]: item for item in data_sources}
@@ -370,6 +554,20 @@ def sanitize_layout(raw_layout, module_definitions, data_sources, *, allow_missi
 
 
 def find_open_slot(width, height, placed, preferred=None):
+    """在栅格中查找可容纳指定尺寸且不与已有模块重叠的空位。
+
+    Args:
+        width: 期望的矩形宽度（列数）。
+        height: 期望的矩形高度（行数）。
+        placed: 已放置模块的矩形字典序列。
+        preferred: 可选的 ``{"x": int, "y": int}`` 偏好锚点，用于按最近距离排序。
+
+    Returns:
+        选中空位的 ``{"x": int, "y": int}`` 字典。
+
+    Raises:
+        DashboardValidationError: 栅格内不存在满足条件的空位时抛出。
+    """
     width = max(1, min(GRID_COLUMNS, int(width)))
     height = max(1, min(GRID_MAX_ROWS, int(height)))
     candidates = []

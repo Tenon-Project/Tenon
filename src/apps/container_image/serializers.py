@@ -15,6 +15,7 @@ REGISTRY_ACCOUNT_STATUS_CHOICES = ("active", "failed")
 
 
 class ContainerImageListQuerySerializer(serializers.Serializer):
+    """容器镜像列表查询参数序列化器。"""
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="容器镜像列表页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=100, help_text="每页容器镜像数量")
     search = serializers.CharField(required=False, allow_blank=True, default="", help_text="容器镜像搜索关键词")
@@ -24,6 +25,7 @@ class ContainerImageListQuerySerializer(serializers.Serializer):
 
 
 class ContainerImageCreateSerializer(serializers.Serializer):
+    """创建容器镜像请求序列化器。"""
     id = serializers.UUIDField(required=False, help_text="创建容器镜像时指定的镜像 ID")
     name = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="容器镜像名称")
     repository = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="容器镜像仓库地址")
@@ -36,6 +38,7 @@ class ContainerImageCreateSerializer(serializers.Serializer):
 
 
 class ContainerImageUpdateSerializer(serializers.Serializer):
+    """更新容器镜像请求序列化器。"""
     name = serializers.CharField(required=False, allow_blank=True, max_length=255, help_text="更新后的容器镜像名称")
     repository = serializers.CharField(required=False, allow_blank=True, max_length=255, help_text="更新后的容器镜像仓库地址")
     tag = serializers.CharField(required=False, allow_blank=True, max_length=128, help_text="更新后的容器镜像标签")
@@ -48,12 +51,14 @@ class ContainerImageUpdateSerializer(serializers.Serializer):
 
 
 class ContainerImageStsSerializer(serializers.Serializer):
+    """申请 S3 临时凭证请求序列化器。"""
     image_id = serializers.UUIDField(required=True, help_text="申请 S3存储 临时凭证的镜像 ID")
     mode = serializers.ChoiceField(choices=("upload", "download", "readwrite"), required=False, default="download", help_text="S3存储 临时凭证权限模式")
     expires = serializers.IntegerField(required=False, min_value=1, max_value=43200, help_text="S3存储 临时凭证有效期秒数")
 
 
 class PushSessionCreateSerializer(serializers.Serializer):
+    """创建 Push 临时会话请求序列化器。"""
     repository = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="Push 会话目标仓库地址")
     tag = serializers.CharField(required=False, allow_blank=False, max_length=128, default="latest", help_text="Push 会话目标标签")
     architecture = serializers.ChoiceField(choices=ARCH_CHOICES, required=False, default="multi", help_text="Push 会话目标架构")
@@ -61,28 +66,43 @@ class PushSessionCreateSerializer(serializers.Serializer):
 
 
 class PullSessionCreateSerializer(serializers.Serializer):
+    """创建 Pull 临时会话请求序列化器。"""
     image_id = serializers.UUIDField(required=False, help_text="Pull 会话目标镜像 ID")
     repository = serializers.CharField(required=False, allow_blank=True, max_length=255, help_text="Pull 会话目标仓库地址")
     tag = serializers.CharField(required=False, allow_blank=True, max_length=128, default="latest", help_text="Pull 会话目标标签")
     expires = serializers.IntegerField(required=False, min_value=1, max_value=3600, help_text="Pull 会话有效期秒数")
 
     def validate(self, attrs):
+        """校验必须提供镜像 ID 或完整的仓库与标签。
+
+        Args:
+            attrs: 待校验的反序列化字段字典。
+
+        Returns:
+            校验通过后的字段字典。
+
+        Raises:
+            serializers.ValidationError: 未提供镜像 ID 且缺少仓库或标签。
+        """
         if not attrs.get("image_id") and (not attrs.get("repository") or not attrs.get("tag")):
             raise serializers.ValidationError("参数不完整")
         return attrs
 
 
 class PushSessionListQuerySerializer(serializers.Serializer):
+    """Push 临时会话列表查询参数序列化器。"""
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="Push 会话列表页码")
     pageSize = serializers.IntegerField(required=False, default=10, min_value=1, max_value=50, help_text="每页 Push 会话数量")
 
 
 class RegistryInfoQuerySerializer(serializers.Serializer):
+    """仓库连接信息查询参数序列化器。"""
     repository = serializers.CharField(required=False, allow_blank=True, default="library/nginx", help_text="镜像仓库示例仓库地址")
     tag = serializers.CharField(required=False, allow_blank=True, default="latest", help_text="镜像仓库示例标签")
 
 
 class ImportTaskCreateSerializer(serializers.Serializer):
+    """创建公网镜像导入任务请求序列化器。"""
     source_reference = serializers.CharField(required=False, allow_blank=True, max_length=512, help_text="公网导入源镜像引用")
     source = serializers.CharField(required=False, allow_blank=True, max_length=512, help_text="公网导入源镜像引用兼容字段")
     target_repository = serializers.CharField(required=False, allow_blank=True, max_length=255, help_text="公网导入目标仓库地址")
@@ -91,18 +111,31 @@ class ImportTaskCreateSerializer(serializers.Serializer):
     registry_account_id = serializers.IntegerField(required=False, allow_null=True, help_text="仓库账户 ID（用于认证拉取）")
 
     def validate(self, attrs):
+        """校验必须提供 ``source_reference`` 或兼容字段 ``source``。
+
+        Args:
+            attrs: 待校验的反序列化字段字典。
+
+        Returns:
+            校验通过后的字段字典。
+
+        Raises:
+            serializers.ValidationError: 两个源镜像引用字段均为空。
+        """
         if not attrs.get("source_reference") and not attrs.get("source"):
             raise serializers.ValidationError("参数不完整")
         return attrs
 
 
 class ImportTaskListQuerySerializer(serializers.Serializer):
+    """公网镜像导入任务列表查询参数序列化器。"""
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="公网导入任务页码")
     pageSize = serializers.IntegerField(required=False, default=10, min_value=1, max_value=50, help_text="每页公网导入任务数量")
     status = serializers.ChoiceField(choices=IMPORT_STATUS_CHOICES, required=False, allow_blank=True, help_text="公网导入任务状态过滤")
 
 
 class SyncPushedImageSerializer(serializers.Serializer):
+    """同步已推送 Docker 镜像元数据请求序列化器。"""
     repository = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="同步 Push 镜像仓库地址")
     tag = serializers.CharField(required=False, allow_blank=False, max_length=128, default="latest", help_text="同步 Push 镜像标签")
     architecture = serializers.ChoiceField(choices=ARCH_CHOICES, required=False, default="multi", help_text="同步 Push 镜像架构")
@@ -112,6 +145,7 @@ class SyncPushedImageSerializer(serializers.Serializer):
 
 
 class ArtifactCreateSerializer(serializers.Serializer):
+    """创建镜像制品上传记录请求序列化器。"""
     artifact_type = serializers.ChoiceField(choices=ARTIFACT_TYPES, required=False, default="layer", help_text="镜像制品类型")
     file_name = serializers.CharField(required=True, allow_blank=False, max_length=255, help_text="镜像制品文件名")
     digest = serializers.RegexField(regex=DIGEST_RE, required=False, allow_blank=True, help_text="镜像制品摘要")
@@ -120,11 +154,13 @@ class ArtifactCreateSerializer(serializers.Serializer):
 
 
 class ContainerImageCreatorSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """容器镜像创建者信息序列化器。"""
     id = serializers.IntegerField(required=False, help_text="容器镜像创建者用户 ID")
     user_name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="容器镜像创建者用户名")
 
 
 class ContainerImagePlatformSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """容器镜像多架构平台条目序列化器。"""
     os = serializers.CharField(required=False, allow_blank=True, help_text="镜像平台操作系统")
     architecture = serializers.CharField(required=False, allow_blank=True, help_text="镜像平台架构")
     variant = serializers.CharField(required=False, allow_blank=True, help_text="镜像平台架构变体")
@@ -132,16 +168,19 @@ class ContainerImagePlatformSerializer(PassthroughRepresentationMixin, serialize
 
 
 class ContainerImageDescriptionParamsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """容器镜像描述模板参数序列化器。"""
     source = serializers.CharField(required=False, allow_blank=True, help_text="容器镜像描述模板来源参数")
 
 
 class ContainerImageErrorParamsSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """容器镜像错误模板参数序列化器。"""
     detail = serializers.CharField(required=False, allow_blank=True, help_text="容器镜像错误详情参数")
     digest = serializers.CharField(required=False, allow_blank=True, help_text="容器镜像错误摘要参数")
     status = serializers.IntegerField(required=False, allow_null=True, help_text="容器镜像错误状态码参数")
 
 
 class ContainerImageArtifactDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """容器镜像制品响应数据序列化器。"""
     id = serializers.CharField(required=False, allow_blank=True, help_text="镜像制品 ID")
     image_id = serializers.CharField(required=False, allow_blank=True, help_text="镜像制品所属镜像 ID")
     artifact_type = serializers.CharField(required=False, allow_blank=True, help_text="镜像制品类型")
@@ -159,6 +198,7 @@ class ContainerImageArtifactDataSerializer(PassthroughRepresentationMixin, seria
 
 
 class ContainerImageDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """容器镜像详情响应数据序列化器。"""
     id = serializers.CharField(required=False, allow_blank=True, help_text="容器镜像 ID")
     name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="容器镜像名称")
     repository = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="容器镜像仓库地址")
@@ -196,10 +236,12 @@ class ContainerImageDataSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class ContainerImageListDataSerializer(PaginationDataSerializer):
+    """容器镜像分页列表数据序列化器。"""
     list = ContainerImageDataSerializer(many=True, help_text="容器镜像列表内容")
 
 
 class RegistryInfoDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """镜像仓库连接信息响应数据序列化器。"""
     registry_url = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库服务 URL")
     registry_host = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库主机")
     storage_prefix = serializers.CharField(required=False, allow_blank=True, help_text="镜像仓库存储前缀")
@@ -221,6 +263,7 @@ class RegistryInfoDataSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class S3CredentialSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """S3 临时凭证字段序列化器。"""
     access_key = serializers.CharField(required=False, allow_blank=True, help_text="S3存储 临时 Access Key")
     secret_key = serializers.CharField(required=False, allow_blank=True, help_text="S3存储 临时 Secret Key")
     session_token = serializers.CharField(required=False, allow_blank=True, help_text="S3存储 临时会话令牌")
@@ -228,6 +271,7 @@ class S3CredentialSerializer(PassthroughRepresentationMixin, serializers.Seriali
 
 
 class S3CredentialsDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """S3 临时访问授权响应数据序列化器。"""
     endpoint = serializers.CharField(required=False, allow_blank=True, help_text="S3存储 访问地址")
     bucket = serializers.CharField(required=False, allow_blank=True, help_text="S3存储 存储桶")
     prefix = serializers.CharField(required=False, allow_blank=True, help_text="S3存储 授权对象前缀")
@@ -237,6 +281,7 @@ class S3CredentialsDataSerializer(PassthroughRepresentationMixin, serializers.Se
 
 
 class PushSessionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Push 临时会话响应数据序列化器。"""
     id = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话 ID")
     repository = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话仓库地址")
     tag = serializers.CharField(required=False, allow_blank=True, help_text="Push 临时会话标签")
@@ -259,6 +304,7 @@ class PushSessionDataSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class PullSessionDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """Pull 临时会话响应数据序列化器。"""
     id = serializers.CharField(required=False, allow_blank=True, help_text="Pull 临时会话 ID")
     repository = serializers.CharField(required=False, allow_blank=True, help_text="Pull 临时会话仓库地址")
     tag = serializers.CharField(required=False, allow_blank=True, help_text="Pull 临时会话标签")
@@ -274,10 +320,12 @@ class PullSessionDataSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class PushSessionListDataSerializer(PaginationDataSerializer):
+    """Push 临时会话分页列表数据序列化器。"""
     list = PushSessionDataSerializer(many=True, help_text="Push 临时会话列表")
 
 
 class ImportTaskProgressSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """公网导入任务进度数据序列化器。"""
     stage = serializers.CharField(required=False, allow_blank=True, help_text="公网导入任务当前阶段")
     stageKey = serializers.CharField(required=False, allow_blank=True, help_text="公网导入任务阶段国际化键")
     current = serializers.IntegerField(required=False, allow_null=True, help_text="公网导入任务当前进度值")
@@ -290,6 +338,7 @@ class ImportTaskProgressSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class ImportTaskDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """公网导入任务详情响应数据序列化器。"""
     id = serializers.CharField(required=False, allow_blank=True, help_text="公网导入任务 ID")
     source_reference = serializers.CharField(required=False, allow_blank=True, help_text="公网导入源镜像引用")
     target_repository = serializers.CharField(required=False, allow_blank=True, help_text="公网导入目标仓库地址")
@@ -310,10 +359,12 @@ class ImportTaskDataSerializer(PassthroughRepresentationMixin, serializers.Seria
 
 
 class ImportTaskListDataSerializer(PaginationDataSerializer):
+    """公网导入任务分页列表数据序列化器。"""
     list = ImportTaskDataSerializer(many=True, help_text="公网导入任务列表")
 
 
 class DatabaseTablesDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """数据库表名列表响应数据序列化器。"""
     tables = serializers.ListField(
         child=serializers.CharField(help_text="数据库表名"),
         required=False,

@@ -32,10 +32,18 @@ def seed_admin_user(
     is_new_user: bool,
     sync_permissions: bool,
 ) -> AdminSeedResult:
-    """创建（或复用）初始管理员并授予 super_admin 角色。
+    """创建（或复用）初始管理员并授予 ``super_admin`` 组。
 
-    :param sync_permissions: 是否先执行一次权限全量播种（首装入口为 True）。
-    :return: 用户与是否为本次新建；已存在用户的密码不会被修改。
+    Args:
+        username: 管理员登录用户名。
+        raw_password: 明文密码（仅在新建用户时加密写入）。
+        real_name: 管理员真实姓名。
+        email: 管理员邮箱地址。
+        is_new_user: 新建时写入 ``User.isNewUser`` 的标志。
+        sync_permissions: 是否先执行一次权限全量播种（首装入口为 True）。
+
+    Returns:
+        包含用户对象及是否为本次新建的 ``AdminSeedResult``；已存在用户的密码不会被修改。
     """
     hashed_password, salt = encrypt_password(raw_password)
     user, created = User.objects.get_or_create(

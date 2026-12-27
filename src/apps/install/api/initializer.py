@@ -33,6 +33,16 @@ def execute_installation(
     *,
     runtime_connection_overrides: dict[str, dict] | None = None,
 ) -> tuple[bool, str]:
+    """执行端到端的系统首次安装流程。
+
+    Args:
+        data: 已校验的安装载荷，包含 admin、basic、security、external 及基础设施配置。
+        runtime_connection_overrides: 可选的固定 DB/Redis 连接字典；用于远端安装时的实际连接，
+            持久化配置文件仍保留原始主机名。
+
+    Returns:
+        二元组 ``(是否成功, 消息)``。
+    """
     if is_system_installed():
         mark_system_installed()
         return False, "系统已安装，不能重复安装"

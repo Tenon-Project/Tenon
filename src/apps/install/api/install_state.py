@@ -18,16 +18,29 @@ INSTALL_LOCK_STALE_SECONDS = 60 * 60
 
 
 class InstallationStateUnavailable(RuntimeError):
+    """无法可靠判定系统安装状态时抛出的异常。"""
+
     pass
 
 
 def read_config():
-    """保留给安装状态回退和测试桩使用的配置读取入口。"""
+    """保留给安装状态回退和测试桩使用的配置读取入口。
+
+    Returns:
+        从磁盘加载的类型化 InstallConfig 实例。
+    """
     return _read_install_config()
 
 
 def installation_status() -> bool:
-    """返回安装状态，并在发现已初始化系统时修复 system.installed 标记。"""
+    """返回安装状态，并在发现已初始化系统时修复 ``system.installed`` 标记。
+
+    Returns:
+        系统已完成安装时返回 True，否则返回 False。
+
+    Raises:
+        InstallationStateUnavailable: 数据库与配置文件均无法确认安装状态时抛出。
+    """
 
     try:
         marker = Settings.objects.filter(key=INSTALL_MARKER).first()
@@ -62,10 +75,16 @@ def installation_status() -> bool:
 
 
 def is_system_installed() -> bool:
+    """返回系统是否已完成首次安装。
+
+    Returns:
+        已安装返回 True，否则返回 False。
+    """
     return installation_status()
 
 
 def mark_system_installed() -> None:
+    """写入 ``system.installed`` 标记并清理进行中的安装锁。"""
     with transaction.atomic():
         Settings.objects.select_for_update().update_or_create(
             key=INSTALL_MARKER,
@@ -75,6 +94,14 @@ def mark_system_installed() -> None:
 
 
 def _install_lock_is_stale(value: str) -> bool:
+    """判断序列化的安装锁是否已过期。
+
+    Args:
+        value: ``system.installing`` 设置行中保存的 JSON 字符串。
+
+    Returns:
+        锁格式非法、缺少时间戳或已超过 TTL 时返回 True。
+    """
     try:
         payload = json.loads(value or "{}")
         started_at = parse_datetime_as_aware(str(payload.get("started_at") or ""))
@@ -94,6 +121,9 @@ def begin_installation_attempt() -> str:
     手工 ``docker run`` 都不会）。此时 ``Settings`` 查询抛
     ``ProgrammingError``（表不存在）。这不是安装锁冲突，必须视为
     "没有别的安装在进行"，否则整个首装流程直接 500。
+
+    Returns:
+        唯一的尝试令牌字符串；系统已安装或被其他活跃尝试加锁时返回空串。
     """
     token = uuid.uuid4().hex
     payload = json.dumps({"token": token, "started_at": timezone.now().isoformat()}, separators=(",", ":"))
@@ -121,6 +151,11 @@ def begin_installation_attempt() -> str:
 
 
 def clear_installation_attempt(token: str) -> None:
+    """仅在安装锁仍归属指定令牌时将其释放。
+
+    Args:
+        token: ``begin_installation_attempt`` 返回的安装尝试令牌。
+    """
     if not token:
         return
     Settings.objects.filter(key=INSTALLING_MARKER, value__contains=token).delete()

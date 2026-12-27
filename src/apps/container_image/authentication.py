@@ -12,11 +12,23 @@ from src.util.service_principal import ServicePrincipal
 
 
 class ContainerRegistryBasicAuthentication(BaseAuthentication):
-    """Authenticate Docker Registry auth_request calls with push/pull session Basic auth."""
+    """使用 push/pull 临时会话的 Basic 认证校验 Docker Registry auth_request 请求。"""
 
     www_authenticate_realm = 'Basic realm="Tenon Container Registry"'
 
     def authenticate(self, request):
+        """解析并校验请求头中的仓库临时会话凭证。
+
+        Args:
+            request: 当前 DRF/HTTP 请求对象。
+
+        Returns:
+            由 ``ServicePrincipal`` 和会话认证上下文字典组成的二元组。
+
+        Raises:
+            AuthenticationFailed: 缺少凭证或凭证已过期。
+            PermissionDenied: 凭证密码校验不通过。
+        """
         username, password = image_manager._decode_basic_auth(request.META.get("HTTP_AUTHORIZATION", ""))
         if not username or not password:
             raise AuthenticationFailed("registry credentials required")
@@ -42,4 +54,12 @@ class ContainerRegistryBasicAuthentication(BaseAuthentication):
         return ServicePrincipal("container-registry", username=session.username), request.container_registry_auth
 
     def authenticate_header(self, request):
+        """返回认证质询使用的 WWW-Authenticate 响应头值。
+
+        Args:
+            request: 当前 DRF/HTTP 请求对象。
+
+        Returns:
+            Basic 认证 realm 字符串。
+        """
         return self.www_authenticate_realm

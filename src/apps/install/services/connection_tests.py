@@ -12,7 +12,16 @@ from src.apps.core.validation.network_rules import (
 
 
 def _connection_host(config: dict, field: str = 'host', default: str = 'localhost') -> str:
-    """优先使用安装 API 固定的解析地址，禁止连接库再次解析输入主机名。"""
+    """优先使用安装 API 固定的解析地址，禁止连接库再次解析输入主机名。
+
+    Args:
+        config: 连接配置字典。
+        field: 回退的主机名字段名。
+        default: 固定地址和字段均缺失时的默认主机名。
+
+    Returns:
+        待连接的主机字符串或固定 IP 地址。
+    """
     return str(config.get('_pinned_host') or config.get(field) or default)
 
 
@@ -20,10 +29,28 @@ class _PinnedSMTP(smtplib.SMTP):
     """SMTP TCP 连接固定到 IP，STARTTLS 仍使用原始域名作为 SNI。"""
 
     def __init__(self, host: str, port: int, *, pinned_address: str, timeout: int):
+        """初始化固定 IP 的 SMTP 客户端。
+
+        Args:
+            host: 用于 TLS SNI 的原始 SMTP 域名。
+            port: SMTP 服务端口。
+            pinned_address: 建立 TCP 连接所用的预解析 IP 地址。
+            timeout: 套接字超时时间（秒）。
+        """
         self._pinned_address = pinned_address
         super().__init__(host=host, port=port, timeout=timeout)
 
     def _get_socket(self, host, port, timeout):
+        """直接向固定 IP 地址建立底层套接字连接。
+
+        Args:
+            host: 原始主机名（实际使用固定 IP 替代）。
+            port: 目标端口。
+            timeout: 套接字超时时间（秒）。
+
+        Returns:
+            已连接的套接字实例。
+        """
         return super()._get_socket(self._pinned_address, port, timeout)
 
 
@@ -31,15 +58,41 @@ class _PinnedSMTPSSL(smtplib.SMTP_SSL):
     """SMTP over TLS 的固定连接版本，保留原始域名的证书/SNI 语义。"""
 
     def __init__(self, host: str, port: int, *, pinned_address: str, timeout: int):
+        """初始化固定 IP 的 SMTP over TLS 客户端。
+
+        Args:
+            host: 用于 TLS SNI 与证书校验的原始 SMTP 域名。
+            port: SMTPS 服务端口。
+            pinned_address: 建立 TCP 连接所用的预解析 IP 地址。
+            timeout: 套接字超时时间（秒）。
+        """
         self._pinned_address = pinned_address
         super().__init__(host=host, port=port, timeout=timeout)
 
     def _get_socket(self, host, port, timeout):
+        """连接固定 IP 并使用原始域名进行 TLS 握手包装。
+
+        Args:
+            host: 原始主机名（经 ``self._host`` 保留用于 SNI）。
+            port: 目标端口。
+            timeout: 套接字超时时间（秒）。
+
+        Returns:
+            已完成 TLS 包装的连接套接字实例。
+        """
         new_socket = smtplib.SMTP._get_socket(self, self._pinned_address, port, timeout)
         return self.context.wrap_socket(new_socket, server_hostname=self._host)
 
 
 def test_database_connection(database_config: dict | None) -> tuple[bool, str]:
+    """测试已配置数据库后端的连通性。
+
+    Args:
+        database_config: 数据库配置字典；为 None 时按 SQLite 处理。
+
+    Returns:
+        二元组 ``(是否成功, 详情消息)``。
+    """
     database_config = database_config or {'type': 'sqlite'}
     db_type = database_config.get('type', 'sqlite')
 
@@ -88,6 +141,14 @@ def test_database_connection(database_config: dict | None) -> tuple[bool, str]:
 
 
 def test_redis_connection(redis_config: dict | None) -> tuple[bool, str]:
+    """通过短时读写删探针测试 Redis 连通性。
+
+    Args:
+        redis_config: Redis 配置字典；为 None 时跳过。
+
+    Returns:
+        二元组 ``(是否成功, 详情消息)``。
+    """
     redis_config = redis_config or {}
     if not redis_config:
         return True, "未配置 Redis，跳过连接测试"
@@ -116,6 +177,14 @@ def test_redis_connection(redis_config: dict | None) -> tuple[bool, str]:
 
 
 def test_s3_connection(s3_config: dict | None) -> tuple[bool, str]:
+    """在配置了端点时测试 S3 兼容对象存储连通性。
+
+    Args:
+        s3_config: S3 配置字典；为 None 时跳过。
+
+    Returns:
+        二元组 ``(是否成功, 详情消息)``。
+    """
     s3_config = s3_config or {}
     if not s3_config:
         return True, "未配置 S3 存储，跳过连接测试"
@@ -151,6 +220,14 @@ def test_s3_connection(s3_config: dict | None) -> tuple[bool, str]:
 
 
 def check_tdengine_connection(tdengine_config: dict | None) -> tuple[bool, str]:
+    """通过 REST SQL 接口测试 TDengine 连通性。
+
+    Args:
+        tdengine_config: TDengine 配置字典；为 None 时跳过。
+
+    Returns:
+        二元组 ``(是否成功, 详情消息)``。
+    """
     tdengine_config = tdengine_config or {}
     if not tdengine_config or not tdengine_config.get('url'):
         return True, "未配置 TDengine，跳过连接测试"
@@ -177,6 +254,14 @@ def check_tdengine_connection(tdengine_config: dict | None) -> tuple[bool, str]:
 
 
 def _post_tdengine_rest_sql(tdengine_config: dict):
+    """向 TDengine REST SQL API 发送 ``SELECT SERVER_VERSION()``（如提供则使用固定会话）。
+
+    Args:
+        tdengine_config: TDengine 配置字典。
+
+    Returns:
+        ``requests`` 返回的 HTTP 响应对象。
+    """
     target = tdengine_config.get('_pinned_target')
     client = pinned_requests_session(target) if isinstance(target, ResolvedOutboundUrl) else requests
     try:

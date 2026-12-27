@@ -1,6 +1,6 @@
-"""TaskQueue — 基于 Redis list 的简单任务队列。
+"""TaskQueue — 基于 Redis list 的任务队列。
 
-使用 LPUSH 入队、BRPOP 出队，支持多队列和重试。
+使用 LPUSH 入队、BRPOP 及原子 Lua 脚本出队，支持多队列、租约、合并去重与重试。
 """
 from __future__ import annotations
 
@@ -33,11 +33,13 @@ CLAIM_LEASE_SECONDS = 60
 
 
 class WorkerQueueUnavailable(RuntimeError):
-    """Worker 队列后端当前不可用。"""
+    """Worker 队列后端当前不可用时抛出的异常。"""
 
 
 @dataclass(frozen=True)
 class TaskDelivery:
+    """已认领的在途投递任务，携带队列名、租约令牌与解码后的任务内容。"""
+
     queue: str
     lease: bytes
     task: dict
@@ -75,8 +77,8 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 return {claim, #expired}
 """
 
-# Reservations exist only for producers that explicitly request coalescing.
-# A retry replaces its own reservation; an older delivery cannot release it.
+# 仅对显式请求合并去重的生产者创建预留键；
+# 重试会替换自身预留，旧投递不得误删新预留。
 _COALESCE_ENQUEUE_SCRIPT = """
 local current = redis.call('GET', KEYS[3])
 if current and current ~= ARGV[1] then return string.sub(current, 1, 36) end
@@ -103,11 +105,29 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
 
 
 def _coalesce_reservation(queue: str, task_type: str, key: str) -> str:
+    """构造用于合并待处理任务的 Redis 预留键。
+
+    Args:
+        queue: 队列名称。
+        task_type: 任务类型标识。
+        key: 生产者提供的合并作用域键。
+
+    Returns:
+        保存当前预留持有者的 Redis 键。
+    """
     digest = hashlib.sha256(json.dumps([task_type, key]).encode()).hexdigest()
     return f"{worker_queue_key(queue)}:coalesce:{digest}"
 
 
 def _coalesce_owner(task: dict) -> str:
+    """生成任务字典对应的合并预留持有者令牌。
+
+    Args:
+        task: 包含 ``task_id`` 与 ``coalesce_token`` 的序列化任务字典。
+
+    Returns:
+        组合任务 ID 与合并令牌的持有者字符串。
+    """
     return f"{task['task_id']}:{task['coalesce_token']}"
 
 
@@ -119,16 +139,20 @@ return redis.call('ZADD', KEYS[1], 'XX', 'CH', now + tonumber(ARGV[2]), ARGV[1])
 
 
 def _redis():
-    """返回底层 Redis 客户端，兼容 Django 4.2 原生 RedisCache 与旧版 django-redis。
+    """返回底层 Redis 客户端，兼容 Django 原生 RedisCache 与旧版 django-redis。
 
-    ``cache.client.get_client()`` 仅在第三方 ``django-redis`` 后端上可用；
-    Django 原生 ``RedisCache`` 暴露 ``cache._cache.get_client()``。本辅助隐藏差异，
-    避免在不同后端下 ``Worker dequeue error: 'RedisCache' object has no attribute 'client'``。
+    ``cache.client.get_client()`` 仅在第三方 ``django-redis`` 后端可用，而
+    Django 原生 ``RedisCache`` 暴露 ``cache._cache.get_client()``。本辅助函数
+    屏蔽后端差异，保证队列操作在不同缓存配置下正常工作。
+
+    Returns:
+        可写的 Redis 客户端实例。
     """
     return get_redis_client(write=True)
 
 
 class TaskQueue:
+    """提供任务入队、认领、确认及结果查询的静态队列接口。"""
 
     @staticmethod
     def enqueue(
@@ -145,10 +169,30 @@ class TaskQueue:
         coalesce_key: str | None = None,
         coalesce_from_token: str | None = None,
     ) -> str:
-        """入队并返回任务 ID。
+        """将任务入队至 ``queue`` 并返回任务 ID。
 
-        显式 coalesce_key 合并同一队列、任务类型和作用域内尚未确认的投递；
-        仅用于周期补偿等可重新读取权威状态的任务，不替代业务幂等。
+        显式 ``coalesce_key`` 会合并同一队列、任务类型与作用域内尚未确认的投递；
+        仅用于可重新读取权威状态的周期补偿任务，不替代业务幂等。
+
+        Args:
+            queue: 目标队列名称。
+            task_type: 已注册的任务类型标识。
+            payload: 可 JSON 序列化的任务载荷字典。
+            task_id: 可选的显式 UUID 任务 ID。
+            idempotency_key: 可选幂等键，默认使用 ``task_id``。
+            source_dlq_task_id: 重放死信任务时的来源死信 ID。
+            delay_seconds: 任务可被认领前的延迟秒数。
+            runtime_wait_attempts: 当前插件运行时等待延后次数。
+            retryable_error_attempts: 当前可重试错误延后次数。
+            coalesce_key: 用于合并未确认投递的可选键。
+            coalesce_from_token: 重试合并任务时携带的原投递令牌。
+
+        Returns:
+            规范化的任务 ID 字符串（或已存在的合并任务 ID）。
+
+        Raises:
+            ValueError: 数值、UUID 或合并参数非法时抛出。
+            WorkerQueueUnavailable: 写入 Redis 失败时抛出。
         """
         if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, int):
             raise ValueError("delay_seconds 必须是整数")
@@ -249,6 +293,14 @@ class TaskQueue:
 
     @staticmethod
     def _promote_due(queue: str) -> int:
+        """将 ``queue`` 中已到期的延迟任务提升至就绪队列。
+
+        Args:
+            queue: 待提升的队列名称。
+
+        Returns:
+            提升到就绪队列的延迟任务数量。
+        """
         redis_client = _redis()
         return int(redis_client.eval(
             _PROMOTE_DUE_SCRIPT,
@@ -260,7 +312,18 @@ class TaskQueue:
 
     @staticmethod
     def dequeue(queue: str, timeout: int = 5) -> dict | None:
-        """阻塞出队，超时返回 None"""
+        """阻塞等待从 ``queue`` 弹出任务，超时返回 ``None``。
+
+        Args:
+            queue: 要出队的队列名称。
+            timeout: BRPOP 最大阻塞秒数。
+
+        Returns:
+            解码后的任务字典；超时时返回 ``None``。
+
+        Raises:
+            WorkerQueueUnavailable: 提升或出队过程中 Redis 失败时抛出。
+        """
         try:
             TaskQueue._promote_due(queue)
             result = _redis().brpop(worker_queue_key(queue), timeout=timeout)
@@ -286,6 +349,18 @@ class TaskQueue:
 
     @staticmethod
     def claim(queue: str, timeout: int = 5) -> TaskDelivery | None:
+        """原子提升到期延迟任务、回收过期租约并认领一个任务。
+
+        Args:
+            queue: 要认领任务的队列名称。
+            timeout: 返回 ``None`` 前等待任务的最大秒数。
+
+        Returns:
+            携带租约任务的 ``TaskDelivery``；超时时返回 ``None``。
+
+        Raises:
+            WorkerQueueUnavailable: 认领过程中 Redis 失败时抛出。
+        """
         ready = worker_queue_key(queue)
         claimed = worker_claimed_queue_key(queue)
         delayed = worker_delayed_queue_key(queue)
@@ -326,6 +401,14 @@ class TaskQueue:
 
     @staticmethod
     def renew(delivery: TaskDelivery) -> bool:
+        """延长在途投递任务的认领租约。
+
+        Args:
+            delivery: 之前认领的 ``TaskDelivery`` 实例。
+
+        Returns:
+            租约仍存在且续期成功时返回 ``True``，否则返回 ``False``。
+        """
         return bool(_redis().eval(
             _RENEW_CLAIM_SCRIPT, 1, worker_claimed_queue_key(delivery.queue),
             delivery.lease, CLAIM_LEASE_SECONDS,
@@ -333,6 +416,11 @@ class TaskQueue:
 
     @staticmethod
     def acknowledge(delivery: TaskDelivery) -> None:
+        """移除已完成投递的租约，并释放对应的合并预留键。
+
+        Args:
+            delivery: 已处理完成的 ``TaskDelivery`` 实例。
+        """
         task = delivery.task
         if task.get("coalesce_key") and task.get("coalesce_token"):
             _redis().eval(
@@ -346,7 +434,13 @@ class TaskQueue:
 
     @staticmethod
     def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT) -> None:
-        """保存任务结果（供 API 查询）"""
+        """将任务执行结果写入缓存供 API 查询。
+
+        Args:
+            task_id: 任务 ID。
+            result: 可 JSON 序列化的结果字典。
+            ttl: 缓存过期秒数。
+        """
         cache.set(
             worker_result_key(task_id),
             json.dumps(result, cls=DjangoJSONEncoder),
@@ -360,7 +454,16 @@ class TaskQueue:
         *,
         ttl: int = DEFAULT_TIMEOUT,
     ) -> bool:
-        """原子创建结果占位；已有同 task_id 结果时返回 ``False``。"""
+        """在 ``task_id`` 尚无结果时原子创建结果占位。
+
+        Args:
+            task_id: 任务 ID。
+            result: 初始占位结果字典。
+            ttl: 缓存过期秒数。
+
+        Returns:
+            成功创建占位返回 ``True``；已存在结果时返回 ``False``。
+        """
         return bool(cache.add(
             worker_result_key(task_id),
             json.dumps(result, cls=DjangoJSONEncoder),
@@ -369,11 +472,17 @@ class TaskQueue:
 
     @staticmethod
     def scoped_result_ttl(result: dict) -> int | None:
-        """读取可信作用域声明的结果 TTL，并限制在公共缓存契约范围内。
+        """读取可信作用域声明并经过校验的结果 TTL 覆盖值。
 
-        返回 ``None`` 表示调用方应继续使用普通结果的默认 TTL。布尔值、
-        非整数、没有延长意义的值和超出幂等窗口的值均不被接受，避免缓存
-        内容被篡改后制造无限期结果键。
+        返回 ``None`` 表示调用方应继续使用默认结果 TTL。布尔值、非整数、
+        无延长意义的值及超过幂等窗口的值都会被拒绝，防止缓存内容被篡改后
+        产生无限期结果键。
+
+        Args:
+            result: 可能包含 ``scope`` 映射的结果字典。
+
+        Returns:
+            通过校验的 TTL 秒数；缺失或非法时返回 ``None``。
         """
         scope = result.get("scope") if isinstance(result, dict) else None
         if not isinstance(scope, dict):
@@ -387,7 +496,14 @@ class TaskQueue:
 
     @staticmethod
     def get_result(task_id: str) -> dict | None:
-        """获取任务结果"""
+        """获取 ``task_id`` 对应的缓存任务结果字典。
+
+        Args:
+            task_id: 任务 ID。
+
+        Returns:
+            解码后的结果字典；不存在时返回 ``None``。
+        """
         data = cache.get(worker_result_key(task_id))
         if data is None:
             return None
@@ -395,12 +511,23 @@ class TaskQueue:
 
     @staticmethod
     def delete_result(task_id: str) -> None:
-        """删除尚未对外生效的任务结果占位。"""
+        """删除尚未对外生效的任务结果占位。
+
+        Args:
+            task_id: 要清理缓存结果的任务 ID。
+        """
         cache.delete(worker_result_key(task_id))
 
     @staticmethod
     def queue_length(queue: str) -> int:
-        """获取队列长度"""
+        """返回 ``queue`` 中等待消费的就绪任务数量。
+
+        Args:
+            queue: 要查询的队列名称。
+
+        Returns:
+            当前 Redis list 长度；无法查询 Redis 时返回 ``0``。
+        """
         try:
             return _redis().llen(worker_queue_key(queue))
         except Exception:
@@ -413,10 +540,22 @@ _handler_owners: dict[str, str] = {}
 
 
 def register_handler(task_type: str, handler: Callable, *, owner: str = ""):
-    """注册任务处理器并返回 handler。
+    """注册任务处理器并返回 ``handler``。
 
-    插件 SDK 的 ``host_register_worker_handler`` 会调用这个显式函数；
-    内置代码也可以继续使用下面的 ``@task_handler`` 装饰器。
+    插件 SDK 的 ``host_register_worker_handler`` 会调用此显式函数；
+    内置代码也可使用下方的 ``@task_handler`` 装饰器。
+
+    Args:
+        task_type: 要注册的任务类型标识。
+        handler: 处理对应任务的可调用对象。
+        owner: 可选的宿主登记所有者标识（如插件 ID）。
+
+    Returns:
+        已注册的 ``handler`` 可调用对象。
+
+    Raises:
+        ValueError: ``task_type`` 去除空白后为空时抛出。
+        TypeError: ``handler`` 不可调用时抛出。
     """
     task_name = str(task_type or '').strip()
     if not task_name:
@@ -433,7 +572,15 @@ def register_handler(task_type: str, handler: Callable, *, owner: str = ""):
 
 
 def unregister_handler(task_type: str, *, expected_handler: Callable | None = None) -> bool:
-    """注销任务处理器，返回是否确实移除了已有 handler。"""
+    """注销任务处理器（若存在且匹配）。
+
+    Args:
+        task_type: 要移除的任务类型标识。
+        expected_handler: 可选的可调用对象身份守卫；不匹配时跳过移除。
+
+    Returns:
+        确实移除了已有处理器时返回 ``True``，否则返回 ``False``。
+    """
     task_name = str(task_type or '').strip()
     if not task_name:
         return False
@@ -454,7 +601,21 @@ def register_terminal_failure_handler(
     *,
     owner: str = "",
 ):
-    """为已注册任务声明一个宿主管理的重试耗尽回调。"""
+    """为已注册任务声明宿主管理的重试耗尽回调。
+
+    Args:
+        task_type: 已预先注册的任务类型标识。
+        handler: 接收载荷与终态失败元数据的回调函数。
+        owner: 所有者标识，必须与任务处理器已登记的所有者一致。
+
+    Returns:
+        已注册的终态失败回调 ``handler``。
+
+    Raises:
+        ValueError: ``task_type`` 未注册或已注册过终态失败回调时抛出。
+        TypeError: ``handler`` 不可调用时抛出。
+        PermissionError: ``owner`` 与任务处理器所有者不一致时抛出。
+    """
     task_name = str(task_type or "").strip()
     if not task_name or task_name not in _handler_registry:
         raise ValueError("Worker handler must be registered first")
@@ -471,10 +632,16 @@ def register_terminal_failure_handler(
 
 
 def unregister_handlers_by_owner(owner: str) -> tuple[str, ...]:
-    """Remove every handler owned by one plugin runtime.
+    """移除指定插件运行时名下的全部处理器。
 
-    Ownership is maintained in a host-side table rather than mutable callable
-    attributes, so plugin code cannot claim or erase another plugin's entries.
+    所有权记录由宿主侧表维护而非可调用对象可变属性，防止插件代码
+    冒领或清除其他插件的注册条目。
+
+    Args:
+        owner: 宿主登记的所有者标识。
+
+    Returns:
+        被移除的任务类型标识元组。
     """
     normalized_owner = str(owner or "").strip()
     if not normalized_owner:
@@ -492,28 +659,70 @@ def unregister_handlers_by_owner(owner: str) -> tuple[str, ...]:
 
 
 def task_handler(task_type: str):
-    """装饰器：注册任务处理器"""
+    """创建将函数注册为 Worker 任务处理器的装饰器。
+
+    Args:
+        task_type: 要绑定的任务类型标识。
+
+    Returns:
+        注册目标可调用对象并原样返回的装饰器。
+    """
     def decorator(func: Callable):
+        """将 ``func`` 注册到外层 ``task_type`` 下。
+
+        Args:
+            func: 要注册为任务处理器的可调用对象。
+
+        Returns:
+            已注册的可调用对象。
+        """
         return register_handler(task_type, func)
     return decorator
 
 
 def get_handler(task_type: str) -> Callable | None:
+    """查找 ``task_type`` 对应的已注册任务处理器。
+
+    Args:
+        task_type: 任务类型标识。
+
+    Returns:
+        已注册的处理器可调用对象；未找到时返回 ``None``。
+    """
     return _handler_registry.get(task_type)
 
 
 def get_handler_owner(task_type: str) -> str:
-    """返回 Worker handler 的宿主登记所有者。
+    """返回 Worker 任务处理器的宿主登记所有者。
 
-    这是宿主内部的所有权事实，插件代码不能借此伪造或修改所有者；
-    Worker 端口仅用它来区分同一插件的遗留运行时与跨插件抢占。
+    所有权由宿主侧维护，插件代码无法伪造或修改；Worker 端口仅用它
+    区分同一插件的遗留运行时与跨插件抢占。
+
+    Args:
+        task_type: 任务类型标识。
+
+    Returns:
+        规范化的所有者字符串；无主或未知时返回 ``""``。
     """
     return _handler_owners.get(str(task_type or "").strip(), "")
 
 
 def get_terminal_failure_handler(task_type: str) -> Callable | None:
+    """查找 ``task_type`` 对应的终态失败回调。
+
+    Args:
+        task_type: 任务类型标识。
+
+    Returns:
+        已注册的终态失败回调函数；不存在时返回 ``None``。
+    """
     return _terminal_failure_handler_registry.get(task_type)
 
 
 def get_all_handlers() -> dict[str, Callable]:
+    """返回当前所有已注册任务处理器的浅拷贝。
+
+    Returns:
+        任务类型字符串到处理器可调用对象的映射字典。
+    """
     return dict(_handler_registry)

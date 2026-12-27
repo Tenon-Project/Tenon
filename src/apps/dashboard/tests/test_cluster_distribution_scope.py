@@ -23,6 +23,14 @@ class ClusterDistributionScopeTests(BaseTestCase):
     """集群分布的数据范围跟随当前用户可见节点。"""
 
     def _payload(self, token: str) -> dict:
+        """使用携带认证令牌的合成请求调用 ``cluster_distribution``。
+
+        Args:
+            token: 请求用户的 Bearer JWT 令牌。
+
+        Returns:
+            ``cluster_distribution`` 返回的字典负载。
+        """
         from src.apps.dashboard.modules.sources import cluster_distribution
 
         request = RequestFactory().get(

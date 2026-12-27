@@ -23,6 +23,17 @@ _DEPRECATION_MSG = (
 
 
 def _resolve_user(user: int | User) -> User:
+    """将整数用户 ID 或 ``User`` 实例解析为 ``User`` 对象。
+
+    Args:
+        user: 用户主键或 ``User`` 模型实例。
+
+    Returns:
+        解析得到的 ``User`` 实例（ID 未找到时可能为 ``None``）。
+
+    Raises:
+        TypeError: ``user`` 既不是 ``int`` 也不是 ``User`` 实例时抛出。
+    """
     if isinstance(user, int):
         return get_user_by_id(user)
     if isinstance(user, User):
@@ -31,12 +42,18 @@ def _resolve_user(user: int | User) -> User:
 
 
 def _optional_request_id(request) -> str:
-    """读取中间件注入的 request_id；缺失时返回空串。
+    """读取中间件注入的 ``request_id``，缺失时返回空字符串。
 
-    ``request_id`` 由 ``RequestContextMiddleware`` 注入，纯 django ``HttpRequest``
-    （管理命令、worker、内部任务、测试）没有该属性。审计是旁路，缺这个属性
-    不能让它失败——用 try/except 而非 ``getattr``，与本仓其它属性兼容读取
-    保持同一写法。
+    ``request_id`` 由 ``RequestContextMiddleware`` 注入；管理命令、worker、
+    内部任务和测试传入的纯 Django ``HttpRequest`` 没有该属性。由于审计属于
+    旁路，缺少该属性不得导致调用失败，此处使用 ``try/except`` 而非 ``getattr``
+    以保持仓库约定一致。
+
+    Args:
+        request: 可能携带 ``request_id`` 属性的请求对象。
+
+    Returns:
+        ``request.request_id`` 的字符串形式；不可用时返回空字符串。
     """
     try:
         return str(request.request_id or "")
@@ -45,10 +62,16 @@ def _optional_request_id(request) -> str:
 
 
 def _resolve_request(value):
-    """把入参识别为请求对象；非请求返回 None。
+    """判断入参是否表现为 HTTP 请求对象。
 
-    除 Django/DRF 请求外，也接受带 ``META`` 映射的等价对象：审计是旁路，
-    不应因为调用方（内部任务、测试替身）传了鸭子类型请求就让主流程崩掉。
+    除 Django 和 DRF 请求对象外，也接受暴露 ``META`` 映射的鸭子类型对象，
+    避免内部任务或测试替身调用审计旁路时出错。
+
+    Args:
+        value: 候选请求对象或 IP 字面量字符串。
+
+    Returns:
+        若识别为请求对象则返回该对象，否则返回 ``None``。
     """
     if isinstance(value, (HttpRequest, DRFRequest)):
         return value
@@ -60,6 +83,14 @@ def _resolve_request(value):
 
 
 def _request_context(request=None):
+    """提取客户端 IP、User-Agent 与规范化的请求 ID 元数据。
+
+    Args:
+        request: 可选的 HTTP 请求对象；为 ``None`` 时回退至上下文请求元数据。
+
+    Returns:
+        包含 ``ip``、``user_agent`` 和 ``request_id`` 的字典。
+    """
     if request is None:
         context = get_request_context()
         return {
@@ -72,8 +103,8 @@ def _request_context(request=None):
         "ip": getClientIp(request),
         "user_agent": (request.META.get("HTTP_USER_AGENT") or "")[:512],
         "request_id": normalize_request_id(
-            # request_id 由 RequestContextMiddleware 注入；纯 django HttpRequest
-            # （管理命令、测试、内部调用）没有该属性，直接访问会 AttributeError，
+            # request_id 由 RequestContextMiddleware 注入；纯 Django HttpRequest
+            # （管理命令、测试、内部调用）没有该属性，直接访问会抛出 AttributeError，
             # 再被 Log.catch 吞掉导致审计静默丢失。
             _optional_request_id(request)
             or request.META.get("HTTP_X_REQUEST_ID")
@@ -83,6 +114,17 @@ def _request_context(request=None):
 
 
 def _coerce_i18n(value, key: str = "", params: dict | None = None, field: str = ""):
+    """将纯文本或 i18n 描述字典规范化为 ``(text, key, params)`` 三元组。
+
+    Args:
+        value: 原始字符串或包含文本、键及参数字段的字典。
+        key: 显式 i18n 键回退值。
+        params: 可选的插值参数回退值。
+        field: 未提供键时用于推断历史 i18n 键的字段类型。
+
+    Returns:
+        三元组 ``(text, resolved_key, resolved_params)``。
+    """
     if isinstance(value, dict):
         next_key = value.get("key") or value.get("i18nKey") or value.get("messageKey") or key
         next_params = value.get("params") or value.get("i18nParams") or params or {}
@@ -93,6 +135,16 @@ def _coerce_i18n(value, key: str = "", params: dict | None = None, field: str = 
 
 
 def _snapshot(value, builder, explicit: dict | None = None) -> dict:
+    """返回显式提供的快照字典，或基于目标对象构建快照。
+
+    Args:
+        value: 当 ``explicit`` 为 ``None`` 时传给 ``builder`` 的目标对象。
+        builder: 接收 ``value`` 的快照构建函数。
+        explicit: 可选的预构建快照字典。
+
+    Returns:
+        快照字典；若 ``value`` 为 ``None`` 则返回空字典。
+    """
     if explicit is not None:
         return explicit
     if value is None:
@@ -100,8 +152,8 @@ def _snapshot(value, builder, explicit: dict | None = None) -> dict:
     return builder(value)
 
 
-# DEPRECATED: Use AuditPublisher.write_access_log() instead.
-# 迁移完成后此函数将被移除，保留仅为向后兼容。
+# 已废弃：请改用 AuditPublisher.write_access_log()。
+# 迁移完成前仅保留用于向后兼容。
 def write_access_log(
         user: int | User,
         ip: str | HttpRequest | DRFRequest,
@@ -114,7 +166,19 @@ def write_access_log(
         content_params: dict | None = None,
         actor_snapshot: dict | None = None,
 ) -> None:
-    """兼容出口：发出废弃告警后转调实现体。"""
+    """发出废弃告警后转调 ``_impl_write_access_log``。
+
+    Args:
+        user: 操作用户 ID 或 ``User`` 实例。
+        ip: 客户端 IP 字符串或 HTTP 请求对象。
+        module: 访问的模块名称或 i18n 描述字典。
+        content: 访问详情文本或 i18n 描述字典。
+        module_key: 可选的 ``module`` 显式 i18n 键。
+        module_params: 可选的 ``module`` i18n 参数。
+        content_key: 可选的 ``content`` 显式 i18n 键。
+        content_params: 可选的 ``content`` i18n 参数。
+        actor_snapshot: 可选的预构建操作者快照字典。
+    """
     warnings.warn(_DEPRECATION_MSG.format(name="write_access_log"), DeprecationWarning, stacklevel=2)
     _impl_write_access_log(
         user, ip, module, content,
@@ -137,11 +201,21 @@ def _impl_write_access_log(
         content_params: dict | None = None,
         actor_snapshot: dict | None = None,
 ) -> None:
-    """
-    :param user: 用户id
-    :param ip: 用户IP地址
-    :param module: 模块
-    :return:
+    """持久化一条用户访问日志记录。
+
+    Args:
+        user: 操作用户 ID 或 ``User`` 实例。
+        ip: 客户端 IP 地址字符串或 HTTP 请求对象。
+        module: 访问的模块名称或 i18n 描述字典。
+        content: 访问详情文本或 i18n 描述字典。
+        module_key: 可选的 ``module`` 显式 i18n 键。
+        module_params: 可选的 ``module`` i18n 参数。
+        content_key: 可选的 ``content`` 显式 i18n 键。
+        content_params: 可选的 ``content`` i18n 参数。
+        actor_snapshot: 可选的预构建操作者快照字典。
+
+    Raises:
+        TypeError: ``ip`` 既不是字符串也不是请求对象时抛出。
     """
     user = _resolve_user(user)
     request = _resolve_request(ip)
@@ -170,8 +244,8 @@ def _impl_write_access_log(
     )
 
 
-# DEPRECATED: Use AuditPublisher.write_system_log() instead.
-# 迁移完成后此函数将被移除，保留仅为向后兼容。
+# 已废弃：请改用 AuditPublisher.write_system_log()。
+# 迁移完成前仅保留用于向后兼容。
 def write_system_log(
         level: int,
         module: str | dict,
@@ -183,7 +257,18 @@ def write_system_log(
         content_key: str = "",
         content_params: dict | None = None,
 ):
-    """兼容出口：发出废弃告警后转调实现体。"""
+    """发出废弃告警后转调 ``_impl_write_system_log``。
+
+    Args:
+        level: 数字日志严重等级。
+        module: 模块名称或 i18n 描述字典。
+        content: 日志消息内容或 i18n 描述字典。
+        request: 可选的用于追踪元数据的 HTTP 请求对象。
+        module_key: 可选的 ``module`` 显式 i18n 键。
+        module_params: 可选的 ``module`` i18n 参数。
+        content_key: 可选的 ``content`` 显式 i18n 键。
+        content_params: 可选的 ``content`` i18n 参数。
+    """
     warnings.warn(_DEPRECATION_MSG.format(name="write_system_log"), DeprecationWarning, stacklevel=2)
     _impl_write_system_log(
         level, module, content,
@@ -205,11 +290,17 @@ def _impl_write_system_log(
         content_key: str = "",
         content_params: dict | None = None,
 ):
-    """
-    :param level: 日志等级
-    :param module: 模块
-    :param content: 内容
-    :return:
+    """持久化一条系统日志记录。
+
+    Args:
+        level: 数字日志严重等级。
+        module: 模块名称或 i18n 描述字典。
+        content: 日志消息内容或 i18n 描述字典。
+        request: 可选的用于追踪元数据的 HTTP 请求对象。
+        module_key: 可选的 ``module`` 显式 i18n 键。
+        module_params: 可选的 ``module`` i18n 参数。
+        content_key: 可选的 ``content`` 显式 i18n 键。
+        content_params: 可选的 ``content`` i18n 参数。
     """
     request_context = _request_context(request)
     module, module_key, module_params = _coerce_i18n(module, module_key, module_params, "module")
@@ -226,8 +317,8 @@ def _impl_write_system_log(
     )
 
 
-# DEPRECATED: Use AuditPublisher.write_audit() instead.
-# 迁移完成后此函数将被移除，保留仅为向后兼容。
+# 已废弃：请改用 AuditPublisher.write_audit()。
+# 迁移完成前仅保留用于向后兼容。
 def write_audit(
         user: int | User,
         action: str | dict,
@@ -249,7 +340,28 @@ def write_audit(
         plugin=None,
         plugin_snapshot: dict | None = None,
 ):
-    """兼容出口：发出废弃告警后转调实现体。"""
+    """发出废弃告警后转调 ``_impl_write_audit``。
+
+    Args:
+        user: 操作用户 ID 或 ``User`` 实例。
+        action: 动作标签或 i18n 描述字典。
+        module: 模块标签或 i18n 描述字典。
+        content: 操作详情文本或 i18n 描述字典。
+        request: 可选的用于提取客户端与追踪元数据的 HTTP 请求对象。
+        action_key: 可选的 ``action`` 显式 i18n 键。
+        action_params: 可选的 ``action`` i18n 参数。
+        module_key: 可选的 ``module`` 显式 i18n 键。
+        module_params: 可选的 ``module`` i18n 参数。
+        content_key: 可选的 ``content`` 显式 i18n 键。
+        content_params: 可选的 ``content`` i18n 参数。
+        actor_snapshot: 可选的预构建操作者快照字典。
+        node: 可选的用于构建 ``node_snapshot`` 的目标节点对象。
+        node_snapshot: 可选的预构建节点快照字典。
+        group: 可选的用于构建 ``group_snapshot`` 的目标节点组对象。
+        group_snapshot: 可选的预构建节点组快照字典。
+        plugin: 可选的用于构建 ``plugin_snapshot`` 的目标插件对象。
+        plugin_snapshot: 可选的预构建插件快照字典。
+    """
     warnings.warn(_DEPRECATION_MSG.format(name="write_audit"), DeprecationWarning, stacklevel=2)
     _impl_write_audit(
         user, action, module, content,
@@ -286,11 +398,27 @@ def _impl_write_audit(
         plugin=None,
         plugin_snapshot: dict | None = None,
 ):
-    """
-    :param user: 用户
-    :param action: 动作
-    :param module: 模块
-    :param content: 内容
+    """持久化一条带可选目标快照的操作审计日志记录。
+
+    Args:
+        user: 操作用户 ID 或 ``User`` 实例。
+        action: 动作标签或 i18n 描述字典。
+        module: 模块标签或 i18n 描述字典。
+        content: 操作详情文本或 i18n 描述字典。
+        request: 可选的用于提取客户端与追踪元数据的 HTTP 请求对象。
+        action_key: 可选的 ``action`` 显式 i18n 键。
+        action_params: 可选的 ``action`` i18n 参数。
+        module_key: 可选的 ``module`` 显式 i18n 键。
+        module_params: 可选的 ``module`` i18n 参数。
+        content_key: 可选的 ``content`` 显式 i18n 键。
+        content_params: 可选的 ``content`` i18n 参数。
+        actor_snapshot: 可选的预构建操作者快照字典。
+        node: 可选的用于构建 ``node_snapshot`` 的目标节点对象。
+        node_snapshot: 可选的预构建节点快照字典。
+        group: 可选的用于构建 ``group_snapshot`` 的目标节点组对象。
+        group_snapshot: 可选的预构建节点组快照字典。
+        plugin: 可选的用于构建 ``plugin_snapshot`` 的目标插件对象。
+        plugin_snapshot: 可选的预构建插件快照字典。
     """
     user = _resolve_user(user)
     request_context = _request_context(request)
@@ -318,8 +446,8 @@ def _impl_write_audit(
     )
 
 
-# DEPRECATED: Use AuditPublisher.write_file_change_log() instead.
-# 迁移完成后此函数将被移除，保留仅为向后兼容。
+# 已废弃：请改用 AuditPublisher.write_file_change_log()。
+# 迁移完成前仅保留用于向后兼容。
 def write_file_change_log(
         user: int | User,
         action: str | dict,
@@ -330,7 +458,17 @@ def write_file_change_log(
         action_params: dict | None = None,
         actor_snapshot: dict | None = None,
 ):
-    """兼容出口：发出废弃告警后转调实现体。"""
+    """发出废弃告警后转调 ``_impl_write_file_change_log``。
+
+    Args:
+        user: 操作用户 ID 或 ``User`` 实例。
+        action: 文件操作标签或 i18n 描述字典。
+        filepath: 受该操作影响的目标文件路径。
+        request: 可选的用于提取客户端与追踪元数据的 HTTP 请求对象。
+        action_key: 可选的 ``action`` 显式 i18n 键。
+        action_params: 可选的 ``action`` i18n 参数。
+        actor_snapshot: 可选的预构建操作者快照字典。
+    """
     warnings.warn(_DEPRECATION_MSG.format(name="write_file_change_log"), DeprecationWarning, stacklevel=2)
     _impl_write_file_change_log(
         user, action, filepath,
@@ -351,10 +489,16 @@ def _impl_write_file_change_log(
         action_params: dict | None = None,
         actor_snapshot: dict | None = None,
 ):
-    """
-    :param user: 用户
-    :param action: 动作
-    :param filepath: 目标
+    """持久化一条文件变更审计记录。
+
+    Args:
+        user: 操作用户 ID 或 ``User`` 实例。
+        action: 文件操作标签或 i18n 描述字典。
+        filepath: 受该操作影响的目标文件路径。
+        request: 可选的用于提取客户端与追踪元数据的 HTTP 请求对象。
+        action_key: 可选的 ``action`` 显式 i18n 键。
+        action_params: 可选的 ``action`` i18n 参数。
+        actor_snapshot: 可选的预构建操作者快照字典。
     """
     user = _resolve_user(user)
     request_context = _request_context(request)
@@ -372,21 +516,28 @@ def _impl_write_file_change_log(
     )
 
 
-# DEPRECATED: Use AuditPublisher.write_user_session_log() instead.
-# 迁移完成后此函数将被移除，保留仅为向后兼容。
+# 已废弃：请改用 AuditPublisher.write_user_session_log()。
+# 迁移完成前仅保留用于向后兼容。
 def write_user_session_log(user_id: int, action: int, ip: str | HttpRequest | DRFRequest):
-    """兼容出口：发出废弃告警后转调实现体。"""
+    """发出废弃告警后转调 ``_impl_write_user_session_log``。
+
+    Args:
+        user_id: 用户主键 ID。
+        action: 数字会话事件码。
+        ip: 客户端 IP 地址字符串或 HTTP 请求对象。
+    """
     warnings.warn(_DEPRECATION_MSG.format(name="write_user_session_log"), DeprecationWarning, stacklevel=2)
     _impl_write_user_session_log(user_id, action, ip)
 
 
 @Log.catch
 def _impl_write_user_session_log(user_id: int, action: int, ip: str | HttpRequest | DRFRequest):
-    """
-    用户会话记录
-    :param user_id: 用户ID
-    :param action: 动作
-    :param ip: IP地址
+    """持久化一条用户会话审计记录。
+
+    Args:
+        user_id: 用户主键 ID。
+        action: 数字会话事件码。
+        ip: 客户端 IP 地址字符串或 HTTP 请求对象。
     """
     request = _resolve_request(ip)
     request_context = _request_context(request)
@@ -403,21 +554,28 @@ def _impl_write_user_session_log(user_id: int, action: int, ip: str | HttpReques
     )
 
 
-# DEPRECATED: Use AuditPublisher.write_node_session_log() instead.
-# 迁移完成后此函数将被移除，保留仅为向后兼容。
+# 已废弃：请改用 AuditPublisher.write_node_session_log()。
+# 迁移完成前仅保留用于向后兼容。
 def write_node_session_log(node_uuid, action: int, ip: str | HttpRequest | DRFRequest):
-    """兼容出口：发出废弃告警后转调实现体。"""
+    """发出废弃告警后转调 ``_impl_write_node_session_log``。
+
+    Args:
+        node_uuid: 节点 UUID。
+        action: 数字会话事件码。
+        ip: 客户端 IP 地址字符串或 HTTP 请求对象。
+    """
     warnings.warn(_DEPRECATION_MSG.format(name="write_node_session_log"), DeprecationWarning, stacklevel=2)
     return _impl_write_node_session_log(node_uuid, action, ip)
 
 
 @Log.catch
 def _impl_write_node_session_log(node_uuid, action: int, ip: str | HttpRequest | DRFRequest):
-    """
-    节点会话记录
-    :param node_uuid: 节点
-    :param action: 动作
-    :param ip: IP地址
+    """在节点存在时持久化一条节点会话审计记录。
+
+    Args:
+        node_uuid: 节点 UUID。
+        action: 数字会话事件码。
+        ip: 客户端 IP 地址字符串或 HTTP 请求对象。
     """
     request = _resolve_request(ip)
     request_context = _request_context(request)

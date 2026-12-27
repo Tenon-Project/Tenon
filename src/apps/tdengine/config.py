@@ -11,6 +11,9 @@ def get_tdengine_config() -> dict:
     翻转后 settings.TDENGINE['URL'] 可能为空的原因，必须用 ``or ''``
     链而不是 get 默认值，且不得在此兜底 localhost（否则"未配置"语义
     失效，插件查询会在空/错 URL 上崩）。
+
+    Returns:
+        包含 url、user、password、database、keep_days 的配置字典。
     """
     cfg = settings.TDENGINE
     return {

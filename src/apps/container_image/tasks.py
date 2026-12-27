@@ -21,6 +21,12 @@ def enqueue_image_scan(image_id: str) -> str | None:
 
     任何 Redis/序列化异常都会被吞掉并降级为同步 fallback（单独线程），
     以确保即使队列不可用，``ready`` 状态切换也不会失败。
+
+    Args:
+        image_id: 目标容器镜像 ID。
+
+    Returns:
+        入队成功时返回任务 ID，回退到本地线程时返回 ``None``。
     """
     image_id_str = str(image_id)
     try:
@@ -37,7 +43,14 @@ def enqueue_image_scan(image_id: str) -> str | None:
 
 
 def enqueue_build_task(task_id: str) -> str | None:
-    """将容器镜像构建任务投递到 worker 队列。"""
+    """将容器镜像构建任务投递到 worker 队列。
+
+    Args:
+        task_id: 容器镜像构建任务 ID。
+
+    Returns:
+        入队成功时返回任务 ID，失败时返回 ``None``。
+    """
     task_id_str = str(task_id)
     try:
         return TaskQueue.enqueue(
@@ -52,12 +65,21 @@ def enqueue_build_task(task_id: str) -> str | None:
 
 
 def schedule_image_scan_after_commit(image_id: str) -> None:
-    """事务提交后再投递扫描任务，避免 worker 读到尚未可见的数据。"""
+    """事务提交后再投递扫描任务，避免 worker 读到尚未可见的数据。
+
+    Args:
+        image_id: 目标容器镜像 ID。
+    """
     image_id_str = str(image_id)
     transaction.on_commit(lambda: enqueue_image_scan(image_id_str))
 
 
 def _run_scan_in_thread(image_id: str) -> None:
+    """在后台守护线程中执行镜像漏洞扫描。
+
+    Args:
+        image_id: 目标容器镜像 ID。
+    """
     import threading
 
     thread = threading.Thread(
@@ -71,6 +93,14 @@ def _run_scan_in_thread(image_id: str) -> None:
 
 @task_handler(CONTAINER_IMAGE_SCAN_TASK_TYPE)
 def handle_container_image_scan(payload: dict) -> dict:
+    """处理容器镜像漏洞扫描 worker 任务。
+
+    Args:
+        payload: 包含 ``image_id`` 的任务负载字典。
+
+    Returns:
+        扫描执行结果字典，包含 ``success`` 标记与扫描汇总字段。
+    """
     image_id = (payload or {}).get("image_id")
     if not image_id:
         return {"success": False, "message": "缺少 image_id"}
@@ -80,7 +110,14 @@ def handle_container_image_scan(payload: dict) -> dict:
 
 @task_handler(CONTAINER_IMAGE_BUILD_TASK_TYPE)
 def handle_container_image_build(payload: dict) -> dict:
-    """执行容器镜像构建任务。"""
+    """执行容器镜像构建任务。
+
+    Args:
+        payload: 包含 ``task_id`` 的任务负载字典。
+
+    Returns:
+        构建任务执行结果字典。
+    """
     from src.apps.container_image.services.build_service import run_build_task
 
     task_id = (payload or {}).get("task_id")
@@ -99,6 +136,12 @@ def handle_container_image_build_context_version(payload: dict) -> dict:
     由 ``build_context_service.enqueue_context_version_task`` 投递到
     ``default`` 队列；此前该 task_type 无 handler，worker 消费后静默丢弃，
     导致版本对象永久停留在 pending。
+
+    Args:
+        payload: 包含 ``version_id`` 的任务负载字典。
+
+    Returns:
+        物化执行结果字典。
     """
     from src.apps.container_image.services.build_context_service import materialize_context_version
 

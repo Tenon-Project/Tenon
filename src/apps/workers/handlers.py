@@ -1,6 +1,6 @@
-"""内置任务 handler 注册。
+"""内置任务处理器注册。
 
-在 apps.py 的 ready() 中导入此模块即可注册 handler。
+在 ``apps.py`` 的 ``ready()`` 中导入此模块即可注册内置处理器。
 """
 import os
 import time
@@ -16,6 +16,17 @@ import src.apps.node_manager.workers.terminal_archive  # noqa: F401 - 注册终�
 
 @task_handler("auth.session_revocation.dispatch")
 def handle_auth_session_revocation_dispatch(payload: dict) -> dict[str, object]:
+    """派发排队的角色/用户会话撤销事件。
+
+    Args:
+        payload: 仅包含 ``event_id`` 键的载荷字典。
+
+    Returns:
+        ``dispatch_user_session_revocation`` 返回的派发结果字典。
+
+    Raises:
+        ValueError: ``payload`` 不是仅含 ``event_id`` 的字典时抛出。
+    """
     if not isinstance(payload, dict) or set(payload) != {"event_id"}:
         raise ValueError("用户会话撤销任务载荷无效")
     from src.apps.auth.services.session_revocation_events import (
@@ -27,7 +38,17 @@ def handle_auth_session_revocation_dispatch(payload: dict) -> dict[str, object]:
 
 @task_handler("runtime.reconcile")
 def handle_runtime_reconcile(payload: dict) -> dict[str, object]:
-    """Worker 内确认过期 Runtime 已不存在，再释放 Lease 容量。"""
+    """确认过期 Runtime 已不存在后再释放租约容量。
+
+    Args:
+        payload: 空字典载荷。
+
+    Returns:
+        ``RuntimeReconcileService.run`` 返回的对账结果字典。
+
+    Raises:
+        ValueError: ``payload`` 不是空字典时抛出。
+    """
     if not isinstance(payload, dict) or payload:
         raise ValueError("Runtime reconcile payload must be empty")
     from src.apps.core.runtime_control.reconcile import (
@@ -39,11 +60,19 @@ def handle_runtime_reconcile(payload: dict) -> dict[str, object]:
 
 @task_handler("telemetry:ingest_per_process_gpu")
 def handle_per_process_gpu_ingest(payload: dict) -> dict[str, object]:
-    """把 Panel 校验过的按进程加速器采样写入 TDengine。
+    """将 Panel 校验后的按进程加速器采样写入 TDengine。
 
-    ``panel:per_proc_gpu_batch`` 只做结构校验与入队；真正的时序写入在这里
-    完成。样本若缺少 ``process_start_time_ns`` 会被下游跳过，避免 PID 复用
-    造成错误归属。
+    ``panel:per_proc_gpu_batch`` 仅做结构校验与入队，实际时序写入在此完成。
+    缺少 ``process_start_time_ns`` 的样本会被下游跳过，避免 PID 复用造成错误归属。
+
+    Args:
+        payload: 包含 ``node_uuid`` 与非空 ``samples`` 列表的载荷字典。
+
+    Returns:
+        包含 ``written`` 数量、``total`` 总数与 ``node_uuid`` 的字典。
+
+    Raises:
+        ValueError: ``payload`` 类型非法、含未知字段或缺少必需字段时抛出。
     """
     from src.apps.tdengine.query import TDengineQuery
 
@@ -65,7 +94,14 @@ def handle_per_process_gpu_ingest(payload: dict) -> dict[str, object]:
 
 @task_handler("telemetry:latest_cache")
 def handle_telemetry_cache(payload: dict):
-    """更新 Redis 中的最新 telemetry 缓存"""
+    """更新 Redis 中的最新节点遥测缓存。
+
+    Args:
+        payload: 包含 ``node_uuid`` 与遥测 ``data`` 的字典。
+
+    Returns:
+        指示缓存是否写入成功的字典。
+    """
     from django.core.cache import cache
     from src.util.cache_keys import CACHE_KEY_NODE_USAGE
     node_uuid = payload.get("node_uuid")
@@ -78,22 +114,24 @@ def handle_telemetry_cache(payload: dict):
 
 @task_handler("command.execute")
 def handle_command_execute(payload: dict):
-    """执行已创建的集群命令任务（含两层原子引用守卫，防重复派发）。
+    """执行已创建的集群命令任务（含两层原子认领守卫，防重复派发）。
 
-    ``phase != pending`` 一律跳过（canary/running 已有执行单元在向节点
-    下发命令，重派会让同一命令双跑；该执行单元若已死亡，由独立调度任务
-    ``command_execution.recover_stale`` 按阈值收敛为 failed；paused 是
-    审批门控拦截后等待审批恢复/拒绝收敛的暂停态，由审批事件收敛；
-    终态补投幂等空操作）。
+    ``phase != "pending"`` 一律跳过（``canary``/``running`` 已有执行单元在
+    下发命令；陈旧任务由 ``command_execution.recover_stale`` 收敛；``paused``
+    等待审批事件收敛；终态补投为幂等空操作）。
 
-    ``phase = pending`` 时经两层原子 claim 才派发：
-    1. ``started_at`` 未写 → 条件 update 抢占（``started_at__isnull=True``
-       → 写 now）；多 worker/补投并发下只有一笔能抢到；
-    2. 已被抢占但 ``started_at`` 超过 ``PENDING_STALE_MINUTES`` 仍未推进
-       → dispatcher 在进入即保存 ``started_at`` 的起点窗口死亡（crash），
-       存活 dispatcher 不会在 pending 停留超过该阈值——再次原子重 claim
-       （同一行两次原子 update 只在值推进时成功一次），恢复补投由此生效。
-    未命中任一层 → 原执行单元存活，跳过二次派发。
+    ``phase == "pending"`` 时需经两层原子更新抢占后才派发：
+    1. ``started_at`` 为空时条件更新写入当前时间。
+    2. ``started_at`` 超过 ``PENDING_STALE_MINUTES`` 仍未推进时视为原派发器
+       启动崩溃，允许再次原子重认领。
+
+    两层均未命中表示原执行单元存活，跳过二次派发。
+
+    Args:
+        payload: 包含 ``task_uuid`` 的载荷字典。
+
+    Returns:
+        描述派发结果或跳过原因的字典。
     """
     from datetime import timedelta
 
@@ -131,7 +169,7 @@ def handle_command_execute(payload: dict):
             ).update(started_at=timezone.now())
         )
         if not reclaimed:
-            # 启动引用已存在且未超龄：原执行单元存活，跳过二次派发。
+            # 启动认领已存在且未超龄：原执行单元存活，跳过二次派发。
             return {
                 "success": True,
                 "skipped": True,
@@ -145,7 +183,14 @@ def handle_command_execute(payload: dict):
 
 @task_handler("cluster_action.execute")
 def handle_cluster_action_execute(payload: dict):
-    """推进提交阶段已经持久化的集群动作执行记录。"""
+    """推进已持久化的集群动作执行记录。
+
+    Args:
+        payload: 原始集群动作 Worker 载荷字典。
+
+    Returns:
+        ``ClusterActionExecutionService.run_worker`` 的返回值。
+    """
     from src.apps.group.commandExecution.services.action_execution_service import (
         ClusterActionExecutionService,
         ClusterActionWorkerPayload,
@@ -157,7 +202,14 @@ def handle_cluster_action_execute(payload: dict):
 
 @task_handler("playbook.run")
 def handle_playbook_run(payload: dict):
-    """在独立 Worker 中推进已持久化的 Playbook 运行。"""
+    """在 Worker 进程中推进已持久化的 Playbook 运行。
+
+    Args:
+        payload: Playbook Worker 任务载荷。
+
+    Returns:
+        ``execute_playbook_worker`` 的返回值。
+    """
     from src.apps.group.playbook.tasks import execute_playbook_worker
 
     return execute_playbook_worker(payload)
@@ -165,7 +217,14 @@ def handle_playbook_run(payload: dict):
 
 @task_handler("node.install")
 def handle_node_install(payload: dict):
-    """执行节点远程安装任务。"""
+    """执行节点远程安装任务。
+
+    Args:
+        payload: 节点安装器 Worker 任务载荷。
+
+    Returns:
+        ``NodeInstallerService.run_worker_task`` 的返回值。
+    """
     from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
 
     return NodeInstallerService.run_worker_task(payload)
@@ -173,7 +232,14 @@ def handle_node_install(payload: dict):
 
 @task_handler("node.repair.execute")
 def handle_node_repair_execute(payload: dict):
-    """在 Worker 中执行已审批、已持久化的节点 SSH 修复命令。"""
+    """执行已审批并持久化的节点 SSH 修复命令。
+
+    Args:
+        payload: 节点修复 Worker 任务载荷。
+
+    Returns:
+        ``run_repair_worker`` 的返回值。
+    """
     from src.apps.node_manager.services.node_installer.plugin_service import run_repair_worker
 
     return run_repair_worker(payload)
@@ -181,7 +247,14 @@ def handle_node_repair_execute(payload: dict):
 
 @task_handler("node.vulnerability_scan")
 def handle_node_vulnerability_scan(payload: dict) -> dict[str, object]:
-    """在 Worker 中查询已配置的通用漏洞 Provider。"""
+    """在 Worker 中查询已配置的漏洞评估提供方。
+
+    Args:
+        payload: 漏洞扫描 Worker 任务载荷。
+
+    Returns:
+        ``VulnerabilityAssessmentService.run_worker_task`` 返回的结果字典。
+    """
     from src.apps.node_manager.services.vulnerability_assessment import VulnerabilityAssessmentService
 
     return VulnerabilityAssessmentService.run_worker_task(payload)
@@ -189,7 +262,14 @@ def handle_node_vulnerability_scan(payload: dict) -> dict[str, object]:
 
 @task_handler("plugin.devtools.run")
 def handle_plugin_devtools_run(payload: dict):
-    """执行插件开发者工具任务。"""
+    """执行插件开发者工具任务。
+
+    Args:
+        payload: 开发者工具任务 Worker 载荷。
+
+    Returns:
+        ``run_devtools_job_worker`` 的返回值。
+    """
     from src.apps.plugin.services.devtools_service import run_devtools_job_worker
 
     return run_devtools_job_worker(payload)
@@ -197,7 +277,14 @@ def handle_plugin_devtools_run(payload: dict):
 
 @task_handler("plugin.node_bundle.sync")
 def handle_plugin_node_bundle_sync(payload: dict[str, object]) -> dict[str, object]:
-    """构建并分发 Panel 托管的节点插件 bundle。"""
+    """构建并分发 Panel 托管的节点插件 bundle。
+
+    Args:
+        payload: 节点插件 bundle 同步载荷字典。
+
+    Returns:
+        ``plugin_manager.perform_node_plugin_sync`` 返回的同步结果字典。
+    """
     from src.apps.plugin.core.manager import plugin_manager
     from src.apps.plugin.core.node_bundle import parse_node_plugin_bundle_sync_task
 
@@ -210,7 +297,14 @@ def handle_plugin_node_bundle_sync(payload: dict[str, object]) -> dict[str, obje
 
 @task_handler("node.artifact_upload.verify")
 def handle_node_artifact_upload_verify(payload: dict[str, object]) -> dict[str, object]:
-    """独立校验 Node 直传 S3 存储的通用插件制品。"""
+    """校验节点直传 S3 存储的通用插件制品。
+
+    Args:
+        payload: 制品上传校验载荷字典。
+
+    Returns:
+        ``verify_artifact_upload_worker`` 返回的校验结果字典。
+    """
     from src.apps.plugin.core.port_adapters import verify_artifact_upload_worker
 
     return verify_artifact_upload_worker(payload)
@@ -218,7 +312,14 @@ def handle_node_artifact_upload_verify(payload: dict[str, object]) -> dict[str, 
 
 @task_handler("node.diagnostic_artifact.verify")
 def handle_node_diagnostic_artifact_verify(payload: dict[str, object]) -> dict[str, object]:
-    """独立验证节点诊断包的 staging 对象并提升为 verified 对象。"""
+    """校验节点诊断包的 staging 对象并提升为 verified 存储。
+
+    Args:
+        payload: 诊断制品校验载荷字典。
+
+    Returns:
+        ``NodeDiagnosticService.verify_uploaded_artifact_worker`` 返回的校验结果字典。
+    """
     from src.apps.node_manager.services.diagnostics import NodeDiagnosticService
 
     return NodeDiagnosticService.verify_uploaded_artifact_worker(payload)
@@ -226,7 +327,14 @@ def handle_node_diagnostic_artifact_verify(payload: dict[str, object]) -> dict[s
 
 @task_handler('node.accelerator_inventory.publish')
 def handle_accelerator_inventory_publish(payload: dict) -> dict:
-    """从 Worker 发布节点通用加速器清单事件，避免 WebSocket 路径内执行业务写入。"""
+    """在 WebSocket 路径外发布节点加速器清单更新事件。
+
+    Args:
+        payload: 包含 ``node_uuid`` 与 ``accelerators`` 列表的载荷字典。
+
+    Returns:
+        描述事件是否已发布及加速器数量的字典。
+    """
     node_uuid = str(payload.get('node_uuid') or '').strip()
     accelerators = payload.get('accelerators')
     if not node_uuid or not isinstance(accelerators, list):
@@ -242,7 +350,17 @@ def handle_accelerator_inventory_publish(payload: dict) -> dict:
 
 @task_handler("node.gpu_health.evaluate_alerts")
 def handle_gpu_health_evaluate_alerts(payload: dict) -> dict:
-    """评估 GPU 健康快照并触发或关闭告警事件。"""
+    """评估 GPU 健康快照并触发或关闭告警事件。
+
+    Args:
+        payload: 仅包含 ``snapshot_id`` 的载荷字典。
+
+    Returns:
+        告警评估结果字典。
+
+    Raises:
+        ValueError: ``payload`` 未包含非空 ``snapshot_id`` 时抛出。
+    """
     if not isinstance(payload, dict) or set(payload) != {"snapshot_id"}:
         raise ValueError("GPU 告警评估载荷非法")
     snapshot_id = str(payload.get("snapshot_id") or "").strip()
@@ -255,7 +373,17 @@ def handle_gpu_health_evaluate_alerts(payload: dict) -> dict:
 
 @task_handler("node.gpu_health.dispatch_collection")
 def handle_gpu_health_dispatch_collection(payload: dict) -> dict:
-    """为在线且协议达标节点批量下发 GPU 健康采集。"""
+    """向符合条件的在线节点批量下发 GPU 健康采集命令。
+
+    Args:
+        payload: 可选包含范围在 1 到 1000 的整数 ``limit`` 的字典。
+
+    Returns:
+        采集调度结果摘要字典。
+
+    Raises:
+        ValueError: ``payload`` 含未知字段或 ``limit`` 越界时抛出。
+    """
     if not isinstance(payload, dict) or set(payload) - {"limit"}:
         raise ValueError("GPU 健康采集调度载荷非法")
     limit = payload.get("limit", 200)
@@ -268,7 +396,17 @@ def handle_gpu_health_dispatch_collection(payload: dict) -> dict:
 
 @task_handler("node.gpu_health.expire_alerts")
 def handle_gpu_health_expire_alerts(payload: dict) -> dict:
-    """关闭长期未再评估的 GPU 告警事件。"""
+    """关闭长期未再评估的 GPU 告警事件。
+
+    Args:
+        payload: 空字典载荷。
+
+    Returns:
+        过期清理结果摘要字典。
+
+    Raises:
+        ValueError: ``payload`` 不是空字典时抛出。
+    """
     if not isinstance(payload, dict) or payload:
         raise ValueError("GPU 告警过期清理载荷非法")
     from src.apps.node_manager.services.gpu_health import expire_stale_gpu_alerts
@@ -278,7 +416,17 @@ def handle_gpu_health_expire_alerts(payload: dict) -> dict:
 
 @task_handler("node.storage.dispatch_collection")
 def handle_storage_dispatch_collection(payload: dict) -> dict:
-    """为在线且协议达标节点批量下发磁盘信息采集。"""
+    """向符合条件的在线节点批量下发磁盘信息采集命令。
+
+    Args:
+        payload: 可选包含范围在 1 到 1000 的整数 ``limit`` 的字典。
+
+    Returns:
+        采集调度结果摘要字典。
+
+    Raises:
+        ValueError: ``payload`` 含未知字段或 ``limit`` 越界时抛出。
+    """
     if not isinstance(payload, dict) or set(payload) - {"limit"}:
         raise ValueError("磁盘采集调度载荷非法")
     limit = payload.get("limit", 200)
@@ -291,7 +439,17 @@ def handle_storage_dispatch_collection(payload: dict) -> dict:
 
 @task_handler("node.storage.docker_builder_prune")
 def handle_storage_docker_builder_prune(payload: dict) -> dict:
-    """在磁盘压力达到阈值时下发构建缓存清理。"""
+    """在磁盘压力超过阈值时下发 Docker 构建缓存清理。
+
+    Args:
+        payload: 可选包含范围在 1 到 1000 的整数 ``limit`` 的字典。
+
+    Returns:
+        清理调度结果摘要字典。
+
+    Raises:
+        ValueError: ``payload`` 含未知字段或 ``limit`` 越界时抛出。
+    """
     if not isinstance(payload, dict) or set(payload) - {"limit"}:
         raise ValueError("构建缓存清理载荷非法")
     limit = payload.get("limit", 200)
@@ -304,7 +462,17 @@ def handle_storage_docker_builder_prune(payload: dict) -> dict:
 
 @task_handler("node.storage.persist_disk_health")
 def handle_storage_persist_disk_health(payload: dict) -> dict:
-    """把磁盘健康样本写入时序库（或降级表），供温度与寿命趋势查询。"""
+    """将磁盘健康样本写入 TDengine（或其降级表）。
+
+    Args:
+        payload: 包含 ``node_uuid`` 与非空 ``samples`` 列表的载荷字典。
+
+    Returns:
+        包含已写入样本数 ``written`` 的字典。
+
+    Raises:
+        ValueError: ``payload`` 含未知字段或缺少/非法必需字段时抛出。
+    """
     import asyncio
 
     if not isinstance(payload, dict) or set(payload) - {"node_uuid", "samples"}:
@@ -324,7 +492,14 @@ def handle_storage_persist_disk_health(payload: dict) -> dict:
 
 @task_handler("run_group_task")
 def handle_run_group_task(payload: dict):
-    """DAG 触发的集群任务即时执行入口。"""
+    """DAG 触发的集群任务即时执行入口。
+
+    Args:
+        payload: 包含 ``task_uuid`` 及可选 ``trigger_source`` 的载荷字典。
+
+    Returns:
+        描述执行结果、审批挂起或跳过原因的字典。
+    """
     import uuid as _uuid
     from datetime import datetime as _dt
 
@@ -352,8 +527,8 @@ def handle_run_group_task(payload: dict):
         return {"success": False, "message": "任务正在运行中，已跳过", "skipped": True}
 
     try:
-        # 该模型没有 is_active/is_superuser 字段：用内置的 disable 语义与
-        # 超管权限判定，否则这里必然 AttributeError/FieldError 使任务恒失败
+        # User 模型没有 is_active/is_superuser 字段：使用内置的 disable 语义
+        # 与超管鉴权判定，避免 AttributeError/FieldError。
         leader = group_task.node_group.leader
         if leader is None or leader.disable:
             from src.apps.core.authz.service import AuthorizationService
@@ -417,7 +592,7 @@ def handle_run_group_task(payload: dict):
             strategy={},
             phase="paused" if waiting_guard else "pending",
         )
-        # 集群任务开始执行事件（worker 内逐语句提交，发布无事务约束）
+        # 集群任务开始执行事件（Worker 内逐语句提交）。
         default_event_bus.publish(DomainEvent(
             event_id=str(_uuid.uuid4()),
             event_type=ClusterEventTypes.GROUP_TASK_EXECUTED,
@@ -445,8 +620,7 @@ def handle_run_group_task(payload: dict):
         executeGroupCommand_sync(execute)
         execute.refresh_from_db(fields=["succeeded", "failed", "skipped", "phase"])
         success = execute.failed == 0 and execute.phase == "completed"
-        # 执行后原子消耗一次执行次数配额：限次任务的"最多跑 N 次"语义
-        # 由此闭环（耗尽自动禁用）；跳过/缺账号路径不在此处，不扣配额。
+        # 执行后原子消耗一次执行次数配额（耗尽自动禁用）；跳过或缺账号路径不扣配额。
         consume_exec_count(str(group_task.uuid))
         default_event_bus.publish(DomainEvent(
             event_id=str(_uuid.uuid4()),
@@ -456,7 +630,7 @@ def handle_run_group_task(payload: dict):
             payload={
                 "task_uuid": str(group_task.uuid),
                 "success": success,
-                # 通知正文需要失败节点数，生产者必须一并下发，否则恒渲染 0
+                # 通知正文需要失败节点数，必须一并下发以免恒渲染为 0。
                 "failed": int(execute.failed or 0),
                 "succeeded": int(execute.succeeded or 0),
                 "skipped": int(execute.skipped or 0),
@@ -466,7 +640,7 @@ def handle_run_group_task(payload: dict):
             aggregate_type="GroupTask",
             aggregate_id=str(group_task.uuid),
         ))
-        # 集群任务终态分流事件：完成发 COMPLETED，否则发 FAILED
+        # 集群任务终态分流事件：成功发 COMPLETED，否则发 FAILED。
         final_event_type = (
             ClusterEventTypes.GROUP_TASK_COMPLETED
             if success
@@ -503,7 +677,14 @@ def handle_run_group_task(payload: dict):
 
 @task_handler("group.resolve_dynamic_group")
 def handle_group_resolve_dynamic_group(payload: dict):
-    """解析动态节点组规则并物化结果。"""
+    """解析动态节点组规则并物化成员结果。
+
+    Args:
+        payload: 包含 ``group_id`` 的载荷字典。
+
+    Returns:
+        包含成功状态、``group_id`` 与 ``resolved_count`` 的字典。
+    """
     from src.apps.group.manager.models import Node_Group
     from src.apps.group.manager.services.group_service import GroupService
 
@@ -525,7 +706,14 @@ def handle_group_resolve_dynamic_group(payload: dict):
 
 @task_handler("cluster_federation.execute")
 def handle_cluster_federation_execute(payload: dict):
-    """异步执行集群联邦命令，避免 HTTP 请求线程长时间阻塞。"""
+    """在 HTTP 线程之外异步执行集群联邦命令。
+
+    Args:
+        payload: 包含 ``federation_uuid``、``user_id``、``shell`` 及可选执行参数的字典。
+
+    Returns:
+        汇总联邦执行阶段与各成员结果的字典。
+    """
     import asyncio
 
     from src.apps.group.commandExecution.services.federation_dispatcher import FederationDispatcher
@@ -536,6 +724,14 @@ def handle_cluster_federation_execute(payload: dict):
     user_id = payload.get("user_id")
     shell = payload.get("shell") or ""
     def failed(message: str) -> dict:
+        """构造统一的联邦执行失败响应字典。
+
+        Args:
+            message: 失败原因字符串。
+
+        Returns:
+            描述联邦执行失败结果的字典。
+        """
         return {
             "success": False,
             "federation_uuid": str(federation_uuid or ""),
@@ -607,12 +803,20 @@ def handle_cluster_federation_execute(payload: dict):
 
 @task_handler("plugin.local_service.stop")
 def handle_plugin_local_service_stop(payload: dict[str, object]) -> dict[str, object]:
-    """跨进程终止插件本地服务子进程（请求方进程未持有该服务运行时）。
+    """在持有插件运行时的 Worker 进程中终止本地服务子进程。
 
-    请求方（如 django）的 ``stop()`` 查不到本进程运行态时入队此任务，由
-    持有子进程的 worker 执行：优先经进程内运行态表终止（可同时关闭日志
-    句柄）；未命中时（属主进程已重启/多副本）按注册 pid 兜底清理孤儿
-    子进程，防止 stop 请求后服务泄漏。
+    当请求方进程（如 Django）在本进程运行态表中查不到该服务时入队此任务，
+    由属主 Worker 优先通过进程内适配器停止（可同时关闭日志句柄）；
+    未命中时（属主进程已重启或退出）按 ``pid`` 兜底终止子进程。
+
+    Args:
+        payload: 包含 ``plugin_id``、``service_id`` 与正整数 ``pid`` 的字典。
+
+    Returns:
+        包含 ``stopped`` 与 ``stopped_locally`` 标记的字典。
+
+    Raises:
+        ValueError: ``payload`` 键集合非法、标识为空或 ``pid`` 非法时抛出。
     """
     if not isinstance(payload, dict) or set(payload) != {"plugin_id", "service_id", "pid"}:
         raise ValueError("本地服务停止任务载荷无效")
@@ -634,10 +838,22 @@ def handle_plugin_local_service_stop(payload: dict[str, object]) -> dict[str, ob
 
 
 def _kill_local_service_pid(pid: int) -> None:
-    """按 pid 兜底终止本地服务子进程：先优雅终止，超时后强制杀死。"""
+    """按 PID 兜底终止本地服务子进程：先发 SIGTERM，超时后发 SIGKILL。
+
+    Args:
+        pid: 要终止的正整数进程 ID。
+    """
     import signal
 
     def _alive(target_pid: int) -> bool:
+        """检查目标进程 ``target_pid`` 是否仍在运行。
+
+        Args:
+            target_pid: 通过信号 0 探测的进程 ID。
+
+        Returns:
+            进程存在（或无权探测）时返回 ``True``，否则返回 ``False``。
+        """
         try:
             os.kill(target_pid, 0)
             return True
@@ -663,13 +879,23 @@ def _kill_local_service_pid(pid: int) -> None:
         try:
             os.waitpid(pid, os.WNOHANG)
         except (ChildProcessError, OSError):
-            # 非本进程子进程（属主已退出）无法 waitpid，跳过即可。
+            # 非本进程子进程（属主已退出）无法 waitpid，直接忽略。
             pass
 
 
 @task_handler("agent.extension.install")
 def handle_agent_extension_install(payload: dict) -> dict[str, object]:
-    """执行个人 Skill/MCP 安装：有界下载、声明校验与单事务落库。"""
+    """执行个人 Skill 或 MCP 扩展安装：有界下载、校验与落库。
+
+    Args:
+        payload: 包含整数 ``job_id`` 与 ``user_id`` 的载荷字典。
+
+    Returns:
+        描述任务被跳过、失败或安装成功的字典。
+
+    Raises:
+        ValueError: ``payload`` 非法或任务/归属用户不存在时抛出。
+    """
     if not isinstance(payload, dict) or set(payload) != {"job_id", "user_id"}:
         raise ValueError("Agent 扩展安装任务载荷无效")
     job_id = payload.get("job_id")
@@ -685,11 +911,10 @@ def handle_agent_extension_install(payload: dict) -> dict[str, object]:
     if user is None or job is None or job.scope != "extension_install":
         raise ValueError("安装任务或归属用户不存在")
     if not repo.advance_job(job.pk, "running"):
-        # 已被取消或已结束：不执行任何副作用。
+        # 任务已被取消或已结束，不执行任何副作用。
         return {"job_id": job.pk, "skipped": True}
     try:
-        # 落库前复查取消状态：下载耗时期间用户可能已取消，绝不能
-        # 出现「任务已取消但扩展实际落库」的竞态。
+        # 落库前复查取消状态，避免下载期间任务被取消却仍写入扩展。
         result = execute_install(user, job.payload, should_abort=lambda: not repo.job_is_running(job.pk))
     except (InstallExecutionError, ValueError) as error:
         repo.advance_job(job.pk, "failed", error_message=str(error))

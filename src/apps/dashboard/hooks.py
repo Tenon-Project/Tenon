@@ -1,11 +1,11 @@
-"""
-仪表盘模块注册 Hook
+"""仪表盘模块注册 Hook。
 
-其他模块可以通过调用 register_dashboard_source 和 register_dashboard_module 来注册仪表盘组件。
+其他模块可通过调用 ``register_dashboard_source`` 和
+``register_dashboard_module`` 注册仪表盘组件。
 
 使用示例：
 
-    # 方式1：使用通用显示组件（自动渲染）
+    # 方式 1：使用通用元数据显示组件（自动渲染）。
     from src.apps.dashboard.hooks import register_dashboard_components
 
     register_dashboard_components(
@@ -17,7 +17,7 @@
         provider=my_data_provider,
     )
 
-    # 方式2：注册自定义 Vue 组件
+    # 方式 2：注册自定义 Vue 组件。
     from src.apps.dashboard.hooks import register_custom_dashboard_module
 
     register_custom_dashboard_module(
@@ -26,7 +26,7 @@
         icon="mdi-chart-line",
         color="primary",
         category="my_app",
-        component_path="my_app/CustomChart",  # 对应 Vue 组件路径
+        component_path="my_app/CustomChart",  # 相对 Vue 组件路径。
         provider=my_data_provider,
         source_key="my_app.my_data",
     )
@@ -37,12 +37,11 @@ from src.apps.dashboard.modules.registry import get_dashboard_registry
 
 
 def register_dashboard_source(definition: dict, provider: Callable | None = None):
-    """
-    注册仪表盘数据源
+    """注册仪表盘数据源。
 
     Args:
-        definition: 数据源定义字典，必须包含 sourceKey、title、fields
-        provider: 数据提供函数，签名: (request, config, source) -> dict
+        definition: 数据源定义字典，须包含 ``sourceKey``、``title`` 和 ``fields``。
+        provider: 可选的数据提供函数，签名为 ``(request, config, source) -> dict``。
     """
     registry = get_dashboard_registry()
     try:
@@ -53,11 +52,10 @@ def register_dashboard_source(definition: dict, provider: Callable | None = None
 
 
 def register_dashboard_module(definition: dict):
-    """
-    注册仪表盘模块
+    """注册仪表盘模块。
 
     Args:
-        definition: 模块定义字典，必须包含 moduleType、title、dataSourceKey
+        definition: 模块定义字典，须包含 ``moduleType``、``title`` 和 ``dataSourceKey``。
     """
     registry = get_dashboard_registry()
     try:
@@ -82,22 +80,22 @@ def register_dashboard_components(
     default_limit: int = 6,
     **extra
 ):
-    """
-    便捷函数：同时注册数据源和模块（使用通用显示组件）
+    """同时注册数据源和通用元数据显示模块。
 
     Args:
-        source_key: 数据源唯一标识，如 "my_app.my_data"
-        title: 显示标题
-        icon: MDI 图标
-        color: 主题颜色
-        fields: 字段定义列表
-        provider: 数据提供函数
-        module_type: 模块类型，默认为 source_key 加 "builtin." 前缀
-        category: 分类
-        display_modes: 显示模式列表
-        layout_constraints: 布局约束
-        permission: 所需权限
-        default_limit: 默认数据限制
+        source_key: 数据源唯一标识（例如 ``"my_app.my_data"``）。
+        title: 显示标题。
+        icon: MDI 图标名称。
+        color: 主题颜色名称。
+        fields: 字段定义字典列表。
+        provider: 数据提供函数。
+        module_type: 模块类型标识，默认为 ``builtin.<suffix>``。
+        category: 模块分类名称。
+        display_modes: 可选的显示模式定义列表。
+        layout_constraints: 可选的栅格布局约束字典。
+        permission: 所需权限标识。
+        default_limit: 默认返回数据条数上限。
+        **extra: 合并到数据源定义中的额外字段。
     """
     if module_type is None:
         module_type = f"builtin.{source_key.split('.')[-1]}"
@@ -158,22 +156,22 @@ def register_custom_dashboard_module(
     props: dict = None,
     **extra
 ):
-    """
-    注册自定义 Vue 组件的仪表盘模块
+    """注册基于自定义 Vue 组件的仪表盘模块。
 
     Args:
-        module_type: 模块类型唯一标识
-        title: 显示标题
-        icon: MDI 图标
-        color: 主题颜色
-        category: 分类
-        component_path: Vue 组件路径，相对于 src/components/dashboard/modules/
-        provider: 数据提供函数（可选）
-        source_key: 数据源 key（如果需要数据源）
-        fields: 字段定义列表（如果需要数据源）
-        permission: 所需权限
-        layout_constraints: 布局约束
-        props: 传递给组件的额外属性
+        module_type: 模块类型唯一标识。
+        title: 显示标题。
+        icon: MDI 图标名称。
+        color: 主题颜色名称。
+        category: 模块分类名称。
+        component_path: 相对于 ``src/components/dashboard/modules/`` 的 Vue 组件路径。
+        provider: 可选的数据提供函数。
+        source_key: 可选的数据源标识（关联数据源时提供）。
+        fields: 可选的字段定义字典列表。
+        permission: 所需权限标识。
+        layout_constraints: 可选的栅格布局约束字典。
+        props: 可选的传递给前端组件的额外属性。
+        **extra: 透传给数据源定义的其他选项。
     """
     if layout_constraints is None:
         layout_constraints = {
@@ -211,8 +209,8 @@ def register_custom_dashboard_module(
     module_def = {
         "moduleType": module_type,
         "source": "builtin",
-        "component": "custom",  # 标记为自定义组件
-        "entryFile": component_path,  # 组件路径
+        "component": "custom",  # 标记为自定义 Vue 组件。
+        "entryFile": component_path,  # 前端组件路径。
         "presentation": {
             "title": title,
             "icon": icon,

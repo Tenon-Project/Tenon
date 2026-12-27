@@ -4,7 +4,7 @@ from django.db import models
 class InstallStep(models.Model):
     """安装步骤跟踪模型，支持幂等和可恢复的安装流程。
 
-    安装服务会写入该表，并通过 /api/install/state 与 SSE 暴露脱敏进度。
+    安装服务会写入该表，并通过 ``/api/install/state`` 与 SSE 暴露脱敏进度。
     """
 
     STATUS_PENDING = "pending"
@@ -29,10 +29,17 @@ class InstallStep(models.Model):
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
     class Meta:
+        """``InstallStep`` 的 Django 模型元数据。"""
+
         app_label = "install"
         unique_together = [("session_key", "step_name")]
         verbose_name = "安装步骤"
         verbose_name_plural = "安装步骤"
 
     def __str__(self):
+        """返回当前安装步骤的可读摘要。
+
+        Returns:
+            包含会话键、步骤名和状态的格式化字符串。
+        """
         return f"InstallStep({self.session_key}, {self.step_name}, {self.status})"

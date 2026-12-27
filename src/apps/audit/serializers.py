@@ -4,6 +4,8 @@ from src.util.response_serializers import PaginationDataSerializer, PassthroughR
 
 
 class AuditLogQuerySerializer(serializers.Serializer):
+    """审计日志列表与导出接口的查询参数序列化器。"""
+
     page = serializers.IntegerField(required=False, default=1, min_value=1, help_text="审计日志页码")
     pageSize = serializers.IntegerField(required=False, default=20, min_value=1, max_value=DEFAULT_MAX_PAGE_SIZE, help_text="每页审计日志数量")
     search = serializers.CharField(required=False, allow_blank=True, help_text="审计日志搜索关键词")
@@ -25,6 +27,12 @@ class AuditLogQuerySerializer(serializers.Serializer):
     locale = serializers.CharField(required=False, allow_blank=True, help_text="响应语言覆盖")
 
     def __init__(self, *args, **kwargs):
+        """初始化序列化器并动态注册方括号格式的日期范围字段。
+
+        Args:
+            *args: 传递给 DRF ``Serializer`` 的位置参数。
+            **kwargs: 传递给 DRF ``Serializer`` 的关键字参数。
+        """
         super().__init__(*args, **kwargs)
         self.fields["date_range[start]"] = serializers.CharField(
             required=False,
@@ -49,6 +57,8 @@ class AuditLogQuerySerializer(serializers.Serializer):
 
 
 class AuditOperationItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """操作审计记录的响应项序列化器。"""
+
     id = serializers.IntegerField(required=False, help_text="操作审计记录 ID")
     userId = serializers.IntegerField(required=False, allow_null=True, help_text="执行操作的用户 ID")
     userName = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="执行操作的用户名")
@@ -85,6 +95,8 @@ class AuditOperationItemSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class AuditAccessItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """访问日志记录的响应项序列化器。"""
+
     id = serializers.IntegerField(required=False, help_text="访问审计记录 ID")
     userId = serializers.IntegerField(required=False, allow_null=True, help_text="访问用户 ID")
     userName = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="访问用户名")
@@ -106,6 +118,8 @@ class AuditAccessItemSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class AuditFileChangeItemSerializer(AuditAccessItemSerializer):
+    """文件变更日志记录的响应项序列化器。"""
+
     path = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="文件变更路径")
     filepath = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="文件变更路径")
     action = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="文件变更动作")
@@ -113,6 +127,8 @@ class AuditFileChangeItemSerializer(AuditAccessItemSerializer):
 
 
 class AuditSystemItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """系统日志记录的响应项序列化器。"""
+
     id = serializers.IntegerField(required=False, help_text="系统审计记录 ID")
     level = serializers.IntegerField(required=False, allow_null=True, help_text="系统审计级别")
     module = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="系统审计模块")
@@ -130,6 +146,8 @@ class AuditSystemItemSerializer(PassthroughRepresentationMixin, serializers.Seri
 
 
 class AuditSessionItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """用户与节点会话日志记录的响应项序列化器。"""
+
     id = serializers.IntegerField(required=False, help_text="终端会话审计记录 ID")
     userId = serializers.IntegerField(required=False, allow_null=True, help_text="终端会话用户 ID")
     userName = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="终端会话用户名")
@@ -152,32 +170,46 @@ class AuditSessionItemSerializer(PassthroughRepresentationMixin, serializers.Ser
 
 
 class AuditOperationPageDataSerializer(PaginationDataSerializer):
+    """操作审计记录的分页响应包装序列化器。"""
+
     list = AuditOperationItemSerializer(many=True, help_text="操作审计记录列表")
 
 
 class AuditAccessPageDataSerializer(PaginationDataSerializer):
+    """访问日志记录的分页响应包装序列化器。"""
+
     list = AuditAccessItemSerializer(many=True, help_text="访问审计记录列表")
 
 
 class AuditFileChangePageDataSerializer(PaginationDataSerializer):
+    """文件变更日志记录的分页响应包装序列化器。"""
+
     list = AuditFileChangeItemSerializer(many=True, help_text="文件变更审计记录列表")
 
 
 class AuditSystemPageDataSerializer(PaginationDataSerializer):
+    """系统日志记录的分页响应包装序列化器。"""
+
     list = AuditSystemItemSerializer(many=True, help_text="系统审计记录列表")
 
 
 class AuditSessionPageDataSerializer(PaginationDataSerializer):
+    """用户与节点会话日志记录的分页响应包装序列化器。"""
+
     list = AuditSessionItemSerializer(many=True, help_text="终端会话审计记录列表")
 
 
 class AuditRegistryCategorySerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已注册审计分类元数据的序列化器。"""
+
     id = serializers.CharField(help_text="审计分类 ID")
     labelKey = serializers.CharField(help_text="审计分类 i18n key")
     order = serializers.IntegerField(help_text="排序")
 
 
 class AuditRegistryModuleSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已注册审计模块元数据的序列化器。"""
+
     id = serializers.CharField(help_text="审计模块 ID")
     moduleId = serializers.CharField(help_text="所属 app/module ID")
     labelKey = serializers.CharField(help_text="审计模块 i18n key")
@@ -188,6 +220,8 @@ class AuditRegistryModuleSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class AuditRegistryActionSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已注册审计动作元数据的序列化器。"""
+
     id = serializers.CharField(help_text="审计动作 ID")
     auditModuleId = serializers.CharField(help_text="所属审计模块 ID")
     moduleId = serializers.CharField(help_text="所属 app/module ID")
@@ -205,6 +239,8 @@ class AuditRegistryActionSerializer(PassthroughRepresentationMixin, serializers.
 
 
 class AuditRegistryPayloadFieldSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """审计载荷字段 Schema 定义的序列化器。"""
+
     name = serializers.CharField(help_text="payload 字段名")
     type = serializers.CharField(help_text="payload 字段类型")
     labelKey = serializers.CharField(help_text="字段 i18n key")
@@ -215,6 +251,8 @@ class AuditRegistryPayloadFieldSerializer(PassthroughRepresentationMixin, serial
 
 
 class AuditRegistryListColumnSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """审计载荷列表扩展列定义的序列化器。"""
+
     key = serializers.CharField(help_text="列表列对应的 payload 字段名")
     labelKey = serializers.CharField(help_text="列表列 i18n key")
     width = serializers.IntegerField(required=False, help_text="建议列宽")
@@ -224,6 +262,8 @@ class AuditRegistryListColumnSerializer(PassthroughRepresentationMixin, serializ
 
 
 class AuditRegistryPayloadSchemaSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """已注册审计载荷 Schema 元数据的序列化器。"""
+
     schemaId = serializers.CharField(help_text="payload schema ID")
     version = serializers.IntegerField(help_text="payload schema 版本")
     fields = AuditRegistryPayloadFieldSerializer(many=True, help_text="payload 字段声明")
@@ -233,6 +273,8 @@ class AuditRegistryPayloadSchemaSerializer(PassthroughRepresentationMixin, seria
 
 
 class AuditRegistryDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """聚合全部审计注册元数据的响应序列化器。"""
+
     categories = AuditRegistryCategorySerializer(many=True, help_text="审计分类列表")
     modules = AuditRegistryModuleSerializer(many=True, help_text="审计模块列表")
     actions = AuditRegistryActionSerializer(many=True, help_text="审计动作列表")

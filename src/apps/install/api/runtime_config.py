@@ -45,6 +45,14 @@ DEFAULT_CONTAINER_REGISTRY_SETTINGS = {
 
 
 def normalize_database_config(data: dict | None) -> dict:
+    """将原始数据库配置输入规范化为统一字典。
+
+    Args:
+        data: 原始数据库配置字典或 None。
+
+    Returns:
+        填充默认端口后的规范化数据库配置字典。
+    """
     data = data or {}
     db_type = data['type'] if data.get('type') is not None else 'sqlite'
     if db_type == 'sqlite':
@@ -63,6 +71,14 @@ def normalize_database_config(data: dict | None) -> dict:
 
 
 def normalize_redis_config(data: dict | None) -> dict:
+    """将原始 Redis 配置输入规范化为统一字典。
+
+    Args:
+        data: 原始 Redis 配置字典或 None。
+
+    Returns:
+        规范化后的 Redis 配置字典；未提供时返回空字典。
+    """
     data = data or {}
     if not data:
         return {}
@@ -75,6 +91,14 @@ def normalize_redis_config(data: dict | None) -> dict:
 
 
 def normalize_s3_config(data: dict | None) -> dict:
+    """将原始 S3 配置输入规范化为统一字典。
+
+    Args:
+        data: 原始 S3 配置字典或 None。
+
+    Returns:
+        规范化后的 S3 配置字典；未提供时返回空字典。
+    """
     data = data or {}
     if not data:
         return {}
@@ -99,6 +123,14 @@ def normalize_s3_config(data: dict | None) -> dict:
 
 
 def normalize_tdengine_config(data: dict | None) -> dict:
+    """将原始 TDengine 配置输入规范化为统一字典。
+
+    Args:
+        data: 原始 TDengine 配置字典或 None。
+
+    Returns:
+        规范化后的 TDengine 配置字典；未提供时返回空字典。
+    """
     data = data or {}
     if not data:
         return {}
@@ -113,6 +145,14 @@ def normalize_tdengine_config(data: dict | None) -> dict:
 
 
 def normalize_container_registry_config(data: dict | None) -> dict:
+    """将原始容器镜像仓库配置输入规范化为统一字典。
+
+    Args:
+        data: 原始镜像仓库配置字典或 None。
+
+    Returns:
+        规范化后的镜像仓库配置字典；未提供时返回空字典。
+    """
     data = data or {}
     if not data:
         return {}
@@ -128,7 +168,14 @@ def normalize_container_registry_config(data: dict | None) -> dict:
 
 
 def extract_s3_config(data: dict) -> dict:
-    """提取安装载荷中的 S3 存储配置；旧字段名 `minio` 兼容读取。"""
+    """提取安装载荷中的 S3 存储配置；旧字段名 ``minio`` 兼容读取。
+
+    Args:
+        data: 安装请求载荷字典。
+
+    Returns:
+        规范化后的 S3 配置字典；未提供时返回空字典。
+    """
     external_data = data.get('external') or {}
     if data.get('s3'):
         return normalize_s3_config(data.get('s3'))
@@ -146,6 +193,14 @@ def extract_s3_config(data: dict) -> dict:
 
 
 def extract_tdengine_config(data: dict) -> dict:
+    """从安装载荷中提取 TDengine 配置。
+
+    Args:
+        data: 安装请求载荷字典。
+
+    Returns:
+        规范化后的 TDengine 配置字典；未提供时返回空字典。
+    """
     external_data = data.get('external') or {}
     if data.get('tdengine'):
         return normalize_tdengine_config(data.get('tdengine'))
@@ -159,6 +214,14 @@ def extract_tdengine_config(data: dict) -> dict:
 
 
 def extract_container_registry_config(data: dict) -> dict:
+    """从安装载荷中提取容器镜像仓库配置。
+
+    Args:
+        data: 安装请求载荷字典。
+
+    Returns:
+        规范化后的镜像仓库配置字典；未提供时返回空字典。
+    """
     external_data = data.get('external') or {}
     if data.get('container_registry'):
         return normalize_container_registry_config(data.get('container_registry'))
@@ -185,6 +248,12 @@ def _ensure_django52_database_defaults(database_settings: dict) -> dict:
     ``connections.settings``，绕过 ``ConnectionHandler.configure_settings`` 的
     缺省填充；postgresql 后端在 ``ensure_connection`` 直接索引 ``TIME_ZONE``、
     ``pool`` 直接索引 ``OPTIONS``，缺失时首装 migrate 即 KeyError。
+
+    Args:
+        database_settings: 待原地补齐缺省键的数据库设置字典。
+
+    Returns:
+        补齐后的数据库设置字典。
     """
     database_settings.setdefault('ATOMIC_REQUESTS', False)
     database_settings.setdefault('AUTOCOMMIT', True)
@@ -198,6 +267,14 @@ def _ensure_django52_database_defaults(database_settings: dict) -> dict:
 
 
 def build_database_settings(database_config: dict | None) -> dict:
+    """构建 Django ``DATABASES['default']`` 配置字典。
+
+    Args:
+        database_config: 原始或规范化后的数据库配置字典或 None。
+
+    Returns:
+        符合 Django 格式要求的数据库设置字典。
+    """
     database_config = normalize_database_config(database_config)
     db_type = database_config.get('type', 'sqlite')
 
@@ -233,6 +310,14 @@ def build_database_settings(database_config: dict | None) -> dict:
 
 
 def build_cache_settings(redis_config: dict | None) -> dict:
+    """构建适用于 Redis 的 Django ``CACHES['default']`` 配置字典。
+
+    Args:
+        redis_config: 原始或规范化后的 Redis 配置字典或 None。
+
+    Returns:
+        Django Redis 缓存设置字典。
+    """
     redis_config = normalize_redis_config(redis_config)
     redis_url = build_redis_url(redis_config) if redis_config else 'redis://localhost:6379'
     return {
@@ -242,6 +327,14 @@ def build_cache_settings(redis_config: dict | None) -> dict:
 
 
 def build_s3_settings(s3_config: dict | None) -> dict:
+    """构建运行时 ``settings.S3`` 配置字典。
+
+    Args:
+        s3_config: 原始或规范化后的 S3 配置字典或 None。
+
+    Returns:
+        运行时 S3 设置字典。
+    """
     s3_config = normalize_s3_config(s3_config)
     from src.util.s3Utils import assert_not_guarded_bucket
     assert_not_guarded_bucket(s3_config.get('bucket', 'file-distribution'))
@@ -258,6 +351,14 @@ def build_s3_settings(s3_config: dict | None) -> dict:
 
 
 def build_tdengine_settings(tdengine_config: dict | None) -> dict:
+    """构建运行时 ``settings.TDENGINE`` 配置字典。
+
+    Args:
+        tdengine_config: 原始或规范化后的 TDengine 配置字典或 None。
+
+    Returns:
+        运行时 TDengine 设置字典。
+    """
     tdengine_config = normalize_tdengine_config(tdengine_config)
     return {
         # 空 URL 即主库模式（遥测写降级表，不做 TDengine 回迁）。
@@ -270,6 +371,14 @@ def build_tdengine_settings(tdengine_config: dict | None) -> dict:
 
 
 def build_container_registry_settings(container_registry_config: dict | None) -> dict:
+    """构建运行时 ``settings.CONTAINER_REGISTRY`` 配置字典。
+
+    Args:
+        container_registry_config: 原始或规范化后的镜像仓库配置字典或 None。
+
+    Returns:
+        运行时镜像仓库设置字典。
+    """
     container_registry_config = normalize_container_registry_config(container_registry_config)
     return {
         'HOST': container_registry_config.get('host', 'localhost:5000'),
@@ -282,6 +391,14 @@ def build_container_registry_settings(container_registry_config: dict | None) ->
 
 
 def build_config_to_save(data: dict) -> dict:
+    """构建待持久化并激活的完整安装配置字典。
+
+    Args:
+        data: 安装请求载荷字典。
+
+    Returns:
+        附带新生成安全密钥的规范化配置字典。
+    """
     database_data = normalize_database_config(data.get('database'))
     redis_data = normalize_redis_config(data.get('redis'))
     s3_data = extract_s3_config(data)
@@ -301,7 +418,7 @@ def build_config_to_save(data: dict) -> dict:
             # 缺了它就只能回落到 SECRET_KEY 派生，而 SECRET_KEY 会在重装时轮换，
             # 导致既有密文全部不可读。
             'config_encryption_key': generate_config_encryption_key(),
-            # 节点插件 bundle 的 Ed25519 发布私钥；安装时生成并随 config.json 加密持久化，
+            # 节点插件 bundle 的发布私钥；安装时生成并随 config.json 加密持久化，
             # 使生产环境无需额外注入 PLUGIN_BUNDLE_SIGNING_* 即可完成节点安装。
             'bundle_signing_private_key': generate_bundle_signing_private_key(),
         },
@@ -318,6 +435,11 @@ def build_config_to_save(data: dict) -> dict:
 
 
 def apply_runtime_config(config: dict):
+    """在运行时原地切换数据库、缓存、Channel 层、存储、遥测与 JWT 设置。
+
+    Args:
+        config: 待激活的安装配置字典。
+    """
     database_settings = build_database_settings(config.get('database'))
     cache_settings = build_cache_settings(config.get('redis'))
     redis_url = config.get('redis', {}).get('url') or (build_redis_url(config.get('redis') or {}) if config.get('redis') else 'redis://localhost:6379')
@@ -359,6 +481,11 @@ def apply_runtime_config(config: dict):
 
 
 def apply_runtime_services(config: dict):
+    """仅切换非数据库的运行时服务设置，不更换当前数据库连接。
+
+    Args:
+        config: 待激活的安装配置字典。
+    """
     settings.DB_TABLE_PREFIX = config.get('database', {}).get('prefix', '')
     set_table_prefix(settings.DB_TABLE_PREFIX)
 
@@ -388,6 +515,11 @@ def apply_runtime_services(config: dict):
 
 
 def capture_runtime_config() -> dict:
+    """快照当前运行时服务配置，以便安装失败时回滚。
+
+    Returns:
+        包含可变运行时服务配置的深拷贝字典。
+    """
     return {
         'database': copy.deepcopy(settings.DATABASES.get('default')),
         'db_table_prefix': settings.DB_TABLE_PREFIX,
@@ -400,6 +532,11 @@ def capture_runtime_config() -> dict:
 
 
 def restore_runtime_config(snapshot: dict):
+    """从安装前捕获的快照恢复运行时服务设置。
+
+    Args:
+        snapshot: ``capture_runtime_config`` 返回的配置快照字典。
+    """
     connections.close_all()
     settings.DATABASES['default'] = snapshot['database']
     settings.DB_TABLE_PREFIX = snapshot.get('db_table_prefix', '')
@@ -429,6 +566,7 @@ def restore_runtime_config(snapshot: dict):
 
 
 def _refresh_tdengine_client():
+    """在配置变更后重新初始化共享 TDengine 客户端。"""
     try:
         from src.apps.tdengine.client import tdengine_client
         tdengine_client.reconfigure()

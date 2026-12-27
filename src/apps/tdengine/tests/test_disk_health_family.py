@@ -19,10 +19,12 @@ class DiskHealthFallbackTests(TransactionTestCase):
     """
 
     def setUp(self) -> None:
+        """初始化测试用节点 UUID 与固定采样时间。"""
         self.node_uuid = "11111111-2222-3333-4444-555555555555"
         self.ts = datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime_timezone.utc)
 
     def test_write_and_query_roundtrip(self) -> None:
+        """验证磁盘健康降级写入后可按时间窗口查询回读。"""
         fallback.write_disk_health_batch(
             node_uuid=self.node_uuid,
             samples=[{
@@ -43,6 +45,7 @@ class DiskHealthFallbackTests(TransactionTestCase):
         self.assertEqual(rows[0]["status_code"], 1)
 
     def test_missing_metrics_stay_null_not_zero(self) -> None:
+        """验证缺失的磁盘健康指标保存为 NULL 而非 0。"""
         fallback.write_disk_health_batch(
             node_uuid=self.node_uuid,
             samples=[{"device_fingerprint": "b" * 32, "temperature_c": None}],
@@ -54,6 +57,7 @@ class DiskHealthFallbackTests(TransactionTestCase):
         self.assertIsNone(row.power_on_hours)
 
     def test_same_device_same_ts_is_idempotent(self) -> None:
+        """验证同一设备在同一采样时间戳重复写入保持幂等。"""
         for _ in range(2):
             fallback.write_disk_health_batch(
                 node_uuid=self.node_uuid,
@@ -63,6 +67,7 @@ class DiskHealthFallbackTests(TransactionTestCase):
         self.assertEqual(TelemetryNodeDiskHealth.objects.filter(node_uuid=self.node_uuid).count(), 1)
 
     def test_sample_without_fingerprint_skipped(self) -> None:
+        """验证缺少设备指纹的样本会被跳过。"""
         fallback.write_disk_health_batch(
             node_uuid=self.node_uuid,
             samples=[{"temperature_c": 40}],
@@ -71,6 +76,7 @@ class DiskHealthFallbackTests(TransactionTestCase):
         self.assertEqual(TelemetryNodeDiskHealth.objects.count(), 0)
 
     def test_query_family_writes_to_fallback_when_degraded(self) -> None:
+        """验证降级模式下门面接口将磁盘健康采样写入降级表。"""
         asyncio.run(TDengineQuery.write_disk_health_samples(
             self.node_uuid,
             [{
@@ -88,6 +94,7 @@ class DiskHealthFallbackTests(TransactionTestCase):
         self.assertEqual(row.status_code, 2)
 
     def test_empty_samples_is_noop(self) -> None:
+        """验证空采样列表直接成功返回且不写库。"""
         self.assertTrue(asyncio.run(
             TDengineQuery.write_disk_health_samples(self.node_uuid, [], self.ts)
         ))

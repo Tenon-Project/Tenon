@@ -49,7 +49,11 @@ class FamilyMigrationResult:
 
 
 def _family_models() -> dict:
-    """回迁族与模型的映射（顺序仅影响处理次序）。"""
+    """回迁族与模型的映射（顺序仅影响处理次序）。
+
+    Returns:
+        遥测族名称到对应降级 ORM 模型类的字典。
+    """
     from src.apps.tdengine.models import TelemetryNodeDiskHealth
 
     return {
@@ -69,6 +73,9 @@ async def _replay_node_usage_batch(rows) -> list[int]:
     TDengine 的 ``write_node_usage_batch`` 不直接接受毫秒 ts，这里用
     ``write_node_usage`` 等单族接口并附显式时间戳。同 ts 多族数据属于
     同一采样时刻，逐行重放即可。
+
+    Args:
+        rows: 待回放的节点使用率降级行集合。
 
     Returns:
         list[int]: **成功回放的行 id**。必须按 id 精确删除，不能用
@@ -96,6 +103,14 @@ async def _replay_node_usage_batch(rows) -> list[int]:
 
 
 async def _replay_cpu_core(rows) -> list[int]:
+    """按原时间戳逐行重放每核 CPU 使用率降级行。
+
+    Args:
+        rows: 待回放的 CPU 核心降级行集合。
+
+    Returns:
+        成功回放的降级行 ID 列表。
+    """
     succeeded: list[int] = []
     for row in rows:
         ok = await TDengineQuery.write_cpu_core_usage(
@@ -111,6 +126,14 @@ async def _replay_cpu_core(rows) -> list[int]:
 
 
 async def _replay_network(rows) -> list[int]:
+    """按原时间戳逐行重放网卡流量降级行。
+
+    Args:
+        rows: 待回放的网络流量降级行集合。
+
+    Returns:
+        成功回放的降级行 ID 列表。
+    """
     succeeded: list[int] = []
     for row in rows:
         ok = await TDengineQuery.write_network_usage(
@@ -127,6 +150,14 @@ async def _replay_network(rows) -> list[int]:
 
 
 async def _replay_accelerator(rows) -> list[int]:
+    """按原时间戳逐行重放加速器指标降级行，不覆盖主使用率行。
+
+    Args:
+        rows: 待回放的加速器降级行集合。
+
+    Returns:
+        成功回放的降级行 ID 列表。
+    """
     succeeded: list[int] = []
     for row in rows:
         ok = await TDengineQuery.write_node_usage_batch(
@@ -170,6 +201,9 @@ async def _replay_accelerator(rows) -> list[int]:
 async def _replay_accelerator_process(rows) -> list[int]:
     """按 node_uuid 分组重放按进程加速器采样。
 
+    Args:
+        rows: 待回放的按进程加速器降级行集合。
+
     Returns:
         list[int]: 成功回放的行 id（按批返回条数映射回该节点的原始行，
         因为 TDengine 侧对同一 node 的批写入是按样本逐条处理的）。
@@ -208,6 +242,9 @@ async def _replay_accelerator_process(rows) -> list[int]:
 async def _replay_plugin_metric(rows) -> list[int]:
     """重放插件指标。
 
+    Args:
+        rows: 待回放的插件指标降级行集合。
+
     Returns:
         list[int]: 成功回放的行 id。逐条判定（``write_plugin_metric`` 单条
         返回 bool），避免按批计数错位。
@@ -237,6 +274,9 @@ async def _replay_disk_health(rows) -> list[int]:
 
     逐条判定成功：``write_disk_health_samples`` 返回整批 bool，按批计数会在
     部分失败时错位删除。这里按设备逐条重放并附原时间戳。
+
+    Args:
+        rows: 待回放的磁盘健康降级行集合。
 
     Returns:
         list[int]: 成功回放的行 id。
@@ -273,7 +313,14 @@ _REPLAYERS = {
 
 
 def _ms_to_datetime(ms: int):
-    """毫秒时间戳转 aware datetime（UTC），供写入接口附显式时间。"""
+    """毫秒时间戳转 aware datetime（UTC），供写入接口附显式时间。
+
+    Args:
+        ms: Unix 毫秒时间戳。
+
+    Returns:
+        带 UTC 时区的 ``datetime`` 对象。
+    """
     from datetime import datetime, timezone
 
     return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc)
@@ -311,6 +358,13 @@ def _quarantine_reason(family: str, row) -> str | None:
 
     这些行如果继续留在待回迁队列，每轮恢复都会重复失败；必须隔离而不是
     让单条脏数据永久占据批次。
+
+    Args:
+        family: 遥测族标识。
+        row: 降级表 ORM 行实例。
+
+    Returns:
+        隔离原因字符串；行合法可尝试回放时返回 None。
     """
     if family != "plugin_metric":
         node_uuid = str(row.node_uuid or "").strip()
@@ -413,7 +467,14 @@ async def migrate_pending(batch_size: int = DEFAULT_BATCH_SIZE, *, dry_run: bool
 
 
 async def recover_batch(batch_size: int = DEFAULT_BATCH_SIZE) -> list[FamilyMigrationResult] | None:
-    """在同一调度锁租期内完成探测和一轮回迁。"""
+    """在同一调度锁租期内完成探测和一轮回迁。
+
+    Args:
+        batch_size: 每族每轮处理的行数上限。
+
+    Returns:
+        各族回迁结果列表；TDengine 探测仍不可用时返回 None。
+    """
     from src.apps.tdengine.client import tdengine_client
 
     async with asyncio.timeout(RECOVERY_JOB_TIMEOUT):
@@ -426,7 +487,11 @@ async def recover_batch(batch_size: int = DEFAULT_BATCH_SIZE) -> list[FamilyMigr
 
 
 def run_recovery_job() -> dict:
-    """调度任务入口：探测恢复并执行有界回迁。"""
+    """调度任务入口：探测恢复并执行有界回迁。
+
+    Returns:
+        包含执行状态及各族已回迁/隔离/失败统计的字典。
+    """
     if not degradation.is_tdengine_enabled():
         return {"status": "unconfigured"}
     try:
@@ -445,7 +510,11 @@ def run_recovery_job() -> dict:
 
 
 def run_retention_job() -> dict:
-    """保留期清理任务：仅未配置 TDengine（主库常驻）时清理降级表。"""
+    """保留期清理任务：仅未配置 TDengine（主库常驻）时清理降级表。
+
+    Returns:
+        包含任务状态及删除行数（未跳过时）的字典。
+    """
     from src.apps.tdengine.config import get_tdengine_config
 
     if degradation.is_tdengine_enabled():
@@ -458,7 +527,11 @@ def run_retention_job() -> dict:
 
 
 def _retention_keep_days() -> int:
-    """读取保留天数（独立函数便于测试替换配置来源）。"""
+    """读取保留天数（独立函数便于测试替换配置来源）。
+
+    Returns:
+        降级表数据保留天数。
+    """
     from src.apps.tdengine.config import get_tdengine_config
 
     return int(get_tdengine_config().get("keep_days") or 180)

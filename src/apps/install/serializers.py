@@ -3,6 +3,8 @@ from src.util.response_serializers import PassthroughRepresentationMixin, respon
 
 
 class DatabaseConfigSerializer(serializers.Serializer):
+    """安装时提交的数据库连接配置序列化器。"""
+
     type = serializers.ChoiceField(
         choices=("sqlite", "mysql", "oceanbase", "postgresql"),
         required=False,
@@ -19,6 +21,8 @@ class DatabaseConfigSerializer(serializers.Serializer):
 
 
 class RedisConfigSerializer(serializers.Serializer):
+    """安装时提交的 Redis 连接配置序列化器。"""
+
     host = serializers.CharField(required=False, allow_blank=True, help_text="安装时 Redis 主机地址")
     port = serializers.IntegerField(required=False, min_value=1, max_value=65535, help_text="安装时 Redis 端口")
     password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="安装时 Redis 密码")
@@ -27,6 +31,8 @@ class RedisConfigSerializer(serializers.Serializer):
 
 
 class AdminConfigSerializer(serializers.Serializer):
+    """初始管理员账户信息序列化器。"""
+
     username = serializers.CharField(
         required=True,
         allow_blank=False,
@@ -46,11 +52,15 @@ class AdminConfigSerializer(serializers.Serializer):
 
 
 class BasicConfigSerializer(serializers.Serializer):
+    """安装时提交的基础站点设置序列化器。"""
+
     website_name = serializers.CharField(required=True, allow_blank=False, max_length=50, help_text="初始化站点名称")
     website_url = serializers.CharField(required=False, allow_blank=True, help_text="初始化站点访问地址")
 
 
 class SecurityConfigSerializer(serializers.Serializer):
+    """初始安全策略配置序列化器。"""
+
     password_level = serializers.IntegerField(
         required=False,
         min_value=1,
@@ -97,6 +107,8 @@ class SecurityConfigSerializer(serializers.Serializer):
 
 
 class EmailConfigSerializer(serializers.Serializer):
+    """SMTP 邮件配置及测试发送参数序列化器。"""
+
     email_host = serializers.CharField(required=False, allow_blank=True, help_text="安装邮件服务器地址")
     email_port = serializers.IntegerField(required=False, min_value=1, max_value=65535, help_text="安装邮件服务器端口")
     email_username = serializers.CharField(required=False, allow_blank=True, help_text="安装邮件账号用户名")
@@ -108,6 +120,8 @@ class EmailConfigSerializer(serializers.Serializer):
 
 
 class S3ConfigSerializer(serializers.Serializer):
+    """S3 兼容对象存储配置序列化器。"""
+
     endpoint = serializers.CharField(required=False, allow_blank=True, help_text="安装 S3 存储内部访问地址")
     public_endpoint = serializers.CharField(required=False, allow_blank=True, help_text="安装 S3 存储公网访问地址")
     access_key = serializers.CharField(required=False, allow_blank=True, help_text="安装 S3 存储 Access Key")
@@ -118,6 +132,8 @@ class S3ConfigSerializer(serializers.Serializer):
 
 
 class TDengineConfigSerializer(serializers.Serializer):
+    """TDengine REST 连接与数据保留策略序列化器。"""
+
     url = serializers.CharField(required=False, allow_blank=True, help_text="安装 TDengine REST 地址")
     user = serializers.CharField(required=False, allow_blank=True, help_text="安装 TDengine 用户名")
     password = serializers.CharField(required=False, allow_blank=True, write_only=True, help_text="安装 TDengine 密码")
@@ -126,6 +142,8 @@ class TDengineConfigSerializer(serializers.Serializer):
 
 
 class ContainerRegistryConfigSerializer(serializers.Serializer):
+    """容器镜像仓库配置序列化器。"""
+
     host = serializers.CharField(required=False, allow_blank=True, help_text="安装镜像仓库主机")
     scheme = serializers.CharField(required=False, allow_blank=True, help_text="安装镜像仓库访问协议")
     service_url = serializers.CharField(required=False, allow_blank=True, help_text="安装镜像仓库服务地址")
@@ -135,6 +153,8 @@ class ContainerRegistryConfigSerializer(serializers.Serializer):
 
 
 class ExternalServicesSerializer(serializers.Serializer):
+    """嵌套或旧版扁平格式外部服务配置序列化器。"""
+
     email = EmailConfigSerializer(required=False, allow_null=True, help_text="安装外部邮件服务配置")
     s3 = S3ConfigSerializer(required=False, allow_null=True, help_text="安装外部 S3 存储服务配置")
     minio = S3ConfigSerializer(required=False, allow_null=True, help_text="旧字段名兼容：安装外部 S3 存储服务配置")
@@ -170,12 +190,22 @@ class ExternalServicesSerializer(serializers.Serializer):
     )
 
     def to_internal_value(self, data):
+        """对旧版扁平载荷直接透传，对嵌套载荷执行常规校验。
+
+        Args:
+            data: 原始请求载荷映射。
+
+        Returns:
+            校验后或原样透传的字典。
+        """
         if data and not any(key in data for key in ("email", "s3", "minio", "tdengine")):
             return dict(data)
         return super().to_internal_value(data)
 
 
 class InstallCheckEnvSerializer(serializers.Serializer):
+    """环境连通性检测请求序列化器。"""
+
     database = DatabaseConfigSerializer(required=False, allow_null=True, help_text="安装环境检测数据库配置")
     redis = RedisConfigSerializer(required=False, allow_null=True, help_text="安装环境检测 Redis 配置")
     s3 = S3ConfigSerializer(required=False, allow_null=True, help_text="安装环境检测 S3 存储配置")
@@ -185,6 +215,8 @@ class InstallCheckEnvSerializer(serializers.Serializer):
 
 
 class InstallCompleteSerializer(InstallCheckEnvSerializer):
+    """完成最终安装提交的请求序列化器。"""
+
     admin = AdminConfigSerializer(required=True, help_text="安装完成时管理员配置")
     basic = BasicConfigSerializer(required=True, help_text="安装完成时基础站点配置")
     security = SecurityConfigSerializer(required=False, help_text="安装完成时安全配置")
@@ -192,6 +224,8 @@ class InstallCompleteSerializer(InstallCheckEnvSerializer):
 
 
 class InstallInitialDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """安装向导预填初始表单数据的响应序列化器。"""
+
     admin = AdminConfigSerializer(required=False, help_text="安装初始化管理员配置")
     basic = BasicConfigSerializer(required=False, help_text="安装初始化站点配置")
     database = DatabaseConfigSerializer(required=False, help_text="安装初始化数据库配置")
@@ -205,12 +239,16 @@ class InstallInitialDataSerializer(PassthroughRepresentationMixin, serializers.S
 
 
 class InstallEnvCheckItemSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """单项环境检测结果的响应序列化器。"""
+
     name = serializers.CharField(required=False, allow_blank=True, help_text="环境检测项名称")
     status = serializers.CharField(required=False, allow_blank=True, help_text="环境检测项状态")
     detail = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="环境检测项详情")
 
 
 class InstallDatabaseHasContentSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """非空数据库中已有表名列表的响应序列化器。"""
+
     tables = serializers.ListField(
         child=serializers.CharField(help_text="已存在的数据表名称"),
         required=False,
@@ -220,6 +258,8 @@ class InstallDatabaseHasContentSerializer(PassthroughRepresentationMixin, serial
 
 
 class InstallStatusDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """系统安装状态与进度快照的响应序列化器。"""
+
     installed = serializers.BooleanField(required=False, help_text="系统是否已完成安装")
     installing = serializers.BooleanField(required=False, help_text="系统安装是否正在进行")
     webSite_name = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="站点名称")

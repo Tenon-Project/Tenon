@@ -1,1 +1,1 @@
-"""Worker service layer."""
+"""Worker 服务层。"""

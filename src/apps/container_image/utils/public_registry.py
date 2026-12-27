@@ -23,13 +23,33 @@ REFERENCE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,511}$")
 
 
 class RegistryImportError(RuntimeError):
+    """公网镜像仓库导入异常，携带国际化消息键和参数。"""
+
     def __init__(self, message: str, msg_key: str = "api.containerImage.importFailed", msg_params: dict | None = None):
+        """初始化导入异常。
+
+        Args:
+            message: 错误详情文本。
+            msg_key: 国际化消息键。
+            msg_params: 国际化消息模板参数。
+        """
         super().__init__(message)
         self.msg_key = msg_key
         self.msg_params = msg_params or {}
 
 
 def parse_image_reference(reference: str) -> dict:
+    """解析公网容器镜像引用并执行出站安全校验。
+
+    Args:
+        reference: 原始镜像引用字符串（如 ``nginx:latest`` 或 ``host/repo@sha256:...``）。
+
+    Returns:
+        包含 ``registry``、``repository``、``tag``、``digest`` 和 ``reference`` 的字典。
+
+    Raises:
+        RegistryImportError: 镜像引用格式非法、缺少仓库或主机存在 SSRF 风险。
+    """
     reference = (reference or "").strip()
     if not reference or "://" in reference or not REFERENCE_RE.match(reference):
         raise RegistryImportError("镜像引用格式不正确", "api.containerImage.sourceReferenceInvalid")
@@ -77,6 +97,14 @@ def parse_image_reference(reference: str) -> dict:
 
 
 def _parse_www_authenticate(header: str) -> dict:
+    """解析 Docker Registry 返回的 ``WWW-Authenticate`` 响应头。
+
+    Args:
+        header: ``WWW-Authenticate`` 头内容。
+
+    Returns:
+        包含认证方案及参数键值对的字典。
+    """
     if not header:
         return {}
     scheme, _, params = header.partition(" ")
@@ -109,6 +137,14 @@ class PublicRegistryClient:
     """
 
     def __init__(self, registry: str, repository: str, *, username: str = "", password: str = ""):
+        """初始化公网镜像仓库客户端。
+
+        Args:
+            registry: 仓库主机地址。
+            repository: 仓库路径名。
+            username: 可选认证用户名。
+            password: 可选认证密码。
+        """
         self.registry = registry
         self.repository = repository
         self.base_url = f"https://{registry}"
@@ -118,11 +154,24 @@ class PublicRegistryClient:
         self.password = password
 
     def clone(self):
+        """克隆当前客户端以供并发工作线程独立使用连接会话。
+
+        Returns:
+            共享认证配置与缓存 token 的新 ``PublicRegistryClient`` 实例。
+        """
         client = PublicRegistryClient(self.registry, self.repository, username=self.username, password=self.password)
         client.token = self.token
         return client
 
     def _headers(self, accept: str | None = None) -> dict:
+        """构建请求头，按需附加 ``Accept`` 和 Bearer Token。
+
+        Args:
+            accept: 可选 ``Accept`` 媒体类型头。
+
+        Returns:
+            HTTP 请求头字典。
+        """
         headers = {}
         if accept:
             headers["Accept"] = accept
@@ -133,12 +182,17 @@ class PublicRegistryClient:
     def _request(self, method: str, path: str, *, accept: str | None = None, stream: bool = False):
         """向公网镜像仓库发起 HTTP 请求（禁用自动重定向，手动校验重定向目标）。
 
-        :param method: HTTP 方法
-        :param path: 请求路径
-        :param accept: Accept 头
-        :param stream: 是否以流方式读取响应
-        :return: HTTP 响应对象
-        :raises RegistryImportError: 请求失败或重定向目标不安全时抛出
+        Args:
+            method: HTTP 方法。
+            path: 请求路径。
+            accept: Accept 头。
+            stream: 是否以流方式读取响应。
+
+        Returns:
+            HTTP 响应对象。
+
+        Raises:
+            RegistryImportError: 请求失败或重定向目标不安全时抛出。
         """
         url = f"{self.base_url}{path}"
         response = self.session.request(
@@ -182,8 +236,11 @@ class PublicRegistryClient:
         当配置了 username/password 时，在请求 token 时携带 Basic Auth，
         使 Docker Hub 等仓库的认证拉取生效。
 
-        :param header: WWW-Authenticate 响应头
-        :raises RegistryImportError: 鉴权信息不完整或 realm 地址不安全时抛出
+        Args:
+            header: WWW-Authenticate 响应头。
+
+        Raises:
+            RegistryImportError: 鉴权信息不完整或 realm 地址不安全时抛出。
         """
         challenge = _parse_www_authenticate(header)
         realm = challenge.get("realm")
@@ -211,6 +268,14 @@ class PublicRegistryClient:
             raise RegistryImportError("公网镜像仓库Token为空", "api.containerImage.publicRegistryTokenEmpty")
 
     def get_manifest(self, reference: str) -> tuple[bytes, str, str]:
+        """拉取指定标签或摘要对应的 Manifest。
+
+        Args:
+            reference: 镜像标签或摘要。
+
+        Returns:
+            ``(manifest_bytes, media_type, docker_content_digest)`` 三元组。
+        """
         path = f"/v2/{quote(self.repository, safe='/')}/manifests/{quote(reference, safe=':@')}"
         response = self._request("GET", path, accept=MANIFEST_ACCEPT)
         data = response.content
@@ -220,6 +285,17 @@ class PublicRegistryClient:
         return data, media_type, digest
 
     def copy_blob_to_s3(self, digest: str) -> tuple[str, int]:
+        """将远端仓库中的 Blob 流式写入 S3 对象存储。
+
+        Args:
+            digest: 目标 Blob 摘要。
+
+        Returns:
+            ``(object_name, size)`` 二元组；对象已存在时大小返回 ``-1``。
+
+        Raises:
+            RegistryImportError: 写入 S3 失败时抛出。
+        """
         object_name = registry_blob_object(digest)
         if file_exists_in_s3(object_name):
             return object_name, -1
@@ -241,6 +317,14 @@ class PublicRegistryClient:
 
 
 def default_target_from_source(reference: str) -> tuple[str, str]:
+    """根据源镜像引用推导本地仓库中的默认目标仓库与标签。
+
+    Args:
+        reference: 公网源镜像引用。
+
+    Returns:
+        ``(repository, tag)`` 二元组。
+    """
     parsed = parse_image_reference(reference)
     repository = parsed["repository"]
     if parsed["registry"] != "registry-1.docker.io":

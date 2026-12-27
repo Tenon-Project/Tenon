@@ -8,7 +8,7 @@ _REGISTERED = False
 
 
 def register_audit_subscribers() -> None:
-    """注册 core AuditPublisher 的落库消费者。"""
+    """注册核心 ``AuditPublisher`` 事件的落库订阅消费者。"""
     global _REGISTERED
     if _REGISTERED:
         return
