@@ -281,6 +281,7 @@ def execute_repair_command(
         mark_delegation_consumed(str(identity.delegation_id))
 
         def _enqueue() -> None:
+            """事务提交后把修复命令入队；入队失败则把命令标记为失败。"""
             try:
                 worker_task_id = TaskQueue.enqueue(
                     queue="node-install",
