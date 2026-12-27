@@ -74,6 +74,7 @@ def test_search_reaches_old_sessions_without_cross_owner_leak(users:tuple[User,U
 
 
 def test_title_matches_cannot_hide_content_and_repeated_messages_do_not_fill_results(users)->None:
+    """内容命中优先于标题命中；同一会话只出现一次，命中消息取最新一条。"""
     owner,other,_=users
     content=repo.create_session(owner,title="集群检查")
     first=repo.append_message(content.pk,role="user",content="先检查交换机端口")

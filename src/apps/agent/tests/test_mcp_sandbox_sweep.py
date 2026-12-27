@@ -1,4 +1,4 @@
-"""P1-11 MCP 沙箱孤儿容器清扫测试。
+"""针对 MCP 沙箱孤儿容器的清扫测试（P1-11）。
 
 ``run_stdio_session`` 的 finally 会按名字 ``docker kill`` 自己的容器，但
 执行进程被 ``kill -9``（worker 崩溃 / OOM）时 finally 不会执行，容器由
@@ -28,26 +28,30 @@ class _FakeDocker:
     """按序号响应 docker 子进程调用的替身（记录全部 argv）。"""
 
     def __init__(self, ps_output: str, inspect_output: str, ps_fail: bool = False):
+        """初始化替身：配置 ps/inspect 的预置输出与 ps 失败开关。"""
         self.calls: list[list[str]] = []
         self._ps_output = ps_output
         self._inspect_output = inspect_output
         self._ps_fail = ps_fail
 
     def run(self, argv: list[str], **_kwargs: object):
+        """执行 docker 子命令：记录 argv 并按子命令返回预置输出。"""
         self.calls.append(list(argv))
         if argv[1] == "ps":
             rc = 1 if self._ps_fail else 0
             return type("R", (), {"returncode": rc, "stdout": self._ps_output.encode()})()
         if argv[1] == "inspect":
             return type("R", (), {"returncode": 0, "stdout": self._inspect_output.encode()})()
-        # rm -f
+        # 其余分支为 rm -f 强制删除
         return type("R", (), {"returncode": 0, "stdout": b""})()
 
     def rm_calls(self) -> list[str]:
+        """收集所有 rm 调用针对的容器名。"""
         return [argv[3] for argv in self.calls if argv[1] == "rm"]
 
 
 def _patch_docker(monkeypatch, fake: _FakeDocker) -> None:
+    """把 subprocess.run 换成替身，拦截全部 docker 调用。"""
     monkeypatch.setattr("src.apps.agent.services.mcp_sandbox.subprocess.run", fake.run)
 
 
@@ -99,7 +103,7 @@ def test_sweep_boundary_age_exactly_at_threshold_is_removed(monkeypatch):
 
 
 def test_sweep_inspects_only_sandbox_prefix(monkeypatch):
-    """inspect 返回混入非前缀名时跳过（防御 docker 过滤失效）。"""
+    """防御 docker 过滤失效：inspect 返回混入非前缀名时跳过。"""
     now = 1_800_000_000.0
     fake = _FakeDocker(
         ps_output="sm-mcp-123-100\n",
@@ -117,7 +121,7 @@ def test_sweep_inspects_only_sandbox_prefix(monkeypatch):
 
 
 def test_sweep_unparseable_started_at_treated_as_orphan(monkeypatch):
-    """StartedAt 无法解析时按孤儿清理（该前缀容器无长期运行合法场景）。"""
+    """启动时间字段 StartedAt 无法解析时按孤儿清理（该前缀容器无长期运行合法场景）。"""
     now = 1_800_000_000.0
     fake = _FakeDocker(
         ps_output="sm-mcp-123-100\n",
@@ -131,12 +135,13 @@ def test_sweep_unparseable_started_at_treated_as_orphan(monkeypatch):
 
 
 def test_sweep_docker_unavailable_returns_zero(monkeypatch):
-    """docker 不可用（ps 失败/超时/OSError）静默返回 0，不抛给调度轮。"""
+    """当 docker 不可用（ps 失败/超时/OSError）时静默返回 0，不抛给调度轮。"""
     fake = _FakeDocker(ps_output="", inspect_output="", ps_fail=True)
     _patch_docker(monkeypatch, fake)
     assert sweep_orphan_mcp_containers() == 0
 
     def _boom(argv: list[str], **_kwargs: object):
+        """抛 OSError 模拟 docker 二进制缺失。"""
         raise OSError("docker missing")
 
     monkeypatch.setattr("src.apps.agent.services.mcp_sandbox.subprocess.run", _boom)
@@ -168,5 +173,5 @@ def test_sweep_caps_inspect_batch(monkeypatch):
 
     inspect_calls = [argv for argv in fake.calls if argv[1] == "inspect"]
     assert len(inspect_calls) == 1
-    assert len(inspect_calls[0]) - 4 == _SWEEP_MAX_CONTAINERS  # docker inspect --format fmt + N names
+    assert len(inspect_calls[0]) - 4 == _SWEEP_MAX_CONTAINERS  # docker inspect 的 --format 格式参数加 N 个容器名
     assert swept == _SWEEP_MAX_CONTAINERS

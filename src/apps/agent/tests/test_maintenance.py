@@ -157,6 +157,7 @@ def test_purge_artifacts_expires_and_deletes_object(user, monkeypatch):
     deleted_keys: list[str] = []
 
     def fake_delete(key: str) -> bool:
+        """记录被删除的对象键并返回成功。"""
         deleted_keys.append(key)
         return True
 
@@ -227,6 +228,7 @@ def test_usage_record_failure_never_raises(user, monkeypatch):
     from src.apps.agent.services import usage as usage_service
 
     def broken(**kwargs):
+        """模拟数据库不可用：记账写入直接抛错。"""
         raise RuntimeError("db down")
 
     monkeypatch.setattr(repo, "create_activity", broken)
@@ -303,7 +305,7 @@ def _backdate_updated(job, minutes_ago: int):
 
 @pytest.mark.django_db
 def test_reclaim_stale_extension_install_converges_running(user):
-    """worker 崩溃后 running 卡 30 分钟（> timeout 600s + grace）→ 收敛 failed。"""
+    """工作进程 worker 崩溃后 running 卡 30 分钟（> timeout 600s + grace）→ 收敛 failed。"""
     job = _make_install_job(user, status="running")
     _backdate_updated(job, minutes_ago=30)
 

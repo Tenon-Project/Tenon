@@ -95,6 +95,7 @@ def test_ui_response_rolls_back_run_message_and_pointer(users:tuple[User,User,Us
 
 
 def test_ui_state_and_truncate_restore_unanswered_form(users,source)->None:
+    """表单状态查询按权限过滤；truncate 仅在运行收敛后放行，恢复未回答态后再次提交版本递增。"""
     data=payload(source)
     saved=prepare_ui_response(users[0].id,str(source.session_id),data)
     query={'client_request_id':str(uuid4()),'ui_calls':[{'run_id':source.run_id,'tool_call_id':'call-ui'}]}
@@ -117,6 +118,7 @@ def test_ui_state_and_truncate_restore_unanswered_form(users,source)->None:
 
 
 def test_unrelated_tool_cannot_register_an_interactive_form(users,source)->None:
+    """来源消息的工具不是 present_ui 时，不能注册交互式表单。"""
     source.tool_calls[0]['tool_name']='plugin.some_tool'
     source.save(update_fields=['tool_calls'])
     with pytest.raises(repo.NotFound): prepare_ui_response(users[0].id,str(source.session_id),payload(source))
@@ -138,6 +140,7 @@ def test_unrelated_tool_cannot_register_an_interactive_form(users,source)->None:
     ('CheckboxGroup',{'options':[{'value':'a','label':'A'},{'value':'b','label':'B'}]},['a','a']),
 ])
 def test_control_constraints_cannot_be_bypassed(users,source,kind,props,value)->None:
+    """控件约束（必填/长度/数值范围/步长/选项/日期时间）客户端无法绕过。"""
     spec=source.tool_calls[0]['result']['ui_spec']
     spec['elements']['name']={'type':kind,'props':{'name':'name',**props}}
     source.save(update_fields=['tool_calls'])
@@ -153,6 +156,7 @@ def test_control_constraints_cannot_be_bypassed(users,source,kind,props,value)->
     ('DatePicker',{'inputType':'datetime','max':'2026-11-13T09:00Z'},'2026-11-13T17:00+08:00'),
 ])
 def test_valid_control_values_keep_original_precision(users,source,kind,props,value)->None:
+    """合法值原样保存：浮点精度、闰日与时间边界不被篡改。"""
     source.tool_calls[0]['result']['ui_spec']['elements']['name']={'type':kind,'props':{'name':'name',**props}}
     source.save(update_fields=['tool_calls'])
     result=prepare_ui_response(users[0].id,str(source.session_id),{**payload(source),'values':{'name':value,'runtime':'docker'}})

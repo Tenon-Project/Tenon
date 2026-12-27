@@ -1,3 +1,4 @@
+"""智能体（Agent）浏览器验收库的种子脚本入口。"""
 from __future__ import annotations
 
 import os
@@ -5,6 +6,12 @@ import django
 
 
 def seed() -> None:
+    """播种 Agent 独立验收库。
+
+    仅允许在 DJANGO_SETTINGS_MODULE 指向验收配置时执行，否则抛
+    RuntimeError。创建管理员、成员、无权限三类用户，并铺出归档会话、
+    长历史、表单交互确认与提问等待等浏览器验收场景。
+    """
     if os.environ.get("DJANGO_SETTINGS_MODULE") != "src.apps.agent.tests.browser_settings":
         raise RuntimeError("此脚本仅允许用于 Agent 独立验收库")
     django.setup()

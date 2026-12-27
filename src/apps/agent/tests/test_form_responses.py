@@ -100,6 +100,7 @@ async def test_question_response_has_independent_receipt_and_rejects_foreign_ses
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_ui_launch_failure_is_saved_and_still_confirms_answer(users,source,settings)->None:
+    """表单提交后启动失败：回答仍已保存并返回确认，运行标记为失败。"""
     settings.CHANNEL_LAYERS={'default':{'BACKEND':'channels.layers.InMemoryChannelLayer'}}
     communicator=await connect(users[0],source.session_id)
     try:
@@ -116,6 +117,7 @@ async def test_ui_launch_failure_is_saved_and_still_confirms_answer(users,source
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_group_delivery_failure_does_not_prevent_launch(users,source)->None:
+    """组播通道不可用不阻止流式运行启动。"""
     from src.apps.agent.services import chat
 
     consumer=SimpleNamespace(send_envelope=AsyncMock())

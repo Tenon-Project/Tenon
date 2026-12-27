@@ -322,6 +322,7 @@ async def _load_record(subagent_id: int) -> AgentSubagent | None:
 async def _transition(subagent_id: int, target: str) -> None:
     """推进子代理状态（带状态机校验）。"""
     def _update():
+        """加载记录、校验状态机后推进状态并递增版本号。"""
         record = AgentSubagent.objects.filter(pk=subagent_id).first()
         if record is None:
             raise ValueError(f"子代理不存在: {subagent_id}")

@@ -33,13 +33,16 @@ def store(monkeypatch) -> dict[str, bytes]:
     blobs: dict[str, bytes] = {}
 
     def _fake_upload(object_key: str, payload: bytes) -> bool:
+        """把块写入内存字典并返回成功。"""
         blobs[object_key] = payload
         return True
 
     def _fake_download(object_key: str) -> bytes | None:
+        """读回块内容；不存在时返回 None。"""
         return blobs.get(object_key)
 
     def _fake_delete(object_key: str) -> bool:
+        """从内存字典删除块。"""
         blobs.pop(object_key, None)
         return True
 

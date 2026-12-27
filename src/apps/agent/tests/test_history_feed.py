@@ -31,6 +31,7 @@ class _StubStream:
     """最小的流式结果桩：只提供 `_stream_run` 用到的两个接口。"""
 
     def __init__(self, text: str) -> None:
+        """持有固定文本。"""
         self._text = text
 
     async def stream_text(self, delta: bool = True):
@@ -50,6 +51,7 @@ class _StubAgent:
     """记录 `run_stream` 入参的桩 Agent。"""
 
     def __init__(self, captured: dict[str, Any]) -> None:
+        """持有捕获调用参数的字典。"""
         self._captured = captured
 
     def run_stream(self, prompt: str, *, deps: Any = None, message_history: Any = None):
@@ -61,6 +63,7 @@ class _StubAgent:
 
         @asynccontextmanager
         async def _ctx():
+            """标记已进入上下文并产出桩流式结果。"""
             captured["entered"] = True
             yield stream
 
@@ -71,6 +74,7 @@ class _StubConsumer:
     """收集出站事件的 consumer 桩。"""
 
     def __init__(self, session_id: str) -> None:
+        """持有会话标识与事件记录列表。"""
         self.session_id = session_id
         self.events: list[tuple[str, dict[str, object]]] = []
 
@@ -97,7 +101,7 @@ def _prepare(owner: User, *, messages: list[dict[str, object]]):
 
 
 class _StubResolved:
-    """`_stream_run` 需要的模型解析结果桩。"""
+    """供 `_stream_run` 使用的模型解析结果桩。"""
 
     model = object()
     context_window = 100000

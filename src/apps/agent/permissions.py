@@ -1,3 +1,4 @@
+"""智能体模块的权限项与权限分类声明。"""
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "agent"

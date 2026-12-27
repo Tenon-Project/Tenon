@@ -1,4 +1,4 @@
-"""Docker 与文件域工具测试。
+"""针对 Docker 与文件域工具的测试。
 
 关键安全边界：**只读工具必须拒绝写操作**。schema 里的 `enum` 只是给 LLM
 看的提示，不是安全边界——调用方完全可以绕过 schema 直接传写操作名。
@@ -22,6 +22,7 @@ from src.apps.agent.tools.gate import execute_tool
 
 @pytest.fixture(autouse=True)
 def _use_locmem_cache(settings):
+    """把缓存切换为本地内存并清空，避免测试依赖 Redis。"""
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     cache.clear()
 
@@ -59,6 +60,7 @@ def dispatched(monkeypatch):
     from src.apps.node_manager.rpc import default_docker_rpc, default_file_rpc
 
     def fake_docker(node_uuid, resource, operation, payload=None, *, actor_user_id=None, request_id=None):
+        """记录 Docker RPC 派发调用并返回成功结果。"""
         req_id = request_id or (payload or {}).get("request_id") or "docker-req-1"
         sent.append({
             "event_type": "docker_action",
@@ -69,6 +71,7 @@ def dispatched(monkeypatch):
         return {"ok": True, "request_id": req_id}
 
     def fake_file(node_uuid, operation, payload=None, *, actor_user_id=None, request_id=None):
+        """记录文件 RPC 派发调用并返回成功结果。"""
         req_id = request_id or (payload or {}).get("request_id") or "file-req-1"
         sent.append({
             "event_type": "file_manager_action",
@@ -117,7 +120,7 @@ def test_read_and_write_operations_are_separated():
 
 
 def test_inspect_tool_is_read_level():
-    """docker_inspect 是只读级，可用计划模式。"""
+    """工具 docker_inspect 是只读级，可用计划模式。"""
     spec = next(item for item in DOCKER_TOOLS if item.name == "docker_inspect")
 
     assert spec.risk_level is RiskLevel.READ
@@ -125,7 +128,7 @@ def test_inspect_tool_is_read_level():
 
 
 def test_operate_tool_is_danger_level():
-    """docker_operate 是危险级（删除、停止都在里面）。"""
+    """工具 docker_operate 是危险级（删除、停止都在里面）。"""
     spec = next(item for item in DOCKER_TOOLS if item.name == "docker_operate")
 
     assert spec.risk_level is RiskLevel.DANGER

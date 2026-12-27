@@ -55,7 +55,7 @@ def owner(db) -> User:
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_guard_grant_auto_approves_tool_call(owner: User) -> None:
-    """Guard 预授权命中时直接批准 AgentApproval 并允许继续执行。"""
+    """预授权（Guard）命中时直接批准 AgentApproval 并允许继续执行。"""
     from asgiref.sync import sync_to_async
 
     from src.apps.agent.tools.base import RiskLevel, ToolContext, ToolSpec
@@ -88,6 +88,7 @@ async def test_guard_grant_auto_approves_tool_call(owner: User) -> None:
     assert outcome.status == ApprovalStatus.APPROVED
 
     def _read() -> tuple[AgentApproval, str]:
+        """在同步上下文里读回审批状态与工具调用状态。"""
         approval = AgentApproval.objects.select_related("tool_call").get(
             pk=outcome.approval_id,
         )
@@ -289,6 +290,7 @@ async def test_fast_approval_waits_then_resumes(owner: User, monkeypatch) -> Non
     resumed: list[dict] = []
 
     async def _fake_resume(approval_id, *, consumer, owner):
+        """记录触发续跑的审批标识，不真正执行续跑。"""
         resumed.append({"approval_id": approval_id})
 
     monkeypatch.setattr(
@@ -306,6 +308,7 @@ async def test_fast_approval_waits_then_resumes(owner: User, monkeypatch) -> Non
         """记录事件的 consumer 桩。"""
 
         def __init__(self) -> None:
+            """初始化事件记录列表。"""
             self.events: list[str] = []
 
         async def send_envelope(self, event_type, payload=None):
@@ -355,6 +358,7 @@ async def test_resume_gives_up_when_turn_never_settles(owner: User, monkeypatch)
         """记录事件的 consumer 桩。"""
 
         def __init__(self) -> None:
+            """初始化事件记录列表。"""
             self.events: list[str] = []
 
         async def send_envelope(self, event_type, payload=None):
@@ -394,9 +398,11 @@ async def test_rejected_approval_is_not_resumed(owner: User) -> None:
         """记录事件的 consumer 桩。"""
 
         def __init__(self) -> None:
+            """初始化事件记录列表。"""
             self.events: list[str] = []
 
         async def send_envelope(self, event_type, payload=None):
+            """记录事件类型。"""
             self.events.append(event_type)
 
     consumer = _Consumer()
@@ -520,6 +526,7 @@ async def test_resume_executes_tool_once_and_writes_reply(owner: User, monkeypat
         """替身 Agent：`run_stream` 直接返回可用的异步上下文管理器。"""
 
         def __init__(self) -> None:
+            """初始化提示词记录列表。"""
             self.prompts: list[str] = []
 
         def run_stream(self_inner, prompt, **_kwargs):
@@ -565,6 +572,7 @@ async def test_resume_executes_tool_once_and_writes_reply(owner: User, monkeypat
         """记录事件的 consumer 桩。"""
 
         def __init__(self) -> None:
+            """初始化事件记录列表。"""
             self.events: list[str] = []
 
         async def send_envelope(self, event_type, payload=None):

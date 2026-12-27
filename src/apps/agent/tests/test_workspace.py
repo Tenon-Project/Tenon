@@ -32,12 +32,14 @@ from src.apps.user_manager.models import User
 
 
 class FakeResponse:
-    """fake get_object 的响应体（支持按字节数读取）。"""
+    """模拟 get_object 的响应体（支持按字节数读取）。"""
 
     def __init__(self, data: bytes) -> None:
+        """初始化并持有响应字节流。"""
         self._data = data
 
     def read(self, n: int = -1) -> bytes:
+        """读取 n 字节；n 为 -1 时读出全部并清空。"""
         if n == -1:
             data, self._data = self._data, b""
             return data
@@ -45,19 +47,23 @@ class FakeResponse:
         return data
 
     def __enter__(self) -> "FakeResponse":
+        """上下文管理器入口：返回自身。"""
         return self
 
     def __exit__(self, *args: object) -> bool:
+        """上下文管理器出口：不吞异常。"""
         return False
 
 
 class FakeS3Client:
-    """fake S3存储 客户端：只实现工作区用到的 get_object。"""
+    """模拟 S3 存储客户端：只实现工作区用到的 get_object。"""
 
     def __init__(self, store: "FakeObjectStore") -> None:
+        """绑定内存对象存储。"""
         self._store = store
 
     def get_object(self, bucket: str, name: str) -> FakeResponse:
+        """按对象名返回响应体；不存在时抛 KeyError。"""
         if name not in self._store.objects:
             raise KeyError(name)
         return FakeResponse(self._store.objects[name])
@@ -67,17 +73,20 @@ class FakeObjectStore:
     """内存对象存储：键 → 字节。"""
 
     def __init__(self) -> None:
+        """初始化空对象存储与上传/复制失败开关。"""
         self.objects: dict[str, bytes] = {}
         self.fail_upload = False
         self.fail_copy = False
 
     def upload_bytes(self, data: bytes, name: str, content_type: str = "") -> bool:
+        """写入字节；失败开关打开时返回 False。"""
         if self.fail_upload:
             return False
         self.objects[name] = bytes(data)
         return True
 
     def upload_file(self, path: str, name: str, content_type: str = "") -> bool:
+        """读取本地文件写入存储；失败开关打开时返回 False。"""
         if self.fail_upload:
             return False
         with open(path, "rb") as handle:
@@ -85,26 +94,32 @@ class FakeObjectStore:
         return True
 
     def exists(self, name: str) -> bool:
+        """判断对象名是否存在。"""
         return name in self.objects
 
     def presigned(self, name: str, expires: int = 3600) -> str:
+        """返回假的预签名 URL。"""
         return f"https://s3.test/{name}?sig=fake&expires={expires}"
 
     def delete(self, name: str) -> bool:
+        """删除单个对象；返回删除前是否存在。"""
         return self.objects.pop(name, None) is not None
 
     def delete_prefix(self, prefix: str) -> bool:
+        """删除前缀下的全部对象。"""
         for name in [key for key in self.objects if key.startswith(prefix)]:
             self.objects.pop(name, None)
         return True
 
     def copy(self, source: str, target: str) -> bool:
+        """复制对象；失败开关打开或源不存在时返回 False。"""
         if self.fail_copy or source not in self.objects:
             return False
         self.objects[target] = self.objects[source]
         return True
 
     def list(self, prefix: str, recursive: bool = False, max_objects: int = 1000) -> list[dict]:
+        """按前缀列出对象；非递归时按公共前缀聚合目录条目。"""
         keys = sorted(key for key in self.objects if key.startswith(prefix))
         if recursive:
             return [
@@ -163,7 +178,7 @@ def users(db) -> tuple[User, User]:
 
 @pytest.fixture
 def session(users):
-    """alice 的一个打开会话。"""
+    """用户 alice 的一个打开会话。"""
     from src.apps.agent.models import AgentSession
 
     alice, _ = users
@@ -437,7 +452,7 @@ def test_read_missing_and_directory(fake_store, users, session):
 
 @pytest.mark.django_db
 def test_glob_patterns(fake_store, users, session):
-    """glob：跨目录匹配、单层模式、path 限定、目录不返回。"""
+    """通配匹配：跨目录匹配、单层模式、path 限定、目录不返回。"""
     alice, _ = users
     workspace.create_file(alice, session.pk, "src/main.py", b"x=1")
     workspace.create_file(alice, session.pk, "src/lib/util.py", b"y=2")
@@ -565,6 +580,7 @@ def test_recursive_delete_failure_keeps_objects(fake_store, users, session, monk
     real_delete_upload = artifact_service.delete_upload
 
     def flaky_delete_upload(user, artifact_uuid, *, expected_version):
+        """注入版本冲突：仅对指定 uuid 抛 VersionConflict，其余走真实删除。"""
         if artifact_uuid == keep_uuid:
             raise conversation_repo.VersionConflict("制品版本冲突")
         return real_delete_upload(user, artifact_uuid, expected_version=expected_version)
@@ -635,7 +651,7 @@ def test_create_recovers_path_after_storage_failure(fake_store, users, session):
 
 @pytest.mark.django_db
 def test_purge_recovers_expired_failed_rows(fake_store, users, session):
-    """TTL 回收：failed 行过期后同样被清扫，路径可复用。"""
+    """过期回收：failed 行过期后同样被清扫，路径可复用。"""
     from src.apps.agent.services.maintenance import purge_artifacts
 
     alice, _ = users
@@ -764,7 +780,7 @@ def test_move_rejects_bad_targets(fake_store, users, session):
 
 @pytest.mark.django_db
 def test_pack_zip(fake_store, users, session):
-    """zip 打包：成员齐全、路径结构保留、容器落回工作区并带链接。"""
+    """打包 zip：成员齐全、路径结构保留、容器落回工作区并带链接。"""
     alice, _ = users
     workspace.create_file(alice, session.pk, "src/main.py", b"print('hi')")
     workspace.create_file(alice, session.pk, "src/lib/util.py", b"X = 1\n")
@@ -791,7 +807,7 @@ def test_pack_zip(fake_store, users, session):
 
 @pytest.mark.django_db
 def test_pack_tar_gz(fake_store, users, session):
-    """tar.gz 打包：内容可解出。"""
+    """打包 tar.gz：内容可解出。"""
     alice, _ = users
     workspace.create_file(alice, session.pk, "data/a.csv", b"1,2\n3,4\n")
     payload = workspace.pack_entries(
@@ -842,7 +858,7 @@ def test_share_link(fake_store, users, session):
 
 @pytest.mark.django_db
 def test_session_isolation(fake_store, users, session):
-    """bob 不能读/写/删/打包/分享 alice 会话的工作区。"""
+    """用户 bob 不能读/写/删/打包/分享 alice 会话的工作区。"""
     alice, bob = users
     workspace.create_file(alice, session.pk, "secret/key.txt", b"top")
 
@@ -978,7 +994,7 @@ def test_tool_search_and_glob(fake_store, users, session):
 
 @pytest.mark.django_db
 def test_tool_write_base64(fake_store, users, session):
-    """base64 编码写入与非法 base64 拒绝。"""
+    """按 base64 编码写入，非法 base64 拒绝。"""
     alice, _ = users
     import base64 as b64
 

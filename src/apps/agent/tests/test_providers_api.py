@@ -1,4 +1,4 @@
-"""LLM 供应商管理 API 的真实请求测试。
+"""大模型（LLM）供应商管理 API 的真实请求测试。
 
 必须走真实 URL 与 `AuthMiddleware`，不能直接调 view 函数——绕过中间件
 等于绕过身份校验本身，测不出越权。
@@ -154,7 +154,7 @@ def test_provider_test_endpoint_validates_local_configuration(admin, monkeypatch
 
 @pytest.mark.django_db
 def test_provider_test_config_endpoint_probes_and_returns_models(admin, monkeypatch):
-    """test-config：表单当前值真实探测，api_key 留空时回退已保存凭据。"""
+    """配置测试端点 test-config：表单当前值真实探测，api_key 留空时回退已保存凭据。"""
     client = _client_for(admin)
     created = client.post("/api/agent/providers", _create_payload(), format="json")
     assert created.status_code == 200, created.content
@@ -162,6 +162,7 @@ def test_provider_test_config_endpoint_probes_and_returns_models(admin, monkeypa
     captured: dict[str, str] = {}
 
     def _fake_probe(connector_id: str, base_url: str, api_key: str):
+        """记录探测参数并返回成功的探测结果与模型列表。"""
         captured["connector_id"] = connector_id
         captured["base_url"] = base_url
         captured["api_key"] = api_key
@@ -383,6 +384,7 @@ def test_failed_default_creation_does_not_strand_no_default(admin, monkeypatch):
     assert first.status_code == 200, first.content
 
     def _boom(*_args, **_kwargs):
+        """模拟仓储写行失败。"""
         raise RuntimeError("模拟写行失败")
 
     monkeypatch.setattr(provider_module.LLMProviderRepository, "create", staticmethod(_boom))

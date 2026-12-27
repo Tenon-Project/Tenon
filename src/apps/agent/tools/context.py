@@ -18,6 +18,7 @@ class CompactionEvents:
     """收集工具执行期间的压缩状态。"""
 
     def __init__(self) -> None:
+        """初始化空的事件收集列表。"""
         self.events:list[dict[str,object]]=[]
 
     async def send_envelope(self, event_type: str, payload: Mapping[str,object]) -> None:

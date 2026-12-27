@@ -37,11 +37,13 @@ from src.apps.user_manager.models import User
 
 @pytest.mark.parametrize("background", [False, True])
 def test_spawn_tool_forwards_budget(monkeypatch, background):
+    """工具 spawn 把预算原样透传给运行器（前台与后台两条路径）。"""
     from src.apps.agent.tools.subagent import _tool_spawn
 
     captured = {}
 
     async def spawn(*args, **kwargs):
+        """记录关键字参数并返回假的完成结果。"""
         captured.update(kwargs)
         return SimpleNamespace(subagent_id=1, status="completed", result="完成")
 
@@ -59,6 +61,7 @@ class _FakeResult:
     """模拟 pydantic_ai 的运行结果。"""
 
     def __init__(self, output: str):
+        """持有固定输出文本。"""
         self.output = output
 
 
@@ -66,6 +69,7 @@ class _FakeAgent:
     """模拟 Agent.run：记录收到的任务，返回固定输出。"""
 
     def __init__(self, output: str, calls: list):
+        """持有固定输出与调用记录列表。"""
         self._output = output
         self._calls = calls
 
@@ -79,12 +83,14 @@ class _FakeAgent:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("budget,status", [(0, SubagentStatus.COMPLETED), (10, SubagentStatus.FAILED)])
 async def test_subagent_enforces_model_token_budget(owner, parent_session, budget, status):
+    """预算原样落库；额度不足时标记失败，错误信息包含 token 说明。"""
     from pydantic_ai.messages import ModelResponse, TextPart
     from pydantic_ai.models.function import FunctionModel
     from pydantic_ai.usage import RequestUsage
     from src.apps.agent.agents import AgentProfile
 
     def respond(messages, info):
+        """返回带用量统计的固定模型响应。"""
         return ModelResponse(
             parts=[TextPart("已完成分析")], usage=RequestUsage(input_tokens=20, output_tokens=5),
         )
@@ -139,7 +145,7 @@ def test_task_must_be_self_contained():
 
 
 def test_task_metadata_must_be_serializable():
-    """metadata 不可序列化时在参数校验阶段报错，而不是落库时炸。"""
+    """元数据 metadata 不可序列化时在参数校验阶段报错，而不是落库时炸。"""
     with pytest.raises(ValueError, match="不可序列化"):
         SubagentSpec(
             role_key="general",
@@ -207,6 +213,7 @@ def fake_model(monkeypatch):
     calls: list = []
 
     def _install(output: str = "结论"):
+        """安装假的 build_agent 工厂，返回原引用以便恢复。"""
         from src.apps.agent.services import subagent_runner as runner
 
         original = runner.build_agent_ref
@@ -235,6 +242,8 @@ async def test_spawn_and_wait_completes(owner, parent_session, fake_model):
     install()
 
     class _Profile:
+        """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
+
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"
@@ -276,6 +285,8 @@ async def test_background_spawn_then_wait(owner, parent_session, fake_model):
     install()
 
     class _Profile:
+        """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
+
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"
@@ -338,6 +349,8 @@ async def test_failed_subagent_records_error(owner, parent_session, monkeypatch)
     monkeypatch.setattr(runner, "build_agent_ref", boom)
 
     class _Profile:
+        """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
+
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"
@@ -405,6 +418,8 @@ async def _run_tool(spec, args, parent_session, owner, *, model_obj):
     from src.apps.agent.tools.gate import execute_tool
 
     class _Profile:
+        """父代理档案桩：提供 spawn 所需的身份、模式与工具目录字段。"""
+
         username = owner.userName
         is_superuser = False
         mode = "accept_edits"

@@ -137,6 +137,7 @@ def _spec(level: RiskLevel, name: str = "t") -> ToolSpec:
 async def test_execute_tool_reports_timeout(superuser):
     """超时转成 TIMEOUT 结果，而不是让运行崩掉。"""
     def slow(args, context):
+        """长时间阻塞以触发工具超时。"""
         import time
         time.sleep(5)
         return {}
@@ -160,6 +161,7 @@ async def test_execute_tool_reports_timeout(superuser):
 async def test_execute_tool_converts_permission_error_to_denied(superuser):
     """工具内部的权限拒绝是正常结果，不当系统错误。"""
     def deny(args, context):
+        """直接抛权限错误，模拟工具内部拒绝。"""
         raise PermissionError("无权访问")
 
     spec = ToolSpec(
@@ -232,7 +234,7 @@ def test_list_nodes_returns_all_for_superuser(nodes, superuser):
 
 @pytest.mark.django_db
 def test_list_nodes_online_only_filters(nodes, superuser):
-    """online_only 只返回在线节点。"""
+    """过滤参数 online_only 只返回在线节点。"""
     result = node_data.list_nodes(superuser, online_only=True)
 
     assert result["total"] == 1

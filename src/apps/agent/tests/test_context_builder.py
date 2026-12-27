@@ -106,7 +106,7 @@ def test_tool_calls_rebuild_as_paired_parts(user) -> None:
     window = build_message_history(list(repo.list_messages(user, session.pk)))
     built = list(window.messages)
 
-    # user → assistant(TextPart + 2 ToolCallPart) → request(2 ToolReturnPart)
+    # user → assistant（TextPart + 2 个 ToolCallPart）→ request（2 个 ToolReturnPart）
     assert len(built) == 3
     response = built[1]
     assert isinstance(response, ModelResponse)
@@ -245,7 +245,7 @@ def test_oversized_history_content_is_clipped(user) -> None:
 
 @pytest.mark.django_db
 def test_dirty_boundary_is_treated_as_uncompressed(user) -> None:
-    """`compaction_boundary_seq` 是脏值时按"未压缩"处理，而不是抛错。
+    """字段 `compaction_boundary_seq` 是脏值时按"未压缩"处理，而不是抛错。
 
     抛错会让整轮对话失败（用户看到"发不出消息"却不知道原因）；多投喂
     一些历史最多是多花 token，是可接受的降级。

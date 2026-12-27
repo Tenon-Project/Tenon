@@ -1,4 +1,4 @@
-"""Agent HTTP API 的真实请求测试。
+"""智能体（Agent）HTTP API 的真实请求测试。
 
 必须走真实 URL 与中间件，不能直接调 view 函数：本项目用
 `AuthMiddleware` 把 JWT 解析成 `request.principal`，绕过它等于绕过了
@@ -385,7 +385,7 @@ def test_skill_management_denied_for_ordinary_user(users):
 
 @pytest.mark.django_db
 def test_mcp_create_requires_https(users):
-    """MCP 端点必须是 https：明文会让工具参数与凭据可被链路中间人读取。"""
+    """创建 MCP 时端点必须是 https：明文会让工具参数与凭据可被链路中间人读取。"""
     alice, _bob = users
     response = _client_for(alice).post(
         "/api/agent/mcp/servers",
@@ -619,6 +619,7 @@ def test_failed_tool_execution_writes_audit_projection(users):
     alice, _bob = users
 
     def _boom(_args, _ctx):
+        """工具执行函数直接抛错，用于验证失败审计路径。"""
         raise RuntimeError("工具炸了")
 
     spec = ToolSpec(

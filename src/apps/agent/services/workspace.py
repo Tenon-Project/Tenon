@@ -1128,6 +1128,7 @@ def move_entry(user, session_id: object, source: str, target: str) -> dict[str, 
         raise ArtifactValidationError("目录内容过多，无法整体移动")
 
     def _update_rows() -> None:
+        """在事务内把源前缀下全部行的虚拟路径与对象键级联改写（带乐观锁）。"""
         with transaction.atomic():
             for row in rows:
                 relative = row.virtual_path[len(source_path) + 1:]
