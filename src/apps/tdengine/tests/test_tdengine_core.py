@@ -1,3 +1,5 @@
+"""本文件测试 TDengine 核心行为：配置解析、时间换算、API 调用计数、查询读写、客户端生命周期、schema 建表、按进程加速器采样、降采样与并发查询。"""
+
 import asyncio
 import os
 import time
@@ -46,11 +48,14 @@ def _isolate_tdengine_runtime_mode():
 
 
 class TDengineConfigTests(SimpleTestCase):
+    """配置解析测试：运行时环境变量优先于持久化安装配置。"""
+
     @override_settings(TDENGINE={
         'URL': 'http://persisted:6041', 'USER': 'persisted-user',
         'PASSWORD': 'persisted-password', 'DATABASE': 'persisted-db', 'KEEP_DAYS': 180,
     })
     def test_explicit_runtime_environment_overrides_persisted_install_config(self):
+        """运行时环境变量优先于持久化安装配置。"""
         from src.apps.tdengine.config import get_tdengine_config
 
         with patch.dict(os.environ, {
@@ -71,41 +76,50 @@ class TDengineConfigTests(SimpleTestCase):
 
 @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
 class ParseToMsTests(SimpleTestCase):
+    """时间字符串转毫秒解析测试（_parse_to_ms）。"""
+
     def test_standard_format(self):
+        """标准格式按项目时区解析为毫秒。"""
         from src.apps.tdengine.query import _parse_to_ms
         result = _parse_to_ms('2025-01-15 14:30:00')
         expected = int(datetime(2025, 1, 15, 14, 30, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
         self.assertEqual(result, expected)
 
     def test_iso_format_t(self):
+        """无秒的 ISO T 分隔格式能正确解析。"""
         from src.apps.tdengine.query import _parse_to_ms
         result = _parse_to_ms('2025-01-15T14:30')
         expected = int(datetime(2025, 1, 15, 14, 30, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
         self.assertEqual(result, expected)
 
     def test_iso_format_t_with_seconds(self):
+        """含秒的 ISO T 分隔格式能正确解析。"""
         from src.apps.tdengine.query import _parse_to_ms
         result = _parse_to_ms('2025-01-15T14:30:00')
         expected = int(datetime(2025, 1, 15, 14, 30, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
         self.assertEqual(result, expected)
 
     def test_date_only(self):
+        """仅日期字符串按当日零点解析。"""
         from src.apps.tdengine.query import _parse_to_ms
         result = _parse_to_ms('2025-01-15')
         expected = int(datetime(2025, 1, 15, 0, 0, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
         self.assertEqual(result, expected)
 
     def test_invalid_format_raises(self):
+        """非法格式抛出 ValueError。"""
         from src.apps.tdengine.query import _parse_to_ms
         with self.assertRaises(ValueError):
             _parse_to_ms('not-a-date')
 
     def test_empty_value_raises(self):
+        """空字符串抛出 ValueError。"""
         from src.apps.tdengine.query import _parse_to_ms
         with self.assertRaises(ValueError):
             _parse_to_ms('')
 
     def test_midnight(self):
+        """零点时间正确解析。"""
         from src.apps.tdengine.query import _parse_to_ms
         result = _parse_to_ms('2025-06-01 00:00:00')
         expected = int(datetime(2025, 6, 1, 0, 0, 0, tzinfo=ZoneInfo('Asia/Shanghai')).timestamp() * 1000)
@@ -114,36 +128,45 @@ class ParseToMsTests(SimpleTestCase):
 
 @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
 class MsToDatetimeTests(SimpleTestCase):
+    """毫秒转时间字符串测试（_ms_to_datetime）。"""
+
     def test_valid_milliseconds(self):
+        """有效毫秒转换为带时区的 ISO 字符串。"""
         from src.apps.tdengine.query import _ms_to_datetime
         dt = datetime(2025, 1, 15, 14, 30, 0, tzinfo=datetime_timezone.utc)
         ms = int(dt.timestamp() * 1000)
         self.assertEqual(_ms_to_datetime(ms), '2025-01-15T14:30:00+00:00')
 
     def test_zero_returns_empty(self):
+        """毫秒为 0 时返回空字符串。"""
         from src.apps.tdengine.query import _ms_to_datetime
         self.assertEqual(_ms_to_datetime(0), '')
 
     def test_none_returns_empty(self):
+        """毫秒为 None 时返回空字符串。"""
         from src.apps.tdengine.query import _ms_to_datetime
         self.assertEqual(_ms_to_datetime(None), '')
 
     def test_empty_string_returns_empty(self):
+        """空字符串输入返回空字符串。"""
         from src.apps.tdengine.query import _ms_to_datetime
         self.assertEqual(_ms_to_datetime(''), '')
 
     def test_iso_string_z(self):
+        """带 Z 后缀的 ISO 字符串被正确解析。"""
         from src.apps.tdengine.query import _ms_to_datetime
         result = _ms_to_datetime('2025-01-15T14:30:00Z')
         self.assertIn('2025-01-15', result)
         self.assertIn('14:30:00', result)
 
     def test_iso_string_no_z(self):
+        """无 Z 后缀的 ISO 字符串按项目时区解析。"""
         from src.apps.tdengine.query import _ms_to_datetime
         result = _ms_to_datetime('2025-01-15T14:30:00')
         self.assertEqual(result, '2025-01-15T06:30:00+00:00')
 
     def test_roundtrip(self):
+        """解析再转换的往返结果一致。"""
         from src.apps.tdengine.query import _parse_to_ms, _ms_to_datetime
         original = '2025-03-20 10:15:30'
         ms = _parse_to_ms(original)
@@ -151,6 +174,7 @@ class MsToDatetimeTests(SimpleTestCase):
         self.assertEqual(result, '2025-03-20T02:15:30+00:00')
 
     def test_large_timestamp(self):
+        """超大时间戳（远未来）正常转换。"""
         from src.apps.tdengine.query import _ms_to_datetime
         dt = datetime(2099, 12, 31, 23, 59, 59, tzinfo=datetime_timezone.utc)
         ms = int(dt.timestamp() * 1000)
@@ -158,15 +182,19 @@ class MsToDatetimeTests(SimpleTestCase):
         self.assertIn('2099', result)
 
     def test_negative_ms_returns_string(self):
+        """负毫秒返回字符串而不崩溃。"""
         from src.apps.tdengine.query import _ms_to_datetime
         result = _ms_to_datetime(-1000)
-        # Negative timestamps may produce unexpected dates but shouldn't crash
+        # 负时间戳可能产生意外日期，但不应崩溃
         self.assertIsInstance(result, str)
 
 
 class TDengineApiCallCountTests(SimpleTestCase):
+    """接口调用计数写入与子表命名测试。"""
+
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_write_api_call_count_escapes_path_and_writes(self, mock_client):
+        """写入时转义路径中的单引号并落入正确子表。"""
         from src.apps.tdengine.query import TDengineQuery
 
         mock_client.insert.return_value = True
@@ -182,6 +210,7 @@ class TDengineApiCallCountTests(SimpleTestCase):
         self.assertIn("VALUES (600000, 3)", sql)
 
     def test_api_call_count_paths_use_distinct_deterministic_subtables(self):
+        """不同路径映射到不同且确定的子表名。"""
         from src.apps.tdengine.query import api_call_count_subtable_name
 
         self.assertEqual(
@@ -195,6 +224,7 @@ class TDengineApiCallCountTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_write_api_call_count_returns_false_on_client_error(self, mock_client):
+        """客户端异常时写入返回 False。"""
         from src.apps.tdengine.query import TDengineQuery
 
         mock_client.insert.side_effect = RuntimeError("td down")
@@ -203,6 +233,7 @@ class TDengineApiCallCountTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_write_api_call_count_returns_false_when_client_missing(self, mock_client):
+        """客户端属性缺失时写入返回 False。"""
         from src.apps.tdengine.query import TDengineQuery
 
         mock_client.insert.side_effect = AttributeError("missing")
@@ -211,7 +242,7 @@ class TDengineApiCallCountTests(SimpleTestCase):
 
 
 def _run_async(coro):
-    """Helper to run async functions in sync tests."""
+    """在同步测试中运行协程的辅助函数。"""
     loop = asyncio.new_event_loop()
     try:
         return loop.run_until_complete(coro)
@@ -220,11 +251,12 @@ def _run_async(coro):
 
 
 class TDengineQueryWriteTests(SimpleTestCase):
-    """Tests for TDengineQuery write methods."""
+    """写入方法的测试（TDengineQuery.write_* 系列）。"""
 
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     def test_write_node_usage_with_timestamp(self, mock_ensure, mock_client):
+        """按指定时间戳写入节点使用率并创建子表。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         ts = datetime(2025, 6, 1, 12, 0, 0)
@@ -241,6 +273,7 @@ class TDengineQueryWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     def test_write_node_usage_now(self, mock_ensure, mock_client):
+        """未提供时间戳时以当前时间写入。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         before = int(time.time() * 1000)
@@ -256,6 +289,7 @@ class TDengineQueryWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
     def test_write_cpu_core_usage(self, mock_ensure, mock_client):
+        """按指定时间戳写入单核使用率。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         ts = datetime(2025, 6, 1, 12, 0, 0)
@@ -271,6 +305,7 @@ class TDengineQueryWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
     def test_write_cpu_core_usage_now(self, mock_ensure, mock_client):
+        """未提供时间戳时以当前时间写入单核使用率。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         before = int(time.time() * 1000)
@@ -287,6 +322,7 @@ class TDengineQueryWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
     def test_write_network_usage(self, mock_ensure, mock_client):
+        """按指定时间戳写入网卡流量。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         ts = datetime(2025, 6, 1, 12, 0, 0)
@@ -303,6 +339,7 @@ class TDengineQueryWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
     def test_write_network_usage_port_with_dots(self, mock_ensure, mock_client):
+        """网卡名中的点在子表名里转为下划线。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_network_usage(
@@ -315,6 +352,7 @@ class TDengineQueryWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
     def test_write_network_usage_all_port_uses_schema_table_name(self, mock_ensure, mock_client):
+        """聚合端口 _all 使用 schema 表名（不产生双下划线）。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_network_usage(
@@ -329,9 +367,12 @@ class TDengineQueryWriteTests(SimpleTestCase):
 
 @override_settings(USE_TZ=True, TIME_ZONE='America/New_York')
 class TDengineQueryTimestampTimezoneTests(SimpleTestCase):
+    """写入时间戳的时区处理测试。"""
+
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     def test_naive_write_timestamp_uses_project_default_timezone(self, mock_ensure, mock_client):
+        """无时区时间戳按项目默认时区写入。"""
         from src.apps.tdengine.query import TDengineQuery
 
         mock_client.ainsert = AsyncMock(return_value=True)
@@ -357,13 +398,14 @@ class TDengineQueryTimestampTimezoneTests(SimpleTestCase):
 
 
 class TDengineQueryBatchWriteTests(SimpleTestCase):
-    """Tests for write_node_usage_batch."""
+    """批量写入 write_node_usage_batch 的测试。"""
 
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     @patch('src.apps.tdengine.query.ensure_cpu_core_subtable', new_callable=AsyncMock)
     @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
     def test_batch_write_all_types(self, mock_net, mock_cpu, mock_node, mock_client):
+        """批量写入覆盖使用率、每核与网卡三类数据。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         ts = datetime(2025, 6, 1, 12, 0, 0)
@@ -382,6 +424,7 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     def test_batch_write_no_cores_no_network(self, mock_node, mock_client):
+        """无每核与网卡数据时只写入一次。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_node_usage_batch(
@@ -398,6 +441,7 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
     def test_batch_write_network_io_as_int(self, mock_net, mock_node, mock_client):
+        """网卡流量接受整数形态的取值。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_node_usage_batch(
@@ -413,6 +457,7 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     @patch('src.apps.tdengine.query.ensure_network_subtable', new_callable=AsyncMock)
     def test_batch_write_network_all_port_uses_schema_table_name(self, mock_net, mock_node, mock_client):
+        """批量写入的 _all 聚合端口使用 schema 表名。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_node_usage_batch(
@@ -431,6 +476,7 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     def test_batch_write_rejects_invalid_network_port_before_insert(self, mock_node, mock_client):
+        """非法网卡名在写入前被拒绝（防注入）。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         with self.assertRaises(ValueError):
@@ -448,6 +494,7 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     def test_batch_write_failure(self, mock_node, mock_client):
+        """批量写入失败时返回 False。"""
         mock_client.ainsert = AsyncMock(return_value=False)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_node_usage_batch(
@@ -463,6 +510,7 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock)
     @patch('src.apps.tdengine.query.ensure_accelerator_subtable', new_callable=AsyncMock)
     def test_batch_write_accelerators(self, mock_accelerator, mock_node, mock_client):
+        """批量写入覆盖加速器数据并创建加速器子表。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.write_node_usage_batch(
@@ -492,10 +540,11 @@ class TDengineQueryBatchWriteTests(SimpleTestCase):
 
 
 class TDengineQueryReadTests(SimpleTestCase):
-    """Tests for TDengineQuery query methods."""
+    """查询方法的测试（TDengineQuery.query_* 等）。"""
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_node_usage(self, mock_client):
+        """节点使用率查询返回行且带 timestamp 字段。"""
         mock_client.aquery = AsyncMock(return_value=[
             {'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
              'swap_used': 0, 'disk_io_read': 100, 'disk_io_write': 200,
@@ -511,6 +560,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_node_usage_empty(self, mock_client):
+        """无数据时返回空列表。"""
         mock_client.aquery = AsyncMock(return_value=[])
         from src.apps.tdengine.query import TDengineQuery
         rows = _run_async(TDengineQuery.query_node_usage(
@@ -520,6 +570,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_cpu_core_usage(self, mock_client):
+        """每核使用率查询返回逐核行。"""
         mock_client.aquery = AsyncMock(return_value=[
             {'ts': 1700000000000, 'core_index': 0, 'usage': 75.0},
             {'ts': 1700000000000, 'core_index': 1, 'usage': 80.0},
@@ -532,6 +583,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_network_usage(self, mock_client):
+        """网卡流量查询返回网卡行。"""
         mock_client.aquery = AsyncMock(return_value=[
             {'ts': 1700000000000, 'port_name': 'eth0', 'bytes_sent': 1000, 'bytes_recv': 2000},
         ])
@@ -544,6 +596,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_accelerator_usage(self, mock_client):
+        """加速器使用率查询返回加速器行并带 device_index。"""
         mock_client.aquery = AsyncMock(return_value=[
             {'ts': 1700000000000, 'accelerator_id': 'GPU-abc', 'usage': 76.0, 'device_index': 3},
         ])
@@ -557,6 +610,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_get_last_node_usage(self, mock_client):
+        """返回最近一条节点使用率。"""
         mock_client.aquery = AsyncMock(return_value=[
             {'ts': 1700000000000, 'cpu_usage': 30, 'memory_used': 512,
              'swap_used': 0, 'disk_io_read': 50, 'disk_io_write': 100,
@@ -570,6 +624,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_get_last_node_usage_empty(self, mock_client):
+        """无数据时返回 None。"""
         mock_client.aquery = AsyncMock(return_value=[])
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.get_last_node_usage(TEST_NODE_UUID))
@@ -577,6 +632,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_get_last_node_usage_exception(self, mock_client):
+        """查询异常时返回 None 不上抛。"""
         mock_client.aquery = AsyncMock(side_effect=Exception('connection error'))
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.get_last_node_usage(TEST_NODE_UUID))
@@ -584,6 +640,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_has_node_usage_data_true(self, mock_client):
+        """有数据时返回 True。"""
         mock_client.aquery = AsyncMock(return_value=[{'count': 5}])
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
@@ -591,6 +648,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_has_node_usage_data_false_empty(self, mock_client):
+        """查询结果为空时返回 False。"""
         mock_client.aquery = AsyncMock(return_value=[])
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
@@ -598,6 +656,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_has_node_usage_data_false_zero(self, mock_client):
+        """计数为 0 时返回 False。"""
         mock_client.aquery = AsyncMock(return_value=[{'count': 0}])
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
@@ -605,6 +664,7 @@ class TDengineQueryReadTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_has_node_usage_data_exception(self, mock_client):
+        """查询异常时返回 False。"""
         mock_client.aquery = AsyncMock(side_effect=Exception('error'))
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.has_node_usage_data(TEST_NODE_UUID))
@@ -612,10 +672,11 @@ class TDengineQueryReadTests(SimpleTestCase):
 
 
 class TDengineQueryPerformanceRecordTests(SimpleTestCase):
-    """Tests for query_performance_record."""
+    """性能记录查询 query_performance_record 的测试。"""
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_performance_record_all_devices(self, mock_client):
+        """查询全部设备时聚合使用率、每核、网络与加速器。"""
         from src.apps.tdengine.query import TDengineQuery
         usage_rows = [{
             'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
@@ -670,6 +731,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_performance_record_cpu_only(self, mock_client):
+        """仅查询 CPU 时只返回 CPU 指标。"""
         from src.apps.tdengine.query import TDengineQuery
         usage_rows = [{
             'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
@@ -693,6 +755,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_performance_record_network_only_queries_network_not_cpu(self, mock_client):
+        """仅查询网络时只查网络表，不查 CPU 与加速器。"""
         from src.apps.tdengine.query import TDengineQuery
         usage_rows = [{
             'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
@@ -725,6 +788,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_performance_record_memory_only_does_not_query_detail_tables(self, mock_client):
+        """仅查询内存时只返回内存指标，不查明细表。"""
         from src.apps.tdengine.query import TDengineQuery
         usage_rows = [{
             'ts': 1700000000000, 'cpu_usage': 50, 'memory_used': 1024,
@@ -754,6 +818,7 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_performance_record_empty(self, mock_client):
+        """无数据时返回空列表。"""
         mock_client.aquery = AsyncMock(return_value=[])
         from src.apps.tdengine.query import TDengineQuery
         result = _run_async(TDengineQuery.query_performance_record(
@@ -763,11 +828,15 @@ class TDengineQueryPerformanceRecordTests(SimpleTestCase):
 
 
 class _FakeAsyncSession:
+    """模拟 aiohttp 异步会话的测试替身，仅记录关闭调用。"""
+
     def __init__(self):
+        """初始化关闭标记。"""
         self.closed = False
         self.close_called = False
 
     async def close(self):
+        """记录关闭调用并置为已关闭。"""
         self.close_called = True
         self.closed = True
 
@@ -776,12 +845,15 @@ class _FakeTDengineResponse:
     """模拟 aiohttp 响应上下文。"""
 
     async def __aenter__(self):
+        """进入异步上下文，返回自身。"""
         return self
 
     async def __aexit__(self, exc_type, exc, traceback):
+        """退出异步上下文，不吞异常。"""
         return False
 
     async def json(self):
+        """返回固定的成功响应体。"""
         return {'code': 0, 'rows': 0}
 
 
@@ -789,22 +861,28 @@ class _LoopBoundAsyncSession:
     """检测 ClientSession 是否被错误复用到另一个事件循环。"""
 
     def __init__(self):
+        """记录创建时所在事件循环与关闭标记。"""
         self.closed = False
         self.close_called = False
         self.loop = asyncio.get_running_loop()
 
     def post(self, *_args, **_kwargs):
+        """仅允许在绑定循环上调用，否则报错。"""
         if asyncio.get_running_loop() is not self.loop:
             raise RuntimeError('Event loop is closed')
         return _FakeTDengineResponse()
 
     async def close(self):
+        """记录关闭调用并置为已关闭。"""
         self.close_called = True
         self.closed = True
 
 
 class TDengineClientLifecycleTests(SimpleTestCase):
+    """客户端生命周期与会话清理测试。"""
+
     def test_reconfigure_closes_existing_async_session(self):
+        """重新配置时关闭已有异步会话并重置初始化标记。"""
         from src.apps.tdengine.client import TDengineClient
 
         client = TDengineClient()
@@ -819,6 +897,7 @@ class TDengineClientLifecycleTests(SimpleTestCase):
         self.assertFalse(client._initialized)
 
     def test_areconfigure_closes_existing_async_session(self):
+        """异步重新配置时关闭已有异步会话并重置初始化标记。"""
         from src.apps.tdengine.client import TDengineClient
 
         client = TDengineClient()
@@ -833,6 +912,7 @@ class TDengineClientLifecycleTests(SimpleTestCase):
         self.assertFalse(client._initialized)
 
     def test_client_has_no_unused_sync_session_field(self):
+        """客户端不再保留未使用的同步会话字段。"""
         from src.apps.tdengine.client import TDengineClient
 
         client = TDengineClient()
@@ -894,6 +974,7 @@ class TDengineClientLifecycleTests(SimpleTestCase):
             thread.join(timeout=2)
 
     def test_response_body_raises_for_already_exists_errors(self):
+        """响应体为「已存在」类错误时抛出 TDengineQueryError。"""
         from src.apps.tdengine.client import TDengineClient
         from src.apps.tdengine.exceptions import TDengineQueryError
 
@@ -905,9 +986,10 @@ class TDengineClientLifecycleTests(SimpleTestCase):
 
 
 class TDengineClientSyncTests(SimpleTestCase):
-    """Tests for TDengineClient sync methods (execute, query, insert)."""
+    """同步方法（execute、query、insert）的测试。"""
 
     def test_execute_success(self):
+        """同步执行成功时返回响应体。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         with patch.object(client, 'aexecute', new=AsyncMock(return_value={'code': 0, 'rows': 1})):
@@ -915,6 +997,7 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertEqual(result['code'], 0)
 
     def test_query_success(self):
+        """同步查询成功时返回行列表。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         with patch.object(client, 'aquery', new=AsyncMock(return_value=[{'ts': 1700000000000, 'val': 42}])):
@@ -923,6 +1006,7 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertEqual(result[0]['val'], 42)
 
     def test_query_error_code(self):
+        """查询遇错误码时抛出 TDengineQueryError。"""
         from src.apps.tdengine.client import TDengineClient
         from src.apps.tdengine.exceptions import TDengineQueryError
         client = TDengineClient()
@@ -931,6 +1015,7 @@ class TDengineClientSyncTests(SimpleTestCase):
                 client.query('BAD SQL')
 
     def test_insert_success(self):
+        """同步插入成功时返回 True。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         with patch.object(client, 'ainsert', new=AsyncMock(return_value=True)):
@@ -938,6 +1023,7 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertTrue(result)
 
     def test_insert_failure(self):
+        """同步插入遇连接错误时上抛异常。"""
         from src.apps.tdengine.client import TDengineClient
         from src.apps.tdengine.exceptions import TDengineConnectionError
         client = TDengineClient()
@@ -946,6 +1032,7 @@ class TDengineClientSyncTests(SimpleTestCase):
                 client.insert('INSERT INTO t VALUES (NOW, 1)')
 
     def test_execute_connection_error(self):
+        """同步执行遇连接错误时上抛异常。"""
         from src.apps.tdengine.client import TDengineClient
         from src.apps.tdengine.exceptions import TDengineConnectionError
         client = TDengineClient()
@@ -954,6 +1041,7 @@ class TDengineClientSyncTests(SimpleTestCase):
                 client.execute('SELECT 1')
 
     def test_insert_query_error_returns_false(self):
+        """插入软失败时返回 False。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         with patch.object(client, 'ainsert', new=AsyncMock(return_value=False)):
@@ -961,6 +1049,7 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertFalse(result)
 
     def test_auth_header(self):
+        """认证头使用 Basic 前缀。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         header = client._auth_header()
@@ -968,6 +1057,7 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertTrue(header['Authorization'].startswith('Basic '))
 
     def test_headers(self):
+        """请求头同时包含认证与内容类型。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         headers = client._headers()
@@ -975,12 +1065,14 @@ class TDengineClientSyncTests(SimpleTestCase):
         self.assertIn('Content-Type', headers)
 
     def test_rest_url(self):
+        """基础 REST 地址以 /rest/sql 结尾。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         url = client._rest_url()
         self.assertTrue(url.endswith('/rest/sql'))
 
     def test_rest_url_with_db(self):
+        """带库名的地址包含 /rest/sql/ 路径。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         url = client._rest_url_with_db()
@@ -989,10 +1081,11 @@ class TDengineClientSyncTests(SimpleTestCase):
 
 @override_settings(TDENGINE=TEST_TDENGINE_SETTINGS)
 class TDengineClientAsyncTests(SimpleTestCase):
-    """Tests for TDengineClient async methods."""
+    """异步方法的测试（TDengineClient.a* 系列）。"""
 
     @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
     def test_aquery_success(self, mock_raw):
+        """异步查询成功时按列名组装行。"""
         mock_raw.return_value = {
             'code': 0,
             'column_meta': [['ts', 'TIMESTAMP'], ['cpu', 'INT']],
@@ -1006,6 +1099,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
     def test_aquery_error_returns_empty(self, mock_raw):
+        """异步查询遇错误码时返回空列表。"""
         mock_raw.return_value = {'code': -1, 'desc': 'error'}
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
@@ -1014,6 +1108,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
     def test_ainsert_success(self, mock_raw):
+        """异步插入成功时返回 True。"""
         mock_raw.return_value = {'code': 0, 'rows': 1}
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
@@ -1022,6 +1117,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
     def test_ainsert_failure(self, mock_raw):
+        """异步插入失败时返回 False。"""
         from src.apps.tdengine.exceptions import TDengineQueryError
         mock_raw.side_effect = TDengineQueryError('insert failed')
         from src.apps.tdengine.client import TDengineClient
@@ -1031,6 +1127,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient.aquery', new_callable=AsyncMock)
     def test_health_check_success(self, mock_aquery):
+        """健康检查成功时返回 True。"""
         mock_aquery.return_value = [{'server_version()': '3.0'}]
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
@@ -1039,6 +1136,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient.aquery', new_callable=AsyncMock)
     def test_health_check_failure(self, mock_aquery):
+        """健康检查异常时返回 False。"""
         mock_aquery.side_effect = Exception('connection error')
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
@@ -1047,6 +1145,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient._raw_aexecute', new_callable=AsyncMock)
     def test_ensure_database(self, mock_raw):
+        """建库时执行 CREATE DATABASE 等两条语句。"""
         mock_raw.return_value = {'code': 0}
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
@@ -1058,6 +1157,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
     @patch('src.apps.tdengine.client.TDengineClient.ensure_database', new_callable=AsyncMock)
     @patch('src.apps.tdengine.schema.ensure_stables', new_callable=AsyncMock)
     def test_ensure_initialized(self, mock_stables, mock_db):
+        """首次初始化后置位标志并建库。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         client._initialized = False
@@ -1067,6 +1167,7 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.client.TDengineClient.ensure_database', new_callable=AsyncMock)
     def test_ensure_initialized_already_done(self, mock_db):
+        """已初始化时跳过建库。"""
         from src.apps.tdengine.client import TDengineClient
         client = TDengineClient()
         client._initialized = True
@@ -1075,20 +1176,23 @@ class TDengineClientAsyncTests(SimpleTestCase):
 
 
 class TDengineSchemaTests(SimpleTestCase):
-    """Tests for schema helpers."""
+    """建表（schema）辅助函数的测试。"""
 
     def test_subtable_key(self):
+        """子表缓存键由超表名与子表名拼接。"""
         from src.apps.tdengine.schema import _subtable_key
         result = _subtable_key('st_node_usage', f'{TD_SUBTABLE_NODE_USAGE}_abc')
         self.assertEqual(result, f'st_node_usage:{TD_SUBTABLE_NODE_USAGE}_abc')
 
     def test_get_stable_definition_valid(self):
+        """已知超表名返回建表定义。"""
         from src.apps.tdengine.schema import get_stable_definition
         defn = get_stable_definition('st_node_usage')
         self.assertIsNotNone(defn)
         self.assertIn('sql', defn)
 
     def test_get_stable_definition_invalid(self):
+        """未知超表名返回 None。"""
         from src.apps.tdengine.schema import get_stable_definition
         defn = get_stable_definition('nonexistent')
         self.assertIsNone(defn)
@@ -1104,6 +1208,7 @@ class TDengineSchemaTests(SimpleTestCase):
         self.assertIn('`stream` NCHAR(80)', definition['sql'])
 
     def test_api_call_count_schema_uses_path_tag_per_subtable(self) -> None:
+        """调用计数超表以 path 为 tag 分表。"""
         from src.apps.tdengine.schema import get_stable_definition
 
         definition = get_stable_definition('st_api_call_count')
@@ -1115,6 +1220,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_stables(self, mock_client):
+        """建超表时对每个定义执行一次 DDL。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         mock_client.aquery = AsyncMock(return_value=[{'field': 'device_index'}])
         from src.apps.tdengine.schema import ensure_stables
@@ -1124,6 +1230,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_stables_adds_accelerator_device_index_to_existing_schema(self, mock_client):
+        """既有 schema 缺列时补齐 device_index。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         mock_client.aquery = AsyncMock(return_value=[{'field': 'ts'}, {'field': 'usage'}])
         from src.apps.tdengine.schema import ensure_stables, _STABLE_DEFINITIONS
@@ -1138,6 +1245,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_node_subtables(self, mock_client):
+        """创建节点使用率子表。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         from src.apps.tdengine.schema import ensure_node_subtables
         _run_async(ensure_node_subtables(TEST_NODE_UUID))
@@ -1147,6 +1255,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_cpu_core_subtable(self, mock_client):
+        """创建指定核的 CPU 子表。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         from src.apps.tdengine.schema import ensure_cpu_core_subtable
         _run_async(ensure_cpu_core_subtable(TEST_NODE_UUID, 2))
@@ -1155,6 +1264,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_network_subtable(self, mock_client):
+        """创建指定网卡的网络子表。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         from src.apps.tdengine.schema import ensure_network_subtable
         _run_async(ensure_network_subtable(TEST_NODE_UUID, 'eth0'))
@@ -1163,6 +1273,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_network_subtable_all_port_matches_query_name(self, mock_client):
+        """聚合端口子表名与查询侧命名一致。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         from src.apps.tdengine.schema import ensure_network_subtable, network_subtable_name
         _run_async(ensure_network_subtable(TEST_NODE_UUID, '_all'))
@@ -1176,6 +1287,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_accelerator_subtable(self, mock_client):
+        """创建指定加速器的子表。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         from src.apps.tdengine.schema import ensure_accelerator_subtable
         _run_async(ensure_accelerator_subtable(TEST_NODE_UUID, 'GPU-abc', 'GPU', 'NVIDIA', 'NVIDIA A100'))
@@ -1185,6 +1297,7 @@ class TDengineSchemaTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.schema.tdengine_client')
     def test_ensure_subtable_caches(self, mock_client):
+        """子表创建结果被缓存，重复调用不再执行 DDL。"""
         mock_client.aexecute = AsyncMock(return_value={'code': 0})
         from src.apps.tdengine.schema import ensure_subtable, _SUBTABLE_CREATED
         _SUBTABLE_CREATED.pop('st_node_usage:d_node_usage_cache_test', None)
@@ -1199,6 +1312,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
 
     @staticmethod
     def _sample(**overrides):
+        """构造一条按进程加速器采样数据（可覆盖字段）。"""
         sample = {
             'accelerator_id': 'gpu-0',
             'pid': 4242,
@@ -1217,6 +1331,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock)
     def test_write_batch_inserts_all_samples(self, mock_ensure, mock_client):
+        """批量写入全部合法采样并逐条建子表。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
 
@@ -1248,6 +1363,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_write_batch_skips_non_dict_and_invalid(self, mock_client):
+        """跳过非字典与非法采样，不触发写入。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
 
@@ -1261,6 +1377,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_write_batch_escapes_job_id_hint(self, mock_client):
+        """任务提示字段中的单引号被正确转义。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
         with patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock):
@@ -1274,7 +1391,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
     @patch('src.apps.tdengine.query.tdengine_client')
     @patch('src.apps.tdengine.schema.ensure_accelerator_process_subtable', new_callable=AsyncMock)
     def test_write_batch_drops_non_finite_values(self, mock_ensure, mock_client):
-        """NaN/Inf 不得进入 SQL，否则 TDengine 会拒绝整批写入。"""
+        """非有限值（NaN/Inf）不得进入 SQL，否则 TDengine 会拒绝整批写入。"""
         mock_client.ainsert = AsyncMock(return_value=True)
         from src.apps.tdengine.query import TDengineQuery
 
@@ -1288,7 +1405,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
         self.assertNotIn('inf', sql.lower())
 
     def test_ingest_handler_is_registered(self):
-        """Panel 侧入队的任务类型必须有真实 handler，否则样本永远丢在队列里。"""
+        """面板侧入队的任务类型必须有真实 handler，否则样本永远丢在队列里。"""
         import src.apps.workers.handlers  # noqa: F401 — 触发注册
         from src.apps.workers.task_queue import get_handler
 
@@ -1296,6 +1413,7 @@ class TDengineAcceleratorProcessTests(SimpleTestCase):
         self.assertIsNotNone(handler)
 
     def test_ingest_handler_validates_payload(self):
+        """入队 handler 校验载荷，非法输入抛 ValueError。"""
         import src.apps.workers.handlers  # noqa: F401
         from src.apps.workers.task_queue import get_handler
 
@@ -1312,6 +1430,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
     """验证性能记录降采样区间、并发查询、轻量 fallback EXISTS 与会话清理。"""
 
     def test_select_downsample_interval_tiers(self):
+        """按时间跨度选择降采样区间档位。"""
         from src.apps.tdengine.query import _select_downsample_interval
 
         base = 1_700_000_000_000
@@ -1324,6 +1443,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_performance_record_uses_interval_and_runs_concurrently(self, mock_client):
+        """长跨度查询使用降采样区间且多指标并发。"""
         from src.apps.tdengine.query import TDengineQuery
 
         queries: list[str] = []
@@ -1377,6 +1497,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
 
     @patch('src.apps.tdengine.query.tdengine_client')
     def test_query_performance_record_short_span_skips_interval(self, mock_client):
+        """短跨度查询不使用降采样区间。"""
         from src.apps.tdengine.query import TDengineQuery
 
         queries: list[str] = []
@@ -1397,6 +1518,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
             self.assertNotIn('INTERVAL(', sql)
 
     def test_read_with_fallback_skips_full_scan_when_exists_false(self):
+        """存在性检查为假时跳过降级表全扫。"""
         from src.apps.tdengine.query import _read_with_fallback
 
         called = {'fallback_read': 0, 'exists': 0}
@@ -1420,6 +1542,7 @@ class TDenginePerformanceDownsamplingAndConcurrencyTests(SimpleTestCase):
         self.assertEqual(rows, [{'ts': 1700000000000, 'cpu_usage': 42}])
 
     def test_close_for_current_loop_closes_only_bound_loop_session(self):
+        """仅关闭绑定到当前循环的会话。"""
         from src.apps.tdengine.client import TDengineClient
 
         client = TDengineClient()

@@ -1,4 +1,4 @@
-"""TDengine 读取路径自愈与门面收口测试。
+"""本文件测试 TDengine 读取路径自愈与门面收口。
 
 背景（真实故障）：
 - 容器内 TDengine 已配置但 ``taosd`` 挂掉，REST 端点连接被重置；
@@ -65,7 +65,7 @@ def _clear_degraded_key():
 
 
 class TestParseToMsAcceptsMilliseconds(SimpleTestCase):
-    """``_parse_to_ms`` 必须同时接受毫秒整数与 ISO 字符串。
+    """解析函数 _parse_to_ms 必须同时接受毫秒整数与 ISO 字符串。
 
     大屏趋势把窗口边界算成毫秒 int 再传给门面；旧实现只走
     ``datetime_to_unix_milliseconds``，对 int 直接抛 ValueError，
@@ -78,7 +78,7 @@ class TestParseToMsAcceptsMilliseconds(SimpleTestCase):
             assert _parse_to_ms(value) == TS_MS
 
     def test_accepts_iso_string(self):
-        """ISO 字符串按项目时区解析为毫秒。"""
+        """按项目时区将 ISO 字符串解析为毫秒。"""
         assert _parse_to_ms('2026-11-14 00:00:00') > 0
 
     def test_rejects_empty_and_non_positive(self):
@@ -97,7 +97,7 @@ class TestReadWithFallbackPrimitive(SimpleTestCase):
     """读降级原语的异常语义。"""
 
     def test_returns_tdengine_rows_when_read_succeeds(self):
-        """TDengine 正常时不再读降级表。"""
+        """读取成功时返回 TDengine 数据、不再读降级表。"""
 
         async def ok_read():
             return [{'ts': 1, 'cpu_usage': 50}]
@@ -225,7 +225,7 @@ class TestWriteSingleWithFallbackPrimitive(SimpleTestCase):
             _clear_degraded_key()
 
     def test_soft_false_now_writes_fallback(self):
-        """TDengine 返回软失败 False 时必须补写降级表。
+        """在 TDengine 返回软失败 False 时必须补写降级表。
 
         ainsert 只对纯 SQL 错误返回 False，此时数据没进 TDengine；
         若不再补写，这条数据就彻底消失。
@@ -258,6 +258,7 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
     """
 
     def setUp(self):
+        """清空遥测降级表与降级状态键，并置入基准数据。"""
         TelemetryNodeUsage.objects.all().delete()
         TelemetryNetworkUsage.objects.all().delete()
         _clear_degraded_key()
@@ -272,6 +273,7 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
         )
 
     def tearDown(self):
+        """清理降级表与降级状态键，并调用父类 tearDown。"""
         TelemetryNodeUsage.objects.all().delete()
         TelemetryNetworkUsage.objects.all().delete()
         _clear_degraded_key()
@@ -396,7 +398,7 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
         assert rows[0]['cpu_usage'] == 37
 
     def test_sql_error_does_not_mark_global_degraded(self):
-        """SQL 类错误（如子表不存在）不得把健康的 TDengine 判成不可用。
+        """子表不存在等 SQL 类错误不得把健康的 TDengine 判成不可用。
 
         只有连接失败才应触发全局降级；否则查一个从未上报过数的新节点会让
         全系统写入改道主库 5 分钟。
@@ -418,7 +420,7 @@ class TestReadMethodsSelfHealOnConnectionError(TransactionTestCase):
         assert degradation.current_mode().degraded is False, 'SQL 错误不应置全局降级'
 
     def test_sql_error_returns_empty_when_fallback_also_empty(self):
-        """SQL 错误 + 降级表无数据 → 返回空（不报错、不置降级）。"""
+        """当 SQL 错误且降级表无数据时返回空（不报错、不置降级）。"""
         from src.apps.tdengine.exceptions import TDengineQueryError
 
         with patch(
@@ -478,11 +480,13 @@ class TestMultiNodeQueryFacade(TransactionTestCase):
     """
 
     def setUp(self):
+        """清空遥测降级表与降级状态键。"""
         TelemetryNodeUsage.objects.all().delete()
         TelemetryNetworkUsage.objects.all().delete()
         _clear_degraded_key()
 
     def tearDown(self):
+        """清理降级表与降级状态键，并调用父类 tearDown。"""
         TelemetryNodeUsage.objects.all().delete()
         TelemetryNetworkUsage.objects.all().delete()
         _clear_degraded_key()
@@ -526,7 +530,7 @@ class TestMultiNodeQueryFacade(TransactionTestCase):
         assert rows[0]['node_uuid'] == NODE_UUID
 
     def test_tdengine_path_uses_raw_uuid_as_tag_filter(self):
-        """TDengine 路径的 TAG 过滤必须用带连字符的原始 UUID。
+        """走 TDengine 路径时 TAG 过滤必须用带连字符的原始 UUID。
 
         子表名里的下划线形态只用于表名，TAG ``node_uuid`` 存的是原始
         UUID；用下划线形态做 WHERE 过滤会恒查不到数据。
@@ -568,10 +572,12 @@ class TestWriteMethodsFallBackOnConnectionError(TransactionTestCase):
     """
 
     def setUp(self):
+        """清空节点使用率降级表与降级状态键。"""
         TelemetryNodeUsage.objects.all().delete()
         _clear_degraded_key()
 
     def tearDown(self):
+        """清理降级表与降级状态键，并调用父类 tearDown。"""
         TelemetryNodeUsage.objects.all().delete()
         _clear_degraded_key()
         super().tearDown()
@@ -606,7 +612,7 @@ class TestWriteMethodsFallBackOnConnectionError(TransactionTestCase):
         assert degradation.current_mode().degraded is True
 
     def test_write_node_usage_without_fallback_propagates_error(self):
-        """``allow_fallback=False``（回迁重放）遇到连接异常必须上抛。
+        """关闭回退（allow_fallback=False，回迁重放）遇到连接异常必须上抛。
 
         回迁期间若把失败静默写成降级表，随后"written == read"会删掉原行，
         导致数据既不在 TDengine 也不在主库。
@@ -641,7 +647,7 @@ async def _async_noop(*args, **kwargs):
 
 
 class TestClientTimeoutClassification(SimpleTestCase):
-    """client 层异常归类：超时必须算连接失败，不能被吞成软失败。
+    """客户端层异常归类：超时必须算连接失败，不能被吞成软失败。
 
     这是「写数据静默丢失」P0 的直接回归锁。aiohttp 的 ClientTimeout 抛
     asyncio.TimeoutError，其 MRO 为 TimeoutError→OSError→Exception；
@@ -660,7 +666,7 @@ class TestClientTimeoutClassification(SimpleTestCase):
         return client
 
     def test_timeout_is_wrapped_as_connection_error(self):
-        """aexecute 收到超时必须抛 TDengineConnectionError。"""
+        """执行方法 aexecute 收到超时必须抛 TDengineConnectionError。"""
         from unittest.mock import patch
 
         client = self._client()
@@ -673,7 +679,7 @@ class TestClientTimeoutClassification(SimpleTestCase):
                 _run(client.aexecute('SELECT 1'))
 
     def test_ainsert_propagates_connection_error(self):
-        """ainsert 不得把连接类失败吞成 False（否则数据静默丢失）。"""
+        """插入方法 ainsert 不得把连接类失败吞成 False（否则数据静默丢失）。"""
         from unittest.mock import patch
 
         client = self._client()
@@ -700,7 +706,7 @@ class TestClientTimeoutClassification(SimpleTestCase):
             assert _run(client.ainsert('INSERT bad')) is False
 
     def test_rest_code_11_is_connection_error(self):
-        """REST 返回 code=11（Unable to establish connection）必须算连接失败。
+        """当 REST 返回 code=11（Unable to establish connection）时必须算连接失败。
 
         taosd 挂掉而 taosadapter 存活时，REST 仍回 HTTP 200，只是响应体
         ``{"code":11,"desc":"Unable to establish connection"}``。修复前它被

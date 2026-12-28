@@ -1,4 +1,4 @@
-"""TDengine 降级与回迁的单元测试。
+"""本文件测试 TDengine 降级与回迁。
 
 覆盖：
 - 状态机：未配置 / ok / degraded 三态转换与 TTL 刷新、事件发布；
@@ -56,6 +56,7 @@ def _sample_kwargs():
 
 
 def _process_samples(ts: int = 1794594991747):
+    """构造一批加速器进程采样数据（可指定采样时间戳）。"""
     return [{
         'accelerator_id': 'gpu0', 'pid': 100, 'container_id': 'host',
         'process_start_time_ns': 999, 'ts': ts,
@@ -68,9 +69,11 @@ class DegradationModeTests(TestCase):
     """状态机三态转换。"""
 
     def setUp(self):
+        """清理降级状态键，确保用例从干净状态开始。"""
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
     def test_unconfigured_uses_fallback(self):
+        """未配置 TDengine 时模式为未启用、未降级且读取走降级表。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             mode = degradation.current_mode()
         self.assertFalse(mode.enabled)
@@ -78,6 +81,7 @@ class DegradationModeTests(TestCase):
         self.assertTrue(mode.use_fallback)
 
     def test_ok_mode_uses_tdengine(self):
+        """已配置且健康时使用 TDengine 主路径，不走降级表。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             mode = degradation.current_mode()
         self.assertTrue(mode.enabled)
@@ -85,6 +89,7 @@ class DegradationModeTests(TestCase):
         self.assertFalse(mode.use_fallback)
 
     def test_degraded_mode_uses_fallback(self):
+        """标记降级后模式为降级且读取走降级表。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.mark_degraded('probe failed')
             mode = degradation.current_mode()
@@ -92,6 +97,7 @@ class DegradationModeTests(TestCase):
         self.assertTrue(mode.use_fallback)
 
     def test_mark_ok_clears_state(self):
+        """调用 mark_ok 清除降级标志并恢复为正常模式。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.mark_degraded('probe failed')
             degradation.mark_ok()
@@ -100,6 +106,7 @@ class DegradationModeTests(TestCase):
         self.assertFalse(mode.use_fallback)
 
     def test_mark_degraded_publishes_event_once(self):
+        """重复标记降级只发布一次降级事件。"""
         with patch.object(degradation, '_publish_state_event') as publish, \
              patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.mark_degraded('first')
@@ -108,6 +115,7 @@ class DegradationModeTests(TestCase):
         self.assertEqual(publish.call_args[0][0], degradation.TDENGINE_EVENT_DEGRADED)
 
     def test_mark_ok_publishes_recovered(self):
+        """降级后连续 mark_ok 共发布降级与恢复各一次事件。"""
         with patch.object(degradation, '_publish_state_event') as publish, \
              patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.mark_degraded('first')
@@ -117,6 +125,7 @@ class DegradationModeTests(TestCase):
         self.assertEqual(publish.call_args[0][0], degradation.TDENGINE_EVENT_RECOVERED)
 
     def test_refresh_ttl_only_when_degraded(self):
+        """仅在降级态刷新降级键 TTL，正常态不写入该键。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.refresh_degraded_ttl()
             self.assertIsNone(cache.get(CACHE_KEY_TDENGINE_DEGRADED))
@@ -129,6 +138,7 @@ class FallbackWriteReadTests(TransactionTestCase):
     """未配置模式下 6 族降级写入与读取往返。"""
 
     def setUp(self):
+        """清空 6 族降级表并清理降级状态键。"""
         for model in (
             TelemetryNodeUsage, TelemetryCpuCoreUsage, TelemetryNetworkUsage,
             TelemetryAcceleratorUsage, TelemetryAcceleratorProcess, TelemetryPluginMetric,
@@ -137,6 +147,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
     def _write_all(self):
+        """在未配置模式下批量写入各族样本数据，返回三族写入结果。"""
         async def _run():
             ok = await TDengineQuery.write_node_usage_batch(**_sample_kwargs())
             proc = await TDengineQuery.write_accelerator_process_batch(TEST_NODE_UUID, _process_samples())
@@ -150,6 +161,7 @@ class FallbackWriteReadTests(TransactionTestCase):
             return asyncio.run(_run())
 
     def test_six_families_written_in_unconfigured_mode(self):
+        """未配置模式下 6 族数据全部落入主库降级表。"""
         ok, proc, metric = self._write_all()
         self.assertTrue(ok)
         self.assertEqual(proc, 1)
@@ -211,6 +223,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         self.assertEqual(TelemetryNodeUsage.objects.get().cpu_usage, 43)
 
     def test_process_batch_idempotent(self):
+        """进程采样同键重写应覆盖原行而非新增。"""
         self._write_all()
 
         async def _run():
@@ -225,6 +238,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         self.assertEqual(TelemetryAcceleratorProcess.objects.get().gpu_mem_used_bytes, 200)
 
     def test_process_batch_skips_malformed_samples(self):
+        """缺失必填字段的进程采样被拒绝，写入计数为 0。"""
         bad = _process_samples()
         del bad[0]['process_start_time_ns']
 
@@ -237,7 +251,7 @@ class FallbackWriteReadTests(TransactionTestCase):
         self.assertEqual(TelemetryAcceleratorProcess.objects.count(), 0)
 
     def test_cpu_core_and_network_queries(self):
-        """cpu_core / network / accelerator / 最新 usage 查询（固定窗口内时间戳）。"""
+        """查询 cpu_core / network / accelerator / 最新 usage（固定窗口内时间戳）。"""
         kwargs = _sample_kwargs()
         kwargs['timestamp'] = datetime(2026, 11, 14, 12, 0, 0, tzinfo=datetime_timezone.utc)
 
@@ -270,6 +284,7 @@ class FallbackRoutingTests(TransactionTestCase):
     """分流规则：已配置 + ok 走 TDengine，失败降级补写。"""
 
     def setUp(self):
+        """清空 6 族降级表并清理降级状态键。"""
         for model in (
             TelemetryNodeUsage, TelemetryCpuCoreUsage, TelemetryNetworkUsage,
             TelemetryAcceleratorUsage, TelemetryAcceleratorProcess, TelemetryPluginMetric,
@@ -278,6 +293,7 @@ class FallbackRoutingTests(TransactionTestCase):
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
     def test_tdengine_failure_falls_back_and_marks_degraded(self):
+        """连接 TDengine 失败时标记降级并补写降级表。"""
         async def _run():
             with patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -299,6 +315,7 @@ class FallbackRoutingTests(TransactionTestCase):
         self.assertEqual(TelemetryAcceleratorUsage.objects.count(), 1)
 
     def test_tdengine_success_stays_ok(self):
+        """写入 TDengine 成功时保持正常态且不落降级表。"""
         async def _run():
             with patch('src.apps.tdengine.query.tdengine_client') as mock_client, \
                  patch('src.apps.tdengine.query.ensure_node_subtables', new_callable=AsyncMock), \
@@ -319,6 +336,7 @@ class RecoveryMigrationTests(TransactionTestCase):
     """恢复回迁：重放 + 删除 + 失败保留。"""
 
     def setUp(self):
+        """清空 6 族降级表并清理降级状态键。"""
         for model in (
             TelemetryNodeUsage, TelemetryCpuCoreUsage, TelemetryNetworkUsage,
             TelemetryAcceleratorUsage, TelemetryAcceleratorProcess, TelemetryPluginMetric,
@@ -327,6 +345,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
     def _seed(self):
+        """在未配置模式下写入样本，生成待回迁的降级行。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             async def _run():
                 await TDengineQuery.write_node_usage_batch(**_sample_kwargs())
@@ -350,6 +369,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         ]
 
     def test_migrate_replays_and_deletes(self):
+        """回迁成功后各族数据重放到 TDengine 并删除降级行。"""
         self._seed()
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             client_patch = patch('src.apps.tdengine.query.tdengine_client')
@@ -387,6 +407,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self.assertEqual(TelemetryPluginMetric.objects.count(), 0)
 
     def test_migrate_skipped_when_unconfigured(self):
+        """未配置 TDengine 时回迁任务直接跳过不处理。"""
         self._seed()
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             results = asyncio.run(recovery.migrate_pending())
@@ -394,6 +415,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self.assertEqual(TelemetryNodeUsage.objects.count(), 1)
 
     def test_migrate_keeps_rows_on_failure(self):
+        """回迁写入失败时降级行保留等待下轮重试。"""
         self._seed()
 
         async def _run():
@@ -415,7 +437,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self.assertEqual(TelemetryCpuCoreUsage.objects.count(), 2)
 
     def test_replay_never_writes_back_to_fallback_table(self):
-        """P0 回归：回放必须绕过降级分流，禁止写回主库后删原行。
+        """回归测试（P0）：回放必须绕过降级分流，禁止写回主库后删原行。
 
         降级态下若回放走 ``use_fallback`` 分支，数据会写回降级表并随后按
         ``written == read`` 删除原行——两头皆失。此处强制降级态 + mock
@@ -444,7 +466,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self.assertEqual(TelemetryCpuCoreUsage.objects.count(), 0)
 
     def test_replay_keeps_rows_when_tdengine_write_fails(self):
-        """P0 回归：TDengine 写入失败时保留降级行（不得删除）。"""
+        """回归测试（P0）：TDengine 写入失败时保留降级行（不得删除）。"""
         self._seed()
 
         async def _run():
@@ -464,7 +486,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self.assertEqual(TelemetryNetworkUsage.objects.count(), 1)
 
     def test_replay_accelerator_family_writes_tdengine_when_degraded(self):
-        """P0 回归（accelerator 族）：降级态回放必须直写 TDengine。
+        """回归测试（P0，accelerator 族）：降级态回放必须直写 TDengine。
 
         ``_replay_accelerator`` 走 ``write_node_usage_batch``；该入口的
         ``allow_fallback`` 分流之外还有一层 ``_write_with_fallback`` 包装，
@@ -490,7 +512,7 @@ class RecoveryMigrationTests(TransactionTestCase):
         self.assertEqual(TelemetryAcceleratorUsage.objects.count(), 0)
 
     def test_replay_accelerator_family_keeps_rows_on_failure(self):
-        """P0 回归（accelerator 族）：TDengine 写失败时保留降级行。"""
+        """回归测试（P0，accelerator 族）：TDengine 写失败时保留降级行。"""
         self._seed()
 
         async def _run():
@@ -547,6 +569,7 @@ class RetentionJobTests(TransactionTestCase):
     """保留期清理：仅未配置模式生效。"""
 
     def setUp(self):
+        """清空 6 族降级表，准备干净的保留期清理环境。"""
         for model in (
             TelemetryNodeUsage, TelemetryCpuCoreUsage, TelemetryNetworkUsage,
             TelemetryAcceleratorUsage, TelemetryAcceleratorProcess, TelemetryPluginMetric,
@@ -554,11 +577,13 @@ class RetentionJobTests(TransactionTestCase):
             model.objects.all().delete()
 
     def test_retention_skipped_when_configured(self):
+        """已配置 TDengine 时保留期清理跳过不执行。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             result = recovery.run_retention_job()
         self.assertEqual(result['status'], 'skipped')
 
     def test_retention_deletes_old_rows(self):
+        """未配置模式下仅删除超过保留期的旧行。"""
         TelemetryNodeUsage.objects.create(
             node_uuid=TEST_NODE_UUID, ts=1_000_000_000_000, cpu_usage=1,
         )
@@ -579,14 +604,17 @@ class RecoveryJobTests(TestCase):
     """调度任务入口：探测恢复与有界回迁。"""
 
     def setUp(self):
+        """清理降级状态键，准备干净探测环境。"""
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
     def test_unconfigured_returns_status(self):
+        """未配置 TDengine 时恢复任务返回 unconfigured 状态。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
             result = recovery.run_recovery_job()
         self.assertEqual(result['status'], 'unconfigured')
 
     def test_degraded_probes_and_marks_ok(self):
+        """降级态探测成功后标记恢复并清除降级键。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.mark_degraded('down')
             with patch('src.apps.tdengine.recovery.migrate_pending', new_callable=AsyncMock, return_value=[]):
@@ -596,6 +624,7 @@ class RecoveryJobTests(TestCase):
         self.assertIsNone(cache.get(CACHE_KEY_TDENGINE_DEGRADED))
 
     def test_degraded_stays_when_probe_fails(self):
+        """降级态探测失败时保持降级状态不恢复。"""
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
             degradation.mark_degraded('down')
             with patch('src.apps.tdengine.client.tdengine_client.health_check', new_callable=AsyncMock, return_value=False):
@@ -605,12 +634,14 @@ class RecoveryJobTests(TestCase):
 
 
 class HealthCheckSemanticsTests(SimpleTestCase):
-    """/healthz 的 TDengine 口径：未配置与降级均为 ok。"""
+    """健康检查 /healthz 的 TDengine 口径：未配置与降级均为 ok。"""
 
     def setUp(self):
+        """清理降级状态键，准备干净健康检查环境。"""
         cache.delete(CACHE_KEY_TDENGINE_DEGRADED)
 
     def test_not_configured_is_ok(self):
+        """未配置 TDengine 时健康检查返回 ok。"""
         from Tenon import health
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=False):
@@ -619,6 +650,7 @@ class HealthCheckSemanticsTests(SimpleTestCase):
         self.assertEqual(message, 'not_configured')
 
     def test_degraded_is_ok(self):
+        """降级态下健康检查仍返回 ok。"""
         from Tenon import health
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):
@@ -628,6 +660,7 @@ class HealthCheckSemanticsTests(SimpleTestCase):
         self.assertEqual(message, 'degraded_fallback_active')
 
     def test_ok_mode_probes_tdengine(self):
+        """正常态下健康检查实际探测 TDengine。"""
         from Tenon import health
 
         with patch.object(degradation, 'is_tdengine_enabled', return_value=True):

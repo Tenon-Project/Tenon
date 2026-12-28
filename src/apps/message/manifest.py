@@ -1,3 +1,5 @@
+"""消息模块清单：声明路由前缀、权限、消息分类与模板、插件服务、审计模块与审计操作。"""
+
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,

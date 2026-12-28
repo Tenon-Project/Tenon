@@ -1,3 +1,5 @@
+"""用户管理模块的权限定义：声明权限分类与具体权限项，供模块 manifest 聚合到全局权限注册表。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "user_manager"
