@@ -12,19 +12,26 @@ from src.plugin_sdk.testing import FakeHost
 
 
 class _BoundPlugin:
+    """返回固定 SDK 上下文的最小插件替身。"""
+
     plugin_id = "sample-plugin"
 
     def __init__(self, context):
         self._context = context
 
     def _bound_sdk_context(self):
+        """返回构造时注入的插件上下文。"""
         return self._context
 
 
 class _ContextProbeConsumer:
+    """探针 Consumer，把当前调用与上下文信息回传给测试。"""
+
     @classmethod
     def as_asgi(cls):
+        """构造探针 ASGI 应用，接受连接时回传可见的身份字段。"""
         async def application(scope, receive, send):
+            """回传插件 id、最终用户、能力与身份来源。"""
             invocation = get_current_invocation()
             context = get_context()
             identity = PluginCapabilityGateway(
@@ -42,12 +49,15 @@ class _ContextProbeConsumer:
 
 
 def _run(application, scope):
+    """以固定 scope 驱动 ASGI 应用并收集全部出站消息。"""
     messages = []
 
     async def receive():
+        """始终返回一次 websocket.connect。"""
         return {"type": "websocket.connect"}
 
     async def send(message):
+        """累积应用发出的消息。"""
         messages.append(message)
 
     asyncio.run(application(scope, receive, send))

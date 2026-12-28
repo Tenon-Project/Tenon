@@ -1,3 +1,8 @@
+"""插件关系过滤器与命名查询的安全边界测试。
+
+覆盖关系过滤在聚合前生效、未声明关系或过滤字段被拒绝、
+目标读权限校验，以及宿主对伪造容器的重新校验。
+"""
 from dataclasses import replace
 
 import pytest
@@ -13,12 +18,16 @@ from src.plugin_sdk.errors import PluginPermissionError, PluginValidationError
 
 
 class RelatedRecord(models.Model):
+    """关系测试用的主记录模型。"""
+
     project_id = models.CharField(max_length=40)
     class Meta:
         app_label = 'security_relation_tests'
 
 
 class RelatedEntry(models.Model):
+    """关系测试用的关联条目模型。"""
+
     record_id = models.IntegerField()
     label = models.CharField(max_length=40)
     class Meta:
@@ -27,10 +36,12 @@ class RelatedEntry(models.Model):
 
 @pytest.fixture
 def related_repository(transactional_db):
+    """建表、注册模型并准备跨项目与大量条目的测试数据。"""
     with connection.schema_editor() as schema:
         schema.create_model(RelatedRecord)
         schema.create_model(RelatedEntry)
     def grant(name, fields, scope):
+        """构造只读数据模型授权。"""
         return PluginModelGrant(name=name, table=name.lower(), declared_fields=frozenset(fields),
             operations=frozenset({'get', 'list'}), readable_fields=frozenset(fields),
             writable_fields=frozenset(), filters=(), ordering=frozenset(), max_page_size=100,
@@ -49,6 +60,7 @@ def related_repository(transactional_db):
     repository = PluginDataRepository(plugin_id='related-test', identity=identity, grants=(records, entries))
     own = RelatedRecord.objects.create(project_id='project-a')
     foreign = RelatedRecord.objects.create(project_id='project-b')
+    # 每个项目各 700 条，用于验证聚合不会被分页上限截断。
     RelatedEntry.objects.bulk_create([RelatedEntry(record_id=foreign.id, label='foreign') for _ in range(700)]
         + [RelatedEntry(record_id=own.id, label='own') for _ in range(700)])
     yield repository, records, entries, identity
@@ -59,26 +71,31 @@ def related_repository(transactional_db):
 
 
 def query(project='project-a', relation='record', field='project_id'):
+    """构造带关系过滤的命名查询请求。"""
     return NamedQueryRequest('values', related_filters=(RelationFilter(relation, (DataFilter(field, 'eq', project),)),))
 
 
 def test_relation_filter_scopes_before_aggregation_without_loading_source_rows(related_repository):
+    """关系过滤在聚合前生效，单条 SQL 完成且不加载源行。"""
     repository, *_ = related_repository
     with CaptureQueriesContext(connection) as sql:
         result = repository.dispatch('Entry', 'query_named', query())
     assert [(row.fields['label'], row.fields['value']) for row in result.records] == [('own', 700)]
     assert len(sql) == 1
+    # 换一个项目即查不到数据，证明过滤条件真实下推。
     assert repository.dispatch('Entry', 'query_named', query('project-b')).records == ()
 
 
 @pytest.mark.parametrize('query_request', [query(relation='missing'), query(field='id')])
 def test_relation_filter_rejects_undeclared_relation_or_filter(related_repository, query_request):
+    """未声明的关系名或过滤字段被拒绝。"""
     repository, *_ = related_repository
     with pytest.raises(PluginPermissionError):
         repository.dispatch('Entry', 'query_named', query_request)
 
 
 def test_relation_filter_requires_target_read_permission(related_repository):
+    """缺少目标模型读权限时关系查询被拒绝。"""
     _, records, entries, identity = related_repository
     repository = PluginDataRepository(plugin_id='related-test', identity=identity,
         grants=(replace(records, operations=frozenset()), entries))
@@ -90,6 +107,7 @@ def test_relation_filter_requires_target_read_permission(related_repository):
     (tuple.__new__(RelationFilter, ('record', (DataFilter('project_id', 'eq', 'project-a'),) * 9)),),
     ({'relation': 'record'},)])
 def test_host_revalidates_forged_relation_query_containers(related_repository, related):
+    """宿主重新校验伪造的关系过滤容器，超限或类型不符即拒绝。"""
     repository, *_ = related_repository
     forged = tuple.__new__(NamedQueryRequest, ('values', None, {}, related))
     with pytest.raises(PluginValidationError):
@@ -101,5 +119,6 @@ def test_host_revalidates_forged_relation_query_containers(related_repository, r
     lambda: NamedQueryRequest('values', related_filters=({'relation': 'record'},)),
     lambda: NamedQueryRequest('values', related_filters=(query().related_filters[0],) * 5)])
 def test_relation_filter_rejects_dynamic_paths_loose_types_and_unbounded_queries(factory):
+    """动态路径、宽松类型与无界关系数量在构造阶段即被拒绝。"""
     with pytest.raises((TypeError, ValueError)):
         factory()

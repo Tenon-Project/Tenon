@@ -1,3 +1,9 @@
+"""API v2 manifest 数据契约的编译与校验测试。
+
+覆盖旧字段拒绝、系统服务/数据模型/缓存命名空间的显式审批 id 编译、
+幂等字段强制、关系字段校验、字段类型与列名严格校验，
+以及严格沙箱对 v2 旧写法（含源码级）的静态拦截。
+"""
 import pytest
 
 from src.apps.plugin.core.capabilities import build_runtime_capability_set
@@ -10,12 +16,14 @@ from src.apps.plugin.permissions import (
 
 
 def test_api_v2_rejects_legacy_fields():
+    """API v2 不再接受旧的 database_access / cache_keys 字段。"""
     for field in ("database_access", "cache_keys"):
         with pytest.raises(ValueError, match=field):
             normalize_api_v2_data_contract({"api_version": 2, field: []})
 
 
 def test_system_service_grants_reject_wildcards_and_missing_purpose():
+    """系统服务授权禁止通配操作与缺失用途说明。"""
     manifest = {
         "api_version": 2,
         "system_services": {"users": [{"operation": "*", "purpose": ""}]},
@@ -26,6 +34,7 @@ def test_system_service_grants_reject_wildcards_and_missing_purpose():
 
 
 def test_cache_namespace_requires_typed_key_ttl_and_recovery():
+    """缓存命名空间必须声明键类型、TTL 上限与恢复策略。"""
     manifest = {"api_version": 2, "cache_namespaces": [{"name": "challenge"}]}
 
     with pytest.raises(ValueError):
@@ -33,6 +42,7 @@ def test_cache_namespace_requires_typed_key_ttl_and_recovery():
 
 
 def test_api_v2_compiles_explicit_system_data_and_cache_grants():
+    """显式声明被编译为可审批的系统操作、数据与缓存权限 id。"""
     manifest = {
         "api_version": 2,
         "system_services": {
@@ -90,6 +100,7 @@ def test_api_v2_compiles_explicit_system_data_and_cache_grants():
 
 
 def test_api_v2_create_or_upsert_requires_declared_idempotency_field():
+    """创建与 upsert 操作必须声明幂等字段。"""
     manifest = {
         "api_version": 2,
         "database_models": [{
@@ -110,6 +121,7 @@ def test_api_v2_create_or_upsert_requires_declared_idempotency_field():
 
 
 def test_api_v2_runtime_grants_require_exact_structured_approval_ids():
+    """运行时授权只认精确的结构化审批 id，未审批即不可用。"""
     manifest = {
         "api_version": 2,
         "system_services": {
@@ -132,6 +144,7 @@ def test_api_v2_runtime_grants_require_exact_structured_approval_ids():
 
 
 def test_cross_model_forward_and_reverse_relations_validate_target_fields():
+    """跨模型正反向关系可正常编译，指向目标模型与方向被保留。"""
     manifest = {
         "api_version": 2,
         "database_models": [
@@ -202,6 +215,7 @@ def test_cross_model_forward_and_reverse_relations_validate_target_fields():
 
 
 def test_relation_target_filter_or_remote_field_must_be_declared_on_target():
+    """关系引用的远端字段与过滤器必须在目标模型上已声明。"""
     manifest = {
         "api_version": 2,
         "database_models": [
@@ -236,6 +250,7 @@ def test_relation_target_filter_or_remote_field_must_be_declared_on_target():
 
 
 def test_api_v2_model_field_type_is_validated_before_plugin_backend_import():
+    """不受支持的字段类型在导入插件后端之前就被拒绝。"""
     manifest = {
         "api_version": 2,
         "database_models": [{
@@ -252,6 +267,7 @@ def test_api_v2_model_field_type_is_validated_before_plugin_backend_import():
 
 
 def test_api_v2_model_field_db_column_alias_is_strictly_validated():
+    """列名别名 db_column 必须是合法标识符，非法写法直接报错。"""
     manifest = {
         "api_version": 2,
         "database_models": [{
@@ -289,6 +305,7 @@ def test_api_v2_model_field_db_column_alias_is_strictly_validated():
 
 
 def test_named_query_and_atomic_update_are_fixed_manifest_operations():
+    """命名查询与原子更新按 manifest 固定声明编译。"""
     manifest = {
         "api_version": 2,
         "database_models": [{
@@ -319,6 +336,7 @@ def test_named_query_and_atomic_update_are_fixed_manifest_operations():
 
 
 def test_atomic_update_cannot_target_non_writable_or_accept_arbitrary_inputs():
+    """原子更新不得指向不可写字段，也不得接受任意输入字段。"""
     manifest = {
         "api_version": 2,
         "database_models": [{
@@ -339,6 +357,7 @@ def test_atomic_update_cannot_target_non_writable_or_accept_arbitrary_inputs():
 
 
 def test_api_v2_system_operations_are_explicitly_approvable():
+    """系统操作生成高危审批项，供管理员逐项审批。"""
     manifest = {
         "api_version": 2,
         "system_services": {
@@ -357,6 +376,7 @@ def test_api_v2_system_operations_are_explicitly_approvable():
 
 
 def test_strict_sandbox_flags_api_v2_legacy_manifest_without_backend_import(tmp_path):
+    """严格沙箱在清单层面拦截 v2 旧字段，无需导入插件后端。"""
     (tmp_path / "plugin.yaml").write_text(
         "\n".join(
             (
@@ -378,6 +398,7 @@ def test_strict_sandbox_flags_api_v2_legacy_manifest_without_backend_import(tmp_
 
 
 def test_strict_sandbox_flags_api_v2_legacy_data_calls_and_imports(tmp_path):
+    """严格沙箱静态拦截 v2 旧数据上下文调用与旧数据库模块导入。"""
     (tmp_path / "backend").mkdir()
     (tmp_path / "plugin.yaml").write_text(
         "\n".join(

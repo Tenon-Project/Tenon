@@ -1,3 +1,9 @@
+"""密钥认领端口的安全边界测试。
+
+覆盖禁止重认领策略下的迟到请求、重认领策略的类型校验与过期位置拒绝、
+无权限拒绝且不落数据、认领代次围栏对 ABA 删除的拦截，
+以及伪造调用目标与超长明文在加密前即被拒绝。
+"""
 from __future__ import annotations
 
 import json
@@ -75,6 +81,15 @@ def test_gateway_no_reclaim_policy_rejects_expired_position():
 
 
 def _gateway(plugin_id: str, permissions: set[str]) -> PluginCapabilityGateway:
+    """构造带指定权限集合的能力网关。
+
+    Args:
+        plugin_id: 网关绑定的插件 id。
+        permissions: 该上下文被授予的权限集合。
+
+    Returns:
+        绑定了伪造宿主对象与权限上下文的能力网关。
+    """
     context = SimpleNamespace(
         permissions=sorted(permissions),
         has_permission=lambda permission: permission in permissions,
@@ -86,6 +101,7 @@ def _gateway(plugin_id: str, permissions: set[str]) -> PluginCapabilityGateway:
 
 
 def _create_plugin(plugin_id: str) -> None:
+    """落库一条带密钥读写权限的插件记录。"""
     Plugin.objects.create(
         name=plugin_id,
         version="1.0.0",
@@ -97,6 +113,7 @@ def _create_plugin(plugin_id: str) -> None:
 
 
 def _invocation(plugin_id: str, actor_id: int | None, *, target_plugin_id: str | None = None):
+    """构造系统侧发起的插件调用上下文。"""
     return create_invocation_context(
         caller_plugin_id="system",
         target_plugin_id=target_plugin_id or plugin_id,
@@ -110,6 +127,7 @@ def _invocation(plugin_id: str, actor_id: int | None, *, target_plugin_id: str |
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_unprivileged_secret_claim_is_denied_audited_and_non_mutating():
+    """无权限认领被拒绝并脱敏审计，不产生任何写入。"""
     from src.apps.audit.models import Audit
 
     plugin_id = "secret-security-denial-plugin"
@@ -121,6 +139,7 @@ def test_unprivileged_secret_claim_is_denied_audited_and_non_mutating():
     )
     value = "security-denial-secret-value"
     token = "security-denial-claim-token"
+    # 用形似 token 的命名空间与键名，验证脱敏覆盖到标识本身。
     secret_like_namespace = "TokenLikeNamespace123"
     secret_like_key = "TokenLikeKey456"
 
@@ -152,6 +171,7 @@ def test_unprivileged_secret_claim_is_denied_audited_and_non_mutating():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_claim_fencing_rejects_late_aba_delete_without_leaking_secret_material():
+    """代次围栏拦截迟到的 ABA 删除，审计不泄漏明文与认领标识。"""
     from src.apps.audit.models import Audit
 
     plugin_id = "secret-security-fencing-plugin"
@@ -222,6 +242,7 @@ def test_claim_fencing_rejects_late_aba_delete_without_leaking_secret_material()
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_secret_gateway_rejects_forged_invocation_target_before_resolution():
+    """调用上下文的目标插件不匹配时在解析前拒绝，审计不落最终用户。"""
     from src.apps.audit.models import Audit
 
     plugin_id = "secret-security-target-plugin"
@@ -252,6 +273,7 @@ def test_secret_gateway_rejects_forged_invocation_target_before_resolution():
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES=LOCMEM_CACHES)
 def test_oversized_secret_is_rejected_audited_before_encryption_or_mutation(monkeypatch):
+    """超长明文在加密准备之前即被拒绝并审计。"""
     from src.apps.audit.models import Audit
 
     plugin_id = "secret-security-size-plugin"
@@ -263,6 +285,7 @@ def test_oversized_secret_is_rejected_audited_before_encryption_or_mutation(monk
     )
 
     def forbidden_prepare(*_args, **_kwargs):
+        """一旦进入加密准备就断言失败，用于证明校验更早发生。"""
         raise AssertionError("oversized Secret reached encryption preparation")
 
     monkeypatch.setattr(

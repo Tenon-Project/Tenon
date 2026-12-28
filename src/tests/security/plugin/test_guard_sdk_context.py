@@ -1,3 +1,4 @@
+"""Guard 执行器的插件上下文与原始用户身份透传测试。"""
 import pytest
 
 from src.apps.core.guard.contracts import ActorKind, ExecuteContext, GuardActor
@@ -10,7 +11,10 @@ from src.plugin_sdk.runtime import bind_context, get_actor_user_id, get_context,
 
 
 def test_guard_executor_uses_registered_plugin_context_and_original_user(tmp_path):
+    """Guard 执行器沿用注册插件的上下文与原始用户，且不串主调用上下文。"""
     class Adapter(PluginServiceAdapter):
+        """探针插件服务适配器。"""
+
         sdk_service = PluginService("guard-probe")
         sdk_manifest = {"api_version": 2}
 
@@ -32,10 +36,12 @@ def test_guard_executor_uses_registered_plugin_context_and_original_user(tmp_pat
     try:
         @guard.summary("check")
         def summarize(payload):
+            """返回审批摘要文案。"""
             return "校验"
 
         @guard.executor("check")
         def execute(context):
+            """返回执行结果并记录当前 SDK 与插件身份。"""
             return guard.ExecuteResult(
                 ok=True,
                 status="succeeded",
@@ -51,6 +57,7 @@ def test_guard_executor_uses_registered_plugin_context_and_original_user(tmp_pat
 
     registry = build_registry([])
     try:
+        # 插件实例与注册主体不一致时必须拒绝注册。
         with pytest.raises(ValueError, match="插件实例与注册主体不匹配"):
             register_plugin_guard(
                 "another-plugin", manifest, plugin_dir=str(tmp_path),
@@ -72,6 +79,7 @@ def test_guard_executor_uses_registered_plugin_context_and_original_user(tmp_pat
             idempotency_key="guard-1:1",
         )
         handlers = registry.handlers_for(kind)
+        # 调用方上下文在 handler 执行期间保持可见。
         with bind_context(object()) as caller_context:
             result = handlers.execute(context)
             assert get_context() is caller_context

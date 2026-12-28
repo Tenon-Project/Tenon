@@ -50,6 +50,7 @@ def _scan_temp_plugin(plugin_id: str, backend_code: str, manifest_extra: str = "
 
 
 def _has_issue(issues: list[StrictSandboxIssue], code: str) -> bool:
+    """判断扫描结果中是否含指定问题码。"""
     return any(issue.code == code for issue in issues)
 
 
@@ -109,6 +110,7 @@ class TestDangerousOsCallConsistency:
 
     @pytest.mark.parametrize("func", ["system", "popen"])
     def test_os_dangerous_func_blocked_both_layers(self, func):
+        """危险 os 函数在静态扫描与运行时守卫两层都被拦截。"""
         issues = _scan_temp_plugin("evil", f"os.{func}('ls')")
         assert _has_issue(issues, "dangerous_os_call"), (
             f"strict_sandbox 未检测到 os.{func}() 调用"
@@ -133,6 +135,7 @@ class TestDangerousImportConsistency:
 
     @pytest.mark.parametrize("module", ["subprocess", "ctypes", "pickle", "shelve", "multiprocessing", "marshal"])
     def test_dangerous_import_blocked_both_layers(self, module):
+        """危险模块在静态扫描与运行时 import guard 两层都被拦截。"""
         issues = _scan_temp_plugin("evil", f"import {module}")
         assert _has_issue(issues, "dangerous_import"), (
             f"strict_sandbox 未检测到 import {module}"
@@ -153,10 +156,12 @@ class TestRuntimeAttributeGuard:
 
     @pytest.mark.parametrize("attr", ["__dict__", "__class__", "__globals__", "__subclasses__", "__bases__"])
     def test_restricted_guard_rejects_blocked_attribute(self, attr):
+        """受限属性守卫拒绝危险属性名访问。"""
         with pytest.raises(AttributeError):
             plugin_guarded_attribute({}, attr)
 
     def test_restricted_guard_allows_declared_public_attribute(self):
+        """受限属性守卫放行已声明的普通公开属性。"""
         assert plugin_guarded_attribute({"value": "ok"}, "value") == "ok"
 
 
@@ -206,6 +211,7 @@ class TestFileSystemGuard:
             os.close(host_fd)
 
     def test_write_outside_plugin_dir_blocked(self):
+        """无写权限时向插件目录外写文件被拦截。"""
         token = enter_plugin_context("myplug", ["cache.read"], "/tmp/myplug_data", False)
         try:
             with runtime_guard():
@@ -273,6 +279,7 @@ class TestAsyncioGuard:
     """验证无 runtime.async 权限时 asyncio 被拦截。"""
 
     def test_create_task_without_permission(self):
+        """无 runtime.async 权限时创建任务被拦截。"""
         import asyncio
 
         token = enter_plugin_context("evil", [], "/tmp/evil", False)
@@ -294,6 +301,7 @@ class TestThreadingGuard:
         captured_context = {}
 
         def worker():
+            """在工作线程读取插件上下文并记录插件 id。"""
             ctx = _plugin_context.get()
             captured_context["plugin_id"] = ctx.get("plugin_id") if ctx else None
 

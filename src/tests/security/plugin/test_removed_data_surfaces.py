@@ -1,3 +1,8 @@
+"""已移除的旧数据访问面的回归守卫。
+
+确认 SDK 版本、公开 API 与旧模块都不再提供数据库、缓存与审批的历史入口，
+并校验全部内置插件都使用 API v2 与新 SDK 版本声明。
+"""
 from __future__ import annotations
 
 import importlib
@@ -7,6 +12,7 @@ import pytest
 import yaml
 
 
+# 已删除的旧数据访问模块，导入必须失败。
 LEGACY_MODULES = (
     "pluginsdk",
     "pluginsdk.cache",
@@ -22,6 +28,7 @@ LEGACY_MODULES = (
 
 
 def test_legacy_data_surfaces_are_absent() -> None:
+    """SDK 与插件基类不再暴露旧数据、缓存与审批入口。"""
     import src.plugin_sdk as sdk
     from src.apps.plugin.base import BasePlugin
     from src.plugin_sdk.context import PluginContext
@@ -44,6 +51,7 @@ def test_legacy_data_surfaces_are_absent() -> None:
 
 
 def test_plugin_context_does_not_bind_raw_models_or_database() -> None:
+    """插件上下文不再绑定原始模型或数据库对象。"""
     from src.plugin_sdk.context import PluginContext
 
     # 最小网关替身：SdkPluginContext 需要 plugin_dir 属性。
@@ -54,6 +62,7 @@ def test_plugin_context_does_not_bind_raw_models_or_database() -> None:
 
 
 def test_every_builtin_plugin_uses_only_api_v2_sdk_v3() -> None:
+    """全部内置插件声明 API v2 与新 SDK 版本，且不含旧数据字段。"""
     repository_root = Path(__file__).resolve().parents[4]
     manifests = sorted((repository_root / "src" / "plugins").rglob("plugin.yaml"))
     assert manifests

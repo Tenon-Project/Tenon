@@ -1,3 +1,9 @@
+"""密钥委托签发与接收的安全边界测试。
+
+覆盖保留源委托在源轮换或撤销后的副本回放、源期限缩短的复核、
+加密准备与事务之间源变动的拦截、目标写入失败后的联合回滚，
+以及接收期望不匹配时的失败关闭、明文不外泄与朴素源期限不被延长。
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -84,6 +90,7 @@ def test_retained_accept_rejects_source_changed_after_crypto_preparation(monkeyp
     prepare = secrets.prepare_write
 
     def shorten(value):
+        """在事务外完成加密准备后缩短源期限。"""
         from django.db import connection
         assert not connection.in_atomic_block
         prepared = prepare(value)
@@ -106,6 +113,7 @@ def test_retained_target_write_failure_rolls_back_source_usage_and_target(monkey
     claim = secrets.claim
 
     def failed(value, **kwargs):
+        """认领成功后注入目标持久化故障。"""
         claim(value, **kwargs)
         raise RuntimeError('target persistence failed')
 
@@ -119,6 +127,7 @@ def test_retained_target_write_failure_rolls_back_source_usage_and_target(monkey
 @pytest.mark.django_db(transaction=True)
 @override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
 def test_retained_delegation_claim_is_atomic_expiring_and_does_not_consume_or_overwrite_source():
+    """认领原子且幂等，副本按委托期限过期，源 Secret 不被消耗或覆盖。"""
     from datetime import timezone
     from src.apps.plugin.models import Plugin, PluginSecret
     from src.apps.plugin.core.port_adapters import SecretPortAdapter
@@ -157,12 +166,16 @@ def test_retained_delegation_claim_is_atomic_expiring_and_does_not_consume_or_ov
 
 
 class _Secrets:
+    """内存版密钥端口替身，用于隔离数据库观察委托行为。"""
+
     def __init__(self):
+        """初始化明文表、元数据表与源期限占位。"""
         self.values = {}
         self.metadata = {}
         self.source_expiry = None
 
     def describe(self, request):
+        """返回指定密钥的元数据描述，缺失时抛 KeyError。"""
         identity = (request.plugin_id, request.namespace, request.key)
         if identity not in self.values:
             raise KeyError("missing")
@@ -177,14 +190,17 @@ class _Secrets:
         )
 
     def resolve(self, request):
+        """返回带明文的完整描述。"""
         described = self.describe(request)
         return SimpleNamespace(**vars(described), value=self.values[
             (request.plugin_id, request.namespace, request.key)
         ])
 
     def store(self, request):
+        """写入新密钥，目标位置已存在即断言失败。"""
         identity = (request.plugin_id, request.namespace, request.key)
         if identity in self.values:
+            # 委托接收不得覆盖已存在的目标密钥。
             raise AssertionError("delegation must not overwrite a target Secret")
         self.values[identity] = request.value
         self.metadata[identity] = dict(request.metadata)
@@ -195,12 +211,14 @@ class _Secrets:
         ))
 
     def delete(self, request):
+        """删除密钥并清理元数据，返回是否命中。"""
         identity = (request.plugin_id, request.namespace, request.key)
         self.metadata.pop(identity, None)
         return self.values.pop(identity, None) is not None
 
 
 def _accept(token: str, **changes) -> SecretDelegationAcceptRequest:
+    """构造委托接收请求，可按字段覆盖默认期望。"""
     values = {
         "target_plugin_id": _TARGET_PLUGIN_ID,
         "token": token,
@@ -213,6 +231,7 @@ def _accept(token: str, **changes) -> SecretDelegationAcceptRequest:
 
 
 def test_secret_delegation_fails_closed_before_copy_and_never_returns_plaintext():
+    """期望不匹配时失败关闭且不复制，回执只给引用不给明文。"""
     secrets = _Secrets()
     source = (_SOURCE_PLUGIN_ID, "source-archive", "submission-1")
     target = (
@@ -262,6 +281,7 @@ def test_secret_delegation_fails_closed_before_copy_and_never_returns_plaintext(
 
 @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
 def test_secret_delegation_does_not_extend_naive_source_expiry():
+    """朴素源期限不得被委托期限延长，签发即报错。"""
     secrets = _Secrets()
     source = (_SOURCE_PLUGIN_ID, "source-archive", "submission-1")
     secrets.values[source] = "oauth-access-secret"

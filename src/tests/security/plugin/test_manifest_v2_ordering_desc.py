@@ -14,6 +14,7 @@ from src.apps.plugin.core.manifest_v2 import normalize_api_v2_data_contract
 
 
 def _manifest(ordering: list[str]) -> dict[str, Any]:
+    """构造带指定排序声明的单模型 manifest。"""
     return {
         "api_version": 2,
         "database_models": [
@@ -69,6 +70,7 @@ def test_same_field_with_opposite_direction_is_rejected_as_duplicate() -> None:
 
 
 def _relation_manifest(relation_ordering: list[str], target_ordering: list[str]) -> dict[str, Any]:
+    """构造含正方向关系的两模型 manifest，可分别指定两侧排序。"""
     return {
         "api_version": 2,
         "database_models": [

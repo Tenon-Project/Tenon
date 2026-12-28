@@ -1,3 +1,9 @@
+"""插件数据写入的幂等、并发与错误映射测试（基于内存假模型）。
+
+覆盖创建幂等与键复用冲突、复合唯一约束缺作用域字段拒绝、
+过期版本更新前不改数据、upsert 先锁定既有行，
+以及瞬时锁与非瞬时错误的稳定映射与脱敏。
+"""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -19,6 +25,8 @@ from src.plugin_sdk.errors import (
 
 @dataclass
 class _Row:
+    """假模型的数据行，带版本号与幂等键。"""
+
     pk: int
     project_id: str
     status: str
@@ -26,13 +34,16 @@ class _Row:
     idempotency_key: str = ""
 
     def save(self, **_kwargs):
+        """空实现，不触真实存储。"""
         return None
 
     def delete(self):
+        """空实现，不触真实存储。"""
         return None
 
 
 def _row_value(row: _Row, field_name: str):
+    """按字段名读取假数据行的值，未知字段抛 KeyError。"""
     if field_name in {"id", "pk"}:
         return row.pk
     if field_name == "project_id":
@@ -47,6 +58,7 @@ def _row_value(row: _Row, field_name: str):
 
 
 def _assign_row_value(row: _Row, field_name: str, value) -> None:
+    """按字段名写入假数据行，未知字段抛 KeyError。"""
     if field_name == "project_id":
         row.project_id = value
         return
@@ -63,27 +75,36 @@ def _assign_row_value(row: _Row, field_name: str, value) -> None:
 
 
 class _Field:
+    """假模型字段，提供仓储所需的字段协议方法。"""
+
     def __init__(self, name, *, unique=False):
         self.name = name
         self.unique = unique
 
     def get_internal_type(self):
+        """按字段名返回内部类型名。"""
         return "IntegerField" if self.name == "version" else "CharField"
 
     def clean(self, value, _instance):
+        """原样返回值。"""
         return value
 
     def to_python(self, value):
+        """原样返回值。"""
         return value
 
     def value_from_object(self, row):
+        """从数据行读取本字段的值。"""
         return _row_value(row, self.name)
 
     def save_form_data(self, row, value):
+        """把值写回数据行。"""
         _assign_row_value(row, self.name, value)
 
 
 class _Meta:
+    """假模型元信息，提供字段字典与约束声明位。"""
+
     unique_together = ()
     constraints = ()
 
@@ -94,15 +115,19 @@ class _Meta:
         }
 
     def get_field(self, name):
+        """按名称返回字段对象。"""
         return self.fields[name]
 
 
 class _QuerySet:
+    """内存假查询集，支持过滤、取首行与行锁计数。"""
+
     def __init__(self, rows, manager):
         self.rows = rows
         self.manager = manager
 
     def filter(self, **filters):
+        """按等值或 __in 条件过滤行。"""
         rows = self.rows
         for name, value in filters.items():
             if name.endswith("__in"):
@@ -113,34 +138,43 @@ class _QuerySet:
         return _QuerySet(rows, self.manager)
 
     def first(self):
+        """返回首行或 None。"""
         return self.rows[0] if self.rows else None
 
     def select_for_update(self):
+        """累加行锁调用计数并返回自身。"""
         self.manager.select_for_update_calls += 1
         return self
 
 
 class _Manager:
+    """假模型管理器，维护内存行集合。"""
+
     def __init__(self):
         self.rows = []
         self.select_for_update_calls = 0
 
     def all(self):
+        """返回全量查询集。"""
         return _QuerySet(self.rows, self)
 
     def create(self, **values):
+        """新增一行并返回。"""
         row = _Row(pk=len(self.rows) + 1, **values)
         self.rows.append(row)
         return row
 
 
 class _Model:
+    """假模型类型，元信息与管理器为类级共享。"""
+
     _meta = _Meta()
     _default_manager = _Manager()
 
 
 @pytest.fixture(autouse=True)
 def _model_registry():
+    """重置管理器、注册模型并屏蔽真实数据库事务。"""
     _Model._default_manager = _Manager()
     PluginModelRegistry.unregister_plugin("sample")
     PluginModelRegistry.register("sample", "Record", _Model)
@@ -154,6 +188,7 @@ def _model_registry():
 
 
 def _repository():
+    """构造带完整写授权与并发声明的插件数据仓储。"""
     grant = PluginModelGrant(
         name="Record", table="records",
         declared_fields=frozenset({"id", "project_id", "status", "version", "idempotency_key"}),
@@ -171,6 +206,7 @@ def _repository():
 
 
 def test_create_is_idempotent_and_conflicts_on_reused_key_with_different_payload():
+    """创建按幂等键复用结果；同键不同载荷判为冲突。"""
     repository = _repository()
     request = _RecordOperation(
         key=RecordKey("new"), payload=CreateRecord({"project_id": "project-a", "status": "queued"}),
@@ -181,6 +217,7 @@ def test_create_is_idempotent_and_conflicts_on_reused_key_with_different_payload
     second = repository.dispatch("Record", "create", request)
 
     assert first.key == second.key
+    # 同幂等键但载荷不同，必须报冲突而不是覆盖。
     with pytest.raises(PluginConflictError):
         repository.dispatch(
             "Record", "create",
@@ -192,6 +229,7 @@ def test_create_is_idempotent_and_conflicts_on_reused_key_with_different_payload
 
 
 def test_create_rejects_composite_unique_key_with_unscoped_extra_field():
+    """复合唯一约束涉及额外字段时拒绝创建，避免越界写入。"""
     previous_unique = _Model._meta.fields["idempotency_key"].unique
     previous_together = _Model._meta.unique_together
     _Model._meta.fields["idempotency_key"].unique = False
@@ -213,6 +251,7 @@ def test_create_rejects_composite_unique_key_with_unscoped_extra_field():
 
 
 def test_update_rejects_stale_version_before_mutating_record():
+    """版本过期时拒绝更新，且记录内容保持不变。"""
     repository = _repository()
     created = repository.dispatch(
         "Record", "create",
@@ -234,6 +273,7 @@ def test_update_rejects_stale_version_before_mutating_record():
 
 
 def test_upsert_locks_existing_idempotency_row_before_applying_payload():
+    """覆盖写命中既有行时先加行锁再应用载荷。"""
     repository = _repository()
     first = repository.dispatch(
         "Record",
@@ -264,6 +304,7 @@ def test_upsert_locks_existing_idempotency_row_before_applying_payload():
 
 
 def test_transient_database_lock_is_mapped_to_stable_conflict():
+    """瞬时数据库锁映射为稳定冲突错误，不泄漏表名。"""
     from unittest.mock import patch
 
     def fail_locked(_self, _grant, _request):
@@ -276,6 +317,7 @@ def test_transient_database_lock_is_mapped_to_stable_conflict():
 
 
 def test_non_transient_database_error_is_mapped_to_stable_unavailable():
+    """非瞬时数据库错误映射为稳定不可用错误，不泄漏文件路径。"""
     from unittest.mock import patch
 
     def fail_storage(_self, _grant, _request):

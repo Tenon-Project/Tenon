@@ -12,19 +12,24 @@ from src.gen.tenon_proto.method_policy import METHOD_POLICIES
 
 
 class _FakeQueue:
+    """记录入队参数的假任务队列，用于断言派发目标与载荷。"""
+
     enqueued: list[tuple[tuple, dict]] = []
 
     @classmethod
     def enqueue(cls, queue, task_type, payload, **kwargs):
+        """记录一次入队调用及其关键字参数。"""
         cls.enqueued.append(((queue, task_type, payload), kwargs))
 
     @classmethod
     def reset(cls):
+        """清空入队记录。"""
         cls.enqueued = []
 
 
 @pytest.fixture
 def fake_queue():
+    """提供重置后的假任务队列并替换 TaskQueue。"""
     _FakeQueue.reset()
     with patch("src.apps.workers.task_queue.TaskQueue", _FakeQueue):
         yield _FakeQueue
@@ -32,17 +37,19 @@ def fake_queue():
 
 @pytest.fixture(autouse=True)
 def _locmem_cache(settings):
+    """改用本地内存缓存，避免用例依赖外部 Redis。"""
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
 
 @pytest.fixture
 def adapter():
+    """构造被测命令端口适配器。"""
     return CommandPortAdapter()
 
 
 @pytest.fixture(autouse=True)
 def _patch_node_access():
-    """Realistic IDOR enforcement without DB Node lookups."""
+    """用贴近真实的 IDOR 校验替换节点归属检查，免去数据库查询。"""
     def _check(
         self,
         actor_context,
@@ -51,6 +58,7 @@ def _patch_node_access():
         plugin_id="",
         plugin_capabilities=None,
     ):
+        """按 actor 的可见节点集合判定权限，插件作用域校验视为误用。"""
         if plugin_id:
             raise PermissionError("本用例必须走宿主 actor 校验而非插件作用域校验")
         if actor_context.is_superuser:
@@ -65,6 +73,7 @@ def _patch_node_access():
 
 
 def test_node_without_command_capability_is_rejected_before_dispatch(adapter, fake_queue):
+    """节点缺少通用单节点命令能力时在派发前拒绝。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     with patch.object(
         CommandPortAdapter,
@@ -73,10 +82,12 @@ def test_node_without_command_capability_is_rejected_before_dispatch(adapter, fa
     ):
         with pytest.raises(PermissionError, match="通用单节点命令能力"):
             adapter.execute_on_node(actor, "n-uuid", "uname -a", timeout_seconds=5)
+    # 拒绝必须发生在入队之前。
     assert fake_queue.enqueued == []
 
 
 def test_cross_group_node_uuid_denied(adapter, fake_queue):
+    """跨组节点 uuid 被拒绝，不得派发命令。"""
     actor = ActorContext(user_id=10, is_superuser=False, allowed_nodes=("only-mine-uuid",))
     with pytest.raises(PermissionError):
         adapter.execute_on_node(actor, "someone-elses-node-uuid", "ls", timeout_seconds=5)
@@ -108,10 +119,12 @@ def test_output_truncated_to_max_lines(adapter, fake_queue):
 
 
 def test_audit_event_emitted_with_shell_digest(adapter, fake_queue):
+    """执行审计写入 shell 摘要与句柄，不泄漏明文命令。"""
     actor = ActorContext(user_id=99, is_superuser=True)
     captured: dict = {}
 
     def _capture(**kwargs):
+        """收集审计写入参数供后续断言。"""
         captured["user"] = kwargs["actor"]
         captured["action"] = kwargs["action_id"]
         captured["content"] = kwargs["content"]
@@ -128,12 +141,14 @@ def test_audit_event_emitted_with_shell_digest(adapter, fake_queue):
 
 
 def test_unknown_actor_context_rejected(adapter, fake_queue):
+    """非 ActorContext 的调用方上下文被拒绝，且不发生派发。"""
     with pytest.raises(ValueError, match="ActorContext"):
         adapter.execute_on_node({"user_id": 1}, "n-uuid", "ls", timeout_seconds=5)  # type: ignore[arg-type]
     assert fake_queue.enqueued == []
 
 
 def test_actor_with_no_allowed_nodes_rejected(adapter, fake_queue):
+    """没有任何可见节点的用户不能执行命令。"""
     actor = ActorContext(user_id=10, is_superuser=False, allowed_nodes=())
     with pytest.raises(PermissionError):
         adapter.execute_on_node(actor, "any-node", "ls", timeout_seconds=5)
@@ -141,6 +156,7 @@ def test_actor_with_no_allowed_nodes_rejected(adapter, fake_queue):
 
 
 def test_grpc_method_policies_mark_single_node_and_async_event_critical():
+    """单节点命令与异步事件上报的 gRPC 方法均为签名关键方法。"""
     for method in (
         "/tenon.node.v1.CommandExecutionService/ExecShellSingle",
         "/tenon.gateway.v1.NodeAsyncEventService/ReportEvent",

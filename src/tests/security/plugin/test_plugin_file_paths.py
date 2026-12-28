@@ -1,3 +1,8 @@
+"""插件文件路径与数据目录的安全边界测试。
+
+覆盖资源只读与存储隔离、路径穿越与符号链接拒绝、清单隔离与越界判定、
+离线数据迁移（含并发、跨挂载与多进程）的正确性与幂等。
+"""
 import socket
 import errno
 import os
@@ -24,6 +29,7 @@ from src.tests.security.test_host_process_security import _make_gateway
 
 @pytest.fixture
 def source(tmp_path, settings):
+    """搭建临时插件目录与数据目录配置。"""
     settings.DATA_DIR = tmp_path / "runtime"
     settings.BUILTIN_PLUGINS_DIR = tmp_path / "src" / "plugins"
     settings.PLUGINS_DIR = tmp_path / "plugins"
@@ -34,6 +40,7 @@ def source(tmp_path, settings):
 
 
 def test_resources_and_storage_are_separate(source, tmp_path, monkeypatch):
+    """资源目录只读、存储目录可写，两者互不串写且拒绝穿越路径。"""
     monkeypatch.chdir(source)
     gateway = _make_gateway(plugin_id="sample", plugin_dir=source, data_dir=tmp_path / "runtime",
                             permissions=("file.read", "file.write"))
@@ -49,6 +56,7 @@ def test_resources_and_storage_are_separate(source, tmp_path, monkeypatch):
     assert ctx.storage.read("plugin.yaml") == "private"
     assert (source / "plugin.yaml").read_text() == "id: sample"
     assert not (source / "data").exists()
+    # 符号链接与各类穿越写法都不能作为资源读取入口。
     (source / "link").symlink_to(check_data_dir("sample"))
     for path in ("../secret", "/etc", "C:/secret", "link/plugin.yaml", "data/config", ".git/config"):
         with pytest.raises((ValueError, PermissionError)):
@@ -58,10 +66,12 @@ def test_resources_and_storage_are_separate(source, tmp_path, monkeypatch):
 
 
 def test_source_is_read_only_even_with_path_grant(source, settings):
+    """即使声明了 file.path 授权，插件源码目录仍不可写。"""
     for target in (source, source.parent / "other", settings.PLUGINS_DIR / "external", check_data_dir("other")):
         with pytest.raises(PermissionError):
             _assert_file_access("sample", ["file.path"], str(source), str(target / "file"), write=True)
     _assert_file_access("sample", ["file.write"], str(source), str(check_data_dir("sample") / "file"), write=True)
+    # 数据目录被换成指向源码的符号链接时直接拒绝解析。
     check_data_dir("sample").parent.mkdir(parents=True)
     check_data_dir("sample").symlink_to(source)
     with pytest.raises(PermissionError):
@@ -69,6 +79,7 @@ def test_source_is_read_only_even_with_path_grant(source, settings):
 
 
 def test_manifest_isolation_and_path_check(source, tmp_path):
+    """清单读取有快照隔离，越界相对引用被判定违规。"""
     script = source / "tests" / "nested" / "sample.py"
     script.parent.mkdir(parents=True)
     script.write_text("Path(__file__).resolve().parents[3]")
@@ -109,6 +120,7 @@ def test_path_violation_depends_on_depth(source, tmp_path):
     ("plugin.py", "Path(__file__).parents[0]", False),
 ])
 def test_python_path_boundary_uses_actual_parent_depth(source, tmp_path, relative, expression, violates):
+    """Python 的 parents[N] 越界判定按实际文件深度计算。"""
     path = source / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(expression)
@@ -117,6 +129,7 @@ def test_python_path_boundary_uses_actual_parent_depth(source, tmp_path, relativ
 
 
 def test_offline_migration(source, monkeypatch):
+    """离线数据迁移拒绝非法内容，命令幂等且保留内容。"""
     monkeypatch.setattr(plugin_manager, "discover_all_plugin_dirs", lambda: [(str(source), "sample", True)])
     monkeypatch.setattr(plugin_manager._loader, "load_manifest", lambda _: {"id": "sample"})
     monkeypatch.chdir(source)
@@ -124,6 +137,7 @@ def test_offline_migration(source, monkeypatch):
     (legacy / "empty").mkdir(parents=True)
     assert not migrate_plugin_data(str(source), "sample")
     (legacy / "config").write_text("original")
+    # Unix 套接字无法迁移，必须在预检阶段报错。
     if hasattr(socket, "AF_UNIX"):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.bind("data/service.sock")
@@ -150,6 +164,7 @@ def test_offline_migration(source, monkeypatch):
 
 
 def test_loader_migrates_before_import(source, monkeypatch):
+    """加载器在导入插件类之前完成数据迁移。"""
     from src.apps.plugin.core.loader import PluginLoader
 
     loader = PluginLoader()
@@ -159,20 +174,25 @@ def test_loader_migrates_before_import(source, monkeypatch):
     monkeypatch.setattr(loader, "load_manifest", lambda _: {"id": "sample", "permissions": []})
 
     class ImportReached(Exception):
+        """标记执行已推进到导入阶段的哨兵异常。"""
+
         pass
 
     def inspect_data(*args):
+        """在导入点检查迁移结果并中断流程。"""
         assert not legacy.exists()
         assert (check_data_dir("sample") / "state").read_text() == "saved"
         raise ImportReached
 
     monkeypatch.setattr(loader, "_find_plugin_class", inspect_data)
+    # 重复加载不得重复迁移或报错。
     for _ in range(2):
         with pytest.raises(ImportReached):
             loader.load_plugin(str(source))
 
 
 def test_parallel_migration_and_conflict(source):
+    """并发迁移只有一个胜出；目标已存在时拒绝覆盖。"""
     legacy = source / "data"
     legacy.mkdir()
     (legacy / "state").write_text("first")
@@ -188,6 +208,7 @@ def test_parallel_migration_and_conflict(source):
 
 
 def test_cross_mount_retry_after_publication(source, monkeypatch):
+    """跨挂载点中断后按已发布内容重试，内容变化时拒绝迁移。"""
     legacy = source / "data"
     legacy.mkdir()
     (legacy / "state").write_text("first")
@@ -195,6 +216,7 @@ def test_cross_mount_retry_after_publication(source, monkeypatch):
     rename = os.rename
 
     def interrupted(old, new):
+        """模拟跨设备重命名失败与发布后中断。"""
         if Path(old) == legacy:
             raise OSError(errno.EXDEV, "cross-device")
         rename(old, new)
@@ -217,6 +239,7 @@ def test_cross_mount_retry_after_publication(source, monkeypatch):
 
 
 def test_processes_share_one_migration(source, settings):
+    """多进程并发迁移只执行一次，其余进程返回未迁移。"""
     legacy = source / "data"
     legacy.mkdir()
     (legacy / "state").write_text("saved")

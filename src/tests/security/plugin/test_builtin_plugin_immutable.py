@@ -59,12 +59,14 @@ class BuiltinPluginImmutableTests(BaseTestCase):
     """内置插件守卫：删除、上传安装、Git 安装三路拒绝 + 禁用放行。"""
 
     def setUp(self):
+        """重置插件单例并构造被测插件管理器。"""
         super().setUp()
         _reset_plugin_singletons()
         from src.apps.plugin.core.manager import PluginManager
         self.manager = PluginManager()
 
     def tearDown(self):
+        """还原插件单例，避免污染后续用例。"""
         super().tearDown()
         _reset_plugin_singletons()
 
@@ -165,6 +167,7 @@ class BuiltinPluginImmutableTests(BaseTestCase):
             fp.write(_BUILTIN_FAKE_MANIFEST)
 
         def _fake_clone(cmd, capture_output=True, text=True, timeout=120):
+            """伪造 git clone：把夹具仓库复制到目标目录。"""
             shutil.copytree(fixture_repo, cmd[-1])
             return MagicMock(returncode=0, stderr='')
 
@@ -198,16 +201,19 @@ class BuiltinPluginDataPurgeTests(BaseTestCase):
     """内置插件数据清理（purge）：保源码、保身份、按开关清数据。"""
 
     def setUp(self):
+        """重置插件单例并构造被测插件管理器。"""
         super().setUp()
         _reset_plugin_singletons()
         from src.apps.plugin.core.manager import PluginManager
         self.manager = PluginManager()
 
     def tearDown(self):
+        """还原插件单例，避免污染后续用例。"""
         super().tearDown()
         _reset_plugin_singletons()
 
     def _create_builtin_row(self, name='2fa-totp', status='disabled'):
+        """创建一条标记为内置的插件数据库行。"""
         db_plugin = self.create_plugin(name=name, status=status)
         db_plugin.is_builtin = True
         db_plugin.save(update_fields=['is_builtin'])

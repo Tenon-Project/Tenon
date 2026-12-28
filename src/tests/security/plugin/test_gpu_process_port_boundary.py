@@ -24,6 +24,7 @@ class _Rpc:
         self.calls: list[tuple[str, dict]] = []
 
     def configure_per_proc_gpu(self, node_uuid: str, **kwargs) -> dict:
+        """记录一次节点下发调用并返回成功。"""
         self.calls.append((node_uuid, kwargs))
         return {"ok": True}
 
@@ -35,13 +36,20 @@ class _Cache:
         self.data: dict = {}
 
     def get(self, key):
+        """按键读取缓存值。"""
         return self.data.get(key)
 
     def set(self, key, value, timeout=None):
+        """按键写入缓存值。"""
         self.data[key] = value
 
 
 def _adapter() -> tuple[PerProcessGpuPortAdapter, _Rpc, _Cache]:
+    """构造被测适配器及其依赖替身。
+
+    Returns:
+        适配器、节点 RPC 替身与缓存替身三者组成的元组。
+    """
     rpc = _Rpc()
     cache = _Cache()
     return PerProcessGpuPortAdapter(process_rpc=rpc, cache_backend=cache), rpc, cache
@@ -85,6 +93,7 @@ def test_enable_rejects_superuser_without_node_scope() -> None:
 
 
 def test_disable_rejects_actor_without_node_access() -> None:
+    """关闭采集同样受节点授权约束，无权节点直接拒绝。"""
     adapter, rpc, _ = _adapter()
     actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=())
 
@@ -95,6 +104,7 @@ def test_disable_rejects_actor_without_node_access() -> None:
 
 
 def test_read_config_rejects_actor_without_node_access() -> None:
+    """无权节点时读取采样配置也被拒绝。"""
     adapter, _, _ = _adapter()
     actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=(NODE_B,))
 
@@ -186,7 +196,10 @@ def test_enable_emits_audit() -> None:
     audits: list = []
 
     class _Audit:
+        """收集审计条目的替身。"""
+
         def write_audit(self, user_id, action, module, content):
+            """记录一条审计写入。"""
             audits.append((user_id, action, module, content))
 
     rpc = _Rpc()

@@ -51,6 +51,7 @@ def _grant_all(user) -> None:
 
 
 def _make_node(*, creator=None):
+    """创建测试节点，可指定创建者以影响可见性判定。"""
     from src.apps.node_manager.models import Node
 
     suffix = uuid.uuid4().hex
@@ -64,6 +65,7 @@ def _make_node(*, creator=None):
 
 
 def _actor(user_id: int, node_uuid: str) -> ActorContext:
+    """构造插件自报的执行者上下文（is_superuser 恒为 False）。"""
     return _coerce_gpu_process_actor({
         'user_id': user_id,
         'is_superuser': False,

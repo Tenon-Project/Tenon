@@ -1,3 +1,9 @@
+"""S3 清单读取端口的安全边界测试。
+
+覆盖 XML 声明与实体拒绝、错误信息脱敏、跨插件密钥拒绝、
+上传消失后的一次重启、重复分片号拒绝、安全矩阵声明，
+以及传输层的重定向拒绝、响应与编码上限、只读约束。
+"""
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -17,30 +23,38 @@ SECRET_JSON = '{"access_key":"access-key","secret_key":"do-not-leak"}'
 
 
 def _response(status, xml):
+    """构造预置的 (状态码, 响应体字节) 元组。"""
     return status, xml.encode("utf-8")
 
 
 class _ScriptedTransport:
+    """按脚本顺序返回预置响应的假传输层。"""
+
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
 
     def request(self, method, url, *, headers):
+        """记录请求并弹出下一个预置响应。"""
         self.calls.append((method, url, dict(headers)))
         status, content = self.responses.pop(0)
         return SimpleNamespace(status_code=status, headers={}, content=content)
 
 
 class _SecretPort:
+    """假密钥端口，返回指定属主与值的密钥。"""
+
     def __init__(self, *, owner="sample-plugin", value=SECRET_JSON):
         self.owner = owner
         self.value = value
 
     def resolve(self, _request):
+        """返回解析后的密钥对象。"""
         return SimpleNamespace(plugin_id=self.owner, value=self.value)
 
 
 def _request(**changes):
+    """构造清单读取请求，可按字段覆盖默认值。"""
     values = {
         "plugin_id": "sample-plugin",
         "egress": "inventory",
@@ -56,6 +70,7 @@ def _request(**changes):
 
 
 def _adapter(responses, *, secret_port=None):
+    """构造被测清单适配器与对应的假传输层。"""
     transport = _ScriptedTransport(responses)
     return S3InventoryPortAdapter(
         endpoint_url="https://s3.example.test",
@@ -66,6 +81,7 @@ def _adapter(responses, *, secret_port=None):
 
 
 def test_s3_inventory_rejects_doctype_and_entity_xml():
+    """含 DOCTYPE 与外部实体的 XML 响应被拒绝。"""
     adapter, _transport = _adapter([
         _response(200, """<!DOCTYPE x [<!ENTITY leak SYSTEM 'file:///etc/passwd'>]><VersioningConfiguration>&leak;</VersioningConfiguration>"""),
     ])
@@ -75,6 +91,7 @@ def test_s3_inventory_rejects_doctype_and_entity_xml():
 
 
 def test_s3_inventory_error_never_includes_response_key_or_secret():
+    """错误信息不含对象 key、前缀或密钥明文。"""
     adapter, transport = _adapter([
         _response(403, """
           <Error><Code>AccessDenied</Code>
@@ -94,6 +111,7 @@ def test_s3_inventory_error_never_includes_response_key_or_secret():
 
 
 def test_s3_inventory_rejects_cross_plugin_resolved_secret():
+    """密钥解析结果属主不是本插件时拒绝读取。"""
     adapter, _transport = _adapter([], secret_port=_SecretPort(owner="other-plugin"))
 
     with pytest.raises(PermissionError, match="s3_secret_owner_mismatch"):
@@ -101,6 +119,7 @@ def test_s3_inventory_rejects_cross_plugin_resolved_secret():
 
 
 def test_s3_inventory_restarts_once_when_upload_disappears():
+    """分片上传中途消失时只重启一次扫描。"""
     adapter, transport = _adapter([
         _response(200, "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
         _response(200, "<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>"),
@@ -124,6 +143,7 @@ def test_s3_inventory_restarts_once_when_upload_disappears():
 
 
 def test_s3_inventory_rejects_duplicate_part_numbers():
+    """分片号重复或非递增的响应被判为协议错误。"""
     adapter, _transport = _adapter([
         _response(200, "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
         _response(200, "<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>"),
@@ -147,6 +167,7 @@ def test_s3_inventory_rejects_duplicate_part_numbers():
 
 
 def test_s3_inventory_security_matrix_declares_release_blockers():
+    """安全矩阵声明了本端口的必需权限与必测项。"""
     from scripts.generate_security_matrix import security_matrix
 
     entry = next(
@@ -160,6 +181,8 @@ def test_s3_inventory_security_matrix_declares_release_blockers():
 
 
 class _RawResponse:
+    """可迭代内容的原始响应替身，用于校验流式读取行为。"""
+
     def __init__(self, status_code, *, headers=None, chunks=()):
         self.status_code = status_code
         self.headers = dict(headers or {})
@@ -167,24 +190,30 @@ class _RawResponse:
         self.closed = False
 
     def iter_content(self, chunk_size):
+        """按固定分块大小迭代内容，块大小不符即断言失败。"""
         assert chunk_size == 64 * 1024
         yield from self._chunks
 
     def close(self):
+        """标记响应已关闭。"""
         self.closed = True
 
 
 class _Session:
+    """记录请求调用的假会话。"""
+
     def __init__(self, response):
         self.response = response
         self.calls = []
 
     def request(self, *args, **kwargs):
+        """记录调用并返回固定响应。"""
         self.calls.append((args, kwargs))
         return self.response
 
 
 def _transport_for(response):
+    """构造禁重定向的 S3 传输层及其假会话。"""
     session = _Session(response)
     transport = NoRedirectS3Transport(
         egress_definition={
@@ -202,6 +231,7 @@ def _transport_for(response):
 
 
 def test_s3_transport_rejects_redirect_without_following_location():
+    """重定向被拒绝且不跟随 Location，响应被及时关闭。"""
     response = _RawResponse(307, headers={"Location": "https://attacker.test/steal"})
     transport, session = _transport_for(response)
 
@@ -228,6 +258,7 @@ def test_s3_transport_rejects_redirect_without_following_location():
     ),
 )
 def test_s3_transport_enforces_response_and_encoding_limits(response, expected_error):
+    """响应体积与内容编码受限，超限即报协议错误并关闭响应。"""
     transport, _session = _transport_for(response)
 
     with pytest.raises(S3InventoryProtocolError, match=expected_error):
@@ -241,6 +272,7 @@ def test_s3_transport_enforces_response_and_encoding_limits(response, expected_e
 
 
 def test_s3_transport_is_read_only():
+    """传输层只允许读方法，写操作被拒绝且不发请求。"""
     transport, session = _transport_for(_RawResponse(200))
 
     with pytest.raises(PermissionError, match="s3_read_only_transport"):

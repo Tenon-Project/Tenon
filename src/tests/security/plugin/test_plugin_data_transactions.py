@@ -1,3 +1,9 @@
+"""插件数据事务的安全与生命周期测试。
+
+覆盖事务期间的宿主数据库事务拒绝、外部副作用阻断、
+延迟回调的归属绑定与合并上限、回调失败隔离、提交失败可重试，
+SQLite 写锁释放，以及密钥调用被拒后的审计合并与并发原子性。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -27,6 +33,7 @@ from src.plugin_sdk.errors import PluginConflictError, PluginQuotaError, PluginU
 
 
 def _identity():
+    """构造 sample 插件的调用身份。"""
     return PluginInvocationIdentity(
         caller_plugin_id="sample", final_user_id=1, project_ids=(), invocation_id="request-1", source="event",
     )
@@ -34,9 +41,11 @@ def _identity():
 
 @pytest.mark.parametrize("database_error", (InterfaceError, OperationalError))
 def test_commit_connection_failure_returns_retryable_sdk_error(database_error, monkeypatch):
+    """提交阶段连接中断转为可重试错误，且不泄漏底层错误文本。"""
     from src.apps.plugin.core import plugin_data
 
     def lose_commit_response(plugin_id, identity, *, rollback):
+        """模拟提交响应丢失并抛出数据库错误。"""
         assert plugin_id == "sample" and identity == _identity() and not rollback
         raise database_error("connection lost while finishing the transaction")
 
@@ -51,6 +60,7 @@ def test_commit_connection_failure_returns_retryable_sdk_error(database_error, m
 
 @contextmanager
 def _without_database_transaction():
+    """临时屏蔽真实数据库事务，便于单独测试事务状态机。"""
     original_atomic = data_transactions.transaction.atomic
     original_connection = data_transactions.connection
     data_transactions.transaction.atomic = nullcontext
@@ -63,10 +73,14 @@ def _without_database_transaction():
 
 
 def test_sdk_data_transaction_only_emits_fixed_begin_and_commit_operations():
+    """SDK 事务只发出固定的 begin/commit 控制操作。"""
     calls = []
 
     class Gateway:
+        """记录数据操作调用的假网关。"""
+
         def call_data(self, repository, operation, request):
+            """记录一次数据操作。"""
             calls.append((repository, operation, request))
             return None
 
@@ -80,7 +94,7 @@ def test_sdk_data_transaction_only_emits_fixed_begin_and_commit_operations():
 
 
 def test_capability_gateway_pins_generated_identity_for_transaction_lifetime():
-    """Worker/event calls without an invocation context still keep one owner identity."""
+    """没有调用上下文时，整个事务生命周期沿用同一份生成的身份。"""
     with _without_database_transaction():
         plugin = SimpleNamespace(
             plugin_id="sample",
@@ -90,6 +104,7 @@ def test_capability_gateway_pins_generated_identity_for_transaction_lifetime():
         sequence = iter(("begin-id", "unexpected-second-id"))
 
         def identity():
+            """每次调用返回不同的 invocation id，用于检测身份漂移。"""
             return PluginInvocationIdentity(
                 caller_plugin_id="sample",
                 final_user_id=None,
@@ -106,6 +121,7 @@ def test_capability_gateway_pins_generated_identity_for_transaction_lifetime():
 
 
 def test_external_side_effect_is_rejected_while_data_transaction_is_active():
+    """数据事务期间的外部副作用一律被拒绝。"""
     gateway = PluginCapabilityGateway(SimpleNamespace(plugin_id="sample"), {"api_version": 2})
     with _without_database_transaction():
         identity = _identity()
@@ -130,6 +146,7 @@ def test_external_side_effect_is_rejected_while_data_transaction_is_active():
 
 
 def test_deferred_callbacks_are_owner_bound_and_merge_attempt_counts():
+    """延迟回调绑定归属身份，同键回调合并计数而不替换归属者。"""
     observed = []
     with _without_database_transaction():
         identity = _identity()
@@ -154,6 +171,7 @@ def test_deferred_callbacks_are_owner_bound_and_merge_attempt_counts():
                 invocation_id=identity.invocation_id,
                 source=identity.source,
             )
+            # 其他插件冒充同一身份注册回调必须被拒绝。
             with pytest.raises(PluginConflictError, match="身份不匹配"):
                 defer_until_data_transaction_finished(
                     "sample",
@@ -168,6 +186,7 @@ def test_deferred_callbacks_are_owner_bound_and_merge_attempt_counts():
 
 
 def test_deferred_callbacks_have_a_fixed_unique_callback_limit():
+    """延迟回调数量受固定上限约束，超限报配额错误。"""
     with _without_database_transaction():
         identity = _identity()
         begin_plugin_data_transaction("sample", identity)
@@ -191,6 +210,7 @@ def test_deferred_callbacks_have_a_fixed_unique_callback_limit():
 
 
 def test_deferred_callback_merge_count_is_saturated_and_marked_truncated():
+    """合并次数达到上限后饱和并标记为已截断。"""
     observed = []
     with _without_database_transaction():
         identity = _identity()
@@ -210,9 +230,11 @@ def test_deferred_callback_merge_count_is_saturated_and_marked_truncated():
 
 
 def test_callback_failure_is_isolated_and_does_not_skip_later_callbacks(caplog):
+    """单个回调失败被隔离，后续回调照常执行并记日志。"""
     observed = []
 
     def fail(_count, _truncated):
+        """构造失败的回调。"""
         observed.append("failed")
         raise RuntimeError("audit unavailable")
 
@@ -236,10 +258,13 @@ def test_callback_failure_is_isolated_and_does_not_skip_later_callbacks(caplog):
 
 
 def test_transaction_error_wins_over_callback_failures(monkeypatch):
+    """提交失败时抛出事务错误，且不被回调失败掩盖。"""
     observed = []
     commit_error = RuntimeError("database commit failed")
 
     class FailingAtomic:
+        """退出时抛错的假 atomic 上下文。"""
+
         def __enter__(self):
             return self
 
@@ -279,6 +304,7 @@ def test_transaction_error_wins_over_callback_failures(monkeypatch):
 
 
 def test_sqlite_transaction_lock_is_released_after_commit():
+    """SQLite 写锁在提交后释放。"""
     from unittest.mock import patch
 
     events = []
@@ -303,11 +329,14 @@ def test_sqlite_transaction_lock_is_released_after_commit():
 
 
 def test_sqlite_transaction_lock_is_released_when_begin_fails():
+    """开启事务失败时同样释放 SQLite 写锁，避免死锁。"""
     from unittest.mock import patch
 
     events = []
 
     class FailingAtomic:
+        """进入时抛错的假 atomic 上下文。"""
+
         def __enter__(self):
             raise RuntimeError("begin failed")
 
@@ -332,6 +361,7 @@ def test_sqlite_transaction_lock_is_released_when_begin_fails():
 
 @pytest.mark.django_db(transaction=True)
 def test_data_transaction_rejects_ambient_atomic_before_entering():
+    """已处于宿主数据库事务时拒绝开启插件数据事务。"""
     from django.db import transaction
 
     with transaction.atomic(), pytest.raises(PluginConflictError, match="宿主数据库事务"):
@@ -340,6 +370,7 @@ def test_data_transaction_rejects_ambient_atomic_before_entering():
 
 
 def test_capability_gateway_blocks_legacy_external_ports_inside_data_transaction():
+    """数据事务期间旧式外部端口调用被阻断。"""
     with _without_database_transaction():
         plugin = SimpleNamespace(
             plugin_id="sample",
@@ -361,6 +392,7 @@ def test_capability_gateway_blocks_legacy_external_ports_inside_data_transaction
 
 @pytest.mark.django_db(transaction=True)
 def test_rejected_secret_call_is_audited_after_data_transaction_rollback():
+    """事务内被拒的密钥调用在回滚后合并为一条审计，且不含敏感字段。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.models import Plugin
     from src.apps.user_manager.models import User
@@ -427,6 +459,7 @@ def test_rejected_secret_call_is_audited_after_data_transaction_rollback():
 
 @pytest.mark.django_db(transaction=True)
 def test_secret_attempt_gate_audits_only_first_over_limit_attempt_in_data_transaction():
+    """事务内超速率的密钥调用只审计首次超限那次。"""
     from src.apps.audit.models import Audit
     from src.apps.plugin.models import Plugin
 
@@ -479,6 +512,7 @@ def test_secret_attempt_gate_audits_only_first_over_limit_attempt_in_data_transa
 
 
 def test_secret_attempt_gate_is_atomic_under_concurrent_calls():
+    """并发调用下速率闸门原子生效：恰好放行 40 次且只审计一次。"""
     gateway = PluginCapabilityGateway(
         SimpleNamespace(
             plugin_id="secret-attempt-concurrency-plugin",
@@ -494,6 +528,7 @@ def test_secret_attempt_gate_is_atomic_under_concurrent_calls():
     barrier = threading.Barrier(worker_count)
 
     def attempt():
+        """所有线程对齐后尝试一次速率检查。"""
         barrier.wait()
         try:
             gateway._check_secret_attempt_rate()

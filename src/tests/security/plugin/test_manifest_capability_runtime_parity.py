@@ -85,6 +85,7 @@ class TestNetworkEgressGrantParity:
     """验证 manifest network.egress 声明与 grant 一致，且运行时只允许声明的 host。"""
 
     def test_egress_grant_matches_manifest(self):
+        """清单声明的出站规则逐项落到 grant 上。"""
         manifest = {
             "network": {
                 "egress": [
@@ -127,12 +128,14 @@ class TestNodeScopeGrantParity:
         assert cs.node_scope.can_command is True
 
     def test_node_scope_explicit_nodes(self):
+        """显式声明的节点与组原样保留在 node_scope 中。"""
         manifest = {"node_scope": {"nodes": ["uuid-a", "uuid-b"], "groups": ["group-x"]}}
         cs = build_runtime_capability_set("test", manifest, ["node.info"])
         assert cs.node_scope.nodes == ("uuid-a", "uuid-b")
         assert cs.node_scope.groups == ("group-x",)
 
     def test_no_node_scope_yields_defaults(self):
+        """未声明 node_scope 时各项为安全的默认关闭值。"""
         cs = build_runtime_capability_set("test", {}, ["cache.read"])
         assert cs.node_scope.all_nodes is False
         assert cs.node_scope.can_command is False
@@ -157,10 +160,12 @@ class TestRuntimeProfileParity:
         )
 
     def test_trusted_builtin_profile(self):
+        """内置可信插件选中 TRUSTED_BUILTIN 档位。"""
         profile = select_runtime_profile("2fa-totp", {}, [])
         assert profile.name == TRUSTED_BUILTIN
 
     def test_in_process_for_backend_hooks(self):
+        """仅声明 API 路由的插件选中受限进程内档位。"""
         manifest = {"api_routes": [{"path": "test"}]}
         profile = select_runtime_profile("my-plugin", manifest, ["api.route"])
         assert profile.name == IN_PROCESS_RESTRICTED
@@ -170,6 +175,7 @@ class TestStorageQuotaParity:
     """验证 manifest storage 配额与 capability_set 一致。"""
 
     def test_storage_quota_from_manifest(self):
+        """清单声明的存储配额逐项落到 storage_quota 上。"""
         manifest = {
             "storage": {
                 "bucket_quota_bytes": 1073741824,

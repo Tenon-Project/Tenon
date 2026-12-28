@@ -1,3 +1,8 @@
+"""插件数据仓储的 auto_now 时间字段与显式主键测试。
+
+验证常规写入与原子写入都刷新 updated_at（且原子写入只用一条条件 UPDATE）、
+创建幂等复用同一主键，以及非规范 UUID 写法被拒绝。
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -30,6 +35,8 @@ pytestmark = pytest.mark.security
 
 
 class _AutoNowRecord(models.Model):
+    """带 auto_now 时间字段与乐观版本号的测试模型。"""
+
     id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
     project_id = models.CharField(max_length=64)
     status = models.CharField(max_length=32)
@@ -46,6 +53,7 @@ class _AutoNowRecord(models.Model):
 
 
 def _repository() -> PluginDataRepository:
+    """构造带完整数据授权的插件数据仓储。"""
     grant = PluginModelGrant(
         name="AutoNowRecord",
         table="auto_now_record",
@@ -103,6 +111,7 @@ def _repository() -> PluginDataRepository:
 
 @pytest.fixture
 def auto_now_table(transactional_db):
+    """建表并注册模型，用例结束后清理表与注册项。"""
     PluginModelRegistry.unregister_plugin("auto-now-sample")
     PluginModelRegistry.register(
         "auto-now-sample",
@@ -120,6 +129,7 @@ def auto_now_table(transactional_db):
 
 
 def test_repository_updates_auto_now_for_regular_and_atomic_writes(auto_now_table):
+    """常规与原子写入都刷新 updated_at，原子写入只用一条条件 UPDATE。"""
     repository = _repository()
     created = repository.dispatch(
         "AutoNowRecord",
@@ -148,6 +158,7 @@ def test_repository_updates_auto_now_for_regular_and_atomic_writes(auto_now_tabl
     atomic_time = regular_time + timedelta(minutes=1)
     with (
         patch("django.db.models.fields.timezone.now", return_value=atomic_time),
+        # 原子写入不得先锁定行，必须单条条件 UPDATE 完成。
         patch.object(
             PluginDataRepository,
             "_locked_row",
@@ -169,6 +180,7 @@ def test_repository_updates_auto_now_for_regular_and_atomic_writes(auto_now_tabl
     assert incremented.fields["updated_at"] == atomic_time.isoformat()
     assert incremented.fields["counter"] == 1
 
+    # 版本已被前一次写入推进，重复的原子更新必须冲突。
     with pytest.raises(PluginConflictError, match="记录版本已变化"):
         repository.dispatch(
             "AutoNowRecord",
@@ -182,6 +194,7 @@ def test_repository_updates_auto_now_for_regular_and_atomic_writes(auto_now_tabl
 
 
 def test_repository_create_accepts_only_canonical_explicit_uuid_key(auto_now_table):
+    """创建只接受规范写法的显式 UUID 主键，重复请求幂等。"""
     repository = _repository()
     explicit_id = str(uuid4())
     request = _RecordOperation(
@@ -199,6 +212,7 @@ def test_repository_create_accepts_only_canonical_explicit_uuid_key(auto_now_tab
 
     assert str(created.key.id) == explicit_id
     assert replayed.key == created.key
+    # 大写 UUID 写法不规范，必须被拒绝。
     with pytest.raises(PluginValidationError, match="主键无效"):
         repository.dispatch(
             "AutoNowRecord",

@@ -1,3 +1,8 @@
+"""跨插件调用委托凭证的安全测试。
+
+覆盖委托凭证的篡改、过期与 API 绑定校验，注册表在委托调用时以凭证绑定
+身份而非载荷自报值，以及只有可信调用链才能签发凭证。
+"""
 from __future__ import annotations
 
 import time
@@ -21,6 +26,7 @@ pytestmark = pytest.mark.unit
 
 
 def _request(*, expires_at: int = 1300) -> InvocationDelegationIssueRequest:
+    """构造一次委托签发请求，可指定过期时间。"""
     return InvocationDelegationIssueRequest(
         issuer_plugin_id="authoritative-core",
         caller_plugin_id="scheduler",
@@ -34,6 +40,7 @@ def _request(*, expires_at: int = 1300) -> InvocationDelegationIssueRequest:
 
 
 def test_invocation_delegation_rejects_tampering_expiry_and_wrong_api_binding() -> None:
+    """凭证被篡改、过期或 API 绑定不符时一律拒绝。"""
     codec = InvocationDelegationCodec(b"x" * 32, clock=lambda: 1000)
     lease = codec.issue(_request())
 
@@ -47,6 +54,7 @@ def test_invocation_delegation_rejects_tampering_expiry_and_wrong_api_binding() 
     assert binding["final_user_id"] == 41
     assert binding["project_ids"] == ("project-a",)
 
+    # API 名称与签发时不一致即拒绝。
     with pytest.raises(PermissionError, match="binding_mismatch"):
         codec.validate(
             lease.reference,
@@ -63,6 +71,7 @@ def test_invocation_delegation_rejects_tampering_expiry_and_wrong_api_binding() 
             api_name="dispatch.v3",
             expected_purpose="dispatch:abc",
         )
+    # 时钟越过过期时间后校验失败。
     expired = InvocationDelegationCodec(b"x" * 32, clock=lambda: 1300)
     with pytest.raises(PermissionError, match="expired"):
         expired.validate(
@@ -77,10 +86,12 @@ def test_invocation_delegation_rejects_tampering_expiry_and_wrong_api_binding() 
 def test_registry_delegated_call_binds_actor_and_project_without_trusting_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """委托调用按凭证绑定身份与项目，载荷自报的用户 id 不被采信。"""
     registry = PluginRegistry()
     seen: list[object] = []
 
     def handler(payload):
+        """记录调用上下文与收到的载荷。"""
         seen.append((get_current_invocation(), payload))
         return {"ok": True}
 
@@ -113,6 +124,7 @@ def test_registry_delegated_call_binds_actor_and_project_without_trusting_payloa
 def test_registry_rejects_untrusted_cross_plugin_delegation_issuance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """无信任链时不得签发跨插件委托；自身调用与可信父上下文放行。"""
     registry = PluginRegistry()
     monkeypatch.setattr(registry, "_assert_cross_plugin_access", lambda *_args: None)
 
@@ -151,6 +163,7 @@ def test_registry_rejects_untrusted_cross_plugin_delegation_issuance(
 
 
 def test_sdk_issues_invocation_delegation_inside_plugin_sandbox() -> None:
+    """沙箱内插件可通过网关签发委托，权限由沙箱声明校验。"""
     from src.apps.plugin.core.sandbox import PluginSandbox
     from src.plugin_sdk.context import PluginContext
     from src.plugin_sdk.service import PluginService

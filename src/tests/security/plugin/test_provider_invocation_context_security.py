@@ -1,3 +1,8 @@
+"""插件 Provider 调用上下文的安全测试。
+
+覆盖 Provider 派发时重绑目标而不放大父身份、身份不可伪造，
+以及安全矩阵门禁与未加载 Provider 的可重试不可用错误。
+"""
 from __future__ import annotations
 
 import pytest
@@ -11,6 +16,7 @@ from src.apps.plugin.core.invocation import (
 
 
 def _parent_context():
+    """构造可信的父调用上下文。"""
     return create_invocation_context(
         caller_plugin_id="system",
         target_plugin_id="workspace-consumer",
@@ -23,6 +29,7 @@ def _parent_context():
 
 
 def _assert_provider_context(*, provider_id: str, callable_name: str) -> None:
+    """断言当前上下文已重绑到指定 Provider 且身份未被放大。"""
     current = get_current_invocation()
     assert current is not None
     assert current.caller_plugin_id == "workspace-consumer"
@@ -34,16 +41,19 @@ def _assert_provider_context(*, provider_id: str, callable_name: str) -> None:
     assert identity.final_user_id == 17
     assert identity.project_ids == ("project-a",)
     assert identity.invocation_id == "provider-context-request"
+    # 伪造其他 Provider 身份必须被拒绝。
     with pytest.raises(PermissionError, match="目标不匹配"):
         trusted_plugin_invocation_identity("forged-provider")
 
 
 def test_scm_provider_dispatch_rebinds_target_without_widening_parent_identity():
+    """Provider 派发重绑目标插件，但不放大父身份，退出后上下文还原。"""
     from src.apps.plugin.ports.scm import ScmProviderDefinition, ScmProviderRegistry
 
     registry = ScmProviderRegistry()
 
     def handler(payload, caller):
+        """校验 Provider 上下文并回传载荷。"""
         _assert_provider_context(
             provider_id="scm-provider",
             callable_name="scm.provider.repository.create",
@@ -68,6 +78,7 @@ def test_scm_provider_dispatch_rebinds_target_without_widening_parent_identity()
 
 
 def test_scm_provider_identity_is_a_release_security_matrix_gate():
+    """Provider 可信身份是发布安全矩阵的必检项。"""
     from scripts.generate_security_matrix import security_matrix
 
     assert "plugin_scm.trusted_provider_identity" in {

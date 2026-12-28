@@ -77,6 +77,7 @@ class TestEffectivePermissionNames:
     """验证 get_effective_permission_names 只返回已审批的必要权限。"""
 
     def test_all_approved_returns_all(self):
+        """全部权限已审批时有效权限即声明全集。"""
         manifest = {
             "permissions": [
                 {"permission": "cache.read", "purpose": {"zh": "p"}, "effect": {"zh": "e"}},
@@ -87,6 +88,7 @@ class TestEffectivePermissionNames:
         assert effective == ["cache.read", "cache.write"]
 
     def test_rollback_keeps_historical_grants_out_of_effective_permissions(self):
+        """回滚后已撤销的历史授权不进入有效权限集合。"""
         approved = ["cache.read", "cache.write"]
         read = {"permission": "cache.read", "purpose": {"zh": "p"}, "effect": {"zh": "e"}}
         write = dict(read, permission="cache.write")
@@ -94,6 +96,7 @@ class TestEffectivePermissionNames:
             assert get_effective_permission_names({"permissions": declared}, approved) == expected
 
     def test_partial_approval_returns_subset(self):
+        """部分审批时有效权限只含已审批项。"""
         manifest = {
             "permissions": [
                 {"permission": "cache.read", "purpose": {"zh": "p"}, "effect": {"zh": "e"}},

@@ -1,4 +1,8 @@
-"""ArtifactUploadPort security boundary tests."""
+"""ArtifactUploadPort 的安全边界测试。
+
+覆盖跨节点越权、跨用户与跨插件状态查询、命名空间隔离与路径穿越、
+大小与摘要复核、审计脱敏以及畸形节点回包的拒绝行为。
+"""
 from __future__ import annotations
 
 from unittest.mock import patch
@@ -21,22 +25,29 @@ NODE_UUID = "node-allowed-uuid"
 
 
 class _FakeFileRpc:
+    """记录调用参数的假文件 RPC，用于断言是否发生节点派发。"""
+
     sent: list[tuple[str, dict]] = []
 
     def artifact_upload(self, node_uuid, **kwargs):
+        """记录一次上传派发并返回成功。"""
         type(self).sent.append((node_uuid, kwargs))
         return {"ok": True}
 
     @classmethod
     def reset(cls):
+        """清空派发记录。"""
         cls.sent = []
 
 
 class _FakeStorage:
+    """受限的假对象存储，模拟插件命名空间隔离与非法 key 拒绝。"""
+
     def __init__(self, plugin_id):
         self._plugin_id = plugin_id
 
     def presigned_put_url(self, plugin_id, key, *, expires_seconds, content_type, max_size_bytes):
+        """签发预签名上传 URL；跨插件或非法命名空间 key 抛 PermissionError。"""
         if plugin_id != self._plugin_id:
             raise PermissionError("cross-plugin")
         if not key or key.startswith("plugin/") or ".." in key.split("/"):
@@ -53,6 +64,7 @@ class _FakeStorage:
 
 
 def _node_access(actor, node_uuid):
+    """校验执行者是否有权访问目标节点，超级用户放行。"""
     if actor.is_superuser:
         return
     allowed = set(actor.allowed_nodes or ())
@@ -62,6 +74,7 @@ def _node_access(actor, node_uuid):
 
 @pytest.fixture(autouse=True)
 def _clear_cache(settings):
+    """用本地内存缓存替换默认缓存并在用例前后清空。"""
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from django.core.cache import cache
     cache.clear()
@@ -71,12 +84,14 @@ def _clear_cache(settings):
 
 @pytest.fixture
 def fake_rpc():
+    """提供重置后的假文件 RPC。"""
     _FakeFileRpc.reset()
     yield _FakeFileRpc()
 
 
 @pytest.fixture
 def adapter(fake_rpc):
+    """构造被测上传端口适配器，注入假存储与固定时钟。"""
     storage = _FakeStorage(PLUGIN_ID)
     return ArtifactUploadPortAdapter(
         storage_adapter_factory=lambda pid: storage,
@@ -87,6 +102,7 @@ def adapter(fake_rpc):
 
 
 def _request(**overrides):
+    """构造上传请求，允许按字段覆盖默认值。"""
     base = dict(
         plugin_id=PLUGIN_ID,
         node_uuid=NODE_UUID,
@@ -102,6 +118,7 @@ def _request(**overrides):
 
 
 def test_cross_node_access_denied(adapter):
+    """请求他人节点时拒绝，且不得向该节点派发任何命令。"""
     actor = ActorContext(user_id=7, is_superuser=False, allowed_nodes=("mine-only",))
     with pytest.raises(PermissionError):
         adapter.request_upload(actor, _request(node_uuid="someone-elses-uuid"))
@@ -109,6 +126,7 @@ def test_cross_node_access_denied(adapter):
 
 
 def test_cross_user_status_query_denied(adapter):
+    """其他用户不得查询他人的上传状态。"""
     actor_a = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor_a, _request())
     with pytest.raises(PermissionError, match="无权"):
@@ -116,6 +134,7 @@ def test_cross_user_status_query_denied(adapter):
 
 
 def test_cross_plugin_status_query_denied(adapter):
+    """其他插件不得查询本插件的上传状态。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request())
     with pytest.raises(PermissionError, match="不属于插件"):
@@ -123,18 +142,21 @@ def test_cross_plugin_status_query_denied(adapter):
 
 
 def test_node_namespace_isolation(adapter):
+    """不得借用他人插件命名空间的 key。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     with pytest.raises(PermissionError, match="invalid namespace key"):
         adapter.request_upload(actor, _request(namespace_key="plugin/other-plugin/foo"))
 
 
 def test_namespace_path_traversal_denied(adapter):
+    """命名空间 key 中的路径穿越必须被拒绝。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     with pytest.raises(PermissionError, match="invalid namespace key"):
         adapter.request_upload(actor, _request(namespace_key="../escape/foo"))
 
 
 def test_oversize_node_response_rejected(adapter):
+    """节点回报超过上传上限的大小时判为失败。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request(max_size_bytes=1024))
     with (
@@ -184,11 +206,13 @@ def test_checksum_mismatch_marked_failed(adapter):
 
 
 def test_artifact_grpc_rpcs_signed_critical():
+    """制品上传与事件上报的 gRPC 方法必须标记为签名关键方法。"""
     assert METHOD_POLICIES["/tenon.node.v1.FileService/ArtifactUpload"].critical is True
     assert METHOD_POLICIES["/tenon.gateway.v1.NodeAsyncEventService/ReportEvent"].critical is True
 
 
 def test_unknown_payload_field_rejected(adapter):
+    """节点回包中的未知字段不得影响状态判定。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request())
     with patch("src.apps.node_manager.services.diagnostics.NodeDiagnosticService.handle_upload_result", return_value=False):
@@ -204,10 +228,12 @@ def test_unknown_payload_field_rejected(adapter):
 
 
 def test_audit_emitted_on_request_and_completion(adapter):
+    """请求与完成均写审计，且审计内容不得泄漏预签名 URL。"""
     actor = ActorContext(user_id=77, is_superuser=True)
     audit_calls: list[dict] = []
 
     def _capture(**kwargs):
+        """收集审计写入参数供后续断言。"""
         audit_calls.append({
             "user": kwargs["actor"],
             "action": kwargs["action_id"],
@@ -246,10 +272,12 @@ def test_audit_emitted_on_request_and_completion(adapter):
 
 
 def test_audit_emitted_on_failure(adapter):
+    """上传失败时同样写入审计记录。"""
     actor = ActorContext(user_id=88, is_superuser=True)
     audit_calls: list[dict] = []
 
     def _capture(**kwargs):
+        """收集审计写入参数供后续断言。"""
         audit_calls.append({
             "user": kwargs["actor"],
             "action": kwargs["action_id"],
@@ -270,6 +298,7 @@ def test_audit_emitted_on_failure(adapter):
 
 
 def test_status_query_with_invalid_user_id_rejected(adapter):
+    """状态查询传入非法用户 id（0 或负数）必须被拒绝。"""
     actor = ActorContext(user_id=10, is_superuser=True)
     handle = adapter.request_upload(actor, _request())
     with pytest.raises(ValueError):
@@ -279,4 +308,5 @@ def test_status_query_with_invalid_user_id_rejected(adapter):
 
 
 def test_status_query_for_unknown_request_returns_none(adapter):
+    """查询不存在的请求 id 返回 None 而不是抛错。"""
     assert adapter.get_status(PLUGIN_ID, requesting_user_id=10, request_id="non-existent") is None
