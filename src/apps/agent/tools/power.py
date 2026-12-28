@@ -25,17 +25,13 @@ CATEGORY = "power"
 def _tool_power(operation: str):
     """构造电源操作工具的执行函数。
 
-    Parameters
-    ----------
-    operation:
-        固定的电源操作名（`reboot` / `shutdown`）。**由声明固定而不是由
-        参数传入**：让模型在参数里选"重启还是关机"，等于把不可逆选择的
-        错误率交给模型。
+    Args:
+        operation: 固定的电源操作名（`reboot` / `shutdown`）。**由声明固定而不是由
+            参数传入**：让模型在参数里选"重启还是关机"，等于把不可逆选择的
+            错误率交给模型。
 
-    Returns
-    -------
-    Callable
-        执行函数。
+    Returns:
+        Callable：执行函数。
     """
 
     def _invoke(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:

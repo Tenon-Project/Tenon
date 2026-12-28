@@ -33,19 +33,13 @@ def authorization_enforced() -> bool:
 def role_ids_cover_selection(role_ids: tuple[int, ...], provider_key: str, model_name: str) -> bool:
     """判定一组角色是否覆盖该供应商/模型选择。
 
-    Parameters
-    ----------
-    role_ids:
-        用户绑定的角色 ID。
-    provider_key:
-        供应商标识。
-    model_name:
-        模型名；允许为空串（供应商级选择）。
+    Args:
+        role_ids: 用户绑定的角色 ID。
+        provider_key: 供应商标识。
+        model_name: 模型名；允许为空串（供应商级选择）。
 
-    Returns
-    -------
-    bool
-        任一角色命中供应商级授权，或精确命中模型级授权。
+    Returns:
+        bool：任一角色命中供应商级授权，或精确命中模型级授权。
     """
     if not role_ids:
         return False
@@ -63,19 +57,13 @@ def role_ids_cover_selection(role_ids: tuple[int, ...], provider_key: str, model
 def is_model_allowed(user_id: int, provider_key: str, model_name: str) -> bool:
     """判定用户能否使用该供应商/模型。
 
-    Parameters
-    ----------
-    user_id:
-        最终用户主键。
-    provider_key:
-        供应商标识。
-    model_name:
-        模型名；空串表示跟随供应商默认模型。
+    Args:
+        user_id: 最终用户主键。
+        provider_key: 供应商标识。
+        model_name: 模型名；空串表示跟随供应商默认模型。
 
-    Returns
-    -------
-    bool
-        超管、未启用授权限制或命中授权时为 True。
+    Returns:
+        bool：超管、未启用授权限制或命中授权时为 True。
     """
     if is_super_admin_user(int(user_id)):
         return True
@@ -101,17 +89,12 @@ def filter_allowed_selections(
 ) -> list[dict[str, object]]:
     """按用户授权过滤模型选择器条目。
 
-    Parameters
-    ----------
-    user_id:
-        最终用户主键。
-    selections:
-        模型选择器条目（含 ``provider_key`` 与可选 ``model_name``）。
+    Args:
+        user_id: 最终用户主键。
+        selections: 模型选择器条目（含 ``provider_key`` 与可选 ``model_name``）。
 
-    Returns
-    -------
-    list[dict[str, object]]
-        授权限制未启用时原样返回；启用时仅保留命中的条目。
+    Returns:
+        list[dict[str, object]]：授权限制未启用时原样返回；启用时仅保留命中的条目。
     """
     if is_super_admin_user(int(user_id)) or not authorization_enforced():
         return selections

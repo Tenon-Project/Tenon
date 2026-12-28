@@ -24,16 +24,11 @@ ALLOWED_OPERATIONS = frozenset({"reboot", "shutdown"})
 class PowerOperationResult:
     """一次电源操作提交的结果。
 
-    Attributes
-    ----------
-    operation_id:
-        操作主键，用于后续查询状态。
-    node_uuid:
-        目标节点。
-    operation:
-        `reboot` / `shutdown`。
-    status:
-        宿主状态机里的当前状态。
+    Attributes:
+        operation_id: 操作主键，用于后续查询状态。
+        node_uuid: 目标节点。
+        operation: `reboot` / `shutdown`。
+        status: 宿主状态机里的当前状态。
     """
 
     operation_id: str
@@ -52,31 +47,20 @@ def submit_power_operation(
 ) -> PowerOperationResult:
     """提交一次节点电源操作。
 
-    Parameters
-    ----------
-    user:
-        最终用户；宿主的权限校验与审计都以它为准。
-    node_uuid:
-        目标节点。
-    operation:
-        `reboot` 或 `shutdown`。
-    idempotency_key:
-        幂等键；重复提交同一键返回既有操作，不会重启两次。
-        这是必需参数而非可选：电源操作重复执行会造成真实的服务中断。
-    reason:
-        操作原因，写入审计。
+    Args:
+        user: 最终用户；宿主的权限校验与审计都以它为准。
+        node_uuid: 目标节点。
+        operation: `reboot` 或 `shutdown`。
+        idempotency_key: 幂等键；重复提交同一键返回既有操作，不会重启两次。
+            这是必需参数而非可选：电源操作重复执行会造成真实的服务中断。
+        reason: 操作原因，写入审计。
 
-    Returns
-    -------
-    PowerOperationResult
-        提交结果。
+    Returns:
+        PowerOperationResult：提交结果。
 
-    Raises
-    ------
-    ValueError
-        操作名不在白名单，或缺少幂等键时抛出。
-    PermissionError
-        节点不可见或用户无电源操作权限时抛出。
+    Raises:
+        ValueError: 操作名不在白名单，或缺少幂等键时抛出。
+        PermissionError: 节点不可见或用户无电源操作权限时抛出。
     """
     normalized = str(operation or "").strip().lower()
     if normalized not in ALLOWED_OPERATIONS:
@@ -122,22 +106,15 @@ def submit_power_operation(
 def read_power_operation(user, operation_id: str) -> dict[str, object]:
     """读取一次电源操作的状态。
 
-    Parameters
-    ----------
-    user:
-        最终用户；归属校验在这里显式做（只有超管或操作发起人可读）。
-    operation_id:
-        操作主键。
+    Args:
+        user: 最终用户；归属校验在这里显式做（只有超管或操作发起人可读）。
+        operation_id: 操作主键。
 
-    Returns
-    -------
-    dict[str, object]
-        状态、节点、错误信息。
+    Returns:
+        dict[str, object]：状态、节点、错误信息。
 
-    Raises
-    ------
-    ValueError
-        操作不存在或不属于该用户时抛出。
+    Raises:
+        ValueError: 操作不存在或不属于该用户时抛出。
     """
     from django.core.exceptions import ValidationError
 

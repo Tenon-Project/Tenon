@@ -31,15 +31,11 @@ def normalize_name(value: str) -> str:
     非法字符替换为短横线、折叠连续横线、小写化。归一后仍不合法（全中文且
     无分隔）时返回空串，调用方拒绝。
 
-    Parameters
-    ----------
-    value:
-        原始标识。
+    Args:
+        value: 原始标识。
 
-    Returns
-    -------
-    str
-        归一后的 slug；无法归一时为空串。
+    Returns:
+        str：归一后的 slug；无法归一时为空串。
     """
     lowered = str(value or "").strip().lower()
     replaced = re.sub(r"[^a-z0-9]+", "-", lowered).strip("-")
@@ -59,28 +55,18 @@ def save_memory(
 ) -> tuple[AgentMemory, bool]:
     """保存（新建或覆盖）一条记忆。
 
-    Parameters
-    ----------
-    user:
-        归属用户。
-    memory_type:
-        四类之一（见 `MemoryType`）。
-    name:
-        记忆标识；会归一成 slug。
-    content:
-        记忆内容。
-    description:
-        一句话摘要，供检索时快速判断相关性。
+    Args:
+        user: 归属用户。
+        memory_type: 四类之一（见 `MemoryType`）。
+        name: 记忆标识；会归一成 slug。
+        content: 记忆内容。
+        description: 一句话摘要，供检索时快速判断相关性。
 
-    Returns
-    -------
-    tuple[AgentMemory, bool]
-        记忆与是否新建。
+    Returns:
+        tuple[AgentMemory, bool]：记忆与是否新建。
 
-    Raises
-    ------
-    ValueError
-        类型未知、标识无法归一或内容为空/超长时抛出。
+    Raises:
+        ValueError: 类型未知、标识无法归一或内容为空/超长时抛出。
     """
     if memory_type not in MemoryType.ALL:
         raise ValueError(
@@ -122,21 +108,14 @@ def recall_memories(
     检索是子串匹配而不是向量检索：记忆条目带精准的 name/description，
     模型用它挑条足够；引入向量库会多一个运维组件而收益存疑。
 
-    Parameters
-    ----------
-    user:
-        归属用户。
-    memory_type:
-        类型过滤；空表示不限。
-    query:
-        关键词（匹配 name/description/content）；空表示全部。
-    limit:
-        条数上限。
+    Args:
+        user: 归属用户。
+        memory_type: 类型过滤；空表示不限。
+        query: 关键词（匹配 name/description/content）；空表示全部。
+        limit: 条数上限。
 
-    Returns
-    -------
-    list[AgentMemory]
-        按更新时间倒序。
+    Returns:
+        list[AgentMemory]：按更新时间倒序。
     """
     from django.db.models import Q
 
@@ -160,17 +139,12 @@ def recall_memories(
 def forget_memory(user, *, name: str) -> bool:
     """按标识删除记忆。
 
-    Parameters
-    ----------
-    user:
-        归属用户。
-    name:
-        记忆标识（会归一）。
+    Args:
+        user: 归属用户。
+        name: 记忆标识（会归一）。
 
-    Returns
-    -------
-    bool
-        是否删除；不存在返回 False（幂等）。
+    Returns:
+        bool：是否删除；不存在返回 False（幂等）。
     """
     slug = normalize_name(name)
     if not slug:

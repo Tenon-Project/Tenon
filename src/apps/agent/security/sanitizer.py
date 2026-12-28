@@ -72,15 +72,11 @@ TOKEN_COUNTER_KEYS = frozenset({"tokens", "input_tokens", "output_tokens", "requ
 def is_sensitive_key(key: str) -> bool:
     """键名是否表示敏感值。
 
-    Parameters
-    ----------
-    key:
-        字段名。
+    Args:
+        key: 字段名。
 
-    Returns
-    -------
-    bool
-        命中敏感片段返回 True。
+    Returns:
+        bool：命中敏感片段返回 True。
     """
     lowered = str(key or "").lower()
     return any(fragment in lowered for fragment in SENSITIVE_KEY_FRAGMENTS)
@@ -89,15 +85,11 @@ def is_sensitive_key(key: str) -> bool:
 def sanitize_text(text: str) -> str:
     """替换文本里的已知密钥形态。
 
-    Parameters
-    ----------
-    text:
-        原始文本。
+    Args:
+        text: 原始文本。
 
-    Returns
-    -------
-    str
-        脱敏后的文本。
+    Returns:
+        str：脱敏后的文本。
     """
     if not text:
         return text
@@ -113,22 +105,16 @@ def sanitize_payload(payload: object, *, depth: int = 0) -> object:
     键名命中敏感片段时整个值被替换；否则对字符串做值形态兜底。
     dict 与 list 递归处理，其余标量原样返回。
 
-    Parameters
-    ----------
-    payload:
-        待脱敏内容。
-    depth:
-        当前递归深度（内部使用）。
+    Args:
+        payload: 待脱敏内容。
+        depth: 当前递归深度（内部使用）。
 
-    Returns
-    -------
-    object
-        脱敏后的同构结构。
+    Returns:
+        object：脱敏后的同构结构。
 
-    Notes
-    -----
-    超过 `MAX_DEPTH` 时返回固定标记而不是原文——深层嵌套通常是恶意构造，
-    原样保留既可能打爆栈也可能绕过脱敏。
+    Notes:
+        超过 `MAX_DEPTH` 时返回固定标记而不是原文——深层嵌套通常是恶意构造，
+        原样保留既可能打爆栈也可能绕过脱敏。
     """
     if depth > MAX_DEPTH:
         return REDACTED
@@ -157,15 +143,11 @@ def sanitize_payload(payload: object, *, depth: int = 0) -> object:
 def sanitize_bytes(payload: bytes) -> bytes:
     """对字节内容做文本脱敏（按 UTF-8 解码，失败则原样返回）。
 
-    Parameters
-    ----------
-    payload:
-        原始字节。
+    Args:
+        payload: 原始字节。
 
-    Returns
-    -------
-    bytes
-        脱敏后的字节。
+    Returns:
+        bytes：脱敏后的字节。
     """
     try:
         text = payload.decode("utf-8")

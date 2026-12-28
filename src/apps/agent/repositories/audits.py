@@ -60,33 +60,22 @@ def create_activity(
     - `user` 供业务代码使用，与其它仓储的调用惯例一致。
     两者都给时以 `user` 为准（它是更具体的实体）。
 
-    Parameters
-    ----------
-    user_id:
-        发起请求的最终用户主键；系统路径（如定时摘要）可为 None。
-    user:
-        用户实例；与 `user_id` 二选一。
-    session_id / run_id:
-        关联会话与运行。
-    purpose:
-        用途，决定统计维度。
-    provider_key / model_name / connector_id:
-        供应商、模型与协议标识。
-    input_tokens / output_tokens / cached_tokens / cache_creation_tokens / reasoning_tokens:
-        token 明细。
-    duration_ms / first_token_ms:
-        耗时；`first_token_ms` 为 -1 表示上游未提供可信首字边界。
-    streamed:
-        是否流式。
-    status / error_class:
-        结果状态与错误类别。
-    client_ip:
-        来源 IP。
+    Args:
+        user_id: 发起请求的最终用户主键；系统路径（如定时摘要）可为 None。
+        user: 用户实例；与 `user_id` 二选一。
+        session_id / run_id: 关联会话与运行。
+        purpose: 用途，决定统计维度。
+        provider_key / model_name / connector_id: 供应商、模型与协议标识。
+        input_tokens / output_tokens / cached_tokens / cache_creation_tokens / reasoning_tokens:
+            token 明细。
+        duration_ms / first_token_ms:
+            耗时；`first_token_ms` 为 -1 表示上游未提供可信首字边界。
+        streamed: 是否流式。
+        status / error_class: 结果状态与错误类别。
+        client_ip: 来源 IP。
 
-    Returns
-    -------
-    AgentActivity
-        新写入的活动行。
+    Returns:
+        AgentActivity：新写入的活动行。
     """
     estimated = estimate_cost(model_name, input_tokens, output_tokens, cached_tokens)
     resolved_user_id = int(user.pk) if user is not None else user_id
@@ -124,18 +113,14 @@ def estimate_cost(
 ) -> Decimal:
     """按定价表估算成本。
 
-    Parameters
-    ----------
-    model_name:
-        模型名；定价表按它查。
-    input_tokens / output_tokens / cached_tokens:
-        token 明细。缓存命中部分按 `cache_read_per_million` 计价，
-        **从输入里扣除**，避免同一批 token 被算两次。
+    Args:
+        model_name: 模型名；定价表按它查。
+        input_tokens / output_tokens / cached_tokens:
+            token 明细。缓存命中部分按 `cache_read_per_million` 计价，
+            **从输入里扣除**，避免同一批 token 被算两次。
 
-    Returns
-    -------
-    Decimal
-        估算金额；无定价时为 0。
+    Returns:
+        Decimal：估算金额；无定价时为 0。
     """
     pricing = AgentModelPricing.objects.filter(model_name=str(model_name)).first()
     if pricing is None:
@@ -167,22 +152,17 @@ def list_activities(
 ) -> tuple[list[AgentActivity], int]:
     """列出当前用户的用量明细。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    purpose / provider_key / status / model_name / search / audit_only:
-        过滤条件；空串/False 表示不过滤。
-    session_id:
-        按会话过滤；None 表示不限制。审计页要按会话看"这次对话发了哪些
-        请求"，以便逐个查看请求/响应正文。
-    limit / offset:
-        分页参数。
+    Args:
+        user: 当前用户。
+        purpose / provider_key / status / model_name / search / audit_only:
+            过滤条件；空串/False 表示不过滤。
+        session_id:
+            按会话过滤；None 表示不限制。审计页要按会话看"这次对话发了哪些
+            请求"，以便逐个查看请求/响应正文。
+        limit / offset: 分页参数。
 
-    Returns
-    -------
-    tuple[list[AgentActivity], int]
-        明细与总数。
+    Returns:
+        tuple[list[AgentActivity], int]：明细与总数。
     """
     query = AgentActivity.objects.filter(user=user).select_related("audit_record", "session")
     if purpose:
@@ -237,17 +217,12 @@ def aggregate_activity(
 ) -> dict[str, object]:
     """按当前用户聚合一段时间的用量。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    since / until:
-        时间范围；None 表示不限。
+    Args:
+        user: 当前用户。
+        since / until: 时间范围；None 表示不限。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `requests` / `input_tokens` / `output_tokens` / `cached_tokens` /
+    Returns:
+        dict[str, object]：含 `requests` / `input_tokens` / `output_tokens` / `cached_tokens` /
         `reasoning_tokens` / `duration_ms` / `stored_bytes` / `shared_bytes` /
         `cost` / `by_model` 的汇总。
     """
@@ -424,31 +399,21 @@ def create_audit_record(
 ) -> AgentAuditRecord:
     """写入或升级一条审计记录（与活动行 1:1）。
 
-    Parameters
-    ----------
-    activity:
-        对应的活动行；`OneToOneField` 保证不会重复挂两条。
-    session_id:
-        会话主键。
-    request_id:
-        请求标识，便于与上游日志对齐。
-    request_hash / response_hash:
-        正文块哈希；单块时是该块哈希，多块时是清单哈希。空串表示该侧无内容。
-    request_blocks / response_blocks:
-        块哈希清单；清理时按它逐个释放引用。缺了它多块场景会泄漏对象。
-    request_bytes / response_bytes:
-        原始字节数。
-    stored_bytes / shared_bytes:
-        本次新增存储量与去重复用量。
-    complete:
-        正文两侧是否都已落块。
-    retention_expires_at:
-        保留到期时间；到期由清理任务删块并递减引用计数。
+    Args:
+        activity: 对应的活动行；`OneToOneField` 保证不会重复挂两条。
+        session_id: 会话主键。
+        request_id: 请求标识，便于与上游日志对齐。
+        request_hash / response_hash:
+            正文块哈希；单块时是该块哈希，多块时是清单哈希。空串表示该侧无内容。
+        request_blocks / response_blocks:
+            块哈希清单；清理时按它逐个释放引用。缺了它多块场景会泄漏对象。
+        request_bytes / response_bytes: 原始字节数。
+        stored_bytes / shared_bytes: 本次新增存储量与去重复用量。
+        complete: 正文两侧是否都已落块。
+        retention_expires_at: 保留到期时间；到期由清理任务删块并递减引用计数。
 
-    Returns
-    -------
-    AgentAuditRecord
-        记录（新建或已升级的占位）。
+    Returns:
+        AgentAuditRecord：记录（新建或已升级的占位）。
     """
     # 与活动行 1:1：`usage._attach_audit` 在记账时先落一条占位
     # （`complete=False`、无块），正文随后补写。因此这里必须 **upsert**
@@ -501,19 +466,13 @@ def list_audit_logs(
 ) -> tuple[list[AgentToolCall], int]:
     """列出当前用户的工具调用级审计。
 
-    Parameters
-    ----------
-    user:
-        当前用户；管理员身份**不**扩大数据作用域。
-    tool_name / risk_level:
-        过滤条件。
-    limit / offset:
-        分页参数。
+    Args:
+        user: 当前用户；管理员身份**不**扩大数据作用域。
+        tool_name / risk_level: 过滤条件。
+        limit / offset: 分页参数。
 
-    Returns
-    -------
-    tuple[list[AgentToolCall], int]
-        审计行与总数。
+    Returns:
+        tuple[list[AgentToolCall], int]：审计行与总数。
     """
     query = AgentToolCall.objects.filter(user=user)
     if tool_name:
@@ -533,19 +492,13 @@ def list_session_audit_logs(user, session_id, *, limit: int = 200) -> list[Agent
     直接在查询里按 `session_id` 过滤，不先取一页再在内存里筛：那样要么
     漏行（分页外的记录看不到），要么把整表读进内存。
 
-    Parameters
-    ----------
-    user:
-        当前用户；同时按 `user` 过滤，避免越权。
-    session_id:
-        会话主键。
-    limit:
-        条数上限。
+    Args:
+        user: 当前用户；同时按 `user` 过滤，避免越权。
+        session_id: 会话主键。
+        limit: 条数上限。
 
-    Returns
-    -------
-    list[AgentToolCall]
-        按创建时间倒序。
+    Returns:
+        list[AgentToolCall]：按创建时间倒序。
     """
     return list(
         AgentToolCall.objects.filter(user=user, session_id=session_id)
@@ -576,17 +529,12 @@ def aggregate_audit_sessions(
       原先按 action 含 "approve" 过滤恒为 0——审批不是工具调用的 status，
       而是一张独立的表。
 
-    Parameters
-    ----------
-    user:
-        当前用户；管理员身份**不**扩大数据作用域。
-    limit / offset:
-        分页参数（按会话计）。
+    Args:
+        user: 当前用户；管理员身份**不**扩大数据作用域。
+        limit / offset: 分页参数（按会话计）。
 
-    Returns
-    -------
-    tuple[list[dict[str, object]], int]
-        会话摘要列表与会话总数。每项含 `session_id` / `session_title` /
+    Returns:
+        tuple[list[dict[str, object]], int]：会话摘要列表与会话总数。每项含 `session_id` / `session_title` /
         `event_count` / `tool_call_count` / `approval_count` /
         `highest_risk_level` / `latest_action` / `latest_status` /
         `last_event_at`。

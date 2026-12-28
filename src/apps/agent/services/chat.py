@@ -112,15 +112,11 @@ class _TextSegmentTracker:
         （首段为空串，前端据此把卡片放在正文前）；越界（正文被截断等异常）
         夹取到合法端点，不产生空段崩溃。
 
-        Parameters
-        ----------
-        full_text:
-            本轮完整正文。
+        Args:
+            full_text: 本轮完整正文。
 
-        Returns
-        -------
-        list[str] | None
-            切段结果；没有任何工具调用时返回 None（不写 metadata）。
+        Returns:
+            list[str] | None：切段结果；没有任何工具调用时返回 None（不写 metadata）。
         """
         if not self.tool_offsets:
             return None
@@ -141,15 +137,11 @@ class _TextSegmentTracker:
 def _is_run_active(session_id: str) -> bool:
     """该会话是否仍有一轮未产出终态的流式任务。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键（字符串形态，与 consumer 一致）。
+    Args:
+        session_id: 会话主键（字符串形态，与 consumer 一致）。
 
-    Returns
-    -------
-    bool
-        仍有进行中的轮次返回 True。
+    Returns:
+        bool：仍有进行中的轮次返回 True。
     """
     task = _running_tasks.get(str(session_id))
     if task is None or task.done():
@@ -161,10 +153,8 @@ def _is_run_active(session_id: str) -> bool:
 def _mark_run_started(session_id: str) -> None:
     """登记一轮新运行开始，清除上一次的终态标记。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
+    Args:
+        session_id: 会话主键。
     """
     _finished_runs.discard(str(session_id))
 
@@ -176,10 +166,8 @@ def _mark_run_finished(session_id: str) -> None:
     看流式增量时就能发新指令，晚于此调用（协程退出时）则回到原来的
     误判——"回答已经显示完了，编辑却被拒绝"。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
+    Args:
+        session_id: 会话主键。
     """
     _finished_runs.add(str(session_id))
 
@@ -194,14 +182,10 @@ async def _broadcast_session_event(session_id: str, event_type: str, payload: Ma
     持有连接会收到同一事件的两份（直发 + 组播）：前端按 `(会话, seq)` 去重，
     因此载荷必须带 `seq`。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
-    event_type:
-        事件类型（`EventType`）。
-    payload:
-        已带 `seq` 的事件载荷。
+    Args:
+        session_id: 会话主键。
+        event_type: 事件类型（`EventType`）。
+        payload: 已带 `seq` 的事件载荷。
     """
     from src.apps.core.realtime.channels_adapter import default_channels_node_adapter
 
@@ -226,15 +210,11 @@ async def _broadcast_session_event(session_id: str, event_type: str, payload: Ma
 def _default_title_from_prompt(prompt: str) -> str:
     """从首条用户消息截取兜底标题。
 
-    Parameters
-    ----------
-    prompt:
-        用户消息原文。
+    Args:
+        prompt: 用户消息原文。
 
-    Returns
-    -------
-    str
-        去掉空白与 Markdown 标记后的短标题。
+    Returns:
+        str：去掉空白与 Markdown 标记后的短标题。
     """
     text = " ".join(str(prompt or "").split())
     for marker in ("#", "*", "`", ">"):
@@ -254,16 +234,11 @@ async def _generate_session_title(
     用户消息截断，保证"标题不生成"不会变成静默无标题。生成放在独立任务
     里，不阻塞 `run.completed` 的送达。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
-    run_id:
-        触发生成的运行主键（日志用）。
-    prompt:
-        首条用户消息。
-    model:
-        本次运行已解析的 pydantic_ai 模型对象。
+    Args:
+        session_id: 会话主键。
+        run_id: 触发生成的运行主键（日志用）。
+        prompt: 首条用户消息。
+        model: 本次运行已解析的 pydantic_ai 模型对象。
     """
     from pydantic_ai import Agent as PydanticAgent
 
@@ -315,10 +290,8 @@ async def _generate_session_title(
 def _log_title_task_failure(task: "asyncio.Task[None]") -> None:
     """记录标题生成任务的未捕获异常。
 
-    Parameters
-    ----------
-    task:
-        已完成的任务。
+    Args:
+        task: 已完成的任务。
     """
     if task.cancelled():
         return
@@ -333,21 +306,14 @@ def _build_profile(owner, session_id, run_id, model=None, event_sink=None) -> "A
     为什么必须在同步线程里做：需要读角色权限、二次验证绑定与可见节点，
     全是 ORM 查询。异步上下文直连 ORM 会抛 `SynchronousOnlyOperation`。
 
-    Parameters
-    ----------
-    owner:
-        会话所属用户对象。
-    session_id:
-        会话主键。
-    run_id:
-        运行主键。
-    model:
-        本次运行的模型对象；透传给画像供子代理委派使用。
+    Args:
+        owner: 会话所属用户对象。
+        session_id: 会话主键。
+        run_id: 运行主键。
+        model: 本次运行的模型对象；透传给画像供子代理委派使用。
 
-    Returns
-    -------
-    AgentProfile
-        含真实用户对象与权限摘要的画像。
+    Returns:
+        AgentProfile：含真实用户对象与权限摘要的画像。
     """
     from src.apps.agent.agents import AgentProfile
     from src.apps.agent.tools.modes import PermissionMode, from_legacy_confirm_mode
@@ -424,15 +390,11 @@ def _has_two_factor(user) -> bool:
     实测踩到）。委托给 auth 服务即复用正确 payload，也符合"2FA 唯一入口"
     的项目约定。
 
-    Parameters
-    ----------
-    user:
-        会话所属用户对象。
+    Args:
+        user: 会话所属用户对象。
 
-    Returns
-    -------
-    bool
-        已绑定返回 True；registry 不可用或未启用时按未绑定处理（失败关闭）。
+    Returns:
+        bool：已绑定返回 True；registry 不可用或未启用时按未绑定处理（失败关闭）。
     """
     try:
         from src.apps.auth.services.two_factor import user_has_two_factor
@@ -446,21 +408,16 @@ def _has_two_factor(user) -> bool:
 def abort_running(session_id: str) -> bool:
     """取消会话在**本进程**内进行中的流式任务。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
+    Args:
+        session_id: 会话主键。
 
-    Returns
-    -------
-    bool
-        取消成功返回 True；没有进行中的任务返回 False。
+    Returns:
+        bool：取消成功返回 True；没有进行中的任务返回 False。
 
-    Notes
-    -----
-    多进程部署下任务只存在于持有该连接的那个 worker，因此调用方（工具卡
-    端点）需要先广播、再自行回退改状态——广播到没有任务的进程会返回
-    False，这是预期行为而不是错误。
+    Notes:
+        多进程部署下任务只存在于持有该连接的那个 worker，因此调用方（工具卡
+        端点）需要先广播、再自行回退改状态——广播到没有任务的进程会返回
+        False，这是预期行为而不是错误。
     """
     task = _running_tasks.get(str(session_id))
     if task is None or task.done():
@@ -472,20 +429,14 @@ def abort_running(session_id: str) -> bool:
 def _validate_content(data: Mapping[str, Any]) -> str:
     """校验并收紧用户消息。
 
-    Parameters
-    ----------
-    data:
-        客户端载荷。
+    Args:
+        data: 客户端载荷。
 
-    Returns
-    -------
-    str
-        去空白后的内容。
+    Returns:
+        str：去空白后的内容。
 
-    Raises
-    ------
-    ValueError
-        内容为空或超长时抛出。
+    Raises:
+        ValueError: 内容为空或超长时抛出。
     """
     content = str(data.get("content") or "").strip()
     if len(content) > MAX_CONTENT_LENGTH:
@@ -500,15 +451,11 @@ def _parse_message_id(raw: Any) -> int:
     主键是整数。直接用 `int()` 会抛 `ValueError`，被上层通用异常处理吞掉，
     表现为"点了保存但什么都没发生"。这里统一剥掉非数字前缀。
 
-    Parameters
-    ----------
-    raw:
-        客户端传来的标识，可能是 `1170`、`"1170"` 或 `"message:1170"`。
+    Args:
+        raw: 客户端传来的标识，可能是 `1170`、`"1170"` 或 `"message:1170"`。
 
-    Returns
-    -------
-    int
-        数字主键；无法解析时返回 0。
+    Returns:
+        int：数字主键；无法解析时返回 0。
     """
     text = str(raw or "").strip()
     if not text:
@@ -521,10 +468,8 @@ def _parse_message_id(raw: Any) -> int:
 async def _load_owner(_consumer) -> Any:
     """取会话所属用户。
 
-    Returns
-    -------
-    User | None
-        用户实例；不存在时 None。
+    Returns:
+        User | None：用户实例；不存在时 None。
     """
 
     def load():
@@ -543,12 +488,9 @@ async def _load_owner(_consumer) -> Any:
 async def handle_send(consumer, data: Mapping[str, Any]) -> None:
     """处理一条用户消息。
 
-    Parameters
-    ----------
-    consumer:
-        `AgentChatConsumer` 实例；服务通过它发事件。
-    data:
-        客户端载荷（content / attachments / provider_key）。
+    Args:
+        consumer: `AgentChatConsumer` 实例；服务通过它发事件。
+        data: 客户端载荷（content / attachments / provider_key）。
     """
     try:
         content = _validate_content(data)
@@ -672,12 +614,9 @@ async def handle_edit(consumer, data: Mapping[str, Any]) -> None:
     再用新内容发起一次运行。只允许编辑最后一条用户消息——编辑中间某条会
     连带丢弃其后整段对话，破坏性远超"改个错字"。
 
-    Parameters
-    ----------
-    consumer:
-        `AgentChatConsumer` 实例；服务通过它发事件。
-    data:
-        客户端载荷：`content`（新内容）、`message_id`（目标用户消息主键）。
+    Args:
+        consumer: `AgentChatConsumer` 实例；服务通过它发事件。
+        data: 客户端载荷：`content`（新内容）、`message_id`（目标用户消息主键）。
     """
     try:
         content = _validate_content(data)
@@ -809,19 +748,13 @@ def _load_history(owner, session_id: str, run_id: int):
     一次作为 `run_stream(prompt)`），把最后一条 user 消息排除在历史之外，
     由 prompt 参数携带。
 
-    Parameters
-    ----------
-    owner:
-        会话所属用户（归属校验）。
-    session_id:
-        会话主键。
-    run_id:
-        本次运行主键。
+    Args:
+        owner: 会话所属用户（归属校验）。
+        session_id: 会话主键。
+        run_id: 本次运行主键。
 
-    Returns
-    -------
-    ContextWindow
-        投喂窗口（消息序列 + 来源统计）。
+    Returns:
+        ContextWindow：投喂窗口（消息序列 + 来源统计）。
     """
     from src.apps.agent.services.context_builder import build_message_history
 
@@ -854,16 +787,11 @@ async def _maybe_auto_compact(consumer, owner, session_id: str, resolved) -> Non
     压缩失败**不能**阻断本轮运行：压缩是优化，不是主链路。失败只记录
     并广播一条说明，用户仍能继续对话（只是历史更长）。
 
-    Parameters
-    ----------
-    consumer:
-        consumer 实例，用于发事件。
-    owner:
-        会话所属用户。
-    session_id:
-        会话主键。
-    resolved:
-        `ResolvedModel`，压缩摘要复用同一个模型对象。
+    Args:
+        consumer: consumer 实例，用于发事件。
+        owner: 会话所属用户。
+        session_id: 会话主键。
+        resolved: `ResolvedModel`，压缩摘要复用同一个模型对象。
     """
     from src.apps.agent.services import compaction
 
@@ -913,19 +841,13 @@ def _continuation_prompt(tool_name: str, payload: Mapping[str, object], *, appro
     同时要求它**接着把这一轮说完**：续跑的意义就是补上被审批打断的下文，
     只说"已执行"会让用户仍然看不到结论。
 
-    Parameters
-    ----------
-    tool_name:
-        被决策的工具名。
-    payload:
-        工具执行结果（批准）或拒绝说明。
-    approved:
-        是否批准。
+    Args:
+        tool_name: 被决策的工具名。
+        payload: 工具执行结果（批准）或拒绝说明。
+        approved: 是否批准。
 
-    Returns
-    -------
-    str
-        续跑提示词。
+    Returns:
+        str：续跑提示词。
     """
     import json
 
@@ -950,16 +872,11 @@ def _continuation_prompt(tool_name: str, payload: Mapping[str, object], *, appro
 def _close_inline_tool_call(run_id: int, call_id: str, outcome: str, payload: dict) -> None:
     """把挂起轮消息里"等待审批"的内联工具卡更新为执行结果。
 
-    Parameters
-    ----------
-    run_id:
-        挂起轮的运行主键（定位其助手消息）。
-    call_id:
-        模型侧调用标识（内联条目的键）。
-    outcome:
-        执行结果分类（completed / failed / denied / timeout）。
-    payload:
-        执行结果载荷。
+    Args:
+        run_id: 挂起轮的运行主键（定位其助手消息）。
+        call_id: 模型侧调用标识（内联条目的键）。
+        outcome: 执行结果分类（completed / failed / denied / timeout）。
+        payload: 执行结果载荷。
     """
     import json as _json
 
@@ -1005,21 +922,14 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
     已被批准并执行，结果是 X"就能接着把回答写完；工具返回值不伪装成用户
     发言（措辞上明确标注这是系统回执），避免模型把工具输出归因给人。
 
-    Parameters
-    ----------
-    context:
-        `approval_resume._load_resume_context` 的结果。
-    spec:
-        工具声明。
-    consumer:
-        可选的 consumer（WS 决策路径提供）；为 None 时只落库。
-    owner:
-        会话所属用户。
+    Args:
+        context: `approval_resume._load_resume_context` 的结果。
+        spec: 工具声明。
+        consumer: 可选的 consumer（WS 决策路径提供）；为 None 时只落库。
+        owner: 会话所属用户。
 
-    Returns
-    -------
-    ResumeOutcome
-        续跑结果。
+    Returns:
+        ResumeOutcome：续跑结果。
     """
     from src.apps.agent.agents import build_agent
     from src.apps.agent.services.approval_resume import ResumeOutcome
@@ -1170,15 +1080,11 @@ async def _resume_suspended_tool(context: dict, spec, *, consumer, owner):
 def _build_tool_context_for_resume(context: dict):
     """构造续跑用的工具上下文。
 
-    Parameters
-    ----------
-    context:
-        审批上下文。
+    Args:
+        context: 审批上下文。
 
-    Returns
-    -------
-    ToolContext | None
-        工具上下文；用户不存在时返回 None。
+    Returns:
+        ToolContext | None：工具上下文；用户不存在时返回 None。
     """
     from src.apps.agent.tools.base import ToolContext
 
@@ -1190,15 +1096,11 @@ def _build_tool_context_for_resume(context: dict):
 def _load_approved_for_resume(approval_id: int):
     """取已批准的审批记录（失败关闭）。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
+    Args:
+        approval_id: 审批主键。
 
-    Returns
-    -------
-    AgentApproval | None
-        已批准记录；否则 None（拿不到就不签发任何委托）。
+    Returns:
+        AgentApproval | None：已批准记录；否则 None（拿不到就不签发任何委托）。
     """
     from src.apps.agent.models import AgentApproval, ApprovalStatus
 
@@ -1212,23 +1114,17 @@ def _load_history_for_resume(
 ):
     """加载续跑要投喂的历史（含挂起那一轮），并闭合挂起的工具调用。
 
-    Parameters
-    ----------
-    owner:
-        会话所属用户。
-    session_id:
-        会话主键。
-    resume_from_run_id:
-        挂起时那一轮的主键；其助手消息已落库（带 tool_calls），其中被审批
-        挡住的调用**没有返回值**——用决策结果闭合，否则 pydantic_ai 拒绝
-        整段历史（unprocessed tool calls，实测 400）。
-    pending_results:
-        决策结果表（`call_id → 结果载荷`）。
+    Args:
+        owner: 会话所属用户。
+        session_id: 会话主键。
+        resume_from_run_id:
+            挂起时那一轮的主键；其助手消息已落库（带 tool_calls），其中被审批
+            挡住的调用**没有返回值**——用决策结果闭合，否则 pydantic_ai 拒绝
+            整段历史（unprocessed tool calls，实测 400）。
+        pending_results: 决策结果表（`call_id → 结果载荷`）。
 
-    Returns
-    -------
-    list
-        pydantic_ai 历史消息序列。
+    Returns:
+        list：pydantic_ai 历史消息序列。
     """
     from src.apps.agent.services.context_builder import build_message_history
 
@@ -1244,22 +1140,14 @@ def _load_history_for_resume(
 async def _stream_run(consumer, owner, session_id: str, run_id: int, resolved, prompt: str, session_title: str = "") -> None:
     """执行一次流式运行并把增量推给客户端。
 
-    Parameters
-    ----------
-    consumer:
-        消费者实例，用于发送事件。
-    owner:
-        会话所属用户，用于归属校验。
-    session_id:
-        会话主键。
-    run_id:
-        运行主键。
-    resolved:
-        `ResolvedModel`，含已套横切的模型对象。
-    prompt:
-        用户消息。
-    session_title:
-        发起运行时的会话标题；为空或默认值时运行结束后自动生成标题。
+    Args:
+        consumer: 消费者实例，用于发送事件。
+        owner: 会话所属用户，用于归属校验。
+        session_id: 会话主键。
+        run_id: 运行主键。
+        resolved: `ResolvedModel`，含已套横切的模型对象。
+        prompt: 用户消息。
+        session_title: 发起运行时的会话标题；为空或默认值时运行结束后自动生成标题。
     """
     from src.apps.agent.agents import AgentProfile, build_agent
     from django.utils import timezone
@@ -1582,12 +1470,9 @@ async def handle_confirm(consumer, data: Mapping[str, Any]) -> None:
     即可让系统级操作在未验证的情况下通过。现在按"信任窗 → OTP 实核"的
     顺序在服务端判定，前端传的布尔值不再有权威。
 
-    Parameters
-    ----------
-    consumer:
-        消费者实例。
-    data:
-        客户端载荷。
+    Args:
+        consumer: 消费者实例。
+        data: 客户端载荷。
     """
     approval_id = data.get("approval_id")
     decision = str(data.get("decision") or "").strip().lower()
@@ -1805,14 +1690,10 @@ async def _resume_after_decision(consumer, owner, approval) -> None:
     却永远没有下文——审批被消费、工具永远不执行。这是正确性要求，不是
     优化。
 
-    Parameters
-    ----------
-    consumer:
-        consumer 实例。
-    owner:
-        会话所属用户。
-    approval:
-        已决策的审批记录。
+    Args:
+        consumer: consumer 实例。
+        owner: 会话所属用户。
+        approval: 已决策的审批记录。
     """
     from src.apps.agent.models import AgentRun, ApprovalStatus, RunStatus
     from src.apps.agent.services import approval_resume
@@ -1995,14 +1876,10 @@ def _remember_approval(
 class StepUpOutcome:
     """一次审批 step-up 校验的结果。
 
-    Attributes
-    ----------
-    verified:
-        是否已完成二次验证（或命中信任窗）。
-    denial_code:
-        拒绝时的错误码；None 表示通过。
-    message:
-        拒绝说明。
+    Attributes:
+        verified: 是否已完成二次验证（或命中信任窗）。
+        denial_code: 拒绝时的错误码；None 表示通过。
+        message: 拒绝说明。
     """
 
     verified: bool
@@ -2024,21 +1901,14 @@ def _verify_approval_step_up(
     2. 命中信任窗则跳过输码（窗口由用户此前显式选择时长）。
     3. 否则实核 OTP；成功后按本次请求登记的时长延长窗口。
 
-    Parameters
-    ----------
-    owner:
-        审批人（会话所属用户）。
-    approval_id:
-        审批主键。
-    otp_code:
-        用户输入的验证码；空串表示没输。
-    trust_seconds:
-        本次验证成功后要登记的窗口时长；None 表示用默认窗口，0 表示仅本次。
+    Args:
+        owner: 审批人（会话所属用户）。
+        approval_id: 审批主键。
+        otp_code: 用户输入的验证码；空串表示没输。
+        trust_seconds: 本次验证成功后要登记的窗口时长；None 表示用默认窗口，0 表示仅本次。
 
-    Returns
-    -------
-    StepUpOutcome
-        校验结果。
+    Returns:
+        StepUpOutcome：校验结果。
     """
     from src.apps.agent.models import AgentApproval
     from src.apps.core.two_factor.trust import trust_active

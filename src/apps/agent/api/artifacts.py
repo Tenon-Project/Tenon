@@ -21,15 +21,11 @@ from src.util.response_serializers import api_success
 def artifacts(request: Request):
     """列出或创建当前用户的临时产物。
 
-    Parameters
-    ----------
-    request:
-        GET 列出；POST 发起上传。
+    Args:
+        request: GET 列出；POST 发起上传。
 
-    Returns
-    -------
-    Response
-        产物列表或带上传授权的产物。
+    Returns:
+        Response：产物列表或带上传授权的产物。
     """
     user = current_user(request)
     if request.method.upper() == "GET":

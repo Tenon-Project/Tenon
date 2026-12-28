@@ -49,14 +49,10 @@ DEFAULT_RETENTION_DAYS = 365
 class StoredBlock:
     """一次块写入的结果。
 
-    Attributes
-    ----------
-    block:
-        数据库记录。
-    stored_bytes:
-        本次真正新增的存储量（压缩后）；去重命中时为 0。
-    shared_bytes:
-        因去重复用而节省的字节数。
+    Attributes:
+        block: 数据库记录。
+        stored_bytes: 本次真正新增的存储量（压缩后）；去重命中时为 0。
+        shared_bytes: 因去重复用而节省的字节数。
     """
 
     block: AgentAuditBlock
@@ -79,15 +75,11 @@ def _block_key(sha256: str) -> str:
 def _serialize(payload: object) -> bytes:
     """把待审计内容序列化成字节。
 
-    Parameters
-    ----------
-    payload:
-        字符串或可 JSON 序列化的结构。
+    Args:
+        payload: 字符串或可 JSON 序列化的结构。
 
-    Returns
-    -------
-    bytes
-        UTF-8 字节。
+    Returns:
+        bytes：UTF-8 字节。
     """
     if isinstance(payload, (bytes, bytearray)):
         return bytes(payload)
@@ -99,10 +91,8 @@ def _serialize(payload: object) -> bytes:
 def _compress(data: bytes) -> bytes:
     """zstd 压缩。
 
-    Raises
-    ------
-    RuntimeError
-        `zstandard` 不可用时抛出——静默降级为不压缩会让存储量预期失真。
+    Raises:
+        RuntimeError: `zstandard` 不可用时抛出——静默降级为不压缩会让存储量预期失真。
     """
     import zstandard
 
@@ -119,20 +109,14 @@ def _decompress(data: bytes) -> bytes:
 def store_block(payload: object) -> StoredBlock:
     """把一段正文按内容寻址存起来。
 
-    Parameters
-    ----------
-    payload:
-        待存储内容；字符串或 JSON 可序列化结构。
+    Args:
+        payload: 待存储内容；字符串或 JSON 可序列化结构。
 
-    Returns
-    -------
-    StoredBlock
-        块记录与存储统计。
+    Returns:
+        StoredBlock：块记录与存储统计。
 
-    Raises
-    ------
-    BlockTooLarge
-        原始内容超过 `MAX_BLOCK_BYTES`。
+    Raises:
+        BlockTooLarge: 原始内容超过 `MAX_BLOCK_BYTES`。
     """
     raw = _serialize(payload)
     if len(raw) > MAX_BLOCK_BYTES:
@@ -184,15 +168,11 @@ def store_block(payload: object) -> StoredBlock:
 def release_block(sha256: str) -> bool:
     """释放一次引用；引用归零时删除对象与记录。
 
-    Parameters
-    ----------
-    sha256:
-        块哈希。
+    Args:
+        sha256: 块哈希。
 
-    Returns
-    -------
-    bool
-        是否真正删除了块。
+    Returns:
+        bool：是否真正删除了块。
     """
     with transaction.atomic():
         block = (
@@ -219,15 +199,11 @@ def release_block(sha256: str) -> bool:
 def read_block(sha256: str) -> bytes | None:
     """按哈希读回正文。
 
-    Parameters
-    ----------
-    sha256:
-        块哈希。
+    Args:
+        sha256: 块哈希。
 
-    Returns
-    -------
-    bytes | None
-        原始字节；块不存在或对象读取失败时为 None。
+    Returns:
+        bytes | None：原始字节；块不存在或对象读取失败时为 None。
     """
     block = AgentAuditBlock.objects.filter(sha256=str(sha256)).first()
     if block is None:
@@ -245,10 +221,8 @@ def read_block(sha256: str) -> bytes | None:
 def release_blocks(hashes: Sequence[str]) -> int:
     """批量释放引用。
 
-    Returns
-    -------
-    int
-        真正删除的块数。
+    Returns:
+        int：真正删除的块数。
     """
     deleted = 0
     for digest in hashes:
@@ -260,10 +234,8 @@ def release_blocks(hashes: Sequence[str]) -> int:
 def storage_usage() -> dict[str, int]:
     """当前审计块的存储占用。
 
-    Returns
-    -------
-    dict[str, int]
-        含 `blocks`（块数）/`original_bytes`/`compressed_bytes`。
+    Returns:
+        dict[str, int]：含 `blocks`（块数）/`original_bytes`/`compressed_bytes`。
     """
     from django.db.models import Count, Sum
 
@@ -287,10 +259,8 @@ def _byte_client():
     到该延迟）。这里收紧到 2 次重试、2 秒连接超时、5 秒读超时——够覆盖
     一次网络抖动，又不会把请求拖住。
 
-    Returns
-    -------
-    Any
-        配置了短超时的 S3存储 客户端。
+    Returns:
+        Any：配置了短超时的 S3存储 客户端。
     """
     from src.util import s3Utils
 

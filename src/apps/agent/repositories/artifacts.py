@@ -63,19 +63,13 @@ def list_artifacts(
 ) -> list[AgentArtifact]:
     """列出当前用户的产物。
 
-    Parameters
-    ----------
-    user:
-        当前用户；归属过滤必须显式写（ORM 不会自动加）。
-    session_id:
-        限定会话；None 表示不限。
-    limit:
-        条数上限。
+    Args:
+        user: 当前用户；归属过滤必须显式写（ORM 不会自动加）。
+        session_id: 限定会话；None 表示不限。
+        limit: 条数上限。
 
-    Returns
-    -------
-    list[AgentArtifact]
-        按创建时间倒序。
+    Returns:
+        list[AgentArtifact]：按创建时间倒序。
     """
     query = AgentArtifact.objects.filter(user=user, status__in=ACTIVE_STATUSES)
     if session_id is not None:
@@ -99,10 +93,8 @@ def total_active_bytes(user) -> int:
 def get_artifact(user, artifact_uuid: str) -> AgentArtifact:
     """按 UUID 取产物并校验归属。
 
-    Raises
-    ------
-    NotFound
-        产物不存在或不属于该用户。
+    Raises:
+        NotFound: 产物不存在或不属于该用户。
     """
     artifact = AgentArtifact.objects.filter(
         artifact_uuid=str(artifact_uuid), user=user,
@@ -128,29 +120,18 @@ def create_artifact(
     记录先落库（`status=pending`），预签名 URL 由调用方在**事务之外**申请：
     对象存储是外部副作用，放进事务会在事务回滚后留下无用授权。
 
-    Parameters
-    ----------
-    user:
-        归属用户。
-    file_name:
-        已净化的文件名。
-    content_type:
-        已归一的内容类型。
-    size_bytes:
-        声明的字节数。
-    session_id:
-        关联会话；None 表示不关联。
-    idempotency_key:
-        幂等键；重复提交返回已有行。
-    object_key:
-        显式指定对象键（会话工作区文件按路径编码）；缺省按产物 UUID 分桶。
-    virtual_path:
-        会话内虚拟路径（Agent 工作区文件必填）；缺省空串表示扁平上传。
+    Args:
+        user: 归属用户。
+        file_name: 已净化的文件名。
+        content_type: 已归一的内容类型。
+        size_bytes: 声明的字节数。
+        session_id: 关联会话；None 表示不关联。
+        idempotency_key: 幂等键；重复提交返回已有行。
+        object_key: 显式指定对象键（会话工作区文件按路径编码）；缺省按产物 UUID 分桶。
+        virtual_path: 会话内虚拟路径（Agent 工作区文件必填）；缺省空串表示扁平上传。
 
-    Returns
-    -------
-    AgentArtifact
-        新建或已存在的产物。
+    Returns:
+        AgentArtifact：新建或已存在的产物。
     """
     if idempotency_key:
         existing = AgentArtifact.objects.filter(idempotency_key=idempotency_key).first()
@@ -184,28 +165,18 @@ def transition_artifact(
 ) -> AgentArtifact:
     """按版本推进产物状态。
 
-    Parameters
-    ----------
-    artifact_id:
-        产物主键。
-    expected_version:
-        客户端持有的版本。
-    status:
-        目标状态（pending / ready / failed / deleted / expired）。
-    sha256:
-        完成上传时写入的内容指纹。
+    Args:
+        artifact_id: 产物主键。
+        expected_version: 客户端持有的版本。
+        status: 目标状态（pending / ready / failed / deleted / expired）。
+        sha256: 完成上传时写入的内容指纹。
 
-    Returns
-    -------
-    AgentArtifact
-        更新后的产物。
+    Returns:
+        AgentArtifact：更新后的产物。
 
-    Raises
-    ------
-    NotFound
-        产物不存在。
-    VersionConflict
-        版本不匹配。
+    Raises:
+        NotFound: 产物不存在。
+        VersionConflict: 版本不匹配。
     """
     with transaction.atomic():
         artifact = AgentArtifact.objects.select_for_update().filter(pk=artifact_id).first()
@@ -232,19 +203,13 @@ def delete_artifact_row(artifact_id, *, expected_version: int) -> AgentArtifact:
 def find_session_file(user, session_id, virtual_path: str) -> AgentArtifact | None:
     """按会话内虚拟路径取有效产物。
 
-    Parameters
-    ----------
-    user:
-        归属用户。
-    session_id:
-        会话主键。
-    virtual_path:
-        会话内完整路径（含文件名）。
+    Args:
+        user: 归属用户。
+        session_id: 会话主键。
+        virtual_path: 会话内完整路径（含文件名）。
 
-    Returns
-    -------
-    AgentArtifact | None
-        命中的有效产物；不存在或已失效返回 None。
+    Returns:
+        AgentArtifact | None：命中的有效产物；不存在或已失效返回 None。
     """
     return AgentArtifact.objects.filter(
         user=user,

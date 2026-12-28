@@ -18,15 +18,11 @@ from src.apps.agent.repositories.conversation import NotFound, VersionConflict
 def list_skills(*, owner: User | None = None, include_global: bool = False, only_enabled: bool = False) -> list[AgentSkill]:
     """列出技能定义。
 
-    Parameters
-    ----------
-    only_enabled:
-        仅返回已启用的技能；对话侧选择器传 True。
+    Args:
+        only_enabled: 仅返回已启用的技能；对话侧选择器传 True。
 
-    Returns
-    -------
-    list[AgentSkill]
-        按主键升序。
+    Returns:
+        list[AgentSkill]：按主键升序。
     """
     ownership = Q(owner=owner, scope="user" if owner else "global")
     if include_global:
@@ -59,32 +55,20 @@ def create_skill(
 ) -> AgentSkill:
     """创建技能。
 
-    Parameters
-    ----------
-    skill_key:
-        机器标识，全局唯一。
-    display_name:
-        展示名称。
-    description:
-        说明文字。
-    prompt_template:
-        提示词模板。
-    allowed_tools:
-        该技能允许使用的工具名。
-    enabled:
-        是否启用。
-    idempotency_key:
-        幂等键；重复提交返回已有行。
+    Args:
+        skill_key: 机器标识，全局唯一。
+        display_name: 展示名称。
+        description: 说明文字。
+        prompt_template: 提示词模板。
+        allowed_tools: 该技能允许使用的工具名。
+        enabled: 是否启用。
+        idempotency_key: 幂等键；重复提交返回已有行。
 
-    Returns
-    -------
-    AgentSkill
-        新建或已存在的技能。
+    Returns:
+        AgentSkill：新建或已存在的技能。
 
-    Raises
-    ------
-    VersionConflict
-        `skill_key` 已被占用（唯一约束）。
+    Raises:
+        VersionConflict: `skill_key` 已被占用（唯一约束）。
     """
     if idempotency_key:
         existing = AgentSkill.objects.filter(idempotency_key=idempotency_key).first()
@@ -124,12 +108,9 @@ def update_skill(
     系统内置技能（`is_system=True`）禁止改删：它们是运行时依赖的提示词，
     被改掉会让 Agent 行为悄悄变化且无法追溯。
 
-    Raises
-    ------
-    NotFound
-        技能不存在。
-    VersionConflict
-        版本不匹配，或技能是系统内置。
+    Raises:
+        NotFound: 技能不存在。
+        VersionConflict: 版本不匹配，或技能是系统内置。
     """
     with transaction.atomic():
         skill = AgentSkill.objects.select_for_update().filter(pk=skill_id, owner=owner, deleted_at__isnull=True).first()
@@ -158,12 +139,9 @@ def update_skill(
 def delete_skill(skill_id, *, expected_version: int, owner: User | None = None) -> None:
     """删除技能。
 
-    Raises
-    ------
-    NotFound
-        技能不存在。
-    VersionConflict
-        版本不匹配，或技能是系统内置。
+    Raises:
+        NotFound: 技能不存在。
+        VersionConflict: 版本不匹配，或技能是系统内置。
     """
     with transaction.atomic():
         skill = AgentSkill.objects.select_for_update().filter(pk=skill_id, owner=owner, deleted_at__isnull=True).first()
@@ -230,10 +208,8 @@ def create_mcp_server(
 ) -> AgentMcpServer:
     """创建 MCP 连接。
 
-    Raises
-    ------
-    VersionConflict
-        `server_key` 已被占用。
+    Raises:
+        VersionConflict: `server_key` 已被占用。
     """
     if idempotency_key:
         existing = AgentMcpServer.objects.filter(idempotency_key=idempotency_key).first()
@@ -320,15 +296,11 @@ def list_operation_modules(*, only_enabled: bool = True) -> list[AgentOperationM
 def get_operation_module(module_id: str) -> AgentOperationModule | None:
     """按模块标识读取一条操作模块记录。
 
-    Parameters
-    ----------
-    module_id:
-        模块标识。
+    Args:
+        module_id: 模块标识。
 
-    Returns
-    -------
-    AgentOperationModule | None
-        找到的记录；不存在时 None。
+    Returns:
+        AgentOperationModule | None：找到的记录；不存在时 None。
     """
     return AgentOperationModule.objects.filter(module_id=str(module_id)).first()
 
@@ -347,25 +319,16 @@ def register_operation_module(
     用 `update_or_create` 而不是 create：模块重载（插件重启、部署更新）
     会重复注册同一 `module_id`，此时应更新清单而不是报冲突。
 
-    Parameters
-    ----------
-    module_id:
-        模块标识，全局唯一。
-    source_plugin_id:
-        提供方标识；宿主内置模块用 `host`。
-    display_name:
-        展示名称。
-    description:
-        说明文字。
-    operations:
-        动作清单，每项含 `operation_id` / `name` 等字段。
-    metadata:
-        附加信息。
+    Args:
+        module_id: 模块标识，全局唯一。
+        source_plugin_id: 提供方标识；宿主内置模块用 `host`。
+        display_name: 展示名称。
+        description: 说明文字。
+        operations: 动作清单，每项含 `operation_id` / `name` 等字段。
+        metadata: 附加信息。
 
-    Returns
-    -------
-    AgentOperationModule
-        登记后的记录。
+    Returns:
+        AgentOperationModule：登记后的记录。
     """
     normalized = tuple(dict(item) for item in operations)
     record, _created = AgentOperationModule.objects.update_or_create(
@@ -391,10 +354,8 @@ def unregister_operation_module(module_id: str, *, source_plugin_id: str = "") -
     带 `source_plugin_id` 时只允许注销自己登记的模块，防止一个提供方
     把别人的能力清单删掉。
 
-    Returns
-    -------
-    bool
-        是否真的删除了记录。
+    Returns:
+        bool：是否真的删除了记录。
     """
     query = AgentOperationModule.objects.filter(module_id=str(module_id))
     if source_plugin_id:
@@ -409,15 +370,11 @@ def unregister_operation_modules_by_owner(source_plugin_id: str) -> int:
     插件卸载时使用：模块归属只由注册身份决定，按提供方整体清理比逐个比对
     manifest 更准确（插件可能在不同版本里改动过 module_id）。
 
-    Parameters
-    ----------
-    source_plugin_id:
-        提供方标识。
+    Args:
+        source_plugin_id: 提供方标识。
 
-    Returns
-    -------
-    int
-        删除的记录数。
+    Returns:
+        int：删除的记录数。
     """
     owner = str(source_plugin_id or "").strip()
     if not owner:

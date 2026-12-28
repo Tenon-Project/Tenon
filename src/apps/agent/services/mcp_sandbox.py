@@ -65,15 +65,11 @@ class SandboxUnavailableError(RuntimeError):
 def sandbox_image() -> str:
     """读取部署层配置的沙箱镜像。
 
-    Returns
-    -------
-    str
-        镜像引用（``name:tag`` 或 digest）。
+    Returns:
+        str：镜像引用（``name:tag`` 或 digest）。
 
-    Raises
-    ------
-    SandboxUnavailableError
-        未配置或配置为空。
+    Raises:
+        SandboxUnavailableError: 未配置或配置为空。
     """
     image = str(os.environ.get(IMAGE_ENV) or "").strip()
     if not image:
@@ -86,22 +82,15 @@ def sandbox_image() -> str:
 def build_container_argv(command: list[str], *, image: str) -> list[str]:
     """构造带完整隔离参数的 `docker run` argv。
 
-    Parameters
-    ----------
-    command:
-        连接声明里的启动 argv（容器内执行）；至少一段且每段非空。
-    image:
-        部署层固定的沙箱镜像。
+    Args:
+        command: 连接声明里的启动 argv（容器内执行）；至少一段且每段非空。
+        image: 部署层固定的沙箱镜像。
 
-    Returns
-    -------
-    list[str]
-        完整的 `docker run` 参数列表（不含 ``docker`` 本身）。
+    Returns:
+        list[str]：完整的 `docker run` 参数列表（不含 ``docker`` 本身）。
 
-    Raises
-    ------
-    ValueError
-        启动 argv 不满足约束。
+    Raises:
+        ValueError: 启动 argv 不满足约束。
     """
     if not isinstance(command, list) or not command or len(command) > 32:
         raise ValueError("stdio 启动命令必须是非空且不超过 32 段的数组")
@@ -132,19 +121,13 @@ def run_stdio_session(
 ) -> dict[str, object]:
     """在沙箱容器内执行一次 stdio MCP 会话。
 
-    Parameters
-    ----------
-    command:
-        连接声明里的启动 argv。
-    requests:
-        本次会话要发送的 JSON-RPC 请求列表（按序写 stdin）。
-    timeout_seconds:
-        会话总时长上限。
+    Args:
+        command: 连接声明里的启动 argv。
+        requests: 本次会话要发送的 JSON-RPC 请求列表（按序写 stdin）。
+        timeout_seconds: 会话总时长上限。
 
-    Returns
-    -------
-    dict
-        退出码、stdout/stderr 尾部与超时标记；不把输出当完成确认。
+    Returns:
+        dict：退出码、stdout/stderr 尾部与超时标记；不把输出当完成确认。
     """
     if not _SESSION_SLOTS.acquire(blocking=False):
         raise SandboxUnavailableError("沙箱并发已达上限，请稍后重试")
@@ -245,20 +228,14 @@ def sandbox_available() -> bool:
 def resolve_stdio_command(server) -> list[str]:
     """从连接声明取出容器内启动 argv。
 
-    Parameters
-    ----------
-    server:
-        MCP 连接记录；``metadata.command`` 必须是字符串数组。
+    Args:
+        server: MCP 连接记录；``metadata.command`` 必须是字符串数组。
 
-    Returns
-    -------
-    list[str]
-        启动 argv。
+    Returns:
+        list[str]：启动 argv。
 
-    Raises
-    ------
-    ValueError
-        声明缺失或形状不符。
+    Raises:
+        ValueError: 声明缺失或形状不符。
     """
     metadata = server.metadata if isinstance(server.metadata, dict) else {}
     command = metadata.get("command")

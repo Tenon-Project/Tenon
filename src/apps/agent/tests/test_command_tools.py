@@ -245,10 +245,8 @@ async def test_request_approval_returns_pending_then_approved(user, run_context)
 def _pending_approval():
     """取一条待审批记录（同步，供线程池调用）。
 
-    Returns
-    -------
-    AgentApproval | None
-        待审批记录。
+    Returns:
+        AgentApproval | None：待审批记录。
     """
     return AgentApproval.objects.filter(status=ApprovalStatus.PENDING).first()
 
@@ -256,15 +254,11 @@ def _pending_approval():
 def _tool_call_for_approval(approval_id):
     """按审批取对应的工具调用。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
+    Args:
+        approval_id: 审批主键。
 
-    Returns
-    -------
-    AgentToolCall
-        工具调用记录。
+    Returns:
+        AgentToolCall：工具调用记录。
     """
     from src.apps.agent.models import AgentToolCall
 

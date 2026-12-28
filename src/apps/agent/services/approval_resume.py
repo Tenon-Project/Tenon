@@ -37,14 +37,10 @@ from src.util.logger import Log
 class ResumeOutcome:
     """一次续跑的结果。
 
-    Attributes
-    ----------
-    resumed:
-        是否真的发起了续跑（审批不存在、状态不对或归属不符时为 False）。
-    run_id:
-        续跑使用的新运行主键；未发起时为 None。
-    reason:
-        未发起或失败时的说明。
+    Attributes:
+        resumed: 是否真的发起了续跑（审批不存在、状态不对或归属不符时为 False）。
+        run_id: 续跑使用的新运行主键；未发起时为 None。
+        reason: 未发起或失败时的说明。
     """
 
     resumed: bool
@@ -55,15 +51,11 @@ class ResumeOutcome:
 def _load_resume_context(approval_id: int) -> dict | None:
     """读取续跑所需的上下文（同步 ORM，须在线程池里调用）。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
+    Args:
+        approval_id: 审批主键。
 
-    Returns
-    -------
-    dict | None
-        含 `approval` / `tool_call` / `session` / `call_id` / `tool_name` /
+    Returns:
+        dict | None：含 `approval` / `tool_call` / `session` / `call_id` / `tool_name` /
         `args` / `approved`；审批不存在或不属于可续跑状态时返回 None。
     """
     approval = (
@@ -96,15 +88,11 @@ def _load_resume_context(approval_id: int) -> dict | None:
 def _tool_spec(tool_name: str):
     """按名字取工具声明。
 
-    Parameters
-    ----------
-    tool_name:
-        工具名。
+    Args:
+        tool_name: 工具名。
 
-    Returns
-    -------
-    ToolSpec | None
-        工具声明；未注册时返回 None。
+    Returns:
+        ToolSpec | None：工具声明；未注册时返回 None。
     """
     from src.apps.agent.tools.registry import all_tool_specs
 
@@ -117,15 +105,11 @@ def _tool_spec(tool_name: str):
 def _build_tool_context(context: dict):
     """构造工具执行上下文（含画像所需的用户对象）。
 
-    Parameters
-    ----------
-    context:
-        `_load_resume_context` 的结果。
+    Args:
+        context: `_load_resume_context` 的结果。
 
-    Returns
-    -------
-    ToolContext | None
-        工具上下文；用户不存在时返回 None。
+    Returns:
+        ToolContext | None：工具上下文；用户不存在时返回 None。
     """
     from src.apps.user_manager.models import User
 
@@ -155,20 +139,14 @@ async def resume_after_approval(
     拒绝/过期：构造一条明确的拒绝结果同样喂回模型——让它知道"这条路
     被否了"并据此给出替代方案，而不是留下一句没有下文的半截回答。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
-    consumer:
-        可选的 consumer 实例（由 WS 决策路径提供）。有它时续跑会实时推流；
-        没有（例如后台恢复）时仅落库。
-    owner:
-        会话所属用户；缺省时从审批的审批人取。
+    Args:
+        approval_id: 审批主键。
+        consumer: 可选的 consumer 实例（由 WS 决策路径提供）。有它时续跑会实时推流；
+            没有（例如后台恢复）时仅落库。
+        owner: 会话所属用户；缺省时从审批的审批人取。
 
-    Returns
-    -------
-    ResumeOutcome
-        续跑结果。
+    Returns:
+        ResumeOutcome：续跑结果。
     """
     from asgiref.sync import sync_to_async
 
@@ -211,15 +189,11 @@ def pending_call_ids(session_id: int) -> list[str]:
 
     用于断线重连时判断"这条会话是不是停在某个审批上"，以及批量恢复。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
+    Args:
+        session_id: 会话主键。
 
-    Returns
-    -------
-    list[str]
-        待审批调用标识列表。
+    Returns:
+        list[str]：待审批调用标识列表。
     """
     rows = AgentApproval.objects.filter(
         session_id=session_id, status=ApprovalStatus.PENDING,
@@ -235,10 +209,8 @@ def pending_call_ids(session_id: int) -> list[str]:
 def mark_tool_call_approved(approval) -> None:
     """把审批对应的工具调用状态推进为已批准。
 
-    Parameters
-    ----------
-    approval:
-        审批记录。
+    Args:
+        approval: 审批记录。
     """
     if approval is None or not getattr(approval, "tool_call_id", None):
         return

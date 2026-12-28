@@ -117,22 +117,15 @@ def normalize_vfs_path(value: object, *, allow_root: bool = True) -> str:
     - 控制字符与 Windows 保留字符替换为 `_`，空段剔除；
     - 深度、单段长度、总长封顶。
 
-    Parameters
-    ----------
-    value:
-        原始路径输入。
-    allow_root:
-        是否允许根目录（空路径）。
+    Args:
+        value: 原始路径输入。
+        allow_root: 是否允许根目录（空路径）。
 
-    Returns
-    -------
-    str
-        净化后的相对路径；根目录为空串。
+    Returns:
+        str：净化后的相对路径；根目录为空串。
 
-    Raises
-    ------
-    ArtifactValidationError
-        路径越界（含穿透尝试）时抛出。
+    Raises:
+        ArtifactValidationError: 路径越界（含穿透尝试）时抛出。
     """
     raw = str(value or "").replace("\\", "/").strip().strip("/")
     segments = [seg for seg in raw.split("/") if seg]
@@ -172,10 +165,8 @@ def guess_content_type(file_name: str) -> str:
 def open_workspace_session(user, session_id: object) -> AgentSession:
     """取当前用户名下处于打开状态的会话；工作区操作只对它会放行。
 
-    Raises
-    ------
-    ArtifactValidationError
-        会话不存在、不属于当前用户或已关闭时抛出。
+    Raises:
+        ArtifactValidationError: 会话不存在、不属于当前用户或已关闭时抛出。
     """
     try:
         session = repo.get_session(user, session_id)
@@ -194,10 +185,8 @@ def session_object_key(user_id: int, session_id: int, path: str) -> str:
 def ensure_object_key_fits(user_id: int, session_id: int, path: str) -> None:
     """校验拼装后的对象键不超存储字节上限（超限会直接上传失败）。
 
-    Raises
-    ------
-    ArtifactValidationError
-        键字节超限时抛出。
+    Raises:
+        ArtifactValidationError: 键字节超限时抛出。
     """
     key_bytes = len(session_object_key(int(user_id), int(session_id), path).encode("utf-8"))
     if key_bytes > _KEY_BYTE_LIMIT:
@@ -239,10 +228,8 @@ def is_directory(session: AgentSession, path: str) -> bool:
 def _reject_missing_directory(session: AgentSession, path: str) -> None:
     """目录缺失时统一报错；存储不可用时优先报存储错误（误导排障最伤人）。
 
-    Raises
-    ------
-    ArtifactValidationError
-        存储不可用或目录确实不存在时抛出。
+    Raises:
+        ArtifactValidationError: 存储不可用或目录确实不存在时抛出。
     """
     prefix = session_workspace_prefix(int(session.user_id), int(session.pk))
     entries = s3Utils.list_s3_objects(f"{prefix}{path}/", recursive=False, max_objects=1)
@@ -356,10 +343,8 @@ def _create_artifact_or_retire(
     失败留下的 failed 行同样会占住约束——把它退役后重试，否则存储故障
     会"投毒"该路径：之后永远建不回这个文件。
 
-    Raises
-    ------
-    ArtifactValidationError
-        ready/pending 行占位（真同名）时抛出。
+    Raises:
+        ArtifactValidationError: ready/pending 行占位（真同名）时抛出。
     """
     try:
         with transaction.atomic():
@@ -398,10 +383,8 @@ def _retire_stale_rows(user, session: AgentSession, path: str) -> bool:
     "重建同路径文件"撞键失败。非有效行没有可用内容也没有审计价值
     （操作记录在审计日志里），直接删行。
 
-    Returns
-    -------
-    bool
-        是否确实删了行；False 表示占位的是 pending/ready 行（真同名），
+    Returns:
+        bool：是否确实删了行；False 表示占位的是 pending/ready 行（真同名），
         调用方按同名冲突收场。
     """
     stale = AgentArtifact.objects.filter(
@@ -427,10 +410,8 @@ def _sha256_of_file(path: str) -> str:
 def _download_object_to_file(object_key: str, dest_path: str) -> None:
     """把对象存储里的对象流式下载到本地临时文件。
 
-    Raises
-    ------
-    ArtifactValidationError
-        下载失败时抛出。
+    Raises:
+        ArtifactValidationError: 下载失败时抛出。
     """
     try:
         client = s3Utils.get_s3_client()
@@ -447,10 +428,8 @@ def _download_object_to_file(object_key: str, dest_path: str) -> None:
 def _download_object_to_bytes(object_key: str, cap: int) -> bytes:
     """把对象最多 `cap` 字节拉进内存（编辑场景整文需要）。
 
-    Raises
-    ------
-    ArtifactValidationError
-        下载失败时抛出。
+    Raises:
+        ArtifactValidationError: 下载失败时抛出。
     """
     try:
         client = s3Utils.get_s3_client()
@@ -467,10 +446,8 @@ def make_directory(user, session_id: object, path: str) -> dict[str, object]:
 
     重复创建是幂等的；同名文件已存在时报错。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `path` 与 `created`。
+    Returns:
+        dict[str, object]：含 `path` 与 `created`。
     """
     session = open_workspace_session(user, session_id)
     normalized = normalize_vfs_path(path, allow_root=False)
@@ -488,10 +465,8 @@ def make_directory(user, session_id: object, path: str) -> dict[str, object]:
 def list_directory(user, session_id: object, path: str = "/") -> dict[str, object]:
     """列出某目录的**直接子项**（目录在前、文件在后，按名排序）。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `path`、`entries`（`dir|file` 类型 + 名称、路径、大小等）与
+    Returns:
+        dict[str, object]：含 `path`、`entries`（`dir|file` 类型 + 名称、路径、大小等）与
         `truncated`。
     """
     session = open_workspace_session(user, session_id)
@@ -557,15 +532,11 @@ def create_file(
 ) -> dict[str, object]:
     """创建一个新文件（已存在即拒绝——覆盖是显式的 replace 决定）。
 
-    Returns
-    -------
-    dict[str, object]
-        产物载荷（`action=created`）+ `download_url`。
+    Returns:
+        dict[str, object]：产物载荷（`action=created`）+ `download_url`。
 
-    Raises
-    ------
-    ArtifactValidationError
-        路径非法、同名文件/目录已存在、大小或配额越界、对象存储不可用时抛出。
+    Raises:
+        ArtifactValidationError: 路径非法、同名文件/目录已存在、大小或配额越界、对象存储不可用时抛出。
     """
     session = open_workspace_session(user, session_id)
     normalized = normalize_vfs_path(path, allow_root=False)
@@ -606,10 +577,8 @@ def replace_file(
     `expected_sha256` 提供乐观锁：与当前内容指纹不符时拒绝，避免覆盖掉
     读取之后又被更新的版本。新文件请用 `create_file`。
 
-    Returns
-    -------
-    dict[str, object]
-        产物载荷（`action=replaced`）+ `download_url`。
+    Returns:
+        dict[str, object]：产物载荷（`action=replaced`）+ `download_url`。
     """
     session = open_workspace_session(user, session_id)
     normalized = normalize_vfs_path(path, allow_root=False)
@@ -656,10 +625,8 @@ def edit_file(
     - 非 `replace_all` 时 `old_text` 必须唯一命中，多处命中会明确报数；
     - 二进制文件、超过 `MAX_EDITABLE_FILE_BYTES` 的文件拒绝。
 
-    Returns
-    -------
-    dict[str, object]
-        产物载荷（`action=modified`）+ `replacements`（替换处数）+ `download_url`。
+    Returns:
+        dict[str, object]：产物载荷（`action=modified`）+ `replacements`（替换处数）+ `download_url`。
     """
     session = open_workspace_session(user, session_id)
     normalized = normalize_vfs_path(path, allow_root=False)
@@ -745,10 +712,8 @@ def glob_files(user, session_id: object, pattern: str, *, path_prefix: str = "")
     匹配时同时对完整路径与文件名求值，`pattern` 可带 `path` 参数指定的
     子目录前缀。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `pattern`、`files`（路径 + 大小，按路径排序）与 `matched` 数。
+    Returns:
+        dict[str, object]：含 `pattern`、`files`（路径 + 大小，按路径排序）与 `matched` 数。
     """
     import fnmatch
 
@@ -803,10 +768,8 @@ def search_contents(
     `MAX_SEARCH_FILE_BYTES` 的文件跳过并计数；总扫描量与返回条数有上限，
     超出时以 `truncated` 标记。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `matches`（path/line_number/line/上下文）、`searched_files`、
+    Returns:
+        dict[str, object]：含 `matches`（path/line_number/line/上下文）、`searched_files`、
         `skipped_files` 与 `truncated`。
     """
     import fnmatch
@@ -922,10 +885,8 @@ def read_file(user, session_id: object, path: str, *, max_bytes: int = 64 * 1024
 
     参数 `max_bytes` 由工具层封顶；这里只按它拉取内容，防止整文件进内存。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `path`、`size_bytes`、`content_type`、`binary`、`truncated` 与
+    Returns:
+        dict[str, object]：含 `path`、`size_bytes`、`content_type`、`binary`、`truncated` 与
         `content`（文本时）。
     """
     session = open_workspace_session(user, session_id)
@@ -980,10 +941,8 @@ def delete_entry(user, session_id: object, path: str, *, recursive: bool = False
     文件直接走产物删除链路；目录在非递归时必须为空（只有占位对象），
     递归时先删全部后代文件，再清掉前缀下的占位对象。
 
-    Returns
-    -------
-    dict[str, object]
-        含删除类型、成功清单与清理未完成标记。
+    Returns:
+        dict[str, object]：含删除类型、成功清单与清理未完成标记。
     """
     session = open_workspace_session(user, session_id)
     normalized = normalize_vfs_path(path, allow_root=False)
@@ -1044,10 +1003,8 @@ def move_entry(user, session_id: object, source: str, target: str) -> dict[str, 
     目录移动会级联改写全部后代文件的对象键与路径；任何一步失败都会
     把已产生的复制补偿删掉，不留半移动状态。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `type`、`source`、`target` 与（目录时的）`moved_files`。
+    Returns:
+        dict[str, object]：含 `type`、`source`、`target` 与（目录时的）`moved_files`。
     """
     session = open_workspace_session(user, session_id)
     source_path = normalize_vfs_path(source, allow_root=False)
@@ -1180,10 +1137,8 @@ def pack_entries(
     `archive_path` 落在会话工作区里，同名覆盖；打包容器本身也是产物，
     受 TTL 与配额约束。
 
-    Returns
-    -------
-    dict[str, object]
-        产物载荷 + `members`（成员数）与 `download_url`。
+    Returns:
+        dict[str, object]：产物载荷 + `members`（成员数）与 `download_url`。
     """
     if str(archive_format) not in ARCHIVE_FORMATS:
         raise ArtifactValidationError(
@@ -1280,10 +1235,8 @@ def pack_entries(
 def share_file(user, session_id: object, path: str) -> dict[str, object]:
     """为会话内文件签发一条临时下载链接（给用户直接取件）。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `path`、`url`、`expires_seconds` 与产物载荷。
+    Returns:
+        dict[str, object]：含 `path`、`url`、`expires_seconds` 与产物载荷。
     """
     session = open_workspace_session(user, session_id)
     normalized = normalize_vfs_path(path, allow_root=False)
@@ -1323,10 +1276,8 @@ def clear_session_storage(user_id: int, session_id: int) -> bool:
 def purge_session_if_empty(user_id: int, session_id: int) -> bool:
     """当会话已无任何有效产物时，清扫其工作区前缀（TTL 收口用）。
 
-    Returns
-    -------
-    bool
-        是否执行了清扫。
+    Returns:
+        bool：是否执行了清扫。
     """
     remaining = AgentArtifact.objects.filter(
         user_id=int(user_id),

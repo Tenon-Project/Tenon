@@ -18,17 +18,12 @@ CATEGORY = "monitor"
 def _tool_node_usage(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """读取节点的实时资源占用。
 
-    Parameters
-    ----------
-    args:
-        `node_uuid`。
-    context:
-        运行上下文。
+    Args:
+        args: `node_uuid`。
+        context: 运行上下文。
 
-    Returns
-    -------
-    Mapping[str, object]
-        当前 CPU/内存/磁盘占用。
+    Returns:
+        Mapping[str, object]：当前 CPU/内存/磁盘占用。
     """
     node_uuid = _require_node_uuid(args)
     return monitor_data.current_usage(context.user, node_uuid)
@@ -37,17 +32,12 @@ def _tool_node_usage(args: Mapping[str, object], context: ToolContext) -> Mappin
 def _tool_node_metrics(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """读取节点的历史指标趋势。
 
-    Parameters
-    ----------
-    args:
-        `node_uuid` / `metric` / `time_range`。
-    context:
-        运行上下文。
+    Args:
+        args: `node_uuid` / `metric` / `time_range`。
+        context: 运行上下文。
 
-    Returns
-    -------
-    Mapping[str, object]
-        时序数据与统计。
+    Returns:
+        Mapping[str, object]：时序数据与统计。
     """
     node_uuid = _require_node_uuid(args)
     result = monitor_data.query_metric(
@@ -62,10 +52,8 @@ def _tool_node_metrics(args: Mapping[str, object], context: ToolContext) -> Mapp
 def _require_node_uuid(args: Mapping[str, object]) -> str:
     """取必填的节点 UUID。
 
-    Raises
-    ------
-    ValueError
-        缺失或为空时抛出。
+    Raises:
+        ValueError: 缺失或为空时抛出。
     """
     node_uuid = str(args.get("node_uuid") or "").strip()
     if not node_uuid:

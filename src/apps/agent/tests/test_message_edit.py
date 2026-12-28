@@ -207,17 +207,12 @@ def _messages(session_id: int) -> list[AgentMessage]:
 async def _wait_for_terminal(communicator, *, limit: int = 60) -> list[str]:
     """消费事件直到出现运行终态，返回途中收到的全部事件类型。
 
-    Parameters
-    ----------
-    communicator:
-        WS 通信器。
-    limit:
-        最多消费的事件数，防止上游异常时无限等待。
+    Args:
+        communicator: WS 通信器。
+        limit: 最多消费的事件数，防止上游异常时无限等待。
 
-    Returns
-    -------
-    list[str]
-        收到的全部事件类型（含终态），便于断言错误分支。
+    Returns:
+        list[str]：收到的全部事件类型（含终态），便于断言错误分支。
     """
     seen: list[str] = []
     for _ in range(limit):

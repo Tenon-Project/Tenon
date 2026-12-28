@@ -29,16 +29,12 @@ def _wake_group(session_id) -> str:
 def broadcast_approval_decision(session_id, approval_id, status: str) -> None:
     """把审批决策广播出去。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键；广播到该会话的组。
-    approval_id:
-        审批主键。
-    status:
-        决策后的状态（pending / approved / rejected / cancelled / expired）。
-        `pending` 表示"刚刚需要一个审批"，消费方应转发为审批请求而不是
-        决策通知。
+    Args:
+        session_id: 会话主键；广播到该会话的组。
+        approval_id: 审批主键。
+        status: 决策后的状态（pending / approved / rejected / cancelled / expired）。
+            `pending` 表示"刚刚需要一个审批"，消费方应转发为审批请求而不是
+            决策通知。
     """
     from src.apps.core.realtime.channels_adapter import default_channels_node_adapter
 
@@ -73,15 +69,11 @@ APPROVAL_WAKE_TYPE = "agent_session_control"
 def _approval_payload(approval_id) -> dict[str, object]:
     """读取审批的展示载荷，供前端渲染审批卡。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
+    Args:
+        approval_id: 审批主键。
 
-    Returns
-    -------
-    dict[str, object]
-        `approval_id` / `call_id` / `tool_name` / `args` / `risk_level` /
+    Returns:
+        dict[str, object]：`approval_id` / `call_id` / `tool_name` / `args` / `risk_level` /
         `needs_otp`；读取失败时只返回 id，让前端至少能显示一条骨架而不是
         整块缺失。
     """
@@ -112,15 +104,11 @@ def pending_approvals(session_id) -> list[dict[str, object]]:
     无限等待语义下，待审批可以存活任意久；断线重连必须把它们重新交给
     前端，否则用户刷新后审批卡消失，既没法批准也不知道有什么在等。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
+    Args:
+        session_id: 会话主键。
 
-    Returns
-    -------
-    list[dict[str, object]]
-        展示载荷列表，按创建时间正序。
+    Returns:
+        list[dict[str, object]]：展示载荷列表，按创建时间正序。
     """
     rows = (
         AgentApproval.objects.filter(session_id=session_id, status="pending")

@@ -54,12 +54,9 @@ MAX_BUCKETS_PER_RUN = 5000
 class RollupResult:
     """一次折叠的结果。
 
-    Attributes
-    ----------
-    buckets:
-        写入/更新的桶数。
-    requests:
-        参与折叠的请求总数。
+    Attributes:
+        buckets: 写入/更新的桶数。
+        requests: 参与折叠的请求总数。
     """
 
     buckets: int
@@ -69,17 +66,12 @@ class RollupResult:
 def rollup_hourly(*, hours: int = DEFAULT_ROLLUP_HOURS, now=None) -> RollupResult:
     """把最近若干小时的明细折进小时桶。
 
-    Parameters
-    ----------
-    hours:
-        回溯小时数。
-    now:
-        折叠的截止时刻；默认当前时间。
+    Args:
+        hours: 回溯小时数。
+        now: 折叠的截止时刻；默认当前时间。
 
-    Returns
-    -------
-    RollupResult
-        折叠统计。
+    Returns:
+        RollupResult：折叠统计。
     """
     moment = now or datetime.now(_timezone.utc)
     since = moment - timedelta(hours=max(1, min(int(hours), 24 * 30)))
@@ -131,17 +123,12 @@ def reclaim_stale_runs(*, minutes: int = STALE_RUN_MINUTES, now=None) -> int:
     重启或异常退出会让运行永远停在 running/waiting_approval，前端一直
     显示"生成中"且无法重新发消息。
 
-    Parameters
-    ----------
-    minutes:
-        超过多少分钟未完成视为卡住。
-    now:
-        判定时刻。
+    Args:
+        minutes: 超过多少分钟未完成视为卡住。
+        now: 判定时刻。
 
-    Returns
-    -------
-    int
-        收敛的运行数。
+    Returns:
+        int：收敛的运行数。
     """
     moment = now or datetime.now(_timezone.utc)
     cutoff = moment - timedelta(minutes=max(1, int(minutes)))
@@ -187,19 +174,13 @@ def reclaim_stale_extension_installs(
     ``extension_install`` 的非终态投影（任务量级小，无需粗筛窗口；
     粗筛窗口反而会漏掉 timeout_seconds 更小的任务）。
 
-    Parameters
-    ----------
-    grace_seconds:
-        超时宽限（秒），慢网络贴线完成的缓冲。
-    now:
-        判定时刻（测试注入）。
-    limit:
-        单轮上限，避免一次性长事务。
+    Args:
+        grace_seconds: 超时宽限（秒），慢网络贴线完成的缓冲。
+        now: 判定时刻（测试注入）。
+        limit: 单轮上限，避免一次性长事务。
 
-    Returns
-    -------
-    int
-        收敛的任务数。
+    Returns:
+        int：收敛的任务数。
     """
     from src.apps.agent.models import AgentJob
 
@@ -235,17 +216,12 @@ def reclaim_stale_extension_installs(
 def purge_audit_bodies(*, retention_days: int | None = None, max_bytes: int | None = None) -> dict[str, int]:
     """按保留期与存储预算清理审计正文。
 
-    Parameters
-    ----------
-    retention_days:
-        保留天数；None 用默认值（清理任务只按已有记录的到期时间判断）。
-    max_bytes:
-        压缩后总字节上限；None 用默认值。
+    Args:
+        retention_days: 保留天数；None 用默认值（清理任务只按已有记录的到期时间判断）。
+        max_bytes: 压缩后总字节上限；None 用默认值。
 
-    Returns
-    -------
-    dict[str, int]
-        含 `records` / `blocks` / `freed_bytes`。
+    Returns:
+        dict[str, int]：含 `records` / `blocks` / `freed_bytes`。
     """
     expired = audit_service.purge_expired()
     budget = audit_service.purge_by_budget(
@@ -261,17 +237,12 @@ def purge_audit_bodies(*, retention_days: int | None = None, max_bytes: int | No
 def purge_artifacts(*, now=None, limit: int = 200) -> dict[str, int]:
     """清理过期产物：先改数据库状态，再删对象。
 
-    Parameters
-    ----------
-    now:
-        判定时刻。
-    limit:
-        单批上限。
+    Args:
+        now: 判定时刻。
+        limit: 单批上限。
 
-    Returns
-    -------
-    dict[str, int]
-        含 `expired`（置过期的行数）与 `objects_deleted`。
+    Returns:
+        dict[str, int]：含 `expired`（置过期的行数）与 `objects_deleted`。
     """
     moment = now or datetime.now(_timezone.utc)
     candidates = list(

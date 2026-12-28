@@ -46,17 +46,12 @@ def current_context_window(provider_key: str, model_name: str) -> int:
     兜底值）。供应商配置更新后必须以下面这份最新目录为准展示，否则会话
     重开后展示的是旧窗口的冻结快照。
 
-    Parameters
-    ----------
-    provider_key:
-        会话选择的供应商标识。
-    model_name:
-        会话选择的模型名。
+    Args:
+        provider_key: 会话选择的供应商标识。
+        model_name: 会话选择的模型名。
 
-    Returns
-    -------
-    int
-        目录当前声明的上下文窗口；供应商被删除、模型不在目录里或解析
+    Returns:
+        int：目录当前声明的上下文窗口；供应商被删除、模型不在目录里或解析
         失败时返回 0，调用方保留快照原值（没有来源就不伪造）。
     """
     from src.apps.core.llm.gateway import LLMGatewayError, resolve_provider

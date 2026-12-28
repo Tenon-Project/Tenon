@@ -173,17 +173,12 @@ def audit_body(request: Request, activity_id: str):
     正文经内容寻址存对象存储，读取要解压与下载，属于重 IO——因此只在
     用户**主动点开某一条**时按需读取，列表接口不带正文。
 
-    Parameters
-    ----------
-    request:
-        GET 请求，查询参数 `side` 为 request（默认）或 response。
-    activity_id:
-        活动行主键（审计记录与它 1:1）。
+    Args:
+        request: GET 请求，查询参数 `side` 为 request（默认）或 response。
+        activity_id: 活动行主键（审计记录与它 1:1）。
 
-    Returns
-    -------
-    Response
-        正文投影；记录不存在、无归属或正文未落块时返回 404（三种情况
+    Returns:
+        Response：正文投影；记录不存在、无归属或正文未落块时返回 404（三种情况
         同一个响应，避免通过状态码差异探测他人请求）。
     """
     from src.apps.agent.services import audit as audit_service

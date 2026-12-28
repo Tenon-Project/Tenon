@@ -83,27 +83,19 @@ def _download(source_url: str, destination: Path) -> tuple[bytes, str]:
 def execute_install(user, payload: Mapping[str, object], *, should_abort: Callable[[], bool] | None = None) -> dict[str, object]:
     """执行一次安装任务。
 
-    Parameters
-    ----------
-    user:
-        任务归属用户（个人作用域的 owner）。
-    payload:
-        任务载荷，含 ``kind`` / ``source_url`` / ``key`` / ``display_name``
-        / ``idempotency_key``。
-    should_abort:
-        落库前复查钩子（worker 传入任务是否已被取消）。下载可能耗时，
-        期间用户取消时必须在写库前中止——否则任务显示已取消而扩展
-        实际已安装。
+    Args:
+        user: 任务归属用户（个人作用域的 owner）。
+        payload: 任务载荷，含 ``kind`` / ``source_url`` / ``key`` / ``display_name``
+            / ``idempotency_key``。
+        should_abort: 落库前复查钩子（worker 传入任务是否已被取消）。下载可能耗时，
+            期间用户取消时必须在写库前中止——否则任务显示已取消而扩展
+            实际已安装。
 
-    Returns
-    -------
-    dict
-        安装结果（扩展主键、标识、来源摘要）。
+    Returns:
+        dict：安装结果（扩展主键、标识、来源摘要）。
 
-    Raises
-    ------
-    InstallExecutionError
-        校验、下载或落库失败；任务被取消时以取消原因失败。
+    Raises:
+        InstallExecutionError: 校验、下载或落库失败；任务被取消时以取消原因失败。
     """
     request = validate_install_request(
         str(payload.get("kind") or ""),

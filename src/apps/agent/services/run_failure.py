@@ -32,25 +32,17 @@ def record_run_failure(
     的 `metadata.run_status` 与运行状态就能收敛界面（原事件行与这条消息
     是同刻同事实的重复存储）。
 
-    Parameters
-    ----------
-    run_id:
-        运行主键。
-    error:
-        错误说明。
-    response:
-        已累积的部分回答。
-    tool_calls:
-        失败前已完成的工具调用记录。落进消息的内联结构——否则失败一轮的
-        工具卡在实时流里出现过、刷新后就凭空消失（成功/取消路径都会落，
-        失败路径漏落会造成两条时间线不一致）。
-    text_segments:
-        按工具调用切好的正文段；供历史投影把工具卡放回调用处。
+    Args:
+        run_id: 运行主键。
+        error: 错误说明。
+        response: 已累积的部分回答。
+        tool_calls: 失败前已完成的工具调用记录。落进消息的内联结构——否则失败一轮的
+            工具卡在实时流里出现过、刷新后就凭空消失（成功/取消路径都会落，
+            失败路径漏落会造成两条时间线不一致）。
+        text_segments: 按工具调用切好的正文段；供历史投影把工具卡放回调用处。
 
-    Returns
-    -------
-    FailureReceipt | None
-        回执（序号为消息 `seq`）；运行不存在或已是终态时返回 None。
+    Returns:
+        FailureReceipt | None：回执（序号为消息 `seq`）；运行不存在或已是终态时返回 None。
     """
     session_id = AgentRun.objects.filter(pk=run_id).values_list("session_id", flat=True).first()
     if session_id is None:

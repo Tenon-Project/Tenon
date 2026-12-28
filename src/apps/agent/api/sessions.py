@@ -37,17 +37,12 @@ _SEARCH_QUERY_MAX_CHARS = 100
 def _session_payload(session, run_state: dict[str, object] | None = None) -> dict[str, object]:
     """把会话实例投影成响应体。
 
-    Parameters
-    ----------
-    session:
-        `AgentSession` 实例。
-    run_state:
-        会话最近一次运行的快照；None 表示该会话还没有运行记录。
+    Args:
+        session: `AgentSession` 实例。
+        run_state: 会话最近一次运行的快照；None 表示该会话还没有运行记录。
 
-    Returns
-    -------
-    dict[str, object]
-        前端需要的展示字段；不含内部元数据。
+    Returns:
+        dict[str, object]：前端需要的展示字段；不含内部元数据。
     """
     payload: dict[str, object] = {
         "id": str(session.pk),
@@ -76,15 +71,11 @@ def _latest_run_states(session_ids: list[int]) -> dict[int, dict[str, object]]:
     侧栏会永远停在"处理中"。会话列表直接携带服务端权威状态，前端加载
     时即可收敛。
 
-    Parameters
-    ----------
-    session_ids:
-        会话主键列表。
+    Args:
+        session_ids: 会话主键列表。
 
-    Returns
-    -------
-    dict[int, dict[str, object]]
-        会话主键 → `run_state` 快照（run_id / status / started_at / ended_at）。
+    Returns:
+        dict[int, dict[str, object]]：会话主键 → `run_state` 快照（run_id / status / started_at / ended_at）。
     """
     from django.db.models import Max
 
@@ -137,17 +128,12 @@ def _message_payload(message) -> dict[str, object]:
 def _search_snippet(content: str, needle: str) -> str:
     """截取命中位置附近的片段，避免整条消息进入搜索结果。
 
-    Parameters
-    ----------
-    content:
-        消息正文。
-    needle:
-        搜索词。
+    Args:
+        content: 消息正文。
+        needle: 搜索词。
 
-    Returns
-    -------
-    str
-        带省略号的片段。
+    Returns:
+        str：带省略号的片段。
     """
     lowered = content.lower()
     index = lowered.find(needle.lower())
@@ -165,15 +151,11 @@ def _search_snippet(content: str, needle: str) -> str:
 def sessions(request: Request):
     """列出或创建当前用户的会话。
 
-    Parameters
-    ----------
-    request:
-        GET 列出；POST 创建。
+    Args:
+        request: GET 列出；POST 创建。
 
-    Returns
-    -------
-    Response
-        会话列表或新建会话。
+    Returns:
+        Response：会话列表或新建会话。
     """
     user = current_user(request)
     if request.method.upper() == "GET":
@@ -210,17 +192,12 @@ def sessions(request: Request):
 def session_detail(request: Request, session_id: str):
     """读取、更新或软删除单个会话。
 
-    Parameters
-    ----------
-    request:
-        GET 读取；PATCH 更新；DELETE 软删除。
-    session_id:
-        会话主键。
+    Args:
+        request: GET 读取；PATCH 更新；DELETE 软删除。
+        session_id: 会话主键。
 
-    Returns
-    -------
-    Response
-        会话投影或错误。
+    Returns:
+        Response：会话投影或错误。
     """
     user = current_user(request)
     try:
@@ -332,17 +309,12 @@ def session_messages(request: Request, session_id: str):
     初始页返回**最新**一批（长会话优先看到最近内容）；带 `before_seq` 时
     返回该游标之前更早的一页。
 
-    Parameters
-    ----------
-    request:
-        GET 请求。
-    session_id:
-        会话主键。
+    Args:
+        request: GET 请求。
+        session_id: 会话主键。
 
-    Returns
-    -------
-    Response
-        消息分页。
+    Returns:
+        Response：消息分页。
     """
     user = current_user(request)
     data = request.validated_data
@@ -453,15 +425,11 @@ def session_search(request: Request):
 
     标题与正文均在数据库按用户归属过滤，只返回有限的命中片段。
 
-    Parameters
-    ----------
-    request:
-        GET 请求，`q` 为搜索词。
+    Args:
+        request: GET 请求，`q` 为搜索词。
 
-    Returns
-    -------
-    Response
-        搜索结果列表。
+    Returns:
+        Response：搜索结果列表。
     """
     user = current_user(request)
     data = request.validated_data
@@ -522,15 +490,11 @@ def models(request: Request):
 
     只返回展示与选择所需字段；端点地址与凭据属于内部配置，绝不下发。
 
-    Parameters
-    ----------
-    request:
-        GET 请求。
+    Args:
+        request: GET 请求。
 
-    Returns
-    -------
-    Response
-        可选模型列表与默认选择键。
+    Returns:
+        Response：可选模型列表与默认选择键。
     """
     user = current_user(request)
     entries = filter_allowed_selections(int(user.id), list_available_models())

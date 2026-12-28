@@ -59,14 +59,10 @@ _running: dict[int, asyncio.Task] = {}
 class SpawnOutcome:
     """一次 spawn 的结果。
 
-    Attributes
-    ----------
-    subagent_id:
-        子代理记录主键。
-    status:
-        `completed`（阻塞模式且已出结果）或 `running`（后台模式）。
-    result:
-        结果摘要；后台模式为空串。
+    Attributes:
+        subagent_id: 子代理记录主键。
+        status: `completed`（阻塞模式且已出结果）或 `running`（后台模式）。
+        result: 结果摘要；后台模式为空串。
     """
 
     subagent_id: int
@@ -93,36 +89,22 @@ def spawn_sync(
 ) -> int:
     """创建子代理记录（同步，供线程池调用）。
 
-    Parameters
-    ----------
-    user:
-        父会话所属用户对象（子会话与子代理记录都归属它）。
-    parent_session_id:
-        父会话主键。
-    parent_run_id:
-        父运行主键；可为 None（用户直接发起的委派）。
-    role_key:
-        角色标识。
-    task:
-        委派任务。
-    parent_profile:
-        父代理画像（决定权限上限）。
-    model:
-        已构建的模型对象（子代理复用父的模型配置，权限不受影响）。
-    budget_tokens:
-        子代理 token 上限。
+    Args:
+        user: 父会话所属用户对象（子会话与子代理记录都归属它）。
+        parent_session_id: 父会话主键。
+        parent_run_id: 父运行主键；可为 None（用户直接发起的委派）。
+        role_key: 角色标识。
+        task: 委派任务。
+        parent_profile: 父代理画像（决定权限上限）。
+        model: 已构建的模型对象（子代理复用父的模型配置，权限不受影响）。
+        budget_tokens: 子代理 token 上限。
 
-    Returns
-    -------
-    int
-        子代理记录主键。
+    Returns:
+        int：子代理记录主键。
 
-    Raises
-    ------
-    ValueError
-        任务描述过短或角色未知时抛出。
-    PermissionError
-        超过并发上限时抛出。
+    Raises:
+        ValueError: 任务描述过短或角色未知时抛出。
+        PermissionError: 超过并发上限时抛出。
     """
     spec = SubagentSpec(
         role_key=str(role_key or "general"),
@@ -203,19 +185,14 @@ def _builder():
 async def run_subagent(subagent_id: int, *, model, parent_profile) -> None:
     """执行一个子代理任务并把结果写回记录。
 
-    Parameters
-    ----------
-    subagent_id:
-        子代理记录主键。
-    model:
-        模型对象。
-    parent_profile:
-        父代理画像（权限上限的来源）。
+    Args:
+        subagent_id: 子代理记录主键。
+        model: 模型对象。
+        parent_profile: 父代理画像（权限上限的来源）。
 
-    Notes
-    -----
-    失败不向上抛：子代理失败要落到记录里让父代理收割时看到，而不是炸掉
-    父代理的整次运行。
+    Notes:
+        失败不向上抛：子代理失败要落到记录里让父代理收割时看到，而不是炸掉
+        父代理的整次运行。
     """
     from src.apps.agent.agents import AgentProfile
 
@@ -350,16 +327,11 @@ async def _finish(
     终态。因此这里失败时降级重试一次，再失败只记日志（记录停在 RUNNING
     由 `reclaim_stale_runs` 类任务兜底，但至少父代理不会静默卡死）。
 
-    Parameters
-    ----------
-    subagent_id:
-        子代理主键。
-    status:
-        目标终态。
-    result:
-        结果摘要（会按 `MAX_RESULT_CHARS` 截断）。
-    error:
-        错误信息。
+    Args:
+        subagent_id: 子代理主键。
+        status: 目标终态。
+        result: 结果摘要（会按 `MAX_RESULT_CHARS` 截断）。
+        error: 错误信息。
     """
     payload = {
         "status": status,
@@ -403,25 +375,16 @@ async def spawn_and_wait(
 ) -> SpawnOutcome:
     """创建并阻塞等待子代理完成。
 
-    Parameters
-    ----------
-    user:
-        父会话所属用户。
-    parent_session_id:
-        父会话主键。
-    parent_run_id:
-        父运行主键。
-    role_key / task / budget_tokens:
-        委派参数。
-    parent_profile:
-        父画像。
-    model:
-        模型对象。
+    Args:
+        user: 父会话所属用户。
+        parent_session_id: 父会话主键。
+        parent_run_id: 父运行主键。
+        role_key / task / budget_tokens: 委派参数。
+        parent_profile: 父画像。
+        model: 模型对象。
 
-    Returns
-    -------
-    SpawnOutcome
-        含最终结果摘要。
+    Returns:
+        SpawnOutcome：含最终结果摘要。
     """
     subagent_id = await asyncio.to_thread(
         spawn_sync,
@@ -459,10 +422,8 @@ async def spawn_background(
 ) -> SpawnOutcome:
     """创建并后台执行。
 
-    Returns
-    -------
-    SpawnOutcome
-        status=`running`，结果为空；用 `wait_subagent` 收割。
+    Returns:
+        SpawnOutcome：status=`running`，结果为空；用 `wait_subagent` 收割。
     """
     subagent_id = await asyncio.to_thread(
         spawn_sync,
@@ -490,18 +451,13 @@ async def wait_subagent(
 ) -> SpawnOutcome:
     """等待一个子代理结束并收割结果。
 
-    Parameters
-    ----------
-    subagent_id:
-        子代理记录主键。
-    timeout_seconds:
-        等待上限；低于 `MIN_WAIT_SECONDS` 会被抬升——更短的等待说明调用方
-        在紧轮询，会烧 CPU（Codex 对 `wait_agent` 的下限做了同样的事）。
+    Args:
+        subagent_id: 子代理记录主键。
+        timeout_seconds: 等待上限；低于 `MIN_WAIT_SECONDS` 会被抬升——更短的等待说明调用方
+            在紧轮询，会烧 CPU（Codex 对 `wait_agent` 的下限做了同样的事）。
 
-    Returns
-    -------
-    SpawnOutcome
-        当前状态与结果摘要。
+    Returns:
+        SpawnOutcome：当前状态与结果摘要。
     """
     effective = min(
         max(float(timeout_seconds), MIN_WAIT_SECONDS),
@@ -544,15 +500,11 @@ async def wait_subagent(
 def list_subagents(parent_session_id) -> list[dict[str, object]]:
     """列出某会话的全部子代理及状态。
 
-    Parameters
-    ----------
-    parent_session_id:
-        父会话主键。
+    Args:
+        parent_session_id: 父会话主键。
 
-    Returns
-    -------
-    list[dict[str, object]]
-        每项含 id / role / status / 任务摘要 / 结果摘要。
+    Returns:
+        list[dict[str, object]]：每项含 id / role / status / 任务摘要 / 结果摘要。
     """
     records = AgentSubagent.objects.filter(
         parent_session_id=parent_session_id,
@@ -573,10 +525,8 @@ def list_subagents(parent_session_id) -> list[dict[str, object]]:
 async def interrupt_subagent(subagent_id: int) -> bool:
     """中断一个在跑的子代理。
 
-    Returns
-    -------
-    bool
-        本进程内有任务被取消返回 True；已结束或不在本进程返回 False。
+    Returns:
+        bool：本进程内有任务被取消返回 True；已结束或不在本进程返回 False。
     """
     task_handle = _running.get(int(subagent_id))
     if task_handle is None or task_handle.done():

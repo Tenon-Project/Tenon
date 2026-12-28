@@ -43,26 +43,17 @@ def _service():
 def store_credential(server: AgentMcpServer, plaintext: str, *, header_name: str = "Authorization", header_prefix: str = "Bearer") -> AgentMcpCredential:
     """加密保存（或轮换）连接的访问凭据。
 
-    Parameters
-    ----------
-    server:
-        目标连接；凭据随连接删除一并删除。
-    plaintext:
-        凭据明文；只在此处短暂存在。
-    header_name:
-        注入的请求头名，必须在白名单内。
-    header_prefix:
-        请求头值前缀；白名单内的固定值或空串。
+    Args:
+        server: 目标连接；凭据随连接删除一并删除。
+        plaintext: 凭据明文；只在此处短暂存在。
+        header_name: 注入的请求头名，必须在白名单内。
+        header_prefix: 请求头值前缀；白名单内的固定值或空串。
 
-    Returns
-    -------
-    AgentMcpCredential
-        已保存的凭据行（只含加密值）。
+    Returns:
+        AgentMcpCredential：已保存的凭据行（只含加密值）。
 
-    Raises
-    ------
-    McpCredentialError
-        明为空/过长或头名/前缀不在白名单。
+    Raises:
+        McpCredentialError: 明为空/过长或头名/前缀不在白名单。
     """
     value = str(plaintext or "")
     if not value.strip():
@@ -99,15 +90,11 @@ def store_credential(server: AgentMcpServer, plaintext: str, *, header_name: str
 def clear_credential(server: AgentMcpServer) -> bool:
     """删除连接的凭据。
 
-    Parameters
-    ----------
-    server:
-        目标连接。
+    Args:
+        server: 目标连接。
 
-    Returns
-    -------
-    bool
-        是否确实删除了一条记录。
+    Returns:
+        bool：是否确实删除了一条记录。
     """
     deleted, _detail = AgentMcpCredential.objects.filter(server=server).delete()
     return bool(deleted)
@@ -124,15 +111,11 @@ def resolve_headers(server: AgentMcpServer) -> dict[str, str]:
     解密失败（密钥轮换或数据损坏）按「无凭据」处理并告警：调用方
     会因上游 401 明确失败，而不是把错误头发给上游。
 
-    Parameters
-    ----------
-    server:
-        目标连接。
+    Args:
+        server: 目标连接。
 
-    Returns
-    -------
-    dict[str, str]
-        请求头字典；无凭据或解密失败时为空。
+    Returns:
+        dict[str, str]：请求头字典；无凭据或解密失败时为空。
     """
     row = AgentMcpCredential.objects.filter(server=server).first()
     if row is None:

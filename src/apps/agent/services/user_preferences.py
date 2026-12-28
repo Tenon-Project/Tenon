@@ -82,15 +82,11 @@ def get_for_user(user:User)->AgentUserPreference:
     create 会抛 `IntegrityError`（Django 官方文档明确承认此竞态语义）。
     这里兜底重取，把竞态收敛成「读到对方建好的行」，不向接口泄漏 500。
 
-    Parameters
-    ----------
-    user:
-        当前请求用户。
+    Args:
+        user: 当前请求用户。
 
-    Returns
-    -------
-    AgentUserPreference
-        该用户的偏好行（可能是新建的默认行）。
+    Returns:
+        AgentUserPreference：该用户的偏好行（可能是新建的默认行）。
     """
     require_agent_user(user)
     try:
@@ -103,15 +99,11 @@ def get_for_user(user:User)->AgentUserPreference:
 def preference_payload(record:AgentUserPreference)->dict[str,object]:
     """公开偏好字段，不暴露内部主键与时间戳。
 
-    Parameters
-    ----------
-    record:
-        偏好行。
+    Args:
+        record: 偏好行。
 
-    Returns
-    -------
-    dict[str, object]
-        序列化后的偏好载荷（与 `AgentPreferenceSerializer` 字段一致）。
+    Returns:
+        dict[str, object]：序列化后的偏好载荷（与 `AgentPreferenceSerializer` 字段一致）。
     """
     return {
         "base_style":record.base_style,
@@ -142,22 +134,15 @@ def _audit(user:User,record:AgentUserPreference)->None:
 def update_for_user(user:User,payload:Mapping[str,object])->dict[str,object]:
     """全量保存当前用户的偏好；同值重复提交不产生副作用（幂等）。
 
-    Parameters
-    ----------
-    user:
-        当前请求用户。
-    payload:
-        已进入视图校验链路的请求体；此处再做一次全字段白名单校验。
+    Args:
+        user: 当前请求用户。
+        payload: 已进入视图校验链路的请求体；此处再做一次全字段白名单校验。
 
-    Returns
-    -------
-    dict[str, object]
-        保存后的完整偏好载荷。
+    Returns:
+        dict[str, object]：保存后的完整偏好载荷。
 
-    Raises
-    ------
-    rest_framework.exceptions.ValidationError
-        字段缺失、枚举非法或自定义指令超长时抛出。
+    Raises:
+        rest_framework.exceptions.ValidationError: 字段缺失、枚举非法或自定义指令超长时抛出。
     """
     serializer=AgentPreferenceSerializer(data=dict(payload));serializer.is_valid(raise_exception=True)
     data=serializer.validated_data
@@ -188,15 +173,11 @@ def build_persona_instructions(user:User)->str:
     只读不写：本函数在每次聊天运行时都会被调用，缺行按默认处理，
     绝不在这里 `get_or_create`——提示词构建路径不应产生数据库写入。
 
-    Parameters
-    ----------
-    user:
-        会话所属用户。
+    Args:
+        user: 会话所属用户。
 
-    Returns
-    -------
-    str
-        个性化指令段；全默认（含无行）返回空串，提示词保持逐字节不变。
+    Returns:
+        str：个性化指令段；全默认（含无行）返回空串，提示词保持逐字节不变。
     """
     require_agent_user(user)
     record=AgentUserPreference.objects.filter(user=user).first()

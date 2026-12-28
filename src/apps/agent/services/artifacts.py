@@ -54,20 +54,14 @@ def sanitize_file_name(value: str) -> str:
     只保留最后一段，剔除控制字符与路径分隔符：文件名会拼进对象键，
     未净化的值可以包含 `../` 从而写到别人的命名空间。
 
-    Parameters
-    ----------
-    value:
-        原始文件名。
+    Args:
+        value: 原始文件名。
 
-    Returns
-    -------
-    str
-        安全的文件名。
+    Returns:
+        str：安全的文件名。
 
-    Raises
-    ------
-    ArtifactValidationError
-        净化后为空时抛出。
+    Raises:
+        ArtifactValidationError: 净化后为空时抛出。
     """
     raw = str(value or "").replace("\\", "/").split("/")[-1].strip()
     raw = raw.replace("\x00", "")
@@ -89,10 +83,8 @@ def normalize_content_type(value: str) -> str:
 def validate_size(value: int) -> int:
     """校验单文件大小。
 
-    Raises
-    ------
-    ArtifactValidationError
-        非正整数或超过上限时抛出。
+    Raises:
+        ArtifactValidationError: 非正整数或超过上限时抛出。
     """
     if isinstance(value, bool):
         raise ArtifactValidationError("文件大小必须是整数")
@@ -110,17 +102,12 @@ def validate_size(value: int) -> int:
 def enforce_quota(user, incoming_size: int) -> None:
     """校验当前用户的产物配额。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    incoming_size:
-        本次要新增的字节数。
+    Args:
+        user: 当前用户。
+        incoming_size: 本次要新增的字节数。
 
-    Raises
-    ------
-    ArtifactValidationError
-        文件数或总容量超限时抛出。
+    Raises:
+        ArtifactValidationError: 文件数或总容量超限时抛出。
     """
     if repo.count_artifacts(user) >= MAX_USER_ARTIFACTS:
         raise ArtifactValidationError(f"临时工作区最多保留 {MAX_USER_ARTIFACTS} 个文件")
@@ -140,30 +127,19 @@ def initiate_upload(
 ):
     """创建待上传记录并签发上传授权。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    file_name:
-        原始文件名，内部会净化。
-    content_type:
-        原始内容类型，内部会归一。
-    size_bytes:
-        声明的字节数。
-    session_id:
-        关联会话；非空时必须属于当前用户且未删除。
-    idempotency_key:
-        幂等键。
+    Args:
+        user: 当前用户。
+        file_name: 原始文件名，内部会净化。
+        content_type: 原始内容类型，内部会归一。
+        size_bytes: 声明的字节数。
+        session_id: 关联会话；非空时必须属于当前用户且未删除。
+        idempotency_key: 幂等键。
 
-    Returns
-    -------
-    tuple[AgentArtifact, dict[str, object]]
-        产物记录与上传授权（`url` / `headers` / `expires_at`）。
+    Returns:
+        tuple[AgentArtifact, dict[str, object]]：产物记录与上传授权（`url` / `headers` / `expires_at`）。
 
-    Raises
-    ------
-    ArtifactValidationError
-        参数不合法、配额不足或对象存储不可用。
+    Raises:
+        ArtifactValidationError: 参数不合法、配额不足或对象存储不可用。
     """
     from src.apps.agent.repositories.artifacts import artifact_object_key
     from src.util import s3Utils
@@ -219,24 +195,16 @@ def complete_upload(user, artifact_uuid: str, *, expected_version: int):
     校验三项：对象存在、字节数与声明一致、SHA-256 可计算。三项都通过才
     置 `ready`——只信客户端声明的 size 等于让客户端自己决定校验结果。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    artifact_uuid:
-        产物 UUID。
-    expected_version:
-        客户端持有的版本。
+    Args:
+        user: 当前用户。
+        artifact_uuid: 产物 UUID。
+        expected_version: 客户端持有的版本。
 
-    Returns
-    -------
-    AgentArtifact
-        更新后的产物。
+    Returns:
+        AgentArtifact：更新后的产物。
 
-    Raises
-    ------
-    ArtifactValidationError
-        校验失败或状态不允许完成。
+    Raises:
+        ArtifactValidationError: 校验失败或状态不允许完成。
     """
     from src.util import s3Utils
 
@@ -271,15 +239,11 @@ def complete_upload(user, artifact_uuid: str, *, expected_version: int):
 def issue_download_ticket(user, artifact_uuid: str) -> tuple[object, str]:
     """签发下载授权。
 
-    Returns
-    -------
-    tuple[AgentArtifact, str]
-        产物与预签名下载 URL；未就绪时 URL 为空串。
+    Returns:
+        tuple[AgentArtifact, str]：产物与预签名下载 URL；未就绪时 URL 为空串。
 
-    Raises
-    ------
-    ArtifactValidationError
-        产物已失效或不在可读状态。
+    Raises:
+        ArtifactValidationError: 产物已失效或不在可读状态。
     """
     from src.util import s3Utils
 
@@ -295,15 +259,11 @@ def issue_download_ticket(user, artifact_uuid: str) -> tuple[object, str]:
 def delete_upload(user, artifact_uuid: str, *, expected_version: int) -> tuple[object, bool]:
     """删除产物：先改数据库状态，再删对象。
 
-    Returns
-    -------
-    tuple[AgentArtifact, bool]
-        产物与"对象是否已清理干净"。
+    Returns:
+        tuple[AgentArtifact, bool]：产物与"对象是否已清理干净"。
 
-    Raises
-    ------
-    ArtifactValidationError
-        状态不允许删除。
+    Raises:
+        ArtifactValidationError: 状态不允许删除。
     """
     artifact = repo.get_artifact(user, artifact_uuid)
     if artifact.status in {"deleted", "expired"}:
@@ -326,10 +286,8 @@ def clear_session_workspace(user, session_id: str) -> dict[str, list[str]]:
     前端需要知道"哪些还没清掉"。全部产物行删除后，把会话工作区前缀
     （目录占位对象等不占数据库行的对象）一并扫掉。
 
-    Returns
-    -------
-    dict[str, list[str]]
-        ``{"deleted": [...], "failed": [...]}``。
+    Returns:
+        dict[str, list[str]]：``{"deleted": [...], "failed": [...]}``。
     """
     deleted: list[str] = []
     failed: list[str] = []
@@ -355,15 +313,11 @@ def clear_session_workspace(user, session_id: str) -> dict[str, list[str]]:
 def delete_object(object_key: str) -> bool:
     """删除对象存储里的对象；失败只记录日志。
 
-    Parameters
-    ----------
-    object_key:
-        对象键。
+    Args:
+        object_key: 对象键。
 
-    Returns
-    -------
-    bool
-        是否删除成功。
+    Returns:
+        bool：是否删除成功。
     """
     from src.util import s3Utils
 

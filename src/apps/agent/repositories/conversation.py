@@ -61,22 +61,15 @@ def _visible_sessions(user) -> QuerySet[AgentSession]:
 def _require_owned_session(user, session_id) -> AgentSession:
     """取会话并校验归属。
 
-    Parameters
-    ----------
-    user:
-        当前最终用户；归属不符时抛 NotFound 而不是 403，避免泄露会话存在性。
-    session_id:
-        会话主键。
+    Args:
+        user: 当前最终用户；归属不符时抛 NotFound 而不是 403，避免泄露会话存在性。
+        session_id: 会话主键。
 
-    Returns
-    -------
-    AgentSession
-        会话实例。
+    Returns:
+        AgentSession：会话实例。
 
-    Raises
-    ------
-    NotFound
-        会话不存在或不属于该用户时抛出。
+    Raises:
+        NotFound: 会话不存在或不属于该用户时抛出。
     """
     session = AgentSession.objects.filter(pk=session_id, user=user).first()
     if session is None:
@@ -113,19 +106,13 @@ class SessionView:
 def list_sessions(user, *, limit: int = 50, before_id: int | None = None) -> list[AgentSession]:
     """列出当前用户的会话，按创建时间倒序。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    limit:
-        返回条数上限。
-    before_id:
-        仅返回主键小于该值的会话，用于向前翻页。
+    Args:
+        user: 当前用户。
+        limit: 返回条数上限。
+        before_id: 仅返回主键小于该值的会话，用于向前翻页。
 
-    Returns
-    -------
-    list[AgentSession]
-        会话列表。
+    Returns:
+        list[AgentSession]：会话列表。
     """
     query = _visible_sessions(user)
     if before_id is not None:
@@ -136,21 +123,14 @@ def list_sessions(user, *, limit: int = 50, before_id: int | None = None) -> lis
 def create_session(user, *, title: str = "", mode: str = "build", idempotency_key: str | None = None) -> AgentSession:
     """创建会话。
 
-    Parameters
-    ----------
-    user:
-        归属用户；调用方不得从请求体读取 user_id。
-    title:
-        初始标题；可为空，首条消息后由业务层补写。
-    mode:
-        build / plan。
-    idempotency_key:
-        幂等键；重复提交返回已有会话。
+    Args:
+        user: 归属用户；调用方不得从请求体读取 user_id。
+        title: 初始标题；可为空，首条消息后由业务层补写。
+        mode: build / plan。
+        idempotency_key: 幂等键；重复提交返回已有会话。
 
-    Returns
-    -------
-    AgentSession
-        新建或已存在的会话。
+    Returns:
+        AgentSession：新建或已存在的会话。
     """
     from django.db import transaction
     from src.apps.user_manager.models import User
@@ -187,30 +167,20 @@ def update_session(
 ) -> AgentSession:
     """按版本更新会话。
 
-    Parameters
-    ----------
-    user:
-        当前用户；归属校验在事务内完成。
-    session_id:
-        会话主键。
-    expected_version:
-        客户端持有的版本；不匹配抛 VersionConflict。
-    title / provider_key / model_name / mode:
-        ``None`` 表示不改。
-    permission_mode:
-        访问策略；写入 `metadata.permission_mode` 并同步 `mode`。
+    Args:
+        user: 当前用户；归属校验在事务内完成。
+        session_id: 会话主键。
+        expected_version: 客户端持有的版本；不匹配抛 VersionConflict。
+        title / provider_key / model_name / mode: ``None`` 表示不改。
+        permission_mode:
+            访问策略；写入 `metadata.permission_mode` 并同步 `mode`。
 
-    Returns
-    -------
-    AgentSession
-        更新后的会话。
+    Returns:
+        AgentSession：更新后的会话。
 
-    Raises
-    ------
-    VersionConflict
-        版本不匹配。
-    NotFound
-        会话不存在或不属于该用户。
+    Raises:
+        VersionConflict: 版本不匹配。
+        NotFound: 会话不存在或不属于该用户。
     """
     from django.db import transaction
 
@@ -257,17 +227,12 @@ def rename_session_if_untitled(session_id: str, title: str) -> bool:
     未命名指标题为空或等于前端创建时的默认值（'新会话'）。用户已手动
     改过名的会话不覆盖——自动生成的标题永远让位于用户输入。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
-    title:
-        自动生成的标题；写入前截断到 200 字。
+    Args:
+        session_id: 会话主键。
+        title: 自动生成的标题；写入前截断到 200 字。
 
-    Returns
-    -------
-    bool
-        是否真的写入了（False 表示会话已有自己的标题）。
+    Returns:
+        bool：是否真的写入了（False 表示会话已有自己的标题）。
     """
     from django.db import transaction
 
@@ -329,23 +294,15 @@ def list_messages(
 ) -> list[AgentMessage]:
     """读取会话消息（正序）。
 
-    Parameters
-    ----------
-    user:
-        当前用户；先校验会话归属再读消息，避免跨用户读取。
-    session_id:
-        会话主键。
-    limit:
-        条数上限。
-    before_seq:
-        仅返回序号小于该值的消息，用于向前翻页。
-    through_seq:
-        限制本页快照的最高序号，避免读取期间的新消息越过重放水位。
+    Args:
+        user: 当前用户；先校验会话归属再读消息，避免跨用户读取。
+        session_id: 会话主键。
+        limit: 条数上限。
+        before_seq: 仅返回序号小于该值的消息，用于向前翻页。
+        through_seq: 限制本页快照的最高序号，避免读取期间的新消息越过重放水位。
 
-    Returns
-    -------
-    list[AgentMessage]
-        消息列表。
+    Returns:
+        list[AgentMessage]：消息列表。
     """
     _require_owned_session(user, session_id)
     query = AgentMessage.objects.filter(session_id=session_id)
@@ -374,32 +331,23 @@ def append_message(
     `seq` 由数据库侧原子递增：并发追加时若各自读最大值再写，会撞上
     `(session, seq)` 唯一约束。这里用 `SELECT max(seq)` 在事务内加锁读取。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键；**调用方必须已完成归属校验**（此方法不做 user 过滤，
-        因为它也被流式任务等系统路径调用）。
-    role:
-        system / user / assistant / tool。
-    content:
-        已脱敏内容。
-    run_id:
-        所属运行；可为空。
-    tool_calls:
-        助手消息内联的工具调用（含参数、结果、状态）。这是历史投影恢复
-        工具卡的唯一来源——不写它，刷新后工具卡就消失。结构与实时事件
-        一致：`{tool_call_id, tool_name, args, result, status, risk_level, source_plugin_id}`。
-    tool_call_id:
-        工具结果对应的调用标识。
-    metadata:
-        附加信息。
-    idempotency_key:
-        幂等键；重复投递返回已有行。
+    Args:
+        session_id:
+            会话主键；**调用方必须已完成归属校验**（此方法不做 user 过滤，
+            因为它也被流式任务等系统路径调用）。
+        role: system / user / assistant / tool。
+        content: 已脱敏内容。
+        run_id: 所属运行；可为空。
+        tool_calls:
+            助手消息内联的工具调用（含参数、结果、状态）。这是历史投影恢复
+            工具卡的唯一来源——不写它，刷新后工具卡就消失。结构与实时事件
+            一致：`{tool_call_id, tool_name, args, result, status, risk_level, source_plugin_id}`。
+        tool_call_id: 工具结果对应的调用标识。
+        metadata: 附加信息。
+        idempotency_key: 幂等键；重复投递返回已有行。
 
-    Returns
-    -------
-    AgentMessage
-        新追加的消息。
+    Returns:
+        AgentMessage：新追加的消息。
     """
     from django.db import transaction
     from django.db.models import Max
@@ -437,19 +385,13 @@ def messages_after(user, session_id, *, last_seq: int) -> list[AgentMessage]:
     改为按消息序号增量补发：客户端带 `last_seq`（已处理水位），服务端把
     之后落库的消息补发，运行终态随之收敛。
 
-    Parameters
-    ----------
-    user:
-        当前用户；先校验会话归属。
-    session_id:
-        会话主键。
-    last_seq:
-        客户端已处理到的序号。
+    Args:
+        user: 当前用户；先校验会话归属。
+        session_id: 会话主键。
+        last_seq: 客户端已处理到的序号。
 
-    Returns
-    -------
-    list[AgentMessage]
-        待重放消息，按序号升序。
+    Returns:
+        list[AgentMessage]：待重放消息，按序号升序。
     """
     _require_owned_session(user, session_id)
     return list(
@@ -524,21 +466,14 @@ def search_messages(
     线性变慢，而搜索入口只展示最近几十个会话的结果。限定范围让单次请求
     有界，代价是更早的会话不参与搜索。
 
-    Parameters
-    ----------
-    user:
-        当前用户；用于再次校验会话归属（防止调用方漏校验）。
-    session_ids:
-        参与搜索的会话主键（整数）。
-    needle:
-        搜索词；大小写不敏感。
-    limit:
-        返回条数上限。
+    Args:
+        user: 当前用户；用于再次校验会话归属（防止调用方漏校验）。
+        session_ids: 参与搜索的会话主键（整数）。
+        needle: 搜索词；大小写不敏感。
+        limit: 返回条数上限。
 
-    Returns
-    -------
-    list[AgentMessage]
-        命中的消息，按创建时间倒序。
+    Returns:
+        list[AgentMessage]：命中的消息，按创建时间倒序。
     """
     if not session_ids:
         return []
@@ -563,17 +498,12 @@ def latest_user_message(user, session_id) -> AgentMessage | None:
     编辑入口只对最后一条开放：编辑中间某条必须连带丢弃其后整段对话，
     破坏性远超"改个错字"，这里用查询把范围钉死在最新一条。
 
-    Parameters
-    ----------
-    user:
-        当前用户；先校验会话归属。
-    session_id:
-        会话主键。
+    Args:
+        user: 当前用户；先校验会话归属。
+        session_id: 会话主键。
 
-    Returns
-    -------
-    AgentMessage | None
-        最后一条用户消息；会话里没有用户消息时为 None。
+    Returns:
+        AgentMessage | None：最后一条用户消息；会话里没有用户消息时为 None。
     """
     _require_owned_session(user, session_id)
     return (
@@ -590,25 +520,17 @@ def truncate_from_message(user, session_id, *, message_id: int) -> dict[str, obj
     以及之后所有轮次都不再成立，必须一并删除，否则历史会出现"提问已改、
     回答还基于旧提问"的矛盾。
 
-    Parameters
-    ----------
-    user:
-        当前用户；先校验会话归属。
-    session_id:
-        会话主键。
-    message_id:
-        编辑目标的用户消息主键。
+    Args:
+        user: 当前用户；先校验会话归属。
+        session_id: 会话主键。
+        message_id: 编辑目标的用户消息主键。
 
-    Returns
-    -------
-    dict[str, object]
-        被删除的范围统计：`deleted_messages` / `deleted_runs` /
+    Returns:
+        dict[str, object]：被删除的范围统计：`deleted_messages` / `deleted_runs` /
         `truncated_from_seq`。
 
-    Raises
-    ------
-    NotFound
-        消息不存在或不属于该会话。
+    Raises:
+        NotFound: 消息不存在或不属于该会话。
     """
     _require_owned_session(user, session_id)
     target = AgentMessage.objects.filter(
@@ -639,21 +561,14 @@ def truncate_from_message(user, session_id, *, message_id: int) -> dict[str, obj
 def create_run(session_id, *, user_message: str = "", request_id: str = "", idempotency_key: str | None = None) -> AgentRun:
     """创建一次运行。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键；调用方须已完成归属校验。
-    user_message:
-        用户消息原文（用于上下文重建）。
-    request_id:
-        请求标识。
-    idempotency_key:
-        幂等键；重复提交返回已有运行。
+    Args:
+        session_id: 会话主键；调用方须已完成归属校验。
+        user_message: 用户消息原文（用于上下文重建）。
+        request_id: 请求标识。
+        idempotency_key: 幂等键；重复提交返回已有运行。
 
-    Returns
-    -------
-    AgentRun
-        新运行。
+    Returns:
+        AgentRun：新运行。
     """
     from django.db import transaction
     from django.utils import timezone
@@ -677,13 +592,11 @@ def complete_run(run_id, *, token_usage: dict | None = None) -> None:
     导出全部走消息表）。本表曾另存一份 `response_redacted`，没有任何
     读取方，只是每次运行把同一段正文多写一遍。
 
-    Parameters
-    ----------
-    run_id:
-        运行主键。
-    token_usage:
-        用量快照（含 `context` 子键）；传 None 时保留已写入的值，避免
-        无快照的运行把之前的用量清成空字典。
+    Args:
+        run_id: 运行主键。
+        token_usage:
+            用量快照（含 `context` 子键）；传 None 时保留已写入的值，避免
+            无快照的运行把之前的用量清成空字典。
     """
     from django.utils import timezone
 
@@ -719,17 +632,12 @@ def cancel_run(run_id, *, reason: str = "") -> bool:
 
     因此只在运行仍处于活跃状态时才更新，并返回是否真的推进了状态。
 
-    Parameters
-    ----------
-    run_id:
-        运行主键。
-    reason:
-        取消原因，写入 `error_message`。
+    Args:
+        run_id: 运行主键。
+        reason: 取消原因，写入 `error_message`。
 
-    Returns
-    -------
-    bool
-        真正推进了状态返回 True；运行已是终态返回 False。
+    Returns:
+        bool：真正推进了状态返回 True；运行已是终态返回 False。
     """
     from django.utils import timezone
 
@@ -753,17 +661,12 @@ def get_run(run_id) -> AgentRun | None:
 def list_stale_runs(*, before, limit: int = 100) -> list[AgentRun]:
     """取出超时未完成的运行，供回收任务收敛。
 
-    Parameters
-    ----------
-    before:
-        创建时间早于此值视为超时。
-    limit:
-        单批上限。
+    Args:
+        before: 创建时间早于此值视为超时。
+        limit: 单批上限。
 
-    Returns
-    -------
-    list[AgentRun]
-        待收敛的运行。
+    Returns:
+        list[AgentRun]：待收敛的运行。
     """
     return list(
         AgentRun.objects.filter(
@@ -797,39 +700,23 @@ def create_tool_call(
     - 缺归属时审计页按用户过滤会漏掉这些行；
     - 缺 `call_id` 时消息表里的内联 `tool_calls` 与本表无法互相定位。
 
-    Parameters
-    ----------
-    run_id:
-        所属运行；系统路径（无运行上下文）可为 None。
-    tool_name:
-        工具名。
-    operation_id:
-        operation module 的动作标识（业务标识，非主键）。
-    args_redacted:
-        已脱敏参数。
-    risk_level:
-        风险等级。
-    source_plugin_id:
-        来源模块；宿主内置工具传 "host"。
-    user_id:
-        归属用户主键。
-    session_id:
-        归属会话主键。
-    call_id:
-        模型侧调用标识。
-    metadata:
-        附加信息（如工具分类）。
-    status:
-        初始状态；默认由模型决定（planned），需要直接落终态时显式传入。
-    error:
-        初始错误信息（拒绝类记录用）。
-    idempotency_key:
-        幂等键；重复写入返回已有行。
+    Args:
+        run_id: 所属运行；系统路径（无运行上下文）可为 None。
+        tool_name: 工具名。
+        operation_id: operation module 的动作标识（业务标识，非主键）。
+        args_redacted: 已脱敏参数。
+        risk_level: 风险等级。
+        source_plugin_id: 来源模块；宿主内置工具传 "host"。
+        user_id: 归属用户主键。
+        session_id: 归属会话主键。
+        call_id: 模型侧调用标识。
+        metadata: 附加信息（如工具分类）。
+        status: 初始状态；默认由模型决定（planned），需要直接落终态时显式传入。
+        error: 初始错误信息（拒绝类记录用）。
+        idempotency_key: 幂等键；重复写入返回已有行。
 
-    Returns
-    -------
-    AgentToolCall
-        新记录或已存在的幂等行。
+    Returns:
+        AgentToolCall：新记录或已存在的幂等行。
     """
     if idempotency_key:
         existing = AgentToolCall.objects.filter(idempotency_key=idempotency_key).first()
@@ -865,18 +752,13 @@ def set_tool_call_status(
     状态机会话由 `apps.agent.models.ToolCallStatus` 定义；这里只做写入，
     合法性由调用方（service）判断，避免仓储层承担业务规则。
 
-    Parameters
-    ----------
-    tool_call_id:
-        工具调用主键。
-    status:
-        目标状态。
-    result:
-        脱敏后的结果；`None` 表示本次不更新结果字段（与"结果为空"区分）。
-    error:
-        错误信息。
-    metadata:
-        需要合并进原 metadata 的键（浅合并，不覆盖已有键之外的字段）。
+    Args:
+        tool_call_id: 工具调用主键。
+        status: 目标状态。
+        result:
+            脱敏后的结果；`None` 表示本次不更新结果字段（与"结果为空"区分）。
+        error: 错误信息。
+        metadata: 需要合并进原 metadata 的键（浅合并，不覆盖已有键之外的字段）。
     """
     fields: dict[str, object] = {"status": str(status), "version": F("version") + 1}
     if result is not None:
@@ -902,18 +784,12 @@ def create_approval(
 ) -> AgentApproval:
     """创建审批请求（**无过期时间**——审批一直等到用户决策）。
 
-    Parameters
-    ----------
-    tool_call_id:
-        待审批的工具调用主键。
-    approver:
-        审批人。
-    run_id / session_id:
-        关联记录，便于按会话查待审批。
-    idempotency_key:
-        幂等键；重复创建返回已有行。
-    metadata:
-        附加信息；`requires_step_up` 放在这里，供广播时提示前端需要 OTP。
+    Args:
+        tool_call_id: 待审批的工具调用主键。
+        approver: 审批人。
+        run_id / session_id: 关联记录，便于按会话查待审批。
+        idempotency_key: 幂等键；重复创建返回已有行。
+        metadata: 附加信息；`requires_step_up` 放在这里，供广播时提示前端需要 OTP。
     """
     if idempotency_key:
         existing = AgentApproval.objects.filter(idempotency_key=idempotency_key).first()
@@ -950,30 +826,19 @@ def decide_approval(
 ) -> AgentApproval:
     """记录审批决策。
 
-    Parameters
-    ----------
-    approver:
-        当前用户；必须与记录上的 approver 一致。
-    approval_id:
-        审批主键。
-    status:
-        approved / rejected / cancelled。
-    otp_verified:
-        是否已通过二次验证。
-    reason:
-        决策理由。
+    Args:
+        approver: 当前用户；必须与记录上的 approver 一致。
+        approval_id: 审批主键。
+        status: approved / rejected / cancelled。
+        otp_verified: 是否已通过二次验证。
+        reason: 决策理由。
 
-    Returns
-    -------
-    AgentApproval
-        更新后的审批。
+    Returns:
+        AgentApproval：更新后的审批。
 
-    Raises
-    ------
-    NotFound
-        审批不存在或不属于该用户。
-    VersionConflict
-        审批已被决策过（已终态）。
+    Raises:
+        NotFound: 审批不存在或不属于该用户。
+        VersionConflict: 审批已被决策过（已终态）。
     """
     from django.db import transaction
     from django.utils import timezone

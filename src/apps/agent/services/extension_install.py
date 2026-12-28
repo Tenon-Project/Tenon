@@ -95,30 +95,20 @@ class ParsedManifest:
 def validate_install_request(kind: str, source_url: str, key: str, display_name: str, idempotency_key: str) -> InstallRequest:
     """校验安装请求的对外契约。
 
-    Parameters
-    ----------
-    kind:
-        扩展类型，仅接受 ``skill`` / ``mcp``。
-    source_url:
-        来源地址；必须公网 https，禁内嵌凭据与本地协议；形态限于
-        声明文件直链或 zip/tar.gz 压缩包（Git 仓库根地址没有通用
-        的声明发现协议，不接受）。
-    key:
-        安装标识；个人作用域唯一，格式与既有键一致。
-    display_name:
-        展示名称。
-    idempotency_key:
-        幂等键，必填。
+    Args:
+        kind: 扩展类型，仅接受 ``skill`` / ``mcp``。
+        source_url: 来源地址；必须公网 https，禁内嵌凭据与本地协议；形态限于
+            声明文件直链或 zip/tar.gz 压缩包（Git 仓库根地址没有通用
+            的声明发现协议，不接受）。
+        key: 安装标识；个人作用域唯一，格式与既有键一致。
+        display_name: 展示名称。
+        idempotency_key: 幂等键，必填。
 
-    Returns
-    -------
-    InstallRequest
-        规范化后的请求。
+    Returns:
+        InstallRequest：规范化后的请求。
 
-    Raises
-    ------
-    InstallValidationError
-        任一字段不满足策略。
+    Raises:
+        InstallValidationError: 任一字段不满足策略。
     """
     normalized_kind = str(kind or "").strip()
     if normalized_kind not in ("skill", "mcp"):
@@ -162,20 +152,14 @@ def validate_install_request(kind: str, source_url: str, key: str, display_name:
 def _reject_unsafe_member(name: str) -> PurePosixPath:
     """拒绝绝对路径、路径穿越与链接成员。
 
-    Parameters
-    ----------
-    name:
-        归档成员名。
+    Args:
+        name: 归档成员名。
 
-    Returns
-    -------
-    PurePosixPath
-        规范化后的相对路径。
+    Returns:
+        PurePosixPath：规范化后的相对路径。
 
-    Raises
-    ------
-    InstallValidationError
-        成员名不安全。
+    Raises:
+        InstallValidationError: 成员名不安全。
     """
     if not name or name.startswith("/") or "\\" in name:
         raise InstallValidationError("归档包含不安全的路径")
@@ -188,24 +172,16 @@ def _reject_unsafe_member(name: str) -> PurePosixPath:
 def parse_manifest(kind: str, content: bytes, *, source_digest: str) -> ParsedManifest:
     """解析并校验安装声明。
 
-    Parameters
-    ----------
-    kind:
-        扩展类型；决定必需字段（skill 要指令、mcp 要地址）。
-    content:
-        声明文件字节。
-    source_digest:
-        来源内容摘要，写入安装记录供追溯。
+    Args:
+        kind: 扩展类型；决定必需字段（skill 要指令、mcp 要地址）。
+        content: 声明文件字节。
+        source_digest: 来源内容摘要，写入安装记录供追溯。
 
-    Returns
-    -------
-    ParsedManifest
-        规范化声明。
+    Returns:
+        ParsedManifest：规范化声明。
 
-    Raises
-    ------
-    InstallValidationError
-        声明缺失、格式错误或字段不满足约束。
+    Raises:
+        InstallValidationError: 声明缺失、格式错误或字段不满足约束。
     """
     if len(content) > MAX_MANIFEST_BYTES:
         raise InstallValidationError("声明文件过大")
@@ -260,24 +236,16 @@ def extract_manifest_from_archive(kind: str, archive: bytes, *, source_digest: s
     只认归档根或单层目录下的 `skill.json` / `mcp.json`；拒链接、拒穿越、
     拒超限。整个函数不执行归档内任何可执行内容。
 
-    Parameters
-    ----------
-    kind:
-        扩展类型。
-    archive:
-        压缩包字节（zip 或 tar.gz）。
-    source_digest:
-        来源摘要。
+    Args:
+        kind: 扩展类型。
+        archive: 压缩包字节（zip 或 tar.gz）。
+        source_digest: 来源摘要。
 
-    Returns
-    -------
-    ParsedManifest
-        解析后的声明。
+    Returns:
+        ParsedManifest：解析后的声明。
 
-    Raises
-    ------
-    InstallValidationError
-        归档结构不满足约束或找不到声明。
+    Raises:
+        InstallValidationError: 归档结构不满足约束或找不到声明。
     """
     manifest_name = MANIFEST_FILENAMES[0] if kind == "skill" else MANIFEST_FILENAMES[1]
     wanted: bytes | None = None

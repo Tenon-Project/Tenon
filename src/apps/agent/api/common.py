@@ -20,20 +20,14 @@ def current_user(request: Request) -> Any:
     没有配置为 `AUTH_USER_MODEL`，DRF 的 `request.user` 是 Django 内置模型，
     拿去关联业务表会直接报外键错。
 
-    Parameters
-    ----------
-    request:
-        当前请求；`AuthMiddleware` 已写入 `principal`。
+    Args:
+        request: 当前请求；`AuthMiddleware` 已写入 `principal`。
 
-    Returns
-    -------
-    Any
+    Returns:
         `apps.user_manager.models.User` 实例。
 
-    Raises
-    ------
-    LookupError
-        请求没有可用身份时抛出（调用方应转成 401/403）。
+    Raises:
+        LookupError: 请求没有可用身份时抛出（调用方应转成 401/403）。
     """
     from src.apps.user_manager.models import User
 
@@ -59,19 +53,13 @@ def page_bounds(request: Request, *, default_size: int = 50, max_size: int = 200
     用 `request.validated_data`（视图层已跑过 serializer）而不是自己再解析
     query：那样两处口径会漂移。
 
-    Parameters
-    ----------
-    request:
-        当前请求。
-    default_size:
-        未指定时的每页条数。
-    max_size:
-        每页条数上限。
+    Args:
+        request: 当前请求。
+        default_size: 未指定时的每页条数。
+        max_size: 每页条数上限。
 
-    Returns
-    -------
-    tuple[int, int]
-        ``(limit, offset)``。
+    Returns:
+        tuple[int, int]：``(limit, offset)``。
     """
     data = getattr(request, "validated_data", {}) or {}
     page = int(data.get("currentPage") or 1)

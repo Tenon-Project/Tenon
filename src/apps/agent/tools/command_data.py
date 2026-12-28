@@ -29,16 +29,11 @@ MAX_HISTORY = 100
 class CommandTaskResult:
     """一次命令提交的结果。
 
-    Attributes
-    ----------
-    task_uuid:
-        任务主键。
-    group_id:
-        目标节点组。
-    shell:
-        提交的命令（已由宿主校验）。
-    target_nodes:
-        实际目标节点 UUID 列表。
+    Attributes:
+        task_uuid: 任务主键。
+        group_id: 目标节点组。
+        shell: 提交的命令（已由宿主校验）。
+        target_nodes: 实际目标节点 UUID 列表。
     """
 
     task_uuid: str
@@ -57,30 +52,19 @@ def execute_command(
 ) -> CommandTaskResult:
     """在目标节点组上提交一条命令。
 
-    Parameters
-    ----------
-    user:
-        最终用户；宿主的门控全部以它为准。
-    group_id:
-        目标节点组。
-    shell:
-        命令内容；禁用命令检查由宿主完成。
-    base_path:
-        执行目录。
-    requested_node_uuids:
-        目标节点子集；必须属于该组，否则宿主拒绝（IDOR 防护）。
+    Args:
+        user: 最终用户；宿主的门控全部以它为准。
+        group_id: 目标节点组。
+        shell: 命令内容；禁用命令检查由宿主完成。
+        base_path: 执行目录。
+        requested_node_uuids: 目标节点子集；必须属于该组，否则宿主拒绝（IDOR 防护）。
 
-    Returns
-    -------
-    CommandTaskResult
-        提交结果。
+    Returns:
+        CommandTaskResult：提交结果。
 
-    Raises
-    ------
-    PermissionError
-        用户无权访问该节点组，或命令被审批系统拦截。
-    ValueError
-        参数不合法、组不存在、命令被禁用、或节点不属于目标组。
+    Raises:
+        PermissionError: 用户无权访问该节点组，或命令被审批系统拦截。
+        ValueError: 参数不合法、组不存在、命令被禁用、或节点不属于目标组。
     """
     from src.apps.group.commandExecution.services.execute_service import ExecuteService
 
@@ -109,22 +93,15 @@ def execute_command(
 def get_command_status(user, task_uuid: str) -> dict[str, object]:
     """读取命令任务的执行状态与输出。
 
-    Parameters
-    ----------
-    user:
-        最终用户；归属校验在宿主侧完成。
-    task_uuid:
-        任务主键。
+    Args:
+        user: 最终用户；归属校验在宿主侧完成。
+        task_uuid: 任务主键。
 
-    Returns
-    -------
-    dict[str, object]
-        状态、输出行与是否截断。
+    Returns:
+        dict[str, object]：状态、输出行与是否截断。
 
-    Raises
-    ------
-    ValueError
-        任务不存在或不属于该用户。
+    Raises:
+        ValueError: 任务不存在或不属于该用户。
     """
     from src.apps.group.commandExecution.services.execute_service import ExecuteService
 
@@ -156,19 +133,13 @@ def get_command_status(user, task_uuid: str) -> dict[str, object]:
 def list_command_history(user, *, group_id: int | None = None, limit: int = 20) -> dict[str, object]:
     """列出当前用户的命令执行历史。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    group_id:
-        限定节点组；None 表示不限。
-    limit:
-        条数上限。
+    Args:
+        user: 最终用户。
+        group_id: 限定节点组；None 表示不限。
+        limit: 条数上限。
 
-    Returns
-    -------
-    dict[str, object]
-        历史记录列表。
+    Returns:
+        dict[str, object]：历史记录列表。
     """
     from src.apps.group.commandExecution.models import ClusterExecute
 
@@ -207,20 +178,14 @@ def visible_groups(
     判定——两套口径迟早会漂移。`visible_nodes` 始终返回 QuerySet（超管是
     全表、普通用户是过滤后），因此这里直接走 `values_list`。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    scope_group_ids:
-        调用方声明的集群级收口（API Key / MCP 实例资源范围）；``None`` 表示
-        未收口，空序列表示无可见组。
-    scope_node_uuids:
-        调用方声明的节点级收口，同时约束组内节点计数与"有空可见节点"判定。
+    Args:
+        user: 最终用户。
+        scope_group_ids: 调用方声明的集群级收口（API Key / MCP 实例资源范围）；``None`` 表示
+            未收口，空序列表示无可见组。
+        scope_node_uuids: 调用方声明的节点级收口，同时约束组内节点计数与"有空可见节点"判定。
 
-    Returns
-    -------
-    tuple[dict[str, object], ...]
-        每项含 `group_id` / `name` / `node_count`。
+    Returns:
+        tuple[dict[str, object], ...]：每项含 `group_id` / `name` / `node_count`。
     """
     from src.apps.core.authz.resource import default_resource_authz_service
     from src.apps.node_manager.models import Node

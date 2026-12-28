@@ -43,13 +43,10 @@ DELEGATION_SCHEMA = 1
 class DelegationIssued:
     """一次签发结果。
 
-    Attributes
-    ----------
-    approval_id:
-        委托审批 uuid；插件侧作为 `delegation_id` 校验。
-    binding:
-        可注入执行上下文的绑定对象；`trigger_plugin_hook` 依赖它把
-        delegation_id 传给插件。
+    Attributes:
+        approval_id: 委托审批 uuid；插件侧作为 `delegation_id` 校验。
+        binding: 可注入执行上下文的绑定对象；`trigger_plugin_hook` 依赖它把
+            delegation_id 传给插件。
     """
 
     approval_id: str
@@ -72,37 +69,23 @@ def create_delegation(
 ) -> DelegationIssued:
     """为一次已批准的插件工具调用登记委托审批。
 
-    Parameters
-    ----------
-    user_id:
-        最终用户主键（必须是已认证的真实用户）。
-    tool_name:
-        Agent 工具名，写进审批主体便于审计追溯。
-    target_plugin_id:
-        被调用的插件。
-    hook_name:
-        插件侧承接执行的 Hook 名。
-    operation_id:
-        插件声明的操作标识。
-    args:
-        本次调用参数；参与摘要计算（`actor_context` 不参与）。
-    system_service / system_operation:
-        插件将调用的宿主系统服务与操作；必须非空。
-    run_id / tool_call_id:
-        Agent 运行与工具调用标识，用于回溯。
-    requires_step_up:
-        是否要求二次验证（与 Agent 审批结论一致）。
+    Args:
+        user_id: 最终用户主键（必须是已认证的真实用户）。
+        tool_name: Agent 工具名，写进审批主体便于审计追溯。
+        target_plugin_id: 被调用的插件。
+        hook_name: 插件侧承接执行的 Hook 名。
+        operation_id: 插件声明的操作标识。
+        args: 本次调用参数；参与摘要计算（`actor_context` 不参与）。
+        system_service / system_operation: 插件将调用的宿主系统服务与操作；必须非空。
+        run_id / tool_call_id: Agent 运行与工具调用标识，用于回溯。
+        requires_step_up: 是否要求二次验证（与 Agent 审批结论一致）。
 
-    Returns
-    -------
-    DelegationIssued
-        委托 uuid 与可注入上下文的绑定。
+    Returns:
+        DelegationIssued：委托 uuid 与可注入上下文的绑定。
 
-    Raises
-    ------
-    ValueError
-        用户身份缺失、系统服务未声明或摘要计算失败时抛出——失败关闭，
-        不签发无主委托。
+    Raises:
+        ValueError: 用户身份缺失、系统服务未声明或摘要计算失败时抛出——失败关闭，
+            不签发无主委托。
     """
     from src.apps.plugin.core.invocation import ApprovedExecutionBinding
     from src.apps.plugin.guard_delegation import submit_delegation

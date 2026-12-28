@@ -68,22 +68,15 @@ FILE_READ_OPERATIONS: frozenset[str] = frozenset({"list", "read", "stat"})
 def normalize_docker_action(resource: str, operation: str) -> tuple[str, str]:
     """归一 Docker 资源与操作名。
 
-    Parameters
-    ----------
-    resource:
-        资源名（支持复数别名）。
-    operation:
-        操作名（支持连字符写法）。
+    Args:
+        resource: 资源名（支持复数别名）。
+        operation: 操作名（支持连字符写法）。
 
-    Returns
-    -------
-    tuple[str, str]
-        ``(资源, 操作)``。
+    Returns:
+        tuple[str, str]：``(资源, 操作)``。
 
-    Raises
-    ------
-    ValueError
-        资源或操作不在白名单时抛出。
+    Raises:
+        ValueError: 资源或操作不在白名单时抛出。
     """
     normalized_resource = DOCKER_RESOURCE_ALIASES.get(str(resource or "").strip().lower())
     normalized_operation = str(operation or "").strip().lower().replace("-", "_")
@@ -111,30 +104,19 @@ def dispatch_docker(
 ) -> DispatchResult:
     """在节点上执行 Docker 操作。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    node_uuid:
-        目标节点。
-    resource:
-        Docker 资源。
-    operation:
-        操作名。
-    payload:
-        操作参数（容器 id、镜像名等）。
+    Args:
+        user: 最终用户。
+        node_uuid: 目标节点。
+        resource: Docker 资源。
+        operation: 操作名。
+        payload: 操作参数（容器 id、镜像名等）。
 
-    Returns
-    -------
-    DispatchResult
-        派发结果。
+    Returns:
+        DispatchResult：派发结果。
 
-    Raises
-    ------
-    ValueError
-        资源或操作不在白名单时抛出。
-    PermissionError
-        节点不可见时抛出。
+    Raises:
+        ValueError: 资源或操作不在白名单时抛出。
+        PermissionError: 节点不可见时抛出。
     """
     import uuid
     from django.core.cache import cache
@@ -175,15 +157,11 @@ def dispatch_docker(
 def is_docker_read_operation(operation: str) -> bool:
     """判断 Docker 操作是否只读。
 
-    Parameters
-    ----------
-    operation:
-        归一后的操作名。
+    Args:
+        operation: 归一后的操作名。
 
-    Returns
-    -------
-    bool
-        只读返回 True。
+    Returns:
+        bool：只读返回 True。
     """
     return str(operation or "").strip().lower().replace("-", "_") in DOCKER_READ_OPERATIONS
 

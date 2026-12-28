@@ -50,14 +50,10 @@ SUMMARY_MARKER = "compaction_summary"
 class CompactionResult:
     """一次压缩的结果。
 
-    Attributes
-    ----------
-    boundary_seq:
-        折叠边界（seq ≤ boundary 的消息不再投喂）。
-    summarized_count:
-        被折叠的消息数。
-    summary:
-        生成的摘要文本。
+    Attributes:
+        boundary_seq: 折叠边界（seq ≤ boundary 的消息不再投喂）。
+        summarized_count: 被折叠的消息数。
+        summary: 生成的摘要文本。
     """
 
     boundary_seq: int
@@ -112,23 +108,16 @@ def _summary_prompt(messages: list, session_title: str) -> str:
 async def generate_summary(model, messages: list, session_title: str) -> str:
     """用模型生成摘要。
 
-    Parameters
-    ----------
-    model:
-        已构建的模型对象。
-    messages:
-        待折叠的消息（正序）。
-    session_title:
-        会话标题。
+    Args:
+        model: 已构建的模型对象。
+        messages: 待折叠的消息（正序）。
+        session_title: 会话标题。
 
-    Returns
-    -------
-    str
-        摘要文本。
+    Returns:
+        str：摘要文本。
 
-    Notes
-    -----
-    用非流式 `run`：摘要不需要流式输出给用户，一次拿到全文更简单可靠。
+    Notes:
+        用非流式 `run`：摘要不需要流式输出给用户，一次拿到全文更简单可靠。
     """
     prompt = _summary_prompt(messages, session_title)
     from pydantic_ai import Agent
@@ -156,26 +145,17 @@ async def compact(
     **事件循环线程**里 await，直接调同步 ORM 会抛
     `SynchronousOnlyOperation`——这在生产路径必然发生，不是测试环境特例。
 
-    Parameters
-    ----------
-    user:
-        会话所属用户。
-    consumer:
-        consumer 实例，用于发事件。
-    session_id:
-        会话主键。
-    model:
-        模型对象。
+    Args:
+        user: 会话所属用户。
+        consumer: consumer 实例，用于发事件。
+        session_id: 会话主键。
+        model: 模型对象。
 
-    Returns
-    -------
-    CompactionResult | None
-        压缩结果；消息太少不值得压缩时返回 None（并给客户端发说明）。
+    Returns:
+        CompactionResult | None：压缩结果；消息太少不值得压缩时返回 None（并给客户端发说明）。
 
-    Raises
-    ------
-    ValueError
-        模型摘要失败时抛出（调用方转成 run.failed）。
+    Raises:
+        ValueError: 模型摘要失败时抛出（调用方转成 run.failed）。
     """
     from asgiref.sync import sync_to_async
 
@@ -279,17 +259,12 @@ def messages_after_boundary(messages: list, metadata: dict) -> list:
     抛错会让整轮对话失败（用户看到"发不出消息"却不知道原因），而"多投喂
     一些历史"最多是多花点 token。可观测性由日志保证。
 
-    Parameters
-    ----------
-    messages:
-        全部消息（正序）。
-    metadata:
-        会话元数据；无 `compaction_boundary_seq` 时原样返回。
+    Args:
+        messages: 全部消息（正序）。
+        metadata: 会话元数据；无 `compaction_boundary_seq` 时原样返回。
 
-    Returns
-    -------
-    list
-        过滤后的消息。
+    Returns:
+        list：过滤后的消息。
     """
     raw = metadata.get("compaction_boundary_seq")
     try:

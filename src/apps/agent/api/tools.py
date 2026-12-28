@@ -60,12 +60,9 @@ def _broadcast_abort(session_id, run_id: int) -> None:
     没有活跃连接时消息无人接收，调用方需要回退到直接改状态（否则运行会
     一直挂在 running，直到回收任务处理）。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
-    run_id:
-        运行主键。
+    Args:
+        session_id: 会话主键。
+        run_id: 运行主键。
     """
     from src.apps.core.realtime.channels_adapter import default_channels_node_adapter
 
@@ -88,15 +85,11 @@ def tool_actions(request: Request):
     查询节点结果、查看/删除进程内任务）缺少对应的声明式 worker 操作，
     明确返回 `UNSUPPORTED_ACTION`。
 
-    Parameters
-    ----------
-    request:
-        POST 请求，载荷见 `AgentToolActionSerializer`。
+    Args:
+        request: POST 请求，载荷见 `AgentToolActionSerializer`。
 
-    Returns
-    -------
-    Response
-        动作结果或错误。
+    Returns:
+        Response：动作结果或错误。
     """
     user = current_user(request)
     data = request.validated_data

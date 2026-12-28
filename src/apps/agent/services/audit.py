@@ -40,16 +40,11 @@ DEFAULT_MAX_BYTES = 10 * 1024 * 1024 * 1024
 class AuditWriteResult:
     """一次审计写入的结果。
 
-    Attributes
-    ----------
-    record:
-        审计记录。
-    stored_bytes:
-        本次新增存储量（压缩后）。
-    shared_bytes:
-        去重复用量。
-    complete:
-        请求与响应两侧是否都已落块。
+    Attributes:
+        record: 审计记录。
+        stored_bytes: 本次新增存储量（压缩后）。
+        shared_bytes: 去重复用量。
+        complete: 请求与响应两侧是否都已落块。
     """
 
     record: AgentAuditRecord
@@ -65,15 +60,11 @@ def _sanitize(payload: object) -> object:
     不能因为脱敏组件缺失就整体失败（那样会丢掉审计），但必须先让人知道
     这次正文没脱敏。
 
-    Parameters
-    ----------
-    payload:
-        待脱敏内容。
+    Args:
+        payload: 待脱敏内容。
 
-    Returns
-    -------
-    object
-        脱敏后的内容。
+    Returns:
+        object：脱敏后的内容。
     """
     try:
         from src.apps.agent.security.sanitizer import sanitize_payload
@@ -94,31 +85,21 @@ def record_request(
 ) -> AuditWriteResult:
     """写入一次请求的审计记录。
 
-    Parameters
-    ----------
-    activity:
-        对应的用量行；审计与用量 1:1。
-    request_body:
-        请求正文（消息列表等）。
-    response_body:
-        响应正文。
-    session_id:
-        会话主键。
-    request_id:
-        请求标识，便于与上游日志对齐。
-    retention_days:
-        保留天数。
+    Args:
+        activity: 对应的用量行；审计与用量 1:1。
+        request_body: 请求正文（消息列表等）。
+        response_body: 响应正文。
+        session_id: 会话主键。
+        request_id: 请求标识，便于与上游日志对齐。
+        retention_days: 保留天数。
 
-    Returns
-    -------
-    AuditWriteResult
-        写入结果。
+    Returns:
+        AuditWriteResult：写入结果。
 
-    Notes
-    -----
-    单侧落块失败**不**让整条审计失败：能存多少存多少，用 `complete`
-    标记"不完整"。丢掉整条记录会让"发生过这次请求"这一事实消失，比正文
-    不全更严重。
+    Notes:
+        单侧落块失败**不**让整条审计失败：能存多少存多少，用 `complete`
+        标记"不完整"。丢掉整条记录会让"发生过这次请求"这一事实消失，比正文
+        不全更严重。
     """
     request_hashes: list[str] = []
     response_hashes: list[str] = []
@@ -178,25 +159,17 @@ def read_request_body(
     作用域（与审计列表的口径一致）。不存在的记录与不属于自己的记录返回
     同一个结果，避免通过响应差异探测他人请求是否存在。
 
-    Parameters
-    ----------
-    user:
-        当前最终用户。
-    activity_id:
-        活动行主键（审计记录与它 1:1）。
-    side:
-        `request` 或 `response`，指定读哪一侧。
+    Args:
+        user: 当前最终用户。
+        activity_id: 活动行主键（审计记录与它 1:1）。
+        side: `request` 或 `response`，指定读哪一侧。
 
-    Returns
-    -------
-    dict[str, object] | None
-        含 `side` / `blocks`（正文列表）/`complete` / `original_bytes` 的
+    Returns:
+        dict[str, object] | None：含 `side` / `blocks`（正文列表）/`complete` / `original_bytes` 的
         投影；记录不存在、无归属或正文未落块时返回 None。
 
-    Raises
-    ------
-    ValueError
-        `side` 不是 request / response 时抛出。
+    Raises:
+        ValueError: `side` 不是 request / response 时抛出。
     """
     from src.apps.agent.models import AgentActivity, AgentAuditRecord
 
@@ -313,15 +286,11 @@ def read_activity_conversation(*, user, activity_id: int) -> dict[str, object] |
 def _decode_block(raw: bytes) -> object:
     """把块字节解码回 JSON 结构，失败时回退成文本。
 
-    Parameters
-    ----------
-    raw:
-        块原始字节。
+    Args:
+        raw: 块原始字节。
 
-    Returns
-    -------
-    object
-        解析出的结构或原文本。
+    Returns:
+        object：解析出的结构或原文本。
     """
     import json
 
@@ -339,15 +308,11 @@ def purge_placeholder_records(*, dry_run: bool = False) -> int:
     记录，而回填方从未接上。正文管道接通后它们永远不会被补全，留着只会
     让审计列表出现一堆点进去没有正文的空条目。
 
-    Parameters
-    ----------
-    dry_run:
-        只统计不删除。
+    Args:
+        dry_run: 只统计不删除。
 
-    Returns
-    -------
-    int
-        删除（或将要删除）的记录数。
+    Returns:
+        int：删除（或将要删除）的记录数。
     """
     from src.apps.agent.models import AgentAuditRecord
 
@@ -392,17 +357,12 @@ def _original_bytes(hashes: Sequence[str]) -> int:
 def purge_expired(*, now=None, limit: int = 500) -> dict[str, int]:
     """按保留期清理审计记录并释放块引用。
 
-    Parameters
-    ----------
-    now:
-        判定"过期"的时刻；默认当前时间。
-    limit:
-        单批处理条数上限，避免一次清理把数据库锁住太久。
+    Args:
+        now: 判定"过期"的时刻；默认当前时间。
+        limit: 单批处理条数上限，避免一次清理把数据库锁住太久。
 
-    Returns
-    -------
-    dict[str, int]
-        含 `records`（删除记录数）与 `blocks`（真正删除的块数）。
+    Returns:
+        dict[str, int]：含 `records`（删除记录数）与 `blocks`（真正删除的块数）。
     """
     moment = now or datetime.now(_timezone.utc)
     expired = list(
@@ -444,15 +404,11 @@ def _record_hashes(record: AgentAuditRecord) -> list[str]:
 
     换句话说：**存储计数与释放计数必须按同一种口径**——按"存储调用次数"。
 
-    Parameters
-    ----------
-    record:
-        审计记录。
+    Args:
+        record: 审计记录。
 
-    Returns
-    -------
-    list[str]
-        需要释放的块哈希，按出现次数排列。
+    Returns:
+        list[str]：需要释放的块哈希，按出现次数排列。
     """
     hashes: list[str] = []
     for value in (record.request_blocks, record.response_blocks):
@@ -470,29 +426,24 @@ def _record_hashes(record: AgentAuditRecord) -> list[str]:
 def purge_by_budget(*, max_bytes: int = DEFAULT_MAX_BYTES) -> dict[str, int]:
     """按存储预算淘汰最旧的块。
 
-    Parameters
-    ----------
-    max_bytes:
-        压缩后总字节上限。
+    Args:
+        max_bytes: 压缩后总字节上限。
 
-    Returns
-    -------
-    dict[str, int]
-        含 `freed_bytes` 与 `blocks`（删除块数）。
+    Returns:
+        dict[str, int]：含 `freed_bytes` 与 `blocks`（删除块数）。
 
-    Notes
-    -----
-    **只淘汰「已无有效记录引用」的块**。直接按最旧淘汰会删掉仍被未过期
-    审计记录引用的块，之后的审计读取拿到 None——正文永久丢失，而这正是
-    审计要防的事。
+    Notes:
+        **只淘汰「已无有效记录引用」的块**。直接按最旧淘汰会删掉仍被未过期
+        审计记录引用的块，之后的审计读取拿到 None——正文永久丢失，而这正是
+        审计要防的事。
 
-    判定"已无有效引用"用 `refcount == 1`：本函数自己会释放那一次引用，
-    所以剩余引用数恰为 0 时才安全。对应记录由 `purge_expired` 按保留期
-    释放，两者分工明确：**保留期决定"该不该删"，预算只在保留期内提前
-    清理已无主的块**。
+        判定"已无有效引用"用 `refcount == 1`：本函数自己会释放那一次引用，
+        所以剩余引用数恰为 0 时才安全。对应记录由 `purge_expired` 按保留期
+        释放，两者分工明确：**保留期决定"该不该删"，预算只在保留期内提前
+        清理已无主的块**。
 
-    如果预算超了但没有可安全淘汰的块，返回 `over_budget=True` 让调用方
-    （运维/监控）知道需要调高预算或缩短保留期，而不是硬删。
+        如果预算超了但没有可安全淘汰的块，返回 `over_budget=True` 让调用方
+        （运维/监控）知道需要调高预算或缩短保留期，而不是硬删。
     """
     usage = audit_store.storage_usage()
     over = usage["compressed_bytes"] - max(0, int(max_bytes))

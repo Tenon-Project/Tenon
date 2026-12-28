@@ -22,20 +22,14 @@ from src.util.logger import Log
 class UsageContext:
     """一次 LLM 请求的归属上下文。
 
-    Attributes
-    ----------
-    user_id:
-        最终用户主键；系统路径（定时摘要）可为 None。
-    session_id:
-        会话主键。
-    run_id:
-        运行主键。
-    client_ip:
-        来源 IP。
-    purpose:
-        用途覆盖。默认 None 表示让模型层的 `purpose` 生效（chat /
-        editor_assist 等由网关决定）；压缩摘要这类"同一会话内但用途
-        不同"的调用在这里显式指定。
+    Attributes:
+        user_id: 最终用户主键；系统路径（定时摘要）可为 None。
+        session_id: 会话主键。
+        run_id: 运行主键。
+        client_ip: 来源 IP。
+        purpose: 用途覆盖。默认 None 表示让模型层的 `purpose` 生效（chat /
+            editor_assist 等由网关决定）；压缩摘要这类"同一会话内但用途
+            不同"的调用在这里显式指定。
     """
 
     user_id: int | None = None
@@ -53,10 +47,8 @@ _usage_context: ContextVar[UsageContext | None] = ContextVar(
 def current_usage_context() -> UsageContext | None:
     """读取当前请求的归属上下文。
 
-    Returns
-    -------
-    UsageContext | None
-        未设置时返回 None。
+    Returns:
+        UsageContext | None：未设置时返回 None。
     """
     return _usage_context.get()
 
@@ -72,19 +64,13 @@ def usage_context(
 ) -> Iterator[UsageContext]:
     """在作用域内设置用量归属。
 
-    Parameters
-    ----------
-    user_id / session_id / run_id:
-        归属标识。
-    client_ip:
-        来源 IP。
-    purpose:
-        用途覆盖；None 表示沿用模型层上报的用途。
+    Args:
+        user_id / session_id / run_id: 归属标识。
+        client_ip: 来源 IP。
+        purpose: 用途覆盖；None 表示沿用模型层上报的用途。
 
-    Yields
-    ------
-    UsageContext
-        已设置的上下文。
+    Yields:
+        UsageContext：已设置的上下文。
     """
     token = _usage_context.set(UsageContext(
         user_id=user_id,
@@ -110,14 +96,11 @@ def record_usage(record=None, **kwargs) -> None:
     设计上刻意**不让失败向上传播**：用量记账失败不应让已经成功的 LLM 请求
     变成错误，用户看到的是模型回答，不是记账异常。
 
-    Parameters
-    ----------
-    record:
-        `governance.UsageRecord` 快照；走出口链路时由模型层传入。
-    **kwargs:
-        直接调用时的关键字参数：provider_key / model_name / purpose /
-        input_tokens / output_tokens / streamed / latency_ms / status /
-        error_class。
+    Args:
+        record: `governance.UsageRecord` 快照；走出口链路时由模型层传入。
+        **kwargs: 直接调用时的关键字参数：provider_key / model_name / purpose /
+            input_tokens / output_tokens / streamed / latency_ms / status /
+            error_class。
     """
     values = dict(kwargs)
     if record is not None:
@@ -198,14 +181,10 @@ def _attach_audit(activity, context: UsageContext | None, values: dict) -> None:
     写着"调用方拿到后回填块"——但没有任何调用方回填过，于是每次请求都
     白写一行空审计、正文管道整体断链。现在回填就在这里闭环。
 
-    Parameters
-    ----------
-    activity:
-        刚创建的活动行。
-    context:
-        请求归属上下文。
-    values:
-        本次计量的字段集合（含 `request_body` / `response_body`）。
+    Args:
+        activity: 刚创建的活动行。
+        context: 请求归属上下文。
+        values: 本次计量的字段集合（含 `request_body` / `response_body`）。
     """
     from src.apps.agent.repositories import audits as audit_repo
     from src.apps.agent.services import audit as audit_service

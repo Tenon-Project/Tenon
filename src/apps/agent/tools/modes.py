@@ -32,20 +32,15 @@ from src.apps.agent.tools.base import RiskLevel, ToolSpec
 class PermissionMode:
     """权限档位标识。
 
-    Attributes
-    ----------
-    READ_ONLY:
-        只读。只允许读操作，任何写与系统级操作直接拒绝。
-        用于"看现状"的巡检场景。
-    PLAN:
-        计划模式。允许只读工具了解现状，但**不执行**任何写操作——
-        输出方案让人决定。这是"变更前确认"的实现方式。
-    ACCEPT_EDITS:
-        自动执行编辑。写操作免审批（用户已通过选档位表达"我接受"），
-        但系统级操作仍需审批 + 二次验证。
-    FULL_ACCESS:
-        完全访问。同上，但语义上表示用户明确接受所有**可撤销**操作。
-        系统级操作依然要审批——它们不可撤销。
+    Attributes:
+        READ_ONLY: 只读。只允许读操作，任何写与系统级操作直接拒绝。
+            用于"看现状"的巡检场景。
+        PLAN: 计划模式。允许只读工具了解现状，但**不执行**任何写操作——
+            输出方案让人决定。这是"变更前确认"的实现方式。
+        ACCEPT_EDITS: 自动执行编辑。写操作免审批（用户已通过选档位表达"我接受"），
+            但系统级操作仍需审批 + 二次验证。
+        FULL_ACCESS: 完全访问。同上，但语义上表示用户明确接受所有**可撤销**操作。
+            系统级操作依然要审批——它们不可撤销。
     """
 
     READ_ONLY = "read_only"
@@ -66,19 +61,13 @@ class PermissionMode:
 class ModePolicy:
     """一个档位的执行策略。
 
-    Attributes
-    ----------
-    mode:
-        档位标识。
-    allows_write:
-        是否允许执行写操作（False 表示拒绝而非审批）。
-    auto_approve_writes:
-        写操作是否免审批。
-    allows_system_operation:
-        是否允许执行系统级操作。**所有档位都是 False**——系统级操作
-        允许执行，但必须审批；这个字段表示"能否免审批执行"。
-    requires_reason:
-        是否要求调用方提供执行理由（写入审计）。
+    Attributes:
+        mode: 档位标识。
+        allows_write: 是否允许执行写操作（False 表示拒绝而非审批）。
+        auto_approve_writes: 写操作是否免审批。
+        allows_system_operation: 是否允许执行系统级操作。**所有档位都是 False**——系统级操作
+            允许执行，但必须审批；这个字段表示"能否免审批执行"。
+        requires_reason: 是否要求调用方提供执行理由（写入审计）。
     """
 
     mode: str
@@ -126,15 +115,11 @@ def session_permission_mode(mode: str, metadata: Mapping[str, object] | None = N
 def policy_for(mode: str) -> ModePolicy:
     """取档位策略。
 
-    Parameters
-    ----------
-    mode:
-        档位标识。
+    Args:
+        mode: 档位标识。
 
-    Returns
-    -------
-    ModePolicy
-        对应策略；未知档位按最保守的只读处理（失败关闭）。
+    Returns:
+        ModePolicy：对应策略；未知档位按最保守的只读处理（失败关闭）。
     """
     return POLICIES.get(str(mode or "").strip(), POLICIES[PermissionMode.READ_ONLY])
 
@@ -148,15 +133,11 @@ def from_legacy_confirm_mode(confirm_mode: str) -> str:
     - `yolo`：语义含糊（曾是"尝试自动审批"），按 `accept_edits` 处理，
       不映射到 `full_access`——旧值不该被解读成"用户授权了一切"
 
-    Parameters
-    ----------
-    confirm_mode:
-        旧值。
+    Args:
+        confirm_mode: 旧值。
 
-    Returns
-    -------
-    str
-        新档位。
+    Returns:
+        str：新档位。
     """
     mapping = {
         "approve": PermissionMode.PLAN,
@@ -170,16 +151,11 @@ def from_legacy_confirm_mode(confirm_mode: str) -> str:
 class ModeDecision:
     """一次"这个工具在该档位下能否执行"的判定。
 
-    Attributes
-    ----------
-    allowed:
-        是否允许执行（False 表示直接拒绝，不进审批）。
-    requires_approval:
-        允许执行但需要审批。
-    requires_two_factor:
-        是否需要二次验证。
-    reason:
-        判定理由，写入审计与前端提示。
+    Attributes:
+        allowed: 是否允许执行（False 表示直接拒绝，不进审批）。
+        requires_approval: 允许执行但需要审批。
+        requires_two_factor: 是否需要二次验证。
+        reason: 判定理由，写入审计与前端提示。
     """
 
     allowed: bool
@@ -199,24 +175,16 @@ def decide_for_mode(
     判定顺序：**先看是否允许，再看是否需要审批**。反序会让"不允许"的
     操作先弹审批框，用户批准后才被告知不能做。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    mode:
-        权限档位。
-    has_two_factor:
-        用户是否已绑定二次验证。
+    Args:
+        spec: 工具声明。
+        mode: 权限档位。
+        has_two_factor: 用户是否已绑定二次验证。
 
-    Returns
-    -------
-    ModeDecision
-        判定结果。
+    Returns:
+        ModeDecision：判定结果。
 
-    Raises
-    ------
-    PermissionError
-        系统级操作但用户未绑定二次验证时抛出——失败关闭。
+    Raises:
+        PermissionError: 系统级操作但用户未绑定二次验证时抛出——失败关闭。
     """
     policy = policy_for(mode)
     level = spec.risk_level
@@ -289,14 +257,10 @@ class KeyResourceScope:
     调用方按“不限制”处理。非空时下游查询、结果过滤与工具选择都必须按它
     收口，不允许退化成“只要工具没有显式目标就放行全部”。
 
-    Attributes
-    ----------
-    node_uuids:
-        允许的节点 UUID。
-    group_ids:
-        允许的节点组 ID。
-    tag_ids:
-        允许的节点标签 ID。
+    Attributes:
+        node_uuids: 允许的节点 UUID。
+        group_ids: 允许的节点组 ID。
+        tag_ids: 允许的节点标签 ID。
     """
 
     node_uuids: frozenset[str] = frozenset()
@@ -314,15 +278,11 @@ def resolve_key_resource_scope(
 ) -> KeyResourceScope:
     """把仓库行的 ``scope_restrictions`` 归一为不可变的资源范围。
 
-    Parameters
-    ----------
-    restrictions:
-        API Key / MCP 实例声明的资源范围字典；非 Mapping 或空值视为未限制。
+    Args:
+        restrictions: API Key / MCP 实例声明的资源范围字典；非 Mapping 或空值视为未限制。
 
-    Returns
-    -------
-    KeyResourceScope
-        规范化后的范围；所有维度均为空表示未限制。
+    Returns:
+        KeyResourceScope：规范化后的范围；所有维度均为空表示未限制。
     """
 
     raw = restrictions if isinstance(restrictions, Mapping) else {}
@@ -405,23 +365,15 @@ def check_tool_resource_permission(
     取 主体用户 ResourceAuthzService 权限 ∩ ApiKey.scope_restrictions 的最小交集，
     防止 LLM 幻觉或提示词注入传入无权节点/集群 ID。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        工具参数。
-    user:
-        最终用户对象。
-    api_key_scope_restrictions:
-        API Key / MCP 实例声明的资源范围原始字典。
-    key_scope:
-        已经解析好的资源范围；传入时不再重算 ``api_key_scope_restrictions``。
+    Args:
+        spec: 工具声明。
+        args: 工具参数。
+        user: 最终用户对象。
+        api_key_scope_restrictions: API Key / MCP 实例声明的资源范围原始字典。
+        key_scope: 已经解析好的资源范围；传入时不再重算 ``api_key_scope_restrictions``。
 
-    Returns
-    -------
-    tuple[bool, str]
-        是否放行与拒绝原因。
+    Returns:
+        tuple[bool, str]：是否放行与拒绝原因。
     """
     from src.apps.core.authz.resource import default_resource_authz_service
 
