@@ -135,6 +135,7 @@ def commit_file(
         deadline = time.monotonic() + GIT_EDIT_TIMEOUT_SECONDS
 
         def run(*args, data=None, check=True):
+            """在编辑时限内执行受限 Git 命令，超时或命令失败时抛插件异常。"""
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise PluginUnavailableError("Git edit deadline exceeded; verify branch head", retryable=True)

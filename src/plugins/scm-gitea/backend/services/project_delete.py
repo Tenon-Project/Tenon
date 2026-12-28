@@ -801,6 +801,7 @@ class ProjectRepositoryRetirement:
             retry_not_before = None
 
             def before_mutation():
+                """写操作前置钩子：校验退役认领剩余时间足以完成有界原生请求。"""
                 # 宿主不允许在数据事务内执行外部副作用。
                 # 持久化的认领（claim）用于围栏连续 worker；执行前
                 # 须确认剩余时间足够完成有界的原生请求。

@@ -116,6 +116,25 @@ class NotificationSendRequest(_NotificationSendRequestBase):
         template_key: str = "",
         variables: Mapping[str, object] | None = None,
     ):
+        """构造通知发送请求，逐字段完成类型、格式、大小与取值校验。
+
+        Args:
+            plugin_id: 调用方插件 ID，须匹配插件 ID 格式。
+            user_ids: 收件用户 ID 数组，1-100 个正整数，自动去重。
+            title: 通知标题，100 字符以内；使用模板时允许为空。
+            content: 通知内容，UTF-8 编码后不超过 20000 字节。
+            level: 通知级别，info/success/warning/error。
+            link_url: 站内跳转绝对路径，可为空；拒绝协议、主机与协议相对写法。
+            link_label: 跳转链接显示文案，100 字符以内。
+            metadata: 元数据 JSON 对象，规范化后不超过 4096 字节。
+            idempotency_key: 幂等键，可为空；非空时须匹配幂等键格式。
+            category: 通知类别标识，可为空。
+            template_key: 模板键，可为空；指定后标题允许为空。
+            variables: 模板变量 JSON 对象，规范化后不超过 4096 字节。
+
+        Raises:
+            ValueError: 任一字段类型、格式、大小或取值校验失败。
+        """
         if type(plugin_id) is not str or not _PLUGIN_ID_RE.fullmatch(plugin_id):
             raise ValueError("plugin_id 无效")
         if type(user_ids) not in (list, tuple) or not 1 <= len(user_ids) <= 100:

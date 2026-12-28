@@ -66,6 +66,14 @@ def parse_files(files):
 
 
 def files_scope_digest(files):
+    """计算文件集的摘要，用于把凭据授权范围绑定到确切内容与路径。
+
+    Args:
+        files: 上传文件路径到内容的映射（parse_files 的返回值）。
+
+    Returns:
+        文件集规范化 JSON 的 SHA-256 十六进制摘要。
+    """
     # 凭据授权范围绑定到确切的字节与路径，而不仅仅是分支名。
     return hashlib.sha256(json.dumps(files, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -182,6 +190,7 @@ def commit_added_files(*, url, branch, target_branch, base_commit, files, messag
         repo = root / "repo"
         repo.mkdir(mode=0o700)
         def run(*args, data=None, check=True):
+            """在临时裸仓库中执行受限 Git 命令，返回命令失败时抛插件异常。"""
             result = subprocess.run(["git","-c","core.hooksPath=/dev/null","-c","protocol.file.allow=never",
                 "-c","submodule.recurse=false","-c","core.protectHFS=true","-c","core.protectNTFS=true",*args], cwd=repo, env=env, input=data, capture_output=True, timeout=90)
             if check and result.returncode:

@@ -343,6 +343,7 @@ def _declared_int(definition: dict[str, Any], key: str, default: int) -> int:
 
 
 def _field_from_definition(field_name: str, definition: dict[str, Any]):
+    """根据插件字段声明构建 Django 模型字段实例，并校验声明合法性。"""
     field_type = definition['type']
     field_class = FIELD_TYPES[field_type]
     empty_string_default = (
@@ -502,6 +503,7 @@ def _parse_condition(condition_def: dict[str, Any]) -> Q:
 
 
 def _build_constraints(plugin_id: str, model_definition: dict[str, Any]) -> list:
+    """根据模型的 unique_together 与 constraints 声明构建唯一约束列表。"""
     constraints = []
     table_name = base_plugin_table_name(plugin_id, model_definition['table'])
     field_names = set(model_definition['fields'].keys())

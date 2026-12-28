@@ -154,6 +154,7 @@ class TestRuntimeProfileParity:
         (["sandbox.disable"], CONTAINER_ISOLATED),
     ])
     def test_profile_selection_matches_permissions(self, permissions, expected_profile):
+        """参数化的权限组合应选中对应的 RuntimeProfile 档位。"""
         profile = select_runtime_profile("my-plugin", {}, permissions)
         assert profile.name == expected_profile, (
             f"权限 {permissions} 应选 {expected_profile}，实际选了 {profile.name}"
@@ -195,6 +196,7 @@ class TestStorageQuotaParity:
         assert cs.storage_quota.retention_days == 90
 
     def test_no_storage_manifest_yields_none(self):
+        """清单未声明 storage 段时 storage_quota 为 None。"""
         cs = build_runtime_capability_set("test", {}, ["plugin.storage.read"])
         assert cs.storage_quota is None
 
@@ -203,6 +205,7 @@ class TestPluginApiScopedPermissionParity:
     """验证 plugin.api: / plugin.hook: scoped 权限与 grant 一致。"""
 
     def test_api_scoped_permission_creates_grant(self):
+        """plugin.api 作用域权限生成对应 capability、目标插件与可调用名的授权。"""
         cs = build_runtime_capability_set("test", {}, ["plugin.api:target.list_datasets"])
         assert len(cs.plugin_calls) == 1
         assert cs.plugin_calls[0].capability == "plugin.api"
@@ -210,11 +213,13 @@ class TestPluginApiScopedPermissionParity:
         assert cs.plugin_calls[0].callable_name == "list_datasets"
 
     def test_api_wildcard_creates_grant(self):
+        """plugin.api 通配权限生成 callable_name 为 '*' 的授权。"""
         cs = build_runtime_capability_set("test", {}, ["plugin.api:target.*"])
         assert len(cs.plugin_calls) == 1
         assert cs.plugin_calls[0].callable_name == "*"
 
     def test_hook_scoped_permission_creates_grant(self):
+        """plugin.hook 作用域权限生成 capability 为 plugin.hook 的授权。"""
         cs = build_runtime_capability_set("test", {}, ["plugin.hook:other.on_event"])
         assert len(cs.plugin_calls) == 1
         assert cs.plugin_calls[0].capability == "plugin.hook"

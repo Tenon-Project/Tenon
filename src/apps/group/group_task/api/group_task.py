@@ -459,6 +459,7 @@ def change_enable(req: HttpRequest, task_uuid=None):
         g_name = g.name
 
         def _after_commit():
+            """事务提交后按新启用状态注册或移除任务调度，并写入审计日志。"""
             if new_enable:
                 group_task_util.handle_change_task(
                     t='add',
@@ -508,6 +509,7 @@ def delete_by_uuid(req: HttpRequest, task_uuid=None):
         group_task.delete()
 
         def _after_commit():
+            """事务提交后移除该任务的调度，并写入删除审计日志。"""
             group_task_util.handle_change_task(
                 t='remove',
                 group=node_group,

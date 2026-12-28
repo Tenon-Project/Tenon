@@ -273,7 +273,7 @@ class TestRollbackPath:
 
 
 class TestStopOnFailure:
-    """execute: on_failure=stop (default) → status=failed。"""
+    """执行：on_failure=stop（默认）→ 状态为 failed。"""
 
     @pytest.mark.asyncio
     async def test_stop_on_failure_sets_failed_status(self):
