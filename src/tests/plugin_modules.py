@@ -35,45 +35,86 @@ BUILTIN_PLUGINS_ROOT = REPOSITORY_ROOT / "src" / "plugins"
 
 @lru_cache(maxsize=32)
 def _parse_manifest(source: str) -> dict:
+    """解析 plugin.yaml 文本为字典（带结果缓存）。"""
     import yaml
     return yaml.safe_load(source)
 
 
 @dataclass(frozen=True)
 class PluginPaths:
+    """插件目录的固定布局定位器。
+
+    Attributes:
+        root: 插件目录绝对路径。
+    """
+
     root: Path
 
     @property
     def manifest(self) -> Path:
+        """plugin.yaml 清单文件路径。"""
         return self.root / "plugin.yaml"
 
     @property
     def frontend(self) -> Path:
+        """前端源码目录路径。"""
         return self.root / "frontend"
 
     @property
     def backend(self) -> Path:
+        """后端源码目录路径。"""
         return self.root / "backend"
 
     @property
     def tests(self) -> Path:
+        """插件专属测试目录路径。"""
         return self.root / "tests"
 
     @property
     def contracts(self) -> Path:
+        """契约文件目录路径。"""
         return self.root / "contracts"
 
     def file(self, relative: str) -> Path:
+        """把插件内相对路径解析为受限的绝对路径。
+
+        Args:
+            relative: 相对插件目录的路径。
+
+        Returns:
+            经越界校验后的绝对路径。
+        """
         from src.apps.plugin.core.file_paths import child_path
         return child_path(self.root, relative)
 
     def read_text(self, relative: str) -> str:
+        """读取插件内文本文件内容。
+
+        Args:
+            relative: 相对插件目录的文件路径。
+
+        Returns:
+            文件内容（UTF-8）。
+        """
         return self.file(relative).read_text(encoding="utf-8")
 
     def load_manifest(self) -> dict:
+        """读取原始 plugin.yaml 清单（深拷贝，可安全修改）。
+
+        Returns:
+            清单字典。
+        """
         return deepcopy(_parse_manifest(self.read_text("plugin.yaml")))
 
     def load_effective_manifest(self) -> dict:
+        """读取合并 Hook 定义后的生效清单（深拷贝）。
+
+        Returns:
+            合并了插件类 Hook 定义与 YAML 清单的字典。
+
+        Raises:
+            LookupError: 无法定位插件类。
+        """
         from src.apps.plugin.core.loader import PluginLoader
         from src.plugin_sdk.hook_registry import HookDefinitions, HookRegistry
 
@@ -95,10 +136,22 @@ class PluginPaths:
 
 
 def plugin_paths(plugin_id: str) -> PluginPaths:
+    """按插件 ID 定位目录并返回路径定位器。"""
     return PluginPaths(resolve_plugin_dir(plugin_id))
 
 
 def plugin_paths_for(source: str | Path) -> PluginPaths:
+    """由任意文件路径向上回溯所属插件目录。
+
+    Args:
+        source: 插件目录内的任意文件或目录路径。
+
+    Returns:
+        所属插件的路径定位器。
+
+    Raises:
+        LookupError: 各级父目录中都没有 plugin.yaml。
+    """
     for directory in Path(source).resolve().parents:
         if (directory / "plugin.yaml").is_file():
             return PluginPaths(directory)

@@ -51,10 +51,12 @@ def test_registered_handlers_are_isolated_by_plugin(monkeypatch: pytest.MonkeyPa
         try:
             @guard.summary("power_control")
             def summarize(payload, _plugin=plugin_id):
+                """摘要处理器替身：返回所属插件 ID。"""
                 return _plugin
 
             @guard.scope_reviewers("site")
             def reviewers(scope, _plugin=plugin_id):
+                """审批人解析器替身：返回固定审批人集合。"""
                 return {1}
         finally:
             exit_plugin_context(token)
@@ -75,5 +77,6 @@ def test_event_handler_registration_requires_plugin_identity() -> None:
     with pytest.raises(guard.GuardError):
         @guard.on_event("guard.decided")
         def handler(event):
+            """事件处理器替身：原样回传事件。"""
             return event
 

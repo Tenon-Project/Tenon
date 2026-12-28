@@ -1,3 +1,5 @@
+"""TDengine 访问层异常定义。"""
+
 class TDengineError(Exception):
     """TDengine 基础异常。"""
 

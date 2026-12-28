@@ -19,6 +19,7 @@ from src.apps.plugin.core import sandbox
 
 
 def _capacity_error(plugin_id: str = 'sample-plugin') -> sandbox.PluginExecutionError:
+    """构造可重试的同步执行容量耗尽异常。"""
     return sandbox.PluginExecutionError(
         plugin_id,
         '同步执行容量已耗尽',
@@ -39,6 +40,7 @@ def test_execute_safe_waits_for_freed_slot_instead_of_failing_immediately(monkey
     release = threading.Event()
 
     def blocking_handler():
+        """占位处理器：占用槽位直到测试释放信号。"""
         started.set()
         assert release.wait(10), '测试信号未释放'
         return 'first'
@@ -52,6 +54,7 @@ def test_execute_safe_waits_for_freed_slot_instead_of_failing_immediately(monkey
             result: dict[str, object] = {}
 
             def queued_call():
+                """排队请求体：执行结果或异常写入共享字典。"""
                 try:
                     result['value'] = instance.execute_safe('sample-plugin', lambda: 'second')
                 except Exception as exc:  # pragma: no cover - 失败时才走这里

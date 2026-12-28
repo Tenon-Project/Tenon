@@ -27,6 +27,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_find_free_port() -> None:
+    """验证空闲端口探测：被占用时顺延，空闲时原样返回。"""
     # 占用一个端口：find_free_port 应顺延
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
         holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -41,6 +42,7 @@ def test_find_free_port() -> None:
 
 
 def _params() -> Any:
+    """构造 test-stack 场景下的默认参数集。"""
     return resolve_all(cli_params={'run_name': 'tst1'}, env={})
 
 
@@ -53,6 +55,7 @@ def _full_ports(params: Any) -> dict[str, int]:
 
 
 def test_generate_compose_rewrites(tmp_path: Path) -> None:
+    """验证 compose 改写：容器名前缀、卷网络名、镜像与端口重绑。"""
     params = _params()
     ports = _full_ports(params)
     out_path, summary = generate_compose(_REPO_ROOT, params, tmp_path, ports)
@@ -163,6 +166,7 @@ def test_generate_compose_pip_index_url_injected(tmp_path: Path) -> None:
 
 
 def test_generate_compose_missing_base_raises(tmp_path: Path) -> None:
+    """验证基础 compose 文件不存在时报错。"""
     params = _params()
     params2 = type(params)(
         values=dict(params.values, compose_base='nope.yml'),
@@ -174,6 +178,7 @@ def test_generate_compose_missing_base_raises(tmp_path: Path) -> None:
 
 
 def test_receipt_roundtrip_and_corrupt(tmp_path: Path) -> None:
+    """验证栈回执读写往返、损坏降级与 0600 权限。"""
     from src.acceptance.stack import _write_receipt
 
     assert read_receipt(tmp_path) is None
@@ -187,6 +192,7 @@ def test_receipt_roundtrip_and_corrupt(tmp_path: Path) -> None:
 
 
 def test_install_json_contract() -> None:
+    """验证安装向导 JSON 载荷的字段契约与可序列化性。"""
     params = _params()
     payload = _install_json(params)
     assert payload['admin']['username'] == 'admin'
@@ -204,6 +210,7 @@ def test_install_json_contract() -> None:
 
 
 def test_abs_bind_path_and_bind_volume_absolutize() -> None:
+    """验证相对绑定路径被绝对化且绝对路径与命名卷保持不变。"""
     assert _abs_bind_path('./web_develop', _REPO_ROOT) == str(_REPO_ROOT / 'web_develop')
     assert _abs_bind_path('/abs/path', _REPO_ROOT) == '/abs/path'
     assert _abs_bind_path('relative', _REPO_ROOT) == 'relative'
@@ -229,6 +236,7 @@ def test_build_images_missing_inspect_treated_as_build(
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：镜像检查抛错以强制走构建分支。"""
         calls.append(cmd)
         if cmd[:3] == ['docker', 'image', 'inspect']:
             raise StackError(f'命令失败（exit=1）：{" ".join(cmd[:3])}')
@@ -251,6 +259,7 @@ def test_build_images_present_skips_build(monkeypatch: pytest.MonkeyPatch) -> No
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：镜像检查成功以验证跳过构建。"""
         calls.append(cmd)
         return 'image-json'
 
@@ -269,17 +278,22 @@ def test_wait_panel_ready_probes_healthz_directly(
     from src.acceptance import stack
 
     class _Resp:
+        """替身 HTTP 响应：仅支持上下文管理协议。"""
+
         status = 200
 
         def __enter__(self) -> '_Resp':
+            """进入上下文，返回自身。"""
             return self
 
         def __exit__(self, *args: object) -> bool:
+            """退出上下文，不吞异常。"""
             return False
 
     calls: list[str] = []
 
     def fake_urlopen(url: str, timeout: float | None = None) -> _Resp:
+        """替身 urlopen：记录访问地址并返回就绪响应。"""
         calls.append(url)
         return _Resp()
 
@@ -304,6 +318,7 @@ def test_wait_panel_ready_timeout_raises(
     from src.acceptance.stack import StackError
 
     def fake_urlopen(url: str, timeout: float | None = None) -> object:
+        """替身 urlopen：总是抛连接拒绝。"""
         raise OSError('connection refused')
 
     monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
@@ -312,10 +327,14 @@ def test_wait_panel_ready_timeout_raises(
                           env={})
 
     class _Clock:
+        """替身单调时钟：每次读取推进固定时长。"""
+
         def __init__(self) -> None:
+            """初始化假时钟起点。"""
             self.now = 1000.0
 
         def monotonic(self) -> float:
+            """返回推进后的假时间。"""
             self.now += 0.5
             return self.now
 
@@ -345,6 +364,7 @@ def _status_run(statuses: dict[str, str],
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：按容器名返回状态与日志尾部。"""
         if cmd[1] == 'logs':
             return (log_tails or {}).get(cmd[-1], '<empty>')
         if cmd[1] == 'inspect' and cmd[-3] == '--format':
@@ -369,10 +389,14 @@ def test_wait_panel_ready_core_container_dead_fails_fast(
                                      'work_dir': str(tmp_path)}, env={})
 
     class _Clock:
+        """替身单调时钟：每次读取推进固定时长。"""
+
         def __init__(self) -> None:
+            """初始化假时钟起点。"""
             self.now = 1000.0
 
         def monotonic(self) -> float:
+            """返回推进后的假时间。"""
             self.now += 0.5
             return self.now
 
@@ -386,6 +410,7 @@ def test_wait_panel_ready_core_container_dead_fails_fast(
                                      'received fast shutdown request'}))
 
     def fake_urlopen(url: str, timeout: float | None = None) -> object:
+        """替身 urlopen：总是抛连接拒绝。"""
         raise OSError('connection refused')
 
     monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
@@ -407,10 +432,14 @@ def test_wait_panel_ready_core_container_transient_recovery(
                                      'work_dir': str(tmp_path)}, env={})
 
     class _Clock:
+        """替身单调时钟：每次读取推进固定时长。"""
+
         def __init__(self) -> None:
+            """初始化假时钟起点。"""
             self.now = 1000.0
 
         def monotonic(self) -> float:
+            """返回推进后的假时间。"""
             self.now += 0.5
             return self.now
 
@@ -424,6 +453,7 @@ def test_wait_panel_ready_core_container_transient_recovery(
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：前几轮返回 exited，其后恢复 running。"""
         if cmd[1] == 'inspect':
             calls['inspect'] += 1
             # 首轮 inspect  django 为 exited，其后恢复 running
@@ -436,15 +466,20 @@ def test_wait_panel_ready_core_container_transient_recovery(
     probe = {'n': 0}
 
     class _Resp:
+        """替身 HTTP 响应：仅支持上下文管理协议。"""
+
         status = 200
 
         def __enter__(self) -> '_Resp':
+            """进入上下文，返回自身。"""
             return self
 
         def __exit__(self, *args: object) -> bool:
+            """退出上下文，不吞异常。"""
             return False
 
     def fake_urlopen(url: str, timeout: float | None = None) -> _Resp:
+        """替身 urlopen：前两次拒绝连接，之后返回就绪。"""
         probe['n'] += 1
         if probe['n'] < 3:
             raise OSError('connection refused')
@@ -488,10 +523,14 @@ def test_wait_panel_ready_reports_progress(
                          env={})
 
     class _Clock:
+        """替身单调时钟：每次读取推进固定时长。"""
+
         def __init__(self) -> None:
+            """初始化假时钟起点。"""
             self.now = 0.0
 
         def monotonic(self) -> float:
+            """返回推进后的假时间。"""
             self.now += 10.0
             return self.now
 
@@ -503,6 +542,7 @@ def test_wait_panel_ready_reports_progress(
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：返回迁移日志与批量容器状态。"""
         if cmd[1] == 'logs':
             return 'Applying user_manager.0003_add_xxx... OK'
         if cmd[1] == 'inspect':
@@ -517,6 +557,7 @@ def test_wait_panel_ready_reports_progress(
     monkeypatch.setattr(stack, '_run', fake_run)
 
     def fake_urlopen(url: str, timeout: float | None = None) -> object:
+        """替身 urlopen：总是返回 502。"""
         raise OSError('HTTP Error 502: Bad Gateway')
 
     monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
@@ -552,6 +593,7 @@ def test_docker_published_ports_parses(
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：返回 docker ps 的端口列文本。"""
         return ('0.0.0.0:29000->9000/tcp, 127.0.0.1:26379->6379/tcp, '
                 '127.0.0.1:25432->5432/tcp')
 
@@ -560,6 +602,7 @@ def test_docker_published_ports_parses(
 
     def boom(cmd: list[str], ctx: object, timeout: float,
              log_cmd: bool = True) -> str:
+        """替身命令执行器：模拟 docker 不可用。"""
         raise stack.StackError('docker 不可用')
 
     monkeypatch.setattr(stack, '_run', boom)
@@ -622,6 +665,7 @@ def test_start_stack_retries_on_stuck_port(
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：首轮 up 制造端口占用冲突。"""
         if cmd[:3] == ['docker', 'image', 'inspect']:
             return 'x'  # 镜像已存在，跳过构建
         if cmd[:2] == ['docker', 'compose']:
@@ -721,6 +765,7 @@ def test_start_stack_adopts_orphan_stack(
 
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：容器存在性检查返回 true。"""
         if cmd[:2] == ['docker', 'inspect']:
             sequence.append('inspect')
             return 'true'
@@ -826,6 +871,7 @@ def test_adopted_ports_requires_running_project(
         assert stack._adopted_ports(work_dir, params) is None
         def gone(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+            """替身命令执行器：模拟对象不存在。"""
             raise stack.StackError('No such object')
         monkeypatch.setattr(stack, '_run', gone)
         assert stack._adopted_ports(work_dir, params) is None
@@ -902,6 +948,7 @@ def test_run_state_snapshot_keeps_explicit_override_of_derived() -> None:
 
 
 def _params_with(**cli: str) -> Any:
+    """在默认参数上叠加指定的 CLI 参数。"""
     return resolve_all(cli_params={'run_name': 'tst1', **cli}, env={})
 
 
@@ -914,6 +961,7 @@ def test_run_optional_swallows_missing_target(
 
     def boom(cmd: list[str], ctx: object, timeout: float,
              log_cmd: bool = True) -> str:
+        """替身命令执行器：模拟卷不存在。"""
         raise stack.StackError('No such volume: ac_x_postgres_data')
 
     monkeypatch.setattr(stack, '_run', boom)
@@ -947,6 +995,7 @@ def test_ensure_s3_bucket(tmp_path: Path,
 
     def ok_run(cmd: list[str], ctx_: object, timeout: float,
                log_cmd: bool = True) -> str:
+        """替身命令执行器：记录命令并返回成功文案。"""
         seen.append(cmd)
         return 'S3 bucket 就绪'
 
@@ -957,6 +1006,7 @@ def test_ensure_s3_bucket(tmp_path: Path,
 
     def fail_run(cmd: list[str], ctx_: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：模拟 S3 不可达。"""
         raise stack.StackError('s3 不可达')
 
     monkeypatch.setattr(stack, '_run', fail_run)
@@ -978,10 +1028,14 @@ def test_install_panel_skip_still_ensures_bucket(
                           panel_api_url='http://127.0.0.1:1')
 
     class FakeClient:
+        """替身面板客户端：安装状态恒为已安装。"""
+
         def install_state(self) -> bool:
+            """替身安装状态查询：返回已安装。"""
             return True
 
         def close(self) -> None:
+            """替身关闭：无副作用。"""
             return None
 
     monkeypatch.setattr(stack, 'PanelClient', lambda url: FakeClient())
@@ -996,29 +1050,42 @@ class _FakePluginConfigClient:
 
     def __init__(self, base_url: str, timeout: float = 30.0,
                  status: str = 'enabled') -> None:
+        """记录脚本化的插件状态并准备设置写入捕获列表。
+
+        Args:
+            base_url: 面板地址（替身不使用）。
+            timeout: 请求超时（替身不使用）。
+            status: plugin_status 的返回值。
+        """
         self._status = status
         self.set_configs: list[tuple[str, dict[str, Any]]] = []
 
     def login(self, username: str, password: str,
               device_name: str = '') -> int:
+        """替身登录：固定返回用户 ID 1。"""
         return 1
 
     def plugin_status(self, plugin_id: str) -> str:
+        """替身状态查询：返回脚本化的插件状态。"""
         return self._status
 
     def plugin_set_config(self, plugin_id: str, values: Any) -> None:
+        """替身设置写入：记录插件 ID 与取值快照。"""
         self.set_configs.append((plugin_id, dict(values)))
 
     def close(self) -> None:
+        """替身关闭：无副作用。"""
         return None
 
 
 def _settings_params(tmp_path: Path, **extra: Any) -> ResolvedParams:
+    """构造插件测试开关场景使用的参数集。"""
     return _params_with(run_name='tst11', work_root=str(tmp_path),
                         panel_api_url='http://127.0.0.1:1', **extra)
 
 
 def test_plugin_test_settings_empty(tmp_path: Path) -> None:
+    """验证 plugin_test_settings 为空时直接返回无开关结论。"""
     import types
     from src.acceptance import stack
 
@@ -1066,6 +1133,7 @@ def test_plugin_test_settings_skips_disabled_plugin(tmp_path: Path,
 
 
 def test_plugin_test_settings_invalid_json(tmp_path: Path) -> None:
+    """验证非法 JSON 与非对象 JSON 形态均被拒绝。"""
     import types
     from src.acceptance import stack
 
@@ -1100,6 +1168,7 @@ def test_enable_plugins_empty_list_still_applies_settings(
 
 
 def _prewarm_params(tmp_path: Path, **extra: Any) -> ResolvedParams:
+    """构造带待启用插件列表的预热场景参数集。"""
     return _settings_params(
         tmp_path,
         plugins_to_enable='training-core,plugin-b',
@@ -1126,6 +1195,7 @@ def test_prewarm_plugin_deps_command_and_partial_skip(
     cmds: list[tuple[list[str], float]] = []
     def fake_run(cmd: list[str], ctx: object, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：记录命令与超时预算。"""
         cmds.append((list(cmd), timeout))
         return 'ok'
     monkeypatch.setattr(stack, '_run', fake_run)
@@ -1182,6 +1252,7 @@ def test_prewarm_plugin_deps_failure_non_blocking(
     })
     def boom(cmd: list[str], ctx: object, timeout: float,
              log_cmd: bool = True) -> str:
+        """替身命令执行器：模拟 pip 下载超时。"""
         raise stack.StackError('pip 下载超时')
     monkeypatch.setattr(stack, '_run', boom)
     result = stack.prewarm_plugin_deps(
@@ -1202,6 +1273,7 @@ def test_prewarm_plugin_deps_guardrail_skips(
     called: list[str] = []
     def guard(cmd: list[str], ctxx: object, timeout: float,
               log_cmd: bool = True) -> str:
+        """替身命令执行器：记录命令以证明 docker 未被触碰。"""
         called.append(str(cmd))
         return 'ok'
     monkeypatch.setattr(stack, '_run', guard)

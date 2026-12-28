@@ -1,3 +1,5 @@
+"""WebSocket 关键动作的 HMAC-SHA512 签名生成与校验工具。"""
+
 import hashlib
 import hmac
 import json
@@ -91,12 +93,15 @@ def _canonical_payload_hash(payload: object) -> str:
 
 
 def generate_signature(token: str, action: str, payload: dict) -> dict:
-    """
-    生成HMAC-SHA512签名
-    :param token: 共享密钥（node_token）
-    :param action: 消息动作
-    :param payload: 消息载荷
-    :return: {"timestamp": str, "nonce": str, "signature": str}
+    """生成 HMAC-SHA512 签名。
+
+    Args:
+        token: 共享密钥（node_token）。
+        action: 消息动作。
+        payload: 消息载荷。
+
+    Returns:
+        含 timestamp、nonce 与 signature 三个字段的字典。
     """
     timestamp = str(time.time())
     nonce = secrets.token_hex(16)
@@ -115,6 +120,16 @@ def generate_signature(token: str, action: str, payload: dict) -> dict:
 
 
 def _claim_nonce(nonce_scope: str, action: str, nonce: str) -> bool:
+    """在缓存中原子占用 nonce 以阻止时间窗内重放。
+
+    Args:
+        nonce_scope: 重放缓存隔离域。
+        action: 消息动作。
+        nonce: 待占用的随机串。
+
+    Returns:
+        占用成功返回 True；重放或缓存异常返回 False。
+    """
     try:
         from django.core.cache import cache
         scope_hash = hashlib.sha256(str(nonce_scope or "default").encode("utf-8")).hexdigest()[:16]
@@ -126,14 +141,17 @@ def _claim_nonce(nonce_scope: str, action: str, nonce: str) -> bool:
 
 
 def verify_signature(token: str, action: str, payload: dict, sign_data: dict, nonce_scope: str | None = None) -> bool:
-    """
-    验证HMAC-SHA512签名
-    :param token: 共享密钥
-    :param action: 消息动作
-    :param payload: 消息载荷
-    :param sign_data: {"timestamp": str, "nonce": str, "signature": str}
-    :param nonce_scope: 重放缓存隔离域；传入后同一 nonce 在时间窗口内只能使用一次
-    :return: 签名是否有效
+    """验证 HMAC-SHA512 签名。
+
+    Args:
+        token: 共享密钥。
+        action: 消息动作。
+        payload: 消息载荷。
+        sign_data: 含 timestamp、nonce 与 signature 的签名字典。
+        nonce_scope: 重放缓存隔离域；传入后同一 nonce 在时间窗口内只能使用一次。
+
+    Returns:
+        签名是否有效。
     """
     try:
         if not isinstance(sign_data, dict):

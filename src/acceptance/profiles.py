@@ -37,30 +37,86 @@ def _repo_root(view: ResolutionView) -> str:
 
 
 def _stack_project_name(view: ResolutionView) -> str:
+    """派生 Docker Compose 项目名。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        项目名，缺省 smtest。
+    """
     return view.get('run_name', 'smtest')
 
 
 def _image_django(view: ResolutionView) -> str:
+    """派生 Django 应用镜像标签。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        镜像引用字符串。
+    """
     return f'tenon-django:{view.get("run_name", "smtest")}'
 
 
 def _image_gateway(view: ResolutionView) -> str:
+    """派生 Go 网关镜像标签。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        镜像引用字符串。
+    """
     return f'tenon/node-gateway:{view.get("run_name", "smtest")}'
 
 
 def _image_node_amd64(view: ResolutionView) -> str:
+    """派生 x86_64 测试节点镜像标签。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        镜像引用字符串。
+    """
     return f'tenon/test-node:{view.get("run_name", "smtest")}-amd64'
 
 
 def _panel_base_url(view: ResolutionView) -> str:
+    """派生面板反向代理基址。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        本机 nginx 基址。
+    """
     return f'http://127.0.0.1:{view.get("port_nginx", 28080)}'
 
 
 def _panel_api_url(view: ResolutionView) -> str:
+    """派生面板 API 直连基址。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        本机 Django 端口基址。
+    """
     return f'http://127.0.0.1:{view.get("port_panel", 28000)}'
 
 
 def _s3_public_endpoint(view: ResolutionView) -> str:
+    """派生对象存储对外可达端点。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        host:port 形式的端点。
+    """
     external_ip = view.get('external_ip')
     if not external_ip:
         # 本地节点（Mac 进程）场景下宿主回环即可
@@ -69,36 +125,100 @@ def _s3_public_endpoint(view: ResolutionView) -> str:
 
 
 def _gateway_mtls_local(view: ResolutionView) -> str:
+    """派生网关 mTLS 的本机监听端点。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        host:port 形式的端点。
+    """
     return f'127.0.0.1:{view.get("port_gateway_mtls", 28443)}'
 
 
 def _gateway_mtls_external(view: ResolutionView) -> str:
+    """派生网关 mTLS 的对外可达端点。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        host:port 形式的端点。
+    """
     external_ip = view.get('external_ip') or '127.0.0.1'
     return f'{external_ip}:{view.get("port_gateway_mtls", 28443)}'
 
 
 def _panel_external_url(view: ResolutionView) -> str:
+    """派生面板的对外可达地址。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        host:port 形式的地址。
+    """
     external_ip = view.get('external_ip') or '127.0.0.1'
     return f'{external_ip}:{view.get("port_panel", 28000)}'
 
 
 def _db_access_host(view: ResolutionView) -> str:
+    """派生数据库访问主机（测试栈固定本机）。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        回环地址。
+    """
     return '127.0.0.1'
 
 
 def _db_access_port(view: ResolutionView) -> int:
+    """派生数据库访问端口。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        端口号。
+    """
     return int(view.get('port_pg', 25432))
 
 
 def _db_access_user(view: ResolutionView) -> str:
+    """派生数据库访问用户名。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        用户名。
+    """
     return view.get('install_db_user', 'Tenon')
 
 
 def _db_access_password(view: ResolutionView) -> str:
+    """派生数据库访问密码。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        密码。
+    """
     return view.get('install_db_password', 'Tenon')
 
 
 def _db_access_name(view: ResolutionView) -> str:
+    """派生数据库名。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        数据库名。
+    """
     return view.get('install_db_name', 'sm_sys_data')
 
 
@@ -114,20 +234,52 @@ def _abs_work_root(view: ResolutionView) -> str:
 
 
 def _state_file(view: ResolutionView) -> str:
+    """派生运行态参数文件路径。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        params.json 的绝对路径。
+    """
     return f'{_abs_work_root(view)}/{view.get("run_name", "smtest")}/params.json'
 
 
 def _node_cpu_run_dir(view: ResolutionView) -> str:
+    """派生 CPU 节点进程的运行目录。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        运行目录绝对路径。
+    """
     from pathlib import Path
 
     return str(Path('/tmp') / view.get('run_name', 'smtest') / 'node-run')
 
 
 def _node_gpu_dir(view: ResolutionView) -> str:
+    """派生 GPU 节点的持久数据目录。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        目录绝对路径。
+    """
     return f'/var/tmp/{view.get("run_name", "smtest")}-gpu'
 
 
 def _work_dir(view: ResolutionView) -> str:
+    """派生本轮运行的工作目录。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        工作目录绝对路径。
+    """
     return f'{_abs_work_root(view)}/{view.get("run_name", "smtest")}'
 
 

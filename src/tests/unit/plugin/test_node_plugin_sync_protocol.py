@@ -24,6 +24,7 @@ def test_plugin_rpc_sync_bundle_builds_typed_protobuf() -> None:
     captured: dict[str, object] = {}
 
     def _fake_unary(self, node_uuid, full_method, req, resp_cls, **kwargs):
+        """替身 RPC 调用：捕获目标节点、方法与请求体。"""
         captured["node_uuid"] = node_uuid
         captured["full_method"] = full_method
         captured["req"] = req

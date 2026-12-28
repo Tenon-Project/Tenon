@@ -329,6 +329,14 @@ def generate_compose(repo_root: Path, params: ResolvedParams, work_dir: Path,
 
 
 def _receipt_path(work_dir: Path) -> Path:
+    """返回栈回执文件路径。
+
+    Args:
+        work_dir: 工作目录。
+
+    Returns:
+        stack-receipt.json 路径。
+    """
     return work_dir / 'stack-receipt.json'
 
 
@@ -345,12 +353,23 @@ def read_receipt(work_dir: Path) -> dict[str, Any] | None:
 
 
 def _write_receipt(work_dir: Path, receipt: dict[str, Any]) -> None:
+    """写入栈回执并收紧为仅属主可读写。
+
+    Args:
+        work_dir: 工作目录。
+        receipt: 回执载荷。
+    """
     path = _receipt_path(work_dir)
     path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
 
 
 def _compose_bin() -> list[str]:
+    """返回 Docker Compose 命令前缀。
+
+    Returns:
+        命令参数列表。
+    """
     return ['docker', 'compose']
 
 
@@ -487,6 +506,12 @@ def _reresolve(ctx: RunContext, params: ResolvedParams,
 
 
 def _write_run_state(ctx: RunContext, run_state: Mapping[str, Any]) -> None:
+    """把运行态参数写入 state_file 并收紧权限。
+
+    Args:
+        ctx: 运行上下文。
+        run_state: 运行态参数字典。
+    """
     state_file = Path(str(ctx.params.get('state_file', '')))
     if not state_file:
         return

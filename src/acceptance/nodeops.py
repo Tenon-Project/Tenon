@@ -124,6 +124,17 @@ def parse_safe_flags(raw: str) -> dict[str, str]:
 
 
 def _panel_client(params: ResolvedParams) -> PanelClient:
+    """按参数构造面板客户端。
+
+    Args:
+        params: 已解析参数。
+
+    Returns:
+        面板客户端实例。
+
+    Raises:
+        NodeOpsError: 缺少 panel_api_url 时抛出。
+    """
     base = str(params.get('panel_api_url', ''))
     if not base:
         raise NodeOpsError('缺少 panel_api_url')
@@ -189,6 +200,14 @@ def fetch_signing_descriptor(ctx: RunContext, params: ResolvedParams) -> str:
 
 
 def _venv_dir(run_dir: Path) -> Path:
+    """返回节点专用虚拟环境目录（与运行目录同级）。
+
+    Args:
+        run_dir: 节点运行目录。
+
+    Returns:
+        虚拟环境目录路径。
+    """
     return run_dir.parent / 'node-venv'
 
 
@@ -222,6 +241,16 @@ def _stop_process(pid_file: Path, ctx: RunContext) -> None:
 
 
 def _wait_online(ctx: RunContext, params: ResolvedParams, uuid: str) -> None:
+    """轮询等待节点在面板侧转为在线。
+
+    Args:
+        ctx: 运行上下文。
+        params: 已解析参数。
+        uuid: 节点 UUID。
+
+    Raises:
+        NodeOpsError: 超时仍不在线或登录失败时抛出。
+    """
     client = _panel_client(params)
     try:
         client.login(str(params.get('admin_username', '')),
@@ -310,6 +339,17 @@ def attach_cpu(ctx: RunContext, params: ResolvedParams,
 
 
 def _ssh_target(params: ResolvedParams) -> str:
+    """校验并返回 SSH 目标串。
+
+    Args:
+        params: 已解析参数。
+
+    Returns:
+        user@host 形态的目标串。
+
+    Raises:
+        NodeOpsError: 形态非法时抛出。
+    """
     target = str(params.get('node_gpu_ssh', ''))
     if '@' not in target or not target.split('@', 1)[1]:
         raise NodeOpsError(f'node_gpu_ssh 需 user@host 形态：{target!r}')
@@ -318,6 +358,20 @@ def _ssh_target(params: ResolvedParams) -> str:
 
 def _ssh(ctx: RunContext, params: ResolvedParams, *args: str,
          timeout: float = 60.0) -> str:
+    """在 GPU 节点上执行远程命令。
+
+    Args:
+        ctx: 运行上下文。
+        params: 已解析参数。
+        *args: 远程命令参数。
+        timeout: 超时秒数。
+
+    Returns:
+        命令标准输出。
+
+    Raises:
+        ShellError: 命令执行失败时抛出。
+    """
     return run_command(['ssh', '-o', 'StrictHostKeyChecking=accept-new',
                         _ssh_target(params), *args], ctx, timeout)
 
@@ -499,6 +553,15 @@ def _local_offline_hint(run_dir: str) -> str:
 
 
 def _purge_cpu(ctx: RunContext, params: ResolvedParams) -> list[str]:
+    """停止本机 CPU 测试节点进程并登记台账。
+
+    Args:
+        ctx: 运行上下文。
+        params: 已解析参数。
+
+    Returns:
+        已执行的清理动作描述列表。
+    """
     done: list[str] = []
     run_dir = Path(str(params.get('node_cpu_run_dir', '')))
     if not run_dir:
@@ -512,6 +575,15 @@ def _purge_cpu(ctx: RunContext, params: ResolvedParams) -> list[str]:
 
 
 def _purge_gpu(ctx: RunContext, params: ResolvedParams) -> list[str]:
+    """回收远程 GPU 测试节点容器与数据目录。
+
+    Args:
+        ctx: 运行上下文。
+        params: 已解析参数。
+
+    Returns:
+        已执行的清理动作描述列表。
+    """
     done: list[str] = []
     run_name = str(params.get('run_name', 'smtest'))
     container = f'{run_name}-gpu-node'

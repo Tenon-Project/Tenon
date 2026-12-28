@@ -44,7 +44,7 @@ def _run(cmd: list[str], timeout: float = 10.0) -> str:
 
 def probe_external_ip(view: ResolutionView) -> str | None:
     """探测本机对外可达 IP（macOS en0 / Linux 首个非回环）。"""
-    # macOS
+    # macOS：优先取 en0 网卡地址
     out = _run(['ipconfig', 'getifaddr', 'en0'])
     if out:
         return out
@@ -59,6 +59,17 @@ def probe_external_ip(view: ResolutionView) -> str | None:
 
 
 def _panel_client(view: ResolutionView) -> PanelClient:
+    """按解析结果构造面板客户端。
+
+    Args:
+        view: 参数解析视图。
+
+    Returns:
+        面板客户端实例。
+
+    Raises:
+        ProbeError: 缺少 panel_api_url 时抛出。
+    """
     base = view.get('panel_api_url')
     if not base:
         raise ProbeError('缺少 panel_api_url，无法建立面板客户端')
@@ -91,6 +102,18 @@ def probe_admin_identity(view: ResolutionView) -> int:
 
 
 def _node_uuid_by_name(view: ResolutionView, name_param: str) -> str | None:
+    """按名称参数登录面板并探测对应节点 UUID。
+
+    Args:
+        view: 参数解析视图。
+        name_param: 存放节点名称的参数名。
+
+    Returns:
+        节点 UUID；未找到时返回 None。
+
+    Raises:
+        ProbeError: 缺少名称参数、admin 凭据或探测失败时抛出。
+    """
     name = view.get(name_param)
     if not name:
         raise ProbeError(f'缺少节点名称参数 {name_param}')

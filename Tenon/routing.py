@@ -1,3 +1,5 @@
+"""静态 WebSocket 路由表：声明 Agent 聊天与审批事件推送通道。"""
+
 from django.urls import path
 
 from src.apps.agent.consumer import AgentChatConsumer

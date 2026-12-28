@@ -1,3 +1,5 @@
+"""Django admin 查询检查专用的最小化 settings 覆盖模块。"""
+
 from .settings import *  # noqa: F401,F403
 
 

@@ -22,6 +22,7 @@ from src.acceptance.params import (
 
 
 def _registry() -> ParamRegistry:
+    """构造覆盖各类型与派生关系的最小注册表。"""
     reg = ParamRegistry()
     reg.add('aa', ParamKind.STR, '字符串', default='x')
     reg.add('bb', ParamKind.INT, '整数', default=1)
@@ -34,10 +35,12 @@ def _registry() -> ParamRegistry:
 
 def _resolve(reg: ParamRegistry | None = None,
              **sources: object) -> ResolvedParams:
+    """按给定来源执行一次参数解析。"""
     return resolve(reg or _registry(), SourceStack(**sources))  # type: ignore[arg-type]
 
 
 def test_param_name_validation() -> None:
+    """验证非法参数名（大写、数字开头、过长、连字符、过短）被拒绝。"""
     reg = ParamRegistry()
     for bad in ('A', '1a', 'a' * 65, 'a-b', 'a'):
         with pytest.raises(ParamError):
@@ -45,12 +48,14 @@ def test_param_name_validation() -> None:
 
 
 def test_duplicate_registration_rejected() -> None:
+    """验证同名参数重复注册被拒绝。"""
     reg = _registry()
     with pytest.raises(ParamError, match='重复注册'):
         reg.add('aa', ParamKind.STR, 'dup')
 
 
 def test_precedence_run_over_cli_over_env_over_profile() -> None:
+    """验证来源优先级：run > cli > env > profile > 默认值。"""
     params = _resolve(profile={'aa': 'p'}, env={'aa': 'e'}, cli={'aa': 'c'},
                       run={'aa': 'r'})
     assert params.values['aa'] == 'r'
@@ -63,6 +68,7 @@ def test_precedence_run_over_cli_over_env_over_profile() -> None:
 
 
 def test_derive_follows_dependency_in_topo_order() -> None:
+    """验证派生值按拓扑序跟随依赖，且显式取值优先。"""
     params = _resolve(cli={'aa': 'z'})
     assert params.values['ee'] == 'z-e'
     assert params.provenance['ee'] == 'derived'
@@ -71,6 +77,7 @@ def test_derive_follows_dependency_in_topo_order() -> None:
 
 
 def test_coercion_strictness() -> None:
+    """验证类型强制转换的严格性：合法文本可转，跨类型拒绝。"""
     assert _resolve(cli={'bb': '42'}).values['bb'] == 42
     assert _resolve(cli={'cc': 'yes'}).values['cc'] is True
     assert _resolve(run={'bb': 7}).values['bb'] == 7
@@ -83,6 +90,7 @@ def test_coercion_strictness() -> None:
 
 
 def test_password_requires_nonempty_and_missing_semantics() -> None:
+    """验证口令参数非空约束、敏感标记与缺失读取语义。"""
     params = _resolve(cli={'dd': 's3cr3t'})
     assert 'dd' not in params.missing
     assert params.sensitive == frozenset({'dd'})
@@ -95,6 +103,7 @@ def test_password_requires_nonempty_and_missing_semantics() -> None:
 
 
 def test_choices_and_pattern_constraints() -> None:
+    """验证枚举与正则约束在解析期生效。"""
     reg = ParamRegistry()
     reg.add('mode', ParamKind.STR, '模式', choices=('local', 'none'))
     reg.add('name', ParamKind.STR, '名', pattern=re.compile(r'[a-z]+'))
@@ -106,6 +115,7 @@ def test_choices_and_pattern_constraints() -> None:
 
 
 def test_validation_missing_dependency_and_cycle() -> None:
+    """验证未注册依赖与依赖环在校验期被拒绝。"""
     reg = ParamRegistry()
     reg.add('xx', ParamKind.STR, 'x', depends_on=('zz',))
     with pytest.raises(ParamError, match='依赖未注册'):
@@ -118,6 +128,7 @@ def test_validation_missing_dependency_and_cycle() -> None:
 
 
 def test_discovery_only_when_not_explicit() -> None:
+    """验证探测仅在无显式取值时生效，且显式值优先。"""
     reg = ParamRegistry()
     reg.add('xx', ParamKind.STR, '探测值', discovery='probe_x')
     probes = {'probe_x': lambda view: 'ok'}
@@ -131,7 +142,9 @@ def test_discovery_only_when_not_explicit() -> None:
 
 
 def test_discovery_failure_semantics() -> None:
+    """验证探测失败的语义：非必需仅告警，必需则报错。"""
     def boom(view: Any) -> Any:
+        """替身探测器：总是抛出异常。"""
         raise RuntimeError('boom')
 
     reg = ParamRegistry()
@@ -150,6 +163,7 @@ def test_discovery_failure_semantics() -> None:
 
 
 def test_masked_and_to_dict_secrets() -> None:
+    """验证敏感参数的脱敏副本与序列化开关行为。"""
     reg = _registry()
     params = ResolvedParams(
         values={'aa': 'v', 'dd': 's3cr3t'}, provenance={'aa': 'cli', 'dd': 'cli'},
@@ -162,6 +176,7 @@ def test_masked_and_to_dict_secrets() -> None:
 
 
 def test_parse_cli_params() -> None:
+    """验证 k=v 命令行参数解析及非法形态拒绝。"""
     assert parse_cli_params(['kk=v', 'k2=v=2']) == {'kk': 'v', 'k2': 'v=2'}
     with pytest.raises(ParamError):
         parse_cli_params(['kk'])
@@ -170,6 +185,7 @@ def test_parse_cli_params() -> None:
 
 
 def test_load_profile_shapes() -> None:
+    """验证 profile YAML 的合法形态解析与嵌套/非映射拒绝。"""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'p.yml'
         path.write_text('aa: 1\nbb: x\n', encoding='utf-8')
@@ -183,6 +199,7 @@ def test_load_profile_shapes() -> None:
 
 
 def test_env_sources_convention_and_explicit() -> None:
+    """验证环境变量来源的约定回退与显式 env_var 优先。"""
     reg = _registry()
     # 约定回退：ACCEPTANCE_<名大写>
     assert env_sources(reg, {'ACCEPTANCE_AA': '1'}) == {'aa': '1'}

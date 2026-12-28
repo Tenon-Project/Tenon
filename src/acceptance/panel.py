@@ -34,6 +34,13 @@ class PanelError(RuntimeError):
     """面板请求失败（含 HTTP 状态与统一响应码）。"""
 
     def __init__(self, message: str, http: int | None = None, code: str | None = None) -> None:
+        """构造面板错误。
+
+        Args:
+            message: 错误描述。
+            http: HTTP 状态码，可为 None。
+            code: 统一响应码，可为 None。
+        """
         super().__init__(message)
         self.http = http
         self.code = code
@@ -87,6 +94,7 @@ class PanelReply:
 
     @property
     def ok(self) -> bool:
+        """HTTP 2xx 且业务状态码为 1 时视为成功。"""
         return self.http >= 200 and self.http < 300 and self.envelope.get('status') == 1
 
     def data(self) -> Any:
@@ -99,10 +107,12 @@ class PanelReply:
 
     @property
     def code(self) -> str:
+        """统一响应码文本。"""
         return str(self.envelope.get('code') or '')
 
     @property
     def message(self) -> str:
+        """统一响应消息文本。"""
         value = self.envelope.get('message')
         return value if type(value) is str else str(value)
 
@@ -117,6 +127,12 @@ class PanelClient:
     })
 
     def __init__(self, base_url: str, timeout: float = 30.0) -> None:
+        """解析面板基址并准备会话凭据存储。
+
+        Args:
+            base_url: 面板 API 基址。
+            timeout: 单次请求超时秒数。
+        """
         parsed = urlsplit(base_url)
         if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
             raise PanelError(f'面板地址非法：{base_url}')

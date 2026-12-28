@@ -13,17 +13,20 @@ from src.acceptance.profiles import build_default_registry
 
 
 def _params(work_dir: Path) -> ResolvedParams:
+    """构造仅含工作目录的最小参数集。"""
     return ResolvedParams(
         values={'work_dir': str(work_dir)}, provenance={},
         missing=(), sensitive=frozenset())
 
 
 def _ctx(tmp_path: Path, params: ResolvedParams) -> RunContext:
+    """构造指向临时目录的运行上下文。"""
     return RunContext(tmp_path / 'work', tmp_path / 'report',
                       params, build_default_registry())
 
 
 def test_ops_registry_frozen() -> None:
+    """验证 op 注册表内容固定且禁止运行时改写。"""
     assert set(OPS) == {'s3_degrade', 's3_recover',
                         'tdengine_degrade', 'tdengine_recover',
                         'node_health'}
@@ -32,12 +35,14 @@ def test_ops_registry_frozen() -> None:
 
 
 def test_s3_degrade_requires_receipt(tmp_path: Path) -> None:
+    """验证缺少栈回执时 S3 降级明确报错而非静默跳过。"""
     params = _params(tmp_path)
     with pytest.raises(OpsError, match='rustfs'):
         s3_degrade(_ctx(tmp_path, params), params)
 
 
 def test_tdengine_recover_requires_receipt(tmp_path: Path) -> None:
+    """验证缺少栈回执时 TDengine 恢复明确报错。"""
     params = _params(tmp_path)
     with pytest.raises(OpsError, match='tdengine'):
         tdengine_recover(_ctx(tmp_path, params), params)
@@ -57,6 +62,7 @@ def test_s3_degrade_with_receipt_drives_detection(tmp_path: Path,
 
     def fake_run(cmd: list[str], ctx: Any, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：记录命令并对 exec 调用返回降级状态。"""
         captured.append(cmd)
         if cmd[:2] == ['docker', 'exec']:
             return 'mode=degraded'
@@ -83,6 +89,7 @@ def test_s3_degrade_fails_when_not_degraded(tmp_path: Path,
 
     def fake_run(cmd: list[str], ctx: Any, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：始终返回未降级状态。"""
         return 'mode=ok'
 
     monkeypatch.setattr(ops, 'run_command', fake_run)
@@ -104,6 +111,7 @@ def test_s3_recover_uses_state_health_field(tmp_path: Path,
 
     def fake_run(cmd: list[str], ctx: Any, timeout: float,
                  log_cmd: bool = True) -> str:
+        """替身命令执行器：inspect 返回 none 表示无健康检查。"""
         captured.append(cmd)
         if cmd[:2] == ['docker', 'inspect']:
             return 'none'

@@ -77,6 +77,11 @@ class LedgerEntry:
     created_at: str = field(default_factory=lambda: time.strftime('%Y-%m-%dT%H:%M:%S%z'))
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可 JSON 序列化的字典。
+
+        Returns:
+            台账条目的字段字典。
+        """
         return {
             'kind': self.kind, 'name': self.name, 'detail': self.detail,
             'cleanup': self.cleanup, 'status': self.status, 'created_at': self.created_at,
@@ -87,6 +92,11 @@ class ResourceLedger:
     """资源台账（追加登记 + 标记回收，持久化到 ledger.json）。"""
 
     def __init__(self, path: Path) -> None:
+        """加载台账文件；文件缺失或损坏时按空台账处理。
+
+        Args:
+            path: ledger.json 路径。
+        """
         self._path = path
         self._entries: list[LedgerEntry] = []
         if path.is_file():
@@ -111,18 +121,35 @@ class ResourceLedger:
         self._persist()
 
     def mark_cleaned(self, kind: str, name: str) -> None:
+        """把匹配的资源条目标记为已回收。
+
+        Args:
+            kind: 资源种类。
+            name: 资源名称。
+        """
         for entry in self._entries:
             if entry.kind == kind and entry.name == name:
                 entry.status = 'cleaned'
         self._persist()
 
     def active(self) -> tuple[LedgerEntry, ...]:
+        """返回仍处于 active 状态的条目。
+
+        Returns:
+            active 条目元组。
+        """
         return tuple(entry for entry in self._entries if entry.status == 'active')
 
     def entries(self) -> tuple[LedgerEntry, ...]:
+        """返回全部条目快照。
+
+        Returns:
+            全部条目元组。
+        """
         return tuple(self._entries)
 
     def _persist(self) -> None:
+        """把台账写回文件并收紧为仅属主可读写。"""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {'entries': [entry.to_dict() for entry in self._entries]}
         self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -154,8 +181,8 @@ class PointResult:
 
     point_id: str
     title: str
-    kind: str  # browser / op
-    status: str  # passed / failed / skipped / aborted
+    kind: str  # 验收点类型：browser（浏览器）/ op（运维操作）
+    status: str  # 验收点状态：passed / failed / skipped / aborted 之一
     detail: str = ''
     skip_reason: str = ''
     duration_sec: float = 0.0
@@ -232,6 +259,14 @@ class RunContext:
 
     def __init__(self, work_dir: Path, report_dir: Path, params: ResolvedParams,
                  registry: ParamRegistry) -> None:
+        """初始化运行上下文并创建报告目录与资源台账。
+
+        Args:
+            work_dir: 可清理的工作层目录。
+            report_dir: 本轮报告目录。
+            params: 已解析参数。
+            registry: 参数注册表。
+        """
         self.work_dir = work_dir
         self.report_dir = report_dir
         self.params = params
@@ -246,6 +281,12 @@ class RunContext:
     # ── 日志（console + 当前测试点通道镜像）─────────────────────
 
     def log(self, message: str, channel: str | None = None) -> None:
+        """输出一行运行日志，并镜像到当前测试点通道文件。
+
+        Args:
+            message: 日志内容。
+            channel: 指定测试点通道，留空则用当前通道。
+        """
         line = f'[{time.strftime("%Y-%m-%d %H:%M:%S%z")}] {message}'
         print(line, flush=True)
         with open(self._log_path, 'a', encoding='utf-8') as handle:
@@ -267,6 +308,7 @@ class RunContext:
         self.log(f'── 测试点 {point_id} 开始 ──')
 
     def end_point(self) -> None:
+        """退出测试点执行域，清空通道与产出声明。"""
         self._point_channel = None
         self._declared_produces = ()
 
@@ -293,6 +335,7 @@ class RunContext:
 
     @property
     def point_log_path(self) -> Path | None:
+        """当前测试点的日志文件路径；不在执行域内时返回 None。"""
         if self._point_channel is None:
             return None
         return self.report_dir / 'logs' / f'{self._point_channel}.log'
@@ -329,6 +372,7 @@ class RunContext:
 
     @property
     def playwright_dir(self) -> Path:
+        """Playwright 证据（截图、trace）存放目录。"""
         return self.report_dir / 'playwright'
 
     # ── 报告 ───────────────────────────────────────────────────
@@ -382,6 +426,14 @@ class RunContext:
         return getattr(self, '_payload', None)
 
     def _render_markdown(self, payload: dict[str, Any]) -> str:
+        """把报告载荷渲染为 Markdown 文本。
+
+        Args:
+            payload: 统一报告载荷。
+
+        Returns:
+            Markdown 文本。
+        """
         lines: list[str] = []
         lines.append(f'# 验收报告（{payload["run_name"]} / {payload["profile"]}）')
         lines.append('')

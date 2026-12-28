@@ -1,6 +1,4 @@
-"""
-Test utilities for Tenon functional tests.
-"""
+"""Tenon 功能测试的公共工具与测试基类。"""
 import base64
 import hashlib
 import uuid
@@ -23,13 +21,14 @@ def encrypt_transport_password(plaintext: str) -> str:
 
 
 def _group_key(name: str) -> str:
+    """从权限组名称推导稳定的权限组 key。"""
     if "(" in name and name.endswith(")"):
         return name[name.index("(") + 1 : -1]
     return name.lower().replace(" ", "_")
 
 
 def _test_get_user_id_from_request(request):
-    """Test override: extract user_id from JWT token in Authorization header."""
+    """测试替身：从 Authorization 头的 JWT 令牌中提取用户 ID。"""
     payload = getattr(request, 'jwt_payload', None)
     if payload:
         return payload.user_id
@@ -46,7 +45,7 @@ def _test_get_user_id_from_request(request):
 
 
 def _test_get_user_from_request(request_or_uid):
-    """Test override: get User object from JWT token or user ID."""
+    """测试替身：从 JWT 令牌或用户 ID 取得 User 对象。"""
     from src.apps.user_manager.models import User
     if isinstance(request_or_uid, int):
         return User.objects.filter(id=request_or_uid).first() or False
@@ -57,9 +56,10 @@ def _test_get_user_from_request(request_or_uid):
 
 
 class _BaseTestCaseMixin:
-    """Base test fixtures shared by transactional and non-transactional cases."""
+    """事务型与非事务型测试用例共享的基础夹具。"""
 
     def setUp(self):
+        """准备 APIClient、管理员与普通用户令牌，并打好权限查询补丁。"""
         self.client = APIClient()
         self.admin_user = None
         self.admin_token = None
@@ -69,7 +69,7 @@ class _BaseTestCaseMixin:
         self._patch_request_utils()
 
     def _patch_request_utils(self):
-        """Patch get_user_by_id to work in tests (api_permission decorator uses it)."""
+        """把 get_user_by_id 替换为测试实现（api_permission 装饰器依赖它）。"""
         self._patcher_user = patch(
             'src.apps.user_manager.util.userUtils.get_user_by_id',
             side_effect=_test_get_user_from_request
@@ -78,6 +78,7 @@ class _BaseTestCaseMixin:
         self.addCleanup(self._patcher_user.stop)
 
     def _setup_test_data(self):
+        """同步权限种子数据，创建管理员与普通用户并签发各自的访问令牌。"""
         from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
         from src.apps.permission_manager.services import PermissionSeedService
         from src.apps.user_manager.models import User
@@ -146,7 +147,7 @@ class _BaseTestCaseMixin:
             )
 
     def _init_screen_cache(self):
-        """Initialize screenUtil cache keys to prevent NoneType errors."""
+        """预置 screenUtil 缓存键，避免统计读取时出现 NoneType 错误。"""
         cache.set('screen:node_count', 0)
         cache.set('screen:user_count', 0)
         cache.set('screen:node_on_line_count', {})
@@ -154,9 +155,15 @@ class _BaseTestCaseMixin:
         cache.set('screen:node_tasking_count', {})
 
     def tearDown(self):
+        """清空缓存，避免用例间相互污染。"""
         cache.clear()
 
     def auth_client(self, token=None):
+        """给 APIClient 附加 Bearer 凭据，缺省使用管理员令牌。
+
+        Args:
+            token: 访问令牌；为空时使用管理员令牌。
+        """
         t = token or self.admin_token
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {t}')
 
@@ -170,6 +177,18 @@ class _BaseTestCaseMixin:
         return {f"encrypted_{field}": encrypt_transport_password(plaintext)}
 
     def create_user(self, username, email=None, password='Test@123456', permission_group=None, **kwargs):
+        """创建测试用户并按需绑定权限组。
+
+        Args:
+            username: 用户名。
+            email: 邮箱；缺省按用户名推导。
+            password: 明文密码，入库前加密。
+            permission_group: 权限组（对象、含 key/name 的对象或组标识）。
+            **kwargs: realName / disable / isNewUser / role 等覆盖项。
+
+        Returns:
+            新建的 User 对象。
+        """
         from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
         from src.apps.user_manager.models import User
         from src.util.passwordUtils import encrypt_password
@@ -203,9 +222,20 @@ class _BaseTestCaseMixin:
         return user
 
     def create_role(self, name, permissions=None, **kwargs):
+        """创建权限组的别名入口，语义与 create_permission_group 一致。"""
         return self.create_permission_group(name, permissions=permissions, **kwargs)
 
     def create_permission_group(self, name, permissions=None, **kwargs):
+        """创建或重置权限组，并重建其权限节点绑定。
+
+        Args:
+            name: 权限组名称，同时用于推导 key。
+            permissions: 权限码列表；为空时清空既有绑定。
+            **kwargs: creator / disable / builtin 覆盖项。
+
+        Returns:
+            保存后的 PermissionGroup 对象。
+        """
         from src.apps.permission_manager.models import GroupPermissionNode, PermissionCode, PermissionGroup
         role, _ = PermissionGroup.objects.get_or_create(
             key=_group_key(name),
@@ -240,6 +270,15 @@ class _BaseTestCaseMixin:
         return role
 
     def create_node(self, name=None, **kwargs):
+        """创建测试节点，缺省生成 UUID 与凭据字段。
+
+        Args:
+            name: 节点名称；缺省按 UUID 前缀生成。
+            **kwargs: uuid / token_hash / token_salt / description / creator 等覆盖项。
+
+        Returns:
+            新建的 Node 对象。
+        """
         from src.apps.node_manager.models import Node
         node_uuid = kwargs.get('uuid', str(uuid.uuid4()))
         salt = kwargs.get('token_salt', f'salt_{uuid.uuid4().hex[:8]}')
@@ -255,6 +294,7 @@ class _BaseTestCaseMixin:
         )
 
     def create_node_event(self, node, event_type='CPU', level='Warning', description='', **kwargs):
+        """为指定节点创建告警事件记录。"""
         from src.apps.node_manager.models import Node_Event
         return Node_Event.objects.create(
             node=node,
@@ -265,6 +305,7 @@ class _BaseTestCaseMixin:
         )
 
     def create_group(self, name, **kwargs):
+        """创建节点组（集群）。"""
         from src.apps.group.manager.models import Node_Group
         return Node_Group.objects.create(
             name=name,
@@ -273,6 +314,7 @@ class _BaseTestCaseMixin:
         )
 
     def create_setting(self, key, value, **kwargs):
+        """按 key 写入或更新系统设置项。"""
         from src.apps.setting.models import Settings
         obj, _ = Settings.objects.update_or_create(
             key=key,
@@ -285,6 +327,7 @@ class _BaseTestCaseMixin:
         return obj
 
     def create_audit(self, action, module, content='', **kwargs):
+        """创建审计日志记录。"""
         from src.apps.audit.models import Audit
         return Audit.objects.create(
             user=kwargs.get('user', self.admin_user),
@@ -294,6 +337,7 @@ class _BaseTestCaseMixin:
         )
 
     def create_message(self, title, content, **kwargs):
+        """创建通知消息并投递给指定用户。"""
         from src.apps.message.models import Message, UserMessage
         msg = Message.objects.create(title=title, content=content)
         UserMessage.objects.create(
@@ -304,13 +348,14 @@ class _BaseTestCaseMixin:
         return msg
 
     def _get_message_text(self, data):
-        """Extract message text from API response, handling i18n object format."""
+        """从 API 响应中提取消息文本，兼容 i18n 对象形态。"""
         msg = data.get('message', '')
         if isinstance(msg, dict):
             return msg.get('fallback', '')
         return msg
 
     def create_plugin(self, name, version='1.0.0', **kwargs):
+        """创建插件记录，缺省为禁用状态且保留空清单。"""
         from src.apps.plugin.models import Plugin
         return Plugin.objects.create(
             name=name,
@@ -344,7 +389,7 @@ class _BaseTestCaseMixin:
     },
 )
 class BaseTestCase(_BaseTestCaseMixin, TestCase):
-    """Base test case with APIClient and JWT auth helper."""
+    """带 APIClient 与 JWT 认证辅助的事务回滚测试基类。"""
 
 
 @override_settings(

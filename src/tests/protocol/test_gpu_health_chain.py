@@ -68,6 +68,7 @@ def _node_report() -> dict[str, object]:
     }
 
     def runner(argv):
+        """替身命令执行器：按 argv 关键字匹配预置输出。"""
         joined = " ".join(argv)
         for key, output in responses.items():
             if key in joined:
@@ -137,6 +138,7 @@ def test_collect_frame_passes_flat_request_id_to_node_parser() -> None:
     captured: dict[str, object] = {}
 
     def _fake_unary(self, node_uuid, full_method, req, resp_cls, **kwargs):
+        """替身 RPC 调用：捕获请求并返回成功响应。"""
         captured["req"] = req
         return diagnostics_pb2.CollectGpuHealthResponse(request_id=req.request_id, ok=True)
 

@@ -16,6 +16,7 @@ from src.acceptance.profiles import (
 
 
 def test_default_registry_validates() -> None:
+    """验证默认注册表声明自洽：依赖齐备、无环且关键参数在册。"""
     registry = build_default_registry()
     registry.validate()  # 依赖齐备且无环
     assert 'admin_password' in registry.names()
@@ -23,6 +24,7 @@ def test_default_registry_validates() -> None:
 
 
 def test_default_derivation_test_stack() -> None:
+    """验证 test-stack profile 下派生链（URL/镜像/目录/端口）正确联动。"""
     params = resolve_all(cli_params={'run_name': 'acc123'}, env={})
     assert params.values['profile'] == 'test-stack'
     # 派生链：端口 → URL / 镜像 tag / 工作目录
@@ -45,6 +47,7 @@ def test_default_derivation_test_stack() -> None:
 
 
 def test_derives_follow_external_ip_run_state() -> None:
+    """验证运行态中的 external_ip 会带动对外端点派生值更新。"""
     params = resolve_all(cli_params={}, env={},
                          run_state={'external_ip': '10.0.0.5'})
     assert params.values['s3_public_endpoint'] == '10.0.0.5:29000'
@@ -53,6 +56,7 @@ def test_derives_follow_external_ip_run_state() -> None:
 
 
 def test_env_layer_acceptance_convention() -> None:
+    """验证 ACCEPTANCE_ 前缀环境变量按约定覆盖参数并传导到派生值。"""
     params = resolve_all(cli_params={},
                          env={'ACCEPTANCE_PORT_PG': '25433'})
     assert params.values['port_pg'] == 25433
@@ -62,6 +66,7 @@ def test_env_layer_acceptance_convention() -> None:
 
 
 def test_cli_beats_env() -> None:
+    """验证命令行参数优先级高于环境变量。"""
     params = resolve_all(cli_params={'port_pg': '25434'},
                          env={'ACCEPTANCE_PORT_PG': '25433'})
     assert params.values['port_pg'] == 25434
@@ -102,6 +107,7 @@ def test_suite_params_unknown_key_fails_fast() -> None:
 
 
 def test_dev_profile_overrides() -> None:
+    """验证 dev profile 覆盖端口与节点模式，且 test-stack 无额外默认值。"""
     params = resolve_all(cli_params={'profile': 'dev'}, env={})
     assert params.values['port_nginx'] == 8000
     assert params.values['port_panel'] == 8000
@@ -111,6 +117,7 @@ def test_dev_profile_overrides() -> None:
 
 
 def test_profile_yaml_beats_builtin_defaults() -> None:
+    """验证 profile YAML 覆盖内置默认值并带动派生值。"""
     with tempfile.TemporaryDirectory() as tmp:
         profile = Path(tmp) / 'profile.yml'
         profile.write_text('port_nginx: 8081\n', encoding='utf-8')
@@ -120,6 +127,7 @@ def test_profile_yaml_beats_builtin_defaults() -> None:
 
 
 def test_scaffold_credentials_masked() -> None:
+    """验证敏感凭据在展示副本中被掩码，不泄漏明文。"""
     params = resolve_all(cli_params={}, env={})
     registry = build_default_registry()
     assert 'admin_password' in params.sensitive
@@ -129,6 +137,7 @@ def test_scaffold_credentials_masked() -> None:
 
 
 def test_run_name_pattern_enforced() -> None:
+    """验证 run_name 的字符集与长度约束被强制执行。"""
     with pytest.raises(ParamError):
         resolve_all(cli_params={'run_name': 'Bad-Name'}, env={})
     with pytest.raises(ParamError):
@@ -136,6 +145,7 @@ def test_run_name_pattern_enforced() -> None:
 
 
 def test_choice_enforced_for_modes() -> None:
+    """验证枚举型参数拒绝枚举外的取值。"""
     with pytest.raises(ParamError, match='枚举'):
         resolve_all(cli_params={'node_cpu_mode': 'docker'}, env={})
 
@@ -150,10 +160,12 @@ def test_probe_runs_after_its_dependencies() -> None:
     seen: dict[str, object] = {}
 
     def probe_install_state(view: ResolutionView) -> str:
+        """替身探测器：记录面板 API 派生值是否已入视图。"""
         seen['panel_api_url'] = view.get('panel_api_url')
         return 'installed'
 
     def probe_totp(view: ResolutionView) -> None:
+        """替身探测器：记录数据库访问派生值是否已入视图。"""
         seen['db_access_port'] = view.get('db_access_port')
         seen['db_access_host'] = view.get('db_access_host')
         return None

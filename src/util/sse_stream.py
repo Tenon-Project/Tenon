@@ -1,3 +1,5 @@
+"""SSE 事件流工具：进程内订阅、Redis 跨进程桥接与流式响应构造。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -17,13 +19,26 @@ from django.http import StreamingHttpResponse
 
 
 class _AsyncSubscriber:
+    """异步订阅者：以有界队列承接事件并跨线程安全投递。"""
+
     def __init__(self, loop: asyncio.AbstractEventLoop):
+        """绑定目标事件循环并创建有界事件队列。
+
+        Args:
+            loop: 订阅者所在的 asyncio 事件循环。
+        """
         self.loop = loop
         self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=100)
         self.closed = False
 
     def publish(self, item: tuple[str, Any]) -> None:
+        """线程安全地投递一条事件，队列满或循环已关闭时静默丢弃。
+
+        Args:
+            item: (event, data) 二元组。
+        """
         def _put() -> None:
+            """在事件循环线程内入队事件，已关闭或队列满时丢弃。"""
             if self.closed:
                 return
             try:
@@ -37,6 +52,7 @@ class _AsyncSubscriber:
             pass
 
     def close(self) -> None:
+        """标记订阅者已关闭，后续投递直接丢弃。"""
         self.closed = True
 
 
@@ -46,10 +62,15 @@ SSE_EVENT_ID_FIELD = "_sse_event_id"
 
 
 def publish_sse_event(channel: str, event: str, data: Any) -> None:
-    """Publish an event to in-process SSE subscribers.
+    """向进程内 SSE 订阅者推送事件。
 
-    This is a local fallback for ASGI deployments where django-eventstream's
-    GRIP request object is not present.
+    Args:
+        channel: 频道名。
+        event: 事件名。
+        data: 事件数据。
+
+    Note:
+        这是 ASGI 部署下 django-eventstream 的 GRIP 请求对象不存在时的本地兜底。
     """
     with _SUBSCRIBERS_LOCK:
         subscribers = list(_SUBSCRIBERS.get(channel, ()))
@@ -71,6 +92,11 @@ _bridge_lock = threading.Lock()
 
 
 def _bridge_redis_client():
+    """按 EVENTSTREAM_REDIS 配置创建桥接用 Redis 客户端。
+
+    Returns:
+        Redis 客户端实例。
+    """
     import redis
     from django.conf import settings
 
@@ -79,6 +105,13 @@ def _bridge_redis_client():
 
 
 def _bridge_publish(channel: str, event: str, data: Any) -> None:
+    """经 Redis pub/sub 将事件转发给其他进程。
+
+    Args:
+        channel: 频道名。
+        event: 事件名。
+        data: 事件数据。
+    """
     try:
         message = json.dumps({"origin": _BRIDGE_ORIGIN, "channel": channel, "event": event, "data": data}, ensure_ascii=False)
         _bridge_redis_client().publish(_BRIDGE_CHANNEL, message)
@@ -88,6 +121,7 @@ def _bridge_publish(channel: str, event: str, data: Any) -> None:
 
 
 def _bridge_listen_forever() -> None:
+    """持续监听桥接频道并忽略本进程自身发出的消息。"""
     while True:
         try:
             pubsub = _bridge_redis_client().pubsub(ignore_subscribe_messages=True)
@@ -115,7 +149,15 @@ def ensure_sse_bridge_listener() -> None:
 
 
 def attach_sse_event_id(data: Any, *, event_id: str | None = None) -> Any:
-    """Return a payload copy with a stable event id when the payload is a dict."""
+    """为字典载荷附加稳定的事件 ID，便于客户端去重。
+
+    Args:
+        data: 原始载荷。
+        event_id: 显式事件 ID，留空则自动生成。
+
+    Returns:
+        含 ``_sse_event_id`` 的载荷副本；非字典载荷原样返回。
+    """
     if not isinstance(data, dict):
         return data
     payload = dict(data)
@@ -132,14 +174,24 @@ def publish_compatible_sse_event(
     log_prefix: str = "SSE",
     django_send_event: Callable[[str, str, Any], Any] | None = None,
 ) -> Any:
-    """Publish an SSE event to both supported transport backends.
+    """向两种受支持的 SSE 传输后端同时推送事件。
 
-    ``django-eventstream`` handles GRIP-enabled requests, while
-    ``streaming_sse_response`` uses the in-process subscriber registry for
-    plain ASGI/dev deployments. During the migration period both transports can
-    exist in different deployments, so producers publish to both backends. Dict
-    payloads receive a shared ``_sse_event_id`` so clients can safely ignore
-    duplicate delivery if both paths are observed.
+    Args:
+        channel: 频道名。
+        event: 事件名。
+        data: 事件数据。
+        logger: 失败时使用的日志器，可为 None。
+        log_prefix: 日志前缀。
+        django_send_event: 显式指定的 django-eventstream 发送函数。
+
+    Returns:
+        已附加事件 ID 的载荷。
+
+    Note:
+        ``django-eventstream`` 处理启用 GRIP 的请求，而
+        ``streaming_sse_response`` 使用进程内订阅注册表服务普通 ASGI/开发部署。
+        迁移期两套传输可能同时存在于不同部署中，因此生产方双发。字典载荷会带上
+        共享的 ``_sse_event_id``，客户端观察到重复投递时可安全忽略。
     """
     payload = attach_sse_event_id(data)
     send_event = django_send_event
@@ -164,6 +216,15 @@ def publish_compatible_sse_event(
 
 
 def _format_sse_event(event: str, data: Any) -> str:
+    """将事件与数据编码为 SSE 协议文本块。
+
+    Args:
+        event: 事件名。
+        data: 事件数据，字符串原样输出，其余序列化为 JSON。
+
+    Returns:
+        以空行结尾的 SSE 文本块。
+    """
     if isinstance(data, str):
         payload = data
     else:
@@ -179,6 +240,16 @@ def _event_iterator(
     *,
     poll_seconds: float = 1.0,
 ) -> Iterator[str]:
+    """同步上下文的事件流生成器，按心跳间隔输出保活帧。
+
+    Args:
+        channel: 频道名。
+        heartbeat_seconds: 心跳间隔秒数。
+        poll_seconds: 队列轮询间隔秒数。
+
+    Yields:
+        SSE 协议文本块。
+    """
     heartbeat_interval = max(float(heartbeat_seconds), 0.001)
     poll_interval = max(min(float(poll_seconds), heartbeat_interval), 0.001)
     subscriber: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=100)
@@ -216,6 +287,16 @@ async def _async_event_iterator(
     *,
     poll_seconds: float = 1.0,
 ):
+    """异步上下文的事件流生成器，按心跳间隔输出保活帧。
+
+    Args:
+        channel: 频道名。
+        heartbeat_seconds: 心跳间隔秒数。
+        poll_seconds: 队列轮询间隔秒数。
+
+    Yields:
+        SSE 协议文本块。
+    """
     heartbeat_interval = max(float(heartbeat_seconds), 0.001)
     poll_interval = max(min(float(poll_seconds), heartbeat_interval), 0.001)
     subscriber = _AsyncSubscriber(asyncio.get_running_loop())
@@ -256,6 +337,18 @@ def streaming_sse_response(
     poll_seconds: float = 1.0,
     async_stream: bool | None = None,
 ) -> StreamingHttpResponse:
+    """构造订阅型 SSE 流式响应。
+
+    Args:
+        channel: 频道名。
+        request: 当前请求，用于判定是否 ASGI。
+        heartbeat_seconds: 心跳间隔秒数。
+        poll_seconds: 队列轮询间隔秒数。
+        async_stream: 显式指定是否使用异步生成器，留空则按请求类型判定。
+
+    Returns:
+        文本事件流格式的流式响应。
+    """
     if async_stream is None:
         try:
             request.scope
@@ -289,13 +382,28 @@ async def _producer_event_iterator(
 ):
     """按连接生成专属事件：连接时、频道有变更时、以及每 interval_seconds 运行一次 producer。
 
-    producer 是同步函数（可访问 DB），在线程中执行；返回需要推送给**本连接**的 (event, data) 列表。
-    频道事件只作为“唤醒信号”，数据不经共享频道广播，因此可安全携带按用户权限过滤的内容。
+    Args:
+        channel: 频道名，仅作唤醒信号使用。
+        producer: 同步函数（可访问 DB），返回需要推送给本连接的 (event, data) 列表。
+        interval_seconds: producer 的常规运行间隔。
+        min_interval_seconds: 两次 producer 运行之间的最小间隔。
+
+    Yields:
+        SSE 协议文本块。
+
+    Note:
+        producer 在线程中执行；频道事件只作为“唤醒信号”，数据不经共享频道广播，
+        因此可安全携带按用户权限过滤的内容。
     """
     from asgiref.sync import sync_to_async
     from django.db import close_old_connections
 
     def _run() -> list[tuple[str, Any]]:
+        """在工作线程中执行 producer，并保证数据库连接回收。
+
+        Returns:
+            producer 返回的事件列表。
+        """
         close_old_connections()
         try:
             return producer()
@@ -348,6 +456,17 @@ def streaming_sse_producer_response(
     interval_seconds: float = 10.0,
     min_interval_seconds: float = 1.0,
 ) -> StreamingHttpResponse:
+    """构造按连接轮询 producer 的 SSE 流式响应。
+
+    Args:
+        channel: 频道名，仅作唤醒信号使用。
+        producer: 同步函数，返回本连接需要推送的事件列表。
+        interval_seconds: producer 的常规运行间隔。
+        min_interval_seconds: 两次运行之间的最小间隔。
+
+    Returns:
+        文本事件流格式的流式响应。
+    """
     ensure_sse_bridge_listener()
     response = StreamingHttpResponse(
         _producer_event_iterator(
@@ -384,14 +503,28 @@ async def _polling_event_iterator(
 ):
     """按固定间隔在受限线程中执行 producer，非阻塞地推送 SSE。
 
-    producer 为同步函数（可安全访问 ORM），在 ``sync_to_async`` 线程中执行，
-    不会占用事件循环；等待改用 ``asyncio.sleep``，因此单连接不再长期占用
-    同步工作线程（Daphne 下的线程池耗尽风险）。
+    Args:
+        producer: 同步轮询函数，返回本次快照与结束标记。
+        interval_seconds: 两轮轮询之间的间隔。
+        max_duration_seconds: 单连接最长持续时间。
+
+    Yields:
+        SSE 协议文本块。
+
+    Note:
+        producer 为同步函数（可安全访问 ORM），在 ``sync_to_async`` 线程中执行，
+        不会占用事件循环；等待改用 ``asyncio.sleep``，因此单连接不再长期占用
+        同步工作线程（Daphne 下的线程池耗尽风险）。
     """
     from asgiref.sync import sync_to_async
     from django.db import close_old_connections
 
     def _run() -> SSEPollResult:
+        """在工作线程中执行轮询 producer，并保证数据库连接回收。
+
+        Returns:
+            producer 返回的轮询结果。
+        """
         close_old_connections()
         try:
             return producer()
@@ -425,8 +558,17 @@ def _polling_event_iterator_sync(
 ) -> Iterator[str]:
     """同步上下文（WSGI/测试客户端）的轮询 SSE 生成器。
 
-    ASGI 生产部署走 :func:`_polling_event_iterator` 的异步路径；同步路径仅用于
-    没有事件循环的运行环境，保持流式响应语义与终态结束行为一致。
+    Args:
+        producer: 同步轮询函数，返回本次快照与结束标记。
+        interval_seconds: 两轮轮询之间的间隔。
+        max_duration_seconds: 单连接最长持续时间。
+
+    Yields:
+        SSE 协议文本块。
+
+    Note:
+        ASGI 生产部署走 :func:`_polling_event_iterator` 的异步路径；同步路径仅用于
+        没有事件循环的运行环境，保持流式响应语义与终态结束行为一致。
     """
     from django.db import close_old_connections
 
@@ -502,6 +644,14 @@ def polling_sse_response(
 
 
 def supports_grip_response(request) -> bool:
+    """判断请求是否具备 django-eventstream 的 GRIP 能力。
+
+    Args:
+        request: 当前请求对象。
+
+    Returns:
+        存在 ``grip`` 属性返回 True，否则返回 False。
+    """
     try:
         request.grip
     except AttributeError:
@@ -510,6 +660,11 @@ def supports_grip_response(request) -> bool:
 
 
 async def _wait_for_http_disconnect(receive) -> None:
+    """等待 ASGI 的 http.disconnect 消息。
+
+    Args:
+        receive: ASGI receive 回调。
+    """
     while True:
         message = await receive()
         if message.get("type") == "http.disconnect":
@@ -517,6 +672,18 @@ async def _wait_for_http_disconnect(receive) -> None:
 
 
 async def _send_asgi_sse_chunk(send, chunk: str) -> bool:
+    """向 ASGI send 回调写出一个 SSE 数据块。
+
+    Args:
+        send: ASGI send 回调。
+        chunk: 待写出的文本块。
+
+    Returns:
+        写出成功返回 True；连接异常返回 False。
+
+    Raises:
+        asyncio.CancelledError: 任务被取消时向上传播。
+    """
     try:
         await send(
             {
@@ -541,12 +708,20 @@ async def serve_sse_asgi(
     heartbeat_seconds: int = 20,
     poll_seconds: float = 1.0,
 ) -> None:
-    """Serve an SSE channel directly as ASGI and listen for disconnects.
+    """以原生 ASGI 方式直接服务一个 SSE 频道并监听断开。
 
-    Django 4.2's ASGI handler streams ``StreamingHttpResponse`` by awaiting
-    the response iterator and doesn't expose ``http.disconnect`` to the view.
-    Native ASGI handling keeps dev-server reloads and browser disconnects from
-    leaving long-running SSE response tasks behind.
+    Args:
+        scope: ASGI 连接作用域。
+        receive: ASGI receive 回调。
+        send: ASGI send 回调。
+        channel: 频道名。
+        heartbeat_seconds: 心跳间隔秒数。
+        poll_seconds: 队列轮询间隔秒数。
+
+    Note:
+        Django 4.2 的 ASGI handler 通过 await 响应迭代器来流式输出
+        ``StreamingHttpResponse``，不会把 ``http.disconnect`` 暴露给视图。
+        原生 ASGI 处理可避免开发服务器热重载与浏览器断开后残留长任务。
     """
     heartbeat_interval = max(float(heartbeat_seconds), 0.001)
     poll_interval = max(min(float(poll_seconds), heartbeat_interval), 0.001)

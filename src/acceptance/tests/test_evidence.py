@@ -22,6 +22,7 @@ from src.acceptance.profiles import build_default_registry
 
 
 def _params(**extra: Any) -> ResolvedParams:
+    """构造带敏感标记与浏览器无关键的最小参数集。"""
     values: dict[str, Any] = {
         'run_name': 'rt1',
         'profile': 'test-stack',
@@ -40,6 +41,7 @@ def _params(**extra: Any) -> ResolvedParams:
 
 
 def test_ledger_record_duplicate_and_reload(tmp_path: Path) -> None:
+    """验证台账重复登记被拒、标记回收后可正确重载。"""
     ledger = ResourceLedger(tmp_path / 'ledger.json')
     ledger.record('node', 'uuid-1', detail='cpu:n1', cleanup='随栈卷回收')
     with pytest.raises(ValueError, match='重复登记'):
@@ -55,12 +57,14 @@ def test_ledger_record_duplicate_and_reload(tmp_path: Path) -> None:
 
 
 def test_ledger_corrupt_file_yields_empty(tmp_path: Path) -> None:
+    """验证台账文件损坏时降级为空台账而非崩溃。"""
     path = tmp_path / 'ledger.json'
     path.write_text('not-json', encoding='utf-8')
     assert ResourceLedger(path).entries() == ()
 
 
 def test_ledger_entry_shape() -> None:
+    """验证台账条目序列化字段完整且默认状态为 active。"""
     entry = LedgerEntry(kind='image', name='tenon-django:rt1')
     payload = entry.to_dict()
     assert payload['kind'] == 'image'
@@ -69,6 +73,7 @@ def test_ledger_entry_shape() -> None:
 
 
 def test_write_params_files_subset_and_mode(tmp_path: Path) -> None:
+    """验证参数文件权限为 0600，且浏览器桥仅含白名单键。"""
     resolved = _params()
     ctx = RunContext(tmp_path / 'work', tmp_path / 'report',
                      resolved, build_default_registry())
@@ -113,6 +118,7 @@ def test_write_params_files_includes_produced(tmp_path: Path) -> None:
 
 
 def test_write_report_markdown_and_json(tmp_path: Path) -> None:
+    """验证统一报告的 Markdown 与 JSON 双形态及其判定口径。"""
     from src.acceptance.evidence import PointResult
 
     ctx = RunContext(tmp_path / 'work', tmp_path / 'report',
@@ -216,6 +222,7 @@ def test_write_report_items_with_page_loads(tmp_path: Path) -> None:
 
 
 def test_log_appends_console(tmp_path: Path) -> None:
+    """验证运行日志追加写入 console.log。"""
     ctx = RunContext(tmp_path / 'work', tmp_path / 'report',
                      _params(), build_default_registry())
     ctx.log('一行日志')
@@ -231,6 +238,7 @@ def test_compute_summary_and_verdict() -> None:
     )
 
     def _p(status: str) -> PointResult:
+        """构造指定状态的测试点结果。"""
         return PointResult('p', '点', 'op', status)
 
     all_skipped = compute_summary([_p('skipped'), _p('skipped')])

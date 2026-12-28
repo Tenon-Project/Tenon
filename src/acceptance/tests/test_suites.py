@@ -14,6 +14,7 @@ from src.acceptance.suites import (
 
 
 def _registry():
+    """返回默认参数注册表。"""
     return build_default_registry()
 
 
@@ -37,6 +38,7 @@ points:
 
 
 def test_host_suite_shape() -> None:
+    """验证内置宿主套件的测试点构成、前置声明与超时预算。"""
     suite = load_suite(None)
     assert suite.id == 'host'
     ids = [point.id for point in suite.points]
@@ -102,6 +104,7 @@ def test_load_suite_unknown_id_fails_fast() -> None:
 
 
 def test_yaml_suite_loads(tmp_path: Path) -> None:
+    """验证插件域 YAML 套件可被正确加载为套件声明。"""
     path = tmp_path / 'suite.yml'
     path.write_text(_YAML, encoding='utf-8')
     suite = load_suite(path)
@@ -152,6 +155,7 @@ def test_yaml_suite_params_unknown_rejected(tmp_path: Path) -> None:
 
 
 def test_yaml_unknown_op_rejected(tmp_path: Path) -> None:
+    """验证 YAML 中引用未注册运维动作时被拒绝。"""
     path = tmp_path / 's.yml'
     path.write_text('id: x\ntitle: x\npoints:\n'
                     '  - kind: op\n    id: nope\n    op: nope\n',
@@ -161,6 +165,7 @@ def test_yaml_unknown_op_rejected(tmp_path: Path) -> None:
 
 
 def test_yaml_unknown_kind_rejected(tmp_path: Path) -> None:
+    """验证 YAML 中非法测试点类型被拒绝。"""
     path = tmp_path / 's.yml'
     path.write_text('id: x\ntitle: x\npoints:\n'
                     '  - kind: magic\n    id: a\n', encoding='utf-8')
@@ -179,6 +184,7 @@ def test_yaml_phases_key_rejected(tmp_path: Path) -> None:
 
 
 def test_yaml_empty_or_malformed_rejected(tmp_path: Path) -> None:
+    """验证空测试点、缺 id 与非映射载荷均被拒绝。"""
     path = tmp_path / 's.yml'
     path.write_text('id: x\ntitle: x\npoints: []\n', encoding='utf-8')
     with pytest.raises(ValueError, match='无测试点'):
@@ -193,6 +199,7 @@ def test_yaml_empty_or_malformed_rejected(tmp_path: Path) -> None:
 
 
 def test_yaml_browser_requires_config_and_title(tmp_path: Path) -> None:
+    """验证浏览器测试点必须同时具备 config、spec 与 test_title。"""
     path = tmp_path / 's.yml'
     path.write_text('id: x\ntitle: x\npoints:\n'
                     '  - kind: browser\n    id: a\n', encoding='utf-8')
@@ -212,6 +219,7 @@ def test_yaml_browser_requires_config_and_title(tmp_path: Path) -> None:
 
 
 def test_yaml_on_failure_invalid_rejected(tmp_path: Path) -> None:
+    """验证非法 on_failure 被拒绝且三种合法策略均可解析。"""
     path = tmp_path / 's.yml'
     path.write_text('id: x\ntitle: x\npoints:\n'
                     '  - id: a\n    kind: op\n    op: node_health\n'
@@ -228,6 +236,7 @@ def test_yaml_on_failure_invalid_rejected(tmp_path: Path) -> None:
 
 
 def test_yaml_timeout_ms_must_be_positive_int(tmp_path: Path) -> None:
+    """验证 timeout_ms 只接受正整数并正确保留合法值。"""
     for bad in (0, -1, '30000', 1.5):
         with pytest.raises(ValueError, match='timeout_ms'):
             spec_from_yaml({'id': 'x', 'title': 'x',
@@ -242,6 +251,7 @@ def test_yaml_timeout_ms_must_be_positive_int(tmp_path: Path) -> None:
 
 
 def test_validate_suite_duplicate_point_ids() -> None:
+    """验证套件内重复测试点 ID 被拒绝。"""
     spec = SuiteSpec(
         id='x', title='x', description='',
         points=(PointSpec('a', 'op', '甲', op='node_health'),
@@ -251,6 +261,7 @@ def test_validate_suite_duplicate_point_ids() -> None:
 
 
 def test_validate_suite_unknown_dep_rejected() -> None:
+    """验证 depends 引用不存在的测试点时被拒绝。"""
     spec = SuiteSpec(
         id='x', title='x', description='',
         points=(PointSpec('a', 'op', '甲', op='node_health'),

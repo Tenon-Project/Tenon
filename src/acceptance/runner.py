@@ -68,6 +68,17 @@ def _exec(cmd: list[str], cwd: str, env: dict[str, str],
 
 
 def _viewport_size(value: str) -> tuple[int, int]:
+    """把 ``宽x高`` 文本解析为视口尺寸。
+
+    Args:
+        value: 形如 ``1280x720`` 的文本。
+
+    Returns:
+        (宽, 高) 二元组。
+
+    Raises:
+        PointError: 文本格式非法时抛出。
+    """
     try:
         width_text, height_text = value.lower().split('x')
         return int(width_text), int(height_text)
@@ -76,6 +87,15 @@ def _viewport_size(value: str) -> tuple[int, int]:
 
 
 def _missing_requires(params: ResolvedParams, requires: tuple[str, ...]) -> list[str]:
+    """筛出前置要求中缺失或为空白的参数名。
+
+    Args:
+        params: 已解析参数。
+        requires: 前置参数名列表。
+
+    Returns:
+        缺失参数名列表。
+    """
     missing: list[str] = []
     for name in requires:
         if name in params.missing:
@@ -111,6 +131,12 @@ class Runner:
     """按测试点调度套件并把结果汇入统一报告。"""
 
     def __init__(self, repo_root: Path, web_develop_dir: Path | None = None) -> None:
+        """绑定仓库根与前端目录。
+
+        Args:
+            repo_root: 仓库根目录。
+            web_develop_dir: 前端目录，留空则取仓库根下的 web_develop。
+        """
         self.repo_root = repo_root
         self.web_develop_dir = web_develop_dir or (repo_root / 'web_develop')
 
@@ -186,6 +212,16 @@ class Runner:
 
     def _run_point(self, ctx: RunContext, params: ResolvedParams,
                    point: PointSpec) -> PointResult:
+        """执行单个测试点并汇总为点结果。
+
+        Args:
+            ctx: 运行上下文。
+            params: 已解析参数。
+            point: 测试点声明。
+
+        Returns:
+            该测试点的执行结果。
+        """
         ctx.begin_point(point.id, point.produces)
         started = time.monotonic()
         try:
@@ -236,6 +272,7 @@ class Runner:
         box: dict[str, Any] = {}
 
         def _work() -> None:
+            """在工作线程中执行运维函数，异常回传到共享盒子。"""
             try:
                 box['detail'] = fn(ctx, params)
             except BaseException as exc:  # noqa: BLE001 - 跨线程传递异常
@@ -409,6 +446,14 @@ class Runner:
 
 
 def _rel_log(ctx: RunContext) -> str:
+    """返回当前测试点日志相对报告目录的路径。
+
+    Args:
+        ctx: 运行上下文。
+
+    Returns:
+        相对路径；不在测试点执行域内时返回空串。
+    """
     path = ctx.point_log_path
     if path is None:
         return ''
@@ -435,7 +480,7 @@ def _apply_failure_policy(ctx: RunContext, point: PointSpec, trigger: str,
                 other.id, other.title, other.kind, POINT_ABORTED,
                 f'测试点 {trigger} 失败，策略 abort 终止本轮',
                 skip_reason=f'aborted-by:{trigger}'))
-        else:  # skip
+        else:  # 其余策略一律按 skip 处理
             results.append(PointResult(
                 other.id, other.title, other.kind, POINT_SKIPPED,
                 f'测试点 {trigger} 失败，策略 skip 跳过剩余',

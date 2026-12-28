@@ -1,1 +1,1 @@
-"""Test package namespace."""
+"""测试包命名空间。"""

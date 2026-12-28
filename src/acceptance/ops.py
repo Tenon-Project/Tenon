@@ -29,6 +29,19 @@ class OpsError(RuntimeError):
 
 
 def _container(ctx: RunContext, params: ResolvedParams, service: str) -> str:
+    """从栈回执中取出指定服务的容器名。
+
+    Args:
+        ctx: 运行上下文。
+        params: 已解析参数。
+        service: 服务名。
+
+    Returns:
+        容器名。
+
+    Raises:
+        OpsError: 栈回执中缺少该服务容器名时抛出。
+    """
     from pathlib import Path
 
     receipt = read_receipt(Path(str(params.get('work_dir', 'work')))) or {}

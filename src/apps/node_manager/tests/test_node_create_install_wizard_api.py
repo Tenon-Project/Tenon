@@ -273,10 +273,14 @@ class NodeWizardApiTests(BaseTestCase):
         self.auth_client()
 
         class FakeSession:
+            """替身 SSH 会话：脚本化指纹与各步执行结果。"""
+
             def host_fingerprint(self) -> str:
+                """替身指纹读取：返回固定伪指纹。"""
                 return "SHA256:fakefingerprint123"
 
             async def run(self, step: str, command: str, timeout: int = 10) -> InstallStepResult:
+                """替身命令执行：提权步骤返回可预期的成功与失败结果。"""
                 if step == "privilege_check_uid":
                     return InstallStepResult(step, True, "1000")
                 if step == "privilege_check_sudo":
@@ -284,9 +288,11 @@ class NodeWizardApiTests(BaseTestCase):
                 return InstallStepResult(step, True, "")
 
             async def run_stdin(self, step: str, command: str, stdin_text: str, timeout: int = 10) -> InstallStepResult:
+                """替身标准输入执行：固定返回口令错误。"""
                 return InstallStepResult(step, False, "incorrect password")
 
             async def close(self) -> None:
+                """替身关闭：无副作用。"""
                 return None
 
         fake_session = FakeSession()

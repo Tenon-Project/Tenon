@@ -38,6 +38,17 @@ _SHA512_HEX_LEN = 128
 
 
 def _coerce_wire_bytes(wire_bytes: bytes | bytearray | memoryview) -> bytes:
+    """将任意 bytes-like 载荷统一转换为不可变 bytes。
+
+    Args:
+        wire_bytes: 原始序列化字节，可为 bytes、bytearray 或 memoryview。
+
+    Returns:
+        转换后的不可变 bytes。
+
+    Raises:
+        TypeError: 入参不是 bytes-like 对象时抛出。
+    """
     if isinstance(wire_bytes, bytes):
         return wire_bytes
     if isinstance(wire_bytes, (bytearray, memoryview)):
@@ -46,12 +57,35 @@ def _coerce_wire_bytes(wire_bytes: bytes | bytearray | memoryview) -> bytes:
 
 
 def _canonical_message(full_method: str, ts: str, nonce: str, wire_bytes: bytes) -> bytes:
+    """拼装参与签名的规范化消息串。
+
+    Args:
+        full_method: gRPC 完整方法名。
+        ts: 请求时间戳字符串。
+        nonce: 防重放随机串。
+        wire_bytes: 原始序列化字节。
+
+    Returns:
+        UTF-8 编码后的规范化消息字节串。
+    """
     payload_sha512 = hashlib.sha512(wire_bytes).hexdigest()
     return f"{full_method}:{ts}:{nonce}:{payload_sha512}".encode("utf-8")
 
 
 def sign_proto_envelope(node_token: str, full_method: str, wire_bytes: bytes) -> dict[str, str]:
-    """为 Protobuf 序列化载荷生成 gRPC metadata HMAC-SHA512 签名头。"""
+    """为 Protobuf 序列化载荷生成 gRPC metadata HMAC-SHA512 签名头。
+
+    Args:
+        node_token: 共享签名密钥。
+        full_method: gRPC 完整方法名。
+        wire_bytes: 已序列化的请求字节。
+
+    Returns:
+        含时间戳、nonce 与签名摘要的 metadata 字典。
+
+    Raises:
+        ValueError: node_token 或 full_method 为空时抛出。
+    """
     if not isinstance(node_token, str) or not node_token:
         raise ValueError("node_token 不能为空")
     if not isinstance(full_method, str) or not full_method:
@@ -70,7 +104,16 @@ def sign_proto_envelope(node_token: str, full_method: str, wire_bytes: bytes) ->
 
 
 def _claim_nonce(nonce_scope: str, full_method: str, nonce: str) -> bool:
-    """原子占领签名 nonce；返回 False 表示重放或缓存后端不可用（fail-closed）。"""
+    """原子占领签名 nonce；返回 False 表示重放或缓存后端不可用（fail-closed）。
+
+    Args:
+        nonce_scope: 重放缓存隔离域。
+        full_method: gRPC 完整方法名。
+        nonce: 待占用的随机串。
+
+    Returns:
+        占用成功返回 True；重放或后端异常返回 False。
+    """
     scope_hash = hashlib.sha256(nonce_scope.encode("utf-8")).hexdigest()[:16]
     method_hash = hashlib.sha256(full_method.encode("utf-8")).hexdigest()[:16]
     nonce_hash = hashlib.sha256(nonce.encode("utf-8")).hexdigest()[:32]
@@ -97,7 +140,18 @@ def verify_proto_envelope(
     metadata: Mapping[str, str],
     nonce_scope: str,
 ) -> bool:
-    """校验 Protobuf 信封 HMAC-SHA512 签名、时间窗与防重放 nonce。"""
+    """校验 Protobuf 信封 HMAC-SHA512 签名、时间窗与防重放 nonce。
+
+    Args:
+        node_token: 共享签名密钥。
+        full_method: gRPC 完整方法名。
+        wire_bytes: 已序列化的请求字节。
+        metadata: gRPC metadata 键值对。
+        nonce_scope: 重放缓存隔离域。
+
+    Returns:
+        签名、时间窗与防重放全部通过时返回 True，否则返回 False。
+    """
     if not isinstance(node_token, str) or not node_token:
         return False
     if not isinstance(full_method, str) or not full_method:

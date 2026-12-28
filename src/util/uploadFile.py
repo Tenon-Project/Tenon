@@ -1,3 +1,5 @@
+"""分块上传、内容寻址合并与临时文件有界清理工具。"""
+
 import hashlib
 import fcntl
 import os
@@ -33,6 +35,14 @@ class UploadTempCleanupResult:
 
 
 def _safe_upload_file_name(file_name: str) -> str | None:
+    """校验并规范化用户上传文件名，阻断路径穿越。
+
+    Args:
+        file_name: 原始文件名。
+
+    Returns:
+        合法时返回截断到 255 字符的文件名；非法时返回 None。
+    """
     if not isinstance(file_name, str):
         return None
     file_name = file_name.replace("\x00", "").strip()
@@ -49,6 +59,14 @@ def _safe_upload_file_name(file_name: str) -> str | None:
 
 
 def _safe_chunk_hash(chunk_hash: str) -> str | None:
+    """校验分片哈希是否为 64 位十六进制字符串。
+
+    Args:
+        chunk_hash: 原始哈希字符串。
+
+    Returns:
+        合法时返回小写哈希；非法时返回 None。
+    """
     if not isinstance(chunk_hash, str):
         return None
     chunk_hash = chunk_hash.strip()
@@ -58,6 +76,15 @@ def _safe_chunk_hash(chunk_hash: str) -> str | None:
 
 
 def _safe_child_path(base_path: str, file_name: str) -> str | None:
+    """解析基准目录下的子文件真实路径并校验未越界。
+
+    Args:
+        base_path: 基准目录。
+        file_name: 子文件相对名。
+
+    Returns:
+        安全时返回真实路径；逃逸基准目录时返回 None。
+    """
     base = os.path.realpath(base_path)
     target = os.path.realpath(os.path.join(base, file_name))
     try:
@@ -69,6 +96,11 @@ def _safe_child_path(base_path: str, file_name: str) -> str | None:
 
 
 def _ensure_directory(path: str) -> None:
+    """以 0700 权限确保目录存在。
+
+    Args:
+        path: 目标目录路径。
+    """
     os.makedirs(path, mode=0o700, exist_ok=True)
 
 
@@ -102,6 +134,14 @@ def _file_lock(lock_path: str, *, blocking: bool = True):
 
 
 def _chunk_path(chunk_hash: str) -> str | None:
+    """返回分片暂存文件路径。
+
+    Args:
+        chunk_hash: 分片 SHA-256 哈希。
+
+    Returns:
+        安全时返回 ``<hash>.tmp`` 路径；非法时返回 None。
+    """
     return _safe_child_path(TEMP_DIR, f"{chunk_hash}.tmp")
 
 
@@ -126,6 +166,15 @@ def _candidate_lock_path(path: str) -> str:
 
 
 def _is_old_regular_file(path: str, *, cutoff: float) -> bool:
+    """判断目标是否为修改时间早于截止点的普通文件。
+
+    Args:
+        path: 待检查路径。
+        cutoff: 时间截止点（Unix 秒）。
+
+    Returns:
+        是过期普通文件返回 True，否则返回 False。
+    """
     try:
         stat = os.stat(path, follow_symlinks=False)
     except FileNotFoundError:
@@ -140,6 +189,17 @@ def _cleanup_directory(
     remaining_limit: int,
     temp_chunks_only: bool,
 ) -> UploadTempCleanupResult:
+    """在限额内清理指定目录下的过期临时文件。
+
+    Args:
+        directory: 待清理目录。
+        cutoff: 时间截止点，早于此时间的文件才可删除。
+        remaining_limit: 本轮最多扫描的文件数。
+        temp_chunks_only: 是否只处理分片暂存文件。
+
+    Returns:
+        本轮清理结果统计。
+    """
     if remaining_limit <= 0 or not os.path.isdir(directory):
         return UploadTempCleanupResult()
 
@@ -201,9 +261,21 @@ def cleanup_stale_upload_files(
 ) -> UploadTempCleanupResult:
     """有界清理过期块、写入中断的 ``.part`` 与节点导入合并结果。
 
-    每个候选文件都使用与读写路径相同的 flock；活跃上传/合并不会被删除。
-    """
+    Args:
+        merged_output_dir: 合并结果输出目录。
+        now_timestamp: 观测时间，留空则取当前时间。
+        ttl_seconds: 临时文件存活期秒数。
+        limit: 本轮最多扫描的文件总数。
 
+    Returns:
+        合并两个目录结果的清理统计。
+
+    Raises:
+        ValueError: ttl_seconds 非正整数或 limit 超出允许范围时抛出。
+
+    Note:
+        每个候选文件都使用与读写路径相同的 flock；活跃上传/合并不会被删除。
+    """
     if type(ttl_seconds) is not int or ttl_seconds <= 0:
         raise ValueError("ttl_seconds 必须是正整数")
     if type(limit) is not int or not 1 <= limit <= DEFAULT_UPLOAD_TEMP_CLEANUP_LIMIT:
@@ -234,8 +306,25 @@ def cleanup_stale_upload_files(
 
 
 def calculate_file_hash(file):
+    """计算文件或上传对象的 SHA-256 摘要。
+
+    Args:
+        file: 内存上传对象、文件路径字符串或二进制文件对象。
+
+    Returns:
+        十六进制编码的 SHA-256 摘要。
+    """
     sha256 = hashlib.sha256()
     def _read_io(f_io, hash_obj):
+        """按 1KB 分块读取文件对象并累积哈希。
+
+        Args:
+            f_io: 二进制文件对象。
+            hash_obj: 待更新的 SHA-256 对象。
+
+        Returns:
+            累积完成的 SHA-256 对象。
+        """
         while True:
             chunk = f_io.read(1024)
             if not chunk:
@@ -254,6 +343,14 @@ def calculate_file_hash(file):
 
 
 def upload_chunk(request: HttpRequest):
+    """接收单个上传分片，校验哈希后落盘为内容寻址暂存文件。
+
+    Args:
+        request: 携带 file、index 与 hash 的请求对象。
+
+    Returns:
+        统一响应；已存在相同分片时 pass 为 True，新写入时为 False。
+    """
     file = request.FILES.get('file')
     chunk_index = request.data.get('index')
     chunk_hash = request.data.get('hash')
@@ -310,8 +407,22 @@ def merge_chunks(
 ) -> [bool, str]:
     """合并上传块并以稳定 flock 锁保护读写及清理。
 
-    ``content_addressed_output`` 用于没有单独上传会话 ID 的调用方。相同块
-    列表会复用同一个已完成输出，随后可安全删除共享块而不破坏并发重试。
+    Args:
+        request: 携带 file_name、chunk_count 与 chunk_hash_list 的请求对象。
+        save_path: 合并结果保存目录。
+        rename_to_hash: 是否将结果重命名为内容哈希名。
+        remove_chunks: 合并后是否删除分片暂存文件。
+        content_addressed_output: 是否按内容寻址生成稳定输出名。
+
+    Returns:
+        (是否成功, 输出文件名) 二元组；失败时第二项为 None。
+
+    Raises:
+        ValueError: content_addressed_output 与 rename_to_hash 同时为真时抛出。
+
+    Note:
+        ``content_addressed_output`` 用于没有单独上传会话 ID 的调用方。相同块
+        列表会复用同一个已完成输出，随后可安全删除共享块而不破坏并发重试。
     """
     file_name = _safe_upload_file_name(request.data.get('file_name'))
     try:

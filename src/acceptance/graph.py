@@ -116,6 +116,15 @@ def _skip_param_flow_dep(suite: Suite, point_id: str, dep: str,
 
 
 def _explicit_deps(suite: Suite, point_id: str) -> tuple[str, ...]:
+    """读取测试点显式声明的依赖列表。
+
+    Args:
+        suite: 所属套件。
+        point_id: 测试点 ID。
+
+    Returns:
+        依赖的测试点 ID 元组；未找到时返回空元组。
+    """
     for point in suite.points:
         if point.id == point_id:
             return point.depends
@@ -123,6 +132,15 @@ def _explicit_deps(suite: Suite, point_id: str) -> tuple[str, ...]:
 
 
 def _producer_params(suite: Suite, point_id: str) -> tuple[str, ...]:
+    """读取测试点声明的产出参数列表。
+
+    Args:
+        suite: 所属套件。
+        point_id: 测试点 ID。
+
+    Returns:
+        产出参数名元组；未找到时返回空元组。
+    """
     for point in suite.points:
         if point.id == point_id:
             return point.produces

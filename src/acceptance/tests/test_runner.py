@@ -38,6 +38,7 @@ _LOGIN_TITLE = '管理员真实登录进入面板（已绑定 2FA 时自动完�
 
 
 def _params(**extra: Any) -> ResolvedParams:
+    """构造浏览器验收所需的最小参数集。"""
     values: dict[str, Any] = {
         'panel_base_url': 'http://127.0.0.1:28080',
         'browser_headless': True,
@@ -51,11 +52,13 @@ def _params(**extra: Any) -> ResolvedParams:
 
 def _ctx(tmp_path: Path, params: ResolvedParams,
          registry: ParamRegistry | None = None) -> RunContext:
+    """构造指向临时目录的运行上下文。"""
     return RunContext(tmp_path / 'work', tmp_path / 'report',
                       params, registry or build_default_registry())
 
 
 def _browser_point(point_id: str = 'auth', **kwargs: Any) -> PointSpec:
+    """构造浏览器类型测试点声明。"""
     base: dict[str, Any] = dict(
         id=point_id, kind='browser', title=f'{point_id} 标题',
         config=_ACCEPTANCE_CONFIG, spec=_AUTH_SPEC,
@@ -65,6 +68,7 @@ def _browser_point(point_id: str = 'auth', **kwargs: Any) -> PointSpec:
 
 
 def _suite(points: tuple[PointSpec, ...], suite_id: str = 's') -> Suite:
+    """用给定测试点构造套件。"""
     return Suite(suite_id, suite_id, points)
 
 
@@ -79,6 +83,7 @@ def _patch_ops(monkeypatch: pytest.MonkeyPatch, **fns: Any) -> None:
 
 
 def test_viewport_size() -> None:
+    """验证视口文本解析及非法形态报错。"""
     assert _viewport_size('1600x1200') == (1600, 1200)
     with pytest.raises(PointError):
         _viewport_size('wide')
@@ -87,6 +92,7 @@ def test_viewport_size() -> None:
 
 
 def test_missing_requires_includes_blank_string() -> None:
+    """验证空白串与 missing 集合同视同前置缺失。"""
     # 空串值视同缺失（参数桥里未解析到的探测值常以空串占位）
     assert _missing_requires(_params(node_cpu_uuid='   '),
                              ('node_cpu_uuid',)) == ['node_cpu_uuid']
@@ -98,6 +104,7 @@ def test_missing_requires_includes_blank_string() -> None:
 
 
 def test_parse_list_output_real_shape() -> None:
+    """验证 playwright --list 输出解析为用例清单并排除汇总行。"""
     stdout = (
         'Listing tests:\n'
         '  [chromium] › auth.spec.ts:8:7 › @auth 登录与 2FA › 管理员真实登录进入面板（已绑定 2FA 时自动完成双因子）\n'
@@ -151,6 +158,7 @@ def _pw_payload(expected: int, unexpected: int, skipped: int,
 
 
 def test_summarize_results() -> None:
+    """验证 Playwright JSON 结果汇总只认 result 级权威状态。"""
     # 反向断言（拦截原假绿缺陷）：result 级只有 timedOut/failed 时，
     # 绝不得计为 passed——旧实现在此形状下会报 passed
     payload = _pw_payload(expected=1, unexpected=2, skipped=1, flaky=1)
@@ -212,6 +220,7 @@ def _wrap_test(results: list[dict[str, Any]],
 
 
 def test_stuck_point_shapes() -> None:
+    """验证卡点信息从错误消息与位置中提取为可展示形态。"""
     error: dict[str, Any] = {
         'message': ('expect(locator).toBeVisible()\n'
                     'Timeout 30000ms exceeded.\n'
@@ -293,6 +302,7 @@ def test_read_page_loads_skips_bad_lines(tmp_path: Path) -> None:
 
 
 def test_collect_artifacts_relative_to_report(tmp_path: Path) -> None:
+    """验证证据文件以相对报告目录的路径收集。"""
     play_dir = tmp_path / 'playwright'
     out_dir = play_dir / 'a-results'
     out_dir.mkdir(parents=True)
@@ -308,6 +318,7 @@ def test_collect_artifacts_relative_to_report(tmp_path: Path) -> None:
 
 
 def test_generate_config_overrides(tmp_path: Path) -> None:
+    """验证生成的 Playwright 配置正确覆盖基址与输出目录。"""
     ctx = _ctx(tmp_path, _params())
     point = _browser_point()
     base_config = (_REPO_ROOT / point.config).resolve()
@@ -366,6 +377,7 @@ def _install_fake_exec(monkeypatch: pytest.MonkeyPatch, ctx: RunContext,
 
     def fake_exec(cmd: list[str], cwd: str, env: dict[str, str],
                   timeout: float) -> subprocess.CompletedProcess[str]:
+        """替身子进程执行器：记录调用并按命令返回预置结果。"""
         calls.append({'cmd': cmd, 'cwd': cwd, 'env': env, 'timeout': timeout})
         if '--list' in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout=list_stdout,
@@ -535,6 +547,7 @@ def test_reconciliation_nonunique_title_raises(
 
 def test_browser_point_config_or_spec_missing_fails(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证浏览器点的 config 或 spec 缺失时直接失败。"""
     ctx = _ctx(tmp_path, _params())
     point = _browser_point(config='does/not/exist.ts')
     _install_fake_exec(monkeypatch, ctx, point, _pw_payload(1, 0, 0))
@@ -561,6 +574,7 @@ def test_browser_point_zero_results_raises(
 
 def test_op_point_passes_with_detail(tmp_path: Path,
                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 op 点成功时返回详情且动作被实际调用。"""
     ctx = _ctx(tmp_path, _params())
     point = PointSpec('h', 'op', '健康检查', op='node_health')
     results: list[str] = []
@@ -572,7 +586,9 @@ def test_op_point_passes_with_detail(tmp_path: Path,
 
 def test_op_point_failure_isolated(tmp_path: Path,
                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 op 点异常被转换为 PointError 且不污染其他点。"""
     def boom(ctx_: RunContext, params_: ResolvedParams) -> str:
+        """替身运维动作：总是抛出异常。"""
         raise RuntimeError('op 炸了')
 
     ctx = _ctx(tmp_path, _params())
@@ -592,6 +608,7 @@ def test_op_point_deadline_enforced(tmp_path: Path,
     point = PointSpec('h', 'op', '慢 op', op='node_health', timeout_ms=300)
 
     def slow(ctx_: RunContext, params_: ResolvedParams) -> str:
+        """替身运维动作：长时间阻塞以触发超时。"""
         time.sleep(5)
         return '来不及了'
 
@@ -604,6 +621,7 @@ def test_op_point_deadline_enforced(tmp_path: Path,
 
 
 def _op_points(*specs: PointSpec) -> tuple[PointSpec, ...]:
+    """把测试点声明原样透出为元组。"""
     return specs
 
 
@@ -612,9 +630,11 @@ def test_run_suite_transitive_skip_with_root_cause(
     """a 失败 → b（依赖 a）跳过 → c（依赖 b）传递跳过；skip_reason 含
     全部触发前置与根因；跳过不计通过。"""
     def fail_a(ctx_, params_):
+        """替身运维动作：总是抛出异常以制造失败点。"""
         raise RuntimeError('a 爆了')
 
     def ok(ctx_, params_):
+        """替身运维动作：返回成功详情。"""
         return 'ok'
 
     _patch_ops(monkeypatch, op_a=fail_a, op_b=ok, op_c=ok)
@@ -641,9 +661,11 @@ def test_run_suite_abort_policy_marks_remaining_aborted(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """on_failure=abort：失败点之后全体（含独立点）记 aborted 并终止。"""
     def fail_a(ctx_, params_):
+        """替身运维动作：总是抛出异常以制造失败点。"""
         raise RuntimeError('a 爆了')
 
     def ok(ctx_, params_):
+        """替身运维动作：被调用即断言失败（abort 后不应再调度）。"""
         raise AssertionError('abort 后不得再调度')
 
     _patch_ops(monkeypatch, op_a=fail_a, op_b=ok, op_c=ok)
@@ -662,9 +684,11 @@ def test_run_suite_skip_policy_marks_remaining_skipped(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """on_failure=skip：剩余全体记 skipped（strategy-skip），不记 aborted。"""
     def fail_a(ctx_, params_):
+        """替身运维动作：总是抛出异常以制造失败点。"""
         raise RuntimeError('a 爆了')
 
     def ok(ctx_, params_):
+        """替身运维动作：被调用即断言失败（skip 策略后不应再调度）。"""
         raise AssertionError('skip 策略后不得再调度')
 
     _patch_ops(monkeypatch, op_a=fail_a, op_b=ok, op_c=ok)
@@ -681,6 +705,7 @@ def test_run_suite_env_skip_does_not_trigger_policy(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """环境缺参数跳过是裁剪不是失败：不触发 on_failure，独立点照常执行。"""
     def ok(ctx_, params_):
+        """替身运维动作：返回成功详情。"""
         return 'ok'
 
     _patch_ops(monkeypatch, op_a=ok, op_b=ok)
@@ -703,10 +728,12 @@ def test_run_suite_op_produced_injects_for_later_points(
         {'res_id': {'kind': 'str', 'description': '资源 ID'}})
 
     def produce_res(ctx_, params_):
+        """替身运维动作：产出资源 ID。"""
         ctx_.produce('res_id', 'uuid-1')
         return '已创建'
 
     def consume(ctx_, params_):
+        """替身运维动作：读取并回显产出的资源 ID。"""
         return f'消费 {params_.get("res_id")}'
 
     _patch_ops(monkeypatch, op_a=produce_res, op_b=consume)
@@ -726,6 +753,7 @@ def test_op_produce_undeclared_param_fails_point(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """strict：未声明的 produce → 点失败（声明与实现漂移必须显式暴露）。"""
     def leak(ctx_, params_):
+        """替身运维动作：产出未声明参数以触发 strict 校验。"""
         ctx_.produce('undeclared', 'x')
         return 'ok'
 
@@ -755,6 +783,7 @@ def test_run_suite_browser_produced_via_jsonl(
     consume: list[str] = []
 
     def consume_op(ctx_, params_):
+        """替身运维动作：记录读到的资源 ID。"""
         consume.append(str(params_.get('res_id')))
         return 'ok'
 
@@ -829,6 +858,7 @@ def test_browser_point_result_ignores_failed_lines(tmp_path: Path) -> None:
 
 
 def test_build_graph_edges_dedup_and_order() -> None:
+    """验证依赖图去重、传递闭包与执行序。"""
     suite = _suite(_op_points(
         PointSpec('a', 'op', '甲', op='node_health',
                   produces=('res_id',)),
@@ -845,6 +875,7 @@ def test_build_graph_edges_dedup_and_order() -> None:
 
 
 def test_expand_selection_closes_prerequisites() -> None:
+    """验证独立执行集自动并入前置闭包。"""
     suite = _suite(_op_points(
         PointSpec('a', 'op', '甲', op='node_health',
                   produces=('res_id',)),

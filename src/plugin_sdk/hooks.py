@@ -86,6 +86,7 @@ def route(
         raise ValueError("route path is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记路由声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "route",
             "path": path,
@@ -118,6 +119,7 @@ def ws_route(
         raise ValueError("ws_route path is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记 WebSocket 路由声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "ws_route",
             "path": path,
@@ -149,6 +151,7 @@ def audit_action(
         raise ValueError("audit action is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记审计动作声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "audit_action",
             "action": action,
@@ -176,6 +179,7 @@ def model(
         装饰器函数。
     """
     def decorator(func_or_cls: Any) -> Any:
+        """登记数据模型声明到被装饰类。"""
         resolved_name = str(name) if name else func_or_cls.__name__
         entry: dict[str, Any] = {
             "type": "model",
@@ -208,6 +212,7 @@ def node_action(
         raise ValueError("node_action name is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记节点动作声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "node_action",
             "name": name,
@@ -233,6 +238,7 @@ def event(name: str, **kwargs: Any) -> Callable:
         raise ValueError("event name is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记事件订阅声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "event",
             "name": name,
@@ -258,6 +264,7 @@ def scheduler_job(schedule: Any = None, **kwargs: Any) -> Callable:
         raise ValueError("scheduler_job schedule is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记定时任务声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "scheduler_job",
             "schedule": schedule,
@@ -284,6 +291,7 @@ def plugin_api(name: str, **kwargs: Any) -> Callable:
         raise ValueError("plugin_api name is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记插件间 API 声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "plugin_api",
             "name": name,
@@ -310,6 +318,7 @@ def plugin_hook(name: str, **kwargs: Any) -> Callable:
         raise ValueError("plugin_hook name is required")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记插件间 Hook 声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "plugin_hook",
             "name": name,
@@ -356,6 +365,7 @@ def frontend_component(
         raise ValueError("frontend_component 不允许声明 scripts 额外脚本资源")
 
     def decorator(func_or_cls: Any) -> Any:
+        """登记前端组件声明到被装饰对象。"""
         entry: dict[str, Any] = {
             "type": "frontend_component",
             "component_type": component_type,

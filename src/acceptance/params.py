@@ -113,6 +113,11 @@ class ParamSpec:
     group: str = 'general'
 
     def __post_init__(self) -> None:
+        """校验参数名合法性与默认值类型一致性。
+
+        Raises:
+            ParamError: 参数名非法或默认值与声明类型不符时抛出。
+        """
         if not _NAME_RE.fullmatch(self.name):
             raise ParamError(f'参数名非法：{self.name!r}')
         if self.default is not None:
@@ -123,29 +128,70 @@ class ParamRegistry:
     """参数声明的显式注册表（禁止反射式收集）。"""
 
     def __init__(self) -> None:
+        """初始化空注册表。"""
         self._specs: dict[str, ParamSpec] = {}
 
     def register(self, spec: ParamSpec) -> None:
+        """注册一个参数声明。
+
+        Args:
+            spec: 参数声明对象。
+
+        Raises:
+            ParamError: 同名参数已注册时抛出。
+        """
         if spec.name in self._specs:
             raise ParamError(f'参数重复注册：{spec.name}')
         self._specs[spec.name] = spec
 
     def add(self, name: str, kind: ParamKind = ParamKind.STR,
             description: str = '', **kwargs: Any) -> ParamSpec:
+        """构造并注册一个参数声明。
+
+        Args:
+            name: 参数名。
+            kind: 参数类型。
+            description: 参数说明。
+            **kwargs: 透传给 ParamSpec 的其他字段。
+
+        Returns:
+            已注册的参数声明对象。
+        """
         spec = ParamSpec(name=name, kind=kind, description=description, **kwargs)
         self.register(spec)
         return spec
 
     def spec(self, name: str) -> ParamSpec:
+        """按名称取出参数声明。
+
+        Args:
+            name: 参数名。
+
+        Returns:
+            对应的参数声明对象。
+
+        Raises:
+            ParamError: 参数未注册时抛出。
+        """
         try:
             return self._specs[name]
         except KeyError as exc:
             raise ParamError(f'未注册的参数：{name}') from exc
 
     def specs(self) -> tuple[ParamSpec, ...]:
+        """返回全部参数声明。
+
+        Returns:
+            参数声明元组。
+        """
         return tuple(self._specs.values())
 
     def names(self) -> tuple[str, ...]:
+        """返回全部参数名。
+
+        Returns:
+            参数名元组。
+        """
         return tuple(self._specs)
 
     def validate(self) -> None:
@@ -201,13 +247,35 @@ class ResolutionView:
     """解析过程中的只读视图，供派生函数消费。"""
 
     def __init__(self, values: dict[str, Any]) -> None:
+        """绑定底层取值字典。
+
+        Args:
+            values: 当前已解析取值。
+        """
         self._values = values
 
     def get(self, name: str, default: Any = None) -> Any:
+        """读取参数值，None 时返回默认值。
+
+        Args:
+            name: 参数名。
+            default: 缺省返回值。
+
+        Returns:
+            参数值或默认值。
+        """
         value = self._values.get(name)
         return default if value is None else value
 
     def has(self, name: str) -> bool:
+        """判断参数是否已有非 None 取值。
+
+        Args:
+            name: 参数名。
+
+        Returns:
+            存在取值返回 True。
+        """
         return self._values.get(name) is not None
 
 
@@ -222,18 +290,52 @@ class ResolvedParams:
     sensitive: frozenset[str] = frozenset()
 
     def get(self, name: str, default: Any = None) -> Any:
+        """读取参数值。
+
+        Args:
+            name: 参数名。
+            default: 缺省返回值。
+
+        Returns:
+            参数值或默认值。
+
+        Raises:
+            KeyError: 参数在缺失清单内（必填未解析）时抛出。
+        """
         if name in self.missing:
             raise KeyError(f'必填参数缺失：{name}')
         value = self.values.get(name)
         return default if value is None else value
 
     def get_int(self, name: str) -> int:
+        """读取整数型参数值。
+
+        Args:
+            name: 参数名。
+
+        Returns:
+            整数值。
+
+        Raises:
+            ParamError: 解析结果不是整数时抛出。
+        """
         value = self.get(name)
         if type(value) is not int:
             raise ParamError(f'参数 {name} 解析结果不是整数')
         return value
 
     def get_bool(self, name: str) -> bool:
+        """读取布尔型参数值。
+
+        Args:
+            name: 参数名。
+
+        Returns:
+            布尔值。
+
+        Raises:
+            ParamError: 解析结果不是布尔时抛出。
+        """
         value = self.get(name)
         if type(value) is not bool:
             raise ParamError(f'参数 {name} 解析结果不是布尔')
@@ -322,6 +424,14 @@ def run_state_snapshot(params: ResolvedParams) -> dict[str, Any]:
 
 
 def _iter_topological(specs: Mapping[str, ParamSpec]) -> list[str]:
+    """按依赖关系给出拓扑序（入度为 0 起算）。
+
+    Args:
+        specs: 参数声明映射。
+
+    Returns:
+        拓扑排序后的参数名列表；存在环时长度小于入参数量。
+    """
     indegree = {name: len(spec.depends_on) for name, spec in specs.items()}
     dependents: dict[str, list[str]] = {name: [] for name in specs}
     for name, spec in specs.items():

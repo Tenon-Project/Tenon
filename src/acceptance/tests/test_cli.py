@@ -13,12 +13,14 @@ from src.acceptance import cli
 
 @pytest.fixture
 def clean_acceptance_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """清除全部 ACCEPTANCE_ 前缀环境变量，保证用例不受外部污染。"""
     for key in list(os.environ):
         if key.startswith('ACCEPTANCE_'):
             monkeypatch.delenv(key, raising=False)
 
 
 def test_parser_subcommands() -> None:
+    """验证各子命令参数解析与非法输入退出行为。"""
     parser = cli.build_parser()
     args = parser.parse_args(['env'])
     assert args.command == 'env'
@@ -50,6 +52,7 @@ def test_parser_subcommands() -> None:
 
 def test_cmd_env_masks_secrets(capsys: pytest.CaptureFixture[str],
                                clean_acceptance_env: None) -> None:
+    """验证 env 子命令展示参数且敏感值被掩码。"""
     assert cli.main(['env']) == 0
     out = capsys.readouterr().out
     assert 'admin_password' in out
@@ -60,18 +63,21 @@ def test_cmd_env_masks_secrets(capsys: pytest.CaptureFixture[str],
 
 def test_cmd_env_invalid_param_exit_2(capsys: pytest.CaptureFixture[str],
                                       clean_acceptance_env: None) -> None:
+    """验证 --param 形态非法时退出码为 2。"""
     assert cli.main(['env', '--param', 'noequalsign']) == 2
     assert '参数解析失败' in capsys.readouterr().err
 
 
 def test_cmd_stack_rejects_dev_profile(capsys: pytest.CaptureFixture[str],
                                        clean_acceptance_env: None) -> None:
+    """验证栈生命周期拒绝非 test-stack 的 profile。"""
     assert cli.main(['stack', 'up', '--param', 'profile=dev']) == 2
     assert 'test-stack' in capsys.readouterr().err
 
 
 def test_cmd_report_replays(tmp_path: Path,
                             capsys: pytest.CaptureFixture[str]) -> None:
+    """验证 report 子命令回放既有报告的摘要与退出码。"""
     report_dir = tmp_path / 'run'
     report_dir.mkdir()
     payload: dict[str, Any] = {
@@ -117,6 +123,7 @@ def test_cmd_report_replays(tmp_path: Path,
 
 def test_cmd_report_missing(tmp_path: Path,
                             capsys: pytest.CaptureFixture[str]) -> None:
+    """验证报告缺失时退出码为 2 并给出提示。"""
     assert cli.main(['report', str(tmp_path / 'nope')]) == 2
     assert '未找到' in capsys.readouterr().err
 
@@ -181,11 +188,15 @@ def _install_fake_runner(monkeypatch: pytest.MonkeyPatch,
     from src.acceptance.evidence import PointResult
 
     class _FakeRunner:
+        """替身调度器：所有测试点返回统一状态。"""
+
         def __init__(self, repo_root: Path, web_develop_dir: Path | None = None
                      ) -> None:
+            """接收构造参数但不做任何初始化。"""
             return None
 
         def run_suite(self, ctx: Any, params: Any, suite: Any):
+            """返回逐点结果与参数的二元组。"""
             return ([PointResult(p.id, p.title, p.kind, status, '测试')
                      for p in suite.points], params)
 
@@ -237,6 +248,7 @@ def test_cmd_run_all_unknown_points_fails_fast(
                         lambda: {'external_ip': lambda view: None})
 
     def must_not_run(ctx: Any, params: Any) -> Any:
+        """替身栈启动：一旦被调用即断言失败。"""
         raise AssertionError('未知 --points 不应触发栈启动')
 
     monkeypatch.setattr(stack, 'start_stack', must_not_run)
@@ -297,6 +309,7 @@ def test_cmd_suites_bad_yaml_exit_2(
 
 
 def _write_history(repo_root: Path) -> None:
+    """写入含坏行的历史索引夹具。"""
     from src.acceptance import history
 
     path = history.index_path(repo_root)
@@ -331,6 +344,7 @@ def _write_history(repo_root: Path) -> None:
 
 def test_cmd_history_list(tmp_path: Path,
                           capsys: pytest.CaptureFixture[str]) -> None:
+    """验证历史列表倒序展示、坏行跳过与套件过滤。"""
     _write_history(tmp_path)
     assert cli.main(['history', 'list', '--repo-root', str(tmp_path)]) == 0
     out = capsys.readouterr().out
@@ -345,6 +359,7 @@ def test_cmd_history_list(tmp_path: Path,
 
 def test_cmd_history_diff_regression_exit_1(
         tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """验证历史对比检出回归时退出码 1，无迁移时 0，未知 ID 时 2。"""
     _write_history(tmp_path)
     # 时间戳自动排序：参数顺序不影响「较早 → 较新」方向
     assert cli.main(['history', 'diff', '20261215-000000', '20261214-000000',

@@ -19,6 +19,7 @@ from src.acceptance.panel import PanelClient, PanelError, PanelReply
 
 
 def _reply(http: int, code: str, data: Any = None, message: str = 'm') -> PanelReply:
+    """按 HTTP 状态与业务码构造面板回复。"""
     return PanelReply(http=http, envelope={
         'status': 1 if http == 200 else 0,
         'message': message, 'code': code, 'data': data,
@@ -30,6 +31,12 @@ class _ScriptedClient:
 
     def __init__(self, script: list[PanelReply],
                  statuses: list[str] | None = None) -> None:
+        """装载脚本化回复并接管客户端的请求与状态查询。
+
+        Args:
+            script: enable 请求的回复序列。
+            statuses: plugin_status 的返回值序列。
+        """
         self.client = PanelClient('http://127.0.0.1:1')
         self.script = list(script)
         self.statuses = list(statuses) if statuses is not None else []
@@ -40,6 +47,7 @@ class _ScriptedClient:
     def _request(self, method: str, path: str, *, body: Any = None,
                  headers: Any = None, auth: bool = True,
                  timeout: float | None = None) -> PanelReply:
+        """替身请求：记录调用序列并从脚本中取回复。"""
         self.calls.append({'method': method, 'path': path, 'body': body,
                            'timeout': timeout})
         if path.endswith('/enable'):
@@ -49,6 +57,7 @@ class _ScriptedClient:
         return _reply(200, 'OK')
 
     def _status(self, _plugin_id: str) -> str:
+        """替身状态查询：按脚本返回插件状态。"""
         if self.statuses:
             return self.statuses.pop(0)
         return 'disabled'
@@ -70,6 +79,7 @@ def test_enable_default_timeout_covers_cold_venv() -> None:
 
 
 def test_enable_ok_first_round() -> None:
+    """验证首轮即成功时不附加依赖启用与沙箱确认标志。"""
     client = _ScriptedClient([_reply(200, 'OK')])
     client.client.plugin_enable_with_approval('p1')
     enables = [c for c in client.calls if c['path'].endswith('/enable')]
@@ -79,6 +89,7 @@ def test_enable_ok_first_round() -> None:
 
 
 def test_permission_required_then_approve_and_enable() -> None:
+    """验证权限待审批时按 approved_permissions 契约审批后重试启用。"""
     script = [
         _reply(400, 'PLUGIN_PERMISSION_APPROVAL_REQUIRED',
                {'unapproved_permissions': ['api.read', 'database.write']}),
@@ -98,6 +109,7 @@ def test_permission_required_then_approve_and_enable() -> None:
 
 
 def test_agreement_required_then_accept() -> None:
+    """验证协议待接受时先接受协议再重试启用。"""
     script = [
         _reply(400, 'PLUGIN_AGREEMENT_REQUIRED',
                {'agreements': [{'id': 'data-terms'}]}),
@@ -110,6 +122,7 @@ def test_agreement_required_then_accept() -> None:
 
 
 def test_dependency_confirmation_retries_with_flag() -> None:
+    """验证级联依赖确认时第二轮携带 enable_dependencies 标志。"""
     script = [
         _reply(400, 'PLUGIN_DEPENDENCY_ENABLE_CONFIRMATION_REQUIRED',
                {'dependencies': [{'id': 'dep1'}]}),
@@ -124,6 +137,7 @@ def test_dependency_confirmation_retries_with_flag() -> None:
 
 
 def test_sandbox_confirmation_never_auto_confirmed() -> None:
+    """验证沙箱禁用确认永不被框架自动通过。"""
     script = [_reply(400, 'PLUGIN_SANDBOX_CONFIRMATION_REQUIRED')]
     client = _ScriptedClient(script)
     try:
@@ -137,6 +151,7 @@ def test_sandbox_confirmation_never_auto_confirmed() -> None:
 
 
 def test_unknown_code_fails_fast() -> None:
+    """验证未知业务码直接失败，不进入重试。"""
     client = _ScriptedClient([_reply(500, 'BOOM')])
     try:
         client.client.plugin_enable_with_approval('p1')
@@ -147,7 +162,9 @@ def test_unknown_code_fails_fast() -> None:
 
 
 def test_round_budget_exhausted_raises() -> None:
+    """验证轮次预算耗尽时报错而非无限重试。"""
     def always_required() -> list[PanelReply]:
+        """构造恒返回待审批的回复序列。"""
         return [_reply(400, 'PLUGIN_PERMISSION_APPROVAL_REQUIRED',
                        {'unapproved_permissions': ['api.read']})
                 for _ in range(10)]
@@ -173,6 +190,7 @@ def _scripted_approve(
     def fake_request(method: str, path: str, *, body: Any = None,
                      headers: Any = None, auth: bool = True,
                      timeout: float | None = None) -> PanelReply:
+        """替身请求：仅记录 approve 调用并按序返回回复。"""
         if path.endswith('/permissions/approve'):
             calls.append({'method': method, 'path': path, 'body': body})
         return next(it)
@@ -217,6 +235,7 @@ def test_approve_not_declared_drops_invalid_and_retries() -> None:
 
 
 def test_approve_unknown_code_raises() -> None:
+    """验证审批遇未知业务码时抛 PanelError。"""
     client = PanelClient('http://127.0.0.1:1')
     client.request = (lambda *a, **k: _reply(500, 'BOOM'))  # type: ignore[method-assign]
     try:
@@ -227,6 +246,7 @@ def test_approve_unknown_code_raises() -> None:
 
 
 def test_approve_empty_seed_no_request() -> None:
+    """验证待审批集为空时不发起任何审批请求。"""
     called = []
     client = PanelClient('http://127.0.0.1:1')
     client.request = (lambda *a, **k: called.append(1)
@@ -251,6 +271,7 @@ def test_request_relogin_on_token_revoked() -> None:
 
     def fake_login(username: str, password: str,
                    device_name: str = 'acceptance-cli') -> int:
+        """替身登录：记录凭据并刷新令牌。"""
         logins.append((username, password))
         client._token = 'new.jwt.token'
         return 1

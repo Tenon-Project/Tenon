@@ -1,3 +1,5 @@
+"""S3 对象存储访问工具：客户端构造、桶管理与对象上传下载。"""
+
 import os
 import hashlib
 from io import BytesIO
@@ -379,13 +381,11 @@ def get_s3_presign_client() -> Minio:
         secret_key=config['SECRET_KEY'],
         secure=secure,
     )
-    # In a containerized local deployment the public endpoint may be
-    # ``localhost:9000`` (reachable by the browser, but not by Django itself).
-    # The minio SDK's presign helper performs a GetBucketLocation request when its
-    # region cache is empty; seed that cache through the internal service
-    # endpoint so signing never attempts to connect to the container's own
-    # loopback address.  If the lookup is unavailable, leave the client
-    # untouched so the original request reports the real storage failure.
+    # 容器化本地部署时公网端点可能是 ``localhost:9000``（浏览器可达，
+    # 但 Django 自身不可达）。minio SDK 的预签名辅助方法在 region 缓存为空时
+    # 会发起 GetBucketLocation 请求；这里通过内部服务端点预填该缓存，使签名
+    # 过程不会去连容器自身的回环地址。若查询不可用，则保持客户端原样，
+    # 让原始请求上报真实的存储故障。
     bucket = get_s3_bucket()
     internal = get_s3_client()
     client._region_map[bucket] = internal._get_region(bucket)
@@ -393,7 +393,18 @@ def get_s3_presign_client() -> Minio:
 
 
 def assert_not_guarded_bucket(bucket: str) -> str:
-    # This bucket stays reserved even when the guarded feature is disabled.
+    """拒绝普通存储指向受守护保留桶。
+
+    Args:
+        bucket: 待校验的桶名。
+
+    Returns:
+        原样返回合法桶名。
+
+    Raises:
+        S3StorageUnavailable: 桶名命中受守护保留桶时抛出。
+    """
+    # 即使受守护特性关闭，该桶仍保持保留状态。
     config = getattr(settings, "GUARDED_OBJECT_STORAGE", {})
     reserved = config.get("BUCKET") if type(config) is dict else None
     if reserved and bucket == reserved:
@@ -402,10 +413,20 @@ def assert_not_guarded_bucket(bucket: str) -> str:
 
 
 def get_s3_bucket() -> str:
+    """返回当前配置的普通存储桶名。
+
+    Returns:
+        已通过保留桶校验的桶名。
+    """
     return assert_not_guarded_bucket(settings.S3['BUCKET'])
 
 
 def get_s3_public_base_url() -> str | None:
+    """返回对象存储对外可访问的基础 URL。
+
+    Returns:
+        公网基址；未配置端点时返回 None。
+    """
     config = settings.S3
     endpoint = config.get('PUBLIC_ENDPOINT') or config.get('ENDPOINT')
     if not endpoint:
@@ -418,6 +439,11 @@ def get_s3_public_base_url() -> str | None:
 
 
 def ensure_bucket_exists(client: Minio = None):
+    """确保目标桶存在，不存在时创建。
+
+    Args:
+        client: Minio 客户端，留空则自行构造。
+    """
     if client is None:
         client = get_s3_client()
     bucket = get_s3_bucket()
@@ -755,6 +781,11 @@ class _S3ResponseGuard:
     """minio SDK 响应句柄的上下文管理器包装（保持 with 语义）。"""
 
     def __init__(self, response):
+        """包装 minio SDK 的响应句柄。
+
+        Args:
+            response: 底层响应对象。
+        """
         self._response = response
 
     @property
@@ -763,15 +794,33 @@ class _S3ResponseGuard:
         return self._response.headers.get('Content-Length')
 
     def read(self, size: int = -1) -> bytes:
+        """读取响应内容。
+
+        Args:
+            size: 读取字节数，-1 表示读到结尾。
+
+        Returns:
+            读取到的字节内容。
+        """
         return self._response.read(size)
 
     def stream(self, chunk_size: int):
+        """按块迭代响应内容。
+
+        Args:
+            chunk_size: 每块字节数。
+
+        Returns:
+            字节块迭代器。
+        """
         return self._response.stream(chunk_size)
 
     def __enter__(self):
+        """进入上下文，返回自身。"""
         return self
 
     def __exit__(self, *exc_info):
+        """退出上下文时关闭响应，不吞掉异常。"""
         self.close()
         return False
 

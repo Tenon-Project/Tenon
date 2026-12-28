@@ -130,6 +130,18 @@ class Suite:
 
 
 def _point_from_yaml(raw: Mapping[str, Any], index: int) -> PointSpec:
+    """把 YAML 中的单个测试点条目解析为 PointSpec。
+
+    Args:
+        raw: 原始条目映射。
+        index: 条目序号，用于报错定位。
+
+    Returns:
+        测试点声明对象。
+
+    Raises:
+        ValueError: 缺 id、类型非法或 timeout_ms/on_failure 不合规时抛出。
+    """
     if not isinstance(raw, dict) or not raw.get('id'):
         raise ValueError(f'测试点 #{index} 缺 id：{raw!r}')
     kind = str(raw.get('kind') or 'browser')
@@ -163,6 +175,17 @@ def _point_from_yaml(raw: Mapping[str, Any], index: int) -> PointSpec:
 
 
 def _param_declarations_from_yaml(payload: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """解析套件 YAML 中的参数声明段。
+
+    Args:
+        payload: 套件 YAML 载荷。
+
+    Returns:
+        参数名到声明字段字典的映射。
+
+    Raises:
+        ValueError: 结构非映射或 kind 非法时抛出。
+    """
     raw = payload.get('param_declarations') or {}
     if not isinstance(raw, dict):
         raise ValueError(f'param_declarations 必须是映射：{raw!r}')
@@ -181,6 +204,17 @@ def _param_declarations_from_yaml(payload: Mapping[str, Any]) -> dict[str, dict[
 
 
 def spec_from_yaml(payload: Mapping[str, Any]) -> SuiteSpec:
+    """把套件 YAML 载荷解析为套件声明。
+
+    Args:
+        payload: 套件 YAML 载荷。
+
+    Returns:
+        套件声明对象。
+
+    Raises:
+        ValueError: 含已废弃的 phases、缺测试点或字段非法时抛出。
+    """
     if 'phases' in payload:
         raise ValueError(
             '套件 YAML 的 phases 已废弃：测试点模型改用 points（'
@@ -323,6 +357,18 @@ _HOST_SPEC_DIR = 'web_develop/tests/e2e/acceptance'
 
 def _browser(point_id: str, title: str, spec_file: str, test_title: str,
              **kwargs: Any) -> PointSpec:
+    """构造宿主域浏览器测试点（统一 config 与 spec 目录）。
+
+    Args:
+        point_id: 测试点 ID。
+        title: 测试点标题。
+        spec_file: spec 文件名。
+        test_title: Playwright 用例标题。
+        **kwargs: 透传给 PointSpec 的其他字段。
+
+    Returns:
+        浏览器类型测试点声明。
+    """
     return PointSpec(id=point_id, kind='browser', title=title,
                      config=_HOST_BROWSER_CONFIG,
                      spec=f'{_HOST_SPEC_DIR}/{spec_file}',

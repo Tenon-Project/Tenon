@@ -61,6 +61,12 @@ def _resolve(cli_params: Mapping[str, str], profile_path: str | None,
 
 
 def _mask_display(params: ResolvedParams, registry: ParamRegistry) -> None:
+    """以掩码形式打印解析后的参数、告警与缺失项。
+
+    Args:
+        params: 已解析参数。
+        registry: 参数注册表，用于识别敏感字段。
+    """
     masked = params.masked(registry)
     for name in sorted(masked):
         provenance = params.provenance.get(name, '')
@@ -76,6 +82,14 @@ def _mask_display(params: ResolvedParams, registry: ParamRegistry) -> None:
 
 
 def cmd_env(args: argparse.Namespace) -> int:
+    """env 子命令：仅展示解析后的参数，不执行探测。
+
+    Args:
+        args: 命令行参数命名空间。
+
+    Returns:
+        进程退出码，参数解析失败返回 2。
+    """
     try:
         registry = build_default_registry()
         params = _resolve(parse_cli_params(args.param), args.profile, registry)
@@ -127,6 +141,16 @@ def _records_dir(params: ResolvedParams) -> Path:
 
 def _make_ctx(params: ResolvedParams, report_dir: str | None,
               registry: ParamRegistry) -> RunContext:
+    """构造运行上下文，并决定报告落盘目录。
+
+    Args:
+        params: 已解析参数。
+        report_dir: 显式报告目录，可为 None。
+        registry: 参数注册表。
+
+    Returns:
+        运行上下文对象。
+    """
     work_dir = _work_dir(params)
     if report_dir:
         report = Path(report_dir)
@@ -142,6 +166,14 @@ def _make_ctx(params: ResolvedParams, report_dir: str | None,
 
 
 def cmd_stack(args: argparse.Namespace) -> int:
+    """stack 子命令：测试栈 up/down/status 生命周期操作。
+
+    Args:
+        args: 命令行参数命名空间。
+
+    Returns:
+        进程退出码，参数错误或栈操作失败返回非 0。
+    """
     from src.acceptance import stack
     try:
         registry = build_default_registry()
@@ -175,6 +207,14 @@ def cmd_stack(args: argparse.Namespace) -> int:
 
 
 def cmd_node(args: argparse.Namespace) -> int:
+    """node 子命令：节点接线、清理与状态查询。
+
+    Args:
+        args: 命令行参数命名空间。
+
+    Returns:
+        进程退出码，参数错误或节点操作失败返回非 0。
+    """
     from src.acceptance import nodeops
     try:
         registry = build_default_registry()
@@ -241,6 +281,14 @@ def _wanted_points(args: argparse.Namespace) -> tuple[str, ...]:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """run 子命令：完整验收运行（套件解析、依赖调度与报告落盘）。
+
+    Args:
+        args: 命令行参数命名空间。
+
+    Returns:
+        进程退出码，存在失败或中止测试点时返回 1。
+    """
     from src.acceptance import nodeops, stack
     started_at = time.strftime('%Y-%m-%d %H:%M:%S%z')
     repo_root = Path(str(args.repo_root or '.')).resolve()
@@ -398,6 +446,14 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    """report 子命令：回放既有运行的 report.json 摘要。
+
+    Args:
+        args: 命令行参数命名空间。
+
+    Returns:
+        进程退出码，存在失败或中止测试点时返回 1，报告缺失返回 2。
+    """
     run_dir = Path(args.run_dir)
     report = run_dir / 'report.json'
     if not report.is_file():
@@ -424,6 +480,14 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_history(args: argparse.Namespace) -> int:
+    """history 子命令：列出历史运行或对比两轮状态迁移。
+
+    Args:
+        args: 命令行参数命名空间。
+
+    Returns:
+        进程退出码；diff 检出回归时返回 1，参数错误返回 2。
+    """
     from src.acceptance import history
     repo_root = Path(str(args.repo_root or '.')).resolve()
     entries = history.load_entries(repo_root)
@@ -462,6 +526,11 @@ def cmd_history(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构建验收 CLI 的命令行解析器。
+
+    Returns:
+        含全部子命令的 ArgumentParser。
+    """
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--profile', default=None, help='profile YAML 路径')
     common.add_argument('--param', action='append', default=[],
@@ -517,6 +586,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """验收 CLI 主入口：解析参数并分派到对应子命令。
+
+    Args:
+        argv: 参数序列，留空则读取 ``sys.argv``。
+
+    Returns:
+        进程退出码；被键盘中断时返回 130。
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == 'history' and args.history_command == 'diff':

@@ -1,3 +1,5 @@
+"""一次性票据签发与原子消费工具（认证票据、WebSocket 票据、下载票据）。"""
+
 import secrets
 import threading
 import time
@@ -28,10 +30,17 @@ def _local_consume_lock(key: str) -> threading.Lock:
 def consume_cache_mapping(key: str) -> dict[str, Any] | None:
     """原子消费一个缓存中的字典载荷。
 
-    Redis 后端使用单条 Lua 脚本，确保两个并发消费者不可能都读取到
-    同一份一次性票据。非 Redis 的进程内缓存仅用于本地开发/测试，通过
-    进程锁保持其可观测语义；未知分布式后端按失败关闭处理，不能回退为
-    有竞态的 ``get`` 后 ``delete``。
+    Args:
+        key: 缓存键。
+
+    Returns:
+        载荷字典；不存在、类型异常或后端不支持原子消费时返回 None。
+
+    Note:
+        Redis 后端使用单条 Lua 脚本，确保两个并发消费者不可能都读取到
+        同一份一次性票据。非 Redis 的进程内缓存仅用于本地开发/测试，通过
+        进程锁保持其可观测语义；未知分布式后端按失败关闭处理，不能回退为
+        有竞态的 ``get`` 后 ``delete``。
     """
     backend = caches["default"]
     redis_cache_client = getattr(backend, "_cache", None)
@@ -67,6 +76,16 @@ def consume_cache_mapping(key: str) -> dict[str, Any] | None:
 
 
 def issue_ticket(kind: str, payload: dict[str, Any], ttl: int) -> str:
+    """签发一次性票据并写入缓存。
+
+    Args:
+        kind: 票据种类。
+        payload: 票据载荷字典。
+        ttl: 有效期秒数。
+
+    Returns:
+        票据字符串。
+    """
     ticket = secrets.token_urlsafe(32)
     cache.set(f"{TICKET_PREFIX}:{kind}:{ticket}", payload, timeout=ttl)
     return ticket
@@ -100,6 +119,15 @@ def discard_ticket(kind: str, ticket: str) -> None:
 
 
 def consume_ticket(kind: str, ticket: str) -> dict[str, Any] | None:
+    """原子消费指定种类的一次性票据。
+
+    Args:
+        kind: 票据种类。
+        ticket: 票据字符串。
+
+    Returns:
+        载荷字典；票据为空或消费失败时返回 None。
+    """
     if not ticket:
         return None
     key = f"{TICKET_PREFIX}:{kind}:{ticket}"
@@ -112,16 +140,16 @@ def issue_ws_ticket(
     path: str = "",
     session_id: str = "",
 ) -> str:
-    """签发 WebSocket ticket，支持 path/purpose/session_id 绑定
-    
+    """签发 WebSocket ticket，支持 path/purpose/session_id 绑定。
+
     Args:
-        payload: 基础payload（user_id, username等）
-        purpose: ticket用途（general/plugin_ws等）
-        path: 绑定的WS路径（用于防跨path重放）
-        session_id: 绑定的会话ID（可选）
-    
+        payload: 基础载荷（user_id、username 等）。
+        purpose: ticket 用途（general、plugin_ws 等）。
+        path: 绑定的 WS 路径，用于防跨 path 重放。
+        session_id: 绑定的会话 ID，可选。
+
     Returns:
-        ticket字符串
+        ticket 字符串。
     """
     ticket = secrets.token_urlsafe(32)
     enhanced_payload = {
@@ -140,15 +168,15 @@ def consume_ws_ticket(
     expected_path: str = "",
     expected_purpose: str = "",
 ) -> dict[str, Any] | None:
-    """消费 WebSocket ticket，校验 path/purpose 绑定
-    
+    """消费 WebSocket ticket，校验 path/purpose 绑定。
+
     Args:
-        ticket: ticket字符串
-        expected_path: 期望的WS路径（从scope["path"]获取）
-        expected_purpose: 期望的purpose
-    
+        ticket: ticket 字符串。
+        expected_path: 期望的 WS 路径，取自 ``scope["path"]``。
+        expected_purpose: 期望的 purpose。
+
     Returns:
-        payload字典或None（校验失败）
+        载荷字典；票据无效或绑定校验失败时返回 None。
     """
     if not ticket:
         return None
@@ -172,16 +200,41 @@ def consume_ws_ticket(
 
 
 def issue_download_ticket(payload: dict[str, Any]) -> str:
+    """签发限时下载票据。
+
+    Args:
+        payload: 票据载荷字典。
+
+    Returns:
+        票据字符串。
+    """
     return issue_ticket("download", payload, DOWNLOAD_TICKET_TTL)
 
 
 def consume_download_ticket(ticket: str) -> dict[str, Any] | None:
+    """原子消费限时下载票据。
+
+    Args:
+        ticket: 票据字符串。
+
+    Returns:
+        载荷字典；票据无效时返回 None。
+    """
     return consume_ticket("download", ticket)
 
 
-# New declared plugin download stream tickets retain the existing atomic cache
-# consume semantics, but bind their opaque capability to the host key as well.
+# 新版声明式插件下载流票据沿用既有原子缓存消费语义，
+# 同时把不透明 capability 额外绑定到宿主密钥上。
 def _stream_download_signature(ticket,payload):
+    """计算下载流票据的宿主侧 HMAC-SHA256 签名。
+
+    Args:
+        ticket: 票据字符串。
+        payload: 票据载荷字典。
+
+    Returns:
+        十六进制编码的签名字符串。
+    """
     import json
     from django.utils.crypto import salted_hmac
     value=json.dumps({'ticket':ticket,'payload':payload},sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
@@ -189,6 +242,16 @@ def _stream_download_signature(ticket,payload):
 
 
 def issue_guarded_stream_download_ticket(*,user_id:int,username:str,path:str)->str:
+    """签发受守护的下载流票据，并附带宿主侧签名。
+
+    Args:
+        user_id: 最终用户主键。
+        username: 用户名。
+        path: 绑定的目标路径。
+
+    Returns:
+        票据字符串。
+    """
     ticket=secrets.token_urlsafe(32)
     payload={'user_id':user_id,'username':username,'is_node':False,'path':path,'guarded_stream_version':1,
              'expires':int(time.time())+DOWNLOAD_TICKET_TTL}
@@ -198,6 +261,16 @@ def issue_guarded_stream_download_ticket(*,user_id:int,username:str,path:str)->s
 
 
 def verify_guarded_stream_download_ticket(ticket,payload,path)->bool:
+    """校验受守护下载流票据的字段形状、有效期与宿主签名。
+
+    Args:
+        ticket: 票据字符串。
+        payload: 待校验的载荷字典。
+        path: 期望绑定的目标路径。
+
+    Returns:
+        全部校验通过返回 True，否则返回 False。
+    """
     from django.utils.crypto import constant_time_compare
     try:
         if (type(ticket) is not str or not isinstance(payload,dict) or set(payload)!={'user_id','username','is_node','path','guarded_stream_version','expires','signature'}
