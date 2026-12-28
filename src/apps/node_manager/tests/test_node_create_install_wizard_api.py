@@ -734,6 +734,19 @@ class NodeWizardApiTests(BaseTestCase):
         self.assertEqual(legacy_resp.json()["data"]["failed_count"], 1)
         self.assertFalse(Node.objects.filter(name__contains="bad").exists())
 
+        validate_resp = self.client.post(
+            "/api/nodes/validate-names",
+            data=json.dumps({"names": ["bad\n", "\tbad", "\rbad", "bad"]}),
+            content_type="application/json",
+        )
+        self.assertEqual(validate_resp.status_code, 200)
+        vdata = validate_resp.json()["data"]
+        self.assertEqual(vdata["duplicates"], [])
+        self.assertIn("bad\n", vdata["invalid"])
+        self.assertIn("\tbad", vdata["invalid"])
+        self.assertIn("\rbad", vdata["invalid"])
+        self.assertNotIn("bad", vdata["invalid"])
+
     def test_import_save_rejects_empty_or_malformed_auth_restriction_values(self) -> None:
         """POST /api/nodes/import/save 拒绝空值或非法格式的启用登录限制（结构化 nodes 与兼容 node_list）。"""
         self.auth_client()

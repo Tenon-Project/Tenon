@@ -1437,7 +1437,7 @@ class NodeNameValidateSerializer(RejectUnknownFieldsMixin, serializers.Serialize
     """创建向导第一步节点名称批量预检请求参数。"""
 
     names = serializers.ListField(
-        child=serializers.CharField(allow_blank=True, max_length=128),
+        child=serializers.CharField(allow_blank=True, max_length=128, trim_whitespace=False),
         required=True,
         allow_empty=False,
         max_length=200,
