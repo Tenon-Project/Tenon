@@ -1,4 +1,4 @@
-"""Common parameter parsing helpers for Tenon plugins."""
+"""Tenon 插件通用参数解析辅助工具。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,15 @@ _LANGUAGE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def first_value(*values: Any, default: Any = None) -> Any:
+    """返回候选值中第一个非空值。
+
+    Args:
+        *values: 按优先级排列的候选值。
+        default: 所有候选值都为空时返回的默认值。
+
+    Returns:
+        第一个不属于 ``None`` 或空字符串的值；全部为空时返回 ``default``。
+    """
     for value in values:
         if value not in (None, ""):
             return value
@@ -26,6 +35,15 @@ def first_value(*values: Any, default: Any = None) -> Any:
 
 
 def parse_json(value: Any, default: Any = None) -> Any:
+    """把 JSON 文本解析为 Python 对象。
+
+    Args:
+        value: JSON 字符串、bytes 或已是对象的值。
+        default: 值为空或解析失败时返回的默认值。
+
+    Returns:
+        解析后的对象；值为空或无法解析时返回 ``default``。
+    """
     if value in (None, ""):
         return default
     if isinstance(value, bytes):
@@ -39,6 +57,15 @@ def parse_json(value: Any, default: Any = None) -> Any:
 
 
 def parse_json_object(value: Any, default: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """把值解析为 JSON 对象（dict）。
+
+    Args:
+        value: JSON 文本、映射或任意可解析值。
+        default: 无法得到映射时使用的默认映射。
+
+    Returns:
+        普通 dict；无法得到映射时返回 ``default`` 的副本或空 dict。
+    """
     if isinstance(value, Mapping):
         return dict(value)
     parsed = parse_json(value, default=None)
@@ -50,6 +77,15 @@ def parse_json_object(value: Any, default: Mapping[str, Any] | None = None) -> d
 
 
 def parse_json_list(value: Any, default: Sequence[Any] | None = None) -> list[Any]:
+    """把值解析为 JSON 列表。
+
+    Args:
+        value: JSON 文本、列表/元组/集合或任意可解析值。
+        default: 无法得到列表时使用的默认序列。
+
+    Returns:
+        普通 list；无法得到列表时返回 ``default`` 的副本或空列表。
+    """
     if isinstance(value, (list, tuple, set, frozenset)):
         return list(value)
     parsed = parse_json(value, default=None)
@@ -61,6 +97,7 @@ def parse_json_list(value: Any, default: Sequence[Any] | None = None) -> list[An
 
 
 def _normalize_list_item(value: Any, *, strip: bool, lower: bool) -> Any:
+    """归一化单个列表项：可选去空白、转小写，空值返回 None。"""
     if value in (None, ""):
         return None
     if isinstance(value, bytes):
@@ -74,6 +111,7 @@ def _normalize_list_item(value: Any, *, strip: bool, lower: bool) -> Any:
 
 
 def _dedupe_values(values: list[Any]) -> list[Any]:
+    """按出现顺序去重，不可哈希元素以 repr 兜底比较。"""
     seen_hashable: set[Any] = set()
     seen_unhashable: set[str] = set()
     result: list[Any] = []
@@ -101,12 +139,30 @@ def parse_list(
     drop_empty: bool = True,
     unique: bool = False,
 ) -> list[Any]:
+    """把多种形态的值解析为列表。
+
+    支持 JSON 数组文本、分隔符字符串、嵌套序列与 bytes，
+    可选项包括去空白、转小写、丢弃空项与去重。
+
+    Args:
+        value: 待解析的原始值。
+        default: 解析结果为空时返回的默认序列。
+        separator: 字符串分隔符；``None`` 表示不按分隔符拆分。
+        strip: 是否去除每项首尾空白。
+        lower: 是否将字符串项转为小写。
+        drop_empty: 是否丢弃解析后为空的项。
+        unique: 是否对结果去重。
+
+    Returns:
+        解析后的列表；结果为空且提供 ``default`` 时返回其副本。
+    """
     if value in (None, ""):
         return list(default or [])
 
     result: list[Any] = []
 
     def append_item(item: Any):
+        """递归展开嵌套序列，并按分隔符拆分字符串后追加到结果。"""
         if isinstance(item, (list, tuple, set, frozenset)):
             for nested in item:
                 append_item(nested)
@@ -161,6 +217,20 @@ def parse_csv(
     drop_empty: bool = True,
     unique: bool = False,
 ) -> list[str]:
+    """把值解析为字符串列表（CSV 形态）。
+
+    Args:
+        value: 待解析的原始值，通常为分隔符字符串。
+        default: 解析结果为空时返回的默认序列。
+        separator: 字符串分隔符。
+        strip: 是否去除每项首尾空白。
+        lower: 是否将字符串项转为小写。
+        drop_empty: 是否丢弃空项。
+        unique: 是否去重。
+
+    Returns:
+        清洗后的字符串列表。
+    """
     items = parse_list(
         value,
         default=default,
@@ -181,6 +251,18 @@ def parse_choice(
     strip: bool = True,
     lower: bool = True,
 ):
+    """把值归一化为候选集合中的规范值。
+
+    Args:
+        value: 待归一化的原始值。
+        choices: 候选序列，或「别名 → 规范值」映射。
+        default: 值为空或不在候选集合内时返回的默认值。
+        strip: 是否去除首尾空白。
+        lower: 是否转小写后再匹配。
+
+    Returns:
+        匹配到的规范值；未匹配时返回 ``default``。
+    """
     normalized_value = parse_text(value, default="", strip=strip, lower=lower) or ""
     if not normalized_value:
         return default
@@ -199,6 +281,17 @@ def parse_choice(
 
 
 def parse_text(value: Any, default: str | None = None, *, strip: bool = True, lower: bool = False) -> str | None:
+    """把值解析为可选文本。
+
+    Args:
+        value: 待解析的原始值（支持 str/bytes/int/float）。
+        default: 值为空、类型不符或清洗后为空时返回的默认值。
+        strip: 是否去除首尾空白。
+        lower: 是否转为小写。
+
+    Returns:
+        清洗后的字符串；无法解析时返回 ``default``。
+    """
     if value in (None, ""):
         return default
     if isinstance(value, bool):
@@ -219,6 +312,15 @@ def parse_text(value: Any, default: str | None = None, *, strip: bool = True, lo
 
 
 def parse_bool(value: Any, default: bool = False) -> bool:
+    """把值解析为布尔值。
+
+    Args:
+        value: 待解析的原始值（bool/int 或常见真值字符串）。
+        default: 值为空或无法识别时返回的默认值。
+
+    Returns:
+        解析后的布尔值。
+    """
     if value in (None, ""):
         return default
     if isinstance(value, bool):
@@ -242,6 +344,17 @@ def parse_int(
     minimum: int | None = None,
     maximum: int | None = None,
 ) -> int | None:
+    """把值解析为带边界约束的整数。
+
+    Args:
+        value: 待解析的原始值。
+        default: 值为空、类型不符或低于下限时返回的默认值。
+        minimum: 允许的最小值（含）。
+        maximum: 允许的最大值（含）；超过上限时截断返回 ``maximum``。
+
+    Returns:
+        解析后的整数；无效时返回 ``default``，高于上限时返回 ``maximum``。
+    """
     if value in (None, ""):
         return default
     if isinstance(value, bool):
@@ -258,10 +371,28 @@ def parse_int(
 
 
 def parse_optional_int(value: Any) -> int | None:
+    """把值解析为可选整数。
+
+    Args:
+        value: 待解析的原始值。
+
+    Returns:
+        解析后的整数；无效时返回 ``None``。
+    """
     return parse_int(value, default=None)
 
 
 def parse_positive_int(value: Any, default: int, maximum: int | None = None) -> int:
+    """把值解析为正整数。
+
+    Args:
+        value: 待解析的原始值。
+        default: 值为空或无效时返回的默认值。
+        maximum: 允许的最大值（含）；超过上限时截断返回 ``maximum``。
+
+    Returns:
+        大于等于 1 的整数；无效时返回 ``default``。
+    """
     parsed = parse_int(value, default=default, minimum=1, maximum=maximum)
     return default if parsed is None else int(parsed)
 
@@ -272,6 +403,19 @@ def normalize_language(
     *,
     supported: Sequence[str] | None = None,
 ) -> str:
+    """把语言标识归一化为规范语言代码。
+
+    支持常见别名（如 ``zh-CN`` → ``zh-hans``、``en-US`` → ``en``），
+    提供受支持列表时优先回落到该列表内的语言。
+
+    Args:
+        value: 原始语言标识（如 ``Accept-Language`` 片段）。
+        default: 无法识别时返回的默认语言代码。
+        supported: 受支持的语言代码列表；提供时用于回落匹配。
+
+    Returns:
+        规范化的语言代码。
+    """
     text = parse_text(value, default="", lower=True) or ""
     token = text.split(",", 1)[0].split(";", 1)[0].strip()
     if not token:
@@ -298,6 +442,16 @@ def normalize_language(
 
 
 def get_max_page(count: int, size: int, *, empty_is_one: bool = False) -> int:
+    """计算总页数。
+
+    Args:
+        count: 总记录数。
+        size: 每页条数。
+        empty_is_one: 总数为空时是否返回 1（而非 0）。
+
+    Returns:
+        向上取整的总页数；每页条数非正时返回 0。
+    """
     try:
         total = int(count)
     except (TypeError, ValueError):
@@ -315,12 +469,13 @@ def get_max_page(count: int, size: int, *, empty_is_one: bool = False) -> int:
 
 @dataclass(frozen=True)
 class PaginationSpec:
-    """A normalized, reusable pagination window."""
+    """归一化、可复用的分页窗口。"""
 
     page: int
     page_size: int
 
     def __post_init__(self):
+        """校验页码与每页条数必须为精确正整数。"""
         if isinstance(self.page, bool) or not isinstance(self.page, int):
             raise ValueError("PaginationSpec.page must be an int")
         if isinstance(self.page_size, bool) or not isinstance(self.page_size, int):
@@ -332,19 +487,47 @@ class PaginationSpec:
 
     @property
     def offset(self) -> int:
+        """返回当前页的起始偏移量（0 基）。"""
         return (self.page - 1) * self.page_size
 
     @property
     def limit(self) -> int:
+        """返回每页条数（与 ``page_size`` 相同）。"""
         return self.page_size
 
     def max_page(self, count: int, *, empty_is_one: bool = True) -> int:
+        """计算给定总数下的最大页数。
+
+        Args:
+            count: 总记录数。
+            empty_is_one: 总数为空时是否返回 1。
+
+        Returns:
+            最大页数。
+        """
         return get_max_page(count, self.page_size, empty_is_one=empty_is_one)
 
     def slice(self, sequence):
+        """按当前分页窗口截取序列。
+
+        Args:
+            sequence: 待截取的序列。
+
+        Returns:
+            当前页对应的子序列。
+        """
         return sequence[self.offset : self.offset + self.page_size]
 
     def to_dict(self, count: int | None = None, *, empty_is_one: bool = True) -> dict[str, int]:
+        """转换为分页元数据字典。
+
+        Args:
+            count: 总记录数；提供时附加 ``max_page`` 字段。
+            empty_is_one: 总数为空时 ``max_page`` 是否返回 1。
+
+        Returns:
+            包含 ``page`` / ``page_size`` / ``offset`` / ``limit`` 的字典。
+        """
         payload = {
             "page": self.page,
             "page_size": self.page_size,

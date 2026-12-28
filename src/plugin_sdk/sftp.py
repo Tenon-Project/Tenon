@@ -61,6 +61,7 @@ class SftpUploadIssueRequest:
     ttl_seconds: int = 0
 
     def __post_init__(self) -> None:
+        """校验前缀、作用域、配额与有效期各字段。"""
         # 冻结后仍在构造期校验；scope 立即转成不可变元组由调用方读取。
         _require_non_empty_str(self.prefix, "prefix", maximum=500)
         _normalize_scope(self.scope)

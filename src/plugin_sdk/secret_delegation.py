@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 @dataclass(slots=True)
 class SecretDelegationLease:
+    """宿主签发的一次性 Secret 委托租约。"""
+
     token: str
     issuer_plugin_id: str
     target_plugin_id: str

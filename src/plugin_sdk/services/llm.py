@@ -60,27 +60,18 @@ def build_gateway_model(
     协议差异、凭据解密、限流重试计量全部由宿主处理。与之相比，
     ``build_model()`` 需要调用方自己知道 connector_id，属于底层接口。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识；为空表示用默认供应商。
-    model_name:
-        模型名；为空表示用该供应商目录里的首个启用模型。
-    purpose:
-        调用用途，用于计量。
-    options:
-        协议特定参数，例如 ``{"thinking_mode": "off"}``。
+    Args:
+        provider_key: 供应商标识；为空表示用默认供应商。
+        model_name: 模型名；为空表示用该供应商目录里的首个启用模型。
+        purpose: 调用用途，用于计量。
+        options: 协议特定参数，例如 ``{"thinking_mode": "off"}``。
 
-    Returns
-    -------
-    object
+    Returns:
         pydantic_ai 模型对象（已套限流/重试/计量）。
 
-    Raises
-    ------
-    RuntimeError
-        供应商/模型不可用、凭据缺失或协议构建失败时抛出；
-        异常消息可直接展示给管理员。
+    Raises:
+        RuntimeError: 供应商/模型不可用、凭据缺失或协议构建失败时抛出；
+            异常消息可直接展示给管理员。
     """
     from src.apps.plugin.core.sandbox import trusted_internal_imports
 
@@ -107,24 +98,17 @@ def resolve_gateway_model_info(
 
     适合插件在展示「当前使用的模型」时调用，避免重复实现解析逻辑。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识；为空表示默认供应商。
-    model_name:
-        模型名；为空表示供应商默认模型。
+    Args:
+        provider_key: 供应商标识；为空表示默认供应商。
+        model_name: 模型名；为空表示供应商默认模型。
 
-    Returns
-    -------
-    dict[str, object]
-        ``provider_key`` / ``display_name`` / ``connector_id`` / ``model_name``
-        / ``context_window`` / ``max_output_tokens`` / ``supports_tools``。
+    Returns:
+        含 ``provider_key`` / ``display_name`` / ``connector_id`` / ``model_name``
+        / ``context_window`` / ``max_output_tokens`` / ``supports_tools`` 的字典；
         ``model_entry`` 内的敏感字段不会出现在这里的只读投影之外。
 
-    Raises
-    ------
-    RuntimeError
-        供应商或模型不可用时抛出。
+    Raises:
+        RuntimeError: 供应商或模型不可用时抛出。
     """
     from src.apps.plugin.core.sandbox import trusted_internal_imports
 
@@ -149,11 +133,9 @@ def resolve_gateway_model_info(
 def list_gateway_models() -> list[dict[str, object]]:
     """列出网关下所有可用模型（供应商目录展开）。
 
-    Returns
-    -------
-    list[dict[str, object]]
+    Returns:
         每项含 ``provider_key`` / ``model_name`` / ``display_name`` /
-        ``context_window`` / ``input_types`` / ``is_default`` 等展示字段；
+        ``context_window`` / ``input_types`` / ``is_default`` 等展示字段的列表；
         绝不含端点或凭据。
     """
     from src.apps.plugin.core.sandbox import trusted_internal_imports

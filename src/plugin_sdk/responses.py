@@ -137,7 +137,7 @@ def file_stream(
             )
         except RuntimeError:
             pass
-        # Fallback: 直接构建 StreamingHttpResponse
+        # 回退：直接构建 StreamingHttpResponse
         from urllib.parse import quote
         from django.http import StreamingHttpResponse
         from src.util import file_util

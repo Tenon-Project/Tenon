@@ -117,6 +117,7 @@ def _strict_text(
     field_name: str,
     maximum: int,
 ) -> str:
+    """校验字段为精确、非空、无控制字符且未超长的 UTF-8 字符串。"""
     if type(value) is not str:
         raise TypeError(f"{field_name} 必须是精确字符串")
     if not value or value != value.strip() or len(value) > maximum:
@@ -142,6 +143,7 @@ def _copy_json(
     depth: int = 0,
     counter: list[int] | None = None,
 ) -> object:
+    """递归复制并校验 JSON 值：限制深度、节点数、容器与字符串规模，拒绝非精确类型。"""
     if counter is None:
         counter = [0]
     counter[0] += 1
@@ -193,6 +195,7 @@ def _copy_json(
 
 
 def _require_fields(value: object, expected: set[str], *, field_name: str) -> dict:
+    """校验值为精确 dict 且字段集合与预期完全一致，否则抛出异常。"""
     if type(value) is not dict:
         raise TypeError(f"{field_name} 必须是精确 dict")
     if set(value) != expected:
@@ -211,6 +214,11 @@ def _parse_request(
     invocation_actor_user_id: object,
     coerce_dtos: Callable[[dict, dict], tuple[object, object]],
 ) -> tuple[dict, str]:
+    """严格校验派发信封，返回（复制后的请求 dict，幂等摘要）。
+
+    校验调用方身份、最终用户、job_spec 与 GPU 分配结构，
+    摘要只覆盖抹平短时凭据后的稳定投影。
+    """
     expected_caller = _strict_text(
         expected_caller_plugin_id,
         field_name="expected caller plugin_id",
@@ -410,6 +418,7 @@ _CREDENTIAL_PATTERNS = (
 
 
 def _collect_request_secrets(value: object, *, _out: list[str] | None = None) -> list[str]:
+    """递归收集载荷中的短时凭据值，供错误摘要脱敏使用。"""
     out = _out if _out is not None else []
     if isinstance(value, dict):
         secret_env_names: set[str] = set()
@@ -471,6 +480,7 @@ def _safe_uncertain_error_summary(exc: BaseException, *, request: dict | None = 
 
 
 def _receipt_from_state(state: dict) -> RunnerDispatchReceipt:
+    """从已完成的状态缓存中还原并校验派发回执。"""
     raw = state.get("receipt")
     if type(raw) is not dict:
         raise ValueError("completed dispatch state 缺少 receipt")
@@ -494,6 +504,7 @@ def _validate_receipt(
     runner_kind: str,
     runner_plugin_id: str,
 ) -> RunnerDispatchReceipt:
+    """校验 executor 回执与 dispatch 身份一致，返回重建后的回执。"""
     if type(value) is not RunnerDispatchReceipt:
         raise TypeError("executor receipt 必须是精确 RunnerDispatchReceipt")
     rebuilt = RunnerDispatchReceipt(**value.to_payload())
@@ -529,8 +540,37 @@ def dispatch_runner_envelope_v3(
     recover_uncertain_receipt: DispatchRecovery | None = None,
     reconcile_only: bool = False,
 ) -> RunnerDispatchReceipt:
-    """原子 claim 一个信封，首次启动；完成重放返回相同回执。"""
+    """原子 claim 一个 Scheduler V3 派发信封，首次启动执行。
 
+    同一 ``dispatch_id`` 重复派发时：载荷摘要一致且已完成则直接重放
+    相同回执；处理中或状态不确定时抛出对应异常，绝不重复启动。
+
+    Args:
+        plugin: 当前插件实例（提供 ``plugin_id`` 身份）。
+        payload: 派发信封 JSON 载荷。
+        runner_kind: 目标 Runner 类型。
+        runner_plugin_id: 目标 Runner 插件 ID。
+        expected_caller_plugin_id: 预期的可信调用方插件 ID。
+        trusted_caller_plugin_id: 宿主注入的可信调用方插件 ID。
+        invocation_actor_user_id: 宿主注入的可信最终用户 ID。
+        coerce_dtos: 把 ``job_spec`` / ``allocation`` 转换为公开 DTO 的回调。
+        claim_state: 原子 claim 状态回调；claim 成功返回 True。
+        load_state: 读取状态缓存回调；不存在时返回 None。
+        save_state: 写入状态缓存回调。
+        delete_state: 删除状态缓存回调。
+        executor: 首次启动执行的回调，必须返回 ``RunnerDispatchReceipt``。
+        recover_receipt: 处理中（claimed）状态下恢复回执的回调。
+        recover_uncertain_receipt: 不确定状态下只读对账的回调（可选）。
+        reconcile_only: 为 True 时仅执行精确对账，不走常规 claim/executor 路径。
+
+    Returns:
+        与 dispatch 身份一致的执行回执。
+
+    Raises:
+        RunnerDispatchInProgressError: 同一 dispatch 正由其他调用执行。
+        RunnerDispatchValidationError: 派发载荷校验失败，已确认未启动资源。
+        RunnerDispatchUncertainError: 可能已启动执行资源，禁止自动重放。
+    """
     request, request_digest = _parse_request(
         plugin,
         payload,
@@ -552,9 +592,10 @@ def dispatch_runner_envelope_v3(
     if reconcile_only:
         if recover_uncertain_receipt is None:
             raise RunnerDispatchUncertainError("dispatch exact reconciliation unavailable")
-        # Dedicated reconciliation is safe even if cache was lost: it never
-        # reaches the normal claim/executor path and refuses a changed digest.
+        # 专用对账即使缓存丢失也安全：它不会进入常规 claim/executor
+        # 路径，且会拒绝摘要发生变化的对账请求。
         def verify_current(current):
+            """校验当前状态与 claim 身份一致，不一致时抛出不确定错误。"""
             if current is not None and (type(current) is not dict or any(
                     current.get(k)!=v for k,v in claimed.items() if k!="status")):
                 raise RunnerDispatchUncertainError("dispatch reconciliation identity mismatch")
@@ -624,9 +665,8 @@ def dispatch_runner_envelope_v3(
                 return rebuilt
             raise RunnerDispatchInProgressError("dispatch 正在处理中")
         if status == "uncertain" and recover_uncertain_receipt is not None:
-            # Opt-in exact read-only reconciliation. The callback MUST NOT
-            # dispatch or mutate a workload. Only existing immutable identity
-            # evidence can rebuild the already-started execution receipt.
+            # 可选启用的精确只读对账。回调严禁派发或改动工作负载，
+            # 只能依据既有的不可变身份证据重建已启动执行的回执。
             try:
                 recovered = recover_uncertain_receipt(
                     request=request, dispatch_id=dispatch_id, request_digest=request_digest)
@@ -636,7 +676,7 @@ def dispatch_runner_envelope_v3(
                     save_state(dispatch_id,{**claimed,"status":"completed","receipt":rebuilt.to_payload()})
                     return rebuilt
             except Exception:
-                # Remain uncertain; never fall through into executor.
+                # 保持不确定状态；绝不落入 executor 路径。
                 pass
         cached_error = str(current.get("error") or "").strip()
         if cached_error:

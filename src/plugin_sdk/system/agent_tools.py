@@ -52,33 +52,20 @@ from src.plugin_sdk.system._base import FixedSystemClient
 class AgentToolOperationDeclaration:
     """一个可由 LLM 调用的操作声明。
 
-    Attributes
-    ----------
-    operation_id:
-        操作标识；LLM 看到的工具名即此值，需全局唯一。
-    description:
-        给 LLM 看的能力说明。
-    name:
-        展示名称（工具卡标题兜底）。
-    parameters_schema:
-        入参 JSON Schema。
-    risk_level:
-        `read` / `write` / `danger` / `system`；未知值在宿主侧按最高风险处理。
-    required_permission:
-        执行所需宿主权限码。
-    category:
-        业务分类。
-    timeout_seconds:
-        执行超时（秒）。
-    requires_approval:
-        是否强制审批。
-    requires_2fa:
-        审批时是否要求二次验证。
-    system_service:
-        执行该操作时会调用的宿主系统服务名（如 `node_install`）。
-        委托型系统服务要求委托绑定里写它，否则逐字段比对必然失败。
-    system_operation:
-        对应的系统服务操作名（如 `repair_command.execute`）。
+    Attributes:
+        operation_id: 操作标识；LLM 看到的工具名即此值，需全局唯一。
+        description: 给 LLM 看的能力说明。
+        name: 展示名称（工具卡标题兜底）。
+        parameters_schema: 入参 JSON Schema。
+        risk_level: `read` / `write` / `danger` / `system`；未知值在宿主侧按最高风险处理。
+        required_permission: 执行所需宿主权限码。
+        category: 业务分类。
+        timeout_seconds: 执行超时（秒）。
+        requires_approval: 是否强制审批。
+        requires_2fa: 审批时是否要求二次验证。
+        system_service: 执行该操作时会调用的宿主系统服务名（如 `node_install`）；
+            委托型系统服务要求委托绑定里写它，否则逐字段比对必然失败。
+        system_operation: 对应的系统服务操作名（如 `repair_command.execute`）。
     """
 
     operation_id: str
@@ -101,18 +88,12 @@ class AgentToolOperationDeclaration:
 class AgentToolModuleDeclaration:
     """工具模块注册请求。
 
-    Attributes
-    ----------
-    module_id:
-        模块标识，全局唯一；重复注册视为覆盖。
-    operations:
-        该模块提供的操作。
-    display_name:
-        展示名称。
-    description:
-        模块说明。
-    hook_name:
-        宿主要回调的 Hook 名；插件必须在 plugin.yaml 声明同名 Hook。
+    Attributes:
+        module_id: 模块标识，全局唯一；重复注册视为覆盖。
+        operations: 该模块提供的操作。
+        display_name: 展示名称。
+        description: 模块说明。
+        hook_name: 宿主要回调的 Hook 名；插件必须在 plugin.yaml 声明同名 Hook。
     """
 
     module_id: str
@@ -126,16 +107,11 @@ class AgentToolModuleDeclaration:
 class AgentToolModuleResult:
     """注册结果回执。
 
-    Attributes
-    ----------
-    module_id:
-        模块标识。
-    source_plugin_id:
-        宿主认定的提供方。
-    operation_count:
-        注册的操作数。
-    version:
-        模块版本号。
+    Attributes:
+        module_id: 模块标识。
+        source_plugin_id: 宿主认定的提供方。
+        operation_count: 注册的操作数。
+        version: 模块版本号。
     """
 
     module_id: str
@@ -160,10 +136,8 @@ def _result(raw: object) -> AgentToolModuleResult:
 class AgentToolUnregisterRequest:
     """注销请求。
 
-    Attributes
-    ----------
-    module_id:
-        模块标识。
+    Attributes:
+        module_id: 模块标识。
     """
 
     module_id: str
@@ -173,12 +147,9 @@ class AgentToolUnregisterRequest:
 class AgentToolUnregisterResult:
     """注销结果。
 
-    Attributes
-    ----------
-    module_id:
-        模块标识。
-    deleted:
-        是否确实删除（注销别人的模块为 False）。
+    Attributes:
+        module_id: 模块标识。
+        deleted: 是否确实删除（注销别人的模块为 False）。
     """
 
     module_id: str
@@ -193,14 +164,10 @@ class AgentToolClient(FixedSystemClient):
     def register(self, declaration: AgentToolModuleDeclaration) -> AgentToolModuleResult:
         """登记或覆盖一个工具模块，宿主随即投影成 LLM 可见工具。
 
-        Parameters
-        ----------
-        declaration:
-            模块声明。
+        Args:
+            declaration: 模块声明。
 
-        Returns
-        -------
-        AgentToolModuleResult
+        Returns:
             注册回执。
         """
         return _result(self._dispatch("agent_tools", "module.register", declaration))
@@ -208,14 +175,10 @@ class AgentToolClient(FixedSystemClient):
     def unregister(self, module_id: str) -> bool:
         """注销本插件的工具模块，宿主同时撤掉它贡献的工具。
 
-        Parameters
-        ----------
-        module_id:
-            模块标识。
+        Args:
+            module_id: 模块标识。
 
-        Returns
-        -------
-        bool
+        Returns:
             是否确实删除（注销别人的模块会返回 False）。
         """
         raw = self._dispatch(

@@ -18,7 +18,9 @@ class FixedSystemClient:
     __slots__ = ("_FixedSystemClient__gateway",)
 
     def __init__(self, gateway: SystemGateway):
+        """保存宿主注入的系统服务网关。"""
         self.__gateway = gateway
 
     def _dispatch(self, service: str, operation: str, request: object) -> object:
+        """把声明的服务与操作名派发到网关注入调用。"""
         return self.__gateway.call_system(service, operation, request)
