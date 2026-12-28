@@ -28,6 +28,7 @@ def _load_plugins_conftest():
 
 @pytest.fixture(scope="module")
 def shared_conftest():
+    """提供已加载的共享 conftest 模块供各测试探测。"""
     return _load_plugins_conftest()
 
 

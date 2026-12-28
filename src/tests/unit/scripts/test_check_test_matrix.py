@@ -5,6 +5,8 @@ from django.test import TestCase
 
 
 class CheckTestMatrixTest(TestCase):
+    """check_test_matrix 脚本的子命令运行测试。"""
+
     def test_generate_runs(self):
         """generate 子命令可运行"""
         result = subprocess.run(

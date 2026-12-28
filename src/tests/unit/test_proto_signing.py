@@ -17,10 +17,14 @@ from src.util.proto_signing import (
 
 
 class _FakeRedis:
+    """内存键值 Redis 替身，仅支持 set 语义。"""
+
     def __init__(self) -> None:
+        """初始化空键值存储。"""
         self.kv: dict[str, tuple[str, int | None]] = {}
 
     def set(self, key: str, value: str, *, ex: int | None = None, nx: bool = False):
+        """写入键值；nx 模式下键已存在时返回 False。"""
         if nx and key in self.kv:
             return False
         self.kv[key] = (value, ex)
@@ -31,6 +35,7 @@ class _FakeRedis:
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 def test_proto_envelope_sign_verify_and_replay_blocked():
+    """验证信封签验通过且同 nonce_scope 重放被拦截。"""
     fake_redis = _FakeRedis()
     token = "node-secret-token-for-grpc"
     method = "/tenon.node.v1.FileService/List"
@@ -53,6 +58,7 @@ def test_proto_envelope_sign_verify_and_replay_blocked():
 
 
 def test_proto_envelope_rejects_tampering_wrong_token_and_drift():
+    """验证篡改载荷、错误密钥、时间漂移与 Redis 故障均被拒绝。"""
     fake_redis = _FakeRedis()
     token = "node-secret-token-for-grpc"
     method = "/tenon.node.v1.CommandExecutionService/RunShell"

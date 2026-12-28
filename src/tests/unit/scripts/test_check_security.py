@@ -14,6 +14,8 @@ from scripts.check_security import (
 
 
 class CheckSecurityTest(TestCase):
+    """check_security 脚本的安全矩阵生成与案例映射测试。"""
+
     def test_generate_matrix_runs(self):
         """generate-matrix 子命令可运行"""
         result = subprocess.run(

@@ -114,6 +114,7 @@ class TestAggregateLoadTrend:
             assert set(series) == {'name', 'values', 'color', 'area'}
 
     def test_returns_empty_contract_for_no_rows(self):
+        """没有数据时返回空 labels 与空 series。"""
         assert screen_data._aggregate_load_trend([], [], {}) == {'labels': [], 'series': []}
 
 
@@ -142,6 +143,7 @@ class TestAggregateIoAndNetTrend:
         assert result['series'][1]['values'] == [2.0]
 
     def test_empty_contracts(self):
+        """IO 与网络趋势无数据时均返回空契约。"""
         assert screen_data._aggregate_io_trend([], [], {}) == {'labels': [], 'series': []}
         assert screen_data._aggregate_net_trend([], [], {}) == {'labels': [], 'series': []}
 

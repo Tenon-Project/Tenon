@@ -1,3 +1,5 @@
+"""验证插件 SDK 请求封装的解析、类型化取值与身份归一化行为。"""
+
 import json
 from types import SimpleNamespace
 
@@ -32,6 +34,7 @@ def _jwt_payload(
     is_node: bool = False,
     node_uuid: str | None = None,
 ) -> TokenPayload:
+    """构造测试用的 JWT token 载荷。"""
     return TokenPayload(
         jti="test-token",
         user_id=user_id,
@@ -45,6 +48,7 @@ def _jwt_payload(
 
 
 def test_load_request_normalizes_get_query_identity_and_ip():
+    """验证 GET 请求的查询参数、用户身份与客户端 IP 归一化解析。"""
     request = SimpleNamespace(
         method="GET",
         GET={"page": "2", "lang": "zh-hans"},
@@ -82,6 +86,7 @@ def test_load_request_normalizes_get_query_identity_and_ip():
 
 
 def test_load_request_defaults_client_ip_when_adapter_omits_meta():
+    """验证适配器未提供 META 时客户端 IP 回退为 None。"""
     request = SimpleNamespace(
         method="POST",
         GET={},
@@ -97,6 +102,7 @@ def test_load_request_defaults_client_ip_when_adapter_omits_meta():
 
 
 def test_load_request_defaults_headers_when_adapter_omits_wsgi_attributes():
+    """验证适配器未提供请求头与 WSGI 属性时均安全回退为空值。"""
     request = SimpleNamespace(
         method="POST",
         GET={},
@@ -112,6 +118,7 @@ def test_load_request_defaults_headers_when_adapter_omits_wsgi_attributes():
 
 
 def test_load_request_normalizes_post_body_and_node_identity():
+    """验证 POST 请求体解析与节点身份（node_uuid）归一化。"""
     request = SimpleNamespace(
         method="POST",
         GET={"page": "3"},
@@ -145,12 +152,14 @@ def test_load_request_normalizes_post_body_and_node_identity():
 
 
 def test_request_load_json_accepts_mapping_body_from_internal_adapter():
+    """验证内部适配器传入 dict 类型请求体时 JSON 加载器可直接使用。"""
     request = SimpleNamespace(body={"content": "run", "idempotency_key": "request-1"})
 
     assert RequestLoadJson(request) == {"content": "run", "idempotency_key": "request-1"}
 
 
 def test_body_helpers_return_defaults_when_json_cannot_be_parsed():
+    """验证请求体 JSON 无法解析时各类型化辅助方法返回默认值。"""
     request = SimpleNamespace(
         method="POST",
         body=b"{invalid-json",
@@ -172,7 +181,10 @@ def test_body_helpers_return_defaults_when_json_cannot_be_parsed():
 
 
 def test_plugin_service_load_request_returns_the_same_wrapper():
+    """验证 PluginService.load_request 返回同一套 PluginRequest 封装。"""
     class SamplePlugin(PluginService):
+        """携带固定 plugin_id 的最小插件服务替身。"""
+
         plugin_id = "sample"
 
     request = SimpleNamespace(
@@ -193,6 +205,7 @@ def test_plugin_service_load_request_returns_the_same_wrapper():
 
 
 def test_load_request_typed_helpers_support_current_pagination_contract():
+    """验证类型化取值辅助方法支持当前分页契约（页码、页大小、语言归一化）。"""
     request = SimpleNamespace(
         method="GET",
         GET={
@@ -225,6 +238,7 @@ def test_load_request_typed_helpers_support_current_pagination_contract():
 
 
 def test_load_request_supports_query_and_body_lists_and_choices():
+    """验证查询参数与请求体中的列表、枚举值解析。"""
     request = SimpleNamespace(
         method="POST",
         GET=QueryDict("tags=alpha&tags=beta&names=a%2Cb%2Cc&mode=send"),
@@ -248,6 +262,7 @@ def test_load_request_supports_query_and_body_lists_and_choices():
 
 
 def test_parse_json_helpers_cover_common_plugin_settings_shapes():
+    """验证 JSON 解析辅助函数覆盖插件设置常见数据形态。"""
     assert parse_json('{"enabled": true}') == {"enabled": True}
     assert parse_json(b'["a", "b"]') == ["a", "b"]
     assert parse_json("not-json", default={"fallback": True}) == {"fallback": True}

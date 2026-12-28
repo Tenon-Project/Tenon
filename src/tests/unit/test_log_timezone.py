@@ -1,3 +1,5 @@
+"""验证插件日志时间戳以显式系统时区瞬时呈现。"""
+
 from django.test import SimpleTestCase, override_settings
 
 from src.apps.plugin.services.log_service import read_plugin_logs
@@ -5,7 +7,10 @@ from src.apps.plugin.services.log_service import read_plugin_logs
 
 @override_settings(USE_TZ=True, TIME_ZONE="Asia/Shanghai")
 class PluginLogTimezoneTests(SimpleTestCase):
+    """插件日志读取的时区契约测试。"""
+
     def test_log_timestamp_is_exposed_as_an_explicit_system_timezone_instant(self):
+        """日志行时间戳输出为带系统时区偏移的 ISO-8601 瞬时。"""
         from tempfile import TemporaryDirectory
         from pathlib import Path
 

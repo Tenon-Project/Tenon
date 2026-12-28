@@ -14,6 +14,7 @@ class SystemSyncStateErrorHandlingTest(TestCase):
     """系统启动同步服务（替代已废除的 initial_data 命令）错误处理测试"""
 
     def _sync(self):
+        """执行一次系统启动同步（打桩插件清单同步）。"""
         from src.apps.install.services.system_sync import sync_system_state
         with patch(
             "src.apps.plugin.core.manager.plugin_manager.sync_plugin_manifests",
@@ -88,6 +89,7 @@ class SystemSyncSingleInstanceTest(TestCase):
     """
 
     def _sync_with_outcome(self):
+        """执行带跳过原因的启动同步并返回结果对象。"""
         from src.apps.install.services.system_sync import sync_system_state_with_outcome
         with patch(
             "src.apps.plugin.core.manager.plugin_manager.sync_plugin_manifests",
@@ -137,6 +139,7 @@ class SystemSyncSingleInstanceTest(TestCase):
         real_add = cache.add
 
         def _failing_add(*args, **kwargs):
+            """模拟缓存 add 操作连接失败。"""
             raise ConnectionError("redis down")
 
         with _patch.object(cache, "add", side_effect=_failing_add):
@@ -158,6 +161,7 @@ class SystemSyncSingleInstanceTest(TestCase):
         calls = {"n": 0}
 
         def _flaky():
+            """前两次抛数据库锁冲突、第三次成功的模拟步骤。"""
             calls["n"] += 1
             if calls["n"] < 3:
                 raise OperationalError("database is locked")

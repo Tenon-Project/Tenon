@@ -10,6 +10,8 @@ from scripts.check_architecture import find_declared_data_dynamic_attribute_viol
 
 
 class CheckArchitectureTest(TestCase):
+    """check_architecture 脚本的子命令与动态属性禁令检查测试。"""
+
     def test_runs_without_error(self):
         """脚本可以正常运行"""
         result = subprocess.run(

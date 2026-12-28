@@ -1,3 +1,5 @@
+"""用户管理加固回归：节点令牌缓存清理、审计缓冲、密码会话撤销与唯一约束。"""
+
 import uuid
 from unittest.mock import patch
 
@@ -21,7 +23,10 @@ from src.util.passwordUtils import encrypt_password
     CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
 )
 class UserManagerHardeningTests(BaseTestCase):
+    """用户管理安全加固行为测试。"""
+
     def test_delete_user_removes_created_node_token_cache_after_commit(self):
+        """删除用户后其名下节点的 token 缓存随事务提交被清理。"""
         owner = self.create_user("node_owner_for_delete")
         node = self.create_node("owned-delete-node", creator=owner)
         cache.set(f"node_token_{node.uuid}", "cached-token", timeout=300)
@@ -37,6 +42,7 @@ class UserManagerHardeningTests(BaseTestCase):
         self.assertIsNone(cache.get(f"node_token_{node.uuid}"))
 
     def test_set_user_info_buffers_audit_until_all_validations_pass(self):
+        """校验未全部通过时审计写入被缓冲，不留下半程记录。"""
         target = self.create_user("buffered_audit_target")
         self.auth_client(self.admin_token)
 
@@ -52,6 +58,7 @@ class UserManagerHardeningTests(BaseTestCase):
         self.assertFalse(Audit.objects.filter(action="修改用户名", content__contains="buffered_audit_new").exists())
 
     def test_password_helpers_require_user_instance_and_revoke_sessions(self):
+        """密码辅助函数要求用户实例，改密后既有会话被撤销。"""
         target = self.create_user("password_helper_target")
         session = UserLoginDevice.objects.create(
             user=target,
@@ -74,6 +81,7 @@ class UserManagerHardeningTests(BaseTestCase):
         self.assertEqual(session.revoked_reason, UserLoginDevice.REVOKED_BY_PASSWORD_RESET)
 
     def test_nullable_identity_fields_allow_multiple_empty_values_and_reject_duplicates(self):
+        """可空身份字段允许多个空值，但重复实名/邮箱触发唯一约束。"""
         password_hash, salt1 = encrypt_password("Test@123456")
         User.objects.create(
             userName="identity_empty_one",

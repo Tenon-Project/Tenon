@@ -1,3 +1,5 @@
+"""验证插件 SDK 钩子注册表收集结构化 manifest 字段的行为。"""
+
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,7 @@ from src.plugin_sdk.hooks import (
 
 
 def test_hook_registry_preserves_structured_manifest_fields():
+    """验证钩子注册表能保留模型、调度任务、前端组件与路由等结构化 manifest 字段。"""
     clear_declared_hooks_for_module(__name__)
     @model(
         name="QueueEntry",
@@ -23,6 +26,8 @@ def test_hook_registry_preserves_structured_manifest_fields():
         indexes=[{"fields": ["job_id"], "name": "queue_job_idx"}],
     )
     class QueueEntry:
+        """模型声明桩：仅供 @model 装饰器收集字段与索引。"""
+
         pass
 
     @scheduler_job(
@@ -33,6 +38,8 @@ def test_hook_registry_preserves_structured_manifest_fields():
         single_instance=True,
     )
     def tick():
+        """调度任务声明桩。"""
+
         pass
 
     @frontend_component(
@@ -42,10 +49,14 @@ def test_hook_registry_preserves_structured_manifest_fields():
         props={"toolNames": ["list_nodes"]},
     )
     def ops_card():
+        """前端组件声明桩。"""
+
         pass
 
     @route(path="test/status", methods=["GET"])
     def status(request):
+        """API 路由声明桩。"""
+
         return request
 
     defs = HookRegistry.collect(
@@ -79,6 +90,7 @@ def test_hook_registry_preserves_structured_manifest_fields():
 
 
 def test_hook_registry_preserves_extended_frontend_and_ws_consumer_metadata():
+    """验证全局与插件作用域前端组件、WebSocket 路由元数据均被正确收集。"""
     clear_declared_hooks_for_module(__name__)
     sdk_plugin = Plugin("test-plugin")
 
@@ -88,6 +100,8 @@ def test_hook_registry_preserves_extended_frontend_and_ws_consumer_metadata():
         entry="GlobalDock.vue",
     )
     def global_dock():
+        """全局前端组件声明桩。"""
+
         pass
 
     @sdk_plugin.frontend_component(
@@ -96,6 +110,8 @@ def test_hook_registry_preserves_extended_frontend_and_ws_consumer_metadata():
         entry="AuditTab.vue",
     )
     def audit_tab():
+        """插件作用域前端组件声明桩。"""
+
         pass
 
     @ws_route(
@@ -104,6 +120,8 @@ def test_hook_registry_preserves_extended_frontend_and_ws_consumer_metadata():
         consumer="backend.consumer.ChatConsumer",
     )
     def chat_ws_route():
+        """WebSocket 路由声明桩。"""
+
         pass
 
     defs = HookRegistry.collect(

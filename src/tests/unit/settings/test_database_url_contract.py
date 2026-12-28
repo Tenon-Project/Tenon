@@ -74,6 +74,7 @@ print(json.dumps({
 
 
 def _probe(database_url: str, python_path: str) -> dict:
+    """在子进程中以指定 PYTHONPATH 与 DATABASE_URL 探测 default 数据库配置。"""
     merged_python_path = f"{python_path}:{_REPO_ROOT}" if python_path else str(_REPO_ROOT)
     env = {**os.environ, "PYTHONPATH": merged_python_path, "DATABASE_URL": database_url}
     result = subprocess.run(

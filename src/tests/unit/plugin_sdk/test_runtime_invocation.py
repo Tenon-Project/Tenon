@@ -1,3 +1,5 @@
+"""验证插件运行时调用上下文与 Runner v3 信封派发的安全契约。"""
+
 from __future__ import annotations
 
 import pytest
@@ -28,10 +30,13 @@ RUNNER_PLUGIN_ID = "target-plugin"
 
 
 class _Plugin:
+    """提供 plugin_id 的最小插件替身。"""
+
     plugin_id = RUNNER_PLUGIN_ID
 
 
 def _invocation(actor_user_id, *, project_ids=(), delegation_id=""):
+    """构造测试用的调用上下文。"""
     return create_invocation_context(
         caller_plugin_id=EXPECTED_CALLER,
         target_plugin_id=RUNNER_PLUGIN_ID,
@@ -44,6 +49,7 @@ def _invocation(actor_user_id, *, project_ids=(), delegation_id=""):
 
 
 def _payload(*, service_caller_plugin_id: str = EXPECTED_CALLER):
+    """构造 Runner v3 派发信封的标准测试载荷。"""
     return {
         "dispatch_id": DISPATCH_ID,
         "queue_entry_id": "entry-1",
@@ -87,6 +93,7 @@ def _payload(*, service_caller_plugin_id: str = EXPECTED_CALLER):
 
 
 def _coerce_dtos(_job, _allocation):
+    """把载荷中的任务与分配字典转换为强类型 DTO。"""
     return (
         JobSpecForRunner(
             job_id="job-1",
@@ -119,6 +126,7 @@ def _dispatch(
     trusted_caller_plugin_id,
     claim_state,
 ):
+    """以标准参数调用 Runner v3 信封派发入口。"""
     return dispatch_runner_envelope_v3(
         _Plugin(),
         payload,
@@ -146,6 +154,7 @@ def _dispatch(
 
 
 def test_get_actor_user_id_returns_exact_trusted_invocation_user() -> None:
+    """验证操作者用户 id 精确返回受信调用上下文中的值且保持 int 类型。"""
     assert get_actor_user_id(default=None) is None
 
     with InvocationContextManager(_invocation(42)):
@@ -154,6 +163,7 @@ def test_get_actor_user_id_returns_exact_trusted_invocation_user() -> None:
 
 
 def test_runtime_exposes_host_verified_project_and_delegation_scope() -> None:
+    """验证运行时对外暴露宿主核验过的项目范围与委托 id。"""
     assert get_invocation_project_ids() == ()
     assert get_invocation_delegation_id() == ""
 
@@ -169,6 +179,7 @@ def test_runtime_exposes_host_verified_project_and_delegation_scope() -> None:
 
 
 def test_runtime_rejects_malformed_host_invocation_scope(monkeypatch) -> None:
+    """验证宿主调用上下文结构畸形时运行时拒绝并抛出 TypeError。"""
     from src.apps.plugin.core import invocation
 
     malformed = type(
@@ -186,12 +197,14 @@ def test_runtime_rejects_malformed_host_invocation_scope(monkeypatch) -> None:
 
 @pytest.mark.parametrize("actor_user_id", (True, 0, -1, "42"))
 def test_get_actor_user_id_rejects_invalid_invocation_identity(actor_user_id) -> None:
+    """验证布尔、零、负数与字符串等非法操作者身份均被拒绝。"""
     with InvocationContextManager(_invocation(actor_user_id)):
         with pytest.raises((TypeError, ValueError), match="actor"):
             get_actor_user_id(default=None)
 
 
 def test_common_dispatch_binds_expected_trusted_and_payload_caller() -> None:
+    """验证受信调用方与载荷调用方一致时派发成功并完成 claim。"""
     claims = []
 
     receipt = _dispatch(
@@ -242,6 +255,7 @@ def test_common_dispatch_replays_when_only_presigned_dataset_urls_change() -> No
     """
 
     def payload_with_url(url: str) -> dict:
+        """构造带指定预签名 URL 的数据集载荷。"""
         payload = _payload()
         payload["job_spec"]["dataset_version_refs"] = [
             {
@@ -261,6 +275,7 @@ def test_common_dispatch_replays_when_only_presigned_dataset_urls_change() -> No
     stored: dict[str, dict] = {}
 
     def dispatch(payload, *, claim_second: bool):
+        """按指定 claim 行为执行一次派发。"""
         return dispatch_runner_envelope_v3(
             _Plugin(),
             payload,
@@ -312,6 +327,7 @@ def test_common_dispatch_replays_when_only_signed_venv_requirement_urls_change()
     stored: dict[str, dict] = {}
 
     def dispatch(payload, *, claim_second: bool):
+        """按指定 claim 行为执行一次派发。"""
         return dispatch_runner_envelope_v3(
             _Plugin(),
             payload,
@@ -340,6 +356,7 @@ def test_common_dispatch_replays_when_only_signed_venv_requirement_urls_change()
         )
 
     def payload_with_url(url: str) -> dict:
+        """构造带指定预签名依赖地址的 venv 预设载荷。"""
         payload = _payload()
         payload["job_spec"]["env_preset_version_spec"] = {
             "kind": "docker",
@@ -369,6 +386,7 @@ def test_common_dispatch_replays_when_only_tracking_token_changes() -> None:
     stored: dict[str, dict] = {}
 
     def dispatch(payload, *, claim_second: bool):
+        """按指定 claim 行为执行一次派发。"""
         return dispatch_runner_envelope_v3(
             _Plugin(),
             payload,
@@ -397,6 +415,7 @@ def test_common_dispatch_replays_when_only_tracking_token_changes() -> None:
         )
 
     def payload_with_token(token: str) -> dict:
+        """构造带指定 tracking token 的系统环境变量载荷。"""
         payload = _payload()
         payload["job_spec"]["env_preset_version_spec"] = {
             "kind": "docker",
@@ -426,6 +445,7 @@ def test_common_dispatch_rejects_any_caller_binding_mismatch_before_claim(
     trusted_caller_plugin_id,
     payload_caller_plugin_id,
 ) -> None:
+    """验证受信调用方与载荷调用方任一不匹配时派发在 claim 前即被拒绝。"""
     claims = []
 
     with pytest.raises(ValueError, match="caller"):
@@ -479,6 +499,7 @@ def test_common_dispatch_uncertain_persists_error_and_exposes_it_on_replay() -> 
     calls = 0
 
     def _executor(**_kwargs):
+        """模拟不确定 IO 故障的执行器。"""
         nonlocal calls
         calls += 1
         raise RunnerDispatchUncertainError(
@@ -486,6 +507,7 @@ def test_common_dispatch_uncertain_persists_error_and_exposes_it_on_replay() -> 
         )
 
     def _run():
+        """执行一次完整派发流程。"""
         return dispatch_runner_envelope_v3(
             _Plugin(),
             _payload(),
@@ -527,10 +549,14 @@ def test_host_ops_port_adapter_marks_nested_ok_false_as_failed(monkeypatch) -> N
     cache_store: dict[str, object] = {}
 
     class _FakeCache:
+        """内存缓存替身，用于捕获写入缓存的数据。"""
+
         def set(self, key, value, timeout=None):
+            """写入缓存条目。"""
             cache_store[key] = value
 
         def get(self, key, default=None):
+            """读取缓存条目。"""
             return cache_store.get(key, default)
 
     monkeypatch.setattr(port_adapters, "cache", _FakeCache())

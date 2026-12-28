@@ -152,6 +152,7 @@ class ScreenDataAPITest(BaseTestCase):
         from asgiref.sync import async_to_sync
 
         async def _first_chunk(chunks):
+            """取流式响应的第一个数据块。"""
             async for chunk in chunks:
                 return chunk.decode()
 

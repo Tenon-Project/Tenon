@@ -50,6 +50,7 @@ def locmem(settings):
 
 
 def _grant(*, repo: str = "v1", plugin_id: str = "demo", max_bytes: int = 1024 * 1024) -> GitPushGrant:
+    """构造测试用的 Git 推送授权对象。"""
     return GitPushGrant(
         grant_id="grant-1",
         token_hash="hash",
@@ -68,10 +69,12 @@ def _grant(*, repo: str = "v1", plugin_id: str = "demo", max_bytes: int = 1024 *
 
 
 def _basic(token: str = "tok") -> bytes:
+    """构造 Basic 认证的 Authorization 头值。"""
     return b"Basic " + base64.b64encode(f"oauth2:{token}".encode())
 
 
 def _scope(path: str, *, method: str = "GET", headers=None, query_string: bytes = b"") -> dict:
+    """构造 ASGI HTTP scope。"""
     return {
         "type": "http",
         "method": method,
@@ -82,10 +85,12 @@ def _scope(path: str, *, method: str = "GET", headers=None, query_string: bytes 
 
 
 def _headers(extra) -> list[tuple[bytes, bytes]]:
+    """将可选的额外头列表归一化为字节对列表。"""
     return list(extra or [])
 
 
 async def _asgi(app, scope, chunks: list[bytes]):
+    """以分块请求体驱动 ASGI 应用并返回起始与响应消息。"""
     comm = ApplicationCommunicator(app, scope)
     for index, chunk in enumerate(chunks):
         await comm.send_input({
@@ -100,11 +105,13 @@ async def _asgi(app, scope, chunks: list[bytes]):
 
 
 def _pack(payload: bytes = b"payload") -> bytes:
+    """构造带合法 SHA-1 trailer 的最小 PACK 数据。"""
     data = b"PACK" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + payload
     return data + hashlib.sha1(data, usedforsecurity=False).digest()  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
 
 
 def _request_body(*, ref: str = "refs/heads/main") -> bytes:
+    """构造单 ref 新建分支的 receive-pack 请求体。"""
     command = b"0" * 40 + b" " + b"a" * 40 + b" " + ref.encode() + b"\x00 report-status\n"
     return pkt_line(command) + b"0000" + _pack()
 
@@ -115,6 +122,7 @@ class FakeSink:
     instances: list["FakeSink"] = []
 
     def __init__(self, **kwargs):
+        """记录构造参数并注册到全局实例列表。"""
         self.kwargs = kwargs
         self.data = bytearray()
         self.started = False
@@ -280,26 +288,33 @@ def test_multipart_sink_uploads_parts_and_aborts(settings):
     }
 
     class FakeClient:
+        """记录 multipart 上传调用的 boto3 客户端替身。"""
+
         def __init__(self):
+            """初始化调用计数与记录容器。"""
             self.created = 0
             self.parts = []
             self.completed = None
             self.aborted = []
 
         def create_multipart_upload(self, **kwargs):
+            """记录创建 multipart 上传的调用。"""
             self.created += 1
             self.create_kwargs = kwargs
             return {"UploadId": "upload-1"}
 
         def upload_part(self, **kwargs):
+            """记录分块上传调用并返回 ETag。"""
             self.parts.append(kwargs)
             return {"ETag": f'"etag-{kwargs["PartNumber"]}"'}
 
         def complete_multipart_upload(self, **kwargs):
+            """记录完成 multipart 上传的调用。"""
             self.completed = kwargs
             return {}
 
         def abort_multipart_upload(self, **kwargs):
+            """记录中止 multipart 上传的调用。"""
             self.aborted.append(kwargs)
             return {}
 
@@ -312,6 +327,8 @@ def test_multipart_sink_uploads_parts_and_aborts(settings):
     asyncio.run(_exercise_sink(sink, client))
 
     class AbortSink(S3MultipartBundleSink):
+        """用于验证 abort 流程的写入器子类。"""
+
         pass
 
     abort_client = FakeClient()
@@ -322,6 +339,7 @@ def test_multipart_sink_uploads_parts_and_aborts(settings):
     )
 
     async def abort_flow():
+        """执行开始、写入、中止的完整流程。"""
         await abort_sink.start(ref="refs/heads/main", commit="a" * 40)
         await abort_sink.write(b"abc")
         await abort_sink.abort()
@@ -549,6 +567,7 @@ def test_app_disconnect_aborts_multipart(locmem):
     scope = _scope("/git/uploads/res1/v1.git/git-receive-pack", method="POST", headers=headers)
 
     async def flow():
+        """模拟客户端在 pack 中途断开的交互序列。"""
         comm = ApplicationCommunicator(app, scope)
         await comm.send_input({
             "type": "http.request",

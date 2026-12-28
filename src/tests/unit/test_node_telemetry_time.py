@@ -13,7 +13,10 @@ from src.apps.node_manager.services.telemetry_ingest import TelemetryIngestServi
 
 @override_settings(USE_TZ=True, TIME_ZONE='Asia/Shanghai')
 class NodeRefreshInfoTimeTests(SimpleTestCase):
+    """节点基础信息刷新时的时间解析与结构校验测试。"""
+
     def test_explicit_node_boot_time_keeps_its_original_offset(self):
+        """显式带偏移的 boot_time 保留原时区偏移。"""
         base_info = SimpleNamespace(asave=AsyncMock())
         consumer = SimpleNamespace(
             _node_client__node=SimpleNamespace(pk='node-1'),
@@ -41,6 +44,7 @@ class NodeRefreshInfoTimeTests(SimpleTestCase):
         )
 
     def test_refresh_info_rejects_unknown_fields_before_writing(self):
+        """含未知字段的刷新信息在写库前即被拒绝。"""
         base_info = SimpleNamespace(asave=AsyncMock())
         consumer = SimpleNamespace(
             _node_client__node=object(),

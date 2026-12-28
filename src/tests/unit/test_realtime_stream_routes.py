@@ -1,8 +1,11 @@
+"""内置 SSE 流路由注册、票据解析与事件脱敏的单元守门测试。"""
+
 from django.urls import resolve
 import asyncio
 
 
 def test_builtin_sse_stream_routes_are_registered():
+    """内置 SSE 流路径均注册到对应视图类。"""
     from src.apps.container_image.event_stream import ContainerImageTaskStreamSSEView
     from src.apps.dashboard.event_stream import DashboardStreamSSEView
     from src.apps.message.event_stream import MessageNotificationStreamSSEView
@@ -23,6 +26,7 @@ def test_builtin_sse_stream_routes_are_registered():
 
 
 def test_dashboard_alarm_count_payload_uses_registered_cache_prefix(monkeypatch):
+    """仪表盘告警计数聚合使用已登记的缓存前缀。"""
     import time
 
     from django.core.cache import cache
@@ -42,6 +46,7 @@ def test_dashboard_alarm_count_payload_uses_registered_cache_prefix(monkeypatch)
 
 
 def test_native_sse_router_resolves_node_install_ticket(monkeypatch):
+    """节点安装 SSE 路由按票据解析频道并校验节点访问权限。"""
     from Tenon.sse_asgi import NativeSSEHttpRouter
     from src.apps.node_manager.install.event_stream import (
         NODE_INSTALL_TASK_STREAM_CHANNEL,
@@ -52,6 +57,7 @@ def test_native_sse_router_resolves_node_install_ticket(monkeypatch):
     captured = {}
 
     def fake_consume_ws_ticket(ticket, *, expected_path, expected_purpose):
+        """记录票据核验参数并返回固定身份。"""
         captured["ticket"] = ticket
         captured["expected_path"] = expected_path
         captured["expected_purpose"] = expected_purpose
@@ -80,6 +86,7 @@ def test_native_sse_router_resolves_node_install_ticket(monkeypatch):
 
 
 def test_native_sse_router_resolves_screen_ticket(monkeypatch):
+    """数据大屏 SSE 路由按票据解析到共享频道。"""
     from Tenon.sse_asgi import NativeSSEHttpRouter
     from src.apps.screen.sse import (
         SCREEN_STREAM_CHANNEL,
@@ -90,6 +97,7 @@ def test_native_sse_router_resolves_screen_ticket(monkeypatch):
     captured = {}
 
     def fake_consume_ws_ticket(ticket, *, expected_path, expected_purpose):
+        """记录票据核验参数并返回固定身份。"""
         captured["ticket"] = ticket
         captured["expected_path"] = expected_path
         captured["expected_purpose"] = expected_purpose
@@ -196,6 +204,7 @@ def test_plugin_sse_push_reaches_native_and_django_eventstream(monkeypatch):
 
 
 def test_node_install_task_event_redacts_sensitive_payload(monkeypatch):
+    """节点安装任务事件中的密码与令牌等敏感字段被脱敏。"""
     from src.util.sse_stream import _event_iterator
     from src.apps.node_manager.install.event_stream import (
         NODE_INSTALL_TASK_STREAM_CHANNEL,
@@ -275,6 +284,7 @@ def test_screen_push_publishes_neutral_refresh_marker(monkeypatch):
 
 
 def test_auth_middleware_allows_builtin_uuid_sse_routes_only_with_ws_ticket():
+    """内置 UUID 流路由仅在携带 ws_ticket 的 GET 请求下放行。"""
     from src.middleware.AuthMiddleware import AuthMiddleware
 
     valid_paths = (
@@ -292,6 +302,7 @@ def test_auth_middleware_allows_builtin_uuid_sse_routes_only_with_ws_ticket():
 
 
 def test_drf_exception_handler_maps_gateway_rpc_error_instead_of_500():
+    """网关 RPC 错误映射为语义化状态码而非统一 500。"""
     from src.apps.core.realtime.gateway_client import GatewayRpcError
     from src.util.drfExceptionHandler import exception_handler
 

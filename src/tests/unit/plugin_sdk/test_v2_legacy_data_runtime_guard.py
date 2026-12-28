@@ -1,3 +1,5 @@
+"""验证 API v2 插件服务仅能使用声明过的数据与缓存客户端。"""
+
 import pytest
 
 from src.plugin_sdk import PluginService
@@ -6,6 +8,7 @@ from src.plugin_sdk.testing import FakeHost
 
 
 def test_api_v2_plugin_service_uses_declared_data_and_cache_clients():
+    """验证 API v2 插件服务可访问已声明的模型与缓存命名空间。"""
     host = FakeHost(plugin_id="v2-sample").declare_model(
         "Record",
         fields={"id": "uuid", "version": "int"},
@@ -29,6 +32,7 @@ def test_api_v2_plugin_service_uses_declared_data_and_cache_clients():
 
 
 def test_plugin_service_has_no_api_v1_data_or_cache_attributes():
+    """验证插件服务类上不存在 API v1 的数据库与缓存属性。"""
     service = PluginService("v1-sample")
     service.set_context(FakeHost(plugin_id="v1-sample").context())
 
@@ -38,6 +42,7 @@ def test_plugin_service_has_no_api_v1_data_or_cache_attributes():
 
 
 def test_api_v2_runtime_bound_context_binds_declared_data_client():
+    """验证运行时绑定上下文后插件服务可访问已声明的缓存命名空间。"""
     host = FakeHost(plugin_id="v2-runtime").declare_cache_namespace(
         "state",
         operations=("get",),

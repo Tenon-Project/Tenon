@@ -54,6 +54,7 @@ NON_CACHE_ALLOWLIST = frozenset(
 
 
 def _registered_prefixes() -> tuple[str, ...]:
+    """返回注册表中全部已登记的缓存键前缀。"""
     return tuple(str(spec[0]) for spec in CACHE_KEY_SPECS)
 
 

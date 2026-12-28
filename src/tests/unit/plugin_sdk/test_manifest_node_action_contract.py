@@ -1,3 +1,5 @@
+"""验证 API v2 中 Panel→Node 方向的节点动作声明无需 Panel 端 handler。"""
+
 from __future__ import annotations
 
 import yaml
@@ -7,6 +9,7 @@ from src.plugin_sdk.tools.scaffold import scaffold_plugin
 
 
 def _permission(name: str) -> dict[str, object]:
+    """构造一条测试用的权限声明字典。"""
     return {
         "permission": name,
         "purpose": {"zh-CN": "测试节点动作声明", "en": "Test node action declaration"},
@@ -15,6 +18,7 @@ def _permission(name: str) -> dict[str, object]:
 
 
 def test_api_v2_panel_to_node_actions_do_not_require_panel_handlers(tmp_path):
+    """验证面板到节点方向的节点动作只需声明权限与通道，不要求 Panel 端 handler。"""
     result = scaffold_plugin("node_bundle", tmp_path)
     manifest_path = tmp_path / "node_bundle" / "plugin.yaml"
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))

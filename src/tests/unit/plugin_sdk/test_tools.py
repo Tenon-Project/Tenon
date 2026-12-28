@@ -1,3 +1,5 @@
+"""验证插件 SDK 工具链（脚手架、校验、打包、迁移）的行为。"""
+
 import zipfile
 
 import yaml
@@ -9,6 +11,7 @@ from src.plugin_sdk.tools.scaffold import scaffold_plugin
 
 
 def test_scaffold_plugin_creates_valid_sdk_plugin(tmp_path):
+    """验证脚手架生成的插件目录通过校验且包含规定的清单与文件。"""
     result = scaffold_plugin(
         "sample_plugin",
         tmp_path,
@@ -35,6 +38,7 @@ def test_scaffold_plugin_creates_valid_sdk_plugin(tmp_path):
 
 
 def test_validate_plugin_directory_rejects_host_internal_import(tmp_path):
+    """验证插件目录校验拒绝导入宿主内部 BasePlugin。"""
     result = scaffold_plugin("bad_plugin", tmp_path)
     backend = tmp_path / "bad_plugin" / "backend" / "__init__.py"
     backend.write_text(
@@ -49,6 +53,7 @@ def test_validate_plugin_directory_rejects_host_internal_import(tmp_path):
 
 
 def test_validate_plugin_directory_rejects_removed_sdk_import(tmp_path):
+    """验证插件目录校验拒绝导入已移除的旧版 SDK 模块。"""
     result = scaffold_plugin("old_sdk_plugin", tmp_path)
     backend = tmp_path / "old_sdk_plugin" / "backend" / "__init__.py"
     backend.write_text(
@@ -63,6 +68,7 @@ def test_validate_plugin_directory_rejects_removed_sdk_import(tmp_path):
 
 
 def test_validate_plugin_directory_rejects_api_v2_legacy_data_calls_and_imports(tmp_path):
+    """验证 API v2 插件目录校验拒绝旧版数据访问调用与导入。"""
     result = scaffold_plugin("v2_legacy_data", tmp_path)
     backend = tmp_path / "v2_legacy_data" / "backend" / "__init__.py"
     backend.write_text(
@@ -83,6 +89,7 @@ def test_validate_plugin_directory_rejects_api_v2_legacy_data_calls_and_imports(
 
 
 def test_validate_plugin_directory_rejects_ctx_events_subscribe_once_without_permission(tmp_path):
+    """验证未声明 event.subscribe 权限时使用 subscribe_once 会被校验拒绝。"""
     result = scaffold_plugin("event_once_plugin", tmp_path)
     plugin_dir = tmp_path / "event_once_plugin"
     manifest_path = plugin_dir / "plugin.yaml"
@@ -107,6 +114,7 @@ def test_validate_plugin_directory_rejects_ctx_events_subscribe_once_without_per
 
 
 def test_package_plugin_excludes_runtime_directories(tmp_path):
+    """验证插件打包排除 data、__pycache__ 等运行时目录。"""
     result = scaffold_plugin("packaged_plugin", tmp_path)
     plugin_dir = tmp_path / "packaged_plugin"
     (plugin_dir / "data").mkdir()
@@ -126,6 +134,7 @@ def test_package_plugin_excludes_runtime_directories(tmp_path):
 
 
 def test_migrator_reports_removed_data_and_cache_surfaces_with_locations(tmp_path):
+    """验证迁移器报告已移除的数据与缓存接口及替代位置。"""
     result = scaffold_plugin("legacy_data", tmp_path)
     plugin_dir = tmp_path / "legacy_data"
     (plugin_dir / "plugin.yaml").write_text(
