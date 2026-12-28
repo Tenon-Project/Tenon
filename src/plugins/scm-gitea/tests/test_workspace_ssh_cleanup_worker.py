@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter, deque
+import base64
+import struct
 from threading import RLock
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,7 +14,16 @@ import backend
 from backend.services.workspace_ssh_session import WorkspaceSshSessionService, _fingerprint
 from src.plugin_sdk.data import PageDTO, RecordDTO, RecordKey
 from src.plugin_sdk.errors import PluginRateLimitError
-from test_workspace_ssh_session import FakeStore, public_key
+
+
+class _CleanupStore:
+    def get_user_mapping(self, user_id):
+        return {"username": f"sm-u-{user_id}", "state": "active", "gitea_user_id": user_id}
+
+
+def _public_key(value: int) -> str:
+    data = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) + bytes([value]) * 32
+    return "ssh-ed25519 " + base64.b64encode(data).decode("ascii")
 
 
 @pytest.fixture
@@ -47,10 +58,10 @@ def scenario(monkeypatch):
             key_id = int(endpoint.rsplit('/', 1)[-1])
             rows[user_id][:] = [key for key in rows[user_id] if key['id'] != key_id]
 
-    service = WorkspaceSshSessionService(client=Client(), store=FakeStore(), cleanup_secret='s'*64, now=lambda: 2000)
+    service = WorkspaceSshSessionService(client=Client(), store=_CleanupStore(), cleanup_secret='s'*64, now=lambda: 2000)
 
     def key(user_id, key_id, expiry=None, kind='ws', signer=None):
-        pub = public_key(key_id % 256)
+        pub = _public_key(key_id % 256)
         title = 'personal' if expiry is None else service._title(
             signer or user_id, expiry, str(uuid4()), _fingerprint(pub), kind,
         )
