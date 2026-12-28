@@ -74,6 +74,7 @@ class MigrationFile:
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典。"""
         return {
             "path": self.path,
             "rewritten": self.rewritten,
@@ -92,9 +93,11 @@ class MigrationReport:
 
     @property
     def rewritten_count(self) -> int:
+        """实际改写的文件数量。"""
         return sum(1 for item in self.files if item.rewritten)
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典，含逐文件结果与改写计数。"""
         return {
             "plugin_dirs": list(self.plugin_dirs),
             "dry_run": self.dry_run,
@@ -238,6 +241,7 @@ def _migrate_file(path: Path, *, dry_run: bool) -> MigrationFile:
 
 
 def _manifest_migration_findings(plugin_dir: Path) -> MigrationFile | None:
+    """检查 ``plugin.yaml`` 中需手工迁移的旧字段，返回发现报告。"""
     manifest_path = plugin_dir / "plugin.yaml"
     if not manifest_path.is_file():
         return None

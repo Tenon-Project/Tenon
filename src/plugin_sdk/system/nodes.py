@@ -9,6 +9,8 @@ from src.plugin_sdk.system._base import FixedSystemClient, SystemGateway
 
 @dataclass(frozen=True)
 class NodeListRequest:
+    """分页读取可见节点列表的请求。"""
+
     page: int = 1
     page_size: int = 100
     online_only: bool = False
@@ -16,6 +18,8 @@ class NodeListRequest:
 
 @dataclass(frozen=True)
 class NodeSummary:
+    """节点摘要：基础标识、硬件概览与归属集群。"""
+
     node_id: str
     name: str
     status: str
@@ -29,6 +33,8 @@ class NodeSummary:
 
 @dataclass(frozen=True)
 class NodeListResponse:
+    """节点列表响应：当页节点与总数。"""
+
     nodes: tuple[NodeSummary, ...]
     total: int
 
@@ -54,11 +60,15 @@ class NodeCountResponse:
 
 @dataclass(frozen=True)
 class NodeDetailRequest:
+    """读取单个节点详情的请求。"""
+
     node_id: str
 
 
 @dataclass(frozen=True)
 class NodeDetail:
+    """节点详情：资源使用率、归属集群与最近心跳。"""
+
     node_id: str
     name: str
     status: str
@@ -73,12 +83,16 @@ class NodeDetail:
 
 @dataclass(frozen=True)
 class NodeEventsRequest:
+    """读取节点事件的请求，限制返回条数。"""
+
     node_id: str
     limit: int = 100
 
 
 @dataclass(frozen=True)
 class NodeEvent:
+    """单条节点事件：类型、发生时间与摘要。"""
+
     event_id: str
     event_type: str
     occurred_at: str
@@ -87,17 +101,23 @@ class NodeEvent:
 
 @dataclass(frozen=True)
 class NodeEventsResponse:
+    """节点事件响应：事件列表。"""
+
     events: tuple[NodeEvent, ...]
 
 
 @dataclass(frozen=True)
 class NodeRuntimeRequest:
+    """读取节点运行快照的请求，限制进程条数。"""
+
     node_id: str
     process_limit: int = 100
 
 
 @dataclass(frozen=True)
 class NodeNetworkInterface:
+    """单块网卡的网络统计：收发字节数。"""
+
     name: str
     bytes_sent: int
     bytes_received: int
@@ -105,6 +125,8 @@ class NodeNetworkInterface:
 
 @dataclass(frozen=True)
 class NodeProcess:
+    """单个进程的运行时指标：CPU、内存与状态。"""
+
     pid: int
     name: str
     cpu: float
@@ -114,6 +136,8 @@ class NodeProcess:
 
 @dataclass(frozen=True)
 class NodeRuntimeSnapshot:
+    """节点运行快照：资源使用率、网卡统计与进程列表。"""
+
     node_id: str
     cpu_usage: float
     memory_usage: float
@@ -124,6 +148,8 @@ class NodeRuntimeSnapshot:
 
 @dataclass(frozen=True)
 class NodePerformanceRequest:
+    """读取节点历史性能数据的请求：指标与时间范围。"""
+
     node_id: str
     metric: str
     start_time: str
@@ -132,6 +158,8 @@ class NodePerformanceRequest:
 
 @dataclass(frozen=True)
 class NodePerformancePoint:
+    """单个性能采样点：时间戳、指标值与细分资源用量。"""
+
     timestamp: str
     value: float
     cpu_usage: float = 0.0
@@ -144,12 +172,15 @@ class NodePerformancePoint:
 
 @dataclass(frozen=True)
 class NodePerformanceResponse:
+    """节点历史性能数据响应：指标名与采样点列表。"""
+
     node_id: str
     metric: str
     points: tuple[NodePerformancePoint, ...]
 
 
 def _node_summary(value: dict) -> NodeSummary:
+    """把宿主返回的原始映射归一化为 ``NodeSummary``。"""
     return NodeSummary(
         node_id=str(value["node_id"]),
         name=str(value["name"]),
@@ -169,11 +200,25 @@ class NodesClient(FixedSystemClient):
     __slots__ = ()
 
     def __init__(self, gateway: SystemGateway):
+        """保存宿主注入的系统服务网关。"""
         super().__init__(gateway)
 
     def list_visible(
         self, *, page: int = 1, page_size: int = 100, online_only: bool = False
     ) -> NodeListResponse:
+        """分页读取当前用户可见的节点列表。
+
+        Args:
+            page: 页码，从 1 开始。
+            page_size: 每页条数。
+            online_only: 为真时只返回在线节点。
+
+        Returns:
+            节点列表响应。
+
+        Raises:
+            TypeError: 宿主返回的列表不符合契约时抛出。
+        """
         raw = self._dispatch(
             "nodes", "visible.list",
             NodeListRequest(
@@ -194,6 +239,18 @@ class NodesClient(FixedSystemClient):
     def list_inventory_online(
         self, *, page: int = 1, page_size: int = 100
     ) -> NodeListResponse:
+        """分页读取库存中在线的节点列表。
+
+        Args:
+            page: 页码，从 1 开始。
+            page_size: 每页条数。
+
+        Returns:
+            在线节点列表响应。
+
+        Raises:
+            TypeError: 宿主返回的列表不符合契约时抛出。
+        """
         raw = self._dispatch(
             "nodes",
             "inventory.online.list",
@@ -225,6 +282,17 @@ class NodesClient(FixedSystemClient):
         )
 
     def get_detail(self, *, node_id: str) -> NodeDetail:
+        """读取单个节点的详情。
+
+        Args:
+            node_id: 节点 ID。
+
+        Returns:
+            节点详情对象。
+
+        Raises:
+            TypeError: 宿主返回的详情不符合契约时抛出。
+        """
         raw = self._dispatch("nodes", "detail.read", NodeDetailRequest(node_id=str(node_id)))
         if isinstance(raw, NodeDetail):
             return raw
@@ -244,6 +312,18 @@ class NodesClient(FixedSystemClient):
         )
 
     def get_events(self, *, node_id: str, limit: int = 100) -> NodeEventsResponse:
+        """读取节点事件列表。
+
+        Args:
+            node_id: 节点 ID。
+            limit: 返回条数上限。
+
+        Returns:
+            节点事件响应。
+
+        Raises:
+            TypeError: 宿主返回的事件不符合契约时抛出。
+        """
         raw = self._dispatch(
             "nodes", "events.read", NodeEventsRequest(node_id=str(node_id), limit=int(limit))
         )
@@ -264,6 +344,18 @@ class NodesClient(FixedSystemClient):
         )
 
     def get_runtime(self, *, node_id: str, process_limit: int = 100) -> NodeRuntimeSnapshot:
+        """读取节点的实时运行快照。
+
+        Args:
+            node_id: 节点 ID。
+            process_limit: 进程条数上限。
+
+        Returns:
+            节点运行快照对象。
+
+        Raises:
+            TypeError: 宿主返回的快照不符合契约时抛出。
+        """
         raw = self._dispatch(
             "nodes", "runtime.read",
             NodeRuntimeRequest(node_id=str(node_id), process_limit=int(process_limit)),
@@ -295,6 +387,20 @@ class NodesClient(FixedSystemClient):
         start_time: str,
         end_time: str,
     ) -> NodePerformanceResponse:
+        """读取节点指定指标的历史性能数据。
+
+        Args:
+            node_id: 节点 ID。
+            metric: 性能指标名。
+            start_time: 起始时间。
+            end_time: 结束时间。
+
+        Returns:
+            节点历史性能数据响应。
+
+        Raises:
+            TypeError: 宿主返回的性能数据不符合契约时抛出。
+        """
         raw = self._dispatch(
             "nodes",
             "performance.read",

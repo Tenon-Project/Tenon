@@ -1,4 +1,4 @@
-"""Public transfer contract for sandboxed plugins.
+"""沙箱插件的公共传输契约。
 
 插件沙箱禁止 ``threading`` / ``subprocess`` / ``socket``，插件因此无法自行
 实现并行下载、断点续传与重试。该契约把这些能力收敛到宿主：插件只描述
@@ -102,6 +102,7 @@ class TransferSource:
     expected_etag: str = ""
 
     def __post_init__(self) -> None:
+        """校验并规范化下载地址、对象键、大小与摘要字段。"""
         self.url = _safe_url(self.url)
         self.destination_key = _object_key(self.destination_key)
         size = int(self.size_bytes or 0)
@@ -171,6 +172,7 @@ class TransferRequest:
     extra_headers: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
+        """校验请求字段并规范化并发、分块、重试与认证头配置。"""
         self.plugin_id = _required_name(self.plugin_id, "plugin_id")
         self.egress = _required_name(self.egress, "egress")
         if not self.sources:

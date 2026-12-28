@@ -41,10 +41,12 @@ TEST_TARGETS = {"all", "unit", "component", "contract", "e2e", "security", "a11y
 
 
 def _print_json(payload: dict):
+    """以缩进 JSON 形式打印结果载荷。"""
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 def _cmd_new(args) -> int:
+    """执行 ``new`` 命令：生成新插件脚手架。"""
     result = scaffold_plugin(
         args.plugin_id,
         args.target_dir,
@@ -60,12 +62,14 @@ def _cmd_new(args) -> int:
 
 
 def _cmd_validate(args) -> int:
+    """执行 ``validate`` 命令：校验插件目录合规性。"""
     report = validate_plugin_directory(args.plugin_dir, check_source=not args.no_source)
     _print_json(report.to_dict())
     return 0 if report.valid else 1
 
 
 def _cmd_package(args) -> int:
+    """执行 ``package`` 命令：校验后打包插件 zip。"""
     result = package_plugin(
         args.plugin_dir,
         output_dir=args.output,
@@ -78,6 +82,7 @@ def _cmd_package(args) -> int:
 
 
 def _cmd_migrate(args) -> int:
+    """执行 ``migrate`` 命令：批量改写旧版 ``pluginsdk`` 导入。"""
     report = migrate_directory(args.target, dry_run=args.dry_run)
     _print_json(report.to_dict())
     # 退出码：当存在未改写的残留 pluginsdk 引用时返回 1。
@@ -86,6 +91,7 @@ def _cmd_migrate(args) -> int:
 
 
 def _cmd_dev(args) -> int:
+    """执行 ``dev`` 命令：HMR dev server、watch 校验或 dev 报告。"""
     if args.hmr:
         report = run_hmr_dev_server(
             args.plugin_dir,
@@ -114,12 +120,14 @@ def _cmd_dev(args) -> int:
 
 
 def _cmd_doctor(args) -> int:
+    """执行 ``doctor`` 命令：检查插件开发环境与边界。"""
     report = doctor_plugin(args.plugin_dir)
     _print_json(report.to_dict())
     return 0 if report.to_dict()["ok"] else 1
 
 
 def _cmd_test(args) -> int:
+    """执行 ``test`` 命令：解析目标与目录参数后运行测试计划。"""
     first = str(args.target_or_plugin_dir or "all")
     second = str(args.plugin_dir_or_target or "")
     if first in TEST_TARGETS:
@@ -142,24 +150,28 @@ def _cmd_test(args) -> int:
 
 
 def _cmd_analyze(args) -> int:
+    """执行 ``analyze`` 命令：分析前端包体积与构建预算。"""
     report = analyze_plugin(args.plugin_dir)
     _print_json(report.to_dict())
     return 0 if report.to_dict()["ok"] else 1
 
 
 def _cmd_profile(args) -> int:
+    """执行 ``profile`` 命令：检查性能与资源释放风险。"""
     report = profile_plugin(args.plugin_dir)
     _print_json(report.to_dict())
     return 0 if report.to_dict()["ok"] else 1
 
 
 def _cmd_typegen(args) -> int:
+    """执行 ``typegen`` 命令：生成编辑器类型声明建议。"""
     report = typegen_plugin(args.plugin_dir, write=args.write)
     _print_json(report.to_dict())
     return 0 if report.to_dict()["ok"] else 1
 
 
 def _cmd_debug(args) -> int:
+    """执行 ``debug`` 命令：调用或生成宿主 debug/devtools 请求。"""
     report = debug_plugin(
         args.plugin_dir,
         args.debug_action,
@@ -179,6 +191,7 @@ def _cmd_debug(args) -> int:
 
 
 def _cmd_install_local(args) -> int:
+    """执行 ``install-local`` 命令：本地打包并可选上传安装。"""
     report = install_local_plugin(
         args.plugin_dir,
         host=args.host,
@@ -191,6 +204,7 @@ def _cmd_install_local(args) -> int:
 
 
 def _cmd_release(args) -> int:
+    """执行 ``release`` 命令：生成发布包、SHA-256、SBOM 与构建元数据。"""
     report = release_plugin(
         args.plugin_dir,
         output=args.output,
@@ -203,6 +217,7 @@ def _cmd_release(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """构建命令行参数解析器并注册全部子命令。"""
     parser = argparse.ArgumentParser(prog="tenon-plugin", description="Tenon 插件 SDK 工具链")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -324,6 +339,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """命令行主入口：解析参数、分发子命令并输出 JSON 结果。
+
+    Args:
+        argv: 命令行参数列表；缺省时读取 ``sys.argv``。
+
+    Returns:
+        进程退出码：成功为 0，校验失败为 1，异常为 2。
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

@@ -1,4 +1,4 @@
-"""Public telemetry DTOs for plugin TDengine queries."""
+"""供插件 TDengine 查询使用的公共遥测 DTO。"""
 
 from src.apps.plugin.ports.telemetry import (  # noqa: F401
     TelemetryAccessDenied,

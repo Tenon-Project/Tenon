@@ -1,4 +1,4 @@
-"""Standalone manifest and source validators for SDK plugin authors."""
+"""面向 SDK 插件作者的独立 manifest 与源码校验器。"""
 
 from __future__ import annotations
 
@@ -234,6 +234,8 @@ LIFECYCLE_PHASES = frozenset({
 
 @dataclass(frozen=True)
 class ManifestIssue:
+    """单条校验问题：错误码、消息、严重级别与定位信息。"""
+
     code: str
     message: str
     severity: str = "error"
@@ -241,6 +243,7 @@ class ManifestIssue:
     line: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典；空路径与空行号省略。"""
         result = {
             "code": self.code,
             "message": self.message,
@@ -255,6 +258,8 @@ class ManifestIssue:
 
 @dataclass(frozen=True)
 class ManifestReport:
+    """一次校验的汇总报告：插件标识、目录、清单路径与问题列表。"""
+
     plugin_id: str
     plugin_dir: str
     manifest_path: str
@@ -262,9 +267,11 @@ class ManifestReport:
 
     @property
     def valid(self) -> bool:
+        """是否存在 error 级别问题；仅含 warning 时仍视为有效。"""
         return not any(issue.severity == "error" for issue in self.issues)
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典，含有效性与全部问题明细。"""
         return {
             "plugin_id": self.plugin_id,
             "plugin_dir": self.plugin_dir,
@@ -275,6 +282,19 @@ class ManifestReport:
 
 
 def load_manifest(manifest_path: str | os.PathLike[str]) -> dict[str, Any]:
+    """读取并解析 ``plugin.yaml``。
+
+    Args:
+        manifest_path: 清单文件路径。
+
+    Returns:
+        清单顶层对象。
+
+    Raises:
+        ValueError: 顶层不是对象时抛出。
+        OSError: 文件无法读取时抛出。
+        yaml.YAMLError: YAML 解析失败时抛出。
+    """
     with open(manifest_path, "r", encoding="utf-8") as fh:
         manifest = yaml.safe_load(fh) or {}
     if not isinstance(manifest, dict):
@@ -283,6 +303,14 @@ def load_manifest(manifest_path: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def permission_names(manifest: dict[str, Any]) -> list[str]:
+    """提取清单声明的全部权限码（含 ``permission_requirements``）。
+
+    Args:
+        manifest: 已解析的清单对象。
+
+    Returns:
+        去空后的权限码列表。
+    """
     names: list[str] = []
     for item in manifest.get("permissions") or []:
         if isinstance(item, str):
@@ -298,6 +326,7 @@ def permission_names(manifest: dict[str, Any]) -> list[str]:
 
 
 def _localized_text_has_value(value: Any) -> bool:
+    """判断本地化文本（字符串/映射/标量）是否含有非空内容。"""
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, dict):
@@ -306,6 +335,7 @@ def _localized_text_has_value(value: Any) -> bool:
 
 
 def _manifest_has_permission(permissions: Iterable[str], permission: str) -> bool:
+    """判断权限集合是否覆盖目标权限（含 ``*`` 与 ``前缀.*`` 通配）。"""
     permission_set = set(permissions or [])
     if "*" in permission_set or permission in permission_set:
         return True
@@ -313,6 +343,7 @@ def _manifest_has_permission(permissions: Iterable[str], permission: str) -> boo
 
 
 def _is_known_permission(permission: str) -> bool:
+    """判断权限码是否为已知插件权限（含通配与参数化形式）。"""
     if permission == "*":
         return True
     if permission.startswith("file.path:"):
@@ -325,6 +356,7 @@ def _is_known_permission(permission: str) -> bool:
 
 
 def _relative(path: Path, base: Path) -> str:
+    """返回相对 ``base`` 的路径字符串；不在其内时返回原路径。"""
     try:
         return str(path.relative_to(base))
     except ValueError:
@@ -332,6 +364,7 @@ def _relative(path: Path, base: Path) -> str:
 
 
 def _validate_permission_entries(manifest: dict[str, Any], manifest_path: str) -> list[ManifestIssue]:
+    """校验 ``permissions`` 声明：格式、重复、未知权限与 purpose/effect。"""
     issues: list[ManifestIssue] = []
     seen: set[str] = set()
     for item in manifest.get("permissions") or []:
@@ -385,6 +418,7 @@ def _validate_handler_definition(
     *,
     requires_handler: bool = True,
 ):
+    """校验单个声明项为对象且 ``handler`` 字段合法，问题追加到 ``issues``。"""
     if not isinstance(item, dict):
         issues.append(ManifestIssue("invalid_manifest_item", f"{section} 项必须是对象: {item}", "error", manifest_path))
         return
@@ -396,6 +430,7 @@ def _validate_handler_definition(
 
 
 def _validate_manifest_shape(manifest: dict[str, Any], plugin_dir: Path, manifest_path: str) -> list[ManifestIssue]:
+    """校验清单整体形态：必填字段、版本约束、各声明段与权限配套关系。"""
     issues: list[ManifestIssue] = []
     plugin_id = str(manifest.get("id") or "").strip()
     permissions = permission_names(manifest)
@@ -770,6 +805,7 @@ def _validate_manifest_shape(manifest: dict[str, Any], plugin_dir: Path, manifes
 
 
 def _iter_backend_files(plugin_dir: Path) -> Iterable[Path]:
+    """遍历插件 ``backend/`` 目录下的全部 Python 文件（排序后返回）。"""
     backend_dir = plugin_dir / "backend"
     if not backend_dir.is_dir():
         return []
@@ -777,14 +813,17 @@ def _iter_backend_files(plugin_dir: Path) -> Iterable[Path]:
 
 
 def _module_matches(module_name: str, blocked: str) -> bool:
+    """判断模块名是否等于被禁模块或以其为父包。"""
     return module_name == blocked or module_name.startswith(f"{blocked}.")
 
 
 def _module_root(module_name: str) -> str:
+    """返回模块名的顶层包名。"""
     return str(module_name or "").split(".", 1)[0]
 
 
 def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
+    """把属性访问链（如 ``a.b.c``）展开为名称元组。"""
     parts: list[str] = []
     current = node
     while isinstance(current, ast.Attribute):
@@ -797,6 +836,7 @@ def _attribute_chain(node: ast.AST) -> tuple[str, ...]:
 
 
 def _call_uses_event_subscription_api(func: ast.AST) -> bool:
+    """判断调用表达式是否使用事件订阅 API（``ctx.events.subscribe`` 等）。"""
     if isinstance(func, ast.Attribute):
         chain = _attribute_chain(func)
         if len(chain) >= 2 and chain[-2:] in {("events", "subscribe"), ("events", "subscribe_once")}:
@@ -814,6 +854,7 @@ def _append_import_issue(
     *,
     api_v2: bool,
 ):
+    """按导入策略检查模块名，命中违规时追加问题（SDK 自身导入豁免）。"""
     if not module_name:
         return
     if api_v2 and _module_matches(module_name, API_V2_LEGACY_DATA_IMPORT):
@@ -855,6 +896,7 @@ def _append_import_issue(
 
 
 def _is_sdk_context_value(node: ast.AST) -> bool:
+    """判断表达式节点是否代表 SDK 上下文（``ctx``/``context``/``get_context()``）。"""
     if isinstance(node, ast.Name):
         return node.id in {"ctx", "context"}
     if isinstance(node, ast.Attribute):
@@ -874,6 +916,7 @@ def _validate_backend_file(
     manifest_permissions: Iterable[str] = (),
     api_v2: bool,
 ) -> list[ManifestIssue]:
+    """静态校验单个后端源码文件：导入策略、动态导入、旧数据接口与导出约定。"""
     relpath = _relative(filepath, plugin_dir)
     try:
         source = filepath.read_text(encoding="utf-8")
@@ -937,6 +980,15 @@ def _validate_backend_file(
 
 
 def validate_manifest_file(manifest_path: str | os.PathLike[str], *, check_source: bool = True) -> ManifestReport:
+    """校验单个 ``plugin.yaml`` 及其 backend 源码，返回汇总报告。
+
+    Args:
+        manifest_path: 清单文件路径。
+        check_source: 是否同时扫描 backend 源码合规性。
+
+    Returns:
+        校验报告；清单解析失败时报告含解析错误。
+    """
     manifest_file = Path(manifest_path).resolve()
     plugin_dir = manifest_file.parent
     issues: list[ManifestIssue] = []
@@ -980,5 +1032,14 @@ def validate_manifest_file(manifest_path: str | os.PathLike[str], *, check_sourc
 
 
 def validate_plugin_directory(plugin_dir: str | os.PathLike[str], *, check_source: bool = True) -> ManifestReport:
+    """校验插件目录下的 ``plugin.yaml`` 与源码。
+
+    Args:
+        plugin_dir: 插件根目录。
+        check_source: 是否同时扫描 backend 源码合规性。
+
+    Returns:
+        校验报告。
+    """
     plugin_path = Path(plugin_dir).resolve()
     return validate_manifest_file(plugin_path / "plugin.yaml", check_source=check_source)

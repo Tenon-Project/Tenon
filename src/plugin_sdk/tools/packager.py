@@ -1,4 +1,4 @@
-"""Build distributable plugin archives."""
+"""构建可分发的插件归档包。"""
 
 from __future__ import annotations
 
@@ -75,6 +75,8 @@ RUNTIME_DOWNLOAD_PATTERNS = tuple(
 
 @dataclass(frozen=True)
 class PackageResult:
+    """打包结果：插件 ID、归档路径、文件清单与供应链摘要。"""
+
     plugin_id: str
     archive_path: str
     files: tuple[str, ...]
@@ -82,6 +84,7 @@ class PackageResult:
     supply_chain: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
+        """转为可序列化字典。"""
         return {
             "plugin_id": self.plugin_id,
             "archive_path": self.archive_path,
@@ -92,6 +95,7 @@ class PackageResult:
 
 
 def _should_exclude(path: Path, plugin_dir: Path) -> bool:
+    """判断文件是否应从打包中排除（排除目录、编辑器配置、缓存后缀等）。"""
     rel_parts = path.relative_to(plugin_dir).parts
     if any(part in EXCLUDE_DIRS for part in rel_parts):
         return True
@@ -103,6 +107,7 @@ def _should_exclude(path: Path, plugin_dir: Path) -> bool:
 
 
 def _sha256_file(path: Path) -> str:
+    """分块计算文件的 SHA-256 摘要。"""
     import hashlib
 
     digest = hashlib.sha256()
@@ -113,11 +118,20 @@ def _sha256_file(path: Path) -> str:
 
 
 def _is_regular_file(path: Path) -> bool:
+    """判断路径是否为普通文件（排除设备、FIFO 等特殊文件）。"""
     mode = os.lstat(path).st_mode
     return stat.S_ISREG(mode)
 
 
 def _assert_safe_archive_name(arcname: str) -> None:
+    """校验归档成员名安全：禁止绝对路径、``..`` 穿越与反斜杠分隔符。
+
+    Args:
+        arcname: 归档内成员路径。
+
+    Raises:
+        ValueError: 路径非法时抛出。
+    """
     normalized = Path(arcname)
     if normalized.is_absolute() or ".." in normalized.parts:
         raise ValueError(f"插件包包含非法路径: {arcname}")
@@ -126,6 +140,15 @@ def _assert_safe_archive_name(arcname: str) -> None:
 
 
 def _package_supply_chain_scan(plugin_path: Path, manifest: dict[str, Any]) -> tuple[list[str], list[str], dict[str, Any]]:
+    """供应链扫描：拒绝软链接/特殊文件/运行时下载模式，核对 lockfile 声明。
+
+    Args:
+        plugin_path: 插件根目录。
+        manifest: 已解析的清单对象。
+
+    Returns:
+        三元组 ``(错误列表, 警告列表, 扫描摘要)``。
+    """
     errors: list[str] = []
     warnings: list[str] = []
     lockfiles: list[str] = []
@@ -179,6 +202,17 @@ def _package_supply_chain_scan(plugin_path: Path, manifest: dict[str, Any]) -> t
 
 
 def _audit_zip_archive(archive_path: Path) -> dict[str, Any]:
+    """审计已生成 zip：校验成员名安全并检测压缩炸弹。
+
+    Args:
+        archive_path: zip 归档路径。
+
+    Returns:
+        审计摘要字典。
+
+    Raises:
+        ValueError: 成员路径非法或压缩比异常时抛出。
+    """
     entries: list[dict[str, Any]] = []
     with zipfile.ZipFile(archive_path, "r") as zf:
         for info in zf.infolist():
@@ -214,6 +248,21 @@ def package_plugin(
     validate: bool = True,
     allow_warnings: bool = True,
 ) -> PackageResult:
+    """校验并打包插件为可分发 zip 归档。
+
+    Args:
+        plugin_dir: 插件根目录。
+        output_dir: 输出目录；缺省为插件目录旁的 ``dist/``。
+        filename: 归档文件名；缺省为 ``<plugin_id>.zip``。
+        validate: 是否先执行 manifest/源码校验。
+        allow_warnings: 是否允许带 warning 级问题继续打包。
+
+    Returns:
+        打包结果，含归档路径、文件清单、SHA-256 与供应链摘要。
+
+    Raises:
+        ValueError: 校验或供应链扫描未通过、路径非法时抛出。
+    """
     plugin_path = Path(plugin_dir).resolve()
     if validate:
         report = validate_plugin_directory(plugin_path)

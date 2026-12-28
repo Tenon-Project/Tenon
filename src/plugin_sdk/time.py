@@ -15,6 +15,14 @@ _DEPLOYMENT_TIME_ZONE = os.getenv(DEPLOYMENT_TIME_ZONE_ENVIRONMENT_VARIABLE)
 
 
 def _valid_zone_name(value: str | None) -> str | None:
+    """校验时区名是否可被 ``ZoneInfo`` 解析。
+
+    Args:
+        value: 候选时区名。
+
+    Returns:
+        合法时区名；非法或不可解析时返回 ``None``。
+    """
     candidate = str(value or "").strip().lstrip(":")
     if not candidate:
         return None
@@ -26,6 +34,11 @@ def _valid_zone_name(value: str | None) -> str | None:
 
 
 def _canonical_zone_names() -> tuple[str, ...]:
+    """从 tzdata 的 ``zone.tab`` 读取规范时区名列表。
+
+    Returns:
+        规范时区名元组；无法读取时返回空元组。
+    """
     for root in TZPATH:
         zone_tab = Path(root) / "zone.tab"
         try:
@@ -42,6 +55,14 @@ def _canonical_zone_names() -> tuple[str, ...]:
 
 
 def _zone_name_from_localtime_contents(path: Path) -> str | None:
+    """按文件内容哈希在 tzdata 中反查 ``/etc/localtime`` 对应的时区名。
+
+    Args:
+        path: localtime 文件路径。
+
+    Returns:
+        匹配到的时区名；无法匹配时返回 ``None``。
+    """
     try:
         localtime = path.read_bytes()
     except OSError:
@@ -68,6 +89,14 @@ def _zone_name_from_localtime_contents(path: Path) -> str | None:
 
 
 def _zone_name_from_localtime(path: Path = Path("/etc/localtime")) -> str | None:
+    """从 ``/etc/localtime`` 解析系统时区名（先看路径，再按内容反查）。
+
+    Args:
+        path: localtime 文件路径，默认 ``/etc/localtime``。
+
+    Returns:
+        解析出的时区名；无法解析时返回 ``None``。
+    """
     try:
         resolved = str(path.resolve())
     except OSError:
@@ -100,14 +129,23 @@ def resolve_system_time_zone() -> str:
 
 @lru_cache(maxsize=1)
 def system_time_zone() -> ZoneInfo:
+    """返回缓存的系统时区对象（进程内只解析一次）。"""
     return ZoneInfo(resolve_system_time_zone())
 
 
-# Plugin runtime execution cannot read host environment or timezone files.
+# 插件运行时无法读取宿主环境变量或时区文件，导入本模块即触发热身。
 system_time_zone()
 
 
 def ensure_aware_datetime(value: datetime) -> datetime:
+    """确保 ``datetime`` 带时区信息；无偏移时按系统时区补齐。
+
+    Args:
+        value: 待检查的 ``datetime``。
+
+    Returns:
+        带时区信息的 ``datetime``。
+    """
     return value if value.tzinfo is not None else value.replace(tzinfo=system_time_zone())
 
 
@@ -126,4 +164,5 @@ def parse_datetime_value(value: object) -> datetime | None:
 
 
 def system_now() -> datetime:
+    """返回按系统时区解释的当前带时区时间。"""
     return datetime.now(system_time_zone())

@@ -60,6 +60,7 @@ def _dispatch_receipt_identity(
     field_name: str,
     maximum: int,
 ) -> str:
+    """校验回执标识字段为精确字符串，且满足非空、长度与字符集合约束。"""
     if type(value) is not str:
         raise TypeError(f"RunnerDispatchReceipt.{field_name} 必须是精确字符串")
     if not value or value != value.strip() or len(value) > maximum:
@@ -93,6 +94,7 @@ class RunnerDispatchReceipt:
     resource_id: str
 
     def __post_init__(self) -> None:
+        """校验回执各标识字段的类型、长度与格式。"""
         if type(self) is not RunnerDispatchReceipt:
             raise TypeError("RunnerDispatchReceipt 不允许子类")
         dispatch_id = _dispatch_receipt_identity(
@@ -164,10 +166,13 @@ class RunnerDispatchReceipt:
 
 @dataclass(frozen=True)
 class RunnerCapability:
+    """Runner 能力声明：运行器类型与启用的特性集合。"""
+
     kind: str
     features: frozenset
 
     def __post_init__(self):
+        """校验运行器类型与特性元素的合法性。"""
         if not isinstance(self.kind, str) or not self.kind.strip():
             raise ValueError("RunnerCapability.kind 必填")
         if self.kind not in ALLOWED_RUNNER_KINDS:
@@ -183,6 +188,8 @@ class RunnerCapability:
 
 @dataclass(frozen=True)
 class RendezvousSpec:
+    """分布式训练的集合点（rendezvous）配置。"""
+
     master_addr: str
     master_port: int
     world_size: int
@@ -192,6 +199,7 @@ class RendezvousSpec:
     gang_id: str = ""
 
     def __post_init__(self):
+        """校验主节点地址、端口、世界规模、秩与密钥字段。"""
         if not isinstance(self.master_addr, str) or not self.master_addr.strip():
             raise ValueError("RendezvousSpec.master_addr 必填")
         if isinstance(self.master_port, bool) or not isinstance(self.master_port, int):
@@ -214,6 +222,7 @@ class RendezvousSpec:
             raise ValueError("RendezvousSpec.rdzv_secret 必填")
 
     def __str__(self) -> str:
+        """返回脱敏后的字符串表示（隐藏 rdzv 密钥）。"""
         return (
             f"<RendezvousSpec master={self.master_addr}:{self.master_port} "
             f"rank={self.rank}/{self.world_size} node_rank={self.node_rank} "
@@ -221,16 +230,20 @@ class RendezvousSpec:
         )
 
     def __repr__(self) -> str:
+        """与 ``__str__`` 一致的调试表示。"""
         return self.__str__()
 
 
 @dataclass(frozen=True)
 class NodeGpuAssignment:
+    """单节点的 GPU 分配结果。"""
+
     node_uuid: str
     gpu_indices: tuple
     rendezvous: Optional[RendezvousSpec] = None
 
     def __post_init__(self):
+        """校验节点 UUID、GPU 索引与集合点配置。"""
         if not isinstance(self.node_uuid, str) or not self.node_uuid.strip():
             raise ValueError("NodeGpuAssignment.node_uuid 必填")
         if not isinstance(self.gpu_indices, tuple):
@@ -246,10 +259,13 @@ class NodeGpuAssignment:
 
 @dataclass(frozen=True)
 class GpuAllocationForRunner:
+    """交付给 Runner 的整体 GPU 分配。"""
+
     job_id: str
     assignments: tuple
 
     def __post_init__(self):
+        """校验作业 ID 与非空分配列表。"""
         if not isinstance(self.job_id, str) or not self.job_id.strip():
             raise ValueError("GpuAllocationForRunner.job_id 必填")
         if not isinstance(self.assignments, tuple):
@@ -411,10 +427,13 @@ class JobSpecForRunner:
 
 @dataclass(frozen=True)
 class PrepHandle:
+    """准备阶段句柄：标识一次已完成的资源准备。"""
+
     handle_id: str
     runner_kind: str
 
     def __post_init__(self):
+        """校验句柄 ID 与运行器类型。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("PrepHandle.handle_id 必填")
         if not isinstance(self.runner_kind, str) or not self.runner_kind.strip():
@@ -425,12 +444,15 @@ class PrepHandle:
 
 @dataclass(frozen=True)
 class ExecHandle:
+    """执行阶段句柄：标识一次已启动的运行及其容器。"""
+
     handle_id: str
     runner_kind: str
     container_ids: tuple
     started_at: int
 
     def __post_init__(self):
+        """校验句柄 ID、运行器类型、容器列表与启动时间。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("ExecHandle.handle_id 必填")
         if not isinstance(self.runner_kind, str) or not self.runner_kind.strip():
@@ -452,6 +474,8 @@ class ExecHandle:
 
 @dataclass(frozen=True)
 class ProbeResult:
+    """一次状态探测的结果快照。"""
+
     handle_id: str
     state: str
     exit_code: Optional[int]
@@ -459,6 +483,7 @@ class ProbeResult:
     finished_at: Optional[int] = None
 
     def __post_init__(self):
+        """校验句柄 ID、状态、退出码与时间字段。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("ProbeResult.handle_id 必填")
         if self.state not in ALLOWED_EXEC_STATES:
@@ -482,12 +507,15 @@ class ProbeResult:
 
 @dataclass(frozen=True)
 class LogChunk:
+    """一段日志分块：流别、偏移量与原始字节。"""
+
     handle_id: str
     stream: str
     offset: int
     data: bytes
 
     def __post_init__(self):
+        """校验句柄 ID、流别、偏移量与数据类型。"""
         if not isinstance(self.handle_id, str) or not self.handle_id.strip():
             raise ValueError("LogChunk.handle_id 必填")
         if self.stream not in ("stdout", "stderr"):
@@ -502,25 +530,34 @@ class LogChunk:
 
 @runtime_checkable
 class RunnerPort(Protocol):
+    """工作负载 Runner 端口：准备、启动、控制、探测与清理。"""
+
     def prepare(self, job: JobSpecForRunner, allocation: GpuAllocationForRunner) -> PrepHandle:
+        """按作业规格与 GPU 分配准备运行资源。"""
         ...
 
     def launch(self, prep_handle: PrepHandle) -> ExecHandle:
+        """启动已准备好的作业并返回执行句柄。"""
         ...
 
     def signal(self, exec_handle: ExecHandle, signal: str) -> None:
+        """向执行中的作业发送控制信号。"""
         ...
 
     def probe(self, exec_handle: ExecHandle) -> ProbeResult:
+        """探测执行句柄的当前状态。"""
         ...
 
     def collect_logs(self, exec_handle: ExecHandle, since_offset: int) -> LogChunk:
+        """收集自指定偏移量以来的日志分块。"""
         ...
 
     def cleanup(self, exec_handle: ExecHandle, retain_artifacts: bool) -> None:
+        """清理执行环境，按参数决定是否保留产物。"""
         ...
 
     def capabilities(self) -> RunnerCapability:
+        """返回该 Runner 的能力声明。"""
         ...
 
 

@@ -1,4 +1,4 @@
-"""Scaffold SDK-style Tenon plugins."""
+"""生成 SDK 风格 Tenon 插件的脚手架。"""
 
 from __future__ import annotations
 
@@ -13,11 +13,14 @@ PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 @dataclass(frozen=True)
 class ScaffoldResult:
+    """脚手架结果：插件 ID、目录与已写入文件清单。"""
+
     plugin_id: str
     plugin_dir: str
     files: tuple[str, ...]
 
     def to_dict(self) -> dict:
+        """转为可序列化字典。"""
         return {
             "plugin_id": self.plugin_id,
             "plugin_dir": self.plugin_dir,
@@ -26,6 +29,17 @@ class ScaffoldResult:
 
 
 def _assert_plugin_id(plugin_id: str) -> str:
+    """校验插件 ID 非空且仅含合法字符。
+
+    Args:
+        plugin_id: 候选插件 ID。
+
+    Returns:
+        去除首尾空白后的合法插件 ID。
+
+    Raises:
+        ValueError: ID 为空或含非法字符时抛出。
+    """
     plugin_id = str(plugin_id or "").strip()
     if not plugin_id:
         raise ValueError("plugin_id 不能为空")
@@ -35,10 +49,12 @@ def _assert_plugin_id(plugin_id: str) -> str:
 
 
 def _py_identifier(plugin_id: str) -> str:
+    """把插件 ID 转成合法的 Python 标识符。"""
     return re.sub(r"\W+", "_", plugin_id).strip("_") or "plugin"
 
 
 def _write_new(path: Path, content: str, *, force: bool) -> bool:
+    """写入新文件；已存在且未指定 ``force`` 时跳过。"""
     if path.exists() and not force:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +63,7 @@ def _write_new(path: Path, content: str, *, force: bool) -> bool:
 
 
 def _manifest_template(plugin_id: str, name: str, author: str, description: str) -> str:
+    """生成示例 ``plugin.yaml`` 清单模板。"""
     return f"""id: {plugin_id}
 name: {name}
 version: 0.1.0
@@ -101,6 +118,7 @@ api_routes:
 
 
 def _backend_template(plugin_id: str) -> str:
+    """生成插件 backend 入口模板（生命周期、事件与示例 API）。"""
     return f'''from src.plugin_sdk import Plugin, PluginEvent
 from src.plugin_sdk.request import load_request
 
@@ -129,6 +147,7 @@ def api_hello(ctx, request):
 
 
 def _test_template(plugin_id: str) -> str:
+    """生成插件示例测试模板（manifest ID 与 backend 导出断言）。"""
     return f'''import importlib.util
 from pathlib import Path
 
@@ -152,6 +171,7 @@ def test_backend_exports_sdk_plugin():
 
 
 def _readme_template(plugin_id: str, name: str) -> str:
+    """生成插件 README 模板（含 SDK 用法提示与本地校验命令）。"""
     return f"""# {name}
 
 这是一个 Tenon SDK 插件。
@@ -188,6 +208,25 @@ def scaffold_plugin(
     with_frontend: bool = False,
     with_tests: bool = True,
 ) -> ScaffoldResult:
+    """在目标目录下生成一个新插件脚手架。
+
+    Args:
+        plugin_id: 插件 ID，仅允许字母、数字、下划线和连字符。
+        target_dir: 脚手架父目录。
+        name: 显示名称；缺省用 ``plugin_id``。
+        author: 作者名；缺省为 ``Tenon Developer``。
+        description: 插件描述；缺省自动生成。
+        force: 目录已存在且非空时是否覆盖写入。
+        with_frontend: 是否生成前端配置组件。
+        with_tests: 是否生成示例测试。
+
+    Returns:
+        脚手架结果，含插件目录与已写入文件。
+
+    Raises:
+        ValueError: 插件 ID 非法时抛出。
+        FileExistsError: 目录已存在且非空且未指定 ``force`` 时抛出。
+    """
     plugin_id = _assert_plugin_id(plugin_id)
     target = Path(target_dir).resolve()
     plugin_dir = target / plugin_id

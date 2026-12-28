@@ -1,3 +1,4 @@
+"""Worker 终态失败事实的公共 DTO。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ class WorkerTerminalFailure:
     error_message: str = ""
 
     def __post_init__(self) -> None:
+        """校验任务标识、重试次数与错误信息的类型和长度边界。"""
         if (
             type(self.task_id) is not str
             or not self.task_id

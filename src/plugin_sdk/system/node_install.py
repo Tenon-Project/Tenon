@@ -9,16 +9,21 @@ from src.plugin_sdk.system._base import FixedSystemClient, SystemGateway
 
 
 def _safe_mapping(values: Mapping[str, object]) -> tuple[tuple[str, object], ...]:
+    """把映射归一化为 ``(键, 值)`` 元组序列，供冻结请求携带。"""
     return tuple((str(key), value) for key, value in values.items())
 
 
 @dataclass(frozen=True)
 class RepairContextRequest:
+    """读取修复上下文的请求。"""
+
     task_id: str
 
 
 @dataclass(frozen=True)
 class RepairContext:
+    """修复上下文：任务绑定的节点、允许命令与审批要求。"""
+
     task_id: str
     node_id: str
     node_name: str
@@ -29,6 +34,8 @@ class RepairContext:
 
 @dataclass(frozen=True)
 class RepairCommandRequest:
+    """执行修复命令的请求，携带幂等键防重复执行。"""
+
     task_id: str
     command: str
     parameters: tuple[tuple[str, object], ...]
@@ -37,6 +44,8 @@ class RepairCommandRequest:
 
 @dataclass(frozen=True)
 class RepairCommandResult:
+    """修复命令的执行结果与日志摘要。"""
+
     request_id: str
     state: str
     summary: str
@@ -47,6 +56,8 @@ class RepairCommandResult:
 
 @dataclass(frozen=True)
 class RepairSessionRequest:
+    """挂载修复会话的请求，携带期望任务版本做并发校验。"""
+
     task_id: str
     request_id: str
     idempotency_key: str
@@ -55,6 +66,8 @@ class RepairSessionRequest:
 
 @dataclass(frozen=True)
 class RepairSession:
+    """修复会话句柄：会话 ID、关联请求与当前状态。"""
+
     session_id: str
     request_id: str
     state: str
@@ -66,9 +79,21 @@ class NodeInstallClient(FixedSystemClient):
     __slots__ = ()
 
     def __init__(self, gateway: SystemGateway):
+        """保存宿主注入的系统服务网关。"""
         super().__init__(gateway)
 
     def get_repair_context(self, *, task_id: str) -> RepairContext:
+        """读取修复任务的上下文（节点、允许命令、审批要求）。
+
+        Args:
+            task_id: 修复任务 ID。
+
+        Returns:
+            修复上下文对象。
+
+        Raises:
+            TypeError: 宿主返回的上下文不符合契约时抛出。
+        """
         raw = self._dispatch(
             "node_install", "repair_context.read", RepairContextRequest(task_id=str(task_id))
         )
@@ -93,6 +118,20 @@ class NodeInstallClient(FixedSystemClient):
         parameters: Mapping[str, object],
         idempotency_key: str,
     ) -> RepairCommandResult:
+        """在宿主授权下执行一条修复命令。
+
+        Args:
+            task_id: 修复任务 ID。
+            command: 待执行的命令，必须在上下文的允许列表内。
+            parameters: 命令参数映射。
+            idempotency_key: 幂等键，防止同一命令重复执行。
+
+        Returns:
+            命令执行结果，含状态、摘要与日志。
+
+        Raises:
+            TypeError: 宿主返回的执行结果不符合契约时抛出。
+        """
         raw = self._dispatch(
             "node_install",
             "repair_command.execute",
@@ -124,6 +163,20 @@ class NodeInstallClient(FixedSystemClient):
         idempotency_key: str,
         expected_task_version: int,
     ) -> RepairSession:
+        """把已执行的修复请求挂载到修复会话。
+
+        Args:
+            task_id: 修复任务 ID。
+            request_id: 已执行的修复命令请求 ID。
+            idempotency_key: 幂等键，防止重复挂载。
+            expected_task_version: 期望的任务版本号，用于并发校验。
+
+        Returns:
+            修复会话句柄。
+
+        Raises:
+            TypeError: 宿主返回的会话不符合契约时抛出。
+        """
         raw = self._dispatch(
             "node_install",
             "repair_session.attach",

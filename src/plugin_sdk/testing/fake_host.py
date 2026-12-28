@@ -37,6 +37,7 @@ JsonObject: TypeAlias = dict[str, JsonValue]
 
 
 def _json_request_value(value: object) -> str:
+    """把请求数据中的非 JSON 原生值转成字符串；仅支持 ``datetime``。"""
     if isinstance(value, datetime):
         return value.isoformat()
     raise TypeError(f"FakeRequest.body 不支持 {type(value).__name__}")
@@ -99,6 +100,8 @@ class FakePluginApiCall:
 
 @dataclass
 class _DeclaredV3Model:
+    """Fake Host 中声明式 v3 数据模型的内存替身。"""
+
     fields: dict[str, str]
     operations: set[str]
     readable_fields: set[str]
@@ -123,6 +126,8 @@ class _DeclaredV3Model:
 
 @dataclass(frozen=True)
 class _DeclaredV3Relation:
+    """声明式 v3 模型关系的替身定义。"""
+
     target: str
     direction: str
     local_field: str
@@ -134,6 +139,8 @@ class _DeclaredV3Relation:
 
 @dataclass(frozen=True)
 class _DeclaredV3NamedQuery:
+    """声明式 v3 命名查询的替身定义。"""
+
     name: str
     result: str
     filters: Mapping[str, frozenset[str]]
@@ -145,6 +152,8 @@ class _DeclaredV3NamedQuery:
 
 @dataclass(frozen=True)
 class _DeclaredV3CacheNamespace:
+    """声明式 v3 缓存命名空间的替身定义。"""
+
     operations: frozenset[str]
     key_fields: tuple[tuple[str, str], ...]
     default_ttl_seconds: int
@@ -155,6 +164,8 @@ class _DeclaredV3CacheNamespace:
 
 @dataclass
 class FakeHostGateway:
+    """Fake Host 的能力网关替身：记录调用并按能力名分发 mock 实现。"""
+
     plugin_id: str = "test-plugin"
     # 真实网关从宿主适配器解析插件根目录；替身必须提供同名字段，否则
     # SdkPluginContext 构造会直接 AttributeError。
@@ -215,6 +226,7 @@ class FakeHostGateway:
         return "*" in self.permissions or permission in self.permissions or permission in set(self.current_user.get("permissions") or [])
 
     def _record_call(self, operation, args, kwargs):
+        """记录一次能力调用；数据事务进行期间禁止外部能力调用。"""
         if self.v3_transaction_snapshots:
             raise PluginConflictError(f"数据事务中禁止调用外部能力: {operation}")
 
@@ -304,6 +316,7 @@ class FakeHostGateway:
         return handler(*args, **kwargs)
 
     def _auth_has_two_factor(self, user_id: int) -> bool:
+        """返回当前用户是否启用二次验证；仅允许查询当前用户自身。"""
         if type(user_id) is not int or user_id <= 0:
             raise PluginValidationError("user_id 必须是正整数")
         current_user_id = int(self.current_user.get("id") or 0)
@@ -392,6 +405,7 @@ class FakeHostGateway:
         raise PluginPermissionError("FakeHost 未声明该系统服务操作")
 
     def call_data(self, repository: str, operation: str, request: object):
+        """按声明的 v3 数据仓储与操作分发 mock 实现；未声明即拒绝。"""
         self.calls.append((f"data:{repository}:{operation}", (request,), {}))
         if repository == "_transaction":
             return self._v3_transaction(operation, request)
@@ -428,6 +442,7 @@ class FakeHostGateway:
         raise PluginPermissionError("FakeHost 尚未实现该声明式数据操作")
 
     def call_cache(self, namespace: str, operation: str, request: object):
+        """按声明的缓存命名空间执行 get/add/delete mock；校验 TTL 与值上限。"""
         if self.v3_transaction_snapshots:
             raise PluginConflictError(f"数据事务中禁止调用外部能力: cache:{namespace}:{operation}")
         self.calls.append((f"cache:{namespace}:{operation}", (request,), {}))
@@ -469,6 +484,7 @@ class FakeHostGateway:
 
     @staticmethod
     def _v3_cache_key_value(kind: str, value: JsonValue, enum_values: frozenset[str] = frozenset()):
+        """按声明类型校验缓存键值；``uuid`` 键统一转字符串。"""
         if kind == "int" and (isinstance(value, bool) or not isinstance(value, int)):
             raise PluginValidationError("FakeHost 缓存整数键无效")
         if kind == "str" and not isinstance(value, str):
@@ -478,6 +494,7 @@ class FakeHostGateway:
         return str(value) if kind == "uuid" else value
 
     def _v3_transaction(self, operation: str, request: object):
+        """模拟数据事务的 begin/commit/rollback；用快照实现回滚。"""
         if request is not None:
             raise PluginValidationError("FakeHost 数据事务请求无效")
         if operation == "begin":
@@ -513,6 +530,7 @@ class FakeHostGateway:
 
     @staticmethod
     def _v3_filter_matches(value: JsonValue, item: DataFilter) -> bool:
+        """按操作符判定单个筛选条件是否命中字段值。"""
         if item.operator == "eq":
             return value == item.value
         if item.operator == "ne":
@@ -536,6 +554,7 @@ class FakeHostGateway:
         return False
 
     def _v3_predicate_matches(self, row: Mapping[str, JsonValue], predicate: DataPredicate | DataFilter | None) -> bool:
+        """递归判定布尔谓词（and/or/not）是否命中一行记录。"""
         if predicate is None:
             return True
         if isinstance(predicate, DataFilter):
@@ -548,9 +567,11 @@ class FakeHostGateway:
         return not children[0]
 
     def _v3_validate_query(self, model: _DeclaredV3Model, query: DataQuery) -> None:
+        """校验查询的过滤字段、操作符与排序字段均已声明。"""
         filters = tuple(query.filters)
         if query.predicate is not None:
             def walk(predicate):
+                """递归收集谓词树中的全部叶子筛选条件。"""
                 for child in predicate.children:
                     if isinstance(child, DataFilter):
                         filters_list.append(child)
@@ -568,6 +589,7 @@ class FakeHostGateway:
                 raise PluginPermissionError("FakeHost 排序字段未声明")
 
     def _v3_query_rows(self, model: _DeclaredV3Model, query: DataQuery) -> list[dict[str, JsonValue]]:
+        """在作用域可见行上执行过滤、谓词与排序，返回命中行。"""
         self._v3_validate_query(model, query)
         rows = [
             row for row in self._v3_visible_rows(model)
@@ -586,6 +608,7 @@ class FakeHostGateway:
         created: bool = False,
         select: tuple[str, ...] = (),
     ) -> RecordDTO:
+        """把内存行转为 ``RecordDTO``；投影字段必须已声明可读。"""
         selected = set(select) if select else model.readable_fields
         if not selected <= model.readable_fields:
             raise PluginPermissionError("FakeHost 投影字段未声明")
@@ -597,6 +620,7 @@ class FakeHostGateway:
         )
 
     def _v3_create(self, _name: str, model: _DeclaredV3Model, request: object) -> RecordDTO:
+        """模拟创建记录：校验写入字段、幂等键、作用域与主键策略。"""
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, CreateRecord):
             raise PluginValidationError("FakeHost 创建请求无效")
         values = dict(request.payload.values)
@@ -651,6 +675,7 @@ class FakeHostGateway:
         return self._v3_record(model, row, created=True, select=request.select)
 
     def _v3_list(self, _name: str, model: _DeclaredV3Model, request: object) -> PageDTO:
+        """模拟分页列表：执行查询后按页切片并展开关系。"""
         if not isinstance(request, DataQuery):
             raise PluginValidationError("FakeHost 列表请求无效")
         rows = self._v3_query_rows(model, request)
@@ -665,6 +690,7 @@ class FakeHostGateway:
         definition: _DeclaredV3NamedQuery,
         predicate: DataPredicate | None,
     ) -> None:
+        """递归校验命名查询的过滤字段与操作符均已声明。"""
         if predicate is None:
             return
         for child in predicate.children:
@@ -681,6 +707,7 @@ class FakeHostGateway:
         model: _DeclaredV3Model,
         request: object,
     ) -> ScalarResultDTO | PageDTO:
+        """模拟命名查询：校验声明后执行分页、分组聚合或标量聚合。"""
         if not isinstance(request, NamedQueryRequest):
             raise PluginValidationError("FakeHost 命名查询请求无效")
         if request.parameters:
@@ -732,6 +759,7 @@ class FakeHostGateway:
 
     @staticmethod
     def _v3_aggregate(aggregate: str, values: list[JsonValue]) -> int | float | str | bool | None:
+        """按聚合名（count/min/max/sum）计算值列表的聚合结果。"""
         present = [value for value in values if value is not None]
         if aggregate == "count":
             return len(present)
@@ -751,6 +779,7 @@ class FakeHostGateway:
         return value
 
     def _v3_get(self, _name: str, model: _DeclaredV3Model, request: object) -> RecordDTO | None:
+        """模拟按主键读取单条记录；不可见时返回 ``None``。"""
         if not isinstance(request, _RecordOperation):
             raise PluginValidationError("FakeHost 读取请求无效")
         row = next((row for row in self._v3_visible_rows(model) if row["id"] == request.key.id), None)
@@ -760,6 +789,7 @@ class FakeHostGateway:
         return self._v3_expand_relations(model, [record], request.include)[0] if request.include else record
 
     def _v3_update(self, _name: str, model: _DeclaredV3Model, request: object) -> RecordDTO:
+        """模拟更新记录：校验写入字段与期望版本，递增版本号。"""
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, UpdateRecord):
             raise PluginValidationError("FakeHost 更新请求无效")
         row = next((row for row in self._v3_visible_rows(model) if row["id"] == request.key.id), None)
@@ -781,6 +811,7 @@ class FakeHostGateway:
         return self._v3_record(model, row, select=request.select)
 
     def _v3_delete(self, _name: str, model: _DeclaredV3Model, request: object) -> None:
+        """模拟删除记录：校验期望版本并修正幂等索引。"""
         if not isinstance(request, _RecordOperation):
             raise PluginValidationError("FakeHost 删除请求无效")
         row = next((row for row in self._v3_visible_rows(model) if row["id"] == request.key.id), None)
@@ -798,9 +829,11 @@ class FakeHostGateway:
         return None
 
     def _v3_upsert(self, name: str, model: _DeclaredV3Model, request: object) -> RecordDTO:
+        """模拟 upsert：Fake Host 直接走创建路径。"""
         return self._v3_create(name, model, request)
 
     def _v3_atomic_update(self, _name: str, model: _DeclaredV3Model, request: object) -> RecordDTO:
+        """模拟原子更新：仅允许已声明的 increment/decrement/set 操作。"""
         if not isinstance(request, _RecordOperation) or not isinstance(request.payload, AtomicUpdate):
             raise PluginValidationError("FakeHost 原子更新请求无效")
         definition = model.atomic_updates.get(request.payload.name)
@@ -827,6 +860,7 @@ class FakeHostGateway:
         return self._v3_record(model, row, select=request.select)
 
     def _v3_related(self, _name: str, model: _DeclaredV3Model, request: object) -> PageDTO | RecordDTO | None:
+        """模拟关系查询：校验关系声明与页大小后按基数返回单条或分页。"""
         if not isinstance(request, tuple) or len(request) != 3:
             raise PluginValidationError("FakeHost 关系查询请求无效")
         key, relation_name, query = request
@@ -860,6 +894,7 @@ class FakeHostGateway:
     def _v3_expand_relations(
         self, model: _DeclaredV3Model, records: list[RecordDTO], paths: tuple[RelationPath, ...],
     ) -> list[RecordDTO]:
+        """按声明路径递归展开记录的关系字段。"""
         if not paths:
             return records
         grouped: dict[str, list[tuple[str, ...]]] = {}
@@ -895,11 +930,13 @@ class FakeHostGateway:
         return result
 
     async def call_async(self, operation: str, *args, **kwargs):
+        """异步能力入口：事件发布走订阅分发，其余委托同步 ``call``。"""
         if operation in ("events.publish", "events.publish_strict"):
             self._record_call(operation, args, kwargs)
             event = self._record_event(*args, **kwargs)
 
             async def invoke(handler):
+                """调用事件订阅处理器；处理器返回可等待对象时予以 await。"""
                 result = handler(event)
                 if inspect.isawaitable(result):
                     await result
@@ -914,6 +951,7 @@ class FakeHostGateway:
         return self.call(operation, *args, **kwargs)
 
     def _container_images_list_ready(self, search="", architecture="", limit=100):
+        """按关键字与架构过滤可用容器镜像列表。"""
         needle = str(search or "").strip().casefold()
         target_architecture = str(architecture or "").strip()
         rows = []
@@ -1009,13 +1047,16 @@ class FakeHostGateway:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, token))
 
     def _settings_get(self, key: str, default=None):
+        """读取内存中的插件设置项。"""
         return self.settings.get(key, default)
 
     def _settings_set(self, key: str, value):
+        """写入插件设置项并返回新值。"""
         self.settings[key] = value
         return value
 
     def _settings_initialize_if_empty(self, key: str, value):
+        """仅当设置项为空时写入初始值，否则返回现有值。"""
         current = self.settings.get(key)
         if current not in (None, ""):
             return current
@@ -1023,21 +1064,25 @@ class FakeHostGateway:
         return value
 
     def _permissions_check(self, user_id: int, permission):
+        """检查单个权限或权限集合中任一权限是否满足。"""
         _ = user_id
         if isinstance(permission, (list, tuple, set, frozenset)):
             return any(self.has_permission(str(item)) for item in permission)
         return self.has_permission(str(permission))
 
     def _capabilities_available(self, name: str, *, version=None):
+        """返回能力是否可用及宿主侧版本信息。"""
         available = str(name or "") in self.capabilities
         return {"available": available, "name": name, "requested": version, "host_version": self.capabilities.get(str(name or ""))}
 
     def _record_event(self, event_name: str, data=None):
+        """记录一条事件到内存事件列表并返回事件体。"""
         event = {"event_name": event_name, "data": data or {}, "published_at": self.fixed_time}
         self.events.append(event)
         return event
 
     def _events_publish(self, event_name: str, data=None):
+        """记录事件并同步调用该事件的所有订阅处理器。"""
         event = self._record_event(event_name, data)
         for handler in list(self.event_subscriptions.get(event_name, [])):
             if callable(handler):
@@ -1045,40 +1090,48 @@ class FakeHostGateway:
         return event
 
     def _events_subscribe(self, event_name: str, handler=None):
+        """登记事件订阅；不带处理器时仅创建订阅记录。"""
         self.event_subscriptions.setdefault(event_name, [])
         if handler is not None:
             self.event_subscriptions[event_name].append(handler)
         return {"event_name": event_name, "subscribed": True}
 
     def _events_unsubscribe(self, event_name: str):
+        """移除事件的全部订阅。"""
         self.event_subscriptions.pop(event_name, None)
         return {"event_name": event_name, "unsubscribed": True}
 
     def _audit_write(self, user, action: str, module: str = "", content: str = ""):
+        """记录一条审计记录并返回记录体。"""
         record = {"user": user, "action": action, "module": module, "content": content, "created_at": self.fixed_time}
         self.audit_records.append(record)
         return record
 
     def _resource_bytes(self, name: str) -> bytes:
+        """读取插件内置资源字节；不存在时抛出 ``FileNotFoundError``。"""
         if name not in self.resources:
             raise FileNotFoundError(name)
         return self.resources[name]
 
     def _storage_read(self, filename: str, mode: str = "r"):
+        """按文本或二进制模式读取内存存储文件。"""
         value = self.storage_files.get(str(filename))
         if "b" in str(mode):
             return value if isinstance(value, bytes) else str(value or "").encode("utf-8")
         return value.decode("utf-8") if isinstance(value, bytes) else value
 
     def _storage_write(self, filename: str, content, mode: str = "w"):
+        """把内容写入内存存储并返回文件名。"""
         _ = mode
         self.storage_files[str(filename)] = content
         return str(filename)
 
     def _object_presigned_get(self, key: str, *, expires_seconds: int = 900, absolute: bool = False):
+        """返回假的对象下载预签名 URL。"""
         return f"https://fake-object-storage.local/{self.plugin_id}/{key}?download_ticket=fake&expires={int(expires_seconds)}"
 
     def _object_presigned_put(self, key: str, *, expires_seconds: int = 900, content_type: str = "application/octet-stream", max_size_bytes=None, absolute: bool = False):
+        """返回假的对象上传预签名信息。"""
         return {
             "url": f"https://fake-object-storage.local/{self.plugin_id}/{key}?upload_ticket=fake",
             "expires_at": self.fixed_time + int(expires_seconds),
@@ -1087,6 +1140,7 @@ class FakeHostGateway:
         }
 
     def _object_presigned_put_many(self, specifications, *, expires_seconds: int = 900):
+        """批量签发对象上传预签名信息；校验数量与字段形态。"""
         if type(specifications) not in (list, tuple) or not 1 <= len(specifications) <= 128:
             raise ValueError('批量上传对象数量无效')
         if any(type(item) is not dict or set(item) != {'key', 'content_type', 'max_size_bytes'} for item in specifications):
@@ -1094,21 +1148,25 @@ class FakeHostGateway:
         return tuple(self._object_presigned_put(**item, expires_seconds=expires_seconds) for item in specifications)
 
     def _object_temporary_credentials(self, prefix: str, **kwargs):
+        """返回假的临时对象存储凭据（仅引用，不含明文密钥）。"""
         return {"prefix": prefix, "access_key": "fake-access-key", "secret_ref": "fake-secret-ref", "session_token_ref": "fake-session-token-ref", **kwargs}
 
     def _object_head(self, key: str):
+        """返回对象的元信息（大小、ETag）；不存在时返回 ``None``。"""
         data = self.object_storage.get(str(key))
         if data is None:
             return None
         return {"key": key, "size_bytes": len(data), "etag": self._object_sha256(key), "content_type": "application/octet-stream"}
 
     def _object_read(self, key: str, mode: str = "rb"):
+        """按二进制或文本模式读取对象内容。"""
         data = self.object_storage[str(key)]
         if "b" in str(mode):
             return data
         return data.decode("utf-8", errors="replace")
 
     def _object_write(self, key: str, data, *, content_type: str = "application/octet-stream"):
+        """把内容写入内存对象存储并返回元信息。"""
         _ = content_type
         if isinstance(data, bytes):
             payload = data
@@ -1122,16 +1180,20 @@ class FakeHostGateway:
         return {"key": key, "size_bytes": len(payload), "sha256": self._object_sha256(key)}
 
     def _object_compose(self, destination_key: str, sources, *, content_type: str = "application/octet-stream"):
+        """把多个源对象按顺序拼接写入目标对象。"""
         payload = b"".join(self.object_storage.get(str(source), b"") for source in sources or [])
         return self._object_write(destination_key, payload, content_type=content_type)
 
     def _object_sha256(self, key: str):
+        """返回对象的 SHA-256 摘要；不存在时按空内容计算。"""
         return hashlib.sha256(self.object_storage.get(str(key), b"")).hexdigest()
 
     def _object_delete(self, key: str):
+        """删除对象；返回是否实际删除了内容。"""
         return self.object_storage.pop(str(key), None) is not None
 
     def _object_list(self, prefix: str = ""):
+        """按前缀列出对象及其大小与摘要。"""
         return [
             {"key": key, "size_bytes": len(value), "sha256": hashlib.sha256(value).hexdigest()}
             for key, value in sorted(self.object_storage.items())
@@ -1139,6 +1201,7 @@ class FakeHostGateway:
         ]
 
     def _preferences_list(self, user_id: int, *, namespace="", key=""):
+        """按用户、命名空间与键过滤内存偏好设置。"""
         rows = []
         for (uid, ns, pref_key), value in self.preferences.items():
             if uid != int(user_id):
@@ -1151,6 +1214,7 @@ class FakeHostGateway:
         return rows
 
     def _preferences_upsert(self, user_id: int, items):
+        """批量写入用户偏好设置并返回写入结果。"""
         rows = []
         for item in items or []:
             ns = str(item.get("namespace") or "default")
@@ -1160,6 +1224,7 @@ class FakeHostGateway:
         return {"preferences": rows}
 
     def _preferences_delete(self, user_id: int, items):
+        """批量删除用户偏好设置并返回逐项删除结果。"""
         rows = []
         for item in items or []:
             ns = str(item.get("namespace") or "default")
@@ -1169,34 +1234,43 @@ class FakeHostGateway:
         return {"preferences": rows}
 
     def _stream_open(self, stream_id: str, **kwargs):
+        """打开内存流并返回打开信息。"""
         self.streams.setdefault(stream_id, [])
         return {"stream_id": stream_id, "opened_at": self.fixed_time, **kwargs}
 
     def _stream_push(self, stream_id: str, event_type: str, data: dict, *, seq: int = 0):
+        """向内存流推送一条事件。"""
         self.streams.setdefault(stream_id, []).append({"event_type": event_type, "data": data, "seq": seq})
         return {"stream_id": stream_id, "seq": seq}
 
     def _stream_close(self, stream_id: str):
+        """关闭并移除内存流。"""
         self.streams.pop(stream_id, None)
         return {"stream_id": stream_id, "closed": True}
 
     def _stream_ticket(self, stream_id: str, **kwargs):
+        """返回假的流访问票据 URL。"""
         return {"url": f"ws://fake/{stream_id}?ws_ticket=fake", "expires_at": self.fixed_time + 60, **kwargs}
 
     def _secrets_store(self, namespace: str, key: str, value: str, **kwargs):
+        """存储 Secret 并返回引用 URI。"""
         self.secrets[(namespace, key)] = value
         return {"secret_ref": f"plugin-secret://{self.plugin_id}/{namespace}/{key}", **kwargs}
 
     def _secrets_describe(self, namespace: str, key: str):
+        """返回 Secret 是否存在及其引用 URI，不返回明文。"""
         return {"exists": (namespace, key) in self.secrets, "secret_ref": f"plugin-secret://{self.plugin_id}/{namespace}/{key}"}
 
     def _secrets_resolve(self, namespace: str, key: str):
+        """解析并返回 Secret 明文值（仅测试替身行为）。"""
         return self.secrets[(namespace, key)]
 
     def _secrets_delete(self, namespace: str, key: str):
+        """删除 Secret；返回是否实际删除。"""
         return self.secrets.pop((namespace, key), None) is not None
 
     def _authenticated_http_request(self, request):
+        """返回假的已认证出站 HTTP 请求回执。"""
         return {
             "status_code": 200,
             "plugin_id": request.plugin_id,
@@ -1205,6 +1279,7 @@ class FakeHostGateway:
         }
 
     def _s3_inventory_read(self, request):
+        """返回假的 S3 清单快照；校验插件身份一致。"""
         from src.plugin_sdk.s3_inventory import S3InventorySnapshot
 
         if request.plugin_id != self.plugin_id:
@@ -1224,6 +1299,7 @@ class FakeHostGateway:
         )
 
     def _external_archive_lease_issue(self, request):
+        """签发假的跨插件归档租约。"""
         return {
             "token": "fake-signed-lease",
             "lease_id": self.next_uuid("external-archive-lease"),
@@ -1234,6 +1310,7 @@ class FakeHostGateway:
         }
 
     def _external_archive_import(self, request):
+        """返回假的归档导入回执；内容哈希按租约令牌计算。"""
         return {
             "lease_id": "fake-lease",
             "caller_plugin_id": request.caller_plugin_id,
@@ -1242,6 +1319,7 @@ class FakeHostGateway:
         }
 
     def _secret_delegation_issue(self, request):
+        """签发假的 Secret 委托令牌。"""
         return {
             "token": "fake-secret-delegation-token",
             "issuer_plugin_id": request.issuer_plugin_id,
@@ -1253,6 +1331,7 @@ class FakeHostGateway:
         }
 
     def _secret_delegation_accept(self, request):
+        """返回假的 Secret 委托接受回执（值脱敏）。"""
         return {
             "plugin_id": request.target_plugin_id,
             "namespace": request.expected_target_namespace,
@@ -1269,6 +1348,7 @@ class FakeHostGateway:
         }
 
     def _workers_enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key=None, *, delay_seconds=0, coalesce_key=None):
+        """入队一个假任务；存在同 coalesce 键的排队任务时直接复用。"""
         if coalesce_key is not None:
             for task in self.tasks.values():
                 if (task["queue"], task["task_type"], task.get("coalesce_key"), task["status"]) == (queue, task_type, coalesce_key, "queued"):
@@ -1286,10 +1366,12 @@ class FakeHostGateway:
         return self.tasks[task_id]
 
     def _workers_register_handler(self, task_type: str, handler, *, timeout_seconds: int | None = None):
+        """登记 Worker 任务处理器。"""
         self.worker_handlers[str(task_type)] = handler
         return {"task_type": str(task_type), "registered": True}
 
     def _workers_register_terminal_failure_handler(self, task_type: str, handler):
+        """登记终态失败处理器；要求同名任务处理器已先登记。"""
         task_name = str(task_type)
         if task_name not in self.worker_handlers:
             raise ValueError("Worker handler must be registered first")
@@ -1297,27 +1379,33 @@ class FakeHostGateway:
         return {"task_type": task_name, "registered": True}
 
     def _workers_unregister_handler(self, task_type: str):
+        """注销任务处理器及其终态失败处理器。"""
         task_name = str(task_type)
         self.worker_terminal_failure_handlers.pop(task_name, None)
         return {"task_type": task_name, "removed": self.worker_handlers.pop(task_name, None) is not None}
 
     def _resource_runtime_events_register(self, handler):
+        """登记资源运行时事件处理器。"""
         self.resource_runtime_event_handler = handler
         return {"registered": True}
 
     def _resource_runtime_events_unregister(self):
+        """注销资源运行时事件处理器。"""
         self.resource_runtime_event_handler = None
         return {"registered": False}
 
     def _tasks_status(self, task_id: str):
+        """返回任务状态；不存在时返回 ``missing`` 占位。"""
         return self.tasks.get(task_id, {"task_id": task_id, "status": "missing"})
 
     def _tasks_cancel(self, task_id: str, *, reason=""):
+        """把任务标记为已取消并记录原因。"""
         task = self.tasks.setdefault(task_id, {"task_id": task_id})
         task.update({"status": "cancelled", "reason": reason})
         return task
 
     def _messages_send(self, payload: dict):
+        """记录站内通知投递；按幂等键去重并支持重放回执。"""
         message = deepcopy(dict(payload or {}))
         idempotency_key = str(message.get("idempotency_key") or "")
         if idempotency_key:
@@ -1344,6 +1432,7 @@ class FakeHostGateway:
         return response
 
     def _messages_send_email(self, payload: dict):
+        """记录邮件通道通知投递。"""
         message = dict(payload or {})
         message["channel"] = "email"
         message.setdefault("created_at", self.fixed_time)
@@ -1352,6 +1441,7 @@ class FakeHostGateway:
         return {"delivered_count": len(recipients), "skipped_count": 0}
 
     def _scheduler_register_job(self, spec):
+        """登记调度任务；接受 ``SchedulerJobSpec``、映射或任务 ID 字符串。"""
         from src.apps.plugin.ports.scheduler import SchedulerJobSpec
 
         if isinstance(spec, SchedulerJobSpec):
@@ -1366,12 +1456,15 @@ class FakeHostGateway:
         return {"job_id": str(job_id), "registered": True}
 
     def _source_index_for_exception(self, exc: Exception):
+        """返回假的异常源码索引占位结构。"""
         return {"plugin_id": self.plugin_id, "frames": [{"file": "", "function": type(exc).__name__, "line": 0, "code": str(exc)}]}
 
     def fixed_random(self) -> random.Random:
+        """返回按固定种子初始化的随机数发生器。"""
         return random.Random(self.random_seed)
 
     def now(self) -> int:
+        """返回 Fake Host 的固定时间戳。"""
         return self.fixed_time
 
 
@@ -1382,6 +1475,7 @@ class FakeHost:
     gateway: FakeHostGateway
 
     def __init__(self, gateway: FakeHostGateway | None = None, *, plugin_id: str | None = None):
+        """绑定网关；缺省时按 ``plugin_id`` 新建网关替身。"""
         self.gateway = gateway or FakeHostGateway(plugin_id=plugin_id or "test-plugin")
         if plugin_id is not None and gateway is not None:
             self.gateway.plugin_id = plugin_id
@@ -1398,6 +1492,7 @@ class FakeHost:
         fields: Mapping[str, str],
         filters: Mapping[str, frozenset[str]],
     ) -> dict[str, _DeclaredV3NamedQuery]:
+        """校验并归一化命名查询声明；非法定义抛出 ``ValueError``。"""
         queries: dict[str, _DeclaredV3NamedQuery] = {}
         for raw_definition in definitions:
             if not isinstance(raw_definition, Mapping):
@@ -1472,6 +1567,7 @@ class FakeHost:
         named_queries: tuple[Mapping[str, object], ...] = (),
         atomic_updates: tuple[Mapping[str, object], ...] = (),
     ) -> "FakeHost":
+        """声明一个 v3 数据模型（字段、操作、作用域与约束），返回自身供链式调用。"""
         if scope not in {"plugin", "user", "project", "user_project"}:
             raise ValueError("FakeHost 模型 scope 无效")
         normalized_idempotency_field = str(idempotency_field or "")
@@ -1539,6 +1635,7 @@ class FakeHost:
         remote_field: str, cardinality: str, max_page_size: int = 100,
         filters: Mapping[str, tuple[str, ...]] = {},
     ) -> "FakeHost":
+        """声明两个已声明模型间的关系；校验方向、基数与页大小。"""
         source = self.gateway.declared_v3_models.get(str(model))
         if source is None or str(target) not in self.gateway.declared_v3_models:
             raise ValueError("FakeHost 关系模型必须先声明")
@@ -1563,6 +1660,7 @@ class FakeHost:
         default_ttl_seconds: int, max_ttl_seconds: int, max_value_bytes: int, recovery: str,
         enum_values: Mapping[str, tuple[str, ...]] | None = None,
     ) -> "FakeHost":
+        """声明一个缓存命名空间（操作、键字段与 TTL/大小上限）。"""
         _ = recovery
         self.gateway.is_api_v2 = True
         self.gateway.declared_v3_cache_namespaces[str(name)] = _DeclaredV3CacheNamespace(

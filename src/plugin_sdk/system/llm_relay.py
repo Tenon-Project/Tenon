@@ -40,6 +40,17 @@ class LLMRelayTicket:
 
 
 def _ticket(raw: object) -> LLMRelayTicket:
+    """把宿主返回的原始结果归一化为 ``LLMRelayTicket``。
+
+    Args:
+        raw: 网关返回的票据对象或映射。
+
+    Returns:
+        归一化后的中转会话票据。
+
+    Raises:
+        TypeError: 返回结果不是票据对象或映射时抛出。
+    """
     if isinstance(raw, LLMRelayTicket):
         return raw
     if not isinstance(raw, dict):
@@ -58,6 +69,19 @@ class LLMRelayTicketClient(FixedSystemClient):
     __slots__ = ()
 
     def issue(self, *, provider_key: str, session_key: str, purpose: str = "workspace_ai") -> LLMRelayTicket:
+        """签发一次 LLM 中转会话票据。
+
+        Args:
+            provider_key: 宿主侧已启用的 LLM 供应商标识。
+            session_key: 会话键，由宿主绑定到调用方工作区。
+            purpose: 票据用途标记，默认 ``workspace_ai``。
+
+        Returns:
+            含票据、中转基地址与过期时长的票据对象。
+
+        Raises:
+            TypeError: 宿主返回的票据不符合契约时抛出。
+        """
         return _ticket(self._dispatch(
             "llm_relay",
             "ticket.issue",

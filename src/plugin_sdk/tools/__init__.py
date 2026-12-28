@@ -1,7 +1,7 @@
-"""Developer tooling for Tenon plugins.
+"""Tenon 插件开发者工具。
 
-The modules in this package intentionally avoid importing Django host code so
-they can also run inside standalone plugin repositories.
+本包内的模块刻意不导入 Django 宿主代码，
+以便也能在独立插件仓库内运行。
 """
 
 from src.plugin_sdk.tools.manifest import (

@@ -39,12 +39,15 @@ VSCODE_SETTINGS_PATH = ".vscode/settings.json"
 
 @dataclass(frozen=True)
 class ToolIssue:
+    """单条工具问题：错误码、消息、严重级别与路径。"""
+
     code: str
     message: str
     severity: str = "warning"
     path: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典；空路径省略。"""
         data = {"code": self.code, "message": self.message, "severity": self.severity}
         if self.path:
             data["path"] = self.path
@@ -53,6 +56,8 @@ class ToolIssue:
 
 @dataclass(frozen=True)
 class ToolReport:
+    """工具命令报告：命令名、目录、成功标记、数据与问题列表。"""
+
     command: str
     plugin_dir: str
     ok: bool = True
@@ -60,6 +65,7 @@ class ToolReport:
     issues: tuple[ToolIssue, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典；存在 error 问题时 ``ok`` 置假。"""
         return {
             "command": self.command,
             "plugin_dir": self.plugin_dir,
@@ -70,10 +76,12 @@ class ToolReport:
 
 
 def _plugin_path(plugin_dir: str | os.PathLike[str]) -> Path:
+    """把插件目录参数解析为绝对路径。"""
     return Path(plugin_dir).resolve()
 
 
 def _manifest(plugin_dir: Path) -> dict[str, Any]:
+    """读取插件 ``plugin.yaml``；不存在时返回空对象。"""
     path = plugin_dir / "plugin.yaml"
     if not path.exists():
         return {}
@@ -81,6 +89,7 @@ def _manifest(plugin_dir: Path) -> dict[str, Any]:
 
 
 def _frontend_dir(root: Path, manifest: dict[str, Any]) -> Path:
+    """按 manifest 声明解析前端根目录，缺省为 ``frontend``。"""
     frontend = manifest.get("frontend") or {}
     frontend_root = "frontend"
     if isinstance(frontend, dict):
@@ -89,6 +98,7 @@ def _frontend_dir(root: Path, manifest: dict[str, Any]) -> Path:
 
 
 def _package_manager(frontend_dir: Path) -> str:
+    """按 lockfile 探测前端包管理器；无法判断时返回空字符串。"""
     if (frontend_dir / "pnpm-lock.yaml").exists():
         return "pnpm"
     if (frontend_dir / "yarn.lock").exists():
@@ -101,6 +111,18 @@ def _package_manager(frontend_dir: Path) -> str:
 
 
 def _read_json(value: str | None, *, default: Any = None) -> Any:
+    """解析 JSON 字符串参数；空值返回 ``default``。
+
+    Args:
+        value: JSON 文本。
+        default: 空值时返回的默认值。
+
+    Returns:
+        解析后的对象。
+
+    Raises:
+        ValueError: JSON 解析失败时抛出。
+    """
     if value is None or str(value).strip() == "":
         return {} if default is None else default
     try:
@@ -110,6 +132,7 @@ def _read_json(value: str | None, *, default: Any = None) -> Any:
 
 
 def _write_text_if_changed(path: Path, content: str) -> bool:
+    """内容变化时写文件；返回是否实际写入。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.read_text(encoding="utf-8") == content:
         return False
@@ -118,11 +141,13 @@ def _write_text_if_changed(path: Path, content: str) -> bool:
 
 
 def _write_json_if_changed(path: Path, payload: dict[str, Any]) -> bool:
+    """以排序键 JSON 形式写文件（内容变化才写）；返回是否写入。"""
     content = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     return _write_text_if_changed(path, content)
 
 
 def _merge_json_file(path: Path, patch: dict[str, Any]) -> bool:
+    """把补丁键值合并进已有 JSON 文件；有变化才写回。"""
     current: dict[str, Any] = {}
     if path.exists():
         try:
@@ -142,6 +167,7 @@ def _merge_json_file(path: Path, patch: dict[str, Any]) -> bool:
 
 
 def _sha256_file(path: Path) -> str:
+    """分块计算文件的 SHA-256 摘要。"""
     digest = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
@@ -150,6 +176,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _host_url(host: str, path: str) -> str:
+    """拼接宿主 API 完整 URL；未提供 host 时抛出 ``ValueError``。"""
     base = str(host or "").strip().rstrip("/")
     if not base:
         raise ValueError("需要传入 --host 才能调用宿主 API")
@@ -159,6 +186,7 @@ def _host_url(host: str, path: str) -> str:
 
 
 def _host_json_request(host: str, path: str, token: str = "", *, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """向宿主发送 JSON 请求；HTTP 错误也归一化为状态码与响应体。"""
     data = None
     headers = {"Accept": "application/json"}
     if body is not None:
@@ -184,6 +212,7 @@ def _host_json_request(host: str, path: str, token: str = "", *, method: str = "
 
 
 def _host_upload_file(host: str, path: str, token: str, file_path: Path, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    """以 multipart/form-data 向宿主上传文件；HTTP 错误归一化返回。"""
     boundary = f"----tenon-plugin-{int(time.time() * 1000)}"
     chunks: list[bytes] = []
     for key, value in (fields or {}).items():
@@ -222,6 +251,7 @@ def _host_upload_file(host: str, path: str, token: str, file_path: Path, fields:
 
 
 def _run(args: list[str], cwd: Path) -> dict[str, Any]:
+    """在指定目录执行子进程并返回截断后的输出回执。"""
     proc = subprocess.run(args, cwd=str(cwd), text=True, capture_output=True, check=False)
     return {
         "args": args,
@@ -233,6 +263,7 @@ def _run(args: list[str], cwd: Path) -> dict[str, Any]:
 
 
 def _package_scripts(package_json: Path) -> tuple[dict[str, str], str]:
+    """读取 ``package.json`` 的 scripts；返回脚本映射与错误说明。"""
     if not package_json.exists():
         return {}, "frontend/package.json 不存在"
     try:
@@ -246,6 +277,7 @@ def _package_scripts(package_json: Path) -> tuple[dict[str, str], str]:
 
 
 def _frontend_test_script(target: str) -> str:
+    """把测试目标映射为前端 npm script 名。"""
     if target == "component":
         return "test:component"
     if target == "e2e":
@@ -263,6 +295,18 @@ def run_hmr_dev_server(
     dry_run: bool = False,
     timeout_seconds: int = 0,
 ) -> ToolReport:
+    """启动插件前端 Vue/Vite HMR dev server。
+
+    Args:
+        plugin_dir: 插件根目录。
+        bind: dev server 绑定地址。
+        port: dev server 端口。
+        dry_run: 只输出启动命令，不启动长期进程。
+        timeout_seconds: 最多运行秒数；0 表示持续运行。
+
+    Returns:
+        工具报告；缺 frontend/lockfile/package.json 时 ``ok`` 为假。
+    """
     root = _plugin_path(plugin_dir)
     manifest = _manifest(root)
     frontend_dir = _frontend_dir(root, manifest)
@@ -344,6 +388,7 @@ def run_hmr_dev_server(
 
 
 def _watch_files(root: Path) -> dict[str, int]:
+    """采集插件目录内关注文件的相对路径与修改时间快照。"""
     files: dict[str, int] = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -360,6 +405,7 @@ def _watch_files(root: Path) -> dict[str, int]:
 
 
 def _changed_paths(before: dict[str, int], after: dict[str, int]) -> list[str]:
+    """对比两份文件快照，返回新增、删除或修改的路径列表。"""
     keys = sorted(set(before) | set(after))
     return [key for key in keys if before.get(key) != after.get(key)]
 
@@ -374,6 +420,20 @@ def watch_dev_plugin(
     reload_plugin: bool = True,
     max_events: int = 0,
 ) -> ToolReport:
+    """监听插件文件变化，触发校验、类型刷新与宿主 reload。
+
+    Args:
+        plugin_dir: 插件根目录。
+        host: 宿主开发地址；配合 ``reload_plugin`` 触发插件重载。
+        token: 调用宿主 API 的 Bearer token。
+        interval: 轮询间隔秒数。
+        write_types: 变化时是否同步写编辑器类型声明。
+        reload_plugin: 校验通过后是否调用宿主 reload。
+        max_events: 处理指定次数后退出；0 表示持续运行。
+
+    Returns:
+        工具报告，``data.watch`` 标记停止或完成，``data.events`` 为事件列表。
+    """
     root = _plugin_path(plugin_dir)
     manifest = _manifest(root)
     plugin_id = str(manifest.get("id") or root.name)
@@ -415,6 +475,14 @@ def watch_dev_plugin(
 
 
 def build_dev_report(plugin_dir: str | os.PathLike[str]) -> ToolReport:
+    """汇总插件 dev/HMR 工程配置检查报告。
+
+    Args:
+        plugin_dir: 插件根目录。
+
+    Returns:
+        工具报告，含前端目录、包管理器与 HMR 能力说明。
+    """
     root = _plugin_path(plugin_dir)
     manifest = _manifest(root)
     frontend_dir = _frontend_dir(root, manifest)
@@ -448,6 +516,7 @@ def build_dev_report(plugin_dir: str | os.PathLike[str]) -> ToolReport:
 
 
 def _decorator_call_name(decorator: ast.AST) -> str:
+    """把装饰器表达式还原为点分名称（如 ``ctx.events.route``）。"""
     node = decorator.func if isinstance(decorator, ast.Call) else decorator
     parts: list[str] = []
     while isinstance(node, ast.Attribute):
@@ -557,9 +626,9 @@ def _collect_event_call_symbols(call: ast.Call, symbols: dict[str, set[str]]) ->
             return
     event_index = 0
     if chain[-1:] == ("_create_outbox",):
-        # Both local helper shapes are supported: ``(event_name, ...)`` and
-        # ``(repository, event_name, ...)``. A literal first argument is the
-        # event; otherwise the declared event must be the second argument.
+        # 两种本地 helper 形态都支持：``(event_name, ...)`` 与
+        # ``(repository, event_name, ...)``。首参为字面量时它就是事件名，
+        # 否则声明的事件位于第二个参数。
         event_index = 0 if _call_string_argument_at(call, 0, ()) else 1
     event_name = _normalize_contract_event_name(
         _call_string_argument_at(call, event_index, ("name", "event_name"))
@@ -662,6 +731,7 @@ def _record_api_route_symbol(
 
 
 def _collect_backend_contract_symbols(root: Path) -> dict[str, set[str]]:
+    """静态扫描 backend 源码，收集契约相关符号（路由、事件、跨插件调用等）。"""
     symbols: dict[str, set[str]] = {
         "callables": set(),
         "handlers": set(),
@@ -735,6 +805,7 @@ def _collect_backend_contract_symbols(root: Path) -> dict[str, set[str]]:
 
 
 def _handler_exists(handler: str, symbols: dict[str, set[str]]) -> bool:
+    """判断 handler 名称是否存在于已收集的可调用符号中。"""
     handler = str(handler or "").strip()
     if not handler:
         return False
@@ -743,6 +814,7 @@ def _handler_exists(handler: str, symbols: dict[str, set[str]]) -> bool:
 
 
 def _load_contract_json_files(root: Path, section: str) -> list[dict[str, Any]]:
+    """加载 ``contracts/<section>`` 下的全部 ``*.schema.json`` 契约文件。"""
     contract_dir = root / "contracts" / section
     if not contract_dir.is_dir():
         return []
@@ -762,6 +834,7 @@ def _load_contract_json_files(root: Path, section: str) -> list[dict[str, Any]]:
 
 
 def _contract_declares_section(manifest: dict[str, Any], section: str) -> bool:
+    """判断 manifest 的 ``contracts`` 声明是否包含指定 section。"""
     contracts = manifest.get("contracts")
     if contracts is True:
         return True
@@ -774,6 +847,7 @@ def _contract_declares_section(manifest: dict[str, Any], section: str) -> bool:
 
 
 def _contract_records(payloads: list[dict[str, Any]], section: str) -> list[dict[str, Any]]:
+    """把契约文件载荷展开为逐条记录，解析错误也作为记录保留。"""
     key = {
         "api": "routes",
         "events": "events",
@@ -804,6 +878,7 @@ def _contract_records(payloads: list[dict[str, Any]], section: str) -> list[dict
 
 
 def _api_route_key(route: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """归一化 API 路由为 ``(去首尾斜杠路径, 排序后方法元组)``。"""
     methods = route.get("methods") or route.get("method") or ["GET"]
     if isinstance(methods, str):
         methods = [methods]
@@ -1004,6 +1079,14 @@ def _validate_cross_plugin_calls(
 
 
 def validate_contracts(plugin_dir: str | os.PathLike[str]) -> ToolReport:
+    """校验 manifest 声明、后端符号与 contracts/ 契约文件的一致性。
+
+    Args:
+        plugin_dir: 插件根目录。
+
+    Returns:
+        工具报告，``data`` 含后端符号与契约文件清单。
+    """
     root = _plugin_path(plugin_dir)
     manifest = _manifest(root)
     manifest_report = validate_plugin_directory(root, check_source=True)
@@ -1180,6 +1263,16 @@ def validate_contracts(plugin_dir: str | os.PathLike[str]) -> ToolReport:
 
 
 def run_test(plugin_dir: str | os.PathLike[str], target: str = "all", *, passthrough: bool = False) -> ToolReport:
+    """按计划运行或规划插件测试（unit/contract/security/前端各目标）。
+
+    Args:
+        plugin_dir: 插件根目录。
+        target: 测试目标；``all`` 表示全部。
+        passthrough: 为真时实际执行发现的 pytest/npm 命令。
+
+    Returns:
+        工具报告，``data.results`` 为各测试 kind 的执行或跳过回执。
+    """
     root = _plugin_path(plugin_dir)
     target = str(target or "all").strip() or "all"
     explicit_target = target != "all"
@@ -1255,6 +1348,14 @@ def run_test(plugin_dir: str | os.PathLike[str], target: str = "all", *, passthr
 
 
 def analyze_plugin(plugin_dir: str | os.PathLike[str]) -> ToolReport:
+    """分析插件前端源码体积并对照构建预算给出提示。
+
+    Args:
+        plugin_dir: 插件根目录。
+
+    Returns:
+        工具报告，``data`` 含预算与前端文件清单。
+    """
     root = _plugin_path(plugin_dir)
     issues: list[ToolIssue] = []
     files: list[dict[str, Any]] = []
@@ -1285,6 +1386,14 @@ def analyze_plugin(plugin_dir: str | os.PathLike[str]) -> ToolReport:
 
 
 def profile_plugin(plugin_dir: str | os.PathLike[str]) -> ToolReport:
+    """扫描插件前端源码中的禁止模式（裸 WebSocket、直连 axios、硬编码路径）。
+
+    Args:
+        plugin_dir: 插件根目录。
+
+    Returns:
+        工具报告，命中禁止模式时含 error 级问题。
+    """
     root = _plugin_path(plugin_dir)
     issues: list[ToolIssue] = []
     frontend_dir = root / "frontend"
@@ -1306,6 +1415,7 @@ def profile_plugin(plugin_dir: str | os.PathLike[str]) -> ToolReport:
 
 
 def _typescript_declarations(plugin_id: str) -> str:
+    """生成 ``@tenon/plugin-sdk`` 与 ``@tenon/plugin-ui`` 的 TypeScript 声明文本。"""
     composables = [
         "usePluginSDK",
         "usePluginHttp",
@@ -1409,6 +1519,7 @@ declare module "*.vue" {{
 
 
 def _tsconfig_payload() -> dict[str, Any]:
+    """生成插件前端 ``tsconfig.plugin.json`` 的配置载荷。"""
     return {
         "compilerOptions": {
             "baseUrl": ".",
@@ -1427,6 +1538,7 @@ def _tsconfig_payload() -> dict[str, Any]:
 
 
 def _pyright_payload(root: Path) -> dict[str, Any]:
+    """生成 ``pyrightconfig.json`` 配置载荷，把 SDK 目录加入解析路径。"""
     sdk_dir = Path(__file__).resolve().parents[1]
     try:
         sdk_path = os.path.relpath(sdk_dir, root)
@@ -1441,6 +1553,16 @@ def _pyright_payload(root: Path) -> dict[str, Any]:
 
 
 def typegen_plugin(plugin_dir: str | os.PathLike[str], *, write: bool = False) -> ToolReport:
+    """生成（或写出）插件编辑器类型声明与配置建议。
+
+    Args:
+        plugin_dir: 插件根目录。
+        write: 为真时把声明与配置文件写入磁盘。
+
+    Returns:
+        工具报告，``data.files`` 为生成的文件清单，``written``/``changed``
+        仅在写入模式下有值。
+    """
     root = _plugin_path(plugin_dir)
     manifest = _manifest(root)
     plugin_id = str(manifest.get("id") or root.name)
@@ -1511,6 +1633,14 @@ def typegen_plugin(plugin_dir: str | os.PathLike[str], *, write: bool = False) -
 
 
 def doctor_plugin(plugin_dir: str | os.PathLike[str]) -> ToolReport:
+    """汇总体检报告：manifest、dev 配置、体积分析、禁止模式与类型补全。
+
+    Args:
+        plugin_dir: 插件根目录。
+
+    Returns:
+        工具报告，``data`` 含各子报告与后续操作建议。
+    """
     root = _plugin_path(plugin_dir)
     manifest_report = validate_plugin_directory(root, check_source=True)
     dev_report = build_dev_report(root)
@@ -1576,6 +1706,25 @@ def debug_plugin(
     session_id: str = "",
     limit: int = 200,
 ) -> ToolReport:
+    """调用或规划宿主插件 debug/devtools 请求。
+
+    Args:
+        plugin_dir: 插件根目录。
+        action: 调试动作（diagnostics、start-trace、api-probe 等）。
+        host: 宿主地址；为空时只输出计划请求不实际调用。
+        token: Bearer token。
+        route_path: api-probe 路由路径或 stream/storage 探测目标。
+        method: api-probe 的 HTTP 方法。
+        payload: JSON 请求体。
+        query: JSON 查询参数。
+        stream_id: stream-probe 的流 ID。
+        storage_key: storage-probe 的对象 key。
+        session_id: stop-trace 的 trace 会话 ID。
+        limit: tail-traces 返回数量。
+
+    Returns:
+        工具报告；动作未知或缺少必要参数时 ``ok`` 为假。
+    """
     root = _plugin_path(plugin_dir)
     manifest = _manifest(root)
     plugin_id = str(manifest.get("id") or root.name)
@@ -1650,6 +1799,18 @@ def install_local_plugin(
     output: str = "",
     confirm_sandbox_disable: bool = False,
 ) -> ToolReport:
+    """本地打包插件并可选上传安装到宿主。
+
+    Args:
+        plugin_dir: 插件根目录。
+        host: 宿主地址；为空时只打包并给出安装端点。
+        token: Bearer token。
+        output: 打包输出目录。
+        confirm_sandbox_disable: 上传时是否确认允许关闭沙箱的插件。
+
+    Returns:
+        工具报告，``data`` 含打包结果、SHA-256 与上传回执。
+    """
     root = _plugin_path(plugin_dir)
     package_result = package_plugin(root, output_dir=output or None, allow_warnings=True)
     archive_path = Path(package_result.archive_path)
@@ -1675,6 +1836,7 @@ def install_local_plugin(
 
 
 def _sbom_for_plugin(root: Path) -> dict[str, Any]:
+    """生成插件 SBOM：逐文件记录路径、大小与 SHA-256。"""
     components: list[dict[str, Any]] = []
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
@@ -1689,6 +1851,7 @@ def _sbom_for_plugin(root: Path) -> dict[str, Any]:
 
 
 def _source_map_index_for_plugin(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """扫描前端 sourcemap 文件并生成索引（含摘要与来源清单）。"""
     frontend_dir = _frontend_dir(root, manifest)
     if not frontend_dir.exists():
         return {"format": "tenon-plugin-sourcemap-index-v1", "maps": []}
@@ -1724,6 +1887,18 @@ def release_plugin(
     allow_warnings: bool = False,
     write_metadata: bool = False,
 ) -> ToolReport:
+    """生成发布包及 SHA-256、SBOM、sourcemap 索引与构建元数据。
+
+    Args:
+        plugin_dir: 插件根目录。
+        output: 打包输出目录。
+        filename: 发布包文件名。
+        allow_warnings: 是否允许带 warning 级问题发布。
+        write_metadata: 是否把 ``.build.json`` 与 ``.sbom.json`` 写入磁盘。
+
+    Returns:
+        工具报告，``data`` 含打包结果、元数据、SBOM 与索引。
+    """
     root = _plugin_path(plugin_dir)
     package_result = package_plugin(root, output_dir=output or None, filename=filename, allow_warnings=allow_warnings)
     archive_path = Path(package_result.archive_path)
