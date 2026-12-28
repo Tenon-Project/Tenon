@@ -7,6 +7,7 @@ Provider 能力路由，并装配仓库、成员、凭据、deploy key 与 SSO �
 from __future__ import annotations
 
 import re
+import time
 
 from src.plugin_sdk import Log, PluginService
 from src.plugin_sdk.errors import PluginUnavailableError, PluginValidationError
@@ -124,41 +125,98 @@ def _credential_revocation_worker(payload=None):
 
 
 def _workspace_ssh_cleanup_worker(payload=None):
-    """分页回收异常退出后遗留的已到期 Workspace SSH 公钥。"""
-    import time
+    """短批回收过期 Workspace SSH 公钥，限流时延时从当前位置续跑。"""
     from src.plugin_sdk.data import DataQuery, DataSort, PageDTO
+    from src.plugin_sdk.errors import PluginRateLimitError
 
     if _plugin_instance is None:
         raise RuntimeError("scm-gitea plugin is not loaded")
     data = {} if payload is None else payload
-    if type(data) is not dict or set(data) - {"page"}:
+    if type(data) is not dict or set(data) - {"page", "offset", "key_page", "user_id", "lane"}:
         raise ValueError("workspace SSH cleanup payload is invalid")
-    number = data.get("page", 1)
-    if type(number) is not int or not 1 <= number <= 2000:
-        raise ValueError("workspace SSH cleanup page is invalid")
+    number, offset, key_page = data.get("page", 1), data.get("offset", 0), data.get("key_page", 1)
+    user_id, lane = data.get("user_id"), data.get("lane", 0)
+    if (type(number) is not int or not 1 <= number <= 2000
+            or type(offset) is not int or not 0 <= offset < 20
+            or type(key_page) is not int or not 1 <= key_page <= 20
+            or (user_id is not None and (type(user_id) is not int or user_id < 1))
+            or (key_page != 1 and user_id is None)
+            or type(lane) is not int or lane not in (0, 1)):
+        raise ValueError("workspace SSH cleanup cursor is invalid")
     service = _plugin_instance._workspace_ssh_session_service(create_secret=False)
     if service is None:
         return {"completed": 0, "failed": 0}
-    page = _plugin_instance.ctx.data.repository("GiteaUserMapping").list(DataQuery(
-        ordering=(DataSort("id"),), page=number, page_size=20, select=("user_id",),
-    ))
-    if type(page) is not PageDTO or type(page.total) is not int or page.total < 0:
-        raise ValueError("workspace SSH cleanup directory is invalid")
+    directory = _plugin_instance.ctx.data.repository("GiteaUserMapping")
+
+    def read_page(page_number):
+        result = directory.list(DataQuery(
+            ordering=(DataSort("id"),), page=page_number, page_size=20, select=("user_id",),
+        ))
+        if type(result) is not PageDTO or type(result.total) is not int or result.total < 0:
+            raise ValueError("workspace SSH cleanup directory is invalid")
+        return result
+
+    page = read_page(number)
+    if number == 1 and set(data) <= {"page"}:
+        # 周期调度每分钟只启动一个用户目录页，不能为 N 页用户每分钟
+        # 再启动一条 N 页请求链。目录总数变化时重算，稳定目录每轮遍历
+        # 全部页；既有 page>1 任务和带游标的续跑仍处理其指定页。
+        page_count = max(1, min(2000, (page.total + 19) // 20))
+        number = int(time.time()) // 60 % page_count + 1
+        if number != 1:
+            page = read_page(number)
+    # 若前序新增/删除映射使 offset 对应用户改变，重新扫描本页而不将
+    # 旧公钥页码应用于新用户；轮转会再次覆盖跨页移动的映射。
+    if user_id is not None and (offset >= len(page.records) or page.records[offset].fields["user_id"] != user_id):
+        offset, key_page, user_id = 0, 1, None
     completed = failed = 0
-    for row in page.records:
+    remaining = 10  # 留出至少 2/3 的宿主 30 次/10s 网络窗口给其他业务。
+    delay = 11
+    throttled = False
+    while offset < len(page.records) and remaining >= 2:
+        current = page.records[offset].fields["user_id"]
+        if current != user_id:
+            # 用户目录变化时不得把上一用户的 key_page 用于其他用户。
+            user_id, key_page = current, 1
         try:
-            completed += service.cleanup_user(row.fields["user_id"])
+            count, next_key_page, used = service.cleanup_user_step(
+                user_id, page=key_page, request_budget=remaining,
+            )
+            completed += count
+            remaining -= used
+            if next_key_page is not None:
+                key_page = next_key_page
+                continue
+        except PluginRateLimitError as error:
+            delay = max(delay, error.retry_after or 0)
+            throttled = True
+            break  # 部分 DELETE 可能成功；重读当前页保证幂等、不遗漏。
         except GiteaApiError as error:
             if error.status_code != 404:
                 failed += 1
+            remaining = 0  # 异常路径上的已用预算未知，下批再处理其他用户。
         except (PermissionError, ValueError, LookupError):
             failed += 1
-    if page.total > number * 20:
+            remaining = 0
+        offset += 1
+        user_id, key_page = None, 1
+    deferred = offset < len(page.records)
+    if deferred:
+        if user_id is None:
+            user_id = page.records[offset].fields["user_id"]
+        # 双 lane 允许同一游标在当前投递 ACK 前成功持久化续跑；重复的待
+        # 执行补偿任务可合并，但不会把本次续跑与自身合并。凭据仅在真实
+        # Gitea 页面重新核验后删除，旧周期或重复游标也是安全的。
+        next_lane = 1 - lane
         _plugin_instance.host_enqueue_task("default", "scm_gitea.workspace_ssh_cleanup",
-            {"page": number + 1}, idempotency_key=f"workspace-ssh-cleanup:{int(time.time()) // 60}:{number + 1}")
+            {"page": number, "offset": offset, "key_page": key_page, "user_id": user_id, "lane": next_lane},
+            delay_seconds=delay,
+            coalesce_key=f"workspace-ssh-cleanup:{number}:{offset}:{key_page}:{user_id}:{next_lane}")
+    if throttled:
+        Log.warning(f"scm-gitea workspace SSH key cleanup deferred by rate limit for {delay}s")
     if failed:
-        Log.warning(f"scm-gitea workspace SSH key cleanup failed for {failed} users on page {number}")
-    return {"completed": completed, "failed": failed}
+        Log.warning(f"scm-gitea workspace SSH key cleanup failed for {failed} users on page {page.page}")
+    return {"completed": completed, "failed": failed, "deferred": deferred, "throttled": throttled}
 
 
 def _deploy_key_worker(payload=None):

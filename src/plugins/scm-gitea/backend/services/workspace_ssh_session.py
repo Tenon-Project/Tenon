@@ -293,13 +293,50 @@ class WorkspaceSshSessionService:
         """
         rows: list[dict[str, object]] = []
         for page in range(1, 21):
-            value = self._client.request("GET", f"/users/{username}/keys", params={"page": page, "limit": 100})
-            if type(value) is not list or len(value) > 100 or any(type(item) is not dict for item in value):
-                raise ValueError("Gitea SSH key directory is invalid")
+            value = self._key_page(username, page)
             rows.extend(value)
             if len(value) < 100:
                 return rows
         raise ValueError("Gitea SSH key directory exceeds the recovery limit")
+
+    def _key_page(self, username: str, page: int) -> list[dict[str, object]]:
+        value = self._client.request("GET", f"/users/{username}/keys", params={"page": page, "limit": 100})
+        if type(value) is not list or len(value) > 100 or any(type(item) is not dict for item in value):
+            raise ValueError("Gitea SSH key directory is invalid")
+        return value
+
+    def cleanup_user_step(self, user_id: int, *, page: int, request_budget: int) -> tuple[int, int | None, int]:
+        """清理一页，返回删除数、下一页（None 完成）、已用网络请求数。
+
+        删除会缩短 Gitea 的 offset 目录；若当前页有删除且还可能有未检查的
+        记录，必须重新读取当前页，不能直接翻页。续跑只携带页码，不携带
+        公钥或签名密钥；每次操作都重新核验用户映射和真实公钥签名。
+        """
+        if type(page) is not int or not 1 <= page <= 20:
+            raise ValueError("workspace SSH key page is invalid")
+        if type(request_budget) is not int or not 2 <= request_budget <= 10:
+            raise ValueError("workspace SSH key request budget is invalid")
+        username = self._username(user_id)
+        keys = self._key_page(username, page)
+        expired = []
+        for key in keys:
+            expiry = self._verified_expiry(user_id, key)
+            if expiry is not None and expiry <= self._now():
+                expired.append(key["id"])
+        if any(type(key_id) is not int or key_id <= 0 for key_id in expired):
+            raise ValueError("workspace SSH key id is invalid")
+        selected = expired[:request_budget - 1]
+        for key_id in selected:
+            self._delete(username, key_id)
+        if len(selected) < len(expired) or (selected and len(keys) == 100):
+            next_page = page
+        elif len(keys) < 100:
+            next_page = None
+        elif page < 20:
+            next_page = page + 1
+        else:
+            raise ValueError("Gitea SSH key directory exceeds the recovery limit")
+        return len(selected), next_page, 1 + len(selected)
 
     def authorize(self, *, caller: str, user_id: int, project_id: str, repository_id: str,
                   operation: str) -> str:
