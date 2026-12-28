@@ -16,7 +16,10 @@ from src.tests.base import BaseTestCase
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
 )
 class TerminalMultiChannelSessionIntegrationTests(BaseTestCase):
+    """终端会话创建/关闭事件的记录持久化与归档入队回归。"""
+
     def test_gateway_terminal_session_lifecycle_events_persist_records(self) -> None:
+        """会话创建落终端记录，关闭触发归档入队并写审计。"""
         node = self.create_node("term-multi-gw")
         session_id = str(uuid.uuid4())
 

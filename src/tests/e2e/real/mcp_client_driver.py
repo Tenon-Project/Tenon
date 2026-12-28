@@ -46,6 +46,7 @@ RES: dict[str, object] = {}
 
 
 def post(path: str, body: dict | None = None, token: str | None = None) -> tuple[int, object, dict]:
+    """发送带可选 Bearer 认证的 POST 请求，返回状态码、解析体与响应头。"""
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -56,11 +57,13 @@ def post(path: str, body: dict | None = None, token: str | None = None) -> tuple
 
 
 def check(cond: bool, label: str) -> None:
+    """断言条件成立，失败时抛出带上下文快照的 AssertionError。"""
     if not cond:
         raise AssertionError(f"{label} 失败 — 当前: {json.dumps(RES, ensure_ascii=False)[:800]}")
 
 
 def b1_base_token() -> str:
+    """B1：client_credentials 换取 base token，并验证错误 secret 的统一 401。"""
     status, body, _ = post(
         "/api/oauth/token",
         {
@@ -93,12 +96,14 @@ def b1_base_token() -> str:
 
 
 def b2_mcp_list(token: str) -> None:
+    """B2：真实 MCP SDK 客户端 tools/list，验证写档 token 不泄漏 system 工具。"""
     import asyncio
 
     from mcp.client.session import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
     async def drive() -> list[str]:
+        """建立 MCP 会话并返回工具名列表。"""
         async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}) as client:
             async with streamable_http_client(MCP, http_client=client) as streams:
                 async with ClientSession(*streams[:2]) as session:
@@ -117,6 +122,7 @@ def b2_mcp_list(token: str) -> None:
 
 
 def b3_danger_gate(token: str) -> None:
+    """B3：write 档 token 调 system 档工具 → 403 且 WWW-Authenticate 字段完整。"""
     resp = httpx.post(
         MCP,
         json={
@@ -139,6 +145,7 @@ def b3_danger_gate(token: str) -> None:
 
 
 def b4_invalid_requests(base_token: str) -> None:
+    """B4：无 Bearer、GET 方法、未知 grant_type 等非法请求的错误形态。"""
     r1 = httpx.post(
         MCP,
         json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -162,6 +169,7 @@ def b4_invalid_requests(base_token: str) -> None:
 
 
 def b5_stepup_exchange() -> str:
+    """B5：authorization_code + PKCE 兑换 step-up token，验证短 TTL 与 code 一次性。"""
     status, body, _ = post(
         "/api/oauth/token",
         {
@@ -201,7 +209,7 @@ def b5_stepup_exchange() -> str:
 
 
 def b6_stepup_retry(allows_non_403: bool, step_up_token: str) -> None:
-    """stage-up token 重试无副作用 system 工具：门禁必须放行（不再 403）。
+    """B6：step-up token 重试无副作用 system 工具，门禁必须放行（不再 403）。
 
     执行结局可以是 协议内成功 / 异步任务 / 业务错误——安全断言点是
     "档位不足门禁不再拦截"（B3 与 B6 的对照），全链路执行语义已由
@@ -232,6 +240,7 @@ def b6_stepup_retry(allows_non_403: bool, step_up_token: str) -> None:
 
 
 def b7_revoked_reject() -> None:
+    """B7：凭据吊销后 base token 签发立即 401（复核层实时失效）。"""
     status, body, _ = post(
         "/api/oauth/token",
         {

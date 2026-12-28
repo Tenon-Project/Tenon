@@ -1,0 +1,1 @@
+"""gRPC Proto 契约测试包（METHOD_POLICIES 与 RPC 客户端策略一致性校验）。"""

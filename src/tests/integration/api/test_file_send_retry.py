@@ -75,6 +75,7 @@ class FileSendRetryFailedV2ApiTests(BaseTestCase):
         )
 
         def dispatch_immediately(*, payload, **_kwargs):
+            """入队替身：立即同步执行真实派发逻辑。"""
             FileSendServiceV2.dispatch_task(
                 payload["task_uuid"],
                 payload["generation"],
@@ -239,6 +240,7 @@ class FileSendRetryFailedV2ApiTests(BaseTestCase):
         self.assertEqual(rb_prog.status, "pending")
 
     def _generate_token(self, user):
+        """为指定用户生成 JWT access token。"""
         from src.util.jwtUtils import generate_access_token
         return generate_access_token(user.id, user.userName)
 
@@ -247,6 +249,7 @@ class FileSendRetryFailedV1ApiTests(BaseTestCase):
     """POST /api/files/tasks/<uuid>/retry-failed 端点测试。"""
 
     def _create_v1_task_with_progress(self, *, status="Failure"):
+        """创建 V1 分发任务及一条指定状态的节点进度记录。"""
         group = self.create_group("retry-v1-group")
         node = self.create_node("retry-v1-node")
         GroupAccessRepository.add_membership(node, group)
@@ -271,6 +274,7 @@ class FileSendRetryFailedV1ApiTests(BaseTestCase):
         return task, node, progress
 
     def test_v1_retry_failed_resets_failed_progress_and_dispatches_only_failed_node(self):
+        """V1 重试：失败进度重置为 Activity，仅向失败节点重新下发。"""
         self.auth_client()
         task, node, progress = self._create_v1_task_with_progress()
 
@@ -294,6 +298,7 @@ class FileSendRetryFailedV1ApiTests(BaseTestCase):
         self.assertEqual(mock_send.call_args.kwargs["files"], [{"hash": "a" * 64, "file_name": "retry.txt"}])
 
     def test_v1_retry_failed_rejects_v2_task_uuid_on_v1_route(self):
+        """V1 路由收到 V2 任务 UUID：按不存在处理，不跨模型误操作。"""
         self.auth_client()
         group = self.create_group("retry-v1-route-guard")
         bundle = FileBundle.objects.create(name="v2-route-guard", creator=self.admin_user)

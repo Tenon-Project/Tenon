@@ -1,3 +1,4 @@
+"""插件缓存命名空间在真实 Redis 上的隔离、脱敏、竞态与恢复集成测试。"""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.integration
 
 
 def _redis_client():
+    """获取可 ping 通的 Redis 客户端；不可用时跳过整个用例。"""
     try:
         client = get_redis_client(write=True)
         client.ping()
@@ -27,6 +29,7 @@ def _redis_client():
 
 
 def _grant(*, sensitive: bool = False) -> CacheNamespaceGrant:
+    """构造 state 命名空间授权（含类型化键字段与 TTL/大小上限）。"""
     return CacheNamespaceGrant(
         name="state",
         operations=frozenset({"get", "set", "add", "delete"}),
@@ -41,14 +44,17 @@ def _grant(*, sensitive: bool = False) -> CacheNamespaceGrant:
 
 
 def _key(value: UUID | None = None) -> CacheKey:
+    """构造携带 record_id 的逻辑缓存键（缺省生成随机 UUID）。"""
     return CacheKey({"record_id": value or uuid4()})
 
 
 def _cleanup(gateway: PluginCacheGateway, key: CacheKey) -> None:
+    """删除测试写入的缓存键，避免污染共享 Redis。"""
     gateway.call("state", "delete", CacheRead(key=key))
 
 
 def test_real_redis_isolates_same_logical_key_between_plugins() -> None:
+    """真实 Redis 上不同插件的同名逻辑键互不可见（命名空间隔离）。"""
     _redis_client()
     key = _key()
     first = PluginCacheGateway(plugin_id="redis-integration-a", grants=(_grant(),))
@@ -68,6 +74,7 @@ def test_real_redis_isolates_same_logical_key_between_plugins() -> None:
 
 
 def test_real_redis_sensitive_namespace_stores_no_plaintext_or_logical_uuid() -> None:
+    """敏感命名空间：Redis 中不得出现明文值与逻辑 UUID，读取仍还原原值。"""
     client = _redis_client()
     grant = _grant(sensitive=True)
     gateway = PluginCacheGateway(plugin_id="redis-sensitive", grants=(grant,))
@@ -94,6 +101,7 @@ def test_real_redis_sensitive_namespace_stores_no_plaintext_or_logical_uuid() ->
 
 
 def test_real_redis_cache_add_race_has_exactly_one_winner() -> None:
+    """8 线程并发 add 同一键：恰好一个胜者，其余全部失败。"""
     _redis_client()
     grant = _grant()
     gateway = PluginCacheGateway(plugin_id="redis-add-race", grants=(grant,))
@@ -101,6 +109,7 @@ def test_real_redis_cache_add_race_has_exactly_one_winner() -> None:
     barrier = Barrier(8)
 
     def attempt(value: int) -> bool:
+        """对齐起跑后尝试 add 写入，返回是否成功。"""
         barrier.wait(timeout=5)
         return bool(
             gateway.call(
@@ -123,6 +132,7 @@ def test_real_redis_cache_add_race_has_exactly_one_winner() -> None:
 
 
 def test_real_redis_loss_is_rebuilt_from_authoritative_record() -> None:
+    """缓存丢失后可从权威记录重建（delete 模拟丢失 → 重写恢复）。"""
     client = _redis_client()
     grant = _grant()
     gateway = PluginCacheGateway(plugin_id="redis-recovery", grants=(grant,))

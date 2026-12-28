@@ -1,3 +1,4 @@
+"""集群命令执行特性集成测试：失败重试、SSE 进度流、调度器阶段与中止链路。"""
 from __future__ import annotations
 
 import asyncio
@@ -47,13 +48,17 @@ def _allow_guard_preflight():
 
 
 def test_auth_models_import_uuid_for_login_device_session_id():
+    """auth.models 必须导入 uuid（登录设备会话 ID 生成依赖）。"""
     import src.apps.auth.models as auth_models
 
     assert auth_models.uuid is uuid
 
 
 class CommandRetryFailedApiTests(BaseTestCase):
+    """失败节点重试 API：范围收敛、无失败节点提示与 Guard 前置回归。"""
+
     def _create_original_task_with_results(self):
+        """构造含一台失败节点与一台成功节点的原始任务。"""
         group = self.create_group("retry-failed-group")
         failed_node = self.create_node("retry-failed-node")
         ok_node = self.create_node("retry-ok-node")
@@ -71,11 +76,13 @@ class CommandRetryFailedApiTests(BaseTestCase):
         return task, failed_node, ok_node
 
     def test_retry_failed_creates_new_task_for_failed_nodes_only(self):
+        """重试失败节点：新任务只包含失败节点，且继承原任务参数。"""
         self.auth_client()
         task, failed_node, _ok_node = self._create_original_task_with_results()
         captured = {}
 
         def fake_resolve(group, *, user=None, requested_node_uuids=None, **_kwargs):
+            """记录解析入参并只返回失败节点的选择结果。"""
             captured["group_id"] = group.id
             captured["user_id"] = user.id
             captured["requested_node_uuids"] = list(requested_node_uuids or [])
@@ -103,6 +110,7 @@ class CommandRetryFailedApiTests(BaseTestCase):
         self.assertEqual(captured["requested_node_uuids"], [str(failed_node.uuid)])
 
     def test_retry_failed_returns_controlled_error_when_no_failed_nodes(self):
+        """无失败节点时重试返回受控提示消息，不创建新任务。"""
         self.auth_client()
         group = self.create_group("retry-no-failed-group")
         node = self.create_node("retry-no-failed-node")
@@ -237,7 +245,10 @@ class CommandRetryFailedApiTests(BaseTestCase):
 
 
 class CommandProgressSSEApiTests(BaseTestCase):
+    """命令进度 SSE 流：快照事件、增量推进与终态 done 事件。"""
+
     def test_progress_stream_emits_progress_event_with_current_snapshot(self):
+        """SSE 流首事件携带 execution.progress 与当前进度快照。"""
         self.auth_client()
         group = self.create_group("command-sse-group")
         task = ClusterExecute.objects.create(
@@ -265,6 +276,7 @@ class CommandProgressSSEApiTests(BaseTestCase):
         self.assertIn('"running": 1', first_event)
 
     def test_progress_stream_continues_until_progress_changes(self):
+        """进度变化后流继续推送新快照（succeeded/running 计数更新）。"""
         self.auth_client()
         group = self.create_group("command-sse-live-group")
         task = ClusterExecute.objects.create(
@@ -292,6 +304,7 @@ class CommandProgressSSEApiTests(BaseTestCase):
         self.assertIn('"running": 2', second_event)
 
     def test_progress_stream_sends_done_for_terminal_phase(self):
+        """终态任务的流在快照后发送 done 事件结束。"""
         self.auth_client()
         group = self.create_group("command-sse-done-group")
         task = ClusterExecute.objects.create(
@@ -317,7 +330,10 @@ class CommandProgressSSEApiTests(BaseTestCase):
 
 
 class CommandDispatcherPhaseTests(BaseTestCase):
+    """调度器阶段结算：全失败/部分失败终态、中止单次迁移与迟到完成保护。"""
+
     def _create_task_with_nodes(self, *, node_count: int = 2):
+        """构造指定节点数的集群任务与成员节点。"""
         group = self.create_group("dispatcher-phase-group")
         nodes = []
         for index in range(node_count):
@@ -333,6 +349,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
         return task, nodes
 
     def _finalize_dispatcher(self, task, nodes, result_by_node_name: dict[str, bool]):
+        """以指定节点成败结果驱动调度器 _finalize 并回写任务计数。"""
         selection = type("Selection", (), {"nodes": tuple(nodes)})()
         dispatcher = CommandDispatcher(task, selection)
         dispatcher._results = [
@@ -346,6 +363,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
         saved: list[dict] = []
 
         async def fake_save_task(**kwargs):
+            """记录保存参数并返回成功标记。"""
             saved.append(kwargs)
             return 1
 
@@ -358,6 +376,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
         return result
 
     def test_all_failed_nodes_mark_task_failed(self):
+        """全部节点失败：任务终态 failed，进度接口一致返回。"""
         task, nodes = self._create_task_with_nodes(node_count=2)
 
         result = self._finalize_dispatcher(
@@ -382,6 +401,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
         self.assertEqual(data["failed"], 2)
 
     def test_partial_failure_keeps_completed_phase_with_failed_count(self):
+        """部分失败：终态保持 completed，但 failed 计数如实记录。"""
         task, nodes = self._create_task_with_nodes(node_count=2)
 
         result = self._finalize_dispatcher(
@@ -400,6 +420,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
         self.assertEqual(task.failed, 1)
 
     def test_failed_terminal_task_cannot_be_aborted(self):
+        """已 failed 终态任务不可再中止（ValueError）。"""
         task, _nodes = self._create_task_with_nodes(node_count=1)
         task.phase = "failed"
         task.failed = 1
@@ -415,6 +436,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
             )
 
     def test_abort_is_single_transition_and_side_effects_run_only_after_commit(self):
+        """中止仅一次状态迁移，缓存与审计副作用只在事务提交后执行。"""
         task, _nodes = self._create_task_with_nodes(node_count=1)
         from src.apps.group.commandExecution.services.execute_service import ExecuteService
         from src.util.cache_keys import CACHE_PREFIX_DISPATCH_ABORT
@@ -454,6 +476,7 @@ class CommandDispatcherPhaseTests(BaseTestCase):
         )
 
     def test_late_dispatcher_completion_cannot_overwrite_aborted_phase(self):
+        """调度器迟到完成不得覆盖已写入的 aborted 终态。"""
         task, nodes = self._create_task_with_nodes(node_count=1)
         task.phase = "aborted"
         task.abort_reason = "operator abort"
@@ -487,6 +510,7 @@ class CommandRetryRequestedNodesScopeTests(BaseTestCase):
     """
 
     def _create_group_with_nodes(self, *names):
+        """构造集群与按名创建的成员节点。"""
         group = self.create_group("retry-scope-group")
         nodes = []
         for name in names:
@@ -568,6 +592,7 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
     """P1-5：中止终态向 in-flight 节点投递协议化 run_shell_abort。"""
 
     def _create_task_with_nodes(self, node_count: int = 2):
+        """构造中止测试用集群任务与成员节点。"""
         group = self.create_group("abort-inflight-group")
         nodes = []
         for index in range(node_count):
@@ -601,6 +626,7 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
         sent: list[tuple] = []
 
         async def _fake_abort(node_uuid, *, task_uuid):
+            """记录中止投递参数并返回成功结果。"""
             sent.append((node_uuid, task_uuid))
             return type("R", (), {"ok": True, "message": ""})()
 
@@ -609,6 +635,7 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
             new=AsyncMock(side_effect=_fake_abort),
         ):
             async def save_task(**kwargs):
+                """占位保存：不产生真实落库副作用。"""
                 return 1
 
             dispatcher._save_task = save_task
@@ -638,6 +665,7 @@ class CommandDispatcherAbortInflightTests(BaseTestCase):
             new=AsyncMock(),
         ) as mock_abort:
             async def save_task(**kwargs):
+                """占位保存：不产生真实落库副作用。"""
                 return 1
 
             dispatcher._save_task = save_task

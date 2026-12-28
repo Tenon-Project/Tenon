@@ -1,3 +1,4 @@
+"""插件缓存命名空间声明契约测试：恢复证据存在性与声明边界校验。"""
 from __future__ import annotations
 
 import ast
@@ -10,6 +11,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 
 def _cache_manifests() -> list[tuple[Path, dict]]:
+    """扫描外置插件根，返回声明了 cache_namespaces 的 (路径, manifest) 列表。"""
     result = []
     for path in sorted((ROOT / "plugins").rglob("plugin.yaml")):
         manifest = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -20,6 +22,7 @@ def _cache_manifests() -> list[tuple[Path, dict]]:
 
 @pytest.mark.parametrize(("manifest_path", "manifest"), _cache_manifests())
 def test_every_cache_namespace_has_executable_recovery(manifest_path: Path, manifest: dict):
+    """每个声明的缓存命名空间必须在插件本地测试中有恢复证据。"""
     test_paths = sorted((manifest_path.parent / "tests").rglob("test_*.py"))
     assert test_paths, f"{manifest_path}: 缺少插件本地恢复测试"
     for namespace in manifest["cache_namespaces"]:
@@ -40,6 +43,7 @@ def test_every_cache_namespace_has_executable_recovery(manifest_path: Path, mani
 
 @pytest.mark.parametrize(("manifest_path", "manifest"), _cache_manifests())
 def test_cache_namespace_recovery_contract_is_bounded(manifest_path: Path, manifest: dict):
+    """缓存命名空间声明必须有操作集、类型化键字段与有界 TTL/大小。"""
     for namespace in manifest["cache_namespaces"]:
         label = f"{manifest_path}:{namespace.get('name')}"
         assert namespace.get("operations"), f"{label} 缺少 operations"
@@ -51,6 +55,7 @@ def test_cache_namespace_recovery_contract_is_bounded(manifest_path: Path, manif
 
 
 def test_challenge_namespaces_are_sensitive():
+    """challenge 命名空间必须全部声明为 sensitive。"""
     challenges = [
         namespace
         for _, manifest in _cache_manifests()

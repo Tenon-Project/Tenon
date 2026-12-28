@@ -1,3 +1,4 @@
+"""Worker 死信队列（DLQ）与运行统计 API 集成测试。"""
 from unittest.mock import patch
 
 from django.test import override_settings
@@ -7,7 +8,10 @@ from src.tests.base import BaseTestCase
 
 @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
 class WorkerDLQApiTest(BaseTestCase):
+    """DLQ 列表/确认/重试与 stats 端点的认证、分页与行为回归。"""
+
     def setUp(self):
+        """清空缓存与熔断器状态，隔离用例间干扰。"""
         super().setUp()
         from django.core.cache import cache
         from src.apps.workers import degradation
@@ -15,16 +19,19 @@ class WorkerDLQApiTest(BaseTestCase):
         degradation._breakers.clear()
 
     def test_dlq_list_requires_authentication(self):
+        """未认证访问 DLQ 列表返回 401/403。"""
         resp = self.client.get("/api/workers/dlq/")
 
         self.assertIn(resp.status_code, [401, 403])
 
     def test_worker_stats_requires_authentication(self):
+        """未认证访问 worker 统计返回 401/403。"""
         resp = self.client.get("/api/workers/stats/")
 
         self.assertIn(resp.status_code, [401, 403])
 
     def test_worker_stats_rejects_regular_user(self):
+        """普通用户访问 worker 统计返回 403。"""
         self.auth_client(self.regular_token)
 
         resp = self.client.get("/api/workers/stats/")
@@ -32,6 +39,7 @@ class WorkerDLQApiTest(BaseTestCase):
         self.assertEqual(resp.status_code, 403)
 
     def test_dlq_list_returns_paginated_list(self):
+        """DLQ 列表返回统一分页结构（无 items 键、含 maxPage 等）。"""
         from src.apps.workers.dead_letter import DeadLetterQueue
 
         DeadLetterQueue.push(
@@ -56,6 +64,7 @@ class WorkerDLQApiTest(BaseTestCase):
         self.assertEqual(data["data"]["list"][0]["error"], "boom")
 
     def test_dlq_list_limit_is_validated(self):
+        """pageSize 超上限返回 400（查询参数校验）。"""
         self.auth_client()
 
         resp = self.client.get("/api/workers/dlq/?pageSize=201")
@@ -63,6 +72,7 @@ class WorkerDLQApiTest(BaseTestCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_worker_stats_returns_queue_handlers_and_dlq_summary(self):
+        """stats 端点返回队列长度、handler、DLQ 摘要、运行时与降级信息。"""
         from src.apps.workers.dead_letter import DeadLetterQueue
         from src.apps.workers.degradation import get_circuit_breaker
 
@@ -95,6 +105,7 @@ class WorkerDLQApiTest(BaseTestCase):
         self.assertFalse(data["degradation"]["circuit_breakers"][0]["available"])
 
     def test_dlq_ack_removes_record(self):
+        """确认（ack）死信后记录被删除。"""
         from src.apps.workers.dead_letter import DeadLetterQueue
 
         DeadLetterQueue.push("task-ack", "default", "tests.boom", {}, "boom")

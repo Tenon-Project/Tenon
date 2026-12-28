@@ -17,6 +17,7 @@ class NodeTransactionTest(TestCase):
     """节点创建/编辑/删除事务回滚测试"""
 
     def setUp(self):
+        """创建事务测试用用户。"""
         hashed, salt = encrypt_password("TestPass123!")
         self.user = User.objects.create(
             userName="txn_test_user",

@@ -19,6 +19,7 @@ _SRC_ROOT = _REPO_ROOT / "src"
 
 
 def _builtin_names() -> set[str]:
+    """返回内建插件事件冻结名的集合。"""
     return set(BUILTIN_PLUGIN_EVENTS)
 
 

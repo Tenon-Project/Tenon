@@ -67,6 +67,7 @@ class WorkerSystemTest(TestCase):
         release_lock.assert_not_called()
 
     def test_duplicate_stable_task_does_not_overwrite_the_original_result(self) -> None:
+        """幂等锁被占用的重复稳定任务不得覆盖原结果。"""
         from unittest.mock import patch
 
         from src.apps.workers.runner import WorkerRunner
@@ -88,6 +89,7 @@ class WorkerSystemTest(TestCase):
         set_result.assert_not_called()
 
     def test_worker_preserves_scoped_result_metadata_across_running_and_success(self) -> None:
+        """带 scope 的任务在 running 与 success 两阶段都保留作用域元数据与 TTL。"""
         from unittest.mock import call, patch
 
         from src.apps.workers.runner import WorkerRunner
@@ -130,6 +132,7 @@ class WorkerSystemTest(TestCase):
         ])
 
     def test_worker_preserves_scoped_result_ttl_on_error(self) -> None:
+        """handler 失败写 error 结果时仍保留 scope 与有界 TTL。"""
         from unittest.mock import call, patch
 
         from src.apps.workers.runner import WorkerRunner
@@ -180,6 +183,7 @@ class WorkerSystemTest(TestCase):
         ])
 
     def test_worker_preserves_scoped_result_ttl_when_runtime_is_deferred(self) -> None:
+        """运行时延迟（deferred）结果同样携带 scope 与有界 TTL。"""
         from unittest.mock import patch
 
         from src.apps.workers.runner import WorkerRunner
@@ -229,6 +233,7 @@ class WorkerSystemTest(TestCase):
         )
 
     def test_worker_preserves_scoped_result_ttl_when_task_is_discarded(self) -> None:
+        """任务被丢弃（discarded）时结果仍保留 scope 与有界 TTL。"""
         from unittest.mock import patch
 
         from src.apps.workers.runner import WorkerRunner
@@ -270,6 +275,7 @@ class WorkerSystemTest(TestCase):
         )
 
     def test_scoped_result_ttl_is_bounded_and_does_not_change_plain_results(self) -> None:
+        """scoped_result_ttl 只接受有界合法值，普通结果不受影响。"""
         from src.apps.workers.task_queue import TaskQueue
         from src.util.cache_keys import CACHE_TTL_WORKER_SCOPED_RESULT
 
@@ -376,6 +382,7 @@ class WorkerSystemTest(TestCase):
         push.assert_not_called()
 
     def test_unavailable_enabled_plugin_task_moves_to_dlq_after_bounded_wait(self) -> None:
+        """有界等待耗尽后任务转入死信队列并记录 error 结果。"""
         from unittest.mock import patch
 
         from src.apps.workers.runner import WorkerRunner

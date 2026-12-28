@@ -1,10 +1,14 @@
+"""Playbook 预演（dry_run）端点集成测试：预览渲染、风险汇总与越权/畸形请求拒绝。"""
 from unittest.mock import patch
 
 from src.tests.base import BaseTestCase
 
 
 class PlaybookDryRunApiTests(BaseTestCase):
+    """POST /api/playbook/<uuid>/run（audit_level=dry_run）行为回归。"""
+
     def _create_playbook(self, *, body="echo ${target}") -> str:
+        """经真实 API 创建命令模板与单步 Playbook，返回 playbook UUID。"""
         self.auth_client()
         template_response = self.client.post(
             "/api/playbook/templates/",
@@ -47,6 +51,7 @@ class PlaybookDryRunApiTests(BaseTestCase):
         return playbook_response.json()["data"]["uuid"]
 
     def test_dry_run_returns_preview_without_persisting_or_dispatching(self):
+        """预演返回完整预览（渲染命令、目标、风险汇总），不落库不派发。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.manager.repositories.group_access_repository import GroupAccessRepository
         from src.apps.group.playbook.models import PlaybookRun
@@ -115,6 +120,7 @@ class PlaybookDryRunApiTests(BaseTestCase):
         command_bus.assert_not_called()
 
     def test_dry_run_rejects_group_outside_actor_scope(self):
+        """操作者无权访问目标集群：403 GROUP_ACCESS_DENIED，无任何副作用。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.playbook.models import PlaybookRun
         from src.util.jwtUtils import generate_access_token
@@ -141,6 +147,7 @@ class PlaybookDryRunApiTests(BaseTestCase):
         self.assertFalse(ClusterExecute.objects.exists())
 
     def test_dry_run_rejects_invalid_mode_without_side_effects(self):
+        """非法 audit_level 枚举：400 拒绝且无副作用。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.playbook.models import PlaybookRun
 
@@ -162,6 +169,7 @@ class PlaybookDryRunApiTests(BaseTestCase):
         self.assertFalse(ClusterExecute.objects.exists())
 
     def test_dry_run_rejects_unknown_top_level_field_without_side_effects(self):
+        """请求体含未知顶层字段：400 拒绝且无副作用。"""
         from src.apps.group.commandExecution.models import ClusterExecute
         from src.apps.group.playbook.models import PlaybookRun
 
@@ -184,6 +192,7 @@ class PlaybookDryRunApiTests(BaseTestCase):
         self.assertFalse(ClusterExecute.objects.exists())
 
     def test_dry_run_returns_detected_risk_and_escalated_audit_level(self):
+        """危险命令预演：返回检出风险并把有效审计等级升级到 high。"""
         playbook_uuid = self._create_playbook(body="rm -rf /")
         group = self.create_group("dangerous-preview-target")
 

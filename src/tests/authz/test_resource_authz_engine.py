@@ -36,7 +36,10 @@ from src.apps.user_manager.models import User
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
 class ResourceAuthzEngineTest(TestCase):
+    """资源作用域授权引擎核心用例：可见性隔离、优先级、时间窗与 SQL 下推。"""
+
     def setUp(self):
+        """构建多角色用户、双集群、节点与角色模板基础数据。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         invalidate_resource_authz_cache()
@@ -73,6 +76,7 @@ class ResourceAuthzEngineTest(TestCase):
 
     @staticmethod
     def _make_node(name: str, *, creator: User) -> Node:
+        """创建一台带随机凭证的节点并归属指定创建者。"""
         return Node.objects.create(
             name=name,
             token_hash=uuid.uuid4().hex,
@@ -81,6 +85,7 @@ class ResourceAuthzEngineTest(TestCase):
         )
 
     def test_node_view_vs_node_view_all_isolation(self):
+        """node.view 与 node.view_all 的可见范围隔离：普通用户只见自建节点，admin 见全量。"""
         svc = default_resource_authz_service
         # 普通用户默认仅有 node.view（可见节点管理），不含 node.view_all，只能看到自己创建的节点
         visible_uuids = set(svc.filter_nodes(self.normal_user, "node.view").values_list("uuid", flat=True))
@@ -93,6 +98,7 @@ class ResourceAuthzEngineTest(TestCase):
         self.assertEqual(admin_uuids, {self.node_1.uuid, self.node_2.uuid, self.node_3.uuid, self.node_own.uuid})
 
     def test_scope_precedence_and_explicit_deny_override(self):
+        """作用域优先级：同节点显式 deny 覆盖集群 allow，且列表 SQL 下推同步排除。"""
         svc = default_resource_authz_service
         # 1. 给 normal_user 授予 Cluster-A 的 cluster_operator（隐含成员节点 node_operator）
         ResourceGrant.objects.create(
@@ -130,6 +136,7 @@ class ResourceAuthzEngineTest(TestCase):
         self.assertEqual(visible, {self.node_own.uuid, self.node_1.uuid})
 
     def test_tag_grant_and_dynamic_group_resolution(self):
+        """标签作用域授权与动态规则组成员解析均可被鉴权引擎正确消费。"""
         svc = default_resource_authz_service
         # 按标签授权给 user 权限组（验证权限组主体 + 标签作用域）
         user_group = PermissionGroup.objects.get(key="user")
@@ -160,6 +167,7 @@ class ResourceAuthzEngineTest(TestCase):
         self.assertEqual(visible, {self.node_own.uuid, self.node_2.uuid, self.node_3.uuid})
 
     def test_local_schedule_and_expires_at(self):
+        """本地时间窗（含跨午夜）与绝对过期时间参与授权裁决。"""
         svc = default_resource_authz_service
         # 构造一个跨午夜时间窗：22:00 ~ 06:00，仅周一 (bit 0)
         ResourceGrant.objects.create(
@@ -201,6 +209,7 @@ class ResourceAuthzEngineTest(TestCase):
         self.assertFalse(svc.can_node(self.normal_user, self.node_3.uuid, "node.edit"))
 
     def test_plugin_scoped_permission_auto_aggregated_into_role_template(self):
+        """插件权限码按 default_resource_roles 自动并入角色模板参与裁决。"""
         svc = default_resource_authz_service
         PermissionCode.objects.create(
             code="plugin.device_patrol.run",
@@ -224,6 +233,7 @@ class ResourceAuthzEngineTest(TestCase):
         self.assertFalse(svc.can_node(self.normal_user, self.node_2.uuid, "plugin.device_patrol.run"))
 
     def test_legacy_group_policy_migration_idempotent(self):
+        """旧版组策略迁移幂等：重复执行不产生重复授权行。"""
         # 同时造一条 v1 GroupAccessPolicy 和一条历史 Group_User_Permission
         GroupAccessPolicy.objects.create(
             group=self.group_a,
@@ -271,6 +281,7 @@ class ResourceAuthzEngineTest(TestCase):
         )
 
     def test_batch_nodes_sql_pushdown_constant_queries(self):
+        """批量节点列表 SQL 下推：查询次数保持常数级、不随节点数量增长。"""
         # 批量造 100 台节点验证 SQL 下推查询次数不随节点数量增长
         bulk_nodes = [
             Node(name=f"bulk-node-{i}", token_hash=uuid.uuid4().hex, token_salt=uuid.uuid4().hex, creator=self.other_user)

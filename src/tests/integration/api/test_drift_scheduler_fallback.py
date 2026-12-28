@@ -12,6 +12,7 @@ class DriftSchedulerFallbackTests(BaseTestCase):
     """调度器回退逻辑：创建者不可用 → 管理员回退 → 审计 → 管理员禁用检查。"""
 
     def _profile(self, *, name="fallback-profile", interval_minutes=60, enabled=True, created_by=None):
+        """创建带探测项的漂移配置，可指定创建者。"""
         from src.apps.group.drift.models import DriftProbe, DriftProfile
 
         creator = created_by or self.admin_user
@@ -127,6 +128,7 @@ class OrphanedProfileQueryTests(BaseTestCase):
     """孤儿配置查询逻辑 — 直接测试视图内部逻辑（API 端点层因 api_permission 测试基础设施限制暂不验证 HTTP 层）。"""
 
     def _profile(self, *, name="orphan-profile", created_by=None):
+        """创建孤儿配置查询用的漂移配置。"""
         from src.apps.group.drift.models import DriftProfile
 
         return DriftProfile.objects.create(

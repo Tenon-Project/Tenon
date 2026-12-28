@@ -58,7 +58,10 @@ from src.util.jwtUtils import generate_access_token
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
 class CodexReviewRegressionsTest(TestCase):
+    """Codex 复查问题（R01–R25）对应的端到端与安全回归用例集合。"""
+
     def setUp(self):
+        """构建管理员、两个普通用户、节点、集群与角色模板等基础夹具。"""
         self.admin = User.objects.create(
             userName="codex_admin",
             password="x",
@@ -214,18 +217,22 @@ class CodexReviewRegressionsTest(TestCase):
         """R06: SDK 鉴权装饰器缺少 ctx 时直接抛 PermissionError，且支持 async 函数。"""
         @require_permission("node.view")
         def sync_fn(req):
+            """同步被测函数：缺少 ctx 时应被装饰器拒绝。"""
             return "ok"
 
         @require_node_permission("node.view")
         async def async_node_fn(node_uuid: str, ctx=None):
+            """异步被测函数：验证装饰器对 async 的支持。"""
             return node_uuid
 
         @require_group_permission("cluster.group.read")
         def group_fn(group_id: str):
+            """集群权限被测函数：缺少 ctx 时应被拒绝。"""
             return group_id
 
         @require_nodes_permission("node.view", mode="filter")
         def batch_fn(node_uuids: list[str]):
+            """批量节点被测函数：缺少 ctx 时应被拒绝。"""
             return node_uuids
 
         with self.assertRaises(PermissionError):
@@ -241,14 +248,21 @@ class CodexReviewRegressionsTest(TestCase):
             require_nodes_permission("node.view", mode="invalid")  # type: ignore[arg-type]
 
         class _FakeAuthz:
+            """记录鉴权调用的假授权对象。"""
+
             def __init__(self):
+                """初始化调用记录列表。"""
                 self.called = []
 
             def require_node(self, node_uuid: str, perm: str):
+                """记录一次单节点鉴权请求。"""
                 self.called.append((node_uuid, perm))
 
         class _FakeCtx:
+            """携带假授权器的最小调用上下文。"""
+
             def __init__(self):
+                """组装假授权器与节点容器。"""
                 self.authz = _FakeAuthz()
                 self.nodes = object()
 

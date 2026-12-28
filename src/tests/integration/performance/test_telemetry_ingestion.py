@@ -14,6 +14,7 @@ class TelemetryIngestionTest(TestCase):
     """遥测数据解析性能测试"""
 
     def _make_valid_payload(self) -> dict:
+        """构造一条覆盖全部六族遥测的合法 payload。"""
         return {
             "cpu": {"usage": 45.2, "core_usage": [40.1, 50.3]},
             "memory": {"total": 8192, "used": 4096},
@@ -43,7 +44,7 @@ class TelemetryIngestionTest(TestCase):
             times.append(elapsed_ms)
 
         times.sort()
-        p95 = times[94]  # 95th percentile
+        p95 = times[94]  # 第 95 百分位
         self.assertLess(p95, 20, f"P95 解析耗时 {p95:.2f}ms 超过 20ms 阈值")
         self.assertEqual(len(times), 100)
 

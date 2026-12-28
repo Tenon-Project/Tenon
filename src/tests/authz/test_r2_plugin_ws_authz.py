@@ -35,9 +35,11 @@ class _BoundPlugin:
     plugin_id = _PLUGIN_ID
 
     def __init__(self, context) -> None:
+        """保存 SDK 上下文。"""
         self._context = context
 
     def _bound_sdk_context(self):
+        """返回绑定了最终用户的 SDK 上下文。"""
         return self._context
 
 
@@ -46,7 +48,9 @@ class _EchoConsumer:
 
     @classmethod
     def as_asgi(cls):
+        """构造回显 ASGI 应用：收帧即回推同内容。"""
         async def application(scope, receive, send):
+            """ASGI 入口：accept 后循环回显入站帧。"""
             await send({"type": "websocket.accept"})
             while True:
                 message = await receive()
@@ -61,9 +65,13 @@ def _push_consumer(gate: asyncio.Event):
     """构造"主动推送"Consumer：``gate`` 放行后才推第二条。"""
 
     class _PushConsumer:
+        """主动推送 Consumer 替身。"""
+
         @classmethod
         def as_asgi(cls):
+            """构造先推一帧、门放行后再推一帧的 ASGI 应用。"""
             async def application(scope, receive, send):
+                """ASGI 入口：推两帧，中间等待 gate 放行。"""
                 await send({"type": "websocket.accept"})
                 await send({"type": "websocket.send", "text": "push-1"})
                 await gate.wait()
@@ -179,9 +187,11 @@ async def _drive(application, scope: dict, script) -> list[dict]:
     outbound: list[dict] = []
 
     async def receive():
+        """从入站队列取一帧。"""
         return await inbound.get()
 
     async def send(message):
+        """把出站帧收进列表。"""
         outbound.append(dict(message))
 
     task = asyncio.create_task(application(scope, receive, send))
@@ -214,6 +224,7 @@ def test_inbound_frame_after_revocation_closes_with_4003(monkeypatch):
     )
 
     async def script(inbound, outbound, task):
+        """驱动脚本：收发帧后撤销权限，再发一帧等待连接关闭。"""
         await _wait_for(lambda: any(m["type"] == "websocket.accept" for m in outbound))
         await inbound.put({"type": "websocket.receive", "text": "before"})
         await _wait_for(lambda: "before" in _texts(outbound))
@@ -239,6 +250,7 @@ def test_inbound_frame_after_account_disable_closes_with_4003(monkeypatch):
     )
 
     async def script(inbound, outbound, task):
+        """驱动脚本：建连后禁用账号，再发一帧等待连接关闭。"""
         await _wait_for(lambda: any(m["type"] == "websocket.accept" for m in outbound))
         await sync_to_async(_disable)(user)
         await inbound.put({"type": "websocket.receive", "text": "after-disable"})
@@ -262,6 +274,7 @@ def test_outbound_push_after_revocation_is_dropped_and_closed(monkeypatch):
     )
 
     async def script(inbound, outbound, task):
+        """驱动脚本：首帧推送后撤销权限并放行 gate，等待连接关闭。"""
         await _wait_for(lambda: "push-1" in _texts(outbound))
         await sync_to_async(_revoke)(user)
         gate.set()
@@ -285,6 +298,7 @@ def test_push_still_delivered_while_authorization_holds(monkeypatch):
     )
 
     async def script(inbound, outbound, task):
+        """驱动脚本：鉴权持续成立时两帧推送都应送达，最后正常断开。"""
         await _wait_for(lambda: "push-1" in _texts(outbound))
         gate.set()
         await _wait_for(lambda: "push-2" in _texts(outbound))
@@ -307,6 +321,7 @@ def test_throttled_recheck_does_not_hit_database_every_frame(monkeypatch):
     original_can_node = ResourceAuthzService.can_node
 
     def _counting_can_node(self, actor, node_uuid, permission_code):
+        """计数版 can_node：记录调用次数后委托原实现。"""
         calls["count"] += 1
         return original_can_node(self, actor, node_uuid, permission_code)
 
@@ -318,6 +333,7 @@ def test_throttled_recheck_does_not_hit_database_every_frame(monkeypatch):
     )
 
     async def script(inbound, outbound, task):
+        """驱动脚本：节流间隔内连发三帧，鉴权查询次数不得增加。"""
         await _wait_for(lambda: any(m["type"] == "websocket.accept" for m in outbound))
         connect_checks = calls["count"]
         await sync_to_async(_revoke)(user)
@@ -351,6 +367,7 @@ def test_connect_time_denial_still_closes_before_consumer(monkeypatch):
     )
 
     async def script(inbound, outbound, task):
+        """驱动脚本：直接等待应用结束（建连前即被拒绝）。"""
         await asyncio.wait_for(task, timeout=10)
 
     outbound = asyncio.run(_drive(application, _scope(user.pk, str(node.uuid)), script))
@@ -423,6 +440,7 @@ def test_register_route_rejects_unknown_resource_scope():
 
         @classmethod
         def as_asgi(cls):
+            """返回占位 ASGI 应用（注册校验不会真正调用）。"""
             async def application(scope, receive, send):
                 """占位 ASGI 应用。"""
 

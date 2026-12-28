@@ -64,7 +64,7 @@ class AuthFlowTest(TestCase):
             data={"username": "auth_test_user", "password": "TestPass123!"},
             content_type="application/json",
         )
-        # Login may succeed (200) or fail due to missing permission data (400/500)
+        # 登录可能成功（200），也可能因权限数据缺失失败（400/500）
         self.assertIn(resp.status_code, [200, 400, 500])
 
     @pytest.mark.django_db
@@ -120,11 +120,13 @@ class NodeCRUDTest(TestCase):
     """节点 CRUD API 测试"""
 
     def _auth_header(self, user):
+        """为指定用户生成 Bearer 认证头。"""
         from src.util.jwtUtils import generate_access_token
         token = generate_access_token(user.id, user.userName)
         return {"HTTP_AUTHORIZATION": f"Bearer {token}"}
 
     def _create_user(self):
+        """创建带随机名的测试用户。"""
         from src.apps.user_manager.models import User
         from src.util.passwordUtils import encrypt_password
         hashed, salt = encrypt_password("TestPass123!")

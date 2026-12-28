@@ -224,9 +224,11 @@ class _RecordingTaskQueue:
     """记录插件命令端口入队的流式 gRPC Worker 任务，不产生真实节点副作用。"""
 
     def __init__(self) -> None:
+        """初始化空任务列表。"""
         self.tasks: list[dict[str, Any]] = []
 
     def enqueue(self, queue_name: str, task_type: str, payload: dict[str, Any], **_kwargs: Any) -> str:
+        """记录入队任务并返回 request_id。"""
         self.tasks.append({"queue": queue_name, "task_type": task_type, "payload": dict(payload)})
         return str(payload.get("request_id") or "")
 
@@ -354,6 +356,7 @@ class BackgroundCommandActorTests(TestCase):
         captured: dict[str, Any] = {}
 
         def _capture(**kwargs: Any) -> None:
+            """捕获审计写入参数供断言检查。"""
             captured.update(kwargs)
 
         self._set_background_invocation()

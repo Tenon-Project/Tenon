@@ -31,6 +31,7 @@ class NodeCreationLifecycleTest(TestCase):
     """节点创建生命周期测试"""
 
     def setUp(self):
+        """创建生命周期测试用管理员用户。"""
         hashed, salt = encrypt_password("TestPass123!")
         self.user = User.objects.create(
             userName="lifecycle_admin",
@@ -139,6 +140,7 @@ class NodeTokenLifecycleTest(TestCase):
     """节点 Token 生命周期测试"""
 
     def setUp(self):
+        """创建测试管理员与一台预置节点。"""
         hashed, salt = encrypt_password("TestPass123!")
         self.user = User.objects.create(
             userName="token_admin",
@@ -193,6 +195,7 @@ class NodeOnlineOfflineTest(TestCase):
     """节点在线/离线事件测试"""
 
     def setUp(self):
+        """创建在线/离线测试用管理员用户。"""
         hashed, salt = encrypt_password("TestPass123!")
         self.user = User.objects.create(
             userName="online_admin",
@@ -221,7 +224,7 @@ class NodeOnlineOfflineTest(TestCase):
             cmd, creator=self.user, server_host="http://localhost"
         )
         node = Node.objects.get(uuid=result.node_uuid)
-        # Node_BaseInfo is created when node connects, not on create
+        # Node_BaseInfo 在节点连接时创建，而非创建节点时
         base_info, _ = Node_BaseInfo.objects.get_or_create(node=node)
 
         self.assertFalse(base_info.online)

@@ -1,5 +1,5 @@
 """
-E2E dual-stack 测试 fixtures
+E2E 双栈测试夹具
 
 提供：
 - 测试数据库 setup（pytest-django 自动处理）
@@ -209,7 +209,7 @@ def node_auth_header(node_token):
 
 @pytest.fixture
 def api_client():
-    """DRF test client。"""
+    """DRF 测试客户端。"""
     from rest_framework.test import APIClient
     return APIClient()
 

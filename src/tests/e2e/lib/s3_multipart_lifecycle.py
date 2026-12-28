@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the observable S3 multipart lifecycle using only standard library code."""
+"""仅用标准库演练可观测的 S3 分片上传生命周期（初始化、传片、中止、列表核验）。"""
 
 from __future__ import annotations
 
@@ -16,11 +16,24 @@ from xml.etree import ElementTree
 
 
 class S3LifecycleError(RuntimeError):
-    """Raised when the S3 storage backend does not provide the expected S3 lifecycle behavior."""
+    """S3 存储后端未提供预期的 S3 生命周期行为时抛出。"""
 
 
 class S3Client:
+    """最小 S3 客户端：手写 AWS4-HMAC-SHA256 签名，只覆盖分片生命周期所需操作。"""
+
     def __init__(self, endpoint: str, access_key: str, secret_key: str, bucket: str) -> None:
+        """校验端点与凭据并保存连接参数。
+
+        Args:
+            endpoint: S3 服务端点（绝对 HTTP(S) URL，不含路径/查询/凭据）。
+            access_key: 访问密钥。
+            secret_key: 私有密钥。
+            bucket: 目标桶名。
+
+        Raises:
+            S3LifecycleError: 端点或凭据不合法。
+        """
         parsed = urlsplit(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise S3LifecycleError("endpoint must be an absolute HTTP(S) URL")
@@ -38,6 +51,7 @@ class S3Client:
         self._bucket = bucket
 
     def initiate(self, key: str) -> str:
+        """发起分片上传并返回 UploadId。"""
         _, body = self._request("POST", key, (("uploads", ""),), b"", expected={200})
         root = self._parse_xml(body, "initiate multipart upload")
         upload_id = self._find_text(root, "UploadId")
@@ -46,6 +60,7 @@ class S3Client:
         return upload_id
 
     def upload_part(self, key: str, upload_id: str, part: bytes) -> None:
+        """上传第 1 个分片并校验响应携带 ETag。"""
         headers, _ = self._request(
             "PUT",
             key,
@@ -57,13 +72,16 @@ class S3Client:
             raise S3LifecycleError("multipart part upload did not return an ETag")
 
     def abort(self, key: str, upload_id: str, *, tolerate_missing: bool = False) -> None:
+        """中止分片上传；tolerate_missing 为真时允许已不存在（404）。"""
         expected = {204, 404} if tolerate_missing else {204}
         self._request("DELETE", key, (("uploadId", upload_id),), b"", expected=expected)
 
     def assert_not_readable(self, key: str) -> None:
+        """断言对象不可读（GET 必须返回 404）。"""
         self._request("GET", key, (), b"", expected={404})
 
     def list_upload_ids(self, key: str) -> set[str]:
+        """按前缀列出未完成的分片上传 UploadId 集合。"""
         _, body = self._request(
             "GET",
             "",
@@ -87,6 +105,7 @@ class S3Client:
         *,
         expected: set[int],
     ) -> tuple[dict[str, str], bytes]:
+        """构造 AWS4 签名请求并发送；响应码不在 expected 集合内则抛错。"""
         request_time = datetime.now(timezone.utc)
         amz_date = request_time.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = request_time.strftime("%Y%m%d")
@@ -140,17 +159,20 @@ class S3Client:
         return response_headers, response_body
 
     def _canonical_uri(self, key: str) -> str:
+        """按 S3 规范生成规范化 URI（保留 /-_.~ 不编码）。"""
         path = f"/{self._bucket}" if not key else f"/{self._bucket}/{key}"
         return quote(path, safe="/-_.~")
 
     @staticmethod
     def _canonical_query(query: Iterable[tuple[str, str]]) -> str:
+        """按 S3 规范生成排序后的规范化查询串。"""
         encoded = sorted(
             (quote(name, safe="-_.~"), quote(value, safe="-_.~")) for name, value in query
         )
         return "&".join(f"{name}={value}" for name, value in encoded)
 
     def _signing_key(self, date_stamp: str) -> bytes:
+        """派生 AWS4 签名密钥（日期 → 区域 → 服务 → 请求四层 HMAC）。"""
         date_key = hmac.new(("AWS4" + self._secret_key).encode("utf-8"), date_stamp.encode("utf-8"), hashlib.sha256).digest()
         region_key = hmac.new(date_key, b"us-east-1", hashlib.sha256).digest()
         service_key = hmac.new(region_key, b"s3", hashlib.sha256).digest()
@@ -158,6 +180,7 @@ class S3Client:
 
     @staticmethod
     def _parse_xml(body: bytes, operation: str) -> ElementTree.Element:
+        """解析响应 XML；非法 XML 包装为 S3LifecycleError。"""
         try:
             return ElementTree.fromstring(body)
         except ElementTree.ParseError as error:
@@ -165,6 +188,7 @@ class S3Client:
 
     @classmethod
     def _find_text(cls, root: ElementTree.Element, name: str) -> str | None:
+        """在 XML 树中按本地名查找首个匹配元素的文本。"""
         for element in root.iter():
             if cls._local_name(element.tag) == name:
                 return element.text
@@ -172,10 +196,12 @@ class S3Client:
 
     @staticmethod
     def _local_name(tag: str) -> str:
+        """剥离命名空间前缀，取标签的本地名。"""
         return tag.rsplit("}", 1)[-1]
 
 
 def _read_secret(path: str) -> str:
+    """从文件读取密钥并去除首尾空白；空文件视为错误。"""
     value = Path(path).read_text(encoding="utf-8").strip()
     if not value:
         raise S3LifecycleError(f"secret file is empty: {path}")
@@ -183,6 +209,7 @@ def _read_secret(path: str) -> str:
 
 
 def _parse_arguments() -> argparse.Namespace:
+    """解析命令行参数（端点、密钥文件、桶、对象键与分片文件）。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--access-key-file", required=True)
@@ -194,6 +221,7 @@ def _parse_arguments() -> argparse.Namespace:
 
 
 def main() -> int:
+    """执行完整分片生命周期演练：发起、传片、不可读断言、中止与终态核验。"""
     arguments = _parse_arguments()
     if not arguments.key.startswith("packages/"):
         raise S3LifecycleError("test multipart key must remain below packages/")

@@ -9,6 +9,7 @@ from src.gen.tenon_proto.method_policy import METHOD_POLICIES, RpcMethodPolicy
 
 @pytest.mark.unit
 def test_method_policies_table_is_non_empty_and_well_typed() -> None:
+    """METHOD_POLICIES 表非空且每条策略类型完整、字段合法。"""
     assert len(METHOD_POLICIES) >= 120
     for full_method, policy in METHOD_POLICIES.items():
         assert isinstance(policy, RpcMethodPolicy)
@@ -20,6 +21,7 @@ def test_method_policies_table_is_non_empty_and_well_typed() -> None:
 
 @pytest.mark.unit
 def test_critical_node_services_enforce_hmac_signing() -> None:
+    """关键节点服务方法必须标记为 critical（强制 HMAC 签名）。"""
     for method in (
         "/tenon.node.v1.CommandExecutionService/ExecShellSingle",
         "/tenon.node.v1.FileService/DeployBundle",
@@ -35,6 +37,7 @@ def test_critical_node_services_enforce_hmac_signing() -> None:
 
 @pytest.mark.unit
 def test_docker_operations_registry_has_matching_policies() -> None:
+    """Docker 操作注册表非空，且 DockerService 全部方法均有对应 critical 策略。"""
     assert len(DOCKER_OPERATIONS) > 0
     for full_method, policy in METHOD_POLICIES.items():
         if full_method.startswith("/tenon.node.v1.DockerService/"):

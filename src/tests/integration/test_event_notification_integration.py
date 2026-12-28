@@ -28,6 +28,7 @@ from src.util.cache_keys import CACHE_PREFIX_NOTIFICATION_RATE_LIMIT
 
 
 def _make_event(event_type: str, payload: dict) -> DomainEvent:
+    """构造指定类型与载荷的领域事件。"""
     return DomainEvent(
         event_id=str(_uuid.uuid4()),
         event_type=event_type,
@@ -45,6 +46,7 @@ class EventNotificationIntegrationBase(BaseTestCase, TransactionTestCase):
     """集成测试基类：构建真实 fixture，使用 TransactionTestCase 支持 on_commit。"""
 
     def setUp(self):
+        """构建用户、节点、集群、访问策略与事件订阅等完整夹具。"""
         super().setUp()
         cache.clear()
 
@@ -95,14 +97,17 @@ class EventNotificationIntegrationBase(BaseTestCase, TransactionTestCase):
         )
 
     def tearDown(self):
+        """清理缓存与全部通知记录。"""
         cache.clear()
         Message.objects.all().delete()
         UserMessage.objects.all().delete()
 
     def _user_message_count(self, user_id: int) -> int:
+        """统计指定用户的站内通知数量。"""
         return UserMessage.objects.filter(user_id=user_id).count()
 
     def _user_messages(self, user_id: int):
+        """返回指定用户的通知查询集（预取 Message）。"""
         return UserMessage.objects.filter(user_id=user_id).select_related("message")
 
 
@@ -110,6 +115,7 @@ class NodeOfflineWebSocketDisconnectTest(EventNotificationIntegrationBase):
     """node.offline 从 WebSocket 断连生命周期发布 → 通知组操作员。"""
 
     def test_creates_message_for_group_operator(self):
+        """断连来源的 node.offline 事件为集群操作员创建含节点名的通知。"""
         event = _make_event("node.offline", {
             "uuid": str(self.node1.uuid),
             "name": self.node1.name,
@@ -123,6 +129,7 @@ class NodeOfflineWebSocketDisconnectTest(EventNotificationIntegrationBase):
         self.assertIn(self.node1.name, msg.message.title)
 
     def test_no_message_for_unrelated_user(self):
+        """与节点无关的用户不收到任何通知。"""
         event = _make_event("node.offline", {
             "uuid": str(self.node1.uuid),
             "name": self.node1.name,
@@ -138,6 +145,7 @@ class NodeOfflineHeartbeatSweeperTest(EventNotificationIntegrationBase):
     """node.offline 从心跳清扫器发布 → 通知组操作员。"""
 
     def test_creates_message_for_group_operator(self):
+        """心跳清扫器来源的 node.offline 事件同样通知操作员。"""
         event = _make_event("node.offline", {
             "uuid": str(self.node2.uuid),
             "name": self.node2.name,
@@ -155,6 +163,7 @@ class NodeOfflineRateLimitTest(EventNotificationIntegrationBase):
     """限流：5 分钟内 disconnect + sweeper 同一节点 → 仅一条通知。"""
 
     def test_duplicate_events_within_ttl_produce_single_notification(self):
+        """TTL 内双来源重复事件只产生一条通知（限流生效）。"""
         event1 = _make_event("node.offline", {
             "uuid": str(self.node1.uuid),
             "name": self.node1.name,
@@ -175,6 +184,7 @@ class NodeOfflineRateLimitTest(EventNotificationIntegrationBase):
         self.assertEqual(count_after_second, 1)
 
     def test_notification_allowed_after_rate_limit_expiry(self):
+        """限流键过期后再次发布可产生新通知。"""
         event = _make_event("node.offline", {
             "uuid": str(self.node1.uuid),
             "name": self.node1.name,
@@ -192,6 +202,7 @@ class NodeTagsChangedTest(EventNotificationIntegrationBase):
     """cluster.node.tags_changed → 通知含动态规则组的操作员。"""
 
     def setUp(self):
+        """为集群附加动态规则组（env:prod 标签匹配）。"""
         super().setUp()
         from src.apps.group.manager.models import NodeGroupRule
         NodeGroupRule.objects.create(
@@ -201,6 +212,7 @@ class NodeTagsChangedTest(EventNotificationIntegrationBase):
         )
 
     def test_notifies_dynamic_group_operator(self):
+        """标签变更事件通知动态规则组的操作员。"""
         event = _make_event(ClusterEventTypes.NODE_TAGS_CHANGED, {
             "uuid": str(self.node1.uuid),
             "name": self.node1.name,
@@ -213,6 +225,7 @@ class NodeTagsChangedTest(EventNotificationIntegrationBase):
         self.assertIn(self.node1.name, msg.message.title)
 
     def test_no_notification_when_no_dynamic_groups(self):
+        """无动态规则组时标签变更不产生通知。"""
         from src.apps.group.manager.models import NodeGroupRule
         NodeGroupRule.objects.all().delete()
 
@@ -225,6 +238,7 @@ class NodeTagsChangedTest(EventNotificationIntegrationBase):
         self.assertEqual(self._user_message_count(self.operator1.id), 0)
 
     def test_outsider_receives_no_notification(self):
+        """无关用户不收到标签变更通知。"""
         event = _make_event(ClusterEventTypes.NODE_TAGS_CHANGED, {
             "uuid": str(self.node1.uuid),
             "name": self.node1.name,
@@ -238,6 +252,7 @@ class ClusterTaskFailureTest(EventNotificationIntegrationBase):
     """cluster.task.run_finished（failed > 0）→ 通知任务组操作员。"""
 
     def setUp(self):
+        """创建归属于集群 A 的周期任务。"""
         super().setUp()
         from src.apps.group.group_task.models import GroupTask
         self.task = GroupTask.objects.create(
@@ -249,6 +264,7 @@ class ClusterTaskFailureTest(EventNotificationIntegrationBase):
         )
 
     def test_notifies_group_operator_on_failure(self):
+        """任务失败（failed > 0）时通知任务所属集群操作员。"""
         event = _make_event(ClusterEventTypes.CLUSTER_TASK_RUN_FINISHED, {
             "task_uuid": str(self.task.uuid),
             "success": False,
@@ -263,6 +279,7 @@ class ClusterTaskFailureTest(EventNotificationIntegrationBase):
         self.assertIn(self.task.name, msg.message.title)
 
     def test_no_notification_on_full_success(self):
+        """全部成功（failed=0）不产生失败通知。"""
         event = _make_event(ClusterEventTypes.CLUSTER_TASK_RUN_FINISHED, {
             "task_uuid": str(self.task.uuid),
             "success": True,
@@ -274,6 +291,7 @@ class ClusterTaskFailureTest(EventNotificationIntegrationBase):
         self.assertEqual(self._user_message_count(self.operator1.id), 0)
 
     def test_no_notification_for_outsider(self):
+        """无关用户与其他集群操作员均不收到任务失败通知。"""
         event = _make_event(ClusterEventTypes.CLUSTER_TASK_RUN_FINISHED, {
             "task_uuid": str(self.task.uuid),
             "success": False,

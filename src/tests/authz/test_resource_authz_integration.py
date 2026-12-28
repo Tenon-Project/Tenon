@@ -25,7 +25,10 @@ from src.plugin_sdk.authz import require_node_permission, require_nodes_permissi
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
 class ResourceAuthzIntegrationTest(TestCase):
+    """资源授权集成用例：GroupResolver、插件 SDK 装饰器、LLM 工具拦截与 API Key 白名单。"""
+
     def setUp(self):
+        """构建归属者与无权用户、生产集群及两台成员节点。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         invalidate_resource_authz_cache(immediate=True)
@@ -45,6 +48,7 @@ class ResourceAuthzIntegrationTest(TestCase):
         self.tpl_cluster_op = ResourceRoleTemplate.objects.get(key="cluster_operator")
 
     def test_plan_a_group_resolver_partial_and_strict_modes(self):
+        """GroupResolver 部分模式过滤无权节点并计数，严格模式对缺失授权直接拒绝。"""
         # 给 user 授予集群运维权，但对 n2 加单节点显式拒绝
         ResourceGrant.objects.create(
             principal_type="user",
@@ -105,6 +109,7 @@ class ResourceAuthzIntegrationTest(TestCase):
             )
 
     def test_llm_tool_resource_permission_and_api_key_scope_restrictions(self):
+        """LLM 工具资源拦截：节点授权与 API Key 白名单求交后取交集裁决。"""
         ResourceGrant.objects.create(
             principal_type="user",
             principal_id=self.user.id,
@@ -142,11 +147,17 @@ class ResourceAuthzIntegrationTest(TestCase):
         self.assertIn("API Key", reason3)
 
     def test_plugin_sdk_authz_decorators(self):
+        """插件 SDK 鉴权装饰器：单节点拒绝越权，批量模式过滤并返回跳过计数。"""
+
         class _FakeAuthz:
+            """把 SDK 调用转发到真实资源授权服务的假授权器。"""
+
             def require_node(self, node_uuid, perm):
+                """对单节点执行真实资源鉴权。"""
                 default_resource_authz_service.require_node(outer_user, node_uuid, perm)
 
             def filter_node_uuids(self, uuids, perm, mode="filter"):
+                """按 mode 过滤节点：all 模式遇拒绝抛错，filter 模式返回白名单与跳过数。"""
                 allowed = [u for u in uuids if default_resource_authz_service.can_node(outer_user, u, perm)]
                 skipped = len(uuids) - len(allowed)
                 if mode == "all" and skipped:
@@ -156,6 +167,8 @@ class ResourceAuthzIntegrationTest(TestCase):
                 return allowed, skipped
 
         class _FakeCtx:
+            """携带假授权器的最小调用上下文。"""
+
             nodes = object()
             authz = _FakeAuthz()
 
@@ -172,10 +185,12 @@ class ResourceAuthzIntegrationTest(TestCase):
 
         @require_node_permission("plugin.demo.run")
         def run_single(ctx, node_uuid):
+            """单节点被测函数：有权放行，无权抛 PermissionError。"""
             return node_uuid
 
         @require_nodes_permission("plugin.demo.run", mode="filter")
         def run_batch(ctx, node_uuids, authorized_node_uuids=None, skipped_unauthorized_count=0):
+            """批量被测函数：filter 模式返回白名单与跳过计数。"""
             return authorized_node_uuids, skipped_unauthorized_count
 
         ctx = _FakeCtx()
