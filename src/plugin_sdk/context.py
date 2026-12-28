@@ -1,4 +1,4 @@
-"""Capability-only context exposed to SDK plugins."""
+"""面向 SDK 插件的能力化上下文门面。"""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ _CONTEXT_GATEWAYS: WeakKeyDictionary["PluginContext", Any] = WeakKeyDictionary()
 
 
 def _is_api_v2_gateway(gateway: Any) -> bool:
+    """探测网关注入对象是否声明为 API v2 形态。"""
     try:
         return bool(gateway.is_api_v2)
     except AttributeError:
@@ -52,6 +53,8 @@ def _is_api_v2_gateway(gateway: Any) -> bool:
 
 @dataclass(frozen=True)
 class CommandOutputChunk:
+    """节点命令输出的单个分块。"""
+
     handle_id: str
     stream: str
     seq: int
@@ -59,17 +62,23 @@ class CommandOutputChunk:
 
     @property
     def text(self) -> str:
+        """按 UTF-8 解码分块字节，非法字节以替换字符呈现。"""
         return self.bytes.decode("utf-8", errors="replace")
 
 
 class _SettingsApi:
+    """宿主配置项读写接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def get(self, key: str, default: Any = None) -> Any:
+        """读取配置项；缺失时返回 ``default``。"""
         return self._gateway.call("settings.get", key, default)
 
     def set(self, key: str, value: Any) -> Any:
+        """写入配置项并返回存储结果。"""
         return self._gateway.call("settings.set", key, value)
 
     def initialize_if_empty(self, key: str, value: Any) -> Any:
@@ -78,24 +87,33 @@ class _SettingsApi:
 
 
 class _PermissionsApi:
+    """用户权限检查接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def check(self, user_id: int, permission: str | list[str]) -> bool:
+        """检查用户是否具备指定权限（单个或任一）。"""
         return bool(self._gateway.call("permissions.check", int(user_id), permission))
 
 
 class _CapabilitiesApi:
+    """宿主能力可用性探测接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def available(self, name: str, version: str | None = None) -> bool:
+        """判断指定能力（含可选版本约束）是否可用。"""
         result = self._gateway.call("capabilities.available", str(name or ""), version=version)
         if isinstance(result, dict):
             return bool(result.get("available"))
         return bool(result)
 
     def require(self, name: str, version: str | None = None) -> None:
+        """要求指定能力可用，否则抛出 ``PluginUnavailableError``。"""
         if not self.available(name, version):
             raise PluginUnavailableError(
                 f"宿主能力不可用: {name}",
@@ -104,6 +122,8 @@ class _CapabilitiesApi:
 
 
 class _ErrorsApi:
+    """插件标准异常类型与快捷构造工厂。"""
+
     PluginError = PluginError
     PluginPermissionError = PluginPermissionError
     PluginValidationError = PluginValidationError
@@ -113,36 +133,47 @@ class _ErrorsApi:
 
     @staticmethod
     def permission(message: str = "插件权限不足", **kwargs) -> PluginPermissionError:
+        """构造权限不足异常。"""
         return PluginPermissionError(message, **kwargs)
 
     @staticmethod
     def validation(message: str = "插件参数校验失败", **kwargs) -> PluginValidationError:
+        """构造参数校验失败异常。"""
         return PluginValidationError(message, **kwargs)
 
     @staticmethod
     def conflict(message: str = "插件资源冲突", **kwargs) -> PluginConflictError:
+        """构造资源冲突异常。"""
         return PluginConflictError(message, **kwargs)
 
     @staticmethod
     def rate_limit(message: str = "插件调用被限流", **kwargs) -> PluginRateLimitError:
+        """构造调用被限流异常。"""
         return PluginRateLimitError(message, **kwargs)
 
     @staticmethod
     def unavailable(message: str = "插件能力不可用", **kwargs) -> PluginUnavailableError:
+        """构造能力不可用异常。"""
         return PluginUnavailableError(message, **kwargs)
 
 
 class _NetworkApi:
+    """经宿主出口策略受控的出站网络接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def request(self, method: str, egress: str, **kwargs):
+        """按已声明出口发起一次受控出站请求。"""
         return self._gateway.call("network.request", method, egress, **kwargs)
 
     def get(self, egress: str, **kwargs):
+        """按已声明出口发起 GET 请求。"""
         return self.request("GET", egress, **kwargs)
 
     def post(self, egress: str, **kwargs):
+        """按已声明出口发起 POST 请求。"""
         return self.request("POST", egress, **kwargs)
 
 
@@ -154,6 +185,7 @@ class _ProbeApi:
     """
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def execute(
@@ -182,10 +214,14 @@ class _ProbeApi:
 
 
 class _PluginsApi:
+    """跨插件 API 调用与 Hook 触发接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def call_api(self, target_plugin_id: str, api_name: str, *args, **kwargs):
+        """同步调用目标插件已声明的 API。"""
         return self._gateway.call("plugins.call_api", target_plugin_id, api_name, *args, **kwargs)
 
     def call_api_delegated(
@@ -197,6 +233,7 @@ class _PluginsApi:
         *args,
         **kwargs,
     ):
+        """以委托引用调用目标插件 API，并校验预期用途。"""
         return self._gateway.call(
             "plugins.call_api_delegated",
             target_plugin_id,
@@ -208,62 +245,84 @@ class _PluginsApi:
         )
 
     async def call_api_async(self, target_plugin_id: str, api_name: str, *args, **kwargs):
+        """异步调用目标插件已声明的 API。"""
         return await self._gateway.call_async("plugins.call_api", target_plugin_id, api_name, *args, **kwargs)
 
     def trigger_hook(self, target_plugin_id: str, hook_name: str, *args, **kwargs):
+        """同步触发目标插件的 Hook。"""
         return self._gateway.call("plugins.trigger_hook", target_plugin_id, hook_name, *args, **kwargs)
 
     def list_hook_providers(self, hook_name: str):
+        """列出声明了指定 Hook 的插件提供方。"""
         return self._gateway.call("plugins.list_hook_providers", hook_name)
 
     async def trigger_hook_async(self, target_plugin_id: str, hook_name: str, *args, **kwargs):
+        """异步触发目标插件的 Hook。"""
         return await self._gateway.call_async("plugins.trigger_hook", target_plugin_id, hook_name, *args, **kwargs)
 
 
 class _ScmApi:
+    """SCM 提供方注册与调用接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def register_provider(self, definition: dict):
+        """注册当前插件为 SCM 提供方。"""
         return self._gateway.call("scm.provider.register", definition)
 
     def unregister_provider(self):
+        """注销当前插件的 SCM 提供方注册。"""
         return self._gateway.call("scm.provider.unregister")
 
     def call(self, operation: str, payload: object):
+        """调用已注册的 SCM 操作。"""
         return self._gateway.call("scm.provider.call", operation, payload)
 
 
 class _RunnersApi:
+    """Runner 解析接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def resolve(self, kind: str) -> str | None:
+        """按类型解析可用 Runner；无可用项时返回 ``None``。"""
         result = self._gateway.call("runners.resolve", str(kind or ""))
         return str(result) if result else None
 
 
 class _EventsApi:
+    """事件发布与订阅接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     @staticmethod
     def _normalize_event(event: Any, default_name: str = "") -> PluginEvent:
+        """把宿主事件规范化为 :class:`PluginEvent`。"""
         return PluginEvent.from_any(event, default_name=default_name)
 
     def publish(self, event_name: str, data: Any = None):
+        """发布事件（宽松模式）。"""
         event_name = normalize_event_name(event_name)
         return self._gateway.call("events.publish", event_name, data)
 
     def publish_strict(self, event_name: str, data: Any = None):
+        """发布事件（严格模式：无订阅者时视为错误）。"""
         event_name = normalize_event_name(event_name)
         return self._gateway.call("events.publish_strict", event_name, data)
 
     async def publish_async(self, event_name: str, data: Any = None, *, strict: bool = False):
+        """异步发布事件；``strict=True`` 时走严格模式。"""
         operation = "events.publish_strict" if strict else "events.publish"
         return await self._gateway.call_async(operation, normalize_event_name(event_name), data)
 
     def _build_handler(self, event_name: str, handler, *, close_callback=None):
+        """包装用户处理器：先规范化事件，再按需调用关闭回调。"""
         async def wrapped(event, *args, **kwargs):
             normalized = self._normalize_event(event, default_name=event_name)
             if close_callback is not None:
@@ -278,6 +337,7 @@ class _EventsApi:
         return wrapped
 
     def subscribe(self, event_name: str, handler=None):
+        """订阅事件并返回可关闭的订阅句柄。"""
         event_name = normalize_event_name(event_name)
         wrapped = self._build_handler(event_name, handler)
         result = self._gateway.call("events.subscribe", event_name, wrapped if handler is not None else None)
@@ -288,6 +348,7 @@ class _EventsApi:
         )
 
     def subscribe_once(self, event_name: str, handler=None):
+        """订阅事件一次；首次触发后自动关闭订阅。"""
         event_name = normalize_event_name(event_name)
         subscription_ref: dict[str, EventSubscription | None] = {"subscription": None}
 
@@ -313,66 +374,92 @@ class _EventsApi:
         return subscription
 
     def unsubscribe(self, event_name: str):
+        """取消对指定事件的全部订阅。"""
         event_name = normalize_event_name(event_name)
         return self._gateway.call("events.unsubscribe", event_name)
 
 
 class _AuditApi:
+    """审计日志写入接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def write(self, user, action: str, module: str = "", content: str = ""):
+        """写入一条审计记录。"""
         return self._gateway.call("audit.write", user, action, module, content)
 
 
 class _HttpApi:
+    """统一 HTTP 响应构造接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def success(self, data=None, message=None, **kwargs):
+        """构造成功响应。"""
         return self._gateway.call("http.success", data, message, **kwargs)
 
     def fail(self, message=None, **kwargs):
+        """构造业务失败响应。"""
         return self._gateway.call("http.fail", message, **kwargs)
 
     def error(self, message=None, **kwargs):
+        """构造错误响应。"""
         return self._gateway.call("http.error", message, **kwargs)
 
     def file_response(self, filename: str, **kwargs):
+        """构造文件下载响应。"""
         return self._gateway.call("http.file_response", filename, **kwargs)
 
 
 class _ResourcesApi:
+    """插件内置资源文件读取接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def read_text(self, filename: str) -> str:
+        """以文本形式读取插件资源文件。"""
         return self._gateway.call("resources.read_text", filename)
 
     def read_bytes(self, filename: str) -> bytes:
+        """以字节形式读取插件资源文件。"""
         return self._gateway.call("resources.read_bytes", filename)
 
 
 class _StorageApi:
+    """插件沙箱内受控文件存储接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def read(self, filename: str, mode: str = "r"):
+        """按模式读取插件存储文件。"""
         return self._gateway.call("storage.read", filename, mode)
 
     def write(self, filename: str, content, mode: str = "w"):
+        """按模式写入插件存储文件。"""
         return self._gateway.call("storage.write", filename, content, mode)
 
     def write_private(self, filename: str, content: str, *, managed_reader: bool = False):
+        """写入仅当前插件可读的私有文件。"""
         return self._gateway.call("storage.write_private", filename, content, managed_reader=managed_reader)
 
     def ensure_managed_dir(self, dirname: str):
+        """确保受管目录存在并返回其路径。"""
         return self._gateway.call("storage.ensure_managed_dir", dirname)
 
     def exists(self, filename: str) -> bool:
+        """判断插件存储文件是否存在。"""
         return self._gateway.call("storage.exists", filename)
 
     def ensure_dir(self, dirname: str = "") -> str:
+        """确保目录存在并返回其路径。"""
         return self._gateway.call("storage.ensure_dir", dirname)
 
 
@@ -383,22 +470,30 @@ PLUGIN_TEMP_DOWNLOAD_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
 class _PluginTempStorageApi:
+    """插件临时目录接口；目录由宿主托管并自动清理。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     @contextmanager
     def tempdir(self, prefix: str = ""):
+        """在插件临时目录下创建临时子目录，退出上下文时自动删除。"""
         root = self._gateway.call("storage.ensure_dir", PLUGIN_TEMP_DIRECTORY)
         with tempfile.TemporaryDirectory(prefix=prefix, dir=str(root)) as tmpdir:
             yield tmpdir
 
 
 class _ObjectStorageApi:
+    """对象存储（S3）受控访问接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     @staticmethod
     def _coerce_bytes(data) -> bytes:
+        """把字节、字节数组或字符串统一收敛为 ``bytes``。"""
         if isinstance(data, bytes):
             return data
         if isinstance(data, bytearray):
@@ -433,6 +528,7 @@ class _ObjectStorageApi:
         )
 
     def presigned_put_many(self, specifications: list[dict], *, expires_seconds: int = 900):
+        """批量签发上传地址。"""
         return self._gateway.call('object_storage.presigned_put_many', specifications, expires_seconds=expires_seconds)
 
     def temporary_credentials(
@@ -444,6 +540,7 @@ class _ObjectStorageApi:
         max_size_bytes: int | None = None,
         actions: tuple[str, ...] = (),
     ):
+        """为指定前缀签发短期临时凭据。"""
         return self._gateway.call(
             "object_storage.temporary_credentials",
             prefix,
@@ -454,9 +551,11 @@ class _ObjectStorageApi:
         )
 
     def head(self, key: str):
+        """查询对象元数据（存在性、大小、哈希等）。"""
         return self._gateway.call("object_storage.head", key)
 
     def read(self, key: str, mode: str = "rb", *, max_bytes: int | None = None):
+        """读取对象内容；可限制最大字节数。"""
         return self._gateway.call(
             "object_storage.read",
             key,
@@ -483,38 +582,47 @@ class _ObjectStorageApi:
         )
 
     def write(self, key: str, data, *, content_type: str = "application/octet-stream"):
+        """写入对象；数据自动收敛为 ``bytes``。"""
         return self._gateway.call("object_storage.write", key, self._coerce_bytes(data), content_type=content_type)
 
     def write_immutable(self, key: str, data: bytes, *, expected_sha256: str, content_type: str = "application/octet-stream"):
+        """写入不可变对象；宿主校验 SHA-256 一致后才落盘。"""
         return self._gateway.call("object_storage.write_immutable", key, self._coerce_bytes(data),
             expected_sha256=expected_sha256, content_type=content_type)
 
     def read_immutable(self, key: str, *, expected_sha256: str, expected_size: int):
+        """读取不可变对象；哈希或大小不符时拒绝。"""
         return self._gateway.call("object_storage.read_immutable", key,
             expected_sha256=expected_sha256, expected_size=expected_size)
 
     def read_immutable_many(self, specifications, *, timeout_seconds: float):
-        """Read ordered exact (key, SHA256, size) tuples or fail the whole batch."""
+        """按序读取多组精确 (key, SHA256, size) 对象；任一不符则整批失败。"""
         return self._gateway.call("object_storage.read_immutable_many", specifications,
             timeout_seconds=timeout_seconds)
 
     def tombstone_immutable(self, key: str, *, expected_sha256: str, expected_size: int):
+        """为不可变对象写入墓碑标记（逻辑删除）。"""
         return self._gateway.call("object_storage.tombstone_immutable", key,
             expected_sha256=expected_sha256, expected_size=expected_size)
 
     def compose(self, destination_key: str, sources, *, content_type: str = "application/octet-stream"):
+        """把多个源对象合并为一个目标对象。"""
         return self._gateway.call("object_storage.compose", destination_key, sources, content_type=content_type)
 
     def sha256(self, key: str):
+        """计算对象的 SHA-256 摘要。"""
         return self._gateway.call("object_storage.sha256", key)
 
     def delete(self, key: str):
+        """删除对象。"""
         return self._gateway.call("object_storage.delete", key)
 
     def list(self, prefix: str = ""):
+        """按前缀列出对象。"""
         return self._gateway.call("object_storage.list", prefix)
 
     def upload_file(self, source_path: str, key: str, **kwargs):
+        """读取本地文件内容并上传为对象。"""
         content_type = str(kwargs.get("content_type") or "application/octet-stream")
         payload = Path(source_path).read_bytes()
         return self.write(key, payload, content_type=content_type)
@@ -557,10 +665,14 @@ class _ObjectStorageApi:
 
 
 class _CommandApi:
+    """节点命令执行与输出读取接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def execute_on_node(self, actor_context, node_uuid: str, shell: str, **kwargs):
+        """在指定节点上执行命令。"""
         return self._gateway.call("command.execute_on_node", actor_context, node_uuid, shell, **kwargs)
 
     def get_command_handle(
@@ -569,6 +681,7 @@ class _CommandApi:
         owner_user_id: int | None = None,
         owner=None,
     ):
+        """获取命令执行句柄；校验归属防止越权读取。"""
         return self._gateway.call(
             "command.get_command_handle",
             handle_id,
@@ -576,6 +689,7 @@ class _CommandApi:
             owner=owner,
         )
     async def stream_command_output(self, handle_id: str):
+        """流式读取命令输出分块；宿主返回异步可迭代或字典快照。"""
         result = await self._gateway.call_async("command.stream_command_output", handle_id)
         if result is None:
             return
@@ -608,6 +722,7 @@ class _CommandApi:
         owner_user_id: int | None = None,
         owner=None,
     ):
+        """有界读取命令输出；可等待新数据并限制字节数。"""
         return self._gateway.call(
             "command.read_command_output",
             handle_id,
@@ -619,21 +734,30 @@ class _CommandApi:
 
 
 class _WebhooksApi:
+    """Webhook 地址校验与投递接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def validate_url(self, url: str) -> str:
+        """校验 Webhook 地址是否合规（SSRF 防护）。"""
         return self._gateway.call("webhooks.validate_url", url)
 
     def deliver(self, url: str, payload: dict, **kwargs):
+        """向已校验的 Webhook 地址投递载荷。"""
         return self._gateway.call("webhooks.deliver", url, payload, **kwargs)
 
 
 class _MessagesApi:
+    """站内消息与邮件发送接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def send(self, payload: dict):
+        """发送站内消息。"""
         return self._gateway.call("messages.send", payload)
 
     def send_email(self, payload: dict):
@@ -642,29 +766,42 @@ class _MessagesApi:
 
 
 class _NotificationsApi:
+    """用户通知发送接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def send(self, payload: dict):
+        """发送通知。"""
         return self._gateway.call("messages.send", payload)
 
     def toast(self, user_id: int, message: str, *, level: str = "info", **kwargs):
+        """向用户弹出一条即时提示。"""
         return self.send({"user_id": int(user_id), "message": message, "level": level, **kwargs})
 
 
 class _RealtimeApi:
+    """实时组消息推送接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     async def send_group(self, group_name: str, event: dict):
+        """异步向实时组推送事件。"""
         return await self._gateway.call_async("realtime.send_group", group_name, event)
 
     def send_group_sync(self, group_name: str, event: dict):
+        """同步向实时组推送事件。"""
         return self._gateway.call("realtime.send_group_sync", group_name, event)
 
 
 class _StreamApi:
+    """实时流声明、推送与签票接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def open(self, stream_id: str, *, owner_user_id: int, transport: str = "ws", metadata: dict | None = None, shared: bool = False):
@@ -679,50 +816,67 @@ class _StreamApi:
         )
 
     def push(self, stream_id: str, event_type: str, data: dict, *, seq: int = 0):
+        """向已声明的实时流推送事件。"""
         return self._gateway.call("stream.push", stream_id, event_type, dict(data or {}), seq=int(seq))
 
     def close(self, stream_id: str):
+        """关闭已声明的实时流。"""
         return self._gateway.call("stream.close", stream_id)
 
     def ticket(self, stream_id: str, requester_user_id: int):
+        """为请求用户签发实时流订阅票据。"""
         return self._gateway.call("stream.ticket", stream_id, requester_user_id=int(requester_user_id))
 
 
 class _PaginationApi:
+    """查询集分页辅助接口。"""
+
     @staticmethod
     def paginate(queryset, request, *, default_size: int = 20, max_size: int = 100):
+        """对查询集执行分页并返回四元组结果。"""
         from src.plugin_sdk.helpers import paginate_queryset
         return paginate_queryset(queryset, request, default_size=default_size, max_size=max_size)
 
 
 class _UserPreferencesApi:
+    """用户偏好设置读写接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def list(self, user_id: int, *, namespace: str = "", key: str = ""):
+        """列出用户的偏好项；可按命名空间与键过滤。"""
         return self._gateway.call("user_preferences.list", int(user_id), namespace=namespace, key=key)
 
     def get(self, user_id: int, key: str, default: Any = None, *, namespace: str = "default"):
+        """读取单个偏好项；缺失时返回 ``default``。"""
         rows = self.list(user_id, namespace=namespace, key=key)
         if rows:
             return rows[0].get("value")
         return default
 
     def set(self, user_id: int, key: str, value: Any, *, namespace: str = "default", version: int | None = None):
+        """写入（存在则更新）偏好项；可带版本号做并发控制。"""
         item = {"namespace": namespace, "key": key, "value": value}
         if version is not None:
             item["version"] = int(version)
         return self._gateway.call("user_preferences.upsert", int(user_id), [item])
 
     def delete(self, user_id: int, key: str, *, namespace: str = "default"):
+        """删除指定偏好项。"""
         return self._gateway.call("user_preferences.delete", int(user_id), [{"namespace": namespace, "key": key}])
 
 
 class _TasksApi:
+    """任务入队与生命周期控制接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key: str | None = None, *, delay_seconds: int = 0, coalesce_key: str | None = None):
+        """把任务加入指定队列；支持幂等键、延迟与合并键。"""
         return self._gateway.call(
             "workers.enqueue",
             queue,
@@ -734,29 +888,39 @@ class _TasksApi:
         )
 
     def status(self, task_id: str):
+        """查询任务状态。"""
         return self._gateway.call("tasks.status", task_id)
 
     def cancel(self, task_id: str, *, reason: str = ""):
+        """取消任务；可附取消原因。"""
         return self._gateway.call("tasks.cancel", task_id, reason=reason)
 
 
 class _FilesApi:
+    """文件读写与上传下载票据接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def read(self, filename: str, mode: str = "rb"):
+        """按模式读取文件。"""
         return self._gateway.call("storage.read", filename, mode)
 
     def write(self, filename: str, content, mode: str = "wb"):
+        """按模式写入文件。"""
         return self._gateway.call("storage.write", filename, content, mode)
 
     def exists(self, filename: str) -> bool:
+        """判断文件是否存在。"""
         return bool(self._gateway.call("storage.exists", filename))
 
     def request_download(self, key: str, *, expires_seconds: int = 900):
+        """签发对象下载预签名地址。"""
         return self._gateway.call("object_storage.presigned_get", key, expires_seconds=expires_seconds)
 
     def request_upload(self, key: str, *, expires_seconds: int = 900, content_type: str = "application/octet-stream", max_size_bytes: int | None = None):
+        """签发对象上传预签名地址。"""
         return self._gateway.call(
             "object_storage.presigned_put",
             key,
@@ -767,21 +931,30 @@ class _FilesApi:
 
 
 class _DebugApi:
+    """调试事件与异常源码定位接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def event(self, event_type: str, data: dict | None = None):
+        """上报调试事件。"""
         return self._gateway.call("debug.event", event_type, dict(data or {}))
 
     def source_index_for_exception(self, exc: Exception):
+        """为异常建立源码索引以便定位。"""
         return self._gateway.call("debug.source_index_for_exception", exc)
 
 
 class _LifecycleApi:
+    """插件生命周期记录接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def record(self, lifecycle: str, status: str, *, idempotency_key: str = "", metadata: dict | None = None, error_message: str = ""):
+        """记录一次生命周期状态变化；支持幂等键与元数据。"""
         return self._gateway.call(
             "lifecycle.record",
             lifecycle,
@@ -793,10 +966,14 @@ class _LifecycleApi:
 
 
 class _WorkersApi:
+    """Worker 队列入队与处理器注册接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def enqueue(self, queue: str, task_type: str, payload: dict, idempotency_key: str | None = None, *, delay_seconds: int = 0, coalesce_key: str | None = None):
+        """把任务加入 Worker 队列；支持幂等键、延迟与合并键。"""
         return self._gateway.call(
             "workers.enqueue",
             queue,
@@ -808,6 +985,7 @@ class _WorkersApi:
         )
 
     def register_handler(self, task_type: str, handler, timeout_seconds: int | None = None):
+        """注册任务类型处理器；可设置执行超时。"""
         return self._gateway.call(
             "workers.register_handler",
             task_type,
@@ -816,6 +994,7 @@ class _WorkersApi:
         )
 
     def register_terminal_failure_handler(self, task_type: str, handler):
+        """注册任务终态失败处理器。"""
         return self._gateway.call(
             "workers.register_terminal_failure_handler",
             task_type,
@@ -823,9 +1002,11 @@ class _WorkersApi:
         )
 
     def unregister_handler(self, task_type: str):
+        """注销任务类型处理器。"""
         return self._gateway.call("workers.unregister_handler", task_type)
 
     def list_handlers(self):
+        """列出已注册的处理器。"""
         return self._gateway.call("workers.list_handlers")
 
 
@@ -836,6 +1017,7 @@ class _TelemetryApi:
     """
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def write_metrics(self, stream: str, samples, *, project_id: str = ""):
@@ -867,6 +1049,7 @@ class _PerProcessGpuApi:
     """
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def enable(
@@ -915,21 +1098,30 @@ class _PerProcessGpuApi:
 
 
 class _SchedulerApi:
+    """调度任务注册与管理接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def list_jobs(self):
+        """列出已注册的调度任务。"""
         return self._gateway.call("scheduler.list_jobs")
 
     def register_job(self, spec):
+        """注册调度任务规格。"""
         return self._gateway.call("scheduler.register_job", spec)
 
     def unregister_job(self, job_id: str):
+        """注销指定调度任务。"""
         return self._gateway.call("scheduler.unregister_job", job_id)
 
 
 class _ContainerImagesApi:
+    """容器镜像目录查询接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def list_ready(
@@ -939,6 +1131,7 @@ class _ContainerImagesApi:
         architecture: str = "",
         limit: int = 100,
     ) -> tuple[ContainerImageSummary, ...]:
+        """列出就绪状态的容器镜像摘要。"""
         return self._gateway.call(
             "container_images.list_ready",
             search,
@@ -948,44 +1141,62 @@ class _ContainerImagesApi:
 
 
 class _AuthApi:
+    """认证令牌与双因素验证接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def issue_tokens(self, user_id: int, username: str):
+        """为用户签发访问令牌对。"""
         return self._gateway.call("auth.issue_tokens", user_id, username)
 
     def has_two_factor(self, user_id: int):
+        """查询用户是否已绑定双因素验证。"""
         return self._gateway.call("auth.has_two_factor", user_id)
 
     def two_factor_state(self, user_id: int, purpose: str = "login"):
+        """查询用户指定用途的双因素验证状态。"""
         return self._gateway.call("auth.two_factor_state", user_id, purpose)
 
     def verify_two_factor(self, user_id: int, code: str, purpose: str = "login", method: str = "totp"):
+        """校验用户的双因素验证码。"""
         return self._gateway.call("auth.verify_two_factor", user_id, code, purpose, method)
 
 
 class _GroupsApi:
+    """节点组（集群）查询接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def get(self, group_id: str):
+        """获取单个节点组详情。"""
         return self._gateway.call("groups.get", group_id)
 
     def list(self, **kwargs):
+        """列出节点组。"""
         return self._gateway.call("groups.list", **kwargs)
 
     def nodes(self, group_id: str):
+        """列出节点组内的节点。"""
         return self._gateway.call("groups.nodes", group_id)
 
 
 class _ArtifactsApi:
+    """制品上传与状态查询接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def request_upload(self, actor_context, node_uuid: str, local_path: str, namespace_key: str, **kwargs):
+        """请求把本地制品上传到节点命名空间。"""
         return self._gateway.call("artifacts.request_upload", actor_context, node_uuid, local_path, namespace_key, **kwargs)
 
     def get_upload_status(self, request_id: str, requesting_user_id: int):
+        """查询制品上传请求的状态。"""
         return self._gateway.call("artifacts.get_upload_status", request_id, requesting_user_id)
 
 
@@ -993,6 +1204,7 @@ class _PackagesApi:
     """pip 依赖能力：wheelhouse 构建与中央代理预热（声明 package.install 的插件专用）。"""
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def build_wheelhouse(self, **kwargs):
@@ -1021,16 +1233,22 @@ class _PackagesApi:
 
 
 class _SecretsApi:
+    """Secret 按引用存取接口；不返回明文密钥。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def store_many(self, namespace: str, key: str, items: tuple, *, expires_at=None):
+        """批量存储密钥项。"""
         return self._gateway.call('secrets.store_many', namespace, key, items, expires_at=expires_at)
 
     def resolve_many(self, namespace: str, key: str, keys: tuple[str, ...]):
+        """批量解析密钥项。"""
         return self._gateway.call('secrets.resolve_many', namespace, key, keys)
 
     def delete_many(self, namespace: str, key: str, keys: tuple[str, ...]):
+        """批量删除密钥项。"""
         return self._gateway.call('secrets.delete_many', namespace, key, keys)
 
     def store(
@@ -1042,6 +1260,7 @@ class _SecretsApi:
         metadata: dict | None = None,
         expires_at=None,
     ):
+        """存储单个密钥项。"""
         return self._gateway.call(
             "secrets.store",
             namespace,
@@ -1075,12 +1294,15 @@ class _SecretsApi:
         )
 
     def describe(self, namespace: str, key: str):
+        """查询密钥项的元数据描述（不含明文）。"""
         return self._gateway.call("secrets.describe", namespace, key)
 
     def resolve(self, namespace: str, key: str):
+        """解析单个密钥项。"""
         return self._gateway.call("secrets.resolve", namespace, key)
 
     def delete(self, namespace: str, key: str):
+        """删除单个密钥项。"""
         return self._gateway.call("secrets.delete", namespace, key)
 
     def delete_claim(
@@ -1091,6 +1313,7 @@ class _SecretsApi:
         claim_id: str,
         claim_generation: int,
     ):
+        """按认领令牌与代数删除密钥认领。"""
         return self._gateway.call(
             "secrets.delete_claim",
             namespace,
@@ -1102,22 +1325,30 @@ class _SecretsApi:
 
 
 class _LogApi:
+    """经宿主日志网关的结构化日志接口。"""
+
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def debug(self, message: str, **fields):
+        """写入 debug 级别日志。"""
         return self._gateway.call("log.debug", message, fields)
 
     def info(self, message: str, **fields):
+        """写入 info 级别日志。"""
         return self._gateway.call("log.info", message, fields)
 
     def warning(self, message: str, **fields):
+        """写入 warning 级别日志。"""
         return self._gateway.call("log.warning", message, fields)
 
     def error(self, message: str, **fields):
+        """写入 error 级别日志。"""
         return self._gateway.call("log.error", message, fields)
 
     def exception(self, message: str, **fields):
+        """写入 exception 级别日志（附带异常堆栈）。"""
         return self._gateway.call("log.exception", message, fields)
 
 
@@ -1129,54 +1360,71 @@ class _OpsApi:
     """
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def _call(self, op: str, *args, **kwargs):
+        """把操作名加上 ``ops.`` 前缀后委托给网关。"""
         return self._gateway.call(f"ops.{op}", *args, **kwargs)
 
     def execute_cluster_command(self, group_id: str, shell: str, base_path: str = "/", user_id: int | None = None):
+        """在集群上执行命令。"""
         return self._call("execute_cluster_command", group_id, shell, base_path, user_id)
 
     def execute_command(self, actor_context, group_id: int, shell: str, base_path: str = ""):
+        """以执行者上下文在集群上执行命令。"""
         return self._call("execute_command", actor_context, group_id, shell, base_path)
 
     def get_command_result(self, actor_context, task_uuid: str, max_lines: int = 100):
+        """读取命令任务结果；可限制行数。"""
         return self._call("get_command_result", actor_context, task_uuid, max_lines)
 
     def list_command_history(self, actor_context, group_id: int | None = None, limit: int = 20):
+        """列出命令执行历史。"""
         return self._call("list_command_history", actor_context, group_id, limit)
 
     def create_node(self, actor_context, **kwargs):
+        """创建节点。"""
         return self._call("create_node", actor_context, **kwargs)
 
     def update_node(self, actor_context, **kwargs):
+        """更新节点。"""
         return self._call("update_node", actor_context, **kwargs)
 
     def set_node_auth_restrictions(self, actor_context, node_uuid: str, auth_restrictions: dict):
+        """设置节点认证限制。"""
         return self._call("set_node_auth_restrictions", actor_context, node_uuid, auth_restrictions)
 
     def reset_node_token(self, actor_context, node_uuid: str):
+        """重置节点凭证。"""
         return self._call("reset_node_token", actor_context, node_uuid)
 
     def delete_node(self, actor_context, node_uuid: str):
+        """删除节点。"""
         return self._call("delete_node", actor_context, node_uuid)
 
     def create_file_distribution(self, actor_context, group_id: int, object_name: str, remote_path: str):
+        """创建集群文件分发任务。"""
         return self._call("create_file_distribution", actor_context, group_id, object_name, remote_path)
 
     def distribute_artifact(self, actor_context, artifact: dict, remote_path: str, **kwargs):
+        """分发制品到集群节点。"""
         return self._call("distribute_artifact", actor_context, artifact, remote_path, **kwargs)
 
     def dispatch_node_file_action(self, actor_context, node_uuid: str, operation: str, payload: dict):
+        """派发节点文件操作。"""
         return self._call("dispatch_node_file_action", actor_context, node_uuid, operation, payload)
 
     def dispatch_docker_action(self, actor_context, node_uuid: str, resource: str, operation: str, payload: dict):
+        """派发节点 Docker 操作。"""
         return self._call("dispatch_docker_action", actor_context, node_uuid, resource, operation, payload)
 
     def dispatch_node_action(self, actor_context, node_uuid: str, action: str, payload: dict):
+        """派发通用节点动作。"""
         return self._call("dispatch_node_action", actor_context, node_uuid, action, payload)
 
     def get_node_operation_result(self, actor_context, request_id: str):
+        """查询节点操作结果。"""
         return self._call("get_node_operation_result", actor_context, request_id)
 
     def complete_node_operation(self, actor_context, request_id: str, status: str, result: dict, error: str = ""):
@@ -1188,6 +1436,7 @@ class _HelpApi:
     """提供权限感知的系统与插件帮助检索。"""
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def search(
@@ -1213,6 +1462,7 @@ class _HostProcessApi:
     """宿主侧受控子进程托管接口（需要 ``host.process.managed`` 权限）。"""
 
     def __init__(self, gateway):
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def register_runtime(self, request):
@@ -1275,6 +1525,7 @@ class _GitPushApi:
     """宿主 Git 推送数据面的 Grant 接口（需要 ``host.git.push`` 权限）。"""
 
     def __init__(self, gateway) -> None:
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def issue(self, request: GitPushIssueRequest) -> dict[str, object]:
@@ -1290,6 +1541,7 @@ class _SftpApi:
     """宿主托管 SFTPGo 的临时上传凭据接口（需要 ``host.sftp.upload`` 权限）。"""
 
     def __init__(self, gateway) -> None:
+        """绑定宿主能力网关。"""
         self._gateway = gateway
 
     def issue_upload(self, request: SftpUploadIssueRequest):
@@ -1307,12 +1559,13 @@ class _SftpApi:
 
 @dataclass(eq=False)
 class PluginContext:
-    """Stable SDK facade. The injected gateway is an implementation detail."""
+    """稳定的 SDK 门面；注入的 gateway 属于实现细节。"""
 
     plugin_id: str
     _gateway: InitVar[Any] = field(repr=False)
 
     def __post_init__(self, gateway: Any):
+        """记录网关注入并装配全部能力子接口。"""
         _CONTEXT_GATEWAYS[self] = gateway
         self.settings = _SettingsApi(gateway)
         self.permissions = _PermissionsApi(gateway)
@@ -1388,13 +1641,24 @@ class PluginContext:
         self.agent_tools = AgentToolClient(gateway)
 
     def _bound_gateway(self) -> Any:
+        """返回构造时绑定的宿主能力网关。"""
         return _CONTEXT_GATEWAYS[self]
 
     @property
     def is_api_v2(self) -> bool:
+        """当前上下文是否运行在 API v2 形态下。"""
         return _is_api_v2_gateway(self._bound_gateway())
 
     def call_capability(self, operation: str, *args: object) -> object:
+        """直接调用宿主能力操作（绕过子接口封装）。
+
+        Args:
+            operation: 能力操作名（如 ``"host.process.managed.start"``）。
+            *args: 操作位置参数。
+
+        Returns:
+            宿主返回的操作结果。
+        """
         return self._bound_gateway().call(operation, *args)
 
     # 便捷工具方法 — 委托给 helpers 模块，无需 gateway
@@ -1412,6 +1676,7 @@ class PluginContext:
         return validate_params(request, schema)
 
     def has_permission(self, permission: str) -> bool:
+        """检查当前插件是否被赋予指定权限（支持 ``*`` 与 ``.*`` 通配）。"""
         gateway = self._bound_gateway()
         try:
             if gateway.has_permission(permission):
@@ -1434,6 +1699,7 @@ class PluginContext:
 
     @property
     def explicit_permissions(self) -> frozenset[str]:
+        """插件清单显式声明的权限码集合（不可变）。"""
         gateway = self._bound_gateway()
         try:
             values = gateway.permissions

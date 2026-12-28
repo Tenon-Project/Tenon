@@ -1,4 +1,4 @@
-"""Public command DTOs for plugin node/cluster command ports."""
+"""插件节点/集群命令端口的公开命令 DTO。"""
 
 from src.apps.plugin.ports.command import (  # noqa: F401
     ActorContext,

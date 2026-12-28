@@ -1,4 +1,4 @@
-"""Legacy model field declarations retained only for migration tooling."""
+"""仅为迁移工具保留的旧式模型字段声明。"""
 
 from src.plugin_sdk.database.fields import (
     AutoField,

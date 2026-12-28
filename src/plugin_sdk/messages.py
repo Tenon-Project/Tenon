@@ -1,4 +1,4 @@
-"""Message key constants for plugin API responses."""
+"""插件 API 响应使用的消息键常量。"""
 
 from __future__ import annotations
 

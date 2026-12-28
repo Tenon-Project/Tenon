@@ -1,4 +1,4 @@
-"""Public authenticated HTTP request contract for sandboxed plugins."""
+"""面向沙箱插件的公开认证 HTTP 请求契约。"""
 from __future__ import annotations
 
 import re
@@ -15,6 +15,7 @@ _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
 
 def _required_name(value: object, field_name: str) -> str:
+    """校验并归一化必填标识符名称，非法时抛出 ``ValueError``。"""
     normalized = str(value or "").strip()
     if not _NAME_RE.fullmatch(normalized):
         raise ValueError(f"{field_name} 格式非法")
@@ -22,6 +23,7 @@ def _required_name(value: object, field_name: str) -> str:
 
 
 def _safe_url(value: object) -> str:
+    """校验 URL 为无内嵌凭据、无片段的 HTTP/HTTPS 地址。"""
     normalized = str(value or "").strip()
     parsed = urlsplit(normalized)
     if (
@@ -37,6 +39,8 @@ def _safe_url(value: object) -> str:
 
 @dataclass(slots=True)
 class AuthenticatedHttpRequest:
+    """插件发往宿主的认证 HTTP 请求；构造期完成全部字段校验。"""
+
     plugin_id: str
     egress: str
     method: str
@@ -48,6 +52,7 @@ class AuthenticatedHttpRequest:
     json_body: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        """构造期校验方法、URL、Secret 引用、请求头与查询参数。"""
         self.plugin_id = _required_name(self.plugin_id, "plugin_id")
         self.egress = _required_name(self.egress, "egress")
         method = str(self.method or "").strip().upper()
@@ -102,7 +107,14 @@ class AuthenticatedHttpRequest:
 
 
 class AuthenticatedHttpPort(Protocol):
+    """宿主实现的认证 HTTP 出站端口。"""
+
     def request(self, request: AuthenticatedHttpRequest):
+        """发起一次由宿主注入凭据的认证 HTTP 请求。
+
+        Args:
+            request: 已通过构造期校验的认证 HTTP 请求契约。
+        """
         ...
 
 

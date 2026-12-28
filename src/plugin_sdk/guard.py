@@ -501,7 +501,20 @@ def preflight(
     scope: Mapping[str, object] | None = None,
     reason: str = "",
 ) -> dict[str, object]:
-    """预检并返回结构化结果。"""
+    """预检受控操作并返回结构化结果。
+
+    Args:
+        kind: 受控操作短名（宿主自动补全为 ``plugin:<id>/<kind>``）。
+        payload: 操作载荷。
+        scope: 可选的资源范围引用。
+        reason: 可选的操作原因说明。
+
+    Returns:
+        含 outcome、risk、回执令牌等字段的预检结果字典。
+
+    Raises:
+        NotOwnedKind: 无法确定插件身份或操作他人命名空间时抛出。
+    """
     with _trusted_host_imports():
         from src.apps.core.guard.contracts import GuardIntent
         from src.apps.core.guard.services.entry import GuardEntry
@@ -537,7 +550,21 @@ def submit(
     scope: Mapping[str, object] | None = None,
     reason: str = "",
 ) -> dict[str, object]:
-    """异步发起并返回结构化结果。"""
+    """异步发起受控操作并返回结构化结果。
+
+    Args:
+        kind: 受控操作短名。
+        payload: 操作载荷。
+        idempotency_key: 幂等键，重复提交不会重复发起。
+        scope: 可选的资源范围引用。
+        reason: 可选的操作原因说明。
+
+    Returns:
+        含 outcome、guard_id、status 的结果字典。
+
+    Raises:
+        NotOwnedKind: 无法确定插件身份或操作他人命名空间时抛出。
+    """
     with _trusted_host_imports():
         from src.apps.core.guard.contracts import GuardIntent
         from src.apps.core.guard.services.entry import GuardEntry
@@ -567,7 +594,18 @@ def consume_receipt(
     payload: Mapping[str, object],
     scope: Mapping[str, object] | None = None,
 ) -> None:
-    """核销回执；失败时抛出 ``ReceiptInvalid``。"""
+    """核销回执；失败时抛出 ``ReceiptInvalid``。
+
+    Args:
+        receipt_token: 预检或确认阶段获得的回执令牌。
+        kind: 受控操作短名。
+        payload: 与回执绑定的操作载荷。
+        scope: 可选的资源范围引用。
+
+    Raises:
+        ReceiptInvalid: 回执无效、过期或与载荷不匹配时抛出。
+        NotOwnedKind: 无法确定插件身份或操作他人命名空间时抛出。
+    """
     with _trusted_host_imports():
         from src.apps.core.guard.contracts import ReceiptInvalid as HostReceiptInvalid
         from src.apps.core.guard.services.entry import GuardEntry
@@ -586,7 +624,17 @@ def consume_receipt(
 
 
 def get_status(guard_id: str) -> dict[str, object]:
-    """查询 Guard 状态；只允许访问本插件的 kind。"""
+    """查询 Guard 状态；只允许访问本插件的 kind。
+
+    Args:
+        guard_id: Guard 记录标识。
+
+    Returns:
+        含状态、修订号、风险等级与摘要的状态字典。
+
+    Raises:
+        NotOwnedKind: 记录不属于当前插件命名空间时抛出。
+    """
     with _trusted_host_imports():
         from src.apps.core.guard.services.entry import GuardEntry
 
@@ -609,7 +657,19 @@ def report_result(
     ok: bool,
     detail: Mapping[str, object] | None = None,
 ) -> str:
-    """回报业务执行结果；只允许回报本插件的 kind。"""
+    """回报业务执行结果；只允许回报本插件的 kind。
+
+    Args:
+        guard_id: Guard 记录标识。
+        ok: 业务执行是否成功。
+        detail: 可选的执行明细。
+
+    Returns:
+        宿主回报后的状态字符串。
+
+    Raises:
+        NotOwnedKind: 记录不属于当前插件命名空间时抛出。
+    """
     with _trusted_host_imports():
         from src.apps.core.guard.services.entry import GuardEntry
 
@@ -636,7 +696,21 @@ class _ApprovalBackendClient:
         actor_user_id: int,
         note: str = "",
     ) -> dict[str, object]:
-        """把外部审批结论交回 Guard 落票与推进状态。"""
+        """把外部审批结论交回 Guard 落票与推进状态。
+
+        Args:
+            handle: 宿主签发的外部审批句柄（含 backend_id、external_ref、
+                request_id）。
+            decision: 审批结论。
+            actor_user_id: 作出决策的最终用户 ID。
+            note: 可选的决策备注。
+
+        Returns:
+            宿主落票后的结果字典。
+
+        Raises:
+            NotOwnedKind: 无法确定插件身份时抛出。
+        """
         invocation = _invocation()
         plugin_id = str(invocation.target_plugin_id or "").strip() if invocation else ""
         if not plugin_id:
@@ -665,7 +739,21 @@ def confirm(
     step_up_token: str = "",
     step_up_method: str = "totp",
 ) -> dict[str, object]:
-    """插件 UI 模式完成确认挑战并返回回执。"""
+    """插件 UI 模式完成确认挑战并返回回执。
+
+    Args:
+        challenge_id: 预检阶段获得的挑战标识。
+        phrase: 可选的确认短语（用于加强确认）。
+        step_up_token: 可选的二次验证令牌。
+        step_up_method: 二次验证方式，默认 ``"totp"``。
+
+    Returns:
+        含 guard_id、kind_id、回执令牌与过期时间的字典。
+
+    Raises:
+        GuardDenied: 缺少最终用户或二次验证失败时抛出。
+        NotOwnedKind: 无法确定插件身份时抛出。
+    """
     actor = _actor()
     if actor.user_id is None:
         raise GuardDenied("插件 UI 确认需要一个最终用户")
@@ -762,7 +850,14 @@ def _register_extension(category: str, name: str, func: F) -> F:
 
 
 def executor(kind: str):
-    """注册执行器。"""
+    """注册受控操作的执行器。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "execute", func)
@@ -771,7 +866,14 @@ def executor(kind: str):
 
 
 def invalidator(kind: str):
-    """注册失效检查。"""
+    """注册受控操作的失效检查函数。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "invalidation", func)
@@ -780,7 +882,14 @@ def invalidator(kind: str):
 
 
 def undo(kind: str):
-    """注册撤销函数。"""
+    """注册受控操作的撤销函数。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "undo", func)
@@ -789,7 +898,14 @@ def undo(kind: str):
 
 
 def summary(kind: str):
-    """注册摘要函数。"""
+    """注册受控操作的摘要函数。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "summary", func)
@@ -798,7 +914,14 @@ def summary(kind: str):
 
 
 def preview(kind: str):
-    """注册预览函数。"""
+    """注册受控操作的预览函数。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "preview", func)
@@ -807,7 +930,14 @@ def preview(kind: str):
 
 
 def reviser(kind: str):
-    """注册修订校验函数。"""
+    """注册受控操作的修订校验函数。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "revise", func)
@@ -816,7 +946,14 @@ def reviser(kind: str):
 
 
 def on_terminal(kind: str):
-    """注册终态收敛函数。"""
+    """注册受控操作的终态收敛函数。
+
+    Args:
+        kind: 受控操作短名。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register(kind, "on_terminal", func)
@@ -825,7 +962,14 @@ def on_terminal(kind: str):
 
 
 def scope_reviewers(scope_kind: str):
-    """注册资源范围的审批人解析函数。"""
+    """注册资源范围的审批人解析函数。
+
+    Args:
+        scope_kind: 资源范围类型。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register_extension("scope_reviewers", scope_kind, func)
@@ -834,7 +978,14 @@ def scope_reviewers(scope_kind: str):
 
 
 def scope_viewers(scope_kind: str):
-    """注册资源范围的只读可见者解析函数。"""
+    """注册资源范围的只读可见者解析函数。
+
+    Args:
+        scope_kind: 资源范围类型。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register_extension("scope_viewers", scope_kind, func)
@@ -843,7 +994,14 @@ def scope_viewers(scope_kind: str):
 
 
 def reviewer_source(source_id: str):
-    """注册动态审批人来源。"""
+    """注册动态审批人来源。
+
+    Args:
+        source_id: 审批人来源标识。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register_extension("reviewer_source", source_id, func)
@@ -852,7 +1010,14 @@ def reviewer_source(source_id: str):
 
 
 def assessor(assessor_id: str):
-    """注册风险同步评估器。"""
+    """注册风险同步评估器。
+
+    Args:
+        assessor_id: 评估器标识。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register_extension("assessor", assessor_id, func)
@@ -861,7 +1026,14 @@ def assessor(assessor_id: str):
 
 
 def on_event(event_name: str):
-    """注册 Guard 事件处理函数。"""
+    """注册 Guard 事件处理函数。
+
+    Args:
+        event_name: Guard 事件名称。
+
+    Returns:
+        装饰器函数。
+    """
 
     def decorator(func: F) -> F:
         return _register_extension("event", event_name, func)
@@ -870,7 +1042,14 @@ def on_event(event_name: str):
 
 
 def notify_scope_members_changed(scope: Mapping[str, object] | ScopeRef) -> int:
-    """通知宿主范围成员变化，刷新相关待办索引。"""
+    """通知宿主范围成员变化，刷新相关待办索引。
+
+    Args:
+        scope: 范围引用（映射或 :class:`ScopeRef`）。
+
+    Returns:
+        本次刷新的待办条目数量。
+    """
     if isinstance(scope, ScopeRef):
         scope_kind, scope_id = scope.kind, scope.id
     else:
@@ -889,6 +1068,12 @@ def registered_handlers(
 
     未指定 ``plugin_id`` 时合并所有插件（仅供诊断），插件加载路径必须传入
     明确身份，避免重名 kind 相互覆盖。
+
+    Args:
+        plugin_id: 可选的插件 ID；缺省时合并全部插件。
+
+    Returns:
+        ``{kind: {handler_name: callable}}`` 形式的快照字典。
     """
     if plugin_id is not None:
         return {
@@ -905,7 +1090,14 @@ def registered_handlers(
 def registered_extensions(
     plugin_id: str,
 ) -> dict[str, dict[str, Callable]]:
-    """返回插件登记的范围、审批人来源与评估器扩展。"""
+    """返回插件登记的范围、审批人来源与评估器扩展。
+
+    Args:
+        plugin_id: 插件 ID。
+
+    Returns:
+        ``{category: {name: callable}}`` 形式的扩展快照字典。
+    """
     return {
         category: dict(items)
         for category, items in _EXTENSION_REGISTRY.get(plugin_id, {}).items()

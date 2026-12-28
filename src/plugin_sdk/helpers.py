@@ -228,7 +228,7 @@ def _extract_query_params(request: Any) -> dict[str, Any]:
     if isinstance(data, Mapping):
         params.update(data)
 
-    # request.GET — query string (优先级更高，可覆盖 body)
+    # request.GET — 查询字符串（优先级更高，可覆盖 body）
     get_params = request.GET
     if get_params is not None:
         if isinstance(get_params, Mapping):

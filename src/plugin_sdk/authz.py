@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 
 def _extract_param_from_call(args: tuple[Any, ...], kwargs: Mapping[str, Any], param: str) -> Any:
+    """从调用参数中提取目标资源参数（kwargs 优先，其次请求体）。"""
     if param in kwargs and kwargs[param] is not None:
         return kwargs[param]
     if args:
@@ -37,6 +38,7 @@ def _extract_param_from_call(args: tuple[Any, ...], kwargs: Mapping[str, Any], p
 
 
 def _resolve_context_from_args(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:
+    """从调用参数中解析宿主鉴权上下文（ctx/context 关键字或携带 authz 的对象）。"""
     ctx = kwargs.get("ctx") or kwargs.get("context")
     if ctx is not None:
         return ctx
@@ -50,6 +52,7 @@ def _resolve_context_from_args(args: tuple[Any, ...], kwargs: Mapping[str, Any])
 
 
 def _require_ctx_authz(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:
+    """要求存在宿主鉴权上下文并返回 ``ctx.authz``；缺失时拒绝执行。"""
     ctx = _resolve_context_from_args(args, kwargs)
     if ctx is None or not hasattr(ctx, "authz"):
         raise PermissionError("缺少宿主鉴权上下文 ctx.authz，拒绝执行")

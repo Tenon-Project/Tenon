@@ -1,4 +1,4 @@
-"""Explicit plugin declarations collected without host reflection."""
+"""不依赖宿主反射即可收集的显式插件声明。"""
 
 from __future__ import annotations
 
@@ -9,18 +9,27 @@ from typing import Any, Callable, Dict, List, Optional
 from src.plugin_sdk.hooks import _append_hook
 
 
-# Event names use a dotted namespace (e.g. ``plugin_domain.resource.created``).
-# ``:`` separators are accepted as an alias and normalised to ``.`` so plugins
-# can write whichever style reads better in their manifest.
+# 事件名使用点分隔命名空间（如 ``plugin_domain.resource.created``）。
+# 也接受 ``:`` 分隔符作为别名并归一化为 ``.``，插件在 manifest 中可按
+# 更易读的书写风格任选其一。
 _EVENT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
 
 
 def normalize_event_name(event_name: str) -> str:
-    """Normalise an event name to its canonical dotted form.
+    """把事件名归一化为规范的点分隔形式。
 
-    Strips whitespace, maps ``:`` to ``.``, and validates the shape. Raises
-    ``ValueError`` for empty or malformed names so callers fail fast rather
-    than silently subscribing to the wrong topic.
+    去除首尾空白、把 ``:`` 映射为 ``.`` 并校验形状。事件名为空或
+    非法时抛出 ``ValueError``，让调用方快速失败，而不是静默订阅
+    到错误主题。
+
+    Args:
+        event_name: 原始事件名。
+
+    Returns:
+        归一化后的点分隔事件名。
+
+    Raises:
+        ValueError: 事件名为空或形状非法时抛出。
     """
     name = str(event_name or "").strip().replace(":", ".")
     if not name:
@@ -31,9 +40,10 @@ def normalize_event_name(event_name: str) -> str:
 
 
 class Plugin:
-    """Module-local registry exported as ``plugin`` by an SDK plugin."""
+    """SDK 插件以 ``plugin`` 导出的模块局部注册表。"""
 
     def __init__(self, plugin_id: str):
+        """初始化插件注册表并校验插件 ID。"""
         plugin_id = str(plugin_id or "").strip()
         if not plugin_id:
             raise ValueError("plugin_id is required")
@@ -54,6 +64,7 @@ class Plugin:
         self._frozen = False
 
     def handler(self, name: Optional[str] = None):
+        """注册处理器；可直接装饰函数，或传入名称作参数化装饰器。"""
         if callable(name):
             func = name
             return self._register_handler(func.__name__, func)
@@ -64,6 +75,7 @@ class Plugin:
         return decorator
 
     def lifecycle(self, phase: str):
+        """注册生命周期处理器；``phase`` 仅限 load/unload/enable/disable。"""
         phase = str(phase or "").strip()
         if phase not in {"load", "unload", "enable", "disable"}:
             raise ValueError(f"unsupported lifecycle phase: {phase}")
@@ -78,6 +90,7 @@ class Plugin:
         return decorator
 
     def event(self, name: Optional[str] = None, **kwargs: Any):
+        """注册事件处理器，并同步登记到模块级 Hook 声明。"""
         if callable(name):
             func = name
             return self._register_event_handler(func.__name__, func, **kwargs)
@@ -88,27 +101,34 @@ class Plugin:
         return decorator
 
     def freeze(self):
+        """冻结注册表，之后的注册操作将被拒绝。"""
         self._frozen = True
         return self
 
     @property
     def handlers(self):
+        """已注册处理器的只读映射。"""
         return MappingProxyType(self._handlers)
 
     @property
     def events(self):
+        """已注册事件处理器的只读映射。"""
         return MappingProxyType(self._event_handlers)
 
     def get_handler(self, name: str):
+        """按名称获取处理器，未注册时返回 ``None``。"""
         return self._handlers.get(str(name or "").strip())
 
     def get_event_handler(self, name: str):
+        """按名称获取事件处理器，未注册时返回 ``None``。"""
         return self._event_handlers.get(str(name or "").strip())
 
     def get_lifecycle_handler(self, phase: str):
+        """按阶段获取生命周期处理器，未注册时返回 ``None``。"""
         return self._lifecycle.get(str(phase or "").strip())
 
     def _register_handler(self, name: str, func: Callable):
+        """登记处理器；名称为空或重复时抛出 ``ValueError``。"""
         self._assert_mutable()
         name = str(name or "").strip()
         if not name:
@@ -119,6 +139,7 @@ class Plugin:
         return func
 
     def _register_event_handler(self, name: str, func: Callable, **kwargs: Any):
+        """登记事件处理器并写入 Hook 声明；名称为空或重复时抛错。"""
         self._assert_mutable()
         name = str(name or "").strip()
         if not name:
@@ -153,6 +174,19 @@ class Plugin:
         声明 ``resource_scope``（``"node"`` 或 ``"node_group"``）后，宿主路由器在进入
         插件函数前自动提取 ``resource_param``（缺省自动取 ``node_uuid`` / ``group_id``）
         并完成节点/集群可用性与权限校验，插件开发者无需手写鉴权逻辑。
+
+        Args:
+            path: 路由路径。
+            methods: 允许的 HTTP 方法列表，默认 ``["GET"]``。
+            required_permission: 所需权限码（可选）。
+            resource_scope: 资源范围（``"node"`` / ``"node_group"``，可选）。
+            resource_param: 资源参数名（可选，缺省按 scope 自动推导）。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: 路径为空或 ``resource_scope`` 不受支持时抛出。
         """
         methods = list(methods) if methods else ["GET"]
         path = str(path or "").strip()
@@ -193,7 +227,20 @@ class Plugin:
         resource_param: str = "",
         **kwargs: Any,
     ):
-        """WebSocket 路由声明（支持宿主前置 resource_scope 鉴权）。"""
+        """WebSocket 路由声明（支持宿主前置 resource_scope 鉴权）。
+
+        Args:
+            path: WebSocket 路由路径。
+            required_permission: 所需权限码（可选）。
+            resource_scope: 资源范围（``"node"`` / ``"node_group"``，可选）。
+            resource_param: 资源参数名（可选，缺省按 scope 自动推导）。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: 路径为空或 ``resource_scope`` 不受支持时抛出。
+        """
         path = str(path or "").strip()
         if not path:
             raise ValueError("ws_route path is required")
@@ -223,7 +270,18 @@ class Plugin:
         return decorator
 
     def audit_action(self, action: str, module: str | None = None, **kwargs: Any):
-        """审计动作声明。"""
+        """审计动作声明。
+
+        Args:
+            action: 审计动作标识（如 ``"create_item"``）。
+            module: 所属模块名（可选）。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: 动作标识为空时抛出。
+        """
         action = str(action or "").strip()
         if not action:
             raise ValueError("audit action is required")
@@ -245,7 +303,15 @@ class Plugin:
         return decorator
 
     def model(self, name: str | None = None, fields: dict | None = None, **kwargs: Any):
-        """数据模型声明。"""
+        """数据模型声明。
+
+        Args:
+            name: 模型名（可选，默认使用被装饰类名）。
+            fields: 字段定义字典（可选）。
+
+        Returns:
+            装饰器函数。
+        """
         def decorator(func_or_cls: Any) -> Any:
             self._assert_mutable()
             resolved_name = str(name) if name else func_or_cls.__name__
@@ -264,7 +330,18 @@ class Plugin:
         return decorator
 
     def node_action(self, name: str, needs_signature: bool = False, **kwargs: Any):
-        """节点动作声明。"""
+        """节点动作声明。
+
+        Args:
+            name: 节点动作名称（如 ``"restart_service"``）。
+            needs_signature: 是否需要 HMAC 签名，默认 ``False``。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: 动作名为空时抛出。
+        """
         name = str(name or "").strip()
         if not name:
             raise ValueError("node_action name is required")
@@ -285,7 +362,17 @@ class Plugin:
         return decorator
 
     def scheduler_job(self, schedule: Any = None, **kwargs: Any):
-        """定时任务声明。"""
+        """定时任务声明。
+
+        Args:
+            schedule: cron 表达式（如 ``"*/5 * * * *"``）或间隔秒数。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: 调度表达式为空时抛出。
+        """
         if schedule is None:
             schedule = kwargs.pop("schedule", None)
         if not schedule:
@@ -306,7 +393,17 @@ class Plugin:
         return decorator
 
     def plugin_api(self, name: str, **kwargs: Any):
-        """插件间 API 声明。"""
+        """插件间 API 声明。
+
+        Args:
+            name: API 名称（如 ``"get_config"``）。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: API 名为空时抛出。
+        """
         name = str(name or "").strip()
         if not name:
             raise ValueError("plugin_api name is required")
@@ -326,7 +423,17 @@ class Plugin:
         return decorator
 
     def plugin_hook(self, name: str, **kwargs: Any):
-        """插件间 Hook 声明。"""
+        """插件间 Hook 声明。
+
+        Args:
+            name: Hook 名称（如 ``"on_config_changed"``）。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: Hook 名为空时抛出。
+        """
         name = str(name or "").strip()
         if not name:
             raise ValueError("plugin_hook name is required")
@@ -346,7 +453,19 @@ class Plugin:
         return decorator
 
     def frontend_component(self, component_type: str, **kwargs: Any):
-        """前端组件声明。"""
+        """前端组件声明。
+
+        Args:
+            component_type: 组件类型 — ``page`` / ``widget`` / ``dashboard`` /
+                ``menu_item`` / ``global`` / ``audit_tab`` / ``agent_tool_card``。
+            **kwargs: 组件额外配置（如 ``title``、``icon``、``order`` 等）。
+
+        Returns:
+            装饰器函数。
+
+        Raises:
+            ValueError: 组件类型为空、不受支持或声明了 scripts 时抛出。
+        """
         component_type = str(component_type or "").strip()
         if not component_type:
             raise ValueError("frontend_component type is required")
@@ -384,7 +503,11 @@ class Plugin:
         return decorator
 
     def get_hook_definitions(self) -> Dict[str, List[dict]]:
-        """返回所有 Hook 声明（供 loader 消费）。"""
+        """返回所有 Hook 声明（供 loader 消费）。
+
+        Returns:
+            按类别组织、含 handler 引用的 Hook 声明字典。
+        """
         return {
             "routes": list(self._hook_routes),
             "ws_routes": list(self._hook_ws_routes),
@@ -399,5 +522,6 @@ class Plugin:
         }
 
     def _assert_mutable(self):
+        """注册表已冻结时抛出 ``RuntimeError``。"""
         if self._frozen:
             raise RuntimeError("plugin declaration is frozen")

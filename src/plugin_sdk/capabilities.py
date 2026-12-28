@@ -1,7 +1,7 @@
-"""Stable capability names exposed to Tenon plugins.
+"""向 Tenon 插件暴露的稳定能力名称常量。
 
-Plugins should prefer these constants over handwritten strings when checking
-``ctx.capabilities`` or building manifest ``capabilities`` requirements.
+插件在检查 ``ctx.capabilities`` 或声明 manifest ``capabilities`` 需求时，
+应优先使用这些常量，而不是手写字符串。
 """
 
 from __future__ import annotations

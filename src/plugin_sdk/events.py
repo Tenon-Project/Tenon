@@ -1,4 +1,4 @@
-"""Modern event helpers for the Tenon plugin SDK."""
+"""Tenon 插件 SDK 的现代事件辅助类型。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 @dataclass(frozen=True)
 class PluginEvent:
-    """Normalized event object exposed to SDK handlers."""
+    """面向 SDK 处理函数的规范化事件对象。"""
 
     name: str
     data: Any = None
@@ -18,7 +18,19 @@ class PluginEvent:
 
     @classmethod
     def from_any(cls, event: Any, *, default_name: str = "") -> "PluginEvent":
-        """Normalize host events, dict payloads, or other event-like objects."""
+        """把宿主事件、字典载荷或其他事件样对象规范化为 :class:`PluginEvent`。
+
+        Args:
+            event: 待规范化的事件对象或映射。
+            default_name: 事件缺少名称时使用的默认事件名。
+
+        Returns:
+            规范化后的 :class:`PluginEvent` 实例。
+
+        Raises:
+            TypeError: 事件既不是 :class:`PluginEvent` 也不是映射时抛出。
+            ValueError: 事件名为空时抛出。
+        """
         if isinstance(event, cls):
             return event
 
@@ -46,9 +58,11 @@ class PluginEvent:
 
     @property
     def payload(self):
+        """事件载荷（``data`` 的别名）。"""
         return self.data
 
     def __getitem__(self, key: str):
+        """按已知字段名或原始字典键读取事件内容。"""
         key = str(key)
         if key == "name":
             return self.name
@@ -64,12 +78,14 @@ class PluginEvent:
         raise KeyError(key)
 
     def get(self, key: str, default=None):
+        """读取事件字段，缺失或异常时返回默认值。"""
         try:
             return self[key]
         except Exception:
             return default
 
     def to_dict(self) -> dict[str, Any]:
+        """转换为可 JSON 序列化的标准字典。"""
         payload: dict[str, Any] = {
             "name": self.name,
             "data": self.data,
@@ -82,7 +98,7 @@ class PluginEvent:
 
 @dataclass
 class EventSubscription:
-    """Closeable subscription handle returned by the SDK."""
+    """SDK 返回的可关闭订阅句柄。"""
 
     event_name: str
     _close_callback: Callable[[], Any] = field(repr=False)
@@ -90,6 +106,7 @@ class EventSubscription:
     active: bool = field(default=True, init=False)
 
     def __post_init__(self):
+        """校验事件名与关闭回调的合法性。"""
         event_name = str(self.event_name or "").strip()
         if not event_name:
             raise ValueError("event_name is required")
@@ -99,9 +116,11 @@ class EventSubscription:
 
     @property
     def closed(self) -> bool:
+        """订阅是否已关闭。"""
         return not self.active
 
     def close(self):
+        """关闭订阅；重复调用无副作用。"""
         if not self.active:
             return None
         self.active = False
@@ -110,16 +129,20 @@ class EventSubscription:
     unsubscribe = close
 
     def __enter__(self):
+        """进入同步上下文管理器，返回订阅句柄本身。"""
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        """退出同步上下文时关闭订阅。"""
         self.close()
         return False
 
     async def __aenter__(self):
+        """进入异步上下文管理器，返回订阅句柄本身。"""
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        """退出异步上下文时关闭订阅。"""
         self.close()
         return False
 

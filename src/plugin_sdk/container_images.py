@@ -1,4 +1,4 @@
-"""Public container-image catalog DTOs exposed through the plugin SDK."""
+"""插件 SDK 公开的容器镜像目录 DTO。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ContainerImageSummary:
-    """Read-only summary for a published container image."""
+    """已发布容器镜像的只读摘要。"""
 
     id: str
     name: str

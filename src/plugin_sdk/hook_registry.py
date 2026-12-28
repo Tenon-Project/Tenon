@@ -21,7 +21,7 @@ from typing import Any, Dict, List
 from src.plugin_sdk.hooks import declared_hooks_for_module
 
 
-# Hook type → HookDefinitions field name
+# Hook 类型 → HookDefinitions 字段名
 _HOOK_TYPE_TO_FIELD: Dict[str, str] = {
     "route": "routes",
     "ws_route": "ws_routes",
@@ -35,7 +35,7 @@ _HOOK_TYPE_TO_FIELD: Dict[str, str] = {
     "frontend_component": "frontend_components",
 }
 
-# HookDefinitions field name → manifest dict key
+# HookDefinitions 字段名 → manifest dict 键
 _FIELD_TO_MANIFEST_KEY: Dict[str, str] = {
     "routes": "api_routes",
     "ws_routes": "websocket_routes",
@@ -66,6 +66,7 @@ class HookDefinitions:
     frontend_components: List[dict] = field(default_factory=list)
 
     def count(self) -> int:
+        """返回全部类别 Hook 声明的总数。"""
         return (
             len(self.routes)
             + len(self.ws_routes)

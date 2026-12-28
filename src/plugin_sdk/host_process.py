@@ -38,24 +38,28 @@ _METADATA_IP_STRINGS = frozenset({"169.254.169.254", "169.254.170.2", "fd00:ec2:
 
 
 def _require_non_empty_str(value: object, field_name: str) -> str:
+    """校验非空字符串并去除首尾空白。"""
     if type(value) is not str or not value.strip():
         raise ValueError(f"{field_name} 必须是非空字符串")
     return value.strip()
 
 
 def _require_str(value: object, field_name: str) -> str:
+    """校验值为字符串（允许空串）。"""
     if type(value) is not str:
         raise ValueError(f"{field_name} 必须是字符串")
     return value
 
 
 def _require_str_tuple(value: object, field_name: str) -> tuple[str, ...]:
+    """校验值为字符串元组。"""
     if type(value) is not tuple or any(type(item) is not str for item in value):
         raise ValueError(f"{field_name} 必须是字符串元组")
     return value
 
 
 def _require_env_pairs(value: object, field_name: str) -> tuple[tuple[str, str], ...]:
+    """校验值为 (str, str) 键值元组序列。"""
     if type(value) is not tuple:
         raise ValueError(f"{field_name} 必须是 (key, value) 元组序列")
     for pair in value:
@@ -65,6 +69,7 @@ def _require_env_pairs(value: object, field_name: str) -> tuple[tuple[str, str],
 
 
 def _coerce_str_tuple(value: object, field_name: str) -> tuple[str, ...]:
+    """把列表或元组收敛为字符串元组；``None`` 归一为空元组。"""
     if value is None:
         return ()
     if type(value) not in {list, tuple}:
@@ -76,6 +81,7 @@ def _coerce_str_tuple(value: object, field_name: str) -> tuple[str, ...]:
 
 
 def _coerce_env_pairs(value: object) -> tuple[tuple[str, str], ...]:
+    """把字典或键值序列收敛为排序后的 (str, str) 元组。"""
     if value is None:
         return ()
     if isinstance(value, Mapping):
@@ -98,12 +104,14 @@ def _coerce_env_pairs(value: object) -> tuple[tuple[str, str], ...]:
 
 
 def _require_bounded_int(value: object, field_name: str, *, min_value: int, max_value: int) -> int:
+    """校验值为 [min_value, max_value] 范围内的整数。"""
     if type(value) is not int or not (min_value <= value <= max_value):
         raise ValueError(f"{field_name} 必须是 {min_value}..{max_value} 的整数")
     return value
 
 
 def _require_bounded_timeout(value: object, field_name: str, *, min_value: float, max_value: float) -> float:
+    """校验值为 [min_value, max_value] 范围内的有限数字并转为 float。"""
     if type(value) not in {int, float} or isinstance(value, bool):
         raise ValueError(f"{field_name} 必须是数字")
     numeric = float(value)
@@ -113,12 +121,14 @@ def _require_bounded_timeout(value: object, field_name: str, *, min_value: float
 
 
 def _require_prefix_str(value: object, field_name: str) -> str:
+    """校验非空且不含换行、空字节的字符串。"""
     if type(value) is not str or not value.strip() or "\r" in value or "\n" in value or "\x00" in value:
         raise ValueError(f"{field_name} 必须是不含换行或空字节的非空字符串")
     return value
 
 
 def _validate_wol_mac(value: object) -> str:
+    """校验 MAC 地址格式并归一为大写冒号分隔形式。"""
     if type(value) is not str:
         raise ValueError("mac_address 必须是字符串")
     raw = value.strip()
@@ -131,6 +141,7 @@ def _validate_wol_mac(value: object) -> str:
 
 
 def _validate_ipv4(value: object, field_name: str, *, allow_empty: bool = False) -> str:
+    """校验 IPv4 地址，拒绝未指定、组播、回环、链路本地及云元数据地址。"""
     if type(value) is not str:
         raise ValueError(f"{field_name} 必须是字符串")
     raw = value.strip()
@@ -148,6 +159,7 @@ def _validate_ipv4(value: object, field_name: str, *, allow_empty: bool = False)
 
 
 def _validate_bmc_host(value: object) -> str:
+    """校验 BMC 主机名为 IP 或合法域名，拒绝保留与元数据地址。"""
     if type(value) is not str or not value:
         raise ValueError("bmc_host 必须是非空字符串")
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
@@ -202,6 +214,7 @@ class HostRuntimePackageRegisterRequest:
     manifest: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        """构造期校验包名、版本、架构与 manifest 来源。"""
         _require_non_empty_str(self.name, "name")
         _require_non_empty_str(self.version, "version")
         _require_non_empty_str(self.arch, "arch")
@@ -246,6 +259,7 @@ class HostRuntimePackageListRequest:
     name: str = ""
 
     def __post_init__(self) -> None:
+        """构造期校验名称过滤参数。"""
         _require_str(self.name, "name")
 
     @classmethod
@@ -279,6 +293,7 @@ class HostManagedProcessStartRequest:
     reset_backoff: bool = True
 
     def __post_init__(self) -> None:
+        """构造期校验进程名、运行时、可执行文件与重启策略参数。"""
         _require_non_empty_str(self.process_name, "process_name")
         _require_non_empty_str(self.runtime_name, "runtime_name")
         _require_non_empty_str(self.runtime_version, "runtime_version")
@@ -358,6 +373,7 @@ class HostManagedProcessNameRequest:
     process_name: str
 
     def __post_init__(self) -> None:
+        """构造期校验进程名非空。"""
         _require_non_empty_str(self.process_name, "process_name")
 
 
@@ -388,6 +404,7 @@ class HostManagedProcessListRequest:
     runtime_name: str = ""
 
     def __post_init__(self) -> None:
+        """构造期校验运行时名称过滤参数。"""
         _require_str(self.runtime_name, "runtime_name")
 
     @classmethod
@@ -408,6 +425,7 @@ class HostManagedProcessLogsRequest:
     tail_lines: int = 100
 
     def __post_init__(self) -> None:
+        """构造期校验进程名、日志流与尾随行数。"""
         _require_non_empty_str(self.process_name, "process_name")
         _require_non_empty_str(self.stream, "stream")
         if type(self.tail_lines) is not int or self.tail_lines < 1:
@@ -439,6 +457,7 @@ class HostLoopbackTcpExchangeRequest:
     max_line_bytes: int = 8192
 
     def __post_init__(self) -> None:
+        """构造期校验端口、命令列表与输出界限参数。"""
         _require_bounded_int(self.port, "port", min_value=1024, max_value=65535)
         if type(self.commands) is not tuple or not (1 <= len(self.commands) <= 32):
             raise ValueError("commands 必须是包含 1..32 条命令行的元组")
@@ -497,6 +516,7 @@ class HostManagedProcessExecRequest:
     max_output_bytes: int = 262144
 
     def __post_init__(self) -> None:
+        """构造期校验运行时、可执行文件与超时输出界限。"""
         _require_non_empty_str(self.runtime_name, "runtime_name")
         _require_non_empty_str(self.runtime_version, "runtime_version")
         _require_non_empty_str(self.runtime_arch, "runtime_arch")
@@ -552,6 +572,7 @@ class HostWolSendRequest:
     interface_ip: str = ""
 
     def __post_init__(self) -> None:
+        """构造期校验 MAC、广播地址、端口与网卡 IP。"""
         _validate_wol_mac(self.mac_address)
         _validate_ipv4(self.broadcast_address, "broadcast_address")
         if type(self.port) is not int or self.port not in _WOL_ALLOWED_PORTS:
@@ -588,6 +609,7 @@ class HostIpmiPowerRequest:
     egress: str = "bmc"
 
     def __post_init__(self) -> None:
+        """构造期校验 BMC 主机、凭据、动作与端口超时参数。"""
         _validate_bmc_host(self.bmc_host)
         _require_prefix_str(self.egress, "egress")
         _require_prefix_str(self.username, "username")
@@ -599,6 +621,7 @@ class HostIpmiPowerRequest:
         _require_bounded_timeout(self.timeout_seconds, "timeout_seconds", min_value=1.0, max_value=30.0)
 
     def __repr__(self) -> str:
+        """安全字符串表示；密码字段以掩码呈现，绝不泄漏明文。"""
         return (
             f"{type(self).__name__}(bmc_host={self.bmc_host!r}, username={self.username!r}, "
             f"password='***', action={self.action!r}, port={self.port!r}, "

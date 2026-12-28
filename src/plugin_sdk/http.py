@@ -1,4 +1,4 @@
-"""HTTP request/response types exposed through the plugin SDK."""
+"""插件 SDK 公开的 HTTP 请求/响应类型。"""
 
 from django.http import HttpRequest, HttpResponse, JsonResponse  # noqa: F401
 
