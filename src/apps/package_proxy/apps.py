@@ -1,3 +1,5 @@
+"""pip 中央代理应用的 Django 应用配置。"""
+
 from django.apps import AppConfig
 
 

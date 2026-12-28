@@ -1,3 +1,5 @@
+"""集群定时任务模块的权限项声明：任务读取与管理权限码。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "group_task"

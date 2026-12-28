@@ -1,3 +1,5 @@
+"""集群文件分发模块的 URL 路由表。"""
+
 from django.urls import path
 from src.apps.group.file_send import views
 

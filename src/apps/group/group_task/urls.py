@@ -1,3 +1,5 @@
+"""集群定时任务模块的 URL 路由表。"""
+
 from django.urls import path
 from src.apps.group.group_task import views
 

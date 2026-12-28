@@ -1,3 +1,5 @@
+"""节点组管理模块的 URL 路由表：组管理与联邦入口。"""
+
 from django.urls import path
 from src.apps.group.manager import views
 from src.apps.group.manager import views_federation

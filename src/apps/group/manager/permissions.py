@@ -1,3 +1,5 @@
+"""节点组管理模块的权限项声明：组读写、规则、访问控制与联邦权限码。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "group_manager"

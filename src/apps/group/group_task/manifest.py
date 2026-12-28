@@ -1,3 +1,5 @@
+"""集群定时任务模块的清单声明：路由、权限、调度任务、审批 kind 与消息模板。"""
+
 from src.apps.core.contracts.modules import (
     MessageCategorySpec,
     MessageTemplateSpec,

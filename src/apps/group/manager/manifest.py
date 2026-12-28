@@ -1,3 +1,5 @@
+"""节点组管理模块的清单声明：路由、权限与审批作用域提供者。"""
+
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec
 from src.apps.core.guard.contracts import ScopeProviderSpec
 from src.apps.core.guard.scopes import group_reviewers, group_viewers

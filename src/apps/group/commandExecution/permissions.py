@@ -1,3 +1,5 @@
+"""集群命令执行模块的权限项声明：集群动作分类及其权限码。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "command_execution"

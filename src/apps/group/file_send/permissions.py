@@ -1,3 +1,5 @@
+"""集群文件分发模块的权限项声明：文件读取与执行权限码。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "file_send"

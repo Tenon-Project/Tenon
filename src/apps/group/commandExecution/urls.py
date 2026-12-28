@@ -1,3 +1,5 @@
+"""集群命令执行模块的 URL 路由表。"""
+
 from django.urls import path
 from src.apps.group.commandExecution import views
 

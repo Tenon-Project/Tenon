@@ -1,3 +1,5 @@
+"""集群命令执行模块的数据模型：执行任务与单节点执行结果。"""
+
 import uuid
 from django.db import models
 
@@ -54,6 +56,8 @@ class ClusterExecute(models.Model):
     abort_reason = models.TextField("中止原因", blank=True, default="")
 
     class Meta:
+        """ClusterExecute 的数据库表配置。"""
+
         db_table = "commandExecution_cluster_execute"
 
 
@@ -70,4 +74,6 @@ class ClusterExecuteResult(models.Model):
     stderr_excerpt = models.TextField("stderr前1KB", blank=True, default="")
 
     class Meta:
+        """ClusterExecuteResult 的数据库表配置。"""
+
         db_table = "commandExecution_cluster_executeresult"

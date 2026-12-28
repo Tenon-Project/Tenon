@@ -1,3 +1,5 @@
+"""集群文件分发模块的清单声明：路由、权限、调度任务与审批 kind。"""
+
 from src.apps.core.contracts.modules import (
     ModuleManifest,
     PermissionRequirement,
