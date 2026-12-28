@@ -319,7 +319,7 @@ def test_lite_dockerfile_uses_architecture_neutral_base_and_mirror() -> None:
 
     dockerfile = (ROOT / DOCKERFILE).read_text(encoding="utf-8")
 
-    assert "FROM python:3.11-slim-trixie" in dockerfile
+    assert "FROM python:3.13.18-slim-trixie" in dockerfile
     assert "ARG DEBIAN_MIRROR" in dockerfile
     # 精简部署不编译扩展，不应把 gcc/libpq-dev 带进镜像。
     assert "gcc" not in dockerfile.split("apt-get install")[1].split("\n\n")[0]

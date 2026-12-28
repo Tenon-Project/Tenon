@@ -1,4 +1,4 @@
-FROM python:3.11-slim-trixie
+FROM python:3.13.18-slim-trixie
 LABEL authors="fsj"
 
 EXPOSE 8000
