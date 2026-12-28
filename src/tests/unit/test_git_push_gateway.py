@@ -192,7 +192,7 @@ def test_pack_verifier_rejects_corrupt_trailer():
         verifier.finish()
 
 
-def test_grant_issue_refresh_and_expiry(locmem):
+def test_grant_issue_refresh_and_expiry(locmem, monkeypatch):
     """刷新吊销旧 Token，过期 Token 解析失败。"""
     req = IssueGrantRequest(
         plugin_id="demo",
@@ -210,11 +210,9 @@ def test_grant_issue_refresh_and_expiry(locmem):
     second = issue_grant(req)
     assert resolve_token(first.token) is None
     assert resolve_token(second.token) is not None
-    grants.time.time = lambda: second.grant.expires_at + 1
-    try:
+    with monkeypatch.context() as patch:
+        patch.setattr(grants.time, "time", lambda: second.grant.expires_at + 1)
         assert resolve_token(second.token) is None
-    finally:
-        grants.time.time = __import__("time").time
 
 
 def test_receipt_status_and_lock(locmem):

@@ -99,6 +99,7 @@ def test_stall_detected_from_independent_thread(monkeypatch):
         loop.close()
 
 
+@pytest.mark.django_db(transaction=True)
 async def test_signature_cache_wait_keeps_loop_responsive_and_rejects_replay(monkeypatch):
     """验签等待 Redis 时，其他协程仍能推进，同一消息只能执行一次。"""
     from django.core.cache import cache

@@ -22,7 +22,9 @@ PATH = f"items/{ID}/events"
 @pytest.fixture
 def declared_registry(monkeypatch):
     """预置含流授权声明的插件注册表与上下文，返回 (registry, ctx)。"""
+    from src.apps.plugin import startup
     from src.apps.plugin.core.manager import plugin_manager
+    monkeypatch.setattr(startup, "_plugins_loaded", False)
     registry = plugin_manager.registry
     manifest = {
         "plugin_apis": [{"name": API}],
