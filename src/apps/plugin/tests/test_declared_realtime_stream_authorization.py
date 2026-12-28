@@ -46,6 +46,7 @@ def test_actual_declared_authorizer_uses_system_actor_and_exact_route(declared_r
     registry, ctx = declared_registry
     seen = []
     def authorize(caller, target, api, **kwargs):
+        """桩函数：记录授权调用参数并以 system 身份返回放行。"""
         invocation = get_current_invocation()
         seen.append((caller, target, api, invocation.actor_user_id, kwargs))
         return {"allowed": True}
@@ -62,6 +63,7 @@ def test_actual_declared_authorizer_uses_system_actor_and_exact_route(declared_r
 
 @pytest.mark.parametrize("invalid", [1, "true", None])
 def test_declared_stream_requires_boolean_grant(declared_registry, monkeypatch, invalid):
+    """授权结果非布尔值（整数/字符串/None）时一律拒绝。"""
     registry, _ = declared_registry
     monkeypatch.setattr(registry, "call_plugin_api", Mock(return_value={"allowed": invalid}))
     assert not authorize_declared_stream(current_declared_stream_match(PLUGIN, PATH), PATH, 19)
@@ -119,8 +121,10 @@ def test_declared_sse_real_ticket_revocation_and_metadata_rejected(declared_regi
     view = PluginStreamSSEView.as_view()
     try:
         def ticket():
+            """为当前 actor 签发一次订阅票据。"""
             return adapter.issue_subscription_ticket(PLUGIN, stream_id, actor)
         def request(subscription, *, meta=False, path=PATH):
+            """用票据构造 SSE 订阅请求并调用视图，可选元数据或异路径。"""
             url = urlsplit(subscription.url)
             args = {"ws_ticket": parse_qs(url.query)["ws_ticket"][0]}
             if meta:
@@ -222,6 +226,7 @@ def test_bound_ticket_adapter_uses_live_database_lease_and_exact_invocation(decl
     assert not authority.runtime_stream_lease_active({**binding, "workspace_id": str(uuid4())}, owner_plugin_id=OWNER)
     observed = []
     def authorize(caller, target, api, **kwargs):
+        """桩函数：记录授权调用参数并返回放行。"""
         invocation = get_current_invocation()
         observed.append((caller, target, api, invocation.actor_user_id, kwargs))
         return {"allowed": True}
@@ -231,8 +236,10 @@ def test_bound_ticket_adapter_uses_live_database_lease_and_exact_invocation(decl
     stream = f"plugin/{PLUGIN}/{PATH}"
     adapter.open_stream(PLUGIN, StreamSpec(stream, actor, transport="sse", shared=True))
     def issue():
+        """以当前调用上下文签发绑定票据。"""
         return adapter.issue_subscription_ticket(PLUGIN, stream, actor, workspace_binding=binding)
     def invoke(caller=OWNER, user_id=19):
+        """构造指定调用方与最终用户的调用上下文管理器。"""
         return InvocationContextManager(create_invocation_context(caller_plugin_id=caller, target_plugin_id=PLUGIN,
             capability="plugin.api", callable_name="sample.issue", actor_user_id=user_id))
     try:

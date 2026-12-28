@@ -1,3 +1,4 @@
+"""认证会话并发安全测试：禁用提交与登录设备创建 / 刷新轮换的行锁竞态。"""
 from __future__ import annotations
 
 import threading
@@ -22,11 +23,13 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.security, pyt
 
 
 def _postgres_only() -> None:
+    """仅在 PostgreSQL 下运行（依赖行锁语义），否则跳过。"""
     if connection.vendor != "postgresql":
         pytest.skip("requires PostgreSQL row-lock semantics")
 
 
 def _user(name: str) -> User:
+    """创建一个启用状态的测试用户。"""
     return User.objects.create(
         userName=name,
         realName=name,
@@ -38,6 +41,7 @@ def _user(name: str) -> User:
 
 
 def test_disable_commit_wins_over_waiting_login_device_creation() -> None:
+    """禁用事务持锁期间，等待中的登录设备创建以禁用失败收场，不落设备。"""
     _postgres_only()
     user = _user(f"disable-login-{uuid.uuid4().hex[:10]}")
     stale_user = User.objects.get(id=user.id)
@@ -48,6 +52,7 @@ def test_disable_commit_wins_over_waiting_login_device_creation() -> None:
     failures: list[BaseException] = []
 
     def disable_user() -> None:
+        """持用户行锁置禁用标记，等待登录线程到达锁区后再提交。"""
         close_old_connections()
         try:
             with transaction.atomic():
@@ -63,6 +68,7 @@ def test_disable_commit_wins_over_waiting_login_device_creation() -> None:
             close_old_connections()
 
     def create_device() -> None:
+        """用过期用户对象尝试创建登录设备，验证被禁用拦截。"""
         close_old_connections()
         try:
             if not disable_locked.wait(10):
@@ -102,6 +108,7 @@ def test_disable_commit_wins_over_waiting_login_device_creation() -> None:
 
 
 def test_disable_commit_cannot_be_followed_by_refresh_token_rotation() -> None:
+    """禁用提交后刷新令牌轮换被拒绝，会话保持吊销状态且 jti 不被替换。"""
     _postgres_only()
     user = _user(f"disable-refresh-{uuid.uuid4().hex[:10]}")
     session_id = str(uuid.uuid4())
@@ -126,6 +133,7 @@ def test_disable_commit_cannot_be_followed_by_refresh_token_rotation() -> None:
     failures: list[BaseException] = []
 
     def disable_user() -> None:
+        """持用户行锁置禁用并吊销全部会话，等待刷新线程到达锁区后再提交。"""
         close_old_connections()
         try:
             with transaction.atomic():
@@ -145,6 +153,7 @@ def test_disable_commit_cannot_be_followed_by_refresh_token_rotation() -> None:
             close_old_connections()
 
     def rotate_refresh() -> None:
+        """等待禁用锁区后尝试轮换刷新令牌，验证被吊销拦截。"""
         close_old_connections()
         try:
             if not disable_locked.wait(10):

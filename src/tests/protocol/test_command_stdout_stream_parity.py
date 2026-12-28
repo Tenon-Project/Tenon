@@ -21,12 +21,15 @@ def test_stdout_chunk_handler_publishes_cache_chunk() -> None:
     saved = {}
 
     async def fake_check(self, data):
+        """桩函数：始终放行节点在线检查。"""
         return True
 
     async def fake_get(key):
+        """桩函数：从内存字典读取缓存值。"""
         return saved.get(key)
 
     async def fake_set(key, value, timeout=0):
+        """桩函数：把值写入内存字典模拟缓存。"""
         saved[key] = value
 
     original_check = GroupCommandManager._check

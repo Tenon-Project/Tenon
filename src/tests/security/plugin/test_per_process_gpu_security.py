@@ -40,6 +40,7 @@ class _FakeRpc:
     """记录节点下发的假 RPC。"""
 
     def __init__(self):
+        """初始化调用记录列表。"""
         self.calls = []
 
     def configure_per_proc_gpu(self, node_uuid, **kwargs):
@@ -52,6 +53,7 @@ class _FakeCache:
     """最小内存缓存替身。"""
 
     def __init__(self):
+        """初始化空存储字典。"""
         self.store = {}
 
     def get(self, key, default=None):

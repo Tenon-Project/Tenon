@@ -832,6 +832,7 @@ class NodeBootstrapConcurrencyTests(TransactionBaseTestCase):
         barrier = threading.Barrier(workers)
 
         def _attempt():
+            """同步等待齐所有 worker 后尝试注册，返回成功序列号或失败状态。"""
             close_old_connections()
             barrier.wait(timeout=5)
             try:

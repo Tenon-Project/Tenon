@@ -155,10 +155,11 @@ class LRUCleanupTests(TestCase):
         self.assertTrue(Artifact.objects.filter(pk=artifact.pk).exists())
 
     def test_cleanup_rechecks_new_lock_before_object_delete(self) -> None:
-        """A lock acquired after candidate selection must defeat deletion."""
+        """候选选定后新加的锁必须阻止对象删除。"""
         _over_capacity()
         artifact = _ready_artifact(name="race-lock.whl")
         def lock_during_scan(candidate):
+            """桩函数：扫描期间为候选加锁并返回过期的旧检查结果。"""
             locks.lock_artifact(candidate, holder_kind="admin", holder_id="race-user")
             return False  # stale result of the initial check
         with mock.patch.object(maintenance.locks, "has_any_lock", side_effect=lock_during_scan), \
@@ -171,9 +172,11 @@ class LRUCleanupTests(TestCase):
         self.assertEqual(artifact.status, Artifact.STATUS_READY)
 
     def test_cleanup_rechecks_download_generation_before_object_delete(self) -> None:
+        """候选选定后下载代数变化时按在用引用跳过删除。"""
         _over_capacity()
         artifact = _ready_artifact(name="race-generation.whl")
         def generation_changed(candidate):
+            """桩函数：扫描期间递增下载代数并返回过期的旧检查结果。"""
             Artifact.objects.filter(pk=candidate.pk).update(download_generation=candidate.download_generation + 1)
             return False
         with mock.patch.object(maintenance.locks, "has_any_lock", side_effect=generation_changed), \

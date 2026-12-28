@@ -43,20 +43,24 @@ def users():
 
 
 def invoke(actor, *, delegation=""):
+    """为指定用户构造系统服务调用上下文。"""
     return create_invocation_context("system", "identity-tests", "plugin.route", "verify", actor_user_id=actor.id, delegation_id=delegation)
 
 
 def dispatcher():
+    """构建仅注册 users 插件服务的分发器，并返回审计记录收集列表。"""
     records = []
     return SystemServiceDispatcher(SystemServiceRegistry((USERS_PLUGIN_SERVICE,)), audit_sink=records.append), records
 
 
 def call(dispatch, op, request, *, permitted=True):
+    """以可信插件身份分发一次系统服务操作，可选授予或剥离操作许可。"""
     grants = (SystemOperationGrant("users", op, "tests"),) if permitted else ()
     return dispatch.dispatch(trusted_plugin_invocation_identity("identity-tests"), grants, "users", op, request)
 
 
 def counts(callable_):
+    """执行回调并统计其中实际 SELECT 查询数量（排除事务/SET 语句）。"""
     with CaptureQueriesContext(connection) as ctx:
         result = callable_()
     # Exclude transaction/SET statements but count each actual SELECT; auth version may be combined.
@@ -65,6 +69,7 @@ def counts(callable_):
 
 
 def test_profile_self_summaries_and_permissions_one_current_account_query(users):
+    """自身资料/摘要/权限检查各只产生预期数量的当前账户查询，审计级别为敏感读。"""
     actor, other, membership = users
     dispatch, records = dispatcher()
     with InvocationContextManager(invoke(actor)):
@@ -83,6 +88,7 @@ def test_profile_self_summaries_and_permissions_one_current_account_query(users)
 
 
 def test_routine_reads_never_enqueue_but_sensitive_reads_remain_durable(users, settings):
+    """例行读取不入审计投递队列，敏感读取（含完整资料、越权检查、成员变更）持久化留痕。"""
     from src.apps.audit.models import AuditDelivery
     from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 
@@ -116,6 +122,7 @@ def test_routine_reads_never_enqueue_but_sensitive_reads_remain_durable(users, s
 
 
 def test_same_invocation_revocation_and_role_revocation(users):
+    """同一调用内角色移除与账户禁用立即生效，可见用户列表随之收缩。"""
     actor, other, membership = users
     dispatch, records = dispatcher()
     with InvocationContextManager(invoke(actor,delegation="host-approved-demo")):
@@ -130,6 +137,7 @@ def test_same_invocation_revocation_and_role_revocation(users):
         assert not call(dispatch,"visible.list",VisibleUsersRequest(page=2,page_size=1)).users
         # Bypass model signals deliberately; disable flag must be fresh even in same open invocation.
         def disable():
+            """在独立连接中禁用账户，绕过模型信号以验证快照新鲜度。"""
             close_old_connections()
             try:
                 User.objects.filter(id=actor.id).update(disable=True)
@@ -145,8 +153,10 @@ def test_same_invocation_revocation_and_role_revocation(users):
 
 
 def test_concurrent_invocations_do_not_share_identity_or_acl(users):
+    """并发调用不共享身份与 ACL：管理员与普通用户各自独立判定且审计分离。"""
     actor, other, _membership = users
     def request(user, target, delegated):
+        """在独立线程与连接中完成一次完整读取流程并返回结果与审计。"""
         close_old_connections()
         try:
             dispatch, records = dispatcher()
@@ -232,6 +242,7 @@ def test_database_errors_never_fall_back_to_cached_identity(users):
         assert call(dispatch, "profile.read", CurrentUserProfileRequest()).is_superuser
 
         def fail_account_query(execute, sql, params, many, context):
+            """故障注入：拦截用户表 SELECT 并抛出 OperationalError。"""
             if 'FROM "users"' in sql and sql.lstrip().upper().startswith("SELECT"):
                 raise OperationalError("isolated test account SQL unavailable")
             return execute(sql, params, many, context)
@@ -257,6 +268,7 @@ def test_cold_permission_compile_error_denies_other_user_data(users):
     cache.clear()
 
     def fail_permission_query(execute, sql, params, many, context):
+        """故障注入：拦截权限组关系表查询并抛出 OperationalError。"""
         if 'FROM "perm_user_group"' in sql and 'FROM "users"' not in sql:
             raise OperationalError("isolated test permission SQL unavailable")
         return execute(sql, params, many, context)

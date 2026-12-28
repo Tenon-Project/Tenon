@@ -69,6 +69,7 @@ class TestCallPluginApiPayloadValidation:
     """验证 call_plugin_api 拒绝不可序列化/超限的 payload。"""
 
     def setup_method(self):
+        """为每个测试方法构建带 API 与 Hook 的 registry。"""
         self.registry = _make_registry_with_api_and_hook()
 
     def test_normal_payload_passes(self):
@@ -137,9 +138,11 @@ class TestTriggerPluginHookPayloadValidation:
     """验证 trigger_plugin_hook 同样拒绝不可序列化/超限的 payload。"""
 
     def setup_method(self):
+        """为每个测试方法构建带 API 与 Hook 的 registry。"""
         self.registry = _make_registry_with_api_and_hook()
 
     def test_normal_payload_passes(self):
+        """正常可序列化 payload 通过校验。"""
         with patch.object(self.registry, '_invoke_plugin_callable_sync', return_value={"result": "ok"}):
             result = self.registry.trigger_plugin_hook(
                 "caller-plugin", "target-plugin", "on_data",
@@ -148,6 +151,7 @@ class TestTriggerPluginHookPayloadValidation:
             assert result == {"result": "ok"}
 
     def test_rejects_callable_arg(self):
+        """传入 callable 作为 Hook payload 时被拒绝。"""
         with pytest.raises(ValueError, match="payload 校验失败"):
             self.registry.trigger_plugin_hook(
                 "caller-plugin", "target-plugin", "on_data",
@@ -155,6 +159,7 @@ class TestTriggerPluginHookPayloadValidation:
             )
 
     def test_rejects_callable_kwarg_value(self):
+        """传入 callable 作为 Hook kwargs 值时被拒绝。"""
         with pytest.raises(ValueError, match="payload 校验失败"):
             self.registry.trigger_plugin_hook(
                 "caller-plugin", "target-plugin", "on_data",
@@ -174,6 +179,7 @@ class TestRemovedSdkAdapterCacheSurface:
     """验证 SDK v3 gateway 不会恢复自由 cache 兼容方法。"""
 
     def _make_gateway(self):
+        """构建携带 cache 权限声明的能力网关实例。"""
         from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
         plugin = MagicMock()
         plugin.plugin_id = "test-plugin"
@@ -185,6 +191,7 @@ class TestRemovedSdkAdapterCacheSurface:
         return PluginCapabilityGateway(plugin, manifest)
 
     def test_legacy_cache_methods_are_absent(self):
+        """旧版自由 cache 兼容方法已从网关类型上移除。"""
         gw = self._make_gateway()
         for name in ("_cache_get", "_cache_set", "_cache_add", "_cache_delete"):
             assert name not in type(gw).__dict__
@@ -195,6 +202,7 @@ class TestSdkAdapterPluginCallValidation:
     """验证 SDK adapter 跨插件调用操作的参数验证。"""
 
     def _make_gateway(self):
+        """构建携带跨插件调用权限的能力网关实例。"""
         from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
         plugin = MagicMock()
         plugin.plugin_id = "test-plugin"
@@ -205,31 +213,37 @@ class TestSdkAdapterPluginCallValidation:
         return PluginCapabilityGateway(plugin, manifest)
 
     def test_call_api_rejects_none_plugin_id(self):
+        """插件 id 为 None 时被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_call_api(None, "list")
 
     def test_call_api_rejects_empty_plugin_id(self):
+        """插件 id 为空字符串时被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_call_api("", "list")
 
     def test_call_api_rejects_none_api_name(self):
+        """API 名为 None 时被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_call_api("target", None)
 
     def test_call_api_rejects_int_plugin_id(self):
+        """插件 id 为整数时被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_call_api(42, "list")
 
     def test_call_api_translates_only_standard_sdk_errors(self, monkeypatch):
+        """仅标准 SDK 错误被翻译为脱敏的 PluginUnavailableError，上游细节不外泄。"""
         from src.apps.plugin.base import BasePlugin
         from src.apps.plugin.core.sandbox import PluginExecutionError
         from src.plugin_sdk.errors import PluginUnavailableError
 
         def unavailable(*_args, **_kwargs):
+            """桩函数：抛出带敏感上游细节的沙箱执行错误。"""
             raise PluginExecutionError(
                 "target",
                 "sensitive upstream detail",
@@ -247,14 +261,17 @@ class TestSdkAdapterPluginCallValidation:
         assert "sensitive upstream detail" not in str(captured.value)
 
     def test_delegated_quota_unconfigured_keeps_safe_actionable_type(self, monkeypatch):
+        """委托调用的配额未配置错误被翻译为安全可操作的不可用错误，不泄漏细节。"""
         from src.apps.plugin.base import BasePlugin
         from src.apps.plugin.core.sandbox import PluginSandbox
         from src.plugin_sdk.errors import PluginQuotaUnconfiguredError, PluginUnavailableError
 
         def handler():
+            """桩处理器：抛出配额未配置错误。"""
             raise PluginQuotaUnconfiguredError("sensitive upstream detail")
 
         def unavailable(*_args, **_kwargs):
+            """桩函数：经沙箱安全执行包装上述处理器。"""
             return PluginSandbox().execute_safe("target", handler)
 
         monkeypatch.setattr("src.apps.plugin.core.crash_dump.capture_plugin_error_dump", lambda *a, **kw: None)
@@ -267,6 +284,7 @@ class TestSdkAdapterPluginCallValidation:
         assert captured.value.details == {}
 
     def test_call_api_preserves_untyped_execution_failures(self, monkeypatch):
+        """非标准类型的执行失败原样透传，不被吞掉或改写。"""
         from src.apps.plugin.base import BasePlugin
         from src.apps.plugin.core.sandbox import PluginExecutionError
 
@@ -277,6 +295,7 @@ class TestSdkAdapterPluginCallValidation:
         )
 
         def broken(*_args, **_kwargs):
+            """桩函数：抛出预构造的执行失败对象。"""
             raise failure
 
         monkeypatch.setattr(BasePlugin, "call_plugin_api", broken)
@@ -285,16 +304,19 @@ class TestSdkAdapterPluginCallValidation:
         assert captured.value is failure
 
     def test_trigger_hook_rejects_none_plugin_id(self):
+        """插件 id 为 None 的 Hook 触发被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_trigger_hook(None, "on_data")
 
     def test_trigger_hook_rejects_empty_hook_name(self):
+        """Hook 名为空字符串时被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_trigger_hook("target", "")
 
     def test_trigger_hook_rejects_int_hook_name(self):
+        """Hook 名为整数时被拒绝。"""
         gw = self._make_gateway()
         with pytest.raises(TypeError, match="非空字符串"):
             gw._plugins_trigger_hook("target", 42)

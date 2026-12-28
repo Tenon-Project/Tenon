@@ -51,6 +51,7 @@ class MixedPreheatIndexTests(TransactionTestCase):
         downloaded = []
 
         def page(mirror, name):
+            """桩函数：按镜像返回预置的包索引页，模拟跨镜像查询差异。"""
             seen.append((mirror.pk, name))
             assert mirror.pk != foreign.pk
             if mirror.pk == cuda.pk and name == "numpy":
@@ -69,6 +70,7 @@ class MixedPreheatIndexTests(TransactionTestCase):
             return upstream.FetchResult(parsed, 0.025, mirror.index_url, parsed.files)
 
         def fetch(artifact, *args):
+            """桩函数：模拟下载领取并发布产物，记录下载来源。"""
             downloaded.append((artifact.original_filename, artifact.source_mirror_id, artifact.sha256))
             claim = catalog.claim_download(artifact, holder="fixture")
             assert claim is not None

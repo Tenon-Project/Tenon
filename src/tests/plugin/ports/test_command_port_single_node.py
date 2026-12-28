@@ -71,6 +71,7 @@ def adapter():
 def _patch_node_access():
     """用简化的节点权限与命令能力校验替换真实实现，聚焦端口自身逻辑。"""
     def _ok(self, actor_context, node_uuid, **_kwargs):
+        """桩校验：超管放行，普通用户仅限已授权节点列表。"""
         if actor_context.is_superuser:
             return
         allowed = set(actor_context.allowed_nodes or ())

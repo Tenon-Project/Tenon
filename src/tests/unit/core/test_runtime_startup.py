@@ -77,6 +77,7 @@ def test_runtime_startup_honors_database_access_skip(monkeypatch) -> None:
 
 
 def test_runtime_startup_marker_waits_for_all_initializers_and_retries(monkeypatch):
+    """任一初始化器未成功时不置完成标记，补齐后重试并恰好各执行一次。"""
     from types import SimpleNamespace
     from src.apps.core import runtime_startup
 
@@ -85,6 +86,7 @@ def test_runtime_startup_marker_waits_for_all_initializers_and_retries(monkeypat
     calls = []
     complete = {"screen": False}
     def initialize(label):
+        """桩初始化器：记录调用并按预置完成状态返回结果。"""
         calls.append(label)
         return complete.get(label, True)
     monkeypatch.setattr(runtime_startup.django_apps, "get_app_config",
@@ -99,12 +101,14 @@ def test_runtime_startup_marker_waits_for_all_initializers_and_retries(monkeypat
 
 
 def test_plugin_startup_marker_waits_for_success(monkeypatch):
+    """插件加载失败不置完成标记，重试成功后热重载监控只启动一次。"""
     import pytest
     from src.apps.plugin import startup
 
     monkeypatch.setattr(startup, "_plugins_loaded", False)
     calls = []
     def fail_then_succeed():
+        """桩加载器：首次抛出异常，后续成功。"""
         calls.append("load")
         if calls == ["load"]:
             raise RuntimeError("startup probe failure")

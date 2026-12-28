@@ -83,6 +83,7 @@ class _Field:
     """假模型字段，提供仓储所需的字段协议方法。"""
 
     def __init__(self, name: str, internal_type: str = "CharField"):
+        """记录字段名与内部类型。"""
         self.name = name
         self.internal_type = internal_type
 
@@ -111,6 +112,7 @@ class _Meta:
     """假模型元信息，按字段名提供字段对象。"""
 
     def __init__(self, fields: tuple[str, ...]):
+        """按字段名列表构建字段映射。"""
         self._fields = {name: _Field(name, "IntegerField" if name.endswith("_id") else "CharField") for name in fields}
 
     def get_field(self, name: str):
@@ -122,6 +124,7 @@ class _QuerySet:
     """内存假查询集，支持过滤、计数、排序与切片。"""
 
     def __init__(self, rows, order_calls=None):
+        """保存行数据并共享排序调用记录列表。"""
         self.rows = list(rows)
         self.order_calls = order_calls if order_calls is not None else []
 
@@ -167,6 +170,7 @@ class _Manager:
     """假模型管理器，共享排序调用记录。"""
 
     def __init__(self, rows):
+        """保存行数据并初始化排序调用记录。"""
         self.rows = rows
         self.order_calls = []
 

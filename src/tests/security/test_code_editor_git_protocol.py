@@ -1,4 +1,4 @@
-"""Real Git receive-pack and SSH transport; Gitea provider policy integration is tested separately."""
+"""真实 Git receive-pack 与 SSH 传输测试；Gitea provider 策略集成另行测试。"""
 
 import asyncio, asyncssh, subprocess, tempfile, pathlib, json, os, shlex
 from src.apps.plugin.core.source_edit_adapter import commit_file
@@ -11,6 +11,14 @@ from src.plugin_sdk.errors import (
 
 
 async def _exercise():
+    """搭建真实 Git 裸仓与 SSH 服务端，演练在线编辑的权限、CAS 与竞态场景。
+
+    在临时目录中初始化种子仓库（含二进制、LFS 指针、符号链接、gitlink、
+    大文件等陷阱路径），克隆为裸仓并配置受保护分支钩子，再通过 asyncssh
+    起本地 SSH 服务代理 git-upload-pack / git-receive-pack，逐一验证：
+    获取超时、未授权密钥、只读角色、受保护分支、非法路径拒绝、空文件
+    编辑提交、陈旧 HEAD 冲突、回退/删除竞态与并发 CAS 精确唯一胜者。
+    """
     with tempfile.TemporaryDirectory(prefix="real-git-", dir=".") as t:
         root = pathlib.Path(t).resolve()
         tree = root / "seed"
@@ -18,6 +26,7 @@ async def _exercise():
         tree.mkdir()
 
         def git(cwd, *args, data=None, check=True):
+            """在指定目录执行 git 命令，隔离系统/全局配置，失败时抛出异常。"""
             p = subprocess.run(
                 ["git", *args],
                 cwd=cwd,
@@ -73,16 +82,22 @@ async def _exercise():
         viewpub = viewer.convert_to_public()
 
         class Auth(asyncssh.SSHServer):
+            """按公钥识别开发者/只读访客角色的 SSH 认证服务。"""
+
             def connection_made(self, conn):
+                """记录连接对象供后续设置角色信息。"""
                 self.conn = conn
 
             def begin_auth(self, username):
+                """启用认证流程。"""
                 return True
 
             def public_key_auth_supported(self):
+                """声明支持公钥认证。"""
                 return True
 
             def validate_public_key(self, username, key):
+                """校验用户名与公钥，为开发者/访客连接标记角色。"""
                 if username != "git":
                     return False
                 if key == devpub:
@@ -97,6 +112,7 @@ async def _exercise():
         evidence = []
 
         async def pump_reader(reader, writer, *, eof=True):
+            """在两个流之间搬运数据，连接断开时静默结束。"""
             try:
                 while data := await reader.read(32768):
                     writer.write(data)
@@ -116,6 +132,7 @@ async def _exercise():
                         pass
 
         async def handle(proc):
+            """处理 SSH 会话命令：校验 git 服务命令、角色写权限并注入竞态场景。"""
             argv = shlex.split(proc.command or "")
             if (
                 len(argv) != 2
@@ -178,6 +195,7 @@ async def _exercise():
         )
 
         def cred(key):
+            """把私钥与 known_hosts 打包为凭据 JSON 字符串。"""
             return json.dumps(
                 {
                     "kind": "ssh_key",
@@ -194,6 +212,7 @@ async def _exercise():
             key=developer,
             branch="main",
         ):
+            """经真实 SSH 通道对裸仓执行一次在线文件提交编辑。"""
             return commit_file(
                 url=url,
                 branch=branch,
@@ -212,9 +231,11 @@ async def _exercise():
             )
 
         async def run_edit(**kw):
+            """在线程中运行同步的 edit 以适配异步演练流程。"""
             return await asyncio.to_thread(edit, **kw)
 
         async def reject(label, klass, **kw):
+            """断言 edit 调用抛出预期异常类型，否则判定失败。"""
             try:
                 await run_edit(**kw)
             except klass as exc:
@@ -305,12 +326,14 @@ async def _exercise():
 
 
 def test_real_ssh_git_file_cas_and_permissions(monkeypatch):
+    """真实 SSH Git 编辑全流程通过，且私有凭据与工作树目录全部被清理。"""
     from src.apps.plugin.core import source_edit_adapter
 
     original = source_edit_adapter.tempfile.TemporaryDirectory
     private_directories = []
 
     def record_directory(*args, **kwargs):
+        """记录适配器创建的私有临时目录以便事后校验清理。"""
         directory = original(*args, **kwargs)
         if kwargs.get("prefix") == "sm-code-edit-":
             private_directories.append(pathlib.Path(directory.name))

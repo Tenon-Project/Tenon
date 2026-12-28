@@ -28,6 +28,7 @@ def test_plugin_list_only_discloses_authorized_config_entry(monkeypatch, entry, 
     seen = []
     request = SimpleNamespace()
     def gate(req, permission):
+        """桩函数：按预置授权结果模拟权限校验并记录被查询的权限码。"""
         assert req is request
         seen.append(permission)
         return None if allowed else object()

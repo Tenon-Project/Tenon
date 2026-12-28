@@ -1,4 +1,4 @@
-"""Durable audit acceptance, separate thread, rollback and actual PG crash replay."""
+"""审计持久化投递验收：独立写线程、事务回滚与真实 PG 崩溃重放测试。"""
 from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
@@ -24,6 +24,7 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.skipif(
 
 
 def _event(label="delivery"):
+    """构造一条用于投递测试的审计领域事件。"""
     return DomainEvent(
         event_id=str(uuid4()), event_type="audit.write", occurred_at=timezone.now(),
         actor=None, payload=AuditRecord(action_id=label, action="read", payload={"effect": "read"}),
@@ -31,6 +32,7 @@ def _event(label="delivery"):
 
 
 def test_business_transaction_rolls_back_accepted_audit():
+    """业务事务回滚时已受理的审计投递回执一并回滚；提交后回执保留且可消费。"""
     with override_settings(TENON_AUDIT_DURABLE_DELIVERY=True):
         with pytest.raises(RuntimeError):
             with transaction.atomic():
@@ -48,6 +50,7 @@ def test_business_transaction_rolls_back_accepted_audit():
 
 
 def test_replay_uuid_is_exactly_once_and_preserves_occurrence():
+    """重放同一 UUID 的事件恰好落库一次，且保留原始发生时间。"""
     event = _event()
     delivery.persist([delivery.envelope(event), delivery.envelope(event)])
     assert AuditDelivery.objects.count() == 1
@@ -62,6 +65,7 @@ def test_replay_uuid_is_exactly_once_and_preserves_occurrence():
 
 
 def test_consumer_storage_failure_rolls_back_batch_and_preserves_pending(monkeypatch):
+    """消费端存储失败时整批回滚，待投递行保留以便后续重试。"""
     event = _event()
     delivery.persist([delivery.envelope(event)])
     with monkeypatch.context() as patch:
@@ -75,6 +79,7 @@ def test_consumer_storage_failure_rolls_back_batch_and_preserves_pending(monkeyp
 
 
 def test_concurrent_ack_does_not_wait_for_audit_materialization(monkeypatch):
+    """并发受理回执不等待审计物化；写入线程批量合并提交，ACK 延迟保持低位。"""
     entered = threading.Event()
     release = threading.Event()
     actual_consume = delivery.consume_batch
@@ -135,6 +140,7 @@ def test_concurrent_ack_does_not_wait_for_audit_materialization(monkeypatch):
 
 
 def test_serial_receipts_share_materialization_commits(monkeypatch):
+    """串行提交的回执共享物化提交批次，提交次数少于事件数。"""
     ready = threading.Event()
     drained = threading.Event()
     batches = []
@@ -166,6 +172,7 @@ def test_serial_receipts_share_materialization_commits(monkeypatch):
 
 
 def test_real_process_death_before_ack_replays_atomic_pg_transaction():
+    """真实子进程在回执删除前崩溃后，PG 事务原子回滚且可重放物化。"""
     event = _event()
     delivery.persist([delivery.envelope(event)])
     cfg = connection.settings_dict
@@ -201,6 +208,7 @@ raise SystemExit(90)
 
 
 def test_queue_full_falls_back_to_durable_outbox_without_direct_audit(monkeypatch):
+    """内存队列写满时回退到持久化 outbox，不直接写审计表。"""
     from queue import Full
     runtime = delivery.AuditDeliveryRuntime()
     monkeypatch.setattr(runtime.queue, "put_nowait", lambda _: (_ for _ in ()).throw(Full()))
@@ -211,6 +219,7 @@ def test_queue_full_falls_back_to_durable_outbox_without_direct_audit(monkeypatc
 
 
 def test_acceptance_failure_does_not_ack_and_can_recover(monkeypatch):
+    """受理失败时不确认投递，恢复后可重新提交并成功落库。"""
     release = threading.Event()
     actual_persist = delivery.persist
     monkeypatch.setattr(delivery, "consume_batch", lambda *a, **kw: (release.wait(5), 0)[1])
@@ -232,6 +241,7 @@ def test_acceptance_failure_does_not_ack_and_can_recover(monkeypatch):
 
 
 def test_poison_row_is_retained_and_other_delivery_can_progress():
+    """毒行（超长字段）被隔离并退避重试，不阻塞其他正常投递。"""
     poison = _event("poison")
     valid = _event("healthy")
     row = delivery.envelope(poison)
@@ -249,6 +259,7 @@ def test_poison_row_is_retained_and_other_delivery_can_progress():
 
 
 def test_two_consumers_lock_disjoint_rows_and_commit_once(monkeypatch):
+    """两个消费者锁定互不相交的行集并各提交一次，无重复物化。"""
     events = [_event() for _ in range(64)]
     delivery.persist([delivery.envelope(event) for event in events])
     barrier = threading.Barrier(2)
@@ -278,6 +289,7 @@ def test_two_consumers_lock_disjoint_rows_and_commit_once(monkeypatch):
 
 
 def test_publisher_uses_running_writer_and_restart_drains_pending(monkeypatch):
+    """发布器使用运行中的写线程；进程重启后待投递事件仍被排空物化。"""
     release = threading.Event()
     actual_consume = delivery.consume_batch
 
@@ -311,6 +323,7 @@ def test_publisher_uses_running_writer_and_restart_drains_pending(monkeypatch):
 
 
 def test_drain_command_reports_backlog_without_removing_unconfirmed(monkeypatch):
+    """drain 命令报告积压但不删除未确认投递；到期后才排空。"""
     from io import StringIO
     from django.core.management import call_command, CommandError
     event = _event()
@@ -330,6 +343,7 @@ def test_drain_command_reports_backlog_without_removing_unconfirmed(monkeypatch)
 
 
 def test_malformed_audit_is_not_acknowledged():
+    """格式非法（超长 action_id）的审计不确认投递，抛出长度校验错误。"""
     event = _event("X" * 200)
     with pytest.raises(ValueError, match="declared length"):
         delivery.deliver(event)
@@ -337,6 +351,7 @@ def test_malformed_audit_is_not_acknowledged():
 
 
 def test_transaction_cannot_commit_business_change_if_acceptance_fails_even_when_caught(monkeypatch):
+    """即使捕获了审计受理异常，业务变更仍随事务回滚，不得提交。"""
     # An intentionally swallowed audit exception must still roll back the
     # surrounding transaction (use a direct audit row as a harmless DB marker).
     event = _event()
@@ -353,6 +368,7 @@ def test_transaction_cannot_commit_business_change_if_acceptance_fails_even_when
 
 
 def test_actual_pg_backend_disconnect_before_receipt_never_acks_and_reconnects(monkeypatch):
+    """真实终止 PG 后端连接（INSERT 后 COMMIT 前）时不确认投递，重连后可恢复。"""
     # Deliberately terminate only the dedicated writer's PG session in the
     # isolated localhost test DB, after its real INSERT but before COMMIT.
     assert connection.settings_dict["HOST"] in {"127.0.0.1", "localhost"}

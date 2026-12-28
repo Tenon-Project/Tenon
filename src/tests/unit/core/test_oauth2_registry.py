@@ -45,6 +45,7 @@ class OAuth2RegistryHttpBoundaryTests(SimpleTestCase):
         calls = []
 
         def fake_request(method, url, **kwargs):
+            """桩函数：按 URL 后缀返回预置的令牌/用户信息/邮箱响应。"""
             calls.append((method, url, kwargs))
             if url.endswith("/token"):
                 return _OAuth2Response({"access_token": "access-token"})

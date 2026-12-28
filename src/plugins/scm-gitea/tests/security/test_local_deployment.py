@@ -78,9 +78,11 @@ def test_local_panel_only_accepts_loopback_socket_peers(remote, expected, transp
     calls, messages = [], []
 
     async def inner(scope, receive, send):
+        """桩函数：记录透传到内层应用的 scope。"""
         calls.append(scope)
 
     async def send(message):
+        """桩函数：收集应用发出的协议消息。"""
         messages.append(message)
 
     application = module.LocalOnlyApplication(inner)

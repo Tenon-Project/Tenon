@@ -1,3 +1,4 @@
+"""S3 客户端池化测试：按配置/进程/超时作用域复用客户端并限制缓存规模。"""
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -7,11 +8,14 @@ from src.util import s3Utils
 
 
 def test_s3_client_pool_is_config_process_and_timeout_scoped(monkeypatch):
+    """客户端按配置、进程与超时参数作用域复用，缓存上限与 fork/密钥轮换后重建生效。"""
     import urllib3
     clients=[]; pools=[]
     def create_client(endpoint,**kwargs):
+        """桩函数：记录并返回假 Minio 客户端。"""
         client=SimpleNamespace(endpoint=endpoint,kwargs=kwargs);clients.append(client);return client
     def create_pool(**kwargs):
+        """桩函数：记录并返回假 urllib3 连接池。"""
         pool=SimpleNamespace(**kwargs);pools.append(pool);return pool
     monkeypatch.setattr(s3Utils,'Minio',create_client)
     monkeypatch.setattr(urllib3,'PoolManager',create_pool)

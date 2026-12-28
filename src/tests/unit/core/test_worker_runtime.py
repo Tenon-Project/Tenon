@@ -348,6 +348,7 @@ class WorkerRuntimeTests(TestCase):
                 *,
                 poll_timeout: int,
             ) -> None:
+                """保存队列、handler 集合与轮询超时，不启动真实循环。"""
                 self.queue = queue
                 self.handlers = handlers
                 self.poll_timeout = poll_timeout
@@ -364,6 +365,7 @@ class WorkerRuntimeTests(TestCase):
             """避免测试创建真实线程。"""
 
             def __init__(self, *, target: Callable[[], None], name: str, daemon: bool) -> None:
+                """保存目标函数、线程名与 daemon 标记，不创建真实线程。"""
                 self.target = target
                 self.name = name
                 self.daemon = daemon

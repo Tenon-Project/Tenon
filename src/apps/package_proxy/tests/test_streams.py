@@ -43,15 +43,18 @@ class StreamTests(TestCase):
         seen = []
 
         def handle(request):
+            """模拟镜像 HTTP 端点：首次带鉴权并 302 重定向到 CDN。"""
             seen.append("authorization" in request.headers)
             if len(seen) == 1:
                 return httpx.Response(302, headers={"Location": "https://cdn.example/file.whl"})
             return httpx.Response(200, headers={"Content-Length": "3"}, stream=httpx.ByteStream(b"end"))
 
         def resolve(url, **kwargs):
+            """解析出站 URL 为固定公网地址，模拟 DNS 结果。"""
             scheme, host, port = outbound.origin(url)
             return ResolvedOutboundUrl(host, "8.8.8.8", port, url, scheme)
         def client_for(*args, **kwargs):
+            """返回挂载 MockTransport 的 HTTP 客户端。"""
             return httpx.Client(transport=httpx.MockTransport(handle))
         with (patch.object(outbound, "resolve_outbound_url", side_effect=resolve),
               patch.object(outbound, "client_for", side_effect=client_for)):
@@ -70,15 +73,18 @@ class StreamTests(TestCase):
         visited = []
 
         def resolve(url, **kwargs):
+            """解析出站 URL；rebind.example 指向链路本地地址以模拟 DNS 重绑定。"""
             scheme, host, port = outbound.origin(url)
             address = "169.254.169.254" if host == "rebind.example" else "8.8.8.8"
             return ResolvedOutboundUrl(host, address, port, url, scheme)
 
         def handle(request):
+            """记录访问主机并返回固定内容。"""
             visited.append(request.url.host)
             return httpx.Response(200, headers={"Content-Length": "3"}, stream=httpx.ByteStream(b"end"))
 
         def client_for(*args, **kwargs):
+            """返回挂载 MockTransport 的 HTTP 客户端。"""
             return httpx.Client(transport=httpx.MockTransport(handle))
 
         with (patch.object(outbound, "resolve_outbound_url", side_effect=resolve),
@@ -88,6 +94,7 @@ class StreamTests(TestCase):
         visited.clear()
 
         def redirect(request):
+            """模拟重定向链：先跳公网 CDN，再跳 DNS 重绑定目标。"""
             visited.append(request.url.host)
             target = "https://cdn.example/pkg.whl" if len(visited) == 1 else "https://rebind.example/metadata"
             return httpx.Response(302, headers={"Location": target})
@@ -124,6 +131,7 @@ class StreamTests(TestCase):
         seen = []
 
         def read(artifact, **kwargs):
+            """模拟分块读取：首个镜像断流，切换后正常读完。"""
             seen.append(artifact.source_mirror)
             if artifact.source_mirror == first:
                 yield 3
@@ -132,6 +140,7 @@ class StreamTests(TestCase):
             yield b"end"
 
         def index(mirror, name):
+            """模拟索引页：仅备份镜像提供正确 sha256 摘要。"""
             digest = self.artifact.sha256 if mirror == backup else "0" * 64
             entry = SimpleNamespace(filename="demo.whl", hashes={"sha256": digest}, url=mirror.index_url + "demo.whl")
             return SimpleNamespace(page=SimpleNamespace(files=[entry]))
@@ -160,6 +169,7 @@ class StreamTests(TestCase):
         """合并分块并发布产物。"""
         attempt = self.claim.attempt
         def chunks(*args, **kwargs):
+            """模拟分块生成：中途校验租约容量并拒绝并发下载声明。"""
             yield len(self.data)
             yield self.data[:-3]
             attempt.refresh_from_db()

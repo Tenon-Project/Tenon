@@ -43,6 +43,7 @@ class _FakeChannelsAdapter:
     """记录分组广播调用的假 Channels 适配器。"""
 
     def __init__(self):
+        """初始化广播调用记录列表。"""
         self.calls: list[tuple[str, dict]] = []
 
     def send_to_group_sync(self, group_name: str, event: dict) -> None:

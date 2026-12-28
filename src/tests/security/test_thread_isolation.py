@@ -1,3 +1,11 @@
+"""线程与事件循环隔离安全测试。
+
+验证阻塞型操作不会拖垮事件循环或其他工作队列：诊断快照不泄漏帧变量、
+旧环境变量不放宽嵌入式 worker 上限、单队列阻塞不影响其他队列消费、
+事件循环停滞可从独立线程检出、签名缓存等待期间循环保持响应且拒绝重放、
+认证线程池打满时 WebSocket/SSE 均按失败关闭策略隔离。
+"""
+
 import asyncio
 import json
 import secrets
@@ -16,6 +24,7 @@ from src.apps.workers.runtime import DEFAULT_EMBEDDED_QUEUES, DEFAULT_STANDALONE
 
 
 def test_diagnostic_has_no_frame_values_or_source():
+    """诊断快照只含函数名，不泄漏帧局部变量值或源码。"""
     private_value = "token-" + uuid4().hex
     snapshot = str(thread_locations(threading.get_ident()))
     assert private_value not in snapshot
@@ -24,6 +33,7 @@ def test_diagnostic_has_no_frame_values_or_source():
 
 
 def test_embedded_old_limit_preserves_consumers(monkeypatch):
+    """旧的队列数与并发上限环境变量不再放宽嵌入式 worker 配置。"""
     from src.apps.workers.runtime import get_worker_runtime_snapshot
 
     monkeypatch.setenv("TENON_EMBEDDED_WORKER_QUEUES", "default,plugin-scheduler,other")
@@ -35,6 +45,7 @@ def test_embedded_old_limit_preserves_consumers(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_blocked_execution_does_not_stop_other_queues(monkeypatch):
+    """单个队列上的阻塞任务不会停止其他队列的消费。"""
     from concurrent.futures import ThreadPoolExecutor
     from src.apps.plugin.models import Plugin
 
@@ -74,6 +85,7 @@ def test_blocked_execution_does_not_stop_other_queues(monkeypatch):
 
 
 def test_stall_detected_from_independent_thread(monkeypatch):
+    """事件循环停滞后，独立看门狗线程能检出并记录告警。"""
     loop = asyncio.new_event_loop()
     probe = LoopWatchdog()
     stalled = threading.Event()
@@ -158,6 +170,7 @@ async def test_signature_cache_wait_keeps_loop_responsive_and_rejects_replay(mon
 
 @pytest.mark.asyncio
 async def test_busy_auth_fails_closed_and_sse_isolated(monkeypatch):
+    """认证执行池被占满时 WebSocket 认证失败关闭，SSE 返回可重试的 503。"""
     from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
     from Tenon.sse_asgi import NativeSSEHttpRouter
 
@@ -193,6 +206,7 @@ async def test_busy_auth_fails_closed_and_sse_isolated(monkeypatch):
 
 
 def test_cold_plugin_request_does_not_load_or_grant_public_access(monkeypatch):
+    """冷启动插件请求不触发运行时加载，也不被当作公开路由放行。"""
     from src.apps.plugin.api import plugin_api
     from src.middleware.AuthMiddleware import AuthMiddleware
     manager = plugin_api.plugin_manager
@@ -208,6 +222,7 @@ def test_cold_plugin_request_does_not_load_or_grant_public_access(monkeypatch):
 
 @pytest.mark.parametrize("queue", ["plugin-execution", "plugin-cleanup"])
 def test_worker_lane_ownership(queue):
+    """插件专用 lane 的处理器只允许所属插件访问，跨插件或跨 lane 访问被拒绝。"""
     assert queue in DEFAULT_STANDALONE_QUEUES and queue in DEFAULT_EMBEDDED_QUEUES
     name = "sample." + uuid4().hex
     task_queue.register_handler(name, lambda _: None, owner="sample", lane=queue)
@@ -232,6 +247,7 @@ def test_worker_lane_ownership(queue):
 
 
 def test_worker_defers_loading_handler_and_redirects_old_cleanup(monkeypatch):
+    """插件加载中的处理器不被解析执行；投递到错误 lane 的任务按原 task_id 重定向。"""
     from src.apps.plugin.core.manager import plugin_manager
 
     name = "sample." + uuid4().hex
@@ -253,6 +269,7 @@ def test_worker_defers_loading_handler_and_redirects_old_cleanup(monkeypatch):
 
 
 def test_failed_idempotency_check_preserves_delivery(monkeypatch):
+    """幂等锁检查失败（缓存不可用）时不执行处理器也不确认投递，投递保留待重试。"""
     runner = WorkerRunner("plugin-execution", {})
     handler = Mock()
     monkeypatch.setattr(task_queue, "handler_lane", lambda _: "plugin-execution")
@@ -270,6 +287,7 @@ def test_failed_idempotency_check_preserves_delivery(monkeypatch):
 
 
 def test_foreign_handler_cannot_run_after_registration(monkeypatch):
+    """其他插件入队的任务即使本地注册了同名处理器，也不会被错误执行。"""
     monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", "isolated-" + uuid4().hex)
     name = "sample." + uuid4().hex
     task_id = task_queue.TaskQueue.enqueue("custom", name, {}, producer_plugin_id="other")
@@ -287,6 +305,7 @@ def test_foreign_handler_cannot_run_after_registration(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_disabled_plugin_cannot_consume_stale_registration():
+    """插件被禁用后，其残留的处理器注册不再消费任务。"""
     from src.apps.plugin.models import Plugin
 
     Plugin.objects.create(name="sample", version="1", directory_name="sample", status="disabled")
@@ -303,6 +322,7 @@ def test_disabled_plugin_cannot_consume_stale_registration():
 
 
 def test_unconfirmed_claim_expires_before_redelivery():
+    """未确认的 claim 在租约到期前失效，锁按租约时长过期而非永久占住。"""
     from django.core.cache import cache
     from src.apps.workers.keys import worker_idempotency_key
 
@@ -327,6 +347,7 @@ def test_unconfirmed_claim_expires_before_redelivery():
 @pytest.mark.parametrize("different_id", [False, True])
 @pytest.mark.parametrize("original_dlq", [False, True], ids=["settled", "dlq-replay"])
 def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_receipt(different_id, original_dlq, monkeypatch):
+    """运行中的重复任务保持已认领状态；完成回执丢失后仅重放回执不重复执行。"""
     import hashlib
     from django.core.cache import cache
     from src.apps.workers.keys import worker_idempotency_key, worker_result_key
@@ -390,6 +411,7 @@ def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_re
 
 
 def test_lost_add_response_recovers_only_same_invocation():
+    """add 响应丢失时锁仍生效，且仅同一调用方可续期，他人无法抢占。"""
     from django.core.cache import cache
     from src.util.redis_client import get_redis_client
     from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
@@ -420,6 +442,7 @@ def test_lost_add_response_recovers_only_same_invocation():
 
 
 def test_loading_runtime_does_not_expose_published_routes(monkeypatch):
+    """运行时未就绪的插件不暴露其已声明的 API 路由，请求返回 503。"""
     from src.apps.plugin.api import plugin_api
     manager = plugin_api.plugin_manager
     monkeypatch.setitem(manager.registry._plugins, "pending", object())
