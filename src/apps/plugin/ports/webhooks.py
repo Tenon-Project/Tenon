@@ -47,9 +47,11 @@ class WebhookPort(Protocol):
     """插件出站 Webhook 投递协议（URL 校验与投递）。"""
 
     def validate_url(self, url: str) -> str:
+        """校验目标 URL 合法性并返回规范化后的地址。"""
         ...
 
     def deliver(self, request: WebhookDeliveryRequest) -> WebhookDeliveryResult:
+        """按请求配置执行一次 Webhook 投递并返回结果。"""
         ...
 
 

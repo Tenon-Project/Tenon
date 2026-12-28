@@ -1,9 +1,13 @@
+"""创建节点诊断任务与诊断产物两张表。"""
+
 import django.db.models.deletion
 import uuid
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 NodeDiagnosticJob 与 DiagnosticArtifact 表。"""
+
     dependencies = [("node_manager", "0022_maintenance_preview_item"), ("user_manager", "0001_initial")]
     operations = [
         migrations.CreateModel(name="NodeDiagnosticJob", fields=[

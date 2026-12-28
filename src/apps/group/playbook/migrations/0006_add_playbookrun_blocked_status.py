@@ -1,7 +1,11 @@
+"""为 Playbook 运行状态补充 blocked（等待审批）枚举值。"""
+
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """playbookrun.status 枚举加入 blocked 状态。"""
+
     dependencies = [
         ("playbook", "0005_alter_playbookrunstep_execute"),
     ]

@@ -1,9 +1,12 @@
+"""创建节点远程安装体系：SSH 凭据、安装任务与任务日志三张表。"""
+
 from django.db import migrations, models
 import django.db.models.deletion
 import src.apps.node_manager.models
 
 
 class Migration(migrations.Migration):
+    """创建 NodeSshCredential、NodeInstallTask、NodeInstallTaskLog 及索引约束。"""
 
     dependencies = [
         ("node_manager", "0010_alter_node_group"),

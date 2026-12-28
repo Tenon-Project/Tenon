@@ -4,6 +4,7 @@ import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """创建 Agent 每用户个性化设置表。"""
 
     dependencies = [
         ('agent', '0014_alter_agentrun_idempotency_key_and_more'),

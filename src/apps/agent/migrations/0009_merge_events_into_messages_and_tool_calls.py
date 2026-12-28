@@ -7,6 +7,8 @@
 # `user_id` / `session_id` 会直接报错，而在 RemoveField 之后这些值
 # 已经不存在于模型里——历史归属信息一旦先删就再也取不回来。
 
+"""存储结构性合并：事件表并入消息表、审计表并入工具调用表。"""
+
 import django.db.models.deletion
 from django.db import migrations, models
 
@@ -80,6 +82,7 @@ def noop_reverse(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """事件表并入消息表、审计表并入工具调用表的结构性合并迁移。"""
 
     dependencies = [
         ('agent', '0008_remove_agentartifact_agent_artifact_session_path_uq_and_more'),

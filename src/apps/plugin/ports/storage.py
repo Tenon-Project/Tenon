@@ -167,9 +167,11 @@ class StoragePort(Protocol):
         content_type: str,
         max_size_bytes: int,
     ) -> PresignedPutResult:
+        """为单个对象签发预签名 PUT 上传凭据。"""
         ...
 
     def presigned_put_urls(self, plugin_id: str, specifications: tuple[PresignedPutSpec, ...], *, expires_seconds: int) -> tuple[PresignedPutResult, ...]:
+        """批量签发预签名 PUT 上传凭据。"""
         ...
 
     def temporary_credentials(
@@ -182,6 +184,7 @@ class StoragePort(Protocol):
         max_size_bytes: int,
         actions: Tuple[str, ...] = (),
     ) -> TemporaryCredentialsResult:
+        """签发限定前缀与动作范围的临时对象存储凭据。"""
         ...
 
     def read_object(
@@ -191,4 +194,5 @@ class StoragePort(Protocol):
         *,
         max_bytes: int | None = None,
     ) -> bytes:
+        """读取插件命名空间下的对象内容，可限制最大字节数。"""
         ...

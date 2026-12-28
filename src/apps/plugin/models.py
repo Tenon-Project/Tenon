@@ -1,3 +1,5 @@
+"""插件系统核心数据模型：插件主体、事件、动作、前端组件、设置、权限、密钥与生命周期等。"""
+
 import uuid
 
 from django.db import models
@@ -6,6 +8,8 @@ from src.apps.user_manager.models import User
 
 
 class Plugin(models.Model):
+    """插件主体：清单、状态、权限、沙箱与安装来源等核心信息。"""
+
     STATUS_CHOICES = [
         ('enabled', '已启用'),
         ('disabled', '已禁用'),
@@ -53,7 +57,7 @@ class Plugin(models.Model):
 
 
 class PluginStreamAuthorizationContract(models.Model):
-    """Host-owned, monotonic protection identity for a loaded plugin stream."""
+    """宿主持有的已加载插件实时流的单调保护身份契约。"""
 
     plugin = models.OneToOneField(Plugin, on_delete=models.CASCADE, primary_key=True,
                                   related_name="stream_authorization_contract")
@@ -64,7 +68,7 @@ class PluginStreamAuthorizationContract(models.Model):
 
 
 class PluginDedicatedQueueGrant(models.Model):
-    """Host-managed exact allocation of a reserved worker or scheduler lane."""
+    """宿主管理的预留 Worker / Scheduler 通道的精确分配授权。"""
 
     owner_plugin_id = models.CharField(max_length=100)
     kind = models.CharField(max_length=16, choices=(("worker", "Worker"), ("scheduler", "Scheduler")))
@@ -83,10 +87,10 @@ class PluginDedicatedQueueGrant(models.Model):
 
 
 class PluginSourceMutationGrant(models.Model):
-    """Host-reviewed owner for each narrowly scoped Git mutation port.
+    """宿主审查授权的窄范围 Git 变更端口归属。
 
-    This is host policy, separate from a plugin's manifest/permission approval.
-    Plugin API and data-model registration cannot create these records.
+    这是宿主策略，独立于插件 manifest / 权限审批；
+    插件 API 与数据模型注册不能创建这些记录。
     """
 
     owner_plugin_id = models.CharField(max_length=100)
@@ -105,7 +109,7 @@ class PluginSourceMutationGrant(models.Model):
 
 
 class PluginRouteExecutionGrant(models.Model):
-    """Host-only exact route allocation to the bounded slow-response lane."""
+    """宿主独占的、分配到有界慢响应通道的精确路由授权。"""
 
     owner_plugin_id = models.CharField(max_length=100)
     route_path = models.CharField(max_length=255)
@@ -120,7 +124,7 @@ class PluginRouteExecutionGrant(models.Model):
 
 
 class PluginRuntimePackageGrant(models.Model):
-    """A host-approved exact runtime owner for lease-bound package credentials."""
+    """宿主审批的、绑定租约的运行时包凭据精确归属。"""
 
     owner_plugin_id = models.CharField(max_length=100, unique=True)
 
@@ -141,6 +145,8 @@ class PluginHostGrantInstallation(models.Model):
         db_table = "plugin_host_grant_installation"
 
 class PluginEvent(models.Model):
+    """插件事件定义：事件名、描述与载荷数据格式。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name='events')
     event_name = models.CharField("事件名", max_length=200)
@@ -154,6 +160,8 @@ class PluginEvent(models.Model):
 
 
 class PluginEventHandler(models.Model):
+    """插件事件处理注册：事件名到处理函数路径的映射。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name='event_handlers')
     event_name = models.CharField("事件名", max_length=200)
@@ -166,6 +174,8 @@ class PluginEventHandler(models.Model):
 
 
 class PluginNodeAction(models.Model):
+    """插件节点动作定义：动作名、签名要求与载荷数据格式。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name='node_actions')
     action_name = models.CharField("动作名", max_length=200)
@@ -180,6 +190,8 @@ class PluginNodeAction(models.Model):
 
 
 class PluginFrontendComponent(models.Model):
+    """插件前端组件注册：页面、小组件、仪表盘模块、标签页、菜单项与配置页。"""
+
     COMPONENT_TYPE_CHOICES = [
         ('page', '页面'),
         ('widget', '小组件'),
@@ -207,6 +219,8 @@ class PluginFrontendComponent(models.Model):
 
 
 class PluginSettingDefinition(models.Model):
+    """插件设置项定义：键、类型、默认值、验证规则与 UI 元数据。"""
+
     DATA_TYPE_CHOICES = [
         ('str', '字符串'),
         ('int', '整数'),
@@ -239,6 +253,8 @@ class PluginSettingDefinition(models.Model):
 
 
 class PluginPermissionDefinition(models.Model):
+    """插件权限项定义：权限名、多语言描述、风险等级与作用域。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name='permission_definitions')
     permission = models.CharField("权限名", max_length=160, unique=True)
@@ -261,6 +277,8 @@ class PluginPermissionDefinition(models.Model):
 
 
 class PluginAuditActionDefinition(models.Model):
+    """插件审计动作定义：动作、模块与描述。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name='audit_action_definitions')
     action = models.CharField("审计动作", max_length=120)
@@ -277,6 +295,8 @@ class PluginAuditActionDefinition(models.Model):
 
 
 class PluginSchemaVersion(models.Model):
+    """插件业务 Schema 版本记录：版本、校验和与应用状态。"""
+
     STATUS_CHOICES = [
         ("applied", "已应用"),
         ("failed", "失败"),
@@ -301,6 +321,8 @@ class PluginSchemaVersion(models.Model):
 
 
 class PluginSecret(models.Model):
+    """插件宿主密钥：按命名空间存储的加密值及原子声明、指纹与生命周期字段。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name="secrets")
     namespace = models.CharField("命名空间", max_length=120, default="default")
@@ -348,7 +370,7 @@ class PluginSecret(models.Model):
 
 
 class PluginNotificationDelivery(models.Model):
-    """Durable idempotency fact for Host-managed plugin site notifications."""
+    """宿主托管插件站内通知的持久幂等投递事实。"""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(
@@ -384,6 +406,8 @@ class PluginNotificationDelivery(models.Model):
 
 
 class PluginDevTraceSession(models.Model):
+    """插件开发调试 Trace 会话：调试范围、脱敏级别与过期控制。"""
+
     STATUS_CHOICES = [
         ("active", "活跃"),
         ("closed", "已关闭"),
@@ -425,6 +449,8 @@ class PluginDevTraceSession(models.Model):
 
 
 class PluginUserPreference(models.Model):
+    """插件用户偏好：按用户与命名空间存储的键值配置。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name="user_preferences")
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="plugin_preferences")
@@ -448,6 +474,8 @@ class PluginUserPreference(models.Model):
 
 
 class PluginInstallSnapshot(models.Model):
+    """插件安装回滚快照：版本、清单、权限与前端资源摘要。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name="install_snapshots")
     version = models.CharField("版本号", max_length=80)
@@ -468,6 +496,8 @@ class PluginInstallSnapshot(models.Model):
 
 
 class PluginBuildArtifact(models.Model):
+    """插件构建产物元数据：包哈希、签名验证、SBOM 与 Source Map 索引。"""
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name="build_artifacts")
     package_hash = models.CharField("插件包 SHA-256", max_length=128)
@@ -486,6 +516,8 @@ class PluginBuildArtifact(models.Model):
 
 
 class PluginLifecycleRun(models.Model):
+    """插件生命周期执行记录：阶段、状态、幂等键与回滚结果。"""
+
     STATUS_CHOICES = [
         ("pending", "待执行"),
         ("running", "执行中"),
@@ -517,6 +549,8 @@ class PluginLifecycleRun(models.Model):
 
 
 class PluginLifecycleHistory(models.Model):
+    """插件生命周期历史归档：执行完成后的持久化历史记录。"""
+
     STATUS_CHOICES = PluginLifecycleRun.STATUS_CHOICES
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -544,6 +578,8 @@ class PluginLifecycleHistory(models.Model):
 
 
 class PluginDevtoolsJob(models.Model):
+    """插件开发者工具任务：校验、测试、分析与性能画像的异步执行记录。"""
+
     JOB_CHOICES = [
         ("validate", "校验"),
         ("test", "测试"),

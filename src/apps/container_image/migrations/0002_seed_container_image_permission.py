@@ -27,6 +27,7 @@ def unseed_permission(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
+    """容器镜像权限种子迁移（已失效，保留为空操作维持迁移链）。"""
 
     dependencies = [
         ('permission_manager', '0002_initial'),

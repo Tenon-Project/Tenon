@@ -1,3 +1,5 @@
+"""创建插件宿主密钥表，按命名空间存储加密 Secret。"""
+
 import uuid
 
 import django.db.models.deletion
@@ -5,6 +7,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 PluginSecret 表及唯一约束与索引。"""
+
     dependencies = [
         ('plugin', '0013_plugin_icon'),
     ]

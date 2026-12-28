@@ -1,3 +1,5 @@
+"""WebSocket JWT / ws_ticket 认证中间件：握手认证与每条入站消息的身份重验。"""
+
 from urllib.parse import parse_qs
 import math
 import time
@@ -60,6 +62,7 @@ def _apply_authenticated_scope(scope: dict, payload: TokenPayload, principal: Au
 
 
 async def refresh_websocket_authentication(scope: dict) -> str:
+    """刷新连接身份；认证后端繁忙（RealtimeBusy）时返回 unavailable。"""
     try:
         return await _refresh_identity(scope)
     except RealtimeBusy:

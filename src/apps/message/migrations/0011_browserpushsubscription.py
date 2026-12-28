@@ -1,8 +1,12 @@
+"""创建浏览器消息推送订阅表，存储 Web Push 凭据。"""
+
 from django.db import migrations, models
 import django.db.models.deletion
 
 
 class Migration(migrations.Migration):
+    """创建 BrowserPushSubscription 表。"""
+
     dependencies = [
         ('message', '0010_message_correlation_key_usermessage_resolution_state_and_more'),
     ]

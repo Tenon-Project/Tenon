@@ -1,4 +1,4 @@
-"""Host adapter for capability-only SDK plugins."""
+"""能力型 SDK 插件的宿主适配器：把公开 SDK 调用桥接到宿主受控能力。"""
 
 from __future__ import annotations
 
@@ -192,6 +192,7 @@ def _coerce_gpu_process_actor(value: object) -> object:
 
 
 def _raise_stable_plugin_call_error(error: PluginExecutionError) -> None:
+    """把插件执行错误映射为 SDK 稳定错误类型后重新抛出。"""
     error_class = _PLUGIN_CALL_ERROR_TYPES.get(error.error_type)
     if error_class is None:
         raise error
@@ -204,25 +205,34 @@ def _raise_stable_plugin_call_error(error: PluginExecutionError) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _SecretOperationPlan:
+    """一次 Secret 操作的执行计划：请求、最终用户与延迟执行体。"""
+
     request: object
     actor_id: int | None
     execute: Callable[[], object]
 
 
 class _SecretAttemptRateLimitError(PermissionError):
+    """Secret 操作尝试次数超限；携带是否需要写审计的标记。"""
+
     def __init__(self, message: str, *, audit_event: bool):
+        """初始化限流错误并记录审计标记。"""
         super().__init__(message)
         self.audit_event = audit_event
 
 
 class _NotificationAttemptRateLimitError(PermissionError):
+    """通知投递尝试次数超限；携带审计标记与可选的投递声明。"""
+
     def __init__(self, message: str, *, audit_event: bool, audit_claim=None):
+        """初始化限流错误并记录审计标记与投递声明。"""
         super().__init__(message)
         self.audit_event = audit_event
         self.audit_claim = audit_claim
 
 
 def _safe_secret_audit_name(value: object, *, max_len: int) -> str:
+    """校验审计名称为受限 ASCII 字符集，非法时返回占位符。"""
     if (
         type(value) is str
         and 1 <= len(value) <= max_len
@@ -234,6 +244,7 @@ def _safe_secret_audit_name(value: object, *, max_len: int) -> str:
 
 
 def _secret_audit_resource_id(plugin_id: str, namespace: str, key: str) -> str:
+    """用 HMAC 派生 Secret 资源的不可逆审计标识，避免明文泄漏。"""
     from django.conf import settings
 
     audit_key = hmac.new(
@@ -262,7 +273,7 @@ def _audit_secret_access(
     attempts_truncated: bool = False,
     batch_keys: tuple[str, ...] = (),
 ) -> None:
-    """Persist a structured, redacted Host audit in the caller's transaction."""
+    """在调用方事务内持久化结构化、已脱敏的宿主 Secret 访问审计。"""
     with trusted_internal_imports():
         from src.apps.audit.repositories.audit_repository import AuditRepository
         from src.apps.core.audit.actions import write_registered_audit
@@ -300,9 +311,10 @@ def _audit_secret_access(
 
 
 class PluginCapabilityGateway:
-    """Allowlisted bridge from the public SDK to host capabilities."""
+    """公开 SDK 到宿主能力的白名单桥接网关。"""
 
     def __init__(self, plugin: "SdkPluginAdapter", manifest: dict):
+        """绑定所属插件与清单，初始化出口策略、限速窗口与各端口实例。"""
         self._plugin = plugin
         self._manifest = dict(manifest or {})
         self._egress = {
@@ -339,11 +351,12 @@ class PluginCapabilityGateway:
 
     @property
     def is_api_v2(self) -> bool:
+        """清单声明的宿主 API 版本是否为 v2。"""
         return self._manifest.get("api_version") == 2
 
     @property
     def permissions(self) -> frozenset[str]:
-        """Expose only the Host-computed effective Runtime permissions."""
+        """只暴露宿主计算后的有效 Runtime 权限集合。"""
         context = self._plugin.context
         capability_set = context.capability_set
         raw_permissions = (
@@ -489,7 +502,7 @@ class PluginCapabilityGateway:
             bucket.append(now)
 
     def _check_secret_attempt_rate(self) -> None:
-        """Bound every Secret attempt, including calls rejected before DTO preparation."""
+        """限制每一次 Secret 尝试，包括在 DTO 组装前就被拒绝的调用。"""
 
         with self._rate_lock:
             try:
@@ -504,7 +517,7 @@ class PluginCapabilityGateway:
             self._secret_attempt_limit_reported = False
 
     def _check_notification_attempt_rate(self):
-        """Reserve one attempt in the Host-wide notification window."""
+        """在宿主全局通知窗口中预约一次投递尝试。"""
 
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import (
@@ -522,11 +535,13 @@ class PluginCapabilityGateway:
                 ) from exc
 
     def _require_exact_plugin_permission(self, permission: str) -> None:
+        """要求插件持有显式权限（或通配权限），否则拒绝。"""
         values = self.permissions
         if permission not in values and "*" not in values:
             raise PermissionError(f"插件缺少显式权限: {permission}")
 
     def _build_handlers(self) -> MappingProxyType:
+        """构建操作名到宿主能力处理函数的冻结映射表。"""
         return MappingProxyType({
             "packages.build_wheelhouse": self._packages_build_wheelhouse,
             "packages.preheat": self._packages_preheat,
@@ -736,6 +751,7 @@ class PluginCapabilityGateway:
         })
 
     def call(self, operation: str, *args, **kwargs):
+        """同步分发宿主能力调用：外部副作用前置校验后路由到处理函数。"""
         secret_attempt = type(operation) is str and operation.startswith("secrets.")
         if not secret_attempt:
             assert_external_side_effect_allowed(operation)
@@ -762,9 +778,11 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _deny_unknown_secret_operation(operation: object):
+        """拒绝未登记的 Secret 操作名。"""
         raise PermissionError(f"插件无权调用宿主 Secret 能力: {type(operation).__name__}")
 
     async def call_async(self, operation: str, *args, **kwargs):
+        """异步分发：跨插件调用与事件发布走异步路径，其余委托同步分发。"""
         if operation in ("plugins.call_api", "plugins.trigger_hook", "events.publish", "events.publish_strict"):
             assert_external_side_effect_allowed(operation)
             with host_runtime_context():
@@ -779,16 +797,19 @@ class PluginCapabilityGateway:
         return result
 
     def has_permission(self, permission: str) -> bool:
+        """查询插件上下文是否持有指定权限。"""
         context = self._plugin.context
         return bool(context and context.has_permission(permission))
 
     def _settings_get(self, key, default=None):
+        """读取插件设置项；key 必须为字符串。"""
         # 插件传入的 key 不受信任，非字符串会让下游的设置表查询行为不可预期
         if not isinstance(key, str):
             raise TypeError(f"settings.get key 必须是字符串，收到 {type(key).__name__}")
         return BasePlugin.get_setting(self._plugin, key, default)
 
     def _settings_set(self, key, value):
+        """写入插件设置项；拒绝可调用值以防被误当作工厂函数。"""
         # key 必须是字符串；value 若可调用，后续读取时可能被误当作工厂函数执行
         if not isinstance(key, str):
             raise TypeError(f"settings.set key 必须是字符串，收到 {type(key).__name__}")
@@ -797,6 +818,7 @@ class PluginCapabilityGateway:
         return BasePlugin.set_setting(self._plugin, key, value)
 
     def _settings_initialize_if_empty(self, key, value):
+        """设置项为空时初始化默认值；拒绝可调用值。"""
         if not isinstance(key, str):
             raise TypeError(
                 "settings.initialize_if_empty key 必须是字符串，"
@@ -807,15 +829,19 @@ class PluginCapabilityGateway:
         return BasePlugin.initialize_setting_if_empty(self._plugin, key, value)
 
     def _auth_issue_tokens(self, user_id, username=""):
+        """为指定用户签发 JWT 访问与刷新令牌。"""
         return BasePlugin.issue_user_tokens(self._plugin, int(user_id), str(username or ""))
 
     def _auth_has_two_factor(self, user_id):
+        """查询用户是否已绑定二次验证。"""
         return BasePlugin.user_has_two_factor(self._plugin, int(user_id))
 
     def _auth_two_factor_state(self, user_id, purpose="operation"):
+        """查询用户在指定用途下的二次验证状态。"""
         return BasePlugin.get_two_factor_state(self._plugin, int(user_id), str(purpose or "operation"))
 
     def _auth_verify_two_factor(self, user_id, code, purpose="operation", method=""):
+        """校验用户的二次验证码。"""
         return BasePlugin.verify_user_two_factor(
             self._plugin,
             int(user_id),
@@ -826,6 +852,7 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _user_summary_from_model(user):
+        """把用户模型转换为面向插件的摘要字典（含驼峰与下划线双键）。"""
         if user is None:
             return {}
         return {
@@ -842,6 +869,7 @@ class PluginCapabilityGateway:
         }
 
     def _users_summary(self, user_id):
+        """按 ID 返回单个用户的摘要信息。"""
         with trusted_internal_imports():
             from src.apps.user_manager.models import User
 
@@ -849,6 +877,7 @@ class PluginCapabilityGateway:
             return self._user_summary_from_model(user)
 
     def _users_active_users(self):
+        """返回全部未禁用用户的摘要列表。"""
         with trusted_internal_imports():
             from src.apps.user_manager.models import User
 
@@ -858,12 +887,14 @@ class PluginCapabilityGateway:
             ]
 
     def _users_permission_codes(self, user_id):
+        """返回用户的有效权限码集合。"""
         with trusted_internal_imports():
             from src.apps.auth.service import get_permissions
 
             return tuple(get_permissions(int(user_id)))
 
     def _users_role_id(self, user_id):
+        """返回用户主角色 ID；无角色时返回 None。"""
         with trusted_internal_imports():
             from src.apps.auth.service import get_primary_role
 
@@ -871,6 +902,7 @@ class PluginCapabilityGateway:
             return int(role.id) if role is not None else None
 
     def _users_roles(self):
+        """返回全部权限组（角色）的摘要列表。"""
         with trusted_internal_imports():
             from src.apps.permission_manager.models import PermissionGroup
 
@@ -887,6 +919,7 @@ class PluginCapabilityGateway:
             ]
 
     def _users_check_permission(self, user_id, permission_code, context=None):
+        """按权限快照裁决用户对指定权限码的访问。"""
         with trusted_internal_imports():
             from src.apps.auth.service import get_permission_snapshot
             from src.apps.permission_manager.engine.resolver import resolve_permission
@@ -895,6 +928,7 @@ class PluginCapabilityGateway:
             return resolve_permission(snapshot, str(permission_code), context).allowed
 
     def _container_images_list_ready(self, search="", architecture="", limit=100):
+        """列出就绪的容器镜像；校验 container.image.read 权限与参数类型。"""
         BasePlugin._require_permission(self._plugin, "container.image.read")
         if not isinstance(search, str):
             raise TypeError("search 必须是字符串")
@@ -915,6 +949,7 @@ class PluginCapabilityGateway:
             )
 
     def _runtime_pools_list(self, actor_context):
+        """列出启用中的 Runtime 资源池及其架构、健康与可调度状态。"""
         BasePlugin._require_permission(self._plugin, "runtime.read")
         if not isinstance(actor_context, dict) or set(actor_context) != {
             "user_id",
@@ -947,6 +982,7 @@ class PluginCapabilityGateway:
             placement_service = RuntimePlacementService()
 
             def pool_architectures(pool) -> list[str]:
+                """返回资源池去重后的规范架构列表。"""
                 if type(pool.architectures) is not list:
                     return []
                 try:
@@ -955,6 +991,7 @@ class PluginCapabilityGateway:
                     return []
 
             def has_schedulable_host(pool) -> bool:
+                """判断资源池是否存在可承载本插件镜像的合格宿主。"""
                 static_digest = next(iter(pool.allowed_image_digests or ()), None)
                 choices = [(arch, static_digest) for arch in pool_architectures(pool) if static_digest]
                 choices.extend(managed_image_candidates(owner=self._plugin.plugin_id, pool_id=pool.id))
@@ -998,10 +1035,10 @@ class PluginCapabilityGateway:
             )
 
     def _runtime_placement_choose(self, value: object) -> dict[str, object]:
-        """Choose the first currently eligible offered architecture/digest.
+        """在候选架构 / 镜像摘要中选择当前可用的第一个。
 
-        Advisory only: no capacity reservation/physical host identity leaves
-        the control plane. prepare() repeats placement eligibility atomically.
+        仅作建议：不做容量预留，也不暴露物理宿主身份；prepare() 会
+        原子地重复放置裁决。
         """
         self._require_exact_plugin_permission("runtime.control")
         required = {"pool_id", "candidates", "storage_mode", "cpu_millicores", "memory_bytes", "disk_bytes"}
@@ -1046,7 +1083,7 @@ class PluginCapabilityGateway:
         return {"architecture": None, "image_digest": None}
 
     def _runtime_placement_resolve(self, resource_id: str) -> dict[str, object]:
-        """Expose only the architecture/pool of this owner's current placement."""
+        """只暴露本归属插件当前放置的架构与资源池信息。"""
         self._require_exact_plugin_permission("runtime.lease.read")
         if type(resource_id) is not str or str(uuid.UUID(resource_id)) != resource_id:
             raise ValueError("runtime placement resource ID must be canonical")
@@ -1103,6 +1140,7 @@ class PluginCapabilityGateway:
         return {'resource_id': resource_id, 'absent': not unresolved}
 
     def _runtime_lease_resolve(self, resource_id):
+        """解析资源当前活跃租约；无活跃租约时返回非活跃占位。"""
         self._require_exact_plugin_permission("runtime.lease.read")
         try:
             normalized_resource_id = str(uuid.UUID(str(resource_id)))
@@ -1143,6 +1181,7 @@ class PluginCapabilityGateway:
         }
 
     def _runtime_usage_lease_resolve(self, resource_id, lease_id):
+        """解析指定租约的使用状态与终止时间，校验归属与规范 UUID。"""
         self._require_exact_plugin_permission("runtime.lease.read")
         try:
             normalized_resource_id = str(uuid.UUID(str(resource_id)))
@@ -1223,6 +1262,7 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _runtime_start_fields(value):
+        """校验启动请求字段集合恰好为 pool_id / request_id / idempotency_key / spec。"""
         fields = {"pool_id", "request_id", "idempotency_key", "spec"}
         if not isinstance(value, dict) or set(value) != fields:
             raise ValueError("runtime start fields are invalid")
@@ -1246,6 +1286,7 @@ class PluginCapabilityGateway:
             return RuntimeControlPortAdapter().cancel_start(request)
 
     def _runtime_control_prepare(self, value):
+        """预备 Runtime 租约与放置；diagnose 模式下返回容量失败诊断。"""
         self._require_exact_plugin_permission("runtime.control")
         diagnose = isinstance(value, dict) and value.get('diagnose') is True
         if diagnose:
@@ -1307,6 +1348,7 @@ class PluginCapabilityGateway:
                 return {'failure': failure}
 
     def _runtime_control_start(self, value):
+        """启动已预备的 Runtime 实例。"""
         self._require_exact_plugin_permission("runtime.control")
         self._runtime_start_fields(value)
         self._check_rate(
@@ -1336,6 +1378,7 @@ class PluginCapabilityGateway:
                 raise PluginConflictError(message=str(error), code="RUNTIME_IMAGE_PREPARATION_PENDING", retryable=True, retry_after=10) from error
 
     def _runtime_control_stop(self, value):
+        """按租约与栅栏纪元停止 Runtime 实例。"""
         self._require_exact_plugin_permission("runtime.control")
         fields = {
             "request_id",
@@ -1375,6 +1418,7 @@ class PluginCapabilityGateway:
             )
 
     def _runtime_control_stop_notice(self, value):
+        """向实例发出即将停止的倒计时通知。"""
         self._require_exact_plugin_permission("runtime.control")
         fields = {
             "request_id",
@@ -1416,6 +1460,7 @@ class PluginCapabilityGateway:
             )
 
     def _runtime_control_renew(self, value):
+        """续期 Runtime 租约。"""
         self._require_exact_plugin_permission("runtime.control")
         fields = {
             "resource_id",
@@ -1447,6 +1492,7 @@ class PluginCapabilityGateway:
             )
 
     def _runtime_image_admit(self, value):
+        """登记受管镜像（仅后台 Worker 可调用）。"""
         self._require_exact_plugin_permission("runtime.image.admit")
         if self._trusted_invocation_identity().source != "worker":
             raise PermissionError("runtime image admission requires a background Worker")
@@ -1456,6 +1502,7 @@ class PluginCapabilityGateway:
             return admit_managed_image(owner=self._plugin.plugin_id, value=value)
 
     def _runtime_image_check(self, value):
+        """检查受管镜像的登记状态。"""
         self._require_exact_plugin_permission("runtime.image.admit")
         self._check_rate("runtime.image.check", max_calls=60, window_seconds=10.0)
         with trusted_internal_imports():
@@ -1463,6 +1510,7 @@ class PluginCapabilityGateway:
             return check_managed_image(owner=self._plugin.plugin_id, value=value)
 
     def _runtime_image_verify(self, value):
+        """校验受管镜像可用性；Worker 与当前超管 Guard/route 两条可信路径。"""
         self._require_exact_plugin_permission("runtime.image.admit")
         worker = self._trusted_invocation_identity().source == "worker"
         with trusted_internal_imports():
@@ -1493,6 +1541,7 @@ class PluginCapabilityGateway:
             return verify_managed_image(owner=self._plugin.plugin_id, value=value, timeout_seconds=10.0 if worker else 6.0)
 
     def _runtime_image_revoke(self, value):
+        """注销受管镜像（仅后台 Worker 可调用）。"""
         self._require_exact_plugin_permission("runtime.image.admit")
         if self._trusted_invocation_identity().source != "worker":
             raise PermissionError("runtime image retirement requires a background Worker")
@@ -1502,6 +1551,7 @@ class PluginCapabilityGateway:
             return revoke_managed_image(owner=self._plugin.plugin_id, value=value)
 
     def _runtime_release_verify(self, value):
+        """校验 Runtime 发布证明信封。"""
         self._require_exact_plugin_permission("runtime.release.verify")
         if not isinstance(value, dict):
             raise ValueError("runtime release envelope is invalid")
@@ -1516,6 +1566,7 @@ class PluginCapabilityGateway:
             return default_runtime_release_verifier().verify(value)
 
     def _runtime_volume_operation(self, value, operation: str):
+        """按操作类型分发卷恢复点 / 迁移 / 删除请求到对应端口适配器。"""
         permission = (
             "runtime.volume.delete"
             if operation == "delete"
@@ -1555,21 +1606,27 @@ class PluginCapabilityGateway:
             raise ValueError("runtime volume operation is invalid")
 
     def _runtime_volume_recovery_create(self, value):
+        """创建卷恢复点。"""
         return self._runtime_volume_operation(value, "recovery.create")
 
     def _runtime_volume_migrate(self, value):
+        """迁移卷到新的存储位置。"""
         return self._runtime_volume_operation(value, "migrate")
 
     def _runtime_volume_recovery_restore(self, value):
+        """从恢复点还原卷。"""
         return self._runtime_volume_operation(value, "recovery.restore")
 
     def _runtime_volume_recovery_delete(self, value):
+        """删除卷恢复点。"""
         return self._runtime_volume_operation(value, "recovery.delete")
 
     def _runtime_volume_delete(self, value):
+        """删除卷。"""
         return self._runtime_volume_operation(value, "delete")
 
     def _runtime_ticket_issue(self, value):
+        """签发 Runtime 网关访问票据（限定资源与用户）。"""
         self._require_exact_plugin_permission("runtime.ticket.issue")
         if not isinstance(value, dict) or frozenset(value) not in {
             frozenset(("resource_id", "user_id")),
@@ -1588,6 +1645,7 @@ class PluginCapabilityGateway:
             )
 
     def _runtime_event_port(self):
+        """惰性创建并复用本插件的 Runtime 事件端口适配器。"""
         port = self._runtime_event_port_instance
         if port is None:
             from src.apps.plugin.core.runtime_event_port import (
@@ -1599,13 +1657,17 @@ class PluginCapabilityGateway:
         return port
 
     def _runtime_events_register(self, handler):
+        """注册 Runtime 事件消费处理器。"""
         self._require_exact_plugin_permission("runtime.event.consume")
         return self._runtime_event_port().register(handler)
 
     def _runtime_events_unregister(self):
+        """注销 Runtime 事件消费处理器。"""
         self._require_exact_plugin_permission("runtime.event.consume")
         return self._runtime_event_port().unregister()
+
     def _scm_provider_register(self, definition):
+        """注册 SCM 提供者定义；身份必须与注册插件一致。"""
         self._require_exact_plugin_permission("scm.provider.register")
         if not isinstance(definition, dict) or set(definition) != {"provider_id", "operations"}:
             raise ValueError("SCM provider definition is invalid")
@@ -1629,6 +1691,7 @@ class PluginCapabilityGateway:
         return {"provider_id": provider_id, "registered": True}
 
     def _scm_provider_unregister(self):
+        """注销本插件的 SCM 提供者注册。"""
         self._require_exact_plugin_permission("scm.provider.register")
         with trusted_internal_imports():
             from src.apps.plugin.ports.scm import default_scm_provider_registry
@@ -1636,6 +1699,7 @@ class PluginCapabilityGateway:
         return {"provider_id": self._plugin.plugin_id, "registered": False}
 
     def _scm_provider_call(self, operation, payload):
+        """经 SCM 提供者注册表调用指定操作。"""
         self._require_exact_plugin_permission("scm.provider.use")
         self._check_rate("scm.provider.call", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -1667,6 +1731,7 @@ class PluginCapabilityGateway:
         )
 
     def _permissions_check(self, user_id, permission_code, *, node_uuid=None, group_id=None):
+        """校验用户权限；禁止越权查询其他用户，资源级走 ResourceAuthz。"""
         identity = self._trusted_invocation_identity()
         trusted_uid = identity.final_user_id
         if trusted_uid is not None and int(user_id) != int(trusted_uid):
@@ -1687,6 +1752,7 @@ class PluginCapabilityGateway:
         return self._users_check_permission(int(user_id), permission_code)
 
     def _resolve_authz_target_user(self, explicit_user_id=None):
+        """解析鉴权目标用户：以宿主可信最终用户为准，禁止冒充。"""
         with trusted_internal_imports():
             from src.apps.user_manager.models import User
             identity = self._trusted_invocation_identity()
@@ -1700,6 +1766,7 @@ class PluginCapabilityGateway:
             return None
 
     def _authz_check_global(self, payload: dict):
+        """校验目标用户的全局权限。"""
         user = self._resolve_authz_target_user(payload.get("user_id"))
         if user is None:
             return False
@@ -1708,6 +1775,7 @@ class PluginCapabilityGateway:
             return default_authorization_service.check_user_permission(user, str(payload.get("permission") or ""))
 
     def _authz_can_node(self, payload: dict):
+        """校验目标用户对节点的访问权限。"""
         user = self._resolve_authz_target_user(payload.get("user_id"))
         if user is None:
             return False
@@ -1718,6 +1786,7 @@ class PluginCapabilityGateway:
             )
 
     def _authz_can_group(self, payload: dict):
+        """校验目标用户对集群（节点组）的访问权限。"""
         user = self._resolve_authz_target_user(payload.get("user_id"))
         if user is None:
             return False
@@ -1728,6 +1797,7 @@ class PluginCapabilityGateway:
             )
 
     def _authz_filter_node_uuids(self, payload: dict):
+        """按权限过滤节点 UUID 列表，返回有权子集与跳过数。"""
         user = self._resolve_authz_target_user(payload.get("user_id"))
         with trusted_internal_imports():
             from src.apps.plugin.core.resource_guard import PluginResourceGuard
@@ -1741,6 +1811,7 @@ class PluginCapabilityGateway:
             return {"authorized": allowed, "skipped": skipped}
 
     def _authz_effective_node_permissions(self, payload: dict):
+        """返回目标用户在指定节点上的有效权限码列表。"""
         user = self._resolve_authz_target_user(payload.get("user_id"))
         if user is None:
             return {"permissions": []}
@@ -1752,6 +1823,7 @@ class PluginCapabilityGateway:
             return {"permissions": list(eff.allowed_codes)}
 
     def _capabilities_available(self, name, *, version=None):
+        """查询宿主能力是否可用：宿主支持且清单已声明才返回可用。"""
         name = str(name or "").strip()
         if not name:
             return {"available": False, "reason": "capability name required"}
@@ -1784,6 +1856,7 @@ class PluginCapabilityGateway:
         }
 
     def _users_ids_by_permission(self, permission_code, exclude_user_id=None, fallback_role_key=None):
+        """按权限码筛选未禁用用户 ID，可选回退角色与排除用户。"""
         with trusted_internal_imports():
             from src.apps.user_manager.models import User
 
@@ -1805,6 +1878,7 @@ class PluginCapabilityGateway:
             return tuple(result)
 
     def _nodes_list(self, online_only=False):
+        """列出插件可见范围内的节点。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import NodePortAdapter
@@ -1824,6 +1898,7 @@ class PluginCapabilityGateway:
             ]
 
     def _nodes_get(self, uuid):
+        """按 UUID 获取单个节点详情（先做节点可见性授权）。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import NodePortAdapter
@@ -1838,6 +1913,7 @@ class PluginCapabilityGateway:
             return NodePortAdapter().get(uuid)
 
     def _nodes_usage(self, node_uuid):
+        """读取节点遥测用量（需 node.telemetry.read 授权）。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import NodePortAdapter
@@ -1852,6 +1928,7 @@ class PluginCapabilityGateway:
             return NodePortAdapter().get_usage(node_uuid)
 
     def _nodes_events(self, node_uuid, **kwargs):
+        """节点事件查询占位：当前未暴露该能力，显式拒绝。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             # NodePortAdapter currently exposes node metadata and usage only.
@@ -1860,31 +1937,37 @@ class PluginCapabilityGateway:
             raise PermissionError("插件当前未暴露 nodes.events 能力")
 
     def _nodes_alarm(self, node_uuid):
+        """节点告警查询占位：当前未暴露该能力，显式拒绝。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             raise PermissionError("插件当前未暴露 nodes.alarm 能力")
 
     def _nodes_set_alarm(self, node_uuid, settings):
+        """节点告警配置占位：当前未暴露该能力，显式拒绝。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             raise PermissionError("插件当前未暴露 nodes.set_alarm 能力")
 
     def _nodes_performance(self, node_uuid, start_time, end_time, device="cpu"):
+        """节点性能历史查询占位：当前未暴露该能力，显式拒绝。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             raise PermissionError("插件当前未暴露 nodes.performance 能力")
 
     def _nodes_processes(self, node_uuid):
+        """节点进程列表占位：当前未暴露该能力，显式拒绝。"""
         BasePlugin._require_permission(self._plugin, "node.info")
         with trusted_internal_imports():
             raise PermissionError("插件当前未暴露 nodes.processes 能力")
 
     def _nodes_kill_process(self, node_uuid, pid, tree_mode=False):
+        """节点进程终止占位：当前未暴露该能力，显式拒绝。"""
         BasePlugin._require_permission(self._plugin, "node.command")
         with trusted_internal_imports():
             raise PermissionError("插件当前未暴露 nodes.kill_process 能力")
 
     def _ops_dispatch_docker_action(self, actor_context, node_uuid, resource, operation, payload):
+        """分发 Docker 操作到宿主运维端口适配器。"""
         BasePlugin._require_permission(self._plugin, "node.command")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
@@ -1898,6 +1981,7 @@ class PluginCapabilityGateway:
         )
 
     def _ops_dispatch_node_file_action(self, actor_context, node_uuid, operation, payload):
+        """分发节点文件操作到宿主运维端口适配器。"""
         BasePlugin._require_permission(self._plugin, "node.command")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
@@ -1910,6 +1994,7 @@ class PluginCapabilityGateway:
         )
 
     def _ops_dispatch_node_action(self, actor_context, node_uuid, action, payload):
+        """分发通用节点动作到宿主运维端口适配器。"""
         BasePlugin._require_permission(self._plugin, "node.command")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
@@ -1949,6 +2034,7 @@ class PluginCapabilityGateway:
         return str(task.uuid)
 
     def _ops_get_node_operation_result(self, actor_context, request_id):
+        """查询节点操作的结果状态。"""
         BasePlugin._require_permission(self._plugin, "node.command")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
@@ -1966,6 +2052,7 @@ class PluginCapabilityGateway:
         result,
         error="",
     ):
+        """完成节点操作并回写状态与结果。"""
         BasePlugin._require_permission(self._plugin, "node.command")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import HostOpsPortAdapter
@@ -1979,6 +2066,7 @@ class PluginCapabilityGateway:
         )
 
     def _network_request(self, method, egress, **kwargs):
+        """经声明的网络出口发起受控 HTTP 请求（URL 与策略先校验）。"""
         BasePlugin._require_permission(self._plugin, "network.access")
         self._check_rate("network.request", max_calls=30, window_seconds=10.0)
         egress = str(egress or "").strip()
@@ -2258,6 +2346,7 @@ class PluginCapabilityGateway:
             return default_source_archive_port_adapter(egress_definition=definition).create_git_archive(request)
 
     def _source_edit_commit_git(self, values: object):
+        """按受权源码变更归属提交文本编辑；凭据范围与操作者双重校验。"""
         self._require_exact_plugin_permission('plugin.source.edit.commit')
         self._check_rate('source_edit.commit_git', max_calls=10, window_seconds=60.0)
         with trusted_internal_imports():
@@ -2295,6 +2384,7 @@ class PluginCapabilityGateway:
             return commit_file(**args, credential=credential.value, egress_definition=definition)
 
     def _source_add_commit_git(self, values: object):
+        """按受权源码变更归属提交新增文件；校验显式审批与凭据范围。"""
         if 'plugin.source.add.commit' not in self.permissions:
             raise PermissionError('Missing explicit code upload approval')
         self._check_rate('source_add.commit_git', max_calls=10, window_seconds=60.0)
@@ -2337,6 +2427,7 @@ class PluginCapabilityGateway:
             return commit_added_files(**args, credential=credential.value, egress_definition=definition)
 
     def _authenticated_http_request(self, request):
+        """经声明出口发起带认证的内部 HTTP 请求；信任策略仅限受管构建源。"""
         self._require_exact_plugin_permission("plugin.authenticated_http.request")
         if str(request.plugin_id) != self._plugin.plugin_id:
             raise PermissionError("authenticated_http_plugin_mismatch")
@@ -2448,6 +2539,7 @@ class PluginCapabilityGateway:
         return value
 
     def _s3_inventory_read(self, request):
+        """读取 S3 存储清单；请求必须归属本插件且出口已声明。"""
         self._require_exact_plugin_permission("plugin.s3.inventory.read")
         self._check_rate("s3_inventory.read", max_calls=10, window_seconds=60.0)
         with trusted_internal_imports():
@@ -2475,6 +2567,7 @@ class PluginCapabilityGateway:
             return adapter.read(request)
 
     def _external_archive_port(self):
+        """惰性构建外部归档导入端口适配器（含跨插件目标存储）。"""
         adapter = self._external_archive_port_instance
         if adapter is not None:
             return adapter
@@ -2491,10 +2584,14 @@ class PluginCapabilityGateway:
             gateway = self
 
             class _TargetStorage:
+                """按目标插件解析归档存储适配器的临时存储视图。"""
+
                 def __init__(self):
+                    """初始化目标插件适配器缓存。"""
                     self._adapters = {}
 
                 def _resolve(self, key):
+                    """解析归档目标 key 到目标插件的存储适配器与相对 key。"""
                     parts = str(key or "").split("/", 3)
                     if len(parts) != 4 or parts[0] != "plugin":
                         raise PermissionError("archive_target_key_invalid")
@@ -2530,10 +2627,12 @@ class PluginCapabilityGateway:
                     return target_plugin_id, relative_key, adapter
 
                 def head(self, key):
+                    """读取目标插件存储对象的元数据。"""
                     plugin_id, relative_key, adapter = self._resolve(key)
                     return adapter.head_object(plugin_id, relative_key)
 
                 def write(self, key, data, *, content_type):
+                    """写入目标插件存储对象。"""
                     plugin_id, relative_key, adapter = self._resolve(key)
                     return adapter.write_object(
                         plugin_id,
@@ -2543,6 +2642,7 @@ class PluginCapabilityGateway:
                     )
 
             def resolve_egress(name):
+                """按名称解析调用插件声明的网络出口定义。"""
                 definition = gateway._plugin.context.capability_set.get_network_egress(name)
                 return definition if definition is not None else gateway._egress.get(name)
 
@@ -2560,6 +2660,7 @@ class PluginCapabilityGateway:
             return adapter
 
     def _external_archive_lease_issue(self, request):
+        """签发外部归档导入租约；签发方与目标必须都是本插件。"""
         self._require_exact_plugin_permission("plugin.external_archive.lease.issue")
         if (
             str(request.issuer_plugin_id) != self._plugin.plugin_id
@@ -2571,6 +2672,7 @@ class PluginCapabilityGateway:
             return port.issue_lease(request)
 
     def _external_archive_import(self, request):
+        """执行外部归档导入；调用方必须与本插件一致。"""
         self._require_exact_plugin_permission("plugin.external_archive.import")
         if str(request.caller_plugin_id) != self._plugin.plugin_id:
             raise PermissionError("archive_import_caller_mismatch")
@@ -2579,6 +2681,7 @@ class PluginCapabilityGateway:
             return port.import_archive(request)
 
     def _external_archive_result_verify(self, request):
+        """校验外部归档导入结果；目标必须与本插件一致。"""
         self._require_exact_plugin_permission("plugin.external_archive.lease.issue")
         from src.apps.plugin.ports.external_archive_import import ExternalArchiveResultVerification
         if type(request) is not ExternalArchiveResultVerification or request.target_plugin_id != self._plugin.plugin_id:
@@ -2587,6 +2690,7 @@ class PluginCapabilityGateway:
             return self._external_archive_port().verify_result(request)
 
     def _secret_delegation_port(self):
+        """惰性构建 Secret 委托端口适配器。"""
         adapter = self._secret_delegation_port_instance
         if adapter is not None:
             return adapter
@@ -2606,6 +2710,7 @@ class PluginCapabilityGateway:
         return adapter
 
     def _secret_delegation_issue(self, request):
+        """签发 Secret 委托；签发方必须与本插件一致。"""
         self._require_exact_plugin_permission("plugin.secret.delegate")
         if str(request.issuer_plugin_id) != self._plugin.plugin_id:
             raise PermissionError("secret_delegation_issuer_mismatch")
@@ -2613,6 +2718,7 @@ class PluginCapabilityGateway:
             return self._secret_delegation_port().issue(request)
 
     def _secret_delegation_accept(self, request):
+        """接受 Secret 委托；目标必须与本插件一致。"""
         self._require_exact_plugin_permission("plugin.secret.delegation.accept")
         if str(request.target_plugin_id) != self._plugin.plugin_id:
             raise PermissionError("secret_delegation_target_mismatch")
@@ -2620,6 +2726,7 @@ class PluginCapabilityGateway:
             return self._secret_delegation_port().accept(request)
 
     def _invocation_delegation_issue(self, request):
+        """签发插件 API 调用委托引用。"""
         self._require_exact_plugin_permission("plugin.invocation.delegate")
         return self._plugin.context.registry.issue_plugin_api_delegation(
             self._plugin.plugin_id,
@@ -2642,6 +2749,7 @@ class PluginCapabilityGateway:
                 raise PermissionError(f"禁止访问内网地址: {host}")
 
     def _plugins_call_api(self, plugin_id, api_name, *args, **kwargs):
+        """跨插件调用目标插件的公开 API；执行错误映射为稳定错误类型。"""
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             raise TypeError("plugins.call_api plugin_id 必须是非空字符串")
         if not isinstance(api_name, str) or not api_name.strip():
@@ -2666,6 +2774,7 @@ class PluginCapabilityGateway:
         *args,
         **kwargs,
     ):
+        """携带委托引用跨插件调用 API；校验引用与预期用途。"""
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             raise TypeError("plugins.call_api_delegated plugin_id 必须是非空字符串")
         if not isinstance(api_name, str) or not api_name.strip():
@@ -2688,6 +2797,7 @@ class PluginCapabilityGateway:
             _raise_stable_plugin_call_error(error)
 
     def _plugins_trigger_hook(self, plugin_id, hook_name, *args, **kwargs):
+        """触发目标插件注册的 Hook。"""
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             raise TypeError("plugins.trigger_hook plugin_id 必须是非空字符串")
         if not isinstance(hook_name, str) or not hook_name.strip():
@@ -2695,6 +2805,7 @@ class PluginCapabilityGateway:
         return BasePlugin.trigger_plugin_hook(self._plugin, plugin_id, hook_name, *args, **kwargs)
 
     def _plugins_list_hook_providers(self, hook_name):
+        """列出指定 Hook 的提供方插件。"""
         self._require_exact_plugin_permission("plugin.hook")
         if type(hook_name) is not str or not 1 <= len(hook_name) <= 128:
             raise ValueError("Hook 名称非法")
@@ -2702,18 +2813,22 @@ class PluginCapabilityGateway:
         return registry.list_hook_providers(self._plugin.plugin_id, hook_name)
 
     def _events_publish(self, event_name, data=None):
+        """发布宿主流域事件（宽松模式）。"""
         return BasePlugin.publish_event(self._plugin, event_name, data)
 
     def _events_publish_strict(self, event_name, data=None):
+        """发布宿主流域事件（严格模式，消费失败即报错）。"""
         return BasePlugin.publish_event_strict(self._plugin, event_name, data)
 
     async def _events_publish_async(self, strict, event_name, data=None):
+        """异步发布事件到宿主事件总线；strict 控制是否抛出消费错误。"""
         BasePlugin._require_permission(self._plugin, "event.publish")
         return await self._plugin.context.event_bus.publish(
             event_name, data, source_plugin=self._plugin.plugin_id, raise_on_error=strict,
         )
 
     def _stream_open(self, stream_id, *, owner_user_id, transport="ws", metadata=None, shared=False):
+        """打开实时流并返回流句柄信息。"""
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         if not isinstance(shared, bool):
             raise ValueError("shared 必须是布尔值")
@@ -2733,6 +2848,7 @@ class PluginCapabilityGateway:
             return {"stream_id": handle.stream_id, "opened_at": handle.opened_at}
 
     def _stream_push(self, stream_id, event_type, data, *, seq=0):
+        """向实时流推送一条事件。"""
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         with trusted_internal_imports():
             import time
@@ -2744,6 +2860,7 @@ class PluginCapabilityGateway:
             return {"stream_id": str(stream_id or ""), "seq": int(seq)}
 
     def _stream_close(self, stream_id):
+        """关闭实时流。"""
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         with trusted_internal_imports():
             from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
@@ -2752,6 +2869,7 @@ class PluginCapabilityGateway:
             return {"stream_id": str(stream_id or ""), "closed": True}
 
     def _stream_ticket(self, stream_id, *, requester_user_id):
+        """为请求用户签发实时流订阅票据。"""
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         with trusted_internal_imports():
             from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
@@ -2765,6 +2883,7 @@ class PluginCapabilityGateway:
             return {"url": ticket.url, "expires_at": ticket.expires_at}
 
     def _workers_enqueue(self, queue, task_type, payload, idempotency_key=None, *, delay_seconds=0, coalesce_key=None):
+        """向 Worker 队列入队任务；预留队列需通过访问校验。"""
         BasePlugin._require_permission(self._plugin, "worker.enqueue")
         if coalesce_key is not None and (type(coalesce_key) is not str or not coalesce_key or len(coalesce_key) > 128):
             raise ValueError("coalesce_key must be a nonempty string of at most 128 characters")
@@ -2789,11 +2908,13 @@ class PluginCapabilityGateway:
                 ) from error
 
     def _worker_port(self):
+        """获取或确保本插件的 Worker 端口存在。"""
         from src.apps.plugin.core.worker_port import ensure_plugin_worker_port
 
         return ensure_plugin_worker_port(self._plugin, self._plugin.context)
 
     def _workers_register_handler(self, task_type, handler, timeout_seconds=None, *, lane=""):
+        """注册 Worker 任务处理函数。"""
         return self._worker_port().register_handler(
             task_type,
             handler,
@@ -2802,24 +2923,30 @@ class PluginCapabilityGateway:
         )
 
     def _workers_register_terminal_failure_handler(self, task_type, handler):
+        """注册任务终态失败处理函数。"""
         return self._worker_port().register_terminal_failure_handler(
             task_type,
             handler,
         )
 
     def _workers_unregister_handler(self, task_type):
+        """注销 Worker 任务处理函数。"""
         return self._worker_port().unregister_handler(task_type)
 
     def _workers_list_handlers(self):
+        """列出已注册的 Worker 任务处理函数。"""
         return self._worker_port().list_handlers()
 
     def _tasks_status(self, task_id):
+        """任务状态查询占位：当前未暴露该能力，显式拒绝。"""
         raise PermissionError("插件当前未暴露 tasks.status 能力")
 
     def _tasks_cancel(self, task_id, *, reason=""):
+        """任务取消占位：当前未暴露该能力，显式拒绝。"""
         raise PermissionError("插件当前未暴露 tasks.cancel 能力")
 
     def _user_preferences_list(self, user_id, *, namespace="", key=""):
+        """列出用户的插件偏好项。"""
         BasePlugin._require_permission(self._plugin, "plugin.preference.read")
         with trusted_internal_imports():
             from src.apps.plugin.services import devtools_service
@@ -2827,6 +2954,7 @@ class PluginCapabilityGateway:
             return devtools_service.list_user_preferences(self._plugin.plugin_id, int(user_id), namespace=namespace, key=key)
 
     def _user_preferences_upsert(self, user_id, items):
+        """批量写入用户插件偏好项。"""
         BasePlugin._require_permission(self._plugin, "plugin.preference.write")
         with trusted_internal_imports():
             from src.apps.plugin.services import devtools_service
@@ -2834,6 +2962,7 @@ class PluginCapabilityGateway:
             return devtools_service.upsert_user_preferences(self._plugin.plugin_id, int(user_id), list(items or ()))
 
     def _user_preferences_delete(self, user_id, items):
+        """批量删除用户插件偏好项。"""
         BasePlugin._require_permission(self._plugin, "plugin.preference.write")
         with trusted_internal_imports():
             from src.apps.plugin.services import devtools_service
@@ -2841,6 +2970,7 @@ class PluginCapabilityGateway:
             return devtools_service.delete_user_preferences(self._plugin.plugin_id, int(user_id), list(items or ()))
 
     def _debug_event(self, event_type, data=None):
+        """记录插件调试事件到 Trace 会话。"""
         BasePlugin._require_permission(self._plugin, "plugin.debug")
         logging.getLogger(__name__).debug("[plugin-debug] %s %s %s", self._plugin.plugin_id, event_type, data or {})
         with trusted_internal_imports():
@@ -2856,12 +2986,14 @@ class PluginCapabilityGateway:
         return {"recorded": bool(result.get("recorded")), "event_type": str(event_type or ""), **result}
 
     def _debug_source_index_for_exception(self, exc):
+        """为异常构建插件调试源码索引。"""
         with trusted_internal_imports():
             from src.apps.plugin.services import devtools_service
 
             return devtools_service.source_index_for_exception(self._plugin.plugin_id, exc)
 
     def _lifecycle_record(self, lifecycle, status, *, idempotency_key="", metadata=None, error_message=""):
+        """按幂等键记录插件生命周期执行状态。"""
         with trusted_internal_imports():
             from django.utils import timezone
             from src.apps.plugin.models import Plugin as PluginModel, PluginLifecycleRun
@@ -2887,24 +3019,29 @@ class PluginCapabilityGateway:
             return {"id": str(run.id), "lifecycle": run.lifecycle, "status": run.status}
 
     def _audit_write(self, user, action, module="", content=""):
+        """以插件身份写审计日志。"""
         return BasePlugin.write_audit(self._plugin, user, action, module, content)
 
     def _http_success(self, data=None, message=None, **kwargs):
+        """构造统一成功响应结构。"""
         with trusted_internal_imports():
             from src.util.response_serializers import api_success
             return api_success(data=data, message=message, **kwargs)
 
     def _http_fail(self, message=None, **kwargs):
+        """构造统一业务失败响应结构。"""
         with trusted_internal_imports():
             from src.util.response_serializers import api_fail
             return api_fail(message=message, **kwargs)
 
     def _http_error(self, message=None, **kwargs):
+        """构造统一错误响应结构。"""
         with trusted_internal_imports():
             from src.util.response_serializers import api_error
             return api_error(message=message, **kwargs)
 
     def _http_file_response(self, filename, **kwargs):
+        """构造文件下载响应。"""
         return BasePlugin.data_file_response(self._plugin, filename, **kwargs)
 
     def _packages_build_wheelhouse(self, **kwargs):
@@ -2925,6 +3062,7 @@ class PluginCapabilityGateway:
         return handler.run(**kwargs)
 
     def _package_owner(self, identity):
+        """构造包代理归属标识：插件 + 最终用户，超长时取哈希。"""
         from hashlib import sha256
 
         owner = f"plugin:{self._plugin.plugin_id}"
@@ -2933,6 +3071,7 @@ class PluginCapabilityGateway:
         return owner if len(owner) <= 64 else sha256(owner.encode()).hexdigest()
 
     def _owned_preheat(self, job_id):
+        """查询归属本插件与当前用户的预热任务。"""
         from src.apps.package_proxy.models import PreheatJob
 
         identity = self._trusted_invocation_identity()
@@ -3076,20 +3215,25 @@ class PluginCapabilityGateway:
         return {"removed": removed}
 
     def _resource_text(self, filename):
+        """读取插件目录内的文本资源文件。"""
         from src.apps.plugin.core.file_paths import read_resource
         return read_resource(self.plugin_dir, filename, binary=False)
 
     def _resource_bytes(self, filename):
+        """读取插件目录内的二进制资源文件。"""
         from src.apps.plugin.core.file_paths import read_resource
         return read_resource(self.plugin_dir, filename, binary=True)
 
     def _storage_read(self, filename, mode="r"):
+        """读取插件数据目录中的文件。"""
         return BasePlugin.read_file(self._plugin, filename, mode)
 
     def _storage_write(self, filename, content, mode="w"):
+        """写入插件数据目录中的文件。"""
         return BasePlugin.write_file(self._plugin, filename, content, mode)
 
     def _storage_write_private(self, filename, content, *, managed_reader=False):
+        """写入 0600 私有权限文件；托管读取模式下切换属主供降权进程读取。"""
         from pathlib import Path
         BasePlugin._require_permission(self._plugin, "file.write")
         if type(filename) is not str or not filename or type(content) is not str or len(content.encode()) > 1024 * 1024:
@@ -3111,11 +3255,13 @@ class PluginCapabilityGateway:
             output.write(content)
 
     def _managed_storage_owner(self):
+        """解析宿主托管进程的降权属主（需 host.process.managed 权限）。"""
         self._require_exact_plugin_permission("host.process.managed")
         from src.apps.core.host_process.services import resolve_drop_privileges
         return resolve_drop_privileges("")
 
     def _storage_ensure_managed_dir(self, dirname):
+        """创建 0700 托管目录并切换属主，供降权进程访问。"""
         from pathlib import Path
         BasePlugin._require_permission(self._plugin, "file.write")
         if type(dirname) is not str or not dirname or len(dirname) > 128:
@@ -3133,12 +3279,15 @@ class PluginCapabilityGateway:
         return str(path)
 
     def _storage_exists(self, filename):
+        """判断插件数据目录中文件是否存在。"""
         return BasePlugin.data_file_exists(self._plugin, filename)
 
     def _storage_ensure_dir(self, dirname=""):
+        """确保插件数据目录子目录存在。"""
         return BasePlugin.ensure_data_dir(self._plugin, dirname)
 
     def _object_storage_port(self):
+        """获取对象存储端口；未声明 storage 能力时给出可诊断错误。"""
         port = self._plugin.context.storage
         if port is None:
             # context.storage 只在 manifest 声明 storage 配额时注入；
@@ -3179,6 +3328,7 @@ class PluginCapabilityGateway:
         return result
 
     def _object_storage_presigned_put_many(self, specifications, *, expires_seconds=900):
+        """批量签发预签名 PUT 上传地址；配额不足时抛 PluginQuotaError。"""
         BasePlugin._require_permission(self._plugin, 'plugin.storage.write')
         from src.apps.plugin.ports.storage import PresignedPutSpec, StorageQuotaExceededError
         if type(specifications) not in (list, tuple) or not 1 <= len(specifications) <= 128:
@@ -3197,6 +3347,7 @@ class PluginCapabilityGateway:
             raise PluginQuotaError('插件存储配额不足') from exc
 
     def _object_storage_temporary_credentials(self, prefix, **kwargs):
+        """签发限定前缀的临时对象存储凭据；本地存储模式显式不可用。"""
         from src.util.s3Utils import S3StorageUnavailable
 
         BasePlugin._require_permission(self._plugin, "plugin.storage.write")
@@ -3217,10 +3368,12 @@ class PluginCapabilityGateway:
             raise PluginUnavailableError("插件存储临时凭证不可用：当前运行于本地存储模式", code="STORAGE_STS_UNAVAILABLE") from exc
 
     def _object_storage_head(self, key):
+        """读取对象元数据（大小、类型、ETag）。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
         return self._object_storage_port().head_object(self._plugin.plugin_id, key)
 
     def _object_storage_read(self, key, mode="rb", *, max_bytes=None):
+        """读取对象内容，可限制最大字节数。"""
         _ = mode
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
         return self._object_storage_port().read_object(
@@ -3240,11 +3393,10 @@ class PluginCapabilityGateway:
         )
 
     def _object_storage_write_verified_many(self, entries):
-        """Materialize ordinary plugin-local SHA256 CAS objects in bounded batches.
+        """以有界批次落盘插件本地 SHA256 CAS 对象。
 
-        The content-addressed key prevents competing verified batches from assigning
-        different content to the same destination. This is not the separate guarded
-        object-storage API and must not be used for guarded objects.
+        内容寻址键防止竞争性的已验证批次向同一目标写入不同内容。
+        这不是独立的 guarded 对象存储 API，不得用于 guarded 对象。
         """
         from concurrent.futures import ThreadPoolExecutor
         from contextvars import copy_context
@@ -3279,6 +3431,7 @@ class PluginCapabilityGateway:
                 raise PluginValidationError("对象键冲突")
 
         def store_lane(lane):
+            """单线程分道写入：已存在对象校验一致性，缺失则写入。"""
             close_old_connections()
             try:
                 for key, (data, digest) in lane:
@@ -3301,6 +3454,7 @@ class PluginCapabilityGateway:
         return len(entries)
 
     def _object_storage_write(self, key, data, **kwargs):
+        """写入对象到插件命名空间。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.write")
         return self._object_storage_port().write_object(
             self._plugin.plugin_id,
@@ -3310,12 +3464,14 @@ class PluginCapabilityGateway:
         )
 
     def _guarded_storage(self, permission):
+        """获取 guarded 对象存储端口（要求清单声明 storage）。"""
         BasePlugin._require_permission(self._plugin, permission)
         self._object_storage_port()  # require manifest storage declaration
         from src.apps.plugin.core.guarded_object_factory import guarded_storage_for_owner
         return guarded_storage_for_owner(self._plugin.plugin_id)
 
     def _guarded_call(self, permission, operation):
+        """执行 guarded 存储操作并把冲突 / 不可用映射为 SDK 稳定错误。"""
         from src.apps.plugin.core.guarded_object_storage import GuardedStorageConflict, GuardedStorageUnavailable
         from botocore.exceptions import BotoCoreError, ClientError
         try:
@@ -3326,30 +3482,35 @@ class PluginCapabilityGateway:
             raise PluginUnavailableError("Guarded object storage unavailable") from exc
 
     def _object_storage_write_immutable(self, key, data, *, expected_sha256, content_type="application/octet-stream"):
+        """写入不可变 guarded 对象（校验期望摘要）。"""
         return self._guarded_call(
             "plugin.storage.guarded.write",
             lambda port: port.write_immutable(key, data, expected_sha256=expected_sha256, content_type=content_type),
         )
 
     def _object_storage_read_immutable(self, key, *, expected_sha256, expected_size):
+        """读取不可变 guarded 对象（校验摘要与大小）。"""
         return self._guarded_call(
             "plugin.storage.guarded.read",
             lambda port: port.read_immutable(key, expected_sha256=expected_sha256, expected_size=expected_size),
         )
 
     def _object_storage_read_immutable_many(self, specifications, *, timeout_seconds):
+        """批量读取不可变 guarded 对象。"""
         return self._guarded_call(
             "plugin.storage.guarded.read",
             lambda port: port.read_immutable_many(specifications, timeout_seconds=timeout_seconds),
         )
 
     def _object_storage_tombstone_immutable(self, key, *, expected_sha256, expected_size):
+        """为不可变 guarded 对象写入墓碑标记。"""
         return self._guarded_call(
             "plugin.storage.guarded.tombstone",
             lambda port: port.tombstone_immutable(key, expected_sha256=expected_sha256, expected_size=expected_size),
         )
 
     def _object_storage_compose(self, destination_key, sources, **kwargs):
+        """合并多个源分片对象为目标对象。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
         BasePlugin._require_permission(self._plugin, "plugin.storage.write")
         with trusted_internal_imports():
@@ -3371,24 +3532,29 @@ class PluginCapabilityGateway:
         )
 
     def _object_storage_sha256(self, key):
+        """计算对象的 SHA-256 摘要。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
         return self._object_storage_port().sha256_object(self._plugin.plugin_id, key)
 
     def _object_storage_delete(self, key):
+        """删除插件命名空间下的对象。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.delete")
         return self._object_storage_port().delete_object(self._plugin.plugin_id, key)
 
     def _object_storage_list(self, prefix=""):
+        """按前缀列出插件命名空间下的对象。"""
         BasePlugin._require_permission(self._plugin, "plugin.storage.read")
         return self._object_storage_port().list_objects(self._plugin.plugin_id, prefix)
 
     def _webhooks_validate_url(self, url):
+        """校验 Webhook 目标 URL 合法性。"""
         BasePlugin._require_permission(self._plugin, "webhook.deliver")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import WebhookPortAdapter
             return WebhookPortAdapter().validate_url(url)
 
     def _webhooks_deliver(self, url, payload, **kwargs):
+        """投递一次 Webhook 通知。"""
         BasePlugin._require_permission(self._plugin, "webhook.deliver")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import WebhookPortAdapter
@@ -3402,6 +3568,7 @@ class PluginCapabilityGateway:
             ))
 
     def _messages_send(self, payload):
+        """发送站内通知：先占尝试许可，端口未启动失败时归还许可。"""
         port_started = False
         attempt_permit = None
         try:
@@ -3496,6 +3663,7 @@ class PluginCapabilityGateway:
             raise
 
     def _audit_notification_failure(self, payload: object, exc: Exception) -> None:
+        """记录通知发送失败的审计（含调用身份与失败类型摘要）。"""
         from src.apps.audit.repositories.audit_repository import AuditRepository
         from src.apps.core.audit.actions import write_registered_audit
         from src.apps.plugin.core.port_adapters import NotificationPortAdapter
@@ -3580,6 +3748,7 @@ class PluginCapabilityGateway:
         return {"delivered_count": delivered, "skipped_count": len(user_ids) - delivered}
 
     def _secret_actor_id(self, identity=None) -> int | None:
+        """解析 Secret 操作的最终用户 ID；无效身份直接拒绝。"""
         if identity is None:
             identity = self._trusted_invocation_identity()
         actor_id = identity.final_user_id
@@ -3597,6 +3766,7 @@ class PluginCapabilityGateway:
         raw_args: tuple[object, ...],
         raw_kwargs: dict[str, object],
     ):
+        """在持久事务内执行 Secret 操作并落审计；失败路径补记失败审计。"""
         from django.db import OperationalError, connection, transaction
 
         from src.apps.plugin.core.database_errors import is_transient_database_conflict
@@ -3678,6 +3848,7 @@ class PluginCapabilityGateway:
         failure_type: str,
         batch_keys: tuple[str, ...] = (),
     ) -> None:
+        """记录 Secret 操作失败审计；数据事务未结束时延迟到事务完成后落盘。"""
         from django.db import connection, transaction
 
         from src.apps.plugin.core.data_transactions import (
@@ -3685,6 +3856,7 @@ class PluginCapabilityGateway:
         )
 
         def persist(attempt_count: int = 1, attempts_truncated: bool = False) -> None:
+            """在持久事务内写失败审计；审计自身失败时降级为安全日志。"""
             try:
                 with transaction.atomic(durable=True):
                     _audit_secret_access(
@@ -3790,6 +3962,7 @@ class PluginCapabilityGateway:
         attempt_count: int = 1,
         attempts_truncated: bool = False,
     ) -> None:
+        """审计不可用时降级输出脱敏安全日志（结构化 JSON，不泄漏明文）。"""
         from src.apps.plugin.core.invocation import get_current_invocation
 
         invocation = get_current_invocation()
@@ -3825,6 +3998,7 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _secret_audit_outcome(operation: str, result: object) -> str:
+        """把 Secret 操作结果归一为审计结果枚举，非法结果抛 RuntimeError。"""
         if operation in {'store_many', 'resolve_many', 'delete_many'}:
             if type(result) is not tuple or not 1 <= len(result) <= 256:
                 raise RuntimeError('Secret batch 审计结果无效')
@@ -3855,12 +4029,14 @@ class PluginCapabilityGateway:
         }.get(operation, "succeeded")
 
     def _check_secret_batch_rate(self, operation: str) -> None:
+        """限制 Secret 批处理请求频率，超限映射为可重试限流错误。"""
         try:
             self._check_rate(operation, max_calls=4, window_seconds=10.0)
         except PermissionError:
             raise PluginRateLimitError('Secret 批处理请求过于频繁', retry_after=10) from None
 
     def _secrets_store_many(self, namespace, key, items, *, expires_at=None):
+        """批量写入 Secret；组装写计划交由统一 Secret 操作管线执行。"""
         BasePlugin._require_permission(self._plugin, 'plugin.secret.write')
         self._check_secret_batch_rate('secrets.store_many')
         if (type(items) is not tuple or not 1 <= len(items) <= 256
@@ -3883,6 +4059,7 @@ class PluginCapabilityGateway:
                 for write, value in zip(writes, prepared)))
 
     def _secrets_resolve_many(self, namespace, key, keys):
+        """批量解析 Secret 明文；总量超过 8 MiB 拒绝。"""
         BasePlugin._require_permission(self._plugin, 'plugin.secret.read')
         self._check_secret_batch_rate('secrets.resolve_many')
         with trusted_internal_imports():
@@ -3899,6 +4076,7 @@ class PluginCapabilityGateway:
                 adapter.resolve(lookup, prepared_resolution=value) for lookup, value in zip(lookups, prepared)))
 
     def _secrets_delete_many(self, namespace, key, keys):
+        """批量删除 Secret。"""
         BasePlugin._require_permission(self._plugin, 'plugin.secret.write')
         self._check_secret_batch_rate('secrets.delete_many')
         with trusted_internal_imports():
@@ -3909,6 +4087,7 @@ class PluginCapabilityGateway:
             return _SecretOperationPlan(request, request.actor_id, lambda: adapter.delete_many(request))
 
     def _secrets_store(self, namespace, key, value, *, metadata=None, expires_at=None):
+        """写入单个 Secret 并返回引用载荷。"""
         BasePlugin._require_permission(self._plugin, "plugin.secret.write")
         self._check_rate("secrets.store", max_calls=20, window_seconds=10.0)
         with trusted_internal_imports():
@@ -3945,6 +4124,7 @@ class PluginCapabilityGateway:
         expires_at=None,
         allow_reclaim: bool = True,
     ):
+        """以声明令牌原子认领（创建或重放）Secret。"""
         BasePlugin._require_permission(self._plugin, "plugin.secret.write")
         self._check_rate("secrets.claim", max_calls=20, window_seconds=10.0)
         with trusted_internal_imports():
@@ -3966,6 +4146,7 @@ class PluginCapabilityGateway:
             prepared_value = adapter.prepare_write(request)
 
             def claim():
+                """执行认领并组装含声明令牌与代次的引用载荷。"""
                 claimed = adapter.claim(request, prepared_value=prepared_value)
                 if type(claimed) is not SecretClaimReference:
                     raise RuntimeError("Secret Port 返回非法 claim 引用")
@@ -3983,6 +4164,7 @@ class PluginCapabilityGateway:
             )
 
     def _secrets_describe(self, namespace, key):
+        """查询 Secret 元数据描述（不回显明文）。"""
         BasePlugin._require_permission(self._plugin, "plugin.secret.write")
         self._check_rate("secrets.describe", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4004,6 +4186,7 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _secret_reference_payload(reference):
+        """将 SecretReference 归一化为插件可见的引用字典。"""
         from src.apps.plugin.ports.secrets import SecretReference
 
         if type(reference) is not SecretReference:
@@ -4022,6 +4205,7 @@ class PluginCapabilityGateway:
         }
 
     def _secrets_resolve(self, namespace, key):
+        """解析 Secret 明文引用（需 plugin.secret.read 权限）。"""
         BasePlugin._require_permission(self._plugin, "plugin.secret.read")
         self._check_rate("secrets.resolve", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4038,6 +4222,7 @@ class PluginCapabilityGateway:
             prepared_resolution = adapter.prepare_resolve(request)
 
             def resolve():
+                """执行解析并校验返回结果类型。"""
                 from src.apps.plugin.ports.secrets import SecretResolveResult
 
                 result = adapter.resolve(
@@ -4055,6 +4240,7 @@ class PluginCapabilityGateway:
             )
 
     def _secrets_delete(self, namespace, key):
+        """删除单个 Secret。"""
         BasePlugin._require_permission(self._plugin, "plugin.secret.write")
         self._check_rate("secrets.delete", max_calls=20, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4082,6 +4268,7 @@ class PluginCapabilityGateway:
         claim_id,
         claim_generation,
     ):
+        """按认领令牌比较并删除 Secret（防误删他人认领）。"""
         BasePlugin._require_permission(self._plugin, "plugin.secret.write")
         self._check_rate("secrets.delete_claim", max_calls=20, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4103,6 +4290,7 @@ class PluginCapabilityGateway:
             adapter = SecretPortAdapter()
 
             def delete_claim():
+                """执行比较删除并返回结果字典。"""
                 result = adapter.delete_claim(request)
                 if type(result) is not SecretCompareDeleteResult:
                     raise RuntimeError("Secret Port 返回非法 compare-delete 结果")
@@ -4125,6 +4313,7 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _safe_log_text(value) -> str:
+        """将任意值安全转为日志文本，转换失败时返回占位符。"""
         try:
             return str(value)
         except Exception:
@@ -4132,6 +4321,7 @@ class PluginCapabilityGateway:
 
     @classmethod
     def _safe_log_fields_suffix(cls, fields) -> str:
+        """将结构化字段序列化为日志后缀文本，序列化失败时降级为安全文本。"""
         if not fields:
             return ""
         try:
@@ -4140,6 +4330,7 @@ class PluginCapabilityGateway:
             return f" {cls._safe_log_text(fields)}"
 
     def _log(self, level, message, fields):
+        """按白名单等级输出插件日志。"""
         # 白名单外的级别统一降级为 debug（不可见），避免插件越权控制宿主日志等级
         if level not in self._ALLOWED_LOG_LEVELS:
             level = "debug"
@@ -4158,20 +4349,25 @@ class PluginCapabilityGateway:
             return logger_methods[level](f"[plugin:{self._plugin.plugin_id}] {safe_msg}{suffix}")
 
     def _log_debug(self, message, fields=None):
+        """输出 debug 等级插件日志。"""
         # 插件调试输出走真实 debug 日志等级：默认 LOG_LEVEL=INFO 下不可见，
         # 排障时 LOG_LEVEL=DEBUG 才落盘/入控制台，不再升级为 info 灌进生产日志
         return self._log("debug", message, fields)
 
     def _log_info(self, message, fields=None):
+        """输出 info 等级插件日志。"""
         return self._log("info", message, fields)
 
     def _log_warning(self, message, fields=None):
+        """输出 warning 等级插件日志。"""
         return self._log("warning", message, fields)
 
     def _log_error(self, message, fields=None):
+        """输出 error 等级插件日志。"""
         return self._log("error", message, fields)
 
     def _log_exception(self, message, fields=None):
+        """输出带异常堆栈的 error 等级插件日志。"""
         self._check_rate("log.error", max_calls=100, window_seconds=10.0)
         with trusted_internal_imports():
             from src.util.logger import Log
@@ -4194,12 +4390,12 @@ class PluginCapabilityGateway:
         return {"event": event_name, "timeout_seconds": timeout}
 
     def _events_unsubscribe(self, event_name):
-        """Allow cleanup of subscriptions created through the same capability."""
+        """清理通过同一能力创建的订阅。"""
         BasePlugin._require_permission(self._plugin, "event.subscribe")
         return {"event": str(event_name or ""), "unsubscribed": True}
 
     def _runners_resolve(self, kind):
-        """Resolve one loaded runner without exposing the host plugin registry."""
+        """解析一个已加载的 runner，不暴露宿主插件注册表。"""
         BasePlugin._require_permission(self._plugin, "plugin.api")
         normalized_kind = str(kind or "").strip()
         if normalized_kind not in {"docker", "venv"}:
@@ -4223,6 +4419,7 @@ class PluginCapabilityGateway:
         return None
 
     def _command_execute_on_node(self, actor_context, node_uuid, shell, **kwargs):
+        """在目标节点执行命令（无 actor 时回退为插件系统身份）。"""
         BasePlugin._require_permission(self._plugin, "command.execute")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import CommandPortAdapter
@@ -4246,6 +4443,7 @@ class PluginCapabilityGateway:
             )
 
     def _command_get_command_handle(self, handle_id, owner_user_id=None, owner=None):
+        """按句柄查询已派发命令的执行状态。"""
         BasePlugin._require_permission(self._plugin, "command.read")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import CommandPortAdapter
@@ -4264,6 +4462,7 @@ class PluginCapabilityGateway:
         owner_user_id=None,
         owner=None,
     ):
+        """读取命令句柄的输出（可等待与限长）。"""
         BasePlugin._require_permission(self._plugin, "command.read")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import CommandPortAdapter
@@ -4277,6 +4476,7 @@ class PluginCapabilityGateway:
             )
 
     def _command_stream_command_output(self, handle_id):
+        """订阅命令句柄的输出流。"""
         BasePlugin._require_permission(self._plugin, "command.read")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import CommandPortAdapter
@@ -4284,6 +4484,7 @@ class PluginCapabilityGateway:
             return CommandPortAdapter().stream_command_output(handle_id)
 
     def _scheduler_list_jobs(self):
+        """列出本插件注册的调度任务。"""
         BasePlugin._require_permission(self._plugin, "scheduler.read")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import default_scheduler_port_adapter
@@ -4291,6 +4492,7 @@ class PluginCapabilityGateway:
             return default_scheduler_port_adapter().list_jobs(self._plugin.plugin_id)
 
     def _scheduler_register_job(self, spec):
+        """注册（或替换）本插件命名空间内的调度任务。"""
         BasePlugin._require_permission(self._plugin, "scheduler.manage")
         with trusted_internal_imports():
             from src.apps.plugin.ports.scheduler import SchedulerJobSpec
@@ -4301,6 +4503,7 @@ class PluginCapabilityGateway:
             return default_scheduler_port_adapter().register_job(spec, replace=True)
 
     def _scheduler_unregister_job(self, job_id):
+        """注销本插件注册的调度任务。"""
         BasePlugin._require_permission(self._plugin, "scheduler.manage")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import default_scheduler_port_adapter
@@ -4308,15 +4511,19 @@ class PluginCapabilityGateway:
             return default_scheduler_port_adapter().unregister_job(self._plugin.plugin_id, job_id)
 
     def _groups_get(self, group_id):
+        """获取节点组详情。"""
         return BasePlugin.get_group_detail(self._plugin, group_id)
 
     def _groups_list(self, **kwargs):
+        """列出节点组。"""
         return BasePlugin.get_groups(self._plugin, **kwargs)
 
     def _groups_nodes(self, group_id):
+        """列出节点组内的节点。"""
         return BasePlugin.get_group_nodes(self._plugin, group_id)
 
     def _artifacts_request_upload(self, actor_context, node_uuid, local_path, namespace_key, **kwargs):
+        """申请制品上传。"""
         BasePlugin._require_permission(self._plugin, "artifact.upload")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import ArtifactUploadPortAdapter
@@ -4332,6 +4539,7 @@ class PluginCapabilityGateway:
             return ArtifactUploadPortAdapter().request_upload(actor_context, request)
 
     def _artifacts_get_upload_status(self, request_id, requesting_user_id):
+        """查询制品上传请求状态。"""
         BasePlugin._require_permission(self._plugin, "artifact.upload")
         with trusted_internal_imports():
             from src.apps.plugin.core.port_adapters import ArtifactUploadPortAdapter
@@ -4339,6 +4547,7 @@ class PluginCapabilityGateway:
             return ArtifactUploadPortAdapter().get_status(str(request_id), int(requesting_user_id))
 
     def _assert_owned_realtime_group(self, group_name: str) -> str:
+        """校验实时组名属于当前插件命名空间，返回规范化组名。"""
         name = str(group_name or "").strip()
         allowed_prefixes = (
             f"plugin.{self._plugin.plugin_id}.",
@@ -4350,6 +4559,7 @@ class PluginCapabilityGateway:
         return name
 
     async def _realtime_send_group(self, group_name, event):
+        """向本插件命名空间实时组广播事件（异步）。"""
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         safe_group = self._assert_owned_realtime_group(group_name)
         with trusted_internal_imports():
@@ -4358,6 +4568,7 @@ class PluginCapabilityGateway:
             await send_group_event(RealtimeGroupEvent(group=safe_group, payload=dict(event or {})))
 
     def _realtime_send_group_sync(self, group_name, event):
+        """向本插件命名空间实时组广播事件（同步）。"""
         BasePlugin._require_permission(self._plugin, "plugin.realtime.publish")
         safe_group = self._assert_owned_realtime_group(group_name)
         with trusted_internal_imports():
@@ -4391,6 +4602,7 @@ class PluginCapabilityGateway:
         return {"plugin_id": self._plugin.plugin_id, "hook_type": normalized_type}
 
     def _host_process_allowed_source_roots(self):
+        """返回宿主托管进程允许的源码根目录（插件目录与数据目录）。"""
         from pathlib import Path
 
         roots: list[Path] = []
@@ -4408,6 +4620,7 @@ class PluginCapabilityGateway:
 
     @staticmethod
     def _coerce_host_process_name(payload: object, *, req_cls) -> str:
+        """从请求对象或载荷中解析并校验 process_name。"""
         if isinstance(payload, req_cls):
             return payload.process_name
         if type(payload) is dict:
@@ -4480,6 +4693,7 @@ class PluginCapabilityGateway:
         return self._dispatch_host_process_action(action_or_request, payload)
 
     def _dispatch_host_process_action(self, action: object, payload: object):
+        """将字符串动作分发到对应的宿主托管进程处理器。"""
         action_name = str(action or "").strip()
         dispatch = {
             "register_runtime": self._host_process_register_runtime,
@@ -4502,6 +4716,7 @@ class PluginCapabilityGateway:
         return handler(payload)
 
     def _host_process_register_runtime(self, payload: object):
+        """注册宿主托管运行时包（校验源码根目录后交由服务落盘）。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.register_runtime", max_calls=10, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4535,6 +4750,7 @@ class PluginCapabilityGateway:
             )
 
     def _host_process_list_runtimes(self, payload: object = None):
+        """列出本插件已注册的宿主托管运行时包。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.list_runtimes", max_calls=60, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4557,6 +4773,7 @@ class PluginCapabilityGateway:
             return [item.to_dict() for item in items]
 
     def _host_process_start(self, payload: object):
+        """启动宿主托管进程（含重启策略与退避配置）。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.start", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4594,6 +4811,7 @@ class PluginCapabilityGateway:
             return HostProcessService().start_process(spec).to_dict()
 
     def _host_process_stop(self, payload: object):
+        """停止宿主托管进程。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.stop", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4611,6 +4829,7 @@ class PluginCapabilityGateway:
             ).to_dict()
 
     def _host_process_restart(self, payload: object):
+        """重启宿主托管进程。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.restart", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4628,6 +4847,7 @@ class PluginCapabilityGateway:
             ).to_dict()
 
     def _host_process_status(self, payload: object):
+        """查询宿主托管进程运行状态。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.status", max_calls=120, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4645,6 +4865,7 @@ class PluginCapabilityGateway:
             ).to_dict()
 
     def _host_process_list(self, payload: object = None):
+        """列出本插件的宿主托管进程。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.list", max_calls=60, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4667,6 +4888,7 @@ class PluginCapabilityGateway:
             return [item.to_dict() for item in items]
 
     def _host_process_logs(self, payload: object):
+        """读取宿主托管进程日志（支持流式与尾行截断）。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.logs", max_calls=60, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4692,6 +4914,7 @@ class PluginCapabilityGateway:
             )
 
     def _host_process_remove(self, payload: object):
+        """移除宿主托管进程及其记录。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.remove", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4709,6 +4932,7 @@ class PluginCapabilityGateway:
             )
 
     def _host_process_loopback_tcp_exchange(self, payload: object):
+        """通过本机回环 TCP 端口执行一次交互式命令交换。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.loopback_tcp_exchange", max_calls=120, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4737,6 +4961,7 @@ class PluginCapabilityGateway:
             return HostProcessService().loopback_tcp_exchange(spec).to_dict()
 
     def _host_process_exec_once(self, payload: object):
+        """在宿主托管运行时内执行一次性命令。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._check_rate("host.process.managed.exec_once", max_calls=30, window_seconds=10.0)
         with trusted_internal_imports():
@@ -4768,12 +4993,14 @@ class PluginCapabilityGateway:
             return HostProcessService().exec_once(spec).to_dict()
 
     def _require_background_host_execution(self):
+        """要求当前调用为本插件独立 worker 的后台调用，否则拒绝。"""
         from src.apps.plugin.core.invocation import get_current_invocation
         invocation = get_current_invocation()
         if invocation is None or invocation.capability != "plugin.worker" or invocation.caller_plugin_id != self._plugin.plugin_id or invocation.target_plugin_id != self._plugin.plugin_id or invocation.actor_user_id is not None:
             raise PluginPermissionError("宿主电源操作仅允许本插件独立 worker 执行")
 
     def _host_process_send_wol(self, payload: object):
+        """发送 Wake-on-LAN 魔术包（仅限后台 worker 调用）。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._require_background_host_execution()
         self._check_rate("host.process.managed.send_wol", max_calls=30, window_seconds=10.0)
@@ -4800,6 +5027,7 @@ class PluginCapabilityGateway:
             return HostProcessService().send_wol(spec)
 
     def _host_process_ipmi_power(self, payload: object):
+        """执行 IPMI 电源操作（仅限后台 worker，且 BMC 需在已授权网络出口内）。"""
         self._require_exact_plugin_permission("host.process.managed")
         self._require_background_host_execution()
         self._require_exact_plugin_permission("network.access")
@@ -5202,13 +5430,14 @@ class PluginCapabilityGateway:
 
 
 class SdkPluginAdapter(BasePlugin):
-    """Makes a public SDK declaration consumable by the existing registry."""
+    """让公开 SDK 插件声明可被现有注册表消费的适配器。"""
 
     sdk_definition: SdkPluginDefinition = None
     sdk_manifest: dict = {}
     sdk_plugin_dir: str = ''
 
     def __init__(self):
+        """校验 SDK 定义并构造能力网关与 SDK 上下文。"""
         definition = self.sdk_definition
         if not isinstance(definition, SdkPluginDefinition):
             raise TypeError("SDK plugin definition is missing")
@@ -5229,42 +5458,49 @@ class SdkPluginAdapter(BasePlugin):
         return str(self.sdk_plugin_dir or '')
 
     def _invoke(self, handler, *args, **kwargs):
+        """在绑定 SDK 上下文中调用处理器。"""
         if handler is None:
             return None
         with bind_context(self._sdk_context):
             return handler(self._sdk_context, *args, **kwargs)
 
     async def _invoke_async(self, handler, *args, **kwargs):
+        """调用处理器；结果为可等待对象时予以等待。"""
         result = self._invoke(handler, *args, **kwargs)
         if inspect.isawaitable(result):
             return await result
         return result
 
     def bind_external_handler(self, handler):
+        """将外部处理器绑定到插件上下文后返回。"""
         if handler is None:
             return None
         if not callable(handler):
             raise TypeError("handler must be callable")
         if inspect.iscoroutinefunction(handler):
             async def async_handler(*args, **kwargs):
+                """绑定插件上下文后异步调用处理器。"""
                 with bind_plugin(self):
                     return await self._invoke_async(handler, *args, **kwargs)
 
             return async_handler
 
         def sync_handler(*args, **kwargs):
+            """绑定插件上下文后同步调用处理器。"""
             with bind_plugin(self):
                 return self._invoke(handler, *args, **kwargs)
 
         return sync_handler
 
     def bind_event_handler(self, handler, default_name: str = ""):
+        """归一化事件后把外部事件处理器绑定到插件上下文。"""
         if handler is None:
             return None
         if not callable(handler):
             raise TypeError("handler must be callable")
 
         def normalize_event(event):
+            """将宿主事件归一化为 SDK PluginEvent。"""
             from src.apps.plugin.core.event_bus import Event
 
             if isinstance(event, Event):
@@ -5274,18 +5510,21 @@ class SdkPluginAdapter(BasePlugin):
 
         if inspect.iscoroutinefunction(handler):
             async def async_event_handler(event, *args, **kwargs):
+                """绑定插件上下文后异步调用事件处理器。"""
                 with bind_plugin(self):
                     return await self._invoke_async(handler, normalize_event(event), *args, **kwargs)
 
             return async_event_handler
 
         def event_handler(event, *args, **kwargs):
+            """绑定插件上下文后同步调用事件处理器。"""
             with bind_plugin(self):
                 return self._invoke(handler, normalize_event(event), *args, **kwargs)
 
         return event_handler
 
     def _invoke_lifecycle(self, phase: str):
+        """调用 SDK 定义中对应生命周期阶段的处理器。"""
         return self._invoke(self.sdk_definition.get_lifecycle_handler(phase))
 
     def _bound_sdk_context(self):
@@ -5298,33 +5537,41 @@ class SdkPluginAdapter(BasePlugin):
         return self._sdk_context
 
     def on_load(self):
+        """执行 load 生命周期。"""
         return self._invoke_lifecycle("load")
 
     def on_unload(self):
+        """执行 unload 生命周期。"""
         return self._invoke_lifecycle("unload")
 
     def on_enable(self):
+        """执行 enable 生命周期。"""
         return self._invoke_lifecycle("enable")
 
     def on_disable(self):
+        """执行 disable 生命周期。"""
         return self._invoke_lifecycle("disable")
 
     def resolve_handler(self, handler_name: str):
+        """按名称解析 SDK 声明的处理器并绑定调用。"""
         handler = self.sdk_definition.get_handler(handler_name)
         if handler is None:
             return None
         if inspect.iscoroutinefunction(handler):
             async def async_handler(*args, **kwargs):
+                """异步调用已解析的处理器。"""
                 return await self._invoke_async(handler, *args, **kwargs)
 
             return async_handler
 
         def sync_handler(*args, **kwargs):
+            """同步调用已解析的处理器。"""
             return self._invoke(handler, *args, **kwargs)
 
         return sync_handler
 
     def _auto_subscribe_hooks(self):
+        """SDK 插件通过 plugin.yaml 声明事件订阅，无自动订阅逻辑。"""
         # SDK plugins declare event subscriptions in plugin.yaml.
         return None
 
@@ -5358,6 +5605,8 @@ def build_sdk_plugin_class(plugin_id: str, module, manifest: dict, plugin_dir: s
             definition.plugin_id = plugin_id
 
         class LoadedPluginServiceAdapter(PluginServiceAdapter):
+            """承载 SDK PluginService 定义的动态适配器类。"""
+
             sdk_service = definition
             sdk_manifest = dict(manifest or {})
             sdk_plugin_dir = str(plugin_dir or '')
@@ -5371,6 +5620,8 @@ def build_sdk_plugin_class(plugin_id: str, module, manifest: dict, plugin_dir: s
         raise ValueError(f"SDK 插件 ID 不一致: manifest={plugin_id}, sdk={definition.plugin_id}")
 
     class LoadedSdkPluginAdapter(SdkPluginAdapter):
+        """承载 SdkPluginDefinition 的动态适配器类。"""
+
         sdk_definition = definition
         sdk_manifest = dict(manifest or {})
         sdk_plugin_dir = str(plugin_dir or '')
@@ -5380,12 +5631,11 @@ def build_sdk_plugin_class(plugin_id: str, module, manifest: dict, plugin_dir: s
 
 
 class PluginServiceAdapter(BasePlugin):
-    """Host adapter for SDK plugins built on :class:`PluginService`.
+    """基于 :class:`PluginService` 构建的 SDK 插件的宿主适配器。
 
-    The :class:`PluginService` instance owns its capability surface (the
-    ``host_*`` helpers) and lifecycle hooks. This adapter bridges it to the
-    registry's :class:`BasePlugin` contract by binding the host context onto
-    the service and delegating lifecycle + handler resolution to it.
+    :class:`PluginService` 实例自身持有能力面（``host_*`` 辅助方法）与
+    生命周期钩子。本适配器把宿主上下文绑定到该服务上，并将生命周期与
+    处理器解析委托给它，从而桥接到注册表的 :class:`BasePlugin` 契约。
     """
 
     sdk_service: PluginService = None
@@ -5393,6 +5643,7 @@ class PluginServiceAdapter(BasePlugin):
     sdk_plugin_dir: str = ''
 
     def __init__(self):
+        """校验服务实例并构造能力网关与 SDK 上下文。"""
         if not isinstance(self.sdk_service, PluginService):
             raise TypeError("PluginService instance is missing")
         if not self.plugin_id:
@@ -5413,6 +5664,7 @@ class PluginServiceAdapter(BasePlugin):
         return str(self.sdk_plugin_dir or '')
 
     def set_context(self, context):
+        """绑定宿主上下文并确保插件 worker 端口就绪。"""
         super().set_context(context)
         from src.apps.plugin.core.worker_port import ensure_plugin_worker_port
         ensure_plugin_worker_port(self, context)
@@ -5420,9 +5672,11 @@ class PluginServiceAdapter(BasePlugin):
         self.sdk_service.set_context(self._sdk_context)
 
     def _bound_sdk_context(self):
+        """返回本插件绑定的 SDK 上下文。"""
         return self._sdk_context
 
     def _invocation_sdk_context(self):
+        """返回当前调用上下文；不匹配本插件时回退为绑定的 SDK 上下文。"""
         try:
             current_context = get_context()
         except RuntimeError:
@@ -5441,39 +5695,47 @@ class PluginServiceAdapter(BasePlugin):
         return self._sdk_context
 
     def bind_external_handler(self, handler):
+        """将外部处理器绑定到调用上下文后返回。"""
         if handler is None:
             return None
         if not callable(handler):
             raise TypeError("handler must be callable")
         if inspect.iscoroutinefunction(handler):
             async def async_handler(*args, **kwargs):
+                """绑定插件上下文后异步调用处理器。"""
                 with bind_plugin(self):
                     return await self._invoke_async_bound(handler, *args, **kwargs)
 
             return async_handler
 
         def sync_handler(*args, **kwargs):
+            """绑定插件上下文后同步调用处理器。"""
             with bind_plugin(self):
                 return self._invoke_bound(handler, *args, **kwargs)
 
         return sync_handler
 
     def on_load(self):
+        """执行 load 生命周期。"""
         return self._call_service_lifecycle("load")
 
     def on_enable(self):
+        """执行 enable 生命周期。"""
         return self._call_service_lifecycle("enable")
 
     def on_disable(self):
+        """执行 disable 生命周期。"""
         return self._call_service_lifecycle("disable")
 
     def on_unload(self):
+        """执行 unload 生命周期；无论结果如何都清理服务资源。"""
         try:
             return self._call_service_lifecycle("unload")
         finally:
             self.sdk_service.cleanup()
 
     def _call_service_lifecycle(self, phase: str):
+        """按阶段调用服务生命周期钩子。"""
         service = self.sdk_service
         if phase == "load":
             return self._invoke_bound(service.on_load)
@@ -5486,6 +5748,7 @@ class PluginServiceAdapter(BasePlugin):
         raise ValueError(f"未知插件生命周期阶段: {phase}")
 
     def _invoke_bound(self, fn, *args, **kwargs):
+        """在调用上下文中执行函数；结果为协程时驱动事件循环等待。"""
         if fn is None:
             return None
         with bind_context(self._invocation_sdk_context()):
@@ -5507,6 +5770,7 @@ class PluginServiceAdapter(BasePlugin):
             raise TypeError("handler must be callable")
 
         def normalize_event(event):
+            """将宿主事件归一化为 SDK PluginEvent。"""
             from src.apps.plugin.core.event_bus import Event
 
             if isinstance(event, Event):
@@ -5521,6 +5785,7 @@ class PluginServiceAdapter(BasePlugin):
 
         if inspect.iscoroutinefunction(handler):
             async def event_handler(event, *args, **kwargs):
+                """绑定插件上下文后异步调用事件处理器。"""
                 with bind_plugin(self):
                     normalized = normalize_event(event)
                     return await self._invoke_async_bound(handler, normalized, *args, **kwargs)
@@ -5528,6 +5793,7 @@ class PluginServiceAdapter(BasePlugin):
             return event_handler
 
         def sync_event_handler(event, *args, **kwargs):
+            """绑定插件上下文后同步调用事件处理器。"""
             with bind_plugin(self):
                 return self._invoke_bound(
                     handler,
@@ -5539,6 +5805,7 @@ class PluginServiceAdapter(BasePlugin):
         return sync_event_handler
 
     def resolve_handler(self, handler_name: str):
+        """按名称从服务解析处理器并绑定调用。"""
         service = self.sdk_service
         # PluginService exposes its declared event specs via sdk_definition();
         # manifest handlers (backend.api.x.func) are resolvable through the
@@ -5548,16 +5815,20 @@ class PluginServiceAdapter(BasePlugin):
             return None
         if inspect.iscoroutinefunction(handler):
             async def async_handler(*args, **kwargs):
+                """异步调用已解析的处理器。"""
                 return await self._invoke_async_bound(handler, *args, **kwargs)
             return async_handler
 
         def sync_handler(*args, **kwargs):
+            """同步调用已解析的处理器。"""
             return self._invoke_bound(handler, *args, **kwargs)
         return sync_handler
 
     async def _invoke_async_bound(self, handler, *args, **kwargs):
+        """在调用上下文中异步执行处理器。"""
         with bind_context(self._invocation_sdk_context()):
             return await handler(*args, **kwargs)
 
     def _auto_subscribe_hooks(self):
+        """无自动订阅逻辑，事件订阅由服务声明。"""
         return None

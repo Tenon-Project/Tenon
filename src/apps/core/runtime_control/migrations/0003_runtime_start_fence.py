@@ -1,3 +1,5 @@
+"""创建 Runtime 启动围栏表，防止重复派发启动请求。"""
+
 import uuid
 
 import django.core.validators
@@ -5,6 +7,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 RuntimeStartFence 表：按 owner+request/idempotency 双唯一约束防重。"""
+
     dependencies = [('runtime', '0002_runtime_control_legacy_upgrade')]
 
     operations = [

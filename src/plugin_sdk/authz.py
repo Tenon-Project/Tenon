@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 
 def _request_containers(request: Any):
-    """Only the four documented request containers, in precedence order."""
+    """按固定优先级依次产出四个有文档约定的请求容器。"""
     try:
         yield request.validated_data
     except AttributeError:
@@ -110,15 +110,18 @@ def require_permission(permission: str) -> Callable:
         raise ValueError("permission 不能为空")
 
     def decorator(func: Callable) -> Callable:
+        """构造全局权限校验包装器并挂接鉴权声明。"""
         if inspect.iscoroutinefunction(func):
             @wraps(func)
             async def wrapper(*args: Any, **kwargs: Any):
+                """异步转发：先做全局权限校验再调用原处理器。"""
                 authz_client = _require_ctx_authz(args, kwargs)
                 authz_client.require_global(clean_perm)
                 return await func(*args, **kwargs)
         else:
             @wraps(func)
             def wrapper(*args: Any, **kwargs: Any):
+                """同步转发：先做全局权限校验再调用原处理器。"""
                 authz_client = _require_ctx_authz(args, kwargs)
                 authz_client.require_global(clean_perm)
                 return func(*args, **kwargs)
@@ -136,9 +139,11 @@ def require_node_permission(permission: str, *, param: str = "node_uuid") -> Cal
         raise ValueError("permission 不能为空")
 
     def decorator(func: Callable) -> Callable:
+        """构造单节点权限校验包装器并挂接鉴权声明。"""
         if inspect.iscoroutinefunction(func):
             @wraps(func)
             async def wrapper(*args: Any, **kwargs: Any):
+                """异步转发：提取节点参数并校验单节点权限后调用原处理器。"""
                 node_uuid = _extract_param_from_call(args, kwargs, param)
                 if not node_uuid:
                     raise PermissionError(f"缺少目标节点参数: {param}")
@@ -148,6 +153,7 @@ def require_node_permission(permission: str, *, param: str = "node_uuid") -> Cal
         else:
             @wraps(func)
             def wrapper(*args: Any, **kwargs: Any):
+                """同步转发：提取节点参数并校验单节点权限后调用原处理器。"""
                 node_uuid = _extract_param_from_call(args, kwargs, param)
                 if not node_uuid:
                     raise PermissionError(f"缺少目标节点参数: {param}")
@@ -168,9 +174,11 @@ def require_group_permission(permission: str, *, param: str = "group_id") -> Cal
         raise ValueError("permission 不能为空")
 
     def decorator(func: Callable) -> Callable:
+        """构造单集群权限校验包装器并挂接鉴权声明。"""
         if inspect.iscoroutinefunction(func):
             @wraps(func)
             async def wrapper(*args: Any, **kwargs: Any):
+                """异步转发：提取集群参数并校验单集群权限后调用原处理器。"""
                 group_id = _extract_param_from_call(args, kwargs, param)
                 if not group_id:
                     raise PermissionError(f"缺少目标集群参数: {param}")
@@ -180,6 +188,7 @@ def require_group_permission(permission: str, *, param: str = "group_id") -> Cal
         else:
             @wraps(func)
             def wrapper(*args: Any, **kwargs: Any):
+                """同步转发：提取集群参数并校验单集群权限后调用原处理器。"""
                 group_id = _extract_param_from_call(args, kwargs, param)
                 if not group_id:
                     raise PermissionError(f"缺少目标集群参数: {param}")
@@ -212,6 +221,7 @@ def require_nodes_permission(
         raise ValueError(f"不支持的批量校验模式: {mode}")
 
     def _validate_uuids(raw_uuids: Any) -> list[str]:
+        """校验并清洗节点 UUID 列表，空列表直接拒绝。"""
         if not isinstance(raw_uuids, (list, tuple)) or not raw_uuids:
             raise PermissionError(f"缺少目标节点列表参数: {param}")
         cleaned = [str(u).strip() for u in raw_uuids if str(u or "").strip()]
@@ -220,9 +230,11 @@ def require_nodes_permission(
         return cleaned
 
     def decorator(func: Callable) -> Callable:
+        """构造批量节点权限校验包装器并挂接鉴权声明。"""
         if inspect.iscoroutinefunction(func):
             @wraps(func)
             async def wrapper(*args: Any, **kwargs: Any):
+                """异步转发：过滤有权节点子集并注入 kwargs 后调用原处理器。"""
                 cleaned = _validate_uuids(_extract_param_from_call(args, kwargs, param))
                 authz_client = _require_ctx_authz(args, kwargs)
                 allowed, skipped = authz_client.filter_node_uuids(cleaned, clean_perm, mode=mode)
@@ -232,6 +244,7 @@ def require_nodes_permission(
         else:
             @wraps(func)
             def wrapper(*args: Any, **kwargs: Any):
+                """同步转发：过滤有权节点子集并注入 kwargs 后调用原处理器。"""
                 cleaned = _validate_uuids(_extract_param_from_call(args, kwargs, param))
                 authz_client = _require_ctx_authz(args, kwargs)
                 allowed, skipped = authz_client.filter_node_uuids(cleaned, clean_perm, mode=mode)

@@ -1,3 +1,5 @@
+"""创建节点维护窗口表，支撑维护请求、审批与排空流程。"""
+
 import django.db.models.deletion
 import uuid
 
@@ -5,6 +7,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 NodeMaintenanceWindow 表及幂等 / 活跃窗口唯一约束。"""
+
     dependencies = [("node_manager", "0016_node_system_management"), ("user_manager", "0001_initial")]
 
     operations = [

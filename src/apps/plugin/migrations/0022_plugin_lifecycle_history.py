@@ -1,9 +1,12 @@
+"""创建插件生命周期历史归档表。"""
+
 import uuid
 
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
+    """创建 PluginLifecycleHistory 表及查询索引。"""
 
     dependencies = [
         ("plugin", "0021_devtools_preferences_lifecycle"),

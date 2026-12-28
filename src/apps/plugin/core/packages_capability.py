@@ -292,6 +292,7 @@ class PackagesBuildWheelhouseHandler:
         guard = None if on_output is None else self._guard_callback(on_output)
 
         def download(cmd: list[str]) -> dict[str, object]:
+            """执行 pip 下载；离线 find-links 未命中时回退在线源重试。"""
             started = time.monotonic()
             result = self._execute(cmd, timeout=timeout, on_output=guard)
             if not links_dirs or result.get("ok"):

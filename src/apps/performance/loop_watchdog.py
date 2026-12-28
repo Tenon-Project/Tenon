@@ -30,12 +30,14 @@ class LoopWatchdog:
     """由独立线程检查事件循环的心跳间隔。"""
 
     def __init__(self) -> None:
+        """初始化事件循环引用与心跳时间戳。"""
         self.loop: asyncio.AbstractEventLoop | None = None
         self.thread_id = 0
         self.last_tick = 0.0
         self.next_report = 0.0
 
     def observe(self) -> None:
+        """在事件循环线程内登记当前循环并启动心跳。"""
         loop = asyncio.get_running_loop()
         if loop is not self.loop:
             self.thread_id = threading.get_ident()
@@ -43,11 +45,13 @@ class LoopWatchdog:
             self._tick(loop)
 
     def _tick(self, loop: asyncio.AbstractEventLoop) -> None:
+        """记录心跳时间并预约下一次心跳回调。"""
         if self.loop is loop:
             self.last_tick = time.monotonic()
             loop.call_later(0.2, self._tick, loop, context=contextvars.Context())
 
     def check(self, now: float) -> None:
+        """检查心跳是否停顿，超阈值时输出各线程栈位置（限频 60 秒）。"""
         loop = self.loop
         delay = now - self.last_tick
         if not self.last_tick or not loop or not loop.is_running() or delay < 2.2 or now < self.next_report:
@@ -57,6 +61,7 @@ class LoopWatchdog:
                     delay - 0.2, os.getpid(), self.thread_id, "\n".join(thread_locations(self.thread_id)))
 
     def run(self) -> None:
+        """看门狗主循环：每 0.5 秒检查一次事件循环心跳。"""
         while True:
             time.sleep(0.5)
             self.check(time.monotonic())

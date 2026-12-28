@@ -21,6 +21,7 @@ _LEGACY_TABLES = (
 
 
 def _copy_legacy_runtime_tables(apps, schema_editor) -> None:
+    """把旧版 workspace_runtime_* 表中的数据拷贝到新的中性表名。"""
     connection = schema_editor.connection
     table_names = set(connection.introspection.table_names())
     quote = connection.ops.quote_name
@@ -70,5 +71,7 @@ def _copy_legacy_runtime_tables(apps, schema_editor) -> None:
 
 
 class Migration(migrations.Migration):
+    """将旧版通用 Runtime 控制面表数据迁移到中性表名。"""
+
     dependencies = [("runtime", "0001_initial")]
     operations = [migrations.RunPython(_copy_legacy_runtime_tables, migrations.RunPython.noop)]

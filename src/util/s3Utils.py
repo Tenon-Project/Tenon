@@ -321,6 +321,7 @@ _s3_clients = OrderedDict()
 
 
 def _reset_s3_client_cache_after_fork() -> None:
+    """fork 后于子进程重建 S3 客户端缓存与锁，避免跨进程共享连接。"""
     global _s3_client_lock, _s3_client_config, _s3_clients
     _s3_client_lock = RLock()
     _s3_client_config = None
