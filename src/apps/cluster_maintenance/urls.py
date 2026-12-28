@@ -1,3 +1,5 @@
+"""集群维护模块的 URL 路由表：维护运行列表、详情、时间线、SSE 流、取消与批次手动释放接口。"""
+
 from django.urls import path
 from src.apps.cluster_maintenance import views
 from src.apps.cluster_maintenance.event_stream import ClusterMaintenanceRunStreamSSEView

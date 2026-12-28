@@ -1,0 +1,1 @@
+"""管理命令 Django app 包：install、resetAdmin、admin 等管理命令与命令工具。"""

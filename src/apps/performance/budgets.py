@@ -1,3 +1,5 @@
+"""性能预算常量：HTTP、节点命令派发、WebSocket 派发与遥测入队的 P95 耗时阈值（毫秒）。"""
+
 HTTP_LIGHT_P95_MS = 80
 HTTP_SINGLE_REQUEST_WARN_MS = HTTP_LIGHT_P95_MS * 4
 NODE_COMMAND_DISPATCH_P95_MS = 120

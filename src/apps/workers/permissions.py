@@ -1,3 +1,5 @@
+"""Worker 模块权限定义：声明权限分类与 Worker 读取、管理权限项，供模块 manifest 聚合到全局权限注册表。"""
+
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "workers"

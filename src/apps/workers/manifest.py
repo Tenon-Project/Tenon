@@ -1,3 +1,5 @@
+"""Worker 模块清单：声明路由前缀、权限与 Worker 统计路由。"""
+
 from src.apps.core.contracts.modules import ModuleManifest, PermissionRequirement, RouteSpec
 from src.apps.workers.permissions import PERMISSION_CATEGORIES, PERMISSIONS
 from src.util.permissions import PERM_SYSTEM_WORKER_MANAGE, PERM_SYSTEM_WORKER_READ

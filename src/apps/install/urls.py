@@ -1,3 +1,5 @@
+"""安装向导模块的 URL 路由表：安装状态、环境检查、分步校验与完成接口。"""
+
 from django.urls import path
 from src.apps.install import views
 from src.apps.install.event_stream import InstallProgressStreamSSEView
