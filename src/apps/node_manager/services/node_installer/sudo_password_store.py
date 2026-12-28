@@ -43,9 +43,10 @@ def _master_secret() -> bytes:
 def store_sudo_password(task_id: str, plaintext: str, *, ttl_seconds: int = CACHE_TTL_INSTALL_SUDO_PASSWORD) -> None:
     """把 sudo 密码加密后写入 Redis（短 TTL），供 worker 重入消费一次。
 
-    :param task_id: 安装任务 ID
-    :param plaintext: 用户提交的 sudo 密码明文
-    :param ttl_seconds: 暂存有效期（秒），默认 300s
+    Args:
+        task_id (str): 安装任务 ID
+        plaintext (str): 用户提交的 sudo 密码明文
+        ttl_seconds (int): 暂存有效期（秒），默认 300s
     """
     normalized_task_id = str(task_id or "").strip()
     if not normalized_task_id:

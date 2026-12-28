@@ -81,10 +81,13 @@ def expand_selection(suite: Suite, wanted: Sequence[str],
                      resolvable: set[str]) -> tuple[str, ...]:
     """扩展独立执行集：显式点名 + 前置传递闭包（按声明序返回）。
 
-    :param wanted: 显式点名的点 ID（已校验为套件内已知点）。
-    :param resolvable: 当前环境可解析的参数名集合（值非空且不在 missing）；
-      用于参数流前置裁剪。
-    :raises ValueError: 点名含未知 ID。
+    Args:
+        wanted (Sequence[str]): 显式点名的点 ID（已校验为套件内已知点）。
+        resolvable (set[str]): 当前环境可解析的参数名集合（值非空且不在 missing）；
+            用于参数流前置裁剪。
+
+    Raises:
+        ValueError: 点名含未知 ID。
     """
     graph = build_graph(suite)
     unknown = [item for item in wanted if item not in set(graph.order)]

@@ -92,12 +92,17 @@ class ProbePortAdapter:
     ) -> "ProbeResult":
         """执行单次探测。
 
-        :param plugin_id: 宿主注入的调用插件 ID。
-        :param target: ``ProbeTarget``。
-        :param options: ``ProbeOptions`` 或 ``None``。
-        :param egress: 网络出口名，实际限制由构造时注入的出口定义提供。
-        :returns: ``ProbeResult``。
-        :raises PermissionError: 插件缺少 ``plugin.probe.execute`` 权限。
+        Args:
+            plugin_id (str): 宿主注入的调用插件 ID。
+            target (ProbeTarget): ``ProbeTarget``。
+            options (ProbeOptions | None): ``ProbeOptions`` 或 ``None``。
+            egress (str): 网络出口名，实际限制由构造时注入的出口定义提供。
+
+        Returns:
+            ``ProbeResult``。
+
+        Raises:
+            PermissionError: 插件缺少 ``plugin.probe.execute`` 权限。
         """
         from src.apps.core.probe import execute_probe, validate_target_for_egress
         from src.apps.plugin.ports.probe import ProbeOptions, ProbeResult, ProbeTarget

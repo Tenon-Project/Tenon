@@ -145,7 +145,8 @@ def find_free_port(prefer: int, scan: int = 64,
                    avoid: frozenset[int] = frozenset()) -> int:
     """返回可用宿主端口：先试偏好端口，再向上顺延；都占用则随机高位端口。
 
-    :param avoid: 额外视为占用的端口（docker 已发布端口等）。
+    Args:
+        avoid (frozenset[int]): 额外视为占用的端口（docker 已发布端口等）。
     """
     for port in (prefer, *range(prefer + 1, prefer + scan + 1)):
         if port in avoid:

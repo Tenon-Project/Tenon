@@ -325,19 +325,13 @@ def get_s3_client(
     长超时，在对象存储不可用时每次请求都会空等约 24 秒（真机上实测到该
     延迟，而它出现在每次 LLM 请求的收尾上）。
 
-    Parameters
-    ----------
-    connect_timeout:
-        建立连接超时（秒）；None 用 SDK 默认。
-    read_timeout:
-        读超时（秒）；None 用 SDK 默认。
-    retries:
-        失败重试次数；None 用 SDK 默认（5 次）。
+    Args:
+        connect_timeout: 建立连接超时（秒）；None 用 SDK 默认。
+        read_timeout: 读超时（秒）；None 用 SDK 默认。
+        retries: 失败重试次数；None 用 SDK 默认（5 次）。
 
-    Returns
-    -------
-    Minio
-        客户端实例。
+    Returns:
+        Minio 客户端实例。
     """
     config = settings.S3
     http_client = None
@@ -502,10 +496,14 @@ def ensure_bucket_cors():
 def upload_file_to_s3(local_path: str, object_name: str, content_type: str = 'application/octet-stream') -> bool:
     """
     上传本地文件到S3存储
-    :param local_path: 本地文件路径
-    :param object_name: S3存储中的对象名（通常为文件hash）
-    :param content_type: MIME类型
-    :return: 是否成功
+
+    Args:
+        local_path (str): 本地文件路径
+        object_name (str): S3存储中的对象名（通常为文件hash）
+        content_type (str): MIME类型
+
+    Returns:
+        是否成功
     """
     if not os.path.exists(local_path):
         Log.error(f"文件不存在: {local_path}")
@@ -947,10 +945,14 @@ def get_s3_object_info(object_name: str, *, hash_local: bool = True):
 def get_presigned_url(object_name: str, expires: int = 3600, *, ticket_expires_at: int | None = None) -> str | None:
     """
     生成预签名下载URL
-    :param object_name: S3存储中的对象名
-    :param expires: 过期时间（秒），默认1小时
-    :param ticket_expires_at: 兑换下载票据时，直连地址不得超过该时间
-    :return: 预签名URL字符串，失败返回None
+
+    Args:
+        object_name (str): S3存储中的对象名
+        expires (int): 过期时间（秒），默认1小时
+        ticket_expires_at (int | None): 兑换下载票据时，直连地址不得超过该时间
+
+    Returns:
+        预签名URL字符串，失败返回None
     """
     if ticket_expires_at is not None:
         if not _s3_mode().configured or _has_current_local(object_name):
@@ -992,9 +994,13 @@ def get_presigned_url(object_name: str, expires: int = 3600, *, ticket_expires_a
 def get_presigned_put_url(object_name: str, expires: int = 900, *, max_size: int | None = None) -> str | None:
     """
     生成预签名上传URL
-    :param object_name: S3存储中的对象名
-    :param expires: 过期时间（秒），默认15分钟
-    :return: 预签名URL字符串，失败返回None
+
+    Args:
+        object_name (str): S3存储中的对象名
+        expires (int): 过期时间（秒），默认15分钟
+
+    Returns:
+        预签名URL字符串，失败返回None
     """
     if _prefer_local_write(object_name):
         # 本地模式无法预签名，改发 Panel 票据代理 URL（capability URL）。
@@ -1289,10 +1295,8 @@ def list_s3_objects(prefix: str, *, recursive: bool = False, max_objects: int = 
     层的对象与一级子目录（子目录以 `is_dir=True` 的条目出现，目录名的目录
     即前缀，不存在独立的目录对象）。`recursive=True` 时展开全部后代对象。
 
-    Returns
-    -------
-    list[dict] | None
-        每项含 `name`（完整对象名）、`is_dir`、`size`、`last_modified`；
+    Returns:
+        list[dict] | None：每项含 `name`（完整对象名）、`is_dir`、`size`、`last_modified`；
         对象存储不可用时返回 None（与"目录为空"区分）。
     """
     mode = _s3_mode()

@@ -95,7 +95,8 @@ def sync_group_access_grants() -> int:
     该迁移在生产由系统状态同步触发，测试中需显式执行。迁移标记会被重置，
     保证用例内先后创建的策略都能被同步（迁移本身幂等）。
 
-    :return: 本轮新建的资源授权数量
+    Returns:
+        本轮新建的资源授权数量
     """
     from src.apps.core.authz.resource.cache import invalidate_resource_authz_cache
     from src.apps.core.authz.resource.migration import (
@@ -119,9 +120,12 @@ def _active_catalog() -> tuple[str, ...]:
 def _node_hits_catalog(node: str, catalog: tuple[str, ...]) -> bool:
     """判断单个权限节点是否能命中权限目录。
 
-    :param node: LP 权限节点（可为通配符）
-    :param catalog: 生效权限码元组
-    :return: 命中返回 True
+    Args:
+        node (str): LP 权限节点（可为通配符）
+        catalog (tuple[str, ...]): 生效权限码元组
+
+    Returns:
+        命中返回 True
     """
     if node == "*":
         return True
@@ -136,9 +140,14 @@ def expand_and_verify_nodes(codes: Iterable[str]) -> tuple[str, ...]:
     权限目录由模块清单同步而来，测试数据库按用例重建，因此目录缺失时
     先补一次 ``sync_tables``，再对仍未命中的节点报错。
 
-    :param codes: 旧权限码或已点分的新权限节点（支持通配符）
-    :return: 去重后的 LP 节点元组
-    :raises AssertionError: 存在无法命中任何权限码的节点（拼写错误或目录缺失）
+    Args:
+        codes (Iterable[str]): 旧权限码或已点分的新权限节点（支持通配符）
+
+    Returns:
+        去重后的 LP 节点元组
+
+    Raises:
+        AssertionError: 存在无法命中任何权限码的节点（拼写错误或目录缺失）
     """
     nodes = expand_legacy_nodes(tuple(codes))
     catalog = _active_catalog()
@@ -161,10 +170,13 @@ def get_or_create_test_group(
 ) -> PermissionGroup:
     """按 key 取得或创建测试权限组。
 
-    :param key: 权限组唯一 key
-    :param name: 组名（缺省与 key 相同）
-    :param builtin: 是否标记为内置组
-    :return: 权限组实例
+    Args:
+        key (str): 权限组唯一 key
+        name (str | None): 组名（缺省与 key 相同）
+        builtin (bool): 是否标记为内置组
+
+    Returns:
+        权限组实例
     """
     group, created = PermissionGroup.objects.get_or_create(
         key=key,
@@ -190,9 +202,12 @@ def _write_group_nodes(group: PermissionGroup, nodes: tuple[str, ...]) -> None:
 def set_group_codes(group: PermissionGroup, *codes: str) -> PermissionGroup:
     """用给定权限码整体替换权限组节点集合。
 
-    :param group: 目标权限组
-    :param codes: 旧权限码或新权限节点
-    :return: 目标权限组
+    Args:
+        group (PermissionGroup): 目标权限组
+        codes (str): 旧权限码或新权限节点
+
+    Returns:
+        目标权限组
     """
     nodes = expand_and_verify_nodes(codes)
     GroupPermissionNode.objects.filter(group=group).delete()
@@ -204,9 +219,12 @@ def set_group_codes(group: PermissionGroup, *codes: str) -> PermissionGroup:
 def grant_group_codes(group: PermissionGroup, *codes: str) -> PermissionGroup:
     """向权限组增量追加权限码（幂等，不影响既有节点）。
 
-    :param group: 目标权限组
-    :param codes: 旧权限码或新权限节点
-    :return: 目标权限组
+    Args:
+        group (PermissionGroup): 目标权限组
+        codes (str): 旧权限码或新权限节点
+
+    Returns:
+        目标权限组
     """
     _write_group_nodes(group, expand_and_verify_nodes(codes))
     invalidate_all()
@@ -216,8 +234,9 @@ def grant_group_codes(group: PermissionGroup, *codes: str) -> PermissionGroup:
 def assign_user_group(user: User, group: PermissionGroup) -> None:
     """把用户加入权限组（全局上下文）并失效该用户的权限快照。
 
-    :param user: 目标用户
-    :param group: 目标权限组
+    Args:
+        user (User): 目标用户
+        group (PermissionGroup): 目标权限组
     """
     UserGroupMembership.objects.get_or_create(
         user=user,
@@ -236,11 +255,14 @@ def grant_user_codes(
 ) -> PermissionGroup:
     """为用户创建（或复用）专属权限组并授予权限码。
 
-    :param user: 目标用户
-    :param codes: 旧权限码或新权限节点
-    :param group_key: 权限组 key，缺省按用户维度生成
-    :param group_name: 权限组名称，缺省与 key 相同
-    :return: 承载授权结果的权限组
+    Args:
+        user (User): 目标用户
+        codes (str): 旧权限码或新权限节点
+        group_key (str | None): 权限组 key，缺省按用户维度生成
+        group_name (str | None): 权限组名称，缺省与 key 相同
+
+    Returns:
+        承载授权结果的权限组
     """
     key = group_key or f"test_user_{user.pk}_perms"
     group = get_or_create_test_group(key, name=group_name or key)
@@ -252,8 +274,9 @@ def grant_user_codes(
 def revoke_user_codes(user: User, *codes: str) -> None:
     """回收用户所在权限组中的指定权限节点。
 
-    :param user: 目标用户
-    :param codes: 旧权限码或新权限节点
+    Args:
+        user (User): 目标用户
+        codes (str): 旧权限码或新权限节点
     """
     nodes = expand_and_verify_nodes(codes)
     group_ids = UserGroupMembership.objects.filter(user=user).values_list("group_id", flat=True)
@@ -264,8 +287,11 @@ def revoke_user_codes(user: User, *codes: str) -> None:
 def make_user_super_admin(user: User) -> PermissionGroup:
     """把用户加入内置超级管理员组（``is_superuser`` 由此推导）。
 
-    :param user: 目标用户
-    :return: 内置 ``super_admin`` 权限组
+    Args:
+        user (User): 目标用户
+
+    Returns:
+        内置 ``super_admin`` 权限组
     """
     if not PermissionGroup.objects.filter(key=SUPER_ADMIN_GROUP_KEY).exists():
         ensure_permission_seed()
@@ -322,7 +348,8 @@ def _ensure_user(username: str, *, email: str, disable: bool = False) -> User:
 def create_security_fixtures() -> tuple[dict[str, User], dict[str, PermissionGroup]]:
     """创建安全测试所需的固定数据。
 
-    :return: ``(users, groups)`` — 键为固定用户名 / 权限组名，供既有安全测试直接索引。
+    Returns:
+        ``(users, groups)`` — 键为固定用户名 / 权限组名，供既有安全测试直接索引。
     """
     PermissionSeedService().sync_tables(apply_default_groups=True)
     invalidate_all()

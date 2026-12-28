@@ -220,11 +220,14 @@ class BasePlugin(ABC):
     def subscribe_event(self, event_name: str, handler=None, _bypass_allowlist: bool = False):
         """订阅事件（需要 event.subscribe 权限 + manifest 事件白名单校验）。
 
-        :param event_name: 事件名（格式 ``namespace:name`` 或 ``namespace.name``）
-        :param handler: 事件处理器，为空时使用 ``_default_event_handler``
-        :param _bypass_allowlist: 历史兼容参数，现不再跳过 manifest 白名单
-        :raises PermissionError: 当 manifest 未声明事件白名单或 ``event_name`` 不在内
-        :raises ValueError: 当 ``event_name`` 不是非空字符串
+        Args:
+            event_name (str): 事件名（格式 ``namespace:name`` 或 ``namespace.name``）
+            handler: 事件处理器，为空时使用 ``_default_event_handler``
+            _bypass_allowlist (bool): 历史兼容参数，现不再跳过 manifest 白名单
+
+        Raises:
+            PermissionError: 当 manifest 未声明事件白名单或 ``event_name`` 不在内
+            ValueError: 当 ``event_name`` 不是非空字符串
         """
         BasePlugin._require_permission(self, 'event.subscribe')
         if not isinstance(event_name, str) or not event_name.strip():
@@ -807,8 +810,11 @@ class BasePlugin(ABC):
     def send_system_message(self, message: dict) -> bool:
         """通过系统通知服务发送消息（需要 notification.send 权限）。
 
-        :param message: 包含 title, content, recipient 字典的消息
-        :return: 是否发送成功
+        Args:
+            message (dict): 包含 title, content, recipient 字典的消息
+
+        Returns:
+            是否发送成功
         """
         # 权限必须在实际发送之前校验，插件不得凭内部调用绕过 notification.send
         BasePlugin._require_permission(self, 'notification.send')
@@ -1371,10 +1377,13 @@ class BasePlugin(ABC):
     def get_command_info(self, task_uuid: str, actor_context: dict | None = None):
         """获取命令任务信息（需要 command.read 权限 + actor_context 组范围校验）。
 
-        :param task_uuid: 集群命令任务 UUID
-        :param actor_context: 调用方上下文，需包含 ``is_superuser`` 与 ``allowed_node_groups``
-            （非超级管理员时仅允许访问 ``allowed_node_groups`` 列表内的组任务）
-        :return: 命令任务信息字典；任务不存在或越权访问时返回 ``None``
+        Args:
+            task_uuid (str): 集群命令任务 UUID
+            actor_context (dict | None): 调用方上下文，需包含 ``is_superuser`` 与 ``allowed_node_groups``
+                （非超级管理员时仅允许访问 ``allowed_node_groups`` 列表内的组任务）
+
+        Returns:
+            命令任务信息字典；任务不存在或越权访问时返回 ``None``
         """
         BasePlugin._require_permission(self, 'command.read')
         with _trusted_internal_imports():
@@ -1449,9 +1458,12 @@ class BasePlugin(ABC):
     def get_command_node_results(self, task_uuid: str, actor_context: dict | None = None) -> list[dict]:
         """获取命令节点执行结果（需要 command.read 权限 + actor_context 组范围校验）。
 
-        :param task_uuid: 集群命令任务 UUID
-        :param actor_context: 调用方上下文，需包含 ``is_superuser`` 与 ``allowed_node_groups``
-        :return: 各节点执行结果列表；任务不存在或越权访问时返回空列表
+        Args:
+            task_uuid (str): 集群命令任务 UUID
+            actor_context (dict | None): 调用方上下文，需包含 ``is_superuser`` 与 ``allowed_node_groups``
+
+        Returns:
+            各节点执行结果列表；任务不存在或越权访问时返回空列表
         """
         BasePlugin._require_permission(self, 'command.read')
         with _trusted_internal_imports():
@@ -1473,10 +1485,13 @@ class BasePlugin(ABC):
     def get_command_result(self, task_uuid: str, max_lines: int = 1000, actor_context: dict | None = None) -> dict:
         """获取命令输出内容（需要 command.read 权限 + actor_context 组范围校验）。
 
-        :param task_uuid: 集群命令任务 UUID
-        :param max_lines: 返回的最多行数
-        :param actor_context: 调用方上下文，需包含 ``is_superuser`` 与 ``allowed_node_groups``
-        :return: ``{'too_big': bool, 'lines': list}``；任务不存在或越权访问时返回空行
+        Args:
+            task_uuid (str): 集群命令任务 UUID
+            max_lines (int): 返回的最多行数
+            actor_context (dict | None): 调用方上下文，需包含 ``is_superuser`` 与 ``allowed_node_groups``
+
+        Returns:
+            ``{'too_big': bool, 'lines': list}``；任务不存在或越权访问时返回空行
         """
         BasePlugin._require_permission(self, 'command.read')
         with _trusted_internal_imports():

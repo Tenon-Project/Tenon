@@ -120,9 +120,12 @@ def diff_runs(entries: list[dict[str, Any]], run_a: str,
                                    list[dict[str, str]]]:
     """对比两轮 run 的逐点状态迁移。
 
-    :return: (较早轮, 较新一轮, 迁移清单)；迁移项
-      ``{'point', 'from', 'to'}``（状态不同 / 单侧缺失记 ``-``）。
-    :raises KeyError: run_id 不存在。
+    Returns:
+        (较早轮, 较新一轮, 迁移清单)；迁移项
+        ``{'point', 'from', 'to'}``（状态不同 / 单侧缺失记 ``-``）。
+
+    Raises:
+        KeyError: run_id 不存在。
     """
     by_id = {str(e.get('run_id')): e for e in entries}
     if run_a not in by_id or run_b not in by_id:

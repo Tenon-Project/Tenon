@@ -83,19 +83,20 @@ class ParamError(ValueError):
 class ParamSpec:
     """单个验收参数的声明。
 
-    :param name: 参数名（小写蛇形，注册表内唯一）。
-    :param kind: 值类型；password/secret 展示时掩码。
-    :param description: 中文说明（用于 ``acceptance env show`` 与文档）。
-    :param default: 内置默认值（profile 可覆盖）。
-    :param required: 解析后必须可用，否则整体报错。
-    :param env_var: 承载该参数的环境变量名（通常为 ``ACCEPTANCE_*``）。
-    :param choices: 枚举取值约束。
-    :param pattern: 字符串正则约束。
-    :param depends_on: 联动依赖的参数名；该参数只允许是派生参数。
-    :param derive: 派生函数（仅当未显式取值时使用）。
-    :param discovery: 具名探测器（仅当未显式取值且 required 或显式要求时执行）。
-    :param optional_discovery: 探测失败仅告警不阻断（非 required 参数默认 True）。
-    :param group: 参数分组（展示用）。
+    Args:
+        name (str): 参数名（小写蛇形，注册表内唯一）。
+        kind (ParamKind): 值类型；password/secret 展示时掩码。
+        description (str): 中文说明（用于 ``acceptance env show`` 与文档）。
+        default (Any): 内置默认值（profile 可覆盖）。
+        required (bool): 解析后必须可用，否则整体报错。
+        env_var (str | None): 承载该参数的环境变量名（通常为 ``ACCEPTANCE_*``）。
+        choices (tuple[str, ...] | None): 枚举取值约束。
+        pattern (re.Pattern[str] | None): 字符串正则约束。
+        depends_on (tuple[str, ...]): 联动依赖的参数名；该参数只允许是派生参数。
+        derive (DeriveFunc | None): 派生函数（仅当未显式取值时使用）。
+        discovery (str | None): 具名探测器（仅当未显式取值且 required 或显式要求时执行）。
+        optional_discovery (bool): 探测失败仅告警不阻断（非 required 参数默认 True）。
+        group (str): 参数分组（展示用）。
     """
 
     name: str
@@ -374,11 +375,14 @@ def inject_produced(params: ResolvedParams, point_id: str,
     注入冲突时告警并保留原值，防止测试点用产出覆盖环境配置。
     参数名必须在注册表中（未注册即 :class:`ParamError`，fail-fast）。
 
-    :param params: 当前解析结果。
-    :param point_id: 产出方测试点 ID（记入 provenance 供追溯）。
-    :param values: 产出的参数名→值。
-    :param registry: 参数注册表。
-    :return: (新解析结果, 告警清单)。
+    Args:
+        params (ResolvedParams): 当前解析结果。
+        point_id (str): 产出方测试点 ID（记入 provenance 供追溯）。
+        values (Mapping[str, Any]): 产出的参数名→值。
+        registry (ParamRegistry): 参数注册表。
+
+    Returns:
+        (新解析结果, 告警清单)。
     """
     warnings: list[str] = []
     new_values = dict(params.values)
@@ -457,9 +461,11 @@ def resolve(
 ) -> ResolvedParams:
     """多源合并 + 探测自动填充 + 派生联动，返回完整解析结果。
 
-    :param probes: 具名探测器（discovery 名 → 函数），函数接收当前解析视图。
-    :param require_discovery: 必须成功探测的参数名（失败即报错，
-        其余非 required 探测失败只告警）。
+    Args:
+        probes (Mapping[str, Callable[[ResolutionView], Any]] | None):
+            具名探测器（discovery 名 → 函数），函数接收当前解析视图。
+        require_discovery (tuple[str, ...]): 必须成功探测的参数名（失败即报错，
+            其余非 required 探测失败只告警）。
     """
     registry.validate()
     values: dict[str, Any] = {}

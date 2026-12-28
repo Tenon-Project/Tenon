@@ -170,13 +170,14 @@ class PageLoad:
 class PointResult:
     """单个测试点的执行结果（耗时、页面加载、卡点、日志与产物）。
 
-    :param skip_reason: 跳过/中止原因码：
-      ``env-missing-params:<参数清单>``（环境适配）、
-      ``dep:<前置点>:<failed|skipped>[;...]``（传递跳过，含全部触发前置）、
-      ``strategy-skip:<触发点>``（on_failure=skip）、
-      ``aborted-by:<触发点>``（on_failure=abort）。
-    :param log: 测试点执行日志（相对报告目录）。
-    :param artifacts: Playwright 产物（trace/截图/视频，相对报告目录）。
+    Args:
+        skip_reason (str): 跳过/中止原因码：
+            ``env-missing-params:<参数清单>``（环境适配）、
+            ``dep:<前置点>:<failed|skipped>[;...]``（传递跳过，含全部触发前置）、
+            ``strategy-skip:<触发点>``（on_failure=skip）、
+            ``aborted-by:<触发点>``（on_failure=abort）。
+        log (str): 测试点执行日志（相对报告目录）。
+        artifacts (tuple[str, ...]): Playwright 产物（trace/截图/视频，相对报告目录）。
     """
 
     point_id: str

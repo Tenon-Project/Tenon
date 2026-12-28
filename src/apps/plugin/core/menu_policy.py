@@ -26,10 +26,13 @@ def validate_menu_component(
     - 声明 menu_parent 时必须同时声明 menu_parent_title_key；
     - 同一插件的菜单入口不得分散在多个分组。
 
-    :param plugin_id: 插件 ID，用于生成可定位的违规信息
-    :param component: 组件声明字典，须包含 menu_* 元数据字段
-    :param valid_sections: 该插件此前已通过校验的菜单分组集合，作为跨分组一致性基线
-    :return: 违规信息列表，每条为可直接展示给插件开发者的中文说明
+    Args:
+        plugin_id (str): 插件 ID，用于生成可定位的违规信息
+        component (Mapping[str, Any]): 组件声明字典，须包含 menu_* 元数据字段
+        valid_sections (Sequence[str]): 该插件此前已通过校验的菜单分组集合，作为跨分组一致性基线
+
+    Returns:
+        违规信息列表，每条为可直接展示给插件开发者的中文说明
     """
     section = str(component.get("menu_section") or "").strip()
     title_key = str(component.get("menu_title_key") or "").strip()

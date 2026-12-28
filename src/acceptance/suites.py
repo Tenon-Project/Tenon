@@ -65,18 +65,19 @@ __all__ = ['PointSpec', 'SuiteSpec', 'Suite', 'load_suite', 'load_suite_yaml',
 class PointSpec:
     """套件内单个测试点声明（YAML 行 / 内置声明 → 类型化对象）。
 
-    :param id: 点 ID（套件内唯一，小写蛇形）。
-    :param kind: ``browser``（Playwright 用例）或 ``op``（运维动作）。
-    :param title: 中文标题（报告展示）。
-    :param config: 基础 Playwright 配置（相对仓库根；browser 点必填）。
-    :param spec: spec 文件（相对仓库根，与 config 同目录；browser 点必填）。
-    :param test_title: Playwright 用例标题（``test()`` 的第一个参数；browser 点必填）。
-    :param op: 运维动作名（``OPS`` 注册表；op 点必填）。
-    :param requires: 需要的参数名（缺失→SKIP，环境适配）。
-    :param produces: 产出的参数名（运行期注入；自动依赖边来源）。
-    :param depends: 显式前置点 ID（须在声明序上先于本点）。
-    :param timeout_ms: 按点超时（毫秒）；None 时浏览器点跟随 base 配置默认。
-    :param on_failure: 失败处理策略（continue/abort/skip）。
+    Args:
+        id (str): 点 ID（套件内唯一，小写蛇形）。
+        kind (str): ``browser``（Playwright 用例）或 ``op``（运维动作）。
+        title (str): 中文标题（报告展示）。
+        config (str): 基础 Playwright 配置（相对仓库根；browser 点必填）。
+        spec (str): spec 文件（相对仓库根，与 config 同目录；browser 点必填）。
+        test_title (str): Playwright 用例标题（``test()`` 的第一个参数；browser 点必填）。
+        op (str): 运维动作名（``OPS`` 注册表；op 点必填）。
+        requires (tuple[str, ...]): 需要的参数名（缺失→SKIP，环境适配）。
+        produces (tuple[str, ...]): 产出的参数名（运行期注入；自动依赖边来源）。
+        depends (tuple[str, ...]): 显式前置点 ID（须在声明序上先于本点）。
+        timeout_ms (int | None): 按点超时（毫秒）；None 时浏览器点跟随 base 配置默认。
+        on_failure (str): 失败处理策略（continue/abort/skip）。
     """
 
     id: str
@@ -97,9 +98,11 @@ class PointSpec:
 class SuiteSpec:
     """套件的声明式形态（数据；执行单元见 ``runner.Suite``）。
 
-    :param param_declarations: 套件声明的运行期参数（``produces``/``requires``
-      可引用）：``参数名 → {'kind': str, 'description': str}``。宿主默认注册表
-      之外的参数必须在此声明（插件域参数归属插件套件，宿主不内置）。
+    Args:
+        param_declarations (Mapping[str, Mapping[str, str]]):
+            套件声明的运行期参数（``produces``/``requires``
+            可引用）：``参数名 → {'kind': str, 'description': str}``。宿主默认注册表
+            之外的参数必须在此声明（插件域参数归属插件套件，宿主不内置）。
     """
 
     id: str
@@ -245,9 +248,12 @@ def spec_from_yaml(payload: Mapping[str, Any]) -> SuiteSpec:
 def validate_suite(spec: SuiteSpec, base_registry: ParamRegistry) -> None:
     """校验套件声明一致性（未知引用/顺序/类型全部 fail-fast）。
 
-    :param base_registry: 宿主默认参数注册表（套件 param_declarations
-      不得与其重名——重名意味着两套声明竞争同一参数语义）。
-    :raises ValueError: 声明非法。
+    Args:
+        base_registry (ParamRegistry): 宿主默认参数注册表（套件 param_declarations
+            不得与其重名——重名意味着两套声明竞争同一参数语义）。
+
+    Raises:
+        ValueError: 声明非法。
     """
     known_params = set(base_registry.names()) | set(spec.param_declarations)
     if base_registry.names() and set(spec.param_declarations) & set(base_registry.names()):

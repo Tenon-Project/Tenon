@@ -110,9 +110,10 @@ def _missing_requires(params: ResolvedParams, requires: tuple[str, ...]) -> list
 def parse_list_output(stdout: str) -> list[dict[str, str]]:
     """解析 ``playwright test --list`` 输出为用例清单。
 
-    :return: 每项 ``{'project', 'file', 'titles'}``；titles 为
-      describe→test 标题段（`` › `` 分隔）。无法解析的行忽略
-      （``Total:`` 汇总行、警告行等）。
+    Returns:
+        每项 ``{'project', 'file', 'titles'}``；titles 为
+        describe→test 标题段（`` › `` 分隔）。无法解析的行忽略
+        （``Total:`` 汇总行、警告行等）。
     """
     out: list[dict[str, str]] = []
     for line in stdout.splitlines():

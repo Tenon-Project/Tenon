@@ -8093,9 +8093,14 @@ class PluginLoaderTests(BaseTestCase):
     def _builtin_plugin_dir(self, plugin_id: str) -> str:
         """按插件 id 在内置插件根（含分组子模块嵌套）中定位插件目录。
 
-        :param plugin_id: 插件 id（与磁盘目录 basename 一致）
-        :return: 插件目录绝对路径
-        :raises FileNotFoundError: 内置根下不存在该插件目录时抛出
+        Args:
+            plugin_id (str): 插件 id（与磁盘目录 basename 一致）
+
+        Returns:
+            插件目录绝对路径
+
+        Raises:
+            FileNotFoundError: 内置根下不存在该插件目录时抛出
         """
         from django.conf import settings
         for plugin_dir in self.loader.discover_plugin_dirs(str(settings.BUILTIN_PLUGINS_DIR)):

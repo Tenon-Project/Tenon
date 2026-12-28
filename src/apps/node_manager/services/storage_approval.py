@@ -101,7 +101,8 @@ def ensure_operation_approval(*, node: Node, actor, request, spec: StorageOperat
     全部前置检查都在创建记录之前完成，避免 API 返回 202 而节点实际拒绝，
     也避免操作行白占单节点互斥锁。
 
-    :return: ``(operation, approval_request_id)``；无审批时第二个元素为 None
+    Returns:
+        ``(operation, approval_request_id)``；无审批时第二个元素为 None
     """
     tier = spec.tier
     destructive = tier == "c_destructive"

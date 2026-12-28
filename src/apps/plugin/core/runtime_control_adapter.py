@@ -138,8 +138,11 @@ class RuntimeControlPortAdapter:
     def notify_stop_imminent(self, request: RuntimeStopNoticeRequest):
         """向扩展端推送 120 秒倒计时预警。
 
-        :param request: ``RuntimeStopNoticeRequest`` 实例。
-        :returns: ``{"notified": bool}`` 字典。
+        Args:
+            request (RuntimeStopNoticeRequest): ``RuntimeStopNoticeRequest`` 实例。
+
+        Returns:
+            ``{"notified": bool}`` 字典。
         """
         if not isinstance(request, RuntimeStopNoticeRequest):
             raise TypeError("request must be RuntimeStopNoticeRequest")

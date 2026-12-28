@@ -29,7 +29,8 @@ def enable_builtin_auth_adapters() -> int:
     伪造 ``bootstrap_auth_adapter`` 标志的第三方插件不会被自动启用或授权
     （见 ``tests/security/test_builtin_auth_adapter_bootstrap.py``）。
 
-    :return: 本次新启用的插件数量；幂等调用重复执行时为 0。
+    Returns:
+        本次新启用的插件数量；幂等调用重复执行时为 0。
     """
     from src.apps.plugin.core.runtime_profiles import trusted_builtin_plugin_ids
     from src.apps.plugin.models import Plugin as PluginModel

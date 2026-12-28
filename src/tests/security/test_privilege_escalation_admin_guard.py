@@ -38,10 +38,13 @@ def _fake_request(user: User, validated: dict | None = None, query: dict | None 
 def _create_group(name: str, nodes: list[str], *, weight: int = 10) -> PermissionGroup:
     """直接落库构造权限组（测试装配，不经过防提权校验）。
 
-    :param name: 权限组名称
-    :param nodes: 权限节点集合
-    :param weight: 权限组权重
-    :return: 权限组实例
+    Args:
+        name (str): 权限组名称
+        nodes (list[str]): 权限节点集合
+        weight (int): 权限组权重
+
+    Returns:
+        权限组实例
     """
     group = get_or_create_test_group(name.lower().replace(" ", "_"), name=name)
     group.weight = weight
@@ -70,8 +73,11 @@ def _group_nodes(group: PermissionGroup) -> set[str]:
 def _create_second_super_admin(username: str = "sec_builtin_super") -> User:
     """创建一个额外绑定内置 ``super_admin`` 权限组的超级管理员账户。
 
-    :param username: 账户名
-    :return: 超级管理员账户
+    Args:
+        username (str): 账户名
+
+    Returns:
+        超级管理员账户
     """
     from src.util.passwordUtils import encrypt_password
 
