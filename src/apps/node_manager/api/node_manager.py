@@ -828,6 +828,20 @@ def _parse_auth_restriction_method(raw_method: object) -> int | None:
     return None
 
 
+def _parse_excel_bool(raw: object) -> bool:
+    """严格解析 Excel 单元格布尔值，避免文本 'False'/'0'/'否' 被 bool() 误判为 True。"""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    text = str(raw or "").strip().lower()
+    if text in {"true", "1", "yes", "y", "on", "是", "启用", "开启"}:
+        return True
+    if text in {"", "false", "0", "no", "n", "off", "否", "关闭", "不启用"}:
+        return False
+    return False
+
+
 @api_permission(PERM_NODE_CREATE)
 def merge_node_list_file(req):
     """
@@ -878,7 +892,7 @@ def merge_node_list_file(req):
         error_msgs.append(row.error_message)
 
         group_name = str(row.data[3] or "").strip() if len(row.data) > 3 and row.data[3] else ""
-        auth_enable = bool(row.data[4]) if len(row.data) > 4 else False
+        auth_enable = _parse_excel_bool(row.data[4]) if len(row.data) > 4 else False
         auth_method = _parse_auth_restriction_method(row.data[5]) if auth_enable and len(row.data) > 5 else None
         auth_value = str(row.data[6] or "").strip() if auth_enable and len(row.data) > 6 and row.data[6] else ""
         row_errors = [msg for flag, msg in zip(row.error, row.error_message) if flag and msg]
@@ -919,7 +933,7 @@ def _normalize_import_items(req_json: dict[str, object]) -> list[dict[str, objec
                 continue
             auth = item.get("node_auth_restrictions")
             auth_dict = auth if isinstance(auth, dict) else {}
-            auth_enable = bool(auth_dict.get("enable", False))
+            auth_enable = _parse_excel_bool(auth_dict.get("enable", False))
             auth_method = _parse_auth_restriction_method(auth_dict.get("method")) if auth_enable else None
             auth_value = str(auth_dict.get("value") or "").strip() if auth_enable else None
             raw_group = item.get("node_group")
@@ -962,7 +976,7 @@ def _normalize_import_items(req_json: dict[str, object]) -> list[dict[str, objec
             else:
                 grp = get_node_group_by_name(str(row[3]).strip())
                 group_id = grp.id if grp else None
-        auth_enable = bool(row[4]) if len(row) > 4 else False
+        auth_enable = _parse_excel_bool(row[4]) if len(row) > 4 else False
         auth_method = _parse_auth_restriction_method(row[5]) if auth_enable and len(row) > 5 else None
         auth_value = str(row[6]).strip() if auth_enable and len(row) > 6 and row[6] else None
         normalized.append({

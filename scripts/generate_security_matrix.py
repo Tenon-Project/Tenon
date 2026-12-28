@@ -1320,6 +1320,20 @@ GROUP_OPERATIONS_MATRIX = [
         ],
     },
     {
+        "id": "node_installer.wizard_and_unified_deploy",
+        "area": "node_manager",
+        "surface": "3-step node create/install wizard, pre-create SSH probe, unified backend config rendering, manual guide tickets and batch SSE",
+        "required_permissions": ["node.create", "node.edit", "node.credential.reset"],
+        "must_cover": [
+            "POST /nodes/validate-names、POST /nodes/import/save 与 /import/* 强制要求 node.create，仅持 node.edit 的运维角色被 403 拒绝",
+            "POST /nodes/install/batch 强制要求同时具备 node.create 与 node.edit，且支持 save_credential / safe_config / sudo_password 并拒绝未知字段",
+            "POST /nodes/install/probe-ssh 强制要求 node.create 或 node.edit，受 Redis 用户/IP 双维度速率限制（429），有界线程池探测且日志与审计绝不落明文密码/私钥",
+            "POST /nodes/<uuid>/install/manual-guide 仅在有效 deploy_ticket（绑定创建者与 node_uuid）或具备 node.credential.reset + OTP 时放行，跨用户/跨节点票据被拒（403）",
+            "safe_config 经白名单严格校验与依赖归一化，拒绝未知键与 file_manager_root 路径穿越（..），手动部署与 SSH 安装同源调用 render_config_toml 且手动命令不含明文 client_token 参数",
+            "批量安装 SSE 频道（batch_id）校验发起人归属或 node.view_all + node.edit，禁止跨用户订阅他人批次事件流",
+        ],
+    },
+    {
         "id": "node_terminal.local_pty_only_p0",
         "area": "node_manager",
         "surface": "pure local PTY browser WS ticket, Gateway bridge and Node TerminalService",

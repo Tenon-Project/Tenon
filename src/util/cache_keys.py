@@ -100,7 +100,7 @@ CACHE_PREFIX_INSTALL_SSH_PROBE_RATE = "sm:install_ssh_probe_rate:"
 CACHE_TTL_INSTALL_SSH_PROBE_RATE = 60
 
 # 节点新建后短期手动部署引导票据（owner=apps.node_manager.install）：
-# 经 src/apps/core/auth_tickets 签发，绑定 node_uuid + user_id，允许新建向导 10 分钟内
+# 经 src/util/ticketUtils.py 签发，绑定 node_uuid + user_id，允许新建向导 10 分钟内
 # 切换平台/安全配置预设重复渲染手动部署命令；丢失/过期后回退为 node.credential.reset + OTP。
 CACHE_PREFIX_AUTH_TICKET_NODE_DEPLOY_GUIDE = "auth_ticket:node_deploy_guide:"
 CACHE_TTL_AUTH_TICKET_NODE_DEPLOY_GUIDE = 600

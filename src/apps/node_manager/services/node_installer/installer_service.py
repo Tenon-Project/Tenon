@@ -998,13 +998,13 @@ class NodeInstallerService:
 
     @staticmethod
     def _resolve_retry_batch_id(raw_batch_id: str, *, actor: User | None) -> str:
-        """校验单节点安装请求透传的可选 batch_id，防止越权关联他人批量安装频道。"""
-        cleaned = str(raw_batch_id or "").strip()
+        """校验单节点安装请求透传的可选 batch_id，统一小写 hex 格式并防止越权关联他人批量安装频道。"""
+        cleaned = str(raw_batch_id or "").strip().lower()
         if not cleaned:
             return ""
-        if len(cleaned) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", cleaned):
+        if not re.fullmatch(r"[0-9a-f]{16,64}", cleaned):
             raise ValueError("batch_id 格式非法")
-        existing = NodeInstallTask.objects.filter(batch_id=cleaned)
+        existing = NodeInstallTask.objects.filter(batch_id__iexact=cleaned)
         if existing.exists():
             if actor is None or not existing.filter(initiator_id=actor.id).exists():
                 raise PermissionError("无权关联该批量安装批次")
@@ -1323,16 +1323,18 @@ class NodeInstallerService:
             normalized_uuid = uuid.UUID(str(node_uuid))
         except (TypeError, ValueError) as exc:
             raise ValueError("节点不存在") from exc
-        node = Node.objects.filter(uuid=normalized_uuid).first()
-        if node is None:
-            raise ValueError("节点不存在")
 
-        ticket_valid = verify_node_deploy_ticket(deploy_ticket, node_uuid=str(node.uuid), user_id=actor.id)
+        # 先鉴权再查库，避免无权用户通过 403 与「节点不存在」响应差异枚举节点 UUID
+        ticket_valid = verify_node_deploy_ticket(deploy_ticket, node_uuid=str(normalized_uuid), user_id=actor.id)
         if not ticket_valid:
-            if not default_resource_authz_service.can_node(actor, node.uuid, PERM_NODE_CREDENTIAL_RESET):
+            if not default_resource_authz_service.can_node(actor, normalized_uuid, PERM_NODE_CREDENTIAL_RESET):
                 raise PermissionError("当前无权限查看该节点部署凭证配置")
             if not verify_otp_for_request(request, code):
                 raise PermissionError("操作验证失败，请检查您的手机令牌")
+
+        node = Node.objects.filter(uuid=normalized_uuid).first()
+        if node is None:
+            raise ValueError("节点不存在")
 
         guide = build_manual_deploy_guide(
             node,
@@ -1642,13 +1644,14 @@ class NodeInstallerService:
                 artifacts = await _call_db(_load_artifacts, platform.os_name, platform.arch, requested_version)
                 website_url = await _call_db(_website_url)
                 trust = await _call_db(panel_trust_pem, website_url)
+                effective_enable_docker = bool(task.enable_docker or (task.safe_config or {}).get("docker_manager"))
                 config_toml = render_config_toml(
                     website_url=website_url,
                     panel_ca_file=panel_ca_path(install_dir, platform.is_windows) if trust else "",
                     node_uuid=str(task.node_id),
                     node_name=task.node.name,
                     node_token=node_token,
-                    enable_docker=task.enable_docker,
+                    enable_docker=effective_enable_docker,
                     safe_config=task.safe_config or None,
                     trusted_plugin_signing_keys=(get_node_plugin_signing_public_key_descriptor(),),
                     gateway_endpoint=resolve_gateway_grpc_endpoint(),
@@ -1664,7 +1667,7 @@ class NodeInstallerService:
                     credential=credential,
                     allow_unknown_host=task.allow_unknown_host,
                     use_saved_credential=task.use_saved_credential,
-                    enable_docker=task.enable_docker,
+                    enable_docker=effective_enable_docker,
                     auto_elevate_root=task.auto_elevate_root,
                     python_version=task.python_version or "3.11",
                     platform=platform,

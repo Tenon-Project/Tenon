@@ -588,3 +588,76 @@ class NodeWizardApiTests(BaseTestCase):
         task_id = allowed.json()["data"]["task_id"]
         created_task = NodeInstallTask.objects.get(task_id=task_id)
         self.assertEqual(created_task.batch_id, batch_id)
+
+        # 他人传入大写形式的 batch_id 同样必须被 403 拒绝（防止大小写绕过注入他人 SSE 频道）
+        self.auth_client(stranger_token)
+        denied_upper = self.client.post(
+            f"/api/nodes/{other_node.uuid}/install",
+            data=json.dumps({
+                "action": "install",
+                "batch_id": batch_id.upper(),
+                "ssh": {"host": "10.0.0.8", "port": 22, "username": "root", "auth_method": "password", "password": "pw"},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(denied_upper.status_code, 403)
+
+        # 非 hex 格式 batch_id 返回 INVALID_PARAMS
+        bad_fmt = self.client.post(
+            f"/api/nodes/{other_node.uuid}/install",
+            data=json.dumps({
+                "action": "install",
+                "batch_id": "not-hex-batch-id!",
+                "ssh": {"host": "10.0.0.8", "port": 22, "username": "root", "auth_method": "password", "password": "pw"},
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_fmt.status_code, 200)
+        self.assertEqual(bad_fmt.json()["code"], "INVALID_PARAMS")
+
+    def test_manual_guide_prevents_uuid_enumeration_oracle_for_unprivileged_user(self) -> None:
+        """零权限用户访问不存在的合法 UUID 与存在节点均返回 403，无法枚举节点 UUID。"""
+        import uuid as _uuid
+
+        _viewer, viewer_token = self._create_role_user("oracle-tester", [])
+        existing = self.create_node("oracle-existing-node")
+        non_existent_uuid = str(_uuid.uuid4())
+
+        self.auth_client(viewer_token)
+        resp_existing = self.client.post(
+            f"/api/nodes/{existing.uuid}/install/manual-guide",
+            data=json.dumps({"target_os": "linux", "target_arch": "x86_64"}),
+            content_type="application/json",
+        )
+        resp_missing = self.client.post(
+            f"/api/nodes/{non_existent_uuid}/install/manual-guide",
+            data=json.dumps({"target_os": "linux", "target_arch": "x86_64"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_existing.status_code, 403)
+        self.assertEqual(resp_missing.status_code, 403)
+
+    def test_excel_bool_string_false_is_not_treated_as_enabled(self) -> None:
+        """Excel 文本 'False' / '否' 不会被 bool() 误判为启用登录限制。"""
+        from src.apps.node_manager.api.node_manager import _parse_excel_bool
+
+        self.assertFalse(_parse_excel_bool("False"))
+        self.assertFalse(_parse_excel_bool("false"))
+        self.assertFalse(_parse_excel_bool("否"))
+        self.assertFalse(_parse_excel_bool("0"))
+        self.assertTrue(_parse_excel_bool("True"))
+        self.assertTrue(_parse_excel_bool("是"))
+
+        self.auth_client()
+        resp = self.client.post(
+            "/api/nodes/import/save",
+            data=json.dumps({
+                "code": "",
+                "node_list": [["excel-false-node", "", "", "", "False", None, None]],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["data"]["node_count"], 1)
+        node = Node.objects.get(name="excel-false-node")
+        self.assertFalse(node.auth_restrictions_enable)
