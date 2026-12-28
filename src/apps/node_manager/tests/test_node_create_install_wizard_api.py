@@ -91,6 +91,18 @@ class NodeWizardApiTests(BaseTestCase):
         user = self.create_user(username, permission_group=group)
         return user, generate_access_token(user.id, user.userName)
 
+    def test_previous_install_task_writer_can_insert_after_safe_config_migration(self) -> None:
+        """回滚旧镜像时，历史 ORM 不认识新字段也必须还能创建安装任务。"""
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+
+        node = self.create_node("old-image-writer")
+        historical = MigrationExecutor(connection).loader.project_state([
+            ("node_manager", "0076_node_delete_requested_at_node_delete_requested_by_and_more"),
+        ]).apps.get_model("node_manager", "NodeInstallTask")
+        old_task = historical.objects.create(node_id=node.pk)
+        self.assertEqual(NodeInstallTask.objects.get(pk=old_task.pk).safe_config, {})
+
     def test_validate_node_names_detects_db_duplicates_batch_duplicates_and_invalid(self) -> None:
         """名称预检识别库内重名、批次内重名与非法格式，并拒绝未知字段。"""
         self.create_node("existing-node")

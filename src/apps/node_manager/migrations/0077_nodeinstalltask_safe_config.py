@@ -13,6 +13,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='nodeinstalltask',
             name='safe_config',
-            field=models.JSONField(blank=True, default=dict, verbose_name='节点安全配置覆盖'),
+            field=models.JSONField(blank=True, default=dict, verbose_name='节点安全配置覆盖',
+                                   db_default=models.Value({}, output_field=models.JSONField())),
         ),
     ]
