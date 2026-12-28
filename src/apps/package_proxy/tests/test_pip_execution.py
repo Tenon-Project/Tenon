@@ -183,6 +183,7 @@ class SessionExecutionTests(TestCase):
         captured: dict = {}
 
         def fake_run(cmd, **kwargs):
+            """伪造子进程执行：校验 netrc 已按 600 权限写入任务 HOME 且仅绑定网关 host。"""
             # 执行中检查：netrc 已在任务 HOME 内且仅用户可读
             home = dict(kwargs.get("env") or {}).get("HOME", "")
             netrc = _Path(home) / ".netrc"
@@ -219,12 +220,14 @@ class SessionExecutionTests(TestCase):
         renew_calls: list[str] = []
 
         def slow_run(cmd, **kwargs):
+            """伪造慢速子进程执行：耗时足以触发至少一次会话续租周期。"""
             time.sleep(0.8)  # 触发至少一次续租周期
             return mock.MagicMock(returncode=0, stdout="", stderr="")
 
         original_renew = sessions_svc.renew_session
 
         def spy_renew(token: str, **kw) -> bool:
+            """记录会话续租调用的令牌并委托真实续租逻辑。"""
             renew_calls.append(token)
             return original_renew(token, **kw)
 

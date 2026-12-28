@@ -117,6 +117,7 @@ class RunPreheatJobTests(TestCase):
         calls = {"n": 0}
 
         def flaky_publish(artifact: Artifact, *, generation: int, data: bytes, expected_sha256: str = "") -> bool:
+            """记录发布尝试次数，第二次调用时抛出 StorageError 以制造部分失败。"""
             calls["n"] += 1
             if calls["n"] == 2:
                 from src.apps.package_proxy.services.storage import StorageError
@@ -154,6 +155,7 @@ class RunPreheatJobTests(TestCase):
         state = {"published": 0}
 
         def publish_and_cancel(artifact: Artifact, *, generation: int, data: bytes, expected_sha256: str = "") -> bool:
+            """首个文件发布后请求取消，验证逐文件间隙的取消观测。"""
             state["published"] += 1
             if state["published"] == 1:
                 # 第一个文件发布后外部请求取消
@@ -266,6 +268,7 @@ class RunPreheatJobTests(TestCase):
         seen = {}
 
         def spy_ensure(needed: int) -> None:
+            """记录容量预检请求的字节数。"""
             seen["needed"] = needed
 
         with mock.patch(

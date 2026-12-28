@@ -169,6 +169,7 @@ class NestedRequirementsTests(TestCase):
     def test_nested_depth_limit(self) -> None:
         """递归深度超限拒绝。"""
         def loader(name: str) -> str:
+            """伪造 requirements 加载器：返回递增嵌套引用链，触发递归深度超限。"""
             return f"-r {int(name.split('.')[0]) + 1}.txt\n" if name.split(".")[0].isdigit() else "-r 1.txt\n"
 
         with self.assertRaises(RequirementsError):
