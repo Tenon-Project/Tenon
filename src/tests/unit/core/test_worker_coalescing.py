@@ -121,6 +121,7 @@ def test_legacy_destructive_dequeue_releases_reservation(queue_backend):
     assert queue.enqueue("default", "periodic", {}, coalesce_key="one") != task_id
 
 
+@pytest.mark.django_db(transaction=True)
 def test_real_runner_preserves_retry_and_result(queue_backend):
     """真实 WorkerRunner 处理可重试失败时保留合并预约与最终结果。"""
     from django.test import override_settings

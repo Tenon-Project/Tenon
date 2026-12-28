@@ -446,6 +446,7 @@ def _build_indexes(plugin_id: str, model_definition: dict[str, Any]) -> list:
     indexes = []
     table_name = base_plugin_table_name(plugin_id, model_definition['table'])
     for index, definition in enumerate(model_definition.get('indexes') or [], start=1):
+        opclasses = ()
         if isinstance(definition, str):
             fields = [definition]
             name = f'{table_name}_{definition.lstrip("-")}_idx'
@@ -455,12 +456,24 @@ def _build_indexes(plugin_id: str, model_definition: dict[str, Any]) -> list:
         elif isinstance(definition, dict):
             fields = definition.get('fields') or []
             name = definition.get('name') or f'{table_name}_idx_{index}'
+            opclasses = definition.get('opclasses', ())
         else:
             raise PluginDatabaseError(f'无效的索引定义: {definition}')
         fields = [_normalize_index_field(field) for field in fields]
         if not fields:
             raise PluginDatabaseError(f'索引 {name} 字段不能为空')
-        indexes.append(models.Index(fields=fields, name=prefixed_name(_validate_identifier(name, '索引名'))))
+        if opclasses:
+            allowed = {"uuid": "uuid_ops", "str": "varchar_pattern_ops", "text": "text_pattern_ops"}
+            if not isinstance(opclasses, (list, tuple)) or len(opclasses) != len(fields):
+                raise PluginDatabaseError(f'索引 {name} 操作符类数量无效')
+            for field, opclass in zip(fields, opclasses):
+                declared = (model_definition.get('fields') or {}).get(field.lstrip("-"), {})
+                if type(opclass) is not str or allowed.get(declared.get("type")) != opclass:
+                    raise PluginDatabaseError(f'索引 {name} 操作符类未授权或与字段类型不匹配')
+        elif opclasses != () and opclasses != []:
+            raise PluginDatabaseError(f'索引 {name} 操作符类无效')
+        indexes.append(models.Index(fields=fields, opclasses=tuple(opclasses),
+                                    name=prefixed_name(_validate_identifier(name, '索引名'))))
     return indexes
 
 

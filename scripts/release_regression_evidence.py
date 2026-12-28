@@ -231,6 +231,44 @@ def _copy_git_entry(source: zipfile.ZipFile, info: zipfile.ZipInfo, writer, root
         shutil.copyfileobj(reader, writer, length=1024 * 1024)
 
 
+def verify_pinned_source_archive_entries(root: Path, candidate: dict[str, str], file_names: set[str]) -> None:
+    """逐仓校验归档恰好覆盖固定 Git 对象中的全部文件，不误删嵌套 data/dist。"""
+    expected = set()
+    for relative, revision in candidate.items():
+        directory = root if relative == "." else root / relative
+        prefix = "" if relative == "." else relative + "/"
+        raw = subprocess.check_output(["git", "-C", str(directory), "ls-tree", "-r", "-z", revision])
+        for entry in raw.split(b"\0"):
+            if entry:
+                metadata, name = entry.split(b"\t", 1)
+                if metadata.split()[1] == b"blob":
+                    expected.add(prefix + name.decode("utf-8"))
+    actual = {name for name in file_names if not name.endswith("/")}
+    if expected != actual:
+        raise ValueError(
+            "Pinned source archive has missing or unexpected files: "
+            + ", ".join(sorted(expected - actual)) + "; unexpected: "
+            + ", ".join(sorted(actual - expected))
+        )
+
+
+def verify_workspace_extension_archive_entries(file_names: set[str]) -> None:
+    """拒绝缺少工作区内置扩展运行文件的发布包。
+
+    编译输出虽位于 dist/，但属于已跟踪的IDE构建输入，不能由通用清理规则忽略。
+    """
+    prefix = "src/plugins/training/training-workspace/"
+    if prefix + "plugin.yaml" not in file_names:
+        return
+    required = {
+        prefix + "extension/dist/" + name
+        for name in ("extension.js", "trainingConsole.js", "trainingSse.js", "trainingSubmissionAttempt.js")
+    }
+    missing = required - file_names
+    if missing:
+        raise ValueError("Workspace extension runtime assets missing from release archive: " + ", ".join(sorted(missing)))
+
+
 def archive_source(root: Path, evidence: Path, output: Path) -> None:
     """仅从已校验的根仓库与递归 Gitlink 提交对象打包源码归档。
 
@@ -272,6 +310,8 @@ def archive_source(root: Path, evidence: Path, output: Path) -> None:
                             seen.add(info.filename)
                             with destination.open(copy.copy(info), "w", force_zip64=True) as writer:
                                 _copy_git_entry(source, info, writer, root)
+        verify_pinned_source_archive_entries(root, candidate, seen)
+        verify_workspace_extension_archive_entries(seen)
         # 捕获读取固定提交对象期间发生的检出漂移。
         verify(root, evidence)
         temporary_path.replace(output)

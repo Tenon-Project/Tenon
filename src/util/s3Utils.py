@@ -2,6 +2,8 @@
 
 import os
 import hashlib
+from collections import OrderedDict
+from threading import RLock
 from io import BytesIO
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
@@ -312,45 +314,63 @@ class S3StorageUnavailable(Exception):
     """本地存储模式下不可用的 S3 能力（如 STS 直连凭证）。"""
 
 
+_S3_CLIENT_CACHE_MAX = 8
+_s3_client_lock = RLock()
+_s3_client_config = None
+_s3_clients = OrderedDict()
+
+
+def _reset_s3_client_cache_after_fork() -> None:
+    global _s3_client_lock, _s3_client_config, _s3_clients
+    _s3_client_lock = RLock()
+    _s3_client_config = None
+    _s3_clients = OrderedDict()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_reset_s3_client_cache_after_fork)
+
+
 def get_s3_client(
     *,
     connect_timeout: float | None = None,
     read_timeout: float | None = None,
     retries: int | None = None,
 ) -> Minio:
-    """构造 S3存储 客户端。
+    """Return a process-local, configuration-bound S3 client and connection pool.
 
-    默认沿用 SDK 行为；调用方可以收紧超时与重试。**旁路用途必须收紧**：
-    审计正文落块这类"失败也不影响主流程"的写入，若用默认的 5 次重试 +
-    长超时，在对象存储不可用时每次请求都会空等约 24 秒（真机上实测到该
-    延迟，而它出现在每次 LLM 请求的收尾上）。
-
-    Args:
-        connect_timeout: 建立连接超时（秒）；None 用 SDK 默认。
-        read_timeout: 读超时（秒）；None 用 SDK 默认。
-        retries: 失败重试次数；None 用 SDK 默认（5 次）。
-
-    Returns:
-        Minio 客户端实例。
+    Minio clients support concurrent threads, but not cross-process sharing. A
+    settings or credential change replaces the cache; timeout and retry profiles
+    remain independent. No connections are closed while requests may be using them.
     """
-    config = settings.S3
-    http_client = None
     import urllib3
 
-    http_client = urllib3.PoolManager(
-        timeout=urllib3.Timeout(
-            connect=connect_timeout if connect_timeout is not None else 3.0,
-            read=read_timeout if read_timeout is not None else 30.0,
-        ),
-        retries=urllib3.Retry(total=retries if retries is not None else 0),
-    )
-    return Minio(
-        config['ENDPOINT'],
-        access_key=config['ACCESS_KEY'],
-        secret_key=config['SECRET_KEY'],
-        secure=config['SECURE'],
-        http_client=http_client,
-    )
+    global _s3_client_config
+    config = settings.S3
+    identity = (os.getpid(), config['ENDPOINT'], config['ACCESS_KEY'], config['SECRET_KEY'],
+                config['SECURE'], Minio, urllib3.PoolManager)
+    profile = (connect_timeout if connect_timeout is not None else 3.0,
+               read_timeout if read_timeout is not None else 30.0,
+               retries if retries is not None else 0)
+    with _s3_client_lock:
+        if identity != _s3_client_config:
+            _s3_clients.clear()
+            _s3_client_config = identity
+        existing = _s3_clients.get(profile)
+        if existing is not None:
+            _s3_clients.move_to_end(profile)
+            return existing
+        http_client = urllib3.PoolManager(
+            maxsize=32,
+            timeout=urllib3.Timeout(connect=profile[0], read=profile[1]),
+            retries=urllib3.Retry(total=profile[2]),
+        )
+        client = Minio(identity[1], access_key=identity[2], secret_key=identity[3],
+                       secure=identity[4], http_client=http_client)
+        _s3_clients[profile] = client
+        if len(_s3_clients) > _S3_CLIENT_CACHE_MAX:
+            _s3_clients.popitem(last=False)
+        return client
 
 
 def get_s3_presign_client() -> Minio:

@@ -5,7 +5,7 @@ from django.http import HttpRequest
 from django.utils import timezone
 from src.apps.screen.utils import screenUtil
 from src.apps.screen.utils.screen_data import (
-    get_trend_data, get_recent_events,
+    get_trend_data, get_recent_events, get_alarm_history,
     get_recent_audit_logs, get_audit_heatmap, get_cluster_distribution,
     get_node_arch_distribution, get_enhanced_top_data,
 )
@@ -174,9 +174,12 @@ def aggregate_screen_data(user_id: int | None) -> ScreenDataSnapshot:
             can_audit=can_audit,
         )
     )
+    body_data = screenUtil.pack_node_data(allowed_node_uuids=visible_node_uuids)
+    if 'alarm_trend' in body_data:
+        body_data['alarm_trend']['history'] = get_alarm_history(visible_node_uuids)
     raw_data: dict[str, object] = {
         'top': top_data,
-        'body': screenUtil.pack_node_data(allowed_node_uuids=visible_node_uuids),
+        'body': body_data,
         'time': _current_time().isoformat(),
         'trends': get_trend_data(allowed_node_uuids=visible_node_uuids),
         'recent_events': get_recent_events(allowed_node_uuids=visible_node_uuids),

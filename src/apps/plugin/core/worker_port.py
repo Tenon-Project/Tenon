@@ -9,7 +9,8 @@ import inspect
 from functools import wraps
 from typing import Callable
 
-from src.apps.plugin.core.sandbox import PluginSandbox, trusted_internal_imports
+from src.apps.plugin.core.sandbox import PluginExecutionError, PluginExecutionUnconfirmed, PluginSandbox, trusted_internal_imports
+from src.plugin_sdk.errors import PluginError
 from src.plugin_sdk.runtime import bind_context, bind_plugin
 
 
@@ -73,7 +74,7 @@ class PluginWorkerPortAdapter:
                 except Exception as exc:
                     from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
 
-                    capture_plugin_error_dump(
+                    dump_id = capture_plugin_error_dump(
                         self.plugin_id,
                         exc,
                         context=PluginDumpContext(
@@ -83,7 +84,11 @@ class PluginWorkerPortAdapter:
                             request_id=invocation.request_id,
                         ),
                     )
-                    raise
+                    if isinstance(exc, (PluginError, PluginExecutionError)):
+                        raise
+                    raise PluginExecutionUnconfirmed(
+                        self.plugin_id, "处理器执行结果待核对", type(exc).__name__, dump_id=dump_id or "",
+                    ) from None
 
     def _wrap_handler(self, handler: Callable, *, timeout_seconds: int | None = None) -> Callable:
         @wraps(handler)
@@ -97,16 +102,23 @@ class PluginWorkerPortAdapter:
 
             if self._context.sandbox_disabled:
                 return invoke(*args, **kwargs)
-            return PluginSandbox().execute_safe(
-                self.plugin_id,
-                invoke,
-                *args,
-                permissions=self._context.permissions,
-                plugin_dir=self._context.plugin_dir,
-                sandbox_disabled=False,
-                timeout=timeout_seconds,
-                **kwargs,
-            )
+            try:
+                return PluginSandbox().execute_safe(
+                    self.plugin_id,
+                    invoke,
+                    *args,
+                    permissions=self._context.permissions,
+                    plugin_dir=self._context.plugin_dir,
+                    sandbox_disabled=False,
+                    timeout=timeout_seconds,
+                    **kwargs,
+                )
+            except PluginExecutionError as error:
+                if error.outcome_unconfirmed:
+                    raise PluginExecutionUnconfirmed(
+                        self.plugin_id, "处理器执行结果待核对", error.error_type, dump_id=error.dump_id,
+                    ) from None
+                raise
 
         return wrapped
 

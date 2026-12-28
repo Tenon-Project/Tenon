@@ -148,6 +148,14 @@ def _base_info_or_none(node):
         return None
 
 
+def _reported_cpu_model(value: str, architecture: str) -> str:
+    """历史客户端曾把 platform.processor() 的架构结果当作型号；未知应为空。"""
+    model = str(value or "").strip()
+    architectures = {"x86_64", "x86-64", "amd64", "x64", "i386", "i686", "aarch64", "arm64",
+                     "arm", "armv7l", "loongarch64", "riscv64", "ppc64le", "s390x"}
+    return "" if model.casefold() in architectures | {str(architecture or "").casefold()} else model
+
+
 def _summary(node) -> NodeSummary:
     """由节点与基础信息构建插件侧节点摘要 DTO。
 
@@ -159,15 +167,16 @@ def _summary(node) -> NodeSummary:
     """
     base_info = _base_info_or_none(node)
     online = bool(base_info is not None and base_info.online)
+    architecture = (str(base_info.architecture or "") if base_info else "") or str(node.inventory_cpu_architecture or "")
     return NodeSummary(
         node_id=str(node.uuid),
         name=str(node.name),
         status="online" if online else "offline",
         group_ids=_group_ids(node),
-        cpu_model=str(node.inventory_cpu_model or ""),
+        cpu_model=_reported_cpu_model(node.inventory_cpu_model, architecture),
         cpu_count=int(base_info.processor_count or base_info.core_count or 0) if base_info else 0,
         memory_bytes=int(base_info.memory_total or 0) if base_info else 0,
-        architecture=str(base_info.architecture or "") if base_info else "",
+        architecture=architecture,
         os_family=str(base_info.system or "") if base_info else "",
     )
 
@@ -192,7 +201,16 @@ def _with_inventory_cpu_model(queryset):
         .annotate(cpu_model=KeyTextTransform("model", "inventory__cpu"))
         .values("cpu_model")[:1]
     )
-    return queryset.annotate(inventory_cpu_model=Subquery(latest_model))
+    latest_architecture = (
+        NodeInventorySnapshot.objects.filter(node_id=OuterRef("pk"), is_current=True)
+        .order_by("-collected_at")
+        .annotate(cpu_architecture=KeyTextTransform("architecture", "inventory"))
+        .values("cpu_architecture")[:1]
+    )
+    return queryset.annotate(
+        inventory_cpu_model=Subquery(latest_model),
+        inventory_cpu_architecture=Subquery(latest_architecture),
+    )
 
 
 def list_visible_nodes(

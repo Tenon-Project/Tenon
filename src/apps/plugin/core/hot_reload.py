@@ -166,9 +166,9 @@ class PluginHotReloadMonitor:
                 continue
             if not self._can_reload(plugin_id):
                 continue
-            self._signatures[plugin_id] = signature
-            self._reload_plugin(plugin_id)
-            reloaded.append(plugin_id)
+            if self._reload_plugin(plugin_id):
+                self._signatures[plugin_id] = signature
+                reloaded.append(plugin_id)
         return reloaded
 
     def _enabled_plugin_rows(self) -> list[tuple[str, str]]:
@@ -240,11 +240,13 @@ class PluginHotReloadMonitor:
         self._last_reload_at[plugin_id] = now
         return True
 
-    def _reload_plugin(self, plugin_id: str) -> None:
+    def _reload_plugin(self, plugin_id: str) -> bool:
         """执行单插件热重载。"""
         Log.info(f"[PluginHotReload] 检测到插件 {plugin_id} 文件变化，开始热重载")
         try:
             self._plugin_manager.reload_plugin(plugin_id, confirm_sandbox_disable=True, operation="hot_reload")
             Log.success(f"[PluginHotReload] 插件 {plugin_id} 热重载完成")
+            return True
         except Exception as exc:
             Log.error(f"[PluginHotReload] 插件 {plugin_id} 热重载失败: {exc}")
+            return False

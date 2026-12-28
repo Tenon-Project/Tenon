@@ -1,4 +1,15 @@
 mappings:
+  - test_id: tests.security.test_worker_ownership
+    surfaces: [worker, database, plugin]
+    entrypoints:
+      - src/apps/plugin/core/worker_port.py
+      - src/apps/workers/execution.py
+      - src/apps/workers/runner.py
+      - src/apps/workers/task_queue.py
+      - src/apps/workers/dead_letter.py
+      - src/apps/workers/management/commands/worker_execution.py
+    attack_types: [replay, validation, rollback]
+    matrix_refs: [performance.thread_isolation]
   - test_id: tests.security.test_thread_isolation
     surfaces: [websocket, plugin, worker, authorization]
     entrypoints:
@@ -2295,6 +2306,15 @@ mappings:
       - apps/node_manager/services/node_installer/platform_linux.py
     attack_types: [validation, privilege_escalation, information_disclosure]
     matrix_refs: [node.bootstrap_config, node.workload_capacity, node_installer.auto_elevate_root, node_installer.pip_index_and_retries]
+  # 创建/安装向导：真实测试覆盖权限、票据绑定、预检速率、安全配置与批量 SSE。
+  - test_id: apps.node_manager.tests.test_node_create_install_wizard_api
+    surfaces: [api, node, authorization, database]
+    entrypoints:
+      - apps/node_manager/services/node_installer/installer_service.py
+      - apps/node_manager/services/node_installer/manual_guide.py
+      - apps/node_manager/services/node_installer/safe_config.py
+    attack_types: [idor, privilege_escalation, validation, information_disclosure]
+    matrix_refs: [node_installer.wizard_and_unified_deploy]
   # 节点安装 sudo 密码交互接管（状态门禁、节点归属、域隔离密文暂存与一次性消费）
   - test_id: apps.node_manager.tests.test_node_installer_ssh_executor
     surfaces: [api, node, worker, database]
@@ -2851,6 +2871,21 @@ mappings:
     matrix_refs: [package_proxy.managed_pip_index]
 
 
+  - test_id: tests.security.test_s3_client_pooling
+    surfaces: [storage, network, authentication, worker]
+    entrypoints: [src/util/s3Utils.py:get_s3_client]
+    attack_types: [isolation, authentication, resource_exhaustion, race_condition]
+    matrix_refs: [plugin_runtime.verified_batch_writes]
+  - test_id: tests.security.test_plugin_create_many
+    surfaces: [plugin, database, authorization, audit]
+    entrypoints: [src/apps/plugin/core/data_repository.py, src/apps/plugin/core/manifest_v2.py, src/apps/plugin/permissions.py, src/plugin_sdk/data.py]
+    attack_types: [idor, privilege_escalation, validation, replay, rollback]
+    matrix_refs: [plugin_runtime.verified_batch_writes]
+  - test_id: tests.security.test_plugin_verified_batch
+    surfaces: [plugin, storage, authorization, worker]
+    entrypoints: [src/apps/plugin/core/sdk_adapter.py, src/plugin_sdk/context.py]
+    attack_types: [idor, privilege_escalation, validation, replay, resource_exhaustion, race_condition]
+    matrix_refs: [plugin_runtime.verified_batch_writes]
   - test_id: tests.security.plugin.test_plugin_data_repository
     surfaces: [plugin, database, authorization]
     entrypoints: [apps/plugin/core/data_repository.py]

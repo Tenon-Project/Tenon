@@ -952,8 +952,10 @@ class PluginManager:
         """卸载插件运行时并置为禁用状态。"""
         if enforce_dependents:
             self._assert_no_enabled_dependents(plugin_id)
-        self._unload_runtime_plugin(plugin_id)
-        self._update_plugin_status(plugin_id, 'disabled')
+        from src.apps.workers.execution import pause_plugin_workers
+        with pause_plugin_workers(plugin_id):
+            self._unload_runtime_plugin(plugin_id)
+            self._update_plugin_status(plugin_id, 'disabled')
         # 定义表可能被禁用链路的治理动作修改，清掉进程内同步缓存，
         # 保证下次启用时定义全量重同步。
         from src.apps.plugin.core.definitions import invalidate_manifest_sync_cache
@@ -1001,6 +1003,11 @@ class PluginManager:
         operation: str = 'reload',
     ) -> BasePlugin:
         """重新加载单个插件实例，可用于手动重载或热重载。"""
+        from src.apps.workers.execution import pause_plugin_workers
+        with pause_plugin_workers(plugin_id):
+            return self._reload_idle_plugin(plugin_id, confirm_sandbox_disable, operation)
+
+    def _reload_idle_plugin(self, plugin_id: str, confirm_sandbox_disable: bool, operation: str) -> BasePlugin:
         from src.apps.plugin.models import Plugin as PluginModel
         db_plugin = PluginModel.objects.filter(name=plugin_id).first()
         was_enabled = db_plugin and db_plugin.status == 'enabled'

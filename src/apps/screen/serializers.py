@@ -115,11 +115,17 @@ class ScreenDiskRankItemSerializer(PassthroughRepresentationMixin, serializers.S
     data = ScreenDiskValueSerializer(required=False, help_text="大屏磁盘排行数据")
 
 
-class ScreenAlarmTrendSerializer(PassthroughRepresentationMixin, serializers.Serializer):
-    """大屏告警趋势数据序列化器。"""
+class ScreenAlarmPointSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """大屏告警趋势单个采样点。"""
 
     time = serializers.CharField(required=False, allow_blank=True, help_text="大屏告警趋势时间")
     data = serializers.IntegerField(required=False, help_text="大屏告警趋势数量")
+
+
+class ScreenAlarmTrendSerializer(ScreenAlarmPointSerializer):
+    """大屏告警趋势：当前点与按权限过滤的历史采样。"""
+
+    history = ScreenAlarmPointSerializer(many=True, required=False, help_text="最近九个完整分钟的告警节点数")
 
 
 class ScreenBodyDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):

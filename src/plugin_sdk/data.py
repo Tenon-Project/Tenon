@@ -407,6 +407,19 @@ class RepositoryClient:
             raise TypeError("query 必须是 DataQuery")
         return self._dispatch("list", query)
 
+    def path_page(self, query, *, field, size_field, prefix, recursive, summary, search="", extensions=False, mime_field=""):
+        """Page file-like paths and optionally aggregate version-wide formats."""
+        request = (query, field, size_field, prefix, recursive, summary, search, extensions)
+        return self._dispatch("path_page", (*request, mime_field) if mime_field else request)
+
+    def create_many(self, entries):
+        """Atomically create up to 200 (idempotency_key, CreateRecord) entries.
+
+        Requires both create and create_many grants and the same scope; exact replays count
+        as successful, while any conflicting entry rolls back the batch.
+        """
+        return self._dispatch("create_many", tuple(entries))
+
     def count(self, query: DataQuery) -> int:
         """统计满足查询条件的记录数。"""
         if not isinstance(query, DataQuery):

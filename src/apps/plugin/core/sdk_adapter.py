@@ -666,6 +666,7 @@ class PluginCapabilityGateway:
             "object_storage.read": self._object_storage_read,
             "object_storage.read_range": self._object_storage_read_range,
             "object_storage.write": self._object_storage_write,
+            "object_storage.write_verified_many": self._object_storage_write_verified_many,
             "object_storage.write_immutable": self._object_storage_write_immutable,
             "object_storage.read_immutable": self._object_storage_read_immutable,
             "object_storage.read_immutable_many": self._object_storage_read_immutable_many,
@@ -3238,6 +3239,67 @@ class PluginCapabilityGateway:
             length=length,
         )
 
+    def _object_storage_write_verified_many(self, entries):
+        """Materialize ordinary plugin-local SHA256 CAS objects in bounded batches.
+
+        The content-addressed key prevents competing verified batches from assigning
+        different content to the same destination. This is not the separate guarded
+        object-storage API and must not be used for guarded objects.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import copy_context
+
+        from django.db import connections, close_old_connections
+        from src.apps.plugin.core.port_adapters import StoragePortAdapter
+
+        BasePlugin._require_permission(self._plugin, "plugin.storage.read")
+        BasePlugin._require_permission(self._plugin, "plugin.storage.write")
+        if type(entries) is not tuple or not 1 <= len(entries) <= 64:
+            raise PluginValidationError("对象批次无效")
+        owner = self._plugin.plugin_id
+        port = self._object_storage_port()
+        unique = {}
+        total = 0
+        for entry in entries:
+            if type(entry) is not tuple or len(entry) != 3:
+                raise PluginValidationError("对象参数无效")
+            key, data, digest = entry
+            if type(key) is not str or type(data) is not bytes or type(digest) is not str:
+                raise PluginValidationError("对象参数无效")
+            total += len(data)
+            if total > 8 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                raise PluginValidationError("对象大小或摘要无效")
+            key = StoragePortAdapter._normalize_object_key(owner, key)
+            if key != f"plugin/{owner}/cas/{digest[:2]}/{digest}":
+                raise PluginValidationError("批量写入仅允许与摘要一致的 CAS 对象键")
+            # Validate every object before any worker starts. The ordinary storage
+            # port also enforces these constraints on each physical write.
+            port._validate_write_constraints(content_type="application/octet-stream", max_size_bytes=len(data) or 1)
+            if unique.setdefault(key, (data, digest)) != (data, digest):
+                raise PluginValidationError("对象键冲突")
+
+        def store_lane(lane):
+            close_old_connections()
+            try:
+                for key, (data, digest) in lane:
+                    existing = port.head_object(owner, key)
+                    if existing is None:
+                        port.write_object(owner, key, data, content_type="application/octet-stream")
+                    elif existing.size_bytes != len(data) or port.sha256_object(owner, key) != digest:
+                        raise PluginValidationError("已有文件对象内容不匹配")
+            finally:
+                # Fallback storage can access Django connections inside a host
+                # worker; don't leak those thread-local connections between batches.
+                connections.close_all()
+
+        items = tuple(unique.items())
+        workers = min(8, len(items))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(copy_context().run, store_lane, items[index::workers]) for index in range(workers)]
+            for future in futures:
+                future.result()
+        return len(entries)
+
     def _object_storage_write(self, key, data, **kwargs):
         BasePlugin._require_permission(self._plugin, "plugin.storage.write")
         return self._object_storage_port().write_object(
@@ -4144,7 +4206,8 @@ class PluginCapabilityGateway:
             return None
         from src.apps.plugin.core.registry import PluginRegistry
 
-        for plugin_id, plugin in sorted(PluginRegistry().get_all_plugins().items()):
+        registry = PluginRegistry()
+        for plugin_id, plugin in sorted(registry.get_all_plugins().items()):
             try:
                 runner_kind = plugin.KIND
             except AttributeError:
@@ -4155,7 +4218,7 @@ class PluginCapabilityGateway:
                     runner_kind = service.KIND if service is not None else None
                 except AttributeError:
                     runner_kind = None
-            if runner_kind == normalized_kind:
+            if runner_kind == normalized_kind and registry._is_enabled_plugin(str(plugin_id)):
                 return str(plugin_id)
         return None
 

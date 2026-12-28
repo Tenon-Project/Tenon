@@ -185,6 +185,7 @@ async def test_busy_auth_fails_closed_and_sse_isolated(monkeypatch):
             await NativeSSEHttpRouter(inner)({"type": "http", "path": MESSAGE_STREAM_PATH,
                 "query_string": b"ws_ticket=untrusted"}, AsyncMock(), send)
             assert send.await_args_list[0].args[0]["status"] == 503
+            assert (b"retry-after", b"5") in send.await_args_list[0].args[0]["headers"]
             inner.assert_not_awaited()
         finally:
             gate.set()
@@ -256,9 +257,9 @@ def test_failed_idempotency_check_preserves_delivery(monkeypatch):
     handler = Mock()
     monkeypatch.setattr(task_queue, "handler_lane", lambda _: "plugin-execution")
     monkeypatch.setattr(runner, "_resolve_handler", lambda _: handler)
-    delivery = task_queue.TaskDelivery("plugin-execution", b"lease", {
-        "task_id": str(uuid4()), "task_type": "sample.run", "payload": {},
-    })
+    monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
+    task_queue.TaskQueue.enqueue("plugin-execution", "sample.run", {})
+    delivery = task_queue.TaskQueue.claim("plugin-execution", timeout=1)
     with patch("django.core.cache.cache.add", side_effect=ConnectionError), patch.object(
         task_queue.TaskQueue, "acknowledge"
     ) as ack:
@@ -322,8 +323,10 @@ def test_unconfirmed_claim_expires_before_redelivery():
         cache.delete(worker_idempotency_key(key))
 
 
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("different_id", [False, True])
-def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_receipt(different_id):
+@pytest.mark.parametrize("original_dlq", [False, True], ids=["settled", "dlq-replay"])
+def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_receipt(different_id, original_dlq, monkeypatch):
     import hashlib
     from django.core.cache import cache
     from src.apps.workers.keys import worker_idempotency_key, worker_result_key
@@ -333,9 +336,10 @@ def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_re
     task_id, name = str(uuid4()), "example." + uuid4().hex
     handler = Mock(return_value={"done": True})
     runner = WorkerRunner("default", {name: handler})
-    delivery = task_queue.TaskDelivery("default", b"lease", {
-        "task_id": task_id, "task_type": name, "payload": {},
-    })
+    monkeypatch.setenv("TENON_WORKER_QUEUE_NAMESPACE", uuid4().hex)
+    task_queue.TaskQueue.enqueue("default", name, {}, task_id=task_id,
+                                source_dlq_task_id=str(uuid4()) if original_dlq else None)
+    delivery = task_queue.TaskQueue.claim("default", timeout=1)
     lock = runner._acquire_idempotency_lock(task_id, task_id)
     receipt = worker_result_key("completed:" + hashlib.sha256(lock[0].encode()).hexdigest())
     try:
@@ -344,9 +348,21 @@ def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_re
             handler.assert_not_called()
             ack.assert_not_called()
             runner._release_idempotency_lock(task_id, lock[1])
-            with patch.object(WorkerRunner, "_update_owned_lock", return_value=False):
-                with pytest.raises(task_queue.WorkerQueueUnavailable):
-                    runner._process_delivery(delivery)
+            if original_dlq:
+                with patch.object(WorkerRunner, "_update_owned_lock", return_value=False):
+                    with pytest.raises(task_queue.WorkerQueueUnavailable):
+                        runner._process_delivery(delivery)
+            else:
+                client = get_redis_client(write=True)
+                execute = client.eval
+                def lost_settlement(script, *args):
+                    result = execute(script, *args)
+                    if script == task_queue._SETTLE_SUCCESS:
+                        raise ConnectionError("lost completed settlement reply")
+                    return result
+                with patch.object(task_queue, "_redis", return_value=client), patch.object(client, "eval", side_effect=lost_settlement):
+                    with pytest.raises(ConnectionError, match="lost completed settlement"):
+                        runner._process_delivery(delivery)
             handler.assert_called_once()
             ack.assert_not_called()
             client = get_redis_client(write=True)
@@ -354,9 +370,8 @@ def test_running_duplicate_remains_claimed_and_failed_completion_replays_only_re
             assert 0 < client.ttl(cache.make_key(worker_result_key(task_id))) <= task_queue.DEFAULT_TIMEOUT
             cache.delete(worker_idempotency_key(task_id))
             retry_id = str(uuid4()) if different_id else task_id
-            retry = task_queue.TaskDelivery("default", b"retry", {
-                "task_id": retry_id, "task_type": name, "payload": {}, "idempotency_key": task_id,
-            })
+            task_queue.TaskQueue.enqueue("default", name, {}, task_id=retry_id, idempotency_key=task_id)
+            retry = task_queue.TaskQueue.claim("default", timeout=1)
             if not different_id:
                 runner.handlers.clear()
             with patch("src.apps.workers.degradation.get_circuit_breaker") as breaker:

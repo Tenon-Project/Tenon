@@ -631,8 +631,8 @@ def get_permissions_requiring_approval(manifest_or_permissions: Any) -> list[dic
                 need_approval.append(
                     {
                         "permission": identifier,
-                        "risk": "medium" if identifier.rsplit(":", 1)[-1] in {"create", "update", "delete", "upsert"} else "low",
-                        "risk_label": RISK_LABELS["medium"] if identifier.rsplit(":", 1)[-1] in {"create", "update", "delete", "upsert"} else RISK_LABELS["low"],
+                        "risk": "medium" if identifier.rsplit(":", 1)[-1] in {"create", "create_many", "update", "delete", "upsert"} else "low",
+                        "risk_label": RISK_LABELS["medium"] if identifier.rsplit(":", 1)[-1] in {"create", "create_many", "update", "delete", "upsert"} else RISK_LABELS["low"],
                         "warning": f"允许插件访问已声明数据模型 {model.name}。",
                         "group": "data",
                     }
@@ -730,7 +730,7 @@ def get_permission_requirement_details(
                     })
                     continue
                 operation = identifier.rsplit(":", 1)[-1]
-                risk = "medium" if operation in {"create", "update", "delete", "upsert"} else "low"
+                risk = "medium" if operation in {"create", "create_many", "update", "delete", "upsert"} else "low"
                 details.append(
                     {
                         "permission": identifier,
@@ -740,8 +740,8 @@ def get_permission_requirement_details(
                         "risk": risk,
                         "risk_label": RISK_LABELS[risk],
                         "warning": f"允许插件访问已声明数据模型 {model.name}。",
-                        "purpose": {"zh-CN": f"{model.name} 的 {operation} 操作"},
-                        "effect": {"zh-CN": "仅通过宿主声明式仓储执行"},
+                        "purpose": {"zh-CN": f"{model.name} 的批量创建操作" if operation == "create_many" else f"{model.name} 的 {operation} 操作"},
+                        "effect": {"zh-CN": "每批最多 200 条，须同时具备创建授权并执行同一作用域、字段与幂等校验" if operation == "create_many" else "仅通过宿主声明式仓储执行"},
                     }
                 )
         for namespace in contract.cache_namespaces:

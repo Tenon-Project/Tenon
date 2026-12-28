@@ -17,6 +17,10 @@ from src.util.logger import Log
 _local_lock = threading.RLock()
 
 
+class _HandlerOutcomeUnconfirmed(Exception):
+    """处理器已开始执行，但没有声明业务操作能否安全重试。"""
+
+
 class _ClaimInProgress(Exception):
     """同键任务仍在执行，保留当前投递等待租约到期。"""
 
@@ -33,7 +37,6 @@ class WorkerRunner:
             poll_timeout: 单次认领调用的最大等待秒数。
         """
         self.queue = queue
-        self._active_lock = None
         from src.apps.workers.task_queue import get_handler_owner
         self.handlers = {name: handler for name, handler in handler_registry.items() if not get_handler_owner(name)}
         self.poll_timeout = poll_timeout
@@ -48,6 +51,13 @@ class WorkerRunner:
 
     def run(self) -> None:
         """运行主循环，阻塞等待任务并分发到对应处理器。"""
+        from src.apps.workers.execution import worker_database_session
+
+        with worker_database_session():
+            self._run_loop()
+
+    def _run_loop(self):
+        from src.apps.workers.execution import maintain_receipt_connection
         from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable
 
         Log.info(f"Worker started on queue: {self.queue}")
@@ -61,6 +71,7 @@ class WorkerRunner:
                 delivery = TaskQueue.claim(self.queue, timeout=self.poll_timeout)
                 queue_retry_delay = 1
                 if delivery is None:
+                    maintain_receipt_connection()
                     continue
                 self._process_delivery(delivery)
             except WorkerQueueUnavailable as exc:
@@ -91,6 +102,9 @@ class WorkerRunner:
                 Log.warning("Worker 排队 queue={} task_id={} wait_ms={}",
                             self.queue, delivery.task.get("task_id"), waited)
         done = threading.Event()
+        from src.apps.workers.execution import ExecutionBusy, ExecutionPending
+        active = []
+        TaskQueue.check_owner(delivery)
 
         def renew_claim():
             """在任务处理完成前定期续期投递租约。"""
@@ -98,9 +112,8 @@ class WorkerRunner:
                 try:
                     if not TaskQueue.renew(delivery):
                         return
-                    active = self._active_lock
                     if active:
-                        self._extend_lock(active, completed=False)
+                        self._extend_lock(active[0], completed=False)
                 except Exception as exc:
                     Log.warning(f"Worker: cannot renew claim on {delivery.queue}: {type(exc).__name__}")
 
@@ -108,19 +121,24 @@ class WorkerRunner:
         heartbeat.start()
         started = time.monotonic()
         try:
-            self._process(delivery.task)
-            TaskQueue.acknowledge(delivery)
-        except _ClaimInProgress:
+            settled = self._process(delivery.task, delivery=delivery, active=active)
+            if settled is not True:
+                TaskQueue.acknowledge(delivery)
+        except ExecutionPending as pending:
+            TaskQueue.park_unconfirmed(delivery, pending.task_id)
+        except (_ClaimInProgress, ExecutionBusy):
             return
         finally:
             done.set()
-            self._active_lock = None
+            if active:
+                from django.db import close_old_connections
+                close_old_connections()
             elapsed = time.monotonic() - started
             if elapsed >= 10:
                 Log.warning("Worker 慢任务 queue={} task_id={} elapsed={:.2f}s",
                             self.queue, delivery.task.get("task_id"), elapsed)
 
-    def _process(self, task: dict) -> None:
+    def _process(self, task: dict, *, delivery=None, active=None) -> bool | None:
         """处理单个任务字典并写入执行结果。
 
         Args:
@@ -130,6 +148,7 @@ class WorkerRunner:
         from src.apps.workers.contracts import TaskEnvelope
         from src.apps.workers.retry import with_retry, RetryExhausted
         from src.apps.workers.dead_letter import DeadLetterQueue
+        from src.apps.plugin.core.sandbox import PluginExecutionUnconfirmed
 
         task_type = task.get("task_type", "")
         task_id = task.get("task_id", "unknown")
@@ -137,9 +156,14 @@ class WorkerRunner:
         source_dlq_task_id = str(task.get("source_dlq_task_id") or "").strip()
         existing_result = TaskQueue.get_result(task_id)
         if isinstance(existing_result, dict) and existing_result.get("status") == "ok":
-            self._ack_source_dlq(source_dlq_task_id)
+            self._ack_source_dlq(source_dlq_task_id, delivery)
             return
         handler = self._resolve_handler(task_type)
+        lock = None
+
+        def require_owner():
+            if delivery is not None:
+                TaskQueue.check_owner(delivery, lock)
 
         def scoped_result(result: dict) -> dict:
             """保留提交端写入的最小资源作用域，不复制原始任务载荷。
@@ -156,7 +180,7 @@ class WorkerRunner:
                 return result
             return {**result, "scope": dict(scope)}
 
-        def persist_result(result: dict, *, receipt_key: str = "") -> None:
+        def persist_result(result: dict, *, receipt_key: str = "", settle: bool = False) -> bool | None:
             """持久化任务结果，仅对声明了有界作用域 TTL 的任务延长保留期。
 
             Args:
@@ -164,6 +188,11 @@ class WorkerRunner:
             """
             result_with_scope = scoped_result(result)
             scoped_ttl = TaskQueue.scoped_result_ttl(result_with_scope)
+            if delivery is not None:
+                from src.apps.workers.task_queue import DEFAULT_TIMEOUT
+                return TaskQueue.set_result(task_id, result_with_scope, ttl=scoped_ttl or DEFAULT_TIMEOUT,
+                                            receipt_key=receipt_key, delivery=delivery, lock=lock,
+                                            **({"settle": True} if settle else {}))
             if receipt_key:
                 from src.apps.workers.task_queue import DEFAULT_TIMEOUT
                 TaskQueue.set_result(task_id, result_with_scope, ttl=scoped_ttl or DEFAULT_TIMEOUT, receipt_key=receipt_key)
@@ -173,12 +202,36 @@ class WorkerRunner:
                 return
             TaskQueue.set_result(task_id, result_with_scope, ttl=scoped_ttl)
 
+        from src.apps.workers.execution import ExecutionPending, execution_state
         from src.apps.workers.task_queue import get_handler_owner, handler_lane
+
+        if delivery and source_dlq_task_id:
+            original = execution_state(source_dlq_task_id)
+            if original == "unconfirmed":
+                raise ExecutionPending(source_dlq_task_id)
+            if original == "completed":
+                persist_result({"status": "skipped", "reason": "original_task_completed"})
+                self._ack_source_dlq(source_dlq_task_id, delivery)
+                return
+        def honor_original_receipt():
+            if not delivery:
+                return False
+            state = execution_state(task_id)
+            if state == "unconfirmed":
+                raise ExecutionPending(task_id)
+            if state == "completed":
+                persist_result({"status": "ok", "result_unavailable": True})
+                self._ack_source_dlq(source_dlq_task_id, delivery)
+                return True
+            return False
+
         producer = task.get("producer_plugin_id")
         if producer and handler is None and not task_type.startswith((producer + ".", producer.replace("-", "_") + ".")):
             persist_result({"status": "discarded", "reason": "owner_mismatch", "task_type": task_type})
             return
         if handler is None:
+            if honor_original_receipt():
+                return
             unavailable_reason = self._plugin_task_unavailable_reason(task_type)
             if (
                 unavailable_reason is not None
@@ -199,6 +252,13 @@ class WorkerRunner:
                 if wait_attempts < MAX_RUNTIME_WAIT_ATTEMPTS:
                     next_attempt = wait_attempts + 1
                     retry_delay = min(2 ** wait_attempts, 30)
+                    persist_result({
+                        "status": "deferred",
+                        "reason": unavailable_reason,
+                        "task_type": task_type,
+                        "runtime_wait_attempts": next_attempt,
+                        "retry_in_seconds": retry_delay,
+                    })
                     try:
                         TaskQueue.enqueue(
                             str(task.get("queue") or self.queue),
@@ -211,6 +271,7 @@ class WorkerRunner:
                             source_dlq_task_id=source_dlq_task_id or None,
                             delay_seconds=retry_delay,
                             runtime_wait_attempts=next_attempt,
+                            **({"delivery": delivery} if delivery else {}),
                             **self._coalesce_retry_kwargs(task),
                         )
                     except Exception as exc:
@@ -219,13 +280,6 @@ class WorkerRunner:
                             f"failed: {type(exc).__name__}"
                         )
                     else:
-                        persist_result({
-                            "status": "deferred",
-                            "reason": unavailable_reason,
-                            "task_type": task_type,
-                            "runtime_wait_attempts": next_attempt,
-                            "retry_in_seconds": retry_delay,
-                        })
                         Log.info(
                             f"Worker: task {task_id} ({task_type}) deferred for "
                             f"plugin runtime attempt={next_attempt} delay={retry_delay}s"
@@ -244,6 +298,7 @@ class WorkerRunner:
                     payload=payload if isinstance(payload, dict) else {},
                     error=unavailable_reason,
                     attempts=max(1, wait_attempts),
+                    **({"delivery": delivery} if delivery else {}),
                 )
                 Log.info(
                     f"Worker: task {task_id} ({task_type}) moved to DLQ: {unavailable_reason}"
@@ -275,15 +330,20 @@ class WorkerRunner:
             persist_result({"status": "discarded", "reason": "owner_mismatch", "task_type": task_type})
             return
         if lane and lane != self.queue:
+            if honor_original_receipt():
+                return
             TaskQueue.enqueue(
                 lane, task_type, payload, task_id=task_id,
                 idempotency_key=task.get("idempotency_key") or task_id,
                 source_dlq_task_id=source_dlq_task_id or None,
                 retryable_error_attempts=task.get("retryable_error_attempts", 0),
                 runtime_wait_attempts=task.get("runtime_wait_attempts", 0),
+                **({"delivery": delivery} if delivery else {}),
             )
             return
         if self.queue in SHARED_PLUGIN_LANES and not lane:
+            if honor_original_receipt():
+                return
             persist_result({"status": "discarded", "reason": "queue_mismatch", "task_type": task_type})
             return
 
@@ -301,6 +361,8 @@ class WorkerRunner:
             finally:
                 close_old_connections()
             if not enabled:
+                if honor_original_receipt():
+                    return
                 persist_result({"status": "discarded", "reason": f"plugin_disabled:{owner}", "task_type": task_type})
                 return
             if self._resolve_handler(task_type) is not handler:
@@ -322,14 +384,30 @@ class WorkerRunner:
 
         idempotency_key = envelope.idempotency_key
         acquired = self._acquire_idempotency_lock(idempotency_key, task_id) if idempotency_key else None
+        if delivery is not None and isinstance(acquired, tuple):
+            lock = acquired
+            active.append(acquired)
+            require_owner()
         lock_owner = acquired[1] if isinstance(acquired, tuple) else task_id
         if idempotency_key and not acquired:
             Log.info(f"Worker: task {task_id} ({task_type}) skipped — idempotency key {idempotency_key} already processed")
-            # 稳定 task_id 的重复投递不得覆盖首次执行的终态结果。仅在尚无结果时
-            # 写入短暂 skipped，原执行完成后会覆盖它。
-            if TaskQueue.get_result(task_id) is None:
-                TaskQueue.set_result(task_id, {"status": "skipped", "reason": "idempotent_duplicate"})
-            self._ack_source_dlq(source_dlq_task_id)
+            from django.core.cache import cache
+            from src.apps.workers.keys import worker_idempotency_key, worker_result_key
+
+            current = TaskQueue.get_result(task_id)
+            if current is None or (delivery and current.get("status") in ("running", "pending", "deferred")):
+                fingerprint = hashlib.sha256(worker_idempotency_key(idempotency_key).encode()).hexdigest()
+                completed_by = cache.get(worker_result_key("completed:" + fingerprint))
+                if not completed_by and delivery:
+                    from src.apps.workers.models import WorkerExecution
+                    completed_by = WorkerExecution.objects.filter(
+                        pk=fingerprint, completed_at__isnull=False,
+                    ).values_list("task_id", flat=True).first()
+                if str(completed_by) == task_id:
+                    persist_result({"status": "ok", "result_unavailable": True})
+                else:
+                    persist_result({"status": "skipped", "reason": "idempotent_duplicate"})
+            self._ack_source_dlq(source_dlq_task_id, delivery)
             return
 
         receipt_key = ""
@@ -340,10 +418,12 @@ class WorkerRunner:
             receipt_key = worker_result_key("completed:" + hashlib.sha256(acquired[0].encode()).hexdigest())
             completed_by = cache.get(receipt_key)
             if completed_by:
-                self._extend_lock(acquired, completed=True)
-                if completed_by != task_id and existing_result is None:
+                if completed_by == task_id:
+                    persist_result({"status": "ok", "result_unavailable": True})
+                else:
                     persist_result({"status": "skipped", "reason": "idempotent_duplicate"})
-                self._ack_source_dlq(source_dlq_task_id)
+                self._extend_lock(acquired, completed=True)
+                self._ack_source_dlq(source_dlq_task_id, delivery)
                 return
 
         # 熔断拒绝是对依赖的瞬时保护而非处理器失败：不进入 with_retry 原地重试、
@@ -367,6 +447,7 @@ class WorkerRunner:
                 ),
                 persist_result=persist_result,
                 lock_owner=lock_owner,
+                delivery=delivery, lock=lock,
             ):
                 return
 
@@ -388,12 +469,28 @@ class WorkerRunner:
                     f"circuit breaker open for {breaker_name}",
                     retry_after=breaker.retry_after_seconds(),
                 )
-            if isinstance(acquired, tuple):
-                self._active_lock = acquired
-            result = handler(envelope.payload)
-            self._degradation.check_dependency(breaker_name)  # 触发状态检查
-            from src.apps.workers.degradation import get_circuit_breaker
-            get_circuit_breaker(breaker_name).record_success()
+            require_owner()
+            if owner and self._resolve_handler(task_type) is not handler:
+                raise _ClaimInProgress
+            try:
+                result = handler(envelope.payload)
+            except Exception as exc:
+                from src.apps.plugin.core.sandbox import PluginExecutionError
+                from src.apps.workers.errors import RetryableTaskError
+                from src.plugin_sdk.errors import PluginError
+
+                if execution and not isinstance(exc, (PluginError, PluginExecutionError, RetryableTaskError)):
+                    raise _HandlerOutcomeUnconfirmed from exc
+                raise
+            try:
+                require_owner()
+                self._degradation.check_dependency(breaker_name)
+                from src.apps.workers.degradation import get_circuit_breaker
+                get_circuit_breaker(breaker_name).record_success()
+            except Exception as exc:
+                if execution:
+                    raise _HandlerOutcomeUnconfirmed from exc
+                raise
             return result
 
         def _is_retryable(error: Exception) -> bool:
@@ -409,13 +506,16 @@ class WorkerRunner:
             from src.apps.plugin.core.sandbox import PluginExecutionError
             from src.apps.workers.errors import RetryableTaskError
 
+            if isinstance(error, (_ClaimInProgress, _HandlerOutcomeUnconfirmed)):
+                return False
+            require_owner()
             if isinstance(error, RetryableTaskError):
                 return True
             if isinstance(error, PluginError):
                 return error.retryable
             if isinstance(error, PluginExecutionError):
                 return error.retryable
-            return True
+            return False
 
         def _retry_delay_for_error(error: Exception) -> float | None:
             """从 ``error`` 中提取显式指定的重试等待秒数。
@@ -439,6 +539,14 @@ class WorkerRunner:
             else:
                 return None
             return float(retry_after) if retry_after is not None else None
+
+        def hold_unconfirmed():
+            require_owner()
+            persist_result({"status": "deferred", "reason": "execution_unconfirmed"})
+            Log.error("Worker 执行结果待核对，未自动重试 task_id={}", task_id)
+            if execution:
+                self._release_idempotency_lock(idempotency_key, lock_owner)
+            raise _ClaimInProgress
 
         def record_terminal_failure(attempts: int, error: Exception) -> bool:
             """若已注册终态失败回调，则调用该回调记录失败。
@@ -471,7 +579,13 @@ class WorkerRunner:
             )
             try:
                 failure_handler(envelope.payload, failure)
+            except PluginExecutionUnconfirmed:
+                hold_unconfirmed()
             except Exception as failure_error:
+                from src.apps.plugin.core.sandbox import PluginExecutionError
+                from src.plugin_sdk.errors import PluginError
+                if execution and not isinstance(failure_error, (PluginError, PluginExecutionError)):
+                    hold_unconfirmed()
                 Log.error(
                     f"Worker: terminal failure handler for {task_type} failed: "
                     f"{type(failure_error).__name__}"
@@ -479,6 +593,23 @@ class WorkerRunner:
                 return False
             return True
 
+        execution = None
+        if lock:
+            from src.apps.workers.execution import Execution, ExecutionBusy
+            execution = Execution(lock[0], task_id, lock[1][1], owner or "")
+            try:
+                reserved = execution.reserve()
+            except ExecutionBusy:
+                self._release_idempotency_lock(idempotency_key, lock_owner)
+                raise
+            if not reserved:
+                if execution.completed_by == execution.task_id:
+                    persist_result({"status": "ok", "result_unavailable": True})
+                else:
+                    persist_result({"status": "skipped", "reason": "idempotent_duplicate"})
+                self._extend_lock(acquired, completed=True)
+                self._ack_source_dlq(source_dlq_task_id, delivery)
+                return
         try:
             if isinstance(existing_result, dict) and isinstance(existing_result.get("scope"), dict):
                 persist_result({"status": "running"})
@@ -487,7 +618,15 @@ class WorkerRunner:
                 is_retryable=_is_retryable,
                 retry_delay_for_error=_retry_delay_for_error,
             )
+        except (PluginExecutionUnconfirmed, _HandlerOutcomeUnconfirmed):
+            hold_unconfirmed()
+        except _ClaimInProgress:
+            if execution:
+                execution.release()
+                self._release_idempotency_lock(idempotency_key, lock_owner)
+            raise
         except RetryExhausted as exc:
+            require_owner()
             Log.error(f"Worker: task {task_id} ({task_type}) failed after retries: {exc}")
             if self._defer_retryable_error(
                 task,
@@ -499,8 +638,12 @@ class WorkerRunner:
                 error=exc.last_error,
                 persist_result=persist_result,
                 lock_owner=lock_owner,
+                delivery=delivery, lock=lock,
             ):
+                if execution:
+                    execution.release()
                 return
+            require_owner()
             terminal_failure_recorded = record_terminal_failure(exc.attempts, exc.last_error)
             error_result = {
                 "status": "error",
@@ -509,10 +652,10 @@ class WorkerRunner:
             if terminal_failure_recorded:
                 error_result["terminal_failure_recorded"] = True
             persist_result(error_result)
-            self._release_idempotency_lock(idempotency_key, lock_owner)
             # 失败记入断路器，连续失败后拦截后续同类任务。
             from src.apps.workers.degradation import get_circuit_breaker
             get_circuit_breaker(f"handler:{task_type}").record_failure()
+            require_owner()
             DeadLetterQueue.push(
                 task_id=task_id,
                 queue=self.queue,
@@ -520,8 +663,13 @@ class WorkerRunner:
                 payload=payload,
                 error=str(exc),
                 attempts=exc.attempts,
+                **({"delivery": delivery, "lock": lock} if delivery else {}),
             )
+            if execution:
+                execution.release()
+            self._release_idempotency_lock(idempotency_key, lock_owner)
         except Exception as e:
+            require_owner()
             Log.error(f"Worker: task {task_id} ({task_type}) failed: {e}")
             terminal_failure_recorded = record_terminal_failure(1, e)
             error_result = {
@@ -531,10 +679,10 @@ class WorkerRunner:
             if terminal_failure_recorded:
                 error_result["terminal_failure_recorded"] = True
             persist_result(error_result)
-            self._release_idempotency_lock(idempotency_key, lock_owner)
             # 失败记入断路器，连续失败后拦截后续同类任务。
             from src.apps.workers.degradation import get_circuit_breaker
             get_circuit_breaker(f"handler:{task_type}").record_failure()
+            require_owner()
             DeadLetterQueue.push(
                 task_id=task_id,
                 queue=self.queue,
@@ -542,16 +690,25 @@ class WorkerRunner:
                 payload=payload,
                 error=str(e),
                 attempts=1,
+                **({"delivery": delivery, "lock": lock} if delivery else {}),
             )
+            if execution:
+                execution.release()
+            self._release_idempotency_lock(idempotency_key, lock_owner)
         else:
-            if isinstance(result, dict):
-                persist_result({"status": "ok", "result": result}, receipt_key=receipt_key)
-            elif isinstance(acquired, tuple):
-                persist_result({"status": "ok"}, receipt_key=receipt_key)
-            if isinstance(acquired, tuple):
+            require_owner()
+            if execution:
+                execution.finish()
+            settled = False
+            if isinstance(result, dict) or isinstance(acquired, tuple):
+                outcome = {"status": "ok", "result": result} if isinstance(result, dict) else {"status": "ok"}
+                settled = persist_result(outcome, receipt_key=receipt_key,
+                                         settle=bool(delivery and execution and not source_dlq_task_id)) is True
+            if not settled and isinstance(acquired, tuple):
                 self._extend_lock(acquired, completed=True)
-            self._ack_source_dlq(source_dlq_task_id)
+            self._ack_source_dlq(source_dlq_task_id, delivery)
             Log.info(f"Worker: task {task_id} ({task_type}) completed")
+            return settled
 
     @staticmethod
     def _coalesce_retry_kwargs(task: dict) -> dict:
@@ -582,6 +739,8 @@ class WorkerRunner:
         error: Exception,
         persist_result: Callable[[dict], None],
         lock_owner: tuple[str, str] | str | None = None,
+        delivery=None,
+        lock=None,
     ) -> bool:
         """将可重试的任务失败重新入队延后执行。
 
@@ -626,6 +785,13 @@ class WorkerRunner:
             return False
         next_attempt = attempts + 1
         delay_seconds = 5 if retry_after is None else max(0, min(int(retry_after), 300))
+        persist_result({
+            "status": "deferred",
+            "reason": str(error),
+            "task_type": task_type,
+            "retry_in_seconds": delay_seconds,
+            "retryable_error_attempts": next_attempt,
+        })
         try:
             TaskQueue.enqueue(
                 str(task.get("queue") or "default"),
@@ -636,6 +802,7 @@ class WorkerRunner:
                 source_dlq_task_id=source_dlq_task_id or None,
                 delay_seconds=delay_seconds,
                 retryable_error_attempts=next_attempt,
+                **({"delivery": delivery, "lock": lock} if delivery else {}),
                 **WorkerRunner._coalesce_retry_kwargs(task),
             )
         except Exception as enqueue_error:
@@ -644,13 +811,7 @@ class WorkerRunner:
                 f"{type(enqueue_error).__name__}"
             )
             return False
-        persist_result({
-            "status": "deferred",
-            "reason": str(error),
-            "task_type": task_type,
-            "retry_in_seconds": delay_seconds,
-            "retryable_error_attempts": next_attempt,
-        })
+
         WorkerRunner._release_idempotency_lock(idempotency_key, lock_owner or task_id)
         Log.info(
             f"Worker: task {task_id} ({task_type}) deferred after retryable "
@@ -866,7 +1027,7 @@ class WorkerRunner:
         return self.handlers.get(task_type)
 
     @staticmethod
-    def _ack_source_dlq(source_dlq_task_id: str) -> None:
+    def _ack_source_dlq(source_dlq_task_id: str, delivery=None) -> None:
         """重放任务完成或判定幂等重复后确认原死信记录。
 
         Args:
@@ -877,6 +1038,6 @@ class WorkerRunner:
         try:
             from src.apps.workers.dead_letter import DeadLetterQueue
 
-            DeadLetterQueue.ack(source_dlq_task_id)
+            DeadLetterQueue.ack(source_dlq_task_id, **({"delivery": delivery} if delivery else {}))
         except Exception as exc:
             Log.warning(f"Worker: failed to ack source DLQ task {source_dlq_task_id}: {exc}")

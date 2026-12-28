@@ -18,12 +18,13 @@ class FakeStore:
         self.assertions = {}
         self.revoked_after = {}
 
-    def issue_sso_ticket(self, record):
+    def issue_sso_ticket_nonce(self, record):
         """登记票据 nonce，拒绝落在撤销水位之前的票据。"""
         watermark = self.revoked_after.get(record["user_id"])
         if watermark is not None and record["issued_at"] <= watermark:
             raise PermissionError("SSO session was revoked")
         self.ticket_nonces[record["nonce_hash"]] = dict(record, consumed=False)
+        return dict(self.ticket_nonces[record["nonce_hash"]])
 
     def exchange_sso_ticket(
         self,

@@ -173,6 +173,8 @@ class PluginDataRepository:
         operations = {
             "get": self._get,
             "list": self._list,
+            "path_page": self._path_page,
+            "create_many": self._create_many,
             "count": self._count,
             "related": self._related,
             "create": self._create,
@@ -649,6 +651,134 @@ class PluginDataRepository:
             raise PluginValidationError("列表查询请求无效")
         queryset = self._apply_query(self._visible_queryset(grant), grant, request)
         return self._page(queryset, grant, request, include=request.include)
+
+    def _path_page(self, grant, request):
+        """Page direct children or flat paths within an authorized data query."""
+        from django.db.models import CharField, IntegerField
+        from django.db.models.functions import Lower, Reverse, StrIndex, Substr
+
+        self._require_operation(grant, "list")
+        if type(request) is not tuple or len(request) not in (8, 9):
+            raise PluginValidationError("路径查询无效")
+        query, field, size, prefix, recursive, summary, search, extensions = request[:8]
+        mime_field = request[8] if len(request) == 9 else ""
+        if (not isinstance(query, DataQuery) or type(prefix) is not str or len(prefix) > 1024
+                or type(field) is not str or type(size) is not str or type(search) is not str or len(search) > 500
+                or type(recursive) is not bool or type(summary) is not bool or type(extensions) is not bool
+                or type(mime_field) is not str or (mime_field and not extensions)
+                or query.include or query.ordering or (prefix and not prefix.endswith("/"))):
+            raise PluginValidationError("路径查询无效")
+        selected = {field, size, *query.select}
+        if mime_field:
+            selected.add(mime_field)
+        if any("__" in name for name in selected) or not selected <= grant.readable_fields:
+            raise PluginPermissionError("路径查询包含未声明字段")
+        if field not in {name.lstrip("-") for name in grant.ordering}:
+            raise PluginPermissionError("路径排序未授权")
+        model = self._model(grant)
+        path_column, size_column = self._field(model, field), self._field(model, size)
+        if (not path_column.concrete or path_column.is_relation or path_column.null
+                or path_column.get_internal_type() not in _TEXT_FIELD_TYPES
+                or not size_column.concrete or size_column.is_relation
+                or not isinstance(size_column, IntegerField)):
+            raise PluginValidationError("路径字段类型无效")
+        if mime_field:
+            mime_column = self._field(model, mime_field)
+            if not mime_column.concrete or mime_column.is_relation or mime_column.get_internal_type() not in _TEXT_FIELD_TYPES:
+                raise PluginValidationError("格式字段类型无效")
+        operators = dict(grant.filters).get(field, ())
+        if "startswith" not in operators or (search and "contains" not in operators):
+            raise PluginPermissionError("路径筛选未授权")
+        base = self._apply_query(self._visible_queryset(grant), grant, query).order_by()
+        stats = base.aggregate(files=Count("pk"), bytes=Sum(size, default=0)) if summary else {}
+        if extensions:
+            paths = base.annotate(_rev=Reverse(field)).annotate(
+                _dot=StrIndex("_rev", Value(".")), _sep=StrIndex("_rev", Value("/")))
+            groups = paths.annotate(extension=Case(
+                When(Q(_sep=0) | Q(_sep__gt=F("_dot")), _dot__range=(2, 32),
+                     then=Lower(Reverse(Substr("_rev", 1, F("_dot") - 1)))),
+                default=Value(""), output_field=CharField(),
+            ))
+            keys = ("extension", mime_field) if mime_field else ("extension",)
+            groups = groups.values(*keys).annotate(count=Count("pk")).order_by("-count", *keys)
+            limit = 64 if mime_field else 32
+            rows = list(groups[:limit + 1])
+            stats["formats"] = [
+                {"extension": row["extension"], "count": row["count"],
+                 **({"mime_type": row[mime_field] or ""} if mime_field else {})}
+                for row in rows[:limit]
+            ]
+            stats["formats_truncated"] = len(rows) > limit
+        offset = (query.page - 1) * query.page_size
+        if prefix:
+            base = base.filter(**{field + "__startswith": prefix}).annotate(
+                _parent_path=Substr(field, 1, len(prefix))).filter(_parent_path=prefix)
+        directories = []
+        count = 0
+        if not recursive:
+            paths = base.annotate(_slash=StrIndex(Substr(field, len(prefix) + 1), Value("/"))).annotate(
+                _folder=Case(
+                    When(_slash__gt=0, then=Substr(field, 1, len(prefix) + F("_slash") - 1)),
+                    default=Value(None), output_field=CharField(),
+                ))
+            folder_filter, file_filter = Q(_slash__gt=0), Q(_slash=0)
+            if search:
+                folder_filter &= Q(_folder__icontains=search)
+                file_filter &= Q(**{field + "__icontains": search})
+            counts = paths.aggregate(
+                directories=Count("_folder", filter=folder_filter, distinct=True),
+                files=Count("pk", filter=file_filter),
+            )
+            count, file_count = counts["directories"], counts["files"]
+            if offset < count:
+                folders = paths.filter(folder_filter).values_list("_folder", flat=True).distinct().order_by("_folder")
+                directories = list(folders[offset:offset + query.page_size])
+            base = paths.filter(file_filter)
+        else:
+            if search:
+                base = base.filter(**{field + "__icontains": search})
+            file_count = base.count()
+        start = max(0, offset - count)
+        length = query.page_size - len(directories)
+        rows = base.order_by(field, "pk")[start:start + length] if length and start < file_count else ()
+        return directories, tuple(self._record(grant, row, select=query.select) for row in rows), count + file_count, stats
+
+    def _create_many(self, grant, request):
+        self._require_operation(grant, "create")
+        self._require_operation(grant, "create_many")
+        if type(request) is not tuple or not 1 <= len(request) <= 200 or not self._has_durable_idempotency_constraint(grant):
+            raise PluginValidationError("批量创建请求无效")
+        model = self._model(grant)
+        field = grant.concurrency.idempotency_field
+        pending = {}
+        for entry in request:
+            if type(entry) is not tuple or len(entry) != 2 or type(entry[0]) is not str:
+                raise PluginValidationError("创建记录请求无效")
+            key, record = entry
+            if not isinstance(record, CreateRecord):
+                raise PluginValidationError("创建记录请求无效")
+            key = self._idempotency_key(key)
+            values = self._validate_mutable_values(grant, dict(record.values), allow_scope_fields=True)
+            values = self._scope_create_values(grant, values)
+            values[field] = key
+            if pending.setdefault(key, values) != values:
+                raise PluginConflictError("幂等键冲突")
+        try:
+            with transaction.atomic():
+                model._default_manager.bulk_create([
+                    model(**self._creation_values(grant, values)) for values in pending.values()
+                ], batch_size=200, ignore_conflicts=True)
+                rows = self._visible_queryset(grant).filter(**{field + "__in": tuple(pending)})
+                for row in rows:
+                    values = pending.pop(self._field_value(model, row, field), None)
+                    if values is None or any(self._field_value(model, row, name) != value for name, value in values.items()):
+                        raise PluginConflictError("幂等键冲突")
+                if pending:
+                    raise PluginConflictError("批量创建记录冲突")
+        except IntegrityError as exc:
+            raise PluginConflictError("批量创建记录冲突") from exc
+        _LOG.info("plugin data write plugin=%s model=%s operation=create_many count=%s", self._plugin_id, grant.name, len(request))
+        return len(request)
 
     def _count(self, grant: PluginModelGrant, request: object) -> int:
         """按查询条件统计记录总数。"""

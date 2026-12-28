@@ -168,16 +168,20 @@ class NodeCRUDTest(TestCase):
 
     @pytest.mark.django_db
     def test_create_node(self):
-        """管理员可以创建节点（可能因权限返回 403）"""
+        """管理员可以创建节点，并保存描述字段。"""
+        from src.apps.node_manager.models import Node
+
         user = self._create_user()
+        self._grant_node_view(user)
         node_name = f"crud_test_{uuid.uuid4().hex[:8]}"
         resp = self.client.post(
             "/api/nodes/",
-            data={"node_name": node_name, "description": "CRUD test node"},
+            data={"node_name": node_name, "node_description": "CRUD test node"},
             content_type="application/json",
             **self._auth_header(user),
         )
-        self.assertIn(resp.status_code, [200, 201, 403])
+        self.assertIn(resp.status_code, [200, 201])
+        self.assertTrue(Node.objects.filter(name=node_name, description="CRUD test node").exists())
 
     @pytest.mark.django_db
     def test_list_nodes(self):

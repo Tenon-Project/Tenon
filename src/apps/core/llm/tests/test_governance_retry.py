@@ -228,9 +228,8 @@ class _FlakyStreamModel(OpenAIChatModel):
     `Model.request_stream` 的语义一致），而不是普通协程。开流阶段的失败
     在 `__aenter__` 里抛出，正好模拟"连接还没建立就失败"。
 
-    `StreamedResponse` 的完整行为（事件流、parts_manager）与重试边界
-    无关，这里只保留被治理层用到的能力：无 usage 属性
-    （`_usage_from_response` 读不到时归零，不崩）。
+    使用 pydantic_ai 官方测试流对象，符合流请求包装层的计时及用量契约；
+    不需要请求真实上游。
 
     同 ``_FlakyModel``：``_answers_requests_itself=False`` 让 pydantic_ai
     跳过会访问流 ``._parts_manager`` 的特殊 token 恢复包装器。
@@ -262,7 +261,17 @@ class _FlakyStreamModel(OpenAIChatModel):
                 model.calls += 1
                 if model.calls <= model.fail_times:
                     raise model.error
-                return object()
+                from pydantic_ai.messages import ModelResponse, TextPart
+                from pydantic_ai.models import ModelRequestParameters
+                from pydantic_ai.models.test import TestStreamedResponse
+
+                return TestStreamedResponse(
+                    model_request_parameters=ModelRequestParameters(),
+                    _model_name=model.model_name,
+                    _structured_response=ModelResponse(parts=[TextPart("ok")]),
+                    _messages=[],
+                    _provider_name="test",
+                )
 
             async def __aexit__(self, *exc_info) -> None:
                 """退出上下文：直接返回不吞异常。"""

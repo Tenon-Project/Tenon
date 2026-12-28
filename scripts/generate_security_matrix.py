@@ -26,6 +26,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
             "实时鉴权过载拒绝连接，取消不提前释放执行槽位",
             "请求不触发插件加载，未就绪插件拒绝访问",
             "队列归属、精确任务授权和跨插件隔离",
+            "过期执行不得覆盖结果、重试或写入死信，重复投递和插件切换互斥",
             "阻塞诊断不记录局部变量、请求体或令牌",
         ],
     },
@@ -86,6 +87,20 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "must_cover": [
             "批量结果按父记录隔离并保持各自排序和上限", "关系超额退回受限分页读取",
             "资源归属错误拒绝返回", "批量命令校验认证和响应边界",
+        ],
+    },
+    {
+        "id": "plugin_runtime.verified_batch_writes",
+        "area": "plugin_runtime",
+        "surface": "explicitly approved atomic data creation and bounded content-addressed object materialization",
+        "required_permissions": ["plugin.storage.read", "plugin.storage.write"],
+        "must_cover": [
+            "批量创建须同时具有原创建与独立批量创建审批，保留字段、用户和项目作用域",
+            "同幂等键同载荷可重放，隐藏作用域和任意冲突整批回滚",
+            "对象批次摘要、规范 CAS 内容地址、单对象大小与总字节数先于副作用校验",
+            "拒绝跨插件、guarded 对象键及同尺寸损坏对象，部分失败安全重试",
+            "有界宿主工作线程继承调用上下文并归还线程连接",
+            "S3 连接复用隔离 PID、端点、TLS、凭据和超时重试配置，轮换失效旧缓存",
         ],
     },
     {
@@ -322,7 +337,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_data",
         "surface": "declared relation predicates before bounded named-query aggregation",
         "required_permissions": [],
-        "must_cover": ["仅声明关系与筛选允许", "目标模型读取权限及最终用户项目作用域生效", "拒绝动态路径未知字段和宽松类型", "关联筛选最多4项每项8条件", "先关联过滤再分组且不加载全表", "真实数据库大于500条重复引用仍正确"],
+        "must_cover": ["目录分页与统计限定可见范围", "批量创建拒绝越权字段与幂等冲突", "仅声明关系与筛选允许", "目标模型读取权限及最终用户项目作用域生效", "拒绝动态路径未知字段和宽松类型", "关联筛选最多4项每项8条件", "先关联过滤再分组且不加载全表", "真实数据库大于500条重复引用仍正确"],
     },
     {
         "id": "external_archive.result_attestation",
@@ -336,7 +351,7 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "area": "plugin_storage",
         "surface": "owner-scoped batch presigned upload capabilities",
         "required_permissions": ["plugin.storage.write"],
-        "must_cover": ["整批大小加现有用量不得超过配额", "配额只扫描一次且不使用过期缓存", "单对象限制与内容类型逐项验证", "跨插件路径及重复路径在签发前拒绝", "最多128个对象", "未知字段与宽松类型拒绝", "权限不足不访问存储", "数据事务内禁止外部IO", "存储连接按进程与配置隔离复用", "哈希流式校验大小并释放失败连接", "上传请求不附加未签名的 S3 元数据头"],
+        "must_cover": ["批量写入校验读写权限、命名空间、摘要与总字节数", "整批大小加现有用量不得超过配额", "配额只扫描一次且不使用过期缓存", "单对象限制与内容类型逐项验证", "跨插件路径及重复路径在签发前拒绝", "最多128个对象", "未知字段与宽松类型拒绝", "权限不足不访问存储", "数据事务内禁止外部IO", "存储连接按进程与配置隔离复用", "哈希流式校验大小并释放失败连接", "上传请求不附加未签名的 S3 元数据头"],
     },
     {
         "id": "plugin_storage.git_smart_http_push",

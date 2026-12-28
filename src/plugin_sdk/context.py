@@ -585,6 +585,14 @@ class _ObjectStorageApi:
         """写入对象；数据自动收敛为 ``bytes``。"""
         return self._gateway.call("object_storage.write", key, self._coerce_bytes(data), content_type=content_type)
 
+    def write_verified_many(self, entries):
+        """Write up to 64 ordinary SHA256 CAS entries under cas/<prefix>/<digest>.
+
+        Each tuple contains (key, bytes, sha256). Existing objects must match
+        exactly. The total payload is limited to 8 MiB.
+        """
+        return self._gateway.call("object_storage.write_verified_many", tuple(entries))
+
     def write_immutable(self, key: str, data: bytes, *, expected_sha256: str, content_type: str = "application/octet-stream"):
         """写入不可变对象；宿主校验 SHA-256 一致后才落盘。"""
         return self._gateway.call("object_storage.write_immutable", key, self._coerce_bytes(data),

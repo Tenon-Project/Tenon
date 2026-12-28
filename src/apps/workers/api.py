@@ -106,7 +106,12 @@ class WorkerDLQRetryAPIView(SerializerAPIView):
         Returns:
             包含更新后死信记录的 DRF 响应；记录不存在时返回 404 失败响应。
         """
-        record = DeadLetterQueue.retry(task_id)
+        from src.apps.workers.execution import ExecutionBusy
+
+        try:
+            record = DeadLetterQueue.retry(task_id)
+        except ExecutionBusy as exc:
+            return api_fail(message=str(exc), http_status=409)
         if not record:
             return api_fail(message=i18n_text("MSG_WORKER_DLQ_NOT_FOUND", fallback="失败任务不存在"), http_status=404)
         return api_success(data=record, message=i18n_text("MSG_WORKER_DLQ_RETRYING", fallback="失败任务已标记为重试中"))

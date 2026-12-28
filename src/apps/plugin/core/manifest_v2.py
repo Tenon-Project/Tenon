@@ -23,7 +23,7 @@ from src.apps.plugin.core.data_contracts import (
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _NAMESPACE = re.compile(r"^[a-z][a-z0-9_]*$")
-_MODEL_OPERATIONS = frozenset({"get", "list", "count", "create", "update", "delete", "upsert"})
+_MODEL_OPERATIONS = frozenset({"get", "list", "count", "create", "create_many", "update", "delete", "upsert"})
 _CACHE_OPERATIONS = frozenset({"get", "set", "add", "delete"})
 _FILTER_OPERATORS = frozenset({"eq", "ne", "in", "lt", "lte", "gt", "gte", "contains", "startswith", "is_null"})
 _LEGACY_FIELDS = frozenset({"database_access", "cache_keys"})
@@ -524,7 +524,9 @@ def _models(value: object) -> tuple[PluginModelGrant, ...]:
             allow_empty=True,
         )
         concurrency = _concurrency(access.get("concurrency", {}), known=fields)
-        if {"create", "upsert"} & operations and not concurrency.idempotency_field:
+        if "create_many" in operations and "create" not in operations:
+            raise ValueError("create_many 模型必须同时声明 create 操作")
+        if {"create", "create_many", "upsert"} & operations and not concurrency.idempotency_field:
             raise ValueError("create/upsert 模型必须声明 access.concurrency.idempotency_field")
         models.append(PluginModelGrant(
             name=name,

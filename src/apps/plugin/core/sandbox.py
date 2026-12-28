@@ -1467,7 +1467,7 @@ class PluginSandbox:
         except FutureTimeoutError as error:
             # Python 线程不能安全地强制终止。槽位直到任务真实退出才释放，
             # 因此卡死插件最多占满有界执行器，而不会无限占用请求线程或创建线程。
-            future.cancel()
+            cancelled = future.cancel()
             from src.apps.plugin.core.crash_dump import PluginDumpContext, capture_plugin_error_dump
 
             dump_id = capture_plugin_error_dump(
@@ -1476,7 +1476,8 @@ class PluginSandbox:
                 context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=_callable_diagnostic_name(func), extra={"timeout_seconds": timeout}),
             ) or ""
             Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行超时 ({timeout}s)")
-            raise PluginExecutionError(
+            error_class = PluginExecutionError if cancelled else PluginExecutionUnconfirmed
+            raise error_class(
                 plugin_id,
                 f"执行超时 ({timeout}s)",
                 "TimeoutError",
@@ -1501,6 +1502,7 @@ class PluginSandbox:
                 type(error).__name__,
                 retryable=retryable,
                 retry_after=retry_after,
+                outcome_unconfirmed=_plugin_outcome_unconfirmed(error),
                 dump_id=dump_id,
             ) from (None if sensitive else error)
 
@@ -1558,6 +1560,7 @@ class PluginSandbox:
                         type(error).__name__,
                         retryable=retryable,
                         retry_after=retry_after,
+                        outcome_unconfirmed=_plugin_outcome_unconfirmed(error),
                         dump_id=dump_id,
                     ) from (None if sensitive else error)
                 finally:
@@ -1715,7 +1718,9 @@ class PluginExecutionError(Exception):
         retryable: bool = False,
         retry_after: int | None = None,
         dump_id: str = '',
+        outcome_unconfirmed: bool = False,
     ):
+        self.outcome_unconfirmed = outcome_unconfirmed
         self.plugin_id = plugin_id
         self.message = message
         self.error_type = error_type or self.__class__.__name__
@@ -1735,6 +1740,16 @@ class PluginExecutionError(Exception):
         if self.dump_id:
             data['dump_id'] = self.dump_id
         return data
+
+
+class PluginExecutionUnconfirmed(PluginExecutionError):
+    """调用已开始，但无法确认外部副作用或终态。"""
+
+
+def _plugin_outcome_unconfirmed(error: Exception) -> bool:
+    from src.plugin_sdk.errors import PluginError
+
+    return not isinstance(error, PluginError)
 
 
 def _plugin_retry_metadata(error: Exception) -> tuple[bool, int | None]:

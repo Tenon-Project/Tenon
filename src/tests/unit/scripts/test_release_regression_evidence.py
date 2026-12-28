@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from scripts.release_regression_evidence import archive_source, capture, record, verify, REQUIRED_GATES, _copy_git_entry
+from scripts.release_regression_evidence import archive_source, capture, record, verify, REQUIRED_GATES, _copy_git_entry, verify_workspace_extension_archive_entries
 
 
 def _git(path, *args):
@@ -99,6 +99,38 @@ def test_archive_is_pinned_git_source_not_working_tree(tmp_path):
     with pytest.raises(ValueError, match="Tracked source changes"):
         archive_source(root, evidence, tmp_path/"dirty.zip")
     assert not (tmp_path/"dirty.zip").exists()
+
+
+def test_archive_rejects_ignored_tracked_nested_build_and_fixture_files(tmp_path):
+    root = tmp_path / "root"
+    _repo(root, "root")
+    for filename in ("module/dist/built.js", "fixtures/data/vectors.json"):
+        path = root / filename
+        path.parent.mkdir(parents=True)
+        path.write_text("tracked runtime asset")
+    (root / ".gitattributes").write_text("module/dist export-ignore\nfixtures/data export-ignore\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "tracked build and fixture inputs")
+    evidence, output = tmp_path / "release-evidence.json", tmp_path / "source-code.zip"
+    capture(root, evidence)
+    for gate in sorted(REQUIRED_GATES):
+        record(root, evidence, gate)
+    with pytest.raises(ValueError, match="missing.*fixtures/data/vectors.json.*module/dist/built.js"):
+        archive_source(root, evidence, output)
+    assert not output.exists()
+
+
+def test_workspace_extension_compiled_assets_are_required_in_release_archive():
+    prefix = "src/plugins/training/training-workspace/"
+    entries = {prefix + "plugin.yaml"} | {
+        prefix + "extension/dist/" + name for name in
+        ("extension.js", "trainingConsole.js", "trainingSse.js", "trainingSubmissionAttempt.js")
+    }
+    verify_workspace_extension_archive_entries(entries)
+    for missing in entries - {prefix + "plugin.yaml"}:
+        with pytest.raises(ValueError, match=missing.rsplit("/", 1)[-1]):
+            verify_workspace_extension_archive_entries(entries - {missing})
+    verify_workspace_extension_archive_entries({"file.txt"})
 
 
 def test_lfs_payload_must_match_pinned_pointer(tmp_path):

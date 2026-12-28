@@ -3,7 +3,7 @@
 提供 TDengine 趋势数据、网站监控、审计日志、集群分布等数据
 """
 from datetime import datetime, timedelta, timezone as datetime_timezone
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.utils import timezone
 from src.util.datetime_utils import parse_datetime_as_aware
 from src.util.logger import Log
@@ -62,6 +62,37 @@ def _current_time():
     """
     now = timezone.now()
     return timezone.localtime(now) if timezone.is_aware(now) else now
+
+
+def get_alarm_history(allowed_node_uuids: set[str]) -> list[dict]:
+    """按当前节点可见范围重建过去九个完整分钟的告警节点数。
+
+    使用已有事件起止时间而不是全局告警缓存，首次进入和重连均能加载历史；
+    每个时间点同一节点有多条未恢复告警也只计一次。
+    """
+    if not allowed_node_uuids:
+        return []
+
+    from src.apps.node_manager.models import Node_Event
+
+    now = _current_time().replace(second=0, microsecond=0)
+    points = [now - timedelta(minutes=offset) for offset in range(9, 0, -1)]
+    events = Node_Event.objects.filter(
+        node_id__in=allowed_node_uuids,
+        level__in=("Warning", "Error"),
+        start_time__lte=points[-1],
+    ).filter(Q(end_time__isnull=True) | Q(end_time__gt=points[0]))
+    counts = events.aggregate(**{
+        f"point_{index}": Count(
+            "node_id", distinct=True,
+            filter=Q(start_time__lte=point) & (Q(end_time__isnull=True) | Q(end_time__gt=point)),
+        )
+        for index, point in enumerate(points)
+    })
+    return [
+        {"time": point.isoformat(), "data": counts[f"point_{index}"]}
+        for index, point in enumerate(points)
+    ]
 
 
 def get_trend_data(allowed_node_uuids: set[str] | None = None) -> dict:

@@ -114,7 +114,8 @@ def _port_free(port: int) -> bool:
     """
     for addr in ('127.0.0.1', '0.0.0.0'):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # 探测独占绑定；Linux SO_REUSEADDR 允许与另一个已 bind 但尚未
+            # listen 的 socket 共用端口，不能把这种端口误判为空闲。
             try:
                 sock.bind((addr, port))
             except OSError:

@@ -132,10 +132,64 @@ def _coalesce_owner(task: dict) -> str:
     return f"{task['task_id']}:{task['coalesce_token']}"
 
 
-_RENEW_CLAIM_SCRIPT = """
+_CHECK_CLAIM = """
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
-return redis.call('ZADD', KEYS[1], 'XX', 'CH', now + tonumber(ARGV[2]), ARGV[1])
+local deadline = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if not deadline or tonumber(deadline) <= now then return 0 end
+"""
+
+_RENEW_CLAIM_SCRIPT = _CHECK_CLAIM + """
+redis.call('ZADD', KEYS[1], 'XX', now + tonumber(ARGV[2]), ARGV[1])
+return 1
+"""
+
+_PARK_PENDING = _CHECK_CLAIM + """
+redis.call('ZADD', KEYS[2], now + tonumber(ARGV[3]), ARGV[2])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+if ARGV[5] ~= '' and redis.call('GET', KEYS[3]) == ARGV[5] then
+    redis.call('EXPIRE', KEYS[3], ARGV[4])
+end
+redis.call('ZREM', KEYS[1], ARGV[1])
+if redis.call('SET', KEYS[4], '1', 'NX', 'EX', ARGV[6]) then return 2 end
+return 1
+"""
+
+_OWNED_CLAIM = _CHECK_CLAIM + """
+if ARGV[2] ~= '' and redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
+"""
+
+_RESULT_WRITES = """
+redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+if ARGV[5] ~= '' then redis.call('SET', KEYS[4], ARGV[5], 'EX', ARGV[6]) end
+"""
+
+_PUBLISH_RESULT = _OWNED_CLAIM + _RESULT_WRITES + "return 1"
+_SETTLE_SUCCESS = _OWNED_CLAIM + _RESULT_WRITES + """
+redis.call('SET', KEYS[2], '1', 'EX', ARGV[6])
+if ARGV[7] ~= '' and redis.call('GET', KEYS[5]) == ARGV[7] then redis.call('DEL', KEYS[5]) end
+redis.call('ZREM', KEYS[1], ARGV[1])
+return 1
+"""
+
+_REQUEUE = _OWNED_CLAIM + """
+if ARGV[3] ~= '' then
+    local current = redis.call('GET', KEYS[5])
+    if current and current ~= ARGV[3] then return 0 end
+    redis.call('SET', KEYS[5], ARGV[4], 'EX', ARGV[7])
+end
+if tonumber(ARGV[6]) > 0 then
+    redis.call('ZADD', KEYS[4], now + tonumber(ARGV[6]), ARGV[5])
+    redis.call('EXPIRE', KEYS[4], ARGV[7])
+else
+    redis.call('LPUSH', KEYS[3], ARGV[5])
+    redis.call('EXPIRE', KEYS[3], ARGV[7])
+end
+redis.call('ZREM', KEYS[1], ARGV[1])
+if ARGV[8] ~= '' and redis.call('GET', KEYS[6]) == ARGV[8] then
+    redis.call('DEL', KEYS[6])
+end
+return 1
 """
 
 
@@ -156,6 +210,13 @@ class TaskQueue:
     """提供任务入队、认领、确认及结果查询的静态队列接口。"""
 
     @staticmethod
+    def reservation(delivery: TaskDelivery) -> tuple[str, str]:
+        task = delivery.task
+        if not task.get("coalesce_key") or not task.get("coalesce_token"):
+            return "", ""
+        return _coalesce_reservation(delivery.queue, task["task_type"], task["coalesce_key"]), _coalesce_owner(task)
+
+    @staticmethod
     def enqueue(
         queue: str,
         task_type: str,
@@ -170,6 +231,8 @@ class TaskQueue:
         coalesce_key: str | None = None,
         coalesce_from_token: str | None = None,
         producer_plugin_id: str = "",
+        delivery: TaskDelivery | None = None,
+        lock=None,
     ) -> str:
         """将任务入队至 ``queue`` 并返回任务 ID。
 
@@ -265,7 +328,19 @@ class TaskQueue:
         encoded = json.dumps(serialized)
         try:
             redis_client = _redis()
-            if coalesce_key is not None:
+            if delivery is not None:
+                key, value = TaskQueue._lock_args(lock)
+                previous_key, previous_token = TaskQueue.reservation(delivery)
+                if not redis_client.eval(
+                    _REQUEUE, 6, worker_claimed_queue_key(delivery.queue), key, queue_key,
+                    worker_delayed_queue_key(queue),
+                    _coalesce_reservation(queue, task_type, coalesce_key) if coalesce_key else "", previous_key,
+                    delivery.lease, value, f"{task_id}:{coalesce_from_token}" if coalesce_key else "",
+                    _coalesce_owner(serialized) if coalesce_key else "", encoded, delay_seconds,
+                    CACHE_TTL_WORKER_QUEUE, previous_token,
+                ):
+                    raise WorkerQueueUnavailable("任务已失去重新投递权限")
+            elif coalesce_key is not None:
                 owner = _coalesce_owner(serialized)
                 previous = f"{task_id}:{coalesce_from_token}" if coalesce_from_token else ""
                 result = redis_client.eval(
@@ -285,7 +360,8 @@ class TaskQueue:
                 redis_client.expire(delayed_key, CACHE_TTL_WORKER_QUEUE)
             else:
                 redis_client.lpush(queue_key, encoded)
-            redis_client.expire(queue_key, CACHE_TTL_WORKER_QUEUE)
+            if delivery is None:
+                redis_client.expire(queue_key, CACHE_TTL_WORKER_QUEUE)
         except Exception as exc:
             raise WorkerQueueUnavailable(
                 f"worker queue {queue} unavailable ({type(exc).__name__})"
@@ -420,6 +496,26 @@ class TaskQueue:
         ))
 
     @staticmethod
+    def park_unconfirmed(delivery: TaskDelivery, original_task_id: str) -> int:
+        """原子保留同一投递和合并令牌；返回下次核对的等待秒数。"""
+        task = dict(delivery.task)
+        count = task.get("execution_wait_attempts", 0)
+        count = min(count, 3) if type(count) is int and count >= 0 else 0
+        delay = min(120 * 2 ** count, 900)
+        task.update(execution_wait_attempts=count + 1, ready_at_ms=int((time.time() + delay) * 1000))
+        reservation, token = TaskQueue.reservation(delivery)
+        code = _redis().eval(
+            _PARK_PENDING, 4, worker_claimed_queue_key(delivery.queue), worker_delayed_queue_key(delivery.queue),
+            reservation, worker_result_key("execution-notice:" + original_task_id), delivery.lease,
+            json.dumps(task), delay, CACHE_TTL_WORKER_QUEUE, token, 1800,
+        )
+        if not code:
+            raise WorkerQueueUnavailable("任务已失去等待核对的投递权")
+        if code == 2:
+            Log.warning("Worker 等待原执行完成或核对 task_id={} next_check_s={}", original_task_id, delay)
+        return delay
+
+    @staticmethod
     def acknowledge(delivery: TaskDelivery) -> None:
         """移除已完成投递的租约，并释放对应的合并预留键。
 
@@ -429,16 +525,37 @@ class TaskQueue:
         task = delivery.task
         if task.get("coalesce_key") and task.get("coalesce_token"):
             _redis().eval(
-                _COALESCE_ACK_SCRIPT, 2,
+                _CHECK_CLAIM + _COALESCE_ACK_SCRIPT, 2,
                 worker_claimed_queue_key(delivery.queue),
                 _coalesce_reservation(delivery.queue, task["task_type"], task["coalesce_key"]),
                 delivery.lease, _coalesce_owner(task),
             )
         else:
-            _redis().zrem(worker_claimed_queue_key(delivery.queue), delivery.lease)
+            _redis().eval(_CHECK_CLAIM + "return redis.call('ZREM', KEYS[1], ARGV[1])",
+                          1, worker_claimed_queue_key(delivery.queue), delivery.lease)
 
     @staticmethod
-    def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT, receipt_key: str = "") -> None:
+    def check_owner(delivery: TaskDelivery, lock=None) -> None:
+        key, value = TaskQueue._lock_args(lock)
+        if not _redis().eval(_OWNED_CLAIM + "return 1", 2,
+                             worker_claimed_queue_key(delivery.queue), key, delivery.lease, value):
+            raise WorkerQueueUnavailable("任务租约已失效")
+
+    @staticmethod
+    def _lock_args(lock):
+        if not lock:
+            return "", b""
+        key, owner = lock
+        backend = caches["default"]
+        if isinstance(backend, LocMemCache):
+            if cache.get(key) != owner:
+                raise WorkerQueueUnavailable("任务执行权已失效")
+            return "", b""
+        return cache.make_key(key), backend._cache._serializer.dumps(owner)
+
+    @staticmethod
+    def set_result(task_id: str, result: dict, *, ttl: int = DEFAULT_TIMEOUT, receipt_key: str = "",
+                   delivery: TaskDelivery | None = None, lock=None, settle: bool = False) -> bool | None:
         """将任务执行结果写入缓存供 API 查询。
 
         Args:
@@ -446,8 +563,33 @@ class TaskQueue:
             result: 可 JSON 序列化的结果字典。
             ttl: 缓存过期秒数。
         """
+        if settle and (
+            not delivery or not lock or not receipt_key or task_id != delivery.task.get("task_id")
+            or result.get("status") != "ok" or delivery.task.get("source_dlq_task_id")
+        ):
+            raise ValueError("仅可原子确认当前非死信投递的成功结果")
         key = worker_result_key(task_id)
         encoded = json.dumps(result, cls=DjangoJSONEncoder)
+        if delivery is not None:
+            from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
+            backend = caches["default"]
+            if not isinstance(backend, LocMemCache):
+                lock_key, value = TaskQueue._lock_args(lock)
+                serializer = backend._cache._serializer
+                keys = [worker_claimed_queue_key(delivery.queue), lock_key, cache.make_key(key),
+                        cache.make_key(receipt_key) if receipt_key else ""]
+                args = [delivery.lease, value, serializer.dumps(encoded), ttl,
+                        serializer.dumps(task_id) if receipt_key else b"", CACHE_TTL_WORKER_IDEMPOTENCY]
+                script = _PUBLISH_RESULT
+                if settle and lock and receipt_key:
+                    reservation, token = TaskQueue.reservation(delivery)
+                    keys.append(reservation)
+                    args.append(token)
+                    script = _SETTLE_SUCCESS
+                if not _redis().eval(script, len(keys), *keys, *args):
+                    raise WorkerQueueUnavailable("拒绝写入过期任务结果")
+                return script == _SETTLE_SUCCESS
+            TaskQueue.check_owner(delivery, lock)
         if receipt_key:
             from src.util.cache_keys import CACHE_TTL_WORKER_IDEMPOTENCY
 

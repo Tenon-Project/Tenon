@@ -129,6 +129,33 @@ class ScreenScopeIsolationTest(BaseTestCase):
             {self.group_beta.name},
         )
 
+    def test_alarm_history_preloaded_and_scoped_to_active_events(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from src.apps.node_manager.models import Node_Event
+
+        now = timezone.now().replace(second=0, microsecond=0)
+        def event(node, start, end=None, level="Warning"):
+            obj = Node_Event.objects.create(node=node, type="cpu", level=level)
+            Node_Event.objects.filter(pk=obj.pk).update(
+                start_time=now - timedelta(minutes=start),
+                end_time=now - timedelta(minutes=end) if end is not None else None,
+            )
+
+        event(self.node_alpha, 10, 5)
+        event(self.node_alpha, 8, 6, "Error")
+        event(self.node_alpha, 10, None, "Info")
+        event(self.node_beta, 10, None)
+        with patch("src.apps.screen.utils.screen_data._current_time", return_value=now):
+            alpha = aggregate_screen_data(self.viewer_alpha.id).data["body"]["alarm_trend"]
+            beta = build_screen_stream_producer(self.viewer_beta.id)()[0][1]["body"]["alarm_trend"]
+        self.assertEqual([p["data"] for p in alpha["history"]], [1, 1, 1, 1, 0, 0, 0, 0, 0])
+        self.assertEqual([p["data"] for p in beta["history"]], [1] * 9)
+        self.assertEqual(len({p["time"] for p in alpha["history"]}), 9)
+        ResourceGrant.objects.filter(principal_id=self.viewer_alpha.id).delete()
+        invalidate_resource_authz_cache(immediate=True)
+        self.assertEqual(aggregate_screen_data(self.viewer_alpha.id).data["body"]["alarm_trend"]["history"], [])
+
     def test_anonymous_viewer_gets_empty_dataset(self):
         """匿名查看者不会拿到任何全局统计计数。"""
         snapshot = aggregate_screen_data(None)

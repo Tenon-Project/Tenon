@@ -60,6 +60,8 @@ class DeadLetterQueue:
         error: str,
         *,
         attempts: int = 0,
+        delivery=None,
+        lock=None,
     ) -> None:
         """将失败任务记录写入死信队列。
 
@@ -82,6 +84,31 @@ class DeadLetterQueue:
             "failed_at": timezone.now().isoformat(),
         })
         key = worker_dlq_key(task_id)
+        if delivery is not None:
+            from django.core.cache import caches
+            from django.core.cache.backends.locmem import LocMemCache
+            from src.apps.workers.keys import worker_claimed_queue_key
+            from src.apps.workers.task_queue import TaskQueue, WorkerQueueUnavailable, _OWNED_CLAIM
+            backend = caches["default"]
+            if not isinstance(backend, LocMemCache):
+                physical, value = TaskQueue._lock_args(lock)
+                reservation, token = TaskQueue.reservation(delivery)
+                if not _redis().eval(_OWNED_CLAIM + """
+                    redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+                    redis.call('ZADD', KEYS[4], now, ARGV[5])
+                    redis.call('EXPIRE', KEYS[4], ARGV[4])
+                    redis.call('ZREM', KEYS[1], ARGV[1])
+                    if ARGV[6] ~= '' and redis.call('GET', KEYS[5]) == ARGV[6] then
+                        redis.call('DEL', KEYS[5])
+                    end
+                    return 1
+                """, 5, worker_claimed_queue_key(delivery.queue), physical,
+                    cache.make_key(key), worker_dlq_index_key(), reservation, delivery.lease, value,
+                    backend._cache._serializer.dumps(record), DLQ_TTL, task_id, token):
+                    raise WorkerQueueUnavailable("拒绝过期任务写入死信")
+                Log.warning("Worker 任务进入死信 task_id={} attempts={}", task_id, attempts)
+                return
+            TaskQueue.check_owner(delivery, lock)
         cache.set(key, record, timeout=DLQ_TTL)
         score = timezone.now().timestamp()
         try:
@@ -168,8 +195,11 @@ class DeadLetterQueue:
             return None
         if record.get("status") == "requeued" and record.get("replayed_task_id"):
             return record
+        from src.apps.workers.execution import ExecutionBusy, execution_state
         from src.apps.workers.task_queue import TaskQueue
 
+        if execution_state(task_id) is not None:
+            raise ExecutionBusy("原任务已有执行记录，不能重放；请核对该任务的业务结果")
         replayed_task_id = TaskQueue.enqueue(
             queue=str(record.get("queue") or "default"),
             task_type=str(record.get("task_type") or ""),
@@ -184,7 +214,7 @@ class DeadLetterQueue:
         return record
 
     @staticmethod
-    def ack(task_id: str) -> bool:
+    def ack(task_id: str, *, delivery=None) -> bool:
         """确认死信任务已处理，并从索引与存储中移除。
 
         Args:
@@ -193,6 +223,14 @@ class DeadLetterQueue:
         Returns:
             成功删除已存储记录时返回 ``True``，否则返回 ``False``。
         """
+        if delivery:
+            from src.apps.workers.keys import worker_claimed_queue_key
+            from src.apps.workers.task_queue import _CHECK_CLAIM
+            return bool(_redis().eval(_CHECK_CLAIM + """
+                redis.call('ZREM', KEYS[2], ARGV[2])
+                return redis.call('DEL', KEYS[3])
+            """, 3, worker_claimed_queue_key(delivery.queue), worker_dlq_index_key(),
+                cache.make_key(worker_dlq_key(task_id)), delivery.lease, task_id))
         try:
             _redis().zrem(worker_dlq_index_key(), task_id)
         except Exception:

@@ -187,6 +187,9 @@ tls_private_key="${tls_directory}/privkey.pem"
 if [ -r "$tls_certificate" ] && [ -r "$tls_private_key" ]; then
     {
         printf '%s\n' 'listen 127.0.0.1:9443 ssl;'
+        # HTTP/2 lets concurrent SSE streams share a connection rather than occupy
+        # every browser HTTP/1.1 connection slot; TLS and upstream HTTP/1.1 remain.
+        printf '%s\n' 'http2 on;'
         printf 'ssl_certificate %s;\n' "$tls_certificate"
         printf 'ssl_certificate_key %s;\n' "$tls_private_key"
         printf '%s\n' 'ssl_protocols TLSv1.3;'

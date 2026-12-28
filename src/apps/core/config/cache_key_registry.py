@@ -108,6 +108,10 @@ from src.util.cache_keys import (
     CACHE_TTL_WORKER_IDEMPOTENCY,
     CACHE_TTL_WORKER_QUEUE,
     CACHE_TTL_WORKER_SCOPED_RESULT,
+    CACHE_PREFIX_AUTH_TICKET_NODE_DEPLOY_GUIDE,
+    CACHE_TTL_AUTH_TICKET_NODE_DEPLOY_GUIDE,
+    CACHE_PREFIX_INSTALL_SSH_PROBE_RATE,
+    CACHE_TTL_INSTALL_SSH_PROBE_RATE,
     CACHE_PREFIX_INSTALL_EPHEMERAL_SSH,
     CACHE_PREFIX_INSTALL_SUDO_PASSWORD,
     CACHE_TTL_INSTALL_EPHEMERAL_SSH,
@@ -269,6 +273,12 @@ CACHE_KEY_SPECS = [
         "recoverable",
         "resubmit_via_api",
     ),
+    # 创建节点向导中的手动部署票据丢失时，必须重新经过授权和 OTP。
+    (CACHE_PREFIX_AUTH_TICKET_NODE_DEPLOY_GUIDE, "node_manager.install",
+     CACHE_TTL_AUTH_TICKET_NODE_DEPLOY_GUIDE, "recoverable", "reauthorize_via_otp"),
+    # 防止 SSH 探测滥用；计数丢失会重置当前限速窗口。
+    (CACHE_PREFIX_INSTALL_SSH_PROBE_RATE, "node_manager.install",
+     CACHE_TTL_INSTALL_SSH_PROBE_RATE, "critical", "restart_rate_limit_window"),
     (
         CACHE_PREFIX_RUNTIME_EVENT_NONCE,
         "runtime-control",

@@ -169,7 +169,8 @@ class NativeSSEHttpRouter:
             {
                 "type": "http.response.start",
                 "status": status,
-                "headers": [(b"content-type", b"text/plain; charset=utf-8")],
+                "headers": [(b"content-type", b"text/plain; charset=utf-8")]
+                + ([(b"retry-after", b"5")] if status == 503 else []),
             }
         )
         await send(
