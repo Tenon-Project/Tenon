@@ -1,3 +1,4 @@
+"""容器镜像模块 URL 路由：镜像、构建、导入、仓库账户与扫描接口。"""
 from django.urls import path
 from src.apps.container_image import views
 from src.apps.container_image.event_stream import ContainerImageTaskStreamSSEView

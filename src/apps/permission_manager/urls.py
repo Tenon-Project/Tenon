@@ -1,3 +1,4 @@
+"""权限管理模块 URL 路由：权限目录、权限组、资源授权与权限轨迹接口。"""
 from django.urls import path
 from src.apps.permission_manager import views
 from src.apps.permission_manager.api import resource_grants

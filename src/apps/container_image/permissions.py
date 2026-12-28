@@ -1,3 +1,4 @@
+"""容器镜像权限定义：声明权限分类与镜像读写、管理、仓库账户等权限项。"""
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "container_image"

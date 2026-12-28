@@ -1,3 +1,4 @@
+"""审计模块清单：声明路由、权限、审计分类、审计模块与审计动作。"""
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditCategorySpec,

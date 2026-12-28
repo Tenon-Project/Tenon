@@ -1,3 +1,4 @@
+"""权限管理模块清单：声明路由、权限、权限预设与调度任务。"""
 from src.apps.core.contracts.modules import (
     ModuleManifest,
     PermissionRequirement,

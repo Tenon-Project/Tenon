@@ -1,3 +1,4 @@
+"""审计模块 URL 路由：审计事件、注册表、导出与终端会话审计接口。"""
 from django.urls import path
 from src.apps.audit import views
 from src.apps.node_manager import views as node_views

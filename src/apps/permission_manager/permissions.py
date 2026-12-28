@@ -1,3 +1,4 @@
+"""权限管理权限定义：声明权限分类与全局、读取、管理与检视权限项。"""
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "permission_manager"

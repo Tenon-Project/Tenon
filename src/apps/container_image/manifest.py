@@ -1,3 +1,4 @@
+"""容器镜像模块清单：声明路由、权限、WebSocket 动作、审计模块与审计动作。"""
 from src.apps.core.contracts.modules import (
     AuditActionSpec,
     AuditModuleSpec,

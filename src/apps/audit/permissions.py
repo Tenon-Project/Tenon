@@ -1,3 +1,4 @@
+"""审计模块权限定义：声明权限分类与审计读取、导出、终端审计等权限项。"""
 from src.apps.core.contracts.modules import PermissionCategorySpec, PermissionSpec
 
 MODULE_ID = "audit"
