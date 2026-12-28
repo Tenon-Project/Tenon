@@ -94,6 +94,11 @@ CACHE_TTL_INSTALL_SUDO_PASSWORD = 300
 CACHE_PREFIX_INSTALL_EPHEMERAL_SSH = "sm:install_ephemeral_ssh:"
 CACHE_TTL_INSTALL_EPHEMERAL_SSH = 3600
 
+# 节点创建前 SSH 连通性预检速率限制（owner=apps.node_manager.install）：
+# 按用户与来源 IP 限制每分钟探测次数，防止内网端口扫描滥用；丢失仅重置当前 60s 窗口。
+CACHE_PREFIX_INSTALL_SSH_PROBE_RATE = "sm:install_ssh_probe_rate:"
+CACHE_TTL_INSTALL_SSH_PROBE_RATE = 60
+
 # Workspace Runtime 内部控制面
 CACHE_PREFIX_RUNTIME_EVENT_NONCE = "sm:runtime:event-nonce:"
 CACHE_TTL_RUNTIME_EVENT_NONCE = 90

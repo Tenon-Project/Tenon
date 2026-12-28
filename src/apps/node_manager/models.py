@@ -1759,6 +1759,7 @@ class NodeInstallTask(models.Model):
     save_credential = models.BooleanField("鉴权成功后保存 SSH 凭据", default=True)
     delete_node_on_success = models.BooleanField("卸载成功后自动删除节点", default=False)
     enable_docker = models.BooleanField("安装 Docker", default=False)
+    safe_config = models.JSONField("节点安全配置覆盖", default=dict, blank=True)
     provision_ssh_key = models.BooleanField("配置 SSH 登录密钥", default=False)
     auto_elevate_root = models.BooleanField("自动提权到 root 安装", default=False)
     python_version = models.CharField("Python 版本", max_length=32, default="3.11", blank=True)

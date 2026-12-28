@@ -18,7 +18,7 @@ from src.apps.node_manager.utils.searchUtil import extract_search_info
 from src.apps.node_manager.utils.tagUtil import add_tags, get_node_tags
 from src.apps.auth.utils.otpUtils import verify_otp_for_request
 from src.apps.permission_manager.util.api_permission import api_permission
-from src.util.permissions import PERM_EDIT_NODE, PERM_VIEW_ALL_NODE
+from src.util.permissions import PERM_EDIT_NODE, PERM_NODE_CREATE, PERM_VIEW_ALL_NODE
 from src.apps.core.authz.service import default_authorization_service as authz
 from src.apps.screen.utils import screenUtil
 from src.apps.user_manager.util.userUtils import get_user_by_id
@@ -157,9 +157,11 @@ def _node_list_summary(result) -> dict:
         "uninitialized": uninitialized,
         "warning": warning,
     }
-@api_permission("node.create")
+@api_permission(PERM_NODE_CREATE)
 def add_node(req):
     """添加节点"""
+    from src.apps.node_manager.services.node_installer.artifacts import list_available_agent_releases
+    from src.apps.node_manager.services.node_installer.manual_guide import issue_node_deploy_ticket
     from src.apps.node_manager.services.node_lifecycle import NodeLifecycleService, CreateNodeCommand
     req_json = req.validated_data
     auth: dict = req_json.get('node_auth_restrictions', {}) or {}
@@ -171,6 +173,7 @@ def add_node(req):
             return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_METHOD, fallback="认证限制类型未填写"))
         if not auth.get('value'):
             return api_fail(message=i18n_text(MSG_NODE_AUTH_RESTRICTION_VALUE, fallback="认证限制值未填写"))
+    creator = get_user_by_id(get_user_id_from_request(req))
     try:
         result = NodeLifecycleService.create_node(
             CreateNodeCommand(
@@ -183,7 +186,7 @@ def add_node(req):
                 auth_value=auth.get('value'),
                 tls_client_cert_sha256=str(req_json.get('node_tls_client_cert_sha256') or '').lower(),
             ),
-            creator=get_user_by_id(get_user_id_from_request(req)),
+            creator=creator,
             server_host=get_config().base.website_url,
         )
     except ValueError as e:
@@ -193,10 +196,66 @@ def add_node(req):
         if "不存在" in msg:
             return api_fail(message=i18n_text(MSG_GROUP_NOT_FOUND, fallback=msg))
         return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback=msg))
+    deploy_ticket = (
+        issue_node_deploy_ticket(node_uuid=result.node_uuid, user_id=creator.id)
+        if creator is not None
+        else ""
+    )
+    releases = list_available_agent_releases()
+    available_targets: list[dict[str, str]] = []
+    if releases:
+        latest = releases[0]
+        latest_ver = str(latest.get("version") or "")
+        raw_targets = latest.get("targets")
+        if isinstance(raw_targets, list):
+            for entry in raw_targets:
+                if isinstance(entry, dict):
+                    available_targets.append({
+                        "os": str(entry.get("os") or ""),
+                        "arch": str(entry.get("arch") or ""),
+                        "version": latest_ver,
+                    })
     return api_success(
-        data={"node_uuid": result.node_uuid, "node_name": result.node_name, "token": result.token, "server_host": result.server_host},
+        data={
+            "node_uuid": result.node_uuid,
+            "node_name": result.node_name,
+            "token": result.token,
+            "server_host": result.server_host,
+            "deploy_ticket": deploy_ticket,
+            "available_targets": available_targets,
+        },
         message=i18n_text(MSG_NODE_CREATED, fallback="节点创建成功")
     )
+
+
+@api_permission(PERM_NODE_CREATE)
+def validate_node_names(req):
+    """创建向导第一步名称预检：批量校验节点名称格式、批次内重复及库内重名。"""
+    raw_names = req.validated_data.get("names") or []
+    seen: set[str] = set()
+    candidates: list[str] = []
+    duplicates: list[str] = []
+    invalid: dict[str, str] = {}
+    for raw in raw_names:
+        name = str(raw or "").strip()
+        if not name:
+            invalid[str(raw or "")] = "节点名称不能为空"
+            continue
+        if len(name) > 100 or any(ord(ch) < 32 or ch in "\x00\x7f" for ch in name):
+            invalid[name] = "节点名称长度需在 1~100 字符之间且不含控制字符"
+            continue
+        if name in seen:
+            if name not in duplicates:
+                duplicates.append(name)
+            continue
+        seen.add(name)
+        candidates.append(name)
+    if candidates:
+        existing = set(Node.objects.filter(name__in=candidates).values_list("name", flat=True))
+        for name in candidates:
+            if name in existing and name not in duplicates:
+                duplicates.append(name)
+    return api_success(data={"duplicates": duplicates, "invalid": invalid})
 def delete_preflight(req, node_uuid=None):
     """删除节点预检：返回在线状态、已保存 SSH 凭证与活跃冲突项。"""
     from src.apps.core.authz.resource import default_resource_authz_service
@@ -724,7 +783,7 @@ def edit_node(req, node_uuid=None):
     except Exception:
         return api_fail(message=i18n_text(MSG_OPERATION_FAILED, fallback="操作失败"))
     return api_success(message=i18n_text(MSG_NODE_UPDATED, fallback="节点信息保存成功"))
-@api_permission(PERM_EDIT_NODE)
+@api_permission(PERM_NODE_CREATE)
 def download_node_table_template(req):
     """生成节点导入 Excel 模板并返回文件下载响应。"""
     from tempfile import NamedTemporaryFile
@@ -750,17 +809,32 @@ def _cleanup_temp_file(path):
             os.unlink(path)
         except OSError:
             pass
-@api_permission(PERM_EDIT_NODE)
+@api_permission(PERM_NODE_CREATE)
 def upload_node_list_file_chunk(req):
     """
     上传节点列表文件块
     """
     return uploadFile.upload_chunk(req)
-@api_permission(PERM_EDIT_NODE)
+
+
+def _parse_auth_restriction_method(raw_method: object) -> int | None:
+    """将 Excel 中文限制方式或整型编码归一化为认证限制方法枚举值。"""
+    if raw_method in (1, "1", "限制网段"):
+        return 1
+    if raw_method in (2, "2", "限制IP"):
+        return 2
+    if raw_method in (3, "3", "限制MAC"):
+        return 3
+    return None
+
+
+@api_permission(PERM_NODE_CREATE)
 def merge_node_list_file(req):
     """
     合并节点列表文件块并解析
     """
+    from src.apps.group.manager.models import Node_Group
+
     if not os.path.exists(FILE_SAVE_BASE_PATH):
         os.makedirs(FILE_SAVE_BASE_PATH)
     # 分块按内容哈希共享；使用内容寻址的已完成输出后，重复并发导入可复用
@@ -782,6 +856,11 @@ def merge_node_list_file(req):
     datas = []
     errors = []
     error_msgs = []
+    structured_rows: list[dict[str, object]] = []
+    group_id_by_name = {
+        group.name: group.id
+        for group in Node_Group.objects.only("id", "name")
+    }
     node_list_table = eutils.tables.get("节点列表")
     for index, row in enumerate(node_list_table.rows):
         if not row.error[0]:
@@ -793,113 +872,182 @@ def merge_node_list_file(req):
                 row.error_message[0] = f"节点 {row.data[0]} 已重复"
         # 切分节点tag
         if not row.error[1] and row.data[1]:
-            row.data[1] = str(row.data[1]).split(",")
+            row.data[1] = [tag.strip() for tag in str(row.data[1]).split(",") if tag.strip()]
         datas.append(row.data)
         errors.append(row.error)
         error_msgs.append(row.error_message)
+
+        group_name = str(row.data[3] or "").strip() if len(row.data) > 3 and row.data[3] else ""
+        auth_enable = bool(row.data[4]) if len(row.data) > 4 else False
+        auth_method = _parse_auth_restriction_method(row.data[5]) if auth_enable and len(row.data) > 5 else None
+        auth_value = str(row.data[6] or "").strip() if auth_enable and len(row.data) > 6 and row.data[6] else ""
+        row_errors = [msg for flag, msg in zip(row.error, row.error_message) if flag and msg]
+        structured_rows.append({
+            "node_name": str(row.data[0] or "").strip(),
+            "node_tags": list(row.data[1]) if isinstance(row.data[1], list) else [],
+            "description": str(row.data[2] or "").strip() if len(row.data) > 2 and row.data[2] else "",
+            "group_name": group_name or None,
+            "node_group": group_id_by_name.get(group_name) if group_name else None,
+            "node_auth_restrictions": {
+                "enable": auth_enable,
+                "method": auth_method,
+                "value": auth_value or None,
+            },
+            "errors": row_errors,
+        })
     table_exist_error = is_exist_by_double_list(errors, True)
     results = {
         "col_names": [col.column_name for col in node_list_table.cols],
         "datas": datas,
         "errors": errors,
         "error_msgs": error_msgs,
+        "rows": structured_rows,
     }
     return api_success(data={
         "error": table_exist_error,
         "results": results
     })
-@api_permission(PERM_EDIT_NODE)
+
+
+def _normalize_import_items(req_json: dict[str, object]) -> list[dict[str, object]]:
+    """把批量导入请求（结构化 nodes 或兼容二维 node_list）统一归一化为节点创建项列表。"""
+    structured = req_json.get("nodes")
+    if isinstance(structured, list) and structured:
+        normalized: list[dict[str, object]] = []
+        for item in structured:
+            if not isinstance(item, dict):
+                continue
+            auth = item.get("node_auth_restrictions")
+            auth_dict = auth if isinstance(auth, dict) else {}
+            auth_enable = bool(auth_dict.get("enable", False))
+            auth_method = _parse_auth_restriction_method(auth_dict.get("method")) if auth_enable else None
+            auth_value = str(auth_dict.get("value") or "").strip() if auth_enable else None
+            raw_group = item.get("node_group")
+            group_id: int | None = None
+            if isinstance(raw_group, int) and raw_group > 0:
+                group_id = raw_group
+            elif isinstance(raw_group, str) and raw_group.strip():
+                if raw_group.strip().isdigit():
+                    group_id = int(raw_group.strip())
+                else:
+                    grp = get_node_group_by_name(raw_group.strip())
+                    group_id = grp.id if grp else None
+            normalized.append({
+                "node_name": str(item.get("node_name") or "").strip(),
+                "node_tags": [str(tag).strip() for tag in (item.get("node_tags") or []) if str(tag).strip()],
+                "description": str(item.get("description") or item.get("node_description") or "").strip(),
+                "group_id": group_id,
+                "auth_enable": auth_enable,
+                "auth_method": auth_method,
+                "auth_value": auth_value or None,
+            })
+        return normalized
+
+    legacy_rows = req_json.get("node_list") or []
+    normalized = []
+    for row in legacy_rows:
+        if not isinstance(row, list) or not row:
+            continue
+        raw_tags = row[1] if len(row) > 1 else []
+        if isinstance(raw_tags, list):
+            tags = [str(tag).strip() for tag in raw_tags if str(tag).strip()]
+        elif raw_tags:
+            tags = [tag.strip() for tag in str(raw_tags).split(",") if tag.strip()]
+        else:
+            tags = []
+        group_id = None
+        if len(row) > 3 and row[3]:
+            if isinstance(row[3], int):
+                group_id = row[3]
+            else:
+                grp = get_node_group_by_name(str(row[3]).strip())
+                group_id = grp.id if grp else None
+        auth_enable = bool(row[4]) if len(row) > 4 else False
+        auth_method = _parse_auth_restriction_method(row[5]) if auth_enable and len(row) > 5 else None
+        auth_value = str(row[6]).strip() if auth_enable and len(row) > 6 and row[6] else None
+        normalized.append({
+            "node_name": str(row[0] or "").strip(),
+            "node_tags": tags,
+            "description": str(row[2] or "").strip() if len(row) > 2 and row[2] else "",
+            "group_id": group_id,
+            "auth_enable": auth_enable,
+            "auth_method": auth_method,
+            "auth_value": auth_value,
+        })
+    return normalized
+
+
+@api_permission(PERM_NODE_CREATE)
 def save_import_node_list(req):
     """
-    保存节点列表导入
+    保存节点列表导入（统一经 NodeLifecycleService.create_node 落库，生成短期配置包票据）。
     """
+    from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
+    from src.apps.node_manager.services.node_lifecycle import CreateNodeCommand, NodeLifecycleService
+
     req_json = req.validated_data
     code = req_json.get("code")
     if not verify_otp_for_request(req, code):
         return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
-    node_import_list: list = req_json["node_list"]
+    items = _normalize_import_items(req_json)
+    safe_config = validate_safe_config_overrides(req_json.get("safe_config") or {})
     user = get_user_by_id(get_user_id_from_request(req))
-    success_node_list: list[Node] = []
-    success_node_tokens: list[str] = []
-    failure: int = 0
-    with transaction.atomic():
-        for index, row in enumerate(node_import_list):
-            if node_name_exists(row[0]):
-                failure += 1
-                continue
-            node_name: str = row[0]
-            # 切分节点tag
-            node_tags: list[str] = []
-            raw_tags = row[1]
-            if isinstance(raw_tags, list):
-                node_tags = [str(tag).strip() for tag in raw_tags if str(tag).strip()]
-            elif raw_tags:
-                node_tags = [tag.strip() for tag in str(raw_tags).split(",") if tag.strip()]
-            node_desc = row[2]
-            enable_auth_restrictions = row[4]
-            auth_restrictions_method: int | str | None = None
-            auth_restrictions_value: str | None = None
-            if enable_auth_restrictions:
-                auth_restrictions_method = row[5]
-                match auth_restrictions_method:
-                    case "限制网段":
-                        auth_restrictions_method = 1
-                    case "限制IP":
-                        auth_restrictions_method = 2
-                    case "限制MAC":
-                        auth_restrictions_method = 3
-                    case _:
-                        failure += 1
-                        continue
-                if len(row) > 6 and row[6]:
-                    auth_restrictions_value = row[6]
-            token = secrets.token_hex(32)
-            hashed_token, salt = encrypt_password(token)
-            node = Node.objects.create(
-                name=node_name,
-                description=node_desc,
-                token_hash=hashed_token,
-                token_salt=salt,
+    server_host = get_config().base.website_url
+
+    node_data: list[dict[str, str]] = []
+    failed_items: list[dict[str, str]] = []
+    for entry in items:
+        node_name = str(entry["node_name"])
+        if not node_name:
+            failed_items.append({"node_name": node_name, "error": "节点名不能为空"})
+            continue
+        if bool(entry["auth_enable"]) and entry["auth_method"] is None:
+            failed_items.append({"node_name": node_name, "error": "认证限制方式非法"})
+            continue
+        try:
+            created = NodeLifecycleService.create_node(
+                CreateNodeCommand(
+                    name=node_name,
+                    description=str(entry["description"]),
+                    tags=list(entry["node_tags"]),
+                    group_id=entry["group_id"],
+                    auth_enable=bool(entry["auth_enable"]),
+                    auth_method=entry["auth_method"],
+                    auth_value=entry["auth_value"],
+                ),
                 creator=user,
-                auth_restrictions_enable=enable_auth_restrictions if enable_auth_restrictions else False,
-                auth_restrictions_method=auth_restrictions_method if enable_auth_restrictions else None,
-                auth_restrictions_value=auth_restrictions_value if enable_auth_restrictions else None,
+                server_host=server_host,
             )
-            if row[3]:
-                node.group = get_node_group_by_name(row[3])
-                node.save(update_fields=['group'])
-            if node_tags is not None:
-                tags = add_tags(node_tags)
-                for tag in tags:
-                    node.tags.add(tag)
-            save_node_token_secret(node, token)
-            success_node_tokens.append(token)
-            success_node_list.append(node)
-    node_data = [{
-        'node_uuid': str(node.uuid),
-        'node_name': node.name,
-        'node_token': success_node_tokens[index]
-    } for index, node in enumerate(success_node_list)]
+            node_data.append({
+                "node_uuid": created.node_uuid,
+                "node_name": created.node_name,
+                "node_token": created.token,
+            })
+        except ValueError as exc:
+            failed_items.append({"node_name": node_name, "error": str(exc)})
+
     config_ticket = issue_ticket(
         NODE_IMPORT_TOKEN_TICKET_KIND,
         {
-            'user_id': user.id,
-            'server_host': get_config().base.website_url,
-            'node_data_list': node_data,
+            "user_id": user.id,
+            "server_host": server_host,
+            "safe_config": safe_config,
+            "node_data_list": node_data,
         },
         NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
     )
-    if success_node_list:
-        transaction.on_commit(screenUtil.reset_cache)
+    failure = len(failed_items)
     response_data = {
-        'config_ticket': config_ticket,
-        'config_ticket_expires': NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
-        'node_count': len(success_node_list),
+        "config_ticket": config_ticket,
+        "config_ticket_expires": NODE_IMPORT_TOKEN_TICKET_TTL_SECONDS,
+        "node_count": len(node_data),
+        "failed_count": failure,
+        "failed_items": failed_items,
     }
     if failure:
         return api_success(
             data=response_data,
-            message=i18n_text(MSG_NODE_IMPORT_PARTIAL, fallback=f"成功{len(success_node_list)} 失败{failure}", success=len(success_node_list), failure=failure)
+            message=i18n_text(MSG_NODE_IMPORT_PARTIAL, fallback=f"成功{len(node_data)} 失败{failure}", success=len(node_data), failure=failure)
         )
     return api_success(
         data=response_data,
@@ -907,11 +1055,13 @@ def save_import_node_list(req):
     )
 
 
-@api_permission(PERM_EDIT_NODE)
+@api_permission(PERM_NODE_CREATE)
 def consume_import_node_config_ticket(req):
     """
-    消费批量导入配置票据，返回一次性节点配置包数据。
+    消费批量导入配置票据，返回含后端权威渲染 config.toml 的一次性节点配置包数据。
     """
+    from src.apps.node_manager.services.node_installer.manual_guide import render_node_config_for_manual_deploy
+
     req_json = req.validated_data
     ticket = req_json.get("config_ticket", "")
     if not ticket:
@@ -922,7 +1072,32 @@ def consume_import_node_config_ticket(req):
     uid = get_user_id_from_request(req)
     if int(payload.get("user_id") or 0) != int(uid or 0):
         return api_fail(message=i18n_text(MSG_NODE_PERMISSION_DENIED, fallback="当前无权限操作该节点"))
+
+    server_host = str(payload.get("server_host") or get_config().base.website_url or "")
+    safe_config = payload.get("safe_config") if isinstance(payload.get("safe_config"), dict) else {}
+    raw_nodes = payload.get("node_data_list") or []
+    enriched_nodes: list[dict[str, str]] = []
+    panel_ca_pem = ""
+    for item in raw_nodes:
+        if not isinstance(item, dict):
+            continue
+        config_toml, trust_pem = render_node_config_for_manual_deploy(
+            website_url=server_host,
+            node_uuid=str(item.get("node_uuid") or ""),
+            node_name=str(item.get("node_name") or ""),
+            node_token=str(item.get("node_token") or ""),
+            safe_config=safe_config,
+        )
+        if trust_pem and not panel_ca_pem:
+            panel_ca_pem = trust_pem
+        enriched_nodes.append({
+            "node_uuid": str(item.get("node_uuid") or ""),
+            "node_name": str(item.get("node_name") or ""),
+            "node_token": str(item.get("node_token") or ""),
+            "config_toml": config_toml,
+        })
     return api_success(data={
-        'server_host': payload.get('server_host'),
-        'node_data_list': payload.get('node_data_list') or [],
+        "server_host": server_host,
+        "panel_ca_pem": panel_ca_pem,
+        "node_data_list": enriched_nodes,
     })

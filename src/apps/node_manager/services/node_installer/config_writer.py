@@ -1,13 +1,21 @@
 """渲染节点客户端 config.toml：服务器连接、安全开关与插件运行时限额。"""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 from uuid import UUID
+
+from src.apps.node_manager.services.node_installer.safe_config import normalize_safe_config
 
 
 def _quote_toml(value: str) -> str:
     """把字符串转义为 TOML 双引号字面量。"""
     return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _format_toml_bool(value: bool) -> str:
+    """把布尔值格式化为 TOML 字面量。"""
+    return "true" if value else "false"
 
 
 def _split_website_url(website_url: str) -> tuple[str, int, bool]:
@@ -22,46 +30,52 @@ def _split_website_url(website_url: str) -> tuple[str, int, bool]:
     return host, int(parsed.port or default_port), enable_ssl
 
 
-# 新节点安全开关默认值。
-# 基础只读/检视类功能默认开启（process_list 进程查看、file_manager 沙箱根内只读
-# 浏览），让节点装完即可用节点控制面板的查看类面板；写类/交互类/危险类
-# （终端、命令执行、Docker、远程桌面、系统管理等）保持默认关闭，按需开启。
-_SAFE_DEFAULT_LINES: tuple[str, ...] = (
-    "execute_command = false",
-    "connect_terminal = false",
-    'terminal_default_user = ""',
-    "download_file = false",
-    "process_list = true",
-    "process_kill = false",
-    "load_plugins = false",
-    "file_manager = true",
-    "file_manager_read = true",
-    "file_manager_write = false",
-    "file_manager_delete = false",
-    "file_manager_chmod = false",
-    "file_manager_upload = false",
-    "remote_desktop = false",
-    "docker_manager = false",
-    "docker_image_manage = false",
-    "docker_container_manage = false",
-    "docker_network_manage = false",
-    "docker_volume_manage = false",
-    "docker_config_manage = false",
-    "docker_compose_manage = false",
-    "allow_docker_privileged = false",
-    "allow_docker_host_mounts = false",
-    "allow_unrestricted_docker_registries = false",
-    'docker_allowed_registries = "docker.io,registry-1.docker.io,index.docker.io"',
-    'file_manager_root = "data/file_manager"',
-    "allow_custom_file_manager_root = false",
-    "allow_file_manager_host_path = false",
-    "allow_unknown_ssh_host = false",
-    "allow_custom_download_path = false",
-    "allow_custom_exec_path = false",
-    "allow_insecure_trusted_download_http = false",
-    "strict_command_policy = true",
-    "node_upgrade = true",
-)
+def _render_safe_lines(
+    *,
+    safe_config: Mapping[str, object] | None = None,
+    enable_docker: bool = False,
+) -> list[str]:
+    """按固定顺序渲染 [safe] 段的全部配置项，确保键唯一且含基线安全约束。"""
+    safe = normalize_safe_config(safe_config, enable_docker=enable_docker)
+    return [
+        f"system_operation = {_format_toml_bool(bool(safe['system_operation']))}",
+        f"execute_command = {_format_toml_bool(bool(safe['execute_command']))}",
+        f"connect_terminal = {_format_toml_bool(bool(safe['connect_terminal']))}",
+        'terminal_default_user = ""',
+        f"download_file = {_format_toml_bool(bool(safe['download_file']))}",
+        f"process_list = {_format_toml_bool(bool(safe['process_list']))}",
+        f"process_kill = {_format_toml_bool(bool(safe['process_kill']))}",
+        f"load_plugins = {_format_toml_bool(bool(safe['load_plugins']))}",
+        f"load_plugin_dependencies = {_format_toml_bool(bool(safe['load_plugin_dependencies']))}",
+        f"allow_plugin_sandbox_disable = {_format_toml_bool(bool(safe['allow_plugin_sandbox_disable']))}",
+        f"file_manager = {_format_toml_bool(bool(safe['file_manager']))}",
+        f"file_manager_read = {_format_toml_bool(bool(safe['file_manager_read']))}",
+        f"file_manager_write = {_format_toml_bool(bool(safe['file_manager_write']))}",
+        f"file_manager_delete = {_format_toml_bool(bool(safe['file_manager_delete']))}",
+        f"file_manager_chmod = {_format_toml_bool(bool(safe['file_manager_chmod']))}",
+        f"file_manager_upload = {_format_toml_bool(bool(safe['file_manager_upload']))}",
+        f"remote_desktop = {_format_toml_bool(bool(safe['remote_desktop']))}",
+        f"docker_manager = {_format_toml_bool(bool(safe['docker_manager']))}",
+        f"docker_image_manage = {_format_toml_bool(bool(safe['docker_image_manage']))}",
+        f"docker_container_manage = {_format_toml_bool(bool(safe['docker_container_manage']))}",
+        f"docker_network_manage = {_format_toml_bool(bool(safe['docker_network_manage']))}",
+        f"docker_volume_manage = {_format_toml_bool(bool(safe['docker_volume_manage']))}",
+        f"docker_config_manage = {_format_toml_bool(bool(safe['docker_config_manage']))}",
+        f"docker_compose_manage = {_format_toml_bool(bool(safe['docker_compose_manage']))}",
+        f"allow_docker_privileged = {_format_toml_bool(bool(safe['allow_docker_privileged']))}",
+        f"allow_docker_host_mounts = {_format_toml_bool(bool(safe['allow_docker_host_mounts']))}",
+        f"allow_unrestricted_docker_registries = {_format_toml_bool(bool(safe['allow_unrestricted_docker_registries']))}",
+        'docker_allowed_registries = "docker.io,registry-1.docker.io,index.docker.io"',
+        f"file_manager_root = {_quote_toml(str(safe['file_manager_root']))}",
+        f"allow_custom_file_manager_root = {_format_toml_bool(bool(safe['allow_custom_file_manager_root']))}",
+        f"allow_file_manager_host_path = {_format_toml_bool(bool(safe['allow_file_manager_host_path']))}",
+        f"allow_unknown_ssh_host = {_format_toml_bool(bool(safe['allow_unknown_ssh_host']))}",
+        f"allow_custom_download_path = {_format_toml_bool(bool(safe['allow_custom_download_path']))}",
+        f"allow_custom_exec_path = {_format_toml_bool(bool(safe['allow_custom_exec_path']))}",
+        "allow_insecure_trusted_download_http = false",
+        "strict_command_policy = true",
+        "node_upgrade = true",
+    ]
 
 
 def render_config_toml(
@@ -71,25 +85,14 @@ def render_config_toml(
     node_uuid: str,
     node_token: str,
     enable_docker: bool = False,
+    safe_config: Mapping[str, object] | None = None,
     trusted_plugin_signing_keys: tuple[str, ...] = (),
     gateway_endpoint: str = "",
     panel_ca_file: str = "",
 ) -> str:
     """生成完整的节点 config.toml 文本内容。"""
     host, port, enable_ssl = _split_website_url(website_url)
-    safe_lines = list(_SAFE_DEFAULT_LINES)
-    if enable_docker:
-        enabled_docker_keys = {
-            "docker_manager",
-            "docker_image_manage",
-            "docker_container_manage",
-        }
-        safe_lines = [
-            f"{key} = true"
-            if (key := line.partition(" = ")[0]) in enabled_docker_keys
-            else line
-            for line in safe_lines
-        ]
+    safe_lines = _render_safe_lines(safe_config=safe_config, enable_docker=enable_docker)
     return "\n".join([
         "[server]",
         f"server_host = {_quote_toml(host)}",

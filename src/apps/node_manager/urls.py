@@ -7,6 +7,7 @@ from src.apps.node_manager.services.system_maintenance_events import NodeSystemM
 
 urlpatterns = [
     path('', views.NodeListCreateAPIView.as_view(), name='node-list-create'),
+    path('validate-names', views.NodeNameValidateAPIView.as_view(), name='node-validate-names'),
     path('base-list', views.NodeBaseListAPIView.as_view(), name='node-base-list'),
     path('import/template', views.NodeImportTemplateAPIView.as_view(), name='node-import-template'),
     path('import/upload', views.NodeImportUploadAPIView.as_view(), name='node-import-upload'),
@@ -23,6 +24,8 @@ urlpatterns = [
     path('agent-releases', views.NodeAgentReleasesAPIView.as_view(), name='node-agent-releases'),
     path('agent/batch-upgrade', views.NodeBatchAgentUpgradeAPIView.as_view(), name='node-agent-batch-upgrade'),
     path('install/batch', views.NodeInstallBatchAPIView.as_view(), name='node-install-batch'),
+    path('install/probe-ssh', views.NodeInstallProbeSshAPIView.as_view(), name='node-install-probe-ssh'),
+    path('install/safe-config-schema', views.NodeInstallSafeConfigSchemaAPIView.as_view(), name='node-install-safe-config-schema'),
     path('events/<int:event_id>', views.NodeEventDetailAPIView.as_view(), name='node-event-detail'),
     path('terminal-records/nodes', views.TerminalRecordNodesAPIView.as_view(), name='terminal-nodes'),
     path('terminal-records/users', views.TerminalRecordUsersAPIView.as_view(), name='terminal-users'),
@@ -41,6 +44,7 @@ urlpatterns = [
     path('<str:node_uuid>/delete-preflight', views.NodeDeletePreflightAPIView.as_view(), name='node-delete-preflight'),
     path('<str:node_uuid>/agent/upgrade', views.NodeSmartAgentUpgradeAPIView.as_view(), name='node-agent-smart-upgrade'),
     path('<str:node_uuid>/install', views.NodeInstallAPIView.as_view(), name='node-install-start'),
+    path('<str:node_uuid>/install/manual-guide', views.NodeInstallManualGuideAPIView.as_view(), name='node-install-manual-guide'),
     path('<str:node_uuid>/install/cancel', views.NodeInstallCancelAPIView.as_view(), name='node-install-cancel'),
     path('<str:node_uuid>/install/tasks', views.NodeInstallTasksAPIView.as_view(), name='node-install-tasks'),
     path('<str:node_uuid>/install/tasks/<str:task_id>', views.NodeInstallTaskDetailAPIView.as_view(), name='node-install-task-detail'),

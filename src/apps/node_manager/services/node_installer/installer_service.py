@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import secrets
 import threading
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict, replace
-from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.apps import apps
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
@@ -24,6 +26,7 @@ from rest_framework import serializers
 
 from src.apps.auth.utils.otpUtils import verify_otp_for_request
 from src.apps.core.audit.actions import write_registered_audit
+from src.apps.core.authz.resource import default_resource_authz_service
 from src.apps.core.authz.service import default_authorization_service as authz
 from src.apps.node_manager.install.event_stream import (
     NODE_INSTALL_TASK_STREAM_PATH,
@@ -31,10 +34,19 @@ from src.apps.node_manager.install.event_stream import (
     schedule_install_task_event,
 )
 from src.apps.node_manager.models import Node, Node_BaseInfo, NodeInstallTask, NodeInstallTaskLog, NodeSshCredential
-from src.apps.node_manager.services.node_installer.artifacts import resolve_artifacts, resolve_install_artifact_version
+from src.apps.node_manager.services.node_installer.artifacts import (
+    list_available_agent_releases,
+    resolve_artifacts,
+    resolve_install_artifact_version,
+)
 from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
 from src.apps.node_manager.services.node_installer.contracts import panel_ca_path
+from src.apps.node_manager.services.node_installer.manual_guide import (
+    build_manual_deploy_guide,
+    verify_node_deploy_ticket,
+)
 from src.apps.node_manager.services.node_installer.panel_trust import panel_trust_pem
+from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
 from src.apps.node_manager.pki.enrollment import resolve_gateway_grpc_endpoint
 from src.apps.plugin.core.node_bundle_signing import get_node_plugin_signing_public_key_descriptor
 from src.apps.node_manager.services.node_installer.contracts import (
@@ -72,6 +84,7 @@ from src.apps.node_manager.services.node_installer.platform_windows import (
 from src.apps.node_manager.services.node_installer.ssh_executor import (
     SshExecutor,
     SudoPasswordRequiredError,
+    _WINDOWS_ADMIN_PROBE,
     detect_target_platform,
     ensure_root_elevation,
     redact_remote_log,
@@ -84,8 +97,15 @@ from src.apps.node_manager.utils.nodeUtil import get_node_token_secret, is_node_
 from src.apps.node_manager.utils.node_cache import is_node_gateway_online
 from src.apps.user_manager.models import User
 from src.apps.workers.task_queue import TaskQueue
+from src.util.cache_keys import CACHE_PREFIX_INSTALL_SSH_PROBE_RATE, CACHE_TTL_INSTALL_SSH_PROBE_RATE
 from src.util.logger import Log
-from src.util.permissions import PERM_EDIT_NODE, PERM_VIEW_ALL_NODE
+from src.util.permissions import (
+    PERM_EDIT_NODE,
+    PERM_NODE_CREATE,
+    PERM_NODE_CREDENTIAL_RESET,
+    PERM_VIEW_ALL_NODE,
+)
+from src.util.redis_client import get_redis_client
 from src.util.requestUtils import get_user_id_from_request
 
 
@@ -93,8 +113,101 @@ _WAIT_ONLINE_TIMEOUT = 180
 _WAIT_ONLINE_INTERVAL = 5
 _SSH_PROBE_MAX_WORKERS = 8
 _SSH_PROBE_TOTAL_TIMEOUT = 25.0
+_SSH_PROBE_RATE_LIMIT_PER_USER = 20
+_SSH_PROBE_RATE_LIMIT_PER_IP = 40
 _SSH_PROBE_EXECUTOR_LOCK = threading.Lock()
 _SSH_PROBE_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
+
+
+class SshProbeRateLimitError(RuntimeError):
+    """创建前 SSH 连通性预检触发速率限制。"""
+
+
+def _increment_probe_rate_counter(key: str, ttl: int) -> int:
+    """递增 SSH 预检速率计数器并设置过期时间。"""
+    try:
+        client = get_redis_client(key=key, write=True)
+        pipe = client.pipeline()
+        pipe.incr(key)
+        pipe.expire(key, ttl, nx=True)
+        count, _ = pipe.execute()
+        return int(count)
+    except ImproperlyConfigured:
+        if cache.add(key, 1, timeout=ttl):
+            return 1
+        return int(cache.incr(key))
+
+
+def _enforce_ssh_probe_rate_limit(actor: User, request) -> None:
+    """按用户与来源 IP 限制创建前 SSH 连通性预检频率，防止端口扫描滥用。"""
+    ttl = CACHE_TTL_INSTALL_SSH_PROBE_RATE
+    user_count = _increment_probe_rate_counter(
+        f"{CACHE_PREFIX_INSTALL_SSH_PROBE_RATE}user:{actor.id}",
+        ttl,
+    )
+    if user_count > _SSH_PROBE_RATE_LIMIT_PER_USER:
+        raise SshProbeRateLimitError("SSH 连通性测试过于频繁，请稍后再试")
+    meta = getattr(request, "META", None) if request is not None else None
+    client_ip = str(meta.get("REMOTE_ADDR") or "").strip() if isinstance(meta, Mapping) else ""
+    if client_ip:
+        ip_hash = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()[:24]
+        ip_count = _increment_probe_rate_counter(
+            f"{CACHE_PREFIX_INSTALL_SSH_PROBE_RATE}ip:{ip_hash}",
+            ttl,
+        )
+        if ip_count > _SSH_PROBE_RATE_LIMIT_PER_IP:
+            raise SshProbeRateLimitError("SSH 连通性测试过于频繁，请稍后再试")
+
+
+def _check_artifact_availability(os_name: str, arch: str) -> tuple[bool, str]:
+    """检查本地制品目录是否包含指定平台（os/arch）的安装制品。"""
+    releases = list_available_agent_releases()
+    if not releases:
+        return False, ""
+    latest = releases[0]
+    version = str(latest.get("version") or "")
+    targets = latest.get("targets")
+    if not isinstance(targets, list):
+        return False, version
+    for item in targets:
+        if isinstance(item, dict) and item.get("os") == os_name and item.get("arch") == arch:
+            return True, version
+    return False, version
+
+
+async def _detect_privilege_status(
+    session,
+    platform,
+    credential: PlainSshCredential,
+    *,
+    auto_elevate_root: bool,
+    sudo_password: str,
+) -> str:
+    """只读探测目标主机当前 SSH 账号的提权状态，不改动远端系统。"""
+    if platform.is_windows:
+        probe = await session.run("privilege_check_admin", _WINDOWS_ADMIN_PROBE, timeout=10)
+        return "admin" if probe.success else "not_admin"
+    uid_probe = await session.run("privilege_check_uid", "id -u", timeout=10)
+    if not uid_probe.success:
+        return "unknown"
+    uid_text = next((line.strip() for line in str(uid_probe.log or "").splitlines() if line.strip()), "")
+    if uid_text == "0":
+        return "root"
+    if not auto_elevate_root:
+        return "non_root"
+    sudo_probe = await session.run("privilege_check_sudo", "sudo -n true", timeout=10)
+    if sudo_probe.success:
+        return "passwordless_sudo"
+    candidate = sudo_password or (
+        credential.password
+        if credential.auth_method == int(NodeSshCredential.AuthMethod.PASSWORD)
+        else ""
+    )
+    if candidate:
+        pw_probe = await session.run_stdin("privilege_check_sudo_password", "sudo -S -p '' true", candidate, timeout=10)
+        if pw_probe.success:
+            return "sudo_password_verified" if sudo_password else "sudo_with_ssh_password"
+    return "sudo_password_required"
 
 
 def _get_ssh_probe_executor() -> concurrent.futures.ThreadPoolExecutor:
@@ -110,9 +223,9 @@ def _get_ssh_probe_executor() -> concurrent.futures.ThreadPoolExecutor:
     return _SSH_PROBE_EXECUTOR
 
 
-def _run_ssh_probe_bounded(coro_factory, *, total_timeout: float = _SSH_PROBE_TOTAL_TIMEOUT) -> dict[str, Any]:
+def _run_ssh_probe_bounded(coro_factory, *, total_timeout: float = _SSH_PROBE_TOTAL_TIMEOUT) -> dict[str, object]:
     """在有界线程池的独立事件循环中执行 SSH 探测，避免在请求线程直接 asyncio.run 或无界阻塞。"""
-    def _worker() -> dict[str, Any]:
+    def _worker() -> dict[str, object]:
         """在独立事件循环中运行探测协程，结束后清理未完成任务并关闭循环。"""
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -316,6 +429,26 @@ def _require_edit_permission(user: User | None) -> None:
         raise PermissionError("当前无权限操作节点安装")
 
 
+def _require_create_and_edit_permission(user: User | None) -> None:
+    """校验操作者同时拥有节点创建与编辑权限（用于批量创建并远程安装）。
+
+    Raises:
+        PermissionError: 用户缺失或缺少任一权限。
+    """
+    if not user or not authz.check_user_permission(user, [PERM_NODE_CREATE, PERM_EDIT_NODE], mode="all"):
+        raise PermissionError("当前无权限执行批量创建并远程安装节点")
+
+
+def _require_probe_permission(user: User | None) -> None:
+    """校验操作者拥有节点创建或编辑权限（用于创建前 SSH 连通性预检）。
+
+    Raises:
+        PermissionError: 用户缺失或无相关权限。
+    """
+    if not user or not authz.check_user_permission(user, [PERM_NODE_CREATE, PERM_EDIT_NODE], mode="any"):
+        raise PermissionError("当前无权限测试节点 SSH 连通性")
+
+
 def _require_node_access(user: User | None, node: Node) -> None:
     """校验操作者对该节点的操作权限（超管放行，普通用户需节点可见）。
 
@@ -380,8 +513,10 @@ def _serialize_task(task: NodeInstallTask, *, include_logs: bool = False) -> dic
         "save_credential": task.save_credential,
         "delete_node_on_success": task.delete_node_on_success,
         "enable_docker": task.enable_docker,
+        "safe_config": dict(task.safe_config or {}),
         "auto_elevate_root": task.auto_elevate_root,
         "provision_ssh_key": task.provision_ssh_key,
+        "batch_id": task.batch_id,
         "target_host": task.target_host,
         "target_arch": task.target_arch,
         "target_os": task.target_os,
@@ -741,6 +876,7 @@ class NodeInstallerService:
             raise PermissionError("操作验证失败，请检查您的手机令牌")
 
         action = _normalize_action(command.action)
+        validated_safe_config = validate_safe_config_overrides(command.safe_config)
         save_credential = (
             (action != NodeInstallTask.Action.UNINSTALL)
             if command.save_credential is None
@@ -796,6 +932,7 @@ class NodeInstallerService:
                 save_credential=bool(save_credential) if not command.use_saved_credential else True,
                 delete_node_on_success=bool(command.delete_node_on_success),
                 enable_docker=bool(command.enable_docker),
+                safe_config=validated_safe_config,
                 auto_elevate_root=bool(command.auto_elevate_root),
                 provision_ssh_key=command.provision_ssh_key,
                 python_version=str(command.python_version or "3.11"),
@@ -1000,7 +1137,7 @@ class NodeInstallerService:
                 host_key_sha256=str(ssh.host_key_sha256 or "").strip(),
             )
 
-        async def _probe() -> dict[str, Any]:
+        async def _probe() -> dict[str, object]:
             """建立 SSH 连接并探测目标系统与主机指纹。"""
             started = timezone.now().timestamp()
             executor = SshExecutor()
@@ -1028,6 +1165,179 @@ class NodeInstallerService:
                     await session.close()
 
         return _run_ssh_probe_bounded(_probe)
+
+    @staticmethod
+    def probe_ssh_credential(
+        ssh: SshCredentialInput | None,
+        *,
+        allow_unknown_host: bool = True,
+        auto_elevate_root: bool = True,
+        sudo_password: str = "",
+        request=None,
+    ) -> dict[str, object]:
+        """创建节点前的 SSH 连通性预检：返回系统/架构、主机指纹、延迟、提权状态与制品可用性。
+
+        Raises:
+            PermissionError: 无节点创建/编辑权限。
+            SshProbeRateLimitError: 超出预检频率上限。
+            ValueError: SSH 凭据非法、连接失败或超时。
+        """
+        actor = _get_actor(request)
+        _require_probe_permission(actor)
+        assert actor is not None
+        _enforce_ssh_probe_rate_limit(actor, request)
+        _validate_credential_input(ssh)
+        assert ssh is not None
+        auth_method = _normalize_auth_method(ssh.auth_method)
+        credential = PlainSshCredential(
+            host=str(ssh.host or "").strip(),
+            port=int(ssh.port or 22),
+            username=str(ssh.username or "root").strip() or "root",
+            auth_method=auth_method,
+            password=str(ssh.password or ""),
+            private_key=str(ssh.private_key or ""),
+            passphrase=str(ssh.passphrase or ""),
+            host_key_sha256=str(ssh.host_key_sha256 or "").strip(),
+        )
+
+        async def _probe() -> dict[str, object]:
+            """连接目标机并只读探测平台、指纹与提权状态。"""
+            started = timezone.now().timestamp()
+            executor = SshExecutor()
+            session = None
+            try:
+                session = await asyncio.wait_for(
+                    executor.connect(credential, allow_unknown_host=allow_unknown_host),
+                    timeout=15,
+                )
+                fingerprint = session.host_fingerprint()
+                platform = await asyncio.wait_for(detect_target_platform(session), timeout=15)
+                privilege_status = await asyncio.wait_for(
+                    _detect_privilege_status(
+                        session,
+                        platform,
+                        credential,
+                        auto_elevate_root=auto_elevate_root,
+                        sudo_password=sudo_password,
+                    ),
+                    timeout=15,
+                )
+                latency_ms = max(1, int((timezone.now().timestamp() - started) * 1000))
+                artifact_available, artifact_version = _check_artifact_availability(
+                    platform.os_name,
+                    platform.arch,
+                )
+                return {
+                    "ok": True,
+                    "host": credential.host,
+                    "port": credential.port,
+                    "username": credential.username,
+                    "os": platform.os_name,
+                    "arch": platform.arch,
+                    "host_key_sha256": fingerprint,
+                    "latency_ms": latency_ms,
+                    "privilege_status": privilege_status,
+                    "artifact_available": artifact_available,
+                    "artifact_version": artifact_version,
+                }
+            finally:
+                if session is not None:
+                    await session.close()
+
+        try:
+            result = _run_ssh_probe_bounded(_probe)
+        except Exception as exc:
+            _audit(
+                "node_manager.node.install.probe_ssh",
+                actor,
+                f"创建前 SSH 预检失败: {credential.username}@{credential.host}:{credential.port}",
+                {
+                    "host": credential.host,
+                    "port": credential.port,
+                    "username": credential.username,
+                    "ok": False,
+                    "error": redact_remote_log(str(exc))[:300],
+                },
+                request,
+            )
+            raise
+
+        _audit(
+            "node_manager.node.install.probe_ssh",
+            actor,
+            f"创建前 SSH 预检通过: {credential.username}@{credential.host}:{credential.port}",
+            {
+                "host": credential.host,
+                "port": credential.port,
+                "username": credential.username,
+                "os": result["os"],
+                "arch": result["arch"],
+                "privilege_status": result["privilege_status"],
+                "ok": True,
+            },
+            request,
+        )
+        return result
+
+    @staticmethod
+    def get_manual_deploy_guide(
+        node_uuid: str,
+        *,
+        target_os: str = "linux",
+        target_arch: str = "x86_64",
+        safe_config: Mapping[str, object] | None = None,
+        enable_docker: bool = False,
+        install_dir: str = "",
+        target_version: str = "",
+        python_version: str = "3.11",
+        deploy_ticket: str = "",
+        code: str = "",
+        request=None,
+    ) -> dict[str, object]:
+        """生成节点手动部署引导（支持新建短期票据或 node.credential.reset + OTP 双路径鉴权）。
+
+        Raises:
+            PermissionError: 无权访问节点或 OTP 校验失败。
+            ValueError: 节点不存在、参数非法或令牌缺失。
+        """
+        actor = _get_actor(request)
+        if actor is None:
+            raise PermissionError("账户未登录")
+        node = Node.objects.filter(uuid=node_uuid).first()
+        if node is None:
+            raise ValueError("节点不存在")
+
+        ticket_valid = verify_node_deploy_ticket(deploy_ticket, node_uuid=str(node.uuid), user_id=actor.id)
+        if not ticket_valid:
+            if not default_resource_authz_service.can_node(actor, node.uuid, PERM_NODE_CREDENTIAL_RESET):
+                raise PermissionError("当前无权限查看该节点部署凭证配置")
+            if not verify_otp_for_request(request, code):
+                raise PermissionError("操作验证失败，请检查您的手机令牌")
+
+        guide = build_manual_deploy_guide(
+            node,
+            website_url=_website_url(),
+            target_os=target_os,
+            target_arch=target_arch,
+            safe_config=safe_config,
+            enable_docker=enable_docker,
+            install_dir=install_dir,
+            target_version=target_version,
+            python_version=python_version,
+        )
+        _audit(
+            "node_manager.node.install.manual_guide",
+            actor,
+            f"生成节点手动部署引导: {node.name}",
+            {
+                "node_uuid": str(node.uuid),
+                "target_os": guide["target_os"],
+                "target_arch": guide["target_arch"],
+                "via_deploy_ticket": ticket_valid,
+            },
+            request,
+        )
+        return guide
 
     @staticmethod
     def submit_sudo_password(node_uuid: str, task_id: str, *, password: str, code: str = "", request=None) -> dict:
@@ -1097,18 +1407,19 @@ class NodeInstallerService:
         """批量创建节点并逐个发起安装任务，逐项记录成功或失败。
 
         Raises:
-            PermissionError: OTP 校验失败或无节点编辑权限。
+            PermissionError: OTP 校验失败或缺少节点创建/编辑权限。
         """
         actor = _get_actor(request)
-        _require_edit_permission(actor)
+        _require_create_and_edit_permission(actor)
         if not verify_otp_for_request(request, command.code):
             raise PermissionError("操作验证失败，请检查您的手机令牌")
 
         from src.apps.node_manager.services.node_lifecycle import CreateNodeCommand, NodeLifecycleService
 
         batch_id = uuid.uuid4().hex
-        results: list[dict] = []
+        results: list[dict[str, object]] = []
         for item in command.nodes:
+            created_node_uuid = ""
             try:
                 _validate_credential_input(item.ssh)
                 create_result = NodeLifecycleService.create_node(
@@ -1124,6 +1435,7 @@ class NodeInstallerService:
                     creator=actor,
                     server_host=_website_url(),
                 )
+                created_node_uuid = create_result.node_uuid
                 start_result = NodeInstallerService._start_install_sync(
                     StartInstallCommand(
                         node_uuid=create_result.node_uuid,
@@ -1132,10 +1444,13 @@ class NodeInstallerService:
                         ssh=item.ssh,
                         allow_unknown_host=item.allow_unknown_host,
                         use_saved_credential=False,
+                        save_credential=item.save_credential,
                         enable_docker=item.enable_docker,
+                        safe_config=dict(item.safe_config or {}),
                         auto_elevate_root=item.auto_elevate_root,
                         provision_ssh_key=item.provision_ssh_key,
                         python_version=command.python_version,
+                        sudo_password=item.sudo_password,
                     ),
                     request=request,
                     actor=actor,
@@ -1152,16 +1467,21 @@ class NodeInstallerService:
             except Exception as exc:
                 results.append({
                     "node_name": item.node_name,
-                    "node_uuid": "",
+                    "node_uuid": created_node_uuid,
                     "task_id": "",
                     "status": "error",
                     "error": str(exc),
                 })
         _audit("node_manager.node.batch_install", actor, "批量节点远程安装已提交", {"batch_id": batch_id, "total": len(command.nodes)}, request)
-        return BatchInstallResult(batch_id=batch_id, tasks=results)
+        return BatchInstallResult(
+            batch_id=batch_id,
+            tasks=results,
+            sse_path=NODE_INSTALL_TASK_STREAM_PATH,
+            sse_purpose=NODE_INSTALL_TASK_STREAM_PURPOSE,
+        )
 
     @staticmethod
-    def run_worker_task(payload: dict[str, Any]) -> dict[str, Any]:
+    def run_worker_task(payload: dict[str, object]) -> dict[str, object]:
         """Worker 侧安装主入口：校验 payload 后经 SSH 在目标主机执行安装/卸载。
 
         Returns:
@@ -1172,7 +1492,7 @@ class NodeInstallerService:
             return {"success": False, "error": serializer.errors}
         validated = serializer.validated_data
 
-        async def _run() -> dict[str, Any]:
+        async def _run() -> dict[str, object]:
             """Worker 异步主流程：SSH 连接、平台探测、安装/卸载执行与状态收口。"""
             task = await _call_db(lambda: NodeInstallTask.objects.select_related("node").get(task_id=validated["task_id"]))
             if await _call_db(_is_task_canceled, task.task_id):
@@ -1309,6 +1629,7 @@ class NodeInstallerService:
                     node_name=task.node.name,
                     node_token=node_token,
                     enable_docker=task.enable_docker,
+                    safe_config=task.safe_config or None,
                     trusted_plugin_signing_keys=(get_node_plugin_signing_public_key_descriptor(),),
                     gateway_endpoint=resolve_gateway_grpc_endpoint(),
                 )
@@ -1386,6 +1707,7 @@ __all__ = [
     "BatchInstallItem",
     "BatchInstallResult",
     "NodeInstallerService",
+    "SshProbeRateLimitError",
     "StartInstallCommand",
     "StartInstallResult",
 ]

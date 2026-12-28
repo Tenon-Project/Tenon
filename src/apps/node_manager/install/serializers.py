@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 from rest_framework import serializers
 
+from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
 from src.util.response_serializers import PaginationDataSerializer, PassthroughRepresentationMixin, response_serializer
 
 
@@ -18,6 +19,21 @@ class StrictSerializer(serializers.Serializer):
             if unknown:
                 raise serializers.ValidationError({key: "未知字段" for key in unknown})
         return super().to_internal_value(data)
+
+
+class NodeSafeConfigField(serializers.Field):
+    """节点 [safe] 安全配置覆盖字段：仅允许白名单布尔键与合法 file_manager_root。"""
+
+    def to_internal_value(self, data):
+        """校验并返回归一化前的白名单安全配置覆盖字典。"""
+        try:
+            return validate_safe_config_overrides(data)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+
+    def to_representation(self, value):
+        """原样返回安全配置字典。"""
+        return dict(value) if isinstance(value, Mapping) else {}
 
 
 class NodeInstallSshSerializer(StrictSerializer):
@@ -50,6 +66,7 @@ class NodeInstallStartSerializer(StrictSerializer):
     use_saved_credential = serializers.BooleanField(required=False, default=False, help_text="是否使用已保存 SSH 凭据")
     save_credential = serializers.BooleanField(required=False, allow_null=True, default=None, help_text="SSH 鉴权成功后是否保存登录凭据")
     enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
+    safe_config = NodeSafeConfigField(required=False, allow_null=True, default=dict, help_text="可选节点安全配置覆盖")
     auto_elevate_root = serializers.BooleanField(required=False, default=False, help_text="SSH 用户非 root 时是否经免密 sudo 自动提权安装")
     provision_ssh_key = serializers.BooleanField(required=False, default=False)
     python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="Python 版本")
@@ -129,9 +146,35 @@ class NodeBatchInstallNodeSerializer(StrictSerializer):
     node_auth_restrictions = serializers.DictField(required=False, allow_empty=True, default=dict, help_text="节点认证限制")
     ssh = NodeInstallSshSerializer(required=True, help_text="SSH 凭据")
     allow_unknown_host = serializers.BooleanField(required=False, default=False, help_text="是否允许未知 SSH 主机")
+    save_credential = serializers.BooleanField(required=False, default=True, help_text="SSH 鉴权成功后是否保存登录凭据")
     enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否安装 Docker")
+    safe_config = NodeSafeConfigField(required=False, allow_null=True, default=dict, help_text="可选节点安全配置覆盖")
     auto_elevate_root = serializers.BooleanField(required=False, default=False, help_text="SSH 用户非 root 时是否经免密 sudo 自动提权安装")
     provision_ssh_key = serializers.BooleanField(required=False, default=False)
+    sudo_password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, default="", max_length=512, write_only=True, help_text="可选预填 sudo 密码")
+
+
+class NodeSshProbeSerializer(StrictSerializer):
+    """创建节点前 SSH 连通性预检请求序列化器。"""
+
+    ssh = NodeInstallSshSerializer(required=True, help_text="待测试的 SSH 凭据")
+    allow_unknown_host = serializers.BooleanField(required=False, default=True, help_text="预检时是否允许读取首次连接的主机公钥指纹")
+    auto_elevate_root = serializers.BooleanField(required=False, default=True, help_text="是否同时探测 root/sudo 提权状态")
+    sudo_password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, default="", max_length=512, write_only=True, help_text="可选 sudo 密码（用于验证提权）")
+
+
+class NodeManualGuideSerializer(StrictSerializer):
+    """节点手动部署引导请求序列化器。"""
+
+    target_os = serializers.ChoiceField(choices=("linux", "windows"), required=False, default="linux", help_text="目标操作系统")
+    target_arch = serializers.ChoiceField(choices=("x86_64", "aarch64", "loongarch64"), required=False, default="x86_64", help_text="目标处理器架构")
+    safe_config = NodeSafeConfigField(required=False, allow_null=True, default=dict, help_text="节点安全配置覆盖")
+    enable_docker = serializers.BooleanField(required=False, default=False, help_text="是否在手动安装命令中启用 Docker 安装")
+    install_dir = serializers.CharField(required=False, allow_blank=True, default="", max_length=256, help_text="可选安装目录")
+    target_version = serializers.CharField(required=False, allow_blank=True, default="", max_length=64, help_text="可选目标客户端版本")
+    python_version = serializers.CharField(required=False, allow_blank=True, default="3.11", max_length=32, help_text="期望 Python 版本")
+    deploy_ticket = serializers.CharField(required=False, allow_blank=True, default="", max_length=256, write_only=True, help_text="节点新建后签发的短期部署引导票据")
+    code = serializers.CharField(required=False, allow_blank=True, default="", help_text="无短期票据时的 OTP 验证码")
 
 
 class NodeBatchInstallSerializer(StrictSerializer):
@@ -169,8 +212,10 @@ class NodeInstallTaskDataSerializer(PassthroughRepresentationMixin, serializers.
     save_credential = serializers.BooleanField(required=False)
     delete_node_on_success = serializers.BooleanField(required=False)
     enable_docker = serializers.BooleanField(required=False)
+    safe_config = serializers.DictField(required=False)
     auto_elevate_root = serializers.BooleanField(required=False)
     provision_ssh_key = serializers.BooleanField(required=False)
+    batch_id = serializers.CharField(required=False, allow_blank=True)
     target_host = serializers.CharField(required=False, allow_blank=True)
     target_arch = serializers.CharField(required=False, allow_blank=True)
     target_os = serializers.CharField(required=False, allow_blank=True)
@@ -225,6 +270,52 @@ class NodeBatchInstallDataSerializer(PassthroughRepresentationMixin, serializers
 
     batch_id = serializers.CharField(required=False, allow_blank=True)
     tasks = NodeBatchInstallResultSerializer(many=True, required=False)
+    sse_path = serializers.CharField(required=False, allow_blank=True)
+    sse_purpose = serializers.CharField(required=False, allow_blank=True)
+
+
+class NodeSshProbeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """创建前 SSH 连通性预检的响应数据结构。"""
+
+    ok = serializers.BooleanField(required=False)
+    host = serializers.CharField(required=False, allow_blank=True)
+    port = serializers.IntegerField(required=False)
+    username = serializers.CharField(required=False, allow_blank=True)
+    os = serializers.CharField(required=False, allow_blank=True)
+    arch = serializers.CharField(required=False, allow_blank=True)
+    host_key_sha256 = serializers.CharField(required=False, allow_blank=True)
+    latency_ms = serializers.IntegerField(required=False)
+    privilege_status = serializers.CharField(required=False, allow_blank=True)
+    artifact_available = serializers.BooleanField(required=False)
+    artifact_version = serializers.CharField(required=False, allow_blank=True)
+
+
+class NodeManualGuideDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点手动部署引导的响应数据结构。"""
+
+    node_uuid = serializers.CharField(required=False, allow_blank=True)
+    node_name = serializers.CharField(required=False, allow_blank=True)
+    target_os = serializers.CharField(required=False, allow_blank=True)
+    target_arch = serializers.CharField(required=False, allow_blank=True)
+    install_dir = serializers.CharField(required=False, allow_blank=True)
+    server_connection = serializers.DictField(required=False)
+    safe_config = serializers.DictField(required=False)
+    config_toml = serializers.CharField(required=False, allow_blank=True)
+    panel_ca_pem = serializers.CharField(required=False, allow_blank=True)
+    artifacts_available = serializers.BooleanField(required=False)
+    artifact_version = serializers.CharField(required=False, allow_blank=True)
+    available_targets = serializers.ListField(child=serializers.DictField(), required=False)
+    commands = serializers.DictField(required=False)
+    warnings = serializers.ListField(child=serializers.CharField(), required=False)
+
+
+class NodeSafeConfigSchemaDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点安全配置预设与默认值响应数据结构。"""
+
+    defaults = serializers.DictField(required=False)
+    presets = serializers.DictField(required=False)
+    allowed_bool_keys = serializers.ListField(child=serializers.CharField(), required=False)
+    allowed_string_keys = serializers.ListField(child=serializers.CharField(), required=False)
 
 
 NodeInstallStartResponseSerializer = response_serializer("NodeInstallStartResponseSerializer", NodeInstallStartDataSerializer)
@@ -232,4 +323,7 @@ NodeInstallTaskListResponseSerializer = response_serializer("NodeInstallTaskList
 NodeInstallTaskResponseSerializer = response_serializer("NodeInstallTaskResponseSerializer", NodeInstallTaskDataSerializer)
 NodeInstallCredentialResponseSerializer = response_serializer("NodeInstallCredentialResponseSerializer", NodeInstallCredentialDataSerializer)
 NodeBatchInstallResponseSerializer = response_serializer("NodeBatchInstallResponseSerializer", NodeBatchInstallDataSerializer)
+NodeSshProbeResponseSerializer = response_serializer("NodeSshProbeResponseSerializer", NodeSshProbeDataSerializer)
+NodeManualGuideResponseSerializer = response_serializer("NodeManualGuideResponseSerializer", NodeManualGuideDataSerializer)
+NodeSafeConfigSchemaResponseSerializer = response_serializer("NodeSafeConfigSchemaResponseSerializer", NodeSafeConfigSchemaDataSerializer)
 NodeInstallMessageResponseSerializer = response_serializer("NodeInstallMessageResponseSerializer")

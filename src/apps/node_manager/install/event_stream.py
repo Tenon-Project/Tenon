@@ -1,7 +1,7 @@
 """节点安装任务的 SSE 事件流发布与订阅端点。"""
 from __future__ import annotations
 
-from typing import Any
+import re
 from uuid import UUID
 
 from django.db import transaction
@@ -18,14 +18,23 @@ NODE_INSTALL_TASK_STREAM_CHANNEL = "node-install-tasks"
 NODE_INSTALL_TASK_STREAM_EVENT = "node_install.task.changed"
 NODE_INSTALL_TASK_STREAM_PATH = "/api/nodes/installs/streams/tasks/sse"
 NODE_INSTALL_TASK_STREAM_PURPOSE = "node_install_tasks"
+_BATCH_ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
 
 def install_channel(node_uuid: str) -> str:
-    """构造节点安装任务 SSE 的事件频道名。"""
+    """构造单节点安装任务 SSE 的事件频道名。"""
     return f"{NODE_INSTALL_TASK_STREAM_CHANNEL}-{UUID(node_uuid).hex}"
 
 
-def authorized_install_channel(payload: dict | None, node_uuid: str) -> str:
+def batch_channel(batch_id: str) -> str:
+    """构造批量安装任务 SSE 的事件频道名。"""
+    normalized = str(batch_id or "").strip().lower()
+    if not _BATCH_ID_RE.match(normalized):
+        raise ValueError("非法 batch_id")
+    return f"{NODE_INSTALL_TASK_STREAM_CHANNEL}-batch-{normalized}"
+
+
+def authorized_install_channel(payload: dict[str, object] | None, node_uuid: str) -> str:
     """校验调用者对节点的访问权限后返回 SSE 频道名，无权限时返回空串。"""
     from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
 
@@ -39,7 +48,37 @@ def authorized_install_channel(payload: dict | None, node_uuid: str) -> str:
     return channel
 
 
-def _redact_mapping(value: Any) -> Any:
+def authorized_batch_channel(payload: dict[str, object] | None, batch_id: str) -> str:
+    """校验调用者对批量安装批次的访问权限后返回 SSE 频道名，无权限时返回空串。"""
+    from src.apps.core.authz.service import default_authorization_service as authz
+    from src.apps.node_manager.models import NodeInstallTask
+    from src.apps.user_manager.models import User
+    from src.util.permissions import PERM_NODE_EDIT, PERM_NODE_VIEW_ALL
+
+    if not payload or not batch_id:
+        return ""
+    try:
+        channel = batch_channel(batch_id)
+        actor_id = int(payload.get("user_id") or 0)
+    except (ValueError, TypeError):
+        return ""
+    if not actor_id:
+        return ""
+    actor = User.objects.filter(id=actor_id, disable=False).first()
+    if actor is None or not authz.check_user_permission(actor, PERM_NODE_EDIT):
+        return ""
+    normalized = str(batch_id).strip().lower()
+    qs = NodeInstallTask.objects.filter(batch_id=normalized)
+    if not qs.exists():
+        return ""
+    if authz.check_user_permission(actor, PERM_NODE_VIEW_ALL):
+        return channel
+    if qs.filter(initiator_id=actor_id).exists():
+        return channel
+    return ""
+
+
+def _redact_mapping(value: object) -> object:
     """对字典值做敏感字段脱敏，非字典值原样返回。"""
     if isinstance(value, dict):
         return mask_sensitive_fields(value)
@@ -51,20 +90,23 @@ def publish_install_task_event(
     *,
     node_uuid: str = "",
     node_name: str = "",
+    batch_id: str = "",
     action: int | str | None = None,
     status: int | str | None = None,
     step: str = "",
-    progress: dict | None = None,
-    log: dict | None = None,
+    progress: dict[str, object] | None = None,
+    log: dict[str, object] | None = None,
     error_message: str = "",
-    data: dict | None = None,
+    data: dict[str, object] | None = None,
 ) -> None:
-    """向 SSE 订阅者发布节点安装任务变更事件。"""
-    payload: dict[str, Any] = {"task_id": str(task_id)}
+    """向 SSE 订阅者发布节点安装任务变更事件（含单节点与可选批量频道）。"""
+    payload: dict[str, object] = {"task_id": str(task_id)}
     if node_uuid:
         payload["node_uuid"] = str(node_uuid)
     if node_name:
         payload["node_name"] = str(node_name)
+    if batch_id:
+        payload["batch_id"] = str(batch_id)
     if action is not None and action != "":
         payload["action"] = action
     if status is not None and status != "":
@@ -85,18 +127,25 @@ def publish_install_task_event(
         NODE_INSTALL_TASK_STREAM_EVENT,
         payload, logger=Log, log_prefix="NodeInstallSSE",
     )
+    resolved_batch_id = str(payload.get("batch_id") or "").strip().lower()
+    if resolved_batch_id and _BATCH_ID_RE.match(resolved_batch_id):
+        publish_compatible_sse_event(
+            batch_channel(resolved_batch_id),
+            NODE_INSTALL_TASK_STREAM_EVENT,
+            payload, logger=Log, log_prefix="NodeInstallBatchSSE",
+        )
 
 
-def schedule_install_task_event(task_id: str, **kwargs) -> None:
+def schedule_install_task_event(task_id: str, **kwargs: object) -> None:
     """在当前数据库事务提交后再发布节点安装任务事件。"""
     transaction.on_commit(lambda: publish_install_task_event(task_id, **kwargs))
 
 
 class NodeInstallTaskStreamSSEView(View):
-    """节点安装任务 SSE 订阅端点。"""
+    """节点安装任务 SSE 订阅端点（支持按 node_uuid 或 batch_id 订阅）。"""
 
     def get(self, request: HttpRequest) -> HttpResponse:
-        """校验 ws_ticket 与节点访问权限后返回 SSE 事件流响应。"""
+        """校验 ws_ticket 与节点/批次访问权限后返回 SSE 事件流响应。"""
         ticket = request.GET.get("ws_ticket", "")
         if not ticket:
             return HttpResponseForbidden("ws_ticket required")
@@ -106,7 +155,14 @@ class NodeInstallTaskStreamSSEView(View):
             expected_path=NODE_INSTALL_TASK_STREAM_PATH,
             expected_purpose=NODE_INSTALL_TASK_STREAM_PURPOSE,
         )
-        channel = authorized_install_channel(payload, request.GET.get("node_uuid", ""))
+        node_uuid_param = request.GET.get("node_uuid", "").strip()
+        batch_id_param = request.GET.get("batch_id", "").strip()
+        if node_uuid_param and batch_id_param:
+            return HttpResponseForbidden("node_uuid and batch_id are mutually exclusive")
+        if batch_id_param:
+            channel = authorized_batch_channel(payload, batch_id_param)
+        else:
+            channel = authorized_install_channel(payload, node_uuid_param)
         if not channel:
             return HttpResponseForbidden("invalid ws_ticket")
 
@@ -130,6 +186,10 @@ __all__ = [
     "NODE_INSTALL_TASK_STREAM_PATH",
     "NODE_INSTALL_TASK_STREAM_PURPOSE",
     "NodeInstallTaskStreamSSEView",
+    "authorized_batch_channel",
+    "authorized_install_channel",
+    "batch_channel",
+    "install_channel",
     "publish_install_task_event",
     "schedule_install_task_event",
 ]

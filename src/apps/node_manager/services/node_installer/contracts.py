@@ -46,6 +46,7 @@ class StartInstallCommand:
     save_credential: bool | None = None
     delete_node_on_success: bool = False
     enable_docker: bool = False
+    safe_config: dict[str, bool | str] = field(default_factory=dict)
     auto_elevate_root: bool = False
     provision_ssh_key: bool = False
     python_version: str = "3.11"
@@ -77,8 +78,10 @@ class BatchInstallItem:
     allow_unknown_host: bool = False
     save_credential: bool = True
     enable_docker: bool = False
+    safe_config: dict[str, bool | str] = field(default_factory=dict)
     auto_elevate_root: bool = False
     provision_ssh_key: bool = False
+    sudo_password: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,12 @@ class BatchInstallCommand:
 
 @dataclass(frozen=True)
 class BatchInstallResult:
-    """批量安装结果：批次 ID 与各节点任务信息。"""
+    """批量安装结果：批次 ID、任务列表与批量 SSE 订阅信息。"""
 
     batch_id: str
-    tasks: list[dict]
+    tasks: list[dict[str, object]]
+    sse_path: str = ""
+    sse_purpose: str = ""
 
 
 @dataclass(frozen=True)

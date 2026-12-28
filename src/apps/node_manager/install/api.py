@@ -11,10 +11,14 @@ from src.apps.node_manager.services.node_installer.contracts import (
     SshCredentialInput,
     StartInstallCommand,
 )
-from src.apps.node_manager.services.node_installer.installer_service import NodeInstallerService
+from src.apps.node_manager.services.node_installer.installer_service import (
+    NodeInstallerService,
+    SshProbeRateLimitError,
+)
+from src.apps.node_manager.services.node_installer.safe_config import safe_config_schema_snapshot
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.logger import Log
-from src.util.permissions import PERM_EDIT_NODE
+from src.util.permissions import PERM_EDIT_NODE, PERM_NODE_CREATE
 from src.util.response_serializers import api_fail, api_success
 
 
@@ -66,6 +70,8 @@ def _handle_install_error(exc: Exception):
         分别映射为对应错误码，其余异常记录日志后返回通用失败。
     """
     message = str(exc) or "操作失败"
+    if isinstance(exc, SshProbeRateLimitError):
+        return api_fail(message=message, code="RATE_LIMITED", http_status=429)
     if isinstance(exc, PermissionError):
         if "验证" in message or "令牌" in message:
             return api_fail(message=message, code="OTP_VERIFY_FAILED")
@@ -99,6 +105,7 @@ def start_install(request, node_uuid: str):
                 use_saved_credential=bool(data.get("use_saved_credential", False)),
                 save_credential=data.get("save_credential"),
                 enable_docker=bool(data.get("enable_docker", False)),
+                safe_config=dict(data.get("safe_config") or {}),
                 auto_elevate_root=bool(data.get("auto_elevate_root", False)),
                 provision_ssh_key=bool(data.get("provision_ssh_key", False)),
                 python_version=str(data.get("python_version") or "3.11"),
@@ -295,7 +302,52 @@ def test_credential(request, node_uuid: str):
     return api_success(data=result, message="SSH 连通性测试通过")
 
 
-@api_permission(PERM_EDIT_NODE)
+@api_permission([PERM_NODE_CREATE, PERM_EDIT_NODE], mode="any")
+def probe_ssh(request):
+    """创建节点前的 SSH 连通性预检（含平台、主机指纹、提权状态与制品可用性）。"""
+    data = request.validated_data
+    try:
+        result = NodeInstallerService.probe_ssh_credential(
+            _ssh_from_data(data.get("ssh")),
+            allow_unknown_host=bool(data.get("allow_unknown_host", True)),
+            auto_elevate_root=bool(data.get("auto_elevate_root", True)),
+            sudo_password=str(data.get("sudo_password") or ""),
+            request=request,
+        )
+    except Exception as exc:
+        return _handle_install_error(exc)
+    return api_success(data=result, message="SSH 连通性测试通过")
+
+
+def manual_guide(request, node_uuid: str):
+    """生成节点手动部署引导（支持新建短期票据或 node.credential.reset + OTP 双路径鉴权）。"""
+    data = request.validated_data
+    try:
+        result = NodeInstallerService.get_manual_deploy_guide(
+            node_uuid,
+            target_os=str(data.get("target_os") or "linux"),
+            target_arch=str(data.get("target_arch") or "x86_64"),
+            safe_config=dict(data.get("safe_config") or {}),
+            enable_docker=bool(data.get("enable_docker", False)),
+            install_dir=str(data.get("install_dir") or ""),
+            target_version=str(data.get("target_version") or ""),
+            python_version=str(data.get("python_version") or "3.11"),
+            deploy_ticket=str(data.get("deploy_ticket") or ""),
+            code=str(data.get("code") or ""),
+            request=request,
+        )
+    except Exception as exc:
+        return _handle_install_error(exc)
+    return api_success(data=result)
+
+
+@api_permission([PERM_NODE_CREATE, PERM_EDIT_NODE], mode="any")
+def safe_config_schema(request):
+    """返回节点安全配置权威默认值与官方能力预设。"""
+    return api_success(data=safe_config_schema_snapshot())
+
+
+@api_permission([PERM_NODE_CREATE, PERM_EDIT_NODE], mode="all")
 def batch_install(request):
     """批量远程安装：为多个节点创建设备记录并提交安装任务。
 
@@ -303,7 +355,7 @@ def batch_install(request):
         request: 请求对象（携带批量节点列表与操作验证码）。
 
     Returns:
-        统一响应；data 含批次 ID 与各节点任务信息。
+        统一响应；data 含批次 ID、各节点任务信息与批量 SSE 订阅信息。
     """
     data = request.validated_data
     nodes: list[BatchInstallItem] = []
@@ -319,9 +371,12 @@ def batch_install(request):
             auth_value=auth_value,
             ssh=_ssh_from_data(item.get("ssh")),
             allow_unknown_host=bool(item.get("allow_unknown_host", False)),
+            save_credential=bool(item.get("save_credential", True)),
             enable_docker=bool(item.get("enable_docker", False)),
+            safe_config=dict(item.get("safe_config") or {}),
             auto_elevate_root=bool(item.get("auto_elevate_root", False)),
             provision_ssh_key=bool(item.get("provision_ssh_key", False)),
+            sudo_password=str(item.get("sudo_password") or ""),
         ))
     try:
         result = NodeInstallerService.batch_install(

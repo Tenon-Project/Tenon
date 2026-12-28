@@ -41,6 +41,11 @@ from src.apps.node_manager.install.serializers import (
     NodeInstallTaskListQuerySerializer,
     NodeInstallTaskListResponseSerializer,
     NodeInstallTaskResponseSerializer,
+    NodeManualGuideResponseSerializer,
+    NodeManualGuideSerializer,
+    NodeSafeConfigSchemaResponseSerializer,
+    NodeSshProbeResponseSerializer,
+    NodeSshProbeSerializer,
 )
 from src.apps.node_manager.serializers import (
     DiskPartitionResponseSerializer,
@@ -87,6 +92,8 @@ from src.apps.node_manager.serializers import (
     NodeBootstrapTokenCreateSerializer,
     NodeListQuerySerializer,
     NodeMessageResponseSerializer,
+    NodeNameValidateResponseSerializer,
+    NodeNameValidateSerializer,
     NodeResetTokenResponseSerializer,
     NodeSystemOperationRequestSerializer,
     NodeAgentUpgradeRequestSerializer,
@@ -252,6 +259,18 @@ class NodeWsSigningKeyAPIView(SerializerAPIView):
         return node_security.get_ws_signing_key(request)
 
 
+class NodeNameValidateAPIView(SerializerAPIView):
+    """节点创建前名称批量预检入口。"""
+
+    request_serializer_classes = {"post": NodeNameValidateSerializer}
+    response_serializer_classes = {"post": NodeNameValidateResponseSerializer}
+
+    @extend_schema(request=NodeNameValidateSerializer, responses=NodeNameValidateResponseSerializer)
+    def post(self, request):
+        """预检节点名称格式、批次重复与库内重名。"""
+        return node_manager.validate_node_names(request)
+
+
 class NodeInstallBatchAPIView(SerializerAPIView):
     """节点批量安装入口。"""
 
@@ -262,6 +281,41 @@ class NodeInstallBatchAPIView(SerializerAPIView):
     def post(self, request):
         """批量安装节点。"""
         return node_install.batch_install(request)
+
+
+class NodeInstallProbeSshAPIView(SerializerAPIView):
+    """创建节点前 SSH 连通性预检入口。"""
+
+    request_serializer_classes = {"post": NodeSshProbeSerializer}
+    response_serializer_classes = {"post": NodeSshProbeResponseSerializer}
+
+    @extend_schema(request=NodeSshProbeSerializer, responses=NodeSshProbeResponseSerializer)
+    def post(self, request):
+        """创建节点前探测 SSH 连通性、系统架构、主机指纹与提权状态。"""
+        return node_install.probe_ssh(request)
+
+
+class NodeInstallSafeConfigSchemaAPIView(SerializerAPIView):
+    """节点安全配置预设与默认值元数据入口。"""
+
+    response_serializer_classes = {"get": NodeSafeConfigSchemaResponseSerializer}
+
+    @extend_schema(responses=NodeSafeConfigSchemaResponseSerializer)
+    def get(self, request):
+        """获取节点安全配置权威默认值与官方预设。"""
+        return node_install.safe_config_schema(request)
+
+
+class NodeInstallManualGuideAPIView(SerializerAPIView):
+    """节点手动部署引导渲染入口。"""
+
+    request_serializer_classes = {"post": NodeManualGuideSerializer}
+    response_serializer_classes = {"post": NodeManualGuideResponseSerializer}
+
+    @extend_schema(request=NodeManualGuideSerializer, responses=NodeManualGuideResponseSerializer)
+    def post(self, request, node_uuid):
+        """生成节点手动部署所需的 config.toml、CA 证书与受控安装命令。"""
+        return node_install.manual_guide(request, node_uuid=node_uuid)
 
 
 class NodeInstallAPIView(SerializerAPIView):

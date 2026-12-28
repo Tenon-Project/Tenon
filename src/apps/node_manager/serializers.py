@@ -1301,11 +1301,90 @@ class NodeImportRowField(serializers.Field):
         return value
 
 
-class NodeImportSaveSerializer(serializers.Serializer):
-    """节点导入保存请求参数。"""
+class NodeImportNodeItemSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """批量导入/快捷批量创建的单个结构化节点条目。"""
 
-    node_list = serializers.ListField(child=NodeImportRowField(), required=True, help_text="待保存导入节点表格行列表")
+    node_name = serializers.CharField(required=True, allow_blank=False, max_length=100, help_text="节点名称")
+    description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述")
+    node_description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述兼容别名")
+    node_tags = serializers.ListField(
+        child=serializers.CharField(max_length=64),
+        required=False,
+        allow_empty=True,
+        default=list,
+        help_text="节点标签列表",
+    )
+    node_group = serializers.IntegerField(required=False, allow_null=True, help_text="所属集群 ID")
+    node_auth_restrictions = NodeAuthRestrictionSerializer(required=False, help_text="登录安全限制")
+
+
+class NodeImportSaveSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """节点导入保存请求参数（支持结构化 nodes 或兼容二维数组 node_list）。"""
+
+    node_list = serializers.ListField(
+        child=NodeImportRowField(),
+        required=False,
+        allow_empty=False,
+        max_length=200,
+        help_text="待保存导入节点表格行列表（兼容旧格式）",
+    )
+    nodes = NodeImportNodeItemSerializer(
+        many=True,
+        required=False,
+        allow_empty=False,
+        help_text="待保存的结构化节点条目列表",
+    )
+    safe_config = serializers.DictField(
+        required=False,
+        allow_empty=True,
+        default=dict,
+        help_text="可选节点安全配置覆盖（用于后端统一生成配置包）",
+    )
     code = serializers.CharField(required=False, allow_blank=True, help_text="节点批量导入操作 OTP 验证码")
+
+    def validate_safe_config(self, value):
+        """校验批量配置包的安全配置覆盖字典。"""
+        from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
+
+        try:
+            return validate_safe_config_overrides(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+
+    def validate(self, attrs):
+        """校验至少提供 node_list 或 nodes 之一且批量数量不超过 200。"""
+        has_legacy = bool(attrs.get("node_list"))
+        has_structured = bool(attrs.get("nodes"))
+        if not has_legacy and not has_structured:
+            raise serializers.ValidationError("必须提供 nodes 或 node_list")
+        if has_structured and len(attrs["nodes"]) > 200:
+            raise serializers.ValidationError({"nodes": "单次批量创建最多支持 200 个节点"})
+        return attrs
+
+
+class NodeNameValidateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
+    """创建向导第一步节点名称批量预检请求参数。"""
+
+    names = serializers.ListField(
+        child=serializers.CharField(allow_blank=True, max_length=128),
+        required=True,
+        allow_empty=False,
+        max_length=200,
+        help_text="待校验节点名称列表（最多 200 个）",
+    )
+
+
+class NodeNameValidateDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
+    """节点名称批量预检响应数据。"""
+
+    duplicates = serializers.ListField(child=serializers.CharField(), required=False, help_text="已存在或重复的节点名列表")
+    invalid = serializers.DictField(child=serializers.CharField(), required=False, help_text="格式非法的节点名与原因映射")
+
+
+NodeNameValidateResponseSerializer = response_serializer(
+    "NodeNameValidateResponseSerializer",
+    NodeNameValidateDataSerializer,
+)
 
 
 class NodeImportConfigTicketSerializer(serializers.Serializer):
@@ -1583,6 +1662,8 @@ class NodeCreateDataSerializer(PassthroughRepresentationMixin, serializers.Seria
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="已创建节点名称")
     token = serializers.CharField(required=False, allow_blank=True, help_text="新节点注册令牌")
     server_host = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点连接服务器地址")
+    deploy_ticket = serializers.CharField(required=False, allow_blank=True, help_text="新建节点短期手动部署引导票据")
+    available_targets = serializers.ListField(child=serializers.DictField(), required=False, help_text="当前面板可用的客户端平台列表")
 
 
 class NodeResetTokenDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
@@ -1653,6 +1734,11 @@ class NodeImportTableResultsSerializer(PassthroughRepresentationMixin, serialize
         required=False,
         help_text="节点导入表格单元格错误信息",
     )
+    rows = serializers.ListField(
+        child=serializers.DictField(),
+        required=False,
+        help_text="结构化节点导入预览行列表（含解析后的集群 ID 与登录限制）",
+    )
 
 
 class NodeImportMergeDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
@@ -1668,16 +1754,20 @@ class NodeImportNodeDataSerializer(PassthroughRepresentationMixin, serializers.S
     node_uuid = serializers.UUIDField(help_text="导入成功节点 UUID")
     node_name = serializers.CharField(required=False, allow_blank=True, help_text="导入成功节点名称")
     node_token = serializers.CharField(required=False, allow_blank=True, help_text="导入成功节点注册令牌")
+    config_toml = serializers.CharField(required=False, allow_blank=True, help_text="后端权威渲染的完整 config.toml 文本")
 
 
 class NodeImportSaveDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
     """节点导入保存结果数据。"""
 
     server_host = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="导入节点连接服务器地址")
+    panel_ca_pem = serializers.CharField(required=False, allow_blank=True, help_text="面板私有 CA 证书 PEM（如配置）")
     node_data_list = NodeImportNodeDataSerializer(many=True, required=False, help_text="导入成功节点信息列表")
     config_ticket = serializers.CharField(required=False, allow_blank=True, help_text="导入配置包数据一次性票据")
     config_ticket_expires = serializers.IntegerField(required=False, help_text="导入配置包数据票据过期秒数")
     node_count = serializers.IntegerField(required=False, help_text="导入成功节点数量")
+    failed_count = serializers.IntegerField(required=False, help_text="导入失败节点数量")
+    failed_items = serializers.ListField(child=serializers.DictField(), required=False, help_text="导入失败节点与原因明细")
 
 
 class NodeTagDataSerializer(PassthroughRepresentationMixin, serializers.Serializer):
