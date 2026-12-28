@@ -21,12 +21,9 @@ from src.apps.agent.tools.base import RiskLevel, ToolSpec, tool_registry_key
 class RegisteredTool:
     """注册后的工具：声明 + 提供方。
 
-    Attributes
-    ----------
-    module_id:
-        提供工具的模块（如 `host.node`）。
-    spec:
-        工具声明。
+    Attributes:
+        module_id: 提供工具的模块（如 `host.node`）。
+        spec: 工具声明。
     """
 
     module_id: str
@@ -45,22 +42,15 @@ _REGISTRY_LOCK = RLock()
 def register_tool_specs(module_id: str, specs: Iterable[ToolSpec]) -> tuple[RegisteredTool, ...]:
     """注册一组工具。
 
-    Parameters
-    ----------
-    module_id:
-        模块标识；用于命名空间隔离与审计归属。
-    specs:
-        工具声明。
+    Args:
+        module_id: 模块标识；用于命名空间隔离与审计归属。
+        specs: 工具声明。
 
-    Returns
-    -------
-    tuple[RegisteredTool, ...]
+    Returns:
         注册后的条目。
 
-    Raises
-    ------
-    ValueError
-        工具名为空、或同模块内重名时抛出。
+    Raises:
+        ValueError: 工具名为空、或同模块内重名时抛出。
     """
     with _REGISTRY_LOCK:
         return _register_tool_specs(module_id, tuple(specs))
@@ -123,18 +113,13 @@ def unregister_tool_specs(
     的 handler，一经调用就报「Hook 不存在」。宿主内置工具不应走这条路径，
     因此调用方（`tools/plugin_tools.py`）只对 `plugin.*` 命名空间使用它。
 
-    Parameters
-    ----------
-    module_id:
-        模块标识（与注册时一致）。
-    only_names:
-        只移除这些工具名；为空表示移除该模块的全部工具。重新注册单个工具
-        （例如插件升级提高了风险等级）时用它做定点替换。
+    Args:
+        module_id: 模块标识（与注册时一致）。
+        only_names: 只移除这些工具名；为空表示移除该模块的全部工具。重新注册单个工具
+            （例如插件升级提高了风险等级）时用它做定点替换。
 
-    Returns
-    -------
-    int
-        实际移除的工具数。
+    Returns:
+        int：实际移除的工具数。
     """
     global _TOOLS
     targets = tuple(str(name) for name in only_names)
@@ -158,14 +143,10 @@ def find_tool(name: str) -> RegisteredTool | None:
     工具名在跨模块间也应当唯一（LLM 只看到 name，不带命名空间），因此这里
     不是按 `<module>:<name>` 查，而是线性比对所有条目的 `spec.name`。
 
-    Parameters
-    ----------
-    name:
-        工具名。
+    Args:
+        name: 工具名。
 
-    Returns
-    -------
-    RegisteredTool | None
+    Returns:
         找到的条目；不存在时 None。
     """
     for entry in _TOOLS.values():
@@ -206,10 +187,8 @@ def restore_registry(snapshot: Mapping[str, RegisteredTool]) -> None:
     「单独跑全绿、组合跑失败」的顺序依赖。用快照还原把影响限制在单个
     用例内。
 
-    Parameters
-    ----------
-    snapshot:
-        由 `registered_tools()` 取得（或保留的 `dict` 副本）。
+    Args:
+        snapshot: 由 `registered_tools()` 取得（或保留的 `dict` 副本）。
     """
     global _TOOLS
     with _REGISTRY_LOCK:

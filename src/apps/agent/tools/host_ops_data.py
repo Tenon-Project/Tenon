@@ -34,10 +34,8 @@ MAX_READ_BYTES = 256 * 1024
 def _resolve_path(raw: str) -> Path:
     """把用户提供的路径规范化为绝对路径。
 
-    Raises
-    ------
-    ValueError
-        路径为空或解析出空串。
+    Raises:
+        ValueError: 路径为空或解析出空串。
     """
     candidate = str(raw or "").strip()
     if not candidate:
@@ -48,15 +46,11 @@ def _resolve_path(raw: str) -> Path:
 def read_host_file(user: User, path: str) -> dict[str, object]:
     """读取面板服务器上的一个文件。
 
-    Parameters
-    ----------
-    path:
-        绝对或相对面板工作目录的路径。
+    Args:
+        path: 绝对或相对面板工作目录的路径。
 
-    Returns
-    -------
-    dict
-        路径、大小、截断标记与文本内容（UTF-8 解码失败时按替换模式）。
+    Returns:
+        dict：路径、大小、截断标记与文本内容（UTF-8 解码失败时按替换模式）。
     """
     require_host_admin(user)
     resolved = _resolve_path(path)
@@ -82,19 +76,13 @@ def read_host_file(user: User, path: str) -> dict[str, object]:
 def write_host_file(user: User, path: str, content: str, idempotency_key: str) -> dict[str, object]:
     """写入（覆盖）面板服务器上的一个文件。
 
-    Parameters
-    ----------
-    path:
-        目标文件路径；父目录必须已存在（不隐式建目录，避免误写）。
-    content:
-        完整文件内容（覆盖语义）。
-    idempotency_key:
-        同一用户的相同请求只执行一次。
+    Args:
+        path: 目标文件路径；父目录必须已存在（不隐式建目录，避免误写）。
+        content: 完整文件内容（覆盖语义）。
+        idempotency_key: 同一用户的相同请求只执行一次。
 
-    Returns
-    -------
-    dict
-        写入路径与字节数。
+    Returns:
+        dict：写入路径与字节数。
     """
     require_host_admin(user)
     resolved = _resolve_path(path)
@@ -145,21 +133,14 @@ def list_host_dir(user: User, path: str) -> dict[str, object]:
 def execute_host_command(user: User, command: str, timeout_seconds: int, idempotency_key: str) -> dict[str, object]:
     """在面板服务器上执行一条 shell 命令。
 
-    Parameters
-    ----------
-    user:
-        最终用户（禁用命令列表校验按同一口径执行）。
-    command:
-        shell 命令原文。
-    timeout_seconds:
-        等待秒数（1-120，超出按 120）。
-    idempotency_key:
-        必填幂等键。
+    Args:
+        user: 最终用户（禁用命令列表校验按同一口径执行）。
+        command: shell 命令原文。
+        timeout_seconds: 等待秒数（1-120，超出按 120）。
+        idempotency_key: 必填幂等键。
 
-    Returns
-    -------
-    dict
-        退出码、输出与指纹。超时按 exit_code=None 报告，不伪装完成。
+    Returns:
+        dict：退出码、输出与指纹。超时按 exit_code=None 报告，不伪装完成。
     """
     require_host_admin(user)
     text = str(command or "").strip()

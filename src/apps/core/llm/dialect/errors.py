@@ -45,16 +45,11 @@ _OPENAI_ERROR_TYPES = {
 def describe_upstream_error(body: bytes | str, status: int) -> StreamError:
     """从上游错误体里提取可读信息。
 
-    Parameters
-    ----------
-    body:
-        上游原始错误体（字节或文本）。
-    status:
-        HTTP 状态码。
+    Args:
+        body: 上游原始错误体（字节或文本）。
+        status: HTTP 状态码。
 
-    Returns
-    -------
-    StreamError
+    Returns:
         归一后的错误描述；无法解析时只保留状态。
     """
     text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body or "")
@@ -88,18 +83,12 @@ def describe_upstream_error(body: bytes | str, status: int) -> StreamError:
 def envelope(error: StreamError, target: Format, status: int) -> dict[str, Any]:
     """把规范化错误编码成目标格式的错误信封。
 
-    Parameters
-    ----------
-    error:
-        规范化错误。
-    target:
-        客户端期望的格式。
-    status:
-        要返回给客户端的 HTTP 状态码。
+    Args:
+        error: 规范化错误。
+        target: 客户端期望的格式。
+        status: 要返回给客户端的 HTTP 状态码。
 
-    Returns
-    -------
-    dict[str, Any]
+    Returns:
         目标格式的错误响应体。
     """
     if target is Format.ANTHROPIC_MESSAGES:
@@ -126,19 +115,13 @@ def envelope(error: StreamError, target: Format, status: int) -> dict[str, Any]:
 def sse_error_frame(error: StreamError, target: Format, status: int) -> str:
     """流式场景下的错误帧文本。
 
-    Parameters
-    ----------
-    error:
-        规范化错误。
-    target:
-        客户端期望的格式。
-    status:
-        HTTP 状态码。
+    Args:
+        error: 规范化错误。
+        target: 客户端期望的格式。
+        status: HTTP 状态码。
 
-    Returns
-    -------
-    str
-        已序列化的 SSE data 载荷（不含 `data:` 前缀）。
+    Returns:
+        str：已序列化的 SSE data 载荷（不含 `data:` 前缀）。
     """
     return json.dumps(envelope(error, target, status), ensure_ascii=False)
 

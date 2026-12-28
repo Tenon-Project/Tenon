@@ -23,16 +23,11 @@ from typing import Callable, Mapping
 class RiskLevel(str, Enum):
     """工具风险等级，决定是否需要审批。
 
-    Attributes
-    ----------
-    READ:
-        只读，不需要审批。
-    WRITE:
-        写操作，`approve` 模式下需要审批。
-    DANGER:
-        危险操作（删除、停止），`full-auto` 模式下仍需审批。
-    SYSTEM:
-        系统级操作（关机、重启、格式化），必须审批且要求二次验证。
+    Attributes:
+        READ: 只读，不需要审批。
+        WRITE: 写操作，`approve` 模式下需要审批。
+        DANGER: 危险操作（删除、停止），`full-auto` 模式下仍需审批。
+        SYSTEM: 系统级操作（关机、重启、格式化），必须审批且要求二次验证。
     """
 
     READ = "read"
@@ -61,34 +56,25 @@ class ToolOutcome(str, Enum):
 class ToolSpec:
     """一个 Agent 工具的声明。
 
-    Attributes
-    ----------
-    name:
-        工具名，全局唯一；LLM 按它调用。约定 `<域>_<动作>`，如
-        `node_list`、`command_execute`。
-    description:
-        给 LLM 看的能力说明。写清楚"能做什么"与"需要什么参数"，
-        不要写实现细节。
-    parameters_schema:
-        入参 JSON Schema。
-    risk_level:
-        风险等级，决定审批策略。
-    required_permission:
-        执行所需的宿主权限码；为空表示不需要额外权限（仍需 `useAgent`）。
-    category:
-        业务分类，供前端分组与工具卡匹配。
-    timeout_seconds:
-        执行超时。
-    handler:
-        执行函数。**必须是同步函数**，签名
-        ``(args: Mapping, context: ToolContext) -> Mapping``。
+    Attributes:
+        name: 工具名，全局唯一；LLM 按它调用。约定 `<域>_<动作>`，如
+            `node_list`、`command_execute`。
+        description: 给 LLM 看的能力说明。写清楚"能做什么"与"需要什么参数"，
+            不要写实现细节。
+        parameters_schema: 入参 JSON Schema。
+        risk_level: 风险等级，决定审批策略。
+        required_permission: 执行所需的宿主权限码；为空表示不需要额外权限（仍需 `useAgent`）。
+        category: 业务分类，供前端分组与工具卡匹配。
+        timeout_seconds: 执行超时。
+        handler: 执行函数。**必须是同步函数**，签名
+            ``(args: Mapping, context: ToolContext) -> Mapping``。
 
-        为什么要求同步：工具内部几乎都要走 ORM，而 pydantic_ai 在异步上下文
-        里调用工具。若 handler 是 async，`sync_to_async` 会把它扔进线程池却
-        仍创建事件循环，Django 的 `SynchronousOnlyOperation` 检测就会命中
-        "运行中的事件循环 + 同步 ORM"。同步 handler 由门控层整体挪进线程池
-        执行，ORM 才能正常工作。工具确实需要异步 IO 时应在 handler 内部显式
-        处理，而不是让整个执行路径变成 async。
+            为什么要求同步：工具内部几乎都要走 ORM，而 pydantic_ai 在异步上下文
+            里调用工具。若 handler 是 async，`sync_to_async` 会把它扔进线程池却
+            仍创建事件循环，Django 的 `SynchronousOnlyOperation` 检测就会命中
+            "运行中的事件循环 + 同步 ORM"。同步 handler 由门控层整体挪进线程池
+            执行，ORM 才能正常工作。工具确实需要异步 IO 时应在 handler 内部显式
+            处理，而不是让整个执行路径变成 async。
     """
 
     name: str
@@ -129,11 +115,9 @@ class ToolSpec:
     def __post_init__(self) -> None:
         """校验声明自洽性。
 
-        Raises
-        ------
-        ValueError
-            只读工具未标 `plan_mode_allowed`、或非只读工具标了它时抛出——
-            计划模式必须严格只读，标错会让计划模式真的执行写操作。
+        Raises:
+            ValueError: 只读工具未标 `plan_mode_allowed`、或非只读工具标了它时抛出——
+                计划模式必须严格只读，标错会让计划模式真的执行写操作。
         """
         if self.risk_level is RiskLevel.READ and self.handler is not None:
             # 只读工具在计划模式下可用是安全的；这里不强制，由调用方决定。
@@ -161,39 +145,25 @@ class SkillRuntimeState:
 class ToolContext:
     """工具执行时的运行上下文。
 
-    Attributes
-    ----------
-    user:
-        最终用户对象；工具内部做数据查询时必须用它过滤，不能信任参数里的
-        任何身份字段。
-    user_id:
-        最终用户主键。
-    session_id:
-        会话主键。
-    run_id:
-        运行主键。
-    username:
-        用户名，供日志与提示词使用。
-    is_superuser:
-        是否超级管理员。
-    allowed_nodes:
-        当前用户可见的节点 UUID 列表；由门控层预计算，避免每个工具各算一遍。
-    scope_node_uuids:
-        调用方声明的节点级收口（如 API Key / MCP 实例资源范围）。``None``
-        表示未收口；空 tuple 表示无可访问节点。与 ``allowed_nodes`` 取交集，
-        使工具的下游查询从一开始就带上范围。
-    scope_group_ids:
-        调用方声明的集群级收口，语义同上。
-    confirm_mode:
-        当前确认模式。
-    has_two_factor:
-        用户是否已绑定二次验证。
-    model:
-        本次运行使用的 pydantic_ai 模型对象。子代理委派需要它——子代理与
-        父代理共用同一供应商配置，若由工具自己再解析会引入口径漂移。
-    parent_profile:
-        父代理画像（`AgentProfile` 实例）。子代理继承它的用户、档位与可见
-        节点；工具自身不再单独传身份字段。
+    Attributes:
+        user: 最终用户对象；工具内部做数据查询时必须用它过滤，不能信任参数里的
+            任何身份字段。
+        user_id: 最终用户主键。
+        session_id: 会话主键。
+        run_id: 运行主键。
+        username: 用户名，供日志与提示词使用。
+        is_superuser: 是否超级管理员。
+        allowed_nodes: 当前用户可见的节点 UUID 列表；由门控层预计算，避免每个工具各算一遍。
+        scope_node_uuids: 调用方声明的节点级收口（如 API Key / MCP 实例资源范围）。``None``
+            表示未收口；空 tuple 表示无可访问节点。与 ``allowed_nodes`` 取交集，
+            使工具的下游查询从一开始就带上范围。
+        scope_group_ids: 调用方声明的集群级收口，语义同上。
+        confirm_mode: 当前确认模式。
+        has_two_factor: 用户是否已绑定二次验证。
+        model: 本次运行使用的 pydantic_ai 模型对象。子代理委派需要它——子代理与
+            父代理共用同一供应商配置，若由工具自己再解析会引入口径漂移。
+        parent_profile: 父代理画像（`AgentProfile` 实例）。子代理继承它的用户、档位与可见
+            节点；工具自身不再单独传身份字段。
     """
 
     user: object
@@ -217,17 +187,12 @@ class ToolContext:
 def tool_registry_key(module_id: str, name: str) -> str:
     """工具在全局注册表里的键。
 
-    Parameters
-    ----------
-    module_id:
-        提供工具的模块标识。
-    name:
-        工具名。
+    Args:
+        module_id: 提供工具的模块标识。
+        name: 工具名。
 
-    Returns
-    -------
-    str
-        全局唯一键 ``<module_id>:<name>``。
+    Returns:
+        str：全局唯一键 ``<module_id>:<name>``。
     """
     return f"{str(module_id)}:{str(name)}"
 

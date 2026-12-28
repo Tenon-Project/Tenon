@@ -256,10 +256,8 @@ class Usage:
     def add(self, other: "Usage") -> None:
         """合并一帧（通常是累计值）用量。
 
-        Parameters
-        ----------
-        other:
-            后续帧上报的用量；非零字段覆盖当前值。
+        Args:
+            other: 后续帧上报的用量；非零字段覆盖当前值。
         """
         if other.input_tokens:
             self.input_tokens = other.input_tokens
@@ -344,10 +342,8 @@ class Event:
 class Frame:
     """一帧编码后的 SSE。
 
-    Attributes
-    ----------
-    event:
-        SSE 事件名；空串表示匿名 data 帧。
+    Attributes:
+        event: SSE 事件名；空串表示匿名 data 帧。
     """
 
     event: str = ""
@@ -365,15 +361,11 @@ def estimate_tokens(text: str) -> int:
     仅用于 Anthropic `message_start` 里必须给一个输入计数的场景——真实的
     usage 帧到达后会被覆盖。**绝不用于计费**。
 
-    Parameters
-    ----------
-    text:
-        待估算文本。
+    Args:
+        text: 待估算文本。
 
-    Returns
-    -------
-    int
-        估算值；空文本返回 0。
+    Returns:
+        int：估算值；空文本返回 0。
     """
     if not text:
         return 0

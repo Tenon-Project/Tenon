@@ -64,16 +64,11 @@ def _downsample(rows: list[dict], limit: int = MAX_SERIES_POINTS) -> list[dict]:
     不做滑动平均：趋势图的用途是看形状，抽稀保留原始极值比平滑更能暴露
     尖刺。均匀取样是唯一不引入偏差的简单做法。
 
-    Parameters
-    ----------
-    rows:
-        原始行（已按时间升序）。
-    limit:
-        目标点数上限。
+    Args:
+        rows: 原始行（已按时间升序）。
+        limit: 目标点数上限。
 
-    Returns
-    -------
-    list[dict]
+    Returns:
         抽稀后的行。
     """
     if len(rows) <= limit:
@@ -86,20 +81,13 @@ def _downsample(rows: list[dict], limit: int = MAX_SERIES_POINTS) -> list[dict]:
 class SeriesResult:
     """一条时序查询结果。
 
-    Attributes
-    ----------
-    node_uuid:
-        节点 UUID。
-    metric:
-        指标名。
-    time_range:
-        时间范围。
-    points:
-        采样点，每项含 `timestamp` 与 `value`（或 `read`/`write`）。
-    source:
-        数据来源标记：`tdengine` / `unavailable`。
-    message:
-        不可用时的说明。
+    Attributes:
+        node_uuid: 节点 UUID。
+        metric: 指标名。
+        time_range: 时间范围。
+        points: 采样点，每项含 `timestamp` 与 `value`（或 `read`/`write`）。
+        source: 数据来源标记：`tdengine` / `unavailable`。
+        message: 不可用时的说明。
     """
 
     node_uuid: str
@@ -112,9 +100,7 @@ class SeriesResult:
     def as_payload(self) -> dict[str, object]:
         """转成工具返回结构。
 
-        Returns
-        -------
-        dict[str, object]
+        Returns:
             含 `current` / `average` / `max` / `min` 的统计，均由真实采样点
             计算；无数据时为 None 而不是 0（0 会被误读为"负载为零"）。
         """
@@ -160,28 +146,18 @@ def query_metric(
 ) -> SeriesResult:
     """查询一个节点的历史指标。
 
-    Parameters
-    ----------
-    user:
-        最终用户；先校验节点可见性。
-    node_uuid:
-        节点 UUID。
-    metric:
-        指标名，见 `METRIC_FIELDS`。
-    time_range:
-        时间范围，见 `TIME_RANGES`。
+    Args:
+        user: 最终用户；先校验节点可见性。
+        node_uuid: 节点 UUID。
+        metric: 指标名，见 `METRIC_FIELDS`。
+        time_range: 时间范围，见 `TIME_RANGES`。
 
-    Returns
-    -------
-    SeriesResult
+    Returns:
         时序结果；TDengine 不可用或没有数据时 `source=unavailable`。
 
-    Raises
-    ------
-    PermissionError
-        节点不在当前用户可见范围内。
-    ValueError
-        指标或时间范围不支持。
+    Raises:
+        PermissionError: 节点不在当前用户可见范围内。
+        ValueError: 指标或时间范围不支持。
     """
     from src.apps.tdengine.query import TDengineQuery
 
@@ -251,16 +227,11 @@ def current_usage(user, node_uuid: str) -> dict[str, object]:
     与 `query_metric` 的区别写进返回的 `source`：这里是 `redis_cache`，
     调用方（和 LLM）能明确知道它不是时间序列。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    node_uuid:
-        节点 UUID。
+    Args:
+        user: 最终用户。
+        node_uuid: 节点 UUID。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         当前 CPU/内存/磁盘占用百分比。
     """
     detail = node_data.get_node_detail(user, node_uuid)

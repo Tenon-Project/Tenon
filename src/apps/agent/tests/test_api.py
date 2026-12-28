@@ -26,14 +26,10 @@ from src.util.jwtUtils import generate_access_token
 def _client_for(user: User) -> APIClient:
     """构造带 JWT 的 API 客户端。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
+    Args:
+        user: 当前用户。
 
-    Returns
-    -------
-    APIClient
+    Returns:
         已带 `Authorization: Bearer` 头的客户端。
     """
     token = generate_access_token(user.id, user.userName)

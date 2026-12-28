@@ -29,17 +29,12 @@ def model_selection_key(provider_key: str, model_name: str) -> str:
     复合键统一为 ``provider::model``；未声明模型时退化为纯供应商标识，
     与历史会话里只存 provider_key 的数据保持兼容。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识。
-    model_name:
-        供应商目录里的模型名。
+    Args:
+        provider_key: 供应商标识。
+        model_name: 供应商目录里的模型名。
 
-    Returns
-    -------
-    str
-        ``provider::model`` 或 ``provider``。
+    Returns:
+        str：``provider::model`` 或 ``provider``。
     """
     provider = str(provider_key or "").strip()
     model = str(model_name or "").strip()
@@ -51,15 +46,11 @@ def model_selection_key(provider_key: str, model_name: str) -> str:
 def split_model_selection(value: str) -> tuple[str, str]:
     """把复合键拆回供应商与模型两段。
 
-    Parameters
-    ----------
-    value:
-        选择值，可能是 ``provider`` 或 ``provider::model``。
+    Args:
+        value: 选择值，可能是 ``provider`` 或 ``provider::model``。
 
-    Returns
-    -------
-    tuple[str, str]
-        ``(provider_key, model_name)``；单段时 model_name 为空串。
+    Returns:
+        tuple[str, str]：``(provider_key, model_name)``；单段时 model_name 为空串。
     """
     raw = str(value or "")
     index = raw.find(MODEL_SELECTION_SEPARATOR)
@@ -72,18 +63,12 @@ def split_model_selection(value: str) -> tuple[str, str]:
 class ResolvedModel:
     """一次请求实际使用的模型与其展示信息。
 
-    Attributes
-    ----------
-    model:
-        pydantic_ai 模型实例（网关已套限流/重试/计量）。
-    display_name:
-        面向用户的模型名，用于会话标题栏与选择器，不含内部 key。
-    provider_key:
-        会话持久化用的供应商标识。
-    model_name:
-        供应商目录里的具体模型名。
-    context_window:
-        该模型的上下文窗口，用于用量展示与压缩阈值。
+    Attributes:
+        model: pydantic_ai 模型实例（网关已套限流/重试/计量）。
+        display_name: 面向用户的模型名，用于会话标题栏与选择器，不含内部 key。
+        provider_key: 会话持久化用的供应商标识。
+        model_name: 供应商目录里的具体模型名。
+        context_window: 该模型的上下文窗口，用于用量展示与压缩阈值。
     """
 
     model: "Model"
@@ -102,26 +87,17 @@ def resolve_model(
 ) -> ResolvedModel:
     """按会话选择解析模型。
 
-    Parameters
-    ----------
-    provider_key:
-        会话已选择的供应商；为空表示使用默认供应商。
-    model_name:
-        供应商目录里的具体模型名；为空时用该供应商的默认模型。
-    purpose:
-        调用用途，用于用量统计（chat / compact / subagent …）。
-    options:
-        协议特定参数，例如 ``{"thinking_mode": "off"}``。
+    Args:
+        provider_key: 会话已选择的供应商；为空表示使用默认供应商。
+        model_name: 供应商目录里的具体模型名；为空时用该供应商的默认模型。
+        purpose: 调用用途，用于用量统计（chat / compact / subagent …）。
+        options: 协议特定参数，例如 ``{"thinking_mode": "off"}``。
 
-    Returns
-    -------
-    ResolvedModel
+    Returns:
         模型对象与展示信息。
 
-    Raises
-    ------
-    ValueError
-        供应商/模型不可用、凭据缺失或协议构建失败时抛出，消息可直接展示。
+    Raises:
+        ValueError: 供应商/模型不可用、凭据缺失或协议构建失败时抛出，消息可直接展示。
     """
     from src.apps.core.llm.providers import LLMProviderRepository
     from src.apps.core.llm.gateway import LLMGatewayError, build_model, resolve_provider
@@ -173,10 +149,8 @@ def list_available_models() -> list[dict[str, Any]]:
     每条额外带 `selection_key`（复合键），前端直接把它的值回传，
     后端用 `split_model_selection` 拆开——两端口径由这一个函数保证一致。
 
-    Returns
-    -------
-    list[dict[str, Any]]
-        每项含 ``provider_key`` / ``model_name`` / ``selection_key`` /
+    Returns:
+        list[dict[str, Any]]：每项含 ``provider_key`` / ``model_name`` / ``selection_key`` /
         ``display_name`` / ``context_window`` / ``supports_tools`` /
         ``input_types`` / ``supports_reasoning`` / ``reasoning_levels`` /
         ``is_default``。
@@ -211,10 +185,8 @@ def list_available_models() -> list[dict[str, Any]]:
 def available_selection_keys() -> set[str]:
     """全部可选模型的复合键集合，用于校验前端提交的选择。
 
-    Returns
-    -------
-    set[str]
-        复合键集合。
+    Returns:
+        set[str]：复合键集合。
     """
     return {str(item["selection_key"]) for item in list_available_models()}
 
@@ -222,10 +194,8 @@ def available_selection_keys() -> set[str]:
 def default_selection_key() -> str:
     """默认供应商的模型复合键；没有默认供应商时返回空串。
 
-    Returns
-    -------
-    str
-        默认选择键，或空串。
+    Returns:
+        str：默认选择键，或空串。
     """
     entries = list_available_models()
     for item in entries:

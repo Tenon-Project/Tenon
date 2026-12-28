@@ -24,16 +24,11 @@ CATEGORY = "node"
 def _tool_list_nodes(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """列出当前用户可见的节点。
 
-    Parameters
-    ----------
-    args:
-        `online_only` / `limit`。
-    context:
-        运行上下文；用它的用户对象做可见范围过滤。
+    Args:
+        args: `online_only` / `limit`。
+        context: 运行上下文；用它的用户对象做可见范围过滤。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         节点列表与总数。
     """
     return node_data.list_nodes(
@@ -47,22 +42,15 @@ def _tool_list_nodes(args: Mapping[str, object], context: ToolContext) -> Mappin
 def _tool_get_node_status(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """读取单个节点的状态与资源占用。
 
-    Parameters
-    ----------
-    args:
-        `node_uuid`。
-    context:
-        运行上下文。
+    Args:
+        args: `node_uuid`。
+        context: 运行上下文。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         节点详情。
 
-    Raises
-    ------
-    ValueError
-        缺少 `node_uuid` 时抛出。
+    Raises:
+        ValueError: 缺少 `node_uuid` 时抛出。
     """
     node_uuid = str(args.get("node_uuid") or "").strip()
     if not node_uuid:

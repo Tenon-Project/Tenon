@@ -971,15 +971,13 @@ def _sync_audits(plugin, items, permissions, deactivate_missing):
 def sync_manifest_definitions(plugin_id: str, manifest: Dict[str, Any], deactivate_missing: bool = True):
     """把 manifest 的权限/审计/设置定义同步到数据库。
 
-    Parameters
-    ----------
-    deactivate_missing:
-        是否把 manifest 未声明、但数据库中存在的定义置为 inactive。只有
-        「合并 Hook 声明后的 effective manifest」才是声明的权威全集，可以
-        收缩；磁盘 YAML 快照不包含 Python Hook 注册的审计/权限项，若以它
-        为准收缩会把 Hook 注册的定义翻转 inactive，与随后 effective 形态
-        的同步互相振荡（每轮加载百余次无意义 UPDATE）。磁盘快照形态的
-        调用方必须传 ``False``，只做新增/更新。
+    Args:
+        deactivate_missing: 是否把 manifest 未声明、但数据库中存在的定义置为 inactive。只有
+            「合并 Hook 声明后的 effective manifest」才是声明的权威全集，可以
+            收缩；磁盘 YAML 快照不包含 Python Hook 注册的审计/权限项，若以它
+            为准收缩会把 Hook 注册的定义翻转 inactive，与随后 effective 形态
+            的同步互相振荡（每轮加载百余次无意义 UPDATE）。磁盘快照形态的
+            调用方必须传 ``False``，只做新增/更新。
     """
     fingerprint = _manifest_sync_fingerprint(manifest)
     cache_key = f"{plugin_id}:{'full' if deactivate_missing else 'upsert'}"

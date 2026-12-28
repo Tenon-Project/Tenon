@@ -40,19 +40,13 @@ def build_hook_payload(
     registry 在触发 Hook 时用同一份重算并比对，两边构造逻辑一旦分叉，
     摘要就永远对不上。
 
-    Parameters
-    ----------
-    operation_id:
-        插件声明的操作标识。
-    args:
-        LLM 传入的参数。
-    context:
-        运行上下文；身份取自宿主侧事实。
+    Args:
+        operation_id: 插件声明的操作标识。
+        args: LLM 传入的参数。
+        context: 运行上下文；身份取自宿主侧事实。
 
-    Returns
-    -------
-    dict[str, object]
-        `{operation_id, args, actor_context}`。
+    Returns:
+        dict[str, object]：`{operation_id, args, actor_context}`。
     """
     return {
         "operation_id": str(operation_id),
@@ -88,19 +82,13 @@ def _risk_level(raw: object) -> RiskLevel:
 def _make_handler(plugin_id: str, hook_name: str, operation_id: str):
     """构造工具执行函数：把调用转给插件 Hook。
 
-    Parameters
-    ----------
-    plugin_id:
-        提供方插件标识。
-    hook_name:
-        插件声明的 Hook 名。
-    operation_id:
-        操作标识，插件据此分派。
+    Args:
+        plugin_id: 提供方插件标识。
+        hook_name: 插件声明的 Hook 名。
+        operation_id: 操作标识，插件据此分派。
 
-    Returns
-    -------
-    Callable
-        同步执行函数（`ToolSpec.handler` 的约定签名）。
+    Returns:
+        Callable：同步执行函数（`ToolSpec.handler` 的约定签名）。
     """
 
     def handler(args: Mapping[str, Any], context: ToolContext) -> Mapping[str, Any]:
@@ -113,17 +101,12 @@ def _make_handler(plugin_id: str, hook_name: str, operation_id: str):
         `InvocationContextManager` 注入执行上下文——插件随后调用的系统服务
         从 invocation 里读最终用户，光写在 payload 里插件拿不到。
 
-        Parameters
-        ----------
-        args:
-            LLM 传入的参数。
-        context:
-            执行上下文；`user_id` 作为最终用户身份传给插件。
+        Args:
+            args: LLM 传入的参数。
+            context: 执行上下文；`user_id` 作为最终用户身份传给插件。
 
-        Returns
-        -------
-        Mapping[str, Any]
-            工具结果；插件返回非映射时包成 `{"result": ...}`。
+        Returns:
+            Mapping[str, Any]：工具结果；插件返回非映射时包成 `{"result": ...}`。
         """
         from src.apps.plugin.core.invocation import (
             InvocationContextManager,
@@ -193,25 +176,17 @@ def _make_handler(plugin_id: str, hook_name: str, operation_id: str):
 def _spec_from_operation(plugin_id: str, hook_name: str, operation: Mapping[str, Any]) -> ToolSpec:
     """把一个操作声明转成 ToolSpec。
 
-    Parameters
-    ----------
-    plugin_id:
-        提供方插件标识。
-    hook_name:
-        插件声明的 Hook 名。
-    operation:
-        `AgentOperationModule.operations` 里的一项。
+    Args:
+        plugin_id: 提供方插件标识。
+        hook_name: 插件声明的 Hook 名。
+        operation: `AgentOperationModule.operations` 里的一项。
 
-    Returns
-    -------
-    ToolSpec
-        注册用的工具声明。
+    Returns:
+        ToolSpec：注册用的工具声明。
 
-    Raises
-    ------
-    ValueError
-        操作缺少 `operation_id`、或只声明了 system_service / system_operation
-        其中一项时抛出（半填会让委托签发静默失效，运行期极难定位）。
+    Raises:
+        ValueError: 操作缺少 `operation_id`、或只声明了 system_service / system_operation
+            其中一项时抛出（半填会让委托签发静默失效，运行期极难定位）。
     """
     operation_id = str(operation.get("operation_id") or "").strip()
     if not operation_id:
@@ -273,10 +248,8 @@ def sync_plugin_agent_tools() -> dict[str, int]:
     修改工具签名属于会破坏历史会话的行为，应当走版本化的模块标识而不是
     静默替换。
 
-    Returns
-    -------
-    dict[str, int]
-        统计：`scanned` / `registered` / `skipped` / `failed`。
+    Returns:
+        dict[str, int]：统计：`scanned` / `registered` / `skipped` / `failed`。
     """
     from src.apps.agent.repositories.catalog import list_operation_modules
 
@@ -334,15 +307,11 @@ def sync_plugin_agent_tools() -> dict[str, int]:
 def plugin_tool_names(plugin_id: str) -> tuple[str, ...]:
     """列出某个插件贡献的工具名。
 
-    Parameters
-    ----------
-    plugin_id:
-        插件标识。
+    Args:
+        plugin_id: 插件标识。
 
-    Returns
-    -------
-    tuple[str, ...]
-        工具名元组。
+    Returns:
+        tuple[str, ...]：工具名元组。
     """
     prefix = f"{PLUGIN_MODULE_PREFIX}.{plugin_id}:"
     return tuple(
@@ -356,15 +325,11 @@ def unregister_plugin_agent_tools(plugin_id: str) -> int:
     插件卸载时必须调用：注册表是模块级冻结字典，不清理会留下指向已卸载
     插件的 handler，调用即报「Hook 不存在」。
 
-    Parameters
-    ----------
-    plugin_id:
-        插件标识。
+    Args:
+        plugin_id: 插件标识。
 
-    Returns
-    -------
-    int
-        移除的工具数。
+    Returns:
+        int：移除的工具数。
     """
     from src.apps.agent.tools.registry import unregister_tool_specs
 

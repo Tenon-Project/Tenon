@@ -43,22 +43,15 @@ _PATH_PROPERTY = {
 def _require(args: Mapping[str, object], name: str) -> str:
     """取必填字符串参数。
 
-    Parameters
-    ----------
-    args:
-        工具参数。
-    name:
-        参数名。
+    Args:
+        args: 工具参数。
+        name: 参数名。
 
-    Returns
-    -------
-    str
-        去空白后的值。
+    Returns:
+        str：去空白后的值。
 
-    Raises
-    ------
-    ValueError
-        缺失或为空时抛出。
+    Raises:
+        ValueError: 缺失或为空时抛出。
     """
     value = str(args.get(name) or "").strip()
     if not value:

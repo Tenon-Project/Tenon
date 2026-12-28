@@ -32,10 +32,8 @@ MAX_MESSAGE_CHARS = 4000
 class InboxDelivery:
     """一批领取到的消息。
 
-    Attributes
-    ----------
-    messages:
-        每项含 `inbox_id` / `content` / `source_session_id` / `created_at`。
+    Attributes:
+        messages: 每项含 `inbox_id` / `content` / `source_session_id` / `created_at`。
     """
 
     messages: tuple[dict[str, object], ...]
@@ -51,30 +49,19 @@ def send_session_message(
 ) -> dict[str, object]:
     """向另一个会话投递一条消息。
 
-    Parameters
-    ----------
-    sender:
-        当前用户；只能给自己的会话发。
-    target_session_id:
-        目标会话。
-    content:
-        消息内容。
-    source_session_id:
-        来源会话；系统或用户直发时为空。
-    source_run_id:
-        来源运行。
+    Args:
+        sender: 当前用户；只能给自己的会话发。
+        target_session_id: 目标会话。
+        content: 消息内容。
+        source_session_id: 来源会话；系统或用户直发时为空。
+        source_run_id: 来源运行。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         投递结果。
 
-    Raises
-    ------
-    ValueError
-        内容为空时抛出。
-    PermissionError
-        目标会话不属于当前用户时抛出。
+    Raises:
+        ValueError: 内容为空时抛出。
+        PermissionError: 目标会话不属于当前用户时抛出。
     """
     normalized = str(content or "").strip()
     if not normalized:
@@ -104,14 +91,10 @@ def send_session_message(
 def claim_inbox(session_id: int) -> InboxDelivery:
     """领取本会话收件箱里的全部未读消息（原子置为已投递）。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键。
+    Args:
+        session_id: 会话主键。
 
-    Returns
-    -------
-    InboxDelivery
+    Returns:
         领取到的消息。
     """
     from django.db import transaction
@@ -156,24 +139,16 @@ def read_session_context(
     为什么允许读自己的其他会话：用户常说"参考一下上次那个会话的结论"。
     这属于用户自己的数据，跨会话读自己不越权。
 
-    Parameters
-    ----------
-    reader:
-        当前用户。
-    session_id:
-        目标会话。
-    limit:
-        消息条数上限。
+    Args:
+        reader: 当前用户。
+        session_id: 目标会话。
+        limit: 消息条数上限。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         消息列表与会话标题。
 
-    Raises
-    ------
-    PermissionError
-        会话不属于当前用户时抛出。
+    Raises:
+        PermissionError: 会话不属于当前用户时抛出。
     """
     from src.apps.agent import repositories as repo
     from src.apps.agent.repositories import NotFound

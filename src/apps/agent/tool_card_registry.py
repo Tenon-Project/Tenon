@@ -32,21 +32,14 @@ CARD_KIND_STATUS = "status"
 class ToolCardSpec:
     """一张工具卡的声明。
 
-    Attributes
-    ----------
-    card_key:
-        卡片标识，对应前端 `components/agent/toolCards/<card_key>.vue`。
-    tool_names:
-        适用的工具名；一个卡片可以覆盖多个工具（如所有节点类操作）。
-    operation_ids:
-        适用的 operation module 动作标识，优先级低于 `tool_names`。
-    priority:
-        匹配优先级；多个卡片都能匹配时取最大者。默认 0。
-    label_key:
-        卡片标题的 i18n key，由前端渲染。
-    statuses:
-        按工具状态匹配的卡片（如"审批中"、"协议未支持"、"网络错误"）。
-        这类卡不绑具体工具，而是绑状态，用于工具处于特殊状态时的专用展示。
+    Attributes:
+        card_key: 卡片标识，对应前端 `components/agent/toolCards/<card_key>.vue`。
+        tool_names: 适用的工具名；一个卡片可以覆盖多个工具（如所有节点类操作）。
+        operation_ids: 适用的 operation module 动作标识，优先级低于 `tool_names`。
+        priority: 匹配优先级；多个卡片都能匹配时取最大者。默认 0。
+        label_key: 卡片标题的 i18n key，由前端渲染。
+        statuses: 按工具状态匹配的卡片（如"审批中"、"协议未支持"、"网络错误"）。
+            这类卡不绑具体工具，而是绑状态，用于工具处于特殊状态时的专用展示。
     """
 
     card_key: str
@@ -69,10 +62,8 @@ class ToolCardSpec:
         - `content`：绑工具或动作，是内容卡，参与主匹配
         - `status`：只绑状态，是兜底卡，仅在内容卡未命中时使用
 
-        Returns
-        -------
-        str
-            `content` 或 `status`。
+        Returns:
+            str：`content` 或 `status`。
         """
         if self.tool_names or self.operation_ids:
             return CARD_KIND_CONTENT
@@ -93,31 +84,20 @@ def register_agent_tool_card(
 ) -> ToolCardSpec:
     """登记一张工具卡。
 
-    Parameters
-    ----------
-    card_key:
-        卡片标识（前端文件名，不含扩展名）。
-    tool_names:
-        适用的工具名。
-    operation_ids:
-        适用的动作标识。
-    priority:
-        匹配优先级。
-    label_key:
-        标题 i18n key。
-    statuses:
-        按状态匹配（如"审批中"）。
+    Args:
+        card_key: 卡片标识（前端文件名，不含扩展名）。
+        tool_names: 适用的工具名。
+        operation_ids: 适用的动作标识。
+        priority: 匹配优先级。
+        label_key: 标题 i18n key。
+        statuses: 按状态匹配（如"审批中"）。
 
-    Returns
-    -------
-    ToolCardSpec
+    Returns:
         登记后的声明。
 
-    Raises
-    ------
-    ValueError
-        既没有 tool_names、operation_ids 也没有 statuses 时抛出——这种卡片
-        永远不会被匹配到，属于写错了。
+    Raises:
+        ValueError: 既没有 tool_names、operation_ids 也没有 statuses 时抛出——这种卡片
+            永远不会被匹配到，属于写错了。
     """
     spec = ToolCardSpec(
         card_key=str(card_key),
@@ -136,10 +116,8 @@ def register_agent_tool_card(
 def registered_tool_cards() -> MappingProxyType[str, ToolCardSpec]:
     """已登记的工具卡（只读视图）。
 
-    Returns
-    -------
-    MappingProxyType[str, ToolCardSpec]
-        卡片标识 → 声明。
+    Returns:
+        MappingProxyType[str, ToolCardSpec]：卡片标识 → 声明。
     """
     return MappingProxyType(dict(_REGISTRY))
 
@@ -150,10 +128,8 @@ def describe_tool_cards() -> list[dict[str, object]]:
     **不含文件路径**：卡片位置由前端的 glob 注册表决定。让后端指定路径
     等于允许后端把任意文件当组件加载。
 
-    Returns
-    -------
-    list[dict[str, object]]
-        每项含 `card_key` / `tool_names` / `operation_ids` / `priority` /
+    Returns:
+        list[dict[str, object]]：每项含 `card_key` / `tool_names` / `operation_ids` / `priority` /
         `label_key`，按优先级倒序。
     """
     items = [
@@ -181,17 +157,12 @@ def resolve_card_key(*, tool_name: str = "", operation_id: str = "") -> str:
     它们由前端按工具状态二次筛选，优先级低于内容卡。若这里也纳入，会导致
     "任意工具在 pending 状态都命中审批卡"，把内容卡覆盖掉。
 
-    Parameters
-    ----------
-    tool_name:
-        工具名。
-    operation_id:
-        动作标识。
+    Args:
+        tool_name: 工具名。
+        operation_id: 动作标识。
 
-    Returns
-    -------
-    str
-        卡片标识；没有匹配时返回空串（前端退回通用卡片）。
+    Returns:
+        str：卡片标识；没有匹配时返回空串（前端退回通用卡片）。
     """
     candidates = _matching_candidates(tool_name=tool_name, operation_id=operation_id)
     if not candidates:
@@ -203,16 +174,11 @@ def resolve_card_key(*, tool_name: str = "", operation_id: str = "") -> str:
 def _matching_candidates(*, tool_name: str = "", operation_id: str = "") -> list[ToolCardSpec]:
     """按工具名/动作标识收集候选卡（不含 statuses 型）。
 
-    Parameters
-    ----------
-    tool_name:
-        工具名。
-    operation_id:
-        动作标识。
+    Args:
+        tool_name: 工具名。
+        operation_id: 动作标识。
 
-    Returns
-    -------
-    list[ToolCardSpec]
+    Returns:
         候选卡片。
     """
     by_tool: list[ToolCardSpec] = []
@@ -231,14 +197,10 @@ def status_cards(statuses: tuple[str, ...] = ()) -> list[str]:
 
     这类卡不绑具体工具，前端在内容卡都未命中、或工具处于特定状态时使用。
 
-    Parameters
-    ----------
-    statuses:
-        工具当前状态；空表示不按状态筛。
+    Args:
+        statuses: 工具当前状态；空表示不按状态筛。
 
-    Returns
-    -------
-    list[str]
+    Returns:
         匹配的卡片标识，按优先级倒序。
     """
     matches = [
@@ -264,10 +226,8 @@ def restore_registry(snapshot: Mapping[str, ToolCardSpec]) -> None:
     之后不还原，会让字母序靠后的测试文件看到被篡改的卡片集合——典型表现是
     「单独跑全绿、组合跑失败」的顺序依赖。用快照还原把影响限制在单个用例内。
 
-    Parameters
-    ----------
-    snapshot:
-        由 `registered_tool_cards()` 取得的只读视图（或其 dict 副本）。
+    Args:
+        snapshot: 由 `registered_tool_cards()` 取得的只读视图（或其 dict 副本）。
     """
     _REGISTRY.clear()
     _REGISTRY.update(snapshot)

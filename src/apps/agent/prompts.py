@@ -96,14 +96,10 @@ _SEPARATOR = "\n\n---\n\n"
 def render_system_prompt(profile) -> str:
     """渲染系统提示词，稳定内容在前。
 
-    Parameters
-    ----------
-    profile:
-        `AgentProfile`；只读它的属性，不修改。
+    Args:
+        profile: `AgentProfile`；只读它的属性，不修改。
 
-    Returns
-    -------
-    str
+    Returns:
         渲染结果。相同 profile 的稳定段保证逐字节一致。
     """
     stable = STABLE_RULES_PLAN if profile.mode in PLAN_LIKE_MODES else STABLE_RULES
@@ -154,15 +150,11 @@ def render_system_prompt(profile) -> str:
 def stable_prefix_length(prompt: str) -> int:
     """返回提示词中「稳定段」的字节长度，供测试断言缓存收益。
 
-    Parameters
-    ----------
-    prompt:
-        渲染后的提示词。
+    Args:
+        prompt: 渲染后的提示词。
 
-    Returns
-    -------
-    int
-        第一个分隔符之前（含分隔符）的长度；无分隔符时返回 0。
+    Returns:
+        int：第一个分隔符之前（含分隔符）的长度；无分隔符时返回 0。
     """
     index = prompt.find(_SEPARATOR)
     return index + len(_SEPARATOR) if index >= 0 else 0

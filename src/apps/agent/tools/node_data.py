@@ -30,22 +30,14 @@ MAX_NODES_PER_QUERY = 500
 class NodeSummary:
     """节点概览投影。
 
-    Attributes
-    ----------
-    node_id:
-        节点 UUID。
-    name:
-        节点名。
-    online:
-        是否在线。
-    group_ids:
-        所属分组 ID。
-    group_names:
-        所属分组（集群）名称，与 `group_ids` 同序对齐。
-    os_family:
-        操作系统族。
-    hostname:
-        节点主机名。
+    Attributes:
+        node_id: 节点 UUID。
+        name: 节点名。
+        online: 是否在线。
+        group_ids: 所属分组 ID。
+        group_names: 所属分组（集群）名称，与 `group_ids` 同序对齐。
+        os_family: 操作系统族。
+        hostname: 节点主机名。
     """
 
     node_id: str
@@ -60,16 +52,11 @@ class NodeSummary:
 def visible_nodes(user, *, scope_node_uuids: Sequence[str] | None = None) -> Sequence[Node]:
     """当前用户可见的节点（统一委托 ResourceAuthzService，SQL 索引下推）。
 
-    Parameters
-    ----------
-    user:
-        最终用户对象。
-    scope_node_uuids:
-        调用方声明的节点级收口；``None`` 表示未收口，空序列表示无可见节点。
+    Args:
+        user: 最终用户对象。
+        scope_node_uuids: 调用方声明的节点级收口；``None`` 表示未收口，空序列表示无可见节点。
 
-    Returns
-    -------
-    Sequence[Node]
+    Returns:
         可见节点查询集。
     """
     from src.apps.core.authz.resource import default_resource_authz_service
@@ -87,14 +74,10 @@ def visible_node_uuids(user) -> tuple[str, ...]:
 
     工具门控层预计算一次，避免每个工具各查一遍。
 
-    Parameters
-    ----------
-    user:
-        最终用户对象。
+    Args:
+        user: 最终用户对象。
 
-    Returns
-    -------
-    tuple[str, ...]
+    Returns:
         节点 UUID。
     """
     return tuple(
@@ -150,21 +133,14 @@ def list_nodes(
 ) -> dict[str, object]:
     """列出当前用户可见的节点。
 
-    Parameters
-    ----------
-    user:
-        最终用户对象。
-    online_only:
-        只返回在线节点。
-    limit:
-        条数上限。
-    scope_node_uuids:
-        调用方声明的节点级收口（API Key / MCP 实例资源范围）；``None`` 表示
-        未收口。收口在查询层生效，不是对结果的装饰性过滤。
+    Args:
+        user: 最终用户对象。
+        online_only: 只返回在线节点。
+        limit: 条数上限。
+        scope_node_uuids: 调用方声明的节点级收口（API Key / MCP 实例资源范围）；``None`` 表示
+            未收口。收口在查询层生效，不是对结果的装饰性过滤。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         含 `nodes` 列表与 `total`。
     """
     queryset = visible_nodes(user, scope_node_uuids=scope_node_uuids).select_related(
@@ -196,22 +172,15 @@ def list_nodes(
 def get_node_detail(user, node_uuid: str) -> dict[str, object]:
     """读取单个节点详情。
 
-    Parameters
-    ----------
-    user:
-        最终用户对象；归属校验在这里完成。
-    node_uuid:
-        节点 UUID。
+    Args:
+        user: 最终用户对象；归属校验在这里完成。
+        node_uuid: 节点 UUID。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         节点详情。
 
-    Raises
-    ------
-    PermissionError
-        节点不在当前用户可见范围内时抛出。
+    Raises:
+        PermissionError: 节点不在当前用户可见范围内时抛出。
     """
     from src.apps.node_manager.utils.node_cache import get_node_usage
 

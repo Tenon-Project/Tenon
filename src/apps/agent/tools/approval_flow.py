@@ -35,16 +35,11 @@ from src.util.logger import Log
 class ApprovalOutcome:
     """审批请求的创建结果。
 
-    Attributes
-    ----------
-    approved:
-        是否已批准（创建时恒为 False——批准发生在之后的某个时刻）。
-    approval_id:
-        审批主键；创建失败时为 None。
-    status:
-        当前状态（`pending`）。
-    reason:
-        未批准时的说明。
+    Attributes:
+        approved: 是否已批准（创建时恒为 False——批准发生在之后的某个时刻）。
+        approval_id: 审批主键；创建失败时为 None。
+        status: 当前状态（`pending`）。
+        reason: 未批准时的说明。
     """
 
     approved: bool
@@ -63,19 +58,13 @@ def has_approval(
     **高危与系统级操作永不命中**：`DANGER` 与 `SYSTEM` 均不允许通过
     会话记忆豁免。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        本次参数。
-    context:
-        运行上下文。
+    Args:
+        spec: 工具声明。
+        args: 本次参数。
+        context: 运行上下文。
 
-    Returns
-    -------
-    bool
-        可以免审批返回 True。
+    Returns:
+        bool：可以免审批返回 True。
     """
     risk_value = (
         spec.risk_level.value
@@ -153,23 +142,15 @@ def create_tool_approval(
 ) -> AgentApproval | None:
     """为一次工具调用创建审批记录（无过期时间）。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        已脱敏的参数。
-    context:
-        运行上下文。
-    requires_two_factor:
-        是否要求二次验证。
-    call_id_hint:
-        模型侧调用标识；落进审计行的 `call_id` 列，让消息内联结构与审计
-        投影能互相定位（前端审批卡的键也用它）。
+    Args:
+        spec: 工具声明。
+        args: 已脱敏的参数。
+        context: 运行上下文。
+        requires_two_factor: 是否要求二次验证。
+        call_id_hint: 模型侧调用标识；落进审计行的 `call_id` 列，让消息内联结构与审计
+            投影能互相定位（前端审批卡的键也用它）。
 
-    Returns
-    -------
-    AgentApproval | None
+    Returns:
         审批记录；缺少运行上下文无法建记录时返回 None（调用方应拒绝执行）。
     """
     if context.run_id is None:
@@ -218,12 +199,9 @@ def create_tool_approval(
 def _record_call_id(approval_id: int, call_id: str) -> None:
     """把模型侧调用标识写进审批元数据。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
-    call_id:
-        模型侧调用标识。
+    Args:
+        approval_id: 审批主键。
+        call_id: 模型侧调用标识。
     """
     approval = AgentApproval.objects.filter(pk=approval_id).only("id", "metadata").first()
     if approval is None:
@@ -308,22 +286,14 @@ async def request_approval(
     用户确认"），本轮以完整回答结束。用户决策后由
     `services/approval_resume.py` 续跑，把真实执行结果喂回模型。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        工具参数。
-    context:
-        运行上下文。
-    requires_two_factor:
-        是否要求二次验证。
-    call_id:
-        模型侧调用标识；恢复路径按它定位那次调用。
+    Args:
+        spec: 工具声明。
+        args: 工具参数。
+        context: 运行上下文。
+        requires_two_factor: 是否要求二次验证。
+        call_id: 模型侧调用标识；恢复路径按它定位那次调用。
 
-    Returns
-    -------
-    ApprovalOutcome
+    Returns:
         `approved=False` + `status=pending`；调用方据此返回"待审批"给模型，
         **不要**当作拒绝。
     """
@@ -419,17 +389,12 @@ async def request_approval(
 def approval_outcome_payload(outcome: ApprovalOutcome, spec: ToolSpec) -> dict[str, object]:
     """把待审批结果转成工具返回值。
 
-    Parameters
-    ----------
-    outcome:
-        审批结果。
-    spec:
-        工具声明。
+    Args:
+        outcome: 审批结果。
+        spec: 工具声明。
 
-    Returns
-    -------
-    dict[str, object]
-        供 LLM 阅读的说明。
+    Returns:
+        dict[str, object]：供 LLM 阅读的说明。
     """
     return {
         "approval_status": outcome.status,
@@ -452,15 +417,11 @@ def load_approved_record(approval_id: int | None) -> AgentApproval | None:
     委托。返回 `None` 表示审批不存在或未处于已批准状态（失败关闭：拿不到
     已批准记录就不签发任何委托）。
 
-    Parameters
-    ----------
-    approval_id:
-        审批主键。
+    Args:
+        approval_id: 审批主键。
 
-    Returns
-    -------
-    AgentApproval | None
-        已批准的记录，或 None。
+    Returns:
+        AgentApproval | None：已批准的记录，或 None。
     """
     if not approval_id:
         return None
@@ -473,15 +434,11 @@ def load_approved_record(approval_id: int | None) -> AgentApproval | None:
 def is_write_tool(spec: ToolSpec) -> bool:
     """是否为需要审批的写工具。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
+    Args:
+        spec: 工具声明。
 
-    Returns
-    -------
-    bool
-        非只读返回 True。
+    Returns:
+        bool：非只读返回 True。
     """
     return spec.risk_level is not RiskLevel.READ
 

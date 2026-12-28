@@ -41,16 +41,11 @@ ALLOWED_FILE_OPERATIONS = frozenset({
 class DispatchResult:
     """一次节点派发的结果。
 
-    Attributes
-    ----------
-    request_id:
-        请求标识，用于后续取结果。
-    status:
-        `dispatched`、`completed` 或 `pending`。
-    result:
-        节点返回的数据；未完成时为 None。
-    message:
-        状态说明。
+    Attributes:
+        request_id: 请求标识，用于后续取结果。
+        status: `dispatched`、`completed` 或 `pending`。
+        result: 节点返回的数据；未完成时为 None。
+        message: 状态说明。
     """
 
     request_id: str
@@ -62,24 +57,16 @@ class DispatchResult:
 def require_visible_node(user, node_uuid: str) -> str:
     """校验节点可见并返回规范化的 UUID。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    node_uuid:
-        节点 UUID。
+    Args:
+        user: 最终用户。
+        node_uuid: 节点 UUID。
 
-    Returns
-    -------
-    str
-        规范化的 UUID。
+    Returns:
+        str：规范化的 UUID。
 
-    Raises
-    ------
-    PermissionError
-        节点不可见时抛出。
-    ValueError
-        缺少 UUID 时抛出。
+    Raises:
+        PermissionError: 节点不可见时抛出。
+        ValueError: 缺少 UUID 时抛出。
     """
     normalized = str(node_uuid or "").strip()
     if not normalized:
@@ -149,28 +136,18 @@ def dispatch_file_action(
 ) -> DispatchResult:
     """在单个节点上执行文件操作。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    node_uuid:
-        目标节点。
-    operation:
-        文件操作名，见 `ALLOWED_FILE_OPERATIONS`。
-    payload:
-        操作参数（path 等）。
+    Args:
+        user: 最终用户。
+        node_uuid: 目标节点。
+        operation: 文件操作名，见 `ALLOWED_FILE_OPERATIONS`。
+        payload: 操作参数（path 等）。
 
-    Returns
-    -------
-    DispatchResult
+    Returns:
         派发结果；若节点已快速响应则直接带上结果。
 
-    Raises
-    ------
-    ValueError
-        操作名不在白名单时抛出。
-    PermissionError
-        节点不可见时抛出。
+    Raises:
+        ValueError: 操作名不在白名单时抛出。
+        PermissionError: 节点不可见时抛出。
     """
     normalized_operation = str(operation or "").strip()
     if normalized_operation not in ALLOWED_FILE_OPERATIONS:
@@ -228,32 +205,20 @@ def dispatch_node_command(
     通过 `src.apps.node_manager.rpc.command.exec_shell_single_collect` 同步
     调用 Go 网关 ``CommandService.ExecShellSingle`` 流式收集执行结果。
 
-    Parameters
-    ----------
-    user:
-        最终用户。
-    node_uuid:
-        目标节点。
-    command:
-        命令内容。
-    base_path:
-        执行目录。
-    timeout_seconds:
-        节点侧超时。
-    max_output_lines:
-        节点侧输出行数上限。
+    Args:
+        user: 最终用户。
+        node_uuid: 目标节点。
+        command: 命令内容。
+        base_path: 执行目录。
+        timeout_seconds: 节点侧超时。
+        max_output_lines: 节点侧输出行数上限。
 
-    Returns
-    -------
-    DispatchResult
+    Returns:
         派发结果。
 
-    Raises
-    ------
-    ValueError
-        命令为空时抛出。
-    PermissionError
-        节点不可见时抛出。
+    Raises:
+        ValueError: 命令为空时抛出。
+        PermissionError: 节点不可见时抛出。
     """
     normalized_command = str(command or "").strip()
     if not normalized_command:
@@ -332,14 +297,10 @@ def dispatch_node_command(
 def fetch_result(request_id: str) -> DispatchResult:
     """读取一次派发的结果。
 
-    Parameters
-    ----------
-    request_id:
-        派发时返回的标识。
+    Args:
+        request_id: 派发时返回的标识。
 
-    Returns
-    -------
-    DispatchResult
+    Returns:
         `completed` 带数据；未完成时 `pending` 且 `result` 为 None。
     """
     normalized = str(request_id or "").strip()

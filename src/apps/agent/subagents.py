@@ -38,21 +38,14 @@ from src.apps.agent.models import SubagentStatus
 class SubagentRole:
     """一个子代理角色。
 
-    Attributes
-    ----------
-    key:
-        角色标识；写入 `AgentSubagent.role_key`。
-    display_name:
-        展示名。
-    prompt:
-        角色提示词。这是子代理与父代理**唯一的视角差异来源**——它改变子代理
-        关注什么、如何判断，但不改变它能做什么。
-    allowed_tool_categories:
-        允许使用的工具分类；空表示不限。用于把"调研者"限制在只读分类。
-    max_risk_level:
-        允许的最高风险等级。子代理的风险上限**只能 ≤ 父代理**。
-    description:
-        给父代理看的说明：什么时候该派这个角色。
+    Attributes:
+        key: 角色标识；写入 `AgentSubagent.role_key`。
+        display_name: 展示名。
+        prompt: 角色提示词。这是子代理与父代理**唯一的视角差异来源**——它改变子代理
+            关注什么、如何判断，但不改变它能做什么。
+        allowed_tool_categories: 允许使用的工具分类；空表示不限。用于把"调研者"限制在只读分类。
+        max_risk_level: 允许的最高风险等级。子代理的风险上限**只能 ≤ 父代理**。
+        description: 给父代理看的说明：什么时候该派这个角色。
     """
 
     key: str
@@ -123,14 +116,10 @@ BUILTIN_ROLES: dict[str, SubagentRole] = {
 def role_for(key: str) -> SubagentRole:
     """取角色定义。
 
-    Parameters
-    ----------
-    key:
-        角色标识。
+    Args:
+        key: 角色标识。
 
-    Returns
-    -------
-    SubagentRole
+    Returns:
         对应的内置角色；未知名称抛出 ValueError。
     """
     value=str(key or "").strip()
@@ -159,19 +148,13 @@ SUBAGENT_FORBIDDEN_TOOLS: frozenset[str] = frozenset({
 class SubagentSpec:
     """一次委派的规格。
 
-    Attributes
-    ----------
-    role_key:
-        角色。
-    task:
-        委派任务。**必须自包含**：子代理看不到父对话，任务描述就是它的全部
-        输入。
-    inherit_history:
-        是否继承父会话的历史消息。默认 False（见模块 docstring 第 4 条）。
-    budget_tokens:
-        token 上限；0 表示不限。
-    metadata:
-        附加信息。
+    Attributes:
+        role_key: 角色。
+        task: 委派任务。**必须自包含**：子代理看不到父对话，任务描述就是它的全部
+            输入。
+        inherit_history: 是否继承父会话的历史消息。默认 False（见模块 docstring 第 4 条）。
+        budget_tokens: token 上限；0 表示不限。
+        metadata: 附加信息。
     """
 
     role_key: str
@@ -183,16 +166,13 @@ class SubagentSpec:
     def __post_init__(self) -> None:
         """校验任务描述与元数据。
 
-        Raises
-        ------
-        ValueError
-            任务为空或过短、或 metadata 不可 JSON 序列化时抛出。
+        Raises:
+            ValueError: 任务为空或过短、或 metadata 不可 JSON 序列化时抛出。
 
-        Notes
-        -----
-        metadata 会写进 `AgentSubagent.metadata`（JSONField）。若父代理传入
-        不可序列化的值（如异常对象），错误会在落库时才爆发并中断整次委派；
-        在这里提前试探能把错误归到"参数不合法"，而不是半路失败。
+        Notes:
+            metadata 会写进 `AgentSubagent.metadata`（JSONField）。若父代理传入
+            不可序列化的值（如异常对象），错误会在落库时才爆发并中断整次委派；
+            在这里提前试探能把错误归到"参数不合法"，而不是半路失败。
         """
         task = str(self.task or "").strip()
         if len(task) < 16:
@@ -222,16 +202,11 @@ def allowed_tools_for(
     2. 按角色的 `max_risk_level` 收紧风险上限
     3. **不因为角色而放宽父代理的权限**——子代理最多只能和父代理一样宽
 
-    Parameters
-    ----------
-    role:
-        角色定义。
-    parent_mode:
-        父代理的权限档位。
+    Args:
+        role: 角色定义。
+        parent_mode: 父代理的权限档位。
 
-    Returns
-    -------
-    tuple[str, ...]
+    Returns:
         允许的工具名。
     """
     from src.apps.agent.tools.modes import policy_for
@@ -265,28 +240,18 @@ def subagent_status_transition(
 ) -> str:
     """校验子代理状态迁移与递归深度。
 
-    Parameters
-    ----------
-    current:
-        当前状态。
-    target:
-        目标状态。
-    depth:
-        该子代理所处的递归深度（父代理为 0 时子代理为 1）。
-    max_depth:
-        允许的最大深度。
+    Args:
+        current: 当前状态。
+        target: 目标状态。
+        depth: 该子代理所处的递归深度（父代理为 0 时子代理为 1）。
+        max_depth: 允许的最大深度。
 
-    Returns
-    -------
-    str
+    Returns:
         校验通过的目标状态。
 
-    Raises
-    ------
-    ValueError
-        状态迁移非法时抛出。
-    PermissionError
-        超过递归深度时抛出。
+    Raises:
+        ValueError: 状态迁移非法时抛出。
+        PermissionError: 超过递归深度时抛出。
     """
     if depth > max_depth:
         raise PermissionError(

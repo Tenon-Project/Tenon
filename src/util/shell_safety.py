@@ -11,21 +11,15 @@ if TYPE_CHECKING:
 def validate_cluster_shell_command(shell: str, user: "User", *, enforce_for_agent: bool = False) -> None:
     """校验集群 Shell 命令是否允许执行。
 
-    Parameters
-    ----------
-    shell:
-        待执行的 Shell 命令。
-    user:
-        当前执行用户。
-    enforce_for_agent:
-        Agent 工具派发路径传 True：此时禁用命令列表对超级管理员同样
-        生效——Agent 执行的唯一合法身份就是超管，若沿用终端侧的超管
-        豁免，列表会形同虚设，而模型驱动的命令比人工终端更不可预期。
+    Args:
+        shell: 待执行的 Shell 命令。
+        user: 当前执行用户。
+        enforce_for_agent: Agent 工具派发路径传 True：此时禁用命令列表对超级管理员同样
+            生效——Agent 执行的唯一合法身份就是超管，若沿用终端侧的超管
+            豁免，列表会形同虚设，而模型驱动的命令比人工终端更不可预期。
 
-    Raises
-    ------
-    ValueError
-        命令为空或命中禁用命令列表。
+    Raises:
+        ValueError: 命令为空或命中禁用命令列表。
     """
     if not isinstance(shell, str) or not shell.strip():
         raise ValueError("参数不完整")

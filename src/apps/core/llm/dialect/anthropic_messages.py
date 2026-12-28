@@ -128,18 +128,12 @@ def decode_content(
 ) -> list[Part]:
     """解析 Anthropic 的 content 块数组。
 
-    Parameters
-    ----------
-    content:
-        字符串或块数组。
-    diagnostics:
-        无法表达的块追加说明。
-    path:
-        字段路径。
+    Args:
+        content: 字符串或块数组。
+        diagnostics: 无法表达的块追加说明。
+        path: 字段路径。
 
-    Returns
-    -------
-    list[Part]
+    Returns:
         规范化片段列表。
     """
     if content is None:
@@ -310,20 +304,14 @@ def decode_reasoning(body: Mapping[str, Any], diagnostics: list[Diagnostic]) -> 
 def decode_request(body: Mapping[str, Any]) -> tuple[Request, list[Diagnostic]]:
     """把 Anthropic Messages 请求体解码为 canonical 表示。
 
-    Parameters
-    ----------
-    body:
-        已解析的请求 JSON。
+    Args:
+        body: 已解析的请求 JSON。
 
-    Returns
-    -------
-    tuple[Request, list[Diagnostic]]
+    Returns:
         规范化请求与诊断。
 
-    Raises
-    ------
-    ConversionError
-        请求结构无法解析时抛出。
+    Raises:
+        ConversionError: 请求结构无法解析时抛出。
     """
     if not isinstance(body, Mapping):
         raise ConversionError("invalid_request", "请求体必须是 JSON 对象")
@@ -410,16 +398,11 @@ def _decode_response_format(body: Mapping[str, Any]) -> ResponseFormat | None:
 def encode_content(parts: tuple[Part, ...], diagnostics: list[Diagnostic]) -> list[dict[str, Any]]:
     """把 canonical 片段编码为 Anthropic content 块数组。
 
-    Parameters
-    ----------
-    parts:
-        待编码片段。
-    diagnostics:
-        无法表达的片段追加说明。
+    Args:
+        parts: 待编码片段。
+        diagnostics: 无法表达的片段追加说明。
 
-    Returns
-    -------
-    list[dict[str, Any]]
+    Returns:
         Anthropic content 块。
     """
     blocks: list[dict[str, Any]] = []
@@ -485,24 +468,16 @@ def encode_request(
 ) -> tuple[dict[str, Any], list[Diagnostic]]:
     """把 canonical 请求编码为 Anthropic Messages 请求体。
 
-    Parameters
-    ----------
-    request:
-        规范化请求。
-    model:
-        目标模型名；为空时用 `request.model`。
-    stream:
-        是否流式；None 时沿用 `request.stream`。
+    Args:
+        request: 规范化请求。
+        model: 目标模型名；为空时用 `request.model`。
+        stream: 是否流式；None 时沿用 `request.stream`。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic]]
+    Returns:
         请求体与诊断。
 
-    Raises
-    ------
-    ConversionError
-        请求无法用 Anthropic 格式表达时抛出。
+    Raises:
+        ConversionError: 请求无法用 Anthropic 格式表达时抛出。
     """
     diagnostics: list[Diagnostic] = []
     target_model = model or request.model
@@ -655,14 +630,10 @@ def encode_request(
 def decode_response(body: Mapping[str, Any]) -> tuple[Response, list[Diagnostic]]:
     """把 Anthropic Messages 响应体解码为 canonical 表示。
 
-    Parameters
-    ----------
-    body:
-        已解析的响应 JSON。
+    Args:
+        body: 已解析的响应 JSON。
 
-    Returns
-    -------
-    tuple[Response, list[Diagnostic]]
+    Returns:
         规范化响应与诊断。
     """
     diagnostics: list[Diagnostic] = []
@@ -694,14 +665,10 @@ def decode_response(body: Mapping[str, Any]) -> tuple[Response, list[Diagnostic]
 def encode_response(response: Response) -> tuple[dict[str, Any], list[Diagnostic]]:
     """把 canonical 响应编码为 Anthropic Messages 响应体。
 
-    Parameters
-    ----------
-    response:
-        规范化响应。
+    Args:
+        response: 规范化响应。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic]]
+    Returns:
         响应体与诊断。
     """
     diagnostics: list[Diagnostic] = []

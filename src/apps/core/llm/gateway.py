@@ -77,22 +77,15 @@ def resolve_provider(
 ) -> ResolvedProvider:
     """解析本次请求要用的供应商与模型。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识；为空表示用默认供应商。
-    model_name:
-        模型名；为空表示用该供应商目录里的首个启用模型。
+    Args:
+        provider_key: 供应商标识；为空表示用默认供应商。
+        model_name: 模型名；为空表示用该供应商目录里的首个启用模型。
 
-    Returns
-    -------
-    ResolvedProvider
+    Returns:
         解析结果（不含明文凭据）。
 
-    Raises
-    ------
-    LLMGatewayError
-        未配置任何供应商、指定供应商不可用、或模型不可用时抛出。
+    Raises:
+        LLMGatewayError: 未配置任何供应商、指定供应商不可用、或模型不可用时抛出。
     """
     key = str(provider_key or "").strip()
     if key:
@@ -133,26 +126,17 @@ def build_model(
     这是网关对外的核心入口：返回的模型已经套好限流/重试/计量，调用方直接
     `build_ops_agent(result.model)` 即可，不需要也不应该再碰协议细节。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识；为空用默认供应商。
-    model_name:
-        模型名；为空用供应商目录首个启用模型。
-    purpose:
-        调用用途，仅用于计量与日志。
-    model_settings:
-        透传给适配器的额外参数（如 thinking_mode）。
+    Args:
+        provider_key: 供应商标识；为空用默认供应商。
+        model_name: 模型名；为空用供应商目录首个启用模型。
+        purpose: 调用用途，仅用于计量与日志。
+        model_settings: 透传给适配器的额外参数（如 thinking_mode）。
 
-    Returns
-    -------
-    ModelBuildResult
+    Returns:
         模型对象与解析信息。
 
-    Raises
-    ------
-    LLMGatewayError
-        供应商/模型不可用、凭据缺失或适配器构建失败时抛出。
+    Raises:
+        LLMGatewayError: 供应商/模型不可用、凭据缺失或适配器构建失败时抛出。
     """
     resolved = resolve_provider(provider_key, model_name)
     provider = LLMProviderRepository.get(resolved.provider_key)
@@ -203,10 +187,8 @@ def list_available_models() -> list[dict[str, object]]:
     每个「供应商 + 模型」是一条独立选项：一个供应商可以挂多个模型，
     用户选择的是模型，而不是供应商。
 
-    Returns
-    -------
-    list[dict[str, object]]
-        只含展示所需字段；绝不含 base_url 或凭据。
+    Returns:
+        list[dict[str, object]]：只含展示所需字段；绝不含 base_url 或凭据。
     """
     items: list[dict[str, object]] = []
     for provider in LLMProviderRepository.list_enabled():
@@ -255,20 +237,14 @@ def discover_models(provider_key: str) -> dict[str, object]:
     这是「在线发现」能力：与供应商目录里手工维护的条目互补，
     管理员拉取后可一键并入目录。
 
-    Parameters
-    ----------
-    provider_key:
-        供应商标识。
+    Args:
+        provider_key: 供应商标识。
 
-    Returns
-    -------
-    dict[str, object]
-        ``{"ok": bool, "models": [{name, display_name}], "message": str}``。
+    Returns:
+        dict[str, object]：``{"ok": bool, "models": [{name, display_name}], "message": str}``。
 
-    Raises
-    ------
-    LLMGatewayError
-        供应商不存在或凭据不可用时抛出。
+    Raises:
+        LLMGatewayError: 供应商不存在或凭据不可用时抛出。
     """
     provider = LLMProviderRepository.get(provider_key)
     if provider is None:

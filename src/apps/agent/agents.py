@@ -81,10 +81,8 @@ class AgentProfile:
     def record_tool_call(self, entry: dict[str, object]) -> None:
         """登记一条工具调用，供运行结束时内联进助手消息。
 
-        Parameters
-        ----------
-        entry:
-            内联工具调用记录（见 `_tool_call_entry`）。
+        Args:
+            entry: 内联工具调用记录（见 `_tool_call_entry`）。
         """
         self.tool_call_log.append(dict(entry))
 
@@ -94,10 +92,8 @@ class AgentProfile:
         取出后清空：同一次运行的落库只应发生一次，重复写入会把同一批
         工具卡在消息里复制成两份。
 
-        Returns
-        -------
-        list[dict[str, object]]
-            本次累积的工具调用记录。
+        Returns:
+            list[dict[str, object]]：本次累积的工具调用记录。
         """
         entries = [dict(item) for item in self.tool_call_log]
         self.tool_call_log.clear()
@@ -112,12 +108,9 @@ class AgentProfile:
         失败只记日志、不向上传播：实时事件是体验增强，不能因为一次广播
         失败就打断工具执行本身。
 
-        Parameters
-        ----------
-        event_type:
-            事件类型（`EventType.TOOL_CALL_STARTED` / `TOOL_CALL_FINISHED`）。
-        payload:
-            事件载荷；字段与前端 `tool_call` 事件对齐。
+        Args:
+            event_type: 事件类型（`EventType.TOOL_CALL_STARTED` / `TOOL_CALL_FINISHED`）。
+            payload: 事件载荷；字段与前端 `tool_call` 事件对齐。
         """
         sink = self.event_sink
         if sink is None:
@@ -176,9 +169,7 @@ class AgentProfile:
     def to_tool_context(self) -> ToolContext:
         """转换成工具执行上下文。
 
-        Returns
-        -------
-        ToolContext
+        Returns:
             工具可用的上下文；用户对象缺失时 `user` 为 None，工具内部
             的权限过滤会因查不到数据而拒绝，不会误放行。
         """
@@ -213,14 +204,10 @@ def select_tools(*, mode: str) -> tuple[ToolSpec, ...]:
     计划档位的提示词要求"只出方案不执行"，但两者能用同一批只读工具看清
     现状——没有只读工具的计划模式只能凭空猜。
 
-    Parameters
-    ----------
-    mode:
-        权限档位。
+    Args:
+        mode: 权限档位。
 
-    Returns
-    -------
-    tuple[ToolSpec, ...]
+    Returns:
         可用工具声明。
     """
     from src.apps.agent.tools.modes import policy_for
@@ -251,16 +238,11 @@ def _permission_denial(spec: ToolSpec, profile: AgentProfile) -> Mapping[str, ob
     插件贡献的工具尤其需要这道检查，否则插件可以在声明里写权限但在宿主
     侧完全不生效。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    profile:
-        当前运行画像（含最终用户）。
+    Args:
+        spec: 工具声明。
+        profile: 当前运行画像（含最终用户）。
 
-    Returns
-    -------
-    Mapping[str, object] | None
+    Returns:
         拒绝载荷；有权限或无需权限时返回 None。
     """
     if profile.skill_state.allowed_tool_names is not None and spec.name not in profile.skill_state.allowed_tool_names and spec.name not in SKILL_CONTROL_TOOLS:
@@ -308,23 +290,15 @@ async def _record_denial(
     拒绝分两类（无权限 / 档位不允许），都发生在 `execute_tool` 之外，
     因此需要单独补一条投影——否则安全审计看不到"谁尝试了什么但被挡住"。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        本次参数（脱敏后落库）。
-    context:
-        运行上下文。
-    denial:
-        拒绝载荷，含 `error` 说明。
-    call_id:
-        模型侧调用标识。
+    Args:
+        spec: 工具声明。
+        args: 本次参数（脱敏后落库）。
+        context: 运行上下文。
+        denial: 拒绝载荷，含 `error` 说明。
+        call_id: 模型侧调用标识。
 
-    Returns
-    -------
-    int | None
-        投影行主键；写入失败时为 None。
+    Returns:
+        int | None：投影行主键；写入失败时为 None。
     """
     from asgiref.sync import sync_to_async
 
@@ -384,29 +358,18 @@ def _tool_call_entry(
     `started_at` 把卡片放回它被调用的位置（而不是统一排在答案末尾），
     实时流与刷新恢复因此呈现同一份时间线。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    call_id:
-        模型侧调用标识。
-    args:
-        调用参数（已脱敏）。
-    status:
-        结果状态（completed / denied / failed / timeout）。
-    result:
-        结果载荷；不传时不写该键。
-    error:
-        错误说明。
-    started_at:
-        调用开始时刻（ISO 8601）；缺省不写。
-    finished_at:
-        调用结束时刻（ISO 8601）；缺省不写。
+    Args:
+        spec: 工具声明。
+        call_id: 模型侧调用标识。
+        args: 调用参数（已脱敏）。
+        status: 结果状态（completed / denied / failed / timeout）。
+        result: 结果载荷；不传时不写该键。
+        error: 错误说明。
+        started_at: 调用开始时刻（ISO 8601）；缺省不写。
+        finished_at: 调用结束时刻（ISO 8601）；缺省不写。
 
-    Returns
-    -------
-    dict[str, object]
-        供消息 `tool_calls` 字段使用的内联记录。
+    Returns:
+        dict[str, object]：供消息 `tool_calls` 字段使用的内联记录。
     """
     entry: dict[str, object] = {
         "tool_call_id": call_id,
@@ -444,24 +407,15 @@ async def _record_and_emit_tool_call(
     前者供运行结束写进消息、刷新后恢复，后者让前端在调用发生的当下就更新
     卡片状态。放一个函数里保证两者用同一份状态与载荷，不会漂移。
 
-    Parameters
-    ----------
-    profile:
-        本次运行的画像（事件出口挂在上面）。
-    spec:
-        工具声明。
-    call_id:
-        模型侧调用标识；前端按它把 started / finished / 落库记录串成一张卡。
-    args:
-        调用参数。
-    status:
-        终态（`ToolCallStatus.*` 常量）。
-    result:
-        结果载荷；不传时不写。
-    error:
-        错误说明。
-    started_at:
-        调用开始时刻；写进落库记录供历史投影定位卡片位置。
+    Args:
+        profile: 本次运行的画像（事件出口挂在上面）。
+        spec: 工具声明。
+        call_id: 模型侧调用标识；前端按它把 started / finished / 落库记录串成一张卡。
+        args: 调用参数。
+        status: 终态（`ToolCallStatus.*` 常量）。
+        result: 结果载荷；不传时不写。
+        error: 错误说明。
+        started_at: 调用开始时刻；写进落库记录供历史投影定位卡片位置。
     """
     from datetime import datetime as dt_datetime, timezone as dt_timezone
 
@@ -497,14 +451,10 @@ def _make_tool_function(spec: ToolSpec):
     声明里手写的 schema（它是给 LLM 看的权威描述），这里让函数接受单个
     `**kwargs` 并在内部按声明的属性名取值。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
+    Args:
+        spec: 工具声明。
 
-    Returns
-    -------
-    Callable
+    Returns:
         供 `Agent(tools=[...])` 使用的函数。
     """
     async def _invoke(ctx: RunContext[AgentProfile], **kwargs) -> Mapping[str, object]:
@@ -707,12 +657,9 @@ def _prepare_tool_definition(spec: ToolSpec):
 def _register_tools(agent: Agent, specs: Sequence[ToolSpec]) -> None:
     """把工具注册到 Agent。
 
-    Parameters
-    ----------
-    agent:
-        目标 Agent。
-    specs:
-        要注册的工具。
+    Args:
+        agent: 目标 Agent。
+        specs: 要注册的工具。
     """
     for spec in specs:
         if spec.handler is None:
@@ -742,22 +689,15 @@ def build_agent(
 ) -> tuple[Agent[AgentProfile, str], AgentProfile]:
     """构建一个带工具的 Agent。
 
-    Parameters
-    ----------
-    model:
-        已由网关构建并套好横切能力的模型对象。
-    profile:
-        用户画像，含权限档位，供提示词渲染与工具门控使用。
-    role_prompt:
-        角色提示词（子代理用）。**只改变视角，不改变权限**：权限仍由
-        `profile.mode` 与工具声明决定。
-    allowed_tool_names:
-        允许注册的工具名子集；None 表示按档位给全部。用于把子代理限制在
-        角色允许的分类内（`subagents.allowed_tools_for` 的结果）。
+    Args:
+        model: 已由网关构建并套好横切能力的模型对象。
+        profile: 用户画像，含权限档位，供提示词渲染与工具门控使用。
+        role_prompt: 角色提示词（子代理用）。**只改变视角，不改变权限**：权限仍由
+            `profile.mode` 与工具声明决定。
+        allowed_tool_names: 允许注册的工具名子集；None 表示按档位给全部。用于把子代理限制在
+            角色允许的分类内（`subagents.allowed_tools_for` 的结果）。
 
-    Returns
-    -------
-    tuple[Agent[AgentProfile, str], AgentProfile]
+    Returns:
         Agent 与**应当传给 `run_stream(deps=...)` 的画像**。第二个返回值
         带上了构建期才知道的输入（工具数、角色提示词），调用方必须用它
         而不是原始 profile——否则渲染出的提示词会缺这两项。
@@ -806,18 +746,12 @@ def _profile_with_render_inputs(
 ) -> AgentProfile:
     """把渲染所需但来自构建期的输入并进画像。
 
-    Parameters
-    ----------
-    profile:
-        原始画像。
-    tool_count:
-        本次注册的工具数。
-    role_prompt:
-        角色提示词（子代理用）。
+    Args:
+        profile: 原始画像。
+        tool_count: 本次注册的工具数。
+        role_prompt: 角色提示词（子代理用）。
 
-    Returns
-    -------
-    AgentProfile
+    Returns:
         带渲染输入的画像；用于替换 `run_stream(..., deps=...)` 的取值。
     """
     if profile.tool_count == tool_count and profile.role_prompt == role_prompt:
@@ -854,16 +788,11 @@ def _profile_with_render_inputs(
 def build_plan_agent(model: Any, profile: AgentProfile) -> Agent[AgentProfile, str]:
     """构建计划模式 Agent（只给只读工具，只出方案）。
 
-    Parameters
-    ----------
-    model:
-        模型对象。
-    profile:
-        用户画像；档位会被强制为 `plan`。
+    Args:
+        model: 模型对象。
+        profile: 用户画像；档位会被强制为 `plan`。
 
-    Returns
-    -------
-    tuple[Agent[AgentProfile, str], AgentProfile]
+    Returns:
         计划模式 Agent 与应传给 `run_stream(deps=...)` 的画像。
     """
     # 用直接构造而不是 `of`：`of` 的签名不含 `tool_call_log`，而这里必须
@@ -902,18 +831,12 @@ def build_agent_for_mode(
 ) -> tuple[Agent[AgentProfile, str], AgentProfile]:
     """按会话模式选择 Agent。
 
-    Parameters
-    ----------
-    mode:
-        build / plan。
-    model:
-        模型对象。
-    profile:
-        用户画像。
+    Args:
+        mode: build / plan。
+        model: 模型对象。
+        profile: 用户画像。
 
-    Returns
-    -------
-    tuple[Agent[AgentProfile, str], AgentProfile]
+    Returns:
         对应模式的 Agent 与应传给 `run_stream(deps=...)` 的画像。
     """
     if str(mode or "").strip() == "plan":

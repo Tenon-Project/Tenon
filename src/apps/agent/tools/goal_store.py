@@ -29,16 +29,11 @@ from src.apps.agent.models import AgentGoal, GoalStatus, AgentSession, SessionSt
 class GoalView:
     """目标的只读投影。
 
-    Attributes
-    ----------
-    goal_id / objective / status / success_criteria:
-        基本字段。
-    blocked_reason:
-        进入 BLOCKED 的原因。
-    budget / consumed:
-        预算与已用量的字典。
-    remaining_ratio:
-        剩余预算比例（各维度取最小者，0~1）；无预算时为 None。
+    Attributes:
+        goal_id / objective / status / success_criteria: 基本字段。
+        blocked_reason: 进入 BLOCKED 的原因。
+        budget / consumed: 预算与已用量的字典。
+        remaining_ratio: 剩余预算比例（各维度取最小者，0~1）；无预算时为 None。
     """
 
     goal_id: int
@@ -82,35 +77,23 @@ def create_goal(
 ) -> AgentGoal:
     """创建目标。
 
-    Parameters
-    ----------
-    user:
-        归属用户。
-    session_id:
-        发起会话；目标可以跨会话继续，但要有起点。
-    objective:
-        目标描述。
-    success_criteria:
-        完成判定标准。
-    budget_tokens / budget_seconds / budget_cost_micros:
-        预算上限；0 表示不限。
-    idempotency_key:
-        幂等键。
+    Args:
+        user: 归属用户。
+        session_id: 发起会话；目标可以跨会话继续，但要有起点。
+        objective: 目标描述。
+        success_criteria: 完成判定标准。
+        budget_tokens / budget_seconds / budget_cost_micros: 预算上限；0 表示不限。
+        idempotency_key: 幂等键。
 
-    Returns
-    -------
-    AgentGoal
+    Returns:
         新建目标。
 
-    Raises
-    ------
-    ValueError
-        目标描述或完成标准为空时抛出。
+    Raises:
+        ValueError: 目标描述或完成标准为空时抛出。
 
-    Notes
-    -----
-    完成标准必填：没有明确标准的目标会以"感觉做完了"收场，这是目标
-    管理最常见的失败方式。
+    Notes:
+        完成标准必填：没有明确标准的目标会以"感觉做完了"收场，这是目标
+        管理最常见的失败方式。
     """
     text = str(objective or "").strip()
     if not text:
@@ -147,10 +130,8 @@ def create_goal(
 def get_goal(user, goal_id: int) -> AgentGoal:
     """按主键取目标并校验归属。
 
-    Raises
-    ------
-    ValueError
-        目标不存在或不属于该用户（同一错误，不泄露存在性）。
+    Raises:
+        ValueError: 目标不存在或不属于该用户（同一错误，不泄露存在性）。
     """
     record = AgentGoal.objects.filter(pk=goal_id, user=user).first()
     if record is None:
@@ -161,18 +142,12 @@ def get_goal(user, goal_id: int) -> AgentGoal:
 def list_goals(user, *, status: str = "", limit: int = 30, session_id: int | None = None) -> list[AgentGoal]:
     """列出当前用户的目标。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    status:
-        状态过滤；空串表示全部。
-    limit:
-        条数上限。
+    Args:
+        user: 当前用户。
+        status: 状态过滤；空串表示全部。
+        limit: 条数上限。
 
-    Returns
-    -------
-    list[AgentGoal]
+    Returns:
         按创建时间倒序。
     """
     query = AgentGoal.objects.filter(user=user)
@@ -203,28 +178,18 @@ def transition_goal(
     - blocked → active（解除阻塞继续）/ abandoned
     - 终态（completed / abandoned）不可再迁移
 
-    Parameters
-    ----------
-    user:
-        当前用户；归属校验在事务内完成。
-    goal_id:
-        目标主键。
-    target:
-        目标状态。
-    blocked_reason:
-        进入 BLOCKED 的原因。
-    result_summary:
-        完成时的结果摘要（写入 metadata）。
+    Args:
+        user: 当前用户；归属校验在事务内完成。
+        goal_id: 目标主键。
+        target: 目标状态。
+        blocked_reason: 进入 BLOCKED 的原因。
+        result_summary: 完成时的结果摘要（写入 metadata）。
 
-    Returns
-    -------
-    AgentGoal
+    Returns:
         更新后的目标。
 
-    Raises
-    ------
-    ValueError
-        状态未知或迁移非法时抛出。
+    Raises:
+        ValueError: 状态未知或迁移非法时抛出。
     """
     if target not in GoalStatus.ALL:
         raise ValueError(
@@ -286,24 +251,16 @@ def consume_budget(
     用 `F()` 原子递增：并发消费时读改写会丢更新，目标会"少记"消耗，
     预算上限就形同虚设。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    goal_id:
-        目标主键。
-    tokens / seconds / cost_micros:
-        本次新增消耗。
+    Args:
+        user: 当前用户。
+        goal_id: 目标主键。
+        tokens / seconds / cost_micros: 本次新增消耗。
 
-    Returns
-    -------
-    AgentGoal
+    Returns:
         更新后的目标；超预算时 status 为 BLOCKED。
 
-    Raises
-    ------
-    ValueError
-        目标不存在、已终态或已阻塞时抛出。
+    Raises:
+        ValueError: 目标不存在、已终态或已阻塞时抛出。
     """
     with transaction.atomic():
         record = (
@@ -370,14 +327,10 @@ def record_session_usage(user_id:int,session_id:int,*,occurred_at:datetime | Non
 def view_of(record: AgentGoal) -> GoalView:
     """构造目标的只读投影。
 
-    Parameters
-    ----------
-    record:
-        目标实例。允许未保存实例（`pk=None`）——投影不该要求先落库。
+    Args:
+        record: 目标实例。允许未保存实例（`pk=None`）——投影不该要求先落库。
 
-    Returns
-    -------
-    GoalView
+    Returns:
         投影；含剩余预算比例。
     """
     budget = {

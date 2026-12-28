@@ -27,16 +27,11 @@ _ALLOWED_ACTION_KINDS = ("navigate", "highlight", "focus")
 def _tool_search_help(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """检索当前用户有权查看的系统与插件文档。
 
-    Parameters
-    ----------
-    args:
-        `query`（必填）与 `limit`（可选，默认 4）。
-    context:
-        运行上下文；用 `user_id` 作为检索权限边界。
+    Args:
+        args: `query`（必填）与 `limit`（可选，默认 4）。
+        context: 运行上下文；用 `user_id` 作为检索权限边界。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         命中列表与检索摘要。
     """
     from src.apps.core.help.service import search_help_for_user

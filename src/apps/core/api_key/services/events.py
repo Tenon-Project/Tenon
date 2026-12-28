@@ -71,10 +71,8 @@ def publish_revoke_event(
 def register_subscribers(bus: DomainEventBus) -> None:
     """按约定对称装配订阅（当前 api_key 域无内部订阅，占位保留）。
 
-    Parameters
-    ----------
-    bus:
-        事件总线实例（``default_event_bus``），鸭子接口 ``subscribe``。
+    Args:
+        bus: 事件总线实例（``default_event_bus``），鸭子接口 ``subscribe``。
     """
     # 预留：监听 user_manager 主体禁用事件 → 失效该主体名下凭据 token 状态。
     # 暂不订阅：主体禁用由 parse_token 的 key 状态复核兜底（≤10s TTL）。

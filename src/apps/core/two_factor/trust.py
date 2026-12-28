@@ -42,15 +42,11 @@ MAX_TRUST_HOURS_DEFAULT = 4
 def _cache_key(user_id: int) -> str:
     """信任窗的缓存键。
 
-    Parameters
-    ----------
-    user_id:
-        用户主键。
+    Args:
+        user_id: 用户主键。
 
-    Returns
-    -------
-    str
-        缓存键。
+    Returns:
+        str：缓存键。
     """
     return f"{CACHE_PREFIX_TWO_FACTOR_TRUST}{int(user_id)}"
 
@@ -71,10 +67,8 @@ def max_trust_seconds() -> int:
     设置不可用或非法时回落到默认上限——**不回落到 0**：把配置读取失败
     解释成"禁用信任窗"会让功能在配置异常时静默消失。
 
-    Returns
-    -------
-    int
-        最大窗口秒数；0 表示禁用。
+    Returns:
+        int：最大窗口秒数；0 表示禁用。
     """
     hours: int | None = None
     try:
@@ -111,10 +105,8 @@ def _stored_max_hours() -> int | None:
     只在配置服务未初始化时起兜底作用（见 `max_trust_seconds`）。任何异常
     都吞掉并返回 None——调用方会用默认值，而不是让验证流程失败。
 
-    Returns
-    -------
-    int | None
-        库中显式配置的小时数；没有该行或读取失败时为 None。
+    Returns:
+        int | None：库中显式配置的小时数；没有该行或读取失败时为 None。
     """
     try:
         from src.apps.setting.models import Settings
@@ -130,15 +122,11 @@ def _stored_max_hours() -> int | None:
 def resolve_grant_seconds(requested: object) -> int:
     """把用户请求的窗口时长收敛到允许范围内。
 
-    Parameters
-    ----------
-    requested:
-        客户端传来的秒数；非法值时用默认窗口。
+    Args:
+        requested: 客户端传来的秒数；非法值时用默认窗口。
 
-    Returns
-    -------
-    int
-        实际可授予的秒数；0 表示不授予（禁用或用户选了"仅本次"）。
+    Returns:
+        int：实际可授予的秒数；0 表示不授予（禁用或用户选了"仅本次"）。
     """
     limit = max_trust_seconds()
     if limit <= 0:
@@ -166,17 +154,12 @@ def resolve_grant_seconds(requested: object) -> int:
 def grant_trust(user_id: int, *, seconds: int) -> int:
     """在验证成功后登记信任窗。
 
-    Parameters
-    ----------
-    user_id:
-        通过验证的用户。
-    seconds:
-        窗口时长；0 时不写（仅本次操作生效）。
+    Args:
+        user_id: 通过验证的用户。
+        seconds: 窗口时长；0 时不写（仅本次操作生效）。
 
-    Returns
-    -------
-    int
-        实际写入的窗口秒数。
+    Returns:
+        int：实际写入的窗口秒数。
     """
     if seconds <= 0 or not user_id:
         return 0
@@ -188,15 +171,11 @@ def grant_trust(user_id: int, *, seconds: int) -> int:
 def trust_active(user_id: int) -> bool:
     """当前用户是否处于信任窗内。
 
-    Parameters
-    ----------
-    user_id:
-        用户主键。
+    Args:
+        user_id: 用户主键。
 
-    Returns
-    -------
-    bool
-        窗内返回 True；读不到或已过期返回 False（fail-closed）。
+    Returns:
+        bool：窗内返回 True；读不到或已过期返回 False（fail-closed）。
     """
     if not user_id:
         return False
@@ -216,10 +195,8 @@ def trust_active(user_id: int) -> bool:
 def revoke_trust(user_id: int) -> None:
     """撤销某用户的信任窗（解绑 2FA、改密、管理员强制下线时调用）。
 
-    Parameters
-    ----------
-    user_id:
-        用户主键。
+    Args:
+        user_id: 用户主键。
     """
     if not user_id:
         return
@@ -232,15 +209,11 @@ def revoke_trust(user_id: int) -> None:
 def trust_remaining(user_id: int) -> int:
     """信任窗剩余秒数，供前端展示"免验证剩余时间"。
 
-    Parameters
-    ----------
-    user_id:
-        用户主键。
+    Args:
+        user_id: 用户主键。
 
-    Returns
-    -------
-    int
-        剩余秒数；无窗口时为 0。
+    Returns:
+        int：剩余秒数；无窗口时为 0。
     """
     if not user_id:
         return 0

@@ -58,12 +58,9 @@ class AnswerBox:
     `resolve_answer` 由 consumer 在事件循环线程里调用。`asyncio.Event`
     不能跨线程 set，用它会导致答案永远唤不醒等待方。
 
-    Attributes
-    ----------
-    event:
-        答案到达时置位（线程安全）。
-    answers:
-        用户回答；未回答时为空 dict。
+    Attributes:
+        event: 答案到达时置位（线程安全）。
+        answers: 用户回答；未回答时为空 dict。
     """
 
     event: threading.Event = field(default_factory=threading.Event)
@@ -82,17 +79,12 @@ def resolve_answer(request_id: str, answers: Mapping[str, str]) -> dict[str, obj
     - 阻塞：唤醒进程内等待者
     - 异步：把答案落库（`AgentQuestion.status → answered`），供后续 run 读取
 
-    Parameters
-    ----------
-    request_id:
-        提问标识。
-    answers:
-        问题 id → 用户回答。
+    Args:
+        request_id: 提问标识。
+        answers: 问题 id → 用户回答。
 
-    Returns
-    -------
-    dict[str, object]
-        含 `delivered`（是否唤醒了等待者）与 `mode`（`blocking` / `deferred`）。
+    Returns:
+        dict[str, object]：含 `delivered`（是否唤醒了等待者）与 `mode`（`blocking` / `deferred`）。
     """
     normalized = {str(key): str(value) for key, value in answers.items()}
 
@@ -125,20 +117,14 @@ def _new_request_id() -> str:
 def _validate_questions(raw: object) -> list[dict[str, object]]:
     """校验问题结构。
 
-    Parameters
-    ----------
-    raw:
-        模型传来的 `questions` 数组。
+    Args:
+        raw: 模型传来的 `questions` 数组。
 
-    Returns
-    -------
-    list[dict[str, object]]
-        规范化后的问题。
+    Returns:
+        list[dict[str, object]]：规范化后的问题。
 
-    Raises
-    ------
-    ValueError
-        结构不合法时抛出。
+    Raises:
+        ValueError: 结构不合法时抛出。
     """
     if not isinstance(raw, list) or not raw:
         raise ValueError("必须提供至少 1 个问题")
@@ -193,15 +179,11 @@ def _next_inline_option(question: Mapping[str, object]) -> str:
     优先取第一个选项：模型给的选项顺序通常已按推荐度排列。没有选项时
     返回空串——此时模型应自己写一个假设。
 
-    Parameters
-    ----------
-    question:
-        规范化后的问题。
+    Args:
+        question: 规范化后的问题。
 
-    Returns
-    -------
-    str
-        默认假设；无选项时为空串。
+    Returns:
+        str：默认假设；无选项时为空串。
     """
     options = question.get("options")
     if isinstance(options, list) and options:
@@ -214,17 +196,12 @@ def _next_inline_option(question: Mapping[str, object]) -> str:
 def _persist_deferred_answer(request_id: str, answers: dict[str, str]) -> object | None:
     """把异步提问的答案落库。
 
-    Parameters
-    ----------
-    request_id:
-        提问标识。
-    answers:
-        回答。
+    Args:
+        request_id: 提问标识。
+        answers: 回答。
 
-    Returns
-    -------
-    object | None
-        落库成功返回记录；不是异步提问或已结算时返回 None。
+    Returns:
+        object | None：落库成功返回记录；不是异步提问或已结算时返回 None。
     """
     from django.utils import timezone
 
@@ -259,18 +236,12 @@ def _record_question(
     阻塞与异步都落库：阻塞的用于审计（谁在什么时候问了什么、答了什么），
     异步的用于后续 run 读取答案。
 
-    Parameters
-    ----------
-    context:
-        运行上下文。
-    request_id:
-        提问标识。
-    questions:
-        规范化后的问题。
-    deferred:
-        是否异步。
-    assumed:
-        异步模式下的先行假设。
+    Args:
+        context: 运行上下文。
+        request_id: 提问标识。
+        questions: 规范化后的问题。
+        deferred: 是否异步。
+        assumed: 异步模式下的先行假设。
     """
     from datetime import timedelta
 
@@ -307,17 +278,12 @@ async def _run_sync(func, /, *args, **kwargs):
     同步的 ORM 调用与 `send_to_group_sync` 在事件循环线程里都会报错。
     统一走 `sync_to_async` 让两种环境行为一致。
 
-    Parameters
-    ----------
-    func:
-        同步函数。
-    *args / **kwargs:
-        转发给 `func` 的参数。
+    Args:
+        func: 同步函数。
+        *args / **kwargs: 转发给 `func` 的参数。
 
-    Returns
-    -------
-    object
-        `func` 的返回值。
+    Returns:
+        object：`func` 的返回值。
     """
     from asgiref.sync import sync_to_async
 
@@ -340,20 +306,14 @@ async def ask_user(
 
     阻塞模式等答案；异步模式立即返回并给出先行假设。
 
-    Parameters
-    ----------
-    context:
-        运行上下文；需要 session_id 才能广播到正确的会话。
-    questions:
-        `questions` 数组。
-    deferred:
-        True 为异步模式（不等答案）。
-    timeout_seconds:
-        阻塞模式的等待上限。
+    Args:
+        context: 运行上下文；需要 session_id 才能广播到正确的会话。
+        questions: `questions` 数组。
+        deferred: True 为异步模式（不等答案）。
+        timeout_seconds: 阻塞模式的等待上限。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
+        dict[str, object]：
         阻塞：`answered` / `answers` / `unanswered`。
         异步：`answered=False` / `deferred=True` / `assumed_answer` 与
         `note`（告诉模型可以继续，用户回答后需回来修正）。
@@ -497,15 +457,11 @@ def pending_answers(session_id: int | None) -> dict[str, dict[str, str]]:
     SQLite 与 PostgreSQL 上对布尔值的序列化行为不一致（"键不存在"与
     "值为 false"的匹配结果不同），行锁 + Python 判断在两种后端语义一致。
 
-    Parameters
-    ----------
-    session_id:
-        会话主键；None 表示没有会话上下文，返回空。
+    Args:
+        session_id: 会话主键；None 表示没有会话上下文，返回空。
 
-    Returns
-    -------
-    dict[str, dict[str, str]]
-        request_id → 答案。空的表示没有可领取的答案。
+    Returns:
+        dict[str, dict[str, str]]：request_id → 答案。空的表示没有可领取的答案。
     """
     from django.db import transaction
 
@@ -551,10 +507,8 @@ def _tool_ask_user(args: Mapping[str, object], context: ToolContext) -> Mapping[
     `execute_tool` 里被放进线程池执行（见 gate.py），因此这里
     `asyncio.run` 不冲突。
 
-    Raises
-    ------
-    ValueError
-        问题结构不合法时抛出。
+    Raises:
+        ValueError: 问题结构不合法时抛出。
     """
     return asyncio.run(ask_user(
         context,

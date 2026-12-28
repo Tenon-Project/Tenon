@@ -28,14 +28,10 @@ from src.util.logger import Log
 class ExecutionResult:
     """一次工具执行的结果。
 
-    Attributes
-    ----------
-    outcome:
-        粗分类结果。
-    payload:
-        工具返回的数据；失败时可能含错误说明。
-    tool_call_id:
-        审计用的工具调用主键；创建失败时为 None。
+    Attributes:
+        outcome: 粗分类结果。
+        payload: 工具返回的数据；失败时可能含错误说明。
+        tool_call_id: 审计用的工具调用主键；创建失败时为 None。
     """
 
     outcome: ToolOutcome
@@ -81,20 +77,13 @@ def _run_handler_with_delegation(
     - 宿主内置工具不走插件系统服务，无需委托；
     - 未审批的调用不该拿到任何委托（失败关闭）。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        参数。
-    context:
-        运行上下文。
-    approval_record:
-        已批准的审批记录；`None` 表示该工具不需要审批。
+    Args:
+        spec: 工具声明。
+        args: 参数。
+        context: 运行上下文。
+        approval_record: 已批准的审批记录；`None` 表示该工具不需要审批。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         handler 返回值。
     """
     if spec.handler is None:
@@ -188,30 +177,20 @@ async def execute_tool(
 ) -> ExecutionResult:
     """执行一个工具（已通过审批时由调用方传入 `approval_record`）。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        已校验的参数。
-    context:
-        运行上下文。
-    approval_record:
-        已批准的审批记录；未审批的写操作不应走到这里。
-    call_id:
-        模型侧的调用标识；写入消息内联结构后前端据此与实时事件对齐。
-    tool_call_id:
-        审计投影行主键；由门控层在创建工具调用记录后传入，收尾时推进状态。
+    Args:
+        spec: 工具声明。
+        args: 已校验的参数。
+        context: 运行上下文。
+        approval_record: 已批准的审批记录；未审批的写操作不应走到这里。
+        call_id: 模型侧的调用标识；写入消息内联结构后前端据此与实时事件对齐。
+        tool_call_id: 审计投影行主键；由门控层在创建工具调用记录后传入，收尾时推进状态。
 
-    Returns
-    -------
-    ExecutionResult
+    Returns:
         执行结果。
 
-    Notes
-    -----
-    超时用 `asyncio.wait_for` 而不是工具内部自己计时：工具可能阻塞在
-    同步 IO 里，只有外层强制超时才能真正中断。
+    Notes:
+        超时用 `asyncio.wait_for` 而不是工具内部自己计时：工具可能阻塞在
+        同步 IO 里，只有外层强制超时才能真正中断。
     """
     if spec.handler is None:
         return ExecutionResult(
@@ -383,30 +362,18 @@ async def _finalize(
     - `AgentToolCall` 状态不推进会永远停在 `approved`，前端工具卡与
       "已结束任务仍显示运行中" 的缺陷都源于此。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        本次参数。
-    context:
-        运行上下文。
-    approval_record:
-        已批准的审批记录；未走审批时为 None。
-    outcome:
-        执行结果分类。
-    payload:
-        返回给调用方的载荷。
-    error_message:
-        失败原因；成功时为空串。
-    call_id:
-        模型侧调用标识。
-    tool_call_id:
-        已存在的审计投影行主键；None 时本函数负责补建一行。
+    Args:
+        spec: 工具声明。
+        args: 本次参数。
+        context: 运行上下文。
+        approval_record: 已批准的审批记录；未走审批时为 None。
+        outcome: 执行结果分类。
+        payload: 返回给调用方的载荷。
+        error_message: 失败原因；成功时为空串。
+        call_id: 模型侧调用标识。
+        tool_call_id: 已存在的审计投影行主键；None 时本函数负责补建一行。
 
-    Returns
-    -------
-    ExecutionResult
+    Returns:
         归一后的执行结果。
     """
     from src.apps.agent.security.sanitizer import sanitize_payload
@@ -447,29 +414,18 @@ async def _settle_audit(
 
     记审计失败不能影响工具结果——审计是旁路，不是主链路。
 
-    Parameters
-    ----------
-    spec:
-        工具声明。
-    args:
-        本次参数（脱敏后落库）。
-    context:
-        运行上下文。
-    outcome:
-        执行结果分类。
-    payload:
-        返回给调用方的载荷（脱敏后作为结果落库）。
-    error_message:
-        失败原因；成功时为空串。
-    call_id:
-        模型侧调用标识。
-    tool_call_id:
-        已存在的投影行主键；None 时补建。
+    Args:
+        spec: 工具声明。
+        args: 本次参数（脱敏后落库）。
+        context: 运行上下文。
+        outcome: 执行结果分类。
+        payload: 返回给调用方的载荷（脱敏后作为结果落库）。
+        error_message: 失败原因；成功时为空串。
+        call_id: 模型侧调用标识。
+        tool_call_id: 已存在的投影行主键；None 时补建。
 
-    Returns
-    -------
-    int | None
-        实际写入的投影行主键；写入失败时为 None。
+    Returns:
+        int | None：实际写入的投影行主键；写入失败时为 None。
     """
     from asgiref.sync import sync_to_async as _sync_to_async
 
@@ -529,15 +485,11 @@ async def _settle_audit(
 def tool_call_status_for(outcome: ToolOutcome) -> str:
     """把执行结果映射为 `AgentToolCall` 状态。
 
-    Parameters
-    ----------
-    outcome:
-        执行结果。
+    Args:
+        outcome: 执行结果。
 
-    Returns
-    -------
-    str
-        `ToolCallStatus` 中的值。
+    Returns:
+        str：`ToolCallStatus` 中的值。
     """
     if outcome is ToolOutcome.SUCCESS:
         return ToolCallStatus.COMPLETED

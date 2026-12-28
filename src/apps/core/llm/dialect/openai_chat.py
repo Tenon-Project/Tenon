@@ -71,14 +71,10 @@ _CHAT_TO_FINISH = {
 def normalize_role(role: str) -> Role:
     """把 Chat 的 role 归一成 canonical 角色。
 
-    Parameters
-    ----------
-    role:
-        原始 role 字符串。
+    Args:
+        role: 原始 role 字符串。
 
-    Returns
-    -------
-    Role
+    Returns:
         canonical 角色；无法识别时按 user 处理（与 llama-swap 一致）。
     """
     normalized = str(role or "").strip().lower()
@@ -133,18 +129,12 @@ def _parse_arguments(
 ) -> Mapping[str, Any] | None:
     """解析工具参数字符串。
 
-    Parameters
-    ----------
-    raw:
-        JSON 字符串；空串返回 None。
-    diagnostics:
-        解析失败时追加说明（不抛错，因流式过程中参数可能不完整）。
-    path:
-        字段路径，用于定位问题。
+    Args:
+        raw: JSON 字符串；空串返回 None。
+        diagnostics: 解析失败时追加说明（不抛错，因流式过程中参数可能不完整）。
+        path: 字段路径，用于定位问题。
 
-    Returns
-    -------
-    Mapping[str, Any] | None
+    Returns:
         解析结果；失败时 None。
     """
     text = str(raw or "").strip()
@@ -176,18 +166,12 @@ def decode_content(
 ) -> list[Part]:
     """解析 Chat 的 message content（字符串或块数组）。
 
-    Parameters
-    ----------
-    content:
-        字符串、块数组或 None。
-    diagnostics:
-        无法表达的块追加说明。
-    path:
-        字段路径。
+    Args:
+        content: 字符串、块数组或 None。
+        diagnostics: 无法表达的块追加说明。
+        path: 字段路径。
 
-    Returns
-    -------
-    list[Part]
+    Returns:
         解析出的片段列表。
     """
     if content is None:
@@ -238,16 +222,11 @@ def decode_content(
 def decode_tools(raw: Any, diagnostics: list[Diagnostic]) -> list[Tool]:
     """解析 Chat 的 tools 数组。
 
-    Parameters
-    ----------
-    raw:
-        tools 数组。
-    diagnostics:
-        无法解析的条目追加说明。
+    Args:
+        raw: tools 数组。
+        diagnostics: 无法解析的条目追加说明。
 
-    Returns
-    -------
-    list[Tool]
+    Returns:
         规范化工具列表。
     """
     tools: list[Tool] = []
@@ -282,16 +261,11 @@ def decode_tools(raw: Any, diagnostics: list[Diagnostic]) -> list[Tool]:
 def decode_tool_choice(raw: Any, diagnostics: list[Diagnostic]) -> ToolChoice | None:
     """解析 Chat 的 tool_choice。
 
-    Parameters
-    ----------
-    raw:
-        字符串形式（auto/none/required）或对象形式（指定函数）。
-    diagnostics:
-        无法表达的策略追加说明。
+    Args:
+        raw: 字符串形式（auto/none/required）或对象形式（指定函数）。
+        diagnostics: 无法表达的策略追加说明。
 
-    Returns
-    -------
-    ToolChoice | None
+    Returns:
         规范化策略。
     """
     if raw is None:
@@ -327,16 +301,11 @@ def decode_tool_choice(raw: Any, diagnostics: list[Diagnostic]) -> ToolChoice | 
 def decode_response_format(raw: Any, diagnostics: list[Diagnostic]) -> ResponseFormat | None:
     """解析 Chat 的 response_format。
 
-    Parameters
-    ----------
-    raw:
-        response_format 对象。
-    diagnostics:
-        无法表达的格式追加说明。
+    Args:
+        raw: response_format 对象。
+        diagnostics: 无法表达的格式追加说明。
 
-    Returns
-    -------
-    ResponseFormat | None
+    Returns:
         规范化格式。
     """
     if raw is None:
@@ -368,16 +337,11 @@ def decode_response_format(raw: Any, diagnostics: list[Diagnostic]) -> ResponseF
 def decode_reasoning(raw: Any, diagnostics: list[Diagnostic]) -> ReasoningConfig | None:
     """解析 Chat 的推理参数。
 
-    Parameters
-    ----------
-    raw:
-        请求体里的 reasoning_effort 或 reasoning 对象。
-    diagnostics:
-        无法表达的字段追加说明。
+    Args:
+        raw: 请求体里的 reasoning_effort 或 reasoning 对象。
+        diagnostics: 无法表达的字段追加说明。
 
-    Returns
-    -------
-    ReasoningConfig | None
+    Returns:
         规范化推理配置。
     """
     if raw is None:
@@ -400,20 +364,14 @@ def decode_reasoning(raw: Any, diagnostics: list[Diagnostic]) -> ReasoningConfig
 def decode_request(body: Mapping[str, Any]) -> tuple[Request, list[Diagnostic]]:
     """把 Chat 请求体解码为 canonical 表示。
 
-    Parameters
-    ----------
-    body:
-        已解析的请求 JSON。
+    Args:
+        body: 已解析的请求 JSON。
 
-    Returns
-    -------
-    tuple[Request, list[Diagnostic]]
+    Returns:
         规范化请求与转换诊断。
 
-    Raises
-    ------
-    ConversionError
-        请求结构无法解析时抛出。
+    Raises:
+        ConversionError: 请求结构无法解析时抛出。
     """
     if not isinstance(body, Mapping):
         raise ConversionError("invalid_request", "请求体必须是 JSON 对象")
@@ -588,14 +546,10 @@ def encode_content(parts: tuple[Part, ...]) -> str | list[dict[str, Any]]:
 
     纯文本时用字符串形式（兼容性最好），含多媒体时用块数组。
 
-    Parameters
-    ----------
-    parts:
-        待编码片段。
+    Args:
+        parts: 待编码片段。
 
-    Returns
-    -------
-    str | list[dict[str, Any]]
+    Returns:
         Chat content。
     """
     visible = [part for part in parts if part.kind in (PartKind.TEXT, PartKind.IMAGE)]
@@ -622,24 +576,16 @@ def encode_request(
 ) -> tuple[dict[str, Any], list[Diagnostic]]:
     """把 canonical 请求编码为 Chat 请求体。
 
-    Parameters
-    ----------
-    request:
-        规范化请求。
-    model:
-        写入请求体的目标模型名；为空时用 `request.model`。
-    stream:
-        是否流式；None 时沿用 `request.stream`。
+    Args:
+        request: 规范化请求。
+        model: 写入请求体的目标模型名；为空时用 `request.model`。
+        stream: 是否流式；None 时沿用 `request.stream`。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic]]
+    Returns:
         Chat 请求体与转换诊断。
 
-    Raises
-    ------
-    ConversionError
-        请求无法用 Chat 格式表达时抛出。
+    Raises:
+        ConversionError: 请求无法用 Chat 格式表达时抛出。
     """
     diagnostics: list[Diagnostic] = []
     if request.n is not None and request.n > 1 and (stream if stream is not None else request.stream):
@@ -814,14 +760,10 @@ def encode_request(
 def decode_response(body: Mapping[str, Any]) -> tuple[Response, list[Diagnostic]]:
     """把 Chat 响应体解码为 canonical 表示。
 
-    Parameters
-    ----------
-    body:
-        已解析的响应 JSON。
+    Args:
+        body: 已解析的响应 JSON。
 
-    Returns
-    -------
-    tuple[Response, list[Diagnostic]]
+    Returns:
         规范化响应与诊断。
     """
     diagnostics: list[Diagnostic] = []
@@ -887,14 +829,10 @@ def decode_response(body: Mapping[str, Any]) -> tuple[Response, list[Diagnostic]
 def encode_response(response: Response) -> tuple[dict[str, Any], list[Diagnostic]]:
     """把 canonical 响应编码为 Chat 响应体。
 
-    Parameters
-    ----------
-    response:
-        规范化响应。
+    Args:
+        response: 规范化响应。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic]]
+    Returns:
         Chat 响应体与诊断。
     """
     diagnostics: list[Diagnostic] = []

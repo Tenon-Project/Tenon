@@ -168,22 +168,14 @@ def validate_and_consume(
     档）、two_factor 额外要求 tool+args 指纹一致。消费走
     ``ToolGrant.consume`` 条件 UPDATE，并发重复调用只有一方成功。
 
-    Parameters
-    ----------
-    grant_id:
-        grant 主键（string 不容许畸形 UUID → ``invalid``）。
-    kind:
-        调用通道要求的 kind（MCP 传 ``step_up``，其他通道传 ``two_factor``）。
-    client_id:
-        当前请求凭据的 client_id；two_factor 无凭据时传空串。
-    subject_user_id:
-        当前请求执行主体 id。
-    tool_name:
-        本次执行的工具名。
-    args:
-        本次执行的参数（two_factor 必须提供且与签发一致）。
-    required_level:
-        工具所需最低风险档（``danger``/``system``）。
+    Args:
+        grant_id: grant 主键（string 不容许畸形 UUID → ``invalid``）。
+        kind: 调用通道要求的 kind（MCP 传 ``step_up``，其他通道传 ``two_factor``）。
+        client_id: 当前请求凭据的 client_id；two_factor 无凭据时传空串。
+        subject_user_id: 当前请求执行主体 id。
+        tool_name: 本次执行的工具名。
+        args: 本次执行的参数（two_factor 必须提供且与签发一致）。
+        required_level: 工具所需最低风险档（``danger``/``system``）。
     """
     try:
         pk = uuid.UUID(str(grant_id))

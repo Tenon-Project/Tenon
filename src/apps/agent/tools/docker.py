@@ -34,18 +34,13 @@ _ALL_OPERATIONS = sorted({
 def _tool_docker(node_uuid_arg: str, *, read_only: bool = False):
     """构造 Docker 操作工具的执行函数。
 
-    Parameters
-    ----------
-    node_uuid_arg:
-        参数里节点 UUID 的字段名（固定为 `node_uuid`，保留参数是为了让
-        闭包显式）。
-    read_only:
-        是否为只读工具。为 True 时拒绝任何写操作——schema 里的
-        `enum` 只是给 LLM 看的提示，不是安全边界。
+    Args:
+        node_uuid_arg: 参数里节点 UUID 的字段名（固定为 `node_uuid`，保留参数是为了让
+            闭包显式）。
+        read_only: 是否为只读工具。为 True 时拒绝任何写操作——schema 里的
+            `enum` 只是给 LLM 看的提示，不是安全边界。
 
-    Returns
-    -------
-    Callable
+    Returns:
         执行函数。
     """
 
@@ -175,24 +170,16 @@ FILE_CATEGORY = "file"
 def _tool_file(args: Mapping[str, object], context: ToolContext, *, read_only: bool = False):
     """执行文件操作并返回 request_id。
 
-    Parameters
-    ----------
-    args:
-        工具参数。
-    context:
-        运行上下文。
-    read_only:
-        是否为只读工具；为 True 时拒绝写操作（schema 的 enum 只是提示）。
+    Args:
+        args: 工具参数。
+        context: 运行上下文。
+        read_only: 是否为只读工具；为 True 时拒绝写操作（schema 的 enum 只是提示）。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         request_id 与状态。
 
-    Raises
-    ------
-    PermissionError
-        只读工具收到写操作时抛出。
+    Raises:
+        PermissionError: 只读工具收到写操作时抛出。
     """
     node_uuid = str(args.get("node_uuid") or "").strip()
     operation = str(args.get("operation") or "").strip()
@@ -220,14 +207,10 @@ def _tool_file(args: Mapping[str, object], context: ToolContext, *, read_only: b
 def _make_file_handler(*, read_only: bool):
     """构造文件工具的执行函数（固定 read_only 语义）。
 
-    Parameters
-    ----------
-    read_only:
-        是否只读。
+    Args:
+        read_only: 是否只读。
 
-    Returns
-    -------
-    Callable
+    Returns:
         执行函数。
     """
 

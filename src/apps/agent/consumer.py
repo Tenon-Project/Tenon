@@ -194,12 +194,9 @@ class AgentChatConsumer(AsyncBaseConsumer):
     async def send_envelope(self, event_type: str, payload: Mapping[str, Any] | None = None) -> None:
         """向客户端发送一条统一信封的事件。
 
-        Parameters
-        ----------
-        event_type:
-            事件类型，前端按它分派渲染。
-        payload:
-            事件载荷；必须已脱敏。
+        Args:
+            event_type: 事件类型，前端按它分派渲染。
+            payload: 事件载荷；必须已脱敏。
         """
         await self.send(json.dumps({
             "action": "agent:event",
@@ -234,10 +231,8 @@ class AgentChatConsumer(AsyncBaseConsumer):
           `services.approvals.wait_for_decision` 的数据库轮询完成——广播
           丢失时不会卡住，也不会因伪造广播误放行。
 
-        Parameters
-        ----------
-        message:
-            channel layer 消息，`payload` 含 `command`。
+        Args:
+            message: channel layer 消息，`payload` 含 `command`。
         """
         payload = message.get("payload") or {}
         command = str(payload.get("command") or "")
@@ -326,15 +321,11 @@ class AgentChatConsumer(AsyncBaseConsumer):
         加运行状态表达，因此重放就是补发消息。这里只补**消息**——流式
         增量本身不落库，断了就断了，由随后的终态（含正文快照）兜底收敛。
 
-        Parameters
-        ----------
-        last_seq:
-            客户端已处理的消息序号水位。
+        Args:
+            last_seq: 客户端已处理的消息序号水位。
 
-        Returns
-        -------
-        int
-            实际补发的消息数。
+        Returns:
+            int：实际补发的消息数。
         """
         messages = await database_sync_to_async(repo.messages_after)(
             self.user_id, self.session_id, last_seq=max(0, int(last_seq or 0)),
@@ -357,10 +348,8 @@ class AgentChatConsumer(AsyncBaseConsumer):
         缺这层投影，重连后运行终态永远到不了前端，会话会一直显示
         "处理中"。
 
-        Parameters
-        ----------
-        message:
-            待投影的消息行。
+        Args:
+            message: 待投影的消息行。
         """
         metadata = dict(message.metadata or {})
         run_status = str(metadata.get("run_status") or "")

@@ -133,18 +133,12 @@ def _parse_arguments(raw: str, diagnostics: list[Diagnostic], path: str) -> Mapp
 def decode_content(content: Any, diagnostics: list[Diagnostic], path: str) -> list[Part]:
     """解析 Responses 的 content（字符串或块数组）。
 
-    Parameters
-    ----------
-    content:
-        字符串或块数组。
-    diagnostics:
-        无法表达的块追加说明。
-    path:
-        字段路径。
+    Args:
+        content: 字符串或块数组。
+        diagnostics: 无法表达的块追加说明。
+        path: 字段路径。
 
-    Returns
-    -------
-    list[Part]
+    Returns:
         规范化片段。
     """
     if content is None:
@@ -308,20 +302,14 @@ def _append_assistant_call(messages: list[Message], part: Part) -> None:
 def decode_request(body: Mapping[str, Any]) -> tuple[Request, list[Diagnostic]]:
     """把 Responses 请求体解码为 canonical 表示。
 
-    Parameters
-    ----------
-    body:
-        已解析的请求 JSON。
+    Args:
+        body: 已解析的请求 JSON。
 
-    Returns
-    -------
-    tuple[Request, list[Diagnostic]]
+    Returns:
         规范化请求与诊断。
 
-    Raises
-    ------
-    ConversionError
-        请求结构无法解析时抛出。
+    Raises:
+        ConversionError: 请求结构无法解析时抛出。
     """
     if not isinstance(body, Mapping):
         raise ConversionError("invalid_request", "请求体必须是 JSON 对象")
@@ -473,24 +461,16 @@ def encode_request(
 ) -> tuple[dict[str, Any], list[Diagnostic]]:
     """把 canonical 请求编码为 Responses 请求体。
 
-    Parameters
-    ----------
-    request:
-        规范化请求。
-    model:
-        目标模型名；为空时用 `request.model`。
-    stream:
-        是否流式；None 时沿用 `request.stream`。
+    Args:
+        request: 规范化请求。
+        model: 目标模型名；为空时用 `request.model`。
+        stream: 是否流式；None 时沿用 `request.stream`。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic]]
+    Returns:
         请求体与诊断。
 
-    Raises
-    ------
-    ConversionError
-        请求无法用 Responses 格式表达时抛出。
+    Raises:
+        ConversionError: 请求无法用 Responses 格式表达时抛出。
     """
     diagnostics: list[Diagnostic] = []
     target_model = model or request.model

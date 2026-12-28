@@ -48,22 +48,15 @@ def decode_request(
 ) -> tuple[Request, list[Diagnostic]]:
     """把任意格式的请求体解码为 canonical 表示。
 
-    Parameters
-    ----------
-    source:
-        源格式。
-    body:
-        请求体（字节、文本或已解析的 dict）。
+    Args:
+        source: 源格式。
+        body: 请求体（字节、文本或已解析的 dict）。
 
-    Returns
-    -------
-    tuple[Request, list[Diagnostic]]
+    Returns:
         规范化请求与转换诊断。
 
-    Raises
-    ------
-    ConversionError
-        格式不受支持或请求结构非法时抛出。
+    Raises:
+        ConversionError: 格式不受支持或请求结构非法时抛出。
     """
     payload = _ensure_mapping(body)
     if source is Format.OPENAI_CHAT:
@@ -84,20 +77,13 @@ def encode_request(
 ) -> tuple[dict[str, Any], list[Diagnostic]]:
     """把 canonical 请求编码为目标格式。
 
-    Parameters
-    ----------
-    request:
-        规范化请求。
-    target:
-        目标格式。
-    model:
-        写入请求体的模型名；为空时沿用请求自带。
-    stream:
-        是否流式；None 时沿用请求自带。
+    Args:
+        request: 规范化请求。
+        target: 目标格式。
+        model: 写入请求体的模型名；为空时沿用请求自带。
+        stream: 是否流式；None 时沿用请求自带。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic]]
+    Returns:
         目标格式请求体与诊断。
     """
     if target is Format.OPENAI_CHAT:
@@ -119,22 +105,14 @@ def convert_request(
 ) -> tuple[dict[str, Any], list[Diagnostic], Request]:
     """一步完成请求的跨格式转换。
 
-    Parameters
-    ----------
-    source:
-        客户端发来的格式。
-    target:
-        上游要求的格式。
-    body:
-        请求体。
-    model:
-        上游模型名；为空沿用客户端指定。
-    stream:
-        是否流式；None 沿用客户端请求。
+    Args:
+        source: 客户端发来的格式。
+        target: 上游要求的格式。
+        body: 请求体。
+        model: 上游模型名；为空沿用客户端指定。
+        stream: 是否流式；None 沿用客户端请求。
 
-    Returns
-    -------
-    tuple[dict[str, Any], list[Diagnostic], Request]
+    Returns:
         上游请求体、诊断、以及解析出的 canonical 请求（供响应转换复用）。
     """
     request, decode_diagnostics = decode_request(source, body)
@@ -187,20 +165,14 @@ def convert_response(
 def _ensure_mapping(body: bytes | str | Mapping[str, Any]) -> Mapping[str, Any]:
     """把请求/响应体统一成 dict。
 
-    Parameters
-    ----------
-    body:
-        字节、文本或 dict。
+    Args:
+        body: 字节、文本或 dict。
 
-    Returns
-    -------
-    Mapping[str, Any]
+    Returns:
         解析后的对象。
 
-    Raises
-    ------
-    ConversionError
-        内容不是合法 JSON 对象时抛出。
+    Raises:
+        ConversionError: 内容不是合法 JSON 对象时抛出。
     """
     if isinstance(body, Mapping):
         return body

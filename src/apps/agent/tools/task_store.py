@@ -33,16 +33,11 @@ _NOT_FOUND = "任务不存在或不属于当前会话"
 class TaskHandle:
     """一个后台任务的宿主侧投影。
 
-    Attributes
-    ----------
-    task_id:
-        投影主键。
-    task_uuid:
-        命令执行任务标识。
-    status:
-        `running` / `exited` / `failed` / `terminated` / `aborted`。
-    output_cursor:
-        已读到的字符偏移。
+    Attributes:
+        task_id: 投影主键。
+        task_uuid: 命令执行任务标识。
+        status: `running` / `exited` / `failed` / `terminated` / `aborted`。
+        output_cursor: 已读到的字符偏移。
     """
 
     task_id: int
@@ -71,30 +66,19 @@ def start_task(
 ) -> TaskHandle:
     """启动一个后台长任务（单节点）。
 
-    Parameters
-    ----------
-    user:
-        当前用户；权限与审计都走宿主统一门控。
-    session_id / run_id:
-        归属会话与运行。
-    node_uuid:
-        目标节点。
-    command:
-        命令内容。
-    base_path:
-        执行目录。
+    Args:
+        user: 当前用户；权限与审计都走宿主统一门控。
+        session_id / run_id: 归属会话与运行。
+        node_uuid: 目标节点。
+        command: 命令内容。
+        base_path: 执行目录。
 
-    Returns
-    -------
-    TaskHandle
+    Returns:
         任务句柄。
 
-    Raises
-    ------
-    ValueError
-        参数缺失、节点不可见或命令被审批拦截时抛出。
-    PermissionError
-        用户无权在该节点执行时抛出。
+    Raises:
+        ValueError: 参数缺失、节点不可见或命令被审批拦截时抛出。
+        PermissionError: 用户无权在该节点执行时抛出。
     """
     normalized_command = str(command or "").strip()
     if not normalized_command:
@@ -145,10 +129,8 @@ def start_task(
 def _load_task(user, task_id: int) -> AgentBackgroundTask:
     """加载任务投影并校验归属。
 
-    Raises
-    ------
-    ValueError
-        不存在或不属于当前用户的会话时抛出。
+    Raises:
+        ValueError: 不存在或不属于当前用户的会话时抛出。
     """
     record = AgentBackgroundTask.objects.select_related("node").filter(pk=task_id).first()
     if record is None:
@@ -169,18 +151,12 @@ def read_output(user, task_id: int, *, max_chars: int = MAX_OUTPUT_CHARS) -> dic
 
     从 `output_cursor` 起返回新增内容并推进游标——重复调用不会重发全文。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    task_id:
-        投影主键。
-    max_chars:
-        本次最多返回的字符数。
+    Args:
+        user: 当前用户。
+        task_id: 投影主键。
+        max_chars: 本次最多返回的字符数。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         新增输出、任务状态与是否还有更多。
     """
     from src.apps.group.commandExecution.services.execute_service import ExecuteService
@@ -244,18 +220,12 @@ def _map_status(phase: str) -> str:
 def stop_task(user, task_id: int, *, reason: str = "用户中止") -> dict[str, object]:
     """中止一个后台任务（走宿主状态机事务）。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    task_id:
-        投影主键。
-    reason:
-        中止原因，写入宿主审计。
+    Args:
+        user: 当前用户。
+        task_id: 投影主键。
+        reason: 中止原因，写入宿主审计。
 
-    Returns
-    -------
-    dict[str, object]
+    Returns:
         中止结果。
     """
     from src.apps.group.commandExecution.services.execute_service import ExecuteService
@@ -298,18 +268,12 @@ def stop_task(user, task_id: int, *, reason: str = "用户中止") -> dict[str, 
 def list_tasks(user, *, session_id: int | None = None, limit: int = 30) -> list[dict[str, object]]:
     """列出当前用户的后台任务。
 
-    Parameters
-    ----------
-    user:
-        当前用户。
-    session_id:
-        限定会话；None 表示不限。
-    limit:
-        条数上限。
+    Args:
+        user: 当前用户。
+        session_id: 限定会话；None 表示不限。
+        limit: 条数上限。
 
-    Returns
-    -------
-    list[dict[str, object]]
+    Returns:
         任务清单。
     """
     query = AgentBackgroundTask.objects.filter(session__user_id=int(user.pk))

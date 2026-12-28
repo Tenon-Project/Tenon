@@ -22,9 +22,7 @@ CATEGORY = "command"
 def _tool_group_list(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """列出当前用户可见的节点组。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         节点组清单；命令工具需要 group_id 时从这里取。
     """
     groups = command_data.visible_groups(
@@ -38,22 +36,15 @@ def _tool_group_list(args: Mapping[str, object], context: ToolContext) -> Mappin
 def _tool_command_execute(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """在节点组上执行命令。
 
-    Parameters
-    ----------
-    args:
-        `group_id` / `shell` / `base_path`。
-    context:
-        运行上下文。
+    Args:
+        args: `group_id` / `shell` / `base_path`。
+        context: 运行上下文。
 
-    Returns
-    -------
-    Mapping[str, object]
+    Returns:
         任务标识与目标节点。
 
-    Raises
-    ------
-    ValueError
-        缺少必填参数时抛出。
+    Raises:
+        ValueError: 缺少必填参数时抛出。
     """
     group_id = args.get("group_id")
     if group_id in (None, ""):
@@ -81,10 +72,8 @@ def _tool_command_execute(args: Mapping[str, object], context: ToolContext) -> M
 def _tool_command_status(args: Mapping[str, object], context: ToolContext) -> Mapping[str, object]:
     """读取命令任务的状态与输出。
 
-    Raises
-    ------
-    ValueError
-        缺少 `task_uuid` 时抛出。
+    Raises:
+        ValueError: 缺少 `task_uuid` 时抛出。
     """
     task_uuid = str(args.get("task_uuid") or "").strip()
     if not task_uuid:

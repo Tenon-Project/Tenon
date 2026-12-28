@@ -45,21 +45,14 @@ def tool_name(server_key: str, tool_name_value: str, *, owner_user_id: int | Non
 def _call_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str, object], headers: dict[str, str]) -> str:
     """在线程池内建立短连接调用 MCP 工具并返回文本结果。
 
-    Parameters
-    ----------
-    endpoint_url:
-        连接声明的服务地址（https）。
-    tool:
-        MCP 工具名（不是全局注册名）。
-    arguments:
-        结构化参数（schema 校验已由 gate 完成）。
-    headers:
-        附加请求头；当前声明模型不含凭据，恒为空 dict。
+    Args:
+        endpoint_url: 连接声明的服务地址（https）。
+        tool: MCP 工具名（不是全局注册名）。
+        arguments: 结构化参数（schema 校验已由 gate 完成）。
+        headers: 附加请求头；当前声明模型不含凭据，恒为空 dict。
 
-    Returns
-    -------
-    str
-        工具结果文本（截断到安全长度）。
+    Returns:
+        str：工具结果文本（截断到安全长度）。
     """
     return asyncio.run(_invoke_mcp_tool(endpoint_url, tool, arguments, headers))
 
@@ -107,15 +100,11 @@ async def _invoke_mcp_tool(endpoint_url: str, tool: str, arguments: Mapping[str,
 def _extract_stdio_result(stdout: str) -> str:
     """从沙箱 stdout 的 JSON-RPC 响应里取出工具结果文本。
 
-    Parameters
-    ----------
-    stdout:
-        沙箱会话的 stdout（可能含多行 JSON-RPC 消息）。
+    Args:
+        stdout: 沙箱会话的 stdout（可能含多行 JSON-RPC 消息）。
 
-    Returns
-    -------
-    str
-        工具结果文本；协议错误时给出简短原因。结果经统一脱敏。
+    Returns:
+        str：工具结果文本；协议错误时给出简短原因。结果经统一脱敏。
     """
     from src.apps.agent.security.sanitizer import sanitize_payload, sanitize_text
 
@@ -244,10 +233,8 @@ def sync_mcp_tools() -> int:
     `chat._stream_run` 等异步路径直接调用），刷新已由声明的
     `on_commit` 同步与启动引导完成，异步路径读快照即可。
 
-    Returns
-    -------
-    int
-        当前注册的 MCP 工具总数。
+    Returns:
+        int：当前注册的 MCP 工具总数。
     """
     from src.apps.agent.models import AgentMcpServer
 

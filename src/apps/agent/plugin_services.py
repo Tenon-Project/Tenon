@@ -53,24 +53,16 @@ def register_agent_tool_module(
 ) -> AgentToolModuleResult:
     """登记或覆盖本插件的工具模块，并立刻接进 Agent 工具注册表。
 
-    Parameters
-    ----------
-    identity:
-        宿主注入的调用身份；模块归属只认这里，不认请求自报值。
-    request:
-        模块声明。
+    Args:
+        identity: 宿主注入的调用身份；模块归属只认这里，不认请求自报值。
+        request: 模块声明。
 
-    Returns
-    -------
-    AgentToolModuleResult
+    Returns:
         注册结果。
 
-    Raises
-    ------
-    ValueError
-        调用方身份缺失或模块声明非法时抛出。
-    PermissionError
-        试图覆盖其它插件登记的模块时抛出。
+    Raises:
+        ValueError: 调用方身份缺失或模块声明非法时抛出。
+        PermissionError: 试图覆盖其它插件登记的模块时抛出。
     """
     from src.apps.agent.repositories.catalog import (
         get_operation_module,
@@ -143,16 +135,11 @@ def unregister_agent_tool_module(
 ) -> AgentToolUnregisterResult:
     """注销本插件的工具模块，并撤掉它贡献的工具。
 
-    Parameters
-    ----------
-    identity:
-        宿主注入的调用身份，用于确保只能注销自己的模块。
-    request:
-        注销请求。
+    Args:
+        identity: 宿主注入的调用身份，用于确保只能注销自己的模块。
+        request: 注销请求。
 
-    Returns
-    -------
-    AgentToolUnregisterResult
+    Returns:
         注销结果。
     """
     from src.apps.agent.repositories.catalog import unregister_operation_module
