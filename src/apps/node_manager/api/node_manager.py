@@ -237,11 +237,15 @@ def validate_node_names(req):
     duplicates: list[str] = []
     invalid: dict[str, str] = {}
     for raw in raw_names:
-        name = str(raw or "").strip()
+        raw_text = str(raw or "")
+        name = raw_text.strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_text):
+            invalid[raw_text] = "节点名称长度需在 1~100 字符之间且不含控制字符"
+            continue
         if not name:
             invalid[name] = "节点名称不能为空"
             continue
-        if len(name) > 100 or any(ord(ch) < 32 or ch in "\x00\x7f" for ch in name):
+        if len(name) > 100:
             invalid[name] = "节点名称长度需在 1~100 字符之间且不含控制字符"
             continue
         if name in seen:
@@ -980,7 +984,7 @@ def _normalize_import_items(req_json: dict[str, object]) -> list[dict[str, objec
         auth_method = _parse_auth_restriction_method(row[5]) if auth_enable and len(row) > 5 else None
         auth_value = str(row[6]).strip() if auth_enable and len(row) > 6 and row[6] else None
         normalized.append({
-            "node_name": str(row[0] or "").strip(),
+            "node_name": str(row[0] or ""),
             "node_tags": tags,
             "description": str(row[2] or "").strip() if len(row) > 2 and row[2] else "",
             "group_id": group_id,
@@ -991,11 +995,27 @@ def _normalize_import_items(req_json: dict[str, object]) -> list[dict[str, objec
     return normalized
 
 
+def _format_validation_error(exc) -> str:
+    """将 DRF ValidationError 提取为单行中文错误描述。"""
+    detail = exc.detail
+    if isinstance(detail, dict):
+        for val in detail.values():
+            if isinstance(val, list) and val:
+                return str(val[0])
+            return str(val)
+    if isinstance(detail, list) and detail:
+        return str(detail[0])
+    return str(detail)
+
+
 @api_permission(PERM_NODE_CREATE)
 def save_import_node_list(req):
     """
     保存节点列表导入（统一经 NodeLifecycleService.create_node 落库，生成短期配置包票据）。
     """
+    from rest_framework import serializers as drf_serializers
+
+    from src.apps.node_manager.serializers import validate_auth_restriction_values, validate_node_name_text
     from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
     from src.apps.node_manager.services.node_lifecycle import CreateNodeCommand, NodeLifecycleService
 
@@ -1011,12 +1031,20 @@ def save_import_node_list(req):
     node_data: list[dict[str, str]] = []
     failed_items: list[dict[str, str]] = []
     for entry in items:
-        node_name = str(entry["node_name"])
-        if not node_name:
-            failed_items.append({"node_name": node_name, "error": "节点名不能为空"})
+        raw_name = str(entry["node_name"])
+        try:
+            node_name = validate_node_name_text(raw_name, allow_blank=False)
+        except drf_serializers.ValidationError as exc:
+            failed_items.append({"node_name": raw_name.strip(), "error": _format_validation_error(exc)})
             continue
-        if bool(entry["auth_enable"]) and entry["auth_method"] is None:
-            failed_items.append({"node_name": node_name, "error": "认证限制方式非法"})
+        try:
+            auth_enable, auth_method, auth_value = validate_auth_restriction_values(
+                enable=bool(entry["auth_enable"]),
+                method=entry["auth_method"],
+                value=entry["auth_value"],
+            )
+        except drf_serializers.ValidationError as exc:
+            failed_items.append({"node_name": node_name, "error": _format_validation_error(exc)})
             continue
         try:
             created = NodeLifecycleService.create_node(
@@ -1025,9 +1053,9 @@ def save_import_node_list(req):
                     description=str(entry["description"]),
                     tags=list(entry["node_tags"]),
                     group_id=entry["group_id"],
-                    auth_enable=bool(entry["auth_enable"]),
-                    auth_method=entry["auth_method"],
-                    auth_value=entry["auth_value"],
+                    auth_enable=auth_enable,
+                    auth_method=auth_method,
+                    auth_value=auth_value,
                 ),
                 creator=user,
                 server_host=server_host,

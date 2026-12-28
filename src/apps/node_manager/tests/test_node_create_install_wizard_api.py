@@ -661,3 +661,107 @@ class NodeWizardApiTests(BaseTestCase):
         self.assertEqual(resp.json()["data"]["node_count"], 1)
         node = Node.objects.get(name="excel-false-node")
         self.assertFalse(node.auth_restrictions_enable)
+
+    def test_render_config_toml_escapes_control_chars_and_create_endpoints_reject_invalid_node_name(self) -> None:
+        """render_config_toml 完整转义控制字符且创建/导入/批量安装接口均拒绝含控制字符或超长 node_name。"""
+        import tomllib
+        from src.apps.node_manager.services.node_installer.config_writer import render_config_toml
+
+        tricky_name = 'bad\n\r\t\x00\x7f"\\name'
+        rendered = render_config_toml(
+            website_url="https://panel.example.test",
+            node_name=tricky_name,
+            node_uuid="11111111-2222-3333-4444-555555555555",
+            node_token="tok-control-test",
+        )
+        parsed = tomllib.loads(rendered)
+        self.assertEqual(parsed["server"]["client_name"], tricky_name)
+
+        self.auth_client()
+        for bad_name in ("bad\nname", "bad\rname", "bad\x00name", "bad\x7fname", "a" * 101):
+            create_resp = self.client.post(
+                "/api/nodes/",
+                data=json.dumps({"node_name": bad_name}),
+                content_type="application/json",
+            )
+            self.assertEqual(create_resp.status_code, 400, f"POST /api/nodes/ 应拒绝 {bad_name!r}")
+
+            import_resp = self.client.post(
+                "/api/nodes/import/save",
+                data=json.dumps({"code": "", "nodes": [{"node_name": bad_name}]}),
+                content_type="application/json",
+            )
+            self.assertEqual(import_resp.status_code, 400, f"POST /api/nodes/import/save(nodes) 应拒绝 {bad_name!r}")
+
+            batch_resp = self.client.post(
+                "/api/nodes/install/batch",
+                data=json.dumps({
+                    "code": "",
+                    "nodes": [{
+                        "node_name": bad_name,
+                        "ssh": {"host": "10.0.0.1", "port": 22, "username": "root", "auth_method": "password", "password": "pw"},
+                    }],
+                }),
+                content_type="application/json",
+            )
+            self.assertEqual(batch_resp.status_code, 400, f"POST /api/nodes/install/batch 应拒绝 {bad_name!r}")
+
+        legacy_resp = self.client.post(
+            "/api/nodes/import/save",
+            data=json.dumps({"code": "", "node_list": [["bad\nlegacy", "", "", "", False, None, None]]}),
+            content_type="application/json",
+        )
+        self.assertEqual(legacy_resp.status_code, 200)
+        self.assertEqual(legacy_resp.json()["data"]["node_count"], 0)
+        self.assertEqual(legacy_resp.json()["data"]["failed_count"], 1)
+        self.assertFalse(Node.objects.filter(name__contains="bad").exists())
+
+    def test_import_save_rejects_empty_or_malformed_auth_restriction_values(self) -> None:
+        """POST /api/nodes/import/save 拒绝空值或非法格式的启用登录限制（结构化 nodes 与兼容 node_list）。"""
+        self.auth_client()
+
+        for bad_auth in (
+            {"enable": True, "method": 2, "value": "not-an-ip"},
+            {"enable": True, "method": 2, "value": ""},
+            {"enable": True, "method": 1, "value": "not-a-cidr"},
+            {"enable": True, "method": 3, "value": "ZZ:ZZ:ZZ:ZZ:ZZ:ZZ"},
+            {"enable": True, "method": 99, "value": "10.0.0.1"},
+        ):
+            resp = self.client.post(
+                "/api/nodes/import/save",
+                data=json.dumps({
+                    "code": "",
+                    "nodes": [{
+                        "node_name": "invalid-auth-structured",
+                        "node_auth_restrictions": bad_auth,
+                    }],
+                }),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 400, f"应拒绝非法限制 {bad_auth!r}")
+
+        self.assertFalse(Node.objects.filter(name="invalid-auth-structured").exists())
+
+        # 兼容二维 node_list 路径：非法限制值记录在 failed_items 中且不创建损坏节点
+        legacy_resp = self.client.post(
+            "/api/nodes/import/save",
+            data=json.dumps({
+                "code": "",
+                "node_list": [
+                    ["legacy-empty-auth", "", "", "", True, "限制IP", ""],
+                    ["legacy-bad-ip-auth", "", "", "", True, "限制IP", "not-an-ip"],
+                    ["legacy-valid-ip-auth", "", "", "", True, "限制IP", "10.0.0.9"],
+                ],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(legacy_resp.status_code, 200)
+        data = legacy_resp.json()["data"]
+        self.assertEqual(data["node_count"], 1)
+        self.assertEqual(data["failed_count"], 2)
+        self.assertFalse(Node.objects.filter(name="legacy-empty-auth").exists())
+        self.assertFalse(Node.objects.filter(name="legacy-bad-ip-auth").exists())
+        valid_node = Node.objects.get(name="legacy-valid-ip-auth")
+        self.assertTrue(valid_node.auth_restrictions_enable)
+        self.assertEqual(valid_node.auth_restrictions_method, 2)
+        self.assertEqual(valid_node.auth_restrictions_value, "10.0.0.9")

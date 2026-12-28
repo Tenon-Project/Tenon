@@ -12,9 +12,55 @@ from src.util.response_serializers import PaginationDataSerializer, PassthroughR
 
 
 SHA256_RE = r"^[a-fA-F0-9]{64}$"
+NODE_NAME_MAX_LENGTH = 100
+_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}([-:])){5}([0-9A-Fa-f]{2})$")
 #: Windows 盘符绝对路径（``C:\dir`` / ``C:/dir``）与 UNC（``\\server\share``）。
 #: 盘符路径不以 ``/`` 开头，只认 ``/`` 会把合法的 Windows 路径判成相对路径。
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def validate_node_name_text(value: str, *, allow_blank: bool = False) -> str:
+    """校验节点名称长度与字符安全性：拒绝控制字符（含 \\n/\\r/\\t/\\x00/\\x7f）及超长名称。"""
+    raw = str(value or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise serializers.ValidationError("节点名称长度需在 1~100 字符之间且不含控制字符")
+    stripped = raw.strip()
+    if not stripped:
+        if allow_blank:
+            return ""
+        raise serializers.ValidationError("节点名称不能为空")
+    if len(stripped) > NODE_NAME_MAX_LENGTH:
+        raise serializers.ValidationError("节点名称长度需在 1~100 字符之间且不含控制字符")
+    return stripped
+
+
+def validate_auth_restriction_values(
+    *,
+    enable: bool,
+    method: object,
+    value: object,
+) -> tuple[bool, int | None, str | None]:
+    """校验启用的登录安全限制：方式须为 1(网段)/2(IP)/3(MAC)，限制值非空且格式合法。"""
+    if not enable:
+        return False, None, None
+    if method not in (1, 2, 3):
+        raise serializers.ValidationError({"method": "认证限制方式仅支持 1(网段)、2(IP) 或 3(MAC)"})
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        raise serializers.ValidationError({"value": "启用认证限制时必须填写限制值"})
+    if method == 1:
+        try:
+            ipaddress.ip_network(cleaned, strict=False)
+        except ValueError as exc:
+            raise serializers.ValidationError({"value": f"网段格式非法: {cleaned}"}) from exc
+    elif method == 2:
+        try:
+            ipaddress.ip_address(cleaned)
+        except ValueError as exc:
+            raise serializers.ValidationError({"value": f"IP 地址格式非法: {cleaned}"}) from exc
+    elif method == 3 and not _MAC_RE.match(cleaned):
+        raise serializers.ValidationError({"value": f"MAC 地址格式非法: {cleaned}"})
+    return True, int(method), cleaned
 
 
 def _is_absolute_path(text: str) -> bool:
@@ -61,10 +107,27 @@ class NodeAuthRestrictionSerializer(RejectUnknownFieldsMixin, serializers.Serial
     value = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text="节点认证限制值")
 
 
+class NodeStrictAuthRestrictionSerializer(NodeAuthRestrictionSerializer):
+    """严格节点认证限制配置：启用时强制校验限制类型及网段/IP/MAC 格式。"""
+
+    def validate(self, attrs):
+        """启用认证限制时校验限制类型与值格式合法。"""
+        enable = bool(attrs.get("enable"))
+        _, method, cleaned = validate_auth_restriction_values(
+            enable=enable,
+            method=attrs.get("method"),
+            value=attrs.get("value"),
+        )
+        if enable:
+            attrs["method"] = method
+            attrs["value"] = cleaned
+        return attrs
+
+
 class NodeCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """创建节点请求参数。"""
 
-    node_name = serializers.CharField(required=False, allow_blank=True, help_text="待创建节点名称")
+    node_name = serializers.CharField(required=False, allow_blank=True, trim_whitespace=False, help_text="待创建节点名称")
     node_description = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -88,6 +151,10 @@ class NodeCreateSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
         default="",
         help_text="节点 mTLS 客户端证书 SHA-256 指纹",
     )
+
+    def validate_node_name(self, value):
+        """校验节点名不含控制字符且不超过 100 字符（兼容空值由视图返回参数不完整）。"""
+        return validate_node_name_text(value, allow_blank=True)
 
 
 class NodeUpdateSerializer(serializers.Serializer):
@@ -1304,7 +1371,7 @@ class NodeImportRowField(serializers.Field):
 class NodeImportNodeItemSerializer(RejectUnknownFieldsMixin, serializers.Serializer):
     """批量导入/快捷批量创建的单个结构化节点条目。"""
 
-    node_name = serializers.CharField(required=True, allow_blank=False, max_length=100, help_text="节点名称")
+    node_name = serializers.CharField(required=True, allow_blank=False, trim_whitespace=False, help_text="节点名称")
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述")
     node_description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述兼容别名")
     node_tags = serializers.ListField(
@@ -1315,7 +1382,11 @@ class NodeImportNodeItemSerializer(RejectUnknownFieldsMixin, serializers.Seriali
         help_text="节点标签列表",
     )
     node_group = serializers.IntegerField(required=False, allow_null=True, help_text="所属集群 ID")
-    node_auth_restrictions = NodeAuthRestrictionSerializer(required=False, help_text="登录安全限制")
+    node_auth_restrictions = NodeStrictAuthRestrictionSerializer(required=False, help_text="登录安全限制")
+
+    def validate_node_name(self, value):
+        """校验节点名称长度在 1~100 字符且不含控制字符。"""
+        return validate_node_name_text(value, allow_blank=False)
 
 
 class NodeImportSaveSerializer(RejectUnknownFieldsMixin, serializers.Serializer):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -9,8 +10,8 @@ from src.apps.node_manager.services.node_installer.safe_config import normalize_
 
 
 def _quote_toml(value: str) -> str:
-    """把字符串转义为 TOML 双引号字面量。"""
-    return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """把字符串转义为合法 TOML 基本字符串（完整转义控制字符，含 \\n/\\r/\\t/\\x7f）。"""
+    return json.dumps(str(value or ""), ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _format_toml_bool(value: bool) -> str:

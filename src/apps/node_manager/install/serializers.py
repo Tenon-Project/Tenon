@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import ipaddress
-import re
 
 from rest_framework import serializers
 
+from src.apps.node_manager.serializers import validate_auth_restriction_values, validate_node_name_text
 from src.apps.node_manager.services.node_installer.safe_config import validate_safe_config_overrides
 from src.util.response_serializers import PaginationDataSerializer, PassthroughRepresentationMixin, response_serializer
-
-_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}([-:])){5}([0-9A-Fa-f]{2})$")
 
 
 class StrictSerializer(serializers.Serializer):
@@ -150,34 +147,22 @@ class NodeBatchAuthRestrictionSerializer(StrictSerializer):
 
     def validate(self, attrs):
         """启用认证限制时校验限制类型与值格式合法。"""
-        if not attrs.get("enable"):
-            return attrs
-        method = attrs.get("method")
-        value = str(attrs.get("value") or "").strip()
-        if method not in (1, 2, 3):
-            raise serializers.ValidationError({"method": "认证限制方式仅支持 1(网段)、2(IP) 或 3(MAC)"})
-        if not value:
-            raise serializers.ValidationError({"value": "启用认证限制时必须填写限制值"})
-        if method == 1:
-            try:
-                ipaddress.ip_network(value, strict=False)
-            except ValueError as exc:
-                raise serializers.ValidationError({"value": f"网段格式非法: {value}"}) from exc
-        elif method == 2:
-            try:
-                ipaddress.ip_address(value)
-            except ValueError as exc:
-                raise serializers.ValidationError({"value": f"IP 地址格式非法: {value}"}) from exc
-        elif method == 3 and not _MAC_RE.match(value):
-            raise serializers.ValidationError({"value": f"MAC 地址格式非法: {value}"})
-        attrs["value"] = value
+        enable = bool(attrs.get("enable"))
+        _, method, cleaned = validate_auth_restriction_values(
+            enable=enable,
+            method=attrs.get("method"),
+            value=attrs.get("value"),
+        )
+        if enable:
+            attrs["method"] = method
+            attrs["value"] = cleaned
         return attrs
 
 
 class NodeBatchInstallNodeSerializer(StrictSerializer):
     """批量安装中单个节点的请求序列化器。"""
 
-    node_name = serializers.CharField(required=True, allow_blank=False, max_length=100, help_text="节点名称")
+    node_name = serializers.CharField(required=True, allow_blank=False, trim_whitespace=False, help_text="节点名称")
     description = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="", help_text="节点描述")
     node_tags = serializers.ListField(child=serializers.CharField(), required=False, allow_empty=True, default=list, help_text="节点标签")
     node_group = serializers.IntegerField(required=False, allow_null=True, help_text="节点组 ID")
@@ -190,6 +175,10 @@ class NodeBatchInstallNodeSerializer(StrictSerializer):
     auto_elevate_root = serializers.BooleanField(required=False, default=False, help_text="SSH 用户非 root 时是否经免密 sudo 自动提权安装")
     provision_ssh_key = serializers.BooleanField(required=False, default=False)
     sudo_password = serializers.CharField(trim_whitespace=False, required=False, allow_blank=True, allow_null=True, default="", max_length=512, write_only=True, help_text="可选预填 sudo 密码")
+
+    def validate_node_name(self, value):
+        """校验节点名称长度在 1~100 字符且不含控制字符。"""
+        return validate_node_name_text(value, allow_blank=False)
 
 
 class NodeSshProbeSerializer(StrictSerializer):
