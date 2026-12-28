@@ -1,3 +1,5 @@
+"""scm-gitea 插件 V3 数据仓储测试：FakeHost 声明模型下的仓储行为验证。"""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -10,6 +12,7 @@ from src.plugin_sdk.testing.fake_host import FakeHost
 
 
 def _host() -> FakeHost:
+    """构造基础 FakeHost 并声明仓库绑定、Webhook、成员与 OAuth 状态模型。"""
     host = FakeHost(plugin_id="scm-gitea")
     common = ("id", "version", "idempotency_key", "created_at", "updated_at")
     host.declare_model(
@@ -62,6 +65,7 @@ def _host() -> FakeHost:
 
 
 def _oauth_host() -> FakeHost:
+    """构造附加 OAuth 用户授权模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaOAuthUserGrant",
         fields={
@@ -89,6 +93,7 @@ def _oauth_host() -> FakeHost:
 
 
 def _credential_host() -> FakeHost:
+    """构造附加凭据授权模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaCredentialGrant",
         fields={
@@ -122,6 +127,7 @@ def _credential_host() -> FakeHost:
 
 
 def _sso_watermark_host() -> FakeHost:
+    """构造附加 SSO 撤销水位模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaSsoRevocationWatermark",
         fields={
@@ -152,6 +158,7 @@ def _sso_watermark_host() -> FakeHost:
 
 
 def _sso_nonce_host() -> FakeHost:
+    """构造附加 SSO 票据 nonce 与断言模型的数据仓储测试主机。"""
     host = _sso_watermark_host()
     host.declare_model(
         "GiteaSsoTicketNonce",
@@ -210,14 +217,17 @@ def _sso_nonce_host() -> FakeHost:
 
 
 def _sso_assertion_host() -> FakeHost:
+    """构造 SSO 断言场景的测试主机（与 nonce 主机同构）。"""
     return _sso_nonce_host()
 
 
 def _sso_cleanup_host() -> FakeHost:
+    """构造 SSO 清理场景的测试主机（与 nonce 主机同构）。"""
     return _sso_nonce_host()
 
 
 def _bootstrap_host() -> FakeHost:
+    """构造附加提供方引导操作模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaProviderBootstrap",
         fields={
@@ -256,6 +266,7 @@ def _bootstrap_host() -> FakeHost:
 
 
 def _user_mapping_host() -> FakeHost:
+    """构造附加用户映射模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaUserMapping",
         fields={
@@ -276,6 +287,7 @@ def _user_mapping_host() -> FakeHost:
 
 
 def _object_mapping_host() -> FakeHost:
+    """构造附加对象映射模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaObjectMapping",
         fields={
@@ -296,6 +308,7 @@ def _object_mapping_host() -> FakeHost:
 
 
 def _team_mapping_host() -> FakeHost:
+    """构造附加团队映射模型的数据仓储测试主机。"""
     return _host().declare_model(
         "GiteaTeamMapping",
         fields={
@@ -316,6 +329,7 @@ def _team_mapping_host() -> FakeHost:
 
 
 def _repository_binding_host() -> FakeHost:
+    """构造仅含仓库绑定模型的独立数据仓储测试主机。"""
     return FakeHost(plugin_id="scm-gitea").declare_model(
         "GiteaRepositoryBinding",
         fields={
@@ -346,6 +360,7 @@ def _repository_binding_host() -> FakeHost:
 
 
 def _deploy_key_binding_host() -> FakeHost:
+    """构造附加部署密钥绑定与 outbox 模型的独立测试主机。"""
     common = ("id", "version", "idempotency_key", "created_at", "updated_at")
     business = (
         "owner_plugin_id", "project_id", "code_repository_id",
@@ -414,6 +429,7 @@ def _deploy_key_binding_host() -> FakeHost:
 
 
 def _accounting_inventory_host() -> FakeHost:
+    """构造附加对象映射模型的仓库绑定测试主机（计量盘点场景）。"""
     return _repository_binding_host().declare_model(
         "GiteaObjectMapping",
         fields={
@@ -439,6 +455,7 @@ def _accounting_inventory_host() -> FakeHost:
 
 
 def test_v3_repository_applies_a_webhook_once_without_an_orm_model():
+    """验证仓库 Webhook 只应用一次且无需 ORM 模型。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -470,6 +487,7 @@ def test_v3_repository_applies_a_webhook_once_without_an_orm_model():
 
 
 def test_v3_repository_claims_outbox_with_cas_and_marks_matching_membership_synced():
+    """验证以 CAS 认领 outbox 并将匹配的期望成员标记为已同步。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -507,6 +525,7 @@ def test_v3_repository_claims_outbox_with_cas_and_marks_matching_membership_sync
 
 
 def test_v3_repository_claims_the_earliest_available_outbox_item():
+    """验证认领最早可用的 outbox 条目。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -531,6 +550,7 @@ def test_v3_repository_claims_the_earliest_available_outbox_item():
 
 
 def test_v3_repository_retries_failed_membership_and_marks_matching_desired_state():
+    """验证重试失败的成员同步并标记匹配的期望状态。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -561,6 +581,7 @@ def test_v3_repository_retries_failed_membership_and_marks_matching_desired_stat
 
 
 def test_v3_repository_consumes_oauth_state_once():
+    """验证 OAuth 状态只被消费一次。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -584,6 +605,7 @@ def test_v3_repository_consumes_oauth_state_once():
 
 
 def test_v3_repository_lists_oauth_cleanup_candidates_without_deleting_secrets():
+    """验证列出 OAuth 清理候选但不删除密钥。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -615,6 +637,7 @@ def test_v3_repository_lists_oauth_cleanup_candidates_without_deleting_secrets()
 
 
 def test_v3_repository_paginates_oauth_cleanup_candidates_to_requested_limit():
+    """验证 OAuth 清理候选按请求上限分页。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -633,6 +656,7 @@ def test_v3_repository_paginates_oauth_cleanup_candidates_to_requested_limit():
 
 
 def test_v3_repository_rejects_conflicting_webhook_replay():
+    """验证拒绝冲突的 Webhook 重放。"""
     from backend.repositories import DeliveryConflictError, ScmDataRepository
 
     host = _host()
@@ -658,6 +682,7 @@ def test_v3_repository_rejects_conflicting_webhook_replay():
 
 
 def test_v3_repository_replaces_and_rotates_oauth_grant_with_compare_and_swap():
+    """验证以比较并交换替换和轮换 OAuth 授权。"""
     from backend.repositories import ScmDataRepository, StaleOAuthGrantVersionError
 
     host = _oauth_host()
@@ -699,6 +724,7 @@ def test_v3_repository_replaces_and_rotates_oauth_grant_with_compare_and_swap():
 
 
 def test_v3_repository_creates_and_versionedly_revokes_credential_grant():
+    """验证创建凭据授权并按版本撤销。"""
     from backend.repositories import ScmDataRepository
 
     host = _credential_host()
@@ -771,6 +797,7 @@ def test_v3_repository_records_repeated_shared_oauth_token_issuances_separately(
 
 
 def test_v3_repository_atomically_consumes_sso_nonce_and_creates_assertion_once():
+    """验证原子消费 SSO nonce 并只创建一次断言。"""
     from backend.repositories import ScmDataRepository
 
     host = _sso_nonce_host()
@@ -823,6 +850,7 @@ def test_v3_repository_atomically_consumes_sso_nonce_and_creates_assertion_once(
 
 
 def test_v3_repository_issues_finds_and_revokes_sso_assertions():
+    """验证签发、查找和撤销 SSO 断言。"""
     from backend.repositories import ScmDataRepository
 
     host = _sso_assertion_host()
@@ -868,6 +896,7 @@ def test_v3_repository_issues_finds_and_revokes_sso_assertions():
 
 
 def test_v3_repository_revocation_watermark_rejects_older_unexchanged_ticket():
+    """验证撤销水位拒绝更早的未兑换票据。"""
     from backend.repositories import ScmDataRepository
 
     host = _sso_nonce_host()
@@ -916,6 +945,7 @@ def test_v3_repository_revocation_watermark_rejects_older_unexchanged_ticket():
 
 
 def test_v3_repository_cleans_expired_sso_records_with_one_global_limit():
+    """验证以单一全局限额清理过期 SSO 记录。"""
     from backend.repositories import ScmDataRepository
 
     host = _sso_cleanup_host()
@@ -958,6 +988,7 @@ def test_v3_repository_cleans_expired_sso_records_with_one_global_limit():
 
 
 def test_v3_repository_bootstrap_operation_is_singleton_idempotent_and_claimable():
+    """验证引导操作单例、幂等且可认领。"""
     from backend.repositories import ScmDataRepository
 
     now = datetime(2026, 7, 14, 12, 0, tzinfo=timezone.utc)
@@ -1025,6 +1056,7 @@ def test_v3_repository_bootstrap_operation_is_singleton_idempotent_and_claimable
 
 
 def test_v3_repository_parses_iso_timestamp_when_claiming_bootstrap_operation():
+    """验证认领引导操作时解析 ISO 时间戳。"""
     from backend.repositories import _utc_aware_datetime
 
     assert _utc_aware_datetime("2026-07-14T12:00:00Z") == datetime(
@@ -1033,6 +1065,7 @@ def test_v3_repository_parses_iso_timestamp_when_claiming_bootstrap_operation():
 
 
 def test_v3_repository_upserts_user_mapping_by_natural_key_with_cas():
+    """验证按自然键以 CAS upsert 用户映射。"""
     from backend.repositories import ScmDataRepository
 
     host = _user_mapping_host()
@@ -1057,6 +1090,7 @@ def test_v3_repository_upserts_user_mapping_by_natural_key_with_cas():
 
 
 def test_v3_repository_upserts_object_mapping_by_type_and_local_id():
+    """验证按类型与本地 ID upsert 对象映射。"""
     from backend.repositories import ScmDataRepository
 
     host = _object_mapping_host()
@@ -1082,6 +1116,7 @@ def test_v3_repository_upserts_object_mapping_by_type_and_local_id():
 
 
 def test_v3_repository_upserts_team_mapping_by_project_and_role():
+    """验证按项目与角色 upsert 团队映射。"""
     from backend.repositories import ScmDataRepository
 
     host = _team_mapping_host()
@@ -1104,6 +1139,7 @@ def test_v3_repository_upserts_team_mapping_by_project_and_role():
 
 
 def test_v3_repository_saves_and_lists_repository_bindings_by_declared_owner_scope():
+    """验证按声明的 owner 作用域保存和列出仓库绑定。"""
     from backend.repositories import ScmDataRepository
 
     host = _repository_binding_host()
@@ -1130,6 +1166,7 @@ def test_v3_repository_saves_and_lists_repository_bindings_by_declared_owner_sco
 
 
 def test_v3_repository_upserts_deploy_key_binding_without_writing_technical_fields():
+    """验证 upsert 部署密钥绑定不写技术字段。"""
     from backend.repositories import ScmDataRepository
 
     host = _deploy_key_binding_host()
@@ -1173,6 +1210,7 @@ def test_v3_repository_upserts_deploy_key_binding_without_writing_technical_fiel
 
 
 def test_v3_repository_enqueues_deploy_key_operation_without_writing_idempotency_field():
+    """验证入队部署密钥操作不写幂等字段。"""
     from backend.repositories import ScmDataRepository
 
     host = _deploy_key_binding_host()
@@ -1211,6 +1249,7 @@ def test_v3_repository_enqueues_deploy_key_operation_without_writing_idempotency
 
 
 def test_v3_repository_contains_no_legacy_database_surface():
+    """验证仓储实现不含遗留数据库表面。"""
     plugin_root = Path(__file__).resolve().parents[1]
     source = (plugin_root / "backend" / "repositories.py").read_text(encoding="utf-8")
 
@@ -1227,6 +1266,7 @@ def test_v3_repository_contains_no_legacy_database_surface():
 
 
 def _membership_change(*, version=1, role="read"):
+    """构造成员变更的期望记录与 outbox 条目对。"""
     desired = {
         "project_id": "123e4567-e89b-12d3-a456-426614174000",
         "user_id": 42, "username": "sm-u-42", "desired_role": role,
@@ -1242,12 +1282,14 @@ def _membership_change(*, version=1, role="read"):
 
 
 def test_membership_change_rolls_back_desired_when_enqueue_fails(monkeypatch):
+    """验证入队失败时期望记录回滚。"""
     from backend.repositories import ScmDataRepository
     from src.plugin_sdk.data import DataQuery
 
     host = _host()
     context = host.context()
     def reject(_self, _record, _transaction):
+        """模拟 outbox 入队失败。"""
         raise RuntimeError("injected outbox failure")
     monkeypatch.setattr(ScmDataRepository, "_enqueue_membership", reject)
     with bind_context(context):
@@ -1259,6 +1301,7 @@ def test_membership_change_rolls_back_desired_when_enqueue_fails(monkeypatch):
 
 
 def test_membership_change_replay_preserves_completed_drift_state():
+    """验证成员变更重放保留已完成的漂移状态。"""
     from backend.repositories import ScmDataRepository
 
     host = _host()
@@ -1278,6 +1321,7 @@ def test_membership_change_replay_preserves_completed_drift_state():
 
 
 def test_membership_change_same_version_different_intent_is_rejected():
+    """验证同版本不同意图的成员变更被拒绝。"""
     from backend.repositories import ScmDataRepository
 
     with bind_context(_host().context()):
@@ -1290,6 +1334,7 @@ def test_membership_change_same_version_different_intent_is_rejected():
 
 
 def test_membership_enqueue_conflict_rolls_back_newer_desired_version():
+    """验证成员入队冲突回滚较新的期望版本。"""
     from backend.repositories import ScmDataRepository
 
     with bind_context(_host().context()):
@@ -1311,6 +1356,7 @@ def test_membership_enqueue_conflict_rolls_back_newer_desired_version():
     ("state", "completed"), ("attempts", True), ("unexpected", "extra"),
 ])
 def test_membership_change_rejects_mismatched_or_unknown_fields(field, value):
+    """验证成员变更拒绝不匹配或未知字段。"""
     from backend.repositories import ScmDataRepository
 
     with bind_context(_host().context()):

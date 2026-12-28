@@ -1,3 +1,5 @@
+"""scm-gitea 插件 V3 schema 就绪测试：模型定义、迁移字段与约束替换。"""
+
 from __future__ import annotations
 
 import ast
@@ -9,6 +11,7 @@ import pytest
 
 
 def _assignment_value(path: Path, name: str):
+    """从迁移文件中按变量名提取字面量赋值。"""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in tree.body:
         if not isinstance(node, ast.Assign):
@@ -19,6 +22,7 @@ def _assignment_value(path: Path, name: str):
 
 
 def test_scm_persisted_models_all_support_v3_idempotency_and_optimistic_concurrency():
+    """验证所有持久化模型支持 V3 幂等键与乐观并发版本。"""
     from backend.model_definitions import DATABASE_MODELS_BY_NAME
 
     expected = {
@@ -47,6 +51,7 @@ def test_scm_persisted_models_all_support_v3_idempotency_and_optimistic_concurre
 
 
 def test_scm_v3_schema_readiness_migration_exactly_persists_the_new_fields():
+    """验证 V3 schema 就绪迁移精确持久化新增字段。"""
     from src.apps.plugin.core.migrations import (
         _safe_model_state,
         build_model_migration_operations,
@@ -110,6 +115,7 @@ def test_scm_v3_schema_readiness_migration_exactly_persists_the_new_fields():
 
 
 def test_deploy_key_consumer_migration_declares_constraint_replacement():
+    """验证部署密钥消费者迁移声明约束替换。"""
     plugin_dir = Path(__file__).resolve().parents[1]
     migration = plugin_dir / "backend" / "plugin_migrations" / "0018_auto_20260729_150244.py"
     operations = _assignment_value(migration, "OPERATIONS")
@@ -125,6 +131,7 @@ def test_deploy_key_consumer_migration_declares_constraint_replacement():
 
 @pytest.mark.django_db(transaction=True)
 def test_deploy_key_consumer_schema_replaces_legacy_repository_unique_constraint():
+    """验证部署密钥消费者 schema 替换遗留的仓库唯一约束。"""
     from django.db import connection
 
     from src.apps.plugin.core.database import (

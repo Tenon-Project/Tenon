@@ -26,10 +26,12 @@ class FakeClient:
     """记录 Gitea API 调用的 fake client。"""
 
     def __init__(self, responses=None):
+        """初始化调用记录与预置响应表。"""
         self.calls = []
         self._responses = dict(responses or {})
 
     def request(self, method, path, *, json=None, params=None):
+        """记录请求并按 (method, path) 返回预置响应或抛出预置异常。"""
         self.calls.append((method, path, json))
         key = (method, path)
         result = self._responses.get(key)
@@ -42,16 +44,19 @@ class FakeOutboxStore:
     """凭据撤销 outbox fake store。"""
 
     def __init__(self, claimed=None):
+        """初始化入队、认领、完成与失败记录。"""
         self.enqueued = []
         self.claimed = claimed
         self.completed = []
         self.failed = []
 
     def enqueue_credential_revocation(self, record):
+        """记录入队的凭据撤销条目。"""
         self.enqueued.append(dict(record))
         return dict(record)
 
     def claim_credential_revocation(self, now):
+        """认领待处理的凭据撤销条目（单次）。"""
         if self.claimed is None:
             return None
         result = dict(self.claimed)
@@ -59,9 +64,11 @@ class FakeOutboxStore:
         return result
 
     def complete_credential_revocation(self, outbox_id, completed_at):
+        """记录已完成的凭据撤销条目。"""
         self.completed.append((outbox_id, completed_at))
 
     def fail_credential_revocation(self, outbox_id, error_code, available_at):
+        """记录失败的凭据撤销条目。"""
         self.failed.append((outbox_id, error_code, available_at))
 
 
@@ -69,6 +76,7 @@ class FakeGrantStore:
     """凭据 grant fake store。"""
 
     def __init__(self):
+        """初始化预置的凭据 grant 记录。"""
         self.grant = {
             "id": GRANT_ID,
             "owner_plugin_id": "consumer-plugin",
@@ -84,19 +92,25 @@ class FakeGrantStore:
         }
 
     def get_credential_grant(self, grant_id):
+        """按 ID 返回 grant 副本，不存在时返回 None。"""
         return dict(self.grant) if str(grant_id) == GRANT_ID else None
 
     def mark_grant_revoked(self, grant_id, **changes):
+        """按变更字段更新 grant 并返回副本。"""
         self.grant.update(changes)
         return dict(self.grant)
 
 
 class AllowStorageGate:
+    """始终放行的存储门禁替身。"""
+
     def require_writable(self, project_id, *, allow_bootstrap):
+        """返回可写状态，不做实际配额检查。"""
         return {"source": "test", "quota_state": "within_limit"}
 
 
 def _issue_payload(**changes):
+    """构造凭据签发请求载荷，支持按关键字覆盖。"""
     value = {
         "actor": {"user_id": 42},
         "project_id": PROJECT_ID,
@@ -110,6 +124,7 @@ def _issue_payload(**changes):
 
 
 def _revoke_payload(**changes):
+    """构造凭据撤销请求载荷，支持按关键字覆盖。"""
     value = {
         "actor": {"user_id": 42},
         "project_id": PROJECT_ID,
@@ -138,6 +153,7 @@ def test_r35_single_stack_oauth_issue_revoke_outbox_drain():
     enqueued = []
 
     def enqueue(**kwargs):
+        """记录撤销调用并把条目写入 outbox 替身。"""
         enqueued.append(kwargs)
         outbox_store.enqueue_credential_revocation({
             "grant_id": kwargs["grant_id"],
@@ -198,7 +214,7 @@ def test_r35_single_stack_pat_fallback_issue_and_revoke_drain():
         PatRevocationOutboxWorker,
     )
 
-    # PAT issue
+    # 签发 PAT
     gitea_client = FakeClient(responses={
         ("POST", f"/users/sm-u-42/tokens"): {
             "id": 88,
@@ -208,22 +224,28 @@ def test_r35_single_stack_pat_fallback_issue_and_revoke_drain():
     })
 
     class PatStore:
+        """PAT 授权与撤销 outbox 的 fake store。"""
+
         def __init__(self):
+            """初始化创建、认领、完成与失败记录。"""
             self.created = []
             self.claimed = None
             self.completed = []
             self.failed = []
 
         def create_pat_grant(self, record):
+            """记录创建的 PAT 授权并返回带 ID 的副本。"""
             self.created.append(dict(record))
             return {"id": "pat-grant-001", **record}
 
         def enqueue_pat_revocation(self, record):
+            """记录入队的 PAT 撤销条目并置为待认领。"""
             self.claimed = dict(record)
             self.claimed["id"] = "pat-revoke-001"
             return dict(record)
 
         def claim_pat_revocation(self, now):
+            """认领待处理的 PAT 撤销条目（单次）。"""
             if self.claimed is None:
                 return None
             result = dict(self.claimed)
@@ -231,9 +253,11 @@ def test_r35_single_stack_pat_fallback_issue_and_revoke_drain():
             return result
 
         def complete_pat_revocation(self, outbox_id, completed_at):
+            """记录已完成的 PAT 撤销条目。"""
             self.completed.append((outbox_id, completed_at))
 
         def fail_pat_revocation(self, outbox_id, error_code, available_at):
+            """记录失败的 PAT 撤销条目。"""
             self.failed.append((outbox_id, error_code, available_at))
 
     pat_store = PatStore()
@@ -295,7 +319,10 @@ def test_r35_single_stack_deploy_key_create_and_revoke_drain():
     })
 
     class DeployKeyStore:
+        """部署密钥绑定与操作 outbox 的 fake store。"""
+
         def __init__(self):
+            """初始化保存、撤销、认领、完成与失败记录。"""
             self.saved = []
             self.revoked = []
             self.claimed = None
@@ -303,19 +330,24 @@ def test_r35_single_stack_deploy_key_create_and_revoke_drain():
             self.failed = []
 
         def save_deploy_key_binding(self, record):
+            """记录保存的部署密钥绑定并返回副本。"""
             self.saved.append(dict(record))
             return dict(record)
 
         def get_deploy_key_binding(self, **identity):
+            """始终返回 None，模拟绑定不存在。"""
             return None
 
         def mark_deploy_key_revoked(self, **identity):
+            """记录被标记撤销的部署密钥标识。"""
             self.revoked.append(dict(identity))
 
         def enqueue_deploy_key_operation(self, record):
+            """直接返回入队条目副本，不做持久化。"""
             return dict(record)
 
         def claim_deploy_key_operation(self, now):
+            """认领待处理的部署密钥操作条目（单次）。"""
             if self.claimed is None:
                 return None
             result = dict(self.claimed)
@@ -323,9 +355,11 @@ def test_r35_single_stack_deploy_key_create_and_revoke_drain():
             return result
 
         def complete_deploy_key_operation(self, outbox_id, completed_at):
+            """记录已完成的部署密钥操作。"""
             self.completed.append((outbox_id, completed_at))
 
         def fail_deploy_key_operation(self, outbox_id, error_code, available_at):
+            """记录失败的部署密钥操作。"""
             self.failed.append((outbox_id, error_code, available_at))
 
     store = DeployKeyStore()

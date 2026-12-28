@@ -1,3 +1,5 @@
+"""scm-gitea 插件清单、模型定义、API 契约与迁移链测试。"""
+
 from __future__ import annotations
 
 import importlib.util
@@ -11,6 +13,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_manifest_declares_private_gitea_egress_and_secret_permissions():
+    """验证清单声明私有 Gitea 出口与 Secret 权限，且不声明数据库直连。"""
     manifest = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
 
     assert manifest["id"] == "scm-gitea"
@@ -66,6 +69,7 @@ def test_manifest_declares_private_gitea_egress_and_secret_permissions():
 
 
 def test_backend_passes_plugin_sandbox_code_scan():
+    """验证 backend 代码通过插件沙箱静态扫描。"""
     from src.apps.plugin.core.sandbox import PluginSandbox
     from src.apps.plugin.permissions import get_manifest_permission_names
 
@@ -76,6 +80,7 @@ def test_backend_passes_plugin_sandbox_code_scan():
 
 
 def test_model_definitions_cover_stable_mappings_outbox_and_replay_ledger():
+    """验证模型定义覆盖稳定映射、outbox 与重放台账及其关键约束。"""
     from backend.model_definitions import DATABASE_MODELS_BY_NAME
 
     assert {
@@ -144,6 +149,7 @@ def test_model_definitions_cover_stable_mappings_outbox_and_replay_ledger():
     assert "service_token" not in bootstrap["fields"]
 
 def test_plugin_api_contract_records_public_operations():
+    """验证 plugin API 契约记录公开操作与入站路由。"""
     contract = json.loads(
         (PLUGIN_ROOT / "contracts/plugin-api/scm-gitea.schema.json").read_text(
             encoding="utf-8"
@@ -180,6 +186,7 @@ def test_plugin_api_contract_records_public_operations():
 
 
 def test_manifest_declares_bounded_signed_repository_webhook_route():
+    """验证清单声明有界的签名仓库 Webhook 路由及各路由权限。"""
     manifest = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     from backend import hooks
     from src.plugin_sdk.hook_registry import HookRegistry
@@ -218,6 +225,7 @@ def test_manifest_declares_bounded_signed_repository_webhook_route():
 
 
 def test_manifest_declares_user_services_for_sso():
+    """验证清单为 SSO 声明用户服务及其用途。"""
     manifest = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
 
     assert manifest["system_services"]["users"] == [
@@ -239,6 +247,7 @@ def test_manifest_declares_user_services_for_sso():
 
 
 def test_owner_binding_migration_is_generated_and_chained():
+    """验证归属绑定迁移已生成且依赖链完整。"""
     migration_path = (
         PLUGIN_ROOT
         / "backend/plugin_migrations/0003_auto_20260712_220117.py"

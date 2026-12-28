@@ -1,3 +1,5 @@
+"""scm-gitea 插件凭据控制面测试：签发、撤销、OAuth 刷新与并发防护。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +16,10 @@ REPOSITORY_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
 
 class FakeStore:
+    """测试替身：提供内存态仓库绑定与 OAuth 授权数据。"""
+
     def __init__(self):
+        """初始化仓库绑定、OAuth 授权与凭据保存槽。"""
         self.repository = {
             "owner_plugin_id": "consumer-plugin",
             "project_id": PROJECT_ID,
@@ -34,40 +39,50 @@ class FakeStore:
         self.credential = None
 
     def get_repository_binding(self, repository_id):
+        """按仓库 ID 返回绑定记录，不存在时返回 None。"""
         if str(repository_id) == REPOSITORY_ID:
             return dict(self.repository)
         return None
 
     def get_oauth_user_grant(self, user_id):
+        """按用户 ID 返回 OAuth 用户授权记录，不存在时返回 None。"""
         if int(user_id) == 42:
             return dict(self.oauth_grant)
         return None
 
     def rotate_oauth_user_grant(self, user_id, *, expected_version, changes):
+        """校验期望版本后保存轮转后的授权字段。"""
         assert int(user_id) == 42
         assert expected_version == 1
         self.saved_oauth_grant = dict(changes)
         return {**self.oauth_grant, **changes}
 
     def create_credential_grant(self, record):
+        """保存凭据授权记录并附加 ID 返回。"""
         self.saved_credential = dict(record)
         return {"id": "cccccccc-cccc-cccc-cccc-cccccccccccc", **record}
 
     def get_credential_grant(self, grant_id):
+        """返回当前凭据授权的副本，不存在时返回 None。"""
         return dict(self.credential) if self.credential else None
 
 
 class FakeRefreshLock:
+    """测试替身：模拟 Redis 分布式刷新锁。"""
+
     def __init__(self):
+        """初始化底层线程锁。"""
         self._lock = threading.Lock()
 
     def add(self, *, key, value, ttl_seconds):
+        """按指定键与 TTL 尝试加锁，返回是否成功。"""
         assert key.fields == {"user_id": 42}
         assert value == "1"
         assert ttl_seconds == 30
         return self._lock.acquire(blocking=False)
 
     def delete(self, *, key):
+        """释放指定键持有的锁。"""
         assert key.fields == {"user_id": 42}
         self._lock.release()
 
@@ -76,9 +91,11 @@ class LostRefreshLock:
     """模拟 Redis 丢失 refresh lock 后的无状态锁命名空间。"""
 
     def __init__(self):
+        """初始化加锁调用计数。"""
         self.add_calls = 0
 
     def add(self, *, key, value, ttl_seconds):
+        """模拟缓存丢失后始终成功的加锁，并记录调用次数。"""
         assert key.fields == {"user_id": 42}
         assert value == "1"
         assert ttl_seconds == 30
@@ -86,11 +103,15 @@ class LostRefreshLock:
         return True
 
     def delete(self, *, key):
+        """模拟缓存丢失后的删锁操作，不做任何事。"""
         assert key.fields == {"user_id": 42}
 
 
 class ConcurrentStore(FakeStore):
+    """测试替身：支持并发轮转，每次写入都校验期望版本。"""
+
     def rotate_oauth_user_grant(self, user_id, *, expected_version, changes):
+        """校验版本后合并写入新字段并完成轮转。"""
         assert int(user_id) == 42
         assert expected_version == int(self.oauth_grant["version"])
         self.oauth_grant = {**self.oauth_grant, **changes}
@@ -99,6 +120,7 @@ class ConcurrentStore(FakeStore):
 
 
 def _payload(**changes):
+    """构造默认签发请求载荷，可用 changes 覆盖字段。"""
     value = {
         "actor": {"user_id": 42},
         "project_id": PROJECT_ID,
@@ -112,6 +134,7 @@ def _payload(**changes):
 
 
 def test_issue_rotates_refresh_secret_and_persists_only_access_token_hash():
+    """验证签发会轮转刷新密钥，且仅持久化访问令牌哈希。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
@@ -158,6 +181,7 @@ def test_issue_rotates_refresh_secret_and_persists_only_access_token_hash():
 
 
 def test_concurrent_issue_requests_serialize_oauth_refresh():
+    """验证并发签发请求经分布式锁串行化 OAuth 刷新。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
@@ -169,6 +193,7 @@ def test_concurrent_issue_requests_serialize_oauth_refresh():
     exchange_count = 0
 
     def exchange(_refresh, _scope):
+        """模拟耗时的刷新令牌交换，并统计并发度。"""
         nonlocal active, max_active, exchange_count
         with counter_lock:
             active += 1
@@ -201,6 +226,7 @@ def test_concurrent_issue_requests_serialize_oauth_refresh():
     errors = []
 
     def issue():
+        """线程入口：执行一次签发并收集结果或异常。"""
         try:
             results.append(service.issue(_payload()))
         except BaseException as exc:
@@ -253,6 +279,7 @@ def test_retry_credential_issue_recovers_after_oauth_refresh_lock_loss():
 
 
 def test_issue_accepts_iso_expiry_returned_by_the_data_repository():
+    """验证签发结果接受数据仓库返回的 ISO 格式过期时间。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
@@ -287,6 +314,7 @@ def test_issue_accepts_iso_expiry_returned_by_the_data_repository():
     ],
 )
 def test_issue_rejects_unknown_or_overbroad_fields(changes, error):
+    """验证未知字段与过宽授权范围被拒绝。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     service = CredentialControlPlane(
@@ -332,6 +360,7 @@ def test_issue_rejects_expired_oauth_grant():
 
 
 def test_issue_rejects_repository_owned_by_another_caller_before_token_exchange():
+    """验证仓库归属其他调用方时在令牌交换前即被拒绝。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     store = FakeStore()
@@ -354,6 +383,7 @@ def test_issue_rejects_repository_owned_by_another_caller_before_token_exchange(
 
 
 def test_issue_rejects_forged_nested_caller_identity():
+    """验证伪造的嵌套调用方身份被拒绝。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     service = CredentialControlPlane(
@@ -375,6 +405,7 @@ def test_issue_rejects_forged_nested_caller_identity():
 
 
 def test_revoke_validates_owner_and_epoch_then_records_shared_oauth_residual():
+    """验证撤销校验归属与隔离纪元，并记录共享 OAuth 授权的残留期。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)
@@ -424,6 +455,7 @@ def test_revoke_validates_owner_and_epoch_then_records_shared_oauth_residual():
 
 
 def test_revoke_rejects_stale_epoch_without_external_side_effect():
+    """验证过期隔离纪元的撤销被拒绝且不产生外部副作用。"""
     from backend.services.credential_control_plane import CredentialControlPlane
 
     now = datetime(2026, 7, 13, 12, 0, tzinfo=timezone.utc)

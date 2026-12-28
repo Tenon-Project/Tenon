@@ -21,16 +21,19 @@ class FakeOutboxStore:
     """记录 outbox 操作的 fake store。"""
 
     def __init__(self):
+        """初始化 outbox 操作的记录槽。"""
         self.enqueued = []
         self.claimed = None
         self.completed = []
         self.failed = []
 
     def enqueue_credential_revocation(self, record):
+        """入队一条凭据撤销记录并返回副本。"""
         self.enqueued.append(dict(record))
         return dict(record)
 
     def claim_credential_revocation(self, now):
+        """认领一条待处理撤销条目；无条目时返回 None。"""
         if self.claimed is None:
             return None
         result = dict(self.claimed)
@@ -38,9 +41,11 @@ class FakeOutboxStore:
         return result
 
     def complete_credential_revocation(self, outbox_id, completed_at):
+        """标记 outbox 条目完成并记录完成时间。"""
         self.completed.append((outbox_id, completed_at))
 
     def fail_credential_revocation(self, outbox_id, error_code, available_at):
+        """标记 outbox 条目失败，记录错误码与下次可执行时间。"""
         self.failed.append((outbox_id, error_code, available_at))
 
 
@@ -48,6 +53,7 @@ class FakeGrantStore:
     """记录 grant 操作的 fake store。"""
 
     def __init__(self, grant=None):
+        """初始化 grant 记录与撤销标记列表。"""
         self.grant = grant or {
             "id": GRANT_ID,
             "owner_plugin_id": "consumer-plugin",
@@ -64,20 +70,26 @@ class FakeGrantStore:
         self.marked = []
 
     def get_credential_grant(self, grant_id):
+        """按 grant ID 返回记录副本，不存在时返回 None。"""
         return dict(self.grant) if str(grant_id) == GRANT_ID else None
 
     def mark_grant_revoked(self, grant_id, **changes):
+        """标记 grant 已撤销并记录更新字段。"""
         self.marked.append((grant_id, changes))
         self.grant.update(changes)
         return dict(self.grant)
 
 
 class AllowStorageGate:
+    """测试替身：项目写入配额检查恒放行。"""
+
     def require_writable(self, project_id, *, allow_bootstrap):
+        """返回恒通过的配额检查结果。"""
         return {"source": "test", "quota_state": "within_limit"}
 
 
 def _revoke_payload(**changes):
+    """构造默认撤销请求载荷，可用 changes 覆盖字段。"""
     value = {
         "actor": {"user_id": 42},
         "project_id": PROJECT_ID,
@@ -99,11 +111,13 @@ def test_revoke_in_outbox_mode_marks_local_and_enqueues_without_external_call():
     enqueued = []
 
     def enqueue(**kwargs):
+        """记录传入 outbox 的撤销条目参数。"""
         enqueued.append(kwargs)
 
     external_calls = []
 
     def revoke_grant(**kwargs):
+        """模拟外部 Gitea 撤销调用并记录参数。"""
         external_calls.append(kwargs)
         return {"revoked_at": now, "residual_until": now}
 
@@ -124,7 +138,7 @@ def test_revoke_in_outbox_mode_marks_local_and_enqueues_without_external_call():
 
     assert result["revoked"] is True
     assert result["revoked_at"] == now
-    # shared grant residual = max(expires_at, now)
+    # 共享 grant 的 residual 取 max(expires_at, now)
     assert result["residual_until"] == grant_store.grant["expires_at"]
     # 本地 mark 被调用
     assert len(grant_store.marked) == 1
@@ -146,6 +160,7 @@ def test_revoke_in_sync_mode_calls_external_revoke_directly():
     external_calls = []
 
     def revoke_grant(**kwargs):
+        """模拟同步模式下的外部 Gitea 撤销调用。"""
         external_calls.append(kwargs)
         return {"revoked_at": now, "residual_until": now}
 
@@ -185,6 +200,7 @@ def test_outbox_worker_completes_on_successful_external_revoke():
     revoke_calls = []
 
     def revoke_grant(**kwargs):
+        """模拟外部 Gitea 撤销成功。"""
         revoke_calls.append(kwargs)
         return {"revoked_at": now}
 
@@ -218,6 +234,7 @@ def test_outbox_worker_tolerates_404_and_completes():
     }
 
     def revoke_grant(**kwargs):
+        """模拟 Gitea 返回 404（grant 已不存在）。"""
         raise GiteaApiError("not found", status_code=404)
 
     worker = CredentialRevocationOutboxWorker(
@@ -248,6 +265,7 @@ def test_outbox_worker_retries_on_non_404_error_with_backoff():
     }
 
     def revoke_grant(**kwargs):
+        """模拟外部 Gitea 返回 500 错误。"""
         raise GiteaApiError("server error", status_code=500)
 
     worker = CredentialRevocationOutboxWorker(

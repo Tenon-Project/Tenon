@@ -1,3 +1,5 @@
+"""scm-gitea 插件供给服务测试：身份、团队、仓库、凭据与 Webhook。"""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -6,16 +8,21 @@ import pytest
 
 
 class FakeClient:
+    """测试替身：按预置结果模拟 Gitea API 调用。"""
+
     def __init__(self, optional=None, request_results=None):
+        """初始化可选查询与常规请求的预置结果表及调用记录。"""
         self.optional = dict(optional or {})
         self.request_results = dict(request_results or {})
         self.calls = []
 
     def get_optional(self, path):
+        """返回预置的可选查询结果，未预置时为 None。"""
         self.calls.append(("GET_OPTIONAL", path, None))
         return self.optional.get(path)
 
     def request(self, method, path, *, json=None, params=None):
+        """记录调用并返回预置结果；结果为可调用对象时以请求体求值。"""
         self.calls.append((method, path, json))
         key = (method, path)
         result = self.request_results.get(key)
@@ -25,7 +32,10 @@ class FakeClient:
 
 
 class FakeStore:
+    """测试替身：内存态保存映射、授权与仓库绑定。"""
+
     def __init__(self):
+        """初始化各映射与绑定存储表。"""
         self.users = {}
         self.objects = {}
         self.teams = {}
@@ -33,34 +43,43 @@ class FakeStore:
         self.repositories = {}
 
     def get_user_mapping(self, user_id):
+        """按用户 ID 返回用户映射。"""
         return self.users.get(int(user_id))
 
     def save_user_mapping(self, record):
+        """保存用户映射并返回副本。"""
         self.users[int(record["user_id"])] = dict(record)
         return dict(record)
 
     def get_object_mapping(self, object_type, local_object_id):
+        """按对象类型与本地 ID 返回对象映射。"""
         return self.objects.get((object_type, str(local_object_id)))
 
     def save_object_mapping(self, record):
+        """保存对象映射并返回副本。"""
         self.objects[(record["object_type"], str(record["local_object_id"]))] = dict(record)
         return dict(record)
 
     def save_team_mapping(self, record):
+        """按项目与角色保存团队映射并返回副本。"""
         self.teams[(str(record["project_id"]), record["role"])] = dict(record)
         return dict(record)
 
     def get_team_mapping(self, project_id, role):
+        """按项目与角色返回团队映射。"""
         return self.teams.get((str(project_id), role))
 
     def mark_grant_revoked(self, grant_id, **changes):
+        """记录授权撤销变更并返回合并结果。"""
         self.grants[str(grant_id)] = dict(changes)
         return {"id": str(grant_id), **changes}
 
     def get_repository_binding(self, code_repository_id):
+        """按代码仓库 ID 返回绑定记录。"""
         return self.repositories.get(str(code_repository_id))
 
     def get_repository_binding_by_gitea_id(self, gitea_repository_id):
+        """按 Gitea 仓库 ID 查找绑定记录，未找到时返回 None。"""
         return next(
             (
                 item for item in self.repositories.values()
@@ -70,10 +89,12 @@ class FakeStore:
         )
 
     def save_repository_binding(self, record):
+        """保存仓库绑定并返回副本。"""
         self.repositories[str(record["code_repository_id"])] = dict(record)
         return dict(record)
 
     def apply_webhook_delivery(self, verified):
+        """应用一次已校验的 Webhook 投递，push 事件更新最近提交。"""
         binding = self.get_repository_binding_by_gitea_id(verified.repository_id)
         if binding is None:
             raise LookupError("repository binding is unavailable")
@@ -83,14 +104,19 @@ class FakeStore:
 
 
 def test_client_get_optional_returns_none_only_for_404():
+    """验证可选查询仅将 404 视为不存在，其余错误向上传播。"""
     from backend.client import GiteaApiError, GiteaClient
 
     class Response:
+        """测试替身：模拟带状态码的 HTTP 响应。"""
+
         def __init__(self, status):
+            """初始化状态码与空响应体。"""
             self.status_code = status
             self.text = "{}"
 
         def json(self):
+            """返回空 JSON 对象。"""
             return {}
 
     statuses = iter([404, 403])
@@ -109,6 +135,7 @@ def test_client_get_optional_returns_none_only_for_404():
 
 
 def test_identity_service_creates_stable_user_without_persisting_bootstrap_password():
+    """验证身份服务创建稳定用户且不持久化引导密码。"""
     from backend.services.identity import IdentityService
 
     client = FakeClient(
@@ -144,6 +171,7 @@ def test_identity_service_creates_stable_user_without_persisting_bootstrap_passw
 
 
 def test_identity_service_allows_panel_user_without_email_using_stable_placeholder():
+    """验证无邮箱的面板用户可使用稳定占位邮箱。"""
     from backend.services.identity import IdentityService
 
     client = FakeClient(
@@ -168,6 +196,7 @@ def test_identity_service_allows_panel_user_without_email_using_stable_placehold
 
 
 def test_identity_service_reuses_remote_user_and_creates_uuid_hex_organization():
+    """验证身份服务复用远端用户并创建 UUID hex 组织。"""
     from backend.services.identity import IdentityService
 
     project_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -202,6 +231,7 @@ def test_identity_service_reuses_remote_user_and_creates_uuid_hex_organization()
 
 
 def test_team_service_resolves_and_persists_numeric_team_ids():
+    """验证团队服务解析并持久化数字团队 ID。"""
     from backend.services.membership import TeamService
 
     project_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -275,6 +305,7 @@ def test_team_service_resolves_and_persists_numeric_team_ids():
 
 
 def test_repository_service_creates_private_repo_and_uses_external_clone_urls():
+    """验证仓库服务创建私有仓库并使用对外克隆地址。"""
     from backend.services.repository import RepositoryService
 
     project_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -437,6 +468,7 @@ def test_reconcile_clone_urls_rejects_malformed_identity_without_writing():
 
 
 def test_repository_service_accepts_loopback_http_clone_origin_and_rejects_remote_http():
+    """验证公共 URL 接受回环 HTTP 来源并拒绝远程 HTTP。"""
     from backend.services.repository import _public_url
 
     assert _public_url("http://localhost/") == "http://localhost/"
@@ -453,6 +485,7 @@ def test_repository_service_accepts_loopback_http_clone_origin_and_rejects_remot
 
 
 def test_repository_archive_uses_binding_not_caller_supplied_owner_path():
+    """验证归档使用绑定记录中的归属路径而非调用方传入路径。"""
     from backend.services.repository import RepositoryService
 
     store = FakeStore()
@@ -494,6 +527,7 @@ def test_repository_archive_uses_binding_not_caller_supplied_owner_path():
 
 
 def test_membership_service_uses_numeric_team_endpoint_and_never_org_team_name_path():
+    """验证成员服务使用数字团队端点，绝不使用组织团队名路径。"""
     from backend.services.membership import MembershipService
 
     project_id = "123e4567-e89b-12d3-a456-426614174000"
@@ -524,6 +558,7 @@ def test_membership_service_uses_numeric_team_endpoint_and_never_org_team_name_p
 
 
 def test_membership_remove_is_idempotent_when_gitea_reports_404():
+    """验证 Gitea 报告 404 时成员移除保持幂等。"""
     from backend.client import GiteaApiError
     from backend.services.membership import MembershipService
 
@@ -539,8 +574,11 @@ def test_membership_remove_is_idempotent_when_gitea_reports_404():
     })
 
     class MissingClient:
+        """测试替身：所有请求都返回 404。"""
+
         @staticmethod
         def request(method, path, **kwargs):
+            """抛出 404 API 错误。"""
             raise GiteaApiError("not found", status_code=404)
 
     result = MembershipService(client=MissingClient(), store=store).remove_member(
@@ -552,6 +590,7 @@ def test_membership_remove_is_idempotent_when_gitea_reports_404():
 
 
 def test_credential_revoke_shared_client_records_residual_ttl_without_fake_revoke_api():
+    """验证共享客户端撤销记录残留 TTL，不调用不存在的撤销 API。"""
     from backend.services.credential import CredentialService
 
     now = datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc)
@@ -591,6 +630,7 @@ def test_credential_revoke_shared_client_residual_boundary_when_already_expired(
 
 
 def test_credential_revoke_isolated_oauth_application_deletes_public_api_resource():
+    """验证隔离 OAuth 应用撤销时删除公共 API 资源。"""
     from backend.services.credential import CredentialService
 
     now = datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc)
@@ -612,6 +652,7 @@ def test_credential_revoke_isolated_oauth_application_deletes_public_api_resourc
 
 
 def test_repository_webhook_service_creates_gitea_hook_with_host_managed_secret():
+    """验证 Webhook 服务以宿主托管密钥创建 Gitea hook。"""
     from backend.services.webhook import RepositoryWebhookService
 
     binding = {
@@ -635,6 +676,8 @@ def test_repository_webhook_service_creates_gitea_hook_with_host_managed_secret(
     secret_calls = []
 
     class SecretRef:
+        """测试替身：模拟密钥封存结果并返回引用。"""
+
         secret_ref = "plugin-secret://scm-gitea/repository-webhooks/repo-900"
 
     service = RepositoryWebhookService(
@@ -674,6 +717,7 @@ def test_repository_webhook_service_creates_gitea_hook_with_host_managed_secret(
 
 
 def test_repository_webhook_service_accepts_loopback_http_callback():
+    """验证 Webhook 回调 URL 接受回环 HTTP。"""
     from backend.services.webhook import _callback_url
 
     assert _callback_url(
@@ -684,6 +728,7 @@ def test_repository_webhook_service_accepts_loopback_http_callback():
 
 
 def test_repository_webhook_service_accepts_host_secret_reference_payload():
+    """验证 Webhook 服务接受宿主密钥引用载荷。"""
     from backend.services.webhook import RepositoryWebhookService
 
     binding = {
@@ -719,6 +764,7 @@ def test_repository_webhook_service_accepts_host_secret_reference_payload():
 
 
 def test_repository_webhook_service_deletes_secret_when_gitea_creation_fails():
+    """验证 Gitea hook 创建失败时删除已封存的密钥。"""
     from backend.services.webhook import RepositoryWebhookService
 
     binding = {
@@ -731,6 +777,8 @@ def test_repository_webhook_service_deletes_secret_when_gitea_creation_fails():
     }
 
     class SecretRef:
+        """测试替身：模拟密钥封存结果并返回引用。"""
+
         secret_ref = "plugin-secret://scm-gitea/repository-webhooks/repo-900"
 
     deleted = []
@@ -750,6 +798,7 @@ def test_repository_webhook_service_deletes_secret_when_gitea_creation_fails():
 
 
 def test_native_git_identity_uses_actual_email_and_never_guesses_mapping_email():
+    """验证原生 Git 身份使用实际邮箱，绝不猜测映射邮箱。"""
     from backend.services.identity import IdentityService
     store = FakeStore()
     store.users[7] = {"user_id": 7, "gitea_user_id": 42, "username": "sm-u-7",
@@ -766,6 +815,7 @@ def test_native_git_identity_uses_actual_email_and_never_guesses_mapping_email()
 
 
 def test_adopt_existing_native_user_persists_actual_readback_email_only():
+    """验证收养既有原生用户时仅持久化实际回读的邮箱。"""
     from backend.services.identity import IdentityService
     store = FakeStore()
     client = FakeClient(optional={"/users/sm-u-7": {"id": 42, "login": "sm-u-7", "email": "actual@example.test"},
@@ -777,6 +827,7 @@ def test_adopt_existing_native_user_persists_actual_readback_email_only():
 
 
 def test_git_author_identity_provider_only_allows_final_actor(monkeypatch):
+    """验证 Git 作者身份 provider 仅允许最终操作者。"""
     from types import SimpleNamespace
     from backend import ScmGiteaPlugin
     import src.plugin_sdk.runtime as runtime
@@ -802,6 +853,7 @@ def test_git_author_identity_provider_only_allows_final_actor(monkeypatch):
 
 
 def test_editor_identity_uses_verified_native_email_before_issuing_key(monkeypatch):
+    """验证编辑器身份在签发密钥前使用已验证的原生邮箱。"""
     from types import SimpleNamespace
     from backend import ScmGiteaPlugin
     import src.plugin_sdk.runtime as runtime

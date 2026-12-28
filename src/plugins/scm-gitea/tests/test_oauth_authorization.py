@@ -1,3 +1,5 @@
+"""scm-gitea 插件 OAuth 授权测试：共享应用、PKCE 流程与回调处理。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -12,11 +14,15 @@ STATE = "s" * 40
 
 
 class FakeStore:
+    """测试替身：记录 OAuth 授权状态与用户授权。"""
+
     def __init__(self):
+        """初始化状态表与授权表。"""
         self.states = {}
         self.grants = {}
 
     def create_oauth_authorization_state(self, record):
+        """创建授权状态，并将同用户未消费旧状态标记为已消费。"""
         for row in self.states.values():
             if row["user_id"] == record["user_id"] and row["consumed_at"] is None:
                 row["consumed_at"] = NOW
@@ -24,6 +30,7 @@ class FakeStore:
         return dict(record)
 
     def consume_oauth_authorization_state(self, state_hash, *, now):
+        """消费授权状态；缺失、已消费或过期时抛出权限错误。"""
         row = self.states.get(state_hash)
         if not row or row["consumed_at"] is not None or row["expires_at"] <= now:
             raise PermissionError("OAuth authorization state is invalid")
@@ -31,6 +38,7 @@ class FakeStore:
         return dict(row)
 
     def replace_oauth_user_grant(self, record):
+        """替换用户授权并递增版本，返回新授权与旧刷新密钥引用。"""
         old = self.grants.get(record["user_id"])
         version = int(old["version"]) + 1 if old else 1
         stored = {**record, "version": version}
@@ -41,11 +49,13 @@ class FakeStore:
         }
 
     def get_oauth_user_grant(self, user_id):
+        """按用户 ID 返回授权记录副本，不存在时返回 None。"""
         row = self.grants.get(user_id)
         return dict(row) if row else None
 
 
 def test_shared_application_initializer_creates_confidential_app_and_seals_secret():
+    """验证共享应用初始化器创建机密应用并封存客户端密钥。"""
     from backend.services.oauth import SharedOAuthApplicationService
 
     calls = []
@@ -53,7 +63,10 @@ def test_shared_application_initializer_creates_confidential_app_and_seals_secre
     settings = {}
 
     class Client:
+        """测试替身：模拟 Gitea OAuth 应用 API。"""
+
         def request(self, method, path, *, json=None, params=None):
+            """记录调用并返回预置的应用列表或创建结果。"""
             calls.append((method, path, json, params))
             if method == "GET":
                 return []
@@ -96,6 +109,7 @@ def test_shared_application_initializer_creates_confidential_app_and_seals_secre
 
 
 def test_authorization_begin_persists_only_state_hash_and_pkce_secret_reference():
+    """验证授权开始仅持久化状态哈希与 PKCE 密钥引用。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     store = FakeStore()
@@ -141,6 +155,7 @@ def test_authorization_begin_persists_only_state_hash_and_pkce_secret_reference(
 
 
 def test_authorization_begin_reuses_active_grant_without_redirect_or_new_pkce_state():
+    """验证授权开始复用有效授权，不跳转也不生成新 PKCE 状态。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     store = FakeStore()
@@ -185,6 +200,7 @@ def test_authorization_begin_reuses_active_grant_without_redirect_or_new_pkce_st
     ],
 )
 def test_authorization_begin_restarts_flow_when_grant_is_not_sufficient(changes):
+    """验证授权不足时授权开始重新发起流程。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     store = FakeStore()
@@ -218,6 +234,7 @@ def test_authorization_begin_restarts_flow_when_grant_is_not_sufficient(changes)
 
 
 def test_authorization_begin_accepts_https_public_url_without_trailing_slash():
+    """验证授权开始接受无尾斜杠的 HTTPS 公共 URL。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     service = OAuthAuthorizationService(
@@ -240,6 +257,7 @@ def test_authorization_begin_accepts_https_public_url_without_trailing_slash():
 
 
 def test_authorization_begin_supports_panel_gitea_base_path():
+    """验证授权开始支持面板侧 Gitea 基础路径。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     service = OAuthAuthorizationService(
@@ -264,6 +282,7 @@ def test_authorization_begin_supports_panel_gitea_base_path():
 
 
 def test_authorization_begin_accepts_local_http_callback_and_public_url():
+    """验证授权开始接受本地 HTTP 回调与公共 URL。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     service = OAuthAuthorizationService(
@@ -289,6 +308,7 @@ def test_authorization_begin_accepts_local_http_callback_and_public_url():
 
 
 def test_authorization_begin_accepts_reserved_localhost_subdomain_callback():
+    """验证授权开始接受保留的 localhost 子域名回调。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     callback_url = (
@@ -317,6 +337,7 @@ def test_authorization_begin_accepts_reserved_localhost_subdomain_callback():
 
 
 def test_authorization_begin_rejects_remote_http_urls():
+    """验证授权开始拒绝远程 HTTP URL。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     with pytest.raises(ValueError, match="localhost/loopback"):
@@ -334,6 +355,7 @@ def test_authorization_begin_rejects_remote_http_urls():
 
 
 def test_authorization_callback_consumes_state_and_rotates_only_refresh_secret():
+    """验证回调消费状态并仅轮转刷新密钥，访问令牌不落库。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     store = FakeStore()
@@ -395,6 +417,7 @@ def test_authorization_callback_consumes_state_and_rotates_only_refresh_secret()
 
 
 def test_authorization_callback_rejects_missing_consumed_state_without_server_error():
+    """验证回调拒绝缺失或已消费的状态且不产生服务器错误。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     store = FakeStore()
@@ -417,6 +440,7 @@ def test_authorization_callback_rejects_missing_consumed_state_without_server_er
 
 
 def test_authorization_callback_rejects_oauth_error_after_consuming_state():
+    """验证回调在消费状态后拒绝 OAuth 错误响应并清理状态密钥。"""
     from backend.services.oauth import OAuthAuthorizationService
 
     store = FakeStore()

@@ -25,12 +25,15 @@ class FakeStore:
     """最小仓库绑定存储，用于验证归属校验。"""
 
     def __init__(self, bindings=None):
+        """初始化绑定存储表。"""
         self.bindings = dict(bindings or {})
 
     def get_repository_binding(self, code_repository_id):
+        """按代码仓库 ID 返回绑定记录。"""
         return self.bindings.get(str(code_repository_id))
 
     def list_repository_bindings(self, *, owner_plugin_id, project_id):
+        """按归属插件与项目过滤绑定记录。"""
         return [
             dict(item)
             for item in self.bindings.values()
@@ -42,10 +45,12 @@ class FakeClient:
     """记录请求并按路径返回固定响应。"""
 
     def __init__(self, responses=None):
+        """初始化调用记录与按路径后缀匹配的响应表。"""
         self.calls = []
         self.responses = dict(responses or {})
 
     def request(self, method, path, *, json=None, params=None):
+        """记录调用并按路径后缀返回固定响应，未匹配时返回空列表。"""
         self.calls.append((method, path, dict(params or {})))
         for suffix, payload in self.responses.items():
             if path.endswith(suffix):
@@ -54,6 +59,7 @@ class FakeClient:
 
 
 def _binding(**overrides):
+    """构造默认的仓库绑定记录，可用 overrides 覆盖字段。"""
     base = {
         "owner_plugin_id": "training-workspace",
         "project_id": PROJECT_ID,
@@ -73,6 +79,7 @@ def _binding(**overrides):
 
 
 def _plane(*, caller, store, ref_service):
+    """构造带指定调用方、存储与引用服务的控制面实例。"""
     return RepositoryControlPlane(
         caller_plugin_id=caller,
         store=store,
@@ -86,6 +93,7 @@ def _plane(*, caller, store, ref_service):
 
 
 def _payload(**overrides):
+    """构造默认的引用查询载荷，可用 overrides 覆盖字段。"""
     base = {
         "actor": {"user_id": 7},
         "project_id": PROJECT_ID,
@@ -99,6 +107,7 @@ class TestReaderSharing:
     """只读共享：同项目白名单插件可读，其他插件与跨项目一律拒绝。"""
 
     def test_training_core_can_read_binding_owned_by_workspace(self):
+        """验证 training-core 可读同项目内 workspace 拥有的绑定。"""
         store = FakeStore({REPOSITORY_ID: _binding()})
         client = FakeClient({"/branches": [{"name": "main"}]})
         plane = _plane(caller="training-core", store=store, ref_service=RepositoryRefService(client=client, bindings=store))
@@ -121,6 +130,7 @@ class TestReaderSharing:
         assert plane.branches(_payload())["list"] == [{"name": "main"}]
 
     def test_archived_binding_is_not_readable(self):
+        """验证已归档绑定不可读。"""
         store = FakeStore({REPOSITORY_ID: _binding(state="archived")})
         plane = _plane(
             caller="training-core",
@@ -132,6 +142,7 @@ class TestReaderSharing:
             plane.branches(_payload())
 
     def test_cross_project_read_is_rejected(self):
+        """验证跨项目读取被拒绝。"""
         store = FakeStore({REPOSITORY_ID: _binding()})
         plane = _plane(
             caller="training-core",
@@ -143,6 +154,7 @@ class TestReaderSharing:
             plane.branches(_payload(project_id=OTHER_PROJECT_ID))
 
     def test_missing_binding_raises_lookup_error(self):
+        """验证绑定缺失时抛出 LookupError。"""
         store = FakeStore()
         plane = _plane(
             caller="training-core",
@@ -154,6 +166,7 @@ class TestReaderSharing:
             plane.branches(_payload())
 
     def test_write_paths_still_require_ownership(self):
+        """验证写路径仍要求所有权校验。"""
         store = FakeStore({REPOSITORY_ID: _binding()})
         plane = _plane(
             caller="training-core",
@@ -166,6 +179,7 @@ class TestReaderSharing:
             plane.get(_payload())
 
     def test_branches_commits_and_tree_do_not_require_ownership(self):
+        """验证分支、提交与树浏览不要求所有权。"""
         store = FakeStore({REPOSITORY_ID: _binding()})
         client = FakeClient({
             "/branches": [{"name": "main"}],
@@ -197,6 +211,7 @@ class TestPagination:
     """页大小与页码必须显式受限，避免超出 1 MiB egress 上限。"""
 
     def test_page_defaults_and_limits(self):
+        """验证页码与页大小的默认值和上限。"""
         assert page_number(None) == 1
         assert page_size(None) == 30
         assert page_size(50) == 50
@@ -208,6 +223,7 @@ class TestPagination:
             page_size(True)
 
     def test_provider_passes_through_page_and_limit(self):
+        """验证页码与页大小透传给上游。"""
         store = FakeStore({REPOSITORY_ID: _binding()})
         client = FakeClient({"/branches": [{"name": "main"}]})
         plane = _plane(caller="training-core", store=store, ref_service=RepositoryRefService(client=client, bindings=store))
@@ -217,6 +233,7 @@ class TestPagination:
         assert client.calls[0][2] == {"page": 2, "limit": 10}
 
     def test_has_more_detects_full_page(self):
+        """验证 has_more 能检测满页。"""
         store = FakeStore({REPOSITORY_ID: _binding()})
         client = FakeClient({"/branches": [{"name": f"b{index}"} for index in range(3)]})
         plane = _plane(caller="training-core", store=store, ref_service=RepositoryRefService(client=client, bindings=store))
@@ -230,12 +247,14 @@ class TestRefValidation:
     """引用名、提交 SHA 与路径必须拒绝能改变 URL 语义的输入。"""
 
     def test_commit_requires_full_sha(self):
+        """验证提交要求完整 SHA。"""
         assert commit_sha(COMMIT.upper()) == COMMIT
         for invalid in ("abc123", "", None, "z" * 40, COMMIT + "x"):
             with pytest.raises(RepositoryRefError):
                 commit_sha(invalid)
 
     def test_ref_rejects_traversal_and_lock(self):
+        """验证引用名拒绝穿越与锁后缀。"""
         assert ref_name("feature/x", default="main") == "feature/x"
         assert ref_name("", default="main") == "main"
         for invalid in ("../evil", "a..b", "branch.lock", "-bad", "a b"):
@@ -243,6 +262,7 @@ class TestRefValidation:
                 ref_name(invalid, default="main")
 
     def test_path_rejects_traversal_and_absolute(self):
+        """验证路径拒绝穿越与绝对路径。"""
         assert archive_path("src/train.py") == "src/train.py"
         assert archive_path("") == ""
         for invalid in ("/etc/passwd", "../x", "a/../b", "a//b", "a\\b"):
@@ -254,6 +274,7 @@ class TestResponseParsing:
     """远端响应必须严格校验，畸形数据不得污染面板状态。"""
 
     def test_malformed_branch_payload_is_rejected(self):
+        """验证畸形分支响应被拒绝。"""
         service = RepositoryRefService(
             client=FakeClient({"/branches": {"unexpected": True}}),
             bindings=FakeStore(),
@@ -263,6 +284,7 @@ class TestResponseParsing:
             service.branches(_binding())
 
     def test_commit_without_valid_sha_is_rejected(self):
+        """验证无有效 SHA 的提交被拒绝。"""
         service = RepositoryRefService(
             client=FakeClient({"/commits": [{"sha": "not-a-sha", "commit": {"message": "x"}}]}),
             bindings=FakeStore(),
@@ -272,6 +294,7 @@ class TestResponseParsing:
             service.commits(_binding(), ref="main")
 
     def test_tree_sorts_directories_before_files(self):
+        """验证树条目将目录排在文件之前。"""
         service = RepositoryRefService(
             client=FakeClient({"/contents": [
                 {"name": "z.py", "path": "z.py", "type": "file", "size": 1},
@@ -285,6 +308,7 @@ class TestResponseParsing:
         assert [item["kind"] for item in result["entries"]] == ["directory", "file"]
 
     def test_incomplete_binding_is_rejected(self):
+        """验证不完整的绑定被拒绝。"""
         service = RepositoryRefService(client=FakeClient(), bindings=FakeStore())
 
         with pytest.raises(RepositoryRefError):
@@ -292,6 +316,7 @@ class TestResponseParsing:
 
 
 def test_empty_file_mode_is_editable_but_symlink_mode_is_not():
+    """验证空文件模式可编辑，符号链接与子模块模式不可编辑。"""
     binding = _binding()
     for mode, expected in [('100644', True), ('120000', False), ('160000', False)]:
         client = FakeClient({
@@ -304,6 +329,7 @@ def test_empty_file_mode_is_editable_but_symlink_mode_is_not():
         assert result['content'] == ''
 
 def test_recursive_index_page_uses_bound_git_tree_and_metadata_only():
+    """验证递归索引页使用绑定的 git tree 且仅返回元数据。"""
     client = FakeClient({"/git/trees/" + COMMIT: {
         "page": 2, "truncated": True, "tree": [
             {"path":"src/deep", "mode":"040000", "size":0},
@@ -329,6 +355,7 @@ def test_recursive_index_page_uses_bound_git_tree_and_metadata_only():
     assert len(client.calls)==1
 
 def test_recursive_index_rejects_mismatching_page():
+    """验证递归索引拒绝页码不匹配的响应。"""
     client = FakeClient({"/git/trees/" + COMMIT: {"page":1,"truncated":False,"tree":[]}})
     service=RepositoryRefService(client=client,bindings=FakeStore())
     with pytest.raises(RepositoryRefError):
@@ -336,11 +363,14 @@ def test_recursive_index_rejects_mismatching_page():
 
 
 def test_commit_author_uses_native_account_binding_and_never_guesses_email_or_name():
+    """验证提交作者使用原生账号绑定，绝不猜测邮箱或名字。"""
     store = FakeStore({REPOSITORY_ID: _binding()})
     def mapping(uid):
+        """按用户 ID 返回原生账号映射，未匹配时返回 None。"""
         return {"user_id": 7, "gitea_user_id": 22, "username": "sm-u-7", "state": "active"} if uid == 7 else None
     store.get_user_mapping = mapping
     def entry(name, native=None, sha=COMMIT):
+        """构造一条提交记录用于断言作者归属。"""
         return {"sha": sha, "commit": {"message": "Update", "author": {"name": name, "email": "matched@example.invalid"}}, "author": native}
     items = [entry("sm-u-7", {"id": 22, "login": "sm-u-7"}),
              entry("sm-u-7", {"id": 23, "login": "sm-u-7"}),

@@ -1,3 +1,5 @@
+"""scm-gitea 插件 Provider 引导 HTTP 路由测试：权限、确认与密码不回传。"""
+
 from __future__ import annotations
 
 import json
@@ -7,10 +9,12 @@ from src.plugin_sdk.testing import FakeRequest
 
 
 def _json(response):
+    """将响应内容解析为 JSON。"""
     return json.loads(response.content.decode("utf-8"))
 
 
 def _request(*, method="POST", data=None, user_id=1):
+    """构造指向引导端点的插件请求对象。"""
     raw = FakeRequest(
         method=method,
         path="/provider/bootstrap",
@@ -25,6 +29,7 @@ def _request(*, method="POST", data=None, user_id=1):
 
 
 def test_provider_bootstrap_route_is_admin_only_and_supports_status():
+    """验证引导路由仅管理员可用且支持状态查询。"""
     from backend import hooks
     from src.plugin_sdk.hook_registry import HookRegistry
 
@@ -39,17 +44,22 @@ def test_provider_bootstrap_route_is_admin_only_and_supports_status():
 
 
 def test_provider_bootstrap_http_requires_confirmation_and_never_returns_password(monkeypatch):
+    """验证引导请求需要显式确认，且响应永不回传密码。"""
     import backend
 
     calls = []
 
     class ControlPlane:
+        """测试替身：记录引导请求并返回预置状态。"""
+
         @staticmethod
         def status():
+            """返回预置的未就绪状态。"""
             return {"ready": False, "operation": None}
 
         @staticmethod
         def request(**kwargs):
+            """记录请求参数并返回预置的排队结果。"""
             calls.append(kwargs)
             return {
                 "operation_id": "11111111-1111-4111-8111-111111111111",

@@ -1,9 +1,12 @@
+"""scm-gitea 插件部署密钥撤销接线测试：入队、worker 载荷校验与绑定标记。"""
+
 from types import SimpleNamespace
 
 import pytest
 
 
 def payload(**changes):
+    """构造默认的部署密钥撤销载荷，可用 changes 覆盖字段。"""
     return {'owner_plugin_id': 'workspace-provider', 'project_id': '123e4567-e89b-12d3-a456-426614174000',
             'code_repository_id': '11111111-1111-4111-8111-111111111111', 'consumer_resource_id': '22222222-2222-4222-8222-222222222222',
             'purpose': 'interactive_git', 'gitea_repository_id': 70, 'organization_name': 'sm-p-project', 'repository_name': 'repo',
@@ -12,6 +15,7 @@ def payload(**changes):
 
 
 def test_deploy_key_enqueue_preserves_the_native_revocation_id(monkeypatch):
+    """验证部署密钥入队保留原生撤销 ID 与操作类型。"""
     import backend
     queued = []
     plugin = backend.ScmGiteaPlugin()
@@ -24,6 +28,7 @@ def test_deploy_key_enqueue_preserves_the_native_revocation_id(monkeypatch):
 
 @pytest.mark.parametrize('key_id', [None, True, 0, -1, '81'])
 def test_deploy_key_enqueue_rejects_unrevocable_ids_before_writing(monkeypatch, key_id):
+    """验证不可撤销的密钥 ID 在写入存储之前即被拒绝。"""
     import backend
     plugin = backend.ScmGiteaPlugin()
     monkeypatch.setattr(plugin, '_data_repository', lambda: SimpleNamespace(enqueue_deploy_key_operation=lambda _value: pytest.fail('invalid key must not be queued')))
@@ -44,6 +49,7 @@ def test_deploy_key_worker_rejects_invalid_payload_before_reading_store(monkeypa
 
 
 def test_worker_does_not_complete_a_revocation_with_a_missing_native_id():
+    """验证原生 ID 缺失的撤销条目不会被 worker 标记完成。"""
     from backend.services.deploy_key import DeployKeyOutboxWorker
     completed = []
     failed = []
@@ -60,6 +66,7 @@ def test_worker_does_not_complete_a_revocation_with_a_missing_native_id():
 
 
 def test_old_key_revocation_does_not_mark_a_rotated_binding_revoked():
+    """验证旧密钥撤销不会将已轮转的绑定标记为已撤销。"""
     from backend.repositories import ScmDataRepository
     from src.plugin_sdk.runtime import bind_context
     from .test_v3_data_repository import _deploy_key_binding_host

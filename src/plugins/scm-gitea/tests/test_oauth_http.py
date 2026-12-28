@@ -1,3 +1,5 @@
+"""scm-gitea 插件 OAuth/SSO HTTP 路由测试：边界、确认与令牌交换。"""
+
 from __future__ import annotations
 
 import json
@@ -7,10 +9,12 @@ from src.plugin_sdk.request import PluginRequest, PluginRequestIdentity
 
 
 def _json(response):
+    """将响应内容解析为 JSON。"""
     return json.loads(response.content.decode("utf-8"))
 
 
 def _request(*, method, path, data=None, query=None, user_id=0):
+    """构造带假请求的插件请求对象。"""
     raw = FakeRequest(
         method=method,
         path=path,
@@ -26,6 +30,7 @@ def _request(*, method, path, data=None, query=None, user_id=0):
 
 
 def test_oauth_routes_enforce_admin_user_and_public_callback_boundaries():
+    """验证 OAuth 路由的管理员、用户与公开回调权限边界。"""
     from backend import hooks
     from src.plugin_sdk.hook_registry import HookRegistry
 
@@ -42,16 +47,21 @@ def test_oauth_routes_enforce_admin_user_and_public_callback_boundaries():
 
 
 def test_oauth_begin_uses_authenticated_user_and_callback_is_no_store(monkeypatch):
+    """验证授权开始使用已认证用户，回调响应禁止缓存。"""
     import backend
 
     calls = []
 
     class Service:
+        """测试替身：记录授权开始与完成调用。"""
+
         def begin(self, *, user_id):
+            """返回预置的授权跳转 URL。"""
             calls.append(("begin", user_id))
             return {"authorization_url": "https://git.example.com/login/oauth/authorize?a=1"}
 
         def complete(self, **query):
+            """返回预置的授权完成结果。"""
             calls.append(("complete", query))
             return {"authorized": True, "user_id": 42, "scope": "write:repository", "version": 1}
 
@@ -83,12 +93,16 @@ def test_oauth_begin_uses_authenticated_user_and_callback_is_no_store(monkeypatc
 
 
 def test_oauth_begin_passes_project_id_to_the_project_gitea_endpoint(monkeypatch):
+    """验证授权开始把项目 ID 传给项目级 Gitea 端点。"""
     import backend
 
     calls = []
 
     class Service:
+        """测试替身：记录调用并返回项目级授权 URL。"""
+
         def begin(self, *, user_id):
+            """返回指向项目级 Gitea 挂载的授权 URL。"""
             calls.append(user_id)
             return {
                 "authorized": False,
@@ -113,6 +127,7 @@ def test_oauth_begin_passes_project_id_to_the_project_gitea_endpoint(monkeypatch
 
 
 def test_oauth_begin_allows_the_configured_gitea_mount_without_project_id(monkeypatch):
+    """验证授权开始在没有项目 ID 时允许已配置的 Gitea 挂载。"""
     import backend
 
     plugin = backend.ScmGiteaPlugin()
@@ -127,7 +142,10 @@ def test_oauth_begin_allows_the_configured_gitea_mount_without_project_id(monkey
         lambda key, default=None: settings.get(key, default),
     )
     class Service:
+        """测试替身：记录票据签发参数。"""
+
         def begin(self, *, user_id):
+            """断言用户身份并返回已授权结果。"""
             assert user_id == 42
             return {"authorized": True, "authorization_url": "http://localhost/gitea/"}
 
@@ -141,6 +159,7 @@ def test_oauth_begin_allows_the_configured_gitea_mount_without_project_id(monkey
 
 
 def test_sso_ticket_allows_the_configured_gitea_mount_without_project_id(monkeypatch):
+    """验证 SSO 票据在没有项目 ID 时允许已配置的 Gitea 挂载。"""
     import backend
 
     plugin = backend.ScmGiteaPlugin()
@@ -161,7 +180,10 @@ def test_sso_ticket_allows_the_configured_gitea_mount_without_project_id(monkeyp
     issued = {}
 
     class Service:
+        """测试替身：记录票据签发参数。"""
+
         def issue_ticket(self, **kwargs):
+            """断言用户身份并记录签发参数。"""
             assert kwargs["user_id"] == 42
             issued.update(kwargs)
             return "ticket"
@@ -178,6 +200,7 @@ def test_sso_ticket_allows_the_configured_gitea_mount_without_project_id(monkeyp
 
 
 def test_sso_ticket_keeps_an_existing_project_gitea_path(monkeypatch):
+    """验证 SSO 票据保留已有的项目级 Gitea 路径。"""
     import backend
 
     plugin = backend.ScmGiteaPlugin()
@@ -196,7 +219,10 @@ def test_sso_ticket_keeps_an_existing_project_gitea_path(monkeypatch):
     issued = {}
 
     class Service:
+        """测试替身：记录票据签发参数。"""
+
         def issue_ticket(self, **kwargs):
+            """记录签发参数并返回票据。"""
             issued.update(kwargs)
             return "ticket"
 
@@ -211,6 +237,7 @@ def test_sso_ticket_keeps_an_existing_project_gitea_path(monkeypatch):
 
 
 def test_oauth_begin_and_callback_reject_unknown_fields(monkeypatch):
+    """验证授权开始与回调拒绝未知字段。"""
     import backend
 
     plugin = backend.ScmGiteaPlugin()
@@ -238,12 +265,16 @@ def test_oauth_begin_and_callback_reject_unknown_fields(monkeypatch):
 
 
 def test_oauth_application_initialization_requires_explicit_confirmation(monkeypatch):
+    """验证 OAuth 应用初始化需要显式确认。"""
     import backend
 
     calls = []
 
     class Initializer:
+        """测试替身：记录初始化调用。"""
+
         def ensure(self):
+            """返回预置的共享应用初始化结果。"""
             calls.append(True)
             return {"configured": True, "client_id": "client-17", "application_id": 17, "created": True}
 
@@ -269,15 +300,19 @@ def test_oauth_application_initialization_requires_explicit_confirmation(monkeyp
 
 
 def test_authorization_code_exchange_uses_fixed_internal_token_endpoint(monkeypatch):
+    """验证授权码交换使用固定的内部令牌端点。"""
     import backend
 
     requests = []
 
     class Response:
+        """测试替身：模拟 HTTP 响应。"""
+
         status_code = 200
 
         @staticmethod
         def json():
+            """返回预置的令牌响应体。"""
             return {
                 "access_token": "access-1",
                 "refresh_token": "refresh-1",

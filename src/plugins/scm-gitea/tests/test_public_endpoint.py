@@ -1,3 +1,5 @@
+"""scm-gitea 插件公开入口测试：基础路径、子域名与来源校验。"""
+
 import pytest
 
 from backend.services.public_endpoint import (
@@ -11,6 +13,7 @@ PROJECT_ID = "123e4567-e89b-12d3-a456-426614174001"
 
 
 def test_gitea_path_endpoint_contains_project_and_never_adds_a_random_port():
+    """验证路径式入口包含项目段且不附加随机端口。"""
     endpoint = GiteaPublicEndpoint(
         "http://localhost",
         url_style="base_path",
@@ -29,6 +32,7 @@ def test_gitea_path_endpoint_contains_project_and_never_adds_a_random_port():
 
 
 def test_gitea_subdomain_endpoint_remains_available():
+    """验证子域名式入口仍然可用。"""
     endpoint = GiteaPublicEndpoint(
         "https://git.panel.example.com",
         url_style="subdomain",
@@ -41,6 +45,7 @@ def test_gitea_subdomain_endpoint_remains_available():
 
 
 def test_deployment_default_path_uses_the_generic_scm_mount(monkeypatch):
+    """验证部署默认路径使用通用 SCM 挂载。"""
     monkeypatch.delenv("GITEA_PUBLIC_BASE_PATH", raising=False)
     endpoint = GiteaPublicEndpoint(
         "http://localhost",
@@ -74,6 +79,7 @@ def test_explicit_administrator_base_path_overrides_deployment_default(monkeypat
     ],
 )
 def test_gitea_endpoint_rejects_non_loopback_http_or_invalid_origin(value):
+    """验证非回环 HTTP 与非法源站被拒绝。"""
     with pytest.raises(ValueError):
         GiteaPublicEndpoint(value, url_style="base_path")
 

@@ -1,4 +1,4 @@
-"""Native Gitea LFS metadata is normalized without exposing native action credentials."""
+"""scm-gitea 插件工作区 LFS 元数据测试：原生响应归一化且不暴露原生 action 凭据。"""
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,6 +10,7 @@ from backend.services.workspace_lfs_metadata import workspace_lfs_metadata
 
 
 def test_native_response_links_never_leave_provider():
+    """验证原生响应链接不离开提供方且凭据不泄漏。"""
     project = str(uuid4())
     repo = {"organization_name": stable_project_organization(project), "repository_name": "repo"}
     oid = "a" * 64
@@ -17,6 +18,7 @@ def test_native_response_links_never_leave_provider():
     requests = []
 
     def request(method, url, **kwargs):
+        """记录请求并返回带签名链接的原生 LFS 批量响应。"""
         requests.append((method, url, kwargs))
         return SimpleNamespace(status_code=200, json=lambda: {"objects": [{
             "oid": oid, "size": 5, "actions": {"download": {

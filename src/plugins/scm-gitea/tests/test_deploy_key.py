@@ -24,10 +24,12 @@ class FakeClient:
     """记录 Gitea API 调用的 fake client。"""
 
     def __init__(self, responses=None):
+        """初始化调用记录与预置响应表。"""
         self.calls = []
         self._responses = dict(responses or {})
 
     def request(self, method, path, *, json=None, params=None):
+        """记录调用并返回预置响应；预置值为异常时抛出。"""
         self.calls.append((method, path, json))
         key = (method, path)
         result = self._responses.get(key)
@@ -40,6 +42,7 @@ class FakeDeployKeyStore:
     """记录 deploy key outbox 操作的 fake store。"""
 
     def __init__(self, claimed=None):
+        """初始化待认领条目与各操作记录列表。"""
         self.claimed = claimed
         self.saved_bindings = []
         self.revoked = []
@@ -47,19 +50,24 @@ class FakeDeployKeyStore:
         self.failed = []
 
     def save_deploy_key_binding(self, record):
+        """保存部署密钥绑定记录并返回副本。"""
         self.saved_bindings.append(dict(record))
         return dict(record)
 
     def get_deploy_key_binding(self, **identity):
+        """恒返回 None（测试不依赖既有绑定）。"""
         return None
 
     def mark_deploy_key_revoked(self, **identity):
+        """记录一次撤销标记操作。"""
         self.revoked.append(dict(identity))
 
     def enqueue_deploy_key_operation(self, record):
+        """返回入队记录副本，不做真实落库。"""
         return dict(record)
 
     def claim_deploy_key_operation(self, now):
+        """认领一条预置条目；无条目时返回 None。"""
         if self.claimed is None:
             return None
         result = dict(self.claimed)
@@ -67,9 +75,11 @@ class FakeDeployKeyStore:
         return result
 
     def complete_deploy_key_operation(self, outbox_id, completed_at):
+        """记录 outbox 条目完成。"""
         self.completed.append((outbox_id, completed_at))
 
     def fail_deploy_key_operation(self, outbox_id, error_code, available_at):
+        """记录 outbox 条目失败及错误码与下次可执行时间。"""
         self.failed.append((outbox_id, error_code, available_at))
 
 

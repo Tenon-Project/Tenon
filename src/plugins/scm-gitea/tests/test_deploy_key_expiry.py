@@ -1,3 +1,5 @@
+"""scm-gitea 插件部署密钥到期的测试：到期意图持久化、到期 worker 与孤儿密钥清理。"""
+
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ from .test_deploy_key_control_plane import (
 
 
 def _expiry(**changes):
+    """构造默认的到期操作条目，可用 changes 覆盖字段。"""
     return {
         'id': 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
         'owner_plugin_id': 'training-workspace',
@@ -37,11 +40,15 @@ def _expiry(**changes):
 
 
 class KeyClient:
+    """测试替身：模拟内存态 Gitea 部署密钥 API。"""
+
     def __init__(self, keys):
+        """初始化内存密钥列表与调用记录。"""
         self.keys = keys
         self.calls = []
 
     def request(self, method, path, *, params=None, json=None):
+        """处理分页查询与删除请求，其余方法抛出错误。"""
         self.calls.append((method, path, params))
         if method == 'GET':
             start = (params['page'] - 1) * params['limit']
@@ -54,6 +61,7 @@ class KeyClient:
 
 
 def _run_expiry(client, *, binding=None, item=None):
+    """运行一轮到期处理，返回结果与各操作的记录。"""
     from backend.services.deploy_key import DeployKeyOutboxWorker, DeployKeyService
 
     completed = []
@@ -73,10 +81,12 @@ def _run_expiry(client, *, binding=None, item=None):
 
 
 def test_snapshot_key_expiry_is_persisted_before_native_creation():
+    """验证到期意图在原生密钥创建之前已持久化。"""
     service, client, _, queued, _ = _service()
     original = client.request
 
     def request(method, path, **kwargs):
+        """原生请求发出前断言到期条目已入队。"""
         assert len(queued) == 1
         return original(method, path, **kwargs)
 
@@ -91,6 +101,7 @@ def test_snapshot_key_expiry_is_persisted_before_native_creation():
 
 
 def test_expiry_identity_fits_the_store_and_replay_keeps_the_deadline():
+    """验证到期身份适配存储字段宽度，且重放请求保持截止时间。"""
     service, _, _, queued, _ = _service()
     expires = int(datetime.now(timezone.utc).timestamp()) + 300
     request = _payload(purpose='code_snapshot', access='read', expires_at=expires, idempotency_key='x' * 160)
@@ -101,9 +112,11 @@ def test_expiry_identity_fits_the_store_and_replay_keeps_the_deadline():
 
 
 def test_expiry_persistence_failure_does_not_create_a_native_key():
+    """验证到期持久化失败时不创建原生密钥。"""
     service, client, _, _, _ = _service()
 
     def reject(**_kwargs):
+        """模拟存储层写入失败。"""
         raise RuntimeError('storage unavailable')
 
     service._enqueue_revoke = reject
@@ -116,9 +129,11 @@ def test_expiry_persistence_failure_does_not_create_a_native_key():
 
 
 def test_native_creation_without_a_saved_binding_retains_its_expiry_intent():
+    """验证绑定持久化失败时原生创建仍保留到期意图。"""
     service, client, store, queued, _ = _service()
 
     def reject(_record):
+        """模拟绑定持久化失败。"""
         raise RuntimeError('binding storage unavailable')
 
     store.save_deploy_key_binding = reject
@@ -137,6 +152,7 @@ def test_native_creation_without_a_saved_binding_retains_its_expiry_intent():
 
 @pytest.mark.parametrize('expires', [None, True, 0, '300', -1, 9999999999])
 def test_snapshot_key_rejects_missing_or_invalid_expiry(expires):
+    """验证快照密钥缺失或非法的到期时间被拒绝。"""
     service, client, _, queued, _ = _service()
     with pytest.raises(ValueError):
         service.ensure(_payload(purpose='code_snapshot', access='read', expires_at=expires))
@@ -145,6 +161,7 @@ def test_snapshot_key_rejects_missing_or_invalid_expiry(expires):
 
 
 def test_expiring_key_cannot_grant_write_access():
+    """验证带到期时间的密钥不能授予写访问。"""
     service, client, _, queued, _ = _service()
     with pytest.raises(ValueError):
         service.ensure(_payload(expires_at=int(datetime.now(timezone.utc).timestamp()) + 300))
@@ -153,6 +170,7 @@ def test_expiring_key_cannot_grant_write_access():
 
 
 def test_policy_returns_only_owned_repository_public_connection_data():
+    """验证策略仅返回自有仓库的公开连接数据。"""
     service, client, _, queued, audits = _service()
     request = {key: _payload()[key] for key in ('actor', 'project_id', 'code_repository_id')}
     assert service.policy(request) == {
@@ -173,6 +191,7 @@ def test_policy_returns_only_owned_repository_public_connection_data():
     ('project_id', CONSUMER_ID),
 ])
 def test_policy_rejects_foreign_repository_before_native_io(field, value):
+    """验证策略在任何原生 I/O 之前拒绝他人仓库。"""
     service, client, store, _, _ = _service()
     store.repository[field] = value
     with pytest.raises(PermissionError):
@@ -182,6 +201,7 @@ def test_policy_rejects_foreign_repository_before_native_io(field, value):
 
 @pytest.mark.parametrize('context', ['actor', 'project'])
 def test_policy_rejects_an_invocation_outside_its_trusted_scope(monkeypatch, context):
+    """验证可信作用域之外的调用被拒绝。"""
     from backend.services import deploy_key_control_plane
 
     if context == 'actor':
@@ -195,6 +215,7 @@ def test_policy_rejects_an_invocation_outside_its_trusted_scope(monkeypatch, con
 
 
 def test_archived_repository_allows_key_cleanup_but_not_new_key():
+    """验证归档仓库允许密钥清理但不允许新建密钥。"""
     service, _, store, queued, _ = _service()
     service.ensure(_payload())
     store.repository['state'] = 'archived'
@@ -207,6 +228,7 @@ def test_archived_repository_allows_key_cleanup_but_not_new_key():
 
 
 def test_expiry_finds_orphan_by_exact_title_and_public_key_on_later_page():
+    """验证到期处理能在后续分页按精确标题与公钥找到孤儿密钥。"""
     item = _expiry()
     client = KeyClient([
         *({'id': index, 'title': 'foreign', 'key': PUBLIC_KEY_2} for index in range(1, 101)),
@@ -224,6 +246,7 @@ def test_expiry_finds_orphan_by_exact_title_and_public_key_on_later_page():
 
 
 def test_expiry_known_native_id_is_revoked_even_when_title_lookup_finds_nothing():
+    """验证标题查不到时到期处理仍按已知原生 ID 撤销。"""
     from backend.services.deploy_key import DeployKeyService
 
     item = _expiry()
@@ -240,6 +263,7 @@ def test_expiry_known_native_id_is_revoked_even_when_title_lookup_finds_nothing(
 
 
 def test_expiry_does_not_mark_a_rotated_binding_revoked():
+    """验证到期处理不将已轮转的绑定标记为已撤销。"""
     from backend.services.deploy_key import DeployKeyService
 
     item = _expiry()
@@ -256,11 +280,13 @@ def test_expiry_does_not_mark_a_rotated_binding_revoked():
 
 
 def test_unstable_key_listing_retries_without_deleting():
+    """验证密钥列表不稳定时重试而不执行删除。"""
     item = _expiry()
     client = KeyClient([{'id': 77, 'title': item['title'], 'key': PUBLIC_KEY}])
     request = client.request
 
     def change_on_second_read(method, path, **kwargs):
+        """模拟第二次读取时密钥列表被清空。"""
         if method == 'GET' and client.calls:
             client.keys = []
         return request(method, path, **kwargs)
@@ -274,11 +300,13 @@ def test_unstable_key_listing_retries_without_deleting():
 
 
 def test_expiry_upstream_failure_cannot_be_reported_as_absence():
+    """验证上游失败不得被报告为密钥不存在。"""
     from backend.client import GiteaApiError
 
     client = KeyClient([])
 
     def reject(*_args, **_kwargs):
+        """模拟上游 Gitea 返回 503。"""
         raise GiteaApiError('unavailable', status_code=503)
 
     client.request = reject
@@ -289,6 +317,7 @@ def test_expiry_upstream_failure_cannot_be_reported_as_absence():
 
 
 def test_expiry_worker_revisits_completed_intents_before_draining(monkeypatch):
+    """验证 worker 在处理新条目前先回访已完成的到期意图。"""
     import backend
 
     calls = []
@@ -306,6 +335,7 @@ def test_expiry_worker_revisits_completed_intents_before_draining(monkeypatch):
 
 @pytest.mark.parametrize('state,expected', [('pending', 'revoking'), ('processing', 'revoking'), ('completed', 'revoked')])
 def test_orphan_status_reports_the_actual_expiry_operation_result(state, expected):
+    """验证孤儿密钥状态报告到期操作的实际结果。"""
     service, client, store, _, _ = _service()
     item = _expiry(state=state)
     store.get_deploy_key_expiry = lambda **_identity: item
@@ -317,6 +347,7 @@ def test_orphan_status_reports_the_actual_expiry_operation_result(state, expecte
 
 
 def test_completed_expiry_rechecks_are_bounded_and_exclude_other_operations():
+    """验证已完成到期的重排队有界且排除其他操作。"""
     from backend.repositories import ScmDataRepository
     from src.plugin_sdk.runtime import bind_context
     from .test_v3_data_repository import _deploy_key_binding_host
@@ -345,6 +376,7 @@ def test_completed_expiry_rechecks_are_bounded_and_exclude_other_operations():
 
 
 def test_expiry_before_its_deadline_cannot_be_claimed():
+    """验证到期条目在截止时间之前不可被认领。"""
     from backend.repositories import ScmDataRepository
     from src.plugin_sdk.runtime import bind_context
     from .test_v3_data_repository import _deploy_key_binding_host
@@ -362,6 +394,7 @@ def test_expiry_before_its_deadline_cannot_be_claimed():
 
 @pytest.mark.parametrize('limit', [True, 0, -1, 101, '20'])
 def test_expiry_recheck_rejects_invalid_batch_size(limit):
+    """验证到期重检拒绝非法批量大小。"""
     from backend.repositories import ScmDataRepository
     from src.plugin_sdk.runtime import bind_context
     from .test_v3_data_repository import _deploy_key_binding_host

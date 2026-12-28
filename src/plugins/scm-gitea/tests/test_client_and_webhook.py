@@ -1,3 +1,5 @@
+"""scm-gitea 插件 Gitea 客户端出口约束与仓库 Webhook 校验测试。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -8,21 +10,27 @@ import pytest
 
 
 class _Response:
+    """测试替身：模拟 Gitea API 的 HTTP 响应对象。"""
+
     def __init__(self, status_code=200, payload=None, text=""):
+        """构造响应替身：记录状态码、JSON 载荷与原始文本。"""
         self.status_code = status_code
         self._payload = payload
         self.text = text or json.dumps(payload or {})
 
     def json(self):
+        """返回构造时传入的 JSON 载荷。"""
         return self._payload
 
 
 def test_client_uses_declared_egress_bearer_secret_and_relative_api_paths_only():
+    """验证客户端仅走声明的出口通道，携带 Bearer 服务令牌并使用相对 API 路径。"""
     from backend.client import GiteaClient
 
     calls = []
 
     def request(method, url, **kwargs):
+        """记录请求参数并返回固定成功响应。"""
         calls.append((method, url, kwargs))
         return _Response(payload={"id": 7})
 
@@ -55,6 +63,7 @@ def test_client_uses_declared_egress_bearer_secret_and_relative_api_paths_only()
     ],
 )
 def test_client_allows_only_the_declared_gitea_api_origins(base_url):
+    """验证仅声明的 Gitea API 源站地址被允许拼接请求。"""
     from backend.client import GiteaClient
 
     calls = []
@@ -79,6 +88,7 @@ def test_client_allows_only_the_declared_gitea_api_origins(base_url):
     ],
 )
 def test_client_rejects_loopback_origins_outside_the_declared_egress(base_url):
+    """验证声明出口之外的回环源站地址被拒绝。"""
     from backend.client import GiteaClient
 
     with pytest.raises(ValueError, match="base_url"):
@@ -90,6 +100,7 @@ def test_client_rejects_loopback_origins_outside_the_declared_egress(base_url):
 
 
 def test_client_resolves_service_token_once_for_its_ephemeral_operation_scope():
+    """验证临时操作作用域内服务令牌只解析一次。"""
     from backend.client import GiteaClient
 
     resolved = []
@@ -116,6 +127,7 @@ def test_client_resolves_service_token_once_for_its_ephemeral_operation_scope():
     ],
 )
 def test_client_rejects_absolute_cross_host_traversal_and_inline_query_paths(path):
+    """验证绝对地址、跨主机跳转、路径穿越与内联查询串路径被拒绝。"""
     from backend.client import GiteaClient
 
     client = GiteaClient(request=lambda *args, **kwargs: None, token_provider=lambda: "x")
@@ -124,6 +136,7 @@ def test_client_rejects_absolute_cross_host_traversal_and_inline_query_paths(pat
 
 
 def test_client_rejects_unknown_methods_empty_tokens_and_error_responses():
+    """验证未知 HTTP 方法、空令牌与错误响应被拒绝，且错误信息不泄漏令牌。"""
     from backend.client import GiteaApiError, GiteaClient
 
     client = GiteaClient(request=lambda *args, **kwargs: _Response(), token_provider=lambda: "")
@@ -143,6 +156,7 @@ def test_client_rejects_unknown_methods_empty_tokens_and_error_responses():
 
 
 def _signed_headers(body: bytes, secret: bytes, event="push", delivery="delivery-1"):
+    """构造带 HMAC-SHA256 签名的 Webhook 请求头。"""
     return {
         "X-Gitea-Delivery": delivery,
         "X-Gitea-Event": event,
@@ -152,6 +166,7 @@ def _signed_headers(body: bytes, secret: bytes, event="push", delivery="delivery
 
 
 def test_webhook_verifier_uses_raw_body_hmac_and_local_repository_mapping_key():
+    """验证 Webhook 校验使用原始报文 HMAC 与本地仓库映射键。"""
     from backend.services.webhook import verify_repository_webhook
 
     secret = b"repo-hook-secret"
@@ -175,6 +190,7 @@ def test_webhook_verifier_uses_raw_body_hmac_and_local_repository_mapping_key():
 
 @pytest.mark.parametrize("event", ["membership", "issues", "pull_request", "workflow_run"])
 def test_webhook_verifier_rejects_events_outside_metadata_allowlist(event):
+    """验证元数据白名单之外的事件被拒绝。"""
     from backend.services.webhook import WebhookVerificationError, verify_repository_webhook
 
     secret = b"repo-hook-secret"
@@ -188,6 +204,7 @@ def test_webhook_verifier_rejects_events_outside_metadata_allowlist(event):
 
 
 def test_webhook_verifier_rejects_tampering_missing_repository_and_oversized_body():
+    """验证签名篡改、缺少仓库字段与超大报文被拒绝。"""
     from backend.services.webhook import WebhookVerificationError, verify_repository_webhook
 
     secret = b"repo-hook-secret"
@@ -210,6 +227,7 @@ def test_webhook_verifier_rejects_tampering_missing_repository_and_oversized_bod
 
 
 def test_repository_webhook_receiver_resolves_only_the_mapped_repository_secret():
+    """验证接收器只解析映射仓库对应的密钥。"""
     from backend.services.webhook import RepositoryWebhookReceiver
 
     secret = b"repo-hook-secret"
@@ -219,7 +237,10 @@ def test_repository_webhook_receiver_resolves_only_the_mapped_repository_secret(
     ).encode()
 
     class Store:
+        """测试替身：提供仓库绑定查询与投递落库。"""
+
         def get_repository_binding_by_gitea_id(self, repository_id):
+            """按 Gitea 仓库 ID 返回绑定记录。"""
             assert repository_id == 900
             return {
                 "gitea_repository_id": 900,
@@ -228,6 +249,7 @@ def test_repository_webhook_receiver_resolves_only_the_mapped_repository_secret(
             }
 
         def apply_webhook_delivery(self, verified):
+            """应用一次已校验的 Webhook 投递。"""
             return {"created": True, "binding": {"last_commit": verified.payload["after"]}}
 
     resolved = []
@@ -245,6 +267,7 @@ def test_repository_webhook_receiver_resolves_only_the_mapped_repository_secret(
 
 
 def test_repository_webhook_receiver_rejects_unknown_repository_before_secret_resolution():
+    """验证未知仓库在密钥解析之前即被拒绝。"""
     from backend.services.webhook import RepositoryWebhookReceiver
 
     body = b'{"repository":{"id":901},"after":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'

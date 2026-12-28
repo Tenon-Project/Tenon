@@ -1,3 +1,5 @@
+"""scm-gitea 插件部署密钥恢复测试：缺失绑定与歧义原生身份的撤销恢复。"""
+
 from uuid import uuid4
 
 import pytest
@@ -7,15 +9,18 @@ from .test_deploy_key_expiry import KeyClient, _run_expiry
 
 
 def _controller():
+    """构造带内存恢复记录表的测试控制器。"""
     service, client, store, queued, audits = _service()
     records = {}
 
     def enqueue(**value):
+        """记录入队操作，并为 revoke_matching 条目登记恢复记录。"""
         queued.append(value)
         if value['operation'] == 'revoke_matching':
             records.setdefault(value['idempotency_key'], {'id': str(uuid4()), **value, 'state': 'pending'})
 
     def get_recovery(**scope):
+        """按作用域条件查找恢复记录，不匹配时返回 None。"""
         row = records.get(scope['idempotency_key'])
         if row is None or any(row[key] != value for key, value in scope.items()):
             return None
@@ -27,6 +32,7 @@ def _controller():
 
 
 def _request(**changes):
+    """构造默认的恢复撤销请求，可用 changes 覆盖字段。"""
     base = _payload()
     return {key: base[key] for key in ('actor', 'project_id', 'code_repository_id', 'consumer_resource_id', 'purpose')} | {
         'reason': 'workspace deleted', 'idempotency_key': 'delete-workspace-native-key',
@@ -35,6 +41,7 @@ def _request(**changes):
 
 
 def test_missing_binding_is_pending_until_worker_removes_the_exact_orphan():
+    """验证绑定缺失时保持 pending，直到 worker 移除精确孤儿密钥。"""
     service, _, _, queued, records, audits = _controller()
     first = service.revoke(_request())
     assert first['state'] == 'revoking'
@@ -55,6 +62,7 @@ def test_missing_binding_is_pending_until_worker_removes_the_exact_orphan():
 
 @pytest.mark.parametrize('public_key', ['', PUBLIC_KEY])
 def test_ambiguous_native_identity_cannot_be_deleted_or_reported_absent(public_key):
+    """验证歧义的原生身份既不能被删除也不能被报告为不存在。"""
     service, _, _, _, records, _ = _controller()
     assert service.revoke(_request(public_key=public_key))['state'] == 'revoking'
     row = next(iter(records.values()))
@@ -67,6 +75,7 @@ def test_ambiguous_native_identity_cannot_be_deleted_or_reported_absent(public_k
 
 
 def test_without_public_key_only_native_observed_absence_can_complete():
+    """验证无公钥时只有原生观测到的缺失才允许完成。"""
     service, _, _, _, records, _ = _controller()
     assert service.revoke(_request(public_key=''))['state'] == 'revoking'
     row = next(iter(records.values()))
@@ -83,6 +92,7 @@ def test_without_public_key_only_native_observed_absence_can_complete():
     {'project_id': str(uuid4())}, {'private_key': 'must-not-be-accepted'},
 ])
 def test_recovery_rejects_bad_identity_before_enqueue(change):
+    """验证非法身份在入队之前即被拒绝。"""
     service, client, _, queued, _, _ = _controller()
     with pytest.raises((ValueError, PermissionError)):
         service.revoke(_request(**change))
@@ -90,6 +100,7 @@ def test_recovery_rejects_bad_identity_before_enqueue(change):
 
 
 def test_completed_recovery_intents_are_registered_for_bounded_reinspection():
+    """验证已完成的恢复意图被登记为有界重检。"""
     from pathlib import Path
     import yaml
 
@@ -99,6 +110,7 @@ def test_completed_recovery_intents_are_registered_for_bounded_reinspection():
 
 
 def test_known_native_id_with_a_different_title_is_still_deleted_before_completion():
+    """验证已知原生 ID 即使标题不同也先在完成前删除。"""
     from backend.services.deploy_key import DeployKeyService
 
     service, _, _, _, records, _ = _controller()
@@ -113,6 +125,7 @@ def test_known_native_id_with_a_different_title_is_still_deleted_before_completi
 
 
 def test_failed_delete_of_a_known_native_id_cannot_mark_binding_revoked():
+    """验证已知原生 ID 删除失败时不能标记绑定为已撤销。"""
     from backend.client import GiteaApiError
     from backend.services.deploy_key import DeployKeyService
 
@@ -125,6 +138,7 @@ def test_failed_delete_of_a_known_native_id_cannot_mark_binding_revoked():
     request = client.request
 
     def fail_delete(method, path, **kwargs):
+        """模拟 DELETE 请求返回 503，其余方法透传。"""
         if method == 'DELETE':
             raise GiteaApiError('unavailable', status_code=503)
         return request(method, path, **kwargs)
@@ -171,6 +185,7 @@ def test_same_title_different_key_requires_exact_persisted_new_identity(change):
 
 
 def test_binding_without_native_id_needs_exact_fingerprint_before_marking_revoked():
+    """验证无原生 ID 的绑定需精确指纹匹配才可标记为已撤销。"""
     from datetime import datetime, timezone
     from backend.repositories import ScmDataRepository
     from backend.services.deploy_key import DeployKeyService

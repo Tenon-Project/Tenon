@@ -22,10 +22,12 @@ class FakeClient:
     """记录 Gitea API 调用的 fake client。"""
 
     def __init__(self, responses=None):
+        """初始化调用记录与预置响应表。"""
         self.calls = []
         self._responses = dict(responses or {})
 
     def request(self, method, path, *, json=None, params=None):
+        """记录调用并返回预置响应；预置值为异常时抛出。"""
         self.calls.append((method, path, json))
         key = (method, path)
         result = self._responses.get(key)
@@ -38,6 +40,7 @@ class FakePatStore:
     """记录 PAT grant 与 outbox 操作的 fake store。"""
 
     def __init__(self):
+        """初始化各记录列表与待认领条目槽。"""
         self.created_grants = []
         self.revoked_grants = []
         self.expired_grants = []
@@ -46,23 +49,29 @@ class FakePatStore:
         self.failed = []
 
     def create_pat_grant(self, record):
+        """创建 PAT 授权记录并附加 ID 返回。"""
         self.created_grants.append(dict(record))
         return {"id": "pat-grant-001", **record}
 
     def get_pat_grant(self, grant_id):
+        """恒返回 None（测试不依赖既有授权）。"""
         return None
 
     def list_expired_pat_grants(self, *, now, limit=100):
+        """返回预置的过期 PAT 授权列表。"""
         return tuple(self.expired_grants)
 
     def mark_pat_grant_revoked(self, grant_id, **changes):
+        """标记 PAT 授权已撤销并记录更新字段。"""
         self.revoked_grants.append((grant_id, changes))
         return {"id": str(grant_id), **changes}
 
     def enqueue_pat_revocation(self, record):
+        """返回入队记录副本，不做真实落库。"""
         return dict(record)
 
     def claim_pat_revocation(self, now):
+        """认领一条待处理撤销条目；无条目时返回 None。"""
         if self.claimed is None:
             return None
         result = dict(self.claimed)
@@ -70,9 +79,11 @@ class FakePatStore:
         return result
 
     def complete_pat_revocation(self, outbox_id, completed_at):
+        """记录 outbox 条目完成。"""
         self.completed.append((outbox_id, completed_at))
 
     def fail_pat_revocation(self, outbox_id, error_code, available_at):
+        """记录 outbox 条目失败及错误码与下次可执行时间。"""
         self.failed.append((outbox_id, error_code, available_at))
 
 
@@ -154,6 +165,7 @@ def test_pat_fallback_revoke_calls_gitea_delete_and_tolerates_404():
 
 
 def test_pat_fallback_revoke_rejects_a_missing_token_id():
+    """验证撤销缺失 token ID 时被拒绝且不发起外部调用。"""
     from backend.services.pat_fallback import PatFallbackService
 
     client = FakeClient()

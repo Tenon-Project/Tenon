@@ -1,3 +1,5 @@
+"""scm-gitea 插件仓库控制面测试：创建、查询、归档与训练快照。"""
+
 from __future__ import annotations
 
 import pytest
@@ -8,13 +10,18 @@ REPOSITORY_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
 
 class FakeStore:
+    """测试替身：内存态保存仓库绑定。"""
+
     def __init__(self):
+        """初始化绑定存储表。"""
         self.repositories = {}
 
     def get_repository_binding(self, code_repository_id):
+        """按代码仓库 ID 返回绑定记录。"""
         return self.repositories.get(str(code_repository_id))
 
     def list_repository_bindings(self, *, owner_plugin_id, project_id):
+        """按归属插件与项目过滤绑定记录。"""
         return [
             dict(item)
             for item in self.repositories.values()
@@ -24,10 +31,14 @@ class FakeStore:
 
 
 class FakeIdentity:
+    """测试替身：记录身份供给调用并返回预置结果。"""
+
     def __init__(self):
+        """初始化调用记录。"""
         self.calls = []
 
     def ensure_user(self, **kwargs):
+        """记录调用并返回预置用户身份。"""
         self.calls.append(kwargs)
         return {
             "gitea_user_id": 42,
@@ -35,6 +46,7 @@ class FakeIdentity:
         }
 
     def ensure_organization(self, **kwargs):
+        """记录调用并返回预置组织身份。"""
         self.calls.append(kwargs)
         return {
             "gitea_object_id": 700,
@@ -44,21 +56,29 @@ class FakeIdentity:
 
 
 class FakeTeams:
+    """测试替身：记录团队供给调用并返回预置结果。"""
+
     def __init__(self):
+        """初始化调用记录。"""
         self.calls = []
 
     def ensure_project_teams(self, **kwargs):
+        """记录调用并返回预置的团队映射。"""
         self.calls.append(kwargs)
         return {"write": {"team_id": 12}}
 
 
 class FakeRepository:
+    """测试替身：模拟仓库建仓、重算与归档。"""
+
     def __init__(self, store):
+        """初始化绑定存储、归档记录与重算计数。"""
         self.store = store
         self.archived = []
         self.reconcile_calls = 0
 
     def ensure_repository(self, **kwargs):
+        """构造并保存仓库绑定，返回副本。"""
         binding = {
             **kwargs,
             "gitea_repository_id": 900,
@@ -73,10 +93,12 @@ class FakeRepository:
         return dict(binding)
 
     def reconcile_clone_urls(self, binding):
+        """累计重算次数并返回绑定副本。"""
         self.reconcile_calls += 1
         return dict(binding)
 
     def archive_repository(self, *, code_repository_id):
+        """将绑定标记为已归档并记录归档调用。"""
         binding = self.store.repositories[str(code_repository_id)]
         binding["state"] = "archived"
         self.archived.append(str(code_repository_id))
@@ -84,7 +106,10 @@ class FakeRepository:
 
 
 class FakeWebhook:
+    """测试替身：模拟 Webhook 确保并回填 ID 与密钥引用。"""
+
     def ensure_webhook(self, binding):
+        """返回带 Webhook ID 与密钥引用的绑定副本。"""
         updated = dict(binding)
         updated["webhook_id"] = 77
         updated["webhook_secret_ref"] = "plugin-secret://scm-gitea/repository-webhooks/repo-900"
@@ -92,6 +117,7 @@ class FakeWebhook:
 
 
 def _payload(**overrides):
+    """构造默认的仓库创建请求载荷，可用 overrides 覆盖字段。"""
     payload = {
         "actor": {"user_id": 42, "caller_plugin_id": "workspace-provider"},
         "project_id": PROJECT_ID,
@@ -106,6 +132,7 @@ def _payload(**overrides):
 
 
 def _control_plane(caller="workspace-provider", *, training_managed=False):
+    """构造带测试替身的仓库控制面实例，返回服务与各记录。"""
     from backend.services.repository_control_plane import RepositoryControlPlane
 
     store = FakeStore()
@@ -128,6 +155,7 @@ def _control_plane(caller="workspace-provider", *, training_managed=False):
 
 @pytest.mark.parametrize("status", [400, 500, 501, 429, 502, 503, 504])
 def test_repository_creation_classifies_provider_errors(monkeypatch, status):
+    """验证仓库创建对上游错误分类且不泄漏诊断信息。"""
     from backend import ScmGiteaPlugin
     from backend.client import GiteaApiError
     from src.plugin_sdk.errors import PluginUnavailableError, PluginValidationError
@@ -136,6 +164,7 @@ def test_repository_creation_classifies_provider_errors(monkeypatch, status):
     service, *_ = _control_plane()
 
     def fail(payload):
+        """模拟上游返回指定状态码的错误。"""
         raise GiteaApiError("provider diagnostics", status_code=status)
 
     monkeypatch.setattr(service, "create", fail)
@@ -147,6 +176,7 @@ def test_repository_creation_classifies_provider_errors(monkeypatch, status):
 
 
 def test_repository_create_provisions_org_repo_without_guessing_actor_membership():
+    """验证创建供给组织与仓库，不猜测 actor 成员关系。"""
     service, store, _, audits, identity, teams = _control_plane()
 
     result = service.create(_payload())
@@ -214,6 +244,7 @@ def test_repository_create_recovers_webhook_after_interrupted_secret_write(monke
 
 @pytest.mark.parametrize('actor', [{'user_id': '42'}, {'user_id': True}, {'user_id': 42, 'is_superuser': True}])
 def test_repository_create_rejects_untyped_or_privileged_actor_fields(actor):
+    """验证未定型或带特权字段的 actor 被拒绝。"""
     service, store, _, _, identity, _ = _control_plane()
     with pytest.raises(ValueError):
         service.create(_payload(actor=actor))
@@ -221,6 +252,7 @@ def test_repository_create_rejects_untyped_or_privileged_actor_fields(actor):
 
 
 def test_repository_create_binds_trusted_actor_and_project_scope(monkeypatch):
+    """验证创建绑定可信 actor 与项目作用域。"""
     service, store, _, _, identity, _ = _control_plane()
     monkeypatch.setattr('backend.services.repository_control_plane.get_actor_user_id', lambda default=None: 7)
     with pytest.raises(PermissionError, match='actor'):
@@ -234,6 +266,7 @@ def test_repository_create_binds_trusted_actor_and_project_scope(monkeypatch):
 
 @pytest.mark.parametrize('changed', [{'repository_name': 'other'}, {'default_branch': 'other'}])
 def test_repository_create_replay_cannot_change_immutable_intent(changed):
+    """验证创建重放不能改变不可变意图。"""
     service, store, _, _, _, _ = _control_plane()
     first = service.create(_payload())
     with pytest.raises(ValueError, match='intent conflicts'):
@@ -242,6 +275,7 @@ def test_repository_create_replay_cannot_change_immutable_intent(changed):
 
 
 def test_repository_get_list_archive_enforce_trusted_caller_and_project_scope():
+    """验证查询、列表与归档强制可信调用方与项目作用域。"""
     owner, store, _, _, _, _ = _control_plane()
     owner.create(_payload())
     other, _, _, _, _, _ = _control_plane(caller="other-plugin")
@@ -275,6 +309,7 @@ def test_repository_get_list_archive_enforce_trusted_caller_and_project_scope():
 
 
 def test_repository_control_plane_rejects_unknown_fields_and_forged_caller():
+    """验证未知字段与伪造调用方被拒绝。"""
     service, _, _, _, _, _ = _control_plane()
 
     with pytest.raises(ValueError, match="unknown"):
@@ -284,6 +319,7 @@ def test_repository_control_plane_rejects_unknown_fields_and_forged_caller():
 
 
 def test_repository_plugin_api_hooks_are_declared():
+    """验证仓库 plugin API hook 已声明。"""
     from backend import hooks
     from src.plugin_sdk.hook_registry import HookRegistry
 
@@ -320,6 +356,7 @@ def test_repository_read_views_reconcile_clone_urls_and_persist_healing():
     )
 
     def heal(binding):
+        """模拟自愈：把克隆地址改回当前设置并落库。"""
         data = dict(binding)
         data["ssh_clone_url"] = current_ssh
         store.repositories[str(data["code_repository_id"])] = dict(data)
@@ -351,6 +388,7 @@ def test_repository_read_views_reconcile_clone_urls_and_persist_healing():
 
 
 def test_training_core_explicit_scope_preserves_legacy_repository_binding():
+    """验证 training-core 显式作用域保留遗留仓库绑定归属。"""
     with pytest.raises(PermissionError):
         _control_plane("other-plugin", training_managed=True)
     service, store, *_ = _control_plane("training-core", training_managed=True)
@@ -362,6 +400,7 @@ def test_training_core_explicit_scope_preserves_legacy_repository_binding():
 
 
 def test_training_snapshot_uses_owned_exact_binding_without_reconciling_remote():
+    """验证训练快照使用自有的精确绑定，不远程重算。"""
     service, store, repo, *_ = _control_plane("training-core", training_managed=True)
     service.create(_payload(actor={"user_id": 42}))
     payload = {"actor": {"user_id": 42}, "project_id": PROJECT_ID, "code_repository_id": REPOSITORY_ID}

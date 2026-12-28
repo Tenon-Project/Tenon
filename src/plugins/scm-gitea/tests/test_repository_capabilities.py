@@ -1,3 +1,5 @@
+"""scm-gitea 插件仓库能力探测测试：凭据描述与可用性判定。"""
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -7,6 +9,7 @@ PROJECT = '123e4567-e89b-12d3-a456-426614174000'
 
 
 def provider(monkeypatch, **changes):
+    """构造带预置密钥描述能力的插件实例，返回插件与调用记录。"""
     from backend import ScmGiteaPlugin
 
     plugin = ScmGiteaPlugin()
@@ -22,6 +25,7 @@ def provider(monkeypatch, **changes):
     calls = []
 
     def describe(namespace, key):
+        """记录查询参数并返回预置的密钥描述元数据。"""
         calls.append((namespace, key))
         return metadata
 
@@ -30,6 +34,7 @@ def provider(monkeypatch, **changes):
 
 
 def test_capabilities_only_describes_credential_without_exposing_it(monkeypatch):
+    """验证能力探测只描述凭据而不暴露其内容。"""
     plugin, calls = provider(monkeypatch)
     result = plugin.plugin_repository_capabilities({'project_id': PROJECT}, caller_plugin_id='training-workspace')
     assert result == {'project_id': PROJECT, 'available': True}
@@ -49,14 +54,17 @@ def test_unfinished_bootstrap_cannot_enable_creation_even_with_valid_secret(monk
 @pytest.mark.parametrize('changes', [{'revoked': True},
     {'expires_at': (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}])
 def test_revoked_or_expired_credential_does_not_enable_creation(monkeypatch, changes):
+    """验证已撤销或过期的凭据不启用创建能力。"""
     plugin, _ = provider(monkeypatch, **changes)
     assert plugin.plugin_repository_capabilities({'project_id': PROJECT}, caller_plugin_id='training-workspace')['available'] is False
 
 
 def test_missing_credential_does_not_initialize_or_resolve_it(monkeypatch):
+    """验证凭据缺失时不初始化也不解析它。"""
     plugin, _ = provider(monkeypatch)
 
     def missing(*_args):
+        """模拟密钥描述查询不存在。"""
         raise KeyError('missing')
 
     monkeypatch.setattr(plugin, 'host_describe_secret', missing)
@@ -67,12 +75,14 @@ def test_missing_credential_does_not_initialize_or_resolve_it(monkeypatch):
     {'expires_at': 'invalid'}, {'expires_at': datetime.now(timezone.utc).isoformat().split('+')[0]},
     {'unexpected': 'value'}])
 def test_malformed_description_cannot_enable_creation(monkeypatch, changes):
+    """验证畸形的密钥描述不能启用创建能力。"""
     plugin, _ = provider(monkeypatch, **changes)
     with pytest.raises(ValueError):
         plugin.plugin_repository_capabilities({'project_id': PROJECT}, caller_plugin_id='training-workspace')
 
 
 def test_caller_and_project_scope_checked_before_credential_description(monkeypatch):
+    """验证调用方与项目作用域在密钥描述之前校验。"""
     plugin, calls = provider(monkeypatch)
     for caller in ('system', 'scm-gitea', '../training-workspace'):
         with pytest.raises(PermissionError):
