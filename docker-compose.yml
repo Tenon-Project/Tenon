@@ -369,7 +369,7 @@ services:
       RUNTIME_TICKET_PRIVATE_KEY_FILE: /run/secrets/workspace_ticket_private_key
       RUNTIME_RELEASE_PUBLIC_KEYS_FILE: /run/secrets/workspace_runtime_release_public_keys
       TRUSTED_INGRESS_SECRET_FILE: /run/secrets/workspace_ingress_proxy_secret
-      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs-py313
       PIP_INDEX_URL: ${PLUGIN_PIP_INDEX_URL:-https://pypi.org/simple}
       PIP_EXTRA_INDEX_URL: ${PLUGIN_PIP_EXTRA_INDEX_URL:-}
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}

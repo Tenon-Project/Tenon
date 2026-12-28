@@ -90,7 +90,7 @@ services:
       DJANGO_SETTINGS_MODULE: Tenon.settings
       DATABASE_URL: postgres://Tenon:Tenon@postgres:5432/sm_sys_data
       REDIS_URL: redis://redis:6379/0
-      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs-py313
       S3_ENDPOINT: rustfs:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-192.168.1.22:9000}
       S3_ACCESS_KEY: Tenon
@@ -151,7 +151,7 @@ services:
       DJANGO_SETTINGS_MODULE: Tenon.settings
       DATABASE_URL: postgres://Tenon:Tenon@postgres:5432/sm_sys_data
       REDIS_URL: redis://redis:6379/0
-      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs-py313
       S3_ENDPOINT: rustfs:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-192.168.1.22:9000}
       S3_ACCESS_KEY: Tenon
@@ -196,7 +196,7 @@ services:
       DJANGO_SETTINGS_MODULE: Tenon.settings
       DATABASE_URL: postgres://Tenon:Tenon@postgres:5432/sm_sys_data
       REDIS_URL: redis://redis:6379/0
-      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs-py313
       S3_ENDPOINT: rustfs:9000
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-192.168.1.22:9000}
       S3_ACCESS_KEY: Tenon

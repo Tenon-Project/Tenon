@@ -115,7 +115,7 @@ services:
       S3_BUCKET: 'file-distribution'
       S3_SECURE: 'False'
       S3_PUBLIC_SECURE: 'False'
-      PLUGIN_VENV_ROOT: /app/data/plugin-venvs
+      PLUGIN_VENV_ROOT: /app/data/plugin-venvs-py313
       PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
       TENON_GATEWAY_INTERNAL_SECRET: ${TENON_GATEWAY_INTERNAL_SECRET:?TENON_GATEWAY_INTERNAL_SECRET is required}
       TENON_GATEWAY_WS_BASE_URL: ${TENON_GATEWAY_WS_BASE_URL:-}
