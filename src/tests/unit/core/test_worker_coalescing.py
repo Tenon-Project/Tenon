@@ -1,4 +1,4 @@
-"""Real Redis tests for opt-in pending-task coalescing."""
+"""基于真实 Redis 的按需合并（coalescing）待处理任务契约测试。"""
 from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
@@ -11,6 +11,7 @@ import pytest
 
 @pytest.fixture
 def queue_backend(monkeypatch):
+    """启动测试独占的 redis-server 并通过 Unix socket 提供隔离的任务队列。"""
     import redis
     from src.apps.workers import task_queue
 
@@ -19,7 +20,7 @@ def queue_backend(monkeypatch):
         pytest.skip("redis-server is required for atomic queue contract tests")
     directory = tempfile.TemporaryDirectory(prefix="tn-r-", dir="/tmp")
     socket = f"{directory.name}/redis.sock"
-    # A test-owned Unix socket means no configured or production Redis is read.
+    # 测试自有的 Unix socket，保证不会读到任何已配置或生产环境的 Redis。
     process = subprocess.Popen(
         [executable, "--port", "0", "--unixsocket", socket, "--save", "", "--appendonly", "no"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -43,30 +44,33 @@ def queue_backend(monkeypatch):
 
 
 def test_simultaneous_producers_and_independent_work(queue_backend):
+    """并发生产者按 coalesce_key 合并为同一任务，且不同维度互不干扰。"""
     module, client = queue_backend
     queue = module.TaskQueue
     def enqueue(index):
+        """以指定版本号为参数投递一条可合并任务，返回任务 ID。"""
         return queue.enqueue("default", "workspace.migrate", {"version": index},
             idempotency_key=f"version-{index}", coalesce_key="workspace-1")
     with ThreadPoolExecutor(max_workers=20) as pool:
         ids = list(pool.map(enqueue, range(300)))
     assert len(set(ids)) == 1
     assert queue.queue_length("default") == 1
-    # Explicit opt-in is isolated by type, queue and key.
+    # 显式启用合并时，隔离粒度为任务类型、队列与 key 三个维度。
     assert queue.enqueue("default", "workspace.migrate", {}, coalesce_key="workspace-2") != ids[0]
     assert queue.enqueue("default", "train.snapshot", {}, coalesce_key="workspace-1") != ids[0]
     assert queue.enqueue("different", "workspace.migrate", {}, coalesce_key="workspace-1") != ids[0]
-    # Unmodified legacy callers still get separate deliveries.
+    # 未改造的旧调用方仍然各自独立入队。
     assert queue.enqueue("default", "legacy", {}, idempotency_key="same") != queue.enqueue("default", "legacy", {}, idempotency_key="same")
     assert queue.queue_length("default") == 5
     first = queue.claim("default", timeout=0)
     assert first.task["task_id"] == ids[0]
-    assert enqueue(301) == ids[0]  # still processing
+    assert enqueue(301) == ids[0]  # 仍在处理中，合并到同一任务
     queue.acknowledge(first)
-    assert enqueue(302) != ids[0]  # next version can run
+    assert enqueue(302) != ids[0]  # 处理完成后可投递下一版本
 
 
 def test_delayed_retry_preserves_reservation_after_old_ack(queue_backend):
+    """延迟重试后旧投递的确认不得抹掉合并预约。"""
     module, client = queue_backend
     queue = module.TaskQueue
     original = queue.enqueue("default", "workspace.migrate", {}, idempotency_key="version-1", coalesce_key="workspace")
@@ -85,18 +89,19 @@ def test_delayed_retry_preserves_reservation_after_old_ack(queue_backend):
     assert second.task["task_id"] == original
     assert second.task["coalesce_token"] != token
     assert second.task["retryable_error_attempts"] == 1
-    queue.acknowledge(first)  # stale delivery cannot erase second
+    queue.acknowledge(first)  # 过期的投递不能清除第二次预约
     assert queue.enqueue("default", "workspace.migrate", {}, coalesce_key="workspace") == original
     queue.acknowledge(second)
     assert queue.enqueue("default", "workspace.migrate", {}, coalesce_key="workspace") != original
 
 
 def test_expired_claim_recovery_keeps_only_one_pending_task(queue_backend):
+    """租约过期的认领被回收后，待处理任务仍只保留一条。"""
     module, client = queue_backend
     queue = module.TaskQueue
     original = queue.enqueue("default", "membership", {}, coalesce_key="project")
     first = queue.claim("default", timeout=0)
-    # Simulate a worker process that failed to renew its claim.
+    # 模拟未能续租的 worker 进程：把租约时间戳改到过去。
     client.zadd(module.worker_claimed_queue_key("default"), {first.lease: time.time() - 1})
     second = queue.claim("default", timeout=0)
     assert second.lease != first.lease and second.task["task_id"] == original
@@ -108,6 +113,7 @@ def test_expired_claim_recovery_keeps_only_one_pending_task(queue_backend):
 
 
 def test_legacy_destructive_dequeue_releases_reservation(queue_backend):
+    """旧的破坏性 dequeue 出队后同样释放合并预约。"""
     module, _ = queue_backend
     queue = module.TaskQueue
     task_id = queue.enqueue("default", "periodic", {}, coalesce_key="one")
@@ -116,6 +122,7 @@ def test_legacy_destructive_dequeue_releases_reservation(queue_backend):
 
 
 def test_real_runner_preserves_retry_and_result(queue_backend):
+    """真实 WorkerRunner 处理可重试失败时保留合并预约与最终结果。"""
     from django.test import override_settings
     from src.apps.workers.runner import WorkerRunner
     from src.plugin_sdk.errors import PluginUnavailableError
@@ -124,6 +131,7 @@ def test_real_runner_preserves_retry_and_result(queue_backend):
     queue = module.TaskQueue
     attempts = []
     def handler(payload):
+        """记录每次调用载荷；前三次抛可重试错误，第四次成功。"""
         attempts.append(payload)
         if len(attempts) <= 3:
             raise PluginUnavailableError("temporary provider outage", retry_after=1)
@@ -147,13 +155,14 @@ def test_real_runner_preserves_retry_and_result(queue_backend):
 
 
 def test_expired_reservation_is_recoverable(queue_backend):
+    """预约键过期后可重新入队，避免任务被静默丢弃。"""
     module, redis = queue_backend
     queue = module.TaskQueue
     previous = queue.enqueue("default", "test.expiry", {}, coalesce_key="one")
     reservation = module._coalesce_reservation("default", "test.expiry", "one")
     assert redis.ttl(reservation) > 0
-    # Queue and reservation share the bounded retention window; if data expires,
-    # a later maintenance sweep can enqueue again rather than silently losing work.
+    # 队列与预约共用同一有界保留窗口；数据过期后后续的维护清理
+    # 可以重新入队，而不是把任务静默丢掉。
     redis.pexpire(reservation, 50)
     redis.pexpire(module.worker_queue_key("default"), 50)
     time.sleep(0.1)

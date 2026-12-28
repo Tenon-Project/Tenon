@@ -1,19 +1,28 @@
+"""OAuth2 注册表对外部 HTTP 边界的单元测试。"""
+
 from django.test import SimpleTestCase
 from unittest.mock import patch
 
 
 class _OAuth2Response:
+    """模拟第三方 OAuth2 服务端的 HTTP 响应对象。"""
+
     def __init__(self, payload=None, *, status_code=200, text=""):
+        """记录响应体、状态码与原始文本。"""
         self._payload = payload or {}
         self.status_code = status_code
         self.text = text
 
     def json(self):
+        """返回预置的 JSON 响应体。"""
         return self._payload
 
 
 class OAuth2RegistryHttpBoundaryTests(SimpleTestCase):
+    """校验 OAuth2 注册表只经由受限 HTTP 助手访问外部服务。"""
+
     def _provider(self):
+        """构造一个演示用的 OAuth2 提供方配置。"""
         return {
             "id": "demo",
             "client_id": "client-id",
@@ -29,6 +38,7 @@ class OAuth2RegistryHttpBoundaryTests(SimpleTestCase):
         }
 
     def test_oauth2_external_requests_use_bounded_http_helper(self):
+        """验证换取令牌与拉取用户信息都走带超时的 HTTP 助手。"""
         from src.apps.core.oauth2 import registry
 
         provider = self._provider()
@@ -52,6 +62,7 @@ class OAuth2RegistryHttpBoundaryTests(SimpleTestCase):
         self.assertTrue(all("timeout" in call[2] for call in calls))
 
     def test_oauth2_http_error_is_sanitized(self):
+        """验证 HTTP 错误信息经脱敏后才抛给调用方。"""
         from src.apps.core.oauth2.registry import oauth2_registry
 
         with patch(

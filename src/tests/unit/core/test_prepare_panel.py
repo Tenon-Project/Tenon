@@ -38,6 +38,7 @@ def test_panel_startup_order(monkeypatch, local, locked):
 def test_panel_startup_aborts_before_sync(monkeypatch, fail_at):
     """验证环境检查或迁移失败时立即中止，不再执行系统状态同步。"""
     def run(name, **kwargs):
+        """按参数指定的步骤名抛出 CommandError，模拟该步骤失败。"""
         if name == fail_at:
             raise CommandError(name)
 

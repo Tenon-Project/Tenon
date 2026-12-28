@@ -18,7 +18,10 @@ from src.tests.base import BaseTestCase
 
 
 class MessageOverhaulTests(BaseTestCase):
+    """站内信分类模板、邮件编译与越权防护的行为测试。"""
+
     def test_module_manifest_registers_message_categories_and_templates_cleanly(self):
+        """模块清单注册的消息分类与模板无校验违规，内置分类齐备。"""
         violations = default_module_registry.validate()
         msg_violations = [
             v for v in violations
@@ -29,6 +32,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertTrue({"system", "announcement", "node.alert", "cluster.task", "security", "plugin"}.issubset(category_ids))
 
     def test_plugin_category_namespace_isolation_blocks_host_spoofing(self):
+        """插件不得占用宿主保留分类名，留空时回落到通用 plugin 分类。"""
         with self.assertRaises(ValueError):
             MessageCategoryRegistry.resolve_plugin_category("demo-plugin", "system")
         with self.assertRaises(ValueError):
@@ -39,6 +43,7 @@ class MessageOverhaulTests(BaseTestCase):
         )
 
     def test_safe_template_renderer_blocks_attribute_traversal(self):
+        """安全模板渲染器拒绝属性穿越，仅做简单占位符替换。"""
         # Python str.format 风格属性访问不得被解析
         rendered = render_safe_template("hi {name} {name.__class__}", {"name": "Alice"})
         self.assertEqual(rendered, "hi Alice {name.__class__}")
@@ -46,6 +51,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertEqual(params, {"node": "web-1", "code": "1234"})
 
     def test_visual_email_builder_escapes_variables_and_sanitizes_html(self):
+        """可视化邮件构建器转义变量并消毒 HTML，拦截脚本与危险协议。"""
         html = compile_visual_email_html(
             default_email_design_schema(),
             {
@@ -73,6 +79,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertIn("&lt;img", sanitized)
 
     def test_message_api_keyword_category_patch_batch_and_idor(self):
+        """站内信 API 的分类搜索、PATCH、批量操作与 IDOR 防护。"""
         other = self.create_user("other_inbox_user", email="other_inbox@test.com")
         m1 = Message.objects.create(title="数据库告警", content="连接超时", category="node.alert", level="error")
         m2 = Message.objects.create(title="维护公告", content="今晚维护", category="announcement", level="info")
@@ -127,6 +134,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertEqual(tpl_denied.status_code, 403)
 
     def test_admin_send_and_template_preview_workflow(self):
+        """管理员定向发送与模板列表、可视化邮件预览链路。"""
         target_user = self.create_user("recv_user", email="recv@test.com")
         self.auth_client()
 
@@ -171,6 +179,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertIn("节点告警", preview_resp.json()["data"]["html"])
 
     def test_user_phone_update_and_validation(self):
+        """更新本人手机号时归一化分隔符，非法号码被拒绝。"""
         self.auth_client()
         ok_resp = self.client.put(
             "/api/users/me",
@@ -189,6 +198,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertEqual(bad_resp.status_code, 400)
 
     def test_host_notification_request_renders_registered_template(self):
+        """宿主通知请求按已注册模板渲染标题与分类。"""
         result = NotificationService.send_notification_request(
             NotificationRequest(
                 recipient_user_ids=(self.admin_user.id,),
@@ -205,6 +215,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertIn("gpu-01", um.message.title)
 
     def test_codex_review_regressions_worker_html_digest_override_and_masking(self):
+        """评审发现的回归项：handler 注册、HTML 消毒绕过、模板覆写与脱敏。"""
         from src.apps.message.models import MessageTemplateConfig
         from src.apps.message.tasks import MESSAGE_DELIVER_CHANNELS_TASK, MESSAGE_SEND_TEST_EMAIL_TASK
         from src.apps.plugin.core.port_adapters import NotificationPortAdapter
@@ -283,6 +294,7 @@ class MessageOverhaulTests(BaseTestCase):
         self.assertNotIn("13800138000", mask_phone("13800138000"))
 
     def test_ephemeral_email_retry_dedupe_and_enqueue_failure_propagation(self):
+        """纯外发重试去重，且入队失败必须传播给调用方而非被吞掉。"""
         from unittest.mock import patch
         from django.core.cache import cache
         from src.apps.message.channels import MessageChannelDeliveryError
@@ -296,6 +308,7 @@ class MessageOverhaulTests(BaseTestCase):
         fail_b_once = {"flag": True}
 
         def fake_trigger(_actor, _plugin_id, _hook, payload):
+            """模拟插件 Hook 投递；user_b 首次故意失败以触发重试。"""
             target = payload["recipients"][0]["email"]
             if target == "b@example.com" and fail_b_once["flag"]:
                 fail_b_once["flag"] = False
@@ -335,6 +348,7 @@ class MessageOverhaulTests(BaseTestCase):
                     )
 
     def test_phone_binding_and_external_channels_disabled_by_default(self):
+        """无外部插件时不暴露对应渠道；仅在需要手机号的插件启用后才开绑定。"""
         from unittest.mock import patch
         from src.apps.message.channels import MessageChannelDefinition
 

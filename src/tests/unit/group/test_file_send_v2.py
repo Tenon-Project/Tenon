@@ -266,6 +266,7 @@ class FileSendServiceV2Test(BaseTestCase):
 
     @staticmethod
     def _prepared_manifest():
+        """构造一份已准备好的清单摘要桩，供派发流程使用。"""
         from src.apps.group.file_send.services.bundle_manifest import PreparedBundleManifest
 
         return PreparedBundleManifest(
@@ -431,6 +432,7 @@ class FileSendServiceV2Test(BaseTestCase):
         future = timezone.now() + timedelta(hours=1)
 
         def recover_during_manifest(**_kwargs):
+            """在清单准备期间插入一次恢复扫描，模拟 worker 崩溃/超时。"""
             recovered = recover_file_distribution_tasks(now=future)
             self.assertEqual(recovered.dispatch_requeued, 1)
             return self._prepared_manifest()
@@ -616,6 +618,7 @@ class FileSendServiceV2Test(BaseTestCase):
         offline_changes = []
 
         def disconnect_during_send(*_args, **_kwargs):
+            """在传输调用期间模拟节点断线，观察补偿逻辑可见的状态。"""
             progresses[0].refresh_from_db()
             observed_statuses.append(progresses[0].status)
             offline_changes.append(

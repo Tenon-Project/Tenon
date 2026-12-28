@@ -1,3 +1,4 @@
+"""Playbook worker 的入队契约、载荷校验与恢复扫描测试。"""
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -8,7 +9,10 @@ from src.tests.base import BaseTestCase
 
 
 class PlaybookWorkerTests(BaseTestCase):
+    """Playbook 异步执行链路的行为测试。"""
+
     def _run(self, *, status="pending"):
+        """创建一个绑定到新建节点组的 PlaybookRun 记录。"""
         from src.apps.group.playbook.models import Playbook, PlaybookRun
 
         playbook = Playbook.objects.create(
@@ -24,6 +28,7 @@ class PlaybookWorkerTests(BaseTestCase):
         )
 
     def test_enqueue_uses_dedicated_queue_and_payload_bound_idempotency(self):
+        """入队使用专用 playbook 队列，幂等键绑定 run 与 initial 阶段。"""
         from src.apps.group.playbook.tasks import enqueue_playbook_run
 
         run = self._run()
@@ -42,6 +47,7 @@ class PlaybookWorkerTests(BaseTestCase):
         )
 
     def test_worker_payload_rejects_unknown_and_invalid_fields(self):
+        """worker 载荷解析拒绝未知字段与非法 UUID。"""
         from src.apps.group.playbook.tasks import PlaybookWorkerPayload
 
         with pytest.raises(ValueError, match="未知字段"):
@@ -50,6 +56,7 @@ class PlaybookWorkerTests(BaseTestCase):
             PlaybookWorkerPayload.parse({"run_uuid": "bad"})
 
     def test_terminal_run_is_idempotent_without_starting_runner(self):
+        """已终态的 run 重复投递直接返回，不再启动 runner。"""
         from src.apps.group.playbook.tasks import execute_playbook_worker
 
         run = self._run(status="completed")
@@ -60,6 +67,7 @@ class PlaybookWorkerTests(BaseTestCase):
         runner.assert_not_called()
 
     def test_recovery_requeues_pending_and_only_very_stale_running_runs(self):
+        """恢复扫描补投 pending 与超期 running，跳过新近 running 与未审批 blocked。"""
         from src.apps.core.guard.models import GuardRequest
         from src.apps.group.playbook.models import PlaybookRun
         from src.apps.group.playbook.tasks import recover_stale_playbook_runs
@@ -136,6 +144,7 @@ class PlaybookWorkerTests(BaseTestCase):
         )
 
     def test_builtin_runtime_registers_playbook_queue_handler_and_recovery(self):
+        """内置运行时注册 playbook 队列、handler 与恢复扫描周期任务。"""
         from src.apps.scheduler.registration import register_builtin_scheduler_jobs
         from src.apps.workers.runtime import DEFAULT_EMBEDDED_QUEUES, DEFAULT_STANDALONE_QUEUES
         from src.apps.workers.task_queue import get_handler
@@ -143,10 +152,14 @@ class PlaybookWorkerTests(BaseTestCase):
         jobs = []
 
         class Registrar:
+            """记录调度任务注册调用的桩对象。"""
+
             def add_interval_job(self, func, job_id, seconds, *, owner="scheduler"):
+                """记录一个间隔任务及其周期与 owner。"""
                 jobs.append((job_id, seconds, owner, func))
 
             def add_cron_job(self, func, job_id, **kwargs):
+                """记录一个 cron 任务及其参数。"""
                 jobs.append((job_id, kwargs, "scheduler", func))
 
         register_builtin_scheduler_jobs(Registrar())

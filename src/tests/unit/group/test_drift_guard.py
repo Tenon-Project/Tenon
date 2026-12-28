@@ -14,6 +14,8 @@ pytestmark = pytest.mark.django_db
 
 
 class DriftGuardTests(BaseTestCase):
+    """漂移检测 Guard 处理器的放行与失效判定。"""
+
     def test_guard_execute_resumes_waiting_run(self):
         """Guard 通过后把等待中的漂移运行恢复为 pending 并入队。"""
         group = self.create_group("drift-guard-group")

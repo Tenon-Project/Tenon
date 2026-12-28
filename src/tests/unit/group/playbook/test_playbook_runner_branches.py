@@ -23,6 +23,7 @@ import pytest
 
 
 def _make_run(audit_level="low", playbook=None, variables=None):
+    """构造一个待执行的 PlaybookRun 桩对象。"""
     run = MagicMock()
     run.status = "pending"
     run.completed_at = None
@@ -53,6 +54,7 @@ def _make_step(
     rollback_template=None,
     rollback_params=None,
 ):
+    """构造一个 PlaybookStep 桩对象，含其命令模板与回滚模板。"""
     step = MagicMock()
     step.order = order
     step.name = name
@@ -69,16 +71,22 @@ def _make_step(
 
 
 class _SyncQueryset:
+    """同步可迭代的假查询集，替代 ORM 的链式过滤结果。"""
+
     def __init__(self, items):
+        """保存待返回的元素列表。"""
         self._items = list(items)
 
     def select_related(self, *a):
+        """忽略预取参数并返回自身以维持链式调用。"""
         return self
 
     def order_by(self, *a):
+        """忽略排序参数并返回自身以维持链式调用。"""
         return self
 
     def __iter__(self):
+        """按保存顺序迭代元素。"""
         return iter(self._items)
 
 
@@ -118,6 +126,7 @@ class TestNoStepsPath:
 
     @pytest.mark.asyncio
     async def test_no_steps_returns_completed(self):
+        """无任何步骤时 execute 直接返回 completed，不下发命令。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
 
@@ -134,6 +143,7 @@ class TestContinueOnError:
 
     @pytest.mark.asyncio
     async def test_continue_on_error_proceeds_to_next_step(self):
+        """on_failure=continue 时第一步失败仍继续执行后续步骤。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step1 = _make_step(order=1, on_failure="continue")
@@ -145,11 +155,13 @@ class TestContinueOnError:
         call_count = 0
 
         def _create_step_run(**kwargs):
+            """按调用次序返回对应的步骤执行记录桩。"""
             nonlocal call_count
             call_count += 1
             return step_run1 if call_count == 1 else step_run2
 
         def _execute_step_side_effect(step, step_run, variables):
+            """第一步抛错，其余步骤正常返回。"""
             if step.order == 1:
                 raise RuntimeError("step1 failed")
             return None
@@ -175,6 +187,7 @@ class TestRollbackPath:
 
     @pytest.mark.asyncio
     async def test_rollback_path_sets_rolled_back_status(self):
+        """on_failure=rollback 时执行回滚并把 run 置为 rolled_back。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step1 = _make_step(order=1, on_failure="rollback")
@@ -264,6 +277,7 @@ class TestStopOnFailure:
 
     @pytest.mark.asyncio
     async def test_stop_on_failure_sets_failed_status(self):
+        """默认的 on_failure=stop 使步骤失败后整个 run 置为 failed。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step1 = _make_step(order=1, on_failure="stop")
@@ -290,15 +304,18 @@ class TestVariablesTooLarge:
     """_variables_too_large 静态方法分支。"""
 
     def test_normal_variables_not_too_large(self):
+        """常规大小的变量上下文判定为未超限。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         assert PlaybookRunner._variables_too_large({"key": "value"}) is False
 
     def test_oversized_variables(self):
+        """单个变量值超过阈值时判定为超限。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         big_vars = {"key": "x" * 70000}
         assert PlaybookRunner._variables_too_large(big_vars) is True
 
     def test_serialization_exception_returns_true(self):
+        """无法序列化的变量（自引用）保守判定为超限。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         d = {}
         d["self"] = d
@@ -329,6 +346,7 @@ class TestVariableRegistration:
 
     @pytest.mark.asyncio
     async def test_register_as_stores_variable(self):
+        """register_as 非空时把执行结果注册进变量上下文。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(order=1, register_as="my_var")
@@ -352,6 +370,7 @@ class TestVariableRegistration:
 
     @pytest.mark.asyncio
     async def test_register_as_truncates_long_name(self):
+        """过长的变量名被截断到 64 字符以内。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         long_name = "a" * 100
@@ -375,6 +394,7 @@ class TestVariableRegistration:
 
     @pytest.mark.asyncio
     async def test_no_register_as_no_variable(self):
+        """register_as 为空时不向变量上下文写入任何键。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(order=1, register_as="")
@@ -400,6 +420,7 @@ class TestCollectPlaybookRisks:
     """_collect_playbook_risks 静态方法分支。"""
 
     def test_normal_steps(self):
+        """正常步骤中命中危险模式时被收集为风险项。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         playbook = MagicMock()
         step = MagicMock()
@@ -413,6 +434,7 @@ class TestCollectPlaybookRisks:
         assert len(risks) >= 1
 
     def test_steps_load_failure(self):
+        """步骤加载抛异常时返回空风险列表，不向上传播。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         playbook = MagicMock()
 
@@ -421,6 +443,7 @@ class TestCollectPlaybookRisks:
         assert risks == []
 
     def test_empty_template_body(self):
+        """模板正文为空时不产生风险项。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         playbook = MagicMock()
         step = MagicMock()
@@ -437,6 +460,7 @@ class TestWriteMediumAuditNote:
     """_write_medium_audit_note 分支。"""
 
     def test_with_risks(self):
+        """存在风险时审计内容点名命中的风险模式 ID。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = MagicMock()
         run.uuid = "test-uuid"
@@ -451,6 +475,7 @@ class TestWriteMediumAuditNote:
         assert "rm_rf_root" in call_content
 
     def test_without_risks(self):
+        """无风险时审计内容不含风险模式措辞。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = MagicMock()
         run.uuid = "test-uuid"
@@ -463,6 +488,7 @@ class TestWriteMediumAuditNote:
         assert "命中风险模式" not in call_content
 
     def test_exception_is_caught(self):
+        """写审计失败时异常被吞掉，不影响主流程。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = MagicMock()
         run.uuid = "test-uuid"
@@ -473,6 +499,7 @@ class TestWriteMediumAuditNote:
             PlaybookRunner._write_medium_audit_note(run, [])
 
     def test_no_started_by_id(self):
+        """缺少发起人时审计 actor 回落为 0（系统身份）。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = MagicMock()
         run.uuid = "test-uuid"
@@ -490,6 +517,7 @@ class TestGuardPendingBlocksRun:
 
     @pytest.mark.asyncio
     async def test_guard_pending_blocks_execution(self):
+        """Guard 未放行时 run 进入 blocked，不下发命令。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="echo hello")
@@ -595,6 +623,7 @@ class TestDispatchResultChecking:
         call_count = 0
 
         def _create_step_run(**kwargs):
+            """按调用次序返回对应的步骤执行记录桩。"""
             nonlocal call_count
             call_count += 1
             return step_run1 if call_count == 1 else step_run2
@@ -632,6 +661,7 @@ class TestDispatchResultChecking:
         call_count = 0
 
         def _create_step_run(**kwargs):
+            """按调用次序返回对应的步骤执行记录桩。"""
             nonlocal call_count
             call_count += 1
             return step_run1 if call_count == 1 else step_run2

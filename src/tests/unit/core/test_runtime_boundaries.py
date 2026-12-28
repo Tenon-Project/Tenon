@@ -1,3 +1,4 @@
+"""运行时边界测试：约束 consumer 分发、AppConfig.ready 与 Channels 通道层的使用范围。"""
 import inspect
 import asyncio
 import re
@@ -12,6 +13,8 @@ bootstrap_django()
 
 
 class RuntimeBoundaryTests(unittest.TestCase):
+    """校验宿主运行时边界不被业务模块绕过。"""
+
     def test_node_to_panel_plugin_action_does_not_echo_handler_result(self):
         """节点上报是单向消息，处理结果不得作为无 action JSON 回写节点。"""
         from Tenon.consumers.AsyncConsumer import AsyncBaseConsumer
@@ -34,6 +37,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
         consumer.send.assert_not_awaited()
 
     def test_app_ready_methods_do_not_start_runtime_side_effects(self):
+        """AppConfig.ready 不得访问数据库、写缓存或启动调度线程等副作用。"""
         from src.apps.node_manager.apps import NodeManagerConfig
         from src.apps.tdengine.apps import TdengineConfig
 
@@ -53,6 +57,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
                 self.assertNotIn(token, source, f"{config_class.__name__}.ready contains {token}")
 
     def test_async_consumer_uses_explicit_action_maps(self):
+        """异步 consumer 基类必须用冻结的显式 action 映射分派，禁止反射查找。"""
         import Tenon.consumers.AsyncConsumer as async_consumer_module
         from Tenon.consumers.AsyncConsumer import AsyncBaseConsumer
         from src.apps.agent.consumer import AgentChatConsumer
@@ -67,6 +72,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
         self.assertIsInstance(GuardUserConsumer.actions, MappingProxyType)
 
     def test_node_business_apis_do_not_import_channels_layer(self):
+        """节点业务模块不得直连 Channels 通道层，派发必须走 NodeCommandBus。"""
         import src.apps.node_manager.api.docker_manager as docker_manager
         import src.apps.node_manager.api.file_actions as file_actions
         import src.apps.node_manager.api.overview as overview
@@ -99,6 +105,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
             self.assertNotIn("CHANNEL_NODE_CONTROL", source)
 
     def test_channels_layer_usage_is_concentrated_in_core_adapter(self):
+        """全仓扫描：通道层直调只能出现在 core 的 channels_adapter 中。"""
         from pathlib import Path
 
         # 本文件在 src/tests/unit/core/：parents[3] = 仓库根，src_root = 源码包。
@@ -118,6 +125,7 @@ class RuntimeBoundaryTests(unittest.TestCase):
         self.assertEqual(offenders, [])
 
     def test_node_websocket_legacy_wrappers_are_removed(self):
+        """旧的节点 WebSocket 包装层与路由入口必须已被彻底移除。"""
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[4]

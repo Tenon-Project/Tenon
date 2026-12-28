@@ -38,6 +38,7 @@ _REQUIRED_KEYS = {
 
 
 def _build(database_config: dict) -> dict:
+    """按需完成 django.setup 后调用 build_database_settings 并返回结果。"""
     from django.apps import apps
 
     if not apps.ready:
@@ -48,6 +49,7 @@ def _build(database_config: dict) -> dict:
 
 
 def test_postgresql_settings_contain_django52_required_keys() -> None:
+    """PostgreSQL 配置包含 Django 5.2 直接索引所需的全部键。"""
     built = _build({
         "type": "postgresql",
         "host": "postgres",
@@ -63,6 +65,7 @@ def test_postgresql_settings_contain_django52_required_keys() -> None:
 
 
 def test_mysql_settings_contain_django52_required_keys() -> None:
+    """MySQL 配置包含必需键，且 OPTIONS 自带 charset。"""
     built = _build({"type": "mysql", "host": "db", "port": 3306})
     assert built["ENGINE"] == "django.db.backends.mysql"
     assert _REQUIRED_KEYS <= set(built)
@@ -71,6 +74,7 @@ def test_mysql_settings_contain_django52_required_keys() -> None:
 
 
 def test_sqlite_settings_contain_django52_required_keys() -> None:
+    """SQLite 配置同样包含必需键，避免绕过后缺省填充。"""
     built = _build({"type": "sqlite"})
     assert built["ENGINE"] == "django.db.backends.sqlite3"
     assert _REQUIRED_KEYS <= set(built)

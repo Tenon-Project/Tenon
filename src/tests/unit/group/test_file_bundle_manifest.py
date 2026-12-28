@@ -1,3 +1,4 @@
+"""集群文件分发清单（bundle manifest）的预签名与上传校验测试。"""
 import hashlib
 import json
 from unittest.mock import patch
@@ -6,6 +7,7 @@ import pytest
 
 
 def test_prepare_bundle_manifest_uploads_exact_hashed_json_with_https_urls():
+    """清单按 HTTPS 预签名 URL 生成，上传内容与哈希摘要一致。"""
     from src.apps.group.file_send.services.bundle_manifest import (
         BundleManifestEntry,
         BundleManifestService,
@@ -25,6 +27,7 @@ def test_prepare_bundle_manifest_uploads_exact_hashed_json_with_https_urls():
     )
 
     def presign(object_name: str, *, expires: int):
+        """返回固定的 HTTPS 预签名地址替身。"""
         return f"https://objects.example.test/{object_name}?expires={expires}"
 
     with patch(
@@ -84,6 +87,7 @@ def test_prepare_bundle_manifest_uploads_exact_hashed_json_with_https_urls():
     ],
 )
 def test_prepare_bundle_manifest_rejects_missing_or_non_https_file_url(bad_url):
+    """文件预签名 URL 缺失、非 HTTPS 或超长时拒绝准备清单。"""
     from src.apps.group.file_send.services.bundle_manifest import (
         BundleManifestEntry,
         BundleManifestPreparationError,
@@ -112,6 +116,7 @@ def test_prepare_bundle_manifest_rejects_missing_or_non_https_file_url(bad_url):
 
 
 def test_prepare_bundle_manifest_reports_upload_failure_without_presigning_manifest():
+    """清单上传失败时报错，且不再为清单本身申请预签名 URL。"""
     from src.apps.group.file_send.services.bundle_manifest import (
         BundleManifestEntry,
         BundleManifestPreparationError,
@@ -141,6 +146,7 @@ def test_prepare_bundle_manifest_reports_upload_failure_without_presigning_manif
 
 
 def test_prepare_bundle_manifest_rejects_oversize_serialized_manifest():
+    """序列化后的清单超过体积上限时拒绝，且不触发上传。"""
     from src.apps.group.file_send.services.bundle_manifest import (
         BundleManifestEntry,
         BundleManifestPreparationError,

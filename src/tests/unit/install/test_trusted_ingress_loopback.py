@@ -76,6 +76,7 @@ class TrustedIngressLoopbackTests:
         request.META[TRUSTED_INGRESS_TOKEN_META_KEY] = 'forged-token-by-client'
 
         def get_response(inner):
+            """占位的下游处理器，直接返回请求本身。"""
             return inner
 
         with mock.patch.object(TrustedIngressMiddleware, '__init__', lambda self, get_response: None):
@@ -85,6 +86,7 @@ class TrustedIngressLoopbackTests:
 
         seen = {}
         def capture(inner_request):
+            """捕获中间件放行时 META 中的 token 头与验证标志。"""
             seen['token_header'] = inner_request.META.get(TRUSTED_INGRESS_TOKEN_META_KEY)
             seen['verified'] = inner_request.META.get(TRUSTED_INGRESS_VERIFIED_META_KEY)
             return inner_request

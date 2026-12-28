@@ -1,1 +1,1 @@
-"""Node manager unit test package namespace."""
+"""节点管理单元测试包命名空间。"""

@@ -92,6 +92,7 @@ def test_task_queue_uses_runtime_namespace(monkeypatch) -> None:
 
 
 def test_task_queue_accepts_and_serializes_a_stable_uuid_task_id(monkeypatch) -> None:
+    """显式传入的合法 UUID 任务 ID 被原样返回并序列化进队列载荷。"""
     import json
     import uuid
 
@@ -117,6 +118,7 @@ def test_task_queue_accepts_and_serializes_a_stable_uuid_task_id(monkeypatch) ->
 
 
 def test_task_queue_serializes_bounded_runtime_wait_attempts(monkeypatch) -> None:
+    """有界的运行时等待次数随延迟任务一并序列化。"""
     import json
 
     from src.apps.workers import task_queue
@@ -139,6 +141,7 @@ def test_task_queue_serializes_bounded_runtime_wait_attempts(monkeypatch) -> Non
 
 
 def test_task_queue_rejects_a_non_uuid_explicit_task_id(monkeypatch) -> None:
+    """非法（非 UUID）的显式任务 ID 直接拒绝入队。"""
     import pytest
 
     from src.apps.workers import task_queue

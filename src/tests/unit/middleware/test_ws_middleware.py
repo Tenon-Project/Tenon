@@ -31,6 +31,7 @@ from src.util.jwtUtils import (
 
 
 def _make_scope(query_string=b"", headers=None, client=None):
+    """构造最小可用的 WebSocket 连接 scope，可选注入客户端地址。"""
     scope = {
         "type": "websocket",
         "query_string": query_string,
@@ -43,6 +44,7 @@ def _make_scope(query_string=b"", headers=None, client=None):
 
 def _make_payload(user_id=1, username="testuser", is_node=False,
                   node_uuid=None, session_id=None):
+    """构造一个未过期的 access TokenPayload 测试替身。"""
     return TokenPayload(
         jti="test-jti",
         user_id=user_id,
@@ -81,26 +83,31 @@ class TestGetHeader:
     """_get_header 辅助函数测试。"""
 
     def test_finds_header(self):
+        """按名称命中小写请求头并返回解码后的值。"""
         from src.middleware.JWTWebSocketMiddleware import _get_header
         scope = {"headers": [(b"authorization", b"Bearer abc123")]}
         assert _get_header(scope, b"authorization") == "Bearer abc123"
 
     def test_header_not_found_returns_empty(self):
+        """请求头不存在时返回空串而非抛错。"""
         from src.middleware.JWTWebSocketMiddleware import _get_header
         scope = {"headers": []}
         assert _get_header(scope, b"authorization") == ""
 
     def test_no_headers_key_returns_empty(self):
+        """scope 缺少 headers 键时按空请求头处理。"""
         from src.middleware.JWTWebSocketMiddleware import _get_header
         scope = {}
         assert _get_header(scope, b"authorization") == ""
 
     def test_case_insensitive_match(self):
+        """请求头名称大小写不敏感。"""
         from src.middleware.JWTWebSocketMiddleware import _get_header
         scope = {"headers": [(b"Authorization", b"Bearer abc")]}
         assert _get_header(scope, b"authorization") == "Bearer abc"
 
     def test_malformed_header_value(self):
+        """非法编码的请求头值不得崩溃，且返回值仍是字符串。"""
         from src.middleware.JWTWebSocketMiddleware import _get_header
         scope = {"headers": [(b"authorization", b"\xff\xfe")]}
         result = _get_header(scope, b"authorization")
@@ -111,16 +118,19 @@ class TestCheckUserDisabled:
     """_check_user_disabled 静态方法测试。"""
 
     def test_none_user_id_returns_false(self):
+        """user_id 为空时不做禁用查询，直接判定为未禁用。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         assert JWTAuthMiddleware._check_user_disabled(None) is False
 
     def test_nonexistent_user_returns_true(self):
+        """用户行不存在时按禁用处理（fail-closed）。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         with patch("src.apps.user_manager.models.User.objects") as mock_qs:
             mock_qs.filter.return_value.only.return_value.first.return_value = None
             assert JWTAuthMiddleware._check_user_disabled(99999) is True
 
     def test_disabled_user_returns_true(self):
+        """账户已禁用时判定为 True。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         user = MagicMock()
         user.disable = True
@@ -129,6 +139,7 @@ class TestCheckUserDisabled:
             assert JWTAuthMiddleware._check_user_disabled(1) is True
 
     def test_enabled_user_returns_false(self):
+        """账户正常时判定为未禁用。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         user = MagicMock()
         user.disable = False
@@ -137,6 +148,7 @@ class TestCheckUserDisabled:
             assert JWTAuthMiddleware._check_user_disabled(1) is False
 
     def test_db_exception_fails_closed(self):
+        """数据库查询异常时拒绝连接，不得放行未验证的请求。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         with patch("src.apps.user_manager.models.User.objects") as mock_qs:
             mock_qs.filter.side_effect = Exception("db error")
@@ -148,6 +160,7 @@ class TestValidTokenAccepts:
 
     @pytest.mark.asyncio
     async def test_valid_token_in_query_string(self):
+        """query string 中的有效 token 放行，并把身份注入 scope。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         payload = _make_payload()
         scope = _make_scope(query_string=b"token=valid-token", client=["127.0.0.1", 0])
@@ -175,6 +188,7 @@ class TestValidTokenAccepts:
 
     @pytest.mark.asyncio
     async def test_valid_token_in_bearer_header(self):
+        """Authorization Bearer 头中的有效 token 同样放行。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         payload = _make_payload(user_id=2, username="bearer-user")
         scope = _make_scope(
@@ -199,6 +213,7 @@ class TestValidTokenAccepts:
 
     @pytest.mark.asyncio
     async def test_bearer_header_overrides_query_string(self):
+        """同时携带两种凭据时以 Bearer 头优先。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         payload_bearer = _make_payload(user_id=2, username="bearer-user")
 
@@ -238,6 +253,7 @@ class TestValidTokenAccepts:
     @pytest.mark.asyncio
     @pytest.mark.parametrize('age,accepted', [(0, True), (120, False)])
     async def test_ws_ticket_expiry_in_query_string(self, age, accepted):
+        """ws_ticket 按签发时间判定过期：未过期放行，过期关闭 4001。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
 
         ticket_payload = {
@@ -280,6 +296,7 @@ class TestValidTokenAccepts:
 
     @pytest.mark.asyncio
     async def test_ws_ticket_with_wrong_path_closes_4001(self):
+        """ws_ticket 与目标路径不匹配时核销失败，关闭 4001。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
 
         scope = _make_scope(
@@ -307,6 +324,7 @@ class TestNoTokenRejects:
 
     @pytest.mark.asyncio
     async def test_no_token_closes_4001(self):
+        """完全不带凭据时不下发连接，直接关闭 4001。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         scope = _make_scope(query_string=b"", headers=[])
         inner = AsyncMock()
@@ -328,6 +346,7 @@ class TestInvalidTokenRejects:
     """无效 token → websocket.close code=4001。"""
 
     async def _run_middleware_with_exception(self, exc):
+        """让 verify_token 抛出指定异常，返回下游与已发送消息。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         scope = _make_scope(query_string=b"token=tk", headers=[])
         inner = AsyncMock()
@@ -344,30 +363,35 @@ class TestInvalidTokenRejects:
 
     @pytest.mark.asyncio
     async def test_expired_token_closes_4001(self):
+        """令牌过期关闭 4001。"""
         inner, sent = await self._run_middleware_with_exception(TokenExpired())
         inner.assert_not_called()
         assert sent[0]["code"] == 4001
 
     @pytest.mark.asyncio
     async def test_blacklisted_token_closes_4001(self):
+        """令牌已登出进入黑名单时关闭 4001。"""
         inner, sent = await self._run_middleware_with_exception(TokenBlacklisted())
         inner.assert_not_called()
         assert sent[0]["code"] == 4001
 
     @pytest.mark.asyncio
     async def test_invalid_token_closes_4001(self):
+        """令牌非法时关闭 4001。"""
         inner, sent = await self._run_middleware_with_exception(TokenInvalid("bad"))
         inner.assert_not_called()
         assert sent[0]["code"] == 4001
 
     @pytest.mark.asyncio
     async def test_type_mismatch_closes_4001(self):
+        """令牌类型与场景不匹配时关闭 4001。"""
         inner, sent = await self._run_middleware_with_exception(TokenTypeMismatch())
         inner.assert_not_called()
         assert sent[0]["code"] == 4001
 
     @pytest.mark.asyncio
     async def test_auth_backend_outage_closes_4013(self):
+        """认证后端不可用属服务端故障，关闭 4013 而非 4001。"""
         inner, sent = await self._run_middleware_with_exception(
             TokenBackendUnavailable()
         )
@@ -380,6 +404,7 @@ class TestMalformedInput:
 
     @pytest.mark.asyncio
     async def test_malformed_query_string(self):
+        """畸形 query string 不得让中间件崩溃，按无凭据关闭 4001。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         scope = _make_scope(query_string=b"%%invalid%%", headers=[])
         inner = AsyncMock()
@@ -396,6 +421,7 @@ class TestMalformedInput:
 
     @pytest.mark.asyncio
     async def test_malformed_authorization_header(self):
+        """Authorization 头缺少 Bearer 前缀时按无凭据处理。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         scope = _make_scope(
             query_string=b"",
@@ -414,6 +440,7 @@ class TestMalformedInput:
 
     @pytest.mark.asyncio
     async def test_empty_bearer_token(self):
+        """Bearer 后为空串时不得当成有效凭据。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         scope = _make_scope(
             query_string=b"",
@@ -436,6 +463,7 @@ class TestDisabledUserRejects:
 
     @pytest.mark.asyncio
     async def test_disabled_user_closes_4003(self):
+        """凭据有效但账户被禁用时关闭 4003。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         payload = _make_payload(is_node=False)
         scope = _make_scope(query_string=b"token=valid", headers=[])
@@ -461,6 +489,7 @@ class TestNodeConnectionSkipsDisableCheck:
 
     @pytest.mark.asyncio
     async def test_node_connection_accepted_without_disable_check(self):
+        """节点凭据放行且不触发用户禁用检查，node_uuid 注入 scope。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         payload = _make_payload(is_node=True, node_uuid="node-uuid-1")
         scope = _make_scope(query_string=b"token=node-token", client=["10.0.0.1", 0])
@@ -502,6 +531,7 @@ class TestScopeInjection:
 
     @pytest.mark.asyncio
     async def test_scope_has_principal_and_context(self):
+        """放行后 scope 携带 principal、请求上下文与来源 IP。"""
         from src.middleware.JWTWebSocketMiddleware import JWTAuthMiddleware
         payload = _make_payload()
         scope = _make_scope(query_string=b"token=valid", client=["192.168.1.1", 0])

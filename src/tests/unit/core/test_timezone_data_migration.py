@@ -1,3 +1,4 @@
+"""时区数据迁移的单元测试：旧 naive datetime 的识别、转换与幂等重跑。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone as utc
@@ -18,6 +19,7 @@ sqlite_only = pytest.mark.skipif(
 
 
 def test_convert_legacy_naive_datetime_interprets_old_values_in_source_timezone():
+    """旧 naive datetime 按源时区解释后换算成等价的 UTC 时刻。"""
     from src.apps.core.persistence.timezone_migration import convert_legacy_datetime
 
     converted = convert_legacy_datetime(
@@ -31,6 +33,7 @@ def test_convert_legacy_naive_datetime_interprets_old_values_in_source_timezone(
 @pytest.mark.django_db
 @sqlite_only
 def test_migrate_naive_datetimes_command_defaults_to_preview_mode():
+    """migrate_naive_datetimes 命令默认走预览模式，不真正写库。"""
     output = StringIO()
 
     call_command('migrate_naive_datetimes', stdout=output)
@@ -40,6 +43,7 @@ def test_migrate_naive_datetimes_command_defaults_to_preview_mode():
 
 @pytest.mark.django_db
 def test_datetime_discovery_uses_the_owning_parent_table_for_inherited_fields():
+    """继承字段的 datetime 列归属父表，不在子表重复发现。"""
     from src.apps.core.persistence.timezone_migration import discover_datetime_columns
 
     columns = discover_datetime_columns()
@@ -56,7 +60,10 @@ def test_datetime_discovery_uses_the_owning_parent_table_for_inherited_fields():
 
 @sqlite_only
 class TimezoneDataMigrationRunnerTests(TransactionTestCase):
+    """TimezoneDataMigrationRunner 的预览、执行与幂等语义。"""
+
     def setUp(self):
+        """建临时表并插入一条 naive datetime 旧数据。"""
         super().setUp()
         self.table_name = f'test_timezone_legacy_{uuid4().hex}'
         with connection.cursor() as cursor:
@@ -70,11 +77,13 @@ class TimezoneDataMigrationRunnerTests(TransactionTestCase):
             )
 
     def tearDown(self):
+        """删除临时表并结束事务。"""
         with connection.cursor() as cursor:
             cursor.execute(f'DROP TABLE {connection.ops.quote_name(self.table_name)}')
         super().tearDown()
 
     def test_apply_converts_once_and_records_an_idempotency_marker(self):
+        """预览不改数据；执行只转换一次并留下幂等标记，重跑不再改动。"""
         from src.apps.core.persistence.timezone_migration import (
             DateTimeColumnSpec,
             TimezoneDataMigrationRunner,

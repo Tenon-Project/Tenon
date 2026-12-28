@@ -1,4 +1,4 @@
-"""Worker runtime tests."""
+"""worker 运行时测试：handler 注册归属、队列故障退避与调度器启动顺序。"""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -13,7 +13,10 @@ from unittest.mock import patch
 
 
 class WorkerRuntimeTests(TestCase):
+    """worker 运行时各组件的边界与故障行为测试。"""
+
     def test_unregister_handlers_by_owner_only_removes_matching_plugin(self) -> None:
+        """按 owner 卸载 handler 只影响该插件自己的注册项。"""
         from src.apps.workers.task_queue import (
             get_handler,
             register_handler,
@@ -54,6 +57,7 @@ class WorkerRuntimeTests(TestCase):
         )
         adapter = PluginWorkerPortAdapter(plugin, context)
         def handler(payload):
+            """测试用的占位 handler，原样回传入参。"""
             return payload
 
         self.addCleanup(lambda: unregister_handler(task_type))
@@ -90,6 +94,7 @@ class WorkerRuntimeTests(TestCase):
         adapter = PluginWorkerPortAdapter(plugin, context)
 
         def recovered_handler(payload):
+            """热恢复后重新登记的新 handler，用于验证已替换旧实现。"""
             return {"recovered": payload}
 
         self.assertIs(adapter.register_handler(task_type, recovered_handler), recovered_handler)
@@ -197,34 +202,45 @@ class WorkerRuntimeTests(TestCase):
         start_scheduler.assert_called_once_with()
 
     def test_embedded_worker_starts_limited_queue_threads(self):
+        """嵌入式 worker 按去重后的队列启动线程，重复 start 不叠加，stop 回收线程。"""
         from src.apps.workers.embedded import EmbeddedWorker
 
         started_threads = []
         stopped_runners = []
 
         class FakeThread:
+            """记录线程启动与 join 的桩，不创建真实线程。"""
+
             def __init__(self, *, target, name, daemon):
+                """保存目标函数、线程名与 daemon 标记。"""
                 self.target = target
                 self.name = name
                 self.daemon = daemon
                 self.joined = False
 
             def start(self):
+                """记录线程被启动。"""
                 started_threads.append(self)
 
             def join(self, timeout=None):
+                """标记线程已被等待结束。"""
                 self.joined = True
 
         class FakeRunner:
+            """替代真实 WorkerRunner，只记录队列与停止动作。"""
+
             def __init__(self, queue, handlers, *, poll_timeout):
+                """保存所属队列、handler 集合与轮询超时。"""
                 self.queue = queue
                 self.handlers = handlers
                 self.poll_timeout = poll_timeout
 
             def run(self):
+                """测试中不执行真实阻塞消费循环。"""
                 return None
 
             def stop(self):
+                """记录该队列的 runner 被停止。"""
                 stopped_runners.append(self.queue)
 
         with patch("src.apps.workers.embedded.get_all_handlers", return_value={"tests.noop": object()}), \
@@ -249,6 +265,7 @@ class WorkerRuntimeTests(TestCase):
         self.assertTrue(started_threads[0].joined)
 
     def test_worker_runner_skips_signal_handlers_outside_main_thread(self):
+        """非主线程运行的 runner 不得注册信号处理器。"""
         from src.apps.workers.runner import WorkerRunner
 
         main_thread = object()
@@ -256,6 +273,7 @@ class WorkerRuntimeTests(TestCase):
         runner = WorkerRunner("default", {}, poll_timeout=0)
 
         def dequeue_once(queue, *, timeout):
+            """首次出队即请求停止，让 run 循环只走一轮。"""
             runner.stop()
             return None
 
@@ -282,6 +300,7 @@ class WorkerRuntimeTests(TestCase):
         ]
 
         def dequeue_until_stopped(queue, *, timeout):
+            """按预置序列依次抛出队列故障或返回空结果，耗尽后停止 runner。"""
             outcome = outcomes.pop(0)
             if not outcomes:
                 runner.stop()
@@ -373,11 +392,15 @@ class WorkerRuntimeTests(TestCase):
         scheduler_starts: list[str] = []
 
         class FakeSchedulerPortAdapter:
+            """插件调度器端口桩，用于探测 start 是否被调用。"""
+
             @classmethod
             def default(cls) -> "FakeSchedulerPortAdapter":
+                """返回一个新建的桩实例。"""
                 return cls()
 
             def start(self) -> bool:
+                """记录一次启动调用并返回成功。"""
                 scheduler_starts.append("start")
                 return True
 
@@ -385,23 +408,33 @@ class WorkerRuntimeTests(TestCase):
         fake_port_module.SchedulerPortAdapter = FakeSchedulerPortAdapter
 
         class FakeRunner:
+            """替代真实 WorkerRunner，避免启动消费循环。"""
+
             def __init__(self, queue: str, handlers: dict, *, poll_timeout: int) -> None:
+                """只保存队列名，忽略 handler 与轮询超时。"""
                 self.queue = queue
 
             def run(self) -> None:
+                """测试中不执行真实阻塞循环。"""
                 return None
 
             def stop(self) -> None:
+                """测试中无需关闭真实资源。"""
                 return None
 
         class FakeThread:
+            """替代真实线程，避免测试创建操作系统线程。"""
+
             def __init__(self, *, target: Callable[[], None], name: str, daemon: bool) -> None:
+                """只保存线程名。"""
                 self.name = name
 
             def start(self) -> None:
+                """测试中不真正启动线程。"""
                 return None
 
             def join(self) -> None:
+                """测试中不阻塞等待。"""
                 return None
 
         with patch.dict(sys.modules, {"src.apps.plugin.core.port_adapters": fake_port_module}), \
@@ -452,6 +485,7 @@ class WorkerRuntimeTests(TestCase):
         )
 
     def test_worker_records_terminal_failure_only_after_retry_exhaustion(self) -> None:
+        """重试耗尽后才记录终态失败，并把失败详情交给终态回调。"""
         from src.apps.workers.retry import RetryExhausted
         from src.apps.workers.runner import WorkerRunner
         from src.apps.workers.task_queue import (
@@ -549,6 +583,7 @@ class WorkerRuntimeTests(TestCase):
                 return True
 
             def stop(self) -> None:
+                """记录插件调度器被停止。"""
                 events.append("adapter-stop")
 
         fake_port_module = ModuleType("src.apps.plugin.core.port_adapters")
@@ -566,45 +601,59 @@ class WorkerRuntimeTests(TestCase):
                 return 0
 
             def expire_system_operations(self) -> int:
+                """测试中不执行真实系统操作超时收敛。"""
                 return 0
 
             def expire_system_management_operations(self) -> int:
+                """测试中不执行真实系统管理操作超时收敛。"""
                 return 0
 
             def expire_system_user_operations(self) -> int:
+                """测试中不执行真实用户操作超时收敛。"""
                 return 0
 
             def recover_pending_system_operations(self) -> int:
+                """测试中不执行真实待处理系统操作恢复。"""
                 return 0
 
             def retry_system_operation_reservation_releases(self) -> int:
+                """测试中不执行真实系统操作预约释放重试。"""
                 return 0
 
             def expire_agent_upgrades(self) -> int:
+                """测试中不执行真实 Agent 升级超时收敛。"""
                 return 0
 
             def expire_diagnostic_artifacts(self) -> int:
+                """测试中不执行真实诊断产物过期清理。"""
                 return 0
 
             def expire_stalled_network_diagnostics(self) -> int:
+                """测试中不执行真实网络诊断停滞收敛。"""
                 return 0
 
             def expire_system_log_exports(self) -> int:
+                """测试中不执行真实日志导出过期清理。"""
                 return 0
 
             def expire_system_log_follows(self) -> int:
+                """测试中不执行真实日志跟随会话过期清理。"""
                 return 0
 
             def expire_maintenance_windows(self) -> int:
+                """测试中不执行真实维护窗口过期收敛。"""
                 return 0
 
             def advance_maintenance_drains(self) -> int:
+                """测试中不推进真实维护排空进度。"""
                 return 0
 
             def expire_maintenance_previews(self) -> int:
+                """测试中不执行真实维护预览过期清理。"""
                 return 0
 
             def cleanup_stale_import_uploads(self) -> int:
+                """测试中不执行真实导入上传残留清理。"""
                 return 0
 
             def expire_storage_operations(self) -> int:
@@ -664,11 +713,15 @@ class WorkerRuntimeTests(TestCase):
         )
 
         class FakeSchedulerPortAdapter:
+            """插件调度器端口桩，start 恒返回 False 模拟锁被占用。"""
+
             @classmethod
             def default(cls) -> "FakeSchedulerPortAdapter":
+                """返回一个新建的桩实例。"""
                 return cls()
 
             def start(self) -> bool:
+                """返回启动失败，触发锁竞争告警路径。"""
                 return False
 
         fake_port_module = ModuleType("src.apps.plugin.core.port_adapters")
@@ -694,35 +747,46 @@ class WorkerRuntimeTests(TestCase):
         testcase = self
 
         class FakeSchedulerPortAdapter:
+            """插件调度器端口桩，第二次 start 才成功以模拟锁竞争解除。"""
+
             @classmethod
             def default(cls) -> "FakeSchedulerPortAdapter":
+                """返回一个新建的桩实例。"""
                 return cls()
 
             def start(self) -> bool:
+                """记录启动尝试；仅第二次返回成功。"""
                 starts.append(len(starts) + 1)
                 return len(starts) >= 2
 
             def stop(self) -> None:
+                """测试中无需真正停止调度器。"""
                 return None
 
         fake_port_module = ModuleType("src.apps.plugin.core.port_adapters")
         fake_port_module.SchedulerPortAdapter = FakeSchedulerPortAdapter
 
         class FakeSchedulerRunner:
+            """替代真实调度循环，只维护 interval job 表并手动触发重试。"""
+
             def __init__(self):
+                """初始化空的 interval job 映射。"""
                 self.interval_jobs: dict[str, Callable[[], object]] = {}
 
             def add_interval_job(self, func, job_id, seconds, *, owner="scheduler"):
+                """断言重试任务的周期与 owner 后登记到 job 表。"""
                 testcase.assertEqual(seconds, 5)
                 testcase.assertEqual(owner, "plugin-runtime")
                 self.interval_jobs[job_id] = func
 
             def remove_job(self, job_id):
+                """移除指定 job 并记录其 ID。"""
                 removed.append(job_id)
                 self.interval_jobs.pop(job_id, None)
                 return True
 
             def run_forever(self):
+                """不进入真实循环，直接执行一次重试任务。"""
                 retry = self.interval_jobs["plugin_runtime.scheduler_port_retry"]
                 retry()
 

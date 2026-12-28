@@ -7,6 +7,7 @@ from src.apps.group.playbook.services.dangerous_command_detector import detect
 
 
 def _make_run(audit_level="low", playbook=None):
+    """构造一个待执行的 PlaybookRun 桩对象。"""
     run = MagicMock()
     run.status = "pending"
     run.completed_at = None
@@ -26,6 +27,7 @@ def _make_run(audit_level="low", playbook=None):
 
 
 def _make_step(template_body="echo hello", order=0, name="step1"):
+    """构造一个 PlaybookStep 桩对象及其命令模板。"""
     step = MagicMock()
     step.order = order
     step.name = name
@@ -42,13 +44,19 @@ def _make_step(template_body="echo hello", order=0, name="step1"):
 
 
 class _SyncQueryset:
+    """同步可迭代的假查询集，替代 ORM 的链式过滤结果。"""
+
     def __init__(self, items):
+        """保存待返回的元素列表。"""
         self._items = list(items)
     def select_related(self, *a):
+        """忽略预取参数并返回自身以维持链式调用。"""
         return self
     def order_by(self, *a):
+        """忽略排序参数并返回自身以维持链式调用。"""
         return self
     def __iter__(self):
+        """按保存顺序迭代元素。"""
         return iter(self._items)
 
 
@@ -84,9 +92,11 @@ def _make_dispatch_result(failed=0, total_nodes=1, phase="completed"):
 
 
 class TestAuditLevelEnforcement:
+    """audit_level 决定命令是否必须先经 Guard 放行。"""
 
     @pytest.mark.asyncio
     async def test_low_audit_level_reaches_guard_and_executes(self):
+        """low 级别即使走 Guard 校验，放行后仍正常执行不阻塞。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="echo hello")
@@ -105,6 +115,7 @@ class TestAuditLevelEnforcement:
 
     @pytest.mark.asyncio
     async def test_high_audit_level_blocks_when_guard_requires_confirmation(self):
+        """high 级别在 Guard 未放行时进入 blocked 等待确认。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="high")
         step = _make_step(template_body="echo hello")
@@ -120,6 +131,7 @@ class TestAuditLevelEnforcement:
 
     @pytest.mark.asyncio
     async def test_high_audit_level_allows_after_guard_confirmation(self):
+        """high 级别经 Guard 确认后正常执行，不再阻塞。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="high")
         step = _make_step(template_body="echo hello")
@@ -138,6 +150,7 @@ class TestAuditLevelEnforcement:
 
     @pytest.mark.asyncio
     async def test_medium_audit_level_records_note(self):
+        """medium 级别执行时写入审计备注，但不阻塞执行。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="medium")
         step = _make_step(template_body="echo hello")
@@ -158,9 +171,11 @@ class TestAuditLevelEnforcement:
 
 
 class TestDangerousCommandEscalation:
+    """命中危险命令时审计级别自动升级到 high。"""
 
     @pytest.mark.asyncio
     async def test_dangerous_command_escalates_to_high(self):
+        """low 级别的危险命令被强制升级到 high，未确认时阻塞。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="rm -rf /")
@@ -175,15 +190,18 @@ class TestDangerousCommandEscalation:
         assert run.status == "blocked"
 
     def test_safe_command_no_escalation(self):
+        """安全命令不触发任何危险模式，因而不升级审计级别。"""
         assert len(detect("echo hello && ls -la")) == 0
 
     def test_dangerous_command_detected_in_step(self):
+        """步骤正文中的 rm -rf / 被危险命令检测器命中。"""
         results = detect("rm -rf /")
         assert len(results) >= 1
         assert any(r.pattern_id == "rm_rf_root" for r in results)
 
     @pytest.mark.asyncio
     async def test_dangerous_command_with_guard_confirmation_passes(self):
+        """危险命令经 Guard 确认后放行执行，并留下审计记录。"""
         from src.apps.group.playbook.services.playbook_runner import PlaybookRunner
         run = _make_run(audit_level="low")
         step = _make_step(template_body="rm -rf /")
@@ -203,26 +221,32 @@ class TestDangerousCommandEscalation:
 
 
 class TestComputeEffectiveAuditLevel:
+    """有效审计级别按风险集合计算的规则。"""
 
     def test_low_stays_low_without_risks(self):
+        """无风险时 low 级别保持不变。"""
         from src.apps.group.playbook.services.playbook_runner import _compute_effective_audit_level
         assert _compute_effective_audit_level("low", []) == "low"
 
     def test_medium_stays_medium_without_risks(self):
+        """无风险时 medium 级别保持不变。"""
         from src.apps.group.playbook.services.playbook_runner import _compute_effective_audit_level
         assert _compute_effective_audit_level("medium", []) == "medium"
 
     def test_high_stays_high_without_risks(self):
+        """无风险时 high 级别保持不变。"""
         from src.apps.group.playbook.services.playbook_runner import _compute_effective_audit_level
         assert _compute_effective_audit_level("high", []) == "high"
 
     def test_any_risk_escalates_to_high(self):
+        """存在任一风险时一律升级到 high。"""
         from src.apps.group.playbook.services.playbook_runner import _compute_effective_audit_level
         risk = MagicMock()
         assert _compute_effective_audit_level("low", [risk]) == "high"
         assert _compute_effective_audit_level("medium", [risk]) == "high"
 
     def test_invalid_level_defaults_to_low(self):
+        """非法级别名回落为 low，不抛异常。"""
         from src.apps.group.playbook.services.playbook_runner import _compute_effective_audit_level
         assert _compute_effective_audit_level("invalid", []) == "low"
 

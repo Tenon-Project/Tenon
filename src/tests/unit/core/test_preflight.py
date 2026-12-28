@@ -24,6 +24,7 @@ from src.apps.core.management.commands import check_environment as command_modul
 
 
 def test_s3_probe_accepts_local_storage_mode(settings):
+    """未配置 S3 端点时探测视为通过，回落本地对象存储。"""
     settings.S3 = {**settings.S3, "ENDPOINT": ""}
 
     assert _probe_s3() == (True, "未配置 S3，使用本地对象存储")
@@ -207,12 +208,14 @@ class TestEnsurePreflightPassed:
     """ensure_preflight_passed 的阻断/放行语义。"""
 
     def test_passing_report_returns_report(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """全部通过时直接返回报告对象，不抛异常。"""
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
         report = ensure_preflight_passed(probes=_fake_probes())
         assert isinstance(report, PreflightReport)
         assert report.passed is True
 
     def test_blocking_failure_raises_with_report(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """必需依赖失败时抛 PreflightBlockingError，并携带完整报告。"""
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
         with pytest.raises(PreflightBlockingError) as exc_info:
             ensure_preflight_passed(probes=_fake_probes(redis=_fail_probe("Redis 不可达")))
@@ -221,6 +224,7 @@ class TestEnsurePreflightPassed:
         assert len(exc_info.value.report.blocking_failures) == 1
 
     def test_skip_still_returns_report(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """设置跳过变量时同样返回报告，且标记为已跳过并通过。"""
         monkeypatch.setenv(SKIP_ENVIRONMENT_CHECK_VAR, "1")
         report = ensure_preflight_passed()
         assert report.skipped is True
@@ -231,17 +235,20 @@ class TestFormatReport:
     """报告格式化文本的人读语义。"""
 
     def test_skipped_report_mentions_skip_var(self) -> None:
+        """跳过报告需点名导致跳过的环境变量，便于排障。"""
         report = PreflightReport(results=(), skipped=True, skip_reason=SKIP_ENVIRONMENT_CHECK_VAR)
         text = format_report(report)
         assert SKIP_ENVIRONMENT_CHECK_VAR in text
 
     def test_passing_report_has_conclusion(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """通过报告需带明确结论行。"""
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
         report = run_preflight(probes=_fake_probes())
         text = format_report(report)
         assert "结论：通过" in text
 
     def test_failing_report_lists_hint_and_conclusion(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """失败报告同时列出修复提示、拒启结论与可选依赖告警。"""
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
         report = run_preflight(
             probes=_fake_probes(
@@ -262,6 +269,7 @@ class TestCheckEnvironmentCommand:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """检查通过时把结论写到标准输出，标准错误保持为空。"""
         from io import StringIO
 
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
@@ -276,6 +284,7 @@ class TestCheckEnvironmentCommand:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """检查失败时抛 CommandError，报告写到标准错误而非标准输出。"""
         from io import StringIO
 
         monkeypatch.delenv(SKIP_ENVIRONMENT_CHECK_VAR, raising=False)
@@ -294,6 +303,7 @@ class TestCheckEnvironmentCommand:
         assert out.getvalue() == ""
 
     def test_skip_writes_skipped_report(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """设置跳过变量时命令输出整体跳过说明。"""
         from io import StringIO
 
         monkeypatch.setenv(SKIP_ENVIRONMENT_CHECK_VAR, "1")
@@ -350,11 +360,13 @@ class TestDbConnectTimeout:
     连接超时，SQLite 不受影响，调用方显式值不被覆盖。"""
 
     def _helper(self):
+        """从 settings 模块取出待测的 _apply_db_connect_timeout。"""
         from Tenon.settings import _apply_db_connect_timeout
 
         return _apply_db_connect_timeout
 
     def test_non_sqlite_engines_get_default_timeout(self) -> None:
+        """非 SQLite 引擎（PostgreSQL / MySQL / OceanBase）补上驱动级连接超时。"""
         helper = self._helper()
         for engine in (
             "django.db.backends.postgresql",
@@ -366,6 +378,7 @@ class TestDbConnectTimeout:
             assert databases["default"]["OPTIONS"]["connect_timeout"] == 5
 
     def test_sqlite_is_untouched(self) -> None:
+        """SQLite 引擎不注入 connect_timeout，保持原有 OPTIONS。"""
         helper = self._helper()
         databases = {"default": {
             "ENGINE": "django.db.backends.sqlite3",
@@ -376,6 +389,7 @@ class TestDbConnectTimeout:
         assert "connect_timeout" not in databases["default"]["OPTIONS"]
 
     def test_caller_set_value_is_respected(self) -> None:
+        """调用方已显式设置的 connect_timeout 不被默认值覆盖。"""
         helper = self._helper()
         databases = {"default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -396,6 +410,7 @@ class TestS3PublicEndpointWarning:
         '0.0.0.0:9000',
     ])
     def test_loopback_endpoints_are_flagged(self, settings, endpoint: str) -> None:
+        """S3 对外地址指向回环时产生告警文案。"""
         settings.S3 = {**settings.S3, 'PUBLIC_ENDPOINT': endpoint}
         from src.apps.core.preflight import _public_endpoint_warning
         warning = _public_endpoint_warning()
@@ -409,6 +424,7 @@ class TestS3PublicEndpointWarning:
         'rustfs:9000',
     ])
     def test_non_loopback_endpoints_are_quiet(self, settings, endpoint: str) -> None:
+        """非回环地址或留空时不产生告警。"""
         settings.S3 = {**settings.S3, 'PUBLIC_ENDPOINT': endpoint}
         from src.apps.core.preflight import _public_endpoint_warning
         assert _public_endpoint_warning() == ''

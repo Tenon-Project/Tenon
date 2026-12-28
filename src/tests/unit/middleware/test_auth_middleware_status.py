@@ -24,6 +24,7 @@ class TokenStatusContractTests(SimpleTestCase):
     """token 失效面统一 401。"""
 
     def _run(self, exc: Exception) -> object:
+        """让 verify_token 抛出指定异常，返回中间件的处理响应。"""
         request = RequestFactory().get("/api/dashboard/statistics")
         request.META["HTTP_AUTHORIZATION"] = "Bearer some-token"
         with (
@@ -33,20 +34,25 @@ class TokenStatusContractTests(SimpleTestCase):
             return AuthMiddleware(lambda req: None).process_request(request)
 
     def test_missing_token_is_401(self):
+        """完全不带 Authorization 头时返回 401。"""
         request = RequestFactory().get("/api/dashboard/statistics")
         response = AuthMiddleware(lambda req: None).process_request(request)
         self.assertEqual(response.status_code, 401)
 
     def test_expired_token_is_401(self):
+        """令牌过期返回 401。"""
         self.assertEqual(self._run(TokenExpired()).status_code, 401)
 
     def test_blacklisted_token_is_401(self):
+        """令牌已登出进入黑名单时返回 401。"""
         self.assertEqual(self._run(TokenBlacklisted()).status_code, 401)
 
     def test_invalid_token_is_401(self):
+        """令牌非法（签名或结构错误）返回 401。"""
         self.assertEqual(self._run(TokenInvalid()).status_code, 401)
 
     def test_type_mismatch_token_is_401(self):
+        """令牌类型与请求场景不匹配时返回 401。"""
         self.assertEqual(self._run(TokenTypeMismatch()).status_code, 401)
 
     def test_missing_user_row_is_401(self):
@@ -69,6 +75,7 @@ class TokenStatusContractTests(SimpleTestCase):
         self.assertIn("NOT_AUTHENTICATED", response.content.decode())
 
     def test_auth_backend_unavailable_is_503(self):
+        """认证后端自身不可用属服务端故障，返回 503 而非 401。"""
         self.assertEqual(self._run(TokenBackendUnavailable()).status_code, 503)
 
 
@@ -76,6 +83,7 @@ class RejectionStatusContractTests(SimpleTestCase):
     """已认证后的拒绝面保持 403。"""
 
     def test_node_path_outside_allowlist_is_403(self):
+        """节点令牌访问允许清单外的用户接口返回 403。"""
         request = RequestFactory().get("/api/user_manager/users")
         request.META["HTTP_AUTHORIZATION"] = "Bearer node-token"
         request.request_id = "trace-test"
@@ -91,6 +99,7 @@ class RejectionStatusContractTests(SimpleTestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_account_disabled_is_403(self):
+        """账户被禁用时已认证请求返回 403。"""
         request = RequestFactory().get("/api/dashboard/statistics")
         request.META["HTTP_AUTHORIZATION"] = "Bearer user-token"
         request.request_id = "trace-test"

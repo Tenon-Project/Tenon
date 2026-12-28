@@ -1,3 +1,4 @@
+"""集群任务审计记录时区处理测试：节点上报的 Unix 时间戳按 UTC 落库。"""
 import asyncio
 from datetime import datetime, timezone as datetime_timezone
 from tempfile import TemporaryDirectory
@@ -9,7 +10,10 @@ from django.test import TransactionTestCase
 
 
 class GroupTaskAuditTimeZoneTests(TransactionTestCase):
+    """GroupTaskResultUtil 任务开始时间的时区语义。"""
+
     def setUp(self):
+        """创建测试所需的节点组与节点。"""
         super().setUp()
         from src.apps.group.manager.models import Node_Group
         from src.apps.node_manager.models import Node
@@ -26,6 +30,7 @@ class GroupTaskAuditTimeZoneTests(TransactionTestCase):
         )
 
     def _task(self):
+        """创建一个绑定到测试节点组的间隔型集群任务。"""
         from src.apps.group.group_task.models import GroupTask
 
         return GroupTask.objects.create(
@@ -37,6 +42,7 @@ class GroupTaskAuditTimeZoneTests(TransactionTestCase):
         )
 
     def test_node_unix_start_timestamp_is_persisted_as_utc(self):
+        """节点上报的 Unix 秒级时间戳按 UTC 解释后写入 start_time。"""
         from src.apps.group.group_task.models import Group_Task_Audit
         from src.apps.group.group_task.utils.GroupTaskResultUtil import GroupTaskResultUtil
 
@@ -59,6 +65,7 @@ class GroupTaskAuditTimeZoneTests(TransactionTestCase):
         )
 
     def test_invalid_node_start_timestamp_creates_no_audit_record(self):
+        """时间戳非法时报错，且不留下半写的审计记录。"""
         from src.apps.group.group_task.models import Group_Task_Audit
         from src.apps.group.group_task.utils.GroupTaskResultUtil import GroupTaskResultUtil
 

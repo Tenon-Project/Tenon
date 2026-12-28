@@ -29,6 +29,7 @@ from src.apps.core.contracts.events import DomainEvent
 
 
 def _make_event(event_type, payload, actor=None):
+    """构造一条指定类型与载荷的域事件。"""
     return DomainEvent(
         event_id="evt-1",
         event_type=event_type,
@@ -45,22 +46,27 @@ class TestRateLimitAcquire(TestCase):
     """_rate_limit_acquire 分支覆盖。"""
 
     def setUp(self):
+        """清空缓存，保证限流键从零开始。"""
         cache.clear()
 
     def test_empty_entity_id_returns_true(self):
+        """entity_id 为空时不限流，直接放行。"""
         from src.apps.message.subscribers import _rate_limit_acquire
         self.assertTrue(_rate_limit_acquire("node.offline", ""))
 
     def test_first_acquire_succeeds(self):
+        """首次占用限流窗口成功。"""
         from src.apps.message.subscribers import _rate_limit_acquire
         self.assertTrue(_rate_limit_acquire("node.offline", "uuid-1"))
 
     def test_second_acquire_fails(self):
+        """同一 entity 在窗口内重复占用失败。"""
         from src.apps.message.subscribers import _rate_limit_acquire
         _rate_limit_acquire("node.offline", "uuid-2")
         self.assertFalse(_rate_limit_acquire("node.offline", "uuid-2"))
 
     def test_cache_exception_returns_true(self):
+        """缓存异常时放行，不因限流组件故障丢通知。"""
         from src.apps.message.subscribers import _rate_limit_acquire
         with patch("src.apps.message.subscribers.cache.add", side_effect=Exception("redis error")):
             self.assertTrue(_rate_limit_acquire("node.offline", "uuid-3"))
@@ -70,10 +76,12 @@ class TestOperatorUserIdsForGroup(TestCase):
     """_operator_user_ids_for_group 分支覆盖。"""
 
     def test_none_group_returns_empty(self):
+        """组为 None 时返回空操作人集合。"""
         from src.apps.message.subscribers import _operator_user_ids_for_group
         self.assertEqual(_operator_user_ids_for_group(None), set())
 
     def test_group_with_leader(self):
+        """存在组长时把组长纳入操作人集合。"""
         from src.apps.message.subscribers import _operator_user_ids_for_group
         group = MagicMock()
         group.leader_id = 1
@@ -85,6 +93,7 @@ class TestOperatorUserIdsForGroup(TestCase):
         self.assertIn(1, result)
 
     def test_group_with_policy_users(self):
+        """无组长时改由访问策略的用户列表提供操作人。"""
         from src.apps.message.subscribers import _operator_user_ids_for_group
         group = MagicMock()
         group.leader_id = None
@@ -101,6 +110,7 @@ class TestSendToUsers(TestCase):
     """_send_to_users 分支覆盖。"""
 
     def test_successful_sends(self):
+        """发送成功时返回送达计数。"""
         from src.apps.message.subscribers import _send_to_users
         with patch("src.apps.message.subscribers.NotificationService") as mock_ns:
             mock_ns.send_messages_bulk.return_value = 2
@@ -109,6 +119,7 @@ class TestSendToUsers(TestCase):
         mock_ns.send_messages_bulk.assert_called_once()
 
     def test_send_failure_returns_zero(self):
+        """发送抛异常时返回 0，不向上传播。"""
         from src.apps.message.subscribers import _send_to_users
         with patch("src.apps.message.subscribers.NotificationService") as mock_ns:
             mock_ns.send_messages_bulk.side_effect = Exception("send error")
@@ -116,6 +127,7 @@ class TestSendToUsers(TestCase):
         self.assertEqual(result, 0)
 
     def test_send_returns_zero(self):
+        """下游返回 0 时原样透传 0。"""
         from src.apps.message.subscribers import _send_to_users
         with patch("src.apps.message.subscribers.NotificationService") as mock_ns:
             mock_ns.send_messages_bulk.return_value = 0
@@ -130,9 +142,11 @@ class TestOnNodeOffline(TestCase):
     """_on_node_offline 分支覆盖。"""
 
     def setUp(self):
+        """清空缓存，保证限流键从零开始。"""
         cache.clear()
 
     def test_no_uuid_returns(self):
+        """事件缺少节点 uuid 时直接返回，不发送通知。"""
         from src.apps.message.subscribers import _on_node_offline
         event = _make_event("node.offline", {"name": "n1"})
         with patch("src.apps.message.subscribers._send_to_users") as mock_send:
@@ -140,6 +154,7 @@ class TestOnNodeOffline(TestCase):
         mock_send.assert_not_called()
 
     def test_rate_limited_skips(self):
+        """被限流时跳过本次通知。"""
         from src.apps.message.subscribers import _on_node_offline
         event = _make_event("node.offline", {"uuid": "u1", "name": "n1"})
         with patch("src.apps.message.subscribers._rate_limit_acquire", return_value=False), \
@@ -148,6 +163,7 @@ class TestOnNodeOffline(TestCase):
         mock_send.assert_not_called()
 
     def test_no_users_skips(self):
+        """找不到任何接收人时跳过发送。"""
         from src.apps.message.subscribers import _on_node_offline
         event = _make_event("node.offline", {"uuid": "u1", "name": "n1"})
         with patch("src.apps.message.subscribers._rate_limit_acquire", return_value=True), \
@@ -159,6 +175,7 @@ class TestOnNodeOffline(TestCase):
         mock_send.assert_not_called()
 
     def test_normal_send(self):
+        """正常路径下发送通知，标题含节点名。"""
         from src.apps.message.subscribers import _on_node_offline
         event = _make_event("node.offline", {"uuid": "u1", "name": "n1"})
         with patch("src.apps.message.subscribers._rate_limit_acquire", return_value=True), \
@@ -172,6 +189,7 @@ class TestOnNodeOffline(TestCase):
         self.assertIn("n1", title)
 
     def test_no_name_uses_uuid(self):
+        """缺少节点名时标题回落到 uuid。"""
         from src.apps.message.subscribers import _on_node_offline
         event = _make_event("node.offline", {"uuid": "u1"})
         with patch("src.apps.message.subscribers._rate_limit_acquire", return_value=True), \
@@ -192,9 +210,11 @@ class TestOnClusterTaskRunFinished(TestCase):
     """_on_cluster_task_run_finished 分支覆盖。"""
 
     def setUp(self):
+        """清空缓存，保证限流键从零开始。"""
         cache.clear()
 
     def test_no_task_uuid_returns(self):
+        """事件缺少 task_uuid 时直接返回。"""
         from src.apps.message.subscribers import _on_cluster_task_run_finished
         event = _make_event("cluster.task.run_finished", {})
         with patch("src.apps.message.subscribers._send_to_users") as mock_send:
@@ -202,6 +222,7 @@ class TestOnClusterTaskRunFinished(TestCase):
         mock_send.assert_not_called()
 
     def test_success_no_failed_returns(self):
+        """任务成功且无失败节点时不发通知。"""
         from src.apps.message.subscribers import _on_cluster_task_run_finished
         event = _make_event("cluster.task.run_finished", {
             "task_uuid": "t1", "success": True, "failed": 0,
@@ -211,6 +232,7 @@ class TestOnClusterTaskRunFinished(TestCase):
         mock_send.assert_not_called()
 
     def test_task_not_found_returns(self):
+        """任务记录已不存在时直接返回。"""
         from src.apps.message.subscribers import _on_cluster_task_run_finished
         event = _make_event("cluster.task.run_finished", {
             "task_uuid": "t1", "success": False, "failed": 3,
@@ -222,6 +244,7 @@ class TestOnClusterTaskRunFinished(TestCase):
             mock_send.assert_not_called()
 
     def test_rate_limited_skips(self):
+        """被限流时跳过本次通知。"""
         from src.apps.message.subscribers import _on_cluster_task_run_finished
         task = MagicMock()
         task.node_group = MagicMock()
@@ -236,6 +259,7 @@ class TestOnClusterTaskRunFinished(TestCase):
         mock_send.assert_not_called()
 
     def test_normal_send(self):
+        """有失败节点且存在接收人时发送通知。"""
         from src.apps.message.subscribers import _on_cluster_task_run_finished
         group = MagicMock()
         group.name = "test-group"
@@ -254,6 +278,7 @@ class TestOnClusterTaskRunFinished(TestCase):
         mock_send.assert_called_once()
 
     def test_no_users_skips(self):
+        """操作人集合为空时跳过发送。"""
         from src.apps.message.subscribers import _on_cluster_task_run_finished
         task = MagicMock()
         task.node_group = MagicMock()
@@ -276,9 +301,11 @@ class TestOnNodeTagsChanged(TestCase):
     """_on_node_tags_changed 分支覆盖。"""
 
     def setUp(self):
+        """清空缓存，保证限流键从零开始。"""
         cache.clear()
 
     def test_no_uuid_returns(self):
+        """事件缺少节点 uuid 时直接返回。"""
         from src.apps.message.subscribers import _on_node_tags_changed
         event = _make_event("cluster.node.tags_changed", {})
         with patch("src.apps.message.subscribers._send_to_users") as mock_send:
@@ -286,6 +313,7 @@ class TestOnNodeTagsChanged(TestCase):
         mock_send.assert_not_called()
 
     def test_rate_limited_skips(self):
+        """被限流时跳过本次通知。"""
         from src.apps.message.subscribers import _on_node_tags_changed
         event = _make_event("cluster.node.tags_changed", {"uuid": "u1"})
         with patch("src.apps.message.subscribers._rate_limit_acquire", return_value=False), \
@@ -294,6 +322,7 @@ class TestOnNodeTagsChanged(TestCase):
         mock_send.assert_not_called()
 
     def test_no_dynamic_groups_skips(self):
+        """没有节点落入任何动态规则组时跳过发送。"""
         from src.apps.message.subscribers import _on_node_tags_changed
         event = _make_event("cluster.node.tags_changed", {"uuid": "u1"})
         with patch("src.apps.message.subscribers._rate_limit_acquire", return_value=True), \
@@ -304,6 +333,7 @@ class TestOnNodeTagsChanged(TestCase):
             mock_send.assert_not_called()
 
     def test_no_users_skips(self):
+        """操作人集合为空时跳过发送。"""
         from src.apps.message.subscribers import _on_node_tags_changed
         group = MagicMock()
         group.name = "g1"
@@ -317,6 +347,7 @@ class TestOnNodeTagsChanged(TestCase):
         mock_send.assert_not_called()
 
     def test_normal_send(self):
+        """正常路径下发送通知，标题含节点名。"""
         from src.apps.message.subscribers import _on_node_tags_changed
         group = MagicMock()
         group.name = "g1"
@@ -332,6 +363,7 @@ class TestOnNodeTagsChanged(TestCase):
         self.assertIn("n1", title)
 
     def test_name_fallback_to_node_name(self):
+        """缺少 name 字段时标题回落到 node_name。"""
         from src.apps.message.subscribers import _on_node_tags_changed
         group = MagicMock()
         group.name = "g1"
@@ -482,6 +514,7 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
     """
 
     def setUp(self):
+        """建立超管权限组与一名超级管理员用户。"""
         import uuid
 
         from src.apps.permission_manager.models import (
@@ -499,6 +532,7 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
         UserGroupMembership.objects.create(user=self.user, group=group)
 
     def _clear_rate_key(self, event_type: str, entity_id: str) -> None:
+        """删除指定事件与实体的限流键，避免跨用例互相干扰。"""
         from src.util.cache_keys import CACHE_PREFIX_NOTIFICATION_RATE_LIMIT
 
         cache.delete(f"{CACHE_PREFIX_NOTIFICATION_RATE_LIMIT}{event_type}:{entity_id}")
@@ -512,6 +546,7 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
         asyncio.run(runner())
 
     def test_tdengine_recovered_in_async_context_creates_message(self):
+        """异步上下文中发布的 TDengine 恢复事件必须正常落库通知。"""
         from src.apps.message.models import Message, UserMessage
         from src.apps.message.subscribers import _on_tdengine_state_changed
         from src.apps.tdengine.degradation import TDENGINE_EVENT_RECOVERED
@@ -547,6 +582,7 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
         )
 
     def test_tdengine_degraded_in_async_context_creates_message(self):
+        """异步上下文中发布的 TDengine 降级事件落库为 warning 级并带原因。"""
         from src.apps.message.models import Message
         from src.apps.message.subscribers import _on_tdengine_state_changed
         from src.apps.tdengine.degradation import TDENGINE_EVENT_DEGRADED
@@ -563,6 +599,7 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
         self.assertIn("rest_api_timeout", message.content)
 
     def test_s3_recovered_in_async_context_creates_message(self):
+        """异步上下文中发布的对象存储恢复事件正常落库并送达超管。"""
         from src.apps.message.models import Message, UserMessage
         from src.apps.message.subscribers import _on_s3_state_changed
         from src.apps.s3_storage.state import S3_EVENT_RECOVERED
@@ -603,7 +640,10 @@ class TestStateNotificationAsyncSafety(TransactionTestCase):
     CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
 )
 class TestPluginLoadFailedNotification(TransactionTestCase):
+    """插件加载失败通知的送达范围与内容脱敏。"""
+
     def setUp(self):
+        """构造超管、过期成员、限定作用域成员与禁用用户，并注册订阅者。"""
         import uuid
         from django.utils import timezone
         from datetime import timedelta
@@ -625,9 +665,11 @@ class TestPluginLoadFailedNotification(TransactionTestCase):
         register_notification_subscribers()
 
     def tearDown(self):
+        """清空缓存，避免限流键影响后续用例。"""
         cache.clear()
 
     def test_real_permission_failure_bus_and_message_delivery(self):
+        """真实权限校验失败经插件总线只产生一条通知，且仅送达有效超管。"""
         from src.apps.message.models import Message, UserMessage
         from src.apps.plugin.core.manager import PluginManager, PermissionNotApprovedError
         from src.apps.plugin.models import Plugin
@@ -650,6 +692,7 @@ class TestPluginLoadFailedNotification(TransactionTestCase):
         self.assertEqual(set(UserMessage.objects.filter(message=message).values_list("user_id", flat=True)), {self.admin.id})
 
     def test_untrusted_exception_never_reaches_message(self):
+        """不可信异常文本中的凭据与内网主机名不得进入站内信内容。"""
         from src.apps.message.models import Message
         from src.apps.plugin.core.manager import PluginManager
 

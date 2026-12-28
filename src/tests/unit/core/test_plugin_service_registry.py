@@ -1,3 +1,5 @@
+"""插件公共服务注册表的单元测试。"""
+
 from dataclasses import dataclass
 
 import pytest
@@ -10,15 +12,20 @@ from src.apps.core.modules.registry import ModuleManifestRegistry
 
 @dataclass(frozen=True)
 class Request:
+    """测试用的操作请求载体。"""
+
     user_ids: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class Response:
+    """测试用的操作响应载体。"""
+
     users: tuple[int, ...] = ()
 
 
 def test_registry_rejects_duplicate_operation():
+    """注册表拒绝同一服务下重复注册的操作名。"""
     operation = SystemOperationSpec(
         name="summaries.read",
         request_type=Request,
@@ -32,6 +39,7 @@ def test_registry_rejects_duplicate_operation():
 
 
 def test_write_operation_requires_write_audit_level():
+    """写操作必须声明写入级审计，audit=none 时构造失败。"""
     with pytest.raises(ValueError, match="写入"):
         SystemOperationSpec(
             name="repair.execute",
@@ -44,6 +52,7 @@ def test_write_operation_requires_write_audit_level():
 
 
 def test_registry_resolves_only_explicit_registered_operation():
+    """注册表只能解析显式注册的操作，未注册名返回 None。"""
     operation = SystemOperationSpec(
         name="summaries.read",
         request_type=Request,
@@ -58,6 +67,7 @@ def test_registry_resolves_only_explicit_registered_operation():
 
 
 def test_module_registry_aggregates_plugin_service_specs():
+    """模块清单注册表聚合各模块声明的插件公共服务规格。"""
     operation = SystemOperationSpec(
         name="summaries.read",
         request_type=Request,
@@ -77,6 +87,7 @@ def test_module_registry_aggregates_plugin_service_specs():
 
 
 def test_builtin_manifests_own_user_and_node_plugin_service_specs():
+    """内置的用户与节点模块清单各自声明所需公共服务操作。"""
     from src.apps.node_manager.manifest import MODULE_MANIFEST as node_manifest
     from src.apps.user_manager.manifest import MODULE_MANIFEST as user_manifest
 

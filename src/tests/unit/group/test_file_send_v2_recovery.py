@@ -1,3 +1,4 @@
+"""V2 文件分发恢复扫描的测试：丢失任务补投、崩溃租约失效与超时收敛。"""
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -14,7 +15,10 @@ from src.tests.base import BaseTestCase
 
 
 class FileSendV2RecoveryTests(BaseTestCase):
+    """recover_file_distribution_tasks 的恢复语义。"""
+
     def _task(self, name: str, *, status: str) -> tuple[DistributionTaskV2, object]:
+        """创建指定状态的分发任务及其所属节点组、节点与文件包。"""
         group = self.create_group(f"{name}-group")
         node = self.create_node(f"{name}-node")
         bundle = FileBundle.objects.create(name=f"{name}-bundle", creator=self.admin_user)
@@ -28,6 +32,7 @@ class FileSendV2RecoveryTests(BaseTestCase):
         return task, node
 
     def test_recovery_requeues_lost_pending_job_once_per_recovery_window(self):
+        """丢失的 pending 任务被补投一次，同一恢复窗口内不重复补投。"""
         now = timezone.now()
         task, node = self._task("lost-pending", status="pending")
         DistributionNodeProgress.objects.create(task=task, node=node, status="pending")
@@ -65,6 +70,7 @@ class FileSendV2RecoveryTests(BaseTestCase):
         )
 
     def test_recovery_invalidates_stale_worker_claim_and_requeues_only_pending_nodes(self):
+        """崩溃 worker 的旧租约被作废后重新入队，旧代次不得认领新任务。"""
         now = timezone.now()
         task, node = self._task("crashed-worker", status="running")
         DistributionNodeProgress.objects.create(task=task, node=node, status="pending")
@@ -111,6 +117,7 @@ class FileSendV2RecoveryTests(BaseTestCase):
         prepare_manifest.assert_not_called()
 
     def test_recovery_fails_stale_inflight_progress_and_releases_backpressure(self):
+        """长期停滞的 inflight 进度判超时失败，并释放对应背压许可。"""
         now = timezone.now()
         task, node = self._task("stale-inflight", status="running")
         progress = DistributionNodeProgress.objects.create(
@@ -167,6 +174,7 @@ class FileSendV2RecoveryTests(BaseTestCase):
         enqueue.assert_not_called()
 
     def test_recovery_does_not_touch_fresh_claim_or_fresh_inflight_progress(self):
+        """新近认领与新近 inflight 的任务不被恢复扫描误伤。"""
         now = timezone.now()
         claimed_task, claimed_node = self._task("fresh-claim", status="running")
         DistributionNodeProgress.objects.create(
