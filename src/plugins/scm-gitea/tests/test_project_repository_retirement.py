@@ -530,3 +530,106 @@ def test_retirement_column_preserves_previous_image_insert_defaults(scm_real_db)
             cursor.execute(f"DROP TABLE IF EXISTS {table}")
         apps.all_models[old._meta.app_label].pop(old._meta.model_name, None)
         apps.clear_cache()
+
+
+def test_real_native_training_repo_membership_snapshot_without_workspace(monkeypatch, scm_real_db, isolated_gitea):
+    """Real Gitea repository/team/key lifecycle using only the Training Core provider scope."""
+    from datetime import datetime, timezone
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
+    from backend.repositories import ScmDataRepository
+    from backend.services.identity import IdentityService
+    from backend.services.membership import TeamService, MembershipService
+    from backend.services.repository import RepositoryService
+    from backend.services.repository_control_plane import RepositoryControlPlane
+    from backend.services.membership_control_plane import MembershipControlPlane, membership_progress
+    from backend.services.membership_outbox import MembershipOutboxService, MembershipOutboxWorker
+    from backend.services.webhook import RepositoryWebhookService
+    from backend.services.deploy_key import DeployKeyService, DeployKeyOutboxWorker
+    from backend.services.deploy_key_control_plane import DeployKeyControlPlane
+    from backend.serializers import stable_user_name
+
+    client = isolated_gitea
+    store = ScmDataRepository(DataClient(_Gateway(scm_real_db)))
+    identity = IdentityService(client=client, store=store)
+    teams = TeamService(client=client, store=store)
+    repos = RepositoryService(client=client, store=store, public_url="http://127.0.0.1:33000",
+                              ssh_domain="localhost", ssh_port=2222)
+    # Native webhook registration is real; the secret adapter retains only its
+    # opaque reference because the later webhook delivery is outside this test.
+    webhooks = RepositoryWebhookService(client=client, store=store,
+        store_secret=lambda ns, key, value, **_: {"secret_ref": f"plugin-secret://scm-gitea/{ns}/{key}"},
+        delete_secret=lambda *_: True, callback_url="http://127.0.0.1:33000/api/plugins/scm-gitea/webhooks/repository")
+    control = RepositoryControlPlane(caller_plugin_id="training-core", training_managed=True,
+        store=store, identity_service=identity, team_service=teams, repository_service=repos,
+        webhook_service=webhooks, audit=lambda *_: None)
+    project, repository = str(uuid4()), str(uuid4())
+    actor = 42
+    context = create_invocation_context(caller_plugin_id="training-core", target_plugin_id="scm-gitea",
+        capability="plugin.api", callable_name="training.repository.create", actor_user_id=actor, project_ids=(project,))
+    with InvocationContextManager(context):
+        req={"actor":{"user_id":actor}, "project_id":project,"project_display_name":"native training",
+             "code_repository_id":repository,"repository_name":"native-lifecycle"}
+        binding=control.create(req)
+        assert binding["owner_plugin_id"]=="training-workspace" and binding["webhook_ready"]
+        assert control.create(req)==binding
+        row=store.get_repository_binding(repository)
+        repo_url=f"/repos/{row['organization_name']}/{row['repository_name']}"
+        remote=client.request("GET",repo_url)
+        assert remote["id"]==row["gitea_repository_id"] and remote["private"] is True
+        assert client.request("GET",f"{repo_url}/hooks/{row['webhook_id']}")["id"]==row["webhook_id"]
+
+        changes=MembershipControlPlane(caller_plugin_id="training-core", training_managed=True, store=store,
+            changes=MembershipOutboxService(store=store),
+            ensure_user=lambda uid: identity.ensure_user(user_id=uid,email="",display_name=f"user {uid}"),
+            enqueue=lambda _:None,audit=lambda *_:None)
+        worker=MembershipOutboxWorker(store=store,membership_service=MembershipService(client=client,store=store),
+            revoke_credentials=lambda _:None)
+        member={"project_id":project,"user_id":actor,"actor_user_id":actor,"desired_role":"write","membership_version":1}
+        changes.change(member)
+        progress=lambda:membership_progress(caller_plugin_id="training-core",store=store,
+            payload={"project_id":project,"page":1},training_managed=True)["members"][0]
+        assert progress()["state"]!="synced"
+        assert worker.process_one()["status"]=="completed"
+        assert progress()["state"]=="synced" and progress()["synced_version"]==1
+        write_team=store.get_team_mapping(project,"write")
+        assert stable_user_name(actor) in [u["login"] for u in client.request("GET",f"/teams/{write_team['team_id']}/members")]
+
+        public=Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+        host_pub=Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+        key_service=DeployKeyService(client=client,store=store)
+        from backend import ScmGiteaPlugin
+        from types import SimpleNamespace
+        # Exercise the real enqueue adapter (adds the immediate UTC schedule
+        # and performs the exact durable write); only the worker wake is local.
+        key_host=SimpleNamespace(_data_repository=lambda:store,host_enqueue_task=lambda *a,**k:None)
+        keys=DeployKeyControlPlane(caller_plugin_id="training-core",training_snapshot=True,store=store,service=key_service,
+            enqueue_revoke=lambda **r:ScmGiteaPlugin._enqueue_deploy_key_operation(key_host,**r),
+            audit=lambda *_:None,ssh_known_hosts=f"[localhost]:2222 {host_pub}")
+        consumer=str(uuid4())
+        kr={"actor":{"user_id":actor},"project_id":project,"code_repository_id":repository,
+            "consumer_resource_id":consumer,"purpose":"code_snapshot","access":"read","public_key":public,
+            "idempotency_key":f"native-snapshot-{consumer}","expires_at":int(datetime.now(timezone.utc).timestamp())+300}
+        with pytest.raises(PermissionError):
+            keys.ensure(kr | {"access":"write"})
+        key=keys.ensure(kr)
+        assert key["access"]=="read" and key["purpose"]=="code_snapshot"
+        deployed=client.request("GET",f"{repo_url}/keys")
+        assert len(deployed)==1 and deployed[0]["read_only"] is True
+        key_id=deployed[0]["id"]
+        get_ref={"actor":kr["actor"],"project_id":project,"code_repository_id":repository}
+        before=control.get_training_snapshot(get_ref)
+        assert before["state"]=="active"
+        snapshot_scope={k:kr[k] for k in ("actor","project_id","code_repository_id","consumer_resource_id","purpose")}
+        keys.revoke(snapshot_scope | {"reason":"snapshot completed","idempotency_key":f"native-revoke-{consumer}"})
+        key_worker=DeployKeyOutboxWorker(store=store,deploy_key_service=key_service)
+        assert key_worker.process_one()["status"]=="completed"
+        assert client.get_optional(f"{repo_url}/keys/{key_id}") is None
+        assert keys.status(snapshot_scope)["state"]=="revoked"
+
+        changes.change(member | {"desired_role":"removed","membership_version":2})
+        assert worker.process_one()["status"]=="completed"
+        assert stable_user_name(actor) not in [u["login"] for u in client.request("GET",f"/teams/{write_team['team_id']}/members")]
+        assert control.get_training_snapshot(get_ref)==before
+        assert client.request("GET",repo_url)["id"]==remote["id"]

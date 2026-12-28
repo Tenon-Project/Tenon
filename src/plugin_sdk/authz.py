@@ -15,18 +15,41 @@ from functools import wraps
 from typing import Any, Literal
 
 
+def _request_containers(request: Any):
+    """Only the four documented request containers, in precedence order."""
+    try:
+        yield request.validated_data
+    except AttributeError:
+        pass
+    try:
+        yield request.data
+    except AttributeError:
+        pass
+    try:
+        yield request.query_params
+    except AttributeError:
+        pass
+    try:
+        yield request.GET
+    except AttributeError:
+        pass
+
+
 def _extract_param_from_call(args: tuple[Any, ...], kwargs: Mapping[str, Any], param: str) -> Any:
     """从调用参数中提取目标资源参数（kwargs 优先，其次请求体）。"""
     if param in kwargs and kwargs[param] is not None:
         return kwargs[param]
     if args:
         req = args[0]
-        # 兼容 DRF Request / Django HttpRequest / PluginRequest
-        for attr in ("validated_data", "data", "query_params", "GET"):
-            container = getattr(req, attr, None)
+        # 兼容 DRF Request / Django HttpRequest / PluginRequest。
+        # 按声明的固定属性逐项惰性读取，不允许动态反射或改变优先级。
+        for container in _request_containers(req):
             if isinstance(container, Mapping) and container.get(param) is not None:
                 return container.get(param)
-        body = getattr(req, "body", None)
+        try:
+            body = req.body
+        except AttributeError:
+            body = None
         if isinstance(body, (bytes, bytearray)) and body:
             try:
                 parsed = json.loads(body.decode("utf-8"))
@@ -43,20 +66,41 @@ def _resolve_context_from_args(args: tuple[Any, ...], kwargs: Mapping[str, Any])
     if ctx is not None:
         return ctx
     for item in args:
-        if hasattr(item, "authz") and hasattr(item, "nodes"):
+        try:
+            item.authz
+            item.nodes
+        except AttributeError:
+            pass
+        else:
             return item
-        bound_ctx = getattr(item, "ctx", None) or getattr(item, "context", None)
-        if bound_ctx is not None and hasattr(bound_ctx, "authz"):
-            return bound_ctx
+        try:
+            bound_ctx = item.ctx
+        except AttributeError:
+            bound_ctx = None
+        if not bound_ctx:
+            try:
+                bound_ctx = item.context
+            except AttributeError:
+                bound_ctx = None
+        if bound_ctx is not None:
+            try:
+                bound_ctx.authz
+            except AttributeError:
+                pass
+            else:
+                return bound_ctx
     return None
 
 
 def _require_ctx_authz(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:
     """要求存在宿主鉴权上下文并返回 ``ctx.authz``；缺失时拒绝执行。"""
     ctx = _resolve_context_from_args(args, kwargs)
-    if ctx is None or not hasattr(ctx, "authz"):
-        raise PermissionError("缺少宿主鉴权上下文 ctx.authz，拒绝执行")
-    return ctx.authz
+    if ctx is not None:
+        try:
+            return ctx.authz
+        except AttributeError:
+            pass
+    raise PermissionError("缺少宿主鉴权上下文 ctx.authz，拒绝执行")
 
 
 def require_permission(permission: str) -> Callable:

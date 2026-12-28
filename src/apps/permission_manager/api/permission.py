@@ -1,7 +1,7 @@
 """LP 权限管理 API 视图处理器（薄控制器，全部业务逻辑委托至 services 层）。"""
 from __future__ import annotations
 
-from django.db.models import Count
+from django.db.models import Count, Q
 
 from src.apps.auth.utils.otpUtils import verify_otp_for_request
 from src.apps.core.audit.publisher import default_audit_publisher
@@ -59,17 +59,45 @@ from src.util.messages import (
 )
 from src.util.pageUtils import DEFAULT_MAX_PAGE_SIZE, get_max_page, parse_positive_int
 from src.util.permissions import (
+    PERM_CLUSTER_GROUP_EDIT,
     PERM_PERMISSION_INSPECT,
     PERM_PERMISSION_MANAGE,
     PERM_PERMISSION_READ,
     PERM_USER_MANAGE,
     PERM_USER_READ,
 )
+
+
+def _can_view_member_email(req) -> bool:
+    """判断当前操作者是否有权查看权限组成员邮箱。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        拥有用户读取/管理或集群组编辑权限时返回 True。
+    """
+    operator_id = get_user_id_from_request(req)
+    operator = get_user_by_id(operator_id) if operator_id else None
+    if operator is None:
+        return False
+    return any(
+        authz.check_user_permission(operator, perm)
+        for perm in (PERM_USER_READ, PERM_USER_MANAGE, PERM_CLUSTER_GROUP_EDIT)
+    )
 from src.util.requestUtils import get_user_id_from_request
 from src.util.response_serializers import api_fail, api_success, i18n_text
 
 
 def _error_response(exc: PermissionServiceError):
+    """将 ``PermissionServiceError`` 转换为标准 API 失败响应。
+
+    Args:
+        exc: 服务层抛出的权限业务异常。
+
+    Returns:
+        与异常状态码、错误码及消息键匹配的 DRF 失败响应。
+    """
     return api_fail(
         message=i18n_text(exc.message_key, fallback=exc.fallback),
         code=exc.code,
@@ -78,7 +106,14 @@ def _error_response(exc: PermissionServiceError):
 
 
 def get_permission_catalog(req):
-    """获取权限目录（含核心 i18n key 与插件多语言字典，按 generation 缓存）。"""
+    """获取权限目录（含核心 i18n key 与插件多语言字典，按 generation 缓存）。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含权限目录条目的 API 成功响应。
+    """
     from src.apps.auth.service import get_permission_catalog_items
 
     return api_success(
@@ -89,20 +124,46 @@ def get_permission_catalog(req):
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE, PERM_PERMISSION_INSPECT])
 def get_permission_contexts(req):
+    """返回全部已注册的内置与插件权限上下文。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含上下文定义列表的 API 成功响应。
+    """
     return api_success(data={"items": list_registered_contexts()}, message=i18n_text(MSG_SUCCESS, fallback="成功"))
 
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE])
 def get_permission_presets(req):
+    """返回聚合后的核心与插件权限组预设。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含预设载荷列表的 API 成功响应。
+    """
     return api_success(data=list_permission_presets(), message=i18n_text(MSG_SUCCESS, fallback="成功"))
 
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE, PERM_USER_READ, PERM_USER_MANAGE])
 def list_groups(req):
+    """按搜索关键字、状态、内置标记分页列出权限组。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含分页权限组摘要列表的 API 成功响应。
+    """
     params = RequestLoadQuery(req)
     page = parse_positive_int(params.get("page"), 1)
     page_size = parse_positive_int(params.get("pageSize"), 20, maximum=DEFAULT_MAX_PAGE_SIZE)
     search = str(params.get("search", "") or "").strip()
+    status_filter = str(params.get("status", "all") or "all").strip().lower()
+    builtin_filter = str(params.get("builtin", "all") or "all").strip().lower()
 
     qs = (
         PermissionGroup.objects.select_related("creator")
@@ -113,7 +174,19 @@ def list_groups(req):
         .order_by("-weight", "id")
     )
     if search:
-        qs = qs.filter(name__icontains=search) | qs.filter(key__icontains=search)
+        qs = qs.filter(
+            Q(name__icontains=search)
+            | Q(key__icontains=search)
+            | Q(description__icontains=search)
+        )
+    if status_filter == "enabled":
+        qs = qs.filter(disable=False)
+    elif status_filter == "disabled":
+        qs = qs.filter(disable=True)
+    if builtin_filter == "builtin":
+        qs = qs.filter(builtin=True)
+    elif builtin_filter == "custom":
+        qs = qs.filter(builtin=False)
 
     total = qs.count()
     max_page = get_max_page(total, page_size)
@@ -147,6 +220,14 @@ def list_groups(req):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def create_group_api(req):
+    """根据已校验请求载荷创建新权限组。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含新建权限组详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -159,10 +240,11 @@ def create_group_api(req):
             badge_color=data.get("badgeColor", ""),
             disable=data.get("disable", False),
             parent_ids=data.get("parentIds", ()),
+            parents=data.get("parents"),
             nodes=data.get("nodes", ()),
         )
         return api_success(
-            data=get_group_detail(group.id),
+            data=get_group_detail(group.id, include_member_email=_can_view_member_email(req)),
             message=i18n_text(MSG_PERM_GROUP_CREATED, fallback="创建成功"),
         )
     except PermissionServiceError as exc:
@@ -171,8 +253,17 @@ def create_group_api(req):
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE])
 def get_group_detail_api(req, group_id: int):
+    """获取权限组详情、节点、父级继承关系与生效权限。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+        group_id: 目标权限组 ID。
+
+    Returns:
+        包含权限组详情的成功响应或错误响应。
+    """
     try:
-        detail = get_group_detail(group_id)
+        detail = get_group_detail(group_id, include_member_email=_can_view_member_email(req))
         default_audit_publisher.write_access_log(
             get_user_id_from_request(req),
             getClientIp(req),
@@ -186,7 +277,15 @@ def get_group_detail_api(req, group_id: int):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def update_group_api(req, group_id: int):
-    """原子更新权限组：元数据、父级继承与权限节点可在一次请求内一并提交。"""
+    """原子更新权限组：元数据、父级继承与权限节点可在一次请求内一并提交。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        group_id: 目标权限组 ID。
+
+    Returns:
+        包含更新后权限组详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -204,7 +303,7 @@ def update_group_api(req, group_id: int):
             expected_revision=data.get("expectedRevision"),
         )
         return api_success(
-            data=get_group_detail(group_id),
+            data=get_group_detail(group_id, include_member_email=_can_view_member_email(req)),
             message=i18n_text(MSG_PERM_GROUP_UPDATED, fallback="更新成功"),
         )
     except PermissionServiceError as exc:
@@ -213,8 +312,20 @@ def update_group_api(req, group_id: int):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def delete_group_api(req, group_id: int):
+    """校验操作者 OTP 后删除权限组。
+
+    Args:
+        req: 携带 OTP 令牌的 HTTP 或 DRF 请求对象。
+        group_id: 目标权限组 ID。
+
+    Returns:
+        删除成功响应或错误响应。
+    """
     data = req.validated_data or {}
-    code = data.get("code") or req.query_params.get("code")
+    if "code" in data:
+        code = data.get("code")
+    else:
+        code = req.query_params.get("code")
     if code is None:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="缺少二次验证令牌"))
     if not verify_otp_for_request(req, code):
@@ -229,6 +340,15 @@ def delete_group_api(req, group_id: int):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def update_group_nodes_api(req, group_id: int):
+    """替换或增量更新权限组的节点列表。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        group_id: 目标权限组 ID。
+
+    Returns:
+        包含更新后权限组详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -241,7 +361,7 @@ def update_group_nodes_api(req, group_id: int):
             expected_revision=data.get("expectedRevision"),
         )
         return api_success(
-            data=get_group_detail(group_id),
+            data=get_group_detail(group_id, include_member_email=_can_view_member_email(req)),
             message=i18n_text(MSG_PERM_GROUP_UPDATED, fallback="更新成功"),
         )
     except PermissionServiceError as exc:
@@ -250,6 +370,15 @@ def update_group_nodes_api(req, group_id: int):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def update_group_parents_api(req, group_id: int):
+    """替换权限组的父级继承关系。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        group_id: 目标权限组 ID。
+
+    Returns:
+        包含更新后权限组详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -260,7 +389,7 @@ def update_group_parents_api(req, group_id: int):
             expected_revision=data.get("expectedRevision"),
         )
         return api_success(
-            data=get_group_detail(group_id),
+            data=get_group_detail(group_id, include_member_email=_can_view_member_email(req)),
             message=i18n_text(MSG_PERM_GROUP_UPDATED, fallback="更新成功"),
         )
     except PermissionServiceError as exc:
@@ -269,11 +398,28 @@ def update_group_parents_api(req, group_id: int):
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE])
 def get_groups_graph_api(req):
+    """返回权限组继承 DAG 的节点与边。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含继承拓扑图载荷的 API 成功响应。
+    """
     return api_success(data=get_inheritance_graph())
 
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE, PERM_USER_READ, PERM_USER_MANAGE])
 def get_user_permissions_api(req, user_id: int):
+    """获取用户的权限组成员、直授节点与生效权限。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+        user_id: 目标用户 ID。
+
+    Returns:
+        包含用户权限详情的成功响应或错误响应。
+    """
     try:
         return api_success(data=get_user_permission_detail(user_id))
     except PermissionServiceError as exc:
@@ -282,6 +428,15 @@ def get_user_permissions_api(req, user_id: int):
 
 @api_permission([PERM_PERMISSION_MANAGE, PERM_USER_MANAGE])
 def update_user_groups_api(req, user_id: int):
+    """替换用户所属的权限组列表。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        user_id: 目标用户 ID。
+
+    Returns:
+        包含更新后用户权限详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -301,7 +456,17 @@ def update_user_groups_api(req, user_id: int):
 
 @api_permission([PERM_PERMISSION_MANAGE, PERM_USER_MANAGE])
 def update_user_bundle_api(req, user_id: int):
-    """原子更新用户权限：权限组成员关系与个人节点可在一次请求内一并提交；修改个人节点必须具备 permission.manage。"""
+    """原子更新用户权限：权限组成员关系与个人节点可在一次请求内一并提交。
+
+    修改个人节点必须具备 ``permission.manage`` 权限。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        user_id: 目标用户 ID。
+
+    Returns:
+        包含更新后用户权限详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     has_nodes = "nodes" in data and data.get("nodes") is not None
@@ -329,6 +494,15 @@ def update_user_bundle_api(req, user_id: int):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def update_user_nodes_api(req, user_id: int):
+    """替换或增量更新用户的直授权限节点。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        user_id: 目标用户 ID。
+
+    Returns:
+        包含更新后用户权限详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -350,6 +524,14 @@ def update_user_nodes_api(req, user_id: int):
 
 @api_permission([PERM_PERMISSION_INSPECT, PERM_PERMISSION_MANAGE])
 def check_permission_api(req):
+    """评估目标用户的权限检查并返回裁决溯源信息。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含权限裁决与溯源链的成功响应或错误响应。
+    """
     data = req.validated_data
     try:
         result = inspect_user_permission(
@@ -364,11 +546,27 @@ def check_permission_api(req):
 
 @api_permission([PERM_PERMISSION_READ, PERM_PERMISSION_MANAGE, PERM_USER_MANAGE])
 def list_tracks_api(req):
+    """列出全部权限晋升轨道及其有序步骤。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含轨道定义列表的 API 成功响应。
+    """
     return api_success(data={"items": list_tracks()})
 
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def create_track_api(req):
+    """创建新的权限晋升轨道。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+
+    Returns:
+        包含新建轨道详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -386,6 +584,15 @@ def create_track_api(req):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def update_track_api(req, track_id: int):
+    """更新晋升轨道的元数据或有序权限组步骤。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        track_id: 目标晋升轨道 ID。
+
+    Returns:
+        包含更新后轨道详情的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -403,6 +610,15 @@ def update_track_api(req, track_id: int):
 
 @api_permission(PERM_PERMISSION_MANAGE)
 def delete_track_api(req, track_id: int):
+    """删除非内置晋升轨道。
+
+    Args:
+        req: HTTP 或 DRF 请求对象。
+        track_id: 目标晋升轨道 ID。
+
+    Returns:
+        删除成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     try:
         delete_track(operator, track_id)
@@ -413,6 +629,15 @@ def delete_track_api(req, track_id: int):
 
 @api_permission([PERM_PERMISSION_MANAGE, PERM_USER_MANAGE])
 def promote_user_api(req, track_id: int):
+    """将用户晋升至指定轨道的下一个可用权限组。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        track_id: 目标晋升轨道 ID。
+
+    Returns:
+        包含变更结果的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:
@@ -431,6 +656,15 @@ def promote_user_api(req, track_id: int):
 
 @api_permission([PERM_PERMISSION_MANAGE, PERM_USER_MANAGE])
 def demote_user_api(req, track_id: int):
+    """将用户降级至指定轨道的上一个可用权限组。
+
+    Args:
+        req: 带有 ``validated_data`` 的 HTTP 或 DRF 请求对象。
+        track_id: 目标晋升轨道 ID。
+
+    Returns:
+        包含变更结果的成功响应或错误响应。
+    """
     operator = get_user_by_id(get_user_id_from_request(req))
     data = req.validated_data
     try:

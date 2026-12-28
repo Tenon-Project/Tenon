@@ -51,6 +51,12 @@ def test_plugin_load_registers_membership_sso_bootstrap_and_storage_workers(monk
     }
     assert set(providers[0]) == {
         'training.repository.create',
+        'training.repository.get',
+        'training.repository.git_access',
+        'training.credential.git_identity',
+        'training.credential.user_ssh.ensure',
+        'training.credential.user_ssh.status',
+        'training.credential.user_ssh.revoke',
         'training.membership.directory',
         'training.membership.progress',
         'training.membership.change',

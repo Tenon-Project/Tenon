@@ -1,4 +1,4 @@
-"""Scheduler monitoring — 聚合内置与插件调度任务及其运行态，供管理 API 展示。"""
+"""调度器监控模块：聚合内置与插件调度任务及其运行态。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,18 +8,31 @@ from src.apps.scheduler.locks import JobLock, SchedulerLock
 
 @dataclass(frozen=True)
 class BuiltinJobDescriptor:
-    """内置调度任务描述符（来自共享调度注册入口）。"""
+    """共享注册入口中内置调度任务的描述符。"""
 
     job_id: str
     owner: str
-    kind: str  # "interval" | "cron"
-    schedule: str  # 人类可读调度表达式
+    kind: str  # 取值："interval" 或 "cron"。
+    schedule: str  # 人类可读调度表达式。
     description: str
 
 
-# 内置调度任务清单 —— 与 scheduler.registration 保持同步。
-# 修改共享注册逻辑时必须同步更新此清单。
+# 内置调度任务清单：需与 scheduler.registration 保持同步。
 BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
+    BuiltinJobDescriptor(
+        job_id="package_proxy.maintenance_cleanup",
+        owner="package_proxy",
+        kind="interval",
+        schedule="every 60s",
+        description="清理包代理过期缓存和临时资源",
+    ),
+    BuiltinJobDescriptor(
+        job_id="package_proxy.enqueue_recovery",
+        owner="package_proxy",
+        kind="interval",
+        schedule="every 60s",
+        description="恢复包代理未入队或中断的维护任务",
+    ),
     BuiltinJobDescriptor(
         job_id="node_manager.alarm_trends",
         owner="node_manager",
@@ -314,8 +327,7 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
         schedule="every 24h",
         description="S3 降级登记保留清理：migrated 保留 7 天、failed 保留 30 天",
     ),
-    # Agent 运行时：管理页要显示这些任务，否则运维看不到用量折叠与正文清理
-    # 是否在跑。
+    # 管理页展示的 Agent 运行时任务，便于运维监控用量折叠与清理状态。
     BuiltinJobDescriptor(
         job_id="agent.rollup_usage_hourly",
         owner="agent",
@@ -411,15 +423,32 @@ BUILTIN_SCHEDULER_JOBS: tuple[BuiltinJobDescriptor, ...] = (
 
 
 def _job_running(job_id: str) -> bool:
+    """返回指定任务当前是否持有执行锁。
+
+    Args:
+        job_id: 调度任务标识。
+
+    Returns:
+        bool: 任务锁当前被持有时返回 ``True``，否则返回 ``False``。
+    """
     return JobLock(job_id).is_locked()
 
 
 def _runner_lock_held() -> bool:
+    """返回当前是否存在持有单实例锁的调度器运行器。
+
+    Returns:
+        bool: ``scheduler_runner`` 锁存在活动持有者时返回 ``True``。
+    """
     return bool(SchedulerLock("scheduler_runner").current_owner())
 
 
 def _builtin_jobs_snapshot() -> list[dict]:
-    """内置调度任务快照。"""
+    """构建全部已声明内置调度任务的运行态快照列表。
+
+    Returns:
+        list[dict]: 附带实时 ``running`` 状态的任务字典列表。
+    """
     return [
         {
             "job_id": job.job_id,
@@ -435,11 +464,12 @@ def _builtin_jobs_snapshot() -> list[dict]:
 
 
 def _plugin_jobs_snapshot() -> list[dict]:
-    """插件 manifest 声明的调度任务快照。
+    """构建已启用插件所声明调度任务的运行态快照列表。
 
-    仅返回已启用插件 manifest 中声明的 scheduler_jobs。调度信息
-    （interval_seconds / cron）来自加载器规范化后的 manifest dict，
-    持久化在 Plugin.manifest JSONField。
+    从 ``Plugin.manifest`` 中读取规范化后的 ``scheduler_jobs`` 条目。
+
+    Returns:
+        list[dict]: 序列化后的插件任务字典列表；插件表不可用时返回空列表。
     """
     snapshot: list[dict] = []
     try:
@@ -480,13 +510,17 @@ def _plugin_jobs_snapshot() -> list[dict]:
                     "running": _job_running(namespaced_id),
                 })
     except Exception:
-        # 插件表在测试或未初始化环境下可能不可用，返回空列表
+        # 测试或未初始化环境下插件表可能不可用。
         pass
     return snapshot
 
 
 def get_scheduler_overview() -> dict:
-    """返回调度任务总览，供管理 API 展示。"""
+    """返回供管理 API 展示的聚合调度器总览载荷。
+
+    Returns:
+        dict: 包含 ``runner_active``、任务总数、来源计数和 ``jobs`` 列表的总览字典。
+    """
     builtin = _runtime_jobs_snapshot("scheduler_runner", "builtin", _builtin_jobs_snapshot())
     plugin = _runtime_jobs_snapshot("plugin_scheduler_port", "plugin", _plugin_jobs_snapshot())
     all_jobs = builtin + plugin
@@ -502,6 +536,18 @@ def get_scheduler_overview() -> dict:
 
 
 def _runtime_jobs_snapshot(lock_name: str, source: str, declared: list[dict]) -> list[dict]:
+    """将 ``lock_name`` 发布的实时任务触发信息与已声明清单合并。
+
+    若 Redis 中暂无活跃快照，则回退返回 ``declared``。
+
+    Args:
+        lock_name: 发布活动快照的 Redis 调度器锁名称。
+        source: 任务来源标识（``"builtin"`` 或 ``"plugin"``）。
+        declared: 用于补全元数据与回退的已声明任务字典列表。
+
+    Returns:
+        list[dict]: 排序并补全元数据后的实时任务列表。
+    """
     jobs = SchedulerLock(lock_name).current_jobs()
     if jobs is None:
         return declared

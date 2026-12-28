@@ -23,6 +23,9 @@ class Command(BaseCommand):
         call_command("check_environment")
         call_command("migrate", interactive=False, skip_checks=False)
 
+        from src.apps.plugin.core.host_grant_policy import assert_deployment_policy_from_environment
+        assert_deployment_policy_from_environment()
+
         from src.apps.install.services.system_sync import sync_system_state_with_outcome
 
         outcome = sync_system_state_with_outcome()

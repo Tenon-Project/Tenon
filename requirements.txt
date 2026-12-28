@@ -17,6 +17,9 @@ pyotp>=2.9.0
 qrcode
 chardet
 requests>=2.32.4
+pywebpush==2.5.0
+py-vapid==1.9.6
+http-ece==1.2.3
 openpyxl
 python-magic
 python-magic-bin;platform_system=="Windows"

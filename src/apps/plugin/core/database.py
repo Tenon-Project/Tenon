@@ -706,7 +706,10 @@ def _rename_declared_model_table(model_class) -> None:
     Raises:
         PluginDatabaseError: 新旧表同时存在，或改名语句失败。
     """
-    renamed_from = getattr(model_class, '_plugin_renamed_from', None)
+    try:
+        renamed_from = model_class._plugin_renamed_from
+    except AttributeError:
+        renamed_from = None
     if not renamed_from:
         return
     old_table = normalize_plugin_table_name(
@@ -1106,6 +1109,13 @@ def _scoped_foreign_key_check(table_name: str):
         connection.check_constraints = original_check
 
 
+def _declared_column_rename(field) -> str:
+    try:
+        return field.renamed_from
+    except AttributeError:
+        return ''
+
+
 def _rename_declared_columns(model_class) -> None:
     """按字段级 ``renamed_from`` 把历史列就地改名。
 
@@ -1118,14 +1128,14 @@ def _rename_declared_columns(model_class) -> None:
     Raises:
         PluginDatabaseError: 新旧列同时存在，或改名语句失败。
     """
-    if not any(getattr(field, 'renamed_from', '') for field in model_class._meta.local_fields):
+    if not any(_declared_column_rename(field) for field in model_class._meta.local_fields):
         return
     table_name = model_class._meta.db_table
     if not _table_exists(table_name):
         return
     existing = _existing_columns(table_name)
     for field in model_class._meta.local_fields:
-        renamed_from = getattr(field, 'renamed_from', '')
+        renamed_from = _declared_column_rename(field)
         if not renamed_from:
             continue
         new_column = field.column
@@ -1197,7 +1207,13 @@ def ensure_model_table(model_class, timeout_seconds: int | None = None):
                     descriptions = connection.introspection.get_table_description(cursor, table_name)
                 for description in descriptions:
                     field = retained.get(description.name)
-                    if field is not None and getattr(description, 'default', None) is None:
+                    if field is None:
+                        continue
+                    try:
+                        default = description.default
+                    except AttributeError:
+                        default = None
+                    if default is None:
                         old_field = field.clone()
                         old_field.set_attributes_from_name(field.name)
                         old_field.db_default = models.NOT_PROVIDED

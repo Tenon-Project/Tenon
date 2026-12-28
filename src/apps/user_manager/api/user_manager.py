@@ -1,12 +1,15 @@
 from django.apps import apps
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import HttpRequest
+from django.utils import timezone
 
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.permissions import (
     PERM_CLUSTER_GROUP_EDIT,
+    PERM_PERMISSION_INSPECT,
+    PERM_PERMISSION_MANAGE,
     PERM_USER_MANAGE,
     PERM_USER_READ,
     PERM_USER_SECURITY_MANAGE,
@@ -21,7 +24,12 @@ from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.auth.models import UserLoginDevice, UserSessionRevocationEvent
 from src.apps.auth.services.login_devices import revoke_all_user_sessions
 from src.apps.auth.services.session_revocation_events import record_user_sessions_revoked
-from src.apps.auth.services.two_factor import unbind_two_factor, user_two_factor_methods, verify_two_factor_for_request
+from src.apps.auth.services.two_factor import (
+    unbind_two_factor,
+    user_two_factor_methods,
+    users_two_factor_methods_batch,
+    verify_two_factor_for_request,
+)
 from src.apps.auth.utils.otpUtils import verify_otp_for_request
 from src.util.cache_keys import CACHE_KEY_USER_DISABLED
 from src.util.pageUtils import DEFAULT_MAX_PAGE_SIZE, get_max_page, get_page_content, parse_positive_int
@@ -48,14 +56,23 @@ _MISSING = object()
 
 
 def _invalidate_disabled_user_cache(user_id):
+    """删除指定用户的禁用状态缓存条目。
+
+    Args:
+        user_id: 目标用户主键 ID。
+    """
     cache.delete(f"{DISABLED_USER_CACHE_PREFIX}:{user_id}")
 
 
 def _publish_user_event(event_name: str, payload: dict) -> None:
-    """向插件总线广播用户生命周期事件（非阻断）。
+    """向插件事件总线非阻断广播用户生命周期事件。
 
-    user.updated / user.disabled 走此入口：事件名在冻结契约内校验，
-    载荷不含凭据，发布失败仅记日志不影响用户管理主流程。
+    ``user.created``、``user.updated`` 与 ``user.disabled`` 均通过此入口发布：
+    事件名在冻结契约内校验，载荷不含凭据，发布失败仅记录日志不影响主流程。
+
+    Args:
+        event_name: 符合契约的事件名称。
+        payload: 仅含非敏感用户元信息的事件载荷字典。
     """
     try:
         from src.apps.core.events.host_publish import host_publish_plugin_event
@@ -66,6 +83,14 @@ def _publish_user_event(event_name: str, payload: dict) -> None:
 
 
 def _normalize_optional_text(value):
+    """去除可选文本首尾空白并将空字符串规范化为 None。
+
+    Args:
+        value: 原始输入值或 None。
+
+    Returns:
+        去除首尾空白后的字符串；输入为 None 或纯空白时返回 None。
+    """
     if value is None:
         return None
     value = str(value).strip()
@@ -73,19 +98,44 @@ def _normalize_optional_text(value):
 
 
 def _node_token_cache_key(node_uuid) -> str:
+    """构造节点认证令牌的缓存键。
+
+    Args:
+        node_uuid: 节点唯一标识 UUID。
+
+    Returns:
+        格式化后的缓存键字符串。
+    """
     return f"{NODE_TOKEN_CACHE_PREFIX}_{node_uuid}"
 
 
 def _delete_node_token_cache(node_uuids) -> None:
+    """批量清理指定节点 UUID 列表对应的令牌缓存。
+
+    Args:
+        node_uuids: 需要清除缓存的节点 UUID 可迭代对象。
+    """
     keys = [_node_token_cache_key(node_uuid) for node_uuid in node_uuids]
     if keys:
         cache.delete_many(keys)
 
 
 def _get_user_role(user) -> PermissionGroup | None:
-    """获取用户权重最高的生效权限组。"""
+    """获取用户权重最高的生效权限组。
+
+    Args:
+        user: 用户模型实例。
+
+    Returns:
+        权重最高的生效 PermissionGroup；不存在时返回 None。
+    """
+    now = timezone.now()
     ugm = (
-        UserGroupMembership.objects.filter(user=user, group__disable=False)
+        UserGroupMembership.objects.filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=now),
+            user=user,
+            group__disable=False,
+        )
         .select_related("group")
         .order_by("-group__weight", "group_id")
         .first()
@@ -94,8 +144,21 @@ def _get_user_role(user) -> PermissionGroup | None:
 
 
 def _get_user_groups(user) -> list[dict]:
+    """获取用户已序列化的生效权限组成员关系列表。
+
+    Args:
+        user: 用户模型实例。
+
+    Returns:
+        按权限组权重降序排列的生效成员关系字典列表。
+    """
+    now = timezone.now()
     memberships = (
-        UserGroupMembership.objects.filter(user=user, group__disable=False)
+        UserGroupMembership.objects.filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=now),
+            user=user,
+            group__disable=False,
+        )
         .select_related("group")
         .order_by("-group__weight", "group_id")
     )
@@ -114,30 +177,79 @@ def _get_user_groups(user) -> list[dict]:
     ]
 
 
+def _operator_can_view_full_user(req: HttpRequest) -> bool:
+    """判断请求操作者是否具备读取用户敏感档案字段的权限。
+
+    敏感字段包含邮箱、手机号、登录 IP、时间戳与二次验证元信息。
+
+    Args:
+        req: 传入的 HTTP 请求对象。
+
+    Returns:
+        操作者拥有查看完整用户档案权限时返回 True。
+    """
+    operator_id = get_user_id_from_request(req)
+    operator = get_user_by_id(operator_id) if operator_id else None
+    if operator is None:
+        return False
+    return any(
+        authz.check_user_permission(operator, perm)
+        for perm in (PERM_USER_READ, PERM_USER_MANAGE, PERM_CLUSTER_GROUP_EDIT)
+    )
+
+
 def _get_user_permission_group_id(user) -> int | None:
-    """获取用户主权限组 ID。"""
+    """获取用户的主生效权限组 ID。
+
+    Args:
+        user: 用户模型实例。
+
+    Returns:
+        主权限组 ID；无生效权限组时返回 None。
+    """
     group = _get_user_role(user)
     return group.id if group else None
 
 
 def _role_exceeds_operator(operator: User, role_id: int | None) -> bool:
-    """非超管分配角色时，禁止授予超出自身权限集合的角色。"""
+    """判断分配指定角色是否超出非超管操作者的权限天花板。
+
+    Args:
+        operator: 执行分配操作的认证用户。
+        role_id: 目标权限组 ID 或 None。
+
+    Returns:
+        目标角色超出操作者权重或权限上限时返回 True。
+    """
     return role_exceeds_operator(operator, role_id)
 
 
 def _target_exceeds_operator(operator: User, target: User) -> bool:
-    """判断目标账户权限是否高于或超出当前非超管操作者（含超管与内置账户）。"""
+    """判断目标账户权限是否高于或超出当前非超管操作者。
+
+    包含超级管理员与内置账户。
+
+    Args:
+        operator: 发起操作的认证用户。
+        target: 目标用户账户。
+
+    Returns:
+        目标账户超出操作者权限上限时返回 True。
+    """
     return target_exceeds_operator(operator, target)
 
 
 def _final_state_exceeds_operator(operator: User, user_id: int) -> bool:
-    """事务内后置校验：写入后的用户最终权限（含个人节点与继承）是否超出操作者天花板。
+    """在事务内校验变更后的用户最终权限是否超出操作者天花板。
 
     必须绕过共享缓存读取，才能看到同一事务内尚未提交的成员关系与节点变更。
 
-    :param operator: 操作者用户
-    :param user_id: 目标用户 ID
-    :return: 是否超出操作者权限范围
+    Args:
+        operator: 执行写入操作的用户。
+        user_id: 应用待提交变更后的目标用户 ID。
+
+    Returns:
+        用户最终有效权限超出操作者范围时返回 True。
     """
     if authz.is_superuser(operator):
         return False
@@ -151,7 +263,15 @@ def _final_state_exceeds_operator(operator: User, user_id: int) -> bool:
 
 
 def _check_and_reassign_drift_profiles(user_id: int, recipient_id: int | None) -> tuple[bool, str]:
-    """禁用用户前处理其漂移检测配置归属。"""
+    """在禁用用户前移交其名下漂移检测配置的归属权。
+
+    Args:
+        user_id: 待禁用用户的 ID。
+        recipient_id: 可选的接收用户 ID；缺省时回退到 ID 为 1 的用户。
+
+    Returns:
+        描述处理结果或校验错误的 ``(success, message)`` 元组。
+    """
     try:
         from src.apps.group.drift.models import DriftProfile
     except Exception:
@@ -166,6 +286,8 @@ def _check_and_reassign_drift_profiles(user_id: int, recipient_id: int | None) -
         recipient = User.objects.filter(id=recipient_id).first()
         if recipient is None:
             return False, "漂移检测配置接收用户不存在"
+        if recipient.id == user_id:
+            return False, "漂移检测配置接收用户不能是被禁用用户本人"
         if recipient.disable:
             return False, "漂移检测配置接收用户已禁用"
     else:
@@ -177,29 +299,155 @@ def _check_and_reassign_drift_profiles(user_id: int, recipient_id: int | None) -
     return True, f"已将 {count} 个漂移检测配置移交给 {recipient.userName}"
 
 
-@api_permission([PERM_USER_READ, PERM_USER_MANAGE, PERM_CLUSTER_GROUP_EDIT])
+def _extract_two_factor_method_names(methods: list) -> tuple[bool, list[str]]:
+    """提取二次验证启用状态及已绑定方式的展示名称列表。
+
+    Args:
+        methods: 验证方式元信息字典列表。
+
+    Returns:
+        ``(enabled, method_names)`` 元组。
+    """
+    if not isinstance(methods, list) or not methods:
+        return False, []
+    names = [
+        str(item.get("name") or item.get("label") or item.get("id") or "").strip()
+        for item in methods
+        if isinstance(item, dict)
+    ]
+    clean_names = [name for name in names if name]
+    return bool(methods), clean_names
+
+
+def _resolve_user_two_factor_info(target_user: User) -> tuple[bool, list[str]]:
+    """安全解析用户已绑定的二次验证状态与方式展示名。
+
+    Args:
+        target_user: 目标用户模型实例。
+
+    Returns:
+        ``(enabled, method_names)`` 元组；出错时回退为 ``(False, [])``。
+    """
+    try:
+        methods = user_two_factor_methods(target_user)
+    except Exception:
+        return False, []
+    return _extract_two_factor_method_names(methods)
+
+
+def _resolve_users_two_factor_map(user_objs: dict[int, User]) -> dict[int, tuple[bool, list[str]]]:
+    """批量解析当前页用户的二次验证绑定状态。
+
+    Args:
+        user_objs: 用户 ID 到 User 模型实例的映射字典。
+
+    Returns:
+        用户 ID 到 ``(enabled, method_names)`` 元组的映射字典。
+    """
+    if not user_objs:
+        return {}
+    try:
+        batch = users_two_factor_methods_batch(list(user_objs.values()))
+    except Exception:
+        return {uid: (False, []) for uid in user_objs}
+    return {
+        uid: _extract_two_factor_method_names(batch.get(uid, []))
+        for uid in user_objs
+    }
+
+
+@api_permission([
+    PERM_USER_READ,
+    PERM_USER_MANAGE,
+    PERM_CLUSTER_GROUP_EDIT,
+    PERM_PERMISSION_MANAGE,
+    PERM_PERMISSION_INSPECT,
+])
 def getUserList(req: HttpRequest):
+    """分页查询用户列表，支持搜索、状态与权限组筛选及排序。
+
+    当操作者缺乏完整查看权限时对敏感档案字段进行脱敏。
+
+    Args:
+        req: 携带已校验查询参数的 HTTP 请求对象。
+
+    Returns:
+        包含分页元信息与用户列表数据的 HTTP 响应对象。
+    """
     params = req.validated_query_params or req.query_params
     page = parse_positive_int(params.get("page"), 1)
     pageSize = parse_positive_int(params.get("pageSize"), 20, maximum=DEFAULT_MAX_PAGE_SIZE)
     search = (params.get("search") or "").strip()
+    status_filter = str(params.get("status") or "all").strip().lower()
+    raw_group_id = params.get("groupId")
+    sort_by = str(params.get("sortBy") or "id").strip()
+    sort_order = str(params.get("sortOrder") or "asc").strip().lower()
+    now = timezone.now()
+    can_view_full = _operator_can_view_full_user(req)
+
+    result = User.objects.all()
     if search:
-        result = User.objects.filter(
-            Q(userName__icontains=search)
-            | Q(realName__icontains=search)
-            | Q(email__icontains=search)
-            | Q(phone__icontains=search)
+        if can_view_full:
+            result = result.filter(
+                Q(userName__icontains=search)
+                | Q(realName__icontains=search)
+                | Q(email__icontains=search)
+                | Q(phone__icontains=search)
+            )
+        else:
+            result = result.filter(
+                Q(userName__icontains=search)
+                | Q(realName__icontains=search)
+            )
+    if status_filter == "enabled":
+        result = result.filter(Q(disable=False) | Q(disable__isnull=True))
+    elif status_filter == "disabled":
+        result = result.filter(disable=True)
+    if raw_group_id not in (None, ""):
+        try:
+            group_id = int(raw_group_id)
+        except (TypeError, ValueError):
+            group_id = None
+        if group_id and group_id > 0:
+            result = result.filter(
+                Q(group_memberships__expires_at__isnull=True) | Q(group_memberships__expires_at__gt=now),
+                group_memberships__group_id=group_id,
+                group_memberships__group__disable=False,
+            ).distinct()
+
+    sort_field_map = {
+        "id": "id",
+        "userName": "userName",
+        "createdAt": "createdAt",
+        "lastLoginTime": "lastLoginTime",
+    }
+    order_field = sort_field_map.get(sort_by, "id")
+    if not can_view_full and order_field in ("lastLoginTime", "createdAt"):
+        order_field = "id"
+    if order_field in ("lastLoginTime", "createdAt"):
+        order_expr = (
+            F(order_field).desc(nulls_last=True)
+            if sort_order == "desc"
+            else F(order_field).asc(nulls_last=True)
         )
+        result = result.order_by(order_expr, "id")
     else:
-        result = User.objects.all()
+        order_prefix = "-" if sort_order == "desc" else ""
+        result = result.order_by(f"{order_prefix}{order_field}", "id")
+
+    total = result.count()
     pageQuery = get_page_content(result, page, pageSize)
-    maxPage = get_max_page(result.count(), pageSize)
+    maxPage = get_max_page(total, pageSize)
     items = []
     if pageQuery:
         user_ids = [item.get("id") for item in pageQuery]
         groups_by_user: dict[int, list[dict]] = {}
         for membership in (
-            UserGroupMembership.objects.filter(user_id__in=user_ids, group__disable=False)
+            UserGroupMembership.objects.filter(
+                Q(expires_at__isnull=True) | Q(expires_at__gt=now),
+                user_id__in=user_ids,
+                group__disable=False,
+            )
             .select_related("group")
             .order_by("-group__weight", "group_id")
         ):
@@ -213,23 +461,30 @@ def getUserList(req: HttpRequest):
                 "contexts": membership.contexts or {},
                 "expiresAt": membership.expires_at,
             })
+        user_objs = User.objects.in_bulk(user_ids) if can_view_full else {}
+        two_factor_map = _resolve_users_two_factor_map(user_objs) if can_view_full else {}
         for item in pageQuery:
-            user_groups = groups_by_user.get(item.get("id"), [])
+            uid = item.get("id")
+            user_groups = groups_by_user.get(uid, [])
             primary = user_groups[0] if user_groups else None
+            enable_2fa, method_names = two_factor_map.get(uid, (False, []))
             items.append({
-                "id": item.get("id"),
+                "id": uid,
                 "userName": item.get("userName"),
                 "realName": item.get("realName"),
-                "email": item.get("email"),
-                "phone": item.get("phone"),
-                "createdAt": item.get("createdAt"),
-                "lastLoginTime": item.get("lastLoginTime"),
-                "lastLoginIP": item.get("lastLoginIP"),
+                "email": item.get("email") if can_view_full else None,
+                "phone": item.get("phone") if can_view_full else None,
+                "createdAt": item.get("createdAt") if can_view_full else None,
+                "lastLoginTime": item.get("lastLoginTime") if can_view_full else None,
+                "lastLoginIP": item.get("lastLoginIP") if can_view_full else None,
                 "groups": user_groups,
                 "groupIds": [g["id"] for g in user_groups],
                 "primaryGroupName": primary["name"] if primary else None,
-                "disable": item.get("disable"),
-                "maxLoginDevices": item.get("maxLoginDevices"),
+                "disable": bool(item.get("disable")),
+                "isNewUser": bool(item.get("isNewUser")) if can_view_full else False,
+                "enable2FA": enable_2fa if can_view_full else False,
+                "twoFactorMethodNames": method_names if can_view_full else [],
+                "maxLoginDevices": item.get("maxLoginDevices") if can_view_full else None,
             })
     default_audit_publisher.write_access_log(
         get_user_id_from_request(req),
@@ -238,6 +493,7 @@ def getUserList(req: HttpRequest):
         f"获取用户列表(搜索条件: {search if search else '无'} 页码: {page} 页大小: {pageSize})"
     )
     return api_success(data={
+        "total": total,
         "maxPage": maxPage,
         "currentPage": page if maxPage == 0 or page <= maxPage else maxPage,
         "list": items
@@ -246,6 +502,14 @@ def getUserList(req: HttpRequest):
 
 @api_permission(PERM_USER_MANAGE)
 def addUser(req: HttpRequest):
+    """创建新用户账户，执行防提权校验并支持默认角色回退。
+
+    Args:
+        req: 包含已校验用户创建数据的 HTTP 请求对象。
+
+    Returns:
+        表示创建成功或校验/授权失败的 HTTP 响应对象。
+    """
     req_json = req.validated_data
     userName = req_json.get("userName", "")
     realName = _normalize_optional_text(req_json.get("realName"))
@@ -356,6 +620,15 @@ def addUser(req: HttpRequest):
 
 @api_permission(PERM_USER_MANAGE)
 def delUser(req: HttpRequest, user_id=None):
+    """在完成二次验证与权限检查后删除指定用户账户。
+
+    Args:
+        req: 携带可选二次验证码与请求载荷的 HTTP 请求对象。
+        user_id: URL 路径中的可选目标用户主键 ID。
+
+    Returns:
+        表示删除成功或失败原因的 HTTP 响应对象。
+    """
     userId = user_id
     code = req.query_params.get("code")
     if not userId or code is None:
@@ -370,9 +643,9 @@ def delUser(req: HttpRequest, user_id=None):
         userId = int(userId)
     except (TypeError, ValueError):
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="参数不完整"))
-    # 二次验证按系统统一非严格 step-up 口径：未绑定操作者免验、已绑定必须
-    # 有效码（空码/缺码在 verify_two_factor 内判失败）。此处不得强制 code
-    # 非空，否则未绑定 2FA 的操作者（含首装 admin）无法删除任何用户。
+    # 二次验证按系统统一非严格 step-up 口径：未绑定操作者免验、已绑定必须提供
+    # 有效码（空码/缺码在 verify_two_factor 内判失败）。此处不得强制 code 非空，
+    # 否则未绑定 2FA 的操作者（含首装 admin）无法删除任何用户。
     if not verify_otp_for_request(req, code):
         return api_fail(message=i18n_text(MSG_OTP_VERIFY_FAILED, fallback="操作验证失败，请检查您的手机令牌"))
     operator_id = get_user_id_from_request(req)
@@ -404,9 +677,9 @@ def delUser(req: HttpRequest, user_id=None):
             "用户管理",
             f"{query.userName}(uid:{query.id})"
         )
-        # 身份事件：删除用户必须广播会话吊销（P1-13），订阅插件据此清理
-        # 该用户的派生状态；与 revoke_all_user_sessions 同事务记录，
-        # 提交后投递（record_user_sessions_revoked 自带 on_commit）。
+        # 身份事件：删除用户必须广播会话吊销（P1-13），订阅插件据此清理派生状态。
+        # 与 revoke_all_user_sessions 在同一事务内记录，提交后投递
+        # （record_user_sessions_revoked 自带 on_commit）。
         record_user_sessions_revoked(
             user_id=query.id,
             reason=UserSessionRevocationEvent.REASON_DELETED,
@@ -420,6 +693,15 @@ def delUser(req: HttpRequest, user_id=None):
 
 @api_permission([PERM_USER_READ, PERM_USER_MANAGE])
 def getUserPermission(req: HttpRequest, user_id=None):
+    """获取指定用户当前的生效权限组列表。
+
+    Args:
+        req: 传入的 HTTP 请求对象。
+        user_id: URL 路径中的可选目标用户主键 ID。
+
+    Returns:
+        包含用户生效权限组与组 ID 列表的 HTTP 响应对象。
+    """
     userId = user_id
     if not userId:
         try:
@@ -441,8 +723,24 @@ def getUserPermission(req: HttpRequest, user_id=None):
     })
 
 
-@api_permission([PERM_USER_READ, PERM_USER_MANAGE])
+@api_permission([
+    PERM_USER_READ,
+    PERM_USER_MANAGE,
+    PERM_PERMISSION_MANAGE,
+    PERM_PERMISSION_INSPECT,
+])
 def getUserInfo(req: HttpRequest, user_id=None):
+    """获取指定用户的详细信息。
+
+    当操作者缺乏完整查看权限时对敏感字段进行脱敏。
+
+    Args:
+        req: 传入的 HTTP 请求对象。
+        user_id: URL 路径中的可选目标用户主键 ID。
+
+    Returns:
+        包含用户档案与权限组元信息的 HTTP 响应对象。
+    """
     userId = user_id
     if not userId:
         req_json = req.validated_data
@@ -452,23 +750,42 @@ def getUserInfo(req: HttpRequest, user_id=None):
     query = get_user_by_id(userId)
     if not query:
         return api_fail(message=i18n_text(MSG_USER_NOT_FOUND, fallback="用户不存在"))
+    can_view_full = _operator_can_view_full_user(req)
     groups = _get_user_groups(query)
+    enable_2fa, method_names = _resolve_user_two_factor_info(query) if can_view_full else (False, [])
     default_audit_publisher.write_access_log(get_user_id_from_request(req), req, "用户管理", f"获取用户信息：{query.userName}(uid:{userId})")
     return api_success(data={
         "id": query.id,
         "userName": query.userName,
         "realName": query.realName,
-        "email": query.email,
-        "phone": query.phone,
+        "email": query.email if can_view_full else None,
+        "phone": query.phone if can_view_full else None,
+        "createdAt": query.createdAt if can_view_full else None,
+        "lastLoginTime": query.lastLoginTime if can_view_full else None,
+        "lastLoginIP": query.lastLoginIP if can_view_full else None,
         "groups": groups,
         "groupIds": [g["id"] for g in groups],
-        "disable": query.disable,
-        "maxLoginDevices": query.maxLoginDevices,
+        "disable": bool(query.disable),
+        "isNewUser": bool(query.isNewUser) if can_view_full else False,
+        "enable2FA": enable_2fa,
+        "twoFactorMethodNames": method_names,
+        "maxLoginDevices": query.maxLoginDevices if can_view_full else None,
     })
 
 
 @api_permission(PERM_USER_MANAGE)
 def setUserInfo(req: HttpRequest, user_id=None):
+    """更新用户资料字段、密码、权限组成员关系或启用状态。
+
+    执行事务锁定、禁用前漂移配置移交、会话吊销、权限天花板校验与事件广播。
+
+    Args:
+        req: 包含已校验更新数据的 HTTP 请求对象。
+        user_id: URL 路径中的可选目标用户主键 ID。
+
+    Returns:
+        包含更新后用户载荷或错误信息的 HTTP 响应对象。
+    """
     req_json = req.validated_data
     userId = user_id or req_json.get("id")
     data = req_json.get("data")
@@ -492,7 +809,7 @@ def setUserInfo(req: HttpRequest, user_id=None):
         if not target_user:
             return api_fail(message=i18n_text(MSG_USER_NOT_FOUND, fallback="用户不存在"))
 
-        # 角色 ID 在后续分支里会反复用到，先取一次缓存下来
+        # 角色 ID 在后续分支中会反复用到，预先缓存一次。
         current_role = _get_user_role(target_user)
         current_role_id = current_role.id if current_role else None
         audit_entries = []
@@ -523,7 +840,8 @@ def setUserInfo(req: HttpRequest, user_id=None):
                 target_user.realName = realName
 
         # 目标账户权限高于当前操作者（含超管、内置账户或持有操作者不具备权限的账户）时，
-        # 不做一刀切全字段拒绝，仅严格拦截可导致接管或锁定的凭据/状态变更（改密、改邮箱、禁用、改角色）。
+        # 不做一刀切全字段拒绝，仅严格拦截可导致接管或锁定的凭据与状态变更
+        # （改密、改邮箱、改手机号、禁用、改角色）。
         target_is_higher_priv = target_user.id != user.id and _target_exceeds_operator(user, target_user)
 
         if "email" in data:
@@ -647,7 +965,7 @@ def setUserInfo(req: HttpRequest, user_id=None):
 
         max_login_devices = data.get("maxLoginDevices")
         if max_login_devices is not None and int(max_login_devices) != target_user.maxLoginDevices:
-            # 缩小设备上限会把高权限账户的现有会话挤出，属于可干扰账户状态。
+            # 缩小设备上限会挤出高权限账户的现有会话，属于可干扰账户状态。
             if target_is_higher_priv and int(max_login_devices) < target_user.maxLoginDevices:
                 default_audit_publisher.write_system_log(2, "用户管理", f"用户{user.userName}({user.id})尝试收紧高权限用户{target_user.userName}({target_user.id})设备上限被拒绝")
                 return api_fail(
@@ -665,14 +983,12 @@ def setUserInfo(req: HttpRequest, user_id=None):
             default_audit_publisher.write_audit(operator_id, action, "用户管理", content)
         if password_to_write:
             write_user_new_password_to_database(target_user, password_to_write)
-            # 管理员已经为该账号设定了密码，用户再登录时不应被强制进入
-            # 首次初始化向导（那里要求重新设置密码）。否则用户刚用这个密码
-            # 登录成功，落地页却要求「再设一次密码」，只能理解成系统出错。
-            # 这里只改内存，函数末尾的 target_user.save() 会一并落库。
+            # 管理员已为该账号设定密码，后续登录不应再强制进入首次初始化向导
+            # （向导会要求重新设置密码）。此处仅改内存，末尾 target_user.save() 一并落库。
             if target_user.isNewUser:
                 target_user.isNewUser = False
-            # 密码被管理员重置：撤销该用户全部会话（当前与既有），并广播
-            # 身份事件（P1-13），订阅插件据此清理派生授权状态。
+            # 管理员重置密码：撤销该用户全部会话（当前与既有），并广播身份事件（P1-13）
+            # 供订阅插件清理派生状态。
             revoke_all_user_sessions(
                 target_user.id,
                 reason=UserLoginDevice.REVOKED_BY_PASSWORD_RESET,
@@ -716,7 +1032,7 @@ def setUserInfo(req: HttpRequest, user_id=None):
                 transaction.on_commit(
                     lambda: _publish_user_event("user.disabled", {"user_id": _uid, "userName": _uname})
                 )
-        # 用户更新事件：事务提交后广播（载荷仅 id/用户名/角色/禁用态，无凭据）。
+        # 用户更新事件：事务提交后广播（载荷仅含 ID/用户名/角色/禁用态，不含凭据）。
         _evt_uid, _evt_uname, _evt_role, _evt_disable = (
             userId, target_user.userName, current_role_id, target_user.disable,
         )
@@ -735,6 +1051,7 @@ def setUserInfo(req: HttpRequest, user_id=None):
         "userName": target_user.userName,
         "realName": target_user.realName,
         "email": target_user.email,
+        "phone": target_user.phone,
         "groups": updated_groups,
         "groupIds": [g["id"] for g in updated_groups],
         "disable": target_user.disable,
@@ -744,6 +1061,17 @@ def setUserInfo(req: HttpRequest, user_id=None):
 
 @api_permission(PERM_USER_SECURITY_MANAGE)
 def resetUserTwoFactor(req: HttpRequest, user_id=None):
+    """解绑目标用户的全部二次验证方式。
+
+    要求操作者通过二次验证，并禁止非超管重置更高权限账户的二次验证设置。
+
+    Args:
+        req: 包含二次验证凭据的 HTTP 请求对象。
+        user_id: 目标用户主键 ID。
+
+    Returns:
+        表示二次验证是否重置成功的 HTTP 响应对象。
+    """
     req_json = req.validated_data or req.data or {}
     code = req_json.get("code") or req_json.get("twoFactorCode") or req.query_params.get("code")
     method = req_json.get("method") or req_json.get("twoFactorMethod") or req.query_params.get("method", "totp")

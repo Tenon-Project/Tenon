@@ -55,20 +55,20 @@ case "$lifecycle_readback" in
         ;;
 esac
 
-if ! rc admin user info tenon "$runtime_access_key" >/dev/null 2>&1; then
-    rc admin user add tenon "$runtime_access_key" "$runtime_secret_key" >/dev/null
+if ! rc admin user info -- tenon "$runtime_access_key" >/dev/null 2>&1; then
+    rc admin user add -- tenon "$runtime_access_key" "$runtime_secret_key" >/dev/null
 fi
-if ! rc admin user info tenon "$backup_access_key" >/dev/null 2>&1; then
-    rc admin user add tenon "$backup_access_key" "$backup_secret_key" >/dev/null
+if ! rc admin user info -- tenon "$backup_access_key" >/dev/null 2>&1; then
+    rc admin user add -- tenon "$backup_access_key" "$backup_secret_key" >/dev/null
 fi
-if ! rc admin user info tenon "$inventory_access_key" >/dev/null 2>&1; then
-    rc admin user add tenon "$inventory_access_key" "$inventory_secret_key" >/dev/null
+if ! rc admin user info -- tenon "$inventory_access_key" >/dev/null 2>&1; then
+    rc admin user add -- tenon "$inventory_access_key" "$inventory_secret_key" >/dev/null
 fi
-if ! rc admin user info tenon "$restore_access_key" >/dev/null 2>&1; then
-    rc admin user add tenon "$restore_access_key" "$restore_secret_key" >/dev/null
+if ! rc admin user info -- tenon "$restore_access_key" >/dev/null 2>&1; then
+    rc admin user add -- tenon "$restore_access_key" "$restore_secret_key" >/dev/null
 fi
-if ! rc admin user info tenon "$lfs_verify_access_key" >/dev/null 2>&1; then
-    rc admin user add tenon "$lfs_verify_access_key" "$lfs_verify_secret_key" >/dev/null
+if ! rc admin user info -- tenon "$lfs_verify_access_key" >/dev/null 2>&1; then
+    rc admin user add -- tenon "$lfs_verify_access_key" "$lfs_verify_secret_key" >/dev/null
 fi
 
 rc admin policy create tenon gitea-runtime /policies/minio-runtime-policy.json >/dev/null
@@ -76,10 +76,10 @@ rc admin policy create tenon gitea-backup-writer /policies/minio-backup-policy.j
 rc admin policy create tenon gitea-inventory-reader /policies/minio-inventory-policy.json >/dev/null
 rc admin policy create tenon gitea-backup-restore /policies/minio-restore-policy.json >/dev/null
 rc admin policy create tenon gitea-lfs-verify /policies/minio-lfs-verify-policy.json >/dev/null
-rc admin policy attach tenon gitea-runtime --user "$runtime_access_key" >/dev/null
-rc admin policy attach tenon gitea-backup-writer --user "$backup_access_key" >/dev/null
-rc admin policy attach tenon gitea-inventory-reader --user "$inventory_access_key" >/dev/null
-rc admin policy attach tenon gitea-backup-restore --user "$restore_access_key" >/dev/null
-rc admin policy attach tenon gitea-lfs-verify --user "$lfs_verify_access_key" >/dev/null
+rc admin policy attach tenon gitea-runtime --user="$runtime_access_key" >/dev/null
+rc admin policy attach tenon gitea-backup-writer --user="$backup_access_key" >/dev/null
+rc admin policy attach tenon gitea-inventory-reader --user="$inventory_access_key" >/dev/null
+rc admin policy attach tenon gitea-backup-restore --user="$restore_access_key" >/dev/null
+rc admin policy attach tenon gitea-lfs-verify --user="$lfs_verify_access_key" >/dev/null
 
 unset runtime_access_key runtime_secret_key backup_access_key backup_secret_key inventory_access_key inventory_secret_key restore_access_key restore_secret_key lfs_verify_access_key lfs_verify_secret_key max_attempts attempt lifecycle_readback

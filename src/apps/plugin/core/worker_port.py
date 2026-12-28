@@ -16,24 +16,8 @@ from src.plugin_sdk.runtime import bind_context, bind_plugin
 MAX_WORKER_HANDLERS_PER_PLUGIN = 64
 
 
-def require_reserved_worker_queue_access(plugin_id: str, queue: object, task_type: object) -> None:
-    """Protect only the new critical queues from plugin-originated flooding.
-
-    Queue keys normalize surrounding whitespace and append colon suffixes for
-    claimed/delayed/coalescing state. Prevent direct writes to those internal
-    keys as well. Existing unrelated queue names retain their prior behavior.
-    """
-    normalized = str(queue or "").strip()
-    allowed = {
-        "workspace-renewals": "training_workspace.runtime_renewal",
-        "workspace-preview-operations": "training_workspace.environment_preview_operation",
-        "workspace-preview-renewals": "training_workspace.environment_preview_renewal",
-    }
-    if normalized in allowed and plugin_id == "training-workspace" and task_type == allowed[normalized]:
-        return
-    reserved = (*allowed, "workspace-previews")
-    if any(normalized == key or normalized.startswith(f"{key}:") for key in reserved):
-        raise PermissionError("Workspace control queue is reserved")
+# Existing internal import path remains compatible.
+from src.apps.plugin.core.dedicated_queue import require_reserved_worker_queue_access
 
 
 class PluginWorkerPortAdapter:

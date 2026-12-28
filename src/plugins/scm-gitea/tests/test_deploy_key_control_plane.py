@@ -277,3 +277,37 @@ def test_malformed_known_hosts_still_rejected_on_construct():
 
     with pytest.raises(ValueError, match="invalid"):
         _service_with_known_hosts("host-not-ed25519 ssh-rsa AAAA")
+
+
+def test_native_training_snapshot_grant_is_read_only_and_purpose_bound(monkeypatch):
+    from datetime import datetime, timezone
+    from backend.services.deploy_key import DeployKeyService
+    from backend.services.deploy_key_control_plane import DeployKeyControlPlane
+    import backend.services.deploy_key_control_plane as scope
+
+    client, store, queued = FakeClient(), FakeStore(), []
+    options = dict(store=store, service=DeployKeyService(client=client, store=store),
+        enqueue_revoke=lambda **kwargs: queued.append(kwargs), audit=lambda *args: None,
+        ssh_known_hosts=KNOWN_HOSTS, training_snapshot=True)
+    with pytest.raises(PermissionError):
+        DeployKeyControlPlane(caller_plugin_id="foreign-plugin", **options)
+    service = DeployKeyControlPlane(caller_plugin_id="training-core", **options)
+    monkeypatch.setattr(scope, "get_actor_user_id", lambda default=None: 42)
+    monkeypatch.setattr(scope, "get_invocation_project_ids", lambda: (PROJECT_ID,))
+    request = _payload(actor={"user_id": 42}, purpose="code_snapshot",
+        access="read", public_key=PUBLIC_KEY_2, expires_at=int(datetime.now(timezone.utc).timestamp())+300)
+    for altered in ({**request, "access": "write"}, {**request, "purpose": "interactive_git"},
+                    {**request, "actor": {"user_id": 43}}, {**request, "project_id": CONSUMER_ID}):
+        with pytest.raises(PermissionError):
+            service.ensure(altered)
+    assert client.calls == [] and queued == []
+    binding = service.ensure(request)
+    assert binding["purpose"] == "code_snapshot" and binding["access"] == "read"
+    assert all(row["owner_plugin_id"] == "training-workspace" and row["read_only"] for row in store.deploy_keys.values())
+    assert any(row["operation"] == "expire" and row["purpose"] == "code_snapshot" and row["read_only"] for row in queued)
+    status = {key: request[key] for key in ("actor", "project_id", "code_repository_id", "consumer_resource_id", "purpose")}
+    assert service.status(status)["state"] == "active"
+    with pytest.raises(PermissionError):
+        service.status({**status, "purpose": "interactive_git"})
+    with pytest.raises(PermissionError):
+        service.revoke({**status, "purpose": "interactive_git", "reason": "probe", "idempotency_key": "wrong-purpose"})

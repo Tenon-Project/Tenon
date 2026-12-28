@@ -39,6 +39,9 @@ class TerminalWsTicketBoundaryTests(BaseTestCase):
             {"kind": "terminal", "host": "10.0.0.50", "port": 22},
             {"kind": "terminal", "encrypted_password": "secret"},
             {"kind": "terminal", "allow_pivot": True},
+            {"kind": "terminal", "password_encrypted": "secret"},
+            {"kind": "terminal", "username": "root"},
+            {"kind": "terminal", "unknown_field": True},
         ):
             resp = self.client.post(
                 f"/api/nodes/{node.uuid}/ws-ticket",

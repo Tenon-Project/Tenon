@@ -10,7 +10,7 @@ from src.apps.agent import repositories as repo
 from src.apps.agent.models import AgentRun,AgentSession,SessionState
 from src.apps.agent.tests.security.test_history_search_api import users,client_for
 
-pytestmark=pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.postgresql]
 
 
 def _postgres_only():

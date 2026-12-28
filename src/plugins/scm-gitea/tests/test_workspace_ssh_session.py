@@ -39,6 +39,7 @@ class FakeClient:
     def __init__(self):
         self.permission = "write"
         self.keys = [{"id": 1, "title": "personal key", "key": public_key(1)}]
+        self.foreign_keys = []
         self.post_count = 0
         self.next_id = 2
 
@@ -47,6 +48,8 @@ class FakeClient:
             return {"permission": self.permission, "user": {"login": "sm-u-17", "id": 123}}
         if method == "GET" and endpoint == "/users/sm-u-17/keys":
             return list(self.keys)
+        if method == "GET" and endpoint == "/users/sm-u-18/keys":
+            return list(self.foreign_keys)
         if method == "POST" and endpoint == "/admin/users/sm-u-17/keys":
             row = {"id": self.next_id, **json}
             self.next_id += 1
@@ -143,3 +146,23 @@ def test_unit_scoped_team_requires_actual_membership_code_permission_and_repo_as
             authorize_workspace_repository(client, store, **args)
         actual[field]=former
     assert client.post_count==0
+
+
+def test_editor_and_workspace_session_keys_have_separate_signed_revocation_scope():
+    service, client, _, options = fixture()
+    workspace = service.issue(**options)
+    editor = service.issue(**{**options, "caller": "training-core", "request_id": str(uuid4()), "public_key": public_key(4)})
+    assert workspace["title"].startswith("tenon-ws-v1-")
+    assert editor["title"].startswith("tenon-editor-v1-")
+    with pytest.raises(PermissionError):
+        service.revoke(caller="training-workspace", user_id=17, key_id=editor["key_id"], title=editor["title"])
+    with pytest.raises(PermissionError):
+        service.revoke(caller="training-core", user_id=17, key_id=workspace["key_id"], title=workspace["title"])
+    # Ordinary absence is idempotent. A forged copy of the other user's
+    # signed title in the wrong account must also fail signature verification.
+    service.revoke(caller="training-core", user_id=18, key_id=editor["key_id"], title=editor["title"])
+    client.foreign_keys = [dict(key) for key in client.keys if key["id"] == editor["key_id"]]
+    with pytest.raises(PermissionError):
+        service.revoke(caller="training-core", user_id=18, key_id=editor["key_id"], title=editor["title"])
+    service.revoke(caller="training-core", user_id=17, key_id=editor["key_id"], title=editor["title"])
+    assert {key["id"] for key in client.keys} == {1, workspace["key_id"]}

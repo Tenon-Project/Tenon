@@ -473,9 +473,24 @@ class BasePlugin(ABC):
         """注销本插件先前注册的插件间 API。"""
         self.context.registry.unregister_plugin_api(self.plugin_id, name)
 
+    def _has_declared_private_bulk(self, plugin_id: str, api_name: str) -> bool:
+        """Only the host registry's declared private-bulk check can waive plugin.api."""
+        try:
+            check = self.context.registry._private_bulk_declared
+        except AttributeError:
+            return False
+        return bool(check(plugin_id, api_name))
+
+    def _explicit_plugin_capabilities(self):
+        """Preserve the empty capability default for an unbound plugin instance."""
+        try:
+            return self._permissions
+        except AttributeError:
+            return ()
+
     def call_plugin_api(self, plugin_id: str, api_name: str, *args, **kwargs):
         """调用依赖插件暴露的 API（需要 plugin.api 权限，且 manifest.dependencies 已声明目标插件）。"""
-        if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
+        if not BasePlugin._has_declared_private_bulk(self, plugin_id, api_name):
             BasePlugin._require_permission(self, 'plugin.api')
         return self.context.registry.call_plugin_api(self.plugin_id, plugin_id, api_name, *args, **kwargs)
 
@@ -489,7 +504,7 @@ class BasePlugin(ABC):
         **kwargs,
     ):
         """携带委托引用调用依赖插件 API：注册表校验委托关系与预期用途后放行。"""
-        if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
+        if not BasePlugin._has_declared_private_bulk(self, plugin_id, api_name):
             BasePlugin._require_permission(self, 'plugin.api')
         return self.context.registry.call_plugin_api_delegated(
             self.plugin_id,
@@ -503,7 +518,7 @@ class BasePlugin(ABC):
 
     async def call_plugin_api_async(self, plugin_id: str, api_name: str, *args, **kwargs):
         """异步调用依赖插件暴露的 API（需要 plugin.api 权限）。"""
-        if not getattr(getattr(getattr(self,'context',None),'registry',None),'_private_bulk_declared',lambda *_:False)(plugin_id,api_name):
+        if not BasePlugin._has_declared_private_bulk(self, plugin_id, api_name):
             BasePlugin._require_permission(self, 'plugin.api')
         return await self.context.registry.call_plugin_api_async(
             self.plugin_id,
@@ -1171,7 +1186,7 @@ class BasePlugin(ABC):
             self.plugin_id,
             group_id,
             "cluster.group.read",
-            plugin_capabilities=getattr(self, "_permissions", ()),
+            plugin_capabilities=BasePlugin._explicit_plugin_capabilities(self),
             background_capability="group.read",
         )
         return get_node_group_by_id(group_id)
@@ -1184,7 +1199,7 @@ class BasePlugin(ABC):
         qs = PluginResourceGuard.filter_visible_groups(
             self.plugin_id,
             "cluster.group.read",
-            plugin_capabilities=getattr(self, "_permissions", ()),
+            plugin_capabilities=BasePlugin._explicit_plugin_capabilities(self),
             background_capability="group.read",
         )
         if search:
@@ -1215,7 +1230,7 @@ class BasePlugin(ABC):
             self.plugin_id,
             group_id,
             "cluster.group.read",
-            plugin_capabilities=getattr(self, "_permissions", ()),
+            plugin_capabilities=BasePlugin._explicit_plugin_capabilities(self),
             background_capability="group.read",
         )
         group = get_node_group_by_id(group_id)
@@ -1224,7 +1239,7 @@ class BasePlugin(ABC):
         visible_qs = PluginResourceGuard.filter_visible_nodes(
             self.plugin_id,
             "node.view",
-            plugin_capabilities=getattr(self, "_permissions", ()),
+            plugin_capabilities=BasePlugin._explicit_plugin_capabilities(self),
             background_capability="group.read",
         )
         visible_uuids = set(visible_qs.values_list("uuid", flat=True))

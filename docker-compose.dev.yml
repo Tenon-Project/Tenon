@@ -129,6 +129,11 @@ services:
     environment: &tenon_dev_environment
       DEBUG: 'True'
       DJANGO_SETTINGS_MODULE: 'Tenon.settings'
+      # Operator-reviewed grant receipt; shared by Panel, Worker and Scheduler.
+      TENON_HOST_GRANT_POLICY_REQUIRED: '${TENON_HOST_GRANT_POLICY_REQUIRED:-0}'
+      TENON_HOST_GRANT_POLICY_INSTALLATION_ID: '${TENON_HOST_GRANT_POLICY_INSTALLATION_ID:-}'
+      TENON_HOST_GRANT_POLICY_SHA256: '${TENON_HOST_GRANT_POLICY_SHA256:-}'
+      TENON_HOST_GRANT_POLICY_RELEASE_SHA256: '${TENON_HOST_GRANT_POLICY_RELEASE_SHA256:-}'
       DATABASE_URL: 'postgres://Tenon:Tenon@postgres:5432/sm_sys_data'
       REDIS_URL: 'redis://redis:6379'
       S3_ENDPOINT: 'rustfs:9000'

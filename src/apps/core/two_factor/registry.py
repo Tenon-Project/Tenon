@@ -149,6 +149,42 @@ class TwoFactorRegistry:
             "enrollment_checked": enrollment_checked,
         }
 
+    def batch_user_methods(
+        self,
+        users_with_payloads: list[tuple[int, dict[str, Any]]],
+    ) -> dict[int, list[dict[str, Any]]]:
+        """批量查询多用户已绑定二次验证方式，复用全局配置与服务商清单。"""
+        result: dict[int, list[dict[str, Any]]] = {uid: [] for uid, _ in users_with_payloads}
+        if not users_with_payloads or not self._is_enabled():
+            return result
+        ready_providers = self._ready_providers()
+        if not ready_providers:
+            return result
+
+        from src.apps.plugin.core.invocation import InvocationContextManager, create_invocation_context
+
+        public_providers = [(provider, self._public_provider(provider)) for provider in ready_providers]
+        for uid, payload in users_with_payloads:
+            if not isinstance(uid, int) or uid <= 0:
+                continue
+            invocation = create_invocation_context(
+                caller_plugin_id="system",
+                target_plugin_id="two-factor",
+                capability="plugin.hook",
+                callable_name="user_state",
+                actor_user_id=uid,
+            )
+            with InvocationContextManager(invocation):
+                bound_methods = result[uid]
+                for provider, public_base in public_providers:
+                    state = self._provider_user_state(provider, payload)
+                    if isinstance(state, dict) and state.get("bound"):
+                        method = dict(public_base)
+                        method.update(state.get("method") or {})
+                        method["bound"] = True
+                        bound_methods.append(method)
+        return result
+
     def invoke_for_user(
         self, hook_name: str, payload: dict[str, Any], *, actor_user_id: int | None,
     ) -> dict[str, Any] | None:

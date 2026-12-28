@@ -1,13 +1,12 @@
 """S3 存储降级的本地文件系统后端。
 
-路径布局：``<S3.LOCAL_ROOT>/<bucket>/<object_key>``（默认根
-``data/objectstore``）。安全约束：
-- 对象键拒绝 ``..``、绝对路径与空段，解析后的真实路径必须保持在
-  bucket 根内（防路径穿越）；
-- 符号链接逃逸由 ``Path.resolve()`` 前缀校验拦截；
-- 所有写入原子落盘（临时文件 + rename），避免半成品对象被读到。
+路径布局：``<S3.LOCAL_ROOT>/<bucket>/<object_key>``（默认根 ``data/objectstore``）。
+安全约束：
+- 对象键拒绝 ``..``、绝对路径与空段，解析后的真实路径必须保持在 bucket 根内，防止路径穿越；
+- 通过逐段符号链接检查拦截符号链接逃逸；
+- 所有写入采用原子落盘（临时文件 + ``os.replace``），避免读取到半成品对象。
 
-降级恢复后由 ``apps.s3_storage.recovery`` 迁回 S3。
+降级恢复后由 ``apps.s3_storage.recovery`` 将对象迁回 S3。
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Iterable, Iterator
 
-# 单次复制/哈希的分块大小（1 MiB）。
+# 单次复制或哈希的分块大小（1 MiB）。
 _CHUNK_SIZE = 1024 * 1024
 _TEMP_NAME = re.compile(r"\..+\.tmp-\d+-[0-9a-f]{8}\Z")
 
@@ -34,7 +33,7 @@ class LocalStorageError(Exception):
 
 @dataclass(frozen=True)
 class LocalObjectInfo:
-    """本地对象元信息。"""
+    """本地对象的元数据快照。"""
 
     size: int
     sha256: str
@@ -43,11 +42,14 @@ class LocalObjectInfo:
 
 
 def local_root() -> Path:
-    """本地存储根目录（绝对化，相对路径基于项目 BASE_DIR）。
+    """返回绝对化的本地存储根目录（相对路径基于 BASE_DIR）。
 
-    优先级：数据库设置（``storage.object_local_root``）→ 环境变量
-    ``S3_LOCAL_ROOT`` → ``data/objectstore``。每次调用都重新读取，因此
-    运维在界面上修改后无需重启进程。
+    优先级：数据库设置（``storage.object_local_root``）-> 环境变量
+    ``S3_LOCAL_ROOT`` -> ``data/objectstore``。每次调用都会重新读取，使界面
+    修改无需重启进程即可生效。
+
+    Returns:
+        Path: 当前本地对象存储根目录的绝对路径。
     """
     from django.conf import settings
 
@@ -56,7 +58,7 @@ def local_root() -> Path:
         from src.apps.node_manager.services.storage_settings import storage_settings
 
         configured = str(storage_settings().get("object_local_root") or "").strip()
-    except Exception as error:  # noqa: BLE001 - 设置不可读必须留痕而不是静默吞掉
+    except Exception as error:  # noqa: BLE001 - 设置不可读时必须记录日志而不是静默吞掉。
         from src.util.logger import Log
 
         Log.warning(f"读取对象存储根目录设置失败，回退环境变量: {type(error).__name__}: {error}")
@@ -70,7 +72,17 @@ def local_root() -> Path:
 
 
 def _bucket_root(bucket: str) -> Path:
-    """bucket 根目录；bucket 名做基本清洗。"""
+    """返回经过校验的存储桶根目录。
+
+    Args:
+        bucket: 待校验和解析的存储桶名称。
+
+    Returns:
+        Path: ``local_root()`` 下对应的存储桶目录路径。
+
+    Raises:
+        LocalStorageError: 存储桶名称非法或指向符号链接时抛出。
+    """
     safe_bucket = str(bucket or '').strip()
     if not safe_bucket or safe_bucket.startswith('.') or any(token in safe_bucket for token in ('..', '/', '\\', '\x00')):
         raise LocalStorageError(f"非法 bucket 名: {bucket!r}")
@@ -81,10 +93,17 @@ def _bucket_root(bucket: str) -> Path:
 
 
 def _resolve_object_path(bucket: str, object_key: str) -> Path:
-    """把对象键解析为本地路径，并校验不逃逸出 bucket 根。
+    """将对象键解析为本地路径，并确保不逃逸出存储桶根目录。
+
+    Args:
+        bucket: 存储桶名称。
+        object_key: 以正斜杠分隔的相对对象键。
+
+    Returns:
+        Path: 经过校验的本地对象文件路径。
 
     Raises:
-        LocalStorageError: 对象键非法或解析后越界。
+        LocalStorageError: 对象键非法或路径包含符号链接时抛出。
     """
     key = str(object_key or '')
     parts = key.split('/')
@@ -99,18 +118,17 @@ def _resolve_object_path(bucket: str, object_key: str) -> Path:
 
 
 def _has_no_symlink_segments(root: Path, relative: Path) -> bool:
-    """``root / relative`` 的**每一段**都不是符号链接。
+    """检查 ``root / relative`` 的每一段路径均不是符号链接。
 
-    只检查最后一段是不够的：中间目录若是软链，写入/删除会顺着它跑到根之外
-    去（审查者实测：读取拒绝、删除却成功并删掉了根外的保护文件）。读、删、
-    前缀删都必须用同一段校验。
+    仅检查末端段不足以防止逃逸：中间目录若为符号链接，写入或删除会顺着它
+    越界。读取、删除和前缀删除必须共用本校验。
 
     Args:
         root: 候选根目录。
-        relative: 相对该根的路径。
+        relative: 相对该根目录的路径。
 
     Returns:
-        bool: True 表示路径全程没有符号链接。
+        bool: 路径全程不包含符号链接时返回 ``True``。
     """
     probe = root
     for part in relative.parts:
@@ -124,26 +142,29 @@ def _has_no_symlink_segments(root: Path, relative: Path) -> bool:
 
 
 def _resolve_readable_object_path(bucket: str, object_key: str) -> Path:
-    """解析读路径；当前根没有该对象时回退到历史根。
+    """解析可读对象路径；当前根不存在时回退至历史根目录。
 
-    切换 ``object_local_root`` 后旧对象落在旧根，若只读新根，已存在的对象
-    会表现为"凭空消失"。回退顺序：当前根 → 最近一次切换的旧根 → 环境变量
-    指向的根。只读回退，写入永远只落当前根，避免两个根各留半份数据。
+    切换 ``object_local_root`` 后旧对象仍留在历史根目录中。回退顺序：当前根 ->
+    持久化历史根 -> Redis 缓存 -> 环境变量。仅读取回退，写入始终落当前根。
+
+    Args:
+        bucket: 存储桶名称。
+        object_key: 待定位的对象键。
+
+    Returns:
+        Path: 已存在的对象路径（当前根或历史根），若均不存在则返回主路径。
     """
     primary = _resolve_object_path(bucket, object_key)
     if primary.exists():
         return primary
-    # primary 已经包含 bucket 段（local_root()/<bucket>/<key>），相对化后
-    # 必须直接拼到历史根上；再补一次 bucket 会得到 <root>/<bucket>/<bucket>/<key>，
-    # 回退永远命中不了。
+    # primary 已包含 bucket 段（local_root()/<bucket>/<key>），相对化后直接拼接至历史根避免重复。
     try:
         relative = primary.relative_to(local_root())
     except ValueError:
         return primary
     for candidate_root in _fallback_read_roots():
         candidate = candidate_root / relative
-        # 历史根同样要逐段拒绝符号链接：否则攻击者只要在旧根里放一个
-        # 指向任意位置的软链，就能借"回退读取"绕开当前的路径约束。
+        # 历史根同样逐段拒绝符号链接，防止借回退读取绕过路径约束。
         if not _has_no_symlink_segments(candidate_root, relative):
             continue
         if candidate.is_file():
@@ -152,17 +173,18 @@ def _resolve_readable_object_path(bucket: str, object_key: str) -> Path:
 
 
 _PREVIOUS_ROOT_CACHE_KEY = "s3_local_root_previous"
-#: 历史根的**持久化**文件名。放在项目数据目录而不是当前根的父目录：根可以
-#: 换到任意父目录（A→B→C 跨父目录），把历史写在"当前根的父目录"里等于
-#: 每次换父目录就丢一次历史，旧对象再也读不到。
+#: 历史根目录持久化文件名。固定置于项目数据目录，避免跨父目录切换（A->B->C）丢失历史。
 _ROOT_HISTORY_FILENAME = ".object_root_history.json"
-#: 历史根保留上限。旧根过多会让每次读都做多次目录探测；保留最近的若干个
-#: 足够覆盖"刚切换过去、旧对象还没回迁完"的真实窗口。
+#: 历史根目录保留上限，控制每次读取时的目录探测开销。
 _ROOT_HISTORY_LIMIT = 5
 
 
 def _history_file() -> Path:
-    """历史根文件路径：固定在项目数据目录，与当前根位置无关。"""
+    """返回位于 ``BASE_DIR/data`` 下的历史根目录持久化文件路径。
+
+    Returns:
+        Path: 历史根目录 JSON 文件的绝对路径。
+    """
     from django.conf import settings
 
     base = Path(settings.BASE_DIR) / "data"
@@ -170,19 +192,25 @@ def _history_file() -> Path:
 
 
 def _persisted_root_history() -> tuple[str, ...]:
-    """读取持久化的历史根列表；读不到返回空。
+    """读取持久化的历史根目录列表，并合并兼容旧位置的历史文件。
 
-    与 Redis 的分工：Redis 是**缓存**，容器重启或清缓存就没了；历史根必须
-    落在磁盘上，否则 A→B→C 之后 A 的对象再也读不到（文件其实一直都在）。
+    Redis 属于易失缓存，容器重启或清缓存会丢失，因此历史根必须落盘；旧版本
+    将文件保存在当前根的父目录，升级后需合并去重两处内容。
 
-    **升级兼容**：旧版本把历史文件写在"当前根的父目录"，本版本固定在
-    ``BASE_DIR/data``。升级后若只读新位置，旧部署的历史会整体失效——磁盘上
-    的对象还在，却因为读不到历史根而表现为"凭空消失"（Codex 第 34 轮
-    33-03）。因此新位置为空时回退读旧位置，两者合并去重。
+    Returns:
+        tuple[str, ...]: 去重后的历史根目录路径元组，最近切换的排在最前。
     """
     import json
 
     def _load(path: Path) -> tuple[str, ...]:
+        """从磁盘加载包含非空根目录路径的 JSON 列表。
+
+        Args:
+            path: 待读取的历史文件路径。
+
+        Returns:
+            tuple[str, ...]: 解析出的根目录路径元组；读取失败或格式非法时返回空元组。
+        """
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -200,19 +228,24 @@ def _persisted_root_history() -> tuple[str, ...]:
 
 
 def _legacy_history_file() -> Path:
-    """旧版本的历史文件位置（当前根的父目录）；仅用于升级兼容读取。"""
+    """返回旧版本历史文件位置（当前根父目录），仅用于升级兼容读取。
+
+    Returns:
+        Path: 旧版历史文件路径；无法解析当前根时返回 ``Path('/nonexistent')``。
+    """
     try:
         return local_root().parent / _ROOT_HISTORY_FILENAME
-    except Exception:  # noqa: BLE001 - 根不可解析时没有旧位置可读
+    except Exception:  # noqa: BLE001 - 根不可解析时无旧位置可读。
         return Path("/nonexistent")
 
 
 def record_previous_root(previous: str) -> None:
-    """记录本次切换前的根目录，供读路径回退。
+    """记录切换前的存储根目录，供跨进程回退读取使用。
 
-    必须**同时**落磁盘历史与 Redis：本地对象存储由 panel / worker / scheduler
-    多个进程共用，只写进程内属性时其它进程看不到；只写 Redis 时清缓存或
-    容器重启就丢失历史，多次切换后旧对象永远读不到。
+    同时写入磁盘历史文件（耐重启与清缓存）和 Redis（供 panel/worker/scheduler 共享）。
+
+    Args:
+        previous: 切换前的 ``object_local_root`` 路径字符串。
     """
     import json
 
@@ -238,45 +271,45 @@ def record_previous_root(previous: str) -> None:
         Log.warning(f"持久化对象存储历史根失败: {type(error).__name__}: {error}")
     try:
         cache.set(_PREVIOUS_ROOT_CACHE_KEY, normalized, timeout=None)
-    except Exception as error:  # noqa: BLE001 - 缓存不可用时只影响回退速度
+    except Exception as error:  # noqa: BLE001 - 缓存失败仅影响回退读取速度。
         from src.util.logger import Log
 
         Log.warning(f"记录对象存储旧根失败: {type(error).__name__}: {error}")
 
 
 def is_temporary_object_key(object_key: str) -> bool:
-    """对象键是否指向本模块的内部临时上传文件。
+    """判断对象键是否指向本模块的内部临时上传文件。
 
-    临时文件不是对象：批量枚举（含历史根）必须用同一套规则过滤，否则会把
-    ``.x.tmp-1-abcd1234`` 当成真实对象去删并报"删除失败"。
+    临时文件不是正式对象，批量枚举（含历史根）必须统一过滤，避免将其误报为删除失败。
 
     Args:
-        object_key: 对象键或路径片段。
+        object_key: 待检查的对象键或路径片段。
 
     Returns:
-        bool: True 表示是临时文件。
+        bool: 任意路径段匹配临时上传文件命名规则时返回 ``True``。
     """
     return any(_TEMP_NAME.fullmatch(part) for part in Path(object_key).parts)
 
 
 def historical_read_roots() -> tuple[Path, ...]:
-    """历史根目录列表（公开入口，供业务层枚举跨根对象）。
+    """返回实际存在的历史根目录列表，供业务层跨根枚举使用。
 
-    业务层的批量删除必须同时覆盖历史根，否则"历史根独有的对象"读得到却
-    删不掉。内部实现见 ``_fallback_read_roots``。
+    批量删除也应检查历史根，确保仅存在于旧根中的对象能够被清理。
 
     Returns:
-        tuple[Path, ...]: 不含当前根、只保留真实存在目录的历史根。
+        tuple[Path, ...]: 不含当前根且实际存在的历史根目录元组。
     """
     return _fallback_read_roots()
 
 
 def _fallback_read_roots() -> tuple[Path, ...]:
-    """历史根目录列表；不含当前根，且只保留真实存在的目录。
+    """按回退优先级返回实际存在的历史根目录列表。
 
-    顺序：磁盘历史（最近优先）→ Redis 缓存 → 环境变量。任何一条都不可
-    省略：磁盘覆盖容器重启与清缓存，缓存覆盖磁盘短暂不可读，环境变量覆盖
-    "从未切换过但升级时改了 S3_LOCAL_ROOT"的场景。
+    顺序：磁盘历史（最近优先）-> Redis 缓存 -> 环境变量 ``S3_LOCAL_ROOT``。
+    磁盘覆盖重启与清缓存，缓存覆盖磁盘短暂不可读，环境变量覆盖未登记历史的升级场景。
+
+    Returns:
+        tuple[Path, ...]: 与 ``local_root()`` 不同且真实存在的历史根目录元组。
     """
     from django.conf import settings
 
@@ -284,6 +317,11 @@ def _fallback_read_roots() -> tuple[Path, ...]:
     candidates: list[str] = []
 
     def _add(value: str) -> None:
+        """向 ``candidates`` 追加非空且不重复的候选根目录字符串。
+
+        Args:
+            value: 候选根目录路径字符串。
+        """
         text = str(value or "").strip()
         if text and text not in candidates:
             candidates.append(text)
@@ -294,7 +332,7 @@ def _fallback_read_roots() -> tuple[Path, ...]:
         from django.core.cache import cache
 
         _add(str(cache.get(_PREVIOUS_ROOT_CACHE_KEY) or ""))
-    except Exception:  # noqa: BLE001 - 缓存不可用时没有缓存层历史
+    except Exception:  # noqa: BLE001 - 缓存不可用时忽略缓存层历史。
         pass
     _add(str(os.getenv("S3_LOCAL_ROOT") or ""))
 
@@ -310,7 +348,18 @@ def _fallback_read_roots() -> tuple[Path, ...]:
 
 @contextmanager
 def object_lock(bucket: str, key: str) -> Iterator[None]:
-    """在共享本地卷上串行化同一对象的写入、删除和回迁。"""
+    """在共享本地卷上串行化同一对象的写入、删除和回迁。
+
+    Args:
+        bucket: 存储桶名称。
+        key: 对象键。
+
+    Yields:
+        None: 持有文件排他锁期间将控制权交给调用方。
+
+    Raises:
+        LocalStorageError: 锁目录为符号链接时抛出。
+    """
     directory = local_root() / '.locks'
     if directory.is_symlink():
         raise LocalStorageError('对象锁目录不允许使用符号链接')
@@ -322,7 +371,20 @@ def object_lock(bucket: str, key: str) -> Iterator[None]:
 
 
 def put_bytes(bucket: str, object_key: str, data: bytes, content_type: str = 'application/octet-stream') -> LocalObjectInfo:
-    """写入字节数据（原子落盘）。"""
+    """将原始字节原子写入本地对象。
+
+    Args:
+        bucket: 目标存储桶名称。
+        object_key: 目标对象键。
+        data: 待写入的原始字节内容。
+        content_type: 记录在返回元数据中的 MIME 类型。
+
+    Returns:
+        LocalObjectInfo: 包含大小、SHA-256 摘要和 MIME 类型的对象元数据。
+
+    Raises:
+        LocalStorageError: 路径校验失败或写入磁盘抛出 ``OSError`` 时抛出。
+    """
     target = _resolve_object_path(bucket, object_key)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
@@ -338,7 +400,20 @@ def put_bytes(bucket: str, object_key: str, data: bytes, content_type: str = 'ap
 
 
 def put_file(bucket: str, object_key: str, local_path: str, content_type: str = 'application/octet-stream') -> LocalObjectInfo:
-    """从本地文件写入（流式，不把大文件读进内存）。"""
+    """以流式读取方式将本地文件原子写入对象存储。
+
+    Args:
+        bucket: 目标存储桶名称。
+        object_key: 目标对象键。
+        local_path: 磁盘上的源文件路径。
+        content_type: 记录在返回元数据中的 MIME 类型。
+
+    Returns:
+        LocalObjectInfo: 包含大小、SHA-256 摘要和 MIME 类型的对象元数据。
+
+    Raises:
+        LocalStorageError: 源文件不存在、路径校验失败或 IO 异常时抛出。
+    """
     source = Path(local_path)
     if not source.is_file():
         raise LocalStorageError(f"源文件不存在: {local_path}")
@@ -365,7 +440,7 @@ def put_file(bucket: str, object_key: str, local_path: str, content_type: str = 
 
 
 class UploadLimitExceeded(Exception):
-    """流式上传累计字节超过票据大小上限。"""
+    """流式上传累计字节数超过票据大小上限时抛出的异常。"""
 
 
 def put_stream(
@@ -376,16 +451,21 @@ def put_stream(
     max_size: int = 0,
     content_type: str = 'application/octet-stream',
 ) -> LocalObjectInfo:
-    """流式写入（分块落盘，不全量入内存）。
+    """分块流式原子写入对象，避免将整份对象缓冲进内存。
 
     Args:
-        chunks: 输入块迭代器（如 Django 请求体迭代）。
-        max_size: 大小上限（字节）；0 表示不限制。超限抛
-            ``UploadLimitExceeded`` 并删除临时文件。
-        content_type: MIME 类型。
+        bucket: 目标存储桶名称。
+        object_key: 目标对象键。
+        chunks: 输入字节块迭代器（如 Django 请求体流）。
+        max_size: 允许的最大字节数；``0`` 表示不限制。
+        content_type: 记录在返回元数据中的 MIME 类型。
 
     Returns:
-        LocalObjectInfo: 大小与 SHA-256。
+        LocalObjectInfo: 包含大小、SHA-256 摘要和 MIME 类型的对象元数据。
+
+    Raises:
+        UploadLimitExceeded: 累计写入字节超过 ``max_size`` 时抛出。
+        LocalStorageError: 路径校验失败或写入磁盘抛出 ``OSError`` 时抛出。
     """
     target = _resolve_object_path(bucket, object_key)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -416,10 +496,19 @@ def put_stream(
 
 
 def open_read(bucket: str, object_key: str, offset: int = 0, length: int = 0) -> BinaryIO:
-    """打开对象读取流；不存在抛 FileNotFoundError。
+    """打开对象读取流，可按偏移量与长度限定读取区间。
 
-    ``offset`` / ``length`` 支持按区间读取，用于归档打包顺序消费大对象。
-    未指定时退化为整对象读取。
+    Args:
+        bucket: 存储桶名称。
+        object_key: 对象键。
+        offset: 对象内起始字节偏移量。
+        length: 最多读取的字节数；``0`` 表示读取至 EOF。
+
+    Returns:
+        BinaryIO: 文件句柄或限定为 ``length`` 字节的读取包装对象。
+
+    Raises:
+        FileNotFoundError: 当前根及历史根中均不存在该对象时抛出。
     """
     target = _resolve_readable_object_path(bucket, object_key)
     if not target.is_file():
@@ -431,13 +520,27 @@ def open_read(bucket: str, object_key: str, offset: int = 0, length: int = 0) ->
         return handle
 
     class _BoundedReader:
-        """把底层文件句柄限制在前 length 字节内的读取包装。"""
+        """将底层二进制句柄的读取总量限制在 ``limit`` 字节内的包装类。"""
 
         def __init__(self, source: BinaryIO, limit: int) -> None:
+            """初始化有界读取包装器。
+
+            Args:
+                source: 已打开的底层二进制文件句柄。
+                limit: 允许读取的最大字节数。
+            """
             self._source = source
             self._remaining = max(0, int(limit))
 
         def read(self, size: int = -1) -> bytes:
+            """读取最多 ``size`` 字节且不超过剩余上限。
+
+            Args:
+                size: 请求读取的字节数；负值或 ``None`` 表示读取全部剩余字节。
+
+            Returns:
+                bytes: 从底层流读取的字节；耗尽时返回空字节串。
+            """
             if self._remaining <= 0:
                 return b''
             want = self._remaining if size is None or size < 0 else min(size, self._remaining)
@@ -446,22 +549,43 @@ def open_read(bucket: str, object_key: str, offset: int = 0, length: int = 0) ->
             return data
 
         def readable(self) -> bool:
+            """声明该包装器支持读取。
+
+            Returns:
+                bool: 恒返回 ``True``。
+            """
             return True
 
         def close(self) -> None:
+            """关闭底层二进制文件句柄。"""
             self._source.close()
 
         def __enter__(self):
+            """进入上下文管理器并返回当前读取器。
+
+            Returns:
+                _BoundedReader: 当前读取器实例。
+            """
             return self
 
         def __exit__(self, *args) -> None:
+            """退出上下文管理器并关闭底层句柄。"""
             self.close()
 
     return _BoundedReader(handle, length)
 
 
 def read_bytes(bucket: str, object_key: str, max_bytes: int = 1024 * 1024) -> bytes | None:
-    """读取小对象；超过 max_bytes 返回 None（与 s3Utils 语义一致）。"""
+    """将小对象读入内存；对象不存在或超过上限时返回 ``None``。
+
+    Args:
+        bucket: 存储桶名称。
+        object_key: 对象键。
+        max_bytes: 允许读入内存的最大字节数。
+
+    Returns:
+        bytes | None: 原始对象字节；缺失或超过 ``max_bytes`` 时返回 ``None``。
+    """
     target = _resolve_readable_object_path(bucket, object_key)
     if not target.is_file():
         return None
@@ -471,7 +595,16 @@ def read_bytes(bucket: str, object_key: str, max_bytes: int = 1024 * 1024) -> by
 
 
 def stat(bucket: str, object_key: str, *, hash_contents: bool = True) -> LocalObjectInfo | None:
-    """对象元信息；不存在返回 None。"""
+    """返回本地对象元数据；对象不存在时返回 ``None``。
+
+    Args:
+        bucket: 存储桶名称。
+        object_key: 对象键。
+        hash_contents: 是否计算文件内容的 SHA-256 摘要。
+
+    Returns:
+        LocalObjectInfo | None: 对象元数据；不存在时返回 ``None``。
+    """
     target = _resolve_readable_object_path(bucket, object_key)
     if not target.is_file():
         return None
@@ -486,7 +619,15 @@ def stat(bucket: str, object_key: str, *, hash_contents: bool = True) -> LocalOb
 
 
 def exists(bucket: str, object_key: str) -> bool:
-    """对象是否存在（含历史根回退）。"""
+    """检查当前根或历史根中是否存在指定对象。
+
+    Args:
+        bucket: 存储桶名称。
+        object_key: 对象键。
+
+    Returns:
+        bool: 存在可读对象文件时返回 ``True``，否则返回 ``False``。
+    """
     try:
         target = _resolve_readable_object_path(bucket, object_key)
     except LocalStorageError:
@@ -495,19 +636,20 @@ def exists(bucket: str, object_key: str) -> bool:
 
 
 def delete(bucket: str, object_key: str) -> bool:
-    """删除对象；不存在返回 False。
+    """从当前根与全部历史根中删除对象。
 
-    历史根里的对象也要删：读路径会在当前根找不到时回退到历史根，若删除只
-    看当前根，那些对象会"读得到却删不掉"——过期清理永远收不了尾，旧数据
-    永久残留。
+    同步清理历史副本可防止回退读取使已删除对象重新可见；历史副本删除失败时
+    抛出 ``LocalStorageError`` 以便调用方重试或告警。
 
-    **历史副本删除失败必须报错**：若只删掉当前副本、历史副本因权限/IO 失败
-    残留并返回 True，随后的读取会回退到历史根，把"已删除"的对象重新读出来
-    ——调用方以为删干净了，实际上旧版本复活了。这里把失败变成异常，让调用方
-    能重试或明确告警。
+    Args:
+        bucket: 存储桶名称。
+        object_key: 对象键。
+
+    Returns:
+        bool: 至少删除了一份副本时返回 ``True``；均不存在时返回 ``False``。
 
     Raises:
-        LocalStorageError: 存在历史副本但未能全部删除。
+        LocalStorageError: 存在历史副本但未能全部删除时抛出。
     """
     removed = False
     failed: list[str] = []
@@ -522,7 +664,7 @@ def delete(bucket: str, object_key: str) -> bool:
         return removed
     for candidate_root in _fallback_read_roots():
         historical = candidate_root / relative
-        # 与读路径共用逐段校验：中间目录是软链时删除会跑到根外去。
+        # 与读路径共用逐段符号链接校验，避免删除越界至根目录外。
         if not _has_no_symlink_segments(candidate_root, relative):
             continue
         try:
@@ -542,7 +684,16 @@ def delete(bucket: str, object_key: str) -> bool:
 
 
 def copy(bucket: str, source_key: str, target_key: str) -> bool:
-    """bucket 内复制对象（保元数据）。"""
+    """在同一个存储桶内通过流式读写复制对象。
+
+    Args:
+        bucket: 存储桶名称。
+        source_key: 源对象键。
+        target_key: 目标对象键。
+
+    Returns:
+        bool: 复制成功返回 ``True``；``source_key`` 不存在时返回 ``False``。
+    """
     try:
         with open_read(bucket, source_key) as reader:
             put_stream(bucket, target_key, iter(lambda: reader.read(_CHUNK_SIZE), b''))
@@ -552,15 +703,19 @@ def copy(bucket: str, source_key: str, target_key: str) -> bool:
 
 
 def delete_by_prefix(bucket: str, prefix: str) -> bool:
-    """删除前缀下全部对象（递归），含历史根中的副本。
+    """跨当前根和历史根递归删除匹配前缀的全部对象。
 
-    只枚举当前根会漏掉"历史根独有的对象"：它们能读得到（读路径回退历史根），
-    却永远删不掉。因此按键删除与前缀删除必须共用同一套历史枚举逻辑。
+    即使个别对象删除失败仍继续处理整批，最后统一抛出汇总异常。
+
+    Args:
+        bucket: 存储桶名称。
+        prefix: 待删除的非空对象键前缀。
+
+    Returns:
+        bool: 所有匹配对象均删除成功时返回 ``True``。
 
     Raises:
-        LocalStorageError: 有对象未能删除（否则会重新可见）。**整批仍会继续**
-            处理其余对象，最后统一报错——前缀删除是批量清理，单个对象失败
-            不该让后面的对象全部漏删。
+        LocalStorageError: ``prefix`` 为空或存在任意删除失败的对象时抛出。
     """
     root = _bucket_root(bucket)
     if not prefix.strip():
@@ -568,6 +723,11 @@ def delete_by_prefix(bucket: str, prefix: str) -> bool:
     failures: list[str] = []
 
     def _delete_one(object_key: str) -> None:
+        """删除单个对象键并记录错误，不中断整批清理。
+
+        Args:
+            object_key: 待删除的对象键。
+        """
         try:
             delete(bucket, object_key)
         except LocalStorageError as exc:
@@ -577,28 +737,41 @@ def delete_by_prefix(bucket: str, prefix: str) -> bool:
 
     for path in iter_prefix_files(bucket, prefix):
         _delete_one(path.relative_to(root).as_posix())
-    # 历史根里可能存在当前根已不存在的同前缀对象（或当前根枚举不到的副本）。
+    # 历史根中可能仍保留当前根已不存在的同前缀对象。
     seen: set[str] = set()
+    def _scan_error(exc: OSError) -> None:
+        # A directory may disappear while another operation prunes it. Other
+        # enumeration errors must not turn a partial deletion into success.
+        if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            failures.append(f"历史根枚举失败: {exc}")
+
     for candidate_root in _fallback_read_roots():
         candidate_bucket = candidate_root / bucket
-        if not candidate_bucket.is_dir():
+        if not candidate_bucket.is_dir() or candidate_bucket.is_symlink():
             continue
-        for path in candidate_bucket.rglob("*"):
-            try:
-                if path.is_symlink() or not path.is_file():
+        # Path.rglob() on Python 3.11 can recurse into a directory after delete()
+        # has removed its last object and pruned that directory. Walk files by
+        # directory instead, keeping the existing per-object boundary checks.
+        for directory, subdirs, filenames in os.walk(
+            candidate_bucket, topdown=True, onerror=_scan_error, followlinks=False,
+        ):
+            base = Path(directory)
+            subdirs[:] = [name for name in subdirs
+                          if not _TEMP_NAME.fullmatch(name) and not (base / name).is_symlink()]
+            for filename in filenames:
+                path = base / filename
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    if any(_TEMP_NAME.fullmatch(part) for part in path.parts):
+                        continue
+                    relative = path.relative_to(candidate_bucket).as_posix()
+                except (OSError, ValueError):
                     continue
-                # 临时上传文件不是对象：``iter_prefix_files`` 会过滤它们，
-                # 历史根枚举必须用同一套过滤，否则会把 ``.x.tmp-1-abcd1234``
-                # 当成"删除失败"上报（Codex 第 34 轮 34-01）。
-                if any(_TEMP_NAME.fullmatch(part) for part in path.parts):
+                if not relative.startswith(prefix) or relative in seen:
                     continue
-                relative = path.relative_to(candidate_bucket).as_posix()
-            except (OSError, ValueError):
-                continue
-            if not relative.startswith(prefix) or relative in seen:
-                continue
-            seen.add(relative)
-            _delete_one(relative)
+                seen.add(relative)
+                _delete_one(relative)
     if failures:
         raise LocalStorageError(
             f"前缀 {prefix!r} 下有 {len(failures)} 个对象未能删除（可能重新可见）: "
@@ -608,11 +781,16 @@ def delete_by_prefix(bucket: str, prefix: str) -> bool:
 
 
 def list_objects(bucket: str, prefix: str, *, recursive: bool = False, max_objects: int = 1000) -> list[dict] | None:
-    """列对象；``recursive=False`` 时按 S3 delimiter='/' 语义只列当前层。
+    """列出前缀匹配的对象；``recursive=False`` 时模拟 S3 分隔符 ``/``。
+
+    Args:
+        bucket: 存储桶名称。
+        prefix: 对象键前缀过滤条件。
+        recursive: 是否递归遍历子目录。
+        max_objects: 返回条目的最大数量（至少为 1）。
 
     Returns:
-        list[dict] | None: 每项含 ``name``（完整对象名）、``is_dir``、``size``、
-        ``last_modified``；根目录不存在返回空列表。
+        list[dict] | None: 包含 ``name``、``is_dir``、``size`` 与 ``last_modified`` 的列表；桶目录不存在时返回空列表。
     """
     entries: list[dict] = []
     seen: set[str] = set()
@@ -635,7 +813,14 @@ def list_objects(bucket: str, prefix: str, *, recursive: bool = False, max_objec
 
 
 def file_sha256(path: Path) -> str:
-    """流式计算文件 SHA-256。"""
+    """流式计算本地文件的 SHA-256 十六进制摘要。
+
+    Args:
+        path: 待计算摘要的本地文件路径。
+
+    Returns:
+        str: 小写十六进制 SHA-256 摘要。
+    """
     digest = hashlib.sha256()
     with open(path, 'rb') as handle:
         for chunk in iter(lambda: handle.read(_CHUNK_SIZE), b''):
@@ -644,7 +829,15 @@ def file_sha256(path: Path) -> str:
 
 
 def object_sha256(bucket: str, object_key: str) -> str | None:
-    """对象 SHA-256；不存在返回 None。"""
+    """返回当前根中指定对象的 SHA-256 摘要；不存在或非法时返回 ``None``。
+
+    Args:
+        bucket: 存储桶名称。
+        object_key: 对象键。
+
+    Returns:
+        str | None: 小写十六进制 SHA-256 摘要；缺失或路径非法时返回 ``None``。
+    """
     try:
         target = _resolve_object_path(bucket, object_key)
     except LocalStorageError:
@@ -655,13 +848,30 @@ def object_sha256(bucket: str, object_key: str) -> str | None:
 
 
 def iter_prefix_files(bucket: str, prefix: str) -> Iterator[Path]:
-    """迭代前缀下全部文件（供回迁扫描使用）。"""
+    """产出匹配前缀的所有普通文件路径，供回迁扫描使用。
+
+    Args:
+        bucket: 存储桶名称。
+        prefix: 对象键前缀过滤条件。
+
+    Yields:
+        Path: 存储桶根目录下匹配前缀的普通文件路径。
+    """
     for _, path, _ in _prefix_entries(bucket, prefix, recursive=True):
         yield path
 
 
 def _prefix_entries(bucket: str, prefix: str, *, recursive: bool) -> Iterator[tuple[str, Path, bool]]:
-    """按 S3 字符串前缀及分隔符规则列出目录项。"""
+    """按 S3 字符串前缀和分隔符规则产出目录项。
+
+    Args:
+        bucket: 存储桶名称。
+        prefix: 对象键前缀过滤条件。
+        recursive: 是否递归进入子目录。
+
+    Yields:
+        tuple[str, Path, bool]: ``(name, path, is_dir)`` 三元组。
+    """
     root = _bucket_root(bucket)
     if prefix:
         _resolve_object_path(bucket, prefix.removesuffix('/'))
@@ -669,7 +879,15 @@ def _prefix_entries(bucket: str, prefix: str, *, recursive: bool) -> Iterator[tu
     directory = _resolve_object_path(bucket, parent) if parent else root
 
     def walk(base: Path, starts_with: str = '') -> Iterator[tuple[str, Path, bool]]:
-        """按名称遍历匹配的文件和子目录。"""
+        """按名称排序遍历 ``base``，产出匹配的文件与子目录。
+
+        Args:
+            base: 当前遍历的目录路径。
+            starts_with: 当前层名称前缀过滤条件。
+
+        Yields:
+            tuple[str, Path, bool]: ``(name, path, is_dir)`` 三元组。
+        """
         try:
             children = sorted(base.iterdir(), key=lambda path: path.name)
         except (FileNotFoundError, NotADirectoryError):
@@ -690,7 +908,12 @@ def _prefix_entries(bucket: str, prefix: str, *, recursive: bool) -> Iterator[tu
 
 
 def _prune_empty_dirs(start: Path, stop: Path) -> None:
-    """删除因对象移除而空掉的目录（不越过 bucket 根）。"""
+    """删除对象移除后留空的目录，且不超过边界目录 ``stop``。
+
+    Args:
+        start: 首个尝试删除的目录。
+        stop: 禁止删除的祖先边界目录（存储桶根）。
+    """
     current = start
     while current != stop and stop in current.parents:
         try:

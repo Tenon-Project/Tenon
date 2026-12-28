@@ -1,3 +1,4 @@
+from src.plugin_sdk.optional_member import read_optional_member
 import os
 import sys
 import asyncio
@@ -415,6 +416,15 @@ class PluginRegistry:
     def get_context(self, plugin_id: str) -> Optional[PluginContext]:
         return self._plugin_contexts.get(plugin_id)
 
+    def get_stream_authorization(self, plugin_id: str):
+        context = self.get_context(plugin_id)
+        if context is None:
+            return None
+        try:
+            return context._stream_authorization
+        except AttributeError:
+            return None
+
     def get_all_plugins(self) -> Dict[str, BasePlugin]:
         return dict(self._plugins)
 
@@ -659,8 +669,8 @@ class PluginRegistry:
                 except Exception as exc:
                     # Never propagate original messages or exception chains;
                     # they may contain decrypted raw artifact content.
-                    retryable=getattr(exc,"retryable",False) is True
-                    retry_after=getattr(exc,"retry_after",None)
+                    retryable=read_optional_member(exc, lambda member: member.retryable, False) is True
+                    retry_after=read_optional_member(exc, lambda member: member.retry_after, None)
                     if type(retry_after) is not int or not 0<=retry_after<=600:retry_after=None
                     sanitized=mark_sensitive_output_error(PluginExecutionError(target_plugin_id,"private bulk API failed","PrivateBulkCallError",
                         retryable=retryable,retry_after=retry_after),identity)
@@ -893,7 +903,7 @@ class PluginRegistry:
     def _invoke_plugin_callable_sync(self, plugin_id: str, handler: Callable, *args, **kwargs):
         return self._invoke_plugin_callable_sync_impl(plugin_id, handler, args, kwargs, False)
 
-    def _invoke_plugin_callable_sync_impl(self, plugin_id, handler, args, kwargs, long_log_export):
+    def _invoke_plugin_callable_sync_impl(self, plugin_id, handler, args, kwargs, execution_grant):
         context = self.get_context(plugin_id)
         if not context:
             raise ValueError(f"插件 {plugin_id} 上下文不存在")
@@ -921,9 +931,9 @@ class PluginRegistry:
                                     **kwargs,
                                 )
                             )
-                        if long_log_export:
-                            return sandbox._execute_job_log_export(
-                                plugin_id, handler, args, kwargs, context.permissions, context.plugin_dir,
+                        if execution_grant:
+                            return sandbox._execute_dedicated_route(
+                                plugin_id, execution_grant, handler, args, kwargs, context.permissions, context.plugin_dir,
                             )
                         result = sandbox.execute_safe(
                             plugin_id,
@@ -1132,6 +1142,13 @@ class PluginRegistry:
         if plugin_id not in self._api_routes:
             self._api_routes[plugin_id] = []
         normalized_path = normalize_plugin_api_route_path(path)
+        from src.apps.plugin.core.route_execution_policy import registered_route_execution_grant
+        grant = registered_route_execution_grant(
+            plugin_id=plugin_id, path=normalized_path,
+            permission=required_permission or 'plugin.manage',
+            handler=handler, methods=normalized_methods, authentication=authentication,
+            resource_scope=clean_scope,
+        )
         self._api_routes[plugin_id].append({
             'path': normalized_path,
             'handler': handler,
@@ -1146,6 +1163,7 @@ class PluginRegistry:
             'resource_scope': clean_scope,
             'resource_param': str(resource_param or '').strip(),
             **({'download_stream':True} if download_stream else {}),
+            **({'_execution_grant': grant} if grant else {}),
         })
 
     def get_all_api_routes(self) -> Dict[str, List[Dict]]:
@@ -1177,27 +1195,15 @@ class PluginRegistry:
             actor_user_id=get_user_id_from_request(request),
         )
         from src.apps.plugin.core.declared_download_stream import bind_download_ticket_request
-        long_log_export = (
-            plugin_id == 'training-core' and not context.sandbox_disabled
-            and route_context.actor_user_id is not None and not inspect.iscoroutinefunction(handler)
-            and getattr(request, 'method', None) == 'GET'
-            and re.fullmatch(
-                r'/api/plugins/training-core/jobs/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/logs/export',
-                getattr(request, 'path_info', ''),
-            ) is not None
-            and set(route_kwargs) == {'job_id'}
-            and getattr(request, 'path_info', '').split('/')[-3] == str(route_kwargs['job_id'])
-            and any(
-                route.get('handler') is handler and route.get('path') == 'jobs/<uuid:job_id>/logs/export'
-                and route.get('methods') == ['GET'] and route.get('authentication') == 'user'
-                and route.get('required_permission') == 'plugin.training-core.job.read'
-                and not route.get('resource_scope')
-                for route in self._api_routes.get(plugin_id, ())
-            )
+        from src.apps.plugin.core.route_execution_policy import select_route_execution_grant
+        execution_grant = select_route_execution_grant(
+            plugin_id=plugin_id, handler=handler, context=context,
+            actor_user_id=route_context.actor_user_id, request=request, route_kwargs=route_kwargs,
+            routes=self._api_routes.get(plugin_id, ()),
         )
         with InvocationContextManager(route_context), bind_download_ticket_request(request):
-            if long_log_export:
-                result = self._invoke_plugin_callable_sync_impl(plugin_id, handler, (request,), route_kwargs, True)
+            if execution_grant:
+                result = self._invoke_plugin_callable_sync_impl(plugin_id, handler, (request,), route_kwargs, execution_grant)
             else:
                 result = self._invoke_plugin_callable_sync(plugin_id,handler,request,**route_kwargs)
         from django.http import StreamingHttpResponse
@@ -1306,7 +1312,7 @@ class PluginRegistry:
         result: Dict[str, List[Dict]] = {}
         for plugin_id, components in self._frontend_components.items():
             plugin = self._plugins.get(plugin_id)
-            fallback = str(getattr(plugin, 'version', '') or '').strip()
+            fallback = str(read_optional_member(plugin, lambda member: member.version, '') or '').strip()
             enriched: List[Dict] = []
             for component in components:
                 entry = dict(component)

@@ -41,6 +41,7 @@ _TARGET_KINDS = {"panel_local", "dedicated_hosts", "node_group", "fixed_node"}
 _LEASE_STATES = {"acquiring", "active", "revoking", "released", "expired", "failed"}
 _STOP_REASONS = {
     "user_requested",
+    "user_confirmed",
     "idle_timeout",
     "max_runtime",
     "security_update",

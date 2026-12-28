@@ -10,6 +10,11 @@ _plugins_loaded = False
 plugin_hot_reload_monitor = PluginHotReloadMonitor(plugin_manager)
 
 
+def plugins_loaded() -> bool:
+    """Whether this process crossed the plugin startup fence."""
+    return _plugins_loaded
+
+
 def load_plugins_once() -> None:
     global _plugins_loaded
 

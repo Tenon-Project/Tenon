@@ -1,5 +1,5 @@
 """插件系统 HTTP API：插件生命周期管理、开发工具、插件路由分发与宿主能力代理。"""
-
+from src.plugin_sdk.optional_member import has_optional_member, read_optional_member
 import re
 from functools import lru_cache
 from weakref import WeakKeyDictionary
@@ -1407,7 +1407,7 @@ def enable_plugin(req, plugin_id):
     confirm_sandbox = req_json['confirm_sandbox_disable'] if req_json.get('confirm_sandbox_disable') is not None else False
     enable_dependencies = req_json['enable_dependencies'] if req_json.get('enable_dependencies') is not None else False
     user_id = get_user_id_from_request(req)
-    if getattr(req, "headers", {}).get("Prefer") == "respond-async":
+    if read_optional_member(req, lambda member: member.headers, {}).get("Prefer") == "respond-async":
         from src.apps.plugin.services.enable_tasks import submit
         return submit(user_id, plugin_id, confirm_sandbox, enable_dependencies, _enable)
     return _enable(user_id, plugin_id, confirm_sandbox, enable_dependencies)
@@ -2888,16 +2888,16 @@ def plugin_route_handler(req, plugin_id, route_path):
                         from src.util.requestUtils import get_user_id_from_request
 
                         actor = get_user_by_id(get_user_id_from_request(req))
-                        if actor is None or getattr(actor, 'disable', False):
+                        if actor is None or read_optional_member(actor, lambda member: member.disable, False):
                             return api_fail(message="未登录或用户已禁用", code="UNAUTHORIZED", http_status=401)
                         resource_param = str(route.get('resource_param') or '').strip() or (
                             'node_uuid' if resource_scope == 'node' else 'group_id'
                         )
                         res_val = route_kwargs.get(resource_param)
                         if res_val is None:
-                            q_params = getattr(req, 'query_params', None) or getattr(req, 'GET', {})
-                            res_val = q_params.get(resource_param) if hasattr(q_params, 'get') else None
-                        if res_val is None and hasattr(req, 'data') and isinstance(req.data, dict):
+                            q_params = read_optional_member(req, lambda member: member.query_params, None) or read_optional_member(req, lambda member: member.GET, {})
+                            res_val = q_params.get(resource_param) if has_optional_member(q_params, lambda member: member.get) else None
+                        if res_val is None and has_optional_member(req, lambda member: member.data) and isinstance(req.data, dict):
                             res_val = req.data.get(resource_param)
                         if not res_val:
                             return api_fail(message=f"缺少目标资源参数: {resource_param}", http_status=400)
@@ -2922,7 +2922,7 @@ def plugin_route_handler(req, plugin_id, route_path):
                     return _mask_route_response(result)
                 except Exception as e:
                     from src.apps.core.authz.service import AuthorizationDenied
-                    if isinstance(e, (AuthorizationDenied, PermissionError)) or isinstance(getattr(e, '__cause__', None), (AuthorizationDenied, PermissionError)):
+                    if isinstance(e, (AuthorizationDenied, PermissionError)) or isinstance(e.__cause__, (AuthorizationDenied, PermissionError)):
                         return _plugin_error_response(
                             plugin_id,
                             '资源权限不足',

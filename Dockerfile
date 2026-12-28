@@ -25,6 +25,7 @@ RUN set -eux; \
     echo "${sha256}  /tmp/sftpgo.tar.xz" | sha256sum -c -; \
     tar -xJf /tmp/sftpgo.tar.xz -C /usr/local/bin sftpgo; \
     chmod 0755 /usr/local/bin/sftpgo; \
+    install -D -m 0444 /tmp/sftpgo.tar.xz /usr/local/share/tenon/sftpgo/release.tar.xz; \
     rm -f /tmp/sftpgo.tar.xz; \
     sftpgo --version
 

@@ -16,7 +16,7 @@ from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
 from src.plugin_sdk.tools.manifest import validate_manifest_file
 
 
-def _make_gateway(*, allow_private_network: bool) -> PluginCapabilityGateway:
+def _make_gateway(*, allow_private_network: bool, host: str = "10.0.0.20") -> PluginCapabilityGateway:
     manifest = {
         "api_version": 2,
         "sdk_version": "^3.0",
@@ -25,7 +25,7 @@ def _make_gateway(*, allow_private_network: bool) -> PluginCapabilityGateway:
                 {
                     "name": "private_api",
                     "schemes": ["http", "https"],
-                    "hosts": ["10.0.0.20"],
+                    "hosts": [host],
                     "methods": ["GET", "POST"],
                     "allow_private_network": allow_private_network,
                 },
@@ -92,6 +92,25 @@ def test_public_only_egress_still_rejects_private_address():
                 "private_api",
                 url="http://10.0.0.20/health",
             )
+
+
+def test_public_only_egress_rejects_private_dns_result():
+    gateway = _make_gateway(allow_private_network=False, host='example.test')
+    with patch('src.apps.plugin.core.network_policy.socket.getaddrinfo', return_value=[(2, 1, 6, '', ('10.0.0.20', 80))]), \
+            patch('src.apps.plugin.core.port_adapters.NetworkPortAdapter') as adapter:
+        with pytest.raises(PermissionError, match='禁用 IP'):
+            gateway._network_request('GET', 'private_api', url='http://example.test/health')
+        adapter.assert_not_called()
+
+
+def test_public_only_source_target_checks_resolved_ip_without_changing_private_grant():
+    from src.apps.plugin.core.network_policy import NetworkRequestPolicy, resolve_network_target
+    with patch('src.apps.plugin.core.network_policy.socket.getaddrinfo', return_value=[(2, 1, 6, '', ('10.0.0.20', 443))]):
+        public = NetworkRequestPolicy(hosts=('example.test',), allow_private_network=False)
+        with pytest.raises(PermissionError, match='禁用 IP'):
+            resolve_network_target('https', 'example.test', 443, public)
+        private = NetworkRequestPolicy(hosts=('example.test',), allow_private_network=True)
+        assert resolve_network_target('https', 'example.test', 443, private) == ('10.0.0.20',)
 
 
 def test_loader_rejects_non_boolean_private_network_permission():

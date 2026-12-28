@@ -73,6 +73,26 @@ class PackageProxySecurityMatrixTests(BaseTestCase):
             self.assertIn(self.client.get(f"{BASE}/artifacts").status_code, (401, 403))
             self.assertIn(self.client.post(f"{BASE}/match", {"package": "torch"}, format="json").status_code, (401, 403))
 
+    def test_each_package_proxy_permission_is_independent(self) -> None:
+        """Each capability enters only its exact handler after real JWT authorization."""
+        from src.util.jwtUtils import generate_access_token
+
+        cases = (
+            ("read", "get", f"{BASE}/groups", {}, 200),
+            ("configure", "post", f"{BASE}/groups", {"unknown": True}, 400),
+            ("preheat", "post", f"{BASE}/preheats", {"unknown": True}, 400),
+            ("lock", "post", f"{BASE}/artifacts/00000000-0000-0000-0000-000000000000/locks", {}, 404),
+            ("cleanup", "get", f"{BASE}/cleanup", {}, 400),
+        )
+        for role_name, *_ in cases:
+            role = self.create_role("pip-only-" + role_name, permissions=["package_proxy." + role_name])
+            user = self.create_user("pip-only-" + role_name, permission_group=role)
+            self.client.credentials(HTTP_AUTHORIZATION="Bearer " + generate_access_token(user.id, user.userName))
+            for required, method, path, body, permitted_status in cases:
+                with self.subTest(grant=role_name, required=required):
+                    response = getattr(self.client, method)(path, body, format="json")
+                    self.assertEqual(response.status_code, permitted_status if role_name == required else 403)
+
     def test_mirror_credentials_never_echoed(self) -> None:
         """镜像凭证写入后不回显（加密落库 + 响应只含 has_credentials）。"""
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.admin_token}")

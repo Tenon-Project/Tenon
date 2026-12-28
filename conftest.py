@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +15,13 @@ register_plugin_python_paths()
 
 
 def pytest_configure(config):
+    """注册自定义 pytest marker，并降低测试期 Argon2 开销以提升速度。
+
+    Args:
+        config: pytest 配置对象。
+    """
     config.addinivalue_line("markers", "asyncio: run the test coroutine with asyncio.run")
+    config.addinivalue_line("markers", "dashboard_real_timer: exercise the actual dashboard background scheduling mechanism")
     try:
         from django.conf import settings
 
@@ -27,6 +36,14 @@ def pytest_configure(config):
 
 
 def pytest_pyfunc_call(pyfuncitem):
+    """使用 ``asyncio.run`` 执行异步 pytest 测试函数。
+
+    Args:
+        pyfuncitem: 当前执行的 pytest 测试函数项。
+
+    Returns:
+        已处理的协程测试返回 ``True``，同步测试返回 ``None``。
+    """
     testfunction = pyfuncitem.obj
     if not inspect.iscoroutinefunction(testfunction):
         return None
@@ -78,14 +95,15 @@ def _purge_permission_cache_keys() -> None:
 def _reset_permission_cache_between_tests(request):
     """每个测试函数开始前清理权限缓存。
 
-    为什么必须做：权限缓存在 Redis 里按用户 ID 与单用户版本存放，而每个
-    测试用全新的测试库——自增 id 与版本会与上一个测试文件重合。只推进全局
-    代次时，残留的 ``uvar``/快照键仍可能命中，表现为跨文件的顺序依赖。
-    这里先定向清理权限键，再推进全局代次；缓存不可用时静默跳过。
+    权限缓存在 Redis 中按用户 ID 与单用户版本存放，新测试库会复用自增 ID 与
+    版本号。仅推进全局代次时残留的 ``uvar``/快照键仍可能命中，导致跨文件顺序
+    依赖。先定向清理权限键，再推进全局代次；缓存不可用时静默跳过。
+
+    Args:
+        request: pytest fixture 请求对象。
     """
     _purge_permission_cache_keys()
-    # Pure unit tests deliberately have no Django database access. They still need a clean
-    # cache, but must not trigger a transactional DB permission-generation write.
+    # 纯单元测试刻意不访问 Django 数据库；仍需清理缓存，但不能触发事务性的 DB 权限代次写入。
     from django.test import TransactionTestCase
 
     test_class = request.node.cls
@@ -98,3 +116,64 @@ def _reset_permission_cache_between_tests(request):
 
         invalidate_all()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dashboard_sqlite_timer(request, monkeypatch):
+    """保持 SQLite 共享内存库的写入过程确定可控。
+
+    ORM 信号仍会执行真实的事务提交后回调、载荷查询与发布逻辑；仅在无关的
+    SQLite 测试中改为内联执行调度时钟，避免孤立定时器读操作锁住表而阻塞下一
+    个夹具写入。PostgreSQL 与专用调度器测试仍运行真实的后台定时器。
+
+    Args:
+        request: pytest fixture 请求对象。
+        monkeypatch: pytest monkeypatch 辅助对象。
+    """
+    from django.conf import settings
+    from django.db import connection
+    if not settings.configured or connection.vendor != "sqlite" or request.node.get_closest_marker("dashboard_real_timer"):
+        yield
+        return
+    from src.apps.dashboard import event_stream
+
+    class InlineTimer:
+        """在当前线程同步内联触发仪表盘推送的最小定时器桩。"""
+        daemon = False
+
+        def __init__(self, channel, event_type, payload_factory):
+            """保存待立即执行的推送参数。
+
+            Args:
+                channel: 事件流频道名称。
+                event_type: SSE 事件类型标识。
+                payload_factory: 返回事件载荷的可调用对象。
+            """
+            self.args = channel, event_type, payload_factory
+
+        def start(self):
+            """在当前线程立即发送已调度的仪表盘事件。"""
+            event_stream._emit_now(*self.args)
+
+    monkeypatch.setattr(event_stream, "_new_emit_timer", lambda _wait, channel, event_type, payload_factory:
+                        InlineTimer(channel, event_type, payload_factory))
+    yield
+
+
+@pytest.fixture
+def executable_test_root(tmp_path: Path):
+    """为真实的降权子进程测试提供可穿越的专用根目录。
+
+    pytest 属于 root 且权限为 0700 的 basetemp 会刻意阻止非特权子进程访问；
+    绝不能修改该共享目录权限或禁用 setuid。
+
+    Args:
+        tmp_path: 非 root 运行时使用的 pytest 临时目录路径。
+    """
+    if os.geteuid() != 0:
+        yield tmp_path
+        return
+    with tempfile.TemporaryDirectory(prefix="tenon-host-process-", dir="/tmp") as root:
+        path = Path(root)
+        path.chmod(0o711)
+        yield path

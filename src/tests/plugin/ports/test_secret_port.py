@@ -25,7 +25,7 @@ from src.apps.plugin.ports.secrets import (
     SecretWriteRequest,
 )
 from src.plugin_sdk.context import PluginContext
-from src.plugin_sdk.errors import PluginConflictError
+from src.plugin_sdk.errors import PluginConflictError, PluginRateLimitError
 
 
 LOCMEM_CACHES = {
@@ -935,7 +935,7 @@ def test_secret_gateway_audits_permission_rate_and_dto_denials_without_secrets()
             {"plugin.secret.write"},
         )
         rate_limited_gateway._rate_windows["secrets.claim"] = [time.monotonic()] * 20
-        with pytest.raises(PermissionError, match="速率限制"):
+        with pytest.raises(PluginRateLimitError, match="速率限制") as exc_info:
             rate_limited_gateway.call(
                 "secrets.claim",
                 "runtime",
@@ -943,6 +943,8 @@ def test_secret_gateway_audits_permission_rate_and_dto_denials_without_secrets()
                 secret_value,
                 "claim-1",
             )
+        assert exc_info.value.retryable is True
+        assert exc_info.value.retry_after > 0
 
     audits = list(Audit.objects.filter(action_id="plugin.secret.access").order_by("id"))
     assert [audit.user_id for audit in audits] == [actor.id, actor.id, actor.id]
@@ -950,7 +952,7 @@ def test_secret_gateway_audits_permission_rate_and_dto_denials_without_secrets()
     assert [payload["failure_type"] for payload in payloads] == [
         "PermissionError",
         "ValueError",
-        "PermissionError",
+        "PluginRateLimitError",
     ]
     assert all(set(payload) == {
         "caller_plugin_id",

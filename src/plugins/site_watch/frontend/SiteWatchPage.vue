@@ -25,7 +25,7 @@
 
     <v-card v-else-if="!sites.length" variant="outlined" class="site-watch-page__empty">
       <v-card-text class="text-center">
-        <v-icon size="48" icon="mdi-web-off" class="mb-3" />
+        <StateIllustration name="no-sites" />
         <p class="text-h6 mb-4">{{ $t("plugin.site_watch.empty.sites") }}</p>
         <v-btn color="primary" prepend-icon="mdi-plus" @click="openSiteDialog()">
           {{ $t("plugin.site_watch.action.createSite") }}
@@ -319,6 +319,7 @@
 </template>
 
 <script>
+import { StateIllustration } from '@tenon/plugin-ui'
 const STATUS_COLORS = {
   up: "success",
   down: "error",
@@ -339,6 +340,7 @@ const STATUS_ICONS = {
  * 全部数据来自插件后端 `/api/plugins/site_watch`，不保留任何本地假数据。
  */
 export default {
+  components: { StateIllustration },
   name: "SiteWatchPage",
   inject: {
     httpClient: { default: null },

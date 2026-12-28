@@ -16,7 +16,6 @@ from .gateway_plugin_async import _on_plugin_node_action
 AsyncPayloadFn = Callable[[str, dict[str, Any]], None]
 _REGISTRY: dict[str, AsyncPayloadFn] = {}
 
-
 def async_payload_handler(field_name: str):
     """注册一个 ``AsyncNodeEvent`` oneof 子类型处理函数。"""
     key = str(field_name or "").strip()
@@ -32,11 +31,9 @@ def async_payload_handler(field_name: str):
 
     return _decorator
 
-
 def _str_dict(raw: Any) -> dict[str, Any]:
     """把任意对象转为普通 dict，非 Mapping 时返回空字典。"""
     return dict(raw) if isinstance(raw, Mapping) else {}
-
 
 def _decode_bytes(raw: Any) -> bytes:
     """把 bytes / base64 字符串 / 其它字符串统一解码为 bytes。"""
@@ -49,7 +46,6 @@ def _decode_bytes(raw: Any) -> bytes:
             return raw.encode("utf-8", errors="replace")
     return b""
 
-
 def _dispatch_maintenance_event(node_uuid: str, payload: dict[str, Any], *, is_result: bool) -> None:
     """解析系统维护事件载荷并分发给维护服务的进度/结果处理入口。"""
     from src.apps.node_manager.services.maintenance_schemas import parse_system_maintenance_event
@@ -61,18 +57,15 @@ def _dispatch_maintenance_event(node_uuid: str, payload: dict[str, Any], *, is_r
         return
     (NodeMaintenanceService.handle_result if is_result else NodeMaintenanceService.handle_progress)(node_uuid, parsed)
 
-
 @async_payload_handler("system_maintenance_progress")
 def _on_system_maintenance_progress(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理系统维护进度事件。"""
     _dispatch_maintenance_event(node_uuid, payload, is_result=False)
 
-
 @async_payload_handler("system_maintenance_result")
 def _on_system_maintenance_result(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理系统维护结果事件。"""
     _dispatch_maintenance_event(node_uuid, payload, is_result=True)
-
 
 @async_payload_handler("upgrade_status")
 def _on_upgrade_status(node_uuid: str, payload: dict[str, Any]) -> None:
@@ -83,7 +76,6 @@ def _on_upgrade_status(node_uuid: str, payload: dict[str, Any]) -> None:
     if not phase:
         return
     AgentUpgradeService.handle_node_event(node_uuid, payload, phase)
-
 
 def _handle_deploy_bundle_callback(node_uuid: str, payload: dict[str, Any], *, complete: bool) -> None:
     """解析文件分发回执并更新任务进度；非法载荷仅告警忽略。"""
@@ -111,18 +103,15 @@ def _handle_deploy_bundle_callback(node_uuid: str, payload: dict[str, Any], *, c
         verified_node=Node.objects.filter(uuid=node_uuid).first(),
     )
 
-
 @async_payload_handler("deploy_bundle_progress")
 def _on_deploy_bundle_progress(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理文件分发下载进度回执。"""
     _handle_deploy_bundle_callback(node_uuid, payload, complete=False)
 
-
 @async_payload_handler("deploy_bundle_complete")
 def _on_deploy_bundle_complete(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理文件分发完成回执并更新任务进度。"""
     _handle_deploy_bundle_callback(node_uuid, payload, complete=True)
-
 
 @async_payload_handler("file_download_result")
 def _on_file_download_result(node_uuid: str, payload: dict[str, Any]) -> None:
@@ -174,7 +163,6 @@ def _on_file_download_result(node_uuid: str, payload: dict[str, Any]) -> None:
         evt_payload["error_content"] = str(payload.get("error_content") or payload.get("error") or "")
     EventBus().publish_sync(evt_name, evt_payload)
 
-
 @async_payload_handler("task_process")
 def _on_task_process(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理集群定时任务进程事件（启动/输出/停止）并刷新大屏状态。"""
@@ -212,7 +200,6 @@ def _on_task_process(node_uuid: str, payload: dict[str, Any]) -> None:
         screenUtil.task_stop(node_uuid)
         async_to_sync(util.handle_task_stop)(normalized)
 
-
 @async_payload_handler("shell_single_output")
 def _on_shell_single_output(node_uuid: str, payload: dict[str, Any]) -> None:
     """发布单条命令输出块到插件命令端口。"""
@@ -227,7 +214,6 @@ def _on_shell_single_output(node_uuid: str, payload: dict[str, Any]) -> None:
         seq=int(payload.get("seq") or 0),
         payload=_decode_bytes(payload.get("payload")),
     )
-
 
 @async_payload_handler("shell_single_completed")
 def _on_shell_single_completed(node_uuid: str, payload: dict[str, Any]) -> None:
@@ -259,7 +245,6 @@ def _on_shell_single_completed(node_uuid: str, payload: dict[str, Any]) -> None:
         error=error,
     )
 
-
 @async_payload_handler("command_async_output")
 def _on_command_async_output(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理集群命令执行输出事件并回填待处理结果存储。"""
@@ -285,7 +270,6 @@ def _on_command_async_output(node_uuid: str, payload: dict[str, Any]) -> None:
                 "code": payload.get("code", 0),
                 "duration_ms": payload.get("duration_ms", 0),
             })
-
 
 @async_payload_handler("artifact_upload_result")
 def _on_artifact_upload_result(node_uuid: str, payload: dict[str, Any]) -> None:
@@ -334,12 +318,10 @@ def _on_artifact_upload_result(node_uuid: str, payload: dict[str, Any]) -> None:
                 idempotency_key=f"artifact-upload-verify:{request_id}",
             )
 
-
 @async_payload_handler("plugin_runtime_log")
 def _on_plugin_runtime_log(node_uuid: str, payload: dict[str, Any]) -> None:
     """记录节点插件运行日志（截断脱敏后写日志）。"""
     Log.info(f"[NodePluginLog] node={node_uuid} plugin={payload.get('plugin_id')} msg={str(payload.get('message') or '')[:512]}")
-
 
 @async_payload_handler("node_message")
 def _on_node_message(node_uuid: str, payload: dict[str, Any]) -> None:
@@ -359,7 +341,6 @@ def _on_node_message(node_uuid: str, payload: dict[str, Any]) -> None:
         end_time=now,
     )
 
-
 @async_payload_handler("action_failed")
 def _on_action_failed(node_uuid: str, payload: dict[str, Any]) -> None:
     """处理节点 action 失败上报：记录告警并把失败回填待处理结果。"""
@@ -377,7 +358,6 @@ def _on_action_failed(node_uuid: str, payload: dict[str, Any]) -> None:
             "error_code": str(payload.get("error_code") or "ACTION_FAILED"),
         })
 
-
 @async_payload_handler("system_operation_result")
 def _on_system_operation_result(node_uuid: str, payload: dict[str, Any]) -> None:
     """把系统操作结果转发给系统操作服务处理。"""
@@ -385,14 +365,12 @@ def _on_system_operation_result(node_uuid: str, payload: dict[str, Any]) -> None
 
     NodeSystemOperationService.handle_node_result(node_uuid, payload)
 
-
 @async_payload_handler("remote_desktop_status")
 def _on_remote_desktop_status(node_uuid: str, payload: dict[str, Any]) -> None:
     """把远程桌面会话状态写入缓存（1 小时 TTL）。"""
     sid = str(payload.get("session_id") or "").strip()
     if sid:
         cache.set(f"remote_desktop:node_status:{sid}", payload, timeout=3600)
-
 
 @async_payload_handler("plugin_lifecycle")
 def _on_plugin_lifecycle(node_uuid: str, payload: dict[str, Any]) -> None:
@@ -421,7 +399,6 @@ def _on_plugin_lifecycle(node_uuid: str, payload: dict[str, Any]) -> None:
         error=str(payload.get("error") or ""),
         request_id=str(payload.get("request_id") or ""),
     )
-
 
 @async_payload_handler("drift_probe_result")
 def _on_drift_probe_result(node_uuid: str, payload: dict[str, Any]) -> None:

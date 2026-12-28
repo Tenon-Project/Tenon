@@ -1,3 +1,5 @@
+"""运行时控制面租约服务：资源租约的获取、激活、续期、吊销、释放与容量预留。"""
+
 from __future__ import annotations
 
 import re
@@ -29,37 +31,46 @@ from .models import (
 
 
 class RuntimeLeaseError(RuntimeError):
+    """运行时租约相关错误的基类。"""
     pass
 
 
 class LeaseConflict(RuntimeLeaseError):
+    """租约竞争冲突：资源已被占用或租约获取无法收敛。"""
     pass
 
 
 class LeaseCapacityUnavailable(LeaseConflict):
+    """资源池或主机容量不足，无法为租约预留资源。"""
     pass
 
 
 class IdempotencyConflict(RuntimeLeaseError):
+    """幂等键已被用于不同租约输入时的冲突。"""
     pass
 
 
 class LeaseStateConflict(RuntimeLeaseError):
+    """租约状态机不允许当前操作（如从错误状态激活或续期）。"""
     pass
 
 
 class StaleRuntimeCommand(RuntimeLeaseError):
+    """命令携带的 fencing epoch 或 placement 版本已过期。"""
     pass
 
 
 @dataclass(frozen=True)
 class LeaseTimingPolicy:
+    """租约时间策略：续期间隔、TTL、丢失宽限期与配置版本。"""
+
     renew_interval_seconds: int = 30
     ttl_seconds: int = 180
     lost_grace_seconds: int = 180
     config_version: int = 1
 
     def __post_init__(self) -> None:
+        """校验时间策略各字段为合法整数且满足区间约束。"""
         values = (
             self.renew_interval_seconds,
             self.ttl_seconds,
@@ -82,17 +93,22 @@ class LeaseTimingPolicy:
 
 @dataclass(frozen=True)
 class LeaseAcquisitionResult:
+    """租约获取结果：租约实例与是否为新建。"""
+
     lease: RuntimeLease
     created: bool
 
 
 @dataclass(frozen=True)
 class LeaseResourceReservation:
+    """租约的资源预留量：CPU、内存与磁盘。"""
+
     cpu_millicores: int
     memory_bytes: int
     disk_bytes: int
 
     def __post_init__(self) -> None:
+        """校验三项预留量均为正整数。"""
         for field, value in (
             ("cpu_millicores", self.cpu_millicores),
             ("memory_bytes", self.memory_bytes),
@@ -109,6 +125,18 @@ _SQLITE_LEASE_ACQUIRE_LOCK = Lock()
 
 
 def _uuid(value: object, field: str) -> uuid.UUID:
+    """将输入解析为 UUID。
+
+    Args:
+        value: 待解析的输入值。
+        field: 出错提示中使用的字段名。
+
+    Returns:
+        解析后的 UUID 对象。
+
+    Raises:
+        ValueError: 输入不是合法 UUID。
+    """
     try:
         parsed = uuid.UUID(str(value))
     except (ValueError, TypeError, AttributeError) as exc:
@@ -117,6 +145,19 @@ def _uuid(value: object, field: str) -> uuid.UUID:
 
 
 def _identifier(value: object, field: str, pattern: re.Pattern[str] = _IDENTIFIER) -> str:
+    """校验输入为合法标识符字符串。
+
+    Args:
+        value: 待校验的输入值。
+        field: 出错提示中使用的字段名。
+        pattern: 匹配标识符的正则表达式。
+
+    Returns:
+        通过校验的字符串。
+
+    Raises:
+        ValueError: 输入不匹配指定模式。
+    """
     text = str(value or "")
     if not pattern.fullmatch(text):
         raise ValueError(f"{field} is invalid")
@@ -124,6 +165,17 @@ def _identifier(value: object, field: str, pattern: re.Pattern[str] = _IDENTIFIE
 
 
 def _sha256(value: object) -> str:
+    """校验输入为 64 位小写十六进制 SHA-256 摘要。
+
+    Args:
+        value: 待校验的输入值。
+
+    Returns:
+        通过校验的十六进制摘要字符串。
+
+    Raises:
+        ValueError: 输入不是合法的 SHA-256 十六进制串。
+    """
     text = str(value or "")
     if not _SHA256_HEX.fullmatch(text):
         raise ValueError("spec_sha256 is invalid")
@@ -131,22 +183,50 @@ def _sha256(value: object) -> str:
 
 
 def _datetime(value: object, field: str) -> datetime:
+    """校验输入为 datetime 实例。
+
+    Args:
+        value: 待校验的输入值。
+        field: 出错提示中使用的字段名。
+
+    Returns:
+        原样返回的 datetime 对象。
+
+    Raises:
+        ValueError: 输入不是 datetime 实例。
+    """
     if not isinstance(value, datetime):
         raise ValueError(f"{field} must be a datetime")
     return value
 
 
 class RuntimeLeaseService:
+    """运行时资源租约服务：负责租约全生命周期与容量账目的一致性维护。"""
+
     def __init__(
         self,
         *,
         policy: LeaseTimingPolicy | None = None,
         clock: Callable[[], datetime] = timezone.now,
     ):
+        """初始化租约服务。
+
+        Args:
+            policy: 租约时间策略，缺省使用默认策略。
+            clock: 获取当前时间的时钟函数，可注入以便测试。
+        """
         self._policy = policy or LeaseTimingPolicy()
         self._clock = clock
 
     def renewal_expiry(self, renewed_at: datetime) -> datetime:
+        """按策略计算续期后的过期时间。
+
+        Args:
+            renewed_at: 本次续期的时间戳。
+
+        Returns:
+            renewed_at 加上 TTL 秒数后的过期时间。
+        """
         return _datetime(renewed_at, "renewed_at") + timedelta(
             seconds=self._policy.ttl_seconds
         )
@@ -162,6 +242,27 @@ class RuntimeLeaseService:
         reservation: LeaseResourceReservation | None = None,
         runtime_id: object = "",
     ) -> LeaseAcquisitionResult:
+        """获取资源租约。
+
+        Args:
+            resource_id: 目标资源 UUID。
+            placement_id: 当前生效的放置记录 UUID。
+            holder_gateway_id: 持有租约的网关标识符。
+            idempotency_key: 幂等键，相同键重复调用返回既有租约。
+            spec_sha256: 期望运行时规格的 SHA-256 摘要。
+            reservation: 资源预留量，为 None 表示不预留容量。
+            runtime_id: 计划中的运行时标识符，可为空。
+
+        Returns:
+            租约获取结果，包含租约实例与是否新建。
+
+        Raises:
+            ValueError: 输入字段校验失败。
+            TypeError: reservation 类型不是 LeaseResourceReservation。
+            StaleRuntimeCommand: 当前放置记录不可用。
+            LeaseConflict: 资源已有活跃租约或获取无法收敛。
+            LeaseCapacityUnavailable: 资源池或主机容量不足。
+        """
         normalized_resource_id = _uuid(resource_id, "resource_id")
         normalized_placement_id = _uuid(placement_id, "placement_id")
         gateway_id = _identifier(holder_gateway_id, "holder_gateway_id")
@@ -198,6 +299,25 @@ class RuntimeLeaseService:
         reservation: LeaseResourceReservation | None,
         runtime_id: str,
     ) -> LeaseAcquisitionResult:
+        """带重试的租约获取：冲突或锁竞争时最多尝试三轮。
+
+        Args:
+            resource_id: 目标资源 UUID。
+            placement_id: 当前生效的放置记录 UUID。
+            holder_gateway_id: 持有租约的网关标识符。
+            idempotency_key: 幂等键。
+            spec_sha256: 期望运行时规格的 SHA-256 摘要。
+            reservation: 资源预留量，可为 None。
+            runtime_id: 计划中的运行时标识符。
+
+        Returns:
+            租约获取结果。
+
+        Raises:
+            LeaseConflict: 三轮尝试后仍无法收敛。
+            StaleRuntimeCommand: 当前放置记录不可用。
+            LeaseCapacityUnavailable: 容量不足。
+        """
         for attempt in range(3):
             try:
                 return self._acquire_once(
@@ -262,6 +382,25 @@ class RuntimeLeaseService:
         reservation: LeaseResourceReservation | None,
         runtime_id: str,
     ) -> LeaseAcquisitionResult:
+        """单轮租约获取：幂等检查、放置校验、容量预留并创建租约。
+
+        Args:
+            resource_id: 目标资源 UUID。
+            placement_id: 当前生效的放置记录 UUID。
+            holder_gateway_id: 持有租约的网关标识符。
+            idempotency_key: 幂等键。
+            spec_sha256: 期望运行时规格的 SHA-256 摘要。
+            reservation: 资源预留量，可为 None。
+            runtime_id: 计划中的运行时标识符。
+
+        Returns:
+            租约获取结果；命中幂等键时 created 为 False。
+
+        Raises:
+            StaleRuntimeCommand: 当前放置记录不可用。
+            LeaseConflict: 资源已有活跃租约。
+            LeaseCapacityUnavailable: 资源池或主机容量不足。
+        """
         now = _datetime(self._clock(), "clock")
         with transaction.atomic():
             repeated = RuntimeLease.objects.select_for_update().filter(
@@ -345,6 +484,24 @@ class RuntimeLeaseService:
         runtime_id: str,
         original: Exception,
     ) -> LeaseAcquisitionResult:
+        """租约获取竞争失败后的裁决：区分幂等重放与真实冲突。
+
+        Args:
+            resource_id: 目标资源 UUID。
+            placement_id: 当前生效的放置记录 UUID。
+            holder_gateway_id: 持有租约的网关标识符。
+            idempotency_key: 幂等键。
+            spec_sha256: 期望运行时规格的 SHA-256 摘要。
+            reservation: 资源预留量，可为 None。
+            runtime_id: 计划中的运行时标识符。
+            original: 触发竞争的原始异常。
+
+        Returns:
+            幂等重放命中时返回既有租约（created 为 False）。
+
+        Raises:
+            LeaseConflict: 幂等键对应的输入不一致或资源确有活跃租约。
+        """
         close_old_connections()
         repeated = RuntimeLease.objects.filter(idempotency_key=idempotency_key).first()
         if repeated is not None:
@@ -377,6 +534,20 @@ class RuntimeLeaseService:
         reservation: LeaseResourceReservation | None,
         runtime_id: str,
     ) -> None:
+        """校验幂等键对应的既有租约与本次请求输入完全一致。
+
+        Args:
+            lease: 幂等键命中的既有租约。
+            resource_id: 目标资源 UUID。
+            placement_id: 当前生效的放置记录 UUID。
+            holder_gateway_id: 持有租约的网关标识符。
+            spec_sha256: 期望运行时规格的 SHA-256 摘要。
+            reservation: 资源预留量，可为 None。
+            runtime_id: 计划中的运行时标识符。
+
+        Raises:
+            IdempotencyConflict: 既有租约与本次输入不一致。
+        """
         if (
             lease.resource_id != resource_id
             or lease.placement_id != placement_id
@@ -399,6 +570,16 @@ class RuntimeLeaseService:
         placement: RuntimePlacement,
         reservation: LeaseResourceReservation,
     ) -> None:
+        """为租约在资源池与目标主机上预留容量账目。
+
+        Args:
+            placement: 租约所属的放置记录。
+            reservation: 资源预留量。
+
+        Raises:
+            StaleRuntimeCommand: 放置记录指向的主机不可用。
+            LeaseCapacityUnavailable: 资源池或主机容量不足。
+        """
         from .registry import OrmRuntimeHostProvider
 
         pool = RuntimePool.objects.select_for_update().get(pk=placement.pool_id)
@@ -460,6 +641,22 @@ class RuntimeLeaseService:
         placement_version: int,
         runtime_id: object,
     ) -> RuntimeLease:
+        """将 ACQUIRING 租约激活为 ACTIVE，并结转被取代的过期租约。
+
+        Args:
+            lease_id: 租约 UUID。
+            fencing_epoch: 命令携带的 fencing epoch，必须与租约一致。
+            placement_version: 命令携带的放置版本，必须与租约一致。
+            runtime_id: 运行时标识符。
+
+        Returns:
+            已激活的租约实例。
+
+        Raises:
+            ValueError: runtime_id 不是合法标识符。
+            StaleRuntimeCommand: 租约不存在或 fencing/放置版本过期。
+            LeaseStateConflict: 租约状态不允许激活或运行时代码不一致。
+        """
         runtime = _identifier(runtime_id, "runtime_id")
         with transaction.atomic():
             lease = self._locked_lease(lease_id)
@@ -530,6 +727,21 @@ class RuntimeLeaseService:
         placement_version: int,
         now: datetime | None = None,
     ) -> RuntimeLease:
+        """续期租约：刷新续期时间并按 TTL 顺延过期时间。
+
+        Args:
+            lease_id: 租约 UUID。
+            fencing_epoch: 命令携带的 fencing epoch，必须与租约一致。
+            placement_version: 命令携带的放置版本，必须与租约一致。
+            now: 续期时间戳，缺省取当前时钟。
+
+        Returns:
+            已续期的租约实例。
+
+        Raises:
+            StaleRuntimeCommand: 租约不存在、版本过期或续期时间倒退。
+            LeaseStateConflict: 租约不是 ACTIVE 或已过期。
+        """
         renewed_at = _datetime(now if now is not None else self._clock(), "now")
         with transaction.atomic():
             lease = self._locked_lease(lease_id)
@@ -554,6 +766,22 @@ class RuntimeLeaseService:
         placement_version: int,
         reason: object,
     ) -> RuntimeLease:
+        """将租约置为 REVOKING 状态并记录吊销原因。
+
+        Args:
+            lease_id: 租约 UUID。
+            fencing_epoch: 命令携带的 fencing epoch，必须与租约一致。
+            placement_version: 命令携带的放置版本，必须与租约一致。
+            reason: 吊销原因标识符。
+
+        Returns:
+            处于 REVOKING 状态的租约实例；已在吊销中且原因相同时幂等返回。
+
+        Raises:
+            ValueError: reason 不是合法标识符。
+            StaleRuntimeCommand: 租约不存在或版本过期。
+            LeaseStateConflict: 租约状态不允许吊销或吊销原因不同。
+        """
         normalized_reason = _identifier(reason, "reason")
         with transaction.atomic():
             lease = self._locked_lease(lease_id)
@@ -577,6 +805,21 @@ class RuntimeLeaseService:
         placement_version: int,
         reason: str,
     ) -> RuntimeLease:
+        """恢复因保存失败而中止的自愿停机租约为 ACTIVE。
+
+        Args:
+            lease_id: 租约 UUID。
+            fencing_epoch: 命令携带的 fencing epoch，必须与租约一致。
+            placement_version: 命令携带的放置版本，必须与租约一致。
+            reason: 停机原因，仅允许 user_requested 或 idle_timeout。
+
+        Returns:
+            恢复为 ACTIVE 的租约实例。
+
+        Raises:
+            LeaseStateConflict: 停机原因不允许恢复或租约已不可恢复。
+            StaleRuntimeCommand: 租约不存在或版本过期。
+        """
         if reason not in {"user_requested", "idle_timeout"}:
             raise LeaseStateConflict("only voluntary stops may be restored")
         now = _datetime(self._clock(), "clock")
@@ -606,6 +849,21 @@ class RuntimeLeaseService:
         placement_version: int,
         now: datetime | None = None,
     ) -> RuntimeLease:
+        """将已到期且未正常释放的租约标记为 EXPIRED。
+
+        Args:
+            lease_id: 租约 UUID。
+            fencing_epoch: 命令携带的 fencing epoch，必须与租约一致。
+            placement_version: 命令携带的放置版本，必须与租约一致。
+            now: 判定时间，缺省取当前时钟。
+
+        Returns:
+            已标记过期的租约实例；已是 EXPIRED 且原因兼容时幂等返回。
+
+        Raises:
+            StaleRuntimeCommand: 租约不存在或版本过期。
+            LeaseStateConflict: 租约状态不允许过期、已有其他释放原因或尚未到期。
+        """
         expired_at = _datetime(now if now is not None else self._clock(), "now")
         with transaction.atomic():
             lease = self._locked_lease(lease_id)
@@ -640,6 +898,24 @@ class RuntimeLeaseService:
         reason: object,
         forced_with_unsaved_risk: bool = False,
     ) -> RuntimeLease:
+        """释放租约并归还其占用的容量账目。
+
+        Args:
+            lease_id: 租约 UUID。
+            fencing_epoch: 命令携带的 fencing epoch，必须与租约一致。
+            placement_version: 命令携带的放置版本，必须与租约一致。
+            reason: 释放原因标识符。
+            forced_with_unsaved_risk: 是否为带未保存数据风险的强制释放。
+
+        Returns:
+            已释放的租约实例；已是 RELEASED 且原因相同时幂等返回。
+
+        Raises:
+            ValueError: reason 不是合法标识符。
+            TypeError: forced_with_unsaved_risk 不是 bool。
+            StaleRuntimeCommand: 租约不存在或版本过期。
+            LeaseStateConflict: 租约状态不允许释放、释放原因不同或容量账目不一致。
+        """
         normalized_reason = _identifier(reason, "reason")
         if not isinstance(forced_with_unsaved_risk, bool):
             raise TypeError("forced_with_unsaved_risk must be a bool")
@@ -678,6 +954,14 @@ class RuntimeLeaseService:
 
     @staticmethod
     def _release_capacity(lease: RuntimeLease) -> None:
+        """归还租约占用的主机容量并回减运行/启动计数。
+
+        Args:
+            lease: 待释放容量的租约。
+
+        Raises:
+            LeaseStateConflict: 主机容量账目与租约预留量不一致。
+        """
         RuntimePool.objects.select_for_update().get(
             pk=lease.placement.pool_id
         )
@@ -719,6 +1003,23 @@ class RuntimeLeaseService:
         placement_version: int,
         allowed_states: Collection[str],
     ) -> RuntimeLease:
+        """校验下发给节点的控制命令仍然对当前租约有效。
+
+        Args:
+            lease_id: 租约 UUID。
+            resource_id: 命令期望的资源 UUID。
+            fencing_epoch: 命令携带的 fencing epoch。
+            placement_version: 命令携带的放置版本。
+            allowed_states: 允许执行该命令的租约状态集合。
+
+        Returns:
+            校验通过的租约实例。
+
+        Raises:
+            ValueError: resource_id 非法或 allowed_states 不在租约状态枚举内。
+            StaleRuntimeCommand: 租约不存在、资源不符或版本过期。
+            LeaseStateConflict: 租约当前状态不在允许集合内。
+        """
         normalized_resource_id = _uuid(resource_id, "resource_id")
         states = set(allowed_states)
         if not states or not states <= set(RuntimeLeaseState.values):
@@ -738,6 +1039,17 @@ class RuntimeLeaseService:
 
     @staticmethod
     def _locked_lease(lease_id: object) -> RuntimeLease:
+        """按 UUID 加行锁读取租约及其放置记录。
+
+        Args:
+            lease_id: 租约 UUID。
+
+        Returns:
+            加锁后的租约实例。
+
+        Raises:
+            StaleRuntimeCommand: 租约不存在。
+        """
         lease = RuntimeLease.objects.select_for_update().select_related("placement").filter(
             pk=_uuid(lease_id, "lease_id"),
         ).first()
@@ -752,6 +1064,17 @@ class RuntimeLeaseService:
         fencing_epoch: int,
         placement_version: int,
     ) -> None:
+        """校验命令携带的 fencing epoch 与放置版本与租约一致。
+
+        Args:
+            lease: 目标租约。
+            fencing_epoch: 命令携带的 fencing epoch。
+            placement_version: 命令携带的放置版本。
+
+        Raises:
+            ValueError: epoch 或版本不是整数。
+            StaleRuntimeCommand: epoch 或放置版本已过期。
+        """
         if isinstance(fencing_epoch, bool) or not isinstance(fencing_epoch, int):
             raise ValueError("fencing_epoch must be an integer")
         if isinstance(placement_version, bool) or not isinstance(placement_version, int):
@@ -763,6 +1086,14 @@ class RuntimeLeaseService:
 
     @staticmethod
     def _assert_current_placement(lease: RuntimeLease) -> None:
+        """校验租约绑定的放置记录仍是当前生效版本。
+
+        Args:
+            lease: 目标租约。
+
+        Raises:
+            StaleRuntimeCommand: 当前放置记录已变更或不再是 is_current。
+        """
         if not RuntimePlacement.objects.filter(
             pk=lease.placement_id,
             resource_id=lease.resource_id,

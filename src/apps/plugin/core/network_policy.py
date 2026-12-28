@@ -349,11 +349,15 @@ def validate_url(method: str, url: str, policy: NetworkRequestPolicy) -> str:
         port = 443 if scheme == "https" else 80
     if policy.ports and port not in policy.ports:
         raise NetworkPolicyError(f"网络出口不允许 port: {port}")
+    # Private egress remains supported for explicitly configured internal services;
+    # a public-only grant must not silently broaden to private destinations.
+    if not policy.allow_private_network:
+        _assert_host_is_public(host, allow_private_network=False, policy=policy)
     return url
 
 
 def resolve_network_target(scheme: str, host: str, port: int, policy: NetworkRequestPolicy) -> tuple[str, ...]:
-    """校验声明式目标并解析地址，不再对私网、回环或保留 IP 做额外拦截。"""
+    """校验声明式目标并解析地址；仅公网出口拒绝私网地址。"""
     if policy.schemes and scheme not in policy.schemes:
         raise NetworkPolicyError('网络出口不允许目标')
     host = _decoded_host(host)
@@ -369,6 +373,18 @@ def resolve_network_target(scheme: str, host: str, port: int, policy: NetworkReq
         raise NetworkPolicyError('网络目标 DNS 解析失败') from exc
     if not addresses:
         raise NetworkPolicyError('网络目标解析结果为空')
+    if not policy.allow_private_network:
+        # Validate the actual addresses returned to the source adapter, not a
+        # second DNS lookup. Explicitly permitted loopback retains existing semantics.
+        from src.apps.core.validation.network_rules import is_exempt_ip
+
+        local_authorized = _explicitly_allowed_host(host, policy)
+        for raw_address in addresses:
+            address = ipaddress.ip_address(raw_address)
+            if is_exempt_ip(address) or (_is_loopback(address) and local_authorized):
+                continue
+            if _is_forbidden_ip(address) or _is_metadata_or_link_local(address, False):
+                raise NetworkPolicyError('网络目标解析到禁用 IP')
     return addresses
 
 

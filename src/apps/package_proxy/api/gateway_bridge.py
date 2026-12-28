@@ -239,7 +239,9 @@ class GatewayInternalResolveFile(GatewayInternalBase):
                 read_until=now + streams.READ_WINDOW, last_accessed_at=now
             ):
                 return api_fail(message="文件正在清理", http_status=503)
-            direct = not offset and os.environ.get("TENON_PIP_PROXY_DIRECT_DOWNLOAD", "").lower() in {"1", "true", "yes"}
+            # 工作区没有任意对象存储出口；始终由既有中央网关转发文件。
+            direct = (not offset and not check.task_id.startswith("runtime-pip:")
+                      and os.environ.get("TENON_PIP_PROXY_DIRECT_DOWNLOAD", "").lower() in {"1", "true", "yes"})
             client = get_s3_presign_client() if direct else get_s3_client()
             url = client.presigned_get_object(
                 get_s3_bucket(), artifact.object_key, expires=timezone.timedelta(minutes=10)

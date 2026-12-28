@@ -34,5 +34,6 @@ markers = [
     "unit: isolated unit test",
     "e2e: end-to-end tests that require live services or browser credentials",
     "integration: integration tests that exercise cross-component behavior",
+    "postgresql: tests requiring real PostgreSQL transactions or cross-process behavior",
     "security: security and authorization boundary regression tests",
 ]

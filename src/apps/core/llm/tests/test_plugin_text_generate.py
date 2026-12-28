@@ -17,7 +17,7 @@ from src.tests.security.fixtures import grant_user_codes
 
 def identity(source, user_id):
     """构造插件调用身份：固定客户端标识与提交标识，来源与用户可控。"""
-    return PluginInvocationIdentity("training-core", user_id, (), "commit-test", source)
+    return PluginInvocationIdentity("sample-text-client", user_id, (), "commit-test", source)
 
 
 @pytest.fixture

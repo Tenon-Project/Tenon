@@ -5,6 +5,7 @@ Port Adapters — 插件能力接口的具体实现
 """
 from __future__ import annotations
 
+from src.plugin_sdk.optional_member import has_optional_member, read_optional_member
 import asyncio
 import base64
 import datetime
@@ -2628,20 +2629,18 @@ class SchedulerPortAdapter:
     _default: "SchedulerPortAdapter | None" = None
 
     PLUGIN_SCHEDULER_QUEUE = "plugin-scheduler"
-    # Only these host-reviewed, exact existing jobs receive dedicated queues.
-    # No plugin manifest can pick another owner's control/priority queue.
-    _ISOLATED_WORKSPACE_JOBS = {
-        ("training-workspace", "training-workspace-runtime-renewals", "training_workspace.runtime_renewal_dispatch"): "workspace-renewals",
-        ("training-workspace", "training-workspace-environment-preview", "training_workspace.environment_preview"): "workspace-previews",
-    }
-
-    def __init__(self, *, runner=None, task_queue_cls=None):
+    def __init__(self, *, runner=None, task_queue_cls=None, queue_grant_resolver=None):
         self._runner = runner or _InProcessSchedulerRunner()
         if task_queue_cls is None:
             from src.apps.workers.task_queue import TaskQueue
             task_queue_cls = TaskQueue
+        if queue_grant_resolver is None:
+            from src.apps.plugin.core.dedicated_queue import scheduler_queue_grant
+            queue_grant_resolver = scheduler_queue_grant
+        self._queue_grant_resolver = queue_grant_resolver
         self._task_queue_cls = task_queue_cls
         self._jobs: dict[str, SchedulerJobSpec] = {}
+        self._job_lanes: dict[str, str | None] = {}
         SchedulerPortAdapter._default = self
 
     @classmethod
@@ -2662,9 +2661,10 @@ class SchedulerPortAdapter:
     def _idempotency_key(spec: SchedulerJobSpec, tick_ts: int) -> str:
         return f"sched:{spec.plugin_id}:{spec.job_id}:{tick_ts}"
 
-    def _tick(self, spec: SchedulerJobSpec) -> None:
+    def _tick(self, spec: SchedulerJobSpec, dedicated: str | None = None) -> None:
         tick_ts = int(time.time())
-        dedicated = self._ISOLATED_WORKSPACE_JOBS.get((spec.plugin_id, spec.job_id, spec.task_type))
+        if dedicated is not None and self._queue_grant_resolver(spec) != dedicated:
+            raise PermissionError("Dedicated scheduler queue grant changed")
         options = ({"coalesce_key": f"sched:{spec.plugin_id}:{spec.job_id}"}
                    if dedicated and spec.single_instance else {})
         self._task_queue_cls.enqueue(
@@ -2700,7 +2700,11 @@ class SchedulerPortAdapter:
         的空窗。
         """
         namespaced = self._namespaced_job_id(spec.plugin_id, spec.job_id)
+        # Resolve only during registration for ordinary jobs. Dedicated
+        # producers also recheck the exact live grant before each dispatch.
+        dedicated = self._queue_grant_resolver(spec)
         existing = self._jobs.get(namespaced)
+        old_lane = self._job_lanes.get(namespaced)
         if existing is not None:
             if existing.plugin_id != spec.plugin_id:
                 raise PermissionError("无权注册其他插件的调度任务")
@@ -2709,9 +2713,10 @@ class SchedulerPortAdapter:
             # 先摘除旧触发器但保留 spec 以便失败回滚，再注册新定义。
             self._runner.remove_job(namespaced)
             self._jobs.pop(namespaced, None)
+            self._job_lanes.pop(namespaced, None)
 
-        def tick(spec=spec):
-            self._tick(spec)
+        def tick(spec=spec, dedicated=dedicated):
+            self._tick(spec, dedicated)
 
         try:
             if isinstance(spec.schedule, IntervalSchedule):
@@ -2735,14 +2740,15 @@ class SchedulerPortAdapter:
         except Exception:
             # 回滚：把旧定义放回 runner，避免重载失败后插件彻底失去该 job。
             if existing is not None:
-                self._restore_job(existing, namespaced)
+                self._restore_job(existing, namespaced, old_lane)
             raise
         self._jobs[namespaced] = spec
+        self._job_lanes[namespaced] = dedicated
 
-    def _restore_job(self, spec: SchedulerJobSpec, namespaced: str) -> None:
+    def _restore_job(self, spec: SchedulerJobSpec, namespaced: str, dedicated: str | None) -> None:
         """把先前被替换掉的 job 定义重新挂到 runner 上（尽力而为）。"""
-        def tick(spec=spec):
-            self._tick(spec)
+        def tick(spec=spec, dedicated=dedicated):
+            self._tick(spec, dedicated)
 
         try:
             if isinstance(spec.schedule, IntervalSchedule):
@@ -2762,6 +2768,7 @@ class SchedulerPortAdapter:
         except Exception:
             return
         self._jobs[namespaced] = spec
+        self._job_lanes[namespaced] = dedicated
 
     def unregister_job(self, plugin_id: str, job_id: str) -> None:
         namespaced = self._namespaced_job_id(plugin_id, job_id)
@@ -2771,6 +2778,7 @@ class SchedulerPortAdapter:
             return
         self._runner.remove_job(namespaced)
         self._jobs.pop(namespaced, None)
+        self._job_lanes.pop(namespaced, None)
 
     def unregister_plugin_jobs(self, plugin_id: str) -> tuple[str, ...]:
         """Idempotently remove every scheduler job owned by one plugin."""
@@ -2783,6 +2791,7 @@ class SchedulerPortAdapter:
         for namespaced in namespaced_ids:
             self._runner.remove_job(namespaced)
             self._jobs.pop(namespaced, None)
+            self._job_lanes.pop(namespaced, None)
         return namespaced_ids
 
     def list_jobs(self, plugin_id: str) -> tuple[SchedulerJobSpec, ...]:
@@ -2844,11 +2853,11 @@ class _InProcessSchedulerRunner:
             if not self._lock.acquire():
                 # 锁实现可能只提供 acquire/release（轻量锁与测试替身）；
                 # 持有者信息属可选诊断能力，缺失时退化为「未知」而不是崩溃。
-                current_owner = getattr(self._lock, "current_owner", None)
+                current_owner = read_optional_member(self._lock, lambda member: member.current_owner, None)
                 holder = current_owner() if callable(current_owner) else None
                 Log.info(
                     "[SchedulerPortAdapter] 另一实例持有单实例锁，跳过启动"
-                    f"（持有者={holder or '未知'}，本进程={getattr(self._lock, 'owner', '')}）"
+                    f"（持有者={holder or '未知'}，本进程={read_optional_member(self._lock, lambda member: member.owner, '')}）"
                 )
                 return False
             self._lock_acquired = True
@@ -3344,7 +3353,7 @@ class HostOpsPortAdapter:
             from src.apps.node_manager.services.artifact_chunk_envelope import open_chunk
             try:
                 chunk = open_chunk(str(node_uuid),action,payload,res.get("result"),
-                    secrets=(settings.SECRET_KEY,*tuple(getattr(settings,"SECRET_KEY_FALLBACKS",()))))
+                    secrets=(settings.SECRET_KEY,*tuple(read_optional_member(settings, lambda member: member.SECRET_KEY_FALLBACKS, ()))))
             except Exception:
                 return {"request_id": request_id, "status": "failed", "action": action,
                         "result": {"ok": False, "error": "guarded artifact response authentication failed"}}
@@ -4994,9 +5003,9 @@ class NotificationPortAdapter:
             "title": request.title,
             "content": request.content,
             "level": request.level,
-            "category": getattr(request, "category", "") or "",
-            "template_key": getattr(request, "template_key", "") or "",
-            "variables": request.variables_payload() if hasattr(request, "variables_payload") else {},
+            "category": read_optional_member(request, lambda member: member.category, '') or "",
+            "template_key": read_optional_member(request, lambda member: member.template_key, '') or "",
+            "variables": request.variables_payload() if has_optional_member(request, lambda member: member.variables_payload) else {},
             "link_url": request.link_url,
             "link_label": request.link_label,
             "metadata": request.metadata_payload(),
@@ -5015,9 +5024,9 @@ class NotificationPortAdapter:
     def _legacy_payload_digest(request) -> str:
         """旧版本摘要口径：仅对未携带新增分类/模板/变量的旧请求生效，避免模板请求产生伪重放。"""
         if (
-            getattr(request, "category", "")
-            or getattr(request, "template_key", "")
-            or getattr(request, "variables", None)
+            read_optional_member(request, lambda member: member.category, '')
+            or read_optional_member(request, lambda member: member.template_key, '')
+            or read_optional_member(request, lambda member: member.variables, None)
         ):
             return ""
         payload = {
@@ -5238,15 +5247,15 @@ class NotificationPortAdapter:
 
         resolved_category = MessageCategoryRegistry.resolve_plugin_category(
             request.plugin_id,
-            getattr(request, "category", ""),
+            read_optional_member(request, lambda member: member.category, ''),
         )
         resolved_title = request.title
         resolved_content = request.content
         resolved_level = request.level
         resolved_link_label = request.link_label
         resolved_template_key = ""
-        req_template_key = getattr(request, "template_key", "") or ""
-        req_variables = dict(getattr(request, "variables", None) or {})
+        req_template_key = read_optional_member(request, lambda member: member.template_key, '') or ""
+        req_variables = dict(read_optional_member(request, lambda member: member.variables, None) or {})
         if req_template_key:
             tpl = MessageTemplateRegistry.resolve_plugin_template(request.plugin_id, req_template_key)
             if not tpl.enabled:
@@ -5263,7 +5272,7 @@ class NotificationPortAdapter:
                 )
                 return result
             resolved_template_key = tpl.key
-            if not getattr(request, "category", ""):
+            if not read_optional_member(request, lambda member: member.category, ''):
                 resolved_category = tpl.category
             rendered_title = render_safe_template(tpl.title_template, req_variables)
             rendered_content = render_safe_template(tpl.content_template, req_variables)

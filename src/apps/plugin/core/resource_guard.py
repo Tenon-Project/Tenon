@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+from src.plugin_sdk.optional_member import read_optional_member
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -30,8 +31,8 @@ class PluginResourceGuard:
     def resolve_trusted_user(plugin_id: str) -> tuple[User | None, str, int | None]:
         """从宿主可信 invocation 上下文解析 (真实 User 对象, 调用来源, 原始 final_user_id)。"""
         identity = trusted_plugin_invocation_identity(plugin_id)
-        source = str(getattr(identity, "source", "") or "").strip().lower()
-        final_user_id = getattr(identity, "final_user_id", None)
+        source = str(read_optional_member(identity, lambda member: member.source, '') or "").strip().lower()
+        final_user_id = read_optional_member(identity, lambda member: member.final_user_id, None)
         if final_user_id is None:
             return None, source, None
         user = User.objects.filter(id=int(final_user_id), disable=False).first()

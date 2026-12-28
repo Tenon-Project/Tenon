@@ -40,6 +40,7 @@ STRICT_MANIFEST_FIELDS = frozenset({
     "disable_sandbox",
     "events",
     "message_categories",
+    "notice_presentation",
     "node_actions",
     "node_bundle",
     "frontend",

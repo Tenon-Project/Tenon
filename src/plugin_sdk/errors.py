@@ -79,12 +79,20 @@ class PluginUnavailableError(PluginError):
         super().__init__(message=message, code=kwargs.pop("code", "PLUGIN_UNAVAILABLE"), retryable=kwargs.pop("retryable", True), **kwargs)
 
 
+class PluginQuotaUnconfiguredError(PluginUnavailableError):
+    """A required finite quota is absent; configuring it is not a transient retry."""
+
+    def __init__(self, message: str = "插件资源配额未配置", **kwargs):
+        super().__init__(message=message, code=kwargs.pop("code", "PLUGIN_QUOTA_UNCONFIGURED"), retryable=kwargs.pop("retryable", False), **kwargs)
+
+
 __all__ = [
     "PluginConflictError",
     "PluginError",
     "PluginNotFoundError",
     "PluginPermissionError",
     "PluginQuotaError",
+    "PluginQuotaUnconfiguredError",
     "PluginRateLimitError",
     "PluginUnavailableError",
     "PluginValidationError",

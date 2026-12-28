@@ -12,12 +12,63 @@ jobs:
   release:
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release-') }}
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tenon_test
+          POSTGRES_PASSWORD: tenon_test_only
+          POSTGRES_DB: tenon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tenon_test -d tenon_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      tdengine:
+        # Same verified multi-architecture image as the isolated regression.
+        image: tdengine/tdengine@sha256:79d32ce8a42f64c7dbfc33946a36b3e176ea23c0cd695a1bc9e8aa889ca03b88
+        env:
+          TAOS_FQDN: tdengine
+        ports:
+          - 6041:6041
+      guarded_rustfs:
+        image: rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
+        env:
+          RUSTFS_VOLUMES: /data
+          RUSTFS_ADDRESS: 0.0.0.0:9000
+          RUSTFS_CONSOLE_ENABLE: 'false'
+          RUSTFS_ACCESS_KEY: fixture-root
+          RUSTFS_SECRET_KEY: fixture-root-password
+        ports:
+          - 127.0.0.1:9000:9000
+      range_rustfs:
+        image: rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
+        env:
+          RUSTFS_VOLUMES: /data
+          RUSTFS_ADDRESS: 0.0.0.0:9000
+          RUSTFS_CONSOLE_ENABLE: 'false'
+          RUSTFS_ACCESS_KEY: fixture-access
+          RUSTFS_SECRET_KEY: fixture-password
+        ports:
+          - 127.0.0.1:9002:9000
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@v7
       with:
-        submodules: true
+        submodules: recursive
+        lfs: true
         token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Set up Python
@@ -25,8 +76,30 @@ jobs:
       with:
         python-version: '3.11'
 
+    - name: Freeze candidate revision
+      run: python scripts/release_regression_evidence.py capture --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
     - name: Verify database migrations are tracked
-      run: python scripts/check_migrations_shipped.py --require-submodules
+      run: |
+        python scripts/check_migrations_shipped.py --require-submodules
+        python scripts/release_regression_evidence.py record --gate migration-shipping --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Install regression runner dependencies
+      run: |
+        python -m pip install -r requirements.txt -r requirements-test.txt -r node/requirements.txt -r src/plugins/training/training-core/requirements.txt
+        python -m pip check
+        python scripts/prepare_regression_plugin_venvs.py
+
+    - name: Wait for real test telemetry storage
+      run: |
+        for attempt in $(seq 1 90); do
+          if curl -fsS --max-time 2 -u root:taosdata -d 'show databases' http://127.0.0.1:6041/rest/sql | grep -q '"code":0'; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo 'TDengine test service did not become ready' >&2
+        exit 1
 
     - name: Check plugin sandbox
       env:
@@ -36,6 +109,7 @@ jobs:
       run: |
         python -m pip install -r requirements.txt
         python -m pytest -q src/tests/security/plugin/test_plugin_sandbox_gate.py
+        python scripts/release_regression_evidence.py record --gate sandbox --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
 
     - name: Check Guard registry
       env:
@@ -43,24 +117,143 @@ jobs:
         DJANGO_SETTINGS_MODULE: Tenon.settings
         SKIP_READY_DB_ACCESS: '1'
         SKIP_ENVIRONMENT_CHECK: '1'
-      run: python scripts/check_guard_registry.py
+      run: |
+        python scripts/check_guard_registry.py
+        python scripts/release_regression_evidence.py record --gate guard --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
 
     # 发布前完整回归：插件套件曾长期不在 testpaths 内、CI 只跑单个文件，
     # 导致千余用例从未执行，缺陷以「已知基线」形式潜伏。
     # 宿主与插件分两个进程执行：两棵树各有独立的 DB setup 策略，同进程合并
     # 会在 SQLite 上累积连接并触发 database schema is locked。
-    - name: Run backend regression suite
+    - name: Run backend regression suite (SQLite)
       env:
         DEBUG: 'True'
         DJANGO_SETTINGS_MODULE: Tenon.settings
+        TENON_FORCE_SQLITE: '1'
+        REDIS_URL: redis://127.0.0.1:6379/0
+        TDENGINE_URL: http://127.0.0.1:6041
+        TDENGINE_USER: root
+        TDENGINE_PASSWORD: taosdata
+        TDENGINE_DB: tenon_regression
         SKIP_READY_DB_ACCESS: '1'
+        SKIP_ENVIRONMENT_CHECK: '1'
       run: |
         python -m pip install -r requirements.txt
         # 插件自带依赖不在主 requirements 内；缺 optuna/tensorboard 会让
         # HPO 与 TensorBoard 用例在收集期直接 ERROR。
         python -m pip install -r src/plugins/training/training-core/requirements.txt
-        python -m pytest -q src/tests
-        python -m pytest -q src/plugins
+        python -m pip install -r requirements-test.txt
+        python -m pytest -q -m "not postgresql" src/apps src/tests
+        python -m pytest -q -m "not postgresql" src/plugins
+        python -m pytest -q -m "not postgresql" src/acceptance
+        python scripts/release_regression_evidence.py record --gate backend-sqlite --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    # PostgreSQL-specific tests are not converted into successful SQLite skips:
+    # both real database suites must finish before release.
+    - name: Run PostgreSQL transaction and concurrency regression
+      env:
+        DEBUG: 'True'
+        DJANGO_SETTINGS_MODULE: Tenon.settings
+        DATABASE_URL: postgresql://tenon_test:tenon_test_only@127.0.0.1:5432/tenon_test
+        REDIS_URL: redis://127.0.0.1:6379/0
+        TDENGINE_URL: http://127.0.0.1:6041
+        TDENGINE_USER: root
+        TDENGINE_PASSWORD: taosdata
+        TDENGINE_DB: tenon_regression
+        SKIP_READY_DB_ACCESS: '1'
+        SKIP_ENVIRONMENT_CHECK: '1'
+      run: |
+        python -m pytest -q -m postgresql src/apps src/tests
+        python -m pytest -q -m postgresql src/plugins
+        python scripts/release_regression_evidence.py record --gate backend-postgres --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Set up Go for the isolated object-storage administration client
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.27.2'
+        cache: false
+
+    - name: Prepare real isolated object storage
+      env:
+        AWS_EC2_METADATA_DISABLED: 'true'
+      run: |
+        mkdir -p "$RUNNER_TEMP/mc-fixture-bin"
+        GOBIN="$RUNNER_TEMP/mc-fixture-bin" go install github.com/minio/mc@v0.0.0-20250813083541-7394ce0dd2a8
+        go version -m "$RUNNER_TEMP/mc-fixture-bin/mc" | grep -F 'v0.0.0-20250813083541-7394ce0dd2a8'
+        PYTHONPATH="$PWD" python scripts/prepare_regression_object_storage.py --guarded-endpoint http://127.0.0.1:9000 --range-endpoint http://127.0.0.1:9002 --mc "$RUNNER_TEMP/mc-fixture-bin/mc"
+
+    - name: Run mandatory real PostgreSQL and RustFS storage regression
+      env:
+        DEBUG: 'True'
+        DJANGO_SETTINGS_MODULE: Tenon.settings
+        DATABASE_URL: postgresql://tenon_test:tenon_test_only@127.0.0.1:5432/tenon_test
+        REDIS_URL: redis://127.0.0.1:6379/0
+        TDENGINE_URL: http://127.0.0.1:6041
+        TDENGINE_USER: root
+        TDENGINE_PASSWORD: taosdata
+        TDENGINE_DB: tenon_regression
+        TEST_GUARDED_LOG_S3_ENDPOINT: http://127.0.0.1:9000
+        TENON_RANGE_TEST_S3: 127.0.0.1:9002
+        SKIP_READY_DB_ACCESS: '1'
+        SKIP_ENVIRONMENT_CHECK: '1'
+      run: |
+        python -m pytest -q \
+          src/plugins/training/training-core/tests/test_guarded_log_live_storage.py \
+          src/plugins/training/training-core/tests/test_job_log_export_live.py \
+          src/plugins/training/training-core/tests/test_guarded_multichunk_live.py \
+          src/plugins/training/training-core/tests/test_reliable_exit_pg.py \
+          src/plugins/training/training-core/tests/test_short_cpu_reliable_exit_pg.py \
+          src/plugins/training/training-core/tests/test_artifact_publication_discard_guard_pg.py \
+          src/plugins/training/training-core/tests/test_runner_dataset_paging_live.py \
+          --junitxml="$RUNNER_TEMP/storage-live.xml"
+        python scripts/check_regression_junit.py "$RUNNER_TEMP/storage-live.xml"
+        python -m pytest -q src/apps/package_proxy/tests/test_stream_ranges.py -k real_s3 --junitxml="$RUNNER_TEMP/range-live.xml"
+        python scripts/check_regression_junit.py "$RUNNER_TEMP/range-live.xml"
+        python scripts/release_regression_evidence.py record --gate object-storage --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Run full Node protocol and security regression
+      working-directory: node
+      env:
+        PYTHONPATH: ${{ github.workspace }}/node:${{ github.workspace }}
+        TENON_TEST_PANEL_ENVELOPE: ${{ github.workspace }}/src/apps/node_manager/services/output_envelope.py
+      run: |
+        python -m pytest -q tests/unit tests/security tests/integration tests/test_terminal.py tests/test_psutil.py tests/test_security_regressions.py
+        python ../scripts/release_regression_evidence.py record --root .. --gate node --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Run full Gateway regression
+      working-directory: gateway
+      run: |
+        go test ./... -count=1
+        python ../scripts/release_regression_evidence.py record --root .. --gate gateway --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Verify security contract coverage
+      run: |
+        python scripts/check_security.py generate-matrix
+        python scripts/release_regression_evidence.py record --gate security-matrix --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    # 发布门禁必须覆盖宿主及所有插件前端，不允许仅执行改动关联测试。
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: web_develop/package-lock.json
+
+    - name: Run frontend regression suite
+      working-directory: web_develop
+      run: |
+        npm ci
+        npm run test:run
+        npm run test:dashboard
+        npm run type-check
+        python ../scripts/release_regression_evidence.py record --root .. --gate frontend --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Run browser security and application regression
+      working-directory: web_develop
+      run: |
+        npx playwright install --with-deps chromium
+        npm run test:e2e
+        python ../scripts/release_regression_evidence.py record --root .. --gate browser --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
 
     - name: Check model migration drift
       env:
@@ -68,12 +261,18 @@ jobs:
         DJANGO_SETTINGS_MODULE: Tenon.settings
         SKIP_READY_DB_ACCESS: '1'
         SKIP_ENVIRONMENT_CHECK: '1'
-      run: python manage.py makemigrations --check --dry-run
+      run: |
+        python manage.py makemigrations --check --dry-run
+        python scripts/release_regression_evidence.py record --gate model-drift --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
+
+    - name: Verify architecture boundary
+      run: |
+        python scripts/check_architecture.py all --companion-root node
+        python scripts/release_regression_evidence.py record --gate architecture --evidence "$RUNNER_TEMP/tenon-release-evidence.json"
 
     - name: Archive source code
       run: |
-        git submodule update --init --recursive
-        zip -r source-code.zip .
+        python scripts/release_regression_evidence.py archive --evidence "$RUNNER_TEMP/tenon-release-evidence.json" --output source-code.zip
 
     - name: Get commit ID
       id: get_commit
@@ -91,5 +290,7 @@ jobs:
           Release notes for commit ${{ env.commit_id }}.
         draft: false
         prerelease: false
-        files: ./source-code.zip
+        files: |
+          ./source-code.zip
+          ${{ runner.temp }}/tenon-release-evidence.json
         token: ${{ secrets.GITHUB_TOKEN }}

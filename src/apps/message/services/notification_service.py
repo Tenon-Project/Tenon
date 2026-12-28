@@ -38,6 +38,7 @@ from src.apps.message.models import (
     MessageTemplateConfig,
     UserMessage,
 )
+from src.apps.message.notice_presentation import decorate_plugin_notice
 from src.apps.message.registry import (
     MessageCategoryRegistry,
     MessageTemplateRegistry,
@@ -48,7 +49,7 @@ from src.apps.message.utils.message_util import send_ws
 from src.apps.permission_manager.models import PermissionGroup, UserGroupMembership
 from src.apps.user_manager.models import User
 
-# 站内跳转只允许单个前导斜杠路径：禁止 //host、协议相对、百分号编码与 .. 段
+# 站内跳转只允许单个前导斜杠路径：禁止 //host、协议相对、百分号编码与 .. 段。
 _SITE_PATH_RE = re.compile(r"^/(?!/)[A-Za-z0-9\-._~!$&'()*+,;=:@/?]*$")
 _VALID_LEVELS = {choice[0] for choice in MessageLevel.choices}
 _MAX_BATCH_IDS = 200
@@ -56,7 +57,14 @@ _TEMPLATE_KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,63}$")
 
 
 def _safe_link_url(value: object) -> str:
-    """规范化站内跳转地址，非站内路径一律丢弃为空。"""
+    """规范化站内跳转地址，非站内路径一律丢弃为空。
+
+    Args:
+        value: 候选相对路径值。
+
+    Returns:
+        校验通过的站内相对路径字符串；非法时返回空字符串。
+    """
     normalized = str(value or '').strip()
     if not normalized or len(normalized) > 500:
         return ''
@@ -68,26 +76,65 @@ def _safe_link_url(value: object) -> str:
 
 
 def _safe_level(value: object) -> str:
+    """将消息级别规范化为合法的 ``MessageLevel`` 取值。
+
+    Args:
+        value: 候选消息级别。
+
+    Returns:
+        合法的消息级别字符串，默认 ``MessageLevel.INFO``。
+    """
     candidate = str(value or MessageLevel.INFO).strip().lower()
     return candidate if candidate in _VALID_LEVELS else MessageLevel.INFO
 
 
 def _user_queryset(user_id: int):
+    """构建按 ID 查询单个启用状态用户的查询集。
+
+    Args:
+        user_id: 用户主键 ID。
+
+    Returns:
+        匹配该启用用户的 Django ``QuerySet``。
+    """
     return User.objects.filter(id=user_id, disable=False)
 
 
 def _user_queryset_bulk(user_ids):
+    """构建按 ID 集合批量查询启用状态用户的查询集。
+
+    Args:
+        user_ids: 用户主键 ID 可迭代集合。
+
+    Returns:
+        匹配启用用户的 Django ``QuerySet``。
+    """
     return User.objects.filter(id__in=list(user_ids or ()), disable=False)
 
 
 def _sender_display_name(sender: User | None) -> str:
+    """返回消息发送人的展示名称。
+
+    Args:
+        sender: 可选的发送人 ``User`` 实例。
+
+    Returns:
+        发送人的真实姓名、用户名或空字符串。
+    """
     if sender is None:
         return ""
     return str(sender.realName or sender.userName or "").strip()
 
 
 def _serialize_user_message(user_message: UserMessage) -> dict[str, Any]:
-    """序列化单条站内信（保留向后兼容字段并扩展元数据字段）。"""
+    """序列化单条站内信（保留向后兼容字段并扩展元数据字段）。
+
+    Args:
+        user_message: 已预加载 ``message`` 与 ``message.sender`` 的 ``UserMessage`` 实例。
+
+    Returns:
+        供 API 响应使用的序列化消息字典。
+    """
     message = user_message.message
     return {
         "id": message.id,
@@ -116,7 +163,14 @@ class NotificationService:
 
     @staticmethod
     def send_notification_request(request: NotificationRequest) -> NotificationDeliveryResult:
-        """宿主模块统一发送入口：支持模板渲染、站内信落库与异步外部渠道投递。"""
+        """宿主模块统一发送入口：支持模板渲染、站内信落库与异步外部渠道投递。
+
+        Args:
+            request: 描述消息内容、收件人与投递选项的 ``NotificationRequest``。
+
+        Returns:
+            包含已投递与跳过计数的 ``NotificationDeliveryResult``。
+        """
         title = str(request.title or "").strip()
         content = str(request.content or "")
         category = str(request.category or "system").strip() or "system"
@@ -131,7 +185,7 @@ class NotificationService:
             if resolved_tpl is not None:
                 if not resolved_tpl.enabled:
                     return NotificationDeliveryResult(delivered_count=0, skipped_count=len(request.recipient_user_ids))
-                # 模板模式：已启用模板始终优先渲染标题/正文，保证管理员模板覆写生效
+                # 模板模式：已启用模板始终优先渲染标题/正文，保证管理员模板覆写生效。
                 rendered_title = render_safe_template(resolved_tpl.title_template, variables)
                 rendered_content = render_safe_template(resolved_tpl.content_template, variables)
                 if rendered_title.strip():
@@ -187,7 +241,27 @@ class NotificationService:
         dispatch_external_channels: bool = False,
         correlation_key: str = "",
     ) -> int:
-        """向多个用户发送同一条站内信，事务提交后批量推送 SSE 并按需异步分发外部渠道。"""
+        """向多个用户发送同一条站内信，事务提交后批量推送 SSE 并按需异步分发外部渠道。
+
+        Args:
+            title: 通知标题。
+            content: 通知正文。
+            recipient_ids: 目标用户 ID 可迭代集合。
+            link_url: 可选站内相对跳转地址。
+            link_label: 可选跳转按钮文案。
+            category: 消息分类标识。
+            level: 消息级别。
+            source: 消息来源模块或插件标识。
+            sender_id: 可选发送人用户 ID。
+            template_key: 可选模板标识。
+            variables: 可选模板渲染变量字典。
+            channels: 可选显式指定渠道 ID 集合。
+            dispatch_external_channels: 是否异步分发至非站内信外部渠道。
+            correlation_key: 可选业务关联键，用于归组同类待办通知。
+
+        Returns:
+            实际覆盖的启用收件人用户数量。
+        """
         normalized_ids: set[int] = set()
         for recipient_id in recipient_ids or ():
             try:
@@ -257,6 +331,8 @@ class NotificationService:
                     lambda uids=user_ids: send_ws(_user_queryset_bulk(uids)),
                     robust=True,
                 )
+                from src.apps.message.tasks import enqueue_browser_push
+                transaction.on_commit(lambda mid=message_id: enqueue_browser_push(mid), robust=True)
             if external_channels:
                 vars_copy = dict(variables or {})
                 transaction.on_commit(
@@ -289,6 +365,14 @@ class NotificationService:
 
         通过 ``UserMessage`` 保留逐收件人状态：处理人自己的消息不置灰，
         其他候选人看到「已由 XXX 处理」。
+
+        Args:
+            correlation_key: 归组相关通知的关联键。
+            except_user_ids: 保持原状态不标记已处理的用户 ID 集合。
+            resolved_by_id: 可选的处理人用户 ID。
+
+        Returns:
+            被更新的 ``UserMessage`` 记录数量。
         """
         key = str(correlation_key or "").strip()[:128]
         if not key:
@@ -345,7 +429,22 @@ class NotificationService:
         source: str = "",
         sender_id: int | None = None,
     ) -> bool:
-        """发送单个用户站内信并在事务提交后推送未读数。"""
+        """发送单个用户站内信并在事务提交后推送未读数。
+
+        Args:
+            title: 通知标题。
+            content: 通知正文。
+            recipient_id: 目标用户 ID。
+            link_url: 可选站内相对跳转地址。
+            link_label: 可选跳转按钮文案。
+            category: 消息分类标识。
+            level: 消息级别。
+            source: 消息来源模块或插件标识。
+            sender_id: 可选发送人用户 ID。
+
+        Returns:
+            成功投递返回 ``True``，否则返回 ``False``。
+        """
         if not recipient_id:
             return False
         delivered = NotificationService.send_messages_bulk(
@@ -363,7 +462,16 @@ class NotificationService:
 
     @staticmethod
     def send_email(*, title: str, content: str, recipient_id: int):
-        """发送邮件通知"""
+        """向单个启用用户发送邮件通知。
+
+        Args:
+            title: 邮件主题标题。
+            content: 邮件正文内容。
+            recipient_id: 目标用户 ID。
+
+        Returns:
+            发送成功返回 ``True``，否则返回 ``False``。
+        """
         if not recipient_id:
             return False
         user = User.objects.filter(id=int(recipient_id), disable=False).first()
@@ -393,7 +501,20 @@ class NotificationService:
         category: str = '',
         level: str = '',
     ) -> dict[str, Any]:
-        """获取用户消息列表（单次聚合统计 + 多维筛选 + 分页）。"""
+        """获取用户消息列表（单次聚合统计 + 多维筛选 + 分页）。
+
+        Args:
+            user_id: 目标用户 ID。
+            method: 筛选模式（``all``、``unread``、``read`` 或 ``starred``）。
+            page: 从 1 开始的页码。
+            page_size: 每页最大条数。
+            keyword: 不区分大小写的标题/正文搜索词。
+            category: 可选消息分类过滤。
+            level: 可选消息级别过滤。
+
+        Returns:
+            包含分页列表与各维度统计数的响应字典。
+        """
         page = max(int(page or 1), 1)
         page_size = max(int(page_size or 20), 1)
         base = UserMessage.objects.filter(user_id=user_id).select_related("message", "message__sender")
@@ -459,7 +580,15 @@ class NotificationService:
     @staticmethod
     @transaction.atomic
     def get_message_by_id(*, user_id: int, message_id: int) -> dict | None:
-        """根据 ID 获取消息详情并自动标记已读。"""
+        """根据 ID 获取消息详情并自动标记已读。
+
+        Args:
+            user_id: 所属用户 ID。
+            message_id: 目标消息 ID。
+
+        Returns:
+            序列化并经插件规则装饰后的消息字典，不存在时返回 ``None``。
+        """
         user_message = (
             UserMessage.objects.select_related("message", "message__sender")
             .filter(user_id=user_id, message_id=message_id)
@@ -474,7 +603,7 @@ class NotificationService:
             transaction.on_commit(
                 lambda: send_ws(_user_queryset(user_id), type='unread')
             )
-        return _serialize_user_message(user_message)
+        return decorate_plugin_notice(_serialize_user_message(user_message))
 
     @staticmethod
     @transaction.atomic
@@ -485,7 +614,19 @@ class NotificationService:
         read: bool | None = None,
         starred: bool | None = None,
     ) -> dict | None:
-        """单条切换已读/未读或星标状态（仅锁 UserMessage 行，避免 PostgreSQL 外连接 FOR UPDATE 报错）。"""
+        """单条切换已读/未读或星标状态。
+
+        仅锁 ``UserMessage`` 行，避免 PostgreSQL 外连接 ``FOR UPDATE`` 报错。
+
+        Args:
+            user_id: 所属用户 ID。
+            message_id: 目标消息 ID。
+            read: 可选的新已读状态。
+            starred: 可选的新星标状态。
+
+        Returns:
+            更新后的序列化消息字典，不存在时返回 ``None``。
+        """
         user_message = (
             UserMessage.objects.select_for_update()
             .filter(user_id=user_id, message_id=message_id)
@@ -513,12 +654,26 @@ class NotificationService:
             UserMessage.objects.select_related("message", "message__sender")
             .get(pk=user_message.pk)
         )
-        return _serialize_user_message(loaded)
+        return decorate_plugin_notice(_serialize_user_message(loaded))
 
     @staticmethod
     @transaction.atomic
     def batch_operate(*, user_id: int, message_ids: Iterable[int], action: str) -> int:
-        """批量操作当前用户的站内信：mark_read / mark_unread / star / unstar / delete。"""
+        """批量操作当前用户的站内信。
+
+        支持的操作：``mark_read``、``mark_unread``、``star``、``unstar``、``delete``。
+
+        Args:
+            user_id: 所属用户 ID。
+            message_ids: 目标消息 ID 可迭代集合（上限 ``_MAX_BATCH_IDS``）。
+            action: 批量操作名称。
+
+        Returns:
+            受影响的 ``UserMessage`` 记录数量。
+
+        Raises:
+            ValueError: ``action`` 不受支持时抛出。
+        """
         clean_ids = list(dict.fromkeys(int(mid) for mid in (message_ids or ()) if int(mid) > 0))[:_MAX_BATCH_IDS]
         if not clean_ids:
             return 0
@@ -557,13 +712,27 @@ class NotificationService:
 
     @staticmethod
     def get_unread_count(*, user_id: int) -> int:
-        """获取用户未读消息数量"""
+        """获取用户未读消息数量。
+
+        Args:
+            user_id: 目标用户 ID。
+
+        Returns:
+            未读 ``UserMessage`` 记录数量。
+        """
         return UserMessage.objects.filter(user_id=user_id, read=False).count()
 
     @staticmethod
     @transaction.atomic
     def delete_all_read(*, user_id: int) -> int:
-        """删除所有已读消息"""
+        """删除指定用户的全部已读消息。
+
+        Args:
+            user_id: 目标用户 ID。
+
+        Returns:
+            已删除的 ``UserMessage`` 记录数量。
+        """
         count, _ = UserMessage.objects.filter(user_id=user_id, read=True).delete()
         if count:
             transaction.on_commit(lambda: write_registered_audit(
@@ -576,7 +745,14 @@ class NotificationService:
     @staticmethod
     @transaction.atomic
     def read_all(*, user_id: int) -> int:
-        """标记所有消息为已读"""
+        """将指定用户的全部未读消息标记为已读。
+
+        Args:
+            user_id: 目标用户 ID。
+
+        Returns:
+            已更新的 ``UserMessage`` 记录数量。
+        """
         count = UserMessage.objects.filter(user_id=user_id, read=False).update(
             read=True,
             read_at=timezone.now(),
@@ -590,7 +766,15 @@ class NotificationService:
     @staticmethod
     @transaction.atomic
     def delete_by_id(*, user_id: int, message_id: int) -> bool:
-        """根据 ID 删除消息；若删除的是未读消息则同步刷新未读数。"""
+        """根据 ID 删除消息；若删除的是未读消息则同步刷新未读数。
+
+        Args:
+            user_id: 所属用户 ID。
+            message_id: 目标消息 ID。
+
+        Returns:
+            消息存在且已删除返回 ``True``，否则返回 ``False``。
+        """
         user_message = UserMessage.objects.filter(user_id=user_id, message_id=message_id).first()
         if user_message is None:
             return False
@@ -609,7 +793,11 @@ class NotificationService:
 
     @staticmethod
     def list_recipient_options() -> dict[str, Any]:
-        """返回管理员发送站内信时的可选收件人（不含邮箱/手机号等敏感信息）与权限组。"""
+        """返回管理员发送站内信时的可选收件人（不含邮箱/手机号等敏感信息）与权限组。
+
+        Returns:
+            包含 ``users`` 与 ``groups`` 选项列表的字典。
+        """
         users = [
             {
                 "id": u.id,
@@ -645,7 +833,29 @@ class NotificationService:
         variables: Mapping[str, Any] | None = None,
         channels: Iterable[str] | None = None,
     ) -> dict[str, Any]:
-        """管理员主动发送站内信/系统公告（支持全体、权限组或指定用户 + 模板与多渠道）。"""
+        """管理员主动发送站内信/系统公告（支持全体、权限组或指定用户 + 模板与多渠道）。
+
+        Args:
+            sender_id: 发信管理员用户 ID。
+            target_type: 发送范围（``all``、``groups`` 或 ``users``）。
+            title: 未使用模板时的消息标题。
+            content: 消息正文。
+            category: 消息分类标识。
+            level: 消息级别。
+            user_ids: ``target_type == "users"`` 时的目标用户 ID 列表。
+            group_ids: ``target_type == "groups"`` 时的目标权限组 ID 列表。
+            link_url: 可选站内相对跳转地址。
+            link_label: 可选跳转按钮文案。
+            template_key: 可选消息模板标识。
+            variables: 可选模板渲染变量字典。
+            channels: 可选显式目标渠道 ID 列表。
+
+        Returns:
+            包含 ``deliveredCount`` 的字典。
+
+        Raises:
+            ValueError: 目标范围或必填字段无效时抛出。
+        """
         if target_type == "all":
             recipient_ids = list(
                 User.objects.filter(disable=False).values_list("id", flat=True)
@@ -711,7 +921,15 @@ class NotificationService:
 
     @staticmethod
     def get_meta(*, can_send: bool = False, can_manage_templates: bool = False) -> dict[str, Any]:
-        """返回前端动态渲染所需的分类、级别、渠道与操作权限元数据。"""
+        """返回前端动态渲染所需的分类、级别、渠道与操作权限元数据。
+
+        Args:
+            can_send: 调用方是否具有 ``message.send`` 权限。
+            can_manage_templates: 调用方是否具有 ``message.template.manage`` 权限。
+
+        Returns:
+            包含分类、级别、渠道及能力标志的元数据字典。
+        """
         categories = [cat.to_dict() for cat in MessageCategoryRegistry.list_categories()]
         channels = get_message_channel_options()
         return {
@@ -732,10 +950,23 @@ class NotificationService:
 
     @staticmethod
     def list_templates() -> list[dict[str, Any]]:
+        """列出所有已解析消息模板的序列化字典。
+
+        Returns:
+            序列化模板字典列表。
+        """
         return [tpl.to_dict() for tpl in MessageTemplateRegistry.list_templates()]
 
     @staticmethod
     def get_template_detail(template_key: str) -> dict[str, Any] | None:
+        """按模板标识返回序列化模板详情，不存在时返回 ``None``。
+
+        Args:
+            template_key: 唯一消息模板标识。
+
+        Returns:
+            序列化模板字典或 ``None``。
+        """
         tpl = MessageTemplateRegistry.get_template(template_key)
         return tpl.to_dict() if tpl else None
 
@@ -748,6 +979,20 @@ class NotificationService:
         data: Mapping[str, Any],
         is_create: bool = False,
     ) -> dict[str, Any]:
+        """创建自定义消息模板或更新现有模板覆写。
+
+        Args:
+            actor_id: 执行操作的管理员用户 ID。
+            template_key: 待创建或更新的模板标识。
+            data: 已校验的模板字段及可选 ``channelTemplates`` 映射。
+            is_create: 是否为新建自定义模板。
+
+        Returns:
+            保存后的已解析模板序列化字典。
+
+        Raises:
+            ValueError: 标识格式非法、创建时已存在或更新时不存在时抛出。
+        """
         clean_key = str(template_key or "").strip()
         if clean_key != GLOBAL_EMAIL_DEFAULT_TEMPLATE_KEY and not _TEMPLATE_KEY_RE.match(clean_key):
             raise ValueError("模板标识必须以小写字母开头，仅包含小写字母、数字、点、下划线或连字符")
@@ -826,7 +1071,18 @@ class NotificationService:
     @staticmethod
     @transaction.atomic
     def reset_or_delete_template(*, actor_id: int, template_key: str) -> dict[str, Any]:
-        """自定义模板执行删除；宿主/插件/内置模板清除覆写并恢复默认。"""
+        """自定义模板执行删除；宿主/插件/内置模板清除覆写并恢复默认。
+
+        Args:
+            actor_id: 执行操作的管理员用户 ID。
+            template_key: 目标模板标识。
+
+        Returns:
+            包含 ``deleted`` 标志及重置后 ``template`` 数据的字典。
+
+        Raises:
+            ValueError: 模板标识不存在时抛出。
+        """
         clean_key = str(template_key or "").strip()
         existing = MessageTemplateRegistry.get_template(clean_key)
         if existing is None:
@@ -855,7 +1111,21 @@ class NotificationService:
         level: str = "info",
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """实时渲染指定渠道模板预览（含可视化邮件 HTML 编译、源码消毒与短信参数映射）。"""
+        """实时渲染指定渠道模板预览（含可视化邮件 HTML 编译、源码消毒与短信参数映射）。
+
+        Args:
+            channel_id: 目标渠道标识。
+            title_template: 主题/标题模板字符串。
+            content_template: 正文/HTML 模板字符串。
+            format_type: 模板格式（``text``、``visual``、``html`` 等）。
+            design_schema: 可选可视化邮件设计 JSON。
+            param_mapping: 可选外部渠道参数映射字典。
+            level: 决定 ``auto`` 视觉强调色的消息级别。
+            variables: 可选预览替换变量字典。
+
+        Returns:
+            包含渲染后 ``title``、``content``、``html`` 与 ``templateParams`` 的字典。
+        """
         from django.apps import apps
 
         config = apps.get_app_config("setting").get_config()
@@ -914,7 +1184,23 @@ class NotificationService:
         level: str = "info",
         variables: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """编译当前邮件模板并提交至 Worker 异步发送测试邮件（避免阻塞 HTTP 请求线程）。"""
+        """编译当前邮件模板并提交至 Worker 异步发送测试邮件（避免阻塞 HTTP 请求线程）。
+
+        Args:
+            recipient_email: 测试邮件目标邮箱地址。
+            subject_template: 邮件主题模板字符串。
+            format_type: 模板格式（``visual`` 或 ``html``）。
+            content_template: ``format_type == "html"`` 时的 HTML 源码模板。
+            design_schema: ``format_type == "visual"`` 时的可视化设计 JSON。
+            level: 决定 ``auto`` 视觉强调色的消息级别。
+            variables: 可选预览替换变量字典。
+
+        Returns:
+            包含 ``ok``、``queued`` 与 ``taskId`` 的字典。
+
+        Raises:
+            ValueError: ``recipient_email`` 为空或不含 ``@`` 时抛出。
+        """
         from src.apps.message.tasks import enqueue_test_email_delivery
 
         clean_email = str(recipient_email or "").strip()

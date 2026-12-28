@@ -6,6 +6,7 @@ from email.mime.text import MIMEText
 from email.header import Header
 
 from django.apps import apps
+from django.db import transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -25,19 +26,20 @@ from src.apps.permission_manager.models import PermissionGroup
 from src.apps.user_manager.models import User
 from src.util.logger import Log
 
-"""
-email 方法
-"""
+"""邮件投递方式标识。"""
 EMAIL_METHOD = 'email'
-"""
-SMS 方法
-"""
+"""短信投递方式标识。"""
 SMS_METHOD = 'SMS'
 
 config = apps.get_app_config('setting').get_config
 
 
 def _current_time():
+    """返回当前时间戳；若带时区信息则转换为本地时间。
+
+    Returns:
+        表示当前时刻的本地或朴素 ``datetime`` 对象。
+    """
     now = timezone.now()
     if timezone.is_aware(now):
         return timezone.localtime(now)
@@ -45,8 +47,13 @@ def _current_time():
 
 
 def byUserGetUsername(user: User) -> str:
-    """
-    根据用户对象获取用户名
+    """根据用户对象解析展示名称（优先真实姓名，其次用户名，最后邮箱）。
+
+    Args:
+        user: ``User`` 模型实例。
+
+    Returns:
+        首选展示名称字符串；全部字段为空时返回 ``None``。
     """
     name = None
     if user.realName:
@@ -59,14 +66,24 @@ def byUserGetUsername(user: User) -> str:
 
 
 def _get_week():
+    """返回当前本地日期对应的英文小写星期名。
+
+    Returns:
+        ``monday`` 至 ``sunday`` 之间的星期名称字符串。
+    """
     weekday = _current_time().weekday()
     days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
     return days[weekday]
 
 
 def _get_should_reception(node_group) -> QuerySet[Group_User_Permission]:
-    """
-    获取 现在时间段应该接收消息的用户
+    """查询当前星期与时段内应当接收节点组消息的权限排班记录。
+
+    Args:
+        node_group: 待查询排班的 ``Node_Group`` 实例。
+
+    Returns:
+        去重后的活跃 ``Group_User_Permission`` 查询集。
     """
     now = _current_time()
     hour, minute = now.hour, now.minute
@@ -83,19 +100,35 @@ def _get_should_reception(node_group) -> QuerySet[Group_User_Permission]:
 
 
 def _create_recipient(us: QuerySet[User], config_obj, message_obj=None):
-    """
-    封装用户列表，或写入数据库
+    """在启用站内信渠道时为收件人创建 ``UserMessage`` 回执记录。
+
+    Args:
+        us: 收件人 ``User`` 查询集。
+        config_obj: 控制 ``email_sms_only`` 的 ``MessageBody`` 对象。
+        message_obj: 可选的已持久化 ``Message`` 实例。
+
+    Returns:
+        收件人 ``User`` 查询集。
     """
     for u in us:
         # 仅在站内信渠道启用时写入数据库。
         if message_obj is not None and not config_obj.email_sms_only:
             UserMessage.objects.create(user=u, message=message_obj, read=False)
+    if message_obj is not None and not config_obj.email_sms_only:
+        from src.apps.message.tasks import enqueue_browser_push
+        transaction.on_commit(lambda mid=message_obj.pk: enqueue_browser_push(mid), robust=True)
     return us
 
 
 def _node_group_to_recipient(node_groups: Node_Group, u_list: QuerySet[User]):
-    """
-    根据节点组获取收件人
+    """合并节点组负责人及当前时段排班接收人到用户查询集。
+
+    Args:
+        node_groups: 目标 ``Node_Group`` 实例。
+        u_list: 用于累积收件人的 ``User`` 查询集。
+
+    Returns:
+        合并节点组收件人后的 ``User`` 查询集。
     """
     u_list = u_list | User.objects.filter(id=node_groups.leader.id)
     tsr = _get_should_reception(node_groups)
@@ -106,8 +139,14 @@ def _node_group_to_recipient(node_groups: Node_Group, u_list: QuerySet[User]):
 
 
 def _message_to_database(msg: MessageBody, *, create_site_message: bool = True):
-    """
-    根据消息对象解析收件人，按需写入站内信，并返回用户。
+    """根据消息对象解析收件人，按需写入站内信并返回用户查询集。
+
+    Args:
+        msg: 描述消息内容与目标范围的 ``MessageBody`` 对象。
+        create_site_message: 是否创建 ``Message`` 与 ``UserMessage`` 记录。
+
+    Returns:
+        解析出的收件人 ``User`` 查询集；未指定目标时返回 ``None``。
     """
     if not msg.node_groups and not msg.permission and not msg.recipient:
         return None
@@ -155,8 +194,14 @@ def _message_to_database(msg: MessageBody, *, create_site_message: bool = True):
 
 
 def get_email_content(msg: MessageBody, on_web_page=False):
-    """
-    封装消息到HTML
+    """将 ``MessageBody`` 渲染到旧版 HTML 邮件模板中。
+
+    Args:
+        msg: 包含标题、正文和收件人名称的消息对象。
+        on_web_page: 是否用于网页展示（控制邮件专属元素隐藏）。
+
+    Returns:
+        渲染后的 HTML 字符串。
     """
     safe_content = html_lib.escape(str(msg.content or ''), quote=True)
     content = (safe_content.replace('\n', '<br>')
@@ -168,7 +213,7 @@ def get_email_content(msg: MessageBody, on_web_page=False):
     safe_title = html_lib.escape(str(msg.title or ''), quote=True)
     safe_name = html_lib.escape(str(msg.name or ''), quote=True)
     # 模板按模块位置定位：相对 CWD 的路径只在从 src/ 启动时成立，
-    # 从仓库根（manage.py、pytest、worker）启动会 FileNotFoundError。
+    # 从仓库根（manage.py、pytest、worker）启动会触发 FileNotFoundError。
     template_path = Path(__file__).resolve().parents[1] / 'emailTemplates' / 'emailTemplates.html'
     with open(template_path, 'r', encoding='utf-8') as f:
         html = f.read()
@@ -185,8 +230,15 @@ def get_email_content(msg: MessageBody, on_web_page=False):
 
 
 def _send_email(mes_obj: MessageBody, users: QuerySet[User]):
-    """
-    发送邮件
+    """通过已配置的 SMTP 服务器向各用户发送 HTML 邮件。
+
+    Args:
+        mes_obj: 待渲染并发送的消息对象。
+        users: 收件人 ``User`` 查询集。
+
+    Raises:
+        smtplib.SMTPAuthenticationError: SMTP 登录失败时抛出（已去除敏感凭据）。
+        smtplib.SMTPException: SMTP 发送过程中出现异常时抛出。
     """
     stp = None
     try:
@@ -195,7 +247,7 @@ def _send_email(mes_obj: MessageBody, users: QuerySet[User]):
         else:
             stp = smtplib.SMTP(host=config().message.email_host, port=config().message.email_port, timeout=3)
 
-        # 登录失败时异常文本会带出账号，记日志前必须去掉密码等凭据
+        # 登录失败时异常文本会带出账号，记日志前必须去掉密码等凭据。
         try:
             stp.login(config().message.email_username, config().message.email_password)
         except smtplib.SMTPAuthenticationError:
@@ -241,9 +293,22 @@ def _send_email(mes_obj: MessageBody, users: QuerySet[User]):
 
 
 def send(mes_obj: MessageBody):
-    """
-    发送消息
-    返回用户列表
+    """按已配置渠道投递 ``MessageBody`` 并返回收件用户列表。
+
+    Args:
+        mes_obj: 描述消息内容与目标范围的 ``MessageBody`` 对象。
+
+    Returns:
+        站内信投递返回收件人 ``User`` 查询集；纯外发或跳过投递时返回 ``None``。
+
+    Raises:
+        smtplib.SMTPDataError: SMTP 拒绝邮件数据时抛出。
+        SMTPAuthenticationError: SMTP 认证失败时抛出。
+        smtplib.SMTPResponseException: SMTP 返回错误响应码时抛出。
+        smtplib.SMTPServerDisconnected: SMTP 连接断开时抛出。
+        SMTPException: 发生其他 SMTP 异常时抛出。
+        TimeoutError: 邮件投递超时时抛出。
+        MessageChannelDeliveryError: 插件渠道投递失败时抛出。
     """
     channel_ids = selected_message_channel_ids(
         external_only=mes_obj.email_sms_only,
@@ -255,7 +320,8 @@ def send(mes_obj: MessageBody):
     create_site_message = SITE_CHANNEL_ID in channel_ids and not mes_obj.email_sms_only
 
     try:
-        users: QuerySet[User] = _message_to_database(mes_obj, create_site_message=create_site_message)
+        with transaction.atomic():
+            users: QuerySet[User] = _message_to_database(mes_obj, create_site_message=create_site_message)
         if not users:
             return
 
@@ -301,8 +367,11 @@ def send(mes_obj: MessageBody):
 
 
 def send_ws(user: QuerySet[User], type='newMessage'):
-    """
-    通过站内信 SSE 通道通知客户端未读数变化（单次聚合查询，避免 N+1）。
+    """通过站内信 SSE 通道通知客户端未读数变化（单次聚合查询，避免 N+1）。
+
+    Args:
+        user: 目标 ``User`` 查询集。
+        type: 推送给客户端的通知事件类型。
     """
     if not user or user is None:
         return
@@ -322,8 +391,10 @@ def send_ws(user: QuerySet[User], type='newMessage'):
 
 
 def send_err_handle(mes: str):
-    """
-    发送错误处理
+    """记录消息发送错误日志并写入系统审计日志。
+
+    Args:
+        mes: 格式化后的错误描述文本。
     """
     Log.error(mes)
     default_audit_publisher.write_system_log(level=3, module='message', content="消息发送错误,可能原因是：”" + mes + "“")

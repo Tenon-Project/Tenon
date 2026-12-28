@@ -305,6 +305,43 @@ def test_extract_binary_ignores_other_members(tmp_path):
     assert os.access(destination, os.X_OK)
 
 
+
+def test_ensure_runtime_assets_uses_verified_packaged_release_without_network(settings, tmp_path, monkeypatch):
+    from hashlib import sha256
+    from src.apps.plugin.core.sftp_gateway import provisioning
+
+    settings.SFTPGO = _sftpgo_settings(tmp_path / "runtime")
+    template = tmp_path / "reset-password.html"
+    template.write_text("test template")
+    archive = tmp_path / "release.tar.xz"
+    with tarfile.open(archive, "w:xz") as handle:
+        handle.add(template, arcname="templates/email/reset-password.html")
+    monkeypatch.setattr(provisioning, "_PACKAGED_ARCHIVE", archive)
+    monkeypatch.setattr(provisioning, "sftpgo_version", lambda _: (2, 7, 6))
+    monkeypatch.setattr(provisioning, "platform_asset", lambda: ("test", sha256(archive.read_bytes()).hexdigest()))
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("verified packaged release must not download at startup")
+    monkeypatch.setattr(provisioning, "_download_archive", unexpected_download)
+    provisioning.ensure_runtime_assets(tmp_path / "sftpgo")
+    assert (provisioning.runtime_assets_dir() / "templates/email/reset-password.html").read_text() == "test template"
+    assert archive.is_file()
+
+
+def test_ensure_runtime_assets_rejects_corrupt_packaged_release(settings, tmp_path, monkeypatch):
+    from src.apps.plugin.core.sftp_gateway import provisioning
+
+    settings.SFTPGO = _sftpgo_settings(tmp_path / "runtime")
+    archive = tmp_path / "release.tar.xz"
+    archive.write_bytes(b"tampered")
+    monkeypatch.setattr(provisioning, "_PACKAGED_ARCHIVE", archive)
+    monkeypatch.setattr(provisioning, "sftpgo_version", lambda _: (2, 7, 6))
+    monkeypatch.setattr(provisioning, "platform_asset", lambda: ("test", "a" * 64))
+    with pytest.raises(SftpGoUnavailable, match="SHA-256") as exc:
+        provisioning.ensure_runtime_assets(tmp_path / "sftpgo")
+    assert exc.value.reason == "checksum_mismatch"
+    assert not provisioning.runtime_assets_dir().exists()
+
+
 def test_resolve_public_host_and_endpoint(settings, tmp_path):
     """请求 Host 可推导展示主机；无 scheme 的 S3 endpoint 补 http。"""
     settings.SFTPGO = _sftpgo_settings(tmp_path)

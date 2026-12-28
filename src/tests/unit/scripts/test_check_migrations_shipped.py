@@ -69,7 +69,13 @@ def _add_submodule(root: Path, origin: Path, relative: str) -> Path:
     """将源仓库作为真实子模块加入仓库并提交，返回子模块工作区路径。"""
     _git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), relative)
     _git(root, "commit", "-q", "-m", "add submodule")
-    return root / relative
+    # git clone/submodule add does not inherit the origin's local identity.
+    # Keep test-only commit identity local to the disposable submodule.
+    submodule = root / relative
+    _git(submodule, "config", "user.email", "ci@example.com")
+    _git(submodule, "config", "user.name", "CI")
+    _git(submodule, "config", "commit.gpgsign", "false")
+    return submodule
 
 
 def _check_ignore(root: Path, relative: str) -> subprocess.CompletedProcess[str]:

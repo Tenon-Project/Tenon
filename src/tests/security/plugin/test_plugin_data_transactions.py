@@ -40,7 +40,7 @@ def _identity():
 
 
 @pytest.mark.parametrize("database_error", (InterfaceError, OperationalError))
-def test_commit_connection_failure_returns_retryable_sdk_error(database_error, monkeypatch):
+def test_commit_connection_failure_returns_retryable_sdk_error(database_error):
     """提交阶段连接中断转为可重试错误，且不泄漏底层错误文本。"""
     from src.apps.plugin.core import plugin_data
 
@@ -49,13 +49,17 @@ def test_commit_connection_failure_returns_retryable_sdk_error(database_error, m
         assert plugin_id == "sample" and identity == _identity() and not rollback
         raise database_error("connection lost while finishing the transaction")
 
-    monkeypatch.setattr(plugin_data, "finish_plugin_data_transaction", lose_commit_response)
-    gateway = PluginDataGateway(plugin_id="sample", identity=_identity(), grants=())
-    with pytest.raises(PluginUnavailableError) as failure:
-        gateway.call("_transaction", "commit", None)
+    original_finish = plugin_data.finish_plugin_data_transaction
+    plugin_data.finish_plugin_data_transaction = lose_commit_response
+    try:
+        gateway = PluginDataGateway(plugin_id="sample", identity=_identity(), grants=())
+        with pytest.raises(PluginUnavailableError) as failure:
+            gateway.call("_transaction", "commit", None)
 
-    assert failure.value.retryable
-    assert "connection lost" not in str(failure.value)
+        assert failure.value.retryable
+        assert "connection lost" not in str(failure.value)
+    finally:
+        plugin_data.finish_plugin_data_transaction = original_finish
 
 
 @contextmanager

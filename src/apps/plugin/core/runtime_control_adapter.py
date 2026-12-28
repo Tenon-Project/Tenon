@@ -60,6 +60,10 @@ class RuntimeControlPortAdapter:
             load_control_secret,
         )
 
+        try:
+            image_preparation_enabled = settings.RUNTIME_SAFE_IMAGE_PREPARATION_ENABLED
+        except AttributeError:
+            image_preparation_enabled = False
         return RuntimeControlService(
             gateway_client=GatewayManagementClient(
                 base_url=settings.RUNTIME_GATEWAY_CONTROL_URL,
@@ -68,7 +72,7 @@ class RuntimeControlPortAdapter:
                 ),
                 timeout_seconds=settings.RUNTIME_GATEWAY_CONTROL_TIMEOUT,
             ),
-            image_preparation_enabled=getattr(settings, "RUNTIME_SAFE_IMAGE_PREPARATION_ENABLED", False),
+            image_preparation_enabled=image_preparation_enabled,
         )
 
     def cancel_start(self, request: RuntimeCancelStartRequest) -> dict[str, object]:

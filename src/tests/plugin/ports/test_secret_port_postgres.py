@@ -16,7 +16,7 @@ from src.apps.plugin.ports.secrets import (
 from src.plugin_sdk.errors import PluginConflictError
 
 
-pytestmark = [pytest.mark.integration, pytest.mark.django_db(transaction=True)]
+pytestmark = [pytest.mark.integration, pytest.mark.django_db(transaction=True), pytest.mark.postgresql]
 
 
 _LOCMEM_CACHES = {

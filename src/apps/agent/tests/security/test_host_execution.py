@@ -207,6 +207,7 @@ def test_config_failure_preserves_memory_and_other_rows(actors: dict[str, User],
 
 
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="需要 PostgreSQL 多连接行锁")
+@pytest.mark.postgresql
 def test_postgres_concurrent_claim_executes_once(actors: dict[str, User]) -> None:
     """同一用户并发请求只允许一次外部副作用。"""
     from concurrent.futures import ThreadPoolExecutor

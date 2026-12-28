@@ -154,6 +154,37 @@ class LRUCleanupTests(TestCase):
         self.assertEqual(outcome.evicted, 0)
         self.assertTrue(Artifact.objects.filter(pk=artifact.pk).exists())
 
+    def test_cleanup_rechecks_new_lock_before_object_delete(self) -> None:
+        """A lock acquired after candidate selection must defeat deletion."""
+        _over_capacity()
+        artifact = _ready_artifact(name="race-lock.whl")
+        def lock_during_scan(candidate):
+            locks.lock_artifact(candidate, holder_kind="admin", holder_id="race-user")
+            return False  # stale result of the initial check
+        with mock.patch.object(maintenance.locks, "has_any_lock", side_effect=lock_during_scan), \
+             mock.patch.object(maintenance.storage, "delete_artifact_object") as delete:
+            outcome = maintenance.run_lru_cleanup()
+        self.assertEqual(outcome.locked_skipped, 1)
+        self.assertEqual(outcome.evicted, 0)
+        delete.assert_not_called()
+        artifact.refresh_from_db()
+        self.assertEqual(artifact.status, Artifact.STATUS_READY)
+
+    def test_cleanup_rechecks_download_generation_before_object_delete(self) -> None:
+        _over_capacity()
+        artifact = _ready_artifact(name="race-generation.whl")
+        def generation_changed(candidate):
+            Artifact.objects.filter(pk=candidate.pk).update(download_generation=candidate.download_generation + 1)
+            return False
+        with mock.patch.object(maintenance.locks, "has_any_lock", side_effect=generation_changed), \
+             mock.patch.object(maintenance.storage, "delete_artifact_object") as delete:
+            outcome = maintenance.run_lru_cleanup()
+        self.assertEqual(outcome.active_skipped, 1)
+        self.assertEqual(outcome.evicted, 0)
+        delete.assert_not_called()
+        artifact.refresh_from_db()
+        self.assertEqual(artifact.status, Artifact.STATUS_READY)
+
     def test_cleanup_idempotent_rerun(self) -> None:
         """重复调度不重复清理：已删对象不再计。"""
         _over_capacity()

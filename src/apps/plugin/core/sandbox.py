@@ -1270,6 +1270,13 @@ def _dynamic_strings_from_nodes(nodes) -> List[str]:
     return sink_strings
 
 
+def _callable_diagnostic_name(func):
+    try:
+        return func.__name__
+    except AttributeError:
+        return ""
+
+
 class PluginSandbox:
     _scan_lock = threading.Lock()
     _clean_scans = OrderedDict()
@@ -1443,9 +1450,10 @@ class PluginSandbox:
         return self._execute_safe_impl(plugin_id, func, args, kwargs, permissions, plugin_dir,
                                        sandbox_disabled, timeout, None)
 
-    def _execute_job_log_export(self, plugin_id, func, args, kwargs, permissions, plugin_dir):
-        if plugin_id != 'training-core':
-            raise ValueError("unexpected job log export plugin")
+    def _execute_dedicated_route(self, plugin_id, execution_grant, func, args, kwargs, permissions, plugin_dir):
+        with trusted_internal_imports():
+            from src.apps.plugin.core.route_execution_policy import require_current_route_execution_grant
+        require_current_route_execution_grant(plugin_id, execution_grant)
         return self._execute_safe_impl(plugin_id, func, args, kwargs, permissions, plugin_dir,
                                        False, _JOB_LOG_EXPORT_SANDBOX_TIMEOUT, _JOB_LOG_EXPORT_SLOTS)
 
@@ -1465,7 +1473,7 @@ class PluginSandbox:
             dump_id = capture_plugin_error_dump(
                 plugin_id,
                 error,
-                context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=getattr(func, "__name__", ""), extra={"timeout_seconds": timeout}),
+                context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=_callable_diagnostic_name(func), extra={"timeout_seconds": timeout}),
             ) or ""
             Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行超时 ({timeout}s)")
             raise PluginExecutionError(
@@ -1482,7 +1490,7 @@ class PluginSandbox:
             dump_id = capture_plugin_error_dump(
                 plugin_id,
                 error,
-                context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
+                context=PluginDumpContext(phase="plugin.sandbox", callable_name=_callable_diagnostic_name(func)),
             ) or ""
             message, trace, sensitive = _safe_execution_failure(error)
             Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
@@ -1521,7 +1529,7 @@ class PluginSandbox:
                     dump_id = capture_plugin_error_dump(
                         plugin_id,
                         error,
-                        context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=getattr(func, "__name__", "")),
+                        context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=_callable_diagnostic_name(func)),
                     ) or ""
                     message, _trace, sensitive = _safe_execution_failure(error)
                     Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {message}")
@@ -1539,7 +1547,7 @@ class PluginSandbox:
                     dump_id = capture_plugin_error_dump(
                         plugin_id,
                         error,
-                        context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
+                        context=PluginDumpContext(phase="plugin.sandbox", callable_name=_callable_diagnostic_name(func)),
                     ) or ""
                     message, trace, sensitive = _safe_execution_failure(error)
                     Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")
@@ -1634,7 +1642,7 @@ class PluginSandbox:
             dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 error,
-                context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=getattr(func, "__name__", ""), extra={"timeout_seconds": timeout}),
+                context=PluginDumpContext(phase="plugin.sandbox.timeout", callable_name=_callable_diagnostic_name(func), extra={"timeout_seconds": timeout}),
             ) or ""
             Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行超时 ({timeout}s)")
             raise PluginExecutionError(plugin_id, f"执行超时 ({timeout}s)", 'TimeoutError', dump_id=dump_id)
@@ -1644,7 +1652,7 @@ class PluginSandbox:
             dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 e,
-                context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=getattr(func, "__name__", "")),
+                context=PluginDumpContext(phase="plugin.sandbox.import", callable_name=_callable_diagnostic_name(func)),
             ) or ""
             message, _trace, sensitive = _safe_execution_failure(e)
             Log.bind(plugin_id=plugin_id).warning(f"[PluginSandbox] 插件 {plugin_id} 导入被阻止: {message}")
@@ -1655,7 +1663,7 @@ class PluginSandbox:
             dump_id = await capture_plugin_error_dump_async(
                 plugin_id,
                 e,
-                context=PluginDumpContext(phase="plugin.sandbox", callable_name=getattr(func, "__name__", "")),
+                context=PluginDumpContext(phase="plugin.sandbox", callable_name=_callable_diagnostic_name(func)),
             ) or ""
             message, trace, sensitive = _safe_execution_failure(e)
             Log.bind(plugin_id=plugin_id).error(f"[PluginSandbox] 插件 {plugin_id} 执行出错: {message}{trace}")

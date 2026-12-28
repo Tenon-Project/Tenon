@@ -52,6 +52,94 @@ class Plugin(models.Model):
         db_table_comment = '插件'
 
 
+class PluginStreamAuthorizationContract(models.Model):
+    """Host-owned, monotonic protection identity for a loaded plugin stream."""
+
+    plugin = models.OneToOneField(Plugin, on_delete=models.CASCADE, primary_key=True,
+                                  related_name="stream_authorization_contract")
+    fingerprints = models.JSONField(default=list)
+
+    class Meta:
+        db_table = "plugin_stream_authorization_contract"
+
+
+class PluginDedicatedQueueGrant(models.Model):
+    """Host-managed exact allocation of a reserved worker or scheduler lane."""
+
+    owner_plugin_id = models.CharField(max_length=100)
+    kind = models.CharField(max_length=16, choices=(("worker", "Worker"), ("scheduler", "Scheduler")))
+    queue = models.CharField(max_length=80)
+    task_type = models.CharField(max_length=160)
+    job_id = models.CharField(max_length=160, blank=True, default="")
+
+    class Meta:
+        db_table = "plugin_dedicated_queue_grant"
+        constraints = [
+            models.UniqueConstraint(fields=["owner_plugin_id", "kind", "job_id", "task_type"],
+                                    name="plugin_queue_grant_exact_unique"),
+            models.CheckConstraint(condition=(models.Q(kind="worker", job_id="") |
+                (models.Q(kind="scheduler") & ~models.Q(job_id=""))), name="plugin_queue_grant_kind_job"),
+        ]
+
+
+class PluginSourceMutationGrant(models.Model):
+    """Host-reviewed owner for each narrowly scoped Git mutation port.
+
+    This is host policy, separate from a plugin's manifest/permission approval.
+    Plugin API and data-model registration cannot create these records.
+    """
+
+    owner_plugin_id = models.CharField(max_length=100)
+    operation = models.CharField(max_length=40, choices=(
+        ("edit_text", "Edit existing text file"), ("add_files", "Add new files"),
+    ))
+
+    class Meta:
+        db_table = "plugin_source_mutation_grant"
+        constraints = [
+            models.UniqueConstraint(fields=["owner_plugin_id", "operation"],
+                                    name="plugin_source_mutation_grant_uniq"),
+            models.CheckConstraint(condition=models.Q(operation__in=("edit_text", "add_files")),
+                                   name="plugin_source_mutation_grant_op"),
+        ]
+
+
+class PluginRouteExecutionGrant(models.Model):
+    """Host-only exact route allocation to the bounded slow-response lane."""
+
+    owner_plugin_id = models.CharField(max_length=100)
+    route_path = models.CharField(max_length=255)
+    permission = models.CharField(max_length=180)
+
+    class Meta:
+        db_table = "plugin_route_execution_grant"
+        constraints = [models.UniqueConstraint(
+            fields=["owner_plugin_id", "route_path", "permission"],
+            name="plugin_route_execution_grant_uniq",
+        )]
+
+
+class PluginRuntimePackageGrant(models.Model):
+    """A host-approved exact runtime owner for lease-bound package credentials."""
+
+    owner_plugin_id = models.CharField(max_length=100, unique=True)
+
+    class Meta:
+        db_table = "plugin_runtime_package_grant"
+
+
+
+class PluginHostGrantInstallation(models.Model):
+    """宿主操作员审查授权配置的一次性收据，不由插件管理。"""
+
+    installation_id = models.UUIDField(primary_key=True, editable=False)
+    policy_sha256 = models.CharField(max_length=64)
+    release_sha256 = models.CharField(max_length=64)
+    applied_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "plugin_host_grant_installation"
+
 class PluginEvent(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plugin = models.ForeignKey(Plugin, on_delete=models.CASCADE, related_name='events')

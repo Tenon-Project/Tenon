@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 import pytest
+from django.core.cache import caches
 from django.db import connection
 
 from src.apps.node_manager.models import Node
@@ -17,7 +18,7 @@ def node(monkeypatch):
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr('src.apps.screen.utils.screenUtil.reset_cache', lambda: None)
-    monkeypatch.setattr(lifecycle.cache, 'delete', lambda *_: None)
+    monkeypatch.setattr(caches['default'], 'delete', lambda *_: None)
     value = uuid4().hex
     return Node.objects.create(name=value, token_hash=value, token_salt=value,
         tls_client_cert_sha256='1' * 64)
@@ -65,7 +66,7 @@ def test_failed_sensitive_write_rolls_back_all_node_fields(node, monkeypatch, op
         lambda *_args, **_kwargs: effects.append('audit'),
     )
     monkeypatch.setattr('src.apps.screen.utils.screenUtil.reset_cache', lambda: effects.append('screen'))
-    monkeypatch.setattr(lifecycle.cache, 'delete', lambda *_: effects.append('cache'))
+    monkeypatch.setattr(caches['default'], 'delete', lambda *_: effects.append('cache'))
     before = Node.objects.filter(pk=node.pk).values().get()
     method = {'update': 'update_tls_client_certificate', 'reset': 'update_token', 'delete': 'delete_node'}[operation]
     original = vars(NodeRepository)[method].__func__

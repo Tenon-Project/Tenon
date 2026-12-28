@@ -96,6 +96,42 @@ class NotificationServiceGetMessageByIdTest(BaseTestCase):
         self.msg = Message.objects.create(title="详情测试", content="详情内容")
         self.um = UserMessage.objects.create(user=self.user, message=self.msg, read=False)
 
+
+    def test_plugin_presentation_is_owner_scoped_and_preserves_raw_message(self):
+        from src.apps.plugin.models import Plugin
+        owner = "example-reporter"
+        body = "Report <img src=x onerror=alert(1)>; complete"
+        manifest = {
+            "id": owner,
+            "notice_presentation": {"icon": "mdi-file-outline", "rules": [{
+                "prefix": "Report ",
+                "fields": [{"kind": "line", "until": "; ", "labels": {"en": "Name"}}],
+            }]},
+        }
+        plugin = Plugin.objects.create(name=owner, version="1.0", directory_name=owner,
+                                       manifest=manifest, status="disabled")
+        self.msg.source = "plugin:" + owner
+        self.msg.content = body
+        self.msg.save(update_fields=["source", "content"])
+        result = NotificationService.get_message_by_id(user_id=self.user.id, message_id=self.msg.id)
+        self.assertEqual(result["content"], body)
+        self.assertEqual(result["noticePresentation"], {"icon": "mdi-file-outline", "body": "complete",
+            "facts": [{"labels": {"en": "Name"}, "value": "<img src=x onerror=alert(1)>"}]})
+        self.assertIsNone(NotificationService.get_message_by_id(user_id=self.regular_user.id, message_id=self.msg.id))
+        changed = NotificationService.update_message_state(user_id=self.user.id, message_id=self.msg.id, starred=True)
+        self.assertEqual(changed["noticePresentation"], result["noticePresentation"])
+        self.msg.source = "plugin:other"
+        self.msg.save(update_fields=["source"])
+        fallback = NotificationService.get_message_by_id(user_id=self.user.id, message_id=self.msg.id)
+        self.assertNotIn("noticePresentation", fallback)
+        self.assertEqual(fallback["content"], body)
+        self.msg.source = "plugin:" + owner
+        self.msg.save(update_fields=["source"])
+        plugin.validation_status = "invalid"
+        plugin.save(update_fields=["validation_status"])
+        self.assertNotIn("noticePresentation", NotificationService.get_message_by_id(
+            user_id=self.user.id, message_id=self.msg.id))
+
     def test_returns_structured_detail_on_success(self):
         result = NotificationService.get_message_by_id(user_id=self.user.id, message_id=self.msg.id)
         self.assertIsNotNone(result)

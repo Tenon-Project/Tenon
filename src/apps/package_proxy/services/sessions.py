@@ -70,7 +70,7 @@ def issue_session(spec: SessionSpec) -> IssuedSession:
     Raises:
         ValueError: 源组不存在或已禁用；任务标识为空。
     """
-    if not spec.task_id:
+    if not spec.task_id or spec.task_id.startswith("runtime-pip:"):
         raise ValueError("会话缺少任务标识")
     group = SourceGroup.objects.filter(group_id=spec.group_id).first()
     if group is None:
@@ -144,6 +144,10 @@ def check_session(token: str, operation: str) -> SessionCheck | None:
         return None
     if timezone.now() > session.expires_at:
         return None
+    if session.task_id.startswith("runtime-pip:"):
+        from src.apps.package_proxy.services.runtime_sessions import runtime_session_active
+        if not runtime_session_active(session):
+            return None
     if operation not in session.operations:
         return None
     return SessionCheck(
@@ -168,7 +172,7 @@ def renew_session(token: str, *, renewal_window: int = SESSION_LEASE_SECONDS) ->
 
     digest = _digest(token)
     session = PipSession.objects.filter(token_digest=digest).first()
-    if session is None:
+    if session is None or session.task_id.startswith("runtime-pip:"):
         return False
     now = timezone.now()
     if session.revoked_at is not None or now > session.expires_at:

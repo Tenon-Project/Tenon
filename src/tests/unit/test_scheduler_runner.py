@@ -162,6 +162,8 @@ def test_builtin_scheduler_registration_is_shared_by_all_runtime_modes():
     register_builtin_scheduler_jobs(FakeRegistrar())
 
     assert {str(job["job_id"]) for job in interval_jobs} == {
+        "package_proxy.maintenance_cleanup",
+        "package_proxy.enqueue_recovery",
         "node_manager.alarm_trends",
         "node_manager.sweep_stale_online_nodes",
         "node_manager.dispatch_gpu_health_collection",
@@ -320,6 +322,8 @@ def test_run_scheduler_command_uses_single_instance_runner():
     runner = instances[0]
     assert runner.ran is True
     builtin_job_ids = {
+        "package_proxy.maintenance_cleanup",
+        "package_proxy.enqueue_recovery",
         "node_manager.alarm_trends",
             "node_manager.sweep_stale_online_nodes",
             "node_manager.dispatch_gpu_health_collection",

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from src.plugin_sdk.optional_member import read_optional_member
 import re
 
 from ..client import GiteaApiError
@@ -191,20 +192,19 @@ class MembershipService:
     def add_member(self, *, project_id: object, role: str, username: str):
         """把成员加入项目对应角色的团队。
 
-        Args:
-            project_id: 项目 UUID。
-            role: 角色，须为 ``TEAM_DEFINITIONS`` 中的键。
-            username: 稳定的 Gitea 用户名（``sm-u-<id>`` 形式）。
+         Args:
+             project_id: 项目 UUID。
+             role: 角色，须为 TEAM_DEFINITIONS 中的键。
+             username: 稳定的 Gitea 用户名（sm-u-<id> 形式）。
 
-        Returns:
-            Gitea API 的加入结果。
+         Returns:
+             Gitea API 的加入结果。
 
-        Raises:
-            ValueError: 项目退役围栏已激活、角色或用户名非法、
-                团队映射缺失时由 ``_team_id`` 抛出 LookupError。
-            LookupError: 团队映射不可用。
+         Raises:
+             ValueError: 项目退役围栏已激活、角色或用户名非法。
+             LookupError: 团队映射不可用。
         """
-        fence = getattr(self._store, "project_retirement_fenced", None)
+        fence = read_optional_member(self._store, lambda member: member.project_retirement_fenced, None)
         if callable(fence) and fence(str(project_id)) is True:
             raise ValueError("project repository retirement fence is active")
         team_id = self._team_id(project_id, role)

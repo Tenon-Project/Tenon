@@ -18,6 +18,13 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 PLUGIN_DEVTOOLS_MATRIX = [
     {
+        "id": "message.browser_push",
+        "area": "message",
+        "surface": "opt-in browser push and asynchronous delivery",
+        "required_permissions": [],
+        "must_cover": ["当前用户订阅与取消隔离", "跨账号端点不可接管", "限制Push服务HTTPS目的地及重定向", "不向浏览器服务披露站内信内容", "事务提交后发送且撤销立即阻止后续投递", "过期订阅清理与投递幂等"],
+    },
+    {
         "id": "message.session_delivery",
         "area": "message",
         "surface": "message center session changes and external email dispatch",
@@ -483,6 +490,13 @@ PLUGIN_DEVTOOLS_MATRIX = [
         "surface": "Agent settings in system settings",
         "required_permissions": ["setting.manage", "agent.manage OR agent.skill.manage OR agent.mcp.manage"],
         "must_cover": ["无管理权限隐藏分区", "单项管理权限可见", "主菜单无独立入口"],
+    },
+    {
+        "id": "frontend.state_illustration",
+        "area": "frontend_runtime",
+        "surface": "Shared state illustrations",
+        "required_permissions": [],
+        "must_cover": ["拒绝外部地址和路径穿越", "SVG 不含脚本和外部引用", "深浅主题资源配对"],
     },
     {
         "id": "frontend.route_error",
@@ -1693,7 +1707,17 @@ MCP_OPEN_API_MATRIX = [
 
 
 def collect_plugin_security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, object]]:
-    """从各插件清单收集其自有安全矩阵贡献并校验结构。"""
+    """从各插件清单收集其自有安全矩阵贡献并校验结构。
+
+    Args:
+        repository_root: 仓库根目录路径。
+
+    Returns:
+        校验通过的安全矩阵条目字典列表。
+
+    Raises:
+        ValueError: 清单格式非法、缺少必需字段或字段类型不匹配时抛出。
+    """
     records: list[dict[str, object]] = []
     builtin_root = repository_root / 'src/plugins'
     for manifest_path in sorted(
@@ -1714,7 +1738,14 @@ def collect_plugin_security_matrix(repository_root: Path = REPOSITORY_ROOT) -> l
             required = ('id', 'area', 'surface', 'required_permissions', 'must_cover')
 
             def _blank(key: str) -> bool:
-                """判断字段是否为缺失或空白值。"""
+                """判断安全矩阵条目的指定字段是否缺失或为空白值。
+
+                Args:
+                    key: 待检查的字段名。
+
+                Returns:
+                    字段缺失或为空时返回 ``True``，否则返回 ``False``。
+                """
                 if key not in record:
                     return True
                 value = record[key]
@@ -1961,7 +1992,17 @@ RESOURCE_AUTHZ_MATRIX = [
 
 
 def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, object]]:
-    """返回宿主通用项与插件自有项组成的完整安全矩阵。"""
+    """返回宿主通用项与插件自有项组成的完整安全矩阵。
+
+    Args:
+        repository_root: 仓库根目录路径。
+
+    Returns:
+        去重校验后的完整安全矩阵条目列表。
+
+    Raises:
+        ValueError: 安全矩阵存在重复 ``id`` 时抛出。
+    """
     matrix = [
         {
             'id': 'plugin.manifest_approval_history',
@@ -2148,6 +2189,11 @@ def security_matrix(repository_root: Path = REPOSITORY_ROOT) -> list[dict[str, o
 
 
 def main() -> int:
+    """将完整安全矩阵序列化为 JSON 输出到标准输出。
+
+    Returns:
+        固定退出码 ``0``。
+    """
     print(json.dumps({"matrix": security_matrix()}, ensure_ascii=False, indent=2))
     return 0
 

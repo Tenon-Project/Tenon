@@ -1,6 +1,6 @@
-"""Worker runtime helpers.
+"""Worker 运行时辅助模块。
 
-统一解析 worker 运行模式，并在开发环境需要时启动嵌入式 worker。
+统一解析 Worker 运行模式，并在开发环境需要时启动嵌入式 Worker。
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 VALID_WORKER_MODES = {"standalone", "embedded", "disabled"}
 DEFAULT_EMBEDDED_QUEUES = (
     "default",
+    "message-browser-push",
     "telemetry",
     "node-results",
     "node-install",
@@ -43,6 +44,7 @@ DEFAULT_EMBEDDED_QUEUES = (
 )
 DEFAULT_STANDALONE_QUEUES = (
     "default",
+    "message-browser-push",
     "telemetry",
     "node-results",
     "node-install",
@@ -70,15 +72,18 @@ _embedded_scheduler: SchedulerRunner | None = None
 
 
 def resolve_worker_mode() -> str:
-    """解析 worker 运行模式。
+    """解析 Worker 运行模式。
 
     显式环境变量优先：
-    - standalone: 只使用独立 `run_worker`
-    - embedded: 在当前 Django 进程内启动受控后台 worker
-    - disabled: 不启动 worker
+    - ``standalone``：仅使用独立 ``run_worker`` 进程。
+    - ``embedded``：在当前 Django 进程内启动有界后台 Worker。
+    - ``disabled``：不启动任何 Worker。
 
-    未显式配置时，SQLite + DEBUG 的本地开发环境默认启用 embedded，
-    其余环境默认 standalone。
+    未显式配置时，本地 SQLite + DEBUG 开发环境默认启用 ``embedded``，
+    其余环境默认 ``standalone``。
+
+    Returns:
+        ``"standalone"``、``"embedded"`` 或 ``"disabled"`` 之一。
     """
     configured = os.getenv("TENON_WORKER_MODE", "").strip().lower()
     if configured:
@@ -93,10 +98,12 @@ def resolve_worker_mode() -> str:
 
 
 def resolve_embedded_worker_queues() -> tuple[str, ...]:
-    """解析 embedded worker 的队列列表。
+    """解析嵌入式 Worker 要消费的队列列表。
 
-    默认消费 `default`, `telemetry`, `node-results`，以覆盖本地开发中
-    最常见的异步任务和状态回包任务。
+    当 ``TENON_EMBEDDED_WORKER_QUEUES`` 未设置或为空时默认返回 ``DEFAULT_EMBEDDED_QUEUES``。
+
+    Returns:
+        非空队列名称元组。
     """
     raw = os.getenv("TENON_EMBEDDED_WORKER_QUEUES", "").strip()
     if not raw:
@@ -107,7 +114,11 @@ def resolve_embedded_worker_queues() -> tuple[str, ...]:
 
 
 def get_worker_runtime_snapshot() -> dict:
-    """返回 Worker 运行模式快照，供管理页面只读展示。"""
+    """返回 Worker 运行模式配置快照，供管理页面只读展示。
+
+    Returns:
+        包含运行模式、嵌入式队列列表、并发数与轮询参数的字典。
+    """
     return {
         "mode": resolve_worker_mode(),
         "embedded_queues": list(resolve_embedded_worker_queues()),
@@ -121,8 +132,11 @@ def start_embedded_builtin_scheduler_if_needed() -> SchedulerRunner | None:
     """在 embedded 模式下启动主系统内置调度器。
 
     插件 ``SchedulerPortAdapter`` 仅负责插件清单声明的任务；节点离线
-    清扫、审批过期等主系统任务由此处统一启动。进程内锁和 Redis 单实例锁
+    清扫、审批过期等主系统任务由此处统一启动。进程内锁与 Redis 单实例锁
     共同防止 Django 自动重载或多进程部署重复执行。
+
+    Returns:
+        已启动或已存在的 ``SchedulerRunner`` 实例；跳过或未取得锁时返回 ``None``。
     """
     global _embedded_scheduler
 
@@ -148,11 +162,10 @@ def start_embedded_builtin_scheduler_if_needed() -> SchedulerRunner | None:
 
 
 def start_embedded_worker_if_needed():
-    """按当前运行模式启动 embedded worker。
+    """按当前解析出的运行模式启动嵌入式 Worker。
 
-    返回：
-    - EmbeddedWorker 实例：已启动
-    - None：当前模式不需要 embedded worker
+    Returns:
+        已启动的 ``EmbeddedWorker`` 实例；当前模式不需要时返回 ``None``。
     """
     mode = resolve_worker_mode()
     if mode != "embedded":
@@ -162,9 +175,9 @@ def start_embedded_worker_if_needed():
     from src.apps.workers.embedded import EmbeddedWorker
 
     queues = resolve_embedded_worker_queues()
-    # 嵌入式 worker 默认 max_concurrent=2，仅消费前两个队列。为保障
-    # plugin-scheduler 队列（各插件声明的 scheduler task）能被及时消费，
-    # 至少给每个声明队列一个线程。
+    # 嵌入式 Worker 默认 max_concurrent=2，仅消费前两个队列。为保障
+    # plugin-scheduler（各插件清单声明的调度任务）等队列被及时消费，
+    # 至少为每个声明队列分配一个线程。
     default_max_concurrent = max(len(queues), 2)
     worker = EmbeddedWorker(
         list(queues),
@@ -175,9 +188,9 @@ def start_embedded_worker_if_needed():
     worker.start()
     Log.info(f"[WorkerRuntime] embedded worker 已启动: queues={list(queues)} max_concurrent={worker.max_concurrent}")
 
-    # 在 embedded 模式下同时启动 SchedulerPortAdapter 的内部调度器，
-    # 驱动各插件在 manifest 中声明的 scheduler_jobs。
-    # AGENTS.md 约束：AppConfig.ready() 不启动调度；此处由 worker runtime 启动。
+    # 在 embedded 模式下同时启动 SchedulerPortAdapter 内部调度器，驱动各插件
+    # manifest 声明的 scheduler_jobs。按 AGENTS.md 约束，AppConfig.ready()
+    # 不得启动调度，此处由 Worker 运行时统一启动。
     scheduler_started = False
     if "plugin-scheduler" in queues:
         try:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from src.plugin_sdk.optional_member import read_optional_member
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -101,7 +102,7 @@ class RepositoryControlPlane:
             raise ValueError('repository description is invalid')
         if type(default_branch) is not str or not default_branch or default_branch != default_branch.strip() or len(default_branch) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in default_branch):
             raise ValueError('repository default branch is invalid')
-        fence = getattr(self._store, "project_retirement_fenced", None)
+        fence = read_optional_member(self._store, lambda member: member.project_retirement_fenced, None)
         if callable(fence) and fence(project_id) is True:
             raise ValueError("project repository retirement fence is active")
         existing = self._store.get_repository_binding(code_repository_id)

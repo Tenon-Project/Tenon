@@ -13,6 +13,8 @@ import json
 import threading
 import unittest
 import uuid
+
+import pytest
 from datetime import time, timedelta
 
 from django.core.cache import cache
@@ -779,6 +781,7 @@ class GrantIdempotencyAndTemplateTransactionTest(ResourceAuthzR2Base):
         self.assertTrue(ResourceRoleTemplate.objects.filter(key=self.tpl_cluster_reader.key).exists())
 
 
+@pytest.mark.postgresql
 @unittest.skipUnless(connection.vendor == "postgresql", "并发幂等与行锁需在 PostgreSQL 上验证")
 class GrantConcurrentIdempotencyPostgresTest(TransactionTestCase):
     """F17：PostgreSQL 上并发重复 POST 必须只落一条记录，且可空外键连接不得阻塞加锁。"""

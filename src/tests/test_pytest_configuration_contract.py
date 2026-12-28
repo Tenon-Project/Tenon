@@ -11,6 +11,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 PYPROJECT = REPOSITORY_ROOT / 'pyproject.toml'
@@ -86,16 +87,36 @@ def test_ci_runs_more_than_a_single_test_file() -> None:
     assert workflow_files, '未找到任何 CI workflow'
     commands: list[str] = []
     for workflow in workflow_files:
-        for line in workflow.read_text(encoding='utf-8').splitlines():
-            if 'pytest' in line and not line.strip().startswith('#'):
-                commands.append(line.strip())
+        document = yaml.safe_load(workflow.read_text(encoding='utf-8'))
+        for job in document.get('jobs', {}).values():
+            for step in job.get('steps', []):
+                script = step.get('run', '')
+                if not isinstance(script, str):
+                    continue
+                # Shell line continuations are one command; parsing physical
+                # YAML lines loses subsequent paths and leaves a dangling escape.
+                script = script.replace(chr(92) + chr(10), ' ')
+                for line in script.splitlines():
+                    if re.match(r'^\s*(?:(?:python[\d.]*|\S*/python[\d.]*)\s+-m\s+)?pytest(?:\s|$)', line):
+                        commands.append(line.strip())
     assert commands, 'CI 中没有任何 pytest 调用'
     covered = {target for command in commands for target in _pytest_targets(command)}
-    missing = [tree for tree in ('src/tests', 'src/plugins') if tree not in covered]
+    missing = [tree for tree in ('src/apps', 'src/tests', 'src/plugins', 'src/acceptance') if tree not in covered]
     assert not missing, (
         f'CI 缺少以目录为参数的 {" / ".join(missing)} 完整回归调用'
         f'（单文件命令不算覆盖）；当前目标: {sorted(covered)}'
     )
+
+
+def test_release_gate_runs_full_frontend_regression_before_packaging() -> None:
+    workflow = (WORKFLOWS_DIR / 'release.yml').read_text(encoding='utf-8')
+    gate = workflow.index('Run frontend regression suite')
+    package = workflow.index('Archive source code')
+    assert gate < package
+    before_archive = workflow[gate:package]
+    for command in ('npm run test:run', 'npm run test:dashboard', 'npm run type-check'):
+        assert command in before_archive
+    assert 'continue-on-error' not in before_archive
 
 
 def _iter_project_python_files() -> list[Path]:

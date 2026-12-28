@@ -20,6 +20,9 @@ def initialize_runtime_state_once() -> bool:
     """在 Django setup 完成后幂等初始化依赖数据库或缓存的宿主状态。"""
     global _runtime_initialized
 
+    from src.apps.plugin.core.host_grant_policy import assert_deployment_policy_from_environment
+    assert_deployment_policy_from_environment()
+
     if os.environ.get('SKIP_READY_DB_ACCESS'):
         return False
     if _runtime_initialized:

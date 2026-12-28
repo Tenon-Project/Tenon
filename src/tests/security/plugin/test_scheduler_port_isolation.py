@@ -37,7 +37,7 @@ class _FakeTaskQueue:
 @pytest.fixture
 def adapter():
     SchedulerPortAdapter.reset()
-    instance = SchedulerPortAdapter(runner=_FakeRunner(), task_queue_cls=_FakeTaskQueue)
+    instance = SchedulerPortAdapter(runner=_FakeRunner(), task_queue_cls=_FakeTaskQueue, queue_grant_resolver=lambda spec: None)
     yield instance
     SchedulerPortAdapter.reset()
 

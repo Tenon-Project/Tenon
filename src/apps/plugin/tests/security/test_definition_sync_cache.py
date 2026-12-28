@@ -106,9 +106,13 @@ def test_intervening_sync_invalidates_both_modes_and_prior_committed_fingerprint
 def test_older_sync_committing_last_invalidates_newer_fingerprint(monkeypatch):
     from django.db import connections
 
-    if connection.vendor == 'sqlite':
-        monkeypatch.setitem(connection.settings_dict['OPTIONS'], 'transaction_mode', 'DEFERRED')
-        monkeypatch.setattr(connection, 'transaction_mode', 'DEFERRED')
+    db = connections['default']
+    if db.vendor == 'sqlite':
+        # Patch the real DatabaseWrapper, not django.db.connection's thread-local
+        # proxy: restoring an attribute on the proxy may delete the wrapper's
+        # own transaction_mode and break the next TransactionTestCase flush.
+        monkeypatch.setitem(db.settings_dict['OPTIONS'], 'transaction_mode', 'DEFERRED')
+        monkeypatch.setattr(db, 'transaction_mode', 'DEFERRED')
     entered, release = Event(), Event()
     ensure = definitions._ensure_plugin_model
     errors = []

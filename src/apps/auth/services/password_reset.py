@@ -22,27 +22,44 @@ from src.util.passwordUtils import verifyPasswordRules
 
 PASSWORD_RESET_REQUEST_EXPIRY_HOURS = 24
 PASSWORD_RESET_RATE_LIMIT = 3
-PASSWORD_RESET_RATE_WINDOW = 3600  # 1 hour
+PASSWORD_RESET_RATE_WINDOW = 3600  # 1 小时
 PASSWORD_RESET_IP_RATE_LIMIT = 5
-PASSWORD_RESET_IP_RATE_WINDOW = 3600  # 1 hour
+PASSWORD_RESET_IP_RATE_WINDOW = 3600  # 1 小时
 PASSWORD_RESET_CODE_MAX_ATTEMPTS = 5
-PASSWORD_RESET_CODE_ATTEMPTS_WINDOW = 600  # 10 minutes
+PASSWORD_RESET_CODE_ATTEMPTS_WINDOW = 600  # 10 分钟
 
 
 def _config():
+    """惰性获取当前生效的系统配置对象。
+
+    Returns:
+        已加载的系统配置对象。
+    """
     return apps.get_app_config("setting").get_config()
 
 
 def _config_value(value):
+    """若值为 ``ConfigItem`` 则解包获取原始值，否则原样返回。
+
+    Args:
+        value: ``ConfigItem`` 包装对象或普通值。
+
+    Returns:
+        解包后的配置值。
+    """
     return value.unwrap() if isinstance(value, ConfigItem) else value
 
 
 def submit_password_reset_request(real_name: str, email: str, request_ip: str = "") -> None:
-    """提交密码重置请求。
+    """提交密码重置请求，不泄露账户是否存在。
 
-    不管用户是否存在、邮箱是否匹配，都不抛异常、不泄露信息。
-    只有真实姓名和邮箱均匹配时才创建 PasswordResetRequest 记录。
-    每用户每小时最多 3 次请求。
+    无论用户是否存在或邮箱是否匹配，均不抛异常、不泄露信息。仅当真实姓名与邮箱均匹配启用用户时创建
+    ``PasswordResetRequest`` 记录，每用户每小时最多 3 次请求。
+
+    Args:
+        real_name: 提交的账户真实姓名。
+        email: 提交的账户关联邮箱。
+        request_ip: 用于审计记录的申请端 IP 地址。
     """
     try:
         user = User.objects.filter(realName=real_name, email=email, disable=False).first()
@@ -75,7 +92,14 @@ def submit_password_reset_request(real_name: str, email: str, request_ip: str = 
 
 
 def consume_password_reset_ip_quota(request_ip: str) -> bool:
-    """记录匿名密码重置申请频率，超过阈值时触发 IP 熔断。"""
+    """记录匿名密码重置申请频率，超过阈值时触发 IP 熔断。
+
+    Args:
+        request_ip: 发起匿名申请的客户端 IP 地址。
+
+    Returns:
+        未超配额返回 ``True``；触发限流或缓存故障返回 ``False``。
+    """
     normalized_ip = str(request_ip or "unknown").strip() or "unknown"
     rate_key = f"{CACHE_KEY_PASSWORD_RESET_IP_RATE}:{normalized_ip}"
     try:
@@ -94,19 +118,29 @@ def consume_password_reset_ip_quota(request_ip: str) -> bool:
 
 
 def list_pending_reset_requests(*, page: int = 1, page_size: int = 20) -> dict:
-    """管理员查询所有待审批的密码重置请求"""
+    """管理员分页查询所有待审批的密码重置请求。
+
+    Args:
+        page: 从 1 开始的请求页码。
+        page_size: 每页最多返回的记录数。
+
+    Returns:
+        包含分页元数据与序列化待审批请求列表的字典。
+    """
     requests = PasswordResetRequest.objects.filter(
         status=PasswordResetRequest.STATUS_PENDING
     ).select_related("user").order_by("-created_at")
 
     from src.util.pageUtils import get_max_page
 
-    max_page = get_max_page(requests.count(), page_size)
+    total = requests.count()
+    max_page = get_max_page(total, page_size)
     bounded_page = page if max_page == 0 or page <= max_page else max_page
     start = page_size * (bounded_page - 1)
     end = start + page_size
 
     return {
+        "total": total,
         "maxPage": max_page,
         "currentPage": bounded_page,
         "list": [
@@ -127,12 +161,18 @@ def list_pending_reset_requests(*, page: int = 1, page_size: int = 20) -> dict:
 
 
 def approve_password_reset_request(request_id: str, admin_user_id: int) -> dict:
-    """管理员审批密码重置请求。
+    """管理员审批密码重置请求并发送邮箱验证码。
 
-    审批后立即发送邮箱验证码，并将状态更新为 approved。
+    更新状态为 ``approved`` 后立即发送邮箱验证码；若发送失败则回滚状态为 ``pending``。
 
-    权限边界：普通管理员（非超管）不得审批超管、内置管理员或权限高于自身
-    账户的重置请求——审批通过即等同于为该账户重置密码。
+    权限边界：普通管理员（非超管）不得审批超管、内置管理员或权限高于自身账户的重置请求——审批通过即等同于为该账户重置密码。
+
+    Args:
+        request_id: ``PasswordResetRequest`` 的 UUID 字符串。
+        admin_user_id: 执行审批的管理员用户 ID。
+
+    Returns:
+        包含 ``success``、可选 ``code`` 与 ``msg`` 的结果字典。
     """
     from src.apps.user_manager.services.admin_guard import target_exceeds_operator
 
@@ -189,7 +229,15 @@ def approve_password_reset_request(request_id: str, admin_user_id: int) -> dict:
 
 
 def reject_password_reset_request(request_id: str, admin_user_id: int) -> dict:
-    """管理员拒绝密码重置请求"""
+    """管理员拒绝待审批的密码重置请求。
+
+    Args:
+        request_id: ``PasswordResetRequest`` 的 UUID 字符串。
+        admin_user_id: 执行拒绝的管理员用户 ID。
+
+    Returns:
+        包含 ``success``、可选 ``code`` 与 ``msg`` 的结果字典。
+    """
     with transaction.atomic():
         reset_req = PasswordResetRequest.objects.select_for_update().filter(id=request_id).first()
         if reset_req is None:
@@ -208,13 +256,21 @@ def reject_password_reset_request(request_id: str, admin_user_id: int) -> dict:
 def reset_password_with_code(
     username: str, code: str, new_password: str
 ) -> dict:
-    """用户凭邮箱验证码重置密码。
+    """用户凭已审批的邮箱验证码重置密码。
 
     校验流程：
-    1. 验证码正确
-    2. 存在已审批且未过期、未使用的重置请求
-    3. 新密码符合策略
-    4. 更新密码 + 撤销全部会话 + 标记请求已使用
+        1. 验证码正确。
+        2. 存在已审批且未过期、未使用的重置请求。
+        3. 新密码符合当前密码策略。
+        4. 更新密码、撤销全部会话并将请求标记为已使用。
+
+    Args:
+        username: 账户用户名。
+        code: 提交的邮箱验证码。
+        new_password: 拟设置的新密码。
+
+    Returns:
+        包含 ``success``、可选 ``code`` 与 ``msg`` 的结果字典。
     """
     user = User.objects.filter(userName=username).first()
     if user is None:
@@ -264,7 +320,14 @@ def reset_password_with_code(
 
 
 def _send_password_reset_email(user: User) -> bool:
-    """发送密码重置邮箱验证码"""
+    """生成、发送并缓存密码重置邮箱验证码。
+
+    Args:
+        user: 接收验证邮件的目标用户实例。
+
+    Returns:
+        邮件发送并成功写入缓存返回 ``True``，否则返回 ``False``。
+    """
     config = _config()
     code_length = _config_value(config.security.auth_code_length) or 6
     code = _generate_verification_code(code_length)
@@ -293,9 +356,16 @@ def _verify_password_reset_email_code(user: User, code: str) -> bool:
     """校验密码重置邮箱验证码（含失败次数限制）。
 
     安全策略：
-    - 使用 hmac.compare_digest 进行时间安全比较
-    - 超过最大失败次数后锁定，删除验证码防止继续尝试
-    - 成功后清除失败计数
+        - 使用 ``hmac.compare_digest`` 进行时间安全比较。
+        - 达到最大失败次数后删除验证码与计数，防止继续爆破。
+        - 验证成功后清除失败计数。
+
+    Args:
+        user: 目标用户实例。
+        code: 提交的邮箱验证码。
+
+    Returns:
+        在允许次数内匹配成功返回 ``True``，否则返回 ``False``。
     """
     import hmac as _hmac
 
@@ -324,11 +394,23 @@ def _verify_password_reset_email_code(user: User, code: str) -> bool:
 
 
 def _delete_password_reset_email_code(user: User) -> None:
-    """删除已使用的验证码缓存及失败计数。"""
+    """删除已使用的验证码缓存及失败计数。
+
+    Args:
+        user: 目标用户实例。
+    """
     cache.delete(f"{CACHE_KEY_PASSWORD_RESET_EMAIL}:{user.id}")
     cache.delete(f"{CACHE_KEY_PASSWORD_RESET_ATTEMPTS}:{user.id}")
 
 
 def _generate_verification_code(length: int = 6) -> str:
+    """生成密码学安全的纯数字随机验证码。
+
+    Args:
+        length: 期望生成的十进制数字位数。
+
+    Returns:
+        指定长度的数字验证码字符串。
+    """
     digits = "0123456789"
     return "".join(secrets.choice(digits) for _ in range(length))

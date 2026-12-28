@@ -66,7 +66,7 @@
     </section>
 
     <div v-else class="patrol-page__empty">
-      <v-icon icon="mdi-shield-check-outline" size="34" />
+      <StateIllustration name="no-inspections" />
       <span>{{ loading ? "正在读取巡检记录" : "暂无巡检记录" }}</span>
     </div>
 
@@ -272,6 +272,7 @@
 </template>
 
 <script>
+import { StateIllustration } from '@tenon/plugin-ui'
 function displayBrowserDateTime(value, fallback = "-") {
   if (value === null || value === undefined || value === "") return fallback;
   const date = value instanceof Date ? value : new Date(value);
@@ -293,6 +294,7 @@ function displayBrowserDateTime(value, fallback = "-") {
 }
 
 export default {
+  components: { StateIllustration },
   name: "DevicePatrolPage",
   inject: ["httpClient"],
   props: {
@@ -783,6 +785,8 @@ export default {
 
 .patrol-page__empty {
   display: flex;
+  flex-direction: column;
+  padding: 20px 12px;
   align-items: center;
   justify-content: center;
   min-height: 180px;

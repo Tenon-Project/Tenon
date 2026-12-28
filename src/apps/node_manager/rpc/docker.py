@@ -27,12 +27,10 @@ _DOCKER_REGISTRY = OperationRegistry("node_docker")
 
 def _docker_result_dict(resp: docker_pb2.DockerResultResponse, *, resource: str, operation: str) -> dict[str, Any]:
     """将 Docker 通用结果响应转换为操作结果字典。
-
     Args:
         resp: 节点返回的通用结果响应。
         resource: 资源名（关键字参数，响应缺省时回填）。
         operation: 操作名（关键字参数，响应缺省时回填）。
-
     Returns:
         含 request_id、resource、operation、ok、data 及可选错误字段的结果字典。
     """
@@ -64,7 +62,6 @@ def _invoke_docker_unary(
     timeout_ms: int | None,
 ) -> dict[str, Any]:
     """经一元同步 RPC 调用节点 Docker 服务并把响应转为结果字典。
-
     Args:
         rpc: 域 RPC 客户端。
         node_uuid: 目标节点 UUID。
@@ -74,7 +71,6 @@ def _invoke_docker_unary(
         req_msg: 请求消息对象。
         actor_user_id: acting 用户 ID（关键字参数）。
         timeout_ms: 超时毫秒数（关键字参数）。
-
     Returns:
         Docker 操作结果字典。
     """
@@ -88,11 +84,9 @@ def _invoke_docker_unary(
 
 def _fb(data: dict[str, Any], key: str) -> common_pb2.JsonFallback:
     """把请求字典中指定键的值转换为 JsonFallback；缺失或 None 时返回空对象。
-
     Args:
         data: 操作参数字典。
         key: 待转换的键名。
-
     Returns:
         JsonFallback 消息对象。
     """
@@ -101,10 +95,8 @@ def _fb(data: dict[str, Any], key: str) -> common_pb2.JsonFallback:
 
 def _image_id(data: dict[str, Any]) -> str:
     """从请求数据中按 image、image_id、id 顺序提取镜像标识。
-
     Args:
         data: 操作参数字典。
-
     Returns:
         镜像标识字符串；均缺失时返回空字符串。
     """
@@ -392,7 +384,6 @@ class DockerRpcClient(DomainRpcBase):
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
         """按资源与操作名在冻结注册表中分派 Docker RPC 调用。
-
         Args:
             node_uuid: 目标节点 UUID。
             resource: 资源名（如 image、container）。
@@ -400,7 +391,6 @@ class DockerRpcClient(DomainRpcBase):
             payload: 操作参数载荷。
             actor_user_id: acting 用户 ID。
             timeout_ms: 超时毫秒数。
-
         Returns:
             Docker 操作结果字典。
 

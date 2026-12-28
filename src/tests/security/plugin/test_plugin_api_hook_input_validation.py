@@ -246,6 +246,26 @@ class TestSdkAdapterPluginCallValidation:
         assert captured.value.retry_after == 3
         assert "sensitive upstream detail" not in str(captured.value)
 
+    def test_delegated_quota_unconfigured_keeps_safe_actionable_type(self, monkeypatch):
+        from src.apps.plugin.base import BasePlugin
+        from src.apps.plugin.core.sandbox import PluginSandbox
+        from src.plugin_sdk.errors import PluginQuotaUnconfiguredError, PluginUnavailableError
+
+        def handler():
+            raise PluginQuotaUnconfiguredError("sensitive upstream detail")
+
+        def unavailable(*_args, **_kwargs):
+            return PluginSandbox().execute_safe("target", handler)
+
+        monkeypatch.setattr("src.apps.plugin.core.crash_dump.capture_plugin_error_dump", lambda *a, **kw: None)
+        monkeypatch.setattr(BasePlugin, "call_plugin_api_delegated", unavailable)
+        with pytest.raises(PluginUnavailableError) as captured:
+            self._make_gateway()._plugins_call_api_delegated("target", "operation", "reference", "purpose")
+        assert captured.value.code == "PLUGIN_QUOTA_UNCONFIGURED"
+        assert captured.value.message == "target plugin call failed"
+        assert captured.value.retryable is False
+        assert captured.value.details == {}
+
     def test_call_api_preserves_untyped_execution_failures(self, monkeypatch):
         from src.apps.plugin.base import BasePlugin
         from src.apps.plugin.core.sandbox import PluginExecutionError

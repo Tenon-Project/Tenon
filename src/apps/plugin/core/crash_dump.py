@@ -141,12 +141,15 @@ def mark_sensitive_output_error(error, identity):
             value=identity.get(name)
             if type(value) is str and re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}",value):
                 safe[name]=value
-    setattr(error,"_tenon_sensitive_output_error",(_SENSITIVE_EXCEPTION_MARKER,safe))
+    error._tenon_sensitive_output_error = (_SENSITIVE_EXCEPTION_MARKER, safe)
     return error
 
 
 def sensitive_output_error_identity(error):
-    marker=getattr(error,"_tenon_sensitive_output_error",None)
+    try:
+        marker = error._tenon_sensitive_output_error
+    except AttributeError:
+        return None
     if type(marker) is tuple and len(marker)==2 and marker[0] is _SENSITIVE_EXCEPTION_MARKER and type(marker[1]) is dict:
         return dict(marker[1])
     return None
@@ -287,7 +290,11 @@ def _should_skip_exception(exc: BaseException) -> bool:
         if cls_name in _IGNORED_ERROR_TYPE_NAMES:
             return True
         if cls_name == "PluginExecutionError":
-            err_type = str(getattr(current, "error_type", "") or "")
+            try:
+                error_type = current.error_type
+            except AttributeError:
+                error_type = ""
+            err_type = str(error_type or "")
             if err_type in _IGNORED_ERROR_TYPE_NAMES:
                 return True
         current = current.__cause__ or current.__context__
@@ -302,7 +309,11 @@ def _lookup_existing_dump_id(exc: BaseException) -> str | None:
         while current is not None and id(current) not in seen:
             seen.add(id(current))
             if type(current).__name__ == "PluginExecutionError":
-                attached = str(getattr(current, "dump_id", "") or "")
+                try:
+                    dump_id = current.dump_id
+                except AttributeError:
+                    dump_id = ""
+                attached = str(dump_id or "")
                 if attached:
                     return attached
             key = (id(current), type(current))
@@ -498,13 +509,29 @@ def _collect_plugin_metadata(plugin_id: str) -> tuple[dict[str, Any], str]:
         reg = registry_cls()
         plugin_obj = reg.get_plugin(plugin_id)
         if plugin_obj is not None:
-            meta["version"] = str(getattr(plugin_obj, "version", "") or "")
+            try:
+                version = plugin_obj.version
+            except AttributeError:
+                version = ""
+            meta["version"] = str(version or "")
         ctx = reg.get_context(plugin_id)
         if ctx is not None:
-            meta["sandbox_disabled"] = bool(getattr(ctx, "sandbox_disabled", False))
-            perms = getattr(ctx, "permissions", ()) or ()
+            try:
+                sandbox_disabled = ctx.sandbox_disabled
+            except AttributeError:
+                sandbox_disabled = False
+            meta["sandbox_disabled"] = bool(sandbox_disabled)
+            try:
+                perms = ctx.permissions
+            except AttributeError:
+                perms = ()
+            perms = perms or ()
             meta["permissions"] = [str(p) for p in perms][:64]
-            plugin_dir = str(getattr(ctx, "plugin_dir", "") or "")
+            try:
+                configured_plugin_dir = ctx.plugin_dir
+            except AttributeError:
+                configured_plugin_dir = ""
+            plugin_dir = str(configured_plugin_dir or "")
     except Exception:
         pass
     return meta, plugin_dir
@@ -661,7 +688,12 @@ def capture_plugin_error_dump(
         if existing_id:
             return existing_id
 
-        plugin_meta, plugin_dir = _collect_plugin_metadata(safe_id)
+        from src.apps.plugin.core.sandbox import host_runtime_context
+
+        # Read host-owned metadata/config without granting plugin-provided exception
+        # objects or traceback formatters host privileges.
+        with host_runtime_context():
+            plugin_meta, plugin_dir = _collect_plugin_metadata(safe_id)
         sensitive_identity = _OUTPUT_DIAGNOSTICS.get() or sensitive_output_error_identity(exc)
         if sensitive_identity is None and context is not None and context.sensitive_output_identity is not None:
             # The manager's outer exception handler runs after its context exits.
@@ -687,7 +719,8 @@ def capture_plugin_error_dump(
         fingerprint = _compute_fingerprint(safe_id, trigger["phase"], error_type, frames)
 
         # 指纹节流：同插件同故障指纹在窗口内不重复落盘
-        dedup_seconds = _resolve_dedup_seconds()
+        with host_runtime_context():
+            dedup_seconds = _resolve_dedup_seconds()
         now_mono = time.monotonic()
         throttle_key = (safe_id, fingerprint)
         with _STATE_LOCK:
@@ -727,17 +760,19 @@ def capture_plugin_error_dump(
         }
 
         encoded = _encode_bounded_dump(payload)
-        dumps_dir = get_plugin_dumps_dir(safe_id, logs_dir=logs_dir)
-        dumps_dir.mkdir(parents=True, exist_ok=True)
-        target_path = dumps_dir / f"{dump_id}.json"
-        tmp_path = dumps_dir / f".{dump_id}.{os.getpid()}.tmp"
-        with tmp_path.open("wb") as fh:
-            fh.write(encoded)
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp_path, target_path)
+        # Only the already bounded and redacted bytes cross the host write boundary.
+        with host_runtime_context():
+            dumps_dir = get_plugin_dumps_dir(safe_id, logs_dir=logs_dir)
+            dumps_dir.mkdir(parents=True, exist_ok=True)
+            target_path = dumps_dir / f"{dump_id}.json"
+            tmp_path = dumps_dir / f".{dump_id}.{os.getpid()}.tmp"
+            with tmp_path.open("wb") as fh:
+                fh.write(encoded)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, target_path)
 
         with _STATE_LOCK:
             if len(_FINGERPRINT_THROTTLE) >= _FINGERPRINT_THROTTLE_MAX_ENTRIES:
@@ -745,7 +780,8 @@ def capture_plugin_error_dump(
             _FINGERPRINT_THROTTLE[throttle_key] = (now_mono, dump_id, 0)
         _record_dumped_exception(exc, dump_id)
 
-        _prune_dumps_dir(dumps_dir)
+        with host_runtime_context():
+            _prune_dumps_dir(dumps_dir)
 
         try:
             from src.util.logger import Log

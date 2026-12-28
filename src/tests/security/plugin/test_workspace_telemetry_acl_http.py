@@ -30,8 +30,41 @@ def _path(ticket):
     return p.path+"?"+p.query
 
 
+def _install_workspace_policy(monkeypatch, *, persist=True):
+    """Use the actual plugin manifest and the same compiled policy/DB guard as startup.
+
+    This fixture isolates the stream from other training services. The separate
+    generic probe below executes actual startup in multiple Django processes.
+    """
+    from pathlib import Path
+    from types import SimpleNamespace
+    import yaml
+    from src.apps.plugin import startup
+    from src.apps.plugin.core.manager import plugin_manager
+    from src.apps.plugin.core.realtime_stream_policy import compile_effective_stream_policies
+    from src.apps.plugin.core.realtime_stream_contract import persist_stream_contract
+    from src.apps.plugin.models import Plugin
+    plugin_id = "training-workspace"
+    manifest = yaml.safe_load((Path(__file__).resolve().parents[3] / "plugins/training/training-workspace/plugin.yaml").read_text())
+    permissions = ["plugin.realtime.publish"]
+    policy = compile_effective_stream_policies(plugin_id, manifest,
+        effective_permissions=frozenset(permissions), registered_api_names=frozenset())
+    if persist:
+        Plugin.objects.update_or_create(name=plugin_id, defaults={"status": "enabled", "version": "fixture-policy",
+            "directory_name": plugin_id, "manifest": manifest, "approved_permissions": permissions})
+        persist_stream_contract(policy)
+    registry = plugin_manager.registry
+    context = SimpleNamespace(manifest=manifest, permissions=permissions)
+    monkeypatch.setattr(registry, "get_context", lambda owner: context if owner == plugin_id else None)
+    monkeypatch.setattr(registry, "get_stream_authorization", lambda owner: policy if owner == plugin_id else None)
+    monkeypatch.setattr(registry, "get_all_plugin_apis", lambda: {})
+    monkeypatch.setattr(startup, "_plugins_loaded", True)
+    return context
+
+
 @pytest.mark.parametrize("revoke", ["role", "disable"])
 def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke, monkeypatch):
+    _install_workspace_policy(monkeypatch)
     # Each sync test creates its own ASGI loop; do not reuse the dependency's
     # process-global Redis async connection from the closed prior test loop.
     import django_eventstream.views as event_views
@@ -109,7 +142,9 @@ def test_global_workspace_stream_uses_real_principal_and_live_revocation(revoke,
         adapter.close_stream("training-workspace", STREAM)
         RealtimeStreamPortAdapter.reset()
 
-def test_shared_redis_ticket_is_consumable_by_a_separate_django_process():
+@pytest.mark.postgresql
+def test_shared_redis_ticket_is_consumable_by_a_separate_django_process(monkeypatch):
+    _install_workspace_policy(monkeypatch)
     import os
     import subprocess
     import sys
@@ -141,7 +176,9 @@ def test_shared_redis_ticket_is_consumable_by_a_separate_django_process():
         from django.conf import settings
         env["REDIS_URL"] = str(settings.CACHES["default"]["LOCATION"])
         proc = subprocess.run([sys.executable, "-c",
-            "import os, django; django.setup(); from django.test import Client; "
+            "import os, django; django.setup(); from django.test import Client; from pytest import MonkeyPatch; "
+            "from src.tests.security.plugin.test_workspace_telemetry_acl_http import _install_workspace_policy; "
+            "_install_workspace_policy(MonkeyPatch(), persist=False); "
             "response=Client().get(os.environ['WORKSPACE_TEST_TICKET_PATH']); "
             "print('REAL_SECOND_PROCESS_STATUS', response.status_code, response.streaming, (response.content[:120].decode('utf-8', 'replace') if not response.streaming else '')); response.close()"],
             cwd=os.getcwd(), env=env, capture_output=True, text=True, timeout=30)
@@ -188,9 +225,11 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
         sdk_manifest = manifest
         sdk_plugin_dir = str(directory)
     adapter = ActualWorkspaceAdapter()
+    stream_context = _install_workspace_policy(monkeypatch)
     def rebind(approved):
         row.approved_permissions=approved;row.save(update_fields=['approved_permissions'])
         effective=plugin_manager._get_effective_permissions("training-workspace",manifest)
+        stream_context.permissions = effective
         context=PluginContext("training-workspace", EventBus(), PluginRegistry(), effective, str(directory),
             capability_set=build_runtime_capability_set("training-workspace",manifest,effective,
                 approved_capability_ids=plugin_manager._get_approved_permissions("training-workspace")))
@@ -255,3 +294,140 @@ def test_workspace_actual_sdk_permission_grant_and_background_publish(monkeypatc
     finally:
         if runtime._registered(STREAM):runtime.close_stream("training-workspace",STREAM)
         runtime.reset()
+
+
+@pytest.mark.postgresql
+def test_declared_policy_across_real_plugin_startup_processes(tmp_path):
+    """An independently loaded generic plugin enforces its policy across shared Redis tickets."""
+    import json
+    import os
+    import subprocess
+    import sys
+    import yaml
+    from urllib.parse import urlsplit, urlunsplit
+    from django.conf import settings
+    from django.db import connection
+    from src.apps.plugin.models import Plugin
+
+    assert connection.vendor == "postgresql"
+    PermissionSeedService().sync_tables()
+    admin, scoped = _user(), _user()
+    UserGroupMembership.objects.create(user=admin, group=PermissionGroup.objects.get(key="super_admin"))
+    invalidate(admin.id)
+    plugin_id = "stream-startup-probe"
+    plugin_root, builtin_root = tmp_path / "external", tmp_path / "builtin"
+    directory = plugin_root / plugin_id
+    backend = directory / "backend"
+    backend.mkdir(parents=True)
+    builtin_root.mkdir()
+    manifest = {
+        "id": plugin_id, "name": "Isolated stream probe", "version": "1.0.0",
+        "api_version": 2, "sdk_version": "^4.0",
+        "permissions": [{"permission": "plugin.realtime.publish",
+                         "purpose": {"en": "Test isolated stream", "zh-CN": "测试隔离流"},
+                         "effect": {"en": "Publish probe only", "zh-CN": "仅发布测试流"}}],
+        "stream_authorization": [{"path": "protected/events", "host_superuser": True}],
+    }
+    (directory / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (backend / "__init__.py").write_text(
+        "from src.plugin_sdk import Plugin\nplugin = Plugin('stream-startup-probe')\n",
+        encoding="utf-8",
+    )
+    Plugin.objects.create(name=plugin_id, version="1.0.0", directory_name=plugin_id,
+                          status="enabled", manifest=manifest,
+                          approved_permissions=["plugin.realtime.publish"])
+    env = dict(os.environ)
+    db_url = urlsplit(env["DATABASE_URL"])
+    env["DATABASE_URL"] = urlunsplit(db_url._replace(path="/"+connection.settings_dict["NAME"]))
+    env["REDIS_URL"] = str(settings.CACHES["default"]["LOCATION"])
+    env.update(PROBE_ROOT=str(plugin_root), PROBE_BUILTIN=str(builtin_root),
+               PROBE_ADMIN=str(admin.id), PROBE_SCOPED=str(scoped.id))
+
+    common = '''
+import json, os, django
+django.setup()
+from django.conf import settings
+settings.PLUGINS_DIR = os.environ["PROBE_ROOT"]
+settings.BUILTIN_PLUGINS_DIR = os.environ["PROBE_BUILTIN"]
+from src.apps.plugin import startup
+startup.load_plugins_once()
+assert startup.plugins_loaded()
+from src.apps.plugin.core.manager import plugin_manager
+pid = "stream-startup-probe"
+policy = plugin_manager.registry.get_stream_authorization(pid)
+assert policy is not None and policy.resolve("protected/events").host_superuser
+assert policy.resolve("ordinary/events") is None
+'''
+    issue = '''
+from src.apps.plugin.core.realtime_stream_adapter import RealtimeStreamPortAdapter
+from src.apps.plugin.ports.command import ActorContext
+from src.apps.plugin.ports.realtime import StreamSpec
+from src.util.ticketUtils import peek_ticket
+from urllib.parse import parse_qs, urlsplit
+adapter = RealtimeStreamPortAdapter()
+actor = ActorContext(user_id=int(os.environ["PROBE_ADMIN"]))
+scoped = ActorContext(user_id=int(os.environ["PROBE_SCOPED"]))
+protected = f"plugin/{pid}/protected/events"
+ordinary = f"plugin/{pid}/ordinary/events"
+adapter.open_stream(pid, StreamSpec(protected, actor, transport="sse", shared=True))
+adapter.open_stream(pid, StreamSpec(ordinary, actor, transport="sse"))
+def issue(stream, requester):
+    ticket = adapter.issue_subscription_ticket(pid, stream, requester)
+    opaque = parse_qs(urlsplit(ticket.url).query)["ws_ticket"][0]
+    claims = peek_ticket("ws", opaque)
+    assert claims
+    assert ("stream_policy_fingerprint" in claims) == (stream == protected)
+    return ticket.url
+print("PROBE_TICKETS", json.dumps([issue(protected, actor), issue(protected, actor),
+    issue(protected, scoped), issue(ordinary, actor), issue(protected, actor), issue(protected, actor)]), flush=True)
+'''
+    consume = '''
+from django.test import Client
+client = Client()
+valid, meta, scoped, ordinary, unloaded, _downgrade = json.loads(os.environ["PROBE_TICKETS"])
+def status(path):
+    response = client.get(path)
+    result = response.status_code
+    response.close()
+    return result
+results = [status(valid), status(valid), status(meta + "&es-meta=1"),
+           status(scoped), status(ordinary)]
+assert results == [200,403,403,403,200], results
+plugin_manager.unload_plugin(pid)
+assert plugin_manager.registry.get_stream_authorization(pid) is None
+results.append(status(unloaded))
+assert results[-1] == 403, results
+print("PROBE_RESULTS", json.dumps(results), flush=True)
+'''
+    def child(code, env):
+        proc = subprocess.run([sys.executable, "-c", common + code], env=env,
+                              cwd=os.getcwd(), capture_output=True, text=True, timeout=90)
+        assert proc.returncode == 0, (proc.stdout[-4000:], proc.stderr[-4000:])
+        return proc.stdout
+
+    issued = child(issue, env)
+    tickets = next(line.split(" ", 1)[1] for line in issued.splitlines()
+                   if line.startswith("PROBE_TICKETS "))
+    env["PROBE_TICKETS"] = tickets
+    consumed = child(consume, env)
+    assert "PROBE_RESULTS [200, 403, 403, 403, 200, 403]" in consumed
+    # A new process must not be able to load a downgraded manifest or consume
+    # the previously issued ticket, even with an ordinary shared registration.
+    Plugin.objects.filter(name=plugin_id).update(status="enabled")
+    manifest.pop("stream_authorization")
+    (directory / "plugin.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    downgrade_setup = common.split('policy = plugin_manager.registry.get_stream_authorization(pid)', 1)[0]
+    downgrade = '''
+from django.test import Client
+from src.apps.plugin.models import PluginStreamAuthorizationContract
+assert plugin_manager.registry.get_stream_authorization(pid) is None
+assert PluginStreamAuthorizationContract.objects.filter(plugin__name=pid).exists()
+response = Client().get(json.loads(os.environ["PROBE_TICKETS"])[-1])
+assert response.status_code == 403, response.status_code
+response.close()
+print("PROBE_DOWNGRADE_REFUSED", flush=True)
+'''
+    proc = subprocess.run([sys.executable, "-c", downgrade_setup + downgrade], env=env,
+                          cwd=os.getcwd(), capture_output=True, text=True, timeout=90)
+    assert proc.returncode == 0, (proc.stdout[-4000:], proc.stderr[-4000:])
+    assert "PROBE_DOWNGRADE_REFUSED" in proc.stdout

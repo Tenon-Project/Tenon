@@ -108,3 +108,32 @@ mappings:
       - plugins/scm-gitea/backend/client.py:GiteaClient
     attack_types: [ssrf, validation]
     matrix_refs: [scm_gitea.provider_boundary]
+
+
+  - test_id: plugins.scm-gitea.tests.test_project_repository_retirement
+    surfaces: [plugin, api, database, network, authorization]
+    entrypoints: [plugins/scm-gitea/backend/services/project_delete.py, plugins/scm-gitea/backend/repositories.py, plugins/scm-gitea/backend/client.py]
+    attack_types: [authorization, idor, replay, race, validation]
+    matrix_refs: [scm_gitea.project_repository_retirement]
+
+
+  - test_id: plugins.scm-gitea.tests.test_repository_control_plane
+    surfaces: [plugin, api, database, authorization]
+    entrypoints: [plugins/scm-gitea/backend/services/repository_control_plane.py]
+    attack_types: [authorization, idor, validation]
+    matrix_refs: [scm_gitea.training_native_scope]
+  - test_id: plugins.scm-gitea.tests.test_provisioning_services
+    surfaces: [plugin, api, authorization]
+    entrypoints: [plugins/scm-gitea/backend/__init__.py, plugins/scm-gitea/backend/services/identity.py]
+    attack_types: [authorization, idor, validation]
+    matrix_refs: [scm_gitea.training_native_scope]
+  - test_id: plugins.scm-gitea.tests.test_workspace_ssh_session
+    surfaces: [plugin, api, ssh, authorization]
+    entrypoints: [plugins/scm-gitea/backend/services/workspace_ssh_session.py]
+    attack_types: [authorization, idor, validation, replay]
+    matrix_refs: [scm_gitea.training_native_scope]
+  - test_id: plugins.scm-gitea.tests.test_deploy_key_control_plane
+    surfaces: [plugin, api, ssh, authorization]
+    entrypoints: [plugins/scm-gitea/backend/services/deploy_key_control_plane.py, plugins/scm-gitea/backend/services/deploy_key.py]
+    attack_types: [authorization, idor, validation, replay]
+    matrix_refs: [scm_gitea.training_native_scope]

@@ -304,5 +304,21 @@ async def _exercise():
             await server.wait_closed()
 
 
-def test_real_ssh_git_file_cas_and_permissions():
+def test_real_ssh_git_file_cas_and_permissions(monkeypatch):
+    from src.apps.plugin.core import source_edit_adapter
+
+    original = source_edit_adapter.tempfile.TemporaryDirectory
+    private_directories = []
+
+    def record_directory(*args, **kwargs):
+        directory = original(*args, **kwargs)
+        if kwargs.get("prefix") == "sm-code-edit-":
+            private_directories.append(pathlib.Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(source_edit_adapter.tempfile, "TemporaryDirectory", record_directory)
     asyncio.run(_exercise())
+    # Real private credential files and working trees must be gone after both
+    # successful and denied/timeout/conflicting operations.
+    assert len(private_directories) >= 10
+    assert all(not directory.exists() for directory in private_directories)

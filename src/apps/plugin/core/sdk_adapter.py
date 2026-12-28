@@ -36,6 +36,7 @@ from src.plugin_sdk.errors import (
     PluginNotFoundError,
     PluginPermissionError,
     PluginQuotaError,
+    PluginQuotaUnconfiguredError,
     PluginRateLimitError,
     PluginUnavailableError,
     PluginValidationError,
@@ -70,6 +71,7 @@ _PLUGIN_CALL_ERROR_TYPES = {
     "PluginNotFoundError": PluginNotFoundError,
     "PluginPermissionError": PluginPermissionError,
     "PluginQuotaError": PluginQuotaError,
+    "PluginQuotaUnconfiguredError": PluginQuotaUnconfiguredError,
     "PluginRateLimitError": PluginRateLimitError,
     "PluginUnavailableError": PluginUnavailableError,
     "PluginValidationError": PluginValidationError,
@@ -2257,8 +2259,9 @@ class PluginCapabilityGateway:
     def _source_edit_commit_git(self, values: object):
         self._require_exact_plugin_permission('plugin.source.edit.commit')
         self._check_rate('source_edit.commit_git', max_calls=10, window_seconds=60.0)
-        if self._plugin.plugin_id != 'training-core':
-            raise PermissionError('Code editor requires the Training Core owner')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.source_mutation_policy import require_source_mutation_owner
+        require_source_mutation_owner(self._plugin.plugin_id, "edit_text")
         fields = {'url', 'branch', 'base_commit', 'path', 'content', 'message', 'author', 'email', 'credential_namespace', 'credential_key'}
         if type(values) is not dict or set(values) != fields or any(type(value) is not str for value in values.values()):
             raise ValueError('Invalid code edit request')
@@ -2294,8 +2297,9 @@ class PluginCapabilityGateway:
         if 'plugin.source.add.commit' not in self.permissions:
             raise PermissionError('Missing explicit code upload approval')
         self._check_rate('source_add.commit_git', max_calls=10, window_seconds=60.0)
-        if self._plugin.plugin_id != 'training-core':
-            raise PermissionError('Code upload requires the Training Core owner')
+        with trusted_internal_imports():
+            from src.apps.plugin.core.source_mutation_policy import require_source_mutation_owner
+        require_source_mutation_owner(self._plugin.plugin_id, "add_files")
         fields = {'url', 'branch', 'target_branch', 'base_commit', 'files', 'message',
                   'description', 'author', 'email', 'credential_namespace', 'credential_key'}
         if type(values) is not dict or set(values) != fields or any(

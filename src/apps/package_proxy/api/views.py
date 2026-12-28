@@ -37,6 +37,7 @@ from src.apps.package_proxy.services.preheats import PreheatError
 from src.apps.package_proxy.services.preheat_presentation import job_summary, requester_names, summary_query
 from src.apps.permission_manager.util.api_permission import api_permission
 from src.util.logger import Log
+from src.util.pageUtils import parse_positive_int
 from src.util.response_serializers import api_success
 
 PERM_READ = "package_proxy.read"
@@ -57,12 +58,9 @@ def _audit(action: str, *, actor: str, target: str, detail: str = "") -> None:
 
 
 def _page(items: list, request: Request) -> list:
-    """简单分页（page / page_size，默认 50 上限 200，稳定排序由 queryset 保证）。"""
-    try:
-        page = max(1, int(request.query_params.get("page", 1)))
-        size = min(200, max(1, int(request.query_params.get("page_size", 50))))
-    except (TypeError, ValueError):
-        page, size = 1, 50
+    """统一分页（page / pageSize，默认 50，上限 200）。"""
+    page = parse_positive_int(request.query_params.get("page"), 1)
+    size = parse_positive_int(request.query_params.get("pageSize"), 50, maximum=200)
     offset = (page - 1) * size
     return items[offset : offset + size]
 

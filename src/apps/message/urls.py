@@ -1,8 +1,10 @@
 from django.urls import path
 from src.apps.message import views
+from src.apps.message.api.browser_push import BrowserPushAPIView
 from src.apps.message.event_stream import MessageNotificationStreamSSEView
 
 urlpatterns = [
+    path('browser-push', BrowserPushAPIView.as_view(), name='message-browser-push'),
     path('stream/sse', MessageNotificationStreamSSEView.as_view(), name='message-stream-sse'),
     path('meta', views.MessageMetaAPIView.as_view(), name='message-meta'),
     path('unread', views.MessageUnreadAPIView.as_view(), name='message-unread'),

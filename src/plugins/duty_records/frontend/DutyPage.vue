@@ -113,7 +113,7 @@
           </tbody>
         </table>
         <div v-if="!recordsLoading && !records.length" class="duty-records__empty">
-          <v-icon icon="mdi-calendar-remove-outline" size="24" />
+          <StateIllustration name="no-duty-records" :width="112" />
           <span>{{ tText('records.empty', '暂无值班记录') }}</span>
         </div>
       </div>
@@ -180,6 +180,7 @@
 </template>
 
 <script>
+import { StateIllustration } from '@tenon/plugin-ui'
 import { inject } from "vue";
 import { generatedAvatarStyle } from "@tenon/plugin-ui";
 
@@ -210,6 +211,7 @@ function displayBrowserDateTime(value, fallback = "-") {
 const I18N_NAMESPACE = "plugin.duty_records.dutyRecords";
 
 export default {
+  components: { StateIllustration },
   name: "DutyRecordsPage",
   inject: ["httpClient"],
   setup() {
@@ -791,6 +793,8 @@ export default {
 
 .duty-records__empty {
   display: flex;
+  flex-direction: column;
+  padding: 20px 12px;
   align-items: center;
   justify-content: center;
   min-height: 96px;

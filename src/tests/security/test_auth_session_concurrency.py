@@ -18,7 +18,7 @@ from src.util.jwtUtils import (
 )
 
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.security]
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.security, pytest.mark.postgresql]
 
 
 def _postgres_only() -> None:

@@ -416,10 +416,15 @@ class RuntimeControlService:
             require_cached_image=self._image_preparation_enabled and placement.pool.pre_pull_images,
         )
         try:
-            secret_values = {
-                item.secret_ref: _secret_value(resolve_secret(item.secret_ref))
-                for item in spec.secret_files
-            }
+            secret_values = {}
+            for item in spec.secret_files:
+                if item.secret_ref.startswith("resource-secret://package-proxy/"):
+                    from src.apps.package_proxy.services.runtime_sessions import resolve_runtime_pip_netrc
+                    value = resolve_runtime_pip_netrc(item=item, lease=lease, spec=spec,
+                        owner=owner_plugin_id, request_id=normalized_request_id)
+                else:
+                    value = resolve_secret(item.secret_ref)
+                secret_values[item.secret_ref] = _secret_value(value)
             if sum(len(value) for value in secret_values.values()) > 32 * 1024:
                 raise ValueError("Runtime secret values exceed total size")
         except Exception:

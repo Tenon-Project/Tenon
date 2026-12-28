@@ -1236,6 +1236,18 @@ class PluginLoader:
             registry.register_plugin(plugin_instance, context)
             registry.register_plugin_dependencies(plugin_id, dependencies)
             self._register_manifest_callables(plugin_instance, manifest)
+            # Compile only after the manifest has merged Python declarations and
+            # the exact API handlers are registered. Never read rules from an
+            # invocation or a plugin-supplied runtime metadata dict.
+            from src.apps.plugin.core.realtime_stream_policy import compile_effective_stream_policies
+            context._stream_authorization = compile_effective_stream_policies(
+                plugin_id, manifest, effective_permissions=frozenset(context.permissions),
+                registered_api_names=frozenset(registry.get_all_plugin_apis().get(plugin_id, {})),
+            )
+            if approved_capability_ids is not None:
+                from src.apps.plugin.core.realtime_stream_contract import persist_stream_contract
+
+                persist_stream_contract(context._stream_authorization)
             if sandbox_disabled:
                 plugin_instance.on_load()
             else:
@@ -1313,19 +1325,31 @@ class PluginLoader:
         if root is None:
             root = importlib.util.module_from_spec(ModuleSpec('plugins', loader=None, is_package=True))
             sys.modules['plugins'] = root
-        if not hasattr(root, '__path__'):
-            raise ValueError('plugins 不是可加载插件的包')
+        try:
+            root.__path__
+        except AttributeError as exc:
+            raise ValueError('plugins 不是可加载插件的包') from exc
         name = f'plugins.{plugin_id}'
         spec = ModuleSpec(name, loader=None, is_package=True)
         spec.submodule_search_locations = [os.path.dirname(os.path.realpath(backend_dir))]
         namespace = sys.modules.get(name)
         if namespace is None:
-            namespace = importlib.util.module_from_spec(spec)
-            sys.modules[name] = namespace
+            # Let Python's import machinery attach the namespace to its parent.
+            # The temporary finder answers only the exact, host-resolved name;
+            # no broader root search path or reflective parent writes are needed.
+            class ExactNamespaceFinder:
+                def find_spec(self, fullname, path=None, target=None):
+                    return spec if fullname == name else None
+
+            finder = ExactNamespaceFinder()
+            sys.meta_path.insert(0, finder)
+            try:
+                namespace = importlib.import_module(name)
+            finally:
+                sys.meta_path.remove(finder)
         else:
             namespace.__path__ = spec.submodule_search_locations
             namespace.__spec__ = spec
-        setattr(root, plugin_id, namespace)
         return namespace
 
     def _find_plugin_class_locked(self, plugin_id: str, backend_dir: str, manifest: Dict,

@@ -166,11 +166,54 @@ mappings:
     entrypoints: [apps/node_manager/dashboard.py]
     attack_types: [idor, information_disclosure]
     matrix_refs: [dashboard.available_module_layout]
+  # StateIllustration: only paired local light/dark SVGs; DOM element allowlist
+  # plus forbidden script/handler/external references, and hostile name fallback.
+  - test_id: web_develop/tests/security/state-illustration.test.ts
+    surfaces: [frontend]
+    entrypoints: [web_develop/src/components/common/StateIllustration.vue]
+    attack_types: [xss, validation]
+    matrix_refs: [frontend.state_illustration]
+  # Real Chromium: denied page/Save/Delete absent, full URL retained and
+  # reload/retry rechecks install state and permissions.
+  - test_id: web_develop/tests/security/route-permission.spec.ts
+    surfaces: [frontend, authorization]
+    entrypoints: [web_develop/src/router/index.ts]
+    attack_types: [forbidden, validation]
+    matrix_refs: [frontend.route_error]
+  # Actual manifest exposes no standalone nav item; settings layout evaluates
+  # each declared management permission and hides the section for none/use-only.
+  - test_id: web_develop/tests/security/agent-settings-navigation.test.ts
+    surfaces: [frontend, authorization]
+    entrypoints: [web_develop/src/modules/agent/manifest.ts]
+    attack_types: [forbidden, validation]
+    matrix_refs: [frontend.agent_settings_navigation]
+  - test_id: web_develop/src/layouts/admin/setting_layout.test.ts
+    surfaces: [frontend, authorization]
+    entrypoints: [web_develop/src/layouts/admin/setting_layout.vue]
+    attack_types: [forbidden, validation]
+    matrix_refs: [frontend.agent_settings_navigation]
   - test_id: web_develop/tests/security/plugin-page-query-lifecycle.spec.ts
     surfaces: [plugin, frontend]
     entrypoints:
       - web_develop/src/views/plugin/PluginPage.vue
     attack_types: [validation, cross_session_leakage]
+  # Refuse access before the filtered event query; historical inferred
+  # Info/Warning and explicit stored Error remain independently selectable.
+  - test_id: tests.security.test_node_event_visibility.NodeEventVisibilityTests.test_denied_node_does_not_load_filtered_events
+    surfaces: [api, authorization]
+    entrypoints: [src/apps/node_manager/api/node_event.py:get_node_events]
+    attack_types: [idor, forbidden]
+    matrix_refs: [node.events.presence_level]
+  - test_id: tests.security.test_node_resource_scope.TestNodeEventAndAlarmScope.test_ordinary_user_cannot_list_foreign_node_events
+    surfaces: [api, authorization]
+    entrypoints: [src/apps/node_manager/api/node_event.py:get_node_events]
+    attack_types: [idor, forbidden]
+    matrix_refs: [node.events.presence_level]
+  - test_id: apps.node_manager.tests.test_node_manager.NodeEventTests.test_presence_event_levels
+    surfaces: [api, database]
+    entrypoints: [src/apps/node_manager/api/node_event.py:get_node_events, src/apps/node_manager/utils/nodeEventUtil.py]
+    attack_types: [validation]
+    matrix_refs: [node.events.presence_level]
   - test_id: tests.security.plugin.test_realtime_stream_security.TestSubscriptionTicketSecurity.test_ws_ticket_single_use
     surfaces: [plugin, websocket, api]
     entrypoints:
@@ -2342,3 +2385,480 @@ mappings:
       - src/apps/core/llm/views.py
     attack_types: [privilege_escalation, information_disclosure, validation]
     matrix_refs: [llm.provider_option_catalog]
+  - test_id: tests.security.plugin.test_private_editor_lineage_acl.test_private_editor_lineage_rejects_foreign_owner_and_missing_same_repository_binding
+    surfaces:
+    - plugin
+    - database
+    - authorization
+    entrypoints:
+    - plugins/training-workspace/backend/repositories/private_editor_lineage.py
+    attack_types:
+    - idor
+    - validation
+    matrix_refs:
+    - training_workspace.private_editor_create_lineage
+  - test_id: tests.security.test_browser_push.BrowserPushNetworkTests
+    surfaces:
+    - message
+    - network
+    - worker
+    entrypoints:
+    - src/apps/message/services/browser_push.py
+    - src/apps/message/tasks.py
+    attack_types:
+    - ssrf
+    - secret_disclosure
+    - validation
+    - privilege_escalation
+    matrix_refs:
+    - message.browser_push
+  - test_id: tests.security.test_browser_push.BrowserPushSecurityTests
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/message/api/browser_push.py:BrowserPushAPIView
+    - src/apps/message/services/browser_push.py
+    - src/apps/message/services/notification_service.py
+    - src/apps/message/tasks.py
+    attack_types:
+    - idor
+    - secret_disclosure
+    - replay
+    - rollback
+    - validation
+    matrix_refs:
+    - message.browser_push
+  - test_id: tests.security.test_workspace_tool_storage_security.test_workspace_tool_storage_does_not_chmod_user_directory_or_delete_files
+    surfaces:
+    - runtime
+    - file
+    entrypoints:
+    - plugins/training-workspace/deploy/code-server/entrypoint.sh
+    attack_types:
+    - path_traversal
+    - validation
+    matrix_refs:
+    - training_workspace.tool_storage_boundary
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_delete_preflight_and_conflict_soft_block_then_force_cleans_grants_certs_orphans_and_s3
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/services/node_lifecycle.py
+    - src/apps/node_manager/pki/revocation.py
+    - src/apps/node_manager/workers/s3_cleanup.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_lifecycle.delete_and_uninstall_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_delete_with_uninstall_checks_conflicts_and_force_aborts_before_creating_task
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/services/node_lifecycle.py
+    - src/apps/node_manager/pki/revocation.py
+    - src/apps/node_manager/workers/s3_cleanup.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_lifecycle.delete_and_uninstall_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_batch_delete_with_uninstall_checks_conflicts_and_force_aborts
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/services/node_lifecycle.py
+    - src/apps/node_manager/pki/revocation.py
+    - src/apps/node_manager/workers/s3_cleanup.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_lifecycle.delete_and_uninstall_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_delete_only_user_without_node_edit_blocked_from_uninstall_agent
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/services/node_lifecycle.py
+    - src/apps/node_manager/pki/revocation.py
+    - src/apps/node_manager/workers/s3_cleanup.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_lifecycle.delete_and_uninstall_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_real_otp_enforcement_without_mocking_otp_true
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/services/node_lifecycle.py
+    - src/apps/node_manager/pki/revocation.py
+    - src/apps/node_manager/workers/s3_cleanup.py
+    - src/apps/node_manager/views.py:NodeInstallCredentialAPIView
+    - src/apps/node_manager/services/node_installer/credential_store.py
+    - src/apps/node_manager/services/node_installer/installer_service.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_lifecycle.delete_and_uninstall_p0
+    - node_installer.ssh_credential_management_p0
+    - node_agent.smart_upgrade_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_unknown_fields_rejected_on_all_p0_endpoints
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/services/node_lifecycle.py
+    - src/apps/node_manager/pki/revocation.py
+    - src/apps/node_manager/workers/s3_cleanup.py
+    - src/apps/node_manager/views.py:NodeInstallCredentialAPIView
+    - src/apps/node_manager/services/node_installer/credential_store.py
+    - src/apps/node_manager/services/node_installer/installer_service.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_lifecycle.delete_and_uninstall_p0
+    - node_installer.ssh_credential_management_p0
+    - node_agent.smart_upgrade_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_terminal_user_cannot_access_ssh_credential_or_pass_legacy_ssh_fields
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/views.py:NodeInstallCredentialAPIView
+    - src/apps/node_manager/services/node_installer/credential_store.py
+    - src/apps/node_manager/services/node_installer/installer_service.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_installer.ssh_credential_management_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_upsert_credential_clears_stale_fingerprint_when_host_changes_and_put_endpoint_works
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/views.py:NodeInstallCredentialAPIView
+    - src/apps/node_manager/services/node_installer/credential_store.py
+    - src/apps/node_manager/services/node_installer/installer_service.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_installer.ssh_credential_management_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_ssh_credential_probe_runs_in_bounded_executor_even_inside_active_event_loop
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    entrypoints:
+    - src/apps/node_manager/views.py:NodeInstallCredentialAPIView
+    - src/apps/node_manager/services/node_installer/credential_store.py
+    - src/apps/node_manager/services/node_installer/installer_service.py
+    attack_types:
+    - idor
+    - validation
+    - privilege_escalation
+    - replay
+    matrix_refs:
+    - node_installer.ssh_credential_management_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_smart_upgrade_dispatches_via_ssh_with_target_version_and_grpc_publishes_sse
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    - sse
+    entrypoints:
+    - src/apps/node_manager/services/agent_upgrade.py
+    - src/apps/node_manager/services/system_maintenance_events.py
+    - src/apps/node_manager/api/agent_upgrade.py
+    attack_types:
+    - idor
+    - privilege_escalation
+    - validation
+    - replay
+    - ssrf
+    matrix_refs:
+    - node_agent.smart_upgrade_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_expired_agent_upgrade_publishes_timeout_only_after_commit
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    - sse
+    entrypoints:
+    - src/apps/node_manager/services/agent_upgrade.py
+    - src/apps/node_manager/services/system_maintenance_events.py
+    - src/apps/node_manager/api/agent_upgrade.py
+    attack_types:
+    - idor
+    - privilege_escalation
+    - validation
+    - replay
+    - ssrf
+    matrix_refs:
+    - node_agent.smart_upgrade_p0
+  - test_id: apps.node_manager.tests.test_node_lifecycle_p0.NodeLifecycleP0Tests.test_unprivileged_user_blocked_on_p0_lifecycle_endpoints
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    - sse
+    entrypoints:
+    - src/apps/node_manager/services/agent_upgrade.py
+    - src/apps/node_manager/services/system_maintenance_events.py
+    - src/apps/node_manager/api/agent_upgrade.py
+    attack_types:
+    - idor
+    - privilege_escalation
+    - validation
+    - replay
+    - ssrf
+    matrix_refs:
+    - node_agent.smart_upgrade_p0
+  - test_id: tests.security.test_node_system_maintenance_security.NodeSystemMaintenanceSecurityTests.test_agent_upgrade_requires_node_maintenance_permission_and_rejects_unknown_fields
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    - sse
+    entrypoints:
+    - src/apps/node_manager/services/agent_upgrade.py
+    - src/apps/node_manager/services/system_maintenance_events.py
+    - src/apps/node_manager/api/agent_upgrade.py
+    attack_types:
+    - idor
+    - privilege_escalation
+    - validation
+    - replay
+    - ssrf
+    matrix_refs:
+    - node_agent.smart_upgrade_p0
+  - test_id: tests.security.test_node_system_maintenance_security.NodeSystemMaintenanceSecurityTests.test_agent_upgrade_history_uses_view_permission_but_submission_requires_manage
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    - sse
+    entrypoints:
+    - src/apps/node_manager/services/agent_upgrade.py
+    - src/apps/node_manager/services/system_maintenance_events.py
+    - src/apps/node_manager/api/agent_upgrade.py
+    attack_types:
+    - idor
+    - privilege_escalation
+    - validation
+    - replay
+    - ssrf
+    matrix_refs:
+    - node_agent.smart_upgrade_p0
+  - test_id: tests.security.test_node_system_maintenance_security.NodeSystemMaintenanceSecurityTests.test_agent_upgrade_stream_is_path_bound_single_use_and_node_authorized
+    surfaces:
+    - api
+    - authorization
+    - database
+    - worker
+    - sse
+    entrypoints:
+    - src/apps/node_manager/services/agent_upgrade.py
+    - src/apps/node_manager/services/system_maintenance_events.py
+    - src/apps/node_manager/api/agent_upgrade.py
+    attack_types:
+    - idor
+    - privilege_escalation
+    - validation
+    - replay
+    - ssrf
+    matrix_refs:
+    - node_agent.smart_upgrade_p0
+
+  # Gateway counterpart: internal/wsbridge TestBuildTerminalCreateFrameTicketTargetIsAuthoritative
+  # and TestBuildTerminalCreateFrameRejectsLegacySSHFields (Go tests).
+  - test_id: tests.unit.node_manager.test_terminal_consumer_boundary.TerminalWsTicketBoundaryTests.test_terminal_ticket_rejects_legacy_ssh_fields
+    surfaces: [api, authorization, websocket]
+    entrypoints: [src/apps/node_manager/api/ws_ticket.py, gateway/internal/wsbridge/server.go]
+    attack_types: [validation, privilege_escalation, spoofing]
+    matrix_refs: [node_terminal.local_pty_only_p0]
+  - test_id: tests.unit.node_manager.test_terminal_consumer_boundary.TerminalWsTicketBoundaryTests.test_terminal_ticket_issues_local_pty_payload_without_ssh_fields
+    surfaces: [api, authorization, websocket]
+    entrypoints: [src/apps/node_manager/api/ws_ticket.py, gateway/internal/wsbridge/server.go]
+    attack_types: [validation, privilege_escalation, spoofing]
+    matrix_refs: [node_terminal.local_pty_only_p0]
+  - test_id: tests.security.test_terminal_consumer_isolation_security.TerminalConsumerIsolationSecurityTests.test_terminal_ticket_requires_terminal_permission_separate_from_live
+    surfaces: [api, authorization, websocket]
+    entrypoints: [src/apps/node_manager/api/ws_ticket.py]
+    attack_types: [privilege_escalation, idor]
+    matrix_refs: [node_terminal.local_pty_only_p0]
+
+  - test_id: tests.security.plugin.test_async_dispatch
+    surfaces: [plugin, authorization, event, grpc]
+    entrypoints: [src/apps/plugin/core/registry.py, src/apps/plugin/core/sandbox.py, src/apps/plugin/core/event_bus.py, src/apps/plugin/core/manager.py, src/apps/plugin/api/plugin_api.py]
+    attack_types: [privilege_escalation, resource_exhaustion, spoofing]
+    matrix_refs: [plugin_runtime.async_dispatch]
+
+  - test_id: tests.security.plugin.test_plugin_data_transactions.test_external_side_effect_is_rejected_while_data_transaction_is_active
+    surfaces: [plugin, database, cache]
+    entrypoints: [src/apps/plugin/core/data_transactions.py, src/apps/plugin/core/sdk_adapter.py]
+    attack_types: [race_condition, validation]
+    matrix_refs: [plugin_runtime.async_dispatch, plugin_runtime.startup_sync]
+
+  - test_id: tests.unit.core.test_prepare_panel
+    surfaces: [startup, database]
+    entrypoints: [src/apps/command_tool/management/commands/prepare_panel.py]
+    attack_types: [configuration, validation]
+    matrix_refs: [plugin_runtime.startup_sync]
+
+  - test_id: tests.unit.core.test_runtime_startup
+    surfaces: [startup, plugin]
+    entrypoints: [src/apps/core/runtime_startup.py, src/apps/plugin/startup.py]
+    attack_types: [configuration, race_condition]
+    matrix_refs: [plugin_runtime.startup_sync]
+
+  - test_id: tests.security.plugin.test_plugin_load_scan
+    surfaces: [plugin, database, authorization]
+    entrypoints: [src/apps/plugin/core/definitions.py, src/apps/plugin/core/default_role_grants.py, src/apps/permission_manager/services/permission_seed_service.py]
+    attack_types: [privilege_escalation, validation, race_condition]
+    matrix_refs: [plugin_runtime.startup_sync]
+
+  - test_id: tests.security.plugin.test_system_service_dispatcher.test_first_plugin_gateway_resolves_real_builtin_service_without_other_plugins
+    surfaces: [plugin, authorization]
+    entrypoints: [src/apps/plugin/core/sdk_adapter.py, src/apps/core/modules/registry.py, src/apps/core/plugin_services/dispatcher.py]
+    attack_types: [privilege_escalation, validation]
+    matrix_refs: [plugin_runtime.startup_sync]
+
+  # Gateway: pipbridge/pipproxy Go packages independently run; real S3 range tests run on isolated RustFS.
+  - test_id: tests.security.test_package_proxy.PackageProxySecurityMatrixTests
+    surfaces: [api, authorization, database]
+    entrypoints: [src/apps/package_proxy/api/views.py, src/apps/package_proxy/utils/crypto.py]
+    attack_types: [validation, privilege_escalation, information_disclosure]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: tests.security.test_package_proxy.SerializerSecurityTests
+    surfaces: [api, process]
+    entrypoints: [src/apps/package_proxy/api/serializers.py, src/apps/package_proxy/services/requirements.py, src/apps/package_proxy/services/pip_execution.py]
+    attack_types: [validation, command_injection, information_disclosure]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_api.PackageProxyAPITests
+    surfaces: [api, authorization, database, worker]
+    entrypoints: [src/apps/package_proxy/api/views.py, src/apps/package_proxy/services/cleanup.py]
+    attack_types: [validation, privilege_escalation, replay, race_condition]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_sessions
+    surfaces: [api, database, cache, authorization]
+    entrypoints: [src/apps/package_proxy/services/sessions.py]
+    attack_types: [replay, privilege_escalation, spoofing]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_gateway_bridge
+    surfaces: [api, authorization, network]
+    entrypoints: [src/apps/package_proxy/api/gateway_bridge.py, gateway/internal/pipproxy/links.go, gateway/internal/pipproxy/files.go, gateway/internal/pipproxy/transfer.go]
+    attack_types: [validation, ssrf, privilege_escalation, information_disclosure]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_stream_ranges
+    surfaces: [network, storage, database]
+    entrypoints: [src/apps/package_proxy/services/streams.py, src/apps/package_proxy/services/catalog.py]
+    attack_types: [validation, race_condition, resource_exhaustion]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_streams
+    surfaces: [network, storage]
+    entrypoints: [src/apps/package_proxy/services/streams.py]
+    attack_types: [ssrf, information_disclosure, race_condition]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_policy
+    surfaces: [api, authorization]
+    entrypoints: [src/apps/package_proxy/services/policy.py]
+    attack_types: [validation, privilege_escalation]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_preheat_download
+    surfaces: [worker, storage]
+    entrypoints: [src/apps/package_proxy/services/preheat_download.py]
+    attack_types: [validation, race_condition]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_pip_execution
+    surfaces: [process, network]
+    entrypoints: [src/apps/package_proxy/services/pip_execution.py]
+    attack_types: [command_injection, validation, information_disclosure]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+  - test_id: apps.package_proxy.tests.test_maintenance
+    surfaces: [database, storage, worker]
+    entrypoints: [src/apps/package_proxy/services/maintenance.py, src/apps/package_proxy/services/locks.py]
+    attack_types: [race_condition, privilege_escalation]
+    matrix_refs: [package_proxy.managed_pip_index]
+
+
+  - test_id: tests.security.plugin.test_plugin_data_repository
+    surfaces: [plugin, database, authorization]
+    entrypoints: [apps/plugin/core/data_repository.py]
+    attack_types: [authorization, idor, validation, resource_exhaustion]
+    matrix_refs: [plugin_runtime.batch_reads]
+  - test_id: plugins.site_watch.tests.test_site_list_batches
+    surfaces: [plugin, database, api]
+    entrypoints: [plugins/site_watch/backend/__init__.py]
+    attack_types: [authorization, idor, validation, resource_exhaustion]
+    matrix_refs: [plugin_runtime.batch_reads]
+  - test_id: plugins.ups-driver-nut.tests.test_nut_client
+    surfaces: [plugin, runtime, network]
+    entrypoints: [plugins/ups-driver-nut/backend/nut_client.py]
+    attack_types: [authentication, validation, resource_exhaustion]
+    matrix_refs: [plugin_runtime.batch_reads]
+  - test_id: plugins.ups-driver-nut.tests.test_nut_transport_and_driver_service
+    surfaces: [plugin, runtime, network]
+    entrypoints: [plugins/ups-driver-nut/backend/nut_transport.py, plugins/ups-driver-nut/backend/nut_client.py]
+    attack_types: [authentication, validation, resource_exhaustion]
+    matrix_refs: [plugin_runtime.batch_reads]

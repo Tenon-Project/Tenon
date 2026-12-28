@@ -158,8 +158,9 @@ def test_register_runtime_package_extracts_verified_files_and_permissions(tmp_pa
 @override_settings(
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
-def test_start_stop_restart_logs_and_process_group_cleanup(tmp_path: Path) -> None:
+def test_start_stop_restart_logs_and_process_group_cleanup(executable_test_root: Path) -> None:
     """API 只记录期望态，supervisor 协调真实子进程启停、重启、进程组回收与有界日志。"""
+    tmp_path = executable_test_root
     plugin_dir = tmp_path / "plugin_src"
     runtime_root = tmp_path / "host_runtime"
     archive_path, manifest_path, _ = _build_runtime_archive(plugin_dir)
@@ -273,8 +274,9 @@ def test_start_stop_restart_logs_and_process_group_cleanup(tmp_path: Path) -> No
 @override_settings(
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
-def test_supervisor_sigterm_timeout_escalates_to_sigkill_on_process_group(tmp_path: Path) -> None:
+def test_supervisor_sigterm_timeout_escalates_to_sigkill_on_process_group(executable_test_root: Path) -> None:
     """忽略 SIGTERM 的子进程及其派生进程组应在超时后被 SIGKILL 强制清理。"""
+    tmp_path = executable_test_root
     plugin_dir = tmp_path / "plugin_src"
     runtime_root = tmp_path / "host_runtime"
     stubborn_script = (
@@ -782,8 +784,9 @@ def test_loopback_tcp_exchange_single_block_limits_and_timeout(settings, tmp_pat
             server.shutdown()
 
 
-def test_exec_once_lifecycle_truncation_and_timeout_process_group_kill(settings, tmp_path: Path) -> None:
+def test_exec_once_lifecycle_truncation_and_timeout_process_group_kill(settings, executable_test_root: Path) -> None:
     """exec_once 支持受控一次性执行、退出码与输出截断，并在超时后强杀整个进程组。"""
+    tmp_path = executable_test_root
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     from types import SimpleNamespace
 

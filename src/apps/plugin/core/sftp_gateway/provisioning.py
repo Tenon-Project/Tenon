@@ -39,6 +39,7 @@ PINNED_ASSETS: dict[tuple[str, str], tuple[str, str]] = {
     ),
 }
 _RELEASE_BASE = "https://github.com/drakkan/sftpgo/releases/download"
+_PACKAGED_ARCHIVE = Path("/usr/local/share/tenon/sftpgo/release.tar.xz")
 _MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 _ARCHIVE_DEADLINE_SECONDS = 600
 _MAX_ASSET_FILES = 3000
@@ -244,6 +245,16 @@ def ensure_runtime_assets(binary: Path, *, heartbeat: Callable[[], None] | None 
     if asset is None:
         raise SftpGoUnavailable("unsupported_arch", "当前平台没有固定版本 SFTPGo 资源包")
     asset_suffix, expected_sha256 = asset
+    # Container builds already verify this exact upstream archive before installing
+    # the binary. Re-verify the retained archive and extract its matching assets
+    # without a second network dependency at startup.
+    if _PACKAGED_ARCHIVE.exists():
+        if not _PACKAGED_ARCHIVE.is_file() or not _constant_time_equal(
+            _sha256_file(_PACKAGED_ARCHIVE), expected_sha256
+        ):
+            raise SftpGoUnavailable("checksum_mismatch", "内置 SFTPGo 资源包 SHA-256 校验失败")
+        _extract_assets(_PACKAGED_ARCHIVE, assets)
+        return
     archive = _download_archive(PINNED_VERSION, asset_suffix, heartbeat=heartbeat)
     try:
         actual = _sha256_file(archive)

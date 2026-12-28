@@ -1,0 +1,2 @@
+# Test-only compiler for protocol contract parity. Not installed in production images.
+grpcio-tools==1.86.1

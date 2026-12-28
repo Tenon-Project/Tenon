@@ -57,3 +57,10 @@ def test_rustfs_initializers_use_rc_and_verify_cleanup_policy():
     assert "RUSTFS_INIT_MAX_ATTEMPTS" in init_script
     assert "rustfs/rc:v0.1.37@sha256:" in dockerfile
     assert "minio/mc" not in dockerfile
+
+
+def test_user_credentials_are_not_parsed_as_cli_options():
+    init_script = (DEPLOY_ROOT / "init-minio.sh").read_text(encoding="utf-8")
+    assert init_script.count("rc admin user add -- tenon") == 5
+    assert init_script.count("rc admin user info -- tenon") == 5
+    assert init_script.count('--user="$') == 5

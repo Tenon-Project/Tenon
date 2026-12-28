@@ -45,7 +45,7 @@ def test_e27_venv_manager_records_retry_on_unexpected_exception(tmp_path):
 
     with patch.object(manager, "has_venv", return_value=True), \
          patch.object(manager, "get_venv_dir", return_value=str(venv_dir)), \
-         patch("src.apps.plugin.core.venv_manager.subprocess.run", side_effect=OSError("boom")):
+         patch("src.apps.package_proxy.services.pip_execution.install_requirements_controlled", side_effect=OSError("boom")):
         ok, msg = manager.install_requirements(str(plugin_dir))
         # 元数据路径经 get_venv_dir 解析（e3ad2efa 起私有数据迁移到宿主数据目录）：
         # 必须在补丁生效期间读回，否则解析到默认宿主目录而非用例的 venv 目录。

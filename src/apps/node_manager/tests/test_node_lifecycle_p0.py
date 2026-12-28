@@ -20,6 +20,7 @@ from src.apps.node_manager.models import (
     NodeCertificate,
     NodeDiagnosticJob,
     NodeInstallTask,
+    NodeMaintenanceOperation,
     NodeMaintenanceWindow,
     NodeSshCredential,
     NodeStorageReservation,
@@ -136,6 +137,10 @@ class NodeLifecycleP0Tests(BaseTestCase):
             status=ClusterMaintenanceNodeRun.Status.EXECUTING,
         )
 
+        NodeInstallTask.objects.create(node=node, action=NodeInstallTask.Action.INSTALL, status=NodeInstallTask.Status.RUNNING, target_host="192.0.2.8", initiator=self.admin_user)
+        NodeAgentUpgradeOperation.objects.create(node=node, request_id=uuid.uuid4(), idempotency_key="p0-active-upgrade", requested_by=self.admin_user, status=NodeAgentUpgradeOperation.Status.RUNNING, deadline_at=now + timedelta(hours=1))
+        NodeMaintenanceOperation.objects.create(node=node, requested_by=self.admin_user, operation="upgrade_all_packages", mutates_package_state=True, idempotency_key="p0-active-maintenance", risk_level="medium", status=NodeMaintenanceOperation.Status.RUNNING)
+
         # 5. S3 artifacts: DiagnosticArtifact + Node_TerminalRecord .cast
         diag_job = NodeDiagnosticJob.objects.create(
             node=node,
@@ -163,7 +168,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
         preflight_data = preflight.json()["data"]
         self.assertTrue(preflight_data["has_conflicts"])
         conflict_kinds = {c["kind"] for c in preflight_data["conflicts"]}
-        self.assertTrue({"maintenance_window", "storage_reservation", "cluster_maintenance"} <= conflict_kinds)
+        self.assertTrue({"install_task", "agent_upgrade", "maintenance_operation", "maintenance_window", "storage_reservation", "cluster_maintenance"} <= conflict_kinds)
 
         enqueued_tasks: list[dict[str, object]] = []
 
@@ -182,7 +187,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
                 side_effect=_capture_enqueue,
             ), patch(
                 "src.util.s3Utils.delete_file_from_s3",
-            ) as sync_s3_delete, self.captureOnCommitCallbacks(execute=True):
+            ) as sync_s3_delete, patch("src.apps.node_manager.pki.revocation._GATEWAY_DISCONNECT_HOOK") as kick_gateway, self.captureOnCommitCallbacks(execute=True):
                 forced = self.client.delete(
                     f"/api/nodes/{node.uuid}",
                     {"code": "123456", "force": True},
@@ -191,6 +196,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
             self.assertEqual(forced.status_code, 200)
             # S3 delete MUST NOT run synchronously on HTTP thread
             sync_s3_delete.assert_not_called()
+            kick_gateway.assert_called_once_with(str(node.uuid), "node_deleted")
 
         self.assertFalse(Node.objects.filter(uuid=node.uuid).exists())
         self.assertFalse(ResourceGrant.objects.filter(scope_type="node", scope_id=str(node.uuid)).exists())
@@ -423,6 +429,12 @@ class NodeLifecycleP0Tests(BaseTestCase):
             self.assertEqual(cred_resp.json().get("code"), "OTP_VERIFY_FAILED")
             self.assertFalse(NodeSshCredential.objects.filter(node=node).exists())
 
+            # DELETE must independently enforce the same bound OTP.
+            upsert_credential(node, SshCredentialInput(host="192.0.2.77", port=22, username="root", auth_method="password", password="fixture-secret"))
+            denied_delete = self.client.delete(f"/api/nodes/{node.uuid}/install/credential", {"code": "000000"}, format="json")
+            self.assertNotEqual(denied_delete.json().get("status"), 1)
+            self.assertTrue(NodeSshCredential.objects.filter(node=node).exists())
+
             # 4. POST /api/nodes/<uuid>/agent/upgrade
             upg_resp = self.client.post(
                 f"/api/nodes/{node.uuid}/agent/upgrade",
@@ -430,6 +442,11 @@ class NodeLifecycleP0Tests(BaseTestCase):
                 format="json",
             )
             self.assertEqual(upg_resp.json().get("code"), "OTP_VERIFY_FAILED")
+            batch_upgrade = self.client.post("/api/nodes/agent/batch-upgrade", {"node_uuids": [str(node.uuid)], "code": "000000", "channel": "auto"}, format="json")
+            self.assertNotEqual(batch_upgrade.json().get("status"), 1)
+            maintenance_upgrade = self.client.post(f"/api/nodes/{node.uuid}/system-maintenance/agent-upgrades", {"code": "000000", "mode": "auto"}, format="json")
+            self.assertNotEqual(maintenance_upgrade.json().get("status"), 1)
+            self.assertFalse(NodeAgentUpgradeOperation.objects.filter(node_id=node.uuid).exists())
 
     def test_unknown_fields_rejected_on_all_p0_endpoints(self):
         self.auth_client()
@@ -446,6 +463,7 @@ class NodeLifecycleP0Tests(BaseTestCase):
                     "bogus": 1,
                 },
             ),
+            ("delete", f"/api/nodes/{node.uuid}/install/credential", {"code": "123456", "bogus": 1}),
             ("post", f"/api/nodes/{node.uuid}/install/credential/test", {"use_saved_credential": True, "bogus": 1}),
             ("post", f"/api/nodes/{node.uuid}/agent/upgrade", {"channel": "auto", "bogus": 1}),
             ("post", "/api/nodes/agent/batch-upgrade", {"node_uuids": [str(node.uuid)], "bogus": 1}),
@@ -483,6 +501,15 @@ class NodeLifecycleP0Tests(BaseTestCase):
         cred = NodeSshCredential.objects.get(node=node)
         self.assertEqual(cred.host, "192.0.2.2")
         self.assertEqual(cred.host_key_sha256, "")
+        self.assertNotIn("p2", cred.secret_ciphertext)
+        from src.apps.node_manager.services.node_installer.credential_store import read_plain_credential
+        self.assertEqual(read_plain_credential(node).password, "p2")
+        self.assertNotIn("password", res.json()["data"])
+        self.assertNotIn("private_key", res.json()["data"])
+        read = self.client.get(f"/api/nodes/{node.uuid}/install/credential")
+        self.assertEqual(read.status_code, 200)
+        self.assertNotIn("password", read.json()["data"])
+        self.assertNotIn("private_key", read.json()["data"])
 
     def test_ssh_credential_probe_runs_in_bounded_executor_even_inside_active_event_loop(self):
         self.auth_client()
@@ -728,6 +755,28 @@ class NodeLifecycleP0Tests(BaseTestCase):
                 ("succeeded", NodeAgentUpgradeOperation.Status.SUCCEEDED),
             ],
         )
+
+    def test_expired_agent_upgrade_publishes_timeout_only_after_commit(self):
+        node = self.create_node(name="p0-expired-upgrade")
+        op = NodeAgentUpgradeOperation.objects.create(
+            node=node, request_id=uuid.uuid4(), idempotency_key="p0-upgrade-expiry",
+            target_version="0.9.9", requested_by=self.admin_user,
+            status=NodeAgentUpgradeOperation.Status.RUNNING,
+            deadline_at=timezone.now() - timedelta(seconds=2),
+        )
+        with patch("src.apps.node_manager.services.agent_upgrade.publish_agent_upgrade_event") as publish:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(AgentUpgradeService.expire_overdue(), 1)
+                op.refresh_from_db()
+                self.assertEqual(op.status, NodeAgentUpgradeOperation.Status.TIMEOUT)
+                self.assertEqual(op.error_code, "AGENT_UPGRADE_TIMEOUT")
+                publish.assert_not_called()
+            publish.assert_called_once()
+            self.assertEqual(publish.call_args.args[0].operation_id, op.operation_id)
+            self.assertEqual(publish.call_args.kwargs["phase"], "timeout")
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(AgentUpgradeService.expire_overdue(), 0)
+            publish.assert_called_once()
 
     def test_plugin_repair_context_uses_node_client_service_name(self):
         node = self.create_node(name="p0-repair-svc-node")

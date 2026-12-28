@@ -11,7 +11,7 @@ GO_POLICY_OUT="${REPO_ROOT}/gateway/internal/contract/method_policy.gen.go"
 PANEL_PY_OUT="${REPO_ROOT}/src/gen/tenon_proto"
 NODE_PY_OUT="${REPO_ROOT}/node/node_agent/gen/tenon_proto"
 
-# 确保 Go 插件和 Python grpclib 插件在 PATH 中
+# 确保 Go 插件和 Python grpclib 插件在 PATH 中。
 if command -v go >/dev/null 2>&1; then
   GOPATH_BIN="$(go env GOPATH)/bin"
   export PATH="${GOPATH_BIN}:${PATH}"

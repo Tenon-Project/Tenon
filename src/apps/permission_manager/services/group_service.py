@@ -67,7 +67,17 @@ _MAX_AFFECTED_USER_CEILING_CHECKS = 200
 
 
 class PermissionServiceError(Exception):
+    """权限管理服务操作抛出的业务异常。"""
+
     def __init__(self, message_key: str, fallback: str, *, code: str = "BAD_REQUEST", http_status: int = 400):
+        """初始化权限服务异常。
+
+        Args:
+            message_key: 国际化消息键。
+            fallback: 可读的回退错误文案。
+            code: 机器可读错误码。
+            http_status: 建议的 HTTP 响应状态码。
+        """
         super().__init__(fallback)
         self.message_key = message_key
         self.fallback = fallback
@@ -81,10 +91,15 @@ def parse_optional_expiry(raw: Any, *, allow_existing_dt: datetime | None = None
     已存在的过期时间完全未修改（标准化至 UTC 秒级一致）时允许原样提交，避免历史过期时间阻止其他字段保存；
     非法日历值统一转为校验异常。
 
-    :param raw: 待解析值（``None`` / 空串 / ISO 字符串 / ``datetime``）
-    :param allow_existing_dt: 当前已存储的过期时间；仅在此值未被修改时放行
-    :return: 解析后的过期时间
-    :raises PermissionServiceError: 格式无效或新增/修改为过去时间
+    Args:
+        raw: 待解析值（``None``、空串、ISO 字符串或 ``datetime``）。
+        allow_existing_dt: 当前已存储的过期时间，仅在此值未被修改时放行。
+
+    Returns:
+        带时区的 ``datetime`` 对象，空输入时返回 None。
+
+    Raises:
+        PermissionServiceError: 格式无效或新增/修改为过去时间时抛出。
     """
     if raw in (None, ""):
         return None
@@ -127,7 +142,15 @@ def _acquire_inheritance_graph_lock() -> None:
 
 
 def _check_expected_updated_at(group: PermissionGroup, expected: Any) -> None:
-    """严格校验乐观锁时间戳（``expectedUpdatedAt``）；空串、格式非法或不一致均返回 409。"""
+    """严格校验乐观锁时间戳（``expectedUpdatedAt``）。
+
+    Args:
+        group: 已加锁的 ``PermissionGroup`` 实例。
+        expected: 期望的 ISO 时间戳字符串或 ``datetime``；传 None 时跳过校验。
+
+    Raises:
+        PermissionServiceError: 为空串、格式非法、版本缺失或不一致时抛出 409 冲突。
+    """
     if expected is None:
         return
     if expected == "":
@@ -182,7 +205,16 @@ def _check_expected_version(
     expected_revision: int | None = None,
     expected_updated_at: Any = None,
 ) -> None:
-    """校验权限组乐观锁（优先精确整型 ``revision``，兼容 ``expectedUpdatedAt``）。"""
+    """校验权限组乐观锁（优先精确整型 ``revision``，兼容 ``expectedUpdatedAt``）。
+
+    Args:
+        group: 已加锁的 ``PermissionGroup`` 实例。
+        expected_revision: 可选的期望整型修订号。
+        expected_updated_at: 可选的期望 ``updated_at`` 时间戳。
+
+    Raises:
+        PermissionServiceError: 任一版本校验不匹配时抛出 409 冲突。
+    """
     if expected_revision is not None:
         actual_rev = int(getattr(group, "revision", 1) or 1)
         if actual_rev != int(expected_revision):
@@ -196,7 +228,11 @@ def _check_expected_version(
 
 
 def _bump_group_revision(group_id: int) -> None:
-    """在同一事务内递增权限组修订号并刷新 ``updated_at``。"""
+    """在同一事务内递增权限组修订号并刷新 ``updated_at``。
+
+    Args:
+        group_id: 目标权限组 ID。
+    """
     PermissionGroup.objects.filter(id=group_id).update(
         revision=F("revision") + 1,
         updated_at=timezone.now(),
@@ -204,7 +240,15 @@ def _bump_group_revision(group_id: int) -> None:
 
 
 def _collect_descendant_group_ids(group_id: int, *, now: datetime | None = None) -> list[int]:
-    """沿着激活继承图（过滤已过期继承边）向下收集全部直接/间接继承 ``group_id`` 的子组 ID。"""
+    """沿着激活继承图（过滤已过期继承边）向下收集全部直接/间接子组 ID。
+
+    Args:
+        group_id: 根祖先权限组 ID。
+        now: 可选的用于过滤过期继承边的参考时间点。
+
+    Returns:
+        按广度优先顺序排列的子组 ID 列表。
+    """
     current_time = now or timezone.now()
     children_by_parent: dict[int, list[int]] = {}
     for cid, pid in (
@@ -228,7 +272,16 @@ def _collect_descendant_group_ids(group_id: int, *, now: datetime | None = None)
 
 
 def _assert_group_within_ceiling(operator, group_id: int, *, check_downstream: bool = True) -> None:
-    """事务内后置校验：权限组自身、所有活跃下游子组与活跃受影响成员最终状态均不得超出非超管操作者天花板。"""
+    """事务内后置校验：权限组自身、活跃下游子组与受影响成员均不得超出操作者天花板。
+
+    Args:
+        operator: 执行变更的操作者用户。
+        group_id: 被修改的权限组 ID。
+        check_downstream: 是否同时校验活跃下游继承组及受影响成员。
+
+    Raises:
+        PermissionServiceError: 任一快照超出操作者天花板或受影响用户过多时抛出。
+    """
     if authz.is_superuser(operator):
         return
     if operator_inherits_group(operator, group_id):
@@ -310,6 +363,15 @@ def _assert_group_within_ceiling(operator, group_id: int, *, check_downstream: b
 
 
 def derive_group_key(name: str, explicit_key: str = "") -> str:
+    """从显式键或显示名称中推导规范化的小写权限组键。
+
+    Args:
+        name: 权限组显示名称（支持 ``"标签(key)"`` 后缀格式）。
+        explicit_key: 可选显式键，优先于 ``name``。
+
+    Returns:
+        去空白后的小写权限组键字符串。
+    """
     raw = str(explicit_key or "").strip()
     if not raw:
         if "(" in name and name.endswith(")"):
@@ -320,7 +382,15 @@ def derive_group_key(name: str, explicit_key: str = "") -> str:
 
 
 def _detect_inheritance_cycle(child_id: int, new_parent_ids: set[int]) -> bool:
-    """检查为 child_id 设置 new_parent_ids 是否会产生环。"""
+    """检查为 ``child_id`` 设置 ``new_parent_ids`` 是否会产生继承环。
+
+    Args:
+        child_id: 待替换父组的子权限组 ID。
+        new_parent_ids: 拟议的新父组 ID 集合。
+
+    Returns:
+        会产生循环继承时返回 True，否则返回 False。
+    """
     if child_id in new_parent_ids:
         return True
     links = list(GroupInheritance.objects.exclude(child_id=child_id).values_list("child_id", "parent_id"))
@@ -345,6 +415,17 @@ def _detect_inheritance_cycle(child_id: int, new_parent_ids: set[int]) -> bool:
 
 
 def serialize_group_summary(group: PermissionGroup, *, member_count: int = 0, node_count: int = 0, parent_keys: list[str] | None = None) -> dict[str, Any]:
+    """将权限组序列化为列表与详情共用的摘要字典。
+
+    Args:
+        group: 权限组模型实例。
+        member_count: 组成员总数。
+        node_count: 组直属权限节点总数。
+        parent_keys: 可选的直属父组键列表。
+
+    Returns:
+        面向接口的权限组摘要字典。
+    """
     return {
         "id": group.id,
         "key": group.key,
@@ -366,6 +447,14 @@ def serialize_group_summary(group: PermissionGroup, *, member_count: int = 0, no
 
 
 def serialize_group_node(node: GroupPermissionNode) -> dict[str, Any]:
+    """将 ``GroupPermissionNode`` 序列化为 API 字典。
+
+    Args:
+        node: 权限组节点模型实例。
+
+    Returns:
+        描述权限节点的字典。
+    """
     return {
         "id": node.id,
         "node": node.node,
@@ -379,6 +468,14 @@ def serialize_group_node(node: GroupPermissionNode) -> dict[str, Any]:
 
 
 def serialize_inheritance(link: GroupInheritance) -> dict[str, Any]:
+    """将 ``GroupInheritance`` 继承边序列化为 API 字典。
+
+    Args:
+        link: 已加载 ``parent`` 的继承边实例。
+
+    Returns:
+        描述父级继承关系的字典。
+    """
     return {
         "id": link.id,
         "parentId": link.parent_id,
@@ -391,7 +488,25 @@ def serialize_inheritance(link: GroupInheritance) -> dict[str, Any]:
     }
 
 
-def get_group_detail(group_id: int, *, preview_context: Mapping[str, str] | None = None) -> dict[str, Any]:
+def get_group_detail(
+    group_id: int,
+    *,
+    preview_context: Mapping[str, str] | None = None,
+    include_member_email: bool = False,
+) -> dict[str, Any]:
+    """获取权限组完整元数据、父级继承关系、直属节点、成员预览与生效权限。
+
+    Args:
+        group_id: 目标权限组 ID。
+        preview_context: 可选的生效权限解析上下文映射。
+        include_member_email: 成员预览中是否包含邮箱地址。
+
+    Returns:
+        供 API 响应使用的权限组详情字典。
+
+    Raises:
+        PermissionServiceError: 权限组不存在时抛出。
+    """
     group = PermissionGroup.objects.select_related("creator").filter(id=group_id).first()
     if group is None:
         raise PermissionServiceError(MSG_PERM_GROUP_NOT_FOUND, "权限组不存在", code="NOT_FOUND", http_status=404)
@@ -402,7 +517,21 @@ def get_group_detail(group_id: int, *, preview_context: Mapping[str, str] | None
         .order_by("-parent__weight", "parent_id")
     )
     direct_nodes = list(GroupPermissionNode.objects.filter(group=group).order_by("node", "id"))
-    member_count = UserGroupMembership.objects.filter(group=group).count()
+    member_qs = UserGroupMembership.objects.filter(group=group).select_related("user").order_by("user_id")
+    member_count = member_qs.count()
+    member_previews = [
+        {
+            "membershipId": item.id,
+            "id": item.user_id,
+            "userName": item.user.userName,
+            "realName": item.user.realName,
+            "email": item.user.email if include_member_email else None,
+            "disable": bool(item.user.disable),
+            "contexts": item.contexts or {},
+            "expiresAt": item.expires_at,
+        }
+        for item in member_qs[:20]
+    ]
 
     from src.apps.auth.service import get_active_permission_codes
 
@@ -438,6 +567,7 @@ def get_group_detail(group_id: int, *, preview_context: Mapping[str, str] | None
         ),
         "parentLinks": [serialize_inheritance(link) for link in parents],
         "nodes": [serialize_group_node(item) for item in direct_nodes],
+        "members": member_previews,
         "effectivePermissions": effective_permissions,
     }
 
@@ -452,8 +582,29 @@ def create_group(
     badge_color: str = "",
     disable: bool = False,
     parent_ids: Sequence[int] = (),
+    parents: Sequence[Mapping[str, Any]] | None = None,
     nodes: Sequence[Mapping[str, Any]] = (),
 ) -> PermissionGroup:
+    """创建权限组及其可选的父级继承关系与初始权限节点。
+
+    Args:
+        operator: 执行创建的操作者用户。
+        name: 权限组唯一显示名称。
+        key: 可选显式唯一组键。
+        description: 可选权限组描述。
+        weight: 权限优先级数值权重。
+        badge_color: 可选界面徽章颜色标记。
+        disable: 初始是否禁用。
+        parent_ids: 仅在 ``parents`` 为 None 时使用的扁平父组 ID 列表。
+        parents: 可选的含上下文与过期时间的父级继承边列表。
+        nodes: 可选的初始权限节点条目序列。
+
+    Returns:
+        新建的 ``PermissionGroup`` 实例。
+
+    Raises:
+        PermissionServiceError: 校验失败、重名、父组缺失或触发防提权拦截时抛出。
+    """
     clean_name = str(name or "").strip()
     clean_key = derive_group_key(clean_name, key)
     if not clean_name or not clean_key:
@@ -471,14 +622,64 @@ def create_group(
     if normalized_nodes and nodes_exceed_operator(operator, normalized_nodes):
         raise PermissionServiceError(MSG_PERM_WILDCARD_ESCALATION, "待授予的权限节点超出操作者权限范围", code="PERMISSION_ESCALATION_DENIED", http_status=403)
 
-    parent_groups = list(PermissionGroup.objects.filter(id__in=list(parent_ids))) if parent_ids else []
-    if len(parent_groups) != len(set(parent_ids)):
-        raise PermissionServiceError(MSG_PERM_GROUP_NOT_FOUND, "指定的父组不存在", code="NOT_FOUND", http_status=404)
-    for pg in parent_groups:
-        if role_exceeds_operator(operator, pg.id):
-            raise PermissionServiceError(MSG_PERM_SUPER_GRANT_DENIED, "无法继承超出自身权限或权重的父组", code="PERMISSION_ESCALATION_DENIED", http_status=403)
+    parent_links_to_create: list[dict[str, Any]] = []
+    needed_pids: set[int] = set()
+    if parents is not None:
+        seen_parent_edges: set[tuple[int, str]] = set()
+        for entry in parents:
+            pid = int(entry.get("parentId") or entry.get("parent_id") or 0)
+            if pid <= 0:
+                raise PermissionServiceError(MSG_PERM_GROUP_NOT_FOUND, "父组 ID 无效")
+            try:
+                ctx = validate_contexts(entry.get("contexts"))
+            except InvalidPermissionContextError as exc:
+                raise PermissionServiceError(MSG_PERM_CONTEXT_INVALID, str(exc), code="INVALID_CONTEXT") from exc
+            chash = compute_context_hash(ctx)
+            if (pid, chash) in seen_parent_edges:
+                raise PermissionServiceError(
+                    MSG_PERM_CONTEXT_INVALID,
+                    "同一请求中包含重复的父组与上下文继承关系",
+                    code="DUPLICATE_ENTRY",
+                )
+            seen_parent_edges.add((pid, chash))
+            exp = parse_optional_expiry(entry.get("expiresAt") or entry.get("expires_at"))
+            needed_pids.add(pid)
+            parent_links_to_create.append({
+                "parent_id": pid,
+                "contexts": ctx,
+                "context_hash": chash,
+                "expires_at": exp,
+            })
+    else:
+        unique_pids = list(dict.fromkeys(int(pid) for pid in parent_ids))
+        for pid in unique_pids:
+            needed_pids.add(pid)
+            parent_links_to_create.append({
+                "parent_id": pid,
+                "contexts": {},
+                "context_hash": "global",
+                "expires_at": None,
+            })
 
+    now = timezone.now()
     with transaction.atomic():
+        _acquire_inheritance_graph_lock()
+        parent_map = (
+            {pg.id: pg for pg in PermissionGroup.objects.select_for_update().filter(id__in=sorted(needed_pids)).order_by("id")}
+            if needed_pids
+            else {}
+        )
+        if len(parent_map) != len(needed_pids):
+            raise PermissionServiceError(MSG_PERM_GROUP_NOT_FOUND, "指定的父组不存在", code="NOT_FOUND", http_status=404)
+        for pid in sorted(needed_pids):
+            assignments = [
+                (link["contexts"], link["expires_at"])
+                for link in parent_links_to_create
+                if link["parent_id"] == pid and not (link["expires_at"] is not None and link["expires_at"] <= now)
+            ]
+            if role_exceeds_operator(operator, pid, assignments=assignments):
+                raise PermissionServiceError(MSG_PERM_SUPER_GRANT_DENIED, "无法继承超出自身权限或权重的父组", code="PERMISSION_ESCALATION_DENIED", http_status=403)
+
         group = PermissionGroup.objects.create(
             key=clean_key,
             name=clean_name,
@@ -489,8 +690,15 @@ def create_group(
             disable=bool(disable),
             builtin=False,
         )
-        for pg in parent_groups:
-            GroupInheritance.objects.create(child=group, parent=pg, contexts={}, created_by=operator)
+        for link in parent_links_to_create:
+            GroupInheritance.objects.create(
+                child=group,
+                parent=parent_map[link["parent_id"]],
+                contexts=link["contexts"],
+                context_hash=link["context_hash"],
+                expires_at=link["expires_at"],
+                created_by=operator,
+            )
         for item in normalized_nodes:
             GroupPermissionNode.objects.update_or_create(
                 group=group,
@@ -533,7 +741,30 @@ def update_group_meta(
     _skip_precheck: bool = False,
     _skip_graph_lock: bool = False,
 ) -> PermissionGroup:
-    """原子更新权限组元数据，并在事务锁内校验权限与最终状态未超出操作者天花板。"""
+    """原子更新权限组元数据，并在事务锁内校验版本锁与操作者天花板。
+
+    Args:
+        operator: 执行更新的操作者用户。
+        group_id: 目标权限组 ID。
+        name: 可选新唯一显示名称。
+        description: 可选新描述。
+        weight: 可选新权重（内置组忽略此修改）。
+        badge_color: 可选新徽章颜色标记。
+        disable: 可选新禁用状态。
+        expected_updated_at: 可选乐观锁时间戳。
+        expected_revision: 可选乐观锁整型修订号。
+        _skip_ceiling_check: 内部参数，供 ``save_group_bundle`` 批处理延后校验。
+        _version_checked: 内部参数，表示已完成版本校验。
+        _bump_revision: 内部参数，控制是否递增修订号。
+        _skip_precheck: 内部参数，表示已完成操作者前置校验。
+        _skip_graph_lock: 内部参数，表示已持有继承图锁。
+
+    Returns:
+        更新后的 ``PermissionGroup`` 实例。
+
+    Raises:
+        PermissionServiceError: 校验、内置保护、版本冲突或防提权检查失败时抛出。
+    """
     with transaction.atomic():
         if not _skip_graph_lock:
             _acquire_inheritance_graph_lock()
@@ -615,18 +846,24 @@ def save_group_bundle(
 
     缺省的子项保持原状；先按统一图锁→组锁顺序串行化，全部写入完成后再对最终拟议状态做防提权校验并递增修订号。
 
-    :param operator: 操作者用户
-    :param group_id: 目标权限组 ID
-    :param name: 新名称
-    :param description: 新描述
-    :param weight: 新权重
-    :param badge_color: 新标记色
-    :param disable: 新禁用状态
-    :param parents: 全量继承关系；``None`` 表示不修改
-    :param nodes: 全量节点集合；``None`` 表示不修改
-    :param expected_updated_at: 乐观锁时间戳
-    :param expected_revision: 乐观锁整型修订号
-    :return: 更新后的权限组详情
+    Args:
+        operator: 操作者用户。
+        group_id: 目标权限组 ID。
+        name: 新名称。
+        description: 新描述。
+        weight: 新权重。
+        badge_color: 新标记色。
+        disable: 新禁用状态。
+        parents: 全量继承关系；``None`` 表示不修改。
+        nodes: 全量节点集合；``None`` 表示不修改。
+        expected_updated_at: 乐观锁时间戳。
+        expected_revision: 乐观锁整型修订号。
+
+    Returns:
+        更新后的权限组详情字典。
+
+    Raises:
+        PermissionServiceError: 校验、内置保护、版本冲突或防提权检查失败时抛出。
     """
     with transaction.atomic():
         _acquire_inheritance_graph_lock()
@@ -707,7 +944,28 @@ def replace_or_patch_group_nodes(
     _skip_precheck: bool = False,
     _skip_graph_lock: bool = False,
 ) -> PermissionGroup:
-    """原子增删权限组节点，并在事务锁内校验权限与最终节点集合未超出操作者天花板。"""
+    """原子增删权限组节点，并在事务锁内校验权限与最终节点集合未超出操作者天花板。
+
+    Args:
+        operator: 执行更新的操作者用户。
+        group_id: 目标权限组 ID。
+        upsert: 待新增或更新的节点条目序列。
+        remove: 当 ``replace_all`` 为 False 时待删除的节点条目序列。
+        replace_all: 为 True 时先清空现有节点再写入 ``upsert``。
+        expected_updated_at: 可选乐观锁时间戳。
+        expected_revision: 可选乐观锁整型修订号。
+        _skip_ceiling_check: 内部参数，供 ``save_group_bundle`` 批处理延后校验。
+        _version_checked: 内部参数，表示已完成版本校验。
+        _bump_revision: 内部参数，控制是否递增修订号。
+        _skip_precheck: 内部参数，表示已完成操作者前置校验。
+        _skip_graph_lock: 内部参数，表示已持有继承图锁。
+
+    Returns:
+        更新后的 ``PermissionGroup`` 实例。
+
+    Raises:
+        PermissionServiceError: 校验、内置保护、版本冲突或防提权检查失败时抛出。
+    """
     with transaction.atomic():
         if not _skip_graph_lock:
             _acquire_inheritance_graph_lock()
@@ -790,7 +1048,28 @@ def update_group_parents(
     _skip_graph_lock: bool = False,
     _skip_precheck: bool = False,
 ) -> PermissionGroup:
-    """原子替换权限组继承关系（先取继承图锁再按 id 顺序加行锁，锁内校验权限、存在性、重复边、环与天花板）。"""
+    """原子替换权限组继承关系。
+
+    先取继承图锁再按 id 顺序加行锁，并在锁内校验权限、存在性、重复边、环与天花板。
+
+    Args:
+        operator: 执行更新的操作者用户。
+        group_id: 目标子权限组 ID。
+        parents: 替换后的父级继承关系映射序列。
+        expected_updated_at: 可选乐观锁时间戳。
+        expected_revision: 可选乐观锁整型修订号。
+        _skip_ceiling_check: 内部参数，供 ``save_group_bundle`` 批处理延后校验。
+        _version_checked: 内部参数，表示已完成版本校验。
+        _bump_revision: 内部参数，控制是否递增修订号。
+        _skip_graph_lock: 内部参数，表示已持有继承图锁。
+        _skip_precheck: 内部参数，表示已完成操作者前置校验。
+
+    Returns:
+        更新后的 ``PermissionGroup`` 实例。
+
+    Raises:
+        PermissionServiceError: 校验、存在性、环检测或防提权检查失败时抛出。
+    """
     static_entries: list[dict[str, Any]] = []
     seen_parent_edges: set[tuple[int, str]] = set()
     parent_ids: set[int] = set()
@@ -906,6 +1185,15 @@ def update_group_parents(
 
 
 def delete_group(operator, group_id: int) -> None:
+    """在继承图锁保护下删除未被引用的自定义权限组。
+
+    Args:
+        operator: 执行删除的操作者用户。
+        group_id: 目标权限组 ID。
+
+    Raises:
+        PermissionServiceError: 权限组不存在、为内置组、超出操作者天花板或仍被引用时抛出。
+    """
     with transaction.atomic():
         _acquire_inheritance_graph_lock()
         locked = PermissionGroup.objects.select_for_update().filter(id=group_id).first()
@@ -934,6 +1222,11 @@ def delete_group(operator, group_id: int) -> None:
 
 
 def get_inheritance_graph() -> dict[str, Any]:
+    """返回全部权限组与继承关系，用于 DAG 可视化。
+
+    Returns:
+        包含 ``nodes`` 与 ``edges`` 列表的字典。
+    """
     groups = list(PermissionGroup.objects.all().order_by("-weight", "id"))
     links = list(GroupInheritance.objects.select_related("child", "parent").all())
     return {
@@ -970,9 +1263,15 @@ def _validate_node_entries(
 ) -> list[dict[str, Any]]:
     """校验并归一化待写入的节点条目。
 
-    :param entries: 原始节点条目
-    :param existing_expiries: 现有 ``(node, context_hash) -> expires_at`` 映射，用于放行未修改的历史过期时间
-    :return: 归一化后的节点条目列表
+    Args:
+        entries: 原始节点条目序列。
+        existing_expiries: 现有 ``(node, context_hash) -> expires_at`` 映射，用于放行未修改的历史过期时间。
+
+    Returns:
+        归一化后的节点条目字典列表。
+
+    Raises:
+        PermissionServiceError: 节点模式、上下文、重复键或过期时间非法时抛出。
     """
     normalized: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()

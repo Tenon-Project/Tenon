@@ -380,7 +380,7 @@ def vote(request: Request, request_id: str) -> Response:
     """投票。"""
     serializer = VoteSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    step_up_method = _verify_step_up(request, serializer.validated_data, "approval_emergency")
+    step_up_method = _verify_step_up(request, serializer.validated_data, "approval_emergency", strict=True)
     grant_risk = serializer.validated_data.get("grant_max_risk")
     result = approval_service.vote(
         request_id,
@@ -401,7 +401,7 @@ def batch_vote(request: Request) -> Response:
     """批量投票。"""
     serializer = BatchVoteSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    step_up_method = _verify_step_up(request, serializer.validated_data, "approval_emergency")
+    step_up_method = _verify_step_up(request, serializer.validated_data, "approval_emergency", strict=True)
     result = approval_service.batch_vote(
         request_ids=tuple(str(item) for item in serializer.validated_data["request_ids"]),
         user_id=_user_id(request),

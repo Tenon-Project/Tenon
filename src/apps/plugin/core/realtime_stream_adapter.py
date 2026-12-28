@@ -342,6 +342,7 @@ class RealtimeStreamPortAdapter:
         plugin_id: str,
         stream_id: str,
         requester: ActorContext,
+        *, workspace_binding=None,
     ) -> StreamSubscriptionTicket:
         if not isinstance(requester, ActorContext):
             raise ValueError("requester 必须是 ActorContext")
@@ -369,13 +370,27 @@ class RealtimeStreamPortAdapter:
             path = stream_sse_path(plugin_id, stream_id)
             purpose = SSE_PURPOSE
 
+        from src.apps.plugin.core.sandbox import host_runtime_context, trusted_internal_imports
+        with trusted_internal_imports():
+            from src.apps.plugin.core.realtime_stream_authorization import declared_stream_ticket_claims
+            from src.apps.plugin.core.realtime_stream_policy import StreamPolicyError
+        try:
+            with host_runtime_context():
+                claims = declared_stream_ticket_claims(
+                    plugin_id, stream_id[len(_plugin_namespace_prefix(plugin_id)):],
+                    transport, requester.user_id, workspace_binding,
+                )
+        except StreamPolicyError as exc:
+            raise StreamAccessDenied("declared stream ticket denied") from exc
         ticket = issue_ws_ticket(
             payload={
+                **claims,
                 "user_id": int(requester.user_id),
                 "username": "",
                 "is_node": False,
                 "plugin_id": plugin_id,
                 "stream_id": stream_id,
+                **({"workspace_binding": workspace_binding} if workspace_binding is not None else {}),
             },
             purpose=purpose,
             path=path,

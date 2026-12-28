@@ -31,12 +31,19 @@ class TerminalConsumerIsolationIntegrationTests(BaseTestCase):
             live_resp = self.client.post(f"/api/nodes/{node.uuid}/ws-ticket", {"kind": "live"}, format="json")
             denied_term = self.client.post(
                 f"/api/nodes/{node.uuid}/ws-ticket",
+                {"kind": "terminal", "os_user": "root", "cols": 80, "rows": 24},
+                format="json",
+            )
+            legacy_term = self.client.post(
+                f"/api/nodes/{node.uuid}/ws-ticket",
                 {"kind": "terminal", "host": "127.0.0.1", "port": 22, "username": "root"},
                 format="json",
             )
 
         self.assertEqual(live_resp.status_code, 200)
         self.assertEqual(denied_term.status_code, 403)
+        self.assertEqual(legacy_term.status_code, 400)
+        self.assertEqual(len(stored), 1)
         ticket = live_resp.json()["data"]["ticket"]
         self.assertEqual(stored[ticket]["kind"], "live")
         self.assertNotIn("terminal", stored[ticket])

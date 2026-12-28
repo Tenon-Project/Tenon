@@ -1,3 +1,4 @@
+"""Gitea SSO 票据签发、交换、断言解析与撤销的安全测试。"""
 from __future__ import annotations
 
 import hashlib
@@ -9,12 +10,16 @@ import pytest
 
 
 class FakeStore:
+    """模拟 SSO 存储的内存测试替身，记录票据、断言与撤销水位。"""
+
     def __init__(self):
+        """初始化票据 nonce、断言与撤销水位三个内存表。"""
         self.ticket_nonces = {}
         self.assertions = {}
         self.revoked_after = {}
 
-    def issue_sso_ticket_nonce(self, record):
+    def issue_sso_ticket(self, record):
+        """登记票据 nonce，拒绝落在撤销水位之前的票据。"""
         watermark = self.revoked_after.get(record["user_id"])
         if watermark is not None and record["issued_at"] <= watermark:
             raise PermissionError("SSO session was revoked")
@@ -30,6 +35,7 @@ class FakeStore:
         now,
         assertion,
     ):
+        """校验并消费票据，登记会话断言；不满足条件时返回 None。"""
         record = self.ticket_nonces.get(nonce_hash)
         watermark = self.revoked_after.get(user_id)
         if (
@@ -46,12 +52,14 @@ class FakeStore:
         return {"nonce": dict(record), "assertion": dict(assertion)}
 
     def get_sso_assertion(self, *, assertion_hash, now):
+        """返回未被撤销且未过期的断言记录，否则返回 None。"""
         record = self.assertions.get(assertion_hash)
         if not record or record["expires_at"] <= now or record.get("revoked"):
             return None
         return dict(record)
 
     def apply_sso_revocation(self, *, user_id, event_id, reason, occurred_at):
+        """按 occurred_at 设置撤销水位并撤销该用户全部未撤销断言。"""
         now = int(occurred_at.astimezone(timezone.utc).timestamp())
         if self.revoked_after.get(user_id, -1) >= now:
             return 0
@@ -65,6 +73,16 @@ class FakeStore:
 
 
 def _service(store=None, clock=lambda: 1_752_355_200, secret=b"s" * 32):
+    """构造使用固定时钟与签名的 GiteaSsoService 测试实例。
+
+    Args:
+        store: 存储替身，缺省时使用 FakeStore。
+        clock: 返回当前时间秒的回调。
+        secret: 票据签名密钥。
+
+    Returns:
+        配置好的 GiteaSsoService 实例。
+    """
     from backend.services.sso import GiteaSsoService
 
     return GiteaSsoService(
@@ -77,6 +95,7 @@ def _service(store=None, clock=lambda: 1_752_355_200, secret=b"s" * 32):
 
 
 def test_signed_sso_ticket_is_single_use_and_session_assertion_is_reusable():
+    """校验签名 SSO 票据一次性使用而会话断言可重复解析。"""
     store = FakeStore()
     service = _service(store)
 
@@ -100,6 +119,7 @@ def test_signed_sso_ticket_is_single_use_and_session_assertion_is_reusable():
 
 
 def test_sso_ticket_rejects_tampering_expiry_and_unsafe_redirects():
+    """校验 SSO 票据拒绝篡改、过期与不安全的重定向。"""
     service = _service()
     ticket = service.issue_ticket(
         user_id=42,
@@ -125,6 +145,7 @@ def test_sso_ticket_rejects_tampering_expiry_and_unsafe_redirects():
 
 
 def test_sso_store_never_receives_plain_ticket_or_assertion():
+    """校验 SSO 存储绝不接收明文票据或断言，仅存哈希。"""
     store = FakeStore()
     service = _service(store)
     ticket = service.issue_ticket(
@@ -144,6 +165,7 @@ def test_sso_store_never_receives_plain_ticket_or_assertion():
 
 
 def test_signing_secret_rotation_invalidates_existing_assertions():
+    """校验签名密钥轮换使既有断言失效。"""
     store = FakeStore()
     original = _service(store, secret=b"s" * 32)
     ticket = original.issue_ticket(
@@ -161,6 +183,7 @@ def test_signing_secret_rotation_invalidates_existing_assertions():
 
 
 def test_logout_revokes_all_assertions_for_ticket_user():
+    """校验登出撤销票据用户的全部断言。"""
     store = FakeStore()
     service = _service(store)
     ticket = service.issue_ticket(
@@ -177,6 +200,7 @@ def test_logout_revokes_all_assertions_for_ticket_user():
 
 
 def test_ticket_issued_before_logout_cannot_be_exchanged_after_revocation():
+    """校验登出前签发的票据在撤销后无法再交换。"""
     store = FakeStore()
     service = _service(store)
     ticket = service.issue_ticket(
@@ -192,6 +216,14 @@ def test_ticket_issued_before_logout_cannot_be_exchanged_after_revocation():
 
 
 def _plugin_with_sso(monkeypatch):
+    """构造接入 SSO 服务与宿主摘要的插件测试实例。
+
+    Args:
+        monkeypatch: pytest 的 monkeypatch 夹具，用于替换插件依赖。
+
+    Returns:
+        已注入 SSO 服务与宿主用户信息的 ScmGiteaPlugin 实例。
+    """
     import backend
 
     class Service:
@@ -238,6 +270,7 @@ def _plugin_with_sso(monkeypatch):
 
 
 def test_sso_http_handlers_issue_exchange_and_authenticate_host_cookie(monkeypatch):
+    """校验 SSO HTTP 处理签发、交换票据并认证宿主 Cookie。"""
     plugin = _plugin_with_sso(monkeypatch)
     issue_request = SimpleNamespace(
         method="POST",
@@ -284,6 +317,7 @@ def test_sso_http_handlers_issue_exchange_and_authenticate_host_cookie(monkeypat
 
 
 def test_sso_exchange_rejects_cross_origin_and_spoofed_host(monkeypatch):
+    """校验 SSO 交换拒绝跨域与伪造 Host。"""
     plugin = _plugin_with_sso(monkeypatch)
     for host, origin in (
         ("evil.example.test", "https://panel.example.test"),
@@ -300,6 +334,7 @@ def test_sso_exchange_rejects_cross_origin_and_spoofed_host(monkeypatch):
 
 
 def test_sso_allows_exact_loopback_http_without_allowing_external_http(monkeypatch):
+    """校验 SSO 仅允许精确回环 HTTP，不允许外部 HTTP。"""
     plugin = _plugin_with_sso(monkeypatch)
     settings = {
         "public_url": "http://localhost/",
@@ -338,6 +373,7 @@ def test_sso_allows_exact_loopback_http_without_allowing_external_http(monkeypat
 
 
 def test_sso_issue_prefixes_project_gitea_path_without_changing_ticket_scope(monkeypatch):
+    """校验 SSO 签发为项目 Gitea 路径加前缀而不改变票据作用域。"""
     plugin = _plugin_with_sso(monkeypatch)
     project_id = "493984ac-5929-40ed-9ef2-524a4b4b3a54"
     settings = {
@@ -374,6 +410,7 @@ def test_sso_issue_prefixes_project_gitea_path_without_changing_ticket_scope(mon
 
 
 def test_disabled_user_auth_request_expires_sso_cookie(monkeypatch):
+    """校验被禁用用户的认证请求使 SSO Cookie 过期。"""
     plugin = _plugin_with_sso(monkeypatch)
     monkeypatch.setattr(plugin, "host_get_user_account_status", lambda user_id: {
         "user_id": user_id,
@@ -398,6 +435,7 @@ def test_disabled_user_auth_request_expires_sso_cookie(monkeypatch):
 
 
 def test_missing_sso_secret_fails_closed_without_leaking_host_error(monkeypatch):
+    """校验 SSO 密钥缺失时 fail-closed 且不泄漏宿主错误。"""
     plugin = _plugin_with_sso(monkeypatch)
     monkeypatch.setattr(
         plugin,
@@ -431,6 +469,7 @@ def test_missing_sso_secret_fails_closed_without_leaking_host_error(monkeypatch)
 
 
 def test_admin_can_initialize_or_rotate_sso_secret_without_receiving_plaintext(monkeypatch):
+    """校验管理员可初始化或轮换 SSO 密钥而不获取明文。"""
     from backend import hooks
     from src.plugin_sdk.hook_registry import HookRegistry
 
@@ -470,6 +509,7 @@ def test_admin_can_initialize_or_rotate_sso_secret_without_receiving_plaintext(m
 
 
 def test_sso_secret_rotation_requires_exact_confirmation(monkeypatch):
+    """校验 SSO 密钥轮换需要精确的确认字符串。"""
     plugin = _plugin_with_sso(monkeypatch)
     stored = []
     monkeypatch.setattr(plugin, "host_store_secret", lambda *args, **kwargs: stored.append(args))

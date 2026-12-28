@@ -46,6 +46,30 @@ def test_host_guarded_input_encrypts_before_dispatch_and_rejects_wrong_scope():
     assert raw.decode() not in repr(safe_result(owner,common,'begin',begin_id,{**begin,'result':{'echo':raw.decode()}}))
 
 
+def _registered_download_fixture(monkeypatch, handler, invoke, *, context=None):
+    # Use an isolated real host registry, not the previous duck-typed mock
+    # that omitted registered routes and was unable to exercise lane grants.
+    from src.apps.plugin.core.registry import PluginRegistry
+    from src.util.download_ticket_paths import registered_download_stream_route
+    monkeypatch.setattr(PluginRegistry, "_instance", None)
+    registry = PluginRegistry()
+    owner = "fixture-owner"
+    if context is None:
+        context = SimpleNamespace(sandbox_disabled=False)
+    context.permissions = ["api.route.download_stream"]
+    registry.register_plugin(SimpleNamespace(plugin_id=owner), context)
+    registry.register_api_route(owner, "files/<uuid:file_id>/download", handler,
+                                methods=["GET"], required_permission="fixture.read",
+                                download_stream=True)
+    routes = registry.get_all_api_routes()[owner]
+    assert len(routes) == 1 and routes[0]["handler"] is handler
+    # The special execution lane was not granted to the fixture.
+    assert "_execution_grant" not in routes[0]
+    assert registered_download_stream_route(f"/api/plugins/{owner}/files/{uuid4()}/download") == (owner, routes[0])
+    monkeypatch.setattr(registry, "_invoke_plugin_callable_sync", invoke)
+    return registry
+
+
 @pytest.mark.parametrize('asgi',[False,True])
 def test_protected_stream_reenters_authenticated_context_one_chunk_at_a_time(asgi,monkeypatch):
     import asyncio,io
@@ -65,9 +89,7 @@ def test_protected_stream_reenters_authenticated_context_one_chunk_at_a_time(asg
     def route(req):
         r=StreamingHttpResponse(chunks(),content_type='application/octet-stream')
         r['Content-Disposition']='attachment; filename="fixture.bin"';r['Content-Length']='15';return r
-    from src.apps.plugin.core import declared_download_stream
-    monkeypatch.setattr(declared_download_stream,'registered_download_stream_route',lambda p:('fixture-owner',{'handler':route}) if p==path else None)
-    registry=SimpleNamespace(get_context=lambda name:object(),_invoke_plugin_callable_sync=lambda name,fn,*a,**kw:fn(*a,**kw))
+    registry=_registered_download_fixture(monkeypatch,route,lambda name,fn,*a,**kw:fn(*a,**kw))
     result=PluginRegistry.invoke_plugin_route_handler(registry,'fixture-owner',route,request)
     assert seen==[] and result.is_async==asgi
     if asgi:
@@ -107,7 +129,6 @@ def test_actual_sandbox_deferred_file_access_and_finalizer_denied(tmp_path,monke
     from django.test import RequestFactory
     from src.apps.plugin.core.sandbox import PluginSandbox
     from src.apps.plugin.core.registry import PluginRegistry,get_current_invocation
-    from src.apps.plugin.core import declared_download_stream
     plugin_dir=tmp_path/'plugin';plugin_dir.mkdir();secret=tmp_path/'outside.txt';secret.write_text('PRIVATE-CANARY')
     marker=tmp_path/'outside-write.txt';events=[]
     path=f'/api/plugins/fixture-owner/files/{uuid4()}/download'
@@ -135,11 +156,10 @@ def closing_route(request):return stream_response(unsafe_finally(),filename='fix
     def invoke(owner,fn,*args,**kwargs):
         assert get_current_invocation().actor_user_id==7
         return sandbox.execute_safe(owner,fn,*args,permissions=[],plugin_dir=str(plugin_dir),sandbox_disabled=False,**kwargs)
-    registry=SimpleNamespace(get_context=lambda name:actual_context,_invoke_plugin_callable_sync=invoke)
     req=RequestFactory().get(path);req.jwt_payload=SimpleNamespace(user_id=7)
     for selector in ('route','closing_route'):
         handler=namespace[selector]
-        monkeypatch.setattr(declared_download_stream,'registered_download_stream_route',lambda p:('fixture-owner',{'handler':handler}) if p==path else None)
+        registry=_registered_download_fixture(monkeypatch,handler,invoke,context=actual_context)
         result=PluginRegistry.invoke_plugin_route_handler(registry,'fixture-owner',handler,req)
         iterator=iter(result.streaming_content)
         if selector=='route':
@@ -169,7 +189,6 @@ def test_stream_timeout_leaves_finalizer_to_actual_inflight_guarded_callback(mon
     from django.http import StreamingHttpResponse
     from django.test import RequestFactory
     from src.apps.plugin.core.registry import PluginRegistry,get_current_invocation
-    from src.apps.plugin.core import declared_download_stream
     path=f'/api/plugins/fixture-owner/files/{uuid4()}/download';entered=threading.Event();release=threading.Event();finished=threading.Event();closed=[];threads=[]
     def chunks():
         try:
@@ -178,14 +197,13 @@ def test_stream_timeout_leaves_finalizer_to_actual_inflight_guarded_callback(mon
             inv=get_current_invocation();closed.append((inv.actor_user_id,threading.get_ident()));finished.set()
     def route(req):
         r=StreamingHttpResponse(chunks(),content_type='application/octet-stream');r['Content-Length']='1';r['Content-Disposition']='attachment; filename="f"';return r
-    monkeypatch.setattr(declared_download_stream,'registered_download_stream_route',lambda p:('fixture-owner',{'handler':route}) if p==path else None)
     def invoke(owner,fn,*args,**kwargs):
         if fn.__name__=='read_one':
             context=copy_context();thread=threading.Thread(target=lambda:context.run(fn));threads.append(thread);thread.start();assert entered.wait(1)
             # Same behavior as actual PluginSandbox's timeout: worker still active.
             raise TimeoutError('fixture sandbox timeout')
         return fn(*args,**kwargs)
-    registry=SimpleNamespace(get_context=lambda name:SimpleNamespace(sandbox_disabled=False),_invoke_plugin_callable_sync=invoke)
+    registry=_registered_download_fixture(monkeypatch,route,invoke)
     req=RequestFactory().get(path);req.jwt_payload=SimpleNamespace(user_id=7)
     result=PluginRegistry.invoke_plugin_route_handler(registry,'fixture-owner',route,req)
     try:
@@ -195,3 +213,54 @@ def test_stream_timeout_leaves_finalizer_to_actual_inflight_guarded_callback(mon
         release.set()
         for thread in threads:thread.join(2)
     assert finished.is_set() and closed==[(7,threads[0].ident)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", ["total", "range", "chunk", "overflow", "short"])
+def test_declared_download_rejects_total_range_and_chunk_contract(case, monkeypatch):
+    from django.http import StreamingHttpResponse
+    from django.test import RequestFactory
+    from src.apps.plugin.core import declared_download_stream as guard
+    from src.apps.plugin.core.registry import PluginRegistry, get_current_invocation
+
+    path = f"/api/plugins/fixture-owner/files/{uuid4()}/download"
+    req = RequestFactory().get(path, HTTP_RANGE="bytes=0-4")
+    req.jwt_payload = SimpleNamespace(user_id=7)
+    seen = []
+    def chunks():
+        assert get_current_invocation().actor_user_id == 7
+        try:
+            if case == "chunk":
+                yield b"x" * (guard.MAX_CHUNK + 1)
+            elif case == "overflow":
+                yield b"12345"
+                yield b"x"
+            elif case == "short":
+                yield b"12"
+            else:
+                yield b"12345"
+        finally:
+            seen.append("closed")
+    def route(request):
+        result = StreamingHttpResponse(chunks(), content_type="application/octet-stream",
+                                       status=206 if case == "range" else 200)
+        result["Content-Disposition"] = 'attachment; filename="fixture.bin"'
+        result["Content-Length"] = str(guard.MAX_TOTAL+1 if case == "total" else guard.MAX_CHUNK+1 if case == "chunk" else 5)
+        if case == "range":
+            result["Content-Range"] = "bytes 0-5/5"  # end lies outside total and disagrees with length
+        return result
+    registry = _registered_download_fixture(monkeypatch, route, lambda name, fn, *a, **kw: fn(*a, **kw))
+    if case in {"total", "range"}:
+        with pytest.raises(PermissionError):
+            PluginRegistry.invoke_plugin_route_handler(registry, "fixture-owner", route, req)
+        return
+    response = PluginRegistry.invoke_plugin_route_handler(registry, "fixture-owner", route, req)
+    iterator = iter(response.streaming_content)
+    if case == "overflow":
+        assert next(iterator) == b"12345"
+    elif case == "short":
+        assert next(iterator) == b"12"
+    with pytest.raises(RuntimeError, match="unavailable"):
+        next(iterator)
+    response.close()
+    assert seen == ["closed"]

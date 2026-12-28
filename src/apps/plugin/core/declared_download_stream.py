@@ -1,5 +1,6 @@
 """宿主所有的有界文件迭代器；插件的每次 next/close 都在经过认证的沙箱中执行。"""
 from __future__ import annotations
+from src.plugin_sdk.optional_member import read_optional_member
 import re
 import threading
 from contextlib import contextmanager
@@ -50,10 +51,10 @@ def issue_bound_download_ticket(request,path):
     from urllib.parse import quote
     inv=get_current_invocation()
     route=registered_download_stream_route(path)
-    payload=getattr(request,'jwt_payload',None)
+    payload=read_optional_member(request, lambda member: member.jwt_payload, None)
     actor=get_user_id_from_request(request)
     if (request is not _ROUTE_REQUEST.get() or inv is None or inv.capability!='plugin.route' or inv.caller_plugin_id!='system'
-            or inv.actor_user_id!=actor or not actor or getattr(request,'method','')!='POST'
+            or inv.actor_user_id!=actor or not actor or read_optional_member(request, lambda member: member.method, '')!='POST'
             or payload is None or payload.token_type!='access' or payload.is_node or payload.user_id!=actor
             or route is None or route[0]!=inv.target_plugin_id or route[1].get('resource_scope')
             or not _user_has_permission(request,route[1]['required_permission'])):
@@ -137,7 +138,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
         """同步关闭源迭代器及全部资源关闭器，吞掉一切异常。"""
         # 在经过认证的守卫内执行。插件定义的 __eq__、close 或 finally 本身即不可信；任何失败都不得携带局部变量逃逸。
         try:
-            closer=getattr(source,'close',None)
+            closer=read_optional_member(source, lambda member: member.close, None)
             if callable(closer) and not any(closer==old for old in resource_closers):
                 try:closer()
                 except BaseException:pass
@@ -149,7 +150,7 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
     async def close_async_source():
         """异步关闭源迭代器的 aclose，再回退到同步关闭器。"""
         try:
-            closer=getattr(source,'aclose',None)
+            closer=read_optional_member(source, lambda member: member.aclose, None)
             if callable(closer):await closer()
         except BaseException:pass
         close_sync_source()
@@ -172,8 +173,8 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
         close()
         raise PermissionError(message)
 
-    route=registered_download_stream_route(getattr(request,'path_info',''))
-    if source_is_async or getattr(plugin_context,'sandbox_disabled',False) or route is None or route[0]!=owner or route[1].get('handler') is not handler:
+    route=registered_download_stream_route(read_optional_member(request, lambda member: member.path_info, ''))
+    if source_is_async or read_optional_member(plugin_context, lambda member: member.sandbox_disabled, False) or route is None or route[0]!=owner or route[1].get('handler') is not handler:
         refuse('plugin file stream requires an explicitly approved synchronous source')
     if (status not in (200,206) or headers.get('Content-Type')!='application/octet-stream'
             or not headers.get('Content-Disposition','').lower().startswith('attachment')
@@ -231,7 +232,10 @@ def supervise_download_stream(registry,owner,plugin_context,invocation,handler,r
         if status!='data':raise RuntimeError('declared download stream unavailable')
         return body
 
-    actual_request=getattr(request,'_request',request)
+    try:
+        actual_request = request._request
+    except AttributeError:
+        actual_request = request
     if isinstance(actual_request,ASGIRequest):
         async def async_body():
             """异步响应体生成器：逐步推送数据块并在结束时关闭流。"""

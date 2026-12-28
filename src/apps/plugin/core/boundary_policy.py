@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
 import subprocess
@@ -195,6 +196,27 @@ def _is_boundary_candidate(relative_path: Path) -> bool:
         or name.startswith('Dockerfile')
         or relative_path.suffix.lower() in _BOUNDARY_FILE_SUFFIXES
     )
+
+
+# A historical, host-owned persisted authorization transition was already applied
+# to production. Its content is immutable and may reference its exact domain.
+# Permit only the reviewed migration bytes in the host migration directory;
+# never exempt arbitrary migration files, tests, or future changes.
+_HISTORICAL_CONTRACT_MIGRATION_SHA256 = {
+    '0037': '135315ecfaaf929cc52be40e78ad6d7025d2d0f5cf0cba4bd5b762d43a7c31bc',
+}
+
+
+def _is_frozen_historical_contract_migration(root: Path, relative_path: Path) -> bool:
+    if relative_path.parent != Path('src/apps/plugin/migrations') or relative_path.suffix != '.py':
+        return False
+    expected = _HISTORICAL_CONTRACT_MIGRATION_SHA256.get(relative_path.name.split('_', 1)[0])
+    if expected is None:
+        return False
+    try:
+        return hashlib.sha256((root / relative_path).read_bytes()).hexdigest() == expected
+    except OSError:
+        return False
 
 
 def _is_root_plugin_orchestration_file(relative_path: Path) -> bool:
@@ -489,6 +511,8 @@ def find_repository_family_violations(
             continue
         if _is_root_plugin_orchestration_file(relative_path):
             continue
+        if _is_frozen_historical_contract_migration(root, relative_path):
+            continue
         if _is_declared_plugin_test_reference(
             root,
             relative_path,
@@ -674,6 +698,8 @@ def find_repository_token_violations(
         if _is_plugin_manifest_file(relative_path):
             continue
         if _is_root_plugin_orchestration_file(relative_path):
+            continue
+        if _is_frozen_historical_contract_migration(root, relative_path):
             continue
         if _is_declared_plugin_test_reference(
             root,

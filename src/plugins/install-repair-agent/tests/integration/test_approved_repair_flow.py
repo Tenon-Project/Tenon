@@ -92,26 +92,25 @@ class ApprovedRepairFlowTests(BaseTestCase):
                 )
 
         hook_context = SimpleNamespace(node_install=NodeInstallClient(NodeGateway()))
-        PluginRegistry.reset()
-        registry = PluginRegistry()
-        registry._assert_cross_plugin_access = lambda *args, **kwargs: None
-        registry._validate_call_payload = lambda *args, **kwargs: None
-        registry._invoke_plugin_callable_sync = (
-            lambda plugin_id, handler, *args, **kwargs: handler(hook_context, *args, **kwargs)
-        )
-        registry.register_plugin_hook("install-repair-agent", "invoke_operation", invoke_operation)
-        parent = create_invocation_context(
-            caller_plugin_id="system", target_plugin_id="agent-core", capability="plugin.websocket",
-            callable_name="chat", actor_user_id=self.admin_user.id, request_id="approved-repair-flow",
-        )
-        try:
+        # Isolate the mock registry without invalidating the real host manager's
+        # existing singleton used by subsequent authenticated HTTP routes.
+        with patch.object(PluginRegistry, "_instance", None):
+            registry = PluginRegistry()
+            registry._assert_cross_plugin_access = lambda *args, **kwargs: None
+            registry._validate_call_payload = lambda *args, **kwargs: None
+            registry._invoke_plugin_callable_sync = (
+                lambda plugin_id, handler, *args, **kwargs: handler(hook_context, *args, **kwargs)
+            )
+            registry.register_plugin_hook("install-repair-agent", "invoke_operation", invoke_operation)
+            parent = create_invocation_context(
+                caller_plugin_id="system", target_plugin_id="agent-core", capability="plugin.websocket",
+                callable_name="chat", actor_user_id=self.admin_user.id, request_id="approved-repair-flow",
+            )
             with patch("src.apps.workers.task_queue.TaskQueue.enqueue", return_value="worker-flow-1"):
                 with self.captureOnCommitCallbacks(execute=True), InvocationContextManager(parent), scope:
                     result = registry.trigger_plugin_hook(
                         "agent-core", "install-repair-agent", "invoke_operation", payload,
                     )
-        finally:
-            PluginRegistry.reset()
 
         self.assertTrue(result["success"])
         command = NodeRepairCommand.objects.get(task=task)

@@ -827,11 +827,13 @@ class PluginService:
         full_id = self._plugin_stream_full_id(plugin_id, stream_id)
         return self._get_realtime_port().close_stream(plugin_id, full_id)
 
-    def host_issue_stream_subscription_ticket(self, stream_id: str, requester):
+    def host_issue_stream_subscription_ticket(self, stream_id: str, requester, *, workspace_binding=None):
         self._require_permission("plugin.realtime.publish")
         requester_actor = _coerce_command_actor_context(requester)
         plugin_id = self._runtime_plugin_id()
         full_id = self._plugin_stream_full_id(plugin_id, stream_id)
+        if workspace_binding is not None:
+            return self._get_realtime_port().issue_subscription_ticket(plugin_id, full_id, requester_actor, workspace_binding=workspace_binding)
         return self._get_realtime_port().issue_subscription_ticket(plugin_id, full_id, requester_actor)
 
     def http_get(self, url: str, **kwargs):

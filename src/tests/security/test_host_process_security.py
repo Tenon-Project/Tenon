@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import subprocess
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from src.apps.core.host_process.models import HostManagedProcess, HostRuntimePac
 from src.apps.core.host_process.services import (
     HostProcessService,
     build_sanitized_environment,
+    resolve_drop_privileges,
     verify_executable_integrity,
 )
 from src.apps.core.host_process.supervisor import HostProcessSupervisor
@@ -38,6 +40,27 @@ from src.plugin_sdk.host_process import (
 
 
 pytestmark = [pytest.mark.security, pytest.mark.django_db]
+
+def _writable_injection_marker(root: Path, name: str) -> Path:
+    """Prove an injected touch would actually be able to create the marker."""
+    directory = root / "injection-probe"
+    directory.mkdir(mode=0o700)
+    credentials = resolve_drop_privileges("")
+    kwargs = {}
+    if credentials is not None:
+        uid, gid = credentials
+        os.chown(directory, uid, gid)
+        kwargs = {"user": uid, "group": gid}
+    marker = directory / name
+    subprocess.run(
+        [sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker)],
+        check=True,
+        env={},
+        **kwargs,
+    )
+    assert marker.is_file()
+    marker.unlink()
+    return marker
 
 
 def _make_gateway(
@@ -346,11 +369,12 @@ def test_unregistered_binary_and_non_executable_file_rejected(tmp_path: Path) ->
 @override_settings(
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
-def test_shell_injection_in_argv_never_invokes_shell(tmp_path: Path) -> None:
+def test_shell_injection_in_argv_never_invokes_shell(executable_test_root: Path) -> None:
     """argv 列表传参强制 shell=False，shell 注入载荷不会触发命令执行。"""
+    tmp_path = executable_test_root
     src_dir = tmp_path / "src"
     runtime_root = tmp_path / "runtime"
-    marker = tmp_path / "pwned_marker"
+    marker = _writable_injection_marker(tmp_path, "pwned_marker")
     archive_path, manifest_path, _ = _create_valid_bundle(src_dir)
     service = HostProcessService(runtime_root=runtime_root)
     service.register_runtime_package(
@@ -771,8 +795,9 @@ def test_loopback_tcp_exchange_security_boundaries(tmp_path: Path, settings) -> 
             HostLoopbackTcpExchangeRequest(port=3493, commands=("PING",), max_line_bytes=bad_line_bytes)  # type: ignore[arg-type]
 
 
-def test_exec_once_security_boundaries(tmp_path: Path, settings, monkeypatch) -> None:
+def test_exec_once_security_boundaries(executable_test_root: Path, settings, monkeypatch) -> None:
     """exec_once 必须执行权限、跨插件隔离、SHA-256 复验、env 过滤、目录越界与 shell=False 防护。"""
+    tmp_path = executable_test_root
     settings.DATA_DIR = tmp_path / "data"
     monkeypatch.setenv("DJANGO_SECRET_KEY", "host-secret-value")
     monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@localhost/db")
@@ -943,7 +968,7 @@ def test_exec_once_security_boundaries(tmp_path: Path, settings, monkeypatch) ->
         )
 
     # 7. shell=False 防注入且不泄漏宿主敏感环境
-    marker = tmp_path / "exec_once_pwned"
+    marker = _writable_injection_marker(tmp_path, "exec_once_pwned")
     safe_res = gw_a.call(
         "host.process.managed.exec_once",
         HostManagedProcessExecRequest(

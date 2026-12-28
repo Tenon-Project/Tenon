@@ -131,7 +131,7 @@ elif [ "$ARCH" = "loongarch64" ]; then
       chmod +x /usr/local/bin/docker-compose
       ln -s /usr/local/bin/docker-compose /usr/bin/docker-compose
     fi
-    # 运行docker
+    # 运行 docker
     docker-compose -f docker-compose.loongarch.yml up -d
 else
     echo "不支持的系统架构: ${ARCH}" && exit 1;

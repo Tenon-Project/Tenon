@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from src.plugin_sdk.optional_member import read_optional_member
 import re
 import uuid
 from collections.abc import Mapping
@@ -95,7 +96,7 @@ class RepositoryService:
                 Gitea 响应与请求的组织/名称不一致。
             PermissionError: 既有绑定归属其他调用插件或其他项目。
         """
-        fence = getattr(self._store, "project_retirement_fenced", None)
+        fence = read_optional_member(self._store, lambda member: member.project_retirement_fenced, None)
         if callable(fence) and fence(str(project_id)) is True:
             raise ValueError("project repository retirement fence is active")
         existing = self._store.get_repository_binding(str(code_repository_id))

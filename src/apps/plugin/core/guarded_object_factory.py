@@ -10,6 +10,13 @@ from .guarded_object_storage import GuardedObjectStorage, GuardedStorageUnavaila
 from .guarded_object_admission import DurableGuardedAdmission
 
 
+def _guarded_storage_config():
+    try:
+        return settings.GUARDED_OBJECT_STORAGE
+    except AttributeError:
+        return {}
+
+
 def guarded_storage_for_owner(owner):
     """为指定属主构建受控对象存储实例：校验专属凭据与配额后装配 S3 客户端。
 
@@ -22,8 +29,11 @@ def guarded_storage_for_owner(owner):
     Raises:
         GuardedStorageUnavailable: 受控存储未启用、缺少专属身份或属主配额非法。
     """
-    config = getattr(settings, "GUARDED_OBJECT_STORAGE", {})
-    generic = getattr(settings, "S3", {})
+    config = _guarded_storage_config()
+    try:
+        generic = settings.S3
+    except AttributeError:
+        generic = {}
     if type(config) is not dict or config.get("ENABLED") is not True:
         raise GuardedStorageUnavailable("host guarded storage disabled")
     endpoint = config.get("ENDPOINT", "")
@@ -95,7 +105,7 @@ def validate_guarded_storage_startup():
     Raises:
         GuardedStorageUnavailable: 已启用但缺少属主配额，或某属主存储自检失败。
     """
-    config = getattr(settings, "GUARDED_OBJECT_STORAGE", {})
+    config = _guarded_storage_config()
     if config.get("ENABLED") is not True:
         return
     quotas = json.loads(config.get("OWNER_QUOTAS_JSON") or "{}")

@@ -511,6 +511,14 @@ class TestManifestTelemetryAccessValidation:
 class TestTelemetryPortPluginMetricFallback:
     """st_plugin_metric 在 TDengine 未配置/降级时读主库降级表。"""
 
+    @pytest.fixture(autouse=True)
+    def _unconfigured_tdengine(self, monkeypatch):
+        # The explicit environment URL takes precedence over Django settings.
+        # A full suite can run against real TDengine; these particular tests
+        # intentionally exercise the no-configuration fallback contract.
+        monkeypatch.delenv("TDENGINE_URL", raising=False)
+
+
     @override_settings(TDENGINE={'URL': '', 'USER': 'root', 'PASSWORD': 'x', 'DATABASE': 'sm', 'KEEP_DAYS': 180})
     def test_plugin_metric_query_reads_fallback_table(self, adapter_factory, actor, fake_client):
         """未配置 TDengine：st_plugin_metric 查询走主库降级表（毫秒 int 传参）。"""

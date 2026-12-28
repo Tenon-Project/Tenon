@@ -74,3 +74,46 @@ def test_runtime_startup_honors_database_access_skip(monkeypatch) -> None:
         assert runtime_startup.initialize_runtime_state_once() is False
 
     get_app_config.assert_not_called()
+
+
+def test_runtime_startup_marker_waits_for_all_initializers_and_retries(monkeypatch):
+    from types import SimpleNamespace
+    from src.apps.core import runtime_startup
+
+    monkeypatch.delenv("SKIP_READY_DB_ACCESS", raising=False)
+    monkeypatch.setattr(runtime_startup, "_runtime_initialized", False)
+    calls = []
+    complete = {"screen": False}
+    def initialize(label):
+        calls.append(label)
+        return complete.get(label, True)
+    monkeypatch.setattr(runtime_startup.django_apps, "get_app_config",
+                       lambda label: SimpleNamespace(initialize_runtime=lambda: initialize(label)))
+    assert runtime_startup.initialize_runtime_state_once() is False
+    assert runtime_startup._runtime_initialized is False
+    complete["screen"] = True
+    assert runtime_startup.initialize_runtime_state_once() is True
+    assert runtime_startup._runtime_initialized is True
+    assert runtime_startup.initialize_runtime_state_once() is True
+    assert calls == ["setting", "user_manager", "screen"] * 2
+
+
+def test_plugin_startup_marker_waits_for_success(monkeypatch):
+    import pytest
+    from src.apps.plugin import startup
+
+    monkeypatch.setattr(startup, "_plugins_loaded", False)
+    calls = []
+    def fail_then_succeed():
+        calls.append("load")
+        if calls == ["load"]:
+            raise RuntimeError("startup probe failure")
+    monkeypatch.setattr(startup.plugin_manager, "load_all_plugins", fail_then_succeed)
+    monkeypatch.setattr(startup.plugin_hot_reload_monitor, "start", lambda: calls.append("monitor"))
+    with pytest.raises(RuntimeError, match="startup probe failure"):
+        startup.load_plugins_once()
+    assert not startup.plugins_loaded()
+    startup.load_plugins_once()
+    assert startup.plugins_loaded()
+    startup.load_plugins_once()
+    assert calls == ["load", "load", "monitor"]

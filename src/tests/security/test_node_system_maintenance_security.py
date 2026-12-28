@@ -298,6 +298,35 @@ class NodeSystemMaintenanceSecurityTests(BaseTestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertFalse(NodeAgentUpgradeOperation.objects.filter(node=node).exists())
 
+    def test_agent_upgrade_stream_is_path_bound_single_use_and_node_authorized(self):
+        from django.http import HttpResponse
+        from django.test import RequestFactory
+        from src.apps.node_manager.services.system_maintenance_events import (
+            NodeSystemMaintenanceStreamSSEView, STREAM_PURPOSE, stream_path, stream_channel,
+        )
+        from src.util.ticketUtils import issue_ws_ticket
+        node = self._ready_node()
+        op = NodeAgentUpgradeOperation.objects.create(node=node, request_id=uuid.uuid4(),
+            idempotency_key="upgrade-stream-acl", target_version="2.4.0", requested_by=self.admin_user,
+            deadline_at=timezone.now()+timedelta(minutes=5))
+        op_id = str(op.operation_id)
+        path = stream_path(op_id)
+        def ticket(user, target_path=path):
+            return issue_ws_ticket(payload={"user_id": user.id, "is_node": False}, purpose=STREAM_PURPOSE, path=target_path, session_id=op_id)
+        def request(token):
+            return RequestFactory().get(path, {"ws_ticket": token})
+        view = NodeSystemMaintenanceStreamSSEView.as_view()
+        module = "src.apps.node_manager.services.system_maintenance_events"
+        with patch(module+".supports_grip_response", return_value=False), patch(module+".streaming_sse_response", return_value=HttpResponse("fixture-stream")) as stream:
+            self.assertEqual(view(request(ticket(self.regular_user)), operation_id=op_id).status_code, 404)
+            self.assertEqual(view(request(ticket(self.admin_user, stream_path(str(uuid.uuid4())))), operation_id=op_id).status_code, 403)
+            stream.assert_not_called()
+            allowed = ticket(self.admin_user)
+            self.assertEqual(view(request(allowed), operation_id=op_id).status_code, 200)
+            self.assertEqual(stream.call_args.args[0], stream_channel(op_id))
+            self.assertEqual(view(request(allowed), operation_id=op_id).status_code, 403)
+            stream.assert_called_once()
+
     def test_agent_upgrade_history_uses_view_permission_but_submission_requires_manage(self):
         node = self._ready_node()
         path = f"/api/nodes/{node.uuid}/system-maintenance/agent-upgrades"

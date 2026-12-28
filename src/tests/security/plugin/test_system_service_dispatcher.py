@@ -139,3 +139,27 @@ def test_dispatcher_allows_host_bound_delegation_to_reach_sensitive_handler():
     dispatcher.dispatch(identity, (grant,), "repair", "execute", Request(user_ids=(2,)))
 
     assert called == [identity]
+
+
+def test_first_plugin_gateway_resolves_real_builtin_service_without_other_plugins(db):
+    from types import SimpleNamespace
+    from src.apps.plugin.core.invocation import create_invocation_context, InvocationContextManager
+    from src.apps.plugin.core.sdk_adapter import PluginCapabilityGateway
+    from src.apps.user_manager.models import User
+    from src.plugin_sdk.system.users import UserDisplayName, UserDisplayNamesRequest
+
+    actor = User.objects.create(userName="first-plugin-actor", password="x", passwordSalt="first-actor-probe")
+    subject = User.objects.create(userName="first-plugin-subject", realName="Visible display", password="x", passwordSalt="first-subject-probe")
+    grants = (SystemOperationGrant("users", "display_names.read", "Read display labels"),)
+    context = SimpleNamespace(capability_set=SimpleNamespace(system_operations=grants))
+    probe = SimpleNamespace(plugin_id="first-service-probe", context=context)
+    gateway = PluginCapabilityGateway(probe, {"api_version": 2})
+    invocation = create_invocation_context(caller_plugin_id="system", target_plugin_id=probe.plugin_id,
+        capability="plugin.route", callable_name="read", actor_user_id=actor.id, request_id="first-probe")
+    request = UserDisplayNamesRequest((subject.id,))
+    with InvocationContextManager(invocation):
+        result = gateway.call_system("users", "display_names.read", request)
+        assert result.users == (UserDisplayName(subject.id, "Visible display"),)
+        context.capability_set = SimpleNamespace(system_operations=())
+        with pytest.raises(PluginPermissionError):
+            gateway.call_system("users", "display_names.read", request)

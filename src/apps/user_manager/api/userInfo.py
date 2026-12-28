@@ -24,6 +24,8 @@ from src.util.messages import MSG_OTP_VERIFY_FAILED, MSG_PARAMS_INCOMPLETE, MSG_
 from src.util.logger import Log
 from src.apps.core.audit.publisher import default_audit_publisher
 from src.apps.core.authz.service import default_authorization_service as authz
+from src.apps.permission_manager.util.api_permission import api_permission
+from src.util.permissions import PERM_USER_MANAGE, PERM_USER_READ
 
 config = apps.get_app_config('setting').get_config
 avatar_save_path = os.path.join(os.getcwd(), "data", "avatar")
@@ -32,14 +34,38 @@ LEGACY_AVATAR_HASH_RE = re.compile(r"^[a-f0-9]{32}$")
 
 
 def _valid_avatar_hash(value: str) -> bool:
+    """校验上传的头像哈希是否为小写 SHA-256 十六进制摘要。
+
+    Args:
+        value: 待校验的头像哈希字符串。
+
+    Returns:
+        ``value`` 为 64 位小写十六进制字符串时返回 True。
+    """
     return bool(isinstance(value, str) and AVATAR_HASH_RE.match(value))
 
 
 def _valid_stored_avatar_hash(value: str) -> bool:
+    """校验已存储的头像哈希是否为 SHA-256 或旧版 MD5 十六进制摘要。
+
+    Args:
+        value: 用户模型中存储的头像哈希字符串。
+
+    Returns:
+        匹配 SHA-256 或旧版 32 位十六进制格式时返回 True。
+    """
     return bool(isinstance(value, str) and (AVATAR_HASH_RE.match(value) or LEGACY_AVATAR_HASH_RE.match(value)))
 
 
 def setPassword(req):
+    """修改当前已认证用户密码并吊销全部活跃会话。
+
+    Args:
+        req: 包含已校验新旧密码及可选二次验证码的请求对象。
+
+    Returns:
+        表示密码修改结果的 HTTP 响应对象。
+    """
     req_json = req.validated_data
     user, error = resolve_current_user(req)
     if error:
@@ -71,13 +97,13 @@ def setPassword(req):
         return api_fail(message=i18n_text(MSG_USER_PASSWORD_INVALID, fallback=f"新密码格式不合规（{pv_msg}）", detail=pv_msg))
     if not verify_username_and_password(user, oldPassword):
         return api_fail(message=i18n_text(MSG_USER_PASSWORD_ORIGINAL_WRONG, fallback="原密码不正确"))
-    # 密码变更 + 会话吊销 + 身份事件记录是多表多步写入，必须在同一事务
-    # 边界内（Tier4 审查 P1-3）：中间失败整体回滚，不留"密码已改但会话
-    # 未吊销"的窗口。事件投递仍走提交后 on_commit。
+    # 密码变更、会话吊销与身份事件记录涉及多表多步写入，必须在同一事务边界内
+    # （Tier4 审查 P1-3），确保中途失败整体回滚，不留“密码已改但会话未吊销”的窗口。
+    # 事件投递仍通过 on_commit 在提交后执行。
     with transaction.atomic():
         write_user_new_password_to_database(user, newPassword)
-        # 撤销该用户全部登录会话（含当前会话，用户需重新登录），并广播
-        # 身份事件（P1-13），订阅插件据此清理派生授权状态。
+        # 撤销该用户全部登录会话（含当前会话，需重新登录），并广播身份事件（P1-13）
+        # 供订阅插件清理派生授权状态。
         revoke_all_user_sessions(
             userId,
             reason=UserLoginDevice.REVOKED_BY_PASSWORD_RESET,
@@ -96,6 +122,14 @@ def setPassword(req):
 
 
 def getUserInfo(req):
+    """返回当前已认证用户的资料、角色、二次验证状态与权限信息。
+
+    Args:
+        req: 当前已认证用户的 HTTP 请求对象。
+
+    Returns:
+        包含用户资料与权限快照数据的 HTTP 响应对象。
+    """
     user, error = resolve_current_user(req)
     if error:
         return error
@@ -140,6 +174,14 @@ def getUserInfo(req):
 
 
 def getLoginDevices(req):
+    """列出当前已认证用户的活跃登录设备会话。
+
+    Args:
+        req: 携带已解码 JWT 载荷的 HTTP 请求对象。
+
+    Returns:
+        包含活跃登录设备列表的 HTTP 响应对象。
+    """
     user, error = resolve_current_user(req)
     if error:
         return error
@@ -152,6 +194,15 @@ def getLoginDevices(req):
 
 
 def revokeLoginDevice(req, session_id):
+    """吊销属于当前用户的指定非当前登录设备会话。
+
+    Args:
+        req: 携带已解码 JWT 载荷的 HTTP 请求对象。
+        session_id: 目标登录设备会话标识。
+
+    Returns:
+        表示吊销成功或失败原因的 HTTP 响应对象。
+    """
     user, error = resolve_current_user(req)
     if error:
         return error
@@ -179,6 +230,14 @@ def revokeLoginDevice(req, session_id):
 
 
 def setUserInfo(req):
+    """更新当前已认证用户自己的用户名、邮箱或手机号。
+
+    Args:
+        req: 包含已校验资料更新字段的 HTTP 请求对象。
+
+    Returns:
+        包含更新后资料值的 HTTP 响应对象。
+    """
     req_json = req.validated_data
     user, error = resolve_current_user(req)
     if error:
@@ -229,6 +288,14 @@ def setUserInfo(req):
 
 
 def uploadAvatar(req):
+    """校验并保存当前用户上传的 Base64 头像图片。
+
+    Args:
+        req: 包含 Base64 图片数据与 SHA-256 哈希的 HTTP 请求对象。
+
+    Returns:
+        表示上传成功或校验失败的 HTTP 响应对象。
+    """
     req_json = req.validated_data
     user, error = resolve_current_user(req)
     if error:
@@ -280,6 +347,7 @@ def uploadAvatar(req):
         user.avatar = avatarImgHash
         user.save()
     def _post_upload():
+        """在头像更新事务提交后写入审计日志与文件变更日志。"""
         default_audit_publisher.write_audit(
             userId,
             "上传头像",
@@ -296,6 +364,14 @@ def uploadAvatar(req):
 
 
 def getAvatar(req):
+    """返回当前用户的头像文件，缺失或无效时回退到默认头像。
+
+    Args:
+        req: 当前已认证用户的 HTTP 请求对象。
+
+    Returns:
+        包含用户头像或默认头像的文件响应对象。
+    """
     user, error = resolve_current_user(req)
     if error:
         return error
@@ -308,7 +384,14 @@ def getAvatar(req):
 
 
 def presignAvatarUpload(req):
-    """生成头像预签名上传 URL（S3 存储直传）"""
+    """生成用于直传 S3 存储的头像预签名上传 URL。
+
+    Args:
+        req: 包含可选 ``content_type`` 字段的 HTTP 请求对象。
+
+    Returns:
+        包含预签名 URL、对象键与过期时间的 HTTP 响应对象。
+    """
     import uuid
     from src.util.s3Utils import get_presigned_put_url
     user, error = resolve_current_user(req)
@@ -326,7 +409,7 @@ def presignAvatarUpload(req):
     if not presigned_url:
         return api_fail(message=i18n_text(MSG_USER_AVATAR_INVALID, fallback="生成上传链接失败"), http_status=500)
     return api_success(data={
-        # 本地存储模式下为 Panel 票据代理的站内相对路径（浏览器同源 PUT）。
+        # 本地存储模式下为 Panel 票据代理的同源站内相对路径。
         'presigned_url': presigned_url,
         'object_key': object_key,
         'expires_in': 300,
@@ -335,7 +418,14 @@ def presignAvatarUpload(req):
 
 
 def confirmAvatarUpload(req):
-    """确认头像预签名上传完成，更新用户头像字段"""
+    """确认头像预签名上传完成并更新用户头像字段。
+
+    Args:
+        req: 包含已上传 ``object_key`` 的 HTTP 请求对象。
+
+    Returns:
+        表示头像确认是否成功的 HTTP 响应对象。
+    """
     user, error = resolve_current_user(req)
     if error:
         return error
@@ -354,14 +444,22 @@ def confirmAvatarUpload(req):
     return api_success(message=i18n_text(MSG_USER_AVATAR_UPLOADED, fallback="上传确认成功"))
 
 
+@api_permission([PERM_USER_READ, PERM_USER_MANAGE])
 def getUserCascadePreview(req, user_id):
-    """级联预览 — 返回删除用户时受影响的记录数量"""
-    from django.contrib.auth import get_user_model
+    """返回禁用或删除用户时受影响的各类记录数量。
+
+    Args:
+        req: 已授权操作者发起的 HTTP 请求对象。
+        user_id: 目标用户主键 ID。
+
+    Returns:
+        汇总活跃会话、名下资源及关联记录数的 HTTP 响应对象。
+    """
     try:
         target_user = Users.objects.get(id=user_id)
     except Users.DoesNotExist:
         return api_fail(message=i18n_text(MSG_PARAMS_INCOMPLETE, fallback="用户不存在"), http_status=404)
-    cascade = {}
+    cascade: dict[str, int] = {}
     try:
         from src.apps.audit.models import Audit
         cascade['audit_logs'] = Audit.objects.filter(user=target_user).count()
@@ -372,9 +470,11 @@ def getUserCascadePreview(req, user_id):
         cascade['messages'] = UserMessage.objects.filter(user=target_user).count()
     except Exception:
         cascade['messages'] = -1
+    active_sessions = 0
     try:
         from src.apps.auth.models import UserLoginDevice
         cascade['login_devices'] = UserLoginDevice.objects.filter(user_id=user_id).count()
+        active_sessions = UserLoginDevice.objects.filter(user_id=user_id, revoked_at__isnull=True).count()
     except Exception:
         cascade['login_devices'] = -1
     try:
@@ -382,8 +482,24 @@ def getUserCascadePreview(req, user_id):
         cascade['recovery_codes'] = TwoFactorRecoveryCode.objects.filter(user=target_user).count()
     except Exception:
         cascade['recovery_codes'] = -1
+    drift_profiles = 0
+    try:
+        from src.apps.group.drift.models import DriftProfile
+        drift_profiles = DriftProfile.objects.filter(created_by_id=user_id).count()
+    except Exception:
+        drift_profiles = 0
+    scheduled_tasks = 0
+    try:
+        from src.apps.group.group_task.models import GroupTask
+        scheduled_tasks = GroupTask.objects.filter(owner_id=user_id).count()
+    except Exception:
+        scheduled_tasks = 0
     return api_success(data={
         'user_id': target_user.id,
         'user_name': target_user.userName,
+        'sessions': active_sessions,
+        'ws_connections': 0,
+        'drift_profiles': drift_profiles,
+        'scheduled_tasks': scheduled_tasks,
         'cascade': cascade,
     })

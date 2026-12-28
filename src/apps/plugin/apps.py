@@ -11,6 +11,10 @@ class PluginConfig(AppConfig):
     def ready(self):
         """应用就绪回调：启用受保护对象存储时执行启动校验。"""
         from django.conf import settings
-        if getattr(settings, "GUARDED_OBJECT_STORAGE", {}).get("ENABLED") is True:
+        try:
+            configuration = settings.GUARDED_OBJECT_STORAGE
+        except AttributeError:
+            configuration = {}
+        if configuration.get("ENABLED") is True:
             from src.apps.plugin.core.guarded_object_factory import validate_guarded_storage_startup
             validate_guarded_storage_startup()

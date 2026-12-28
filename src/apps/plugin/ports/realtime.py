@@ -178,6 +178,7 @@ class RealtimeStreamPort(Protocol):
         plugin_id: str,
         stream_id: str,
         requester: ActorContext,
+        *, workspace_binding: dict[str, object] | None = None,
     ) -> StreamSubscriptionTicket:
         """为浏览器订阅签发一次性、路径绑定票据。
 
