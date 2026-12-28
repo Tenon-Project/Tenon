@@ -75,6 +75,7 @@ LOCMEM_CACHE = {
 
 
 def _make_user(username: str, *, disable: bool = False, group_key: str | None = None) -> User:
+    """创建测试用户；指定 group_key 时同时加入对应权限组。"""
     user = User.objects.create(
         userName=username,
         realName=username,
@@ -89,6 +90,7 @@ def _make_user(username: str, *, disable: bool = False, group_key: str | None = 
 
 
 def _auth_client(user: User) -> APIClient:
+    """构造携带指定用户 JWT 的 API 客户端。"""
     client = APIClient()
     token = generate_access_token(user_id=user.id, username=user.userName)
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
@@ -100,6 +102,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
     """覆盖真实 HTTP API 权限边界、防提权、跨上下文隔离与严格校验。"""
 
     def setUp(self):
+        """清缓存并同步权限种子表，创建各角色测试用户。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         self.super_user = _make_user("lp_sec_super", group_key="super_admin")
@@ -110,6 +113,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         invalidate_all()
 
     def test_unauthenticated_and_normal_user_blocked_on_lp_endpoints(self):
+        """匿名与普通用户在 LP 管理端点（组/轨道/检查/成员/节点）全部被拒。"""
         anon = APIClient()
         self.assertIn(anon.get("/api/permissions/groups").status_code, (401, 403))
         self.assertIn(anon.post("/api/permissions/groups", {"name": "x"}, format="json").status_code, (401, 403))
@@ -147,6 +151,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         )
 
     def test_disabled_user_denied_everywhere(self):
+        """禁用账户在所有路径上被拒，鉴权原因标记为 disabled。"""
         disabled_client = _auth_client(self.disabled_admin)
         self.assertIn(disabled_client.get("/api/permissions/groups").status_code, (401, 403))
 
@@ -155,6 +160,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         self.assertEqual(inspect["reason"], "disabled")
 
     def test_restricted_admin_escalation_vectors_blocked_over_http(self):
+        """受限管理员经 HTTP 的全部提权向量被逐条拦截。"""
         admin_client = _auth_client(self.admin_user)
         super_group = PermissionGroup.objects.get(key="super_admin")
         admin_group = PermissionGroup.objects.get(key="admin")
@@ -288,6 +294,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         self.assertFalse(auth_service.get_permission_snapshot(race_admin.id).is_superuser)
 
         def _grant_then_verify(password, level):
+            """模拟并发窗口：预检通过后、提交前向组内写入越权节点。"""
             GroupPermissionNode.objects.create(
                 group=team,
                 node="audit.export",
@@ -314,6 +321,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         self.assertFalse(User.objects.filter(userName="lp_race_victim").exists())
 
     def test_strict_serializer_rejects_unknown_fields_and_invalid_expressions(self):
+        """严格序列化拒绝未知字段、非法通配符、非法上下文与过去过期时间。"""
         super_client = _auth_client(self.super_user)
 
         # 未知字段必须被严格拒绝
@@ -353,6 +361,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         self.assertEqual(res_exp.status_code, 400)
 
     def test_cross_context_isolation_and_multi_context_fail_closed_deny(self):
+        """跨上下文授权隔离：仅命中指定上下文；同权重冲突时 Deny 获胜。"""
         ctx_user = _make_user("lp_ctx_user")
         g_allow = create_group(
             self.super_user,
@@ -389,6 +398,7 @@ class LPPermissionSecurityAPITests(TransactionTestCase):
         self.assertFalse(multi.allowed)
 
     def test_inheritance_cycle_rolls_back_atomically(self):
+        """继承成环写入被拒且原子回滚，原有父子关系不被破坏。"""
         g_a = create_group(self.super_user, name="Cycle A", key="cycle_a", weight=110)
         g_b = create_group(self.super_user, name="Cycle B", key="cycle_b", weight=120, parent_ids=[g_a.id])
 
@@ -406,6 +416,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
     """验证多级缓存命中 0-SQL 热路径、组拓扑缓存、单用户精准失效与无 N+1 查询。"""
 
     def setUp(self):
+        """清缓存并同步权限种子表，创建超管与两名 operator 用户。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         self.super_user = _make_user("lp_perf_super", group_key="super_admin")
@@ -414,6 +425,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
         invalidate_all()
 
     def test_hot_path_zero_db_queries_after_warmup(self):
+        """预热后连续鉴权与目录读取零重表 SQL（仅版本轻探针）。"""
         payload = TokenPayload(
             jti="test-jti",
             user_id=self.user_a.id,
@@ -444,6 +456,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
                 self.assertNotIn(f'"{tbl}"', sql_lower, f"Unexpected heavy table query: {q['sql']}")
 
     def test_group_graph_cache_eliminates_group_table_hotspot_across_users(self):
+        """首个用户编译缓存全局组拓扑图后，后续用户与组快照零组表查询。"""
         # 用户 A 首次编译会构建并缓存全局组拓扑图
         snap_a = compile_user_snapshot(self.user_a.id)
         self.assertTrue(resolve_permission(snap_a, "node.view").allowed)
@@ -468,6 +481,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
         self.assertTrue(resolve_permission(group_snap, "node.view").allowed)
 
     def test_single_user_change_does_not_invalidate_other_users_cache(self):
+        """单用户直授节点变更只失效其自身缓存，不误清他人。"""
         # 预热 A 和 B
         self.assertFalse(resolve_permission(get_permission_snapshot(self.user_a.id), "audit.export").allowed)
         self.assertIn("node.view", get_permissions(self.user_a.id))
@@ -498,6 +512,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
         self.assertIn("audit.export", get_permissions(self.user_a.id))
 
     def test_group_change_immediately_invalidates_all_users_in_o1(self):
+        """组节点变更以 O(1) 代次递增让所有用户立刻生效。"""
         custom_group = create_group(
             self.super_user,
             name="Shared Ops",
@@ -522,6 +537,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
         self.assertIn("audit.read", get_permissions(self.user_b.id))
 
     def test_expiring_permission_narrows_cache_ttl(self):
+        """存在临期授权时快照 TTL 收窄到剩余有效期内。"""
         soon = timezone.now() + timedelta(seconds=5)
         UserPermissionNode.objects.create(
             user=self.user_a,
@@ -539,6 +555,7 @@ class LPPermissionCachePerformanceTests(TransactionTestCase):
         self.assertFalse(resolve_permission(snap, "audit.export", now_ts=future_ts).allowed)
 
     def test_list_groups_no_n_plus_1_queries(self):
+        """组列表查询 SQL 数量恒定有界，批量数据下无 N+1。"""
         # 批量创建 15 个权限组与继承关系
         base = PermissionGroup.objects.get(key="user")
         for idx in range(15):
@@ -567,11 +584,13 @@ class _MaxQueriesContext:
     """断言代码块内执行的 SQL 查询总数不超过上限。"""
 
     def __init__(self, test_case: TransactionTestCase, max_queries: int):
+        """记录断言目标与查询上限。"""
         self.test_case = test_case
         self.max_queries = max_queries
         self._ctx = None
 
     def __enter__(self):
+        """进入查询捕获上下文。"""
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
@@ -580,6 +599,7 @@ class _MaxQueriesContext:
         return self._ctx
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """退出时断言 SQL 总数不超过上限。"""
         self._ctx.__exit__(exc_type, exc_val, exc_tb)
         if exc_type is None:
             actual = len(self._ctx.captured_queries)
@@ -595,6 +615,7 @@ class LPContextualCeilingGuardTests(TransactionTestCase):
     """覆盖上下文感知的权限天花板：跨上下文授权、未知通配符、删除 deny 与启用休眠组。"""
 
     def setUp(self):
+        """清缓存、同步种子表并构造操作者/受害者与上下文组。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         self.super_user = _make_user("lp_ctx_super", group_key="super_admin")
@@ -623,6 +644,7 @@ class LPContextualCeilingGuardTests(TransactionTestCase):
         )
 
     def _victim_group_ids(self) -> set[int]:
+        """返回受害者当前所属组 id 集合（断言回滚用）。"""
         return set(
             UserGroupMembership.objects.filter(user=self.victim).values_list("group_id", flat=True)
         )
@@ -745,6 +767,7 @@ class LPPermissionAtomicSaveAPITests(TransactionTestCase):
     """覆盖权限组 / 用户权限套餐的原子保存、乐观锁与过期时间保留。"""
 
     def setUp(self):
+        """清缓存、同步种子表并以超管身份登录客户端。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         self.super_user = _make_user("lp_bundle_super", group_key="super_admin")
@@ -752,6 +775,7 @@ class LPPermissionAtomicSaveAPITests(TransactionTestCase):
         self.client = _auth_client(self.super_user)
 
     def test_group_bundle_update_is_atomic(self):
+        """组 bundle 更新原子生效，过期 expectedUpdatedAt 返回 409。"""
         target = create_group(
             self.super_user,
             name="Bundle Target",
@@ -803,6 +827,7 @@ class LPPermissionAtomicSaveAPITests(TransactionTestCase):
         self.assertEqual(target.name, "Bundle Target Renamed")
 
     def test_group_update_preserves_unchanged_past_expiry(self):
+        """未改动的历史过期节点保留原过期时间；改期到过去则 400。"""
         target = create_group(
             self.super_user,
             name="Expiry Target",
@@ -835,6 +860,7 @@ class LPPermissionAtomicSaveAPITests(TransactionTestCase):
         self.assertEqual(res_shifted.status_code, 400, res_shifted.content)
 
     def test_group_parent_edge_preserves_unchanged_past_expiry(self):
+        """父边保留历史过期时间不被重刷；改期到过去则 400。"""
         parent = create_group(self.super_user, name="Edge Parent", key="edge_parent", weight=120)
         child = create_group(
             self.super_user,
@@ -869,6 +895,7 @@ class LPPermissionAtomicSaveAPITests(TransactionTestCase):
         self.assertEqual(res_shifted.status_code, 400, res_shifted.content)
 
     def test_user_bundle_atomic_rollback_and_update(self):
+        """用户 bundle 校验失败整体回滚；合法提交原子更新组成员与节点。"""
         victim = _make_user("lp_bundle_victim", group_key="user")
         user_group = PermissionGroup.objects.get(key="user")
         operator_group = PermissionGroup.objects.get(key="operator")
@@ -911,6 +938,7 @@ class LPPermissionCacheDegradationTests(TransactionTestCase):
     """覆盖 Redis 故障降级、恢复后不可复活已撤销权限与旧代次快照不可回填。"""
 
     def setUp(self):
+        """清缓存、重置降级状态并构造受害者与导出组关系。"""
         cache.clear()
         reset_permission_cache_state()
         PermissionSeedService().sync_tables(apply_default_groups=True)
@@ -934,10 +962,12 @@ class LPPermissionCacheDegradationTests(TransactionTestCase):
         invalidate_all()
 
     def tearDown(self):
+        """重置缓存降级状态并清理状态行。"""
         reset_permission_cache_state()
         PermissionCacheState.objects.all().delete()
 
     def test_revoked_permission_is_not_resurrected_after_outage(self):
+        """缓存故障期间撤销的权限，恢复后不得被旧缓存复活。"""
         user_group = PermissionGroup.objects.get(key="user")
         self.assertIn("audit.export", get_permissions(self.victim.id))
         self.assertTrue(
@@ -963,6 +993,7 @@ class LPPermissionCacheDegradationTests(TransactionTestCase):
         )
 
     def test_stale_backfill_is_not_published_after_invalidation(self):
+        """失效后旧代次的编译结果不得回填缓存（全局与用户双路径）。"""
         original = auth_service._compile_user_snapshot_or_deny
         calls = {"count": 0}
 
@@ -981,6 +1012,7 @@ class LPPermissionCacheDegradationTests(TransactionTestCase):
                 calls["count"] = 0
 
                 def _compile_then_invalidate(user_id):
+                    """首次编译返回后触发失效，模拟编译期间的并发撤销。"""
                     snapshot = original(user_id)
                     calls["count"] += 1
                     if calls["count"] == 1:
@@ -1018,6 +1050,7 @@ class _CacheOutage:
     """模拟 Redis 完全不可用：所有缓存操作抛出连接错误。"""
 
     def __enter__(self):
+        """对全部缓存方法安装连接错误桩。"""
         self._patches = [
             mock.patch.object(cache, name, side_effect=ConnectionError("redis down"))
             for name in (
@@ -1038,6 +1071,7 @@ class _CacheOutage:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """还原全部缓存方法。"""
         for patch in reversed(self._patches):
             patch.stop()
         return False
@@ -1050,6 +1084,7 @@ class LPTrackServiceRegressionTests(TransactionTestCase):
     reset_sequences = True
 
     def setUp(self):
+        """清缓存、同步种子表并确认内置超管账户 id 为 1。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         self.super_user = _make_user("lp_track_super", group_key="super_admin")
@@ -1057,6 +1092,7 @@ class LPTrackServiceRegressionTests(TransactionTestCase):
         invalidate_all()
 
     def test_list_tracks_query_count_is_constant(self):
+        """轨道列表查询数恒定：批量建轨道后 SQL 条数不随数据增长。"""
         baseline = list_tracks()
         with CaptureQueriesContext(connection) as ctx_baseline:
             first = list_tracks()
@@ -1077,6 +1113,7 @@ class LPTrackServiceRegressionTests(TransactionTestCase):
         self.assertEqual(len(ctx_many.captured_queries), len(ctx_baseline.captured_queries))
 
     def test_track_move_keeps_builtin_super_admin_account(self):
+        """升降轨道移动不会把内置超管账户降出超管组，重复降级被拒。"""
         admin_group = PermissionGroup.objects.get(key="admin")
         super_group = PermissionGroup.objects.get(key="super_admin")
         user_group = PermissionGroup.objects.get(key="user")
@@ -1124,6 +1161,7 @@ class LPLegacyMigrationStateTests(TransactionTestCase):
     LEGACY_ROLE_TABLE = "role"
 
     def setUp(self):
+        """清缓存、同步种子表、建旧 role 表并预置迁移完成状态。"""
         cache.clear()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         invalidate_all()
@@ -1134,6 +1172,7 @@ class LPLegacyMigrationStateTests(TransactionTestCase):
         )
 
     def _create_legacy_role_table(self):
+        """构造含一条待迁移角色的旧 role 表。"""
         with connection.cursor() as cursor:
             cursor.execute(f"DROP TABLE IF EXISTS {self.LEGACY_ROLE_TABLE}")
             cursor.execute(
@@ -1154,10 +1193,12 @@ class LPLegacyMigrationStateTests(TransactionTestCase):
             )
 
     def _drop_legacy_role_table(self):
+        """清理测试用旧 role 表。"""
         with connection.cursor() as cursor:
             cursor.execute(f"DROP TABLE IF EXISTS {self.LEGACY_ROLE_TABLE}")
 
     def test_completed_migration_never_replays_legacy_rows(self):
+        """迁移完成后不再回放旧表；强制迁移幂等且不重复建行。"""
         result = migrate_legacy_permissions_to_lp()
         self.assertTrue(result.detected)
         self.assertFalse(result.migrated)
@@ -1190,12 +1231,14 @@ class LPCleanupSchedulerAndCacheInvalidationTests(TransactionTestCase):
     """验证过期临时权限清理任务的调度注册与缓存失效一致性。"""
 
     def setUp(self):
+        """清缓存、重置降级状态并同步权限种子表。"""
         cache.clear()
         reset_permission_cache_state()
         PermissionSeedService().sync_tables(apply_default_groups=True)
         invalidate_all()
 
     def test_cleanup_expired_permissions_invalidates_caches_and_scheduler_wired(self):
+        """过期权限清理正确失效缓存，且清理任务已注册进调度器。"""
         from src.apps.core.modules.registry import default_module_registry
         from src.apps.permission_manager.services.cleanup_service import cleanup_expired_permissions
         from src.apps.scheduler.registration import register_builtin_scheduler_jobs
@@ -1233,10 +1276,14 @@ class LPCleanupSchedulerAndCacheInvalidationTests(TransactionTestCase):
         registered: list[tuple[str, str, int]] = []
 
         class _FakeRegistrar:
+            """调度器注册替身：记录 interval 任务声明。"""
+
             def add_interval_job(self, func, job_id, seconds, *, owner="scheduler"):
+                """登记 interval 任务（job_id、owner、间隔秒数）。"""
                 registered.append((job_id, owner, seconds))
 
             def add_cron_job(self, *args, **kwargs):
+                """cron 任务在本测试中不关注，直接忽略。"""
                 pass
 
         register_builtin_scheduler_jobs(_FakeRegistrar())
@@ -1257,6 +1304,7 @@ class LPRound2RegressionTests(TransactionTestCase):
     """Codex Round 2 修复全集回归：P1-01..P1-06、P2-01、P2-04、P2-05。"""
 
     def setUp(self):
+        """清缓存、重置降级状态并同步权限种子表。"""
         cache.clear()
         reset_permission_cache_state()
         PermissionSeedService().sync_tables(apply_default_groups=True)
@@ -1264,6 +1312,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         invalidate_all()
 
     def test_p1_01_conditional_dirty_clear_respects_version(self):
+        """条件清脏按版本判定：旧版本不清新脏标记，最新版本才可清。"""
         auth_service._persist_dirty_state([101])
         state1 = PermissionCacheState.objects.get(key=auth_service.CACHE_STATE_KEY)
         v1 = state1.version
@@ -1287,6 +1336,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         self.assertFalse(state_final.dirty)
 
     def test_p1_01_atomic_block_bypasses_shared_caches_and_rollback_safe(self):
+        """事务内权限变更立即可见且绕过共享缓存，回滚后不污染。"""
         from django.db import transaction
 
         user = _make_user("r2_atomic_u", group_key="user")
@@ -1308,6 +1358,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         self.assertNotIn("audit.export", after_rollback)
 
     def test_p1_02_combined_contexts_expiry_window_and_context_cap_fail_closed(self):
+        """组合上下文、临期窗口与上下文数量上限三类场景均 fail-closed。"""
         from src.apps.permission_manager.engine.types import CompiledRule, UserPermissionSnapshot
         from src.apps.user_manager.services.admin_guard import MAX_GUARD_CONTEXTS, snapshot_exceeds_operator
 
@@ -1395,6 +1446,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         self.assertTrue(snapshot_exceeds_operator(operator, huge_snap))
 
     def test_p1_03_removing_parent_deny_blocked_by_downstream_child_and_member(self):
+        """删除遮蔽下游子组/成员的父级 deny 会被天花板检查拦截。"""
         # 操作者有 node.view，无 audit.export，能管理权限组和用户
         op_group = create_group(
             self.super_user,
@@ -1444,6 +1496,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         self.assertEqual(err.exception.code, "PERMISSION_ESCALATION_DENIED")
 
     def test_p1_03_track_move_skips_expired_memberships_and_checks_ceiling(self):
+        """轨道移动跳过已过期成员关系，晋升结果仍受天花板检查。"""
         step1 = PermissionGroup.objects.get(key="user")
         step2 = create_group(
             self.super_user,
@@ -1485,6 +1538,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         self.assertEqual(err.exception.code, "PERMISSION_ESCALATION_DENIED")
 
     def test_p1_04_p1_05_p2_01_p2_04_api_boundaries(self):
+        """P1-04/05 与 P2-01/04 的 API 边界：节点权限、修订冲突、休眠组与非法日期。"""
         # P1-04: 仅有 user.manage 而无 permission.manage 时，禁止提交 user bundle 的 nodes
         only_user_mgr_group = create_group(
             self.super_user,
@@ -1590,6 +1644,7 @@ class LPRound2RegressionTests(TransactionTestCase):
         self.assertEqual(bad_date_resp.status_code, 400)
 
     def test_p2_05_cleanup_batches_and_coalesces_invalidation(self):
+        """清理按批处理且失效合并触发，第二轮清空剩余过期行。"""
         from src.apps.permission_manager.services.cleanup_service import cleanup_expired_permissions
 
         user = _make_user("r2_cleanup_batch_u")
@@ -1623,6 +1678,7 @@ class LPRound3RegressionTests(TransactionTestCase):
     """Codex Round 3 修复全集回归：P1-01..P1-07、P2-01..P2-04、P2-09。"""
 
     def setUp(self):
+        """清缓存、重置降级状态并同步权限种子表。"""
         cache.clear()
         reset_permission_cache_state()
         PermissionSeedService().sync_tables(apply_default_groups=True)
@@ -1630,6 +1686,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         invalidate_all()
 
     def test_p1_01_atomic_catalog_skips_redis_and_null_version_cannot_wipe_dirty(self):
+        """事务内目录读取不触碰 Redis 代次；null 版本清脏失败关闭。"""
         from django.db import transaction
 
         auth_service._persist_dirty_state([55])
@@ -1657,6 +1714,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         self.assertIn("node.view", codes)
 
     def test_p1_02_multi_scope_disjoint_node_groups_and_subsecond_expiry_fallback(self):
+        """多作用域不可合并、临期暴露与亚秒到期差值三类场景均被拦截。"""
         # 多作用域不可合并上下文交集：op 在 node_group=10 允许(weight=100)、在 node_group=11 拒绝(weight=200)
         op_grp = create_group(
             self.super_user,
@@ -1759,6 +1817,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         self.assertEqual(gap_err.exception.code, "PERMISSION_ESCALATION_DENIED")
 
     def test_p1_04_p2_01_non_super_permission_manage_mixed_user_bundle_succeeds(self):
+        """双权限非超管混合提交 groups 与 nodes 的 bundle 成功且节点被替换。"""
         # 持有 user.manage + permission.manage 的非超管通过 PUT /api/permissions/users/<id> 混合提交 groups 与 nodes
         mgr_grp = create_group(
             self.super_user,
@@ -1803,6 +1862,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         )
 
     def test_p1_05_p2_02_p2_04_null_revision_duplicates_untouched_expired_and_seed_bump(self):
+        """null 修订号 400、重复条目 400、历史过期父边保留与种子分配推进修订。"""
         super_client = _auth_client(self.super_user)
         user_grp = PermissionGroup.objects.get(key="user")
         high_parent = create_group(
@@ -1882,6 +1942,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         _ = rev_before
 
     def test_p1_07_cleanup_does_not_delete_concurrently_renewed_rule(self):
+        """清理加锁复核前被并发续期的节点不得被删除。"""
         from src.apps.permission_manager.services.cleanup_service import cleanup_expired_permissions
 
         group = PermissionGroup.objects.create(name="R3 Renew Cleanup", key="r3_renew_cleanup", weight=100)
@@ -1893,6 +1954,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         orig_select = GroupPermissionNode.objects.select_for_update
 
         def _renew_before_lock(*args, **kwargs):
+            """在加锁复核前把节点续期为未过期，模拟并发续期。"""
             GroupPermissionNode.objects.filter(id=node_obj.id).update(expires_at=future)
             return orig_select(*args, **kwargs)
 
@@ -1903,6 +1965,7 @@ class LPRound3RegressionTests(TransactionTestCase):
         self.assertTrue(GroupPermissionNode.objects.filter(id=node_obj.id).exists())
 
     def test_p2_09_track_move_skips_disabled_group_steps(self):
+        """轨道晋升跳过禁用组步骤，直达最高启用步骤。"""
         step1 = PermissionGroup.objects.get(key="user")
         step2_disabled = create_group(
             self.super_user,
@@ -1940,6 +2003,7 @@ class LPRound4RegressionTests(TransactionTestCase):
     """Codex Round 4 收口回归：P1-01/02/03/05/06/08 与 P2-09。"""
 
     def setUp(self):
+        """清缓存、重置降级状态并同步权限种子表。"""
         cache.clear()
         reset_permission_cache_state()
         PermissionSeedService().sync_tables(apply_default_groups=True)
@@ -1947,10 +2011,12 @@ class LPRound4RegressionTests(TransactionTestCase):
         invalidate_all()
 
     def tearDown(self):
+        """重置缓存降级状态并清理状态行。"""
         reset_permission_cache_state()
         PermissionCacheState.objects.all().delete()
 
     def test_p1_01_asymmetric_redis_outage_revocation_visible_immediately(self):
+        """单侧 Redis 故障下，写进程撤权后健康读进程立即看到撤权。"""
         # 读进程先用正常 Redis 预热 victim 权限
         exporter = create_group(
             self.super_user,
@@ -1994,6 +2060,7 @@ class LPRound4RegressionTests(TransactionTestCase):
             self.assertNotIn("audit.export", get_permissions(victim.id))
 
     def test_p1_02_chained_multi_hop_expiry_frontier_and_user_manager_recheck(self):
+        """多跳链式到期边界：各时间点采样准确，管理员复核同步感知。"""
         now = timezone.now()
         t1 = now + timedelta(seconds=60)
         t2 = now + timedelta(seconds=120)
@@ -2053,6 +2120,7 @@ class LPRound4RegressionTests(TransactionTestCase):
         self.assertTrue(user_manager_api._final_state_exceeds_operator(op, target_u.id))
 
     def test_p1_03_p1_06_set_user_info_group_change_bumps_revision_and_triggers_409(self):
+        """用户资料接口改组会推进 LP 修订号，旧修订保存返回 409。"""
         user_grp = PermissionGroup.objects.get(key="user")
         op_grp = PermissionGroup.objects.get(key="operator")
         target = _make_user("r4_profile_sync_u", group_key="user")
@@ -2079,12 +2147,14 @@ class LPRound4RegressionTests(TransactionTestCase):
         self.assertEqual(stale_save.status_code, 409, stale_save.content)
 
     def test_p1_05_detail_retry_exhausted_returns_409_and_track_null_revision_rejected(self):
+        """详情读取重试耗尽返回 409；轨道晋升 null 修订号被 400 拒绝。"""
         from src.apps.permission_manager.services.user_permission_service import get_user_permission_detail
 
         target = _make_user("r4_retry_u", group_key="user")
         counter = {"v": 0}
 
         def _always_changing_rev(_uid):
+            """每次读取都递增修订号，制造永不一致的读取环境。"""
             counter["v"] += 1
             return counter["v"]
 
@@ -2107,6 +2177,7 @@ class LPRound4RegressionTests(TransactionTestCase):
         self.assertEqual(null_rev_resp.status_code, 400, null_rev_resp.content)
 
     def test_p1_08_legacy_migration_fallback_skips_inactive_permission_codes(self):
+        """旧表迁移回退路径跳过已停用的权限码，仅迁移启用项。"""
         from src.apps.permission_manager.models import PermissionCode
 
         PermissionMigrationState.objects.filter(key=MIGRATION_STATE_KEY).delete()
@@ -2153,6 +2224,7 @@ class LPRound4RegressionTests(TransactionTestCase):
             PermissionCode.objects.filter(id__in=[active_code.id, inactive_code.id]).delete()
 
     def test_p2_09_track_move_clears_disabled_step_membership_and_prevents_resurrection(self):
+        """轨道移动清除被禁用步骤的旧成员关系，重新启用后不复活。"""
         step1 = PermissionGroup.objects.get(key="user")
         step2 = create_group(
             self.super_user,

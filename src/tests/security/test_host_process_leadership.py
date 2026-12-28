@@ -1,3 +1,5 @@
+"""宿主进程 supervisor 的 leader 锁接管、丢失与释放安全测试。"""
+
 import threading
 from pathlib import Path
 
@@ -5,7 +7,10 @@ from src.apps.core.host_process.supervisor import HostProcessSupervisor
 
 
 class ControlledLock:
+    """可编程的 leader 锁替身，支持抢占、刷新与属主替换。"""
+
     def __init__(self):
+        """初始化属主、事件与调用记录。"""
         self.owner = "previous-worker"
         self.mutex = threading.Lock()
         self.attempted = threading.Event()
@@ -14,6 +19,7 @@ class ControlledLock:
         self.release_calls = 0
 
     def acquire(self):
+        """尝试获取锁；已有属主时返回 False。"""
         with self.mutex:
             self.calls.append(("acquire", threading.get_ident()))
             self.attempted.set()
@@ -23,6 +29,7 @@ class ControlledLock:
             return True
 
     def refresh(self):
+        """刷新锁；属主变化时标记丢失并返回 False。"""
         with self.mutex:
             self.calls.append(("refresh", threading.get_ident()))
             if self.owner != "current-worker":
@@ -31,6 +38,7 @@ class ControlledLock:
             return True
 
     def release(self):
+        """释放锁；仅当前属主可释放。"""
         with self.mutex:
             self.release_calls += 1
             self.calls.append(("release", threading.get_ident()))
@@ -40,11 +48,13 @@ class ControlledLock:
             return True
 
     def replace_owner(self, owner):
+        """直接替换锁属主，用于模拟属主变更。"""
         with self.mutex:
             self.owner = owner
 
 
 def test_standby_takes_over_and_reacquires_on_same_thread_after_lock_loss(tmp_path: Path, monkeypatch):
+    """备用 worker 接管领导权；锁丢失后同线程重取，停止时正确释放。"""
     lock = ControlledLock()
     clock = {"value": 0}
     reconciled = threading.Event()
@@ -54,12 +64,14 @@ def test_standby_takes_over_and_reacquires_on_same_thread_after_lock_loss(tmp_pa
     monkeypatch.setattr("src.apps.core.host_process.supervisor.close_old_connections", lambda: None)
 
     def reconcile():
+        """替身协调循环：断言处于领导态并记录调用线程。"""
         assert supervisor.is_leader
         assert lock.owner == "current-worker"
         calls.append(("reconcile", threading.get_ident()))
         reconciled.set()
 
     def terminate():
+        """替身终止钩子：记录调用并标记已停止。"""
         calls.append(("terminate", threading.get_ident()))
         stopped.set()
 
@@ -96,6 +108,7 @@ def test_standby_takes_over_and_reacquires_on_same_thread_after_lock_loss(tmp_pa
 
 
 def test_stopping_standby_does_not_release_another_worker_lock(tmp_path: Path, monkeypatch):
+    """停止备用 supervisor 不得释放他人持有的锁。"""
     lock = ControlledLock()
     supervisor = HostProcessSupervisor(runtime_root=tmp_path, leader_lock=lock, require_env_flag=False, leader_retry_interval=0.1)
     monkeypatch.setattr(supervisor, "reconcile_once", lambda: (_ for _ in ()).throw(AssertionError("standby reconciled")))
@@ -108,6 +121,7 @@ def test_stopping_standby_does_not_release_another_worker_lock(tmp_path: Path, m
 
 
 def test_worker_keeps_supervisor_when_initial_leader_lock_is_busy(tmp_path: Path, monkeypatch):
+    """初始锁被占用时 worker 仍保留 supervisor 线程待接管。"""
     from src.apps.workers.management.commands.run_worker import _start_host_process_supervisor
 
     lock = ControlledLock()
@@ -125,11 +139,13 @@ def test_worker_keeps_supervisor_when_initial_leader_lock_is_busy(tmp_path: Path
 
 
 def test_lock_exceptions_leave_supervisor_available_for_later_takeover(tmp_path: Path, monkeypatch):
+    """锁获取异常后 supervisor 仍存活，锁空闲时可随后接管。"""
     lock = ControlledLock()
     original_acquire = lock.acquire
     failed = threading.Event()
 
     def acquire():
+        """首次获取抛异常，之后走原实现。"""
         if not failed.is_set():
             failed.set()
             raise ConnectionError("temporary lock failure")
@@ -152,14 +168,19 @@ def test_lock_exceptions_leave_supervisor_available_for_later_takeover(tmp_path:
 
 
 def test_stop_uses_scheduler_owner_check_when_lease_has_changed(tmp_path: Path, monkeypatch):
+    """租约属主变化时，停止流程用属主校验脚本避免误删他人锁。"""
     from src.apps.scheduler.locks import SchedulerLock
 
     class RedisState:
+        """内存版 Redis 状态替身，支持 set/eval 语义。"""
+
         def __init__(self):
+            """初始化属主与调用记录。"""
             self.owner = None
             self.calls = []
 
         def set(self, key, owner, *, nx, ex):
+            """NX+EX 语义的键设置。"""
             assert nx and ex > 0
             if self.owner is not None:
                 return False
@@ -167,6 +188,7 @@ def test_stop_uses_scheduler_owner_check_when_lease_has_changed(tmp_path: Path, 
             return True
 
         def eval(self, script, count, key, owner, *args):
+            """执行属主校验脚本：非属主不删除。"""
             self.calls.append((script, owner))
             assert count == 1
             if self.owner != owner:

@@ -87,20 +87,25 @@ class TwoFactorPolicy:
     """
 
     def __init__(self) -> None:
+        """初始化绑定状态、验证码白名单与调用记录。"""
         self._bound: Dict[int, bool] = {}
         self._allow: Dict[int, set] = {}
         self.verify_calls: List[Dict[str, Any]] = []
 
     def bind(self, user: User) -> None:
+        """将用户标记为已绑定 2FA。"""
         self._bound[int(user.pk)] = True
 
     def unbind(self, user: User) -> None:
+        """取消用户的 2FA 绑定状态。"""
         self._bound[int(user.pk)] = False
 
     def allow_codes(self, user: User, *codes: str) -> None:
+        """为用户追加可通过校验的验证码白名单。"""
         self._allow.setdefault(int(user.pk), set()).update(codes)
 
     def _hook(self, hook_name: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """按 (user, code) 白名单应答 verify / user_state 钩子。"""
         user = payload.get("user") or {}
         uid = int(user.get("id") or 0)
         if hook_name == "verify":
@@ -113,9 +118,11 @@ class TwoFactorPolicy:
         return None
 
     def _user_has_two_factor(self, user: User) -> bool:
+        """返回用户是否已绑定 2FA。"""
         return bool(self._bound.get(int(user.pk), False))
 
     def patchers(self) -> list:
+        """返回替换 2FA 契约入口的 patcher 列表。"""
         from src.apps.auth.services import two_factor as two_factor_service
 
         return [
@@ -173,10 +180,12 @@ def mk_identities(mk_cache) -> Tuple[User, User, User, User, TwoFactorPolicy]:
 
 
 def _token(user: User) -> str:
+    """为指定用户生成 JWT access token。"""
     return generate_access_token(int(user.pk), str(user.userName))
 
 
 def _client(user: Optional[User]) -> APIClient:
+    """构造携带（或不携带）Bearer 凭据的测试客户端。"""
     client = APIClient()
     if user is not None:
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {_token(user)}")
@@ -184,6 +193,8 @@ def _client(user: Optional[User]) -> APIClient:
 
 
 class TestManagementAuthGate:
+    """API Key 管理面的权限门与 2FA 校验边界。"""
+
     def test_01_create_ok_admin_2fa_scoped(self, mk_identities) -> None:
         """受限管理员 + 2FA 有效创建成功：201 + 明文 sk_sm_ + 审计无明文 + DB 无明文。"""
         super_admin, restricted, ordinary, subject, policy = mk_identities
@@ -314,6 +325,8 @@ class TestManagementAuthGate:
 
 
 class TestTrustWindowForbidden:
+    """创建路径忽略 2FA 信任窗的语义验证。"""
+
     def test_10_create_ignores_trust_window(self, mk_identities) -> None:
         """创建路径必须 allow_trust_window=False：即使 creator 仍在信任窗也要再核 2FA。
 
@@ -342,7 +355,10 @@ class TestTrustWindowForbidden:
 
 
 class TestIdor:
+    """creator 归属边界（IDOR）验证。"""
+
     def _make_key(self, creator: User, subject: User, name: str) -> ApiKey:
+        """直接经 service 创建一把写档 API Key。"""
         key, _plain = key_service.create_key(
             creator_user=creator, subject_user=subject, name=name, risk_max="write",
             rate_limit=60, rate_window_seconds=60, max_concurrent=4, expires_at=None,
@@ -392,6 +408,8 @@ class TestIdor:
 
 
 class TestRotateRevoke:
+    """轮换与吊销的幂等及状态约束。"""
+
     def test_14_rotate_200_and_revoke_idempotent(self, mk_identities) -> None:
         """轮换 200 回新明文 + 重复吊销 200 幂等 revoked=true。"""
         super_admin, restricted, ordinary, subject, policy = mk_identities
@@ -465,8 +483,14 @@ class TestTwoFactorGrant:
     """非 MCP 通道的 2FA grant（issue_tool_grant）契约。"""
 
     def _stub_request(self, user: User) -> Any:
+        """构造携带用户身份的最小请求替身。"""
+
         class _R:
+            """模拟 DRF 请求对象的轻量替身。"""
+
             def __init__(self, uid: int, uname: str) -> None:
+                """填充 JWT 载荷与请求元数据。"""
+
                 class _P:
                     user_id = int(uid)
                     username = uname

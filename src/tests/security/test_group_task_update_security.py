@@ -1,3 +1,5 @@
+"""集群任务更新接口的组归属 IDOR 与权限门控测试。"""
+
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +12,7 @@ from src.util.jwtUtils import generate_access_token
 
 
 def test_group_task_detail_update_is_declared_in_security_matrix():
+    """任务更新的范围校验已登记在安全矩阵中。"""
     from scripts.generate_security_matrix import security_matrix
 
     item = next(
@@ -23,12 +26,16 @@ def test_group_task_detail_update_is_declared_in_security_matrix():
 
 @pytest.mark.security
 class GroupTaskUpdateSecurityTests(BaseTestCase):
+    """任务更新的源组与目标组双向 IDOR 校验。"""
+
     def setUp(self):
+        """准备外部组夹具。"""
         super().setUp()
         self.foreign_group = self.create_group('security-foreign-group')
 
     @staticmethod
     def _payload(task, target_group, *, command):
+        """构造任务更新请求体。"""
         return {
             'uuid': str(task.uuid),
             'taskName': task.name,
@@ -40,6 +47,7 @@ class GroupTaskUpdateSecurityTests(BaseTestCase):
         }
 
     def _task_operator(self):
+        """创建持 clusterTask 权限的操作者并返回其令牌。"""
         role = self.create_permission_group(
             'security-task-operator',
             permissions=[*expand_legacy_nodes(('clusterTask',)), 'cluster.group.read'],
@@ -49,6 +57,7 @@ class GroupTaskUpdateSecurityTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_operator_cannot_update_task_owned_by_another_group(self, mock_handle):
+        """操作者不能更新他组任务（源组 IDOR 校验）。"""
         operator, token = self._task_operator()
         owned_group = self.create_group('security-owned-target', leader=operator)
         foreign_task = GroupTask.objects.create(
@@ -79,6 +88,7 @@ class GroupTaskUpdateSecurityTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_operator_cannot_reassign_owned_task_to_inaccessible_group(self, mock_handle):
+        """操作者不能把本组任务改到无访问权的组（目标组 IDOR 校验）。"""
         operator, token = self._task_operator()
         owned_group = self.create_group('security-owned-source', leader=operator)
         owned_task = GroupTask.objects.create(
@@ -109,6 +119,7 @@ class GroupTaskUpdateSecurityTests(BaseTestCase):
 
     @patch('src.apps.group.group_task.api.group_task.group_task_util.handle_change_task')
     def test_user_without_cluster_task_permission_cannot_update(self, mock_handle):
+        """无 clusterTask 权限的用户不能更新任务。"""
         restricted_role = self.create_permission_group('security-task-denied', permissions=[])
         restricted_user = self.create_user('security-task-denied-user', role=restricted_role)
         token = generate_access_token(restricted_user.id, restricted_user.userName)

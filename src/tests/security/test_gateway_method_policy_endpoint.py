@@ -1,3 +1,5 @@
+"""网关方法策略端点的共享密钥鉴权与条件 GET 缓存测试。"""
+
 from __future__ import annotations
 
 import hashlib
@@ -13,13 +15,17 @@ from src.middleware.AuthMiddleware import AuthMiddleware
 
 
 class GatewayMethodPolicyEndpointSecurityTest(TestCase):
+    """网关方法策略端点的鉴权、ETag 与密钥轮换行为。"""
+
     def test_gateway_method_policies_requires_shared_secret(self) -> None:
+        """缺少网关共享密钥的请求被拒绝（403）。"""
         request = RequestFactory().get("/api/auth/node/method-policies")
         with patch.dict(os.environ, {"TENON_GATEWAY_INTERNAL_SECRET": "gateway-secret"}):
             response = get_node_method_policies(request)
         self.assertEqual(response.status_code, 403)
 
     def test_gateway_method_policies_returns_only_generated_node_policies(self) -> None:
+        """带共享密钥时只返回生成的节点方法策略。"""
         request = RequestFactory().get(
             "/api/auth/node/method-policies",
             HTTP_X_TENON_GATEWAY_SECRET="gateway-secret",
@@ -36,6 +42,7 @@ class GatewayMethodPolicyEndpointSecurityTest(TestCase):
 
     @override_settings(ALLOWED_HOSTS=["testserver"])
     def test_http_conditional_get_requires_authentication_and_reuses_snapshot(self) -> None:
+        """条件 GET 需鉴权并复用快照；契约变更与密钥轮换均反映到 ETag。"""
         client = Client()
         path = "/api/auth/node/method-policies"
         _node_method_policy_snapshot.cache_clear()
@@ -58,7 +65,7 @@ class GatewayMethodPolicyEndpointSecurityTest(TestCase):
             self.assertEqual(unchanged["ETag"], etag)
             self.assertEqual(_node_method_policy_snapshot.cache_info().misses, 1)
 
-            # A different generated contract is installed on a new Panel worker.
+            # 新的面板 worker 上安装了另一份生成的契约快照。
             from src.gen.tenon_proto import method_policy
             changed = dict(method_policy.METHOD_POLICIES)
             removed = next(key for key, policy in changed.items() if policy.service.startswith("tenon.node.v1."))
@@ -71,7 +78,7 @@ class GatewayMethodPolicyEndpointSecurityTest(TestCase):
                 self.assertNotIn(removed, [policy["full_method"] for policy in updated.json()["data"]["policies"]])
                 self.assertEqual(updated["ETag"], f'"sha256-{hashlib.sha256(updated.content).hexdigest()}"')
 
-        # Credential changes must still authorize every conditional GET.
+        # 凭据轮换后，每个条件 GET 仍必须重新鉴权。
         with patch.dict(os.environ, {"TENON_GATEWAY_INTERNAL_SECRET": "rotated-secret"}):
             denied = client.get(path, HTTP_X_TENON_GATEWAY_SECRET="gateway-secret", HTTP_IF_NONE_MATCH=etag)
             self.assertEqual(denied.status_code, 403)

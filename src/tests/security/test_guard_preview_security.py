@@ -655,10 +655,14 @@ def _card_kind(plugin_dir, ui_component: str, *, plugin_id: str = "card_sec_demo
     from src.apps.core.guard.contracts import GuardKindSpec
 
     class _DummyHandlers:
+        """占位 handler 集合，仅提供空实现。"""
+
         def summary(self, payload):
+            """返回固定摘要文本。"""
             return "ok"
 
         def execute(self, ctx):
+            """空执行实现。"""
             return None
 
     return GuardKindSpec(
@@ -748,6 +752,7 @@ def test_plugin_card_endpoint_rejects_unauthenticated_access() -> None:
 
 
 def _auth_client(user: User):
+    """构造携带指定用户 JWT 的测试客户端。"""
     from rest_framework.test import APIClient
     from src.util.jwtUtils import generate_access_token
 
@@ -1223,16 +1228,23 @@ def test_act_step_up_omits_phrase_returns_cooldown_and_preflight_converges_grant
     # GuardEntry.preflight 下 STEP_UP 不返回 confirm_phrase，且 strict/非超管收敛 grantable.lifetimes
     @dataclass(frozen=True)
     class _StepUpPayload:
+        """step_up 场景的最小载荷定义。"""
+
         name: str
 
     class _StepUpHandlers:
+        """step_up 场景的占位 handler 集合。"""
+
         def summary(self, payload):
+            """返回固定摘要文本。"""
             return "step-up"
 
         def preview(self, payload, risk):
+            """返回仅含摘要块的预览。"""
             return PreviewBundle(version=2, blocks=(Summary(text="ok"),))
 
         def execute(self, ctx):
+            """空执行实现。"""
             return None
 
     kind = GuardKindSpec(
@@ -1321,7 +1333,10 @@ def test_force_release_zero_leases_and_derived_undo_preview_v2() -> None:
     )
 
     class _BaseHandlers:
+        """可撤销演示 kind 的占位 handler。"""
+
         def undo(self, ctx):
+            """空撤销实现。"""
             return None
 
     from src.apps.core.guard.contracts import GuardKindSpec
@@ -1859,16 +1874,23 @@ def test_undo_preflight_non_uuid_returns_400_or_403_not_500(monkeypatch) -> None
 
     @dataclass(frozen=True)
     class _UndoDemoPayload:
+        """撤销演示 kind 的最小载荷定义。"""
+
         name: str
 
     class _UndoDemoHandlers:
+        """撤销演示 kind 的占位 handler 集合。"""
+
         def summary(self, payload):
+            """返回固定摘要文本。"""
             return "demo"
 
         def execute(self, ctx):
+            """空执行实现。"""
             return None
 
         def undo(self, ctx):
+            """空撤销实现。"""
             return None
 
     demo_kind = GuardKindSpec(

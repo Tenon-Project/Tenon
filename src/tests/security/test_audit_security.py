@@ -32,6 +32,7 @@ class AuditSecurityTest(TestCase):
     """审计安全基础测试"""
 
     def setUp(self):
+        """准备测试用户与审计查看权限。"""
         hashed, salt = encrypt_password("TestPass123!")
         self.user, _ = User.objects.get_or_create(
             userName="audit_test_user",

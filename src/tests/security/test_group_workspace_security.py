@@ -1,3 +1,5 @@
+"""集群工作区（组/联邦）访问控制与严格输入校验测试。"""
+
 from __future__ import annotations
 
 from src.util.jwtUtils import generate_access_token
@@ -12,10 +14,14 @@ from src.apps.group.manager.models import (
 
 
 class GroupWorkspaceSecurityTests(BaseTestCase):
+    """组与联邦资源的可见性、写入校验与执行边界。"""
+
     def _authenticate(self, user) -> None:
+        """以指定用户身份认证测试客户端。"""
         self.auth_client(generate_access_token(user.id, user.userName))
 
     def test_cluster_reader_cannot_list_or_open_an_unscoped_group(self):
+        """仅持组读取权限的用户看不到未授权组。"""
         visible = self.create_group("workspace-visible", leader=self.admin_user)
         hidden = self.create_group("workspace-hidden", leader=self.admin_user)
         role = self.create_role(
@@ -39,6 +45,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         self.assertEqual(hidden_response.json()["code"], "GROUP_ACCESS_DENIED")
 
     def test_federation_write_rejects_unknown_fields_and_cross_group_members(self):
+        """联邦创建拒绝未知字段、跨组成员与空成员列表。"""
         visible = self.create_group("federation-visible", leader=self.admin_user)
         hidden = self.create_group("federation-hidden", leader=self.admin_user)
         role = self.create_role(
@@ -74,6 +81,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         )
 
     def test_federation_read_hides_a_federation_with_an_unscoped_member(self):
+        """含未授权成员的联邦对读取者整体隐藏。"""
         visible = self.create_group("federation-read-visible", leader=self.admin_user)
         hidden = self.create_group("federation-read-hidden", leader=self.admin_user)
         visible_federation = ClusterFederation.objects.create(
@@ -104,6 +112,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         )
 
     def test_rule_preview_requires_edit_scope_and_rejects_unknown_fields(self):
+        """规则预览要求编辑权限并拒绝未知字段。"""
         group = self.create_group("rule-preview-scope", leader=self.admin_user)
         role = self.create_role(
             "workspace-rule-reader",
@@ -131,6 +140,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         self.assertEqual(unknown_response.status_code, 400)
 
     def test_malformed_federation_uuid_is_a_controlled_not_found(self):
+        """畸形联邦 UUID 返回受控 404 而非 500。"""
         self.auth_client()
 
         response = self.client.get("/api/groups/federations/not-a-uuid")
@@ -139,6 +149,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         self.assertEqual(response.json()["code"], 404)
 
     def test_group_mutation_rejects_nested_unknown_duplicate_and_invalid_enum_inputs(self):
+        """组变更拒绝嵌套未知字段、重复节点与非法枚举。"""
         node = self.create_node("strict-group-node")
         self.auth_client()
         common = {
@@ -175,6 +186,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         self.assertFalse(Node_Group.objects.filter(name__startswith="strict-").exists())
 
     def test_federation_execution_requires_idempotency_and_execute_permission(self):
+        """联邦执行要求幂等键与执行权限，只读用户被拒。"""
         import uuid
         from unittest.mock import patch
 
@@ -210,6 +222,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         get_result.assert_not_called()
 
     def test_federation_execution_result_is_bound_to_federation_and_submitter(self):
+        """执行结果绑定联邦与提交者，跨用户与未知任务均 404。"""
         import uuid
         from unittest.mock import patch
 
@@ -259,6 +272,7 @@ class GroupWorkspaceSecurityTests(BaseTestCase):
         self.assertEqual(owned.json()["data"]["status"], "running")
 
     def test_command_stream_and_retry_require_command_capabilities(self):
+        """命令流与重试接口要求命令执行能力。"""
         from src.apps.group.commandExecution.models import ClusterExecute
 
         group = self.create_group("command-stream-capability-scope", leader=self.admin_user)

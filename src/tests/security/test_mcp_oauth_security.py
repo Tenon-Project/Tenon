@@ -41,6 +41,7 @@ pytestmark = [
 
 
 def _new_user(username: str = "") -> User:
+    """创建随机命名的测试用户（默认自动生成用户名）。"""
     name = username or f"oauth_sec_{uuid.uuid4().hex[:8]}"
     return User.objects.create(
         userName=name,
@@ -68,19 +69,24 @@ class TwoFactorPolicy:
     """
 
     def __init__(self) -> None:
+        """初始化绑定表与放行码表（按用户主键索引）。"""
         self._bound: Dict[int, bool] = {}
         self._allow: Dict[int, set] = {}
 
     def bind(self, user: User) -> None:
+        """标记用户已绑定 TOTP。"""
         self._bound[int(user.pk)] = True
 
     def unbind(self, user: User) -> None:
+        """标记用户未绑定 TOTP。"""
         self._bound[int(user.pk)] = False
 
     def allow_codes(self, user: User, *codes: str) -> None:
+        """登记用户可被接受的 TOTP 验证码集合。"""
         self._allow.setdefault(int(user.pk), set()).update(codes)
 
     def _hook(self, hook_name: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """处理 verify/user_state 核心钩子请求。"""
         user = payload.get("user") or {}
         uid = int(user.get("id") or 0)
         if hook_name == "verify":
@@ -94,9 +100,11 @@ class TwoFactorPolicy:
         return None
 
     def _user_has_two_factor(self, user: User) -> bool:
+        """返回用户是否已绑定 TOTP。"""
         return bool(self._bound.get(int(user.pk), False))
 
     def patchers(self) -> list:
+        """返回打桩器列表：覆盖 2FA 钩子与绑定状态查询。"""
         from src.apps.auth.services import two_factor as two_factor_service
 
         return [
@@ -107,6 +115,7 @@ class TwoFactorPolicy:
 
 @pytest.fixture
 def oa_cache() -> Any:
+    """用例前后清空缓存，避免跨用例状态泄漏。"""
     cache.clear()
     yield cache
     cache.clear()
@@ -114,6 +123,7 @@ def oa_cache() -> Any:
 
 @pytest.fixture
 def oa_subject(oa_cache) -> User:
+    """OAuth step-up 主体用户（挂 useAgent 权限）。"""
     user = _new_user()
     _grant_permission(user, "useAgent")
     return user
@@ -121,6 +131,7 @@ def oa_subject(oa_cache) -> User:
 
 @pytest.fixture
 def oa_two_factor(oa_subject) -> TwoFactorPolicy:
+    """启用 2FA 桩并为主体用户绑定 TOTP。"""
     policy = TwoFactorPolicy()
     patchers = policy.patchers()
     started = []
@@ -137,6 +148,7 @@ def oa_two_factor(oa_subject) -> TwoFactorPolicy:
 
 @pytest.fixture
 def oa_key(oa_subject) -> Tuple[ApiKey, str]:
+    """创建 subject/creator 均为主体用户的 API key（含明文密钥）。"""
     return key_service.create_key(
         creator_user=oa_subject, subject_user=oa_subject,
         name=f"oauth-key-{int(oa_subject.pk)}",
@@ -146,6 +158,7 @@ def oa_key(oa_subject) -> Tuple[ApiKey, str]:
 
 
 def _client(user: Optional[User]) -> APIClient:
+    """构造 API 客户端；user 为 None 时不带凭据（匿名）。"""
     client = APIClient()
     if user is not None:
         client.credentials(
@@ -177,8 +190,12 @@ def _issue_code(
 
 
 def _subject_request(user: User) -> Any:
+    """构造 service 层所需的主体请求替身（携带 jwt_payload 身份）。"""
     class _R:
+        """最小 DRF 请求替身：仅提供 2FA 钩子所需属性。"""
+
         def __init__(self, u: User) -> None:
+            """按用户身份装配请求属性。"""
             class _P:
                 user_id = int(u.pk)
                 username = str(u.userName)
@@ -220,6 +237,7 @@ class TestWellKnown:
     """公开 metadata：RFC 9728 受保护资源 + RFC 8414 授权服务器。"""
 
     def test_01_protected_resource_public(self, oa_key) -> None:
+        """受保护资源 metadata 匿名公开且 scope 清单完整。"""
         res = APIClient().get("/.well-known/oauth-protected-resource")
         assert res.status_code == 200, res.content
         data = res.json()
@@ -228,6 +246,7 @@ class TestWellKnown:
         assert "resource" in data
 
     def test_02_authorization_server_public(self, oa_key) -> None:
+        """授权服务器 metadata 公开，且不含 registration/refresh 能力。"""
         res = APIClient().get("/.well-known/oauth-authorization-server")
         assert res.status_code == 200, res.content
         data = res.json()
@@ -241,7 +260,10 @@ class TestWellKnown:
 
 
 class TestClientCredentials:
+    """client_credentials 流程：scope 单调压缩与错误形态统一。"""
+
     def test_03_valid_returns_bounded_token(self, oa_key, oa_two_factor) -> None:
+        """合法凭据换取 token：高危 scope 被上限压缩。"""
         key, plain = oa_key
         res = _client(None).post("/api/oauth/token", {
             "grant_type": "client_credentials",
@@ -259,6 +281,7 @@ class TestClientCredentials:
         assert "mcp:system" not in token.scopes
 
     def test_04_higher_scope_compressed_to_write(self, oa_key, oa_two_factor) -> None:
+        """申请超过 key 上限的 scope 时被压缩到 write 档。"""
         key, plain = oa_key
         res = _client(None).post("/api/oauth/token", {
             "grant_type": "client_credentials",
@@ -272,6 +295,7 @@ class TestClientCredentials:
         assert "mcp:system" not in token.scopes
 
     def test_05_invalid_secret_401_well_known_shape(self, oa_key) -> None:
+        """client_secret 错误返回 401 invalid_client（标准 OAuth 形态）。"""
         key, _plain = oa_key
         res = _client(None).post("/api/oauth/token", {
             "grant_type": "client_credentials",
@@ -283,6 +307,7 @@ class TestClientCredentials:
         assert res.headers.get("WWW-Authenticate", "").startswith("Bearer")
 
     def test_06_unknown_client_same_shape_as_known(self, oa_key) -> None:
+        """未知 client 与错误 secret 的响应形态一致，不泄漏存在性。"""
         res_unknown = _client(None).post("/api/oauth/token", {
             "grant_type": "client_credentials",
             "client_id": "mcpk_does_not_exist_123",
@@ -299,6 +324,7 @@ class TestClientCredentials:
             assert r.json().get("error") == "invalid_client"
 
     def test_07_unknown_grant_type_400(self, oa_key) -> None:
+        """未支持的 grant_type（如 refresh_token）返回 400。"""
         key, plain = oa_key
         res = _client(None).post("/api/oauth/token", {
             "grant_type": "refresh_token",
@@ -309,6 +335,7 @@ class TestClientCredentials:
         assert res.json().get("error") == "unsupported_grant_type"
 
     def test_08_revoked_key_invalidates_base_token(self, oa_key) -> None:
+        """key 吊销后，先前签发的 base token 立即失效。"""
         key, plain = oa_key
         res = _client(None).post("/api/oauth/token", {
             "grant_type": "client_credentials",
@@ -330,6 +357,7 @@ class TestAuthorizationCode:
     """code 生命周期：PKCE 匹配 / 重放 / 过期 / redirect 偏差 / 收窄。"""
 
     def _approve_totp(self, oa_two_factor, subject: User, ticket: str) -> str:
+        """放行一次性 TOTP 码并经 service 层签发 authorization_code。"""
         code = f"ap_{uuid.uuid4().int % 1000000:06d}"
         oa_two_factor.allow_codes(subject, code)
         try:
@@ -339,6 +367,7 @@ class TestAuthorizationCode:
             from src.apps.auth.utils.otpUtils import verify_otp_for_request  # noqa: F401
 
     def test_09_pkce_mismatch_invalid_grant(self, oa_key, oa_two_factor) -> None:
+        """code_verifier 与 challenge 不匹配 → invalid_grant。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         good_verifier, challenge = _pkce_pair()
@@ -356,6 +385,7 @@ class TestAuthorizationCode:
         assert res.json().get("error") == "invalid_grant"
 
     def test_10_code_replay_rejected(self, oa_key, oa_two_factor) -> None:
+        """authorization_code 重放被拒，且首次兑换 scope 正确收窄。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -380,6 +410,7 @@ class TestAuthorizationCode:
         assert second.json().get("error") == "invalid_grant"
 
     def test_11_code_expired_after_60s(self, oa_key, oa_two_factor) -> None:
+        """code 超过 60 秒有效期后兑换失败。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -398,6 +429,7 @@ class TestAuthorizationCode:
         assert res.json().get("error") == "invalid_grant"
 
     def test_12_redirect_mismatch_rejected(self, oa_key, oa_two_factor) -> None:
+        """兑换时 redirect_uri 不一致 → redirect_uri_mismatch。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -452,6 +484,7 @@ class TestStepUpTicket:
     """step-up achiev 层 + TOTP 高阈 + 代同意拒绝 + 票级一致性。"""
 
     def test_15_foreign_subject_ticket_forbidden(self, oa_key, oa_two_factor) -> None:
+        """冒充者无法为他人的 key 初始化 step-up 票据。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         impostor = _new_user()
@@ -466,6 +499,7 @@ class TestStepUpTicket:
         assert res.json().get("error") == "forbidden"
 
     def test_16_check_repeated_does_not_consume(self, oa_key, oa_two_factor) -> None:
+        """check 端点可重复查询票据状态，不消费票据。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -478,6 +512,7 @@ class TestStepUpTicket:
             assert r.json()["data"]["has_two_factor"] is True
 
     def test_17_approve_mfa_required_waits(self, oa_key, oa_two_factor) -> None:
+        """验证码错误时 approve 返回 mfa_required，票据保持待决。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -490,6 +525,7 @@ class TestStepUpTicket:
         assert res.json().get("error") == "mfa_required"
 
     def test_18_denied_consumed_reject_later_approve(self, oa_key, oa_two_factor) -> None:
+        """deny 消费票据后，同一票据不可再 approve（一次性）。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -506,6 +542,7 @@ class TestStepUpTicket:
         assert failed.json().get("error") in ("invalid_request", "mfa_required")
 
     def test_19_foreign_subject_cannot_approve_existing_ticket(self, oa_key, oa_two_factor) -> None:
+        """冒充者即使绑定了 TOTP，也不能代他人 approve 其票据。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -520,6 +557,7 @@ class TestStepUpTicket:
         assert res.json().get("error") == "forbidden"
 
     def test_20_unbound_subject_403_fail_closed(self, oa_key, oa_two_factor) -> None:
+        """subject 未绑 TOTP 时 approve 失败关闭（403）。"""
         key, _plain = oa_key
         subject = User.objects.get(pk=int(key.subject_user_id))
         verifier, challenge = _pkce_pair()
@@ -556,6 +594,7 @@ class TestStepUpTicket:
         assert res.json().get("code") == "SUBJECT_TWO_FACTOR_REQUIRED"
 
     def test_22_anonymous_cannot_initialize_ticket(self, oa_key, oa_two_factor) -> None:
+        """匿名请求无法初始化 step-up 票据（401/403）。"""
         key, _plain = oa_key
         verifier, challenge = _pkce_pair()
         res = _client(None).post("/api/oauth/mcp/stepup/ticket", {
@@ -576,6 +615,7 @@ class TestRedirectWhitelist:
     """
 
     def test_23_registered_redirect_exact_match_allowed(self, oa_two_factor) -> None:
+        """登记的 redirect 整串精确匹配时允许签发。"""
         subject = _new_user()
         _grant_permission(subject, "useAgent")
         registered = "http://10.88.0.12:9431/deep/trace"  # 非同域、非回环

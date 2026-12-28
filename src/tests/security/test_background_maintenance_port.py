@@ -1,3 +1,5 @@
+"""后台节点维护系统服务的属主、提交时序与重试测试。"""
+
 from uuid import uuid4
 
 import pytest
@@ -14,16 +16,21 @@ from src.plugin_sdk.system.node_maintenance import BackgroundMaintenanceRequest
 
 
 def identity(plugin="sample", source="worker", user=None):
+    """构造插件调用身份（默认 worker 来源）。"""
     return PluginInvocationIdentity(plugin, user, (), str(uuid4()), source)
 
 
 @pytest.mark.django_db(transaction=True)
 def test_disabled_plugin_leases_cleanup_without_releasing_other_owners(monkeypatch):
+    """被禁用插件的租约被清理，但不释放其他属主的维护窗口。"""
     Plugin.objects.create(name="sample", status="disabled")
     Plugin.objects.create(name="other", status="enabled")
     monkeypatch.setattr(NodeMaintenanceModeService, "process_approved", lambda _window: None)
+
     def finish(window):
+        """把窗口标记为完成，模拟退出流程结束。"""
         NodeMaintenanceWindow.objects.filter(window_id=window).update(status="completed")
+
     monkeypatch.setattr(NodeMaintenanceModeService, "process_exit", finish)
     nodes = [Node.objects.create(name=f"owner-{index}", token_hash=f"test-hash-{index}", token_salt=f"test-salt-{index}") for index in range(2)]
     own = background_node_maintenance(identity(), BackgroundMaintenanceRequest(str(nodes[0].uuid), "lease"))
@@ -36,6 +43,7 @@ def test_disabled_plugin_leases_cleanup_without_releasing_other_owners(monkeypat
 
 @pytest.mark.django_db(transaction=True)
 def test_background_maintenance_is_owned_and_starts_only_after_commit(monkeypatch):
+    """后台维护窗口归属调用插件，且只在事务提交后启动。"""
     node = Node.objects.create(name="background-port", token_hash="test-hash", token_salt="test-salt")
     calls = []
     monkeypatch.setattr(NodeMaintenanceModeService, "process_approved", lambda window: calls.append(window))
@@ -60,6 +68,7 @@ def test_background_maintenance_is_owned_and_starts_only_after_commit(monkeypatc
 
 @pytest.mark.django_db(transaction=True)
 def test_background_exit_retries_interrupted_cleanup_and_completed_is_idempotent(monkeypatch):
+    """退出流程中断后可重试，已完成的退出保持幂等。"""
     node = Node.objects.create(name="background-exit", token_hash="test-hash", token_salt="test-salt")
     monkeypatch.setattr(NodeMaintenanceModeService, "process_approved", lambda _window: None)
     first = background_node_maintenance(identity(), BackgroundMaintenanceRequest(str(node.uuid), "retry-exit"))
@@ -67,6 +76,7 @@ def test_background_exit_retries_interrupted_cleanup_and_completed_is_idempotent
     calls = []
 
     def interrupted(window):
+        """首次调用模拟清理中断，之后标记窗口完成。"""
         calls.append(window)
         if len(calls) == 1:
             raise RuntimeError("interrupted cleanup")
@@ -86,6 +96,7 @@ def test_background_exit_retries_interrupted_cleanup_and_completed_is_idempotent
 
 @pytest.mark.django_db(transaction=True)
 def test_background_exit_cleanup_waits_for_commit_and_rolls_back(monkeypatch):
+    """退出清理等待事务提交，回滚时不触发清理。"""
     node = Node.objects.create(name="background-exit-rollback", token_hash="test-hash", token_salt="test-salt")
     monkeypatch.setattr(NodeMaintenanceModeService, "process_approved", lambda _window: None)
     first = background_node_maintenance(identity(), BackgroundMaintenanceRequest(str(node.uuid), "exit-rollback"))

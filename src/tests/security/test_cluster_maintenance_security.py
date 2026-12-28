@@ -1,3 +1,5 @@
+"""集群维护运行接口的权限与 IDOR 边界测试。"""
+
 import json
 from datetime import timedelta
 
@@ -11,11 +13,15 @@ from src.tests.security.fixtures import grant_user_codes
 
 @pytest.mark.security
 class ClusterMaintenanceSecurityTests(BaseTestCase):
+    """集群维护创建的节点范围校验与运行资源越权防护。"""
+
     def _grant(self, *permissions: str) -> None:
+        """为普通用户授予指定权限码。"""
         grant_user_codes(self.regular_user, *permissions)
 
     @staticmethod
     def _request(node_uuid: str) -> dict[str, object]:
+        """构造系统维护类型的集群维护请求体。"""
         return {
             "node_uuids": [node_uuid],
             "action_type": "system_maintenance",
@@ -28,6 +34,7 @@ class ClusterMaintenanceSecurityTests(BaseTestCase):
         }
 
     def test_cluster_execute_permission_does_not_override_target_node_scope(self):
+        """集群维护执行权限不能替代目标节点权限校验。"""
         node = self.create_node(name="cluster-maintenance-idOR-target")
         Node_BaseInfo.objects.create(node=node, online=True)
         self._grant("executeNodeSystemMaintenance")
@@ -44,6 +51,7 @@ class ClusterMaintenanceSecurityTests(BaseTestCase):
         self.assertFalse(ClusterMaintenanceRun.objects.exists())
 
     def test_cluster_run_stream_path_is_registered_for_ticket_binding_only(self):
+        """事件流路径仅对合法 UUID 形态登记 WS 票据绑定。"""
         from src.apps.auth.api.auth.user_auth_drf import is_allowed_ws_ticket_path
         from src.apps.cluster_maintenance.event_stream import stream_path
 
@@ -51,6 +59,7 @@ class ClusterMaintenanceSecurityTests(BaseTestCase):
         self.assertFalse(is_allowed_ws_ticket_path("/api/cluster-maintenance-runs/not-a-uuid/stream/sse"))
 
     def test_cluster_run_detail_and_cancel_reject_cross_node_idor(self):
+        """详情、时间线、取消与事件流均拒绝跨节点 IDOR 访问。"""
         node = self.create_node(name="cluster-maintenance-idOR-run")
         run = ClusterMaintenanceRun.objects.create(
             requested_by=self.admin_user,

@@ -19,7 +19,7 @@ def _check_zip_entry_name(entry_name: str) -> bool:
         return False
     if entry_name.startswith("~"):
         return False
-    # Reject dotfiles (hidden files)
+    # 拒绝以点开头的隐藏文件（dotfile）。
     parts = entry_name.split("/")
     for part in parts:
         if part.startswith("."):

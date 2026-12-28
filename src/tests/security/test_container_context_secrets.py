@@ -8,6 +8,7 @@ import pytest
 
 
 def test_container_context_excludes_private_runtime_material(tmp_path):
+    """真实 Docker 构建上下文排除私有运行时材料，仅保留公开样例。"""
     if os.environ.get('ENABLE_DOCKER_CONTEXT_E2E') != '1':
         pytest.skip('需要显式启用真实 Docker 上下文验收')
     source = tmp_path / 'context'

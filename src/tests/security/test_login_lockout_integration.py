@@ -23,6 +23,7 @@ class LoginLockoutIntegrationTest(TestCase):
     """验证锁定服务与真实用户数据的集成。"""
 
     def setUp(self):
+        """重置缓存并创建安全测试用户。"""
         cache.clear()
         self.users, _ = create_security_fixtures()
         self.user = self.users["sec_super_admin"]
@@ -30,6 +31,7 @@ class LoginLockoutIntegrationTest(TestCase):
         self.wrong_ip = "9.9.9.9"
 
     def test_account_lockout_prevents_login_regardless_of_ip(self):
+        """账户触发锁定后，任意 IP 都无法登录该账户。"""
         for _ in range(5):
             record_failed_attempt(self.wrong_ip, self.username, account_exists=True)
 
@@ -38,6 +40,7 @@ class LoginLockoutIntegrationTest(TestCase):
         self.assertEqual(evaluate_lockout("1.1.1.1", self.username).reason, LOCK_REASON_ACCOUNT)
 
     def test_ip_lockout_blocks_all_users_on_that_ip(self):
+        """同一 IP 累计失败触发锁定后，该 IP 上所有账户都被拒绝。"""
         for _ in range(20):
             record_failed_attempt(self.wrong_ip, "various_user", account_exists=True)
 
@@ -46,6 +49,7 @@ class LoginLockoutIntegrationTest(TestCase):
         self.assertFalse(evaluate_lockout("8.8.8.8", "anyone").locked)
 
     def test_successful_login_clears_account_lock(self):
+        """清除账户失败计数后，锁定与计数缓存均被删除。"""
         for _ in range(5):
             record_failed_attempt(self.wrong_ip, self.username, account_exists=True)
         self.assertTrue(evaluate_lockout(self.wrong_ip, self.username).locked)
@@ -57,6 +61,7 @@ class LoginLockoutIntegrationTest(TestCase):
         self.assertIsNone(cache.get(_account_lock_key(self.username)))
 
     def test_nonexistent_user_only_increments_ip(self):
+        """账户不存在时只累计 IP 侧计数，不产生账户键。"""
         self.assertFalse(username_exists("ghost_user_xyz"))
 
         for _ in range(10):
@@ -67,6 +72,7 @@ class LoginLockoutIntegrationTest(TestCase):
         self.assertIsNotNone(cache.get(_ip_fail_key(self.wrong_ip)))
 
     def test_lockout_does_not_reveal_account_existence(self):
+        """锁定判定不泄露账户存在性（对不存在账户不单独暴露）。"""
         for _ in range(5):
             record_failed_attempt(self.wrong_ip, self.username, account_exists=True)
 
@@ -78,6 +84,7 @@ class LoginLockoutIntegrationTest(TestCase):
         self.assertFalse(decision_ghost.locked)
 
     def test_ip_counter_outlives_account_clear(self):
+        """账户锁定解除后，IP 失败计数仍保留。"""
         for _ in range(5):
             record_failed_attempt(self.wrong_ip, self.username, account_exists=True)
 

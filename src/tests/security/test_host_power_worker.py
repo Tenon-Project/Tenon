@@ -1,3 +1,5 @@
+"""宿主电源托管（WOL/IPMI）的 worker 身份与网络出口安全测试。"""
+
 import subprocess
 import sys
 
@@ -13,6 +15,7 @@ from src.tests.security.test_host_process_security import _make_gateway
 
 @pytest.mark.django_db
 def test_power_gateway_rejects_http_foreign_workers_and_undeclared_network(tmp_path):
+    """电源网关拒绝 HTTP 调用、跨插件 worker 与未声明网络出口。"""
     gateway = _make_gateway(plugin_id="power-example", plugin_dir=tmp_path / "plugin", data_dir=tmp_path / "data", permissions=("host.process.managed", "network.access"))
     for invocation in (None, PluginInvocationContext("power-example", "power-example", "plugin.route", "route", actor_user_id=1), PluginInvocationContext("other", "power-example", "plugin.worker", "worker")):
         context = InvocationContextManager(invocation) if invocation is not None else None
@@ -33,10 +36,12 @@ def test_power_gateway_rejects_http_foreign_workers_and_undeclared_network(tmp_p
 
 
 def test_ipmi_deadline_kills_subprocess_and_keeps_credentials_off_argv(monkeypatch):
+    """IPMI 到期终止子进程，且凭据不落入命令行参数。"""
     real_run = subprocess.run
     observed = []
 
     def sleeping_child(argv, **kwargs):
+        """替身子进程：记录 argv/env 后执行长睡眠命令。"""
         observed.append((argv, kwargs["env"]))
         return real_run([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
 

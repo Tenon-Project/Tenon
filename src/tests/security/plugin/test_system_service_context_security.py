@@ -1,3 +1,5 @@
+"""插件系统服务调用上下文与审批委托身份的安全边界测试。"""
+
 import pytest
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -36,27 +38,34 @@ import hashlib
 
 
 class Gateway:
+    """记录调用轨迹的网关替身。"""
+
     is_api_v2 = True
 
     def __init__(self):
+        """初始化调用记录列表与插件目录占位属性。"""
         self.calls = []
         # 与真实网关契约一致：SdkPluginContext 直接读取该属性。
         self.plugin_dir = ""
 
     def call_system(self, service, operation, request):
+        """记录系统服务调用并返回空用户摘要。"""
         self.calls.append((service, operation, request))
         return UserSummariesResponse(users=())
 
     def call_data(self, repository, operation, request):
+        """记录数据仓储调用。"""
         self.calls.append((repository, operation, request))
         return None
 
     def call_cache(self, namespace, operation, request):
+        """记录缓存命名空间调用。"""
         self.calls.append((namespace, operation, request))
         return None
 
 
 def test_context_binds_fixed_clients_without_public_gateway():
+    """插件上下文绑定固定客户端且不暴露底层网关。"""
     gateway = Gateway()
     ctx = PluginContext("sample-plugin", gateway)
 
@@ -70,6 +79,7 @@ def test_context_binds_fixed_clients_without_public_gateway():
 
 
 def test_context_fixed_client_never_accepts_identity_override_fields():
+    """固定客户端拒绝 final_user_id 等身份覆盖字段。"""
     ctx = PluginContext("sample-plugin", Gateway())
 
     with pytest.raises(TypeError):
@@ -83,6 +93,7 @@ def test_current_user_profile_exposes_only_the_final_users_role_reference():
 
 
 def test_gateway_uses_trusted_invocation_actor_for_system_service():
+    """网关使用宿主绑定的受信调用身份执行系统服务操作。"""
     seen = []
     operation = SystemOperationSpec(
         name="summaries.read",
@@ -127,6 +138,7 @@ def test_gateway_uses_trusted_invocation_actor_for_system_service():
 
 
 def test_nested_invocation_inherits_only_the_host_bound_project_scope():
+    """嵌套调用仅继承宿主绑定的项目范围。"""
     parent = create_invocation_context(
         caller_plugin_id="system",
         target_plugin_id="source-plugin",
@@ -151,6 +163,7 @@ def test_nested_invocation_inherits_only_the_host_bound_project_scope():
 
 
 def test_approved_delegation_is_internal_and_matches_one_exact_hook_payload():
+    """审批委托是内部标识，且只匹配一个精确 Hook 载荷摘要。"""
     payload = {"operation_id": "repair", "args": {"task_id": "task-1"}}
     binding = ApprovedExecutionBinding(
         approval_id="approval-1",
@@ -206,6 +219,7 @@ def test_approved_delegation_is_internal_and_matches_one_exact_hook_payload():
 
 
 def test_approved_delegation_propagates_to_exact_hook_but_never_plugin_api(monkeypatch):
+    """审批委托只传播到精确 Hook，绝不进入插件 API 调用链。"""
     payload = {"operation_id": "repair", "args": {"task_id": "task-1"}}
     binding = ApprovedExecutionBinding(
         approval_id="approval-2",
@@ -256,9 +270,11 @@ def test_approved_delegation_propagates_to_exact_hook_but_never_plugin_api(monke
 
 
 def test_gateway_publishes_redacted_audit_for_declared_system_service():
+    """网关为已声明的系统服务调用发布脱敏审计。"""
     captured = {}
 
     def write_audit(**kwargs):
+        """捕获审计写入参数用于断言。"""
         captured.update(kwargs)
 
     record = SystemServiceAuditRecord(
@@ -297,10 +313,12 @@ def test_gateway_publishes_redacted_audit_for_declared_system_service():
 
 
 def test_gateway_system_service_audit_runs_inside_trusted_host_import_boundary():
+    """系统服务审计在受信宿主导入边界内执行。"""
     trusted = {"active": False, "entered": 0}
 
     @contextmanager
     def trusted_imports():
+        """模拟宿主受信导入边界，进入时置为激活。"""
         trusted["entered"] += 1
         trusted["active"] = True
         try:
@@ -309,6 +327,7 @@ def test_gateway_system_service_audit_runs_inside_trusted_host_import_boundary()
             trusted["active"] = False
 
     def write_audit(**_kwargs):
+        """断言审计写入时受信边界处于激活状态。"""
         assert trusted["active"] is True
 
     record = SystemServiceAuditRecord(
@@ -338,15 +357,20 @@ def test_gateway_system_service_audit_runs_inside_trusted_host_import_boundary()
 
 
 def test_gateway_data_dispatch_uses_current_plugin_grants_and_trusted_actor():
+    """数据派发使用当前插件授权与受信调用身份。"""
     seen = {}
 
     class DataGateway:
+        """记录数据网关构造参数与调用的替身。"""
+
         def __init__(self, *, plugin_id, identity, grants):
+            """记录插件 id、调用身份与授权集合。"""
             seen["plugin_id"] = plugin_id
             seen["identity"] = identity
             seen["grants"] = grants
 
         def call(self, repository, operation, request):
+            """记录仓储、操作与请求并返回成功标记。"""
             seen["request"] = (repository, operation, request)
             return "ok"
 

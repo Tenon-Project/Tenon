@@ -1,3 +1,5 @@
+"""V2 文件分发节点回调载荷解析与网关处理器的安全测试。"""
+
 from unittest.mock import patch
 
 import pytest
@@ -17,6 +19,7 @@ TASK_UUID = "00000000-0000-0000-0000-000000000001"
 
 
 def test_v2_node_callback_parsers_accept_exact_protocol_payloads():
+    """解析器接受严格符合协议的进度与完成回调载荷。"""
     progress = parse_deploy_bundle_progress(
         {
             "task_uuid": TASK_UUID,
@@ -80,6 +83,7 @@ def test_v2_node_callback_parsers_accept_exact_protocol_payloads():
     ),
 )
 def test_v2_progress_parser_rejects_malformed_or_unknown_payload(payload):
+    """进度解析器拒绝畸形、未知字段与非法取值载荷。"""
     with pytest.raises(NodeCallbackPayloadError):
         parse_deploy_bundle_progress(payload)
 
@@ -125,12 +129,14 @@ def test_v2_progress_parser_rejects_malformed_or_unknown_payload(payload):
     ),
 )
 def test_v2_complete_parser_rejects_malformed_or_unknown_payload(payload):
+    """完成解析器拒绝畸形、未知字段、非法状态与超长错误载荷。"""
     with pytest.raises(NodeCallbackPayloadError):
         parse_deploy_bundle_complete(payload)
 
 
 @pytest.mark.parametrize("handler", (_on_deploy_bundle_progress, _on_deploy_bundle_complete))
 def test_v2_malformed_callback_ignored_without_state_write(handler):
+    """畸形回调被忽略且不写任何进度状态。"""
     with patch(
         "src.apps.group.file_send.services.file_send_service_v2."
         "FileSendServiceV2.update_progress"
@@ -141,10 +147,12 @@ def test_v2_malformed_callback_ignored_without_state_write(handler):
 
 
 def test_v2_valid_complete_callback_passes_typed_values_to_service():
+    """合法完成回调把类型化字段与已验证节点传给 service。"""
     calls = []
     fake_node = object()
 
     def capture_update(**kwargs):
+        """捕获 service 收到的更新参数。"""
         calls.append(kwargs)
 
     payload = {

@@ -19,10 +19,14 @@ _SUBSCRIBER_ID_FAIL = "sec-host-event-sub-fail"
 
 
 class _RecordingPlugin:
+    """记录收到事件载荷的插件订阅者替身。"""
+
     def __init__(self) -> None:
+        """初始化载荷记录列表。"""
         self.received: list[dict] = []
 
     def handle(self, event: Event) -> None:
+        """记录事件数据副本。"""
         self.received.append(dict(event.data))
 
 
@@ -78,6 +82,7 @@ def test_off_contract_event_name_is_rejected_and_not_published():
 def test_publish_failure_never_breaks_caller():
     """订阅者抛错不得向宿主主流程冒泡（登录/遥测链路不被事件拖垮）。"""
     def boom(event: Event) -> None:
+        """模拟订阅者异常。"""
         raise RuntimeError("subscriber exploded")
 
     EventBus().subscribe("node.alarm", _SUBSCRIBER_ID_FAIL, boom)

@@ -1,3 +1,5 @@
+"""内置认证适配器自举的安全条件测试（宿主身份、清单校验与授权范围）。"""
+
 from __future__ import annotations
 
 from unittest.mock import patch
@@ -27,6 +29,7 @@ def _plugin(
     validation_status: str = "valid",
     manifest_permissions: list[str] | None = None,
 ) -> Plugin:
+    """创建指定自举标记与校验状态的插件行。"""
     manifest: dict = {
         "id": plugin_id,
         "bootstrap_auth_adapter": bootstrap,
@@ -56,6 +59,7 @@ def _sync_with_stubbed_manifest_discovery() -> None:
 
 @override_settings(CACHES=_TEST_CACHES)
 def test_sync_requires_host_identity_manifest_flag_and_validation():
+    """只有带自举标记且校验通过的内置适配器被自动启用授权。"""
     trusted = _plugin("2fa-totp", bootstrap=True)
     unmarked_builtin = _plugin("captcha-traditional", bootstrap=False)
     spoofed = _plugin("third-party-auth", bootstrap=True)
@@ -75,6 +79,7 @@ def test_sync_requires_host_identity_manifest_flag_and_validation():
 
 @override_settings(CACHES=_TEST_CACHES)
 def test_invalid_builtin_manifest_never_receives_automatic_permission_approval():
+    """清单校验失败的内置适配器不获得自动权限授权。"""
     invalid = _plugin(
         "2fa-totp",
         bootstrap=True,

@@ -5,16 +5,21 @@ from src.tests.base import BaseTestCase
 
 
 class _SecurityMessageChannelPlugin:
+    """消息渠道安全测试的插件替身。"""
+
     plugin_id = "security-message-channel"
     plugin_name = "安全测试消息渠道"
 
     def __init__(self):
+        """初始化插件运行上下文占位。"""
         self.context = None
 
     def set_context(self, context):
+        """注入插件运行上下文。"""
         self.context = context
 
     def plugin_message_channel(self, payload=None):
+        """message_channel Hook：send 动作返回成功，否则返回渠道描述。"""
         payload = payload or {}
         if payload.get("action") == "send":
             return {"ok": True}
@@ -30,7 +35,10 @@ class _SecurityMessageChannelPlugin:
 
 @pytest.mark.security
 class MessageChannelSecurityTest(BaseTestCase):
+    """消息渠道设置与插件 Hook 渠道的安全边界测试。"""
+
     def setUp(self):
+        """重置插件注册表，避免跨用例残留渠道注册。"""
         super().setUp()
         from src.apps.plugin.core.registry import PluginRegistry
 
@@ -38,6 +46,7 @@ class MessageChannelSecurityTest(BaseTestCase):
         self.addCleanup(PluginRegistry.reset)
 
     def _register_channel_plugin(self, status="enabled"):
+        """登记消息渠道插件并注册 message_channel Hook。"""
         from src.apps.plugin.base import PluginContext
         from src.apps.plugin.core.event_bus import EventBus
         from src.apps.plugin.core.registry import PluginRegistry
@@ -73,6 +82,7 @@ class MessageChannelSecurityTest(BaseTestCase):
         registry.register_plugin_hook(plugin.plugin_id, "message_channel", plugin.plugin_message_channel)
 
     def test_regular_user_cannot_change_message_channels(self):
+        """普通用户修改消息渠道设置返回 403。"""
         self.auth_client(self.regular_token)
 
         resp = self.client.put(
@@ -84,6 +94,7 @@ class MessageChannelSecurityTest(BaseTestCase):
         self.assertEqual(resp.status_code, 403)
 
     def test_disabled_plugin_channel_not_selectable(self):
+        """插件禁用后其 Hook 渠道不再出现在设置可选项中。"""
         self._register_channel_plugin(status="disabled")
         self.auth_client()
 

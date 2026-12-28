@@ -62,6 +62,7 @@ _GUARD_MODULE = "__mcp_sec_test__"
 
 
 def _new_subject(username: Optional[str] = None) -> User:
+    """创建随机命名的 MCP 测试主体用户（默认自动生成用户名）。"""
     return User.objects.create(
         userName=username or f"mcp_sec_{uuid.uuid4().hex[:8]}",
         password="sec-pw",
@@ -77,6 +78,7 @@ def _grant_use_agent(user: User) -> None:
 
 def _make_key(subject: User, *, risk_max: str = _RiskMax.WRITE, rate_limit: int = 60,
               max_concurrent: int = 5) -> Tuple[ApiKey, str]:
+    """为主体用户创建 API key，返回 (key, 明文密钥)。"""
     key, plain = key_service.create_key(
         creator_user=subject, subject_user=subject, name=f"sec-key-{int(subject.pk)}",
         risk_max=risk_max, rate_limit=rate_limit, rate_window_seconds=60,
@@ -86,6 +88,7 @@ def _make_key(subject: User, *, risk_max: str = _RiskMax.WRITE, rate_limit: int 
 
 
 def _issue_token(key: ApiKey, subject: User, *, level: str = _RiskMax.WRITE) -> str:
+    """按档位签发 MCP token（scope 受 key.risk_max 上限约束）。"""
     scope = mcp_tokens.scopes_for_level(level, str(key.risk_max))
     return mcp_tokens.issue_token(
         client_id=key.client_id, subject_user_id=int(subject.pk),
@@ -95,6 +98,7 @@ def _issue_token(key: ApiKey, subject: User, *, level: str = _RiskMax.WRITE) -> 
 
 
 def _call_spec(name: str, risk: RiskLevel, *, handler, timeout: int = 5) -> Any:
+    """构造安全测试专用 ToolSpec（含身份伪造字段声明）。"""
     from src.apps.agent.tools.base import ToolSpec
 
     return ToolSpec(
@@ -132,10 +136,12 @@ def _identity_echo_handler(_args: Dict[str, Any], _context: Any) -> Dict[str, An
 
 
 def _danger_done_handler(_args: Dict[str, Any], _context: Any) -> Dict[str, Any]:
+    """DANGER/SYSTEM 档工具 handler：确认执行并回显派生身份。"""
     return {"echo": "dangered", "user_id": int(_context.user_id)}
 
 
 def _register_sec_tools() -> None:
+    """把三档安全测试工具注册进隔离的守卫模块名下。"""
     from src.apps.agent.tools.registry import register_tool_specs
 
     register_tool_specs(
@@ -158,6 +164,7 @@ def sec_cache() -> Any:
 
 @pytest.fixture
 def sec_subject(sec_cache) -> User:
+    """带 useAgent 权限的 MCP 主体用户。"""
     user = _new_subject()
     _grant_use_agent(user)
     return user
@@ -182,6 +189,7 @@ def sec_tool_guard():
 
 @pytest.fixture
 def sec_key(sec_subject, sec_tool_guard) -> Tuple[ApiKey, str]:
+    """system 档 API key（供各用例按需换档使用）。"""
     return _make_key(sec_subject, risk_max=_RiskMax.SYSTEM)
 
 
@@ -190,6 +198,7 @@ class _FallbackApp:
     任何 MCP 预检，也回 200 文本证明未被 Django 路由误消费）。"""
 
     async def __call__(self, scope, receive, send) -> None:
+        """ASGI 入口：处理 lifespan 与单请求，恒回 200 文本。"""
         if scope["type"] == "lifespan":
             while True:
                 message = await receive()
@@ -213,6 +222,7 @@ _ROUTER: Any = McpHttpRouter(_FallbackApp())
 
 
 def _auth_client_token(token: str) -> Any:
+    """构造带 Bearer 凭据的 httpx 异步客户端（经 ASGI transport 打 router）。"""
     import httpx
 
     return httpx.AsyncClient(
@@ -306,6 +316,7 @@ class TestBearerGate:
         assert info.capabilities.tools is not None
 
     def test_02_missing_bearer_401_with_resource_metadata(self, sec_key) -> None:
+        """只有 Bearer 关键字无 token → 401，且带 resource_metadata 头。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         token = _issue_token(key, subject, level=_RiskMax.WRITE)
@@ -452,6 +463,7 @@ class TestEnumeration:
     tool_not_found（与不存在工具不可区分）。"""
 
     def test_09_subject_without_use_agent_list_empty(self, sec_key, sec_tool_guard, sec_subject_noperm) -> None:
+        """无 useAgent 的主体拿不到任何工具（tools/list 为空，防枚举）。"""
         # 直接给 noperm 主体建 key
         noperm_key, _n = _make_key(sec_subject_noperm, risk_max=_RiskMax.SYSTEM)
         token = _issue_token(noperm_key, sec_subject_noperm, level=_RiskMax.SYSTEM)
@@ -481,6 +493,7 @@ class TestIdentityDerivation:
     """身份派生：工具 handler 读 _context（服务端派生自 token），不信 args。"""
 
     def test_11_forged_identity_in_args_ignored(self, sec_key) -> None:
+        """args 内伪造 user_id/is_superuser 被忽略，身份取自 token。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         token = _issue_token(key, subject, level=_RiskMax.WRITE)
@@ -530,6 +543,7 @@ class TestTaskQuery:
     """GET /api/mcp/task?task_id=：跨凭据 404（不泄漏存在性）、unknown 404。"""
 
     def test_13_task_idor_cross_credential_404(self, sec_key) -> None:
+        """跨凭据查他人 task 返回 404，与 unknown task 不可区分。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         token_a = _issue_token(key, subject, level=_RiskMax.WRITE)
@@ -560,6 +574,7 @@ class TestTaskQuery:
         assert asyncio.run(drive_query(token_a, task_id_unknown)) == 404
 
     def test_14_task_query_missing_task_id_400(self, sec_key) -> None:
+        """task 查询缺少 task_id 参数返回 400 invalid_request。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         token = _issue_token(key, subject, level=_RiskMax.WRITE)
@@ -611,6 +626,7 @@ class TestThrottleAndEdges:
         }
     })
     def test_15_rate_limited_429_with_retry_after(self, sec_key) -> None:
+        """超速率限制返回 429，Retry-After 为纯数值。"""
         key, _plain = sec_key
         # rate_limit=60 同一窗口内放行；送 62 个直接打 edge（缩短窗口跳过 SDK）
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
@@ -738,6 +754,7 @@ class TestWorkerRecheck:
         }
 
     def test_16_recheck_credential_revoked(self, sec_key, sec_tool_guard) -> None:
+        """凭据被禁用后 worker 复核拒绝（credential_inactive）。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         payload = self._payload(key, subject)
@@ -748,6 +765,7 @@ class TestWorkerRecheck:
         assert "credential_inactive" in str(getattr(ei.value, "code", "")) or "credential_inactive" in str(ei.value)
 
     def test_17_recheck_subject_disabled(self, sec_key, sec_tool_guard) -> None:
+        """主体被禁用后 worker 复核拒绝（subject_invalid）。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         payload = self._payload(key, subject)
@@ -759,6 +777,7 @@ class TestWorkerRecheck:
         assert "subject_invalid" in msg
 
     def test_18_recheck_scope_downgrade_rejects_high_scope_replay(self, sec_key, sec_tool_guard) -> None:
+        """token scope 超出降档后的 risk_max → 复核拒绝（scope_downgraded）。"""
         key, _plain = sec_key
         subject = User.objects.get(pk=int(str(key.subject_user_id)))
         # 模拟：token_scopes 带 system 但 key.risk_max 已降为 danger

@@ -16,6 +16,7 @@ class IDORResourceAccessTest(TestCase):
     """IDOR 资源访问基础测试"""
 
     def _api_client_for(self, user: User) -> APIClient:
+        """构造携带指定用户 JWT 的 API 客户端。"""
         token = generate_access_token(user.id, user.userName)
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")

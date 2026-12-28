@@ -1,3 +1,5 @@
+"""健康检查端点 /healthz 的就绪判定与脱敏测试。"""
+
 import asyncio
 import os
 import threading
@@ -8,6 +10,8 @@ from django.test import SimpleTestCase, override_settings
 
 
 class HealthEndpointTests(SimpleTestCase):
+    """健康端点的公开访问、必需/可选依赖语义与超时约束。"""
+
     @patch("Tenon.health._check_tdengine", return_value=(True, "ok"))
     @patch("Tenon.health._check_cache", return_value=(True, "ok"))
     @patch("Tenon.health._check_database", return_value=(True, "ok"))
@@ -17,6 +21,7 @@ class HealthEndpointTests(SimpleTestCase):
         _cache_check,
         _tdengine_check,
     ):
+        """依赖全部健康时端点公开返回 200。"""
         response = self.client.get("/healthz")
 
         self.assertEqual(response.status_code, 200)
@@ -32,6 +37,7 @@ class HealthEndpointTests(SimpleTestCase):
         _cache_check,
         _tdengine_check,
     ):
+        """必需依赖不可用时返回 503 降级。"""
         response = self.client.get("/healthz")
 
         self.assertEqual(response.status_code, 503)
@@ -67,6 +73,7 @@ class HealthEndpointTests(SimpleTestCase):
         _cache_check,
         _tdengine_check,
     ):
+        """可选依赖失败只报告不阻断就绪。"""
         response = self.client.get("/healthz")
 
         self.assertEqual(response.status_code, 200)
@@ -86,6 +93,7 @@ class HealthEndpointTests(SimpleTestCase):
         _cache_check,
         _tdengine_check,
     ):
+        """缓存失败始终阻断就绪（即使未声明为必需）。"""
         response = self.client.get("/healthz")
 
         self.assertEqual(response.status_code, 503)
@@ -101,6 +109,7 @@ class HealthEndpointTests(SimpleTestCase):
         _cache_check,
         _tdengine_check,
     ):
+        """数据库与缓存的必需性不受配置降级影响。"""
         response = self.client.get("/healthz")
 
         self.assertEqual(response.status_code, 503)
@@ -124,9 +133,11 @@ class HealthEndpointTests(SimpleTestCase):
             """模拟数据库游标在取连接时抛错。"""
 
             def __enter__(self):
+                """进入上下文时抛出含敏感信息的异常。"""
                 raise RuntimeError(leaked)
 
             def __exit__(self, *_exc_info):
+                """退出上下文（不吞异常）。"""
                 return False
 
         # 只替换 health 模块看到的连接与缓存入口，不触碰 django.db.connection
@@ -187,12 +198,14 @@ class HealthEndpointTests(SimpleTestCase):
         from Tenon import health
 
         async def never_returns() -> bool:
+            """永不返回的探测函数，用于驱动真实超时逻辑。"""
             await asyncio.sleep(3600)
             return True
 
         outcome: dict[str, object] = {}
 
         def run_probe() -> None:
+            """在后台线程执行探测并记录结果或异常。"""
             try:
                 outcome["result"] = health._check_tdengine()
             except BaseException as exc:  # noqa: BLE001 - 线程内需吞掉所有异常

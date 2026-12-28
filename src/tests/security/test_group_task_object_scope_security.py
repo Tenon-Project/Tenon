@@ -1,3 +1,5 @@
+"""集群任务对象级权限（IDOR）与提交时序的安全测试。"""
+
 import uuid
 from unittest.mock import patch
 
@@ -17,7 +19,10 @@ from src.util.jwtUtils import generate_access_token
 
 @pytest.mark.security
 class GroupTaskObjectScopeSecurityTests(BaseTestCase):
+    """集群任务接口按组可见性过滤，越权访问统一 404。"""
+
     def setUp(self):
+        """准备操作者、可见组/策略组/外部组及对应任务。"""
         super().setUp()
         role = self.create_permission_group(
             "group-task-object-operator",
@@ -57,6 +62,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
 
     @staticmethod
     def _task(name, group, **kwargs):
+        """在指定组下创建一个间隔执行的测试任务。"""
         return GroupTask.objects.create(
             name=name,
             node_group=group,
@@ -68,13 +74,16 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         )
 
     def _auth_operator(self):
+        """以操作者身份认证测试客户端。"""
         self.auth_client(self.operator_token)
 
     @staticmethod
     def _task_ids(response):
+        """从列表响应中提取任务 UUID 集合。"""
         return {str(item["uuid"]) for item in response.json()["data"]["list"]}
 
     def test_list_and_names_only_expose_tasks_from_visible_groups(self):
+        """列表与名称接口只暴露可见组内的任务。"""
         self._auth_operator()
 
         list_response = self.client.get("/api/group-tasks/")
@@ -93,6 +102,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         )
 
     def test_foreign_and_unknown_task_details_are_indistinguishable(self):
+        """外部任务与不存在任务的详情响应不可区分（防存在性探测）。"""
         self._auth_operator()
 
         foreign_response = self.client.get(
@@ -107,6 +117,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         self.assertNotIn("data", foreign_response.json())
 
     def test_foreign_result_list_does_not_reveal_task_or_audits(self):
+        """结果列表不泄漏外部任务及其审计记录。"""
         node = self.create_node(name="group-task-foreign-result-node")
         Group_Task_Audit.objects.create(
             group_task=self.foreign_task,
@@ -135,6 +146,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         mock_handle_change_task,
         mock_write_audit,
     ):
+        """启用接口以路由 UUID 为准，UUID 不匹配或越权时无副作用。"""
         self._auth_operator()
 
         mismatch_response = self.client.post(
@@ -166,6 +178,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         mock_handle_change_task,
         mock_write_audit,
     ):
+        """执行次数耗尽的任务不可被重新启用或调度。"""
         exhausted = self._task(
             "group-task-exhausted",
             self.visible_group,
@@ -195,6 +208,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         mock_handle_change_task,
         mock_write_audit,
     ):
+        """启用成功后的派发与审计只在事务提交后触发。"""
         disabled = self._task(
             "group-task-disabled",
             self.policy_group,
@@ -227,6 +241,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         mock_handle_change_task,
         mock_write_audit,
     ):
+        """删除拒绝外部任务；本组任务的清理在提交后调度。"""
         owned_uuid = self.visible_task.uuid
         self._auth_operator()
 
@@ -250,6 +265,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         mock_write_audit.assert_called_once()
 
     def test_trend_and_batch_diff_hide_foreign_resources(self):
+        """趋势与批次对比接口隐藏外部任务资源。"""
         batch = GroupTaskRunBatch.objects.create(group_task=self.foreign_task)
         self._auth_operator()
 
@@ -266,6 +282,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         self.assertEqual(batch_response.json()["code"], "BATCH_NOT_FOUND")
 
     def test_dependency_reads_and_dag_filter_foreign_edges(self):
+        """依赖读取与 DAG 过滤跨组边，只保留可见拓扑。"""
         foreign_downstream = self._task(
             "group-task-foreign-downstream",
             self.foreign_group,
@@ -300,6 +317,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         self.assertEqual(dag_response.json()["data"]["edges"], [])
 
     def test_dag_preserves_real_edges_instead_of_fabricating_ancestor_links(self):
+        """DAG 保留真实依赖边，不为不可见祖先捏造链路。"""
         middle = self._task(
             "group-task-visible-middle",
             self.visible_group,
@@ -347,6 +365,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         self.assertTrue(node_by_uuid[str(leaf.uuid)]["is_leaf"])
 
     def test_dependency_writes_reject_foreign_target_and_upstream_atomically(self):
+        """依赖写入原子拒绝外部目标与外部上游，不留部分写入。"""
         original = GroupTaskDependency.objects.create(
             downstream=self.visible_task,
             upstream=self.policy_task,
@@ -386,6 +405,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         )
 
     def test_dependency_and_dag_require_cluster_task_permission_before_lookup(self):
+        """依赖与 DAG 接口先校验集群任务权限再查库。"""
         denied_role = self.create_permission_group(
             "group-task-object-denied",
             permissions=[],
@@ -418,6 +438,7 @@ class GroupTaskObjectScopeSecurityTests(BaseTestCase):
         self.assertEqual(dag_response.json()["code"], "PERMISSION_DENIED")
 
     def test_admin_can_access_foreign_task(self):
+        """管理员可跨组访问任务详情。"""
         self.auth_client(self.admin_token)
 
         response = self.client.get(f"/api/group-tasks/{self.foreign_task.uuid}")

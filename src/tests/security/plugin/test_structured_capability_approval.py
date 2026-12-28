@@ -1,3 +1,5 @@
+"""插件 manifest v2 结构化能力审批声明的提取测试。"""
+
 from src.apps.plugin.permissions import (
     get_manifest_approval_ids,
     get_permission_requirement_details,
@@ -6,6 +8,7 @@ from src.apps.plugin.permissions import (
 
 
 def _manifest():
+    """构造包含数据模型与缓存命名空间声明的测试 manifest。"""
     return {
         "api_version": 2,
         "database_models": [{
@@ -30,6 +33,7 @@ def _manifest():
 
 
 def test_v2_approval_details_keep_exact_ids_and_separate_groups():
+    """审批明细保留精确能力 id，并按 data/cache 分组。"""
     manifest = _manifest()
 
     details = get_permission_requirement_details(manifest)

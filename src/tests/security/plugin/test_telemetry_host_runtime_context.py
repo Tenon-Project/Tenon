@@ -27,10 +27,12 @@ def _force_tdengine_sql_channel(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_authorized_telemetry_can_create_transport_tasks_without_granting_plugin_async(monkeypatch):
+    """受权遥测查询可创建传输任务，但不给插件开放后台异步权限。"""
     tasks = []
     original_import = sandbox.ORIGINAL_IMPORT
 
     def check_host_import(name, *args):
+        """校验宿主模块导入发生在插件运行上下文之外。"""
         if name == 'src.apps.tdengine.query':
             assert sandbox._active_runtime_context() is None
         return original_import(name, *args)
@@ -38,7 +40,10 @@ async def test_authorized_telemetry_can_create_transport_tasks_without_granting_
     monkeypatch.setattr(sandbox, 'ORIGINAL_IMPORT', check_host_import)
 
     class Client:
+        """查询替身，返回空结果并记录传输任务。"""
+
         def query(self, sql):
+            """记录一个传输任务后返回空列表。"""
             tasks.append(asyncio.create_task(asyncio.sleep(0)))
             return []
 
@@ -66,16 +71,23 @@ async def test_authorized_telemetry_can_create_transport_tasks_without_granting_
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize('operation', ['read', 'write'])
 def test_telemetry_transport_is_rejected_inside_plugin_data_transaction(monkeypatch, operation):
+    """插件数据事务内禁止遥测传输通道（读与写均拒绝）。"""
     from src.apps.plugin.core.data_transactions import begin_plugin_data_transaction, finish_plugin_data_transaction
     from src.apps.core.plugin_services.contracts import PluginInvocationIdentity
     from src.plugin_sdk.errors import PluginConflictError
 
     class Transport:
+        """传输替身，记录查询与写入调用。"""
+
         calls = []
+
         def query(self, sql):
+            """记录 SQL 并返回空列表。"""
             self.calls.append(sql)
             return []
+
         def insert_plugin_metrics(self, records):
+            """记录写入的指标样本。"""
             self.calls.append(records)
             return 1
 
@@ -101,10 +113,14 @@ def test_telemetry_transport_is_rejected_inside_plugin_data_transaction(monkeypa
 
 @pytest.mark.asyncio
 async def test_metric_writer_restores_sandbox_even_when_transport_fails(monkeypatch):
+    """传输失败时指标写入仍能恢复沙箱上下文。"""
     tasks = []
 
     class Writer:
+        """写入替身，创建任务后抛出连接错误。"""
+
         def insert_plugin_metrics(self, records):
+            """记录传输任务并模拟隔离传输失败。"""
             tasks.append(asyncio.create_task(asyncio.sleep(0)))
             raise ConnectionError('isolated transport failure')
 

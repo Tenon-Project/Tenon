@@ -32,6 +32,7 @@ def adapter(monkeypatch):
     seen = []
 
     def state(payload):
+        """读取受信调用身份并记录，返回绑定状态。"""
         identity = trusted_plugin_invocation_identity("identity-adapter")
         seen.append(identity)
         return {"bound": identity.final_user_id == 17}
@@ -45,6 +46,7 @@ def adapter(monkeypatch):
 def test_auth_worker_without_parent_preserves_bound_state(adapter, user_id, bound):
     """没有 HTTP 或父调用上下文的线程仍以目标用户查询，线程复用不串号。"""
     def query():
+        """在无父调用上下文的工作线程中触发 Hook 并断言上下文隔离。"""
         assert get_current_invocation() is None
         result = _trigger_core_hook("user_state", {"user": {"id": user_id}})
         assert get_current_invocation() is None
@@ -70,6 +72,7 @@ def test_core_dispatch_restores_parent_when_provider_fails(monkeypatch):
     parent = create_invocation_context("system", "worker", "plugin.worker", "job", actor_user_id=29)
 
     def fail(_payload):
+        """模拟适配器失败：先断言身份已切换为 17，再抛错。"""
         assert get_current_invocation().actor_user_id == 17
         raise RuntimeError("adapter unavailable")
 
@@ -96,6 +99,7 @@ async def test_async_hook_bridge_preserves_identity_and_restores_context():
     )
 
     async def verify():
+        """读取当前受信调用身份用于断言。"""
         return trusted_plugin_invocation_identity("identity-adapter")
 
     with InvocationContextManager(parent):

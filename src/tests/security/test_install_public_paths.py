@@ -8,11 +8,15 @@ from src.tests.base import BaseTestCase
 
 
 class InstallPublicPathTests(BaseTestCase):
+    """安装状态端点的公开可达性验证。"""
+
     def setUp(self):
+        """清除客户端凭据，模拟未登录访问。"""
         super().setUp()
         self.client.credentials()
 
     def assertNotTokenMissing(self, response):
+        """断言响应不是 TOKEN_MISSING（即端点确实公开）。"""
         try:
             data = response.json()
         except ValueError:
@@ -20,11 +24,13 @@ class InstallPublicPathTests(BaseTestCase):
         self.assertNotEqual(data.get('code'), 'TOKEN_MISSING')
 
     def test_install_state_alias_is_public_before_first_install(self):
+        """首装前 state 别名端点无需凭据即可访问。"""
         response = self.client.get('/api/install/state', {'lang': 'zh-CN'})
 
         self.assertNotTokenMissing(response)
 
     def test_install_status_and_state_share_the_same_public_contract(self):
+        """status 与 state 两个端点共享同一公开契约。"""
         status_response = self.client.get('/api/install/status', {'lang': 'zh-CN'})
         state_response = self.client.get('/api/install/state', {'lang': 'zh-CN'})
 

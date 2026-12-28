@@ -1,3 +1,5 @@
+"""Agent 工具提示契约测试：模型可见工具与权限门控。"""
+
 from copy import deepcopy
 from unittest.mock import AsyncMock
 
@@ -14,11 +16,13 @@ from src.apps.agent.tools.registry import all_tool_specs
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", sorted(PermissionMode.ALL))
 async def test_model_receives_declared_tool_parameters(mode):
+    """模型按权限模式收到声明的工具参数 schema，且不发生漂移。"""
     specs = all_tool_specs()
     original = {spec.name: deepcopy(spec.parameters_schema) for spec in specs}
     captured = {}
 
     def respond(messages, info):
+        """捕获模型可见的工具定义并返回固定文本。"""
         captured.update({tool.name: tool for tool in info.function_tools})
         return ModelResponse(parts=[TextPart("完成")])
 
@@ -41,6 +45,7 @@ async def test_model_receives_declared_tool_parameters(mode):
 
 @pytest.mark.asyncio
 async def test_declared_schema_does_not_bypass_permission_gate(monkeypatch):
+    """声明 schema 不会绕过权限门：受限工具被拒且留审计。"""
     spec = ToolSpec(
         name="restricted_operation", description="受限操作",
         parameters_schema={"type": "object", "properties": {}, "additionalProperties": False},
@@ -55,6 +60,7 @@ async def test_declared_schema_does_not_bypass_permission_gate(monkeypatch):
     results = []
 
     def respond(messages, info):
+        """按轮次回放工具调用或返回工具结果。"""
         for part in messages[-1].parts:
             if isinstance(part, ToolReturnPart):
                 results.append(part.content)

@@ -30,6 +30,7 @@ class VariableReplacementSecurityTest(SimpleTestCase):
     """命令变量替换安全测试"""
 
     def _make_node(self, name="test-node", **kwargs):
+        """构造带基础信息的节点替身。"""
         node = MagicMock()
         node.uuid = uuid.uuid4()
         node.name = name
@@ -41,6 +42,7 @@ class VariableReplacementSecurityTest(SimpleTestCase):
         return node
 
     def _make_task(self):
+        """构造带组的任务替身。"""
         task = MagicMock()
         task.uuid = uuid.uuid4()
         task.group = MagicMock()
@@ -88,6 +90,7 @@ class TemplateInjectionTest(SimpleTestCase):
     """模板参数注入安全测试"""
 
     def _make_template(self, body, params_schema):
+        """构造未落库的命令模板对象。"""
         from src.apps.group.playbook.models import CommandTemplate
         tpl = CommandTemplate(body=body, params_schema=params_schema)
         return tpl
@@ -277,6 +280,7 @@ class ActionValidationSecurityTest(SimpleTestCase):
     """集群动作参数安全测试"""
 
     def _make_spec(self):
+        """构造覆盖多种参数类型的集群动作规格。"""
         return ClusterActionSpec(
             action_id='test.action',
             label='Test',
@@ -349,22 +353,30 @@ class DispatcherPendingOrderTest(SimpleTestCase):
         order = []
 
         class FakeGroupManager:
+            """记录节点命令通道事件的替身管理器。"""
+
             def __init__(self, _node_uuid):
+                """记录初始化的节点 UUID（无副作用）。"""
                 pass
 
             async def start(self, _data):
+                """记录 start 事件。"""
                 order.append('start')
 
             async def runtime(self, _data):
+                """记录 runtime 事件。"""
                 order.append('runtime')
 
             async def stdout_chunk(self, _data):
+                """记录输出分片事件。"""
                 order.append('chunk')
 
             async def stop(self, _data):
+                """记录 stop 事件。"""
                 order.append('stop')
 
         async def fake_stream(node_uuid, **kwargs):
+            """模拟一次完整成功的 run_shell 流。"""
             order.append('rpc')
             yield SimpleNamespace(
                 grpc_code=0,
@@ -400,16 +412,22 @@ class DispatcherPendingOrderTest(SimpleTestCase):
         events = []
 
         class FakeGroupManager:
+            """记录节点命令通道事件的替身管理器。"""
+
             def __init__(self, _node_uuid):
+                """记录初始化的节点 UUID（无副作用）。"""
                 pass
 
             async def start(self, _data):
+                """记录 start 事件。"""
                 events.append('start')
 
             async def stop(self, _data):
+                """记录 stop 事件。"""
                 events.append('stop')
 
         async def rejecting_stream(node_uuid, **kwargs):
+            """模拟网关背压拒绝的流式响应。"""
             events.append('rpc')
             raise GatewayRpcError(
                 'NODE_BACKPRESSURE_LIMIT_EXCEEDED',
@@ -439,6 +457,7 @@ class GroupCommandAsyncBoundaryTest(SimpleTestCase):
     """同步 ORM 目标解析不能直接运行在 CommandDispatcher 事件循环中。"""
 
     def test_group_resolution_runs_outside_event_loop(self):
+        """同步 ORM 目标解析在事件循环之外执行并携带权限要求。"""
         from src.apps.group.commandExecution.utils import group_command_util as module
 
         selection = SimpleNamespace(nodes=(), denied_count=0)
@@ -452,6 +471,7 @@ class GroupCommandAsyncBoundaryTest(SimpleTestCase):
             required_cluster_permission,
             required_node_permission,
         ):
+            """替身解析器：断言运行线程并记录权限要求。"""
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
@@ -462,10 +482,14 @@ class GroupCommandAsyncBoundaryTest(SimpleTestCase):
             raise AssertionError('group_resolver.resolve 运行在事件循环线程')
 
         class FakeDispatcher:
+            """记录构造参数并返回完成态结果的替身调度器。"""
+
             def __init__(self, _task, resolved_selection):
+                """保存已解析的目标选择。"""
                 self.selection = resolved_selection
 
             async def execute(self):
+                """返回完成态的执行结果。"""
                 return SimpleNamespace(
                     phase='completed',
                     succeeded=0,
@@ -627,12 +651,15 @@ class FederationDispatcherPolicyTest(SimpleTestCase):
         dispatcher = FederationDispatcher(federation, "echo fail")
 
         async def fake_verify_user_access(_user):
+            """跳过权限校验（聚焦中止策略）。"""
             return None
 
         async def fake_get_members():
+            """返回固定的联邦成员列表。"""
             return members
 
         async def fake_create_task(group, _user):
+            """为成员组建造 pending 态任务替身。"""
             return SimpleNamespace(
                 uuid=uuid.uuid4(),
                 group=group,
@@ -646,13 +673,17 @@ class FederationDispatcherPolicyTest(SimpleTestCase):
             )
 
         class FakeCommandDispatcher:
+            """总是返回失败终态的替身命令调度器。"""
+
             calls = 0
 
             def __init__(self, task, selection):
+                """保存任务与目标选择。"""
                 self.task = task
                 self.selection = selection
 
             async def execute(self):
+                """累加调用次数并返回 failed 结果。"""
                 FakeCommandDispatcher.calls += 1
                 return DispatchResult(
                     task_uuid=str(self.task.uuid),
@@ -684,6 +715,7 @@ class FederationDispatcherPolicyTest(SimpleTestCase):
         self.assertEqual(FakeCommandDispatcher.calls, 1)
 
     def test_on_failure_treats_a_member_exception_as_failure_before_node_counts_exist(self):
+        """成员在节点计数产生前异常时，on_failure 策略同样触发中止。"""
         from src.apps.group.commandExecution.services.federation_dispatcher import (
             FederationMemberResult,
             _should_abort_after_member,

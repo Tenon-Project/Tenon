@@ -1,3 +1,5 @@
+"""V2 集群文件分发派发链路的签名 RPC 与方法策略测试。"""
+
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,6 +22,8 @@ from src.tests.base import BaseTestCase
 
 @pytest.mark.security
 class FileSendV2DispatchSecurityTests(BaseTestCase):
+    """V2 文件分发派发的内部 RPC 与策略绑定验证。"""
+
     def test_dispatch_uses_signed_deploy_bundle_grpc_rpc(self):
         """V2 分发必须走签名保护的 FileService.DeployBundle 内部 gRPC RPC。"""
         group = self.create_group("secure-file-dispatch-group")
