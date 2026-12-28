@@ -1,3 +1,8 @@
+"""为本地代码部署播种面板管理员账户与系统状态。
+
+初始化本地 SQLite 面板数据库，创建或校验 admin 凭据文件，并同步
+系统状态，使本地 Gitea 代码部署具备可用的管理员入口。
+"""
 from __future__ import annotations
 
 import json
@@ -11,6 +16,17 @@ os.environ.setdefault('TENON_WORKER_MODE', 'disabled')
 
 
 def seed_local_admin(session_path, *, existing_user, seed_user):
+    """创建或校验本地 admin 凭据文件并播种管理员用户。
+
+    Args:
+        session_path: 凭据文件路径，不得为符号链接。
+        existing_user: 已存在的 admin 用户对象，不存在时为 None。
+        seed_user: 播种管理员用户的回调函数。
+
+    Raises:
+        RuntimeError: 凭据文件为符号链接、内容非法、与现有用户不一致，
+            或管理员已存在但凭据缺失时抛出。
+    """
     from src.util.passwordUtils import verify_password
 
     if session_path.is_symlink():
@@ -37,6 +53,11 @@ def seed_local_admin(session_path, *, existing_user, seed_user):
 
 
 def main() -> None:
+    """迁移本地数据库、播种管理员并同步系统状态。
+
+    Raises:
+        RuntimeError: 当前数据库并非本地面板数据库时拒绝播种并抛出。
+    """
     import django
     django.setup()
     from django.core.management import call_command

@@ -1,3 +1,4 @@
+"""Webhook 投递 E2E 使用的轻量面板设置，使用内存缓存与通道层。"""
 import os
 
 if os.environ.get("SM_E2E_SQLITE_PATH"):

@@ -29,6 +29,7 @@ GITEA_RUNTIME_SECRET_NAMES = GITEA_SECRET_NAMES - {
 
 
 def test_background_services_include_gitea_dependencies_and_isolated_networks():
+    """校验后台服务包含 Gitea 可选依赖并接入隔离网络。"""
     # Gitea 已退为纯代码后端：存储核算链路移除后，后台服务不再硬依赖它
     # （gitea 为可选依赖，缺失时插件注册 provider 失败但宿主照常启动）。
     expected_dependencies = {
@@ -66,6 +67,7 @@ def test_background_services_include_gitea_dependencies_and_isolated_networks():
 
 
 def test_django_readiness_waits_for_redis_and_checks_critical_dependencies():
+    """校验 Django 就绪等待 Redis 健康并检查关键依赖。"""
     expected_redis_healthcheck = ["CMD", "redis-cli", "ping"]
     expected_django_healthcheck = (
         "import urllib.request; response = urllib.request.urlopen("
@@ -88,10 +90,26 @@ def test_django_readiness_waits_for_redis_and_checks_critical_dependencies():
 
 
 def _compose(filename: str) -> dict:
+    """读取并解析指定的 docker-compose YAML 文件。
+
+    Args:
+        filename: compose 文件名。
+
+    Returns:
+        解析后的 compose 配置字典。
+    """
     return yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
 
 
 def _service_secret_names(service: dict) -> set[str]:
+    """提取单个服务挂载的密钥名称集合。
+
+    Args:
+        service: compose 服务定义字典。
+
+    Returns:
+        该服务挂载的密钥名称集合。
+    """
     names: set[str] = set()
     for value in service.get("secrets", []):
         if isinstance(value, str):
@@ -102,6 +120,7 @@ def _service_secret_names(service: dict) -> set[str]:
 
 
 def test_x86_gitea_is_private_pinned_and_health_checked():
+    """校验 x86 Gitea 为私有、镜像锁定且带健康检查。"""
     compose = _compose("docker-compose.yml")
     service = compose["services"]["gitea"]
 
@@ -117,6 +136,7 @@ def test_x86_gitea_is_private_pinned_and_health_checked():
 
 
 def test_gitea_has_separate_database_storage_and_initializers():
+    """校验 Gitea 拥有独立的数据库、存储与初始化服务。"""
     compose = _compose("docker-compose.yml")
     services = compose["services"]
 
@@ -128,6 +148,7 @@ def test_gitea_has_separate_database_storage_and_initializers():
 
 
 def test_reverse_proxy_authentication_isolated_from_untrusted_backend_services():
+    """校验反向代理认证与不可信后端服务在网络层面隔离。"""
     compose = _compose("docker-compose.yml")
     services = compose["services"]
 
@@ -148,6 +169,7 @@ def test_reverse_proxy_authentication_isolated_from_untrusted_backend_services()
 
 
 def test_nginx_and_gitea_share_one_configurable_public_domain():
+    """校验 nginx 与 Gitea 共享同一个可配置的公共域名。"""
     for filename in ("docker-compose.yml", "docker-compose.loongarch.yml"):
         services = _compose(filename)["services"]
         assert services["gitea"]["environment"]["GITEA_DOMAIN"] == "${GITEA_DOMAIN:-git.panel.example.com}"
@@ -160,6 +182,7 @@ def test_nginx_and_gitea_share_one_configurable_public_domain():
 
 
 def test_path_style_uses_panel_domain_and_gitea_base_path_for_root_url_defaults():
+    """校验路径样式以面板域名与 Gitea 基路径构造根 URL 默认值。"""
     entrypoint = (PLUGIN_ROOT / "deploy/gitea/entrypoint.sh").read_text(
         encoding="utf-8"
     )
@@ -184,6 +207,7 @@ def test_path_style_uses_panel_domain_and_gitea_base_path_for_root_url_defaults(
 
 
 def test_nginx_stream_is_the_only_public_gitea_ssh_entrypoint():
+    """校验 nginx stream 是唯一的公共 Gitea SSH 入口。"""
     nginx_config = (ROOT / "deploy" / "nginx" / "nginx.conf").read_text(encoding="utf-8")
     entrypoint = (ROOT / "deploy" / "nginx" / "entrypoint.sh").read_text(encoding="utf-8")
 
@@ -208,6 +232,7 @@ def test_nginx_stream_is_the_only_public_gitea_ssh_entrypoint():
 
 
 def test_gitea_direct_s3_endpoint_and_nginx_s3_domain_are_configurable_together():
+    """校验 Gitea 直连 S3 端点与 nginx S3 域名可协同配置。"""
     for filename in ("docker-compose.yml", "docker-compose.loongarch.yml"):
         services = _compose(filename)["services"]
         gitea = services["gitea"]["environment"]
@@ -225,6 +250,7 @@ def test_gitea_direct_s3_endpoint_and_nginx_s3_domain_are_configurable_together(
 
 
 def test_gitea_uses_only_file_backed_declared_secrets():
+    """校验 Gitea 仅使用文件型且已声明的密钥。"""
     compose = _compose("docker-compose.yml")
 
     assert GITEA_SECRET_NAMES <= set(compose["secrets"])
@@ -241,6 +267,7 @@ def test_gitea_uses_only_file_backed_declared_secrets():
 
 
 def test_gitea_operations_require_a_volume_backed_maintenance_lease():
+    """校验 Gitea 运维操作需要卷承载的维护租约。"""
     entrypoint = (PLUGIN_ROOT / "deploy/gitea/entrypoint.sh").read_text(encoding="utf-8")
     maintenance = (PLUGIN_ROOT / "deploy/gitea/maintenance.sh").read_text(encoding="utf-8")
 
@@ -278,6 +305,7 @@ def test_gitea_operations_require_a_volume_backed_maintenance_lease():
 
 
 def test_loongarch_requires_an_explicit_controlled_gitea_image():
+    """校验 LoongArch 平台要求显式受控的 Gitea 镜像。"""
     compose = _compose("docker-compose.loongarch.yml")
     service = compose["services"]["gitea"]
 
@@ -289,6 +317,7 @@ def test_loongarch_requires_an_explicit_controlled_gitea_image():
 
 
 def test_gitea_entrypoint_is_atomic_and_reads_docker_secrets():
+    """校验 Gitea 入口脚本原子写入并从 Docker Secret 读取密钥。"""
     script = (PLUGIN_ROOT / "deploy/gitea/entrypoint.sh").read_text(encoding="utf-8")
 
     assert "umask 077" in script
@@ -322,15 +351,17 @@ def test_gitea_entrypoint_is_atomic_and_reads_docker_secrets():
 
 
 def test_gitea_attachment_storage_has_an_explicit_s3_prefix():
+    """校验 Gitea 附件存储使用显式的 S3 对象前缀。"""
     script = (PLUGIN_ROOT / "deploy/gitea/entrypoint.sh").read_text(encoding="utf-8")
 
-    # Gitea 1.26 reads the connection from [storage]; [attachment] only
-    # overrides the object prefix so it does not silently fall back to local disk.
+    # Gitea 1.26 从 [storage] 读取连接；[attachment] 仅覆盖对象前缀，
+    # 从而避免其静默回退到本地磁盘。
     assert "printf '\\n[attachment]\\n'" in script
     assert "MINIO_BASE_PATH = attachments/" in script
 
 
 def test_secret_generator_refuses_implicit_overwrite_and_uses_mode_0600():
+    """校验密钥生成器拒绝隐式覆盖并以 0600 权限写入。"""
     script = (PLUGIN_ROOT / "scripts/generate_gitea_secrets.sh").read_text(encoding="utf-8")
 
     assert "--force" in script
@@ -342,6 +373,7 @@ def test_secret_generator_refuses_implicit_overwrite_and_uses_mode_0600():
 
 
 def test_s3_runtime_policy_cannot_access_backup_bucket():
+    """校验 S3 运行时策略无法访问备份桶。"""
     policy = json.loads(
         (PLUGIN_ROOT / "deploy/gitea/minio-runtime-policy.json").read_text(encoding="utf-8")
     )
@@ -353,6 +385,7 @@ def test_s3_runtime_policy_cannot_access_backup_bucket():
 
 
 def test_s3_backup_policy_cannot_mutate_runtime_bucket():
+    """校验 S3 备份策略无法变更运行时桶。"""
     policy = json.loads(
         (PLUGIN_ROOT / "deploy/gitea/minio-backup-policy.json").read_text(encoding="utf-8")
     )
@@ -364,6 +397,7 @@ def test_s3_backup_policy_cannot_mutate_runtime_bucket():
 
 
 def test_restore_and_inventory_identities_keep_backup_reads_and_live_version_listing_separate():
+    """校验恢复与清单身份将备份读取与在线版本列举相互分离。"""
     restore_policy = json.loads(
         (PLUGIN_ROOT / "deploy/gitea/minio-restore-policy.json").read_text(encoding="utf-8")
     )
@@ -402,6 +436,7 @@ def test_restore_and_inventory_identities_keep_backup_reads_and_live_version_lis
 
 
 def test_lfs_verify_identity_can_read_only_the_lfs_object_prefix():
+    """校验 LFS 校验身份仅能读取 LFS 对象前缀。"""
     policy = json.loads(
         (PLUGIN_ROOT / "deploy/gitea/minio-lfs-verify-policy.json").read_text(encoding="utf-8")
     )
@@ -414,6 +449,7 @@ def test_lfs_verify_identity_can_read_only_the_lfs_object_prefix():
 
 
 def test_gitea_backup_utility_uses_pinned_clients_compatible_with_x86_database():
+    """校验 Gitea 备份工具使用与 x86 数据库兼容的锁定客户端。"""
     dockerfile = (PLUGIN_ROOT / "deploy/gitea/backup.Dockerfile").read_text(encoding="utf-8")
 
     assert "rustfs/rc:v0.1.37@sha256:" in dockerfile
@@ -425,6 +461,7 @@ def test_gitea_backup_utility_uses_pinned_clients_compatible_with_x86_database()
 
 
 def test_init_scripts_are_idempotent_and_do_not_log_secret_values():
+    """校验初始化脚本幂等且不记录密钥值。"""
     db_script = (PLUGIN_ROOT / "deploy/gitea/init-db.sh").read_text(encoding="utf-8")
     s3_script = (PLUGIN_ROOT / "deploy/gitea/init-minio.sh").read_text(encoding="utf-8")
 
@@ -467,6 +504,7 @@ def test_gitea_minio_init_mounts_every_policy_its_script_references():
 
 
 def test_foundation_e2e_cleanup_removes_root_owned_test_secrets():
+    """校验基础 E2E 清理会移除 root 所属的测试密钥。"""
     script = (PLUGIN_ROOT / "tests/e2e/gitea_foundation_e2e.sh").read_text(encoding="utf-8")
 
     assert '--network none' in script

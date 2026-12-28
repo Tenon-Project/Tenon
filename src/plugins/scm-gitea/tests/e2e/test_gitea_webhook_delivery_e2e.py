@@ -1,3 +1,4 @@
+"""真实 Gitea Webhook 投递的端到端测试入口。"""
 from __future__ import annotations
 
 import os
@@ -15,7 +16,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_real_gitea_push_updates_binding_and_rejects_invalid_delivery() -> None:
-    """A real Gitea push must reach the signed scm-gitea HTTP route."""
+    """真实 Gitea 推送必须到达已签名的 scm-gitea HTTP 路由。"""
     runner = Path(__file__).with_name("run_gitea_webhook_delivery_e2e.py")
     completed = subprocess.run(
         (sys.executable, str(runner)),

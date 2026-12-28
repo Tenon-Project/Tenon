@@ -1,3 +1,4 @@
+"""本地代码部署栈的卷隔离、代理鉴权与播种安全测试。"""
 from src.tests.plugin_modules import plugin_paths_for
 from pathlib import Path
 import importlib.util
@@ -13,6 +14,7 @@ ROOT = plugin_paths_for(__file__).root
 
 
 def test_local_stack_does_not_reuse_volumes_or_publish_raw_data_services():
+    """校验本地栈不复用卷、不发布原始数据服务端口。"""
     stack = yaml.safe_load((ROOT / 'deploy/local/compose.yml').read_text())
     assert stack['name'] == 'tenon-code-local'
     assert all(not definition.get('external') and not definition.get('name')
@@ -37,6 +39,7 @@ def test_local_stack_does_not_reuse_volumes_or_publish_raw_data_services():
 
 
 def test_local_proxy_keeps_panel_bearer_out_of_git_and_clears_identity_headers():
+    """校验本地代理将面板 Bearer 隔离于 Git 之外并清除身份头。"""
     proxy = (ROOT / 'deploy/local/nginx.conf').read_text()
     assert "proxy_set_header X-WEBAUTH-USER '';" in proxy
     assert "proxy_set_header X-WEBAUTH-EMAIL '';" in proxy
@@ -56,6 +59,7 @@ def test_local_proxy_keeps_panel_bearer_out_of_git_and_clears_identity_headers()
 
 
 def test_local_seed_refuses_other_database_paths():
+    """校验本地播种脚本拒绝非本地数据库路径。"""
     script = (ROOT / 'tests/e2e/seed_local_code_panel.py').read_text()
     assert "Path(settings.DATABASES['default']['NAME']).resolve() != expected_database.resolve()" in script
     assert 'os.O_EXCL' in script
@@ -67,6 +71,7 @@ def test_local_seed_refuses_other_database_paths():
     ('192.168.1.35', 403), ('198.18.0.1', 403), ('', 403), ('localhost', 403)])
 @pytest.mark.parametrize('transport,path', [('http', '/api/install/status'), ('http', '/api/events/stream'), ('websocket', '/ws/control')])
 def test_local_panel_only_accepts_loopback_socket_peers(remote, expected, transport, path):
+    """校验本地面板仅接受回环套接字对端，拒绝伪造转发头。"""
     spec = importlib.util.spec_from_file_location('local_code_access', ROOT / 'tests/e2e/gitea_local_access.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -93,6 +98,11 @@ def test_local_panel_only_accepts_loopback_socket_peers(remote, expected, transp
 
 
 def _seed_module():
+    """按文件路径加载本地播种脚本模块。
+
+    Returns:
+        加载后的 seed_local_code_panel 模块对象。
+    """
     spec = importlib.util.spec_from_file_location('seed_code_panel', ROOT / 'tests/e2e/seed_local_code_panel.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -100,10 +110,12 @@ def _seed_module():
 
 
 def test_local_seed_recovers_file_before_account_creation(tmp_path):
+    """校验本地播种在账户创建前先恢复凭据文件。"""
     module, calls = _seed_module(), []
     path = tmp_path / 'session.json.local'
 
     def crash(**kwargs):
+        """模拟数据库失败并记录调用参数。"""
         calls.append(kwargs)
         raise RuntimeError('simulated database failure')
 
@@ -116,6 +128,7 @@ def test_local_seed_recovers_file_before_account_creation(tmp_path):
 
 
 def test_local_seed_write_failure_never_creates_account(tmp_path, monkeypatch):
+    """校验本地播种写入失败时绝不创建账户。"""
     module, calls = _seed_module(), []
     monkeypatch.setattr(module.json, 'dump', lambda *args: (_ for _ in ()).throw(OSError('disk full')))
     with pytest.raises(OSError, match='disk full'):
@@ -124,6 +137,7 @@ def test_local_seed_write_failure_never_creates_account(tmp_path, monkeypatch):
 
 
 def test_local_seed_refuses_to_invent_credentials_for_existing_account(tmp_path):
+    """校验本地播种拒绝为已有账户凭空发明凭据。"""
     module, calls = _seed_module(), []
     path = tmp_path / 'session.json.local'
     existing = SimpleNamespace(password='stored', passwordSalt='salt')
@@ -133,6 +147,7 @@ def test_local_seed_refuses_to_invent_credentials_for_existing_account(tmp_path)
 
 
 def test_local_seed_checks_saved_password_before_resuming(tmp_path):
+    """校验本地播种在恢复前先校验已保存的口令。"""
     from src.util.passwordUtils import encrypt_password
     module, calls = _seed_module(), []
     path = tmp_path / 'session.json.local'

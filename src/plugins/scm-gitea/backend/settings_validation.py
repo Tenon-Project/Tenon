@@ -1,3 +1,8 @@
+"""Gitea 公共入口设置的请求校验。
+
+校验公共 URL、SSH 域名与端口、known_hosts 主机公钥等候选值，
+确保其结构与取值合法后再交由上层应用。
+"""
 from __future__ import annotations
 
 import re
@@ -15,6 +20,19 @@ _REQUEST_FIELDS = frozenset({"values", "changed_keys", "actor_user_id"})
 
 
 def validate_public_endpoint_settings(value: object) -> dict[str, bool]:
+    """校验 Gitea 公共入口设置请求的结构与取值。
+
+    Args:
+        value: 待校验的请求对象，须为仅含 values、changed_keys 与
+            actor_user_id 三个字段的映射。
+
+    Returns:
+        校验通过时返回 {"valid": True}。
+
+    Raises:
+        ValueError: 请求字段、公共 URL、SSH 域名/端口、操作者或
+            known_hosts 主机公钥不合法时抛出。
+    """
     if not isinstance(value, Mapping) or set(value) != _REQUEST_FIELDS:
         raise ValueError("Gitea 公共入口设置验证请求无效")
     values = value["values"]

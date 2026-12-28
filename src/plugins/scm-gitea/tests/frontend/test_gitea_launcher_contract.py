@@ -1,3 +1,4 @@
+"""Gitea 启动器前端契约测试，校验 SSO 跳转与状态处理规范。"""
 from __future__ import annotations
 from src.tests.plugin_modules import plugin_paths_for
 
@@ -9,6 +10,7 @@ FRONTEND = PLUGIN_ROOT / "frontend"
 
 
 def test_gitea_launcher_uses_the_scoped_client_and_form_post_sso() -> None:
+    """校验启动器使用受限客户端并以表单 POST 完成 SSO 跳转。"""
     page = (FRONTEND / "GiteaLauncher.vue").read_text(encoding="utf-8")
     api = (FRONTEND / "composables/useGiteaApi.ts").read_text(encoding="utf-8")
     sso = (FRONTEND / "composables/giteaSso.ts").read_text(encoding="utf-8")
@@ -47,6 +49,7 @@ def test_gitea_launcher_uses_the_scoped_client_and_form_post_sso() -> None:
 
 
 def test_gitea_launcher_has_loading_error_retry_and_responsive_states() -> None:
+    """校验启动器具备加载、错误、重试与响应式状态。"""
     page = (FRONTEND / "GiteaLauncher.vue").read_text(encoding="utf-8")
 
     assert "onMounted(openGitea)" in page

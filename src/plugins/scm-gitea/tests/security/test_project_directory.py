@@ -1,3 +1,4 @@
+"""项目目录服务的所有者过滤、调用范围与分页安全测试。"""
 from src.tests.plugin_modules import plugin_paths_for
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,11 @@ from src.plugin_sdk.testing import FakeHost
 
 
 def store():
+    """构造基于 FakeHost 的数据仓库与 GiteaObjectMapping 仓储。
+
+    Returns:
+        (ScmDataRepository 实例, GiteaObjectMapping 仓储) 二元组。
+    """
     from backend.repositories import ScmDataRepository
 
     definition = next(row for row in yaml.safe_load((plugin_paths_for(__file__).root / 'plugin.yaml').read_text())['database_models']
@@ -27,6 +33,7 @@ def store():
 
 
 def test_directory_filters_owner_and_invocation_scope_before_pagination(monkeypatch):
+    """校验目录在分页前先按所有者与调用范围过滤。"""
     from backend.services import project_directory as module
 
     repository, mappings = store()
@@ -43,6 +50,7 @@ def test_directory_filters_owner_and_invocation_scope_before_pagination(monkeypa
 
 
 def test_directory_covers_multiple_pages_without_workspace_records(monkeypatch):
+    """校验目录可跨多页覆盖记录且各页互不重叠。"""
     from backend.services import project_directory as module
 
     repository, mappings = store()
@@ -61,6 +69,7 @@ def test_directory_covers_multiple_pages_without_workspace_records(monkeypatch):
 
 @pytest.mark.parametrize('payload', [{}, {'page': True}, {'page': 0}, {'page': 2001}, {'page': '1'}, {'page': 1, 'owner_plugin_id': 'another-provider'}])
 def test_directory_rejects_malformed_and_owner_spoofing_requests(payload):
+    """校验目录拒绝畸形分页与伪造所有者的请求。"""
     from backend.services.project_directory import project_directory
 
     with pytest.raises(ValueError):
@@ -69,6 +78,7 @@ def test_directory_rejects_malformed_and_owner_spoofing_requests(payload):
 
 @pytest.mark.parametrize('caller', ['', 'system', 'scm-gitea', None, 'invalid/caller'])
 def test_directory_requires_a_trusted_plugin_caller(caller):
+    """校验目录要求受信任的插件调用方。"""
     from backend.services.project_directory import project_directory
 
     with pytest.raises(PermissionError):
@@ -76,6 +86,7 @@ def test_directory_requires_a_trusted_plugin_caller(caller):
 
 
 def test_directory_rejects_out_of_scope_or_partial_results(monkeypatch):
+    """校验目录拒绝越界或部分匹配的结果集。"""
     from backend.services import project_directory as module
 
     project, other = str(uuid4()), str(uuid4())

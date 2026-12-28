@@ -1,3 +1,4 @@
+"""本地 E2E 使用的面板 Django 设置，指向本地 SQLite 与 Redis。"""
 import os
 from pathlib import Path
 

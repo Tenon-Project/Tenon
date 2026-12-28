@@ -1,3 +1,4 @@
+"""Provider bootstrap 客户端的出口固定与凭据脱敏安全测试。"""
 from __future__ import annotations
 
 import base64
@@ -6,16 +7,20 @@ import pytest
 
 
 def test_basic_bootstrap_client_uses_fixed_egress_and_redacts_upstream_errors():
+    """校验基础 bootstrap 客户端使用固定出口并对上游错误脱敏。"""
     from backend.client import GiteaApiError
     from backend.services.bootstrap import GiteaBasicClient
 
     calls = []
 
     class Response:
+        """模拟 Gitea 返回 403 的固定响应桩。"""
+
         status_code = 403
 
         @staticmethod
         def json():
+            """返回固定的拒绝响应体，用于验证错误信息脱敏。"""
             return {"message": "denied admin-password-must-not-leak"}
 
     client = GiteaBasicClient(
@@ -53,6 +58,7 @@ def test_basic_bootstrap_client_uses_fixed_egress_and_redacts_upstream_errors():
     ),
 )
 def test_basic_bootstrap_client_rejects_cross_host_and_traversal(path):
+    """校验基础 bootstrap 客户端拒绝跨主机与路径穿越请求。"""
     from backend.services.bootstrap import GiteaBasicClient
 
     client = GiteaBasicClient(

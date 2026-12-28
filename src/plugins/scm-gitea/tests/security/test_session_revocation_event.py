@@ -1,3 +1,4 @@
+"""会话撤销事件的宿主契约解析与插件消费安全测试。"""
 from __future__ import annotations
 from src.tests.plugin_modules import plugin_paths_for
 
@@ -12,6 +13,11 @@ EVENT_ID = "7bb3794a-9f57-48a0-95cc-3be89b70fb86"
 
 
 def _payload():
+    """构造合法的会话撤销事件载荷字典。
+
+    Returns:
+        含固定 schema、event_id、user_id、reason 与 occurred_at 的载荷。
+    """
     return {
         "schema_version": 1,
         "event_id": EVENT_ID,
@@ -22,10 +28,21 @@ def _payload():
 
 
 def _event(payload=None, *, source="system", name="identity.user_sessions_revoked"):
+    """构造指定来源与名称的插件事件对象。
+
+    Args:
+        payload: 事件载荷，缺省时使用 _payload()。
+        source: 来源插件标识。
+        name: 事件名称。
+
+    Returns:
+        对应的 PluginEvent 实例。
+    """
     return PluginEvent(name=name, data=payload or _payload(), source_plugin=source)
 
 
 def test_session_revocation_event_parses_exact_host_contract():
+    """校验会话撤销事件精确解析宿主契约字段。"""
     from backend.services.session_revocation import UserSessionsRevokedEvent
 
     parsed = UserSessionsRevokedEvent.parse(_event())
@@ -54,6 +71,7 @@ def test_session_revocation_event_parses_exact_host_contract():
     ],
 )
 def test_session_revocation_event_rejects_unknown_missing_or_malformed_fields(mutate):
+    """校验会话撤销事件拒绝未知、缺失或畸形的字段。"""
     from backend.services.session_revocation import UserSessionsRevokedEvent
 
     payload = deepcopy(_payload())
@@ -63,6 +81,7 @@ def test_session_revocation_event_rejects_unknown_missing_or_malformed_fields(mu
 
 
 def test_session_revocation_event_rejects_spoofed_source_and_wrong_name():
+    """校验会话撤销事件拒绝伪造来源与错误事件名。"""
     from backend.services.session_revocation import UserSessionsRevokedEvent
 
     with pytest.raises(PermissionError, match="source"):
@@ -72,6 +91,7 @@ def test_session_revocation_event_rejects_spoofed_source_and_wrong_name():
 
 
 def test_plugin_consumer_revokes_all_assertions_and_propagates_failure(monkeypatch):
+    """校验插件消费者撤销全部断言并向上传播失败。"""
     import backend
     from backend.services.session_revocation import UserSessionsRevokedEvent
 
@@ -108,6 +128,7 @@ def test_plugin_consumer_revokes_all_assertions_and_propagates_failure(monkeypat
 
 
 def test_sso_service_user_revocation_is_idempotent_and_rejects_coercion():
+    """校验 SSO 服务的用户撤销幂等且拒绝类型强转。"""
     from backend.services.sso import GiteaSsoService
 
     calls = []
@@ -135,6 +156,7 @@ def test_sso_service_user_revocation_is_idempotent_and_rejects_coercion():
 
 
 def test_manifest_declares_neutral_revocation_subscription_and_permission():
+    """校验清单声明中性的撤销订阅与权限。"""
     import django
     from pathlib import Path
 
@@ -168,6 +190,7 @@ def test_manifest_declares_neutral_revocation_subscription_and_permission():
 
 @pytest.mark.django_db(transaction=True)
 def test_durable_host_dispatch_reaches_plugin_consumer_end_to_end(monkeypatch):
+    """校验持久化宿主派发端到端抵达插件消费者。"""
     import uuid
     from datetime import timedelta
 

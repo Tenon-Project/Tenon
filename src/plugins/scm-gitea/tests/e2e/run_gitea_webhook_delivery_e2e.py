@@ -1,3 +1,9 @@
+"""真实 Gitea Webhook 投递的端到端编排脚本。
+
+在临时 Docker 网络中拉起 Gitea、面板与中继容器，创建仓库并推送一次
+真实提交，验证 Webhook 经签名路由更新仓库绑定、重复投递幂等、伪造
+签名被拒绝，最后在退出时清理全部容器与网络。
+"""
 from __future__ import annotations
 
 import base64
@@ -24,6 +30,18 @@ GITEA_IMAGE = "gitea/gitea:1.26.4"
 
 
 def _docker(*args: str, timeout: int = 120) -> str:
+    """执行 docker 子命令并返回标准输出。
+
+    Args:
+        *args: 传给 docker 的参数序列。
+        timeout: 子命令超时秒数。
+
+    Returns:
+        去除首尾空白后的标准输出。
+
+    Raises:
+        RuntimeError: docker 命令返回非零退出码时抛出。
+    """
     completed = subprocess.run(
         ("docker", *args),
         check=False,
@@ -43,6 +61,11 @@ def _docker(*args: str, timeout: int = 120) -> str:
 
 
 def _free_port() -> int:
+    """申请一个当前未被占用的回环端口。
+
+    Returns:
+        可用的端口号。
+    """
     import socket
 
     with socket.socket() as listener:
@@ -51,6 +74,19 @@ def _free_port() -> int:
 
 
 def _wait_until(predicate, *, timeout: float, label: str):
+    """轮询断言直到其返回真值或超时。
+
+    Args:
+        predicate: 无参断言函数，返回真值时结束等待。
+        timeout: 最长等待秒数。
+        label: 等待目标的描述，用于超时信息。
+
+    Returns:
+        断言函数返回的真值。
+
+    Raises:
+        TimeoutError: 在超时内断言始终未返回真值时抛出。
+    """
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:
@@ -58,7 +94,7 @@ def _wait_until(predicate, *, timeout: float, label: str):
             value = predicate()
             if value:
                 return value
-        except Exception as error:  # Keep transient startup errors for timeout diagnostics.
+        except Exception as error:  # 保留启动期的瞬时错误，供超时诊断使用。
             last_error = error
         time.sleep(0.25)
     detail = f": {last_error}" if last_error else ""
@@ -73,6 +109,18 @@ def _http_request(
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
 ) -> tuple[int, bytes, dict[str, str]]:
+    """向本地端口发起一次原始 HTTP 请求。
+
+    Args:
+        port: 目标端口。
+        path: 请求路径。
+        method: HTTP 方法。
+        body: 原始请求体字节，可为 None。
+        headers: 请求头字典，可为 None。
+
+    Returns:
+        (状态码, 响应体字节, 小写键响应头字典) 三元组。
+    """
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
     request_headers = dict(headers or {})
     if body is not None and not any(
@@ -99,6 +147,21 @@ def _http_json(
     body: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, object], dict[str, str]]:
+    """发起 HTTP 请求并把 JSON 响应体解析为字典。
+
+    Args:
+        port: 目标端口。
+        path: 请求路径。
+        method: HTTP 方法。
+        body: 待序列化为 JSON 的请求体字典，可为 None。
+        headers: 请求头字典，可为 None。
+
+    Returns:
+        (状态码, 解析后的响应字典, 小写键响应头字典) 三元组。
+
+    Raises:
+        RuntimeError: 响应体不是 JSON 对象时抛出。
+    """
     payload = None if body is None else json.dumps(body).encode("utf-8")
     request_headers = {"Accept": "application/json", **(headers or {})}
     if payload is not None:
@@ -117,6 +180,19 @@ def _http_json(
 
 
 def _run_git(arguments: tuple[str, ...], *, cwd: Path, token: str) -> str:
+    """在指定目录执行 git 子命令并返回标准输出。
+
+    Args:
+        arguments: 传给 git 的参数序列。
+        cwd: 命令执行目录。
+        token: 用于在错误信息中脱敏的访问令牌。
+
+    Returns:
+        去除首尾空白后的标准输出。
+
+    Raises:
+        RuntimeError: git 命令返回非零退出码时抛出，错误信息中的令牌已脱敏。
+    """
     completed = subprocess.run(
         ("git", *arguments),
         cwd=cwd,
@@ -135,6 +211,18 @@ def _run_git(arguments: tuple[str, ...], *, cwd: Path, token: str) -> str:
 
 
 def _binding_snapshot(database_path: Path, repository_id: int) -> tuple[str, int, int]:
+    """以只读方式读取仓库绑定的最近提交、版本与投递计数。
+
+    Args:
+        database_path: 面板 SQLite 数据库路径。
+        repository_id: Gitea 仓库 ID。
+
+    Returns:
+        (最近提交 SHA, 绑定版本号, 投递记录数) 三元组。
+
+    Raises:
+        LookupError: 仓库绑定记录缺失时抛出。
+    """
     connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
     try:
         binding = connection.execute(
@@ -155,6 +243,17 @@ def _binding_snapshot(database_path: Path, repository_id: int) -> tuple[str, int
 
 
 def _read_capture(capture_path: Path) -> dict[str, object]:
+    """读取中继捕获文件并解析为字典。
+
+    Args:
+        capture_path: 捕获文件路径。
+
+    Returns:
+        捕获内容字典。
+
+    Raises:
+        RuntimeError: 捕获内容不是 JSON 对象时抛出。
+    """
     data = json.loads(capture_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise RuntimeError("Gitea relay capture is invalid")
@@ -162,6 +261,18 @@ def _read_capture(capture_path: Path) -> dict[str, object]:
 
 
 def _hook_task(database_path: Path, hook_id: int) -> tuple[str, str, int, int, str]:
+    """以只读方式读取 Gitea 最近一次 hook 任务记录。
+
+    Args:
+        database_path: Gitea SQLite 数据库路径。
+        hook_id: Webhook 钩子 ID。
+
+    Returns:
+        (投递 UUID, 事件类型, 是否已投递, 是否成功, 载荷内容) 五元组。
+
+    Raises:
+        LookupError: Gitea 未持久化 hook 任务时抛出。
+    """
     connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
     try:
         row = connection.execute(
@@ -177,6 +288,14 @@ def _hook_task(database_path: Path, hook_id: int) -> tuple[str, str, int, int, s
 
 
 def _container_logs(name: str) -> str:
+    """读取指定容器的日志尾部用于诊断。
+
+    Args:
+        name: 容器名称。
+
+    Returns:
+        容器标准输出的最后 8000 字符。
+    """
     completed = subprocess.run(
         ("docker", "logs", name),
         check=False,
@@ -190,6 +309,15 @@ def _container_logs(name: str) -> str:
 
 
 def main() -> None:
+    """编排完整的 Webhook 投递端到端流程。
+
+    拉起 Gitea、面板与中继容器，创建仓库并推送真实提交，验证绑定更新、
+    重复投递幂等与伪造签名拒绝；无论成功与否都在 finally 中清理容器与网络。
+
+    Raises:
+        RuntimeError: 任一外部步骤（容器、令牌、仓库、Webhook、断言）失败时抛出。
+        TimeoutError: 等待投递或捕获超时时抛出。
+    """
     suffix = uuid.uuid4().hex[:12]
     network = f"sm-scm-gitea-webhook-{suffix}"
     gitea = f"{network}-gitea"

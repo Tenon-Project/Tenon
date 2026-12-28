@@ -1,8 +1,24 @@
+"""归一化 RustFS 桶清单响应为逐行 JSON 输出。
+
+从标准读取 RustFS 桶清单文档，校验其结构后把每个对象转换为
+统一的紧凑 JSON 行输出，供下游部署流程消费。
+"""
 import json
 import sys
 
 
 def normalize_item(item):
+    """校验并归一化单条 RustFS 清单对象。
+
+    Args:
+        item: 待归一化的清单对象字典。
+
+    Returns:
+        字段名统一为驼峰式的归一化对象字典。
+
+    Raises:
+        SystemExit: 对象缺失、类型非法或字段格式错误时退出。
+    """
     if not isinstance(item, dict):
         raise SystemExit("RustFS inventory item is malformed")
     key = item.get("key")
@@ -33,6 +49,11 @@ def normalize_item(item):
 
 
 def main():
+    """从标准输入读取清单文档并逐条归一化输出。
+
+    Raises:
+        SystemExit: 输入不是合法 JSON、模式不符或清单被截断时退出。
+    """
     try:
         document = json.load(sys.stdin)
     except json.JSONDecodeError as error:

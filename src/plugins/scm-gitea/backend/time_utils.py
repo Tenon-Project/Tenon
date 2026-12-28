@@ -1,3 +1,4 @@
+"""插件持久化层时间值的 UTC 归一化工具。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -8,6 +9,16 @@ def coerce_persisted_utc_datetime(value: object, *, field: str) -> datetime:
 
     当前 SQLite 路径沿用项目的 UTC-naive 持久化约定；因此无偏移 datetime
     与无偏移 ISO 字符串都按 UTC 解释，而不是按本地时区重解释。
+
+    Args:
+        value: 持久化的时间值，可为 datetime 或 ISO 字符串。
+        field: 字段名称，用于错误信息。
+
+    Returns:
+        带 UTC 时区的 datetime 对象。
+
+    Raises:
+        ValueError: 值为空、无法解析为 datetime 时抛出。
     """
     if isinstance(value, datetime):
         parsed = value

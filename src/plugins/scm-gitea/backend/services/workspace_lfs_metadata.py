@@ -13,12 +13,40 @@ _MEDIA = "application/vnd.git-lfs+json"
 
 
 def _valid_pointer(pointer):
+    """校验单个 LFS 指针结构是否合法。
+
+    Args:
+        pointer: 待校验的 LFS 指针对象。
+
+    Returns:
+        指针合法返回 True，否则返回 False。
+    """
     return (type(pointer) is dict and set(pointer) == {"oid", "size"} and type(pointer["oid"]) is str
             and bool(_OID.fullmatch(pointer["oid"])) and type(pointer["size"]) is int and 0 <= pointer["size"] < 2**63)
 
 
 def workspace_lfs_metadata(*, request, base_url, repository, project_id, username, operation, metadata):
-    """仅向 Gitea 已授权仓库的两个小型 POST API 发起实际用户请求。"""
+    """仅向 Gitea 已授权仓库的两个小型 POST API 发起实际用户请求。
+
+    支持 verify、download、upload 三种 LFS 操作，校验元数据结构后
+    以受限用户身份请求 Gitea 的 LFS 端点，且永不返回原生链接或凭据。
+
+    Args:
+        request: 底层 HTTP 请求函数，接收方法、URL 与选项。
+        base_url: Gitea API 基址，缺省时使用默认值。
+        repository: 仓库信息字典，需含 organization_name 与 repository_name。
+        project_id: 项目标识，用于推导稳定的组织名。
+        username: 已授权的原生 Gitea 用户名，作为 X-WEBAUTH-USER 传递。
+        operation: LFS 操作类型，取值 verify、download 或 upload。
+        metadata: LFS 元数据，verify 为指针，其余为批量对象请求。
+
+    Returns:
+        verify 返回 {"verified": True}；其余返回 {"objects": [...]} 对象列表。
+
+    Raises:
+        ValueError: 元数据、指针、批量请求或 Gitea 响应不合法时抛出。
+        PermissionError: 仓库组织不一致或 Gitea LFS 元数据不可用时抛出。
+    """
     if type(metadata) is not dict or len(json.dumps(metadata).encode("utf-8")) > 128 * 1024:
         raise ValueError("invalid LFS metadata")
     if operation == "verify":
@@ -65,7 +93,7 @@ def workspace_lfs_metadata(*, request, base_url, repository, project_id, usernam
             allowed = {"download"} if operation == "download" else {"upload", "verify"}
             if type(actions) is not dict or any(action not in allowed for action in actions):
                 raise ValueError("invalid Gitea LFS action")
-            # Never forward or fetch any upstream href, header, token, or expiry.
+            # 绝不转发或抓取任何上游 href、请求头、令牌或过期时间。
             row["actions"] = list(actions)
         rows.append(row)
     if expected:

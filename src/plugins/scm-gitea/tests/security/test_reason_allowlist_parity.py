@@ -25,6 +25,14 @@ def _host_reasons() -> frozenset:
 
 
 def _make_event(reason: str):
+    """构造指定 reason 的 identity.user_sessions_revoked 插件事件。
+
+    Args:
+        reason: 待注入事件的撤销原因。
+
+    Returns:
+        携带固定 schema 与 user_id 的 PluginEvent 实例。
+    """
     from datetime import datetime, timezone
 
     from src.plugin_sdk.events import PluginEvent

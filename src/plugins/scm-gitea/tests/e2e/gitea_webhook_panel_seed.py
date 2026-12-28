@@ -1,3 +1,8 @@
+"""为 Webhook 投递 E2E 播种 scm-gitea 插件与仓库绑定。
+
+加载并启用 scm-gitea 插件，存储 Webhook 共享密钥引用，并创建
+仓库绑定记录，供后续 Webhook 投递校验流程使用。
+"""
 from __future__ import annotations
 from src.tests.plugin_modules import resolve_plugin_dir
 
@@ -13,6 +18,17 @@ django.setup()
 
 
 def _required(name: str) -> str:
+    """读取必需的环境变量，缺失时报错。
+
+    Args:
+        name: 环境变量名称。
+
+    Returns:
+        去除首尾空白后的非空环境变量值。
+
+    Raises:
+        RuntimeError: 环境变量缺失或为空时抛出。
+    """
     value = str(os.environ.get(name) or "").strip()
     if not value:
         raise RuntimeError(f"missing {name}")
@@ -20,12 +36,26 @@ def _required(name: str) -> str:
 
 
 def _secret_ref(value: object) -> str:
+    """从密钥存储结果中提取密钥引用字符串。
+
+    Args:
+        value: 密钥存储返回的映射或对象。
+
+    Returns:
+        密钥引用字符串；无法提取时返回空串。
+    """
     if isinstance(value, dict):
         return str(value.get("secret_ref") or "")
     return str(value.secret_ref or "")
 
 
 def main() -> None:
+    """启用插件、存储 Webhook 密钥并创建仓库绑定。
+
+    Raises:
+        RuntimeError: 必需环境变量缺失、仓库 ID 非正、密钥引用非法
+            或仓库绑定未创建时抛出。
+    """
     from src.apps.plugin.core.manager import plugin_manager
     from src.apps.plugin.permissions import get_manifest_approval_ids
 
